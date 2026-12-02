@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
---------------------------------------------------------------------------------
-This license covers Deneb's own source code only. Third-party components keep
-their own licenses (see THIRD_PARTY_NOTICES.txt in the installed program). In
-particular, the NVIDIA nvJPEG2000 runtime (nvjpeg2k_0.dll) is redistributed under
-NVIDIA's SDK license and is not covered by this license; it is not part of this
-repository.
