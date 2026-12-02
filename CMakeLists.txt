@@ -202,6 +202,7 @@ set(DENEB_PAYLOAD
     "${DENEB_BIN}/heif.dll=heif.dll"
     "${DENEB_BIN}/libde265.dll=libde265.dll"
     "${DENEB_NOTICES}=THIRD_PARTY_NOTICES.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE=LICENSE.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/README.md=README.md")
 if(DENEB_WITH_NVJPEG2K)
     list(APPEND DENEB_PAYLOAD "${DENEB_NVJPEG2K_ROOT}/bin/nvjpeg2k_0.dll=nvjpeg2k_0.dll")
@@ -209,6 +210,7 @@ endif()
 add_custom_command(OUTPUT "${DENEB_SETUP}"
     COMMAND deneb-pack "$<TARGET_FILE:DenebSetupStub>" "${DENEB_SETUP}" "${PROJECT_VERSION}" ${DENEB_PAYLOAD}
     DEPENDS Deneb DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+            "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
     COMMENT "Packing ${DENEB_SETUP}"
     VERBATIM)
 add_custom_target(installer ALL DEPENDS "${DENEB_SETUP}")

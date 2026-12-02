@@ -139,7 +139,9 @@ src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/    
 installer/          DenebSetup(사용자별 설치기)   tools/           코퍼스 검증, 아이콘, nvJPEG2000 JPH 생성기
 ```
 
-## 라이선스 참고
+## 라이선스
+
+Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는 Deneb 자체 코드에만 적용됩니다.
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
 교체 가능한 별도 DLL로 배포되고, nvJPEG2000 런타임(`nvjpeg2k_0.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
