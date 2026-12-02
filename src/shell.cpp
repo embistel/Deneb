@@ -84,6 +84,13 @@ bool RegisterShell(std::wstring& report, bool gzDefault)
             if (gzDefault && (current.empty() || current == kProgId) && !HasUserChoice(ext)) {
                 SetString(HKEY_CURRENT_USER, key, nullptr, kProgId);
                 taken += L" .gz";
+            } else if (!gzDefault && GetDefault(HKEY_CURRENT_USER, key) == kProgId) {
+                // Re-install with "leave .gz alone": undo a .gz default set by an earlier install.
+                HKEY h;
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_WRITE, &h) == ERROR_SUCCESS) {
+                    RegDeleteValueW(h, nullptr);
+                    RegCloseKey(h);
+                }
             }
             continue;
         }
