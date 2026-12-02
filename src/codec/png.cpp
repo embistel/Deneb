@@ -74,6 +74,13 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
         if (ihdr.color_type == SPNG_COLOR_TYPE_INDEXED) out.details = "palette";
         if (grayType) CollapseGrayRGB(out);
     }
+    // Animated PNG: only the default image was decoded; say so (callers that must not lose data check it).
+    for (size_t p = 8; p + 8 <= size;) {
+        const uint32_t len = ReadBE32(data + p);
+        if (!std::memcmp(data + p + 4, "acTL", 4)) { out.details += out.details.empty() ? "animated" : ", animated"; break; }
+        if (!std::memcmp(data + p + 4, "IDAT", 4) || len > size) break;
+        p += size_t(len) + 12;
+    }
     out.format = "PNG";
     out.decoder = "libspng";
     return true;

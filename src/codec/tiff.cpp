@@ -240,7 +240,8 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
     std::string cname = comp < 8 ? kComp[comp] : comp == COMPRESSION_ADOBE_DEFLATE || comp == COMPRESSION_DEFLATE ? "deflate"
                                                : comp == COMPRESSION_ZSTD ? "zstd" : comp == COMPRESSION_LZMA ? "lzma"
                                                : comp == COMPRESSION_WEBP ? "webp" : comp == COMPRESSION_PACKBITS ? "packbits" : Format("compression %u", comp);
-    out.details = cname + (pages > 1 ? Format(", page 1/%d", pages) : std::string());
+    out.details = cname + (pages > 1 ? Format(", page 1/%d", pages) : std::string()) +
+                  (photo == PHOTOMETRIC_MINISWHITE ? ", min-is-white" : "") + (spp > 1 && photo != PHOTOMETRIC_RGB ? ", extra samples" : "");
     out.format = "TIFF";
     return true;
 }

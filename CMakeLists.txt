@@ -224,3 +224,11 @@ add_custom_command(OUTPUT "${DENEB_SETUP}"
     COMMENT "Packing ${DENEB_SETUP}"
     VERBATIM)
 add_custom_target(installer ALL DEPENDS "${DENEB_SETUP}")
+
+# ---------------------------------------------------------------- batch converter: Luciora frames -> lossless .jph (nvJPEG2000)
+if(DENEB_WITH_NVJPEG2K)
+    add_executable(deneb-tojph tools/tojph.cpp)
+    target_link_libraries(deneb-tojph PRIVATE deneb_core)
+    target_link_options(deneb-tojph PRIVATE /MANIFEST:NO)
+    deneb_runtime(deneb-tojph)
+endif()
