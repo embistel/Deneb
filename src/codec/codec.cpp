@@ -1,0 +1,269 @@
+#include "codec/codec.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace deneb {
+
+namespace {
+const wchar_t* const kExtensions[] = {
+    // JPEG 2000 family (HTJ2K first: the reason Deneb exists)
+    L"jph", L"jhc", L"j2c", L"j2k", L"jpc", L"jp2", L"jpx", L"jpf",
+    // modern formats
+    L"jxl", L"avif", L"avifs", L"heic", L"heif", L"hif", L"webp", L"qoi", L"jxr", L"wdp", L"hdp", L"jls",
+    // classic
+    L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"apng", L"gif", L"bmp", L"dib", L"tif", L"tiff",
+    L"exr", L"hdr", L"pic", L"psd", L"tga", L"dds", L"ico", L"cur",
+    L"pbm", L"pgm", L"ppm", L"pnm", L"pam", L"pfm",
+    // camera raw (decoded by WIC when the Raw Image Extension is installed)
+    L"dng", L"cr2", L"cr3", L"nef", L"arw", L"orf", L"rw2", L"raf", L"srw", L"pef",
+    nullptr,
+};
+
+bool HasExtension(const std::wstring& ext)
+{
+    for (const wchar_t* const* e = kExtensions; *e; ++e)
+        if (ext == *e) return true;
+    return false;
+}
+
+bool StartsWith(const uint8_t* d, size_t n, const char* sig, size_t len)
+{
+    return n >= len && std::memcmp(d, sig, len) == 0;
+}
+
+// ISOBMFF 'ftyp' brands: AVIF vs HEIF.
+FileFormat DetectIsoBmff(const uint8_t* d, size_t n)
+{
+    if (n < 16 || std::memcmp(d + 4, "ftyp", 4) != 0) return FileFormat::Unknown;
+    uint32_t boxSize = ReadBE32(d);
+    if (boxSize < 16 || boxSize > n) boxSize = uint32_t(std::min<size_t>(n, 64));
+    bool avif = false, heif = false;
+    for (uint32_t off = 8; off + 4 <= boxSize; off += 4) {
+        if (off == 12) continue;  // minor version
+        const uint8_t* b = d + off;
+        if (!std::memcmp(b, "avif", 4) || !std::memcmp(b, "avis", 4)) avif = true;
+        if (!std::memcmp(b, "heic", 4) || !std::memcmp(b, "heix", 4) || !std::memcmp(b, "hevc", 4) ||
+            !std::memcmp(b, "hevx", 4) || !std::memcmp(b, "heim", 4) || !std::memcmp(b, "heis", 4) ||
+            !std::memcmp(b, "mif1", 4) || !std::memcmp(b, "msf1", 4) || !std::memcmp(b, "mif2", 4))
+            heif = true;
+    }
+    if (avif) return FileFormat::AVIF;
+    if (heif) return FileFormat::HEIF;
+    return FileFormat::Unknown;
+}
+
+// JPEG vs JPEG-LS: walk markers to the first SOF.
+FileFormat DetectJpegFlavor(const uint8_t* d, size_t n)
+{
+    size_t p = 2;
+    while (p + 4 <= n) {
+        if (d[p] != 0xFF) return FileFormat::JPEG;
+        uint8_t m = d[p + 1];
+        if (m == 0xFF) { ++p; continue; }
+        if (m == 0xF7 || m == 0xF8) return FileFormat::JPEGLS;   // SOF55 / LSE
+        if ((m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) || m == 0xDA) return FileFormat::JPEG;
+        if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) { p += 2; continue; }
+        p += 2 + ReadBE16(d + p + 2);
+    }
+    return FileFormat::JPEG;
+}
+}
+
+const wchar_t* const* SupportedExtensions() { return kExtensions; }
+
+bool IsJpeg2000Name(const std::wstring& name)
+{
+    std::wstring n = ToLower(name);
+    if (n.size() > 3 && n.ends_with(L".gz")) n.resize(n.size() - 3);
+    std::wstring ext = ExtensionOf(n);
+    return ext == L"jph" || ext == L"jhc" || ext == L"j2c" || ext == L"j2k" || ext == L"jpc" || ext == L"jp2" ||
+           ext == L"jpx" || ext == L"jpf";
+}
+
+bool IsSupportedFileName(const std::wstring& name)
+{
+    std::wstring ext = ExtensionOf(name);
+    if (ext == L"gz" || ext == L"zst") {
+        std::wstring inner = name.substr(0, name.size() - ext.size() - 1);
+        return HasExtension(ExtensionOf(inner));
+    }
+    return HasExtension(ext);
+}
+
+FileFormat DetectFormat(const uint8_t* d, size_t n, const std::wstring& ext)
+{
+    if (n >= 2 && d[0] == 0x1F && d[1] == 0x8B) return FileFormat::GZIP;
+    if (n >= 4 && ReadLE32(d) == 0xFD2FB528u) return FileFormat::ZSTD;
+    if (n >= 12 && ReadBE32(d) == 12 && !std::memcmp(d + 4, "jP  ", 4) && ReadBE32(d + 8) == 0x0D0A870A)
+        return FileFormat::J2KBox;
+    if (n >= 12 && ReadBE32(d) == 12 && !std::memcmp(d + 4, "JXL ", 4)) return FileFormat::JXL;
+    if (n >= 4 && d[0] == 0xFF && d[1] == 0x4F && d[2] == 0xFF && d[3] == 0x51) return FileFormat::J2KStream;
+    if (n >= 2 && d[0] == 0xFF && d[1] == 0x0A) return FileFormat::JXL;
+    if (StartsWith(d, n, "\x89PNG\r\n\x1a\n", 8)) return FileFormat::PNG;
+    if (n >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) return DetectJpegFlavor(d, n);
+    if (StartsWith(d, n, "GIF8", 4)) return FileFormat::GIF;
+    if (StartsWith(d, n, "BM", 2) && n >= 26) return FileFormat::BMP;
+    if (StartsWith(d, n, "II*\0", 4) || StartsWith(d, n, "MM\0*", 4) || StartsWith(d, n, "II+\0", 4) ||
+        StartsWith(d, n, "MM\0+", 4)) {
+        // Camera raws are TIFF containers too; leave those to WIC.
+        if (ext == L"dng" || ext == L"cr2" || ext == L"nef" || ext == L"arw" || ext == L"orf" || ext == L"pef" ||
+            ext == L"srw")
+            return FileFormat::Unknown;
+        return FileFormat::TIFF;
+    }
+    if (n >= 4 && d[0] == 'I' && d[1] == 'I' && d[2] == 0xBC) return FileFormat::JXR;
+    if (n >= 12 && StartsWith(d, n, "RIFF", 4) && !std::memcmp(d + 8, "WEBP", 4)) return FileFormat::WEBP;
+    if (FileFormat f = DetectIsoBmff(d, n); f != FileFormat::Unknown) return f;
+    if (n >= 4 && ReadLE32(d) == 0x01312F76u) return FileFormat::EXR;
+    if (StartsWith(d, n, "qoif", 4)) return FileFormat::QOI;
+    if (StartsWith(d, n, "8BPS", 4)) return FileFormat::PSD;
+    if (StartsWith(d, n, "#?RADIANCE", 10) || StartsWith(d, n, "#?RGBE", 6)) return FileFormat::HDR;
+    if (StartsWith(d, n, "DDS ", 4)) return FileFormat::DDS;
+    if (n >= 3 && d[0] == 'P' && ((d[1] >= '1' && d[1] <= '7') || d[1] == 'f' || d[1] == 'F') &&
+        (d[2] == '\n' || d[2] == '\r' || d[2] == ' ' || d[2] == '\t'))
+        return FileFormat::PNM;
+    if (n >= 4 && d[0] == 0 && d[1] == 0 && (d[2] == 1 || d[2] == 2) && d[3] == 0 && (ext == L"ico" || ext == L"cur"))
+        return FileFormat::ICO;
+    if (ext == L"tga") return FileFormat::TGA;
+    if (ext == L"j2c" || ext == L"j2k" || ext == L"jpc" || ext == L"jhc") return FileFormat::J2KStream;
+    return FileFormat::Unknown;
+}
+
+const char* FormatName(FileFormat f)
+{
+    switch (f) {
+    case FileFormat::J2KBox: return "JPEG 2000 (file)";
+    case FileFormat::J2KStream: return "JPEG 2000 (codestream)";
+    case FileFormat::JXL: return "JPEG XL";
+    case FileFormat::PNG: return "PNG";
+    case FileFormat::JPEG: return "JPEG";
+    case FileFormat::JPEGLS: return "JPEG-LS";
+    case FileFormat::GIF: return "GIF";
+    case FileFormat::BMP: return "BMP";
+    case FileFormat::TIFF: return "TIFF";
+    case FileFormat::WEBP: return "WebP";
+    case FileFormat::AVIF: return "AVIF";
+    case FileFormat::HEIF: return "HEIF";
+    case FileFormat::EXR: return "OpenEXR";
+    case FileFormat::QOI: return "QOI";
+    case FileFormat::PNM: return "PNM";
+    case FileFormat::PSD: return "PSD";
+    case FileFormat::HDR: return "Radiance HDR";
+    case FileFormat::DDS: return "DDS";
+    case FileFormat::JXR: return "JPEG XR";
+    case FileFormat::ICO: return "ICO";
+    case FileFormat::TGA: return "TGA";
+    case FileFormat::GZIP: return "gzip";
+    case FileFormat::ZSTD: return "zstd";
+    default: return "unknown";
+    }
+}
+
+ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& nameHint, std::string& err,
+    const DecodeOptions& opt)
+{
+    std::wstring ext = ExtensionOf(nameHint);
+    FileFormat f = DetectFormat(data, size, ext);
+    auto img = std::make_shared<Image>();
+    const double t0 = NowMs();
+    bool ok = false;
+    std::string e;
+    auto tryDecoder = [&](bool (*fn)(const uint8_t*, size_t, Image&, std::string&)) {
+        if (ok) return;
+        std::string e2;
+        ok = fn(data, size, *img, e2);
+        if (!ok && e.empty()) e = e2;
+    };
+    switch (f) {
+    case FileFormat::J2KBox:
+    case FileFormat::J2KStream:
+        ok = DecodeJpeg2000(data, size, *img, e, opt);
+        break;
+    case FileFormat::JXL: tryDecoder(DecodeJxl); break;
+    case FileFormat::PNG: tryDecoder(DecodePng); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::JPEG: tryDecoder(DecodeJpeg); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::JPEGLS: tryDecoder(DecodeJpegLS); break;
+    case FileFormat::BMP: tryDecoder(DecodeBmp); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::TIFF: tryDecoder(DecodeTiff); tryDecoder(DecodeWic); break;
+    case FileFormat::WEBP: tryDecoder(DecodeWebp); tryDecoder(DecodeWic); break;
+    case FileFormat::AVIF: tryDecoder(DecodeAvif); tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
+    case FileFormat::HEIF: tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
+    case FileFormat::EXR: tryDecoder(DecodeExr); break;
+    case FileFormat::QOI: tryDecoder(DecodeQoi); break;
+    case FileFormat::PNM: tryDecoder(DecodePnm); tryDecoder(DecodeStb); break;
+    case FileFormat::GIF: case FileFormat::PSD: case FileFormat::HDR: case FileFormat::TGA:
+        tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::GZIP: case FileFormat::ZSTD: {
+        Buffer inner;
+        const double ti = NowMs();
+        int members = 0;
+        bool dok = f == FileFormat::GZIP ? Gunzip(data, size, inner, e, &members) : Unzstd(data, size, inner, e);
+        if (!dok) break;
+        const double inflateMs = NowMs() - ti;
+        std::wstring innerName = nameHint;
+        if (!ext.empty()) innerName.resize(innerName.size() - ext.size() - 1);
+        if (DetectFormat(inner.data(), inner.size(), ExtensionOf(innerName)) == f) {
+            e = "nested compressed stream";
+            break;
+        }
+        ImagePtr r = DecodeMemory(inner.data(), inner.size(), innerName, err, opt);
+        if (r) {
+            r->inflateMs = inflateMs;
+            r->format += f == FileFormat::GZIP ? " + gzip" : " + zstd";
+            if (members > 1) r->details += (r->details.empty() ? "" : ", ") + Format("%d gzip members", members);
+        }
+        return r;
+    }
+    default:
+        tryDecoder(DecodeWic);
+        break;
+    }
+    if (!ok || img->pixels.empty() || !img->width || !img->height) {
+        err = e.empty() ? std::string("unsupported or corrupt image (") + FormatName(f) + ")" : e;
+        return nullptr;
+    }
+    DropOpaqueAlpha(*img);
+    img->decodeMs = NowMs() - t0;
+    if (img->format.empty()) img->format = FormatName(f);
+    if (opt.computeStats) {
+        ComputeStats(*img);
+        RefineBitDepth(*img);
+    }
+    return img;
+}
+
+bool IsJpeg2000Data(const uint8_t* data, size_t size)
+{
+    FileFormat f = DetectFormat(data, size, L"");
+    return f == FileFormat::J2KBox || f == FileFormat::J2KStream;
+}
+
+ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err)
+{
+    FileFormat f = DetectFormat(data, size, ExtensionOf(nameHint));
+    if (f != FileFormat::J2KBox && f != FileFormat::J2KStream) return nullptr;
+    auto img = std::make_shared<Image>();
+    const double t0 = NowMs();
+    if (!DecodeJpeg2000Preview(data, size, maxDim, *img, err)) return nullptr;
+    img->decodeMs = NowMs() - t0;
+    img->format = f == FileFormat::J2KBox ? "JPEG 2000 family" : "JPEG 2000 codestream";
+    ComputeStats(*img);
+    return img;
+}
+
+ImagePtr DecodeFile(const std::wstring& path, std::string& err, const DecodeOptions& opt)
+{
+    const double t0 = NowMs();
+    Buffer file;
+    if (!ReadWholeFile(path, file, err)) return nullptr;
+    const double readMs = NowMs() - t0;
+    ImagePtr img = DecodeMemory(file.data(), file.size(), FileNameOf(path), err, opt);
+    if (img) {
+        img->readMs = readMs;
+        img->fileBytes = file.size();
+    }
+    return img;
+}
+
+} // namespace deneb

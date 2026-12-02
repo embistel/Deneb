@@ -1,0 +1,73 @@
+#pragma once
+// Format detection + decoder dispatch. Every decoder works on an in-memory buffer (Unicode paths are
+// opened by us, never by the libraries).
+#include "image.h"
+
+#include <atomic>
+#include <string>
+
+namespace deneb {
+
+enum class CpuGpu : uint8_t { Auto, ForceCpu, ForceGpu };
+
+struct DecodeOptions {
+    CpuGpu j2kPath = CpuGpu::Auto;           // JPEG 2000: nvJPEG2000 vs OpenJPH/OpenJPEG
+    const std::atomic<bool>* cancel = nullptr; // cooperative cancel (checked by long-running decoders)
+    bool computeStats = true;
+};
+
+enum class FileFormat : uint8_t {
+    Unknown, J2KBox, J2KStream, JXL, PNG, JPEG, JPEGLS, GIF, BMP, TIFF, WEBP, AVIF, HEIF, EXR, QOI,
+    PNM, PSD, HDR, DDS, JXR, ICO, TGA, GZIP, ZSTD,
+};
+
+FileFormat DetectFormat(const uint8_t* data, size_t size, const std::wstring& ext);
+const char* FormatName(FileFormat f);
+
+// Decodes a file from disk (handles .gz/.zst wrappers). Fills timing fields of the image.
+ImagePtr DecodeFile(const std::wstring& path, std::string& err, const DecodeOptions& opt = {});
+// Decodes an in-memory file. nameHint is the (inner) file name used for extension fallbacks.
+ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& nameHint, std::string& err,
+    const DecodeOptions& opt = {});
+
+// Fast reduced-resolution decode (largest side <= maxDim) for formats that support it cheaply
+// (JPEG 2000 family). Returns nullptr when not applicable (small image, other format).
+ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err);
+bool IsJpeg2000Data(const uint8_t* data, size_t size);
+
+// True when the file name has an extension Deneb opens (including name.ext.gz / name.ext.zst).
+bool IsSupportedFileName(const std::wstring& name);
+// Extensions Deneb offers in shell registration / file dialogs.
+const wchar_t* const* SupportedExtensions();
+// True for JPEG 2000 family extensions (used to warm up the GPU decoder early).
+bool IsJpeg2000Name(const std::wstring& name);
+
+// ---- per-format decoders (codec/*.cpp). Return false + err on failure.
+bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
+bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Image& out, std::string& err);
+bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeWebp(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeQoi(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodePnm(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeBmp(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeStb(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeWic(const uint8_t* data, size_t size, Image& out, std::string& err);
+
+// ---- decompression (codec/decompress.cpp)
+// Multi-member gzip is decoded member-parallel when member boundaries can be found.
+bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int* members = nullptr);
+bool Unzstd(const uint8_t* data, size_t size, Buffer& out, std::string& err);
+
+// ---- encoders (codec/encode.cpp)
+bool EncodePng(const Image& img, Buffer& out, std::string& err);
+bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err);
+bool EncodeJph(const Image& img, Buffer& out, std::string& err);  // lossless HTJ2K (OpenJPH)
+
+} // namespace deneb

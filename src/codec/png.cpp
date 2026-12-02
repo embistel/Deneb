@@ -1,0 +1,82 @@
+// PNG via libspng (8/16-bit, sBIT significant bits, palette -> gray when the palette is gray).
+#include "codec/codec.h"
+
+#include <spng.h>
+
+namespace deneb {
+
+bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
+{
+    spng_ctx* ctx = spng_ctx_new(0);
+    if (!ctx) { err = "PNG: out of memory"; return false; }
+    struct Guard { spng_ctx* c; ~Guard() { spng_ctx_free(c); } } guard{ctx};
+    spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);
+    spng_set_image_limits(ctx, 1u << 30, 1u << 30);
+    spng_set_chunk_limits(ctx, 1u << 30, 1u << 30);
+    spng_set_png_buffer(ctx, data, size);
+    spng_ihdr ihdr{};
+    int r = spng_get_ihdr(ctx, &ihdr);
+    if (r) { err = std::string("PNG: ") + spng_strerror(r); return false; }
+
+    spng_trns trns{};
+    const bool hasTrns = spng_get_trns(ctx, &trns) == 0;
+    uint32_t bits = ihdr.bit_depth;
+    spng_sbit sbit{};
+    const bool hasSbit = spng_get_sbit(ctx, &sbit) == 0;
+
+    const bool grayType = ihdr.color_type == SPNG_COLOR_TYPE_GRAYSCALE || ihdr.color_type == SPNG_COLOR_TYPE_GRAYSCALE_ALPHA;
+    bool grayPalette = false;
+    spng_plte plte{};
+    if (ihdr.color_type == SPNG_COLOR_TYPE_INDEXED && spng_get_plte(ctx, &plte) == 0 && !hasTrns) {
+        grayPalette = plte.n_entries > 0;
+        for (uint32_t i = 0; i < plte.n_entries && grayPalette; ++i)
+            grayPalette = plte.entries[i].red == plte.entries[i].green && plte.entries[i].red == plte.entries[i].blue;
+    }
+
+    if (grayType && ihdr.bit_depth == 16) {
+        // Native 16-bit gray(+alpha); SPNG_FMT_PNG is host-endian (SPNG_FMT_RAW would be big-endian).
+        const bool alpha = ihdr.color_type == SPNG_COLOR_TYPE_GRAYSCALE_ALPHA;
+        out.Allocate(ihdr.width, ihdr.height, alpha ? 2 : 1, PixelType::U16, 16);
+        r = spng_decode_image(ctx, out.pixels.data(), out.TotalBytes(), SPNG_FMT_PNG, 0);
+        if (r) { err = std::string("PNG: ") + spng_strerror(r); return false; }
+        if (hasSbit && sbit.grayscale_bits >= 1 && sbit.grayscale_bits <= 16) bits = sbit.grayscale_bits;
+        out.bitDepth = bits;
+    } else if ((grayType && !hasTrns) || grayPalette) {
+        const bool alpha = ihdr.color_type == SPNG_COLOR_TYPE_GRAYSCALE_ALPHA;
+        if (alpha) {
+            out.Allocate(ihdr.width, ihdr.height, 2, PixelType::U8, 8);
+            r = spng_decode_image(ctx, out.pixels.data(), out.TotalBytes(), SPNG_FMT_GA8, 0);
+        } else if (grayPalette) {
+            // Decode RGB8, keep the red channel.
+            Buffer tmp(size_t(ihdr.width) * ihdr.height * 3);
+            r = spng_decode_image(ctx, tmp.data(), tmp.size(), SPNG_FMT_RGB8, 0);
+            if (!r) {
+                out.Allocate(ihdr.width, ihdr.height, 1, PixelType::U8, 8);
+                const size_t n = size_t(ihdr.width) * ihdr.height;
+                for (size_t i = 0; i < n; ++i) out.pixels.data()[i] = tmp.data()[i * 3];
+                out.details = "palette (gray)";
+            }
+        } else {
+            out.Allocate(ihdr.width, ihdr.height, 1, PixelType::U8, 8);
+            r = spng_decode_image(ctx, out.pixels.data(), out.TotalBytes(), SPNG_FMT_G8, 0);
+            if (hasSbit && sbit.grayscale_bits >= 1 && sbit.grayscale_bits < 8 && ihdr.bit_depth == 8) out.bitDepth = 8;
+        }
+        if (r) { err = std::string("PNG: ") + spng_strerror(r); return false; }
+        if (ihdr.bit_depth < 8 && !grayPalette) out.details = Format("%u-bit gray", ihdr.bit_depth);
+    } else {
+        const bool wide = ihdr.bit_depth == 16;
+        out.Allocate(ihdr.width, ihdr.height, 4, wide ? PixelType::U16 : PixelType::U8, wide ? 16 : 8);
+        const bool alpha = ihdr.color_type == SPNG_COLOR_TYPE_TRUECOLOR_ALPHA || ihdr.color_type == SPNG_COLOR_TYPE_GRAYSCALE_ALPHA || hasTrns;
+        out.srcChannels = alpha ? 4 : 3;
+        r = spng_decode_image(ctx, out.pixels.data(), out.TotalBytes(), wide ? SPNG_FMT_RGBA16 : SPNG_FMT_RGBA8, SPNG_DECODE_TRNS);
+        if (r) { err = std::string("PNG: ") + spng_strerror(r); return false; }
+        if (wide && hasSbit && sbit.red_bits >= 1 && sbit.red_bits <= 16) out.bitDepth = std::max({sbit.red_bits, sbit.green_bits, sbit.blue_bits}) ;
+        if (ihdr.color_type == SPNG_COLOR_TYPE_INDEXED) out.details = "palette";
+        if (grayType) CollapseGrayRGB(out);
+    }
+    out.format = "PNG";
+    out.decoder = "libspng";
+    return true;
+}
+
+} // namespace deneb

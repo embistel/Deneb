@@ -1,0 +1,116 @@
+#pragma once
+// Viewer window: startup orchestration, input, view state, navigation, ROI tools.
+#include "hud.h"
+#include "loader.h"
+#include "renderer.h"
+
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+namespace deneb {
+
+// Automated visual test: render one view through the real GPU path and save it as PNG, then exit.
+struct ShotOptions {
+    std::wstring out;          // empty = normal interactive run
+    int width = 1280, height = 800;
+    double zoom = 0;           // 0 = fit
+    double cx = -1, cy = -1;   // image point to centre (default: image centre)
+    uint32_t channel = 0;
+    bool autoLevels = false, info = false, help = false, copy = false;
+    int roi[4] = {-1, -1, -1, -1};
+};
+
+class App {
+public:
+    int Run(const std::wstring& path, const ShotOptions& shot = {});
+
+private:
+    static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
+    LRESULT Handle(UINT msg, WPARAM wp, LPARAM lp);
+
+    void Render();
+    void GdiPaint();
+    void OnDeviceReady(bool ok);
+    void Invalidate() { InvalidateRect(hwnd_, nullptr, FALSE); }
+    void PlaceInitialWindow(const Image* img);
+    void OpenPath(const std::wstring& path);
+    void StartDirScan(const std::wstring& path);
+    void OnLoaded();
+    void ShowEntry(const EntryPtr& e, bool preview = false);
+    bool Preview() const { return image_ && image_->IsPreview(); }
+    void Navigate(int target);
+    void RequestAround();
+    void UpdateTitle();
+
+    // view
+    void AutoFit(bool allowUpscale);
+    void ClampView();
+    void ZoomAt(double newZoom, double cx, double cy);
+    void ZoomStep(int dir, double cx, double cy);
+    void ResetLevels();
+    bool ScreenToImage(int sx, int sy, int& ix, int& iy) const;
+    POINT ZoomAnchor() const;
+
+    // tools
+    ImagePtr SelectionImage() const;
+    void CopySelection();
+    void CropToSelection();
+    void UndoCrop();
+    void SaveAs();
+    void OpenDialog();
+    void ToggleFullscreen();
+    void Toast(const std::wstring& text, double ms = 1800);
+    void OnKey(WPARAM vk);
+
+    std::wstring StatusLeft() const;
+    std::wstring StatusRight() const;
+    std::wstring InfoText() const;
+    float DpiScale() const;
+
+    HWND hwnd_ = nullptr;
+    Renderer renderer_;
+    Hud hud_;
+    Loader loader_;
+
+    std::vector<std::wstring> files_;
+    int index_ = -1;
+    int navDir_ = 1;
+    std::wstring currentPath_;
+    EntryPtr shown_;
+    bool shownIsPreview_ = false;
+    ImagePtr image_;          // displayed image (may be a crop)
+    GpuImagePtr gpu_;
+    ImagePtr original_;       // before crop
+    GpuImagePtr originalGpu_;
+
+    ViewState view_;
+    bool autoFit_ = true;
+    int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max)
+    bool showHud_ = true, showInfo_ = false, showHelp_ = false;
+
+    bool panning_ = false, selecting_ = false;
+    POINT dragStart_{};
+    double dragOriginX_ = 0, dragOriginY_ = 0;
+    bool hasRoi_ = false;
+    int roiAx_ = 0, roiAy_ = 0;            // selection anchor (image px)
+    int roiX0_ = 0, roiY0_ = 0, roiX1_ = 0, roiY1_ = 0;  // [x0, x1) x [y0, y1)
+    POINT mouse_{-1, -1};
+    int wheelAccum_ = 0;
+
+    std::wstring toast_;
+    double toastUntil_ = 0;
+    double firstPaintMs_ = 0;
+    bool fullscreen_ = false;
+    WINDOWPLACEMENT placement_{sizeof(WINDOWPLACEMENT)};
+    bool comInit_ = false;
+    bool swapReady_ = false;
+    ShotOptions shot_;
+    bool TakeShot();          // GPU display active (until then: GDI frames)
+    std::string deviceError_;
+    int clientW_ = 0, clientH_ = 0;
+    std::vector<uint32_t> gdiBuffer_;
+};
+
+} // namespace deneb

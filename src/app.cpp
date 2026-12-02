@@ -1,0 +1,1064 @@
+#include "app.h"
+
+#include "clipboard.h"
+#include "codec/codec.h"
+#include "codec/nvj2k.h"
+#include "dirlist.h"
+#include "gdiview.h"
+
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <cmath>
+#include <thread>
+
+namespace deneb {
+
+namespace {
+constexpr UINT WM_APP_LOADED = WM_APP + 1;
+constexpr UINT WM_APP_DIRLIST = WM_APP + 2;
+constexpr UINT WM_APP_DEVICE = WM_APP + 3;
+bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
+constexpr UINT_PTR TIMER_TOAST = 1;
+const wchar_t* kClassName = L"DenebViewer";
+
+const double kLadder[] = {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
+                          2.0 / 3, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256};
+constexpr double kMinZoom = 1.0 / 256, kMaxZoom = 256;
+
+struct DirResult {
+    std::wstring forPath;
+    std::vector<std::wstring> files;
+};
+
+const wchar_t* kHelp =
+    L"Deneb  -  keyboard & mouse\n"
+    L"\n"
+    L"PageDown / Right / Space     next image (prefetched)\n"
+    L"PageUp / Left / Backspace    previous image\n"
+    L"Home / End                   first / last image\n"
+    L"Wheel                        zoom at cursor (nearest neighbour)\n"
+    L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
+    L"Left drag                    pan\n"
+    L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
+    L"F / 0                        fit to window\n"
+    L"1 .. 8                       100% 200% 400% ... 12800%\n"
+    L"+ / -                        zoom in / out\n"
+    L"C / Shift+C                  channel: RGB > R > G > B > A (gray)\n"
+    L"Ctrl+0..4                    composite / R / G / B / A\n"
+    L"L                            levels: full bit depth / auto min-max\n"
+    L"G / V                        pixel grid / pixel values\n"
+    L"S                            smooth (trilinear) when zoomed out\n"
+    L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
+    L"Ctrl+X / Ctrl+Z              crop to ROI / undo crop\n"
+    L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH)\n"
+    L"Ctrl+Shift+C                 copy file path\n"
+    L"Ctrl+O / drop file           open        F5  reload\n"
+    L"I / Tab                      info panel / hide overlay\n"
+    L"F11 / Enter / double-click   full screen\n"
+    L"Esc                          clear ROI > exit full screen > quit\n"
+    L"F1 / H                       this help";
+
+std::wstring W(const std::string& s) { return Utf8ToWide(s); }
+
+std::wstring FormatSample(const Image& img, double v)
+{
+    wchar_t buf[64];
+    if (img.type == PixelType::F32) swprintf(buf, 64, L"%.5g", v);
+    else swprintf(buf, 64, L"%.0f", v);
+    return buf;
+}
+
+std::wstring TypeText(const Image& img)
+{
+    std::wstring s = img.srcChannels == 1 ? L"Gray" : img.srcChannels == 2 ? L"Gray+A" : img.srcChannels == 3 ? L"RGB" : L"RGBA";
+    if (img.type == PixelType::F32) s += L" float";
+    else s += L" " + std::to_wstring(img.bitDepth) + L"-bit";
+    return s;
+}
+}
+
+// ---------------------------------------------------------------------------------------------- startup
+int App::Run(const std::wstring& path, const ShotOptions& shot)
+{
+    shot_ = shot;
+    Log("entry at %.1f ms", MsSinceProcessStart());
+    // 1) Start decoding before anything else exists.
+    loader_.Start(&renderer_, nullptr, WM_APP_LOADED, 3);
+    MEMORYSTATUSEX ms{sizeof(ms)};
+    if (GlobalMemoryStatusEx(&ms)) loader_.SetBudget(std::clamp<uint64_t>(ms.ullTotalPhys * 2 / 5, uint64_t(1) << 30, uint64_t(12) << 30));
+    if (!path.empty()) {
+        // CUDA is NOT initialised here: it serialises with D3D11 device creation inside the driver
+        // (both load large driver DLLs under the loader lock). It starts right after the first frame.
+        currentPath_ = path;
+        files_ = {path};
+        index_ = 0;
+        loader_.Request({path});
+    }
+    // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
+    //    start-up can take hundreds of ms, so the first frame is drawn with GDI and never waits for it.
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.lpszClassName = kClassName;
+    RegisterClassExW(&wc);
+    hwnd_ = CreateWindowExW(WS_EX_ACCEPTFILES, kClassName, L"Deneb", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800,
+        nullptr, nullptr, inst, this);
+    if (!hwnd_) return 1;
+    Log("window created at %.1f ms", MsSinceProcessStart());
+    loader_.SetNotifyWindow(hwnd_);
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(hwnd_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
+
+    // 3) Size the window to the first image (bounded wait), show it with the image already drawn (GDI).
+    EntryPtr first = path.empty() ? nullptr : loader_.WaitFor(path, 1500, true);
+    const Image* firstImg = first ? (first->image ? first->image.get() : first->preview.get()) : nullptr;
+    Log("first image ready at %.1f ms", MsSinceProcessStart());
+    PlaceInitialWindow(firstImg);
+    if (!shot_.out.empty()) {
+        RECT r{0, 0, shot_.width, shot_.height};
+        AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
+        SetWindowPos(hwnd_, nullptr, 40, 40, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (first) ShowEntry(first, !first->done);
+    UpdateTitle();
+    Log("window placed at %.1f ms", MsSinceProcessStart());
+    // Show without activation first: the first WM_ACTIVATE initialises IME/text services (~100+ ms),
+    // so the image is painted before that cost is paid.
+    g_traceMessages = LogEnabled();
+    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    g_traceMessages = false;
+    UpdateWindow(hwnd_);
+    GdiFlush();
+    firstPaintMs_ = MsSinceProcessStart();
+    Log("first paint at %.1f ms (%s)", firstPaintMs_, swapReady_ ? "GPU" : "GDI");
+    SetForegroundWindow(hwnd_);
+    SetActiveWindow(hwnd_);
+    Log("window activated at %.1f ms", MsSinceProcessStart());
+    // Direct3D only after the first frame: the driver start-up holds the loader lock for hundreds of ms
+    // and would stall ShowWindow (theme/IME DLL loads) if it ran concurrently.
+    std::thread([this] {
+        std::string err;
+        const bool ok = renderer_.CreateDevice(err);
+        Log("device %s at %.1f ms (%s)", ok ? "ready" : "FAILED", MsSinceProcessStart(), ok ? renderer_.AdapterName().c_str() : err.c_str());
+        if (!ok) deviceError_ = err;
+        loader_.SetDeviceReady();
+        PostMessageW(hwnd_, WM_APP_DEVICE, ok ? 1 : 0, 0);
+    }).detach();
+    if (!path.empty()) StartDirScan(path);
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    // Instant exit: no teardown of caches, threads, CUDA.
+    TerminateProcess(GetCurrentProcess(), 0);
+    return 0;
+}
+
+void App::OnDeviceReady(bool ok)
+{
+    if (!ok) {
+        Toast(L"Direct3D unavailable - software display (" + W(deviceError_) + L")", 4000);
+        return;
+    }
+    std::string err;
+    if (!renderer_.AttachWindow(hwnd_, err)) {
+        Toast(L"Swap chain failed - software display (" + W(err) + L")", 4000);
+        return;
+    }
+    swapReady_ = true;
+    hud_.Init(renderer_, DpiScale());
+    Render();
+    Log("GPU display active at %.1f ms", MsSinceProcessStart());
+    // CUDA only now: it would otherwise contend with the D3D driver start-up.
+    if (!currentPath_.empty() && IsJpeg2000Name(currentPath_)) nvj2k::StartInit();
+}
+
+void App::GdiPaint()
+{
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd_, &ps);
+    const int w = clientW_, h = clientH_;
+    if (w > 0 && h > 0) {
+        const uint32_t bg = 0xFF1B1C1Eu;
+        if (image_) RenderViewBGRA(*image_, view_, w, h, bg, gdiBuffer_);
+        else gdiBuffer_.assign(size_t(w) * h, bg);
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        SetDIBitsToDevice(dc, 0, 0, UINT(w), UINT(h), 0, 0, 0, UINT(h), gdiBuffer_.data(), &bi, DIB_RGB_COLORS);
+        std::wstring msg;
+        if (shown_ && shown_->path == currentPath_ && shown_->done && !shown_->image)
+            msg = L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error);
+        else if (!image_ && !currentPath_.empty()) msg = L"Loading " + FileNameOf(currentPath_) + L"\u2026";
+        if (!msg.empty()) {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(230, 232, 236));
+            RECT r{0, 0, w, h};
+            DrawTextW(dc, msg.c_str(), int(msg.size()), &r, DT_CENTER | DT_VCENTER | DT_NOPREFIX | (msg.find(L'\n') == std::wstring::npos ? DT_SINGLELINE : 0));
+        }
+    }
+    EndPaint(hwnd_, &ps);
+}
+
+float App::DpiScale() const { return hwnd_ ? float(GetDpiForWindow(hwnd_)) / 96.0f : 1.0f; }
+
+void App::PlaceInitialWindow(const Image* img)
+{
+    POINT cursor;
+    GetCursorPos(&cursor);
+    HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(mon, &mi);
+    const RECT wa = mi.rcWork;
+    const int waW = wa.right - wa.left, waH = wa.bottom - wa.top;
+    int cw = int(waW * 0.6), ch = int(waH * 0.6);
+    if (img) {
+        const double fit = std::min({1.0, waW * 0.9 / img->FullWidth(), waH * 0.9 / img->FullHeight()});
+        cw = std::max(int(std::ceil(img->FullWidth() * fit)), 520);
+        ch = std::max(int(std::ceil(img->FullHeight() * fit)), 360);
+    }
+    const UINT dpi = GetDpiForWindow(hwnd_);
+    RECT r{0, 0, cw, ch};
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, dpi);
+    const int ww = std::min<int>(r.right - r.left, waW), wh = std::min<int>(r.bottom - r.top, waH);
+    SetWindowPos(hwnd_, nullptr, wa.left + (waW - ww) / 2, wa.top + (waH - wh) / 2, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void App::OpenPath(const std::wstring& path)
+{
+    wchar_t full[MAX_PATH * 4];
+    DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr);
+    const std::wstring p = n ? std::wstring(full, n) : path;
+    if (IsJpeg2000Name(p)) nvj2k::StartInit();
+    files_ = {p};
+    index_ = 0;
+    navDir_ = 1;
+    currentPath_ = p;
+    autoFit_ = true;
+    original_.reset();
+    loader_.Request({p});
+    if (EntryPtr e = loader_.Get(p)) ShowEntry(e);
+    else { shown_.reset(); image_.reset(); gpu_.reset(); }
+    StartDirScan(p);
+    UpdateTitle();
+    Invalidate();
+}
+
+void App::StartDirScan(const std::wstring& path)
+{
+    HWND hwnd = hwnd_;
+    std::thread([hwnd, path] {
+        auto* r = new DirResult{path, ListImages(DirectoryOf(path))};
+        if (!PostMessageW(hwnd, WM_APP_DIRLIST, 0, reinterpret_cast<LPARAM>(r))) delete r;
+    }).detach();
+}
+
+// ---------------------------------------------------------------------------------------------- navigation
+void App::OnLoaded()
+{
+    if (currentPath_.empty()) return;
+    EntryPtr e = loader_.GetShowable(currentPath_);
+    if (e && e->done) {
+        if (e != shown_ || shownIsPreview_) {
+            ShowEntry(e);
+            RequestAround();
+        }
+    } else if (e && e->preview && (e != shown_ || !shownIsPreview_)) {
+        // Show the preview unless the user is zoomed in on a same-size image (it would look blocky).
+        const bool sameSize = image_ && image_->FullWidth() == e->preview->FullWidth() && image_->FullHeight() == e->preview->FullHeight();
+        if (!image_ || autoFit_ || !sameSize || view_.zoom * e->preview->scale <= 1.5) ShowEntry(e, true);
+    }
+    Invalidate();
+}
+
+void App::ShowEntry(const EntryPtr& e, bool preview)
+{
+    const ImagePtr prev = image_;
+    shown_ = e;
+    shownIsPreview_ = preview;
+    original_.reset();
+    originalGpu_.reset();
+    const ImagePtr img = preview ? e->preview : e->image;
+    const GpuImagePtr gpu = preview ? e->previewGpu : e->gpu;  // may still be uploading: Render() asks for it
+    if (img) {
+        image_ = img;
+        gpu_ = gpu;
+        const bool sameSize = prev && prev->FullWidth() == image_->FullWidth() && prev->FullHeight() == image_->FullHeight();
+        if (!sameSize) {
+            hasRoi_ = false;
+            if (view_.channelMode > image_->srcChannels && !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4)))
+                view_.channelMode = 0;
+        }
+        if (autoFit_ || !sameSize) AutoFit(false);
+        ClampView();
+        ResetLevels();
+    } else {
+        image_.reset();
+        gpu_.reset();
+    }
+    UpdateTitle();
+}
+
+void App::Navigate(int target)
+{
+    if (files_.empty()) return;
+    const int n = int(files_.size());
+    if (target < 0 || target >= n) {
+        Toast(target < 0 ? L"First image" : L"Last image", 900);
+        return;
+    }
+    if (target == index_ && shown_) return;
+    navDir_ = target >= index_ ? 1 : -1;
+    index_ = target;
+    currentPath_ = files_[size_t(index_)];
+    EntryPtr cached = loader_.Get(currentPath_);
+    Log("navigate -> [%d] %s (%s)", index_ + 1, WideToUtf8(FileNameOf(currentPath_)).c_str(), cached ? "cached, shown instantly" : "not ready, decoding");
+    if (cached) ShowEntry(cached);
+    else if (EntryPtr pe = loader_.GetShowable(currentPath_)) ShowEntry(pe, true);
+    RequestAround();
+    UpdateTitle();
+    Invalidate();
+}
+
+void App::RequestAround()
+{
+    if (files_.empty() || index_ < 0) return;
+    std::vector<std::wstring> want{files_[size_t(index_)]};
+    const int n = int(files_.size());
+    for (int k = 1; k <= 3; ++k) {
+        int i = index_ + navDir_ * k;
+        if (i >= 0 && i < n) want.push_back(files_[size_t(i)]);
+    }
+    int back = index_ - navDir_;
+    if (back >= 0 && back < n) want.push_back(files_[size_t(back)]);
+    loader_.Request(want);
+}
+
+void App::UpdateTitle()
+{
+    std::wstring t;
+    if (!currentPath_.empty()) {
+        t = FileNameOf(currentPath_);
+        if (original_) t += L" (cropped)";
+        if (files_.size() > 1) t += L"  [" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]";
+        t += L" - ";
+    }
+    t += L"Deneb";
+    SetWindowTextW(hwnd_, t.c_str());
+}
+
+// ---------------------------------------------------------------------------------------------- view
+void App::AutoFit(bool allowUpscale)
+{
+    if (!image_) return;
+    const double vw = clientW_, vh = clientH_;
+    double z = std::min(vw / image_->FullWidth(), vh / image_->FullHeight());
+    if (!allowUpscale) z = std::min(z, 1.0);
+    view_.zoom = std::clamp(z, kMinZoom, kMaxZoom);
+    view_.originX = (vw - image_->FullWidth() * view_.zoom) * 0.5;
+    view_.originY = (vh - image_->FullHeight() * view_.zoom) * 0.5;
+    ClampView();
+}
+
+void App::ClampView()
+{
+    if (!image_) return;
+    const double vw = clientW_, vh = clientH_;
+    const double w = image_->FullWidth() * view_.zoom, h = image_->FullHeight() * view_.zoom;
+    view_.originX = w <= vw ? (vw - w) * 0.5 : std::clamp(view_.originX, vw - w, 0.0);
+    view_.originY = h <= vh ? (vh - h) * 0.5 : std::clamp(view_.originY, vh - h, 0.0);
+    if (view_.zoom >= 1.0) {  // pixel-aligned cells for crisp nearest-neighbour
+        view_.originX = std::round(view_.originX);
+        view_.originY = std::round(view_.originY);
+    }
+}
+
+void App::ZoomAt(double z, double cx, double cy)
+{
+    if (!image_) return;
+    z = std::clamp(z, kMinZoom, kMaxZoom);
+    const double ix = (cx - view_.originX) / view_.zoom, iy = (cy - view_.originY) / view_.zoom;
+    view_.zoom = z;
+    view_.originX = cx - ix * z;
+    view_.originY = cy - iy * z;
+    autoFit_ = false;
+    ClampView();
+    Invalidate();
+}
+
+void App::ZoomStep(int dir, double cx, double cy)
+{
+    double z = view_.zoom;
+    if (dir > 0) {
+        for (double l : kLadder) if (l > z * 1.0001) { z = l; break; }
+    } else {
+        for (int i = int(std::size(kLadder)) - 1; i >= 0; --i) if (kLadder[i] < z * 0.9999) { z = kLadder[i]; break; }
+    }
+    ZoomAt(z, cx, cy);
+}
+
+POINT App::ZoomAnchor() const
+{
+    if (mouse_.x >= 0 && mouse_.y >= 0 && mouse_.x < clientW_ && mouse_.y < clientH_) return mouse_;
+    return POINT{LONG(clientW_ / 2), LONG(clientH_ / 2)};
+}
+
+void App::ResetLevels()
+{
+    if (!image_) return;
+    Image& img = *image_;
+    const float nominal = float(img.NominalMax());
+    ComputeStats(img);
+    bool useAuto = levelsMode_ == 1;
+    if (img.type == PixelType::F32 && !useAuto) {
+        // Float data outside [0,1] (raw sensor values, depth, ...) is shown min..max.
+        for (uint32_t c = 0; c < std::min(img.channels, 3u); ++c)
+            if (img.maxV[c] > 1.0f || img.minV[c] < 0.0f) useAuto = true;
+    }
+    float lo = 0, hi = nominal;
+    if (useAuto) {
+        const uint32_t colorCh = img.isGray ? 1 : 3;
+        lo = img.minV[0];
+        hi = img.maxV[0];
+        for (uint32_t c = 1; c < std::min(colorCh, img.channels); ++c) {
+            lo = std::min(lo, img.minV[c]);
+            hi = std::max(hi, img.maxV[c]);
+        }
+        if (hi <= lo) hi = lo + (img.type == PixelType::F32 ? 1e-6f : 1.0f);
+    }
+    for (int c = 0; c < 3; ++c) { view_.lo[c] = lo; view_.hi[c] = hi; }
+    view_.lo[3] = 0;
+    view_.hi[3] = nominal;
+}
+
+bool App::ScreenToImage(int sx, int sy, int& ix, int& iy) const
+{
+    if (!image_ || image_->IsPreview()) return false;
+    ix = int(std::floor((sx + 0.5 - view_.originX) / view_.zoom));
+    iy = int(std::floor((sy + 0.5 - view_.originY) / view_.zoom));
+    return ix >= 0 && iy >= 0 && ix < int(image_->width) && iy < int(image_->height);
+}
+
+// ---------------------------------------------------------------------------------------------- tools
+ImagePtr App::SelectionImage() const
+{
+    if (!image_ || image_->IsPreview()) return nullptr;
+    if (!hasRoi_) return image_;
+    return CropImage(*image_, uint32_t(roiX0_), uint32_t(roiY0_), uint32_t(roiX1_ - roiX0_), uint32_t(roiY1_ - roiY0_));
+}
+
+void App::CopySelection()
+{
+    ImagePtr img = SelectionImage();
+    if (!img) return;
+    std::string err;
+    if (CopyToClipboard(hwnd_, *img, view_, err)) {
+        std::wstring what = img->type == PixelType::U16 ? L"bitmap + 16-bit PNG" : img->type == PixelType::F32 ? L"bitmap" : L"bitmap + PNG";
+        Toast(L"Copied " + std::to_wstring(img->width) + L"×" + std::to_wstring(img->height) + L" (" + what + L")");
+    } else {
+        Toast(L"Copy failed: " + W(err));
+    }
+}
+
+void App::CropToSelection()
+{
+    if (!image_ || !hasRoi_) { Toast(L"Select a region first (right-drag)"); return; }
+    ImagePtr crop = SelectionImage();
+    std::string err;
+    GpuImagePtr gpu = renderer_.Upload(*crop, err);
+    if (!gpu) { Toast(L"Crop failed: " + W(err)); return; }
+    if (!original_) {
+        original_ = image_;
+        originalGpu_ = gpu_;
+    }
+    crop->statsValid = false;
+    image_ = crop;
+    gpu_ = gpu;
+    hasRoi_ = false;
+    autoFit_ = true;
+    AutoFit(true);
+    ResetLevels();
+    UpdateTitle();
+    Toast(L"Cropped to " + std::to_wstring(crop->width) + L"×" + std::to_wstring(crop->height) + L"  (Ctrl+Z to undo, Ctrl+S to save)");
+    Invalidate();
+}
+
+void App::UndoCrop()
+{
+    if (!original_) return;
+    image_ = original_;
+    gpu_ = originalGpu_;
+    original_.reset();
+    originalGpu_.reset();
+    hasRoi_ = false;
+    autoFit_ = true;
+    AutoFit(false);
+    ResetLevels();
+    UpdateTitle();
+    Invalidate();
+}
+
+void App::SaveAs()
+{
+    ImagePtr img = SelectionImage();
+    if (!img) return;
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    IFileSaveDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
+    const COMDLG_FILTERSPEC types[] = {{L"PNG (lossless, 8/16-bit)", L"*.png"}, {L"TIFF (lossless, deflate)", L"*.tif"},
+                                       {L"JPH - HTJ2K lossless", L"*.jph"}};
+    dlg->SetFileTypes(UINT(std::size(types)), types);
+    const bool isFloat = img->type == PixelType::F32;
+    dlg->SetFileTypeIndex(isFloat ? 2 : 1);
+    dlg->SetDefaultExtension(isFloat ? L"tif" : L"png");
+    std::wstring stem = StemOf(currentPath_);
+    if (ExtensionOf(stem).size() && (ExtensionOf(currentPath_) == L"gz" || ExtensionOf(currentPath_) == L"zst")) stem = StemOf(stem);
+    if (hasRoi_) stem += L"_x" + std::to_wstring(roiX0_) + L"_y" + std::to_wstring(roiY0_) + L"_" + std::to_wstring(img->width) + L"x" + std::to_wstring(img->height);
+    else if (original_) stem += L"_crop";
+    dlg->SetFileName(stem.c_str());
+    if (!currentPath_.empty()) {
+        IShellItem* folder = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(DirectoryOf(currentPath_).c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+            dlg->SetFolder(folder);
+            folder->Release();
+        }
+    }
+    if (SUCCEEDED(dlg->Show(hwnd_))) {
+        IShellItem* item = nullptr;
+        PWSTR out = nullptr;
+        UINT typeIndex = 1;
+        dlg->GetFileTypeIndex(&typeIndex);
+        if (SUCCEEDED(dlg->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &out))) {
+            std::wstring path = out;
+            CoTaskMemFree(out);
+            std::wstring ext = ExtensionOf(path);
+            std::string err;
+            bool ok = false;
+            if (ext == L"tif" || ext == L"tiff" || (ext != L"png" && ext != L"jph" && typeIndex == 2)) {
+                ok = EncodeTiff(*img, path, err);
+            } else {
+                Buffer data;
+                ok = (ext == L"jph" || (ext != L"png" && typeIndex == 3)) ? EncodeJph(*img, data, err) : EncodePng(*img, data, err);
+                if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
+            }
+            Toast(ok ? L"Saved " + FileNameOf(path) : L"Save failed: " + W(err), 2500);
+        }
+        if (item) item->Release();
+    }
+    dlg->Release();
+}
+
+void App::OpenDialog()
+{
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
+    std::wstring spec;
+    for (const wchar_t* const* e = SupportedExtensions(); *e; ++e) spec += std::wstring(L"*.") + *e + L";*." + *e + L".gz;";
+    const COMDLG_FILTERSPEC types[] = {{L"Images", spec.c_str()}, {L"All files", L"*.*"}};
+    dlg->SetFileTypes(2, types);
+    if (SUCCEEDED(dlg->Show(hwnd_))) {
+        IShellItem* item = nullptr;
+        PWSTR out = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &out))) {
+            OpenPath(out);
+            CoTaskMemFree(out);
+        }
+        if (item) item->Release();
+    }
+    dlg->Release();
+}
+
+void App::ToggleFullscreen()
+{
+    DWORD style = DWORD(GetWindowLongW(hwnd_, GWL_STYLE));
+    if (!fullscreen_) {
+        MONITORINFO mi{sizeof(mi)};
+        if (GetWindowPlacement(hwnd_, &placement_) && GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) {
+            SetWindowLongW(hwnd_, GWL_STYLE, LONG((style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP));
+            SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            fullscreen_ = true;
+        }
+    } else {
+        SetWindowLongW(hwnd_, GWL_STYLE, LONG((style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW));
+        SetWindowPlacement(hwnd_, &placement_);
+        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        fullscreen_ = false;
+    }
+    if (autoFit_) AutoFit(false);
+    Invalidate();
+}
+
+void App::Toast(const std::wstring& text, double ms)
+{
+    toast_ = text;
+    toastUntil_ = NowMs() + ms;
+    SetTimer(hwnd_, TIMER_TOAST, UINT(ms) + 30, nullptr);
+    Invalidate();
+}
+
+// ---------------------------------------------------------------------------------------------- HUD text
+std::wstring App::StatusLeft() const
+{
+    std::wstring s;
+    if (files_.size() > 1) s += L"[" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]  ";
+    if (!currentPath_.empty()) s += FileNameOf(currentPath_);
+    if (shown_ && shown_->path != currentPath_) s += L"   (loading…)";
+    if (image_) {
+        s += L"   " + std::to_wstring(image_->FullWidth()) + L"×" + std::to_wstring(image_->FullHeight()) + L"  " + TypeText(*image_);
+        if (image_->IsPreview()) s += L"   (preview 1/" + std::to_wstring(image_->scale) + L", decoding full resolution…)";
+        s += L"   " + W(image_->format);
+        if (!image_->decoder.empty()) {
+            wchar_t buf[96];
+            swprintf(buf, 96, L"   %hs %.0f ms", image_->decoder.c_str(), image_->decodeMs + image_->inflateMs);
+            s += buf;
+        }
+    }
+    return s;
+}
+
+std::wstring App::StatusRight() const
+{
+    std::wstring s;
+    int ix, iy;
+    if (image_ && ScreenToImage(mouse_.x, mouse_.y, ix, iy)) {
+        const Image& img = *image_;
+        s += L"(" + std::to_wstring(ix) + L", " + std::to_wstring(iy) + L")  ";
+        if (img.srcChannels <= 2) {
+            s += FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 0));
+            if (img.srcChannels == 2) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1));
+        } else {
+            s += L"R " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 0)) + L"  G " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1)) +
+                 L"  B " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 2));
+            if (img.srcChannels == 4) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 3));
+        }
+        s += L"   ";
+    }
+    if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"×" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
+    static const wchar_t* kCh[] = {L"", L"[R] ", L"[G] ", L"[B] ", L"[A] "};
+    s += kCh[std::min(view_.channelMode, 4u)];
+    if (levelsMode_ == 1 || (image_ && image_->type == PixelType::F32)) {
+        wchar_t buf[64];
+        swprintf(buf, 64, L"[%.4g..%.4g] ", view_.lo[0], view_.hi[0]);
+        s += buf;
+    }
+    wchar_t z[32];
+    swprintf(z, 32, view_.zoom >= 1 ? L"%.0f%%" : L"%.1f%%", view_.zoom * 100);
+    s += z;
+    return s;
+}
+
+std::wstring App::InfoText() const
+{
+    std::wstring s;
+    wchar_t buf[512];
+    s += L"File      " + currentPath_ + L"\n";
+    if (image_) {
+        const Image& img = *image_;
+        swprintf(buf, 512, L"Size      %u × %u   %s   (%u stored ch)\n", img.width, img.height, TypeText(img).c_str(), img.channels);
+        s += buf;
+        s += L"Format    " + W(img.format) + (img.details.empty() ? L"" : L"  -  " + W(img.details)) + L"\n";
+        s += L"Decoder   " + W(img.decoder) + L"\n";
+        swprintf(buf, 512, L"File      %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
+        s += buf;
+        swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
+        s += buf;
+        if (img.statsValid) {
+            if (img.srcChannels <= 2) swprintf(buf, 512, L"Range     %.6g .. %.6g\n", img.minV[0], img.maxV[0]);
+            else swprintf(buf, 512, L"Range     R %.6g..%.6g  G %.6g..%.6g  B %.6g..%.6g\n", img.minV[0], img.maxV[0], img.minV[1], img.maxV[1], img.minV[2], img.maxV[2]);
+            s += buf;
+        }
+        swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], levelsMode_ ? L"auto" : L"full bit depth");
+        s += buf;
+    }
+    swprintf(buf, 512, L"GPU       %hs\n", renderer_.AdapterName().c_str());
+    s += buf;
+    s += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
+    swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
+    s += buf;
+    swprintf(buf, 512, L"Startup   first frame %.0f ms after launch", firstPaintMs_);
+    s += buf;
+    return s;
+}
+
+// ---------------------------------------------------------------------------------------------- render
+bool App::TakeShot()
+{
+    // Waits for the full-resolution image, applies the requested view once, captures, exits.
+    if (!image_ || image_->IsPreview() || !shown_ || !shown_->done) return false;
+    static bool applied = false;
+    if (!applied) {
+        applied = true;
+        view_.channelMode = shot_.channel;
+        levelsMode_ = shot_.autoLevels ? 1 : 0;
+        ResetLevels();
+        showInfo_ = shot_.info;
+        showHelp_ = shot_.help;
+        if (shot_.roi[0] >= 0) {
+            hasRoi_ = true;
+            roiX0_ = shot_.roi[0]; roiY0_ = shot_.roi[1]; roiX1_ = shot_.roi[2]; roiY1_ = shot_.roi[3];
+        }
+        if (shot_.zoom > 0) {
+            const double cx = shot_.cx >= 0 ? shot_.cx : image_->width * 0.5, cy = shot_.cy >= 0 ? shot_.cy : image_->height * 0.5;
+            view_.zoom = shot_.zoom;
+            view_.originX = clientW_ * 0.5 - cx * view_.zoom;
+            view_.originY = clientH_ * 0.5 - cy * view_.zoom;
+            autoFit_ = false;
+            ClampView();
+        }
+        mouse_ = POINT{clientW_ / 2, clientH_ / 2};
+    }
+    return true;
+}
+
+void App::Render()
+{
+    const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot();
+    if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
+    renderer_.BeginFrame(0.105f, 0.108f, 0.118f);
+    if (image_ && gpu_) renderer_.DrawImage(*gpu_, *image_, view_);
+    if (hud_.Begin()) {
+        if (hasRoi_ && image_) {
+            const float x0 = float(view_.originX + roiX0_ * view_.zoom), y0 = float(view_.originY + roiY0_ * view_.zoom);
+            const float x1 = float(view_.originX + roiX1_ * view_.zoom), y1 = float(view_.originY + roiY1_ * view_.zoom);
+            std::wstring label = L"(" + std::to_wstring(roiX0_) + L", " + std::to_wstring(roiY0_) + L")  " +
+                                 std::to_wstring(roiX1_ - roiX0_) + L"×" + std::to_wstring(roiY1_ - roiY0_);
+            hud_.Selection(x0, y0, x1, y1, label);
+        }
+        if (currentPath_.empty()) {
+            hud_.CenterMessage(L"Drop an image here or press Ctrl+O\nF1 for help", false);
+        } else if (shown_ && shown_->path == currentPath_ && !shown_->image) {
+            hud_.CenterMessage(L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error), true);
+        } else if (!image_) {
+            hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
+        }
+        if (showHud_) {
+            hud_.StatusBar(StatusLeft(), StatusRight());
+            if (showInfo_) hud_.Panel(InfoText(), 0, true);
+        }
+        if (showHelp_) hud_.Panel(kHelp, 2, true);
+        const double now = NowMs();
+        if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
+        hud_.End();
+    }
+    if (shooting && gpu_) {
+        if (shot_.copy) CopySelection();
+        std::vector<uint8_t> rgb;
+        UINT w = 0, h = 0;
+        if (renderer_.CaptureBackBuffer(rgb, w, h)) {
+            Image img;
+            img.Allocate(w, h, 3, PixelType::U8, 8);
+            for (size_t i = 0, n = size_t(w) * h; i < n; ++i) {
+                std::memcpy(img.pixels.data() + i * 4, rgb.data() + i * 3, 3);
+                img.pixels.data()[i * 4 + 3] = 255;
+            }
+            Buffer png;
+            std::string err;
+            if (EncodePng(img, png, err)) WriteWholeFile(shot_.out, png.data(), png.size(), err);
+            Log("shot saved: %s", WideToUtf8(shot_.out).c_str());
+        }
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    renderer_.Present();
+}
+
+// ---------------------------------------------------------------------------------------------- input
+void App::OnKey(WPARAM vk)
+{
+    const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    const POINT a = ZoomAnchor();
+    if (ctrl) {
+        switch (vk) {
+        case 'C': if (shift) {
+                      if (!currentPath_.empty() && OpenClipboard(hwnd_)) {
+                          EmptyClipboard();
+                          HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (currentPath_.size() + 1) * sizeof(wchar_t));
+                          if (h) { std::memcpy(GlobalLock(h), currentPath_.c_str(), (currentPath_.size() + 1) * sizeof(wchar_t)); GlobalUnlock(h); SetClipboardData(CF_UNICODETEXT, h); }
+                          CloseClipboard();
+                          Toast(L"Copied path");
+                      }
+                  } else CopySelection();
+                  return;
+        case 'X': CropToSelection(); return;
+        case 'Z': UndoCrop(); return;
+        case 'S': SaveAs(); return;
+        case 'O': OpenDialog(); return;
+        case 'W': PostMessageW(hwnd_, WM_CLOSE, 0, 0); return;
+        case 'A': if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); } return;
+        case '0': case '1': case '2': case '3': case '4': view_.channelMode = uint32_t(vk - '0'); Invalidate(); return;
+        }
+    }
+    switch (vk) {
+    case VK_NEXT: case VK_RIGHT: case VK_SPACE: Navigate(index_ + 1); break;
+    case VK_PRIOR: case VK_LEFT: case VK_BACK: Navigate(index_ - 1); break;
+    case VK_HOME: Navigate(0); break;
+    case VK_END: Navigate(int(files_.size()) - 1); break;
+    case VK_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
+    case VK_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
+    case 'F': case '0': case VK_NUMPAD0: autoFit_ = true; AutoFit(vk == 'F'); Invalidate(); break;
+    case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8':
+        ZoomAt(double(1 << (vk - '1')), a.x, a.y);
+        break;
+    case VK_ADD: case VK_OEM_PLUS: ZoomStep(+1, a.x, a.y); break;
+    case VK_SUBTRACT: case VK_OEM_MINUS: ZoomStep(-1, a.x, a.y); break;
+    case 'C':
+        if (image_) {
+            std::vector<uint32_t> modes{0};
+            if (image_->srcChannels >= 3) { modes.push_back(1); modes.push_back(2); modes.push_back(3); }
+            if (image_->srcChannels == 2 || image_->srcChannels == 4) modes.push_back(4);
+            auto it = std::find(modes.begin(), modes.end(), view_.channelMode);
+            size_t i = it == modes.end() ? 0 : size_t(it - modes.begin());
+            i = shift ? (i + modes.size() - 1) % modes.size() : (i + 1) % modes.size();
+            view_.channelMode = modes[i];
+            static const wchar_t* names[] = {L"Composite", L"Red channel", L"Green channel", L"Blue channel", L"Alpha channel"};
+            Toast(names[view_.channelMode], 900);
+            Invalidate();
+        }
+        break;
+    case 'L':
+        levelsMode_ ^= 1;
+        ResetLevels();
+        Toast(levelsMode_ ? L"Levels: auto (min..max)" : L"Levels: full bit depth", 1100);
+        Invalidate();
+        break;
+    case 'G': view_.grid = !view_.grid; Toast(view_.grid ? L"Pixel grid on" : L"Pixel grid off", 900); Invalidate(); break;
+    case 'V': view_.values = !view_.values; Toast(view_.values ? L"Pixel values on" : L"Pixel values off", 900); Invalidate(); break;
+    case 'S': view_.smooth = !view_.smooth; Toast(view_.smooth ? L"Smooth zoom-out (trilinear)" : L"Nearest neighbour", 1100); Invalidate(); break;
+    case 'I': showInfo_ = !showInfo_; showHud_ = true; Invalidate(); break;
+    case VK_TAB: showHud_ = !showHud_; Invalidate(); break;
+    case 'H': case VK_F1: case VK_OEM_2: showHelp_ = !showHelp_; Invalidate(); break;
+    case VK_F11: case VK_RETURN: ToggleFullscreen(); break;
+    case VK_F5:
+        if (!currentPath_.empty()) {
+            loader_.Evict(currentPath_);
+            shown_.reset();
+            loader_.Request({currentPath_});
+            StartDirScan(currentPath_);
+            Toast(L"Reloading", 700);
+        }
+        break;
+    case VK_ESCAPE:
+        if (showHelp_) showHelp_ = false;
+        else if (hasRoi_) hasRoi_ = false;
+        else if (fullscreen_) ToggleFullscreen();
+        else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        Invalidate();
+        break;
+    }
+}
+
+LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    App* app = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        app = static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+        app->hwnd_ = hwnd;
+    }
+    return app ? app->Handle(msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (g_traceMessages) {
+        const double t0 = MsSinceProcessStart();
+        g_traceMessages = false;
+        LRESULT r = Handle(msg, wp, lp);
+        g_traceMessages = true;
+        Log("  msg 0x%04X took %.1f ms (at %.1f)", msg, MsSinceProcessStart() - t0, t0);
+        return r;
+    }
+    switch (msg) {
+    case WM_PAINT:
+        if (swapReady_) {
+            PAINTSTRUCT ps;
+            BeginPaint(hwnd_, &ps);
+            EndPaint(hwnd_, &ps);
+            Render();
+        } else {
+            GdiPaint();
+        }
+        return 0;
+    case WM_APP_DEVICE:
+        OnDeviceReady(wp != 0);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) {
+            clientW_ = LOWORD(lp);
+            clientH_ = HIWORD(lp);
+            if (swapReady_) renderer_.Resize(LOWORD(lp), HIWORD(lp));
+            if (autoFit_) AutoFit(false);
+            else ClampView();
+            if (swapReady_ && IsWindowVisible(hwnd_)) Render();
+            else Invalidate();
+        }
+        return 0;
+    case WM_DPICHANGED: {
+        const RECT* r = reinterpret_cast<RECT*>(lp);
+        SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        hud_.SetDpiScale(DpiScale());
+        Invalidate();
+        return 0;
+    }
+    case WM_GETMINMAXINFO:
+        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = POINT{320, 240};
+        return 0;
+    case WM_APP_LOADED:
+        OnLoaded();
+        return 0;
+    case WM_APP_DIRLIST: {
+        std::unique_ptr<DirResult> r(reinterpret_cast<DirResult*>(lp));
+        if (DirectoryOf(r->forPath) == DirectoryOf(currentPath_)) {
+            std::vector<std::wstring> list = std::move(r->files);
+            int idx = FindPath(list, currentPath_);
+            if (idx < 0) {
+                list.insert(list.begin(), currentPath_);
+                idx = 0;
+            }
+            files_ = std::move(list);
+            index_ = idx;
+            // Warm up the GPU JPEG 2000 decoder when the folder holds such files (prefetch will use it).
+            for (const auto& f : files_)
+                if (IsJpeg2000Name(f)) { nvj2k::StartInit(); break; }
+            RequestAround();
+            UpdateTitle();
+            Invalidate();
+        }
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == TIMER_TOAST) {
+            KillTimer(hwnd_, TIMER_TOAST);
+            Invalidate();
+        }
+        return 0;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN) break;
+        OnKey(wp);
+        return 0;
+    case WM_MOUSEWHEEL: {
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd_, &p);
+        wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
+        const bool ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0, shift = (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0;
+        while (std::abs(wheelAccum_) >= WHEEL_DELTA) {
+            const int dir = wheelAccum_ > 0 ? 1 : -1;
+            wheelAccum_ -= dir * WHEEL_DELTA;
+            if (shift) Navigate(index_ - dir);
+            else if (ctrl) ZoomAt(view_.zoom * (dir > 0 ? 1.1 : 1 / 1.1), p.x, p.y);
+            else ZoomStep(dir, p.x, p.y);
+        }
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN: {
+        SetFocus(hwnd_);
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT);
+        dragStart_ = POINT{x, y};
+        SetCapture(hwnd_);
+        if (select && image_ && !Preview()) {
+            int ix, iy;
+            ScreenToImage(x, y, ix, iy);
+            roiAx_ = std::clamp(ix, 0, int(image_->width) - 1);
+            roiAy_ = std::clamp(iy, 0, int(image_->height) - 1);
+            selecting_ = true;
+            hasRoi_ = false;
+        } else {
+            panning_ = true;
+            dragOriginX_ = view_.originX;
+            dragOriginY_ = view_.originY;
+        }
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        mouse_ = POINT{x, y};
+        if (panning_) {
+            view_.originX = dragOriginX_ + (x - dragStart_.x);
+            view_.originY = dragOriginY_ + (y - dragStart_.y);
+            ClampView();
+        } else if (selecting_ && image_) {
+            int ix, iy;
+            ScreenToImage(x, y, ix, iy);
+            ix = std::clamp(ix, 0, int(image_->width) - 1);
+            iy = std::clamp(iy, 0, int(image_->height) - 1);
+            if (std::abs(x - dragStart_.x) > 2 || std::abs(y - dragStart_.y) > 2) {
+                hasRoi_ = true;
+                roiX0_ = std::min(roiAx_, ix);
+                roiY0_ = std::min(roiAy_, iy);
+                roiX1_ = std::max(roiAx_, ix) + 1;
+                roiY1_ = std::max(roiAy_, iy) + 1;
+            }
+        }
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+        TrackMouseEvent(&tme);
+        Invalidate();
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        mouse_ = POINT{-1, -1};
+        Invalidate();
+        return 0;
+    case WM_LBUTTONUP:
+    case WM_RBUTTONUP:
+        if (panning_ || selecting_) {
+            panning_ = selecting_ = false;
+            ReleaseCapture();
+            Invalidate();
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        panning_ = selecting_ = false;
+        return 0;
+    case WM_LBUTTONDBLCLK:
+        ToggleFullscreen();
+        return 0;
+    case WM_MBUTTONDOWN: {
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, x, y);
+        else { autoFit_ = true; AutoFit(false); Invalidate(); }
+        return 0;
+    }
+    case WM_XBUTTONDOWN:
+        Navigate(index_ + (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1));
+        return TRUE;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            SetCursor(LoadCursorW(nullptr, panning_ ? IDC_SIZEALL : (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
+            return TRUE;
+        }
+        break;
+    case WM_DROPFILES: {
+        HDROP drop = reinterpret_cast<HDROP>(wp);
+        wchar_t file[MAX_PATH * 4];
+        if (DragQueryFileW(drop, 0, file, UINT(std::size(file)))) OpenPath(file);
+        DragFinish(drop);
+        return 0;
+    }
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+} // namespace deneb

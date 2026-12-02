@@ -1,0 +1,68 @@
+#pragma once
+// Small shared helpers: timing, file I/O into raw buffers, string conversion, a parallel-for pool.
+#include <cstdint>
+#include <cstddef>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+
+namespace deneb {
+
+// Monotonic milliseconds (QPC).
+double NowMs();
+// Milliseconds since this process was created (GetProcessTimes), for startup measurements.
+double MsSinceProcessStart();
+
+// Uninitialised byte buffer (std::vector would zero-fill tens of MB for nothing).
+class Buffer {
+public:
+    Buffer() = default;
+    explicit Buffer(size_t n) { Resize(n); }
+    void Resize(size_t n)
+    {
+        if (n > cap_) { p_.reset(new uint8_t[n]); cap_ = n; }
+        n_ = n;
+    }
+    void Clear() { p_.reset(); n_ = cap_ = 0; }
+    uint8_t* data() { return p_.get(); }
+    const uint8_t* data() const { return p_.get(); }
+    size_t size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+private:
+    std::unique_ptr<uint8_t[]> p_;
+    size_t n_ = 0, cap_ = 0;
+};
+
+bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err);
+bool WriteWholeFile(const std::wstring& path, const void* data, size_t n, std::string& err);
+
+std::wstring Utf8ToWide(std::string_view s);
+std::string WideToUtf8(std::wstring_view s);
+std::wstring ToLower(std::wstring s);
+// Lower-case extension without the dot ("jph"), of the last component only.
+std::wstring ExtensionOf(const std::wstring& path);
+std::wstring FileNameOf(const std::wstring& path);
+std::wstring DirectoryOf(const std::wstring& path);
+std::wstring StemOf(const std::wstring& path);
+std::string Format(const char* fmt, ...);
+
+// Runs fn(i) for i in [0, n) on a shared worker pool (calling thread participates).
+void ParallelFor(size_t n, const std::function<void(size_t)>& fn);
+// Splits [0, total) into roughly equal chunks of at least minChunk and runs fn(begin, end) in parallel.
+void ParallelRange(size_t total, size_t minChunk, const std::function<void(size_t, size_t)>& fn);
+unsigned HardwareThreads();
+
+// Optional timing/diagnostic log (enabled by --log or DENEB_LOG=1): %TEMP%\deneb.log
+void EnableLog(bool on);
+bool LogEnabled();
+void Log(const char* fmt, ...);
+
+inline uint16_t BSwap16(uint16_t v) { return uint16_t((v >> 8) | (v << 8)); }
+inline uint32_t ReadBE32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; }
+inline uint16_t ReadBE16(const uint8_t* p) { return uint16_t((p[0] << 8) | p[1]); }
+inline uint32_t ReadLE32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
+inline uint16_t ReadLE16(const uint8_t* p) { uint16_t v; std::memcpy(&v, p, 2); return v; }
+
+} // namespace deneb

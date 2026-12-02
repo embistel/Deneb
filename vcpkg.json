@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "deneb",
+  "version-string": "1.0.0",
+  "description": "Deneb - fast GPU image viewer for Luciora (HTJ2K/JPH, JP2, JXL, AVIF, HEIC, ...)",
+  "builtin-baseline": "2f1d605400c8727cc00c15797aba796c88ccd523",
+  "dependencies": [
+    "openjph",
+    "openjpeg",
+    "libjxl",
+    { "name": "libavif", "features": [ "dav1d" ] },
+    { "name": "libheif", "default-features": false },
+    "libwebp",
+    "libjpeg-turbo",
+    "libspng",
+    { "name": "tiff", "features": [ "jpeg", "lzma", "zip", "zstd", "webp", "libdeflate" ] },
+    "charls",
+    "tinyexr",
+    "stb",
+    "libdeflate",
+    "zstd",
+    "zlib"
+  ]
+}

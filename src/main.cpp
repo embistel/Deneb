@@ -1,0 +1,97 @@
+// Deneb - fast GPU image viewer for Luciora.
+//   Deneb.exe <image>          open an image (double-click target)
+//   Deneb.exe --register       per-user file associations (HKCU)
+//   Deneb.exe --unregister     remove them
+//   --log                      write timings to %TEMP%\deneb.log (also DENEB_LOG=1)
+#include "app.h"
+#include "shell.h"
+#include "util.h"
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+using namespace deneb;
+
+// Minimal CommandLineToArgvW (quotes + backslash rules) so shell32.dll is not loaded at start-up.
+static std::vector<std::wstring> SplitCommandLine(const wchar_t* cl)
+{
+    constexpr wchar_t kBackslash = 0x5C, kQuote = 0x22, kTab = 0x09;
+    std::vector<std::wstring> args;
+    const wchar_t* p = cl;
+    while (*p) {
+        while (*p == L' ' || *p == kTab) ++p;
+        if (!*p) break;
+        std::wstring a;
+        bool quoted = false;
+        while (*p && (quoted || (*p != L' ' && *p != kTab))) {
+            if (*p == kBackslash) {
+                size_t n = 0;
+                while (*p == kBackslash) { ++n; ++p; }
+                if (*p == kQuote) {
+                    a.append(n / 2, kBackslash);
+                    if (n % 2) { a += kQuote; ++p; }
+                } else {
+                    a.append(n, kBackslash);
+                }
+            } else if (*p == kQuote) {
+                if (quoted && p[1] == kQuote) { a += kQuote; p += 2; continue; }
+                quoted = !quoted;
+                ++p;
+            } else {
+                a += *p++;
+            }
+        }
+        args.push_back(std::move(a));
+    }
+    return args;
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+    const std::vector<std::wstring> argv = SplitCommandLine(GetCommandLineW());
+    const int argc = int(argv.size());
+    std::wstring path;
+    bool log = false;
+    ShotOptions shot;
+    const char* env = std::getenv("DENEB_LOG");
+    if (env && *env && *env != '0') log = true;
+    for (int i = 1; i < argc; ++i) {
+        std::wstring a = argv[i];
+        if (a == L"--register" || a == L"--unregister") {
+            std::wstring report;
+            bool ok = a == L"--register" ? RegisterShell(report) : UnregisterShell(report);
+            MessageBoxW(nullptr, report.c_str(), L"Deneb", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
+            return ok ? 0 : 1;
+        }
+        if (a == L"--log") { log = true; continue; }
+        auto next = [&]() -> std::wstring { return i + 1 < argc ? argv[++i] : std::wstring(); };
+        if (a == L"--shot") { shot.out = next(); continue; }
+        if (a == L"--size") { std::wstring v = next(); swscanf(v.c_str(), L"%dx%d", &shot.width, &shot.height); continue; }
+        if (a == L"--zoom") { shot.zoom = _wtof(next().c_str()); continue; }
+        if (a == L"--at") { std::wstring v = next(); swscanf(v.c_str(), L"%lf,%lf", &shot.cx, &shot.cy); continue; }
+        if (a == L"--channel") { shot.channel = uint32_t(_wtoi(next().c_str())); continue; }
+        if (a == L"--auto-levels") { shot.autoLevels = true; continue; }
+        if (a == L"--info") { shot.info = true; continue; }
+        if (a == L"--help-overlay") { shot.help = true; continue; }
+        if (a == L"--copy") { shot.copy = true; continue; }
+        if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
+        if (!a.empty() && a[0] != L'-' && path.empty()) path = a;
+    }
+    EnableLog(log);
+    if (!path.empty()) {
+        wchar_t full[MAX_PATH * 4];
+        DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr);
+        if (n && n < std::size(full)) path.assign(full, n);
+    }
+    static App app;  // static: the process terminates without running destructors
+    if (!shot.out.empty()) {
+        wchar_t full[MAX_PATH * 4];
+        DWORD n = GetFullPathNameW(shot.out.c_str(), DWORD(std::size(full)), full, nullptr);
+        if (n && n < std::size(full)) shot.out.assign(full, n);
+    }
+    return app.Run(path, shot);
+}

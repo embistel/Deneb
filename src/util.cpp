@@ -1,0 +1,276 @@
+#include "util.h"
+
+#include <windows.h>
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace deneb {
+
+double NowMs()
+{
+    static const double s_freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return double(f.QuadPart); }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return double(c.QuadPart) * 1000.0 / s_freq;
+}
+
+double MsSinceProcessStart()
+{
+    FILETIME create, exit, kernel, user, now;
+    if (!GetProcessTimes(GetCurrentProcess(), &create, &exit, &kernel, &user)) return 0;
+    GetSystemTimePreciseAsFileTime(&now);
+    ULARGE_INTEGER a{}, b{};
+    a.LowPart = create.dwLowDateTime; a.HighPart = create.dwHighDateTime;
+    b.LowPart = now.dwLowDateTime; b.HighPart = now.dwHighDateTime;
+    return double(b.QuadPart - a.QuadPart) / 10000.0;
+}
+
+bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        err = Format("cannot open file (error %lu)", GetLastError());
+        return false;
+    }
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(h, &size) || size.QuadPart < 0 || uint64_t(size.QuadPart) > (uint64_t(1) << 36)) {
+        CloseHandle(h);
+        err = "cannot get file size";
+        return false;
+    }
+    out.Resize(size_t(size.QuadPart));
+    size_t done = 0;
+    while (done < out.size()) {
+        DWORD chunk = DWORD(std::min<size_t>(out.size() - done, size_t(1) << 30)), got = 0;
+        if (!ReadFile(h, out.data() + done, chunk, &got, nullptr) || got == 0) {
+            CloseHandle(h);
+            err = Format("read failed (error %lu)", GetLastError());
+            return false;
+        }
+        done += got;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+bool WriteWholeFile(const std::wstring& path, const void* data, size_t n, std::string& err)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        err = Format("cannot create file (error %lu)", GetLastError());
+        return false;
+    }
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    size_t done = 0;
+    while (done < n) {
+        DWORD chunk = DWORD(std::min<size_t>(n - done, size_t(1) << 30)), put = 0;
+        if (!WriteFile(h, p + done, chunk, &put, nullptr) || put == 0) {
+            CloseHandle(h);
+            err = Format("write failed (error %lu)", GetLastError());
+            return false;
+        }
+        done += put;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+std::wstring Utf8ToWide(std::string_view s)
+{
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+    std::wstring w(size_t(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
+    return w;
+}
+
+std::string WideToUtf8(std::wstring_view s)
+{
+    if (s.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
+    std::string r(size_t(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), r.data(), n, nullptr, nullptr);
+    return r;
+}
+
+std::wstring ToLower(std::wstring s)
+{
+    if (!s.empty()) CharLowerBuffW(s.data(), DWORD(s.size()));
+    return s;
+}
+
+std::wstring FileNameOf(const std::wstring& path)
+{
+    size_t p = path.find_last_of(L"\\/");
+    return p == std::wstring::npos ? path : path.substr(p + 1);
+}
+
+std::wstring DirectoryOf(const std::wstring& path)
+{
+    size_t p = path.find_last_of(L"\\/");
+    return p == std::wstring::npos ? std::wstring() : path.substr(0, p);
+}
+
+std::wstring ExtensionOf(const std::wstring& path)
+{
+    std::wstring name = FileNameOf(path);
+    size_t p = name.find_last_of(L'.');
+    return p == std::wstring::npos ? std::wstring() : ToLower(name.substr(p + 1));
+}
+
+std::wstring StemOf(const std::wstring& path)
+{
+    std::wstring name = FileNameOf(path);
+    size_t p = name.find_last_of(L'.');
+    return p == std::wstring::npos ? name : name.substr(0, p);
+}
+
+std::string Format(const char* fmt, ...)
+{
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n < 0) return {};
+    if (size_t(n) < sizeof(buf)) return std::string(buf, size_t(n));
+    std::string s(size_t(n), '\0');
+    va_start(ap, fmt);
+    vsnprintf(s.data(), size_t(n) + 1, fmt, ap);
+    va_end(ap);
+    return s;
+}
+
+// ------------------------------------------------------------------ parallel pool
+namespace {
+class Pool {
+public:
+    Pool()
+    {
+        unsigned n = std::max(1u, std::min(HardwareThreads(), 32u) - 1);
+        for (unsigned i = 0; i < n; ++i) threads_.emplace_back([this] { Run(); });
+    }
+    ~Pool()
+    {
+        { std::lock_guard lk(m_); stop_ = true; }
+        cv_.notify_all();
+        for (auto& t : threads_) t.join();
+    }
+    size_t Workers() const { return threads_.size(); }
+    void Submit(std::function<void()> f)
+    {
+        { std::lock_guard lk(m_); q_.push_back(std::move(f)); }
+        cv_.notify_one();
+    }
+private:
+    void Run()
+    {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        for (;;) {
+            std::function<void()> f;
+            {
+                std::unique_lock lk(m_);
+                cv_.wait(lk, [this] { return stop_ || !q_.empty(); });
+                if (stop_ && q_.empty()) return;
+                f = std::move(q_.front());
+                q_.pop_front();
+            }
+            f();
+        }
+    }
+    std::vector<std::thread> threads_;
+    std::deque<std::function<void()>> q_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+};
+Pool& GetPool() { static Pool s_pool; return s_pool; }
+}
+
+unsigned HardwareThreads()
+{
+    static const unsigned s_n = [] {
+        DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        return n ? unsigned(n) : std::max(1u, std::thread::hardware_concurrency());
+    }();
+    return s_n;
+}
+
+void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
+{
+    if (n == 0) return;
+    if (n == 1) { fn(0); return; }
+    Pool& pool = GetPool();
+    struct Shared {
+        std::atomic<size_t> next{0};
+        std::atomic<size_t> done{0};
+        std::mutex m;
+        std::condition_variable cv;
+    };
+    auto sh = std::make_shared<Shared>();
+    const size_t helpers = std::min(n - 1, pool.Workers());
+    auto work = [sh, n, &fn] {
+        size_t i;
+        while ((i = sh->next.fetch_add(1)) < n) {
+            fn(i);
+            if (sh->done.fetch_add(1) + 1 == n) {
+                std::lock_guard lk(sh->m);
+                sh->cv.notify_all();
+            }
+        }
+    };
+    for (size_t h = 0; h < helpers; ++h) pool.Submit(work);
+    work();
+    std::unique_lock lk(sh->m);
+    sh->cv.wait(lk, [&] { return sh->done.load() == n; });
+}
+
+void ParallelRange(size_t total, size_t minChunk, const std::function<void(size_t, size_t)>& fn)
+{
+    if (total == 0) return;
+    size_t chunks = std::min<size_t>(std::max<size_t>(1, total / std::max<size_t>(1, minChunk)), size_t(HardwareThreads()) * 2);
+    if (chunks <= 1) { fn(0, total); return; }
+    size_t step = (total + chunks - 1) / chunks;
+    ParallelFor(chunks, [&](size_t c) {
+        size_t b = c * step, e = std::min(total, b + step);
+        if (b < e) fn(b, e);
+    });
+}
+
+// ------------------------------------------------------------------ log
+namespace {
+std::atomic<bool> g_log{false};
+std::mutex g_logMutex;
+}
+void EnableLog(bool on) { g_log = on; }
+bool LogEnabled() { return g_log; }
+void Log(const char* fmt, ...)
+{
+    if (!g_log) return;
+    char buf[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    std::lock_guard lk(g_logMutex);
+    wchar_t tmp[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    if (!n) return;
+    std::wstring path = std::wstring(tmp) + L"deneb.log";
+    FILE* f = _wfopen(path.c_str(), L"a");
+    if (!f) return;
+    fprintf(f, "[%9.1f ms] %s\n", MsSinceProcessStart(), buf);
+    fclose(f);
+    OutputDebugStringA(buf);
+    OutputDebugStringA("\n");
+}
+
+} // namespace deneb

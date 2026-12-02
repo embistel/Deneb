@@ -1,0 +1,254 @@
+// deneb-cli: headless decoder front-end for testing and benchmarking.
+//   deneb-cli info <file>...                 format, size, type, decoder, timings
+//   deneb-cli hash <file>...                 SHA-256 of the packed native pixels (compare with reference decoders)
+//   deneb-cli bench <file> [n] [--cpu|--gpu] decode n times, print min/avg
+//   deneb-cli selftest <dir>                 decode every supported file in a folder
+//   deneb-cli dump <file> <out.raw>          write packed native pixels
+//   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests)
+#include "codec/codec.h"
+#include "codec/nvj2k.h"
+#include "dirlist.h"
+
+#include <windows.h>
+#include <bcrypt.h>
+#include <charls/charls.h>
+#include <jxl/encode.h>
+#include <jxl/thread_parallel_runner.h>
+#include <tinyexr.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace deneb;
+
+namespace {
+std::vector<uint8_t> Packed(const Image& img)
+{
+    const uint32_t oc = img.srcChannels == 3 ? 3 : img.channels;
+    const size_t bps = BytesPerSample(img.type);
+    std::vector<uint8_t> out(size_t(img.width) * img.height * oc * bps);
+    for (uint32_t y = 0; y < img.height; ++y) {
+        const uint8_t* s = img.Row(y);
+        uint8_t* d = out.data() + size_t(y) * img.width * oc * bps;
+        if (oc == img.channels) { std::memcpy(d, s, img.RowBytes()); continue; }
+        for (uint32_t x = 0; x < img.width; ++x) std::memcpy(d + size_t(x) * oc * bps, s + size_t(x) * img.channels * bps, oc * bps);
+    }
+    return out;
+}
+
+std::string Sha256(const std::vector<uint8_t>& data)
+{
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    uint8_t digest[32] = {};
+    BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+    BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0);
+    BCryptHashData(h, const_cast<PUCHAR>(data.data()), ULONG(data.size()), 0);
+    BCryptFinishHash(h, digest, 32, 0);
+    BCryptDestroyHash(h);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    std::string s;
+    for (uint8_t b : digest) s += Format("%02x", b);
+    return s;
+}
+
+const char* TypeName(PixelType t) { return t == PixelType::U8 ? "u8" : t == PixelType::U16 ? "u16" : "f32"; }
+
+// ---- test encoders (round-trip corpus for formats Pillow/OpenCV cannot write here)
+bool TestEncodeJxl(const Image& img, Buffer& out, bool lossy, std::string& err)
+{
+    if (img.type == PixelType::F32) { err = "float not supported"; return false; }
+    const std::vector<uint8_t> px = Packed(img);
+    const uint32_t oc = img.srcChannels == 3 ? 3 : img.channels;
+    JxlEncoder* enc = JxlEncoderCreate(nullptr);
+    void* runner = JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads());
+    JxlEncoderSetParallelRunner(enc, JxlThreadParallelRunner, runner);
+    JxlBasicInfo info;
+    JxlEncoderInitBasicInfo(&info);
+    info.xsize = img.width;
+    info.ysize = img.height;
+    info.bits_per_sample = img.type == PixelType::U8 ? 8 : img.bitDepth;
+    info.num_color_channels = img.isGray ? 1 : 3;
+    const bool alpha = img.srcChannels == 2 || img.srcChannels == 4;
+    info.num_extra_channels = alpha ? 1 : 0;
+    info.alpha_bits = alpha ? info.bits_per_sample : 0;
+    info.uses_original_profile = lossy ? JXL_FALSE : JXL_TRUE;
+    bool ok = JxlEncoderSetBasicInfo(enc, &info) == JXL_ENC_SUCCESS;
+    JxlColorEncoding ce;
+    JxlColorEncodingSetToSRGB(&ce, img.isGray ? JXL_TRUE : JXL_FALSE);
+    ok = ok && JxlEncoderSetColorEncoding(enc, &ce) == JXL_ENC_SUCCESS;
+    JxlEncoderFrameSettings* fs = JxlEncoderFrameSettingsCreate(enc, nullptr);
+    if (lossy) JxlEncoderSetFrameDistance(fs, 1.0f);
+    else JxlEncoderSetFrameLossless(fs, JXL_TRUE);
+    JxlBitDepth bd{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
+    JxlEncoderSetFrameBitDepth(fs, &bd);
+    JxlPixelFormat pf{oc, img.type == PixelType::U8 ? JXL_TYPE_UINT8 : JXL_TYPE_UINT16, JXL_NATIVE_ENDIAN, 0};
+    ok = ok && JxlEncoderAddImageFrame(fs, &pf, px.data(), px.size()) == JXL_ENC_SUCCESS;
+    JxlEncoderCloseInput(enc);
+    std::vector<uint8_t> buf(1 << 20);
+    size_t used = 0;
+    JxlEncoderStatus st = JXL_ENC_NEED_MORE_OUTPUT;
+    while (ok && st == JXL_ENC_NEED_MORE_OUTPUT) {
+        uint8_t* next = buf.data() + used;
+        size_t avail = buf.size() - used;
+        st = JxlEncoderProcessOutput(enc, &next, &avail);
+        used = size_t(next - buf.data());
+        if (st == JXL_ENC_NEED_MORE_OUTPUT) buf.resize(buf.size() * 2);
+    }
+    ok = ok && st == JXL_ENC_SUCCESS;
+    JxlEncoderDestroy(enc);
+    JxlThreadParallelRunnerDestroy(runner);
+    if (!ok) { err = "libjxl encode failed"; return false; }
+    out.Resize(used);
+    std::memcpy(out.data(), buf.data(), used);
+    return true;
+}
+
+bool TestEncodeJls(const Image& img, Buffer& out, std::string& err)
+{
+    if (img.type == PixelType::F32) { err = "float not supported"; return false; }
+    try {
+        const std::vector<uint8_t> px = Packed(img);
+        const uint32_t oc = img.srcChannels == 3 ? 3 : img.channels;
+        charls::jpegls_encoder enc;
+        enc.frame_info({img.width, img.height, int32_t(img.type == PixelType::U8 ? 8 : img.bitDepth), int32_t(oc)});
+        if (oc > 1) enc.interleave_mode(charls::interleave_mode::sample);
+        std::vector<uint8_t> dst(enc.estimated_destination_size());
+        enc.destination(dst);
+        const size_t n = enc.encode(px);
+        out.Resize(n);
+        std::memcpy(out.data(), dst.data(), n);
+        return true;
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
+}
+
+bool TestEncodeExr(const Image& img, Buffer& out, std::string& err)
+{
+    std::vector<float> rgba(size_t(img.width) * img.height * 4);
+    for (uint32_t y = 0; y < img.height; ++y)
+        for (uint32_t x = 0; x < img.width; ++x)
+            for (uint32_t c = 0; c < 4; ++c) {
+                const uint32_t sc = img.channels == 1 ? 0 : img.channels == 2 ? (c == 3 ? 1 : 0) : c;
+                const double v = c == 3 && (img.channels == 1) ? img.NominalMax() : img.Sample(x, y, sc);
+                rgba[(size_t(y) * img.width + x) * 4 + c] = float(v / (img.type == PixelType::F32 ? 1.0 : img.NominalMax()));
+            }
+    unsigned char* mem = nullptr;
+    const char* e = nullptr;
+    size_t n = SaveEXRToMemory(rgba.data(), int(img.width), int(img.height), 4, 0, &mem, &e);
+    if (!n) { err = e ? e : "EXR encode failed"; return false; }
+    out.Resize(n);
+    std::memcpy(out.data(), mem, n);
+    free(mem);
+    return true;
+}
+
+void PrintInfo(const std::wstring& path, const Image& img)
+{
+    printf("%s\t%ux%u\tch=%u\t%s\tbits=%u\t%s\t%s\t[%s]\tread=%.1f inflate=%.1f decode=%.1f ms\trange=%g..%g\n",
+        WideToUtf8(FileNameOf(path)).c_str(), img.width, img.height, img.srcChannels, TypeName(img.type), img.bitDepth,
+        img.format.c_str(), img.decoder.c_str(), img.details.c_str(), img.readMs, img.inflateMs, img.decodeMs, img.minV[0], img.maxV[0]);
+}
+}
+
+int wmain(int argc, wchar_t** argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "usage: deneb-cli info|hash|bench|selftest|dump|encode ...\n");
+        return 2;
+    }
+    const std::wstring cmd = argv[1];
+    DecodeOptions opt;
+    for (int i = 2; i < argc; ++i) {
+        if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = CpuGpu::ForceCpu;
+        if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = CpuGpu::ForceGpu;
+        if (!wcscmp(argv[i], L"--log")) EnableLog(true);
+    }
+    auto files = [&](int from) {
+        std::vector<std::wstring> v;
+        for (int i = from; i < argc; ++i)
+            if (argv[i][0] != L'-') v.push_back(argv[i]);
+        return v;
+    };
+    int failures = 0;
+    if (cmd == L"info" || cmd == L"hash") {
+        for (const auto& f : files(2)) {
+            std::string err;
+            ImagePtr img = DecodeFile(f, err, opt);
+            if (!img) { printf("FAIL\t%s\t%s\n", WideToUtf8(FileNameOf(f)).c_str(), err.c_str()); ++failures; continue; }
+            if (cmd == L"hash") printf("%s\t%s\t%ux%ux%u\t%s\n", Sha256(Packed(*img)).c_str(), WideToUtf8(FileNameOf(f)).c_str(), img->width, img->height, img->srcChannels == 3 ? 3 : img->channels, TypeName(img->type));
+            else PrintInfo(f, *img);
+        }
+    } else if (cmd == L"bench") {
+        auto fl = files(2);
+        if (fl.empty()) return 2;
+        int n = fl.size() > 1 ? _wtoi(fl[1].c_str()) : 10;
+        n = std::max(1, n);
+        if (opt.j2kPath == CpuGpu::ForceGpu) { nvj2k::StartInit(); nvj2k::WaitReady(30000); printf("GPU: %s\n", nvj2k::StatusText().c_str()); }
+        double best = 1e30, sum = 0, bestDecode = 1e30, bestInflate = 1e30;
+        ImagePtr last;
+        for (int i = 0; i < n; ++i) {
+            std::string err;
+            const double t0 = NowMs();
+            ImagePtr img = DecodeFile(fl[0], err, opt);
+            const double t = NowMs() - t0;
+            if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
+            best = std::min(best, t);
+            bestDecode = std::min(bestDecode, img->decodeMs);
+            bestInflate = std::min(bestInflate, img->inflateMs);
+            sum += t;
+            last = img;
+            printf("  run %d: %.1f ms (read %.1f, inflate %.1f, decode %.1f) %s\n", i + 1, t, img->readMs, img->inflateMs, img->decodeMs, img->decoder.c_str());
+        }
+        PrintInfo(fl[0], *last);
+        printf("best %.1f ms (decode %.1f, inflate %.1f), avg %.1f ms, %.0f MPix/s\n", best, bestDecode, bestInflate, sum / n,
+            double(last->width) * last->height / 1e6 / (best / 1000));
+    } else if (cmd == L"selftest") {
+        auto list = ListImages(argv[2]);
+        for (const auto& f : list) {
+            std::string err;
+            ImagePtr img = DecodeFile(f, err, opt);
+            if (!img) { printf("FAIL\t%s\t%s\n", WideToUtf8(FileNameOf(f)).c_str(), err.c_str()); ++failures; continue; }
+            printf("OK\t%s\t", Sha256(Packed(*img)).substr(0, 16).c_str());
+            PrintInfo(f, *img);
+        }
+        printf("%zu files, %d failures\n", list.size(), failures);
+    } else if (cmd == L"dump" && argc >= 4) {
+        std::string err;
+        ImagePtr img = DecodeFile(argv[2], err, opt);
+        if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
+        auto p = Packed(*img);
+        if (!WriteWholeFile(argv[3], p.data(), p.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+        PrintInfo(argv[2], *img);
+    } else if (cmd == L"encode" && argc >= 4) {
+        std::string err;
+        ImagePtr img = DecodeFile(argv[2], err, opt);
+        if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
+        std::wstring out = argv[3], ext = ExtensionOf(out);
+        bool ok;
+        if (ext == L"tif" || ext == L"tiff") ok = EncodeTiff(*img, out, err);
+        else if (ext == L"jxl" || ext == L"jls" || ext == L"exr") {
+            Buffer b;
+            bool lossy = false;
+            for (int i = 4; i < argc; ++i) lossy |= !wcscmp(argv[i], L"--lossy");
+            ok = ext == L"jxl" ? TestEncodeJxl(*img, b, lossy, err) : ext == L"jls" ? TestEncodeJls(*img, b, err) : TestEncodeExr(*img, b, err);
+            if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);
+        } else {
+            Buffer b;
+            ok = ext == L"jph" ? EncodeJph(*img, b, err) : EncodePng(*img, b, err);
+            if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);
+        }
+        printf(ok ? "OK\n" : "FAIL %s\n", err.c_str());
+        return ok ? 0 : 1;
+    } else {
+        fprintf(stderr, "unknown command\n");
+        return 2;
+    }
+    fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), failures ? 1 : 0);
+    return failures ? 1 : 0;
+}

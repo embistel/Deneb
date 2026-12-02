@@ -1,0 +1,30 @@
+#include <winres.h>
+
+1 ICON "deneb.ico"
+1 RT_MANIFEST "deneb.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Luciora"
+            VALUE "FileDescription", "Deneb image viewer"
+            VALUE "FileVersion", "1.0.0"
+            VALUE "InternalName", "Deneb"
+            VALUE "OriginalFilename", "Deneb.exe"
+            VALUE "ProductName", "Deneb"
+            VALUE "ProductVersion", "1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

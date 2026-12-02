@@ -1,0 +1,176 @@
+cmake_minimum_required(VERSION 3.25)
+
+# vcpkg (manifest mode): static libs + static CRT, release only. See triplets/x64-windows-deneb.cmake.
+set(VCPKG_TARGET_TRIPLET "x64-windows-deneb" CACHE STRING "")
+set(VCPKG_HOST_TRIPLET "x64-windows" CACHE STRING "")
+set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/triplets" CACHE STRING "")
+set(VCPKG_INSTALLED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/vcpkg_installed" CACHE STRING "")
+if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
+    set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
+endif()
+
+project(Deneb VERSION 1.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # vcpkg libs are /MT release
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+# ---------------------------------------------------------------- codecs
+find_package(openjph CONFIG REQUIRED)
+find_package(OpenJPEG CONFIG REQUIRED)
+# libjxl ships only pkg-config files; link its static libs directly.
+foreach(lib jxl jxl_threads jxl_cms hwy brotlidec brotlienc brotlicommon lcms2)
+    find_library(DENEB_LIB_${lib} NAMES ${lib} REQUIRED)
+    list(APPEND DENEB_JXL_LIBS ${DENEB_LIB_${lib}})
+endforeach()
+add_library(deneb_jxl INTERFACE)
+target_link_libraries(deneb_jxl INTERFACE ${DENEB_JXL_LIBS})
+target_compile_definitions(deneb_jxl INTERFACE JXL_STATIC_DEFINE JXL_THREADS_STATIC_DEFINE JXL_CMS_STATIC_DEFINE)
+find_package(libavif CONFIG REQUIRED)
+find_package(libheif CONFIG REQUIRED)
+find_package(WebP CONFIG REQUIRED)
+find_package(libjpeg-turbo CONFIG REQUIRED)
+find_package(SPNG CONFIG REQUIRED)
+find_package(TIFF REQUIRED)
+find_package(charls CONFIG REQUIRED)
+find_package(tinyexr CONFIG REQUIRED)
+find_package(Stb REQUIRED)
+find_package(libdeflate CONFIG REQUIRED)
+find_package(zstd CONFIG REQUIRED)
+find_package(ZLIB REQUIRED)
+
+# ---------------------------------------------------------------- nvJPEG2000 (optional GPU HTJ2K/J2K decode)
+set(DENEB_NVJPEG2K_ROOT "$ENV{DENEB_NVJPEG2K_ROOT}" CACHE PATH "nvJPEG2000 SDK root (CUDA 13 build)")
+if(NOT DENEB_NVJPEG2K_ROOT AND DEFINED ENV{LUCIORA_NVJPEG2K_ROOT})
+    set(DENEB_NVJPEG2K_ROOT "$ENV{LUCIORA_NVJPEG2K_ROOT}" CACHE PATH "" FORCE)
+endif()
+if(NOT DENEB_NVJPEG2K_ROOT AND EXISTS "D:/Dev/nvjpeg2k-0.12.0/libnvjpeg_2k-windows-x86_64-0.12.0.58_cuda13-archive")
+    set(DENEB_NVJPEG2K_ROOT "D:/Dev/nvjpeg2k-0.12.0/libnvjpeg_2k-windows-x86_64-0.12.0.58_cuda13-archive" CACHE PATH "" FORCE)
+endif()
+find_package(CUDAToolkit QUIET)
+find_path(NVJPEG2K_INCLUDE_DIR nvjpeg2k.h HINTS "${DENEB_NVJPEG2K_ROOT}/include")
+find_library(NVJPEG2K_LIBRARY nvjpeg2k HINTS "${DENEB_NVJPEG2K_ROOT}/lib")
+if(CUDAToolkit_FOUND AND NVJPEG2K_INCLUDE_DIR AND NVJPEG2K_LIBRARY)
+    set(DENEB_WITH_NVJPEG2K ON)
+    message(STATUS "Deneb: nvJPEG2000 GPU decode enabled (${DENEB_NVJPEG2K_ROOT})")
+else()
+    set(DENEB_WITH_NVJPEG2K OFF)
+    message(STATUS "Deneb: nvJPEG2000 not found - JPEG 2000 decodes on the CPU only")
+endif()
+
+# ---------------------------------------------------------------- shaders (compiled offline: no d3dcompiler at runtime)
+find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64" REQUIRED)
+set(SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/image.hlsl")
+set(SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+set(SHADER_HEADERS "${SHADER_OUT}/image_vs.h" "${SHADER_OUT}/image_ps.h")
+add_custom_command(
+    OUTPUT ${SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /T vs_5_0 /E VSMain /Vn g_VSImage /Fh "${SHADER_OUT}/image_vs.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T ps_5_0 /E PSMain /Vn g_PSImage /Fh "${SHADER_OUT}/image_ps.h" "${SHADER_SRC}"
+    DEPENDS "${SHADER_SRC}"
+    COMMENT "Compiling HLSL shaders"
+    VERBATIM)
+
+# ---------------------------------------------------------------- core (codecs, shared by the viewer and the CLI)
+add_library(deneb_core STATIC
+    src/util.cpp
+    src/image.cpp
+    src/dirlist.cpp
+    src/codec/codec.cpp
+    src/codec/decompress.cpp
+    src/codec/jpeg2000.cpp
+    src/codec/nvj2k.cpp
+    src/codec/jpeg.cpp
+    src/codec/png.cpp
+    src/codec/tiff.cpp
+    src/codec/jxl.cpp
+    src/codec/avif.cpp
+    src/codec/heif.cpp
+    src/codec/webp.cpp
+    src/codec/exr.cpp
+    src/codec/misc.cpp
+    src/codec/stb.cpp
+    src/codec/wic.cpp
+    src/codec/encode.cpp
+)
+target_include_directories(deneb_core PUBLIC src ${Stb_INCLUDE_DIR})
+target_compile_definitions(deneb_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
+    DENEB_VERSION="${PROJECT_VERSION}")
+target_compile_options(deneb_core PUBLIC /W3 /utf-8 /EHsc /MP /permissive- /Zc:__cplusplus /arch:AVX2 /Zi /O2 /Ob3 /GL)
+target_link_libraries(deneb_core PUBLIC
+    openjph
+    openjp2
+    deneb_jxl
+    avif
+    heif
+    WebP::webp WebP::webpdemux
+    libjpeg-turbo::turbojpeg-static
+    $<IF:$<TARGET_EXISTS:spng::spng_static>,spng::spng_static,spng::spng>
+    TIFF::TIFF
+    charls
+    unofficial::tinyexr::tinyexr
+    $<IF:$<TARGET_EXISTS:libdeflate::libdeflate_static>,libdeflate::libdeflate_static,libdeflate::libdeflate_shared>
+    $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
+    ZLIB::ZLIB
+    windowscodecs shlwapi shell32 ole32 uuid bcrypt delayimp
+)
+if(DENEB_WITH_NVJPEG2K)
+    target_compile_definitions(deneb_core PUBLIC DENEB_WITH_NVJPEG2K)
+    target_include_directories(deneb_core PUBLIC "${NVJPEG2K_INCLUDE_DIR}")
+    target_link_libraries(deneb_core PUBLIC "${NVJPEG2K_LIBRARY}" CUDA::cudart_static)
+endif()
+
+# Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), nvJPEG2000 (delay-loaded).
+function(deneb_runtime target)
+    target_link_options(${target} PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO "/DELAYLOAD:heif.dll")
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/heif.dll" "$<TARGET_FILE_DIR:${target}>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/libde265.dll" "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+    if(DENEB_WITH_NVJPEG2K)
+        target_link_options(${target} PRIVATE "/DELAYLOAD:nvjpeg2k_0.dll")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DENEB_NVJPEG2K_ROOT}/bin/nvjpeg2k_0.dll" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+    endif()
+endfunction()
+
+# ---------------------------------------------------------------- viewer
+add_executable(Deneb WIN32
+    src/main.cpp
+    src/app.cpp
+    src/renderer.cpp
+    src/hud.cpp
+    src/loader.cpp
+    src/clipboard.cpp
+    src/shell.cpp
+    src/gdiview.cpp
+    res/deneb.rc
+    ${SHADER_HEADERS}
+)
+target_include_directories(Deneb PRIVATE "${SHADER_OUT}")
+target_link_libraries(Deneb PRIVATE deneb_core d3d11 dxgi d2d1 dwrite dwmapi comdlg32)
+deneb_runtime(Deneb)
+# Start-up: only kernel32/user32/gdi32 load before wWinMain; the rest maps when first used
+# (d3d11/dxgi on the device thread, shell32/ole32 for dialogs and drag & drop, ...).
+foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 shell32 ole32 oleaut32 windowscodecs shlwapi)
+    target_link_options(Deneb PRIVATE "/DELAYLOAD:${dll}.dll")
+endforeach()
+
+# ---------------------------------------------------------------- command line (tests, benchmarks)
+add_executable(deneb-cli src/cli.cpp)
+target_link_libraries(deneb-cli PRIVATE deneb_core)
+target_link_options(deneb-cli PRIVATE /MANIFEST:NO)
+deneb_runtime(deneb-cli)
+
+# ---------------------------------------------------------------- nvJPEG2000 encoder tool (Luciora-identical .jph test files)
+if(DENEB_WITH_NVJPEG2K)
+    add_executable(deneb-mkjph tools/mkjph.cpp)
+    target_link_libraries(deneb-mkjph PRIVATE deneb_core)
+    target_link_options(deneb-mkjph PRIVATE /MANIFEST:NO)
+    deneb_runtime(deneb-mkjph)
+endif()
