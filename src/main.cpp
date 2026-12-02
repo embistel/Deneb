@@ -2,9 +2,11 @@
 //   Deneb.exe <image>          open an image (double-click target)
 //   Deneb.exe --register [--gz] per-user file associations (HKCU); --gz: also .gz double-click if unowned
 //   Deneb.exe --unregister     remove them         (--quiet: no message box)
+//   Deneb.exe --register-thumbnails / --unregister-thumbnails   Explorer thumbnails (DenebThumb.dll)
 //   --log                      write timings to %TEMP%\deneb.log (also DENEB_LOG=1)
 #include "app.h"
 #include "shell.h"
+#include "thumb/thumbreg.h"
 #include "util.h"
 
 #include <windows.h>
@@ -69,6 +71,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--register" || a == L"--unregister") {
             std::wstring report;
             bool ok = a == L"--register" ? RegisterShell(report, gz) : UnregisterShell(report);
+            if (!quiet) MessageBoxW(nullptr, report.c_str(), L"Deneb", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
+            return ok ? 0 : 1;
+        }
+        if (a == L"--register-thumbnails" || a == L"--unregister-thumbnails") {
+            std::wstring report = L"Explorer thumbnails removed.";
+            bool ok = true;
+            if (a == L"--register-thumbnails") {
+                wchar_t buf[MAX_PATH * 4];
+                std::wstring exe(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))));
+                ok = RegisterThumbnailProvider(DirectoryOf(exe) + L"\\DenebThumb.dll", report);
+            } else {
+                UnregisterThumbnailProvider();
+            }
             if (!quiet) MessageBoxW(nullptr, report.c_str(), L"Deneb", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
             return ok ? 0 : 1;
         }

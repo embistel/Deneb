@@ -1,0 +1,108 @@
+#include "thumbnail.h"
+
+#include "codec/codec.h"
+
+#include <zlib.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace deneb {
+
+namespace {
+// Inflates the first bytes of a gzip stream so the inner format can be checked before a full inflate.
+// The gzip header is skipped here and the body inflated as raw deflate (no zlib gzip wrapper needed).
+bool SniffGzip(const uint8_t* d, size_t n, std::vector<uint8_t>& head, std::string& err)
+{
+    if (n < 18 || d[0] != 0x1F || d[1] != 0x8B || d[2] != 8) { err = "not a gzip stream"; return false; }
+    const uint8_t flags = d[3];
+    size_t p = 10;
+    if (flags & 4) { if (p + 2 > n) return false; p += 2 + ReadLE16(d + p); }        // FEXTRA
+    if (flags & 8) { while (p < n && d[p]) ++p; ++p; }                                // FNAME
+    if (flags & 16) { while (p < n && d[p]) ++p; ++p; }                               // FCOMMENT
+    if (flags & 2) p += 2;                                                            // FHCRC
+    if (p >= n) { err = "truncated gzip header"; return false; }
+    head.assign(4096, 0);
+    z_stream zs{};
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) { err = "inflate init failed"; return false; }
+    zs.next_in = const_cast<Bytef*>(d + p);
+    zs.avail_in = uInt(std::min<size_t>(n - p, 1u << 20));
+    zs.next_out = head.data();
+    zs.avail_out = uInt(head.size());
+    const int r = inflate(&zs, Z_SYNC_FLUSH);
+    head.resize(head.size() - zs.avail_out);
+    inflateEnd(&zs);
+    if (!((r == Z_OK || r == Z_STREAM_END || r == Z_BUF_ERROR) && head.size() >= 16)) { err = "corrupt gzip data"; return false; }
+    return true;
+}
+}
+
+ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, std::string& err)
+{
+    DecodeOptions opt;
+    opt.j2kPath = CpuGpu::ForceCpu;
+    const FileFormat f = DetectFormat(data, size, L"");
+    if (f == FileFormat::GZIP) {
+        std::vector<uint8_t> head;
+        if (!SniffGzip(data, size, head, err)) return nullptr;
+        const FileFormat inner = DetectFormat(head.data(), head.size(), L"");
+        if (inner == FileFormat::Unknown || inner == FileFormat::GZIP || inner == FileFormat::ZSTD) {
+            err = "gzip does not contain an image";
+            return nullptr;
+        }
+        Buffer raw;
+        if (!Gunzip(data, size, raw, err)) return nullptr;
+        return DecodeForThumbnail(raw.data(), raw.size(), thumbSize, err);
+    }
+    if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) {
+        // Two resolution levels above the thumbnail keep it sharp after the area downscale.
+        if (ImagePtr pv = DecodePreview(data, size, L"", std::max(thumbSize * 2, 256u), err)) return pv;
+    }
+    return DecodeMemory(data, size, L"", err, opt);
+}
+
+void MakeThumbnailBGRA(const Image& img, uint32_t thumbSize, std::vector<uint32_t>& bgra, uint32_t& w, uint32_t& h,
+    bool& hasAlpha)
+{
+    const double scale = std::min(1.0, std::min(double(thumbSize) / img.width, double(thumbSize) / img.height));
+    w = std::max(1u, uint32_t(std::lround(img.width * scale)));
+    h = std::max(1u, uint32_t(std::lround(img.height * scale)));
+    hasAlpha = img.srcChannels == 2 || img.srcChannels == 4;
+    bgra.assign(size_t(w) * h, 0);
+
+    // Display window: the image's bit depth for integers, min..max for float data outside [0, 1].
+    float lo = 0, hi = float(img.NominalMax());
+    if (img.type == PixelType::F32 && img.statsValid) {
+        float mn = img.minV[0], mx = img.maxV[0];
+        for (uint32_t c = 1; c < std::min<uint32_t>(img.channels, 3); ++c) { mn = std::min(mn, img.minV[c]); mx = std::max(mx, img.maxV[c]); }
+        if (mn < 0 || mx > 1) { lo = mn; hi = mx > mn ? mx : mn + 1; }
+    }
+    const float inv = 255.0f / std::max(1e-20f, hi - lo);
+    const float alphaInv = 255.0f / float(img.NominalMax());
+    const uint32_t ch = img.channels;
+    ParallelRange(h, 4, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            const uint32_t sy0 = uint32_t(uint64_t(y) * img.height / h), sy1 = std::max(sy0 + 1, uint32_t(uint64_t(y + 1) * img.height / h));
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t sx0 = uint32_t(uint64_t(x) * img.width / w), sx1 = std::max(sx0 + 1, uint32_t(uint64_t(x + 1) * img.width / w));
+                double sum[4] = {0, 0, 0, 0};
+                // Sample at most ~16x16 source pixels per output pixel (fast and smooth enough).
+                const uint32_t stepY = std::max(1u, (sy1 - sy0) / 16), stepX = std::max(1u, (sx1 - sx0) / 16);
+                uint32_t n = 0;
+                for (uint32_t sy = sy0; sy < sy1; sy += stepY)
+                    for (uint32_t sx = sx0; sx < sx1; sx += stepX, ++n)
+                        for (uint32_t c = 0; c < ch; ++c) sum[c] += img.Sample(sx, sy, c);
+                float v[4];
+                for (uint32_t c = 0; c < 4; ++c) v[c] = c < ch ? float(sum[c] / n) : 0.0f;
+                float r, g, b, a = 255;
+                auto map = [&](float s) { return std::clamp((s - lo) * inv, 0.0f, 255.0f); };
+                if (ch <= 2) { r = g = b = map(v[0]); if (ch == 2) a = std::clamp(v[1] * alphaInv, 0.0f, 255.0f); }
+                else { r = map(v[0]); g = map(v[1]); b = map(v[2]); if (img.srcChannels == 4) a = std::clamp(v[3] * alphaInv, 0.0f, 255.0f); }
+                const float pa = a / 255.0f;  // premultiply
+                bgra[y * w + x] = (uint32_t(a + 0.5f) << 24) | (uint32_t(r * pa + 0.5f) << 16) | (uint32_t(g * pa + 0.5f) << 8) | uint32_t(b * pa + 0.5f);
+            }
+        }
+    });
+}
+
+} // namespace deneb

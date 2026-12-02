@@ -5,12 +5,16 @@
 //   deneb-cli selftest <dir>                 decode every supported file in a folder
 //   deneb-cli dump <file> <out.raw>          write packed native pixels
 //   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests)
+//   deneb-cli thumb <file> <out.png> [size]      thumbnail via Deneb's code path
+//   deneb-cli shellthumb <file> <out.png> [size] thumbnail via Explorer (tests the registered DenebThumb.dll)
 #include "codec/codec.h"
 #include "codec/nvj2k.h"
 #include "dirlist.h"
+#include "thumbnail.h"
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <shobjidl.h>
 #include <charls/charls.h>
 #include <jxl/encode.h>
 #include <jxl/thread_parallel_runner.h>
@@ -217,6 +221,58 @@ int wmain(int argc, wchar_t** argv)
             PrintInfo(f, *img);
         }
         printf("%zu files, %d failures\n", list.size(), failures);
+    } else if ((cmd == L"thumb" || cmd == L"shellthumb") && argc >= 4) {
+        // thumb: Deneb's thumbnail code path; shellthumb: Explorer's thumbnail machinery (registered handler).
+        const uint32_t size = argc >= 5 ? uint32_t(_wtoi(argv[4])) : 256;
+        Image out;
+        const double t0 = NowMs();
+        if (cmd == L"thumb") {
+            Buffer file;
+            std::string err;
+            if (!ReadWholeFile(argv[2], file, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+            ImagePtr img = DecodeForThumbnail(file.data(), file.size(), size, err);
+            if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
+            std::vector<uint32_t> px;
+            uint32_t w = 0, h = 0;
+            bool alpha = false;
+            MakeThumbnailBGRA(*img, size, px, w, h, alpha);
+            out.Allocate(w, h, 4, PixelType::U8, 8);
+            for (size_t i = 0; i < px.size(); ++i) {
+                uint8_t* d = out.pixels.data() + i * 4;
+                d[0] = uint8_t(px[i] >> 16); d[1] = uint8_t(px[i] >> 8); d[2] = uint8_t(px[i]); d[3] = uint8_t(px[i] >> 24);
+            }
+        } else {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            IShellItemImageFactory* factory = nullptr;
+            if (FAILED(SHCreateItemFromParsingName(argv[2], nullptr, IID_PPV_ARGS(&factory)))) { printf("FAIL shell item\n"); return 1; }
+            HBITMAP bmp = nullptr;
+            const HRESULT hr = factory->GetImage(SIZE{LONG(size), LONG(size)}, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &bmp);
+            factory->Release();
+            if (FAILED(hr) || !bmp) { printf("FAIL no thumbnail (0x%08lX)\n", hr); return 1; }
+            BITMAP bm{};
+            GetObjectW(bmp, sizeof(bm), &bm);
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth = bm.bmWidth;
+            bi.bmiHeader.biHeight = -bm.bmHeight;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            std::vector<uint32_t> px(size_t(bm.bmWidth) * bm.bmHeight);
+            HDC dc = GetDC(nullptr);
+            GetDIBits(dc, bmp, 0, UINT(bm.bmHeight), px.data(), &bi, DIB_RGB_COLORS);
+            ReleaseDC(nullptr, dc);
+            DeleteObject(bmp);
+            out.Allocate(uint32_t(bm.bmWidth), uint32_t(bm.bmHeight), 3, PixelType::U8, 8);
+            for (size_t i = 0; i < px.size(); ++i) {
+                uint8_t* d = out.pixels.data() + i * 4;
+                d[0] = uint8_t(px[i] >> 16); d[1] = uint8_t(px[i] >> 8); d[2] = uint8_t(px[i]); d[3] = 255;
+            }
+        }
+        Buffer png;
+        std::string err;
+        if (!EncodePng(out, png, err) || !WriteWholeFile(argv[3], png.data(), png.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+        printf("OK %ux%u in %.1f ms\n", out.width, out.height, NowMs() - t0);
     } else if (cmd == L"dump" && argc >= 4) {
         std::string err;
         ImagePtr img = DecodeFile(argv[2], err, opt);

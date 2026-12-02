@@ -1,0 +1,175 @@
+# Deneb
+
+**English** | [한국어](README.md)
+
+**A fast GPU image viewer for Windows**, built for machine-vision and inspection images. It opens HTJ2K (`.jph`), the
+format most viewers cannot show, along with many other modern and less common formats.
+
+Deneb is about one thing above all: double-click a file and see it immediately. A 16384×8192 12-bit HTJ2K image
+(145 MB) is on screen about **0.2 s** after launch.
+
+![Zoom from the full 16K image down to the pixel values](docs/images/zoom.webp)
+
+- Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
+- Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
+- GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
+- Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz`, …
+
+## Download
+
+**[Releases](https://github.com/embistel/Deneb/releases)** → `DenebSetup-<version>.exe` (installer) or `Deneb-<version>-portable.zip`.
+
+## Features
+
+| | |
+|---|---|
+| Instant first frame | Decoding starts as soon as the process starts, and the first frame is drawn with GDI. Direct3D and CUDA start up in the background (NVIDIA driver start-up takes 0.5–0.7 s), and Deneb switches to GPU rendering as soon as they are ready. |
+| JPEG 2000 preview | Large JPH/JP2 files are first decoded at reduced resolution (1/8 …), which looks identical at fit-to-window zoom; the full resolution replaces it when ready. |
+| GPU decoding | HTJ2K/JPEG 2000 on the GPU with **nvJPEG2000** once it is warm (16384×4096 8-bit in ~40 ms). Before that, or without an NVIDIA GPU, **tile-parallel OpenJPH** on the CPU. Both are bit-exact. |
+| Fast browsing | PageDown/PageUp (also →/←, Space/Backspace) move through the folder. The next 3 images in the direction of travel and the previous one are decoded and uploaded to the GPU ahead of time (LRU within a memory budget). |
+| Zoom | Mouse wheel zooms at the cursor, **nearest-neighbour** (`S` for trilinear when zoomed out). Keys 1–8 = 100% … 12800%. |
+| Pixel values | From a certain zoom on, the pixel grid and the values appear inside each pixel, drawn by the shader (fast regardless of how many are visible). 8-bit: `000`; 12-bit and up: `000` (upper digits) over `.00` (last two digits); colour: three rows R/G/B. Leading zeros are dimmed. |
+| Channels | `C` cycles RGB → R → G → B → A. An isolated channel is shown as gray and its values are shown in the grid. |
+| Bit depth | 12/16-bit samples are kept as they are. Display uses the real bit depth (`L` for auto min–max levels). |
+| .gz / .zst | `name.bmp.gz`, `name.jph.gz`, … are decompressed on the fly. Multi-member gzip (as written by Luciora) is inflated member-parallel (2.1 s in Python → 18 ms). |
+| ROI | Right-drag (or Shift+drag) to select → `Ctrl+C` copies it to the clipboard (the bitmap as shown + a **16-bit PNG with the original values**), `Ctrl+X` crops the view, `Ctrl+S` saves PNG/TIFF/**JPH (lossless HTJ2K)**. |
+| Explorer thumbnails | `DenebThumb.dll` (IThumbnailProvider) adds thumbnails for formats Windows cannot preview. JPEG 2000 thumbnails use a reduced-resolution decode; `.gz` files are checked before they are inflated, so non-image archives are skipped quickly. |
+
+<table>
+<tr><td><img src="docs/images/overview.png" alt="16K 12-bit HTJ2K image with the info panel"></td>
+<td><img src="docs/images/values-12bit.png" alt="12-bit pixel values in the grid"></td></tr>
+<tr><td><img src="docs/images/values-rgb.png" alt="RGB pixel values"></td>
+<td><img src="docs/images/roi.png" alt="ROI selection"></td></tr>
+</table>
+
+![Explorer thumbnails for .bmp.gz, .exr, .jxl, .qoi and .jph](docs/images/explorer-thumbnails.png)
+
+## Formats
+
+| Format | Extensions | Decoder |
+|---|---|---|
+| HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000 (GPU) / OpenJPH (CPU, tile-parallel) |
+| JPEG 2000 | `.jp2` `.j2k` `.jpc` `.jpx` `.jpf` | nvJPEG2000 / OpenJPEG |
+| JPEG XL | `.jxl` | libjxl |
+| AVIF | `.avif` `.avifs` | libavif + dav1d |
+| HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
+| WebP | `.webp` | libwebp |
+| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied) |
+| JPEG-LS | `.jls` | CharLS |
+| PNG / APNG (first frame) | `.png` | libspng (16-bit, sBIT) |
+| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel) |
+| OpenEXR | `.exr` | tinyexr |
+| QOI | `.qoi` | built in |
+| PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | built in (16-bit, float) |
+| BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |
+| TGA, PSD, HDR, GIF | | stb_image |
+| JPEG XR, DDS, ICO, camera RAW, … | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
+| gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
+
+Formats are detected from the file signature, not the extension.
+
+## Keyboard and mouse
+
+| Key | Action |
+|---|---|
+| PageDown / → / Space | Next image |
+| PageUp / ← / Backspace | Previous image |
+| Home / End | First / last |
+| Wheel / Ctrl+Wheel / Shift+Wheel | Zoom / fine zoom / previous-next |
+| Left drag | Pan |
+| Right drag, Shift+drag | Select ROI (`Ctrl+A` all) |
+| F, 0 / 1…8 / + − | Fit / 100%…12800% / zoom in-out |
+| C, Shift+C / Ctrl+0…4 | Cycle channels / composite·R·G·B·A |
+| L | Levels: full bit depth ↔ auto (min–max) |
+| G / V / S | Pixel grid / pixel values / smooth when zoomed out |
+| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | Copy ROI / crop / undo crop / save |
+| Ctrl+Shift+C | Copy file path |
+| Ctrl+O, drop a file / F5 | Open / reload |
+| I / Tab / F1 | Info panel / hide overlay / help |
+| F11, Enter, double-click | Full screen |
+| Esc | Clear ROI → leave full screen → quit |
+
+## Installing
+
+Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb/releases).
+
+- Per-user install into `%LOCALAPPDATA%\Programs\Deneb`; no administrator rights needed.
+- "Install and associate image files" makes Deneb the default viewer for types no other program has claimed yet
+  (`.jph`, `.j2c`, …) and adds it to "Open with" for the rest (`.jpg`, `.png`, …). Windows does not let programs take
+  over a default another app already owns; for those, right-click a file → Open with → Choose another app → Deneb → Always.
+- `.gz`: you can choose to have double-clicking a `.gz` open Deneb when no other program owns `.gz` (for `*.bmp.gz`
+  frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
+- Explorer thumbnails are installed in both modes and never replace another program's thumbnail handler.
+- Uninstall: Settings → Apps → Deneb image viewer, or `DenebSetup.exe /uninstall`.
+- Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone).
+- The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway".
+
+Portable use: put `Deneb.exe` and the DLLs in one folder; `Deneb.exe --register` / `--unregister` (associations),
+`--register-thumbnails` / `--unregister-thumbnails` (Explorer thumbnails).
+
+## Performance (RTX 3090, Xeon E5-2698 v3, measured)
+
+Time to first frame (process created → image painted in the window):
+
+| File | First frame | Notes |
+|---|---|---|
+| `.jph` 16384×8192 12-bit, 8 tiles, 145 MB | 160–210 ms | 1/8 preview; full resolution at ~430 ms |
+| Luciora frame `.jph` 1204×32843 8-bit, 9 tiles | 120 ms | 1/32 preview |
+| Luciora frame `.bmp.gz` 1204×32843 (151 gzip members) | 156 ms | parallel inflate 15 ms + BMP 9 ms |
+| `.jpg` 1920×1080 | 135 ms | |
+
+Decoding only (warm, `deneb-cli bench`):
+
+| File | OpenJPH, 1 thread | OpenJPH, tile-parallel | nvJPEG2000 |
+|---|---|---|---|
+| 16384×8192 12-bit JPH (8 tiles) | – | 244 ms | 143 ms |
+| 16384×4096 8-bit JPH (4 tiles) | 563 ms | 208 ms | 40 ms |
+| 1204×32843 8-bit JPH (9 tiles) | 268 ms | 58 ms | 28 ms |
+
+Fast browsing (real 40 MP frames as `.bmp.gz`/`.jph` plus 67 MP frames, 27 PageDowns at 40 ms intervals): 20 cache
+hits shown instantly, the other 7 on screen 23–32 ms after the key; 1.4 GB working set, within the cache budget.
+
+## Building
+
+Requires Visual Studio 2022 (C++), vcpkg and, optionally, CUDA 13 + the nvJPEG2000 SDK.
+
+```powershell
+$env:VCPKG_ROOT = "D:\Dev\vcpkg"   # your vcpkg clone
+$env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0.12.0.58_cuda13-archive"   # optional
+.\build.cmd
+```
+
+Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
+`DenebSetup-<version>.exe`. Dependencies are built by vcpkg from `vcpkg.json` (manifest) and
+`triplets/x64-windows-deneb.cmake` (static libraries + static CRT; only libheif/libde265 are DLLs). Without
+nvJPEG2000, JPEG 2000 is decoded on the CPU only.
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | Headless decoding, pixel SHA-256, benchmarks (`--cpu`/`--gpu`), thumbnails (own path / through Explorer) |
+| `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
+| `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
+| `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
+| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | Capture of a view rendered by the real GPU path |
+| `Deneb.exe --log` | Start-up timeline in `%TEMP%\deneb.log` |
+
+## Layout
+
+```
+src/main.cpp        entry point (command line, registration)   src/app.*        window, input, navigation, ROI, start-up
+src/renderer.*      D3D11 swap chain, tiled textures           src/shaders/     NN display, levels, channels, grid, values
+src/hud.*           D2D/DirectWrite overlay                    src/gdiview.*    first frame (GDI) before D3D is ready
+src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
+src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)
+tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer
+```
+
+## License
+
+Deneb's source code is under the [MIT License](LICENSE); the license covers Deneb's own code only.
+
+Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
+ship as separate, replaceable DLLs, and the nvJPEG2000 runtime (`nvjpeg2k_0.dll`) is redistributed unmodified under
+NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`).

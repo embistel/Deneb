@@ -172,6 +172,16 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
 {
     const std::wstring dir = InstallDir();
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    // Files that were in use during an earlier upgrade were renamed to *.old<tick>; "delete on reboot"
+    // needs admin rights, so remove whatever is no longer in use now.
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW((dir + L"\\*.old*").c_str(), &fd);
+    if (hf != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((dir + L"\\" + fd.cFileName).c_str());
+        } while (FindNextFileW(hf, &fd));
+        FindClose(hf);
+    }
     uint64_t total = 0;
     for (const auto& f : pl.files) {
         std::wstring target = dir + L"\\" + f.name;
@@ -213,6 +223,7 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
     }
     if (associate) RunAndWait(exe, gzDefault ? L"--register --gz --quiet" : L"--register --quiet");
     else RunAndWait(exe, L"--unregister --quiet");
+    RunAndWait(exe, L"--register-thumbnails --quiet");  // Explorer thumbnails in either mode
     return true;
 }
 
@@ -255,7 +266,10 @@ bool Uninstall(bool quiet)
         }
     }
     if (!quiet && MessageBoxW(nullptr, L"Remove Deneb and its file associations?", kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return false;
-    if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) RunAndWait(exe, L"--unregister --quiet");
+    if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        RunAndWait(exe, L"--unregister --quiet");
+        RunAndWait(exe, L"--unregister-thumbnails --quiet");
+    }
     DeleteFileW(StartMenuLink().c_str());
     DeleteFileW(DesktopLink().c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
@@ -293,7 +307,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         const std::wstring main = L"Install Deneb " + pl.version;
         const std::wstring content =
             L"Fast GPU image viewer for Luciora: JPH (HTJ2K), JP2/J2K, JPEG XL, AVIF, HEIC, WebP, JPEG, PNG, TIFF, "
-            L"EXR, QOI, JPEG-LS, .gz and more.\n\nInstalls for the current user into\n" + dir + L"\n(no administrator rights needed).";
+            L"EXR, QOI, JPEG-LS, .gz and more. Adds Explorer thumbnails for .jph, .jp2, .jxl, .exr, .qoi, .bmp.gz, ...\n\n"
+            L"Installs for the current user into\n" + dir + L"\n(no administrator rights needed).";
         TASKDIALOG_BUTTON buttons[] = {
             {100, L"Install and associate image files\nDeneb becomes the viewer for .jph .j2c .jp2 .jxl and other types no app has "
                   L"claimed yet, and is added to \"Open with\" for the rest (.jpg, .png, ...)."},

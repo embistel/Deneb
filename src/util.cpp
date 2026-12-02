@@ -47,6 +47,37 @@ bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err)
         return false;
     }
     out.Resize(size_t(size.QuadPart));
+    // Large files: several readers on separate handles (a single ReadFile from the cache tops out near
+    // 1 GB/s; parallel ranges scale, and SSDs like the deeper queue).
+    if (out.size() >= (size_t(32) << 20)) {
+        CloseHandle(h);
+        const size_t parts = std::min<size_t>(8, std::max<size_t>(2, HardwareThreads() / 2));
+        const size_t step = ((out.size() + parts - 1) / parts + 65535) & ~size_t(65535);
+        std::atomic<bool> ok{true};
+        ParallelFor(parts, [&](size_t i) {
+            const size_t begin = i * step;
+            if (begin >= out.size()) return;
+            const size_t end = std::min(out.size(), begin + step);
+            HANDLE hp = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+            if (hp == INVALID_HANDLE_VALUE) { ok = false; return; }
+            LARGE_INTEGER pos;
+            pos.QuadPart = LONGLONG(begin);
+            SetFilePointerEx(hp, pos, nullptr, FILE_BEGIN);
+            size_t at = begin;
+            while (at < end) {
+                DWORD got = 0;
+                if (!ReadFile(hp, out.data() + at, DWORD(std::min<size_t>(end - at, size_t(1) << 30)), &got, nullptr) || got == 0) {
+                    ok = false;
+                    break;
+                }
+                at += got;
+            }
+            CloseHandle(hp);
+        });
+        if (!ok) err = "read failed";
+        return ok.load();
+    }
     size_t done = 0;
     while (done < out.size()) {
         DWORD chunk = DWORD(std::min<size_t>(out.size() - done, size_t(1) << 30)), got = 0;
@@ -192,7 +223,9 @@ private:
     std::condition_variable cv_;
     bool stop_ = false;
 };
-Pool& GetPool() { static Pool s_pool; return s_pool; }
+// Intentionally never destroyed: joining worker threads from a static destructor can deadlock when this
+// code runs inside a DLL (the Explorer thumbnail provider) at unload time.
+Pool& GetPool() { static Pool* s_pool = new Pool; return *s_pool; }
 }
 
 unsigned HardwareThreads()

@@ -9,7 +9,7 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
 endif()
 
-project(Deneb VERSION 1.0.0 LANGUAGES C CXX)
+project(Deneb VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -96,6 +96,8 @@ add_library(deneb_core STATIC
     src/codec/stb.cpp
     src/codec/wic.cpp
     src/codec/encode.cpp
+    src/thumbnail.cpp
+    src/thumb/thumbreg.cpp
 )
 target_include_directories(deneb_core PUBLIC src ${Stb_INCLUDE_DIR})
 target_compile_definitions(deneb_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
@@ -161,9 +163,14 @@ foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 shell32 ole32 oleaut32 window
     target_link_options(Deneb PRIVATE "/DELAYLOAD:${dll}.dll")
 endforeach()
 
+# ---------------------------------------------------------------- Explorer thumbnail provider (COM in-proc server)
+add_library(DenebThumb SHARED src/thumb/thumbdll.cpp src/thumb/thumbdll.def)
+target_link_libraries(DenebThumb PRIVATE deneb_core ole32 shell32 gdi32)
+deneb_runtime(DenebThumb)
+
 # ---------------------------------------------------------------- command line (tests, benchmarks)
 add_executable(deneb-cli src/cli.cpp)
-target_link_libraries(deneb-cli PRIVATE deneb_core)
+target_link_libraries(deneb-cli PRIVATE deneb_core ole32 shell32 gdi32)
 target_link_options(deneb-cli PRIVATE /MANIFEST:NO)
 deneb_runtime(deneb-cli)
 
@@ -199,17 +206,20 @@ set(DENEB_SETUP "${CMAKE_BINARY_DIR}/DenebSetup-${PROJECT_VERSION}.exe")
 set(DENEB_BIN "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
 set(DENEB_PAYLOAD
     "$<TARGET_FILE:Deneb>=Deneb.exe"
+    "$<TARGET_FILE:DenebThumb>=DenebThumb.dll"
     "${DENEB_BIN}/heif.dll=heif.dll"
     "${DENEB_BIN}/libde265.dll=libde265.dll"
     "${DENEB_NOTICES}=THIRD_PARTY_NOTICES.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE=LICENSE.txt"
-    "${CMAKE_CURRENT_SOURCE_DIR}/README.md=README.md")
+    "${CMAKE_CURRENT_SOURCE_DIR}/README.md=README.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/README.en.md=README.en.md")
 if(DENEB_WITH_NVJPEG2K)
     list(APPEND DENEB_PAYLOAD "${DENEB_NVJPEG2K_ROOT}/bin/nvjpeg2k_0.dll=nvjpeg2k_0.dll")
 endif()
 add_custom_command(OUTPUT "${DENEB_SETUP}"
     COMMAND deneb-pack "$<TARGET_FILE:DenebSetupStub>" "${DENEB_SETUP}" "${PROJECT_VERSION}" ${DENEB_PAYLOAD}
-    DEPENDS Deneb DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    DEPENDS Deneb DenebThumb DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+            "${CMAKE_CURRENT_SOURCE_DIR}/README.en.md"
             "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
     COMMENT "Packing ${DENEB_SETUP}"
     VERBATIM)

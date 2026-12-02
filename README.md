@@ -1,26 +1,48 @@
 # Deneb
 
-Luciora를 위한 **초고속 GPU 이미지 뷰어**입니다. 쉘에서 더블클릭하면 즉시 이미지를 띄우는 것에 집중했고,
-일반 뷰어들이 제대로 못 여는 **JPH(HTJ2K)** 를 비롯해 최신·비주류 포맷을 폭넓게 지원합니다.
+[English](README.en.md) | **한국어**
+
+머신비전·검사 영상을 위한 **초고속 GPU 이미지 뷰어**(Windows)입니다. 일반 뷰어들이 제대로 못 여는
+**HTJ2K(`.jph`)** 를 비롯해 최신·비주류 포맷을 폭넓게 지원합니다.
+
+쉘에서 더블클릭하면 즉시 이미지를 띄우는 것에 가장 집중했습니다. 16384×8192 12-bit HTJ2K(145 MB)가 실행 후
+약 **0.2초** 만에 화면에 나타납니다.
+
+![16K 전체 화면에서 픽셀 값까지 확대](docs/images/zoom.webp)
 
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
-- 첫 화면: 실행 후 **약 0.12–0.2초** (아래 측정치 참고)
+- HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
+- 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz` …
+
+## 다운로드
+
+**[Releases](https://github.com/embistel/Deneb/releases)** → `DenebSetup-<버전>.exe`(설치) 또는 `Deneb-<버전>-portable.zip`.
 
 ## 주요 기능
 
 | 기능 | 내용 |
 |---|---|
-| 즉시 표시 | 실행 직후 디코딩을 시작하고, 첫 프레임은 GDI로 먼저 그립니다. Direct3D·CUDA 초기화(드라이버 기동 0.5–0.7초)는 그 뒤 백그라운드에서 진행되고 끝나는 즉시 GPU 표시로 전환됩니다. |
-| JPEG 2000 미리보기 | 큰 JPH/JP2는 1/8 등 축소 해상도를 먼저 디코딩해 보여주고(전체 화면 맞춤 상태에서는 원본과 구분 불가), 전체 해상도가 끝나면 교체합니다. |
-| GPU 디코딩 | HTJ2K/JPEG 2000은 GPU가 준비되면 **nvJPEG2000**(16384×4096 8-bit: 약 40 ms), 그 전에는 **OpenJPH 타일 병렬** CPU 디코딩(결과 비트 단위 동일). |
+| 즉시 표시 | 실행 직후 디코딩을 시작하고, 첫 프레임은 GDI로 먼저 그립니다. Direct3D·CUDA 초기화(NVIDIA 드라이버 기동 0.5–0.7초)는 그 뒤 백그라운드에서 진행되고, 끝나는 즉시 GPU 표시로 전환됩니다. |
+| JPEG 2000 미리보기 | 큰 JPH/JP2는 1/8 등 축소 해상도를 먼저 디코딩해 보여주고(화면 맞춤 상태에서는 원본과 구분 불가), 전체 해상도가 끝나면 교체합니다. |
+| GPU 디코딩 | HTJ2K/JPEG 2000은 GPU가 준비되면 **nvJPEG2000**(16384×4096 8-bit 약 40 ms), 그 전이나 NVIDIA GPU가 없으면 **OpenJPH 타일 병렬** CPU 디코딩. 두 경로 모두 비트 단위로 동일한 결과. |
 | 고속 브라우징 | PageDown/PageUp(→/←, Space/Backspace)으로 폴더 내 이전/다음 이미지. 진행 방향으로 3장 + 반대 방향 1장을 미리 디코딩·GPU 업로드해 둡니다(메모리 예산 내 LRU). |
-| 확대/축소 | 휠 = 커서 기준 확대/축소, **Nearest-Neighbor** 표시(원하면 `S`로 축소 시 trilinear). 1–8 키 = 100%…12800%. |
-| 픽셀 값 그리드 | 일정 배율 이상에서 픽셀 격자와 값을 셀 안에 즉시 표시(셰이더에서 직접 그림, 개수 무관하게 빠름). 8-bit `000`, 12-bit 이상은 `000`(상위) / `.00`(하위 2자리) 두 줄, 컬러는 R/G/B 세 줄. 앞자리 0은 흐리게. |
+| 확대/축소 | 휠 = 커서 기준 확대/축소, **Nearest-Neighbor** 표시(`S`로 축소 시 trilinear). 1–8 키 = 100%…12800%. |
+| 픽셀 값 그리드 | 일정 배율 이상에서 픽셀 격자와 값을 셀 안에 즉시 표시(셰이더에서 직접 그림, 개수와 무관하게 빠름). 8-bit `000`, 12-bit 이상은 `000`(상위) / `.00`(하위 2자리) 두 줄, 컬러는 R/G/B 세 줄. 앞자리 0은 흐리게. |
 | 채널 분리 | `C`로 RGB → R → G → B → A 순환. 분리된 채널은 그레이로 표시되고 그 채널 값이 그리드에 표시됩니다. |
 | 비트 깊이 | 12/16-bit를 원래 값 그대로 보관. 표시는 실제 비트 깊이 기준(`L`로 min–max 자동 레벨). |
 | .gz / .zst | `name.bmp.gz`, `name.jph.gz` 등 즉시 해제. Luciora의 다중 멤버 gzip은 멤버 단위 **병렬 해제**(Python 2.1 s → 18 ms). |
 | ROI | 우클릭 드래그(또는 Shift+드래그)로 선택 → `Ctrl+C` 클립보드 복사(화면 그대로의 비트맵 + **원본 값 16-bit PNG**), `Ctrl+X` 잘라내기 보기, `Ctrl+S` PNG/TIFF/**JPH(무손실 HTJ2K)** 저장. |
+| 탐색기 썸네일 | `DenebThumb.dll`(IThumbnailProvider)이 Windows가 미리보기를 못 만드는 형식의 썸네일을 그립니다. JPEG 2000은 축소 해상도 디코딩으로 빠르게, `.gz`는 압축을 다 풀기 전에 내용을 확인해 이미지가 아닌 압축 파일은 바로 건너뜁니다. |
+
+<table>
+<tr><td><img src="docs/images/overview.png" alt="16K 12-bit HTJ2K 영상과 정보 패널"></td>
+<td><img src="docs/images/values-12bit.png" alt="12-bit 픽셀 값 그리드"></td></tr>
+<tr><td><img src="docs/images/values-rgb.png" alt="RGB 픽셀 값"></td>
+<td><img src="docs/images/roi.png" alt="ROI 선택"></td></tr>
+</table>
+
+![탐색기 썸네일: .bmp.gz, .exr, .jxl, .qoi, .jph](docs/images/explorer-thumbnails.png)
 
 ## 지원 포맷
 
@@ -72,16 +94,18 @@ Luciora를 위한 **초고속 GPU 이미지 뷰어**입니다. 쉘에서 더블�
 [Releases](https://github.com/embistel/Deneb/releases)에서 `DenebSetup-<버전>.exe`를 실행합니다.
 
 - 현재 사용자용 설치(`%LOCALAPPDATA%\Programs\Deneb`), 관리자 권한 불필요
-- "Install and associate image files" 선택 시 `.jph` `.j2c` `.jp2` `.jxl` 등 아직 다른 프로그램이 차지하지 않은 형식은
-  Deneb이 기본 뷰어가 되고, 나머지(`.jpg` `.png` `.gz` …)는 "연결 프로그램"에 추가됩니다. Windows는 이미 지정된 기본
+- "Install and associate image files" 선택 시 `.jph` `.j2c` 등 아직 다른 프로그램이 차지하지 않은 형식은
+  Deneb이 기본 뷰어가 되고, 나머지(`.jpg` `.png` …)는 "연결 프로그램"에 추가됩니다. Windows는 이미 지정된 기본
   앱을 프로그램이 바꾸지 못하게 막으므로, 해당 형식은 파일 우클릭 → 연결 프로그램 → 다른 앱 선택 → Deneb → 항상 으로 지정하세요.
-- `.gz`: 다른 프로그램이 `.gz`를 차지하고 있지 않으면 더블클릭 시 Deneb이 열리도록 선택할 수 있습니다(기본 선택, Luciora `*.bmp.gz` 프레임용).
+- `.gz`: 다른 프로그램이 `.gz`를 차지하고 있지 않으면 더블클릭 시 Deneb이 열리도록 선택할 수 있습니다(기본 선택, `*.bmp.gz` 프레임용).
   어느 쪽이든 모든 `.gz` 파일의 우클릭 메뉴에 "Open with Deneb"이 추가됩니다. 이미지가 아닌 `.gz`를 열면 Deneb이 오류를 표시합니다.
+- 탐색기 썸네일은 두 설치 방식 모두에서 등록되며, 다른 프로그램의 썸네일 처리기는 덮어쓰지 않습니다.
 - 제거: 설정 → 앱 → Deneb image viewer, 또는 `DenebSetup.exe /uninstall`
 - 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 연결 없이, `/nogz` `.gz` 더블클릭은 그대로 두기)
 - 서명되지 않은 실행 파일이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
 
-설치 없이 쓰려면 `Deneb.exe`와 DLL들을 한 폴더에 두고 `Deneb.exe --register`(연결) / `--unregister`(해제)를 실행하면 됩니다.
+설치 없이 쓰려면 `Deneb.exe`와 DLL들을 한 폴더에 두고 `Deneb.exe --register` / `--unregister`(연결),
+`--register-thumbnails` / `--unregister-thumbnails`(탐색기 썸네일)를 실행하면 됩니다.
 
 ## 성능 (RTX 3090, Xeon E5-2698 v3, 측정값)
 
@@ -89,20 +113,21 @@ Luciora를 위한 **초고속 GPU 이미지 뷰어**입니다. 쉘에서 더블�
 
 | 파일 | 첫 화면 | 비고 |
 |---|---|---|
-| Luciora 프레임 `.jph` 1204×32843 8-bit, 9 타일 | 120 ms | 1/32 미리보기 → 87 ms 뒤 전체 해상도 |
-| Luciora 프레임 `.bmp.gz` 1204×32843 (151 gzip 멤버) | 156 ms | 병렬 해제 18 ms + BMP 10 ms |
-| `.jph` 16384×4096 8-bit, 4 타일 | 206 ms | 1/8 미리보기 |
+| `.jph` 16384×8192 12-bit, 8 타일, 145 MB | 160–210 ms | 1/8 미리보기, 전체 해상도는 약 430 ms |
+| Luciora 프레임 `.jph` 1204×32843 8-bit, 9 타일 | 120 ms | 1/32 미리보기 |
+| Luciora 프레임 `.bmp.gz` 1204×32843 (151 gzip 멤버) | 156 ms | 병렬 해제 15 ms + BMP 9 ms |
 | `.jpg` 1920×1080 | 135 ms | |
 
-고속 탐색(실제 40 MP 프레임 `.bmp.gz`/`.jph` 24장 + 67 MP 4장, 40 ms 간격 PageDown 27회): 20회 캐시 적중(즉시 표시),
-나머지 7회도 키 입력 후 23–32 ms 안에 표시, 작업 집합 1.4 GB(캐시 예산 내).
-
-디코딩(웜 상태, `deneb-cli bench`):
+디코딩만(웜 상태, `deneb-cli bench`):
 
 | 파일 | OpenJPH 1스레드 | OpenJPH 타일 병렬 | nvJPEG2000 |
 |---|---|---|---|
-| 16384×4096 8-bit JPH | 563 ms | 322 ms | 40 ms |
-| 1204×32843 8-bit JPH | 268 ms | 87 ms | 30 ms |
+| 16384×8192 12-bit JPH (8 타일) | – | 244 ms | 143 ms |
+| 16384×4096 8-bit JPH (4 타일) | 563 ms | 208 ms | 40 ms |
+| 1204×32843 8-bit JPH (9 타일) | 268 ms | 58 ms | 28 ms |
+
+고속 탐색(실제 40 MP 프레임 `.bmp.gz`/`.jph` + 67 MP 프레임, 40 ms 간격 PageDown 27회): 20회 캐시 적중(즉시 표시),
+나머지 7회도 키 입력 후 23–32 ms 안에 표시, 작업 집합 1.4 GB(캐시 예산 내).
 
 ## 빌드
 
@@ -114,18 +139,18 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 .\build.cmd
 ```
 
-결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `deneb-cli.exe`, `deneb-mkjph.exe`, `DenebSetup-<버전>.exe`.
-의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 + 정적 CRT, libheif/libde265만 DLL)로
-자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000은 CPU로만 디코딩합니다.
+결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
+`DenebSetup-<버전>.exe`. 의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 +
+정적 CRT, libheif/libde265만 DLL)로 자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000은 CPU로만 디코딩합니다.
 
 ## 도구
 
 | 도구 | 용도 |
 |---|---|
-| `deneb-cli info/hash/bench/selftest/dump/encode` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`) |
+| `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`), 썸네일(자체 경로 / 탐색기 경유) |
 | `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
-| `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치, `--gpu`: JPEG 2000을 nvJPEG2000으로) |
-| `tools/navtest.ps1`, `tools/capture_window.ps1` | 실제 키 입력으로 탐색/프리페치 측정, 창 캡처 |
+| `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
+| `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
 | `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | 실제 GPU 경로로 렌더링한 화면 캡처 |
 | `Deneb.exe --log` | `%TEMP%\deneb.log` 에 시작 단계별 시간 기록 |
 
@@ -136,7 +161,8 @@ src/main.cpp        진입점(명령행, 등록)          src/app.*        창·
 src/renderer.*      D3D11 스왑체인·타일 텍스처     src/shaders/     NN 표시·레벨·채널·격자·값 셰이더
 src/hud.*           D2D/DirectWrite 오버레이       src/gdiview.*    D3D 준비 전 첫 프레임(GDI)
 src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/       포맷 판별과 각 디코더/인코더
-installer/          DenebSetup(사용자별 설치기)   tools/           코퍼스 검증, 아이콘, nvJPEG2000 JPH 생성기
+src/thumb/          탐색기 썸네일 프로바이더(DLL)  installer/       DenebSetup(사용자별 설치기)
+tools/              코퍼스 검증, 데모 영상, 스크린샷, 아이콘, nvJPEG2000 JPH 생성기
 ```
 
 ## 라이선스
@@ -145,3 +171,4 @@ Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
 교체 가능한 별도 DLL로 배포되고, nvJPEG2000 런타임(`nvjpeg2k_0.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
+`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`)로 렌더링했습니다.

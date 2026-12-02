@@ -125,13 +125,11 @@ PixelType ChooseType(uint32_t prec, bool sgnd) { return sgnd || prec > 16 ? Pixe
 
 // ---------------------------------------------------------------- OpenJPH (HT, CPU)
 // Decodes one codestream into `out` at (ox, oy). `out` is already allocated (type/channels from SIZ).
-bool OjphDecodeInto(const uint8_t* data, size_t size, Image& out, uint32_t ox, uint32_t oy, const std::atomic<bool>* cancel,
+bool OjphDecodeInto(ojph::infile_base& in, Image& out, uint32_t ox, uint32_t oy, const std::atomic<bool>* cancel,
     std::string& err, uint32_t skipLevels = 0)
 {
     try {
         ojph::codestream cs;
-        ojph::mem_infile in;
-        in.open(data, size);
         cs.read_headers(&in);
         if (skipLevels) cs.restrict_input_resolution(skipLevels, skipLevels);
         ojph::param_siz siz = cs.access_siz();
@@ -188,13 +186,72 @@ bool OjphDecodeInto(const uint8_t* data, size_t size, Image& out, uint32_t ox, u
     return false;
 }
 
+bool OjphDecodeInto(const uint8_t* data, size_t size, Image& out, uint32_t ox, uint32_t oy, const std::atomic<bool>* cancel,
+    std::string& err, uint32_t skipLevels = 0)
+{
+    ojph::mem_infile in;
+    in.open(data, size);
+    return OjphDecodeInto(in, out, ox, oy, cancel, err, skipLevels);
+}
+
 // Splits a multi-tile codestream into one standalone codestream per tile so tiles decode in parallel.
 // Each tile keeps its absolute reference-grid position (image offset = tile origin), so code-block and
 // precinct partitions and the wavelet parity are unchanged: the result is bit-identical.
+// Nothing is copied: a tile is a list of segments, small rewritten headers in `owned` and tile-part
+// bodies referenced in place in the original codestream.
 struct TileStream {
-    std::vector<uint8_t> bytes;
+    struct Seg {
+        bool owned;
+        size_t off, n;
+    };
+    std::vector<uint8_t> owned;
+    std::vector<Seg> segs;
     uint32_t x0 = 0, y0 = 0;    // tile origin relative to the image origin
     uint32_t ax0 = 0, ay0 = 0;  // tile origin in the reference grid
+};
+
+// OpenJPH input over a TileStream's segments.
+class SegmentInfile final : public ojph::infile_base {
+public:
+    SegmentInfile(const TileStream& t, const uint8_t* base)
+    {
+        size_t at = 0;
+        for (const auto& sg : t.segs) {
+            ptr_.push_back(sg.owned ? t.owned.data() + sg.off : base + sg.off);
+            len_.push_back(sg.n);
+            start_.push_back(at);
+            at += sg.n;
+        }
+        total_ = at;
+    }
+    size_t read(void* dst, size_t size) override
+    {
+        size_t done = 0;
+        auto* d = static_cast<uint8_t*>(dst);
+        while (done < size && pos_ < total_) {
+            const size_t i = size_t(std::upper_bound(start_.begin(), start_.end(), pos_) - start_.begin()) - 1;
+            const size_t in = pos_ - start_[i], k = std::min(size - done, len_[i] - in);
+            std::memcpy(d + done, ptr_[i] + in, k);
+            done += k;
+            pos_ += k;
+        }
+        return done;
+    }
+    int seek(ojph::si64 offset, enum infile_base::seek origin) override
+    {
+        const ojph::si64 base = origin == OJPH_SEEK_SET ? 0 : origin == OJPH_SEEK_CUR ? ojph::si64(pos_) : ojph::si64(total_);
+        const ojph::si64 np = base + offset;
+        if (np < 0 || np > ojph::si64(total_)) return -1;
+        pos_ = size_t(np);
+        return 0;
+    }
+    ojph::si64 tell() override { return ojph::si64(pos_); }
+    bool eof() override { return pos_ >= total_; }
+
+private:
+    std::vector<const uint8_t*> ptr_;
+    std::vector<size_t> len_, start_;
+    size_t total_ = 0, pos_ = 0;
 };
 
 bool SplitTiles(const uint8_t* d, size_t n, std::vector<TileStream>& tiles)
@@ -239,8 +296,10 @@ bool SplitTiles(const uint8_t* d, size_t n, std::vector<TileStream>& tiles)
         const uint32_t tx = uint32_t(t % tilesX), ty = uint32_t(t / tilesX);
         const uint32_t x0 = std::max(xto + tx * xt, xo), y0 = std::max(yto + ty * yt, yo);
         const uint32_t x1 = std::min(xto + (tx + 1) * xt, xsiz), y1 = std::min(yto + (ty + 1) * yt, ysiz);
-        auto& b = tiles[t].bytes;
-        b.reserve(sizLen + 64);
+        TileStream& ts = tiles[t];
+        auto& b = ts.owned;
+        // Owned header: SOC + rewritten SIZ + the other main-header markers.
+        b.reserve(sizLen + 64 + parts[t].size() * 12);
         b.push_back(0xFF); b.push_back(0x4F);
         const size_t sizAt = b.size();
         b.insert(b.end(), d + sizPos, d + sizPos + sizLen);
@@ -249,12 +308,18 @@ bool SplitTiles(const uint8_t* d, size_t n, std::vector<TileStream>& tiles)
         put32(f + 2, x1); put32(f + 6, y1); put32(f + 10, x0); put32(f + 14, y0);
         put32(f + 18, x1 - x0); put32(f + 22, y1 - y0); put32(f + 26, x0); put32(f + 30, y0);
         for (auto [off, len] : keep) b.insert(b.end(), d + off, d + off + len);
+        ts.segs.push_back({true, 0, b.size()});
+        // Tile-parts: 12-byte SOT copied (Isot -> 0), body referenced in place.
         for (auto [off, len] : parts[t]) {
             const size_t at = b.size();
-            b.insert(b.end(), d + off, d + off + len);
-            b[at + 4] = 0; b[at + 5] = 0;  // Isot -> 0
+            b.insert(b.end(), d + off, d + off + 12);
+            b[at + 4] = 0; b[at + 5] = 0;
+            ts.segs.push_back({true, at, 12});
+            ts.segs.push_back({false, off + 12, len - 12});
         }
+        const size_t eoc = b.size();
         b.push_back(0xFF); b.push_back(0xD9);
+        ts.segs.push_back({true, eoc, 2});
         tiles[t].x0 = x0 - xo;
         tiles[t].y0 = y0 - yo;
         tiles[t].ax0 = x0;
@@ -283,7 +348,8 @@ bool DecodeOpenJph(const J2kInfo& info, Image& out, std::string& err, const std:
         ParallelFor(tiles.size(), [&](size_t t) {
             if (failed) return;
             std::string e;
-            if (!OjphDecodeInto(tiles[t].bytes.data(), tiles[t].bytes.size(), out, tiles[t].x0, tiles[t].y0, cancel, e)) {
+            SegmentInfile in(tiles[t], info.cs);
+            if (!OjphDecodeInto(in, out, tiles[t].x0, tiles[t].y0, cancel, e)) {
                 std::lock_guard lk(em);
                 if (firstErr.empty()) firstErr = e;
                 failed = true;
@@ -581,7 +647,8 @@ bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Im
             ParallelFor(tiles.size(), [&](size_t t) {
                 std::string e;
                 const uint32_t ox = CeilDiv(tiles[t].ax0, f) - CeilDiv(info.xo, f), oy = CeilDiv(tiles[t].ay0, f) - CeilDiv(info.yo, f);
-                if (!failed && !OjphDecodeInto(tiles[t].bytes.data(), tiles[t].bytes.size(), out, ox, oy, nullptr, e, k)) failed = true;
+                SegmentInfile in(tiles[t], info.cs);
+                if (!failed && !OjphDecodeInto(in, out, ox, oy, nullptr, e, k)) failed = true;
             });
             ok = !failed;
         }

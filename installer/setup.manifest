@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity type="win32" name="Luciora.DenebSetup" version="1.0.0.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="Luciora.DenebSetup" version="1.1.0.0" processorArchitecture="amd64"/>
   <description>Deneb setup</description>
   <!-- asInvoker: per-user install; also stops Windows' "setup.exe" heuristic from forcing elevation -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
