@@ -267,9 +267,12 @@ uint64_t FileSize(const std::wstring& p)
 }
 
 // Write + FlushFileBuffers: the data is on the device before the original can go.
-bool WriteDurable(const std::wstring& path, const std::vector<uint8_t>& data, std::string& err)
+bool WriteDurable(const std::wstring& path, const std::vector<uint8_t>& data, std::string& err, bool flush = true)
 {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    // flush=false: write-through (data goes to the medium as it is written, no per-file cache-flush command,
+    // which costs ~150 ms each on a big HDD).
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | (flush ? 0 : FILE_FLAG_WRITE_THROUGH), nullptr);
     if (h == INVALID_HANDLE_VALUE) { err = Format("create failed (error %lu)", GetLastError()); return false; }
     size_t done = 0;
     bool ok = true;
@@ -278,7 +281,7 @@ bool WriteDurable(const std::wstring& path, const std::vector<uint8_t>& data, st
         ok = WriteFile(h, data.data() + done, DWORD(std::min<size_t>(data.size() - done, size_t(64) << 20)), &put, nullptr) && put;
         done += put;
     }
-    ok = ok && FlushFileBuffers(h);
+    if (flush) ok = ok && FlushFileBuffers(h);
     CloseHandle(h);
     if (!ok) err = Format("write failed (error %lu)", GetLastError());
     return ok;
@@ -324,6 +327,7 @@ int wmain(int argc, wchar_t** argv)
     std::wstring root = argv[1], logPath;
     bool apply = false, del = false, allNames = false;
     size_t limit = SIZE_MAX;
+    uint64_t phaseMB = 2048;
     for (int i = 2; i < argc; ++i) {
         const std::wstring a = argv[i];
         if (a == L"--apply") apply = true;
@@ -331,6 +335,7 @@ int wmain(int argc, wchar_t** argv)
         else if (a == L"--all-names") allNames = true;
         else if (a == L"--log" && i + 1 < argc) logPath = argv[++i];
         else if (a == L"--limit" && i + 1 < argc) limit = size_t(_wtoll(argv[++i]));
+        else if (a == L"--phase-mb" && i + 1 < argc) phaseMB = uint64_t(std::max(16LL, _wtoll(argv[++i])));
     }
     if (del && !apply) { fprintf(stderr, "--delete-originals needs --apply\n"); return 2; }
     // Long unattended runs: keep the PC from sleeping, and stay out of the way of interactive work.
@@ -362,8 +367,9 @@ int wmain(int argc, wchar_t** argv)
 
     FILE* log = nullptr;
     if (!logPath.empty()) {
+        const bool fresh = GetFileAttributesW(logPath.c_str()) == INVALID_FILE_ATTRIBUTES;
         log = _wfopen(logPath.c_str(), L"ab");
-        if (log) fprintf(log, "status,source,target,source_bytes,jph_bytes,width,height,bits,detail\n");
+        if (log && fresh) fprintf(log,"status,source,target,source_bytes,jph_bytes,width,height,bits,detail\n");
     }
 
     Encoder enc;
@@ -378,22 +384,69 @@ int wmain(int argc, wchar_t** argv)
         ImagePtr img;
         std::vector<uint8_t> jph;
         bool existing = false;
+        uint32_t w = 0, h = 0, bits = 0;
         std::string status, detail;
     };
     using ItemPtr = std::unique_ptr<Item>;
-    Queue<ItemPtr> readQ(4), encQ(4), finQ(4);
+    // Per-stage time (ms, summed over threads) to see where a run spends its time.
+    std::atomic<double> tRead{0}, tDecode{0}, tEncode{0}, tVerify{0}, tWrite{0}, tReadBack{0}, tDelete{0};
+    auto add = [](std::atomic<double>& a, double v) { double c = a.load(); while (!a.compare_exchange_weak(c, c + v)) {} };
+    Queue<ItemPtr> readQ(6), encQ(4), finQ(4);
     std::atomic<size_t> decodersLeft{3}, finishersLeft{3};
 
+    // Disk phases: the reader reads one batch (~2 GB), then waits until the writer has written, flushed,
+    // read back and committed that batch. A spinning disk then streams instead of seeking between the
+    // originals and the new files.
+    const uint64_t kPhaseBytes = phaseMB << 20;
+    std::mutex phaseM;
+    std::condition_variable phaseCv;
+    size_t committedBatches = 0;
+    std::vector<size_t> batchSizes;
     std::thread reader([&] {
-        for (size_t i = 0; i < jobs.size(); ++i) {
-            auto it = std::make_unique<Item>();
-            it->index = i;
-            const Job& j = jobs[i];
-            DeleteFileW((j.dst + L".tmp").c_str());  // leftover of an interrupted run
-            it->existing = GetFileAttributesW(j.dst.c_str()) != INVALID_FILE_ATTRIBUTES;
-            std::string e;
-            if (!ReadWholeFile(j.src, it->raw, e)) { it->status = "failed"; it->detail = "read: " + e; }
-            readQ.Push(std::move(it));
+        size_t i = 0;
+        for (size_t b = 0; i < jobs.size(); ++b) {
+            size_t n = 0;
+            uint64_t bytes = 0;
+            while (i + n < jobs.size() && (n == 0 || (bytes + jobs[i + n].srcBytes <= kPhaseBytes && n < 256))) bytes += jobs[i + n++].srcBytes;
+            {
+                std::lock_guard lk(phaseM);
+                batchSizes.push_back(n);
+            }
+            phaseCv.notify_all();
+            const double phaseStart = NowMs();
+            uint64_t phaseBytes = 0;
+            // Two readers: the drive gets a small queue to reorder (many ~7 MB files read faster this way).
+            std::atomic<size_t> nextFile{i};
+            std::atomic<uint64_t> readBytes{0};
+            const size_t end = i + n;
+            auto readFiles = [&] {
+                size_t k;
+                while ((k = nextFile.fetch_add(1)) < end) {
+                    auto it = std::make_unique<Item>();
+                    it->index = k;
+                    const Job& j = jobs[k];
+                    DeleteFileW((j.dst + L".tmp").c_str());  // leftover of an interrupted run
+                    it->existing = GetFileAttributesW(j.dst.c_str()) != INVALID_FILE_ATTRIBUTES;
+                    std::string err2;
+                    const double tr = NowMs();
+                    if (!ReadWholeFile(j.src, it->raw, err2)) { it->status = "failed"; it->detail = "read: " + err2; }
+                    add(tRead, NowMs() - tr);
+                    readBytes += it->raw.size();
+                    readQ.Push(std::move(it));
+                }
+            };
+            std::thread second(readFiles);
+            readFiles();
+            second.join();
+            phaseBytes = readBytes;
+            i = end;
+            const double readDone = NowMs();
+            std::unique_lock lk(phaseM);
+            phaseCv.wait(lk, [&] { return committedBatches > b; });
+            printf("    batch %zu: %zu files, read %.2f GB in %.1f s (%.0f MB/s, read+queue), then %.1f s until committed\n", b, n,
+                phaseBytes / 1e9, (readDone - phaseStart) / 1000, phaseBytes / 1e6 / std::max(0.001, (readDone - phaseStart) / 1000),
+                (NowMs() - readDone) / 1000);
+            fflush(stdout);
         }
         readQ.Close();
     });
@@ -407,7 +460,9 @@ int wmain(int argc, wchar_t** argv)
                     DecodeOptions opt;
                     opt.computeStats = false;
                     opt.j2kPath = CpuGpu::ForceCpu;
+                    const double td = NowMs();
                     it->img = DecodeMemory(it->raw.data(), it->raw.size(), FileNameOf(jobs[it->index].src), e, opt);
+                    add(tDecode, NowMs() - td);
                     it->raw.Clear();
                     std::string why;
                     if (!it->img) { it->status = "failed"; it->detail = "decode: " + e; }
@@ -418,87 +473,172 @@ int wmain(int argc, wchar_t** argv)
             if (--decodersLeft == 0) encQ.Close();
         });
 
-    std::mutex logMutex;
     uint64_t done = 0, converted = 0, skipped = 0, failed = 0, deleted = 0, inBytes = 0, outBytes = 0;
     const double t0 = NowMs();
-    std::vector<std::thread> finishers;
+
+    // Stage 4a (3 threads): verification. Stage 4b (1 thread): sequential writes + batched commits.
+    Queue<ItemPtr> writeQ(8);
+    std::atomic<size_t> verifiersLeft{3};
+    std::vector<std::thread> verifiers;
     for (int f = 0; f < 3; ++f)
-        finishers.emplace_back([&] {
+        verifiers.emplace_back([&] {
             ItemPtr it;
             while (finQ.Pop(it)) {
                 const Job& j = jobs[it->index];
-                uint64_t jphBytes = 0;
                 if (it->status.empty() && it->existing) {
                     // A .jph is already there (earlier run or Luciora): keep it only if it matches exactly.
                     std::string e2;
                     ImagePtr back = DecodeFile(j.dst, e2, DecodeOptions{CpuGpu::ForceCpu, nullptr, false});
-                    if (back && SamePixels(*it->img, *back)) {
-                        it->status = "verified-existing";
-                        jphBytes = FileSize(j.dst);
-                    } else {
-                        it->status = "failed";
-                        it->detail = "existing .jph differs from the original; both kept";
-                    }
+                    if (back && SamePixels(*it->img, *back)) it->status = "verified-existing";
+                    else { it->status = "failed"; it->detail = "existing .jph differs from the original; both kept"; }
                 } else if (it->status.empty()) {
-                    // 1) Independent check: OpenJPH decodes the new codestream, pixels must be identical.
+                    // Independent check: OpenJPH decodes the new codestream, pixels must be identical.
                     std::string e2;
+                    const double tv = NowMs();
                     ImagePtr back = DecodeMemory(it->jph.data(), it->jph.size(), L"x.jph", e2, DecodeOptions{CpuGpu::ForceCpu, nullptr, false});
-                    if (!back || !SamePixels(*it->img, *back)) {
-                        it->status = "failed";
-                        it->detail = "verification mismatch";
-                    } else if (!apply) {
-                        it->status = "dry-run";
-                        jphBytes = it->jph.size();
+                    add(tVerify, NowMs() - tv);
+                    if (!back || !SamePixels(*it->img, *back)) { it->status = "failed"; it->detail = "verification mismatch"; }
+                    else it->status = apply ? "verified" : "dry-run";
+                }
+                if (it->img) { it->w = it->img->width; it->h = it->img->height; it->bits = it->img->bitDepth; }
+                it->img.reset();  // only the encoded bytes are needed from here on
+                writeQ.Push(std::move(it));
+            }
+            if (--verifiersLeft == 0) writeQ.Close();
+        });
+
+    auto record = [&](Item& it, uint64_t jphBytes) {
+        const Job& j = jobs[it.index];
+        const bool ok = it.status.rfind("converted", 0) == 0 || it.status.rfind("verified", 0) == 0 || it.status == "dry-run";
+        if (ok) { ++converted; inBytes += j.srcBytes; outBytes += jphBytes; if (it.status.ends_with("+deleted")) ++deleted; }
+        else if (it.status == "skipped") ++skipped;
+        else ++failed;
+        ++done;
+        if (log) {
+            fprintf(log, "%s,%s,%s,%llu,%llu,%u,%u,%u,%s\n", it.status.c_str(), Csv(j.src).c_str(), Csv(j.dst).c_str(),
+                static_cast<unsigned long long>(j.srcBytes), static_cast<unsigned long long>(jphBytes), it.w, it.h, it.bits,
+                Csv(Utf8ToWide(it.detail)).c_str());
+            fflush(log);
+        }
+        if (!ok || done % 200 == 0 || done == jobs.size()) {
+            const double s = (NowMs() - t0) / 1000;
+            const double rate = inBytes / 1e6 / std::max(s, 0.001);
+            uint64_t left = 0;
+            for (size_t k = it.index + 1; k < jobs.size(); ++k) left += jobs[k].srcBytes;
+            printf("[%llu/%zu] ok %llu skip %llu fail %llu | %.2f GB -> %.2f GB (%.1f%%) | %.1f files/s, %.0f MB/s, ~%.1f h left%s%s\n",
+                static_cast<unsigned long long>(done), jobs.size(), static_cast<unsigned long long>(converted),
+                static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(failed), inBytes / 1e9, outBytes / 1e9,
+                inBytes ? 100.0 * outBytes / inBytes : 0.0, done / std::max(s, 0.001), rate, rate > 0 ? left / 1e6 / rate / 3600 : 0.0,
+                ok ? "" : "  ", ok ? "" : (it.status + ": " + WideToUtf8(j.src) + " - " + it.detail).c_str());
+            if (done % 1000 == 0)
+                printf("    stage seconds: read %.0f decode %.0f encode %.0f verify %.0f write %.0f commit(flush+read-back) %.0f delete %.0f\n",
+                    tRead / 1000, tDecode / 1000, tEncode / 1000, tVerify / 1000, tWrite / 1000, tReadBack / 1000, tDelete / 1000);
+            fflush(stdout);
+        }
+    };
+
+    std::thread writer([&] {
+        std::vector<ItemPtr> pending;
+        size_t batch = 0;
+        auto processBatch = [&] {
+            // 1) Sequential writes of the whole batch (no per-file flush).
+            const double wStart = NowMs();
+            uint64_t wBytes = 0;
+            std::vector<ItemPtr> written;
+            for (auto& it : pending) {
+                const Job& j = jobs[it->index];
+                if (it->status == "verified") {
+                    const std::wstring tmp = j.dst + L".tmp";
+                    std::string we;
+                    const double tw = NowMs();
+                    const bool ok = WriteDurable(tmp, it->jph, we, false) && MoveFileExW(tmp.c_str(), j.dst.c_str(), 0);
+                    add(tWrite, NowMs() - tw);
+                    if (ok) {
+                        CopyTimes(j.src, j.dst);
+                        wBytes += it->jph.size();
+                        written.push_back(std::move(it));
                     } else {
-                        // 2) Write to a temp name, flush to the device, rename, keep the original timestamps.
-                        // 3) Read the file back unbuffered (from the disk, not the cache) and compare bytes.
-                        const std::wstring tmp = j.dst + L".tmp";
-                        std::string we;
-                        if (!WriteDurable(tmp, it->jph, we) || !MoveFileExW(tmp.c_str(), j.dst.c_str(), MOVEFILE_WRITE_THROUGH)) {
-                            DeleteFileW(tmp.c_str());
-                            it->status = "failed";
-                            it->detail = "write: " + (we.empty() ? std::string("rename failed") : we);
-                        } else if (CopyTimes(j.src, j.dst), !ReadBackEquals(j.dst, it->jph)) {
-                            it->status = "failed";
-                            it->detail = "read-back of the written .jph differs; original kept";
-                        } else {
-                            it->status = "converted";
-                            jphBytes = it->jph.size();
-                        }
+                        DeleteFileW(tmp.c_str());
+                        it->status = "failed";
+                        it->detail = "write: " + (we.empty() ? std::string("rename failed") : we);
+                        record(*it, 0);
+                    }
+                    continue;
+                }
+                uint64_t jphBytes = it->status == "dry-run" ? it->jph.size() : 0;
+                if (it->status == "verified-existing") {
+                    jphBytes = FileSize(j.dst);
+                    if (del) {
+                        if (DeleteFileW(j.src.c_str())) it->status += "+deleted";
+                        else it->detail = Format("original kept (delete failed, error %lu)", GetLastError());
                     }
                 }
-                if (del && (it->status == "converted" || it->status == "verified-existing")) {
-                    if (DeleteFileW(j.src.c_str())) it->status += "+deleted";
-                    else it->detail = Format("original kept (delete failed, error %lu)", GetLastError());
-                }
-                const bool ok = it->status.rfind("converted", 0) == 0 || it->status.rfind("verified", 0) == 0 || it->status == "dry-run";
-                std::lock_guard lk(logMutex);
-                if (ok) { ++converted; inBytes += j.srcBytes; outBytes += jphBytes; if (it->status.ends_with("+deleted")) ++deleted; }
-                else if (it->status == "skipped") ++skipped;
-                else ++failed;
-                ++done;
-                if (log) {
-                    fprintf(log, "%s,%s,%s,%llu,%llu,%u,%u,%u,%s\n", it->status.c_str(), Csv(j.src).c_str(), Csv(j.dst).c_str(),
-                        static_cast<unsigned long long>(j.srcBytes), static_cast<unsigned long long>(jphBytes), it->img ? it->img->width : 0,
-                        it->img ? it->img->height : 0, it->img ? it->img->bitDepth : 0, Csv(Utf8ToWide(it->detail)).c_str());
-                    fflush(log);
-                }
-                if (!ok || done % 100 == 0 || done == jobs.size()) {
-                    const double s = (NowMs() - t0) / 1000;
-                    printf("[%llu/%zu] ok %llu skip %llu fail %llu | %.2f GB -> %.2f GB (%.1f%%) | %.1f files/s, %.0f MB/s in%s%s\n",
-                        static_cast<unsigned long long>(done), jobs.size(), static_cast<unsigned long long>(converted),
-                        static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(failed), inBytes / 1e9, outBytes / 1e9,
-                        inBytes ? 100.0 * outBytes / inBytes : 0.0, done / std::max(s, 0.001), inBytes / 1e6 / std::max(s, 0.001),
-                        ok ? "" : "  ", ok ? "" : (it->status + ": " + WideToUtf8(j.src) + " - " + it->detail).c_str());
-                    fflush(stdout);
-                }
+                record(*it, jphBytes);
             }
-        });
+            const double cStart = NowMs();
+            // 2) Commit: each new file is flushed to the device and read back unbuffered (from the disk, not
+            //    the cache); only then is its original deleted.
+            std::mutex recordMutex;
+            std::atomic<size_t> nextW{0};
+            auto commitFiles = [&] {
+                size_t k;
+                while ((k = nextW.fetch_add(1)) < written.size()) {
+                auto& w = written[k];
+                const Job& j = jobs[w->index];
+                const double tb = NowMs();
+                // Written with write-through: read it back unbuffered (from the medium) and compare.
+                const bool good = ReadBackEquals(j.dst, w->jph);
+                add(tReadBack, NowMs() - tb);
+                if (!good) {
+                    w->status = "failed";
+                    w->detail = "flush/read-back of the written .jph failed; original kept";
+                } else {
+                    w->status = "converted";
+                    if (del) {
+                        const double tx = NowMs();
+                        const bool gone = DeleteFileW(j.src.c_str()) != 0;
+                        add(tDelete, NowMs() - tx);
+                        if (gone) w->status += "+deleted";
+                        else w->detail = Format("original kept (delete failed, error %lu)", GetLastError());
+                    }
+                }
+                std::lock_guard lk(recordMutex);
+                record(*w, good ? w->jph.size() : 0);
+                }
+            };
+            std::thread secondCommitter(commitFiles);  // two unbuffered read-backs in flight
+            commitFiles();
+            secondCommitter.join();
+            printf("    batch %zu: wrote %.2f GB in %.1f s, read-back+delete %.1f s\n", batch, wBytes / 1e9,
+                (cStart - wStart) / 1000, (NowMs() - cStart) / 1000);
+            pending.clear();
+            {
+                std::lock_guard lk(phaseM);
+                ++committedBatches;
+            }
+            phaseCv.notify_all();
+            ++batch;
+        };
+        auto batchComplete = [&] {
+            std::lock_guard lk(phaseM);
+            return batch < batchSizes.size() && pending.size() == batchSizes[batch];
+        };
+        ItemPtr it;
+        while (writeQ.Pop(it)) {
+            pending.push_back(std::move(it));
+            if (batchComplete()) processBatch();
+        }
+        if (!pending.empty()) processBatch();
+    });
 
     // GPU stage.
     ItemPtr it;
     while (encQ.Pop(it)) {
-        if (it->status.empty() && !it->existing && !enc.Encode(*it->img, it->jph, err)) {
+        const bool needEncode = it->status.empty() && !it->existing;
+        const double te = NowMs();
+        const bool encoded = !needEncode || enc.Encode(*it->img, it->jph, err);
+        if (needEncode) add(tEncode, NowMs() - te);
+        if (!encoded) {
             it->status = "failed";
             it->detail = "encode: " + err;
         }
@@ -507,7 +647,8 @@ int wmain(int argc, wchar_t** argv)
     finQ.Close();
     reader.join();
     for (auto& t : decoders) t.join();
-    for (auto& t : finishers) t.join();
+    for (auto& t : verifiers) t.join();
+    writer.join();
     if (log) fclose(log);
     printf("DONE: %llu converted/verified, %llu skipped, %llu failed, %llu originals deleted; %.2f GB -> %.2f GB (saved %.2f GB) in %.1f h\n",
         static_cast<unsigned long long>(converted), static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(failed),
