@@ -33,6 +33,7 @@ private:
     void Render();
     void GdiPaint();
     void OnDeviceReady(bool ok);
+    void WarmUpJpeg2000();
     void Invalidate() { InvalidateRect(hwnd_, nullptr, FALSE); }
     void PlaceInitialWindow(const Image* img);
     void OpenPath(const std::wstring& path);
@@ -98,6 +99,7 @@ private:
     int roiX0_ = 0, roiY0_ = 0, roiX1_ = 0, roiY1_ = 0;  // [x0, x1) x [y0, y1)
     POINT mouse_{-1, -1};
     int wheelAccum_ = 0;
+    double navStartMs_ = 0;
 
     std::wstring toast_;
     double toastUntil_ = 0;

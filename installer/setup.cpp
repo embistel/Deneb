@@ -4,6 +4,7 @@
 //   DenebSetup.exe                 interactive install
 //   DenebSetup.exe /S              silent install (with file associations)
 //   DenebSetup.exe /S /noassoc     silent install without file associations
+//   DenebSetup.exe /S /nogz        silent install, but leave the .gz double-click alone
 //   DenebSetup.exe /uninstall [/S] remove Deneb (also used by "Apps & features")
 #include <windows.h>
 #include <commctrl.h>
@@ -167,7 +168,7 @@ void SetRegString(HKEY key, const wchar_t* name, const std::wstring& v)
     RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
 }
 
-bool Install(const Payload& pl, bool associate, bool desktop, std::wstring& err)
+bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, std::wstring& err)
 {
     const std::wstring dir = InstallDir();
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
@@ -210,7 +211,7 @@ bool Install(const Payload& pl, bool associate, bool desktop, std::wstring& err)
         RegSetValueExW(k, L"EstimatedSize", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&kb), 4);
         RegCloseKey(k);
     }
-    if (associate) RunAndWait(exe, L"--register --quiet");
+    if (associate) RunAndWait(exe, gzDefault ? L"--register --gz --quiet" : L"--register --quiet");
     else RunAndWait(exe, L"--unregister --quiet");
     return true;
 }
@@ -270,11 +271,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool silent = false, uninstall = false, noassoc = false;
+    bool silent = false, uninstall = false, noassoc = false, nogz = false;
     for (int i = 1; i < argc; ++i) {
         if (!lstrcmpiW(argv[i], L"/S") || !lstrcmpiW(argv[i], L"/silent")) silent = true;
         if (!lstrcmpiW(argv[i], L"/uninstall")) uninstall = true;
         if (!lstrcmpiW(argv[i], L"/noassoc")) noassoc = true;
+        if (!lstrcmpiW(argv[i], L"/nogz")) nogz = true;
     }
     LocalFree(argv);
     if (uninstall) return Uninstall(silent) ? 0 : 1;
@@ -285,7 +287,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (!silent) MessageBoxW(nullptr, err.c_str(), kTitle, MB_ICONERROR);
         return 2;
     }
-    bool associate = !noassoc, desktop = false;
+    bool associate = !noassoc, gzDefault = !nogz, desktop = false;
     if (!silent) {
         const std::wstring dir = InstallDir();
         const std::wstring main = L"Install Deneb " + pl.version;
@@ -294,7 +296,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             L"EXR, QOI, JPEG-LS, .gz and more.\n\nInstalls for the current user into\n" + dir + L"\n(no administrator rights needed).";
         TASKDIALOG_BUTTON buttons[] = {
             {100, L"Install and associate image files\nDeneb becomes the viewer for .jph .j2c .jp2 .jxl and other types no app has "
-                  L"claimed yet, and is added to \"Open with\" for the rest (.jpg, .png, .bmp.gz, ...)."},
+                  L"claimed yet, and is added to \"Open with\" for the rest (.jpg, .png, ...)."},
             {101, L"Install only\nNo file associations; use \"Open with\" or drag files onto Deneb."},
         };
         TASKDIALOGCONFIG tc{sizeof(tc)};
@@ -307,14 +309,23 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         tc.pszContent = content.c_str();
         tc.pButtons = buttons;
         tc.cButtons = 2;
+        TASKDIALOG_BUTTON radios[] = {
+            {200, L"Double-clicking .gz files (e.g. frame.bmp.gz) opens Deneb, if no other program owns .gz"},
+            {201, L"Leave .gz double-click alone (right-click > \"Open with Deneb\" is still added)"},
+        };
+        tc.pRadioButtons = radios;
+        tc.cRadioButtons = 2;
+        tc.nDefaultRadioButton = 200;
         tc.pszVerificationText = L"Create a desktop shortcut";
         int button = 0;
         BOOL verify = FALSE;
-        if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, &verify)) || (button != 100 && button != 101)) return 1;
+        int radio = 200;
+        if (FAILED(TaskDialogIndirect(&tc, &button, &radio, &verify)) || (button != 100 && button != 101)) return 1;
         associate = button == 100;
+        gzDefault = radio == 200;
         desktop = verify != FALSE;
     }
-    if (!Install(pl, associate, desktop, err)) {
+    if (!Install(pl, associate, gzDefault, desktop, err)) {
         if (!silent) MessageBoxW(nullptr, (L"Installation failed: " + err).c_str(), kTitle, MB_ICONERROR);
         return 3;
     }

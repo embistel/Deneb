@@ -180,7 +180,14 @@ void App::OnDeviceReady(bool ok)
     Render();
     Log("GPU display active at %.1f ms", MsSinceProcessStart());
     // CUDA only now: it would otherwise contend with the D3D driver start-up.
-    if (!currentPath_.empty() && IsJpeg2000Name(currentPath_)) nvj2k::StartInit();
+    WarmUpJpeg2000();
+}
+
+void App::WarmUpJpeg2000()
+{
+    if (!currentPath_.empty() && IsJpeg2000Name(currentPath_)) { nvj2k::StartInit(); return; }
+    for (const auto& f : files_)
+        if (IsJpeg2000Name(f)) { nvj2k::StartInit(); return; }
 }
 
 void App::GdiPaint()
@@ -243,7 +250,7 @@ void App::OpenPath(const std::wstring& path)
     wchar_t full[MAX_PATH * 4];
     DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr);
     const std::wstring p = n ? std::wstring(full, n) : path;
-    if (IsJpeg2000Name(p)) nvj2k::StartInit();
+    if (swapReady_ && IsJpeg2000Name(p)) nvj2k::StartInit();
     files_ = {p};
     index_ = 0;
     navDir_ = 1;
@@ -274,6 +281,7 @@ void App::OnLoaded()
     EntryPtr e = loader_.GetShowable(currentPath_);
     if (e && e->done) {
         if (e != shown_ || shownIsPreview_) {
+            if (navStartMs_ > 0) Log("  [%d] shown %.0f ms after the key (decode miss)", index_ + 1, NowMs() - navStartMs_);
             ShowEntry(e);
             RequestAround();
         }
@@ -327,6 +335,7 @@ void App::Navigate(int target)
     currentPath_ = files_[size_t(index_)];
     EntryPtr cached = loader_.Get(currentPath_);
     Log("navigate -> [%d] %s (%s)", index_ + 1, WideToUtf8(FileNameOf(currentPath_)).c_str(), cached ? "cached, shown instantly" : "not ready, decoding");
+    navStartMs_ = NowMs();
     if (cached) ShowEntry(cached);
     else if (EntryPtr pe = loader_.GetShowable(currentPath_)) ShowEntry(pe, true);
     RequestAround();
@@ -934,9 +943,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             files_ = std::move(list);
             index_ = idx;
-            // Warm up the GPU JPEG 2000 decoder when the folder holds such files (prefetch will use it).
-            for (const auto& f : files_)
-                if (IsJpeg2000Name(f)) { nvj2k::StartInit(); break; }
+            // Warm up the GPU JPEG 2000 decoder when the folder holds such files (prefetch will use it),
+            // but never while Direct3D is still starting (both stall on the driver's loader lock).
+            if (swapReady_) WarmUpJpeg2000();
             RequestAround();
             UpdateTitle();
             Invalidate();

@@ -75,8 +75,10 @@ Luciora를 위한 **초고속 GPU 이미지 뷰어**입니다. 쉘에서 더블�
 - "Install and associate image files" 선택 시 `.jph` `.j2c` `.jp2` `.jxl` 등 아직 다른 프로그램이 차지하지 않은 형식은
   Deneb이 기본 뷰어가 되고, 나머지(`.jpg` `.png` `.gz` …)는 "연결 프로그램"에 추가됩니다. Windows는 이미 지정된 기본
   앱을 프로그램이 바꾸지 못하게 막으므로, 해당 형식은 파일 우클릭 → 연결 프로그램 → 다른 앱 선택 → Deneb → 항상 으로 지정하세요.
+- `.gz`: 다른 프로그램이 `.gz`를 차지하고 있지 않으면 더블클릭 시 Deneb이 열리도록 선택할 수 있습니다(기본 선택, Luciora `*.bmp.gz` 프레임용).
+  어느 쪽이든 모든 `.gz` 파일의 우클릭 메뉴에 "Open with Deneb"이 추가됩니다. 이미지가 아닌 `.gz`를 열면 Deneb이 오류를 표시합니다.
 - 제거: 설정 → 앱 → Deneb image viewer, 또는 `DenebSetup.exe /uninstall`
-- 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 로 연결 없이)
+- 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 연결 없이, `/nogz` `.gz` 더블클릭은 그대로 두기)
 - 서명되지 않은 실행 파일이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
 
 설치 없이 쓰려면 `Deneb.exe`와 DLL들을 한 폴더에 두고 `Deneb.exe --register`(연결) / `--unregister`(해제)를 실행하면 됩니다.
@@ -91,6 +93,9 @@ Luciora를 위한 **초고속 GPU 이미지 뷰어**입니다. 쉘에서 더블�
 | Luciora 프레임 `.bmp.gz` 1204×32843 (151 gzip 멤버) | 156 ms | 병렬 해제 18 ms + BMP 10 ms |
 | `.jph` 16384×4096 8-bit, 4 타일 | 206 ms | 1/8 미리보기 |
 | `.jpg` 1920×1080 | 135 ms | |
+
+고속 탐색(실제 40 MP 프레임 `.bmp.gz`/`.jph` 24장 + 67 MP 4장, 40 ms 간격 PageDown 27회): 20회 캐시 적중(즉시 표시),
+나머지 7회도 키 입력 후 23–32 ms 안에 표시, 작업 집합 1.4 GB(캐시 예산 내).
 
 디코딩(웜 상태, `deneb-cli bench`):
 
@@ -119,7 +124,8 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 |---|---|
 | `deneb-cli info/hash/bench/selftest/dump/encode` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`) |
 | `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
-| `python tools/corpus.py --real <frame.bmp.gz>` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (현재 49개 파일 전부 일치) |
+| `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치, `--gpu`: JPEG 2000을 nvJPEG2000으로) |
+| `tools/navtest.ps1`, `tools/capture_window.ps1` | 실제 키 입력으로 탐색/프리페치 측정, 창 캡처 |
 | `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | 실제 GPU 경로로 렌더링한 화면 캡처 |
 | `Deneb.exe --log` | `%TEMP%\deneb.log` 에 시작 단계별 시간 기록 |
 

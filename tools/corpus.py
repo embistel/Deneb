@@ -206,9 +206,13 @@ def reference(name, kind):
     raise ValueError(kind)
 
 
+GPU = False
+
+
 def deneb_decode(name):
     raw = OUT / "_dump.raw"
-    info = run(CLI, "dump", OUT / name, raw).strip().split("\t")
+    args = [CLI, "dump", OUT / name, raw] + (["--gpu"] if GPU else [])
+    info = run(*args).strip().split("\t")
     w, h = map(int, info[1].split("x"))
     ch = int(info[2].split("=")[1])
     dtype = {"u8": np.uint8, "u16": np.uint16, "f32": np.float32}[info[3]]
@@ -238,10 +242,16 @@ def compare(ours, exp, tol):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--real")
+    ap.add_argument("--gpu", action="store_true", help="decode JPEG 2000 with nvJPEG2000 (CLI --gpu)")
+    ap.add_argument("--only", help="substring filter on file names (verification only)")
     args = ap.parse_args()
+    global GPU
+    GPU = args.gpu
     OUT.mkdir(exist_ok=True)
     src = make_sources(args.real)
     files = build(src)
+    if args.only:
+        files = [f for f in files if args.only in f[0]]
     ok_all = True
     print(f"{'file':28} {'result':6} {'decoder':26} detail")
     for name, exp, tol in files:
