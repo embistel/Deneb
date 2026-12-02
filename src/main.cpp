@@ -1,7 +1,7 @@
 // Deneb - fast GPU image viewer for Luciora.
 //   Deneb.exe <image>          open an image (double-click target)
 //   Deneb.exe --register       per-user file associations (HKCU)
-//   Deneb.exe --unregister     remove them
+//   Deneb.exe --unregister     remove them         (--quiet: no message box)
 //   --log                      write timings to %TEMP%\deneb.log (also DENEB_LOG=1)
 #include "app.h"
 #include "shell.h"
@@ -59,14 +59,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     ShotOptions shot;
     const char* env = std::getenv("DENEB_LOG");
     if (env && *env && *env != '0') log = true;
+    bool quiet = false;
+    for (const auto& a : argv) quiet |= a == L"--quiet";
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
         if (a == L"--register" || a == L"--unregister") {
             std::wstring report;
             bool ok = a == L"--register" ? RegisterShell(report) : UnregisterShell(report);
-            MessageBoxW(nullptr, report.c_str(), L"Deneb", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
+            if (!quiet) MessageBoxW(nullptr, report.c_str(), L"Deneb", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
             return ok ? 0 : 1;
         }
+        if (a == L"--quiet") continue;
         if (a == L"--log") { log = true; continue; }
         auto next = [&]() -> std::wstring { return i + 1 < argc ? argv[++i] : std::wstring(); };
         if (a == L"--shot") { shot.out = next(); continue; }

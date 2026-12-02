@@ -1,0 +1,333 @@
+// DenebSetup.exe - per-user installer / uninstaller (no administrator rights).
+// The files to install are appended to this executable as a zstd-compressed payload (see pack.cpp).
+//
+//   DenebSetup.exe                 interactive install
+//   DenebSetup.exe /S              silent install (with file associations)
+//   DenebSetup.exe /S /noassoc     silent install without file associations
+//   DenebSetup.exe /uninstall [/S] remove Deneb (also used by "Apps & features")
+#include <windows.h>
+#include <commctrl.h>
+#include <knownfolders.h>
+#include <objbase.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <zstd.h>
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+const wchar_t* kTitle = L"Deneb Setup";
+const wchar_t* kUninstallKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Deneb";
+const char kMagic[8] = {'D', 'E', 'N', 'E', 'B', 'P', 'K', '1'};
+
+struct Payload {
+    std::wstring version;
+    struct File {
+        std::wstring name;
+        size_t offset, size;
+    };
+    std::vector<File> files;
+    std::vector<uint8_t> data;
+};
+
+std::wstring Widen(const std::string& s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+    std::wstring w(size_t(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
+    return w;
+}
+
+std::wstring SelfPath()
+{
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)));
+    return std::wstring(buf, n);
+}
+
+std::wstring KnownFolder(REFKNOWNFOLDERID id)
+{
+    PWSTR p = nullptr;
+    std::wstring r;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, KF_FLAG_CREATE, nullptr, &p))) r = p;
+    CoTaskMemFree(p);
+    return r;
+}
+
+std::wstring InstallDir() { return KnownFolder(FOLDERID_UserProgramFiles) + L"\\Deneb"; }
+std::wstring StartMenuLink() { return KnownFolder(FOLDERID_Programs) + L"\\Deneb.lnk"; }
+std::wstring DesktopLink() { return KnownFolder(FOLDERID_Desktop) + L"\\Deneb.lnk"; }
+
+bool ReadPayload(Payload& pl, std::wstring& err)
+{
+    HANDLE h = CreateFileW(SelfPath().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = L"cannot read the installer file"; return false; }
+    LARGE_INTEGER size{};
+    GetFileSizeEx(h, &size);
+    std::vector<uint8_t> all(size_t(size.QuadPart));
+    DWORD got = 0;
+    size_t done = 0;
+    while (done < all.size() && ReadFile(h, all.data() + done, DWORD(std::min<size_t>(all.size() - done, 1u << 30)), &got, nullptr) && got)
+        done += got;
+    CloseHandle(h);
+    if (done != all.size() || all.size() < 24 || std::memcmp(all.data() + all.size() - 24, kMagic, 8) != 0) {
+        err = L"this installer has no payload (build it with deneb-pack)";
+        return false;
+    }
+    uint64_t off, len;
+    std::memcpy(&off, all.data() + all.size() - 16, 8);
+    std::memcpy(&len, all.data() + all.size() - 8, 8);
+    if (off + len > all.size() - 24) { err = L"corrupt payload"; return false; }
+    const unsigned long long raw = ZSTD_getFrameContentSize(all.data() + off, size_t(len));
+    if (raw == ZSTD_CONTENTSIZE_ERROR || raw == ZSTD_CONTENTSIZE_UNKNOWN) { err = L"corrupt payload"; return false; }
+    pl.data.resize(size_t(raw));
+    if (ZSTD_isError(ZSTD_decompress(pl.data.data(), pl.data.size(), all.data() + off, size_t(len)))) { err = L"corrupt payload"; return false; }
+    // Layout: u16 versionLen, version, u32 count, then per file: u16 nameLen, name (UTF-8), u64 size, bytes.
+    size_t p = 0;
+    auto need = [&](size_t n) { return p + n <= pl.data.size(); };
+    if (!need(2)) { err = L"corrupt payload"; return false; }
+    uint16_t vl;
+    std::memcpy(&vl, &pl.data[p], 2); p += 2;
+    if (!need(vl)) { err = L"corrupt payload"; return false; }
+    pl.version = Widen(std::string(reinterpret_cast<const char*>(&pl.data[p]), vl)); p += vl;
+    uint32_t count;
+    if (!need(4)) { err = L"corrupt payload"; return false; }
+    std::memcpy(&count, &pl.data[p], 4); p += 4;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint16_t nl;
+        uint64_t fs;
+        if (!need(2)) { err = L"corrupt payload"; return false; }
+        std::memcpy(&nl, &pl.data[p], 2); p += 2;
+        if (!need(nl + 8)) { err = L"corrupt payload"; return false; }
+        std::wstring name = Widen(std::string(reinterpret_cast<const char*>(&pl.data[p]), nl)); p += nl;
+        std::memcpy(&fs, &pl.data[p], 8); p += 8;
+        if (!need(size_t(fs))) { err = L"corrupt payload"; return false; }
+        pl.files.push_back({name, p, size_t(fs)});
+        p += size_t(fs);
+    }
+    return true;
+}
+
+bool WriteFileReplacing(const std::wstring& path, const uint8_t* data, size_t size, std::wstring& err)
+{
+    // A running Deneb.exe cannot be overwritten, but it can be renamed: move it aside, delete later.
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES && !DeleteFileW(path.c_str())) {
+        std::wstring old = path + L".old" + std::to_wstring(GetTickCount64());
+        if (MoveFileExW(path.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = L"cannot write " + path; return false; }
+    DWORD put = 0;
+    size_t done = 0;
+    bool ok = true;
+    while (done < size && ok) {
+        ok = WriteFile(h, data + done, DWORD(std::min<size_t>(size - done, 1u << 30)), &put, nullptr) && put;
+        done += put;
+    }
+    CloseHandle(h);
+    if (!ok) err = L"write failed: " + path;
+    return ok;
+}
+
+bool MakeShortcut(const std::wstring& link, const std::wstring& target, const std::wstring& dir)
+{
+    IShellLinkW* sl = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) return false;
+    sl->SetPath(target.c_str());
+    sl->SetWorkingDirectory(dir.c_str());
+    sl->SetDescription(L"Deneb image viewer");
+    sl->SetIconLocation(target.c_str(), 0);
+    IPersistFile* pf = nullptr;
+    bool ok = SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && SUCCEEDED(pf->Save(link.c_str(), TRUE));
+    if (pf) pf->Release();
+    sl->Release();
+    return ok;
+}
+
+DWORD RunAndWait(const std::wstring& exe, const std::wstring& args)
+{
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return DWORD(-1);
+    WaitForSingleObject(pi.hProcess, 30000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
+void SetRegString(HKEY key, const wchar_t* name, const std::wstring& v)
+{
+    RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
+}
+
+bool Install(const Payload& pl, bool associate, bool desktop, std::wstring& err)
+{
+    const std::wstring dir = InstallDir();
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    uint64_t total = 0;
+    for (const auto& f : pl.files) {
+        std::wstring target = dir + L"\\" + f.name;
+        const size_t slash = target.find_last_of(L'\\');
+        SHCreateDirectoryExW(nullptr, target.substr(0, slash).c_str(), nullptr);
+        if (!WriteFileReplacing(target, pl.data.data() + f.offset, f.size, err)) return false;
+        total += f.size;
+    }
+    // Keep a copy of this installer as the uninstaller.
+    const std::wstring self = SelfPath(), uninstaller = dir + L"\\DenebSetup.exe";
+    if (lstrcmpiW(self.c_str(), uninstaller.c_str()) != 0) {
+        if (GetFileAttributesW(uninstaller.c_str()) != INVALID_FILE_ATTRIBUTES && !DeleteFileW(uninstaller.c_str())) {
+            std::wstring old = uninstaller + L".old" + std::to_wstring(GetTickCount64());
+            MoveFileExW(uninstaller.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
+            MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        }
+        CopyFileW(self.c_str(), uninstaller.c_str(), FALSE);
+    }
+    const std::wstring exe = dir + L"\\Deneb.exe";
+    MakeShortcut(StartMenuLink(), exe, dir);
+    if (desktop) MakeShortcut(DesktopLink(), exe, dir);
+    else DeleteFileW(DesktopLink().c_str());
+
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstallKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
+        SetRegString(k, L"DisplayName", L"Deneb image viewer");
+        SetRegString(k, L"DisplayVersion", pl.version);
+        SetRegString(k, L"Publisher", L"Luciora");
+        SetRegString(k, L"DisplayIcon", exe + L",0");
+        SetRegString(k, L"InstallLocation", dir);
+        SetRegString(k, L"URLInfoAbout", L"https://github.com/embistel/Deneb");
+        SetRegString(k, L"UninstallString", L"\"" + uninstaller + L"\" /uninstall");
+        SetRegString(k, L"QuietUninstallString", L"\"" + uninstaller + L"\" /uninstall /S");
+        DWORD one = 1, kb = DWORD(total / 1024);
+        RegSetValueExW(k, L"NoModify", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), 4);
+        RegSetValueExW(k, L"NoRepair", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), 4);
+        RegSetValueExW(k, L"EstimatedSize", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&kb), 4);
+        RegCloseKey(k);
+    }
+    if (associate) RunAndWait(exe, L"--register --quiet");
+    else RunAndWait(exe, L"--unregister --quiet");
+    return true;
+}
+
+void DeleteTree(const std::wstring& dir)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring name = fd.cFileName;
+            if (name == L"." || name == L"..") continue;
+            const std::wstring p = dir + L"\\" + name;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) DeleteTree(p);
+            else if (!DeleteFileW(p.c_str())) MoveFileExW(p.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (!RemoveDirectoryW(dir.c_str())) MoveFileExW(dir.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
+bool Uninstall(bool quiet)
+{
+    const std::wstring dir = InstallDir();
+    const std::wstring exe = dir + L"\\Deneb.exe";
+    // The uninstaller lives in the folder it deletes: run from a temporary copy.
+    const std::wstring self = SelfPath();
+    if (self.size() > dir.size() && _wcsnicmp(self.c_str(), dir.c_str(), dir.size()) == 0) {
+        wchar_t tmp[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        const std::wstring copy = std::wstring(tmp) + L"DenebUninstall.exe";
+        if (CopyFileW(self.c_str(), copy.c_str(), FALSE)) {
+            std::wstring cmd = L"\"" + copy + L"\" /uninstall" + (quiet ? L" /S" : L"");
+            STARTUPINFOW si{sizeof(si)};
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(copy.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                return true;
+            }
+        }
+    }
+    if (!quiet && MessageBoxW(nullptr, L"Remove Deneb and its file associations?", kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return false;
+    if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) RunAndWait(exe, L"--unregister --quiet");
+    DeleteFileW(StartMenuLink().c_str());
+    DeleteFileW(DesktopLink().c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
+    DeleteTree(dir);
+    MoveFileExW(self.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+    if (!quiet) MessageBoxW(nullptr, L"Deneb has been removed.", kTitle, MB_ICONINFORMATION);
+    return true;
+}
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool silent = false, uninstall = false, noassoc = false;
+    for (int i = 1; i < argc; ++i) {
+        if (!lstrcmpiW(argv[i], L"/S") || !lstrcmpiW(argv[i], L"/silent")) silent = true;
+        if (!lstrcmpiW(argv[i], L"/uninstall")) uninstall = true;
+        if (!lstrcmpiW(argv[i], L"/noassoc")) noassoc = true;
+    }
+    LocalFree(argv);
+    if (uninstall) return Uninstall(silent) ? 0 : 1;
+
+    Payload pl;
+    std::wstring err;
+    if (!ReadPayload(pl, err)) {
+        if (!silent) MessageBoxW(nullptr, err.c_str(), kTitle, MB_ICONERROR);
+        return 2;
+    }
+    bool associate = !noassoc, desktop = false;
+    if (!silent) {
+        const std::wstring dir = InstallDir();
+        const std::wstring main = L"Install Deneb " + pl.version;
+        const std::wstring content =
+            L"Fast GPU image viewer for Luciora: JPH (HTJ2K), JP2/J2K, JPEG XL, AVIF, HEIC, WebP, JPEG, PNG, TIFF, "
+            L"EXR, QOI, JPEG-LS, .gz and more.\n\nInstalls for the current user into\n" + dir + L"\n(no administrator rights needed).";
+        TASKDIALOG_BUTTON buttons[] = {
+            {100, L"Install and associate image files\nDeneb becomes the viewer for .jph .j2c .jp2 .jxl and other types no app has "
+                  L"claimed yet, and is added to \"Open with\" for the rest (.jpg, .png, .bmp.gz, ...)."},
+            {101, L"Install only\nNo file associations; use \"Open with\" or drag files onto Deneb."},
+        };
+        TASKDIALOGCONFIG tc{sizeof(tc)};
+        tc.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+        tc.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+        tc.pszWindowTitle = kTitle;
+        tc.hMainIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+        tc.dwFlags |= TDF_USE_HICON_MAIN;
+        tc.pszMainInstruction = main.c_str();
+        tc.pszContent = content.c_str();
+        tc.pButtons = buttons;
+        tc.cButtons = 2;
+        tc.pszVerificationText = L"Create a desktop shortcut";
+        int button = 0;
+        BOOL verify = FALSE;
+        if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, &verify)) || (button != 100 && button != 101)) return 1;
+        associate = button == 100;
+        desktop = verify != FALSE;
+    }
+    if (!Install(pl, associate, desktop, err)) {
+        if (!silent) MessageBoxW(nullptr, (L"Installation failed: " + err).c_str(), kTitle, MB_ICONERROR);
+        return 3;
+    }
+    if (!silent) {
+        std::wstring msg = L"Deneb " + pl.version + L" is installed. Start menu: Deneb.";
+        if (associate)
+            msg += L"\n\nFor types another app already owns (.jpg, .png, ...): right-click a file > Open with > "
+                   L"Choose another app > Deneb > Always.";
+        msg += L"\n\nOpen Deneb now?";
+        if (MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+            const std::wstring exe = InstallDir() + L"\\Deneb.exe";
+            ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+    return 0;
+}

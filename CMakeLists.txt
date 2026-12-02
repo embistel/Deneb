@@ -174,3 +174,41 @@ if(DENEB_WITH_NVJPEG2K)
     target_link_options(deneb-mkjph PRIVATE /MANIFEST:NO)
     deneb_runtime(deneb-mkjph)
 endif()
+
+# ---------------------------------------------------------------- installer: DenebSetup-<version>.exe
+# A small per-user setup stub + a zstd payload appended by deneb-pack (no external installer tools needed).
+add_executable(DenebSetupStub WIN32 installer/setup.cpp installer/setup.rc)
+target_compile_definitions(DenebSetupStub PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(DenebSetupStub PRIVATE /W3 /utf-8 /EHsc /O1)
+target_link_libraries(DenebSetupStub PRIVATE
+    $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
+    comctl32 shell32 ole32 advapi32 uuid)
+target_link_options(DenebSetupStub PRIVATE /MANIFEST:NO)
+
+add_executable(deneb-pack installer/pack.cpp)
+target_compile_options(deneb-pack PRIVATE /utf-8 /EHsc)
+target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>)
+
+set(DENEB_NOTICES "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES.txt")
+add_custom_command(OUTPUT "${DENEB_NOTICES}"
+    COMMAND ${CMAKE_COMMAND} "-DOUT=${DENEB_NOTICES}" "-DSHARE=${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share"
+            "-DNVJ2K=${DENEB_NVJPEG2K_ROOT}/LICENSE" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake"
+    VERBATIM)
+set(DENEB_SETUP "${CMAKE_BINARY_DIR}/DenebSetup-${PROJECT_VERSION}.exe")
+set(DENEB_BIN "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
+set(DENEB_PAYLOAD
+    "$<TARGET_FILE:Deneb>=Deneb.exe"
+    "${DENEB_BIN}/heif.dll=heif.dll"
+    "${DENEB_BIN}/libde265.dll=libde265.dll"
+    "${DENEB_NOTICES}=THIRD_PARTY_NOTICES.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/README.md=README.md")
+if(DENEB_WITH_NVJPEG2K)
+    list(APPEND DENEB_PAYLOAD "${DENEB_NVJPEG2K_ROOT}/bin/nvjpeg2k_0.dll=nvjpeg2k_0.dll")
+endif()
+add_custom_command(OUTPUT "${DENEB_SETUP}"
+    COMMAND deneb-pack "$<TARGET_FILE:DenebSetupStub>" "${DENEB_SETUP}" "${PROJECT_VERSION}" ${DENEB_PAYLOAD}
+    DEPENDS Deneb DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    COMMENT "Packing ${DENEB_SETUP}"
+    VERBATIM)
+add_custom_target(installer ALL DEPENDS "${DENEB_SETUP}")

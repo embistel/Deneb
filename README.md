@@ -1,0 +1,139 @@
+# Deneb
+
+Luciora를 위한 **초고속 GPU 이미지 뷰어**입니다. 쉘에서 더블클릭하면 즉시 이미지를 띄우는 것에 집중했고,
+일반 뷰어들이 제대로 못 여는 **JPH(HTJ2K)** 를 비롯해 최신·비주류 포맷을 폭넓게 지원합니다.
+
+- Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
+- Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
+- 첫 화면: 실행 후 **약 0.12–0.2초** (아래 측정치 참고)
+
+## 주요 기능
+
+| 기능 | 내용 |
+|---|---|
+| 즉시 표시 | 실행 직후 디코딩을 시작하고, 첫 프레임은 GDI로 먼저 그립니다. Direct3D·CUDA 초기화(드라이버 기동 0.5–0.7초)는 그 뒤 백그라운드에서 진행되고 끝나는 즉시 GPU 표시로 전환됩니다. |
+| JPEG 2000 미리보기 | 큰 JPH/JP2는 1/8 등 축소 해상도를 먼저 디코딩해 보여주고(전체 화면 맞춤 상태에서는 원본과 구분 불가), 전체 해상도가 끝나면 교체합니다. |
+| GPU 디코딩 | HTJ2K/JPEG 2000은 GPU가 준비되면 **nvJPEG2000**(16384×4096 8-bit: 약 40 ms), 그 전에는 **OpenJPH 타일 병렬** CPU 디코딩(결과 비트 단위 동일). |
+| 고속 브라우징 | PageDown/PageUp(→/←, Space/Backspace)으로 폴더 내 이전/다음 이미지. 진행 방향으로 3장 + 반대 방향 1장을 미리 디코딩·GPU 업로드해 둡니다(메모리 예산 내 LRU). |
+| 확대/축소 | 휠 = 커서 기준 확대/축소, **Nearest-Neighbor** 표시(원하면 `S`로 축소 시 trilinear). 1–8 키 = 100%…12800%. |
+| 픽셀 값 그리드 | 일정 배율 이상에서 픽셀 격자와 값을 셀 안에 즉시 표시(셰이더에서 직접 그림, 개수 무관하게 빠름). 8-bit `000`, 12-bit 이상은 `000`(상위) / `.00`(하위 2자리) 두 줄, 컬러는 R/G/B 세 줄. 앞자리 0은 흐리게. |
+| 채널 분리 | `C`로 RGB → R → G → B → A 순환. 분리된 채널은 그레이로 표시되고 그 채널 값이 그리드에 표시됩니다. |
+| 비트 깊이 | 12/16-bit를 원래 값 그대로 보관. 표시는 실제 비트 깊이 기준(`L`로 min–max 자동 레벨). |
+| .gz / .zst | `name.bmp.gz`, `name.jph.gz` 등 즉시 해제. Luciora의 다중 멤버 gzip은 멤버 단위 **병렬 해제**(Python 2.1 s → 18 ms). |
+| ROI | 우클릭 드래그(또는 Shift+드래그)로 선택 → `Ctrl+C` 클립보드 복사(화면 그대로의 비트맵 + **원본 값 16-bit PNG**), `Ctrl+X` 잘라내기 보기, `Ctrl+S` PNG/TIFF/**JPH(무손실 HTJ2K)** 저장. |
+
+## 지원 포맷
+
+| 포맷 | 확장자 | 디코더 |
+|---|---|---|
+| HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000(GPU) / OpenJPH(CPU, 타일 병렬) |
+| JPEG 2000 | `.jp2` `.j2k` `.jpc` `.jpx` `.jpf` | nvJPEG2000 / OpenJPEG |
+| JPEG XL | `.jxl` | libjxl |
+| AVIF | `.avif` `.avifs` | libavif + dav1d |
+| HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
+| WebP | `.webp` | libwebp |
+| JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용) |
+| JPEG-LS | `.jls` | CharLS |
+| PNG / APNG(첫 프레임) | `.png` | libspng (16-bit, sBIT) |
+| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩) |
+| OpenEXR | `.exr` | tinyexr |
+| QOI | `.qoi` | 자체 구현 |
+| PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | 자체 구현 (16-bit, float) |
+| BMP | `.bmp` `.dib` | 자체 구현 (그레이 팔레트는 그레이로) |
+| TGA, PSD, HDR, GIF | | stb_image |
+| JPEG XR, DDS, ICO, 카메라 RAW 등 | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
+| gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
+
+포맷은 확장자가 아니라 파일 시그니처로 판별합니다.
+
+## 단축키
+
+| 키 | 동작 |
+|---|---|
+| PageDown / → / Space | 다음 이미지 |
+| PageUp / ← / Backspace | 이전 이미지 |
+| Home / End | 처음 / 마지막 |
+| 휠 / Ctrl+휠 / Shift+휠 | 확대·축소 / 미세 확대 / 이전·다음 |
+| 왼쪽 드래그 | 이동 |
+| 오른쪽 드래그, Shift+드래그 | ROI 선택 (`Ctrl+A` 전체) |
+| F, 0 / 1…8 / + − | 화면 맞춤 / 100%…12800% / 확대·축소 |
+| C, Shift+C / Ctrl+0…4 | 채널 순환 / 합성·R·G·B·A |
+| L | 레벨: 비트 깊이 전체 ↔ 자동(min–max) |
+| G / V / S | 픽셀 격자 / 픽셀 값 / 축소 시 부드럽게 |
+| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | ROI 복사 / 잘라내기 / 되돌리기 / 저장 |
+| Ctrl+Shift+C | 파일 경로 복사 |
+| Ctrl+O, 파일 드롭 / F5 | 열기 / 다시 읽기 |
+| I / Tab / F1 | 정보 패널 / 오버레이 숨김 / 도움말 |
+| F11, Enter, 더블클릭 | 전체 화면 |
+| Esc | ROI 해제 → 전체 화면 해제 → 종료 |
+
+## 설치
+
+[Releases](https://github.com/embistel/Deneb/releases)에서 `DenebSetup-<버전>.exe`를 실행합니다.
+
+- 현재 사용자용 설치(`%LOCALAPPDATA%\Programs\Deneb`), 관리자 권한 불필요
+- "Install and associate image files" 선택 시 `.jph` `.j2c` `.jp2` `.jxl` 등 아직 다른 프로그램이 차지하지 않은 형식은
+  Deneb이 기본 뷰어가 되고, 나머지(`.jpg` `.png` `.gz` …)는 "연결 프로그램"에 추가됩니다. Windows는 이미 지정된 기본
+  앱을 프로그램이 바꾸지 못하게 막으므로, 해당 형식은 파일 우클릭 → 연결 프로그램 → 다른 앱 선택 → Deneb → 항상 으로 지정하세요.
+- 제거: 설정 → 앱 → Deneb image viewer, 또는 `DenebSetup.exe /uninstall`
+- 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 로 연결 없이)
+- 서명되지 않은 실행 파일이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
+
+설치 없이 쓰려면 `Deneb.exe`와 DLL들을 한 폴더에 두고 `Deneb.exe --register`(연결) / `--unregister`(해제)를 실행하면 됩니다.
+
+## 성능 (RTX 3090, Xeon E5-2698 v3, 측정값)
+
+첫 화면(프로세스 생성 → 이미지가 창에 그려질 때까지):
+
+| 파일 | 첫 화면 | 비고 |
+|---|---|---|
+| Luciora 프레임 `.jph` 1204×32843 8-bit, 9 타일 | 120 ms | 1/32 미리보기 → 87 ms 뒤 전체 해상도 |
+| Luciora 프레임 `.bmp.gz` 1204×32843 (151 gzip 멤버) | 156 ms | 병렬 해제 18 ms + BMP 10 ms |
+| `.jph` 16384×4096 8-bit, 4 타일 | 206 ms | 1/8 미리보기 |
+| `.jpg` 1920×1080 | 135 ms | |
+
+디코딩(웜 상태, `deneb-cli bench`):
+
+| 파일 | OpenJPH 1스레드 | OpenJPH 타일 병렬 | nvJPEG2000 |
+|---|---|---|---|
+| 16384×4096 8-bit JPH | 563 ms | 322 ms | 40 ms |
+| 1204×32843 8-bit JPH | 268 ms | 87 ms | 30 ms |
+
+## 빌드
+
+필요: Visual Studio 2022(C++), vcpkg, (선택) CUDA 13 + nvJPEG2000 SDK.
+
+```powershell
+$env:VCPKG_ROOT = "D:\Dev\vcpkg"        # vcpkg 클론 경로
+$env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0.12.0.58_cuda13-archive"   # 선택
+.\build.cmd
+```
+
+결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `deneb-cli.exe`, `deneb-mkjph.exe`, `DenebSetup-<버전>.exe`.
+의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 + 정적 CRT, libheif/libde265만 DLL)로
+자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000은 CPU로만 디코딩합니다.
+
+## 도구
+
+| 도구 | 용도 |
+|---|---|
+| `deneb-cli info/hash/bench/selftest/dump/encode` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`) |
+| `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
+| `python tools/corpus.py --real <frame.bmp.gz>` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (현재 49개 파일 전부 일치) |
+| `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | 실제 GPU 경로로 렌더링한 화면 캡처 |
+| `Deneb.exe --log` | `%TEMP%\deneb.log` 에 시작 단계별 시간 기록 |
+
+## 구조
+
+```
+src/main.cpp        진입점(명령행, 등록)          src/app.*        창·입력·탐색·ROI·시작 순서
+src/renderer.*      D3D11 스왑체인·타일 텍스처     src/shaders/     NN 표시·레벨·채널·격자·값 셰이더
+src/hud.*           D2D/DirectWrite 오버레이       src/gdiview.*    D3D 준비 전 첫 프레임(GDI)
+src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/       포맷 판별과 각 디코더/인코더
+installer/          DenebSetup(사용자별 설치기)   tools/           코퍼스 검증, 아이콘, nvJPEG2000 JPH 생성기
+```
+
+## 라이선스 참고
+
+서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
+교체 가능한 별도 DLL로 배포되고, nvJPEG2000 런타임(`nvjpeg2k_0.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
