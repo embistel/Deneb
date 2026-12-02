@@ -223,6 +223,88 @@ void CopyTimes(const std::wstring& from, const std::wstring& to)
     CloseHandle(h);
 }
 
+// Bounded blocking queue between pipeline stages.
+template <typename T>
+class Queue {
+public:
+    explicit Queue(size_t cap) : cap_(cap) {}
+    void Push(T v)
+    {
+        std::unique_lock lk(m_);
+        cv_.wait(lk, [&] { return q_.size() < cap_; });
+        q_.push_back(std::move(v));
+        cv_.notify_all();
+    }
+    bool Pop(T& v)
+    {
+        std::unique_lock lk(m_);
+        cv_.wait(lk, [&] { return !q_.empty() || closed_; });
+        if (q_.empty()) return false;
+        v = std::move(q_.front());
+        q_.pop_front();
+        cv_.notify_all();
+        return true;
+    }
+    void Close()
+    {
+        std::lock_guard lk(m_);
+        closed_ = true;
+        cv_.notify_all();
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<T> q_;
+    size_t cap_;
+    bool closed_ = false;
+};
+
+uint64_t FileSize(const std::wstring& p)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    return GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a) ? (uint64_t(a.nFileSizeHigh) << 32) | a.nFileSizeLow : 0;
+}
+
+// Write + FlushFileBuffers: the data is on the device before the original can go.
+bool WriteDurable(const std::wstring& path, const std::vector<uint8_t>& data, std::string& err)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = Format("create failed (error %lu)", GetLastError()); return false; }
+    size_t done = 0;
+    bool ok = true;
+    while (done < data.size() && ok) {
+        DWORD put = 0;
+        ok = WriteFile(h, data.data() + done, DWORD(std::min<size_t>(data.size() - done, size_t(64) << 20)), &put, nullptr) && put;
+        done += put;
+    }
+    ok = ok && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) err = Format("write failed (error %lu)", GetLastError());
+    return ok;
+}
+
+// Unbuffered read-back (bypasses the file cache) compared byte for byte with what was written.
+bool ReadBackEquals(const std::wstring& path, const std::vector<uint8_t>& expect)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    constexpr size_t kChunk = size_t(8) << 20;  // multiple of any sector size
+    uint8_t* buf = static_cast<uint8_t*>(VirtualAlloc(nullptr, kChunk, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    size_t at = 0;
+    bool ok = buf != nullptr;
+    while (ok) {
+        DWORD got = 0;
+        if (!ReadFile(h, buf, DWORD(kChunk), &got, nullptr)) { ok = false; break; }
+        if (got == 0) break;
+        if (at + got > expect.size() || std::memcmp(buf, expect.data() + at, got) != 0) ok = false;
+        at += got;
+    }
+    if (buf) VirtualFree(buf, 0, MEM_RELEASE);
+    CloseHandle(h);
+    return ok && at == expect.size();
+}
+
 std::string Csv(const std::wstring& s)
 {
     std::string u = WideToUtf8(s);
@@ -287,142 +369,150 @@ int wmain(int argc, wchar_t** argv)
     Encoder enc;
     std::string err;
     if (!enc.Init(err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    SetParallelFileReads(false);  // one sequential reader keeps a spinning disk streaming
 
-    // Pipeline: CPU threads read + decode the originals; this thread encodes on the GPU, verifies and writes.
-    struct Decoded {
-        size_t index;
+    // Pipeline: read (1 thread, sequential) -> decode (3) -> GPU encode (this thread) -> verify/write/delete (3).
+    struct Item {
+        size_t index = 0;
+        Buffer raw;
         ImagePtr img;
-        std::string err;
+        std::vector<uint8_t> jph;
+        bool existing = false;
+        std::string status, detail;
     };
-    std::mutex m;
-    std::condition_variable cv;
-    std::deque<Decoded> ready;
-    std::atomic<size_t> next{0};
-    const size_t workers = 3, maxQueue = 4;
-    std::vector<std::thread> threads;
-    for (size_t w = 0; w < workers; ++w)
-        threads.emplace_back([&] {
-            for (;;) {
-                const size_t i = next.fetch_add(1);
-                if (i >= jobs.size()) return;
-                Decoded d{i, nullptr, {}};
-                {
+    using ItemPtr = std::unique_ptr<Item>;
+    Queue<ItemPtr> readQ(4), encQ(4), finQ(4);
+    std::atomic<size_t> decodersLeft{3}, finishersLeft{3};
+
+    std::thread reader([&] {
+        for (size_t i = 0; i < jobs.size(); ++i) {
+            auto it = std::make_unique<Item>();
+            it->index = i;
+            const Job& j = jobs[i];
+            DeleteFileW((j.dst + L".tmp").c_str());  // leftover of an interrupted run
+            it->existing = GetFileAttributesW(j.dst.c_str()) != INVALID_FILE_ATTRIBUTES;
+            std::string e;
+            if (!ReadWholeFile(j.src, it->raw, e)) { it->status = "failed"; it->detail = "read: " + e; }
+            readQ.Push(std::move(it));
+        }
+        readQ.Close();
+    });
+    std::vector<std::thread> decoders;
+    for (int d = 0; d < 3; ++d)
+        decoders.emplace_back([&] {
+            ItemPtr it;
+            while (readQ.Pop(it)) {
+                if (it->status.empty()) {
+                    std::string e;
                     DecodeOptions opt;
                     opt.computeStats = false;
-                    d.img = DecodeFile(jobs[i].src, d.err, opt);
+                    opt.j2kPath = CpuGpu::ForceCpu;
+                    it->img = DecodeMemory(it->raw.data(), it->raw.size(), FileNameOf(jobs[it->index].src), e, opt);
+                    it->raw.Clear();
+                    std::string why;
+                    if (!it->img) { it->status = "failed"; it->detail = "decode: " + e; }
+                    else if (!Eligible(*it->img, why)) { it->status = "skipped"; it->detail = why; }
                 }
-                std::unique_lock lk(m);
-                cv.wait(lk, [&] { return ready.size() < maxQueue; });
-                ready.push_back(std::move(d));
-                cv.notify_all();
+                encQ.Push(std::move(it));
+            }
+            if (--decodersLeft == 0) encQ.Close();
+        });
+
+    std::mutex logMutex;
+    uint64_t done = 0, converted = 0, skipped = 0, failed = 0, deleted = 0, inBytes = 0, outBytes = 0;
+    const double t0 = NowMs();
+    std::vector<std::thread> finishers;
+    for (int f = 0; f < 3; ++f)
+        finishers.emplace_back([&] {
+            ItemPtr it;
+            while (finQ.Pop(it)) {
+                const Job& j = jobs[it->index];
+                uint64_t jphBytes = 0;
+                if (it->status.empty() && it->existing) {
+                    // A .jph is already there (earlier run or Luciora): keep it only if it matches exactly.
+                    std::string e2;
+                    ImagePtr back = DecodeFile(j.dst, e2, DecodeOptions{CpuGpu::ForceCpu, nullptr, false});
+                    if (back && SamePixels(*it->img, *back)) {
+                        it->status = "verified-existing";
+                        jphBytes = FileSize(j.dst);
+                    } else {
+                        it->status = "failed";
+                        it->detail = "existing .jph differs from the original; both kept";
+                    }
+                } else if (it->status.empty()) {
+                    // 1) Independent check: OpenJPH decodes the new codestream, pixels must be identical.
+                    std::string e2;
+                    ImagePtr back = DecodeMemory(it->jph.data(), it->jph.size(), L"x.jph", e2, DecodeOptions{CpuGpu::ForceCpu, nullptr, false});
+                    if (!back || !SamePixels(*it->img, *back)) {
+                        it->status = "failed";
+                        it->detail = "verification mismatch";
+                    } else if (!apply) {
+                        it->status = "dry-run";
+                        jphBytes = it->jph.size();
+                    } else {
+                        // 2) Write to a temp name, flush to the device, rename, keep the original timestamps.
+                        // 3) Read the file back unbuffered (from the disk, not the cache) and compare bytes.
+                        const std::wstring tmp = j.dst + L".tmp";
+                        std::string we;
+                        if (!WriteDurable(tmp, it->jph, we) || !MoveFileExW(tmp.c_str(), j.dst.c_str(), MOVEFILE_WRITE_THROUGH)) {
+                            DeleteFileW(tmp.c_str());
+                            it->status = "failed";
+                            it->detail = "write: " + (we.empty() ? std::string("rename failed") : we);
+                        } else if (CopyTimes(j.src, j.dst), !ReadBackEquals(j.dst, it->jph)) {
+                            it->status = "failed";
+                            it->detail = "read-back of the written .jph differs; original kept";
+                        } else {
+                            it->status = "converted";
+                            jphBytes = it->jph.size();
+                        }
+                    }
+                }
+                if (del && (it->status == "converted" || it->status == "verified-existing")) {
+                    if (DeleteFileW(j.src.c_str())) it->status += "+deleted";
+                    else it->detail = Format("original kept (delete failed, error %lu)", GetLastError());
+                }
+                const bool ok = it->status.rfind("converted", 0) == 0 || it->status.rfind("verified", 0) == 0 || it->status == "dry-run";
+                std::lock_guard lk(logMutex);
+                if (ok) { ++converted; inBytes += j.srcBytes; outBytes += jphBytes; if (it->status.ends_with("+deleted")) ++deleted; }
+                else if (it->status == "skipped") ++skipped;
+                else ++failed;
+                ++done;
+                if (log) {
+                    fprintf(log, "%s,%s,%s,%llu,%llu,%u,%u,%u,%s\n", it->status.c_str(), Csv(j.src).c_str(), Csv(j.dst).c_str(),
+                        static_cast<unsigned long long>(j.srcBytes), static_cast<unsigned long long>(jphBytes), it->img ? it->img->width : 0,
+                        it->img ? it->img->height : 0, it->img ? it->img->bitDepth : 0, Csv(Utf8ToWide(it->detail)).c_str());
+                    fflush(log);
+                }
+                if (!ok || done % 100 == 0 || done == jobs.size()) {
+                    const double s = (NowMs() - t0) / 1000;
+                    printf("[%llu/%zu] ok %llu skip %llu fail %llu | %.2f GB -> %.2f GB (%.1f%%) | %.1f files/s, %.0f MB/s in%s%s\n",
+                        static_cast<unsigned long long>(done), jobs.size(), static_cast<unsigned long long>(converted),
+                        static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(failed), inBytes / 1e9, outBytes / 1e9,
+                        inBytes ? 100.0 * outBytes / inBytes : 0.0, done / std::max(s, 0.001), inBytes / 1e6 / std::max(s, 0.001),
+                        ok ? "" : "  ", ok ? "" : (it->status + ": " + WideToUtf8(j.src) + " - " + it->detail).c_str());
+                    fflush(stdout);
+                }
             }
         });
 
-    uint64_t done = 0, converted = 0, skipped = 0, failed = 0, deleted = 0, inBytes = 0, outBytes = 0;
-    std::vector<uint8_t> file;
-    const double t0 = NowMs();
-    for (size_t k = 0; k < jobs.size(); ++k) {
-        Decoded d;
-        {
-            std::unique_lock lk(m);
-            cv.wait(lk, [&] { return !ready.empty(); });
-            d = std::move(ready.front());
-            ready.pop_front();
-            cv.notify_all();
+    // GPU stage.
+    ItemPtr it;
+    while (encQ.Pop(it)) {
+        if (it->status.empty() && !it->existing && !enc.Encode(*it->img, it->jph, err)) {
+            it->status = "failed";
+            it->detail = "encode: " + err;
         }
-        const Job& j = jobs[d.index];
-        std::string status, detail;
-        uint64_t jphBytes = 0;
-        if (!d.img) {
-            status = "failed";
-            detail = "decode: " + d.err;
-        } else if (std::string why; !Eligible(*d.img, why)) {
-            status = "skipped";
-            detail = why;
-        } else {
-            const bool exists = GetFileAttributesW(j.dst.c_str()) != INVALID_FILE_ATTRIBUTES;
-            Buffer verifyBytes;
-            if (exists) {
-                // A .jph is already there (an earlier run or Luciora): keep it only if it matches exactly.
-                std::string e2;
-                ImagePtr back = DecodeFile(j.dst, e2, DecodeOptions{CpuGpu::ForceCpu, nullptr, false});
-                if (back && SamePixels(*d.img, *back)) {
-                    status = "verified-existing";
-                    WIN32_FILE_ATTRIBUTE_DATA a;
-                    if (GetFileAttributesExW(j.dst.c_str(), GetFileExInfoStandard, &a)) jphBytes = (uint64_t(a.nFileSizeHigh) << 32) | a.nFileSizeLow;
-                } else {
-                    status = "failed";
-                    detail = "existing .jph differs from the original; left untouched";
-                }
-            } else if (!enc.Encode(*d.img, file, err)) {
-                status = "failed";
-                detail = "encode: " + err;
-            } else {
-                // Independent check: OpenJPH decodes the new file, pixels must be identical.
-                std::string e2;
-                ImagePtr back = DecodeMemory(file.data(), file.size(), L"x.jph", e2, DecodeOptions{CpuGpu::ForceCpu, nullptr, false});
-                if (!back || !SamePixels(*d.img, *back)) {
-                    status = "failed";
-                    detail = "verification mismatch";
-                } else if (!apply) {
-                    status = "dry-run";
-                    jphBytes = file.size();
-                } else {
-                    const std::wstring tmp = j.dst + L".tmp";
-                    if (!WriteWholeFile(tmp, file.data(), file.size(), err) || !MoveFileExW(tmp.c_str(), j.dst.c_str(), MOVEFILE_WRITE_THROUGH)) {
-                        DeleteFileW(tmp.c_str());
-                        status = "failed";
-                        detail = "write: " + err;
-                    } else {
-                        CopyTimes(j.src, j.dst);
-                        status = "converted";
-                        jphBytes = file.size();
-                    }
-                }
-            }
-            if (del && (status == "converted" || status == "verified-existing")) {
-                // Re-read what is on disk once more before the original goes.
-                std::string e3;
-                ImagePtr disk = DecodeFile(j.dst, e3, DecodeOptions{CpuGpu::ForceCpu, nullptr, false});
-                if (disk && SamePixels(*d.img, *disk) && DeleteFileW(j.src.c_str())) {
-                    ++deleted;
-                    status += "+deleted";
-                } else {
-                    detail = "original kept (re-check or delete failed)";
-                }
-            }
-        }
-        if (status.rfind("converted", 0) == 0 || status.rfind("verified", 0) == 0 || status == "dry-run") {
-            ++converted;
-            inBytes += j.srcBytes;
-            outBytes += jphBytes;
-        } else if (status == "skipped") {
-            ++skipped;
-        } else {
-            ++failed;
-        }
-        ++done;
-        if (log) {
-            fprintf(log, "%s,%s,%s,%llu,%llu,%u,%u,%u,%s\n", status.c_str(), Csv(j.src).c_str(), Csv(j.dst).c_str(),
-                static_cast<unsigned long long>(j.srcBytes), static_cast<unsigned long long>(jphBytes), d.img ? d.img->width : 0,
-                d.img ? d.img->height : 0, d.img ? d.img->bitDepth : 0, Csv(Utf8ToWide(detail)).c_str());
-            fflush(log);
-        }
-        if (status == "failed" || status == "skipped" || done % 50 == 0 || done == jobs.size()) {
-            const double s = (NowMs() - t0) / 1000;
-            printf("[%llu/%zu] ok %llu skip %llu fail %llu | %.2f GB -> %.2f GB (%.1f%%) | %.1f files/s%s%s\n",
-                static_cast<unsigned long long>(done), jobs.size(), static_cast<unsigned long long>(converted),
-                static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(failed), inBytes / 1e9, outBytes / 1e9,
-                inBytes ? 100.0 * outBytes / inBytes : 0.0, done / std::max(s, 0.001),
-                (status == "failed" || status == "skipped") ? "  " : "", (status == "failed" || status == "skipped") ? (status + ": " + WideToUtf8(j.src) + " - " + detail).c_str() : "");
-            fflush(stdout);
-        }
+        finQ.Push(std::move(it));
     }
-    for (auto& t : threads) t.join();
+    finQ.Close();
+    reader.join();
+    for (auto& t : decoders) t.join();
+    for (auto& t : finishers) t.join();
     if (log) fclose(log);
-    printf("DONE: %llu converted/verified, %llu skipped, %llu failed, %llu originals deleted; %.2f GB -> %.2f GB (saved %.2f GB)\n",
+    printf("DONE: %llu converted/verified, %llu skipped, %llu failed, %llu originals deleted; %.2f GB -> %.2f GB (saved %.2f GB) in %.1f h\n",
         static_cast<unsigned long long>(converted), static_cast<unsigned long long>(skipped), static_cast<unsigned long long>(failed),
-        static_cast<unsigned long long>(deleted), inBytes / 1e9, outBytes / 1e9, (double(inBytes) - double(outBytes)) / 1e9);
+        static_cast<unsigned long long>(deleted), inBytes / 1e9, outBytes / 1e9, (double(inBytes) - double(outBytes)) / 1e9,
+        (NowMs() - t0) / 3600000.0);
     fflush(stdout);
     TerminateProcess(GetCurrentProcess(), failed ? 1 : 0);
     return 0;

@@ -32,6 +32,11 @@ double MsSinceProcessStart()
     return double(b.QuadPart - a.QuadPart) / 10000.0;
 }
 
+namespace {
+std::atomic<bool> g_parallelReads{true};
+}
+void SetParallelFileReads(bool on) { g_parallelReads = on; }
+
 bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -49,7 +54,7 @@ bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err)
     out.Resize(size_t(size.QuadPart));
     // Large files: several readers on separate handles (a single ReadFile from the cache tops out near
     // 1 GB/s; parallel ranges scale, and SSDs like the deeper queue).
-    if (out.size() >= (size_t(32) << 20)) {
+    if (g_parallelReads && out.size() >= (size_t(32) << 20)) {
         CloseHandle(h);
         const size_t parts = std::min<size_t>(8, std::max<size_t>(2, HardwareThreads() / 2));
         const size_t step = ((out.size() + parts - 1) / parts + 65535) & ~size_t(65535);

@@ -36,6 +36,9 @@ private:
 };
 
 bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err);
+// Large files are read with several parallel readers by default (fast on SSDs and from the cache);
+// turn it off for sequential bulk jobs on spinning disks.
+void SetParallelFileReads(bool on);
 bool WriteWholeFile(const std::wstring& path, const void* data, size_t n, std::string& err);
 
 std::wstring Utf8ToWide(std::string_view s);
