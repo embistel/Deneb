@@ -2,6 +2,7 @@
 rem Deneb build: Visual Studio 2022 (MSVC + bundled CMake/Ninja) + vcpkg.
 rem   build.cmd            configure (first time) and build Release into build\release
 rem   build.cmd clean      wipe build\release first
+rem   build.cmd msix       also build the Microsoft Store package (build\release\Deneb-<version>-x64.msix)
 rem VCPKG_ROOT must point at a vcpkg clone (defaults to D:\Dev\vcpkg when present).
 rem Note: vcvars64.bat overwrites VCPKG_ROOT with Visual Studio's bundled vcpkg, so the choice is saved first.
 setlocal
@@ -21,5 +22,6 @@ if not exist "%ROOT%build\release\build.ninja" (
         -DCMAKE_TOOLCHAIN_FILE="%DENEB_VCPKG%\scripts\buildsystems\vcpkg.cmake" || exit /b 1
 )
 cmake --build "%ROOT%build\release" || exit /b 1
+if /i "%1"=="msix" cmake --build "%ROOT%build\release" --target msix || exit /b 1
 echo.
 echo Built: %ROOT%build\release\Deneb.exe

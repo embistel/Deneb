@@ -204,18 +204,20 @@ add_custom_command(OUTPUT "${DENEB_NOTICES}"
     VERBATIM)
 set(DENEB_SETUP "${CMAKE_BINARY_DIR}/DenebSetup-${PROJECT_VERSION}.exe")
 set(DENEB_BIN "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
-set(DENEB_PAYLOAD
+# What the viewer needs at run time (installer and Store package); the installer adds the READMEs.
+set(DENEB_RUNTIME_FILES
     "$<TARGET_FILE:Deneb>=Deneb.exe"
     "$<TARGET_FILE:DenebThumb>=DenebThumb.dll"
     "${DENEB_BIN}/heif.dll=heif.dll"
     "${DENEB_BIN}/libde265.dll=libde265.dll"
     "${DENEB_NOTICES}=THIRD_PARTY_NOTICES.txt"
-    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE=LICENSE.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE=LICENSE.txt")
+if(DENEB_WITH_NVJPEG2K)
+    list(APPEND DENEB_RUNTIME_FILES "${DENEB_NVJPEG2K_ROOT}/bin/nvjpeg2k_0.dll=nvjpeg2k_0.dll")
+endif()
+set(DENEB_PAYLOAD ${DENEB_RUNTIME_FILES}
     "${CMAKE_CURRENT_SOURCE_DIR}/README.md=README.md"
     "${CMAKE_CURRENT_SOURCE_DIR}/README.en.md=README.en.md")
-if(DENEB_WITH_NVJPEG2K)
-    list(APPEND DENEB_PAYLOAD "${DENEB_NVJPEG2K_ROOT}/bin/nvjpeg2k_0.dll=nvjpeg2k_0.dll")
-endif()
 add_custom_command(OUTPUT "${DENEB_SETUP}"
     COMMAND deneb-pack "$<TARGET_FILE:DenebSetupStub>" "${DENEB_SETUP}" "${PROJECT_VERSION}" ${DENEB_PAYLOAD}
     DEPENDS Deneb DenebThumb DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
@@ -224,6 +226,44 @@ add_custom_command(OUTPUT "${DENEB_SETUP}"
     COMMENT "Packing ${DENEB_SETUP}"
     VERBATIM)
 add_custom_target(installer ALL DEPENDS "${DENEB_SETUP}")
+
+# ---------------------------------------------------------------- Microsoft Store package: Deneb-<version>-x64.msix
+# Not part of the default build: "build.cmd msix" or "cmake --build build\release --target msix".
+# Unsigned (the Store signs it). The identity must match Partner Center > Product identity; until the name is
+# reserved these are placeholders. See packaging/msix/README.md.
+set(DENEB_MSIX_NAME "Deneb.Dev" CACHE STRING "MSIX Package/Identity/Name (Partner Center > Product identity)")
+set(DENEB_MSIX_PUBLISHER "CN=DenebDev" CACHE STRING "MSIX Package/Identity/Publisher (Partner Center > Product identity)")
+set(DENEB_MSIX_PUBLISHER_NAME "embistel" CACHE STRING "MSIX Package/Properties/PublisherDisplayName (Partner Center)")
+# Write virtualization off makes launches through the package ~190 ms faster; it needs the restricted capability
+# unvirtualizedResources, which the Store must approve. OFF if a submission is rejected for it.
+option(DENEB_MSIX_UNVIRTUALIZED "MSIX: disable registry/file-system write virtualization (unvirtualizedResources)" ON)
+set(_pf86 "ProgramFiles(x86)")
+file(GLOB _sdk_bins LIST_DIRECTORIES true "$ENV{${_pf86}}/Windows Kits/10/bin/10.*/x64")
+list(SORT _sdk_bins COMPARE NATURAL ORDER DESCENDING)
+find_program(DENEB_MAKEAPPX makeappx HINTS "$ENV{WindowsSdkVerBinPath}x64" ${_sdk_bins})
+find_program(DENEB_MAKEPRI makepri HINTS "$ENV{WindowsSdkVerBinPath}x64" ${_sdk_bins})
+if(DENEB_MAKEAPPX AND DENEB_MAKEPRI)
+    set(DENEB_MSIX "${CMAKE_BINARY_DIR}/Deneb-${PROJECT_VERSION}-x64.msix")
+    file(GLOB DENEB_MSIX_ASSETS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/msix/Assets/*.png")
+    add_custom_command(OUTPUT "${DENEB_MSIX}"
+        COMMAND ${CMAKE_COMMAND} "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}" "-DLAYOUT=${CMAKE_BINARY_DIR}/msix"
+                "-DOUT=${DENEB_MSIX}" "-DVERSION=${PROJECT_VERSION}" "-DNAME=${DENEB_MSIX_NAME}"
+                "-DPUBLISHER=${DENEB_MSIX_PUBLISHER}" "-DPUBLISHER_NAME=${DENEB_MSIX_PUBLISHER_NAME}"
+                "-DMAKEAPPX=${DENEB_MAKEAPPX}" "-DMAKEPRI=${DENEB_MAKEPRI}" "-DFILES=${DENEB_RUNTIME_FILES}"
+                "-DUNVIRTUALIZED=${DENEB_MSIX_UNVIRTUALIZED}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msix.cmake"
+        DEPENDS Deneb DenebThumb "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msix.cmake"
+                "${CMAKE_CURRENT_SOURCE_DIR}/packaging/msix/AppxManifest.xml.in"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/codec/codec.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/thumb/thumbreg.cpp"
+                ${DENEB_MSIX_ASSETS}
+        COMMENT "Packing ${DENEB_MSIX}"
+        VERBATIM)
+    add_custom_target(msix DEPENDS "${DENEB_MSIX}")
+else()
+    message(STATUS "makeappx/makepri not found (Windows SDK): no msix target")
+endif()
 
 # ---------------------------------------------------------------- batch converter: Luciora frames -> lossless .jph (nvJPEG2000)
 if(DENEB_WITH_NVJPEG2K)

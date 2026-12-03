@@ -66,6 +66,8 @@ def harness_args(viewer, path, color="magenta", extra=()):
         args += ["--cmd", v["fmt"].format(path=path)]
     elif "aumid" in v:
         args += ["--aumid", v["aumid"], "--file", path]
+    elif "progid" in v:  # through a file-type class, e.g. an MSIX package's AppX... ProgID
+        args += ["--progid", v["progid"], "--file", path]
     else:
         base = v.get("cmd") or f'"{v["exe"]}"'
         args += ["--cmd", f'{base} "{path}"' if v.get("quote", True) else f"{base} {path}"]

@@ -4,12 +4,15 @@
 //   Deneb.exe --unregister     remove them         (--quiet: no message box)
 //   Deneb.exe --register-thumbnails / --unregister-thumbnails   Explorer thumbnails (DenebThumb.dll)
 //   --log                      write timings to %TEMP%\deneb.log (also DENEB_LOG=1)
+// The Microsoft Store (MSIX) build declares its file types and thumbnails in AppxManifest.xml instead, so the
+// register commands only explain that there (registry writes from a package go to its private hive).
 #include "app.h"
 #include "shell.h"
 #include "thumb/thumbreg.h"
 #include "util.h"
 
 #include <windows.h>
+#include <appmodel.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -52,6 +55,18 @@ static std::vector<std::wstring> SplitCommandLine(const wchar_t* cl)
     return args;
 }
 
+// Running from an MSIX package (Microsoft Store install, or a registered test layout).
+static bool IsPackaged()
+{
+    UINT32 n = 0;
+    return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
+}
+
+static bool IsRegisterCommand(const std::wstring& a)
+{
+    return a == L"--register" || a == L"--unregister" || a == L"--register-thumbnails" || a == L"--unregister-thumbnails";
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
     const std::vector<std::wstring> argv = SplitCommandLine(GetCommandLineW());
@@ -68,6 +83,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     }
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
+        if (IsRegisterCommand(a) && IsPackaged()) {
+            if (!quiet)
+                MessageBoxW(nullptr,
+                    L"This copy of Deneb is a Microsoft Store package: Windows sets up its file types and "
+                    L"Explorer thumbnails, so there is nothing to register.\n\n"
+                    L"To make Deneb the default viewer: Settings > Apps > Default apps > Deneb, or right-click an image > "
+                    L"Open with > Choose another app > Deneb > Always.",
+                    L"Deneb", MB_ICONINFORMATION);
+            return 0;
+        }
         if (a == L"--register" || a == L"--unregister") {
             std::wstring report;
             bool ok = a == L"--register" ? RegisterShell(report, gz) : UnregisterShell(report);

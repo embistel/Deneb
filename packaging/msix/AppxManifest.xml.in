@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Deneb MSIX manifest template, filled in by cmake/msix.cmake (target "msix"). The placeholders come from
+     the build: the identity from the DENEB_MSIX_* cache variables (Partner Center > Product identity), the
+     file types from the extension lists in src/codec/codec.cpp and src/thumb/thumbreg.cpp. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  IgnorableNamespaces="uap rescap desktop2 com desktop6">
+
+  <Identity Name="@MSIX_NAME@" Publisher="@MSIX_PUBLISHER@" Version="@MSIX_VERSION@" ProcessorArchitecture="x64"/>
+
+  <Properties>
+    <DisplayName>Deneb</DisplayName>
+    <PublisherDisplayName>@MSIX_PUBLISHER_NAME@</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Fast GPU image viewer for HTJ2K / JPEG 2000, JPEG XL, AVIF, HEIC, JPEG, PNG and more.</Description>@MSIX_VIRTUALIZATION@
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0"/>
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us"/>
+  </Resources>
+
+  <Applications>
+    <Application Id="Deneb" Executable="Deneb.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Deneb" Description="Fast GPU image viewer" BackgroundColor="transparent"
+                          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png"/>
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Explorer thumbnail provider (DenebThumb.dll, IInitializeWithStream + IThumbnailProvider). -->
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="Deneb thumbnail provider">
+              <com:Class Id="@THUMB_CLSID@" Path="DenebThumb.dll" ThreadingModel="STA"/>
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+@FILE_TYPES@
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust"/>@MSIX_EXTRA_CAPABILITIES@
+  </Capabilities>
+</Package>

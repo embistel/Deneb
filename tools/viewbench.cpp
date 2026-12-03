@@ -8,7 +8,7 @@
 //
 //   deneb-viewbench --cmd "<command line>" --color magenta [--kill a.exe,b.exe] [--timeout 15000]
 //                   [--nav N --key next|right|space --dwell 1200 --colors magenta,green,cyan]
-//                   [--aumid <AppUserModelID> --file <path>] [--snap fail.bmp] [--snap-ok seen.bmp] [--min-cells 4]
+//                   [--aumid <AppUserModelID> | --progid <file-type class>  --file <path>] [--snap fail.bmp] [--snap-ok seen.bmp] [--min-cells 4]
 //
 // Prints one JSON line. A black window covers the primary monitor while it runs, so nothing else on
 // the screen can look like a marker and the viewer opens in front of a known background.
@@ -353,7 +353,7 @@ int wmain(int argc, wchar_t** argv)
     QueryPerformanceFrequency(&f);
     g_qpcFreq = double(f.QuadPart);
 
-    std::wstring cmd, aumid, file, colorName = L"magenta", key = L"next", colorsArg = L"magenta,green,cyan", snap, snapOk;
+    std::wstring cmd, aumid, progId, file, colorName = L"magenta", key = L"next", colorsArg = L"magenta,green,cyan", snap, snapOk;
     std::vector<std::wstring> kill;
     int timeout = 15000, nav = 0, dwell = 1200, minCells = 4, acceptDialogs = 0;
     for (int i = 1; i < argc; ++i) {
@@ -361,6 +361,7 @@ int wmain(int argc, wchar_t** argv)
         auto next = [&]() -> std::wstring { return i + 1 < argc ? argv[++i] : L""; };
         if (a == L"--cmd") cmd = next();
         else if (a == L"--aumid") aumid = next();
+        else if (a == L"--progid") progId = next();
         else if (a == L"--file") file = next();
         else if (a == L"--color") colorName = next();
         else if (a == L"--kill") kill = Split(next(), L',');
@@ -377,7 +378,7 @@ int wmain(int argc, wchar_t** argv)
     const Color* color = FindColor(colorName);
     std::vector<const Color*> cycle;
     for (const std::wstring& n : Split(colorsArg, L',')) if (const Color* c = FindColor(n)) cycle.push_back(c);
-    if ((cmd.empty() && aumid.empty()) || !color || cycle.empty()) {
+    if ((cmd.empty() && aumid.empty() && progId.empty()) || !color || cycle.empty()) {
         fwprintf(stderr, L"usage: deneb-viewbench --cmd \"<command line>\" --color magenta [--kill a.exe] [--nav N --key next]\n");
         return 2;
     }
@@ -421,6 +422,22 @@ int wmain(int argc, wchar_t** argv)
         if (SUCCEEDED(activateHr)) activateHr = SHCreateItemFromParsingName(file.c_str(), nullptr, IID_PPV_ARGS(&item));
         if (SUCCEEDED(activateHr)) activateHr = SHCreateShellItemArrayFromShellItem(item.Get(), IID_PPV_ARGS(&items));
         if (SUCCEEDED(activateHr)) activateHr = aam->ActivateForFile(aumid.c_str(), items.Get(), L"open", &pid);
+    } else if (!progId.empty()) {
+        // Open the file through a file-type class, as Explorer does on double-click once that class is the
+        // default (an MSIX package's AppX... ProgID activates the packaged app through DelegateExecute).
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        SHELLEXECUTEINFOW sei{sizeof(sei)};
+        sei.fMask = SEE_MASK_CLASSNAME | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        sei.lpClass = progId.c_str();
+        sei.lpVerb = L"open";
+        sei.lpFile = file.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        if (ShellExecuteExW(&sei)) {
+            proc = sei.hProcess;
+            if (proc) pid = GetProcessId(proc);
+        } else {
+            activateHr = HRESULT_FROM_WIN32(GetLastError());
+        }
     } else {
         STARTUPINFOW si{sizeof(si)};
         si.dwFlags = STARTF_USESHOWWINDOW;
