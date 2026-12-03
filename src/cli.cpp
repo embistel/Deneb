@@ -230,7 +230,7 @@ int wmain(int argc, wchar_t** argv)
             Buffer file;
             std::string err;
             if (!ReadWholeFile(argv[2], file, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
-            ImagePtr img = DecodeForThumbnail(file.data(), file.size(), size, err);
+            ImagePtr img = DecodeForThumbnail(file.data(), file.size(), size, err, argv[2]);
             if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
             std::vector<uint32_t> px;
             uint32_t w = 0, h = 0;

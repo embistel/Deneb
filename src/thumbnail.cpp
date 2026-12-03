@@ -1,6 +1,7 @@
 #include "thumbnail.h"
 
 #include "codec/codec.h"
+#include "util.h"
 
 #include <zlib.h>
 
@@ -37,28 +38,33 @@ bool SniffGzip(const uint8_t* d, size_t n, std::vector<uint8_t>& head, std::stri
 }
 }
 
-ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, std::string& err)
+ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, std::string& err,
+    const std::wstring& nameHint)
 {
     DecodeOptions opt;
     opt.j2kPath = CpuGpu::ForceCpu;
-    const FileFormat f = DetectFormat(data, size, L"");
+    const FileFormat f = DetectFormat(data, size, ExtensionOf(nameHint));
     if (f == FileFormat::GZIP) {
+        // name.tga.gz -> name.tga: the inner name for formats recognised by extension only.
+        std::wstring innerName = FileNameOf(nameHint);
+        if (ExtensionOf(innerName) == L"gz") innerName.resize(innerName.size() - 3);
+        else innerName.clear();
         std::vector<uint8_t> head;
         if (!SniffGzip(data, size, head, err)) return nullptr;
-        const FileFormat inner = DetectFormat(head.data(), head.size(), L"");
+        const FileFormat inner = DetectFormat(head.data(), head.size(), ExtensionOf(innerName));
         if (inner == FileFormat::Unknown || inner == FileFormat::GZIP || inner == FileFormat::ZSTD) {
             err = "gzip does not contain an image";
             return nullptr;
         }
         Buffer raw;
         if (!Gunzip(data, size, raw, err)) return nullptr;
-        return DecodeForThumbnail(raw.data(), raw.size(), thumbSize, err);
+        return DecodeForThumbnail(raw.data(), raw.size(), thumbSize, err, innerName);
     }
     if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) {
         // Two resolution levels above the thumbnail keep it sharp after the area downscale.
-        if (ImagePtr pv = DecodePreview(data, size, L"", std::max(thumbSize * 2, 256u), err)) return pv;
+        if (ImagePtr pv = DecodePreview(data, size, nameHint, std::max(thumbSize * 2, 256u), err)) return pv;
     }
-    return DecodeMemory(data, size, L"", err, opt);
+    return DecodeMemory(data, size, nameHint, err, opt);
 }
 
 void MakeThumbnailBGRA(const Image& img, uint32_t thumbSize, std::vector<uint32_t>& bgra, uint32_t& w, uint32_t& h,

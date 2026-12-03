@@ -62,8 +62,16 @@ public:
     {
         if (!phbmp || !alpha || !stream_) return E_INVALIDARG;
         *phbmp = nullptr;
+        // The stream's name (the file name, from Explorer) lets formats without a signature (TGA) be
+        // recognised by extension; content detection still decides everything else.
         STATSTG st{};
-        if (FAILED(stream_->Stat(&st, STATFLAG_NONAME))) return E_FAIL;
+        std::wstring name;
+        if (SUCCEEDED(stream_->Stat(&st, STATFLAG_DEFAULT))) {
+            if (st.pwcsName) name = st.pwcsName;
+            CoTaskMemFree(st.pwcsName);
+        } else if (FAILED(stream_->Stat(&st, STATFLAG_NONAME))) {
+            return E_FAIL;
+        }
         const uint64_t size = st.cbSize.QuadPart;
         if (size == 0 || size > (uint64_t(2) << 30)) return E_FAIL;
         std::vector<uint8_t> data(static_cast<size_t>(size));
@@ -79,7 +87,7 @@ public:
         if (done != data.size()) return E_FAIL;
         try {
             std::string err;
-            ImagePtr img = DecodeForThumbnail(data.data(), data.size(), cx, err);
+            ImagePtr img = DecodeForThumbnail(data.data(), data.size(), cx, err, name);
             data.clear();
             data.shrink_to_fit();
             if (!img) return E_FAIL;
