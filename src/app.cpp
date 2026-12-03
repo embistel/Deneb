@@ -130,6 +130,10 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (first) ShowEntry(first, !first->done);
     UpdateTitle();
     Log("window placed at %.1f ms", MsSinceProcessStart());
+    // No open animation: DWM would otherwise fade the window in over ~150 ms although the image is
+    // already drawn. Transitions come back with the GPU display, so minimize/maximize still animate.
+    BOOL noTransitions = TRUE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &noTransitions, sizeof(noTransitions));
     // Show without activation first: the first WM_ACTIVATE initialises IME/text services (~100+ ms),
     // so the image is painted before that cost is paid.
     g_traceMessages = LogEnabled();
@@ -166,6 +170,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
 
 void App::OnDeviceReady(bool ok)
 {
+    BOOL noTransitions = FALSE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &noTransitions, sizeof(noTransitions));
     if (!ok) {
         Toast(L"Direct3D unavailable - software display (" + W(deviceError_) + L")", 4000);
         return;

@@ -31,7 +31,7 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
     const DecodeOptions& opt = {});
 
 // Fast reduced-resolution decode (largest side <= maxDim) for formats that support it cheaply
-// (JPEG 2000 family). Returns nullptr when not applicable (small image, other format).
+// (JPEG 2000 family, progressive JPEG). Returns nullptr when not applicable (small image, other format).
 ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err);
 bool IsJpeg2000Data(const uint8_t* data, size_t size);
 
@@ -46,6 +46,9 @@ bool IsJpeg2000Name(const std::wstring& name);
 bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
 bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Image& out, std::string& err);
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
+// Progressive JPEGs of 4 MP and more: a 1/8-scale preview from the DC scans (a small part of the file).
+bool WantsJpegPreview(const uint8_t* data, size_t size);
+bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);

@@ -23,7 +23,8 @@ Deneb is about one thing above all: double-click a file and see it immediately. 
 
 | | |
 |---|---|
-| Instant first frame | Decoding starts as soon as the process starts, and the first frame is drawn with GDI. Direct3D and CUDA start up in the background (NVIDIA driver start-up takes 0.5–0.7 s), and Deneb switches to GPU rendering as soon as they are ready. |
+| Instant first frame | Decoding starts as soon as the process starts, and the first frame is drawn with GDI; the window appears without the open animation. Direct3D and CUDA start up in the background (NVIDIA driver start-up takes 0.5–0.7 s), and Deneb switches to GPU rendering as soon as they are ready. |
+| Large JPEG | Baseline JPEGs of 2 MP and more are **decoded in parallel** in up to 12 strips (45 MP: 345 → 126 ms), bit-exact with a one-pass decode. Progressive JPEGs first show a 1/8 preview made from their DC scans. |
 | JPEG 2000 preview | Large JPH/JP2 files are first decoded at reduced resolution (1/8 …), which looks identical at fit-to-window zoom; the full resolution replaces it when ready. |
 | GPU decoding | HTJ2K/JPEG 2000 on the GPU with **nvJPEG2000** once it is warm (16384×4096 8-bit in ~40 ms). Before that, or without an NVIDIA GPU, **tile-parallel OpenJPH** on the CPU. Both are bit-exact. |
 | Fast browsing | PageDown/PageUp (also →/←, Space/Backspace) move through the folder. The next 3 images in the direction of travel and the previous one are decoded and uploaded to the GPU ahead of time (LRU within a memory budget). |
@@ -54,7 +55,7 @@ Deneb is about one thing above all: double-click a file and see it immediately. 
 | AVIF | `.avif` `.avifs` | libavif + dav1d |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
 | WebP | `.webp` | libwebp |
-| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied) |
+| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips) |
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG (first frame) | `.png` | libspng (16-bit, sBIT) |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel) |
@@ -118,6 +119,15 @@ Time to first frame (process created → image painted in the window):
 | Luciora frame `.bmp.gz` 1204×32843 (151 gzip members) | 156 ms | parallel inflate 15 ms + BMP 9 ms |
 | `.jpg` 1920×1080 | 135 ms | |
 
+JPEG open to **image actually on screen** (`tools/viewbench.py`: screen capture detects a colour marker in the image centre; 30 Hz monitor, so ±33 ms; medians):
+
+| File | On screen | Notes |
+|---|---|---|
+| 1920×1080 (2 MP) | 182 ms | |
+| 6000×3375 (20 MP) | 209 ms | 4:4:4: 275 ms |
+| 8256×5504 (45 MP) | 317 ms | |
+| 8256×5504 (45 MP) progressive | 409 ms | 1/8 preview; full resolution about 0.9 s later |
+
 Decoding only (warm, `deneb-cli bench`):
 
 | File | OpenJPH, 1 thread | OpenJPH, tile-parallel | nvJPEG2000 |
@@ -163,7 +173,7 @@ src/renderer.*      D3D11 swap chain, tiled textures           src/shaders/     
 src/hud.*           D2D/DirectWrite overlay                    src/gdiview.*    first frame (GDI) before D3D is ready
 src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
 src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)
-tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer
+tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer, viewer benchmark (viewbench)
 ```
 
 ## License

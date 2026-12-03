@@ -206,9 +206,11 @@ void Loader::Worker()
         Buffer file;
         if (ReadWholeFile(job->path, file, err)) {
             const double readMs = NowMs() - t0;
-            // Progressive preview for the image on screen while the GPU decoder is still cold: a JPEG 2000
-            // reduced-resolution decode is a small fraction of the work and looks identical at fit zoom.
-            if (isCurrent && !job->preview && nvj2k::GetState() != nvj2k::State::Ready && IsJpeg2000Data(file.data(), file.size())) {
+            // Progressive preview for the image on screen: a JPEG 2000 reduced-resolution decode while the
+            // GPU decoder is still cold (a small fraction of the work, identical at fit zoom), or the DC
+            // scans of a large progressive JPEG (whose full decode cannot be split across threads).
+            const bool j2kPreview = nvj2k::GetState() != nvj2k::State::Ready && IsJpeg2000Data(file.data(), file.size());
+            if (isCurrent && !job->preview && (j2kPreview || WantsJpegPreview(file.data(), file.size()))) {
                 std::string perr;
                 ImagePtr pv = DecodePreview(file.data(), file.size(), FileNameOf(job->path), 2048, perr);
                 if (pv) {

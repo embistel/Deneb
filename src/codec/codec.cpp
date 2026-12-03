@@ -242,12 +242,17 @@ bool IsJpeg2000Data(const uint8_t* data, size_t size)
 ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err)
 {
     FileFormat f = DetectFormat(data, size, ExtensionOf(nameHint));
-    if (f != FileFormat::J2KBox && f != FileFormat::J2KStream) return nullptr;
     auto img = std::make_shared<Image>();
     const double t0 = NowMs();
-    if (!DecodeJpeg2000Preview(data, size, maxDim, *img, err)) return nullptr;
+    if (f == FileFormat::JPEG) {
+        if (!WantsJpegPreview(data, size) || !DecodeJpegPreview(data, size, *img, err)) return nullptr;
+    } else if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) {
+        if (!DecodeJpeg2000Preview(data, size, maxDim, *img, err)) return nullptr;
+        img->format = f == FileFormat::J2KBox ? "JPEG 2000 family" : "JPEG 2000 codestream";
+    } else {
+        return nullptr;
+    }
     img->decodeMs = NowMs() - t0;
-    img->format = f == FileFormat::J2KBox ? "JPEG 2000 family" : "JPEG 2000 codestream";
     ComputeStats(*img);
     return img;
 }

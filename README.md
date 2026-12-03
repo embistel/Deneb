@@ -23,7 +23,8 @@
 
 | 기능 | 내용 |
 |---|---|
-| 즉시 표시 | 실행 직후 디코딩을 시작하고, 첫 프레임은 GDI로 먼저 그립니다. Direct3D·CUDA 초기화(NVIDIA 드라이버 기동 0.5–0.7초)는 그 뒤 백그라운드에서 진행되고, 끝나는 즉시 GPU 표시로 전환됩니다. |
+| 즉시 표시 | 실행 직후 디코딩을 시작하고, 첫 프레임은 GDI로 먼저 그립니다. 창은 열기 애니메이션 없이 바로 나타납니다. Direct3D·CUDA 초기화(NVIDIA 드라이버 기동 0.5–0.7초)는 그 뒤 백그라운드에서 진행되고, 끝나는 즉시 GPU 표시로 전환됩니다. |
+| 대용량 JPEG | 2 MP 이상 baseline JPEG은 최대 12개 띠로 나눠 **병렬 디코딩**(45 MP 345 → 126 ms). 결과는 한 번에 디코딩한 것과 비트 단위로 같습니다. progressive JPEG은 DC 스캔만 읽은 1/8 미리보기를 먼저 보여줍니다. |
 | JPEG 2000 미리보기 | 큰 JPH/JP2는 1/8 등 축소 해상도를 먼저 디코딩해 보여주고(화면 맞춤 상태에서는 원본과 구분 불가), 전체 해상도가 끝나면 교체합니다. |
 | GPU 디코딩 | HTJ2K/JPEG 2000은 GPU가 준비되면 **nvJPEG2000**(16384×4096 8-bit 약 40 ms), 그 전이나 NVIDIA GPU가 없으면 **OpenJPH 타일 병렬** CPU 디코딩. 두 경로 모두 비트 단위로 동일한 결과. |
 | 고속 브라우징 | PageDown/PageUp(→/←, Space/Backspace)으로 폴더 내 이전/다음 이미지. 진행 방향으로 3장 + 반대 방향 1장을 미리 디코딩·GPU 업로드해 둡니다(메모리 예산 내 LRU). |
@@ -54,7 +55,7 @@
 | AVIF | `.avif` `.avifs` | libavif + dav1d |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
 | WebP | `.webp` | libwebp |
-| JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용) |
+| JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩) |
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG(첫 프레임) | `.png` | libspng (16-bit, sBIT) |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩) |
@@ -118,6 +119,15 @@
 | Luciora 프레임 `.bmp.gz` 1204×32843 (151 gzip 멤버) | 156 ms | 병렬 해제 15 ms + BMP 9 ms |
 | `.jpg` 1920×1080 | 135 ms | |
 
+JPEG을 연 뒤 **화면에 실제로 보일 때까지**(`tools/viewbench.py`: 화면 캡처로 이미지 중앙의 색 표식을 감지, 30 Hz 모니터라 ±33 ms, 중앙값):
+
+| 파일 | 화면 표시 | 비고 |
+|---|---|---|
+| 1920×1080 (2 MP) | 182 ms | |
+| 6000×3375 (20 MP) | 209 ms | 4:4:4는 275 ms |
+| 8256×5504 (45 MP) | 317 ms | |
+| 8256×5504 (45 MP) progressive | 409 ms | 1/8 미리보기, 전체 해상도는 약 0.9초 뒤 |
+
 디코딩만(웜 상태, `deneb-cli bench`):
 
 | 파일 | OpenJPH 1스레드 | OpenJPH 타일 병렬 | nvJPEG2000 |
@@ -162,7 +172,7 @@ src/renderer.*      D3D11 스왑체인·타일 텍스처     src/shaders/     NN
 src/hud.*           D2D/DirectWrite 오버레이       src/gdiview.*    D3D 준비 전 첫 프레임(GDI)
 src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/       포맷 판별과 각 디코더/인코더
 src/thumb/          탐색기 썸네일 프로바이더(DLL)  installer/       DenebSetup(사용자별 설치기)
-tools/              코퍼스 검증, 데모 영상, 스크린샷, 아이콘, nvJPEG2000 JPH 생성기
+tools/              코퍼스 검증, 데모 영상, 스크린샷, 아이콘, nvJPEG2000 JPH 생성기, 뷰어 벤치마크(viewbench)
 ```
 
 ## 라이선스
