@@ -6,7 +6,7 @@
 format most viewers cannot show, along with many other modern and less common formats.
 
 Deneb is about one thing above all: double-click a file and see it immediately. A 16384×8192 12-bit HTJ2K image
-(145 MB) is on screen about **0.2 s** after launch.
+(145 MB) is on screen about **0.2 s** after launch, and so is a 20 MP JPEG: the fastest of the viewers compared ([comparison](#compared-with-other-viewers-jpeg)).
 
 ![Zoom from the full 16K image down to the pixel values](docs/images/zoom.webp)
 
@@ -18,6 +18,39 @@ Deneb is about one thing above all: double-click a file and see it immediately. 
 ## Download
 
 **[Releases](https://github.com/embistel/Deneb/releases)** → `DenebSetup-<version>.exe` (installer) or `Deneb-<version>-portable.zip`.
+
+## Compared with other viewers (JPEG)
+
+Time from launching each viewer on a JPEG to the **image being visible on screen**, on the same PC (median, lower is better).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-dark.svg">
+  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.2.0 takes 182 ms for 2 MP, 209 ms for 20 MP and 317 ms for 45 MP, the fastest of the viewers compared" width="100%">
+</picture>
+
+<details>
+<summary>All results (8 files, ms)</summary>
+
+| Viewer | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF rotated | 45 MP EXIF thumbnail |
+|---|---|---|---|---|---|---|---|---|
+| **Deneb 1.2.0** | **182** | **210** | **209** | **317** | **409** | **275** | **279** | **319** |
+| JPEGView 1.3.46 | 477 | 707 | 854 | 1066 | 1595 | 958 | 775 | 1077 |
+| HoneyView 5.53 | 737 | 879 | 894 | 1035 | 1896 | 1062 | 942 | 840 |
+| Imagine 2.6.5 | 912 | 1036 | 1146 | 1274 | 2460 | 1192 | 1391 | 1209 |
+| FastStone 8.0 | 664 | 1076 | 1259 | 1307 | 3003 | 1514 | 1843 | 1328 |
+| XnView MP 1.12.3 | 1217 | 1337 | 1452 | 1622 | 2157 | 1581 | 1427 | 1663 |
+| qView 7.1 | 1108 | 1375 | 1539 | 2017 | 2429 | 1589 | 1705 | 1860 |
+| nomacs 3.22.5 | 1208 | 1452 | 1592 | 2021 | 2551 | 1695 | 1565 | 1927 |
+| ImageGlass 10.0.6 | 1681 | 1613 | 1765 | 1714 | 1678 | 1809 | 1727 | 1561 |
+| Windows Photo Viewer | 2121 | 2310 | 2381 | 2773 | 3952 | 2481 | 2874 | 2853 |
+
+</details>
+
+- **Method**: `tools/viewbench` launches the viewer and captures the screen itself with DXGI Desktop Duplication. It times the first frame showing a colour marker placed in the middle of the photo, so window position, size and zoom don't matter.
+- **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Files were in the disk cache. Every viewer ran with default settings and was started fresh for each run.
+- **First visible frame** counts. Viewers that show an EXIF thumbnail or a low-resolution preview first are timed at that point; Deneb also shows a 1/8 preview first for progressive JPEGs.
+- Other viewers ran 8–9 times each; Deneb 1.2.0 ran 3 times in a separate session. Deneb 1.1.0, measured in both sessions, was about 10% slower in the later one, so if anything the comparison favours the other viewers.
+- The test photos are made from three CC0 photos from Wikimedia Commons (`tools/make_benchset.py`). The Windows Photos app is left out: started from a script, it brings up the app chooser.
 
 ## Features
 
