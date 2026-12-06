@@ -1,5 +1,5 @@
 # Builds the Microsoft Store package (MSIX) from the release binaries. Run by the "msix" target:
-#   cmake -DSRC=<repo> -DLAYOUT=<staging dir> -DOUT=<package.msix> -DVERSION=1.2.5
+#   cmake -DSRC=<repo> -DLAYOUT=<staging dir> -DOUT=<package.msix> -DVERSION=1.2.6
 #         -DNAME=<identity name> -DPUBLISHER=<CN=...> -DPUBLISHER_NAME=<display name>
 #         -DMAKEAPPX=<makeappx.exe> -DMAKEPRI=<makepri.exe> "-DFILES=<source>=<name in package>;..."
 #         [-DUNVIRTUALIZED=ON] -P msix.cmake
