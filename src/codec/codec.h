@@ -53,6 +53,10 @@ bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);
+// Thumbnail-sized decode (longest side thumbSize, sampled like MakeThumbnailBGRA) without a full-size
+// buffer; lossy images stop after the 1/8-resolution DC when that is at least twice the thumbnail size.
+// False for float images.
+bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
 bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeWebp(const uint8_t* data, size_t size, Image& out, std::string& err);

@@ -4,6 +4,11 @@
 #include <jxl/decode.h>
 #include <jxl/thread_parallel_runner.h>
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <vector>
+
 namespace deneb {
 
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
@@ -64,6 +69,185 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
     out.format = "JPEG XL";
     out.decoder = "libjxl";
     out.details = info.uses_original_profile ? "lossless/original profile" : "XYB (lossy)";
+    if (info.have_animation) out.details += ", animated (frame 1)";
+    return true;
+}
+
+namespace {
+// Collects a thumbnail from libjxl's pixel callback without a full-size buffer. The sampling grid is the
+// one MakeThumbnailBGRA uses (at most ~16x16 samples per thumbnail pixel), so the result looks the same.
+struct ThumbSink {
+    uint32_t channels = 0, colorChannels = 0;
+    uint32_t w = 0, h = 0;
+    bool wide = false;      // 16-bit samples
+    bool trackMax = false;  // 16-bit image: largest color sample, for the bit depth refinement
+    std::vector<int32_t> rowTarget, colTarget;  // source row/column -> thumbnail row/column (-1: not sampled)
+    std::vector<uint32_t> sums, counts;
+    std::atomic<uint32_t> maxColor{0};
+
+    void Setup(uint32_t srcW, uint32_t srcH, uint32_t thumbW, uint32_t thumbH)
+    {
+        w = thumbW;
+        h = thumbH;
+        auto grid = [](std::vector<int32_t>& target, uint32_t src, uint32_t dst) {
+            target.assign(src, -1);
+            for (uint32_t t = 0; t < dst; ++t) {
+                const uint32_t s0 = uint32_t(uint64_t(t) * src / dst);
+                const uint32_t s1 = std::max(s0 + 1, uint32_t(uint64_t(t + 1) * src / dst));
+                const uint32_t step = std::max(1u, (s1 - s0) / 16);
+                for (uint32_t s = s0; s < s1 && s < src; s += step) target[s] = int32_t(t);
+            }
+        };
+        grid(rowTarget, srcH, h);
+        grid(colTarget, srcW, w);
+        sums.assign(size_t(w) * h * channels, 0);
+        counts.assign(size_t(w) * h, 0);
+    }
+    void Reset()
+    {
+        std::fill(sums.begin(), sums.end(), 0u);
+        std::fill(counts.begin(), counts.end(), 0u);
+        maxColor = 0;
+    }
+};
+
+// Called by libjxl from several threads, each time for a run of pixels in one row.
+template <typename T>
+void SinkRow(ThumbSink& s, size_t x, size_t y, size_t n, const T* px)
+{
+    const uint32_t ch = s.channels;
+    if (s.trackMax) {
+        uint32_t mx = 0;
+        for (size_t i = 0; i < n; ++i)
+            for (uint32_t c = 0; c < s.colorChannels; ++c) mx = std::max<uint32_t>(mx, px[i * ch + c]);
+        uint32_t cur = s.maxColor.load(std::memory_order_relaxed);
+        while (mx > cur && !s.maxColor.compare_exchange_weak(cur, mx, std::memory_order_relaxed)) {}
+    }
+    const int32_t ty = s.rowTarget[y];
+    if (ty < 0) return;
+    uint32_t sum[4] = {0, 0, 0, 0}, count = 0;
+    int32_t tx = -1;
+    auto add = [&] {
+        if (tx < 0 || !count) return;
+        const size_t i = size_t(ty) * s.w + size_t(tx);
+        for (uint32_t c = 0; c < ch; ++c) std::atomic_ref<uint32_t>(s.sums[i * ch + c]).fetch_add(sum[c], std::memory_order_relaxed);
+        std::atomic_ref<uint32_t>(s.counts[i]).fetch_add(count, std::memory_order_relaxed);
+        sum[0] = sum[1] = sum[2] = sum[3] = 0;
+        count = 0;
+    };
+    for (size_t i = 0; i < n; ++i) {
+        const int32_t t = s.colTarget[x + i];
+        if (t < 0) continue;
+        if (t != tx) { add(); tx = t; }
+        for (uint32_t c = 0; c < ch; ++c) sum[c] += px[i * ch + c];
+        ++count;
+    }
+    add();
+}
+
+void SinkCallback(void* opaque, size_t x, size_t y, size_t n, const void* pixels)
+{
+    ThumbSink& s = *static_cast<ThumbSink*>(opaque);
+    if (s.wide) SinkRow(s, x, y, n, static_cast<const uint16_t*>(pixels));
+    else SinkRow(s, x, y, n, static_cast<const uint8_t*>(pixels));
+}
+}
+
+bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err)
+{
+    JxlDecoder* dec = JxlDecoderCreate(nullptr);
+    void* runner = JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads());
+    struct Guard {
+        JxlDecoder* d;
+        void* r;
+        ~Guard() { JxlDecoderDestroy(d); JxlThreadParallelRunnerDestroy(r); }
+    } guard{dec, runner};
+    // FRAME_PROGRESSION: libjxl pauses once the 1/8-resolution DC of a lossy (VarDCT) frame is decoded.
+    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_FRAME_PROGRESSION | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+        JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS ||
+        JxlDecoderSetProgressiveDetail(dec, kDC) != JXL_DEC_SUCCESS) {
+        err = "JPEG XL: decoder setup failed";
+        return false;
+    }
+    JxlDecoderSetInput(dec, data, size);
+    JxlDecoderCloseInput(dec);
+    JxlBasicInfo info{};
+    JxlPixelFormat fmt{};
+    ThumbSink sink;
+    bool dcEnough = false, fromDc = false, haveImage = false;
+    for (;;) {
+        const JxlDecoderStatus st = JxlDecoderProcessInput(dec);
+        if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) { err = "JPEG XL: corrupt or truncated file"; return false; }
+        if (st == JXL_DEC_BASIC_INFO) {
+            JxlDecoderGetBasicInfo(dec, &info);
+            if (info.exponent_bits_per_sample > 0) { err = "JPEG XL: float image"; return false; }  // min/max window needs all pixels
+            if (!info.xsize || !info.ysize) { err = "JPEG XL: empty image"; return false; }
+            const double scale = std::min(1.0, std::min(double(thumbSize) / info.xsize, double(thumbSize) / info.ysize));
+            const uint32_t w = std::max(1u, uint32_t(std::lround(info.xsize * scale)));
+            const uint32_t h = std::max(1u, uint32_t(std::lround(info.ysize * scale)));
+            sink.colorChannels = info.num_color_channels;
+            sink.channels = info.num_color_channels + (info.alpha_bits > 0 ? 1 : 0);
+            sink.wide = info.bits_per_sample > 8;
+            sink.trackMax = info.bits_per_sample >= 16;
+            sink.Setup(info.xsize, info.ysize, w, h);
+            fmt.num_channels = sink.channels;
+            fmt.data_type = sink.wide ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8;
+            fmt.endianness = JXL_NATIVE_ENDIAN;
+            fmt.align = 0;
+            // The DC is 1/8 of the image (and smoother than a box downscale): enough when it is at least twice
+            // the thumbnail size, as the JPEG 2000 thumbnails keep. Animations decode their first frame in full.
+            dcEnough = !info.have_animation && std::max(info.xsize, info.ysize) / 8 >= 2 * uint64_t(thumbSize);
+        } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
+            if (JxlDecoderSetImageOutCallback(dec, &fmt, SinkCallback, &sink) != JXL_DEC_SUCCESS) {
+                err = "JPEG XL: output setup failed";
+                return false;
+            }
+            if (sink.wide) {
+                JxlBitDepth bd{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
+                JxlDecoderSetImageOutBitDepth(dec, &bd);
+            }
+        } else if (st == JXL_DEC_FRAME_PROGRESSION) {
+            if (!dcEnough) continue;
+            // Renders the upsampled DC through the callback; stop there if every thumbnail pixel got samples.
+            if (JxlDecoderFlushImage(dec) == JXL_DEC_SUCCESS &&
+                std::find(sink.counts.begin(), sink.counts.end(), 0u) == sink.counts.end()) {
+                fromDc = haveImage = true;
+                break;
+            }
+            sink.Reset();  // no usable flush (e.g. a hidden layer): decode in full
+        } else if (st == JXL_DEC_FULL_IMAGE) {
+            haveImage = true;
+            break;  // first frame is enough
+        } else if (st == JXL_DEC_SUCCESS) {
+            break;
+        }
+    }
+    if (!haveImage || std::find(sink.counts.begin(), sink.counts.end(), 0u) != sink.counts.end()) {
+        err = "JPEG XL: no image";
+        return false;
+    }
+    const uint32_t ch = sink.channels;
+    out.Allocate(sink.w, sink.h, ch, sink.wide ? PixelType::U16 : PixelType::U8, sink.wide ? info.bits_per_sample : 8);
+    const uint32_t opaque = sink.wide ? (1u << std::min(info.bits_per_sample, 16u)) - 1 : 255;
+    for (size_t i = 0, n = size_t(sink.w) * sink.h; i < n; ++i) {
+        const uint32_t cnt = sink.counts[i];
+        for (uint32_t c = 0; c < out.channels; ++c) {
+            const uint32_t v = c < ch ? (sink.sums[i * ch + c] + cnt / 2) / cnt : opaque;
+            if (sink.wide) reinterpret_cast<uint16_t*>(out.pixels.data())[i * out.channels + c] = uint16_t(v);
+            else out.pixels.data()[i * out.channels + c] = uint8_t(v);
+        }
+    }
+    DropOpaqueAlpha(out);
+    if (sink.trackMax) {
+        // As RefineBitDepth does for a full decode: 12-bit data in a 16-bit image is shown at 12 bits.
+        uint32_t bits = 16;
+        while (bits > 10 && sink.maxColor.load() < (1u << (bits - 1))) --bits;
+        out.bitDepth = bits;
+    }
+    out.format = "JPEG XL";
+    out.decoder = "libjxl";
+    out.details = info.uses_original_profile ? "lossless/original profile" : "XYB (lossy)";
+    if (fromDc) out.details += ", thumbnail from the 1/8 DC";
     if (info.have_animation) out.details += ", animated (frame 1)";
     return true;
 }

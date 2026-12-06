@@ -64,6 +64,12 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
         // Two resolution levels above the thumbnail keep it sharp after the area downscale.
         if (ImagePtr pv = DecodePreview(data, size, nameHint, std::max(thumbSize * 2, 256u), err)) return pv;
     }
+    if (f == FileFormat::JXL) {
+        // Thumbnail-sized straight from the decoder (no full-size buffer); float images take the full path.
+        auto img = std::make_shared<Image>();
+        std::string jerr;
+        if (DecodeJxlThumbnail(data, size, thumbSize, *img, jerr)) return img;
+    }
     return DecodeMemory(data, size, nameHint, err, opt);
 }
 
