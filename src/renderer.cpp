@@ -154,7 +154,7 @@ void Renderer::Resize(UINT w, UINT h)
     if (onAfterResize) onAfterResize();
 }
 
-GpuImagePtr Renderer::Upload(const Image& img, std::string& err) const
+GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) const
 {
     if (!device_) { err = "no GPU device"; return nullptr; }
     auto gpu = std::make_shared<GpuImage>();
@@ -162,6 +162,7 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err) const
     gpu->height = img.height;
     gpu->channels = img.channels;
     gpu->type = img.type;
+    gpu->dynamic = dynamic;
     const DXGI_FORMAT fmt = TextureFormat(img.type, img.channels);
     const size_t pb = img.PixelBytes();
     // Keep each tile at or below ~512 MiB and within the hardware limit.
@@ -181,7 +182,7 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err) const
             d.ArraySize = 1;
             d.Format = fmt;
             d.SampleDesc.Count = 1;
-            d.Usage = D3D11_USAGE_IMMUTABLE;
+            d.Usage = dynamic ? D3D11_USAGE_DEFAULT : D3D11_USAGE_IMMUTABLE;
             d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
             D3D11_SUBRESOURCE_DATA s{};
             s.pSysMem = img.Row(ty) + size_t(tx) * pb;
@@ -198,12 +199,28 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err) const
     return gpu;
 }
 
+bool Renderer::UpdateImage(GpuImage& gpu, const Image& img)
+{
+    if (!gpu.dynamic || gpu.width != img.width || gpu.height != img.height || gpu.channels != img.channels || gpu.type != img.type)
+        return false;
+    const size_t pb = img.PixelBytes();
+    for (GpuTile& t : gpu.tiles)
+        context_->UpdateSubresource(t.tex.Get(), 0, nullptr, img.Row(t.y) + size_t(t.x) * pb, UINT(img.RowBytes()), 0);
+    gpu.mipsBuilt = false;  // smooth mode rebuilds them from the new pixels (the mip textures are kept)
+    return true;
+}
+
 void Renderer::EnsureMips(GpuImage& gpu)
 {
     if (gpu.mipsBuilt) return;
     gpu.mipsBuilt = true;
     const DXGI_FORMAT fmt = TextureFormat(gpu.type, gpu.channels);
     for (GpuTile& t : gpu.tiles) {
+        if (t.mipTex) {
+            context_->CopySubresourceRegion(t.mipTex.Get(), 0, 0, 0, 0, t.tex.Get(), 0, nullptr);
+            context_->GenerateMips(t.mipSrv.Get());
+            continue;
+        }
         D3D11_TEXTURE2D_DESC d{};
         d.Width = t.w;
         d.Height = t.h;

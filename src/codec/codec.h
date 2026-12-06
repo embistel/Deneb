@@ -65,6 +65,8 @@ bool DecodeQoi(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePnm(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeBmp(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeStb(const uint8_t* data, size_t size, Image& out, std::string& err);
+// GIF frame 1 (composited like the following frames will be); sets animated/frameCount.
+bool DecodeGif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeWic(const uint8_t* data, size_t size, Image& out, std::string& err);
 
 // ---- decompression (codec/decompress.cpp)

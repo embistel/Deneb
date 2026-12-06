@@ -21,6 +21,8 @@ namespace {
 constexpr UINT WM_APP_LOADED = WM_APP + 1;
 constexpr UINT WM_APP_DIRLIST = WM_APP + 2;
 constexpr UINT WM_APP_DEVICE = WM_APP + 3;
+constexpr UINT WM_APP_ANIM_TICK = WM_APP + 4;   // FrameClock: next frame due (wParam = playback token)
+constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 5;  // Player: frame ready / first delay known (wParam = token)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 const wchar_t* kClassName = L"DenebViewer";
@@ -50,6 +52,8 @@ const wchar_t* kHelp =
     L"C / Shift+C                  channel: RGB > R > G > B > A (gray)\n"
     L"Ctrl+0..4                    composite / R / G / B / A\n"
     L"L                            levels: full bit depth / auto min-max\n"
+    L"P                            pause / play animation\n"
+    L". / ,                        next / previous animation frame\n"
     L"G / V                        pixel grid / pixel values\n"
     L"S                            smooth (trilinear) when zoomed out\n"
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
@@ -114,6 +118,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!hwnd_) return 1;
     Log("window created at %.1f ms", MsSinceProcessStart());
     loader_.SetNotifyWindow(hwnd_);
+    clock_.Init(hwnd_, WM_APP_ANIM_TICK);  // no timer or thread until an animation plays
     BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
 
@@ -172,13 +177,18 @@ void App::OnDeviceReady(bool ok)
 {
     BOOL noTransitions = FALSE;
     DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &noTransitions, sizeof(noTransitions));
+    // Animations start only now, never before the first frame is up: frame 1 is on screen meanwhile.
+    displayReady_ = true;
+    const bool animated = shown_ && !shownIsPreview_ && shown_->image && image_ == shown_->image && image_->animated;
     if (!ok) {
         Toast(L"Direct3D unavailable - software display (" + W(deviceError_) + L")", 4000);
+        if (animated) StartAnimation();
         return;
     }
     std::string err;
     if (!renderer_.AttachWindow(hwnd_, err)) {
         Toast(L"Swap chain failed - software display (" + W(err) + L")", 4000);
+        if (animated) StartAnimation();
         return;
     }
     swapReady_ = true;
@@ -187,6 +197,7 @@ void App::OnDeviceReady(bool ok)
     Log("GPU display active at %.1f ms", MsSinceProcessStart());
     // CUDA only now: it would otherwise contend with the D3D driver start-up.
     WarmUpJpeg2000();
+    if (animated) StartAnimation();
 }
 
 void App::WarmUpJpeg2000()
@@ -257,6 +268,7 @@ void App::OpenPath(const std::wstring& path)
     DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr);
     const std::wstring p = n ? std::wstring(full, n) : path;
     if (swapReady_ && IsJpeg2000Name(p)) nvj2k::StartInit();
+    StopAnimation();
     files_ = {p};
     index_ = 0;
     navDir_ = 1;
@@ -301,6 +313,7 @@ void App::OnLoaded()
 
 void App::ShowEntry(const EntryPtr& e, bool preview)
 {
+    StopAnimation();
     const ImagePtr prev = image_;
     shown_ = e;
     shownIsPreview_ = preview;
@@ -324,6 +337,9 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         image_.reset();
         gpu_.reset();
     }
+    animIndex_ = 0;
+    animPaused_ = false;
+    if (!preview && img && img->animated && displayReady_) StartAnimation();
     UpdateTitle();
 }
 
@@ -336,6 +352,7 @@ void App::Navigate(int target)
         return;
     }
     if (target == index_ && shown_) return;
+    StopAnimation();
     navDir_ = target >= index_ ? 1 : -1;
     index_ = target;
     currentPath_ = files_[size_t(index_)];
@@ -374,6 +391,186 @@ void App::UpdateTitle()
     }
     t += L"Deneb";
     SetWindowTextW(hwnd_, t.c_str());
+}
+
+// ---------------------------------------------------------------------------------------------- animation
+// Frame 1 is the cached still (decoded and prefetched like any image). Playback starts once the display is up:
+// a Player decodes the following frames on its own thread, FrameClock posts WM_APP_ANIM_TICK when the next one
+// is due, and each frame is uploaded into animGpu_. Every message carries animToken_, so nothing from a stopped
+// playback (a late tick, a frame posted while navigating away) is ever acted on.
+void App::StartAnimation()
+{
+    StopAnimation();
+    if (!shown_ || shownIsPreview_ || !shown_->image || !shown_->image->animated || original_ || !shot_.out.empty()) return;
+    ++animToken_;
+    animIndex_ = 0;
+    animDueMs_ = -1;
+    animDelay_ = 0;
+    animWaiting_ = animStep_ = false;
+    animShownMs_ = NowMs();
+    player_.Start(shown_->path, *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_);
+}
+
+void App::StopAnimation()
+{
+    if (!player_.Active()) return;
+    player_.Stop();  // never waits for the decoder
+    clock_.Cancel();
+    ++animToken_;
+    animGpu_.reset();  // gpu_ keeps it while the last frame stays on screen
+    animDueMs_ = -1;
+    animWaiting_ = animStep_ = false;
+}
+
+void App::OnAnimTick(WPARAM token)
+{
+    if (token != animToken_ || !player_.Active() || animPaused_ || animDueMs_ < 0) return;
+    if (NowMs() < animDueMs_ - 1.0) {  // a tick from an earlier Arm: wait for the current one
+        clock_.Arm(animDueMs_, animToken_);
+        return;
+    }
+    AdvanceFrame();
+}
+
+void App::OnAnimNotify(WPARAM token)
+{
+    if (token != animToken_ || !player_.Active()) return;
+    double first = 0;
+    if (animDueMs_ < 0 && player_.FirstDelay(first)) {
+        animDelay_ = first;
+        animDueMs_ = animShownMs_ + first;
+        if (!animPaused_) clock_.Arm(animDueMs_, animToken_);
+    }
+    if (animStep_) {
+        AnimFrame f;
+        if (player_.Pop(f)) {
+            animStep_ = false;
+            ShowAnimFrame(f);
+        } else {
+            player_.WantNotify();
+        }
+    } else if (animWaiting_ && !animPaused_) {
+        animWaiting_ = false;
+        AdvanceFrame();
+    }
+}
+
+void App::AdvanceFrame()
+{
+    if (original_) return;  // cropped: stays on the cropped frame
+    const double now = NowMs();
+    if (IsIconic(hwnd_)) {  // minimized: the decoder idles on its full queue
+        animDueMs_ = now + 250;
+        clock_.Arm(animDueMs_, animToken_);
+        return;
+    }
+    AnimFrame f;
+    if (!player_.Pop(f)) {
+        animWaiting_ = true;  // shown as soon as the decoder delivers it
+        player_.WantNotify();
+        return;
+    }
+    // More than a whole frame late (frames faster than the display can show them): skip to keep the speed.
+    double due = animDueMs_ >= 0 ? animDueMs_ : now;
+    AnimFrame g;
+    while (now - due > f.delayMs && player_.Pop(g)) {
+        due += f.delayMs;
+        player_.Recycle(std::move(f.image));
+        f = std::move(g);
+    }
+    const uint32_t index = f.index;
+    ShowAnimFrame(f);
+    if (LogEnabled()) Log("anim frame %u: %.1f ms after due, shown in %.1f ms", index + 1, now - due, NowMs() - now);
+    animDueMs_ = (now - due > 40 ? NowMs() : due) + animDelay_;
+    clock_.Arm(animDueMs_, animToken_);
+}
+
+void App::ShowAnimFrame(AnimFrame& f)
+{
+    if (!f.image) return;
+    if (swapReady_) {
+        if (!animGpu_ || !renderer_.UpdateImage(*animGpu_, *f.image)) {
+            std::string err;
+            animGpu_ = renderer_.Upload(*f.image, err, true);
+            if (!animGpu_) {
+                Log("animation: upload failed: %s", err.c_str());
+                StopAnimation();
+                return;
+            }
+        }
+        gpu_ = animGpu_;
+    } else {
+        gpu_.reset();  // software display paints image_
+    }
+    ImagePtr prev = std::move(image_);
+    image_ = std::move(f.image);
+    animIndex_ = f.index;
+    animDelay_ = f.delayMs;
+    animShownMs_ = NowMs();
+    if (!prev || prev->width != image_->width || prev->height != image_->height) {
+        hasRoi_ = false;
+        if (autoFit_) AutoFit(false);
+        ClampView();
+    }
+    if (prev && !(shown_ && prev == shown_->image)) player_.Recycle(std::move(prev));
+    if (swapReady_) Render();
+    else Invalidate();
+}
+
+void App::ToggleAnimPause()
+{
+    if (!player_.Active()) return;
+    if (original_) {
+        Toast(L"Undo the crop (Ctrl+Z) to play", 1200);
+        return;
+    }
+    animPaused_ = !animPaused_;
+    if (animPaused_) {
+        clock_.Cancel();
+        animWaiting_ = false;
+    } else if (animDueMs_ >= 0) {
+        animDueMs_ = NowMs() + animDelay_;
+        clock_.Arm(animDueMs_, animToken_);
+    }
+    Toast(animPaused_ ? L"Animation paused" : L"Animation playing", 800);
+}
+
+void App::StepFrame(int dir)
+{
+    if (!player_.Active() || original_) return;
+    if (!animPaused_) {
+        animPaused_ = true;
+        clock_.Cancel();
+        animWaiting_ = false;
+    }
+    if (dir > 0) {
+        AnimFrame f;
+        if (player_.Pop(f)) {
+            ShowAnimFrame(f);
+        } else {
+            animStep_ = true;
+            player_.WantNotify();
+        }
+    } else {
+        // No random access: the player decodes again from the first frame up to the target.
+        const uint32_t count = player_.FrameCount();
+        if (animIndex_ == 0 && !count) return;  // where the last frame is is not known yet
+        player_.Seek(animIndex_ > 0 ? animIndex_ - 1 : count - 1);
+        animStep_ = true;
+    }
+    Invalidate();
+}
+
+std::wstring App::AnimText() const
+{
+    if (!image_ || !image_->animated || image_->IsPreview()) return {};
+    if (player_.Active() && player_.Ended()) return {};  // a single frame after all, or it cannot be played
+    uint32_t count = player_.Active() ? player_.FrameCount() : 0;
+    if (!count && shown_ && shown_->image) count = shown_->image->frameCount;
+    std::wstring s = L"   frame " + std::to_wstring(animIndex_ + 1);
+    if (count) s += L"/" + std::to_wstring(count);
+    if (animPaused_) s += L" (paused)";
+    return s;
 }
 
 // ---------------------------------------------------------------------------------------------- view
@@ -500,6 +697,7 @@ void App::CropToSelection()
         original_ = image_;
         originalGpu_ = gpu_;
     }
+    if (player_.Active() && !animPaused_) ToggleAnimPause();  // the crop is of the frame on screen
     crop->statsValid = false;
     image_ = crop;
     gpu_ = gpu;
@@ -637,6 +835,7 @@ std::wstring App::StatusLeft() const
     if (image_) {
         s += L"   " + std::to_wstring(image_->FullWidth()) + L"×" + std::to_wstring(image_->FullHeight()) + L"  " + TypeText(*image_);
         if (image_->IsPreview()) s += L"   (preview 1/" + std::to_wstring(image_->scale) + L", decoding full resolution…)";
+        s += AnimText();
         s += L"   " + W(image_->format);
         if (!image_->decoder.empty()) {
             wchar_t buf[96];
@@ -693,6 +892,15 @@ std::wstring App::InfoText() const
         s += buf;
         swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
         s += buf;
+        if (img.animated) {
+            const uint32_t count = player_.Active() && player_.FrameCount() ? player_.FrameCount() : shown_ && shown_->image ? shown_->image->frameCount : 0;
+            const uint32_t loops = player_.Active() ? player_.Loops() : 0;
+            std::wstring frames = count ? std::to_wstring(count) : L"?";
+            swprintf(buf, 512, L"Animation frame %u/%s   %.0f ms   file loops: %s   %s\n", animIndex_ + 1, frames.c_str(), animDelay_,
+                loops ? std::to_wstring(loops).c_str() : L"forever", !player_.Active() ? L"stopped" : animPaused_ ? L"paused" : L"playing");
+            s += buf;
+            if (player_.Active() && !player_.Error().empty()) s += L"          cannot play: " + W(player_.Error()) + L"\n";
+        }
         if (img.statsValid) {
             if (img.srcChannels <= 2) swprintf(buf, 512, L"Range     %.6g .. %.6g\n", img.minV[0], img.maxV[0]);
             else swprintf(buf, 512, L"Range     R %.6g..%.6g  G %.6g..%.6g  B %.6g..%.6g\n", img.minV[0], img.maxV[0], img.minV[1], img.maxV[1], img.minV[2], img.maxV[2]);
@@ -853,6 +1061,9 @@ void App::OnKey(WPARAM vk)
         break;
     case 'G': view_.grid = !view_.grid; Toast(view_.grid ? L"Pixel grid on" : L"Pixel grid off", 900); Invalidate(); break;
     case 'V': view_.values = !view_.values; Toast(view_.values ? L"Pixel values on" : L"Pixel values off", 900); Invalidate(); break;
+    case 'P': ToggleAnimPause(); break;
+    case VK_OEM_PERIOD: StepFrame(+1); break;
+    case VK_OEM_COMMA: StepFrame(-1); break;
     case 'S': view_.smooth = !view_.smooth; Toast(view_.smooth ? L"Smooth zoom-out (trilinear)" : L"Nearest neighbour", 1100); Invalidate(); break;
     case 'I': showInfo_ = !showInfo_; showHud_ = true; Invalidate(); break;
     case VK_TAB: showHud_ = !showHud_; Invalidate(); break;
@@ -860,6 +1071,7 @@ void App::OnKey(WPARAM vk)
     case VK_F11: case VK_RETURN: ToggleFullscreen(); break;
     case VK_F5:
         if (!currentPath_.empty()) {
+            StopAnimation();
             loader_.Evict(currentPath_);
             shown_.reset();
             loader_.Request({currentPath_});
@@ -937,6 +1149,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_APP_LOADED:
         OnLoaded();
+        return 0;
+    case WM_APP_ANIM_TICK:
+        OnAnimTick(wp);
+        return 0;
+    case WM_APP_ANIM_FRAME:
+        OnAnimNotify(wp);
         return 0;
     case WM_APP_DIRLIST: {
         std::unique_ptr<DirResult> r(reinterpret_cast<DirResult*>(lp));

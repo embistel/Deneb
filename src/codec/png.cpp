@@ -77,7 +77,13 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
     // Animated PNG: only the default image was decoded; say so (callers that must not lose data check it).
     for (size_t p = 8; p + 8 <= size;) {
         const uint32_t len = ReadBE32(data + p);
-        if (!std::memcmp(data + p + 4, "acTL", 4)) { out.details += out.details.empty() ? "animated" : ", animated"; break; }
+        if (!std::memcmp(data + p + 4, "acTL", 4)) {
+            out.animated = true;
+            out.frameCount = len >= 8 && p + 16 <= size ? ReadBE32(data + p + 8) : 0;
+            out.details += out.details.empty() ? "animated" : ", animated";
+            if (out.frameCount) out.details += Format(", %u frames", out.frameCount);
+            break;
+        }
         if (!std::memcmp(data + p + 4, "IDAT", 4) || len > size) break;
         p += size_t(len) + 12;
     }

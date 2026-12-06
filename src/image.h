@@ -34,6 +34,8 @@ struct Image {
     std::string decoder;        // "nvJPEG2000 (GPU)", "OpenJPH", ...
     double readMs = 0, inflateMs = 0, decodeMs = 0, uploadMs = 0;
     uint64_t fileBytes = 0;
+    bool animated = false;      // more frames follow (only frame 1 is decoded here; see codec/anim.h)
+    uint32_t frameCount = 0;    // frames in the animation, 0 when not known from the header
 
     // Per-channel statistics (native units), filled by ComputeStats.
     bool statsValid = false;

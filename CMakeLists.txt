@@ -94,6 +94,9 @@ add_library(deneb_core STATIC
     src/codec/exr.cpp
     src/codec/misc.cpp
     src/codec/stb.cpp
+    src/codec/gif.cpp
+    src/codec/apng.cpp
+    src/codec/anim.cpp
     src/codec/wic.cpp
     src/codec/encode.cpp
     src/thumbnail.cpp
@@ -148,6 +151,7 @@ add_executable(Deneb WIN32
     src/renderer.cpp
     src/hud.cpp
     src/loader.cpp
+    src/player.cpp
     src/clipboard.cpp
     src/shell.cpp
     src/gdiview.cpp

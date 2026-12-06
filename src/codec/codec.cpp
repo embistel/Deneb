@@ -192,7 +192,8 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
     case FileFormat::EXR: tryDecoder(DecodeExr); break;
     case FileFormat::QOI: tryDecoder(DecodeQoi); break;
     case FileFormat::PNM: tryDecoder(DecodePnm); tryDecoder(DecodeStb); break;
-    case FileFormat::GIF: case FileFormat::PSD: case FileFormat::HDR: case FileFormat::TGA:
+    case FileFormat::GIF: tryDecoder(DecodeGif); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::PSD: case FileFormat::HDR: case FileFormat::TGA:
         tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::GZIP: case FileFormat::ZSTD: {
         Buffer inner;
