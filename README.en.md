@@ -34,6 +34,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 | Viewer | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF rotated | 45 MP EXIF thumbnail |
 |---|---|---|---|---|---|---|---|---|
 | **Deneb 1.2.0** | **182** | **210** | **209** | **317** | **409** | **275** | **279** | **319** |
+| IrfanView 4.76 | 475 | 666 | 743 | 975 | 1899 | 814 | 1335 | 925 |
 | JPEGView 1.3.46 | 477 | 707 | 854 | 1066 | 1595 | 958 | 775 | 1077 |
 | HoneyView 5.53 | 737 | 879 | 894 | 1035 | 1896 | 1062 | 942 | 840 |
 | Imagine 2.6.5 | 912 | 1036 | 1146 | 1274 | 2460 | 1192 | 1391 | 1209 |
@@ -50,6 +51,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 - **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Files were in the disk cache. Every viewer ran with default settings and was started fresh for each run.
 - **First visible frame** counts. Viewers that show an EXIF thumbnail or a low-resolution preview first are timed at that point; Deneb also shows a 1/8 preview first for progressive JPEGs.
 - Other viewers ran 8–9 times each; Deneb 1.2.0 ran 3 times in a separate session. Deneb 1.1.0, measured in both sessions, was about 10% slower in the later one, so if anything the comparison favours the other viewers.
+- IrfanView 4.76 (64-bit) was added later and ran 5 times. JPEGView, measured again in that session, came within -16% to +8% of the table values.
 - The test photos are made from three CC0 photos from Wikimedia Commons (`tools/make_benchset.py`). The Windows Photos app is left out: started from a script, it brings up the app chooser.
 
 ## Features
