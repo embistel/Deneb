@@ -27,6 +27,15 @@ bool g_traceMessages = false;  // --log: time each message during the first Show
 constexpr UINT_PTR TIMER_TOAST = 1;
 const wchar_t* kClassName = L"DenebViewer";
 
+// Window menu (Alt+Space, title-bar icon) commands. WM_SYSCOMMAND keeps the low 4 bits for itself: steps of 16.
+constexpr UINT IDM_FILTER = 0x1000;      // + 16 * ZoomFilter
+constexpr UINT IDM_GRID = 0x1100;
+constexpr UINT IDM_VALUES = 0x1110;
+constexpr UINT IDM_INFO = 0x1120;
+constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
+constexpr UINT IDM_ABOUT = 0x1300;
+constexpr uint32_t kFilterCount = 4, kBackgroundCount = 4;
+
 const double kLadder[] = {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
                           2.0 / 3, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256};
 constexpr double kMinZoom = 1.0 / 256, kMaxZoom = 256;
@@ -48,7 +57,7 @@ const wchar_t* kHelp =
     L"PageDown / Right / Space     next image (prefetched)\n"
     L"PageUp / Left / Backspace    previous image\n"
     L"Home / End                   first / last image\n"
-    L"Wheel                        zoom at cursor (nearest neighbour)\n"
+    L"Wheel                        zoom at cursor\n"
     L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
     L"Left drag                    pan\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
@@ -61,7 +70,7 @@ const wchar_t* kHelp =
     L"P                            pause / play animation\n"
     L". / ,                        next / previous animation frame\n"
     L"G / V                        pixel grid / pixel values\n"
-    L"S                            smooth (trilinear) when zoomed out\n"
+    L"S                            zoomed out: smooth / nearest neighbour\n"
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
     L"Ctrl+X / Ctrl+Z              crop to ROI / undo crop\n"
     L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH)\n"
@@ -70,6 +79,7 @@ const wchar_t* kHelp =
     L"I / Tab                      info panel / hide overlay\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
+    L"Alt+Space                    window menu: Config, About\n"
     L"F1 / H                       this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
@@ -108,6 +118,15 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         index_ = 0;
         loader_.Request({path});
     }
+    // Preferences before the first frame (the GDI frame already uses them). Automated shots keep the defaults.
+    if (shot_.out.empty()) settings_.Load();
+    view_.filter = settings_.filter;
+    view_.grid = settings_.grid;
+    view_.values = settings_.values;
+    showInfo_ = settings_.info;
+    background_ = settings_.background;
+    if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
+    if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
     //    start-up can take hundreds of ms, so the first frame is drawn with GDI and never waits for it.
     HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -159,6 +178,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         SetActiveWindow(hwnd_);
     }
     Log("window activated at %.1f ms", MsSinceProcessStart());
+    BuildWindowMenu();
     // Direct3D only after the first frame: the driver start-up holds the loader lock for hundreds of ms
     // and would stall ShowWindow (theme/IME DLL loads) if it ran concurrently.
     std::thread([this] {
@@ -222,7 +242,7 @@ void App::GdiPaint()
     HDC dc = BeginPaint(hwnd_, &ps);
     const int w = clientW_, h = clientH_;
     if (w > 0 && h > 0) {
-        const uint32_t bg = 0xFF1B1C1Eu;
+        const uint32_t bg = BackgroundColor(background_);
         if (image_) RenderViewBGRA(*image_, view_, w, h, bg, gdiBuffer_);
         else gdiBuffer_.assign(size_t(w) * h, bg);
         BITMAPINFO bi{};
@@ -239,7 +259,7 @@ void App::GdiPaint()
         else if (!image_ && !currentPath_.empty()) msg = L"Loading " + FileNameOf(currentPath_) + L"\u2026";
         if (!msg.empty()) {
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(230, 232, 236));
+            SetTextColor(dc, (bg & 0xFF) > 0x60 ? RGB(20, 22, 26) : RGB(230, 232, 236));
             RECT r{0, 0, w, h};
             DrawTextW(dc, msg.c_str(), int(msg.size()), &r, DT_CENTER | DT_VCENTER | DT_NOPREFIX | (msg.find(L'\n') == std::wstring::npos ? DT_SINGLELINE : 0));
         }
@@ -875,7 +895,8 @@ void App::ToggleFullscreen()
     if (!fullscreen_) {
         MONITORINFO mi{sizeof(mi)};
         if (GetWindowPlacement(hwnd_, &placement_) && GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) {
-            SetWindowLongW(hwnd_, GWL_STYLE, LONG((style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP));
+            // WS_SYSMENU keeps the window menu (Alt+Space) in full screen; without a caption it draws nothing.
+            SetWindowLongW(hwnd_, GWL_STYLE, LONG((style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_SYSMENU));
             SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                 mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
             fullscreen_ = true;
@@ -1064,7 +1085,8 @@ void App::Render()
     const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot();
     if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
     UpdateOutput();
-    renderer_.BeginFrame(0.105f, 0.108f, 0.118f);
+    const uint32_t bg = BackgroundColor(background_);
+    renderer_.BeginFrame(float((bg >> 16) & 0xFF) / 255, float((bg >> 8) & 0xFF) / 255, float(bg & 0xFF) / 255);
     if (image_ && gpu_) renderer_.DrawImage(*gpu_, *image_, view_);
     if (hud_.Begin()) {
         if (hasRoi_ && image_) {
@@ -1097,7 +1119,7 @@ void App::Render()
         if (shot_.gdi) {
             // The CPU (first-frame) renderer instead of the GPU frame: image only, no overlay.
             const double t0 = NowMs();
-            RenderViewBGRA(*image_, view_, clientW_, clientH_, 0xFF1B1C1Eu, gdiBuffer_);
+            RenderViewBGRA(*image_, view_, clientW_, clientH_, bg, gdiBuffer_);
             Log("gdi frame %dx%d: %.1f ms", clientW_, clientH_, NowMs() - t0);
             w = UINT(clientW_);
             h = UINT(clientH_);
@@ -1196,13 +1218,13 @@ void App::OnKey(WPARAM vk)
         Toast(levelsMode_ ? L"Levels: auto (min..max)" : L"Levels: full bit depth", 1100);
         Invalidate();
         break;
-    case 'G': view_.grid = !view_.grid; Toast(view_.grid ? L"Pixel grid on" : L"Pixel grid off", 900); Invalidate(); break;
-    case 'V': view_.values = !view_.values; Toast(view_.values ? L"Pixel values on" : L"Pixel values off", 900); Invalidate(); break;
+    case 'G': SetGrid(!view_.grid); break;
+    case 'V': SetValues(!view_.values); break;
     case 'P': ToggleAnimPause(); break;
     case VK_OEM_PERIOD: StepFrame(+1); break;
     case VK_OEM_COMMA: StepFrame(-1); break;
-    case 'S': view_.smooth = !view_.smooth; Toast(view_.smooth ? L"Smooth zoom-out (trilinear)" : L"Nearest neighbour", 1100); Invalidate(); break;
-    case 'I': showInfo_ = !showInfo_; showHud_ = true; Invalidate(); break;
+    case 'S': SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest); break;
+    case 'I': SetInfo(!showInfo_); break;
     case VK_TAB: showHud_ = !showHud_; Invalidate(); break;
     case 'H': case VK_F1: case VK_OEM_2: showHelp_ = !showHelp_; Invalidate(); break;
     case VK_F11: case VK_RETURN: ToggleFullscreen(); break;
@@ -1224,6 +1246,114 @@ void App::OnKey(WPARAM vk)
         Invalidate();
         break;
     }
+}
+
+// ---------------------------------------------------------------------------------------------- preferences
+void App::SetFilter(ZoomFilter f)
+{
+    view_.filter = f;
+    if (f != ZoomFilter::Nearest) lastSmooth_ = f;
+    Remember(L"filter");
+    Toast(std::wstring(L"Zoom-out filter: ") + FilterLabel(f), 1100);
+    Invalidate();
+}
+
+void App::SetGrid(bool on)
+{
+    view_.grid = on;
+    Remember(L"grid");
+    Toast(on ? L"Pixel grid on" : L"Pixel grid off", 900);
+    Invalidate();
+}
+
+void App::SetValues(bool on)
+{
+    view_.values = on;
+    Remember(L"values");
+    Toast(on ? L"Pixel values on" : L"Pixel values off", 900);
+    Invalidate();
+}
+
+void App::SetInfo(bool on)
+{
+    showInfo_ = on;
+    showHud_ = true;
+    Remember(L"info");
+    Invalidate();
+}
+
+void App::SetBackground(Background b)
+{
+    background_ = b;
+    Remember(L"background");
+    Toast(std::wstring(L"Background: ") + BackgroundLabel(b), 900);
+    Invalidate();
+}
+
+// Preferences stick as soon as they change, from a key or the menu; only the changed key is written.
+void App::Remember(const wchar_t* key)
+{
+    settings_.filter = view_.filter;
+    settings_.grid = view_.grid;
+    settings_.values = view_.values;
+    settings_.info = showInfo_;
+    settings_.background = background_;
+    if (shot_.out.empty()) settings_.Save(key);
+}
+
+void App::BuildWindowMenu()
+{
+    HMENU sys = GetSystemMenu(hwnd_, FALSE);
+    if (!sys || configMenu_) return;
+    filterMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kFilterCount; ++i)
+        AppendMenuW(filterMenu_, MF_STRING, IDM_FILTER + 16 * i, (L"&" + std::wstring(FilterLabel(ZoomFilter(i)))).c_str());
+    backgroundMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kBackgroundCount; ++i)
+        AppendMenuW(backgroundMenu_, MF_STRING, IDM_BACKGROUND + 16 * i, (L"&" + std::wstring(BackgroundLabel(Background(i)))).c_str());
+    configMenu_ = CreatePopupMenu();
+    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom-out &filter");
+    AppendMenuW(configMenu_, MF_STRING, IDM_GRID, L"Pixel &grid\tG");
+    AppendMenuW(configMenu_, MF_STRING, IDM_VALUES, L"Pixel &values\tV");
+    AppendMenuW(configMenu_, MF_STRING, IDM_INFO, L"&Info panel\tI");
+    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
+    AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig");
+    AppendMenuW(sys, MF_STRING, IDM_ABOUT, L"&About Deneb");
+}
+
+void App::SyncWindowMenu()
+{
+    if (!configMenu_) return;
+    CheckMenuRadioItem(filterMenu_, IDM_FILTER, IDM_FILTER + 16 * (kFilterCount - 1), IDM_FILTER + 16 * uint32_t(view_.filter), MF_BYCOMMAND);
+    CheckMenuItem(configMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
+        IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
+}
+
+bool App::OnWindowMenu(UINT id)
+{
+    if (id >= IDM_FILTER && id < IDM_FILTER + 16 * kFilterCount) SetFilter(ZoomFilter((id - IDM_FILTER) / 16));
+    else if (id == IDM_GRID) SetGrid(!view_.grid);
+    else if (id == IDM_VALUES) SetValues(!view_.values);
+    else if (id == IDM_INFO) SetInfo(!showInfo_);
+    else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
+    else if (id == IDM_ABOUT) ShowAbout();
+    else return false;
+    return true;
+}
+
+void App::ShowAbout()
+{
+    MessageBoxW(hwnd_,
+        L"D E N E B\n"
+        L"" DENEB_VERSION L"\n"
+        L"\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n"
+        L"Luciora Vision Research\n"
+        L"embistel@luciora.kr",
+        L"About Deneb", MB_OK);
 }
 
 LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -1332,6 +1462,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Invalidate();
         }
         return 0;
+    case WM_INITMENU:  // the window menu is about to open
+        SyncWindowMenu();
+        break;
+    case WM_SYSCOMMAND:
+        if (OnWindowMenu(UINT(wp & 0xFFF0))) return 0;
+        break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN) break;

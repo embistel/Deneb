@@ -1,5 +1,5 @@
 // Deneb image shader: one pass per texture tile.
-//  - nearest-neighbour (Texture.Load) or smooth (trilinear) sampling
+//  - nearest-neighbour (Texture.Load), or zoomed out a linear / cubic kernel widened to the zoom
 //  - window/level from native units (8/16-bit integers or float) to display
 //  - channel isolation (R/G/B/A shown as gray), alpha over a checkerboard
 //  - pixel grid and per-pixel values drawn from a digit atlas when zoomed in:
@@ -21,7 +21,7 @@ cbuffer CB : register(b0)
     uint   gChannels;      // stored channels: 1, 2 or 4
     uint   gSrcChannels;   // meaningful channels: 1..4
     uint   gChannelMode;   // 0 composite, 1..4 = R, G, B, A isolated
-    uint   gFlags;         // 1 grid, 2 values, 4 smooth, 8 alpha checkerboard
+    uint   gFlags;         // 1 grid, 2 values, 4 resample (zoomed out), 8 alpha checkerboard
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
     float  gTextHeight;    // glyph height (px)
@@ -29,7 +29,8 @@ cbuffer CB : register(b0)
     float  gGlyphLod;      // atlas mip level for gTextHeight
     float  gAlphaMax;      // native value of opaque alpha
     float  gGridMinZoom;   // grid appears from this zoom
-    float2 gPad;
+    uint   gFilter;        // zoom-out kernel: 1 linear (tent), 2 cubic (gCubicB, gCubicC)
+    uint   gLevel;         // mip level of gTex the kernel reads (the CPU binds the reduced levels below 50%)
     // Colour transform for PQ / HLG / BT.2020 images (gTransfer 0: drawn as stored, the SDR path).
     float4 gCsc0;          // rows of source -> BT.709 linear matrix; w: source luminance weights (HLG OOTF)
     float4 gCsc1;
@@ -43,7 +44,9 @@ cbuffer CB : register(b0)
     uint   gToneMap;
     float  gHlgGamma;
     float  gUiScale;       // scRGB value of SDR white (grid, digits, checkerboard on an HDR swap chain)
-    float3 gPad2;
+    float  gCubicB;        // Mitchell-Netravali family: Catmull-Rom B = 0, C = 1/2; Mitchell B = C = 1/3
+    float  gCubicC;
+    float  gPad2;
 };
 
 Texture2D<float4> gTex    : register(t0);
@@ -64,6 +67,60 @@ VSOut VSMain(uint id : SV_VertexID)
 }
 
 static const uint GLYPH_DOT = 10, GLYPH_MINUS = 11, GLYPH_E = 12, GLYPH_PLUS = 13, GLYPH_SPACE = 14;
+
+// ---- zoom-out resampling
+// The kernel is widened by 1 / scale, so every texel under a screen pixel contributes (a plain 4x4 bicubic would
+// alias). The CPU picks the level that leaves a scale in (0.5, 1]: at most 8 texels per axis. Weights are
+// normalised, so the kernel simply stops at the tile edge.
+float Kernel(float x)
+{
+    x = abs(x);
+    if (gFilter == 1) return max(1 - x, 0);
+    float B = gCubicB, C = gCubicC, x2 = x * x, x3 = x2 * x;
+    if (x < 1) return ((12 - 9 * B - 6 * C) * x3 + (-18 + 12 * B + 6 * C) * x2 + (6 - 2 * B)) / 6;
+    if (x < 2) return ((-B - 6 * C) * x3 + (6 * B + 30 * C) * x2 + (-12 * B - 48 * C) * x + (8 * B + 24 * C)) / 6;
+    return 0;
+}
+
+float4 Resample(float2 local)  // tile-local image position -> filtered texture value
+{
+    uint lw, lh, levels;
+    gTex.GetDimensions(gLevel, lw, lh, levels);
+    float2 size = float2(lw, lh);
+    float2 ratio = size / gTileRect.zw;              // level texels per image pixel
+    float2 ks = clamp(gZoom / ratio, 0.5, 1.0);      // kernel scale (< 1 widens it)
+    float2 r = (gFilter == 1 ? 1.0 : 2.0) / ks;      // support radius in texels
+    float2 c = local * ratio - 0.5;                  // texel centres at integers
+    int2 lo = max((int2)floor(c - r) + 1, 0);
+    int2 hi = min((int2)floor(c + r), (int2)size - 1);
+    float4 sum = 0;
+    float wsum = 0;
+    [loop] for (int y = lo.y; y <= hi.y; ++y) {
+        float wy = Kernel((y - c.y) * ks.y);
+        [loop] for (int x = lo.x; x <= hi.x; ++x) {
+            float w = wy * Kernel((x - c.x) * ks.x);
+            sum += w * gTex.Load(int3(x, y, gLevel));
+            wsum += w;
+        }
+    }
+    return sum / wsum;
+}
+
+// First reduced level of a tile (half size, 2x2 box); GenerateMips makes the rest.
+float4 VSFull(uint id : SV_VertexID) : SV_Position
+{
+    float2 p = float2((id << 1) & 2, id & 2);  // one triangle covering the target
+    return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float4 PSDown(float4 pos : SV_Position) : SV_Target
+{
+    uint w, h;
+    gTex.GetDimensions(w, h);
+    int2 m = int2(w, h) - 1, p = (int2)pos.xy * 2;
+    return 0.25 * (gTex.Load(int3(min(p, m), 0)) + gTex.Load(int3(min(p + int2(1, 0), m), 0)) +
+                   gTex.Load(int3(min(p + int2(0, 1), m), 0)) + gTex.Load(int3(min(p + 1, m), 0)));
+}
 
 float4 Native(float4 t)
 {
@@ -177,9 +234,9 @@ float4 PSMain(VSOut input) : SV_Target
 {
     float2 local = (gAnchorImage - gTileRect.xy) + (input.pos.xy - gAnchorScreen) / gZoom;  // tile-local image position
     int2 cell = clamp((int2)floor(local), int2(0, 0), (int2)gTileRect.zw - 1);
-    float4 raw = Native(gTex.Load(int3(cell, 0)));
-    float4 t = raw;
-    if (gFlags & 4) t = Native(gTex.Sample(gLinear, local / gTileRect.zw));
+    float4 raw = 0, t;  // raw: the pixel's own value (digits are only drawn at >= 800%, never resampled)
+    if (gFlags & 4) t = Native(Resample(local));
+    else t = raw = Native(gTex.Load(int3(cell, 0)));
 
     float4 n = saturate((t - gLo) * gInvRange);
     float3 col;

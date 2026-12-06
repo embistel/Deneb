@@ -29,7 +29,8 @@ struct CacheEntry {
     std::mutex uploadMutex;
     uint64_t Bytes() const
     {
-        return (image ? image->TotalBytes() : 0) + (gpu ? gpu->bytes : 0) + (preview ? preview->TotalBytes() * 2 : 0);
+        return (image ? image->TotalBytes() : 0) + (gpu ? gpu->bytes + gpu->mipBytes.load(std::memory_order_relaxed) : 0) +
+               (preview ? preview->TotalBytes() * 2 : 0);
     }
 };
 using EntryPtr = std::shared_ptr<CacheEntry>;

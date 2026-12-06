@@ -1,5 +1,7 @@
 #include "renderer.h"
 
+#include "down_ps.h"
+#include "down_vs.h"
 #include "image_ps.h"
 #include "image_vs.h"
 
@@ -32,7 +34,8 @@ struct alignas(16) Constants {
     float glyphLod;
     float alphaMax;
     float gridMinZoom;
-    float pad[2];
+    uint32_t filter;  // zoom-out kernel: 1 linear, 2 cubic (cubicB, cubicC)
+    uint32_t level;   // mip level of the bound texture the kernel reads
     // Colour transform (PQ / HLG / BT.2020 images), see color.h.
     float csc[3][4];
     uint32_t transfer;
@@ -44,7 +47,9 @@ struct alignas(16) Constants {
     uint32_t toneMap;
     float hlgGamma;
     float uiScale;
-    float pad2[3];
+    float cubicB;
+    float cubicC;
+    float pad2;
 };
 static_assert(sizeof(Constants) == 240, "constant buffer layout must match image.hlsl");
 
@@ -114,6 +119,8 @@ bool Renderer::EnsurePipeline()
     if (FAILED(device_->CreateVertexShader(g_VSImage, sizeof(g_VSImage), nullptr, &vs_)) ||
         FAILED(device_->CreatePixelShader(g_PSImage, sizeof(g_PSImage), nullptr, &ps_)))
         return false;
+    device_->CreateVertexShader(g_VSFull, sizeof(g_VSFull), nullptr, &downVs_);
+    device_->CreatePixelShader(g_PSDown, sizeof(g_PSDown), nullptr, &downPs_);
     D3D11_BUFFER_DESC bd{};
     bd.ByteWidth = sizeof(Constants);
     bd.Usage = D3D11_USAGE_DYNAMIC;
@@ -246,40 +253,64 @@ bool Renderer::UpdateImage(GpuImage& gpu, const Image& img)
     const size_t pb = img.PixelBytes();
     for (GpuTile& t : gpu.tiles)
         context_->UpdateSubresource(t.tex.Get(), 0, nullptr, img.Row(t.y) + size_t(t.x) * pb, UINT(img.RowBytes()), 0);
-    gpu.mipsBuilt = false;  // smooth mode rebuilds them from the new pixels (the mip textures are kept)
+    gpu.mipsBuilt = false;  // reduced levels are rebuilt from the new pixels when needed (their textures are kept)
     return true;
 }
 
+// Reduced levels for zooming out below 50%. Level 0 of mipTex is half the tile (a 2x2 box of the original, drawn
+// here), the rest come from GenerateMips: about a third of the tile's size, where a full mip chain copied from
+// the original would take more than its whole size again. Leaves the main render target and viewport bound.
 void Renderer::EnsureMips(GpuImage& gpu)
 {
     if (gpu.mipsBuilt) return;
     gpu.mipsBuilt = true;
+    if (!downVs_ || !downPs_) return;
     const DXGI_FORMAT fmt = TextureFormat(gpu.type, gpu.channels);
+    const uint64_t pb = uint64_t(gpu.channels) * (gpu.type == PixelType::U8 ? 1 : gpu.type == PixelType::U16 ? 2 : 4);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->IASetInputLayout(nullptr);
+    context_->VSSetShader(downVs_.Get(), nullptr, 0);
+    context_->PSSetShader(downPs_.Get(), nullptr, 0);
+    context_->RSSetState(raster_.Get());
     for (GpuTile& t : gpu.tiles) {
-        if (t.mipTex) {
-            context_->CopySubresourceRegion(t.mipTex.Get(), 0, 0, 0, 0, t.tex.Get(), 0, nullptr);
-            context_->GenerateMips(t.mipSrv.Get());
-            continue;
+        if (t.w < 2 && t.h < 2) continue;
+        const UINT w1 = std::max(1u, t.w / 2), h1 = std::max(1u, t.h / 2);
+        if (!t.mipTex) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = w1;
+            d.Height = h1;
+            d.MipLevels = 0;
+            d.ArraySize = 1;
+            d.Format = fmt;
+            d.SampleDesc.Count = 1;
+            d.Usage = D3D11_USAGE_DEFAULT;
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+            d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+            if (FAILED(device_->CreateTexture2D(&d, nullptr, &t.mipTex)) ||
+                FAILED(device_->CreateShaderResourceView(t.mipTex.Get(), nullptr, &t.mipSrv)) ||
+                FAILED(device_->CreateRenderTargetView(t.mipTex.Get(), nullptr, &t.mipRtv))) {
+                t.mipTex.Reset();
+                t.mipSrv.Reset();
+                t.mipRtv.Reset();
+                continue;
+            }
+            t.mipTex->GetDesc(&d);
+            t.mipLevels = d.MipLevels;
+            gpu.mipBytes += uint64_t(w1) * h1 * pb * 4 / 3;
         }
-        D3D11_TEXTURE2D_DESC d{};
-        d.Width = t.w;
-        d.Height = t.h;
-        d.MipLevels = 0;
-        d.ArraySize = 1;
-        d.Format = fmt;
-        d.SampleDesc.Count = 1;
-        d.Usage = D3D11_USAGE_DEFAULT;
-        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-        d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-        if (FAILED(device_->CreateTexture2D(&d, nullptr, &t.mipTex)) ||
-            FAILED(device_->CreateShaderResourceView(t.mipTex.Get(), nullptr, &t.mipSrv))) {
-            t.mipTex.Reset();
-            t.mipSrv.Reset();
-            continue;
-        }
-        context_->CopySubresourceRegion(t.mipTex.Get(), 0, 0, 0, 0, t.tex.Get(), 0, nullptr);
-        context_->GenerateMips(t.mipSrv.Get());
+        const D3D11_VIEWPORT vp{0, 0, float(w1), float(h1), 0, 1};
+        context_->RSSetViewports(1, &vp);
+        context_->OMSetRenderTargets(1, t.mipRtv.GetAddressOf(), nullptr);
+        context_->PSSetShaderResources(0, 1, t.srv.GetAddressOf());
+        context_->Draw(3, 0);
     }
+    ID3D11ShaderResourceView* none = nullptr;
+    context_->PSSetShaderResources(0, 1, &none);
+    context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
+    const D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
+    context_->RSSetViewports(1, &vp);
+    for (GpuTile& t : gpu.tiles)
+        if (t.mipSrv) context_->GenerateMips(t.mipSrv.Get());
 }
 
 void Renderer::EnsureGlyphAtlas()
@@ -479,8 +510,12 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
     if (v.values && v.zoom >= 8.0) EnsureGlyphAtlas();  // layout needs the real glyph aspect
     const TextLayout text = ComputeTextLayout(img, v.channelMode, v.zoom);
     const bool showValues = v.values && text.visible && glyphSrv_;
-    const bool smooth = v.smooth && v.zoom < 1.0;  // magnification stays nearest-neighbour
-    if (smooth) EnsureMips(gpu);
+    // Zoomed out, a linear or cubic kernel widened to the zoom resamples the image (magnification stays
+    // nearest-neighbour). Below 50% it reads the reduced level 2^-level, so the scale left for the kernel is in
+    // (0.5, 1] and it never spans more than 8 texels per axis.
+    const bool resample = v.filter != ZoomFilter::Nearest && v.zoom < 1.0;
+    const uint32_t level = resample ? uint32_t(std::max(0.0, std::floor(std::log2(1.0 / v.zoom)))) : 0;
+    if (level > 0) EnsureMips(gpu);
 
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     context_->IASetInputLayout(nullptr);
@@ -512,7 +547,11 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
         float range = v.hi[i] - v.lo[i];
         c.invRange[i] = std::fabs(range) > 1e-20f ? 1.0f / range : 1e20f;
     }
-    c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (smooth ? 4u : 0u) | 8u;
+    c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u;
+    c.filter = v.filter == ZoomFilter::Linear ? 1u : 2u;
+    const bool mitchell = v.filter == ZoomFilter::Mitchell;  // B = C = 1/3; Catmull-Rom: B = 0, C = 1/2
+    c.cubicB = mitchell ? 1.0f / 3 : 0.0f;
+    c.cubicC = mitchell ? 1.0f / 3 : 0.5f;
     std::memcpy(c.glyphBox, glyphBox_, sizeof(glyphBox_));
     c.textMode = text.mode;
     c.textHeight = text.height;
@@ -541,11 +580,14 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
         c.tileRect[1] = float(t.y);
         c.tileRect[2] = float(t.w);
         c.tileRect[3] = float(t.h);
+        // A tile whose reduced levels are missing (or too few) falls back to the closest level it has.
+        const uint32_t tileLevel = t.mipSrv ? std::min(level, t.mipLevels) : 0;
+        c.level = tileLevel > 0 ? tileLevel - 1 : 0;
         D3D11_MAPPED_SUBRESOURCE m;
         if (FAILED(context_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) continue;
         std::memcpy(m.pData, &c, sizeof(c));
         context_->Unmap(cb_.Get(), 0);
-        ID3D11ShaderResourceView* srvs[2] = {smooth && t.mipSrv ? t.mipSrv.Get() : t.srv.Get(), glyphSrv_.Get()};
+        ID3D11ShaderResourceView* srvs[2] = {tileLevel > 0 ? t.mipSrv.Get() : t.srv.Get(), glyphSrv_.Get()};
         context_->PSSetShaderResources(0, 2, srvs);
         context_->Draw(4, 0);
     }

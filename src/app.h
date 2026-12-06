@@ -4,6 +4,7 @@
 #include "loader.h"
 #include "player.h"
 #include "renderer.h"
+#include "settings.h"
 
 #include <windows.h>
 
@@ -21,6 +22,7 @@ struct ShotOptions {
     uint32_t channel = 0;
     bool autoLevels = false, info = false, help = false, copy = false;
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
+    std::wstring filter;       // --filter: zoom-out filter (shots never read or write Deneb.ini)
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
 };
@@ -80,6 +82,18 @@ private:
     void Toast(const std::wstring& text, double ms = 1800);
     void OnKey(WPARAM vk);
 
+    // preferences (Deneb.ini) and the window menu (Alt+Space): Config, About
+    void SetFilter(ZoomFilter f);
+    void SetGrid(bool on);
+    void SetValues(bool on);
+    void SetInfo(bool on);
+    void SetBackground(Background b);
+    void Remember(const wchar_t* key);
+    void BuildWindowMenu();
+    void SyncWindowMenu();
+    bool OnWindowMenu(UINT id);
+    void ShowAbout();
+
     std::wstring StatusLeft() const;
     std::wstring StatusRight() const;
     std::wstring InfoText() const;
@@ -105,6 +119,10 @@ private:
     bool autoFit_ = true;
     int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max)
     bool showHud_ = true, showInfo_ = false, showHelp_ = false;
+    Settings settings_;
+    Background background_ = Background::Dark;
+    ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
+    HMENU configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr;
 
     bool panning_ = false, selecting_ = false;
     POINT dragStart_{};

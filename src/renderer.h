@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -21,8 +22,11 @@ struct GpuTile {
     uint32_t x = 0, y = 0, w = 0, h = 0;
     ComPtr<ID3D11Texture2D> tex;
     ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11Texture2D> mipTex;          // built lazily for smooth (trilinear) mode
+    // Reduced levels for zooming out below 50%, built lazily: level 0 of mipTex is half the tile's size.
+    ComPtr<ID3D11Texture2D> mipTex;
     ComPtr<ID3D11ShaderResourceView> mipSrv;
+    ComPtr<ID3D11RenderTargetView> mipRtv;
+    uint32_t mipLevels = 0;
 };
 
 struct GpuImage {
@@ -32,8 +36,12 @@ struct GpuImage {
     bool mipsBuilt = false;
     bool dynamic = false;    // DEFAULT usage: UpdateImage can overwrite it (animation frames)
     uint64_t bytes = 0;
+    std::atomic<uint64_t> mipBytes{0};  // reduced levels, added on the UI thread once built (the loader counts them)
 };
 using GpuImagePtr = std::shared_ptr<GpuImage>;
+
+// Zoom-out (minification) filter. Magnification is always nearest-neighbour: pixels stay pixels.
+enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell };
 
 struct ViewState {
     double originX = 0, originY = 0;  // screen position of image pixel (0,0)'s top-left corner
@@ -41,7 +49,7 @@ struct ViewState {
     uint32_t channelMode = 0;         // 0 composite, 1..4 = R, G, B, A isolated
     bool grid = true;
     bool values = true;
-    bool smooth = false;
+    ZoomFilter filter = ZoomFilter::CatmullRom;
     float lo[4] = {0, 0, 0, 0};       // window per display channel (native units)
     float hi[4] = {255, 255, 255, 255};
     bool colorManage = true;          // PQ/HLG/BT.2020 images tone-mapped (false: raw signal through the window)
@@ -106,6 +114,8 @@ private:
     ComPtr<ID3D11RenderTargetView> rtv_;
     ComPtr<ID3D11VertexShader> vs_;
     ComPtr<ID3D11PixelShader> ps_;
+    ComPtr<ID3D11VertexShader> downVs_;  // 2x2 box reduction into a tile's first reduced level
+    ComPtr<ID3D11PixelShader> downPs_;
     ComPtr<ID3D11Buffer> cb_;
     ComPtr<ID3D11SamplerState> pointSampler_, linearSampler_;
     ComPtr<ID3D11RasterizerState> raster_;

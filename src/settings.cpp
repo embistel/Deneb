@@ -1,0 +1,124 @@
+#include "settings.h"
+
+#include "util.h"
+
+#include <windows.h>
+
+#include <cwchar>
+#include <iterator>
+
+namespace deneb {
+
+namespace {
+const wchar_t* const kSection = L"View";
+const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell"};
+const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
+const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"background"};
+
+// Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
+// off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
+const std::wstring& Path()
+{
+    static const std::wstring path = [] {
+        wchar_t buf[MAX_PATH * 4];
+        const DWORD n = GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)));
+        const std::wstring portable = DirectoryOf(std::wstring(buf, n)) + L"\\Deneb.ini";
+        if (GetFileAttributesW(portable.c_str()) != INVALID_FILE_ATTRIBUTES) return portable;
+        const DWORD m = GetEnvironmentVariableW(L"APPDATA", buf, DWORD(std::size(buf)));
+        if (m == 0 || m >= std::size(buf)) return portable;
+        return std::wstring(buf, m) + L"\\Deneb\\Deneb.ini";
+    }();
+    return path;
+}
+
+std::wstring Trim(const std::wstring& s)
+{
+    const size_t a = s.find_first_not_of(L" \t"), b = s.find_last_not_of(L" \t");
+    return a == std::wstring::npos ? std::wstring() : s.substr(a, b - a + 1);
+}
+
+bool Is(const std::wstring& s, const wchar_t* name) { return _wcsicmp(s.c_str(), name) == 0; }
+
+template <size_t N>
+bool Lookup(const wchar_t* const (&names)[N], const std::wstring& v, uint32_t& out)
+{
+    for (size_t i = 0; i < N; ++i)
+        if (Is(v, names[i])) { out = uint32_t(i); return true; }
+    return false;
+}
+
+void ParseBool(const std::wstring& v, bool& out)
+{
+    if (v == L"1" || Is(v, L"on") || Is(v, L"true") || Is(v, L"yes")) out = true;
+    else if (v == L"0" || Is(v, L"off") || Is(v, L"false") || Is(v, L"no")) out = false;
+}
+}
+
+bool ParseFilter(const std::wstring& name, ZoomFilter& out)
+{
+    uint32_t i;
+    if (!Lookup(kFilterNames, Trim(name), i)) return false;
+    out = ZoomFilter(i);
+    return true;
+}
+
+const wchar_t* FilterLabel(ZoomFilter f)
+{
+    static const wchar_t* const labels[] = {L"Nearest neighbour", L"Linear", L"Catmull-Rom (sharp)", L"Mitchell-Netravali (soft)"};
+    return labels[uint32_t(f) < std::size(labels) ? uint32_t(f) : 0];
+}
+
+const wchar_t* BackgroundLabel(Background b)
+{
+    static const wchar_t* const labels[] = {L"Dark", L"Black", L"Gray", L"White"};
+    return labels[uint32_t(b) < std::size(labels) ? uint32_t(b) : 0];
+}
+
+uint32_t BackgroundColor(Background b)
+{
+    switch (b) {
+    case Background::Black: return 0xFF000000u;
+    case Background::Gray: return 0xFF808080u;
+    case Background::White: return 0xFFFFFFFFu;
+    default: return 0xFF1B1C1Eu;
+    }
+}
+
+void Settings::Load()
+{
+    wchar_t buf[2048];
+    const DWORD n = GetPrivateProfileSectionW(kSection, buf, DWORD(std::size(buf)), Path().c_str());
+    for (const wchar_t* p = buf; p < buf + n && *p; p += wcslen(p) + 1) {
+        const wchar_t* eq = wcschr(p, L'=');
+        if (!eq) continue;
+        const std::wstring key = Trim(std::wstring(p, eq)), value = Trim(std::wstring(eq + 1));
+        uint32_t i;
+        if (Is(key, L"filter")) { if (Lookup(kFilterNames, value, i)) filter = ZoomFilter(i); }
+        else if (Is(key, L"grid")) ParseBool(value, grid);
+        else if (Is(key, L"values")) ParseBool(value, values);
+        else if (Is(key, L"info")) ParseBool(value, info);
+        else if (Is(key, L"background")) { if (Lookup(kBackgroundNames, value, i)) background = Background(i); }
+    }
+}
+
+void Settings::Save(const wchar_t* key) const
+{
+    const std::wstring& path = Path();
+    auto put = [&](const wchar_t* k) {
+        const wchar_t* v = nullptr;
+        if (Is(k, L"filter")) v = kFilterNames[uint32_t(filter)];
+        else if (Is(k, L"grid")) v = grid ? L"on" : L"off";
+        else if (Is(k, L"values")) v = values ? L"on" : L"off";
+        else if (Is(k, L"info")) v = info ? L"on" : L"off";
+        else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
+        if (v) WritePrivateProfileStringW(kSection, k, v, path.c_str());
+    };
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);  // %APPDATA%\Deneb
+        for (const wchar_t* k : kKeys) put(k);                 // a new file lists every setting, ready to edit
+    } else {
+        put(key);
+    }
+}
+
+} // namespace deneb

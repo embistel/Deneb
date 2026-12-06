@@ -1,0 +1,30 @@
+#pragma once
+// Display preferences kept between runs (window menu > Config, and the matching keys) in Deneb.ini: the one next
+// to Deneb.exe when it exists (portable use), otherwise %APPDATA%\Deneb\Deneb.ini.
+// Per-image state (zoom, pan, channel, levels, ROI, crop) is never saved.
+#include "renderer.h"
+
+#include <cstdint>
+#include <string>
+
+namespace deneb {
+
+enum class Background : uint32_t { Dark, Black, Gray, White };
+
+struct Settings {
+    ZoomFilter filter = ZoomFilter::CatmullRom;
+    bool grid = true;
+    bool values = true;
+    bool info = false;
+    Background background = Background::Dark;
+
+    void Load();                          // a missing file or key keeps the default
+    void Save(const wchar_t* key) const;  // one key only: another Deneb window may have changed the others since
+};
+
+bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell
+const wchar_t* FilterLabel(ZoomFilter f);                     // menus and toasts
+const wchar_t* BackgroundLabel(Background b);
+uint32_t BackgroundColor(Background b);                       // 0xFFRRGGBB
+
+} // namespace deneb

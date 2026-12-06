@@ -65,12 +65,14 @@ endif()
 find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64" REQUIRED)
 set(SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/image.hlsl")
 set(SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-set(SHADER_HEADERS "${SHADER_OUT}/image_vs.h" "${SHADER_OUT}/image_ps.h")
+set(SHADER_HEADERS "${SHADER_OUT}/image_vs.h" "${SHADER_OUT}/image_ps.h" "${SHADER_OUT}/down_vs.h" "${SHADER_OUT}/down_ps.h")
 add_custom_command(
     OUTPUT ${SHADER_HEADERS}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
     COMMAND "${FXC}" /nologo /O3 /T vs_5_0 /E VSMain /Vn g_VSImage /Fh "${SHADER_OUT}/image_vs.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T ps_5_0 /E PSMain /Vn g_PSImage /Fh "${SHADER_OUT}/image_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T vs_5_0 /E VSFull /Vn g_VSFull /Fh "${SHADER_OUT}/down_vs.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T ps_5_0 /E PSDown /Vn g_PSDown /Fh "${SHADER_OUT}/down_ps.h" "${SHADER_SRC}"
     DEPENDS "${SHADER_SRC}"
     COMMENT "Compiling HLSL shaders"
     VERBATIM)
@@ -156,6 +158,7 @@ add_executable(Deneb WIN32
     src/clipboard.cpp
     src/shell.cpp
     src/gdiview.cpp
+    src/settings.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
 )
