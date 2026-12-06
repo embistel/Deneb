@@ -16,7 +16,7 @@ public:
         switch (f) {
         case FileFormat::GIF: inner_ = OpenGifAnimation(d, n, err); break;
         case FileFormat::PNG: inner_ = OpenApngAnimation(d, n, err); break;
-        case FileFormat::WEBP: inner_ = OpenWebpAnimation(d, n, err); break;
+        case FileFormat::WEBP: inner_ = OpenWebpAnimation(d, n, threads, err); break;
         case FileFormat::JXL: inner_ = OpenJxlAnimation(d, n, threads, err); break;
         case FileFormat::AVIF: inner_ = OpenAvifAnimation(d, n, threads, err); break;
         default: err = std::string("no animation support for ") + FormatName(f); break;

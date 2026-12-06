@@ -138,8 +138,11 @@ Memory with the 100 MP file open (MB):
 Formats are detected from the file signature, not the extension.
 
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
-prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames a few frames
-ahead, so memory stays at a few frames however long the animation is.
+prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first
+loop fits the memory budget (a quarter of the free physical memory, at most 1.5 GB), every frame is kept and later
+loops play without decoding (1080p, 60 frames: about 475 MB; 4K, 30 frames: about 950 MB; freed as soon as you move
+to another file). Longer animations are decoded a few frames ahead on every loop. Animated WebP frames are decoded
+several at a time.
 
 ## Keyboard and mouse
 
@@ -148,7 +151,7 @@ ahead, so memory stays at a few frames however long the animation is.
 | PageDown / → / Space | Next image |
 | PageUp / ← / Backspace | Previous image |
 | Home / End | First / last |
-| Wheel / Ctrl+Wheel / Shift+Wheel | Zoom / fine zoom / previous-next |
+| Wheel / Ctrl+Wheel / Shift+Wheel | Zoom / fine zoom / previous-next (precision touchpad scrolling and pinching zoom smoothly, in proportion) |
 | Left drag | Pan |
 | Right drag, Shift+drag | Select ROI (`Ctrl+A` all) |
 | F, 0 / 1…8 / + − | Fit / 100%…12800% / zoom in-out |
@@ -246,7 +249,7 @@ src/main.cpp        entry point (command line, registration)   src/app.*        
 src/renderer.*      D3D11 swap chain, tiled textures           src/shaders/     NN display, levels, channels, grid, values
 src/hud.*           D2D/DirectWrite overlay                    src/gdiview.*    first frame (GDI) before D3D is ready
 src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
-src/player.*        animation playback (decode thread, frame ring, frame clock)
+src/player.*        animation playback (decode thread, frame queue, first-loop cache, frame clock)
 src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)
 tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer, viewer benchmark (viewbench)
 ```

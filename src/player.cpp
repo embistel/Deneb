@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -13,10 +14,71 @@
 namespace deneb {
 
 namespace {
-// Decoded frames waiting to be shown: at most 3, fewer for big canvases (memory stays a few frames).
-constexpr size_t kQueueBytes = size_t(64) << 20;
-constexpr size_t kMaxQueue = 3;
+// Decoded frames waiting to be shown: up to 6 ahead (Firefox decodes animations 6 frames at a time), fewer for
+// big canvases (3 at 4K).
+constexpr size_t kQueueBytes = size_t(128) << 20;
+constexpr size_t kMaxQueue = 6;
 constexpr size_t kMaxSpare = 2;
+
+// Memory for keeping every frame of the first loop, so that later loops are not decoded again: a quarter of
+// the free physical memory, at most 1.5 GB (1080p: about 180 frames). Bigger animations are decoded on every loop.
+size_t CacheBudget()
+{
+    MEMORYSTATUSEX ms{sizeof(ms)};
+    if (!GlobalMemoryStatusEx(&ms)) return 0;
+    return size_t(std::min<uint64_t>(ms.ullAvailPhys / 4, uint64_t(1536) << 20));
+}
+
+// While the first loop is cached every frame needs a buffer of its own, and the first write to new memory costs a
+// page fault per 4 KB page: about 8 ms for a 4K frame, on the decoding thread. This thread allocates and touches
+// the next buffer while the current frame is being decoded.
+class FreshBuffers {
+public:
+    explicit FreshBuffers(size_t bytes) : bytes_(bytes), thread_([this] { Loop(); }) {}
+    ~FreshBuffers()
+    {
+        {
+            std::lock_guard lk(m_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+    }
+    ImagePtr Take()
+    {
+        std::unique_lock lk(m_);
+        cv_.wait(lk, [&] { return ready_ != nullptr; });
+        ImagePtr img = std::move(ready_);
+        cv_.notify_all();
+        return img;
+    }
+
+private:
+    void Loop()
+    {
+        for (;;) {
+            {
+                std::unique_lock lk(m_);
+                cv_.wait(lk, [&] { return stop_ || !ready_; });
+                if (stop_) return;
+            }
+            auto img = std::make_shared<Image>();
+            img->pixels.Resize(bytes_);
+            volatile uint8_t* p = img->pixels.data();
+            for (size_t i = 0; i < bytes_; i += 4096) p[i] = 0;
+            std::lock_guard lk(m_);
+            ready_ = std::move(img);
+            cv_.notify_all();
+        }
+    }
+
+    const size_t bytes_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+    ImagePtr ready_;
+    std::thread thread_;  // last: starts once the members above exist
+};
 }
 
 struct Player::State {
@@ -49,9 +111,10 @@ struct Player::State {
     {
         if (hwnd) PostMessageW(hwnd, message, token, 0);
     }
+    // Only a buffer nobody else holds is decoded into again: a frame in the cache (or on screen) is shared.
     void Spare(ImagePtr&& img)
     {
-        if (img && spare.size() < kMaxSpare) spare.push_back(std::move(img));
+        if (img && img.use_count() == 1 && spare.size() < kMaxSpare) spare.push_back(std::move(img));
     }
 };
 
@@ -183,78 +246,41 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
     Buffer file;
     std::string err;
     std::unique_ptr<AnimDecoder> dec;
-    // libjxl/libavif workers: one per 128K pixels, up to half the cores. A small animation gets one or two
-    // (each dav1d/libjxl worker has its own buffers), 1080p and up get enough to keep up with 30 fps.
+    // libjxl/libavif workers (and WebP frames decoded side by side): one per 128K pixels, up to half the cores. A
+    // small animation gets one or two (each dav1d/libjxl worker has its own buffers), 1080p and up get enough to
+    // keep up with 30 fps.
     const unsigned maxThreads = std::max(2u, HardwareThreads() / 2);
     const unsigned threads = unsigned(std::clamp<uint64_t>((s->stillPixels + (1u << 17) - 1) >> 17, 1, maxThreads));
     if (ReadWholeFile(path, file, err)) dec = OpenAnimation(std::move(file), FileNameOf(path), threads, err);
     if (!dec) { finish(err.empty() ? "cannot open the animation" : err); return; }
-    {
-        const size_t frameBytes = std::max<size_t>(1, size_t(dec->width) * dec->height * (dec->srcChannels == 3 ? 4 : dec->srcChannels) *
-                                                          BytesPerSample(dec->type));
+    const size_t frameBytes = std::max<size_t>(1, size_t(dec->width) * dec->height * (dec->srcChannels == 3 ? 4 : dec->srcChannels) *
+                                                      BytesPerSample(dec->type));
+    // The first loop keeps every frame while they fit the budget (the frame count is known up front except for
+    // JPEG XL). Afterwards frames come from the cache and the decoder is closed.
+    const size_t budget = CacheBudget();
+    bool caching = budget >= 2 * frameBytes && uint64_t(dec->frameCount) * frameBytes <= budget;
+    // While the first loop is being cached the decoder runs ahead as far as it can: the queued frames are the
+    // cached ones and cost no memory of their own. Otherwise it stops a few frames ahead.
+    const size_t queueFrames = std::clamp<size_t>(kQueueBytes / frameBytes, 1, kMaxQueue);
+    auto setCapacity = [&](size_t frames) {
         std::lock_guard lk(s->m);
-        s->capacity = std::clamp<size_t>(kQueueBytes / frameBytes, 1, kMaxQueue);
+        s->capacity = frames;
+    };
+    {
+        std::lock_guard lk(s->m);
+        s->capacity = caching ? budget / frameBytes : queueFrames;
         if (dec->frameCount) s->frameCount = dec->frameCount;
         s->loops = dec->loops;
     }
-    Log("animation %s: %ux%u, %u frames, %u threads, opened in %.1f ms", name.c_str(), dec->width, dec->height, dec->frameCount, threads,
-        NowMs() - t0);
+    bool cacheComplete = false;
+    std::vector<AnimFrame> cache;
+    size_t cacheBytes = 0;
+    std::unique_ptr<FreshBuffers> fresh;
+    if (caching) fresh = std::make_unique<FreshBuffers>(frameBytes);
+    Log("animation %s: %ux%u, %u frames, %u threads, opened in %.1f ms; frame cache %s (budget %.0f MB)", name.c_str(), dec->width,
+        dec->height, dec->frameCount, threads, NowMs() - t0, caching ? "on" : "off: too big", budget / 1048576.0);
 
-    bool firstPass = true;  // frame 0 is the still image already on screen: not queued on the first pass
-    uint32_t index = 0;
-    for (;;) {
-        uint32_t gen = 0;
-        int64_t seek = -1;
-        ImagePtr img;
-        {
-            std::unique_lock lk(s->m);
-            s->cv.wait(lk, [&] { return s->stop || s->seekTo >= 0 || s->ready.size() < s->capacity; });
-            if (s->stop) return;
-            gen = s->generation;
-            seek = s->seekTo;
-            s->seekTo = -1;
-            if (!s->spare.empty()) {
-                img = std::move(s->spare.back());
-                s->spare.pop_back();
-            }
-        }
-        if (!img) img = std::make_shared<Image>();
-        std::string e;
-        double delay = 0;
-        if (seek >= 0) {
-            // No random access in these formats: decode from the start up to the frame before the target, into
-            // the target's own buffer (decoders keep their canvas internally, so no extra frame is held).
-            firstPass = false;
-            if (!dec->Rewind(e)) { finish(e); return; }
-            index = 0;
-            while (index < uint32_t(seek) && dec->Next(*img, delay, e)) {
-                ++index;
-                std::lock_guard lk(s->m);
-                if (s->stop || s->seekTo >= 0) break;
-            }
-            if (index < uint32_t(seek)) {
-                std::lock_guard lk(s->m);
-                if (s->stop) return;
-                if (s->seekTo >= 0) { s->Spare(std::move(img)); continue; }  // a newer seek: start over
-                if (!dec->Rewind(e)) { finish(e); return; }
-                index = 0;  // target beyond the end: show frame 1
-            }
-        }
-        if (!dec->Next(*img, delay, e)) {
-            if (index == 0) { finish(e.empty() ? "no frames" : e); return; }
-            if (!e.empty()) Log("animation %s: %s at frame %u; looping the frames before it", name.c_str(), e.c_str(), index + 1);
-            {
-                std::lock_guard lk(s->m);
-                s->frameCount = index;
-                s->Spare(std::move(img));
-            }
-            if (index == 1) { finish({}); return; }  // a single frame: nothing to play
-            if (!dec->Rewind(e)) { finish(e); return; }
-            index = 0;
-            firstPass = false;
-            continue;
-        }
-        Image& f = *img;
+    auto stamp = [&](Image& f) {
         f.format = s->format;
         f.decoder = s->decoder;
         f.details = s->details;
@@ -267,13 +293,113 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
         f.animated = true;
         // Frame 1 may have had its bit depth narrowed (12-bit data in 16 bits): keep the same display range.
         if (f.type == s->stillType && s->stillBits < f.bitDepth) f.bitDepth = s->stillBits;
-        const uint32_t i = index++;
+    };
+    auto keep = [&](const ImagePtr& img, double delay) {
+        if (!caching) return;
+        cacheBytes += img->TotalBytes();
+        if (cacheBytes > budget) {
+            caching = false;
+            fresh.reset();
+            cache.clear();
+            cache.shrink_to_fit();
+            setCapacity(queueFrames);
+            Log("animation %s: frame cache off: more than %.0f MB", name.c_str(), budget / 1048576.0);
+            return;
+        }
+        cache.push_back(AnimFrame{img, delay, uint32_t(cache.size())});
+    };
+    auto buffer = [&]() -> ImagePtr {
+        {
+            std::lock_guard lk(s->m);
+            if (!s->spare.empty()) {
+                ImagePtr img = std::move(s->spare.back());
+                s->spare.pop_back();
+                return img;
+            }
+        }
+        return fresh ? fresh->Take() : std::make_shared<Image>();
+    };
+
+    bool firstPass = true;  // frame 0 is the still image already on screen: not queued the first time
+    uint32_t next = 0;      // frame to deliver next
+    uint32_t pos = 0;       // frames the decoder has produced since it was opened or rewound
+    for (;;) {
+        uint32_t gen = 0;
+        int64_t seek = -1;
+        {
+            std::unique_lock lk(s->m);
+            s->cv.wait(lk, [&] { return s->stop || s->seekTo >= 0 || s->ready.size() < s->capacity; });
+            if (s->stop) return;
+            gen = s->generation;
+            seek = s->seekTo;
+            s->seekTo = -1;
+        }
+        if (seek >= 0) {
+            firstPass = false;
+            next = cacheComplete && uint64_t(seek) >= cache.size() ? 0 : uint32_t(seek);
+        }
+        AnimFrame out;
+        if (next < cache.size()) {  // in the cache: nothing to decode
+            out = cache[next];
+        } else {
+            // No random access in these formats: rewind to go back, decode and skip to go forward.
+            std::string e;
+            if (pos > next) {
+                if (!dec->Rewind(e)) { finish(e); return; }
+                pos = 0;
+            }
+            ImagePtr img = buffer();
+            double delay = 0;
+            bool end = false, restart = false;
+            for (;;) {
+                if (!dec->Next(*img, delay, e)) { end = true; break; }
+                stamp(*img);
+                const uint32_t i = pos++;
+                keep(img, delay);
+                if (i == next) break;
+                if (caching) img = buffer();  // the skipped frame stays in the cache
+                std::lock_guard lk(s->m);
+                if (s->stop) return;
+                if (s->seekTo >= 0) { restart = true; break; }  // a newer seek: start over
+            }
+            if (restart) {
+                std::lock_guard lk(s->m);
+                s->Spare(std::move(img));
+                continue;
+            }
+            if (end) {
+                if (pos == 0) { finish(e.empty() ? "no frames" : e); return; }
+                if (!e.empty()) Log("animation %s: %s at frame %u; looping the frames before it", name.c_str(), e.c_str(), pos + 1);
+                {
+                    std::lock_guard lk(s->m);
+                    s->frameCount = pos;
+                    s->Spare(std::move(img));
+                }
+                if (pos == 1) { finish({}); return; }  // a single frame: nothing to play
+                if (caching) {
+                    cacheComplete = true;
+                    fresh.reset();
+                    dec.reset();  // frees the decoder's buffers and the file
+                    setCapacity(queueFrames);
+                    Log("animation %s: all %u frames cached (%.0f MB), later loops are not decoded", name.c_str(), pos, cacheBytes / 1048576.0);
+                } else {
+                    if (!dec->Rewind(e)) { finish(e); return; }
+                    pos = 0;
+                }
+                next = 0;  // the end of a loop, or a seek beyond the last frame: frame 1
+                firstPass = false;
+                continue;
+            }
+            out = AnimFrame{std::move(img), delay, next};
+        }
+        const uint32_t i = next;
+        next = cacheComplete && next + 1 == cache.size() ? 0 : next + 1;
         if (firstPass && i == 0) {
-            const bool still = dec->firstIsStill;
+            const bool still = dec && dec->firstIsStill;
             {
                 std::lock_guard lk(s->m);
-                s->firstDelay = still ? delay : 0;
-                if (still) s->Spare(std::move(img));
+                s->firstDelay = still ? out.delayMs : 0;
+                if (still) s->Spare(std::move(out.image));  // kept only if not cached
             }
             s->Post();
             if (still) continue;
@@ -281,10 +407,10 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
         std::lock_guard lk(s->m);
         if (s->stop) return;
         if (gen != s->generation) {
-            s->Spare(std::move(img));
+            s->Spare(std::move(out.image));
             continue;
         }
-        s->ready.push_back(AnimFrame{std::move(img), delay, i});
+        s->ready.push_back(std::move(out));
         if (s->wantNotify) {
             s->wantNotify = false;
             s->Post();

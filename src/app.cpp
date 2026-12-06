@@ -537,8 +537,11 @@ void App::ToggleAnimPause()
     if (animPaused_) {
         clock_.Cancel();
         animWaiting_ = false;
-    } else if (animDueMs_ >= 0) {
-        animDueMs_ = NowMs() + animDelay_;
+    } else {
+        // Not timed yet when frame 1's delay never arrived (a step back right after playback started): play on
+        // from the frame on screen.
+        double first = 0;
+        animDueMs_ = NowMs() + (animDueMs_ >= 0 || !player_.FirstDelay(first) ? animDelay_ : first);
         clock_.Arm(animDueMs_, animToken_);
     }
     Toast(animPaused_ ? L"Animation paused" : L"Animation playing", 800);
