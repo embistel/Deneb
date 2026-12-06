@@ -160,7 +160,7 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
   over a default another app already owns; for those, right-click a file → Open with → Choose another app → Deneb → Always.
 - `.gz`: you can choose to have double-clicking a `.gz` open Deneb when no other program owns `.gz` (for `*.bmp.gz`
   frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
-- Explorer thumbnails are installed in both modes and never replace another program's thumbnail handler.
+- Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs.
 - Uninstall: Settings → Apps → Deneb image viewer, or `DenebSetup.exe /uninstall`.
 - Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone).
 - The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway".

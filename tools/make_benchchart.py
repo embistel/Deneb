@@ -3,22 +3,20 @@
     python tools/make_benchchart.py
 
 Reads build/bench/results/open.csv (all viewers), open_dev.csv (the Deneb build under test, viewer
-"Deneb-dev", shown as Deneb <version>), open_irfan.csv (IrfanView) and open_quickview.csv (QuickView),
+"Deneb-dev", shown as Deneb 1.2.0), open_irfan.csv (IrfanView) and open_quickview.csv (QuickView),
 the last two measured later. Writes docs/images/bench-jpeg-{light,dark}.svg and prints the
 Markdown tables. Medians of launch -> image visible, in ms.
 """
 import csv
 import os
-import re
 import statistics
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "build", "bench", "results")
 OUT = os.path.join(ROOT, "docs", "images")
 
-version = re.search(r"project\(Deneb VERSION ([0-9.]+)", open(os.path.join(ROOT, "CMakeLists.txt")).read()).group(1)
 NAMES = {
-    "Deneb-dev": f"Deneb {version}",
+    "Deneb-dev": "Deneb 1.2.0",  # the build measured in open_dev.csv
     "JPEGView": "JPEGView 1.3.46",
     "HoneyView": "HoneyView 5.53",
     "IrfanView": "IrfanView 4.76",

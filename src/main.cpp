@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace deneb;
@@ -132,6 +133,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         wchar_t full[MAX_PATH * 4];
         DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr);
         if (n && n < std::size(full)) path.assign(full, n);
+    }
+    // Explorer thumbnails for file types the user made Deneb the default for after installing (the installer
+    // registers only the types free at that time). Well after start-up, off the UI thread.
+    if (shot.out.empty() && !IsPackaged()) {
+        std::thread([] {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            Sleep(3000);
+            if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+                RefreshThumbnailProvider();
+                CoUninitialize();
+            }
+        }).detach();
     }
     static App app;  // static: the process terminates without running destructors
     if (!shot.out.empty()) {
