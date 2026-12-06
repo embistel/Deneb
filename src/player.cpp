@@ -42,6 +42,7 @@ struct Player::State {
     double readMs = 0, inflateMs = 0, decodeMs = 0, uploadMs = 0;
     PixelType stillType = PixelType::U8;
     uint32_t stillBits = 8;
+    uint64_t stillPixels = 0;  // canvas size: sizes the decoder's thread pool
 
     void Post() const
     {
@@ -70,6 +71,7 @@ void Player::Start(const std::wstring& path, const Image& still, HWND notify, UI
     s_->uploadMs = still.uploadMs;
     s_->stillType = still.type;
     s_->stillBits = still.bitDepth;
+    s_->stillPixels = uint64_t(still.width) * still.height;
     s_->frameCount = still.frameCount;
     std::thread(Run, s_, path).detach();
 }
@@ -179,7 +181,10 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
     Buffer file;
     std::string err;
     std::unique_ptr<AnimDecoder> dec;
-    const unsigned threads = std::max(2u, HardwareThreads() / 2);
+    // libjxl/libavif workers: one per 128K pixels, up to half the cores. A small animation gets one or two
+    // (each dav1d/libjxl worker has its own buffers), 1080p and up get enough to keep up with 30 fps.
+    const unsigned maxThreads = std::max(2u, HardwareThreads() / 2);
+    const unsigned threads = unsigned(std::clamp<uint64_t>((s->stillPixels + (1u << 17) - 1) >> 17, 1, maxThreads));
     if (ReadWholeFile(path, file, err)) dec = OpenAnimation(std::move(file), FileNameOf(path), threads, err);
     if (!dec) { finish(err.empty() ? "cannot open the animation" : err); return; }
     {
@@ -190,7 +195,8 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
         if (dec->frameCount) s->frameCount = dec->frameCount;
         s->loops = dec->loops;
     }
-    Log("animation %s: %ux%u, %u frames, opened in %.1f ms", name.c_str(), dec->width, dec->height, dec->frameCount, NowMs() - t0);
+    Log("animation %s: %ux%u, %u frames, %u threads, opened in %.1f ms", name.c_str(), dec->width, dec->height, dec->frameCount, threads,
+        NowMs() - t0);
 
     bool firstPass = true;  // frame 0 is the still image already on screen: not queued on the first pass
     uint32_t index = 0;
