@@ -40,13 +40,14 @@ public:
 };
 
 // Opens the animation in a file already read into memory (gzip/zstd wrappers are unwrapped). The decoder owns
-// the data. nameHint: file name, for formats recognised by extension. threads: worker threads for libjxl/libavif.
+// the data. nameHint: file name, for formats recognised by extension. threads: worker threads for libjxl/libavif,
+// and WebP frames decoded side by side.
 std::unique_ptr<AnimDecoder> OpenAnimation(Buffer&& file, const std::wstring& nameHint, unsigned threads, std::string& err);
 
 // Per format (codec/*.cpp). data must outlive the decoder.
 std::unique_ptr<AnimDecoder> OpenGifAnimation(const uint8_t* data, size_t size, std::string& err);
 std::unique_ptr<AnimDecoder> OpenApngAnimation(const uint8_t* data, size_t size, std::string& err);
-std::unique_ptr<AnimDecoder> OpenWebpAnimation(const uint8_t* data, size_t size, std::string& err);
+std::unique_ptr<AnimDecoder> OpenWebpAnimation(const uint8_t* data, size_t size, unsigned threads, std::string& err);
 std::unique_ptr<AnimDecoder> OpenJxlAnimation(const uint8_t* data, size_t size, unsigned threads, std::string& err);
 std::unique_ptr<AnimDecoder> OpenAvifAnimation(const uint8_t* data, size_t size, unsigned threads, std::string& err);
 

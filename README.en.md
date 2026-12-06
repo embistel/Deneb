@@ -138,8 +138,11 @@ Memory with the 100 MP file open (MB):
 Formats are detected from the file signature, not the extension.
 
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
-prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames a few frames
-ahead, so memory stays at a few frames however long the animation is.
+prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first
+loop fits the memory budget (a quarter of the free physical memory, at most 1.5 GB), every frame is kept and later
+loops play without decoding (1080p, 60 frames: about 475 MB; 4K, 30 frames: about 950 MB; freed as soon as you move
+to another file). Longer animations are decoded a few frames ahead on every loop. Animated WebP frames are decoded
+several at a time.
 
 ## Keyboard and mouse
 
@@ -165,7 +168,7 @@ ahead, so memory stays at a few frames however long the animation is.
 | Esc | Clear ROI → leave full screen → quit |
 | Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom-out filter, wheel zoom step, pixel grid, pixel values, info panel, background), help, About. Every item shows its key. |
 
-The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Touchpad zoom follows the same rate. Ctrl+wheel is always ×1.1.
+The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
 Settings changed in Config, or with the same keys, are saved at once in `%APPDATA%\Deneb\Deneb.ini`; a `Deneb.ini` next to `Deneb.exe` is used instead when there is one (portable use). Zoom, channel, levels and ROI are not saved.
 
@@ -252,7 +255,7 @@ src/main.cpp        entry point (command line, registration)   src/app.*        
 src/renderer.*      D3D11 swap chain, tiled textures           src/shaders/     NN display, levels, channels, grid, values
 src/hud.*           D2D/DirectWrite overlay                    src/gdiview.*    first frame (GDI) before D3D is ready
 src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
-src/player.*        animation playback (decode thread, frame ring, frame clock)
+src/player.*        animation playback (decode thread, frame queue, first-loop cache, frame clock)
 src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)
 tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer, viewer benchmark (viewbench)
 ```
