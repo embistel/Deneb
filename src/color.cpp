@@ -116,9 +116,11 @@ ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out)
     t.uiScale = out.hdr ? sdrWhite / kScRgbUnit : 1.0f;
 
     // Source peak: the brightest sample of the image (statistics are computed after decoding), which suits the
-    // tone curve better than signalled metadata (often the 10000 cd/m² container maximum).
+    // tone curve better than signalled metadata (often the 10000 cd/m² container maximum). Animations use the
+    // signalled peak for every frame, frame 1 included: a per-frame peak would change the brightness from frame
+    // to frame (and later frames have no statistics).
     float maxSignal = 1.0f;
-    bool haveStats = img.statsValid;
+    bool haveStats = img.statsValid && !img.animated;
     if (haveStats) {
         const uint32_t cc = std::min(img.isGray ? 1u : 3u, img.channels);
         float m = 0;

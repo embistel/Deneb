@@ -30,6 +30,7 @@ struct GpuImage {
     PixelType type = PixelType::U8;
     std::vector<GpuTile> tiles;
     bool mipsBuilt = false;
+    bool dynamic = false;    // DEFAULT usage: UpdateImage can overwrite it (animation frames)
     uint64_t bytes = 0;
 };
 using GpuImagePtr = std::shared_ptr<GpuImage>;
@@ -76,8 +77,10 @@ public:
     bool DisplayIsHdr() const { return display_.hdr; }
     bool SetHdrOutput(bool on);
 
-    // Thread-safe (uses only the free-threaded device).
-    GpuImagePtr Upload(const Image& img, std::string& err) const;
+    // Thread-safe (uses only the free-threaded device). dynamic: textures UpdateImage can overwrite later.
+    GpuImagePtr Upload(const Image& img, std::string& err, bool dynamic = false) const;
+    // Main thread only: replaces the pixels of a dynamic GpuImage with an image of the same size and format.
+    bool UpdateImage(GpuImage& gpu, const Image& img);
 
     TextLayout ComputeTextLayout(const Image& img, uint32_t channelMode, double zoom) const;
 

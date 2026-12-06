@@ -124,17 +124,22 @@ Memory with the 100 MP file open (MB):
 | WebP | `.webp` | libwebp |
 | JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips) |
 | JPEG-LS | `.jls` | CharLS |
-| PNG / APNG (first frame) | `.png` | libspng (16-bit, sBIT) |
+| PNG / APNG | `.png` | libspng (16-bit, sBIT); APNG frames composited by Deneb |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel) |
 | OpenEXR | `.exr` | tinyexr |
 | QOI | `.qoi` | built in |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | built in (16-bit, float) |
 | BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |
-| TGA, PSD, HDR, GIF | | stb_image |
+| GIF | `.gif` | built in |
+| TGA, PSD, HDR | | stb_image |
 | JPEG XR, DDS, ICO, camera RAW, … | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
 Formats are detected from the file signature, not the extension.
+
+Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
+prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames a few frames
+ahead, so memory stays at a few frames however long the animation is.
 
 ## Keyboard and mouse
 
@@ -150,6 +155,7 @@ Formats are detected from the file signature, not the extension.
 | C, Shift+C / Ctrl+0…4 | Cycle channels / composite·R·G·B·A |
 | L | Levels: full bit depth ↔ auto (min–max) |
 | G / V / S | Pixel grid / pixel values / smooth when zoomed out |
+| P / . / , | Animation: pause·play / next frame / previous frame |
 | Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | Copy ROI / crop / undo crop / save |
 | Ctrl+Shift+C | Copy file path |
 | Ctrl+O, drop a file / F5 | Open / reload |
@@ -226,6 +232,7 @@ nvJPEG2000, JPEG 2000 is decoded on the CPU only.
 | Tool | Purpose |
 |---|---|
 | `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | Headless decoding, pixel SHA-256, benchmarks (`--cpu`/`--gpu`), thumbnails (own path / through Explorer) |
+| `deneb-cli frames <file> [outdir] [--loops N]` | Animation check: every composited frame (PNG), delays, decode times, frame 1 vs the still, loop 2 vs loop 1, peak memory |
 | `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
@@ -239,6 +246,7 @@ src/main.cpp        entry point (command line, registration)   src/app.*        
 src/renderer.*      D3D11 swap chain, tiled textures           src/shaders/     NN display, levels, channels, grid, values
 src/hud.*           D2D/DirectWrite overlay                    src/gdiview.*    first frame (GDI) before D3D is ready
 src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
+src/player.*        animation playback (decode thread, frame ring, frame clock)
 src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)
 tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer, viewer benchmark (viewbench)
 ```

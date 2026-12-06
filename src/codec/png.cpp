@@ -83,8 +83,12 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
         const uint8_t* type = data + p + 4;
         if (!std::memcmp(type, "IDAT", 4) || len > size - p - 8) break;
         const uint8_t* body = data + p + 8;
-        if (!std::memcmp(type, "acTL", 4)) out.details += out.details.empty() ? "animated" : ", animated";
-        else if (!std::memcmp(type, "cICP", 4) && len == 4) {
+        if (!std::memcmp(type, "acTL", 4)) {
+            out.animated = true;
+            out.frameCount = len >= 8 ? ReadBE32(body) : 0;
+            out.details += out.details.empty() ? "animated" : ", animated";
+            if (out.frameCount) out.details += Format(", %u frames", out.frameCount);
+        } else if (!std::memcmp(type, "cICP", 4) && len == 4) {
             out.color.primaries = body[0];
             out.color.transfer = body[1];
             out.color.matrix = body[2];

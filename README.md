@@ -124,17 +124,22 @@
 | WebP | `.webp` | libwebp |
 | JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩) |
 | JPEG-LS | `.jls` | CharLS |
-| PNG / APNG(첫 프레임) | `.png` | libspng (16-bit, sBIT) |
+| PNG / APNG | `.png` | libspng (16-bit, sBIT), APNG 프레임 합성은 자체 구현 |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩) |
 | OpenEXR | `.exr` | tinyexr |
 | QOI | `.qoi` | 자체 구현 |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | 자체 구현 (16-bit, float) |
 | BMP | `.bmp` `.dib` | 자체 구현 (그레이 팔레트는 그레이로) |
-| TGA, PSD, HDR, GIF | | stb_image |
+| GIF | `.gif` | 자체 구현 |
+| TGA, PSD, HDR | | stb_image |
 | JPEG XR, DDS, ICO, 카메라 RAW 등 | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
 | gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
 
 포맷은 확장자가 아니라 파일 시그니처로 판별합니다.
+
+GIF, APNG, WebP, JPEG XL, AVIF 애니메이션을 재생합니다. 첫 프레임은 정지 이미지와 똑같이 열리고(같은 디코딩,
+같은 프리페치, 같은 썸네일), 화면에 뜬 뒤에 백그라운드 스레드가 다음 프레임을 몇 장만 앞서 디코딩합니다.
+애니메이션이 아무리 길어도 메모리는 프레임 몇 장 분량입니다.
 
 ## 단축키
 
@@ -150,6 +155,7 @@
 | C, Shift+C / Ctrl+0…4 | 채널 순환 / 합성·R·G·B·A |
 | L | 레벨: 비트 깊이 전체 ↔ 자동(min–max) |
 | G / V / S | 픽셀 격자 / 픽셀 값 / 축소 시 부드럽게 |
+| P / . / , | 애니메이션: 일시정지·재생 / 다음 프레임 / 이전 프레임 |
 | Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | ROI 복사 / 잘라내기 / 되돌리기 / 저장 |
 | Ctrl+Shift+C | 파일 경로 복사 |
 | Ctrl+O, 파일 드롭 / F5 | 열기 / 다시 읽기 |
@@ -225,6 +231,7 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 | 도구 | 용도 |
 |---|---|
 | `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`), 썸네일(자체 경로 / 탐색기 경유) |
+| `deneb-cli frames <file> [outdir] [--loops N]` | 애니메이션 검증: 합성된 모든 프레임(PNG), 지연, 디코딩 시간, 1프레임 대 정지 이미지, 2회차 대 1회차, 최대 메모리 |
 | `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
@@ -238,6 +245,7 @@ src/main.cpp        진입점(명령행, 등록)          src/app.*        창·
 src/renderer.*      D3D11 스왑체인·타일 텍스처     src/shaders/     NN 표시·레벨·채널·격자·값 셰이더
 src/hud.*           D2D/DirectWrite 오버레이       src/gdiview.*    D3D 준비 전 첫 프레임(GDI)
 src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/       포맷 판별과 각 디코더/인코더
+src/player.*        애니메이션 재생(디코딩 스레드·프레임 링·프레임 타이머)
 src/thumb/          탐색기 썸네일 프로바이더(DLL)  installer/       DenebSetup(사용자별 설치기)
 tools/              코퍼스 검증, 데모 영상, 스크린샷, 아이콘, nvJPEG2000 JPH 생성기, 뷰어 벤치마크(viewbench)
 ```

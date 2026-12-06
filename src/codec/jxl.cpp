@@ -1,4 +1,6 @@
-// JPEG XL via libjxl (multi-threaded runner, original bit depth preserved).
+// JPEG XL via libjxl (multi-threaded runner, original bit depth preserved), and animation playback with
+// libjxl's coalesced (fully composited) frames.
+#include "codec/anim.h"
 #include "codec/codec.h"
 
 #include <jxl/decode.h>
@@ -89,8 +91,113 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
     out.format = "JPEG XL";
     out.decoder = "libjxl";
     out.details = info.uses_original_profile ? "lossless/original profile" : "XYB (lossy)";
-    if (info.have_animation) out.details += ", animated (frame 1)";
+    if (info.have_animation) {
+        out.animated = true;  // the frame count is not in the header: known once playback reaches the end
+        out.details += ", animated";
+    }
     return true;
+}
+
+namespace {
+class JxlAnimation final : public AnimDecoder {
+public:
+    ~JxlAnimation() override
+    {
+        if (dec_) JxlDecoderDestroy(dec_);
+        if (runner_) JxlThreadParallelRunnerDestroy(runner_);
+    }
+
+    bool Open(const uint8_t* data, size_t size, unsigned threads, std::string& err)
+    {
+        data_ = data;
+        size_ = size;
+        dec_ = JxlDecoderCreate(nullptr);
+        runner_ = JxlThreadParallelRunnerCreate(nullptr, threads);
+        if (!dec_ || !runner_ || JxlDecoderSubscribeEvents(dec_, JXL_DEC_BASIC_INFO | JXL_DEC_FRAME | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+            JxlDecoderSetParallelRunner(dec_, JxlThreadParallelRunner, runner_) != JXL_DEC_SUCCESS) {
+            err = "JPEG XL: decoder setup failed";
+            return false;
+        }
+        JxlDecoderSetInput(dec_, data, size);
+        JxlDecoderCloseInput(dec_);
+        JxlBasicInfo info{};
+        for (;;) {
+            const JxlDecoderStatus st = JxlDecoderProcessInput(dec_);
+            if (st == JXL_DEC_BASIC_INFO) break;
+            if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT || st == JXL_DEC_SUCCESS) { err = "JPEG XL: corrupt or truncated file"; return false; }
+        }
+        JxlDecoderGetBasicInfo(dec_, &info);
+        if (!info.have_animation) { err = "JPEG XL: not animated"; return false; }
+        // Same layout as the still path.
+        const bool isFloat = info.exponent_bits_per_sample > 0;
+        width = info.xsize;
+        height = info.ysize;
+        srcChannels = info.num_color_channels + (info.alpha_bits > 0 ? 1 : 0);
+        type = isFloat ? PixelType::F32 : info.bits_per_sample <= 8 ? PixelType::U8 : PixelType::U16;
+        bitDepth = isFloat ? 32 : info.bits_per_sample;
+        loops = info.animation.num_loops;
+        msPerTick_ = info.animation.tps_numerator ? 1000.0 * info.animation.tps_denominator / info.animation.tps_numerator : 0;
+        fmt_.num_channels = srcChannels == 3 ? 4 : srcChannels;
+        fmt_.data_type = isFloat ? JXL_TYPE_FLOAT : type == PixelType::U8 ? JXL_TYPE_UINT8 : JXL_TYPE_UINT16;
+        fmt_.endianness = JXL_NATIVE_ENDIAN;
+        fmt_.align = 0;
+        return true;
+    }
+
+    bool Next(Image& out, double& delayMs, std::string& err) override
+    {
+        Prepare(out);
+        uint32_t ticks = 0;
+        for (;;) {
+            const JxlDecoderStatus st = JxlDecoderProcessInput(dec_);
+            if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) { err = "JPEG XL: corrupt or truncated frame"; return false; }
+            if (st == JXL_DEC_SUCCESS) return false;  // end of the animation
+            if (st == JXL_DEC_FRAME) {
+                JxlFrameHeader fh{};
+                if (JxlDecoderGetFrameHeader(dec_, &fh) == JXL_DEC_SUCCESS) ticks = fh.duration;
+            } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
+                size_t need = 0;
+                if (JxlDecoderImageOutBufferSize(dec_, &fmt_, &need) != JXL_DEC_SUCCESS || need != out.TotalBytes()) {
+                    err = "JPEG XL: unexpected frame buffer size";
+                    return false;
+                }
+                JxlDecoderSetImageOutBuffer(dec_, &fmt_, out.pixels.data(), out.TotalBytes());
+                if (fmt_.data_type != JXL_TYPE_FLOAT) {
+                    JxlBitDepth bd{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
+                    JxlDecoderSetImageOutBitDepth(dec_, &bd);
+                }
+            } else if (st == JXL_DEC_FULL_IMAGE) {
+                const double ms = ticks * msPerTick_;
+                delayMs = ms > 0 ? ms : 100.0;
+                return true;
+            }
+            // JXL_DEC_BASIC_INFO again after a rewind: nothing to do.
+        }
+    }
+
+    bool Rewind(std::string&) override
+    {
+        JxlDecoderRewind(dec_);  // keeps the subscribed events and the runner
+        JxlDecoderSetInput(dec_, data_, size_);
+        JxlDecoderCloseInput(dec_);
+        return true;
+    }
+
+private:
+    const uint8_t* data_ = nullptr;
+    size_t size_ = 0;
+    JxlDecoder* dec_ = nullptr;
+    void* runner_ = nullptr;
+    JxlPixelFormat fmt_{};
+    double msPerTick_ = 0;
+};
+}
+
+std::unique_ptr<AnimDecoder> OpenJxlAnimation(const uint8_t* data, size_t size, unsigned threads, std::string& err)
+{
+    auto dec = std::make_unique<JxlAnimation>();
+    if (!dec->Open(data, size, threads, err)) return nullptr;
+    return dec;
 }
 
 namespace {

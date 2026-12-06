@@ -2,6 +2,7 @@
 // Viewer window: startup orchestration, input, view state, navigation, ROI tools.
 #include "hud.h"
 #include "loader.h"
+#include "player.h"
 #include "renderer.h"
 
 #include <windows.h>
@@ -46,6 +47,17 @@ private:
     void Navigate(int target);
     void RequestAround();
     void UpdateTitle();
+
+    // animation playback (frame 1 is the cached still; the rest come from player_)
+    void StartAnimation();
+    void StopAnimation();
+    void OnAnimTick(WPARAM token);
+    void OnAnimNotify(WPARAM token);
+    void AdvanceFrame();
+    void ShowAnimFrame(AnimFrame& f);
+    void ToggleAnimPause();
+    void StepFrame(int dir);
+    std::wstring AnimText() const;
 
     // view
     void AutoFit(bool allowUpscale);
@@ -118,6 +130,19 @@ private:
     std::string deviceError_;
     int clientW_ = 0, clientH_ = 0;
     std::vector<uint32_t> gdiBuffer_;
+
+    Player player_;
+    FrameClock clock_;
+    GpuImagePtr animGpu_;         // texture every frame is uploaded into (the cached frame-1 texture stays as is)
+    WPARAM animToken_ = 0;        // playback session: timer/player messages of an older one are ignored
+    uint32_t animIndex_ = 0;      // frame on screen (0-based)
+    double animShownMs_ = 0;      // when it went on screen
+    double animDueMs_ = -1;       // when the next frame is due (-1: first frame's display time not known yet)
+    double animDelay_ = 0;        // display time of the frame on screen
+    bool animPaused_ = false;
+    bool animWaiting_ = false;    // due, but the decoder had no frame ready
+    bool animStep_ = false;       // single step requested while paused
+    bool displayReady_ = false;   // GPU display (or the software fallback) is up: playback may start
 };
 
 } // namespace deneb

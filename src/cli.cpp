@@ -7,6 +7,9 @@
 //   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests)
 //   deneb-cli thumb <file> <out.png> [size]      thumbnail via Deneb's code path
 //   deneb-cli shellthumb <file> <out.png> [size] thumbnail via Explorer (tests the registered DenebThumb.dll)
+//   deneb-cli frames <file> [outdir] [--loops N]  animation: every composited frame (PNG into outdir), delays,
+//                                                 decode times, memory; checks frame 1 = the still and loop 2 = loop 1
+#include "codec/anim.h"
 #include "codec/codec.h"
 #include "color.h"
 #include "codec/nvj2k.h"
@@ -15,6 +18,7 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <psapi.h>
 #include <shobjidl.h>
 #include <charls/charls.h>
 #include <jxl/encode.h>
@@ -22,6 +26,7 @@
 #include <tinyexr.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -150,6 +155,26 @@ bool TestEncodeExr(const Image& img, Buffer& out, std::string& err)
     std::memcpy(out.data(), mem, n);
     free(mem);
     return true;
+}
+
+// Largest per-sample difference between two images of the same size, compared as RGBA in native units
+// (gray expanded, missing alpha = opaque); -1 when the sizes differ.
+double MaxDiffRGBA(const Image& a, const Image& b)
+{
+    if (a.width != b.width || a.height != b.height) return -1;
+    auto rgba = [](const Image& img, uint32_t x, uint32_t y, uint32_t c) {
+        const bool alpha = img.srcChannels == 2 || img.srcChannels == 4;
+        if (c == 3) return alpha ? img.Sample(x, y, img.srcChannels == 2 ? 1 : 3) : img.NominalMax();
+        return img.Sample(x, y, img.srcChannels <= 2 ? 0 : c);
+    };
+    double worst = 0;
+    for (uint32_t y = 0; y < a.height; ++y)
+        for (uint32_t x = 0; x < a.width; ++x) {
+            // Fully transparent pixels: the colour does not matter.
+            if (rgba(a, x, y, 3) == 0 && rgba(b, x, y, 3) == 0) continue;
+            for (uint32_t c = 0; c < 4; ++c) worst = std::max(worst, std::fabs(rgba(a, x, y, c) - rgba(b, x, y, c)));
+        }
+    return worst;
 }
 
 void PrintInfo(const std::wstring& path, const Image& img)
@@ -281,6 +306,70 @@ int wmain(int argc, wchar_t** argv)
         std::string err;
         if (!EncodePng(out, png, err) || !WriteWholeFile(argv[3], png.data(), png.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
         printf("OK %ux%u in %.1f ms\n", out.width, out.height, NowMs() - t0);
+    } else if (cmd == L"frames") {
+        auto fl = files(2);
+        int loops = 1;
+        for (int i = 2; i + 1 < argc; ++i)
+            if (!wcscmp(argv[i], L"--loops")) loops = std::max(1, _wtoi(argv[i + 1]));
+        if (loops > 1 && fl.size() > 1 && fl.back() == std::to_wstring(loops)) fl.pop_back();
+        if (fl.empty()) return 2;
+        const std::wstring outDir = fl.size() > 1 ? fl[1] : L"";
+        std::string err;
+        ImagePtr still = DecodeFile(fl[0], err, opt);
+        if (!still) { printf("FAIL still: %s\n", err.c_str()); return 1; }
+        PrintInfo(fl[0], *still);
+        printf("still: animated=%d frameCount=%u\n", still->animated ? 1 : 0, still->frameCount);
+        Buffer file;
+        if (!ReadWholeFile(fl[0], file, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+        double t0 = NowMs();
+        auto dec = OpenAnimation(std::move(file), FileNameOf(fl[0]), std::max(2u, HardwareThreads() / 2), err);
+        if (!dec) { printf("FAIL open: %s\n", err.c_str()); return 1; }
+        printf("animation: %ux%u ch=%u %s bits=%u frames=%u loops=%u firstIsStill=%d (open %.1f ms)\n", dec->width, dec->height,
+            dec->srcChannels, TypeName(dec->type), dec->bitDepth, dec->frameCount, dec->loops, dec->firstIsStill ? 1 : 0, NowMs() - t0);
+        std::vector<std::string> hashes;
+        Image frame;
+        double total = 0, worst = 0, duration = 0;
+        uint32_t n = 0, mismatches = 0;
+        for (int loop = 0; loop < loops; ++loop) {
+            if (loop && !dec->Rewind(err)) { printf("FAIL rewind: %s\n", err.c_str()); return 1; }
+            for (uint32_t i = 0;; ++i) {
+                double delay = 0;
+                t0 = NowMs();
+                if (!dec->Next(frame, delay, err)) {
+                    if (!err.empty()) { printf("ERROR at frame %u: %s\n", i + 1, err.c_str()); ++failures; }
+                    break;
+                }
+                const double ms = NowMs() - t0;
+                const std::string h = Sha256(Packed(frame));
+                if (loop == 0) {
+                    total += ms;
+                    worst = std::max(worst, ms);
+                    duration += delay;
+                    ++n;
+                    hashes.push_back(h);
+                    std::string note;
+                    if (i == 0 && dec->firstIsStill) {
+                        const double d = MaxDiffRGBA(*still, frame);
+                        note = Format("  vs still: max diff %g", d);
+                        if (d != 0) ++mismatches;
+                    }
+                    printf("frame %3u  delay %7.1f ms  decode %6.2f ms  %s%s\n", i + 1, delay, ms, h.substr(0, 16).c_str(), note.c_str());
+                    if (!outDir.empty()) {
+                        Buffer png;
+                        const std::wstring out = outDir + L"\\" + Utf8ToWide(Format("frame_%03u.png", i + 1));
+                        if (!EncodePng(frame, png, err) || !WriteWholeFile(out, png.data(), png.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+                    }
+                } else if (i >= hashes.size() || hashes[i] != h) {
+                    printf("loop %d frame %u differs from loop 1\n", loop + 1, i + 1);
+                    ++mismatches;
+                }
+            }
+        }
+        PROCESS_MEMORY_COUNTERS_EX pmc{sizeof(pmc)};
+        GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+        printf("%u frames, %.0f ms per loop, decode avg %.2f ms max %.2f ms, peak working set %.1f MB, %u mismatches\n", n, duration,
+            n ? total / n : 0.0, worst, pmc.PeakWorkingSetSize / 1048576.0, mismatches);
+        failures += int(mismatches);
     } else if (cmd == L"dump" && argc >= 4) {
         std::string err;
         ImagePtr img = DecodeFile(argv[2], err, opt);
