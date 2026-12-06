@@ -67,6 +67,7 @@ private:
     void ResetLevels();
     bool ScreenToImage(int sx, int sy, int& ix, int& iy) const;
     POINT ZoomAnchor() const;
+    void WheelZoom(int delta, bool ctrl, POINT p);
 
     // tools
     ImagePtr SelectionImage() const;
@@ -112,7 +113,11 @@ private:
     int roiAx_ = 0, roiAy_ = 0;            // selection anchor (image px)
     int roiX0_ = 0, roiY0_ = 0, roiX1_ = 0, roiY1_ = 0;  // [x0, x1) x [y0, y1)
     POINT mouse_{-1, -1};
-    int wheelAccum_ = 0;
+    int wheelAccum_ = 0;                  // Shift+wheel navigation: one image per 120
+    double fineLastMs_ = -1e9;            // last fine (touchpad / high-resolution) wheel zoom
+    POINT fineCursor_{-1, -1};
+    double fineIx_ = 0, fineIy_ = 0;      // image point a fine zoom keeps under the cursor
+    double fineDetent_ = 0;               // wheel units spent at 100%
     double navStartMs_ = 0;
 
     std::wstring toast_;

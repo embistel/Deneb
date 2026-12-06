@@ -30,6 +30,12 @@ const wchar_t* kClassName = L"DenebViewer";
 const double kLadder[] = {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
                           2.0 / 3, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256};
 constexpr double kMinZoom = 1.0 / 256, kMaxZoom = 256;
+// Wheel deltas that are not whole notches (120) come from precision touchpads (two-finger scroll; a pinch arrives
+// as Ctrl+wheel) and high-resolution wheels: they zoom continuously, in proportion to the delta.
+constexpr double kFineLog2PerDelta = 1.0 / 240;                   // plain: x sqrt(2) per 120, the ladder's mean step
+const double kFineCtrlLog2PerDelta = std::log2(1.1) / WHEEL_DELTA;  // Ctrl: x1.1 per 120, as a Ctrl notch
+constexpr double kFineGestureMs = 200;  // a whole notch this soon after a fine delta belongs to the same gesture
+constexpr double kFineDetent = 40;      // wheel units held at exactly 100% when a fine zoom passes it
 
 struct DirResult {
     std::wstring forPath;
@@ -630,6 +636,64 @@ POINT App::ZoomAnchor() const
 {
     if (mouse_.x >= 0 && mouse_.y >= 0 && mouse_.x < clientW_ && mouse_.y < clientH_) return mouse_;
     return POINT{LONG(clientW_ / 2), LONG(clientH_ / 2)};
+}
+
+// Wheel zoom at client point p. Whole notches step the ladder (Ctrl: x1.1), exactly as a mouse wheel always has.
+// Fine deltas (touchpad, high-resolution wheel) zoom by 2^(delta * rate). The image point under the cursor is kept
+// for the gesture, so the origin rounding at >= 100% cannot make the image creep away from the cursor over dozens
+// of small steps.
+void App::WheelZoom(int delta, bool ctrl, POINT p)
+{
+    const double before = view_.zoom, now = NowMs();
+    const bool newGesture = now - fineLastMs_ > kFineGestureMs;
+    const bool fine = delta % WHEEL_DELTA != 0 || !newGesture;
+    if (fine) fineLastMs_ = now;
+    if (!fine) {
+        for (int n = std::abs(delta) / WHEEL_DELTA, dir = delta > 0 ? 1 : -1; n > 0; --n) {
+            if (ctrl) ZoomAt(view_.zoom * (dir > 0 ? 1.1 : 1 / 1.1), p.x, p.y);
+            else ZoomStep(dir, p.x, p.y);
+        }
+    } else if (image_) {
+        const double perDelta = ctrl ? kFineCtrlLog2PerDelta : kFineLog2PerDelta;
+        // The anchor is kept, per axis, while it is still under the cursor (within the rounding). It is taken anew
+        // when something else moved the view: edge clamping or centring, a pan, another image, the cursor.
+        const double ix = (p.x - view_.originX) / view_.zoom, iy = (p.y - view_.originY) / view_.zoom;
+        if (newGesture || p.x != fineCursor_.x || p.y != fineCursor_.y) {
+            fineCursor_ = p;
+            fineIx_ = ix;
+            fineIy_ = iy;
+            fineDetent_ = 0;
+        }
+        if (std::abs(ix - fineIx_) * view_.zoom > 1) fineIx_ = ix;
+        if (std::abs(iy - fineIy_) * view_.zoom > 1) fineIy_ = iy;
+        // 100% detent: a fine zoom that reaches or passes 100% stops there until kFineDetent units have gone by.
+        const double cur = view_.zoom;
+        double z = cur * std::exp2(delta * perDelta);
+        bool held = true;
+        if (cur == 1.0) fineDetent_ += delta;
+        else if ((cur < 1) != (z < 1) || z == 1.0) fineDetent_ = std::log2(z) / perDelta;
+        else held = false;
+        if (held) {
+            if (std::abs(fineDetent_) <= kFineDetent) z = 1.0;
+            else {
+                z = std::exp2((fineDetent_ - std::copysign(kFineDetent, fineDetent_)) * perDelta);
+                fineDetent_ = 0;
+            }
+        }
+        // Same limits as notches: the ladder's ends (a zoom-out never jumps in when fit is below 1/64), Ctrl: all.
+        z = ctrl ? std::clamp(z, kMinZoom, kMaxZoom) : std::clamp(z, std::min(cur, kLadder[0]), kLadder[std::size(kLadder) - 1]);
+        if (z != cur) {
+            view_.zoom = z;
+            view_.originX = p.x - fineIx_ * z;
+            view_.originY = p.y - fineIy_ * z;
+            autoFit_ = false;
+            ClampView();
+            Invalidate();
+        }
+    }
+    if (LogEnabled() && image_)
+        Log("wheel %+d%s %s: zoom %.4f -> %.4f, image point under the cursor (%.2f, %.2f)", delta, ctrl ? " ctrl" : "",
+            fine ? "fine" : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
 }
 
 void App::ResetLevels()
@@ -1273,14 +1337,17 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
-        wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
         const bool ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0, shift = (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0;
+        if (!shift) {
+            wheelAccum_ = 0;
+            WheelZoom(GET_WHEEL_DELTA_WPARAM(wp), ctrl, p);
+            return 0;
+        }
+        wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
         while (std::abs(wheelAccum_) >= WHEEL_DELTA) {
             const int dir = wheelAccum_ > 0 ? 1 : -1;
             wheelAccum_ -= dir * WHEEL_DELTA;
-            if (shift) Navigate(index_ - dir);
-            else if (ctrl) ZoomAt(view_.zoom * (dir > 0 ? 1.1 : 1 / 1.1), p.x, p.y);
-            else ZoomStep(dir, p.x, p.y);
+            Navigate(index_ - dir);
         }
         return 0;
     }
