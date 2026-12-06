@@ -13,7 +13,7 @@ namespace {
 const wchar_t* const kSection = L"View";
 const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell"};
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
-const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"background", L"wheel-zoom"};
+const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"background", L"wheel-zoom", L"gpu-decode"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -109,6 +109,7 @@ void Settings::Load()
         else if (Is(key, L"info")) ParseBool(value, info);
         else if (Is(key, L"background")) { if (Lookup(kBackgroundNames, value, i)) background = Background(i); }
         else if (Is(key, L"wheel-zoom")) ParseWheelStep(value, wheelStep);
+        else if (Is(key, L"gpu-decode")) ParseBool(value, gpuDecode);
     }
 }
 
@@ -122,6 +123,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"values")) v = values ? L"on" : L"off";
         else if (Is(k, L"info")) v = info ? L"on" : L"off";
         else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
+        else if (Is(k, L"gpu-decode")) v = gpuDecode ? L"on" : L"off";
         wchar_t step[16];
         if (Is(k, L"wheel-zoom")) {
             if (wheelStep > 0) swprintf(step, std::size(step), L"%.4g", wheelStep);

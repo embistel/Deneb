@@ -1,5 +1,6 @@
 #include "loader.h"
 
+#include "codec/gpuload.h"
 #include "codec/nvj2k.h"
 
 #include <algorithm>
@@ -206,10 +207,20 @@ void Loader::Worker()
         Buffer file;
         if (ReadWholeFile(job->path, file, err)) {
             const double readMs = NowMs() - t0;
+            const bool isJ2k = IsJpeg2000Data(file.data(), file.size());
+            // JPEG 2000 on the CPU when GPU decoding is off, or while other programs keep the GPU busy and the CPU
+            // is less loaded. Set for every file: a name.jph.gz only turns out to be JPEG 2000 after inflating.
+            const bool gpuDecode = gpuDecode_;
+            const gpuload::Reading load = gpuload::Current();
+            const bool cpuRoute = !gpuDecode || gpuload::PreferCpu(load);
+            if (cpuRoute) opt.j2kPath = CpuGpu::ForceCpu;
+            if (isJ2k && !gpuDecode) Log("J2K route CPU: GPU decode off");
+            else if (isJ2k && load.valid)
+                Log("J2K route %s: GPU %d%%, CPU %d%% (other processes)", cpuRoute ? "CPU" : "GPU", load.gpu, load.cpu);
             // Progressive preview for the image on screen: a JPEG 2000 reduced-resolution decode while the
-            // GPU decoder is still cold (a small fraction of the work, identical at fit zoom), or the DC
+            // GPU decoder is cold or busy (a small fraction of the work, identical at fit zoom), or the DC
             // scans of a large progressive JPEG (whose full decode cannot be split across threads).
-            const bool j2kPreview = nvj2k::GetState() != nvj2k::State::Ready && IsJpeg2000Data(file.data(), file.size());
+            const bool j2kPreview = isJ2k && (cpuRoute || nvj2k::GetState() != nvj2k::State::Ready);
             if (isCurrent && !job->preview && (j2kPreview || WantsJpegPreview(file.data(), file.size()))) {
                 std::string perr;
                 ImagePtr pv = DecodePreview(file.data(), file.size(), FileNameOf(job->path), 2048, perr);

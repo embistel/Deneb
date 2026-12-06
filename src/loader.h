@@ -42,6 +42,8 @@ public:
     void SetNotifyWindow(HWND hwnd) { notify_ = hwnd; }
     void SetDeviceReady();
     void SetBudget(uint64_t bytes) { budget_ = bytes; }
+    // Config > GPU decode. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
+    void SetGpuDecode(bool on) { gpuDecode_ = on; }
 
     // Replaces the wanted set (priority order). Entries outside it may be evicted when over budget.
     void Request(const std::vector<std::wstring>& wanted);
@@ -74,6 +76,7 @@ private:
     std::map<std::wstring, EntryPtr> entries_;
     std::vector<std::wstring> wanted_;     // keys, priority order
     std::atomic<bool> deviceReady_{false};
+    std::atomic<bool> gpuDecode_{true};
     std::mutex deviceMutex_;
     std::condition_variable deviceCv_;
     bool stop_ = false;
