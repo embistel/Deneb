@@ -143,8 +143,10 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     GdiFlush();
     firstPaintMs_ = MsSinceProcessStart();
     Log("first paint at %.1f ms (%s)", firstPaintMs_, swapReady_ ? "GPU" : "GDI");
-    SetForegroundWindow(hwnd_);
-    SetActiveWindow(hwnd_);
+    if (shot_.out.empty()) {  // automated shots never take the keyboard focus (keys typed elsewhere would land here)
+        SetForegroundWindow(hwnd_);
+        SetActiveWindow(hwnd_);
+    }
     Log("window activated at %.1f ms", MsSinceProcessStart());
     // Direct3D only after the first frame: the driver start-up holds the loader lock for hundreds of ms
     // and would stall ShowWindow (theme/IME DLL loads) if it ran concurrently.
@@ -439,7 +441,10 @@ void App::ResetLevels()
     const float nominal = float(img.NominalMax());
     ComputeStats(img);
     bool useAuto = levelsMode_ == 1;
-    if (img.type == PixelType::F32 && !useAuto) {
+    // PQ / HLG / BT.2020: full bit depth = the whole signal range through the colour transform; auto levels shows
+    // the raw signal min..max instead (no transform), like any other image.
+    view_.colorManage = levelsMode_ == 0;
+    if (img.type == PixelType::F32 && !useAuto && !img.color.Managed()) {
         // Float data outside [0,1] (raw sensor values, depth, ...) is shown min..max.
         for (uint32_t c = 0; c < std::min(img.channels, 3u); ++c)
             if (img.maxV[c] > 1.0f || img.minV[c] < 0.0f) useAuto = true;
@@ -638,6 +643,12 @@ std::wstring App::StatusLeft() const
         s += L"   " + std::to_wstring(image_->FullWidth()) + L"×" + std::to_wstring(image_->FullHeight()) + L"  " + TypeText(*image_);
         if (image_->IsPreview()) s += L"   (preview 1/" + std::to_wstring(image_->scale) + L", decoding full resolution…)";
         s += L"   " + W(image_->format);
+        if (image_->color.Managed()) {
+            s += L"   " + W(ColorShortName(image_->color));
+            if (!view_.colorManage) s += L", raw signal";
+            else if (renderer_.Output().hdr) s += L", HDR display";
+            else s += image_->color.IsHdr() ? L", tone-mapped" : L" → sRGB";
+        }
         if (!image_->decoder.empty()) {
             wchar_t buf[96];
             swprintf(buf, 96, L"   %hs %.0f ms", image_->decoder.c_str(), image_->decodeMs + image_->inflateMs);
@@ -689,6 +700,23 @@ std::wstring App::InfoText() const
         s += buf;
         s += L"Format    " + W(img.format) + (img.details.empty() ? L"" : L"  -  " + W(img.details)) + L"\n";
         s += L"Decoder   " + W(img.decoder) + L"\n";
+        s += L"Color     " + W(ColorDescription(img.color)) + L"\n";
+        if (img.color.Managed()) {
+            const OutputInfo& out = renderer_.Output();
+            const ColorTransform ct = MakeColorTransform(img, out);
+            if (!view_.colorManage)
+                swprintf(buf, 512, L"Tone map  off: auto levels show the raw signal (L: colour-managed view)\n");
+            else if (ct.toneMap)
+                swprintf(buf, 512, L"Tone map  content peak %.0f cd/m² -> %.0f cd/m² %s (BT.2390 EETF on maxRGB)\n", ct.srcPeak,
+                    ct.dstPeak, out.hdr ? L"display peak" : L"= SDR white");
+            else
+                swprintf(buf, 512, L"Tone map  none: content peak %.0f cd/m² fits %.0f cd/m²\n", ct.srcPeak, ct.dstPeak);
+            s += buf;
+            if (out.hdr) {
+                swprintf(buf, 512, L"Output    HDR scRGB (FP16), display peak %.0f cd/m², SDR white %.0f cd/m²\n", out.peakNits, out.sdrWhiteNits);
+                s += buf;
+            }
+        }
         swprintf(buf, 512, L"File      %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
         s += buf;
         swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
@@ -775,7 +803,22 @@ void App::Render()
         if (shot_.copy) CopySelection();
         std::vector<uint8_t> rgb;
         UINT w = 0, h = 0;
-        if (renderer_.CaptureBackBuffer(rgb, w, h)) {
+        if (shot_.gdi) {
+            // The CPU (first-frame) renderer instead of the GPU frame: image only, no overlay.
+            const double t0 = NowMs();
+            RenderViewBGRA(*image_, view_, clientW_, clientH_, 0xFF1B1C1Eu, gdiBuffer_);
+            Log("gdi frame %dx%d: %.1f ms", clientW_, clientH_, NowMs() - t0);
+            w = UINT(clientW_);
+            h = UINT(clientH_);
+            rgb.resize(size_t(w) * h * 3);
+            for (size_t i = 0, n = size_t(w) * h; i < n; ++i) {
+                const uint32_t p = gdiBuffer_[i];
+                rgb[i * 3] = uint8_t(p >> 16);
+                rgb[i * 3 + 1] = uint8_t(p >> 8);
+                rgb[i * 3 + 2] = uint8_t(p);
+            }
+        }
+        if (shot_.gdi || renderer_.CaptureBackBuffer(rgb, w, h)) {
             Image img;
             img.Allocate(w, h, 3, PixelType::U8, 8);
             for (size_t i = 0, n = size_t(w) * h; i < n; ++i) {

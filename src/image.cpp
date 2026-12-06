@@ -98,6 +98,7 @@ void ComputeStats(Image& img)
 void RefineBitDepth(Image& img)
 {
     if (img.type != PixelType::U16 || img.bitDepth < 16) return;
+    if (img.color.Managed() || img.color.IsLinear()) return;
     ComputeStats(img);
     float mx = 0;
     uint32_t colorCh = img.isGray ? 1 : 3;
@@ -222,6 +223,7 @@ ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_
     out->Allocate(w, h, src.srcChannels, src.type, src.bitDepth);
     out->channels = src.channels;
     out->isGray = src.isGray;
+    out->color = src.color;
     out->pixels.Resize(out->TotalBytes());
     out->format = src.format;
     out->details = Format("crop %ux%u at (%u, %u)", w, h, x, y);

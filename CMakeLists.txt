@@ -79,6 +79,7 @@ add_custom_command(
 add_library(deneb_core STATIC
     src/util.cpp
     src/image.cpp
+    src/color.cpp
     src/dirlist.cpp
     src/codec/codec.cpp
     src/codec/decompress.cpp

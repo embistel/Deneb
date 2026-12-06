@@ -30,6 +30,20 @@ cbuffer CB : register(b0)
     float  gAlphaMax;      // native value of opaque alpha
     float  gGridMinZoom;   // grid appears from this zoom
     float2 gPad;
+    // Colour transform for PQ / HLG / BT.2020 images (gTransfer 0: drawn as stored, the SDR path).
+    float4 gCsc0;          // rows of source -> BT.709 linear matrix; w: source luminance weights (HLG OOTF)
+    float4 gCsc1;
+    float4 gCsc2;
+    uint   gTransfer;      // 0 off, 1 SDR (sRGB curve), 2 linear, 3 PQ, 4 HLG
+    uint   gOutput;        // 0 sRGB-encoded SDR swap chain, 1 linear scRGB (FP16 HDR swap chain)
+    float  gRefWhite;      // cd/m2 of signal 1.0 (SDR, linear) or the HLG nominal peak
+    float  gOutScale;      // cd/m2 -> output units
+    float  gSrcPeakPq;     // tone curve (BT.2390 EETF): source and target peaks as PQ codes
+    float  gDstPeakPq;
+    uint   gToneMap;
+    float  gHlgGamma;
+    float  gUiScale;       // scRGB value of SDR white (grid, digits, checkerboard on an HDR swap chain)
+    float3 gPad2;
 };
 
 Texture2D<float4> gTex    : register(t0);
@@ -101,6 +115,64 @@ float3 TextColorFor(float3 bg)
     return lum > 0.55 ? float3(0, 0, 0) : float3(1, 1, 1);
 }
 
+// ---- colour transform (PQ / HLG / BT.2020 images only; see color.cpp for the CPU twin)
+float3 SrgbToLinear(float3 v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
+float3 LinearToSrgb(float3 v) { return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055; }
+
+static const float PQ_M1 = 2610.0 / 16384.0, PQ_M2 = 2523.0 / 4096.0 * 128.0;
+static const float PQ_C1 = 3424.0 / 4096.0, PQ_C2 = 2413.0 / 4096.0 * 32.0, PQ_C3 = 2392.0 / 4096.0 * 32.0;
+
+float3 PqToNits(float3 e)
+{
+    float3 p = pow(saturate(e), 1.0 / PQ_M2);
+    return 10000.0 * pow(max(p - PQ_C1, 0) / (PQ_C2 - PQ_C3 * p), 1.0 / PQ_M1);
+}
+float NitsToPq(float nits)
+{
+    float p = pow(saturate(nits / 10000.0), PQ_M1);
+    return pow((PQ_C1 + PQ_C2 * p) / (1.0 + PQ_C3 * p), PQ_M2);
+}
+float3 HlgInverseOetf(float3 e)
+{
+    const float a = 0.17883277, b = 0.28466892, c = 0.55991073;
+    e = saturate(e);
+    return e <= 0.5 ? e * e / 3.0 : (exp((e - c) / a) + b) / 12.0;
+}
+// BT.2390 EETF on one value (cd/m2), computed in PQ space.
+float Eetf(float nits)
+{
+    float e = NitsToPq(nits) / gSrcPeakPq;
+    float maxLum = gDstPeakPq / gSrcPeakPq;
+    float ks = max(1.5 * maxLum - 0.5, 0);
+    if (e > ks) {
+        float x = min((e - ks) / (1 - ks), 1), x2 = x * x, x3 = x2 * x;
+        e = (2 * x3 - 3 * x2 + 1) * ks + (x3 - 2 * x2 + x) * (1 - ks) + (-2 * x3 + 3 * x2) * maxLum;
+    }
+    return PqToNits(e * gSrcPeakPq).x;
+}
+// Windowed signal (0..1, linear may exceed 1) -> output colour.
+float3 ManagedColor(float3 s)
+{
+    float3 nits;
+    if (gTransfer == 3) nits = PqToNits(s);
+    else if (gTransfer == 4) {
+        float3 e = HlgInverseOetf(s);
+        float ys = dot(e, float3(gCsc0.w, gCsc1.w, gCsc2.w));
+        nits = e * (gRefWhite * pow(max(ys, 1e-6), gHlgGamma - 1));
+    } else if (gTransfer == 2) nits = max(s, 0) * gRefWhite;
+    else nits = SrgbToLinear(saturate(s)) * gRefWhite;
+    float3 rgb = max(float3(dot(gCsc0.xyz, nits), dot(gCsc1.xyz, nits), dot(gCsc2.xyz, nits)), 0);
+    if (gToneMap) {
+        float m = max(rgb.r, max(rgb.g, rgb.b));
+        if (m > 0) rgb *= Eetf(m) / m;
+    }
+    rgb *= gOutScale;
+    return gOutput == 1 ? rgb : LinearToSrgb(saturate(rgb));
+}
+// Display-encoded (sRGB) UI colour -> output space, and back (for contrast decisions). Identity on SDR.
+float3 ToOut(float3 enc) { return gOutput == 1 ? SrgbToLinear(enc) * gUiScale : enc; }
+float3 ToEnc(float3 col) { return gOutput == 1 ? LinearToSrgb(saturate(col / gUiScale)) : col; }
+
 float4 PSMain(VSOut input) : SV_Target
 {
     float2 local = (gAnchorImage - gTileRect.xy) + (input.pos.xy - gAnchorScreen) / gZoom;  // tile-local image position
@@ -115,15 +187,17 @@ float4 PSMain(VSOut input) : SV_Target
     if (gChannelMode == 0) {
         col = n.rgb;
         if (gSrcChannels == 2 || gSrcChannels == 4) alpha = n.a;
+        if (gTransfer != 0) col = ManagedColor((t.rgb - gLo.rgb) * gInvRange.rgb);
+        else col = ToOut(col);
     } else {
         uint c = gChannelMode - 1;
         float v = c == 0 ? n.r : c == 1 ? n.g : c == 2 ? n.b : n.a;
-        col = float3(v, v, v);
+        col = ToOut(float3(v, v, v));
     }
     if ((gFlags & 8) && alpha < 1) {
         uint2 q = (uint2)(input.pos.xy / 8);
         float chk = ((q.x + q.y) & 1) ? 0.24 : 0.17;
-        col = lerp(float3(chk, chk, chk), col, alpha);
+        col = lerp(ToOut(float3(chk, chk, chk)), col, alpha);
     }
 
     float cellPx = gZoom;
@@ -131,8 +205,8 @@ float4 PSMain(VSOut input) : SV_Target
 
     if ((gFlags & 1) && cellPx >= gGridMinZoom) {
         if (f.x < 1.0 || f.y < 1.0) {
-            float lum = dot(col, float3(0.299, 0.587, 0.114));
-            col = lerp(col, lum > 0.5 ? float3(0, 0, 0) : float3(1, 1, 1), 0.28);
+            float lum = dot(ToEnc(col), float3(0.299, 0.587, 0.114));
+            col = lerp(col, ToOut(lum > 0.5 ? float3(0, 0, 0) : float3(1, 1, 1)), 0.28);
         }
     }
 
@@ -151,7 +225,7 @@ float4 PSMain(VSOut input) : SV_Target
                 float value = channel == 0 ? raw.r : channel == 1 ? raw.g : channel == 2 ? raw.b : raw.a;
                 uint glyph = GLYPH_SPACE;
                 float dim = 1.0;
-                float3 tc = TextColorFor(col);
+                float3 tc = TextColorFor(ToEnc(col));
                 if (gTextMode == 0) {
                     IntGlyph((uint)(max(value, 0) + 0.5), ci, 3, glyph, dim);
                 } else if (gTextMode == 1) {
@@ -177,7 +251,7 @@ float4 PSMain(VSOut input) : SV_Target
                     if (gTextMode == 5) FloatGlyph(v, ci, cols, glyph, dim);
                     else IntGlyph((uint)(max(v, 0) + 0.5), ci, cols, glyph, dim);
                     float3 tint = row == 0 ? float3(1, 0.25, 0.25) : row == 1 ? float3(0.25, 1, 0.25) : float3(0.35, 0.55, 1);
-                    float lum = dot(col, float3(0.299, 0.587, 0.114));
+                    float lum = dot(ToEnc(col), float3(0.299, 0.587, 0.114));
                     tc = lum > 0.55 ? tint * 0.45 : lerp(tint, float3(1, 1, 1), 0.25);
                 }
                 float2 cellUV = gGlyphBox.xy + g * gGlyphBox.zw;
@@ -190,8 +264,8 @@ float4 PSMain(VSOut input) : SV_Target
                                  max(gGlyphs.SampleLevel(gLinear, uv + float2(0, d.y), gGlyphLod),
                                      gGlyphs.SampleLevel(gLinear, uv - float2(0, d.y), gGlyphLod)));
                 float3 haloColor = dot(tc, float3(0.299, 0.587, 0.114)) > 0.5 ? float3(0, 0, 0) : float3(1, 1, 1);
-                col = lerp(col, haloColor, saturate(halo * 1.2) * 0.55 * dim);
-                col = lerp(col, tc, saturate(a * 1.15) * dim);
+                col = lerp(col, ToOut(haloColor), saturate(halo * 1.2) * 0.55 * dim);
+                col = lerp(col, ToOut(tc), saturate(a * 1.15) * dim);
             }
         }
     }

@@ -1,5 +1,6 @@
 #pragma once
 // Direct3D 11 renderer: flip-model swap chain, tiled textures in native precision, one shader pass per tile.
+#include "color.h"
 #include "image.h"
 
 #include <d3d11_1.h>
@@ -42,6 +43,7 @@ struct ViewState {
     bool smooth = false;
     float lo[4] = {0, 0, 0, 0};       // window per display channel (native units)
     float hi[4] = {255, 255, 255, 255};
+    bool colorManage = true;          // PQ/HLG/BT.2020 images tone-mapped (false: raw signal through the window)
 };
 
 // How per-pixel values are drawn at the current zoom (computed by the renderer, also used by the HUD).
@@ -63,6 +65,7 @@ public:
     ID3D11Device* Device() const { return device_.Get(); }
     IDXGISwapChain1* SwapChain() const { return swapChain_.Get(); }
     std::string AdapterName() const { return adapterName_; }
+    const OutputInfo& Output() const { return output_; }
 
     // Thread-safe (uses only the free-threaded device).
     GpuImagePtr Upload(const Image& img, std::string& err) const;
@@ -101,6 +104,7 @@ private:
     UINT width_ = 0, height_ = 0;
     UINT maxTexture_ = 16384;
     std::string adapterName_;
+    OutputInfo output_;   // SDR unless an HDR image is shown on an HDR display
 };
 
 } // namespace deneb

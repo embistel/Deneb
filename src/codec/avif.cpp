@@ -3,6 +3,8 @@
 
 #include <avif/avif.h>
 
+#include <algorithm>
+
 namespace deneb {
 
 bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err)
@@ -45,6 +47,12 @@ bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err)
     }
     ApplyOrientation(out, orient);
     if (img->transformFlags & AVIF_TRANSFORM_IMIR) ApplyOrientation(out, img->imir.axis == 0 ? 4 : 2);
+    // nclx colour (libavif already applied the matrix coefficients when converting to RGB).
+    out.color.primaries = uint8_t(std::min<uint32_t>(img->colorPrimaries, 255));
+    out.color.transfer = uint8_t(std::min<uint32_t>(img->transferCharacteristics, 255));
+    out.color.matrix = uint8_t(std::min<uint32_t>(img->matrixCoefficients, 255));
+    out.color.fullRange = img->yuvRange == AVIF_RANGE_FULL;
+    if (img->clli.maxCLL) out.color.peakNits = float(img->clli.maxCLL);
     out.format = "AVIF";
     out.decoder = "libavif + dav1d";
     out.details = Format("%u-bit %s", img->depth, gray ? "YUV400" : img->yuvFormat == AVIF_PIXEL_FORMAT_YUV444 ? "YUV444"

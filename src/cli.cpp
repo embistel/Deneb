@@ -8,6 +8,7 @@
 //   deneb-cli thumb <file> <out.png> [size]      thumbnail via Deneb's code path
 //   deneb-cli shellthumb <file> <out.png> [size] thumbnail via Explorer (tests the registered DenebThumb.dll)
 #include "codec/codec.h"
+#include "color.h"
 #include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "thumbnail.h"
@@ -153,9 +154,16 @@ bool TestEncodeExr(const Image& img, Buffer& out, std::string& err)
 
 void PrintInfo(const std::wstring& path, const Image& img)
 {
-    printf("%s\t%ux%u\tch=%u\t%s\tbits=%u\t%s\t%s\t[%s]\tread=%.1f inflate=%.1f decode=%.1f ms\trange=%g..%g\n",
+    printf("%s\t%ux%u\tch=%u\t%s\tbits=%u\t%s\t%s\t[%s]\tread=%.1f inflate=%.1f decode=%.1f ms\trange=%g..%g",
         WideToUtf8(FileNameOf(path)).c_str(), img.width, img.height, img.srcChannels, TypeName(img.type), img.bitDepth,
         img.format.c_str(), img.decoder.c_str(), img.details.c_str(), img.readMs, img.inflateMs, img.decodeMs, img.minV[0], img.maxV[0]);
+    const ColorInfo& c = img.color;
+    printf("\tcicp=%u/%u/%u%s\t%s", c.primaries, c.transfer, c.matrix, c.fullRange ? "" : " limited", ColorDescription(c).c_str());
+    if (c.Managed()) {
+        const ColorTransform t = MakeColorTransform(img, OutputInfo{});
+        printf("\t%s: content peak %.0f cd/m2%s", ColorShortName(c).c_str(), t.srcPeak, t.toneMap ? ", tone-mapped" : "");
+    }
+    printf("\n");
 }
 }
 

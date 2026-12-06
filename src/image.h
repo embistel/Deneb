@@ -12,6 +12,26 @@ enum class PixelType : uint8_t { U8, U16, F32 };
 
 inline size_t BytesPerSample(PixelType t) { return t == PixelType::U8 ? 1 : t == PixelType::U16 ? 2 : 4; }
 
+// Colour encoding as CICP code points (ITU-T H.273), from nclx (AVIF/HEIF), cICP (PNG) or the JPEG XL colour
+// encoding of the decoded pixels. Untagged images and sRGB/BT.709/Display P3 SDR images are drawn exactly as
+// before (values go to the display unchanged); only PQ, HLG and BT.2020 images take the colour-managed path.
+struct ColorInfo {
+    enum : uint8_t {
+        kBT709 = 1, kUnspecified = 2, kBT2020 = 9, kDciP3 = 11, kDisplayP3 = 12,  // primaries
+        kLinear = 8, kSrgb = 13, kPQ = 16, kHLG = 18,                               // transfer
+    };
+    uint8_t primaries = kUnspecified;
+    uint8_t transfer = kUnspecified;
+    uint8_t matrix = kUnspecified;  // YCbCr matrix of the coded data (decoders already output RGB)
+    bool fullRange = true;
+    float peakNits = 0;             // signalled peak: MaxCLL, mastering display or JPEG XL intensity target (0 = none)
+
+    bool IsHdr() const { return transfer == kPQ || transfer == kHLG; }
+    bool IsLinear() const { return transfer == kLinear; }
+    // Drawn through the colour transform (tone mapping and/or gamut conversion) instead of as stored.
+    bool Managed() const { return IsHdr() || primaries == kBT2020; }
+};
+
 struct Image {
     uint32_t width = 0, height = 0;
     uint32_t channels = 0;      // stored channels per pixel: 1, 2 or 4 (RGB is stored as RGBA)
@@ -19,6 +39,7 @@ struct Image {
     PixelType type = PixelType::U8;
     uint32_t bitDepth = 8;      // significant bits of integer samples (e.g. 12 in a U16 container)
     bool isGray = false;        // single luminance channel (possibly + alpha)
+    ColorInfo color;
     Buffer pixels;
 
     // Progressive preview: a reduced-resolution decode shown while the full image is decoding.
@@ -59,6 +80,7 @@ using ImagePtr = std::shared_ptr<Image>;
 void ComputeStats(Image& img);
 // If a U16 image declares 16 bits but its data never exceed a smaller power of two (12-bit sensor
 // data in a 16-bit container), narrows bitDepth so the default display is not nearly black.
+// Images with a PQ/HLG/linear/BT.2020 tag keep their bit depth (it defines the signal scale).
 void RefineBitDepth(Image& img);
 // Collapses an RGB(A) image whose color channels are identical into gray(+alpha).
 bool CollapseGrayRGB(Image& img);

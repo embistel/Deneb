@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <libheif/heif.h>
 
+#include <algorithm>
+
 namespace deneb {
 
 namespace {
@@ -61,6 +63,18 @@ bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err)
         }
     }
     CollapseGrayRGB(out);
+    // nclx colour, when the file carries one (ICC-only files stay unspecified and are shown as stored).
+    heif_color_profile_nclx* nclx = nullptr;
+    if (heif_image_handle_get_nclx_color_profile(g.h, &nclx).code == heif_error_Ok && nclx) {
+        out.color.primaries = uint8_t(std::min<uint32_t>(nclx->color_primaries, 255));
+        out.color.transfer = uint8_t(std::min<uint32_t>(nclx->transfer_characteristics, 255));
+        out.color.matrix = uint8_t(std::min<uint32_t>(nclx->matrix_coefficients, 255));
+        out.color.fullRange = nclx->full_range_flag != 0;
+        heif_nclx_color_profile_free(nclx);
+    }
+    heif_content_light_level cll{};
+    if (heif_image_handle_get_content_light_level(g.h, &cll) && cll.max_content_light_level)
+        out.color.peakNits = float(cll.max_content_light_level);
     out.format = "HEIF";
     out.decoder = "libheif";
     out.details = Format("%d-bit", bpp);

@@ -19,6 +19,7 @@ struct ShotOptions {
     double cx = -1, cy = -1;   // image point to centre (default: image centre)
     uint32_t channel = 0;
     bool autoLevels = false, info = false, help = false, copy = false;
+    bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     int roi[4] = {-1, -1, -1, -1};
 };
 

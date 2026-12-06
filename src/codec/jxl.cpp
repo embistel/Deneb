@@ -22,7 +22,7 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
         void* r;
         ~Guard() { JxlDecoderDestroy(d); JxlThreadParallelRunnerDestroy(r); }
     } guard{dec, runner};
-    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
         JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS) {
         err = "JPEG XL: decoder setup failed";
         return false;
@@ -46,6 +46,24 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
             fmt.data_type = isFloat ? JXL_TYPE_FLOAT : type == PixelType::U8 ? JXL_TYPE_UINT8 : JXL_TYPE_UINT16;
             fmt.endianness = JXL_NATIVE_ENDIAN;
             fmt.align = 0;
+        } else if (st == JXL_DEC_COLOR_ENCODING) {
+            // Colour of the pixels libjxl will output (for lossy XYB files not necessarily the original space).
+            // ICC-only files have no encoded profile and stay unspecified (shown as stored).
+            JxlColorEncoding ce{};
+            if (JxlDecoderGetColorAsEncodedProfile(dec, JXL_COLOR_PROFILE_TARGET_DATA, &ce) == JXL_DEC_SUCCESS &&
+                ce.color_space != JXL_COLOR_SPACE_XYB && ce.color_space != JXL_COLOR_SPACE_UNKNOWN) {
+                // JxlPrimaries / JxlTransferFunction use CICP numbers; P3 with a D65 white is Display P3.
+                if (ce.color_space == JXL_COLOR_SPACE_GRAY) out.color.primaries = ColorInfo::kBT709;
+                else if (ce.primaries == JXL_PRIMARIES_SRGB || ce.primaries == JXL_PRIMARIES_2100) out.color.primaries = uint8_t(ce.primaries);
+                else if (ce.primaries == JXL_PRIMARIES_P3)
+                    out.color.primaries = ce.white_point == JXL_WHITE_POINT_DCI ? ColorInfo::kDciP3 : ColorInfo::kDisplayP3;
+                if (ce.transfer_function != JXL_TRANSFER_FUNCTION_GAMMA && uint32_t(ce.transfer_function) <= 255)
+                    out.color.transfer = uint8_t(ce.transfer_function);
+                else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_GAMMA && std::fabs(ce.gamma - 1.0 / 2.2) < 0.01)
+                    out.color.transfer = 4;  // gamma 2.2
+                out.color.matrix = 0;        // RGB
+                if (info.intensity_target > 0 && out.color.IsHdr()) out.color.peakNits = info.intensity_target;
+            }
         } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
             size_t need = 0;
             if (JxlDecoderImageOutBufferSize(dec, &fmt, &need) != JXL_DEC_SUCCESS || need != out.TotalBytes()) {

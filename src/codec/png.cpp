@@ -74,13 +74,29 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
         if (ihdr.color_type == SPNG_COLOR_TYPE_INDEXED) out.details = "palette";
         if (grayType) CollapseGrayRGB(out);
     }
-    // Animated PNG: only the default image was decoded; say so (callers that must not lose data check it).
+    // Chunks before the image data (libspng 0.7 does not expose these):
+    //  acTL  animated PNG: only the default image was decoded; say so (callers that must not lose data check it)
+    //  cICP  CICP colour (PQ/HLG/BT.2020), cLLi / mDCv  content light level / mastering display peak
+    float masteringPeak = 0;
     for (size_t p = 8; p + 8 <= size;) {
         const uint32_t len = ReadBE32(data + p);
-        if (!std::memcmp(data + p + 4, "acTL", 4)) { out.details += out.details.empty() ? "animated" : ", animated"; break; }
-        if (!std::memcmp(data + p + 4, "IDAT", 4) || len > size) break;
+        const uint8_t* type = data + p + 4;
+        if (!std::memcmp(type, "IDAT", 4) || len > size - p - 8) break;
+        const uint8_t* body = data + p + 8;
+        if (!std::memcmp(type, "acTL", 4)) out.details += out.details.empty() ? "animated" : ", animated";
+        else if (!std::memcmp(type, "cICP", 4) && len == 4) {
+            out.color.primaries = body[0];
+            out.color.transfer = body[1];
+            out.color.matrix = body[2];
+            out.color.fullRange = body[3] != 0;
+        } else if (!std::memcmp(type, "cLLi", 4) && len == 8 && ReadBE32(body)) {
+            out.color.peakNits = ReadBE32(body) / 10000.0f;
+        } else if (!std::memcmp(type, "mDCv", 4) && len == 24) {
+            masteringPeak = ReadBE32(body + 16) / 10000.0f;
+        }
         p += size_t(len) + 12;
     }
+    if (out.color.peakNits <= 0 && masteringPeak > 0) out.color.peakNits = masteringPeak;
     out.format = "PNG";
     out.decoder = "libspng";
     return true;

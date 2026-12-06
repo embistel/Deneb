@@ -21,6 +21,10 @@ bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err)
     std::memcpy(out.pixels.data(), rgba, out.TotalBytes());
     std::free(rgba);
     CollapseGrayRGB(out);
+    // Scene-linear, BT.709 primaries (the chromaticities attribute is not read). Not Managed(): EXR files here are
+    // often data (depth, sensor values), so the display stays the min..max / 0..1 window as before.
+    out.color.primaries = ColorInfo::kBT709;
+    out.color.transfer = ColorInfo::kLinear;
     out.format = "OpenEXR";
     out.decoder = "tinyexr";
     return true;

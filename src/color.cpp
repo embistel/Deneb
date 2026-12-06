@@ -1,0 +1,271 @@
+#include "color.h"
+
+#include "util.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace deneb {
+
+namespace {
+// ST 2084 (PQ) constants.
+constexpr float kM1 = 2610.0f / 16384.0f, kM2 = 2523.0f / 4096.0f * 128.0f;
+constexpr float kC1 = 3424.0f / 4096.0f, kC2 = 2413.0f / 4096.0f * 32.0f, kC3 = 2392.0f / 4096.0f * 32.0f;
+
+// Linear RGB -> linear BT.709 RGB (D65), from the CICP primaries; the 4th column holds the source's luminance
+// weights (used by the HLG OOTF).
+const float kFrom2020[3][4] = {
+    {1.6604910f, -0.5876411f, -0.0728499f, 0.2627f},
+    {-0.1245505f, 1.1328999f, -0.0083494f, 0.6780f},
+    {-0.0181508f, -0.1005789f, 1.1187297f, 0.0593f},
+};
+const float kFromP3[3][4] = {
+    {1.2249401f, -0.2249404f, 0.0f, 0.2290f},
+    {-0.0420569f, 1.0420571f, 0.0f, 0.6917f},
+    {-0.0196376f, -0.0786361f, 1.0982735f, 0.0793f},
+};
+
+float HlgInverseOetf(float e)
+{
+    constexpr float a = 0.17883277f, b = 0.28466892f, c = 0.55991073f;
+    e = std::clamp(e, 0.0f, 1.0f);
+    return e <= 0.5f ? e * e / 3.0f : (std::exp((e - c) / a) + b) / 12.0f;
+}
+
+// BT.2390 EETF (no black lift) applied to one luminance-like value in cd/m².
+float Eetf(const ColorTransform& t, float nits)
+{
+    const float e = NitsToPq(nits) / t.srcPeakPq;
+    const float maxLum = t.dstPeakPq / t.srcPeakPq;
+    const float ks = std::max(1.5f * maxLum - 0.5f, 0.0f);
+    float e2 = e;
+    if (e > ks) {
+        const float x = std::min((e - ks) / (1.0f - ks), 1.0f), x2 = x * x, x3 = x2 * x;
+        e2 = (2 * x3 - 3 * x2 + 1) * ks + (x3 - 2 * x2 + x) * (1 - ks) + (-2 * x3 + 3 * x2) * maxLum;
+    }
+    return PqToNits(e2 * t.srcPeakPq);
+}
+
+const char* PrimariesName(uint8_t p)
+{
+    switch (p) {
+    case 1: return "BT.709/sRGB";
+    case 4: return "BT.470M";
+    case 5: return "BT.601 (625)";
+    case 6: case 7: return "BT.601 (525)";
+    case 8: return "generic film";
+    case 9: return "BT.2020";
+    case 10: return "CIE XYZ";
+    case 11: return "DCI-P3";
+    case 12: return "Display P3";
+    case 22: return "EBU 3213";
+    default: return nullptr;
+    }
+}
+
+const char* TransferName(uint8_t t)
+{
+    switch (t) {
+    case 1: case 6: return "BT.709";
+    case 4: return "gamma 2.2";
+    case 5: return "gamma 2.8";
+    case 7: return "SMPTE 240M";
+    case 8: return "linear";
+    case 13: return "sRGB";
+    case 14: case 15: return "BT.2020";
+    case 16: return "PQ (ST 2084)";
+    case 17: return "SMPTE 428";
+    case 18: return "HLG";
+    default: return nullptr;
+    }
+}
+}
+
+float PqToNits(float e)
+{
+    const float p = std::pow(std::clamp(e, 0.0f, 1.0f), 1.0f / kM2);
+    return 10000.0f * std::pow(std::max(p - kC1, 0.0f) / (kC2 - kC3 * p), 1.0f / kM1);
+}
+
+float NitsToPq(float nits)
+{
+    const float p = std::pow(std::clamp(nits / 10000.0f, 0.0f, 1.0f), kM1);
+    return std::pow((kC1 + kC2 * p) / (1.0f + kC3 * p), kM2);
+}
+
+float SrgbToLinear(float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); }
+float LinearToSrgb(float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; }
+
+ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out)
+{
+    ColorTransform t;
+    const ColorInfo& c = img.color;
+    if (!c.Managed()) return t;
+    t.transfer = c.transfer == ColorInfo::kPQ ? SignalTransfer::PQ
+               : c.transfer == ColorInfo::kHLG ? SignalTransfer::HLG
+               : c.transfer == ColorInfo::kLinear ? SignalTransfer::Linear : SignalTransfer::Sdr;
+    if (c.primaries == ColorInfo::kBT2020) std::memcpy(t.csc, kFrom2020, sizeof(t.csc));
+    else if (c.primaries == ColorInfo::kDisplayP3 || c.primaries == ColorInfo::kDciP3) std::memcpy(t.csc, kFromP3, sizeof(t.csc));
+
+    const float sdrWhite = out.hdr ? std::max(out.sdrWhiteNits, 1.0f) : kSdrReferenceWhite;
+    t.scRgb = out.hdr;
+    t.refWhite = t.transfer == SignalTransfer::HLG ? kHlgNominalPeak : sdrWhite;
+    t.dstPeak = out.hdr ? std::max(out.peakNits, sdrWhite) : kSdrReferenceWhite;
+    t.outScale = out.hdr ? 1.0f / kScRgbUnit : 1.0f / t.dstPeak;
+    t.uiScale = out.hdr ? sdrWhite / kScRgbUnit : 1.0f;
+
+    // Source peak: the brightest sample of the image (statistics are computed after decoding), which suits the
+    // tone curve better than signalled metadata (often the 10000 cd/m² container maximum).
+    float maxSignal = 1.0f;
+    bool haveStats = img.statsValid;
+    if (haveStats) {
+        const uint32_t cc = std::min(img.isGray ? 1u : 3u, img.channels);
+        float m = 0;
+        for (uint32_t i = 0; i < cc; ++i) m = std::max(m, img.maxV[i]);
+        maxSignal = img.type == PixelType::F32 ? m : m / float(img.NominalMax());
+    }
+    switch (t.transfer) {
+    case SignalTransfer::PQ:
+        t.srcPeak = haveStats ? PqToNits(maxSignal) : (c.peakNits > 0 ? c.peakNits : 1000.0f);
+        break;
+    case SignalTransfer::HLG:
+        t.srcPeak = t.refWhite * std::pow(HlgInverseOetf(std::min(maxSignal, 1.0f)), t.hlgGamma);
+        break;
+    case SignalTransfer::Linear: t.srcPeak = std::max(maxSignal, 0.0f) * t.refWhite; break;
+    default: t.srcPeak = t.refWhite; break;
+    }
+    t.srcPeak = std::max(t.srcPeak, 1.0f);
+    t.toneMap = t.srcPeak > t.dstPeak * 1.001f;
+    t.srcPeakPq = NitsToPq(t.srcPeak);
+    t.dstPeakPq = NitsToPq(t.dstPeak);
+    return t;
+}
+
+void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3])
+{
+    float nits[3];
+    switch (t.transfer) {
+    case SignalTransfer::PQ:
+        for (int i = 0; i < 3; ++i) nits[i] = PqToNits(in[i]);
+        break;
+    case SignalTransfer::HLG: {
+        float e[3];
+        for (int i = 0; i < 3; ++i) e[i] = HlgInverseOetf(in[i]);
+        const float ys = t.csc[0][3] * e[0] + t.csc[1][3] * e[1] + t.csc[2][3] * e[2];
+        const float s = t.refWhite * std::pow(std::max(ys, 1e-6f), t.hlgGamma - 1.0f);
+        for (int i = 0; i < 3; ++i) nits[i] = e[i] * s;
+        break;
+    }
+    case SignalTransfer::Linear:
+        for (int i = 0; i < 3; ++i) nits[i] = std::max(in[i], 0.0f) * t.refWhite;
+        break;
+    default:
+        for (int i = 0; i < 3; ++i) nits[i] = SrgbToLinear(std::clamp(in[i], 0.0f, 1.0f)) * t.refWhite;
+        break;
+    }
+    float rgb[3];
+    for (int i = 0; i < 3; ++i) rgb[i] = std::max(t.csc[i][0] * nits[0] + t.csc[i][1] * nits[1] + t.csc[i][2] * nits[2], 0.0f);
+    if (t.toneMap) {
+        const float m = std::max({rgb[0], rgb[1], rgb[2]});
+        if (m > 0) {
+            const float k = Eetf(t, m) / m;
+            for (float& v : rgb) v *= k;
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        const float v = rgb[i] * t.outScale;
+        out[i] = t.scRgb ? v : LinearToSrgb(std::clamp(v, 0.0f, 1.0f));
+    }
+}
+
+float DecodeSignal(const ColorTransform& t, float s)
+{
+    switch (t.transfer) {
+    case SignalTransfer::PQ: return PqToNits(s);
+    case SignalTransfer::HLG: return HlgInverseOetf(s);
+    case SignalTransfer::Linear: return std::max(s, 0.0f) * t.refWhite;
+    default: return SrgbToLinear(std::clamp(s, 0.0f, 1.0f)) * t.refWhite;
+    }
+}
+
+ColorTables::ColorTables(const ColorTransform& t, const float lo[3], const float hi[3], uint32_t maxCode) : t_(t), maxCode_(maxCode)
+{
+    // Transfer decode per code value; channels with the same window share one table.
+    for (int c = 0; c < 3; ++c) {
+        int same = -1;
+        for (int k = 0; k < c; ++k)
+            if (lo[k] == lo[c] && hi[k] == hi[c]) same = k;
+        if (same >= 0) { dec_[c] = dec_[same]; continue; }
+        decode_[c].resize(size_t(maxCode) + 1);
+        const float range = hi[c] - lo[c], inv = std::fabs(range) > 1e-20f ? 1.0f / range : 1e20f, l = lo[c];
+        float* d = decode_[c].data();
+        ParallelRange(decode_[c].size(), 4096, [&](size_t b, size_t e) {
+            for (size_t i = b; i < e; ++i) d[i] = DecodeSignal(t_, (float(i) - l) * inv);
+        });
+        dec_[c] = d;
+    }
+    // Tone curve ratio above the knee (below it the EETF is the identity), sampled in a square-root domain.
+    if (t_.toneMap) {
+        const float maxLum = t_.dstPeakPq / t_.srcPeakPq;
+        knee_ = PqToNits(std::max(1.5f * maxLum - 0.5f, 0.0f) * t_.srcPeakPq);
+        const float top = t_.srcPeak * 2.0f;  // BT.2020 -> BT.709 can push a channel past the source peak
+        toneInv_ = 1.0f / std::max(top - knee_, 1.0f);
+        tone_.resize(kTone);
+        for (int i = 0; i < kTone; ++i) {
+            const float u = float(i) / (kTone - 1), m = knee_ + u * u / toneInv_;
+            tone_[i] = Eetf(t_, m) / m;
+        }
+    }
+    enc_.resize(kEnc);
+    for (int i = 0; i < kEnc; ++i) {
+        const float u = float(i) / (kEnc - 1);
+        enc_[i] = uint8_t(std::clamp(LinearToSrgb(u * u), 0.0f, 1.0f) * 255.0f + 0.5f);
+    }
+}
+
+uint32_t ColorTables::MapBGRA(uint32_t r, uint32_t g, uint32_t b) const
+{
+    float nits[3] = {dec_[0][std::min(r, maxCode_)], dec_[1][std::min(g, maxCode_)], dec_[2][std::min(b, maxCode_)]};
+    if (t_.transfer == SignalTransfer::HLG) {
+        const float ys = t_.csc[0][3] * nits[0] + t_.csc[1][3] * nits[1] + t_.csc[2][3] * nits[2];
+        const float s = t_.refWhite * std::pow(std::max(ys, 1e-6f), t_.hlgGamma - 1.0f);
+        for (float& v : nits) v *= s;
+    }
+    float rgb[3];
+    for (int i = 0; i < 3; ++i) rgb[i] = std::max(t_.csc[i][0] * nits[0] + t_.csc[i][1] * nits[1] + t_.csc[i][2] * nits[2], 0.0f);
+    float scale = t_.outScale;
+    if (t_.toneMap) {
+        const float m = std::max({rgb[0], rgb[1], rgb[2]});
+        if (m > knee_) {
+            const float x = std::min(std::sqrt((m - knee_) * toneInv_), 1.0f) * (kTone - 1);
+            const int i = std::min(int(x), kTone - 2);
+            const float f = x - float(i);
+            scale *= tone_[i] + (tone_[i + 1] - tone_[i]) * f;
+        }
+    }
+    auto enc = [&](float v) { return uint32_t(enc_[int(std::sqrt(std::clamp(v * scale, 0.0f, 1.0f)) * (kEnc - 1) + 0.5f)]); };
+    return 0xFF000000u | (enc(rgb[0]) << 16) | (enc(rgb[1]) << 8) | enc(rgb[2]);
+}
+
+std::string ColorDescription(const ColorInfo& c)
+{
+    if (c.primaries == ColorInfo::kUnspecified && c.transfer == ColorInfo::kUnspecified) return "unspecified (shown as stored)";
+    const char* p = PrimariesName(c.primaries);
+    const char* t = TransferName(c.transfer);
+    std::string s = p ? p : c.primaries == ColorInfo::kUnspecified ? "primaries unspecified" : Format("primaries %u", c.primaries);
+    s += ", ";
+    s += t ? t : c.transfer == ColorInfo::kUnspecified ? "transfer unspecified" : Format("transfer %u", c.transfer);
+    if (c.peakNits > 0) s += Format(", signalled peak %.0f cd/m\xC2\xB2", c.peakNits);
+    return s;
+}
+
+std::string ColorShortName(const ColorInfo& c)
+{
+    if (c.transfer == ColorInfo::kPQ) return "HDR PQ";
+    if (c.transfer == ColorInfo::kHLG) return "HDR HLG";
+    if (c.primaries == ColorInfo::kBT2020) return "BT.2020";
+    return {};
+}
+
+} // namespace deneb

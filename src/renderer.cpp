@@ -30,8 +30,20 @@ struct alignas(16) Constants {
     float alphaMax;
     float gridMinZoom;
     float pad[2];
+    // Colour transform (PQ / HLG / BT.2020 images), see color.h.
+    float csc[3][4];
+    uint32_t transfer;
+    uint32_t output;
+    float refWhite;
+    float outScale;
+    float srcPeakPq;
+    float dstPeakPq;
+    uint32_t toneMap;
+    float hlgGamma;
+    float uiScale;
+    float pad2[3];
 };
-static_assert(sizeof(Constants) == 144, "constant buffer layout must match image.hlsl");
+static_assert(sizeof(Constants) == 240, "constant buffer layout must match image.hlsl");
 
 DXGI_FORMAT TextureFormat(PixelType t, uint32_t ch)
 {
@@ -393,6 +405,18 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
     c.glyphLod = std::max(0.0f, std::log2(glyphBoxPx_ / std::max(1.0f, text.height)));
     c.alphaMax = float(img.NominalMax());
     c.gridMinZoom = 8.0f;
+    // PQ / HLG / BT.2020: tone-mapped / gamut-converted in the shader. Everything else keeps transfer 0 (as stored).
+    const ColorTransform ct = v.colorManage ? MakeColorTransform(img, output_) : ColorTransform{};
+    std::memcpy(c.csc, ct.csc, sizeof(c.csc));
+    c.transfer = uint32_t(ct.transfer);
+    c.output = output_.hdr ? 1u : 0u;
+    c.refWhite = ct.refWhite;
+    c.outScale = ct.outScale;
+    c.srcPeakPq = ct.srcPeakPq;
+    c.dstPeakPq = ct.dstPeakPq;
+    c.toneMap = ct.toneMap ? 1u : 0u;
+    c.hlgGamma = ct.hlgGamma;
+    c.uiScale = output_.hdr ? output_.sdrWhiteNits / kScRgbUnit : 1.0f;
 
     for (GpuTile& t : gpu.tiles) {
         const double sx0 = v.originX + t.x * v.zoom, sy0 = v.originY + t.y * v.zoom;
