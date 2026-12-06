@@ -89,6 +89,7 @@ private:
     void SetInfo(bool on);
     void SetBackground(Background b);
     void SetWheelStep(double step);
+    void SetGpuDecode(bool on);
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
     void SyncWindowMenu();

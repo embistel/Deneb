@@ -1,5 +1,7 @@
 #include "codec/nvj2k.h"
 
+#include "codec/gpuload.h"
+
 #include <windows.h>
 
 #include <algorithm>
@@ -77,6 +79,9 @@ void InitThread()
     g_initMs = NowMs() - t0;
     Log("nvJPEG2000 ready on %s in %.1f ms", prop.name, g_initMs);
     SetState(State::Ready, Format("%s, init %.0f ms", prop.name, g_initMs));
+    // Watch the GPU's load from now on: while other programs keep it busy, decodes may go to the CPU.
+    char bus[32] = {};
+    gpuload::Start(cudaDeviceGetPCIBusId(bus, int(sizeof(bus)), 0) == cudaSuccess ? bus : nullptr);
 }
 
 bool Reserve(void*& p, size_t& cap, size_t need, bool pinned)
@@ -198,8 +203,9 @@ bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, cons
         err = "nvJPEG2000: CUDA error";
         return false;
     }
-    if (abandoned()) return false;
     const double tGpu = NowMs();
+    gpuload::AddOwnGpuMs(tGpu - t0);  // not counted as other programs' load
+    if (abandoned()) return false;
     out.Allocate(w, h, nc, wide ? PixelType::U16 : PixelType::U8, prec);
     const uint8_t* src = s.pinned;
     if (out.channels == outComps) {

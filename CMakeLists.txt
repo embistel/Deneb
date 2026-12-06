@@ -87,6 +87,7 @@ add_library(deneb_core STATIC
     src/codec/decompress.cpp
     src/codec/jpeg2000.cpp
     src/codec/nvj2k.cpp
+    src/codec/gpuload.cpp
     src/codec/jpeg.cpp
     src/codec/png.cpp
     src/codec/tiff.cpp

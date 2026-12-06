@@ -2,6 +2,7 @@
 
 #include "clipboard.h"
 #include "codec/codec.h"
+#include "codec/gpuload.h"
 #include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "gdiview.h"
@@ -32,6 +33,7 @@ constexpr UINT IDM_FILTER = 0x1000;      // + 16 * ZoomFilter
 constexpr UINT IDM_GRID = 0x1100;
 constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
+constexpr UINT IDM_GPU_DECODE = 0x1130;
 constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
 constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
@@ -134,6 +136,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     showInfo_ = settings_.info;
     background_ = settings_.background;
     wheelStep_ = settings_.wheelStep;
+    loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
@@ -240,6 +243,7 @@ void App::OnDeviceReady(bool ok)
 
 void App::WarmUpJpeg2000()
 {
+    if (!settings_.gpuDecode) return;  // GPU decode off: CUDA never starts (no context, no GPU memory)
     if (!currentPath_.empty() && IsJpeg2000Name(currentPath_)) { nvj2k::StartInit(); return; }
     for (const auto& f : files_)
         if (IsJpeg2000Name(f)) { nvj2k::StartInit(); return; }
@@ -305,7 +309,7 @@ void App::OpenPath(const std::wstring& path)
     wchar_t full[MAX_PATH * 4];
     DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr);
     const std::wstring p = n ? std::wstring(full, n) : path;
-    if (swapReady_ && IsJpeg2000Name(p)) nvj2k::StartInit();
+    if (swapReady_ && settings_.gpuDecode && IsJpeg2000Name(p)) nvj2k::StartInit();
     StopAnimation();
     files_ = {p};
     index_ = 0;
@@ -1047,7 +1051,12 @@ std::wstring App::InfoText() const
     }
     swprintf(buf, 512, L"GPU       %hs\n", renderer_.AdapterName().c_str());
     s += buf;
-    s += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
+    if (!settings_.gpuDecode) {
+        s += L"J2K GPU   off (Config > GPU decode)\n";
+    } else {
+        s += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
+        if (const std::string load = gpuload::StatusText(); !load.empty()) s += L"J2K load  " + W(load) + L"\n";
+    }
     swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
     s += buf;
     swprintf(buf, 512, L"Startup   first frame %.0f ms after launch", firstPaintMs_);
@@ -1319,6 +1328,16 @@ void App::SetWheelStep(double step)
     Toast(L"Wheel zoom: " + label, 1100);
 }
 
+void App::SetGpuDecode(bool on)
+{
+    settings_.gpuDecode = on;
+    loader_.SetGpuDecode(on);
+    Remember(L"gpu-decode");
+    if (on && swapReady_) WarmUpJpeg2000();
+    Toast(on ? L"GPU decode on (CPU while other programs keep the GPU busy)" : L"GPU decode off: JPEG 2000 on the CPU", 1500);
+    Invalidate();
+}
+
 // Preferences stick as soon as they change, from a key or the menu; only the changed key is written.
 void App::Remember(const wchar_t* key)
 {
@@ -1354,6 +1373,8 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_STRING, IDM_VALUES, L"Pixel &values\tV");
     AppendMenuW(configMenu_, MF_STRING, IDM_INFO, L"&Info panel\tI");
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
+    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(configMenu_, MF_STRING, IDM_GPU_DECODE, L"GPU &decode (JPEG 2000)");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sys, MF_STRING, IDM_FIT, L"Fi&t to window\tF");
     AppendMenuW(sys, MF_STRING, IDM_RESET_ZOOM, L"Reset &zoom\t0");
@@ -1379,6 +1400,10 @@ void App::SyncWindowMenu()
     CheckMenuItem(configMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
         IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
+    CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
+    // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
+    const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
+    EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
 }
 
 bool App::OnWindowMenu(UINT id)
@@ -1387,6 +1412,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_GRID) SetGrid(!view_.grid);
     else if (id == IDM_VALUES) SetValues(!view_.values);
     else if (id == IDM_INFO) SetInfo(!showInfo_);
+    else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
     else if (id == IDM_FIT) OnKey('F');
