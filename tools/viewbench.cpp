@@ -9,6 +9,8 @@
 //   deneb-viewbench --cmd "<command line>" --color magenta [--kill a.exe,b.exe] [--timeout 15000]
 //                   [--nav N --key next|right|space --dwell 1200 --colors magenta,green,cyan]
 //                   [--aumid <AppUserModelID> | --progid <file-type class>  --file <path>] [--snap fail.bmp] [--snap-ok seen.bmp] [--min-cells 4]
+//                   [--keep]   leave the viewer running afterwards (the caller closes it, e.g. a viewer that treats
+//                              being terminated as a crash)
 //
 // Prints one JSON line. A black window covers the primary monitor while it runs, so nothing else on
 // the screen can look like a marker and the viewer opens in front of a known background.
@@ -356,6 +358,7 @@ int wmain(int argc, wchar_t** argv)
     std::wstring cmd, aumid, progId, file, colorName = L"magenta", key = L"next", colorsArg = L"magenta,green,cyan", snap, snapOk;
     std::vector<std::wstring> kill;
     int timeout = 15000, nav = 0, dwell = 1200, minCells = 4, acceptDialogs = 0;
+    bool keep = false;
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
         auto next = [&]() -> std::wstring { return i + 1 < argc ? argv[++i] : L""; };
@@ -374,6 +377,7 @@ int wmain(int argc, wchar_t** argv)
         else if (a == L"--snap-ok") snapOk = next();
         else if (a == L"--min-cells") minCells = _wtoi(next().c_str());
         else if (a == L"--accept-dialogs") acceptDialogs = _wtoi(next().c_str());
+        else if (a == L"--keep") keep = true;
     }
     const Color* color = FindColor(colorName);
     std::vector<const Color*> cycle;
@@ -522,8 +526,11 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    if (proc) { TerminateProcess(proc, 0); WaitForSingleObject(proc, 5000); CloseHandle(proc); }
-    KillByName(kill);
+    if (proc) {
+        if (!keep) { TerminateProcess(proc, 0); WaitForSingleObject(proc, 5000); }
+        CloseHandle(proc);
+    }
+    if (!keep) KillByName(kill);
     PostThreadMessageW(g_backdropThread, WM_QUIT, 0, 0);
     ui.join();
 

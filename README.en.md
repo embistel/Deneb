@@ -34,6 +34,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 | Viewer | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF rotated | 45 MP EXIF thumbnail |
 |---|---|---|---|---|---|---|---|---|
 | **Deneb 1.2.0** | **182** | **210** | **209** | **317** | **409** | **275** | **279** | **319** |
+| Glide (Speed Boost) | 506 | 550 | 599 | 735 | 982 | 638 | 776 | 640 |
 | IrfanView 4.76 | 475 | 666 | 743 | 975 | 1899 | 814 | 1335 | 925 |
 | JPEGView 1.3.46 | 477 | 707 | 854 | 1066 | 1595 | 958 | 775 | 1077 |
 | HoneyView 5.53 | 737 | 879 | 894 | 1035 | 1896 | 1062 | 942 | 840 |
@@ -44,27 +45,31 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 | qView 7.1 | 1108 | 1375 | 1539 | 2017 | 2429 | 1589 | 1705 | 1860 |
 | nomacs 3.22.5 | 1208 | 1452 | 1592 | 2021 | 2551 | 1695 | 1565 | 1927 |
 | ImageGlass 10.0.6 | 1681 | 1613 | 1765 | 1714 | 1678 | 1809 | 1727 | 1561 |
+| Glide 5.2.9 | 1970 | 1934 | 1962 | 1873 | 2023 | 2306 | 2251 | 1874 |
 | Windows Photo Viewer | 2121 | 2310 | 2381 | 2773 | 3952 | 2481 | 2874 | 2853 |
 
 </details>
 
 - **Method**: `tools/viewbench` launches the viewer and captures the screen itself with DXGI Desktop Duplication. It times the first frame showing a colour marker placed in the middle of the photo, so window position, size and zoom don't matter.
-- **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Files were in the disk cache. Every viewer ran with default settings and was started fresh for each run.
+- **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Files were in the disk cache. Every viewer ran with default settings and was started fresh for each run (Glide: see below).
 - **First visible frame** counts. Viewers that show an EXIF thumbnail or a low-resolution preview first are timed at that point; Deneb also shows a 1/8 preview first for progressive JPEGs.
 - Other viewers ran 8–9 times each; Deneb 1.2.0 ran 3 times in a separate session. Deneb 1.1.0, measured in both sessions, was about 10% slower in the later one, so if anything the comparison favours the other viewers.
 - IrfanView 4.76 (64-bit) was added later and ran 5 times. JPEGView, measured again in that session, came within -16% to +8% of the table values.
 - QuickView 6.59.2.1 ran 5 times in another later session. JPEGView, measured again there, came within -15% to +15% of the table values.
+- Glide 5.2.9 ran 5 times in yet another session. JPEGView, measured again there, came within -14% to -1% of the table values. **Glide 5.2.9** is a fresh start each time with Speed Boost off; **Glide (Speed Boost)** is Glide's default, where a Glide process left running in the background opens the file. Glide stops opening a file if it is terminated while decoding it (crash protection), so unlike the other viewers it was closed with WM_CLOSE after each run. Deneb, measured in the same session, was 2.1–3.2× faster than Glide even with Speed Boost.
 - The test photos are made from three CC0 photos from Wikimedia Commons (`tools/make_benchset.py`). The Windows Photos app is left out: started from a script, it brings up the app chooser.
 
 ## Compared with other viewers (JPEG XL)
 
-All three viewers decode JPEG XL on the CPU with multi-threaded libjxl. Time from launch to the image being visible on screen (median, ms, lower is better).
+All of them decode JPEG XL on the CPU with libjxl (Glide uses libjxl 0.13). Time from launch to the image being visible on screen (median, ms, lower is better).
 
 | Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless |
 |---|---|---|---|---|---|---|
 | **Deneb 1.2.0** | **174** | **284** | **430** | **666** | **545** | **1766** |
+| Glide (Speed Boost) | 598 | 712 | 942 | 1577 | 885 | 2338 |
 | QuickView 6.59 | 1215 | 1286 | 1527 | 1922 | 1320 | 3500 |
 | qView 7.1 | 1388 | 1687 | 1919 | 2553 | 2037 | 5204 |
+| Glide 5.2.9 | 2436 | 2438 | 2169 | 2283 | 2241 | 3110 |
 
 Memory with the 100 MP file open (MB):
 
@@ -73,11 +78,12 @@ Memory with the 100 MP file open (MB):
 | **Deneb 1.2.0** | 858 | 858 | 414 | 1661 | 858 | 406 |
 | QuickView 6.59 | 1132 | 508 | 207 | 2102 | 588 | 161 |
 | qView 7.1 | 3006 | 830 | – | 4132 | 931 | – |
+| Glide 5.2.9 | 1774 | 593 | 67 | 1945 | 581 | 67 |
 
 - **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless set is a 20 MP and a 100 MP file (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
-- **Time**: measured with `tools/viewbench`, as for JPEG, in two sessions (Deneb + qView, Deneb + QuickView), 5 runs each. Deneb's values are the median of its 10 runs across both.
-- **Memory** (`tools/viewmem.py`, median of 3): peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled after the image is up (8–12 s after launch); GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters.
-- QuickView and qView take 1.2–1.4 s even at 2 MP, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection as well as on the GPU, so once the image is shown it uses more memory than QuickView.
+- **Time**: measured with `tools/viewbench`, as for JPEG, in two sessions (Deneb + qView, Deneb + QuickView), 5 runs each. Deneb's values are the median of its 10 runs across both. Glide ran 5 times in two more sessions (fresh start, Speed Boost), each with Deneb. Deneb came within -10% to +21% of the table values there; comparing values from the same session, Deneb was 1.7–12× faster than a freshly started Glide and 1.5–2.8× faster than Glide with Speed Boost.
+- **Memory** (`tools/viewmem.py`, median of 3): peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled after the image is up (8–12 s after launch); GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters. Glide was measured from a fresh start.
+- QuickView and qView take 1.2–1.4 s even at 2 MP, and Glide 2.4 s, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection as well as on the GPU, so once the image is shown it uses more memory than QuickView and Glide.
 
 ## Features
 

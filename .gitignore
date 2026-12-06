@@ -6,3 +6,4 @@
 *.user
 *.aps
 CMakeUserPresets.json
+__pycache__/

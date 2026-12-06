@@ -47,6 +47,14 @@ VIEWERS = {
     "IrfanView": dict(exe=os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "IrfanView", "i_view64.exe"),
                       kill=["i_view64.exe"], key="next"),
     "QuickView": dict(exe=os.path.join(V, "quickview", "QuickView.exe"), kill=["QuickView.exe"], key="right"),
+    # Glide treats being terminated while it decodes (it prefetches the rest of the folder) as a crash: such
+    # files get quarantined and it falls back to a "safe start". So it is never killed: its window is closed
+    # (WM_CLOSE) after each run. Cold start: Speed Boost off, the process exits on close.
+    "Glide": dict(exe=os.path.join(V, "glide", "Glide.exe"), kill=["Glide.exe"], key="right", keep=True, speed_boost=False),
+    # Speed Boost (Glide's default): a resident Glide.exe stays in standby after its window closes and opens the
+    # next file when Glide.exe is launched again. Closing the window puts it back in standby.
+    "Glide-boost": dict(exe=os.path.join(V, "glide", "Glide.exe"), kill=[], key="right", keep=True, speed_boost=True,
+                        standby="Glide.exe"),
     # Windows Photo Viewer takes the rest of the command line as the path: no quotes.
     "PhotoViewer": dict(cmd='rundll32.exe "C:\\Program Files\\Windows Photo Viewer\\PhotoViewer.dll", ImageView_Fullscreen',
                         kill=[], key="right", quote=False),
@@ -56,7 +64,7 @@ VIEWERS = {
 # The Photos app is defined but left out: started from a script it either times out (ActivateForFile)
 # or brings up the "how do you want to open this" chooser, so there is no fair way to time it.
 DEFAULT_SET = ["Deneb", "HoneyView", "JPEGView", "FastStone", "XnViewMP", "ImageGlass", "qView", "nomacs", "Imagine",
-               "IrfanView", "QuickView", "PhotoViewer"]
+               "IrfanView", "QuickView", "Glide", "Glide-boost", "PhotoViewer"]
 OPEN_FILES = ["web_2mp.jpg", "photo_12mp.jpg", "photo_20mp.jpg", "photo_45mp.jpg", "photo_45mp_prog.jpg",
               "photo_20mp_444.jpg", "photo_20mp_rot6.jpg", "photo_45mp_thumb.jpg"]
 
@@ -76,6 +84,8 @@ def harness_args(viewer, path, color="magenta", extra=()):
         args += ["--cmd", f'{base} "{path}"' if v.get("quote", True) else f"{base} {path}"]
     if v["kill"]:
         args += ["--kill", ",".join(v["kill"])]
+    if v.get("keep"):
+        args += ["--keep"]
     return args + list(extra)
 
 
@@ -91,6 +101,99 @@ def run(args, timeout=90):
         return {"error": line[:200]}
 
 
+STANDBY_WARMUP = 10.0  # seconds a freshly started resident gets before the first timed run
+WM_CLOSE = 0x0010
+
+
+def procs(image):
+    import psutil
+    return [p for p in psutil.process_iter(["name"]) if (p.info["name"] or "").lower() == image.lower()]
+
+
+def top_windows(image):
+    """Visible, non-minimised, unowned top-level windows of the processes with this image name."""
+    import ctypes
+    import ctypes.wintypes as wt
+    user32 = ctypes.windll.user32
+    pids = {p.pid for p in procs(image)}
+    found = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def cb(hwnd, _):
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd) and not user32.GetWindow(hwnd, 4):
+            found.append(hwnd)  # GW_OWNER (4) == 0
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return found
+
+
+def close_windows(image, wait_exit, timeout=15.0):
+    """Closes the viewer the way a person does (WM_CLOSE), then waits for the windows to go, or with
+    wait_exit for the processes to end. Kills only as a last resort and says so."""
+    import ctypes
+    for h in top_windows(image):
+        ctypes.windll.user32.PostMessageW(h, WM_CLOSE, 0, 0)
+    deadline = time.time() + timeout
+    while time.time() < deadline and (procs(image) if wait_exit else top_windows(image)):
+        time.sleep(0.1)
+    left = procs(image) if wait_exit else []
+    if left:
+        print(f"  ({image} did not exit after WM_CLOSE: killed)", flush=True)
+        for p in left:
+            p.kill()
+        time.sleep(0.5)
+    time.sleep(1.0)
+
+
+def glide_speed_boost(exe, on):
+    """Sets Glide's Speed Boost in the portable settings file (only while Glide is not running)."""
+    path = os.path.join(os.path.dirname(exe), "glide.settings.json")
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8-sig") as fh:
+        d = json.load(fh)
+    if d.get("SpeedBoostEnabled") == on:
+        return
+    close_windows(os.path.basename(exe), wait_exit=True)
+    for p in procs(os.path.basename(exe)):  # a resident in standby has no window to close
+        p.kill()
+        time.sleep(0.5)
+    d["SpeedBoostEnabled"] = on
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, indent=2)
+
+
+def prepare(name):
+    v = VIEWERS[name]
+    image = os.path.basename(v.get("exe", ""))
+    if "speed_boost" in v:
+        glide_speed_boost(v["exe"], v["speed_boost"])
+    if v.get("keep") and not v.get("standby") and procs(image):
+        close_windows(image, wait_exit=True)  # cold start: nothing of the viewer left running
+    if v.get("standby") and not procs(v["standby"]):
+        subprocess.Popen([v["exe"], "--background"])
+        time.sleep(STANDBY_WARMUP)
+
+
+def finish(name):
+    v = VIEWERS[name]
+    if v.get("standby"):
+        close_windows(v["standby"], wait_exit=False)  # back to standby
+    elif v.get("keep"):
+        close_windows(os.path.basename(v["exe"]), wait_exit=True)
+
+
+def run_viewer(name, args, timeout=90):
+    prepare(name)
+    try:
+        return run(args, timeout)
+    finally:
+        finish(name)
+
+
 def viewers_arg(s):
     names = s.split(",") if s else DEFAULT_SET
     for n in names:
@@ -104,7 +207,7 @@ def cmd_probe(a):
     os.makedirs(out, exist_ok=True)
     f = os.path.join(BENCH, "photos", "open", a.file)
     for name in viewers_arg(a.viewers):
-        r = run(harness_args(name, f, extra=["--timeout", "15000", "--snap", os.path.join(out, f"{name}_fail.bmp"),
+        r = run_viewer(name, harness_args(name, f, extra=["--timeout", "15000", "--snap", os.path.join(out, f"{name}_fail.bmp"),
                                               "--snap-ok", os.path.join(out, f"{name}_ok.bmp")]))
         print(f"{name:12s} {json.dumps(r)}", flush=True)
         time.sleep(1.0)
@@ -117,7 +220,7 @@ def cmd_setup(a):
     os.makedirs(out, exist_ok=True)
     f = os.path.join(BENCH, "photos", "open", a.file)
     for name in viewers_arg(a.viewers):
-        r = run(harness_args(name, f, extra=["--timeout", "25000", "--accept-dialogs", "6",
+        r = run_viewer(name, harness_args(name, f, extra=["--timeout", "25000", "--accept-dialogs", "6",
                                               "--snap", os.path.join(out, f"{name}_setup_fail.bmp")]))
         print(f"{name:12s} {json.dumps(r)}", flush=True)
         time.sleep(1.0)
@@ -138,7 +241,7 @@ def cmd_open(a):
             order = names[r % len(names):] + names[:r % len(names)]
             for fname in files:
                 for name in order:
-                    res = run(harness_args(name, os.path.join(BENCH, "photos", "open", fname), extra=["--timeout", "20000"]))
+                    res = run_viewer(name, harness_args(name, os.path.join(BENCH, "photos", "open", fname), extra=["--timeout", "20000"]))
                     w.writerow([time.strftime("%H:%M:%S"), r, name, fname, res.get("visible_ms", -1), res.get("window_ms", -1),
                                 res.get("launch_ms", -1), res.get("error", "")])
                     fh.flush()
@@ -162,7 +265,7 @@ def cmd_nav(a):
             for name in order:
                 extra = ["--timeout", "20000", "--nav", str(a.steps), "--key", VIEWERS[name]["key"], "--dwell", str(a.dwell),
                          "--colors", "magenta,green,cyan"]
-                res = run(harness_args(name, first, extra=extra), timeout=120)
+                res = run_viewer(name, harness_args(name, first, extra=extra), timeout=120)
                 steps = res.get("nav_ms", [])
                 for i, ms in enumerate(steps):
                     w.writerow([time.strftime("%H:%M:%S"), r, name, a.dwell, i + 1, ms, res.get("visible_ms", -1)])

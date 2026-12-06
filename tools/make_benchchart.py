@@ -3,8 +3,9 @@
     python tools/make_benchchart.py
 
 Reads build/bench/results/open.csv (all viewers), open_dev.csv (the Deneb build under test, viewer
-"Deneb-dev", shown as Deneb 1.2.0), open_irfan.csv (IrfanView) and open_quickview.csv (QuickView),
-the last two measured later. Writes docs/images/bench-jpeg-{light,dark}.svg and prints the
+"Deneb-dev", shown as Deneb 1.2.0), open_irfan.csv (IrfanView), open_quickview.csv (QuickView),
+open_glide.csv (Glide, cold start) and open_glide_boost.csv (Glide with Speed Boost: its resident process
+opens the file), the last four measured later. Writes docs/images/bench-jpeg-{light,dark}.svg and prints the
 Markdown tables. Medians of launch -> image visible, in ms.
 """
 import csv
@@ -21,6 +22,8 @@ NAMES = {
     "HoneyView": "HoneyView 5.53",
     "IrfanView": "IrfanView 4.76",
     "QuickView": "QuickView 6.59",
+    "Glide": "Glide 5.2.9",
+    "Glide-boost": "Glide (Speed Boost)",
     "Imagine": "Imagine 2.6.5",
     "FastStone": "FastStone 8.0",
     "XnViewMP": "XnView MP 1.12.3",
@@ -38,6 +41,8 @@ rows = [r for r in csv.DictReader(open(os.path.join(RES, "open.csv"))) if r["vie
 rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_dev.csv"))) if r["viewer"] == "Deneb-dev"]
 rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_irfan.csv"))) if r["viewer"] == "IrfanView"]
 rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_quickview.csv"))) if r["viewer"] == "QuickView"]
+rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_glide.csv"))) if r["viewer"] == "Glide"]
+rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_glide_boost.csv"))) if r["viewer"] == "Glide-boost"]
 med = {}
 for v in NAMES:
     for f in FILES:
@@ -64,7 +69,7 @@ def svg(theme):
     panel_w = (W - label_w - 2 * gap - 8) / 3
     scale_max = 3000.0
     plot_w = panel_w - 48
-    H = top + row * len(order) + 44
+    H = top + row * len(order) + 66
     font = "font-family=\"Segoe UI, -apple-system, Helvetica, Arial, sans-serif\""
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" {font}>']
     o.append(f'<title>JPEG open time by image viewer: launch to image on screen, median ms</title>')
@@ -92,6 +97,8 @@ def svg(theme):
             o.append(bar(x0 + 0.5, y, w, bh, 4, t["accent"] if v == "Deneb-dev" else t["other"]))
             weight = "600" if v == "Deneb-dev" else "400"
             o.append(f'<text x="{x0 + w + 6:.1f}" y="{y + bh / 2 + 4.5:.1f}" font-size="12" font-weight="{weight}" fill="{t["ink"]}">{ms:.0f}</text>')
+    o.append(f'<text x="0" y="{H - 6}" font-size="12" fill="{t["ink2"]}">Glide (Speed Boost): opened by Glide\'s resident '
+             f'background process. Every other viewer, Glide 5.2.9 included, was started fresh for each launch.</text>')
     o.append("</svg>")
     return "\n".join(o)
 

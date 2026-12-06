@@ -1,6 +1,6 @@
 """Memory use of image viewers after opening one file (the JPEG XL set from tools/make_jxlset.py).
 
-    python tools/viewmem.py [--viewers Deneb,qView,QuickView] [--files jxl_2mp,jxl_100mp] [--runs 3] [--wait 10]
+    python tools/viewmem.py [--viewers Deneb,qView,QuickView,Glide] [--files jxl_2mp,jxl_100mp] [--runs 3] [--wait 10]
 
 Per run: launch the viewer on the file, wait, sample, then kill it. Results are appended to
 build/bench/results/mem.csv.
@@ -19,6 +19,8 @@ import time
 
 import psutil
 
+import viewbench  # same folder: Glide's graceful close and Speed Boost switch
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JXL = os.path.join(ROOT, "build", "bench", "photos", "jxl")
 V = os.path.join(ROOT, "build", "bench", "viewers")
@@ -26,8 +28,11 @@ VIEWERS = {
     "Deneb": os.path.join(os.environ["LOCALAPPDATA"], "Programs", "Deneb", "Deneb.exe"),
     "qView": os.path.join(V, "qview", "qView", "qView.exe"),
     "QuickView": os.path.join(V, "quickview", "QuickView.exe"),
+    "Glide": os.path.join(V, "glide", "Glide.exe"),
 }
 MB = 1024 * 1024
+# Viewers closed with WM_CLOSE instead of being killed (Glide quarantines files when terminated mid-decode).
+GRACEFUL = {"Glide"}
 
 
 def kill_all(exe):
@@ -75,6 +80,9 @@ def main():
                 path = os.path.join(JXL, f, f + ".jxl")
                 for v in (viewers if r % 2 == 0 else viewers[::-1]):
                     exe = VIEWERS[v]
+                    if v in GRACEFUL:
+                        viewbench.glide_speed_boost(exe, False)  # cold start, exits on close
+                        viewbench.close_windows(os.path.basename(exe), wait_exit=True)
                     kill_all(exe)
                     proc = subprocess.Popen([exe, path])
                     p = psutil.Process(proc.pid)
@@ -88,6 +96,8 @@ def main():
                     fh.flush()
                     rows.append(row)
                     print(f"[{r + 1}/{a.runs}] {v:10s} {f:14s} peak {row[3]:6.0f}  shown {row[5]:6.0f}  gpu {gd:6.0f} MB", flush=True)
+                    if v in GRACEFUL:
+                        viewbench.close_windows(os.path.basename(exe), wait_exit=True)
                     kill_all(exe)
     print("\nmedian MB: peak private / private after the image is shown / GPU dedicated")
     for v in viewers:
