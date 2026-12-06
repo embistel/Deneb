@@ -654,7 +654,10 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
             else ZoomStep(dir, p.x, p.y);
         }
     } else if (image_) {
-        const double perDelta = ctrl ? kFineCtrlLog2PerDelta : kFineLog2PerDelta;
+        // Ctrl holds for the rest of the gesture: if a pinch's Ctrl flag goes missing on some messages, the rate
+        // still does not alternate between the two.
+        fineCtrl_ = (fineCtrl_ && !newGesture) || ctrl;
+        const double perDelta = fineCtrl_ ? kFineCtrlLog2PerDelta : kFineLog2PerDelta;
         // The anchor is kept, per axis, while it is still under the cursor (within the rounding). It is taken anew
         // when something else moved the view: edge clamping or centring, a pan, another image, the cursor.
         const double ix = (p.x - view_.originX) / view_.zoom, iy = (p.y - view_.originY) / view_.zoom;
@@ -681,7 +684,7 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
             }
         }
         // Same limits as notches: the ladder's ends (a zoom-out never jumps in when fit is below 1/64), Ctrl: all.
-        z = ctrl ? std::clamp(z, kMinZoom, kMaxZoom) : std::clamp(z, std::min(cur, kLadder[0]), kLadder[std::size(kLadder) - 1]);
+        z = fineCtrl_ ? std::clamp(z, kMinZoom, kMaxZoom) : std::clamp(z, std::min(cur, kLadder[0]), kLadder[std::size(kLadder) - 1]);
         if (z != cur) {
             view_.zoom = z;
             view_.originX = p.x - fineIx_ * z;
@@ -693,7 +696,7 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
     }
     if (LogEnabled() && image_)
         Log("wheel %+d%s %s: zoom %.4f -> %.4f, image point under the cursor (%.2f, %.2f)", delta, ctrl ? " ctrl" : "",
-            fine ? "fine" : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
+            fine ? (fineCtrl_ ? "fine/ctrl-rate" : "fine") : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
 }
 
 void App::ResetLevels()

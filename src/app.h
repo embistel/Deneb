@@ -118,6 +118,7 @@ private:
     POINT fineCursor_{-1, -1};
     double fineIx_ = 0, fineIy_ = 0;      // image point a fine zoom keeps under the cursor
     double fineDetent_ = 0;               // wheel units spent at 100%
+    bool fineCtrl_ = false;               // the gesture zooms at the Ctrl rate
     double navStartMs_ = 0;
 
     std::wstring toast_;
