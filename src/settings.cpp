@@ -13,7 +13,7 @@ namespace {
 const wchar_t* const kSection = L"View";
 const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell"};
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
-const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"background"};
+const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"background", L"wheel-zoom"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -45,6 +45,16 @@ bool Lookup(const wchar_t* const (&names)[N], const std::wstring& v, uint32_t& o
     for (size_t i = 0; i < N; ++i)
         if (Is(v, names[i])) { out = uint32_t(i); return true; }
     return false;
+}
+
+// "levels" (the zoom ladder) or a factor per notch, 1.01..4 ("1.25", "x1.25"); anything else keeps the old value.
+void ParseWheelStep(const std::wstring& v, double& out)
+{
+    if (Is(v, L"levels")) { out = 0; return; }
+    const wchar_t* s = v.c_str() + (!v.empty() && (v[0] == L'x' || v[0] == L'X') ? 1 : 0);
+    wchar_t* end = nullptr;
+    const double f = wcstod(s, &end);
+    if (end != s && *end == 0 && f >= 1.01 && f <= 4) out = f;
 }
 
 void ParseBool(const std::wstring& v, bool& out)
@@ -98,6 +108,7 @@ void Settings::Load()
         else if (Is(key, L"values")) ParseBool(value, values);
         else if (Is(key, L"info")) ParseBool(value, info);
         else if (Is(key, L"background")) { if (Lookup(kBackgroundNames, value, i)) background = Background(i); }
+        else if (Is(key, L"wheel-zoom")) ParseWheelStep(value, wheelStep);
     }
 }
 
@@ -111,6 +122,11 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"values")) v = values ? L"on" : L"off";
         else if (Is(k, L"info")) v = info ? L"on" : L"off";
         else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
+        wchar_t step[16];
+        if (Is(k, L"wheel-zoom")) {
+            if (wheelStep > 0) swprintf(step, std::size(step), L"%.4g", wheelStep);
+            v = wheelStep > 0 ? step : L"levels";
+        }
         if (v) WritePrivateProfileStringW(kSection, k, v, path.c_str());
     };
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {

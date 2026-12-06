@@ -34,7 +34,14 @@ constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
+constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
+constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
 constexpr uint32_t kFilterCount = 4, kBackgroundCount = 4;
+// Wheel zoom per notch (Config > Wheel zoom; Deneb.ini wheel-zoom = levels or a factor). 0 = the zoom levels.
+constexpr double kWheelSteps[] = {2.0, 0, 1.25, 1.1};
+const wchar_t* const kWheelLabels[] = {L"Coarse: \u00D72 per notch", L"Levels: 100, 150, 200, 300% \u2026 (default)",
+                                       L"Smooth: \u00D71.25 per notch", L"Fine: \u00D71.1 per notch"};
+constexpr uint32_t kWheelCount = uint32_t(std::size(kWheelSteps));
 
 const double kLadder[] = {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
                           2.0 / 3, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256};
@@ -57,11 +64,12 @@ const wchar_t* kHelp =
     L"PageDown / Right / Space     next image (prefetched)\n"
     L"PageUp / Left / Backspace    previous image\n"
     L"Home / End                   first / last image\n"
-    L"Wheel                        zoom at cursor\n"
+    L"Wheel                        zoom at cursor (step: Alt+Space > Config)\n"
     L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
+    L"Middle click                 100% / back to fit\n"
     L"Left drag                    pan\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
-    L"F / 0                        fit to window\n"
+    L"F / 0                        fit to window / reset zoom (as opened)\n"
     L"1 .. 8                       100% 200% 400% ... 12800%\n"
     L"+ / -                        zoom in / out\n"
     L"C / Shift+C                  channel: RGB > R > G > B > A (gray)\n"
@@ -79,7 +87,7 @@ const wchar_t* kHelp =
     L"I / Tab                      info panel / hide overlay\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
-    L"Alt+Space                    window menu: Config, About\n"
+    L"Alt+Space                    window menu: zoom, Config, About\n"
     L"F1 / H                       this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
@@ -125,6 +133,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     view_.values = settings_.values;
     showInfo_ = settings_.info;
     background_ = settings_.background;
+    wheelStep_ = settings_.wheelStep;
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
@@ -668,16 +677,22 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
     const bool newGesture = now - fineLastMs_ > kFineGestureMs;
     const bool fine = delta % WHEEL_DELTA != 0 || !newGesture;
     if (fine) fineLastMs_ = now;
+    const double step = wheelStep_;  // 0: the zoom levels
     if (!fine) {
         for (int n = std::abs(delta) / WHEEL_DELTA, dir = delta > 0 ? 1 : -1; n > 0; --n) {
             if (ctrl) ZoomAt(view_.zoom * (dir > 0 ? 1.1 : 1 / 1.1), p.x, p.y);
-            else ZoomStep(dir, p.x, p.y);
+            else if (step > 0) {
+                // A factor per notch; a step across 100% lands on 100%, as the levels do.
+                const double cur = view_.zoom, z = cur * (dir > 0 ? step : 1 / step);
+                ZoomAt((cur < 1) != (z < 1) && cur != 1.0 ? 1.0 : z, p.x, p.y);
+            } else ZoomStep(dir, p.x, p.y);
         }
     } else if (image_) {
         // Ctrl holds for the rest of the gesture: if a pinch's Ctrl flag goes missing on some messages, the rate
         // still does not alternate between the two.
         fineCtrl_ = (fineCtrl_ && !newGesture) || ctrl;
-        const double perDelta = fineCtrl_ ? kFineCtrlLog2PerDelta : kFineLog2PerDelta;
+        // The same total as notches: the levels' mean step (sqrt(2)), or the chosen factor, per 120.
+        const double perDelta = fineCtrl_ ? kFineCtrlLog2PerDelta : step > 0 ? std::log2(step) / WHEEL_DELTA : kFineLog2PerDelta;
         // The anchor is kept, per axis, while it is still under the cursor (within the rounding). It is taken anew
         // when something else moved the view: edge clamping or centring, a pan, another image, the cursor.
         const double ix = (p.x - view_.originX) / view_.zoom, iy = (p.y - view_.originY) / view_.zoom;
@@ -703,8 +718,9 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
                 fineDetent_ = 0;
             }
         }
-        // Same limits as notches: the ladder's ends (a zoom-out never jumps in when fit is below 1/64), Ctrl: all.
-        z = fineCtrl_ ? std::clamp(z, kMinZoom, kMaxZoom) : std::clamp(z, std::min(cur, kLadder[0]), kLadder[std::size(kLadder) - 1]);
+        // Same limits as notches: the ladder's ends (a zoom-out never jumps in when fit is below 1/64); Ctrl and a
+        // factor: all.
+        z = fineCtrl_ || step > 0 ? std::clamp(z, kMinZoom, kMaxZoom) : std::clamp(z, std::min(cur, kLadder[0]), kLadder[std::size(kLadder) - 1]);
         if (z != cur) {
             view_.zoom = z;
             view_.originX = p.x - fineIx_ * z;
@@ -1290,6 +1306,16 @@ void App::SetBackground(Background b)
     Invalidate();
 }
 
+void App::SetWheelStep(double step)
+{
+    wheelStep_ = step;
+    Remember(L"wheel-zoom");
+    std::wstring label;
+    for (uint32_t i = 0; i < kWheelCount; ++i)
+        if (kWheelSteps[i] == step) label = kWheelLabels[i];
+    Toast(L"Wheel zoom: " + label, 1100);
+}
+
 // Preferences stick as soon as they change, from a key or the menu; only the changed key is written.
 void App::Remember(const wchar_t* key)
 {
@@ -1298,6 +1324,7 @@ void App::Remember(const wchar_t* key)
     settings_.values = view_.values;
     settings_.info = showInfo_;
     settings_.background = background_;
+    settings_.wheelStep = wheelStep_;
     if (shot_.out.empty()) settings_.Save(key);
 }
 
@@ -1305,20 +1332,33 @@ void App::BuildWindowMenu()
 {
     HMENU sys = GetSystemMenu(hwnd_, FALSE);
     if (!sys || configMenu_) return;
+    // Each item shows its key: the menu doubles as the list of shortcuts.
     filterMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kFilterCount; ++i)
-        AppendMenuW(filterMenu_, MF_STRING, IDM_FILTER + 16 * i, (L"&" + std::wstring(FilterLabel(ZoomFilter(i)))).c_str());
+        AppendMenuW(filterMenu_, MF_STRING, IDM_FILTER + 16 * i,
+            (L"&" + std::wstring(FilterLabel(ZoomFilter(i))) + (ZoomFilter(i) == ZoomFilter::Nearest ? L"\tS" : L"")).c_str());
+    wheelMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kWheelCount; ++i)
+        AppendMenuW(wheelMenu_, MF_STRING, IDM_WHEEL + 16 * i, (L"&" + std::wstring(kWheelLabels[i])).c_str());
     backgroundMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kBackgroundCount; ++i)
         AppendMenuW(backgroundMenu_, MF_STRING, IDM_BACKGROUND + 16 * i, (L"&" + std::wstring(BackgroundLabel(Background(i)))).c_str());
     configMenu_ = CreatePopupMenu();
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom-out &filter");
+    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(wheelMenu_), L"&Wheel zoom");
+    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(configMenu_, MF_STRING, IDM_GRID, L"Pixel &grid\tG");
     AppendMenuW(configMenu_, MF_STRING, IDM_VALUES, L"Pixel &values\tV");
     AppendMenuW(configMenu_, MF_STRING, IDM_INFO, L"&Info panel\tI");
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sys, MF_STRING, IDM_FIT, L"Fi&t to window\tF");
+    AppendMenuW(sys, MF_STRING, IDM_RESET_ZOOM, L"Reset &zoom\t0");
+    AppendMenuW(sys, MF_STRING, IDM_ACTUAL, L"&100%\t1");
+    AppendMenuW(sys, MF_STRING, IDM_FULLSCREEN, L"F&ull screen\tF11");
+    AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig");
+    AppendMenuW(sys, MF_STRING, IDM_HELP, L"&Help: all keys\tF1");
     AppendMenuW(sys, MF_STRING, IDM_ABOUT, L"&About Deneb");
 }
 
@@ -1326,6 +1366,11 @@ void App::SyncWindowMenu()
 {
     if (!configMenu_) return;
     CheckMenuRadioItem(filterMenu_, IDM_FILTER, IDM_FILTER + 16 * (kFilterCount - 1), IDM_FILTER + 16 * uint32_t(view_.filter), MF_BYCOMMAND);
+    // A factor typed into Deneb.ini that is not one of the presets: nothing checked.
+    for (uint32_t i = 0; i < kWheelCount; ++i) CheckMenuItem(wheelMenu_, IDM_WHEEL + 16 * i, MF_BYCOMMAND | MF_UNCHECKED);
+    for (uint32_t i = 0; i < kWheelCount; ++i)
+        if (kWheelSteps[i] == wheelStep_)
+            CheckMenuRadioItem(wheelMenu_, IDM_WHEEL, IDM_WHEEL + 16 * (kWheelCount - 1), IDM_WHEEL + 16 * i, MF_BYCOMMAND);
     CheckMenuItem(configMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
@@ -1340,6 +1385,12 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_VALUES) SetValues(!view_.values);
     else if (id == IDM_INFO) SetInfo(!showInfo_);
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
+    else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
+    else if (id == IDM_FIT) OnKey('F');
+    else if (id == IDM_RESET_ZOOM) OnKey('0');
+    else if (id == IDM_ACTUAL) OnKey('1');
+    else if (id == IDM_FULLSCREEN) ToggleFullscreen();
+    else if (id == IDM_HELP) OnKey(VK_F1);
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;
     return true;

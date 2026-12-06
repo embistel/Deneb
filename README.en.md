@@ -148,10 +148,11 @@ ahead, so memory stays at a few frames however long the animation is.
 | PageDown / → / Space | Next image |
 | PageUp / ← / Backspace | Previous image |
 | Home / End | First / last |
-| Wheel / Ctrl+Wheel / Shift+Wheel | Zoom / fine zoom / previous-next |
+| Wheel / Ctrl+Wheel / Shift+Wheel | Zoom (step: Config > Wheel zoom) / fine zoom / previous-next |
+| Middle click | 100% ↔ fit |
 | Left drag | Pan |
 | Right drag, Shift+drag | Select ROI (`Ctrl+A` all) |
-| F, 0 / 1…8 / + − | Fit / 100%…12800% / zoom in-out |
+| F / 0 / 1…8 / + − | Fit / reset zoom (as opened, at most 100%) / 100%…12800% / zoom in-out |
 | C, Shift+C / Ctrl+0…4 | Cycle channels / composite·R·G·B·A |
 | L | Levels: full bit depth ↔ auto (min–max) |
 | G / V / S | Pixel grid / pixel values / zoom-out filter: smooth ↔ nearest-neighbour |
@@ -162,7 +163,9 @@ ahead, so memory stays at a few frames however long the animation is.
 | I / Tab / F1 | Info panel / hide overlay / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Clear ROI → leave full screen → quit |
-| Alt+Space, title-bar icon | Window menu: Config (zoom-out filter, pixel grid, pixel values, info panel, background), About |
+| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom-out filter, wheel zoom step, pixel grid, pixel values, info panel, background), help, About. Every item shows its key. |
+
+The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Touchpad zoom follows the same rate. Ctrl+wheel is always ×1.1.
 
 Settings changed in Config, or with the same keys, are saved at once in `%APPDATA%\Deneb\Deneb.ini`; a `Deneb.ini` next to `Deneb.exe` is used instead when there is one (portable use). Zoom, channel, levels and ROI are not saved.
 

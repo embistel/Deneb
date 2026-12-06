@@ -82,12 +82,13 @@ private:
     void Toast(const std::wstring& text, double ms = 1800);
     void OnKey(WPARAM vk);
 
-    // preferences (Deneb.ini) and the window menu (Alt+Space): Config, About
+    // preferences (Deneb.ini) and the window menu (Alt+Space): zoom, full screen, Config, help, About
     void SetFilter(ZoomFilter f);
     void SetGrid(bool on);
     void SetValues(bool on);
     void SetInfo(bool on);
     void SetBackground(Background b);
+    void SetWheelStep(double step);
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
     void SyncWindowMenu();
@@ -122,7 +123,8 @@ private:
     Settings settings_;
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
-    HMENU configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr;
+    double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
+    HMENU configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool panning_ = false, selecting_ = false;
     POINT dragStart_{};
