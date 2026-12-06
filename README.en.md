@@ -39,6 +39,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 | HoneyView 5.53 | 737 | 879 | 894 | 1035 | 1896 | 1062 | 942 | 840 |
 | Imagine 2.6.5 | 912 | 1036 | 1146 | 1274 | 2460 | 1192 | 1391 | 1209 |
 | FastStone 8.0 | 664 | 1076 | 1259 | 1307 | 3003 | 1514 | 1843 | 1328 |
+| QuickView 6.59 | 1104 | 1208 | 1300 | 1849 | 2563 | 1211 | 1330 | 1799 |
 | XnView MP 1.12.3 | 1217 | 1337 | 1452 | 1622 | 2157 | 1581 | 1427 | 1663 |
 | qView 7.1 | 1108 | 1375 | 1539 | 2017 | 2429 | 1589 | 1705 | 1860 |
 | nomacs 3.22.5 | 1208 | 1452 | 1592 | 2021 | 2551 | 1695 | 1565 | 1927 |
@@ -52,7 +53,31 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 - **First visible frame** counts. Viewers that show an EXIF thumbnail or a low-resolution preview first are timed at that point; Deneb also shows a 1/8 preview first for progressive JPEGs.
 - Other viewers ran 8–9 times each; Deneb 1.2.0 ran 3 times in a separate session. Deneb 1.1.0, measured in both sessions, was about 10% slower in the later one, so if anything the comparison favours the other viewers.
 - IrfanView 4.76 (64-bit) was added later and ran 5 times. JPEGView, measured again in that session, came within -16% to +8% of the table values.
+- QuickView 6.59.2.1 ran 5 times in another later session. JPEGView, measured again there, came within -15% to +15% of the table values.
 - The test photos are made from three CC0 photos from Wikimedia Commons (`tools/make_benchset.py`). The Windows Photos app is left out: started from a script, it brings up the app chooser.
+
+## Compared with other viewers (JPEG XL)
+
+All three viewers decode JPEG XL on the CPU with multi-threaded libjxl. Time from launch to the image being visible on screen (median, ms, lower is better).
+
+| Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless |
+|---|---|---|---|---|---|---|
+| **Deneb 1.2.0** | **174** | **284** | **430** | **666** | **545** | **1766** |
+| QuickView 6.59 | 1215 | 1286 | 1527 | 1922 | 1320 | 3500 |
+| qView 7.1 | 1388 | 1687 | 1919 | 2553 | 2037 | 5204 |
+
+Memory with the 100 MP file open (MB):
+
+| Viewer | Lossy: peak RAM | Lossy: RAM once shown | Lossy: GPU | Lossless: peak RAM | Lossless: RAM once shown | Lossless: GPU |
+|---|---|---|---|---|---|---|
+| **Deneb 1.2.0** | 858 | 858 | 414 | 1661 | 858 | 406 |
+| QuickView 6.59 | 1132 | 508 | 207 | 2102 | 588 | 161 |
+| qView 7.1 | 3006 | 830 | – | 4132 | 931 | – |
+
+- **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless set is a 20 MP and a 100 MP file (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
+- **Time**: measured with `tools/viewbench`, as for JPEG, in two sessions (Deneb + qView, Deneb + QuickView), 5 runs each. Deneb's values are the median of its 10 runs across both.
+- **Memory** (`tools/viewmem.py`, median of 3): peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled after the image is up (8–12 s after launch); GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters.
+- QuickView and qView take 1.2–1.4 s even at 2 MP, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection as well as on the GPU, so once the image is shown it uses more memory than QuickView.
 
 ## Features
 

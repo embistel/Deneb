@@ -46,6 +46,7 @@ VIEWERS = {
     "Imagine": dict(exe=os.path.join(LOCAL, "Imagine", "Imagine64.exe"), kill=["Imagine64.exe"], key="next"),
     "IrfanView": dict(exe=os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "IrfanView", "i_view64.exe"),
                       kill=["i_view64.exe"], key="next"),
+    "QuickView": dict(exe=os.path.join(V, "quickview", "QuickView.exe"), kill=["QuickView.exe"], key="right"),
     # Windows Photo Viewer takes the rest of the command line as the path: no quotes.
     "PhotoViewer": dict(cmd='rundll32.exe "C:\\Program Files\\Windows Photo Viewer\\PhotoViewer.dll", ImageView_Fullscreen',
                         kill=[], key="right", quote=False),
@@ -55,7 +56,7 @@ VIEWERS = {
 # The Photos app is defined but left out: started from a script it either times out (ActivateForFile)
 # or brings up the "how do you want to open this" chooser, so there is no fair way to time it.
 DEFAULT_SET = ["Deneb", "HoneyView", "JPEGView", "FastStone", "XnViewMP", "ImageGlass", "qView", "nomacs", "Imagine",
-               "IrfanView", "PhotoViewer"]
+               "IrfanView", "QuickView", "PhotoViewer"]
 OPEN_FILES = ["web_2mp.jpg", "photo_12mp.jpg", "photo_20mp.jpg", "photo_45mp.jpg", "photo_45mp_prog.jpg",
               "photo_20mp_444.jpg", "photo_20mp_rot6.jpg", "photo_45mp_thumb.jpg"]
 

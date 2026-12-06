@@ -3,7 +3,8 @@
     python tools/make_benchchart.py
 
 Reads build/bench/results/open.csv (all viewers), open_dev.csv (the Deneb build under test, viewer
-"Deneb-dev", shown as Deneb <version>) and open_irfan.csv (IrfanView, measured later). Writes docs/images/bench-jpeg-{light,dark}.svg and prints the
+"Deneb-dev", shown as Deneb <version>), open_irfan.csv (IrfanView) and open_quickview.csv (QuickView),
+the last two measured later. Writes docs/images/bench-jpeg-{light,dark}.svg and prints the
 Markdown tables. Medians of launch -> image visible, in ms.
 """
 import csv
@@ -21,6 +22,7 @@ NAMES = {
     "JPEGView": "JPEGView 1.3.46",
     "HoneyView": "HoneyView 5.53",
     "IrfanView": "IrfanView 4.76",
+    "QuickView": "QuickView 6.59",
     "Imagine": "Imagine 2.6.5",
     "FastStone": "FastStone 8.0",
     "XnViewMP": "XnView MP 1.12.3",
@@ -37,6 +39,7 @@ PANELS = [("web_2mp.jpg", "2 MP (1920Ã—1080)"), ("photo_20mp.jpg", "20 MP (6000Ã
 rows = [r for r in csv.DictReader(open(os.path.join(RES, "open.csv"))) if r["viewer"] != "Deneb"]
 rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_dev.csv"))) if r["viewer"] == "Deneb-dev"]
 rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_irfan.csv"))) if r["viewer"] == "IrfanView"]
+rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_quickview.csv"))) if r["viewer"] == "QuickView"]
 med = {}
 for v in NAMES:
     for f in FILES:
