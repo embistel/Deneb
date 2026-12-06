@@ -4,6 +4,8 @@
 #include <jxl/decode.h>
 #include <jxl/thread_parallel_runner.h>
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -151,20 +153,59 @@ void SinkCallback(void* opaque, size_t x, size_t y, size_t n, const void* pixels
     if (s.wide) SinkRow(s, x, y, n, static_cast<const uint16_t*>(pixels));
     else SinkRow(s, x, y, n, static_cast<const uint8_t*>(pixels));
 }
+
+// libjxl's thread runner with its workers at the priority of the thread that decodes (new threads start at
+// normal). The thumbnail provider decodes at low priority; workers left at normal would outrank the
+// decoding thread, which does the serial steps, and slow every thumbnail requested at the same time.
+struct CallerPriorityRunner {
+    void* runner;
+    DWORD caller;
+    int priority;
+};
+struct RunCall {
+    const CallerPriorityRunner* r;
+    void* opaque;
+    JxlParallelRunInit init;
+    JxlParallelRunFunction func;
+};
+JxlParallelRetCode RunCallInit(void* call, size_t threads)
+{
+    const RunCall& c = *static_cast<RunCall*>(call);
+    return c.init(c.opaque, threads);
+}
+void RunCallFunc(void* call, uint32_t value, size_t thread)
+{
+    const RunCall& c = *static_cast<RunCall*>(call);
+    thread_local int t_priority = THREAD_PRIORITY_NORMAL;  // libjxl's workers live as long as one runner
+    if (t_priority != c.r->priority && GetCurrentThreadId() != c.r->caller &&
+        SetThreadPriority(GetCurrentThread(), c.r->priority)) t_priority = c.r->priority;
+    c.func(c.opaque, value, thread);
+}
+JxlParallelRetCode RunAtCallerPriority(void* runner, void* opaque, JxlParallelRunInit init, JxlParallelRunFunction func,
+    uint32_t start, uint32_t end)
+{
+    const auto* r = static_cast<const CallerPriorityRunner*>(runner);
+    if (r->priority == THREAD_PRIORITY_NORMAL) return JxlThreadParallelRunner(r->runner, opaque, init, func, start, end);
+    RunCall call{r, opaque, init, func};
+    return JxlThreadParallelRunner(r->runner, &call, RunCallInit, RunCallFunc, start, end);
+}
 }
 
 bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err)
 {
     JxlDecoder* dec = JxlDecoderCreate(nullptr);
-    void* runner = JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads());
+    void* threads = JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads());
     struct Guard {
         JxlDecoder* d;
         void* r;
         ~Guard() { JxlDecoderDestroy(d); JxlThreadParallelRunnerDestroy(r); }
-    } guard{dec, runner};
+    } guard{dec, threads};
+    const int priority = GetThreadPriority(GetCurrentThread());
+    CallerPriorityRunner runner{threads, GetCurrentThreadId(),
+        priority == THREAD_PRIORITY_ERROR_RETURN ? THREAD_PRIORITY_NORMAL : priority};
     // FRAME_PROGRESSION: libjxl pauses once the 1/8-resolution DC of a lossy (VarDCT) frame is decoded.
     if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_FRAME_PROGRESSION | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
-        JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS ||
+        JxlDecoderSetParallelRunner(dec, RunAtCallerPriority, &runner) != JXL_DEC_SUCCESS ||
         JxlDecoderSetProgressiveDetail(dec, kDC) != JXL_DEC_SUCCESS) {
         err = "JPEG XL: decoder setup failed";
         return false;

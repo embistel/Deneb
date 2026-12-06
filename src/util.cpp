@@ -187,6 +187,8 @@ std::string Format(const char* fmt, ...)
 
 // ------------------------------------------------------------------ parallel pool
 namespace {
+std::atomic<int> g_workerPriority{THREAD_PRIORITY_ABOVE_NORMAL};
+
 class Pool {
 public:
     Pool()
@@ -209,7 +211,7 @@ public:
 private:
     void Run()
     {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        int applied = THREAD_PRIORITY_NORMAL;
         for (;;) {
             std::function<void()> f;
             {
@@ -219,6 +221,8 @@ private:
                 f = std::move(q_.front());
                 q_.pop_front();
             }
+            const int priority = g_workerPriority.load(std::memory_order_relaxed);
+            if (priority != applied && SetThreadPriority(GetCurrentThread(), priority)) applied = priority;
             f();
         }
     }
@@ -241,6 +245,8 @@ unsigned HardwareThreads()
     }();
     return s_n;
 }
+
+void SetWorkerPriority(int priority) { g_workerPriority = priority; }
 
 void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
 {

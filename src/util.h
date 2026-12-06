@@ -53,6 +53,9 @@ std::string Format(const char* fmt, ...);
 
 // Runs fn(i) for i in [0, n) on a shared worker pool (calling thread participates).
 void ParallelFor(size_t n, const std::function<void(size_t)>& fn);
+// Windows thread priority of the pool's workers (THREAD_PRIORITY_*; above normal by default, for the
+// viewer). The Explorer thumbnail provider lowers it so thumbnail work yields to the user's programs.
+void SetWorkerPriority(int priority);
 // Splits [0, total) into roughly equal chunks of at least minChunk and runs fn(begin, end) in parallel.
 void ParallelRange(size_t total, size_t minChunk, const std::function<void(size_t, size_t)>& fn);
 unsigned HardwareThreads();

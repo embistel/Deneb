@@ -62,6 +62,14 @@ public:
     {
         if (!phbmp || !alpha || !stream_) return E_INVALIDARG;
         *phbmp = nullptr;
+        // The calling (Explorer) thread decodes too, and libjxl's workers take its priority: all threads of a
+        // thumbnail at the pool workers' low priority (mixed priorities slow down parallel requests).
+        struct LowPriority {
+            const int old = GetThreadPriority(GetCurrentThread());
+            const bool lowered = old != THREAD_PRIORITY_ERROR_RETURN && old > THREAD_PRIORITY_LOWEST &&
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            ~LowPriority() { if (lowered) SetThreadPriority(GetCurrentThread(), old); }
+        } lowPriority;
         // The stream's name (the file name, from Explorer) lets formats without a signature (TGA) be
         // recognised by extension; content detection still decides everything else.
         STATSTG st{};
@@ -158,6 +166,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
     if (reason == DLL_PROCESS_ATTACH) {
         g_module = module;
         DisableThreadLibraryCalls(module);
+        // Thumbnails for a big folder may keep every core busy for a while: let the user's programs go first.
+        // When nothing else wants the CPU this changes nothing.
+        SetWorkerPriority(THREAD_PRIORITY_LOWEST);
     }
     return TRUE;
 }
