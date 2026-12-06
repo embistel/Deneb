@@ -20,6 +20,7 @@ struct ShotOptions {
     uint32_t channel = 0;
     bool autoLevels = false, info = false, help = false, copy = false;
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
+    float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
 };
 
@@ -109,6 +110,9 @@ private:
     WINDOWPLACEMENT placement_{sizeof(WINDOWPLACEMENT)};
     bool comInit_ = false;
     bool swapReady_ = false;
+    bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR images only)
+    HMONITOR monitor_ = nullptr;
+    void UpdateOutput();
     ShotOptions shot_;
     bool TakeShot();          // GPU display active (until then: GDI frames)
     std::string deviceError_;

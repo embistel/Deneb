@@ -184,6 +184,7 @@ void App::OnDeviceReady(bool ok)
         return;
     }
     swapReady_ = true;
+    if (shot_.hdrPeak > 0) renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
     hud_.Init(renderer_, DpiScale());
     Render();
     Log("GPU display active at %.1f ms", MsSinceProcessStart());
@@ -769,10 +770,25 @@ bool App::TakeShot()
     return true;
 }
 
+// HDR images on an HDR monitor get an FP16 scRGB swap chain; everything else (and every SDR monitor) stays on the
+// BGRA8 one. The monitor is only queried while an HDR image is on screen.
+void App::UpdateOutput()
+{
+    const bool hdrImage = image_ && image_->color.IsHdr() && view_.colorManage;
+    if (hdrImage && !displayQueried_) {
+        renderer_.QueryDisplay();
+        displayQueried_ = true;
+    }
+    renderer_.SetHdrOutput(hdrImage);
+    const OutputInfo& out = renderer_.Output();
+    hud_.SetWhiteScale(out.hdr ? out.sdrWhiteNits / kScRgbUnit : 0.0f);
+}
+
 void App::Render()
 {
     const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot();
     if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
+    UpdateOutput();
     renderer_.BeginFrame(0.105f, 0.108f, 0.118f);
     if (image_ && gpu_) renderer_.DrawImage(*gpu_, *image_, view_);
     if (hud_.Begin()) {
@@ -818,7 +834,18 @@ void App::Render()
                 rgb[i * 3 + 2] = uint8_t(p);
             }
         }
-        if (shot_.gdi || renderer_.CaptureBackBuffer(rgb, w, h)) {
+        std::vector<float> scRgb;
+        if (shot_.gdi || renderer_.CaptureBackBuffer(rgb, w, h, &scRgb)) {
+            if (!scRgb.empty()) {
+                // HDR output: also the raw linear scRGB values (uint32 width, height, then float RGB rows).
+                Buffer raw;
+                raw.Resize(8 + scRgb.size() * sizeof(float));
+                const uint32_t dims[2] = {w, h};
+                std::memcpy(raw.data(), dims, 8);
+                std::memcpy(raw.data() + 8, scRgb.data(), scRgb.size() * sizeof(float));
+                std::string err;
+                WriteWholeFile(shot_.out + L".scrgb", raw.data(), raw.size(), err);
+            }
             Image img;
             img.Allocate(w, h, 3, PixelType::U8, 8);
             for (size_t i = 0, n = size_t(w) * h; i < n; ++i) {
@@ -968,6 +995,19 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             else Invalidate();
         }
         return 0;
+    case WM_DISPLAYCHANGE:  // also sent when Windows HDR is switched on or off
+        displayQueried_ = false;
+        Invalidate();
+        return 0;
+    case WM_WINDOWPOSCHANGED: {
+        const HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        if (mon != monitor_) {
+            monitor_ = mon;
+            displayQueried_ = false;
+            if (image_ && image_->color.IsHdr()) Invalidate();
+        }
+        break;
+    }
     case WM_DPICHANGED: {
         const RECT* r = reinterpret_cast<RECT*>(lp);
         SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);

@@ -67,6 +67,15 @@ public:
     std::string AdapterName() const { return adapterName_; }
     const OutputInfo& Output() const { return output_; }
 
+    // HDR output. QueryDisplay reads the monitor under the window (Windows HDR on, peak luminance from
+    // IDXGIOutput6::GetDesc1, SDR white level from DisplayConfig); it is only called while an HDR image is shown,
+    // so SDR sessions never pay for it. SetHdrOutput switches the swap chain between BGRA8 (SDR) and FP16 scRGB
+    // (DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709); it stays SDR unless the display is HDR.
+    void QueryDisplay();
+    void ForceHdrDisplay(float peakNits, float sdrWhiteNits);  // testing on SDR monitors (--hdr-display)
+    bool DisplayIsHdr() const { return display_.hdr; }
+    bool SetHdrOutput(bool on);
+
     // Thread-safe (uses only the free-threaded device).
     GpuImagePtr Upload(const Image& img, std::string& err) const;
 
@@ -75,8 +84,9 @@ public:
     void BeginFrame(float r, float g, float b);
     void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v);
     void Present();
-    // Reads the current back buffer (call after drawing, before Present). RGB, top-down.
-    bool CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h);
+    // Reads the current back buffer (call after drawing, before Present). RGB, top-down. An FP16 (HDR) back buffer
+    // is converted to sRGB with SDR white = 255; scRgb (optional) receives its raw linear RGB values.
+    bool CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, std::vector<float>* scRgb = nullptr);
 
     // Called around ResizeBuffers so the D2D overlay can drop/recreate its target bitmap.
     std::function<void()> onBeforeResize, onAfterResize;
@@ -105,6 +115,14 @@ private:
     UINT maxTexture_ = 16384;
     std::string adapterName_;
     OutputInfo output_;   // SDR unless an HDR image is shown on an HDR display
+    struct DisplayInfo {
+        bool hdr = false;
+        float peakNits = 1000;
+        float sdrWhiteNits = 80;
+        HMONITOR monitor = nullptr;
+    } display_;
+    bool displayForced_ = false;
+    DXGI_FORMAT backFormat_ = DXGI_FORMAT_B8G8R8A8_UNORM;
 };
 
 } // namespace deneb

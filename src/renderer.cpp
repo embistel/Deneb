@@ -3,8 +3,11 @@
 #include "image_ps.h"
 #include "image_vs.h"
 
+#include <dxgi1_6.h>
+
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace deneb {
 
@@ -53,6 +56,31 @@ DXGI_FORMAT TextureFormat(PixelType t, uint32_t ch)
     case PixelType::F32: return ch == 1 ? DXGI_FORMAT_R32_FLOAT : ch == 2 ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
     }
     return DXGI_FORMAT_UNKNOWN;
+}
+
+// Windows "SDR content brightness" of the display whose GDI name is gdiName, in cd/m² (80 when unknown).
+float SdrWhiteNits(const wchar_t* gdiName)
+{
+    UINT32 np = 0, nm = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return 80.0f;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) return 80.0f;
+    for (UINT32 i = 0; i < np; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
+        src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        src.header.size = sizeof(src);
+        src.header.adapterId = paths[i].sourceInfo.adapterId;
+        src.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS || wcscmp(src.viewGdiDeviceName, gdiName) != 0) continue;
+        DISPLAYCONFIG_SDR_WHITE_LEVEL wl{};
+        wl.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+        wl.header.size = sizeof(wl);
+        wl.header.adapterId = paths[i].targetInfo.adapterId;
+        wl.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel) return wl.SDRWhiteLevel / 1000.0f * 80.0f;
+    }
+    return 80.0f;
 }
 }
 
@@ -344,8 +372,78 @@ TextLayout Renderer::ComputeTextLayout(const Image& img, uint32_t channelMode, d
     return t;
 }
 
+void Renderer::QueryDisplay()
+{
+    if (displayForced_ || !hwnd_) return;
+    // A fresh factory: an old one keeps the output state it saw when created (HDR toggled since).
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
+    const HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    DisplayInfo d;
+    d.monitor = mon;
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i, adapter.Reset()) {
+        ComPtr<IDXGIOutput> out;
+        for (UINT j = 0; adapter->EnumOutputs(j, &out) != DXGI_ERROR_NOT_FOUND; ++j, out.Reset()) {
+            ComPtr<IDXGIOutput6> out6;
+            DXGI_OUTPUT_DESC1 desc{};
+            if (FAILED(out.As(&out6)) || FAILED(out6->GetDesc1(&desc)) || desc.Monitor != mon) continue;
+            d.hdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+            if (desc.MaxLuminance > 1) d.peakNits = desc.MaxLuminance;
+            if (d.hdr) d.sdrWhiteNits = SdrWhiteNits(desc.DeviceName);
+            display_ = d;
+            Log("display %ls: %s, peak %.0f cd/m2, SDR white %.0f cd/m2", desc.DeviceName, d.hdr ? "HDR" : "SDR", d.peakNits, d.sdrWhiteNits);
+            return;
+        }
+    }
+    display_ = d;
+}
+
+void Renderer::ForceHdrDisplay(float peakNits, float sdrWhiteNits)
+{
+    displayForced_ = true;
+    display_.hdr = true;
+    display_.peakNits = std::max(peakNits, 100.0f);
+    display_.sdrWhiteNits = std::clamp(sdrWhiteNits, 80.0f, 480.0f);
+}
+
+bool Renderer::SetHdrOutput(bool on)
+{
+    on = on && display_.hdr && swapChain_;
+    const DXGI_FORMAT fmt = on ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (swapChain_ && fmt != backFormat_) {
+        if (onBeforeResize) onBeforeResize();
+        rtv_.Reset();
+        context_->OMSetRenderTargets(0, nullptr, nullptr);
+        context_->Flush();
+        const HRESULT hr = swapChain_->ResizeBuffers(0, width_, height_, fmt, 0);
+        if (SUCCEEDED(hr)) backFormat_ = fmt;
+        ComPtr<IDXGISwapChain3> sc3;
+        if (SUCCEEDED(swapChain_.As(&sc3))) {
+            const DXGI_COLOR_SPACE_TYPE cs = backFormat_ == DXGI_FORMAT_R16G16B16A16_FLOAT ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                                                                                          : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+            UINT support = 0;
+            if (SUCCEEDED(sc3->CheckColorSpaceSupport(cs, &support)) && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT))
+                sc3->SetColorSpace1(cs);
+        }
+        Log("swap chain -> %s (0x%08lX)", fmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? "FP16 scRGB" : "BGRA8 sRGB", hr);
+        CreateRenderTarget();
+        if (onAfterResize) onAfterResize();
+    }
+    output_.hdr = backFormat_ == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    output_.peakNits = display_.peakNits;
+    output_.sdrWhiteNits = display_.sdrWhiteNits;
+    return output_.hdr;
+}
+
 void Renderer::BeginFrame(float r, float g, float b)
 {
+    if (output_.hdr) {  // scRGB: the sRGB background colour at the SDR white level
+        const float k = output_.sdrWhiteNits / kScRgbUnit;
+        r = SrgbToLinear(r) * k;
+        g = SrgbToLinear(g) * k;
+        b = SrgbToLinear(b) * k;
+    }
     const float clear[4] = {r, g, b, 1};
     context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     context_->ClearRenderTargetView(rtv_.Get(), clear);
@@ -438,7 +536,7 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
     context_->PSSetShaderResources(0, 2, none);
 }
 
-bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h)
+bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, std::vector<float>* scRgb)
 {
     ComPtr<ID3D11Texture2D> back;
     if (!swapChain_ || FAILED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&back)))) return false;
@@ -456,6 +554,30 @@ bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h)
     w = d.Width;
     h = d.Height;
     rgb.resize(size_t(w) * h * 3);
+    if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        auto half = [](uint16_t v) {
+            const uint32_t sign = uint32_t(v & 0x8000) << 16, e = (v >> 10) & 0x1F, m = v & 0x3FF;
+            float f;
+            if (e == 0) f = std::ldexp(float(m), -24);
+            else if (e == 31) f = m ? NAN : INFINITY;
+            else f = std::ldexp(float(m | 0x400), int(e) - 25);
+            return sign ? -f : f;
+        };
+        const float inv = kScRgbUnit / std::max(output_.sdrWhiteNits, 1.0f);
+        if (scRgb) scRgb->resize(size_t(w) * h * 3);
+        for (UINT y = 0; y < h; ++y) {
+            const uint16_t* s = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch);
+            for (UINT x = 0; x < w; ++x)
+                for (int c = 0; c < 3; ++c) {
+                    const float v = half(s[x * 4 + c]);
+                    const size_t i = (size_t(y) * w + x) * 3 + c;
+                    if (scRgb) (*scRgb)[i] = v;
+                    rgb[i] = uint8_t(std::clamp(LinearToSrgb(std::clamp(v * inv, 0.0f, 1.0f)), 0.0f, 1.0f) * 255.0f + 0.5f);
+                }
+        }
+        context_->Unmap(staging.Get(), 0);
+        return true;
+    }
     for (UINT y = 0; y < h; ++y) {
         const uint8_t* s = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
         uint8_t* o = rgb.data() + size_t(y) * w * 3;

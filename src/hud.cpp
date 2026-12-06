@@ -53,10 +53,18 @@ void Hud::BindTarget()
     if (!dc_ || !renderer_->SwapChain()) return;
     ComPtr<IDXGISurface> surface;
     if (FAILED(renderer_->SwapChain()->GetBuffer(0, IID_PPV_ARGS(&surface)))) return;
+    DXGI_SURFACE_DESC sd{};
+    surface->GetDesc(&sd);  // B8G8R8A8 (SDR) or R16G16B16A16_FLOAT (HDR scRGB)
     D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
+        D2D1::PixelFormat(sd.Format, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
     dc_->CreateBitmapFromDxgiSurface(surface.Get(), &bp, &target_);
     dc_->SetTarget(target_.Get());
+}
+
+void Hud::SetBrush(const D2D1_COLOR_F& c)
+{
+    if (whiteScale_ <= 0) { brush_->SetColor(c); return; }
+    brush_->SetColor(D2D1::ColorF(SrgbToLinear(c.r) * whiteScale_, SrgbToLinear(c.g) * whiteScale_, SrgbToLinear(c.b) * whiteScale_, c.a));
 }
 
 void Hud::ReleaseTarget()
@@ -85,9 +93,9 @@ void Hud::End()
 void Hud::StatusBar(const std::wstring& left, const std::wstring& right)
 {
     const float w = float(renderer_->Width()), h = float(renderer_->Height()), bh = StatusBarHeight();
-    brush_->SetColor(D2D1::ColorF(0.05f, 0.05f, 0.06f, 0.78f));
+    SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 0.78f));
     dc_->FillRectangle(D2D1::RectF(0, h - bh, w, h), brush_.Get());
-    brush_->SetColor(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
+    SetBrush(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
     const float pad = 8.0f * scale_;
     ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -95,7 +103,7 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right)
         D2D1_DRAW_TEXT_OPTIONS_CLIP);
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    brush_->SetColor(D2D1::ColorF(1.0f, 0.86f, 0.45f, 1.0f));
+    SetBrush(D2D1::ColorF(1.0f, 0.86f, 0.45f, 1.0f));
     dc_->DrawText(right.c_str(), UINT32(right.size()), mono_.Get(), D2D1::RectF(pad, h - bh, w - pad, h), brush_.Get(),
         D2D1_DRAW_TEXT_OPTIONS_CLIP);
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -116,9 +124,9 @@ void Hud::Panel(const std::wstring& text, int anchor, bool mono)
     float x = margin, y = margin;
     if (anchor == 1) x = vw - bw - margin;
     if (anchor == 2) { x = (vw - bw) * 0.5f; y = (vh - bh) * 0.5f; }
-    brush_->SetColor(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.86f));
+    SetBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.86f));
     dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), 6 * scale_, 6 * scale_), brush_.Get());
-    brush_->SetColor(D2D1::ColorF(0.9f, 0.92f, 0.95f, 1.0f));
+    SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 1.0f));
     dc_->DrawTextLayout(D2D1::Point2F(x + pad, y + pad), layout.Get(), brush_.Get());
 }
 
@@ -133,9 +141,9 @@ void Hud::CenterMessage(const std::wstring& text, bool error)
     layout->GetMetrics(&m);
     const float pad = 14 * scale_;
     D2D1_RECT_F box = D2D1::RectF(m.left - pad, m.top - pad, m.left + m.width + pad, m.top + m.height + pad);
-    brush_->SetColor(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.85f));
+    SetBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.85f));
     dc_->FillRoundedRectangle(D2D1::RoundedRect(box, 8 * scale_, 8 * scale_), brush_.Get());
-    brush_->SetColor(error ? D2D1::ColorF(1.0f, 0.55f, 0.5f, 1.0f) : D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f));
+    SetBrush(error ? D2D1::ColorF(1.0f, 0.55f, 0.5f, 1.0f) : D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f));
     dc_->DrawTextLayout(D2D1::Point2F(0, 0), layout.Get(), brush_.Get());
 }
 
@@ -150,10 +158,10 @@ void Hud::Toast(const std::wstring& text, float alpha)
     layout->GetMetrics(&m);
     const float pad = 10 * scale_;
     const float x = (vw - m.width) * 0.5f, y = 18 * scale_;
-    brush_->SetColor(D2D1::ColorF(0.10f, 0.32f, 0.55f, 0.92f * alpha));
+    SetBrush(D2D1::ColorF(0.10f, 0.32f, 0.55f, 0.92f * alpha));
     dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - pad, y - pad * 0.6f, x + m.width + pad, y + m.height + pad * 0.6f),
                                   6 * scale_, 6 * scale_), brush_.Get());
-    brush_->SetColor(D2D1::ColorF(1, 1, 1, alpha));
+    SetBrush(D2D1::ColorF(1, 1, 1, alpha));
     dc_->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(), brush_.Get());
 }
 
@@ -161,15 +169,15 @@ void Hud::Selection(float x0, float y0, float x1, float y1, const std::wstring& 
 {
     const float vw = float(renderer_->Width()), vh = float(renderer_->Height());
     // Dim outside the selection.
-    brush_->SetColor(D2D1::ColorF(0, 0, 0, 0.35f));
+    SetBrush(D2D1::ColorF(0, 0, 0, 0.35f));
     dc_->FillRectangle(D2D1::RectF(0, 0, vw, std::max(0.0f, y0)), brush_.Get());
     dc_->FillRectangle(D2D1::RectF(0, std::min(vh, y1), vw, vh), brush_.Get());
     dc_->FillRectangle(D2D1::RectF(0, y0, std::max(0.0f, x0), y1), brush_.Get());
     dc_->FillRectangle(D2D1::RectF(std::min(vw, x1), y0, vw, y1), brush_.Get());
     const D2D1_RECT_F r = D2D1::RectF(x0 + 0.5f, y0 + 0.5f, x1 - 0.5f, y1 - 0.5f);
-    brush_->SetColor(D2D1::ColorF(0, 0, 0, 0.9f));
+    SetBrush(D2D1::ColorF(0, 0, 0, 0.9f));
     dc_->DrawRectangle(r, brush_.Get(), 1.0f);
-    brush_->SetColor(D2D1::ColorF(1.0f, 0.85f, 0.2f, 1.0f));
+    SetBrush(D2D1::ColorF(1.0f, 0.85f, 0.2f, 1.0f));
     dc_->DrawRectangle(r, brush_.Get(), 1.0f, dash_.Get());
     if (!label.empty()) {
         ComPtr<IDWriteTextLayout> layout;
@@ -181,9 +189,9 @@ void Hud::Selection(float x0, float y0, float x1, float y1, const std::wstring& 
             float lx = std::clamp(x0, 2.0f, std::max(2.0f, vw - m.width - 8));
             float ly = y0 - m.height - 6 * scale_;
             if (ly < 2) ly = std::min(vh - m.height - 4, y1 + 4 * scale_);
-            brush_->SetColor(D2D1::ColorF(0.05f, 0.05f, 0.05f, 0.85f));
+            SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.05f, 0.85f));
             dc_->FillRectangle(D2D1::RectF(lx - 4, ly - 2, lx + m.width + 4, ly + m.height + 2), brush_.Get());
-            brush_->SetColor(D2D1::ColorF(1.0f, 0.85f, 0.2f, 1.0f));
+            SetBrush(D2D1::ColorF(1.0f, 0.85f, 0.2f, 1.0f));
             dc_->DrawTextLayout(D2D1::Point2F(lx, ly), layout.Get(), brush_.Get());
         }
     }

@@ -25,14 +25,19 @@ public:
     void CenterMessage(const std::wstring& text, bool error);
     void Toast(const std::wstring& text, float alpha);
     void Selection(float x0, float y0, float x1, float y1, const std::wstring& label);
+    // HDR (FP16 scRGB) swap chain: colours are sRGB values meant for SDR white, so they are linearised and
+    // scaled to the Windows SDR white level (whiteScale = SDR white / 80 cd/m2). 0 = SDR swap chain.
+    void SetWhiteScale(float whiteScale) { whiteScale_ = whiteScale; }
 
 private:
     void BindTarget();
     void ReleaseTarget();
+    void SetBrush(const D2D1_COLOR_F& c);
 
     Renderer* renderer_ = nullptr;
     bool ready_ = false;
     float scale_ = 1.0f;
+    float whiteScale_ = 0.0f;
     ComPtr<ID2D1Factory1> factory_;
     ComPtr<ID2D1Device> device_;
     ComPtr<ID2D1DeviceContext> dc_;
