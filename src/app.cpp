@@ -34,6 +34,7 @@ constexpr UINT IDM_GRID = 0x1100;
 constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
+constexpr UINT IDM_STATUS = 0x1140;
 constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
 constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
@@ -87,7 +88,7 @@ const wchar_t* kHelp =
     L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH)\n"
     L"Ctrl+Shift+C                 copy file path\n"
     L"Ctrl+O / drop file           open        F5  reload\n"
-    L"I / Tab                      info panel / hide overlay\n"
+    L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
     L"Alt+Space                    window menu: zoom, Config, About\n"
@@ -135,11 +136,13 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     view_.grid = settings_.grid;
     view_.values = settings_.values;
     showInfo_ = settings_.info;
+    showStatus_ = settings_.statusPanel;
     background_ = settings_.background;
     wheelStep_ = settings_.wheelStep;
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
+    if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
     //    start-up can take hundreds of ms, so the first frame is drawn with GDI and never waits for it.
@@ -1133,10 +1136,8 @@ void App::Render()
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
-        if (showHud_) {
-            hud_.StatusBar(StatusLeft(), StatusRight());
-            if (showInfo_) hud_.Panel(InfoText(), 0, true);
-        }
+        if (showStatus_) hud_.StatusBar(StatusLeft(), StatusRight());
+        if (showInfo_) hud_.Panel(InfoText(), 0, true);
         if (showHelp_) hud_.Panel(kHelp, 2, true);
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
@@ -1255,7 +1256,7 @@ void App::OnKey(WPARAM vk)
     case VK_OEM_COMMA: StepFrame(-1); break;
     case 'S': SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest); break;
     case 'I': SetInfo(!showInfo_); break;
-    case VK_TAB: showHud_ = !showHud_; Invalidate(); break;
+    case VK_TAB: SetStatusPanel(!showStatus_); break;
     case 'H': case VK_F1: case VK_OEM_2: showHelp_ = !showHelp_; Invalidate(); break;
     case VK_F11: case VK_RETURN: ToggleFullscreen(); break;
     case VK_F5:
@@ -1307,8 +1308,15 @@ void App::SetValues(bool on)
 void App::SetInfo(bool on)
 {
     showInfo_ = on;
-    showHud_ = true;
     Remember(L"info");
+    Invalidate();
+}
+
+void App::SetStatusPanel(bool on)
+{
+    showStatus_ = on;
+    Remember(L"status-panel");
+    Toast(on ? L"Status panel on" : L"Status panel off (Tab shows it again)", 1100);
     Invalidate();
 }
 
@@ -1347,6 +1355,7 @@ void App::Remember(const wchar_t* key)
     settings_.grid = view_.grid;
     settings_.values = view_.values;
     settings_.info = showInfo_;
+    settings_.statusPanel = showStatus_;
     settings_.background = background_;
     settings_.wheelStep = wheelStep_;
     if (shot_.out.empty()) settings_.Save(key);
@@ -1374,6 +1383,7 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_STRING, IDM_GRID, L"Pixel &grid\tG");
     AppendMenuW(configMenu_, MF_STRING, IDM_VALUES, L"Pixel &values\tV");
     AppendMenuW(configMenu_, MF_STRING, IDM_INFO, L"&Info panel\tI");
+    AppendMenuW(configMenu_, MF_STRING, IDM_STATUS, L"&Status panel\tTab");
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(configMenu_, MF_STRING, IDM_GPU_DECODE, L"GPU &decode (JPEG 2000)");
@@ -1400,6 +1410,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(configMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
         IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
     CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
@@ -1414,6 +1425,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_GRID) SetGrid(!view_.grid);
     else if (id == IDM_VALUES) SetValues(!view_.values);
     else if (id == IDM_INFO) SetInfo(!showInfo_);
+    else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);

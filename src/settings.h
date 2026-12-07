@@ -16,6 +16,7 @@ struct Settings {
     bool grid = true;
     bool values = true;
     bool info = false;
+    bool statusPanel = true;              // the bottom status panel (Tab)
     Background background = Background::Dark;
     double wheelStep = 0;                 // wheel zoom per notch: 0 = the zoom levels (100, 150, 200, 300% ...), else x factor
     bool gpuDecode = true;                // JPEG 2000 on the GPU (nvJPEG2000) unless other programs keep it busy; off: CPU only
