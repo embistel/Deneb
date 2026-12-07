@@ -24,6 +24,7 @@ struct ShotOptions {
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
     std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
+    std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
 };
@@ -88,6 +89,7 @@ private:
     void SetGrid(bool on);
     void SetValues(bool on);
     void SetInfo(bool on);
+    void SetStatusPanel(bool on);
     void SetBackground(Background b);
     void SetWheelStep(double step);
     void SetGpuDecode(bool on);
@@ -121,7 +123,7 @@ private:
     ViewState view_;
     bool autoFit_ = true;
     int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max)
-    bool showHud_ = true, showInfo_ = false, showHelp_ = false;
+    bool showStatus_ = true, showInfo_ = false, showHelp_ = false;  // status panel (Tab), info panel (I), help (F1)
     Settings settings_;
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest

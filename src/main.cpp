@@ -128,6 +128,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--gdi") { shot.gdi = true; continue; }
         if (a == L"--filter") { shot.filter = next(); continue; }
         if (a == L"--grid") { shot.grid = next(); continue; }
+        if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
         if (a == L"--hdr-display") { std::wstring v = next(); swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite); continue; }
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
         if (!a.empty() && a[0] != L'-' && path.empty()) path = a;
