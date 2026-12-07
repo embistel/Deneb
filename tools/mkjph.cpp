@@ -1,8 +1,10 @@
 // deneb-mkjph: encodes images to lossless HTJ2K .jph with nvJPEG2000, using the same parameters as
 // Luciora's Htj2kCodec (reversible 5/3, 64x64 code blocks, RPCL, up to 5 levels, 4096x4096 tiles, raw J2K
 // codestream wrapped in jph boxes). Used to produce test files identical in structure to Luciora output.
-//   deneb-mkjph <input image> <output.jph> [--tile N]
+//   deneb-mkjph <input image> <output.jph> [--tile N] [--repeat N]
+// --repeat N: encode N times and report the best encode time (the first includes nvJPEG2000's lazy setup).
 #include "codec/codec.h"
+#include "util.h"
 
 #include <cuda_runtime_api.h>
 #include <nvjpeg2k.h>
@@ -25,7 +27,11 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc < 3) { fprintf(stderr, "usage: deneb-mkjph <input> <output.jph> [--tile N]\n"); return 2; }
     uint32_t tile = 4096;
-    for (int i = 3; i + 1 < argc; ++i) if (!wcscmp(argv[i], L"--tile")) tile = uint32_t(_wtoi(argv[i + 1]));
+    int repeat = 1;
+    for (int i = 3; i + 1 < argc; ++i) {
+        if (!wcscmp(argv[i], L"--tile")) tile = uint32_t(_wtoi(argv[i + 1]));
+        if (!wcscmp(argv[i], L"--repeat")) repeat = std::max(1, _wtoi(argv[i + 1]));
+    }
     std::string err;
     DecodeOptions opt;
     opt.computeStats = false;
@@ -41,12 +47,16 @@ int wmain(int argc, wchar_t** argv)
     std::vector<void*> planes(nc);
     std::vector<size_t> pitches(nc, size_t(w) * bps);
     std::vector<uint8_t> host(size_t(w) * h * bps);
+    CHECK(cudaFree(nullptr));  // CUDA context creation, kept out of the upload time
+    double uploadMs = 0;
     for (uint32_t c = 0; c < nc; ++c) {
         for (uint32_t y = 0; y < h; ++y)
             for (uint32_t x = 0; x < w; ++x)
                 std::memcpy(&host[(size_t(y) * w + x) * bps], img->Row(y) + (size_t(x) * img->channels + c) * bps, bps);
         CHECK(cudaMalloc(&planes[c], host.size()));
+        const double t0 = NowMs();
         CHECK(cudaMemcpy(planes[c], host.data(), host.size(), cudaMemcpyHostToDevice));
+        uploadMs += NowMs() - t0;
     }
     nvjpeg2kEncoder_t enc;
     nvjpeg2kEncodeState_t state;
@@ -82,13 +92,21 @@ int wmain(int argc, wchar_t** argv)
     cfg.irreversible = 0;
     CHECK(nvjpeg2kEncodeParamsSetEncodeConfig(params, &cfg));
     nvjpeg2kImage_t in{planes.data(), pitches.data(), bps == 2 ? NVJPEG2K_UINT16 : NVJPEG2K_UINT8, nc};
-    CHECK(nvjpeg2kEncode(enc, state, params, &in, nullptr));
-    CHECK(cudaDeviceSynchronize());
     size_t len = 0;
-    CHECK(nvjpeg2kEncodeRetrieveBitstream(enc, state, nullptr, &len, nullptr));
-    std::vector<uint8_t> cs(len);
-    CHECK(nvjpeg2kEncodeRetrieveBitstream(enc, state, cs.data(), &len, nullptr));
-    CHECK(cudaDeviceSynchronize());
+    std::vector<uint8_t> cs;
+    double first = 0, best = 1e30;
+    for (int r = 0; r < repeat; ++r) {
+        const double t0 = NowMs();  // encode + bitstream download to the host
+        CHECK(nvjpeg2kEncode(enc, state, params, &in, nullptr));
+        CHECK(cudaDeviceSynchronize());
+        CHECK(nvjpeg2kEncodeRetrieveBitstream(enc, state, nullptr, &len, nullptr));
+        cs.resize(len);
+        CHECK(nvjpeg2kEncodeRetrieveBitstream(enc, state, cs.data(), &len, nullptr));
+        CHECK(cudaDeviceSynchronize());
+        const double t = NowMs() - t0;
+        if (r == 0) first = t;
+        best = std::min(best, t);
+    }
 
     std::vector<uint8_t> f;
     Put32(f, 12); PutType(f, "jP  "); Put32(f, 0x0D0A870A);
@@ -102,5 +120,6 @@ int wmain(int argc, wchar_t** argv)
     if (!WriteWholeFile(argv[2], f.data(), f.size(), err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
     printf("wrote %s: %ux%u x%u %u-bit, %zu bytes (%.2f:1)\n", WideToUtf8(argv[2]).c_str(), w, h, nc, prec, f.size(),
         double(img->TotalBytes() * nc / img->channels) / f.size());
+    printf("upload %.1f ms, encode best %.1f ms (first %.1f ms, %d runs)\n", uploadMs, best, first, repeat);
     return 0;
 }
