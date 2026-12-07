@@ -22,7 +22,8 @@ struct ShotOptions {
     uint32_t channel = 0;
     bool autoLevels = false, info = false, help = false, copy = false;
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
-    std::wstring filter;       // --filter: zoom-out filter (shots never read or write Deneb.ini)
+    std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
+    std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
 };

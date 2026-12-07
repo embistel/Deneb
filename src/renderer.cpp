@@ -34,7 +34,7 @@ struct alignas(16) Constants {
     float glyphLod;
     float alphaMax;
     float gridMinZoom;
-    uint32_t filter;  // zoom-out kernel: 1 linear, 2 cubic (cubicB, cubicC)
+    uint32_t filter;  // resampling kernel: 1 linear, 2 cubic (cubicB, cubicC)
     uint32_t level;   // mip level of the bound texture the kernel reads
     // Colour transform (PQ / HLG / BT.2020 images), see color.h.
     float csc[3][4];
@@ -49,9 +49,11 @@ struct alignas(16) Constants {
     float uiScale;
     float cubicB;
     float cubicC;
-    float pad2;
+    float tileStride;    // GpuImage::tileSize (neighbouring tiles bound: flag 16)
+    float imageSize[2];  // image px, where the kernel stops when it reads across tiles
+    float pad3[2];
 };
-static_assert(sizeof(Constants) == 240, "constant buffer layout must match image.hlsl");
+static_assert(sizeof(Constants) == 256, "constant buffer layout must match image.hlsl");
 
 DXGI_FORMAT TextureFormat(PixelType t, uint32_t ch)
 {
@@ -215,6 +217,7 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) c
     // Keep each tile at or below ~512 MiB and within the hardware limit.
     uint32_t tileSize = maxTexture_;
     while (tileSize > 1024 && size_t(tileSize) * tileSize * pb > (size_t(512) << 20)) tileSize /= 2;
+    gpu->tileSize = tileSize;
     for (uint32_t ty = 0; ty < img.height; ty += tileSize) {
         for (uint32_t tx = 0; tx < img.width; tx += tileSize) {
             GpuTile t;
@@ -510,10 +513,12 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
     if (v.values && v.zoom >= 8.0) EnsureGlyphAtlas();  // layout needs the real glyph aspect
     const TextLayout text = ComputeTextLayout(img, v.channelMode, v.zoom);
     const bool showValues = v.values && text.visible && glyphSrv_;
-    // Zoomed out, a linear or cubic kernel widened to the zoom resamples the image (magnification stays
-    // nearest-neighbour). Below 50% it reads the reduced level 2^-level, so the scale left for the kernel is in
-    // (0.5, 1] and it never spans more than 8 texels per axis.
-    const bool resample = v.filter != ZoomFilter::Nearest && v.zoom < 1.0;
+    // Zoomed out, a linear or cubic kernel widened to the zoom resamples the image. Zoomed in, the same kernel at
+    // its plain width (4x4 for cubic) interpolates when the pixel grid is off; with the grid on, magnification
+    // stays nearest-neighbour (pixels stay pixels). A preview follows the user's grid setting (its own is forced
+    // off), so it looks like the image it stands in for. Below 50% the kernel reads the reduced level 2^-level, so
+    // the scale left for it is in (0.5, 1] and it never spans more than 8 texels per axis.
+    const bool resample = v.filter != ZoomFilter::Nearest && (v.zoom < 1.0 || !view.grid);
     const uint32_t level = resample ? uint32_t(std::max(0.0, std::floor(std::log2(1.0 / v.zoom)))) : 0;
     if (level > 0) EnsureMips(gpu);
 
@@ -571,8 +576,15 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
     c.toneMap = ct.toneMap ? 1u : 0u;
     c.hlgGamma = ct.hlgGamma;
     c.uiScale = output_.hdr ? output_.sdrWhiteNits / kScRgbUnit : 1.0f;
+    c.tileStride = float(gpu.tileSize);
+    c.imageSize[0] = float(gpu.width);
+    c.imageSize[1] = float(gpu.height);
+    const uint32_t baseFlags = c.flags;
+    const size_t cols = gpu.tileSize ? (gpu.width + gpu.tileSize - 1) / gpu.tileSize : 1;
+    const size_t rows = gpu.tiles.size() / cols;
 
-    for (GpuTile& t : gpu.tiles) {
+    for (size_t i = 0; i < gpu.tiles.size(); ++i) {
+        GpuTile& t = gpu.tiles[i];
         const double sx0 = v.originX + t.x * v.zoom, sy0 = v.originY + t.y * v.zoom;
         const double sx1 = sx0 + t.w * v.zoom, sy1 = sy0 + t.h * v.zoom;
         if (sx1 < 0 || sy1 < 0 || sx0 > width_ || sy0 > height_) continue;
@@ -583,16 +595,32 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
         // A tile whose reduced levels are missing (or too few) falls back to the closest level it has.
         const uint32_t tileLevel = t.mipSrv ? std::min(level, t.mipLevels) : 0;
         c.level = tileLevel > 0 ? tileLevel - 1 : 0;
+        // On the full-resolution level the kernel reads on into the 8 neighbouring tiles (t2..t9, row by row,
+        // the tile itself left out), so smooth zoom shows no seam where tiles meet. Reduced levels stop at the
+        // tile edge (zoomed out below 50% a seam is under a screen pixel).
+        ID3D11ShaderResourceView* srvs[10] = {tileLevel > 0 ? t.mipSrv.Get() : t.srv.Get(), glyphSrv_.Get()};
+        const bool across = resample && tileLevel == 0 && gpu.tiles.size() > 1;
+        if (across) {
+            const ptrdiff_t row = ptrdiff_t(i / cols), col = ptrdiff_t(i % cols);
+            int k = 2;
+            for (ptrdiff_t dy = -1; dy <= 1; ++dy)
+                for (ptrdiff_t dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    const ptrdiff_t r = row + dy, cc = col + dx;
+                    const bool inside = r >= 0 && cc >= 0 && size_t(r) < rows && size_t(cc) < cols;
+                    srvs[k++] = inside ? gpu.tiles[size_t(r) * cols + size_t(cc)].srv.Get() : nullptr;
+                }
+        }
+        c.flags = baseFlags | (across ? 16u : 0u);
         D3D11_MAPPED_SUBRESOURCE m;
         if (FAILED(context_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) continue;
         std::memcpy(m.pData, &c, sizeof(c));
         context_->Unmap(cb_.Get(), 0);
-        ID3D11ShaderResourceView* srvs[2] = {tileLevel > 0 ? t.mipSrv.Get() : t.srv.Get(), glyphSrv_.Get()};
-        context_->PSSetShaderResources(0, 2, srvs);
+        context_->PSSetShaderResources(0, 10, srvs);
         context_->Draw(4, 0);
     }
-    ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
-    context_->PSSetShaderResources(0, 2, none);
+    ID3D11ShaderResourceView* none[10] = {};
+    context_->PSSetShaderResources(0, 10, none);
 }
 
 bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, std::vector<float>* scRgb)
