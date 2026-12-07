@@ -1,43 +1,43 @@
 # Deneb
 
-[English](README.en.md) | **한국어**
+**English** | [한국어](README.ko.md)
 
-머신비전·검사 영상을 위한 **초고속 GPU 이미지 뷰어**(Windows)입니다. 일반 뷰어들이 제대로 못 여는
-**HTJ2K(`.jph`)** 를 비롯해 최신·비주류 포맷을 폭넓게 지원합니다.
+**A fast GPU image viewer for Windows**, built for machine-vision and inspection images. It opens HTJ2K (`.jph`), the
+format most viewers cannot show, along with many other modern and less common formats.
 
-쉘에서 더블클릭하면 즉시 이미지를 띄우는 것에 가장 집중했습니다. 16384×8192 12-bit HTJ2K(145 MB)가 실행 후
-약 **0.2초** 만에 화면에 나타납니다. 일반 JPEG도 20 MP 사진이 약 **0.2초**로, 비교한 뷰어 중 가장 빠릅니다([비교](#다른-뷰어와-비교-jpeg)).
+Deneb is about one thing above all: double-click a file and see it immediately. A 16384×8192 12-bit HTJ2K image
+(145 MB) is on screen about **0.2 s** after launch, and so is a 20 MP JPEG: the fastest of the viewers compared ([comparison](#compared-with-other-viewers-jpeg)).
 
-![16K 전체 화면에서 픽셀 값까지 확대](docs/images/zoom.webp)
+![Zoom from the full 16K image down to the pixel values](docs/images/zoom.webp)
 
-- Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
-- Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
-- HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
-- 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz` …
+- Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
+- Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
+- GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
+- Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz`, …
 
-## 다운로드
+## Download
 
-**[Releases](https://github.com/embistel/Deneb/releases)** → `DenebSetup-<버전>.exe`(설치) 또는 `Deneb-<버전>-portable.zip`.
+**[Releases](https://github.com/embistel/Deneb/releases)** → `DenebSetup-<version>.exe` (installer) or `Deneb-<version>-portable.zip`.
 
-## 다른 뷰어와 비교 (JPEG)
+## Compared with other viewers (JPEG)
 
-같은 PC에서 각 뷰어로 JPEG을 열었을 때 **실행부터 사진이 화면에 보일 때까지** 걸린 시간입니다(중앙값, 낮을수록 빠름).
+Time from launching each viewer on a JPEG to the **image being visible on screen**, on the same PC (median, lower is better).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-dark.svg">
-  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG 열기 시간 비교: Deneb 1.2.0은 2 MP 182 ms, 20 MP 209 ms, 45 MP 317 ms로 비교한 뷰어 중 가장 빠름" width="100%">
+  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.2.0 takes 182 ms for 2 MP, 209 ms for 20 MP and 317 ms for 45 MP, the fastest of the viewers compared" width="100%">
 </picture>
 
 <details>
-<summary>전체 결과 (8종, ms)</summary>
+<summary>All results (8 files, ms)</summary>
 
-| 뷰어 | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF 회전 | 45 MP EXIF 썸네일 |
+| Viewer | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF rotated | 45 MP EXIF thumbnail |
 |---|---|---|---|---|---|---|---|---|
 | **Deneb 1.2.0** | **182** | **210** | **209** | **317** | **409** | **275** | **279** | **319** |
 | Glide (Speed Boost) | 506 | 550 | 599 | 735 | 982 | 638 | 776 | 640 |
 | IrfanView 4.76 | 475 | 666 | 743 | 975 | 1899 | 814 | 1335 | 925 |
 | JPEGView 1.3.46 | 477 | 707 | 854 | 1066 | 1595 | 958 | 775 | 1077 |
-| 꿀뷰(HoneyView) 5.53 | 737 | 879 | 894 | 1035 | 1896 | 1062 | 942 | 840 |
+| HoneyView 5.53 | 737 | 879 | 894 | 1035 | 1896 | 1062 | 942 | 840 |
 | Imagine 2.6.5 | 912 | 1036 | 1146 | 1274 | 2460 | 1192 | 1391 | 1209 |
 | FastStone 8.0 | 664 | 1076 | 1259 | 1307 | 3003 | 1514 | 1843 | 1328 |
 | QuickView 6.59 | 1104 | 1208 | 1300 | 1849 | 2563 | 1211 | 1330 | 1799 |
@@ -46,24 +46,24 @@
 | nomacs 3.22.5 | 1208 | 1452 | 1592 | 2021 | 2551 | 1695 | 1565 | 1927 |
 | ImageGlass 10.0.6 | 1681 | 1613 | 1765 | 1714 | 1678 | 1809 | 1727 | 1561 |
 | Glide 5.2.9 | 1970 | 1934 | 1962 | 1873 | 2023 | 2306 | 2251 | 1874 |
-| Windows 사진 뷰어 | 2121 | 2310 | 2381 | 2773 | 3952 | 2481 | 2874 | 2853 |
+| Windows Photo Viewer | 2121 | 2310 | 2381 | 2773 | 3952 | 2481 | 2874 | 2853 |
 
 </details>
 
-- **측정 방법**: `tools/viewbench`가 뷰어를 실행하고 DXGI Desktop Duplication으로 화면을 직접 캡처합니다. 사진 가운데 넣은 색 표식이 처음 보인 프레임까지의 시간을 잽니다. 창 위치·크기·확대 방식과 상관없이 같은 기준입니다.
-- **조건**: Xeon E5-2698 v3, RTX 3090, Windows 10, 3840×2160 30 Hz 모니터(값마다 ±33 ms). 파일은 디스크 캐시에 올라온 상태이고, 뷰어는 기본 설정 그대로입니다. 매 측정마다 뷰어를 새로 실행했습니다(Glide는 아래에 따로 적었습니다).
-- **"처음 보인 순간" 기준**입니다. EXIF 썸네일이나 저해상도 미리보기를 먼저 띄우는 뷰어도 그 시점으로 기록됩니다. Deneb도 progressive JPEG은 1/8 미리보기를 먼저 보여줍니다.
-- 다른 뷰어는 8~9회씩, Deneb 1.2.0은 별도 시간대에 3회 쟀습니다. 두 시간대에 모두 잰 Deneb 1.1.0이 나중 시간대에서 평균 10%가량 느렸으므로, Deneb에 불리한 쪽의 비교입니다.
-- IrfanView 4.76(64-bit)은 나중에 따로 5회 쟀습니다. 같은 시간대에 함께 잰 JPEGView는 위 표와 항목별로 -16~+8% 차이였습니다.
-- QuickView 6.59.2.1도 또 다른 시간대에 5회 쟀습니다. 함께 잰 JPEGView는 위 표와 항목별로 -15~+15% 차이였습니다.
-- Glide 5.2.9도 또 다른 시간대에 5회 쟀습니다. 함께 잰 JPEGView는 위 표와 항목별로 -14~-1% 차이였습니다. **Glide 5.2.9**는 Speed Boost를 끄고 매번 새로 실행한 값이고, **Glide (Speed Boost)** 는 기본 설정대로 백그라운드에 남아 있는 Glide 프로세스가 파일을 연 값입니다. Glide는 디코딩 중에 강제 종료되면 그 파일을 다음부터 열지 않으므로(충돌 보호), 다른 뷰어와 달리 매번 창을 닫아(WM_CLOSE) 끝냈습니다. 같은 시간대에 함께 잰 Deneb는 Speed Boost 상태의 Glide보다도 2.1–3.2배 빨랐습니다.
-- 테스트 사진은 Wikimedia Commons의 CC0 사진 3장으로 만듭니다(`tools/make_benchset.py`). Windows 사진 앱은 스크립트로 실행하면 앱 선택 창이 떠서 제외했습니다.
+- **Method**: `tools/viewbench` launches the viewer and captures the screen itself with DXGI Desktop Duplication. It times the first frame showing a colour marker placed in the middle of the photo, so window position, size and zoom don't matter.
+- **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Files were in the disk cache. Every viewer ran with default settings and was started fresh for each run (Glide: see below).
+- **First visible frame** counts. Viewers that show an EXIF thumbnail or a low-resolution preview first are timed at that point; Deneb also shows a 1/8 preview first for progressive JPEGs.
+- Other viewers ran 8–9 times each; Deneb 1.2.0 ran 3 times in a separate session. Deneb 1.1.0, measured in both sessions, was about 10% slower in the later one, so if anything the comparison favours the other viewers.
+- IrfanView 4.76 (64-bit) was added later and ran 5 times. JPEGView, measured again in that session, came within -16% to +8% of the table values.
+- QuickView 6.59.2.1 ran 5 times in another later session. JPEGView, measured again there, came within -15% to +15% of the table values.
+- Glide 5.2.9 ran 5 times in yet another session. JPEGView, measured again there, came within -14% to -1% of the table values. **Glide 5.2.9** is a fresh start each time with Speed Boost off; **Glide (Speed Boost)** is Glide's default, where a Glide process left running in the background opens the file. Glide stops opening a file if it is terminated while decoding it (crash protection), so unlike the other viewers it was closed with WM_CLOSE after each run. Deneb, measured in the same session, was 2.1–3.2× faster than Glide even with Speed Boost.
+- The test photos are made from three CC0 photos from Wikimedia Commons (`tools/make_benchset.py`). The Windows Photos app is left out: started from a script, it brings up the app chooser.
 
-## 다른 뷰어와 비교 (JPEG XL)
+## Compared with other viewers (JPEG XL)
 
-모두 libjxl로 CPU에서 디코딩합니다(Glide는 libjxl 0.13). 실행부터 사진이 화면에 보일 때까지 걸린 시간입니다(중앙값, ms, 낮을수록 빠름).
+All of them decode JPEG XL on the CPU with libjxl (Glide uses libjxl 0.13). Time from launch to the image being visible on screen (median, ms, lower is better).
 
-| 뷰어 | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP 무손실 | 100 MP 무손실 |
+| Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless |
 |---|---|---|---|---|---|---|
 | **Deneb 1.2.0** | **174** | **284** | **430** | **666** | **545** | **1766** |
 | Glide (Speed Boost) | 598 | 712 | 942 | 1577 | 885 | 2338 |
@@ -71,197 +71,199 @@
 | qView 7.1 | 1388 | 1687 | 1919 | 2553 | 2037 | 5204 |
 | Glide 5.2.9 | 2436 | 2438 | 2169 | 2283 | 2241 | 3110 |
 
-100 MP 파일을 열었을 때의 메모리입니다(MB).
+Memory with the 100 MP file open (MB):
 
-| 뷰어 | 손실: 최대 RAM | 손실: 표시 후 RAM | 손실: GPU | 무손실: 최대 RAM | 무손실: 표시 후 RAM | 무손실: GPU |
+| Viewer | Lossy: peak RAM | Lossy: RAM once shown | Lossy: GPU | Lossless: peak RAM | Lossless: RAM once shown | Lossless: GPU |
 |---|---|---|---|---|---|---|
 | **Deneb 1.2.0** | 858 | 858 | 414 | 1661 | 858 | 406 |
 | QuickView 6.59 | 1132 | 508 | 207 | 2102 | 588 | 161 |
 | qView 7.1 | 3006 | 830 | – | 4132 | 931 | – |
 | Glide 5.2.9 | 1774 | 593 | 67 | 1945 | 581 | 67 |
 
-- **테스트 파일**: JPEG 비교와 같은 CC0 사진으로 2/20/45/100 MP JXL을 만들었습니다. 100 MP(12288×8192)는 사진 4장을 원래 해상도로 이어 붙였습니다. 손실은 libjxl distance 1.0, 기본 effort(cjxl 기본값과 같음)이고, 무손실은 20 MP와 100 MP 두 장입니다(`tools/make_jxlset.py`). 파일마다 따로 폴더에 두어, 이웃 파일을 미리 읽는 동작이 측정에 끼어들지 않게 했습니다.
-- **시간**: JPEG와 같은 `tools/viewbench`로 쟀습니다. Deneb+qView, Deneb+QuickView 두 시간대에 5회씩 쟀고, Deneb 값은 두 시간대 10회의 중앙값입니다. Glide는 또 다른 두 시간대(새로 실행, Speed Boost)에 Deneb와 함께 5회씩 쟀습니다. 그때 Deneb는 위 표와 항목별로 -10~+21% 차이였고, 같은 시간대 값끼리 비교하면 Deneb가 새로 실행한 Glide보다 1.7–12배, Speed Boost 상태의 Glide보다 1.5–2.8배 빨랐습니다.
-- **메모리**(`tools/viewmem.py`, 3회 중앙값): 최대 RAM은 프로세스의 최대 커밋 메모리(private bytes), 표시 후 RAM은 사진이 뜬 뒤(실행 8~12초 후) 값, GPU는 Windows 성능 카운터의 전용 GPU 메모리입니다. qView는 CPU로 그려서 GPU 메모리 카운터가 잡히지 않았습니다. Glide는 새로 실행해서 쟀습니다.
-- QuickView와 qView는 2 MP에서도 1.2~1.4초, Glide는 2.4초가 걸리며, 대부분 프로그램 시작 시간입니다. Deneb는 픽셀 값 확인을 위해 원본 해상도 이미지를 RAM에 두고 GPU에도 올리므로, 사진이 뜬 뒤의 메모리는 QuickView·Glide보다 많습니다.
+- **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless set is a 20 MP and a 100 MP file (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
+- **Time**: measured with `tools/viewbench`, as for JPEG, in two sessions (Deneb + qView, Deneb + QuickView), 5 runs each. Deneb's values are the median of its 10 runs across both. Glide ran 5 times in two more sessions (fresh start, Speed Boost), each with Deneb. Deneb came within -10% to +21% of the table values there; comparing values from the same session, Deneb was 1.7–12× faster than a freshly started Glide and 1.5–2.8× faster than Glide with Speed Boost.
+- **Memory** (`tools/viewmem.py`, median of 3): peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled after the image is up (8–12 s after launch); GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters. Glide was measured from a fresh start.
+- QuickView and qView take 1.2–1.4 s even at 2 MP, and Glide 2.4 s, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection as well as on the GPU, so once the image is shown it uses more memory than QuickView and Glide.
 
-## 주요 기능
+## Features
 
-| 기능 | 내용 |
+| | |
 |---|---|
-| 즉시 표시 | 실행 직후 디코딩을 시작하고, 첫 프레임은 GDI로 먼저 그립니다. 창은 열기 애니메이션 없이 바로 나타납니다. Direct3D·CUDA 초기화(NVIDIA 드라이버 기동 0.5–0.7초)는 그 뒤 백그라운드에서 진행되고, 끝나는 즉시 GPU 표시로 전환됩니다. |
-| 대용량 JPEG | 2 MP 이상 baseline JPEG은 최대 12개 띠로 나눠 **병렬 디코딩**(45 MP 345 → 126 ms). 결과는 한 번에 디코딩한 것과 비트 단위로 같습니다. progressive JPEG은 DC 스캔만 읽은 1/8 미리보기를 먼저 보여줍니다. |
-| JPEG 2000 미리보기 | 큰 JPH/JP2는 1/8 등 축소 해상도를 먼저 디코딩해 보여주고(화면 맞춤 상태에서는 원본과 구분 불가), 전체 해상도가 끝나면 교체합니다. |
-| GPU 디코딩 | HTJ2K/JPEG 2000은 GPU가 준비되면 **nvJPEG2000**(16384×4096 8-bit 약 40 ms), 그 전이나 NVIDIA GPU가 없으면 **OpenJPH 타일 병렬** CPU 디코딩. 두 경로 모두 비트 단위로 동일한 결과. 다른 프로그램(AI 작업, 게임 등)이 GPU를 70% 이상 쓰는 동안에는 CPU와 GPU 중 덜 바쁜 쪽에서 디코딩합니다(0.5초마다 확인, Deneb 자신의 사용량은 빼고 계산). Config > GPU decode를 끄면 항상 CPU로 디코딩하고, 끈 상태로 시작하면 CUDA를 띄우지 않습니다. 화면 표시는 항상 GPU입니다. |
-| 고속 브라우징 | PageDown/PageUp(→/←, Space/Backspace)으로 폴더 내 이전/다음 이미지. 진행 방향으로 3장 + 반대 방향 1장을 미리 디코딩·GPU 업로드해 둡니다(메모리 예산 내 LRU). |
-| 확대/축소 | 휠 = 커서 기준 확대/축소. 100% 미만은 기본 **Catmull-Rom**으로 리샘플링(Mitchell-Netravali·Linear·Nearest-Neighbor 선택 가능, `S`로 Nearest-Neighbor와 전환), 100% 이상은 **Nearest-Neighbor**. 1–8 키 = 100%…12800%. |
-| 픽셀 값 그리드 | 일정 배율 이상에서 픽셀 격자와 값을 셀 안에 즉시 표시(셰이더에서 직접 그림, 개수와 무관하게 빠름). 8-bit `000`, 12-bit 이상은 `000`(상위) / `.00`(하위 2자리) 두 줄, 컬러는 R/G/B 세 줄. 앞자리 0은 흐리게. |
-| 채널 분리 | `C`로 RGB → R → G → B → A 순환. 분리된 채널은 그레이로 표시되고 그 채널 값이 그리드에 표시됩니다. |
-| 비트 깊이 | 12/16-bit를 원래 값 그대로 보관. 표시는 실제 비트 깊이 기준(`L`로 min–max 자동 레벨). |
-| HDR | PQ·HLG(BT.2020) AVIF/HEIF/JPEG XL/PNG를 파일의 색 정보(CICP)대로 표시. 일반 모니터에서는 BT.2390 톤 매핑으로 SDR 화면에 맞추고, Windows HDR이 켜진 모니터에서는 FP16 scRGB로 모니터 최대 밝기까지 출력합니다. `L`(자동 레벨)은 원래 신호 값을 보여줍니다. SDR 이미지는 이전과 같은 경로입니다. |
-| .gz / .zst | `name.bmp.gz`, `name.jph.gz` 등 즉시 해제. Luciora의 다중 멤버 gzip은 멤버 단위 **병렬 해제**(Python 2.1 s → 18 ms). |
-| ROI | 우클릭 드래그(또는 Shift+드래그)로 선택 → `Ctrl+C` 클립보드 복사(화면 그대로의 비트맵 + **원본 값 16-bit PNG**), `Ctrl+X` 잘라내기 보기, `Ctrl+S` PNG/TIFF/**JPH(무손실 HTJ2K)** 저장. |
-| 탐색기 썸네일 | `DenebThumb.dll`(IThumbnailProvider)이 Windows가 미리보기를 못 만드는 형식의 썸네일을 그립니다. JPEG 2000은 축소 해상도 디코딩으로 빠르게, `.gz`는 압축을 다 풀기 전에 내용을 확인해 이미지가 아닌 압축 파일은 바로 건너뜁니다. |
+| Instant first frame | Decoding starts as soon as the process starts, and the first frame is drawn with GDI; the window appears without the open animation. Direct3D and CUDA start up in the background (NVIDIA driver start-up takes 0.5–0.7 s), and Deneb switches to GPU rendering as soon as they are ready. |
+| Large JPEG | Baseline JPEGs of 2 MP and more are **decoded in parallel** in up to 12 strips (45 MP: 345 → 126 ms), bit-exact with a one-pass decode. Progressive JPEGs first show a 1/8 preview made from their DC scans. |
+| JPEG 2000 preview | Large JPH/JP2 files are first decoded at reduced resolution (1/8 …), which looks identical at fit-to-window zoom; the full resolution replaces it when ready. |
+| GPU decoding | HTJ2K/JPEG 2000 on the GPU with **nvJPEG2000** once it is warm (16384×4096 8-bit in ~40 ms). Before that, or without an NVIDIA GPU, **tile-parallel OpenJPH** on the CPU. Both are bit-exact. While other programs (an AI job, a game) keep the GPU at 70% or more, decoding goes to whichever of CPU and GPU is less busy (checked every 0.5 s, Deneb's own use left out). Turning off Config > GPU decode keeps decoding on the CPU; started with it off, Deneb never starts CUDA. The display always stays on the GPU. |
+| Fast browsing | PageDown/PageUp (also →/←, Space/Backspace) move through the folder. The next 3 images in the direction of travel and the previous one are decoded and uploaded to the GPU ahead of time (LRU within a memory budget). |
+| Zoom | Mouse wheel zooms at the cursor. Below 100% the image is resampled with **Catmull-Rom** by default (Mitchell-Netravali, linear or nearest-neighbour in Config; `S` switches to nearest-neighbour and back); from 100% up it is **nearest-neighbour**. Keys 1–8 = 100% … 12800%. |
+| Pixel values | From a certain zoom on, the pixel grid and the values appear inside each pixel, drawn by the shader (fast regardless of how many are visible). 8-bit: `000`; 12-bit and up: `000` (upper digits) over `.00` (last two digits); colour: three rows R/G/B. Leading zeros are dimmed. |
+| Channels | `C` cycles RGB → R → G → B → A. An isolated channel is shown as gray and its values are shown in the grid. |
+| Bit depth | 12/16-bit samples are kept as they are. Display uses the real bit depth (`L` for auto min–max levels). |
+| HDR | PQ and HLG (BT.2020) AVIF, HEIF, JPEG XL and PNG files are shown according to their colour tags (CICP). On an SDR monitor they are tone-mapped (BT.2390); on a monitor with Windows HDR on, Deneb switches to an FP16 scRGB swap chain and uses the monitor's full brightness. `L` (auto levels) shows the raw signal. SDR images take the same path as before. |
+| .gz / .zst | `name.bmp.gz`, `name.jph.gz`, … are decompressed on the fly. Multi-member gzip (as written by Luciora) is inflated member-parallel (2.1 s in Python → 18 ms). |
+| ROI | Right-drag (or Shift+drag) to select → `Ctrl+C` copies it to the clipboard (the bitmap as shown + a **16-bit PNG with the original values**), `Ctrl+X` crops the view, `Ctrl+S` saves PNG/TIFF/**JPH (lossless HTJ2K)**. |
+| Explorer thumbnails | `DenebThumb.dll` (IThumbnailProvider) adds thumbnails for formats Windows cannot preview. JPEG 2000 thumbnails use a reduced-resolution decode; `.gz` files are checked before they are inflated, so non-image archives are skipped quickly. |
 
 <table>
-<tr><td><img src="docs/images/overview.png" alt="16K 12-bit HTJ2K 영상과 정보 패널"></td>
-<td><img src="docs/images/values-12bit.png" alt="12-bit 픽셀 값 그리드"></td></tr>
-<tr><td><img src="docs/images/values-rgb.png" alt="RGB 픽셀 값"></td>
-<td><img src="docs/images/roi.png" alt="ROI 선택"></td></tr>
+<tr><td><img src="docs/images/overview.png" alt="16K 12-bit HTJ2K image with the info panel"></td>
+<td><img src="docs/images/values-12bit.png" alt="12-bit pixel values in the grid"></td></tr>
+<tr><td><img src="docs/images/values-rgb.png" alt="RGB pixel values"></td>
+<td><img src="docs/images/roi.png" alt="ROI selection"></td></tr>
 </table>
 
-![탐색기 썸네일: .bmp.gz, .exr, .jxl, .qoi, .jph](docs/images/explorer-thumbnails.png)
+![Explorer thumbnails for .bmp.gz, .exr, .jxl, .qoi and .jph](docs/images/explorer-thumbnails.png)
 
-## 지원 포맷
+## Formats
 
-| 포맷 | 확장자 | 디코더 |
+| Format | Extensions | Decoder |
 |---|---|---|
-| HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000(GPU) / OpenJPH(CPU, 타일 병렬) |
+| HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000 (GPU) / OpenJPH (CPU, tile-parallel) |
 | JPEG 2000 | `.jp2` `.j2k` `.jpc` `.jpx` `.jpf` | nvJPEG2000 / OpenJPEG |
 | JPEG XL | `.jxl` | libjxl |
 | AVIF | `.avif` `.avifs` | libavif + dav1d |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
 | WebP | `.webp` | libwebp |
-| JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩) |
+| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips) |
 | JPEG-LS | `.jls` | CharLS |
-| PNG / APNG | `.png` | libspng (16-bit, sBIT), APNG 프레임 합성은 자체 구현 |
-| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩) |
+| PNG / APNG | `.png` | libspng (16-bit, sBIT); APNG frames composited by Deneb |
+| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel) |
 | OpenEXR | `.exr` | tinyexr |
-| QOI | `.qoi` | 자체 구현 |
-| PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | 자체 구현 (16-bit, float) |
-| BMP | `.bmp` `.dib` | 자체 구현 (그레이 팔레트는 그레이로) |
-| GIF | `.gif` | 자체 구현 |
+| QOI | `.qoi` | built in |
+| PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | built in (16-bit, float) |
+| BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |
+| GIF | `.gif` | built in |
 | TGA, PSD, HDR | | stb_image |
-| JPEG XR, DDS, ICO, 카메라 RAW 등 | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
-| gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
+| JPEG XR, DDS, ICO, camera RAW, … | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
+| gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
-포맷은 확장자가 아니라 파일 시그니처로 판별합니다.
+Formats are detected from the file signature, not the extension.
 
-GIF, APNG, WebP, JPEG XL, AVIF 애니메이션을 재생합니다. 첫 프레임은 정지 이미지와 똑같이 열리고(같은 디코딩,
-같은 프리페치, 같은 썸네일), 화면에 뜬 뒤에 백그라운드 스레드가 다음 프레임을 디코딩합니다. 첫 루프의 프레임이
-메모리 예산(남은 실제 메모리의 1/4, 최대 1.5 GB) 안에 들어가면 모두 보관해서, 두 번째 루프부터는 디코딩 없이
-재생합니다(1080p 60프레임 약 475 MB, 4K 30프레임 약 950 MB, 다른 파일로 넘어가면 바로 해제). 예산을 넘는
-애니메이션은 몇 장만 앞서 디코딩하며 루프마다 다시 디코딩합니다. 애니메이션 WebP는 여러 프레임을 동시에 디코딩합니다.
+Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
+prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first
+loop fits the memory budget (a quarter of the free physical memory, at most 1.5 GB), every frame is kept and later
+loops play without decoding (1080p, 60 frames: about 475 MB; 4K, 30 frames: about 950 MB; freed as soon as you move
+to another file). Longer animations are decoded a few frames ahead on every loop. Animated WebP frames are decoded
+several at a time.
 
-## 단축키
+## Keyboard and mouse
 
-| 키 | 동작 |
+| Key | Action |
 |---|---|
-| PageDown / → / Space | 다음 이미지 |
-| PageUp / ← / Backspace | 이전 이미지 |
-| Home / End | 처음 / 마지막 |
-| 휠 / Ctrl+휠 / Shift+휠 | 확대·축소(단계는 Config > Wheel zoom) / 미세 확대 / 이전·다음 |
-| 가운데 클릭 | 100% ↔ 화면 맞춤 |
-| 왼쪽 드래그 | 이동 |
-| 오른쪽 드래그, Shift+드래그 | ROI 선택 (`Ctrl+A` 전체) |
-| F / 0 / 1…8 / + − | 화면 맞춤 / 확대 초기화(열었을 때처럼, 100% 이하) / 100%…12800% / 확대·축소 |
-| C, Shift+C / Ctrl+0…4 | 채널 순환 / 합성·R·G·B·A |
-| L | 레벨: 비트 깊이 전체 ↔ 자동(min–max) |
-| G / V / S | 픽셀 격자 / 픽셀 값 / 축소 필터: 부드럽게 ↔ Nearest-Neighbor |
-| P / . / , | 애니메이션: 일시정지·재생 / 다음 프레임 / 이전 프레임 |
-| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | ROI 복사 / 잘라내기 / 되돌리기 / 저장 |
-| Ctrl+Shift+C | 파일 경로 복사 |
-| Ctrl+O, 파일 드롭 / F5 | 열기 / 다시 읽기 |
-| I / Tab / F1 | 정보 패널 / 오버레이 숨김 / 도움말 |
-| F11, Enter, 더블클릭 | 전체 화면 |
-| Esc | ROI 해제 → 전체 화면 해제 → 종료 |
-| Alt+Space, 제목 표시줄 아이콘 | 창 메뉴: 화면 맞춤·확대 초기화·100%·전체 화면, Config(축소 필터, 휠 확대 단계, 픽셀 격자, 픽셀 값, 정보 패널, 배경, GPU 디코딩), 도움말, About. 항목마다 단축키가 함께 표시됩니다. |
+| PageDown / → / Space | Next image |
+| PageUp / ← / Backspace | Previous image |
+| Home / End | First / last |
+| Wheel / Ctrl+Wheel / Shift+Wheel | Zoom (step: Config > Wheel zoom) / fine zoom / previous-next |
+| Middle click | 100% ↔ fit |
+| Left drag | Pan |
+| Right drag, Shift+drag | Select ROI (`Ctrl+A` all) |
+| F / 0 / 1…8 / + − | Fit / reset zoom (as opened, at most 100%) / 100%…12800% / zoom in-out |
+| C, Shift+C / Ctrl+0…4 | Cycle channels / composite·R·G·B·A |
+| L | Levels: full bit depth ↔ auto (min–max) |
+| G / V / S | Pixel grid / pixel values / zoom-out filter: smooth ↔ nearest-neighbour |
+| P / . / , | Animation: pause·play / next frame / previous frame |
+| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | Copy ROI / crop / undo crop / save |
+| Ctrl+Shift+C | Copy file path |
+| Ctrl+O, drop a file / F5 | Open / reload |
+| I / Tab / F1 | Info panel / hide overlay / help |
+| F11, Enter, double-click | Full screen |
+| Esc | Clear ROI → leave full screen → quit |
+| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom-out filter, wheel zoom step, pixel grid, pixel values, info panel, background, GPU decode), help, About. Every item shows its key. |
 
-휠 확대 단계는 기본값인 확대 단계(100, 150, 200, 300% …) 외에 노치당 ×2, ×1.25, ×1.1을 고를 수 있고, `Deneb.ini`의 `wheel-zoom`에 1.01–4 사이 배율을 직접 적어도 됩니다. 정밀 터치패드의 스크롤·핀치는 움직인 만큼 부드럽게 확대·축소하며, 같은 비율을 따릅니다. Ctrl+휠은 항상 ×1.1입니다.
+The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
-Config에서 바꾼 설정은 같은 단축키로 바꾼 것까지 바로 `%APPDATA%\Deneb\Deneb.ini`에 저장됩니다. `Deneb.exe` 옆에 `Deneb.ini`가 있으면 그 파일을 씁니다(포터블). 확대 배율, 채널, 레벨, ROI는 저장하지 않습니다.
+Settings changed in Config, or with the same keys, are saved at once in `%APPDATA%\Deneb\Deneb.ini`; a `Deneb.ini` next to `Deneb.exe` is used instead when there is one (portable use). Zoom, channel, levels and ROI are not saved.
 
-## 설치
+## Installing
 
-[Releases](https://github.com/embistel/Deneb/releases)에서 `DenebSetup-<버전>.exe`를 실행합니다.
+Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb/releases).
 
-- 현재 사용자용 설치(`%LOCALAPPDATA%\Programs\Deneb`), 관리자 권한 불필요
-- "Install and associate image files" 선택 시 `.jph` `.j2c` 등 아직 다른 프로그램이 차지하지 않은 형식은
-  Deneb이 기본 뷰어가 되고, 나머지(`.jpg` `.png` …)는 "연결 프로그램"에 추가됩니다. Windows는 이미 지정된 기본
-  앱을 프로그램이 바꾸지 못하게 막으므로, 해당 형식은 파일 우클릭 → 연결 프로그램 → 다른 앱 선택 → Deneb → 항상 으로 지정하세요.
-- `.gz`: 다른 프로그램이 `.gz`를 차지하고 있지 않으면 더블클릭 시 Deneb이 열리도록 선택할 수 있습니다(기본 선택, `*.bmp.gz` 프레임용).
-  어느 쪽이든 모든 `.gz` 파일의 우클릭 메뉴에 "Open with Deneb"이 추가됩니다. 이미지가 아닌 `.gz`를 열면 Deneb이 오류를 표시합니다.
-- 탐색기 썸네일은 두 설치 방식 모두에서 등록됩니다. 다른 프로그램(또는 Windows)의 썸네일 처리기가 이미 있는 형식은 그대로 두고, 그 형식의 기본 앱을 Deneb으로 정한 경우에만 Deneb 썸네일을 씁니다(나중에 기본 앱을 바꿔도 다음 실행 때 반영).
-- 제거: 설정 → 앱 → Deneb image viewer, 또는 `DenebSetup.exe /uninstall`
-- 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 연결 없이, `/nogz` `.gz` 더블클릭은 그대로 두기)
-- 서명되지 않은 실행 파일이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
+- Per-user install into `%LOCALAPPDATA%\Programs\Deneb`; no administrator rights needed.
+- "Install and associate image files" makes Deneb the default viewer for types no other program has claimed yet
+  (`.jph`, `.j2c`, …) and adds it to "Open with" for the rest (`.jpg`, `.png`, …). Windows does not let programs take
+  over a default another app already owns; for those, right-click a file → Open with → Choose another app → Deneb → Always.
+- `.gz`: you can choose to have double-clicking a `.gz` open Deneb when no other program owns `.gz` (for `*.bmp.gz`
+  frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
+- Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs.
+- Uninstall: Settings → Apps → Deneb image viewer, or `DenebSetup.exe /uninstall`.
+- Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone).
+- The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway".
 
-설치 없이 쓰려면 `Deneb.exe`와 DLL들을 한 폴더에 두고 `Deneb.exe --register` / `--unregister`(연결),
-`--register-thumbnails` / `--unregister-thumbnails`(탐색기 썸네일)를 실행하면 됩니다.
+Portable use: put `Deneb.exe` and the DLLs in one folder; `Deneb.exe --register` / `--unregister` (associations),
+`--register-thumbnails` / `--unregister-thumbnails` (Explorer thumbnails).
 
-## 성능 (RTX 3090, Xeon E5-2698 v3, 측정값)
+## Performance (RTX 3090, Xeon E5-2698 v3, measured)
 
-첫 화면(프로세스 생성 → 이미지가 창에 그려질 때까지):
+Time to first frame (process created → image painted in the window):
 
-| 파일 | 첫 화면 | 비고 |
+| File | First frame | Notes |
 |---|---|---|
-| `.jph` 16384×8192 12-bit, 8 타일, 145 MB | 160–210 ms | 1/8 미리보기, 전체 해상도는 약 430 ms |
-| Luciora 프레임 `.jph` 1204×32843 8-bit, 9 타일 | 120 ms | 1/32 미리보기 |
-| Luciora 프레임 `.bmp.gz` 1204×32843 (151 gzip 멤버) | 156 ms | 병렬 해제 15 ms + BMP 9 ms |
+| `.jph` 16384×8192 12-bit, 8 tiles, 145 MB | 160–210 ms | 1/8 preview; full resolution at ~430 ms |
+| Luciora frame `.jph` 1204×32843 8-bit, 9 tiles | 120 ms | 1/32 preview |
+| Luciora frame `.bmp.gz` 1204×32843 (151 gzip members) | 156 ms | parallel inflate 15 ms + BMP 9 ms |
 | `.jpg` 1920×1080 | 135 ms | |
 
-JPEG을 연 뒤 **화면에 실제로 보일 때까지**(`tools/viewbench.py`: 화면 캡처로 이미지 중앙의 색 표식을 감지, 30 Hz 모니터라 ±33 ms, 중앙값):
+JPEG open to **image actually on screen** (`tools/viewbench.py`: screen capture detects a colour marker in the image centre; 30 Hz monitor, so ±33 ms; medians):
 
-| 파일 | 화면 표시 | 비고 |
+| File | On screen | Notes |
 |---|---|---|
 | 1920×1080 (2 MP) | 182 ms | |
-| 6000×3375 (20 MP) | 209 ms | 4:4:4는 275 ms |
+| 6000×3375 (20 MP) | 209 ms | 4:4:4: 275 ms |
 | 8256×5504 (45 MP) | 317 ms | |
-| 8256×5504 (45 MP) progressive | 409 ms | 1/8 미리보기, 전체 해상도는 약 0.9초 뒤 |
+| 8256×5504 (45 MP) progressive | 409 ms | 1/8 preview; full resolution about 0.9 s later |
 
-디코딩만(웜 상태, `deneb-cli bench`):
+Decoding only (warm, `deneb-cli bench`):
 
-| 파일 | OpenJPH 1스레드 | OpenJPH 타일 병렬 | nvJPEG2000 |
+| File | OpenJPH, 1 thread | OpenJPH, tile-parallel | nvJPEG2000 |
 |---|---|---|---|
-| 16384×8192 12-bit JPH (8 타일) | – | 244 ms | 143 ms |
-| 16384×4096 8-bit JPH (4 타일) | 563 ms | 208 ms | 40 ms |
-| 1204×32843 8-bit JPH (9 타일) | 268 ms | 58 ms | 28 ms |
+| 16384×8192 12-bit JPH (8 tiles) | – | 244 ms | 143 ms |
+| 16384×4096 8-bit JPH (4 tiles) | 563 ms | 208 ms | 40 ms |
+| 1204×32843 8-bit JPH (9 tiles) | 268 ms | 58 ms | 28 ms |
 
-고속 탐색(실제 40 MP 프레임 `.bmp.gz`/`.jph` + 67 MP 프레임, 40 ms 간격 PageDown 27회): 20회 캐시 적중(즉시 표시),
-나머지 7회도 키 입력 후 23–32 ms 안에 표시, 작업 집합 1.4 GB(캐시 예산 내).
+Fast browsing (real 40 MP frames as `.bmp.gz`/`.jph` plus 67 MP frames, 27 PageDowns at 40 ms intervals): 20 cache
+hits shown instantly, the other 7 on screen 23–32 ms after the key; 1.4 GB working set, within the cache budget.
 
-## 빌드
+## Building
 
-필요: Visual Studio 2022(C++), vcpkg, (선택) CUDA 13 + nvJPEG2000 SDK.
+Requires Visual Studio 2022 (C++), vcpkg and, optionally, CUDA 13 + the nvJPEG2000 SDK.
 
 ```powershell
-$env:VCPKG_ROOT = "D:\Dev\vcpkg"        # vcpkg 클론 경로
-$env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0.12.0.58_cuda13-archive"   # 선택
+$env:VCPKG_ROOT = "D:\Dev\vcpkg"   # your vcpkg clone
+$env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0.12.0.58_cuda13-archive"   # optional
 .\build.cmd
 ```
 
-결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
-`DenebSetup-<버전>.exe`. 의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 +
-정적 CRT, libheif/libde265만 DLL)로 자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000은 CPU로만 디코딩합니다.
+Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
+`DenebSetup-<version>.exe`. Dependencies are built by vcpkg from `vcpkg.json` (manifest) and
+`triplets/x64-windows-deneb.cmake` (static libraries + static CRT; only libheif/libde265 are DLLs). Without
+nvJPEG2000, JPEG 2000 is decoded on the CPU only.
 
-## 도구
+## Tools
 
-| 도구 | 용도 |
+| Tool | Purpose |
 |---|---|
-| `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`), 썸네일(자체 경로 / 탐색기 경유) |
-| `deneb-cli frames <file> [outdir] [--loops N]` | 애니메이션 검증: 합성된 모든 프레임(PNG), 지연, 디코딩 시간, 1프레임 대 정지 이미지, 2회차 대 1회차, 최대 메모리 |
-| `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
-| `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
-| `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
-| `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | 실제 GPU 경로로 렌더링한 화면 캡처 |
-| `Deneb.exe --log` | `%TEMP%\deneb.log` 에 시작 단계별 시간 기록 |
+| `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | Headless decoding, pixel SHA-256, benchmarks (`--cpu`/`--gpu`), thumbnails (own path / through Explorer) |
+| `deneb-cli frames <file> [outdir] [--loops N]` | Animation check: every composited frame (PNG), delays, decode times, frame 1 vs the still, loop 2 vs loop 1, peak memory |
+| `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
+| `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
+| `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
+| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | Capture of a view rendered by the real GPU path |
+| `Deneb.exe --log` | Start-up timeline in `%TEMP%\deneb.log` |
 
-## 구조
+## Layout
 
 ```
-src/main.cpp        진입점(명령행, 등록)          src/app.*        창·입력·탐색·ROI·시작 순서
-src/renderer.*      D3D11 스왑체인·타일 텍스처     src/shaders/     NN 표시·레벨·채널·격자·값 셰이더
-src/hud.*           D2D/DirectWrite 오버레이       src/gdiview.*    D3D 준비 전 첫 프레임(GDI)
-src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/       포맷 판별과 각 디코더/인코더
-src/player.*        애니메이션 재생(디코딩 스레드·프레임 큐·첫 루프 캐시·프레임 타이머)
-src/thumb/          탐색기 썸네일 프로바이더(DLL)  installer/       DenebSetup(사용자별 설치기)
-tools/              코퍼스 검증, 데모 영상, 스크린샷, 아이콘, nvJPEG2000 JPH 생성기, 뷰어 벤치마크(viewbench)
+src/main.cpp        entry point (command line, registration)   src/app.*        window, input, navigation, ROI, start-up
+src/renderer.*      D3D11 swap chain, tiled textures           src/shaders/     NN display, levels, channels, grid, values
+src/hud.*           D2D/DirectWrite overlay                    src/gdiview.*    first frame (GDI) before D3D is ready
+src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
+src/player.*        animation playback (decode thread, frame queue, first-loop cache, frame clock)
+src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)
+tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer, viewer benchmark (viewbench)
 ```
 
-## 라이선스
+## License
 
-Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는 Deneb 자체 코드에만 적용됩니다.
+Deneb's source code is under the [MIT License](LICENSE); the license covers Deneb's own code only.
 
-서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
-교체 가능한 별도 DLL로 배포되고, nvJPEG2000 런타임(`nvjpeg2k_0.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
-`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`)로 렌더링했습니다.
+Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
+ship as separate, replaceable DLLs, and the nvJPEG2000 runtime (`nvjpeg2k_0.dll`) is redistributed unmodified under
+NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`).
