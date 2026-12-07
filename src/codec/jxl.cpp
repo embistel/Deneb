@@ -11,20 +11,167 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>  // malloc/free for the block cache
+#include <map>
+#include <mutex>
 #include <vector>
 
 namespace deneb {
 
+namespace {
+// libjxl's memory for still images and thumbnails, recycled from one decode to the next. A 45 MP lossy
+// image takes ~200 MB in a few hundred large blocks (render pipeline and filter buffers of every worker):
+// fresh blocks cost page faults on every decode (a third of a thumbnail's DC render) and returning them
+// ~20 ms, paid before the image is shown. Between decodes at most kKeepBetween stays kept (the most recently
+// freed blocks), and everything goes back to the system after a quiet second, so neither the viewer nor
+// the thumbnail host holds anything once the user stops moving between images.
+class BlockCache {
+public:
+    static constexpr size_t kMinBlock = size_t(64) << 10;       // smaller blocks: the heap reuses them anyway
+    static constexpr size_t kMaxKept = size_t(384) << 20;       // a 100 MP thumbnail allocates ~380 MB in all
+    static constexpr size_t kKeepBetween = size_t(256) << 20;   // a 45 MP one ~200 MB
+
+    JxlMemoryManager manager{this, Alloc, Free};
+
+    // Before a decode: frees the blocks kept longest until no more than kKeepBetween is kept.
+    void BeginDecode()
+    {
+        std::vector<Header*> stale;
+        {
+            std::lock_guard lk(mu_);
+            ++generation_;
+            if (keptBytes_ > kKeepBetween) {
+                // Both reserves may throw (bad_alloc, caught by the thumbnail callers) before anything changes.
+                std::vector<std::multimap<size_t, Kept>::iterator> byAge;
+                byAge.reserve(kept_.size());
+                stale.reserve(kept_.size());
+                for (auto it = kept_.begin(); it != kept_.end(); ++it) byAge.push_back(it);
+                std::stable_sort(byAge.begin(), byAge.end(),
+                    [](const auto& a, const auto& b) { return a->second.generation < b->second.generation; });
+                for (auto it : byAge) {
+                    if (keptBytes_ <= kKeepBetween) break;
+                    stale.push_back(it->second.block);
+                    keptBytes_ -= it->first;
+                    kept_.erase(it);
+                }
+            }
+        }
+        for (Header* h : stale) std::free(h);
+    }
+
+    // After a decode: frees the kept blocks unless another decode starts within a second.
+    void ScheduleTrim()
+    {
+        std::lock_guard lk(mu_);
+        if (!timer_) timer_ = CreateThreadpoolTimer(TrimCallback, this, nullptr);
+        if (!timer_) return;
+        FILETIME due;
+        const LONGLONG relative = -10'000'000LL;  // 1 s, in 100 ns units (negative: relative)
+        due.dwLowDateTime = DWORD(relative);
+        due.dwHighDateTime = DWORD(uint64_t(relative) >> 32);
+        SetThreadpoolTimer(timer_, &due, 0, 200);
+    }
+
+private:
+    struct alignas(16) Header { size_t capacity; };  // keeps malloc's 16-byte alignment for libjxl
+    struct Kept {
+        Header* block;
+        uint32_t generation;  // decode during which it was freed
+    };
+
+    // Called by libjxl (also from JxlDecoderDestroy in a destructor): nothing may throw out of them.
+    static void* Alloc(void* opaque, size_t size) noexcept
+    {
+        auto& c = *static_cast<BlockCache*>(opaque);
+        if (size >= kMinBlock) {
+            std::lock_guard lk(c.mu_);
+            // Best fit, at most a quarter larger than asked.
+            auto it = c.kept_.lower_bound(size);
+            if (it != c.kept_.end() && it->first <= size + size / 4) {
+                Header* h = it->second.block;
+                c.keptBytes_ -= it->first;
+                c.kept_.erase(it);
+                return h + 1;
+            }
+        }
+        auto* h = static_cast<Header*>(std::malloc(sizeof(Header) + size));
+        if (!h) return nullptr;
+        h->capacity = size;
+        return h + 1;
+    }
+    static void Free(void* opaque, void* p) noexcept
+    {
+        if (!p) return;
+        auto& c = *static_cast<BlockCache*>(opaque);
+        Header* h = static_cast<Header*>(p) - 1;
+        if (h->capacity >= kMinBlock) {
+            std::lock_guard lk(c.mu_);
+            if (c.keptBytes_ + h->capacity <= kMaxKept) {
+                try {
+                    c.kept_.emplace(h->capacity, Kept{h, c.generation_});  // allocates a map node
+                    c.keptBytes_ += h->capacity;
+                    return;
+                } catch (...) {
+                    // out of memory: free the block instead of keeping it
+                }
+            }
+        }
+        std::free(h);
+    }
+    static void CALLBACK TrimCallback(PTP_CALLBACK_INSTANCE, void* opaque, PTP_TIMER)
+    {
+        auto& c = *static_cast<BlockCache*>(opaque);
+        std::multimap<size_t, Kept> kept;
+        {
+            std::lock_guard lk(c.mu_);
+            kept.swap(c.kept_);
+            c.keptBytes_ = 0;
+        }
+        for (auto& [capacity, k] : kept) std::free(k.block);
+    }
+
+    std::mutex mu_;
+    std::multimap<size_t, Kept> kept_;  // capacity -> free block
+    size_t keptBytes_ = 0;
+    uint32_t generation_ = 0;
+    PTP_TIMER timer_ = nullptr;
+};
+// Never destroyed: the trim timer may still fire while the process exits.
+BlockCache& JxlMemory()
+{
+    static BlockCache* cache = new BlockCache;
+    return *cache;
+}
+
+// A decoder on the recycled memory and a thread runner for one still image or thumbnail. On exit both are
+// freed (libjxl's blocks go back into the cache) and the idle trim is re-armed.
+struct RecycledDecoder {
+    JxlDecoder* dec = nullptr;
+    void* runner = nullptr;
+    RecycledDecoder()
+    {
+        JxlMemory().BeginDecode();
+        dec = JxlDecoderCreate(&JxlMemory().manager);
+        runner = JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads());
+    }
+    ~RecycledDecoder()
+    {
+        JxlDecoderDestroy(dec);
+        JxlThreadParallelRunnerDestroy(runner);
+        JxlMemory().ScheduleTrim();
+    }
+    RecycledDecoder(const RecycledDecoder&) = delete;
+    RecycledDecoder& operator=(const RecycledDecoder&) = delete;
+};
+}
+
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
-    JxlDecoder* dec = JxlDecoderCreate(nullptr);
-    void* runner = JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads());
-    struct Guard {
-        JxlDecoder* d;
-        void* r;
-        ~Guard() { JxlDecoderDestroy(d); JxlThreadParallelRunnerDestroy(r); }
-    } guard{dec, runner};
-    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+    RecycledDecoder decoder;
+    JxlDecoder* dec = decoder.dec;
+    void* runner = decoder.runner;
+    if (!dec || !runner ||
+        JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
         JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS) {
         err = "JPEG XL: decoder setup failed";
         return false;
@@ -318,23 +465,20 @@ JxlParallelRetCode RunAtCallerPriority(void* runner, void* opaque, JxlParallelRu
 
 bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err)
 {
-    JxlDecoder* dec = JxlDecoderCreate(nullptr);
-    void* threads = JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads());
-    struct Guard {
-        JxlDecoder* d;
-        void* r;
-        ~Guard() { JxlDecoderDestroy(d); JxlThreadParallelRunnerDestroy(r); }
-    } guard{dec, threads};
+    RecycledDecoder decoder;
+    JxlDecoder* dec = decoder.dec;
     const int priority = GetThreadPriority(GetCurrentThread());
-    CallerPriorityRunner runner{threads, GetCurrentThreadId(),
+    CallerPriorityRunner runner{decoder.runner, GetCurrentThreadId(),
         priority == THREAD_PRIORITY_ERROR_RETURN ? THREAD_PRIORITY_NORMAL : priority};
     // FRAME_PROGRESSION: libjxl pauses once the 1/8-resolution DC of a lossy (VarDCT) frame is decoded.
-    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_FRAME_PROGRESSION | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+    if (!dec || !decoder.runner || JxlDecoderSubscribeEvents(dec,JXL_DEC_BASIC_INFO | JXL_DEC_FRAME_PROGRESSION | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
         JxlDecoderSetParallelRunner(dec, RunAtCallerPriority, &runner) != JXL_DEC_SUCCESS ||
         JxlDecoderSetProgressiveDetail(dec, kDC) != JXL_DEC_SUCCESS) {
         err = "JPEG XL: decoder setup failed";
         return false;
     }
+    // The whole file at once: fed in pieces (to stop reading after the DC), libjxl 0.11 took ~30 ms more per
+    // piece, and files from libjxl 0.10+ at default settings spread the DC groups over the whole file.
     JxlDecoderSetInput(dec, data, size);
     JxlDecoderCloseInput(dec);
     JxlBasicInfo info{};
@@ -360,9 +504,10 @@ bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Im
             fmt.data_type = sink.wide ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8;
             fmt.endianness = JXL_NATIVE_ENDIAN;
             fmt.align = 0;
-            // The DC is 1/8 of the image (and smoother than a box downscale): enough when it is at least twice
-            // the thumbnail size, as the JPEG 2000 thumbnails keep. Animations decode their first frame in full.
-            dcEnough = !info.have_animation && std::max(info.xsize, info.ysize) / 8 >= 2 * uint64_t(thumbSize);
+            // The DC is 1/8 of the image (8x8 block means, smoother than a box downscale): enough when it is at
+            // least the thumbnail size. Against a full decode that is ~38 dB and ~6% softer at 1.3x, and 5-25%
+            // faster (a 12 MP photo at 256 px qualifies). Animations decode their first frame in full.
+            dcEnough = !info.have_animation && std::max(info.xsize, info.ysize) / 8 >= uint64_t(thumbSize);
         } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
             if (JxlDecoderSetImageOutCallback(dec, &fmt, SinkCallback, &sink) != JXL_DEC_SUCCESS) {
                 err = "JPEG XL: output setup failed";

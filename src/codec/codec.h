@@ -52,9 +52,10 @@ bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
+// libjxl's working memory is recycled between JPEG XL decodes and thumbnails (BlockCache in jxl.cpp).
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);
 // Thumbnail-sized decode (longest side thumbSize, sampled like MakeThumbnailBGRA) without a full-size
-// buffer; lossy images stop after the 1/8-resolution DC when that is at least twice the thumbnail size.
+// buffer; lossy images stop after the 1/8-resolution DC when that is at least the thumbnail size.
 // False for float images.
 bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
 bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err);

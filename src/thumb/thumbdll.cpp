@@ -82,22 +82,21 @@ public:
         }
         const uint64_t size = st.cbSize.QuadPart;
         if (size == 0 || size > (uint64_t(2) << 30)) return E_FAIL;
-        std::vector<uint8_t> data(static_cast<size_t>(size));
-        LARGE_INTEGER zero{};
-        stream_->Seek(zero, STREAM_SEEK_SET, nullptr);
-        size_t done = 0;
-        while (done < data.size()) {
-            ULONG got = 0;
-            const ULONG want = ULONG(std::min<size_t>(data.size() - done, 64u << 20));
-            if (FAILED(stream_->Read(data.data() + done, want, &got)) || got == 0) break;
-            done += got;
-        }
-        if (done != data.size()) return E_FAIL;
         try {
+            Buffer data(static_cast<size_t>(size));  // not zero-filled first: the read writes every byte
+            LARGE_INTEGER zero{};
+            stream_->Seek(zero, STREAM_SEEK_SET, nullptr);
+            size_t done = 0;
+            while (done < data.size()) {
+                ULONG got = 0;
+                const ULONG want = ULONG(std::min<size_t>(data.size() - done, 64u << 20));
+                if (FAILED(stream_->Read(data.data() + done, want, &got)) || got == 0) break;
+                done += got;
+            }
+            if (done != data.size()) return E_FAIL;
             std::string err;
             ImagePtr img = DecodeForThumbnail(data.data(), data.size(), cx, err, name);
-            data.clear();
-            data.shrink_to_fit();
+            data.Clear();
             if (!img) return E_FAIL;
             std::vector<uint32_t> px;
             uint32_t w = 0, h = 0;

@@ -5,7 +5,7 @@
 //   deneb-cli selftest <dir>                 decode every supported file in a folder
 //   deneb-cli dump <file> <out.raw>          write packed native pixels
 //   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests)
-//   deneb-cli thumb <file> <out.png> [size]      thumbnail via Deneb's code path
+//   deneb-cli thumb <file> <out.png> [size] [--runs N]  thumbnail via Deneb's code path (N runs: timings)
 //   deneb-cli shellthumb <file> <out.png> [size] thumbnail via Explorer (tests the registered DenebThumb.dll)
 //   deneb-cli frames <file> [outdir] [--loops N]  animation: every composited frame (PNG into outdir), delays,
 //                                                 decode times, memory; checks frame 1 = the still and loop 2 = loop 1
@@ -260,15 +260,28 @@ int wmain(int argc, wchar_t** argv)
         Image out;
         const double t0 = NowMs();
         if (cmd == L"thumb") {
-            Buffer file;
-            std::string err;
-            if (!ReadWholeFile(argv[2], file, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
-            ImagePtr img = DecodeForThumbnail(file.data(), file.size(), size, err, argv[2]);
-            if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
+            int runs = 1;
+            for (int i = 5; i + 1 < argc; ++i)
+                if (!wcscmp(argv[i], L"--runs")) runs = std::max(1, _wtoi(argv[i + 1]));
             std::vector<uint32_t> px;
             uint32_t w = 0, h = 0;
             bool alpha = false;
-            MakeThumbnailBGRA(*img, size, px, w, h, alpha);
+            // --runs N: N thumbnails in one process, like the thumbnail host making a folder's thumbnails.
+            for (int run = 0; run < runs; ++run) {
+                const double r0 = NowMs();
+                Buffer file;
+                std::string err;
+                if (!ReadWholeFile(argv[2], file, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+                const double r1 = NowMs();
+                ImagePtr img = DecodeForThumbnail(file.data(), file.size(), size, err, argv[2]);
+                if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
+                const double r2 = NowMs();
+                MakeThumbnailBGRA(*img, size, px, w, h, alpha);
+                const double r3 = NowMs();
+                if (runs > 1)
+                    printf("  run %d: %.1f ms (read %.1f, decode %.1f, scale %.1f) %ux%u %s\n", run + 1, r3 - r0, r1 - r0,
+                        r2 - r1, r3 - r2, img->width, img->height, img->details.c_str());
+            }
             out.Allocate(w, h, 4, PixelType::U8, 8);
             for (size_t i = 0; i < px.size(); ++i) {
                 uint8_t* d = out.pixels.data() + i * 4;
