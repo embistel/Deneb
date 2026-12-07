@@ -7,8 +7,10 @@
 #include "dirlist.h"
 #include "gdiview.h"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <windowsx.h>
 
@@ -35,6 +37,7 @@ constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
 constexpr UINT IDM_STATUS = 0x1140;
+constexpr UINT IDM_CONFIRM_DELETE = 0x1150;
 constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
 constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
@@ -59,6 +62,7 @@ constexpr double kFineDetent = 40;      // wheel units held at exactly 100% when
 struct DirResult {
     std::wstring forPath;
     std::vector<std::wstring> files;
+    uint32_t seq = 0;
 };
 
 const wchar_t* kHelp =
@@ -88,6 +92,7 @@ const wchar_t* kHelp =
     L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH)\n"
     L"Ctrl+Shift+C                 copy file path\n"
     L"Ctrl+O / drop file           open        F5  reload\n"
+    L"Delete                       move the file to the Recycle Bin\n"
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
@@ -333,8 +338,9 @@ void App::OpenPath(const std::wstring& path)
 void App::StartDirScan(const std::wstring& path)
 {
     HWND hwnd = hwnd_;
-    std::thread([hwnd, path] {
-        auto* r = new DirResult{path, ListImages(DirectoryOf(path))};
+    const uint32_t seq = ++scanSeq_;
+    std::thread([hwnd, path, seq] {
+        auto* r = new DirResult{path, ListImages(DirectoryOf(path)), seq};
         if (!PostMessageW(hwnd, WM_APP_DIRLIST, 0, reinterpret_cast<LPARAM>(r))) delete r;
     }).detach();
 }
@@ -917,6 +923,83 @@ void App::OpenDialog()
     dlg->Release();
 }
 
+// Delete: the file on screen goes to the Recycle Bin and the next one comes up. The question before it can be
+// turned off in the dialog ("Don't ask me again") and back on in Config.
+void App::DeleteCurrent()
+{
+    if (currentPath_.empty()) return;
+    const std::wstring path = currentPath_, name = FileNameOf(path);
+    if (settings_.confirmDelete) {
+        TASKDIALOGCONFIG tc{sizeof(tc)};
+        tc.hwndParent = hwnd_;
+        tc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        tc.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+        tc.pszWindowTitle = L"Delete file";
+        tc.pszMainInstruction = L"Move this file to the Recycle Bin?";
+        tc.pszContent = name.c_str();
+        tc.pszVerificationText = L"Don't ask me again";
+        tc.nDefaultButton = IDYES;
+        SHSTOCKICONINFO icon{sizeof(icon)};
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_RECYCLER, SHGSI_ICON | SHGSI_LARGEICON, &icon))) {
+            tc.dwFlags |= TDF_USE_HICON_MAIN;
+            tc.hMainIcon = icon.hIcon;
+        }
+        int button = IDNO;
+        BOOL dontAsk = FALSE;
+        const HRESULT hr = TaskDialogIndirect(&tc, &button, nullptr, &dontAsk);
+        if (icon.hIcon) DestroyIcon(icon.hIcon);
+        if (FAILED(hr) || button != IDYES) return;
+        if (dontAsk) {
+            settings_.confirmDelete = false;
+            Remember(L"confirm-delete");
+        }
+    }
+    std::wstring from = path;
+    from.push_back(L'\0');  // a double-null-terminated list
+    SHFILEOPSTRUCTW op{};
+    op.hwnd = hwnd_;
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    // Recycle Bin only: a file that cannot go there (a network share, too large) asks before it is deleted for good.
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING;
+    if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted || GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        Toast(L"Not deleted: " + name, 2000);
+        return;
+    }
+    deleteSeq_ = scanSeq_;  // folder lists read before now may still hold the file
+    loader_.Evict(path);
+    hasRoi_ = false;
+    int at = FindPath(files_, path);
+    if (at >= 0) files_.erase(files_.begin() + at);
+    else at = std::max(index_, 0);
+    if (files_.empty()) {  // the folder list had not come yet, or that was the last image in the folder
+        files_ = ListImages(DirectoryOf(path));
+        at = 0;
+        while (at < int(files_.size()) && StrCmpLogicalW(FileNameOf(files_[size_t(at)]).c_str(), name.c_str()) < 0) ++at;
+    }
+    Toast(L"Moved to the Recycle Bin: " + name, 1800);
+    if (files_.empty()) {
+        StopAnimation();
+        loader_.Request({});
+        index_ = -1;
+        currentPath_.clear();
+        UpdateTitle();
+    } else {
+        // The image after it (the one before, when it was the last); a deleted image never stays on screen.
+        index_ = at;
+        shown_.reset();
+        Navigate(std::min(at, int(files_.size()) - 1));
+        if (shown_) { Invalidate(); return; }
+    }
+    shown_.reset();
+    shownIsPreview_ = false;
+    image_.reset();
+    gpu_.reset();
+    original_.reset();
+    originalGpu_.reset();
+    Invalidate();
+}
+
 void App::ToggleFullscreen()
 {
     DWORD style = DWORD(GetWindowLongW(hwnd_, GWL_STYLE));
@@ -1259,6 +1342,7 @@ void App::OnKey(WPARAM vk)
     case VK_TAB: SetStatusPanel(!showStatus_); break;
     case 'H': case VK_F1: case VK_OEM_2: showHelp_ = !showHelp_; Invalidate(); break;
     case VK_F11: case VK_RETURN: ToggleFullscreen(); break;
+    case VK_DELETE: DeleteCurrent(); break;
     case VK_F5:
         if (!currentPath_.empty()) {
             StopAnimation();
@@ -1348,6 +1432,13 @@ void App::SetGpuDecode(bool on)
     Invalidate();
 }
 
+void App::SetConfirmDelete(bool on)
+{
+    settings_.confirmDelete = on;
+    Remember(L"confirm-delete");
+    Toast(on ? L"Delete asks before moving a file to the Recycle Bin" : L"Delete moves files to the Recycle Bin without asking", 1500);
+}
+
 // Preferences stick as soon as they change, from a key or the menu; only the changed key is written.
 void App::Remember(const wchar_t* key)
 {
@@ -1387,6 +1478,7 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(configMenu_, MF_STRING, IDM_GPU_DECODE, L"GPU &decode (JPEG 2000)");
+    AppendMenuW(configMenu_, MF_STRING, IDM_CONFIRM_DELETE, L"&Ask before deleting");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sys, MF_STRING, IDM_FIT, L"Fi&t to window\tF");
     AppendMenuW(sys, MF_STRING, IDM_RESET_ZOOM, L"Reset &zoom\t0");
@@ -1414,6 +1506,7 @@ void App::SyncWindowMenu()
     CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
         IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
     CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
     // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
     const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
     EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
@@ -1427,6 +1520,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_INFO) SetInfo(!showInfo_);
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
+    else if (id == IDM_CONFIRM_DELETE) SetConfirmDelete(!settings_.confirmDelete);
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
     else if (id == IDM_FIT) OnKey('F');
@@ -1533,6 +1627,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_DIRLIST: {
         std::unique_ptr<DirResult> r(reinterpret_cast<DirResult*>(lp));
         if (DirectoryOf(r->forPath) == DirectoryOf(currentPath_)) {
+            if (r->seq <= deleteSeq_) {  // read before a file was deleted, which it may still list: read again
+                StartDirScan(currentPath_);
+                return 0;
+            }
             std::vector<std::wstring> list = std::move(r->files);
             int idx = FindPath(list, currentPath_);
             if (idx < 0) {
@@ -1565,6 +1663,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN) break;
+        if (wp == VK_DELETE && (lp & 0x40000000)) return 0;  // held down: one file per press, never a whole folder
         OnKey(wp);
         return 0;
     case WM_MOUSEWHEEL: {
