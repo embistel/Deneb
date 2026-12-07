@@ -80,7 +80,8 @@ const wchar_t* kHelp =
     L"P                            pause / play animation\n"
     L". / ,                        next / previous animation frame\n"
     L"G / V                        pixel grid / pixel values\n"
-    L"S                            zoomed out: smooth / nearest neighbour\n"
+    L"S                            zoom filter: smooth / nearest neighbour\n"
+    L"                             (zoomed in: only with the grid off)\n"
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
     L"Ctrl+X / Ctrl+Z              crop to ROI / undo crop\n"
     L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH)\n"
@@ -138,6 +139,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     wheelStep_ = settings_.wheelStep;
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
+    if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
     //    start-up can take hundreds of ms, so the first frame is drawn with GDI and never waits for it.
@@ -1282,7 +1284,7 @@ void App::SetFilter(ZoomFilter f)
     view_.filter = f;
     if (f != ZoomFilter::Nearest) lastSmooth_ = f;
     Remember(L"filter");
-    Toast(std::wstring(L"Zoom-out filter: ") + FilterLabel(f), 1100);
+    Toast(std::wstring(L"Zoom filter: ") + FilterLabel(f), 1100);
     Invalidate();
 }
 
@@ -1366,7 +1368,7 @@ void App::BuildWindowMenu()
     for (uint32_t i = 0; i < kBackgroundCount; ++i)
         AppendMenuW(backgroundMenu_, MF_STRING, IDM_BACKGROUND + 16 * i, (L"&" + std::wstring(BackgroundLabel(Background(i)))).c_str());
     configMenu_ = CreatePopupMenu();
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom-out &filter");
+    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom &filter");
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(wheelMenu_), L"&Wheel zoom");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(configMenu_, MF_STRING, IDM_GRID, L"Pixel &grid\tG");

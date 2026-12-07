@@ -94,7 +94,7 @@ Memory with the 100 MP file open (MB):
 | JPEG 2000 preview | Large JPH/JP2 files are first decoded at reduced resolution (1/8 …), which looks identical at fit-to-window zoom; the full resolution replaces it when ready. |
 | GPU decoding | HTJ2K/JPEG 2000 on the GPU with **nvJPEG2000** once it is warm (16384×4096 8-bit in ~40 ms). Before that, or without an NVIDIA GPU, **tile-parallel OpenJPH** on the CPU. Both are bit-exact. While other programs (an AI job, a game) keep the GPU at 70% or more, decoding goes to whichever of CPU and GPU is less busy (checked every 0.5 s, Deneb's own use left out). Turning off Config > GPU decode keeps decoding on the CPU; started with it off, Deneb never starts CUDA. The display always stays on the GPU. |
 | Fast browsing | PageDown/PageUp (also →/←, Space/Backspace) move through the folder. The next 3 images in the direction of travel and the previous one are decoded and uploaded to the GPU ahead of time (LRU within a memory budget). |
-| Zoom | Mouse wheel zooms at the cursor. Below 100% the image is resampled with **Catmull-Rom** by default (Mitchell-Netravali, linear or nearest-neighbour in Config; `S` switches to nearest-neighbour and back); from 100% up it is **nearest-neighbour**. Keys 1–8 = 100% … 12800%. |
+| Zoom | Mouse wheel zooms at the cursor. Below 100% the image is resampled with **Catmull-Rom** by default (Mitchell-Netravali, linear or nearest-neighbour in Config; `S` switches to nearest-neighbour and back); from 100% up it is **nearest-neighbour** while the pixel grid is on; with the grid off (`G`) zooming in is interpolated with the same filter. Keys 1–8 = 100% … 12800%. |
 | Pixel values | From a certain zoom on, the pixel grid and the values appear inside each pixel, drawn by the shader (fast regardless of how many are visible). 8-bit: `000`; 12-bit and up: `000` (upper digits) over `.00` (last two digits); colour: three rows R/G/B. Leading zeros are dimmed. |
 | Channels | `C` cycles RGB → R → G → B → A. An isolated channel is shown as gray and its values are shown in the grid. |
 | Bit depth | 12/16-bit samples are kept as they are. Display uses the real bit depth (`L` for auto min–max levels). |
@@ -158,7 +158,7 @@ several at a time.
 | F / 0 / 1…8 / + − | Fit / reset zoom (as opened, at most 100%) / 100%…12800% / zoom in-out |
 | C, Shift+C / Ctrl+0…4 | Cycle channels / composite·R·G·B·A |
 | L | Levels: full bit depth ↔ auto (min–max) |
-| G / V / S | Pixel grid / pixel values / zoom-out filter: smooth ↔ nearest-neighbour |
+| G / V / S | Pixel grid (off: zooming in is smooth too) / pixel values / zoom filter: smooth ↔ nearest-neighbour |
 | P / . / , | Animation: pause·play / next frame / previous frame |
 | Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | Copy ROI / crop / undo crop / save |
 | Ctrl+Shift+C | Copy file path |
@@ -166,7 +166,7 @@ several at a time.
 | I / Tab / F1 | Info panel / hide overlay / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Clear ROI → leave full screen → quit |
-| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom-out filter, wheel zoom step, pixel grid, pixel values, info panel, background, GPU decode), help, About. Every item shows its key. |
+| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, background, GPU decode), help, About. Every item shows its key. |
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 

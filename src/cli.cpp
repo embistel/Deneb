@@ -67,7 +67,8 @@ std::string Sha256(const std::vector<uint8_t>& data)
 const char* TypeName(PixelType t) { return t == PixelType::U8 ? "u8" : t == PixelType::U16 ? "u16" : "f32"; }
 
 // ---- test encoders (round-trip corpus for formats Pillow/OpenCV cannot write here)
-bool TestEncodeJxl(const Image& img, Buffer& out, bool lossy, std::string& err)
+// effort: 1-10, 0 = libjxl default (7). decodingSpeed: cjxl --faster_decoding, 0-4.
+bool TestEncodeJxl(const Image& img, Buffer& out, bool lossy, int effort, int decodingSpeed, std::string& err)
 {
     if (img.type == PixelType::F32) { err = "float not supported"; return false; }
     const std::vector<uint8_t> px = Packed(img);
@@ -92,6 +93,9 @@ bool TestEncodeJxl(const Image& img, Buffer& out, bool lossy, std::string& err)
     JxlEncoderFrameSettings* fs = JxlEncoderFrameSettingsCreate(enc, nullptr);
     if (lossy) JxlEncoderSetFrameDistance(fs, 1.0f);
     else JxlEncoderSetFrameLossless(fs, JXL_TRUE);
+    if (effort > 0) ok = ok && JxlEncoderFrameSettingsSetOption(fs, JXL_ENC_FRAME_SETTING_EFFORT, effort) == JXL_ENC_SUCCESS;
+    if (decodingSpeed > 0)
+        ok = ok && JxlEncoderFrameSettingsSetOption(fs, JXL_ENC_FRAME_SETTING_DECODING_SPEED, decodingSpeed) == JXL_ENC_SUCCESS;
     JxlBitDepth bd{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
     JxlEncoderSetFrameBitDepth(fs, &bd);
     JxlPixelFormat pf{oc, img.type == PixelType::U8 ? JXL_TYPE_UINT8 : JXL_TYPE_UINT16, JXL_NATIVE_ENDIAN, 0};
@@ -395,20 +399,35 @@ int wmain(int argc, wchar_t** argv)
         ImagePtr img = DecodeFile(argv[2], err, opt);
         if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
         std::wstring out = argv[3], ext = ExtensionOf(out);
-        bool ok;
-        if (ext == L"tif" || ext == L"tiff") ok = EncodeTiff(*img, out, err);
-        else if (ext == L"jxl" || ext == L"jls" || ext == L"exr") {
-            Buffer b;
-            bool lossy = false;
-            for (int i = 4; i < argc; ++i) lossy |= !wcscmp(argv[i], L"--lossy");
-            ok = ext == L"jxl" ? TestEncodeJxl(*img, b, lossy, err) : ext == L"jls" ? TestEncodeJls(*img, b, err) : TestEncodeExr(*img, b, err);
-            if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);
+        // --lossy (JXL), --effort=N and --faster_decoding=N (JXL lossless/lossy), --repeat=N (best of N encodes).
+        bool lossy = false;
+        int effort = 0, decodingSpeed = 0, repeat = 1;
+        for (int i = 4; i < argc; ++i) {
+            lossy |= !wcscmp(argv[i], L"--lossy");
+            if (!wcsncmp(argv[i], L"--effort=", 9)) effort = _wtoi(argv[i] + 9);
+            if (!wcsncmp(argv[i], L"--faster_decoding=", 18)) decodingSpeed = _wtoi(argv[i] + 18);
+            if (!wcsncmp(argv[i], L"--repeat=", 9)) repeat = std::max(1, _wtoi(argv[i] + 9));
+        }
+        bool ok = true;
+        double best = 1e30;
+        if (ext == L"tif" || ext == L"tiff") {
+            const double t0 = NowMs();
+            ok = EncodeTiff(*img, out, err);
+            best = NowMs() - t0;
         } else {
             Buffer b;
-            ok = ext == L"jph" ? EncodeJph(*img, b, err) : EncodePng(*img, b, err);
+            for (int r = 0; r < repeat && ok; ++r) {
+                const double t0 = NowMs();  // the encoder call only: not the input decode or the file write
+                ok = ext == L"jxl" ? TestEncodeJxl(*img, b, lossy, effort, decodingSpeed, err)
+                   : ext == L"jls" ? TestEncodeJls(*img, b, err)
+                   : ext == L"exr" ? TestEncodeExr(*img, b, err)
+                   : ext == L"jph" ? EncodeJph(*img, b, err) : EncodePng(*img, b, err);
+                best = std::min(best, NowMs() - t0);
+            }
             if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);
         }
-        printf(ok ? "OK\n" : "FAIL %s\n", err.c_str());
+        if (ok) printf("OK encode %.1f ms\n", best);
+        else printf("FAIL %s\n", err.c_str());
         return ok ? 0 : 1;
     } else {
         fprintf(stderr, "unknown command\n");

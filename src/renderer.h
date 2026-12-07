@@ -32,7 +32,8 @@ struct GpuTile {
 struct GpuImage {
     uint32_t width = 0, height = 0, channels = 0;
     PixelType type = PixelType::U8;
-    std::vector<GpuTile> tiles;
+    uint32_t tileSize = 0;         // tile stride: every tile but the last of a row / column is this wide / tall
+    std::vector<GpuTile> tiles;    // row-major
     bool mipsBuilt = false;
     bool dynamic = false;    // DEFAULT usage: UpdateImage can overwrite it (animation frames)
     uint64_t bytes = 0;
@@ -40,7 +41,8 @@ struct GpuImage {
 };
 using GpuImagePtr = std::shared_ptr<GpuImage>;
 
-// Zoom-out (minification) filter. Magnification is always nearest-neighbour: pixels stay pixels.
+// Zoom filter. It always applies zoomed out; zoomed in only while the pixel grid is off (with the grid on,
+// magnification is nearest-neighbour: pixels stay pixels).
 enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell };
 
 struct ViewState {
