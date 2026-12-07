@@ -80,6 +80,7 @@ private:
     void UndoCrop();
     void SaveAs();
     void OpenDialog();
+    void DeleteCurrent();
     void ToggleFullscreen();
     void Toast(const std::wstring& text, double ms = 1800);
     void OnKey(WPARAM vk);
@@ -93,6 +94,7 @@ private:
     void SetBackground(Background b);
     void SetWheelStep(double step);
     void SetGpuDecode(bool on);
+    void SetConfirmDelete(bool on);
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
     void SyncWindowMenu();
@@ -110,6 +112,8 @@ private:
     Loader loader_;
 
     std::vector<std::wstring> files_;
+    uint32_t scanSeq_ = 0;    // folder scans started
+    uint32_t deleteSeq_ = 0;  // scans started before the last delete: their lists may still hold the deleted file
     int index_ = -1;
     int navDir_ = 1;
     std::wstring currentPath_;

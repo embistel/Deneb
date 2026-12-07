@@ -164,11 +164,11 @@ add_executable(Deneb WIN32
     ${SHADER_HEADERS}
 )
 target_include_directories(Deneb PRIVATE "${SHADER_OUT}")
-target_link_libraries(Deneb PRIVATE deneb_core d3d11 dxgi d2d1 dwrite dwmapi comdlg32)
+target_link_libraries(Deneb PRIVATE deneb_core d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32)
 deneb_runtime(Deneb)
 # Start-up: only kernel32/user32/gdi32 load before wWinMain; the rest maps when first used
-# (d3d11/dxgi on the device thread, shell32/ole32 for dialogs and drag & drop, ...).
-foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 shell32 ole32 oleaut32 windowscodecs shlwapi)
+# (d3d11/dxgi on the device thread, shell32/ole32 for dialogs and drag & drop, comctl32 for the delete question, ...).
+foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut32 windowscodecs shlwapi)
     target_link_options(Deneb PRIVATE "/DELAYLOAD:${dll}.dll")
 endforeach()
 
