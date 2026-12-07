@@ -515,10 +515,11 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
     const bool showValues = v.values && text.visible && glyphSrv_;
     // Zoomed out, a linear or cubic kernel widened to the zoom resamples the image. Zoomed in, the same kernel at
     // its plain width (4x4 for cubic) interpolates when the pixel grid is off; with the grid on, magnification
-    // stays nearest-neighbour (pixels stay pixels). A preview follows the user's grid setting (its own is forced
-    // off), so it looks like the image it stands in for. Below 50% the kernel reads the reduced level 2^-level, so
-    // the scale left for it is in (0.5, 1] and it never spans more than 8 texels per axis.
-    const bool resample = v.filter != ZoomFilter::Nearest && (v.zoom < 1.0 || !view.grid);
+    // stays nearest-neighbour (pixels stay pixels). Exactly 100% is never filtered: pixels land on screen pixels
+    // (Mitchell-Netravali would soften them, and the others only cost time). A preview follows the user's grid
+    // setting (its own is forced off), so it looks like the image it stands in for. Below 50% the kernel reads the
+    // reduced level 2^-level, so the scale left for it is in (0.5, 1] and it never spans more than 8 texels per axis.
+    const bool resample = v.filter != ZoomFilter::Nearest && (v.zoom < 1.0 || (v.zoom > 1.0 && !view.grid));
     const uint32_t level = resample ? uint32_t(std::max(0.0, std::floor(std::log2(1.0 / v.zoom)))) : 0;
     if (level > 0) EnsureMips(gpu);
 
