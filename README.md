@@ -176,7 +176,8 @@ several at a time.
 | I / Tab / F1 | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Clear ROI → leave full screen → quit |
-| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key. |
+| O | Config menu at the mouse: zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting. |
+| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (as `O`), help, About. Every item shows its key. |
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 

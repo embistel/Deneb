@@ -147,6 +147,7 @@ private:
     void SetConfirmDelete(bool on);
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
+    void ShowConfigMenu();
     void SyncWindowMenu();
     bool OnWindowMenu(UINT id);
     void ShowAbout();
