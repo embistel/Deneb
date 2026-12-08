@@ -104,7 +104,8 @@
 | 비트 깊이 | 12/16-bit를 원래 값 그대로 보관. 표시는 실제 비트 깊이 기준(`L`로 min–max 자동 레벨). |
 | HDR | PQ·HLG(BT.2020) AVIF/HEIF/JPEG XL/PNG를 파일의 색 정보(CICP)대로 표시. 일반 모니터에서는 BT.2390 톤 매핑으로 SDR 화면에 맞추고, Windows HDR이 켜진 모니터에서는 FP16 scRGB로 모니터 최대 밝기까지 출력합니다. `L`(자동 레벨)은 원래 신호 값을 보여줍니다. SDR 이미지는 이전과 같은 경로입니다. |
 | .gz / .zst | `name.bmp.gz`, `name.jph.gz` 등 즉시 해제. Luciora의 다중 멤버 gzip은 멤버 단위 **병렬 해제**(Python 2.1 s → 18 ms). |
-| ROI | 우클릭 드래그(또는 Shift+드래그)로 선택 → `Ctrl+C` 클립보드 복사(화면 그대로의 비트맵 + **원본 값 16-bit PNG**), `Ctrl+X` 잘라내기 보기, `Ctrl+S` PNG/TIFF/**JPH(무손실 HTJ2K)** 저장. |
+| ROI | 우클릭 드래그(또는 Shift+드래그)로 선택 → `Ctrl+C` 클립보드 복사(화면 그대로의 비트맵 + **원본 값 16-bit PNG**), `Ctrl+X` 잘라내기 보기, `Ctrl+S` PNG/TIFF/**JPH(무손실 HTJ2K)** 저장. JPEG은 JPEG으로도 저장(아래). |
+| JPEG 무손실 크롭 | JPEG에서 `Ctrl+S`를 누르면 **JPEG - lossless crop** 형식이 추가되고 기본으로 선택됩니다. 영역의 DCT 블록을 새 JPEG으로 그대로 옮기므로(TurboJPEG 변환, `jpegtran -crop`과 같은 방식) 디코딩·재압축이 없습니다. 크롭은 원본의 계수를 그대로 가지므로 같은 픽셀로 보입니다(크로마 서브샘플링이 있으면 가장 바깥 1–2 px 행·열은 색 업샘플링이 바깥 픽셀을 더 이상 보지 못해 조금 다를 수 있음). EXIF·ICC·XMP·주석은 유지하고, 전체 이미지의 EXIF 썸네일은 빼고 픽셀 크기 값은 갱신합니다. 방향 태그는 그대로 두므로 크롭은 선택한 영역과 같은 방향으로 보입니다. JPEG 블록은 8 또는 16 px이라 크롭의 (저장 기준) 위·왼쪽 가장자리는 그 격자까지 바깥으로 넓어지며, 실제로 저장된 영역은 토스트에 표시됩니다. progressive·산술 부호화·12-bit 파일은 그 형식을 유지하고 restart marker도 유지합니다. 열려 있는 파일 위에 저장하면 임시 파일을 거쳐 바꾸고 다시 읽습니다. 밝기·대비·컬러 보정은 블록에 넣을 수 없어, 보정한 JPEG과 무손실(SOF3) JPEG은 PNG/TIFF/JPH로 저장합니다. |
 | 밝기·대비·컬러 | `B`를 누른 채 마우스를 움직이면 위아래는 밝기, 좌우는 대비(−100…+100), `N`을 누른 채 움직이면 위아래는 색온도(따뜻함/시원함), 좌우는 채도(선명/흑백)가 대화상자 없이 바로 화면에 반영됩니다. ROI가 있으면 그 영역(이미지당 최대 16개, 조정 중 외곽선 표시), 없으면 이미지 전체에 적용됩니다. 픽셀은 그대로 두고 값만 파일별로 세션 동안 보관해 이미지 셰이더로 적용하므로 확대·픽셀 값에는 영향이 없으며 `B`와 `N`의 값은 서로 유지됩니다. `Ctrl+Z` / `Ctrl+Y` 실행 취소 / 다시 실행, `Ctrl+R` 전체 지우기(되돌릴 수 있음). 저장과 복사는 컴퓨트 셰이더(GPU가 없으면 비트 일치 AVX2 + 멀티스레드 CPU 경로)로 값을 구워 넣고, `.jph`로 저장하면 그 GPU 버퍼를 nvJPEG2000이 **그대로 인코딩**합니다(픽셀이 CPU를 거치지 않음). 열려 있는 파일 위에 저장하면 다시 읽어 두 번 적용되지 않습니다. |
 | 탐색기 썸네일 | `DenebThumb.dll`(IThumbnailProvider)이 Windows가 미리보기를 못 만드는 형식의 썸네일을 그립니다. JPEG 2000은 축소 해상도 디코딩으로 빠르게, `.gz`는 압축을 다 풀기 전에 내용을 확인해 이미지가 아닌 압축 파일은 바로 건너뜁니다. |
 
@@ -250,6 +251,7 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 | `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`), 썸네일(자체 경로 / 탐색기 경유) |
 | `deneb-cli frames <file> [outdir] [--loops N]` | 애니메이션 검증: 합성된 모든 프레임(PNG), 지연, 디코딩 시간, 1프레임 대 정지 이미지, 2회차 대 1회차, 최대 메모리 |
 | `deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]… [--crop x,y,w,h] [--cpu\|--gpu]` | 뷰어 없이 밝기·대비 적용: 같은 컴퓨트 셰이더를 쓰고 `.jph`는 GPU 버퍼에서 바로 기록. `--cpu`는 기준 구현 |
+| `deneb-cli jpegcrop <in.jpg> <out.jpg> x,y,w,h` | 저장과 같은 JPEG 무손실 크롭(영역은 EXIF 방향을 적용한 화면 기준 픽셀). 실제로 저장된 영역을 출력 |
 | `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |

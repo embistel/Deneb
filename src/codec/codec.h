@@ -84,4 +84,20 @@ bool EncodeJph(const Image& img, Buffer& out, std::string& err);  // lossless HT
 void WrapJphBoxes(Buffer& out, uint32_t width, uint32_t height, uint32_t components, uint32_t precision,
                   const uint8_t* codestream, size_t bytes);
 
+// ---- lossless JPEG crop (codec/jpegcrop.cpp)
+// The region kept by CropJpegLossless, in pixels of the image as shown (EXIF orientation applied).
+struct JpegCropInfo {
+    uint32_t x = 0, y = 0, w = 0, h = 0;
+    uint32_t mcuW = 8, mcuH = 8;  // the block grid its edges were moved out to (as shown)
+    bool grown = false;           // larger than the region asked for
+    bool whole = false;           // the whole image: the file was copied as it is
+};
+// The JPEG of a file as Deneb opens it: the file itself, or what a .gz / .zst holds.
+bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err);
+// A crop of a lossy JPEG made from its DCT coefficients, with no decoding or re-encoding (as jpegtran -crop); every
+// marker kept. x, y, w, h are pixels of the image as DecodeJpeg returns it (EXIF orientation applied); the crop
+// keeps the orientation tag. Its edges move out to the 8/16-px block grid where they must: see kept.
+bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Buffer& out,
+                      JpegCropInfo& kept, std::string& err);
+
 } // namespace deneb

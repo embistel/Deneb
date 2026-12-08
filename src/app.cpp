@@ -90,7 +90,7 @@ const wchar_t* kHelp =
     L"                             (zoomed in: only with the grid off)\n"
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
     L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
-    L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH)\n"
+    L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH; JPEG: lossless crop)\n"
     L"B (held) + mouse             brightness up/down, contrast right/left\n"
     L"N (held) + mouse             colour temperature up/down, saturation right/left\n"
     L"                             (of the ROI when one is selected)\n"
@@ -880,12 +880,18 @@ void App::SaveAs()
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
     IFileSaveDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
+    // A JPEG with no adjustment is offered as a lossless JPEG crop: the file's own blocks, no re-encoding. It is the
+    // type first given when there is something to cut (else the name proposed would be the file itself).
+    // Brightness / contrast / colour cannot go into the blocks, so an adjusted JPEG is saved as the others.
+    const bool jpegCrop = JpegCropPossible() && !HasAdjustment();
+    const bool jpegFirst = jpegCrop && (hasRoi_ || original_);
     const COMDLG_FILTERSPEC types[] = {{L"PNG (lossless, 8/16-bit)", L"*.png"}, {L"TIFF (lossless, deflate)", L"*.tif"},
-                                       {L"JPH - HTJ2K lossless", L"*.jph"}};
-    dlg->SetFileTypes(UINT(std::size(types)), types);
+                                       {L"JPH - HTJ2K lossless", L"*.jph"},
+                                       {L"JPEG - lossless crop (no re-encoding)", L"*.jpg;*.jpeg"}};
+    dlg->SetFileTypes(UINT(std::size(types)) - (jpegCrop ? 0 : 1), types);
     const bool isFloat = img->type == PixelType::F32;
-    dlg->SetFileTypeIndex(isFloat ? 2 : 1);
-    dlg->SetDefaultExtension(isFloat ? L"tif" : L"png");
+    dlg->SetFileTypeIndex(jpegFirst ? 4 : isFloat ? 2 : 1);
+    dlg->SetDefaultExtension(jpegFirst ? L"jpg" : isFloat ? L"tif" : L"png");
     std::wstring stem = StemOf(currentPath_);
     if (ExtensionOf(stem).size() && (ExtensionOf(currentPath_) == L"gz" || ExtensionOf(currentPath_) == L"zst")) stem = StemOf(stem);
     if (hasRoi_) stem += L"_x" + std::to_wstring(roiX0_) + L"_y" + std::to_wstring(roiY0_) + L"_" + std::to_wstring(img->width) + L"x" + std::to_wstring(img->height);
@@ -945,13 +951,18 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
 {
     note.clear();
     const std::wstring ext = ExtensionOf(path);
-    const bool tiff = ext == L"tif" || ext == L"tiff" || (ext != L"png" && ext != L"jph" && typeIndex == 2);
-    const bool jph = !tiff && (ext == L"jph" || (ext != L"png" && typeIndex == 3));
+    const bool named = ext == L"png" || ext == L"tif" || ext == L"tiff" || ext == L"jph";
+    // A JPEG name is always a lossless JPEG crop (or an error): never PNG / TIFF data under a .jpg name.
+    const bool jpeg = ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif" || (!named && typeIndex == 4);
+    const bool tiff = !jpeg && (ext == L"tif" || ext == L"tiff" || (!named && typeIndex == 2));
+    const bool jph = !jpeg && !tiff && (ext == L"jph" || (!named && typeIndex == 3));
     const bool adjusted = HasAdjustment();
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
     bool ok = false;
     Buffer data;
-    if (jph) {
+    if (jpeg) {
+        ok = WriteJpegCrop(path, raw, err, note);
+    } else if (jph) {
         std::string via;
         // Encoding .jph on the GPU needs nvJPEG2000 up. It starts with the first JPEG 2000 file; with the GPU
         // codec on, saving one is as good a moment (never when the codec is off: CUDA then never starts).
@@ -981,10 +992,10 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
     }
     if (!ok) return false;
     if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
-        if (adjusted) {
-            // The adjustment is in the file now. Read it again, and stop applying it the moment the new image is
-            // on screen; until then the old one stays as it was, so nothing flickers.
-            savedOver_ = path;
+        if (adjusted || jpeg) {
+            // The adjustment (or the crop) is in the file now. Read it again; an adjustment stops being applied the
+            // moment the new image is on screen. Until then the old one stays as it was, so nothing flickers.
+            if (adjusted) savedOver_ = path;
             StopAnimation();
             loader_.Evict(currentPath_);
             shown_.reset();
@@ -993,6 +1004,55 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
     } else {
         adjusts_.erase(ToLower(path));  // another file that had been adjusted earlier in this session
     }
+    return true;
+}
+
+bool App::JpegCropPossible() const
+{
+    // DecodeJpeg's own image (stb / WIC fallbacks may treat EXIF orientation otherwise), lossy: it has DCT blocks.
+    const Image* src = original_ ? original_.get() : image_.get();
+    return src && !src->IsPreview() && src->decoder.rfind("libjpeg-turbo", 0) == 0 &&
+           src->format.rfind("JPEG", 0) == 0 && src->format.find("lossless") == std::string::npos;
+}
+
+bool App::WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::string& err, std::wstring& note)
+{
+    if (!JpegCropPossible()) {
+        err = "only a lossy JPEG is saved as JPEG, as a lossless crop of its blocks (Deneb does not re-encode): choose PNG, TIFF or JPH";
+        return false;
+    }
+    if (HasAdjustment()) {
+        err = "a lossless JPEG crop cannot hold brightness / contrast or colour: save as PNG, TIFF or JPH, or undo them";
+        return false;
+    }
+    // The region in pixels of the uncropped file as shown, which is what DecodeJpeg returned.
+    const uint32_t x = uint32_t(cropX_ + (hasRoi_ ? std::max(0, roiX0_) : 0));
+    const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
+    Buffer src, out;
+    JpegCropInfo kept;
+    if (!ReadJpegFile(ShownPath(), src, err) ||
+        !CropJpegLossless(src.data(), src.size(), x, y, raw->width, raw->height, out, kept, err))
+        return false;
+    // Through a temporary file, so saving over the source JPEG never leaves it half written. A file that is there
+    // is replaced with ReplaceFile, which keeps its creation time, attributes and security.
+    const std::wstring tmp = path + L".deneb-tmp";
+    if (!WriteWholeFile(tmp, out.data(), out.size(), err)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    const bool exists = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (exists ? !ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
+                               nullptr, nullptr)
+               : !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        err = Format("cannot replace the file (error %lu)", GetLastError());
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    note = kept.whole ? L"  ·  the JPEG as it is" : L"  ·  lossless JPEG crop";
+    if (kept.grown)
+        note += L", widened to its " + std::to_wstring(kept.mcuW) + L"×" + std::to_wstring(kept.mcuH) + L" px blocks: " +
+                std::to_wstring(kept.w) + L"×" + std::to_wstring(kept.h) + L" at (" + std::to_wstring(kept.x) + L", " +
+                std::to_wstring(kept.y) + L")";
     return true;
 }
 

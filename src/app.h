@@ -98,7 +98,11 @@ private:
     bool BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err);
     ImagePtr OutputImage(const ImagePtr& raw, std::string& err);
     // Writes it as PNG, TIFF or JPH; note tells what was applied and which encoder a .jph came from.
+    // A .jpg (type 4) is the lossless crop of a JPEG file (WriteJpegCrop).
     bool WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note);
+    // The file on screen is a lossy JPEG decoded from its DCT blocks: a crop of it can be saved with no re-encoding.
+    bool JpegCropPossible() const;
+    bool WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::string& err, std::wstring& note);
     void CopySelection();
     void CropToSelection();
     void UndoCrop();
