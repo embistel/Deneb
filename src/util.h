@@ -59,6 +59,12 @@ void SetWorkerPriority(int priority);
 // Splits [0, total) into roughly equal chunks of at least minChunk and runs fn(begin, end) in parallel.
 void ParallelRange(size_t total, size_t minChunk, const std::function<void(size_t, size_t)>& fn);
 unsigned HardwareThreads();
+// Most threads Deneb computes on at once, so other programs keep a core: the max-threads setting (at most
+// HardwareThreads()), or every hardware thread but one. The shared pool (with the thread that calls
+// ParallelFor), the JPEG strips and the codecs' own thread pools stay within it.
+unsigned MaxThreads();
+// n = 0: every hardware thread but one. The pool follows at once; codecs from their next decode.
+void SetMaxThreads(unsigned n);
 
 // Optional timing/diagnostic log (enabled by --log or DENEB_LOG=1): %TEMP%\deneb.log
 void EnableLog(bool on);

@@ -4,8 +4,42 @@
 #include "codec/nvj2k.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace deneb {
+
+namespace {
+
+// Decoded size of a JPEG or PNG from its size fields in the first 256 KB of the file, without reading the
+// rest; 0 when the format is another or the header does not fit in that much.
+uint64_t EstimateDecodedBytes(const std::wstring& path)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    std::vector<uint8_t> head(size_t(256) << 10);
+    DWORD got = 0;
+    const BOOL ok = ReadFile(h, head.data(), DWORD(head.size()), &got, nullptr);
+    CloseHandle(h);
+    if (!ok) return 0;
+    const uint8_t* d = head.data();
+    const size_t n = got;
+    if (n >= 26 && !std::memcmp(d, "\x89PNG\r\n\x1a\n", 8) && !std::memcmp(d + 12, "IHDR", 4))
+        return uint64_t(ReadBE32(d + 16)) * ReadBE32(d + 20) * (d[24] == 16 ? 8 : 4);
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return 0;
+    for (size_t p = 2; p + 9 < n && d[p] == 0xFF;) {
+        const uint8_t m = d[p + 1];
+        if (m == 0xFF) { ++p; continue; }  // fill byte
+        if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) { p += 2; continue; }
+        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)  // SOFn: P, Y, X
+            return uint64_t(ReadBE16(d + p + 5)) * ReadBE16(d + p + 7) * 4;
+        if (m == 0xDA || m == 0xD9) return 0;
+        p += 2 + size_t(ReadBE16(d + p + 2));
+    }
+    return 0;
+}
+
+} // namespace
 
 Loader::~Loader()
 {
@@ -175,30 +209,45 @@ void Loader::Worker()
     for (;;) {
         EntryPtr job;
         bool isCurrent = false;
+        uint64_t budget = 0;
         {
             std::unique_lock lk(m_);
-            cv_.wait(lk, [&] {
-                if (stop_) return true;
-                for (const auto& k : wanted_) {
-                    auto it = entries_.find(k);
-                    if (it != entries_.end() && !it->second->done && !it->second->inFlight) return true;
+            // The first wanted entry not yet decoded; a deferred one only when it is the image on screen.
+            auto pick = [&] {
+                for (size_t i = 0; i < wanted_.size(); ++i) {
+                    auto it = entries_.find(wanted_[i]);
+                    if (it != entries_.end() && !it->second->done && !it->second->inFlight && (i == 0 || !it->second->deferred)) {
+                        job = it->second;
+                        isCurrent = i == 0;
+                        return true;
+                    }
                 }
                 return false;
-            });
+            };
+            cv_.wait(lk, [&] { return stop_ || pick(); });
             if (stop_) return;
-            for (size_t i = 0; i < wanted_.size(); ++i) {
-                auto it = entries_.find(wanted_[i]);
-                if (it != entries_.end() && !it->second->done && !it->second->inFlight) {
-                    job = it->second;
-                    isCurrent = i == 0;
-                    break;
-                }
-            }
-            if (!job) continue;
             job->inFlight = true;
+            budget = budget_;
         }
         // Prefetch decodes run below normal priority so they never steal time from the image on screen.
         SetThreadPriority(GetCurrentThread(), isCurrent ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
+        // A neighbour whose decoded pixels would take over a quarter of the cache budget is not prefetched: it would
+        // double the memory of a huge image on screen (its file and pixels next to the current ones) and compete with
+        // its upload. It decodes when it is shown.
+        if (!isCurrent) {
+            const uint64_t estimate = EstimateDecodedBytes(job->path);
+            if (estimate > budget / 4) {
+                Log("prefetch %s deferred: would decode to %.0f MB, over a quarter of the %.0f MB budget",
+                    WideToUtf8(FileNameOf(job->path)).c_str(), double(estimate) / (1 << 20), double(budget) / (1 << 20));
+                {
+                    std::lock_guard lk(m_);
+                    job->deferred = true;
+                    job->inFlight = false;
+                }
+                cv_.notify_all();
+                continue;
+            }
+        }
         DecodeOptions opt;
         opt.cancel = &job->cancel;
         std::string err;

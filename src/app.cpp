@@ -72,7 +72,7 @@ const wchar_t* kHelp =
     L"PageDown / Right / Space     next image (prefetched)\n"
     L"PageUp / Left / Backspace    previous image\n"
     L"Home / End                   first / last image\n"
-    L"Wheel                        zoom at cursor (step: Alt+Space > Config)\n"
+    L"Wheel                        zoom at cursor (step: O > Wheel zoom)\n"
     L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
     L"Middle click                 100% / back to fit\n"
     L"Left drag                    pan\n"
@@ -90,7 +90,7 @@ const wchar_t* kHelp =
     L"                             (zoomed in: only with the grid off)\n"
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
     L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
-    L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH)\n"
+    L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH; JPEG: lossless crop)\n"
     L"B (held) + mouse             brightness up/down, contrast right/left\n"
     L"N (held) + mouse             colour temperature up/down, saturation right/left\n"
     L"                             (of the ROI when one is selected)\n"
@@ -101,6 +101,7 @@ const wchar_t* kHelp =
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
+    L"O                            Config: filter, wheel step, panels, background ...\n"
     L"Alt+Space                    window menu: zoom, Config, About\n"
     L"F1 / H                       this help";
 
@@ -151,6 +152,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     wheelStep_ = settings_.wheelStep;
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
+    // Before any upload: those wait for the device, which is made after this.
+    renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
+    if (settings_.maxThreads) SetMaxThreads(settings_.maxThreads);  // the default (all but one) is already in force
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
@@ -286,14 +290,40 @@ void App::GdiPaint()
         if (shown_ && shown_->path == currentPath_ && shown_->done && !shown_->image)
             msg = L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error);
         else if (!image_ && !currentPath_.empty()) msg = L"Loading " + FileNameOf(currentPath_) + L"\u2026";
-        if (!msg.empty()) {
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, (bg & 0xFF) > 0x60 ? RGB(20, 22, 26) : RGB(230, 232, 236));
-            RECT r{0, 0, w, h};
-            DrawTextW(dc, msg.c_str(), int(msg.size()), &r, DT_CENTER | DT_VCENTER | DT_NOPREFIX | (msg.find(L'\n') == std::wstring::npos ? DT_SINGLELINE : 0));
-        }
+        if (!msg.empty()) GdiMessage(dc, msg, msg.rfind(L"Cannot open", 0) == 0, w, h, bg);
     }
     EndPaint(hwnd_, &ps);
+}
+
+// Hud::CenterMessage in GDI, for the frames before Direct3D is up: the same face, size, box and colours, so the
+// switch to the Direct3D frame changes nothing in the text. The font is made only when a message is drawn.
+void App::GdiMessage(HDC dc, const std::wstring& msg, bool error, int w, int h, uint32_t bg)
+{
+    const float s = DpiScale();
+    if (!gdiFont_ || gdiFontScale_ != s) {
+        if (gdiFont_) DeleteObject(gdiFont_);
+        gdiFont_ = CreateFontW(-int(std::lround(18.0f * s)), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Semilight");
+        gdiFontScale_ = s;
+    }
+    HGDIOBJ oldFont = SelectObject(dc, gdiFont_);
+    RECT t{0, 0, w, h};
+    DrawTextW(dc, msg.c_str(), int(msg.size()), &t, DT_CALCRECT | DT_CENTER | DT_NOPREFIX);
+    const int tw = t.right - t.left, th = t.bottom - t.top;
+    RECT text{(w - tw) / 2, (h - th) / 2, (w - tw) / 2 + tw, (h - th) / 2 + th};
+    // The box: RGB(0.04, 0.045, 0.055) at 85 % over the background, corners of 8 DIP.
+    const int pad = int(std::lround(14.0f * s)), round = int(std::lround(16.0f * s));
+    auto over = [&](float box, uint32_t shift) { return BYTE(std::lround(box * 255.0f * 0.85f + float((bg >> shift) & 0xFF) * 0.15f)); };
+    HBRUSH brush = CreateSolidBrush(RGB(over(0.04f, 16), over(0.045f, 8), over(0.055f, 0)));
+    HGDIOBJ oldBrush = SelectObject(dc, brush), oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, text.left - pad, text.top - pad, text.right + pad + 1, text.bottom + pad + 1, round, round);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(brush);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, error ? RGB(255, 140, 128) : RGB(235, 240, 247));
+    DrawTextW(dc, msg.c_str(), int(msg.size()), &text, DT_CENTER | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
 }
 
 float App::DpiScale() const { return hwnd_ ? float(GetDpiForWindow(hwnd_)) / 96.0f : 1.0f; }
@@ -878,12 +908,18 @@ void App::SaveAs()
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
     IFileSaveDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
+    // A JPEG with no adjustment is offered as a lossless JPEG crop: the file's own blocks, no re-encoding. It is the
+    // type first given when there is something to cut (else the name proposed would be the file itself).
+    // Brightness / contrast / colour cannot go into the blocks, so an adjusted JPEG is saved as the others.
+    const bool jpegCrop = JpegCropPossible() && !HasAdjustment();
+    const bool jpegFirst = jpegCrop && (hasRoi_ || original_);
     const COMDLG_FILTERSPEC types[] = {{L"PNG (lossless, 8/16-bit)", L"*.png"}, {L"TIFF (lossless, deflate)", L"*.tif"},
-                                       {L"JPH - HTJ2K lossless", L"*.jph"}};
-    dlg->SetFileTypes(UINT(std::size(types)), types);
+                                       {L"JPH - HTJ2K lossless", L"*.jph"},
+                                       {L"JPEG - lossless crop (no re-encoding)", L"*.jpg;*.jpeg"}};
+    dlg->SetFileTypes(UINT(std::size(types)) - (jpegCrop ? 0 : 1), types);
     const bool isFloat = img->type == PixelType::F32;
-    dlg->SetFileTypeIndex(isFloat ? 2 : 1);
-    dlg->SetDefaultExtension(isFloat ? L"tif" : L"png");
+    dlg->SetFileTypeIndex(jpegFirst ? 4 : isFloat ? 2 : 1);
+    dlg->SetDefaultExtension(jpegFirst ? L"jpg" : isFloat ? L"tif" : L"png");
     std::wstring stem = StemOf(currentPath_);
     if (ExtensionOf(stem).size() && (ExtensionOf(currentPath_) == L"gz" || ExtensionOf(currentPath_) == L"zst")) stem = StemOf(stem);
     if (hasRoi_) stem += L"_x" + std::to_wstring(roiX0_) + L"_y" + std::to_wstring(roiY0_) + L"_" + std::to_wstring(img->width) + L"x" + std::to_wstring(img->height);
@@ -943,13 +979,18 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
 {
     note.clear();
     const std::wstring ext = ExtensionOf(path);
-    const bool tiff = ext == L"tif" || ext == L"tiff" || (ext != L"png" && ext != L"jph" && typeIndex == 2);
-    const bool jph = !tiff && (ext == L"jph" || (ext != L"png" && typeIndex == 3));
+    const bool named = ext == L"png" || ext == L"tif" || ext == L"tiff" || ext == L"jph";
+    // A JPEG name is always a lossless JPEG crop (or an error): never PNG / TIFF data under a .jpg name.
+    const bool jpeg = ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif" || (!named && typeIndex == 4);
+    const bool tiff = !jpeg && (ext == L"tif" || ext == L"tiff" || (!named && typeIndex == 2));
+    const bool jph = !jpeg && !tiff && (ext == L"jph" || (!named && typeIndex == 3));
     const bool adjusted = HasAdjustment();
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
     bool ok = false;
     Buffer data;
-    if (jph) {
+    if (jpeg) {
+        ok = WriteJpegCrop(path, raw, err, note);
+    } else if (jph) {
         std::string via;
         // Encoding .jph on the GPU needs nvJPEG2000 up. It starts with the first JPEG 2000 file; with the GPU
         // codec on, saving one is as good a moment (never when the codec is off: CUDA then never starts).
@@ -979,10 +1020,10 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
     }
     if (!ok) return false;
     if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
-        if (adjusted) {
-            // The adjustment is in the file now. Read it again, and stop applying it the moment the new image is
-            // on screen; until then the old one stays as it was, so nothing flickers.
-            savedOver_ = path;
+        if (adjusted || jpeg) {
+            // The adjustment (or the crop) is in the file now. Read it again; an adjustment stops being applied the
+            // moment the new image is on screen. Until then the old one stays as it was, so nothing flickers.
+            if (adjusted) savedOver_ = path;
             StopAnimation();
             loader_.Evict(currentPath_);
             shown_.reset();
@@ -991,6 +1032,55 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
     } else {
         adjusts_.erase(ToLower(path));  // another file that had been adjusted earlier in this session
     }
+    return true;
+}
+
+bool App::JpegCropPossible() const
+{
+    // DecodeJpeg's own image (stb / WIC fallbacks may treat EXIF orientation otherwise), lossy: it has DCT blocks.
+    const Image* src = original_ ? original_.get() : image_.get();
+    return src && !src->IsPreview() && src->decoder.rfind("libjpeg-turbo", 0) == 0 &&
+           src->format.rfind("JPEG", 0) == 0 && src->format.find("lossless") == std::string::npos;
+}
+
+bool App::WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::string& err, std::wstring& note)
+{
+    if (!JpegCropPossible()) {
+        err = "only a lossy JPEG is saved as JPEG, as a lossless crop of its blocks (Deneb does not re-encode): choose PNG, TIFF or JPH";
+        return false;
+    }
+    if (HasAdjustment()) {
+        err = "a lossless JPEG crop cannot hold brightness / contrast or colour: save as PNG, TIFF or JPH, or undo them";
+        return false;
+    }
+    // The region in pixels of the uncropped file as shown, which is what DecodeJpeg returned.
+    const uint32_t x = uint32_t(cropX_ + (hasRoi_ ? std::max(0, roiX0_) : 0));
+    const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
+    Buffer src, out;
+    JpegCropInfo kept;
+    if (!ReadJpegFile(ShownPath(), src, err) ||
+        !CropJpegLossless(src.data(), src.size(), x, y, raw->width, raw->height, out, kept, err))
+        return false;
+    // Through a temporary file, so saving over the source JPEG never leaves it half written. A file that is there
+    // is replaced with ReplaceFile, which keeps its creation time, attributes and security.
+    const std::wstring tmp = path + L".deneb-tmp";
+    if (!WriteWholeFile(tmp, out.data(), out.size(), err)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    const bool exists = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (exists ? !ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
+                               nullptr, nullptr)
+               : !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        err = Format("cannot replace the file (error %lu)", GetLastError());
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    note = kept.whole ? L"  ·  the JPEG as it is" : L"  ·  lossless JPEG crop";
+    if (kept.grown)
+        note += L", widened to its " + std::to_wstring(kept.mcuW) + L"×" + std::to_wstring(kept.mcuH) + L" px blocks: " +
+                std::to_wstring(kept.w) + L"×" + std::to_wstring(kept.h) + L" at (" + std::to_wstring(kept.x) + L", " +
+                std::to_wstring(kept.y) + L")";
     return true;
 }
 
@@ -1397,6 +1487,16 @@ std::wstring App::InfoText() const
         s += buf;
         swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
         s += buf;
+        if (gpu_ && gpu_->streamed) {
+            const uint64_t tiles = gpu_->residentBytes.load(std::memory_order_relaxed);
+            swprintf(buf, 512, L"GPU       %.1f MB streamed in %u px tiles (coarse levels %.1f + tiles %.1f), budget %.0f MB\n",
+                (gpu_->pinnedBytes + tiles) / 1048576.0, gpu_->tileSize, gpu_->pinnedBytes / 1048576.0, tiles / 1048576.0,
+                renderer_.StreamBudget() / 1048576.0);
+            s += buf;
+        } else if (gpu_) {
+            swprintf(buf, 512, L"GPU       %.1f MB\n", (gpu_->bytes + gpu_->mipBytes.load(std::memory_order_relaxed)) / 1048576.0);
+            s += buf;
+        }
         if (img.animated) {
             const uint32_t count = player_.Active() && player_.FrameCount() ? player_.FrameCount() : shown_ && shown_->image ? shown_->image->frameCount : 0;
             const uint32_t loops = player_.Active() ? player_.Loops() : 0;
@@ -1541,7 +1641,10 @@ void App::Render()
     if (adjustFile && image_ &&
         FillAdjustConstants(adjustConstants, adjustFile->set, *image_, SourceWidth(), SourceHeight(), cropX_, cropY_))
         adjust = &adjustConstants;
-    if (image_ && gpu_) renderer_.DrawImage(*gpu_, *image_, view_, adjust);
+    if (image_ && gpu_) {
+        renderer_.DrawImage(*gpu_, *image_, view_, adjust);
+        if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
+    }
     if (hud_.Begin()) {
         // While B or N is held, every adjusted region of the file is outlined; the one being adjusted stands out.
         if (Adjusting() && adjustFile && image_) {
@@ -1582,7 +1685,7 @@ void App::Render()
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
         hud_.End();
     }
-    if (shooting && gpu_) {
+    if (shooting && gpu_ && !renderer_.StreamPending()) {
         if (shot_.copy) CopySelection();
         std::vector<uint8_t> rgb;
         UINT w = 0, h = 0;
@@ -1665,6 +1768,7 @@ void App::OnKey(WPARAM vk)
     case VK_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
     case VK_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
     case 'F': case '0': case VK_NUMPAD0: autoFit_ = true; AutoFit(vk == 'F'); Invalidate(); break;
+    case 'O': ShowConfigMenu(); break;
     case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8':
         ZoomAt(double(1 << (vk - '1')), a.x, a.y);
         break;
@@ -1844,7 +1948,7 @@ void App::BuildWindowMenu()
     AppendMenuW(sys, MF_STRING, IDM_ACTUAL, L"&100%\t1");
     AppendMenuW(sys, MF_STRING, IDM_FULLSCREEN, L"F&ull screen\tF11");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig");
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig\tO");
     AppendMenuW(sys, MF_STRING, IDM_HELP, L"&Help: all keys\tF1");
     AppendMenuW(sys, MF_STRING, IDM_ABOUT, L"&About Deneb");
 }
@@ -1869,6 +1973,26 @@ void App::SyncWindowMenu()
     // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
     const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
     EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
+}
+
+// O: the Config menu on its own, at the mouse when it is over the image, else at the top-left corner.
+void App::ShowConfigMenu()
+{
+    BuildWindowMenu();
+    if (!configMenu_) return;
+    SyncWindowMenu();
+    POINT p;
+    RECT rc;
+    GetCursorPos(&p);
+    GetClientRect(hwnd_, &rc);
+    POINT c = p;
+    ScreenToClient(hwnd_, &c);
+    if (!PtInRect(&rc, c)) {
+        p = POINT{rc.left + 8, rc.top + 8};
+        ClientToScreen(hwnd_, &p);
+    }
+    const UINT id = UINT(TrackPopupMenu(configMenu_, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd_, nullptr));
+    if (id) OnWindowMenu(id);
 }
 
 bool App::OnWindowMenu(UINT id)

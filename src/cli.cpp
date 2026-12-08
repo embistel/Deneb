@@ -5,6 +5,8 @@
 //   deneb-cli selftest <dir>                 decode every supported file in a folder
 //   deneb-cli dump <file> <out.raw>          write packed native pixels
 //   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests)
+//   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h  lossless JPEG crop as Save writes it (region as shown, EXIF
+//                                            orientation applied); prints the region kept
 //   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]... [--crop x,y,w,h]
 //                                            [--cpu|--gpu]  brightness / contrast baked in (CPU reference vs compute shader)
 //   deneb-cli thumb <file> <out.png> [size] [--runs N]  thumbnail via Deneb's code path (N runs: timings)
@@ -466,6 +468,22 @@ int wmain(int argc, wchar_t** argv)
         fflush(stdout);
         // CUDA has been used (nvJPEG2000): its exit teardown is not waited for, as everywhere in this tool.
         TerminateProcess(GetCurrentProcess(), ok ? 0 : 1);
+        return ok ? 0 : 1;
+    } else if (cmd == L"jpegcrop" && argc >= 5) {
+        std::string err;
+        Buffer src, out;
+        uint32_t x = 0, y = 0, w = 0, h = 0;
+        JpegCropInfo kept;
+        bool ok = swscanf(argv[4], L"%u,%u,%u,%u", &x, &y, &w, &h) == 4;
+        if (!ok) err = "region: x,y,w,h";
+        if (ok) ok = ReadJpegFile(argv[2], src, err);
+        const double t0 = NowMs();
+        if (ok) ok = CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err);
+        const double ms = NowMs() - t0;
+        if (ok) ok = WriteWholeFile(argv[3], out.data(), out.size(), err);
+        if (ok) printf("OK %u %u %u %u grid %ux%u%s%s %.1f ms\n", kept.x, kept.y, kept.w, kept.h, kept.mcuW, kept.mcuH,
+                       kept.grown ? " grown" : "", kept.whole ? " whole" : "", ms);
+        else printf("FAIL %s\n", err.c_str());
         return ok ? 0 : 1;
     } else if (cmd == L"encode" && argc >= 4) {
         std::string err;

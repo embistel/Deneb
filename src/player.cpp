@@ -246,10 +246,10 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
     Buffer file;
     std::string err;
     std::unique_ptr<AnimDecoder> dec;
-    // libjxl/libavif workers (and WebP frames decoded side by side): one per 128K pixels, up to half the cores. A
-    // small animation gets one or two (each dav1d/libjxl worker has its own buffers), 1080p and up get enough to
-    // keep up with 30 fps.
-    const unsigned maxThreads = std::max(2u, HardwareThreads() / 2);
+    // libjxl/libavif workers (and WebP frames decoded side by side): one per 128K pixels, up to half the cores (and
+    // MaxThreads). A small animation gets one or two (each dav1d/libjxl worker has its own buffers), 1080p and up get
+    // enough to keep up with 30 fps.
+    const unsigned maxThreads = std::min(MaxThreads(), std::max(2u, HardwareThreads() / 2));
     const unsigned threads = unsigned(std::clamp<uint64_t>((s->stillPixels + (1u << 17) - 1) >> 17, 1, maxThreads));
     if (ReadWholeFile(path, file, err)) dec = OpenAnimation(std::move(file), FileNameOf(path), threads, err);
     if (!dec) { finish(err.empty() ? "cannot open the animation" : err); return; }

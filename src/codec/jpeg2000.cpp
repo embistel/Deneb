@@ -426,7 +426,7 @@ bool DecodeOpenJpeg(const uint8_t* data, size_t size, bool isBox, Image& out, st
     opj_set_default_decoder_parameters(&params);
     params.cp_reduce = reduce;
     opj_image_t* img = nullptr;
-    bool ok = opj_setup_decoder(codec, &params) && opj_codec_set_threads(codec, int(HardwareThreads())) &&
+    bool ok = opj_setup_decoder(codec, &params) && opj_codec_set_threads(codec, int(MaxThreads())) &&
               opj_read_header(stream, codec, &img) && opj_decode(codec, stream, img) && opj_end_decompress(codec, stream);
     if (ok && img && img->numcomps > 0) {
         const uint32_t w = reduce ? img->comps[0].w : img->x1 - img->x0, h = reduce ? img->comps[0].h : img->y1 - img->y0;

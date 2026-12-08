@@ -152,7 +152,7 @@ struct RecycledDecoder {
     {
         JxlMemory().BeginDecode();
         dec = JxlDecoderCreate(&JxlMemory().manager);
-        runner = JxlThreadParallelRunnerCreate(nullptr, JxlThreadParallelRunnerDefaultNumWorkerThreads());
+        runner = JxlThreadParallelRunnerCreate(nullptr, MaxThreads());
     }
     ~RecycledDecoder()
     {

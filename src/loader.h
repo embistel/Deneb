@@ -25,11 +25,13 @@ struct CacheEntry {
     std::string error;
     bool done = false;
     bool inFlight = false;
+    bool deferred = false;     // too large to prefetch: decoded only once it is the image on screen
     std::atomic<bool> cancel{false};
     std::mutex uploadMutex;
     uint64_t Bytes() const
     {
-        return (image ? image->TotalBytes() : 0) + (gpu ? gpu->bytes + gpu->mipBytes.load(std::memory_order_relaxed) : 0) +
+        return (image ? image->TotalBytes() : 0) +
+               (gpu ? gpu->bytes + gpu->mipBytes.load(std::memory_order_relaxed) + gpu->residentBytes.load(std::memory_order_relaxed) : 0) +
                (preview ? preview->TotalBytes() * 2 : 0);
     }
 };

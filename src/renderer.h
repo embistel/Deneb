@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -29,17 +30,38 @@ struct GpuTile {
     ComPtr<ID3D11ShaderResourceView> mipSrv;
     ComPtr<ID3D11RenderTargetView> mipRtv;
     uint32_t mipLevels = 0;
+    uint64_t lastUse = 0;    // streamed images: the frame that last needed it (least recently used goes first)
 };
 
-struct GpuImage {
+// One level of a streamed image's pyramid: the image reduced 2^shift times (2x2 box per step, sizes rounded up),
+// cut into tiles of GpuImage::tileSize. A tile is on the GPU only while its srv is set.
+struct StreamLevel {
+    uint32_t shift = 0;
+    uint32_t width = 0, height = 0;      // pixels of this level
+    uint32_t cols = 0, rows = 0;
+    std::shared_ptr<Image> pixels;       // CPU copy of the level (levels 2+); 0 and 1 are read from the image itself
+    std::vector<GpuTile> tiles;          // row-major
+    bool pinned = false;                 // uploaded with the image and always kept: the coarse view
+};
+
+// Streamed images (too large to keep whole in video memory, see Renderer::SetStreamBudget) keep only the coarse
+// levels of their pyramid on the GPU; tiles of the finer ones are uploaded while they are on screen and dropped,
+// least recently used first, beyond the budget.
+constexpr uint64_t kMaxStreamedPlaneBytes = uint64_t(1) << 30;
+
+struct GpuImage : std::enable_shared_from_this<GpuImage> {
     uint32_t width = 0, height = 0, channels = 0;
     PixelType type = PixelType::U8;
     uint32_t tileSize = 0;         // tile stride: every tile but the last of a row / column is this wide / tall
-    std::vector<GpuTile> tiles;    // row-major
+    std::vector<GpuTile> tiles;    // row-major (not streamed)
     bool mipsBuilt = false;
     bool dynamic = false;    // DEFAULT usage: UpdateImage can overwrite it (animation frames)
-    uint64_t bytes = 0;
+    uint64_t bytes = 0;      // streamed: the pinned levels plus the CPU copies of the reduced levels
     std::atomic<uint64_t> mipBytes{0};  // reduced levels, added on the UI thread once built (the loader counts them)
+    bool streamed = false;
+    std::vector<StreamLevel> levels;    // streamed: level 0 (full resolution) first
+    uint64_t pinnedBytes = 0;           // streamed: video memory of the pinned levels
+    std::atomic<uint64_t> residentBytes{0};  // streamed: video memory of the tiles uploaded on demand (UI thread)
 };
 using GpuImagePtr = std::shared_ptr<GpuImage>;
 
@@ -116,7 +138,18 @@ public:
     bool SetHdrOutput(bool on);
 
     // Thread-safe (uses only the free-threaded device). dynamic: textures UpdateImage can overwrite later.
+    // An image whose textures (with their reduced levels) would take more than the stream budget is streamed: only
+    // the coarse levels of a pyramid are uploaded here, the rest while it is drawn (see GpuImage).
     GpuImagePtr Upload(const Image& img, std::string& err, bool dynamic = false) const;
+
+    // Video memory one image may keep (Deneb.ini vram-budget, MB): larger images are streamed in tiles. The tiles
+    // on screen are always kept, so an image drawn at full resolution on a large monitor can use a little more.
+    void SetStreamBudget(uint64_t bytes) { streamBudget_ = std::max<uint64_t>(bytes, uint64_t(16) << 20); }
+    uint64_t StreamBudget() const { return streamBudget_; }
+    // True after DrawImage when tiles the view needs were still missing (drawn from a coarser level): draw again.
+    bool StreamPending() const { return streamPending_; }
+    // This process's use of the adapter's local (dedicated) video memory, in bytes (0 when unknown).
+    uint64_t VideoMemoryUsage() const;
     // Main thread only: replaces the pixels of a dynamic GpuImage with an image of the same size and format.
     bool UpdateImage(GpuImage& gpu, const Image& img);
 
@@ -132,7 +165,9 @@ public:
 
     // Brightness / contrast baked in on the GPU (compute shader, feature level 11+): reads the tiles of gpu (the
     // image img) and writes the rectangle (x, y, w, h) of it into planes. Main thread only. False, with err, when
-    // there is no compute shader or the buffers do not fit: the CPU reference (adjust.h) can do it instead.
+    // there is no compute shader or the buffers do not fit: the CPU reference (adjust.h) can do it instead. A streamed
+    // image's full-resolution tiles that are not on the GPU are uploaded one at a time for it; its planes may take
+    // at most kMaxStreamedPlaneBytes (a gigapixel image is baked on the CPU, as its planes would take gigabytes).
     bool ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstants& adjust, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                      GpuPlanes& planes, std::string& err);
     // Reads the planes back into img, interleaved again (allocated here).
@@ -142,12 +177,31 @@ public:
     std::function<void()> onBeforeResize, onAfterResize;
 
 private:
+    // Tiles of one image (or of one level of a streamed one) in a row-major grid of tileSize.
+    struct TileGrid {
+        GpuTile* tiles = nullptr;
+        size_t cols = 0, rows = 0;
+        uint32_t tileSize = 0, width = 0, height = 0;
+    };
     bool EnsurePipeline();
     bool EnsureCompute();
     std::string D3dMessages() const;  // last Direct3D debug-layer messages (DENEB_D3D_DEBUG=1), else empty
     void EnsureGlyphAtlas();
     void EnsureMips(GpuImage& gpu);
     void CreateRenderTarget();
+    // Draws the tiles of grid that are on the GPU. mips: the image whose reduced levels may be built and read
+    // (null: grid is a level of a streamed image, drawn as it is). userGrid: the pixel grid setting (v.grid may be
+    // forced off for a preview or a reduced level, and resampling still follows the user's).
+    void DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, bool userGrid, const AdjustConstants* adjust);
+    void DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
+    // The pyramid of a streamed image and its pinned levels; null with err empty when img is not worth streaming.
+    GpuImagePtr UploadStreamed(const Image& img, std::string& err) const;
+    // Makes the texture of tile t of level l of a streamed image (any thread); src: the image the GpuImage was made
+    // from (levels 0 and 1 are read from it), scratch: room for a level-1 tile. False when it failed (logged).
+    bool MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile& t, const Image* src, Buffer& scratch) const;
+    // The same on the UI thread, counted in the image's resident bytes.
+    bool UploadStreamTile(GpuImage& gpu, StreamLevel& l, size_t index, const Image* src);
+    void ReleaseStreamTiles(GpuImage& gpu);  // every tile uploaded on demand (pinned levels stay)
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
@@ -175,6 +229,7 @@ private:
     float glyphBoxPx_ = 64.0f;
     HWND hwnd_ = nullptr;
     UINT width_ = 0, height_ = 0;
+    std::atomic<UINT> viewW_{0}, viewH_{0};  // width_, height_ for other threads (the fit-to-window level of a streamed image)
     UINT maxTexture_ = 16384;
     std::string adapterName_;
     OutputInfo output_;   // SDR unless an HDR image is shown on an HDR display
@@ -186,6 +241,12 @@ private:
     } display_;
     bool displayForced_ = false;
     DXGI_FORMAT backFormat_ = DXGI_FORMAT_B8G8R8A8_UNORM;
+    // Streaming.
+    std::atomic<uint64_t> streamBudget_{uint64_t(128) << 20};
+    uint64_t frame_ = 0;
+    bool streamPending_ = false;
+    std::weak_ptr<GpuImage> lastStreamed_;  // the streamed image last drawn: the only one that keeps on-demand tiles
+    Buffer streamScratch_;                  // a level-1 tile, reduced from the image on the CPU
 };
 
 } // namespace deneb

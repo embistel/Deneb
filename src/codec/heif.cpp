@@ -1,5 +1,6 @@
 // HEIC/HEIF via libheif + libde265 (LGPL, shipped as delay-loaded DLLs next to Deneb.exe).
 #include "codec/codec.h"
+#include "util.h"
 
 #include <windows.h>
 #include <libheif/heif.h>
@@ -24,6 +25,7 @@ bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
     if (!HeifDllPresent()) { err = "HEIF: heif.dll not found next to Deneb.exe"; return false; }
     heif_context* ctx = heif_context_alloc();
+    if (ctx) heif_context_set_max_decoding_threads(ctx, int(MaxThreads()));  // its own tile threads
     struct Guard {
         heif_context* c;
         heif_image_handle* h = nullptr;

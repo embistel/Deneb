@@ -30,6 +30,7 @@ struct ShotOptions {
     std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
+    uint32_t vramBudgetMB = 0; // --vram-budget MB: Deneb.ini vram-budget for this run (0: the setting)
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
     int crop[4] = {};        // --crop x,y,w,h: crop to this part of the file first (the other options speak of the crop)
@@ -56,6 +57,7 @@ private:
 
     void Render();
     void GdiPaint();
+    void GdiMessage(HDC dc, const std::wstring& msg, bool error, int w, int h, uint32_t bg);
     void OnDeviceReady(bool ok);
     void WarmUpJpeg2000();
     void Invalidate() { InvalidateRect(hwnd_, nullptr, FALSE); }
@@ -97,7 +99,11 @@ private:
     bool BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err);
     ImagePtr OutputImage(const ImagePtr& raw, std::string& err);
     // Writes it as PNG, TIFF or JPH; note tells what was applied and which encoder a .jph came from.
+    // A .jpg (type 4) is the lossless crop of a JPEG file (WriteJpegCrop).
     bool WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note);
+    // The file on screen is a lossy JPEG decoded from its DCT blocks: a crop of it can be saved with no re-encoding.
+    bool JpegCropPossible() const;
+    bool WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::string& err, std::wstring& note);
     void CopySelection();
     void CropToSelection();
     void UndoCrop();
@@ -141,6 +147,7 @@ private:
     void SetConfirmDelete(bool on);
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
+    void ShowConfigMenu();
     void SyncWindowMenu();
     bool OnWindowMenu(UINT id);
     void ShowAbout();
@@ -222,6 +229,8 @@ private:
     std::string deviceError_;
     int clientW_ = 0, clientH_ = 0;
     std::vector<uint32_t> gdiBuffer_;
+    HFONT gdiFont_ = nullptr;  // GdiMessage's, made on first use
+    float gdiFontScale_ = 0;
 
     Player player_;
     FrameClock clock_;
