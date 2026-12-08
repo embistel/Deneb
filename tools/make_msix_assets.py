@@ -1,5 +1,5 @@
-"""Generates packaging/msix/Assets/*.png, the Microsoft Store package logos, from the same drawing as
-res/deneb.ico (tools/make_icon.py). Requires Pillow.
+"""Generates packaging/msix/Assets/*.png, the Microsoft Store package logos, from the icon master
+res/Deneb_256.png (the same image res/deneb.ico is built from by tools/make_icon.py). Requires Pillow.
 
     python tools/make_msix_assets.py
 
@@ -8,16 +8,26 @@ resources.pri, and the manifest refers to the unqualified name (Assets\\Square44
 """
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
-from make_icon import make
-
-OUT = Path(__file__).resolve().parent.parent / "packaging" / "msix" / "Assets"
-ICON = make()  # 512x512 RGBA, rounded square edge to edge
+ROOT = Path(__file__).resolve().parent.parent
+MASTER = ROOT / "res" / "Deneb_256.png"
+OUT = ROOT / "packaging" / "msix" / "Assets"
+ICON = Image.open(MASTER).convert("RGBA")  # 256x256, opaque cells with transparent corners
 
 
 def icon(size: int) -> Image.Image:
-    return ICON.resize((size, size), Image.LANCZOS)
+    """The master at `size`, resampled with premultiplied alpha (no black fringe from the transparent cells)."""
+    if size == ICON.size[0]:
+        return ICON
+    a = np.asarray(ICON).astype(np.float32)
+    a[..., :3] *= a[..., 3:4] / 255.0
+    pm = Image.fromarray(a.astype(np.uint8)).resize((size, size), Image.LANCZOS)
+    b = np.asarray(pm).astype(np.float32)
+    al = b[..., 3:4]
+    b[..., :3] = np.where(al > 0, b[..., :3] * 255.0 / np.maximum(al, 1.0), 0.0)
+    return Image.fromarray(np.clip(b + 0.5, 0, 255).astype(np.uint8))
 
 
 def framed(w: int, h: int, fill: float) -> Image.Image:

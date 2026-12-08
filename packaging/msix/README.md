@@ -6,7 +6,7 @@ The package is unsigned: the Microsoft Store signs MSIX submissions itself, so n
 | File | What it is |
 |---|---|
 | `AppxManifest.xml.in` | Manifest template. `cmake/msix.cmake` fills in the identity, the version and the file types. |
-| `Assets/*.png` | Logos at several scales and target sizes. Regenerate with `python tools/make_msix_assets.py`, which uses the same drawing as `res/deneb.ico`. |
+| `Assets/*.png` | Logos at several scales and target sizes. Regenerate with `python tools/make_msix_assets.py`, which derives them from the icon master `res/Deneb_256.png` (the image `res/deneb.ico` is built from by `tools/make_icon.py`). |
 | `../../cmake/msix.cmake` | Lays out `build\release\msix\`, builds `resources.pri` (makepri) and packs the `.msix` (makeappx). |
 
 The file types come from the source, so they cannot drift from the viewer:

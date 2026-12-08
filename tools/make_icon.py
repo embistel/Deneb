@@ -1,45 +1,73 @@
-"""Generates res/deneb.ico: a four-pointed star (Deneb) over a pixel grid. Requires Pillow."""
-import math
+"""Builds res/deneb.ico from the icon master res/Deneb_256.png (the source of truth for every Deneb icon image:
+the viewer, the installer and tools/make_msix_assets.py all derive from it). Requires Pillow.
+
+    python tools/make_icon.py [out.ico]
+
+Sizes 16, 24, 32, 48, 64 and 128 are stored as 32-bit BMP entries (bottom-up BGRA + AND mask), 256 as PNG, the
+layout Windows and the resource compiler expect. The master is resampled with premultiplied alpha so the
+transparent corner cells do not bleed black into their neighbours.
+"""
+import struct
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+import numpy as np
+from PIL import Image
 
-S = 512
+ROOT = Path(__file__).resolve().parent.parent
+MASTER = ROOT / "res" / "Deneb_256.png"
+SIZES = (16, 24, 32, 48, 64, 128, 256)
 
 
-def make(size: int = S) -> Image.Image:
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    r = S * 0.18
-    d.rounded_rectangle((8, 8, S - 8, S - 8), radius=r, fill=(18, 22, 34, 255))
-    # pixel grid (nearest-neighbour cells) in the lower-left
-    cell = S // 16
-    for gy in range(9, 15):
-        for gx in range(1, 7):
-            v = 40 + ((gx * 37 + gy * 53) % 5) * 22
-            d.rectangle((gx * cell, gy * cell, (gx + 1) * cell - 3, (gy + 1) * cell - 3), fill=(v // 2, v // 2 + 10, v + 20, 255))
-    # glow
-    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    cx, cy = S * 0.58, S * 0.42
-    gd.ellipse((cx - S * 0.22, cy - S * 0.22, cx + S * 0.22, cy + S * 0.22), fill=(120, 170, 255, 120))
-    glow = glow.filter(ImageFilter.GaussianBlur(S * 0.06))
-    img.alpha_composite(glow)
-    d = ImageDraw.Draw(img)
-    # four-pointed star
-    outer, inner = S * 0.36, S * 0.07
-    pts = []
-    for i in range(8):
-        a = -math.pi / 2 + i * math.pi / 4
-        rr = outer if i % 2 == 0 else inner
-        pts.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
-    d.polygon(pts, fill=(235, 242, 255, 255))
-    d.ellipse((cx - S * 0.05, cy - S * 0.05, cx + S * 0.05, cy + S * 0.05), fill=(255, 255, 255, 255))
+def load_master() -> Image.Image:
+    img = Image.open(MASTER).convert("RGBA")
+    if img.size != (256, 256):
+        raise SystemExit(f"{MASTER} must be 256x256, is {img.size}")
     return img
 
 
+def resize_premultiplied(img: Image.Image, size: int) -> Image.Image:
+    """Box-filtered resize with premultiplied alpha, back to straight RGBA."""
+    a = np.asarray(img).astype(np.float32)
+    a[..., :3] *= a[..., 3:4] / 255.0
+    pm = Image.fromarray(a.astype(np.uint8)).resize((size, size), Image.BOX)
+    b = np.asarray(pm).astype(np.float32)
+    al = b[..., 3:4]
+    b[..., :3] = np.where(al > 0, b[..., :3] * 255.0 / np.maximum(al, 1.0), 0.0)
+    return Image.fromarray(np.clip(b + 0.5, 0, 255).astype(np.uint8))
+
+
+def bmp_entry(img: Image.Image) -> bytes:
+    w, h = img.size
+    a = np.asarray(img)[::-1]  # bottom-up rows
+    xor = np.zeros((h, w, 4), np.uint8)
+    xor[..., 0], xor[..., 1], xor[..., 2], xor[..., 3] = a[..., 2], a[..., 1], a[..., 0], a[..., 3]
+    row_bytes = ((w + 31) // 32) * 4
+    and_mask = bytearray()
+    for y in range(h):
+        row = bytearray(row_bytes)
+        for x in range(w):
+            if a[y, x, 3] == 0:
+                row[x // 8] |= 0x80 >> (x % 8)
+        and_mask += row
+    header = struct.pack("<IiiHHIIiiII", 40, w, h * 2, 1, 32, 0, w * h * 4, 0, 0, 0, 0)
+    return header + xor.tobytes() + bytes(and_mask)
+
+
+def build(master: Image.Image) -> bytes:
+    png256 = MASTER.read_bytes()  # the 256 entry is the master itself
+    blobs = [png256 if s == 256 else bmp_entry(resize_premultiplied(master, s)) for s in SIZES]
+    out = bytearray(struct.pack("<HHH", 0, 1, len(SIZES)))
+    offset = 6 + 16 * len(SIZES)
+    for s, blob in zip(SIZES, blobs):
+        out += struct.pack("<BBBBHHII", 0 if s == 256 else s, 0 if s == 256 else s, 0, 0, 1, 32, len(blob), offset)
+        offset += len(blob)
+    for blob in blobs:
+        out += blob
+    return bytes(out)
+
+
 if __name__ == "__main__":
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "res" / "deneb.ico"
-    make().save(out, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "res" / "deneb.ico"
+    out.write_bytes(build(load_master()))
     print("wrote", out)
