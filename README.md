@@ -7,6 +7,7 @@ format most viewers cannot show, along with many other modern and less common fo
 
 Deneb is about one thing above all: double-click a file and see it immediately. A 16384×8192 12-bit HTJ2K image
 (145 MB) is on screen about **0.2 s** after launch, and so is a 20 MP JPEG: the fastest of the viewers compared ([comparison](#compared-with-other-viewers-jpeg)).
+A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more ([comparison](#compared-with-other-viewers-13-gigapixel-jpeg)).
 
 ![Zoom from the full 16K image down to the pixel values](docs/images/zoom.webp)
 
@@ -87,6 +88,31 @@ Memory with the 100 MP file open (MB):
 - **Time**: measured with `tools/viewbench`, as for JPEG, in two sessions (Deneb + qView, Deneb + QuickView), 5 runs each. Deneb's values are the median of its 10 runs across both. Glide ran 5 times in two more sessions (fresh start, Speed Boost), each with Deneb. Deneb came within -10% to +21% of the table values there; comparing values from the same session, Deneb was 1.7–12× faster than a freshly started Glide and 1.5–2.8× faster than Glide with Speed Boost.
 - **Memory** (`tools/viewmem.py`, median of 3): peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled after the image is up (8–12 s after launch); GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters. Glide was measured from a fresh start.
 - QuickView and qView take 1.2–1.4 s even at 2 MP, and Glide 2.4 s, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection as well as on the GPU, so once the image is shown it uses more memory than QuickView and Glide.
+
+## Compared with other viewers (1.3-gigapixel JPEG)
+
+The NASA Roman Carina Nebula mosaic: one 45680×28406 JPEG of 1.3 gigapixels (1.3 GB). Time from launch to the image being visible on screen, and memory with it open (median of 3, lower is better).
+
+| Viewer | On screen (s) | Peak RAM (MB) | GPU (MB) |
+|---|---|---|---|
+| **Deneb 1.4.0** | **2.3** | 6226 | **48** |
+| QuickView 6.59 | 17.1 | 106 | 166 |
+| Glide 5.2.9 | 17.4 | 504 | 172 |
+| Deneb 1.3.1 | 18.4 | 19997 | 5163 |
+| Imagine 2.6.5 | 19.0 | 3730 | – |
+| ImageGlass 10.0.6 | 21.7 | 2437 | 136 |
+| HoneyView 5.53 | 24.9 | 173 | – |
+| IrfanView 4.76 | 25.6 | 4949 | – |
+| Windows Photo Viewer | 28.8 | 212 | 119 |
+| FastStone 8.0 | 35.1 | 259 | – |
+| qView 7.1 | 42.9 | 9941 | – |
+| JPEGView 1.3.46, XnView MP 1.12.3, nomacs 3.22.5 | did not show it | | |
+
+- **Test file**: the mosaic with `tools/viewbench`'s colour marker drawn in the middle, encoded again as the original is: its quantisation tables, 4:4:4, a restart marker every MCU row, ICC and EXIF kept (1.28 GB).
+- **Time**: measured with `tools/viewbench`, as for JPEG; every viewer was started fresh (Glide without Speed Boost). The other viewers and Deneb 1.3.1 ran 3 times in one session, Deneb 1.4.0 3 times in a later one (2.50, 2.34, 2.32 s). A development build with 1.4.0's decoding and tile streaming took 2.30 s in the first session and 2.34 s when measured again later, so the sessions compare.
+- **Memory**: read a few seconds after the image is up. Peak RAM is the process's peak committed memory (private bytes), GPU its dedicated GPU memory from the Windows performance counters; – means none was counted.
+- Deneb decodes the whole image into RAM (5.2 GB of pixels), so every part of it can be shown at 100% and its pixel values read at once, and keeps only the tiles on screen in video memory (see *Huge images* below). Viewers that stay under 600 MB cannot hold the full-resolution image in their own memory; how they zoom in was not measured.
+- ImageGlass showed the image after 1.7 s in one run (21.7 and 27.0 s in the others). JPEGView, XnView MP and nomacs showed no image within 120 s.
 
 ## Features
 
