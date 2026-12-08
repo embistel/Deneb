@@ -10,6 +10,8 @@ Deneb is about one thing above all: double-click a file and see it immediately. 
 
 ![Zoom from the full 16K image down to the pixel values](docs/images/zoom.webp)
 
+![Brightness/contrast (B) and colour balance (N) adjusted live with the mouse](docs/images/adjust.webp)
+
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
@@ -111,8 +113,6 @@ Memory with the 100 MP file open (MB):
 <tr><td><img src="docs/images/values-rgb.png" alt="RGB pixel values"></td>
 <td><img src="docs/images/roi.png" alt="ROI selection"></td></tr>
 </table>
-
-![Brightness/contrast (B) and colour balance (N) adjusted live with the mouse](docs/images/adjust.webp)
 
 ![Explorer thumbnails for .bmp.gz, .exr, .jxl, .qoi and .jph](docs/images/explorer-thumbnails.png)
 

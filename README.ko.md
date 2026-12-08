@@ -10,6 +10,8 @@
 
 ![16K 전체 화면에서 픽셀 값까지 확대](docs/images/zoom.webp)
 
+![B 키 밝기·대비와 N 키 컬러 밸런스(채도·색온도) 실시간 보정](docs/images/adjust.webp)
+
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
@@ -111,8 +113,6 @@
 <tr><td><img src="docs/images/values-rgb.png" alt="RGB 픽셀 값"></td>
 <td><img src="docs/images/roi.png" alt="ROI 선택"></td></tr>
 </table>
-
-![B 키 밝기·대비와 N 키 컬러 밸런스(채도·색온도) 실시간 보정](docs/images/adjust.webp)
 
 ![탐색기 썸네일: .bmp.gz, .exr, .jxl, .qoi, .jph](docs/images/explorer-thumbnails.png)
 
