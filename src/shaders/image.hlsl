@@ -29,7 +29,9 @@ cbuffer CB : register(b0)
     uint   gSrcChannels;   // meaningful channels: 1..4
     uint   gChannelMode;   // 0 composite, 1..4 = R, G, B, A isolated
     uint   gFlags;         // 1 grid, 2 values, 4 resample (zoomed out, or in with the grid off), 8 alpha checkerboard,
-                           // 16 neighbouring tiles bound (resampling the full-resolution level of a tiled image)
+                           // 16 neighbouring tiles bound (resampling the full-resolution level of a tiled image);
+                           // bits 8..15: which of the 8 neighbours (gNb0..gNb7) are bound (a streamed image's
+                           // tile is not always on the GPU: the kernel then stops at that edge instead)
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
     float  gTextHeight;    // glyph height (px)
@@ -109,6 +111,11 @@ float4 TexelAcross(int2 p)
 {
     int2 size = (int2)gTileRect.zw;
     int2 o = int2(p.x < 0 ? -1 : p.x >= size.x ? 1 : 0, p.y < 0 ? -1 : p.y >= size.y ? 1 : 0);
+    int cell = (o.y + 1) * 3 + (o.x + 1);  // 4: the tile itself
+    if (cell != 4 && !(gFlags & (256u << (cell < 4 ? cell : cell - 1)))) {  // that neighbour is not bound: edge texel
+        p = clamp(p, int2(0, 0), size - 1);
+        o = int2(0, 0);
+    }
     int stride = (int)gTileStride;
     int3 q = int3(o.x < 0 ? p.x + stride : o.x > 0 ? p.x - size.x : p.x,
                   o.y < 0 ? p.y + stride : o.y > 0 ? p.y - size.y : p.y, 0);

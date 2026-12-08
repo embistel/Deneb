@@ -4,6 +4,7 @@
 //   Deneb.exe --unregister     remove them         (--quiet: no message box)
 //   Deneb.exe --register-thumbnails / --unregister-thumbnails   Explorer thumbnails (DenebThumb.dll)
 //   --log                      write timings to %TEMP%\deneb.log (also DENEB_LOG=1)
+//   --vram-budget <MB>         video memory one image may keep for this run (Deneb.ini vram-budget, default 128)
 // The Microsoft Store (MSIX) build declares its file types and thumbnails in AppxManifest.xml instead, so the
 // register commands only explain that there (registry writes from a package go to its private hive).
 #include "app.h"
@@ -130,6 +131,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--grid") { shot.grid = next(); continue; }
         if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
         if (a == L"--gpu-codec") { shot.gpuCodec = next(); continue; }
+        if (a == L"--vram-budget") { shot.vramBudgetMB = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--hdr-display") { std::wstring v = next(); swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite); continue; }
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
         if (a == L"--crop") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.crop[0], &shot.crop[1], &shot.crop[2], &shot.crop[3]); continue; }

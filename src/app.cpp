@@ -151,6 +151,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     wheelStep_ = settings_.wheelStep;
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
+    // Before any upload: those wait for the device, which is made after this.
+    renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
@@ -1397,6 +1399,16 @@ std::wstring App::InfoText() const
         s += buf;
         swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
         s += buf;
+        if (gpu_ && gpu_->streamed) {
+            const uint64_t tiles = gpu_->residentBytes.load(std::memory_order_relaxed);
+            swprintf(buf, 512, L"GPU       %.1f MB streamed in %u px tiles (coarse levels %.1f + tiles %.1f), budget %.0f MB\n",
+                (gpu_->pinnedBytes + tiles) / 1048576.0, gpu_->tileSize, gpu_->pinnedBytes / 1048576.0, tiles / 1048576.0,
+                renderer_.StreamBudget() / 1048576.0);
+            s += buf;
+        } else if (gpu_) {
+            swprintf(buf, 512, L"GPU       %.1f MB\n", (gpu_->bytes + gpu_->mipBytes.load(std::memory_order_relaxed)) / 1048576.0);
+            s += buf;
+        }
         if (img.animated) {
             const uint32_t count = player_.Active() && player_.FrameCount() ? player_.FrameCount() : shown_ && shown_->image ? shown_->image->frameCount : 0;
             const uint32_t loops = player_.Active() ? player_.Loops() : 0;
@@ -1541,7 +1553,10 @@ void App::Render()
     if (adjustFile && image_ &&
         FillAdjustConstants(adjustConstants, adjustFile->set, *image_, SourceWidth(), SourceHeight(), cropX_, cropY_))
         adjust = &adjustConstants;
-    if (image_ && gpu_) renderer_.DrawImage(*gpu_, *image_, view_, adjust);
+    if (image_ && gpu_) {
+        renderer_.DrawImage(*gpu_, *image_, view_, adjust);
+        if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
+    }
     if (hud_.Begin()) {
         // While B or N is held, every adjusted region of the file is outlined; the one being adjusted stands out.
         if (Adjusting() && adjustFile && image_) {
@@ -1582,7 +1597,7 @@ void App::Render()
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
         hud_.End();
     }
-    if (shooting && gpu_) {
+    if (shooting && gpu_ && !renderer_.StreamPending()) {
         if (shot_.copy) CopySelection();
         std::vector<uint8_t> rgb;
         UINT w = 0, h = 0;
