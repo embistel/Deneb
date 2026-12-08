@@ -296,11 +296,15 @@ bool Renderer::AttachWindow(HWND hwnd, std::string& err)
     d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     d.BufferCount = 2;
     d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    d.Scaling = DXGI_SCALING_NONE;
+    // Stretch: while the window is being resized, Windows can show the last frame (of the old size) before the one
+    // of the new size. Stretched, its status bar stays at the window's bottom edge and nothing behind it shows; not
+    // scaled, it hung from the top-left, so the bar showed at the old height as well as the new one. Once a frame of
+    // the window's size is presented there is nothing to scale.
+    d.Scaling = DXGI_SCALING_STRETCH;
     d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     HRESULT hr = factory->CreateSwapChainForHwnd(device_.Get(), hwnd, &d, nullptr, nullptr, &swapChain_);
     if (FAILED(hr)) {
-        d.Scaling = DXGI_SCALING_STRETCH;
+        d.Scaling = DXGI_SCALING_NONE;
         hr = factory->CreateSwapChainForHwnd(device_.Get(), hwnd, &d, nullptr, nullptr, &swapChain_);
     }
     if (FAILED(hr)) { err = Format("swap chain creation failed (0x%08lX)", hr); return false; }

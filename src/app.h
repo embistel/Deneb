@@ -57,6 +57,7 @@ private:
 
     void Render();
     void GdiPaint();
+    void GdiMessage(HDC dc, const std::wstring& msg, bool error, int w, int h, uint32_t bg);
     void OnDeviceReady(bool ok);
     void WarmUpJpeg2000();
     void Invalidate() { InvalidateRect(hwnd_, nullptr, FALSE); }
@@ -227,6 +228,8 @@ private:
     std::string deviceError_;
     int clientW_ = 0, clientH_ = 0;
     std::vector<uint32_t> gdiBuffer_;
+    HFONT gdiFont_ = nullptr;  // GdiMessage's, made on first use
+    float gdiFontScale_ = 0;
 
     Player player_;
     FrameClock clock_;

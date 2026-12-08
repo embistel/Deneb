@@ -289,14 +289,40 @@ void App::GdiPaint()
         if (shown_ && shown_->path == currentPath_ && shown_->done && !shown_->image)
             msg = L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error);
         else if (!image_ && !currentPath_.empty()) msg = L"Loading " + FileNameOf(currentPath_) + L"\u2026";
-        if (!msg.empty()) {
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, (bg & 0xFF) > 0x60 ? RGB(20, 22, 26) : RGB(230, 232, 236));
-            RECT r{0, 0, w, h};
-            DrawTextW(dc, msg.c_str(), int(msg.size()), &r, DT_CENTER | DT_VCENTER | DT_NOPREFIX | (msg.find(L'\n') == std::wstring::npos ? DT_SINGLELINE : 0));
-        }
+        if (!msg.empty()) GdiMessage(dc, msg, msg.rfind(L"Cannot open", 0) == 0, w, h, bg);
     }
     EndPaint(hwnd_, &ps);
+}
+
+// Hud::CenterMessage in GDI, for the frames before Direct3D is up: the same face, size, box and colours, so the
+// switch to the Direct3D frame changes nothing in the text. The font is made only when a message is drawn.
+void App::GdiMessage(HDC dc, const std::wstring& msg, bool error, int w, int h, uint32_t bg)
+{
+    const float s = DpiScale();
+    if (!gdiFont_ || gdiFontScale_ != s) {
+        if (gdiFont_) DeleteObject(gdiFont_);
+        gdiFont_ = CreateFontW(-int(std::lround(18.0f * s)), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI Semilight");
+        gdiFontScale_ = s;
+    }
+    HGDIOBJ oldFont = SelectObject(dc, gdiFont_);
+    RECT t{0, 0, w, h};
+    DrawTextW(dc, msg.c_str(), int(msg.size()), &t, DT_CALCRECT | DT_CENTER | DT_NOPREFIX);
+    const int tw = t.right - t.left, th = t.bottom - t.top;
+    RECT text{(w - tw) / 2, (h - th) / 2, (w - tw) / 2 + tw, (h - th) / 2 + th};
+    // The box: RGB(0.04, 0.045, 0.055) at 85 % over the background, corners of 8 DIP.
+    const int pad = int(std::lround(14.0f * s)), round = int(std::lround(16.0f * s));
+    auto over = [&](float box, uint32_t shift) { return BYTE(std::lround(box * 255.0f * 0.85f + float((bg >> shift) & 0xFF) * 0.15f)); };
+    HBRUSH brush = CreateSolidBrush(RGB(over(0.04f, 16), over(0.045f, 8), over(0.055f, 0)));
+    HGDIOBJ oldBrush = SelectObject(dc, brush), oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, text.left - pad, text.top - pad, text.right + pad + 1, text.bottom + pad + 1, round, round);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(brush);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, error ? RGB(255, 140, 128) : RGB(235, 240, 247));
+    DrawTextW(dc, msg.c_str(), int(msg.size()), &text, DT_CENTER | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
 }
 
 float App::DpiScale() const { return hwnd_ ? float(GetDpiForWindow(hwnd_)) / 96.0f : 1.0f; }
