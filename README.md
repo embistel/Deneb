@@ -193,7 +193,7 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
 - `.gz`: you can choose to have double-clicking a `.gz` open Deneb when no other program owns `.gz` (for `*.bmp.gz`
   frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
 - Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs.
-- Uninstall: Settings → Apps → Deneb image viewer, or `DenebSetup.exe /uninstall`.
+- Uninstall: Settings → Apps → Deneb image viewer, or `Uninstall.exe` in the install folder (`%LOCALAPPDATA%\Programs\Deneb`). It is the installer without the files it installs; up to 1.3.1 a full copy named `DenebSetup.exe` stayed there instead, and installing 1.4.0 or later removes it.
 - Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone).
 - The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway".
 

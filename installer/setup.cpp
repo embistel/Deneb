@@ -5,7 +5,9 @@
 //   DenebSetup.exe /S              silent install (with file associations)
 //   DenebSetup.exe /S /noassoc     silent install without file associations
 //   DenebSetup.exe /S /nogz        silent install, but leave the .gz double-click alone
-//   DenebSetup.exe /uninstall [/S] remove Deneb (also used by "Apps & features")
+//   DenebSetup.exe /uninstall [/S] remove Deneb
+// The install folder keeps this program without its payload as Uninstall.exe, which "Apps & features" runs; started
+// there with no arguments it asks to remove Deneb.
 #include <windows.h>
 #include <commctrl.h>
 #include <knownfolders.h>
@@ -24,6 +26,7 @@ namespace {
 const wchar_t* kTitle = L"Deneb Setup";
 const wchar_t* kUninstallKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Deneb";
 const char kMagic[8] = {'D', 'E', 'N', 'E', 'B', 'P', 'K', '1'};
+const wchar_t* kUninstaller = L"Uninstall.exe";
 
 struct Payload {
     std::wstring version;
@@ -33,6 +36,7 @@ struct Payload {
     };
     std::vector<File> files;
     std::vector<uint8_t> data;
+    std::vector<uint8_t> stub;  // this program without the payload: the uninstaller
 };
 
 std::wstring Widen(const std::string& s)
@@ -60,6 +64,11 @@ std::wstring KnownFolder(REFKNOWNFOLDERID id)
 }
 
 std::wstring InstallDir() { return KnownFolder(FOLDERID_UserProgramFiles) + L"\\Deneb"; }
+bool InInstallDir(const std::wstring& path)
+{
+    const std::wstring dir = InstallDir() + L"\\";
+    return path.size() > dir.size() && _wcsnicmp(path.c_str(), dir.c_str(), dir.size()) == 0;
+}
 std::wstring StartMenuLink() { return KnownFolder(FOLDERID_Programs) + L"\\Deneb.lnk"; }
 std::wstring DesktopLink() { return KnownFolder(FOLDERID_Desktop) + L"\\Deneb.lnk"; }
 
@@ -83,6 +92,7 @@ bool ReadPayload(Payload& pl, std::wstring& err)
     std::memcpy(&off, all.data() + all.size() - 16, 8);
     std::memcpy(&len, all.data() + all.size() - 8, 8);
     if (off + len > all.size() - 24) { err = L"corrupt payload"; return false; }
+    pl.stub.assign(all.begin(), all.begin() + ptrdiff_t(off));  // deneb-pack writes the payload right after the stub
     const unsigned long long raw = ZSTD_getFrameContentSize(all.data() + off, size_t(len));
     if (raw == ZSTD_CONTENTSIZE_ERROR || raw == ZSTD_CONTENTSIZE_UNKNOWN) { err = L"corrupt payload"; return false; }
     pl.data.resize(size_t(raw));
@@ -113,13 +123,18 @@ bool ReadPayload(Payload& pl, std::wstring& err)
     return true;
 }
 
+// A running program cannot be deleted, but it can be renamed: moved aside as *.old<tick>, which the next install
+// deletes (deleting on reboot needs administrator rights).
+void RemoveFile(const std::wstring& path)
+{
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES || DeleteFileW(path.c_str())) return;
+    std::wstring old = path + L".old" + std::to_wstring(GetTickCount64());
+    if (MoveFileExW(path.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+}
+
 bool WriteFileReplacing(const std::wstring& path, const uint8_t* data, size_t size, std::wstring& err)
 {
-    // A running Deneb.exe cannot be overwritten, but it can be renamed: move it aside, delete later.
-    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES && !DeleteFileW(path.c_str())) {
-        std::wstring old = path + L".old" + std::to_wstring(GetTickCount64());
-        if (MoveFileExW(path.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-    }
+    RemoveFile(path);
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) { err = L"cannot write " + path; return false; }
     DWORD put = 0;
@@ -190,16 +205,11 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
         if (!WriteFileReplacing(target, pl.data.data() + f.offset, f.size, err)) return false;
         total += f.size;
     }
-    // Keep a copy of this installer as the uninstaller.
-    const std::wstring self = SelfPath(), uninstaller = dir + L"\\DenebSetup.exe";
-    if (lstrcmpiW(self.c_str(), uninstaller.c_str()) != 0) {
-        if (GetFileAttributesW(uninstaller.c_str()) != INVALID_FILE_ATTRIBUTES && !DeleteFileW(uninstaller.c_str())) {
-            std::wstring old = uninstaller + L".old" + std::to_wstring(GetTickCount64());
-            MoveFileExW(uninstaller.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
-            MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-        }
-        CopyFileW(self.c_str(), uninstaller.c_str(), FALSE);
-    }
+    // The uninstaller: this program without its payload. Before 1.4.0 a whole copy of the installer stayed here as
+    // DenebSetup.exe, which looked like a leftover of the installation.
+    const std::wstring uninstaller = dir + L"\\" + kUninstaller;
+    if (!WriteFileReplacing(uninstaller, pl.stub.data(), pl.stub.size(), err)) return false;
+    RemoveFile(dir + L"\\DenebSetup.exe");
     const std::wstring exe = dir + L"\\Deneb.exe";
     MakeShortcut(StartMenuLink(), exe, dir);
     if (desktop) MakeShortcut(DesktopLink(), exe, dir);
@@ -250,7 +260,7 @@ bool Uninstall(bool quiet)
     const std::wstring exe = dir + L"\\Deneb.exe";
     // The uninstaller lives in the folder it deletes: run from a temporary copy.
     const std::wstring self = SelfPath();
-    if (self.size() > dir.size() && _wcsnicmp(self.c_str(), dir.c_str(), dir.size()) == 0) {
+    if (InInstallDir(self)) {
         wchar_t tmp[MAX_PATH];
         GetTempPathW(MAX_PATH, tmp);
         const std::wstring copy = std::wstring(tmp) + L"DenebUninstall.exe";
@@ -298,6 +308,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     Payload pl;
     std::wstring err;
     if (!ReadPayload(pl, err)) {
+        // Uninstall.exe has no payload: started by hand in the install folder, it offers to remove Deneb.
+        if (InInstallDir(SelfPath())) return Uninstall(silent) ? 0 : 1;
         if (!silent) MessageBoxW(nullptr, err.c_str(), kTitle, MB_ICONERROR);
         return 2;
     }
