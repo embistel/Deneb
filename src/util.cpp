@@ -188,36 +188,51 @@ std::string Format(const char* fmt, ...)
 // ------------------------------------------------------------------ parallel pool
 namespace {
 std::atomic<int> g_workerPriority{THREAD_PRIORITY_ABOVE_NORMAL};
+std::atomic<unsigned> g_maxThreads{0};  // 0: every hardware thread but one
 
+// Worker threads beside the thread that calls ParallelFor, which works too: MaxThreads() in all, at most 32.
+// Workers above that number (after SetMaxThreads lowered it) stay parked and take no work.
 class Pool {
 public:
-    Pool()
-    {
-        unsigned n = std::max(1u, std::min(HardwareThreads(), 32u) - 1);
-        for (unsigned i = 0; i < n; ++i) threads_.emplace_back([this] { Run(); });
-    }
+    Pool() { Retune(); }
     ~Pool()
     {
         { std::lock_guard lk(m_); stop_ = true; }
         cv_.notify_all();
+        park_.notify_all();
         for (auto& t : threads_) t.join();
     }
-    size_t Workers() const { return threads_.size(); }
+    size_t Workers() const { return active_.load(std::memory_order_relaxed); }
     void Submit(std::function<void()> f)
     {
         { std::lock_guard lk(m_); q_.push_back(std::move(f)); }
         cv_.notify_one();
     }
+    void Retune()
+    {
+        {
+            std::lock_guard lk(m_);
+            const size_t n = std::min(MaxThreads(), 32u) - 1;
+            active_ = n;
+            while (threads_.size() < n) threads_.emplace_back([this, i = threads_.size()] { Run(i); });
+        }
+        cv_.notify_all();
+        park_.notify_all();
+    }
 private:
-    void Run()
+    void Run(size_t index)
     {
         int applied = THREAD_PRIORITY_NORMAL;
         for (;;) {
             std::function<void()> f;
             {
                 std::unique_lock lk(m_);
-                cv_.wait(lk, [this] { return stop_ || !q_.empty(); });
-                if (stop_ && q_.empty()) return;
+                for (;;) {
+                    if (stop_ && q_.empty()) return;
+                    if (index >= active_) park_.wait(lk);  // over the limit: never woken for work
+                    else if (q_.empty()) cv_.wait(lk);
+                    else break;
+                }
                 f = std::move(q_.front());
                 q_.pop_front();
             }
@@ -229,12 +244,35 @@ private:
     std::vector<std::thread> threads_;
     std::deque<std::function<void()>> q_;
     std::mutex m_;
-    std::condition_variable cv_;
+    std::condition_variable cv_, park_;
+    std::atomic<size_t> active_{0};
     bool stop_ = false;
 };
 // Intentionally never destroyed: joining worker threads from a static destructor can deadlock when this
 // code runs inside a DLL (the Explorer thumbnail provider) at unload time.
-Pool& GetPool() { static Pool* s_pool = new Pool; return *s_pool; }
+std::atomic<Pool*> g_pool{nullptr};
+Pool& GetPool()
+{
+    static Pool* s_pool = [] {
+        Pool* p = new Pool;
+        g_pool = p;
+        p->Retune();  // a SetMaxThreads that came while it was being made and found no pool yet
+        return p;
+    }();
+    return *s_pool;
+}
+}
+
+unsigned MaxThreads()
+{
+    const unsigned hw = HardwareThreads(), n = g_maxThreads.load(std::memory_order_relaxed);
+    return n ? std::min(n, hw) : std::max(1u, hw - 1);
+}
+
+void SetMaxThreads(unsigned n)
+{
+    g_maxThreads = n;
+    if (Pool* p = g_pool.load()) p->Retune();  // not made here: the first ParallelFor makes it
 }
 
 unsigned HardwareThreads()

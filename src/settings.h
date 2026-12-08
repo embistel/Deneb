@@ -22,6 +22,7 @@ struct Settings {
     bool gpuDecode = true;                // JPEG 2000 on the GPU (nvJPEG2000) unless other programs keep it busy; off: CPU only
     bool confirmDelete = true;            // Delete asks before moving the file to the Recycle Bin
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (Deneb.ini only)
+    uint32_t maxThreads = 0;              // CPU threads Deneb computes on at once; 0 (auto): all but one (Deneb.ini only)
 
     void Load();                          // a missing file or key keeps the default
     void Save(const wchar_t* key) const;  // one key only: another Deneb window may have changed the others since

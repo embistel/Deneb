@@ -14,7 +14,7 @@ const wchar_t* const kSection = L"View";
 const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell"};
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode",
-                                L"confirm-delete", L"vram-budget"};
+                                L"confirm-delete", L"vram-budget", L"max-threads"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -66,6 +66,15 @@ void ParseMegabytes(const std::wstring& v, uint32_t& out)
     if (end == v.c_str()) return;
     while (*end == L' ') ++end;
     if ((*end == 0 || !_wcsicmp(end, L"mb")) && n >= 16 && n <= 65536) out = uint32_t(n);
+}
+
+// CPU threads: "auto" (or 0) = every hardware thread but one, else 1..1024; anything else keeps the old value.
+void ParseThreads(const std::wstring& v, uint32_t& out)
+{
+    if (Is(v, L"auto")) { out = 0; return; }
+    wchar_t* end = nullptr;
+    const unsigned long n = wcstoul(v.c_str(), &end, 10);
+    if (end != v.c_str() && *end == 0 && n <= 1024) out = uint32_t(n);
 }
 
 void ParseBool(const std::wstring& v, bool& out)
@@ -124,6 +133,7 @@ void Settings::Load()
         else if (Is(key, L"gpu-decode")) ParseBool(value, gpuDecode);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
+        else if (Is(key, L"max-threads")) ParseThreads(value, maxThreads);
     }
 }
 
@@ -144,6 +154,10 @@ void Settings::Save(const wchar_t* key) const
         if (Is(k, L"vram-budget")) {
             swprintf(step, std::size(step), L"%u", vramBudgetMB);
             v = step;
+        }
+        if (Is(k, L"max-threads")) {
+            swprintf(step, std::size(step), L"%u", maxThreads);
+            v = maxThreads ? step : L"auto";
         }
         if (Is(k, L"wheel-zoom")) {
             if (wheelStep > 0) swprintf(step, std::size(step), L"%.4g", wheelStep);

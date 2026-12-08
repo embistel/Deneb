@@ -180,7 +180,7 @@ several at a time.
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
-Settings changed in Config, or with the same keys, are saved at once in `%APPDATA%\Deneb\Deneb.ini`; a `Deneb.ini` next to `Deneb.exe` is used instead when there is one (portable use). Zoom, channel, levels and ROI are not saved. `vram-budget` (16–65536 MB, default 128) is only set in `Deneb.ini`: the video memory one image may keep before it is streamed in tiles (the tiles on screen are always kept).
+Settings changed in Config, or with the same keys, are saved at once in `%APPDATA%\Deneb\Deneb.ini`; a `Deneb.ini` next to `Deneb.exe` is used instead when there is one (portable use). Zoom, channel, levels and ROI are not saved. `vram-budget` (16–65536 MB, default 128) is only set in `Deneb.ini`: the video memory one image may keep before it is streamed in tiles (the tiles on screen are always kept). `max-threads` (1–1024, default `auto`) is too: the most CPU threads Deneb decodes on at once, its own and those of the codec libraries; `auto` leaves one hardware thread free for other programs (31 of 32).
 
 ## Installing
 

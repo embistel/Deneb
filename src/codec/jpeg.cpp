@@ -81,25 +81,27 @@ std::vector<int> StripBounds(int height, int align, int n, double h)
 // Share of a libjpeg-turbo decode spent in Huffman decoding, which grows with the bit rate.
 double EntropyShare(double bitsPerPixel) { return std::clamp(0.12 + 0.09 * bitsPerPixel, 0.15, 0.6); }
 
-int JpegThreads()
+// DENEB_JPEG_THREADS sets both strip counts below (1 = one-pass decode, for testing); 0 when not set.
+int JpegThreadsOverride()
 {
     static const int n = [] {
-        const char* e = std::getenv("DENEB_JPEG_THREADS");  // 1 = one-pass decode (for testing)
-        const int v = e ? std::atoi(e) : 0;
-        return v > 0 ? v : int(std::min(12u, std::max(1u, HardwareThreads())));  // 12: measured best on 32 cores
+        const char* e = std::getenv("DENEB_JPEG_THREADS");
+        return std::max(0, e ? std::atoi(e) : 0);
     }();
     return n;
 }
 
-// Restart-marker strips repeat no work, so they use every core (DENEB_JPEG_THREADS sets both counts).
+int JpegThreads()
+{
+    const int v = JpegThreadsOverride();
+    return v > 0 ? v : int(std::min(12u, MaxThreads()));  // 12: measured best on 32 cores
+}
+
+// Restart-marker strips repeat no work, so they use every thread Deneb may.
 int RestartThreads()
 {
-    static const int n = [] {
-        const char* e = std::getenv("DENEB_JPEG_THREADS");
-        const int v = e ? std::atoi(e) : 0;
-        return v > 0 ? v : int(std::min(32u, std::max(1u, HardwareThreads())));
-    }();
-    return n;
+    const int v = JpegThreadsOverride();
+    return v > 0 ? v : int(MaxThreads());
 }
 
 // A single-scan baseline JPEG with restart markers can be cut at any restart that starts an MCU row: the

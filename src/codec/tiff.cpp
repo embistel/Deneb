@@ -186,7 +186,7 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
 
         const bool parallel = comp != COMPRESSION_NONE && nChunks >= 8 && size_t(w) * ht >= (size_t(1) << 20);
         if (parallel) {
-            const size_t workers = std::min<size_t>(HardwareThreads(), nChunks);
+            const size_t workers = std::min<size_t>(MaxThreads(), nChunks);
             std::atomic<uint32_t> next{0};
             ParallelFor(workers, [&](size_t) {
                 Handle local(data, size);

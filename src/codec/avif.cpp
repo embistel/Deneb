@@ -108,7 +108,7 @@ bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err)
     avifDecoder* dec = avifDecoderCreate();
     if (!dec) { err = "AVIF: out of memory"; return false; }
     struct Guard { avifDecoder* d; ~Guard() { avifDecoderDestroy(d); } } guard{dec};
-    dec->maxThreads = int(HardwareThreads());
+    dec->maxThreads = int(MaxThreads());
     dec->strictFlags = AVIF_STRICT_DISABLED;
     dec->ignoreExif = AVIF_TRUE;
     dec->ignoreXMP = AVIF_TRUE;
