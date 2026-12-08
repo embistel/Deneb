@@ -1,11 +1,13 @@
 // JPEG (libjpeg-turbo: 8/12-bit and lossless up to 16-bit, EXIF orientation) and JPEG-LS (CharLS).
 //
-// Large baseline JPEGs are decoded in horizontal strips on several threads. Without restart markers the
-// entropy-coded data can only be walked from the start, so each strip uses TurboJPEG's partial
+// Large baseline JPEGs are decoded in horizontal strips on several threads. With restart markers (DRI) that
+// fall on MCU-row boundaries, each strip starts at its own restart and decodes only its rows. Without them
+// the entropy-coded data can only be walked from the start, so each strip uses TurboJPEG's partial
 // decompression: rows above it are Huffman-decoded but get no IDCT, upsampling or colour conversion.
 // The strips are front-loaded to balance that skipped work. Output is identical to a one-pass decode.
 // Progressive JPEGs get a quick preview from their first (DC) scans while the full decode runs.
 #include "codec/codec.h"
+#include "util.h"
 
 #include <cstdio>  // jpeglib.h needs FILE
 #include <jpeglib.h>
@@ -17,6 +19,8 @@
 #include <cmath>
 #include <csetjmp>
 #include <cstdlib>
+#include <cstring>
+#include <numeric>
 #include <vector>
 
 namespace deneb {
@@ -87,9 +91,223 @@ int JpegThreads()
     return n;
 }
 
+// Restart-marker strips repeat no work, so they use every core (DENEB_JPEG_THREADS sets both counts).
+int RestartThreads()
+{
+    static const int n = [] {
+        const char* e = std::getenv("DENEB_JPEG_THREADS");
+        const int v = e ? std::atoi(e) : 0;
+        return v > 0 ? v : int(std::min(32u, std::max(1u, HardwareThreads())));
+    }();
+    return n;
+}
+
+// A single-scan baseline JPEG with restart markers can be cut at any restart that starts an MCU row: the
+// strip's decoder reads the original headers, with the SOF height patched to the strip's, followed by the
+// entropy-coded data from that restart on. Strips start only at every 8th restart interval, where the
+// marker numbers (RST0..RST7) run as a fresh scan expects them. When the upsampling reads the chroma rows
+// above and below (4:2:0, 4:4:0), a strip starts one boundary early and skips those rows, and ends one MCU
+// row late, so every row sees the same neighbours as in a one-pass decode.
+struct RestartLayout {
+    size_t entropy = 0;    // first byte of the entropy-coded data
+    size_t sofHeight = 0;  // offset of the SOF height field
+    int mcusPerRow = 0, mcuRows = 0, mcuHeight = 0, interval = 0;
+    bool context = false;  // the upsampling reads the neighbouring MCU rows
+};
+
+bool ParseRestartLayout(const uint8_t* d, size_t n, RestartLayout& L)
+{
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return false;
+    int w = 0, h = 0, nf = 0, hmax = 1, vmax = 1, dri = 0, vs[4] = {};
+    size_t p = 2;
+    while (p + 4 <= n) {
+        if (d[p] != 0xFF) return false;
+        const uint8_t m = d[p + 1];
+        if (m == 0xFF) { ++p; continue; }  // fill byte
+        if (m == 0x01 || (m >= 0xD0 && m <= 0xD9)) return false;  // no standalone marker belongs here
+        const size_t len = ReadBE16(d + p + 2);
+        if (len < 2 || p + 2 + len > n) return false;
+        const uint8_t* s = d + p + 4;
+        if (m == 0xC0 || m == 0xC1) {  // baseline or extended sequential, Huffman-coded
+            nf = len >= 8 ? s[5] : 0;
+            if (nf != 1 && nf != 3 && nf != 4) return false;
+            if (len != 8 + 3 * size_t(nf) || s[0] != 8) return false;
+            h = ReadBE16(s + 1);
+            w = ReadBE16(s + 3);
+            for (int i = 0; i < nf; ++i) {
+                const int hs = s[7 + 3 * i] >> 4;
+                vs[i] = s[7 + 3 * i] & 15;
+                if (hs < 1 || hs > 4 || vs[i] < 1 || vs[i] > 4) return false;
+                hmax = std::max(hmax, hs);
+                vmax = std::max(vmax, vs[i]);
+            }
+            if (nf == 1 && (hmax != 1 || vmax != 1)) return false;
+            L.sofHeight = p + 5;
+        } else if (m >= 0xC2 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+            return false;  // progressive, lossless or arithmetic-coded
+        } else if (m == 0xDD) {
+            dri = len == 4 ? ReadBE16(s) : 0;
+        } else if (m == 0xDA) {
+            if (!nf || !w || !h || !dri || s[0] != nf) return false;  // one scan holding every component
+            L.entropy = p + 2 + len;
+            L.mcusPerRow = (w + 8 * hmax - 1) / (8 * hmax);
+            L.mcuHeight = 8 * vmax;
+            L.mcuRows = (h + L.mcuHeight - 1) / L.mcuHeight;
+            L.interval = dri;
+            for (int i = 0; i < nf; ++i) L.context |= vs[i] < vmax;
+            return true;
+        }
+        p += 2 + len;
+    }
+    return false;
+}
+
+// Decodes rows [skip, skip + rows) of a strip whose stream is head (the patched headers) followed by
+// d[from..n). False on any error or warning.
+bool DecodeRestartStrip(const std::vector<uint8_t>& head, const uint8_t* d, size_t n, size_t from, int skip, int rows,
+                        uint8_t* dst, int pitch, int pf)
+{
+    struct Err { jpeg_error_mgr pub; jmp_buf jb; bool warned; };
+    struct Src { jpeg_source_mgr pub; const uint8_t* rest; size_t restSize; bool inRest; };
+    Err err{};
+    Src src{};
+    jpeg_decompress_struct ci{};
+    std::vector<JSAMPROW> rowp(static_cast<size_t>(rows));
+    for (int i = 0; i < rows; ++i) rowp[size_t(i)] = dst + size_t(i) * size_t(pitch);
+    ci.err = jpeg_std_error(&err.pub);
+    err.pub.error_exit = [](j_common_ptr c) { longjmp(reinterpret_cast<Err*>(c->err)->jb, 1); };
+    err.pub.emit_message = [](j_common_ptr c, int level) { if (level < 0) reinterpret_cast<Err*>(c->err)->warned = true; };
+    err.pub.output_message = [](j_common_ptr) {};
+    if (setjmp(err.jb)) {
+        jpeg_destroy_decompress(&ci);
+        return false;
+    }
+    jpeg_create_decompress(&ci);
+    src.pub.next_input_byte = head.data();
+    src.pub.bytes_in_buffer = head.size();
+    src.rest = d + from;
+    src.restSize = n - from;
+    src.pub.init_source = [](j_decompress_ptr) {};
+    src.pub.fill_input_buffer = [](j_decompress_ptr c) -> boolean {
+        Src* s = reinterpret_cast<Src*>(c->src);
+        if (s->inRest) longjmp(reinterpret_cast<Err*>(c->err)->jb, 1);  // ran off the end of the file
+        s->inRest = true;
+        s->pub.next_input_byte = s->rest;
+        s->pub.bytes_in_buffer = s->restSize;
+        return TRUE;
+    };
+    src.pub.skip_input_data = [](j_decompress_ptr c, long count) {
+        if (count <= 0) return;
+        while (size_t(count) > c->src->bytes_in_buffer) {
+            count -= long(c->src->bytes_in_buffer);
+            c->src->fill_input_buffer(c);
+        }
+        c->src->next_input_byte += count;
+        c->src->bytes_in_buffer -= size_t(count);
+    };
+    src.pub.resync_to_restart = jpeg_resync_to_restart;
+    src.pub.term_source = [](j_decompress_ptr) {};
+    ci.src = &src.pub;
+    jpeg_read_header(&ci, TRUE);
+    // What tj3Decompress8 sets: accurate integer IDCT, fancy upsampling.
+    ci.out_color_space = pf == TJPF_GRAY ? JCS_GRAYSCALE : pf == TJPF_CMYK ? JCS_CMYK : JCS_EXT_RGBA;
+    ci.dct_method = JDCT_ISLOW;
+    ci.do_fancy_upsampling = TRUE;
+    jpeg_start_decompress(&ci);
+    bool good = skip == 0 || int(jpeg_skip_scanlines(&ci, JDIMENSION(skip))) == skip;
+    while (good && int(ci.output_scanline) < skip + rows)
+        good = jpeg_read_scanlines(&ci, rowp.data() + (ci.output_scanline - JDIMENSION(skip)),
+                                   JDIMENSION(skip + rows) - ci.output_scanline) > 0;
+    good = good && !err.warned;
+    jpeg_destroy_decompress(&ci);  // the rows below are the next strip's
+    return good;
+}
+
+// Decodes an 8-bit lossy JPEG into dst in strips cut at restart markers. False when the file has none
+// that fit, or on any trouble: the caller then decodes it the other way.
+bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int pitch, int pf)
+{
+    const double t0 = NowMs();
+    RestartLayout L;
+    if (!ParseRestartLayout(d, n, L)) return false;
+    const int threads = RestartThreads();
+    const uint64_t mcus = uint64_t(L.mcusPerRow) * uint64_t(L.mcuRows);
+    const uint64_t interval = uint64_t(L.interval), perRow = uint64_t(L.mcusPerRow);
+    const uint64_t intervals = (mcus + interval - 1) / interval;
+    // Strip boundaries: restart intervals that start an MCU row and whose number is a multiple of 8.
+    const uint64_t stepIntervals = std::lcm(uint64_t(8), perRow / std::gcd(interval, perRow));
+    const uint64_t stepRows = stepIntervals * interval / perRow;
+    const uint64_t granules = (uint64_t(L.mcuRows) + stepRows - 1) / stepRows;
+    if (threads < 2 || granules < 4) return false;
+
+    // Find the restart markers in chunks: count them all, and keep where every 8th interval starts.
+    struct Chunk { size_t count = 0; int first = -1, last = -1; bool ordered = true; size_t end = SIZE_MAX; std::vector<size_t> starts; };
+    const size_t begin = L.entropy;
+    const size_t nChunks = std::clamp<size_t>((n - begin) >> 22, 1, size_t(threads) * 4);
+    const size_t span = (n - begin + nChunks - 1) / nChunks;
+    std::vector<Chunk> chunks(nChunks);
+    ParallelFor(nChunks, [&](size_t c) {
+        Chunk& k = chunks[c];
+        const uint8_t* q = d + begin + c * span;
+        const uint8_t* e = d + std::min(n, begin + (c + 1) * span);
+        while (q < e && (q = static_cast<const uint8_t*>(std::memchr(q, 0xFF, size_t(e - q)))) != nullptr) {
+            const size_t p = size_t(q++ - d);
+            if (p + 1 >= n) break;
+            const uint8_t m = d[p + 1];
+            if (m == 0x00 || m == 0xFF) continue;  // stuffed byte or fill
+            if (m < 0xD0 || m > 0xD7) { k.end = p; break; }
+            const int r = m - 0xD0;
+            if (k.first < 0) k.first = r;
+            else if (r != ((k.last + 1) & 7)) k.ordered = false;
+            k.last = r;
+            ++k.count;
+            if (r == 7) k.starts.push_back(p + 2);
+        }
+    });
+    std::vector<size_t> starts{begin};  // starts[j]: first byte of restart interval 8j
+    size_t count = 0, end = SIZE_MAX;
+    int last = -1;
+    for (const Chunk& k : chunks) {
+        if (k.count) {
+            if (!k.ordered || k.first != ((last + 1) & 7)) return false;
+            last = k.last;
+            count += k.count;
+            starts.insert(starts.end(), k.starts.begin(), k.starts.end());
+        }
+        if (k.end != SIZE_MAX) { end = k.end; break; }
+    }
+    if (end == SIZE_MAX || d[end + 1] != 0xD9 || count + 1 != intervals) return false;
+    const double tScan = NowMs();
+
+    const size_t strips = size_t(std::min<uint64_t>(granules, uint64_t(threads) * 4));
+    std::atomic<bool> ok{true};
+    ParallelFor(strips, [&](size_t s) {
+        if (!ok) return;
+        const uint64_t g0 = granules * s / strips, g1 = granules * (s + 1) / strips;
+        const uint64_t ga = L.context && g0 > 0 ? g0 - 1 : g0;  // one boundary early for the rows above
+        const uint64_t rowA = ga * stepRows, row0 = g0 * stepRows;
+        const uint64_t row1 = std::min<uint64_t>(g1 * stepRows, uint64_t(L.mcuRows));
+        const uint64_t rowC = std::min<uint64_t>(row1 + (L.context ? 1 : 0), uint64_t(L.mcuRows));
+        const size_t j = size_t(ga * stepIntervals / 8);
+        if (j >= starts.size()) { ok = false; return; }
+        const int top = int(rowA) * L.mcuHeight;
+        const int height = rowC == uint64_t(L.mcuRows) ? h - top : int(rowC - rowA) * L.mcuHeight;
+        const int y0 = int(row0) * L.mcuHeight, y1 = std::min(h, int(row1) * L.mcuHeight);
+        std::vector<uint8_t> head(d, d + L.entropy);
+        head[L.sofHeight] = uint8_t(height >> 8);
+        head[L.sofHeight + 1] = uint8_t(height);
+        if (!DecodeRestartStrip(head, d, n, starts[j], y0 - top, y1 - y0, dst + size_t(y0) * size_t(pitch), pitch, pf))
+            ok = false;
+    });
+    Log("jpeg restart strips: %zu strips on %d threads, %zu restarts found in %.1f ms, decoded in %.1f ms%s", strips,
+        threads, count, tScan - t0, NowMs() - tScan, ok ? "" : " (failed: decoding again without them)");
+    return ok;
+}
+
 // Decodes an 8-bit lossy JPEG into dst in strips; false (with err) if any strip failed.
 bool DecodeStrips8(const uint8_t* data, size_t size, int w, int h, int mcuH, uint8_t* dst, int pitch, int pf, std::string& err)
 {
+    if (DecodeRestartStrips8(data, size, h, dst, pitch, pf)) return true;
     const double bpp = double(size) * 8.0 / (double(w) * h);
     const std::vector<int> b = StripBounds(h, mcuH, JpegThreads(), EntropyShare(bpp));
     const size_t strips = b.size() - 1;
