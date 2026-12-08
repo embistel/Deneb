@@ -220,9 +220,12 @@ ColorTables::ColorTables(const ColorTransform& t, const float lo[3], const float
         }
     }
     enc_.resize(kEnc);
+    enc32_.resize(kEnc);
     for (int i = 0; i < kEnc; ++i) {
         const float u = float(i) / (kEnc - 1);
-        enc_[i] = uint8_t(std::clamp(LinearToSrgb(u * u), 0.0f, 1.0f) * 255.0f + 0.5f);
+        const uint8_t v = uint8_t(std::clamp(LinearToSrgb(u * u), 0.0f, 1.0f) * 255.0f + 0.5f);
+        enc_[i] = v;
+        enc32_[i] = v;
     }
 }
 
@@ -249,6 +252,54 @@ uint32_t ColorTables::MapBGRA(uint32_t r, uint32_t g, uint32_t b) const
     auto enc = [&](float v) { return uint32_t(enc_[int(std::sqrt(std::clamp(v * scale, 0.0f, 1.0f)) * (kEnc - 1) + 0.5f)]); };
     return 0xFF000000u | (enc(rgb[0]) << 16) | (enc(rgb[1]) << 8) | enc(rgb[2]);
 }
+
+#pragma float_control(precise, on, push)
+#pragma fp_contract(off)
+__m256i ColorTables::MapBGRA8(__m256i r, __m256i g, __m256i b) const
+{
+    const __m256i vMax = _mm256_set1_epi32(int(maxCode_));
+    const __m256 n0 = _mm256_i32gather_ps(dec_[0], _mm256_min_epu32(r, vMax), 4);
+    const __m256 n1 = _mm256_i32gather_ps(dec_[1], _mm256_min_epu32(g, vMax), 4);
+    const __m256 n2 = _mm256_i32gather_ps(dec_[2], _mm256_min_epu32(b, vMax), 4);
+
+    const __m256 vZero = _mm256_setzero_ps(), vOne = _mm256_set1_ps(1.0f);
+    // std::max(x, 0.0f) = (x < 0) ? 0 : x -> max_ps(0, x) keeps x when x is NaN, matching the scalar code.
+    auto mat = [&](int row) {
+        const __m256 p0 = _mm256_mul_ps(_mm256_set1_ps(t_.csc[row][0]), n0);
+        const __m256 p1 = _mm256_mul_ps(_mm256_set1_ps(t_.csc[row][1]), n1);
+        const __m256 p2 = _mm256_mul_ps(_mm256_set1_ps(t_.csc[row][2]), n2);
+        return _mm256_max_ps(vZero, _mm256_add_ps(_mm256_add_ps(p0, p1), p2));
+    };
+    const __m256 rgb0 = mat(0), rgb1 = mat(1), rgb2 = mat(2);
+
+    __m256 scale = _mm256_set1_ps(t_.outScale);
+    if (t_.toneMap) {
+        const __m256 m = _mm256_max_ps(rgb2, _mm256_max_ps(rgb1, rgb0));
+        const __m256 vKnee = _mm256_set1_ps(knee_);
+        const __m256 above = _mm256_cmp_ps(m, vKnee, _CMP_GT_OQ);
+        if (!_mm256_testz_ps(above, above)) {
+            const __m256 dm = _mm256_blendv_ps(vZero, _mm256_sub_ps(m, vKnee), above);
+            const __m256 x = _mm256_mul_ps(_mm256_min_ps(vOne, _mm256_sqrt_ps(_mm256_mul_ps(dm, _mm256_set1_ps(toneInv_)))),
+                                           _mm256_set1_ps(float(kTone - 1)));
+            const __m256i idx = _mm256_min_epi32(_mm256_cvttps_epi32(x), _mm256_set1_epi32(kTone - 2));
+            const __m256 f = _mm256_sub_ps(x, _mm256_cvtepi32_ps(idx));
+            const __m256 t0 = _mm256_i32gather_ps(tone_.data(), idx, 4);
+            const __m256 t1 = _mm256_i32gather_ps(tone_.data() + 1, idx, 4);
+            const __m256 ratio = _mm256_add_ps(t0, _mm256_mul_ps(_mm256_sub_ps(t1, t0), f));
+            scale = _mm256_blendv_ps(scale, _mm256_mul_ps(scale, ratio), above);
+        }
+    }
+
+    const __m256 vEncMax = _mm256_set1_ps(float(kEnc - 1)), vHalf = _mm256_set1_ps(0.5f);
+    const int* enc = reinterpret_cast<const int*>(enc32_.data());
+    auto encode = [&](__m256 v) {
+        const __m256 c = simd::Clamp(_mm256_mul_ps(v, scale), vZero, vOne);
+        const __m256i idx = _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(_mm256_sqrt_ps(c), vEncMax), vHalf));
+        return _mm256_i32gather_epi32(enc, idx, 4);
+    };
+    return simd::Bgra(encode(rgb0), encode(rgb1), encode(rgb2));
+}
+#pragma float_control(pop)
 
 std::string ColorDescription(const ColorInfo& c)
 {

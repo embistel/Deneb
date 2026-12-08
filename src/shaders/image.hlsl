@@ -8,6 +8,12 @@
 //      >8-bit / float  000   (upper digits: value / 100)
 //                      .00   (lower two digits)
 //      RGB composite   three rows (R, G, B)
+//  - brightness / contrast kept apart from the pixels (adjust.hlsl: constant buffer b1), in two of the three
+//    ways this file is compiled: see PSMain
+
+#if defined(DENEB_IMAGE_ADJUST_EXACT) || defined(DENEB_IMAGE_ADJUST_FREE)
+#include "adjust.hlsl"
+#endif
 
 cbuffer CB : register(b0)
 {
@@ -275,16 +281,40 @@ float3 ManagedColor(float3 s)
 float3 ToOut(float3 enc) { return gOutput == 1 ? SrgbToLinear(enc) * gUiScale : enc; }
 float3 ToEnc(float3 col) { return gOutput == 1 ? LinearToSrgb(saturate(col / gUiScale)) : col; }
 
+float4 Shade(float4 t, float4 raw, float2 local, float2 pos);
+
+// Compiled three ways. Without a define: no brightness / contrast at all — the shader of every file that has
+// none, and the one nearly every frame is drawn with. With DENEB_IMAGE_ADJUST_FREE for a file that has one while
+// its pixels are filtered (zoomed out, or zoomed in with the grid off), with DENEB_IMAGE_ADJUST_EXACT while they
+// are not (one sample on one screen pixel); the renderer picks by the frame.
+// They are apart because of `precise`. The exact formula needs it (it gives the bits the saved file gets), and
+// `precise` covers every value its values are computed from: in one shader together with the resampling filter,
+// through whatever the two share, that costs the filter a quarter of its speed. A filtered pixel is there for
+// the eye only (a saved file is made from the samples themselves), so its formula is compiled freely.
 float4 PSMain(VSOut input) : SV_Target
 {
     float2 local = (gAnchorImage - gTileRect.xy) + (input.pos.xy - gAnchorScreen) / gZoom;  // tile-local image position
     int2 cell = clamp((int2)floor(local), int2(0, 0), (int2)gTileRect.zw - 1);
+#ifdef DENEB_IMAGE_ADJUST_EXACT
+    float4 raw = Native(gTex.Load(int3(cell, 0))), t = raw;  // raw: the pixel's own value, for the digits
+    [branch] if (gAdjActive) t.rgb = AdjustColor(gAdjInteger ? round(t.rgb) : t.rgb, float2(cell) + gTileRect.xy);
+#else
     float4 raw = 0, t;  // raw: the pixel's own value, for the digits (>= 800%, level 0), also over a smooth image
     if (gFlags & 4) {
         t = Native(Resample(local));
         if (gFlags & 2) raw = Native(gTex.Load(int3(cell, 0)));
     } else t = raw = Native(gTex.Load(int3(cell, 0)));
+#ifdef DENEB_IMAGE_ADJUST_FREE
+    [branch] if (gAdjActive) t.rgb = AdjustColorFreely(gAdjInteger ? round(t.rgb) : t.rgb, local + gTileRect.xy);
+#endif
+#endif
+    return Shade(t, raw, local, input.pos.xy);
+}
 
+// A screen pixel from its value on: window / levels, colour, channels, alpha, grid, pixel values.
+// raw: the pixel's own value (the digits show it whatever became of t); local: tile-local image position.
+float4 Shade(float4 t, float4 raw, float2 local, float2 pos)
+{
     float4 n = saturate((t - gLo) * gInvRange);
     float3 col;
     float alpha = 1;
@@ -299,7 +329,7 @@ float4 PSMain(VSOut input) : SV_Target
         col = ToOut(float3(v, v, v));
     }
     if ((gFlags & 8) && alpha < 1) {
-        uint2 q = (uint2)(input.pos.xy / 8);
+        uint2 q = (uint2)(pos.xy / 8);
         float chk = ((q.x + q.y) & 1) ? 0.24 : 0.17;
         col = lerp(ToOut(float3(chk, chk, chk)), col, alpha);
     }

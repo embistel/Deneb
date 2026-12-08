@@ -129,8 +129,60 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--filter") { shot.filter = next(); continue; }
         if (a == L"--grid") { shot.grid = next(); continue; }
         if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
+        if (a == L"--gpu-codec") { shot.gpuCodec = next(); continue; }
         if (a == L"--hdr-display") { std::wstring v = next(); swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite); continue; }
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
+        if (a == L"--crop") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.crop[0], &shot.crop[1], &shot.crop[2], &shot.crop[3]); continue; }
+        if (a == L"--adjust") {
+            std::wstring v = next();
+            int b = 0, c = 0, s = 0, t = 0;
+            const int n = swscanf(v.c_str(), L"%d,%d,%d,%d", &b, &c, &s, &t);
+            if (n >= 2) {
+                shot.hasAdjust = true;
+                shot.adjust[0] = b; shot.adjust[1] = c;
+                if (n >= 4) { shot.adjust[2] = s; shot.adjust[3] = t; }
+            }
+            continue;
+        }
+        if (a == L"--color") {
+            std::wstring v = next();
+            int s = 0, t = 0;
+            if (swscanf(v.c_str(), L"%d,%d", &s, &t) == 2) {
+                shot.hasAdjust = true;
+                shot.adjust[2] = s; shot.adjust[3] = t;
+            }
+            continue;
+        }
+        if (a == L"--roi-adjust") { shot.roiAdjusts.push_back(next()); continue; }
+        if (a == L"--adjust-start") {
+            std::wstring v = next();
+            int b = 0, c = 0, s = 0, t = 0;
+            const int n = swscanf(v.c_str(), L"%d,%d,%d,%d", &b, &c, &s, &t);
+            if (n >= 2) {
+                shot.adjustStart[0] = b; shot.adjustStart[1] = c;
+                if (n >= 4) { shot.adjustStart[2] = s; shot.adjustStart[3] = t; }
+            }
+            continue;
+        }
+        if (a == L"--color-start") {
+            std::wstring v = next();
+            swscanf(v.c_str(), L"%d,%d", &shot.adjustStart[2], &shot.adjustStart[3]);
+            continue;
+        }
+        if (a == L"--save-as") { shot.saveAs = next(); continue; }
+        if (a == L"--no-activate") { shot.noActivate = true; continue; }
+        if (a == L"--adjust-overlay") {
+            shot.adjustOverlay = true;
+            shot.colorOverlay = false;
+            if (i + 1 < argc && argv[i + 1] == L"roi") { shot.adjustOverlayRegion = true; ++i; }
+            continue;
+        }
+        if (a == L"--color-overlay") {
+            shot.adjustOverlay = true;
+            shot.colorOverlay = true;
+            if (i + 1 < argc && argv[i + 1] == L"roi") { shot.adjustOverlayRegion = true; ++i; }
+            continue;
+        }
         if (!a.empty() && a[0] != L'-' && path.empty()) path = a;
     }
     EnableLog(log);

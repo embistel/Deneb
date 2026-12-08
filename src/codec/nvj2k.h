@@ -1,9 +1,13 @@
 #pragma once
-// Optional GPU JPEG 2000 / HTJ2K decoder (NVIDIA nvJPEG2000, delay-loaded). One decode session, serialised.
+// Optional GPU JPEG 2000 / HTJ2K codec (NVIDIA nvJPEG2000, delay-loaded). One CUDA session, serialised: the
+// decoder, and the encoder Save uses for .jph (it can read the pixels Deneb's compute shader left in GPU memory).
 #include "image.h"
 
 #include <atomic>
 #include <string>
+
+struct ID3D11Buffer;
+struct ID3D11DeviceContext;
 
 namespace deneb::nvj2k {
 
@@ -24,5 +28,44 @@ struct StreamInfo {
 // Decodes a JP2/JPH file or a raw codestream. `abandon` (optional) is checked between stages: when it
 // turns true the decode stops early and returns false with err empty.
 bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* abandon = nullptr);
+
+// ---- encoder: lossless HTJ2K .jph with Luciora's settings (reversible 5/3, 64x64 code blocks, RPCL, up to
+// 5 levels, 4096x4096 tiles). Only a session that is Ready ever encodes: this never starts CUDA itself.
+struct JphEncodeOptions {
+    uint32_t tileSize = 4096;
+    int repeat = 1;                     // benchmark: encode this many times, keep the last bitstream
+    double uploadMs = 0;                // out: host pixels -> GPU
+    double firstMs = 0, bestMs = 0;     // out: one encode, the bitstream download included
+};
+bool EncodeReady();                     // a Ready session: encoding is possible
+// opt comes back with the timings of the last encode.
+bool EncodeJph(const Image& img, Buffer& out, std::string& err, JphEncodeOptions& opt);
+inline bool EncodeJph(const Image& img, Buffer& out, std::string& err)
+{
+    JphEncodeOptions opt;
+    return EncodeJph(img, out, err, opt);
+}
+
+// Planar samples already in GPU memory, in Direct3D 11 buffers (Deneb's compute shader output). CUDA maps them
+// where they are: no pixel crosses the PCIe bus. `registration` belongs to the caller: zero it with the buffer
+// and keep it for the buffer's lifetime (each buffer is registered once; UnregisterGpu before the buffer is
+// destroyed or made anew). The context is flushed first; mapping itself guarantees that D3D has finished writing.
+// The call fills registration in.
+struct GpuPlaneSet {
+    ID3D11DeviceContext* ctx = nullptr;
+    ID3D11Buffer* buffer[4] = {};
+    void* registration[4] = {};
+    uint32_t planes = 0, width = 0, height = 0;
+    uint32_t pitch = 0;        // bytes per row of every plane (a multiple of 4)
+    uint32_t precision = 8;    // significant bits
+    bool wide = false;         // 16-bit samples (else 8-bit)
+};
+bool EncodeJphFromGpu(GpuPlaneSet& planes, Buffer& out, std::string& err, JphEncodeOptions& opt);
+inline bool EncodeJphFromGpu(GpuPlaneSet& planes, Buffer& out, std::string& err)
+{
+    JphEncodeOptions opt;
+    return EncodeJphFromGpu(planes, out, err, opt);
+}
+void UnregisterGpu(void*& registration);
 
 } // namespace deneb::nvj2k

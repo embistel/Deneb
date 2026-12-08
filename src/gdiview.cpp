@@ -1,5 +1,7 @@
 #include "gdiview.h"
 
+#include "simd.h"
+
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -7,10 +9,85 @@
 namespace deneb {
 
 namespace {
+
+inline void FillRow(uint32_t* dst, int width, uint32_t value)
+{
+    const __m256i v = _mm256_set1_epi32(int(value));
+    int x = 0;
+    for (; x + 8 <= width; x += 8) _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), v);
+    for (; x < width; ++x) dst[x] = value;
+}
+
+// 8- and 16-bit gathers read whole 32-bit words; on narrow images whose last row does not end on a 4-byte boundary,
+// that last row falls back to the scalar loop so nothing is read past img.pixels.
+inline bool SafeWordGather(const Image& img, uint32_t sy)
+{
+    if (img.PixelBytes() >= 4) return true;
+    const size_t rb = img.RowBytes();
+    const size_t padded = (rb + 3) & ~size_t(3);
+    return size_t(sy) * rb + padded <= img.pixels.size();
+}
+
+template <typename T, uint32_t Ch>
+void RenderManagedRow(const uint8_t* row, const int32_t* xs, int width, uint32_t* dst, uint32_t background,
+    bool gray, const ColorTables& tables, bool safeGather)
+{
+    int x = 0;
+    if (safeGather) {
+        const __m256i kNeg1 = _mm256_set1_epi32(-1), kZero = _mm256_setzero_si256();
+        const __m256i vBg = _mm256_set1_epi32(int(background));
+        if (gray) {
+            for (; x + 8 <= width; x += 8) {
+                const __m256i sx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xs + x));
+                const __m256i valid = _mm256_cmpgt_epi32(sx, kNeg1);
+                if (_mm256_testz_si256(valid, valid)) {
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), vBg);
+                    continue;
+                }
+                const simd::Codes8<T, Ch> c = simd::GatherCodes<T, Ch>(row, _mm256_max_epi32(sx, kZero));
+                const __m256i px = tables.MapBGRA8(c.c[0], c.c[0], c.c[0]);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), _mm256_blendv_epi8(vBg, px, valid));
+            }
+        } else if constexpr (Ch >= 3) {
+            for (; x + 8 <= width; x += 8) {
+                const __m256i sx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xs + x));
+                const __m256i valid = _mm256_cmpgt_epi32(sx, kNeg1);
+                if (_mm256_testz_si256(valid, valid)) {
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), vBg);
+                    continue;
+                }
+                const simd::Codes8<T, Ch> c = simd::GatherCodes<T, Ch>(row, _mm256_max_epi32(sx, kZero));
+                const __m256i px = tables.MapBGRA8(c.c[0], c.c[1], c.c[2]);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), _mm256_blendv_epi8(vBg, px, valid));
+            }
+        }
+    }
+    const T* src = reinterpret_cast<const T*>(row);
+    const uint32_t c1 = gray ? 0 : 1, c2 = gray ? 0 : 2;
+    for (; x < width; ++x) {
+        const int32_t sx = xs[x];
+        if (sx < 0) { dst[x] = background; continue; }
+        const size_t i = size_t(sx) * Ch;
+        dst[x] = tables.MapBGRA(src[i], src[i + c1], src[i + c2]);
+    }
+}
+
+template <typename T>
+void DispatchManagedRow(const Image& img, const uint8_t* row, const int32_t* xs, int width, uint32_t* dst,
+    uint32_t background, bool gray, const ColorTables& tables, bool safeGather)
+{
+    switch (img.channels) {
+    case 1: RenderManagedRow<T, 1>(row, xs, width, dst, background, gray, tables, safeGather); break;
+    case 2: RenderManagedRow<T, 2>(row, xs, width, dst, background, gray, tables, safeGather); break;
+    default: RenderManagedRow<T, 4>(row, xs, width, dst, background, gray, tables, safeGather); break;
+    }
+}
+
 // PQ / HLG / BT.2020 images: the shader's colour transform on the CPU (SDR output). Integer images go through
-// ColorTables (tabulated transfer, tone curve and encode), float images through the exact per-pixel function.
+// ColorTables (tabulated transfer, tone curve and encode, AVX2 for non-HLG), float images through the exact
+// per-pixel function.
 void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<int32_t>& xs, const std::vector<int32_t>& ys,
-    int width, std::vector<uint32_t>& out)
+    int width, uint32_t background, std::vector<uint32_t>& out)
 {
     const ColorTransform ct = MakeColorTransform(img, OutputInfo{});
     const uint32_t ch = img.channels;
@@ -25,21 +102,31 @@ void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<i
         }
         tables = std::make_unique<ColorTables>(ct, v.lo, v.hi, maxCode);
     }
+    const bool vecTables = tables && tables->VectorMap() && (ch == 1 || ch == 2 || ch == 4);
     float inv[3];
     for (int c = 0; c < 3; ++c) {
         const float r = v.hi[c] - v.lo[c];
         inv[c] = std::fabs(r) > 1e-20f ? 1.0f / r : 1e20f;
     }
     const uint32_t c1 = gray ? 0 : 1, c2 = gray ? 0 : 2;
+    const int32_t* xsPtr = xs.data();
     ParallelRange(ys.size(), 16, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y) {
             const int32_t sy = ys[y];
-            if (sy < 0) continue;
             uint32_t* dst = out.data() + y * size_t(width);
+            if (sy < 0) { FillRow(dst, width, background); continue; }
             const uint8_t* row = img.Row(uint32_t(sy));
+            if (vecTables) {
+                const bool safe = SafeWordGather(img, uint32_t(sy));
+                if (img.type == PixelType::U8)
+                    DispatchManagedRow<uint8_t>(img, row, xsPtr, width, dst, background, gray, *tables, safe);
+                else
+                    DispatchManagedRow<uint16_t>(img, row, xsPtr, width, dst, background, gray, *tables, safe);
+                continue;
+            }
             for (int x = 0; x < width; ++x) {
-                const int32_t sx = xs[size_t(x)];
-                if (sx < 0) continue;
+                const int32_t sx = xsPtr[x];
+                if (sx < 0) { dst[x] = background; continue; }
                 const size_t i = size_t(sx) * ch;
                 if (img.type == PixelType::U8) {
                     dst[x] = tables->MapBGRA(row[i], row[i + c1], row[i + c2]);
@@ -58,12 +145,111 @@ void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<i
         }
     });
 }
+
+#pragma float_control(precise, on, push)
+#pragma fp_contract(off)
+inline __m256i Map255(__m256 s, __m256 lo, __m256 inv, __m256 vZero, __m256 v255, __m256 vHalf)
+{
+    const __m256 v = simd::Clamp(_mm256_mul_ps(_mm256_sub_ps(s, lo), inv), vZero, v255);
+    return _mm256_cvttps_epi32(_mm256_add_ps(v, vHalf));
 }
+
+inline uint32_t Map255Scalar(float s, float lo, float inv)
+{
+    return uint32_t(std::clamp((s - lo) * inv, 0.0f, 255.0f) + 0.5f);
+}
+
+template <typename T, uint32_t Ch>
+void RenderRow(const uint8_t* row, const int32_t* xs, int width, uint32_t* dst, uint32_t background,
+    bool gray, uint32_t grayCh, int lutChannel, const float lo[4], const float inv[4], bool safeGather)
+{
+    int x = 0;
+    if (safeGather) {
+        const __m256i kNeg1 = _mm256_set1_epi32(-1), kZero = _mm256_setzero_si256();
+        const __m256i vBg = _mm256_set1_epi32(int(background));
+        const __m256 vZero = _mm256_setzero_ps(), v255 = _mm256_set1_ps(255.0f), vHalf = _mm256_set1_ps(0.5f);
+        if (gray) {
+            const __m256 vLo = _mm256_set1_ps(lo[lutChannel]), vInv = _mm256_set1_ps(inv[lutChannel]);
+            for (; x + 8 <= width; x += 8) {
+                const __m256i sx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xs + x));
+                const __m256i valid = _mm256_cmpgt_epi32(sx, kNeg1);
+                if (_mm256_testz_si256(valid, valid)) {
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), vBg);
+                    continue;
+                }
+                const __m256i s = _mm256_max_epi32(sx, kZero);
+                const __m256i g = Map255(simd::GatherChannel<T, Ch>(row, s, grayCh), vLo, vInv, vZero, v255, vHalf);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), _mm256_blendv_epi8(vBg, simd::Bgra(g, g, g), valid));
+            }
+        } else if constexpr (Ch >= 3) {
+            const __m256 lo0 = _mm256_set1_ps(lo[0]), inv0 = _mm256_set1_ps(inv[0]);
+            const __m256 lo1 = _mm256_set1_ps(lo[1]), inv1 = _mm256_set1_ps(inv[1]);
+            const __m256 lo2 = _mm256_set1_ps(lo[2]), inv2 = _mm256_set1_ps(inv[2]);
+            for (; x + 8 <= width; x += 8) {
+                const __m256i sx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xs + x));
+                const __m256i valid = _mm256_cmpgt_epi32(sx, kNeg1);
+                if (_mm256_testz_si256(valid, valid)) {
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), vBg);
+                    continue;
+                }
+                const __m256i s = _mm256_max_epi32(sx, kZero);
+                __m256 f0, f1, f2;
+                if constexpr (std::is_same_v<T, float>) {
+                    const float* p = reinterpret_cast<const float*>(row);
+                    const __m256i i = _mm256_slli_epi32(s, 2);
+                    f0 = _mm256_i32gather_ps(p, i, 4);
+                    f1 = _mm256_i32gather_ps(p + 1, i, 4);
+                    f2 = _mm256_i32gather_ps(p + 2, i, 4);
+                } else {
+                    const simd::Codes8<T, Ch> c = simd::GatherCodes<T, Ch>(row, s);
+                    f0 = _mm256_cvtepi32_ps(c.c[0]);
+                    f1 = _mm256_cvtepi32_ps(c.c[1]);
+                    f2 = _mm256_cvtepi32_ps(c.c[2]);
+                }
+                const __m256i r = Map255(f0, lo0, inv0, vZero, v255, vHalf);
+                const __m256i g = Map255(f1, lo1, inv1, vZero, v255, vHalf);
+                const __m256i b = Map255(f2, lo2, inv2, vZero, v255, vHalf);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), _mm256_blendv_epi8(vBg, simd::Bgra(r, g, b), valid));
+            }
+        }
+    }
+    const T* src = reinterpret_cast<const T*>(row);
+    for (; x < width; ++x) {
+        const int32_t sx = xs[x];
+        if (sx < 0) { dst[x] = background; continue; }
+        const size_t i = size_t(sx) * Ch;
+        if (gray) {
+            const uint32_t g = Map255Scalar(float(src[i + grayCh]), lo[lutChannel], inv[lutChannel]);
+            dst[x] = 0xFF000000u | (g << 16) | (g << 8) | g;
+        } else if constexpr (Ch >= 3) {
+            const uint32_t r = Map255Scalar(float(src[i]), lo[0], inv[0]);
+            const uint32_t g = Map255Scalar(float(src[i + 1]), lo[1], inv[1]);
+            const uint32_t b = Map255Scalar(float(src[i + 2]), lo[2], inv[2]);
+            dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+        }
+    }
+}
+#pragma float_control(pop)
+
+template <typename T>
+void DispatchRow(const Image& img, const uint8_t* row, const int32_t* xs, int width, uint32_t* dst,
+    uint32_t background, bool gray, uint32_t grayCh, int lutChannel, const float lo[4], const float inv[4], bool safeGather)
+{
+    switch (img.channels) {
+    case 1: RenderRow<T, 1>(row, xs, width, dst, background, gray, grayCh, lutChannel, lo, inv, safeGather); break;
+    case 2: RenderRow<T, 2>(row, xs, width, dst, background, gray, grayCh, lutChannel, lo, inv, safeGather); break;
+    default: RenderRow<T, 4>(row, xs, width, dst, background, gray, grayCh, lutChannel, lo, inv, safeGather); break;
+    }
+}
+
+}  // namespace
 
 void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height, uint32_t background, std::vector<uint32_t>& out)
 {
-    out.assign(size_t(std::max(0, width)) * std::max(0, height), background);
-    if (width <= 0 || height <= 0 || img.pixels.empty()) return;
+    if (width <= 0 || height <= 0) { out.clear(); return; }
+    const size_t total = size_t(width) * size_t(height);
+    if (img.pixels.empty()) { out.assign(total, background); return; }
+    out.resize(total);
     // Screen -> source pixel lookup (a preview has `scale` full-resolution pixels per sample).
     const double z = v.zoom * img.scale;
     std::vector<int32_t> xs(static_cast<size_t>(width)), ys(static_cast<size_t>(height));
@@ -76,7 +262,7 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
         ys[size_t(y)] = iy >= 0 && iy < img.height ? int32_t(iy) : -1;
     }
     if (v.colorManage && v.channelMode == 0 && img.color.Managed()) {
-        RenderManagedBGRA(img, v, xs, ys, width, out);
+        RenderManagedBGRA(img, v, xs, ys, width, background, out);
         return;
     }
     float inv[4];
@@ -84,55 +270,23 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
         const float r = v.hi[c] - v.lo[c];
         inv[c] = std::fabs(r) > 1e-20f ? 255.0f / r : 1e20f;
     }
-    auto map = [&](float s, int c) { return uint32_t(std::clamp((s - v.lo[c]) * inv[c], 0.0f, 255.0f) + 0.5f); };
     const uint32_t ch = img.channels;
     const bool gray = img.srcChannels <= 2 || v.channelMode != 0;
     const uint32_t grayCh = v.channelMode == 0 ? 0 : std::min<uint32_t>(v.channelMode - 1, ch - 1);
     const int lutChannel = v.channelMode == 0 ? 0 : int(v.channelMode - 1);
+    const int32_t* xsPtr = xs.data();
 
-    // Lookup tables for integer data.
-    std::vector<uint32_t> lut;
-    if (img.type != PixelType::F32) {
-        const size_t n = img.type == PixelType::U8 ? 256 : 65536;
-        lut.resize(n * (gray ? 1 : 3));
-        for (size_t i = 0; i < n; ++i) {
-            if (gray) {
-                const uint32_t g = map(float(i), lutChannel);
-                lut[i] = 0xFF000000u | (g << 16) | (g << 8) | g;
-            } else {
-                lut[i] = map(float(i), 0) << 16;
-                lut[n + i] = map(float(i), 1) << 8;
-                lut[2 * n + i] = map(float(i), 2);
-            }
-        }
-    }
-    const size_t n = img.type == PixelType::U8 ? 256 : 65536;
     ParallelRange(size_t(height), 16, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y) {
             const int32_t sy = ys[y];
-            if (sy < 0) continue;
             uint32_t* dst = out.data() + y * size_t(width);
+            if (sy < 0) { FillRow(dst, width, background); continue; }
             const uint8_t* row = img.Row(uint32_t(sy));
-            for (int x = 0; x < width; ++x) {
-                const int32_t sx = xs[size_t(x)];
-                if (sx < 0) continue;
-                const size_t i = size_t(sx) * ch;
-                if (img.type == PixelType::U8) {
-                    if (gray) dst[x] = lut[row[i + grayCh]];
-                    else dst[x] = 0xFF000000u | lut[row[i]] | lut[n + row[i + 1]] | lut[2 * n + row[i + 2]];
-                } else if (img.type == PixelType::U16) {
-                    const uint16_t* r16 = reinterpret_cast<const uint16_t*>(row);
-                    if (gray) dst[x] = lut[r16[i + grayCh]];
-                    else dst[x] = 0xFF000000u | lut[r16[i]] | lut[n + r16[i + 1]] | lut[2 * n + r16[i + 2]];
-                } else {
-                    const float* rf = reinterpret_cast<const float*>(row);
-                    if (gray) {
-                        const uint32_t g = map(rf[i + grayCh], lutChannel);
-                        dst[x] = 0xFF000000u | (g << 16) | (g << 8) | g;
-                    } else {
-                        dst[x] = 0xFF000000u | (map(rf[i], 0) << 16) | (map(rf[i + 1], 1) << 8) | map(rf[i + 2], 2);
-                    }
-                }
+            const bool safe = SafeWordGather(img, uint32_t(sy));
+            switch (img.type) {
+            case PixelType::U8:  DispatchRow<uint8_t>(img, row, xsPtr, width, dst, background, gray, grayCh, lutChannel, v.lo, inv, safe); break;
+            case PixelType::U16: DispatchRow<uint16_t>(img, row, xsPtr, width, dst, background, gray, grayCh, lutChannel, v.lo, inv, safe); break;
+            case PixelType::F32: DispatchRow<float>(img, row, xsPtr, width, dst, background, gray, grayCh, lutChannel, v.lo, inv, safe); break;
             }
         }
     });

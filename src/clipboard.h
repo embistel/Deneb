@@ -9,6 +9,8 @@ namespace deneb {
 
 // 8-bit RGB rendering of img as displayed (window/level + channel mode), rows top-down, 3 bytes per pixel.
 void RenderDisplay8(const Image& img, const ViewState& v, std::vector<uint8_t>& rgb);
+// Bottom-up 24-bit BGR DIB pixel rows (4-byte padded) from top-down 8-bit RGB.
+void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bits);
 
 // Puts img on the clipboard twice: CF_DIB (what you see, 8-bit) and "PNG" (native values, 8/16-bit).
 bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::string& err);

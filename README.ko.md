@@ -13,6 +13,7 @@
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
+- `B`(밝기·대비) / `N`(채도·색온도) 누른 채 마우스로 즉시 보정: GPU로 계산하고 저장 전까지 픽셀과 따로 보관, CPU 대체 경로는 AVX2 + 멀티스레드 최적화
 - 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz` …
 
 ## 다운로드
@@ -92,7 +93,7 @@
 | 즉시 표시 | 실행 직후 디코딩을 시작하고, 첫 프레임은 GDI로 먼저 그립니다. 창은 열기 애니메이션 없이 바로 나타납니다. Direct3D·CUDA 초기화(NVIDIA 드라이버 기동 0.5–0.7초)는 그 뒤 백그라운드에서 진행되고, 끝나는 즉시 GPU 표시로 전환됩니다. |
 | 대용량 JPEG | 2 MP 이상 baseline JPEG은 최대 12개 띠로 나눠 **병렬 디코딩**(45 MP 345 → 126 ms). 결과는 한 번에 디코딩한 것과 비트 단위로 같습니다. progressive JPEG은 DC 스캔만 읽은 1/8 미리보기를 먼저 보여줍니다. |
 | JPEG 2000 미리보기 | 큰 JPH/JP2는 1/8 등 축소 해상도를 먼저 디코딩해 보여주고(화면 맞춤 상태에서는 원본과 구분 불가), 전체 해상도가 끝나면 교체합니다. |
-| GPU 디코딩 | HTJ2K/JPEG 2000은 GPU가 준비되면 **nvJPEG2000**(16384×4096 8-bit 약 40 ms), 그 전이나 NVIDIA GPU가 없으면 **OpenJPH 타일 병렬** CPU 디코딩. 두 경로 모두 비트 단위로 동일한 결과. 다른 프로그램(AI 작업, 게임 등)이 GPU를 70% 이상 쓰는 동안에는 CPU와 GPU 중 덜 바쁜 쪽에서 디코딩합니다(0.5초마다 확인, Deneb 자신의 사용량은 빼고 계산). Config > GPU decode를 끄면 항상 CPU로 디코딩하고, 끈 상태로 시작하면 CUDA를 띄우지 않습니다. 화면 표시는 항상 GPU입니다. |
+| GPU 코덱 | HTJ2K/JPEG 2000은 GPU가 준비되면 **nvJPEG2000**(16384×4096 8-bit 약 40 ms), 그 전이나 NVIDIA GPU가 없으면 **OpenJPH 타일 병렬** CPU 디코딩. 두 경로 모두 비트 단위로 동일한 결과. 다른 프로그램(AI 작업, 게임 등)이 GPU를 70% 이상 쓰는 동안에는 CPU와 GPU 중 덜 바쁜 쪽에서 디코딩합니다(0.5초마다 확인, Deneb 자신의 사용량은 빼고 계산). GPU 코덱이 켜져 있으면 `.jph` 저장도 nvJPEG2000이 인코딩하고, 그렇지 않으면 OpenJPH가 씁니다(픽셀은 동일). Config > GPU codec을 끄면 둘 다 항상 CPU이고, 끈 상태로 시작하면 CUDA를 띄우지 않습니다. 화면 표시는 항상 GPU입니다. |
 | 고속 브라우징 | PageDown/PageUp(→/←, Space/Backspace)으로 폴더 내 이전/다음 이미지. 진행 방향으로 3장 + 반대 방향 1장을 미리 디코딩·GPU 업로드해 둡니다(메모리 예산 내 LRU). |
 | 확대/축소 | 휠 = 커서 기준 확대/축소. 100% 미만은 기본 **Catmull-Rom**으로 리샘플링(Mitchell-Netravali·Linear·Nearest-Neighbor 선택 가능, `S`로 Nearest-Neighbor와 전환), 100% 이상은 픽셀 격자가 켜져 있으면 **Nearest-Neighbor**, 격자를 끄면(`G`) 확대도 같은 필터로 보간. 1–8 키 = 100%…12800%. |
 | 픽셀 값 그리드 | 일정 배율 이상에서 픽셀 격자와 값을 셀 안에 즉시 표시(셰이더에서 직접 그림, 개수와 무관하게 빠름). 8-bit `000`, 12-bit 이상은 `000`(상위) / `.00`(하위 2자리) 두 줄, 컬러는 R/G/B 세 줄. 앞자리 0은 흐리게. |
@@ -101,6 +102,7 @@
 | HDR | PQ·HLG(BT.2020) AVIF/HEIF/JPEG XL/PNG를 파일의 색 정보(CICP)대로 표시. 일반 모니터에서는 BT.2390 톤 매핑으로 SDR 화면에 맞추고, Windows HDR이 켜진 모니터에서는 FP16 scRGB로 모니터 최대 밝기까지 출력합니다. `L`(자동 레벨)은 원래 신호 값을 보여줍니다. SDR 이미지는 이전과 같은 경로입니다. |
 | .gz / .zst | `name.bmp.gz`, `name.jph.gz` 등 즉시 해제. Luciora의 다중 멤버 gzip은 멤버 단위 **병렬 해제**(Python 2.1 s → 18 ms). |
 | ROI | 우클릭 드래그(또는 Shift+드래그)로 선택 → `Ctrl+C` 클립보드 복사(화면 그대로의 비트맵 + **원본 값 16-bit PNG**), `Ctrl+X` 잘라내기 보기, `Ctrl+S` PNG/TIFF/**JPH(무손실 HTJ2K)** 저장. |
+| 밝기·대비·컬러 | `B`를 누른 채 마우스를 움직이면 위아래는 밝기, 좌우는 대비(−100…+100), `N`을 누른 채 움직이면 위아래는 색온도(따뜻함/시원함), 좌우는 채도(선명/흑백)가 대화상자 없이 바로 화면에 반영됩니다. ROI가 있으면 그 영역(이미지당 최대 16개, 조정 중 외곽선 표시), 없으면 이미지 전체에 적용됩니다. 픽셀은 그대로 두고 값만 파일별로 세션 동안 보관해 이미지 셰이더로 적용하므로 확대·픽셀 값에는 영향이 없으며 `B`와 `N`의 값은 서로 유지됩니다. `Ctrl+Z` / `Ctrl+Y` 실행 취소 / 다시 실행, `Ctrl+R` 전체 지우기(되돌릴 수 있음). 저장과 복사는 컴퓨트 셰이더(GPU가 없으면 비트 일치 AVX2 + 멀티스레드 CPU 경로)로 값을 구워 넣고, `.jph`로 저장하면 그 GPU 버퍼를 nvJPEG2000이 **그대로 인코딩**합니다(픽셀이 CPU를 거치지 않음). 열려 있는 파일 위에 저장하면 다시 읽어 두 번 적용되지 않습니다. |
 | 탐색기 썸네일 | `DenebThumb.dll`(IThumbnailProvider)이 Windows가 미리보기를 못 만드는 형식의 썸네일을 그립니다. JPEG 2000은 축소 해상도 디코딩으로 빠르게, `.gz`는 압축을 다 풀기 전에 내용을 확인해 이미지가 아닌 압축 파일은 바로 건너뜁니다. |
 
 <table>
@@ -109,6 +111,8 @@
 <tr><td><img src="docs/images/values-rgb.png" alt="RGB 픽셀 값"></td>
 <td><img src="docs/images/roi.png" alt="ROI 선택"></td></tr>
 </table>
+
+![B 키 밝기·대비와 N 키 컬러 밸런스(채도·색온도) 실시간 보정](docs/images/adjust.webp)
 
 ![탐색기 썸네일: .bmp.gz, .exr, .jxl, .qoi, .jph](docs/images/explorer-thumbnails.png)
 
@@ -159,14 +163,17 @@ GIF, APNG, WebP, JPEG XL, AVIF 애니메이션을 재생합니다. 첫 프레임
 | L | 레벨: 비트 깊이 전체 ↔ 자동(min–max) |
 | G / V / S | 픽셀 격자(끄면 확대도 부드럽게) / 픽셀 값 / 확대·축소 필터: 부드럽게 ↔ Nearest-Neighbor |
 | P / . / , | 애니메이션: 일시정지·재생 / 다음 프레임 / 이전 프레임 |
-| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | ROI 복사 / 잘라내기 / 되돌리기 / 저장 |
+| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | ROI 복사 / 잘라내기 / 되돌리기(크롭 또는 보정) / 저장. 복사와 저장에는 밝기·대비·컬러 보정이 적용됨 |
+| B (누른 채) + 마우스 | 밝기(위아래)·대비(좌우): ROI가 있으면 그 영역, 없으면 이미지 전체. 창 크기의 절반 정도인 흰 가는선 정사각형이 가운데 뜨고 커서는 그 중심에서 시작합니다. 아래 변의 눈금자가 대비, 왼쪽 변의 눈금자가 밝기이고 현재값이 커서 위치에 표시됩니다. `B`를 떼면 편집이 끝나고 값은 유지됩니다. 누른 상태에서 Esc는 이동 취소 |
+| N (누른 채) + 마우스 | 컬러 밸런스 — 색온도(위 따뜻한 톤 / 아래 시원한 톤)·채도(오른쪽 선명 / 왼쪽 흑백·물빠진 색): `B`와 같은 흰 정사각형·눈금자(좌측 `T`, 하단 `S`, RGB 이미지). `N`을 떼면 상태 유지, Esc는 이동 취소 |
+| Ctrl+Y / Ctrl+R | 다시 실행 / 밝기·대비·컬러 보정 전체 지우기 |
 | Ctrl+Shift+C | 파일 경로 복사 |
 | Ctrl+O, 파일 드롭 / F5 | 열기 / 다시 읽기 |
 | Delete | 파일을 휴지통으로 옮기고 다음 이미지를 표시. 먼저 확인을 묻고, "Don't ask me again"을 체크하면 더 묻지 않음(Config > Ask before deleting으로 다시 켬). |
 | I / Tab / F1 | 정보 패널 / 하단 상태 패널(상태 기억) / 도움말 |
 | F11, Enter, 더블클릭 | 전체 화면 |
 | Esc | ROI 해제 → 전체 화면 해제 → 종료 |
-| Alt+Space, 제목 표시줄 아이콘 | 창 메뉴: 화면 맞춤·확대 초기화·100%·전체 화면, Config(확대·축소 필터, 휠 확대 단계, 픽셀 격자, 픽셀 값, 정보 패널, 상태 패널, 배경, GPU 디코딩, 삭제 전 확인), 도움말, About. 항목마다 단축키가 함께 표시됩니다. |
+| Alt+Space, 제목 표시줄 아이콘 | 창 메뉴: 화면 맞춤·확대 초기화·100%·전체 화면, Config(확대·축소 필터, 휠 확대 단계, 픽셀 격자, 픽셀 값, 정보 패널, 상태 패널, 배경, GPU 코덱, 삭제 전 확인), 도움말, About. 항목마다 단축키가 함께 표시됩니다. |
 
 휠 확대 단계는 기본값인 확대 단계(100, 150, 200, 300% …) 외에 노치당 ×2, ×1.25, ×1.1을 고를 수 있고, `Deneb.ini`의 `wheel-zoom`에 1.01–4 사이 배율을 직접 적어도 됩니다. 정밀 터치패드의 스크롤·핀치는 움직인 만큼 부드럽게 확대·축소하며, 같은 비율을 따릅니다. Ctrl+휠은 항상 ×1.1입니다.
 
@@ -241,6 +248,7 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 |---|---|
 | `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`), 썸네일(자체 경로 / 탐색기 경유) |
 | `deneb-cli frames <file> [outdir] [--loops N]` | 애니메이션 검증: 합성된 모든 프레임(PNG), 지연, 디코딩 시간, 1프레임 대 정지 이미지, 2회차 대 1회차, 최대 메모리 |
+| `deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]… [--crop x,y,w,h] [--cpu\|--gpu]` | 뷰어 없이 밝기·대비 적용: 같은 컴퓨트 셰이더를 쓰고 `.jph`는 GPU 버퍼에서 바로 기록. `--cpu`는 기준 구현 |
 | `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
@@ -265,4 +273,4 @@ Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
 교체 가능한 별도 DLL로 배포되고, nvJPEG2000 런타임(`nvjpeg2k_0.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
-`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`)로 렌더링했습니다.
+`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`)와 Wikimedia Commons CC0 사진(`adjust.webp`)으로 렌더링했습니다.

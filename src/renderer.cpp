@@ -1,11 +1,15 @@
 #include "renderer.h"
 
+#include "adjust_cs.h"
 #include "down_ps.h"
 #include "down_vs.h"
+#include "image_adjexact_ps.h"
+#include "image_adjfree_ps.h"
 #include "image_ps.h"
 #include "image_vs.h"
 
 #include <dxgi1_6.h>
+#include <d3d11sdklayers.h>
 
 #include <algorithm>
 #include <cmath>
@@ -55,6 +59,16 @@ struct alignas(16) Constants {
 };
 static_assert(sizeof(Constants) == 256, "constant buffer layout must match image.hlsl");
 
+// b0 of adjust_cs.hlsl (b1 is the same AdjustConstants the image shader draws with).
+struct alignas(16) ApplyConstants {
+    int32_t region[4];       // x0, y0, x1, y1 of the image: what this dispatch writes
+    int32_t outOrigin[2];    // x, y of the rectangle the planes cover
+    int32_t tileOrigin[2];   // x, y of the tile being read
+    uint32_t layout[4];      // bytes per row of a plane, bytes per plane, planes, samples per thread
+    float format[4];         // texture value -> native units (255, 65535, 1), bytes per sample, colour planes
+};
+static_assert(sizeof(ApplyConstants) == 64, "constant buffer layout must match adjust_cs.hlsl");
+
 DXGI_FORMAT TextureFormat(PixelType t, uint32_t ch)
 {
     switch (t) {
@@ -63,6 +77,14 @@ DXGI_FORMAT TextureFormat(PixelType t, uint32_t ch)
     case PixelType::F32: return ch == 1 ? DXGI_FORMAT_R32_FLOAT : ch == 2 ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
     }
     return DXGI_FORMAT_UNKNOWN;
+}
+
+// DENEB_D3D_DEBUG=1: the Direct3D debug layer (Graphics Tools), which validates everything the context is told
+// and explains failures. Renderer::D3dMessages() puts its last messages in the log when baking fails.
+bool D3dDebug()
+{
+    static const bool on = GetEnvironmentVariableW(L"DENEB_D3D_DEBUG", nullptr, 0) > 0;
+    return on;
 }
 
 // Windows "SDR content brightness" of the display whose GDI name is gdiName, in cd/m² (80 when unknown).
@@ -95,13 +117,14 @@ bool Renderer::CreateDevice(std::string& err)
 {
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL got{};
-    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (D3dDebug() ? D3D11_CREATE_DEVICE_DEBUG : 0);
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, UINT(std::size(levels)),
         D3D11_SDK_VERSION, &device_, &got, &context_);
     if (FAILED(hr))
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, UINT(std::size(levels)),
             D3D11_SDK_VERSION, &device_, &got, &context_);
     if (FAILED(hr)) { err = Format("Direct3D 11 device creation failed (0x%08lX)", hr); return false; }
+    featureLevel_ = got;
     maxTexture_ = got >= D3D_FEATURE_LEVEL_11_0 ? 16384 : 8192;
     ComPtr<IDXGIDevice1> dxgiDevice;
     if (SUCCEEDED(device_.As(&dxgiDevice))) {
@@ -129,6 +152,8 @@ bool Renderer::EnsurePipeline()
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     device_->CreateBuffer(&bd, nullptr, &cb_);
+    bd.ByteWidth = sizeof(AdjustConstants);
+    device_->CreateBuffer(&bd, nullptr, &adjustCb_);
     D3D11_SAMPLER_DESC sd{};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -502,7 +527,7 @@ void Renderer::BeginFrame(float r, float g, float b)
     context_->RSSetViewports(1, &vp);
 }
 
-void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
+void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust)
 {
     // A preview (reduced resolution) is drawn with its pixels scaled up; no grid/values on it.
     ViewState v = view;
@@ -526,12 +551,31 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view)
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     context_->IASetInputLayout(nullptr);
     context_->VSSetShader(vs_.Get(), nullptr, 0);
-    context_->PSSetShader(ps_.Get(), nullptr, 0);
+    // A file with a brightness / contrast adjustment: pixels the resampling filter made take the image shader
+    // compiled freely, one sample on one screen pixel the one with the exact formula (image.hlsl, PSMain); a
+    // file without one the shader that has no such code at all. Each is made when it is first needed.
+    ID3D11PixelShader* ps = ps_.Get();
+    if (adjust) {
+        ComPtr<ID3D11PixelShader>& want = resample ? psAdjustFree_ : psAdjustExact_;
+        const BYTE* code = resample ? g_PSImageAdjustFree : g_PSImageAdjustExact;
+        if (!want) device_->CreatePixelShader(code, resample ? sizeof(g_PSImageAdjustFree) : sizeof(g_PSImageAdjustExact), nullptr, &want);
+        if (want) ps = want.Get();
+    }
+    context_->PSSetShader(ps, nullptr, 0);
     context_->RSSetState(raster_.Get());
     ID3D11SamplerState* samplers[2] = {pointSampler_.Get(), linearSampler_.Get()};
     context_->PSSetSamplers(0, 2, samplers);
     context_->VSSetConstantBuffers(0, 1, cb_.GetAddressOf());
     context_->PSSetConstantBuffers(0, 1, cb_.GetAddressOf());
+    // Written with every draw that uses it, so the shader never sees the previous image's adjustment.
+    if (ps != ps_.Get() && adjustCb_) {
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(context_->Map(adjustCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            std::memcpy(m.pData, adjust, sizeof(AdjustConstants));
+            context_->Unmap(adjustCb_.Get(), 0);
+        }
+        context_->PSSetConstantBuffers(1, 1, adjustCb_.GetAddressOf());
+    }
 
     // Anchor: an integer image coordinate near the viewport centre, computed in double precision.
     const double ax = std::clamp(std::floor((width_ * 0.5 - v.originX) / v.zoom), 0.0, double(img.width));
@@ -678,6 +722,197 @@ bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, st
 void Renderer::Present()
 {
     if (swapChain_) swapChain_->Present(1, 0);
+}
+
+// ---------------------------------------------------------------------------------------------- brightness / contrast
+std::string Renderer::D3dMessages() const
+{
+    ComPtr<ID3D11InfoQueue> queue;
+    if (!D3dDebug() || FAILED(device_->QueryInterface(IID_PPV_ARGS(&queue)))) return {};
+    std::string s;
+    const UINT64 n = queue->GetNumStoredMessagesAllowedByRetrievalFilter();
+    for (UINT64 i = n > 6 ? n - 6 : 0; i < n; ++i) {
+        SIZE_T size = 0;
+        queue->GetMessage(i, nullptr, &size);
+        std::vector<uint8_t> buf(size);
+        auto* msg = reinterpret_cast<D3D11_MESSAGE*>(buf.data());
+        if (SUCCEEDED(queue->GetMessage(i, msg, &size))) s += std::string(msg->pDescription) + " | ";
+    }
+    return s;
+}
+
+bool Renderer::EnsureCompute()
+{
+    if (adjustCs_) return true;
+    if (featureLevel_ < D3D_FEATURE_LEVEL_11_0) return false;  // no compute shaders: the CPU reference does it
+    if (FAILED(device_->CreateComputeShader(g_CSAdjust, sizeof(g_CSAdjust), nullptr, &adjustCs_))) return false;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(ApplyConstants);
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device_->CreateBuffer(&bd, nullptr, &adjustCsCb_))) adjustCs_.Reset();
+    return adjustCs_ && adjustCsCb_;
+}
+
+bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstants& adjust, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                           GpuPlanes& planes, std::string& err)
+{
+    err.clear();
+    if (!EnsureCompute() || !adjustCb_) { err = "no compute shader"; return false; }
+    if (!gpu.tileSize || !w || !h || uint64_t(x) + w > gpu.width || uint64_t(y) + h > gpu.height) { err = "rectangle outside the image"; return false; }
+    const uint32_t count = img.srcChannels == 3 ? 3 : img.channels;  // the RGB padding channel is not written
+    const uint32_t bytes = uint32_t(BytesPerSample(img.type)), spt = 4 / bytes;
+    const uint32_t pitch = (w * bytes + 3u) & ~3u, planeBytes = pitch * h;
+    for (uint32_t p = 0; p < count; ++p) {
+        if (planes.plane[p] && planes.capacity[p] >= planeBytes) continue;
+        if (planes.plane[p]) nvj2k::UnregisterGpu(planes.cudaRegistration[p]);
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = planeBytes;
+        bd.Usage = D3D11_USAGE_DEFAULT;  // no misc flags, as in CUDA's Direct3D 11 interop sample
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        const HRESULT hr = device_->CreateBuffer(&bd, nullptr, &planes.plane[p]);
+        if (FAILED(hr)) {
+            planes.Release();
+            err = Format("GPU buffer of %u MB failed (0x%08lX)", planeBytes >> 20, hr);
+            return false;
+        }
+        planes.capacity[p] = planeBytes;
+    }
+    for (uint32_t p = count; p < 4; ++p) {
+        if (planes.plane[p]) nvj2k::UnregisterGpu(planes.cudaRegistration[p]);
+        planes.plane[p].Reset();
+        planes.capacity[p] = 0;
+    }
+    planes.count = count;
+    planes.width = w;
+    planes.height = h;
+    planes.pitch = pitch;
+    planes.planeBytes = planeBytes;
+    planes.type = img.type;
+    planes.bitDepth = img.bitDepth;
+    planes.srcChannels = img.srcChannels;
+
+    ID3D11UnorderedAccessView* uavs[4] = {};
+    ComPtr<ID3D11UnorderedAccessView> uav[4];
+    for (uint32_t p = 0; p < count; ++p) {
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+        ud.Format = DXGI_FORMAT_R32_UINT;  // one uint per 4 bytes: typed, so the buffers need no raw-view flag
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = planeBytes / 4;
+        if (FAILED(device_->CreateUnorderedAccessView(planes.plane[p].Get(), &ud, &uav[p]))) { err = "GPU buffer view failed"; return false; }
+        uavs[p] = uav[p].Get();
+    }
+    // Compute state only: the frame drawing sets all of its own state again on its next call.
+    context_->CSSetShader(adjustCs_.Get(), nullptr, 0);
+    context_->CSSetConstantBuffers(0, 1, adjustCsCb_.GetAddressOf());
+    context_->CSSetConstantBuffers(1, 1, adjustCb_.GetAddressOf());
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(context_->Map(adjustCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { err = "constant buffer failed"; return false; }
+    std::memcpy(m.pData, &adjust, sizeof(adjust));
+    context_->Unmap(adjustCb_.Get(), 0);
+    context_->CSSetUnorderedAccessViews(0, count, uavs, nullptr);
+    ApplyConstants c{};
+    c.outOrigin[0] = int32_t(x);
+    c.outOrigin[1] = int32_t(y);
+    c.layout[0] = pitch;
+    c.layout[1] = planeBytes;
+    c.layout[2] = count;
+    c.layout[3] = spt;
+    c.format[0] = img.type == PixelType::U8 ? 255.0f : img.type == PixelType::U16 ? 65535.0f : 1.0f;
+    c.format[1] = float(bytes);
+    c.format[2] = float(img.srcChannels >= 3 ? 3 : 1);  // the planes after them are alpha: copied, not adjusted
+    const uint32_t groupW = 64 * spt;
+    bool ok = true;
+    for (GpuTile& t : gpu.tiles) {
+        const int64_t x0 = std::max<int64_t>(t.x, x), y0 = std::max<int64_t>(t.y, y);
+        const int64_t x1 = std::min<int64_t>(int64_t(t.x) + t.w, int64_t(x) + w), y1 = std::min<int64_t>(int64_t(t.y) + t.h, int64_t(y) + h);
+        if (x1 <= x0 || y1 <= y0) continue;
+        // Threads start a whole number of samples-per-thread steps from the output's left edge, so every uint
+        // they write lies inside its (padded) row.
+        const int64_t startX = int64_t(x) + ((x0 - x + spt - 1) / spt) * spt;
+        if (startX >= x1) continue;
+        c.region[0] = int32_t(startX);
+        c.region[1] = int32_t(y0);
+        c.region[2] = int32_t(x1);
+        c.region[3] = int32_t(y1);
+        c.tileOrigin[0] = int32_t(t.x);
+        c.tileOrigin[1] = int32_t(t.y);
+        if (FAILED(context_->Map(adjustCsCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { ok = false; break; }
+        std::memcpy(m.pData, &c, sizeof(c));
+        context_->Unmap(adjustCsCb_.Get(), 0);
+        context_->CSSetShaderResources(0, 1, t.srv.GetAddressOf());
+        context_->Dispatch(UINT32((x1 - startX + groupW - 1) / groupW), UINT32((y1 - y0 + 7) / 8), 1);
+    }
+    // Nothing stays bound: a buffer must not be a UAV while the frame draws or CUDA maps it.
+    ID3D11ShaderResourceView* noSrv = nullptr;
+    ID3D11UnorderedAccessView* noUav[4] = {};
+    context_->CSSetShaderResources(0, 1, &noSrv);
+    context_->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
+    context_->CSSetShader(nullptr, nullptr, 0);
+    if (!ok) { err = "constant buffer failed"; return false; }
+    context_->Flush();  // the planes are read back or encoded right after this
+    return true;
+}
+
+bool Renderer::ReadPlanes(const GpuPlanes& planes, Image& img, std::string& err)
+{
+    if (!planes.count || !planes.plane[0]) { err = "no GPU planes"; return false; }
+    img.Allocate(planes.width, planes.height, planes.srcChannels, planes.type, planes.bitDepth);
+    const uint32_t bytes = uint32_t(BytesPerSample(img.type)), ch = img.channels, w = planes.width, h = planes.height;
+    if (ch == 4 && planes.srcChannels == 3) {  // the padding channel: opaque, as the decoders leave it
+        const uint32_t maxCode = uint32_t(img.NominalMax());
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) {
+                uint8_t* a = img.Row(y) + (size_t(x) * 4 + 3) * bytes;
+                if (bytes == 1) *a = uint8_t(maxCode);
+                else if (bytes == 2) *reinterpret_cast<uint16_t*>(a) = uint16_t(maxCode);
+                else *reinterpret_cast<float*>(a) = 1.0f;
+            }
+    }
+    // A block of rows at a time: a plane can be larger than a staging buffer is allowed to be.
+    const UINT blockBytes = std::min<UINT>(planes.planeBytes, 8u << 20);
+    if (!staging_ || stagingCapacity_ < blockBytes) {
+        staging_.Reset();
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = blockBytes;
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(device_->CreateBuffer(&bd, nullptr, &staging_))) { err = "GPU read-back buffer failed"; return false; }
+        stagingCapacity_ = blockBytes;
+    }
+    const uint32_t rowsPerBlock = std::max(1u, blockBytes / planes.pitch);
+    D3D11_MAPPED_SUBRESOURCE m;
+    for (uint32_t p = 0; p < planes.count; ++p) {
+        for (uint32_t y0 = 0; y0 < h; y0 += rowsPerBlock) {
+            const uint32_t rows = std::min(rowsPerBlock, h - y0);
+            const UINT first = y0 * planes.pitch;  // byte offsets into this plane's own buffer
+            D3D11_BOX box{first, 0, 0, first + rows * planes.pitch, 1, 1};
+            context_->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, planes.plane[p].Get(), 0, &box);
+            if (FAILED(context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+                err = "GPU read-back failed";
+                Log("read-back failed: device removal reason 0x%08lX %s", HRESULT(device_->GetDeviceRemovedReason()), D3dMessages().c_str());
+                return false;
+            }
+            for (uint32_t r = 0; r < rows; ++r) {
+                const uint8_t* s = static_cast<const uint8_t*>(m.pData) + size_t(r) * planes.pitch;
+                uint8_t* d = img.Row(y0 + r);
+                if (bytes == 1) {
+                    for (uint32_t i = 0; i < w; ++i) d[size_t(i) * ch + p] = s[i];
+                } else if (bytes == 2) {
+                    const uint16_t* s16 = reinterpret_cast<const uint16_t*>(s);
+                    uint16_t* d16 = reinterpret_cast<uint16_t*>(d);
+                    for (uint32_t i = 0; i < w; ++i) d16[size_t(i) * ch + p] = s16[i];
+                } else {
+                    const float* s32 = reinterpret_cast<const float*>(s);
+                    float* d32 = reinterpret_cast<float*>(d);
+                    for (uint32_t i = 0; i < w; ++i) d32[size_t(i) * ch + p] = s32[i];
+                }
+            }
+            context_->Unmap(staging_.Get(), 0);
+        }
+    }
+    return true;
 }
 
 } // namespace deneb

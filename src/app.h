@@ -1,5 +1,7 @@
 #pragma once
 // Viewer window: startup orchestration, input, view state, navigation, ROI tools.
+#include "adjust.h"
+#include "adjustgpu.h"
 #include "hud.h"
 #include "loader.h"
 #include "player.h"
@@ -8,6 +10,8 @@
 
 #include <windows.h>
 
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,8 +29,21 @@ struct ShotOptions {
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
     std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
+    std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
+    int crop[4] = {};        // --crop x,y,w,h: crop to this part of the file first (the other options speak of the crop)
+    bool hasAdjust = false;    // --adjust B,C[,S,T] or --color S,T: of the image, or of the --roi selection
+    int adjust[4] = {0, 0, 0, 0};
+    std::vector<std::wstring> roiAdjusts;  // --roi-adjust x0,y0,x1,y1:B,C[,S,T] (any number)
+    bool adjustOverlay = false;            // --adjust-overlay / --color-overlay [roi]: the B/N-key overlay in the shot
+    bool colorOverlay = false;             // true: N-key (S/T) overlay, false: B-key (C/B) overlay
+    bool adjustOverlayRegion = false;
+    int adjustStart[4] = {0, 0, 0, 0};     // --adjust-start B,C[,S,T] / --color-start S,T: values the rulers centre on
+    bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
+    // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
+    // what is on screen afterwards, also when the open file itself was overwritten and read again.
+    std::wstring saveAs;
 };
 
 class App {
@@ -75,6 +92,12 @@ private:
 
     // tools
     ImagePtr SelectionImage() const;
+    // Save / Copy output with brightness / contrast baked in (the selection or the image), on the GPU.
+    bool HasAdjustment() const;
+    bool BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err);
+    ImagePtr OutputImage(const ImagePtr& raw, std::string& err);
+    // Writes it as PNG, TIFF or JPH; note tells what was applied and which encoder a .jph came from.
+    bool WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note);
     void CopySelection();
     void CropToSelection();
     void UndoCrop();
@@ -84,6 +107,27 @@ private:
     void ToggleFullscreen();
     void Toast(const std::wstring& text, double ms = 1800);
     void OnKey(WPARAM vk);
+
+    // Tone (B held + mouse: brightness/contrast) and colour balance (N held + mouse: temperature/saturation):
+    // kept per file for this session, drawn by the image shader and baked in when the file is saved.
+    enum class AdjustMode { None, Tone, Color };
+    struct FileAdjust { AdjustSet set; AdjustHistory history; };
+    const FileAdjust* AdjustOf(const std::wstring& path) const;
+    FileAdjust* AdjustOf(const std::wstring& path);
+    const std::wstring& ShownPath() const { return shown_ ? shown_->path : currentPath_; }
+    uint32_t SourceWidth() const { return original_ ? original_->width : image_ ? image_->FullWidth() : 0; }  // uncropped file
+    uint32_t SourceHeight() const { return original_ ? original_->height : image_ ? image_->FullHeight() : 0; }
+    bool Adjusting() const { return adjustMode_ != AdjustMode::None; }
+    // The square of the B/N gesture: half the window's smaller side, in the middle of the window.
+    RECT AdjustSquare() const;
+    void StartAdjust(AdjustMode mode);
+    void MoveAdjust(int x, int y);
+    void EndAdjust(bool cancel);
+    void UndoAdjust();
+    void RedoAdjust();
+    void ClearAdjust();
+    const Image* GdiImage();  // image_ for the CPU (GDI) display, its adjustment baked in
+    std::wstring AdjustSummary() const;
 
     // preferences (Deneb.ini) and the window menu (Alt+Space): zoom, full screen, Config, help, About
     void SetFilter(ZoomFilter f);
@@ -123,6 +167,7 @@ private:
     GpuImagePtr gpu_;
     ImagePtr original_;       // before crop
     GpuImagePtr originalGpu_;
+    int cropX_ = 0, cropY_ = 0;           // where image_ starts in the uncropped file (0 unless cropped)
 
     ViewState view_;
     bool autoFit_ = true;
@@ -148,6 +193,19 @@ private:
     double fineDetent_ = 0;               // wheel units spent at 100%
     bool fineCtrl_ = false;               // the gesture zooms at the Ctrl rate
     double navStartMs_ = 0;
+
+    std::map<std::wstring, FileAdjust> adjusts_;  // files with an adjustment or a history of one
+    AdjustMode adjustMode_ = AdjustMode::None;    // Tone (B): brightness/contrast; Color (N): temperature/saturation
+    int adjustIndex_ = -1;          // region entry being adjusted; -1: the whole image
+    Adjust adjustStart_;            // its values when the gesture began
+    AdjustSet adjustBefore_;        // the set when the gesture began (Esc puts it back)
+    RECT adjustSquare_{};           // the rulers' square while B or N is held (client px)
+    bool cropWasLast_ = false;      // the last thing Ctrl+Z would undo is a crop (else an adjustment)
+    std::wstring savedOver_;        // file just saved over: its adjustment is in the pixels once it is shown again
+    ImagePtr gdiAdjusted_;          // GdiImage(): made again when the image or its adjustment changes
+    std::weak_ptr<Image> gdiAdjustedFor_;
+    AdjustSet gdiAdjustedSet_;
+    BakedImage baked_;             // the last image baked in for Save / Copy (its GPU buffers are reused)
 
     std::wstring toast_;
     double toastUntil_ = 0;

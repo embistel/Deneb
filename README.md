@@ -13,6 +13,7 @@ Deneb is about one thing above all: double-click a file and see it immediately. 
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
+- Brightness / contrast (`B` held + mouse) and colour balance — saturation / temperature (`N` held + mouse), computed on the GPU and kept apart from the pixels until saved; AVX2 + multi-threaded CPU fallbacks when no GPU is used
 - Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz`, …
 
 ## Download
@@ -92,7 +93,7 @@ Memory with the 100 MP file open (MB):
 | Instant first frame | Decoding starts as soon as the process starts, and the first frame is drawn with GDI; the window appears without the open animation. Direct3D and CUDA start up in the background (NVIDIA driver start-up takes 0.5–0.7 s), and Deneb switches to GPU rendering as soon as they are ready. |
 | Large JPEG | Baseline JPEGs of 2 MP and more are **decoded in parallel** in up to 12 strips (45 MP: 345 → 126 ms), bit-exact with a one-pass decode. Progressive JPEGs first show a 1/8 preview made from their DC scans. |
 | JPEG 2000 preview | Large JPH/JP2 files are first decoded at reduced resolution (1/8 …), which looks identical at fit-to-window zoom; the full resolution replaces it when ready. |
-| GPU decoding | HTJ2K/JPEG 2000 on the GPU with **nvJPEG2000** once it is warm (16384×4096 8-bit in ~40 ms). Before that, or without an NVIDIA GPU, **tile-parallel OpenJPH** on the CPU. Both are bit-exact. While other programs (an AI job, a game) keep the GPU at 70% or more, decoding goes to whichever of CPU and GPU is less busy (checked every 0.5 s, Deneb's own use left out). Turning off Config > GPU decode keeps decoding on the CPU; started with it off, Deneb never starts CUDA. The display always stays on the GPU. |
+| GPU codec | HTJ2K/JPEG 2000 on the GPU with **nvJPEG2000** once it is warm (16384×4096 8-bit in ~40 ms). Before that, or without an NVIDIA GPU, **tile-parallel OpenJPH** on the CPU. Both are bit-exact. While other programs (an AI job, a game) keep the GPU at 70% or more, decoding goes to whichever of CPU and GPU is less busy (checked every 0.5 s, Deneb's own use left out). With the codec on, a saved `.jph` is encoded by nvJPEG2000 as well; otherwise OpenJPH writes it (same pixels). Turning off Config > GPU codec keeps both on the CPU; started with it off, Deneb never starts CUDA. The display always stays on the GPU. |
 | Fast browsing | PageDown/PageUp (also →/←, Space/Backspace) move through the folder. The next 3 images in the direction of travel and the previous one are decoded and uploaded to the GPU ahead of time (LRU within a memory budget). |
 | Zoom | Mouse wheel zooms at the cursor. Below 100% the image is resampled with **Catmull-Rom** by default (Mitchell-Netravali, linear or nearest-neighbour in Config; `S` switches to nearest-neighbour and back); from 100% up it is **nearest-neighbour** while the pixel grid is on; with the grid off (`G`) zooming in is interpolated with the same filter. Keys 1–8 = 100% … 12800%. |
 | Pixel values | From a certain zoom on, the pixel grid and the values appear inside each pixel, drawn by the shader (fast regardless of how many are visible). 8-bit: `000`; 12-bit and up: `000` (upper digits) over `.00` (last two digits); colour: three rows R/G/B. Leading zeros are dimmed. |
@@ -101,6 +102,7 @@ Memory with the 100 MP file open (MB):
 | HDR | PQ and HLG (BT.2020) AVIF, HEIF, JPEG XL and PNG files are shown according to their colour tags (CICP). On an SDR monitor they are tone-mapped (BT.2390); on a monitor with Windows HDR on, Deneb switches to an FP16 scRGB swap chain and uses the monitor's full brightness. `L` (auto levels) shows the raw signal. SDR images take the same path as before. |
 | .gz / .zst | `name.bmp.gz`, `name.jph.gz`, … are decompressed on the fly. Multi-member gzip (as written by Luciora) is inflated member-parallel (2.1 s in Python → 18 ms). |
 | ROI | Right-drag (or Shift+drag) to select → `Ctrl+C` copies it to the clipboard (the bitmap as shown + a **16-bit PNG with the original values**), `Ctrl+X` crops the view, `Ctrl+S` saves PNG/TIFF/**JPH (lossless HTJ2K)**. |
+| Tone & colour | Hold `B` + mouse for brightness (up/down) and contrast (left/right), or `N` + mouse for colour temperature (up warm / down cool) and saturation (right vivid / left to B&W), both −100…+100, live with no dialog. With a ROI it adjusts that region (up to 16 per image, outlined while adjusting), without one the whole image. The pixels stay untouched: values are kept per file for the session and applied by the image shader, so zooming and pixel values are unaffected (`B` and `N` preserve each other's values). `Ctrl+Z` / `Ctrl+Y` undo / redo, `Ctrl+R` clears everything (undoable). Save and copy bake the values in with a compute shader (or an AVX2 + multi-threaded CPU fallback, bit-identical); a saved `.jph` is then encoded by nvJPEG2000 **straight from the GPU buffers**, without a host round-trip. Saving over the open file reloads it so nothing is applied twice. |
 | Explorer thumbnails | `DenebThumb.dll` (IThumbnailProvider) adds thumbnails for formats Windows cannot preview. JPEG 2000 thumbnails use a reduced-resolution decode; `.gz` files are checked before they are inflated, so non-image archives are skipped quickly. |
 
 <table>
@@ -109,6 +111,8 @@ Memory with the 100 MP file open (MB):
 <tr><td><img src="docs/images/values-rgb.png" alt="RGB pixel values"></td>
 <td><img src="docs/images/roi.png" alt="ROI selection"></td></tr>
 </table>
+
+![Brightness/contrast (B) and colour balance (N) adjusted live with the mouse](docs/images/adjust.webp)
 
 ![Explorer thumbnails for .bmp.gz, .exr, .jxl, .qoi and .jph](docs/images/explorer-thumbnails.png)
 
@@ -160,14 +164,17 @@ several at a time.
 | L | Levels: full bit depth ↔ auto (min–max) |
 | G / V / S | Pixel grid (off: zooming in is smooth too) / pixel values / zoom filter: smooth ↔ nearest-neighbour |
 | P / . / , | Animation: pause·play / next frame / previous frame |
-| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | Copy ROI / crop / undo crop / save |
+| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | Copy ROI / crop / undo (crop or adjustment) / save. Copy and save include tone and colour adjustments |
+| B (held) + mouse | Brightness (up/down) and contrast (left/right): of the ROI when there is one, else of the image. A thin white square about half the window size stands in the middle with the cursor at its centre: the ruler along its bottom edge is the contrast, the one along its left edge the brightness, and the values sit at the cursor. Release `B` to keep them; Esc while held cancels the movement |
+| N (held) + mouse | Colour balance — colour temperature (up warm / down cool) and saturation (right vivid / left desaturated to B&W), using the same square and rulers (`T` left, `S` bottom; RGB images). Release `N` to keep; Esc while held cancels |
+| Ctrl+Y / Ctrl+R | Redo / clear every tone and colour adjustment of the image |
 | Ctrl+Shift+C | Copy file path |
 | Ctrl+O, drop a file / F5 | Open / reload |
 | Delete | Move the file to the Recycle Bin and show the next one. Asks first; tick "Don't ask me again" to stop asking (Config > Ask before deleting turns it back on). |
 | I / Tab / F1 | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Clear ROI → leave full screen → quit |
-| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU decode, ask before deleting), help, About. Every item shows its key. |
+| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key. |
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
@@ -243,6 +250,7 @@ nvJPEG2000, JPEG 2000 is decoded on the CPU only.
 |---|---|
 | `deneb-cli info/hash/bench/selftest/dump/encode/thumb/shellthumb` | Headless decoding, pixel SHA-256, benchmarks (`--cpu`/`--gpu`), thumbnails (own path / through Explorer) |
 | `deneb-cli frames <file> [outdir] [--loops N]` | Animation check: every composited frame (PNG), delays, decode times, frame 1 vs the still, loop 2 vs loop 1, peak memory |
+| `deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]… [--crop x,y,w,h] [--cpu\|--gpu]` | Brightness / contrast of the viewer without its window: the same compute shader, a `.jph` written straight from the GPU buffers; `--cpu` is the reference implementation |
 | `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
@@ -267,4 +275,4 @@ Deneb's source code is under the [MIT License](LICENSE); the license covers Dene
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
 ship as separate, replaceable DLLs, and the nvJPEG2000 runtime (`nvjpeg2k_0.dll`) is redistributed unmodified under
-NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`).
+NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`) and a CC0 photo from Wikimedia Commons (`adjust.webp`).

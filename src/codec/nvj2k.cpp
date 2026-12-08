@@ -1,16 +1,22 @@
 #include "codec/nvj2k.h"
 
+#include "codec/codec.h"
 #include "codec/gpuload.h"
 
 #include <windows.h>
+#ifdef DENEB_WITH_NVJPEG2K
+#include <d3d11.h>
+#endif
 
 #include <algorithm>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
 #ifdef DENEB_WITH_NVJPEG2K
 #include <cuda_runtime_api.h>
+#include <cuda_d3d11_interop.h>
 #include <nvjpeg2k.h>
 #endif
 
@@ -44,9 +50,15 @@ struct Session {
     size_t devCap = 0;
     uint8_t* pinned = nullptr;
     size_t pinCap = 0;
+    // Encoder (made on first use), and the device copies of host pixels it is fed.
+    nvjpeg2kEncoder_t encoder = nullptr;
+    nvjpeg2kEncodeState_t encState = nullptr;
+    nvjpeg2kEncodeParams_t encParams = nullptr;
+    void* encDev[4] = {};
+    size_t encCap[4] = {};
 };
 Session* g_session = nullptr;  // intentionally never freed (CUDA teardown at exit is slow and fragile)
-std::mutex g_decodeMutex;
+std::mutex g_decodeMutex;      // one CUDA user at a time: decodes and encodes alike
 
 void InitThread()
 {
@@ -93,6 +105,82 @@ bool Reserve(void*& p, size_t& cap, size_t need, bool pinned)
     cudaError_t e = pinned ? cudaHostAlloc(&p, need, cudaHostAllocDefault) : cudaMalloc(&p, need);
     if (e != cudaSuccess) { p = nullptr; return false; }
     cap = need;
+    return true;
+}
+
+bool EnsureEncoder(Session& s, std::string& err)
+{
+    if (s.encoder) return true;
+    if (nvjpeg2kEncoderCreateSimple(&s.encoder) != NVJPEG2K_STATUS_SUCCESS ||
+        nvjpeg2kEncodeStateCreate(s.encoder, &s.encState) != NVJPEG2K_STATUS_SUCCESS ||
+        nvjpeg2kEncodeParamsCreate(&s.encParams) != NVJPEG2K_STATUS_SUCCESS) {
+        err = "nvJPEG2000: encoder initialisation failed";
+        return false;
+    }
+    return true;
+}
+
+// The .jph of a planar input: Luciora's Htj2kCodec settings (as tools/mkjph.cpp always wrote them).
+bool EncodePlanar(Session& s, void** data, size_t* pitch, uint32_t w, uint32_t h, uint32_t nc, uint32_t prec, bool wide,
+                  JphEncodeOptions& opt, Buffer& out, std::string& err)
+{
+    nvjpeg2kImageComponentInfo_t comps[4];
+    for (uint32_t c = 0; c < nc; ++c) comps[c] = nvjpeg2kImageComponentInfo_t{w, h, uint8_t(prec), 0};
+    nvjpeg2kEncodeConfig_t cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.stream_type = NVJPEG2K_STREAM_J2K;
+    cfg.color_space = nc >= 3 ? NVJPEG2K_COLORSPACE_SRGB : NVJPEG2K_COLORSPACE_GRAY;
+    cfg.rsiz = NVJPEG2K_RSIZ_HT;
+    cfg.image_width = w;
+    cfg.image_height = h;
+    if (w > opt.tileSize || h > opt.tileSize) {
+        cfg.enable_tiling = 1;
+        cfg.tile_width = std::min(w, opt.tileSize);
+        cfg.tile_height = std::min(h, opt.tileSize);
+    }
+    cfg.num_components = nc;
+    cfg.image_comp_info = comps;
+    cfg.prog_order = NVJPEG2K_RPCL;
+    cfg.num_layers = 1;
+    cfg.mct_mode = nc >= 3 ? 1 : 0;
+    const uint32_t minSide = std::min(cfg.enable_tiling ? cfg.tile_width : w, cfg.enable_tiling ? cfg.tile_height : h);
+    uint32_t res = 1;
+    while (res < 6 && (minSide >> res) >= 1) ++res;
+    cfg.num_resolutions = res;
+    cfg.code_block_w = 64;
+    cfg.code_block_h = 64;
+    cfg.encode_modes = NVJPEG2K_MODE_HT;
+    cfg.irreversible = 0;
+    if (nvjpeg2kEncodeParamsSetEncodeConfig(s.encParams, &cfg) != NVJPEG2K_STATUS_SUCCESS) {
+        err = "nvJPEG2000: encode configuration rejected";
+        return false;
+    }
+    nvjpeg2kImage_t in{data, pitch, wide ? NVJPEG2K_UINT16 : NVJPEG2K_UINT8, nc};
+    Buffer cs;
+    size_t len = 0;
+    for (int r = 0; r < std::max(1, opt.repeat); ++r) {
+        const double t0 = NowMs();
+        if (nvjpeg2kEncode(s.encoder, s.encState, s.encParams, &in, s.stream) != NVJPEG2K_STATUS_SUCCESS ||
+            cudaStreamSynchronize(s.stream) != cudaSuccess) {
+            err = "nvJPEG2000: encode failed";
+            return false;
+        }
+        if (nvjpeg2kEncodeRetrieveBitstream(s.encoder, s.encState, nullptr, &len, s.stream) != NVJPEG2K_STATUS_SUCCESS || !len) {
+            err = "nvJPEG2000: no bitstream";
+            return false;
+        }
+        cs.Resize(len);
+        if (nvjpeg2kEncodeRetrieveBitstream(s.encoder, s.encState, cs.data(), &len, s.stream) != NVJPEG2K_STATUS_SUCCESS ||
+            cudaStreamSynchronize(s.stream) != cudaSuccess) {
+            err = "nvJPEG2000: bitstream retrieval failed";
+            return false;
+        }
+        const double ms = NowMs() - t0;  // encode + bitstream download to the host
+        if (r == 0) opt.firstMs = opt.bestMs = ms;
+        else opt.bestMs = std::min(opt.bestMs, ms);
+    }
+    cs.Resize(len);
+    WrapJphBoxes(out, w, h, nc, prec, cs.data(), len);
     return true;
 }
 #endif
@@ -235,6 +323,111 @@ bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, cons
     (void)data; (void)size; (void)out; (void)abandon;
     err = "built without nvJPEG2000";
     return false;
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------- encoder
+bool EncodeReady()
+{
+    return GetState() == State::Ready;
+}
+
+bool EncodeJph(const Image& img, Buffer& out, std::string& err, JphEncodeOptions& opt)
+{
+#ifdef DENEB_WITH_NVJPEG2K
+    if (!EncodeReady() || !g_session) { err = "nvJPEG2000 is not available"; return false; }
+    if (img.type == PixelType::F32 || !img.width || !img.height) { err = "JPH export supports 8/16-bit integer images"; return false; }
+    const uint32_t nc = img.srcChannels == 3 ? 3 : img.srcChannels == 1 ? 1 : img.channels;
+    const uint32_t prec = img.type == PixelType::U8 ? 8 : img.bitDepth;
+    const size_t bps = BytesPerSample(img.type);
+    const uint32_t w = img.width, h = img.height, ch = img.channels;
+    const size_t bytes = size_t(w) * h * bps;
+    std::lock_guard lk(g_decodeMutex);
+    Session& s = *g_session;
+    if (!EnsureEncoder(s, err)) return false;
+    void* data[4] = {};
+    size_t pitch[4] = {};
+    const double t0 = NowMs();
+    // Interleaved -> planar, one upload per plane (a gray image is its own plane).
+    Buffer host(size_t(nc) * bytes);
+    for (uint32_t c = 0; c < nc; ++c) {
+        uint8_t* dst = host.data() + size_t(c) * bytes;
+        if (nc == 1 && ch == 1) {
+            std::memcpy(dst, img.pixels.data(), bytes);
+        } else {
+            ParallelRange(h, 16, [&](size_t b, size_t e) {
+                for (size_t y = b; y < e; ++y) {
+                    const uint8_t* row = img.Row(uint32_t(y));
+                    for (uint32_t x = 0; x < w; ++x) std::memcpy(dst + (y * w + x) * bps, row + (size_t(x) * ch + c) * bps, bps);
+                }
+            });
+        }
+        pitch[c] = size_t(w) * bps;
+    }
+    bool ok = true;
+    for (uint32_t c = 0; c < nc && ok; ++c) {
+        ok = Reserve(s.encDev[c], s.encCap[c], bytes, false) && cudaMemcpy(s.encDev[c], host.data() + size_t(c) * bytes, bytes, cudaMemcpyHostToDevice) == cudaSuccess;
+        data[c] = s.encDev[c];
+    }
+    opt.uploadMs = NowMs() - t0;
+    if (!ok) { err = "nvJPEG2000: out of GPU memory"; return false; }
+    return EncodePlanar(s, data, pitch, w, h, nc, prec, bps == 2, opt, out, err);
+#else
+    (void)img; (void)out; (void)opt;
+    err = "built without nvJPEG2000";
+    return false;
+#endif
+}
+
+bool EncodeJphFromGpu(GpuPlaneSet& p, Buffer& out, std::string& err, JphEncodeOptions& opt)
+{
+#ifdef DENEB_WITH_NVJPEG2K
+    if (!EncodeReady() || !g_session) { err = "nvJPEG2000 is not available"; return false; }
+    if (!p.ctx || p.planes < 1 || p.planes > 4 || !p.width || !p.height) { err = "nvJPEG2000: no planes to encode"; return false; }
+    std::lock_guard lk(g_decodeMutex);
+    Session& s = *g_session;
+    if (!EnsureEncoder(s, err)) return false;
+    // Registration is expensive: once per buffer, for as long as its owner keeps it.
+    cudaGraphicsResource_t res[4];
+    for (uint32_t c = 0; c < p.planes; ++c) {
+        if (!p.registration[c]) {
+            cudaGraphicsResource_t r = nullptr;
+            const cudaError_t e = cudaGraphicsD3D11RegisterResource(&r, p.buffer[c], cudaGraphicsRegisterFlagsNone);
+            if (e != cudaSuccess) {  // another GPU than CUDA's, a software device, ...: the caller goes through the host
+                Log("nvJPEG2000: Direct3D buffer not registered with CUDA (%s)", cudaGetErrorString(e));
+                err = Format("CUDA cannot map the Direct3D buffers (%s)", cudaGetErrorString(e));
+                return false;
+            }
+            p.registration[c] = r;
+        }
+        res[c] = static_cast<cudaGraphicsResource_t>(p.registration[c]);
+    }
+    p.ctx->Flush();  // everything D3D was told to write is submitted: the map itself waits for it to be done
+    void* data[4] = {};
+    size_t pitch[4] = {p.pitch, p.pitch, p.pitch, p.pitch};
+    bool ok = cudaGraphicsMapResources(int(p.planes), res, 0) == cudaSuccess;
+    for (uint32_t c = 0; ok && c < p.planes; ++c) {
+        size_t size = 0;
+        ok = cudaGraphicsResourceGetMappedPointer(&data[c], &size, res[c]) == cudaSuccess && size >= size_t(p.pitch) * p.height;
+    }
+    if (ok) ok = EncodePlanar(s, data, pitch, p.width, p.height, p.planes, p.precision, p.wide, opt, out, err);
+    else err = "CUDA cannot map the Direct3D buffers";
+    cudaGraphicsUnmapResources(int(p.planes), res, 0);  // D3D may use the buffers again after this
+    return ok;
+#else
+    (void)p; (void)out; (void)opt;
+    err = "built without nvJPEG2000";
+    return false;
+#endif
+}
+
+void UnregisterGpu(void*& registration)
+{
+#ifdef DENEB_WITH_NVJPEG2K
+    if (!registration) return;
+    std::lock_guard lk(g_decodeMutex);
+    cudaGraphicsUnregisterResource(static_cast<cudaGraphicsResource_t>(registration));  // before its buffer goes away
+    registration = nullptr;
 #endif
 }
 

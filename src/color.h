@@ -4,6 +4,7 @@
 // output is either sRGB-encoded SDR (white = kSdrReferenceWhite) or linear scRGB for an HDR swap chain.
 // Images whose ColorInfo is not Managed() never get here: they are drawn as stored, exactly as before.
 #include "image.h"
+#include "simd.h"
 
 #include <string>
 #include <vector>
@@ -55,6 +56,9 @@ public:
     // lo/hi: display window per colour channel (native units); maxCode: largest code value that can occur.
     ColorTables(const ColorTransform& t, const float lo[3], const float hi[3], uint32_t maxCode);
     uint32_t MapBGRA(uint32_t r, uint32_t g, uint32_t b) const;  // code values -> 0xFFRRGGBB
+    // Eight pixels at once (AVX2); available for everything except HLG, whose OOTF calls pow() per pixel.
+    bool VectorMap() const { return t_.transfer != SignalTransfer::HLG; }
+    __m256i MapBGRA8(__m256i r, __m256i g, __m256i b) const;
 private:
     static constexpr int kTone = 2048, kEnc = 4096;
     ColorTransform t_;
@@ -64,6 +68,7 @@ private:
     float knee_ = 0, toneInv_ = 0;
     std::vector<float> tone_;     // EETF ratio, index sqrt((m - knee) * toneInv)
     std::vector<uint8_t> enc_;    // sRGB 8-bit, index sqrt(linear)
+    std::vector<uint32_t> enc32_; // 32-bit copy for AVX2 gathers
 };
 
 float PqToNits(float e);
