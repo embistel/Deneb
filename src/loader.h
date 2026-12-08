@@ -25,6 +25,7 @@ struct CacheEntry {
     std::string error;
     bool done = false;
     bool inFlight = false;
+    bool deferred = false;     // too large to prefetch: decoded only once it is the image on screen
     std::atomic<bool> cancel{false};
     std::mutex uploadMutex;
     uint64_t Bytes() const
