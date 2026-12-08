@@ -72,7 +72,7 @@ const wchar_t* kHelp =
     L"PageDown / Right / Space     next image (prefetched)\n"
     L"PageUp / Left / Backspace    previous image\n"
     L"Home / End                   first / last image\n"
-    L"Wheel                        zoom at cursor (step: O > Wheel zoom)\n"
+    L"Wheel                        zoom at cursor (step: Alt+Space > Config)\n"
     L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
     L"Middle click                 100% / back to fit\n"
     L"Left drag                    pan\n"
@@ -101,7 +101,6 @@ const wchar_t* kHelp =
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
-    L"O                            Config: filter, wheel step, panels, background ...\n"
     L"Alt+Space                    window menu: zoom, Config, About\n"
     L"F1 / H                       this help";
 
@@ -1768,7 +1767,6 @@ void App::OnKey(WPARAM vk)
     case VK_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
     case VK_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
     case 'F': case '0': case VK_NUMPAD0: autoFit_ = true; AutoFit(vk == 'F'); Invalidate(); break;
-    case 'O': ShowConfigMenu(); break;
     case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8':
         ZoomAt(double(1 << (vk - '1')), a.x, a.y);
         break;
@@ -1948,7 +1946,7 @@ void App::BuildWindowMenu()
     AppendMenuW(sys, MF_STRING, IDM_ACTUAL, L"&100%\t1");
     AppendMenuW(sys, MF_STRING, IDM_FULLSCREEN, L"F&ull screen\tF11");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig\tO");
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig");
     AppendMenuW(sys, MF_STRING, IDM_HELP, L"&Help: all keys\tF1");
     AppendMenuW(sys, MF_STRING, IDM_ABOUT, L"&About Deneb");
 }
@@ -1973,26 +1971,6 @@ void App::SyncWindowMenu()
     // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
     const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
     EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
-}
-
-// O: the Config menu on its own, at the mouse when it is over the image, else at the top-left corner.
-void App::ShowConfigMenu()
-{
-    BuildWindowMenu();
-    if (!configMenu_) return;
-    SyncWindowMenu();
-    POINT p;
-    RECT rc;
-    GetCursorPos(&p);
-    GetClientRect(hwnd_, &rc);
-    POINT c = p;
-    ScreenToClient(hwnd_, &c);
-    if (!PtInRect(&rc, c)) {
-        p = POINT{rc.left + 8, rc.top + 8};
-        ClientToScreen(hwnd_, &p);
-    }
-    const UINT id = UINT(TrackPopupMenu(configMenu_, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd_, nullptr));
-    if (id) OnWindowMenu(id);
 }
 
 bool App::OnWindowMenu(UINT id)
