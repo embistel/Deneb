@@ -1,6 +1,8 @@
 #pragma once
 // Direct3D 11 renderer: flip-model swap chain, tiled textures in native precision, one shader pass per tile.
+#include "adjust.h"
 #include "color.h"
+#include "codec/nvj2k.h"
 #include "image.h"
 
 #include <d3d11_1.h>
@@ -41,6 +43,31 @@ struct GpuImage {
 };
 using GpuImagePtr = std::shared_ptr<GpuImage>;
 
+// Samples of a rectangle of an image on the GPU, planar (one buffer per channel: gray, gray + alpha, RGB,
+// RGBA), rows padded to 4 bytes: the layout nvJPEG2000 encodes straight from device memory. Written by
+// Renderer::ApplyAdjust; the buffers are reused and grown.
+struct GpuPlanes {
+    ComPtr<ID3D11Buffer> plane[4];
+    uint32_t count = 0;               // planes in use
+    uint32_t width = 0, height = 0;   // of the rectangle
+    uint32_t pitch = 0;               // bytes per row of every plane
+    uint32_t planeBytes = 0;          // pitch * height
+    uint32_t capacity[4] = {};        // bytes allocated per buffer
+    PixelType type = PixelType::U8;
+    uint32_t bitDepth = 8, srcChannels = 0;
+    void* cudaRegistration[4] = {};   // nvJPEG2000's registration of each buffer (codec/nvj2k.cpp): once per buffer
+    ~GpuPlanes() { Release(); }
+    void Release()
+    {
+        for (int p = 0; p < 4; ++p) {
+            if (plane[p]) nvj2k::UnregisterGpu(cudaRegistration[p]);
+            plane[p].Reset();
+            capacity[p] = 0;
+        }
+        count = 0;
+    }
+};
+
 // Zoom filter. It always applies zoomed out; zoomed in only while the pixel grid is off (with the grid on,
 // magnification is nearest-neighbour: pixels stay pixels).
 enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell };
@@ -74,6 +101,7 @@ public:
     UINT Width() const { return width_; }
     UINT Height() const { return height_; }
     ID3D11Device* Device() const { return device_.Get(); }
+    ID3D11DeviceContext* Context() const { return context_.Get(); }  // immediate context (main thread)
     IDXGISwapChain1* SwapChain() const { return swapChain_.Get(); }
     std::string AdapterName() const { return adapterName_; }
     const OutputInfo& Output() const { return output_; }
@@ -95,17 +123,28 @@ public:
     TextLayout ComputeTextLayout(const Image& img, uint32_t channelMode, double zoom) const;
 
     void BeginFrame(float r, float g, float b);
-    void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v);
+    // adjust: brightness / contrast drawn on top of the pixels (null: none), see adjust.h.
+    void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr);
     void Present();
     // Reads the current back buffer (call after drawing, before Present). RGB, top-down. An FP16 (HDR) back buffer
     // is converted to sRGB with SDR white = 255; scRgb (optional) receives its raw linear RGB values.
     bool CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, std::vector<float>* scRgb = nullptr);
+
+    // Brightness / contrast baked in on the GPU (compute shader, feature level 11+): reads the tiles of gpu (the
+    // image img) and writes the rectangle (x, y, w, h) of it into planes. Main thread only. False, with err, when
+    // there is no compute shader or the buffers do not fit: the CPU reference (adjust.h) can do it instead.
+    bool ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstants& adjust, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                     GpuPlanes& planes, std::string& err);
+    // Reads the planes back into img, interleaved again (allocated here).
+    bool ReadPlanes(const GpuPlanes& planes, Image& img, std::string& err);
 
     // Called around ResizeBuffers so the D2D overlay can drop/recreate its target bitmap.
     std::function<void()> onBeforeResize, onAfterResize;
 
 private:
     bool EnsurePipeline();
+    bool EnsureCompute();
+    std::string D3dMessages() const;  // last Direct3D debug-layer messages (DENEB_D3D_DEBUG=1), else empty
     void EnsureGlyphAtlas();
     void EnsureMips(GpuImage& gpu);
     void CreateRenderTarget();
@@ -116,9 +155,18 @@ private:
     ComPtr<ID3D11RenderTargetView> rtv_;
     ComPtr<ID3D11VertexShader> vs_;
     ComPtr<ID3D11PixelShader> ps_;
+    // The image shader for files with a brightness / contrast adjustment: image_adjfree_ps.h while the pixels are
+    // filtered, image_adjexact_ps.h while they are not (image.hlsl, PSMain). Made when first needed.
+    ComPtr<ID3D11PixelShader> psAdjustFree_, psAdjustExact_;
     ComPtr<ID3D11VertexShader> downVs_;  // 2x2 box reduction into a tile's first reduced level
     ComPtr<ID3D11PixelShader> downPs_;
     ComPtr<ID3D11Buffer> cb_;
+    ComPtr<ID3D11Buffer> adjustCb_;  // b1: brightness / contrast (image.hlsl, adjust_cs.hlsl); written whenever used
+    ComPtr<ID3D11ComputeShader> adjustCs_;  // brightness / contrast baked in (adjust_cs.hlsl)
+    ComPtr<ID3D11Buffer> adjustCsCb_;       // its b0
+    ComPtr<ID3D11Buffer> staging_;          // read-back buffer (ReadPlanes), reused
+    UINT stagingCapacity_ = 0;
+    D3D_FEATURE_LEVEL featureLevel_ = D3D_FEATURE_LEVEL_11_0;
     ComPtr<ID3D11SamplerState> pointSampler_, linearSampler_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11ShaderResourceView> glyphSrv_;

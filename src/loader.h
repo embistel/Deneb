@@ -42,7 +42,7 @@ public:
     void SetNotifyWindow(HWND hwnd) { notify_ = hwnd; }
     void SetDeviceReady();
     void SetBudget(uint64_t bytes) { budget_ = bytes; }
-    // Config > GPU decode. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
+    // Config > GPU codec. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
     void SetGpuDecode(bool on) { gpuDecode_ = on; }
 
     // Replaces the wanted set (priority order). Entries outside it may be evicted when over budget.

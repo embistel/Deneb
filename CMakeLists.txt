@@ -64,16 +64,24 @@ endif()
 # ---------------------------------------------------------------- shaders (compiled offline: no d3dcompiler at runtime)
 find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64" REQUIRED)
 set(SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/image.hlsl")
+set(SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust_cs.hlsl")
 set(SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-set(SHADER_HEADERS "${SHADER_OUT}/image_vs.h" "${SHADER_OUT}/image_ps.h" "${SHADER_OUT}/down_vs.h" "${SHADER_OUT}/down_ps.h")
+set(SHADER_HEADERS "${SHADER_OUT}/image_vs.h" "${SHADER_OUT}/image_ps.h" "${SHADER_OUT}/image_adjfree_ps.h"
+    "${SHADER_OUT}/image_adjexact_ps.h" "${SHADER_OUT}/down_vs.h" "${SHADER_OUT}/down_ps.h" "${SHADER_OUT}/adjust_cs.h")
+# The three pixel shaders come from the same source (see PSMain in image.hlsl): image_ps.h has no brightness /
+# contrast code at all — the one nearly every frame is drawn with; the other two are for files that have an
+# adjustment, the free one while their pixels are filtered, the exact one while they are not.
 add_custom_command(
     OUTPUT ${SHADER_HEADERS}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
     COMMAND "${FXC}" /nologo /O3 /T vs_5_0 /E VSMain /Vn g_VSImage /Fh "${SHADER_OUT}/image_vs.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T ps_5_0 /E PSMain /Vn g_PSImage /Fh "${SHADER_OUT}/image_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_ADJUST_FREE /T ps_5_0 /E PSMain /Vn g_PSImageAdjustFree /Fh "${SHADER_OUT}/image_adjfree_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_ADJUST_EXACT /T ps_5_0 /E PSMain /Vn g_PSImageAdjustExact /Fh "${SHADER_OUT}/image_adjexact_ps.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T vs_5_0 /E VSFull /Vn g_VSFull /Fh "${SHADER_OUT}/down_vs.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T ps_5_0 /E PSDown /Vn g_PSDown /Fh "${SHADER_OUT}/down_ps.h" "${SHADER_SRC}"
-    DEPENDS "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSAdjust /Vn g_CSAdjust /Fh "${SHADER_OUT}/adjust_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust_cs.hlsl"
+    DEPENDS "${SHADER_SRC}" ${SHADER_INCLUDES}
     COMMENT "Compiling HLSL shaders"
     VERBATIM)
 
@@ -82,6 +90,7 @@ add_library(deneb_core STATIC
     src/util.cpp
     src/image.cpp
     src/color.cpp
+    src/adjust.cpp
     src/dirlist.cpp
     src/codec/codec.cpp
     src/codec/decompress.cpp
@@ -153,6 +162,7 @@ add_executable(Deneb WIN32
     src/main.cpp
     src/app.cpp
     src/renderer.cpp
+    src/adjustgpu.cpp
     src/hud.cpp
     src/loader.cpp
     src/player.cpp
@@ -178,8 +188,10 @@ target_link_libraries(DenebThumb PRIVATE deneb_core ole32 shell32 gdi32)
 deneb_runtime(DenebThumb)
 
 # ---------------------------------------------------------------- command line (tests, benchmarks)
-add_executable(deneb-cli src/cli.cpp)
-target_link_libraries(deneb-cli PRIVATE deneb_core ole32 shell32 gdi32)
+# The GPU side of brightness / contrast (renderer.cpp, adjustgpu.cpp) is tested here too: `deneb-cli adjust`.
+add_executable(deneb-cli src/cli.cpp src/renderer.cpp src/adjustgpu.cpp ${SHADER_HEADERS})
+target_include_directories(deneb-cli PRIVATE "${SHADER_OUT}")
+target_link_libraries(deneb-cli PRIVATE deneb_core ole32 shell32 gdi32 d3d11 dxgi)
 target_link_options(deneb-cli PRIVATE /MANIFEST:NO)
 deneb_runtime(deneb-cli)
 

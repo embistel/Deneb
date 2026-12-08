@@ -79,5 +79,9 @@ bool Unzstd(const uint8_t* data, size_t size, Buffer& out, std::string& err);
 bool EncodePng(const Image& img, Buffer& out, std::string& err);
 bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err);
 bool EncodeJph(const Image& img, Buffer& out, std::string& err);  // lossless HTJ2K (OpenJPH)
+// A .jph file around a raw J2K codestream: signature, ftyp 'jph ', jp2h (ihdr + colr), jp2c. Every Deneb .jph
+// writer (OpenJPH and nvJPEG2000 alike) wraps its codestream here.
+void WrapJphBoxes(Buffer& out, uint32_t width, uint32_t height, uint32_t components, uint32_t precision,
+                  const uint8_t* codestream, size_t bytes);
 
 } // namespace deneb

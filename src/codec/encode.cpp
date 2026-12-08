@@ -145,27 +145,30 @@ bool EncodeJph(const Image& img, Buffer& out, std::string& err)
             }
         }
         cs.flush();
-        const size_t csBytes = size_t(mf.tell());
-        // JPH boxes: signature, ftyp 'jph ', jp2h (ihdr + colr), jp2c.
-        std::vector<uint8_t> hdr;
-        auto put32 = [&](uint32_t v) { hdr.push_back(uint8_t(v >> 24)); hdr.push_back(uint8_t(v >> 16)); hdr.push_back(uint8_t(v >> 8)); hdr.push_back(uint8_t(v)); };
-        auto type = [&](const char* t) { hdr.insert(hdr.end(), t, t + 4); };
-        put32(12); type("jP  "); put32(0x0D0A870A);
-        put32(20); type("ftyp"); type("jph "); put32(0); type("jph ");
-        put32(8 + 22 + 15); type("jp2h");
-        put32(22); type("ihdr"); put32(img.height); put32(img.width);
-        hdr.push_back(uint8_t(nc >> 8)); hdr.push_back(uint8_t(nc)); hdr.push_back(uint8_t(bits - 1)); hdr.push_back(7); hdr.push_back(0); hdr.push_back(0);
-        put32(15); type("colr"); hdr.push_back(1); hdr.push_back(0); hdr.push_back(0); put32(nc >= 3 ? 16 : 17);
-        put32(uint32_t(csBytes + 8)); type("jp2c");
-        out.Resize(hdr.size() + csBytes);
-        std::memcpy(out.data(), hdr.data(), hdr.size());
-        std::memcpy(out.data() + hdr.size(), mf.get_data(), csBytes);
+        WrapJphBoxes(out, img.width, img.height, nc, bits, mf.get_data(), size_t(mf.tell()));
         cs.close();
         return true;
     } catch (const std::exception& e) {
         err = std::string("JPH encode: ") + e.what();
         return false;
     }
+}
+
+void WrapJphBoxes(Buffer& out, uint32_t width, uint32_t height, uint32_t components, uint32_t precision,
+                  const uint8_t* codestream, size_t bytes)
+{
+    out.Resize(85 + bytes);  // 12 (signature) + 20 (ftyp) + 8 + 22 + 15 (jp2h) + 8 (jp2c)
+    uint8_t* p = out.data();
+    auto put32 = [&](uint32_t v) { p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v); p += 4; };
+    auto type = [&](const char* t) { std::memcpy(p, t, 4); p += 4; };
+    put32(12); type("jP  "); put32(0x0D0A870A);
+    put32(20); type("ftyp"); type("jph "); put32(0); type("jph ");
+    put32(8 + 22 + 15); type("jp2h");
+    put32(22); type("ihdr"); put32(height); put32(width);
+    *p++ = uint8_t(components >> 8); *p++ = uint8_t(components); *p++ = uint8_t(precision - 1); *p++ = 7; *p++ = 0; *p++ = 0;
+    put32(15); type("colr"); *p++ = 1; *p++ = 0; *p++ = 0; put32(components >= 3 ? 16 : 17);
+    put32(uint32_t(bytes + 8)); type("jp2c");
+    std::memcpy(p, codestream, bytes);
 }
 
 } // namespace deneb

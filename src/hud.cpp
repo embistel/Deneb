@@ -165,6 +165,107 @@ void Hud::Toast(const std::wstring& text, float alpha)
     dc_->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(), brush_.Get());
 }
 
+void Hud::Ink(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
+              DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour)
+{
+    fmt->SetTextAlignment(align);
+    fmt->SetParagraphAlignment(paragraph);
+    const float e = scale_;
+    SetBrush(D2D1::ColorF(0, 0, 0, 0.75f));
+    dc_->DrawText(text.c_str(), UINT32(text.size()), fmt, D2D1::RectF(box.left + e, box.top + e, box.right + e, box.bottom + e), brush_.Get(),
+        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    SetBrush(colour);
+    dc_->DrawText(text.c_str(), UINT32(text.size()), fmt, box, brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, int xStart, int yStart, wchar_t xTag, wchar_t yTag)
+{
+    const float s = scale_;
+    const float l = float(square.left), t = float(square.top), r = float(square.right), b = float(square.bottom);
+    const float cx = (l + r) * 0.5f, cy = (t + b) * 0.5f, half = (r - l) * 0.5f;  // 100 steps from the centre to an edge
+    // Where a value lies on its ruler: the centre is the value the key went down with.
+    auto atX = [cx, half, x0 = xStart](int v) { return cx + float(v - x0) / 100.0f * half; };
+    auto atY = [cy, half, y0 = yStart](int v) { return cy - float(v - y0) / 100.0f * half; };
+    auto snap = [](float p) { return std::floor(p) + 0.5f; };  // a hairline on one pixel column / row
+    const float textH = 17.0f * s, tick = 10.0f * s, minor = 5.0f * s, gap = 4.0f * s, labelW = 34.0f * s, valueW = 44.0f * s;
+    const D2D1_COLOR_F ink(1, 1, 1, 1), soft(1, 1, 1, 0.8f), guide(1, 1, 1, 0.4f);
+    const float mx = snap(atX(xValue)), my = snap(atY(yValue));
+    // Both values sit at the corner of the cursor, inside the square: X one line above its ruler's numbers, Y one
+    // column right of its ruler's numbers.
+    const float numberTop = b - 1.0f - tick - gap - textH;
+    const float valueTop = numberTop - gap - textH;
+    const float numberLeft = l + 1.0f + tick + gap;
+    const float valueLeft = numberLeft + labelW + gap;
+    D2D1_RECT_F xBox = D2D1::RectF(std::max(l + gap, std::min(mx - valueW * 0.5f, r - gap - valueW)), valueTop, 0, valueTop + textH);
+    xBox.right = xBox.left + valueW;
+    D2D1_RECT_F yBox = D2D1::RectF(valueLeft, std::max(t + gap, std::min(my - textH * 0.5f, b - gap - textH)), valueLeft + valueW, 0);
+    yBox.bottom = yBox.top + textH;
+    const auto meets = [](const D2D1_RECT_F& a, const D2D1_RECT_F& q) {
+        return a.left < q.right && q.left < a.right && a.top < q.bottom && q.top < a.bottom;
+    };
+
+    // The square, and a guide from each ruler towards the cursor's position: they stop short of the values.
+    SetBrush(ink);
+    dc_->DrawRectangle(D2D1::RectF(l + 0.5f, t + 0.5f, r - 0.5f, b - 0.5f), brush_.Get(), 1.0f);
+    SetBrush(guide);
+    dc_->DrawLine(D2D1::Point2F(mx, t + 1.0f), D2D1::Point2F(mx, valueTop - gap), brush_.Get(), 1.0f);
+    dc_->DrawLine(D2D1::Point2F(valueLeft + valueW + gap, my), D2D1::Point2F(r - 1.0f, my), brush_.Get(), 1.0f);
+
+    // The rulers: a tick every 10, its number every 50; what lies beyond the square is out of this gesture's reach.
+    SetBrush(soft);
+    for (int v = -100; v <= 100; v += 10) {
+        const bool major = v % 50 == 0;
+        const float x = atX(v), y = atY(v);
+        if (x >= l && x <= r) {
+            const float px = snap(x);
+            dc_->DrawLine(D2D1::Point2F(px, b - 1.0f), D2D1::Point2F(px, b - 1.0f - (major ? tick : minor)), brush_.Get(), 1.0f);
+            if (major) {
+                const D2D1_RECT_F box = D2D1::RectF(px - labelW * 0.5f, numberTop, px + labelW * 0.5f, numberTop + textH);
+                if (!meets(box, yBox)) Ink(SignedText(v), mono_.Get(), box, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, soft);
+            }
+        }
+        if (y >= t && y <= b) {
+            const float py = snap(y);
+            dc_->DrawLine(D2D1::Point2F(l + 1.0f, py), D2D1::Point2F(l + 1.0f + (major ? tick : minor), py), brush_.Get(), 1.0f);
+            if (major) {
+                // Inside the square (the top one would else sit on the top edge).
+                const float top = std::max(t + gap, std::min(py - textH * 0.5f, b - gap - textH));
+                const D2D1_RECT_F box = D2D1::RectF(numberLeft, top, numberLeft + labelW, top + textH);
+                if (!meets(box, xBox)) Ink(SignedText(v), mono_.Get(), box, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, soft);
+            }
+        }
+    }
+
+    // The values, and on each ruler the mark the cursor lines up with (two pixels, on whole pixels).
+    SetBrush(ink);
+    dc_->DrawLine(D2D1::Point2F(mx + 0.5f, b - 1.0f), D2D1::Point2F(mx + 0.5f, b - 1.0f - tick - minor), brush_.Get(), 2.0f);
+    dc_->DrawLine(D2D1::Point2F(l + 1.0f, my + 0.5f), D2D1::Point2F(l + 1.0f + tick + minor, my + 0.5f), brush_.Get(), 2.0f);
+    Ink(std::wstring(1, xTag) + SignedText(xValue), mono_.Get(), xBox, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+    Ink(std::wstring(1, yTag) + SignedText(yValue), mono_.Get(), yBox, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+}
+
+void Hud::AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current)
+{
+    const D2D1_COLOR_F accent(0.45f, 0.85f, 1.0f, current ? 0.95f : 0.55f);
+    SetBrush(accent);
+    dc_->DrawRectangle(D2D1::RectF(x0 + 0.5f, y0 + 0.5f, x1 - 0.5f, y1 - 0.5f), brush_.Get(), current ? 1.5f : 1.0f);
+    if (label.empty()) return;
+    mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    ComPtr<IDWriteTextLayout> layout;
+    const float vw = float(renderer_->Width()), vh = float(renderer_->Height());
+    if (FAILED(dwrite_->CreateTextLayout(label.c_str(), UINT32(label.size()), mono_.Get(), vw, 100, &layout))) return;
+    DWRITE_TEXT_METRICS m{};
+    layout->GetMetrics(&m);
+    // Under the lower-left corner (the selection's own label sits over the upper-left one), or above the region.
+    const float lx = std::clamp(x0 + 3.0f, 2.0f, std::max(2.0f, vw - m.width - 10));
+    const float ly = std::clamp(y1 + m.height + 6 <= vh ? y1 + 4 : y0 - m.height - 5, 2.0f, std::max(2.0f, vh - m.height - 6));
+    SetBrush(D2D1::ColorF(0.04f, 0.05f, 0.06f, 0.85f));
+    dc_->FillRectangle(D2D1::RectF(lx - 4, ly - 2, lx + m.width + 4, ly + m.height + 2), brush_.Get());
+    SetBrush(accent);
+    dc_->DrawTextLayout(D2D1::Point2F(lx, ly), layout.Get(), brush_.Get());
+}
+
 void Hud::Selection(float x0, float y0, float x1, float y1, const std::wstring& label)
 {
     const float vw = float(renderer_->Width()), vh = float(renderer_->Height());

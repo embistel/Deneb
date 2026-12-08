@@ -5,10 +5,13 @@
 //   deneb-cli selftest <dir>                 decode every supported file in a folder
 //   deneb-cli dump <file> <out.raw>          write packed native pixels
 //   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests)
+//   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]... [--crop x,y,w,h]
+//                                            [--cpu|--gpu]  brightness / contrast baked in (CPU reference vs compute shader)
 //   deneb-cli thumb <file> <out.png> [size] [--runs N]  thumbnail via Deneb's code path (N runs: timings)
 //   deneb-cli shellthumb <file> <out.png> [size] thumbnail via Explorer (tests the registered DenebThumb.dll)
 //   deneb-cli frames <file> [outdir] [--loops N]  animation: every composited frame (PNG into outdir), delays,
 //                                                 decode times, memory; checks frame 1 = the still and loop 2 = loop 1
+#include "adjustgpu.h"
 #include "codec/anim.h"
 #include "codec/codec.h"
 #include "color.h"
@@ -394,6 +397,76 @@ int wmain(int argc, wchar_t** argv)
         auto p = Packed(*img);
         if (!WriteWholeFile(argv[3], p.data(), p.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
         PrintInfo(argv[2], *img);
+    } else if (cmd == L"adjust" && argc >= 4) {
+        // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--saturation S] [--temperature T]
+        //   [--roi x0,y0,x1,y1:B,C[,S,T]]... [--crop x,y,w,h] [--cpu | --gpu]: tone / colour balance baked in,
+        //   written as PNG, TIFF or JPH. --cpu is the reference; --gpu (the default) is the compute shader working
+        //   on the image's own GPU textures, and a .jph then comes straight from those buffers.
+        std::string err;
+        ImagePtr img = DecodeFile(argv[2], err, opt);
+        if (!img) { printf("FAIL decode: %s\n", err.c_str()); return 1; }
+        AdjustSet set;
+        int crop[4] = {0, 0, -1, -1};
+        bool forceCpu = false;
+        for (int i = 4; i < argc; ++i) {
+            if (!wcscmp(argv[i], L"--brightness") && i + 1 < argc) set.base.brightness = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--contrast") && i + 1 < argc) set.base.contrast = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--saturation") && i + 1 < argc) set.base.saturation = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) set.base.temperature = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--roi") && i + 1 < argc) {
+                RoiAdjust r;
+                if (!ParseRoiAdjust(argv[++i], img->width, img->height, r)) { printf("FAIL --roi x0,y0,x1,y1:B,C[,S,T]\n"); return 2; }
+                set.rois.push_back(r);
+            } else if (!wcscmp(argv[i], L"--crop") && i + 1 < argc) {
+                if (swscanf(argv[++i], L"%d,%d,%d,%d", &crop[0], &crop[1], &crop[2], &crop[3]) != 4 || crop[0] < 0 || crop[1] < 0 ||
+                    crop[2] <= 0 || crop[3] <= 0 || uint64_t(crop[0]) + crop[2] > img->width || uint64_t(crop[1]) + crop[3] > img->height) {
+                    printf("FAIL --crop x,y,w,h\n");
+                    return 2;
+                }
+            } else if (!wcscmp(argv[i], L"--cpu")) {
+                forceCpu = true;
+            }
+        }
+        if (set.Empty()) { printf("FAIL nothing to adjust\n"); return 2; }
+        const std::wstring out = argv[3], ext = ExtensionOf(out);
+        const uint32_t x = crop[2] > 0 ? uint32_t(crop[0]) : 0, y = crop[2] > 0 ? uint32_t(crop[1]) : 0;
+        const uint32_t w = crop[2] > 0 ? uint32_t(crop[2]) : img->width, h = crop[2] > 0 ? uint32_t(crop[3]) : img->height;
+        Renderer renderer;
+        BakedImage baked;
+        std::string via, derr;
+        bool ok = false;
+        if (!forceCpu) {
+            nvj2k::StartInit();  // the viewer starts it after its first frame; here a .jph may be encoded from GPU memory
+            nvj2k::WaitReady(15000);
+            if (renderer.CreateDevice(derr)) {
+                GpuImagePtr gpu = renderer.Upload(*img, derr);
+                ok = gpu && BakeAdjust(&renderer, gpu.get(), *img, set, 0, 0, img->width, img->height, x, y, w, h, baked, err);
+            }
+        }
+        if (!ok) {  // --cpu, or no Direct3D 11 device
+            if (!forceCpu) printf("(no GPU path: %s) ", derr.empty() ? err.c_str() : derr.c_str());
+            baked.image = CropImage(*img, x, y, w, h);
+            ApplyAdjust(*baked.image, set, int(x), int(y), img->width, img->height);
+            ok = true;
+        }
+        const double applyMs = baked.ms;
+        const double t1 = NowMs();
+        Buffer data;
+        if (ext == L"jph") {
+            ok = EncodeBakedJph(&renderer, baked, *img, data, err, via) && WriteWholeFile(out, data.data(), data.size(), err);
+        } else {
+            ImagePtr result = baked.onGpu ? BakedHostImage(&renderer, baked, *img, err) : baked.image;
+            if (!result) ok = false;
+            else if (ext == L"tif" || ext == L"tiff") ok = EncodeTiff(*result, out, err);
+            else ok = EncodePng(*result, data, err) && WriteWholeFile(out, data.data(), data.size(), err);
+        }
+        if (ok) printf("OK adjust on the %s %.1f ms, write %.1f ms%s%s\n", baked.onGpu ? "GPU" : "CPU", applyMs, NowMs() - t1,
+                       via.empty() ? "" : ", ", via.c_str());
+        else printf("FAIL %s\n", err.c_str());
+        fflush(stdout);
+        // CUDA has been used (nvJPEG2000): its exit teardown is not waited for, as everywhere in this tool.
+        TerminateProcess(GetCurrentProcess(), ok ? 0 : 1);
+        return ok ? 0 : 1;
     } else if (cmd == L"encode" && argc >= 4) {
         std::string err;
         ImagePtr img = DecodeFile(argv[2], err, opt);

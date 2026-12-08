@@ -228,8 +228,13 @@ ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_
     out->format = src.format;
     out->details = Format("crop %ux%u at (%u, %u)", w, h, x, y);
     const size_t pb = src.PixelBytes();
-    for (uint32_t r = 0; r < h; ++r)
-        std::memcpy(out->Row(r), src.Row(y + r) + size_t(x) * pb, size_t(w) * pb);
+    const size_t rowBytes = size_t(w) * pb;
+    if (rowBytes > 0) {
+        ParallelRange(h, 16, [&](size_t y0, size_t y1) {
+            for (size_t r = y0; r < y1; ++r)
+                std::memcpy(out->Row(uint32_t(r)), src.Row(y + uint32_t(r)) + size_t(x) * pb, rowBytes);
+        });
+    }
     return out;
 }
 

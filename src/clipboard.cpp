@@ -1,42 +1,245 @@
 #include "clipboard.h"
 
 #include "codec/codec.h"
+#include "simd.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <type_traits>
 #include <vector>
 
 namespace deneb {
 
+namespace {
+
+// Loads eight contiguous pixels as channel-planar floats (f[0..Ch-1]); reads strictly within [px, px + 8*Ch).
+template <typename T, uint32_t Ch>
+inline void LoadFloats8(const T* px, __m256 (&f)[4])
+{
+    if constexpr (std::is_same_v<T, uint8_t> && Ch == 1) {
+        f[0] = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(px))));
+    } else if constexpr (std::is_same_v<T, uint8_t> && Ch == 2) {
+        const __m128i s = _mm_loadu_si128(reinterpret_cast<const __m128i*>(px));
+        const __m128i kEven = _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, -1, -1, -1, -1, -1, -1, -1, -1);
+        const __m128i kOdd = _mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, -1, -1, -1, -1, -1, -1, -1, -1);
+        f[0] = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_shuffle_epi8(s, kEven)));
+        f[1] = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_shuffle_epi8(s, kOdd)));
+    } else if constexpr (std::is_same_v<T, uint8_t> && Ch == 4) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(px));
+        const __m256i kFF = _mm256_set1_epi32(0xFF);
+        f[0] = _mm256_cvtepi32_ps(_mm256_and_si256(v, kFF));
+        f[1] = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32(v, 8), kFF));
+        f[2] = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32(v, 16), kFF));
+        f[3] = _mm256_cvtepi32_ps(_mm256_srli_epi32(v, 24));
+    } else if constexpr (std::is_same_v<T, uint16_t> && Ch == 1) {
+        f[0] = _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(px))));
+    } else if constexpr (std::is_same_v<T, uint16_t> && Ch == 2) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(px));
+        f[0] = _mm256_cvtepi32_ps(_mm256_and_si256(v, _mm256_set1_epi32(0xFFFF)));
+        f[1] = _mm256_cvtepi32_ps(_mm256_srli_epi32(v, 16));
+    } else if constexpr (std::is_same_v<T, uint16_t> && Ch == 4) {
+        const __m256i kLow = _mm256_set1_epi32(0xFFFF);
+        auto even = [](__m256i x) { return _mm256_permute4x64_epi64(_mm256_shuffle_epi32(x, 0x88), 0x08); };
+        auto odd = [](__m256i x) { return _mm256_permute4x64_epi64(_mm256_shuffle_epi32(x, 0xDD), 0x08); };
+        auto eight = [](__m256i lo, __m256i hi) {
+            return _mm256_inserti128_si256(_mm256_castsi128_si256(_mm256_castsi256_si128(lo)), _mm256_castsi256_si128(hi), 1);
+        };
+        const __m256i s0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(px));
+        const __m256i s1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(px + 16));
+        const __m256i x0 = _mm256_and_si256(s0, kLow), x1 = _mm256_and_si256(s1, kLow);
+        const __m256i y0 = _mm256_srli_epi32(s0, 16), y1 = _mm256_srli_epi32(s1, 16);
+        f[0] = _mm256_cvtepi32_ps(eight(even(x0), even(x1)));
+        f[1] = _mm256_cvtepi32_ps(eight(even(y0), even(y1)));
+        f[2] = _mm256_cvtepi32_ps(eight(odd(x0), odd(x1)));
+        f[3] = _mm256_cvtepi32_ps(eight(odd(y0), odd(y1)));
+    } else if constexpr (std::is_same_v<T, float> && Ch == 1) {
+        f[0] = _mm256_loadu_ps(px);
+    } else if constexpr (std::is_same_v<T, float> && Ch == 2) {
+        const __m256 a = _mm256_loadu_ps(px), b = _mm256_loadu_ps(px + 8);
+        f[0] = _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(_mm256_shuffle_ps(a, b, 0x88)), 0xD8));
+        f[1] = _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(_mm256_shuffle_ps(a, b, 0xDD)), 0xD8));
+    } else if constexpr (std::is_same_v<T, float> && Ch == 4) {
+        const __m256 v0 = _mm256_loadu_ps(px), v1 = _mm256_loadu_ps(px + 8);
+        const __m256 v2 = _mm256_loadu_ps(px + 16), v3 = _mm256_loadu_ps(px + 24);
+        const __m256 r0 = _mm256_permute2f128_ps(v0, v2, 0x20), r1 = _mm256_permute2f128_ps(v0, v2, 0x31);
+        const __m256 r2 = _mm256_permute2f128_ps(v1, v3, 0x20), r3 = _mm256_permute2f128_ps(v1, v3, 0x31);
+        const __m256 t0 = _mm256_unpacklo_ps(r0, r1), t1 = _mm256_unpackhi_ps(r0, r1);
+        const __m256 t2 = _mm256_unpacklo_ps(r2, r3), t3 = _mm256_unpackhi_ps(r2, r3);
+        f[0] = _mm256_shuffle_ps(t0, t2, 0x44);
+        f[1] = _mm256_shuffle_ps(t0, t2, 0xEE);
+        f[2] = _mm256_shuffle_ps(t1, t3, 0x44);
+        f[3] = _mm256_shuffle_ps(t1, t3, 0xEE);
+    }
+}
+
+// Packs eight RGB pixels from 32-bit lanes (low bytes) into strictly 24 output bytes.
+inline void StoreRgb24x8(uint8_t* dst, __m256i r, __m256i g, __m256i b)
+{
+    const __m256i kFF = _mm256_set1_epi32(0xFF);
+    const __m256i kPack24 = _mm256_setr_epi8(
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1,
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
+    const __m256i rgb32 = _mm256_or_si256(_mm256_and_si256(r, kFF),
+        _mm256_or_si256(_mm256_slli_epi32(_mm256_and_si256(g, kFF), 8),
+                        _mm256_slli_epi32(_mm256_and_si256(b, kFF), 16)));
+    const __m256i packed = _mm256_shuffle_epi8(rgb32, kPack24);
+    const __m128i lo = _mm256_castsi256_si128(packed);
+    const __m128i hi = _mm256_extracti128_si256(packed, 1);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm_or_si128(lo, _mm_slli_si128(hi, 12)));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(dst + 16), _mm_srli_si128(hi, 4));
+}
+
+#pragma float_control(precise, on, push)
+#pragma fp_contract(off)
+template <typename T, uint32_t Ch>
+void RenderDisplayRow(const T* src, uint32_t width, uint8_t* dst, const float lo[4], const float inv[4],
+    float alphaMax, int channelMode, bool alpha)
+{
+    const __m256 vZero = _mm256_setzero_ps(), vOne = _mm256_set1_ps(1.0f);
+    const __m256 v255 = _mm256_set1_ps(255.0f), vHalf = _mm256_set1_ps(0.5f);
+    const __m256 vLo[4] = {_mm256_set1_ps(lo[0]), _mm256_set1_ps(lo[1]), _mm256_set1_ps(lo[2]), _mm256_set1_ps(lo[3])};
+    const __m256 vInv[4] = {_mm256_set1_ps(inv[0]), _mm256_set1_ps(inv[1]), _mm256_set1_ps(inv[2]), _mm256_set1_ps(inv[3])};
+    const __m256 vAlphaFixed = _mm256_set1_ps(std::clamp((alphaMax - lo[3]) * inv[3], 0.0f, 1.0f));
+    const bool sameRgbWin = lo[0] == lo[1] && lo[0] == lo[2] && inv[0] == inv[1] && inv[0] == inv[2];
+
+    auto norm = [&](__m256 s, int c) { return simd::Clamp(_mm256_mul_ps(_mm256_sub_ps(s, vLo[c]), vInv[c]), vZero, vOne); };
+    auto quant = [&](__m256 o) { return _mm256_cvttps_epi32(_mm256_add_ps(_mm256_mul_ps(o, v255), vHalf)); };
+
+    uint32_t x = 0;
+    for (; x + 8 <= width; x += 8) {
+        __m256 f[4];
+        LoadFloats8<T, Ch>(src + size_t(x) * Ch, f);
+        __m256 n[4];
+        if constexpr (Ch == 1) {
+            n[0] = norm(f[0], 0);
+            if (sameRgbWin) { n[1] = n[2] = n[0]; }
+            else { n[1] = norm(f[0], 1); n[2] = norm(f[0], 2); }
+            n[3] = vAlphaFixed;
+        } else if constexpr (Ch == 2) {
+            n[0] = norm(f[0], 0);
+            if (sameRgbWin) { n[1] = n[2] = n[0]; }
+            else { n[1] = norm(f[0], 1); n[2] = norm(f[0], 2); }
+            n[3] = norm(f[1], 3);
+        } else {
+            n[0] = norm(f[0], 0);
+            n[1] = norm(f[1], 1);
+            n[2] = norm(f[2], 2);
+            n[3] = norm(f[3], 3);
+        }
+        if (channelMode == 0) {
+            __m256 o0 = n[0], o1 = n[1], o2 = n[2];
+            if (alpha) {
+                const __m256 invA = _mm256_sub_ps(vOne, n[3]);
+                o0 = _mm256_add_ps(_mm256_mul_ps(o0, n[3]), invA);
+                o1 = _mm256_add_ps(_mm256_mul_ps(o1, n[3]), invA);
+                o2 = _mm256_add_ps(_mm256_mul_ps(o2, n[3]), invA);
+            }
+            StoreRgb24x8(dst + size_t(x) * 3, quant(o0), quant(o1), quant(o2));
+        } else {
+            const __m256i q = quant(n[channelMode - 1]);
+            StoreRgb24x8(dst + size_t(x) * 3, q, q, q);
+        }
+    }
+    for (; x < width; ++x) {
+        const T* p = src + size_t(x) * Ch;
+        float n[4];
+        if constexpr (Ch == 1) { n[0] = n[1] = n[2] = float(p[0]); n[3] = alphaMax; }
+        else if constexpr (Ch == 2) { n[0] = n[1] = n[2] = float(p[0]); n[3] = float(p[1]); }
+        else { n[0] = float(p[0]); n[1] = float(p[1]); n[2] = float(p[2]); n[3] = float(p[3]); }
+        for (int c = 0; c < 4; ++c) n[c] = std::clamp((n[c] - lo[c]) * inv[c], 0.0f, 1.0f);
+        float out[3];
+        if (channelMode == 0) {
+            for (int c = 0; c < 3; ++c) out[c] = alpha ? n[c] * n[3] + (1.0f - n[3]) : n[c];
+        } else {
+            out[0] = out[1] = out[2] = n[channelMode - 1];
+        }
+        uint8_t* d = dst + size_t(x) * 3;
+        for (int c = 0; c < 3; ++c) d[c] = uint8_t(out[c] * 255.0f + 0.5f);
+    }
+}
+#pragma float_control(pop)
+
+template <typename T>
+void DispatchDisplayRow(const Image& img, const uint8_t* row, uint8_t* dst, const float lo[4], const float inv[4],
+    float alphaMax, int channelMode, bool alpha)
+{
+    const T* src = reinterpret_cast<const T*>(row);
+    switch (img.channels) {
+    case 1: RenderDisplayRow<T, 1>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha); break;
+    case 2: RenderDisplayRow<T, 2>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha); break;
+    default: RenderDisplayRow<T, 4>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha); break;
+    }
+}
+
+}  // namespace
+
 void RenderDisplay8(const Image& img, const ViewState& v, std::vector<uint8_t>& rgb)
 {
     rgb.resize(size_t(img.width) * img.height * 3);
-    const uint32_t ch = img.channels;
+    if (img.width == 0 || img.height == 0 || img.pixels.empty()) return;
     float inv[4];
     for (int c = 0; c < 4; ++c) {
-        float r = v.hi[c] - v.lo[c];
+        const float r = v.hi[c] - v.lo[c];
         inv[c] = std::fabs(r) > 1e-20f ? 1.0f / r : 1e20f;
     }
     const float alphaMax = float(img.NominalMax());
+    const bool alpha = img.srcChannels == 2 || img.srcChannels == 4;
+    const size_t dstRowBytes = size_t(img.width) * 3;
     ParallelRange(img.height, 16, [&](size_t y0, size_t y1) {
-        for (size_t y = y0; y < y1; ++y)
-            for (uint32_t x = 0; x < img.width; ++x) {
-                float s[4];
-                for (uint32_t c = 0; c < 4; ++c) s[c] = c < ch ? float(img.Sample(x, uint32_t(y), c)) : 0;
-                float n[4];
-                if (ch == 1) { n[0] = n[1] = n[2] = s[0]; n[3] = alphaMax; }
-                else if (ch == 2) { n[0] = n[1] = n[2] = s[0]; n[3] = s[1]; }
-                else { n[0] = s[0]; n[1] = s[1]; n[2] = s[2]; n[3] = s[3]; }
-                for (int c = 0; c < 4; ++c) n[c] = std::clamp((n[c] - v.lo[c]) * inv[c], 0.0f, 1.0f);
-                float out[3];
-                if (v.channelMode == 0) {
-                    const bool alpha = img.srcChannels == 2 || img.srcChannels == 4;
-                    for (int c = 0; c < 3; ++c) out[c] = alpha ? n[c] * n[3] + (1 - n[3]) : n[c];  // over white
-                } else {
-                    out[0] = out[1] = out[2] = n[v.channelMode - 1];
-                }
-                uint8_t* d = rgb.data() + (y * img.width + x) * 3;
-                for (int c = 0; c < 3; ++c) d[c] = uint8_t(out[c] * 255.0f + 0.5f);
+        for (size_t y = y0; y < y1; ++y) {
+            const uint8_t* row = img.Row(uint32_t(y));
+            uint8_t* dst = rgb.data() + y * dstRowBytes;
+            switch (img.type) {
+            case PixelType::U8:  DispatchDisplayRow<uint8_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha); break;
+            case PixelType::U16: DispatchDisplayRow<uint16_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha); break;
+            case PixelType::F32: DispatchDisplayRow<float>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha); break;
             }
+        }
+    });
+}
+
+void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bits)
+{
+    if (width == 0 || height == 0) return;
+    const size_t srcPitch = size_t(width) * 3;
+    const size_t dstPitch = (srcPitch + 3) & ~size_t(3);
+    const size_t pad = dstPitch - srcPitch;
+    // 16 RGB pixels = 48 bytes -> three 16-byte chunks with R and B swapped in place.
+    const __m128i mA0 = _mm_setr_epi8(2, 1, 0, 5, 4, 3, 8, 7, 6, 11, 10, 9, 14, 13, 12, -1);
+    const __m128i mB0 = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1);
+    const __m128i mA1 = _mm_setr_epi8(-1, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mB1 = _mm_setr_epi8(0, -1, 4, 3, 2, 7, 6, 5, 10, 9, 8, 13, 12, 11, -1, 15);
+    const __m128i mC1 = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, -1);
+    const __m128i mB2 = _mm_setr_epi8(14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    const __m128i mC2 = _mm_setr_epi8(-1, 3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10, 15, 14, 13);
+
+    ParallelRange(height, 16, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            const uint8_t* s = rgb + size_t(height - 1 - y) * srcPitch;
+            uint8_t* d = bits + y * dstPitch;
+            uint32_t x = 0;
+            for (; x + 16 <= width; x += 16) {
+                const uint8_t* sp = s + size_t(x) * 3;
+                uint8_t* dp = d + size_t(x) * 3;
+                const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp));
+                const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp + 16));
+                const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp + 32));
+                const __m128i o0 = _mm_or_si128(_mm_shuffle_epi8(a, mA0), _mm_shuffle_epi8(b, mB0));
+                const __m128i o1 = _mm_or_si128(_mm_or_si128(_mm_shuffle_epi8(a, mA1), _mm_shuffle_epi8(b, mB1)),
+                                                _mm_shuffle_epi8(c, mC1));
+                const __m128i o2 = _mm_or_si128(_mm_shuffle_epi8(b, mB2), _mm_shuffle_epi8(c, mC2));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dp), o0);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dp + 16), o1);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dp + 32), o2);
+            }
+            for (; x < width; ++x) {
+                d[size_t(x) * 3] = s[size_t(x) * 3 + 2];
+                d[size_t(x) * 3 + 1] = s[size_t(x) * 3 + 1];
+                d[size_t(x) * 3 + 2] = s[size_t(x) * 3];
+            }
+            if (pad) std::memset(d + srcPitch, 0, pad);
+        }
     });
 }
 
@@ -59,13 +262,7 @@ bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::strin
         bih.biCompression = BI_RGB;
         bih.biSizeImage = DWORD(pitch * img.height);
         std::memcpy(p, &bih, sizeof(bih));
-        uint8_t* bits = p + sizeof(bih);
-        for (uint32_t y = 0; y < img.height; ++y) {
-            const uint8_t* s = rgb.data() + size_t(img.height - 1 - y) * img.width * 3;
-            uint8_t* d = bits + size_t(y) * pitch;
-            for (uint32_t x = 0; x < img.width; ++x) { d[x * 3] = s[x * 3 + 2]; d[x * 3 + 1] = s[x * 3 + 1]; d[x * 3 + 2] = s[x * 3]; }
-            std::memset(d + size_t(img.width) * 3, 0, pitch - size_t(img.width) * 3);
-        }
+        FillDib24(rgb.data(), img.width, img.height, p + sizeof(bih));
         GlobalUnlock(hDib);
     }
     HGLOBAL hPng = nullptr;

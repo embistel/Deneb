@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <thread>
 
 namespace deneb {
@@ -88,8 +89,12 @@ const wchar_t* kHelp =
     L"S                            zoom filter: smooth / nearest neighbour\n"
     L"                             (zoomed in: only with the grid off)\n"
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
-    L"Ctrl+X / Ctrl+Z              crop to ROI / undo crop\n"
+    L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
     L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH)\n"
+    L"B (held) + mouse             brightness up/down, contrast right/left\n"
+    L"N (held) + mouse             colour temperature up/down, saturation right/left\n"
+    L"                             (of the ROI when one is selected)\n"
+    L"Ctrl+Y / Ctrl+R              redo / clear tone and colour adjustments\n"
     L"Ctrl+Shift+C                 copy file path\n"
     L"Ctrl+O / drop file           open        F5  reload\n"
     L"Delete                       move the file to the Recycle Bin\n"
@@ -144,6 +149,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     showStatus_ = settings_.statusPanel;
     background_ = settings_.background;
     wheelStep_ = settings_.wheelStep;
+    if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
@@ -195,7 +201,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     GdiFlush();
     firstPaintMs_ = MsSinceProcessStart();
     Log("first paint at %.1f ms (%s)", firstPaintMs_, swapReady_ ? "GPU" : "GDI");
-    if (shot_.out.empty()) {  // automated shots never take the keyboard focus (keys typed elsewhere would land here)
+    if (shot_.out.empty() && !shot_.noActivate) {  // automated shots and --no-activate never take the keyboard focus (keys typed elsewhere would land here)
         SetForegroundWindow(hwnd_);
         SetActiveWindow(hwnd_);
     }
@@ -266,7 +272,7 @@ void App::GdiPaint()
     const int w = clientW_, h = clientH_;
     if (w > 0 && h > 0) {
         const uint32_t bg = BackgroundColor(background_);
-        if (image_) RenderViewBGRA(*image_, view_, w, h, bg, gdiBuffer_);
+        if (image_) RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_);
         else gdiBuffer_.assign(size_t(w) * h, bg);
         BITMAPINFO bi{};
         bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -372,6 +378,13 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     shownIsPreview_ = preview;
     original_.reset();
     originalGpu_.reset();
+    cropX_ = cropY_ = 0;
+    cropWasLast_ = false;
+    if (!preview && !savedOver_.empty() && !_wcsicmp(e->path.c_str(), savedOver_.c_str())) {
+        // Just saved over itself with its brightness / contrast: they are in the file, this image has them.
+        adjusts_.erase(ToLower(savedOver_));
+        savedOver_.clear();
+    }
     const ImagePtr img = preview ? e->preview : e->image;
     const GpuImagePtr gpu = preview ? e->previewGpu : e->gpu;  // may still be uploading: Render() asks for it
     if (img) {
@@ -805,6 +818,7 @@ void App::CopySelection()
     ImagePtr img = SelectionImage();
     if (!img) return;
     std::string err;
+    if (HasAdjustment() && !(img = OutputImage(img, err))) { Toast(L"Copy failed: " + W(err), 3000); return; }
     if (CopyToClipboard(hwnd_, *img, view_, err)) {
         std::wstring what = img->type == PixelType::U16 ? L"bitmap + 16-bit PNG" : img->type == PixelType::F32 ? L"bitmap" : L"bitmap + PNG";
         Toast(L"Copied " + std::to_wstring(img->width) + L"×" + std::to_wstring(img->height) + L" (" + what + L")");
@@ -829,6 +843,9 @@ void App::CropToSelection()
     image_ = crop;
     gpu_ = gpu;
     hasRoi_ = false;
+    cropX_ += roiX0_;      // regions of brightness / contrast are kept relative to the uncropped file
+    cropY_ += roiY0_;
+    cropWasLast_ = true;
     autoFit_ = true;
     AutoFit(true);
     ResetLevels();
@@ -845,6 +862,8 @@ void App::UndoCrop()
     original_.reset();
     originalGpu_.reset();
     hasRoi_ = false;
+    cropX_ = cropY_ = 0;
+    cropWasLast_ = false;
     autoFit_ = true;
     AutoFit(false);
     ResetLevels();
@@ -885,21 +904,94 @@ void App::SaveAs()
         if (SUCCEEDED(dlg->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &out))) {
             std::wstring path = out;
             CoTaskMemFree(out);
-            std::wstring ext = ExtensionOf(path);
             std::string err;
-            bool ok = false;
-            if (ext == L"tif" || ext == L"tiff" || (ext != L"png" && ext != L"jph" && typeIndex == 2)) {
-                ok = EncodeTiff(*img, path, err);
-            } else {
-                Buffer data;
-                ok = (ext == L"jph" || (ext != L"png" && typeIndex == 3)) ? EncodeJph(*img, data, err) : EncodePng(*img, data, err);
-                if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
-            }
-            Toast(ok ? L"Saved " + FileNameOf(path) : L"Save failed: " + W(err), 2500);
+            std::wstring note;
+            const bool ok = WriteOutput(path, typeIndex, img, err, note);
+            Toast(ok ? L"Saved " + FileNameOf(path) + note : L"Save failed: " + W(err), ok ? 2800 : 4000);
         }
         if (item) item->Release();
     }
     dlg->Release();
+}
+
+bool App::HasAdjustment() const
+{
+    const FileAdjust* fa = AdjustOf(ShownPath());
+    return fa && !fa->set.Empty();
+}
+
+// raw (SelectionImage(): the selection, or the whole image) with the file's brightness / contrast baked in.
+bool App::BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err)
+{
+    const FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa) return false;
+    const uint32_t x = hasRoi_ ? uint32_t(std::max(0, roiX0_)) : 0, y = hasRoi_ ? uint32_t(std::max(0, roiY0_)) : 0;
+    return BakeAdjust(swapReady_ ? &renderer_ : nullptr, swapReady_ ? gpu_.get() : nullptr, *image_, fa->set, cropX_, cropY_, SourceWidth(),
+                       SourceHeight(), x, y, raw->width, raw->height, baked, err);
+}
+
+// What Save and Copy write out: the pixels of raw as displayed, brightness / contrast included (raw itself
+// when there are none). Nullptr with err.
+ImagePtr App::OutputImage(const ImagePtr& raw, std::string& err)
+{
+    if (!HasAdjustment()) return raw;
+    if (!BakeForOutput(raw, baked_, err)) return nullptr;
+    return BakedHostImage(swapReady_ ? &renderer_ : nullptr, baked_, *raw, err);
+}
+
+bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note)
+{
+    note.clear();
+    const std::wstring ext = ExtensionOf(path);
+    const bool tiff = ext == L"tif" || ext == L"tiff" || (ext != L"png" && ext != L"jph" && typeIndex == 2);
+    const bool jph = !tiff && (ext == L"jph" || (ext != L"png" && typeIndex == 3));
+    const bool adjusted = HasAdjustment();
+    Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
+    bool ok = false;
+    Buffer data;
+    if (jph) {
+        std::string via;
+        // Encoding .jph on the GPU needs nvJPEG2000 up. It starts with the first JPEG 2000 file; with the GPU
+        // codec on, saving one is as good a moment (never when the codec is off: CUDA then never starts).
+        if (settings_.gpuDecode && swapReady_) {
+            nvj2k::StartInit();
+            nvj2k::WaitReady(3000);
+        }
+        if (adjusted) {
+            ok = BakeForOutput(raw, baked_, err) && EncodeBakedJph(renderer, baked_, *raw, data, err, via);
+            if (ok) note = L"  \u00B7  brightness / contrast applied, " + W(via);
+        } else {
+            baked_.image = raw;
+            baked_.onGpu = false;
+            baked_.planes.count = 0;
+            ok = EncodeBakedJph(renderer, baked_, *raw, data, err, via);
+        }
+        if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
+    } else {
+        ImagePtr out = raw;
+        if (adjusted && !(out = OutputImage(raw, err))) ok = false;
+        else if (tiff) ok = EncodeTiff(*out, path, err);
+        else {
+            ok = EncodePng(*out, data, err);
+            if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
+        }
+        if (ok && adjusted) note = L"  \u00B7  brightness / contrast applied";
+    }
+    if (!ok) return false;
+    if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
+        if (adjusted) {
+            // The adjustment is in the file now. Read it again, and stop applying it the moment the new image is
+            // on screen; until then the old one stays as it was, so nothing flickers.
+            savedOver_ = path;
+            StopAnimation();
+            loader_.Evict(currentPath_);
+            shown_.reset();
+            loader_.Request({currentPath_});
+        }
+    } else {
+        adjusts_.erase(ToLower(path));  // another file that had been adjusted earlier in this session
+    }
+    return true;
 }
 
 void App::OpenDialog()
@@ -968,6 +1060,8 @@ void App::DeleteCurrent()
     }
     deleteSeq_ = scanSeq_;  // folder lists read before now may still hold the file
     loader_.Evict(path);
+    adjusts_.erase(ToLower(path));
+    if (_wcsicmp(path.c_str(), savedOver_.c_str()) == 0) savedOver_.clear();
     hasRoi_ = false;
     int at = FindPath(files_, path);
     if (at >= 0) files_.erase(files_.begin() + at);
@@ -1030,6 +1124,188 @@ void App::Toast(const std::wstring& text, double ms)
     Invalidate();
 }
 
+// ---------------------------------------------------------------------------------------------- brightness / contrast
+App::FileAdjust* App::AdjustOf(const std::wstring& path)
+{
+    const auto it = adjusts_.find(ToLower(path));
+    return it == adjusts_.end() ? nullptr : &it->second;
+}
+
+const App::FileAdjust* App::AdjustOf(const std::wstring& path) const
+{
+    const auto it = adjusts_.find(ToLower(path));
+    return it == adjusts_.end() ? nullptr : &it->second;
+}
+
+std::wstring App::AdjustSummary() const  // status panel: "Adj B+12 C-5 \u00B7 2 ROI"
+{
+    const FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa || fa->set.Empty()) return {};
+    std::wstring s = fa->set.base.IsIdentity() ? std::wstring(L"Adj ") : L"Adj " + AdjustText(fa->set.base);
+    if (!fa->set.rois.empty()) {
+        if (!fa->set.base.IsIdentity()) s += L" \u00B7 ";
+        s += std::to_wstring(fa->set.rois.size()) + L" ROI";
+    }
+    return s + L"   ";
+}
+
+RECT App::AdjustSquare() const
+{
+    const int side = std::max(40, std::min(clientW_, clientH_) / 2);
+    return RECT{(clientW_ - side) / 2, (clientH_ - side) / 2, (clientW_ - side) / 2 + side, (clientH_ - side) / 2 + side};
+}
+
+void App::StartAdjust(AdjustMode mode)
+{
+    // The selection is the target when there is one, else the whole image. A region adjusted before continues
+    // with its values (it now follows the new selection); elsewhere a region starts from the image's own
+    // adjustment, so nothing jumps the moment B or N goes down.
+    if (Adjusting() || !image_ || Preview() || panning_ || selecting_ || ShownPath().empty() || !savedOver_.empty()) return;
+    if (mode == AdjustMode::Color && image_->srcChannels < 3) {
+        Toast(L"Color balance applies to RGB images", 1500);
+        return;
+    }
+    FileAdjust& fa = adjusts_[ToLower(ShownPath())];
+    AdjustSet& set = fa.set;
+    RoiAdjust sel;
+    int found = -1;
+    if (hasRoi_) {
+        const double w = SourceWidth(), h = SourceHeight();
+        if (!w || !h) return;
+        sel.x0 = float((cropX_ + roiX0_) / w);
+        sel.y0 = float((cropY_ + roiY0_) / h);
+        sel.x1 = float((cropX_ + roiX1_) / w);
+        sel.y1 = float((cropY_ + roiY1_) / h);
+        const float mx = (sel.x0 + sel.x1) * 0.5f, my = (sel.y0 + sel.y1) * 0.5f;
+        for (size_t i = 0; i < set.rois.size(); ++i)
+            if (mx >= set.rois[i].x0 && mx < set.rois[i].x1 && my >= set.rois[i].y0 && my < set.rois[i].y1) found = int(i);
+        if (found < 0 && set.rois.size() >= kMaxRoiAdjust) { Toast(L"Up to 16 adjusted regions (Ctrl+R clears them)", 1800); return; }
+    }
+    adjustBefore_ = set;
+    adjustStart_ = set.base;
+    adjustIndex_ = -1;
+    if (hasRoi_) {
+        if (found >= 0) {  // adjusted before: it goes on from its values and now follows this selection
+            adjustIndex_ = found;
+            adjustStart_ = set.rois[size_t(found)].adj;
+            set.rois[size_t(found)] = RoiAdjust{sel.x0, sel.y0, sel.x1, sel.y1, adjustStart_};
+        } else {
+            adjustIndex_ = int(set.rois.size());
+            set.rois.push_back(RoiAdjust{sel.x0, sel.y0, sel.x1, sel.y1, adjustStart_});
+        }
+    }
+    adjustMode_ = mode;
+    // The square with its rulers comes up in the middle of the window and the cursor starts at its centre:
+    // Tone (B): up = brighter, right = more contrast; Color (N): up = warmer, right = more saturated.
+    adjustSquare_ = AdjustSquare();
+    POINT c{(adjustSquare_.left + adjustSquare_.right) / 2, (adjustSquare_.top + adjustSquare_.bottom) / 2};
+    ClientToScreen(hwnd_, &c);
+    SetCursorPos(c.x, c.y);
+    SetCapture(hwnd_);
+    Invalidate();
+}
+
+void App::MoveAdjust(int x, int y)
+{
+    // The rulers: the centre holds the values the key went down with and an edge is 100 steps away; half a step
+    // either way round is still "not moved".
+    const double half = double(adjustSquare_.right - adjustSquare_.left) * 0.5;
+    const double cx = (adjustSquare_.left + adjustSquare_.right) * 0.5, cy = (adjustSquare_.top + adjustSquare_.bottom) * 0.5;
+    const int dx = int(std::lround((x - cx) / half * 100.0)), dy = int(std::lround((cy - y) / half * 100.0));
+    Adjust a = adjustStart_;
+    if (adjustMode_ == AdjustMode::Color) {
+        a.saturation = std::clamp(adjustStart_.saturation + dx, -100, 100);
+        a.temperature = std::clamp(adjustStart_.temperature + dy, -100, 100);
+    } else {
+        a.contrast = std::clamp(adjustStart_.contrast + dx, -100, 100);
+        a.brightness = std::clamp(adjustStart_.brightness + dy, -100, 100);
+    }
+    FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa) return;
+    if (adjustIndex_ < 0) fa->set.base = a;
+    else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
+    Invalidate();
+}
+
+// End of the gesture (key released, capture or focus lost). cancel: Esc, the image goes back to what it was.
+void App::EndAdjust(bool cancel)
+{
+    if (!Adjusting()) return;
+    adjustMode_ = AdjustMode::None;
+    const std::wstring path = ShownPath(), key = ToLower(path);
+    const auto it = adjusts_.find(key);
+    if (it != adjusts_.end()) {
+        AdjustSet& set = it->second.set;
+        if (cancel) {
+            set = adjustBefore_;
+        } else {
+            const Adjust now = adjustIndex_ >= 0 && size_t(adjustIndex_) < set.rois.size() ? set.rois[size_t(adjustIndex_)].adj : set.base;
+            if (now == adjustStart_) set = adjustBefore_;  // key tapped without moving: nothing happened
+            else {
+                it->second.history.Record(adjustBefore_, set);
+                cropWasLast_ = false;
+            }
+        }
+        if (set.Empty() && !it->second.history.CanUndo() && !it->second.history.CanRedo()) adjusts_.erase(it);
+    }
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    Invalidate();
+}
+
+// Ctrl+Z: the last adjustment, or the crop when it was the last thing done (or no adjustment can be undone).
+void App::UndoAdjust()
+{
+    FileAdjust* fa = AdjustOf(ShownPath());
+    const bool hasStep = fa && fa->history.CanUndo();
+    if (original_ && (cropWasLast_ || !hasStep)) { UndoCrop(); return; }
+    if (hasStep && fa->history.Undo(fa->set)) {
+        cropWasLast_ = false;
+        Invalidate();
+    }
+}
+
+void App::RedoAdjust()
+{
+    FileAdjust* fa = AdjustOf(ShownPath());
+    if (fa && fa->history.Redo(fa->set)) {
+        cropWasLast_ = false;
+        Invalidate();
+    }
+}
+
+// All Clear: every adjustment of the file, as one undoable step.
+void App::ClearAdjust()
+{
+    FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa || fa->set.Empty()) return;
+    const AdjustSet before = fa->set;
+    fa->set = AdjustSet{};
+    fa->history.Record(before, fa->set);
+    cropWasLast_ = false;
+    Toast(L"Adjustments cleared (Ctrl+Z to undo)", 1500);
+    Invalidate();
+}
+
+// The image for the CPU (GDI) display, which has no shader: the adjustment is baked into a copy, made again
+// only when the image or its adjustment changes. The GPU display never calls this.
+const Image* App::GdiImage()
+{
+    const FileAdjust* fa = AdjustOf(ShownPath());
+    if (!image_ || !fa || fa->set.Empty()) return image_.get();
+    if (gdiAdjustedFor_.lock() != image_ || !(gdiAdjustedSet_ == fa->set)) {
+        gdiAdjusted_ = CropImage(*image_, 0, 0, image_->width, image_->height);
+        if (gdiAdjusted_) {
+            gdiAdjusted_->scale = image_->scale;  // a preview stays one (it is drawn at view_.zoom * scale)
+            gdiAdjusted_->fullWidth = image_->fullWidth;
+            gdiAdjusted_->fullHeight = image_->fullHeight;
+            ApplyAdjust(*gdiAdjusted_, fa->set, cropX_, cropY_, SourceWidth(), SourceHeight());
+        }
+        gdiAdjustedFor_ = image_;
+        gdiAdjustedSet_ = fa->set;
+    }
+    return gdiAdjusted_ ? gdiAdjusted_.get() : image_.get();
+}
+
 // ---------------------------------------------------------------------------------------------- HUD text
 std::wstring App::StatusLeft() const
 {
@@ -1074,7 +1350,8 @@ std::wstring App::StatusRight() const
         }
         s += L"   ";
     }
-    if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"×" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
+    s += AdjustSummary();
+    if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"\u00D7" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
     static const wchar_t* kCh[] = {L"", L"[R] ", L"[G] ", L"[B] ", L"[A] "};
     s += kCh[std::min(view_.channelMode, 4u)];
     if (levelsMode_ == 1 || (image_ && image_->type == PixelType::F32)) {
@@ -1136,11 +1413,22 @@ std::wstring App::InfoText() const
         }
         swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], levelsMode_ ? L"auto" : L"full bit depth");
         s += buf;
+        if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && !fa->set.Empty()) {
+            const AdjustSet& set = fa->set;
+            s += L"Adjust    " + (set.base.IsIdentity() ? std::wstring(L"image unchanged") : L"image " + AdjustText(set.base)) +
+                 L"   (B + mouse, Ctrl+Z undo, Ctrl+R clear)\n";
+            for (size_t i = 0; i < set.rois.size(); ++i) {
+                const int x0 = int(std::floor(set.rois[i].x0 * SourceWidth() + 0.5)), y0 = int(std::floor(set.rois[i].y0 * SourceHeight() + 0.5));
+                const int x1 = int(std::floor(set.rois[i].x1 * SourceWidth() + 0.5)), y1 = int(std::floor(set.rois[i].y1 * SourceHeight() + 0.5));
+                swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, AdjustText(set.rois[i].adj).c_str());
+                s += buf;
+            }
+        }
     }
     swprintf(buf, 512, L"GPU       %hs\n", renderer_.AdapterName().c_str());
     s += buf;
     if (!settings_.gpuDecode) {
-        s += L"J2K GPU   off (Config > GPU decode)\n";
+        s += L"J2K GPU   off (Config > GPU codec)\n";
     } else {
         s += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
         if (const std::string load = gpuload::StatusText(); !load.empty()) s += L"J2K load  " + W(load) + L"\n";
@@ -1159,15 +1447,57 @@ bool App::TakeShot()
     if (!image_ || image_->IsPreview() || !shown_ || !shown_->done) return false;
     static bool applied = false;
     if (!applied) {
+        if (!shot_.saveAs.empty() && !gpu_) return false;  // the save bakes in on the GPU: wait for its copy of the image
         applied = true;
         view_.channelMode = shot_.channel;
         levelsMode_ = shot_.autoLevels ? 1 : 0;
         ResetLevels();
         showInfo_ = shot_.info;
         showHelp_ = shot_.help;
+        if (shot_.crop[2] > 0) {  // as right-drag + C: what follows speaks of the crop
+            hasRoi_ = true;
+            roiX0_ = shot_.crop[0]; roiY0_ = shot_.crop[1];
+            roiX1_ = roiX0_ + shot_.crop[2]; roiY1_ = roiY0_ + shot_.crop[3];
+            CropToSelection();
+        }
         if (shot_.roi[0] >= 0) {
             hasRoi_ = true;
             roiX0_ = shot_.roi[0]; roiY0_ = shot_.roi[1]; roiX1_ = shot_.roi[2]; roiY1_ = shot_.roi[3];
+        }
+        // The rectangles of the options are pixels of the image on screen; an adjustment keeps them relative to the
+        // uncropped file, as the gesture does.
+        const auto region = [&](int x0, int y0, int x1, int y1, const Adjust& a) {
+            const double w = SourceWidth(), h = SourceHeight();
+            return RoiAdjust{float((cropX_ + x0) / w), float((cropY_ + y0) / h), float((cropX_ + x1) / w), float((cropY_ + y1) / h), a};
+        };
+        if (shot_.hasAdjust || !shot_.roiAdjusts.empty() || shot_.adjustOverlay) {
+            FileAdjust& fa = adjusts_[ToLower(currentPath_)];
+            if (shot_.hasAdjust) {
+                const Adjust adj{shot_.adjust[0], shot_.adjust[1], shot_.adjust[2], shot_.adjust[3]};
+                if (shot_.roi[0] >= 0)  // --adjust / --color with --roi: the adjustment of that region
+                    fa.set.rois.push_back(region(roiX0_, roiY0_, roiX1_, roiY1_, adj));
+                else fa.set.base = adj;
+            }
+            for (const std::wstring& spec : shot_.roiAdjusts) {
+                RoiAdjust r;
+                if (ParseRoiAdjust(spec, image_->width, image_->height, r)) {
+                    const auto px = [&](float n, uint32_t size) { return int(n * size + 0.5f); };
+                    fa.set.rois.push_back(region(px(r.x0, image_->width), px(r.y0, image_->height),
+                                                px(r.x1, image_->width), px(r.y1, image_->height), r.adj));
+                }
+            }
+            if (shot_.adjustOverlay) {  // the square and rulers as they look while B or N is held
+                adjustMode_ = shot_.colorOverlay ? AdjustMode::Color : AdjustMode::Tone;
+                adjustSquare_ = AdjustSquare();
+                adjustStart_ = Adjust{shot_.adjustStart[0], shot_.adjustStart[1], shot_.adjustStart[2], shot_.adjustStart[3]};
+                adjustIndex_ = shot_.adjustOverlayRegion ? int(fa.set.rois.size()) - 1 : -1;
+            }
+        }
+        if (!shot_.saveAs.empty()) {
+            std::string err;
+            std::wstring note;
+            const bool ok = WriteOutput(shot_.saveAs, 0, SelectionImage(), err, note);
+            Log("shot save %s: %s%s", WideToUtf8(shot_.saveAs).c_str(), ok ? "saved" : err.c_str(), WideToUtf8(note).c_str());
         }
         if (shot_.zoom > 0) {
             const double cx = shot_.cx >= 0 ? shot_.cx : image_->width * 0.5, cy = shot_.cy >= 0 ? shot_.cy : image_->height * 0.5;
@@ -1198,13 +1528,31 @@ void App::UpdateOutput()
 
 void App::Render()
 {
-    const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot();
     if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
+    // (savedOver_: the shot waits until a file saved over itself is back on screen)
+    const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot() && savedOver_.empty();
     UpdateOutput();
     const uint32_t bg = BackgroundColor(background_);
     renderer_.BeginFrame(float((bg >> 16) & 0xFF) / 255, float((bg >> 8) & 0xFF) / 255, float(bg & 0xFF) / 255);
-    if (image_ && gpu_) renderer_.DrawImage(*gpu_, *image_, view_);
+    // Brightness / contrast of the file on screen, if any: applied by the image shader (what a save bakes in).
+    const FileAdjust* adjustFile = AdjustOf(ShownPath());
+    AdjustConstants adjustConstants;
+    const AdjustConstants* adjust = nullptr;
+    if (adjustFile && image_ &&
+        FillAdjustConstants(adjustConstants, adjustFile->set, *image_, SourceWidth(), SourceHeight(), cropX_, cropY_))
+        adjust = &adjustConstants;
+    if (image_ && gpu_) renderer_.DrawImage(*gpu_, *image_, view_, adjust);
     if (hud_.Begin()) {
+        // While B or N is held, every adjusted region of the file is outlined; the one being adjusted stands out.
+        if (Adjusting() && adjustFile && image_) {
+            for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
+                int p[4];
+                if (!RoiPixelRect(adjustFile->set.rois[i], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, p)) continue;
+                hud_.AdjustRegion(float(view_.originX + p[0] * view_.zoom), float(view_.originY + p[1] * view_.zoom),
+                                  float(view_.originX + p[2] * view_.zoom), float(view_.originY + p[3] * view_.zoom),
+                                  AdjustText(adjustFile->set.rois[i].adj), int(i) == adjustIndex_);
+            }
+        }
         if (hasRoi_ && image_) {
             const float x0 = float(view_.originX + roiX0_ * view_.zoom), y0 = float(view_.originY + roiY0_ * view_.zoom);
             const float x1 = float(view_.originX + roiX1_ * view_.zoom), y1 = float(view_.originY + roiY1_ * view_.zoom);
@@ -1222,6 +1570,14 @@ void App::Render()
         if (showStatus_) hud_.StatusBar(StatusLeft(), StatusRight());
         if (showInfo_) hud_.Panel(InfoText(), 0, true);
         if (showHelp_) hud_.Panel(kHelp, 2, true);
+        if (Adjusting() && adjustFile) {
+            const std::vector<RoiAdjust>& rois = adjustFile->set.rois;
+            const Adjust a = adjustIndex_ >= 0 && size_t(adjustIndex_) < rois.size() ? rois[size_t(adjustIndex_)].adj : adjustFile->set.base;
+            if (adjustMode_ == AdjustMode::Color)
+                hud_.AdjustOverlay(adjustSquare_, a.saturation, a.temperature, adjustStart_.saturation, adjustStart_.temperature, L'S', L'T');
+            else
+                hud_.AdjustOverlay(adjustSquare_, a.contrast, a.brightness, adjustStart_.contrast, adjustStart_.brightness, L'C', L'B');
+        }
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
         hud_.End();
@@ -1233,7 +1589,7 @@ void App::Render()
         if (shot_.gdi) {
             // The CPU (first-frame) renderer instead of the GPU frame: image only, no overlay.
             const double t0 = NowMs();
-            RenderViewBGRA(*image_, view_, clientW_, clientH_, bg, gdiBuffer_);
+            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_);
             Log("gdi frame %dx%d: %.1f ms", clientW_, clientH_, NowMs() - t0);
             w = UINT(clientW_);
             h = UINT(clientH_);
@@ -1291,7 +1647,9 @@ void App::OnKey(WPARAM vk)
                   } else CopySelection();
                   return;
         case 'X': CropToSelection(); return;
-        case 'Z': UndoCrop(); return;
+        case 'Z': UndoAdjust(); return;
+        case 'Y': RedoAdjust(); return;
+        case 'R': ClearAdjust(); return;
         case 'S': SaveAs(); return;
         case 'O': OpenDialog(); return;
         case 'W': PostMessageW(hwnd_, WM_CLOSE, 0, 0); return;
@@ -1428,7 +1786,8 @@ void App::SetGpuDecode(bool on)
     loader_.SetGpuDecode(on);
     Remember(L"gpu-decode");
     if (on && swapReady_) WarmUpJpeg2000();
-    Toast(on ? L"GPU decode on (CPU while other programs keep the GPU busy)" : L"GPU decode off: JPEG 2000 on the CPU", 1500);
+    Toast(on ? L"GPU codec on: JPEG 2000 decodes on the GPU, .jph saves straight from GPU memory"
+             : L"GPU codec off: JPEG 2000 decodes on the CPU, .jph saves with OpenJPH", 2200);
     Invalidate();
 }
 
@@ -1477,7 +1836,7 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_STRING, IDM_STATUS, L"&Status panel\tTab");
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(configMenu_, MF_STRING, IDM_GPU_DECODE, L"GPU &decode (JPEG 2000)");
+    AppendMenuW(configMenu_, MF_STRING, IDM_GPU_DECODE, L"GPU &codec (JPEG 2000 decode + save)");
     AppendMenuW(configMenu_, MF_STRING, IDM_CONFIRM_DELETE, L"&Ask before deleting");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sys, MF_STRING, IDM_FIT, L"Fi&t to window\tF");
@@ -1663,10 +2022,25 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN) break;
+        if (Adjusting()) {  // the gesture owns the keyboard until B/N is released; Esc puts the image back
+            if (wp == VK_ESCAPE && !(lp & 0x40000000)) EndAdjust(true);
+            return 0;
+        }
         if (wp == VK_DELETE && (lp & 0x40000000)) return 0;  // held down: one file per press, never a whole folder
+        if ((wp == 'B' || wp == 'N') && !(lp & 0x40000000) && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
+            StartAdjust(wp == 'N' ? AdjustMode::Color : AdjustMode::Tone);
+            return 0;
+        }
         OnKey(wp);
         return 0;
+    case WM_KEYUP:
+        if ((wp == 'B' && adjustMode_ == AdjustMode::Tone) || (wp == 'N' && adjustMode_ == AdjustMode::Color)) EndAdjust(false);
+        return 0;
+    case WM_KILLFOCUS:
+        if (Adjusting()) EndAdjust(false);
+        break;
     case WM_MOUSEWHEEL: {
+        if (Adjusting()) return 0;
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
         const bool ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0, shift = (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0;
@@ -1685,6 +2059,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
+        if (Adjusting()) return 0;
         SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT);
@@ -1707,7 +2082,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE: {
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         mouse_ = POINT{x, y};
-        if (panning_) {
+        if (Adjusting()) {
+            MoveAdjust(x, y);
+        } else if (panning_) {
             view_.originX = dragOriginX_ + (x - dragStart_.x);
             view_.originY = dragOriginY_ + (y - dragStart_.y);
             ClampView();
@@ -1735,6 +2112,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
+        if (Adjusting()) return 0;
         if (panning_ || selecting_) {
             panning_ = selecting_ = false;
             ReleaseCapture();
@@ -1743,22 +2121,26 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_CAPTURECHANGED:
         panning_ = selecting_ = false;
+        if (Adjusting()) EndAdjust(false);
         return 0;
     case WM_LBUTTONDBLCLK:
+        if (Adjusting()) return 0;
         ToggleFullscreen();
         return 0;
     case WM_MBUTTONDOWN: {
+        if (Adjusting()) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, x, y);
         else { autoFit_ = true; AutoFit(false); Invalidate(); }
         return 0;
     }
     case WM_XBUTTONDOWN:
+        if (Adjusting()) return 0;
         Navigate(index_ + (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1));
         return TRUE;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
-            SetCursor(LoadCursorW(nullptr, panning_ ? IDC_SIZEALL : (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
+            SetCursor(LoadCursorW(nullptr, (Adjusting() || panning_) ? IDC_SIZEALL : (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
             return TRUE;
         }
         break;
