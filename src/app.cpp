@@ -43,7 +43,7 @@ constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
 constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
 constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
-constexpr uint32_t kFilterCount = 4, kBackgroundCount = 4;
+constexpr uint32_t kFilterCount = 5, kBackgroundCount = 4;
 // Wheel zoom per notch (Config > Wheel zoom; Deneb.ini wheel-zoom = levels or a factor). 0 = the zoom levels.
 constexpr double kWheelSteps[] = {2.0, 0, 1.25, 1.1};
 const wchar_t* const kWheelLabels[] = {L"Coarse: \u00D72 per notch", L"Levels: 100, 150, 200, 300% \u2026 (default)",

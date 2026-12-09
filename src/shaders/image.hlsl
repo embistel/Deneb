@@ -39,7 +39,7 @@ cbuffer CB : register(b0)
     float  gGlyphLod;      // atlas mip level for gTextHeight
     float  gAlphaMax;      // native value of opaque alpha
     float  gGridMinZoom;   // grid appears from this zoom
-    uint   gFilter;        // resampling kernel: 1 linear (tent), 2 cubic (gCubicB, gCubicC)
+    uint   gFilter;        // resampling kernel: 1 linear (tent), 2 cubic (gCubicB, gCubicC), 3 Lanczos (a = 3)
     uint   gLevel;         // mip level of gTex the kernel reads (the CPU binds the reduced levels below 50%)
     // Colour transform for PQ / HLG / BT.2020 images (gTransfer 0: drawn as stored, the SDR path).
     float4 gCsc0;          // rows of source -> BT.709 linear matrix; w: source luminance weights (HLG OOTF)
@@ -99,6 +99,12 @@ float Kernel(float x)
 {
     x = abs(x);
     if (gFilter == 1) return max(1 - x, 0);
+    if (gFilter == 3) {  // Lanczos, a = 3: sinc(x) sinc(x / 3)
+        if (x < 1e-5) return 1;
+        if (x >= 3) return 0;
+        float px = 3.14159265 * x;
+        return 3 * sin(px) * sin(px / 3) / (px * px);
+    }
     float B = gCubicB, C = gCubicC, x2 = x * x, x3 = x2 * x;
     if (x < 1) return ((12 - 9 * B - 6 * C) * x3 + (-18 + 12 * B + 6 * C) * x2 + (6 - 2 * B)) / 6;
     if (x < 2) return ((-B - 6 * C) * x3 + (6 * B + 30 * C) * x2 + (-12 * B - 48 * C) * x + (8 * B + 24 * C)) / 6;
@@ -141,7 +147,7 @@ float4 Resample(float2 local)  // tile-local image position -> filtered texture 
     float2 size = float2(lw, lh);
     float2 ratio = size / gTileRect.zw;              // level texels per image pixel
     float2 ks = clamp(gZoom / ratio, 0.5, 1.0);      // kernel scale (< 1 widens it)
-    float2 r = (gFilter == 1 ? 1.0 : 2.0) / ks;      // support radius in texels
+    float2 r = (gFilter == 1 ? 1.0 : gFilter == 3 ? 3.0 : 2.0) / ks;      // support radius in texels
     float2 c = local * ratio - 0.5;                  // texel centres at integers
     bool across = (gFlags & 16) != 0;                // full resolution (ratio 1): tile-local = image px - tile origin
     int2 first = across ? -(int2)gTileRect.xy : 0;

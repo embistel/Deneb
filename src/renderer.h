@@ -92,7 +92,7 @@ struct GpuPlanes {
 
 // Zoom filter. It always applies zoomed out; zoomed in only while the pixel grid is off (with the grid on,
 // magnification is nearest-neighbour: pixels stay pixels).
-enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell };
+enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell, Lanczos };
 
 struct ViewState {
     double originX = 0, originY = 0;  // screen position of image pixel (0,0)'s top-left corner

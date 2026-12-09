@@ -28,7 +28,7 @@ struct Settings {
     void Save(const wchar_t* key) const;  // one key only: another Deneb window may have changed the others since
 };
 
-bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell
+bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
 const wchar_t* FilterLabel(ZoomFilter f);                     // menus and toasts
 const wchar_t* BackgroundLabel(Background b);
 uint32_t BackgroundColor(Background b);                       // 0xFFRRGGBB

@@ -11,7 +11,7 @@ namespace deneb {
 
 namespace {
 const wchar_t* const kSection = L"View";
-const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell"};
+const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell", L"lanczos"};
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode",
                                 L"confirm-delete", L"vram-budget", L"max-threads"};
@@ -94,7 +94,7 @@ bool ParseFilter(const std::wstring& name, ZoomFilter& out)
 
 const wchar_t* FilterLabel(ZoomFilter f)
 {
-    static const wchar_t* const labels[] = {L"Nearest neighbour", L"Linear", L"Catmull-Rom (sharp)", L"Mitchell-Netravali (soft)"};
+    static const wchar_t* const labels[] = {L"Nearest neighbour", L"Linear", L"Catmull-Rom (sharp)", L"Mitchell-Netravali (soft)", L"Lanczos (sharpest)"};
     return labels[uint32_t(f) < std::size(labels) ? uint32_t(f) : 0];
 }
 

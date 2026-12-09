@@ -39,7 +39,7 @@ struct alignas(16) Constants {
     float glyphLod;
     float alphaMax;
     float gridMinZoom;
-    uint32_t filter;  // resampling kernel: 1 linear, 2 cubic (cubicB, cubicC)
+    uint32_t filter;  // resampling kernel: 1 linear, 2 cubic (cubicB, cubicC), 3 Lanczos
     uint32_t level;   // mip level of the bound texture the kernel reads
     // Colour transform (PQ / HLG / BT.2020 images), see color.h.
     float csc[3][4];
@@ -180,6 +180,7 @@ bool MakeTileTexture(ID3D11Device* device, DXGI_FORMAT fmt, const void* data, UI
     return true;
 }
 
+constexpr size_t kRingPerFrame = 2;       // tiles of the ring (one around the screen) uploaded per frame
 constexpr double kStreamUploadMs = 6.0;  // tile uploads per frame stop after this long (the rest come next frame)
 
 // DENEB_D3D_DEBUG=1: the Direct3D debug layer (Graphics Tools), which validates everything the context is told
@@ -848,7 +849,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     // stays nearest-neighbour (pixels stay pixels). Exactly 100% is never filtered: pixels land on screen pixels
     // (Mitchell-Netravali would soften them, and the others only cost time). A preview follows the user's grid
     // setting (its own is forced off), so it looks like the image it stands in for. Below 50% the kernel reads the
-    // reduced level 2^-level, so the scale left for it is in (0.5, 1] and it never spans more than 8 texels per axis.
+    // reduced level 2^-level, so the scale left for it is in (0.5, 1] and it never spans more than 8 texels per axis (12 for Lanczos).
     const bool resample = v.filter != ZoomFilter::Nearest && (v.zoom < 1.0 || (v.zoom > 1.0 && !userGrid));
     const uint32_t level = resample && mips ? uint32_t(std::max(0.0, std::floor(std::log2(1.0 / v.zoom)))) : 0;
     if (level > 0) EnsureMips(*mips);
@@ -903,7 +904,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         c.invRange[i] = std::fabs(range) > 1e-20f ? 1.0f / range : 1e20f;
     }
     c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u;
-    c.filter = v.filter == ZoomFilter::Linear ? 1u : 2u;
+    c.filter = v.filter == ZoomFilter::Linear ? 1u : v.filter == ZoomFilter::Lanczos ? 3u : 2u;
     const bool mitchell = v.filter == ZoomFilter::Mitchell;  // B = C = 1/3; Catmull-Rom: B = 0, C = 1/2
     c.cubicB = mitchell ? 1.0f / 3 : 0.0f;
     c.cubicC = mitchell ? 1.0f / 3 : 0.5f;
@@ -1022,6 +1023,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     StreamLevel& wl = gpu.levels[size_t(want)];
     Range need{};
     std::vector<size_t> missing;
+    uint64_t keepBudget = streamBudget_.load(std::memory_order_relaxed);  // at least the pinned level + screen + ring
     const bool any = visible(wl, 5.0, need);
     if (any && !wl.pinned) {
         const double z = view.zoom * double(uint64_t(1) << wl.shift);
@@ -1051,23 +1053,36 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
                 uploaded, NowMs() - t0, missing.size(), gpu.residentBytes / 1048576.0, gpu.pinnedBytes / 1048576.0,
                 VideoMemoryUsage() / 1048576.0);
         markUsed(wl, need);
-        // Everything on screen is there and the budget has room: the ring of tiles around it, for panning.
-        if (missing.empty() && NowMs() - t0 < kStreamUploadMs) {
+        // The ring: one more tile all around the screen, kept resident so a pan never waits for an upload when a tile
+        // edge crosses the window. It is uploaded once everything on screen is there, nearest the centre first and at
+        // most kRingPerFrame tiles a frame (several at once would be a hitch of their own). Tiles of it are not held to the
+        // budget: it is the most that is kept beyond screen + ring, and what is not drawn this frame goes first.
+        const Range ring{need.c0 ? need.c0 - 1 : 0, std::min(wl.cols, need.c1 + 1), need.r0 ? need.r0 - 1 : 0, std::min(wl.rows, need.r1 + 1)};
+        markUsed(wl, ring);
+        if (missing.empty()) {
             const size_t pb = size_t(gpu.channels) * BytesPerSample(gpu.type);
             const uint64_t tileBytes = uint64_t(gpu.tileSize) * gpu.tileSize * pb;
-            const Range ring{need.c0 ? need.c0 - 1 : 0, std::min(wl.cols, need.c1 + 1), need.r0 ? need.r0 - 1 : 0, std::min(wl.rows, need.r1 + 1)};
-            const auto prefetch = [&] {
-                for (uint32_t y = ring.r0; y < ring.r1; ++y)
-                    for (uint32_t x = ring.c0; x < ring.c1; ++x) {
-                        GpuTile& t = wl.tiles[size_t(y) * wl.cols + x];
-                        if (t.srv) continue;
-                        if (gpu.pinnedBytes + gpu.residentBytes + tileBytes > streamBudget_.load(std::memory_order_relaxed)) return;
-                        if (NowMs() - t0 > kStreamUploadMs) { streamPending_ = true; return; }
-                        if (!UploadStreamTile(gpu, wl, size_t(y) * wl.cols + x, src)) return;
-                        t.lastUse = frame_ - 1;  // not needed yet: the first to go
-                    }
-            };
-            prefetch();
+            keepBudget = std::max(keepBudget, gpu.pinnedBytes + uint64_t(ring.c1 - ring.c0) * (ring.r1 - ring.r0) * tileBytes);
+            std::vector<std::pair<double, size_t>> ringOrder;
+            for (uint32_t y = ring.r0; y < ring.r1; ++y)
+                for (uint32_t x = ring.c0; x < ring.c1; ++x) {
+                    const size_t i = size_t(y) * wl.cols + x;
+                    const GpuTile& t = wl.tiles[i];
+                    if (t.srv) continue;
+                    const double dx = t.x + t.w * 0.5 - cx, dy = t.y + t.h * 0.5 - cy;
+                    ringOrder.emplace_back(dx * dx + dy * dy, i);
+                }
+            std::sort(ringOrder.begin(), ringOrder.end());
+            size_t done = 0;
+            for (const auto& [d, i] : ringOrder) {
+                if (done == kRingPerFrame) { streamPending_ = true; break; }
+                if (!UploadStreamTile(gpu, wl, i, src)) break;
+                wl.tiles[i].lastUse = frame_;
+                ++done;
+            }
+            if (done && LogEnabled())
+                Log("stream ring: %zu tiles, %zu to go, on the GPU %.1f MB (+ coarse %.1f MB, keep %.1f MB)", done, ringOrder.size() - done,
+                    gpu.residentBytes / 1048576.0, gpu.pinnedBytes / 1048576.0, keepBudget / 1048576.0);
         }
     }
 
@@ -1114,7 +1129,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     draw(wl);
 
     // Over the budget: tiles no draw needed this frame go, least recently used first.
-    const uint64_t budget = streamBudget_.load(std::memory_order_relaxed);
+    const uint64_t budget = keepBudget;
     if (gpu.pinnedBytes + gpu.residentBytes > budget) {
         std::vector<std::pair<uint64_t, GpuTile*>> old;
         for (StreamLevel& l : gpu.levels)
