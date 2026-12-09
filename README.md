@@ -207,11 +207,45 @@ several at a time.
 | I / Tab / F1 | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Clear ROI → leave full screen → quit |
-| Alt+Space, title-bar icon | Window menu: fit, reset zoom, 100%, full screen, Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key. |
+| Alt+Space, title-bar icon | Window menu: View (fit, reset zoom, 100%, full screen), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
 Settings changed in Config, or with the same keys, are saved at once in `%APPDATA%\Deneb\Deneb.ini`; a `Deneb.ini` next to `Deneb.exe` is used instead when there is one (portable use). Zoom, channel, levels and ROI are not saved. `vram-budget` (16–65536 MB, default 128) is only set in `Deneb.ini`: the video memory one image may keep before it is streamed in tiles (the tiles on screen are always kept). `max-threads` (1–1024, default `auto`) is too: the most CPU threads Deneb decodes on at once, its own and those of the codec libraries; `auto` leaves one hardware thread free for other programs (31 of 32).
+
+### Customizing keys
+
+Every key in the window menu, and the other keys too, can be changed in **`deneb_keys.ini`**. It is created on the first launch next to `Deneb.ini`: `%APPDATA%\Deneb\deneb_keys.ini`, or next to `Deneb.exe` when `Deneb.ini` or `deneb_keys.ini` is there (portable use). Open it in Notepad, edit, and restart Deneb. Delete the file to get the defaults back; a line you delete is added again with its default key.
+
+```ini
+[View]
+Fit to window=F
+Full screen=F11, Enter
+
+[Config]
+Pixel grid=G
+
+[Instance]
+Next image=PageDown, Right, Space
+Save=^S
+```
+
+- A **section** is a menu: `[View]`, `[Config]`, `[Config/Background]` (a submenu of Config), `[Menu]` (Help and About). **`[Instance]`** holds the keys that are in no menu: moving between images, zoom steps, channels, copy, save and so on.
+- A **line** is `item name = key, key ...`. The item name is the menu text as it is written in the file. Give several keys separated by commas; leave the value empty for no key.
+- Put **`^`** (Ctrl), **`+`** (Shift) or **`!`** (Alt) in front of a key, no spaces: `^S` is Ctrl+S, `^+C` Ctrl+Shift+C, `+C` Shift+C, `!Enter` Alt+Enter.
+- A key given to two items goes to the one that comes first in the file; the other gets nothing. The menu shows the first key of an item.
+- The mouse, the wheel and holding `B` / `N` to adjust stay as they are, and the F1 help lists the default keys.
+
+**Key names** are written out in full, as below. A letter or a digit is itself (`G`, `5`).
+
+| Key | Write | Key | Write |
+|---|---|---|---|
+| Page Down / Page Up | `PageDown` / `PageUp` | Arrows | `Left` `Right` `Up` `Down` |
+| Home / End | `Home` / `End` | Insert / Delete | `Insert` / `Delete` |
+| Enter / Space | `Enter` / `Space` | Backspace / Tab | `Backspace` / `Tab` |
+| Esc | `Esc` | F1 – F24 | `F1` … `F24` |
+| Numpad 0 – 9 | `Numpad0` … `Numpad9` | Numpad + / − | `NumpadPlus` / `NumpadMinus` |
+| + / − (main keys) | `Plus` / `Minus` | , . / | `Comma` `Period` `Slash` |
 
 ## Installing
 

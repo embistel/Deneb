@@ -9,7 +9,7 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
 endif()
 
-project(Deneb VERSION 1.4.3 LANGUAGES C CXX)
+project(Deneb VERSION 1.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -172,6 +172,7 @@ add_executable(Deneb WIN32
     src/shell.cpp
     src/gdiview.cpp
     src/settings.cpp
+    src/keymap.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
 )

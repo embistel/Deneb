@@ -206,11 +206,45 @@ GIF, APNG, WebP, JPEG XL, AVIF 애니메이션을 재생합니다. 첫 프레임
 | I / Tab / F1 | 정보 패널 / 하단 상태 패널(상태 기억) / 도움말 |
 | F11, Enter, 더블클릭 | 전체 화면 |
 | Esc | ROI 해제 → 전체 화면 해제 → 종료 |
-| Alt+Space, 제목 표시줄 아이콘 | 창 메뉴: 화면 맞춤·확대 초기화·100%·전체 화면, Config(확대·축소 필터, 휠 확대 단계, 픽셀 격자, 픽셀 값, 정보 패널, 상태 패널, 배경, GPU 코덱, 삭제 전 확인), 도움말, About. 항목마다 단축키가 함께 표시됩니다. |
+| Alt+Space, 제목 표시줄 아이콘 | 창 메뉴: View(화면 맞춤·확대 초기화·100%·전체 화면), Config(확대·축소 필터, 휠 확대 단계, 픽셀 격자, 픽셀 값, 정보 패널, 상태 패널, 배경, GPU 코덱, 삭제 전 확인), 도움말, About. 항목마다 단축키가 함께 표시되며, 키는 바꿀 수 있습니다(아래 "단축키 바꾸기"). |
 
 휠 확대 단계는 기본값인 확대 단계(100, 150, 200, 300% …) 외에 노치당 ×2, ×1.25, ×1.1을 고를 수 있고, `Deneb.ini`의 `wheel-zoom`에 1.01–4 사이 배율을 직접 적어도 됩니다. 정밀 터치패드의 스크롤·핀치는 움직인 만큼 부드럽게 확대·축소하며, 같은 비율을 따릅니다. Ctrl+휠은 항상 ×1.1입니다.
 
 Config에서 바꾼 설정은 같은 단축키로 바꾼 것까지 바로 `%APPDATA%\Deneb\Deneb.ini`에 저장됩니다. `Deneb.exe` 옆에 `Deneb.ini`가 있으면 그 파일을 씁니다(포터블). 확대 배율, 채널, 레벨, ROI는 저장하지 않습니다. `vram-budget`(16–65536 MB, 기본 128)은 `Deneb.ini`에서만 정합니다: 이미지 하나가 VRAM에 둘 수 있는 양으로, 이보다 큰 이미지는 타일로 스트리밍합니다(화면에 보이는 타일은 항상 유지). `max-threads`(1–1024, 기본 `auto`)도 마찬가지입니다: Deneb와 코덱 라이브러리가 디코딩에 동시에 쓰는 CPU 스레드의 최대 수로, `auto`는 다른 프로그램을 위해 하드웨어 스레드 하나를 남깁니다(32개 중 31개).
+
+### 단축키 바꾸기
+
+창 메뉴에 있는 단축키는 물론 메뉴에 없는 키까지, 모두 **`deneb_keys.ini`**에서 바꿀 수 있습니다. 파일은 처음 실행할 때 `Deneb.ini`와 같은 곳에 만들어집니다: `%APPDATA%\Deneb\deneb_keys.ini`, 또는 `Deneb.exe` 옆에 `Deneb.ini`나 `deneb_keys.ini`가 있으면 그 옆(포터블). 메모장으로 열어 고치고 Deneb를 다시 실행하면 됩니다. 파일을 지우면 기본값으로 돌아가고, 지운 줄은 기본 키와 함께 다시 추가됩니다.
+
+```ini
+[View]
+Fit to window=F
+Full screen=F11, Enter
+
+[Config]
+Pixel grid=G
+
+[Instance]
+Next image=PageDown, Right, Space
+Save=^S
+```
+
+- **섹션**은 메뉴입니다: `[View]`, `[Config]`, `[Config/Background]`(Config의 하위 메뉴), `[Menu]`(Help, About). **`[Instance]`**는 어느 메뉴에도 없는 키입니다: 이미지 넘기기, 확대 배율, 채널, 복사, 저장 등.
+- **줄**은 `항목 이름 = 키, 키 ...`입니다. 항목 이름은 파일에 적힌 메뉴 이름 그대로입니다. 키를 여러 개 주려면 쉼표로 나누고, 값을 비우면 키가 없습니다.
+- 키 앞에 **`^`**(Ctrl), **`+`**(Shift), **`!`**(Alt)를 붙입니다. 띄어쓰지 않습니다: `^S`는 Ctrl+S, `^+C`는 Ctrl+Shift+C, `+C`는 Shift+C, `!Enter`는 Alt+Enter입니다.
+- 같은 키를 두 항목에 주면 파일에서 먼저 나오는 항목이 가지고, 다른 쪽은 키가 없습니다. 메뉴에는 항목의 첫 번째 키가 표시됩니다.
+- 마우스, 휠, `B` / `N`을 누른 채 조정하는 동작은 바꿀 수 없습니다. F1 도움말에는 기본 키가 적혀 있습니다.
+
+**키 이름**은 줄이지 않고 전체를 씁니다. 글자와 숫자는 그대로 씁니다(`G`, `5`).
+
+| 키 | 쓰는 법 | 키 | 쓰는 법 |
+|---|---|---|---|
+| Page Down / Page Up | `PageDown` / `PageUp` | 방향키 | `Left` `Right` `Up` `Down` |
+| Home / End | `Home` / `End` | Insert / Delete | `Insert` / `Delete` |
+| Enter / Space | `Enter` / `Space` | Backspace / Tab | `Backspace` / `Tab` |
+| Esc | `Esc` | F1 – F24 | `F1` … `F24` |
+| 숫자패드 0 – 9 | `Numpad0` … `Numpad9` | 숫자패드 + / − | `NumpadPlus` / `NumpadMinus` |
+| + / − (본 키) | `Plus` / `Minus` | , . / | `Comma` `Period` `Slash` |
 
 ## 설치
 

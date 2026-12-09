@@ -3,6 +3,7 @@
 #include "adjust.h"
 #include "adjustgpu.h"
 #include "hud.h"
+#include "keymap.h"
 #include "loader.h"
 #include "player.h"
 #include "renderer.h"
@@ -112,7 +113,9 @@ private:
     void DeleteCurrent();
     void ToggleFullscreen();
     void Toast(const std::wstring& text, double ms = 1800);
+    static unsigned KeyMods();  // Ctrl/Shift/Alt held, as Keymap flags
     void OnKey(WPARAM vk);
+    void DoCommand(uint32_t id);  // a key that is not in a menu
 
     // Tone (B held + mouse: brightness/contrast) and colour balance (N held + mouse: temperature/saturation):
     // kept per file for this session, drawn by the image shader and baked in when the file is saved.
@@ -181,10 +184,11 @@ private:
     bool sizing_ = false;  // live resize by dragging the frame: the status bar is not drawn (a stale copy would show)
     bool showStatus_ = true, showInfo_ = false, showHelp_ = false;  // status panel (Tab), info panel (I), help (F1)
     Settings settings_;
+    Keymap keymap_;           // shortcuts of the window menu items (deneb_keys.ini)
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU viewMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool panning_ = false, selecting_ = false;
     POINT dragStart_{};

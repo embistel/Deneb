@@ -1,0 +1,192 @@
+#include "keymap.h"
+
+#include "util.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cwchar>
+#include <iterator>
+
+namespace deneb {
+
+namespace {
+
+struct Named { const wchar_t* name; uint32_t vk; };
+// The first name of a key is the one shown in menus.
+const Named kNames[] = {
+    {L"Tab", VK_TAB}, {L"Enter", VK_RETURN}, {L"Space", VK_SPACE},
+    {L"Esc", VK_ESCAPE}, {L"Delete", VK_DELETE}, 
+    {L"Backspace", VK_BACK}, {L"Home", VK_HOME}, {L"End", VK_END},
+    {L"PageUp", VK_PRIOR}, {L"PageDown", VK_NEXT}, 
+    {L"Left", VK_LEFT}, {L"Right", VK_RIGHT}, {L"Up", VK_UP}, {L"Down", VK_DOWN},
+    {L"Insert", VK_INSERT},
+    {L"Plus", VK_OEM_PLUS}, {L"Minus", VK_OEM_MINUS}, {L"Comma", VK_OEM_COMMA}, {L"Period", VK_OEM_PERIOD},
+    {L"Slash", VK_OEM_2}, {L"Backslash", VK_OEM_5}, {L"Semicolon", VK_OEM_1}, {L"Quote", VK_OEM_7},
+    {L"Backtick", VK_OEM_3}, {L"LeftBracket", VK_OEM_4}, {L"RightBracket", VK_OEM_6},
+    {L"NumpadPlus", VK_ADD}, {L"NumpadMinus", VK_SUBTRACT}, {L"NumpadMultiply", VK_MULTIPLY}, {L"NumpadDivide", VK_DIVIDE},
+};
+
+std::wstring Trim(const std::wstring& s)
+{
+    const size_t a = s.find_first_not_of(L" \t"), b = s.find_last_not_of(L" \t");
+    return a == std::wstring::npos ? std::wstring() : s.substr(a, b - a + 1);
+}
+
+bool Is(const std::wstring& s, const wchar_t* name) { return _wcsicmp(s.c_str(), name) == 0; }
+
+bool ParseKeyName(const std::wstring& t, uint32_t& vk)
+{
+    if (t.size() == 1) {
+        const wchar_t c = towupper(t[0]);
+        if ((c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9')) { vk = c; return true; }
+        switch (c) {
+        case L',': vk = VK_OEM_COMMA; return true;
+        case L'.': vk = VK_OEM_PERIOD; return true;
+        case L'/': vk = VK_OEM_2; return true;
+        case L'-': vk = VK_OEM_MINUS; return true;
+        case L'=': vk = VK_OEM_PLUS; return true;
+        }
+        return false;
+    }
+    wchar_t* end = nullptr;
+    if ((t[0] == L'F' || t[0] == L'f') && t.size() <= 3) {
+        const long n = wcstol(t.c_str() + 1, &end, 10);
+        if (*end == 0 && n >= 1 && n <= 24) { vk = VK_F1 + uint32_t(n) - 1; return true; }
+    }
+    if (t.size() == 7 && !_wcsnicmp(t.c_str(), L"Numpad", 6) && t[6] >= L'0' && t[6] <= L'9') { vk = VK_NUMPAD0 + uint32_t(t[6] - L'0'); return true; }
+    for (const Named& n : kNames)
+        if (Is(t, n.name)) { vk = n.vk; return true; }
+    return false;
+}
+
+std::wstring KeyName(uint32_t vk)
+{
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return std::wstring(1, wchar_t(vk));
+    if (vk >= VK_F1 && vk <= VK_F24) return L"F" + std::to_wstring(vk - VK_F1 + 1);
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return L"Numpad" + std::to_wstring(vk - VK_NUMPAD0);
+    for (const Named& n : kNames)
+        if (n.vk == vk) return n.name;
+    return L"?";
+}
+
+// "^+F5" -> (vk, mods): ^ Ctrl, + Shift, ! Alt in front (as AutoHotkey has them), then the key; false when not understood.
+bool ParseChord(const std::wstring& text, uint32_t& vk, unsigned& mods)
+{
+    mods = 0;
+    size_t pos = 0;
+    for (; pos < text.size(); ++pos) {
+        if (text[pos] == L'^') mods |= Keymap::Ctrl;
+        else if (text[pos] == L'+') mods |= Keymap::Shift;
+        else if (text[pos] == L'!') mods |= Keymap::Alt;
+        else break;
+    }
+    return ParseKeyName(text.substr(pos), vk);
+}
+
+std::wstring ChordText(uint32_t vk, unsigned mods)
+{
+    std::wstring s;
+    if (mods & Keymap::Ctrl) s += L"Ctrl+";
+    if (mods & Keymap::Shift) s += L"Shift+";
+    if (mods & Keymap::Alt) s += L"Alt+";
+    return s + KeyName(vk);
+}
+
+std::wstring StripMnemonic(const std::wstring& label)
+{
+    std::wstring s;
+    for (wchar_t c : label)
+        if (c != L'&') s += c;
+    return s;
+}
+
+// Next to Deneb.exe when Deneb.ini or deneb_keys.ini is there (portable use), otherwise %APPDATA%\Deneb.
+std::wstring Path()
+{
+    wchar_t buf[MAX_PATH * 4];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)));
+    const std::wstring dir = DirectoryOf(std::wstring(buf, n));
+    const std::wstring portable = dir + L"\\deneb_keys.ini";
+    if (GetFileAttributesW(portable.c_str()) != INVALID_FILE_ATTRIBUTES || GetFileAttributesW((dir + L"\\Deneb.ini").c_str()) != INVALID_FILE_ATTRIBUTES)
+        return portable;
+    const DWORD m = GetEnvironmentVariableW(L"APPDATA", buf, DWORD(std::size(buf)));
+    if (m == 0 || m >= std::size(buf)) return portable;
+    return std::wstring(buf, m) + L"\\Deneb\\deneb_keys.ini";
+}
+
+const char kHeader[] =
+    "; Deneb keyboard shortcuts: one [section] per menu (Alt+Space), one line per menu item.\r\n"
+    ";   item name = key, key ...      e.g.  Full screen=F11, Enter      (empty: no key)\r\n"
+    "; Keys: A-Z 0-9 F1-F24 Numpad0-9 Tab Enter Space Esc Delete Backspace Insert Home End PageUp PageDown\r\n"
+    ";       Left Right Up Down Plus Minus Comma Period Slash\r\n"
+    "; In front: ^ Ctrl, + Shift, ! Alt  (^c  ^+c  !Enter).\r\n"
+    "; A key given to two items goes to the first one in this file. Items missing here are added at launch.\r\n"
+    "\r\n";
+
+} // namespace
+
+void Keymap::Load(std::vector<KeyCommand> commands)
+{
+    entries_.clear();
+    bindings_.clear();
+    const std::wstring path = Path();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);  // %APPDATA%\Deneb
+        HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD w;
+            WriteFile(f, kHeader, DWORD(sizeof(kHeader) - 1), &w, nullptr);
+            CloseHandle(f);
+        }
+    }
+    static const wchar_t kMissing[] = L"\x01<missing>";
+    for (KeyCommand& c : commands) {
+        const std::wstring name = StripMnemonic(c.label);
+        wchar_t buf[256];
+        GetPrivateProfileStringW(c.section.c_str(), name.c_str(), kMissing, buf, DWORD(std::size(buf)), path.c_str());
+        std::wstring keys;
+        if (wcscmp(buf, kMissing) == 0) {
+            keys = c.defaults;
+            WritePrivateProfileStringW(c.section.c_str(), name.c_str(), keys.c_str(), path.c_str());
+        } else {
+            keys = buf;
+        }
+        Entry e;
+        bool first = true;
+        size_t pos = 0;
+        while (pos <= keys.size()) {
+            size_t comma = keys.find(L',', pos);
+            if (comma == std::wstring::npos) comma = keys.size();
+            const std::wstring chord = Trim(keys.substr(pos, comma - pos));
+            pos = comma + 1;
+            uint32_t vk;
+            unsigned mods;
+            if (chord.empty() || !ParseChord(chord, vk, mods)) continue;
+            const uint32_t k = vk << 8 | mods;
+            if (std::any_of(bindings_.begin(), bindings_.end(), [&](const auto& b) { return b.first == k; })) continue;  // taken
+            bindings_.emplace_back(k, c.id);
+            if (first) e.first = ChordText(vk, mods);
+            first = false;
+        }
+        e.cmd = std::move(c);
+        entries_.push_back(std::move(e));
+    }
+}
+
+uint32_t Keymap::Find(uint32_t vk, unsigned mods) const
+{
+    const uint32_t k = vk << 8 | mods;
+    for (const auto& b : bindings_)
+        if (b.first == k) return b.second;
+    return 0;
+}
+
+std::wstring Keymap::MenuText(uint32_t id) const
+{
+    for (const Entry& e : entries_)
+        if (e.cmd.id == id) return e.first.empty() ? e.cmd.label : e.cmd.label + L"\t" + e.first;
+    return std::wstring();
+}
+
+} // namespace deneb

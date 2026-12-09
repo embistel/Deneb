@@ -6,6 +6,7 @@
 #include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "gdiview.h"
+#include "keymap.h"
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -43,6 +44,37 @@ constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
 constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
 constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
+
+// Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
+enum : uint32_t {
+    IDC_NEXT = 0x2001, IDC_PREV, IDC_FIRST, IDC_LAST, IDC_SCROLL_UP, IDC_SCROLL_DOWN, IDC_ZOOM_IN, IDC_ZOOM_OUT,
+    IDC_ZOOM_200, IDC_ZOOM_400, IDC_ZOOM_800, IDC_ZOOM_1600, IDC_ZOOM_3200, IDC_ZOOM_6400, IDC_ZOOM_12800,  // consecutive
+    IDC_CHANNEL_NEXT, IDC_CHANNEL_PREV,
+    IDC_CH_COMPOSITE, IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA,  // consecutive
+    IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
+    IDC_CLEAR_ADJUST, IDC_SAVE, IDC_OPEN, IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_RELOAD, IDC_CANCEL,
+};
+struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; };
+const InstanceKey kInstanceKeys[] = {
+    {IDC_NEXT, L"Next image", L"PageDown, Right, Space"}, {IDC_PREV, L"Previous image", L"PageUp, Left, Backspace"},
+    {IDC_FIRST, L"First image", L"Home"}, {IDC_LAST, L"Last image", L"End"},
+    {IDC_SCROLL_UP, L"Scroll up", L"Up"}, {IDC_SCROLL_DOWN, L"Scroll down", L"Down"},
+    {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus"},
+    {IDC_ZOOM_200, L"Zoom 200%", L"2"}, {IDC_ZOOM_400, L"Zoom 400%", L"3"}, {IDC_ZOOM_800, L"Zoom 800%", L"4"},
+    {IDC_ZOOM_1600, L"Zoom 1600%", L"5"}, {IDC_ZOOM_3200, L"Zoom 3200%", L"6"}, {IDC_ZOOM_6400, L"Zoom 6400%", L"7"},
+    {IDC_ZOOM_12800, L"Zoom 12800%", L"8"},
+    {IDC_CHANNEL_NEXT, L"Next channel", L"C"}, {IDC_CHANNEL_PREV, L"Previous channel", L"+C"},
+    {IDC_CH_COMPOSITE, L"Channel composite", L"^0"}, {IDC_CH_RED, L"Channel red", L"^1"},
+    {IDC_CH_GREEN, L"Channel green", L"^2"}, {IDC_CH_BLUE, L"Channel blue", L"^3"}, {IDC_CH_ALPHA, L"Channel alpha", L"^4"},
+    {IDC_LEVELS, L"Levels", L"L"}, {IDC_PAUSE, L"Pause animation", L"P"},
+    {IDC_FRAME_NEXT, L"Next frame", L"Period"}, {IDC_FRAME_PREV, L"Previous frame", L"Comma"},
+    {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
+    {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
+    {IDC_CLEAR_ADJUST, L"Clear adjustments", L"^R"}, {IDC_SAVE, L"Save", L"^S"}, {IDC_OPEN, L"Open", L"^O"},
+    {IDC_CLOSE, L"Close window", L"^W"}, {IDC_SELECT_ALL, L"Select all", L"^A"},
+    {IDC_DELETE, L"Delete file", L"Delete"}, {IDC_RELOAD, L"Reload", L"F5"},
+    {IDC_CANCEL, L"Cancel: clear selection, leave full screen, quit", L"Esc"},
+};
 constexpr uint32_t kFilterCount = 5, kBackgroundCount = 4;
 // Wheel zoom per notch (Config > Wheel zoom; Deneb.ini wheel-zoom = levels or a factor). 0 = the zoom levels.
 constexpr double kWheelSteps[] = {2.0, 0, 1.25, 1.1};
@@ -1742,78 +1774,81 @@ void App::Render()
 }
 
 // ---------------------------------------------------------------------------------------------- input
+unsigned App::KeyMods()
+{
+    return (GetKeyState(VK_CONTROL) < 0 ? Keymap::Ctrl : 0) | (GetKeyState(VK_SHIFT) < 0 ? Keymap::Shift : 0) | (GetKeyState(VK_MENU) < 0 ? Keymap::Alt : 0);
+}
+
 void App::OnKey(WPARAM vk)
 {
-    const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    // Every key is a command: menu items and the [Instance] list, both with the keys of deneb_keys.ini.
+    const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
+    if (!id) return;
+    if (id == IDM_FILTER) SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest);  // its key toggles
+    else if (!OnWindowMenu(id)) DoCommand(id);
+}
+
+void App::DoCommand(uint32_t id)
+{
     const POINT a = ZoomAnchor();
-    if (ctrl) {
-        switch (vk) {
-        case 'C': if (shift) {
-                      if (!currentPath_.empty() && OpenClipboard(hwnd_)) {
-                          EmptyClipboard();
-                          HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (currentPath_.size() + 1) * sizeof(wchar_t));
-                          if (h) { std::memcpy(GlobalLock(h), currentPath_.c_str(), (currentPath_.size() + 1) * sizeof(wchar_t)); GlobalUnlock(h); SetClipboardData(CF_UNICODETEXT, h); }
-                          CloseClipboard();
-                          Toast(L"Copied path");
-                      }
-                  } else CopySelection();
-                  return;
-        case 'X': CropToSelection(); return;
-        case 'Z': UndoAdjust(); return;
-        case 'Y': RedoAdjust(); return;
-        case 'R': ClearAdjust(); return;
-        case 'S': SaveAs(); return;
-        case 'O': OpenDialog(); return;
-        case 'W': PostMessageW(hwnd_, WM_CLOSE, 0, 0); return;
-        case 'A': if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); } return;
-        case '0': case '1': case '2': case '3': case '4': view_.channelMode = uint32_t(vk - '0'); Invalidate(); return;
-        }
-    }
-    switch (vk) {
-    case VK_NEXT: case VK_RIGHT: case VK_SPACE: Navigate(index_ + 1); break;
-    case VK_PRIOR: case VK_LEFT: case VK_BACK: Navigate(index_ - 1); break;
-    case VK_HOME: Navigate(0); break;
-    case VK_END: Navigate(int(files_.size()) - 1); break;
-    case VK_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
-    case VK_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
-    case 'F': case '0': case VK_NUMPAD0: autoFit_ = true; AutoFit(vk == 'F'); Invalidate(); break;
-    case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8':
-        ZoomAt(double(1 << (vk - '1')), a.x, a.y);
-        break;
-    case VK_ADD: case VK_OEM_PLUS: ZoomStep(+1, a.x, a.y); break;
-    case VK_SUBTRACT: case VK_OEM_MINUS: ZoomStep(-1, a.x, a.y); break;
-    case 'C':
+    switch (id) {
+    case IDC_NEXT: Navigate(index_ + 1); break;
+    case IDC_PREV: Navigate(index_ - 1); break;
+    case IDC_FIRST: Navigate(0); break;
+    case IDC_LAST: Navigate(int(files_.size()) - 1); break;
+    case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
+    case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
+    case IDC_ZOOM_IN: ZoomStep(+1, a.x, a.y); break;
+    case IDC_ZOOM_OUT: ZoomStep(-1, a.x, a.y); break;
+    case IDC_CHANNEL_NEXT: case IDC_CHANNEL_PREV:
         if (image_) {
             std::vector<uint32_t> modes{0};
             if (image_->srcChannels >= 3) { modes.push_back(1); modes.push_back(2); modes.push_back(3); }
             if (image_->srcChannels == 2 || image_->srcChannels == 4) modes.push_back(4);
             auto it = std::find(modes.begin(), modes.end(), view_.channelMode);
             size_t i = it == modes.end() ? 0 : size_t(it - modes.begin());
-            i = shift ? (i + modes.size() - 1) % modes.size() : (i + 1) % modes.size();
+            i = id == IDC_CHANNEL_PREV ? (i + modes.size() - 1) % modes.size() : (i + 1) % modes.size();
             view_.channelMode = modes[i];
             static const wchar_t* names[] = {L"Composite", L"Red channel", L"Green channel", L"Blue channel", L"Alpha channel"};
             Toast(names[view_.channelMode], 900);
             Invalidate();
         }
         break;
-    case 'L':
+    case IDC_LEVELS:
         levelsMode_ ^= 1;
         ResetLevels();
         Toast(levelsMode_ ? L"Levels: auto (min..max)" : L"Levels: full bit depth", 1100);
         Invalidate();
         break;
-    case 'G': SetGrid(!view_.grid); break;
-    case 'V': SetValues(!view_.values); break;
-    case 'P': ToggleAnimPause(); break;
-    case VK_OEM_PERIOD: StepFrame(+1); break;
-    case VK_OEM_COMMA: StepFrame(-1); break;
-    case 'S': SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest); break;
-    case 'I': SetInfo(!showInfo_); break;
-    case VK_TAB: SetStatusPanel(!showStatus_); break;
-    case 'H': case VK_F1: case VK_OEM_2: showHelp_ = !showHelp_; Invalidate(); break;
-    case VK_F11: case VK_RETURN: ToggleFullscreen(); break;
-    case VK_DELETE: DeleteCurrent(); break;
-    case VK_F5:
+    case IDC_PAUSE: ToggleAnimPause(); break;
+    case IDC_FRAME_NEXT: StepFrame(+1); break;
+    case IDC_FRAME_PREV: StepFrame(-1); break;
+    case IDC_COPY: CopySelection(); break;
+    case IDC_COPY_PATH:
+        if (!currentPath_.empty() && OpenClipboard(hwnd_)) {
+            EmptyClipboard();
+            HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (currentPath_.size() + 1) * sizeof(wchar_t));
+            if (h) { std::memcpy(GlobalLock(h), currentPath_.c_str(), (currentPath_.size() + 1) * sizeof(wchar_t)); GlobalUnlock(h); SetClipboardData(CF_UNICODETEXT, h); }
+            CloseClipboard();
+            Toast(L"Copied path");
+        }
+        break;
+    case IDC_CROP: CropToSelection(); break;
+    case IDC_UNDO: UndoAdjust(); break;
+    case IDC_REDO: RedoAdjust(); break;
+    case IDC_CLEAR_ADJUST: ClearAdjust(); break;
+    case IDC_SAVE: SaveAs(); break;
+    case IDC_OPEN: OpenDialog(); break;
+    case IDC_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
+    case IDC_SELECT_ALL:
+        if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); }
+        break;
+    case IDC_CH_COMPOSITE: case IDC_CH_RED: case IDC_CH_GREEN: case IDC_CH_BLUE: case IDC_CH_ALPHA:
+        view_.channelMode = id - IDC_CH_COMPOSITE;
+        Invalidate();
+        break;
+    case IDC_DELETE: DeleteCurrent(); break;
+    case IDC_RELOAD:
         if (!currentPath_.empty()) {
             StopAnimation();
             loader_.Evict(currentPath_);
@@ -1823,12 +1858,15 @@ void App::OnKey(WPARAM vk)
             Toast(L"Reloading", 700);
         }
         break;
-    case VK_ESCAPE:
+    case IDC_CANCEL:
         if (showHelp_) showHelp_ = false;
         else if (hasRoi_) hasRoi_ = false;
         else if (fullscreen_) ToggleFullscreen();
         else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         Invalidate();
+        break;
+    default:
+        if (id >= IDC_ZOOM_200 && id <= IDC_ZOOM_12800) ZoomAt(double(2 << (id - IDC_ZOOM_200)), a.x, a.y);
         break;
     }
 }
@@ -1927,38 +1965,59 @@ void App::BuildWindowMenu()
 {
     HMENU sys = GetSystemMenu(hwnd_, FALSE);
     if (!sys || configMenu_) return;
-    // Each item shows its key: the menu doubles as the list of shortcuts.
-    filterMenu_ = CreatePopupMenu();
+    // Every item is a command whose keys deneb_keys.ini names ([section] item=keys); the menu shows the first one.
+    static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background";
+    std::vector<KeyCommand> cmds;
+    cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
+    cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
+    cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
+    cmds.push_back({IDM_FULLSCREEN, L"View", L"F&ull screen", L"F11, Enter"});
+    cmds.push_back({IDM_GRID, L"Config", L"Pixel &grid", L"G"});
+    cmds.push_back({IDM_VALUES, L"Config", L"Pixel &values", L"V"});
+    cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
+    cmds.push_back({IDM_STATUS, L"Config", L"&Status panel", L"Tab"});
+    cmds.push_back({IDM_GPU_DECODE, L"Config", L"GPU &codec (JPEG 2000 decode + save)", L""});
+    cmds.push_back({IDM_CONFIRM_DELETE, L"Config", L"&Ask before deleting", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
-        AppendMenuW(filterMenu_, MF_STRING, IDM_FILTER + 16 * i,
-            (L"&" + std::wstring(FilterLabel(ZoomFilter(i))) + (ZoomFilter(i) == ZoomFilter::Nearest ? L"\tS" : L"")).c_str());
+        cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
+    for (uint32_t i = 0; i < kBackgroundCount; ++i)
+        cmds.push_back({IDM_BACKGROUND + 16 * i, kBackgroundSec, L"&" + std::wstring(BackgroundLabel(Background(i))), L""});
+    cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1, H, Slash"});
+    cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
+    for (const InstanceKey& k : kInstanceKeys) cmds.push_back({k.id, L"Instance", k.name, k.keys});
+    keymap_.Load(std::move(cmds));
+    auto item = [&](HMENU menu, UINT id) { AppendMenuW(menu, MF_STRING, id, keymap_.MenuText(id).c_str()); };
+
+    filterMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kFilterCount; ++i) item(filterMenu_, IDM_FILTER + 16 * i);
     wheelMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kWheelCount; ++i)
         AppendMenuW(wheelMenu_, MF_STRING, IDM_WHEEL + 16 * i, (L"&" + std::wstring(kWheelLabels[i])).c_str());
     backgroundMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kBackgroundCount; ++i)
-        AppendMenuW(backgroundMenu_, MF_STRING, IDM_BACKGROUND + 16 * i, (L"&" + std::wstring(BackgroundLabel(Background(i)))).c_str());
+    for (uint32_t i = 0; i < kBackgroundCount; ++i) item(backgroundMenu_, IDM_BACKGROUND + 16 * i);
     configMenu_ = CreatePopupMenu();
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom &filter");
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(wheelMenu_), L"&Wheel zoom");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(configMenu_, MF_STRING, IDM_GRID, L"Pixel &grid\tG");
-    AppendMenuW(configMenu_, MF_STRING, IDM_VALUES, L"Pixel &values\tV");
-    AppendMenuW(configMenu_, MF_STRING, IDM_INFO, L"&Info panel\tI");
-    AppendMenuW(configMenu_, MF_STRING, IDM_STATUS, L"&Status panel\tTab");
+    item(configMenu_, IDM_GRID);
+    item(configMenu_, IDM_VALUES);
+    item(configMenu_, IDM_INFO);
+    item(configMenu_, IDM_STATUS);
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(configMenu_, MF_STRING, IDM_GPU_DECODE, L"GPU &codec (JPEG 2000 decode + save)");
-    AppendMenuW(configMenu_, MF_STRING, IDM_CONFIRM_DELETE, L"&Ask before deleting");
+    item(configMenu_, IDM_GPU_DECODE);
+    item(configMenu_, IDM_CONFIRM_DELETE);
+    viewMenu_ = CreatePopupMenu();
+    item(viewMenu_, IDM_FIT);
+    item(viewMenu_, IDM_RESET_ZOOM);
+    item(viewMenu_, IDM_ACTUAL);
+    item(viewMenu_, IDM_FULLSCREEN);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(sys, MF_STRING, IDM_FIT, L"Fi&t to window\tF");
-    AppendMenuW(sys, MF_STRING, IDM_RESET_ZOOM, L"Reset &zoom\t0");
-    AppendMenuW(sys, MF_STRING, IDM_ACTUAL, L"&100%\t1");
-    AppendMenuW(sys, MF_STRING, IDM_FULLSCREEN, L"F&ull screen\tF11");
-    AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig");
-    AppendMenuW(sys, MF_STRING, IDM_HELP, L"&Help: all keys\tF1");
-    AppendMenuW(sys, MF_STRING, IDM_ABOUT, L"&About Deneb");
+    AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
+    item(sys, IDM_HELP);
+    item(sys, IDM_ABOUT);
 }
 
 void App::SyncWindowMenu()
@@ -1994,11 +2053,10 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_CONFIRM_DELETE) SetConfirmDelete(!settings_.confirmDelete);
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
-    else if (id == IDM_FIT) OnKey('F');
-    else if (id == IDM_RESET_ZOOM) OnKey('0');
-    else if (id == IDM_ACTUAL) OnKey('1');
+    else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
+    else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();
-    else if (id == IDM_HELP) OnKey(VK_F1);
+    else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;
     return true;
@@ -2142,7 +2200,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
-        if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN) break;
+        if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN && !keymap_.Find(uint32_t(wp), KeyMods())) break;
         if (Adjusting()) {  // the gesture owns the keyboard until B/N is released; Esc puts the image back
             if (wp == VK_ESCAPE && !(lp & 0x40000000)) EndAdjust(true);
             return 0;
