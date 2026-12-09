@@ -15,7 +15,7 @@
 | JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips) |
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG | `.png` | libspng (16-bit, sBIT); APNG frames composited by Deneb |
-| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel) |
+| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel; every page of a multi-page file) |
 | OpenEXR | `.exr` | tinyexr |
 | QOI | `.qoi` | built in |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | built in (16-bit, float) |
@@ -33,3 +33,13 @@ loop fits the memory budget (a quarter of the free physical memory, at most 1.5 
 loops play without decoding (1080p, 60 frames: about 475 MB; 4K, 30 frames: about 950 MB; freed as soon as you move
 to another file). Longer animations are decoded a few frames ahead on every loop. Animated WebP frames are decoded
 several at a time.
+
+Multi-page TIFF files open on their first page, exactly like a single-page file, and the title and the status bar
+show the page (`page 3/12`). The keys of animation frames work on pages: `.` / `,` (or Ctrl+PageDown / Ctrl+PageUp)
+go to the next / previous page, Ctrl+Home / Ctrl+End to the first / last, and `P` plays them one after another
+(at least 0.1 s each, back to the first after the last). Pages may differ in size, bit depth and compression. Each page
+is decoded like a file of the folder: the next two pages the way you are going and the one before are decoded ahead,
+and a later page maps the file and reads only its own part of it (a stack of several GB is never read whole for each
+page). Zoom, ROI and channel stay when the next page has the same size; tone and colour adjustments are kept per page.
+Save writes the page on screen (`name_p3.png`); saving over the multi-page file itself is refused, because only that
+page would be left. Ctrl+Home / Ctrl+End also go to the first / last frame of an animation.

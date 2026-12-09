@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cwchar>
 
 namespace deneb {
 
@@ -50,6 +51,18 @@ Loader::~Loader()
     cv_.notify_all();
     deviceCv_.notify_all();
     for (auto& t : threads_) t.detach();  // the process exits right after; never wait on a decode
+}
+
+std::wstring PageSource(const std::wstring& path, uint32_t page)
+{
+    return page ? path + L"|" + std::to_wstring(page) : path;
+}
+
+std::wstring SourceFile(const std::wstring& source, uint32_t* page)
+{
+    const size_t bar = source.rfind(L'|');
+    if (page) *page = bar == std::wstring::npos ? 0 : uint32_t(wcstoul(source.c_str() + bar + 1, nullptr, 10));
+    return bar == std::wstring::npos ? source : source.substr(0, bar);
 }
 
 std::wstring Loader::Key(const std::wstring& path) { return ToLower(path); }
@@ -231,11 +244,13 @@ void Loader::Worker()
         }
         // Prefetch decodes run below normal priority so they never steal time from the image on screen.
         SetThreadPriority(GetCurrentThread(), isCurrent ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
+        uint32_t page = 0;
+        const std::wstring file = SourceFile(job->path, &page), name = FileNameOf(file);
         // A neighbour whose decoded pixels would take over a quarter of the cache budget is not prefetched: it would
         // double the memory of a huge image on screen (its file and pixels next to the current ones) and compete with
         // its upload. It decodes when it is shown.
         if (!isCurrent) {
-            const uint64_t estimate = EstimateDecodedBytes(job->path);
+            const uint64_t estimate = EstimateDecodedBytes(file);
             if (estimate > budget / 4) {
                 Log("prefetch %s deferred: would decode to %.0f MB, over a quarter of the %.0f MB budget",
                     WideToUtf8(FileNameOf(job->path)).c_str(), double(estimate) / (1 << 20), double(budget) / (1 << 20));
@@ -250,13 +265,27 @@ void Loader::Worker()
         }
         DecodeOptions opt;
         opt.cancel = &job->cancel;
+        opt.page = page;
         std::string err;
         const double t0 = NowMs();
         ImagePtr img;
-        Buffer file;
-        if (ReadWholeFile(job->path, file, err)) {
+        Buffer data;
+        if (page > 0) {
+            // A later page of a multi-page file: mapped, so a stack of many pages is never read whole for each one
+            // (libtiff reads that page's directory and strips).
+            MappedFile map(file);
+            if (!map.data) err = "cannot open the file";
+            else {
+                const double readMs = NowMs() - t0;
+                img = DecodeMemory(map.data, map.size, name, err, opt);
+                if (img) {
+                    img->readMs = readMs;
+                    img->fileBytes = map.size;
+                }
+            }
+        } else if (ReadWholeFile(file, data, err)) {
             const double readMs = NowMs() - t0;
-            const bool isJ2k = IsJpeg2000Data(file.data(), file.size());
+            const bool isJ2k = IsJpeg2000Data(data.data(), data.size());
             // JPEG 2000 on the CPU when GPU decoding is off, or while other programs keep the GPU busy and the CPU
             // is less loaded. Set for every file: a name.jph.gz only turns out to be JPEG 2000 after inflating.
             const bool gpuDecode = gpuDecode_;
@@ -270,9 +299,9 @@ void Loader::Worker()
             // GPU decoder is cold or busy (a small fraction of the work, identical at fit zoom), or the DC
             // scans of a large progressive JPEG (whose full decode cannot be split across threads).
             const bool j2kPreview = isJ2k && (cpuRoute || nvj2k::GetState() != nvj2k::State::Ready);
-            if (isCurrent && !job->preview && (j2kPreview || WantsJpegPreview(file.data(), file.size()))) {
+            if (isCurrent && !job->preview && (j2kPreview || WantsJpegPreview(data.data(), data.size()))) {
                 std::string perr;
-                ImagePtr pv = DecodePreview(file.data(), file.size(), FileNameOf(job->path), 2048, perr);
+                ImagePtr pv = DecodePreview(data.data(), data.size(), name, 2048, perr);
                 if (pv) {
                     Log("preview %s: 1/%u %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->scale, pv->width, pv->height, NowMs() - t0);
                     {
@@ -283,12 +312,12 @@ void Loader::Worker()
                     if (notify_) PostMessageW(notify_, message_, 0, 0);
                 }
             }
-            img = DecodeMemory(file.data(), file.size(), FileNameOf(job->path), err, opt);
+            img = DecodeMemory(data.data(), data.size(), name, err, opt);
             if (img) {
                 img->readMs = readMs;
-                img->fileBytes = file.size();
+                img->fileBytes = data.size();
             }
-            file.Clear();
+            data.Clear();
         }
         if (img) Log("decoded %s: read %.1f inflate %.1f decode %.1f (total %.1f ms) [%s]", WideToUtf8(FileNameOf(job->path)).c_str(),
                      img->readMs, img->inflateMs, img->decodeMs, NowMs() - t0, img->decoder.c_str());

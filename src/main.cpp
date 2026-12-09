@@ -172,6 +172,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             continue;
         }
         if (a == L"--save-as") { shot.saveAs = next(); continue; }
+        if (a == L"--page") { shot.page = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--no-activate") { shot.noActivate = true; continue; }
         if (a == L"--adjust-overlay") {
             shot.adjustOverlay = true;

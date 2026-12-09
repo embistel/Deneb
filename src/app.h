@@ -46,6 +46,7 @@ struct ShotOptions {
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
     std::wstring saveAs;
+    uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
 };
 
 class App {
@@ -82,6 +83,23 @@ private:
     void ToggleAnimPause();
     void StepFrame(int dir);
     std::wstring AnimText() const;
+
+    // Pages of a multi-page file (TIFF): each is a source of its own in the loader ("path|N"), decoded, prefetched and
+    // cached like a file. They take the keys of animation frames (next / previous, first / last, P plays them).
+    std::wstring CurrentSource() const { return PageSource(currentPath_, page_); }
+    std::wstring ShownFile() const { return SourceFile(ShownPath()); }
+    uint32_t ShownPage() const { uint32_t p = 0; SourceFile(ShownPath(), &p); return p; }
+    bool MultiPage() const { return pageCount_ > 1; }
+    void ShowPage(uint32_t page, int dir = 0);  // dir: the way the pages are going (0: from the page on screen)
+    void ResetPages();                          // another file: its first page, count unknown, not playing
+    void SetPagePlay(bool on);
+    void OnPageTick();
+    std::wstring PageText() const;
+    // Frames of an animation and pages alike: next / previous, first / last, play / pause.
+    void StepPageOrFrame(int dir);
+    void GoToFirstOrLast(bool last);
+    void TogglePlay();
+    void SeekFrame(bool last);
 
     // view
     void AutoFit(bool allowUpscale);
@@ -123,7 +141,7 @@ private:
     struct FileAdjust { AdjustSet set; AdjustHistory history; };
     const FileAdjust* AdjustOf(const std::wstring& path) const;
     FileAdjust* AdjustOf(const std::wstring& path);
-    const std::wstring& ShownPath() const { return shown_ ? shown_->path : currentPath_; }
+    std::wstring ShownPath() const { return shown_ ? shown_->path : CurrentSource(); }  // the source on screen
     uint32_t SourceWidth() const { return original_ ? original_->width : image_ ? image_->FullWidth() : 0; }  // uncropped file
     uint32_t SourceHeight() const { return original_ ? original_->height : image_ ? image_->FullHeight() : 0; }
     bool Adjusting() const { return adjustMode_ != AdjustMode::None; }
@@ -248,6 +266,11 @@ private:
     bool animWaiting_ = false;    // due, but the decoder had no frame ready
     bool animStep_ = false;       // single step requested while paused
     bool displayReady_ = false;   // GPU display (or the software fallback) is up: playback may start
+
+    uint32_t page_ = 0;           // page of currentPath_ on screen (0-based)
+    uint32_t pageCount_ = 0;      // pages in currentPath_, once one of them is decoded (0 or 1: a single page)
+    int pageDir_ = 1;             // the way the pages are going (prefetch)
+    bool pagePlaying_ = false;    // P on a multi-page file: the pages follow one another
 };
 
 } // namespace deneb

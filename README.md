@@ -64,7 +64,7 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 |---|---|
 | [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md) | What each feature does and how: first frame, parallel decoding, tile streaming, GPU codec, prefetch, zoom filters, HDR, adjustments, saving and metadata |
 | [Keyboard, mouse and settings](https://github.com/embistel/Deneb/blob/main/docs/keys.md) | Every key and mouse action, the `Deneb.ini` settings, changing keys in `deneb_keys.ini` |
-| [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation |
+| [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF |
 | [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels) and measured timings |
 | [Building](https://github.com/embistel/Deneb/blob/main/docs/build.md) | Building from source, tools, source layout |
 

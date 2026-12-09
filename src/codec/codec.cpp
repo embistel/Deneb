@@ -185,7 +185,10 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
     case FileFormat::JPEG: tryDecoder(DecodeJpeg); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::JPEGLS: tryDecoder(DecodeJpegLS); break;
     case FileFormat::BMP: tryDecoder(DecodeBmp); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
-    case FileFormat::TIFF: tryDecoder(DecodeTiff); tryDecoder(DecodeWic); break;
+    case FileFormat::TIFF:
+        ok = DecodeTiffPage(data, size, opt.page, *img, e);
+        if (!opt.page) tryDecoder(DecodeWic);  // WIC would show the first page of a later one
+        break;
     case FileFormat::WEBP: tryDecoder(DecodeWebp); tryDecoder(DecodeWic); break;
     case FileFormat::AVIF: tryDecoder(DecodeAvif); tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
     case FileFormat::HEIF: tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;

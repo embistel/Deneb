@@ -21,14 +21,14 @@ nvJPEG2000, JPEG 2000 is decoded on the CPU only.
 
 | Tool | Purpose |
 |---|---|
-| `deneb-cli info/hash/bench/selftest/dump/encode/meta/thumb/shellthumb` | Headless decoding, pixel SHA-256, benchmarks (`--cpu`/`--gpu`), the ICC profile and EXIF Save carries (`meta`), thumbnails (own path / through Explorer) |
+| `deneb-cli info/hash/bench/selftest/dump/encode/meta/thumb/shellthumb` | Headless decoding, pixel SHA-256 (`--pages`: every page of a multi-page TIFF), benchmarks (`--cpu`/`--gpu`), the ICC profile and EXIF Save carries (`meta`), thumbnails (own path / through Explorer) |
 | `deneb-cli frames <file> [outdir] [--loops N]` | Animation check: every composited frame (PNG), delays, decode times, frame 1 vs the still, loop 2 vs loop 1, peak memory |
 | `deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]… [--crop x,y,w,h] [--cpu\|--gpu]` | Brightness / contrast of the viewer without its window: the same compute shader, a `.jph` written straight from the GPU buffers; `--cpu` is the reference implementation |
 | `deneb-cli jpegcrop <in.jpg> <out.jpg> x,y,w,h` | The lossless JPEG crop Save writes (region in pixels as shown, EXIF orientation applied); prints the region kept |
 | `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
-| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | Capture of a view rendered by the real GPU path |
+| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N]` | Capture of a view rendered by the real GPU path |
 | `Deneb.exe --log` | Start-up timeline in `%TEMP%\deneb.log` |
 
 ## Layout

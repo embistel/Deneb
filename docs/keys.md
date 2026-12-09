@@ -17,7 +17,9 @@
 | C, Shift+C / Ctrl+0…4 | Cycle channels / composite·R·G·B·A |
 | L | Levels: full bit depth ↔ auto (min–max) |
 | G / V / S | Pixel grid (off: zooming in is smooth too) / pixel values / zoom filter: smooth ↔ nearest-neighbour |
-| P / . / , | Animation: pause·play / next frame / previous frame |
+| P | Play / pause: an animation, or the pages of a multi-page TIFF (one every 0.1 s) |
+| . / , and Ctrl+PageDown / Ctrl+PageUp | Next / previous frame of an animation or page of a multi-page TIFF (pauses playing) |
+| Ctrl+Home / Ctrl+End | First / last frame or page |
 | Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | Copy ROI / crop / undo (crop or adjustment) / save. Copy and save include tone and colour adjustments |
 | B (held) + mouse | Brightness (up/down) and contrast (left/right): of the ROI when there is one, else of the image. A thin white square about half the window size stands in the middle with the cursor at its centre: the ruler along its bottom edge is the contrast, the one along its left edge the brightness, and the values sit at the cursor. Release `B` to keep them; Esc while held cancels the movement |
 | N (held) + mouse | Colour balance — colour temperature (up warm / down cool) and saturation (right vivid / left desaturated to B&W), using the same square and rulers (`T` left, `S` bottom; RGB images). Release `N` to keep; Esc while held cancels |

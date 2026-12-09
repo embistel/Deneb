@@ -16,8 +16,15 @@
 
 namespace deneb {
 
+// What the loader decodes is a source: a file, or one page of a multi-page file. Every page after the first is named
+// "path|N" (N: the 0-based page; '|' is never in a Windows path); the first page is the path itself, so opening a
+// file is the same whether it has one page or many.
+std::wstring PageSource(const std::wstring& path, uint32_t page);
+// The file of a source, and (page != null) its page.
+std::wstring SourceFile(const std::wstring& source, uint32_t* page = nullptr);
+
 struct CacheEntry {
-    std::wstring path;
+    std::wstring path;         // the source: a file, or "file|N" for one of its later pages
     ImagePtr image;
     GpuImagePtr gpu;
     ImagePtr preview;          // reduced-resolution image shown until `image` is ready

@@ -14,6 +14,7 @@ struct DecodeOptions {
     CpuGpu j2kPath = CpuGpu::Auto;           // JPEG 2000: nvJPEG2000 vs OpenJPH/OpenJPEG
     const std::atomic<bool>* cancel = nullptr; // cooperative cancel (checked by long-running decoders)
     bool computeStats = true;
+    uint32_t page = 0;                         // multi-page TIFF: the page to decode (0-based); other formats: 0
 };
 
 enum class FileFormat : uint8_t {
@@ -52,6 +53,8 @@ bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
+// One page (IFD) of a multi-page TIFF, 0-based; sets out.page and out.pageCount.
+bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err);
 // libjxl's working memory is recycled between JPEG XL decodes and thumbnails (BlockCache in jxl.cpp).
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);
 // Thumbnail-sized decode (longest side thumbSize, sampled like MakeThumbnailBGRA) without a full-size
@@ -84,7 +87,8 @@ struct SourceMeta {
 };
 // ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL or JPEG 2000 file (EXIF from JPEG, PNG, WebP, AVIF
 // and HEIF only), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
-void ReadSourceMeta(const std::wstring& path, SourceMeta& meta);
+// page: the page of a multi-page TIFF whose profile is read.
+void ReadSourceMeta(const std::wstring& path, SourceMeta& meta, uint32_t page = 0);
 // True when icc is an ICC profile the pixels of img can carry: a device profile (not a link, abstract or named
 // colour profile) of their colour space, GRAY for a gray image and RGB for a colour one. A CMYK JPEG (shown as
 // RGB) or an RGB file whose pixels Deneb found gray fails it, and is saved without its profile.
@@ -98,7 +102,7 @@ bool TakeExif(const uint8_t* p, size_t n, Buffer& exif);
 // Per-format parts of ReadSourceMeta, on the file in memory (each file maps only what it reads).
 void JpegSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/jpegcrop.cpp
 void PngSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/png.cpp
-void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/tiff.cpp
+void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta, uint32_t page = 0);  // codec/tiff.cpp
 void AvifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/avif.cpp
 void HeifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/heif.cpp
 void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/jxl.cpp

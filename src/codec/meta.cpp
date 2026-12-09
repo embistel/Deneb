@@ -16,31 +16,6 @@ bool IsTiffHeader(const uint8_t* p, size_t n)
     return n >= 8 && ((p[0] == 'I' && p[1] == 'I' && p[2] == 42 && p[3] == 0) || (p[0] == 'M' && p[1] == 'M' && p[2] == 0 && p[3] == 42));
 }
 
-// The file, mapped read-only; closed before ReadSourceMeta returns, so the file can be written over right after.
-struct MappedFile {
-    HANDLE file = INVALID_HANDLE_VALUE, map = nullptr;
-    const uint8_t* data = nullptr;
-    size_t size = 0;
-    explicit MappedFile(const std::wstring& path)
-    {
-        file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        LARGE_INTEGER n{};
-        if (file == INVALID_HANDLE_VALUE || !GetFileSizeEx(file, &n) || n.QuadPart <= 0) return;
-        map = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        if (!map) return;
-        data = static_cast<const uint8_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0));
-        if (data) size = size_t(n.QuadPart);
-    }
-    ~MappedFile()
-    {
-        if (data) UnmapViewOfFile(data);
-        if (map) CloseHandle(map);
-        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
-    }
-    MappedFile(const MappedFile&) = delete;
-};
-
 // WebP (RIFF): the ICCP and EXIF chunks, which come before the image data.
 void WebpSourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
 {
@@ -110,16 +85,17 @@ bool TakeExif(const uint8_t* p, size_t n, Buffer& exif)
     return true;
 }
 
-void ReadSourceMeta(const std::wstring& path, SourceMeta& meta)
+void ReadSourceMeta(const std::wstring& path, SourceMeta& meta, uint32_t page)
 {
     meta.icc.Clear();
     meta.exif.Clear();
+    // Mapped, and closed before this returns, so the file can be written over right after.
     MappedFile f(path);
     if (!f.data) return;
     switch (DetectFormat(f.data, f.size, ExtensionOf(path))) {
     case FileFormat::JPEG: JpegSourceMeta(f.data, f.size, meta); break;
     case FileFormat::PNG: PngSourceMeta(f.data, f.size, meta); break;
-    case FileFormat::TIFF: TiffSourceMeta(f.data, f.size, meta); break;
+    case FileFormat::TIFF: TiffSourceMeta(f.data, f.size, meta, page); break;
     case FileFormat::WEBP: WebpSourceMeta(f.data, f.size, meta); break;
     case FileFormat::AVIF: AvifSourceMeta(f.data, f.size, meta); break;
     case FileFormat::HEIF: HeifSourceMeta(f.data, f.size, meta); break;

@@ -1,6 +1,7 @@
 // deneb-cli: headless decoder front-end for testing and benchmarking.
 //   deneb-cli info <file>...                 format, size, type, decoder, timings
 //   deneb-cli hash <file>...                 SHA-256 of the packed native pixels (compare with reference decoders)
+//                                            (info / hash --pages: every page of a multi-page TIFF, "name#N")
 //   deneb-cli bench <file> [n] [--cpu|--gpu] decode n times, print min/avg
 //   deneb-cli selftest <dir>                 decode every supported file in a folder
 //   deneb-cli dump <file> <out.raw>          write packed native pixels
@@ -211,7 +212,9 @@ int wmain(int argc, wchar_t** argv)
     }
     const std::wstring cmd = argv[1];
     DecodeOptions opt;
+    bool allPages = false;
     for (int i = 2; i < argc; ++i) {
+        if (!wcscmp(argv[i], L"--pages")) allPages = true;
         if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = CpuGpu::ForceCpu;
         if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = CpuGpu::ForceGpu;
         if (!wcscmp(argv[i], L"--log")) EnableLog(true);
@@ -225,11 +228,18 @@ int wmain(int argc, wchar_t** argv)
     int failures = 0;
     if (cmd == L"info" || cmd == L"hash") {
         for (const auto& f : files(2)) {
-            std::string err;
-            ImagePtr img = DecodeFile(f, err, opt);
-            if (!img) { printf("FAIL\t%s\t%s\n", WideToUtf8(FileNameOf(f)).c_str(), err.c_str()); ++failures; continue; }
-            if (cmd == L"hash") printf("%s\t%s\t%ux%ux%u\t%s\n", Sha256(Packed(*img)).c_str(), WideToUtf8(FileNameOf(f)).c_str(), img->width, img->height, img->srcChannels == 3 ? 3 : img->channels, TypeName(img->type));
-            else PrintInfo(f, *img);
+            uint32_t pages = 1;
+            for (uint32_t page = 0; page < pages; ++page) {
+                std::string err;
+                DecodeOptions po = opt;
+                po.page = page;
+                ImagePtr img = DecodeFile(f, err, po);
+                const std::wstring name = page ? f + L"#" + std::to_wstring(page + 1) : f;
+                if (!img) { printf("FAIL\t%s\t%s\n", WideToUtf8(FileNameOf(name)).c_str(), err.c_str()); ++failures; break; }
+                if (allPages && page == 0) pages = std::max(img->pageCount, 1u);
+                if (cmd == L"hash") printf("%s\t%s\t%ux%ux%u\t%s\n", Sha256(Packed(*img)).c_str(), WideToUtf8(FileNameOf(name)).c_str(), img->width, img->height, img->srcChannels == 3 ? 3 : img->channels, TypeName(img->type));
+                else PrintInfo(name, *img);
+            }
         }
     } else if (cmd == L"bench") {
         auto fl = files(2);

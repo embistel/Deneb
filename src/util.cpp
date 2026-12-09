@@ -37,6 +37,27 @@ std::atomic<bool> g_parallelReads{true};
 }
 void SetParallelFileReads(bool on) { g_parallelReads = on; }
 
+MappedFile::MappedFile(const std::wstring& path)
+{
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    file_ = f;
+    LARGE_INTEGER n{};
+    if (!GetFileSizeEx(f, &n) || n.QuadPart <= 0) return;
+    map_ = CreateFileMappingW(f, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!map_) return;
+    data = static_cast<const uint8_t*>(MapViewOfFile(map_, FILE_MAP_READ, 0, 0, 0));
+    if (data) size = size_t(n.QuadPart);
+}
+
+MappedFile::~MappedFile()
+{
+    if (data) UnmapViewOfFile(data);
+    if (map_) CloseHandle(map_);
+    if (file_) CloseHandle(file_);
+}
+
 bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,

@@ -59,6 +59,8 @@ struct Image {
     uint64_t fileBytes = 0;
     bool animated = false;      // more frames follow (only frame 1 is decoded here; see codec/anim.h)
     uint32_t frameCount = 0;    // frames in the animation, 0 when not known from the header
+    uint32_t page = 0;          // multi-page file (TIFF): this page, 0-based
+    uint32_t pageCount = 0;     // pages in the file (0 or 1: a single page)
 
     // Per-channel statistics (native units), filled by ComputeStats.
     bool statsValid = false;

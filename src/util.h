@@ -41,6 +41,20 @@ bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err);
 void SetParallelFileReads(bool on);
 bool WriteWholeFile(const std::wstring& path, const void* data, size_t n, std::string& err);
 
+// A file mapped read-only (data is null when it cannot be): only the pages read are loaded. Windows refuses to
+// truncate a file while a view of it is mapped, so the bytes stay readable for as long as this lives.
+struct MappedFile {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    explicit MappedFile(const std::wstring& path);
+    ~MappedFile();
+    MappedFile(const MappedFile&) = delete;
+    MappedFile& operator=(const MappedFile&) = delete;
+private:
+    void* file_ = nullptr;  // HANDLE (null: none)
+    void* map_ = nullptr;
+};
+
 std::wstring Utf8ToWide(std::string_view s);
 std::string WideToUtf8(std::wstring_view s);
 std::wstring ToLower(std::wstring s);

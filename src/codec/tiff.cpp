@@ -89,13 +89,14 @@ void SetTiffHandlers()
 }
 }
 
-void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
+void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta, uint32_t page)
 {
-    // The ICC profile of the first page (the one Deneb shows). libtiff reads the directory, not the strips.
+    // The ICC profile of the page on screen. libtiff reads the directory, not the strips.
     SetTiffHandlers();
     t_tiffError.clear();
     Handle h(data, size);
     if (!h.tif) return;
+    if (page > 0 && !TIFFSetDirectory(h.tif, tdir_t(page))) return;
     uint32_t count = 0;
     void* icc = nullptr;
     if (TIFFGetField(h.tif, TIFFTAG_ICCPROFILE, &count, &icc) && icc && count) {
@@ -106,11 +107,23 @@ void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
 
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
+    return DecodeTiffPage(data, size, 0, out, err);
+}
+
+bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err)
+{
     SetTiffHandlers();
     t_tiffError.clear();
     Handle h(data, size);
     if (!h.tif) { err = t_tiffError.empty() ? "TIFF: cannot open" : t_tiffError; return false; }
     TIFF* tif = h.tif;
+    // Every IFD in the chain is a page (reduced-resolution images too, as other viewers list them). The first page
+    // is read exactly as a single-page file; a later one is switched to before any of its fields is read.
+    const int pages = TIFFNumberOfDirectories(tif);
+    if (page > 0 && (int64_t(page) >= pages || !TIFFSetDirectory(tif, tdir_t(page)))) {
+        err = t_tiffError.empty() ? Format("TIFF: no page %u (the file has %d)", page + 1, pages) : t_tiffError;
+        return false;
+    }
     uint32_t w = 0, ht = 0;
     uint16_t spp = 1, bps = 1, sf = SAMPLEFORMAT_UINT, photo = PHOTOMETRIC_MINISBLACK, planar = PLANARCONFIG_CONTIG, comp = COMPRESSION_NONE;
     TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &w);
@@ -122,7 +135,6 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
     TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &comp);
     if (!TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photo)) photo = spp >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK;
     if (!w || !ht) { err = "TIFF: no image size"; return false; }
-    const int pages = TIFFNumberOfDirectories(tif);
 
     if (photo == PHOTOMETRIC_YCBCR && comp == COMPRESSION_JPEG) {
         TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
@@ -210,7 +222,7 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
             std::atomic<uint32_t> next{0};
             ParallelFor(workers, [&](size_t) {
                 Handle local(data, size);
-                if (!local.tif) { failed = true; return; }
+                if (!local.tif || (page > 0 && !TIFFSetDirectory(local.tif, tdir_t(page)))) { failed = true; return; }
                 if (photo == PHOTOMETRIC_RGB && comp == COMPRESSION_JPEG) TIFFSetField(local.tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
                 Buffer buf{size_t(chunkBytes)};
                 uint32_t c;
@@ -260,7 +272,9 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
     std::string cname = comp < 8 ? kComp[comp] : comp == COMPRESSION_ADOBE_DEFLATE || comp == COMPRESSION_DEFLATE ? "deflate"
                                                : comp == COMPRESSION_ZSTD ? "zstd" : comp == COMPRESSION_LZMA ? "lzma"
                                                : comp == COMPRESSION_WEBP ? "webp" : comp == COMPRESSION_PACKBITS ? "packbits" : Format("compression %u", comp);
-    out.details = cname + (pages > 1 ? Format(", page 1/%d", pages) : std::string()) +
+    out.page = page;
+    out.pageCount = pages > 1 ? uint32_t(pages) : 0;
+    out.details = cname + (pages > 1 ? Format(", page %u/%d", page + 1, pages) : std::string()) +
                   (photo == PHOTOMETRIC_MINISWHITE ? ", min-is-white" : "") + (spp > 1 && photo != PHOTOMETRIC_RGB ? ", extra samples" : "");
     out.format = "TIFF";
     return true;

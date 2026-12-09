@@ -30,6 +30,8 @@ constexpr UINT WM_APP_ANIM_TICK = WM_APP + 4;   // FrameClock: next frame due (w
 constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 5;  // Player: frame ready / first delay known (wParam = token)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
+constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
+constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = L"DenebViewer";
 
 // Window menu (Alt+Space, title-bar icon) commands. WM_SYSCOMMAND keeps the low 4 bits for itself: steps of 16.
@@ -53,6 +55,7 @@ enum : uint32_t {
     IDC_CH_COMPOSITE, IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA,  // consecutive
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLEAR_ADJUST, IDC_SAVE, IDC_OPEN, IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_RELOAD, IDC_CANCEL,
+    IDC_FRAME_FIRST, IDC_FRAME_LAST,
 };
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; };
 const InstanceKey kInstanceKeys[] = {
@@ -67,7 +70,9 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_CH_COMPOSITE, L"Channel composite", L"^0"}, {IDC_CH_RED, L"Channel red", L"^1"},
     {IDC_CH_GREEN, L"Channel green", L"^2"}, {IDC_CH_BLUE, L"Channel blue", L"^3"}, {IDC_CH_ALPHA, L"Channel alpha", L"^4"},
     {IDC_LEVELS, L"Levels", L"L"}, {IDC_PAUSE, L"Pause animation", L"P"},
-    {IDC_FRAME_NEXT, L"Next frame", L"Period"}, {IDC_FRAME_PREV, L"Previous frame", L"Comma"},
+    // Frames of an animation, or pages of a multi-page file.
+    {IDC_FRAME_NEXT, L"Next frame", L"Period, ^PageDown"}, {IDC_FRAME_PREV, L"Previous frame", L"Comma, ^PageUp"},
+    {IDC_FRAME_FIRST, L"First frame", L"^Home"}, {IDC_FRAME_LAST, L"Last frame", L"^End"},
     {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
     {IDC_CLEAR_ADJUST, L"Clear adjustments", L"^R"}, {IDC_SAVE, L"Save", L"^S"}, {IDC_OPEN, L"Open", L"^O"},
@@ -115,8 +120,9 @@ const wchar_t* kHelp =
     L"C / Shift+C                  channel: RGB > R > G > B > A (gray)\n"
     L"Ctrl+0..4                    composite / R / G / B / A\n"
     L"L                            levels: full bit depth / auto min-max\n"
-    L"P                            pause / play animation\n"
-    L". / ,                        next / previous animation frame\n"
+    L"P                            play / pause: animation, multi-page TIFF\n"
+    L". / ,   Ctrl+PgDn / PgUp     next / previous frame or page\n"
+    L"Ctrl+Home / Ctrl+End         first / last frame or page\n"
     L"G / V                        pixel grid / pixel values\n"
     L"S                            zoom filter: smooth / nearest neighbour\n"
     L"                             (zoomed in: only with the grid off)\n"
@@ -318,7 +324,7 @@ void App::GdiPaint()
         bi.bmiHeader.biCompression = BI_RGB;
         SetDIBitsToDevice(dc, 0, 0, UINT(w), UINT(h), 0, 0, 0, UINT(h), gdiBuffer_.data(), &bi, DIB_RGB_COLORS);
         std::wstring msg;
-        if (shown_ && shown_->path == currentPath_ && shown_->done && !shown_->image)
+        if (shown_ && shown_->path == CurrentSource() && shown_->done && !shown_->image)
             msg = L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error);
         else if (!image_ && !currentPath_.empty()) msg = L"Loading " + FileNameOf(currentPath_) + L"\u2026";
         if (!msg.empty()) GdiMessage(dc, msg, msg.rfind(L"Cannot open", 0) == 0, w, h, bg);
@@ -388,6 +394,7 @@ void App::OpenPath(const std::wstring& path)
     const std::wstring p = n ? std::wstring(full, n) : path;
     if (swapReady_ && settings_.gpuDecode && IsJpeg2000Name(p)) nvj2k::StartInit();
     StopAnimation();
+    ResetPages();
     files_ = {p};
     index_ = 0;
     navDir_ = 1;
@@ -416,7 +423,7 @@ void App::StartDirScan(const std::wstring& path)
 void App::OnLoaded()
 {
     if (currentPath_.empty()) return;
-    EntryPtr e = loader_.GetShowable(currentPath_);
+    EntryPtr e = loader_.GetShowable(CurrentSource());
     if (e && e->done) {
         if (e != shown_ || shownIsPreview_) {
             if (navStartMs_ > 0) Log("  [%d] shown %.0f ms after the key (decode miss)", index_ + 1, NowMs() - navStartMs_);
@@ -467,6 +474,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     animIndex_ = 0;
     animPaused_ = false;
     if (!preview && img && img->animated && displayReady_) StartAnimation();
+    if (!preview && img) pageCount_ = img->pageCount;  // a page that cannot be read keeps the count (the others can)
+    if (pagePlaying_) SetTimer(hwnd_, TIMER_PAGE, kPageMs, nullptr);  // the next page once this one has been up a while
     UpdateTitle();
 }
 
@@ -480,6 +489,7 @@ void App::Navigate(int target)
     }
     if (target == index_ && shown_) return;
     StopAnimation();
+    ResetPages();
     navDir_ = target >= index_ ? 1 : -1;
     index_ = target;
     currentPath_ = files_[size_t(index_)];
@@ -496,7 +506,18 @@ void App::Navigate(int target)
 void App::RequestAround()
 {
     if (files_.empty() || index_ < 0) return;
-    std::vector<std::wstring> want{files_[size_t(index_)]};
+    std::vector<std::wstring> want{CurrentSource()};
+    if (MultiPage()) {
+        // The next two pages the way they are going (round to the first while they play) and the one before.
+        const int pages = int(pageCount_);
+        const auto page = [&](int p) {
+            if (pagePlaying_) p = (p % pages + pages) % pages;
+            if (p >= 0 && p < pages && p != int(page_)) want.push_back(PageSource(currentPath_, uint32_t(p)));
+        };
+        page(int(page_) + pageDir_);
+        page(int(page_) + 2 * pageDir_);
+        page(int(page_) - pageDir_);
+    }
     const int n = int(files_.size());
     for (int k = 1; k <= 3; ++k) {
         int i = index_ + navDir_ * k;
@@ -512,6 +533,7 @@ void App::UpdateTitle()
     std::wstring t;
     if (!currentPath_.empty()) {
         t = FileNameOf(currentPath_);
+        if (MultiPage()) t += L" (page " + std::to_wstring(page_ + 1) + L"/" + std::to_wstring(pageCount_) + L")";
         if (original_) t += L" (cropped)";
         if (files_.size() > 1) t += L"  [" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]";
         t += L" - ";
@@ -535,7 +557,7 @@ void App::StartAnimation()
     animDelay_ = 0;
     animWaiting_ = animStep_ = false;
     animShownMs_ = NowMs();
-    player_.Start(shown_->path, *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_);
+    player_.Start(ShownFile(), *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_);
 }
 
 void App::StopAnimation()
@@ -572,6 +594,7 @@ void App::OnAnimNotify(WPARAM token)
         AnimFrame f;
         if (player_.Pop(f)) {
             animStep_ = false;
+            Log("anim step -> frame %u", f.index + 1);
             ShowAnimFrame(f);
         } else {
             player_.WantNotify();
@@ -701,6 +724,125 @@ std::wstring App::AnimText() const
     if (count) s += L"/" + std::to_wstring(count);
     if (animPaused_) s += L" (paused)";
     return s;
+}
+
+// First / last frame of an animation, paused there. Where the last one is is known once the decoder has counted
+// the frames (from the header, or at the end of the first loop).
+void App::SeekFrame(bool last)
+{
+    if (!player_.Active() || original_) return;
+    const uint32_t count = player_.FrameCount();
+    if (last && !count) {
+        Toast(L"Last frame not known yet", 900);
+        return;
+    }
+    if (!animPaused_) {
+        animPaused_ = true;
+        clock_.Cancel();
+        animWaiting_ = false;
+    }
+    const uint32_t target = last ? count - 1 : 0;
+    if (target != animIndex_) {
+        player_.Seek(target);
+        animStep_ = true;
+    }
+    Invalidate();
+}
+
+// ---------------------------------------------------------------------------------------------- pages
+// A multi-page file opens on its first page, exactly as a single-page one. Once a page is decoded its count is
+// known, and every other page is a source of its own ("path|N") the loader decodes, prefetches and caches like a
+// file: the way the pages are going is decoded ahead, so stepping through a stack is as fast as through a folder.
+void App::ResetPages()
+{
+    SetPagePlay(false);
+    page_ = 0;
+    pageCount_ = 0;
+    pageDir_ = 1;
+}
+
+void App::ShowPage(uint32_t page, int dir)
+{
+    if (!MultiPage() || page >= pageCount_ || page == page_ || currentPath_.empty()) return;
+    pageDir_ = dir ? dir : page > page_ ? 1 : -1;
+    page_ = page;
+    EntryPtr cached = loader_.Get(CurrentSource());
+    Log("page -> %u/%u of %s (%s)", page_ + 1, pageCount_, WideToUtf8(FileNameOf(currentPath_)).c_str(),
+        cached ? "cached, shown instantly" : "not ready, decoding");
+    if (cached) ShowEntry(cached);  // else the page on screen stays until it comes
+    RequestAround();
+    UpdateTitle();
+    Invalidate();
+}
+
+void App::SetPagePlay(bool on)
+{
+    pagePlaying_ = on && MultiPage();
+    if (pagePlaying_) {
+        SetTimer(hwnd_, TIMER_PAGE, kPageMs, nullptr);
+        RequestAround();  // the first page after the last
+    } else if (hwnd_) {
+        KillTimer(hwnd_, TIMER_PAGE);
+    }
+}
+
+// The page on screen has been up for kPageMs: the next one. A page still decoding holds the playback (OnLoaded shows
+// it and arms the timer again), so no page is skipped.
+void App::OnPageTick()
+{
+    KillTimer(hwnd_, TIMER_PAGE);
+    if (!pagePlaying_ || !MultiPage() || original_) return;
+    if (!shown_ || shown_->path != CurrentSource() || IsIconic(hwnd_)) {
+        if (IsIconic(hwnd_)) SetTimer(hwnd_, TIMER_PAGE, 250, nullptr);
+        return;
+    }
+    ShowPage((page_ + 1) % pageCount_, 1);
+}
+
+std::wstring App::PageText() const
+{
+    if (!MultiPage()) return {};
+    return L"   page " + std::to_wstring(page_ + 1) + L"/" + std::to_wstring(pageCount_) + (pagePlaying_ ? L" (playing)" : L"");
+}
+
+void App::StepPageOrFrame(int dir)
+{
+    if (player_.Active()) {
+        StepFrame(dir);
+        return;
+    }
+    if (!MultiPage()) return;
+    SetPagePlay(false);
+    const int target = int(page_) + dir;
+    if (target < 0 || target >= int(pageCount_)) Toast(target < 0 ? L"First page" : L"Last page", 900);
+    else ShowPage(uint32_t(target));
+}
+
+void App::GoToFirstOrLast(bool last)
+{
+    if (player_.Active()) {
+        SeekFrame(last);
+        return;
+    }
+    if (!MultiPage()) return;
+    SetPagePlay(false);
+    ShowPage(last ? pageCount_ - 1 : 0);
+}
+
+void App::TogglePlay()
+{
+    if (player_.Active()) {
+        ToggleAnimPause();
+        return;
+    }
+    if (!MultiPage()) return;
+    if (original_) {
+        Toast(L"Undo the crop (Ctrl+Z) to play", 1200);
+        return;
+    }
+    SetPagePlay(!pagePlaying_);
+    Toast(pagePlaying_ ? L"Pages playing" : L"Pages paused", 800);
+    Invalidate();
 }
 
 // ---------------------------------------------------------------------------------------------- view
@@ -883,7 +1025,7 @@ void App::CopySelection()
     // The file's ICC profile into the PNG, as Save writes it. Not its EXIF: a paste can upload the PNG as it is
     // (camera, place, time), and nobody asked for those by copying pixels.
     SourceMeta meta;
-    ReadSourceMeta(ShownPath(), meta);
+    ReadSourceMeta(ShownFile(), meta, ShownPage());
     meta.exif.Clear();
     if (CopyToClipboard(hwnd_, *img, view_, err, &meta)) {
         std::wstring what = img->type == PixelType::U16 ? L"bitmap + 16-bit PNG" : img->type == PixelType::F32 ? L"bitmap" : L"bitmap + PNG";
@@ -905,6 +1047,7 @@ void App::CropToSelection()
         originalGpu_ = gpu_;
     }
     if (player_.Active() && !animPaused_) ToggleAnimPause();  // the crop is of the frame on screen
+    SetPagePlay(false);
     crop->statsValid = false;
     image_ = crop;
     gpu_ = gpu;
@@ -958,6 +1101,7 @@ void App::SaveAs()
     dlg->SetDefaultExtension(jpegFirst ? L"jpg" : isFloat ? L"tif" : L"png");
     std::wstring stem = StemOf(currentPath_);
     if (ExtensionOf(stem).size() && (ExtensionOf(currentPath_) == L"gz" || ExtensionOf(currentPath_) == L"zst")) stem = StemOf(stem);
+    if (MultiPage()) stem += L"_p" + std::to_wstring(page_ + 1);
     if (hasRoi_) stem += L"_x" + std::to_wstring(roiX0_) + L"_y" + std::to_wstring(roiY0_) + L"_" + std::to_wstring(img->width) + L"x" + std::to_wstring(img->height);
     else if (original_) stem += L"_crop";
     dlg->SetFileName(stem.c_str());
@@ -1014,6 +1158,11 @@ ImagePtr App::OutputImage(const ImagePtr& raw, std::string& err)
 bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note)
 {
     note.clear();
+    if (MultiPage() && _wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
+        // Checked before anything is written: the TIFF encoder writes straight into the file.
+        err = Format("this file has %u pages, and saving over it would keep only this one: save it under another name", pageCount_);
+        return false;
+    }
     const std::wstring ext = ExtensionOf(path);
     const bool named = ext == L"png" || ext == L"tif" || ext == L"tiff" || ext == L"jph";
     // A JPEG name is always a lossless JPEG crop (or an error): never PNG / TIFF data under a .jpg name.
@@ -1048,7 +1197,7 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
         // The file's ICC profile and EXIF (read from its headers now, before anything is written over it); the
         // image's CICP colour comes with it. JPH carries none of these.
         SourceMeta meta;
-        ReadSourceMeta(ShownPath(), meta);
+        ReadSourceMeta(ShownFile(), meta, ShownPage());
         ImagePtr out = raw;
         if (adjusted && !(out = OutputImage(raw, err))) ok = false;
         else if (tiff) ok = EncodeTiff(*out, path, err, &meta);
@@ -1098,7 +1247,7 @@ bool App::WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::stri
     const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
     Buffer src, out;
     JpegCropInfo kept;
-    if (!ReadJpegFile(ShownPath(), src, err) ||
+    if (!ReadJpegFile(ShownFile(), src, err) ||
         !CropJpegLossless(src.data(), src.size(), x, y, raw->width, raw->height, out, kept, err))
         return false;
     // Through a temporary file, so saving over the source JPEG never leaves it half written. A file that is there
@@ -1190,7 +1339,9 @@ void App::DeleteCurrent()
     }
     deleteSeq_ = scanSeq_;  // folder lists read before now may still hold the file
     loader_.Evict(path);
-    adjusts_.erase(ToLower(path));
+    const std::wstring key = ToLower(path), pageKeys = key + L"|";  // the file, and any of its pages
+    for (auto it = adjusts_.begin(); it != adjusts_.end();)
+        it = it->first == key || it->first.rfind(pageKeys, 0) == 0 ? adjusts_.erase(it) : std::next(it);
     if (_wcsicmp(path.c_str(), savedOver_.c_str()) == 0) savedOver_.clear();
     hasRoi_ = false;
     int at = FindPath(files_, path);
@@ -1204,6 +1355,7 @@ void App::DeleteCurrent()
     Toast(L"Moved to the Recycle Bin: " + name, 1800);
     if (files_.empty()) {
         StopAnimation();
+        ResetPages();
         loader_.Request({});
         index_ = -1;
         currentPath_.clear();
@@ -1442,11 +1594,12 @@ std::wstring App::StatusLeft() const
     std::wstring s;
     if (files_.size() > 1) s += L"[" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]  ";
     if (!currentPath_.empty()) s += FileNameOf(currentPath_);
-    if (shown_ && shown_->path != currentPath_) s += L"   (loading…)";
+    if (shown_ && shown_->path != CurrentSource()) s += L"   (loading…)";
     if (image_) {
         s += L"   " + std::to_wstring(image_->FullWidth()) + L"×" + std::to_wstring(image_->FullHeight()) + L"  " + TypeText(*image_);
         if (image_->IsPreview()) s += L"   (preview 1/" + std::to_wstring(image_->scale) + L", decoding full resolution…)";
         s += AnimText();
+        s += PageText();
         s += L"   " + W(image_->format);
         if (image_->color.Managed()) {
             s += L"   " + W(ColorShortName(image_->color));
@@ -1584,7 +1737,16 @@ std::wstring App::InfoText() const
 bool App::TakeShot()
 {
     // Waits for the full-resolution image, applies the requested view once, captures, exits.
-    if (!image_ || image_->IsPreview() || !shown_ || !shown_->done) return false;
+    if (!image_ || image_->IsPreview() || !shown_ || !shown_->done || shown_->path != CurrentSource()) return false;
+    if (shot_.page > 1 && page_ + 1 != shot_.page) {
+        // --page: that page first (how many there are is known once the first one is on screen)
+        if (shot_.page <= pageCount_) {
+            ShowPage(shot_.page - 1);
+            return false;
+        }
+        Log("shot: --page %u, but the file has %u page(s)", shot_.page, std::max(pageCount_, 1u));
+        shot_.page = 0;
+    }
     static bool applied = false;
     if (!applied) {
         if (!shot_.saveAs.empty() && !gpu_) return false;  // the save bakes in on the GPU: wait for its copy of the image
@@ -1611,7 +1773,7 @@ bool App::TakeShot()
             return RoiAdjust{float((cropX_ + x0) / w), float((cropY_ + y0) / h), float((cropX_ + x1) / w), float((cropY_ + y1) / h), a};
         };
         if (shot_.hasAdjust || !shot_.roiAdjusts.empty() || shot_.adjustOverlay) {
-            FileAdjust& fa = adjusts_[ToLower(currentPath_)];
+            FileAdjust& fa = adjusts_[ToLower(ShownPath())];
             if (shot_.hasAdjust) {
                 const Adjust adj{shot_.adjust[0], shot_.adjust[1], shot_.adjust[2], shot_.adjust[3]};
                 if (shot_.roi[0] >= 0)  // --adjust / --color with --roi: the adjustment of that region
@@ -1706,7 +1868,7 @@ void App::Render()
         }
         if (currentPath_.empty()) {
             hud_.CenterMessage(L"Drop an image here or press Ctrl+O\nF1 for help", false);
-        } else if (shown_ && shown_->path == currentPath_ && !shown_->image) {
+        } else if (shown_ && shown_->path == CurrentSource() && !shown_->image) {
             hud_.CenterMessage(L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error), true);
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
@@ -1820,9 +1982,11 @@ void App::DoCommand(uint32_t id)
         Toast(levelsMode_ ? L"Levels: auto (min..max)" : L"Levels: full bit depth", 1100);
         Invalidate();
         break;
-    case IDC_PAUSE: ToggleAnimPause(); break;
-    case IDC_FRAME_NEXT: StepFrame(+1); break;
-    case IDC_FRAME_PREV: StepFrame(-1); break;
+    case IDC_PAUSE: TogglePlay(); break;
+    case IDC_FRAME_NEXT: StepPageOrFrame(+1); break;
+    case IDC_FRAME_PREV: StepPageOrFrame(-1); break;
+    case IDC_FRAME_FIRST: GoToFirstOrLast(false); break;
+    case IDC_FRAME_LAST: GoToFirstOrLast(true); break;
     case IDC_COPY: CopySelection(); break;
     case IDC_COPY_PATH:
         if (!currentPath_.empty() && OpenClipboard(hwnd_)) {
@@ -1851,9 +2015,9 @@ void App::DoCommand(uint32_t id)
     case IDC_RELOAD:
         if (!currentPath_.empty()) {
             StopAnimation();
-            loader_.Evict(currentPath_);
+            for (uint32_t p = 0; p < std::max(pageCount_, 1u); ++p) loader_.Evict(PageSource(currentPath_, p));
             shown_.reset();
-            loader_.Request({currentPath_});
+            loader_.Request({CurrentSource()});
             StartDirScan(currentPath_);
             Toast(L"Reloading", 700);
         }
@@ -2190,6 +2354,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (wp == TIMER_TOAST) {
             KillTimer(hwnd_, TIMER_TOAST);
             Invalidate();
+        } else if (wp == TIMER_PAGE) {
+            OnPageTick();
         }
         return 0;
     case WM_INITMENU:  // the window menu is about to open
