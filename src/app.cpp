@@ -848,7 +848,12 @@ void App::CopySelection()
     if (!img) return;
     std::string err;
     if (HasAdjustment() && !(img = OutputImage(img, err))) { Toast(L"Copy failed: " + W(err), 3000); return; }
-    if (CopyToClipboard(hwnd_, *img, view_, err)) {
+    // The file's ICC profile into the PNG, as Save writes it. Not its EXIF: a paste can upload the PNG as it is
+    // (camera, place, time), and nobody asked for those by copying pixels.
+    SourceMeta meta;
+    ReadSourceMeta(ShownPath(), meta);
+    meta.exif.Clear();
+    if (CopyToClipboard(hwnd_, *img, view_, err, &meta)) {
         std::wstring what = img->type == PixelType::U16 ? L"bitmap + 16-bit PNG" : img->type == PixelType::F32 ? L"bitmap" : L"bitmap + PNG";
         Toast(L"Copied " + std::to_wstring(img->width) + L"×" + std::to_wstring(img->height) + L" (" + what + L")");
     } else {
@@ -1008,11 +1013,15 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
         }
         if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
     } else {
+        // The file's ICC profile and EXIF (read from its headers now, before anything is written over it); the
+        // image's CICP colour comes with it. JPH carries none of these.
+        SourceMeta meta;
+        ReadSourceMeta(ShownPath(), meta);
         ImagePtr out = raw;
         if (adjusted && !(out = OutputImage(raw, err))) ok = false;
-        else if (tiff) ok = EncodeTiff(*out, path, err);
+        else if (tiff) ok = EncodeTiff(*out, path, err, &meta);
         else {
-            ok = EncodePng(*out, data, err);
+            ok = EncodePng(*out, data, err, &meta);
             if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
         }
         if (ok && adjusted) note = L"  \u00B7  brightness / contrast applied";

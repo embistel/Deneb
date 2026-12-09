@@ -98,7 +98,8 @@ void ComputeStats(Image& img)
 void RefineBitDepth(Image& img)
 {
     if (img.type != PixelType::U16 || img.bitDepth < 16) return;
-    if (img.color.Managed() || img.color.IsLinear()) return;
+    // A colour tag (sRGB, Display P3, PQ, ...) reads samples on the full 16-bit scale.
+    if (img.color.Tagged() || img.color.Managed() || img.color.IsLinear()) return;
     ComputeStats(img);
     float mx = 0;
     uint32_t colorCh = img.isGray ? 1 : 3;

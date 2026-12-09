@@ -103,6 +103,23 @@ std::unique_ptr<AnimDecoder> OpenAvifAnimation(const uint8_t* data, size_t size,
     return dec;
 }
 
+void AvifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
+{
+    // avifDecoderParse reads the boxes (ICC from colr, the Exif item) and decodes nothing.
+    avifDecoder* dec = avifDecoderCreate();
+    if (!dec) return;
+    struct Guard { avifDecoder* d; ~Guard() { avifDecoderDestroy(d); } } guard{dec};
+    dec->strictFlags = AVIF_STRICT_DISABLED;
+    dec->ignoreXMP = AVIF_TRUE;
+    if (avifDecoderSetIOMemory(dec, data, size) != AVIF_RESULT_OK || avifDecoderParse(dec) != AVIF_RESULT_OK) return;
+    const avifImage* img = dec->image;
+    if (img->icc.size) {
+        meta.icc.Resize(img->icc.size);
+        std::memcpy(meta.icc.data(), img->icc.data, img->icc.size);
+    }
+    if (img->exif.size) TakeExif(img->exif.data, img->exif.size, meta.exif);
+}
+
 bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
     avifDecoder* dec = avifDecoderCreate();

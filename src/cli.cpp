@@ -4,7 +4,9 @@
 //   deneb-cli bench <file> [n] [--cpu|--gpu] decode n times, print min/avg
 //   deneb-cli selftest <dir>                 decode every supported file in a folder
 //   deneb-cli dump <file> <out.raw>          write packed native pixels
-//   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests)
+//   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests; PNG / TIFF carry the input's
+//                                            ICC profile and EXIF as Save writes them)
+//   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
 //   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h  lossless JPEG crop as Save writes it (region as shown, EXIF
 //                                            orientation applied); prints the region kept
 //   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]... [--crop x,y,w,h]
@@ -458,9 +460,11 @@ int wmain(int argc, wchar_t** argv)
             ok = EncodeBakedJph(&renderer, baked, *img, data, err, via) && WriteWholeFile(out, data.data(), data.size(), err);
         } else {
             ImagePtr result = baked.onGpu ? BakedHostImage(&renderer, baked, *img, err) : baked.image;
+            SourceMeta meta;  // as Save: the input's ICC profile and EXIF
+            ReadSourceMeta(argv[2], meta);
             if (!result) ok = false;
-            else if (ext == L"tif" || ext == L"tiff") ok = EncodeTiff(*result, out, err);
-            else ok = EncodePng(*result, data, err) && WriteWholeFile(out, data.data(), data.size(), err);
+            else if (ext == L"tif" || ext == L"tiff") ok = EncodeTiff(*result, out, err, &meta);
+            else ok = EncodePng(*result, data, err, &meta) && WriteWholeFile(out, data.data(), data.size(), err);
         }
         if (ok) printf("OK adjust on the %s %.1f ms, write %.1f ms%s%s\n", baked.onGpu ? "GPU" : "CPU", applyMs, NowMs() - t1,
                        via.empty() ? "" : ", ", via.c_str());
@@ -485,6 +489,18 @@ int wmain(int argc, wchar_t** argv)
                        kept.grown ? " grown" : "", kept.whole ? " whole" : "", ms);
         else printf("FAIL %s\n", err.c_str());
         return ok ? 0 : 1;
+    } else if (cmd == L"meta" && argc >= 3) {
+        // The metadata Save / Copy carry from each file into PNG / TIFF: ICC profile (size, colour space) and EXIF.
+        for (int i = 2; i < argc; ++i) {
+            SourceMeta m;
+            const double t0 = NowMs();
+            ReadSourceMeta(argv[i], m);
+            const double ms = NowMs() - t0;
+            const bool icc = m.icc.size() >= 20;
+            printf("%ls\ticc=%zu%s%.4s\texif=%zu\t%.2f ms\n", FileNameOf(argv[i]).c_str(), m.icc.size(), icc ? " " : "",
+                   icc ? reinterpret_cast<const char*>(m.icc.data() + 16) : "", m.exif.size(), ms);
+        }
+        return 0;
     } else if (cmd == L"encode" && argc >= 4) {
         std::string err;
         ImagePtr img = DecodeFile(argv[2], err, opt);
@@ -501,9 +517,11 @@ int wmain(int argc, wchar_t** argv)
         }
         bool ok = true;
         double best = 1e30;
+        SourceMeta meta;  // PNG / TIFF as Save writes them: the input's ICC profile and EXIF
+        ReadSourceMeta(argv[2], meta);
         if (ext == L"tif" || ext == L"tiff") {
             const double t0 = NowMs();
-            ok = EncodeTiff(*img, out, err);
+            ok = EncodeTiff(*img, out, err, &meta);
             best = NowMs() - t0;
         } else {
             Buffer b;
@@ -512,7 +530,7 @@ int wmain(int argc, wchar_t** argv)
                 ok = ext == L"jxl" ? TestEncodeJxl(*img, b, lossy, effort, decodingSpeed, err)
                    : ext == L"jls" ? TestEncodeJls(*img, b, err)
                    : ext == L"exr" ? TestEncodeExr(*img, b, err)
-                   : ext == L"jph" ? EncodeJph(*img, b, err) : EncodePng(*img, b, err);
+                   : ext == L"jph" ? EncodeJph(*img, b, err) : EncodePng(*img, b, err, &meta);
                 best = std::min(best, NowMs() - t0);
             }
             if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);

@@ -1,7 +1,10 @@
 // Lossless JPEG crop: the DCT coefficients of the region are copied into a new JPEG by TurboJPEG's transform
 // (tj3Transform, as jpegtran -crop), never decoded to pixels or quantised again. Every marker of the source
-// (EXIF, ICC, XMP, comments) is kept; in the EXIF block the thumbnail of the uncropped image is unlinked and the
-// pixel dimensions are set to the crop's.
+// (EXIF, ICC, XMP, comments) is kept but the Multi-Picture Format index (APP2 "MPF"), whose images after the JPEG
+// the crop does not carry; in the EXIF block the thumbnail of the uncropped image is unlinked and the pixel
+// dimensions are set to the crop's.
+//
+// Also here: the ICC profile and EXIF of a JPEG for Save as PNG / TIFF (JpegSourceMeta, PatchExifForSave).
 //
 // The rectangle is given in pixels of the image as Deneb shows it, EXIF orientation applied (as DecodeJpeg
 // returns it). It is mapped to the stored (coded) image, whose left and top edges must fall on the iMCU grid
@@ -81,21 +84,24 @@ int Orientation(const uint8_t* d, size_t n)
     return o >= 1 && o <= 8 ? o : 1;
 }
 
-// The crop's EXIF: IFD1 (the thumbnail of the whole image) unlinked from IFD0, and PixelXDimension /
-// PixelYDimension (which describe the stored image) set to the crop's. Everything else stays as it was.
-void PatchExif(uint8_t* d, size_t n, uint32_t storedW, uint32_t storedH)
+// An EXIF TIFF structure of t[0, n): IFD1 (the thumbnail of the whole image) unlinked from IFD0, PixelXDimension /
+// PixelYDimension (which describe the stored image) set to w x h, and with resetOrientation the orientation set to
+// 1. Everything else stays as it was. False when t is not a TIFF structure.
+bool PatchExifTiff(uint8_t* t, size_t n, uint32_t w, uint32_t h, bool resetOrientation)
 {
-    size_t start = 0, size = 0;
-    if (!FindExifTiff(d, n, start, size) || size < 8) return;
-    const TiffView tv{d + start, size, d[start] == 'I'};
+    if (n < 8 || !((t[0] == 'I' && t[1] == 'I') || (t[0] == 'M' && t[1] == 'M'))) return false;
+    const TiffView tv{t, n, t[0] == 'I'};
+    if (tv.R16(2) != 42) return false;
     const uint32_t ifd0 = tv.R32(4);
-    if (ifd0 + 2 > size) return;
+    if (ifd0 + 2 > n) return false;
     const size_t next = ifd0 + 2 + size_t(tv.R16(ifd0)) * 12;
-    if (next + 4 <= size) tv.W32(next, 0);
+    if (next + 4 <= n) tv.W32(next, 0);
+    if (resetOrientation)
+        if (const size_t e = tv.Find(ifd0, 0x0112); e && tv.R16(e + 2) == 3 && tv.R32(e + 4) == 1) tv.W16(e + 8, 1);
     const size_t exifPtr = tv.Find(ifd0, 0x8769);
-    if (!exifPtr) return;
+    if (!exifPtr) return true;
     const uint32_t exif = tv.R32(exifPtr + 8);
-    const struct { uint16_t tag; uint32_t v; } dims[] = {{0xA002, storedW}, {0xA003, storedH}};
+    const struct { uint16_t tag; uint32_t v; } dims[] = {{0xA002, w}, {0xA003, h}};
     for (const auto& dim : dims) {
         const size_t e = tv.Find(exif, dim.tag);
         if (!e || tv.R32(e + 4) != 1) continue;
@@ -103,6 +109,44 @@ void PatchExif(uint8_t* d, size_t n, uint32_t storedW, uint32_t storedH)
         if (type == 4) tv.W32(e + 8, dim.v);                                  // LONG
         else if (type == 3 && dim.v <= 0xFFFF) tv.W16(e + 8, uint16_t(dim.v));  // SHORT: the field's first two bytes
     }
+    return true;
+}
+
+// The crop's EXIF (in its APP1 segment): see PatchExifTiff; the orientation is kept.
+void PatchExif(uint8_t* d, size_t n, uint32_t storedW, uint32_t storedH)
+{
+    size_t start = 0, size = 0;
+    if (FindExifTiff(d, n, start, size)) PatchExifTiff(d + start, size, storedW, storedH, false);
+}
+
+// The crop without its APP2 "MPF" segments. The Multi-Picture Format index points at the images a phone appends
+// after the JPEG (an HDR gain map, a depth map, a second picture), which the crop does not carry: readers that
+// follow it would look past the end of the file.
+void DropMpf(Buffer& jpeg)
+{
+    const uint8_t* d = jpeg.data();
+    const size_t n = jpeg.size();
+    size_t p = 2, cut = 0;
+    Buffer out(n);
+    std::memcpy(out.data(), d, 2);
+    size_t o = 2;
+    while (p + 4 <= n && d[p] == 0xFF) {
+        const uint8_t m = d[p + 1];
+        if (m == 0xDA || m == 0xD9) break;
+        const size_t seg = 2 + size_t(ReadBE16(d + p + 2));
+        if (p + seg > n) break;
+        if (m == 0xE2 && seg >= 8 && !std::memcmp(d + p + 4, "MPF\0", 4)) {
+            cut += seg;
+        } else {
+            std::memcpy(out.data() + o, d + p, seg);
+            o += seg;
+        }
+        p += seg;
+    }
+    if (!cut) return;
+    std::memcpy(out.data() + o, d + p, n - p);
+    out.Resize(n - cut);
+    jpeg = std::move(out);
 }
 
 // The restart interval (DRI) of the first scan, in MCUs; 0 without restart markers.
@@ -244,8 +288,48 @@ bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, 
     out.Resize(dstSize);
     std::memcpy(out.data(), dst, dstSize);
     tj3Free(dst);
+    DropMpf(out);
     PatchExif(out.data(), out.size(), sx1 - sx0, sy1 - sy0);
     return true;
+}
+
+void JpegSourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
+{
+    // ICC: APP2 "ICC_PROFILE\0" segments, each with its sequence number (1-based) and the count, joined in order.
+    struct Part { const uint8_t* p; size_t n; };
+    Part parts[256] = {};
+    int count = 0, found = 0;
+    bool bad = false;
+    size_t p = 2;
+    while (p + 4 <= n && d[p] == 0xFF) {
+        const uint8_t m = d[p + 1];
+        if (m == 0xDA || m == 0xD9) break;
+        const size_t seg = 2 + size_t(ReadBE16(d + p + 2));
+        if (p + seg > n) break;
+        if (m == 0xE2 && seg >= 18 && !std::memcmp(d + p + 4, "ICC_PROFILE\0", 12)) {
+            const int seq = d[p + 16], cnt = d[p + 17];
+            if (!seq || seq > cnt || (count && cnt != count) || parts[seq].p) bad = true;
+            else { parts[seq] = {d + p + 18, seg - 18}; count = cnt; ++found; }
+        }
+        p += seg;
+    }
+    if (!bad && count && found == count) {
+        size_t total = 0;
+        for (int i = 1; i <= count; ++i) total += parts[i].n;
+        meta.icc.Resize(total);
+        size_t o = 0;
+        for (int i = 1; i <= count; ++i) {
+            std::memcpy(meta.icc.data() + o, parts[i].p, parts[i].n);
+            o += parts[i].n;
+        }
+    }
+    size_t start = 0, size = 0;
+    if (FindExifTiff(d, n, start, size)) TakeExif(d + start, size, meta.exif);
+}
+
+void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h)
+{
+    if (!PatchExifTiff(exif.data(), exif.size(), w, h, true)) exif.Clear();
 }
 
 } // namespace deneb

@@ -165,6 +165,24 @@ struct RecycledDecoder {
 };
 }
 
+void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
+{
+    // The ICC profile of the pixels libjxl outputs (TARGET_DATA, as DecodeJxl takes them: for a lossy XYB file
+    // not necessarily the original space), from the header alone. EXIF (an optionally Brotli-compressed box) is
+    // not read.
+    JxlDecoder* dec = JxlDecoderCreate(nullptr);
+    if (!dec) return;
+    struct Guard { JxlDecoder* d; ~Guard() { JxlDecoderDestroy(d); } } guard{dec};
+    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_COLOR_ENCODING) != JXL_DEC_SUCCESS) return;
+    JxlDecoderSetInput(dec, data, size);
+    JxlDecoderCloseInput(dec);
+    if (JxlDecoderProcessInput(dec) != JXL_DEC_COLOR_ENCODING) return;  // the only event subscribed to
+    size_t n = 0;
+    if (JxlDecoderGetICCProfileSize(dec, JXL_COLOR_PROFILE_TARGET_DATA, &n) != JXL_DEC_SUCCESS || !n) return;
+    meta.icc.Resize(n);
+    if (JxlDecoderGetColorAsICCProfile(dec, JXL_COLOR_PROFILE_TARGET_DATA, meta.icc.data(), n) != JXL_DEC_SUCCESS) meta.icc.Clear();
+}
+
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
     RecycledDecoder decoder;

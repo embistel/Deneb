@@ -27,6 +27,8 @@ struct ColorInfo {
     float peakNits = 0;             // signalled peak: MaxCLL, mastering display or JPEG XL intensity target (0 = none)
 
     bool IsHdr() const { return transfer == kPQ || transfer == kHLG; }
+    // Primaries and transfer both given (CICP, as PNG cICP writes it): samples are fractions of the full range.
+    bool Tagged() const { return primaries != 0 && primaries != kUnspecified && transfer != 0 && transfer != kUnspecified; }
     bool IsLinear() const { return transfer == kLinear; }
     // Drawn through the colour transform (tone mapping and/or gamut conversion) instead of as stored.
     bool Managed() const { return IsHdr() || primaries == kBT2020; }
@@ -82,7 +84,8 @@ using ImagePtr = std::shared_ptr<Image>;
 void ComputeStats(Image& img);
 // If a U16 image declares 16 bits but its data never exceed a smaller power of two (12-bit sensor
 // data in a 16-bit container), narrows bitDepth so the default display is not nearly black.
-// Images with a PQ/HLG/linear/BT.2020 tag keep their bit depth (it defines the signal scale).
+// Images with a colour tag (CICP primaries and transfer, or PQ/HLG/linear/BT.2020) keep their bit depth (it defines
+// the signal scale).
 void RefineBitDepth(Image& img);
 // Collapses an RGB(A) image whose color channels are identical into gray(+alpha).
 bool CollapseGrayRGB(Image& img);

@@ -1,5 +1,6 @@
 // Encoders used by Save / Copy: PNG (libspng), TIFF (libtiff), lossless HTJ2K .jph (OpenJPH).
-// All keep the native precision (8/16-bit; float is saved as TIFF float).
+// All keep the native precision (8/16-bit; float is saved as TIFF float). PNG carries the image's CICP colour
+// (cICP) and the source file's ICC profile and EXIF; TIFF its ICC profile (see SourceMeta in codec.h).
 #include "codec/codec.h"
 
 #include <openjph/ojph_codestream.h>
@@ -8,8 +9,10 @@
 #include <openjph/ojph_params.h>
 #include <spng.h>
 #include <tiffio.h>
+#include <zlib.h>
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace deneb {
@@ -28,21 +31,43 @@ void PackRow(const Image& img, uint32_t y, T* dst)
 }
 }
 
-bool EncodePng(const Image& img, Buffer& out, std::string& err)
+// The ICC profile of meta that img can carry, trimmed to the size its header gives (JPEG segments may pad it).
+static size_t FittingIcc(const SourceMeta* meta, const Image& img)
+{
+    return meta && IccFits(meta->icc, img) ? ReadBE32(meta->icc.data()) : 0;
+}
+
+bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta)
 {
     if (img.type == PixelType::F32) { err = "PNG cannot store float samples (save as TIFF)"; return false; }
     const uint32_t oc = PackedChannels(img);
     const bool wide = img.type == PixelType::U16;
     const size_t bps = wide ? 2 : 1;
     const size_t rowBytes = size_t(img.width) * oc * bps;
+    // CICP colour (an HDR, BT.2020, Display P3 or sRGB tag of the source) goes into cICP. Its transfer function
+    // reads samples as fractions of the full range, so 10/12-bit samples (Deneb keeps them as they are, 0..1023)
+    // are scaled to 16 bits; without a tag they stay as they are, with sBIT, as before. Samples above the
+    // significant bits (a PNG whose sBIT describes samples already scaled) are written as they are, with sBIT.
+    const ColorInfo& c = img.color;
+    const bool cicp = c.Tagged();
+    const uint32_t bits = std::clamp<uint32_t>(img.bitDepth, 1, 16);
+    const uint32_t vmax = (1u << bits) - 1;
     std::vector<uint8_t> raw(rowBytes * img.height);
+    uint16_t peak = 0;
     for (uint32_t y = 0; y < img.height; ++y) {
         uint8_t* d = raw.data() + rowBytes * y;
         if (wide) {
-            PackRow<uint16_t>(img, y, reinterpret_cast<uint16_t*>(d));  // SPNG_FMT_PNG takes host-endian samples
+            uint16_t* s = reinterpret_cast<uint16_t*>(d);
+            PackRow<uint16_t>(img, y, s);  // SPNG_FMT_PNG takes host-endian samples
+            for (size_t i = 0, n = size_t(img.width) * oc; i < n; ++i) peak = std::max(peak, s[i]);
         } else {
             PackRow<uint8_t>(img, y, d);
         }
+    }
+    const bool stretch = cicp && wide && bits < 16 && peak <= vmax;
+    if (stretch) {
+        uint16_t* s = reinterpret_cast<uint16_t*>(raw.data());
+        for (size_t i = 0, n = raw.size() / 2; i < n; ++i) s[i] = uint16_t((uint32_t(s[i]) * 65535u + vmax / 2) / vmax);
     }
     spng_ctx* ctx = spng_ctx_new(SPNG_CTX_ENCODER);
     struct Guard { spng_ctx* c; ~Guard() { spng_ctx_free(c); } } g{ctx};
@@ -55,7 +80,28 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err)
     ihdr.color_type = uint8_t(oc == 1 ? SPNG_COLOR_TYPE_GRAYSCALE : oc == 2 ? SPNG_COLOR_TYPE_GRAYSCALE_ALPHA
                               : oc == 3 ? SPNG_COLOR_TYPE_TRUECOLOR : SPNG_COLOR_TYPE_TRUECOLOR_ALPHA);
     spng_set_ihdr(ctx, &ihdr);
-    if (wide && img.bitDepth < 16) {
+    // The source's ICC profile (when it is one these pixels can carry) and EXIF (orientation 1: the pixels are
+    // written as shown). libspng keeps pointers to both until the image is encoded below.
+    spng_iccp iccp{};
+    if (const size_t n = FittingIcc(meta, img)) {
+        std::strcpy(iccp.profile_name, "ICC profile");
+        iccp.profile_len = n;
+        iccp.profile = reinterpret_cast<char*>(const_cast<uint8_t*>(meta->icc.data()));
+        spng_set_iccp(ctx, &iccp);
+    }
+    Buffer exifData;
+    spng_exif exif{};
+    if (meta && !meta->exif.empty()) {
+        exifData.Resize(meta->exif.size());
+        std::memcpy(exifData.data(), meta->exif.data(), exifData.size());
+        PatchExifForSave(exifData, img.width, img.height);
+        if (!exifData.empty()) {
+            exif.length = exifData.size();
+            exif.data = reinterpret_cast<char*>(exifData.data());
+            spng_set_exif(ctx, &exif);
+        }
+    }
+    if (wide && bits < 16 && !stretch) {
         spng_sbit sb{};
         sb.grayscale_bits = sb.red_bits = sb.green_bits = sb.blue_bits = uint8_t(img.bitDepth);
         sb.alpha_bits = (oc == 2 || oc == 4) ? uint8_t(img.bitDepth) : 0;
@@ -69,13 +115,26 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err)
     int e = 0;
     void* buf = spng_get_png_buffer(ctx, &len, &e);
     if (!buf) { err = std::string("PNG encode: ") + spng_strerror(e); return false; }
-    out.Resize(len);
-    std::memcpy(out.data(), buf, len);
+    // cICP (libspng 0.7 has no writer for it) right after IHDR: before PLTE and IDAT, as the chunk must be.
+    // Matrix 0 and full range: the samples are RGB (or gray), decoded to the full range.
+    const auto* png = static_cast<const uint8_t*>(buf);
+    const bool insert = cicp && len >= 33 && !std::memcmp(png + 12, "IHDR", 4);
+    out.Resize(len + (insert ? 16 : 0));
+    if (insert) {
+        uint8_t chunk[16] = {0, 0, 0, 4, 'c', 'I', 'C', 'P', c.primaries, c.transfer, 0, 1};
+        const uint32_t crc = uint32_t(crc32(0, chunk + 4, 8));
+        for (int i = 0; i < 4; ++i) chunk[12 + i] = uint8_t(crc >> (24 - 8 * i));
+        std::memcpy(out.data(), png, 33);
+        std::memcpy(out.data() + 33, chunk, 16);
+        std::memcpy(out.data() + 49, png + 33, len - 33);
+    } else {
+        std::memcpy(out.data(), png, len);
+    }
     free(buf);
     return true;
 }
 
-bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err)
+bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta)
 {
     TIFF* tif = TIFFOpenW(path.c_str(), "w");
     if (!tif) { err = "TIFF: cannot create file"; return false; }
@@ -95,6 +154,7 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err)
         uint16_t extra = EXTRASAMPLE_UNASSALPHA;
         TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, uint16_t(1), &extra);
     }
+    if (const size_t n = FittingIcc(meta, img)) TIFFSetField(tif, TIFFTAG_ICCPROFILE, uint32_t(n), meta->icc.data());
     std::vector<uint8_t> row(size_t(img.width) * oc * (bps / 8));
     bool ok = true;
     for (uint32_t y = 0; y < img.height && ok; ++y) {

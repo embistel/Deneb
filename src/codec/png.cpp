@@ -106,4 +106,24 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
     return true;
 }
 
+void PngSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
+{
+    spng_ctx* ctx = spng_ctx_new(0);
+    if (!ctx) return;
+    struct Guard { spng_ctx* c; ~Guard() { spng_ctx_free(c); } } guard{ctx};
+    spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);
+    spng_set_chunk_limits(ctx, 1u << 30, 1u << 30);
+    spng_set_png_buffer(ctx, data, size);
+    spng_ihdr ihdr{};
+    if (spng_get_ihdr(ctx, &ihdr)) return;  // reads the chunks before the image data, and no further
+    spng_iccp iccp{};
+    if (!spng_get_iccp(ctx, &iccp) && iccp.profile && iccp.profile_len) {
+        meta.icc.Resize(iccp.profile_len);
+        std::memcpy(meta.icc.data(), iccp.profile, iccp.profile_len);
+    }
+    spng_exif exif{};
+    if (!spng_get_exif(ctx, &exif) && exif.data && exif.length)
+        TakeExif(reinterpret_cast<const uint8_t*>(exif.data), exif.length, meta.exif);
+}
+
 } // namespace deneb

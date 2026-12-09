@@ -12,7 +12,9 @@ void RenderDisplay8(const Image& img, const ViewState& v, std::vector<uint8_t>& 
 // Bottom-up 24-bit BGR DIB pixel rows (4-byte padded) from top-down 8-bit RGB.
 void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bits);
 
-// Puts img on the clipboard twice: CF_DIB (what you see, 8-bit) and "PNG" (native values, 8/16-bit).
-bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::string& err);
+// Puts img on the clipboard twice: CF_DIB (what you see, 8-bit) and "PNG" (native values, 8/16-bit, with the
+// image's CICP colour and meta's ICC profile, and EXIF when meta has it, as Save writes them).
+struct SourceMeta;
+bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::string& err, const SourceMeta* meta = nullptr);
 
 } // namespace deneb

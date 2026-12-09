@@ -75,9 +75,41 @@ bool DecodeWic(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int* members = nullptr);
 bool Unzstd(const uint8_t* data, size_t size, Buffer& out, std::string& err);
 
+// ---- metadata carried into Save / Copy (codec/meta.cpp)
+// What the file an image came from says about its pixels. It is read from the file's headers when the image is
+// saved or copied, never while decoding (nothing is added to the time to the first frame).
+struct SourceMeta {
+    Buffer icc;   // ICC profile, as stored (empty: none)
+    Buffer exif;  // EXIF as a TIFF structure ("II*\0" / "MM\0*"), as PNG eXIf holds it (empty: none)
+};
+// ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL or JPEG 2000 file (EXIF from JPEG, PNG, WebP, AVIF
+// and HEIF only), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
+void ReadSourceMeta(const std::wstring& path, SourceMeta& meta);
+// True when icc is an ICC profile the pixels of img can carry: a device profile (not a link, abstract or named
+// colour profile) of their colour space, GRAY for a gray image and RGB for a colour one. A CMYK JPEG (shown as
+// RGB) or an RGB file whose pixels Deneb found gray fails it, and is saved without its profile.
+bool IccFits(const Buffer& icc, const Image& img);
+// The EXIF of a re-encoded image of w x h pixels: orientation 1 (the pixels are written as Deneb shows them), the
+// thumbnail of the whole image unlinked, PixelXDimension / PixelYDimension set to w x h. Cleared when not EXIF.
+void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h);
+// The TIFF structure of an EXIF block as a container holds it (bare, after "Exif\0\0", or after a 4-byte offset as
+// in HEIF / AVIF) into exif; false when it is not one.
+bool TakeExif(const uint8_t* p, size_t n, Buffer& exif);
+// Per-format parts of ReadSourceMeta, on the file in memory (each file maps only what it reads).
+void JpegSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/jpegcrop.cpp
+void PngSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/png.cpp
+void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/tiff.cpp
+void AvifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/avif.cpp
+void HeifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/heif.cpp
+void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/jxl.cpp
+
 // ---- encoders (codec/encode.cpp)
-bool EncodePng(const Image& img, Buffer& out, std::string& err);
-bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err);
+// PNG with cICP when the image has CICP colour (primaries and transfer given; HDR and other tagged images with
+// fewer than 16 bits are then scaled to the full 16-bit range, as the PNG and CICP specifications read samples,
+// and get no sBIT, unless a sample is already above those bits), and with meta's ICC profile (iCCP) and EXIF (eXIf) when given and they fit the image.
+bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta = nullptr);
+// TIFF with meta's ICC profile when given and it fits the image (TIFF has no CICP tag).
+bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta = nullptr);
 bool EncodeJph(const Image& img, Buffer& out, std::string& err);  // lossless HTJ2K (OpenJPH)
 // A .jph file around a raw J2K codestream: signature, ftyp 'jph ', jp2h (ihdr + colr), jp2c. Every Deneb .jph
 // writer (OpenJPH and nvJPEG2000 alike) wraps its codestream here.

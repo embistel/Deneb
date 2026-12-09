@@ -243,7 +243,7 @@ void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bit
     });
 }
 
-bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::string& err)
+bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::string& err, const SourceMeta* meta)
 {
     std::vector<uint8_t> rgb;
     RenderDisplay8(img, v, rgb);
@@ -268,7 +268,7 @@ bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::strin
     HGLOBAL hPng = nullptr;
     Buffer png;
     std::string perr;
-    if (img.type != PixelType::F32 && EncodePng(img, png, perr)) {
+    if (img.type != PixelType::F32 && EncodePng(img, png, perr, meta)) {
         hPng = GlobalAlloc(GMEM_MOVEABLE, png.size());
         if (hPng) {
             std::memcpy(GlobalLock(hPng), png.data(), png.size());

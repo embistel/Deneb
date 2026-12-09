@@ -21,6 +21,40 @@ bool HeifDllPresent()
 }
 }
 
+void HeifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
+{
+    // The primary image's ICC profile (colr prof / rICC) and its Exif item; libheif reads the boxes and decodes nothing.
+    if (!HeifDllPresent()) return;
+    heif_context* ctx = heif_context_alloc();
+    if (!ctx) return;
+    struct Guard {
+        heif_context* c;
+        heif_image_handle* h = nullptr;
+        ~Guard()
+        {
+            if (h) heif_image_handle_release(h);
+            heif_context_free(c);
+        }
+    } g{ctx};
+    if (heif_context_read_from_memory_without_copy(ctx, data, size, nullptr).code != heif_error_Ok ||
+        heif_context_get_primary_image_handle(ctx, &g.h).code != heif_error_Ok)
+        return;
+    const heif_color_profile_type t = heif_image_handle_get_color_profile_type(g.h);
+    if (t == heif_color_profile_type_prof || t == heif_color_profile_type_rICC) {
+        const size_t n = heif_image_handle_get_raw_color_profile_size(g.h);
+        if (n) {
+            meta.icc.Resize(n);
+            if (heif_image_handle_get_raw_color_profile(g.h, meta.icc.data()).code != heif_error_Ok) meta.icc.Clear();
+        }
+    }
+    heif_item_id id = 0;
+    if (heif_image_handle_get_list_of_metadata_block_IDs(g.h, "Exif", &id, 1) == 1) {
+        const size_t n = heif_image_handle_get_metadata_size(g.h, id);
+        Buffer raw(n);
+        if (n && heif_image_handle_get_metadata(g.h, id, raw.data()).code == heif_error_Ok) TakeExif(raw.data(), n, meta.exif);
+    }
+}
+
 bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
     if (!HeifDllPresent()) { err = "HEIF: heif.dll not found next to Deneb.exe"; return false; }

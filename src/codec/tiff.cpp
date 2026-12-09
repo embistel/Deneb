@@ -77,9 +77,8 @@ float HalfToFloat(uint16_t h)
     std::memcpy(&v, &f, 4);
     return v;
 }
-}
 
-bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
+void SetTiffHandlers()
 {
     static const bool s_init = [] {
         TIFFSetErrorHandler(TiffErrorHandler);
@@ -87,6 +86,27 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
         return true;
     }();
     (void)s_init;
+}
+}
+
+void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
+{
+    // The ICC profile of the first page (the one Deneb shows). libtiff reads the directory, not the strips.
+    SetTiffHandlers();
+    t_tiffError.clear();
+    Handle h(data, size);
+    if (!h.tif) return;
+    uint32_t count = 0;
+    void* icc = nullptr;
+    if (TIFFGetField(h.tif, TIFFTAG_ICCPROFILE, &count, &icc) && icc && count) {
+        meta.icc.Resize(count);
+        std::memcpy(meta.icc.data(), icc, count);
+    }
+}
+
+bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
+{
+    SetTiffHandlers();
     t_tiffError.clear();
     Handle h(data, size);
     if (!h.tif) { err = t_tiffError.empty() ? "TIFF: cannot open" : t_tiffError; return false; }
