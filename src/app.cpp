@@ -55,7 +55,7 @@ enum : uint32_t {
     IDC_CH_COMPOSITE, IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA,  // consecutive
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLEAR_ADJUST, IDC_SAVE, IDC_OPEN, IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_RELOAD, IDC_CANCEL,
-    IDC_FRAME_FIRST, IDC_FRAME_LAST,
+    IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV,
 };
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; };
 const InstanceKey kInstanceKeys[] = {
@@ -70,8 +70,10 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_CH_COMPOSITE, L"Channel composite", L"^0"}, {IDC_CH_RED, L"Channel red", L"^1"},
     {IDC_CH_GREEN, L"Channel green", L"^2"}, {IDC_CH_BLUE, L"Channel blue", L"^3"}, {IDC_CH_ALPHA, L"Channel alpha", L"^4"},
     {IDC_LEVELS, L"Levels", L"L"}, {IDC_PAUSE, L"Pause animation", L"P"},
-    // Frames of an animation, or pages of a multi-page file.
-    {IDC_FRAME_NEXT, L"Next frame", L"Period, ^PageDown"}, {IDC_FRAME_PREV, L"Previous frame", L"Comma, ^PageUp"},
+    // Frames of an animation, or pages of a multi-page file. New keys are items of their own: an item already in a
+    // user's deneb_keys.ini keeps the keys written there, so a key added to its defaults would never reach them.
+    {IDC_FRAME_NEXT, L"Next frame", L"Period"}, {IDC_FRAME_PREV, L"Previous frame", L"Comma"},
+    {IDC_PAGE_NEXT, L"Next page", L"^PageDown"}, {IDC_PAGE_PREV, L"Previous page", L"^PageUp"},
     {IDC_FRAME_FIRST, L"First frame", L"^Home"}, {IDC_FRAME_LAST, L"Last frame", L"^End"},
     {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
@@ -1983,8 +1985,8 @@ void App::DoCommand(uint32_t id)
         Invalidate();
         break;
     case IDC_PAUSE: TogglePlay(); break;
-    case IDC_FRAME_NEXT: StepPageOrFrame(+1); break;
-    case IDC_FRAME_PREV: StepPageOrFrame(-1); break;
+    case IDC_FRAME_NEXT: case IDC_PAGE_NEXT: StepPageOrFrame(+1); break;
+    case IDC_FRAME_PREV: case IDC_PAGE_PREV: StepPageOrFrame(-1); break;
     case IDC_FRAME_FIRST: GoToFirstOrLast(false); break;
     case IDC_FRAME_LAST: GoToFirstOrLast(true); break;
     case IDC_COPY: CopySelection(); break;
