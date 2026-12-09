@@ -118,10 +118,13 @@ void Settings::Load()
 {
     wchar_t buf[2048];
     const DWORD n = GetPrivateProfileSectionW(kSection, buf, DWORD(std::size(buf)), Path().c_str());
+    bool seen[std::size(kKeys)] = {};
     for (const wchar_t* p = buf; p < buf + n && *p; p += wcslen(p) + 1) {
         const wchar_t* eq = wcschr(p, L'=');
         if (!eq) continue;
         const std::wstring key = Trim(std::wstring(p, eq)), value = Trim(std::wstring(eq + 1));
+        for (size_t k = 0; k < std::size(kKeys); ++k)
+            if (Is(key, kKeys[k])) seen[k] = true;
         uint32_t i;
         if (Is(key, L"filter")) { if (Lookup(kFilterNames, value, i)) filter = ZoomFilter(i); }
         else if (Is(key, L"grid")) ParseBool(value, grid);
@@ -135,6 +138,10 @@ void Settings::Load()
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
         else if (Is(key, L"max-threads")) ParseThreads(value, maxThreads);
     }
+    // A setting missing from the file (no file yet, or one written by an older version) is added with its default,
+    // so every option can be found and edited there.
+    for (size_t k = 0; k < std::size(kKeys); ++k)
+        if (!seen[k]) Save(kKeys[k]);
 }
 
 void Settings::Save(const wchar_t* key) const
