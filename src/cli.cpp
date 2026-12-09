@@ -3,13 +3,15 @@
 //   deneb-cli hash <file>...                 SHA-256 of the packed native pixels (compare with reference decoders)
 //                                            (info / hash --pages: every page of a multi-page TIFF, "name#N")
 //   deneb-cli bench <file> [n] [--cpu|--gpu] decode n times, print min/avg
-//   deneb-cli selftest <dir>                 decode every supported file in a folder
+//   deneb-cli selftest <dir>                 decode every supported file in a folder (and check the orientation
+//                                            arithmetic the rotated / flipped view and Save rely on)
 //   deneb-cli dump <file> <out.raw>          write packed native pixels
 //   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests; PNG / TIFF carry the input's
 //                                            ICC profile and EXIF as Save writes them)
 //   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
-//   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h  lossless JPEG crop as Save writes it (region as shown, EXIF
-//                                            orientation applied); prints the region kept
+//   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h [--orient N]  lossless JPEG crop as Save writes it (region
+//                                            as shown, EXIF orientation applied; --orient: the view turned as N on top,
+//                                            written into the orientation tag); prints the region kept
 //   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]... [--crop x,y,w,h]
 //                                            [--cpu|--gpu]  brightness / contrast baked in (CPU reference vs compute shader)
 //   deneb-cli thumb <file> <out.png> [size] [--runs N]  thumbnail via Deneb's code path (N runs: timings)
@@ -202,6 +204,51 @@ void PrintInfo(const std::wstring& path, const Image& img)
     }
     printf("\n");
 }
+
+// The orientation arithmetic the turned / flipped view and Save rely on, on a small image no turn or flip leaves as it
+// is: each composition against one orientation applied after the other, the inverses, and the point mappings
+// (OrientedToImage / ImageToOriented) against the pixels ApplyOrientation moves. Returns the failures.
+int CheckOrientations()
+{
+    Image img;
+    img.Allocate(5, 3, 1, PixelType::U8, 8);
+    img.pixels.Resize(img.TotalBytes());
+    for (size_t i = 0; i < img.TotalBytes(); ++i) img.pixels.data()[i] = uint8_t(i + 1);
+    const auto same = [](const Image& a, const Image& b) {
+        return a.width == b.width && a.height == b.height && !std::memcmp(a.pixels.data(), b.pixels.data(), a.TotalBytes());
+    };
+    int bad = 0;
+    for (int a = 1; a <= 8; ++a) {
+        for (int b = 1; b <= 8; ++b) {
+            ImagePtr twice = OrientedImage(img, a);
+            ApplyOrientation(*twice, b);
+            if (!same(*twice, *OrientedImage(img, ComposeOrientation(a, b)))) {
+                printf("FAIL\torientation %d then %d is not %d\n", a, b, ComposeOrientation(a, b));
+                ++bad;
+            }
+        }
+        if (ComposeOrientation(a, InverseOrientation(a)) != 1 || ComposeOrientation(InverseOrientation(a), a) != 1) {
+            printf("FAIL\torientation %d: inverse %d\n", a, InverseOrientation(a));
+            ++bad;
+        }
+        const ImagePtr shown = OrientedImage(img, a);
+        for (uint32_t dy = 0; dy < shown->height; ++dy)
+            for (uint32_t dx = 0; dx < shown->width; ++dx) {
+                double x, y, bx, by;
+                OrientedToImage(a, img.width, img.height, dx + 0.5, dy + 0.5, x, y);
+                ImageToOriented(a, img.width, img.height, x, y, bx, by);
+                const uint32_t sx = uint32_t(std::floor(x)), sy = uint32_t(std::floor(y));
+                if (sx >= img.width || sy >= img.height || img.Row(sy)[sx] != shown->Row(dy)[dx] || bx != dx + 0.5 || by != dy + 0.5) {
+                    printf("FAIL\torientation %d: shown pixel (%u, %u) maps to (%.1f, %.1f)\n", a, dx, dy, x, y);
+                    ++bad;
+                    dy = shown->height;
+                    break;
+                }
+            }
+    }
+    printf("%s\torientations: 64 compositions, inverses, point mappings\n", bad ? "FAIL" : "OK");
+    return bad;
+}
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -266,6 +313,8 @@ int wmain(int argc, wchar_t** argv)
         printf("best %.1f ms (decode %.1f, inflate %.1f), avg %.1f ms, %.0f MPix/s\n", best, bestDecode, bestInflate, sum / n,
             double(last->width) * last->height / 1e6 / (best / 1000));
     } else if (cmd == L"selftest") {
+        const int orientFailures = CheckOrientations();
+        failures += orientFailures;
         auto list = ListImages(argv[2]);
         for (const auto& f : list) {
             std::string err;
@@ -274,7 +323,7 @@ int wmain(int argc, wchar_t** argv)
             printf("OK\t%s\t", Sha256(Packed(*img)).substr(0, 16).c_str());
             PrintInfo(f, *img);
         }
-        printf("%zu files, %d failures\n", list.size(), failures);
+        printf("%zu files, %d failures%s\n", list.size(), failures - orientFailures, orientFailures ? " (and the orientation check failed)" : "");
     } else if ((cmd == L"thumb" || cmd == L"shellthumb") && argc >= 4) {
         // thumb: Deneb's thumbnail code path; shellthumb: Explorer's thumbnail machinery (registered handler).
         const uint32_t size = argc >= 5 ? uint32_t(_wtoi(argv[4])) : 256;
@@ -490,9 +539,10 @@ int wmain(int argc, wchar_t** argv)
         JpegCropInfo kept;
         bool ok = swscanf(argv[4], L"%u,%u,%u,%u", &x, &y, &w, &h) == 4;
         if (!ok) err = "region: x,y,w,h";
+        const int orient = argc >= 7 && !wcscmp(argv[5], L"--orient") ? _wtoi(argv[6]) : 1;
         if (ok) ok = ReadJpegFile(argv[2], src, err);
         const double t0 = NowMs();
-        if (ok) ok = CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err);
+        if (ok) ok = CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err, orient);
         const double ms = NowMs() - t0;
         if (ok) ok = WriteWholeFile(argv[3], out.data(), out.size(), err);
         if (ok) printf("OK %u %u %u %u grid %ux%u%s%s %.1f ms\n", kept.x, kept.y, kept.w, kept.h, kept.mcuW, kept.mcuH,

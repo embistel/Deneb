@@ -14,6 +14,7 @@
 | Left drag | Pan |
 | Right drag, Shift+drag | Select ROI (`Ctrl+A` all) |
 | F / 0 / 1…8 / + − | Fit / reset zoom (as opened, at most 100%) / 100%…12800% / zoom in-out |
+| R / Shift+R / M / Shift+M | Rotate clockwise / counter-clockwise, flip horizontal / vertical. Only the view turns: pixel coordinates, the ROI and adjusted regions stay those of the file. Save and Copy write the image as shown (a JPEG saved as JPEG through its orientation tag, losslessly). Remembered for each file until Deneb closes |
 | C, Shift+C / Ctrl+0…4 | Cycle channels / composite·R·G·B·A |
 | L | Levels: full bit depth ↔ auto (min–max) |
 | G / V / S | Pixel grid (off: zooming in is smooth too) / pixel values / zoom filter: smooth ↔ nearest-neighbour |
@@ -30,7 +31,7 @@
 | I / Tab / F1 | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Clear ROI → leave full screen → quit |
-| Alt+Space, title-bar icon | Window menu: View (fit, reset zoom, 100%, full screen), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
+| Alt+Space, title-bar icon | Window menu: View (fit, reset zoom, 100%, full screen, rotate, flip), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 

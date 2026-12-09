@@ -133,7 +133,9 @@ bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err);
 // A crop of a lossy JPEG made from its DCT coefficients, with no decoding or re-encoding (as jpegtran -crop); every
 // marker kept. x, y, w, h are pixels of the image as DecodeJpeg returns it (EXIF orientation applied); the crop
 // keeps the orientation tag. Its edges move out to the 8/16-px block grid where they must: see kept.
+// orient: an orientation (EXIF-style 1..8) to show the crop in on top of the file's own, written into its EXIF
+// orientation tag (an APP1 "Exif" segment is added when the file has none): the blocks themselves stay as they are.
 bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Buffer& out,
-                      JpegCropInfo& kept, std::string& err);
+                      JpegCropInfo& kept, std::string& err, int orient = 1);
 
 } // namespace deneb

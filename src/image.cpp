@@ -182,16 +182,15 @@ bool DropOpaqueAlpha(Image& img)
     return true;
 }
 
-void ApplyOrientation(Image& img, int o)
+namespace {
+// The pixels of img with orientation o applied, into d (img.TotalBytes(), rows of the new width).
+void OrientPixels(const Image& img, int o, uint8_t* d)
 {
-    if (o <= 1 || o > 8 || img.pixels.empty()) return;
     const uint32_t w = img.width, h = img.height;
     const size_t pb = img.PixelBytes();
     const bool swap = o >= 5;
     const uint32_t nw = swap ? h : w, nh = swap ? w : h;
-    Buffer out(img.TotalBytes());
     const uint8_t* s = img.pixels.data();
-    uint8_t* d = out.data();
     // Destination (x, y) -> source (sx, sy) for each EXIF orientation.
     ParallelRange(nh, 32, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y)
@@ -209,9 +208,104 @@ void ApplyOrientation(Image& img, int o)
                 std::memcpy(d + (y * nw + x) * pb, s + (size_t(sy) * w + sx) * pb, pb);
             }
     });
+}
+
+// Orientation o as a matrix m (row by row) taking a shown offset to an image offset: swap the axes, then flip.
+struct OrientBits { bool swap, flipX, flipY; };
+constexpr OrientBits kOrientBits[9] = {{false, false, false}, {false, false, false}, {false, true, false}, {false, true, true},
+                                       {false, false, true},  {true, false, false},  {true, false, true},  {true, true, true},
+                                       {true, true, false}};
+OrientBits BitsOf(int o) { return kOrientBits[o >= 1 && o <= 8 ? o : 1]; }
+void OrientMatrix(int o, int m[4])
+{
+    const OrientBits b = BitsOf(o);
+    const int sx = b.flipX ? -1 : 1, sy = b.flipY ? -1 : 1;
+    m[0] = b.swap ? 0 : sx;
+    m[1] = b.swap ? sx : 0;
+    m[2] = b.swap ? sy : 0;
+    m[3] = b.swap ? 0 : sy;
+}
+}
+
+void ApplyOrientation(Image& img, int o)
+{
+    if (o <= 1 || o > 8 || img.pixels.empty()) return;
+    Buffer out(img.TotalBytes());
+    OrientPixels(img, o, out.data());
     img.pixels = std::move(out);
-    img.width = nw;
-    img.height = nh;
+    if (o >= 5) std::swap(img.width, img.height);
+}
+
+ImagePtr OrientedImage(const Image& src, int o)
+{
+    if (o < 1 || o > 8) o = 1;
+    const bool swap = o >= 5;
+    auto out = std::make_shared<Image>();
+    out->Allocate(swap ? src.height : src.width, swap ? src.width : src.height, src.srcChannels, src.type, src.bitDepth);
+    out->channels = src.channels;
+    out->isGray = src.isGray;
+    out->color = src.color;
+    out->pixels.Resize(out->TotalBytes());
+    out->format = src.format;
+    out->details = src.details;
+    out->decoder = src.decoder;
+    out->scale = src.scale;
+    out->fullWidth = swap ? src.fullHeight : src.fullWidth;
+    out->fullHeight = swap ? src.fullWidth : src.fullHeight;
+    out->statsValid = src.statsValid;
+    std::memcpy(out->minV, src.minV, sizeof(src.minV));
+    std::memcpy(out->maxV, src.maxV, sizeof(src.maxV));
+    if (src.pixels.empty()) return out;
+    if (o == 1) std::memcpy(out->pixels.data(), src.pixels.data(), src.TotalBytes());
+    else OrientPixels(src, o, out->pixels.data());
+    return out;
+}
+
+int ComposeOrientation(int a, int b)
+{
+    // The image offset of a shown one: through b's matrix, then a's.
+    int ma[4], mb[4], m[4];
+    OrientMatrix(a, ma);
+    OrientMatrix(b, mb);
+    m[0] = ma[0] * mb[0] + ma[1] * mb[2];
+    m[1] = ma[0] * mb[1] + ma[1] * mb[3];
+    m[2] = ma[2] * mb[0] + ma[3] * mb[2];
+    m[3] = ma[2] * mb[1] + ma[3] * mb[3];
+    for (int o = 1; o <= 8; ++o) {
+        int t[4];
+        OrientMatrix(o, t);
+        if (t[0] == m[0] && t[1] == m[1] && t[2] == m[2] && t[3] == m[3]) return o;
+    }
+    return 1;
+}
+
+int InverseOrientation(int o)
+{
+    for (int i = 1; i <= 8; ++i)
+        if (ComposeOrientation(o, i) == 1) return i;
+    return 1;
+}
+
+uint32_t OrientationBits(int o)
+{
+    const OrientBits b = BitsOf(o);
+    return (b.swap ? 1u : 0u) | (b.flipX ? 2u : 0u) | (b.flipY ? 4u : 0u);
+}
+
+void OrientedToImage(int o, double w, double h, double dx, double dy, double& x, double& y)
+{
+    const OrientBits b = BitsOf(o);
+    const double ux = b.swap ? dy : dx, uy = b.swap ? dx : dy;
+    x = b.flipX ? w - ux : ux;
+    y = b.flipY ? h - uy : uy;
+}
+
+void ImageToOriented(int o, double w, double h, double x, double y, double& dx, double& dy)
+{
+    const OrientBits b = BitsOf(o);
+    const double ux = b.flipX ? w - x : x, uy = b.flipY ? h - y : y;
+    dx = b.swap ? uy : ux;
+    dy = b.swap ? ux : uy;
 }
 
 ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_t h)

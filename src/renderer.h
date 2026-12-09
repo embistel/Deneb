@@ -95,8 +95,12 @@ struct GpuPlanes {
 enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell, Lanczos };
 
 struct ViewState {
-    double originX = 0, originY = 0;  // screen position of image pixel (0,0)'s top-left corner
+    // The image as shown: rotated / flipped by orientation (EXIF-style 1..8, see ApplyOrientation). originX / originY
+    // and zoom place the image as shown; the image itself, and every coordinate of it, stays as the file has it.
+    // (The CPU renderer, RenderViewBGRA, draws the image it is given as it is: App::GdiImage orients a copy.)
+    double originX = 0, originY = 0;  // screen position of the shown image's top-left corner
     double zoom = 1;                  // screen px per image px
+    int orientation = 1;
     uint32_t channelMode = 0;         // 0 composite, 1..4 = R, G, B, A isolated
     bool grid = true;
     bool values = true;
@@ -182,6 +186,10 @@ private:
         GpuTile* tiles = nullptr;
         size_t cols = 0, rows = 0;
         uint32_t tileSize = 0, width = 0, height = 0;
+        // The image's size in pixels of this grid, which a flipped view turns about: width x height, but for a
+        // reduced level (a preview, a level of a streamed image) the full size over its scale, as the levels finer
+        // than it see the image.
+        double extentW = 0, extentH = 0;
     };
     bool EnsurePipeline();
     bool EnsureCompute();

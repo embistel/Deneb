@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <cwctype>
 #include <thread>
 
 namespace deneb {
@@ -46,6 +47,7 @@ constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
 constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
 constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
+constexpr UINT IDM_ROTATE_CW = 0x1550, IDM_ROTATE_CCW = 0x1560, IDM_FLIP_H = 0x1570, IDM_FLIP_V = 0x1580;
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -119,6 +121,8 @@ const wchar_t* kHelp =
     L"F / 0                        fit to window / reset zoom (as opened)\n"
     L"1 .. 8                       100% 200% 400% ... 12800%\n"
     L"+ / -                        zoom in / out\n"
+    L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
+    L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
     L"C / Shift+C                  channel: RGB > R > G > B > A (gray)\n"
     L"Ctrl+0..4                    composite / R / G / B / A\n"
     L"L                            levels: full bit depth / auto min-max\n"
@@ -141,7 +145,7 @@ const wchar_t* kHelp =
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
-    L"Alt+Space                    window menu: zoom, Config, About\n"
+    L"Alt+Space                    window menu: zoom, rotate, Config, About\n"
     L"F1 / H                       this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
@@ -152,6 +156,28 @@ std::wstring FormatSample(const Image& img, double v)
     if (img.type == PixelType::F32) swprintf(buf, 64, L"%.5g", v);
     else swprintf(buf, 64, L"%.0f", v);
     return buf;
+}
+
+// The view's orientation in words (status bar, toasts, Save's note). 5 and 7 are a quarter turn and a mirror.
+const wchar_t* OrientationText(int o)
+{
+    switch (o) {
+    case 2: return L"flipped horizontally";
+    case 3: return L"rotated 180°";
+    case 4: return L"flipped vertically";
+    case 5: return L"rotated 90°, flipped horizontally";
+    case 6: return L"rotated 90°";
+    case 7: return L"rotated 270°, flipped horizontally";
+    case 8: return L"rotated 270°";
+    default: return L"as in the file";
+    }
+}
+
+// The same, short, for the status bar.
+const wchar_t* OrientationShort(int o)
+{
+    static const wchar_t* const kShort[9] = {L"", L"", L"flip H", L"rot 180°", L"flip V", L"rot 90° flip H", L"rot 90°", L"rot 270° flip H", L"rot 270°"};
+    return kShort[o >= 1 && o <= 8 ? o : 1];
 }
 
 std::wstring TypeText(const Image& img)
@@ -450,23 +476,32 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     originalGpu_.reset();
     cropX_ = cropY_ = 0;
     cropWasLast_ = false;
-    if (!preview && !savedOver_.empty() && !_wcsicmp(e->path.c_str(), savedOver_.c_str())) {
-        // Just saved over itself with its brightness / contrast: they are in the file, this image has them.
+    const bool savedOverThis = !savedOver_.empty() && !_wcsicmp(e->path.c_str(), savedOver_.c_str());
+    if (!preview && savedOverThis) {
+        // Just saved over itself with its brightness / contrast, or turned: that is in the file, this image has it.
         adjusts_.erase(ToLower(savedOver_));
+        orients_.erase(ToLower(savedOver_));
         savedOver_.clear();
     }
     const ImagePtr img = preview ? e->preview : e->image;
     const GpuImagePtr gpu = preview ? e->previewGpu : e->gpu;  // may still be uploading: Render() asks for it
+    const int prevOrient = view_.orientation;
+    view_.orientation = savedOverThis ? 1 : OrientationOf(e->path);
+    if (view_.orientation != 1 && !preview) Log("  shown %s (as last time)", WideToUtf8(OrientationText(view_.orientation)).c_str());
     if (img) {
         image_ = img;
         gpu_ = gpu;
         const bool sameSize = prev && prev->FullWidth() == image_->FullWidth() && prev->FullHeight() == image_->FullHeight();
+        // The view stays for an image that is shown the same size (the selection, in pixels of the file, for one
+        // that is the same size).
+        const bool sameShown = prev && (OrientationSwaps(prevOrient) ? prev->FullHeight() : prev->FullWidth()) == DisplayWidth() &&
+                               (OrientationSwaps(prevOrient) ? prev->FullWidth() : prev->FullHeight()) == DisplayHeight();
         if (!sameSize) {
             hasRoi_ = false;
             if (view_.channelMode > image_->srcChannels && !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4)))
                 view_.channelMode = 0;
         }
-        if (autoFit_ || !sameSize) AutoFit(false);
+        if (autoFit_ || !sameShown) AutoFit(false);
         ClampView();
         ResetLevels();
     } else {
@@ -851,12 +886,13 @@ void App::TogglePlay()
 void App::AutoFit(bool allowUpscale)
 {
     if (!image_) return;
-    const double vw = clientW_, vh = clientH_;
-    double z = std::min(vw / image_->FullWidth(), vh / image_->FullHeight());
+    fitUpscale_ = allowUpscale;
+    const double vw = clientW_, vh = clientH_, iw = DisplayWidth(), ih = DisplayHeight();
+    double z = std::min(vw / iw, vh / ih);
     if (!allowUpscale) z = std::min(z, 1.0);
     view_.zoom = std::clamp(z, kMinZoom, kMaxZoom);
-    view_.originX = (vw - image_->FullWidth() * view_.zoom) * 0.5;
-    view_.originY = (vh - image_->FullHeight() * view_.zoom) * 0.5;
+    view_.originX = (vw - iw * view_.zoom) * 0.5;
+    view_.originY = (vh - ih * view_.zoom) * 0.5;
     ClampView();
 }
 
@@ -864,7 +900,7 @@ void App::ClampView()
 {
     if (!image_) return;
     const double vw = clientW_, vh = clientH_;
-    const double w = image_->FullWidth() * view_.zoom, h = image_->FullHeight() * view_.zoom;
+    const double w = DisplayWidth() * view_.zoom, h = DisplayHeight() * view_.zoom;
     view_.originX = w <= vw ? (vw - w) * 0.5 : std::clamp(view_.originX, vw - w, 0.0);
     view_.originY = h <= vh ? (vh - h) * 0.5 : std::clamp(view_.originY, vh - h, 0.0);
     if (view_.zoom >= 1.0) {  // pixel-aligned cells for crisp nearest-neighbour
@@ -1005,9 +1041,85 @@ void App::ResetLevels()
 bool App::ScreenToImage(int sx, int sy, int& ix, int& iy) const
 {
     if (!image_ || image_->IsPreview()) return false;
-    ix = int(std::floor((sx + 0.5 - view_.originX) / view_.zoom));
-    iy = int(std::floor((sy + 0.5 - view_.originY) / view_.zoom));
+    double x, y;
+    WindowToImage(sx + 0.5, sy + 0.5, x, y);
+    ix = int(std::floor(x));
+    iy = int(std::floor(y));
     return ix >= 0 && iy >= 0 && ix < int(image_->width) && iy < int(image_->height);
+}
+
+uint32_t App::DisplayWidth() const
+{
+    return !image_ ? 0 : OrientationSwaps(view_.orientation) ? image_->FullHeight() : image_->FullWidth();
+}
+
+uint32_t App::DisplayHeight() const
+{
+    return !image_ ? 0 : OrientationSwaps(view_.orientation) ? image_->FullWidth() : image_->FullHeight();
+}
+
+void App::WindowToImage(double sx, double sy, double& ix, double& iy) const
+{
+    const double w = image_ ? image_->FullWidth() : 0, h = image_ ? image_->FullHeight() : 0;
+    OrientedToImage(view_.orientation, w, h, (sx - view_.originX) / view_.zoom, (sy - view_.originY) / view_.zoom, ix, iy);
+}
+
+void App::ImageToWindow(double ix, double iy, double& sx, double& sy) const
+{
+    const double w = image_ ? image_->FullWidth() : 0, h = image_ ? image_->FullHeight() : 0;
+    double dx, dy;
+    ImageToOriented(view_.orientation, w, h, ix, iy, dx, dy);
+    sx = view_.originX + dx * view_.zoom;
+    sy = view_.originY + dy * view_.zoom;
+}
+
+void App::ImageRectToWindow(double x0, double y0, double x1, double y1, float r[4]) const
+{
+    double ax, ay, bx, by;
+    ImageToWindow(x0, y0, ax, ay);
+    ImageToWindow(x1, y1, bx, by);
+    r[0] = float(std::min(ax, bx));
+    r[1] = float(std::min(ay, by));
+    r[2] = float(std::max(ax, bx));
+    r[3] = float(std::max(ay, by));
+}
+
+int App::OrientationOf(const std::wstring& source) const
+{
+    const auto it = orients_.find(ToLower(SourceFile(source)));
+    return it == orients_.end() ? 1 : it->second;
+}
+
+void App::SetOrientation(int o)
+{
+    if (!image_ || currentPath_.empty() || o < 1 || o > 8) return;
+    // The image point at the window's centre stays there; a view fitted to the window is fitted again.
+    double cx, cy;
+    WindowToImage(clientW_ * 0.5, clientH_ * 0.5, cx, cy);
+    view_.orientation = o;
+    Log("orientation -> %d (%s) of %s", o, WideToUtf8(OrientationText(o)).c_str(), WideToUtf8(FileNameOf(currentPath_)).c_str());
+    const std::wstring key = ToLower(currentPath_);  // every page of the file
+    if (o == 1) orients_.erase(key);
+    else orients_[key] = o;
+    if (autoFit_) {
+        AutoFit(fitUpscale_);
+    } else {
+        double sx, sy;
+        ImageToWindow(cx, cy, sx, sy);
+        view_.originX += clientW_ * 0.5 - sx;
+        view_.originY += clientH_ * 0.5 - sy;
+        ClampView();
+    }
+    Invalidate();
+}
+
+void App::Orient(int by)
+{
+    if (!image_) return;
+    SetOrientation(ComposeOrientation(view_.orientation, by));
+    std::wstring t = OrientationText(view_.orientation);
+    t[0] = wchar_t(towupper(t[0]));
+    Toast(t, 900);
 }
 
 // ---------------------------------------------------------------------------------------------- tools
@@ -1023,7 +1135,7 @@ void App::CopySelection()
     ImagePtr img = SelectionImage();
     if (!img) return;
     std::string err;
-    if (HasAdjustment() && !(img = OutputImage(img, err))) { Toast(L"Copy failed: " + W(err), 3000); return; }
+    if (!(img = OutputImage(img, err))) { Toast(L"Copy failed: " + W(err), 3000); return; }
     // The file's ICC profile into the PNG, as Save writes it. Not its EXIF: a paste can upload the PNG as it is
     // (camera, place, time), and nobody asked for those by copying pixels.
     SourceMeta meta;
@@ -1093,10 +1205,10 @@ void App::SaveAs()
     // type first given when there is something to cut (else the name proposed would be the file itself).
     // Brightness / contrast / colour cannot go into the blocks, so an adjusted JPEG is saved as the others.
     const bool jpegCrop = JpegCropPossible() && !HasAdjustment();
-    const bool jpegFirst = jpegCrop && (hasRoi_ || original_);
+    const bool jpegFirst = jpegCrop && (hasRoi_ || original_ || view_.orientation != 1);
     const COMDLG_FILTERSPEC types[] = {{L"PNG (lossless, 8/16-bit)", L"*.png"}, {L"TIFF (lossless, deflate)", L"*.tif"},
                                        {L"JPH - HTJ2K lossless", L"*.jph"},
-                                       {L"JPEG - lossless crop (no re-encoding)", L"*.jpg;*.jpeg"}};
+                                       {L"JPEG - lossless crop / rotation (no re-encoding)", L"*.jpg;*.jpeg"}};
     dlg->SetFileTypes(UINT(std::size(types)) - (jpegCrop ? 0 : 1), types);
     const bool isFloat = img->type == PixelType::F32;
     dlg->SetFileTypeIndex(jpegFirst ? 4 : isFloat ? 2 : 1);
@@ -1106,6 +1218,8 @@ void App::SaveAs()
     if (MultiPage()) stem += L"_p" + std::to_wstring(page_ + 1);
     if (hasRoi_) stem += L"_x" + std::to_wstring(roiX0_) + L"_y" + std::to_wstring(roiY0_) + L"_" + std::to_wstring(img->width) + L"x" + std::to_wstring(img->height);
     else if (original_) stem += L"_crop";
+    static const wchar_t* const kTurned[9] = {L"", L"", L"_fh", L"_r180", L"_fv", L"_r90fh", L"_r90", L"_r270fh", L"_r270"};
+    stem += kTurned[view_.orientation >= 1 && view_.orientation <= 8 ? view_.orientation : 1];
     dlg->SetFileName(stem.c_str());
     if (!currentPath_.empty()) {
         IShellItem* folder = nullptr;
@@ -1152,9 +1266,14 @@ bool App::BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err
 // when there are none). Nullptr with err.
 ImagePtr App::OutputImage(const ImagePtr& raw, std::string& err)
 {
-    if (!HasAdjustment()) return raw;
-    if (!BakeForOutput(raw, baked_, err)) return nullptr;
-    return BakedHostImage(swapReady_ ? &renderer_ : nullptr, baked_, *raw, err);
+    ImagePtr out = raw;
+    if (HasAdjustment()) {
+        if (!BakeForOutput(raw, baked_, err)) return nullptr;
+        if (!(out = BakedHostImage(swapReady_ ? &renderer_ : nullptr, baked_, *raw, err))) return nullptr;
+    }
+    // Turned / flipped as shown: the pixels themselves, in a copy (the image on screen stays as the file has it).
+    if (view_.orientation != 1) out = OrientedImage(*out, view_.orientation);
+    return out;
 }
 
 bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note)
@@ -1172,6 +1291,7 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
     const bool tiff = !jpeg && (ext == L"tif" || ext == L"tiff" || (!named && typeIndex == 2));
     const bool jph = !jpeg && !tiff && (ext == L"jph" || (!named && typeIndex == 3));
     const bool adjusted = HasAdjustment();
+    const int orient = view_.orientation;
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
     bool ok = false;
     Buffer data;
@@ -1185,14 +1305,20 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
             nvj2k::StartInit();
             nvj2k::WaitReady(3000);
         }
-        if (adjusted) {
+        if (adjusted && orient == 1) {
             ok = BakeForOutput(raw, baked_, err) && EncodeBakedJph(renderer, baked_, *raw, data, err, via);
             if (ok) note = L"  \u00B7  brightness / contrast applied, " + W(via);
         } else {
-            baked_.image = raw;
-            baked_.onGpu = false;
-            baked_.planes.count = 0;
-            ok = EncodeBakedJph(renderer, baked_, *raw, data, err, via);
+            // Turned: the pixels on the CPU (adjusted ones read back), then encoded as a plain image.
+            const ImagePtr out = orient != 1 ? OutputImage(raw, err) : raw;
+            ok = out != nullptr;
+            if (ok) {
+                baked_.image = out;
+                baked_.onGpu = false;
+                baked_.planes.count = 0;
+                ok = EncodeBakedJph(renderer, baked_, *out, data, err, via);
+            }
+            if (ok && adjusted) note = L"  \u00B7  brightness / contrast applied, " + W(via);
         }
         if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
     } else {
@@ -1201,7 +1327,7 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
         SourceMeta meta;
         ReadSourceMeta(ShownFile(), meta, ShownPage());
         ImagePtr out = raw;
-        if (adjusted && !(out = OutputImage(raw, err))) ok = false;
+        if (!(out = OutputImage(raw, err))) ok = false;
         else if (tiff) ok = EncodeTiff(*out, path, err, &meta);
         else {
             ok = EncodePng(*out, data, err, &meta);
@@ -1210,18 +1336,21 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
         if (ok && adjusted) note = L"  \u00B7  brightness / contrast applied";
     }
     if (!ok) return false;
+    if (orient != 1 && !jpeg) note += L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown";
     if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
-        if (adjusted || jpeg) {
-            // The adjustment (or the crop) is in the file now. Read it again; an adjustment stops being applied the
-            // moment the new image is on screen. Until then the old one stays as it was, so nothing flickers.
-            if (adjusted) savedOver_ = path;
+        if (adjusted || jpeg || orient != 1) {
+            // The adjustment (or the crop, the turn) is in the file now. Read it again; an adjustment or a turn stops
+            // being applied the moment the new image is on screen. Until then the old one stays as it was, so nothing
+            // flickers.
+            if (adjusted || orient != 1) savedOver_ = path;
             StopAnimation();
             loader_.Evict(currentPath_);
             shown_.reset();
             loader_.Request({currentPath_});
         }
     } else {
-        adjusts_.erase(ToLower(path));  // another file that had been adjusted earlier in this session
+        adjusts_.erase(ToLower(path));  // another file that had been adjusted (or turned) earlier in this session
+        orients_.erase(ToLower(path));
     }
     return true;
 }
@@ -1249,8 +1378,9 @@ bool App::WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::stri
     const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
     Buffer src, out;
     JpegCropInfo kept;
+    const int orient = view_.orientation;  // into the EXIF orientation tag: the blocks stay as they are
     if (!ReadJpegFile(ShownFile(), src, err) ||
-        !CropJpegLossless(src.data(), src.size(), x, y, raw->width, raw->height, out, kept, err))
+        !CropJpegLossless(src.data(), src.size(), x, y, raw->width, raw->height, out, kept, err, orient))
         return false;
     // Through a temporary file, so saving over the source JPEG never leaves it half written. A file that is there
     // is replaced with ReplaceFile, which keeps its creation time, attributes and security.
@@ -1267,7 +1397,8 @@ bool App::WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::stri
         DeleteFileW(tmp.c_str());
         return false;
     }
-    note = kept.whole ? L"  ·  the JPEG as it is" : L"  ·  lossless JPEG crop";
+    note = kept.whole ? (orient == 1 ? L"  ·  the JPEG as it is" : L"  ·  the JPEG's own blocks") : L"  ·  lossless JPEG crop";
+    if (orient != 1) note += L", " + std::wstring(OrientationText(orient)) + L" by its EXIF orientation";
     if (kept.grown)
         note += L", widened to its " + std::to_wstring(kept.mcuW) + L"×" + std::to_wstring(kept.mcuH) + L" px blocks: " +
                 std::to_wstring(kept.w) + L"×" + std::to_wstring(kept.h) + L" at (" + std::to_wstring(kept.x) + L", " +
@@ -1344,6 +1475,7 @@ void App::DeleteCurrent()
     const std::wstring key = ToLower(path), pageKeys = key + L"|";  // the file, and any of its pages
     for (auto it = adjusts_.begin(); it != adjusts_.end();)
         it = it->first == key || it->first.rfind(pageKeys, 0) == 0 ? adjusts_.erase(it) : std::next(it);
+    orients_.erase(key);
     if (_wcsicmp(path.c_str(), savedOver_.c_str()) == 0) savedOver_.clear();
     hasRoi_ = false;
     int at = FindPath(files_, path);
@@ -1571,12 +1703,28 @@ void App::ClearAdjust()
 }
 
 // The image for the CPU (GDI) display, which has no shader: the adjustment is baked into a copy, made again
-// only when the image or its adjustment changes. The GPU display never calls this.
+// only when the image or its adjustment changes; a view turned or flipped gets a copy in that orientation (the
+// view's origin and zoom place the image as shown). The GPU display never calls this.
 const Image* App::GdiImage()
+{
+    const Image* base = GdiAdjustedImage();
+    const int o = view_.orientation;
+    if (!base || o == 1) return base;
+    if (!gdiOriented_ || gdiOrientedFor_.lock() != image_ || gdiOrientedFrom_ != base || gdiOrientedAs_ != o) {
+        gdiOriented_ = OrientedImage(*base, o);
+        gdiOrientedFor_ = image_;
+        gdiOrientedFrom_ = base;
+        gdiOrientedAs_ = o;
+    }
+    return gdiOriented_.get();
+}
+
+const Image* App::GdiAdjustedImage()
 {
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!image_ || !fa || fa->set.Empty()) return image_.get();
     if (gdiAdjustedFor_.lock() != image_ || !(gdiAdjustedSet_ == fa->set)) {
+        gdiOriented_.reset();  // made from the copy before
         gdiAdjusted_ = CropImage(*image_, 0, 0, image_->width, image_->height);
         if (gdiAdjusted_) {
             gdiAdjusted_->scale = image_->scale;  // a preview stays one (it is drawn at view_.zoom * scale)
@@ -1602,6 +1750,7 @@ std::wstring App::StatusLeft() const
         if (image_->IsPreview()) s += L"   (preview 1/" + std::to_wstring(image_->scale) + L", decoding full resolution…)";
         s += AnimText();
         s += PageText();
+        if (view_.orientation != 1) s += L"   " + std::wstring(OrientationShort(view_.orientation));
         s += L"   " + W(image_->format);
         if (image_->color.Managed()) {
             s += L"   " + W(ColorShortName(image_->color));
@@ -1753,6 +1902,7 @@ bool App::TakeShot()
     if (!applied) {
         if (!shot_.saveAs.empty() && !gpu_) return false;  // the save bakes in on the GPU: wait for its copy of the image
         applied = true;
+        if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
         view_.channelMode = shot_.channel;
         levelsMode_ = shot_.autoLevels ? 1 : 0;
         ResetLevels();
@@ -1806,8 +1956,11 @@ bool App::TakeShot()
         if (shot_.zoom > 0) {
             const double cx = shot_.cx >= 0 ? shot_.cx : image_->width * 0.5, cy = shot_.cy >= 0 ? shot_.cy : image_->height * 0.5;
             view_.zoom = shot_.zoom;
-            view_.originX = clientW_ * 0.5 - cx * view_.zoom;
-            view_.originY = clientH_ * 0.5 - cy * view_.zoom;
+            view_.originX = view_.originY = 0;
+            double sx, sy;
+            ImageToWindow(cx, cy, sx, sy);
+            view_.originX = clientW_ * 0.5 - sx;
+            view_.originY = clientH_ * 0.5 - sy;
             autoFit_ = false;
             ClampView();
         }
@@ -1856,14 +2009,15 @@ void App::Render()
             for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
                 int p[4];
                 if (!RoiPixelRect(adjustFile->set.rois[i], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, p)) continue;
-                hud_.AdjustRegion(float(view_.originX + p[0] * view_.zoom), float(view_.originY + p[1] * view_.zoom),
-                                  float(view_.originX + p[2] * view_.zoom), float(view_.originY + p[3] * view_.zoom),
-                                  AdjustText(adjustFile->set.rois[i].adj), int(i) == adjustIndex_);
+                float r[4];
+                ImageRectToWindow(p[0], p[1], p[2], p[3], r);
+                hud_.AdjustRegion(r[0], r[1], r[2], r[3], AdjustText(adjustFile->set.rois[i].adj), int(i) == adjustIndex_);
             }
         }
         if (hasRoi_ && image_) {
-            const float x0 = float(view_.originX + roiX0_ * view_.zoom), y0 = float(view_.originY + roiY0_ * view_.zoom);
-            const float x1 = float(view_.originX + roiX1_ * view_.zoom), y1 = float(view_.originY + roiY1_ * view_.zoom);
+            float r[4];
+            ImageRectToWindow(roiX0_, roiY0_, roiX1_, roiY1_, r);
+            const float x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
             std::wstring label = L"(" + std::to_wstring(roiX0_) + L", " + std::to_wstring(roiY0_) + L")  " +
                                  std::to_wstring(roiX1_ - roiX0_) + L"×" + std::to_wstring(roiY1_ - roiY0_);
             hud_.Selection(x0, y0, x1, y1, label);
@@ -2138,6 +2292,10 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
     cmds.push_back({IDM_FULLSCREEN, L"View", L"F&ull screen", L"F11, Enter"});
+    cmds.push_back({IDM_ROTATE_CW, L"View", L"&Rotate clockwise", L"R"});
+    cmds.push_back({IDM_ROTATE_CCW, L"View", L"Rotate &counter-clockwise", L"+R"});
+    cmds.push_back({IDM_FLIP_H, L"View", L"Flip &horizontal", L"M"});
+    cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
     cmds.push_back({IDM_GRID, L"Config", L"Pixel &grid", L"G"});
     cmds.push_back({IDM_VALUES, L"Config", L"Pixel &values", L"V"});
     cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
@@ -2178,6 +2336,11 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_RESET_ZOOM);
     item(viewMenu_, IDM_ACTUAL);
     item(viewMenu_, IDM_FULLSCREEN);
+    AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
+    item(viewMenu_, IDM_ROTATE_CW);
+    item(viewMenu_, IDM_ROTATE_CCW);
+    item(viewMenu_, IDM_FLIP_H);
+    item(viewMenu_, IDM_FLIP_V);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig");
@@ -2222,6 +2385,10 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
     else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();
+    else if (id == IDM_ROTATE_CW) Orient(6);  // EXIF orientations: a quarter clockwise, counter-clockwise, mirrored
+    else if (id == IDM_ROTATE_CCW) Orient(8);
+    else if (id == IDM_FLIP_H) Orient(2);
+    else if (id == IDM_FLIP_V) Orient(4);
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;

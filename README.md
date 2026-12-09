@@ -44,6 +44,7 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Perfo
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL and PNG, tone-mapped on an SDR monitor, at full brightness with Windows HDR on.
 - **Live tone and colour**: hold `B` or `N` and move the mouse; the pixels stay untouched until you save.
 - **ROI copy, crop and save**: a 16-bit PNG on the clipboard, lossless HTJ2K, and a lossless JPEG crop that is never encoded again; the ICC profile, HDR colour and EXIF are kept.
+- **Rotate and flip**: the view turns instantly at any size, pixel values stay upright, and a JPEG is saved turned without re-encoding.
 - **Explorer thumbnails** for `.jph`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz`, …
 - **Your own keys**: every shortcut can be changed in `deneb_keys.ini`.
 
@@ -62,7 +63,7 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 
 | Document | What is in it |
 |---|---|
-| [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md) | What each feature does and how: first frame, parallel decoding, tile streaming, GPU codec, prefetch, zoom filters, HDR, adjustments, saving and metadata |
+| [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md) | What each feature does and how: first frame, parallel decoding, tile streaming, GPU codec, prefetch, zoom filters, rotation, HDR, adjustments, saving and metadata |
 | [Keyboard, mouse and settings](https://github.com/embistel/Deneb/blob/main/docs/keys.md) | Every key and mouse action, the `Deneb.ini` settings, changing keys in `deneb_keys.ini` |
 | [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF |
 | [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels) and measured timings |

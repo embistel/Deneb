@@ -31,7 +31,8 @@ cbuffer CB : register(b0)
     uint   gFlags;         // 1 grid, 2 values, 4 resample (zoomed out, or in with the grid off), 8 alpha checkerboard,
                            // 16 neighbouring tiles bound (resampling the full-resolution level of a tiled image);
                            // bits 8..15: which of the 8 neighbours (gNb0..gNb7) are bound (a streamed image's
-                           // tile is not always on the GPU: the kernel then stops at that edge instead)
+                           // tile is not always on the GPU: the kernel then stops at that edge instead);
+                           // bits 16..18: the view's orientation (OrientationBits: see ScreenToImageDir)
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
     float  gTextHeight;    // glyph height (px)
@@ -78,11 +79,24 @@ SamplerState gLinear : register(s1);
 
 struct VSOut { float4 pos : SV_Position; };
 
+// The view's orientation (rotated / flipped, flag bits 16..18) on an offset: on screen -> in the image, and back.
+// The image is sampled, filtered and adjusted in its own axes; only where its pixels land on screen moves.
+float2 ScreenToImageDir(float2 d)
+{
+    float2 u = (gFlags & 0x10000) ? d.yx : d;
+    return float2((gFlags & 0x20000) ? -u.x : u.x, (gFlags & 0x40000) ? -u.y : u.y);
+}
+float2 ImageToScreenDir(float2 r)
+{
+    float2 u = float2((gFlags & 0x20000) ? -r.x : r.x, (gFlags & 0x40000) ? -r.y : r.y);
+    return (gFlags & 0x10000) ? u.yx : u;
+}
+
 VSOut VSMain(uint id : SV_VertexID)
 {
     float2 corner = float2(id & 1, id >> 1);                    // triangle strip 0..3
     float2 rel = (gTileRect.xy - gAnchorImage) + corner * gTileRect.zw;  // exact integers
-    float2 screen = gAnchorScreen + rel * gZoom;
+    float2 screen = gAnchorScreen + ImageToScreenDir(rel) * gZoom;
     VSOut o;
     o.pos = float4(screen.x / gViewport.x * 2 - 1, 1 - screen.y / gViewport.y * 2, 0, 1);
     return o;
@@ -306,7 +320,7 @@ float4 Shade(float4 t, float4 raw, float2 local, float2 pos);
 // the eye only (a saved file is made from the samples themselves), so its formula is compiled freely.
 float4 PSMain(VSOut input) : SV_Target
 {
-    float2 local = (gAnchorImage - gTileRect.xy) + (input.pos.xy - gAnchorScreen) / gZoom;  // tile-local image position
+    float2 local = (gAnchorImage - gTileRect.xy) + ScreenToImageDir((input.pos.xy - gAnchorScreen) / gZoom);  // tile-local image position
     int2 cell = clamp((int2)floor(local), int2(0, 0), (int2)gTileRect.zw - 1);
 #ifdef DENEB_IMAGE_ADJUST_EXACT
     float4 raw = Native(gTex.Load(int3(cell, 0))), t = raw;  // raw: the pixel's own value, for the digits
@@ -326,6 +340,8 @@ float4 PSMain(VSOut input) : SV_Target
 
 // A screen pixel from its value on: window / levels, colour, channels, alpha, grid, pixel values.
 // raw: the pixel's own value (the digits show it whatever became of t); local: tile-local image position.
+// The grid and the digits are laid out in the pixel's cell as it is on screen, so they stay upright when the view
+// is rotated or flipped: gAnchorScreen is a pixel corner, so the cell position is the fraction of the offset from it.
 float4 Shade(float4 t, float4 raw, float2 local, float2 pos)
 {
     float4 n = saturate((t - gLo) * gInvRange);
@@ -348,7 +364,7 @@ float4 Shade(float4 t, float4 raw, float2 local, float2 pos)
     }
 
     float cellPx = gZoom;
-    float2 f = frac(local) * cellPx;   // position inside the pixel cell (screen px)
+    float2 f = frac((pos - gAnchorScreen) / gZoom) * cellPx;   // position inside the pixel cell (screen px)
 
     if ((gFlags & 1) && cellPx >= gGridMinZoom) {
         if (f.x < 1.0 || f.y < 1.0) {

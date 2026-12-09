@@ -836,6 +836,8 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
     grid.tileSize = gpu.tileSize;
     grid.width = gpu.width;
     grid.height = gpu.height;
+    grid.extentW = double(img.FullWidth()) / img.scale;  // a preview: the full image's size over its scale
+    grid.extentH = double(img.FullHeight()) / img.scale;
     DrawTiles(grid, &gpu, img, v, view.grid, adjust);
 }
 
@@ -883,16 +885,29 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         context_->PSSetConstantBuffers(1, 1, adjustCb_.GetAddressOf());
     }
 
-    // Anchor: an integer image coordinate near the viewport centre, computed in double precision.
-    const double ax = std::clamp(std::floor((width_ * 0.5 - v.originX) / v.zoom), 0.0, double(grid.width));
-    const double ay = std::clamp(std::floor((height_ * 0.5 - v.originY) / v.zoom), 0.0, double(grid.height));
+    // Anchor: an integer image coordinate near the viewport centre, computed in double precision. The view's
+    // orientation maps image points to points of the image as shown (which originX / originY and the zoom place).
+    const int orient = v.orientation;
+    const double ew = grid.extentW > 0 ? grid.extentW : grid.width, eh = grid.extentH > 0 ? grid.extentH : grid.height;
+    const auto toScreen = [&](double x, double y, double& sx, double& sy) {
+        double dx, dy;
+        ImageToOriented(orient, ew, eh, x, y, dx, dy);
+        sx = v.originX + dx * v.zoom;
+        sy = v.originY + dy * v.zoom;
+    };
+    double cx, cy;
+    OrientedToImage(orient, ew, eh, (width_ * 0.5 - v.originX) / v.zoom, (height_ * 0.5 - v.originY) / v.zoom, cx, cy);
+    const double ax = std::clamp(std::floor(cx), 0.0, double(grid.width));
+    const double ay = std::clamp(std::floor(cy), 0.0, double(grid.height));
+    double asx, asy;
+    toScreen(ax, ay, asx, asy);
     Constants c{};
     c.viewport[0] = float(width_);
     c.viewport[1] = float(height_);
     c.anchorImage[0] = float(ax);
     c.anchorImage[1] = float(ay);
-    c.anchorScreen[0] = float(v.originX + ax * v.zoom);
-    c.anchorScreen[1] = float(v.originY + ay * v.zoom);
+    c.anchorScreen[0] = float(asx);
+    c.anchorScreen[1] = float(asy);
     c.zoom = float(v.zoom);
     c.texScale = img.type == PixelType::U8 ? 255.0f : img.type == PixelType::U16 ? 65535.0f : 1.0f;
     c.channels = img.channels;
@@ -903,7 +918,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         float range = v.hi[i] - v.lo[i];
         c.invRange[i] = std::fabs(range) > 1e-20f ? 1.0f / range : 1e20f;
     }
-    c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u;
+    c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u | OrientationBits(orient) << 16;
     c.filter = v.filter == ZoomFilter::Linear ? 1u : v.filter == ZoomFilter::Lanczos ? 3u : 2u;
     const bool mitchell = v.filter == ZoomFilter::Mitchell;  // B = C = 1/3; Catmull-Rom: B = 0, C = 1/2
     c.cubicB = mitchell ? 1.0f / 3 : 0.0f;
@@ -936,8 +951,10 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     for (size_t i = 0; i < count; ++i) {
         GpuTile& t = grid.tiles[i];
         if (!t.srv) continue;  // a streamed tile that is not on the GPU
-        const double sx0 = v.originX + t.x * v.zoom, sy0 = v.originY + t.y * v.zoom;
-        const double sx1 = sx0 + t.w * v.zoom, sy1 = sy0 + t.h * v.zoom;
+        double ax0, ay0, ax1, ay1;
+        toScreen(t.x, t.y, ax0, ay0);
+        toScreen(double(t.x) + t.w, double(t.y) + t.h, ax1, ay1);
+        const double sx0 = std::min(ax0, ax1), sy0 = std::min(ay0, ay1), sx1 = std::max(ax0, ax1), sy1 = std::max(ay0, ay1);
         if (sx1 < 0 || sy1 < 0 || sx0 > width_ || sy0 > height_) continue;
         c.tileRect[0] = float(t.x);
         c.tileRect[1] = float(t.y);
@@ -997,12 +1014,19 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     int want = view.zoom >= 1.0 ? 0 : int(std::floor(std::log2(1.0 / view.zoom)));
     want = std::clamp(want, haveSource ? 0 : std::min(2, last), last);
 
+    // A point of the window in pixels of a level 2^shift times smaller than the image, through the view's orientation.
+    const auto windowToLevel = [&](uint32_t shift, double sx, double sy, double& x, double& y) {
+        const double s = double(uint64_t(1) << shift), z = view.zoom * s;
+        OrientedToImage(view.orientation, gpu.width / s, gpu.height / s, (sx - view.originX) / z, (sy - view.originY) / z, x, y);
+    };
     // Tiles of level l under the window, widened by margin pixels of the level: false when none.
     struct Range { uint32_t c0, c1, r0, r1; };  // half-open
     const auto visible = [&](const StreamLevel& l, double margin, Range& out) {
-        const double z = view.zoom * double(uint64_t(1) << l.shift);
-        const double x0 = -view.originX / z - margin, x1 = (width_ - view.originX) / z + margin;
-        const double y0 = -view.originY / z - margin, y1 = (height_ - view.originY) / z + margin;
+        double ax, ay, bx, by;
+        windowToLevel(l.shift, 0, 0, ax, ay);
+        windowToLevel(l.shift, width_, height_, bx, by);
+        const double x0 = std::min(ax, bx) - margin, x1 = std::max(ax, bx) + margin;
+        const double y0 = std::min(ay, by) - margin, y1 = std::max(ay, by) + margin;
         if (x1 <= 0 || y1 <= 0 || x0 >= l.width || y0 >= l.height) return false;
         const double ts = gpu.tileSize;
         out.c0 = uint32_t(std::max(0.0, std::floor(x0 / ts)));
@@ -1026,8 +1050,8 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     uint64_t keepBudget = streamBudget_.load(std::memory_order_relaxed);  // at least the pinned level + screen + ring
     const bool any = visible(wl, 5.0, need);
     if (any && !wl.pinned) {
-        const double z = view.zoom * double(uint64_t(1) << wl.shift);
-        const double cx = (width_ * 0.5 - view.originX) / z, cy = (height_ * 0.5 - view.originY) / z;
+        double cx, cy;
+        windowToLevel(wl.shift, width_ * 0.5, height_ * 0.5, cx, cy);
         std::vector<std::pair<double, size_t>> order;
         for (uint32_t y = need.r0; y < need.r1; ++y)
             for (uint32_t x = need.c0; x < need.c1; ++x) {
@@ -1107,6 +1131,8 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         grid.tileSize = gpu.tileSize;
         grid.width = l.width;
         grid.height = l.height;
+        grid.extentW = gpu.width / s;
+        grid.extentH = gpu.height / s;
         DrawTiles(grid, nullptr, img, v, view.grid, a);
     };
     if (!missing.empty()) {

@@ -95,6 +95,22 @@ bool CollapseGrayRGB(Image& img);
 bool DropOpaqueAlpha(Image& img);
 // EXIF-style orientation (1..8) applied in place.
 void ApplyOrientation(Image& img, int orientation);
+// A copy of src with the orientation applied (src is left as it is).
+ImagePtr OrientedImage(const Image& src, int orientation);
+// Orientation b applied to what orientation a shows, as one orientation:
+// ApplyOrientation(img, ComposeOrientation(a, b)) is ApplyOrientation(ApplyOrientation(img, a), b).
+int ComposeOrientation(int a, int b);
+// The orientation that undoes o (ComposeOrientation(o, InverseOrientation(o)) is 1).
+int InverseOrientation(int o);
+// Orientations 5..8 turn the image a quarter: width and height trade places.
+inline bool OrientationSwaps(int o) { return o >= 5 && o <= 8; }
+// How orientation o maps the axes, as image.hlsl reads it: bit 0 the axes trade places, bit 1 the image's x runs
+// the other way, bit 2 its y. Shown (dx, dy) -> image: swap first, then flip (see OrientedToImage).
+uint32_t OrientationBits(int o);
+// Points (continuous: (0, 0) the top-left corner of the top-left pixel) of a w x h image, and of that image shown
+// with orientation o (h x w for 5..8). Each undoes the other.
+void OrientedToImage(int o, double w, double h, double dx, double dy, double& x, double& y);
+void ImageToOriented(int o, double w, double h, double x, double y, double& dx, double& dy);
 // Copies a sub-rectangle into a new image (same type).
 ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 

@@ -9,7 +9,8 @@
 // The rectangle is given in pixels of the image as Deneb shows it, EXIF orientation applied (as DecodeJpeg
 // returns it). It is mapped to the stored (coded) image, whose left and top edges must fall on the iMCU grid
 // (8 or 16 px, by chroma subsampling): they move out to it, so the crop holds at least the region asked for.
-// The orientation tag is kept, so the crop shows the same way as the region did.
+// The orientation tag is kept, so the crop shows the same way as the region did; a view turned or flipped on top of
+// it is written into the tag (SetJpegOrientation), so the file shows that way and its blocks still are not touched.
 #include "codec/codec.h"
 #include "util.h"
 
@@ -119,6 +120,95 @@ void PatchExif(uint8_t* d, size_t n, uint32_t storedW, uint32_t storedH)
     if (FindExifTiff(d, n, start, size)) PatchExifTiff(d + start, size, storedW, storedH, false);
 }
 
+// The EXIF orientation tag of a JPEG set to o. IFD0 with the tag: its value, in place. IFD0 without it: IFD0 written
+// again at the end of the TIFF structure with the tag added in its place by number, and the header pointed at it
+// (offsets in the structure count from its start, so nothing else moves; the old IFD0 stays there, unused). No
+// EXIF: an APP1 "Exif" segment holding only the tag, after SOI (after the JFIF APP0, which comes first).
+bool SetJpegOrientation(Buffer& jpeg, int o, std::string& err)
+{
+    const uint8_t* d = jpeg.data();
+    const size_t n = jpeg.size();
+    size_t start = 0, size = 0;
+    if (FindExifTiff(d, n, start, size)) {
+        uint8_t* t = jpeg.data() + start;
+        if (size < 8 || !((t[0] == 'I' && t[1] == 'I') || (t[0] == 'M' && t[1] == 'M'))) {
+            err = "the JPEG's EXIF is not readable: its orientation tag cannot be set";
+            return false;
+        }
+        const TiffView tv{t, size, t[0] == 'I'};
+        const uint32_t ifd0 = tv.R32(4);
+        if (tv.R16(2) != 42 || ifd0 + 2 > size || ifd0 + 2 + size_t(tv.R16(ifd0)) * 12 + 4 > size) {
+            err = "the JPEG's EXIF is not readable: its orientation tag cannot be set";
+            return false;
+        }
+        const auto entry = [&](const TiffView& v, size_t e) {
+            v.W16(e, 0x0112);
+            v.W16(e + 2, 3);  // SHORT
+            v.W32(e + 4, 1);
+            v.W32(e + 8, 0);
+            v.W16(e + 8, uint16_t(o));
+        };
+        if (const size_t e = tv.Find(ifd0, 0x0112)) {
+            entry(tv, e);
+            return true;
+        }
+        const uint16_t count = tv.R16(ifd0);
+        const size_t pad = size & 1, at = size + pad;  // IFDs start on a word
+        const size_t grown = pad + 2 + (size_t(count) + 1) * 12 + 4;
+        const size_t lenAt = start - 8;  // the segment's length field: FF E1, length, "Exif\0\0", the TIFF structure
+        const size_t len = size_t(ReadBE16(d + lenAt)) + grown;
+        if (count == 0xFFFF || len > 0xFFFF) {
+            err = "the JPEG's EXIF has no room left for an orientation tag";
+            return false;
+        }
+        Buffer out(n + grown);
+        uint8_t* q = out.data();
+        std::memcpy(q, d, start + size);
+        std::memcpy(q + start + size + grown, d + start + size, n - start - size);
+        q[lenAt] = uint8_t(len >> 8);
+        q[lenAt + 1] = uint8_t(len);
+        uint8_t* nt = q + start;
+        if (pad) nt[size] = 0;
+        const TiffView nv{nt, size + grown, tv.le};
+        nv.W16(at, uint16_t(count + 1));
+        size_t w = at + 2;
+        bool placed = false;
+        for (uint16_t i = 0; i < count; ++i) {
+            const size_t e = ifd0 + 2 + size_t(i) * 12;
+            if (!placed && tv.R16(e) > 0x0112) {
+                entry(nv, w);
+                w += 12;
+                placed = true;
+            }
+            std::memcpy(nt + w, t + e, 12);
+            w += 12;
+        }
+        if (!placed) {
+            entry(nv, w);
+            w += 12;
+        }
+        std::memcpy(nt + w, t + ifd0 + 2 + size_t(count) * 12, 4);  // the next IFD (the thumbnail's), as it was
+        nv.W32(4, uint32_t(at));
+        jpeg = std::move(out);
+        return true;
+    }
+    size_t at = 2;
+    if (n >= 6 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF && d[3] == 0xE0 && 4 + size_t(ReadBE16(d + 4)) <= n)
+        at = 4 + size_t(ReadBE16(d + 4));
+    uint8_t seg[36] = {0xFF, 0xE1, 0x00, 0x22, 'E', 'x', 'i', 'f', 0, 0,  // length 34
+                       'I', 'I', 0x2A, 0x00, 0x08, 0, 0, 0,               // TIFF header, IFD0 at 8
+                       0x01, 0x00,                                         // one entry:
+                       0x12, 0x01, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0,  // orientation, SHORT, 1, the value
+                       0, 0, 0, 0};                                        // no next IFD
+    seg[28] = uint8_t(o);
+    Buffer out(n + sizeof(seg));
+    std::memcpy(out.data(), d, at);
+    std::memcpy(out.data() + at, seg, sizeof(seg));
+    std::memcpy(out.data() + at + sizeof(seg), d + at, n - at);
+    jpeg = std::move(out);
+    return true;
+}
+
 // The crop without its APP2 "MPF" segments. The Multi-Picture Format index points at the images a phone appends
 // after the JPEG (an HDR gain map, a depth map, a second picture), which the crop does not carry: readers that
 // follow it would look past the end of the file.
@@ -226,7 +316,7 @@ bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err)
 }
 
 bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Buffer& out,
-                      JpegCropInfo& kept, std::string& err)
+                      JpegCropInfo& kept, std::string& err, int orient)
 {
     tjhandle tj = tj3Init(TJINIT_TRANSFORM);
     if (!tj) { err = "TurboJPEG init failed"; return false; }
@@ -255,10 +345,12 @@ bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, 
     kept.mcuH = o >= 5 ? mcuW : mcuH;
     kept.grown = kept.x != x || kept.y != y || kept.w != w || kept.h != h;
     kept.whole = sx0 == 0 && sy0 == 0 && sx1 == sw && sy1 == sh;
-    if (kept.whole) {  // nothing to cut away: the file as it is
+    // The tag the crop is written with: the file's own orientation, then the one it is to be shown in on top.
+    const int tag = ComposeOrientation(o, orient >= 1 && orient <= 8 ? orient : 1);
+    if (kept.whole) {  // nothing to cut away: the file as it is (but for the tag)
         out.Resize(size);
         std::memcpy(out.data(), data, size);
-        return true;
+        return tag == o || SetJpegOrientation(out, tag, err);
     }
 
     // The crop is written the way the source was: progressive or single-scan (then with optimal Huffman tables),
@@ -290,7 +382,7 @@ bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, 
     tj3Free(dst);
     DropMpf(out);
     PatchExif(out.data(), out.size(), sx1 - sx0, sy1 - sy0);
-    return true;
+    return tag == o || SetJpegOrientation(out, tag, err);
 }
 
 void JpegSourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)

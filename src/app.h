@@ -47,6 +47,7 @@ struct ShotOptions {
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
     std::wstring saveAs;
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
+    int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
 };
 
 class App {
@@ -108,6 +109,17 @@ private:
     void ZoomStep(int dir, double cx, double cy);
     void ResetLevels();
     bool ScreenToImage(int sx, int sy, int& ix, int& iy) const;
+    // The image as shown (view_.orientation applied): its size, and points of the window <-> points of the image
+    // (continuous: (0, 0) is the corner of pixel (0, 0)). Image coordinates are the file's whatever the orientation.
+    uint32_t DisplayWidth() const;
+    uint32_t DisplayHeight() const;
+    void WindowToImage(double sx, double sy, double& ix, double& iy) const;
+    void ImageToWindow(double ix, double iy, double& sx, double& sy) const;
+    void ImageRectToWindow(double x0, double y0, double x1, double y1, float r[4]) const;  // left, top, right, bottom
+    // R / Shift+R / M / Shift+M: orientation `by` (6, 8, 2, 4) applied to the view, remembered for the file.
+    void Orient(int by);
+    void SetOrientation(int o);
+    int OrientationOf(const std::wstring& source) const;  // as remembered for the file (any page of it): 1 if none
     POINT ZoomAnchor() const;
     void WheelZoom(int delta, bool ctrl, POINT p);
 
@@ -153,7 +165,8 @@ private:
     void UndoAdjust();
     void RedoAdjust();
     void ClearAdjust();
-    const Image* GdiImage();  // image_ for the CPU (GDI) display, its adjustment baked in
+    const Image* GdiImage();  // image_ for the CPU (GDI) display, its adjustment baked in, turned as shown
+    const Image* GdiAdjustedImage();
     std::wstring AdjustSummary() const;
 
     // preferences (Deneb.ini) and the window menu (Alt+Space): zoom, full screen, Config, help, About
@@ -198,6 +211,8 @@ private:
 
     ViewState view_;
     bool autoFit_ = true;
+    bool fitUpscale_ = false;  // the last fit was allowed to zoom past 100% (F): a turn of the view fits the same way
+    std::map<std::wstring, int> orients_;  // files shown turned / flipped (lowercase path -> orientation), this session
     int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max)
     bool sizing_ = false;  // live resize by dragging the frame: the status bar is not drawn (a stale copy would show)
     bool showStatus_ = true, showInfo_ = false, showHelp_ = false;  // status panel (Tab), info panel (I), help (F1)
@@ -234,6 +249,10 @@ private:
     ImagePtr gdiAdjusted_;          // GdiImage(): made again when the image or its adjustment changes
     std::weak_ptr<Image> gdiAdjustedFor_;
     AdjustSet gdiAdjustedSet_;
+    ImagePtr gdiOriented_;          // GdiImage() of a view turned / flipped: the image (adjusted) in that orientation
+    std::weak_ptr<Image> gdiOrientedFor_;
+    const Image* gdiOrientedFrom_ = nullptr;
+    int gdiOrientedAs_ = 1;
     BakedImage baked_;             // the last image baked in for Save / Copy (its GPU buffers are reused)
 
     std::wstring toast_;
