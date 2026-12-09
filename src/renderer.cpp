@@ -330,11 +330,20 @@ void Renderer::Resize(UINT w, UINT h)
     rtv_.Reset();
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     context_->Flush();
-    swapChain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
-    width_ = w;
-    height_ = h;
-    viewW_ = w;
-    viewH_ = h;
+    const HRESULT hr = swapChain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+    // Track the real buffer size: if the resize failed (e.g. a lingering D2D/D3D reference), keep the old size so
+    // the next WM_SIZE/Render retries instead of drawing HUD coordinates for a size the buffer does not have.
+    DXGI_SWAP_CHAIN_DESC1 sd{};
+    if (SUCCEEDED(swapChain_->GetDesc1(&sd))) {
+        width_ = sd.Width;
+        height_ = sd.Height;
+    } else if (SUCCEEDED(hr)) {
+        width_ = w;
+        height_ = h;
+    }
+    if (FAILED(hr)) Log("ResizeBuffers %ux%u failed (0x%08lX) %s", w, h, hr, D3dMessages().c_str());
+    viewW_ = width_;
+    viewH_ = height_;
     CreateRenderTarget();
     if (onAfterResize) onAfterResize();
 }
@@ -1176,7 +1185,9 @@ bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, st
 
 void Renderer::Present()
 {
-    if (swapChain_) swapChain_->Present(1, 0);
+    if (!swapChain_) return;
+    const HRESULT hr = swapChain_->Present(1, 0);
+    if (hr != S_OK) Log("Present -> 0x%08lX", hr);  // e.g. DXGI_STATUS_OCCLUDED, or a device loss
 }
 
 // ---------------------------------------------------------------------------------------------- brightness / contrast

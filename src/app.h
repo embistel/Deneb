@@ -178,6 +178,7 @@ private:
     ViewState view_;
     bool autoFit_ = true;
     int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max)
+    bool sizing_ = false;  // live resize by dragging the frame: the status bar is not drawn (a stale copy would show)
     bool showStatus_ = true, showInfo_ = false, showHelp_ = false;  // status panel (Tab), info panel (I), help (F1)
     Settings settings_;
     Background background_ = Background::Dark;

@@ -1631,6 +1631,7 @@ void App::Render()
     // (savedOver_: the shot waits until a file saved over itself is back on screen)
     const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot() && savedOver_.empty();
     UpdateOutput();
+    if (clientW_ > 0 && clientH_ > 0) renderer_.Resize(UINT(clientW_), UINT(clientH_));  // no-op unless a resize was missed or failed
     const uint32_t bg = BackgroundColor(background_);
     renderer_.BeginFrame(float((bg >> 16) & 0xFF) / 255, float((bg >> 8) & 0xFF) / 255, float(bg & 0xFF) / 255);
     // Brightness / contrast of the file on screen, if any: applied by the image shader (what a save bakes in).
@@ -1669,7 +1670,7 @@ void App::Render()
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
-        if (showStatus_) hud_.StatusBar(StatusLeft(), StatusRight());
+        if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight());
         if (showInfo_) hud_.Panel(InfoText(), 0, true);
         if (showHelp_) hud_.Panel(kHelp, 2, true);
         if (Adjusting() && adjustFile) {
@@ -2053,6 +2054,15 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             else Invalidate();
         }
         return 0;
+    case WM_SIZING:
+        sizing_ = true;
+        break;
+    case WM_EXITSIZEMOVE:
+        if (sizing_) {
+            sizing_ = false;
+            Invalidate();
+        }
+        break;
     case WM_DISPLAYCHANGE:  // also sent when Windows HDR is switched on or off
         displayQueried_ = false;
         Invalidate();
