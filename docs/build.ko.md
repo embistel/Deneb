@@ -1,0 +1,43 @@
+# Deneb: 빌드
+
+[English](build.md) | **한국어** · [README](../README.ko.md)
+
+## 빌드
+
+필요: Visual Studio 2022(C++), vcpkg, (선택) CUDA 13 + nvJPEG2000 SDK.
+
+```powershell
+$env:VCPKG_ROOT = "D:\Dev\vcpkg"        # vcpkg 클론 경로
+$env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0.12.0.58_cuda13-archive"   # 선택
+.\build.cmd
+```
+
+결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
+`DenebSetup-<버전>.exe`. 의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 +
+정적 CRT, libheif/libde265만 DLL)로 자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000은 CPU로만 디코딩합니다.
+
+## 도구
+
+| 도구 | 용도 |
+|---|---|
+| `deneb-cli info/hash/bench/selftest/dump/encode/meta/thumb/shellthumb` | 헤드리스 디코딩, 픽셀 SHA-256, 벤치마크(`--cpu`/`--gpu`), 저장 시 유지할 ICC 프로필·EXIF(`meta`), 썸네일(자체 경로 / 탐색기 경유) |
+| `deneb-cli frames <file> [outdir] [--loops N]` | 애니메이션 검증: 합성된 모든 프레임(PNG), 지연, 디코딩 시간, 1프레임 대 정지 이미지, 2회차 대 1회차, 최대 메모리 |
+| `deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]… [--crop x,y,w,h] [--cpu\|--gpu]` | 뷰어 없이 밝기·대비 적용: 같은 컴퓨트 셰이더를 쓰고 `.jph`는 GPU 버퍼에서 바로 기록. `--cpu`는 기준 구현 |
+| `deneb-cli jpegcrop <in.jpg> <out.jpg> x,y,w,h` | 저장과 같은 JPEG 무손실 크롭(영역은 EXIF 방향을 적용한 화면 기준 픽셀). 실제로 저장된 영역을 출력 |
+| `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
+| `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
+| `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
+| `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | 실제 GPU 경로로 렌더링한 화면 캡처 |
+| `Deneb.exe --log` | `%TEMP%\deneb.log` 에 시작 단계별 시간 기록 |
+
+## 구조
+
+```
+src/main.cpp        진입점(명령행, 등록)          src/app.*        창·입력·탐색·ROI·시작 순서
+src/renderer.*      D3D11 스왑체인·타일 텍스처     src/shaders/     NN 표시·레벨·채널·격자·값 셰이더
+src/hud.*           D2D/DirectWrite 오버레이       src/gdiview.*    D3D 준비 전 첫 프레임(GDI)
+src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/       포맷 판별과 각 디코더/인코더
+src/player.*        애니메이션 재생(디코딩 스레드·프레임 큐·첫 루프 캐시·프레임 타이머)
+src/thumb/          탐색기 썸네일 프로바이더(DLL)  installer/       DenebSetup(사용자별 설치기)
+tools/              코퍼스 검증, 데모 영상, 스크린샷, 아이콘, nvJPEG2000 JPH 생성기, 뷰어 벤치마크(viewbench)
+```

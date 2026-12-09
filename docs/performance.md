@@ -1,0 +1,152 @@
+# Deneb: Performance
+
+**English** | [한국어](performance.ko.md) · [README](../README.md)
+
+## Compared with other viewers (JPEG)
+
+Time from launching each viewer on a JPEG to the **image being visible on screen**, on the same PC (median, lower is better).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/bench-jpeg-dark.svg">
+  <img src="images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.2.0 takes 182 ms for 2 MP, 209 ms for 20 MP and 317 ms for 45 MP, the fastest of the viewers compared" width="100%">
+</picture>
+
+<details>
+<summary>All results (8 files, ms)</summary>
+
+| Viewer | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF rotated | 45 MP EXIF thumbnail |
+|---|---|---|---|---|---|---|---|---|
+| **Deneb 1.2.0** | **182** | **210** | **209** | **317** | **409** | **275** | **279** | **319** |
+| Glide (Speed Boost) | 506 | 550 | 599 | 735 | 982 | 638 | 776 | 640 |
+| IrfanView 4.76 | 475 | 666 | 743 | 975 | 1899 | 814 | 1335 | 925 |
+| JPEGView 1.3.46 | 477 | 707 | 854 | 1066 | 1595 | 958 | 775 | 1077 |
+| HoneyView 5.53 | 737 | 879 | 894 | 1035 | 1896 | 1062 | 942 | 840 |
+| Imagine 2.6.5 | 912 | 1036 | 1146 | 1274 | 2460 | 1192 | 1391 | 1209 |
+| FastStone 8.0 | 664 | 1076 | 1259 | 1307 | 3003 | 1514 | 1843 | 1328 |
+| QuickView 6.59 | 1104 | 1208 | 1300 | 1849 | 2563 | 1211 | 1330 | 1799 |
+| XnView MP 1.12.3 | 1217 | 1337 | 1452 | 1622 | 2157 | 1581 | 1427 | 1663 |
+| qView 7.1 | 1108 | 1375 | 1539 | 2017 | 2429 | 1589 | 1705 | 1860 |
+| nomacs 3.22.5 | 1208 | 1452 | 1592 | 2021 | 2551 | 1695 | 1565 | 1927 |
+| ImageGlass 10.0.6 | 1681 | 1613 | 1765 | 1714 | 1678 | 1809 | 1727 | 1561 |
+| Glide 5.2.9 | 1970 | 1934 | 1962 | 1873 | 2023 | 2306 | 2251 | 1874 |
+| Windows Photo Viewer | 2121 | 2310 | 2381 | 2773 | 3952 | 2481 | 2874 | 2853 |
+| *Deneb 1.4.2 on i9-14900HX / RTX 4060 (reference)* | *53* | *69* | *84* | *126* | *122* | *114* | *96* | *132* |
+
+</details>
+
+- **Method**: `tools/viewbench` launches the viewer and captures the screen itself with DXGI Desktop Duplication. It times the first frame showing a colour marker placed in the middle of the photo, so window position, size and zoom don't matter.
+- **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Files were in the disk cache. Every viewer ran with default settings and was started fresh for each run (Glide: see below).
+- **Reference row**: Deneb 1.4.2 on a newer PC, a Core i9-14900HX with an RTX 4060 Laptop GPU and a 3200×2000 60 Hz panel (Windows 11, December 2026, 9 runs per file, ±17 ms). The other viewers were not measured on it, so it is not part of the comparison; it shows what the same test gives on current hardware (see *Performance (measured)* below).
+- **First visible frame** counts. Viewers that show an EXIF thumbnail or a low-resolution preview first are timed at that point; Deneb also shows a 1/8 preview first for progressive JPEGs.
+- Other viewers ran 8–9 times each; Deneb 1.2.0 ran 3 times in a separate session. Deneb 1.1.0, measured in both sessions, was about 10% slower in the later one, so if anything the comparison favours the other viewers.
+- IrfanView 4.76 (64-bit) was added later and ran 5 times. JPEGView, measured again in that session, came within -16% to +8% of the table values.
+- QuickView 6.59.2.1 ran 5 times in another later session. JPEGView, measured again there, came within -15% to +15% of the table values.
+- Glide 5.2.9 ran 5 times in yet another session. JPEGView, measured again there, came within -14% to -1% of the table values. **Glide 5.2.9** is a fresh start each time with Speed Boost off; **Glide (Speed Boost)** is Glide's default, where a Glide process left running in the background opens the file. Glide stops opening a file if it is terminated while decoding it (crash protection), so unlike the other viewers it was closed with WM_CLOSE after each run. Deneb, measured in the same session, was 2.1–3.2× faster than Glide even with Speed Boost.
+- The test photos are made from three CC0 photos from Wikimedia Commons (`tools/make_benchset.py`). The Windows Photos app is left out: started from a script, it brings up the app chooser.
+
+## Compared with other viewers (JPEG XL)
+
+All of them decode JPEG XL on the CPU with libjxl (Glide uses libjxl 0.13). Time from launch to the image being visible on screen (median, ms, lower is better).
+
+| Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless |
+|---|---|---|---|---|---|---|
+| **Deneb 1.2.0** | **174** | **284** | **430** | **666** | **545** | **1766** |
+| Glide (Speed Boost) | 598 | 712 | 942 | 1577 | 885 | 2338 |
+| QuickView 6.59 | 1215 | 1286 | 1527 | 1922 | 1320 | 3500 |
+| qView 7.1 | 1388 | 1687 | 1919 | 2553 | 2037 | 5204 |
+| Glide 5.2.9 | 2436 | 2438 | 2169 | 2283 | 2241 | 3110 |
+| *Deneb 1.4.2 on i9-14900HX / RTX 4060 (reference)* | *63* | *117* | *202* | *371* | *307* | *1241* |
+
+Memory with the 100 MP file open (MB):
+
+| Viewer | Lossy: peak RAM | Lossy: RAM once shown | Lossy: GPU | Lossless: peak RAM | Lossless: RAM once shown | Lossless: GPU |
+|---|---|---|---|---|---|---|
+| **Deneb 1.2.0** | 858 | 858 | 414 | 1661 | 858 | 406 |
+| QuickView 6.59 | 1132 | 508 | 207 | 2102 | 588 | 161 |
+| qView 7.1 | 3006 | 830 | – | 4132 | 931 | – |
+| Glide 5.2.9 | 1774 | 593 | 67 | 1945 | 581 | 67 |
+
+- **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless set is a 20 MP and a 100 MP file (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
+- **Time**: measured with `tools/viewbench`, as for JPEG, in two sessions (Deneb + qView, Deneb + QuickView), 5 runs each. Deneb's values are the median of its 10 runs across both. Glide ran 5 times in two more sessions (fresh start, Speed Boost), each with Deneb. Deneb came within -10% to +21% of the table values there; comparing values from the same session, Deneb was 1.7–12× faster than a freshly started Glide and 1.5–2.8× faster than Glide with Speed Boost.
+- **Memory** (`tools/viewmem.py`, median of 3): peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled after the image is up (8–12 s after launch); GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters. Glide was measured from a fresh start.
+- **Reference row**: Deneb 1.4.2 on the Core i9-14900HX PC described for JPEG above, 9 runs per file. The other viewers were not measured on it, so it is not part of the comparison.
+- QuickView and qView take 1.2–1.4 s even at 2 MP, and Glide 2.4 s, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection as well as on the GPU, so once the image is shown it uses more memory than QuickView and Glide.
+
+## Compared with other viewers (1.3-gigapixel JPEG)
+
+The NASA Roman Carina Nebula mosaic: one 45680×28406 JPEG of 1.3 gigapixels (1.3 GB). Time from launch to the image being visible on screen, and memory with it open (median of 3, lower is better).
+
+| Viewer | On screen (s) | Peak RAM (MB) | GPU (MB) |
+|---|---|---|---|
+| **Deneb 1.4.0** | **2.3** | 6226 | **48** |
+| QuickView 6.59 | 17.1 | 106 | 166 |
+| Glide 5.2.9 | 17.4 | 504 | 172 |
+| Deneb 1.3.1 | 18.4 | 19997 | 5163 |
+| Imagine 2.6.5 | 19.0 | 3730 | – |
+| ImageGlass 10.0.6 | 21.7 | 2437 | 136 |
+| HoneyView 5.53 | 24.9 | 173 | – |
+| IrfanView 4.76 | 25.6 | 4949 | – |
+| Windows Photo Viewer | 28.8 | 212 | 119 |
+| FastStone 8.0 | 35.1 | 259 | – |
+| qView 7.1 | 42.9 | 9941 | – |
+| JPEGView 1.3.46, XnView MP 1.12.3, nomacs 3.22.5 | did not show it | | |
+
+- **Test file**: the mosaic with `tools/viewbench`'s colour marker drawn in the middle, encoded again as the original is: its quantisation tables, 4:4:4, a restart marker every MCU row, ICC and EXIF kept (1.28 GB).
+- **Time**: measured with `tools/viewbench`, as for JPEG; every viewer was started fresh (Glide without Speed Boost). The other viewers and Deneb 1.3.1 ran 3 times in one session, Deneb 1.4.0 3 times in a later one (2.50, 2.34, 2.32 s). A development build with 1.4.0's decoding and tile streaming took 2.30 s in the first session and 2.34 s when measured again later, so the sessions compare.
+- **Memory**: read a few seconds after the image is up. Peak RAM is the process's peak committed memory (private bytes), GPU its dedicated GPU memory from the Windows performance counters; – means none was counted.
+- Deneb decodes the whole image into RAM (5.2 GB of pixels), so every part of it can be shown at 100% and its pixel values read at once, and keeps only the tiles on screen in video memory (see *Huge images* in [How it works](howto.md)). Viewers that stay under 600 MB cannot hold the full-resolution image in their own memory; how they zoom in was not measured.
+- ImageGlass showed the image after 1.7 s in one run (21.7 and 27.0 s in the others). JPEGView, XnView MP and nomacs showed no image within 120 s.
+
+## Performance (measured)
+
+Measured on two PCs:
+
+- **Xeon / RTX 3090**: Xeon E5-2698 v3 (16 cores, 2014), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz. These are the values published so far (on-screen JPEG times with Deneb 1.2.0).
+- **i9-14900HX / RTX 4060**: Core i9-14900HX (8 P + 16 E cores, 2024), RTX 4060 Laptop GPU (the 3200×2000 60 Hz panel is driven by the Intel iGPU), 96 GB, Windows 11, on AC power with the Balanced power plan. Deneb 1.4.2 built from this repository, measured in December 2026.
+
+– means the file was not measured on that PC: the Luciora frames of 1204×32843 are only on the Xeon; the 16384×4096 inspection frame is a real frame only on the i9-14900HX / RTX 4060 PC.
+
+Time to first frame (process created → image painted in the window; i9-14900HX / RTX 4060: median of 7 from `Deneb.exe --log`, each file alone in its folder):
+
+| File | Xeon / RTX 3090 | i9-14900HX / RTX 4060 | Notes |
+|---|---|---|---|
+| `.jph` 16384×8192 12-bit, 8 tiles, 145 MB | 160–210 ms | 42 ms | 1/8 preview; full resolution at ~430 ms on the Xeon, decoded at 133 ms on the i9-14900HX / RTX 4060 |
+| Luciora frame `.jph` 1204×32843 8-bit, 9 tiles | 120 ms | – | 1/32 preview |
+| Luciora frame `.bmp.gz` 1204×32843 (151 gzip members) | 156 ms | – | parallel inflate 15 ms + BMP 9 ms |
+| Inspection frame `.jph` 16384×4096 8-bit, 4 tiles | – | 28 ms | 1/8 preview; full resolution decoded at 84 ms |
+| `.jpg` 1920×1080 | 135 ms | 22 ms | |
+
+JPEG open to **image actually on screen** (`tools/viewbench.py`: screen capture detects a colour marker in the image centre; medians. Xeon: Deneb 1.2.0, 30 Hz monitor, so ±33 ms. i9-14900HX / RTX 4060: Deneb 1.4.2, 60 Hz panel, so ±17 ms, 9 runs per file):
+
+| File | Xeon / RTX 3090 | i9-14900HX / RTX 4060 | Notes |
+|---|---|---|---|
+| 1920×1080 (2 MP) | 182 ms | 53 ms | |
+| 6000×3375 (20 MP) | 209 ms | 84 ms | 4:4:4: 275 / 114 ms |
+| 8256×5504 (45 MP) | 317 ms | 126 ms | |
+| 8256×5504 (45 MP) progressive | 409 ms | 122 ms | 1/8 preview; full resolution about 0.9 s later on the Xeon |
+
+JPEG XL, measured the same way:
+
+| File | Xeon / RTX 3090 | i9-14900HX / RTX 4060 |
+|---|---|---|
+| 2 MP | 174 ms | 63 ms |
+| 20 MP | 284 ms | 117 ms |
+| 45 MP | 430 ms | 202 ms |
+| 100 MP | 666 ms | 371 ms |
+| 20 MP lossless | 545 ms | 307 ms |
+| 100 MP lossless | 1766 ms | 1241 ms |
+
+Decoding only (warm, `deneb-cli bench`, best run):
+
+| File | PC | OpenJPH, 1 thread | OpenJPH, tile-parallel | nvJPEG2000 |
+|---|---|---|---|---|
+| 16384×8192 12-bit JPH (8 tiles) | Xeon / RTX 3090 | – | 244 ms | 143 ms |
+| | i9-14900HX / RTX 4060 | 575 ms | 118 ms | 99 ms |
+| 16384×4096 8-bit JPH (4 tiles) | Xeon / RTX 3090 | 563 ms | 208 ms | 40 ms |
+| | i9-14900HX / RTX 4060 | 247 ms | 73 ms | 39 ms |
+| 1204×32843 8-bit JPH (9 tiles) | Xeon / RTX 3090 | 268 ms | 58 ms | 28 ms |
+
+On the i9-14900HX / RTX 4060 the 16384×8192 image is `tools/make_demo.py`'s wafer and the 16384×4096 one `tools/corpus.py`'s synthetic frame, both written by `deneb-mkjph`; a real 16384×4096 inspection frame took 230 / 74 / 39 ms. "1 thread" there is `deneb-cli` pinned to one P-core. On the i9-14900HX / RTX 4060, tile-parallel OpenJPH comes within 1.2–1.9× of nvJPEG2000, where it was 1.7–5× slower on the Xeon.
+
+Fast browsing on the Xeon (real 40 MP frames as `.bmp.gz`/`.jph` plus 67 MP frames, 27 PageDowns at 40 ms intervals): 20 cache
+hits shown instantly, the other 7 on screen 23–32 ms after the key; 1.4 GB working set, within the cache budget.

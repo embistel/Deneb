@@ -1,0 +1,44 @@
+# Deneb: Building
+
+**English** | [한국어](build.ko.md) · [README](../README.md)
+
+## Building
+
+Requires Visual Studio 2022 (C++), vcpkg and, optionally, CUDA 13 + the nvJPEG2000 SDK.
+
+```powershell
+$env:VCPKG_ROOT = "D:\Dev\vcpkg"   # your vcpkg clone
+$env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0.12.0.58_cuda13-archive"   # optional
+.\build.cmd
+```
+
+Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
+`DenebSetup-<version>.exe`. Dependencies are built by vcpkg from `vcpkg.json` (manifest) and
+`triplets/x64-windows-deneb.cmake` (static libraries + static CRT; only libheif/libde265 are DLLs). Without
+nvJPEG2000, JPEG 2000 is decoded on the CPU only.
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `deneb-cli info/hash/bench/selftest/dump/encode/meta/thumb/shellthumb` | Headless decoding, pixel SHA-256, benchmarks (`--cpu`/`--gpu`), the ICC profile and EXIF Save carries (`meta`), thumbnails (own path / through Explorer) |
+| `deneb-cli frames <file> [outdir] [--loops N]` | Animation check: every composited frame (PNG), delays, decode times, frame 1 vs the still, loop 2 vs loop 1, peak memory |
+| `deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]… [--crop x,y,w,h] [--cpu\|--gpu]` | Brightness / contrast of the viewer without its window: the same compute shader, a `.jph` written straight from the GPU buffers; `--cpu` is the reference implementation |
+| `deneb-cli jpegcrop <in.jpg> <out.jpg> x,y,w,h` | The lossless JPEG crop Save writes (region in pixels as shown, EXIF orientation applied); prints the region kept |
+| `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
+| `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
+| `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
+| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1]` | Capture of a view rendered by the real GPU path |
+| `Deneb.exe --log` | Start-up timeline in `%TEMP%\deneb.log` |
+
+## Layout
+
+```
+src/main.cpp        entry point (command line, registration)   src/app.*        window, input, navigation, ROI, start-up
+src/renderer.*      D3D11 swap chain, tiled textures           src/shaders/     NN display, levels, channels, grid, values
+src/hud.*           D2D/DirectWrite overlay                    src/gdiview.*    first frame (GDI) before D3D is ready
+src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
+src/player.*        animation playback (decode thread, frame queue, first-loop cache, frame clock)
+src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)
+tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer, viewer benchmark (viewbench)
+```

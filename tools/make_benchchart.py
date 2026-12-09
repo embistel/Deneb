@@ -1,4 +1,4 @@
-"""Benchmark chart and tables for the README from tools/viewbench.py results.
+"""Benchmark chart (README, docs/performance.md) and tables (docs/performance.md) from tools/viewbench.py results.
 
     python tools/make_benchchart.py
 
