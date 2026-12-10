@@ -43,7 +43,7 @@ struct ShotOptions {
     bool adjustOverlay = false;            // --adjust-overlay / --color-overlay [roi]: the B/N-key overlay in the shot
     bool colorOverlay = false;             // true: N-key (S/T) overlay, false: B-key (C/B) overlay
     bool adjustOverlayRegion = false;
-    int adjustStart[4] = {0, 0, 0, 0};     // --adjust-start B,C[,S,T] / --color-start S,T: values the rulers centre on
+    int adjustStart[4] = {0, 0, 0, 0};     // --adjust-start B,C[,S,T] / --color-start S,T: the values the gesture began with
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
@@ -317,6 +317,7 @@ private:
     Adjust adjustStart_;            // its values when the gesture began
     AdjustSet adjustBefore_;        // the set when the gesture began (Esc puts it back)
     RECT adjustSquare_{};           // the rulers' square while B or N is held (client px)
+    POINT adjustCursor_{};          // where B or N put the cursor: the point of the values it began with (client px)
     bool cropWasLast_ = false;      // the last thing Ctrl+Z would undo is a crop (else an adjustment)
     std::wstring savedOver_;        // file just saved over: its adjustment is in the pixels once it is shown again
     ImagePtr gdiAdjusted_;          // GdiImage(): made again when the image or its adjustment changes

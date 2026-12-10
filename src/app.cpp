@@ -1970,10 +1970,16 @@ std::wstring App::AdjustSummary() const  // status panel: "Adj B+12 C-5 \u00B7 2
     return s + L"   ";
 }
 
+// The square of B, N and C: in the lower right corner, above the status panel, so the middle of the image stays
+// in view while adjusting; its side 40% of the window's shorter side (320 px of a 1200 x 800 window).
 RECT App::AdjustSquare() const
 {
-    const int side = std::max(40, std::min(clientW_, clientH_) / 2);
-    return RECT{(clientW_ - side) / 2, (clientH_ - side) / 2, (clientW_ - side) / 2 + side, (clientH_ - side) / 2 + side};
+    const int side = std::max(40, std::min(clientW_, clientH_) * 2 / 5);
+    const int margin = std::max(8, side / 16);
+    const int right = clientW_ - margin;
+    const int bottom = clientH_ - margin - (showStatus_ ? int(std::ceil(hud_.StatusBarHeight())) : 0);
+    const int left = std::max(0, right - side), top = std::max(0, bottom - side);
+    return RECT{left, top, left + side, top + side};
 }
 
 void App::StartAdjust(AdjustMode mode)
@@ -1995,10 +2001,16 @@ void App::StartAdjust(AdjustMode mode)
     adjustIndex_ = target;
     adjustStart_ = target >= 0 ? set.rois[size_t(target)].adj : set.base;
     adjustMode_ = mode;
-    // The square with its rulers comes up in the middle of the window and the cursor starts at its centre:
-    // Tone (B): up = brighter, right = more contrast; Color (N): up = warmer, right = more saturated.
+    // The square with its rulers comes up in the lower right corner, its centre 0 and its edges 100, and the cursor
+    // starts on the values the target has: Tone (B): up = brighter, right = more contrast; Color (N): up = warmer,
+    // right = more saturated. Every value is inside the square, whatever the target had.
     adjustSquare_ = AdjustSquare();
-    POINT c{(adjustSquare_.left + adjustSquare_.right) / 2, (adjustSquare_.top + adjustSquare_.bottom) / 2};
+    const double half = double(adjustSquare_.right - adjustSquare_.left) * 0.5;
+    const double cx = (adjustSquare_.left + adjustSquare_.right) * 0.5, cy = (adjustSquare_.top + adjustSquare_.bottom) * 0.5;
+    const bool color = mode == AdjustMode::Color;
+    const int vx = color ? adjustStart_.saturation : adjustStart_.contrast, vy = color ? adjustStart_.temperature : adjustStart_.brightness;
+    adjustCursor_ = POINT{LONG(std::lround(cx + vx / 100.0 * half)), LONG(std::lround(cy - vy / 100.0 * half))};
+    POINT c = adjustCursor_;
     ClientToScreen(hwnd_, &c);
     SetCursorPos(c.x, c.y);
     SetCapture(hwnd_);
@@ -2007,18 +2019,19 @@ void App::StartAdjust(AdjustMode mode)
 
 void App::MoveAdjust(int x, int y)
 {
-    // The rulers: the centre holds the values the key went down with and an edge is 100 steps away; half a step
-    // either way round is still "not moved".
+    // The rulers: the centre is 0 and an edge 100. An axis the cursor has not left (the pixel it started on) keeps
+    // the value it started with exactly, whatever the rounding of a small square.
     const double half = double(adjustSquare_.right - adjustSquare_.left) * 0.5;
     const double cx = (adjustSquare_.left + adjustSquare_.right) * 0.5, cy = (adjustSquare_.top + adjustSquare_.bottom) * 0.5;
-    const int dx = int(std::lround((x - cx) / half * 100.0)), dy = int(std::lround((cy - y) / half * 100.0));
+    const int vx = std::clamp(int(std::lround((x - cx) / half * 100.0)), -100, 100);
+    const int vy = std::clamp(int(std::lround((cy - y) / half * 100.0)), -100, 100);
     Adjust a = adjustStart_;
     if (adjustMode_ == AdjustMode::Color) {
-        a.saturation = std::clamp(adjustStart_.saturation + dx, -100, 100);
-        a.temperature = std::clamp(adjustStart_.temperature + dy, -100, 100);
+        if (x != adjustCursor_.x) a.saturation = vx;
+        if (y != adjustCursor_.y) a.temperature = vy;
     } else {
-        a.contrast = std::clamp(adjustStart_.contrast + dx, -100, 100);
-        a.brightness = std::clamp(adjustStart_.brightness + dy, -100, 100);
+        if (x != adjustCursor_.x) a.contrast = vx;
+        if (y != adjustCursor_.y) a.brightness = vy;
     }
     FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa) return;
@@ -2828,9 +2841,9 @@ void App::Render()
             const std::vector<RoiAdjust>& rois = adjustFile->set.rois;
             const Adjust a = adjustIndex_ >= 0 && size_t(adjustIndex_) < rois.size() ? rois[size_t(adjustIndex_)].adj : adjustFile->set.base;
             if (adjustMode_ == AdjustMode::Color)
-                hud_.AdjustOverlay(adjustSquare_, a.saturation, a.temperature, adjustStart_.saturation, adjustStart_.temperature, L'S', L'T');
+                hud_.AdjustOverlay(adjustSquare_, a.saturation, a.temperature, L'S', L'T');
             else
-                hud_.AdjustOverlay(adjustSquare_, a.contrast, a.brightness, adjustStart_.contrast, adjustStart_.brightness, L'C', L'B');
+                hud_.AdjustOverlay(adjustSquare_, a.contrast, a.brightness, L'C', L'B');
         }
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));

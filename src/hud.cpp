@@ -248,14 +248,13 @@ void Hud::Ink(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_
     dc_->DrawText(text.c_str(), UINT32(text.size()), fmt, box, brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
-void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, int xStart, int yStart, wchar_t xTag, wchar_t yTag)
+void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, wchar_t xTag, wchar_t yTag)
 {
     const float s = scale_;
     const float l = float(square.left), t = float(square.top), r = float(square.right), b = float(square.bottom);
-    const float cx = (l + r) * 0.5f, cy = (t + b) * 0.5f, half = (r - l) * 0.5f;  // 100 steps from the centre to an edge
-    // Where a value lies on its ruler: the centre is the value the key went down with.
-    auto atX = [cx, half, x0 = xStart](int v) { return cx + float(v - x0) / 100.0f * half; };
-    auto atY = [cy, half, y0 = yStart](int v) { return cy - float(v - y0) / 100.0f * half; };
+    const float cx = (l + r) * 0.5f, cy = (t + b) * 0.5f, half = (r - l) * 0.5f;  // 0 at the centre, 100 at an edge
+    auto atX = [cx, half](int v) { return cx + float(v) / 100.0f * half; };
+    auto atY = [cy, half](int v) { return cy - float(v) / 100.0f * half; };
     auto snap = [](float p) { return std::floor(p) + 0.5f; };  // a hairline on one pixel column / row
     const float textH = 17.0f * s, tick = 10.0f * s, minor = 5.0f * s, gap = 4.0f * s, labelW = 34.0f * s, valueW = 44.0f * s;
     const D2D1_COLOR_F ink(1, 1, 1, 1), soft(1, 1, 1, 0.8f), guide(1, 1, 1, 0.4f);
@@ -281,7 +280,7 @@ void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, int xStart, 
     dc_->DrawLine(D2D1::Point2F(mx, t + 1.0f), D2D1::Point2F(mx, valueTop - gap), brush_.Get(), 1.0f);
     dc_->DrawLine(D2D1::Point2F(valueLeft + valueW + gap, my), D2D1::Point2F(r - 1.0f, my), brush_.Get(), 1.0f);
 
-    // The rulers: a tick every 10, its number every 50; what lies beyond the square is out of this gesture's reach.
+    // The rulers: a tick every 10, its number every 50.
     SetBrush(soft);
     for (int v = -100; v <= 100; v += 10) {
         const bool major = v % 50 == 0;

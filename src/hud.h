@@ -25,11 +25,10 @@ public:
     void CenterMessage(const std::wstring& text, bool error);
     void Toast(const std::wstring& text, float alpha);
     void Selection(float x0, float y0, float x1, float y1, const std::wstring& label);
-    // While B (brightness/contrast) or N (saturation/temperature) is held: a thin white square (half the window's
-    // smaller side, the cursor started at its centre). Its bottom edge is the X ruler (xTag: C or S), its left edge
-    // the Y ruler (yTag: B or T): white hairlines and ticks in the HUD's font, the value on each ruler under the
-    // cursor. xStart/yStart: the values when the key went down; they sit at the centre of the rulers, so nothing jumps.
-    void AdjustOverlay(const RECT& square, int xValue, int yValue, int xStart, int yStart, wchar_t xTag, wchar_t yTag);
+    // While B (brightness/contrast) or N (saturation/temperature) is held: a thin white square (App::AdjustSquare).
+    // Its bottom edge is the X ruler (xTag: C or S), its left edge the Y ruler (yTag: B or T), 0 at the centre and
+    // 100 at an edge: white hairlines and ticks in the HUD's font, the value on each ruler under the cursor.
+    void AdjustOverlay(const RECT& square, int xValue, int yValue, wchar_t xTag, wchar_t yTag);
     // An adjusted region: thin outline and a tag with its values. current: the one being adjusted.
     void AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current);
     // While C is held: the curve being edited, in the square of B/N over a light veil (the image stays in view).
