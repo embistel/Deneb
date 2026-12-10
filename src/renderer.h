@@ -164,6 +164,19 @@ public:
 
     TextLayout ComputeTextLayout(const Image& img, uint32_t channelMode, double zoom) const;
 
+    // The display takes one frame a refresh, and a frame is drawn only once it can take another: FrameWaitHandle is
+    // signalled then (the swap chain's frame latency waitable object). Drawn earlier, a frame would only wait in a
+    // queue behind the one before, showing a view that is older by then, and Present would hold the thread until the
+    // queue has room (#9: after a pause in a drag, two or three frames of nearly the same view went out at once and
+    // the next Present waited three or more refreshes for them). A caller that waited on the handle itself, taking
+    // messages meanwhile (App::Run), says so with FrameWaited; WaitForFrame waits here unless that came. The handle
+    // is null when there is none, or after a wait ran out (a window that is not composed: covered, display asleep)
+    // until the handle is signalled again: frames are then drawn at once, and Present waits as it used to.
+    static constexpr DWORD kFrameWaitMs = 500;
+    HANDLE FrameWaitHandle() const { return frameLate_ ? nullptr : frameWait_; }
+    void FrameWaited(bool signalled) { frameWaited_ = true; frameLate_ = !signalled; }
+    void WaitForFrame();
+
     void BeginFrame(float r, float g, float b);
     // adjust: curves, brightness / contrast drawn on top of the pixels (null: none), see adjust.h; curve: its curve
     // table when adjust->curve is set.
@@ -230,6 +243,10 @@ private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
     ComPtr<IDXGISwapChain1> swapChain_;
+    UINT swapFlags_ = 0;            // the swap chain's flags: every ResizeBuffers gives them again
+    HANDLE frameWait_ = nullptr;    // its frame latency waitable object (null: none, Present waits)
+    bool frameWaited_ = false;      // the caller waited on it for the frame about to be drawn (FrameWaited)
+    bool frameLate_ = false;        // the last wait ran out: no waiting until the handle is signalled again
     ComPtr<ID3D11RenderTargetView> rtv_;
     ComPtr<ID3D11VertexShader> vs_;
     ComPtr<ID3D11PixelShader> ps_;

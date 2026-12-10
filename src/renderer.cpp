@@ -300,20 +300,35 @@ bool Renderer::AttachWindow(HWND hwnd, std::string& err)
     d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     d.SampleDesc.Count = 1;
     d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    d.BufferCount = 2;
+    // Three buffers: with two, Present waited a whole refresh for one to come free whenever the compositor still held
+    // both (measured where a drag goes on after a pause, #9).
+    d.BufferCount = 3;
     d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    // Not stretched: while the window is being resized, Windows can show a frame of one size in a window of the
-    // other. Stretched to fit, the image visibly jumped in size for that moment; unscaled it is only cut off at the
-    // right and the bottom (the caller presents and resizes in the order that keeps the frame the larger of the two,
-    // and where it is not, the background colour shows: BeginFrame).
-    d.Scaling = DXGI_SCALING_NONE;
     d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    HRESULT hr = factory->CreateSwapChainForHwnd(device_.Get(), hwnd, &d, nullptr, nullptr, &swapChain_);
-    if (FAILED(hr)) {
-        d.Scaling = DXGI_SCALING_STRETCH;
+    // With a waitable object for the frame latency (WaitForFrame); without one where that is refused.
+    HRESULT hr = E_FAIL;
+    for (const UINT flags : {UINT(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT), 0u}) {
+        d.Flags = flags;
+        // Not stretched: while the window is being resized, Windows can show a frame of one size in a window of the
+        // other. Stretched to fit, the image visibly jumped in size for that moment; unscaled it is only cut off at
+        // the right and the bottom (the caller presents and resizes in the order that keeps the frame the larger of
+        // the two, and where it is not, the background colour shows: BeginFrame).
+        d.Scaling = DXGI_SCALING_NONE;
         hr = factory->CreateSwapChainForHwnd(device_.Get(), hwnd, &d, nullptr, nullptr, &swapChain_);
+        if (FAILED(hr)) {
+            d.Scaling = DXGI_SCALING_STRETCH;
+            hr = factory->CreateSwapChainForHwnd(device_.Get(), hwnd, &d, nullptr, nullptr, &swapChain_);
+        }
+        if (SUCCEEDED(hr)) break;
     }
     if (FAILED(hr)) { err = Format("swap chain creation failed (0x%08lX)", hr); return false; }
+    swapFlags_ = d.Flags;
+    ComPtr<IDXGISwapChain2> waitableChain;
+    if (swapFlags_ && SUCCEEDED(swapChain_.As(&waitableChain))) {
+        waitableChain->SetMaximumFrameLatency(1);
+        frameWait_ = waitableChain->GetFrameLatencyWaitableObject();
+    }
+    Log("swap chain: %u buffers, %s", d.BufferCount, frameWait_ ? "frames wait for the display" : "Present waits for the display");
     factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
     CreateRenderTarget();
     return true;
@@ -336,7 +351,7 @@ void Renderer::Resize(UINT w, UINT h)
     rtv_.Reset();
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     context_->Flush();
-    const HRESULT hr = swapChain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+    const HRESULT hr = swapChain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, swapFlags_);
     // Track the real buffer size: if the resize failed (e.g. a lingering D2D/D3D reference), keep the old size so
     // the next WM_SIZE/Render retries instead of drawing HUD coordinates for a size the buffer does not have.
     DXGI_SWAP_CHAIN_DESC1 sd{};
@@ -779,7 +794,7 @@ bool Renderer::SetHdrOutput(bool on)
         rtv_.Reset();
         context_->OMSetRenderTargets(0, nullptr, nullptr);
         context_->Flush();
-        const HRESULT hr = swapChain_->ResizeBuffers(0, width_, height_, fmt, 0);
+        const HRESULT hr = swapChain_->ResizeBuffers(0, width_, height_, fmt, swapFlags_);
         if (SUCCEEDED(hr)) backFormat_ = fmt;
         ComPtr<IDXGISwapChain3> sc3;
         if (SUCCEEDED(swapChain_.As(&sc3))) {
@@ -1270,10 +1285,18 @@ bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, st
     return true;
 }
 
+void Renderer::WaitForFrame()
+{
+    if (!frameWait_) return;
+    if (!frameWaited_) frameLate_ = WaitForSingleObjectEx(frameWait_, frameLate_ ? 0 : kFrameWaitMs, FALSE) != WAIT_OBJECT_0;
+    frameWaited_ = false;
+}
+
 void Renderer::Present()
 {
     if (!swapChain_) return;
     const HRESULT hr = swapChain_->Present(1, 0);
+    if (hr == DXGI_STATUS_OCCLUDED) frameLate_ = frameWait_ != nullptr;  // not composed: nothing to wait for
     if (hr != S_OK) Log("Present -> 0x%08lX", hr);  // e.g. DXGI_STATUS_OCCLUDED, or a device loss
 }
 

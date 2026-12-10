@@ -319,10 +319,36 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     }).detach();
     if (!path.empty()) StartDirScan(path);
 
+    // A frame is drawn when the display can take it (Renderer::FrameWaitHandle), not when WM_PAINT asks for it: the
+    // messages that come until then are taken as they come, so the frame shows the view as the last of them left it
+    // (a drag: where the mouse is by then) and nothing waits in a queue behind another frame. WM_PAINT is not asked
+    // for meanwhile; the window stays invalid, so the WM_PAINT of anyone else's message loop (a menu, a dialog, the
+    // window being moved) draws it at once.
     MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    for (;;) {
+        if (framePending_) {
+            // The display before the messages: while those keep coming, MsgWaitForMultipleObjectsEx reports them
+            // every time and never the handle. A display that takes no frame is waited for kFrameWaitMs in all.
+            const HANDLE wait = renderer_.FrameWaitHandle();
+            DWORD r = wait ? WaitForSingleObject(wait, 0) : WAIT_FAILED;
+            if (r == WAIT_TIMEOUT) {
+                const double left = frameAsked_ + Renderer::kFrameWaitMs - NowMs();
+                if (left > 0) r = MsgWaitForMultipleObjectsEx(1, &wait, DWORD(left) + 1, QS_ALLINPUT & ~QS_PAINT, MWMO_INPUTAVAILABLE);
+            }
+            if (r != WAIT_OBJECT_0 + 1) {
+                if (wait) renderer_.FrameWaited(r == WAIT_OBJECT_0);
+                Paint();
+                continue;
+            }
+            if (!PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE | PM_QS_INPUT | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE)) continue;
+            if (msg.message == WM_QUIT) break;
+        } else if (GetMessageW(&msg, nullptr, 0, 0) <= 0) {
+            break;
+        }
         TranslateMessage(&msg);
+        loopPaint_ = msg.message == WM_PAINT && msg.hwnd == hwnd_;
         DispatchMessageW(&msg);
+        loopPaint_ = false;
     }
     // Instant exit: no teardown of caches, threads, CUDA.
     TerminateProcess(GetCurrentProcess(), 0);
@@ -402,8 +428,8 @@ void App::ResizeClient(int w, int h)
     else ClampView();
     if (swapReady_ && IsWindowVisible(hwnd_)) {
         // Drawn here and now: the WM_PAINT of the resize would only present the same frame again (and wait for the
-        // display to take this one first). Render asks for another frame itself when it wants one.
-        ValidateRect(hwnd_, nullptr);
+        // display to take this one first), so Render leaves none to come. It asks for another frame itself when it
+        // wants one.
         Render();
         SizeSurface(w, h);  // after the frame: the surface never shows a frame of another size scaled or with a gap
     } else {
@@ -3027,9 +3053,30 @@ void App::UpdateOutput()
     hud_.SetWhiteScale(out.hdr ? out.sdrWhiteNits / kScRgbUnit : 0.0f);
 }
 
+void App::Paint()
+{
+    framePending_ = false;
+    // The size Windows announced (PresizeClient) is the size the window has by now; if it ever is not, the
+    // window's own size counts.
+    RECT rc;
+    if (GetClientRect(hwnd_, &rc) && rc.right > 0 && rc.bottom > 0 && (rc.right != clientW_ || rc.bottom != clientH_) && !IsIconic(hwnd_)) {
+        presized_ = false;
+        ResizeClient(rc.right, rc.bottom);
+    } else {
+        Render();
+    }
+}
+
 void App::Render()
 {
-    const double frameStart = LogEnabled() ? NowMs() : 0;  // --log: where a slow frame spent its time
+    // Whatever asked for a frame gets this one: nothing of it waits for another WM_PAINT.
+    framePending_ = false;
+    ValidateRect(hwnd_, nullptr);
+    // --log: where a slow frame spent its time, from when it was asked for
+    const double frameAsked = !LogEnabled() ? 0 : frameAsked_ ? frameAsked_ : NowMs();
+    frameAsked_ = 0;
+    renderer_.WaitForFrame();  // (no wait when Run waited already)
+    const double frameStart = frameAsked ? NowMs() : 0;
     double frameImage = 0, frameOverlay = 0;
     if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
     // (savedOver_: the shot waits until a file saved over itself is back on screen)
@@ -3144,13 +3191,15 @@ void App::Render()
         panLog_.maxGap = std::max(panLog_.maxGap, now - panLog_.last);
         panLog_.last = now;
         ++panLog_.frames;
+        if (panLog_.moved) panLog_.maxLag = std::max(panLog_.maxLag, now - panLog_.moved);
+        panLog_.moved = 0;
     }
     if (frameStart) {
-        // Present waits for the display to take the frame before: up to one refresh of it is no delay.
+        // The frame waits for the display to take the one before: up to one refresh of that is no delay.
         const double now = NowMs();
-        if (now - frameStart > 50 || frameOverlay - frameStart > 20)
-            Log("slow frame: %.1f ms (image %.1f, overlay %.1f, present %.1f)", now - frameStart, frameImage - frameStart,
-                frameOverlay - frameImage, now - frameOverlay);
+        if (now - frameAsked > 50 || frameOverlay - frameStart > 20)
+            Log("slow frame: %.1f ms (display %.1f, image %.1f, overlay %.1f, present %.1f)", now - frameAsked, frameStart - frameAsked,
+                frameImage - frameStart, frameOverlay - frameImage, now - frameOverlay);
     }
 }
 
@@ -3543,21 +3592,17 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     switch (msg) {
     case WM_PAINT:
-        if (swapReady_) {
+        if (!swapReady_) {
+            GdiPaint();
+        } else if (loopPaint_ && renderer_.FrameWaitHandle()) {
+            loopPaint_ = false;
+            framePending_ = true;  // Run draws it when the display takes the frame; not validated until then (see there)
+            frameAsked_ = NowMs();
+        } else {
             PAINTSTRUCT ps;
             BeginPaint(hwnd_, &ps);
             EndPaint(hwnd_, &ps);
-            // The size Windows announced (PresizeClient) is the size the window has by now; if it ever is not, the
-            // window's own size counts.
-            RECT rc;
-            if (GetClientRect(hwnd_, &rc) && rc.right > 0 && rc.bottom > 0 && (rc.right != clientW_ || rc.bottom != clientH_) && !IsIconic(hwnd_)) {
-                presized_ = false;
-                ResizeClient(rc.right, rc.bottom);
-            } else {
-                Render();
-            }
-        } else {
-            GdiPaint();
+            Paint();
         }
         return 0;
     case WM_APP_DEVICE:
@@ -3743,6 +3788,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             ColorBarDrag(y);
         } else if (panning_) {
             ++panLog_.moves;
+            if (panLog_.start && !panLog_.moved) {
+                // When the mouse moved, not when the message got its turn: a thread held up elsewhere reads it late.
+                // (The two tick counts go in steps of up to 16 ms: under two of them is no wait.)
+                const LONG waited = LONG(GetTickCount() - DWORD(GetMessageTime()));
+                panLog_.moved = NowMs() - (waited >= 32 ? waited : 0);
+            }
             view_.originX = dragOriginX_ + (x - dragStart_.x);
             view_.originY = dragOriginY_ + (y - dragStart_.y);
             ClampView();
@@ -3787,8 +3838,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (panning_ || selecting_) {
             if (panning_ && panLog_.start) {
                 const double ms = NowMs() - panLog_.start;
-                Log("pan: %u frames in %.0f ms (%.1f a second), longest %.1f ms between two, %u mouse moves (%.0f a second)", panLog_.frames, ms,
-                    panLog_.frames * 1000.0 / std::max(ms, 1.0), panLog_.maxGap, panLog_.moves, panLog_.moves * 1000.0 / std::max(ms, 1.0));
+                Log("pan: %u frames in %.0f ms (%.1f a second), longest %.1f ms between two, at most %.0f ms from a mouse move to its frame, "
+                    "%u mouse moves (%.0f a second)",
+                    panLog_.frames, ms, panLog_.frames * 1000.0 / std::max(ms, 1.0), panLog_.maxGap, panLog_.maxLag, panLog_.moves,
+                    panLog_.moves * 1000.0 / std::max(ms, 1.0));
                 panLog_ = {};
             }
             panning_ = selecting_ = false;

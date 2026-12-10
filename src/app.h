@@ -68,6 +68,7 @@ private:
     LRESULT Handle(UINT msg, WPARAM wp, LPARAM lp);
 
     void Render();
+    void Paint();  // the frame WM_PAINT asked for: Render, at the size the window has by now
     void GdiPaint();
     void GdiMessage(HDC dc, const std::wstring& msg, bool error, int w, int h, uint32_t bg);
     void OnDeviceReady(bool ok);
@@ -265,6 +266,9 @@ private:
     HWND surface_ = nullptr;
     int surfaceW_ = 0, surfaceH_ = 0;
     bool presized_ = false;  // the frame for clientW_ x clientH_ went out before the window took that size
+    bool framePending_ = false;  // WM_PAINT asked for a frame that Run draws when the display takes it
+    bool loopPaint_ = false;     // the message Run is dispatching is the window's WM_PAINT
+    double frameAsked_ = 0;      // when that WM_PAINT came (0: no frame is held back)
     Renderer renderer_;
     Hud hud_;
     Loader loader_;
@@ -305,8 +309,9 @@ private:
     double clipScale_ = 0;    // NominalMax of the image the marks were put on: an image of another depth drops them
 
     bool panning_ = false, selecting_ = false;
-    // --log: the frames of one drag of the view (how many, the longest time between two, the mouse moves behind them)
-    struct PanLog { double start = 0, last = 0, maxGap = 0; unsigned frames = 0, moves = 0; } panLog_;
+    // --log: the frames of one drag of the view (how many, the longest time between two, the mouse moves behind them,
+    // the longest time from a mouse move to the frame that shows it; moved: the oldest move no frame has shown yet)
+    struct PanLog { double start = 0, last = 0, maxGap = 0, moved = 0, maxLag = 0; unsigned frames = 0, moves = 0; } panLog_;
     POINT dragStart_{};
     double dragOriginX_ = 0, dragOriginY_ = 0;
     bool hasRoi_ = false;
