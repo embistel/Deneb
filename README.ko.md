@@ -13,8 +13,6 @@
 
 ![아르누보 초상화를 보정 패널로: 밝기·대비(B), 하이라이트·섀도(H), 육각형 RGB 밸런스(J), 색상환 색조·채도(U), 히스토그램 위 S 커브(C), 자동 색상과 그 커브(T), 선택 영역의 얼굴만 따뜻하게](docs/images/color.webp)
 
-![오른쪽 아래 보정 아이콘 바: 포인터를 올리면 아이콘마다 이름과 키, 클릭하면 그 패널, Adjust > View adjust tools로 아이콘 바를 숨겨도 B로 패널이 열림](docs/images/tools.webp)
-
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
@@ -99,4 +97,4 @@ Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
 교체 가능한 별도 DLL로 배포되고, nvJPEG2000 런타임(`nvjpeg2k_0.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
-`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`)와 Wikimedia Commons CC0 사진(`adjust.webp`)으로 렌더링했습니다.
+`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`)로 렌더링했습니다.

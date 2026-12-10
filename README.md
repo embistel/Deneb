@@ -13,8 +13,6 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 
 ![Colour on an Art Nouveau portrait with the adjust panels: brightness/contrast (B), highlights/shadows (H), RGB balance on the hexagon (J), hue/saturation on the wheel (U), an S-curve over the histogram (C), auto colour and its curve (T), and the face alone warmed in a selection](docs/images/color.webp)
 
-![The adjust icon bar at the lower right: each icon's name and key under the pointer, its panel at a click, and Adjust > View adjust tools hiding the bar while B still opens its panel](docs/images/tools.webp)
-
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
@@ -99,4 +97,4 @@ Deneb's source code is under the [MIT License](LICENSE); the license covers Dene
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
 ship as separate, replaceable DLLs, and the nvJPEG2000 runtime (`nvjpeg2k_0.dll`) is redistributed unmodified under
-NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`) and a CC0 photo from Wikimedia Commons (`adjust.webp`).
+NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), a CC0 photo from Wikimedia Commons (`adjust.webp`) and an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp`).
