@@ -16,6 +16,10 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 `DenebSetup-<버전>.exe`. 의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 +
 정적 CRT, libheif/libde265만 DLL)로 자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000은 CPU로만 디코딩합니다.
 
+콘솔에서 `cmake --build`를 바로 쓰지 말고 `build.cmd`로 빌드하세요. 실행하는 동안 콘솔을 UTF-8로 바꿨다가 끝나면 되돌리므로,
+영어가 아닌 Visual Studio도 include 안내 문구를 빌드 폴더를 만들 때와 같은 코드 페이지로 출력하고, 헤더를 고치면 그 헤더를
+쓰는 소스가 모두 다시 컴파일됩니다. 이 방식 이전에 만든 빌드 폴더는 한 번 다시 구성되고 모든 소스가 한 번 다시 컴파일됩니다.
+
 ## 도구
 
 | 도구 | 용도 |

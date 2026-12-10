@@ -17,6 +17,11 @@ Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, 
 `triplets/x64-windows-deneb.cmake` (static libraries + static CRT; only libheif/libde265 are DLLs). Without
 nvJPEG2000, JPEG 2000 is decoded on the CPU only.
 
+Build through `build.cmd` rather than `cmake --build` straight from a console: it switches the console to UTF-8
+while it runs (and back after), so a Visual Studio in another language than English writes its include notes in the
+same code page CMake used for the build folder, and editing a header rebuilds every source that includes it. A
+build folder made before that is configured again once, and every source compiled once more.
+
 ## Tools
 
 | Tool | Purpose |
