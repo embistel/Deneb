@@ -64,7 +64,8 @@ endif()
 # ---------------------------------------------------------------- shaders (compiled offline: no d3dcompiler at runtime)
 find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64" REQUIRED)
 set(SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/image.hlsl")
-set(SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust_cs.hlsl")
+set(SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust_cs.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/colormap_table.inc")
 set(SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_HEADERS "${SHADER_OUT}/image_vs.h" "${SHADER_OUT}/image_ps.h" "${SHADER_OUT}/image_adjfree_ps.h"
     "${SHADER_OUT}/image_adjexact_ps.h" "${SHADER_OUT}/down_vs.h" "${SHADER_OUT}/down_ps.h" "${SHADER_OUT}/adjust_cs.h")
@@ -169,6 +170,7 @@ add_executable(Deneb WIN32
     src/loader.cpp
     src/player.cpp
     src/clipboard.cpp
+    src/colormap.cpp
     src/shell.cpp
     src/gdiview.cpp
     src/settings.cpp
@@ -192,7 +194,7 @@ deneb_runtime(DenebThumb)
 
 # ---------------------------------------------------------------- command line (tests, benchmarks)
 # The GPU side of brightness / contrast (renderer.cpp, adjustgpu.cpp) is tested here too: `deneb-cli adjust`.
-add_executable(deneb-cli src/cli.cpp src/renderer.cpp src/adjustgpu.cpp ${SHADER_HEADERS})
+add_executable(deneb-cli src/cli.cpp src/renderer.cpp src/adjustgpu.cpp src/colormap.cpp ${SHADER_HEADERS})
 target_include_directories(deneb-cli PRIVATE "${SHADER_OUT}")
 target_link_libraries(deneb-cli PRIVATE deneb_core ole32 shell32 gdi32 d3d11 dxgi)
 target_link_options(deneb-cli PRIVATE /MANIFEST:NO)

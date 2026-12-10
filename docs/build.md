@@ -28,7 +28,7 @@ nvJPEG2000, JPEG 2000 is decoded on the CPU only.
 | `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
-| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N]` | Capture of a view rendered by the real GPU path (`--orient`: turned / flipped as EXIF orientation 1–8, 6 being `R`) |
+| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N --colormap gray\|viridis\|inferno --color-bar --clip-high V --clip-low V]` | Capture of a view rendered by the real GPU path (`--orient`: turned / flipped as EXIF orientation 1–8, 6 being `R`; `--colormap`: View > Colour map; `--color-bar`: View > Display colour map; `--clip-high` / `--clip-low`: its clipping warning marks) |
 | `Deneb.exe --log` | Start-up timeline in `%TEMP%\deneb.log` |
 
 ## Layout

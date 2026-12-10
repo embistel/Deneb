@@ -1,6 +1,7 @@
 #include "renderer.h"
 
 #include "adjust_cs.h"
+#include "colormap.h"
 #include "down_ps.h"
 #include "down_vs.h"
 #include "image_adjexact_ps.h"
@@ -56,9 +57,11 @@ struct alignas(16) Constants {
     float cubicC;
     float tileStride;    // GpuImage::tileSize (neighbouring tiles bound: flag 16)
     float imageSize[2];  // image px, where the kernel stops when it reads across tiles
-    float pad3[2];
+    float clipLo, clipHi;  // clipping warning (flags 21, 22): native, an integer image's half a step inside
+    float clipLoColor[4];
+    float clipHiColor[4];
 };
-static_assert(sizeof(Constants) == 256, "constant buffer layout must match image.hlsl");
+static_assert(sizeof(Constants) == 288, "constant buffer layout must match image.hlsl");
 
 // b0 of adjust_cs.hlsl (b1 is the same AdjustConstants the image shader draws with).
 struct alignas(16) ApplyConstants {
@@ -924,7 +927,18 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         float range = v.hi[i] - v.lo[i];
         c.invRange[i] = std::fabs(range) > 1e-20f ? 1.0f / range : 1e20f;
     }
-    c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u | OrientationBits(orient) << 16;
+    c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u | OrientationBits(orient) << 16 |
+              (v.colorMap & 3u) << 19;
+    // Clipping warning: of a gray image or one channel shown alone, as the colour map (never of RGB).
+    if (img.srcChannels <= 2 || v.channelMode != 0) {
+        const float half = img.type == PixelType::F32 ? 0.0f : 0.5f;  // 250 is 249.999 after the texture's UNORM
+        c.flags |= (v.clipHiOn ? 1u << 21 : 0u) | (v.clipLoOn ? 1u << 22 : 0u);
+        c.clipHi = float(v.clipHi) - half;
+        c.clipLo = float(v.clipLo) + half;
+        const ColorMap map = v.colorMap < kColorMapCount ? ColorMap(v.colorMap) : ColorMap::Gray;
+        ClipColor(map, false, c.clipLoColor);
+        ClipColor(map, true, c.clipHiColor);
+    }
     c.filter = v.filter == ZoomFilter::Linear ? 1u : v.filter == ZoomFilter::Lanczos ? 3u : 2u;
     const bool mitchell = v.filter == ZoomFilter::Mitchell;  // B = C = 1/3; Catmull-Rom: B = 0, C = 1/2
     c.cubicB = mitchell ? 1.0f / 3 : 0.0f;

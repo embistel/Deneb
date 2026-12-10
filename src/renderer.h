@@ -102,6 +102,11 @@ struct ViewState {
     double zoom = 1;                  // screen px per image px
     int orientation = 1;
     uint32_t channelMode = 0;         // 0 composite, 1..4 = R, G, B, A isolated
+    uint32_t colorMap = 0;            // false colour of a gray image or one channel: ColorMap (colormap.h), 0 none
+    // Clipping warning (the marks on View > Display colour map's bar), of what the colour map applies to: a pixel at
+    // or above clipHi / at or below clipLo (native units) is painted ClipColor (colormap.h).
+    bool clipHiOn = false, clipLoOn = false;
+    double clipHi = 0, clipLo = 0;
     bool grid = true;
     bool values = true;
     ZoomFilter filter = ZoomFilter::CatmullRom;

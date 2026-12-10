@@ -32,7 +32,9 @@ cbuffer CB : register(b0)
                            // 16 neighbouring tiles bound (resampling the full-resolution level of a tiled image);
                            // bits 8..15: which of the 8 neighbours (gNb0..gNb7) are bound (a streamed image's
                            // tile is not always on the GPU: the kernel then stops at that edge instead);
-                           // bits 16..18: the view's orientation (OrientationBits: see ScreenToImageDir)
+                           // bits 16..18: the view's orientation (OrientationBits: see ScreenToImageDir);
+                           // bits 19..20: false colour of a gray view, 0 none, 1 viridis, 2 inferno (ColorMap);
+                           // bit 21 / 22: clipping warning at or above gClipHi / at or below gClipLo (a gray view)
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
     float  gTextHeight;    // glyph height (px)
@@ -59,7 +61,12 @@ cbuffer CB : register(b0)
     float  gCubicC;
     float  gTileStride;    // width / height of every tile but the last of a row / column (flag 16)
     float2 gImageSize;     // image px (flag 16: the kernel stops at the image edge, not the tile edge)
-    float2 gPad3;
+    // Clipping warning (flags 21, 22): native values, an integer image's already half a step inside (250 -> 249.5),
+    // and the sRGB colours those pixels are painted.
+    float  gClipLo;
+    float  gClipHi;
+    float4 gClipLoColor;
+    float4 gClipHiColor;
 };
 
 Texture2D<float4> gTex    : register(t0);
@@ -304,11 +311,25 @@ float3 ManagedColor(float3 s)
     rgb *= gOutScale;
     return gOutput == 1 ? rgb : LinearToSrgb(saturate(rgb));
 }
+// ---- false colour (flag bits 19..20): a gray value (0..1, after the window) -> an sRGB-encoded colour, between
+// the 256 entries of the map linearly, so 12/16-bit and float steps stay apart. src/colormap.cpp is its CPU twin.
+static const float3 kColorMaps[512] = {
+#include "colormap_table.inc"
+};
+uint ColorMapOf() { return (gFlags >> 19) & 3; }
+float3 ColorMap(uint map, float v)
+{
+    float x = saturate(v) * 255.0;
+    uint i = min((uint)x, 254u);
+    uint base = (map - 1) * 256;
+    return lerp(kColorMaps[base + i], kColorMaps[base + i + 1], x - i);
+}
+
 // Display-encoded (sRGB) UI colour -> output space, and back (for contrast decisions). Identity on SDR.
 float3 ToOut(float3 enc) { return gOutput == 1 ? SrgbToLinear(enc) * gUiScale : enc; }
 float3 ToEnc(float3 col) { return gOutput == 1 ? LinearToSrgb(saturate(col / gUiScale)) : col; }
 
-float4 Shade(float4 t, float4 raw, float2 local, float2 pos);
+float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos);
 
 // Compiled three ways. Without a define: no brightness / contrast at all — the shader of every file that has
 // none, and the one nearly every frame is drawn with. With DENEB_IMAGE_ADJUST_FREE for a file that has one while
@@ -324,43 +345,59 @@ float4 PSMain(VSOut input) : SV_Target
     int2 cell = clamp((int2)floor(local), int2(0, 0), (int2)gTileRect.zw - 1);
 #ifdef DENEB_IMAGE_ADJUST_EXACT
     float4 raw = Native(gTex.Load(int3(cell, 0))), t = raw;  // raw: the pixel's own value, for the digits
+    float4 probe = raw;
     [branch] if (gAdjActive) t.rgb = AdjustColor(gAdjInteger ? round(t.rgb) : t.rgb, float2(cell) + gTileRect.xy);
 #else
     float4 raw = 0, t;  // raw: the pixel's own value, for the digits (>= 800%, level 0), also over a smooth image
+    // The clipping warning tests the pixel's own value from 100% up (a smooth kernel overshoots at an edge, and the
+    // digits and Copy have that value); zoomed out, what the screen pixel shows of several.
+    const bool clipOwn = (gFlags & (3u << 21)) != 0 && gZoom >= 1;
     if (gFlags & 4) {
         t = Native(Resample(local));
-        if (gFlags & 2) raw = Native(gTex.Load(int3(cell, 0)));
+        if ((gFlags & 2) || clipOwn) raw = Native(gTex.Load(int3(cell, 0)));
     } else t = raw = Native(gTex.Load(int3(cell, 0)));
+    float4 probe = clipOwn ? raw : t;  // before brightness / contrast: the file's values
 #ifdef DENEB_IMAGE_ADJUST_FREE
     [branch] if (gAdjActive) t.rgb = AdjustColorFreely(gAdjInteger ? round(t.rgb) : t.rgb, local + gTileRect.xy);
 #endif
 #endif
-    return Shade(t, raw, local, input.pos.xy);
+    return Shade(t, raw, probe, local, input.pos.xy);
 }
 
 // A screen pixel from its value on: window / levels, colour, channels, alpha, grid, pixel values.
-// raw: the pixel's own value (the digits show it whatever became of t); local: tile-local image position.
+// raw: the pixel's own value (the digits show it whatever became of t); probe: the value the clipping warning
+// tests (PSMain); local: tile-local image position.
 // The grid and the digits are laid out in the pixel's cell as it is on screen, so they stay upright when the view
 // is rotated or flipped: gAnchorScreen is a pixel corner, so the cell position is the fraction of the offset from it.
-float4 Shade(float4 t, float4 raw, float2 local, float2 pos)
+float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
 {
     float4 n = saturate((t - gLo) * gInvRange);
     float3 col;
     float alpha = 1;
+    uint map = ColorMapOf();  // false colour: of a gray image, or of one channel shown alone (never of RGB)
     if (gChannelMode == 0) {
         col = n.rgb;
         if (gSrcChannels == 2 || gSrcChannels == 4) alpha = n.a;
-        if (gTransfer != 0) col = ManagedColor((t.rgb - gLo.rgb) * gInvRange.rgb);
+        if (map != 0 && gSrcChannels <= 2) col = ToOut(ColorMap(map, n.r));  // the windowed signal, not tone-mapped
+        else if (gTransfer != 0) col = ManagedColor((t.rgb - gLo.rgb) * gInvRange.rgb);
         else col = ToOut(col);
     } else {
         uint c = gChannelMode - 1;
         float v = c == 0 ? n.r : c == 1 ? n.g : c == 2 ? n.b : n.a;
-        col = ToOut(float3(v, v, v));
+        col = ToOut(map != 0 ? ColorMap(map, v) : float3(v, v, v));
     }
     if ((gFlags & 8) && alpha < 1) {
         uint2 q = (uint2)(pos.xy / 8);
         float chk = ((q.x + q.y) & 1) ? 0.24 : 0.17;
         col = lerp(ToOut(float3(chk, chk, chk)), col, alpha);
+    }
+    // Clipping warning of a gray view (the CPU sets the flags only for a gray image or one channel shown alone):
+    // painted over whatever the pixel is, before the grid and the digits, which keep their contrast on it.
+    if (gFlags & (3u << 21)) {
+        uint c = gChannelMode == 0 ? 0 : gChannelMode - 1;
+        float v = c == 0 ? probe.r : c == 1 ? probe.g : c == 2 ? probe.b : probe.a;
+        if ((gFlags & (1u << 21)) && v >= gClipHi) col = ToOut(gClipHiColor.rgb);
+        else if ((gFlags & (1u << 22)) && v <= gClipLo) col = ToOut(gClipLoColor.rgb);
     }
 
     float cellPx = gZoom;

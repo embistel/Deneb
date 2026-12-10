@@ -48,6 +48,10 @@ struct ShotOptions {
     std::wstring saveAs;
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
+    int colorMap = -1;         // --colormap gray|viridis|inferno: View > Colour map
+    bool colorBar = false;     // --color-bar: View > Display colour map
+    bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
+    double clipHigh = 0, clipLow = 0;
 };
 
 class App {
@@ -141,6 +145,20 @@ private:
     void CopySelection();
     void CropToSelection();
     void UndoCrop();
+    void SetColorMap(uint32_t m);
+    bool GrayView() const;     // a gray image, or one channel shown alone: what a colour map and the bar are for
+    bool ColorMapped() const;  // a colour map on, over what is on screen
+    // View > Display colour map: the bar, and its marks (the clipping warning; 0 low, 1 high).
+    void SetColorBar(bool on);
+    bool ColorBarRect(D2D1_RECT_F& bar) const;
+    void ColorBarMarks(const D2D1_RECT_F& bar, float arrowY[2], float labelY[2]) const;
+    int ColorBarHit(int x, int y) const;
+    bool ColorBarPress(int x, int y, bool right);
+    void ColorBarDrag(int y);
+    void ColorBarRelease();
+    void DrawColorBar();
+    void SetClipMark(int i, bool on, double value);
+    double ClipMarkValue(double v) const;
     void Save();
     void SaveAs();
     void OpenDialog();
@@ -233,6 +251,13 @@ private:
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+
+    bool colorBar_ = false;   // View > Display colour map (for the session)
+    float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
+    int barDrag_ = -1;        // the mark the left button holds on the bar (0 low, 1 high), -1 none
+    int barDragY_ = 0;        // where the press was, and the mark's value then: it moves one value a pixel from there
+    double barDragValue_ = 0;
+    double clipScale_ = 0;    // NominalMax of the image the marks were put on: an image of another depth drops them
 
     bool panning_ = false, selecting_ = false;
     // --log: the frames of one drag of the view (how many, the longest time between two, the mouse moves behind them)

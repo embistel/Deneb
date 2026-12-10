@@ -45,6 +45,7 @@
 - **실시간 밝기·대비·컬러**: `B`나 `N`을 누른 채 마우스를 움직이면 됩니다. 저장하기 전까지 픽셀은 그대로입니다.
 - **ROI 복사·자르기·저장**: 클립보드에 16-bit PNG, 무손실 HTJ2K 저장, 다시 인코딩하지 않는 JPEG 무손실 자르기. ICC 프로파일·HDR 색 정보·EXIF를 유지합니다.
 - **회전·반전**: 크기와 상관없이 바로 돌아가고 픽셀 값은 바로 선 채로 보이며, JPEG은 다시 인코딩하지 않고 돌린 채로 저장합니다.
+- **컬러맵**: 그레이 이미지(8~16-bit, float)나 한 채널에 viridis·inferno를 셰이더로 입히며, 12/16-bit의 작은 차이도 구분됩니다. 왼쪽 컬러 막대를 클릭하면 클리핑 경고가 생기고, 드래그로 값 1 단위까지 맞춥니다.
 - **탐색기 썸네일**: `.jph`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz` …
 - **내 단축키**: 모든 단축키를 `deneb_keys.ini`에서 바꿀 수 있습니다.
 
@@ -63,7 +64,7 @@
 
 | 문서 | 내용 |
 |---|---|
-| [기능과 동작 방식](https://github.com/embistel/Deneb/blob/main/docs/howto.ko.md) | 기능마다 무엇을 어떻게 하는지: 첫 화면, 병렬 디코딩, 타일 스트리밍, GPU 코덱, 미리 읽기, 확대 필터, 회전, HDR, 밝기·컬러 보정, 저장과 메타데이터 |
+| [기능과 동작 방식](https://github.com/embistel/Deneb/blob/main/docs/howto.ko.md) | 기능마다 무엇을 어떻게 하는지: 첫 화면, 병렬 디코딩, 타일 스트리밍, GPU 코덱, 미리 읽기, 확대 필터, 회전, 컬러맵, HDR, 밝기·컬러 보정, 저장과 메타데이터 |
 | [단축키·마우스·설정](https://github.com/embistel/Deneb/blob/main/docs/keys.ko.md) | 모든 키와 마우스 동작, `Deneb.ini` 설정, `deneb_keys.ini`로 단축키 바꾸기 |
 | [지원 포맷](https://github.com/embistel/Deneb/blob/main/docs/formats.ko.md) | 지원 포맷과 디코더, 애니메이션, 다중 페이지 TIFF |
 | [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소)와 측정값 |

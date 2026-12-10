@@ -20,8 +20,8 @@ public:
 
     void StatusBar(const std::wstring& left, const std::wstring& right);
     float StatusBarHeight() const { return 26.0f * scale_; }
-    // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre.
-    void Panel(const std::wstring& text, int anchor, bool mono);
+    // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn.
+    D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono);
     void CenterMessage(const std::wstring& text, bool error);
     void Toast(const std::wstring& text, float alpha);
     void Selection(float x0, float y0, float x1, float y1, const std::wstring& label);
@@ -32,6 +32,11 @@ public:
     void AdjustOverlay(const RECT& square, int xValue, int yValue, int xStart, int yStart, wchar_t xTag, wchar_t yTag);
     // An adjusted region: thin outline and a tag with its values. current: the one being adjusted.
     void AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current);
+    // View > Display colour map: map (ColorMap, colormap.h) as a vertical bar, its low end at the bottom; top and
+    // bottom: the values of its ends, written above and below it. A mark (clipping warning) is a white arrow at
+    // arrowY pointing at the bar from its right, then a chip of its colour and its label, centred on labelY.
+    struct BarMark { bool on = false; float arrowY = 0, labelY = 0; float rgb[3] = {}; std::wstring label; };
+    void ColorBar(const D2D1_RECT_F& bar, uint32_t map, const std::wstring& top, const std::wstring& bottom, const BarMark marks[2]);
     // HDR (FP16 scRGB) swap chain: colours are sRGB values meant for SDR white, so they are linearised and
     // scaled to the Windows SDR white level (whiteScale = SDR white / 80 cd/m2). 0 = SDR swap chain.
     void SetWhiteScale(float whiteScale) { whiteScale_ = whiteScale; }

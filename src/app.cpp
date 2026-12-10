@@ -4,6 +4,7 @@
 #include "codec/codec.h"
 #include "codec/gpuload.h"
 #include "codec/nvj2k.h"
+#include "colormap.h"
 #include "dirlist.h"
 #include "gdiview.h"
 #include "keymap.h"
@@ -66,6 +67,8 @@ constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
 constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
 constexpr UINT IDM_ROTATE_CW = 0x1550, IDM_ROTATE_CCW = 0x1560, IDM_FLIP_H = 0x1570, IDM_FLIP_V = 0x1580;
 constexpr UINT IDM_OPEN = 0x1590, IDM_RELOAD = 0x15A0, IDM_SAVE = 0x15B0, IDM_SAVE_AS = 0x15C0;
+constexpr UINT IDM_COLORMAP = 0x15D0;  // + 16 * ColorMap
+constexpr UINT IDM_COLOR_BAR = 0x1600;
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -144,6 +147,9 @@ const wchar_t* kHelp =
     L"C / Shift+C                  channel: RGB > R > G > B > A (gray)\n"
     L"Ctrl+0..4                    composite / R / G / B / A\n"
     L"L                            levels: full bit depth / auto min-max\n"
+    L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
+    L"                             or below; drag 1 a pixel; right-click clears\n"
+    L"                             (Alt+Space > View > Display colour map)\n"
     L"P                            play / pause: animation, multi-page TIFF\n"
     L". / ,   Ctrl+PgDn / PgUp     next / previous frame or page\n"
     L"Ctrl+Home / Ctrl+End         first / last frame or page\n"
@@ -164,7 +170,7 @@ const wchar_t* kHelp =
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
-    L"Alt+Space                    window menu: File, zoom, rotate, Config, About\n"
+    L"Alt+Space                    window menu: File, zoom, rotate, colour map, Config, About\n"
     L"F1 / H                       this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
@@ -1121,6 +1127,8 @@ void App::ResetLevels()
     for (int c = 0; c < 3; ++c) { view_.lo[c] = lo; view_.hi[c] = hi; }
     view_.lo[3] = 0;
     view_.hi[3] = nominal;
+    // The clipping marks are values of the depth they were put on: an image of another depth goes without them.
+    if (img.NominalMax() != clipScale_) view_.clipHiOn = view_.clipLoOn = false;
 }
 
 bool App::ScreenToImage(int sx, int sy, int& ix, int& iy) const
@@ -1205,6 +1213,208 @@ void App::Orient(int by)
     std::wstring t = OrientationText(view_.orientation);
     t[0] = wchar_t(towupper(t[0]));
     Toast(t, 900);
+}
+
+// View > Colour map: false colour for the session, for every gray image and every channel shown alone (C); RGB
+// keeps its colours. Not saved: each launch starts gray, so the CPU first frame never needs it.
+bool App::GrayView() const
+{
+    return image_ && (image_->srcChannels <= 2 || view_.channelMode != 0);
+}
+
+bool App::ColorMapped() const
+{
+    return view_.colorMap != 0 && GrayView();
+}
+
+void App::SetColorMap(uint32_t m)
+{
+    if (m >= kColorMapCount) return;
+    view_.colorMap = m;
+    Log("colour map -> %s", WideToUtf8(ColorMapLabel(ColorMap(m))).c_str());
+    std::wstring t = std::wstring(L"Colour map: ") + ColorMapLabel(ColorMap(m));
+    if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: C)";
+    Toast(t, 1100);
+    Invalidate();
+}
+
+// View > Display colour map: the colour map as a bar at the left edge, from the window's low end (bottom) to its
+// high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
+// (pixels at or above it are painted its colour), in its lower half the low one (at or below). Held, the mark then
+// follows the mouse one value a pixel, whatever the bar's scale, so a 16-bit mark is set to the unit. A right-click
+// clears a mark (on its arrow) or both. For the session, like the colour map; off clears the marks.
+namespace {
+int BarChannel(const ViewState& v) { return v.channelMode == 0 ? 0 : int(v.channelMode) - 1; }
+
+float BarY(const ViewState& v, const D2D1_RECT_F& bar, double value)
+{
+    const int c = BarChannel(v);
+    const double range = double(v.hi[c]) - v.lo[c];
+    const double f = range != 0 ? std::clamp((value - v.lo[c]) / range, 0.0, 1.0) : 0.0;
+    return float(bar.bottom - f * (bar.bottom - bar.top));
+}
+
+double BarValue(const ViewState& v, const D2D1_RECT_F& bar, float y)
+{
+    const int c = BarChannel(v);
+    const double f = std::clamp(double(bar.bottom - y) / (bar.bottom - bar.top), 0.0, 1.0);
+    return v.lo[c] + f * (double(v.hi[c]) - v.lo[c]);
+}
+} // namespace
+
+void App::SetColorBar(bool on)
+{
+    colorBar_ = on;
+    if (!on) {
+        barDrag_ = -1;
+        if (GetCapture() == hwnd_) ReleaseCapture();
+        view_.clipHiOn = view_.clipLoOn = false;
+    }
+    Log("colour map bar %s", on ? "on" : "off");
+    // Short enough for a small window; F1 has the rest (drag, right-click).
+    const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (C)"
+                                                                       : L"Colour bar: click it for a clipping warning (F1)";
+    Toast(t, on ? 2000 : 900);
+    Invalidate();
+}
+
+// The bar's place (client px): at the left edge, below the info panel if there is room, above the status panel,
+// at most 480 px high; its ends' values are written above and below it. False: not shown.
+bool App::ColorBarRect(D2D1_RECT_F& bar) const
+{
+    if (!colorBar_ || !GrayView() || clientW_ <= 0 || clientH_ <= 0) return false;
+    const float s = DpiScale(), label = std::round(22 * s), margin = std::round(10 * s), least = 64 * s;
+    const float bottom = std::round(float(clientH_) - margin - label - (showStatus_ ? hud_.StatusBarHeight() : 0.0f));
+    float top = margin + label;
+    if (infoBottom_ > 0 && bottom - (infoBottom_ + margin + label) >= least) top = std::round(infoBottom_ + margin + label);
+    if (bottom - top < least) return false;
+    const float h = std::min(bottom - top, std::round(480 * s));
+    bar.top = std::round(top + (bottom - top - h) / 2);
+    bar.bottom = bar.top + h;
+    bar.left = std::round(16 * s);
+    bar.right = bar.left + std::round(14 * s);
+    return true;
+}
+
+// The marks' arrows sit at their values; their labels move apart when they would cover each other, high above.
+void App::ColorBarMarks(const D2D1_RECT_F& bar, float arrowY[2], float labelY[2]) const
+{
+    arrowY[0] = labelY[0] = BarY(view_, bar, view_.clipLo);
+    arrowY[1] = labelY[1] = BarY(view_, bar, view_.clipHi);
+    const float gap = 20 * DpiScale();
+    if (view_.clipLoOn && view_.clipHiOn && labelY[0] - labelY[1] < gap) {
+        const float mid = (arrowY[0] + arrowY[1]) / 2;
+        labelY[1] = mid - gap / 2;
+        labelY[0] = mid + gap / 2;
+    }
+}
+
+// What client point (x, y) is over: 0 / 1 the low / high mark (its arrow or label), 2 the bar, -1 neither.
+int App::ColorBarHit(int x, int y) const
+{
+    D2D1_RECT_F bar;
+    if (!ColorBarRect(bar)) return -1;
+    const float s = DpiScale(), fx = float(x), fy = float(y);
+    float arrowY[2], labelY[2];
+    ColorBarMarks(bar, arrowY, labelY);
+    const bool on[2] = {view_.clipLoOn, view_.clipHiOn};
+    for (int i = 1; i >= 0; --i)
+        if (on[i] && fx >= bar.left - 4 * s && fx <= bar.right + 130 * s &&
+            (std::fabs(fy - labelY[i]) <= 10 * s || (fx <= bar.right + 12 * s && std::fabs(fy - arrowY[i]) <= 6 * s)))
+            return i;
+    if (fx >= bar.left - 6 * s && fx <= bar.right + 6 * s && fy >= bar.top - 6 * s && fy <= bar.bottom + 6 * s) return 2;
+    return -1;
+}
+
+// A button pressed at (x, y): false when that is not on the bar (the press is then a pan or a selection).
+bool App::ColorBarPress(int x, int y, bool right)
+{
+    const int hit = ColorBarHit(x, y);
+    if (hit < 0) return false;
+    if (right) {
+        if (hit != 1) SetClipMark(0, false, 0);
+        if (hit != 0) SetClipMark(1, false, 0);
+        return true;
+    }
+    int mark = hit;
+    if (hit == 2) {
+        D2D1_RECT_F bar;
+        ColorBarRect(bar);
+        mark = float(y) < (bar.top + bar.bottom) / 2 ? 1 : 0;
+        SetClipMark(mark, true, ClipMarkValue(BarValue(view_, bar, float(y))));
+    }
+    barDrag_ = mark;
+    barDragY_ = y;
+    barDragValue_ = mark ? view_.clipHi : view_.clipLo;
+    SetCapture(hwnd_);
+    return true;
+}
+
+// The held mark follows the mouse: up a pixel, one more (a float image: a power of ten near a thousandth of the window).
+void App::ColorBarDrag(int y)
+{
+    if (barDrag_ < 0 || !image_) return;
+    double step = 1;
+    if (image_->type == PixelType::F32) {
+        const int c = BarChannel(view_);
+        const double range = std::max(std::fabs(double(view_.hi[c]) - view_.lo[c]), 1e-12);
+        step = std::pow(10.0, std::floor(std::log10(range / 1000)));
+    }
+    SetClipMark(barDrag_, true, ClipMarkValue(barDragValue_ + double(barDragY_ - y) * step));
+}
+
+void App::ColorBarRelease()
+{
+    if (barDrag_ < 0) return;
+    const int i = barDrag_;
+    barDrag_ = -1;
+    const double v = i ? view_.clipHi : view_.clipLo;
+    if (v != barDragValue_) Log("clip %s -> %.10g (dragged)", i ? "high" : "low", v);
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    Invalidate();
+}
+
+// What a mark can be: a value a pixel can have (an integer image: a whole number, 0..its maximum).
+double App::ClipMarkValue(double v) const
+{
+    if (!image_ || image_->type == PixelType::F32) return v;
+    return std::clamp(std::round(v), 0.0, image_->NominalMax());
+}
+
+void App::SetClipMark(int i, bool on, double value)
+{
+    bool& markOn = i ? view_.clipHiOn : view_.clipLoOn;
+    double& mark = i ? view_.clipHi : view_.clipLo;
+    if (markOn == on && (!on || mark == value)) return;
+    markOn = on;
+    if (on) {
+        mark = value;
+        if (image_) clipScale_ = image_->NominalMax();
+    }
+    if (barDrag_ < 0) {  // a drag is logged where it ends
+        if (on) Log("clip %s -> %.10g", i ? "high" : "low", value);
+        else Log("clip %s cleared", i ? "high" : "low");
+    }
+    Invalidate();
+}
+
+void App::DrawColorBar()
+{
+    D2D1_RECT_F bar;
+    if (!image_ || !ColorBarRect(bar)) return;
+    const int c = BarChannel(view_);
+    const ColorMap map = view_.colorMap < kColorMapCount ? ColorMap(view_.colorMap) : ColorMap::Gray;
+    Hud::BarMark marks[2];
+    float arrowY[2], labelY[2];
+    ColorBarMarks(bar, arrowY, labelY);
+    for (int i = 0; i < 2; ++i) {
+        marks[i].on = i ? view_.clipHiOn : view_.clipLoOn;
+        marks[i].arrowY = arrowY[i];
+        marks[i].labelY = labelY[i];
+        ClipColor(map, i == 1, marks[i].rgb);
+        marks[i].label = (i ? L"\u2265 " : L"\u2264 ") + FormatSample(*image_, i ? view_.clipHi : view_.clipLo);
+    }
+    hud_.ColorBar(bar, uint32_t(map), FormatSample(*image_, view_.hi[c]), FormatSample(*image_, view_.lo[c]), marks);
 }
 
 // ---------------------------------------------------------------------------------------------- tools
@@ -1897,6 +2107,7 @@ std::wstring App::StatusLeft() const
         s += AnimText();
         s += PageText();
         if (view_.orientation != 1) s += L"   " + std::wstring(OrientationShort(view_.orientation));
+        if (ColorMapped()) s += L"   " + std::wstring(ColorMapLabel(ColorMap(view_.colorMap)));
         s += L"   " + W(image_->format);
         if (image_->color.Managed()) {
             s += L"   " + W(ColorShortName(image_->color));
@@ -2049,9 +2260,13 @@ bool App::TakeShot()
         if (!shot_.saveAs.empty() && !gpu_) return false;  // the save bakes in on the GPU: wait for its copy of the image
         applied = true;
         if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
+        if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
         view_.channelMode = shot_.channel;
         levelsMode_ = shot_.autoLevels ? 1 : 0;
         ResetLevels();
+        colorBar_ = shot_.colorBar;
+        if (shot_.clipHighOn) SetClipMark(1, true, ClipMarkValue(shot_.clipHigh));
+        if (shot_.clipLowOn) SetClipMark(0, true, ClipMarkValue(shot_.clipLow));
         showInfo_ = shot_.info;
         showHelp_ = shot_.help;
         if (shot_.crop[2] > 0) {  // as right-drag + C: what follows speaks of the crop
@@ -2179,7 +2394,8 @@ void App::Render()
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
         if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight());
-        if (showInfo_) hud_.Panel(InfoText(), 0, true);
+        infoBottom_ = showInfo_ ? hud_.Panel(InfoText(), 0, true).bottom : 0.0f;
+        DrawColorBar();
         if (showHelp_) hud_.Panel(kHelp, 2, true);
         if (Adjusting() && adjustFile) {
             const std::vector<RoiAdjust>& rois = adjustFile->set.rois;
@@ -2452,6 +2668,9 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_ROTATE_CCW, L"View", L"Rotate &counter-clockwise", L"+R"});
     cmds.push_back({IDM_FLIP_H, L"View", L"Flip &horizontal", L"M"});
     cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
+    static const wchar_t* const kColorMapItems[kColorMapCount] = {L"Colour map: &Gray", L"Colour map: Viri&dis", L"Colour map: &Inferno"};
+    for (uint32_t i = 0; i < kColorMapCount; ++i) cmds.push_back({IDM_COLORMAP + 16 * i, L"View", kColorMapItems[i], L""});
+    cmds.push_back({IDM_COLOR_BAR, L"View", L"Display colour &map", L""});
     cmds.push_back({IDM_GRID, L"Config", L"Pixel &grid", L"G"});
     cmds.push_back({IDM_VALUES, L"Config", L"Pixel &values", L"V"});
     cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
@@ -2503,6 +2722,9 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_ROTATE_CCW);
     item(viewMenu_, IDM_FLIP_H);
     item(viewMenu_, IDM_FLIP_V);
+    AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
+    for (uint32_t i = 0; i < kColorMapCount; ++i) item(viewMenu_, IDM_COLORMAP + 16 * i);
+    item(viewMenu_, IDM_COLOR_BAR);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     // C&onfig: C is Close's, and Alt+Space, C must go on closing the window at once.
     AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
@@ -2533,6 +2755,8 @@ void App::SyncWindowMenu()
     // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
     const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
     EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
+    CheckMenuRadioItem(viewMenu_, IDM_COLORMAP, IDM_COLORMAP + 16 * (kColorMapCount - 1), IDM_COLORMAP + 16 * view_.colorMap, MF_BYCOMMAND);
+    CheckMenuItem(viewMenu_, IDM_COLOR_BAR, MF_BYCOMMAND | (colorBar_ ? MF_CHECKED : MF_UNCHECKED));
     // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
     const bool saveable = image_ && !image_->IsPreview();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
@@ -2562,6 +2786,8 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_ROTATE_CCW) Orient(8);
     else if (id == IDM_FLIP_H) Orient(2);
     else if (id == IDM_FLIP_V) Orient(4);
+    else if (id >= IDM_COLORMAP && id < IDM_COLORMAP + 16 * kColorMapCount) SetColorMap((id - IDM_COLORMAP) / 16);
+    else if (id == IDM_COLOR_BAR) SetColorBar(!colorBar_);
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;
@@ -2769,6 +2995,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (Adjusting()) return 0;
         SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Display colour map's bar
         const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT);
         dragStart_ = POINT{x, y};
         SetCapture(hwnd_);
@@ -2792,6 +3019,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         mouse_ = POINT{x, y};
         if (Adjusting()) {
             MoveAdjust(x, y);
+        } else if (barDrag_ >= 0) {
+            ColorBarDrag(y);
         } else if (panning_) {
             ++panLog_.moves;
             view_.originX = dragOriginX_ + (x - dragStart_.x);
@@ -2822,6 +3051,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
         if (Adjusting()) return 0;
+        if (barDrag_ >= 0) {
+            ColorBarRelease();
+            return 0;
+        }
         if (panning_ || selecting_) {
             if (panning_ && panLog_.start) {
                 const double ms = NowMs() - panLog_.start;
@@ -2836,10 +3069,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_CAPTURECHANGED:
         panning_ = selecting_ = false;
+        barDrag_ = -1;
         if (Adjusting()) EndAdjust(false);
         return 0;
     case WM_LBUTTONDBLCLK:
         if (Adjusting()) return 0;
+        if (ColorBarPress(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), false)) return 0;  // two quick clicks on the bar: a click
         ToggleFullscreen();
         return 0;
     case WM_MBUTTONDOWN: {
@@ -2855,7 +3090,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
-            SetCursor(LoadCursorW(nullptr, (Adjusting() || panning_) ? IDC_SIZEALL : (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
+            POINT p{};
+            GetCursorPos(&p);
+            ScreenToClient(hwnd_, &p);
+            const bool bar = barDrag_ >= 0 || (!Adjusting() && !panning_ && !selecting_ && ColorBarHit(p.x, p.y) >= 0);
+            SetCursor(LoadCursorW(nullptr, bar ? IDC_SIZENS : (Adjusting() || panning_) ? IDC_SIZEALL :
+                                                   (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
             return TRUE;
         }
         break;

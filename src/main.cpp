@@ -174,6 +174,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--save-as") { shot.saveAs = next(); continue; }
         if (a == L"--page") { shot.page = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--orient") { shot.orient = _wtoi(next().c_str()); continue; }
+        if (a == L"--colormap") {
+            const std::wstring m = next();
+            shot.colorMap = m == L"viridis" ? 1 : m == L"inferno" ? 2 : m == L"gray" ? 0 : _wtoi(m.c_str());
+            continue;
+        }
+        if (a == L"--color-bar") { shot.colorBar = true; continue; }
+        if (a == L"--clip-high") { shot.clipHighOn = true; shot.clipHigh = _wtof(next().c_str()); continue; }
+        if (a == L"--clip-low") { shot.clipLowOn = true; shot.clipLow = _wtof(next().c_str()); continue; }
         if (a == L"--no-activate") { shot.noActivate = true; continue; }
         if (a == L"--adjust-overlay") {
             shot.adjustOverlay = true;

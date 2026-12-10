@@ -1,6 +1,9 @@
 #include "hud.h"
 
+#include "colormap.h"
+
 #include <algorithm>
+#include <cmath>
 
 namespace deneb {
 
@@ -109,14 +112,14 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right)
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 }
 
-void Hud::Panel(const std::wstring& text, int anchor, bool mono)
+D2D1_RECT_F Hud::Panel(const std::wstring& text, int anchor, bool mono)
 {
     IDWriteTextFormat* fmt = mono ? mono_.Get() : ui_.Get();
     fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     ComPtr<IDWriteTextLayout> layout;
     const float vw = float(renderer_->Width()), vh = float(renderer_->Height());
-    if (FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), fmt, vw, vh, &layout))) return;
+    if (FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), fmt, vw, vh, &layout))) return D2D1::RectF(0, 0, 0, 0);
     DWRITE_TEXT_METRICS m{};
     layout->GetMetrics(&m);
     const float pad = 10.0f * scale_, margin = 10.0f * scale_;
@@ -128,6 +131,72 @@ void Hud::Panel(const std::wstring& text, int anchor, bool mono)
     dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), 6 * scale_, 6 * scale_), brush_.Get());
     SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 1.0f));
     dc_->DrawTextLayout(D2D1::Point2F(x + pad, y + pad), layout.Get(), brush_.Get());
+    return D2D1::RectF(x, y, x + bw, y + bh);
+}
+
+void Hud::ColorBar(const D2D1_RECT_F& bar, uint32_t map, const std::wstring& top, const std::wstring& bottom, const BarMark marks[2])
+{
+    const float s = scale_, w = bar.right - bar.left, h = bar.bottom - bar.top;
+    if (w <= 0 || h <= 0) return;
+    const ColorMap m = map < kColorMapCount ? ColorMap(map) : ColorMap::Gray;
+    // A dark frame, then the map a row at a time (a solid colour each: SetBrush makes it right on an HDR swap chain).
+    SetBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.8f));
+    dc_->FillRectangle(D2D1::RectF(bar.left - 2 * s, bar.top - 2 * s, bar.right + 2 * s, bar.bottom + 2 * s), brush_.Get());
+    for (float y = bar.top; y < bar.bottom; y += 1.0f) {
+        float rgb[3];
+        ColorMapRgb(m, (bar.bottom - y - 0.5f) / h, rgb);
+        SetBrush(D2D1::ColorF(rgb[0], rgb[1], rgb[2], 1.0f));
+        dc_->FillRectangle(D2D1::RectF(bar.left, y, bar.right, std::min(y + 1.0f, bar.bottom)), brush_.Get());
+    }
+    SetBrush(D2D1::ColorF(1, 1, 1, 0.45f));
+    dc_->DrawRectangle(D2D1::RectF(bar.left - 0.5f, bar.top - 0.5f, bar.right + 0.5f, bar.bottom + 0.5f), brush_.Get(), 1.0f);
+    const D2D1_COLOR_F ink(0.9f, 0.92f, 0.95f, 1.0f);
+    const float lh = 18 * s, lw = 160 * s;
+    Ink(top, mono_.Get(), D2D1::RectF(bar.left - 2 * s, bar.top - 3 * s - lh, bar.left + lw, bar.top - 3 * s), DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_FAR, ink);
+    Ink(bottom, mono_.Get(), D2D1::RectF(bar.left - 2 * s, bar.bottom + 3 * s, bar.left + lw, bar.bottom + 3 * s + lh), DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+    for (int i = 0; i < 2; ++i) {
+        const BarMark& k = marks[i];
+        if (!k.on) continue;
+        // The arrow: its tip on the bar's right edge, at the mark's value.
+        const float tip = bar.right + 1 * s, back = tip + 8 * s, ay = k.arrowY;
+        ComPtr<ID2D1PathGeometry> arrow;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory_->CreatePathGeometry(&arrow)) && SUCCEEDED(arrow->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(tip, ay), D2D1_FIGURE_BEGIN_FILLED);
+            const D2D1_POINT_2F rest[] = {D2D1::Point2F(back, ay - 5.5f * s), D2D1::Point2F(back, ay + 5.5f * s)};
+            sink->AddLines(rest, 2);
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            SetBrush(D2D1::ColorF(1, 1, 1, 1));
+            dc_->FillGeometry(arrow.Get(), brush_.Get());
+            SetBrush(D2D1::ColorF(0, 0, 0, 0.8f));
+            dc_->DrawGeometry(arrow.Get(), brush_.Get(), 1.0f);
+        }
+        // The label: on a dark box, a chip of the warning colour and the value. Joined to the arrow when they are apart.
+        mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        ComPtr<IDWriteTextLayout> layout;
+        if (FAILED(dwrite_->CreateTextLayout(k.label.c_str(), UINT32(k.label.size()), mono_.Get(), 400 * s, 100 * s, &layout))) continue;
+        DWRITE_TEXT_METRICS tm{};
+        layout->GetMetrics(&tm);
+        const float chip = 11 * s, x0 = back + 3 * s, boxH = std::max(chip, tm.height) + 4 * s;
+        const float by = k.labelY - boxH / 2, bx1 = x0 + 3 * s + chip + 5 * s + tm.width + 5 * s;
+        if (std::fabs(k.labelY - ay) > 1) {
+            SetBrush(D2D1::ColorF(1, 1, 1, 0.8f));
+            dc_->DrawLine(D2D1::Point2F(back, ay), D2D1::Point2F(x0, k.labelY), brush_.Get(), 1.0f);
+        }
+        SetBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.86f));
+        dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, by, bx1, by + boxH), 3 * s, 3 * s), brush_.Get());
+        const float cx = x0 + 3 * s, cy = k.labelY - chip / 2;
+        SetBrush(D2D1::ColorF(k.rgb[0], k.rgb[1], k.rgb[2], 1.0f));
+        dc_->FillRectangle(D2D1::RectF(cx, cy, cx + chip, cy + chip), brush_.Get());
+        SetBrush(D2D1::ColorF(1, 1, 1, 0.6f));
+        dc_->DrawRectangle(D2D1::RectF(cx - 0.5f, cy - 0.5f, cx + chip + 0.5f, cy + chip + 0.5f), brush_.Get(), 1.0f);
+        SetBrush(ink);
+        dc_->DrawTextLayout(D2D1::Point2F(cx + chip + 5 * s, k.labelY - tm.height / 2), layout.Get(), brush_.Get());
+    }
 }
 
 void Hud::CenterMessage(const std::wstring& text, bool error)

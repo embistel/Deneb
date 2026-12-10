@@ -1,6 +1,7 @@
 #include "clipboard.h"
 
 #include "codec/codec.h"
+#include "colormap.h"
 #include "simd.h"
 
 #include <algorithm>
@@ -160,11 +161,52 @@ void RenderDisplayRow(const T* src, uint32_t width, uint8_t* dst, const float lo
 }
 #pragma float_control(pop)
 
+// The clipping warning of a gray view (ViewState::clipHi / clipLo): on or off, the value, the colour.
+struct ClipMarks {
+    bool hiOn = false, loOn = false;
+    float hi = 0, lo = 0;
+    float hiColor[3] = {}, loColor[3] = {};
+};
+
+// False colour (View > Colour map) of a gray image or of one channel: the gray value after the window through the
+// map, as the shader does it, then over white where it is transparent; a pixel past a clipping mark is its colour
+// instead. A pixel at a time: only with a map or a mark on.
+template <typename T, uint32_t Ch>
+void RenderMappedRow(const T* src, uint32_t width, uint8_t* dst, const float lo[4], const float inv[4],
+    float alphaMax, int channelMode, bool alpha, ColorMap map, const ClipMarks& clip)
+{
+    for (uint32_t x = 0; x < width; ++x) {
+        const T* p = src + size_t(x) * Ch;
+        float n[4];
+        if constexpr (Ch == 1) { n[0] = n[1] = n[2] = float(p[0]); n[3] = alphaMax; }
+        else if constexpr (Ch == 2) { n[0] = n[1] = n[2] = float(p[0]); n[3] = float(p[1]); }
+        else { n[0] = float(p[0]); n[1] = float(p[1]); n[2] = float(p[2]); n[3] = float(p[3]); }
+        const float own = channelMode == 0 ? n[0] : n[channelMode - 1];  // native, what the marks are
+        for (int c = 0; c < 4; ++c) n[c] = std::clamp((n[c] - lo[c]) * inv[c], 0.0f, 1.0f);
+        float out[3];
+        ColorMapRgb(map, channelMode == 0 ? n[0] : n[channelMode - 1], out);
+        if (channelMode == 0 && alpha)
+            for (int c = 0; c < 3; ++c) out[c] = out[c] * n[3] + (1.0f - n[3]);
+        if (clip.hiOn && own >= clip.hi) std::copy(clip.hiColor, clip.hiColor + 3, out);
+        else if (clip.loOn && own <= clip.lo) std::copy(clip.loColor, clip.loColor + 3, out);
+        uint8_t* d = dst + size_t(x) * 3;
+        for (int c = 0; c < 3; ++c) d[c] = uint8_t(out[c] * 255.0f + 0.5f);
+    }
+}
+
 template <typename T>
 void DispatchDisplayRow(const Image& img, const uint8_t* row, uint8_t* dst, const float lo[4], const float inv[4],
-    float alphaMax, int channelMode, bool alpha)
+    float alphaMax, int channelMode, bool alpha, ColorMap map, const ClipMarks& clip)
 {
     const T* src = reinterpret_cast<const T*>(row);
+    if (map != ColorMap::Gray || clip.hiOn || clip.loOn) {
+        switch (img.channels) {
+        case 1: RenderMappedRow<T, 1>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, clip); break;
+        case 2: RenderMappedRow<T, 2>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, clip); break;
+        default: RenderMappedRow<T, 4>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, clip); break;
+        }
+        return;
+    }
     switch (img.channels) {
     case 1: RenderDisplayRow<T, 1>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha); break;
     case 2: RenderDisplayRow<T, 2>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha); break;
@@ -185,15 +227,28 @@ void RenderDisplay8(const Image& img, const ViewState& v, std::vector<uint8_t>& 
     }
     const float alphaMax = float(img.NominalMax());
     const bool alpha = img.srcChannels == 2 || img.srcChannels == 4;
+    // As the shader: a gray image, or one channel shown alone; RGB keeps its colours (and has no clipping warning).
+    const bool gray = img.srcChannels <= 2 || v.channelMode != 0;
+    const ColorMap shown = v.colorMap < kColorMapCount ? ColorMap(v.colorMap) : ColorMap::Gray;
+    const ColorMap map = gray ? shown : ColorMap::Gray;
+    ClipMarks clip;
+    if (gray) {
+        clip.hiOn = v.clipHiOn;
+        clip.loOn = v.clipLoOn;
+        clip.hi = float(v.clipHi);
+        clip.lo = float(v.clipLo);
+        ClipColor(shown, true, clip.hiColor);
+        ClipColor(shown, false, clip.loColor);
+    }
     const size_t dstRowBytes = size_t(img.width) * 3;
     ParallelRange(img.height, 16, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y) {
             const uint8_t* row = img.Row(uint32_t(y));
             uint8_t* dst = rgb.data() + y * dstRowBytes;
             switch (img.type) {
-            case PixelType::U8:  DispatchDisplayRow<uint8_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha); break;
-            case PixelType::U16: DispatchDisplayRow<uint16_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha); break;
-            case PixelType::F32: DispatchDisplayRow<float>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha); break;
+            case PixelType::U8:  DispatchDisplayRow<uint8_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, clip); break;
+            case PixelType::U16: DispatchDisplayRow<uint16_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, clip); break;
+            case PixelType::F32: DispatchDisplayRow<float>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, clip); break;
             }
         }
     });

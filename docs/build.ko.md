@@ -27,7 +27,7 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 | `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
-| `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N]` | 실제 GPU 경로로 렌더링한 화면 캡처(`--orient`: EXIF 방향 1–8로 회전·반전, 6이 `R`) |
+| `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N --colormap gray\|viridis\|inferno --color-bar --clip-high V --clip-low V]` | 실제 GPU 경로로 렌더링한 화면 캡처(`--orient`: EXIF 방향 1–8로 회전·반전, 6이 `R`; `--colormap`: View > Colour map; `--color-bar`: View > Display colour map; `--clip-high` / `--clip-low`: 그 막대의 클리핑 경고 값) |
 | `Deneb.exe --log` | `%TEMP%\deneb.log` 에 시작 단계별 시간 기록 |
 
 ## 구조
