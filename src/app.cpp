@@ -65,6 +65,7 @@ constexpr UINT IDM_ABOUT = 0x1300;
 constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
 constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
 constexpr UINT IDM_ROTATE_CW = 0x1550, IDM_ROTATE_CCW = 0x1560, IDM_FLIP_H = 0x1570, IDM_FLIP_V = 0x1580;
+constexpr UINT IDM_OPEN = 0x1590, IDM_RELOAD = 0x15A0, IDM_SAVE = 0x15B0, IDM_SAVE_AS = 0x15C0;
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -73,7 +74,7 @@ enum : uint32_t {
     IDC_CHANNEL_NEXT, IDC_CHANNEL_PREV,
     IDC_CH_COMPOSITE, IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA,  // consecutive
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
-    IDC_CLEAR_ADJUST, IDC_SAVE, IDC_OPEN, IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_RELOAD, IDC_CANCEL,
+    IDC_CLEAR_ADJUST, IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV,
 };
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; };
@@ -96,9 +97,9 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_FRAME_FIRST, L"First frame", L"^Home"}, {IDC_FRAME_LAST, L"Last frame", L"^End"},
     {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
-    {IDC_CLEAR_ADJUST, L"Clear adjustments", L"^R"}, {IDC_SAVE, L"Save", L"^S"}, {IDC_OPEN, L"Open", L"^O"},
+    {IDC_CLEAR_ADJUST, L"Clear adjustments", L"^R"},
     {IDC_CLOSE, L"Close window", L"^W"}, {IDC_SELECT_ALL, L"Select all", L"^A"},
-    {IDC_DELETE, L"Delete file", L"Delete"}, {IDC_RELOAD, L"Reload", L"F5"},
+    {IDC_DELETE, L"Delete file", L"Delete"},
     {IDC_CANCEL, L"Cancel: clear selection, leave full screen, quit", L"Esc"},
 };
 constexpr uint32_t kFilterCount = 5, kBackgroundCount = 4;
@@ -151,7 +152,8 @@ const wchar_t* kHelp =
     L"                             (zoomed in: only with the grid off)\n"
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
     L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
-    L"Ctrl+S                       save ROI or image (PNG, TIFF, JPH; JPEG: lossless crop)\n"
+    L"Ctrl+S                       save crop, adjustments, rotation over the file (asks)\n"
+    L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH; JPEG: lossless crop)\n"
     L"B (held) + mouse             brightness up/down, contrast right/left\n"
     L"N (held) + mouse             colour temperature up/down, saturation right/left\n"
     L"                             (of the ROI when one is selected)\n"
@@ -162,7 +164,7 @@ const wchar_t* kHelp =
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
-    L"Alt+Space                    window menu: zoom, rotate, Config, About\n"
+    L"Alt+Space                    window menu: File, zoom, rotate, Config, About\n"
     L"F1 / H                       this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
@@ -1256,7 +1258,7 @@ void App::CropToSelection()
     AutoFit(true);
     ResetLevels();
     UpdateTitle();
-    Toast(L"Cropped to " + std::to_wstring(crop->width) + L"×" + std::to_wstring(crop->height) + L"  (Ctrl+Z to undo, Ctrl+S to save)");
+    Toast(L"Cropped to " + std::to_wstring(crop->width) + L"×" + std::to_wstring(crop->height) + L"  (Ctrl+Z undo, Ctrl+S save, Ctrl+Shift+S save as)");
     Invalidate();
 }
 
@@ -1275,6 +1277,55 @@ void App::UndoCrop()
     ResetLevels();
     UpdateTitle();
     Invalidate();
+}
+
+// Save: the edits on screen (a crop, tone / colour adjustments, a turn) go into the file itself, in its own format,
+// once a question has been answered: a viewer should not change an original by a slip of the keys. What cannot go
+// there opens Save as instead: nothing edited, a selection (Save as writes the region), a multi-page file (its
+// other pages would be lost), a format Deneb does not write, a JPEG that cannot stay its own blocks.
+void App::Save()
+{
+    if (!SelectionImage()) return;
+    const bool adjusted = HasAdjustment(), turned = view_.orientation != 1;
+    if (hasRoi_ || (!original_ && !adjusted && !turned)) { SaveAs(); return; }
+    const std::wstring ext = ExtensionOf(currentPath_), name = FileNameOf(currentPath_);
+    const bool jpeg = ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif";
+    std::wstring why;
+    if (MultiPage()) why = L"saving over this file would keep only this page";
+    else if (player_.Active() || image_->animated) why = L"saving over this animation would keep only this frame";  // an APNG
+    else if (jpeg && !JpegCropPossible()) why = L"Deneb writes a JPEG only as a lossless crop of its blocks, and this one has none";
+    else if (jpeg && adjusted) why = L"a JPEG cannot hold tone or colour adjustments without re-encoding";
+    else if (!jpeg && ext != L"png" && ext != L"tif" && ext != L"tiff" && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
+    if (!why.empty()) { Toast(L"Save as: " + why, 3500); SaveAs(); return; }
+
+    std::wstring changes;
+    auto add = [&](const std::wstring& s) { changes += (changes.empty() ? L"" : L", ") + s; };
+    if (original_) add(L"cropped to " + std::to_wstring(image_->width) + L"×" + std::to_wstring(image_->height));
+    if (adjusted) add(L"tone / colour adjusted");
+    if (turned) add(OrientationText(view_.orientation));
+    const std::wstring content = name + L"\n" + changes + L"\n\nThe original cannot be brought back.";
+    enum { kSave = 100, kSaveAs };
+    const TASKDIALOG_BUTTON buttons[] = {{kSave, L"&Save"}, {kSaveAs, L"Save &as ..."}};
+    TASKDIALOGCONFIG tc{sizeof(tc)};
+    tc.hwndParent = hwnd_;
+    tc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    tc.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    tc.pButtons = buttons;
+    tc.cButtons = UINT(std::size(buttons));
+    tc.nDefaultButton = IDCANCEL;  // as Windows' own "replace the file?": Enter by habit changes nothing
+    tc.pszWindowTitle = L"Save";
+    tc.pszMainInstruction = L"Save the changes over the original file?";
+    tc.pszContent = content.c_str();
+    tc.pszMainIcon = TD_WARNING_ICON;
+    int button = IDCANCEL;
+    if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, nullptr))) return;
+    if (button == kSaveAs) { SaveAs(); return; }
+    if (button != kSave) return;
+    std::string err;
+    std::wstring note;
+    const bool ok = WriteOutput(currentPath_, 1, image_, err, note);
+    Log("save over %s: %s", WideToUtf8(name).c_str(), ok ? "ok" : err.c_str());
+    Toast(ok ? L"Saved " + name + note : L"Save failed: " + W(err), ok ? 2800 : 4000);
 }
 
 void App::SaveAs()
@@ -1421,7 +1472,8 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
     if (!ok) return false;
     if (orient != 1 && !jpeg) note += L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown";
     if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
-        if (adjusted || jpeg || orient != 1) {
+        // A crop is read again too: on screen it would stay one, to be undone into pixels the file no longer has.
+        if (adjusted || jpeg || orient != 1 || original_) {
             // The adjustment (or the crop, the turn) is in the file now. Read it again; an adjustment or a turn stops
             // being applied the moment the new image is on screen. Until then the old one stays as it was, so nothing
             // flickers.
@@ -1508,6 +1560,17 @@ void App::OpenDialog()
         if (item) item->Release();
     }
     dlg->Release();
+}
+
+void App::Reload()
+{
+    if (currentPath_.empty()) return;
+    StopAnimation();
+    for (uint32_t p = 0; p < std::max(pageCount_, 1u); ++p) loader_.Evict(PageSource(currentPath_, p));
+    shown_.reset();
+    loader_.Request({CurrentSource()});
+    StartDirScan(currentPath_);
+    Toast(L"Reloading", 700);
 }
 
 // Delete: the file on screen goes to the Recycle Bin and the next one comes up. The question before it can be
@@ -2257,8 +2320,6 @@ void App::DoCommand(uint32_t id)
     case IDC_UNDO: UndoAdjust(); break;
     case IDC_REDO: RedoAdjust(); break;
     case IDC_CLEAR_ADJUST: ClearAdjust(); break;
-    case IDC_SAVE: SaveAs(); break;
-    case IDC_OPEN: OpenDialog(); break;
     case IDC_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
     case IDC_SELECT_ALL:
         if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); }
@@ -2268,16 +2329,6 @@ void App::DoCommand(uint32_t id)
         Invalidate();
         break;
     case IDC_DELETE: DeleteCurrent(); break;
-    case IDC_RELOAD:
-        if (!currentPath_.empty()) {
-            StopAnimation();
-            for (uint32_t p = 0; p < std::max(pageCount_, 1u); ++p) loader_.Evict(PageSource(currentPath_, p));
-            shown_.reset();
-            loader_.Request({CurrentSource()});
-            StartDirScan(currentPath_);
-            Toast(L"Reloading", 700);
-        }
-        break;
     case IDC_CANCEL:
         if (showHelp_) showHelp_ = false;
         else if (hasRoi_) hasRoi_ = false;
@@ -2388,6 +2439,11 @@ void App::BuildWindowMenu()
     // Every item is a command whose keys deneb_keys.ini names ([section] item=keys); the menu shows the first one.
     static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background";
     std::vector<KeyCommand> cmds;
+    // Open, Reload and Save were keys of [Instance] before the File menu: their keys move here.
+    cmds.push_back({IDM_OPEN, L"File", L"&Load ...", L"^O", L"Instance", L"Open"});
+    cmds.push_back({IDM_RELOAD, L"File", L"&Reload", L"F5", L"Instance", L"Reload"});
+    cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
+    cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
@@ -2431,6 +2487,12 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_GPU_DECODE);
     item(configMenu_, IDM_CONFIRM_DELETE);
+    fileMenu_ = CreatePopupMenu();
+    item(fileMenu_, IDM_OPEN);
+    item(fileMenu_, IDM_RELOAD);
+    AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
+    item(fileMenu_, IDM_SAVE);
+    item(fileMenu_, IDM_SAVE_AS);
     viewMenu_ = CreatePopupMenu();
     item(viewMenu_, IDM_FIT);
     item(viewMenu_, IDM_RESET_ZOOM);
@@ -2442,6 +2504,8 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_FLIP_H);
     item(viewMenu_, IDM_FLIP_V);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
+    // F&ile: F is Con&fig's already, and the menu's own items hold R, M, S, N, X and C.
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"F&ile");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
@@ -2469,6 +2533,11 @@ void App::SyncWindowMenu()
     // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
     const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
     EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
+    // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
+    const bool saveable = image_ && !image_->IsPreview();
+    EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
 }
 
 bool App::OnWindowMenu(UINT id)
@@ -2482,6 +2551,10 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_CONFIRM_DELETE) SetConfirmDelete(!settings_.confirmDelete);
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
+    else if (id == IDM_OPEN) OpenDialog();
+    else if (id == IDM_RELOAD) Reload();
+    else if (id == IDM_SAVE) Save();
+    else if (id == IDM_SAVE_AS) SaveAs();
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
     else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();

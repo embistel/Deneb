@@ -148,6 +148,13 @@ void Keymap::Load(std::vector<KeyCommand> commands)
         std::wstring keys;
         if (wcscmp(buf, kMissing) == 0) {
             keys = c.defaults;
+            if (!c.wasItem.empty()) {
+                GetPrivateProfileStringW(c.wasSection.c_str(), c.wasItem.c_str(), kMissing, buf, DWORD(std::size(buf)), path.c_str());
+                if (wcscmp(buf, kMissing) != 0) {
+                    keys = buf;
+                    WritePrivateProfileStringW(c.wasSection.c_str(), c.wasItem.c_str(), nullptr, path.c_str());
+                }
+            }
             WritePrivateProfileStringW(c.section.c_str(), name.c_str(), keys.c_str(), path.c_str());
         } else {
             keys = buf;

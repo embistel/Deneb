@@ -141,8 +141,10 @@ private:
     void CopySelection();
     void CropToSelection();
     void UndoCrop();
+    void Save();
     void SaveAs();
     void OpenDialog();
+    void Reload();
     void DeleteCurrent();
     void ToggleFullscreen();
     void Toast(const std::wstring& text, double ms = 1800);
@@ -230,7 +232,7 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU viewMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool panning_ = false, selecting_ = false;
     // --log: the frames of one drag of the view (how many, the longest time between two, the mouse moves behind them)

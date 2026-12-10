@@ -21,7 +21,9 @@
 | P | Play / pause: an animation, or the pages of a multi-page TIFF (one every 0.1 s) |
 | . / , and Ctrl+PageDown / Ctrl+PageUp | Next / previous frame of an animation or page of a multi-page TIFF (pauses playing) |
 | Ctrl+Home / Ctrl+End | First / last frame or page |
-| Ctrl+C / Ctrl+X / Ctrl+Z / Ctrl+S | Copy ROI / crop / undo (crop or adjustment) / save. Copy and save include tone and colour adjustments |
+| Ctrl+C / Ctrl+X / Ctrl+Z | Copy ROI / crop / undo (crop or adjustment). Copy includes tone and colour adjustments and the rotation |
+| Ctrl+S | Save: the crop, tone and colour adjustments and rotation go into the open file itself, after a question (Save / Save as ... / Cancel; Enter alone cancels). Save as opens instead when nothing has changed, a ROI is selected, the TIFF has several pages, or the file cannot be written in place (Deneb writes PNG, TIFF and JPH, and a JPEG only as its own blocks: not when adjusted) |
+| Ctrl+Shift+S | Save as: the ROI or the image as PNG, TIFF or JPH, or a JPEG as a lossless crop; adjustments and rotation included |
 | B (held) + mouse | Brightness (up/down) and contrast (left/right): of the ROI when there is one, else of the image. A thin white square about half the window size stands in the middle with the cursor at its centre: the ruler along its bottom edge is the contrast, the one along its left edge the brightness, and the values sit at the cursor. Release `B` to keep them; Esc while held cancels the movement |
 | N (held) + mouse | Colour balance — colour temperature (up warm / down cool) and saturation (right vivid / left desaturated to B&W), using the same square and rulers (`T` left, `S` bottom; RGB images). Release `N` to keep; Esc while held cancels |
 | Ctrl+Y / Ctrl+R | Redo / clear every tone and colour adjustment of the image |
@@ -31,7 +33,7 @@
 | I / Tab / F1 | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Clear ROI → leave full screen → quit |
-| Alt+Space, title-bar icon | Window menu: View (fit, reset zoom, 100%, full screen, rotate, flip), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
+| Alt+Space, title-bar icon | Window menu: File (load, reload, save, save as), View (fit, reset zoom, 100%, full screen, rotate, flip), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
@@ -42,6 +44,9 @@ Settings changed in Config, or with the same keys, are saved at once in `%APPDAT
 Every key in the window menu, and the other keys too, can be changed in **`deneb_keys.ini`**. It is created on the first launch next to `Deneb.ini`: `%APPDATA%\Deneb\deneb_keys.ini`, or next to `Deneb.exe` when `Deneb.ini` or `deneb_keys.ini` is there (portable use). Open it in Notepad, edit, and restart Deneb. Delete the file to get the defaults back; a line you delete is added again with its default key.
 
 ```ini
+[File]
+Save=^S
+
 [View]
 Fit to window=F
 Full screen=F11, Enter
@@ -51,10 +56,9 @@ Pixel grid=G
 
 [Instance]
 Next image=PageDown, Right, Space
-Save=^S
 ```
 
-- A **section** is a menu: `[View]`, `[Config]`, `[Config/Background]` (a submenu of Config), `[Menu]` (Help and About). **`[Instance]`** holds the keys that are in no menu: moving between images, zoom steps, channels, copy, save and so on.
+- A **section** is a menu: `[File]`, `[View]`, `[Config]`, `[Config/Background]` (a submenu of Config), `[Menu]` (Help and About). **`[Instance]`** holds the keys that are in no menu: moving between images, zoom steps, channels, copy, crop and so on. Open, Reload and Save were `[Instance]` items before the File menu: their keys move to `[File]` (as Load ..., Reload and Save) on the first launch.
 - A **line** is `item name = key, key ...`. The item name is the menu text as it is written in the file. Give several keys separated by commas; leave the value empty for no key.
 - Put **`^`** (Ctrl), **`+`** (Shift) or **`!`** (Alt) in front of a key, no spaces: `^S` is Ctrl+S, `^+C` Ctrl+Shift+C, `+C` Shift+C, `!Enter` Alt+Enter.
 - A key given to two items goes to the one that comes first in the file; the other gets nothing. The menu shows the first key of an item.

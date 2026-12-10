@@ -16,6 +16,9 @@ struct KeyCommand {
     std::wstring section;  // the .ini section
     std::wstring label;    // as the menu shows it, '&' marks the mnemonic; the .ini names the item without it
     std::wstring defaults; // default keys, "F11, Enter"
+    // Where the item was in an earlier version ([wasSection] wasItem=...): the first time it is missing from its own
+    // section, the keys written there move here, and that line goes.
+    std::wstring wasSection = {}, wasItem = {};
 };
 
 class Keymap {
