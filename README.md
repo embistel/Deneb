@@ -13,6 +13,8 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 
 ![Brightness/contrast (B) and colour balance (N) adjusted live with the mouse](docs/images/adjust.webp)
 
+![Colour on an Art Nouveau portrait: brightness/contrast (B), saturation/temperature (N), an S-curve over the histogram (C), auto colour and its curve (T), and the face alone warmed in a selection](docs/images/color.webp)
+
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available

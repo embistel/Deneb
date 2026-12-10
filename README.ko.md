@@ -13,6 +13,8 @@
 
 ![B 키 밝기·대비와 N 키 컬러 밸런스(채도·색온도) 실시간 보정](docs/images/adjust.webp)
 
+![아르누보 초상화 색 보정: 밝기·대비(B), 채도·색온도(N), 히스토그램 위 S 커브(C), 자동 색상과 그 커브(T), 선택 영역의 얼굴만 따뜻하게](docs/images/color.webp)
+
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
