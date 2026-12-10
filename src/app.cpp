@@ -240,6 +240,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     showInfo_ = settings_.info;
     showStatus_ = settings_.statusPanel;
     background_ = settings_.background;
+    if (!shot_.background.empty()) ParseBackground(shot_.background, background_);
     wheelStep_ = settings_.wheelStep;
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway

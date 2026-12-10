@@ -61,8 +61,9 @@ struct alignas(16) Constants {
     float clipLo, clipHi;  // clipping warning (flags 21, 22): native, an integer image's half a step inside
     float clipLoColor[4];
     float clipHiColor[4];
+    float backColor[4];    // flag 23: the window's background colour, sRGB
 };
-static_assert(sizeof(Constants) == 288, "constant buffer layout must match image.hlsl");
+static_assert(sizeof(Constants) == 304, "constant buffer layout must match image.hlsl");
 
 // b0 of adjust_cs.hlsl (b1 is the same AdjustConstants the image shader draws with).
 struct alignas(16) ApplyConstants {
@@ -800,6 +801,7 @@ bool Renderer::SetHdrOutput(bool on)
 
 void Renderer::BeginFrame(float r, float g, float b)
 {
+    backSrgb_[0] = r, backSrgb_[1] = g, backSrgb_[2] = b;
     if (output_.hdr) {  // scRGB: the sRGB background colour at the SDR white level
         const float k = output_.sdrWhiteNits / kScRgbUnit;
         r = SrgbToLinear(r) * k;
@@ -945,6 +947,10 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     }
     c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u | OrientationBits(orient) << 16 |
               (v.colorMap & 3u) << 19;
+    if (img.alphaOnBackground) {  // a drawing: on the window's background, as on a page
+        c.flags |= 1u << 23;
+        std::memcpy(c.backColor, backSrgb_, sizeof(backSrgb_));
+    }
     // Clipping warning: of a gray image or one channel shown alone, as the colour map (never of RGB).
     if (img.srcChannels <= 2 || v.channelMode != 0) {
         const float half = img.type == PixelType::F32 ? 0.0f : 0.5f;  // 250 is 249.999 after the texture's UNORM

@@ -128,6 +128,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--copy") { shot.copy = true; continue; }
         if (a == L"--gdi") { shot.gdi = true; continue; }
         if (a == L"--filter") { shot.filter = next(); continue; }
+        if (a == L"--background") { shot.background = next(); continue; }
         if (a == L"--grid") { shot.grid = next(); continue; }
         if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
         if (a == L"--gpu-codec") { shot.gpuCodec = next(); continue; }

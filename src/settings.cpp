@@ -149,6 +149,14 @@ bool ParseFilter(const std::wstring& name, ZoomFilter& out)
     return true;
 }
 
+bool ParseBackground(const std::wstring& name, Background& out)
+{
+    uint32_t i;
+    if (!Lookup(kBackgroundNames, Trim(name), i)) return false;
+    out = Background(i);
+    return true;
+}
+
 const wchar_t* FilterLabel(ZoomFilter f)
 {
     static const wchar_t* const labels[] = {L"Nearest neighbour", L"Linear", L"Catmull-Rom (sharp)", L"Mitchell-Netravali (soft)", L"Lanczos (sharpest)"};

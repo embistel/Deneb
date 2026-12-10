@@ -31,6 +31,8 @@ Formats are detected from the file signature, not the extension (SVG, which has 
 An SVG has no pixels of its own, so Deneb draws it once when it is opened: scaled up to fill a 3840 x 2160 box, or
 at its own size when that is larger (up to 8192 px a side). The info panel (`I`) gives the document's size and
 the scale it was drawn at (`1000 x 522 at 3.84x`). Zooming in magnifies those pixels; the document is not drawn again.
+Where the drawing is transparent the background colour (Config > Background) shows, as a page would, not the
+checkerboard that stands for the transparency of a picture; a saved PNG keeps the transparency.
 Shapes, gradients, patterns, clip paths, masks, markers, `<use>`, CSS in `<style>` and embedded (`data:`) images
 are drawn; filters, animation and scripts are not. Text uses the installed fonts the document names (found through
 DirectWrite: per-user fonts and localized family names too), bold and italic faces included, and the font of

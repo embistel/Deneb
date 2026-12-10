@@ -34,7 +34,8 @@ cbuffer CB : register(b0)
                            // tile is not always on the GPU: the kernel then stops at that edge instead);
                            // bits 16..18: the view's orientation (OrientationBits: see ScreenToImageDir);
                            // bits 19..20: false colour of a gray view, 0 none, 1 viridis, 2 inferno (ColorMap);
-                           // bit 21 / 22: clipping warning at or above gClipHi / at or below gClipLo (a gray view)
+                           // bit 21 / 22: clipping warning at or above gClipHi / at or below gClipLo (a gray view);
+                           // bit 23: alpha over gBackColor instead of the checkerboard (Image::alphaOnBackground)
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
     float  gTextHeight;    // glyph height (px)
@@ -67,6 +68,7 @@ cbuffer CB : register(b0)
     float  gClipHi;
     float4 gClipLoColor;
     float4 gClipHiColor;
+    float4 gBackColor;     // flag 23: the window's background colour (sRGB)
 };
 
 Texture2D<float4> gTex    : register(t0);
@@ -389,7 +391,8 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
     if ((gFlags & 8) && alpha < 1) {
         uint2 q = (uint2)(pos.xy / 8);
         float chk = ((q.x + q.y) & 1) ? 0.24 : 0.17;
-        col = lerp(ToOut(float3(chk, chk, chk)), col, alpha);
+        float3 under = (gFlags & (1u << 23)) ? gBackColor.rgb : float3(chk, chk, chk);
+        col = lerp(ToOut(under), col, alpha);
     }
     // Clipping warning of a gray view (the CPU sets the flags only for a gray image or one channel shown alone):
     // painted over whatever the pixel is, before the grid and the digits, which keep their contrast on it.

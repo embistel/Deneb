@@ -231,6 +231,26 @@ void RenderRow(const uint8_t* row, const int32_t* xs, int width, uint32_t* dst, 
 }
 #pragma float_control(pop)
 
+// A row of a drawing (Image::alphaOnBackground, 8-bit RGBA): over the background colour, as the GPU draws it. One
+// pixel at a time: only an SVG comes here.
+void RenderRowOnBackground(const uint8_t* row, const int32_t* xs, int width, uint32_t* dst, uint32_t background, const float lo[4],
+    const float inv[4])
+{
+    const uint32_t back[3] = {(background >> 16) & 0xFF, (background >> 8) & 0xFF, background & 0xFF};
+    for (int x = 0; x < width; ++x) {
+        const int32_t sx = xs[x];
+        const uint8_t* p = sx < 0 ? nullptr : row + size_t(sx) * 4;
+        const uint32_t a = p ? p[3] : 0;
+        if (a == 0) { dst[x] = background; continue; }
+        uint32_t c[3];
+        for (int i = 0; i < 3; ++i) {
+            c[i] = Map255Scalar(float(p[i]), lo[i], inv[i]);
+            if (a != 255) c[i] = (c[i] * a + back[i] * (255 - a) + 127) / 255;
+        }
+        dst[x] = 0xFF000000u | (c[0] << 16) | (c[1] << 8) | c[2];
+    }
+}
+
 template <typename T>
 void DispatchRow(const Image& img, const uint8_t* row, const int32_t* xs, int width, uint32_t* dst,
     uint32_t background, bool gray, uint32_t grayCh, int lutChannel, const float lo[4], const float inv[4], bool safeGather)
@@ -275,6 +295,7 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
     const uint32_t grayCh = v.channelMode == 0 ? 0 : std::min<uint32_t>(v.channelMode - 1, ch - 1);
     const int lutChannel = v.channelMode == 0 ? 0 : int(v.channelMode - 1);
     const int32_t* xsPtr = xs.data();
+    const bool onBackground = img.alphaOnBackground && v.channelMode == 0 && img.type == PixelType::U8 && img.srcChannels == 4;
 
     ParallelRange(size_t(height), 16, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y) {
@@ -282,6 +303,7 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
             uint32_t* dst = out.data() + y * size_t(width);
             if (sy < 0) { FillRow(dst, width, background); continue; }
             const uint8_t* row = img.Row(uint32_t(sy));
+            if (onBackground) { RenderRowOnBackground(row, xsPtr, width, dst, background, v.lo, inv); continue; }
             const bool safe = SafeWordGather(img, uint32_t(sy));
             switch (img.type) {
             case PixelType::U8:  DispatchRow<uint8_t>(img, row, xsPtr, width, dst, background, gray, grayCh, lutChannel, v.lo, inv, safe); break;

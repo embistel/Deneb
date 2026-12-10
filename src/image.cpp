@@ -245,6 +245,7 @@ ImagePtr OrientedImage(const Image& src, int o)
     out->channels = src.channels;
     out->isGray = src.isGray;
     out->color = src.color;
+    out->alphaOnBackground = src.alphaOnBackground;
     out->pixels.Resize(out->TotalBytes());
     out->format = src.format;
     out->details = src.details;
@@ -319,6 +320,7 @@ ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_
     out->channels = src.channels;
     out->isGray = src.isGray;
     out->color = src.color;
+    out->alphaOnBackground = src.alphaOnBackground;
     out->pixels.Resize(out->TotalBytes());
     out->format = src.format;
     out->details = Format("crop %ux%u at (%u, %u)", w, h, x, y);

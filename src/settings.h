@@ -35,6 +35,7 @@ struct Settings {
 std::wstring ExternalEditor();
 
 bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
+bool ParseBackground(const std::wstring& name, Background& out);  // dark, black, gray, white
 const wchar_t* FilterLabel(ZoomFilter f);                     // menus and toasts
 const wchar_t* BackgroundLabel(Background b);
 uint32_t BackgroundColor(Background b);                       // 0xFFRRGGBB

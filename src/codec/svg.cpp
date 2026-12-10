@@ -360,6 +360,7 @@ bool DecodeSvg(const uint8_t* data, size_t size, uint32_t fit, Image& out, std::
         lunasvg::Bitmap target(out.pixels.data(), int(pw), int(ph), int(out.RowBytes()));
         doc->render(target, lunasvg::Matrix(float(scale), 0, 0, float(scale), float(-x * scale), float(-y * scale)));
         ToStraightRgba(out);
+        out.alphaOnBackground = true;
         out.decoder = "lunasvg";
         out.details = Format("%.6g x %.6g at %.3gx", w, h, scale);
         return true;

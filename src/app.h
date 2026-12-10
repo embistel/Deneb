@@ -28,6 +28,7 @@ struct ShotOptions {
     bool autoLevels = false, info = false, help = false, copy = false;
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
+    std::wstring background;   // --background dark|black|gray|white
     std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run

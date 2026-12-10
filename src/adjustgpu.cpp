@@ -40,6 +40,7 @@ ImagePtr BakedHostImage(Renderer* renderer, BakedImage& baked, const Image& like
     auto img = std::make_shared<Image>();
     if (!renderer->ReadPlanes(baked.planes, *img, err)) return nullptr;
     img->color = like.color;
+    img->alphaOnBackground = like.alphaOnBackground;
     img->format = like.format;
     img->details = like.details;
     img->decoder = like.decoder;
