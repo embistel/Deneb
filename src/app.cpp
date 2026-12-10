@@ -1823,7 +1823,8 @@ void App::OpenExternal()
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     const bool unsaved = original_ || HasAdjustment() || view_.orientation != 1;
-    Toast(L"Opened in " + program + (unsaved ? L" (as saved: the edits here are not in it)" : L""), unsaved ? 2800 : 1500);
+    // Long enough to be seen: an editor can take many seconds to show its window (GIMP loads fonts and plug-ins).
+    Toast(L"Starting " + program + L" \u2026" + (unsaved ? L" (as saved: the edits here are not in it)" : L""), 3000);
 }
 
 // Delete: the file on screen goes to the Recycle Bin and the next one comes up. The question before it can be

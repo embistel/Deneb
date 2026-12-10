@@ -4,8 +4,8 @@
 1 RT_MANIFEST "setup.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,5,4,0
- PRODUCTVERSION 1,5,4,0
+ FILEVERSION 1,5,5,0
+ PRODUCTVERSION 1,5,5,0
  FILEFLAGSMASK 0x3fL
  FILEOS 0x40004L
  FILETYPE 0x1L
@@ -16,9 +16,9 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Luciora"
             VALUE "FileDescription", "Deneb image viewer setup"
-            VALUE "FileVersion", "1.5.4"
+            VALUE "FileVersion", "1.5.5"
             VALUE "ProductName", "Deneb"
-            VALUE "ProductVersion", "1.5.4"
+            VALUE "ProductVersion", "1.5.5"
         END
     END
     BLOCK "VarFileInfo"
