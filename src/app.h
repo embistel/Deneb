@@ -233,6 +233,8 @@ private:
     HMENU viewMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool panning_ = false, selecting_ = false;
+    // --log: the frames of one drag of the view (how many, the longest time between two, the mouse moves behind them)
+    struct PanLog { double start = 0, last = 0, maxGap = 0; unsigned frames = 0, moves = 0; } panLog_;
     POINT dragStart_{};
     double dragOriginX_ = 0, dragOriginY_ = 0;
     bool hasRoi_ = false;

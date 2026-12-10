@@ -1092,7 +1092,11 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         if (missing.empty()) {
             const size_t pb = size_t(gpu.channels) * BytesPerSample(gpu.type);
             const uint64_t tileBytes = uint64_t(gpu.tileSize) * gpu.tileSize * pb;
-            keepBudget = std::max(keepBudget, gpu.pinnedBytes + uint64_t(ring.c1 - ring.c0) * (ring.r1 - ring.r0) * tileBytes);
+            // Beyond screen + ring, one more row and column are kept (the ones a pan has just left): without them a
+            // drag back and forth over a tile edge dropped a column of tiles and sent it again at every crossing
+            // (#9: 0.8 GB of tiles in a 6 s drag in a 2800x1700 window, where screen + ring is more than the budget).
+            const uint64_t ringW = ring.c1 - ring.c0, ringH = ring.r1 - ring.r0;
+            keepBudget = std::max(keepBudget, gpu.pinnedBytes + (ringW * ringH + ringW + ringH + 1) * tileBytes);
             std::vector<std::pair<double, size_t>> ringOrder;
             for (uint32_t y = ring.r0; y < ring.r1; ++y)
                 for (uint32_t x = ring.c0; x < ring.c1; ++x) {

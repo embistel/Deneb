@@ -2176,6 +2176,12 @@ void App::Render()
         TerminateProcess(GetCurrentProcess(), 0);
     }
     renderer_.Present();
+    if (panning_ && panLog_.start) {
+        const double now = NowMs();
+        panLog_.maxGap = std::max(panLog_.maxGap, now - panLog_.last);
+        panLog_.last = now;
+        ++panLog_.frames;
+    }
     if (frameStart) {
         // Present waits for the display to take the frame before: up to one refresh of it is no delay.
         const double now = NowMs();
@@ -2702,6 +2708,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             hasRoi_ = false;
         } else {
             panning_ = true;
+            if (LogEnabled()) { panLog_ = {}; panLog_.start = panLog_.last = NowMs(); }
             dragOriginX_ = view_.originX;
             dragOriginY_ = view_.originY;
         }
@@ -2713,6 +2720,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (Adjusting()) {
             MoveAdjust(x, y);
         } else if (panning_) {
+            ++panLog_.moves;
             view_.originX = dragOriginX_ + (x - dragStart_.x);
             view_.originY = dragOriginY_ + (y - dragStart_.y);
             ClampView();
@@ -2742,6 +2750,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_RBUTTONUP:
         if (Adjusting()) return 0;
         if (panning_ || selecting_) {
+            if (panning_ && panLog_.start) {
+                const double ms = NowMs() - panLog_.start;
+                Log("pan: %u frames in %.0f ms (%.1f a second), longest %.1f ms between two, %u mouse moves (%.0f a second)", panLog_.frames, ms,
+                    panLog_.frames * 1000.0 / std::max(ms, 1.0), panLog_.maxGap, panLog_.moves, panLog_.moves * 1000.0 / std::max(ms, 1.0));
+                panLog_ = {};
+            }
             panning_ = selecting_ = false;
             ReleaseCapture();
             Invalidate();
