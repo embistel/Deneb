@@ -1,4 +1,4 @@
-// Bakes tone (brightness / contrast) and colour balance (saturation / temperature) in for saving: reads the
+// Bakes the adjustment (curves, tone, light, colour: adjust.hlsl) in for saving: reads the
 // full-resolution texture of one tile and writes the adjusted samples of a rectangle of the image, one dispatch per
 // tile. The output is planar, one buffer per channel (gray, gray + alpha, RGB, RGBA: what nvJPEG2000 takes as it
 // is), rows padded to 4 bytes. A thread writes whole uints only (4 bytes x samples per thread), so no two threads
@@ -44,11 +44,7 @@ void CSAdjust(uint3 gid : SV_GroupID, uint3 tid : SV_GROUPThreadID)
             if (isRgb) {
                 outv.rgb = AdjustColor(raw.rgb, pos);
             } else {
-                float4 bc;
-                float3 temp;
-                uint block;
-                AdjustAt(pos, bc, temp, block);
-                outv.r = AdjustValue(raw.r, bc.x, bc.y, block);
+                outv.r = AdjustValue(raw.r, AdjustAt(pos));
             }
             const uint shift = k * 8 * bytes;
             if (gAdjInteger) {

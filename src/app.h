@@ -36,15 +36,15 @@ struct ShotOptions {
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
     int crop[4] = {};        // --crop x,y,w,h: crop to this part of the file first (the other options speak of the crop)
-    bool hasAdjust = false;    // --adjust B,C[,S,T] or --color S,T: of the image, or of the --roi selection
-    int adjust[4] = {0, 0, 0, 0};
-    std::vector<std::wstring> roiAdjusts;  // --roi-adjust x0,y0,x1,y1:B,C[,S,T] (any number)
+    // The adjustment of the image, or of the --roi selection: --adjust B,C  --light H,S  --rgb R,G,B  --hue H,S
+    bool hasAdjust = false;
+    Adjust adjust;
+    std::vector<std::wstring> roiAdjusts;  // --roi-adjust x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT] (any number)
     std::vector<std::wstring> roiCurves;   // --roi-curve x0,y0,x1,y1:m|r|g|b:x,y;... (any number; the rectangle of an
                                            // earlier --roi-adjust / --roi-curve: of that region)
-    bool adjustOverlay = false;            // --adjust-overlay / --color-overlay [roi]: the B/N-key overlay in the shot
-    bool colorOverlay = false;             // true: N-key (S/T) overlay, false: B-key (C/B) overlay
-    bool adjustOverlayRegion = false;
-    int adjustStart[4] = {0, 0, 0, 0};     // --adjust-start B,C[,S,T] / --color-start S,T: the values the gesture began with
+    std::wstring tool;                     // --tool b|h|j|u|c: that panel open (and the icon bar) in the shot
+    std::wstring toolHover;                // --tool-hover b|h|j|u|c: the cursor on that icon (its label shows)
+    bool noToolBar = false;                // --tool-bar off: as with Adjust > View adjust tools off (panels only)
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
@@ -52,13 +52,11 @@ struct ShotOptions {
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno: View > Colour map
-    bool colorBar = false;     // --color-bar: View > Display colour map
+    bool colorBar = false;     // --color-bar: View > Colour map > Display colour map
     bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
     double clipHigh = 0, clipLow = 0;
     std::wstring curves[4];    // --curve / --curve-r / --curve-g / --curve-b x,y;x,y;...: the file's curves
     bool autoColor = false;    // --auto-color: as T (with --roi: of that region)
-    bool curveOverlay = false; // --curve-overlay: the C-key overlay in the shot (of the channel --channel shows; with
-                               // --roi, of that region, as C with a selection)
 };
 
 class App {
@@ -155,7 +153,7 @@ private:
     void SetColorMap(uint32_t m);
     bool GrayView() const;     // a gray image, or one channel shown alone: what a colour map and the bar are for
     bool ColorMapped() const;  // a colour map on, over what is on screen
-    // View > Display colour map: the bar, and its marks (the clipping warning; 0 low, 1 high).
+    // View > Colour map > Display colour map: the bar, and its marks (the clipping warning; 0 low, 1 high).
     void SetColorBar(bool on);
     bool ColorBarRect(D2D1_RECT_F& bar) const;
     void ColorBarMarks(const D2D1_RECT_F& bar, float arrowY[2], float labelY[2]) const;
@@ -177,39 +175,56 @@ private:
     void OnKey(WPARAM vk);
     void DoCommand(uint32_t id);  // a key that is not in a menu
 
-    // Tone (B held + mouse: brightness/contrast) and colour balance (N held + mouse: temperature/saturation):
-    // kept per file for this session, drawn by the image shader and baked in when the file is saved.
-    enum class AdjustMode { None, Tone, Color, Curve };
+    // Adjustments: kept per file for this session, drawn by the image shader and baked in when the file is saved.
+    // Each tool is a panel (the icon bar on the right, its key, or Alt+Space > Adjust opens and closes it; another
+    // takes its place): Tone (B) brightness / contrast and Light (H) highlights / shadows on a square, Rgb (J) the
+    // R G B balance on a hexagon, Hue (U) hue / saturation on a circle, Curve (C) the curves. A press in the panel
+    // and its drag set the values where the cursor is (one undo step); elsewhere the mouse does what it always does.
+    enum class Tool { None, Tone, Light, Rgb, Hue, Curve };
+    static constexpr int kToolCount = 5;  // Tone .. Curve: the icons, top to bottom
     struct FileAdjust { AdjustSet set; AdjustHistory history; };
     const FileAdjust* AdjustOf(const std::wstring& path) const;
     FileAdjust* AdjustOf(const std::wstring& path);
     std::wstring ShownPath() const { return shown_ ? shown_->path : CurrentSource(); }  // the source on screen
     uint32_t SourceWidth() const { return original_ ? original_->width : image_ ? image_->FullWidth() : 0; }  // uncropped file
     uint32_t SourceHeight() const { return original_ ? original_->height : image_ ? image_->FullHeight() : 0; }
-    bool Adjusting() const { return adjustMode_ != AdjustMode::None; }
-    // The square of the B/N gesture: half the window's smaller side, in the middle of the window.
-    RECT AdjustSquare() const;
-    void StartAdjust(AdjustMode mode);
-    void MoveAdjust(int x, int y);
-    void EndAdjust(bool cancel);
-    // The region a gesture adjusts while there is a selection: the adjusted region under the selection's centre,
+    bool ToolsShown() const;    // the panels and the regions' outlines can be drawn
+    bool ToolBarShown() const;  // and the icons too (Adjust > View adjust tools)
+    D2D1_RECT_F ToolBarRect() const;      // the icon bar, top right (client px)
+    D2D1_RECT_F ToolIconRect(int i) const;
+    int ToolIconAt(int x, int y) const;   // the icon under (x, y): 0..kToolCount-1, -1 none
+    D2D1_RECT_F ToolPanelRect() const;    // the open tool's panel, just left of the bar: its title, then the control
+    RECT ToolControlRect() const;         // the control's square (the hexagon and the circle fill it)
+    bool InToolPanel(int x, int y) const;
+    void SetTool(Tool t);                 // t open: closes it; another: in its place
+    bool ToolUsable(Tool t, bool toast);  // J and U need RGB, C a channel that is not alpha (toast: say why not)
+    bool ToolPress(int x, int y, bool right);  // a press in the panel (true: the panel took it)
+    void ToolMove(int x, int y);
+    void ToolRelease(bool cancel);        // end of a drag: one undo step (cancel: Esc, as it was)
+    bool BeginToolEdit();                 // the target of a press (TargetRegion) and its values before it
+    void SetToolValue(double px, double py);  // the open tool's values for the control point (px, py) (client px)
+    bool ToolHandle(double& hx, double& hy) const;  // where the values shown put the handle (client px)
+    // The region a press adjusts while there is a selection: the adjusted region under the selection's centre,
     // which now follows the selection, else a new one, a copy of the image's adjustment and curves (nothing jumps).
     // -1 without a selection, -2 refused (16 regions already; a toast says so).
     int TargetRegion(AdjustSet& set);
-    // Curves (C held): the same square, the histogram under the curve; a left drag adds a point (or takes the one
-    // under the cursor) and moves it, a right-click takes a point away (an end goes back to its corner). Of the
-    // selection's region when there is a selection (as B / N), else of the whole image; the master curve in the
+    int PeekRegion(const AdjustSet& set) const;  // what TargetRegion would take (-1: the image, or a new region)
+    Adjust ShownAdjust() const;           // the values the panel shows: of the target, or of what it would be
+    const Curve* ShownCurves() const;     // the same of the curves (kCurveCount)
+    // Curves (C): the histogram under the curve; a left drag adds a point (or takes the one under the cursor) and
+    // moves it, a right-click takes a point away (an end goes back to its corner). The master curve in the
     // composite view, a channel's own when that channel is shown alone.
-    void StartCurve();
-    void CurveHistogram();               // curveBins_ of the region or image adjusted (GPU, else CPU)
-    Curve* TargetCurves();               // the curves C is editing (kCurveCount): the region's or the image's
-    const Curve* TargetCurves() const;
+    uint32_t CurveChannel() const;
+    void UpdateCurveHistogram();          // curveBins_ of what the curve panel adjusts, when that changed
+    Curve* TargetCurves();                // the curves a drag edits (kCurveCount): the region's or the image's
     bool CurveAt(int x, int y, float& u, float& v) const;  // client px -> curve units (0..1 inside the square)
     int CurvePointAt(int x, int y) const;  // the point under (x, y), -1 none
     void CurvePress(int x, int y, bool right);
     void CurveMove(int x, int y);
     Curve* EditedCurve();
-    void DrawCurveOverlay();
+    void DrawToolBar();
+    void DrawToolPanel();
+    void DrawCurveOverlay(const RECT& square);
     void UndoAdjust();
     void RedoAdjust();
     void ClearAdjust();
@@ -231,6 +246,7 @@ private:
     void SetWheelStep(double step);
     void SetGpuDecode(bool on);
     void SetConfirmDelete(bool on);
+    void SetToolBar(bool on);
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
     void SyncWindowMenu();
@@ -279,9 +295,9 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
-    bool colorBar_ = false;   // View > Display colour map (for the session)
+    bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
     int barDrag_ = -1;        // the mark the left button holds on the bar (0 low, 1 high), -1 none
     int barDragY_ = 0;        // where the press was, and the mark's value then: it moves one value a pixel from there
@@ -306,19 +322,21 @@ private:
     double navStartMs_ = 0;
 
     std::map<std::wstring, FileAdjust> adjusts_;  // files with an adjustment or a history of one
-    AdjustMode adjustMode_ = AdjustMode::None;    // Tone (B): brightness/contrast; Color (N): temperature/saturation
-    int adjustIndex_ = -1;          // region entry being adjusted; -1: the whole image
-    uint32_t curveChannel_ = 0;     // the curve C edits: kCurveMaster, or the channel shown alone (RGB)
+    Tool tool_ = Tool::None;        // the panel open
+    bool toolDrag_ = false;         // the left button holds the panel's control
+    int toolHot_ = -1;              // the icon under the cursor, -1 none
+    double grabX_ = 0, grabY_ = 0;  // the handle's offset from the cursor when the press took it (client px)
+    int adjustIndex_ = -1;          // region entry a press adjusts; -1: the whole image
     int curveDrag_ = -1;            // point being dragged, -1 none
     int curveHot_ = -1;             // point under the cursor
     float curveGrabU_ = 0, curveGrabV_ = 0;  // the dragged point's offset from the cursor (curve units)
-    Curve curveStart_[kCurveCount];  // the edited curves when C went down (C tapped: nothing happened)
+    Curve curveStart_[kCurveCount];  // the target's curves when the press began
     uint32_t curveBins_[768] = {};  // histogram under the curve: gray or R, G, B
+    std::weak_ptr<Image> curveBinsOf_;  // ... of this image
+    int curveBinsRect_[4] = {-1, -1, -1, -1};  // ... and this part of it (-1: all)
     std::unique_ptr<CurveTable> curveTable_;  // the curves of the file on screen as the shaders take them
-    Adjust adjustStart_;            // its values when the gesture began
-    AdjustSet adjustBefore_;        // the set when the gesture began (Esc puts it back)
-    RECT adjustSquare_{};           // the rulers' square while B or N is held (client px)
-    POINT adjustCursor_{};          // where B or N put the cursor: the point of the values it began with (client px)
+    Adjust adjustStart_;            // the target's values when the press began
+    AdjustSet adjustBefore_;        // the set when the press began (Esc puts it back)
     bool cropWasLast_ = false;      // the last thing Ctrl+Z would undo is a crop (else an adjustment)
     std::wstring savedOver_;        // file just saved over: its adjustment is in the pixels once it is shown again
     ImagePtr gdiAdjusted_;          // GdiImage(): made again when the image or its adjustment changes

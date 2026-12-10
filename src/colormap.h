@@ -13,8 +13,8 @@ constexpr uint32_t kColorMapCount = 3;
 const wchar_t* ColorMapLabel(ColorMap m);  // "Gray", "Viridis", "Inferno"
 // The sRGB-encoded colour of v on m, 0..1: between the 256 entries linearly, as the shader has it (Gray: v, v, v).
 void ColorMapRgb(ColorMap m, float v, float rgb[3]);
-// Clipping warning (the marks on View > Display colour map's bar): the sRGB colour a pixel at or above the high
-// mark (high) or at or below the low mark is painted on m, a colour the map itself does not have: red / blue on
+// Clipping warning (the marks on View > Colour map > Display colour map's bar): the sRGB colour a pixel at or above the
+// high mark (high) or at or below the low mark is painted on m, a colour the map itself does not have: red / blue on
 // Gray, red / white on Viridis (it starts blue-purple), green / blue on Inferno (it has red and orange).
 void ClipColor(ColorMap m, bool high, float rgb[3]);
 

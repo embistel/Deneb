@@ -136,43 +136,32 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--hdr-display") { std::wstring v = next(); swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite); continue; }
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
         if (a == L"--crop") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.crop[0], &shot.crop[1], &shot.crop[2], &shot.crop[3]); continue; }
-        if (a == L"--adjust") {
-            std::wstring v = next();
-            int b = 0, c = 0, s = 0, t = 0;
-            const int n = swscanf(v.c_str(), L"%d,%d,%d,%d", &b, &c, &s, &t);
-            if (n >= 2) {
-                shot.hasAdjust = true;
-                shot.adjust[0] = b; shot.adjust[1] = c;
-                if (n >= 4) { shot.adjust[2] = s; shot.adjust[3] = t; }
+        // The adjustment (of the --roi selection when there is one): --adjust B,C (B,C,S,T: saturation and temperature
+        // as earlier versions had them), --light HI,SH, --rgb R,G,B, --hue HUE,SAT, --color S,T (saturation, temperature).
+        if (a == L"--adjust" || a == L"--light" || a == L"--rgb" || a == L"--hue" || a == L"--color") {
+            const std::wstring v = next();
+            int x[4] = {};
+            const int n = swscanf(v.c_str(), L"%d,%d,%d,%d", &x[0], &x[1], &x[2], &x[3]);
+            Adjust& j = shot.adjust;
+            if (a == L"--adjust" && n >= 2) {
+                j.brightness = x[0]; j.contrast = x[1];
+                if (n >= 4) { j.saturation = x[2]; SetTemperature(j, x[3]); }
+            } else if (a == L"--light" && n == 2) {
+                j.highlights = x[0]; j.shadows = x[1];
+            } else if (a == L"--rgb" && n == 3) {
+                j.red = x[0]; j.green = x[1]; j.blue = x[2];
+            } else if (a == L"--hue" && n == 2) {
+                j.hue = x[0]; j.saturation = x[1];
+            } else if (a == L"--color" && n == 2) {
+                j.saturation = x[0]; SetTemperature(j, x[1]);
+            } else {
+                continue;
             }
-            continue;
-        }
-        if (a == L"--color") {
-            std::wstring v = next();
-            int s = 0, t = 0;
-            if (swscanf(v.c_str(), L"%d,%d", &s, &t) == 2) {
-                shot.hasAdjust = true;
-                shot.adjust[2] = s; shot.adjust[3] = t;
-            }
+            shot.hasAdjust = true;
             continue;
         }
         if (a == L"--roi-adjust") { shot.roiAdjusts.push_back(next()); continue; }
         if (a == L"--roi-curve") { shot.roiCurves.push_back(next()); continue; }
-        if (a == L"--adjust-start") {
-            std::wstring v = next();
-            int b = 0, c = 0, s = 0, t = 0;
-            const int n = swscanf(v.c_str(), L"%d,%d,%d,%d", &b, &c, &s, &t);
-            if (n >= 2) {
-                shot.adjustStart[0] = b; shot.adjustStart[1] = c;
-                if (n >= 4) { shot.adjustStart[2] = s; shot.adjustStart[3] = t; }
-            }
-            continue;
-        }
-        if (a == L"--color-start") {
-            std::wstring v = next();
-            swscanf(v.c_str(), L"%d,%d", &shot.adjustStart[2], &shot.adjustStart[3]);
-            continue;
-        }
         if (a == L"--save-as") { shot.saveAs = next(); continue; }
         if (a == L"--page") { shot.page = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--orient") { shot.orient = _wtoi(next().c_str()); continue; }
@@ -186,21 +175,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--curve-r") { shot.curves[1] = next(); continue; }
         if (a == L"--curve-g") { shot.curves[2] = next(); continue; }
         if (a == L"--curve-b") { shot.curves[3] = next(); continue; }
-        if (a == L"--curve-overlay") { shot.curveOverlay = true; continue; }
+        if (a == L"--tool") { shot.tool = next(); continue; }
+        if (a == L"--tool-hover") { shot.toolHover = next(); continue; }
+        if (a == L"--tool-bar") { shot.noToolBar = next() == L"off"; continue; }
+        if (a == L"--curve-overlay") { shot.tool = L"c"; continue; }  // as earlier versions named it
         if (a == L"--auto-color") { shot.autoColor = true; continue; }
         if (a == L"--clip-high") { shot.clipHighOn = true; shot.clipHigh = _wtof(next().c_str()); continue; }
         if (a == L"--clip-low") { shot.clipLowOn = true; shot.clipLow = _wtof(next().c_str()); continue; }
         if (a == L"--no-activate") { shot.noActivate = true; continue; }
-        if (a == L"--adjust-overlay") {
-            shot.adjustOverlay = true;
-            shot.colorOverlay = false;
-            if (i + 1 < argc && argv[i + 1] == L"roi") { shot.adjustOverlayRegion = true; ++i; }
-            continue;
-        }
-        if (a == L"--color-overlay") {
-            shot.adjustOverlay = true;
-            shot.colorOverlay = true;
-            if (i + 1 < argc && argv[i + 1] == L"roi") { shot.adjustOverlayRegion = true; ++i; }
+        if (a == L"--adjust-overlay") {  // as earlier versions named --tool b ("roi" after it: the panel speaks of --roi anyway)
+            shot.tool = L"b";
+            if (i + 1 < argc && argv[i + 1] == L"roi") ++i;
             continue;
         }
         if (!a.empty() && a[0] != L'-' && path.empty()) path = a;

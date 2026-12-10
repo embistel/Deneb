@@ -1,8 +1,8 @@
 #pragma once
-// Non-destructive curves, tone (brightness / contrast) and colour balance (saturation / temperature). The pixels
-// are never touched while adjusting: each file keeps an AdjustSet (curves, a base adjustment plus ordered region
-// adjustments) and the image shader applies it while drawing. Saving bakes it in once, with the compute shader (GPU)
-// or, without one, the CPU reference in adjust.cpp.
+// Non-destructive curves, tone (brightness / contrast), light (highlights / shadows) and colour (R G B balance,
+// hue / saturation). The pixels are never touched while adjusting: each file keeps an AdjustSet (curves, a base
+// adjustment plus ordered region adjustments) and the image shader applies it while drawing. Saving bakes it in
+// once, with the compute shader (GPU) or, without one, the CPU reference in adjust.cpp.
 #include "image.h"
 
 #include <cstdint>
@@ -13,14 +13,26 @@
 namespace deneb {
 
 struct Adjust {
-    int brightness = 0;   // -100..100 (B key, Y axis)
-    int contrast = 0;     // -100..100 (B key, X axis)
-    int saturation = 0;   // -100..100 (N key, X axis)
-    int temperature = 0;  // -100..100 (N key, Y axis)
-    bool IsIdentity() const { return brightness == 0 && contrast == 0 && saturation == 0 && temperature == 0; }
-    bool HasColor() const { return saturation != 0 || temperature != 0; }
+    int brightness = 0;   // -100..100 (B: the square's Y axis)
+    int contrast = 0;     // -100..100 (B: X axis)
+    int highlights = 0;   // -100..100 (H: X axis)
+    int shadows = 0;      // -100..100 (H: Y axis)
+    int red = 0, green = 0, blue = 0;  // -100..100 (J: the hexagon gives three that add up to 0)
+    int hue = 0;          // -180..180 degrees (U: the angle on the circle, clockwise from the top; +120: red -> green)
+    int saturation = 0;   // -100..100 (U: the radius, 0 half way out, -100 the centre, +100 the edge)
+    bool HasTone() const { return brightness != 0 || contrast != 0; }
+    bool HasLight() const { return highlights != 0 || shadows != 0; }
+    bool HasColor() const { return red != 0 || green != 0 || blue != 0 || hue != 0 || saturation != 0; }
+    bool IsIdentity() const { return !HasTone() && !HasLight() && !HasColor(); }
     bool operator==(const Adjust&) const = default;
 };
+// The colour temperature of earlier versions (and of --temperature): as the R G B balance, warm up.
+inline void SetTemperature(Adjust& a, int t)
+{
+    a.red = t;
+    a.green = int(t >= 0 ? (2 * t + 7) / 15 : -((-2 * t + 7) / 15));  // 2/15 of it: the old warm gains
+    a.blue = -t;
+}
 
 // A curve (C key): input 0..1 -> output 0..1 through its points, sorted by x (strictly increasing), joined by a
 // monotone cubic (no overshoot between points). Left of the first point the output is the first point's y, right
@@ -106,52 +118,53 @@ bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount]);
 // ---- the adjustment itself:
 //   0. curves (when there are any): v = sample / nominal;  v = CurveAt(v)   (each RGB channel through its column)
 //   1. tone:  c = (v - 0.5) * gain + 0.5 + b    (gain = 1 + contrast / 100, b = brightness / 200)
-//   2. colour (when hasColor, RGB only):
-//        temperature:  (r, g, b) *= (tempR, tempG, tempB)               (Rec.709 luma-normalised warm/cool gains)
-//        saturation:   luma = (0.2126 * r + 0.7152 * g) + 0.0722 * b;   c = luma + (c - luma) * sat   (sat = 1 + S / 100)
-//   3. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5)
+//   2. light (when hasLight), each channel:  u = clamp(c, 0, 1);  w = 1 - u;
+//        c = c + (((sk * u) * w) * w + ((hk * u) * u) * w)
+//      shadows lift (sk > 0) or sink the dark part, highlights the light part; black and white stay where they
+//      are and the curve never turns back (sk = 2 S / 100 up, S / 100 down; hk = H / 100 up, 2 H / 100 down).
+//   3. colour (when hasColor, RGB only):  (r, g, b) = M (r, g, b), row by row:  r' = (m00 * r + m01 * g) + m02 * b
+//      M = saturation * hue * R G B gains, made in double (MakeColorMatrix):
+//        gains (J):       1 + 0.30 * value / 100 a channel, divided by their Rec.709 luma (gray keeps its level)
+//        hue (U):         the luma-keeping hue rotation of SVG / CSS (feColorMatrix hueRotate) by the hue in degrees
+//        saturation (U):  luma + (c - luma) * (1 + S / 100)
+//   4. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5)
 // Every step is rounded float32 with no fused multiply-add, so the CPU reference, the image shader and the compute
 // shader (all fed from AdjustConstants) give the same bits.
 struct AdjustParams {
     float gain = 1.0f, b = 0.0f;
-    float sat = 1.0f;
-    float tempR = 1.0f, tempG = 1.0f, tempB = 1.0f;
-    bool hasColor = false;
+    float sk = 0.0f, hk = 0.0f;  // light: shadows, highlights
+    float m[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // colour matrix, by rows
+    bool hasLight = false, hasColor = false;
     AdjustParams() = default;
-    AdjustParams(float gain_, float b_, float sat_ = 1.0f, float tempR_ = 1.0f, float tempG_ = 1.0f, float tempB_ = 1.0f,
-                 bool hasColor_ = false)
-        : gain(gain_), b(b_), sat(sat_), tempR(tempR_), tempG(tempG_), tempB(tempB_), hasColor(hasColor_) {}
     explicit AdjustParams(const Adjust& a);
 };
+void MakeColorMatrix(const Adjust& a, float m[9]);  // identity when a has no colour
 
 // Constant buffer b1 of image.hlsl and adjust_cs.hlsl (same layout). Rectangles are displayed-image pixels.
 struct alignas(16) AdjustConstants {
     float nominal = 1.0f;         // Image::NominalMax(): the sample value that maps to full white
     float invNominal = 1.0f;      // 1 / nominal
-    uint32_t roiCount = 0;        // entries of rect / bc / temp in use
+    uint32_t roiCount = 0;        // entries of rect / tone / color in use
     uint32_t integer = 1;         // 1: integer samples, rounded back to codes and clamped to 0..nominal
-    float baseGain = 1.0f;        // base: gain, b, sat, hasColor
-    float baseB = 0.0f;
-    float baseSat = 1.0f;
-    float baseHasColor = 0.0f;
-    float baseTempR = 1.0f;       // base temperature RGB gains + active flag
-    float baseTempG = 1.0f;
-    float baseTempB = 1.0f;
-    float active = 0.0f;          // nonzero: there is something to adjust (the shader skips the math otherwise)
-    float rect[kMaxRoiAdjust][4];  // x0, y0, x1, y1, half-open
-    float bc[kMaxRoiAdjust][4];    // gain, b, sat, hasColor
-    float temp[kMaxRoiAdjust][4];  // tempR, tempG, tempB, the region's curve block + 1 (0: none)
+    float baseTone[4] = {1.0f, 0.0f, 0.0f, 0.0f};  // the image's: gain, b, sk, hk
+    // The image's colour matrix by rows; in the fourth column hasLight, hasColor, and active (nonzero: there is
+    // something to adjust; the shader skips the math otherwise).
+    float baseColor[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
     float curve = 0.0f;           // the image's curve block + 1 (0: none); the blocks are in their own buffer, t10
     float curveBlocks = 0.0f;     // blocks in use: nonzero, the curve table must be bound
     float pad[2] = {};
+    float rect[kMaxRoiAdjust][4];      // x0, y0, x1, y1, half-open
+    float tone[kMaxRoiAdjust][4];      // gain, b, sk, hk
+    float color[kMaxRoiAdjust][3][4];  // the colour matrix by rows; hasLight, hasColor, the curve block + 1 (0: none)
+    float& Active() { return baseColor[2][3]; }
 };
-static_assert(sizeof(AdjustConstants) == 64 + 48 * kMaxRoiAdjust, "constant buffer layout must match adjust.hlsl");
+static_assert(sizeof(AdjustConstants) == 96 + 80 * kMaxRoiAdjust, "constant buffer layout must match adjust.hlsl");
 
-// One sample (native units) through tone only; the CPU twin of AdjustValue() in adjust.hlsl. With curve, through
-// that column of the curve block first.
+// One sample (native units) through tone and light; the CPU twin of AdjustValue() in adjust.hlsl. With curve,
+// through that column of the curve block first.
 float AdjustValue(float sample, const AdjustParams& p, float invNominal, float nominal, bool integer,
                   const CurveBlock* curve = nullptr, uint32_t column = 0);
-// One RGB pixel (native units) through tone + colour balance; the CPU twin of AdjustColor() in adjust.hlsl. With
+// One RGB pixel (native units) through tone, light and colour; the CPU twin of AdjustColor() in adjust.hlsl. With
 // curve, through its R G B columns first.
 void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNominal, float nominal, bool integer,
                const CurveBlock* curve = nullptr);
@@ -159,7 +172,7 @@ void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNom
 // Fills c for the image img as it is shown: a rectangle of the uncropped file that the regions are normalised
 // to, starting at (cropX, cropY): 0 0 when it is not a crop. A reduced preview shows the same part, smaller.
 // Returns 0 when there is nothing to adjust, else the bytes to upload. When the image or a visible region has
-// curves, they get a block each (c.curve, c.temp[i][3], c.curveBlocks) and, with table, the blocks are filled (the
+// curves, they get a block each (c.curve, c.color[i][2][3], c.curveBlocks) and, with table, the blocks are filled (the
 // shaders read them from their own buffer). The blocks follow from set, img and the crop alone: a table filled
 // for the same three still holds.
 size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image& img, uint32_t uncroppedWidth,
@@ -200,10 +213,14 @@ void ApplyAdjust(Image& img, const AdjustSet& set, int cropX = 0, int cropY = 0,
                  uint32_t uncroppedHeight = 0);
 
 std::wstring SignedText(int v);                // "+12", "-5", "0"
-std::wstring AdjustText(const Adjust& a);      // "B+12 C-5", "S+20 T-10", "B+12 C-5 S+20 T-10"
+// What is set, by tool: "B+12 C-5", "Hi-20 Sh+30", "RGB +10 -5 -5", "Hue+30 Sat-10" (one space apart; none: "B0 C0").
+std::wstring AdjustText(const Adjust& a);
 std::wstring CurveText(const Curve curves[kCurveCount]);  // "Curve", "Curve (R B)": the curves there are (channels in brackets), "" none
 std::wstring RoiAdjustText(const RoiAdjust& r);           // "B+12 C-5", "Curve", "B+12 C-5 Curve (R)"
-// "x0,y0,x1,y1:B,C" or "x0,y0,x1,y1:B,C,S,T": a pixel rectangle of a w x h image. False when malformed.
+// Values of the tools in order, comma separated: "B,C" or "B,C,HI,SH,R,G,B,HUE,SAT", the rest 0; four ("B,C,S,T") are
+// saturation and colour temperature as earlier versions had them. False when malformed.
+bool ParseAdjust(const std::wstring& text, Adjust& out);
+// "x0,y0,x1,y1:" and the values as ParseAdjust takes them: a pixel rectangle of a w x h image. False when malformed.
 bool ParseRoiAdjust(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out);
 
 } // namespace deneb

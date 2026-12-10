@@ -1,11 +1,12 @@
 """The colour-adjustment demo of the README (docs/images/color.webp): every frame is a Deneb --shot of
-docs/images/Art_Nouveau_goddess.png, so what it shows is the app itself: B (brightness / contrast), N (saturation /
-temperature), C (a curve over the histogram), T (auto colour, then its curve) and N on a selected region only.
+docs/images/Art_Nouveau_goddess.png, so what it shows is the app itself: the icon bar, then each adjust panel being
+dragged: B (brightness / contrast), H (highlights / shadows), J (RGB balance on the hexagon), U (hue / saturation on the
+wheel), C (a curve over the histogram), T (auto colour, then its curve) and J on a selected region only.
 
     python tools/make_color_demo.py [Deneb.exe] [out.webp]
 
 The status panel is off: each frame is a fresh launch, so its decode time would change from frame to frame (the
-overlays show the values).
+panels show the values).
 """
 import os
 import shutil
@@ -48,36 +49,54 @@ def curve(t):
     return f"0,0;0.25,{lo:.3f};0.75,{hi:.3f};1,1"
 
 
+def rgb(x, y):
+    """The R, G, B values of a point of the J hexagon (circumradius 1, y up): each is 100 x its projection on that
+    channel's direction (R up, G lower right, B lower left), as the panel sets them."""
+    s = 0.8660254037844386
+    return f"{round(100 * y)},{round(100 * (s * x - 0.5 * y))},{round(100 * (-s * x - 0.5 * y))}"
+
+
 def frames():
     """(arguments after the file, milliseconds) of each frame."""
-    f = [([], 1300)]  # as opened
+    bar = ["--tool", "none"]  # the icon bar, no panel open
+    f = [(bar, 1100), (bar + ["--tool-hover", "b"], 700)]  # as opened; the pointer on B's icon: its name and key
     bc = (6, 16)
-    for b, c in path([(0, 0), (4, -6), bc], 10):  # B held: brightness up, contrast up
-        f.append((["--adjust", f"{b},{c}", "--adjust-overlay"], 70))
+    for b, c in path([(0, 0), (4, -6), bc], 10):  # B: brightness up, contrast up
+        f.append((["--tool", "b", "--adjust", f"{b},{c}"], 70))
     f[-1] = (f[-1][0], 500)
-    st = (18, 8)
-    for s, t in path([(0, 0), (20, 30), (28, -22), st], 18):  # N held: saturation up, warmer, cooler, a little warm
-        f.append((["--adjust", f"{bc[0]},{bc[1]},{s},{t}", "--adjust-start", f"{bc[0]},{bc[1]},0,0", "--color-overlay"], 70))
+    tone = ["--adjust", f"{bc[0]},{bc[1]}"]
+    hs = (-25, 30)
+    for h, s in path([(0, 0), (-40, 10), hs], 10):  # H: the highlights down, the shadows up
+        f.append((tone + ["--tool", "h", "--light", f"{h},{s}"], 70))
     f[-1] = (f[-1][0], 500)
-    tone = ["--adjust", f"{bc[0]},{bc[1]},{st[0]},{st[1]}"]
-    f.append((tone, 1000))  # released
-    for i in range(1, 11):  # C held: an S-curve dragged in
-        f.append((tone + ["--curve", curve(ease(i / 10)), "--curve-overlay"], 70))
+    tone += ["--light", f"{hs[0]},{hs[1]}"]
+    # J: toward yellow, toward blue, then a little warm (path() rounds, so the point goes in thousandths)
+    for x, y in path([(0, 0), (300, 100), (-250, -200), (120, 200)], 18):
+        f.append((tone + ["--tool", "j", "--rgb", rgb(x / 1000, y / 1000)], 70))
+    f[-1] = (f[-1][0], 500)
+    tone += ["--rgb", rgb(0.12, 0.2)]
+    for h, s in path([(0, 0), (35, 10), (-25, 20), (0, 18)], 15):  # U: the hues turned and back, a little more vivid
+        f.append((tone + ["--tool", "u", "--hue", f"{h},{s}"], 70))
+    f[-1] = (f[-1][0], 500)
+    tone += ["--hue", "0,18"]
+    f.append((tone + bar, 900))  # closed
+    for i in range(1, 11):  # C: an S-curve dragged in
+        f.append((tone + ["--tool", "c", "--curve", curve(ease(i / 10))], 70))
     f[-1] = (f[-1][0], 600)
-    f.append((tone + ["--curve", curve(1)], 1200))  # released
-    f.append(([], 500))  # Ctrl+R: as opened
-    f.append((["--auto-color"], 1100))  # T
-    f.append((["--auto-color", "--curve-overlay"], 1500))  # C after T: its curve, ready to edit
-    f.append((["--auto-color"], 900))
+    f.append((tone + bar + ["--curve", curve(1)], 1200))  # closed
+    f.append((bar, 500))  # Ctrl+R: as opened
+    f.append((bar + ["--auto-color"], 1100))  # T
+    f.append((["--auto-color", "--tool", "c"], 1500))  # C after T: its curve, ready to edit
+    f.append((bar + ["--auto-color"], 900))
     x0, y0, x1, y1 = FACE
     for i in range(1, 7):  # a right-drag around the face
         t = ease(i / 6)
-        f.append((["--roi", f"{x0},{y0},{round(x0 + (x1 - x0) * t)},{round(y0 + (y1 - y0) * t)}"], 60))
+        f.append((bar + ["--roi", f"{x0},{y0},{round(x0 + (x1 - x0) * t)},{round(y0 + (y1 - y0) * t)}"], 60))
     roi = ["--roi", f"{x0},{y0},{x1},{y1}"]
-    for s, t in path([(0, 0), (22, 28)], 10):  # N held over the selection: the face alone warmer
-        f.append((roi + ["--color", f"{s},{t}", "--color-overlay", "roi"], 70))
+    for x, y in path([(0, 0), (90, 260)], 10):  # J over the selection: the face alone warmer
+        f.append((roi + ["--tool", "j", "--rgb", rgb(x / 1000, y / 1000)], 70))
     f[-1] = (f[-1][0], 500)
-    f.append((roi + ["--color", "22,28"], 1800))
+    f.append((roi + bar + ["--rgb", rgb(0.09, 0.26)], 1800))
     return f
 
 

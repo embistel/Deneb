@@ -836,7 +836,7 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
             noCurve = *adjust;
             noCurve.curve = 0.0f;
             noCurve.curveBlocks = 0.0f;
-            for (float(&t)[4] : noCurve.temp) t[3] = 0.0f;
+            for (float(&c)[3][4] : noCurve.color) c[2][3] = 0.0f;
             adjust = &noCurve;
         }
     }

@@ -1,13 +1,13 @@
-// Curves, tone (brightness / contrast) and colour balance (saturation / temperature): adjust_cs.hlsl (baking it in
-// when a file is saved) and the two image shaders for files that have an adjustment (image.hlsl, PSMain) — the
-// exact functions for pixels shown one sample on one screen pixel, the "Freely" ones for filtered pixels. Constant
-// buffer b1, laid out as AdjustConstants in src/adjust.h; the curve blocks (CurveTable) in t10.
+// Curves, tone (brightness / contrast), light (highlights / shadows) and colour (R G B balance, hue / saturation):
+// adjust_cs.hlsl (baking it in when a file is saved) and the two image shaders for files that have an adjustment
+// (image.hlsl, PSMain) — the exact functions for pixels shown one sample on one screen pixel, the "Freely" ones for
+// filtered pixels. Constant buffer b1, laid out as AdjustConstants in src/adjust.h; the curve blocks (CurveTable)
+// in t10.
 //   0. curves (when the image or the region has some):  v = sample / nominal;  v = its block at v (x: gray, y z w: R G B)
 //   1. tone:  c = (v - 0.5) * gain + 0.5 + b
-//   2. colour (when hasColor, RGB only):
-//        temperature:  (r, g, b) *= temp.xyz
-//        saturation:   luma = (0.2126 * r + 0.7152 * g) + 0.0722 * b;  c = luma + (c - luma) * sat
-//   3. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5)
+//   2. light (when hasLight), each channel:  u = clamp(c, 0, 1);  w = 1 - u;  c = c + (((sk * u) * w) * w + ((hk * u) * u) * w)
+//   3. colour (when hasColor, RGB only):  (r, g, b) = M (r, g, b), row by row:  r' = (m00 * r + m01 * g) + m02 * b
+//   4. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5)
 // Float samples (and alpha, which never comes here) are not clamped.
 
 #define MAX_ROI_ADJUST 16
@@ -18,14 +18,14 @@ cbuffer AdjustCB : register(b1)
     float  gAdjInvNominal;    // 1 / gAdjNominal
     uint   gAdjCount;         // region entries in use
     uint   gAdjInteger;       // 1: integer samples, 0: float
-    float4 gAdjBase;          // gain, b, sat, hasColor
-    float3 gAdjBaseTemp;      // temperature RGB gains
-    float  gAdjActive;        // nonzero: there is something to adjust
-    float4 gAdjRect[MAX_ROI_ADJUST];  // x0, y0, x1, y1 in displayed-image px, half-open
-    float4 gAdjRoi[MAX_ROI_ADJUST];   // gain, b, sat, hasColor
-    float4 gAdjTemp[MAX_ROI_ADJUST];  // tempR, tempG, tempB, the region's curve block + 1 (0: none)
-    float4 gAdjCurve;                 // x: the image's curve block + 1 (0: none), y: blocks in use
+    float4 gAdjBaseTone;      // gain, b, sk, hk
+    float4 gAdjBaseColor[3];  // the colour matrix by rows; w: hasLight, hasColor, active
+    float4 gAdjCurve;         // x: the image's curve block + 1 (0: none), y: blocks in use
+    float4 gAdjRect[MAX_ROI_ADJUST];       // x0, y0, x1, y1 in displayed-image px, half-open
+    float4 gAdjTone[MAX_ROI_ADJUST];       // gain, b, sk, hk
+    float4 gAdjColor[3 * MAX_ROI_ADJUST];  // region i: rows 3i .. 3i + 2; w: hasLight, hasColor, its curve block + 1
 };
+#define gAdjActive (gAdjBaseColor[2].w != 0.0)
 
 #define CURVE_STEPS 1024  // kCurveSteps: a block has CURVE_STEPS + 1 entries, input i / CURVE_STEPS
 Buffer<float4> gAdjCurveTable : register(t10);
@@ -57,29 +57,52 @@ float3 CurveFreely(float3 v, uint block)
 }
 
 // The adjustment in force at displayed-image pixel pos: that of the last region containing it, else the base.
-// block: its curve block + 1, 0 when it has no curves.
-void AdjustAt(float2 pos, out float4 bc, out float3 temp, out uint block)
+struct Adj {
+    float4 tone;         // gain, b, sk, hk
+    float4 m0, m1, m2;   // the colour matrix by rows (m0.w: hasLight, m1.w: hasColor)
+    uint block;          // its curve block + 1, 0 when it has no curves
+};
+
+Adj AdjustAt(float2 pos)
 {
-    bc = gAdjBase;
-    temp = gAdjBaseTemp;
-    block = uint(gAdjCurve.x);
+    Adj a;
+    a.tone = gAdjBaseTone;
+    a.m0 = gAdjBaseColor[0];
+    a.m1 = gAdjBaseColor[1];
+    a.m2 = gAdjBaseColor[2];
+    a.block = uint(gAdjCurve.x);
     [loop] for (uint i = 0; i < gAdjCount; ++i) {
         float4 r = gAdjRect[i];
         if (pos.x >= r.x && pos.y >= r.y && pos.x < r.z && pos.y < r.w) {
-            bc = gAdjRoi[i];
-            temp = gAdjTemp[i].xyz;
-            block = uint(gAdjTemp[i].w);
+            a.tone = gAdjTone[i];
+            a.m0 = gAdjColor[3 * i];
+            a.m1 = gAdjColor[3 * i + 1];
+            a.m2 = gAdjColor[3 * i + 2];
+            a.block = uint(a.m2.w);
         }
     }
+    return a;
 }
 
-// One sample (native units) through tone only. float32, rounded step by step, no fused multiply-add:
+// Light (step 2) of one value; Light() in adjust.cpp.
+float Light(float c, float sk, float hk)
+{
+    precise float u = clamp(c, 0.0, 1.0);
+    precise float w = 1.0 - u;
+    precise float s = ((sk * u) * w) * w;
+    precise float h = ((hk * u) * u) * w;
+    precise float y = c + (s + h);
+    return y;
+}
+
+// One sample (native units) through tone and light. float32, rounded step by step, no fused multiply-add:
 // adjust.cpp computes the same operations, so the CPU reference and the shaders give the same bits.
-float AdjustValue(float sample, float gain, float b, uint block)
+float AdjustValue(float sample, Adj a)
 {
     precise float v = sample * gAdjInvNominal;
-    [branch] if (block != 0) v = CurveAt(v, 0, block);
-    precise float y = (v - 0.5) * gain + 0.5 + b;
+    [branch] if (a.block != 0) v = CurveAt(v, 0, a.block);
+    precise float y = (v - 0.5) * a.tone.x + 0.5 + a.tone.y;
+    [branch] if (a.m0.w != 0.0) y = Light(y, a.tone.z, a.tone.w);
     [branch] if (gAdjInteger) {
         y = clamp(y, 0.0, 1.0);
         precise float x = y * gAdjNominal + 0.5;
@@ -90,33 +113,28 @@ float AdjustValue(float sample, float gain, float b, uint block)
 
 float3 AdjustColor(float3 rgb, float2 pos)
 {
-    float4 bc;
-    float3 temp;
-    uint block;
-    AdjustAt(pos, bc, temp, block);
+    const Adj a = AdjustAt(pos);
     precise float vr = rgb.r * gAdjInvNominal, vg = rgb.g * gAdjInvNominal, vb = rgb.b * gAdjInvNominal;
-    [branch] if (block != 0) {
-        vr = CurveAt(vr, 1, block);
-        vg = CurveAt(vg, 2, block);
-        vb = CurveAt(vb, 3, block);
+    [branch] if (a.block != 0) {
+        vr = CurveAt(vr, 1, a.block);
+        vg = CurveAt(vg, 2, a.block);
+        vb = CurveAt(vb, 3, a.block);
     }
-    precise float r = (vr - 0.5) * bc.x + 0.5 + bc.y;
-    precise float g = (vg - 0.5) * bc.x + 0.5 + bc.y;
-    precise float b = (vb - 0.5) * bc.x + 0.5 + bc.y;
-    [branch] if (bc.w != 0.0) {
-        r = r * temp.x;
-        g = g * temp.y;
-        b = b * temp.z;
-        precise float lr = 0.2126 * r;
-        precise float lg = 0.7152 * g;
-        precise float lb = 0.0722 * b;
-        precise float luma = (lr + lg) + lb;
-        precise float dr = (r - luma) * bc.z;
-        precise float dg = (g - luma) * bc.z;
-        precise float db = (b - luma) * bc.z;
-        r = luma + dr;
-        g = luma + dg;
-        b = luma + db;
+    precise float r = (vr - 0.5) * a.tone.x + 0.5 + a.tone.y;
+    precise float g = (vg - 0.5) * a.tone.x + 0.5 + a.tone.y;
+    precise float b = (vb - 0.5) * a.tone.x + 0.5 + a.tone.y;
+    [branch] if (a.m0.w != 0.0) {
+        r = Light(r, a.tone.z, a.tone.w);
+        g = Light(g, a.tone.z, a.tone.w);
+        b = Light(b, a.tone.z, a.tone.w);
+    }
+    [branch] if (a.m1.w != 0.0) {
+        precise float r2 = (a.m0.x * r + a.m0.y * g) + a.m0.z * b;
+        precise float g2 = (a.m1.x * r + a.m1.y * g) + a.m1.z * b;
+        precise float b2 = (a.m2.x * r + a.m2.y * g) + a.m2.z * b;
+        r = r2;
+        g = g2;
+        b = b2;
     }
     [branch] if (gAdjInteger) {
         r = clamp(r, 0.0, 1.0);
@@ -137,18 +155,15 @@ float3 AdjustColor(float3 rgb, float2 pos)
 // value a precise one is computed from, which would cost that filter a quarter of its speed.
 float3 AdjustColorFreely(float3 rgb, float2 pos)
 {
-    float4 bc;
-    float3 temp;
-    uint block;
-    AdjustAt(pos, bc, temp, block);
+    const Adj a = AdjustAt(pos);
     float3 v = rgb * gAdjInvNominal;
-    [branch] if (block != 0) v = CurveFreely(v, block);
-    float3 c = (v - 0.5) * bc.x + 0.5 + bc.y;
-    [branch] if (bc.w != 0.0) {
-        c *= temp;
-        float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-        c = luma + (c - luma) * bc.z;
+    [branch] if (a.block != 0) v = CurveFreely(v, a.block);
+    float3 c = (v - 0.5) * a.tone.x + 0.5 + a.tone.y;
+    [branch] if (a.m0.w != 0.0) {
+        const float3 u = saturate(c), w = 1.0 - u;
+        c += a.tone.z * u * w * w + a.tone.w * u * u * w;
     }
+    [branch] if (a.m1.w != 0.0) c = float3(dot(a.m0.xyz, c), dot(a.m1.xyz, c), dot(a.m2.xyz, c));
     if (gAdjInteger) c = floor(clamp(c, 0.0, 1.0) * gAdjNominal + 0.5);
     return c;
 }

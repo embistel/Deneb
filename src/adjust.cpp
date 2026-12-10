@@ -1,5 +1,6 @@
-// Curves, tone (brightness / contrast) and colour balance (saturation / temperature): the adjustment itself, its
-// GPU constants and the CPU AVX2 version of the baked result (pixel by pixel when there are curves).
+// Curves, tone (brightness / contrast), light (highlights / shadows) and colour (R G B balance, hue / saturation):
+// the adjustment itself, its GPU constants and the CPU AVX2 version of the baked result (pixel by pixel when there
+// are curves).
 #include "adjust.h"
 #include "simd.h"
 #include "util.h"
@@ -23,22 +24,40 @@ namespace deneb {
 AdjustParams::AdjustParams(const Adjust& a)
     : gain(1.0f + float(std::clamp(a.contrast, -100, 100)) / 100.0f),
       b(float(std::clamp(a.brightness, -100, 100)) / 200.0f),
-      sat(1.0f + float(std::clamp(a.saturation, -100, 100)) / 100.0f),
-      hasColor(a.saturation != 0 || a.temperature != 0)
+      hasLight(a.HasLight()),
+      hasColor(a.HasColor())
 {
-    const int temp = std::clamp(a.temperature, -100, 100);
-    if (temp != 0) {
-        // Warm (+t): boost R, gently warm G, reduce B; cool (-t): the reverse. Normalised by Rec.709 luma so
-        // neutral grey keeps its brightness while pure black stays black.
-        const float t = float(temp) / 100.0f;
-        const float rawR = 1.0f + 0.30f * t;
-        const float rawG = 1.0f + 0.04f * t;
-        const float rawB = 1.0f - 0.30f * t;
-        const float norm = (0.2126f * rawR + 0.7152f * rawG) + 0.0722f * rawB;
-        tempR = rawR / norm;
-        tempG = rawG / norm;
-        tempB = rawB / norm;
-    }
+    // Light: up to twice as far the way a photo usually wants it (shadows up, highlights down); the curve stays
+    // monotone for sk in -1..3 and hk in -3..1.
+    const int s = std::clamp(a.shadows, -100, 100), h = std::clamp(a.highlights, -100, 100);
+    sk = float(s > 0 ? 2 * s : s) / 100.0f;
+    hk = float(h < 0 ? 2 * h : h) / 100.0f;
+    MakeColorMatrix(a, m);
+}
+
+void MakeColorMatrix(const Adjust& a, float m[9])
+{
+    // R G B gains: +100 is x1.3 against -100's x0.7, all three divided by their luma, so gray keeps its level.
+    double g[3] = {1.0 + 0.003 * std::clamp(a.red, -100, 100), 1.0 + 0.003 * std::clamp(a.green, -100, 100),
+                   1.0 + 0.003 * std::clamp(a.blue, -100, 100)};
+    const double norm = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
+    for (double& v : g) v /= norm;
+    // Hue: the rotation of SVG / CSS hue-rotate (it keeps luma; +120 degrees takes red to green).
+    const double t = std::clamp(a.hue, -180, 180) * 3.14159265358979323846 / 180.0, c = std::cos(t), s = std::sin(t);
+    const double h[9] = {0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928,
+                         0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283,
+                         0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072};
+    // Saturation: luma + (c - luma) * k.
+    const double k = 1.0 + std::clamp(a.saturation, -100, 100) / 100.0, luma[3] = {0.2126, 0.7152, 0.0722};
+    double sat[9];
+    for (int r = 0; r < 3; ++r)
+        for (int col = 0; col < 3; ++col) sat[r * 3 + col] = (r == col ? k : 0.0) + (1.0 - k) * luma[col];
+    for (int r = 0; r < 3; ++r)
+        for (int col = 0; col < 3; ++col) {
+            double v = 0;
+            for (int j = 0; j < 3; ++j) v += sat[r * 3 + j] * h[j * 3 + col];
+            m[r * 3 + col] = a.HasColor() ? float(v * g[col]) : (r == col ? 1.0f : 0.0f);
+        }
 }
 
 bool Curve::IsIdentity() const
@@ -345,12 +364,23 @@ bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount])
     return true;
 }
 
+namespace {
+// Light (step 2) of one sample: Light() in adjust.hlsl.
+inline float Light(float c, float sk, float hk)
+{
+    const float u = std::clamp(c, 0.0f, 1.0f), w = 1.0f - u;
+    const float s = ((sk * u) * w) * w, h = ((hk * u) * u) * w;
+    return c + (s + h);
+}
+}  // namespace
+
 float AdjustValue(float sample, const AdjustParams& p, float invNominal, float nominal, bool integer, const CurveBlock* curve,
                   uint32_t column)
 {
     float v = sample * invNominal;
     if (curve) v = CurveAt(v, *curve, column);
     float out = (v - 0.5f) * p.gain + 0.5f + p.b;
+    if (p.hasLight) out = Light(out, p.sk, p.hk);
     if (integer) out = std::floor(std::clamp(out, 0.0f, 1.0f) * nominal + 0.5f);
     return out;
 }
@@ -369,14 +399,19 @@ void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNom
     r = (r - 0.5f) * p.gain + 0.5f + p.b;
     g = (g - 0.5f) * p.gain + 0.5f + p.b;
     b = (b - 0.5f) * p.gain + 0.5f + p.b;
+    if (p.hasLight) {
+        r = Light(r, p.sk, p.hk);
+        g = Light(g, p.sk, p.hk);
+        b = Light(b, p.sk, p.hk);
+    }
     if (p.hasColor) {
-        r = r * p.tempR;
-        g = g * p.tempG;
-        b = b * p.tempB;
-        const float luma = (0.2126f * r + 0.7152f * g) + 0.0722f * b;
-        r = luma + (r - luma) * p.sat;
-        g = luma + (g - luma) * p.sat;
-        b = luma + (b - luma) * p.sat;
+        const float* m = p.m;
+        const float r2 = (m[0] * r + m[1] * g) + m[2] * b;
+        const float g2 = (m[3] * r + m[4] * g) + m[5] * b;
+        const float b2 = (m[6] * r + m[7] * g) + m[8] * b;
+        r = r2;
+        g = g2;
+        b = b2;
     }
     if (integer) {
         r = std::floor(std::clamp(r, 0.0f, 1.0f) * nominal + 0.5f);
@@ -417,18 +452,24 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
 {
     c = AdjustConstants{};
     if (set.Empty() || !img.width || !img.height || !uncroppedWidth || !uncroppedHeight) return 0;
-    const bool rgb = img.srcChannels >= 3;  // colour balance applies to RGB images only (keeps screen = saved 1-ch file)
+    const bool rgb = img.srcChannels >= 3;  // colour applies to RGB images only (keeps screen = saved 1-ch file)
     c.nominal = float(img.NominalMax());
     c.invNominal = 1.0f / c.nominal;
     c.integer = img.type == PixelType::F32 ? 0u : 1u;
-    const AdjustParams base(set.base);
-    c.baseGain = base.gain;
-    c.baseB = base.b;
-    c.baseSat = rgb && base.hasColor ? base.sat : 1.0f;
-    c.baseHasColor = rgb && base.hasColor ? 1.0f : 0.0f;
-    c.baseTempR = rgb && base.hasColor ? base.tempR : 1.0f;
-    c.baseTempG = rgb && base.hasColor ? base.tempG : 1.0f;
-    c.baseTempB = rgb && base.hasColor ? base.tempB : 1.0f;
+    // One adjustment's tone and colour rows (the colour of a gray image: none).
+    const auto put = [rgb](const Adjust& a, float tone[4], float color[3][4]) {
+        const AdjustParams p(a);
+        tone[0] = p.gain;
+        tone[1] = p.b;
+        tone[2] = p.hasLight ? p.sk : 0.0f;
+        tone[3] = p.hasLight ? p.hk : 0.0f;
+        const bool hc = rgb && p.hasColor;
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) color[r][k] = hc ? p.m[r * 3 + k] : (r == k ? 1.0f : 0.0f);
+        color[0][3] = p.hasLight ? 1.0f : 0.0f;
+        color[1][3] = hc ? 1.0f : 0.0f;
+    };
+    put(set.base, c.baseTone, c.baseColor);
     // Curve blocks: the image's first, then each visible region's with curves of its own; curves equal to those of
     // an earlier block share it (a region starts as a copy of the image's).
     const Curve* blocks[kCurveBlocks];
@@ -444,27 +485,19 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
     for (const AdjustPixelRect& r : AdjustPixelRects(set, img, uncroppedWidth, uncroppedHeight, cropX, cropY)) {
         if (c.roiCount == kMaxRoiAdjust) break;
         const size_t i = c.roiCount++;
-        const AdjustParams p(r.adj);
-        const bool hc = rgb && p.hasColor;
         c.rect[i][0] = float(r.x0);
         c.rect[i][1] = float(r.y0);
         c.rect[i][2] = float(r.x1);
         c.rect[i][3] = float(r.y1);
-        c.bc[i][0] = p.gain;
-        c.bc[i][1] = p.b;
-        c.bc[i][2] = hc ? p.sat : 1.0f;
-        c.bc[i][3] = hc ? 1.0f : 0.0f;
-        c.temp[i][0] = hc ? p.tempR : 1.0f;
-        c.temp[i][1] = hc ? p.tempG : 1.0f;
-        c.temp[i][2] = hc ? p.tempB : 1.0f;
-        c.temp[i][3] = block(r.curves);
+        put(r.adj, c.tone[i], c.color[i]);
+        c.color[i][2][3] = block(r.curves);
     }
     c.curveBlocks = float(used);
     if (table) {
         table->blocks = used;
         for (uint32_t b = 0; b < used; ++b) FillCurveBlock(table->v[b], blocks[b], rgb);
     }
-    c.active = 1.0f;
+    c.Active() = 1.0f;
     return sizeof(AdjustConstants);
 }
 
@@ -497,46 +530,55 @@ bool AdjustHistory::Redo(AdjustSet& set)
 namespace {
 
 struct VecParams {
-    __m256 invNominal, gain, b, sat, tempR, tempG, tempB, nominal;
+    __m256 invNominal, gain, b, sk, hk, nominal;
+    __m256 m[9];
+    bool hasLight;
     bool hasColor;
     bool integer;
 };
 
-// Eight samples through tone only: AdjustValue() step for step, so a vector and a loop give the same bits.
-inline __m256 Adjust8(__m256 v, const VecParams& p)
+// Tone and light of eight samples: AdjustValue() step for step (before quantising), so a vector and a loop give
+// the same bits.
+inline __m256 ToneLight8(__m256 v, const VecParams& p)
 {
     const __m256 vHalf = _mm256_set1_ps(0.5f);
     v = _mm256_mul_ps(v, p.invNominal);
     v = _mm256_mul_ps(_mm256_sub_ps(v, vHalf), p.gain);
     v = _mm256_add_ps(_mm256_add_ps(v, vHalf), p.b);
+    if (p.hasLight) {
+        const __m256 u = simd::Clamp(v, _mm256_setzero_ps(), _mm256_set1_ps(1.0f)), w = _mm256_sub_ps(_mm256_set1_ps(1.0f), u);
+        const __m256 s = _mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(p.sk, u), w), w);
+        const __m256 h = _mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(p.hk, u), u), w);
+        v = _mm256_add_ps(v, _mm256_add_ps(s, h));
+    }
+    return v;
+}
+
+inline __m256 Adjust8(__m256 v, const VecParams& p)
+{
+    const __m256 vHalf = _mm256_set1_ps(0.5f);
+    v = ToneLight8(v, p);
     if (p.integer)
         v = _mm256_floor_ps(_mm256_add_ps(_mm256_mul_ps(simd::Clamp(v, _mm256_setzero_ps(), _mm256_set1_ps(1.0f)), p.nominal), vHalf));
     return v;
 }
 
-// Eight RGB pixels through tone + colour balance: AdjustRgb() step for step.
+// Eight RGB pixels through tone, light and colour: AdjustRgb() step for step.
 inline void AdjustRgb8(__m256& r, __m256& g, __m256& b, const VecParams& p)
 {
     const __m256 vHalf = _mm256_set1_ps(0.5f);
-    auto tone = [&](__m256 v) {
-        v = _mm256_mul_ps(v, p.invNominal);
-        v = _mm256_mul_ps(_mm256_sub_ps(v, vHalf), p.gain);
-        return _mm256_add_ps(_mm256_add_ps(v, vHalf), p.b);
-    };
-    r = tone(r);
-    g = tone(g);
-    b = tone(b);
+    r = ToneLight8(r, p);
+    g = ToneLight8(g, p);
+    b = ToneLight8(b, p);
     if (p.hasColor) {
-        r = _mm256_mul_ps(r, p.tempR);
-        g = _mm256_mul_ps(g, p.tempG);
-        b = _mm256_mul_ps(b, p.tempB);
-        const __m256 lr = _mm256_mul_ps(_mm256_set1_ps(0.2126f), r);
-        const __m256 lg = _mm256_mul_ps(_mm256_set1_ps(0.7152f), g);
-        const __m256 lb = _mm256_mul_ps(_mm256_set1_ps(0.0722f), b);
-        const __m256 luma = _mm256_add_ps(_mm256_add_ps(lr, lg), lb);
-        r = _mm256_add_ps(luma, _mm256_mul_ps(_mm256_sub_ps(r, luma), p.sat));
-        g = _mm256_add_ps(luma, _mm256_mul_ps(_mm256_sub_ps(g, luma), p.sat));
-        b = _mm256_add_ps(luma, _mm256_mul_ps(_mm256_sub_ps(b, luma), p.sat));
+        const __m256* m = p.m;
+        const auto row = [&](int k) {
+            return _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(m[k], r), _mm256_mul_ps(m[k + 1], g)), _mm256_mul_ps(m[k + 2], b));
+        };
+        const __m256 r2 = row(0), g2 = row(3), b2 = row(6);
+        r = r2;
+        g = g2;
+        b = b2;
     }
     if (p.integer) {
         const __m256 vZero = _mm256_setzero_ps(), vOne = _mm256_set1_ps(1.0f);
@@ -600,8 +642,8 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
             _mm256_storeu_ps(d + size_t(x) * 2, _mm256_blend_ps(Adjust8(src, v), src, 0b10101010));
         }
     } else if constexpr (std::is_same_v<T, float>) {
-        // RGBA float: without colour balance, two pixels per vector directly; with colour balance, transpose
-        // eight pixels into R/G/B/A planes so saturation/temperature run 8-wide and alpha stays untouched.
+        // RGBA float: without colour (tone and light go a sample at a time), two pixels per vector directly; with
+        // colour, transpose eight pixels into R/G/B/A planes so the colour matrix runs 8-wide and alpha stays untouched.
         if (!v.hasColor) {
             for (; x + 2 <= count; x += 2) {
                 const __m256 src = _mm256_loadu_ps(d + size_t(x) * 4);
@@ -731,9 +773,24 @@ struct Span {
 };
 
 // The stretches of one row that lie under one adjustment each (the last region containing a pixel wins).
+// The parameters as the constants hold them (what the shaders take).
+AdjustParams ParamsOf(const float tone[4], const float color[3][4])
+{
+    AdjustParams p;
+    p.gain = tone[0];
+    p.b = tone[1];
+    p.sk = tone[2];
+    p.hk = tone[3];
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k) p.m[r * 3 + k] = color[r][k];
+    p.hasLight = color[0][3] != 0.0f;
+    p.hasColor = color[1][3] != 0.0f;
+    return p;
+}
+
 uint32_t SpansOfRow(const AdjustConstants& c, uint32_t y, uint32_t width, Span* spans)
 {
-    const AdjustParams base(c.baseGain, c.baseB, c.baseSat, c.baseTempR, c.baseTempG, c.baseTempB, c.baseHasColor != 0.0f);
+    const AdjustParams base = ParamsOf(c.baseTone, c.baseColor);
     const uint32_t baseBlock = uint32_t(c.curve);
     uint32_t edges[2 * kMaxRoiAdjust + 2];
     uint32_t e = 0, regions = 0;
@@ -758,8 +815,8 @@ uint32_t SpansOfRow(const AdjustConstants& c, uint32_t y, uint32_t width, Span* 
         uint32_t block = baseBlock;
         for (uint32_t i = 0; i < c.roiCount; ++i)
             if (x >= uint32_t(c.rect[i][0]) && x < uint32_t(c.rect[i][2]) && y >= uint32_t(c.rect[i][1]) && y < uint32_t(c.rect[i][3])) {
-                p = AdjustParams(c.bc[i][0], c.bc[i][1], c.bc[i][2], c.temp[i][0], c.temp[i][1], c.temp[i][2], c.bc[i][3] != 0.0f);
-                block = uint32_t(c.temp[i][3]);
+                p = ParamsOf(c.tone[i], c.color[i]);
+                block = uint32_t(c.color[i][2][3]);
             }
         spans[count++] = Span{x, edges[j + 1], p, block};
     }
@@ -783,10 +840,10 @@ void AdjustSpans(uint8_t* row, const Span* spans, uint32_t n, uint32_t ch, float
             }
             continue;
         }
-        const VecParams v{_mm256_set1_ps(invNominal), _mm256_set1_ps(p.gain),  _mm256_set1_ps(p.b),
-                          _mm256_set1_ps(p.sat),      _mm256_set1_ps(p.tempR), _mm256_set1_ps(p.tempG),
-                          _mm256_set1_ps(p.tempB),    _mm256_set1_ps(nominal), p.hasColor,
-                          integer};
+        VecParams v{_mm256_set1_ps(invNominal), _mm256_set1_ps(p.gain), _mm256_set1_ps(p.b), _mm256_set1_ps(p.sk),
+                    _mm256_set1_ps(p.hk),       _mm256_set1_ps(nominal), {},                  p.hasLight,
+                    p.hasColor,                 integer};
+        for (int k = 0; k < 9; ++k) v.m[k] = _mm256_set1_ps(p.m[k]);
         T* d = reinterpret_cast<T*>(row) + size_t(spans[s].x0) * ch;
         const uint32_t count = spans[s].x1 - spans[s].x0;
         switch (ch) {
@@ -832,15 +889,38 @@ std::wstring SignedText(int v)
 
 std::wstring AdjustText(const Adjust& a)
 {
-    const bool tone = a.brightness != 0 || a.contrast != 0;
-    const bool color = a.saturation != 0 || a.temperature != 0;
     std::wstring s;
-    if (tone || !color) s = L"B" + SignedText(a.brightness) + L" C" + SignedText(a.contrast);
-    if (color) {
-        if (!s.empty()) s += L" ";
-        s += L"S" + SignedText(a.saturation) + L" T" + SignedText(a.temperature);
-    }
+    const auto add = [&](const std::wstring& part) { s += (s.empty() ? L"" : L" ") + part; };
+    if (a.HasTone() || a.IsIdentity()) add(L"B" + SignedText(a.brightness) + L" C" + SignedText(a.contrast));
+    if (a.HasLight()) add(L"Hi" + SignedText(a.highlights) + L" Sh" + SignedText(a.shadows));
+    if (a.red || a.green || a.blue) add(L"RGB " + SignedText(a.red) + L" " + SignedText(a.green) + L" " + SignedText(a.blue));
+    if (a.hue || a.saturation) add(L"Hue" + SignedText(a.hue) + L" Sat" + SignedText(a.saturation));
     return s;
+}
+
+bool ParseAdjust(const std::wstring& text, Adjust& out)
+{
+    int v[9] = {};
+    wchar_t end = 0;
+    const int n = swscanf(text.c_str(), L"%d,%d,%d,%d,%d,%d,%d,%d,%d%c", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &end);
+    if (n != 2 && n != 4 && n != 9) return false;
+    const auto c = [](int x, int lim = 100) { return std::clamp(x, -lim, lim); };
+    out = Adjust{};
+    out.brightness = c(v[0]);
+    out.contrast = c(v[1]);
+    if (n == 4) {  // B,C,S,T as earlier versions wrote them: saturation, colour temperature
+        out.saturation = c(v[2]);
+        SetTemperature(out, c(v[3]));
+        return true;
+    }
+    out.highlights = c(v[2]);
+    out.shadows = c(v[3]);
+    out.red = c(v[4]);
+    out.green = c(v[5]);
+    out.blue = c(v[6]);
+    out.hue = c(v[7], 180);
+    out.saturation = c(v[8]);
+    return true;
 }
 
 std::wstring CurveText(const Curve curves[kCurveCount])
@@ -862,15 +942,14 @@ std::wstring RoiAdjustText(const RoiAdjust& r)
 
 bool ParseRoiAdjust(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out)
 {
-    int x0, y0, x1, y1, b, c, s = 0, t = 0;
-    const int n = swscanf(text.c_str(), L"%d,%d,%d,%d:%d,%d,%d,%d", &x0, &y0, &x1, &y1, &b, &c, &s, &t);
-    if (!w || !h || (n != 6 && n != 8)) return false;
-    if (x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 || uint32_t(x1) > w || uint32_t(y1) > h) return false;
+    int x0, y0, x1, y1, used = 0;
+    if (swscanf(text.c_str(), L"%d,%d,%d,%d:%n", &x0, &y0, &x1, &y1, &used) != 4 || !used) return false;
+    if (!w || !h || x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 || uint32_t(x1) > w || uint32_t(y1) > h) return false;
+    if (!ParseAdjust(text.substr(size_t(used)), out.adj)) return false;
     out.x0 = float(double(x0) / w);
     out.y0 = float(double(y0) / h);
     out.x1 = float(double(x1) / w);
     out.y1 = float(double(y1) / h);
-    out.adj = Adjust{std::clamp(b, -100, 100), std::clamp(c, -100, 100), std::clamp(s, -100, 100), std::clamp(t, -100, 100)};
     return true;
 }
 

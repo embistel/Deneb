@@ -12,7 +12,9 @@
 //   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h [--orient N]  lossless JPEG crop as Save writes it (region
 //                                            as shown, EXIF orientation applied; --orient: the view turned as N on top,
 //                                            written into the orientation tag); prints the region kept
-//   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]...
+//   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--highlights H] [--shadows S] [--red R]
+//                                            [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T]
+//                                            [--curve x,y;...] [--curve-r|-g|-b x,y;...] [--roi x0,y0,x1,y1:B,C[,...]]...
 //                                            [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... [--auto] [--roi-auto x0,y0,x1,y1]...
 //                                            [--crop x,y,w,h]
 //                                            [--cpu|--gpu]  adjustments baked in (CPU reference vs compute shader)
@@ -463,9 +465,11 @@ int wmain(int argc, wchar_t** argv)
         if (!WriteWholeFile(argv[3], p.data(), p.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
         PrintInfo(argv[2], *img);
     } else if (cmd == L"adjust" && argc >= 4) {
-        // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--saturation S] [--temperature T]
+        // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--highlights H] [--shadows S] [--red R]
+        //   [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T (as --red T --green 2T/15 --blue -T)]
         //   [--curve x,y;x,y;...] [--curve-r|-g|-b x,y;...]
-        //   [--roi x0,y0,x1,y1:B,C[,S,T]]... [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... (a region's curve; with the
+        //   [--roi x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT]]... (B,C,S,T: saturation, temperature as before)
+        //   [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... (a region's curve; with the
         //   rectangle of an earlier --roi or --roi-curve, of that region) [--auto] [--roi-auto x0,y0,x1,y1]... (auto colour,
         //   as T: of the image or that region, printed) [--crop x,y,w,h] [--cpu | --gpu]: curves / tone / colour balance baked in,
         //   written as PNG, TIFF or JPH. --cpu is the reference; --gpu (the default) is the compute shader working
@@ -479,8 +483,14 @@ int wmain(int argc, wchar_t** argv)
         for (int i = 4; i < argc; ++i) {
             if (!wcscmp(argv[i], L"--brightness") && i + 1 < argc) set.base.brightness = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--contrast") && i + 1 < argc) set.base.contrast = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--highlights") && i + 1 < argc) set.base.highlights = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--shadows") && i + 1 < argc) set.base.shadows = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--red") && i + 1 < argc) set.base.red = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--green") && i + 1 < argc) set.base.green = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--blue") && i + 1 < argc) set.base.blue = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--hue") && i + 1 < argc) set.base.hue = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--saturation") && i + 1 < argc) set.base.saturation = _wtoi(argv[++i]);
-            else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) set.base.temperature = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) SetTemperature(set.base, _wtoi(argv[++i]));
             else if ((!wcscmp(argv[i], L"--curve") || !wcscmp(argv[i], L"--curve-r") || !wcscmp(argv[i], L"--curve-g") ||
                       !wcscmp(argv[i], L"--curve-b")) && i + 1 < argc) {
                 const uint32_t c = !wcscmp(argv[i], L"--curve") ? kCurveMaster : !wcscmp(argv[i], L"--curve-r") ? kCurveRed
@@ -489,7 +499,7 @@ int wmain(int argc, wchar_t** argv)
             }
             else if (!wcscmp(argv[i], L"--roi") && i + 1 < argc) {
                 RoiAdjust r;
-                if (!ParseRoiAdjust(argv[++i], img->width, img->height, r)) { printf("FAIL --roi x0,y0,x1,y1:B,C[,S,T]\n"); return 2; }
+                if (!ParseRoiAdjust(argv[++i], img->width, img->height, r)) { printf("FAIL --roi x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT]\n"); return 2; }
                 set.rois.push_back(r);
             } else if (!wcscmp(argv[i], L"--roi-curve") && i + 1 < argc) {
                 RoiAdjust r;

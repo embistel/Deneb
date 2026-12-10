@@ -69,6 +69,8 @@ constexpr UINT IDM_ROTATE_CW = 0x1550, IDM_ROTATE_CCW = 0x1560, IDM_FLIP_H = 0x1
 constexpr UINT IDM_OPEN = 0x1590, IDM_RELOAD = 0x15A0, IDM_SAVE = 0x15B0, IDM_SAVE_AS = 0x15C0;
 constexpr UINT IDM_COLORMAP = 0x15D0;  // + 16 * ColorMap
 constexpr UINT IDM_COLOR_BAR = 0x1600;
+constexpr UINT IDM_TOOL = 0x1610;  // + 16 * (Tool - 1): Adjust > Brightness / Contrast .. Curves
+constexpr UINT IDM_AUTO_COLOR = 0x1660, IDM_CLEAR_ADJUST = 0x1670, IDM_TOOL_BAR = 0x1680;
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -76,8 +78,8 @@ enum : uint32_t {
     IDC_ZOOM_200, IDC_ZOOM_400, IDC_ZOOM_800, IDC_ZOOM_1600, IDC_ZOOM_3200, IDC_ZOOM_6400, IDC_ZOOM_12800,  // consecutive
     IDC_CH_COMPOSITE, IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA,  // consecutive
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
-    IDC_CLEAR_ADJUST, IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
-    IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_AUTO_COLOR, IDC_OPEN_EXTERNAL,
+    IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
+    IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL,
 };
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; };
 const InstanceKey kInstanceKeys[] = {
@@ -98,7 +100,6 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_FRAME_FIRST, L"First frame", L"^Home"}, {IDC_FRAME_LAST, L"Last frame", L"^End"},
     {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
-    {IDC_CLEAR_ADJUST, L"Clear adjustments", L"^R"}, {IDC_AUTO_COLOR, L"Auto colour", L"T"},
     {IDC_OPEN_EXTERNAL, L"Open in external editor", L"Q"},
     {IDC_CLOSE, L"Close window", L"^W"}, {IDC_SELECT_ALL, L"Select all", L"^A"},
     {IDC_DELETE, L"Delete file", L"Delete"},
@@ -147,7 +148,7 @@ const wchar_t* kHelp =
     L"L                            levels: full bit depth / auto min-max\n"
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
-    L"                             (Alt+Space > View > Display colour map)\n"
+    L"                             (Alt+Space > View > Colour map > Display colour map)\n"
     L"P                            play / pause: animation, multi-page TIFF\n"
     L". / ,   Ctrl+PgDn / PgUp     next / previous frame or page\n"
     L"Ctrl+Home / Ctrl+End         first / last frame or page\n"
@@ -158,11 +159,14 @@ const wchar_t* kHelp =
     L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
     L"Ctrl+S                       save crop, adjustments, rotation over the file (asks)\n"
     L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH; JPEG: lossless crop)\n"
-    L"B (held) + mouse             brightness up/down, contrast right/left\n"
-    L"N (held) + mouse             colour temperature up/down, saturation right/left\n"
-    L"                             (of the ROI when one is selected)\n"
-    L"C (held) + left drag         curve: add or move a point; right-click removes one\n"
-    L"                             (of the ROI when one is selected; a channel shown alone: its own)\n"
+    L"B / H / J / U / C            adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
+    L"                             B brightness / contrast    H highlights / shadows\n"
+    L"                             J RGB balance (hexagon)    U hue / saturation (wheel)\n"
+    L"                             C curves.  The same key, the icon or Esc closes it\n"
+    L"Panel click / drag           the value under the pointer; right-click: this panel to 0\n"
+    L"                             (of the ROI when one is selected; Esc while dragging: undo it)\n"
+    L"Curves panel drag            add or move a point; right-click removes one\n"
+    L"                             (a channel shown alone: its own curve)\n"
     L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
     L"Ctrl+Shift+C                 copy file path\n"
@@ -170,8 +174,8 @@ const wchar_t* kHelp =
     L"Delete                       move the file to the Recycle Bin\n"
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
-    L"Esc                          clear ROI > exit full screen > quit\n"
-    L"Alt+Space                    window menu: File, zoom, rotate, colour map, Config, About\n"
+    L"Esc                          close panel > clear ROI > exit full screen > quit\n"
+    L"Alt+Space                    window menu: File, View, Adjust, Config, About\n"
     L"F1                           this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
@@ -1240,8 +1244,8 @@ void App::SetColorMap(uint32_t m)
     Invalidate();
 }
 
-// View > Display colour map: the colour map as a bar at the left edge, from the window's low end (bottom) to its
-// high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
+// View > Colour map > Display colour map: the colour map as a bar at the left edge, from the window's low end (bottom)
+// to its high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
 // (pixels at or above it are painted its colour), in its lower half the low one (at or below). Held, the mark then
 // follows the mouse one value a pixel, whatever the bar's scale, so a 16-bit mark is set to the unit. A right-click
 // clears a mark (on its arrow) or both. For the session, like the colour map; off clears the marks.
@@ -1971,74 +1975,115 @@ std::wstring App::AdjustSummary() const  // status panel: "Adj B+12 C-5 \u00B7 2
     return s + L"   ";
 }
 
-// The square of B, N and C: in the lower right corner, above the status panel, so the middle of the image stays
-// in view while adjusting; its side 40% of the window's shorter side (320 px of a 1200 x 800 window).
-RECT App::AdjustSquare() const
+// ---------------------------------------------------------------------------------------------- adjustment tools
+// The icon bar: lower right, one icon a tool (Tone, Light, Rgb, Hue, Curve, top to bottom). Shots leave the tools
+// out unless they ask for them (--tool, --tool-hover): the pictures of the docs stay as they were.
+bool App::ToolsShown() const
 {
-    const int side = std::max(40, std::min(clientW_, clientH_) * 2 / 5);
-    const int margin = std::max(8, side / 16);
-    const int right = clientW_ - margin;
-    const int bottom = clientH_ - margin - (showStatus_ ? int(std::ceil(hud_.StatusBarHeight())) : 0);
-    const int left = std::max(0, right - side), top = std::max(0, bottom - side);
+    if (!image_ || clientW_ <= 0 || clientH_ <= 0) return false;
+    return shot_.out.empty() || !shot_.tool.empty() || !shot_.toolHover.empty();
+}
+
+// Hidden (Adjust > View adjust tools off), a panel a key or the menu opens still shows, where the bar was.
+bool App::ToolBarShown() const
+{
+    return ToolsShown() && (shot_.out.empty() ? settings_.toolBar : !shot_.noToolBar);
+}
+
+// The bar: at the lower right, over the status bar when it is shown (at the top when the window is too short).
+D2D1_RECT_F App::ToolBarRect() const
+{
+    const float s = DpiScale(), m = std::round(10 * s), pad = std::round(4 * s), icon = std::round(36 * s), gap = std::round(2 * s);
+    const float right = float(clientW_) - m, left = right - icon - 2 * pad;
+    const float height = 2 * pad + kToolCount * icon + (kToolCount - 1) * gap;
+    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    const float top = std::max(m, std::floor(float(clientH_) - status - m - height));
+    return D2D1::RectF(left, top, right, top + height);
+}
+
+D2D1_RECT_F App::ToolIconRect(int i) const
+{
+    const float s = DpiScale(), pad = std::round(4 * s), icon = std::round(36 * s), gap = std::round(2 * s);
+    const D2D1_RECT_F bar = ToolBarRect();
+    const float top = bar.top + pad + float(i) * (icon + gap);
+    return D2D1::RectF(bar.left + pad, top, bar.left + pad + icon, top + icon);
+}
+
+int App::ToolIconAt(int x, int y) const
+{
+    if (!ToolBarShown()) return -1;
+    for (int i = 0; i < kToolCount; ++i) {
+        const D2D1_RECT_F r = ToolIconRect(i);
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
+    }
+    return -1;
+}
+
+// The panel: left of the bar, its bottom level with the bar's; a title row, then the control's square, 40% of the
+// window's shorter side (at most 360 px at 100%), smaller when the window has no room for it.
+D2D1_RECT_F App::ToolPanelRect() const
+{
+    const float s = DpiScale(), m = std::round(10 * s), pad = std::round(10 * s), title = std::round(24 * s);
+    const D2D1_RECT_F bar = ToolBarRect();
+    const float right = ToolBarShown() ? bar.left - std::round(6 * s) : bar.right;
+    float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
+    side = std::min(side, right - m - 2 * pad);
+    side = std::min(side, bar.bottom - m - title - pad);
+    side = std::floor(std::max(side, 60.0f));
+    const float bottom = std::max(bar.bottom, m + title + side + pad);
+    return D2D1::RectF(right - side - 2 * pad, bottom - title - side - pad, right, bottom);
+}
+
+RECT App::ToolControlRect() const
+{
+    const float s = DpiScale(), pad = std::round(10 * s), title = std::round(24 * s);
+    const D2D1_RECT_F p = ToolPanelRect();
+    const LONG left = LONG(p.left + pad), top = LONG(p.top + title), side = LONG(p.right - pad) - left;
     return RECT{left, top, left + side, top + side};
 }
 
-void App::StartAdjust(AdjustMode mode)
+bool App::InToolPanel(int x, int y) const
 {
-    // The selection is the target when there is one, else the whole image. A region adjusted before continues
-    // with its values (it now follows the new selection); elsewhere a region starts from the image's own
-    // adjustment, so nothing jumps the moment B or N goes down.
-    if (Adjusting() || !image_ || Preview() || panning_ || selecting_ || ShownPath().empty() || !savedOver_.empty()) return;
-    if (mode == AdjustMode::Color && image_->srcChannels < 3) {
-        Toast(L"Color balance applies to RGB images", 1500);
-        return;
+    if (tool_ == Tool::None || !ToolsShown()) return false;
+    const D2D1_RECT_F p = ToolPanelRect();
+    return x >= p.left && x < p.right && y >= p.top && y < p.bottom;
+}
+
+bool App::ToolUsable(Tool t, bool toast)
+{
+    if (!image_) return true;
+    if ((t == Tool::Rgb || t == Tool::Hue) && image_->srcChannels < 3) {
+        if (toast) Toast(t == Tool::Rgb ? L"RGB balance: of RGB images only" : L"Hue / saturation: of RGB images only", 1500);
+        return false;
     }
-    FileAdjust& fa = adjusts_[ToLower(ShownPath())];
-    AdjustSet& set = fa.set;
-    const AdjustSet before = set;
-    const int target = TargetRegion(set);
-    if (target == -2) return;
-    adjustBefore_ = before;
-    adjustIndex_ = target;
-    adjustStart_ = target >= 0 ? set.rois[size_t(target)].adj : set.base;
-    adjustMode_ = mode;
-    // The square with its rulers comes up in the lower right corner, its centre 0 and its edges 100, and the cursor
-    // starts on the values the target has: Tone (B): up = brighter, right = more contrast; Color (N): up = warmer,
-    // right = more saturated. Every value is inside the square, whatever the target had.
-    adjustSquare_ = AdjustSquare();
-    const double half = double(adjustSquare_.right - adjustSquare_.left) * 0.5;
-    const double cx = (adjustSquare_.left + adjustSquare_.right) * 0.5, cy = (adjustSquare_.top + adjustSquare_.bottom) * 0.5;
-    const bool color = mode == AdjustMode::Color;
-    const int vx = color ? adjustStart_.saturation : adjustStart_.contrast, vy = color ? adjustStart_.temperature : adjustStart_.brightness;
-    adjustCursor_ = POINT{LONG(std::lround(cx + vx / 100.0 * half)), LONG(std::lround(cy - vy / 100.0 * half))};
-    POINT c = adjustCursor_;
-    ClientToScreen(hwnd_, &c);
-    SetCursorPos(c.x, c.y);
-    SetCapture(hwnd_);
+    if (t == Tool::Curve && view_.channelMode == 4) {
+        if (toast) Toast(L"Curves: not of the alpha channel (Ctrl+0: composite)", 1800);
+        return false;
+    }
+    return true;
+}
+
+void App::SetTool(Tool t)
+{
+    if (toolDrag_) ToolRelease(false);
+    if (t == tool_) t = Tool::None;
+    if (t != Tool::None && !ToolUsable(t, true)) return;
+    tool_ = t;
+    curveHot_ = curveDrag_ = -1;
     Invalidate();
 }
 
-void App::MoveAdjust(int x, int y)
+int App::PeekRegion(const AdjustSet& set) const
 {
-    // The rulers: the centre is 0 and an edge 100. An axis the cursor has not left (the pixel it started on) keeps
-    // the value it started with exactly, whatever the rounding of a small square.
-    const double half = double(adjustSquare_.right - adjustSquare_.left) * 0.5;
-    const double cx = (adjustSquare_.left + adjustSquare_.right) * 0.5, cy = (adjustSquare_.top + adjustSquare_.bottom) * 0.5;
-    const int vx = std::clamp(int(std::lround((x - cx) / half * 100.0)), -100, 100);
-    const int vy = std::clamp(int(std::lround((cy - y) / half * 100.0)), -100, 100);
-    Adjust a = adjustStart_;
-    if (adjustMode_ == AdjustMode::Color) {
-        if (x != adjustCursor_.x) a.saturation = vx;
-        if (y != adjustCursor_.y) a.temperature = vy;
-    } else {
-        if (x != adjustCursor_.x) a.contrast = vx;
-        if (y != adjustCursor_.y) a.brightness = vy;
-    }
-    FileAdjust* fa = AdjustOf(ShownPath());
-    if (!fa) return;
-    if (adjustIndex_ < 0) fa->set.base = a;
-    else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
-    Invalidate();
+    if (!hasRoi_) return -1;
+    const double w = SourceWidth(), h = SourceHeight();
+    if (!w || !h) return -1;
+    const float mx = (float((cropX_ + roiX0_) / w) + float((cropX_ + roiX1_) / w)) * 0.5f;
+    const float my = (float((cropY_ + roiY0_) / h) + float((cropY_ + roiY1_) / h)) * 0.5f;
+    int found = -1;
+    for (size_t i = 0; i < set.rois.size(); ++i)
+        if (mx >= set.rois[i].x0 && mx < set.rois[i].x1 && my >= set.rois[i].y0 && my < set.rois[i].y1) found = int(i);
+    return found;
 }
 
 int App::TargetRegion(AdjustSet& set)
@@ -2048,10 +2093,7 @@ int App::TargetRegion(AdjustSet& set)
     if (!w || !h) return -2;
     const float x0 = float((cropX_ + roiX0_) / w), y0 = float((cropY_ + roiY0_) / h);
     const float x1 = float((cropX_ + roiX1_) / w), y1 = float((cropY_ + roiY1_) / h);
-    const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
-    int found = -1;
-    for (size_t i = 0; i < set.rois.size(); ++i)
-        if (mx >= set.rois[i].x0 && mx < set.rois[i].x1 && my >= set.rois[i].y0 && my < set.rois[i].y1) found = int(i);
+    const int found = PeekRegion(set);
     if (found >= 0) {  // adjusted before: it goes on from its values and curves and now follows this selection
         RoiAdjust& r = set.rois[size_t(found)];
         r.x0 = x0;
@@ -2075,126 +2117,294 @@ int App::TargetRegion(AdjustSet& set)
     return int(set.rois.size()) - 1;
 }
 
-// End of the gesture (key released, capture or focus lost). cancel: Esc, the image goes back to what it was.
-void App::EndAdjust(bool cancel)
+Adjust App::ShownAdjust() const
 {
-    if (!Adjusting()) return;
-    const AdjustMode mode = adjustMode_;
-    adjustMode_ = AdjustMode::None;
-    curveDrag_ = curveHot_ = -1;
-    const std::wstring path = ShownPath(), key = ToLower(path);
-    const auto it = adjusts_.find(key);
-    if (it != adjusts_.end()) {
-        AdjustSet& set = it->second.set;
-        if (cancel) {
-            set = adjustBefore_;
-        } else if (mode == AdjustMode::Curve) {
-            Curve* edited = adjustIndex_ < 0 ? set.curves
-                            : size_t(adjustIndex_) < set.rois.size() ? set.rois[size_t(adjustIndex_)].curves : nullptr;
-            if (edited)
-                for (uint32_t c = 0; c < kCurveCount; ++c)
-                    if (edited[c].IsIdentity()) edited[c].points.clear();  // back on the diagonal: no curve at all
-            if (!edited || std::equal(edited, edited + kCurveCount, curveStart_)) {
-                set = adjustBefore_;  // C tapped, or every change taken back: nothing happened (a region made goes too)
-            } else {
-                it->second.history.Record(adjustBefore_, set);
-                cropWasLast_ = false;
-            }
-        } else {
-            const Adjust now = adjustIndex_ >= 0 && size_t(adjustIndex_) < set.rois.size() ? set.rois[size_t(adjustIndex_)].adj : set.base;
-            if (now == adjustStart_) set = adjustBefore_;  // key tapped without moving: nothing happened
-            else {
-                it->second.history.Record(adjustBefore_, set);
-                cropWasLast_ = false;
-            }
-        }
-        if (mode == AdjustMode::Curve && LogEnabled()) {
-            std::string pts = adjustIndex_ >= 0 ? Format(" region %d of %zu", adjustIndex_, set.rois.size()) : std::string(" image");
-            const Curve* shown = adjustIndex_ >= 0 && size_t(adjustIndex_) < set.rois.size() ? set.rois[size_t(adjustIndex_)].curves : set.curves;
-            for (uint32_t k = 0; k < kCurveCount; ++k) {
-                const Curve& c = shown[k];
-                pts += " [";
-                for (const CurvePoint& p : c.points) pts += Format("%s%.3f,%.3f", &p == c.points.data() ? "" : " ", p.x, p.y);
-                pts += "]";
-            }
-            Log("curve gesture %s, undo %s:%s", cancel ? "cancelled" : set == adjustBefore_ ? "changed nothing" : "recorded",
-                it->second.history.CanUndo() ? "yes" : "no", pts.c_str());
-        }
-        if (set.Empty() && !it->second.history.CanUndo() && !it->second.history.CanRedo()) adjusts_.erase(it);
-    }
-    if (GetCapture() == hwnd_) ReleaseCapture();
-    Invalidate();
+    const FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa) return {};
+    const AdjustSet& set = fa->set;
+    const int i = toolDrag_ ? adjustIndex_ : PeekRegion(set);
+    return i >= 0 && size_t(i) < set.rois.size() ? set.rois[size_t(i)].adj : set.base;
 }
 
-void App::StartCurve()
+const Curve* App::ShownCurves() const
 {
-    if (Adjusting() || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty()) return;
-    if (view_.channelMode == 4) {
-        Toast(L"Curves: not of the alpha channel (Ctrl+0: composite)", 1800);
-        return;
+    static const Curve kNone[kCurveCount];
+    const FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa) return kNone;
+    const AdjustSet& set = fa->set;
+    const int i = toolDrag_ ? adjustIndex_ : PeekRegion(set);
+    return i >= 0 && size_t(i) < set.rois.size() ? set.rois[size_t(i)].curves : set.curves;
+}
+
+bool App::BeginToolEdit()
+{
+    if (!image_ || Preview() || ShownPath().empty() || !savedOver_.empty()) return false;
+    const std::wstring key = ToLower(ShownPath());
+    FileAdjust& fa = adjusts_[key];
+    const AdjustSet before = fa.set;
+    const int target = TargetRegion(fa.set);
+    if (target == -2) {
+        if (fa.set.Empty() && !fa.history.CanUndo() && !fa.history.CanRedo()) adjusts_.erase(key);
+        return false;
     }
-    const bool rgb = image_->srcChannels >= 3;
-    curveChannel_ = rgb && view_.channelMode >= 1 && view_.channelMode <= 3 ? view_.channelMode : uint32_t(kCurveMaster);
-    AdjustSet& set = adjusts_[ToLower(ShownPath())].set;
-    const AdjustSet before = set;
-    const int target = TargetRegion(set);
-    if (target == -2) return;
     adjustBefore_ = before;
     adjustIndex_ = target;
-    const Curve* start = target >= 0 ? set.rois[size_t(target)].curves : set.curves;
+    const bool region = target >= 0;
+    adjustStart_ = region ? fa.set.rois[size_t(target)].adj : fa.set.base;
+    const Curve* curves = region ? fa.set.rois[size_t(target)].curves : fa.set.curves;
     for (uint32_t c = 0; c < kCurveCount; ++c) {
-        curveStart_[c] = start[c];
+        curveStart_[c] = curves[c];
         if (curveStart_[c].IsIdentity()) curveStart_[c].points.clear();
     }
-    adjustMode_ = AdjustMode::Curve;
-    adjustSquare_ = AdjustSquare();
-    curveDrag_ = -1;
-    CurveHistogram();
-    POINT p{};
-    GetCursorPos(&p);
-    ScreenToClient(hwnd_, &p);
-    curveHot_ = CurvePointAt(p.x, p.y);
-    SetCapture(hwnd_);  // held until C is released: a capture lost ends the gesture
+    return true;
+}
+
+// The hexagon (J): R at the top, then Y, G, C, B, M clockwise, each colour opposite its complement. A point p (in
+// circumradii, y up) gives each channel its projection on that channel's direction: 100 at its own corner, -100 at
+// its complement's, the three adding up to 0. Values that do not add up to 0 show where their projection lies.
+namespace {
+constexpr double kSin60 = 0.86602540378443864676;
+const double kChannelDir[3][2] = {{0.0, 1.0}, {kSin60, -0.5}, {-kSin60, -0.5}};  // R, G, B
+
+void HexagonValues(double px, double py, int& r, int& g, int& b)
+{
+    // Into the hexagon (its edges are kSin60 from the centre, their normals at 30 + 60k degrees from the top).
+    double reach = 0;
+    for (int k = 0; k < 6; ++k) {
+        const double a = (30.0 + 60.0 * k) * 3.14159265358979323846 / 180.0;
+        reach = std::max(reach, px * std::sin(a) + py * std::cos(a));
+    }
+    if (reach > kSin60) {
+        px *= kSin60 / reach;
+        py *= kSin60 / reach;
+    }
+    int v[3];
+    for (int c = 0; c < 3; ++c) v[c] = std::clamp(int(std::lround(100.0 * (px * kChannelDir[c][0] + py * kChannelDir[c][1]))), -100, 100);
+    r = v[0];
+    g = v[1];
+    b = v[2];
+}
+
+void HexagonPoint(const Adjust& a, double& px, double& py)
+{
+    const int v[3] = {a.red, a.green, a.blue};
+    px = py = 0;
+    for (int c = 0; c < 3; ++c) {
+        px += v[c] * kChannelDir[c][0] / 150.0;
+        py += v[c] * kChannelDir[c][1] / 150.0;
+    }
+}
+}  // namespace
+
+bool App::ToolHandle(double& hx, double& hy) const
+{
+    const RECT sq = ToolControlRect();
+    const double half = (sq.right - sq.left) * 0.5, cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
+    const double wheel = WheelRadius(sq, DpiScale());
+    const Adjust a = ShownAdjust();
+    switch (tool_) {
+    case Tool::Tone:
+        hx = cx + a.contrast / 100.0 * half;
+        hy = cy - a.brightness / 100.0 * half;
+        return true;
+    case Tool::Light:
+        hx = cx + a.highlights / 100.0 * half;
+        hy = cy - a.shadows / 100.0 * half;
+        return true;
+    case Tool::Rgb: {
+        double px, py;
+        HexagonPoint(a, px, py);
+        hx = cx + px * wheel;
+        hy = cy - py * wheel;
+        return true;
+    }
+    case Tool::Hue: {
+        const double r = (std::clamp(a.saturation, -100, 100) / 100.0 + 1.0) * 0.5 * wheel, t = a.hue * 3.14159265358979323846 / 180.0;
+        hx = cx + r * std::sin(t);
+        hy = cy - r * std::cos(t);
+        return true;
+    }
+    default: return false;
+    }
+}
+
+void App::SetToolValue(double x, double y)
+{
+    const RECT sq = ToolControlRect();
+    const double half = (sq.right - sq.left) * 0.5, cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
+    const double wheel = WheelRadius(sq, DpiScale());
+    const auto axis = [](double v) { return std::clamp(int(std::lround(v * 100.0)), -100, 100); };
+    Adjust a = adjustStart_;
+    switch (tool_) {
+    case Tool::Tone:  // right: more contrast, up: brighter
+        a.contrast = axis((x - cx) / half);
+        a.brightness = axis((cy - y) / half);
+        break;
+    case Tool::Light:  // right: lighter highlights, up: lighter shadows
+        a.highlights = axis((x - cx) / half);
+        a.shadows = axis((cy - y) / half);
+        break;
+    case Tool::Rgb:
+        HexagonValues((x - cx) / wheel, (cy - y) / wheel, a.red, a.green, a.blue);
+        break;
+    case Tool::Hue: {
+        // The angle from the top, clockwise, is the hue turned; half way out saturation is as it is, the centre gray,
+        // the ring twice as saturated. At the very centre the angle means nothing: the hue stays.
+        const double px = (x - cx) / wheel, py = (cy - y) / wheel, r = std::hypot(px, py);
+        if (r * wheel >= 2.0) a.hue = std::clamp(int(std::lround(std::atan2(px, py) * 180.0 / 3.14159265358979323846)), -180, 180);
+        a.saturation = axis(std::min(r, 1.0) * 2.0 - 1.0);
+        break;
+    }
+    default: return;
+    }
+    FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa) return;
+    if (adjustIndex_ < 0) fa->set.base = a;
+    else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
     Invalidate();
 }
 
-void App::CurveHistogram()
+bool App::ToolPress(int x, int y, bool right)
 {
-    std::fill(std::begin(curveBins_), std::end(curveBins_), 0u);
-    if (!image_) return;
-    const double t0 = NowMs();
-    // Of the region being adjusted (its part on screen), else of the whole image.
-    int rect[4];
-    const int* r = nullptr;
-    if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && adjustIndex_ >= 0 && size_t(adjustIndex_) < fa->set.rois.size()) {
-        if (!RoiPixelRect(fa->set.rois[size_t(adjustIndex_)], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, rect)) return;
-        r = rect;
+    if (!InToolPanel(x, y)) return false;
+    if (!ToolUsable(tool_, true)) return true;
+    const RECT sq = ToolControlRect();
+    const bool inSquare = x >= sq.left && x < sq.right && y >= sq.top && y < sq.bottom;
+    if (tool_ == Tool::Curve) {
+        if (!BeginToolEdit()) return true;
+        CurvePress(x, y, right);
+        if (!right && curveDrag_ >= 0) {
+            toolDrag_ = true;
+            SetCapture(hwnd_);
+        } else {
+            ToolRelease(false);
+        }
+        return true;
     }
+    // On the handle, it is taken where it is (a press alone moves nothing); elsewhere in the control it comes to the
+    // cursor. The title row takes the press and does nothing.
+    double hx = 0, hy = 0;
+    const bool onHandle = ToolHandle(hx, hy) && std::hypot(hx - x, hy - y) <= 9.0 * DpiScale();
+    if (!inSquare && !onHandle) return true;
+    if (!BeginToolEdit()) return true;
+    if (right) {  // right-click: the tool's values back to 0
+        Adjust a = adjustStart_;
+        switch (tool_) {
+        case Tool::Tone: a.brightness = a.contrast = 0; break;
+        case Tool::Light: a.highlights = a.shadows = 0; break;
+        case Tool::Rgb: a.red = a.green = a.blue = 0; break;
+        case Tool::Hue: a.hue = a.saturation = 0; break;
+        default: break;
+        }
+        if (FileAdjust* fa = AdjustOf(ShownPath())) {
+            if (adjustIndex_ < 0) fa->set.base = a;
+            else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
+        }
+        ToolRelease(false);
+        return true;
+    }
+    grabX_ = onHandle ? hx - x : 0.0;
+    grabY_ = onHandle ? hy - y : 0.0;
+    toolDrag_ = true;
+    SetCapture(hwnd_);
+    ToolMove(x, y);
+    return true;
+}
+
+void App::ToolMove(int x, int y)
+{
+    if (!toolDrag_) return;
+    if (tool_ == Tool::Curve) CurveMove(x, y);
+    else SetToolValue(x + grabX_, y + grabY_);
+}
+
+// One undo step a press: nothing changed (or every change taken back), nothing happened, and a region made for it
+// goes again.
+void App::ToolRelease(bool cancel)
+{
+    const bool held = toolDrag_;
+    toolDrag_ = false;
+    curveDrag_ = -1;
+    if (held && GetCapture() == hwnd_) ReleaseCapture();
+    const auto it = adjusts_.find(ToLower(ShownPath()));
+    if (it == adjusts_.end()) {
+        Invalidate();
+        return;
+    }
+    AdjustSet& set = it->second.set;
+    if (cancel) {
+        set = adjustBefore_;
+    } else {
+        const bool region = adjustIndex_ >= 0 && size_t(adjustIndex_) < set.rois.size();
+        Curve* curves = region ? set.rois[size_t(adjustIndex_)].curves : set.curves;
+        for (uint32_t c = 0; c < kCurveCount; ++c)
+            if (curves[c].IsIdentity()) curves[c].points.clear();  // back on the diagonal: no curve at all
+        const Adjust now = region ? set.rois[size_t(adjustIndex_)].adj : set.base;
+        if (now == adjustStart_ && std::equal(curves, curves + kCurveCount, curveStart_)) {
+            set = adjustBefore_;
+        } else {
+            it->second.history.Record(adjustBefore_, set);
+            cropWasLast_ = false;
+        }
+        if (tool_ == Tool::Curve && LogEnabled()) {
+            std::string pts = region ? Format(" region %d of %zu", adjustIndex_, set.rois.size()) : std::string(" image");
+            for (uint32_t k = 0; k < kCurveCount; ++k) {
+                pts += " [";
+                for (const CurvePoint& p : curves[k].points) pts += Format("%s%.3f,%.3f", &p == curves[k].points.data() ? "" : " ", p.x, p.y);
+                pts += "]";
+            }
+            Log("curve press: %s, undo %s:%s", set == adjustBefore_ ? "changed nothing" : "recorded", it->second.history.CanUndo() ? "yes" : "no",
+                pts.c_str());
+        }
+    }
+    if (set.Empty() && !it->second.history.CanUndo() && !it->second.history.CanRedo()) adjusts_.erase(it);
+    Invalidate();
+}
+
+uint32_t App::CurveChannel() const
+{
+    return image_ && image_->srcChannels >= 3 && view_.channelMode >= 1 && view_.channelMode <= 3 ? view_.channelMode : uint32_t(kCurveMaster);
+}
+
+// The histogram under the curve: of the selection (what a press adjusts), else of the whole image; made again only
+// when one of them changes.
+void App::UpdateCurveHistogram()
+{
+    if (tool_ != Tool::Curve || !image_ || !ToolsShown()) return;
+    int want[4] = {-1, -1, -1, -1};
+    if (hasRoi_) {
+        want[0] = std::clamp(roiX0_, 0, int(image_->width));
+        want[1] = std::clamp(roiY0_, 0, int(image_->height));
+        want[2] = std::clamp(roiX1_, 0, int(image_->width));
+        want[3] = std::clamp(roiY1_, 0, int(image_->height));
+    }
+    if (curveBinsOf_.lock() == image_ && std::equal(want, want + 4, curveBinsRect_)) return;
+    std::copy(want, want + 4, curveBinsRect_);
+    curveBinsOf_ = image_;
+    std::fill(std::begin(curveBins_), std::end(curveBins_), 0u);
+    const int* r = want[0] >= 0 ? want : nullptr;
+    if (r && (r[2] <= r[0] || r[3] <= r[1])) return;
+    const double t0 = NowMs();
     std::string err;
     if (swapReady_ && gpu_ && renderer_.Histogram(*gpu_, *image_, r, curveBins_, err)) {
-        Log("curve histogram on the GPU%s: %.2f ms", r ? " (region)" : "", NowMs() - t0);
+        Log("curve histogram on the GPU%s: %.2f ms", r ? " (selection)" : "", NowMs() - t0);
         return;
     }
     SampleHistogram(*image_, r, curveBins_);
-    Log("curve histogram on the CPU%s (%s): %.2f ms", r ? " (region)" : "", err.c_str(), NowMs() - t0);
+    Log("curve histogram on the CPU%s (%s): %.2f ms", r ? " (selection)" : "", err.c_str(), NowMs() - t0);
 }
 
 Curve* App::TargetCurves()
 {
     FileAdjust* fa = AdjustOf(ShownPath());
-    if (!fa || adjustMode_ != AdjustMode::Curve) return nullptr;
+    if (!fa) return nullptr;
     if (adjustIndex_ < 0) return fa->set.curves;
     return size_t(adjustIndex_) < fa->set.rois.size() ? fa->set.rois[size_t(adjustIndex_)].curves : nullptr;
 }
 
-const Curve* App::TargetCurves() const
-{
-    return const_cast<App*>(this)->TargetCurves();
-}
-
 void App::AutoColor()
 {
-    if (Adjusting() || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty()) return;
+    if (toolDrag_ || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty()) return;
     const std::wstring key = ToLower(ShownPath());
     FileAdjust& fa = adjusts_[key];
     AdjustSet& set = fa.set;
@@ -2241,26 +2451,26 @@ void App::AutoColor()
 
 bool App::CurveAt(int x, int y, float& u, float& v) const
 {
-    const float span = float(std::max(1L, adjustSquare_.right - adjustSquare_.left - 1));
-    u = float(x - adjustSquare_.left) / span;
-    v = float(adjustSquare_.bottom - 1 - y) / span;
+    const RECT sq = ToolControlRect();
+    const float span = float(std::max(1L, sq.right - sq.left - 1));
+    u = float(x - sq.left) / span;
+    v = float(sq.bottom - 1 - y) / span;
     return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
 }
 
 int App::CurvePointAt(int x, int y) const
 {
-    const Curve* curves = TargetCurves();
-    if (!curves) return -1;
-    const Curve& c = curves[curveChannel_];
+    const Curve& c = ShownCurves()[CurveChannel()];
+    const RECT sq = ToolControlRect();
     static const CurvePoint kEnds[2] = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
     const CurvePoint* pts = c.points.empty() ? kEnds : c.points.data();
     const size_t n = c.points.empty() ? 2 : c.points.size();
-    const float span = float(std::max(1L, adjustSquare_.right - adjustSquare_.left - 1));
+    const float span = float(std::max(1L, sq.right - sq.left - 1));
     const float reach = 8.0f * DpiScale();
     int best = -1;
     float bestD = reach * reach;
     for (size_t i = 0; i < n; ++i) {
-        const float dx = adjustSquare_.left + pts[i].x * span - float(x), dy = adjustSquare_.bottom - 1 - pts[i].y * span - float(y);
+        const float dx = sq.left + pts[i].x * span - float(x), dy = sq.bottom - 1 - pts[i].y * span - float(y);
         if (dx * dx + dy * dy <= bestD) {
             bestD = dx * dx + dy * dy;
             best = int(i);
@@ -2272,7 +2482,7 @@ int App::CurvePointAt(int x, int y) const
 Curve* App::EditedCurve()
 {
     Curve* curves = TargetCurves();
-    return curves ? &curves[curveChannel_] : nullptr;
+    return curves ? &curves[CurveChannel()] : nullptr;
 }
 
 // Points keep at least this far apart in x (curve units): about four pixels of the square at its usual size.
@@ -2350,20 +2560,20 @@ void App::CurveMove(int x, int y)
     Invalidate();
 }
 
-void App::DrawCurveOverlay()
+void App::DrawCurveOverlay(const RECT& square)
 {
-    const Curve* curves = TargetCurves();
-    if (!curves) return;
+    const Curve* curves = ShownCurves();
     const bool rgb = image_->srcChannels >= 3;
-    const Curve& curve = curves[curveChannel_];
+    const uint32_t channel = CurveChannel();
+    const Curve& curve = curves[channel];
     Hud::CurveView cv;
     cv.bins = curveBins_;
-    cv.planes = !rgb ? 1u : curveChannel_ == kCurveMaster ? 7u : 1u << (curveChannel_ - 1);
+    cv.planes = !rgb ? 1u : channel == kCurveMaster ? 7u : 1u << (channel - 1);
     cv.curve = &curve;
     // The composite view over channel curves (auto colour leaves its colour part there): the master works on what
     // they give, so the histogram is of that, each bin spread over the codes its range goes to.
     uint32_t through[768];
-    if (rgb && curveChannel_ == kCurveMaster) {
+    if (rgb && channel == kCurveMaster) {
         bool any = false;
         for (uint32_t c = 0; c < 3; ++c) {
             cv.channels[c] = &curves[kCurveRed + c];
@@ -2389,10 +2599,8 @@ void App::DrawCurveOverlay()
         if (any) cv.bins = through;
     }
     static const float kInk[kCurveCount][3] = {{1, 1, 1}, {1, 0.45f, 0.45f}, {0.45f, 1, 0.45f}, {0.55f, 0.7f, 1}};
-    std::copy(kInk[curveChannel_], kInk[curveChannel_] + 3, cv.rgb);
+    std::copy(kInk[channel], kInk[channel] + 3, cv.rgb);
     cv.hot = curveHot_;
-    static const wchar_t* const kName[kCurveCount] = {L"RGB", L"Red", L"Green", L"Blue"};
-    cv.title = std::wstring(adjustIndex_ >= 0 ? L"ROI curve" : L"Curve") + (rgb ? L" \u00B7 " + std::wstring(kName[curveChannel_]) : L"");
     // In -> out in the image's own units: of the point under the cursor (or dragged), else of the cursor's column.
     double in = -1, out = 0;
     if (curveHot_ >= 0 && size_t(curveHot_) < curve.points.size()) {
@@ -2409,7 +2617,55 @@ void App::DrawCurveOverlay()
         else swprintf(buf, 96, L"%.0f \u2192 %.0f", std::floor(in * nominal + 0.5), std::floor(out * nominal + 0.5));
         cv.value = buf;
     }
-    hud_.CurveOverlay(adjustSquare_, cv);
+    hud_.CurveOverlay(square, cv);
+}
+
+void App::DrawToolBar()
+{
+    if (!ToolBarShown()) return;
+    Hud::ToolBarView v;
+    v.bar = ToolBarRect();
+    for (int i = 0; i < kToolCount; ++i) {
+        v.icons[i] = ToolIconRect(i);
+        v.dim[i] = !ToolUsable(Tool(i + 1), false);
+    }
+    v.active = tool_ == Tool::None ? -1 : int(tool_) - 1;
+    v.hot = toolHot_;
+    if (toolHot_ >= 0 && toolHot_ < kToolCount) {
+        // The label is the menu item's, with its key: "Brightness / Contrast   B".
+        for (const wchar_t c : keymap_.MenuText(IDM_TOOL + 16 * uint32_t(toolHot_))) {
+            if (c == L'\t') v.tip += L"   ";
+            else if (c != L'&') v.tip += c;
+        }
+    }
+    hud_.ToolBar(v);
+}
+
+void App::DrawToolPanel()
+{
+    if (tool_ == Tool::None || !ToolsShown()) return;
+    static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Highlights \u00B7 Shadows", L"RGB balance",
+                                                      L"Hue \u00B7 Saturation", L"Curves"};
+    static const wchar_t* const kChannel[kCurveCount] = {L"RGB", L"Red", L"Green", L"Blue"};
+    std::wstring title = kTitle[int(tool_) - 1];
+    if (tool_ == Tool::Curve && image_->srcChannels >= 3) title += L" \u00B7 " + std::wstring(kChannel[CurveChannel()]);
+    if (hasRoi_) title += L" \u00B7 ROI";
+    const bool usable = ToolUsable(tool_, false);  // a gray image under J or U: the panel, dimmed
+    hud_.ToolPanel(ToolPanelRect(), title);
+    const RECT sq = ToolControlRect();
+    const Adjust a = ShownAdjust();
+    double hx = 0, hy = 0;
+    ToolHandle(hx, hy);
+    hud_.SetDim(usable ? 1.0f : 0.35f);
+    switch (tool_) {
+    case Tool::Tone: hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B"); break;
+    case Tool::Light: hud_.AdjustOverlay(sq, a.highlights, a.shadows, L"Hi", L"Sh"); break;
+    case Tool::Rgb: hud_.RgbHexagon(sq, a.red, a.green, a.blue, float(hx), float(hy)); break;
+    case Tool::Hue: hud_.HueCircle(sq, a.hue, a.saturation, float(hx), float(hy)); break;
+    case Tool::Curve: DrawCurveOverlay(sq); break;
+    default: break;
+    }
+    hud_.SetDim(1.0f);
 }
 
 // Ctrl+Z: the last adjustment, or the crop when it was the last thing done (or no adjustment can be undone).
@@ -2652,7 +2908,7 @@ bool App::TakeShot()
     }
     static bool applied = false;
     if (!applied) {
-        if ((!shot_.saveAs.empty() || shot_.curveOverlay) && !gpu_) return false;  // baked / histogram on the GPU: wait for its copy
+        if ((!shot_.saveAs.empty() || shot_.tool == L"c") && !gpu_) return false;  // baked / histogram on the GPU: wait for its copy
         applied = true;
         if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
         if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
@@ -2686,11 +2942,11 @@ bool App::TakeShot()
                 if (!shot_.curves[c].empty() && !ParseCurve(shot_.curves[c], fa.set.curves[c]))
                     Log("shot: cannot read curve %u \"%s\" (x,y;x,y;... in 0..1)", c, WideToUtf8(shot_.curves[c]).c_str());
         }
-        if (shot_.hasAdjust || !shot_.roiAdjusts.empty() || shot_.adjustOverlay) {
+        if (shot_.hasAdjust || !shot_.roiAdjusts.empty()) {
             FileAdjust& fa = adjusts_[ToLower(ShownPath())];
             if (shot_.hasAdjust) {
-                const Adjust adj{shot_.adjust[0], shot_.adjust[1], shot_.adjust[2], shot_.adjust[3]};
-                if (shot_.roi[0] >= 0)  // --adjust / --color with --roi: the adjustment of that region
+                const Adjust& adj = shot_.adjust;
+                if (shot_.roi[0] >= 0)  // --adjust, --light, --rgb, --hue with --roi: the adjustment of that region
                     fa.set.rois.push_back(region(roiX0_, roiY0_, roiX1_, roiY1_, adj));
                 else fa.set.base = adj;
             }
@@ -2701,12 +2957,6 @@ bool App::TakeShot()
                     fa.set.rois.push_back(region(px(r.x0, image_->width), px(r.y0, image_->height),
                                                 px(r.x1, image_->width), px(r.y1, image_->height), r.adj));
                 }
-            }
-            if (shot_.adjustOverlay) {  // the square and rulers as they look while B or N is held
-                adjustMode_ = shot_.colorOverlay ? AdjustMode::Color : AdjustMode::Tone;
-                adjustSquare_ = AdjustSquare();
-                adjustStart_ = Adjust{shot_.adjustStart[0], shot_.adjustStart[1], shot_.adjustStart[2], shot_.adjustStart[3]};
-                adjustIndex_ = shot_.adjustOverlayRegion ? int(fa.set.rois.size()) - 1 : -1;
             }
         }
         if (!shot_.roiCurves.empty()) {
@@ -2732,15 +2982,15 @@ bool App::TakeShot()
             }
         }
         if (shot_.autoColor) AutoColor();  // as T (with --roi: of that region)
-        if (shot_.curveOverlay) {  // as while C is held, over the channel shown (with --roi: of that region)
-            AdjustSet& set = adjusts_[ToLower(ShownPath())].set;
-            adjustIndex_ = TargetRegion(set);
-            if (adjustIndex_ == -2) adjustIndex_ = -1;
-            adjustMode_ = AdjustMode::Curve;
-            adjustSquare_ = AdjustSquare();
-            curveChannel_ = image_->srcChannels >= 3 && view_.channelMode >= 1 && view_.channelMode <= 3 ? view_.channelMode : uint32_t(kCurveMaster);
-            CurveHistogram();
-        }
+        // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
+        // another word (--tool none): the bar alone.
+        const auto tool = [](const std::wstring& t) {
+            static const wchar_t kLetters[] = L"bhjuc";
+            const wchar_t* p = t.size() == 1 ? wcschr(kLetters, towlower(t[0])) : nullptr;
+            return p && *p ? int(p - kLetters) : -1;
+        };
+        if (const int t = tool(shot_.tool); t >= 0) tool_ = Tool(t + 1);
+        toolHot_ = tool(shot_.toolHover);
         if (!shot_.saveAs.empty()) {
             std::string err;
             std::wstring note;
@@ -2805,16 +3055,17 @@ void App::Render()
         if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
     }
     if (frameStart) frameImage = NowMs();
+    UpdateCurveHistogram();  // (the GPU's, before Direct2D draws)
     if (hud_.Begin()) {
-        // While B or N is held (C with a selection), every adjusted region of the file is outlined; the one being
-        // adjusted stands out.
-        if (Adjusting() && (adjustMode_ != AdjustMode::Curve || adjustIndex_ >= 0) && adjustFile && image_) {
+        // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
+        if (tool_ != Tool::None && ToolsShown() && adjustFile && image_) {
+            const int current = toolDrag_ ? adjustIndex_ : PeekRegion(adjustFile->set);
             for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
                 int p[4];
                 if (!RoiPixelRect(adjustFile->set.rois[i], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, p)) continue;
                 float r[4];
                 ImageRectToWindow(p[0], p[1], p[2], p[3], r);
-                hud_.AdjustRegion(r[0], r[1], r[2], r[3], RoiAdjustText(adjustFile->set.rois[i]), int(i) == adjustIndex_);
+                hud_.AdjustRegion(r[0], r[1], r[2], r[3], RoiAdjustText(adjustFile->set.rois[i]), int(i) == current);
             }
         }
         if (hasRoi_ && image_) {
@@ -2835,17 +3086,9 @@ void App::Render()
         if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight());
         infoBottom_ = showInfo_ ? hud_.Panel(InfoText(), 0, true).bottom : 0.0f;
         DrawColorBar();
+        DrawToolPanel();
+        DrawToolBar();  // after the panel: an icon's label lies over it
         if (showHelp_) hud_.Panel(kHelp, 2, true);
-        if (adjustMode_ == AdjustMode::Curve && adjustFile && image_) {
-            DrawCurveOverlay();
-        } else if (Adjusting() && adjustFile) {
-            const std::vector<RoiAdjust>& rois = adjustFile->set.rois;
-            const Adjust a = adjustIndex_ >= 0 && size_t(adjustIndex_) < rois.size() ? rois[size_t(adjustIndex_)].adj : adjustFile->set.base;
-            if (adjustMode_ == AdjustMode::Color)
-                hud_.AdjustOverlay(adjustSquare_, a.saturation, a.temperature, L'S', L'T');
-            else
-                hud_.AdjustOverlay(adjustSquare_, a.contrast, a.brightness, L'C', L'B');
-        }
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
         hud_.End();
@@ -2962,8 +3205,6 @@ void App::DoCommand(uint32_t id)
     case IDC_CROP: CropToSelection(); break;
     case IDC_UNDO: UndoAdjust(); break;
     case IDC_REDO: RedoAdjust(); break;
-    case IDC_CLEAR_ADJUST: ClearAdjust(); break;
-    case IDC_AUTO_COLOR: AutoColor(); break;
     case IDC_OPEN_EXTERNAL: OpenExternal(); break;
     case IDC_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
     case IDC_SELECT_ALL:
@@ -2976,6 +3217,7 @@ void App::DoCommand(uint32_t id)
     case IDC_DELETE: DeleteCurrent(); break;
     case IDC_CANCEL:
         if (showHelp_) showHelp_ = false;
+        else if (tool_ != Tool::None) SetTool(Tool::None);
         else if (hasRoi_) hasRoi_ = false;
         else if (fullscreen_) ToggleFullscreen();
         else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
@@ -3057,6 +3299,14 @@ void App::SetGpuDecode(bool on)
     Invalidate();
 }
 
+void App::SetToolBar(bool on)
+{
+    settings_.toolBar = on;
+    if (!on) toolHot_ = -1;
+    Remember(L"tool-bar");
+    Invalidate();
+}
+
 void App::SetConfirmDelete(bool on)
 {
     settings_.confirmDelete = on;
@@ -3082,7 +3332,7 @@ void App::BuildWindowMenu()
     HMENU sys = GetSystemMenu(hwnd_, FALSE);
     if (!sys || configMenu_) return;
     // Every item is a command whose keys deneb_keys.ini names ([section] item=keys); the menu shows the first one.
-    static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background";
+    static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background", kColorMapSec[] = L"View/Colour map";
     std::vector<KeyCommand> cmds;
     // Open, Reload and Save were keys of [Instance] before the File menu: their keys move here.
     cmds.push_back({IDM_OPEN, L"File", L"&Load ...", L"^O", L"Instance", L"Open"});
@@ -3097,9 +3347,20 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_ROTATE_CCW, L"View", L"Rotate &counter-clockwise", L"+R"});
     cmds.push_back({IDM_FLIP_H, L"View", L"Flip &horizontal", L"M"});
     cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
-    static const wchar_t* const kColorMapItems[kColorMapCount] = {L"Colour map: &Gray", L"Colour map: Viri&dis", L"Colour map: &Inferno"};
-    for (uint32_t i = 0; i < kColorMapCount; ++i) cmds.push_back({IDM_COLORMAP + 16 * i, L"View", kColorMapItems[i], L""});
-    cmds.push_back({IDM_COLOR_BAR, L"View", L"Display colour &map", L""});
+    // The colour maps and their bar were items of View itself: keys written there move to the submenu.
+    static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno"};
+    static const wchar_t* const kColorMapWas[kColorMapCount] = {L"Colour map: Gray", L"Colour map: Viridis", L"Colour map: Inferno"};
+    for (uint32_t i = 0; i < kColorMapCount; ++i)
+        cmds.push_back({IDM_COLORMAP + 16 * i, kColorMapSec, kColorMapItems[i], L"", L"View", kColorMapWas[i]});
+    cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
+    static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"&Highlights / Shadows", L"&RGB balance",
+                                                          L"H&ue / Saturation", L"&Curves"};
+    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H", L"J", L"U", L"C"};
+    for (uint32_t i = 0; i < kToolCount; ++i) cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i]});
+    // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
+    cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
+    cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear adjustments", L"^R", L"Instance", L"Clear adjustments"});
+    cmds.push_back({IDM_TOOL_BAR, L"Adjust", L"&View adjust tools", L""});
     cmds.push_back({IDM_GRID, L"Config", L"Pixel &grid", L"G"});
     cmds.push_back({IDM_VALUES, L"Config", L"Pixel &values", L"V"});
     cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
@@ -3155,13 +3416,24 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_ROTATE_CCW);
     item(viewMenu_, IDM_FLIP_H);
     item(viewMenu_, IDM_FLIP_V);
+    colorMapMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kColorMapCount; ++i) item(colorMapMenu_, IDM_COLORMAP + 16 * i);
+    AppendMenuW(colorMapMenu_, MF_SEPARATOR, 0, nullptr);
+    item(colorMapMenu_, IDM_COLOR_BAR);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
-    for (uint32_t i = 0; i < kColorMapCount; ++i) item(viewMenu_, IDM_COLORMAP + 16 * i);
-    item(viewMenu_, IDM_COLOR_BAR);
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(colorMapMenu_), L"Colour &map");
+    adjustMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
+    AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
+    item(adjustMenu_, IDM_AUTO_COLOR);
+    item(adjustMenu_, IDM_CLEAR_ADJUST);
+    AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
+    item(adjustMenu_, IDM_TOOL_BAR);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     // C&onfig: C is Close's, and Alt+Space, C must go on closing the window at once.
     AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");  // A is About's
     AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"C&onfig");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     item(sys, IDM_HELP);
@@ -3188,8 +3460,14 @@ void App::SyncWindowMenu()
     // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
     const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
     EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
-    CheckMenuRadioItem(viewMenu_, IDM_COLORMAP, IDM_COLORMAP + 16 * (kColorMapCount - 1), IDM_COLORMAP + 16 * view_.colorMap, MF_BYCOMMAND);
-    CheckMenuItem(viewMenu_, IDM_COLOR_BAR, MF_BYCOMMAND | (colorBar_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(colorMapMenu_, IDM_COLORMAP, IDM_COLORMAP + 16 * (kColorMapCount - 1), IDM_COLORMAP + 16 * view_.colorMap, MF_BYCOMMAND);
+    CheckMenuItem(colorMapMenu_, IDM_COLOR_BAR, MF_BYCOMMAND | (colorBar_ ? MF_CHECKED : MF_UNCHECKED));
+    for (uint32_t i = 0; i < kToolCount; ++i) {
+        const UINT id = IDM_TOOL + 16 * i;
+        CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 ? MF_CHECKED : MF_UNCHECKED));
+        EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
+    }
+    CheckMenuItem(adjustMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
     // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
     const bool saveable = image_ && !image_->IsPreview();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
@@ -3221,6 +3499,10 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_FLIP_V) Orient(4);
     else if (id >= IDM_COLORMAP && id < IDM_COLORMAP + 16 * kColorMapCount) SetColorMap((id - IDM_COLORMAP) / 16);
     else if (id == IDM_COLOR_BAR) SetColorBar(!colorBar_);
+    else if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) SetTool(Tool((id - IDM_TOOL) / 16 + 1));
+    else if (id == IDM_AUTO_COLOR) AutoColor();
+    else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
+    else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;
@@ -3388,31 +3670,27 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN && !keymap_.Find(uint32_t(wp), KeyMods())) break;
-        if (Adjusting()) {  // the gesture owns the keyboard until B/N/C is released; Esc puts the image back
-            if (wp == VK_ESCAPE && !(lp & 0x40000000)) EndAdjust(true);
+        if (toolDrag_) {  // a drag in a panel: Esc puts the image back as it was before the press
+            if (wp == VK_ESCAPE && !(lp & 0x40000000)) ToolRelease(true);
             return 0;
         }
-        if (wp == VK_DELETE && (lp & 0x40000000)) return 0;  // held down: one file per press, never a whole folder
-        if ((wp == 'B' || wp == 'N' || wp == 'C') && !(lp & 0x40000000) && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
-            GetKeyState(VK_MENU) >= 0) {
-            if (wp == 'C') StartCurve();
-            else StartAdjust(wp == 'N' ? AdjustMode::Color : AdjustMode::Tone);
-            return 0;
+        if (lp & 0x40000000) {
+            if (wp == VK_DELETE) return 0;  // held down: one file per press, never a whole folder
+            const uint32_t id = keymap_.Find(uint32_t(wp), KeyMods());
+            if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return 0;  // a panel's key held: one toggle a press
         }
         OnKey(wp);
         return 0;
     case WM_KEYUP:
-        if ((wp == 'B' && adjustMode_ == AdjustMode::Tone) || (wp == 'N' && adjustMode_ == AdjustMode::Color) ||
-            (wp == 'C' && adjustMode_ == AdjustMode::Curve))
-            EndAdjust(false);
         return 0;
     case WM_KILLFOCUS:
-        if (Adjusting()) EndAdjust(false);
+        if (toolDrag_) ToolRelease(false);
         break;
     case WM_MOUSEWHEEL: {
-        if (Adjusting()) return 0;
+        if (toolDrag_) return 0;
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
+        if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
         const bool ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0, shift = (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0;
         if (!shift) {
             wheelAccum_ = 0;
@@ -3429,14 +3707,15 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
-        if (adjustMode_ == AdjustMode::Curve) {  // the capture is the gesture's already: never taken again here
-            CurvePress(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), msg == WM_RBUTTONDOWN);
+        if (toolDrag_) return 0;  // the other button during a drag
+        if (!shot_.noActivate) SetFocus(hwnd_);
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (const int icon = ToolIconAt(x, y); icon >= 0) {  // an icon: its panel opens, or closes when it is open
+            if (msg == WM_LBUTTONDOWN) SetTool(Tool(icon + 1));
             return 0;
         }
-        if (Adjusting()) return 0;
-        SetFocus(hwnd_);
-        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Display colour map's bar
+        if (ToolPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // in the open panel
+        if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
         const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT);
         dragStart_ = POINT{x, y};
         SetCapture(hwnd_);
@@ -3458,10 +3737,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE: {
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         mouse_ = POINT{x, y};
-        if (adjustMode_ == AdjustMode::Curve) {
-            CurveMove(x, y);
-        } else if (Adjusting()) {
-            MoveAdjust(x, y);
+        if (toolDrag_) {
+            ToolMove(x, y);
         } else if (barDrag_ >= 0) {
             ColorBarDrag(y);
         } else if (panning_) {
@@ -3482,6 +3759,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 roiY1_ = std::max(roiAy_, iy) + 1;
             }
         }
+        if (!toolDrag_ && !panning_ && !selecting_ && barDrag_ < 0) {
+            toolHot_ = ToolIconAt(x, y);
+            curveHot_ = tool_ == Tool::Curve && InToolPanel(x, y) ? CurvePointAt(x, y) : -1;
+        }
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
         TrackMouseEvent(&tme);
         Invalidate();
@@ -3489,15 +3770,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_MOUSELEAVE:
         mouse_ = POINT{-1, -1};
+        toolHot_ = -1;
+        if (!toolDrag_) curveHot_ = -1;
         Invalidate();
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
-        if (adjustMode_ == AdjustMode::Curve && msg == WM_LBUTTONUP) {
-            curveDrag_ = -1;
-            Invalidate();
+        if (toolDrag_) {
+            if (msg == WM_LBUTTONUP) ToolRelease(false);
+            return 0;
         }
-        if (Adjusting()) return 0;
         if (barDrag_ >= 0) {
             ColorBarRelease();
             return 0;
@@ -3517,26 +3799,26 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_CAPTURECHANGED:
         panning_ = selecting_ = false;
         barDrag_ = -1;
-        if (Adjusting()) EndAdjust(false);
+        if (toolDrag_) ToolRelease(false);
         return 0;
-    case WM_LBUTTONDBLCLK:
-        if (adjustMode_ == AdjustMode::Curve) {  // a quick second click is a click
-            CurvePress(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), false);
-            return 0;
-        }
-        if (Adjusting()) return 0;
-        if (ColorBarPress(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), false)) return 0;  // two quick clicks on the bar: a click
+    case WM_LBUTTONDBLCLK: {
+        if (toolDrag_) return 0;
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (ToolIconAt(x, y) >= 0) return 0;     // a quick second click on an icon: the first one did it
+        if (ToolPress(x, y, false)) return 0;    // in a panel, a quick second click is a click
+        if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
         ToggleFullscreen();
         return 0;
+    }
     case WM_MBUTTONDOWN: {
-        if (Adjusting()) return 0;
+        if (toolDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, x, y);
         else { autoFit_ = true; AutoFit(false); Invalidate(); }
         return 0;
     }
     case WM_XBUTTONDOWN:
-        if (Adjusting()) return 0;
+        if (toolDrag_) return 0;
         Navigate(index_ + (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1));
         return TRUE;
     case WM_SETCURSOR:
@@ -3544,12 +3826,23 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             POINT p{};
             GetCursorPos(&p);
             ScreenToClient(hwnd_, &p);
-            const bool bar = barDrag_ >= 0 || (!Adjusting() && !panning_ && !selecting_ && ColorBarHit(p.x, p.y) >= 0);
-            if (adjustMode_ == AdjustMode::Curve) {  // on a point (or dragging one): it moves; elsewhere: a new one
-                SetCursor(LoadCursorW(nullptr, curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : IDC_CROSS));
+            const bool idle = !toolDrag_ && !panning_ && !selecting_ && barDrag_ < 0;
+            if (idle && ToolIconAt(p.x, p.y) >= 0) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }
-            SetCursor(LoadCursorW(nullptr, bar ? IDC_SIZENS : (Adjusting() || panning_) ? IDC_SIZEALL :
+            if (toolDrag_ || (idle && InToolPanel(p.x, p.y))) {
+                // A curve: on a point (or dragging one) it moves, elsewhere a new one; the other controls: a cross.
+                const RECT sq = ToolControlRect();
+                const bool inSquare = p.x >= sq.left && p.x < sq.right && p.y >= sq.top && p.y < sq.bottom;
+                LPCWSTR c = IDC_ARROW;
+                if (tool_ == Tool::Curve) c = curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : inSquare ? IDC_CROSS : IDC_ARROW;
+                else if (toolDrag_ || inSquare) c = IDC_CROSS;
+                SetCursor(LoadCursorW(nullptr, c));
+                return TRUE;
+            }
+            const bool bar = barDrag_ >= 0 || (idle && ColorBarHit(p.x, p.y) >= 0);
+            SetCursor(LoadCursorW(nullptr, bar ? IDC_SIZENS : panning_ ? IDC_SIZEALL :
                                                    (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
             return TRUE;
         }
