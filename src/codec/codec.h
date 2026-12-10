@@ -19,7 +19,7 @@ struct DecodeOptions {
 
 enum class FileFormat : uint8_t {
     Unknown, J2KBox, J2KStream, JXL, PNG, JPEG, JPEGLS, GIF, BMP, TIFF, WEBP, AVIF, HEIF, EXR, QOI,
-    PNM, PSD, HDR, DDS, JXR, ICO, TGA, GZIP, ZSTD,
+    PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, GZIP, ZSTD,
 };
 
 FileFormat DetectFormat(const uint8_t* data, size_t size, const std::wstring& ext);
@@ -72,6 +72,17 @@ bool DecodeStb(const uint8_t* data, size_t size, Image& out, std::string& err);
 // GIF frame 1 (composited like the following frames will be); sets animated/frameCount.
 bool DecodeGif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeWic(const uint8_t* data, size_t size, Image& out, std::string& err);
+// An SVG, drawn once on the CPU (lunasvg) at a size picked here, since it has no pixels of its own:
+//   fit == 0 (the viewer)   scaled up to fill a 3840 x 2160 box; a larger document keeps its own size, up to
+//                           8192 pixels a side
+//   fit > 0 (a thumbnail)   scaled to fill a fit x fit box
+// Text is drawn in the installed fonts the document names (found through DirectWrite), else in the font of Windows'
+// own text; one font per run of text. An <image> draws embedded data only: no file is opened. No filters, no
+// animation. cancel is looked at between parsing, layout and drawing, not inside them.
+bool DecodeSvg(const uint8_t* data, size_t size, uint32_t fit, Image& out, std::string& err,
+    const std::atomic<bool>* cancel = nullptr);
+// SVG has no signature: true for XML whose root element is <svg> (only the prolog before the root is read).
+bool LooksLikeSvg(const uint8_t* data, size_t size);
 
 // ---- decompression (codec/decompress.cpp)
 // Multi-member gzip is decoded member-parallel when member boundaries can be found.

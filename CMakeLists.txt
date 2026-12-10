@@ -4,6 +4,8 @@ cmake_minimum_required(VERSION 3.25)
 set(VCPKG_TARGET_TRIPLET "x64-windows-deneb" CACHE STRING "")
 set(VCPKG_HOST_TRIPLET "x64-windows" CACHE STRING "")
 set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/triplets" CACHE STRING "")
+# ports/lunasvg replaces vcpkg's lunasvg (an <image> in an SVG opens no file; no system font scan). It is named in
+# vcpkg-configuration.json, not here: a cache variable would be ignored by build folders configured before it.
 set(VCPKG_INSTALLED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/vcpkg_installed" CACHE STRING "")
 if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
@@ -38,6 +40,7 @@ find_package(TIFF REQUIRED)
 find_package(charls CONFIG REQUIRED)
 find_package(tinyexr CONFIG REQUIRED)
 find_package(Stb REQUIRED)
+find_package(lunasvg CONFIG REQUIRED)
 find_package(libdeflate CONFIG REQUIRED)
 find_package(zstd CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
@@ -111,6 +114,7 @@ add_library(deneb_core STATIC
     src/codec/exr.cpp
     src/codec/misc.cpp
     src/codec/stb.cpp
+    src/codec/svg.cpp
     src/codec/gif.cpp
     src/codec/apng.cpp
     src/codec/anim.cpp
@@ -136,6 +140,7 @@ target_link_libraries(deneb_core PUBLIC
     TIFF::TIFF
     charls
     unofficial::tinyexr::tinyexr
+    lunasvg::lunasvg
     $<IF:$<TARGET_EXISTS:libdeflate::libdeflate_static>,libdeflate::libdeflate_static,libdeflate::libdeflate_shared>
     $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
     ZLIB::ZLIB
@@ -300,6 +305,14 @@ if(DENEB_WITH_NVJPEG2K)
     target_link_options(deneb-tojph PRIVATE /MANIFEST:NO)
     deneb_runtime(deneb-tojph)
 endif()
+
+# ---------------------------------------------------------------- SVG bench: lunasvg alone, whole and in bands, next to Direct2D
+# Not part of the default build ("cmake --build build\release --target deneb-svgbench"). Test set: tools/make_svgset.py.
+add_executable(deneb-svgbench EXCLUDE_FROM_ALL tools/svgbench.cpp)
+target_compile_definitions(deneb-svgbench PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_compile_options(deneb-svgbench PRIVATE /W3 /utf-8 /EHsc /arch:AVX2 /O2 /Ob3 /GL)
+target_link_libraries(deneb-svgbench PRIVATE lunasvg::lunasvg)
+target_link_options(deneb-svgbench PRIVATE /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO)
 
 # ---------------------------------------------------------------- viewer benchmark harness (screen-timed open/next, tools/viewbench.py)
 add_executable(deneb-viewbench tools/viewbench.cpp)

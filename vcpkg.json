@@ -17,6 +17,7 @@
     "charls",
     "tinyexr",
     "stb",
+    "lunasvg",
     "libdeflate",
     "zstd",
     "zlib"

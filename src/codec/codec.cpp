@@ -15,6 +15,8 @@ const wchar_t* const kExtensions[] = {
     L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"apng", L"gif", L"bmp", L"dib", L"tif", L"tiff",
     L"exr", L"hdr", L"pic", L"psd", L"tga", L"dds", L"ico", L"cur",
     L"pbm", L"pgm", L"ppm", L"pnm", L"pam", L"pfm",
+    // vector, drawn to pixels when opened (svgz: gzip around an SVG)
+    L"svg", L"svgz",
     // camera raw (decoded by WIC when the Raw Image Extension is installed)
     L"dng", L"cr2", L"cr3", L"nef", L"arw", L"orf", L"rw2", L"raf", L"srw", L"pef",
     nullptr,
@@ -125,6 +127,8 @@ FileFormat DetectFormat(const uint8_t* d, size_t n, const std::wstring& ext)
         return FileFormat::PNM;
     if (n >= 4 && d[0] == 0 && d[1] == 0 && (d[2] == 1 || d[2] == 2) && d[3] == 0 && (ext == L"ico" || ext == L"cur"))
         return FileFormat::ICO;
+    // No signature: the root element, after every signature above has had its say.
+    if (LooksLikeSvg(d, n) || ext == L"svg") return FileFormat::SVG;
     if (ext == L"tga") return FileFormat::TGA;
     if (ext == L"j2c" || ext == L"j2k" || ext == L"jpc" || ext == L"jhc") return FileFormat::J2KStream;
     return FileFormat::Unknown;
@@ -154,6 +158,7 @@ const char* FormatName(FileFormat f)
     case FileFormat::JXR: return "JPEG XR";
     case FileFormat::ICO: return "ICO";
     case FileFormat::TGA: return "TGA";
+    case FileFormat::SVG: return "SVG";
     case FileFormat::GZIP: return "gzip";
     case FileFormat::ZSTD: return "zstd";
     default: return "unknown";
@@ -198,6 +203,7 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
     case FileFormat::GIF: tryDecoder(DecodeGif); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::PSD: case FileFormat::HDR: case FileFormat::TGA:
         tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::SVG: ok = DecodeSvg(data, size, 0, *img, e, opt.cancel); break;
     case FileFormat::GZIP: case FileFormat::ZSTD: {
         Buffer inner;
         const double ti = NowMs();

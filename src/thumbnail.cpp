@@ -70,6 +70,16 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
         std::string jerr;
         if (DecodeJxlThumbnail(data, size, thumbSize, *img, jerr)) return img;
     }
+    if (f == FileFormat::SVG) {
+        // Drawn at the thumbnail's size, not at the viewer's and scaled down. What a drawing costs goes with the
+        // number of its elements, not with its pixels (0.1 to 0.3 s per MB of plot or map), and it cannot be
+        // stopped: a file that would hold Explorer's thumbnail host for seconds gets no thumbnail.
+        if (size > (size_t(8) << 20)) { err = "SVG: too large for a thumbnail"; return nullptr; }
+        auto img = std::make_shared<Image>();
+        if (!DecodeSvg(data, size, thumbSize, *img, err)) return nullptr;
+        img->format = FormatName(f);
+        return img;
+    }
     return DecodeMemory(data, size, nameHint, err, opt);
 }
 

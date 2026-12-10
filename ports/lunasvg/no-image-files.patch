@@ -1,0 +1,14 @@
+--- a/source/svgelement.cpp
++++ b/source/svgelement.cpp
+@@ -908,7 +908,10 @@
+         return plutovg_surface_load_from_image_base64(input.data(), input.length());
+     }
+
+-    return plutovg_surface_load_from_image_file(href.data());
++    // Deneb: an <image> never opens a file. A path written in a document is not ours to follow: a UNC path
++    // makes Windows sign in to that server (from Explorer, for a thumbnail), and a relative one would be
++    // looked up in the process's current directory, not next to the document.
++    return Bitmap();
+ }
+
+ void SVGImageElement::parseAttribute(PropertyID id, const std::string& value)

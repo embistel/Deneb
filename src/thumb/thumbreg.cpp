@@ -18,7 +18,7 @@ const wchar_t* kProgId = L"Deneb.Image";  // shell.cpp
 const wchar_t* kPreviousKey = L"Software\\Deneb\\ThumbnailPrevious";
 const wchar_t* kExtensions[] = {
     L"jph", L"jhc", L"j2c", L"j2k", L"jpc", L"jp2", L"jpx", L"jpf", L"jxl", L"qoi", L"exr", L"hdr", L"pic", L"pfm",
-    L"pgm", L"ppm", L"pbm", L"pnm", L"pam", L"jls", L"tga", L"psd", L"gz",
+    L"pgm", L"ppm", L"pbm", L"pnm", L"pam", L"jls", L"tga", L"psd", L"svg", L"svgz", L"gz",
 };
 
 bool SetValue(HKEY root, const std::wstring& key, const wchar_t* name, const std::wstring& value)

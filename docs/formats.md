@@ -22,10 +22,25 @@
 | BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |
 | GIF | `.gif` | built in |
 | TGA, PSD, HDR | | stb_image |
+| SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
 | JPEG XR, DDS, ICO, camera RAW, … | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
-Formats are detected from the file signature, not the extension.
+Formats are detected from the file signature, not the extension (SVG, which has none, from its root element).
+
+An SVG has no pixels of its own, so Deneb draws it once when it is opened: scaled up to fill a 3840 x 2160 box, or
+at its own size when that is larger (up to 8192 px a side). The info panel (`I`) gives the document's size and
+the scale it was drawn at (`1000 x 522 at 3.84x`). Zooming in magnifies those pixels; the document is not drawn again.
+Shapes, gradients, patterns, clip paths, masks, markers, `<use>`, CSS in `<style>` and embedded (`data:`) images
+are drawn; filters, animation and scripts are not. Text uses the installed fonts the document names (found through
+DirectWrite: per-user fonts and localized family names too), bold and italic faces included, and the font of
+Windows' own text when none of them is installed; each run of text is in one font (no per-character fallback), and
+the CSS `font` shorthand is not read. No file but the SVG itself is ever opened: an `<image>` that points to a
+file or a URL is left out. What an SVG costs goes with the number of its elements, not with its size in pixels: an
+icon or a simple chart opens in tens of milliseconds and its thumbnail takes a few, a plot with thousands of marks
+takes from a few tenths of a second to seconds, and a drawing cannot be cancelled half way. So an SVG of 256 KB or
+more is not prefetched (it is drawn when it is shown), and one over 8 MB gets no Explorer thumbnail. Saving goes to
+PNG, TIFF or JPH (Deneb does not write SVG, and `Ctrl+S` refuses to overwrite one).
 
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
 prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first

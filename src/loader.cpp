@@ -11,8 +11,12 @@ namespace deneb {
 
 namespace {
 
+// What EstimateDecodedBytes says of a file that is not prefetched whatever the budget: it is decoded when shown.
+const uint64_t kDecodedWhenShown = ~uint64_t(0);
+
 // Decoded size of a JPEG or PNG from its size fields in the first 256 KB of the file, without reading the
-// rest; 0 when the format is another or the header does not fit in that much.
+// rest; 0 when the format is another or the header does not fit in that much. kDecodedWhenShown for an SVG that
+// fills those 256 KB.
 uint64_t EstimateDecodedBytes(const std::wstring& path)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -27,7 +31,13 @@ uint64_t EstimateDecodedBytes(const std::wstring& path)
     const size_t n = got;
     if (n >= 26 && !std::memcmp(d, "\x89PNG\r\n\x1a\n", 8) && !std::memcmp(d + 12, "IHDR", 4))
         return uint64_t(ReadBE32(d + 16)) * ReadBE32(d + 20) * (d[24] == 16 ? 8 : 4);
-    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return 0;
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) {
+        // An SVG costs by the number of its elements, whatever its size in pixels, and its drawing cannot be
+        // cancelled: one of 256 KB or more takes from a good part of a second to many seconds (and, with layers,
+        // gigabytes). Not for a neighbour that may never be looked at.
+        const bool svg = LooksLikeSvg(d, n) || (n >= 2 && d[0] == 0x1F && d[1] == 0x8B && ExtensionOf(path) == L"svgz");
+        return svg && n == head.size() ? kDecodedWhenShown : 0;
+    }
     for (size_t p = 2; p + 9 < n && d[p] == 0xFF;) {
         const uint8_t m = d[p + 1];
         if (m == 0xFF) { ++p; continue; }  // fill byte
@@ -252,8 +262,11 @@ void Loader::Worker()
         if (!isCurrent) {
             const uint64_t estimate = EstimateDecodedBytes(file);
             if (estimate > budget / 4) {
-                Log("prefetch %s deferred: would decode to %.0f MB, over a quarter of the %.0f MB budget",
-                    WideToUtf8(FileNameOf(job->path)).c_str(), double(estimate) / (1 << 20), double(budget) / (1 << 20));
+                if (estimate == kDecodedWhenShown)
+                    Log("prefetch %s deferred: a large SVG is drawn when it is shown", WideToUtf8(FileNameOf(job->path)).c_str());
+                else
+                    Log("prefetch %s deferred: would decode to %.0f MB, over a quarter of the %.0f MB budget",
+                        WideToUtf8(FileNameOf(job->path)).c_str(), double(estimate) / (1 << 20), double(budget) / (1 << 20));
                 {
                     std::lock_guard lk(m_);
                     job->deferred = true;
