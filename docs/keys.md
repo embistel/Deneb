@@ -12,6 +12,7 @@
 | Wheel / Ctrl+Wheel / Shift+Wheel | Zoom (step: Config > Wheel zoom) / fine zoom / previous-next |
 | Middle click | 100% ↔ fit |
 | Left drag | Pan |
+| ↑ / ↓ | Scroll the image up / down (15% of the window's height) |
 | Right drag, Shift+drag | Select ROI (`Ctrl+A` all) |
 | Click / drag / right-click on the colour bar | Clipping warning mark (View > Colour map > Display colour map): upper half at or above, lower half at or below; held, one value a pixel; right-click clears |
 | F / 0 / 1…8 / + − | Fit / reset zoom (as opened, at most 100%) / 100%…12800% / zoom in-out |
@@ -25,26 +26,43 @@
 | Ctrl+C / Ctrl+X / Ctrl+Z | Copy ROI / crop / undo (crop or adjustment). Copy includes curves, tone and colour adjustments and the rotation |
 | Ctrl+S | Save: the crop, curves, tone and colour adjustments and rotation go into the open file itself, after a question (Save / Save as ... / Cancel; Enter alone cancels). Save as opens instead when nothing has changed, a ROI is selected, the TIFF has several pages, or the file cannot be written in place (Deneb writes PNG, TIFF and JPH, and a JPEG only as its own blocks: not when adjusted) |
 | Ctrl+Shift+S | Save as: the ROI or the image as PNG, TIFF or JPH, or a JPEG as a lossless crop; adjustments and rotation included |
-| B / H / J / U / C | Adjust panels. They also open from the icon bar at the lower right (point at an icon for its name and key) and from Alt+Space > Adjust; Adjust > View adjust tools hides the bar (remembered), and the keys and the menu still open the panels, where the bar was. The same key, its icon or Esc closes the panel; another key or icon goes straight to that panel. The panel stands just left of the bar, straight on the image: white lines with a faint dark edge, no box. A click or drag in it sets the values under the pointer (a press on the handle takes it where it is) and the image follows; a right-click puts this panel's values back to 0. One press is one undo step, and Esc while dragging takes that drag back. Of the ROI when there is one (a new region starts as a copy of the image's curves and adjustment), else of the image; its outline shows while a panel is open |
+| B / H / J / U / C | Adjust panels. They also open from the icon bar at the lower right (point at an icon for its name and key) and from Alt+Space > Adjust; Adjust > View adjust tools hides the bar (remembered), and the keys and the menu still open the panels, where the bar was. The same key, its icon or Esc closes the panel; another key or icon goes straight to that panel. The panel stands just left of the bar, straight on the image: white lines with a faint dark edge, no box. A click or drag in it sets the values under the pointer (a press on the handle takes it where it is) and the image follows; a right-click puts this panel's values back to 0. One press is one undo step, and Esc while dragging takes that drag back. Of the ROI when there is one (a new region starts as a copy of the image's curves and adjustment), else of the image; its outline shows while a panel is open. Step by step: [Adjusting tone and colour](adjust.md) |
 | B | Brightness / contrast: a square, contrast along its bottom ruler, brightness along its left one, 0 at the centre and ±100 at an edge |
 | H | Highlights / shadows: the same square, highlights along the bottom, shadows along the left. Highlights lift (+) or darken (−) the light tones, shadows lift (+) or deepen (−) the dark ones; black and white stay where they are |
 | J | RGB balance (RGB images): a hexagon with red, green and blue at every other corner and their opposites (cyan, magenta, yellow) across from them. One click sets the three channel gains at once: toward a corner adds that colour, toward the opposite one takes it away; a channel is +100 at its own corner and −100 at the opposite one, and a line in its colour runs from the centre that far toward the one or the other. A warmer picture is toward orange (between red and yellow), a cooler one toward blue |
 | U | Hue / saturation (RGB images): a colour wheel. The angle from the top turns every hue by as many degrees (the handle sits on the colour red becomes); the distance from the centre is the saturation, 0 on the dashed middle circle, +100 at the rim (vivid) and −100 at the centre (gray). A mark across the rim shows the angle, a solid circle through the handle the saturation |
-| C | Curves, over the histogram of what is adjusted (gray: one white line; RGB: red, green and blue). A drag adds a point (or takes the one under the cursor) and moves it, a right-click removes a point (an end goes back to its corner). In the composite view the curve acts on R, G and B together; with one channel shown alone (`Ctrl+1…3`) it is that channel's own curve |
+| C | Curves, over the histogram of what is adjusted (gray: one white line; RGB: red, green and blue). A drag adds a point (or takes the one under the cursor) and moves it, a right-click removes a point (an end goes back to its corner). In the composite view the curve acts on R, G and B together; with one channel shown alone (`Ctrl+1…3`) it is that channel's own curve. Not of the alpha channel (`Ctrl+0` for the composite) |
 | T | Auto colour of the ROI when there is one, else of the whole image (a gray image: auto contrast). The darkest and lightest colours become black and white and near-neutral midtones are pulled to gray, so a colour cast goes while a strongly coloured scene keeps its colours. The result is curves: the tone part as the RGB curve (`C` shows it ready to edit, its ends the black and white points) and the colour part as the R, G and B curves under it (drawn thin; `Ctrl+1…3` + `C` to edit one), in place of that target's curves; the other panels still apply after them. One undo step; pressing it again reports no change |
 | Ctrl+Y / Ctrl+R | Redo / clear every curve, tone and colour adjustment of the image |
 | Ctrl+Shift+C | Copy file path |
 | Ctrl+O, drop a file / F5 | Open / reload |
 | Q | Open the file on screen in your image editor (Photoshop, GIMP …), set in `Deneb.ini` (below). It gets the file as it is on disk: a crop, adjustment or turn not saved yet is not in it, and the toast says so. With no editor set, nothing happens |
 | Delete | Move the file to the Recycle Bin and show the next one. Asks first; tick "Don't ask me again" to stop asking (Config > Ask before deleting turns it back on). |
-| I / Tab / F1 | Info panel / status panel at the bottom (remembered) / help |
+| I / Tab / F1 or `/` | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Close the help → close the adjust panel → clear the ROI → leave full screen → quit |
+| Ctrl+W | Close the window (quit) |
 | Alt+Space, title-bar icon | Window menu: File (load, reload, save, save as), View (fit, reset zoom, 100%, full screen, rotate, flip, and the Colour map submenu: gray / viridis / inferno, display colour map: the bar and the clipping warning), Adjust (the five panels, auto colour, clear adjustments, view adjust tools: the icon bar on or off), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
 Settings changed in Config, or with the same keys, are saved at once in `%APPDATA%\Deneb\Deneb.ini`; a `Deneb.ini` next to `Deneb.exe` is used instead when there is one (portable use). Zoom, channel, levels and ROI are not saved. `vram-budget` (16–65536 MB, default 128) is only set in `Deneb.ini`: the video memory one image may keep before it is streamed in tiles (the tiles on screen are always kept). `max-threads` (1–1024, default `auto`) is too: the most CPU threads Deneb decodes on at once, its own and those of the codec libraries; `auto` leaves one hardware thread free for other programs (31 of 32).
+
+Every setting under `[View]` in `Deneb.ini` (`on` / `off` can also be written `1` / `0`, `true` / `false` or `yes` / `no`; a value that cannot be read keeps the default):
+
+| Key | Values (the default first) | Set in Deneb with |
+|---|---|---|
+| `filter` | `catmull-rom`, `mitchell`, `lanczos`, `linear`, `nearest` | Config > Zoom filter (`S`: nearest-neighbour and back) |
+| `grid` / `values` | `on`, `off` | Config > Pixel grid (`G`) / Pixel values (`V`) |
+| `info` | `off`, `on` | Config > Info panel (`I`) |
+| `status-panel` | `on`, `off` | Config > Status panel (`Tab`) |
+| `background` | `dark`, `black`, `gray`, `white` | Config > Background |
+| `wheel-zoom` | `levels`, or a factor per notch from 1.01 to 4 | Config > Wheel zoom |
+| `gpu-decode` | `on`, `off` | Config > GPU codec |
+| `confirm-delete` | `on`, `off` | Config > Ask before deleting |
+| `tool-bar` | `on`, `off` | Adjust > View adjust tools |
+| `vram-budget` | `128`, or 16–65536 (MB) | `Deneb.ini` only |
+| `max-threads` | `auto`, or 1–1024 | `Deneb.ini` only |
 
 The editor `Q` opens images in is set in `Deneb.ini` too, under `[External]`: a new `Deneb.ini` has the key, empty; in an older one add it, or press `Q` once and it appears. Give the full path of the program; environment variables such as `%LOCALAPPDATA%` are expanded. Put it in quotes when arguments follow: `%1` in them stands for the file, else the file comes last. The program starts in the image's folder, and an edit of the file takes effect at the next `Q`, no restart needed. A path with non-ASCII letters works whether Notepad saved the file as UTF-8, ANSI or Unicode.
 

@@ -43,7 +43,7 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Perfo
 - **HTJ2K / JPEG 2000 on the GPU**: nvJPEG2000 (16384×4096 in about 40 ms), or tile-parallel OpenJPH on the CPU; both bit-exact.
 - **Pixel values**: zoom in and the pixel grid and each pixel's value (8 to 16 bits, R/G/B) are drawn by the shader; 12/16-bit samples are kept as they are.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL and PNG, tone-mapped on an SDR monitor, at full brightness with Windows HDR on.
-- **Live tone and colour**: five panels from the icon bar or their keys: brightness / contrast (`B`) and highlights / shadows (`H`) on a square, RGB balance on a hexagon (`J`), hue / saturation on a colour wheel (`U`) and a curve over the image's histogram (`C`); click or drag and the image follows, or press `T` for auto colour. The pixels stay untouched until you save.
+- **Live tone and colour**: five panels from the icon bar or their keys: brightness / contrast (`B`) and highlights / shadows (`H`) on a square, RGB balance on a hexagon (`J`), hue / saturation on a colour wheel (`U`) and a curve over the image's histogram (`C`); click or drag and the image follows, or press `T` for auto colour. The pixels stay untouched until you save. Step by step: [Adjusting tone and colour](https://github.com/embistel/Deneb/blob/main/docs/adjust.md).
 - **ROI copy, crop and save**: a 16-bit PNG on the clipboard, lossless HTJ2K, and a lossless JPEG crop that is never encoded again; the ICC profile, HDR colour and EXIF are kept.
 - **Rotate and flip**: the view turns instantly at any size, pixel values stay upright, and a JPEG is saved turned without re-encoding.
 - **Colour maps**: viridis or inferno over a gray image (8 to 16-bit, float) or one channel, in the shader, with 12/16-bit steps kept apart. A colour bar at the left edge sets a clipping warning with a click, to the unit by dragging.
@@ -66,6 +66,7 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 | Document | What is in it |
 |---|---|
 | [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md) | What each feature does and how: first frame, parallel decoding, tile streaming, GPU codec, prefetch, zoom filters, rotation, colour maps, HDR, adjustments, saving and metadata |
+| [Adjusting tone and colour](https://github.com/embistel/Deneb/blob/main/docs/adjust.md) | Using the adjust panels: brightness, colour, curves, auto colour, one region only, undo and keeping the result |
 | [Keyboard, mouse and settings](https://github.com/embistel/Deneb/blob/main/docs/keys.md) | Every key and mouse action, the `Deneb.ini` settings, changing keys in `deneb_keys.ini` |
 | [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF |
 | [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels) and measured timings |
