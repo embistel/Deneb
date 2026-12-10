@@ -230,10 +230,12 @@ target_compile_options(deneb-pack PRIVATE /utf-8 /EHsc)
 target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>)
 
 set(DENEB_NOTICES "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES.txt")
+# Made again when a port comes or goes (vcpkg installs at configure time, so the glob sees every copyright file).
+file(GLOB DENEB_COPYRIGHTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/*/copyright")
 add_custom_command(OUTPUT "${DENEB_NOTICES}"
     COMMAND ${CMAKE_COMMAND} "-DOUT=${DENEB_NOTICES}" "-DSHARE=${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share"
             "-DNVJ2K=${DENEB_NVJPEG2K_ROOT}/LICENSE" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json" ${DENEB_COPYRIGHTS}
     VERBATIM)
 set(DENEB_SETUP "${CMAKE_BINARY_DIR}/DenebSetup-${PROJECT_VERSION}.exe")
 set(DENEB_BIN "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
