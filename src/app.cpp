@@ -34,6 +34,23 @@ constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = L"DenebViewer";
+const wchar_t* kSurfaceClassName = L"DenebSurface";
+
+// The swap chain's window (App::surface_): it draws nothing itself and takes no input. Disabled, so the mouse, touch
+// and dropped files go to the frame window as if it were not there.
+LRESULT CALLBACK SurfaceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        ValidateRect(hwnd, nullptr);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
 
 // Window menu (Alt+Space, title-bar icon) commands. WM_SYSCOMMAND keeps the low 4 bits for itself: steps of 16.
 constexpr UINT IDM_FILTER = 0x1000;      // + 16 * ZoomFilter
@@ -310,8 +327,23 @@ void App::OnDeviceReady(bool ok)
         if (animated) StartAnimation();
         return;
     }
+    // The swap chain gets a window of its own (see surface_). Nothing is drawn in it until the first frame is
+    // presented: the GDI frame of the frame window shows through meanwhile.
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = SurfaceProc;
+    wc.hInstance = inst;
+    wc.lpszClassName = kSurfaceClassName;
+    RegisterClassExW(&wc);
+    surfaceW_ = std::max(1, clientW_);
+    surfaceH_ = std::max(1, clientH_);
+    surface_ = CreateWindowExW(WS_EX_NOPARENTNOTIFY, kSurfaceClassName, nullptr, WS_CHILD | WS_VISIBLE | WS_DISABLED, 0, 0, surfaceW_,
+        surfaceH_, hwnd_, nullptr, inst, nullptr);
     std::string err;
-    if (!renderer_.AttachWindow(hwnd_, err)) {
+    if (!surface_ || !renderer_.AttachWindow(surface_, err)) {
+        if (surface_) DestroyWindow(surface_);
+        else err = Format("window creation failed (%lu)", GetLastError());
+        surface_ = nullptr;
         Toast(L"Swap chain failed - software display (" + W(err) + L")", 4000);
         if (animated) StartAnimation();
         return;
@@ -324,6 +356,57 @@ void App::OnDeviceReady(bool ok)
     // CUDA only now: it would otherwise contend with the D3D driver start-up.
     WarmUpJpeg2000();
     if (animated) StartAnimation();
+}
+
+// A new window size and the frame drawn for it reach the screen separately: Windows shows whichever it has when it
+// composes, so for a moment it can show a frame that was drawn for the other size. That frame is never scaled (the
+// swap chain is not stretched), only cut off by the window, so what counts is that the window is never the larger of
+// the two: the part beyond the frame would be empty.
+//  - growing: the frame of the new size is presented here, before Windows applies the size (the window cuts it off
+//    until then);
+//  - shrinking: the frame of the old size stays until the size is applied (the smaller window cuts it off), and the
+//    new one follows in WM_SIZE.
+void App::PresizeClient(int w, int h)
+{
+    if (w <= 0 || h <= 0 || (w == clientW_ && h == clientH_) || !IsWindowVisible(hwnd_)) return;
+    if (w >= clientW_ && h >= clientH_) {
+        ResizeClient(w, h);
+        presized_ = true;
+    } else {
+        // Wider but lower, or the reverse: the surface at least covers what is coming (beyond the old frame it shows
+        // the background colour, never what GDI left in the frame window).
+        SizeSurface(std::max(w, surfaceW_), std::max(h, surfaceH_));
+    }
+}
+
+void App::ResizeClient(int w, int h)
+{
+    clientW_ = w;
+    clientH_ = h;
+    if (swapReady_) renderer_.Resize(UINT(std::max(1, w)), UINT(std::max(1, h)));
+    if (autoFit_) AutoFit(false);
+    else ClampView();
+    if (swapReady_ && IsWindowVisible(hwnd_)) {
+        // Drawn here and now: the WM_PAINT of the resize would only present the same frame again (and wait for the
+        // display to take this one first). Render asks for another frame itself when it wants one.
+        ValidateRect(hwnd_, nullptr);
+        Render();
+        SizeSurface(w, h);  // after the frame: the surface never shows a frame of another size scaled or with a gap
+    } else {
+        SizeSurface(w, h);
+        Invalidate();
+    }
+}
+
+void App::SizeSurface(int w, int h)
+{
+    w = std::max(1, w);
+    h = std::max(1, h);
+    if (!surface_ || (w == surfaceW_ && h == surfaceH_)) return;
+    surfaceW_ = w;
+    surfaceH_ = h;
+    // No redraw: neither window draws with GDI once the swap chain is up.
+    SetWindowPos(surface_, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW | SWP_NOSENDCHANGING);
 }
 
 void App::WarmUpJpeg2000()
@@ -1985,6 +2068,8 @@ void App::UpdateOutput()
 
 void App::Render()
 {
+    const double frameStart = LogEnabled() ? NowMs() : 0;  // --log: where a slow frame spent its time
+    double frameImage = 0, frameOverlay = 0;
     if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
     // (savedOver_: the shot waits until a file saved over itself is back on screen)
     const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot() && savedOver_.empty();
@@ -2003,6 +2088,7 @@ void App::Render()
         renderer_.DrawImage(*gpu_, *image_, view_, adjust);
         if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
     }
+    if (frameStart) frameImage = NowMs();
     if (hud_.Begin()) {
         // While B or N is held, every adjusted region of the file is outlined; the one being adjusted stands out.
         if (Adjusting() && adjustFile && image_) {
@@ -2044,6 +2130,7 @@ void App::Render()
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
         hud_.End();
     }
+    if (frameStart) frameOverlay = NowMs();
     if (shooting && gpu_ && !renderer_.StreamPending()) {
         if (shot_.copy) CopySelection();
         std::vector<uint8_t> rgb;
@@ -2089,6 +2176,13 @@ void App::Render()
         TerminateProcess(GetCurrentProcess(), 0);
     }
     renderer_.Present();
+    if (frameStart) {
+        // Present waits for the display to take the frame before: up to one refresh of it is no delay.
+        const double now = NowMs();
+        if (now - frameStart > 50 || frameOverlay - frameStart > 20)
+            Log("slow frame: %.1f ms (image %.1f, overlay %.1f, present %.1f)", now - frameStart, frameImage - frameStart,
+                frameOverlay - frameImage, now - frameOverlay);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------- input
@@ -2433,7 +2527,15 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             PAINTSTRUCT ps;
             BeginPaint(hwnd_, &ps);
             EndPaint(hwnd_, &ps);
-            Render();
+            // The size Windows announced (PresizeClient) is the size the window has by now; if it ever is not, the
+            // window's own size counts.
+            RECT rc;
+            if (GetClientRect(hwnd_, &rc) && rc.right > 0 && rc.bottom > 0 && (rc.right != clientW_ || rc.bottom != clientH_) && !IsIconic(hwnd_)) {
+                presized_ = false;
+                ResizeClient(rc.right, rc.bottom);
+            } else {
+                Render();
+            }
         } else {
             GdiPaint();
         }
@@ -2443,15 +2545,27 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_ERASEBKGND:
         return 1;
+    case WM_NCCALCSIZE: {
+        // The client area Windows is about to apply: the last moment before it does (PresizeClient).
+        const LRESULT r = DefWindowProcW(hwnd_, msg, wp, lp);
+        if (wp && swapReady_ && !IsIconic(hwnd_)) {
+            const RECT& c = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp)->rgrc[0];
+            PresizeClient(c.right - c.left, c.bottom - c.top);
+        }
+        return r;
+    }
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) {
-            clientW_ = LOWORD(lp);
-            clientH_ = HIWORD(lp);
-            if (swapReady_) renderer_.Resize(LOWORD(lp), HIWORD(lp));
-            if (autoFit_) AutoFit(false);
-            else ClampView();
-            if (swapReady_ && IsWindowVisible(hwnd_)) Render();
-            else Invalidate();
+            const int w = LOWORD(lp), h = HIWORD(lp);
+            if (presized_ && w == clientW_ && h == clientH_) {
+                // The frame of this size is already out (PresizeClient): no second one for the resize itself.
+                SizeSurface(w, h);
+                ValidateRect(hwnd_, nullptr);
+                if (renderer_.StreamPending()) Invalidate();
+            } else {
+                ResizeClient(w, h);
+            }
+            presized_ = false;
         }
         return 0;
     case WM_SIZING:

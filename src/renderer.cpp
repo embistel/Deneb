@@ -297,15 +297,15 @@ bool Renderer::AttachWindow(HWND hwnd, std::string& err)
     d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     d.BufferCount = 2;
     d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    // Stretch: while the window is being resized, Windows can show the last frame (of the old size) before the one
-    // of the new size. Stretched, its status bar stays at the window's bottom edge and nothing behind it shows; not
-    // scaled, it hung from the top-left, so the bar showed at the old height as well as the new one. Once a frame of
-    // the window's size is presented there is nothing to scale.
-    d.Scaling = DXGI_SCALING_STRETCH;
+    // Not stretched: while the window is being resized, Windows can show a frame of one size in a window of the
+    // other. Stretched to fit, the image visibly jumped in size for that moment; unscaled it is only cut off at the
+    // right and the bottom (the caller presents and resizes in the order that keeps the frame the larger of the two,
+    // and where it is not, the background colour shows: BeginFrame).
+    d.Scaling = DXGI_SCALING_NONE;
     d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     HRESULT hr = factory->CreateSwapChainForHwnd(device_.Get(), hwnd, &d, nullptr, nullptr, &swapChain_);
     if (FAILED(hr)) {
-        d.Scaling = DXGI_SCALING_NONE;
+        d.Scaling = DXGI_SCALING_STRETCH;
         hr = factory->CreateSwapChainForHwnd(device_.Get(), hwnd, &d, nullptr, nullptr, &swapChain_);
     }
     if (FAILED(hr)) { err = Format("swap chain creation failed (0x%08lX)", hr); return false; }
@@ -803,6 +803,12 @@ void Renderer::BeginFrame(float r, float g, float b)
         b = SrgbToLinear(b) * k;
     }
     const float clear[4] = {r, g, b, 1};
+    // What Windows shows of the window beyond a frame that is smaller than it (a resize under way): the same colour.
+    if (swapChain_ && std::memcmp(clear, backColor_, sizeof(clear)) != 0) {
+        std::memcpy(backColor_, clear, sizeof(clear));
+        const DXGI_RGBA c{r, g, b, 1};
+        swapChain_->SetBackgroundColor(&c);
+    }
     context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     context_->ClearRenderTargetView(rtv_.Get(), clear);
     D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};

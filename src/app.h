@@ -62,6 +62,9 @@ private:
     void GdiPaint();
     void GdiMessage(HDC dc, const std::wstring& msg, bool error, int w, int h, uint32_t bg);
     void OnDeviceReady(bool ok);
+    void PresizeClient(int w, int h);  // the client area is about to be w x h (WM_NCCALCSIZE)
+    void ResizeClient(int w, int h);   // the view, the swap chain and a frame for a client area of w x h
+    void SizeSurface(int w, int h);
     void WarmUpJpeg2000();
     void Invalidate() { InvalidateRect(hwnd_, nullptr, FALSE); }
     void PlaceInitialWindow(const Image* img);
@@ -191,6 +194,12 @@ private:
     float DpiScale() const;
 
     HWND hwnd_ = nullptr;
+    // The swap chain's window: a child that fills the client area, made with the swap chain (never for GDI frames).
+    // Not the frame window itself: that one has a caption and borders and was painted with GDI (the first frame),
+    // and on some systems Windows then showed the latest frame shifted by the size of those, over the one before.
+    HWND surface_ = nullptr;
+    int surfaceW_ = 0, surfaceH_ = 0;
+    bool presized_ = false;  // the frame for clientW_ x clientH_ went out before the window took that size
     Renderer renderer_;
     Hud hud_;
     Loader loader_;

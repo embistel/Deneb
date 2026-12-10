@@ -236,6 +236,7 @@ private:
     float glyphAspect_ = 0.6f;
     float glyphBoxPx_ = 64.0f;
     HWND hwnd_ = nullptr;
+    float backColor_[4] = {-1, -1, -1, -1};  // the swap chain's background colour (BeginFrame), none set yet
     UINT width_ = 0, height_ = 0;
     std::atomic<UINT> viewW_{0}, viewH_{0};  // width_, height_ for other threads (the fit-to-window level of a streamed image)
     UINT maxTexture_ = 16384;
