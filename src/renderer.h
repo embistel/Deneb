@@ -165,8 +165,10 @@ public:
     TextLayout ComputeTextLayout(const Image& img, uint32_t channelMode, double zoom) const;
 
     void BeginFrame(float r, float g, float b);
-    // adjust: brightness / contrast drawn on top of the pixels (null: none), see adjust.h.
-    void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr);
+    // adjust: curves, brightness / contrast drawn on top of the pixels (null: none), see adjust.h; curve: its curve
+    // table when adjust->curve is set.
+    void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr,
+                   const CurveTable* curve = nullptr);
     void Present();
     // Reads the current back buffer (call after drawing, before Present). RGB, top-down. An FP16 (HDR) back buffer
     // is converted to sRGB with SDR white = 255; scRgb (optional) receives its raw linear RGB values.
@@ -177,8 +179,14 @@ public:
     // there is no compute shader or the buffers do not fit: the CPU reference (adjust.h) can do it instead. A streamed
     // image's full-resolution tiles that are not on the GPU are uploaded one at a time for it; its planes may take
     // at most kMaxStreamedPlaneBytes (a gigapixel image is baked on the CPU, as its planes would take gigabytes).
-    bool ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstants& adjust, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                     GpuPlanes& planes, std::string& err);
+    bool ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstants& adjust, const CurveTable* curve, uint32_t x, uint32_t y,
+                     uint32_t w, uint32_t h, GpuPlanes& planes, std::string& err);
+    // The histogram under the curve (C key): 256 bins of gray (bins[0..255]), or of R, G and B (bins[0..767]), of
+    // the values as 0..1 of the nominal range, from about a quarter of a million samples on a sparse grid of the
+    // full-resolution tiles (a streamed image: of its finest pinned level). rect (x0, y0, x1, y1, pixels of img,
+    // half-open): only those, null for all. Compute shader (hist_cs.hlsl) and its buffers made the first time; main
+    // thread only. False, with err, without compute shaders.
+    bool Histogram(GpuImage& gpu, const Image& img, const int* rect, uint32_t bins[768], std::string& err);
     // Reads the planes back into img, interleaved again (allocated here).
     bool ReadPlanes(const GpuPlanes& planes, Image& img, std::string& err);
 
@@ -198,6 +206,9 @@ private:
     };
     bool EnsurePipeline();
     bool EnsureCompute();
+    // The view of the curve table (t10 of the image and adjust shaders): made the first time, its contents written
+    // again only when they changed. Null when it could not be made.
+    ID3D11ShaderResourceView* CurveSrv(const CurveTable& t);
     std::string D3dMessages() const;  // last Direct3D debug-layer messages (DENEB_D3D_DEBUG=1), else empty
     void EnsureGlyphAtlas();
     void EnsureMips(GpuImage& gpu);
@@ -231,6 +242,12 @@ private:
     ComPtr<ID3D11Buffer> adjustCb_;  // b1: brightness / contrast (image.hlsl, adjust_cs.hlsl); written whenever used
     ComPtr<ID3D11ComputeShader> adjustCs_;  // brightness / contrast baked in (adjust_cs.hlsl)
     ComPtr<ID3D11Buffer> adjustCsCb_;       // its b0
+    ComPtr<ID3D11Buffer> curveBuf_;         // the curve blocks (CurveSrv), made when a curve is first drawn
+    ComPtr<ID3D11ShaderResourceView> curveSrv_;
+    std::unique_ptr<CurveTable> curveLast_; // what curveBuf_ holds
+    ComPtr<ID3D11ComputeShader> histCs_;    // the histogram under the curve (Histogram), made when first needed
+    ComPtr<ID3D11Buffer> histCb_, histBins_, histStaging_;
+    ComPtr<ID3D11UnorderedAccessView> histUav_;
     ComPtr<ID3D11Buffer> staging_;          // read-back buffer (ReadPlanes), reused
     UINT stagingCapacity_ = 0;
     D3D_FEATURE_LEVEL featureLevel_ = D3D_FEATURE_LEVEL_11_0;

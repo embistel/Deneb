@@ -1,5 +1,5 @@
-// Tone (brightness / contrast) and colour balance (saturation / temperature): the adjustment itself, its GPU
-// constants and the CPU AVX2 version of the baked result.
+// Curves, tone (brightness / contrast) and colour balance (saturation / temperature): the adjustment itself, its
+// GPU constants and the CPU AVX2 version of the baked result (pixel by pixel when there are curves).
 #include "adjust.h"
 #include "simd.h"
 #include "util.h"
@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <memory>
 #include <type_traits>
 
 // The result of a saved integer sample is floor(x + 0.5) of a float32 value: a fused multiply-add or a
@@ -40,19 +41,334 @@ AdjustParams::AdjustParams(const Adjust& a)
     }
 }
 
-float AdjustValue(float sample, const AdjustParams& p, float invNominal, float nominal, bool integer)
+bool Curve::IsIdentity() const
 {
-    const float v = sample * invNominal;
+    if (points.empty()) return true;
+    if (points.front().x != 0.0f || points.front().y != 0.0f || points.back().x != 1.0f || points.back().y != 1.0f) return false;
+    for (const CurvePoint& p : points)
+        if (std::fabs(p.y - p.x) > 1e-6f) return false;
+    return true;
+}
+
+namespace {
+// A curve ready to evaluate: the monotone cubic's slopes at its points, worked out once (Fritsch-Carlson, as
+// SciPy's PchipInterpolator takes them). It never overshoots between two points, so a curve that rises everywhere
+// stays rising. In double precision; the table it fills is what the shaders and the CPU reference share.
+struct Pchip {
+    std::vector<double> x, y, m;
+    explicit Pchip(const Curve& c)
+    {
+        const size_t n = c.points.size();
+        for (const CurvePoint& p : c.points) {
+            x.push_back(p.x);
+            y.push_back(p.y);
+        }
+        m.assign(n, 0.0);
+        if (n < 2) return;
+        const auto h = [&](size_t i) { return x[i + 1] - x[i]; };
+        const auto d = [&](size_t i) { return (y[i + 1] - y[i]) / h(i); };
+        if (n == 2) {
+            m[0] = m[1] = d(0);
+            return;
+        }
+        for (size_t i = 1; i + 1 < n; ++i) {
+            const double d0 = d(i - 1), d1 = d(i);
+            if (d0 * d1 <= 0.0) continue;  // a peak or a flat: level there
+            const double w1 = 2.0 * h(i) + h(i - 1), w2 = h(i) + 2.0 * h(i - 1);
+            m[i] = (w1 + w2) / (w1 / d0 + w2 / d1);
+        }
+        for (const size_t i : {size_t(0), n - 1}) {  // three-point estimate at an end, kept monotone
+            const size_t a = i == 0 ? 0 : n - 2, b = i == 0 ? 1 : n - 3;
+            const double h0 = h(a), h1 = h(b), d0 = d(a), d1 = d(b);
+            double s = ((2.0 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+            if (s * d0 <= 0.0) s = 0.0;
+            else if (d0 * d1 < 0.0 && std::fabs(s) > 3.0 * std::fabs(d0)) s = 3.0 * d0;
+            m[i] = s;
+        }
+    }
+    double At(double v) const
+    {
+        const size_t n = x.size();
+        if (n == 0) return v;
+        if (n == 1 || v <= x[0]) return y[0];
+        if (v >= x[n - 1]) return y[n - 1];
+        size_t k = 0;
+        while (k + 2 < n && v >= x[k + 1]) ++k;
+        const double hk = x[k + 1] - x[k], t = (v - x[k]) / hk, t2 = t * t, t3 = t2 * t;
+        const double r = (2.0 * t3 - 3.0 * t2 + 1.0) * y[k] + (t3 - 2.0 * t2 + t) * hk * m[k] + (3.0 * t2 - 2.0 * t3) * y[k + 1] +
+                         (t3 - t2) * hk * m[k + 1];
+        return std::clamp(r, 0.0, 1.0);
+    }
+};
+}  // namespace
+
+double Curve::At(double x) const { return Pchip(*this).At(x); }
+
+bool AdjustSet::AnyCurve() const
+{
+    if (HasCurve()) return true;
+    for (const RoiAdjust& r : rois)
+        if (HasCurves(r.curves)) return true;
+    return false;
+}
+
+void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], bool rgb)
+{
+    const Pchip master(curves[kCurveMaster]), red(curves[kCurveRed]), green(curves[kCurveGreen]), blue(curves[kCurveBlue]);
+    const Pchip* channel[3] = {&red, &green, &blue};
+    for (uint32_t i = 0; i <= kCurveSteps; ++i) {
+        const double x = double(i) / kCurveSteps;
+        const double m = master.At(x);
+        block[i][0] = float(m);
+        for (uint32_t c = 1; c < kCurveCount; ++c) block[i][c] = rgb ? float(master.At(channel[c - 1]->At(x))) : float(m);
+    }
+}
+
+float CurveAt(float v, const CurveBlock& block, uint32_t c)
+{
+    const float u = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;  // NaN -> 0, as clamp() in the shader
+    const float f = u * float(kCurveSteps);
+    const uint32_t i = std::min(uint32_t(f), kCurveSteps - 1);
+    const float fr = f - float(i);
+    const float a = block[i][c], b = block[i + 1][c];
+    const float y = a + (b - a) * fr;
+    return y + (v - u);
+}
+
+bool ParseCurve(const std::wstring& text, Curve& out)
+{
+    out.points.clear();
+    std::wstring s = text;
+    for (wchar_t& ch : s)
+        if (ch == L';') ch = L' ';
+    const wchar_t* p = s.c_str();
+    float x, y;
+    int used = 0;
+    while (swscanf(p, L" %f , %f%n", &x, &y, &used) == 2) {
+        if (!(x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f)) return false;
+        out.points.push_back(CurvePoint{x, y});
+        p += used;
+    }
+    while (*p == L' ') ++p;
+    if (*p || out.points.size() < 2 || out.points.size() > kMaxCurvePoints) return false;
+    std::sort(out.points.begin(), out.points.end(), [](const CurvePoint& a, const CurvePoint& b) { return a.x < b.x; });
+    for (size_t i = 1; i < out.points.size(); ++i)
+        if (!(out.points[i].x > out.points[i - 1].x)) return false;
+    return true;
+}
+
+bool ParseRoiCurve(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out, uint32_t& channel)
+{
+    int x0, y0, x1, y1, used = 0;
+    wchar_t ch = 0;
+    if (swscanf(text.c_str(), L"%d,%d,%d,%d:%lc:%n", &x0, &y0, &x1, &y1, &ch, &used) != 5 || !used) return false;
+    if (!w || !h || x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 || uint32_t(x1) > w || uint32_t(y1) > h) return false;
+    const wchar_t* const names = L"mrgb";
+    const wchar_t* at = wcschr(names, towlower(ch));
+    if (!ch || !at) return false;
+    channel = uint32_t(at - names);
+    out = RoiAdjust{};
+    out.x0 = float(double(x0) / w);
+    out.y0 = float(double(y0) / h);
+    out.x1 = float(double(x1) / w);
+    out.y1 = float(double(y1) / h);
+    return ParseCurve(text.substr(size_t(used)), out.curves[channel]);
+}
+
+void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768])
+{
+    std::fill(bins, bins + 768, 0u);
+    const uint32_t x0 = rect ? uint32_t(std::clamp(rect[0], 0, int(img.width))) : 0, y0 = rect ? uint32_t(std::clamp(rect[1], 0, int(img.height))) : 0;
+    const uint32_t x1 = rect ? uint32_t(std::clamp(rect[2], 0, int(img.width))) : img.width, y1 = rect ? uint32_t(std::clamp(rect[3], 0, int(img.height))) : img.height;
+    if (x1 <= x0 || y1 <= y0) return;
+    const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / 262144.0))));
+    const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
+    const float inv = float(1.0 / img.NominalMax());
+    for (uint32_t y = y0; y < y1; y += step) {
+        const uint8_t* row = img.Row(y);
+        for (uint32_t x = x0; x < x1; x += step)
+            for (uint32_t c = 0; c < planes; ++c) {
+                const size_t i = size_t(x) * ch + c;
+                const float s = img.type == PixelType::U8    ? float(row[i])
+                                : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
+                                                             : reinterpret_cast<const float*>(row)[i];
+                const float v = s * inv * 256.0f;
+                ++bins[c * 256 + (v > 0.0f ? std::min(uint32_t(v), 255u) : 0u)];
+            }
+    }
+}
+
+bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount])
+{
+    for (uint32_t c = 0; c < kCurveCount; ++c) out[c].points.clear();
+    const uint32_t x0 = rect ? uint32_t(std::clamp(rect[0], 0, int(img.width))) : 0, y0 = rect ? uint32_t(std::clamp(rect[1], 0, int(img.height))) : 0;
+    const uint32_t x1 = rect ? uint32_t(std::clamp(rect[2], 0, int(img.width))) : img.width, y1 = rect ? uint32_t(std::clamp(rect[3], 0, int(img.height))) : img.height;
+    if (x1 <= x0 || y1 <= y0) return false;
+    const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / 262144.0))));
+    const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
+    const double nominal = img.NominalMax();
+    const float inv = float(1.0 / nominal);
+    // The samples (0..1 of the nominal range), pixel by pixel.
+    std::vector<float> px;
+    px.reserve(size_t((x1 - x0 + step - 1) / step) * ((y1 - y0 + step - 1) / step) * planes);
+    for (uint32_t y = y0; y < y1; y += step) {
+        const uint8_t* row = img.Row(y);
+        for (uint32_t x = x0; x < x1; x += step)
+            for (uint32_t c = 0; c < planes; ++c) {
+                const size_t i = size_t(x) * ch + c;
+                const float s = img.type == PixelType::U8    ? float(row[i])
+                                : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
+                                                             : reinterpret_cast<const float*>(row)[i];
+                px.push_back(std::isfinite(s) ? s * inv : 0.0f);
+            }
+    }
+    const size_t n = px.size() / planes;
+    if (n < 16) return false;
+    // Within this of the diagonal (a code, at least 1/1024) a curve changes nothing.
+    const double tol = std::max(1.0 / nominal, 1.0 / 1024);
+    // The dark and light colours: the mean colour of the darkest and of the lightest 0.1% of the samples (by luma),
+    // which become black and white, so a cast in the shadows and highlights goes while a strongly coloured scene
+    // keeps its colours (each channel stretched on its own would turn them).
+    const auto luma = [&](size_t i) {
+        return planes == 3 ? 0.2126f * px[i * 3] + 0.7152f * px[i * 3 + 1] + 0.0722f * px[i * 3 + 2] : px[i];
+    };
+    std::vector<float> v(n);
+    for (size_t i = 0; i < n; ++i) v[i] = luma(i);
+    const size_t k0 = size_t(double(n) * 0.001), k1 = n - 1 - k0;
+    std::nth_element(v.begin(), v.begin() + ptrdiff_t(k0), v.end());
+    const float darkL = v[k0];
+    std::nth_element(v.begin(), v.begin() + ptrdiff_t(k1), v.end());
+    const float lightL = v[k1];
+    double dark[3] = {0, 0, 0}, light[3] = {0, 0, 0};
+    size_t nd = 0, nl = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const float l = luma(i);
+        if (l <= darkL) {
+            for (uint32_t c = 0; c < planes; ++c) dark[c] += px[i * planes + c];
+            ++nd;
+        }
+        if (l >= lightL) {
+            for (uint32_t c = 0; c < planes; ++c) light[c] += px[i * planes + c];
+            ++nl;
+        }
+    }
+    double lo[3] = {0, 0, 0}, hi[3] = {1, 1, 1};
+    bool stretch[3] = {false, false, false};
+    for (uint32_t c = 0; c < planes; ++c) {
+        dark[c] = std::clamp(dark[c] / double(std::max<size_t>(nd, 1)), 0.0, 1.0);
+        light[c] = std::clamp(light[c] / double(std::max<size_t>(nl, 1)), 0.0, 1.0);
+        double a = dark[c];
+        double b = light[c];
+        if (a < tol) a = 0;
+        if (b > 1.0 - tol) b = 1;
+        if (b - a < std::max(8.0 / nominal, 1.0 / 256)) continue;  // all but flat (or the ends the wrong way round): left alone
+        lo[c] = a;
+        hi[c] = b;
+        stretch[c] = true;
+    }
+    // Midtones (RGB): the near-neutral ones after the stretch (channels within a quarter of their mean of each other,
+    // at most 0.1), their mean per channel brought to their common mean (by at most 0.1). Fewer than 1% of the
+    // samples (a strongly coloured scene, a dark green forest): left as they are.
+    double mid[3] = {-1, -1, -1}, target = 0;
+    if (planes == 3) {
+        double sum[3] = {0, 0, 0};
+        size_t count = 0;
+        for (size_t i = 0; i < n; ++i) {
+            double s[3];
+            for (uint32_t c = 0; c < 3; ++c) s[c] = (double(px[i * 3 + c]) - lo[c]) / (hi[c] - lo[c]);
+            const double m = (s[0] + s[1] + s[2]) / 3.0, chroma = std::max({s[0], s[1], s[2]}) - std::min({s[0], s[1], s[2]});
+            if (m < 0.2 || m > 0.8 || chroma > std::min(0.25 * m, 0.1)) continue;
+            for (uint32_t c = 0; c < 3; ++c) sum[c] += s[c];
+            ++count;
+        }
+        if (count >= std::max<size_t>(64, n / 100)) {
+            for (uint32_t c = 0; c < 3; ++c) mid[c] = sum[c] / double(count);
+            target = (mid[0] + mid[1] + mid[2]) / 3.0;
+        }
+    }
+    // Each channel's whole curve: its dark end to black, its midtones (when snapped), its light end to white.
+    Curve whole[3];
+    bool has[3] = {false, false, false};
+    for (uint32_t c = 0; c < planes; ++c) {
+        Curve k;
+        k.points.push_back(CurvePoint{float(lo[c]), 0.0f});
+        if (mid[c] > 0.05 && mid[c] < 0.95) {
+            const double y = std::clamp(mid[c] + std::clamp(target - mid[c], -0.1, 0.1), 0.02, 0.98), x = lo[c] + mid[c] * (hi[c] - lo[c]);
+            // (a shift under 1/128, two 8-bit codes, is no cast: left out, so T on its own result changes nothing)
+            if (std::fabs(y - mid[c]) >= std::max(tol, 1.0 / 128) && x > lo[c] + 0.02 * (hi[c] - lo[c]) && x < hi[c] - 0.02 * (hi[c] - lo[c]))
+                k.points.push_back(CurvePoint{float(x), float(y)});
+        }
+        k.points.push_back(CurvePoint{float(hi[c]), 1.0f});
+        if (!stretch[c] && k.points.size() == 2) continue;
+        double worst = 0;
+        const Pchip f(k);
+        for (int i = 0; i <= 256; ++i) worst = std::max(worst, std::fabs(f.At(i / 256.0) - i / 256.0));
+        if (worst < tol) continue;  // as good as the diagonal
+        whole[c] = k;
+        has[c] = true;
+    }
+    if (planes == 1) {
+        out[kCurveMaster] = whole[0];
+        return has[0];
+    }
+    if (!has[0] && !has[1] && !has[2]) return false;
+    // RGB: the tone part goes into the master curve, so C shows it (and edits it) in the composite view: from the
+    // luma of the dark colour (black) to that of the light colour (white), a straight line. Each channel keeps the
+    // rest, its whole curve with the outputs taken back through the master (y -> dark + y * (light - dark)): the
+    // master over it gives the whole curve again. A channel whose whole curve is the master's (within a code) has
+    // none of its own.
+    double lk = 0.2126 * dark[0] + 0.7152 * dark[1] + 0.0722 * dark[2], lw = 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2];
+    if (lk < tol) lk = 0;
+    if (lw > 1.0 - tol) lw = 1;
+    if (lw - lk < std::max(8.0 / nominal, 1.0 / 256) || (lk == 0 && lw == 1)) {  // no tone to speak of: the channels alone
+        for (uint32_t c = 0; c < 3; ++c)
+            if (has[c]) out[kCurveRed + c] = whole[c];
+        return true;
+    }
+    Curve master;
+    master.points = {CurvePoint{float(lk), 0.0f}, CurvePoint{float(lw), 1.0f}};
+    const Pchip m(master);
+    for (uint32_t c = 0; c < 3; ++c) {
+        Curve rest;
+        if (has[c]) {
+            rest = whole[c];
+            for (CurvePoint& p : rest.points) p.y = float(lk + double(p.y) * (lw - lk));
+        } else {  // the channel as it is: the master's inverse
+            rest.points = {CurvePoint{0.0f, float(lk)}, CurvePoint{1.0f, float(lw)}};
+        }
+        const Pchip r(rest);
+        double worst = 0;
+        for (int i = 0; i <= 256; ++i) worst = std::max(worst, std::fabs(m.At(r.At(i / 256.0)) - m.At(i / 256.0)));
+        if (worst >= tol) out[kCurveRed + c] = rest;
+    }
+    out[kCurveMaster] = master;
+    return true;
+}
+
+float AdjustValue(float sample, const AdjustParams& p, float invNominal, float nominal, bool integer, const CurveBlock* curve,
+                  uint32_t column)
+{
+    float v = sample * invNominal;
+    if (curve) v = CurveAt(v, *curve, column);
     float out = (v - 0.5f) * p.gain + 0.5f + p.b;
     if (integer) out = std::floor(std::clamp(out, 0.0f, 1.0f) * nominal + 0.5f);
     return out;
 }
 
-void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNominal, float nominal, bool integer)
+void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNominal, float nominal, bool integer,
+               const CurveBlock* curve)
 {
-    r = ((r * invNominal) - 0.5f) * p.gain + 0.5f + p.b;
-    g = ((g * invNominal) - 0.5f) * p.gain + 0.5f + p.b;
-    b = ((b * invNominal) - 0.5f) * p.gain + 0.5f + p.b;
+    r = r * invNominal;
+    g = g * invNominal;
+    b = b * invNominal;
+    if (curve) {
+        r = CurveAt(r, *curve, 1);
+        g = CurveAt(g, *curve, 2);
+        b = CurveAt(b, *curve, 3);
+    }
+    r = (r - 0.5f) * p.gain + 0.5f + p.b;
+    g = (g - 0.5f) * p.gain + 0.5f + p.b;
+    b = (b - 0.5f) * p.gain + 0.5f + p.b;
     if (p.hasColor) {
         r = r * p.tempR;
         g = g * p.tempG;
@@ -91,13 +407,13 @@ std::vector<AdjustPixelRect> AdjustPixelRects(const AdjustSet& set, const Image&
     for (const RoiAdjust& r : set.rois) {
         int p[4];
         if (!RoiPixelRect(r, img, uncroppedWidth, uncroppedHeight, cropX, cropY, p)) continue;
-        out.push_back(AdjustPixelRect{p[0], p[1], p[2], p[3], r.adj});
+        out.push_back(AdjustPixelRect{p[0], p[1], p[2], p[3], r.adj, r.curves});
     }
     return out;
 }
 
 size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image& img, uint32_t uncroppedWidth,
-                           uint32_t uncroppedHeight, int cropX, int cropY)
+                           uint32_t uncroppedHeight, int cropX, int cropY, CurveTable* table)
 {
     c = AdjustConstants{};
     if (set.Empty() || !img.width || !img.height || !uncroppedWidth || !uncroppedHeight) return 0;
@@ -113,6 +429,18 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
     c.baseTempR = rgb && base.hasColor ? base.tempR : 1.0f;
     c.baseTempG = rgb && base.hasColor ? base.tempG : 1.0f;
     c.baseTempB = rgb && base.hasColor ? base.tempB : 1.0f;
+    // Curve blocks: the image's first, then each visible region's with curves of its own; curves equal to those of
+    // an earlier block share it (a region starts as a copy of the image's).
+    const Curve* blocks[kCurveBlocks];
+    uint32_t used = 0;
+    const auto block = [&](const Curve* curves) -> float {
+        if (!HasCurves(curves)) return 0.0f;
+        for (uint32_t b = 0; b < used; ++b)
+            if (std::equal(curves, curves + kCurveCount, blocks[b])) return float(b + 1);
+        blocks[used++] = curves;
+        return float(used);
+    };
+    c.curve = block(set.curves);
     for (const AdjustPixelRect& r : AdjustPixelRects(set, img, uncroppedWidth, uncroppedHeight, cropX, cropY)) {
         if (c.roiCount == kMaxRoiAdjust) break;
         const size_t i = c.roiCount++;
@@ -129,7 +457,12 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
         c.temp[i][0] = hc ? p.tempR : 1.0f;
         c.temp[i][1] = hc ? p.tempG : 1.0f;
         c.temp[i][2] = hc ? p.tempB : 1.0f;
-        c.temp[i][3] = 0.0f;
+        c.temp[i][3] = block(r.curves);
+    }
+    c.curveBlocks = float(used);
+    if (table) {
+        table->blocks = used;
+        for (uint32_t b = 0; b < used; ++b) FillCurveBlock(table->v[b], blocks[b], rgb);
     }
     c.active = 1.0f;
     return sizeof(AdjustConstants);
@@ -372,15 +705,36 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
     }
 }
 
+// count pixels from d with curves: pixel by pixel through the scalar functions (a table lookup per sample does not
+// vectorise without gathers; this is the reference, the GPU bakes it when there is one).
+template <typename T, uint32_t Ch>
+void CurveSpan(T* d, uint32_t count, const AdjustParams& p, const CurveBlock& curve, float invNominal, float nominal, bool integer)
+{
+    for (uint32_t x = 0; x < count; ++x) {
+        T* px = d + size_t(x) * Ch;
+        if constexpr (Ch >= 3) {
+            float r = float(px[0]), g = float(px[1]), b = float(px[2]);
+            AdjustRgb(r, g, b, p, invNominal, nominal, integer, &curve);
+            px[0] = T(r);
+            px[1] = T(g);
+            px[2] = T(b);
+        } else {
+            px[0] = T(AdjustValue(float(px[0]), p, invNominal, nominal, integer, &curve, 0));
+        }
+    }
+}
+
 struct Span {
     uint32_t x0, x1;  // pixels, half-open
     AdjustParams p;
+    uint32_t block;  // curve block + 1, 0: none
 };
 
 // The stretches of one row that lie under one adjustment each (the last region containing a pixel wins).
 uint32_t SpansOfRow(const AdjustConstants& c, uint32_t y, uint32_t width, Span* spans)
 {
     const AdjustParams base(c.baseGain, c.baseB, c.baseSat, c.baseTempR, c.baseTempG, c.baseTempB, c.baseHasColor != 0.0f);
+    const uint32_t baseBlock = uint32_t(c.curve);
     uint32_t edges[2 * kMaxRoiAdjust + 2];
     uint32_t e = 0, regions = 0;
     edges[e++] = 0;
@@ -391,7 +745,7 @@ uint32_t SpansOfRow(const AdjustConstants& c, uint32_t y, uint32_t width, Span* 
         ++regions;
     }
     if (!regions) {
-        spans[0] = Span{0, width, base};
+        spans[0] = Span{0, width, base, baseBlock};
         return 1;
     }
     edges[e++] = width;
@@ -401,19 +755,34 @@ uint32_t SpansOfRow(const AdjustConstants& c, uint32_t y, uint32_t width, Span* 
     for (uint32_t j = 0; j + 1 < e; ++j) {
         const uint32_t x = edges[j];
         AdjustParams p = base;
+        uint32_t block = baseBlock;
         for (uint32_t i = 0; i < c.roiCount; ++i)
-            if (x >= uint32_t(c.rect[i][0]) && x < uint32_t(c.rect[i][2]) && y >= uint32_t(c.rect[i][1]) && y < uint32_t(c.rect[i][3]))
+            if (x >= uint32_t(c.rect[i][0]) && x < uint32_t(c.rect[i][2]) && y >= uint32_t(c.rect[i][1]) && y < uint32_t(c.rect[i][3])) {
                 p = AdjustParams(c.bc[i][0], c.bc[i][1], c.bc[i][2], c.temp[i][0], c.temp[i][1], c.temp[i][2], c.bc[i][3] != 0.0f);
-        spans[count++] = Span{x, edges[j + 1], p};
+                block = uint32_t(c.temp[i][3]);
+            }
+        spans[count++] = Span{x, edges[j + 1], p, block};
     }
     return count;
 }
 
 template <typename T>
-void AdjustSpans(uint8_t* row, const Span* spans, uint32_t n, uint32_t ch, float invNominal, float nominal, bool integer)
+void AdjustSpans(uint8_t* row, const Span* spans, uint32_t n, uint32_t ch, float invNominal, float nominal, bool integer,
+                 const CurveTable& table)
 {
     for (uint32_t s = 0; s < n; ++s) {
         const AdjustParams& p = spans[s].p;
+        if (spans[s].block) {  // curves: the scalar path; spans without stay on AVX2
+            const CurveBlock& curve = table.v[spans[s].block - 1];
+            T* d = reinterpret_cast<T*>(row) + size_t(spans[s].x0) * ch;
+            const uint32_t count = spans[s].x1 - spans[s].x0;
+            switch (ch) {
+            case 1: CurveSpan<T, 1>(d, count, p, curve, invNominal, nominal, integer); break;
+            case 2: CurveSpan<T, 2>(d, count, p, curve, invNominal, nominal, integer); break;
+            default: CurveSpan<T, 4>(d, count, p, curve, invNominal, nominal, integer); break;
+            }
+            continue;
+        }
         const VecParams v{_mm256_set1_ps(invNominal), _mm256_set1_ps(p.gain),  _mm256_set1_ps(p.b),
                           _mm256_set1_ps(p.sat),      _mm256_set1_ps(p.tempR), _mm256_set1_ps(p.tempG),
                           _mm256_set1_ps(p.tempB),    _mm256_set1_ps(nominal), p.hasColor,
@@ -433,9 +802,11 @@ void AdjustSpans(uint8_t* row, const Span* spans, uint32_t n, uint32_t ch, float
 void ApplyAdjust(Image& img, const AdjustSet& set, int cropX, int cropY, uint32_t uncroppedWidth, uint32_t uncroppedHeight)
 {
     AdjustConstants c;
+    const auto table = std::make_unique<CurveTable>();
     if (!FillAdjustConstants(c, set, img, uncroppedWidth ? uncroppedWidth : img.FullWidth(),
-                             uncroppedHeight ? uncroppedHeight : img.FullHeight(), cropX, cropY))
+                             uncroppedHeight ? uncroppedHeight : img.FullHeight(), cropX, cropY, table.get()))
         return;
+    const CurveTable& curve = *table;
     const uint32_t w = img.width, h = img.height, ch = img.channels;
     const bool integer = img.type != PixelType::F32;
     // Rows in parallel; in each, the samples under one adjustment are handled in one go, eight pixels at a time.
@@ -445,9 +816,9 @@ void ApplyAdjust(Image& img, const AdjustSet& set, int cropX, int cropY, uint32_
             const uint32_t n = SpansOfRow(c, uint32_t(y), w, spans);
             uint8_t* row = img.Row(uint32_t(y));
             switch (img.type) {
-            case PixelType::U8: AdjustSpans<uint8_t>(row, spans, n, ch, c.invNominal, c.nominal, integer); break;
-            case PixelType::U16: AdjustSpans<uint16_t>(row, spans, n, ch, c.invNominal, c.nominal, integer); break;
-            case PixelType::F32: AdjustSpans<float>(row, spans, n, ch, c.invNominal, c.nominal, integer); break;
+            case PixelType::U8: AdjustSpans<uint8_t>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve); break;
+            case PixelType::U16: AdjustSpans<uint16_t>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve); break;
+            case PixelType::F32: AdjustSpans<float>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve); break;
             }
         }
     });
@@ -470,6 +841,23 @@ std::wstring AdjustText(const Adjust& a)
         s += L"S" + SignedText(a.saturation) + L" T" + SignedText(a.temperature);
     }
     return s;
+}
+
+std::wstring CurveText(const Curve curves[kCurveCount])
+{
+    if (!HasCurves(curves)) return {};
+    static const wchar_t* const names[kCurveCount] = {L"", L"R", L"G", L"B"};
+    std::wstring channels;
+    for (uint32_t c = kCurveRed; c < kCurveCount; ++c)
+        if (!curves[c].Empty()) channels += (channels.empty() ? L"" : L" ") + std::wstring(names[c]);
+    return channels.empty() ? std::wstring(L"Curve") : L"Curve (" + channels + L")";
+}
+
+std::wstring RoiAdjustText(const RoiAdjust& r)
+{
+    const std::wstring curve = CurveText(r.curves);
+    if (r.adj.IsIdentity() && !curve.empty()) return curve;
+    return curve.empty() ? AdjustText(r.adj) : AdjustText(r.adj) + L" " + curve;
 }
 
 bool ParseRoiAdjust(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out)

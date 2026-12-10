@@ -74,11 +74,10 @@ constexpr UINT IDM_COLOR_BAR = 0x1600;
 enum : uint32_t {
     IDC_NEXT = 0x2001, IDC_PREV, IDC_FIRST, IDC_LAST, IDC_SCROLL_UP, IDC_SCROLL_DOWN, IDC_ZOOM_IN, IDC_ZOOM_OUT,
     IDC_ZOOM_200, IDC_ZOOM_400, IDC_ZOOM_800, IDC_ZOOM_1600, IDC_ZOOM_3200, IDC_ZOOM_6400, IDC_ZOOM_12800,  // consecutive
-    IDC_CHANNEL_NEXT, IDC_CHANNEL_PREV,
     IDC_CH_COMPOSITE, IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA,  // consecutive
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLEAR_ADJUST, IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
-    IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV,
+    IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_AUTO_COLOR, IDC_OPEN_EXTERNAL,
 };
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; };
 const InstanceKey kInstanceKeys[] = {
@@ -89,7 +88,6 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_ZOOM_200, L"Zoom 200%", L"2"}, {IDC_ZOOM_400, L"Zoom 400%", L"3"}, {IDC_ZOOM_800, L"Zoom 800%", L"4"},
     {IDC_ZOOM_1600, L"Zoom 1600%", L"5"}, {IDC_ZOOM_3200, L"Zoom 3200%", L"6"}, {IDC_ZOOM_6400, L"Zoom 6400%", L"7"},
     {IDC_ZOOM_12800, L"Zoom 12800%", L"8"},
-    {IDC_CHANNEL_NEXT, L"Next channel", L"C"}, {IDC_CHANNEL_PREV, L"Previous channel", L"+C"},
     {IDC_CH_COMPOSITE, L"Channel composite", L"^0"}, {IDC_CH_RED, L"Channel red", L"^1"},
     {IDC_CH_GREEN, L"Channel green", L"^2"}, {IDC_CH_BLUE, L"Channel blue", L"^3"}, {IDC_CH_ALPHA, L"Channel alpha", L"^4"},
     {IDC_LEVELS, L"Levels", L"L"}, {IDC_PAUSE, L"Pause animation", L"P"},
@@ -100,7 +98,8 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_FRAME_FIRST, L"First frame", L"^Home"}, {IDC_FRAME_LAST, L"Last frame", L"^End"},
     {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
-    {IDC_CLEAR_ADJUST, L"Clear adjustments", L"^R"},
+    {IDC_CLEAR_ADJUST, L"Clear adjustments", L"^R"}, {IDC_AUTO_COLOR, L"Auto colour", L"T"},
+    {IDC_OPEN_EXTERNAL, L"Open in external editor", L"Q"},
     {IDC_CLOSE, L"Close window", L"^W"}, {IDC_SELECT_ALL, L"Select all", L"^A"},
     {IDC_DELETE, L"Delete file", L"Delete"},
     {IDC_CANCEL, L"Cancel: clear selection, leave full screen, quit", L"Esc"},
@@ -144,8 +143,7 @@ const wchar_t* kHelp =
     L"+ / -                        zoom in / out\n"
     L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
     L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
-    L"C / Shift+C                  channel: RGB > R > G > B > A (gray)\n"
-    L"Ctrl+0..4                    composite / R / G / B / A\n"
+    L"Ctrl+0..4                    channel: composite / R / G / B / A (one alone: gray)\n"
     L"L                            levels: full bit depth / auto min-max\n"
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
@@ -163,15 +161,18 @@ const wchar_t* kHelp =
     L"B (held) + mouse             brightness up/down, contrast right/left\n"
     L"N (held) + mouse             colour temperature up/down, saturation right/left\n"
     L"                             (of the ROI when one is selected)\n"
-    L"Ctrl+Y / Ctrl+R              redo / clear tone and colour adjustments\n"
+    L"C (held) + left drag         curve: add or move a point; right-click removes one\n"
+    L"                             (of the ROI when one is selected; a channel shown alone: its own)\n"
+    L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
+    L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
     L"Ctrl+Shift+C                 copy file path\n"
-    L"Ctrl+O / drop file           open        F5  reload\n"
+    L"Ctrl+O / drop file           open        F5  reload      Q  external editor (Deneb.ini)\n"
     L"Delete                       move the file to the Recycle Bin\n"
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          clear ROI > exit full screen > quit\n"
     L"Alt+Space                    window menu: File, zoom, rotate, colour map, Config, About\n"
-    L"F1 / H                       this help";
+    L"F1                           this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
 
@@ -1215,7 +1216,7 @@ void App::Orient(int by)
     Toast(t, 900);
 }
 
-// View > Colour map: false colour for the session, for every gray image and every channel shown alone (C); RGB
+// View > Colour map: false colour for the session, for every gray image and every channel shown alone (Ctrl+1..4); RGB
 // keeps its colours. Not saved: each launch starts gray, so the CPU first frame never needs it.
 bool App::GrayView() const
 {
@@ -1233,7 +1234,7 @@ void App::SetColorMap(uint32_t m)
     view_.colorMap = m;
     Log("colour map -> %s", WideToUtf8(ColorMapLabel(ColorMap(m))).c_str());
     std::wstring t = std::wstring(L"Colour map: ") + ColorMapLabel(ColorMap(m));
-    if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: C)";
+    if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: Ctrl+1..4)";
     Toast(t, 1100);
     Invalidate();
 }
@@ -1272,7 +1273,7 @@ void App::SetColorBar(bool on)
     }
     Log("colour map bar %s", on ? "on" : "off");
     // Short enough for a small window; F1 has the rest (drag, right-click).
-    const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (C)"
+    const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (Ctrl+1..4)"
                                                                        : L"Colour bar: click it for a clipping warning (F1)";
     Toast(t, on ? 2000 : 900);
     Invalidate();
@@ -1651,7 +1652,7 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
         }
         if (adjusted && orient == 1) {
             ok = BakeForOutput(raw, baked_, err) && EncodeBakedJph(renderer, baked_, *raw, data, err, via);
-            if (ok) note = L"  \u00B7  brightness / contrast applied, " + W(via);
+            if (ok) note = L"  \u00B7  adjustments applied, " + W(via);
         } else {
             // Turned: the pixels on the CPU (adjusted ones read back), then encoded as a plain image.
             const ImagePtr out = orient != 1 ? OutputImage(raw, err) : raw;
@@ -1662,7 +1663,7 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
                 baked_.planes.count = 0;
                 ok = EncodeBakedJph(renderer, baked_, *out, data, err, via);
             }
-            if (ok && adjusted) note = L"  \u00B7  brightness / contrast applied, " + W(via);
+            if (ok && adjusted) note = L"  \u00B7  adjustments applied, " + W(via);
         }
         if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
     } else {
@@ -1677,7 +1678,7 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
             ok = EncodePng(*out, data, err, &meta);
             if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
         }
-        if (ok && adjusted) note = L"  \u00B7  brightness / contrast applied";
+        if (ok && adjusted) note = L"  \u00B7  adjustments applied";
     }
     if (!ok) return false;
     if (orient != 1 && !jpeg) note += L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown";
@@ -1781,6 +1782,48 @@ void App::Reload()
     loader_.Request({CurrentSource()});
     StartDirScan(currentPath_);
     Toast(L"Reloading", 700);
+}
+
+// Q: the file on screen opened in the program set as [External] editor in Deneb.ini, as it is on disk (an edit not
+// saved yet is not in it, which the toast says). None set: nothing happens. The value is the program's path
+// (environment variables such as %LOCALAPPDATA% are expanded), quoted when arguments follow it; "%1" in them stands
+// for the file, else the file comes last. It starts in the image's folder; Deneb does not wait for it.
+void App::OpenExternal()
+{
+    const std::wstring file = ShownFile();
+    if (file.empty()) return;
+    const std::wstring value = ExternalEditor();
+    if (value.empty()) return;
+    std::wstring exe = value, args;
+    if (value[0] == L'"') {
+        const size_t q = value.find(L'"', 1);
+        exe = value.substr(1, q == std::wstring::npos ? std::wstring::npos : q - 1);
+        if (q != std::wstring::npos) {
+            args = value.substr(q + 1);
+            const size_t a = args.find_first_not_of(L" \t");
+            args = a == std::wstring::npos ? std::wstring() : args.substr(a);
+        }
+    }
+    wchar_t expanded[MAX_PATH * 4];
+    const DWORD n = ExpandEnvironmentStringsW(exe.c_str(), expanded, DWORD(std::size(expanded)));
+    if (n > 0 && n <= std::size(expanded)) exe = expanded;
+    const std::wstring quoted = L"\"" + file + L"\"";
+    if (const size_t at = args.find(L"%1"); at == std::wstring::npos) args += (args.empty() ? L"" : L" ") + quoted;
+    else args.replace(at, 2, at > 0 && args[at - 1] == L'"' ? file : quoted);
+    std::wstring line = L"\"" + exe + L"\" " + args;
+    const std::wstring folder = DirectoryOf(file);
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    std::wstring program = FileNameOf(exe);
+    if (const size_t dot = program.rfind(L'.'); dot != std::wstring::npos && dot > 0) program.resize(dot);
+    if (!CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.empty() ? nullptr : folder.c_str(), &si, &pi)) {
+        Toast(L"External editor not started: " + exe + L" (Deneb.ini [External] editor)", 4000);
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    const bool unsaved = original_ || HasAdjustment() || view_.orientation != 1;
+    Toast(L"Opened in " + program + (unsaved ? L" (as saved: the edits here are not in it)" : L""), unsaved ? 2800 : 1500);
 }
 
 // Delete: the file on screen goes to the Recycle Bin and the next one comes up. The question before it can be
@@ -1914,8 +1957,13 @@ std::wstring App::AdjustSummary() const  // status panel: "Adj B+12 C-5 \u00B7 2
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa || fa->set.Empty()) return {};
     std::wstring s = fa->set.base.IsIdentity() ? std::wstring(L"Adj ") : L"Adj " + AdjustText(fa->set.base);
+    bool more = !fa->set.base.IsIdentity();
+    if (fa->set.HasCurve()) {
+        s += (more ? L" \u00B7 " : L"") + CurveText(fa->set.curves);
+        more = true;
+    }
     if (!fa->set.rois.empty()) {
-        if (!fa->set.base.IsIdentity()) s += L" \u00B7 ";
+        if (more) s += L" \u00B7 ";
         s += std::to_wstring(fa->set.rois.size()) + L" ROI";
     }
     return s + L"   ";
@@ -1939,33 +1987,12 @@ void App::StartAdjust(AdjustMode mode)
     }
     FileAdjust& fa = adjusts_[ToLower(ShownPath())];
     AdjustSet& set = fa.set;
-    RoiAdjust sel;
-    int found = -1;
-    if (hasRoi_) {
-        const double w = SourceWidth(), h = SourceHeight();
-        if (!w || !h) return;
-        sel.x0 = float((cropX_ + roiX0_) / w);
-        sel.y0 = float((cropY_ + roiY0_) / h);
-        sel.x1 = float((cropX_ + roiX1_) / w);
-        sel.y1 = float((cropY_ + roiY1_) / h);
-        const float mx = (sel.x0 + sel.x1) * 0.5f, my = (sel.y0 + sel.y1) * 0.5f;
-        for (size_t i = 0; i < set.rois.size(); ++i)
-            if (mx >= set.rois[i].x0 && mx < set.rois[i].x1 && my >= set.rois[i].y0 && my < set.rois[i].y1) found = int(i);
-        if (found < 0 && set.rois.size() >= kMaxRoiAdjust) { Toast(L"Up to 16 adjusted regions (Ctrl+R clears them)", 1800); return; }
-    }
-    adjustBefore_ = set;
-    adjustStart_ = set.base;
-    adjustIndex_ = -1;
-    if (hasRoi_) {
-        if (found >= 0) {  // adjusted before: it goes on from its values and now follows this selection
-            adjustIndex_ = found;
-            adjustStart_ = set.rois[size_t(found)].adj;
-            set.rois[size_t(found)] = RoiAdjust{sel.x0, sel.y0, sel.x1, sel.y1, adjustStart_};
-        } else {
-            adjustIndex_ = int(set.rois.size());
-            set.rois.push_back(RoiAdjust{sel.x0, sel.y0, sel.x1, sel.y1, adjustStart_});
-        }
-    }
+    const AdjustSet before = set;
+    const int target = TargetRegion(set);
+    if (target == -2) return;
+    adjustBefore_ = before;
+    adjustIndex_ = target;
+    adjustStart_ = target >= 0 ? set.rois[size_t(target)].adj : set.base;
     adjustMode_ = mode;
     // The square with its rulers comes up in the middle of the window and the cursor starts at its centre:
     // Tone (B): up = brighter, right = more contrast; Color (N): up = warmer, right = more saturated.
@@ -1999,17 +2026,65 @@ void App::MoveAdjust(int x, int y)
     Invalidate();
 }
 
+int App::TargetRegion(AdjustSet& set)
+{
+    if (!hasRoi_) return -1;
+    const double w = SourceWidth(), h = SourceHeight();
+    if (!w || !h) return -2;
+    const float x0 = float((cropX_ + roiX0_) / w), y0 = float((cropY_ + roiY0_) / h);
+    const float x1 = float((cropX_ + roiX1_) / w), y1 = float((cropY_ + roiY1_) / h);
+    const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
+    int found = -1;
+    for (size_t i = 0; i < set.rois.size(); ++i)
+        if (mx >= set.rois[i].x0 && mx < set.rois[i].x1 && my >= set.rois[i].y0 && my < set.rois[i].y1) found = int(i);
+    if (found >= 0) {  // adjusted before: it goes on from its values and curves and now follows this selection
+        RoiAdjust& r = set.rois[size_t(found)];
+        r.x0 = x0;
+        r.y0 = y0;
+        r.x1 = x1;
+        r.y1 = y1;
+        return found;
+    }
+    if (set.rois.size() >= kMaxRoiAdjust) {
+        Toast(L"Up to 16 adjusted regions (Ctrl+R clears them)", 1800);
+        return -2;
+    }
+    RoiAdjust r;
+    r.x0 = x0;
+    r.y0 = y0;
+    r.x1 = x1;
+    r.y1 = y1;
+    r.adj = set.base;
+    std::copy(set.curves, set.curves + kCurveCount, r.curves);
+    set.rois.push_back(r);
+    return int(set.rois.size()) - 1;
+}
+
 // End of the gesture (key released, capture or focus lost). cancel: Esc, the image goes back to what it was.
 void App::EndAdjust(bool cancel)
 {
     if (!Adjusting()) return;
+    const AdjustMode mode = adjustMode_;
     adjustMode_ = AdjustMode::None;
+    curveDrag_ = curveHot_ = -1;
     const std::wstring path = ShownPath(), key = ToLower(path);
     const auto it = adjusts_.find(key);
     if (it != adjusts_.end()) {
         AdjustSet& set = it->second.set;
         if (cancel) {
             set = adjustBefore_;
+        } else if (mode == AdjustMode::Curve) {
+            Curve* edited = adjustIndex_ < 0 ? set.curves
+                            : size_t(adjustIndex_) < set.rois.size() ? set.rois[size_t(adjustIndex_)].curves : nullptr;
+            if (edited)
+                for (uint32_t c = 0; c < kCurveCount; ++c)
+                    if (edited[c].IsIdentity()) edited[c].points.clear();  // back on the diagonal: no curve at all
+            if (!edited || std::equal(edited, edited + kCurveCount, curveStart_)) {
+                set = adjustBefore_;  // C tapped, or every change taken back: nothing happened (a region made goes too)
+            } else {
+                it->second.history.Record(adjustBefore_, set);
+                cropWasLast_ = false;
+            }
         } else {
             const Adjust now = adjustIndex_ >= 0 && size_t(adjustIndex_) < set.rois.size() ? set.rois[size_t(adjustIndex_)].adj : set.base;
             if (now == adjustStart_) set = adjustBefore_;  // key tapped without moving: nothing happened
@@ -2018,10 +2093,308 @@ void App::EndAdjust(bool cancel)
                 cropWasLast_ = false;
             }
         }
+        if (mode == AdjustMode::Curve && LogEnabled()) {
+            std::string pts = adjustIndex_ >= 0 ? Format(" region %d of %zu", adjustIndex_, set.rois.size()) : std::string(" image");
+            const Curve* shown = adjustIndex_ >= 0 && size_t(adjustIndex_) < set.rois.size() ? set.rois[size_t(adjustIndex_)].curves : set.curves;
+            for (uint32_t k = 0; k < kCurveCount; ++k) {
+                const Curve& c = shown[k];
+                pts += " [";
+                for (const CurvePoint& p : c.points) pts += Format("%s%.3f,%.3f", &p == c.points.data() ? "" : " ", p.x, p.y);
+                pts += "]";
+            }
+            Log("curve gesture %s, undo %s:%s", cancel ? "cancelled" : set == adjustBefore_ ? "changed nothing" : "recorded",
+                it->second.history.CanUndo() ? "yes" : "no", pts.c_str());
+        }
         if (set.Empty() && !it->second.history.CanUndo() && !it->second.history.CanRedo()) adjusts_.erase(it);
     }
     if (GetCapture() == hwnd_) ReleaseCapture();
     Invalidate();
+}
+
+void App::StartCurve()
+{
+    if (Adjusting() || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty()) return;
+    if (view_.channelMode == 4) {
+        Toast(L"Curves: not of the alpha channel (Ctrl+0: composite)", 1800);
+        return;
+    }
+    const bool rgb = image_->srcChannels >= 3;
+    curveChannel_ = rgb && view_.channelMode >= 1 && view_.channelMode <= 3 ? view_.channelMode : uint32_t(kCurveMaster);
+    AdjustSet& set = adjusts_[ToLower(ShownPath())].set;
+    const AdjustSet before = set;
+    const int target = TargetRegion(set);
+    if (target == -2) return;
+    adjustBefore_ = before;
+    adjustIndex_ = target;
+    const Curve* start = target >= 0 ? set.rois[size_t(target)].curves : set.curves;
+    for (uint32_t c = 0; c < kCurveCount; ++c) {
+        curveStart_[c] = start[c];
+        if (curveStart_[c].IsIdentity()) curveStart_[c].points.clear();
+    }
+    adjustMode_ = AdjustMode::Curve;
+    adjustSquare_ = AdjustSquare();
+    curveDrag_ = -1;
+    CurveHistogram();
+    POINT p{};
+    GetCursorPos(&p);
+    ScreenToClient(hwnd_, &p);
+    curveHot_ = CurvePointAt(p.x, p.y);
+    SetCapture(hwnd_);  // held until C is released: a capture lost ends the gesture
+    Invalidate();
+}
+
+void App::CurveHistogram()
+{
+    std::fill(std::begin(curveBins_), std::end(curveBins_), 0u);
+    if (!image_) return;
+    const double t0 = NowMs();
+    // Of the region being adjusted (its part on screen), else of the whole image.
+    int rect[4];
+    const int* r = nullptr;
+    if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && adjustIndex_ >= 0 && size_t(adjustIndex_) < fa->set.rois.size()) {
+        if (!RoiPixelRect(fa->set.rois[size_t(adjustIndex_)], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, rect)) return;
+        r = rect;
+    }
+    std::string err;
+    if (swapReady_ && gpu_ && renderer_.Histogram(*gpu_, *image_, r, curveBins_, err)) {
+        Log("curve histogram on the GPU%s: %.2f ms", r ? " (region)" : "", NowMs() - t0);
+        return;
+    }
+    SampleHistogram(*image_, r, curveBins_);
+    Log("curve histogram on the CPU%s (%s): %.2f ms", r ? " (region)" : "", err.c_str(), NowMs() - t0);
+}
+
+Curve* App::TargetCurves()
+{
+    FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa || adjustMode_ != AdjustMode::Curve) return nullptr;
+    if (adjustIndex_ < 0) return fa->set.curves;
+    return size_t(adjustIndex_) < fa->set.rois.size() ? fa->set.rois[size_t(adjustIndex_)].curves : nullptr;
+}
+
+const Curve* App::TargetCurves() const
+{
+    return const_cast<App*>(this)->TargetCurves();
+}
+
+void App::AutoColor()
+{
+    if (Adjusting() || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty()) return;
+    const std::wstring key = ToLower(ShownPath());
+    FileAdjust& fa = adjusts_[key];
+    AdjustSet& set = fa.set;
+    const AdjustSet before = set;
+    const int target = TargetRegion(set);
+    if (target == -2) return;
+    // From the target's own pixels, never the adjusted ones: T twice gives the same curves.
+    int rect[4];
+    const int* r = nullptr;
+    if (target >= 0) {
+        if (!RoiPixelRect(set.rois[size_t(target)], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, rect)) {
+            set = before;
+            return;
+        }
+        r = rect;
+    }
+    const double t0 = NowMs();
+    Curve curves[kCurveCount];
+    AutoCurves(*image_, r, curves);
+    Curve* dst = target >= 0 ? set.rois[size_t(target)].curves : set.curves;
+    const std::wstring what = std::wstring(image_->srcChannels >= 3 ? L"Auto colour" : L"Auto contrast") + (target >= 0 ? L" \u00B7 ROI" : L"");
+    const bool same = std::equal(curves, curves + kCurveCount, dst);
+    if (LogEnabled()) {
+        std::string pts;
+        for (const Curve& c : curves) {
+            pts += " [";
+            for (const CurvePoint& p : c.points) pts += Format("%s%.4f,%.4f", &p == c.points.data() ? "" : " ", p.x, p.y);
+            pts += "]";
+        }
+        Log("auto colour of the %s: %.1f ms%s:%s", target >= 0 ? "region" : "image", NowMs() - t0, same ? ", no change" : "", pts.c_str());
+    }
+    if (same) {  // as it is already (a region made for it goes again)
+        set = before;
+        if (set.Empty() && !fa.history.CanUndo() && !fa.history.CanRedo()) adjusts_.erase(key);
+        Toast(what + L": no change", 1200);
+        return;
+    }
+    std::copy(curves, curves + kCurveCount, dst);
+    fa.history.Record(before, set);
+    cropWasLast_ = false;
+    Toast(what, 1200);
+    Invalidate();
+}
+
+bool App::CurveAt(int x, int y, float& u, float& v) const
+{
+    const float span = float(std::max(1L, adjustSquare_.right - adjustSquare_.left - 1));
+    u = float(x - adjustSquare_.left) / span;
+    v = float(adjustSquare_.bottom - 1 - y) / span;
+    return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
+}
+
+int App::CurvePointAt(int x, int y) const
+{
+    const Curve* curves = TargetCurves();
+    if (!curves) return -1;
+    const Curve& c = curves[curveChannel_];
+    static const CurvePoint kEnds[2] = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
+    const CurvePoint* pts = c.points.empty() ? kEnds : c.points.data();
+    const size_t n = c.points.empty() ? 2 : c.points.size();
+    const float span = float(std::max(1L, adjustSquare_.right - adjustSquare_.left - 1));
+    const float reach = 8.0f * DpiScale();
+    int best = -1;
+    float bestD = reach * reach;
+    for (size_t i = 0; i < n; ++i) {
+        const float dx = adjustSquare_.left + pts[i].x * span - float(x), dy = adjustSquare_.bottom - 1 - pts[i].y * span - float(y);
+        if (dx * dx + dy * dy <= bestD) {
+            bestD = dx * dx + dy * dy;
+            best = int(i);
+        }
+    }
+    return best;
+}
+
+Curve* App::EditedCurve()
+{
+    Curve* curves = TargetCurves();
+    return curves ? &curves[curveChannel_] : nullptr;
+}
+
+// Points keep at least this far apart in x (curve units): about four pixels of the square at its usual size.
+constexpr float kCurveGap = 1.0f / 128;
+
+void App::CurvePress(int x, int y, bool right)
+{
+    Curve* c = EditedCurve();
+    if (!c) return;
+    float u, v;
+    const bool inside = CurveAt(x, y, u, v);
+    int hit = CurvePointAt(x, y);
+    if (right) {  // a point goes; an end goes back to its corner
+        if (hit < 0 || c->points.empty()) return;
+        const size_t last = c->points.size() - 1;
+        if (hit == 0) c->points[0] = CurvePoint{0, 0};
+        else if (size_t(hit) == last) c->points[last] = CurvePoint{1, 1};
+        else c->points.erase(c->points.begin() + hit);
+        if (c->IsIdentity()) c->points.clear();
+        curveDrag_ = -1;
+        curveHot_ = CurvePointAt(x, y);
+        Invalidate();
+        return;
+    }
+    if (hit < 0 && !inside) return;
+    std::vector<CurvePoint>& pts = c->points;
+    if (pts.empty()) pts = {CurvePoint{0, 0}, CurvePoint{1, 1}};
+    u = std::clamp(u, 0.0f, 1.0f);
+    v = std::clamp(v, 0.0f, 1.0f);
+    if (hit >= 0) {  // taken where it was grabbed: it does not jump to the cursor
+        curveGrabU_ = pts[size_t(hit)].x - u;
+        curveGrabV_ = pts[size_t(hit)].y - v;
+    } else {
+        // Beyond an end, that end comes to the cursor; between two points a new one, unless one is as good as
+        // there already (that one comes).
+        curveGrabU_ = curveGrabV_ = 0;
+        if (u <= pts.front().x + kCurveGap) {
+            hit = 0;
+        } else if (u >= pts.back().x - kCurveGap) {
+            hit = int(pts.size() - 1);
+        } else {
+            size_t k = 1;
+            while (pts[k].x < u) ++k;  // pts[k - 1].x < u <= pts[k].x
+            if (u - pts[k - 1].x < kCurveGap) hit = int(k - 1);
+            else if (pts[k].x - u < kCurveGap) hit = int(k);
+            else if (pts.size() >= kMaxCurvePoints) {
+                Toast(L"Up to 16 points on a curve (right-click takes one away)", 1800);
+                return;
+            } else {
+                pts.insert(pts.begin() + ptrdiff_t(k), CurvePoint{u, v});
+                hit = int(k);
+            }
+        }
+    }
+    curveDrag_ = hit;
+    CurveMove(x, y);
+}
+
+void App::CurveMove(int x, int y)
+{
+    Curve* c = EditedCurve();
+    if (!c) return;
+    if (curveDrag_ < 0 || size_t(curveDrag_) >= c->points.size()) {
+        curveHot_ = CurvePointAt(x, y);
+        Invalidate();  // the value under the cursor follows it
+        return;
+    }
+    float u, v;
+    CurveAt(x, y, u, v);
+    std::vector<CurvePoint>& pts = c->points;
+    const size_t i = size_t(curveDrag_), last = pts.size() - 1;
+    const float lo = i == 0 ? 0.0f : pts[i - 1].x + kCurveGap, hi = i == last ? 1.0f : pts[i + 1].x - kCurveGap;
+    pts[i] = CurvePoint{std::clamp(u + curveGrabU_, lo, std::max(lo, hi)), std::clamp(v + curveGrabV_, 0.0f, 1.0f)};
+    curveHot_ = curveDrag_;
+    Invalidate();
+}
+
+void App::DrawCurveOverlay()
+{
+    const Curve* curves = TargetCurves();
+    if (!curves) return;
+    const bool rgb = image_->srcChannels >= 3;
+    const Curve& curve = curves[curveChannel_];
+    Hud::CurveView cv;
+    cv.bins = curveBins_;
+    cv.planes = !rgb ? 1u : curveChannel_ == kCurveMaster ? 7u : 1u << (curveChannel_ - 1);
+    cv.curve = &curve;
+    // The composite view over channel curves (auto colour leaves its colour part there): the master works on what
+    // they give, so the histogram is of that, each bin spread over the codes its range goes to.
+    uint32_t through[768];
+    if (rgb && curveChannel_ == kCurveMaster) {
+        bool any = false;
+        for (uint32_t c = 0; c < 3; ++c) {
+            cv.channels[c] = &curves[kCurveRed + c];
+            const Curve& k = curves[kCurveRed + c];
+            const uint32_t* in = curveBins_ + c * 256;
+            uint32_t* out = through + c * 256;
+            if (k.Empty()) {
+                std::copy(in, in + 256, out);
+                continue;
+            }
+            any = true;
+            double acc[256] = {};
+            double a = k.At(0.0) * 256.0;
+            for (int i = 0; i < 256; ++i) {
+                const double b = k.At((i + 1) / 256.0) * 256.0, lo = std::clamp(std::min(a, b), 0.0, 255.999), hi = std::clamp(std::max(a, b), 0.0, 255.999);
+                if (hi - lo < 1e-6) acc[int(lo)] += in[i];
+                else
+                    for (int j = int(lo); j <= int(hi); ++j) acc[j] += in[i] * (std::min(hi, j + 1.0) - std::max(lo, double(j))) / (hi - lo);
+                a = b;
+            }
+            for (int j = 0; j < 256; ++j) out[j] = uint32_t(acc[j] + 0.5);
+        }
+        if (any) cv.bins = through;
+    }
+    static const float kInk[kCurveCount][3] = {{1, 1, 1}, {1, 0.45f, 0.45f}, {0.45f, 1, 0.45f}, {0.55f, 0.7f, 1}};
+    std::copy(kInk[curveChannel_], kInk[curveChannel_] + 3, cv.rgb);
+    cv.hot = curveHot_;
+    static const wchar_t* const kName[kCurveCount] = {L"RGB", L"Red", L"Green", L"Blue"};
+    cv.title = std::wstring(adjustIndex_ >= 0 ? L"ROI curve" : L"Curve") + (rgb ? L" \u00B7 " + std::wstring(kName[curveChannel_]) : L"");
+    // In -> out in the image's own units: of the point under the cursor (or dragged), else of the cursor's column.
+    double in = -1, out = 0;
+    if (curveHot_ >= 0 && size_t(curveHot_) < curve.points.size()) {
+        in = curve.points[size_t(curveHot_)].x;
+        out = curve.points[size_t(curveHot_)].y;
+    } else if (float u, v; CurveAt(mouse_.x, mouse_.y, u, v)) {
+        in = u;
+        out = curve.At(u);
+    }
+    if (in >= 0) {
+        const double nominal = image_->NominalMax();
+        wchar_t buf[96];
+        if (image_->type == PixelType::F32) swprintf(buf, 96, L"%.3f \u2192 %.3f", in * nominal, out * nominal);
+        else swprintf(buf, 96, L"%.0f \u2192 %.0f", std::floor(in * nominal + 0.5), std::floor(out * nominal + 0.5));
+        cv.value = buf;
+    }
+    hud_.CurveOverlay(adjustSquare_, cv);
 }
 
 // Ctrl+Z: the last adjustment, or the crop when it was the last thing done (or no adjustment can be undone).
@@ -2218,10 +2591,17 @@ std::wstring App::InfoText() const
             const AdjustSet& set = fa->set;
             s += L"Adjust    " + (set.base.IsIdentity() ? std::wstring(L"image unchanged") : L"image " + AdjustText(set.base)) +
                  L"   (B + mouse, Ctrl+Z undo, Ctrl+R clear)\n";
+            if (set.HasCurve()) {
+                static const wchar_t* const kName[kCurveCount] = {L"master", L"R", L"G", L"B"};
+                std::wstring line = L"          " + CurveText(set.curves) + L"  ";
+                for (uint32_t c = 0; c < kCurveCount; ++c)
+                    if (!set.curves[c].Empty()) line += L"  " + std::wstring(kName[c]) + L" " + std::to_wstring(set.curves[c].points.size()) + L" points";
+                s += line + L"   (C + drag)\n";
+            }
             for (size_t i = 0; i < set.rois.size(); ++i) {
                 const int x0 = int(std::floor(set.rois[i].x0 * SourceWidth() + 0.5)), y0 = int(std::floor(set.rois[i].y0 * SourceHeight() + 0.5));
                 const int x1 = int(std::floor(set.rois[i].x1 * SourceWidth() + 0.5)), y1 = int(std::floor(set.rois[i].y1 * SourceHeight() + 0.5));
-                swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, AdjustText(set.rois[i].adj).c_str());
+                swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, RoiAdjustText(set.rois[i]).c_str());
                 s += buf;
             }
         }
@@ -2257,7 +2637,7 @@ bool App::TakeShot()
     }
     static bool applied = false;
     if (!applied) {
-        if (!shot_.saveAs.empty() && !gpu_) return false;  // the save bakes in on the GPU: wait for its copy of the image
+        if ((!shot_.saveAs.empty() || shot_.curveOverlay) && !gpu_) return false;  // baked / histogram on the GPU: wait for its copy
         applied = true;
         if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
         if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
@@ -2285,6 +2665,12 @@ bool App::TakeShot()
             const double w = SourceWidth(), h = SourceHeight();
             return RoiAdjust{float((cropX_ + x0) / w), float((cropY_ + y0) / h), float((cropX_ + x1) / w), float((cropY_ + y1) / h), a};
         };
+        if (!shot_.curves[0].empty() || !shot_.curves[1].empty() || !shot_.curves[2].empty() || !shot_.curves[3].empty()) {
+            FileAdjust& fa = adjusts_[ToLower(ShownPath())];
+            for (uint32_t c = 0; c < kCurveCount; ++c)
+                if (!shot_.curves[c].empty() && !ParseCurve(shot_.curves[c], fa.set.curves[c]))
+                    Log("shot: cannot read curve %u \"%s\" (x,y;x,y;... in 0..1)", c, WideToUtf8(shot_.curves[c]).c_str());
+        }
         if (shot_.hasAdjust || !shot_.roiAdjusts.empty() || shot_.adjustOverlay) {
             FileAdjust& fa = adjusts_[ToLower(ShownPath())];
             if (shot_.hasAdjust) {
@@ -2307,6 +2693,38 @@ bool App::TakeShot()
                 adjustStart_ = Adjust{shot_.adjustStart[0], shot_.adjustStart[1], shot_.adjustStart[2], shot_.adjustStart[3]};
                 adjustIndex_ = shot_.adjustOverlayRegion ? int(fa.set.rois.size()) - 1 : -1;
             }
+        }
+        if (!shot_.roiCurves.empty()) {
+            FileAdjust& fa = adjusts_[ToLower(ShownPath())];
+            for (const std::wstring& spec : shot_.roiCurves) {
+                RoiAdjust r;
+                uint32_t c = 0;
+                if (!ParseRoiCurve(spec, image_->width, image_->height, r, c)) {
+                    Log("shot: cannot read region curve \"%s\" (x0,y0,x1,y1:m|r|g|b:x,y;...)", WideToUtf8(spec).c_str());
+                    continue;
+                }
+                const auto px = [&](float n, uint32_t size) { return int(n * size + 0.5f); };
+                RoiAdjust g = region(px(r.x0, image_->width), px(r.y0, image_->height), px(r.x1, image_->width), px(r.y1, image_->height), Adjust{});
+                auto same = std::find_if(fa.set.rois.rbegin(), fa.set.rois.rend(), [&](const RoiAdjust& o) {
+                    return o.x0 == g.x0 && o.y0 == g.y0 && o.x1 == g.x1 && o.y1 == g.y1;
+                });
+                if (same != fa.set.rois.rend()) {
+                    same->curves[c] = r.curves[c];
+                } else {
+                    g.curves[c] = r.curves[c];
+                    fa.set.rois.push_back(g);
+                }
+            }
+        }
+        if (shot_.autoColor) AutoColor();  // as T (with --roi: of that region)
+        if (shot_.curveOverlay) {  // as while C is held, over the channel shown (with --roi: of that region)
+            AdjustSet& set = adjusts_[ToLower(ShownPath())].set;
+            adjustIndex_ = TargetRegion(set);
+            if (adjustIndex_ == -2) adjustIndex_ = -1;
+            adjustMode_ = AdjustMode::Curve;
+            adjustSquare_ = AdjustSquare();
+            curveChannel_ = image_->srcChannels >= 3 && view_.channelMode >= 1 && view_.channelMode <= 3 ? view_.channelMode : uint32_t(kCurveMaster);
+            CurveHistogram();
         }
         if (!shot_.saveAs.empty()) {
             std::string err;
@@ -2359,23 +2777,29 @@ void App::Render()
     const FileAdjust* adjustFile = AdjustOf(ShownPath());
     AdjustConstants adjustConstants;
     const AdjustConstants* adjust = nullptr;
+    CurveTable* curveTable = nullptr;
+    if (adjustFile && adjustFile->set.AnyCurve()) {
+        if (!curveTable_) curveTable_ = std::make_unique<CurveTable>();
+        curveTable = curveTable_.get();
+    }
     if (adjustFile && image_ &&
-        FillAdjustConstants(adjustConstants, adjustFile->set, *image_, SourceWidth(), SourceHeight(), cropX_, cropY_))
+        FillAdjustConstants(adjustConstants, adjustFile->set, *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, curveTable))
         adjust = &adjustConstants;
     if (image_ && gpu_) {
-        renderer_.DrawImage(*gpu_, *image_, view_, adjust);
+        renderer_.DrawImage(*gpu_, *image_, view_, adjust, curveTable);
         if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
     }
     if (frameStart) frameImage = NowMs();
     if (hud_.Begin()) {
-        // While B or N is held, every adjusted region of the file is outlined; the one being adjusted stands out.
-        if (Adjusting() && adjustFile && image_) {
+        // While B or N is held (C with a selection), every adjusted region of the file is outlined; the one being
+        // adjusted stands out.
+        if (Adjusting() && (adjustMode_ != AdjustMode::Curve || adjustIndex_ >= 0) && adjustFile && image_) {
             for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
                 int p[4];
                 if (!RoiPixelRect(adjustFile->set.rois[i], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, p)) continue;
                 float r[4];
                 ImageRectToWindow(p[0], p[1], p[2], p[3], r);
-                hud_.AdjustRegion(r[0], r[1], r[2], r[3], AdjustText(adjustFile->set.rois[i].adj), int(i) == adjustIndex_);
+                hud_.AdjustRegion(r[0], r[1], r[2], r[3], RoiAdjustText(adjustFile->set.rois[i]), int(i) == adjustIndex_);
             }
         }
         if (hasRoi_ && image_) {
@@ -2397,7 +2821,9 @@ void App::Render()
         infoBottom_ = showInfo_ ? hud_.Panel(InfoText(), 0, true).bottom : 0.0f;
         DrawColorBar();
         if (showHelp_) hud_.Panel(kHelp, 2, true);
-        if (Adjusting() && adjustFile) {
+        if (adjustMode_ == AdjustMode::Curve && adjustFile && image_) {
+            DrawCurveOverlay();
+        } else if (Adjusting() && adjustFile) {
             const std::vector<RoiAdjust>& rois = adjustFile->set.rois;
             const Adjust a = adjustIndex_ >= 0 && size_t(adjustIndex_) < rois.size() ? rois[size_t(adjustIndex_)].adj : adjustFile->set.base;
             if (adjustMode_ == AdjustMode::Color)
@@ -2497,20 +2923,6 @@ void App::DoCommand(uint32_t id)
     case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
     case IDC_ZOOM_IN: ZoomStep(+1, a.x, a.y); break;
     case IDC_ZOOM_OUT: ZoomStep(-1, a.x, a.y); break;
-    case IDC_CHANNEL_NEXT: case IDC_CHANNEL_PREV:
-        if (image_) {
-            std::vector<uint32_t> modes{0};
-            if (image_->srcChannels >= 3) { modes.push_back(1); modes.push_back(2); modes.push_back(3); }
-            if (image_->srcChannels == 2 || image_->srcChannels == 4) modes.push_back(4);
-            auto it = std::find(modes.begin(), modes.end(), view_.channelMode);
-            size_t i = it == modes.end() ? 0 : size_t(it - modes.begin());
-            i = id == IDC_CHANNEL_PREV ? (i + modes.size() - 1) % modes.size() : (i + 1) % modes.size();
-            view_.channelMode = modes[i];
-            static const wchar_t* names[] = {L"Composite", L"Red channel", L"Green channel", L"Blue channel", L"Alpha channel"};
-            Toast(names[view_.channelMode], 900);
-            Invalidate();
-        }
-        break;
     case IDC_LEVELS:
         levelsMode_ ^= 1;
         ResetLevels();
@@ -2536,6 +2948,8 @@ void App::DoCommand(uint32_t id)
     case IDC_UNDO: UndoAdjust(); break;
     case IDC_REDO: RedoAdjust(); break;
     case IDC_CLEAR_ADJUST: ClearAdjust(); break;
+    case IDC_AUTO_COLOR: AutoColor(); break;
+    case IDC_OPEN_EXTERNAL: OpenExternal(); break;
     case IDC_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
     case IDC_SELECT_ALL:
         if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); }
@@ -2681,9 +3095,13 @@ void App::BuildWindowMenu()
         cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
     for (uint32_t i = 0; i < kBackgroundCount; ++i)
         cmds.push_back({IDM_BACKGROUND + 16 * i, kBackgroundSec, L"&" + std::wstring(BackgroundLabel(Background(i))), L""});
-    cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1, H, Slash"});
+    // H no longer opens the help (F1 does): a file still holding the old defaults gives it up.
+    cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1, Slash", {}, {}, L"F1, H, Slash"});
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
     for (const InstanceKey& k : kInstanceKeys) cmds.push_back({k.id, L"Instance", k.name, k.keys});
+    // C cycled the channels before it became the curve (held): Ctrl+0..4 pick them.
+    Keymap::Drop(L"Instance", L"Next channel");
+    Keymap::Drop(L"Instance", L"Previous channel");
     keymap_.Load(std::move(cmds));
     auto item = [&](HMENU menu, UINT id) { AppendMenuW(menu, MF_STRING, id, keymap_.MenuText(id).c_str()); };
 
@@ -2955,19 +3373,23 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN && !keymap_.Find(uint32_t(wp), KeyMods())) break;
-        if (Adjusting()) {  // the gesture owns the keyboard until B/N is released; Esc puts the image back
+        if (Adjusting()) {  // the gesture owns the keyboard until B/N/C is released; Esc puts the image back
             if (wp == VK_ESCAPE && !(lp & 0x40000000)) EndAdjust(true);
             return 0;
         }
         if (wp == VK_DELETE && (lp & 0x40000000)) return 0;  // held down: one file per press, never a whole folder
-        if ((wp == 'B' || wp == 'N') && !(lp & 0x40000000) && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_MENU) >= 0) {
-            StartAdjust(wp == 'N' ? AdjustMode::Color : AdjustMode::Tone);
+        if ((wp == 'B' || wp == 'N' || wp == 'C') && !(lp & 0x40000000) && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
+            GetKeyState(VK_MENU) >= 0) {
+            if (wp == 'C') StartCurve();
+            else StartAdjust(wp == 'N' ? AdjustMode::Color : AdjustMode::Tone);
             return 0;
         }
         OnKey(wp);
         return 0;
     case WM_KEYUP:
-        if ((wp == 'B' && adjustMode_ == AdjustMode::Tone) || (wp == 'N' && adjustMode_ == AdjustMode::Color)) EndAdjust(false);
+        if ((wp == 'B' && adjustMode_ == AdjustMode::Tone) || (wp == 'N' && adjustMode_ == AdjustMode::Color) ||
+            (wp == 'C' && adjustMode_ == AdjustMode::Curve))
+            EndAdjust(false);
         return 0;
     case WM_KILLFOCUS:
         if (Adjusting()) EndAdjust(false);
@@ -2992,6 +3414,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
+        if (adjustMode_ == AdjustMode::Curve) {  // the capture is the gesture's already: never taken again here
+            CurvePress(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), msg == WM_RBUTTONDOWN);
+            return 0;
+        }
         if (Adjusting()) return 0;
         SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
@@ -3017,7 +3443,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE: {
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         mouse_ = POINT{x, y};
-        if (Adjusting()) {
+        if (adjustMode_ == AdjustMode::Curve) {
+            CurveMove(x, y);
+        } else if (Adjusting()) {
             MoveAdjust(x, y);
         } else if (barDrag_ >= 0) {
             ColorBarDrag(y);
@@ -3050,6 +3478,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
+        if (adjustMode_ == AdjustMode::Curve && msg == WM_LBUTTONUP) {
+            curveDrag_ = -1;
+            Invalidate();
+        }
         if (Adjusting()) return 0;
         if (barDrag_ >= 0) {
             ColorBarRelease();
@@ -3073,6 +3505,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (Adjusting()) EndAdjust(false);
         return 0;
     case WM_LBUTTONDBLCLK:
+        if (adjustMode_ == AdjustMode::Curve) {  // a quick second click is a click
+            CurvePress(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), false);
+            return 0;
+        }
         if (Adjusting()) return 0;
         if (ColorBarPress(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), false)) return 0;  // two quick clicks on the bar: a click
         ToggleFullscreen();
@@ -3094,6 +3530,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             GetCursorPos(&p);
             ScreenToClient(hwnd_, &p);
             const bool bar = barDrag_ >= 0 || (!Adjusting() && !panning_ && !selecting_ && ColorBarHit(p.x, p.y) >= 0);
+            if (adjustMode_ == AdjustMode::Curve) {  // on a point (or dragging one): it moves; elsewhere: a new one
+                SetCursor(LoadCursorW(nullptr, curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : IDC_CROSS));
+                return TRUE;
+            }
             SetCursor(LoadCursorW(nullptr, bar ? IDC_SIZENS : (Adjusting() || panning_) ? IDC_SIZEALL :
                                                    (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
             return TRUE;

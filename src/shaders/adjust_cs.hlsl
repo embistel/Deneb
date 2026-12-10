@@ -46,8 +46,9 @@ void CSAdjust(uint3 gid : SV_GroupID, uint3 tid : SV_GROUPThreadID)
             } else {
                 float4 bc;
                 float3 temp;
-                AdjustAt(pos, bc, temp);
-                outv.r = AdjustValue(raw.r, bc.x, bc.y);
+                uint block;
+                AdjustAt(pos, bc, temp, block);
+                outv.r = AdjustValue(raw.r, bc.x, bc.y, block);
             }
             const uint shift = k * 8 * bytes;
             if (gAdjInteger) {

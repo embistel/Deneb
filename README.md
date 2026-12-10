@@ -16,7 +16,8 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
-- Brightness / contrast (`B` held + mouse) and colour balance — saturation / temperature (`N` held + mouse), computed on the GPU and kept apart from the pixels until saved; AVX2 + multi-threaded CPU fallbacks when no GPU is used
+- Brightness / contrast (`B` held + mouse), colour balance — saturation / temperature (`N` held + mouse), curves over a GPU histogram (`C` held + drag) and auto colour (`T`), computed on the GPU and kept apart from the pixels until saved; AVX2 + multi-threaded CPU fallbacks when no GPU is used
+- `Q` opens the image in your editor (Photoshop, GIMP …), set once in `Deneb.ini`
 - Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `*.bmp.gz`, …
 
 ## Download
@@ -42,7 +43,7 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Perfo
 - **HTJ2K / JPEG 2000 on the GPU**: nvJPEG2000 (16384×4096 in about 40 ms), or tile-parallel OpenJPH on the CPU; both bit-exact.
 - **Pixel values**: zoom in and the pixel grid and each pixel's value (8 to 16 bits, R/G/B) are drawn by the shader; 12/16-bit samples are kept as they are.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL and PNG, tone-mapped on an SDR monitor, at full brightness with Windows HDR on.
-- **Live tone and colour**: hold `B` or `N` and move the mouse; the pixels stay untouched until you save.
+- **Live tone and colour**: hold `B` or `N` and move the mouse, hold `C` and drag a curve over the image's histogram, or press `T` for auto colour; the pixels stay untouched until you save.
 - **ROI copy, crop and save**: a 16-bit PNG on the clipboard, lossless HTJ2K, and a lossless JPEG crop that is never encoded again; the ICC profile, HDR colour and EXIF are kept.
 - **Rotate and flip**: the view turns instantly at any size, pixel values stay upright, and a JPEG is saved turned without re-encoding.
 - **Colour maps**: viridis or inferno over a gray image (8 to 16-bit, float) or one channel, in the shader, with 12/16-bit steps kept apart. A colour bar at the left edge sets a clipping warning with a click, to the unit by dragging.

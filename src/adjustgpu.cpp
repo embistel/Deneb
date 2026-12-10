@@ -16,15 +16,16 @@ bool BakeAdjust(Renderer* renderer, GpuImage* gpu, const Image& src, const Adjus
     out.planes.count = 0;
     const double t0 = NowMs();
     AdjustConstants c;
+    const auto curve = std::make_unique<CurveTable>();
     if (!FillAdjustConstants(c, set, src, uncroppedWidth ? uncroppedWidth : src.width, uncroppedHeight ? uncroppedHeight : src.height,
-                             cropX, cropY)) {
+                             cropX, cropY, curve.get())) {
         err = "nothing to adjust";
         return false;
     }
-    if (renderer && gpu && renderer->ApplyAdjust(*gpu, src, c, x, y, w, h, out.planes, err)) {
+    if (renderer && gpu && renderer->ApplyAdjust(*gpu, src, c, curve.get(), x, y, w, h, out.planes, err)) {
         out.onGpu = true;
     } else {  // no GPU copy of the image (software display), no compute shader, buffers too large, ...
-        Log("brightness / contrast baked in on the CPU (%s)", err.c_str());
+        Log("adjustments baked in on the CPU (%s)", err.c_str());
         out.image = CropImage(src, x, y, w, h);
         ApplyAdjust(*out.image, set, cropX + int(x), cropY + int(y), uncroppedWidth, uncroppedHeight);
     }

@@ -156,6 +156,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             continue;
         }
         if (a == L"--roi-adjust") { shot.roiAdjusts.push_back(next()); continue; }
+        if (a == L"--roi-curve") { shot.roiCurves.push_back(next()); continue; }
         if (a == L"--adjust-start") {
             std::wstring v = next();
             int b = 0, c = 0, s = 0, t = 0;
@@ -180,6 +181,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             continue;
         }
         if (a == L"--color-bar") { shot.colorBar = true; continue; }
+        if (a == L"--curve") { shot.curves[0] = next(); continue; }
+        if (a == L"--curve-r") { shot.curves[1] = next(); continue; }
+        if (a == L"--curve-g") { shot.curves[2] = next(); continue; }
+        if (a == L"--curve-b") { shot.curves[3] = next(); continue; }
+        if (a == L"--curve-overlay") { shot.curveOverlay = true; continue; }
+        if (a == L"--auto-color") { shot.autoColor = true; continue; }
         if (a == L"--clip-high") { shot.clipHighOn = true; shot.clipHigh = _wtof(next().c_str()); continue; }
         if (a == L"--clip-low") { shot.clipLowOn = true; shot.clipLow = _wtof(next().c_str()); continue; }
         if (a == L"--no-activate") { shot.noActivate = true; continue; }

@@ -28,6 +28,12 @@ struct Settings {
     void Save(const wchar_t* key) const;  // one key only: another Deneb window may have changed the others since
 };
 
+// [External] editor in Deneb.ini: the program Q opens the image in, as written there (empty: none). Read from the
+// file each time, not at start-up, so an edit of it takes effect at once; the file may be ANSI, UTF-8 or UTF-16, so a
+// path with non-ASCII letters (a user name) works however it was saved. A file without the key gets it, empty, so
+// it can be found there.
+std::wstring ExternalEditor();
+
 bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
 const wchar_t* FilterLabel(ZoomFilter f);                     // menus and toasts
 const wchar_t* BackgroundLabel(Background b);

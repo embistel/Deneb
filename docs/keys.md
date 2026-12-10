@@ -16,20 +16,23 @@
 | Click / drag / right-click on the colour bar | Clipping warning mark (View > Display colour map): upper half at or above, lower half at or below; held, one value a pixel; right-click clears |
 | F / 0 / 1…8 / + − | Fit / reset zoom (as opened, at most 100%) / 100%…12800% / zoom in-out |
 | R / Shift+R / M / Shift+M | Rotate clockwise / counter-clockwise, flip horizontal / vertical. Only the view turns: pixel coordinates, the ROI and adjusted regions stay those of the file. Save and Copy write the image as shown (a JPEG saved as JPEG through its orientation tag, losslessly). Remembered for each file until Deneb closes |
-| C, Shift+C / Ctrl+0…4 | Cycle channels / composite·R·G·B·A |
+| Ctrl+0…4 | Channel: composite·R·G·B·A (a channel alone is shown as gray) |
 | L | Levels: full bit depth ↔ auto (min–max) |
 | G / V / S | Pixel grid (off: zooming in is smooth too) / pixel values / zoom filter: smooth ↔ nearest-neighbour |
 | P | Play / pause: an animation, or the pages of a multi-page TIFF (one every 0.1 s) |
 | . / , and Ctrl+PageDown / Ctrl+PageUp | Next / previous frame of an animation or page of a multi-page TIFF (pauses playing) |
 | Ctrl+Home / Ctrl+End | First / last frame or page |
-| Ctrl+C / Ctrl+X / Ctrl+Z | Copy ROI / crop / undo (crop or adjustment). Copy includes tone and colour adjustments and the rotation |
-| Ctrl+S | Save: the crop, tone and colour adjustments and rotation go into the open file itself, after a question (Save / Save as ... / Cancel; Enter alone cancels). Save as opens instead when nothing has changed, a ROI is selected, the TIFF has several pages, or the file cannot be written in place (Deneb writes PNG, TIFF and JPH, and a JPEG only as its own blocks: not when adjusted) |
+| Ctrl+C / Ctrl+X / Ctrl+Z | Copy ROI / crop / undo (crop or adjustment). Copy includes curves, tone and colour adjustments and the rotation |
+| Ctrl+S | Save: the crop, curves, tone and colour adjustments and rotation go into the open file itself, after a question (Save / Save as ... / Cancel; Enter alone cancels). Save as opens instead when nothing has changed, a ROI is selected, the TIFF has several pages, or the file cannot be written in place (Deneb writes PNG, TIFF and JPH, and a JPEG only as its own blocks: not when adjusted) |
 | Ctrl+Shift+S | Save as: the ROI or the image as PNG, TIFF or JPH, or a JPEG as a lossless crop; adjustments and rotation included |
 | B (held) + mouse | Brightness (up/down) and contrast (left/right): of the ROI when there is one, else of the image. A thin white square about half the window size stands in the middle with the cursor at its centre: the ruler along its bottom edge is the contrast, the one along its left edge the brightness, and the values sit at the cursor. Release `B` to keep them; Esc while held cancels the movement |
 | N (held) + mouse | Colour balance — colour temperature (up warm / down cool) and saturation (right vivid / left desaturated to B&W), using the same square and rulers (`T` left, `S` bottom; RGB images). Release `N` to keep; Esc while held cancels |
-| Ctrl+Y / Ctrl+R | Redo / clear every tone and colour adjustment of the image |
+| C (held) + left drag | Curve of the ROI when there is one (as `B` / `N`: a new region starts as a copy of the image's curves and adjustment), else of the whole image, in the same square over the histogram of what is adjusted (gray: one white line; RGB: red, green and blue). A left drag adds a point (or takes the one under the cursor) and moves it, a right-click removes a point (an end goes back to its corner), and the image follows as you drag. In the composite view the curve acts on R, G and B together; with one channel shown alone (`Ctrl+1…3`) it is that channel's own curve. Release `C` to keep it; Esc while held cancels |
+| T | Auto colour of the ROI when there is one, else of the whole image (a gray image: auto contrast). The darkest and lightest colours become black and white and near-neutral midtones are pulled to gray, so a colour cast goes while a strongly coloured scene keeps its colours. The result is curves: the tone part as the RGB curve (`C` shows it ready to edit, its ends the black and white points) and the colour part as the R, G and B curves under it (drawn thin; `Ctrl+1…3` + `C` to edit one), in place of that target's curves; brightness, contrast and colour balance still apply after them. One undo step; pressing it again reports no change |
+| Ctrl+Y / Ctrl+R | Redo / clear every curve, tone and colour adjustment of the image |
 | Ctrl+Shift+C | Copy file path |
 | Ctrl+O, drop a file / F5 | Open / reload |
+| Q | Open the file on screen in your image editor (Photoshop, GIMP …), set in `Deneb.ini` (below). It gets the file as it is on disk: a crop, adjustment or turn not saved yet is not in it, and the toast says so. With no editor set, nothing happens |
 | Delete | Move the file to the Recycle Bin and show the next one. Asks first; tick "Don't ask me again" to stop asking (Config > Ask before deleting turns it back on). |
 | I / Tab / F1 | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
@@ -39,6 +42,15 @@
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
 Settings changed in Config, or with the same keys, are saved at once in `%APPDATA%\Deneb\Deneb.ini`; a `Deneb.ini` next to `Deneb.exe` is used instead when there is one (portable use). Zoom, channel, levels and ROI are not saved. `vram-budget` (16–65536 MB, default 128) is only set in `Deneb.ini`: the video memory one image may keep before it is streamed in tiles (the tiles on screen are always kept). `max-threads` (1–1024, default `auto`) is too: the most CPU threads Deneb decodes on at once, its own and those of the codec libraries; `auto` leaves one hardware thread free for other programs (31 of 32).
+
+The editor `Q` opens images in is set in `Deneb.ini` too, under `[External]`: a new `Deneb.ini` has the key, empty; in an older one add it, or press `Q` once and it appears. Give the full path of the program; environment variables such as `%LOCALAPPDATA%` are expanded. Put it in quotes when arguments follow: `%1` in them stands for the file, else the file comes last. The program starts in the image's folder, and an edit of the file takes effect at the next `Q`, no restart needed. A path with non-ASCII letters works whether Notepad saved the file as UTF-8, ANSI or Unicode.
+
+```ini
+[External]
+editor=C:\Program Files\GIMP 3\bin\gimp-3.exe
+; or: editor="C:\Program Files\Adobe\Adobe Photoshop 2025\Photoshop.exe"
+; or, with arguments: editor="C:\Tools\editor.exe" --open "%1"
+```
 
 ### Customizing keys
 
@@ -59,11 +71,11 @@ Pixel grid=G
 Next image=PageDown, Right, Space
 ```
 
-- A **section** is a menu: `[File]`, `[View]`, `[Config]`, `[Config/Background]` (a submenu of Config), `[Menu]` (Help and About). **`[Instance]`** holds the keys that are in no menu: moving between images, zoom steps, channels, copy, crop and so on. Open, Reload and Save were `[Instance]` items before the File menu: their keys move to `[File]` (as Load ..., Reload and Save) on the first launch.
+- A **section** is a menu: `[File]`, `[View]`, `[Config]`, `[Config/Background]` (a submenu of Config), `[Menu]` (Help and About). **`[Instance]`** holds the keys that are in no menu: moving between images, zoom steps, channels, copy, crop and so on. Open, Reload and Save were `[Instance]` items before the File menu: their keys move to `[File]` (as Load ..., Reload and Save) on the first launch. `C` / `Shift+C` cycled the channels before `C` became the curve: those two lines (Next / Previous channel) go on the first launch, and a Help line still holding the old default `F1, H, Slash` becomes `F1, Slash` (keys you changed yourself stay).
 - A **line** is `item name = key, key ...`. The item name is the menu text as it is written in the file. Give several keys separated by commas; leave the value empty for no key.
 - Put **`^`** (Ctrl), **`+`** (Shift) or **`!`** (Alt) in front of a key, no spaces: `^S` is Ctrl+S, `^+C` Ctrl+Shift+C, `+C` Shift+C, `!Enter` Alt+Enter.
 - A key given to two items goes to the one that comes first in the file; the other gets nothing. The menu shows the first key of an item.
-- The mouse, the wheel and holding `B` / `N` to adjust stay as they are, and the F1 help lists the default keys.
+- The mouse, the wheel and holding `B` / `N` / `C` to adjust stay as they are, and the F1 help lists the default keys.
 
 **Key names** are written out in full, as below. A letter or a digit is itself (`G`, `5`).
 

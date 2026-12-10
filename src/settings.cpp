@@ -84,6 +84,63 @@ void ParseBool(const std::wstring& v, bool& out)
 }
 }
 
+std::wstring ExternalEditor()
+{
+    const std::wstring& path = Path();
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};
+    std::string bytes;
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart < (1 << 20)) {
+        bytes.resize(size_t(size.QuadPart));
+        DWORD got = 0;
+        if (!ReadFile(f, bytes.data(), DWORD(bytes.size()), &got, nullptr)) got = 0;
+        bytes.resize(got);
+    }
+    CloseHandle(f);
+    // The text: UTF-16 (with its byte-order mark, as Windows writes a "Unicode" .ini), else UTF-8 when it is valid
+    // UTF-8 (Notepad's default), else the ANSI code page.
+    std::wstring text;
+    if (bytes.size() >= 2 && uint8_t(bytes[0]) == 0xFF && uint8_t(bytes[1]) == 0xFE) {
+        text.assign(reinterpret_cast<const wchar_t*>(bytes.data() + 2), (bytes.size() - 2) / 2);
+    } else {
+        const size_t skip = bytes.size() >= 3 && bytes.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+        const char* s = bytes.data() + skip;
+        const int n = int(bytes.size() - skip);
+        UINT cp = CP_UTF8;
+        int w = n ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, n, nullptr, 0) : 0;
+        if (n && w == 0) {
+            cp = CP_ACP;
+            w = MultiByteToWideChar(CP_ACP, 0, s, n, nullptr, 0);
+        }
+        text.resize(size_t(w));
+        if (w) MultiByteToWideChar(cp, 0, s, n, text.data(), w);
+    }
+    bool inSection = false, found = false;
+    std::wstring value;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find(L'\n', at);
+        if (end == std::wstring::npos) end = text.size();
+        std::wstring line = Trim(text.substr(at, end - at));
+        at = end + 1;
+        if (!line.empty() && line.back() == L'\r') line = Trim(line.substr(0, line.size() - 1));
+        if (line.empty() || line[0] == L';') continue;
+        if (line[0] == L'[') {
+            const size_t close = line.find(L']');
+            inSection = close != std::wstring::npos && Is(Trim(line.substr(1, close - 1)), L"External");
+            continue;
+        }
+        const size_t eq = line.find(L'=');
+        if (inSection && eq != std::wstring::npos && Is(Trim(line.substr(0, eq)), L"editor")) {
+            value = Trim(line.substr(eq + 1));
+            found = true;
+            break;
+        }
+    }
+    if (!found) WritePrivateProfileStringW(L"External", L"editor", L"", path.c_str());
+    return value;
+}
+
 bool ParseFilter(const std::wstring& name, ZoomFilter& out)
 {
     uint32_t i;
@@ -175,6 +232,7 @@ void Settings::Save(const wchar_t* key) const
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
         CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);  // %APPDATA%\Deneb
         for (const wchar_t* k : kKeys) put(k);                 // a new file lists every setting, ready to edit
+        WritePrivateProfileStringW(L"External", L"editor", L"", path.c_str());
     } else {
         put(key);
     }

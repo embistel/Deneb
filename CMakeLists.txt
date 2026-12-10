@@ -9,7 +9,7 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
 endif()
 
-project(Deneb VERSION 1.5.3 LANGUAGES C CXX)
+project(Deneb VERSION 1.5.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -65,10 +65,11 @@ endif()
 find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64" REQUIRED)
 set(SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/image.hlsl")
 set(SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust_cs.hlsl"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/colormap_table.inc")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/colormap_table.inc" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/hist_cs.hlsl")
 set(SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_HEADERS "${SHADER_OUT}/image_vs.h" "${SHADER_OUT}/image_ps.h" "${SHADER_OUT}/image_adjfree_ps.h"
-    "${SHADER_OUT}/image_adjexact_ps.h" "${SHADER_OUT}/down_vs.h" "${SHADER_OUT}/down_ps.h" "${SHADER_OUT}/adjust_cs.h")
+    "${SHADER_OUT}/image_adjexact_ps.h" "${SHADER_OUT}/down_vs.h" "${SHADER_OUT}/down_ps.h" "${SHADER_OUT}/adjust_cs.h"
+    "${SHADER_OUT}/hist_cs.h")
 # The three pixel shaders come from the same source (see PSMain in image.hlsl): image_ps.h has no brightness /
 # contrast code at all — the one nearly every frame is drawn with; the other two are for files that have an
 # adjustment, the free one while their pixels are filtered, the exact one while they are not.
@@ -82,6 +83,7 @@ add_custom_command(
     COMMAND "${FXC}" /nologo /O3 /T vs_5_0 /E VSFull /Vn g_VSFull /Fh "${SHADER_OUT}/down_vs.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T ps_5_0 /E PSDown /Vn g_PSDown /Fh "${SHADER_OUT}/down_ps.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSAdjust /Vn g_CSAdjust /Fh "${SHADER_OUT}/adjust_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust_cs.hlsl"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSHist /Vn g_CSHist /Fh "${SHADER_OUT}/hist_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/hist_cs.hlsl"
     DEPENDS "${SHADER_SRC}" ${SHADER_INCLUDES}
     COMMENT "Compiling HLSL shaders"
     VERBATIM)

@@ -19,6 +19,9 @@ struct KeyCommand {
     // Where the item was in an earlier version ([wasSection] wasItem=...): the first time it is missing from its own
     // section, the keys written there move here, and that line goes.
     std::wstring wasSection = {}, wasItem = {};
+    // The defaults of an earlier version: an item that still holds exactly these (never changed by its user) takes
+    // the new defaults once. "F1, H, Slash" -> "F1, Slash" frees H.
+    std::wstring wasDefaults = {};
 };
 
 class Keymap {
@@ -26,6 +29,8 @@ public:
     enum : unsigned { Ctrl = 1, Shift = 2, Alt = 4 };
 
     void Load(std::vector<KeyCommand> commands);       // reads the .ini, creating it or adding what is missing
+    // Deletes an item an earlier version wrote that no longer exists (call before Load): its keys are free again.
+    static void Drop(const wchar_t* section, const wchar_t* item);
     uint32_t Find(uint32_t vk, unsigned mods) const;   // the command bound to this key, 0 for none
     std::wstring MenuText(uint32_t id) const;          // "&Fit to window\tF": the label and its first key
 

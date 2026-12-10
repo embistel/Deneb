@@ -1,8 +1,8 @@
 #pragma once
-// Non-destructive tone (brightness / contrast) and colour balance (saturation / temperature). The pixels are never
-// touched while adjusting: each file keeps an AdjustSet (a base adjustment plus ordered region adjustments) and the
-// image shader applies it while drawing. Saving bakes it in once, with the compute shader (GPU) or, without one,
-// the CPU reference in adjust.cpp.
+// Non-destructive curves, tone (brightness / contrast) and colour balance (saturation / temperature). The pixels
+// are never touched while adjusting: each file keeps an AdjustSet (curves, a base adjustment plus ordered region
+// adjustments) and the image shader applies it while drawing. Saving bakes it in once, with the compute shader (GPU)
+// or, without one, the CPU reference in adjust.cpp.
 #include "image.h"
 
 #include <cstdint>
@@ -22,11 +22,35 @@ struct Adjust {
     bool operator==(const Adjust&) const = default;
 };
 
+// A curve (C key): input 0..1 -> output 0..1 through its points, sorted by x (strictly increasing), joined by a
+// monotone cubic (no overshoot between points). Left of the first point the output is the first point's y, right
+// of the last the last's. No points: the identity. Otherwise there are at least two: the ends, which move but
+// never go.
+struct CurvePoint {
+    float x = 0, y = 0;
+    bool operator==(const CurvePoint&) const = default;
+};
+constexpr size_t kMaxCurvePoints = 16;
+struct Curve {
+    std::vector<CurvePoint> points;
+    bool Empty() const { return points.empty(); }
+    bool IsIdentity() const;     // empty, or the ends at (0,0) and (1,1) and every point on the diagonal
+    double At(double x) const;   // the output for input x (0..1)
+    bool operator==(const Curve&) const = default;
+};
+// The curves of the image or of a region: [0] the master curve (all of RGB, or the gray image), [1..3] red, green,
+// blue (RGB images; a channel's own curve comes first, the master after it).
+enum : uint32_t { kCurveMaster = 0, kCurveRed, kCurveGreen, kCurveBlue, kCurveCount };
+inline bool HasCurves(const Curve c[kCurveCount]) { return !c[0].Empty() || !c[1].Empty() || !c[2].Empty() || !c[3].Empty(); }
+
 // One adjusted region, normalised to the uncropped image (0..1, half-open): it stays right through a crop, an
-// undo crop and the preview -> full resolution switch.
+// undo crop and the preview -> full resolution switch. Inside it, its own adjustment and curves stand instead of
+// the image's (a region starts as a copy of them, so nothing jumps when it is made).
 struct RoiAdjust {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     Adjust adj;
+    Curve curves[kCurveCount];
+    bool IsIdentity() const { return adj.IsIdentity() && !HasCurves(curves); }
     bool operator==(const RoiAdjust&) const = default;
 };
 
@@ -35,12 +59,53 @@ constexpr uint32_t kMaxRoiAdjust = 16;
 struct AdjustSet {
     Adjust base;                  // the whole image
     std::vector<RoiAdjust> rois;  // later entries win where they overlap; an identity entry clears its region
-    bool Empty() const { return base.IsIdentity() && rois.empty(); }
+    Curve curves[kCurveCount];    // of the whole image, before tone and colour
+    bool HasCurve() const { return HasCurves(curves); }  // the whole image's
+    bool AnyCurve() const;                               // the image's or a region's
+    bool Empty() const { return base.IsIdentity() && rois.empty() && !HasCurve(); }
     bool operator==(const AdjustSet&) const = default;
 };
 
+// The curves as tables for the shaders and the CPU reference, one block for the image's curves and one for each
+// region that has its own (AdjustConstants says which block where). In a block, entry i is input i / kCurveSteps
+// (exact in float32): x the gray image's (master) curve, y z w those of R G B (each channel's curve, then the
+// master; a gray image has the master in all four). Between entries the output is interpolated linearly, as
+// CurveAt() does it.
+constexpr uint32_t kCurveSteps = 1024;
+constexpr uint32_t kCurveBlocks = 1 + kMaxRoiAdjust;
+using CurveBlock = float[kCurveSteps + 1][4];
+struct CurveTable {
+    uint32_t blocks = 0;  // in use, from the first
+    CurveBlock v[kCurveBlocks];
+};
+void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], bool rgb);
+// v (sample / nominal) through column c of a block: t = v clamped to 0..1, f = t * kCurveSteps, i = min(int(f),
+// kCurveSteps - 1), y = a + (b - a) * (f - i) with a, b entries i and i + 1; a float sample beyond 0..1 keeps its
+// distance from the end (y + (v - t)). float32, no fused multiply-add, the same in adjust.hlsl.
+float CurveAt(float v, const CurveBlock& block, uint32_t c);
+
+// "x,y;x,y;...": a curve's points, 0..1, in any order (ends included). False when malformed.
+bool ParseCurve(const std::wstring& text, Curve& out);
+// "x0,y0,x1,y1:m|r|g|b:x,y;x,y;...": a curve of a pixel rectangle of a w x h image (m: the master curve). The
+// region (rectangle and identity adjustment) in out, the curve in out.curves[channel]. False when malformed.
+bool ParseRoiCurve(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out, uint32_t& channel);
+
+// The histogram under the curve on the CPU (no GPU): what Renderer::Histogram gives, from the same sparse grid.
+// rect: x0, y0, x1, y1 (pixels of img, half-open) to count only those, null for all of img.
+void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768]);
+
+// Auto colour (T), as the usual "find dark & light colours, snap neutral midtones": per RGB channel a curve from the
+// mean colour of the darkest 0.1% of the samples (black) to that of the lightest 0.1% (white), through the near-neutral
+// midtones brought together on gray, so a colour cast goes; of a gray image the master curve alone (auto contrast).
+// RGB: the tone part (the luma of those two colours to black and white) is the master curve, the colour part the
+// channel curves under it, so C in the composite view shows and edits the auto curve. From img's own samples on the grid SampleHistogram takes (rect: x0, y0, x1,
+// y1, pixels of img, half-open; null: all of it). out: all four curves, empty where nothing would change (within
+// a code). False when nothing would change at all.
+bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount]);
+
 // ---- the adjustment itself:
-//   1. tone:  v = sample / nominal;  c = (v - 0.5) * gain + 0.5 + b    (gain = 1 + contrast / 100, b = brightness / 200)
+//   0. curves (when there are any): v = sample / nominal;  v = CurveAt(v)   (each RGB channel through its column)
+//   1. tone:  c = (v - 0.5) * gain + 0.5 + b    (gain = 1 + contrast / 100, b = brightness / 200)
 //   2. colour (when hasColor, RGB only):
 //        temperature:  (r, g, b) *= (tempR, tempG, tempB)               (Rec.709 luma-normalised warm/cool gains)
 //        saturation:   luma = (0.2126 * r + 0.7152 * g) + 0.0722 * b;   c = luma + (c - luma) * sat   (sat = 1 + S / 100)
@@ -75,20 +140,30 @@ struct alignas(16) AdjustConstants {
     float active = 0.0f;          // nonzero: there is something to adjust (the shader skips the math otherwise)
     float rect[kMaxRoiAdjust][4];  // x0, y0, x1, y1, half-open
     float bc[kMaxRoiAdjust][4];    // gain, b, sat, hasColor
-    float temp[kMaxRoiAdjust][4];  // tempR, tempG, tempB, -
+    float temp[kMaxRoiAdjust][4];  // tempR, tempG, tempB, the region's curve block + 1 (0: none)
+    float curve = 0.0f;           // the image's curve block + 1 (0: none); the blocks are in their own buffer, t10
+    float curveBlocks = 0.0f;     // blocks in use: nonzero, the curve table must be bound
+    float pad[2] = {};
 };
-static_assert(sizeof(AdjustConstants) == 48 + 48 * kMaxRoiAdjust, "constant buffer layout must match adjust.hlsl");
+static_assert(sizeof(AdjustConstants) == 64 + 48 * kMaxRoiAdjust, "constant buffer layout must match adjust.hlsl");
 
-// One sample (native units) through tone only; the CPU twin of AdjustValue() in adjust.hlsl.
-float AdjustValue(float sample, const AdjustParams& p, float invNominal, float nominal, bool integer);
-// One RGB pixel (native units) through tone + colour balance; the CPU twin of AdjustColor() in adjust.hlsl.
-void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNominal, float nominal, bool integer);
+// One sample (native units) through tone only; the CPU twin of AdjustValue() in adjust.hlsl. With curve, through
+// that column of the curve block first.
+float AdjustValue(float sample, const AdjustParams& p, float invNominal, float nominal, bool integer,
+                  const CurveBlock* curve = nullptr, uint32_t column = 0);
+// One RGB pixel (native units) through tone + colour balance; the CPU twin of AdjustColor() in adjust.hlsl. With
+// curve, through its R G B columns first.
+void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNominal, float nominal, bool integer,
+               const CurveBlock* curve = nullptr);
 
 // Fills c for the image img as it is shown: a rectangle of the uncropped file that the regions are normalised
 // to, starting at (cropX, cropY): 0 0 when it is not a crop. A reduced preview shows the same part, smaller.
-// Returns 0 when there is nothing to adjust, else the bytes to upload.
+// Returns 0 when there is nothing to adjust, else the bytes to upload. When the image or a visible region has
+// curves, they get a block each (c.curve, c.temp[i][3], c.curveBlocks) and, with table, the blocks are filled (the
+// shaders read them from their own buffer). The blocks follow from set, img and the crop alone: a table filled
+// for the same three still holds.
 size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image& img, uint32_t uncroppedWidth,
-                           uint32_t uncroppedHeight, int cropX = 0, int cropY = 0);
+                           uint32_t uncroppedHeight, int cropX = 0, int cropY = 0, CurveTable* table = nullptr);
 
 // The region as pixels of img as it is shown (x0, y0, x1, y1: half-open, clipped to what is visible). False
 // when nothing of it is visible. Same arithmetic as FillAdjustConstants, so the outlines match the shader.
@@ -99,6 +174,7 @@ bool RoiPixelRect(const RoiAdjust& r, const Image& img, uint32_t uncroppedWidth,
 struct AdjustPixelRect {
     int x0, y0, x1, y1;  // half-open
     Adjust adj;
+    const Curve* curves;  // the region's (kCurveCount), in the set
 };
 std::vector<AdjustPixelRect> AdjustPixelRects(const AdjustSet& set, const Image& img, uint32_t uncroppedWidth,
                                               uint32_t uncroppedHeight, int cropX, int cropY);
@@ -125,6 +201,8 @@ void ApplyAdjust(Image& img, const AdjustSet& set, int cropX = 0, int cropY = 0,
 
 std::wstring SignedText(int v);                // "+12", "-5", "0"
 std::wstring AdjustText(const Adjust& a);      // "B+12 C-5", "S+20 T-10", "B+12 C-5 S+20 T-10"
+std::wstring CurveText(const Curve curves[kCurveCount]);  // "Curve", "Curve (R B)": the curves there are (channels in brackets), "" none
+std::wstring RoiAdjustText(const RoiAdjust& r);           // "B+12 C-5", "Curve", "B+12 C-5 Curve (R)"
 // "x0,y0,x1,y1:B,C" or "x0,y0,x1,y1:B,C,S,T": a pixel rectangle of a w x h image. False when malformed.
 bool ParseRoiAdjust(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out);
 

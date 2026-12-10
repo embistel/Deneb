@@ -4,6 +4,7 @@
 #include "colormap.h"
 #include "down_ps.h"
 #include "down_vs.h"
+#include "hist_cs.h"
 #include "image_adjexact_ps.h"
 #include "image_adjfree_ps.h"
 #include "image_ps.h"
@@ -818,10 +819,25 @@ void Renderer::BeginFrame(float r, float g, float b)
     context_->RSSetViewports(1, &vp);
 }
 
-void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust)
+void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve)
 {
     ++frame_;
     streamPending_ = false;
+    // Curves: their blocks in t10, beside the tiles (t0..t9). Without them (the buffer could not be made) the image
+    // is drawn without curves rather than through an empty table.
+    AdjustConstants noCurve;
+    if (adjust && adjust->curveBlocks != 0.0f) {
+        ID3D11ShaderResourceView* srv = curve ? CurveSrv(*curve) : nullptr;
+        if (srv) {
+            context_->PSSetShaderResources(10, 1, &srv);
+        } else {
+            noCurve = *adjust;
+            noCurve.curve = 0.0f;
+            noCurve.curveBlocks = 0.0f;
+            for (float(&t)[4] : noCurve.temp) t[3] = 0.0f;
+            adjust = &noCurve;
+        }
+    }
     // Only the streamed image on screen keeps tiles beyond its pinned levels.
     if (const GpuImagePtr last = lastStreamed_.lock(); last && last.get() != &gpu) {
         ReleaseStreamTiles(*last);
@@ -1272,6 +1288,154 @@ std::string Renderer::D3dMessages() const
     return s;
 }
 
+ID3D11ShaderResourceView* Renderer::CurveSrv(const CurveTable& t)
+{
+    const uint32_t blocks = std::min(t.blocks, kCurveBlocks);
+    if (!blocks) return nullptr;
+    const size_t bytes = size_t(blocks) * sizeof(CurveBlock);  // only the blocks in use go up
+    if (!curveSrv_) {
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = UINT(sizeof(CurveBlock) * kCurveBlocks);
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device_->CreateBuffer(&bd, nullptr, &curveBuf_))) return nullptr;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.FirstElement = 0;
+        sd.Buffer.NumElements = (kCurveSteps + 1) * kCurveBlocks;
+        if (FAILED(device_->CreateShaderResourceView(curveBuf_.Get(), &sd, &curveSrv_))) {
+            curveBuf_.Reset();
+            return nullptr;
+        }
+        curveLast_ = std::make_unique<CurveTable>();
+        curveLast_->blocks = 0;
+    }
+    if (curveLast_->blocks != blocks || std::memcmp(curveLast_->v, t.v, bytes) != 0) {
+        const D3D11_BOX box{0, 0, 0, UINT(bytes), 1, 1};
+        context_->UpdateSubresource(curveBuf_.Get(), 0, &box, t.v, 0, 0);
+        std::memcpy(curveLast_->v, t.v, bytes);
+        curveLast_->blocks = blocks;
+    }
+    return curveSrv_.Get();
+}
+
+namespace {
+struct alignas(16) HistConstants {
+    uint32_t grid[4];   // first sample in the tile x, y; samples across, down
+    uint32_t step[4];   // step, channels (1 or 3)
+    float scale[4];     // texture value -> 0..1 of the nominal range
+};
+static_assert(sizeof(HistConstants) == 48, "constant buffer layout must match hist_cs.hlsl");
+}  // namespace
+
+bool Renderer::Histogram(GpuImage& gpu, const Image& img, const int* rect, uint32_t bins[768], std::string& err)
+{
+    std::fill(bins, bins + 768, 0u);
+    err.clear();
+    if (featureLevel_ < D3D_FEATURE_LEVEL_11_0 || !device_) { err = "no compute shaders"; return false; }
+    if (!histCs_) {
+        if (FAILED(device_->CreateComputeShader(g_CSHist, sizeof(g_CSHist), nullptr, &histCs_))) { err = "histogram shader failed"; return false; }
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = sizeof(HistConstants);
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bool ok = SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &histCb_));
+        bd = {};
+        bd.ByteWidth = 768 * 4;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        ok = ok && SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &histBins_));
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+        ud.Format = DXGI_FORMAT_R32_TYPELESS;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = 768;
+        ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        ok = ok && SUCCEEDED(device_->CreateUnorderedAccessView(histBins_.Get(), &ud, &histUav_));
+        bd = {};
+        bd.ByteWidth = 768 * 4;
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ok = ok && SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &histStaging_));
+        if (!ok) {
+            histCs_.Reset();
+            err = "histogram buffers failed";
+            return false;
+        }
+    }
+    // The tiles to sample: the image's own, or the finest level a streamed image always keeps on the GPU.
+    // With rect, only its pixels (scaled to that level: its start rounded down, its end up).
+    std::vector<GpuTile>* tiles = &gpu.tiles;
+    uint32_t lw = gpu.width, lh = gpu.height, shift = 0;
+    if (gpu.streamed) {
+        const StreamLevel* best = nullptr;
+        for (const StreamLevel& l : gpu.levels)
+            if (l.pinned && (!best || l.shift < best->shift)) best = &l;
+        if (!best) { err = "no level on the GPU"; return false; }
+        tiles = const_cast<std::vector<GpuTile>*>(&best->tiles);
+        lw = best->width;
+        lh = best->height;
+        shift = best->shift;
+    }
+    uint32_t r0 = 0, r1 = 0, r2 = lw, r3 = lh;
+    if (rect) {
+        const auto lo = [&](int v, uint32_t n) { return std::min(uint32_t(std::max(v, 0)) >> shift, n); };
+        const auto hi = [&](int v, uint32_t n) { return std::min((uint32_t(std::max(v, 0)) + (1u << shift) - 1u) >> shift, n); };
+        r0 = lo(rect[0], lw);
+        r1 = lo(rect[1], lh);
+        r2 = hi(rect[2], lw);
+        r3 = hi(rect[3], lh);
+        if (r2 <= r0 || r3 <= r1) { err = "empty rectangle"; return false; }
+    }
+    const uint64_t pixels = uint64_t(r2 - r0) * (r3 - r1);
+    const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(pixels) / 262144.0))));
+    HistConstants c{};
+    c.step[0] = step;
+    c.step[1] = img.srcChannels >= 3 ? 3u : 1u;
+    const double texScale = img.type == PixelType::U8 ? 255.0 : img.type == PixelType::U16 ? 65535.0 : 1.0;
+    c.scale[0] = float(texScale / img.NominalMax());
+    const UINT zero[4] = {};
+    context_->ClearUnorderedAccessViewUint(histUav_.Get(), zero);
+    context_->CSSetShader(histCs_.Get(), nullptr, 0);
+    context_->CSSetConstantBuffers(0, 1, histCb_.GetAddressOf());
+    context_->CSSetUnorderedAccessViews(0, 1, histUav_.GetAddressOf(), nullptr);
+    uint32_t dispatched = 0;
+    for (const GpuTile& t : *tiles) {
+        if (!t.srv) continue;
+        // The samples at whole multiples of step from the rectangle's corner that lie in this tile.
+        const uint32_t ax0 = std::max(t.x, r0), ay0 = std::max(t.y, r1), ax1 = std::min(t.x + t.w, r2), ay1 = std::min(t.y + t.h, r3);
+        if (ax0 >= ax1 || ay0 >= ay1) continue;
+        const uint32_t fx = r0 + (ax0 - r0 + step - 1) / step * step, fy = r1 + (ay0 - r1 + step - 1) / step * step;
+        if (fx >= ax1 || fy >= ay1) continue;
+        c.grid[0] = fx - t.x;
+        c.grid[1] = fy - t.y;
+        c.grid[2] = (ax1 - fx + step - 1) / step;
+        c.grid[3] = (ay1 - fy + step - 1) / step;
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (FAILED(context_->Map(histCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) break;
+        std::memcpy(m.pData, &c, sizeof(c));
+        context_->Unmap(histCb_.Get(), 0);
+        ID3D11ShaderResourceView* srv = t.srv.Get();
+        context_->CSSetShaderResources(0, 1, &srv);
+        context_->Dispatch((c.grid[2] + 15) / 16, (c.grid[3] + 15) / 16, 1);
+        ++dispatched;
+    }
+    ID3D11ShaderResourceView* noSrv = nullptr;
+    ID3D11UnorderedAccessView* noUav = nullptr;
+    context_->CSSetShaderResources(0, 1, &noSrv);
+    context_->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+    context_->CSSetShader(nullptr, nullptr, 0);
+    if (!dispatched) { err = "no tile on the GPU"; return false; }
+    context_->CopyResource(histStaging_.Get(), histBins_.Get());
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(context_->Map(histStaging_.Get(), 0, D3D11_MAP_READ, 0, &m))) { err = "histogram read-back failed"; return false; }
+    std::memcpy(bins, m.pData, 768 * 4);
+    context_->Unmap(histStaging_.Get(), 0);
+    return true;
+}
+
 bool Renderer::EnsureCompute()
 {
     if (adjustCs_) return true;
@@ -1286,11 +1450,13 @@ bool Renderer::EnsureCompute()
     return adjustCs_ && adjustCsCb_;
 }
 
-bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstants& adjust, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                           GpuPlanes& planes, std::string& err)
+bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstants& adjust, const CurveTable* curve, uint32_t x, uint32_t y,
+                           uint32_t w, uint32_t h, GpuPlanes& planes, std::string& err)
 {
     err.clear();
     if (!EnsureCompute() || !adjustCb_) { err = "no compute shader"; return false; }
+    ID3D11ShaderResourceView* curveSrv = nullptr;
+    if (adjust.curveBlocks != 0.0f && (!curve || !(curveSrv = CurveSrv(*curve)))) { err = "no curve table on the GPU"; return false; }
     if (!gpu.tileSize || !w || !h || uint64_t(x) + w > gpu.width || uint64_t(y) + h > gpu.height) { err = "rectangle outside the image"; return false; }
     const uint32_t count = img.srcChannels == 3 ? 3 : img.channels;  // the RGB padding channel is not written
     const uint32_t bytes = uint32_t(BytesPerSample(img.type)), spt = 4 / bytes;
@@ -1347,6 +1513,7 @@ bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstant
     if (FAILED(context_->Map(adjustCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { err = "constant buffer failed"; return false; }
     std::memcpy(m.pData, &adjust, sizeof(adjust));
     context_->Unmap(adjustCb_.Get(), 0);
+    if (curveSrv) context_->CSSetShaderResources(10, 1, &curveSrv);
     context_->CSSetUnorderedAccessViews(0, count, uavs, nullptr);
     ApplyConstants c{};
     c.outOrigin[0] = int32_t(x);
@@ -1396,6 +1563,7 @@ bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstant
     ID3D11ShaderResourceView* noSrv = nullptr;
     ID3D11UnorderedAccessView* noUav[4] = {};
     context_->CSSetShaderResources(0, 1, &noSrv);
+    context_->CSSetShaderResources(10, 1, &noSrv);
     context_->CSSetUnorderedAccessViews(0, 4, noUav, nullptr);
     context_->CSSetShader(nullptr, nullptr, 0);
     if (!ok) {

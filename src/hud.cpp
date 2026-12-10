@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace deneb {
 
@@ -311,6 +312,124 @@ void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, int xStart, 
     dc_->DrawLine(D2D1::Point2F(l + 1.0f, my + 0.5f), D2D1::Point2F(l + 1.0f + tick + minor, my + 0.5f), brush_.Get(), 2.0f);
     Ink(std::wstring(1, xTag) + SignedText(xValue), mono_.Get(), xBox, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
     Ink(std::wstring(1, yTag) + SignedText(yValue), mono_.Get(), yBox, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+}
+
+void Hud::CurveOverlay(const RECT& square, const CurveView& v)
+{
+    const float s = scale_;
+    const float l = float(square.left), t = float(square.top), r = float(square.right), b = float(square.bottom);
+    const float span = r - l - 1.0f;  // input 0 on the first pixel column, 1 on the last; the same up the rows
+    const auto X = [&](double u) { return l + 0.5f + float(u) * span; };
+    const auto Y = [&](double u) { return b - 0.5f - float(u) * span; };
+    const auto stroke = [&](const std::vector<D2D1_POINT_2F>& pts, float width) {
+        ComPtr<ID2D1PathGeometry> path;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (pts.size() < 2 || FAILED(factory_->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
+        sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddLines(pts.data() + 1, UINT32(pts.size() - 1));
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(path.Get(), brush_.Get(), width);
+    };
+
+    // The veil, the square, its quarters and the diagonal.
+    SetBrush(D2D1::ColorF(0, 0, 0, 0.42f));
+    dc_->FillRectangle(D2D1::RectF(l, t, r, b), brush_.Get());
+    SetBrush(D2D1::ColorF(1, 1, 1, 0.16f));
+    for (int k = 1; k < 4; ++k) {
+        const float px = std::floor(X(k / 4.0)) + 0.5f, py = std::floor(Y(k / 4.0)) + 0.5f;
+        dc_->DrawLine(D2D1::Point2F(px, t + 1.0f), D2D1::Point2F(px, b - 1.0f), brush_.Get(), 1.0f);
+        dc_->DrawLine(D2D1::Point2F(l + 1.0f, py), D2D1::Point2F(r - 1.0f, py), brush_.Get(), 1.0f);
+    }
+    SetBrush(D2D1::ColorF(1, 1, 1, 0.35f));
+    dc_->DrawLine(D2D1::Point2F(X(0), Y(0)), D2D1::Point2F(X(1), Y(1)), brush_.Get(), 1.0f, dash_.Get());
+    SetBrush(D2D1::ColorF(1, 1, 1, 1));
+    dc_->DrawRectangle(D2D1::RectF(l + 0.5f, t + 0.5f, r - 0.5f, b - 0.5f), brush_.Get(), 1.0f);
+
+    // The histogram: one line per plane, its tallest bin between the ends (black and white are often piled up)
+    // near the top; a bin above that is cut off there. The bins between the ends are smoothed a little (1 2 3 2 1):
+    // the comb of a stretched 8-bit image, or of a ramp, says nothing about where the values lie.
+    if (v.bins) {
+        static const D2D1_COLOR_F kPlane[3] = {D2D1::ColorF(1.0f, 0.36f, 0.36f, 0.85f), D2D1::ColorF(0.36f, 1.0f, 0.36f, 0.85f),
+                                               D2D1::ColorF(0.45f, 0.62f, 1.0f, 0.9f)};
+        const bool gray = v.planes == 1;
+        for (uint32_t p = 0; p < 3; ++p) {
+            if (!(v.planes & (1u << p))) continue;
+            const uint32_t* raw = v.bins + p * 256;
+            double h[256];
+            h[0] = raw[0];
+            h[255] = raw[255];
+            for (int i = 1; i < 255; ++i) {
+                static const double kW[5] = {1, 2, 3, 2, 1};
+                double sum = 0, weight = 0;
+                for (int k = -2; k <= 2; ++k)
+                    if (i + k >= 1 && i + k <= 254) {
+                        sum += kW[k + 2] * raw[i + k];
+                        weight += kW[k + 2];
+                    }
+                h[i] = sum / weight;
+            }
+            double most = 0;
+            for (int i = 1; i < 255; ++i) most = std::max(most, h[i]);
+            if (most <= 0) most = std::max(h[0], h[255]);
+            if (most <= 0) continue;
+            std::vector<D2D1_POINT_2F> pts(256);
+            for (int i = 0; i < 256; ++i) pts[size_t(i)] = D2D1::Point2F(X((i + 0.5) / 256.0), Y(std::min(1.0, h[i] / most) * 0.9));
+            SetBrush(gray ? D2D1::ColorF(1, 1, 1, 0.7f) : kPlane[p]);
+            stroke(pts, 1.0f);
+        }
+    }
+
+    const int columns = std::max(2, int(span) + 1);
+    // The channel curves (auto colour leaves its colour part there): thin lines of their colour, no points.
+    for (uint32_t c = 0; c < 3; ++c) {
+        const Curve* k = v.channels[c];
+        if (!k || k->Empty()) continue;
+        static const D2D1_COLOR_F kLine[3] = {D2D1::ColorF(1.0f, 0.45f, 0.45f, 0.8f), D2D1::ColorF(0.45f, 1.0f, 0.45f, 0.8f),
+                                              D2D1::ColorF(0.55f, 0.7f, 1.0f, 0.85f)};
+        std::vector<D2D1_POINT_2F> line;
+        line.reserve(size_t(columns));
+        for (int i = 0; i < columns; ++i) {
+            const double u = double(i) / (columns - 1);
+            line.push_back(D2D1::Point2F(X(u), Y(k->At(u))));
+        }
+        SetBrush(D2D1::ColorF(0, 0, 0, 0.45f));
+        stroke(line, 2.5f * s);
+        SetBrush(kLine[c]);
+        stroke(line, 1.0f * s);
+    }
+
+    // The curve: a dark line under a coloured one, so it stands out from the histogram and the image.
+    std::vector<D2D1_POINT_2F> pts;
+    pts.reserve(size_t(columns));
+    for (int i = 0; i < columns; ++i) {
+        const double u = double(i) / (columns - 1);
+        pts.push_back(D2D1::Point2F(X(u), Y(v.curve ? v.curve->At(u) : u)));
+    }
+    SetBrush(D2D1::ColorF(0, 0, 0, 0.6f));
+    stroke(pts, 4.0f * s);
+    const D2D1_COLOR_F ink(v.rgb[0], v.rgb[1], v.rgb[2], 1.0f);
+    SetBrush(ink);
+    stroke(pts, 2.0f * s);
+    {
+        static const std::vector<CurvePoint> kEnds = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
+        const std::vector<CurvePoint>& points = v.curve && !v.curve->Empty() ? v.curve->points : kEnds;
+        const float half = 4.0f * s;
+        for (size_t i = 0; i < points.size(); ++i) {
+            const CurvePoint& p = points[i];
+            const D2D1_RECT_F box = D2D1::RectF(X(p.x) - half, Y(p.y) - half, X(p.x) + half, Y(p.y) + half);
+            SetBrush(int(i) == v.hot ? ink : D2D1::ColorF(0, 0, 0, 0.8f));
+            dc_->FillRectangle(box, brush_.Get());
+            SetBrush(ink);
+            dc_->DrawRectangle(box, brush_.Get(), 1.5f * s);
+        }
+    }
+
+    const float gap = 6.0f * s, textH = 18.0f * s;
+    const D2D1_COLOR_F white(1, 1, 1, 1);
+    if (!v.title.empty())
+        Ink(v.title, ui_.Get(), D2D1::RectF(l + gap, t + gap, r - gap, t + gap + textH), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+    if (!v.value.empty())
+        Ink(v.value, mono_.Get(), D2D1::RectF(l + gap, b - gap - textH, r - gap, b - gap), DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, white);
 }
 
 void Hud::AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current)

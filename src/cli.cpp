@@ -12,8 +12,10 @@
 //   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h [--orient N]  lossless JPEG crop as Save writes it (region
 //                                            as shown, EXIF orientation applied; --orient: the view turned as N on top,
 //                                            written into the orientation tag); prints the region kept
-//   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]... [--crop x,y,w,h]
-//                                            [--cpu|--gpu]  brightness / contrast baked in (CPU reference vs compute shader)
+//   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--roi x0,y0,x1,y1:B,C]...
+//                                            [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... [--auto] [--roi-auto x0,y0,x1,y1]...
+//                                            [--crop x,y,w,h]
+//                                            [--cpu|--gpu]  adjustments baked in (CPU reference vs compute shader)
 //   deneb-cli thumb <file> <out.png> [size] [--runs N]  thumbnail via Deneb's code path (N runs: timings)
 //   deneb-cli shellthumb <file> <out.png> [size] thumbnail via Explorer (tests the registered DenebThumb.dll)
 //   deneb-cli frames <file> [outdir] [--loops N]  animation: every composited frame (PNG into outdir), delays,
@@ -462,7 +464,10 @@ int wmain(int argc, wchar_t** argv)
         PrintInfo(argv[2], *img);
     } else if (cmd == L"adjust" && argc >= 4) {
         // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--saturation S] [--temperature T]
-        //   [--roi x0,y0,x1,y1:B,C[,S,T]]... [--crop x,y,w,h] [--cpu | --gpu]: tone / colour balance baked in,
+        //   [--curve x,y;x,y;...] [--curve-r|-g|-b x,y;...]
+        //   [--roi x0,y0,x1,y1:B,C[,S,T]]... [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... (a region's curve; with the
+        //   rectangle of an earlier --roi or --roi-curve, of that region) [--auto] [--roi-auto x0,y0,x1,y1]... (auto colour,
+        //   as T: of the image or that region, printed) [--crop x,y,w,h] [--cpu | --gpu]: curves / tone / colour balance baked in,
         //   written as PNG, TIFF or JPH. --cpu is the reference; --gpu (the default) is the compute shader working
         //   on the image's own GPU textures, and a .jph then comes straight from those buffers.
         std::string err;
@@ -476,10 +481,60 @@ int wmain(int argc, wchar_t** argv)
             else if (!wcscmp(argv[i], L"--contrast") && i + 1 < argc) set.base.contrast = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--saturation") && i + 1 < argc) set.base.saturation = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) set.base.temperature = _wtoi(argv[++i]);
+            else if ((!wcscmp(argv[i], L"--curve") || !wcscmp(argv[i], L"--curve-r") || !wcscmp(argv[i], L"--curve-g") ||
+                      !wcscmp(argv[i], L"--curve-b")) && i + 1 < argc) {
+                const uint32_t c = !wcscmp(argv[i], L"--curve") ? kCurveMaster : !wcscmp(argv[i], L"--curve-r") ? kCurveRed
+                                   : !wcscmp(argv[i], L"--curve-g") ? kCurveGreen : kCurveBlue;
+                if (!ParseCurve(argv[++i], set.curves[c])) { printf("FAIL --curve x,y;x,y;... (0..1, 2 to 16 points)\n"); return 2; }
+            }
             else if (!wcscmp(argv[i], L"--roi") && i + 1 < argc) {
                 RoiAdjust r;
                 if (!ParseRoiAdjust(argv[++i], img->width, img->height, r)) { printf("FAIL --roi x0,y0,x1,y1:B,C[,S,T]\n"); return 2; }
                 set.rois.push_back(r);
+            } else if (!wcscmp(argv[i], L"--roi-curve") && i + 1 < argc) {
+                RoiAdjust r;
+                uint32_t c = 0;
+                if (!ParseRoiCurve(argv[++i], img->width, img->height, r, c)) { printf("FAIL --roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...\n"); return 2; }
+                auto same = std::find_if(set.rois.rbegin(), set.rois.rend(), [&](const RoiAdjust& o) {
+                    return o.x0 == r.x0 && o.y0 == r.y0 && o.x1 == r.x1 && o.y1 == r.y1;
+                });
+                if (same != set.rois.rend()) same->curves[c] = r.curves[c];
+                else set.rois.push_back(r);
+            } else if (!wcscmp(argv[i], L"--auto") || (!wcscmp(argv[i], L"--roi-auto") && i + 1 < argc)) {
+                // Auto colour of the image or of a rectangle of it, from the decoded pixels (as T): in place of its curves.
+                int r[4] = {0, 0, int(img->width), int(img->height)};
+                const bool roi = !wcscmp(argv[i], L"--roi-auto");
+                if (roi && (swscanf(argv[++i], L"%d,%d,%d,%d", &r[0], &r[1], &r[2], &r[3]) != 4 || r[0] < 0 || r[1] < 0 || r[2] <= r[0] ||
+                            r[3] <= r[1] || uint32_t(r[2]) > img->width || uint32_t(r[3]) > img->height)) {
+                    printf("FAIL --roi-auto x0,y0,x1,y1\n");
+                    return 2;
+                }
+                Curve curves[kCurveCount];
+                const bool changed = AutoCurves(*img, roi ? r : nullptr, curves);
+                printf("auto %s:", roi ? "region" : "image");
+                for (const Curve& c : curves) {
+                    printf(" [");
+                    for (const CurvePoint& p : c.points) printf("%s%.4f,%.4f", &p == c.points.data() ? "" : " ", p.x, p.y);
+                    printf("]");
+                }
+                printf("%s\n", changed ? "" : " (no change)");
+                if (!roi) {
+                    std::copy(curves, curves + kCurveCount, set.curves);
+                } else {
+                    RoiAdjust g;
+                    g.x0 = float(double(r[0]) / img->width);
+                    g.y0 = float(double(r[1]) / img->height);
+                    g.x1 = float(double(r[2]) / img->width);
+                    g.y1 = float(double(r[3]) / img->height);
+                    auto same = std::find_if(set.rois.rbegin(), set.rois.rend(), [&](const RoiAdjust& o) {
+                        return o.x0 == g.x0 && o.y0 == g.y0 && o.x1 == g.x1 && o.y1 == g.y1;
+                    });
+                    if (same != set.rois.rend()) std::copy(curves, curves + kCurveCount, same->curves);
+                    else {
+                        std::copy(curves, curves + kCurveCount, g.curves);
+                        set.rois.push_back(g);
+                    }
+                }
             } else if (!wcscmp(argv[i], L"--crop") && i + 1 < argc) {
                 if (swscanf(argv[++i], L"%d,%d,%d,%d", &crop[0], &crop[1], &crop[2], &crop[3]) != 4 || crop[0] < 0 || crop[1] < 0 ||
                     crop[2] <= 0 || crop[3] <= 0 || uint64_t(crop[0]) + crop[2] > img->width || uint64_t(crop[1]) + crop[3] > img->height) {

@@ -32,6 +32,21 @@ public:
     void AdjustOverlay(const RECT& square, int xValue, int yValue, int xStart, int yStart, wchar_t xTag, wchar_t yTag);
     // An adjusted region: thin outline and a tag with its values. current: the one being adjusted.
     void AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current);
+    // While C is held: the curve being edited, in the square of B/N over a light veil (the image stays in view).
+    // Under it the histogram of the image as line graphs (bins: 256 gray or R, then G, then B; planes: which to
+    // draw, bit 0 gray / R, bit 1 G, bit 2 B), each scaled to its own tallest bin between the ends: a feel for
+    // where the values lie. Then the diagonal, the curve in rgb through its points (hot: the one under the cursor
+    // or dragged, filled), the title at the top left and value at the bottom right.
+    struct CurveView {
+        const uint32_t* bins = nullptr;
+        uint32_t planes = 1;
+        const Curve* curve = nullptr;  // null or empty: the diagonal
+        const Curve* channels[3] = {};  // the composite view: the R, G and B curves under it, thin (null or empty: none)
+        float rgb[3] = {1, 1, 1};
+        int hot = -1;
+        std::wstring title, value;
+    };
+    void CurveOverlay(const RECT& square, const CurveView& v);
     // View > Display colour map: map (ColorMap, colormap.h) as a vertical bar, its low end at the bottom; top and
     // bottom: the values of its ends, written above and below it. A mark (clipping warning) is a white arrow at
     // arrowY pointing at the bar from its right, then a chip of its colour and its label, centred on labelY.

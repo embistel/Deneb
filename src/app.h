@@ -38,6 +38,8 @@ struct ShotOptions {
     bool hasAdjust = false;    // --adjust B,C[,S,T] or --color S,T: of the image, or of the --roi selection
     int adjust[4] = {0, 0, 0, 0};
     std::vector<std::wstring> roiAdjusts;  // --roi-adjust x0,y0,x1,y1:B,C[,S,T] (any number)
+    std::vector<std::wstring> roiCurves;   // --roi-curve x0,y0,x1,y1:m|r|g|b:x,y;... (any number; the rectangle of an
+                                           // earlier --roi-adjust / --roi-curve: of that region)
     bool adjustOverlay = false;            // --adjust-overlay / --color-overlay [roi]: the B/N-key overlay in the shot
     bool colorOverlay = false;             // true: N-key (S/T) overlay, false: B-key (C/B) overlay
     bool adjustOverlayRegion = false;
@@ -52,6 +54,10 @@ struct ShotOptions {
     bool colorBar = false;     // --color-bar: View > Display colour map
     bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
     double clipHigh = 0, clipLow = 0;
+    std::wstring curves[4];    // --curve / --curve-r / --curve-g / --curve-b x,y;x,y;...: the file's curves
+    bool autoColor = false;    // --auto-color: as T (with --roi: of that region)
+    bool curveOverlay = false; // --curve-overlay: the C-key overlay in the shot (of the channel --channel shows; with
+                               // --roi, of that region, as C with a selection)
 };
 
 class App {
@@ -172,7 +178,7 @@ private:
 
     // Tone (B held + mouse: brightness/contrast) and colour balance (N held + mouse: temperature/saturation):
     // kept per file for this session, drawn by the image shader and baked in when the file is saved.
-    enum class AdjustMode { None, Tone, Color };
+    enum class AdjustMode { None, Tone, Color, Curve };
     struct FileAdjust { AdjustSet set; AdjustHistory history; };
     const FileAdjust* AdjustOf(const std::wstring& path) const;
     FileAdjust* AdjustOf(const std::wstring& path);
@@ -185,9 +191,31 @@ private:
     void StartAdjust(AdjustMode mode);
     void MoveAdjust(int x, int y);
     void EndAdjust(bool cancel);
+    // The region a gesture adjusts while there is a selection: the adjusted region under the selection's centre,
+    // which now follows the selection, else a new one, a copy of the image's adjustment and curves (nothing jumps).
+    // -1 without a selection, -2 refused (16 regions already; a toast says so).
+    int TargetRegion(AdjustSet& set);
+    // Curves (C held): the same square, the histogram under the curve; a left drag adds a point (or takes the one
+    // under the cursor) and moves it, a right-click takes a point away (an end goes back to its corner). Of the
+    // selection's region when there is a selection (as B / N), else of the whole image; the master curve in the
+    // composite view, a channel's own when that channel is shown alone.
+    void StartCurve();
+    void CurveHistogram();               // curveBins_ of the region or image adjusted (GPU, else CPU)
+    Curve* TargetCurves();               // the curves C is editing (kCurveCount): the region's or the image's
+    const Curve* TargetCurves() const;
+    bool CurveAt(int x, int y, float& u, float& v) const;  // client px -> curve units (0..1 inside the square)
+    int CurvePointAt(int x, int y) const;  // the point under (x, y), -1 none
+    void CurvePress(int x, int y, bool right);
+    void CurveMove(int x, int y);
+    Curve* EditedCurve();
+    void DrawCurveOverlay();
     void UndoAdjust();
     void RedoAdjust();
     void ClearAdjust();
+    // Auto colour (T): AutoCurves() of the selection's region (TargetRegion) or of the image, from their own pixels,
+    // in place of their curves; one undo step. Nothing to change: a toast says so and nothing is recorded.
+    void AutoColor();
+    void OpenExternal();                 // Q: the file in the [External] editor of Deneb.ini (none: nothing)
     const Image* GdiImage();  // image_ for the CPU (GDI) display, its adjustment baked in, turned as shown
     const Image* GdiAdjustedImage();
     std::wstring AdjustSummary() const;
@@ -279,6 +307,13 @@ private:
     std::map<std::wstring, FileAdjust> adjusts_;  // files with an adjustment or a history of one
     AdjustMode adjustMode_ = AdjustMode::None;    // Tone (B): brightness/contrast; Color (N): temperature/saturation
     int adjustIndex_ = -1;          // region entry being adjusted; -1: the whole image
+    uint32_t curveChannel_ = 0;     // the curve C edits: kCurveMaster, or the channel shown alone (RGB)
+    int curveDrag_ = -1;            // point being dragged, -1 none
+    int curveHot_ = -1;             // point under the cursor
+    float curveGrabU_ = 0, curveGrabV_ = 0;  // the dragged point's offset from the cursor (curve units)
+    Curve curveStart_[kCurveCount];  // the edited curves when C went down (C tapped: nothing happened)
+    uint32_t curveBins_[768] = {};  // histogram under the curve: gray or R, G, B
+    std::unique_ptr<CurveTable> curveTable_;  // the curves of the file on screen as the shaders take them
     Adjust adjustStart_;            // its values when the gesture began
     AdjustSet adjustBefore_;        // the set when the gesture began (Esc puts it back)
     RECT adjustSquare_{};           // the rulers' square while B or N is held (client px)

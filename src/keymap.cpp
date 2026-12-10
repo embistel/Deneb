@@ -158,6 +158,10 @@ void Keymap::Load(std::vector<KeyCommand> commands)
             WritePrivateProfileStringW(c.section.c_str(), name.c_str(), keys.c_str(), path.c_str());
         } else {
             keys = buf;
+            if (!c.wasDefaults.empty() && keys == c.wasDefaults) {
+                keys = c.defaults;
+                WritePrivateProfileStringW(c.section.c_str(), name.c_str(), keys.c_str(), path.c_str());
+            }
         }
         Entry e;
         bool first = true;
@@ -179,6 +183,15 @@ void Keymap::Load(std::vector<KeyCommand> commands)
         e.cmd = std::move(c);
         entries_.push_back(std::move(e));
     }
+}
+
+void Keymap::Drop(const wchar_t* section, const wchar_t* item)
+{
+    const std::wstring path = Path();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    wchar_t buf[8];
+    GetPrivateProfileStringW(section, item, L"\x01", buf, DWORD(std::size(buf)), path.c_str());
+    if (buf[0] != L'\x01') WritePrivateProfileStringW(section, item, nullptr, path.c_str());  // the line is there
 }
 
 uint32_t Keymap::Find(uint32_t vk, unsigned mods) const
