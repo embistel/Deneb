@@ -2504,10 +2504,10 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_FLIP_H);
     item(viewMenu_, IDM_FLIP_V);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
-    // F&ile: F is Con&fig's already, and the menu's own items hold R, M, S, N, X and C.
-    AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"F&ile");
+    // C&onfig: C is Close's, and Alt+Space, C must go on closing the window at once.
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
-    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"Con&fig");
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"C&onfig");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     item(sys, IDM_HELP);
     item(sys, IDM_ABOUT);
