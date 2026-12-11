@@ -46,14 +46,21 @@ static size_t FittingIcc(const SourceMeta* meta, const Image& img)
     return meta && IccFits(meta->icc, img) ? ReadBE32(meta->icc.data()) : 0;
 }
 
-// The EXIF of meta for a re-encoded image of img's size (PatchExifForSave), into exif; empty when there is none.
+// The EXIF of meta for a re-encoded image of img's size (PatchExifForSave), into exif, with meta's orientation (an
+// EXIF of that tag alone when there is none); empty when there is nothing to write.
 static void SavedExif(const SourceMeta* meta, const Image& img, Buffer& exif)
 {
     exif.Clear();
-    if (!meta || meta->exif.empty()) return;
-    exif.Resize(meta->exif.size());
-    std::memcpy(exif.data(), meta->exif.data(), exif.size());
-    PatchExifForSave(exif, img.width, img.height);
+    if (!meta) return;
+    if (!meta->exif.empty()) {
+        exif.Resize(meta->exif.size());
+        std::memcpy(exif.data(), meta->exif.data(), exif.size());
+        PatchExifForSave(exif, img.width, img.height);
+    }
+    if (meta->orientation > 1 && meta->orientation <= 8 && !SetExifTiffOrientation(exif, meta->orientation)) {
+        exif.Clear();
+        SetExifTiffOrientation(exif, meta->orientation);
+    }
 }
 
 namespace {
@@ -241,6 +248,7 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
     }
     if (const size_t n = FittingIcc(meta, img)) TIFFSetField(tif, TIFFTAG_ICCPROFILE, uint32_t(n), meta->icc.data());
     if (meta && !meta->xmp.empty()) TIFFSetField(tif, TIFFTAG_XMLPACKET, uint32_t(meta->xmp.size()), meta->xmp.data());
+    if (meta && meta->orientation > 1 && meta->orientation <= 8) TIFFSetField(tif, TIFFTAG_ORIENTATION, uint16_t(meta->orientation));
     std::vector<uint8_t> row(size_t(img.width) * oc * (bps / 8));
     bool ok = true, cancelled = false;
     if (progress) progress->SetTotal(img.height);

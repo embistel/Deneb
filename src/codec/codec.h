@@ -100,6 +100,9 @@ struct SourceMeta {
     Buffer icc;   // ICC profile, as stored (empty: none)
     Buffer exif;  // EXIF as a TIFF structure ("II*\0" / "MM\0*"), as PNG eXIf holds it (empty: none)
     std::string xmp;  // an XMP packet EncodeTiff writes (tag 700); the other encoders' output gets it after (EmbedXmp)
+    // The orientation tag written (EXIF-style 1..8): the pixels are to be shown turned so. ReadSourceMeta leaves it;
+    // the EXIF carried gets it (PatchExifForSave set it to 1), or an EXIF of it alone; a TIFF its own tag.
+    int orientation = 1;
 };
 // ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL or JPEG 2000 file (EXIF from JPEG, PNG, WebP, AVIF
 // and HEIF only), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
@@ -191,5 +194,24 @@ bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Prog
 // with err "cancelled".
 bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Buffer& out,
                       JpegCropInfo& kept, std::string& err, int orient = 1, Progress* progress = nullptr);
+
+// ---- orientation tags (codec/jpegcrop.cpp, codec/orient.cpp, codec/tiff.cpp)
+// Save keeps a turn of the view in the file's orientation tag when it is asked to: the image data is not touched, as
+// the XMP keeps a colour adjustment. The tag of an EXIF TIFF structure (as PNG eXIf holds it; 1 when it has none),
+// and that tag set to o: in place, or the first directory written again at its end with the tag added (an empty
+// structure: one of the tag alone). False when it is not a TIFF structure.
+int ExifTiffOrientation(const uint8_t* tiff, size_t n);
+bool SetExifTiffOrientation(Buffer& tiff, int o);
+// The orientation tag of a PNG (its eXIf before the image data) and of a WebP (its EXIF chunk); 1 when none.
+int PngOrientation(const uint8_t* data, size_t size);
+int WebpOrientation(const uint8_t* data, size_t size);
+// The orientation tag of a JPEG, PNG or WebP file in memory set to o, nothing else changed: the JPEG's APP1 Exif, the
+// PNG's eXIf (moved before the image data), the WebP's EXIF chunk (VP8X's flag set, a VP8X added to a simple file).
+// An EXIF of the tag alone where there is none (and nothing added for 1). False (err) when it cannot be.
+bool SetFileOrientation(Buffer& file, int o, std::string& err);
+// A TIFF file's first directory written again with orientation tag o (libtiff, on the file itself: a copy being
+// written, as WriteFileSafely gives).
+bool TiffSetOrientation(const std::wstring& path, int o, std::string& err);
+bool SetJpegOrientationTag(Buffer& jpeg, int o, std::string& err);  // SetFileOrientation's JPEG part
 
 } // namespace deneb

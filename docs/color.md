@@ -12,11 +12,13 @@ They are written into an image only when you save or copy it. For the whole work
 
 ## 1. Find the panels
 
-![The icon bar at the lower right, the pointer on the brightness / contrast icon](images/guide-bar.webp)
+![The icons at the right edge, the pointer on the brightness / contrast icon](images/guide-bar.webp)
 
-The icon bar is at the lower right of the window. Its lower five icons are the colour panels: brightness / contrast
-(`B`), highlights / shadows (`H`), RGB balance (`J`), hue / saturation (`U`) and curves (`C`). Point at an icon to see
-its name and key. The three icons above them are the measure tools.
+The five icons at the lower right of the window are the colour panels: brightness / contrast (`B`), highlights /
+shadows (`H`), RGB balance (`J`), hue / saturation (`U`) and curves (`C`). Point at an icon to see its name and key.
+At the top right are the measure tools and the point tags, and under them three buttons that turn the image: rotate
+(a click clockwise, a right-click counter-clockwise), flip horizontally and flip vertically, their icons turned and
+flipped as the image is.
 
 - **Open** a panel by pressing its key, by clicking its icon, or with Alt+Space > Adjust.
 - **Use** it by clicking or dragging inside it. The photo follows as you move.
@@ -127,8 +129,9 @@ under `C` use the selection too.
   included. `Ctrl+Z` brings them back.
 - **Keep the result**: the adjustments stay with the file while Deneb is open, even when you go to other images and
   back. When Deneb closes they are gone unless you keep them:
-  - `Ctrl+S` writes them into the file itself, after asking. An adjusted JPEG goes to Save as.
-  - `Ctrl+Shift+S` saves a new PNG, TIFF or JPH file with the adjustments in.
+  - `Ctrl+S` writes them into the file itself, after asking: kept in its XMP (the pixels as they are) or put into
+    the pixels.
+  - `Ctrl+Shift+S` saves a new file with them, in its XMP or its pixels.
   - `Ctrl+C` copies the photo as adjusted.
 
 The panels can be used in any order. The photo always goes through them in this order: curves, then brightness /

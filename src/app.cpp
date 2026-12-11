@@ -1464,10 +1464,62 @@ void App::SetOrientation(int o)
     Invalidate();
 }
 
+// The bar's turn buttons: rotate (clockwise; the right button counter-clockwise), flip horizontally, vertically.
+void App::ToolButton(int b, bool right)
+{
+    if (b == 0) Orient(right ? 8 : 6);
+    else if (!right) Orient(b == 1 ? 2 : 4);
+}
+
+namespace {
+// The orientation of a turn of the buttons' icons: quarter quarters clockwise, then the flips across the screen.
+int LookOrientation(int quarter, bool h, bool v)
+{
+    static const int kQuarter[4] = {1, 6, 3, 8};
+    return ComposeOrientation(ComposeOrientation(kQuarter[quarter & 3], h ? 2 : 1), v ? 4 : 1);
+}
+}  // namespace
+
+int App::FileTurn() const
+{
+    return image_ ? (original_ ? original_ : image_)->orientation : 1;
+}
+
+const App::TurnLook& App::Look() const
+{
+    const int shown = ComposeOrientation(FileTurn(), view_.orientation);
+    const std::wstring path = image_ ? ShownPath() : std::wstring();
+    if (turnLook_.path == path && LookOrientation(turnLook_.quarter, turnLook_.h, turnLook_.v) == shown) return turnLook_;
+    static const int kPlainest[12][3] = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {3, 0, 0}, {0, 1, 0}, {0, 0, 1},
+                                         {1, 1, 0}, {1, 0, 1}, {2, 1, 0}, {2, 0, 1}, {3, 1, 0}, {3, 0, 1}};
+    turnLook_ = TurnLook{0, false, false, path};
+    for (const auto& t : kPlainest)
+        if (LookOrientation(t[0], t[1] != 0, t[2] != 0) == shown) {
+            turnLook_.quarter = t[0];
+            turnLook_.h = t[1] != 0;
+            turnLook_.v = t[2] != 0;
+            break;
+        }
+    return turnLook_;
+}
+
 void App::Orient(int by)
 {
     if (!image_) return;
+    // The buttons' look, each key changing its own (by turns after what is shown, across the screen's axes).
+    TurnLook look = Look();
+    if (by == 6 || by == 8) {
+        look.quarter = (look.quarter + (by == 6 ? 1 : 3)) & 3;
+        std::swap(look.h, look.v);
+    } else if (by == 3) {
+        look.quarter = (look.quarter + 2) & 3;
+    } else if (by == 2) {
+        look.h = !look.h;
+    } else if (by == 4) {
+        look.v = !look.v;
+    }
     SetOrientation(ComposeOrientation(view_.orientation, by));
+    turnLook_ = look;  // Look() keeps it when it is what is shown
     std::wstring t = OrientationText(view_.orientation);
     t[0] = wchar_t(towupper(t[0]));
     Toast(t, 900);
@@ -1757,10 +1809,10 @@ AdjustSet XmpForm(AdjustSet s)
 }
 }
 
-bool App::XmpCanHold() const
+bool App::XmpCanHold(bool turnAside) const
 {
-    if (!image_ || currentPath_.empty() || hasRoi_ || original_ || view_.orientation != 1 || ShownPage() != 0 || MultiPage() ||
-        image_->animated)
+    if (!image_ || currentPath_.empty() || hasRoi_ || original_ || (view_.orientation != 1 && !turnAside) || ShownPage() != 0 ||
+        MultiPage() || image_->animated)
         return false;
     const FileAdjust* fa = AdjustOf(ShownPath());
     return XmpForm(fa ? fa->set : AdjustSet{}).rois.empty();
@@ -1929,9 +1981,12 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         return out;
     };
     const std::wstring keptNote = adjustInXmp ? L"  \u00B7  the adjustment kept in its XMP" : L"";
+    const int orient = view_.orientation;
     UINT kind = typeIndex >= kTypePng && typeIndex <= kTypeJpegCrop ? typeIndex : kTypePng;
     if (IsJpegName(ext)) {
-        if (kind != kTypeJpeg && kind != kTypeJpegCrop) kind = JpegCropPossible() && !adjusted && !resized ? kTypeJpegCrop : kTypeJpeg;
+        // Its own blocks keep a turn in the EXIF tag: a turn into the pixels is an encoding again.
+        if (kind != kTypeJpeg && kind != kTypeJpegCrop)
+            kind = JpegCropPossible() && !adjusted && !resized && (orient == 1 || opt.turnInTag) ? kTypeJpegCrop : kTypeJpeg;
     } else if (ext == L"png") {
         kind = kTypePng;
     } else if (ext == L"tif" || ext == L"tiff") {
@@ -1945,7 +2000,9 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     }
     const bool jpeg = kind == kTypeJpegCrop;
     const bool tiff = kind == kTypeTiff, jph = kind == kTypeJph, lossy = kind == kTypeJpeg || kind == kTypeWebp;
-    const int orient = view_.orientation;
+    // A turn kept in the orientation tag (JPH has none): the pixels go in not turned, and the tag says how to show
+    // them, as it would have on screen. (A JPEG's own blocks always keep it there.)
+    const bool turnTag = opt.turnInTag && orient != 1 && !jph;
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
     job.path = path;
     job.name = FileNameOf(path);
@@ -1966,7 +2023,8 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     const std::shared_ptr<const Xmp> xmpOut = withAdjust(RegionsMoved(xmpBase, srcW, srcH, partX, partY, raw->width, raw->height,
                                                                       orient, size.width, size.height, size.cropX, size.cropY,
                                                                       size.cropW, size.cropH));
-    const std::wstring turned = orient != 1 ? L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown" : std::wstring();
+    const std::wstring turned =
+        orient != 1 ? L"  \u00B7  " + std::wstring(OrientationText(orient)) + (turnTag ? L" by its orientation tag" : L" as shown") : std::wstring();
     std::wstring resizedTo;
     if (resized) {
         resizedTo = L"  \u00B7  resized to " + std::to_wstring(size.width) + L"\u00D7" + std::to_wstring(size.height);
@@ -1974,22 +2032,36 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     }
     const uint32_t outW = size.width, outH = size.height;
 
-    // Nothing for the pixels (no adjustment in them, no crop, turn, selection or size) and a name of the file's own
-    // type: the file itself, copied, then its XMP written (the adjustment kept in it). Nothing encoded again.
+    // Nothing for the pixels (no adjustment in them, no crop, selection or size, a turn kept in the tag) and a name of
+    // the file's own type: the file itself, copied, its orientation tag set to show it as it is shown (the one it had,
+    // then the view's turn), then its XMP written (the adjustment kept in it). Nothing encoded again. Saved over
+    // itself, so: only the tag and the XMP change.
     auto kindOf = [](const std::wstring& e) { return IsJpegName(e) ? std::wstring(L"jpg") : e == L"tiff" ? std::wstring(L"tif") : e; };
     const std::wstring source = ShownFile();
-    if (!job.over && !adjusted && !resized && orient == 1 && !original_ && !hasRoi_ && !MultiPage() && ShownPage() == 0 &&
-        !image_->animated && !player_.Active() && !source.empty() && !ext.empty() && kindOf(ext) == kindOf(ExtensionOf(source))) {
+    if ((!job.over || turnTag) && !adjusted && !resized && (orient == 1 || turnTag) && !original_ && !hasRoi_ && !MultiPage() &&
+        ShownPage() == 0 && !image_->animated && !player_.Active() && !source.empty() && !ext.empty() &&
+        kindOf(ext) == kindOf(ExtensionOf(source))) {
+        const int tag = turnTag ? ComposeOrientation(image_->orientation, orient) : 0;
+        const bool tiffFile = kindOf(ext) == L"tif";
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             progress.Stage(L"Copying", 0, 0.9);
             if (!WriteFileSafely(path, err, [&](const std::wstring& tmp) {
-                    if (CopyFileW(source.c_str(), tmp.c_str(), FALSE)) return true;
-                    err = Format("cannot copy the file (error %lu)", GetLastError());
-                    return false;
+                    if (tag && !tiffFile) {  // JPEG, PNG, WebP: read, the tag set, written
+                        Buffer file;
+                        return ReadWholeFile(source, file, err, &progress) && SetFileOrientation(file, tag, err) &&
+                               WriteWholeFile(tmp, file.data(), file.size(), err);
+                    }
+                    if (!CopyFileW(source.c_str(), tmp.c_str(), FALSE)) {
+                        err = Format("cannot copy the file (error %lu)", GetLastError());
+                        return false;
+                    }
+                    SetFileAttributesW(tmp.c_str(), FILE_ATTRIBUTE_NORMAL);
+                    return !tag || TiffSetOrientation(tmp, tag, err);
                 }))
                 return false;
             progress.Stage(L"Writing", 0.9, 1);
-            note = L"  \u00B7  a copy of the file";
+            note = tag ? L"  \u00B7  its pixels as they are, " + std::wstring(OrientationText(orient)) + L" by its orientation tag"
+                       : L"  \u00B7  a copy of the file";
             if (xmpOut) {
                 std::string e;
                 if (!WriteXmp(path, *xmpOut, e)) note += L"  \u00B7  its XMP not written: " + W(e);
@@ -2104,17 +2176,32 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     else if (kind == kTypeWebp) how = webpLossless ? L"  \u00B7  lossless WebP" : L"  \u00B7  WebP quality " + std::to_wstring(quality);
     if (lossy && raw->type == PixelType::U16) how += L", 8-bit";
     if (kind == kTypeJpeg && (raw->srcChannels == 2 || raw->srcChannels == 4)) how += L", transparency on white";
+    // Turned by the tag: the pixels not turned, so the size and the part cut (of the image as shown) are turned back.
+    uint32_t partW = outW, partH = outH, cutX = size.cropX, cutY = size.cropY, cutW = size.cropW, cutH = size.cropH;
+    if (turnTag && resized) {
+        if (OrientationSwaps(orient)) std::swap(partW, partH);
+        if (cutW && cutH) {
+            double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            OrientedToImage(orient, host->width, host->height, size.cropX, size.cropY, x0, y0);
+            OrientedToImage(orient, host->width, host->height, double(size.cropX) + size.cropW, double(size.cropY) + size.cropH, x1, y1);
+            cutX = uint32_t(std::lround(std::min(x0, x1)));
+            cutY = uint32_t(std::lround(std::min(y0, y1)));
+            cutW = uint32_t(std::lround(std::fabs(x1 - x0)));
+            cutH = uint32_t(std::lround(std::fabs(y1 - y0)));
+        }
+    }
     job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
         SourceMeta meta;
         ReadSourceMeta(file, meta, page);
+        meta.orientation = turnTag ? orient : 1;
         if (xmpOut) {
             Xmp stamped = *xmpOut;
             stamped.Touch();
             meta.xmp = stamped.Serialize(kXmpPadding);  // a TIFF's (the others' goes in after)
         }
         double from = 0;
-        const ImagePtr img = Resized(Turned(host, orient, progress, from), outW, outH, size.cropX, size.cropY, size.cropW,
-                                     size.cropH, progress, from, from + 0.35);
+        const ImagePtr img = Resized(Turned(host, turnTag ? 1 : orient, progress, from), partW, partH, cutX, cutY, cutW, cutH,
+                                     progress, from, from + 0.35);
         if (!img) { err = "cancelled"; return false; }
         bool ok = false;
         if (tiff) {
@@ -2252,6 +2339,7 @@ bool App::SaveBlocks(UINT msg, WPARAM wp, LPARAM lp)
     case WM_MBUTTONDOWN:
     case WM_XBUTTONDOWN:
     case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDBLCLK:
     case WM_MOUSEWHEEL:
         break;
     default:
@@ -3788,7 +3876,8 @@ namespace {
 constexpr int kSaveDialog = 104, kSaveWhere = 1003, kSaveName = 1020, kSaveTypeLabel = 1021, kSaveType = 1022,
               kSaveQualityLabel = 1023, kSaveQuality = 1024, kSaveAdjustLabel = 1025, kSaveInPixels = 1026, kSaveInXmp = 1027,
               kSaveSizeLabel = 1028, kSaveSummary = 1029, kSaveNameLabel = 1030, kSaveRule1 = 1031, kSaveRule2 = 1032,
-              kSaveAdjustNote = 1033, kSaveRule3 = 1034, kSaveRule4 = 1035, kSaveSize = 1036, kSaveFolder = 1037, kSaveRule0 = 1038;
+              kSaveAdjustNote = 1033, kSaveRule3 = 1034, kSaveRule4 = 1035, kSaveSize = 1036, kSaveFolder = 1037, kSaveRule0 = 1038,
+              kSaveTurnLabel = 1042, kSaveInTag = 1043, kSaveTurnPixels = 1044, kSaveTurnNote = 1045, kSaveRuleTurn = 1046;
 
 // The type a name's extension says (0: none Deneb writes), and the extension a type gets.
 UINT TypeOfExtension(const std::wstring& ext)
@@ -3903,10 +3992,12 @@ struct SaveAsk {
     std::vector<uint32_t> qualities;    // the presets, and the setting when it is another number
     uint32_t quality = 90;              // in and out: JPEG's and WebP's
     bool lossless = false;              // in and out: WebP lossless (the first item of its list)
+    bool turn = false;                  // the view is turned or flipped: where that goes is asked
+    bool inTag = true;                  // in and out: in the orientation tag (when the type has one; JPH has not)
     bool adjust = false;                // an adjustment is applied: where it goes is asked
     bool xmpPossible = false;           // ... and it is of the whole image: it can be kept in the XMP
     bool inXmp = false;                 // in and out
-    UINT copyType = 0;                  // nothing cut or turned: the type of the file itself (a copy of it can do)
+    UINT copyType = 0;                  // nothing cut: the type of the file itself (a copy of it can do)
     bool jpegBlocks = false;            // a JPEG's own blocks can be cut (JpegCropPossible)
     bool resize = false;                // Save resized as: the size, its options, its picture
     SizeAsk size;                       // in and out, as Save resized as had it
@@ -3988,13 +4079,31 @@ void SetName(HWND dlg, SaveAsk& ask, const std::wstring& name, bool select)
     else SendMessageW(edit, EM_SETSEL, std::min<WPARAM>(from, WPARAM(stem)), std::min<LPARAM>(LPARAM(to), stem));
 }
 
-// After any change: what the adjustment's choice does, the quality box for the types encoded at one, the line under
-// it (what is written, a file of that name already there), and Save for a name (and a size) that can be.
+// After any change: what the turn's and the adjustment's choices do, the quality box for the types encoded at one,
+// the line under it (what is written, a file of that name already there), and Save for a name (and a size) that can
+// be.
 void UpdateSave(HWND dlg, SaveAsk& ask)
 {
     const UINT type = ChosenType(dlg);
+    const bool tagType = type != kTypeJph;
+    const bool inTag = ask.turn && tagType && ask.inTag;
+    if (ask.turn) {
+        // JPH has no tag: its pixels are turned, and the choice made stays for the other types.
+        EnableWindow(GetDlgItem(dlg, kSaveInTag), tagType);
+        CheckRadioButton(dlg, kSaveInTag, kSaveTurnPixels, inTag ? kSaveInTag : kSaveTurnPixels);
+        const bool jpegType = type == kTypeJpeg || type == kTypeJpegCrop;
+        const std::wstring tagged = type == kTypePng ? L"PNG" : type == kTypeTiff ? L"TIFF" : L"WebP";
+        SetDlgItemTextW(dlg, kSaveTurnNote,
+                        (!tagType   ? std::wstring(L"JPH has no orientation tag: the pixels are turned.")
+                         : !inTag   ? std::wstring(L"The pixels turned: every program shows them so.")
+                         : jpegType ? std::wstring(L"The pixels stay as they are, the EXIF orientation tag turns the image: "
+                                                   L"Deneb and other programs follow it.")
+                                    : L"The pixels stay as they are, the orientation tag turns the image: Deneb follows it; "
+                                      L"some programs do not read it in a " + tagged + L".")
+                            .c_str());
+    }
     const bool inXmp = ask.adjust && IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED;
-    const bool pixelsAsTheyAre = !ask.adjust || inXmp;
+    const bool pixelsAsTheyAre = (!ask.adjust || inXmp) && (!ask.turn || inTag);
     if (ask.adjust) {
         SetDlgItemTextW(dlg, kSaveAdjustNote,
                         !ask.xmpPossible ? L"An adjustment of a region goes into the pixels only."
@@ -4020,9 +4129,10 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
     } else {
         static const wchar_t* const kNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP"};
         if (copy) {
-            text = L"A copy of the file: nothing encoded again";
+            text = inTag ? L"The file's pixels as they are, turned by its orientation tag: nothing encoded again"
+                         : L"A copy of the file: nothing encoded again";
         } else if (blocks) {
-            text = L"JPEG: the file's own blocks, cut without loss";
+            text = inTag ? L"JPEG: the file's own blocks, cut without loss, turned by the EXIF tag" : L"JPEG: the file's own blocks, cut without loss";
         } else if (lossy) {
             const HWND box = GetDlgItem(dlg, kSaveQuality);
             const LRESULT at = SendMessageW(box, CB_GETCURSEL, 0, 0);
@@ -4031,6 +4141,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
         } else {
             text = std::wstring(kNames[type]) + L", lossless";
         }
+        if (inTag && !copy && !blocks) text += L", turned by its orientation tag";
         const std::wstring path = ask.folder + L"\\" + name;
         if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) text += L"\n" + name + L" is there already: Save replaces it";
     }
@@ -4080,7 +4191,7 @@ void DropRows(HWND dlg, const std::vector<std::pair<std::vector<int>, bool>>& ro
 
 // Save as's dialog, in parts one under the other: the file name, as Rename asks it (the part before the extension
 // selected; it goes in the folder of the file on screen); for Save resized as the size as its own dialog had it;
-// where an adjustment goes, when there is one; the type and its quality, and a line on what is written; Save and
+// where a turn goes and where an adjustment goes, when there are; the type and its quality, and a line on what is written; Save and
 // Cancel.
 INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -4122,6 +4233,9 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                        {{kSizePreview}, ask.resize},
                        {{kSizeNote}, ask.resize},
                        {{kSaveRule2}, ask.resize},
+                       {{kSaveTurnLabel, kSaveInTag, kSaveTurnPixels}, ask.turn},
+                       {{kSaveTurnNote}, ask.turn},
+                       {{kSaveRuleTurn}, ask.turn},
                        {{kSaveAdjustLabel, kSaveInXmp, kSaveInPixels}, ask.adjust},
                        {{kSaveAdjustNote}, ask.adjust},
                        {{kSaveRule3}, ask.adjust},
@@ -4189,6 +4303,11 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             return TRUE;
         }
         if ((id == kSaveInPixels || id == kSaveInXmp) && code == BN_CLICKED) {
+            UpdateSave(dlg, ask);
+            return TRUE;
+        }
+        if ((id == kSaveInTag || id == kSaveTurnPixels) && code == BN_CLICKED) {
+            ask.inTag = id == kSaveInTag;
             UpdateSave(dlg, ask);
             return TRUE;
         }
@@ -4298,7 +4417,8 @@ void App::SaveAs(bool resize)
     a.adjust = HasAdjustment();
     a.xmpPossible = AdjustInXmpPossible();
     a.inXmp = settings_.saveAsXmp;
-    if (!hasRoi_ && !original_ && view_.orientation == 1 && !MultiPage() && ShownPage() == 0 && !image_->animated) a.copyType = own;
+    a.turn = view_.orientation != 1;
+    if (!hasRoi_ && !original_ && !MultiPage() && ShownPage() == 0 && !image_->animated) a.copyType = own;
     a.jpegBlocks = JpegCropPossible();
     a.resize = resize;
     if (resize) {
@@ -4325,45 +4445,61 @@ void App::SaveAs(bool resize)
     SaveOptions opt;
     opt.adjustInXmp = a.inXmp;
     opt.lossless = a.type == kTypeWebp && a.lossless;
+    opt.turnInTag = a.turn && a.inTag && a.type != kTypeJph;
     // A JPEG name as type 0: its own blocks when they can be, else encoded again (PrepareOutput).
     StartSave(a.folder + L"\\" + a.name, a.type == kTypeJpeg ? 0 : a.type, img, size, opt);
 }
 
 namespace {
 
-// res/deneb.rc: Save (Ctrl+S). Its top (the icon and the three lines) has the ids of Save as's, its choice of where an
-// adjustment goes too.
+// res/deneb.rc: Save (Ctrl+S). Its top (the icon and the three lines) has the ids of Save as's, its choices of where
+// a turn and an adjustment go too.
 constexpr int kSaveOverDialog = 105, kSaveQuestion = 1040, kSaveDetail = 1041;
 
 struct SaveOverAsk {
     std::wstring name, size, folder;    // the top's lines: the file, its size, its folder
     std::wstring question, detail;      // the part under them: what Save does to the file
+    bool cropped = false;               // the pixels change whatever is chosen
+    bool turn = false;                  // the turn's part: where it goes
+    bool tagPossible = false, turnPixelsPossible = false;
+    bool inTag = true;                  // in and out
+    std::wstring tagNote, turnPixelsNote;
     bool adjust = false;                // the adjustment's part: where it goes
     bool xmpPossible = false, pixelsPossible = false;
     bool inXmp = true;                  // in and out
     std::wstring xmpNote, pixelsNote;   // what each choice does, or why it cannot be
-    bool okSafe = false;                // without the adjustment's part: OK changes no pixels (Enter takes it)
+    bool okSafe = false;                // without the parts: OK changes no pixels (Enter takes it)
     Header header;
 };
 
-// What a choice does, under the radio buttons (and why the other cannot be, when it cannot).
-std::wstring SaveOverNote(const SaveOverAsk& ask, bool inXmp)
+// What a choice does, under its radio buttons (and why the other cannot be, when it cannot).
+std::wstring ChoiceNote(bool keep, bool keepPossible, bool pixelsPossible, const std::wstring& keepNote, const std::wstring& pixelsNote)
 {
-    std::wstring note = inXmp ? ask.xmpNote : ask.pixelsNote;
-    if (inXmp && !ask.pixelsPossible) note += L"\n" + ask.pixelsNote;
-    if (!inXmp && !ask.xmpPossible) note += L"\n" + ask.xmpNote;
+    std::wstring note = keep ? keepNote : pixelsNote;
+    if (keep && !pixelsPossible) note += L"\n" + pixelsNote;
+    if (!keep && !keepPossible) note += L"\n" + keepNote;
     return note;
 }
+std::wstring TurnNote(const SaveOverAsk& a, bool inTag)
+{
+    return ChoiceNote(inTag, a.tagPossible, a.turnPixelsPossible, a.tagNote, a.turnPixelsNote);
+}
+std::wstring AdjustNote(const SaveOverAsk& a, bool inXmp)
+{
+    return ChoiceNote(inXmp, a.xmpPossible, a.pixelsPossible, a.xmpNote, a.pixelsNote);
+}
 
-// The note of the choice, and the default button: OK when no pixels are written, else Cancel, as Windows' own
+// The notes of the choices, and the default button: OK when no pixels are written, else Cancel, as Windows' own
 // "replace the file?" (Enter by habit changes nothing).
 void UpdateSaveOver(HWND dlg, SaveOverAsk& ask)
 {
     bool safe = ask.okSafe;
-    if (ask.adjust) {
-        const bool inXmp = IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED;
-        SetDlgItemTextW(dlg, kSaveAdjustNote, SaveOverNote(ask, inXmp).c_str());
-        safe = inXmp;
+    if (ask.turn || ask.adjust) {
+        const bool inTag = !ask.turn || IsDlgButtonChecked(dlg, kSaveInTag) == BST_CHECKED;
+        const bool inXmp = !ask.adjust || IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED;
+        if (ask.turn) SetDlgItemTextW(dlg, kSaveTurnNote, TurnNote(ask, inTag).c_str());
+        if (ask.adjust) SetDlgItemTextW(dlg, kSaveAdjustNote, AdjustNote(ask, inXmp).c_str());
+        safe = !ask.cropped && inTag && inXmp;
     }
     const int def = safe ? IDOK : IDCANCEL, other = safe ? IDCANCEL : IDOK;
     SendMessageW(dlg, DM_SETDEFID, WPARAM(def), 0);
@@ -4372,7 +4508,7 @@ void UpdateSaveOver(HWND dlg, SaveOverAsk& ask)
 }
 
 // Save's dialog, in parts as Save as's: the file (its name, size and folder, the icon beside them); the question,
-// with what was done to the image; where the adjustment goes, when there is one; OK and Cancel.
+// with what was done to the image; where the turn goes and where the adjustment goes, when there are; OK and Cancel.
 INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -4383,6 +4519,10 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (ask.header.bold) SendDlgItemMessageW(dlg, kSaveQuestion, WM_SETFONT, WPARAM(ask.header.bold), FALSE);
         SetDlgItemTextW(dlg, kSaveQuestion, ask.question.c_str());
         SetDlgItemTextW(dlg, kSaveDetail, ask.detail.c_str());
+        CheckRadioButton(dlg, kSaveInTag, kSaveTurnPixels,
+                         ask.tagPossible && (ask.inTag || !ask.turnPixelsPossible) ? kSaveInTag : kSaveTurnPixels);
+        EnableWindow(GetDlgItem(dlg, kSaveInTag), ask.tagPossible);
+        EnableWindow(GetDlgItem(dlg, kSaveTurnPixels), ask.turnPixelsPossible);
         CheckRadioButton(dlg, kSaveInPixels, kSaveInXmp, ask.xmpPossible && (ask.inXmp || !ask.pixelsPossible) ? kSaveInXmp : kSaveInPixels);
         EnableWindow(GetDlgItem(dlg, kSaveInXmp), ask.xmpPossible);
         EnableWindow(GetDlgItem(dlg, kSaveInPixels), ask.pixelsPossible);
@@ -4390,22 +4530,28 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                        {{kSaveRule0}, true},
                        {{kSaveQuestion}, true},
                        {{kSaveDetail}, true},
+                       {{kSaveRuleTurn}, ask.turn},
+                       {{kSaveTurnLabel, kSaveInTag, kSaveTurnPixels}, ask.turn},
+                       {{kSaveTurnNote}, ask.turn},
                        {{kSaveRule3}, ask.adjust},
                        {{kSaveAdjustLabel, kSaveInXmp, kSaveInPixels}, ask.adjust},
                        {{kSaveAdjustNote}, ask.adjust},
                        {{kSaveRule4}, true},
                        {{IDOK, IDCANCEL}, true}});
-        // The texts as high as their lines: the note as high as the longer of the two choices'.
+        // The texts as high as their lines: a note as high as the longer of its two choices'.
         FitText(dlg, kSaveDetail, {ask.detail});
-        if (ask.adjust) FitText(dlg, kSaveAdjustNote, {SaveOverNote(ask, true), SaveOverNote(ask, false)});
+        if (ask.turn) FitText(dlg, kSaveTurnNote, {TurnNote(ask, true), TurnNote(ask, false)});
+        if (ask.adjust) FitText(dlg, kSaveAdjustNote, {AdjustNote(ask, true), AdjustNote(ask, false)});
         UpdateSaveOver(dlg, ask);
         RECT owner{}, me{};
         GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
         GetWindowRect(dlg, &me);
         SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
                      (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        const int focus = ask.adjust ? (IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED ? kSaveInXmp : kSaveInPixels)
-                                     : ask.okSafe ? IDOK : IDCANCEL;
+        const int focus = ask.turn     ? (IsDlgButtonChecked(dlg, kSaveInTag) == BST_CHECKED ? kSaveInTag : kSaveTurnPixels)
+                          : ask.adjust ? (IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED ? kSaveInXmp : kSaveInPixels)
+                          : ask.okSafe ? IDOK
+                                       : IDCANCEL;
         SetFocus(GetDlgItem(dlg, focus));
         return FALSE;  // the focus is set
     }
@@ -4413,11 +4559,12 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         auto* p = reinterpret_cast<SaveOverAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
         if (!p) break;
         const int id = LOWORD(wp);
-        if ((id == kSaveInPixels || id == kSaveInXmp) && HIWORD(wp) == BN_CLICKED) {
+        if ((id == kSaveInPixels || id == kSaveInXmp || id == kSaveInTag || id == kSaveTurnPixels) && HIWORD(wp) == BN_CLICKED) {
             UpdateSaveOver(dlg, *p);
             return TRUE;
         }
         if (id == IDOK) {
+            p->inTag = p->turn && IsDlgButtonChecked(dlg, kSaveInTag) == BST_CHECKED;
             p->inXmp = p->adjust && IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED;
             EndDialog(dlg, IDOK);
             return TRUE;
@@ -4438,10 +4585,10 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 // once a dialog has been answered: a viewer should not change an original by a slip of the keys. What cannot go
 // there opens Save as instead: nothing edited, a selection (Save as writes the region), a multi-page file (its
 // other pages would be lost), a format Deneb does not write, a JPEG that would not stay what it was.
-// A JPEG goes in as its own blocks (a lossless crop) when nothing is adjusted; else it is encoded again, at the
-// quality of Save as, which the dialog says. A WebP is always encoded again: losslessly when it was lossless.
-// An adjustment of the whole image, the file neither cropped nor turned, can instead be kept in the file's XMP (the
-// default): the pixels stay as they are.
+// Two edits can leave the pixels as they are (each the default): a turn or flip kept in the file's orientation tag
+// (JPEG, PNG, WebP, TIFF), and an adjustment of the whole image kept in its XMP. Into the pixels, a JPEG goes in as its
+// own blocks (a lossless crop) when they need not change, else it is encoded again at the quality of Save as, which
+// the dialog says; a WebP is always encoded again, losslessly when it was lossless.
 void App::Save()
 {
     if (save_ || !SelectionImage()) return;
@@ -4466,50 +4613,77 @@ void App::Save()
     }
     if (hasRoi_ || (!original_ && !adjusted && !turned)) { SaveAs(); return; }
     const std::wstring ext = ExtensionOf(currentPath_);
-    const bool jpeg = IsJpegName(ext), webp = ext == L"webp";
-    const bool reencode = jpeg && (adjusted || !JpegCropPossible());
+    const bool jpeg = IsJpegName(ext), webp = ext == L"webp", tif = ext == L"tif" || ext == L"tiff", png = ext == L"png";
+    const bool still = !MultiPage() && !player_.Active() && !image_->animated;
+    // What leaves the pixels as they are: the adjustment in the XMP, the turn in the orientation tag.
+    const bool xmpPossible = adjusted && XmpCanHold(true);
+    const bool tagPossible = turned && still && (jpeg || png || webp || tif);
+    // Into the pixels, a JPEG is encoded again but when only its blocks are cut.
+    const bool reencode = jpeg && (adjusted || turned || !JpegCropPossible());
     std::wstring why;
     if (MultiPage()) why = L"saving over this file would keep only this page";
     else if (player_.Active() || image_->animated) why = L"saving over this animation would keep only this frame";  // an APNG
     else if (reencode && src.format != "JPEG") why = L"this " + W(src.format) + L" would become an 8-bit lossy JPEG";
-    else if (!jpeg && !webp && ext != L"png" && ext != L"tif" && ext != L"tiff" && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
-    if (!why.empty() && !keepable) { Toast(L"Save as: " + why, 3500); SaveAs(); return; }
+    else if (!jpeg && !webp && !png && !tif && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
+    const bool asItIs = !original_ && (!adjusted || xmpPossible) && (!turned || tagPossible);  // every pixel can stay
+    if (!why.empty() && !asItIs) { Toast(L"Save as: " + why, 3500); SaveAs(); return; }
 
     // What was done, and how the pixels would go in.
     std::wstring changes;
     auto add = [&](const std::wstring& s) { changes += (changes.empty() ? L"" : L"  \u00B7  ") + s; };
     if (original_) add(L"Cropped to " + std::to_wstring(image_->width) + L" \u00D7 " + std::to_wstring(image_->height));
+    if (turned) add(OrientationText(view_.orientation));
     if (adjusted) {
         const FileAdjust* fa = AdjustOf(ShownPath());
         std::wstring what = fa && !fa->set.base.IsIdentity() ? AdjustText(fa->set.base) : std::wstring();
         if (fa && fa->set.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fa->set.curves);
         add(what.empty() ? std::wstring(L"Tone / colour adjusted") : L"Adjusted: " + what);
     }
-    if (turned) add(OrientationText(view_.orientation));
     if (!changes.empty()) changes[0] = wchar_t(towupper(changes[0]));
     const std::wstring quality = std::to_wstring(settings_.saveQuality);
     std::wstring how;
-    if (reencode) how = L"encoded again as JPEG at quality " + quality;
-    else if (webp) how = LosslessWebp(src) ? L"encoded again as lossless WebP" : L"encoded again as WebP at quality " + quality;
-    const std::wstring intoPixels = L"Into the pixels" + (how.empty() ? std::wstring() : L", " + how) + L": the original cannot be brought back.";
+    if (jpeg) how = L", encoded again as JPEG at quality " + quality;
+    else if (webp) how = LosslessWebp(src) ? L", encoded again as lossless WebP" : L", encoded again as WebP at quality " + quality;
+    const std::wstring cannot = L"Not into the pixels of this file: " + why + L". Save as writes a new file.";
     a.question = L"Save the changes into this file?";
     a.detail = changes;
+    if (original_) a.detail += L"\nThe crop goes into the pixels: what is cut off cannot be brought back.";
+    a.cropped = original_ != nullptr;
+    // The turn: the tag (EXIF's in a JPEG, PNG or WebP; a TIFF's own, which EXIF copies), or the pixels.
+    a.turn = turned;
+    a.tagPossible = tagPossible;
+    a.turnPixelsPossible = why.empty();
+    const std::wstring typeName = jpeg ? L"JPEG" : png ? L"PNG" : webp ? L"WebP" : tif ? L"TIFF" : ext == L"jph" ? L"JPH" : L"." + ext;
+    a.tagNote = !tagPossible ? L"A " + typeName + L" file has no orientation tag: the pixels are turned."
+                : jpeg       ? L"The pixels stay as they are: only the EXIF orientation tag changes, which Deneb and other "
+                               L"programs follow."
+                             : L"The pixels stay as they are: only the orientation tag changes. Deneb follows it; some "
+                               L"programs do not read it in a " + typeName + L".";
+    a.turnPixelsNote = a.turnPixelsPossible ? L"The pixels turned" + how + (jpeg || (webp && !LosslessWebp(src))
+                                                                               ? L": the original cannot be brought back."
+                                                                               : L": nothing is lost, it can be turned back.")
+                                            : cannot;
+    // The adjustment: the XMP, or the pixels.
     a.adjust = adjusted;
-    a.xmpPossible = adjusted && XmpCanHold();
+    a.xmpPossible = xmpPossible;
     a.pixelsPossible = why.empty();
-    if (adjusted) {
-        a.xmpNote = a.xmpPossible ? L"The pixels stay as they are: Deneb applies the adjustment each time it opens the file (" + where +
-                                        L"). Ctrl+R, then Ctrl+S takes it out."
-                    : original_ || turned ? L"With a crop or a turn, the adjustment goes into the pixels."
-                                          : L"An adjustment of a region goes into the pixels only.";
-        a.pixelsNote = a.pixelsPossible ? intoPixels : L"Not into the pixels of this file: " + why + L". Save as writes a new file.";
-    }
-    if (!a.adjust || !a.xmpPossible) a.detail += L"\n" + intoPixels;
+    a.xmpNote = xmpPossible ? L"The pixels stay as they are: Deneb applies the adjustment each time it opens the file (" + where +
+                                  L"). Ctrl+R, then Ctrl+S takes it out."
+                : original_ ? L"With a crop, the adjustment goes into the pixels."
+                            : L"An adjustment of a region goes into the pixels only.";
+    a.pixelsNote = a.pixelsPossible ? L"Into the pixels" + how + L": the original cannot be brought back." : cannot;
     const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSaveOverDialog), hwnd_, SaveOverProc, LPARAM(&a));
     a.header.Free();
     if (answer != IDOK) return;
-    if (a.adjust && a.inXmp) KeepAdjustInXmp();
-    else StartSave(currentPath_, 0, image_);
+    const bool inXmp = a.adjust && a.inXmp && xmpPossible, inTag = a.turn && a.inTag && tagPossible;
+    if (inXmp && !turned && !original_) {  // only the XMP changes
+        KeepAdjustInXmp();
+        return;
+    }
+    SaveOptions opt;
+    opt.adjustInXmp = inXmp;
+    opt.turnInTag = inTag;
+    StartSave(currentPath_, 0, image_, {}, opt);
 }
 
 // The file Explorer shows is the file on disk (a page of a TIFF: its file). Gone since it was opened: its folder.
@@ -4606,51 +4780,74 @@ bool App::ToolBarShown() const
     return ToolsShown() && (shot_.out.empty() ? settings_.toolBar : !shot_.noToolBar);
 }
 
-// The bar: at the lower right, over the status bar when it is shown (at the top when the window is too short).
-// Two sections: the measure tools on top, then a little apart the adjust tools.
+// The bar: two parts at the right edge. At the top right the measure tools (and the tags), then a little apart the
+// turn buttons; at the lower right, over the status bar when it is shown, the adjust tools (never over the top part:
+// when the window is too short the icons get smaller, then the lower part goes down).
+App::BarLayout App::ToolBarLayout() const
+{
+    const float s = DpiScale();
+    BarLayout b{std::round(36 * s), std::round(2 * s), std::round(4 * s), std::round(12 * s), std::round(10 * s)};
+    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    const float room = float(clientH_) - status - 2 * b.margin - 4 * b.pad - float(kBarCount - 2) * b.gap;
+    const float want = float(kBarCount) * b.icon + 2 * b.section;
+    if (room < want) {  // the icons and the gaps between the sections smaller together
+        const float k = std::max(24.0f / 36.0f, room / want);
+        b.icon = std::floor(b.icon * k);
+        b.section = std::floor(b.section * k);
+    }
+    return b;
+}
+
 D2D1_RECT_F App::ToolBarRect() const
 {
-    const float s = DpiScale(), m = std::round(10 * s), pad = std::round(4 * s), icon = std::round(36 * s), gap = std::round(2 * s);
-    const float section = std::round(12 * s);
-    const float right = float(clientW_) - m, left = right - icon - 2 * pad;
-    const float height = 2 * pad + kIconCount * icon + (kIconCount - 1) * gap + section;
-    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
-    const float top = std::max(m, std::floor(float(clientH_) - status - m - height));
-    return D2D1::RectF(left, top, right, top + height);
+    const BarLayout b = ToolBarLayout();
+    const D2D1_RECT_F first = ToolIconRect(kToolCount), last = ToolIconRect(kToolCount - 1);
+    return D2D1::RectF(first.left - b.pad, first.top - b.pad, first.right + b.pad, last.bottom + b.pad);
 }
 
 D2D1_RECT_F App::ToolIconRect(int i) const
 {
-    const float s = DpiScale(), pad = std::round(4 * s), icon = std::round(36 * s), gap = std::round(2 * s);
-    const float section = std::round(12 * s);
-    const D2D1_RECT_F bar = ToolBarRect();
-    const bool measure = i >= kToolCount;
-    const int slot = measure ? i - kToolCount : (kIconCount - kToolCount) + i;
-    const float top = bar.top + pad + float(slot) * (icon + gap) + (measure ? 0.0f : section);
-    return D2D1::RectF(bar.left + pad, top, bar.left + pad + icon, top + icon);
+    const BarLayout b = ToolBarLayout();
+    const float right = float(clientW_) - b.margin - b.pad, step = b.icon + b.gap;
+    const int upper = kBarCount - kToolCount;  // the top part's icons
+    float top = 0;
+    if (i >= kToolCount) {  // the measure tools, then the turn buttons
+        const int slot = i >= kIconCount ? (kIconCount - kToolCount) + (i - kIconCount) : i - kToolCount;
+        top = b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
+    } else {  // the adjust tools
+        const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+        const float upperBottom = b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
+        const float height = 2 * b.pad + float(kToolCount) * b.icon + float(kToolCount - 1) * b.gap;
+        const float lowerTop = std::max(upperBottom + b.section, std::floor(float(clientH_) - status - b.margin - height));
+        top = lowerTop + b.pad + float(i) * step;
+    }
+    return D2D1::RectF(right - b.icon, top, right, top + b.icon);
 }
 
 int App::ToolIconAt(int x, int y) const
 {
     if (!ToolBarShown()) return -1;
-    for (int i = 0; i < kIconCount; ++i) {
+    for (int i = 0; i < kBarCount; ++i) {
         const D2D1_RECT_F r = ToolIconRect(i);
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
     }
     return -1;
 }
 
-// The panel: left of the bar, its bottom level with the bar's; a title row, then the control's square, 40% of the
-// window's shorter side (at most 360 px at 100%), smaller when the window has no room for it.
+// The panel: left of the bar, beside its icon's part: an adjust tool's with its bottom level with the bar's, the
+// region statistics' and the tags' with its top level with the bar's top. A title row, then the control's square,
+// 40% of the window's shorter side (at most 360 px at 100%), smaller when the window has no room for it.
 D2D1_RECT_F App::ToolPanelRect() const
 {
     const float s = DpiScale(), m = std::round(10 * s), pad = std::round(10 * s), title = std::round(24 * s);
     const D2D1_RECT_F bar = ToolBarRect();
     const float right = ToolBarShown() ? bar.left - std::round(6 * s) : bar.right;
+    const bool top = IsMeasure(tool_);
     float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
     side = std::min(side, right - m - 2 * pad);
     side = std::min(side, bar.bottom - m - title - pad);
     side = std::floor(std::max(side, 60.0f));
+    if (top) return D2D1::RectF(right - side - 2 * pad, bar.top, right, bar.top + title + side + pad);
     const float bottom = std::max(bar.bottom, m + title + side + pad);
     return D2D1::RectF(right - side - 2 * pad, bottom - title - side - pad, right, bottom);
 }
@@ -5308,20 +5505,34 @@ void App::DrawToolBar()
     if (!ToolBarShown()) return;
     Hud::ToolBarView v;
     v.bar = ToolBarRect();
-    for (int i = 0; i < kIconCount; ++i) {
+    for (int i = 0; i < kBarCount; ++i) {
         v.icons[i] = ToolIconRect(i);
-        v.dim[i] = !ToolUsable(Tool(i + 1), false);
+        v.dim[i] = i < kIconCount ? !ToolUsable(Tool(i + 1), false) : !image_;
     }
     v.active = tool_ == Tool::None ? -1 : int(tool_) - 1;
     v.hot = toolHot_;
-    if (toolHot_ >= 0 && toolHot_ < kIconCount) {
-        // The label is the menu item's, with its key: "Brightness / Contrast   B".
+    const int fileTurn = FileTurn();
+    const TurnLook& look = Look();
+    v.quarter = look.quarter;
+    v.flipH = look.h;
+    v.flipV = look.v;
+    if (toolHot_ >= 0 && toolHot_ < kBarCount) {
+        // The label is the menu item's, with its key: "Brightness / Contrast   B". The rotate button's says how the
+        // image is turned now: by its file's tag, and by the view (not saved).
+        static const uint32_t kButtons[kButtonCount] = {IDM_ROTATE_CW, IDM_FLIP_H, IDM_FLIP_V};
         const uint32_t id = toolHot_ < kToolCount                  ? IDM_TOOL + 16 * uint32_t(toolHot_)
                             : toolHot_ < kToolCount + kMeasureCount ? IDM_MEASURE + 16 * uint32_t(toolHot_ - kToolCount)
-                                                                    : IDM_TAGS;
+                            : toolHot_ < kIconCount                 ? IDM_TAGS
+                                                                    : kButtons[toolHot_ - kIconCount];
         for (const wchar_t c : keymap_.MenuText(id)) {
             if (c == L'\t') v.tip += L"   ";
             else if (c != L'&') v.tip += c;
+        }
+        if (toolHot_ >= kIconCount) {
+            if (toolHot_ == kIconCount + 1 && look.h) v.tip += L"   \u00B7   flipped";
+            if (toolHot_ == kIconCount + 2 && look.v) v.tip += L"   \u00B7   flipped";
+            if (fileTurn != 1) v.tip += L"   \u00B7   in its tag: " + std::wstring(OrientationText(fileTurn));
+            if (view_.orientation != 1) v.tip += L"   \u00B7   not saved: " + std::wstring(OrientationText(view_.orientation));
         }
     }
     hud_.ToolBar(v);
@@ -6155,11 +6366,11 @@ bool App::TakeShot()
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
-            static const wchar_t kLetters[] = L"bhjuclknd";
+            static const wchar_t kLetters[] = L"bhjuclkndrmv";  // the tools, then (--tool-hover) the turn's buttons
             const wchar_t* p = t.size() == 1 ? wcschr(kLetters, towlower(t[0])) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
-        if (const int t = tool(shot_.tool); t >= 0) tool_ = Tool(t + 1);
+        if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = Tool(t + 1);
         toolHot_ = tool(shot_.toolHover);
         if (shot_.profile[0] >= 0 && IsProfile(tool_)) {  // --profile C,H: the line L or K would put there
             ProfileLine& line = lines_[tool_ == Tool::ProfileV ? 1 : 0];
@@ -6179,6 +6390,7 @@ bool App::TakeShot()
         }
         SaveOptions opt;
         opt.adjustInXmp = shot_.saveXmp;
+        opt.turnInTag = shot_.saveTag;
         if (!shot_.saveAs.empty() && shot_.saveShotAt >= 0) {
             StartSave(shot_.saveAs, 0, SelectionImage(), size, opt);
         } else if (!shot_.saveAs.empty()) {
@@ -7081,7 +7293,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // an icon: its panel opens, or closes when it is open
-            if (msg == WM_LBUTTONDOWN) SetTool(Tool(icon + 1));
+            if (icon >= kIconCount) ToolButton(icon - kIconCount, msg == WM_RBUTTONDOWN);  // a button: it turns the image
+            else if (msg == WM_LBUTTONDOWN) SetTool(Tool(icon + 1));
             return 0;
         }
         if (ToolPress(x, y, msg == WM_RBUTTONDOWN, (wp & MK_SHIFT) != 0)) return 0;  // in the open panel
@@ -7216,10 +7429,19 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_) ToolRelease(false);
         measureDrag_ = false;
         return 0;
+    case WM_RBUTTONDBLCLK:  // a quick second right click on the rotate button: counter-clockwise once more
+        if (const int icon = ToolIconAt(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); icon >= kIconCount && !toolDrag_ && !measureDrag_) {
+            ToolButton(icon - kIconCount, true);
+            return 0;
+        }
+        break;
     case WM_LBUTTONDBLCLK: {
         if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (ToolIconAt(x, y) >= 0) return 0;     // a quick second click on an icon: the first one did it
+        if (const int icon = ToolIconAt(x, y); icon >= 0) {  // a quick second click on an icon: the first one did it,
+            if (icon >= kIconCount) ToolButton(icon - kIconCount, false);  // but a button's turns once more
+            return 0;
+        }
         if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
         if (!(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: a quick second click puts the line too

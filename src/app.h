@@ -67,6 +67,7 @@ struct ShotOptions {
     std::wstring resize, resizeFit;
     uint32_t quality = 0;
     bool saveXmp = false;      // --save-xmp: the --save-as with the colour adjustment kept in its XMP, as Save as offers
+    bool saveTag = false;      // --save-tag: ... and the turn (--orient) in its orientation tag
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno: View > Colour map
@@ -183,6 +184,7 @@ private:
     struct SaveOptions {
         bool adjustInXmp = false;
         bool lossless = false;
+        bool turnInTag = false;  // a turn of the view in the file's orientation tag (a type with one), its pixels not turned
     };
     // A file moved to another drive or copied (F7, F8) is a job of the same kind: title says what it is, finish takes
     // OnSaved's part, and the bar waits showAfter ms (a photo is copied before it would be seen).
@@ -278,6 +280,24 @@ private:
     static constexpr int kToolCount = 5;      // Tone .. Curve: the adjust tools (Adjust menu)
     static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu, its first items)
     static constexpr int kIconCount = kToolCount + kMeasureCount + 1;  // icon i is Tool(i + 1); the last Tag
+    // Then the bar's buttons, which open no panel: rotate (a click clockwise, the right button counter-clockwise),
+    // flip horizontally, flip vertically. Their icons show how the image is turned (TurnLook).
+    static constexpr int kButtonCount = 3;
+    static constexpr int kBarCount = kIconCount + kButtonCount;
+    void ToolButton(int b, bool right);
+    // The image as shown (its file's tag, then the view's turn), as the turn buttons' icons draw it: turned by quarter
+    // quarters clockwise, then flipped across the screen's axes. Each key or button changes its own: R / Shift+R a
+    // quarter (a flip seen turned is the other one, so H and V change places), M H, Shift+M V. Kept while it is the
+    // file shown and the orientation it makes; else (another file, another way there) the plainest: the fewest flips,
+    // then the fewest quarters, H before V.
+    struct TurnLook {
+        int quarter = 0;
+        bool h = false, v = false;
+        std::wstring path;
+    };
+    mutable TurnLook turnLook_;
+    const TurnLook& Look() const;
+    int FileTurn() const;  // the orientation tag of the file shown (already in its pixels as decoded)
     static bool IsMeasure(Tool t) { return t >= Tool::ProfileH; }
     static bool IsProfile(Tool t) { return t == Tool::ProfileH || t == Tool::ProfileV; }
     struct FileAdjust { AdjustSet set; AdjustHistory history; };
@@ -288,10 +308,16 @@ private:
     uint32_t SourceHeight() const { return original_ ? original_->height : image_ ? image_->FullHeight() : 0; }
     bool ToolsShown() const;    // the panels and the regions' outlines can be drawn
     bool ToolBarShown() const;  // and the icons too (Adjust > View adjust tools)
-    D2D1_RECT_F ToolBarRect() const;      // the icon bar, top right (client px)
+    // The bar's sizes (client px): its icons 36 px at 100%, smaller (down to 24) when the window is too short for them.
+    struct BarLayout {
+        float icon, gap, pad, section, margin;
+    };
+    BarLayout ToolBarLayout() const;
+    D2D1_RECT_F ToolBarRect() const;      // the icon bar's column at the right: its top part's top to its bottom part's bottom
+
     D2D1_RECT_F ToolIconRect(int i) const;
-    int ToolIconAt(int x, int y) const;   // the icon under (x, y): 0..kToolCount-1, -1 none
-    D2D1_RECT_F ToolPanelRect() const;    // the open tool's panel, just left of the bar: its title, then the control
+    int ToolIconAt(int x, int y) const;   // the icon under (x, y): 0..kBarCount-1 (kIconCount.. the buttons), -1 none
+    D2D1_RECT_F ToolPanelRect() const;    // the open tool's panel, just left of its icon's part: its title, then the control
     RECT ToolControlRect() const;         // the control's square (the hexagon and the circle fill it)
     bool InToolPanel(int x, int y) const;
     void SetTool(Tool t);                 // t open: closes it; another: in its place
@@ -415,8 +441,8 @@ private:
     void SetRating(int stars);                             // of the file on screen (0: none)
     // Save (Ctrl+S) of an adjustment of the whole image, the file neither cropped nor turned: kept in the XMP
     // instead of the pixels (an empty one: removed from it). XmpCanHold: it can be (XmpKeepable: and it is another
-    // than the one the XMP has).
-    bool XmpCanHold() const;
+    // than the one the XMP has); turnAside: a turn of the view is no hindrance (it goes into the file with it).
+    bool XmpCanHold(bool turnAside = false) const;
     bool XmpKeepable() const;
     void KeepAdjustInXmp();
     int StarAt(int x, int y) const;                        // the info panel's star under (x, y): 1..5, 0 none

@@ -17,7 +17,7 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
 - Adjust panels on an icon bar at the lower right (Adjust > View adjust tools hides it; the keys and the menu still open them), click-and-drag: brightness / contrast (`B`), highlights / shadows (`H`), RGB balance on a hexagon (`J`), hue / saturation on a colour wheel (`U`), curves over a GPU histogram (`C`) and auto colour (`T`), computed on the GPU and kept apart from the pixels until saved; AVX2 + multi-threaded CPU fallbacks when no GPU is used. Shift while dragging keeps a panel to one axis
-- Measure icons above them: a line profile along a row (`L`) or a column (`K`) with a band as wide as you drag, and region statistics with an exact histogram (`N`), min, max, mean and sd computed on all CPU cores
+- Measure icons at the top right: a line profile along a row (`L`) or a column (`K`) with a band as wide as you drag, and region statistics with an exact histogram (`N`), min, max, mean and sd computed on all CPU cores
 - `Q` opens the image in your editor (Photoshop, GIMP …), set once in `Deneb.ini`
 - Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …
 
@@ -49,7 +49,7 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Perfo
 - **ROI copy, crop and save**: a 16-bit PNG on the clipboard, lossless HTJ2K, and a lossless JPEG crop that is never encoded again; the ICC profile, HDR colour and EXIF are kept.
 - **Save as in one small dialog, as Rename's**: the name, the type, the JPEG / WebP quality, the adjustment in the pixels or kept in the XMP, and for Save resized as the size: `800,600` cropped to fill, stretched or fitted inside, `800` on the long side or `50%`; the last ten sizes are remembered. `Ctrl+E` shows the file in Explorer.
 - **XMP: stars, point tags and adjustments kept aside**: `Ctrl+1…5` rates a file (Explorer shows it too), `D` pins labelled tags on small spots of a large image (`F3` goes from one to the next), and an adjustment of the whole image can be kept in the XMP with the pixels untouched (by Save, or in a new file by Save as). Written inside JPEG, PNG, WebP and TIFF without re-encoding, beside other formats; the info panel shows the XMP after the EXIF.
-- **Rotate and flip**: the view turns instantly at any size, pixel values stay upright, and a JPEG is saved turned without re-encoding.
+- **Rotate and flip**: the view turns instantly at any size, pixel values stay upright; from the keys or buttons at the top right, whose icons turn and flip as the image does. Saved in the file's orientation tag (JPEG, PNG, WebP, TIFF: the pixels as they are, a JPEG not encoded again) or into the pixels, as you choose.
 - **Colour maps**: viridis or inferno over a gray image (8 to 16-bit, float) or one channel, in the shader, with 12/16-bit steps kept apart. A colour bar at the left edge sets a clipping warning with a click, to the unit by dragging.
 - **Explorer thumbnails** for `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …
 - **Explorer badge** on image files, in every view (small icons and Details too): the info sign (a black **i** on a white disc) for a photo's EXIF, with a white **+** beside it when its XMP has point tags. The installer offers it (Windows asks for administrator rights once); Config > Explorer badge turns it on or off.

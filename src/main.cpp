@@ -216,6 +216,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--resize") { shot.resize = next(); continue; }
         if (a == L"--resize-fit") { shot.resizeFit = next(); continue; }
         if (a == L"--save-xmp") { shot.saveXmp = true; continue; }
+        if (a == L"--save-tag") { shot.saveTag = true; continue; }
         if (a == L"--quality") { shot.quality = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--page") { shot.page = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--orient") { shot.orient = _wtoi(next().c_str()); continue; }

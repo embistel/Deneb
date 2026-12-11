@@ -131,6 +131,22 @@ bool TiffWriteXmp(const std::wstring& path, const std::string& packet, std::stri
     });
 }
 
+bool TiffSetOrientation(const std::wstring& path, int o, std::string& err)
+{
+    SetTiffHandlers();
+    t_tiffError.clear();
+    TIFF* tif = TIFFOpenW(path.c_str(), "r+");
+    if (!tif) {
+        err = t_tiffError.empty() ? "TIFF: cannot open the file for writing" : t_tiffError;
+        return false;
+    }
+    bool ok = TIFFSetField(tif, TIFFTAG_ORIENTATION, uint16_t(o)) == 1;
+    ok = ok && TIFFRewriteDirectory(tif) == 1;
+    TIFFClose(tif);
+    if (!ok) err = t_tiffError.empty() ? "TIFF: cannot write the directory" : t_tiffError;
+    return ok;
+}
+
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
     return DecodeTiffPage(data, size, 0, out, err);
@@ -161,6 +177,11 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &comp);
     if (!TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photo)) photo = spp >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK;
     if (!w || !ht) { err = "TIFF: no image size"; return false; }
+    // The orientation tag (as EXIF's, which copies it): the pixels are read as stored, then turned (libtiff's RGBA
+    // reader would flip them, but not turn them a quarter).
+    uint16_t orient = ORIENTATION_TOPLEFT;
+    TIFFGetFieldDefaulted(tif, TIFFTAG_ORIENTATION, &orient);
+    if (orient < 1 || orient > 8) orient = ORIENTATION_TOPLEFT;
 
     if (photo == PHOTOMETRIC_YCBCR && comp == COMPRESSION_JPEG) {
         TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
@@ -283,7 +304,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     } else {
         // Generic path: libtiff converts to 8-bit RGBA (handles palette, CMYK, YCbCr, 1/2/4-bit, ...).
         out.Allocate(w, ht, 4, PixelType::U8, 8);
-        if (!TIFFReadRGBAImageOriented(tif, w, ht, reinterpret_cast<uint32_t*>(out.pixels.data()), ORIENTATION_TOPLEFT, 0)) {
+        if (!TIFFReadRGBAImageOriented(tif, w, ht, reinterpret_cast<uint32_t*>(out.pixels.data()), orient, 0)) {
             err = t_tiffError.empty() ? "TIFF: unsupported layout" : t_tiffError;
             return false;
         }
@@ -293,6 +314,10 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         out.srcChannels = extra ? 4 : 3;
         if (photo == PHOTOMETRIC_PALETTE || photo == PHOTOMETRIC_MINISBLACK || photo == PHOTOMETRIC_MINISWHITE) CollapseGrayRGB(out);
         out.decoder = "libtiff (RGBA)";
+    }
+    if (orient != ORIENTATION_TOPLEFT) {
+        ApplyOrientation(out, orient);
+        out.orientation = orient;
     }
     static const char* kComp[] = {"", "none", "CCITT RLE", "CCITT G3", "CCITT G4", "LZW", "OJPEG", "JPEG"};
     std::string cname = comp < 8 ? kComp[comp] : comp == COMPRESSION_ADOBE_DEFLATE || comp == COMPRESSION_DEFLATE ? "deflate"

@@ -398,6 +398,7 @@ bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string
     jpeg_destroy_decompress(&ci);  // the rest of the file is the full decode's business
     const int o = ExifOrientation(data, size);
     ApplyOrientation(out, o);
+    out.orientation = o;
     if (o >= 5) std::swap(out.fullWidth, out.fullHeight);
     out.format = "JPEG";
     out.decoder = "libjpeg-turbo (DC preview)";
@@ -438,7 +439,8 @@ bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, I
                 out.format = "JPEG";
                 out.decoder = "libjpeg-turbo";
                 out.details = "1/" + std::to_string(factor.denom) + " scale";
-                ApplyOrientation(out, ExifOrientation(data, size));
+                out.orientation = ExifOrientation(data, size);
+                ApplyOrientation(out, out.orientation);
             } else {
                 err = std::string("JPEG: ") + tj3GetErrorStr(tj);
             }
@@ -490,7 +492,8 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
             out.format = lossless ? "JPEG (lossless)" : prec > 8 ? "JPEG (12-bit)" : "JPEG";
             out.decoder = "libjpeg-turbo";
             if (cmyk) out.details = "CMYK";
-            ApplyOrientation(out, ExifOrientation(data, size));
+            out.orientation = ExifOrientation(data, size);
+            ApplyOrientation(out, out.orientation);
         } else if (!strips) {
             err = std::string("JPEG: ") + tj3GetErrorStr(tj);
         }

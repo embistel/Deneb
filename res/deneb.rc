@@ -32,10 +32,10 @@ END
 // File > Save as (Ctrl+Shift+S) and Save resized as (Ctrl+Shift+R): kSaveDialog and its controls in src/app.cpp. Parts
 // one under the other, between rules: at the top, as in F7's, an icon and beside it the file's name, the size of what
 // is saved and the folder (it goes in the folder of the file on screen), a line each; the file name (as Rename asks
-// it); the size, for Save resized as (its box, the options for another aspect ratio, a picture of
-// what the size makes and its note); where a colour adjustment goes, when there is one; the type and its quality, and
-// a line on what is written; Save and Cancel. The parts not wanted are hidden and those under them go up.
-104 DIALOGEX 0, 0, 330, 302
+// it); the size, for Save resized as (its box, the options for another aspect ratio, a picture of what the size makes
+// and its note); where a turn of the view goes (the orientation tag or the pixels) and where a colour adjustment goes,
+// when there are; the type and its quality, and a line on what is written; Save and Cancel. The parts not wanted are hidden and those under them go up.
+104 DIALOGEX 0, 0, 330, 347
 STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Save as"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -57,26 +57,31 @@ BEGIN
     CONTROL "", 1011, "Static", SS_OWNERDRAW, 80, 109, 243, 48
     LTEXT "", 1006, 80, 159, 243, 18, SS_NOPREFIX
     CONTROL "", 1032, "Static", SS_ETCHEDHORZ, 7, 182, 316, 1
-    LTEXT "Colour adjustment:", 1025, 7, 192, 70, 9
-    AUTORADIOBUTTON "Keep in the &XMP", 1027, 80, 191, 76, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "Apply to the &pixels", 1026, 160, 191, 90, 10
-    LTEXT "", 1033, 80, 204, 243, 18, SS_NOPREFIX
-    CONTROL "", 1034, "Static", SS_ETCHEDHORZ, 7, 227, 316, 1
-    LTEXT "F&ormat:", 1021, 7, 239, 70, 9
-    COMBOBOX 1022, 80, 237, 76, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    RTEXT "&Quality:", 1023, 160, 239, 34, 9
-    COMBOBOX 1024, 198, 237, 60, 150, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT "", 1029, 80, 254, 243, 18, SS_NOPREFIX
-    CONTROL "", 1035, "Static", SS_ETCHEDHORZ, 7, 275, 316, 1
-    DEFPUSHBUTTON "&Save", IDOK, 219, 281, 50, 14
-    PUSHBUTTON "Cancel", IDCANCEL, 273, 281, 50, 14
+    LTEXT "Rotation / flip:", 1042, 7, 192, 70, 9
+    AUTORADIOBUTTON "Keep in the orientation ta&g", 1043, 80, 191, 112, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "T&urn the pixels", 1044, 196, 191, 80, 10
+    LTEXT "", 1045, 80, 204, 243, 18, SS_NOPREFIX
+    CONTROL "", 1046, "Static", SS_ETCHEDHORZ, 7, 227, 316, 1
+    LTEXT "Colour adjustment:", 1025, 7, 237, 70, 9
+    AUTORADIOBUTTON "Keep in the &XMP", 1027, 80, 236, 76, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Apply to the &pixels", 1026, 160, 236, 90, 10
+    LTEXT "", 1033, 80, 249, 243, 18, SS_NOPREFIX
+    CONTROL "", 1034, "Static", SS_ETCHEDHORZ, 7, 272, 316, 1
+    LTEXT "F&ormat:", 1021, 7, 284, 70, 9
+    COMBOBOX 1022, 80, 282, 76, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    RTEXT "&Quality:", 1023, 160, 284, 34, 9
+    COMBOBOX 1024, 198, 282, 60, 150, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "", 1029, 80, 299, 243, 18, SS_NOPREFIX
+    CONTROL "", 1035, "Static", SS_ETCHEDHORZ, 7, 320, 316, 1
+    DEFPUSHBUTTON "&Save", IDOK, 219, 326, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 273, 326, 50, 14
 END
 
 // File > Save (Ctrl+S): kSaveOverDialog and its controls in src/app.cpp. As Save as's: the top (the icon, the file's
-// name, size and folder), then the question with what was done to the image, where a colour adjustment goes when there
-// is one, and OK / Cancel (Cancel the default while pixels would be written). The texts are made as high as their
+// name, size and folder), then the question with what was done to the image, where a turn and a colour adjustment go
+// when there are, and OK / Cancel (Cancel the default while pixels would be written). The texts are made as high as their
 // lines, and the parts not wanted hidden.
-105 DIALOGEX 0, 0, 330, 165
+105 DIALOGEX 0, 0, 330, 201
 STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Save"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -88,14 +93,19 @@ BEGIN
     CONTROL "", 1038, "Static", SS_ETCHEDHORZ, 7, 41, 316, 1
     LTEXT "", 1040, 7, 49, 316, 9, SS_NOPREFIX
     LTEXT "", 1041, 7, 61, 316, 18, SS_NOPREFIX
-    CONTROL "", 1034, "Static", SS_ETCHEDHORZ, 7, 84, 316, 1
-    LTEXT "Colour adjustment:", 1025, 7, 94, 70, 9
-    AUTORADIOBUTTON "Keep in the &XMP", 1027, 80, 93, 76, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "Apply to the &pixels", 1026, 160, 93, 90, 10
-    LTEXT "", 1033, 80, 106, 243, 27, SS_NOPREFIX
-    CONTROL "", 1035, "Static", SS_ETCHEDHORZ, 7, 138, 316, 1
-    DEFPUSHBUTTON "OK", IDOK, 219, 144, 50, 14
-    PUSHBUTTON "Cancel", IDCANCEL, 273, 144, 50, 14
+    CONTROL "", 1046, "Static", SS_ETCHEDHORZ, 7, 84, 316, 1
+    LTEXT "Rotation / flip:", 1042, 7, 94, 70, 9
+    AUTORADIOBUTTON "Keep in the orientation ta&g", 1043, 80, 93, 112, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "T&urn the pixels", 1044, 196, 93, 80, 10
+    LTEXT "", 1045, 80, 106, 243, 18, SS_NOPREFIX
+    CONTROL "", 1034, "Static", SS_ETCHEDHORZ, 7, 129, 316, 1
+    LTEXT "Colour adjustment:", 1025, 7, 139, 70, 9
+    AUTORADIOBUTTON "Keep in the &XMP", 1027, 80, 138, 76, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Apply to the &pixels", 1026, 160, 138, 90, 10
+    LTEXT "", 1033, 80, 151, 243, 18, SS_NOPREFIX
+    CONTROL "", 1035, "Static", SS_ETCHEDHORZ, 7, 174, 316, 1
+    DEFPUSHBUTTON "OK", IDOK, 219, 180, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 273, 180, 50, 14
 END
 
 VS_VERSION_INFO VERSIONINFO

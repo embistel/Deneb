@@ -77,7 +77,9 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
     // Chunks before the image data (libspng 0.7 does not expose these):
     //  acTL  animated PNG: only the default image was decoded; say so (callers that must not lose data check it)
     //  cICP  CICP colour (PQ/HLG/BT.2020), cLLi / mDCv  content light level / mastering display peak
+    //  eXIf  its orientation tag, followed as a JPEG's is (a still image: an animation's frames are not turned)
     float masteringPeak = 0;
+    int orientation = 1;
     for (size_t p = 8; p + 8 <= size;) {
         const uint32_t len = ReadBE32(data + p);
         const uint8_t* type = data + p + 4;
@@ -97,10 +99,17 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
             out.color.peakNits = ReadBE32(body) / 10000.0f;
         } else if (!std::memcmp(type, "mDCv", 4) && len == 24) {
             masteringPeak = ReadBE32(body + 16) / 10000.0f;
+        } else if (!std::memcmp(type, "eXIf", 4)) {
+            Buffer exif;
+            if (TakeExif(body, len, exif)) orientation = ExifTiffOrientation(exif.data(), exif.size());
         }
         p += size_t(len) + 12;
     }
     if (out.color.peakNits <= 0 && masteringPeak > 0) out.color.peakNits = masteringPeak;
+    if (orientation != 1 && !out.animated) {
+        ApplyOrientation(out, orientation);
+        out.orientation = orientation;
+    }
     out.format = "PNG";
     out.decoder = "libspng";
     return true;

@@ -49,11 +49,15 @@ public:
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
     // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J, U). Icons 0..4 are the
     // adjust tools (B H J U C), 5..7 the measure tools (L K N), 8 the point tags (D).
-    static constexpr int kIcons = 9;
+    static constexpr int kIcons = 12;
     struct ToolBarView {
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
         int active = -1, hot = -1;
+        // The turn buttons' state, the image as shown (its file's tag, then the view): turned by quarter quarters
+        // clockwise, then flipped across the screen's axes.
+        int quarter = 0;
+        bool flipH = false, flipV = false;
         std::wstring tip;
     };
     void ToolBar(const ToolBarView& v);
@@ -165,7 +169,9 @@ private:
     void Text(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
               DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour);
     void Handle(float x, float y);       // the handle of a control: a white ring
-    void Icon(int i, const D2D1_RECT_F& box, float alpha);  // the icon of tool i (0 B .. 4 C) in its square
+    // The icon of tool i (0 B .. 4 C, 5 .. 8 the measure tools and the tags) or button (9 rotate, 10 and 11 flip) in its
+    // square; state: the rotate button's quarters, a flip button's flip.
+    void Icon(int i, const D2D1_RECT_F& box, float alpha, int state = 0);
 
     Renderer* renderer_ = nullptr;
     bool ready_ = false;
@@ -183,6 +189,7 @@ private:
     ComPtr<IDWriteInlineObject> ellipsis_;
     ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
     ComPtr<ID2D1StrokeStyle> dash_;
+    ComPtr<ID2D1StrokeStyle> round_;  // round caps and joins: an outline drawn as with a pen
     std::vector<D2D1_RECT_F> stars_;
     D2D1_COLOR_F Shade(const D2D1_COLOR_F& c) const;  // c as SetBrush draws it (dimmed; on an HDR swap chain, linear)
     // The stars of layout (text: what it lays out) in gold and gray, a little larger than the text, and a label's

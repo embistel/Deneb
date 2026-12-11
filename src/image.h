@@ -60,6 +60,9 @@ struct Image {
     uint64_t fileBytes = 0;
     bool animated = false;      // more frames follow (only frame 1 is decoded here; see codec/anim.h)
     uint32_t frameCount = 0;    // frames in the animation, 0 when not known from the header
+    // The orientation tag of its file (EXIF-style 1..8: JPEG, PNG and WebP's EXIF, TIFF's own tag), already applied
+    // to the pixels: 1 when it has none (or the decoder turns the pixels by other means, as HEIF does).
+    int orientation = 1;
     uint32_t page = 0;          // multi-page file (TIFF): this page, 0-based
     uint32_t pageCount = 0;     // pages in the file (0 or 1: a single page)
     // The file's XMP packet as it was when it was read (xmp.h): in it, or in its sidecar (xmpSidecar); xmpRead

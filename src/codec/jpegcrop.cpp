@@ -1152,4 +1152,82 @@ void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h)
     if (!PatchExifTiff(exif.data(), exif.size(), w, h, true)) exif.Clear();
 }
 
+int ExifTiffOrientation(const uint8_t* t, size_t n)
+{
+    if (n < 8 || !((t[0] == 'I' && t[1] == 'I') || (t[0] == 'M' && t[1] == 'M'))) return 1;
+    const TiffView tv{const_cast<uint8_t*>(t), n, t[0] == 'I'};
+    if (tv.R16(2) != 42) return 1;
+    const size_t e = tv.Find(tv.R32(4), 0x0112);
+    if (!e || e + 12 > n) return 1;
+    const int o = tv.R16(e + 8);
+    return o >= 1 && o <= 8 ? o : 1;
+}
+
+// As SetJpegOrientation does inside its segment: the value in place, or IFD0 again at the end with the tag added.
+bool SetExifTiffOrientation(Buffer& tiff, int o)
+{
+    if (tiff.empty()) {
+        static const uint8_t kAlone[26] = {'I', 'I', 0x2A, 0, 8, 0, 0, 0,                 // TIFF header, IFD0 at 8
+                                           1, 0,                                         // one entry:
+                                           0x12, 0x01, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0,     // orientation, SHORT, 1, the value
+                                           0, 0, 0, 0};                                  // no next IFD
+        tiff.Resize(sizeof(kAlone));
+        std::memcpy(tiff.data(), kAlone, sizeof(kAlone));
+        tiff.data()[18] = uint8_t(o);
+        return true;
+    }
+    uint8_t* t = tiff.data();
+    const size_t size = tiff.size();
+    if (size < 8 || !((t[0] == 'I' && t[1] == 'I') || (t[0] == 'M' && t[1] == 'M'))) return false;
+    const TiffView tv{t, size, t[0] == 'I'};
+    const uint32_t ifd0 = tv.R32(4);
+    if (tv.R16(2) != 42 || ifd0 + 2 > size || ifd0 + 2 + size_t(tv.R16(ifd0)) * 12 + 4 > size) return false;
+    const auto entry = [&](const TiffView& v, size_t e) {
+        v.W16(e, 0x0112);
+        v.W16(e + 2, 3);  // SHORT
+        v.W32(e + 4, 1);
+        v.W32(e + 8, 0);
+        v.W16(e + 8, uint16_t(o));
+    };
+    if (const size_t e = tv.Find(ifd0, 0x0112)) {
+        entry(tv, e);
+        return true;
+    }
+    const uint16_t count = tv.R16(ifd0);
+    if (count == 0xFFFF) return false;
+    const size_t pad = size & 1, at = size + pad;  // IFDs start on a word
+    const size_t grown = pad + 2 + (size_t(count) + 1) * 12 + 4;
+    Buffer out(size + grown);
+    uint8_t* nt = out.data();
+    std::memcpy(nt, t, size);
+    if (pad) nt[size] = 0;
+    const TiffView nv{nt, size + grown, tv.le};
+    nv.W16(at, uint16_t(count + 1));
+    size_t w = at + 2;
+    bool placed = false;
+    for (uint16_t i = 0; i < count; ++i) {
+        const size_t e = ifd0 + 2 + size_t(i) * 12;
+        if (!placed && tv.R16(e) > 0x0112) {
+            entry(nv, w);
+            w += 12;
+            placed = true;
+        }
+        std::memcpy(nt + w, t + e, 12);
+        w += 12;
+    }
+    if (!placed) {
+        entry(nv, w);
+        w += 12;
+    }
+    std::memcpy(nt + w, t + ifd0 + 2 + size_t(count) * 12, 4);  // the next IFD, as it was
+    nv.W32(4, uint32_t(at));
+    tiff = std::move(out);
+    return true;
+}
+
+bool SetJpegOrientationTag(Buffer& jpeg, int o, std::string& err)
+{
+    return Orientation(jpeg.data(), jpeg.size()) == o || SetJpegOrientation(jpeg, o, err);
+}
+
 } // namespace deneb

@@ -32,6 +32,9 @@ bool Hud::Init(Renderer& r, float dpiScale)
     factory_->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
                                     D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f),
         dashes, 2, &dash_);
+    factory_->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                    D2D1_LINE_JOIN_ROUND),
+        nullptr, 0, &round_);
     r.onBeforeResize = [this] { ReleaseTarget(); };
     r.onAfterResize = [this] { BindTarget(); };
     BindTarget();
@@ -728,7 +731,9 @@ D2D1_POINT_2F Around(float cx, float cy, float r, float deg)  // deg clockwise f
 }
 }  // namespace
 
-void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha)
+// The icons are white, as the glyphs of a menu: colour only where it is what the tool is about (RGB's three dots, the
+// hue ring), and those inside a white circle, so they keep the look of the others.
+void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
 {
     const float s = scale_;
     const float cx = (box.left + box.right) * 0.5f, cy = (box.top + box.bottom) * 0.5f, r = (box.right - box.left) * 0.34f;
@@ -760,26 +765,29 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha)
         }
         break;
     }
-    case 2: {  // RGB: a red, a green and a blue dot, as on the hexagon (red at the top, green right, blue left)
+    case 2: {  // RGB: a red, a green and a blue dot, as on the hexagon (red at the top, green right, blue left), in a circle
+        Pen(ink);
+        Ring(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.98f, r * 0.98f), 1.6f * s);
         static const D2D1_COLOR_F kDot[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f), D2D1::ColorF(0.3f, 0.95f, 0.35f), D2D1::ColorF(0.35f, 0.55f, 1.0f)};
         for (int k = 0; k < 3; ++k) {
             Pen(D2D1::ColorF(kDot[k].r, kDot[k].g, kDot[k].b, alpha));
-            const D2D1_POINT_2F p = Around(cx, cy + r * 0.12f, r * 0.55f, 120.0f * k);
-            Disc(p, r * 0.38f, r * 0.38f);
+            const D2D1_POINT_2F p = Around(cx, cy, r * 0.4f, 120.0f * k);
+            Disc(p, r * 0.32f, r * 0.32f);
         }
         break;
     }
-    case 3:  // hue / saturation: a ring of the hues
+    case 3:  // hue / saturation: a ring of the hues in a circle
+        Pen(ink);
+        Ring(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.98f, r * 0.98f), 1.6f * s);
         if (glow_) {
-            Pen(ink);
-            Ring(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.82f, r * 0.82f), 3.6f * s);
+            Ring(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.6f, r * 0.6f), 3.4f * s);
             break;
         }
         for (int k = 0; k < 24; ++k) {
             float c[3];
             HueRgb(15.0f * k, c);
             SetBrush(D2D1::ColorF(c[0], c[1], c[2], alpha));
-            dc_->DrawLine(Around(cx, cy, r * 0.82f, 15.0f * k - 8.0f), Around(cx, cy, r * 0.82f, 15.0f * k + 8.0f), brush_.Get(), 3.6f * s);
+            dc_->DrawLine(Around(cx, cy, r * 0.6f, 15.0f * k - 8.0f), Around(cx, cy, r * 0.6f, 15.0f * k + 8.0f), brush_.Get(), 3.4f * s);
         }
         break;
     case 5:    // horizontal profile: a jagged graph over the line it is of
@@ -788,7 +796,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha)
         const auto at = [&](float u, float w) {  // u along the line (-1..1), w across it (-1 top / left .. 1)
             return up ? D2D1::Point2F(cx + w * r, cy + u * r) : D2D1::Point2F(cx + u * r, cy + w * r);
         };
-        Pen(D2D1::ColorF(0.45f, 0.85f, 1.0f, alpha));
+        Pen(D2D1::ColorF(1, 1, 1, alpha * 0.7f));
         Line(at(-1.05f, 0.72f), at(1.05f, 0.72f), 1.6f * s);
         static const float kGraph[7][2] = {{-1, 0.25f}, {-0.62f, -0.05f}, {-0.3f, 0.3f}, {0, -0.75f}, {0.3f, 0.12f}, {0.62f, -0.28f}, {1, 0.18f}};
         std::vector<D2D1_POINT_2F> pts;
@@ -798,7 +806,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha)
         break;
     }
     case 7: {  // region statistics: histogram bars in a dashed frame
-        Pen(D2D1::ColorF(1.0f, 0.85f, 0.2f, alpha));
+        Pen(D2D1::ColorF(1, 1, 1, alpha * 0.7f));
         dc_->DrawRectangle(D2D1::RectF(cx - r, cy - r, cx + r, cy + r), brush_.Get(), W(1.3f * s), glow_ ? nullptr : dash_.Get());
         static const float kBars[4] = {0.35f, 0.9f, 0.6f, 0.25f};
         const float bw = r * 0.34f, base = cy + r * 0.72f;
@@ -810,13 +818,83 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha)
         }
         break;
     }
-    case 8: {  // point tags: the marker, a line of text over a triangle pointing down at a spot
-        Pen(D2D1::ColorF(1.0f, 0.68f, 0.12f, alpha));
-        Line(D2D1::Point2F(cx - r * 0.85f, cy - r * 0.62f), D2D1::Point2F(cx + r * 0.85f, cy - r * 0.62f), 2.0f * s);
-        Line(D2D1::Point2F(cx - r * 0.5f, cy - r * 0.12f), D2D1::Point2F(cx + r * 0.5f, cy - r * 0.12f), 2.0f * s);
-        if (const ComPtr<ID2D1PathGeometry> t = Triangle(D2D1::Point2F(cx - r * 0.42f, cy + r * 0.3f), D2D1::Point2F(cx, cy + r * 0.95f),
-                                                        D2D1::Point2F(cx + r * 0.42f, cy + r * 0.3f)))
-            Fill(t.Get());
+    case 8: {  // point tags: a tag, its point to the upper left and a hole by it
+        // Along the tag u (-1 the point .. 1 its end), across it v; turned 45 degrees and moved so that it is centred.
+        const float k = r * 0.98f, shift = 0.205f * k;
+        const auto at = [&](float u, float v) {
+            const float d = 0.70710678f;
+            return D2D1::Point2F(cx - shift + k * d * (u - v), cy - shift + k * d * (u + v));
+        };
+        const D2D1_POINT_2F outline[5] = {at(-1, 0), at(-0.42f, -0.58f), at(1, -0.58f), at(1, 0.58f), at(-0.42f, 0.58f)};
+        ComPtr<ID2D1PathGeometry> path;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(factory_->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) break;
+        sink->BeginFigure(outline[0], D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddLines(outline + 1, 4);
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (FAILED(sink->Close())) break;
+        Pen(ink);
+        dc_->DrawGeometry(path.Get(), brush_.Get(), W(2.0f * s), round_.Get());
+        Disc(at(-0.36f, 0), k * 0.17f, k * 0.17f);
+        break;
+    }
+    case 9: {  // rotate: a picture (a frame, the sun, hills) and a clockwise arrow round its corner, all turned by state quarters
+        D2D1_MATRIX_3X2_F keep;
+        dc_->GetTransform(&keep);
+        dc_->SetTransform(D2D1::Matrix3x2F::Rotation(90.0f * float(state & 3), D2D1::Point2F(cx, cy)) * keep);
+        const auto put = [&](float x, float y) {  // x right, y down, -1..1; left of the arrow, a little lower
+            return D2D1::Point2F(cx - r * 0.12f + x * r * 0.92f, cy + r * 0.12f + y * r * 0.92f);
+        };
+        Pen(ink);
+        dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(put(-0.8f, 0).x, put(0, -0.6f).y, put(0.8f, 0).x, put(0, 0.6f).y), 1.5f * s, 1.5f * s),
+                                  brush_.Get(), W(1.6f * s));
+        Disc(put(-0.4f, -0.22f), r * 0.13f, r * 0.13f);
+        const float hills[5][2] = {{-0.62f, 0.42f}, {-0.2f, -0.02f}, {0.08f, 0.24f}, {0.32f, 0.04f}, {0.62f, 0.42f}};
+        std::vector<D2D1_POINT_2F> pts;
+        for (const auto& h : hills) pts.push_back(put(h[0], h[1]));
+        Polyline(pts, 1.6f * s);
+        // The arrow: a quarter of a circle at the upper right, outside the picture's corners.
+        const float R = r * 1.12f, from = 16.0f, to = 66.0f;
+        ComPtr<ID2D1PathGeometry> arc;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory_->CreatePathGeometry(&arc)) && SUCCEEDED(arc->Open(&sink))) {
+            sink->BeginFigure(Around(cx, cy, R, from), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddArc(D2D1::ArcSegment(Around(cx, cy, R, to), D2D1::SizeF(R, R), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(arc.Get(), brush_.Get(), W(1.6f * s), round_.Get());
+        }
+        const float turn = to * 3.14159265f / 180.0f;
+        const D2D1_POINT_2F end = Around(cx, cy, R, to);
+        const float tx = std::cos(turn), ty = std::sin(turn), nx = std::sin(turn), ny = -std::cos(turn);  // along, outwards
+        const float h = r * 0.34f, w = r * 0.26f;
+        if (const ComPtr<ID2D1PathGeometry> head = Triangle(D2D1::Point2F(end.x + tx * h, end.y + ty * h),
+                                                            D2D1::Point2F(end.x + nx * w, end.y + ny * w),
+                                                            D2D1::Point2F(end.x - nx * w, end.y - ny * w)))
+            Fill(head.Get());
+        dc_->SetTransform(keep);
+        break;
+    }
+    case 10:    // flip horizontally: a solid triangle and its outline mirrored across an upright dashed line, the solid
+    case 11: {  // one at the left (flip vertically: lying, at the top); state on, flipped: on the other side
+        const bool down = i == 11;
+        const float side = state ? -1.0f : 1.0f;
+        const auto at = [&](float u, float w) {
+            u *= side;
+            return down ? D2D1::Point2F(cx + w * r, cy + u * r) : D2D1::Point2F(cx + u * r, cy + w * r);
+        };
+        Pen(ink);
+        if (const ComPtr<ID2D1PathGeometry> t = Triangle(at(-0.2f, -0.78f), at(-0.2f, 0.78f), at(-0.98f, 0.78f))) Fill(t.Get());
+        ComPtr<ID2D1PathGeometry> path;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory_->CreatePathGeometry(&path)) && SUCCEEDED(path->Open(&sink))) {
+            sink->BeginFigure(at(0.2f, -0.78f), D2D1_FIGURE_BEGIN_HOLLOW);
+            const D2D1_POINT_2F rest[2] = {at(0.2f, 0.78f), at(0.98f, 0.78f)};
+            sink->AddLines(rest, 2);
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(path.Get(), brush_.Get(), W(1.6f * s), round_.Get());
+        }
+        Pen(D2D1::ColorF(1, 1, 1, alpha * 0.7f));
+        Line(at(0, -1.05f), at(0, 1.05f), 1.3f * s, dash_.Get());
         break;
     }
     default: {  // curves: an S in a frame
@@ -854,7 +932,7 @@ void Hud::ToolBar(const ToolBarView& v)
                 dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + 1.0f, b.top + 1.0f, b.right - 1.0f, b.bottom - 1.0f), 6 * s, 6 * s),
                     brush_.Get(), W(1.5f * s));
             }
-            Icon(i, b, lit ? 1.0f : 0.92f);
+            Icon(i, b, lit ? 1.0f : 0.92f, i == 9 ? v.quarter : i == 10 ? int(v.flipH) : i == 11 ? int(v.flipV) : 0);
             dim_ = keep;
         }
         if (v.hot >= 0 && v.hot < kIcons && !v.tip.empty()) {  // the label, to the left of the icon

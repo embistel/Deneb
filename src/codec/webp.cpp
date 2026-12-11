@@ -23,6 +23,11 @@ bool DecodeWebp(const uint8_t* data, size_t size, Image& out, std::string& err)
         out.Allocate(uint32_t(f.width), uint32_t(f.height), f.has_alpha ? 4 : 3, PixelType::U8, 8);
         if (!WebPDecodeRGBAInto(data, size, out.pixels.data(), out.TotalBytes(), int(out.RowBytes()))) { err = "WebP: decode failed"; return false; }
         out.details = f.format == 2 ? "lossless" : f.format == 1 ? "lossy" : "mixed";
+        // Its EXIF chunk's orientation tag, followed as a JPEG's is.
+        if (const int o = WebpOrientation(data, size); o != 1) {
+            ApplyOrientation(out, o);
+            out.orientation = o;
+        }
     } else {
         // Frame 1 on the canvas (it may cover only part of it): what WebPAnimDecoder shows first, decoded directly.
         WebPData wd{data, size};
