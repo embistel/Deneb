@@ -2363,6 +2363,22 @@ void LayOutFolderDialog(HWND dlg, FolderAsk& ask)
     if (field > 0) SendMessageW(combo, CB_SETITEMHEIGHT, WPARAM(-1), LPARAM(field + (want - (r.bottom - r.top))));
     GetWindowRect(combo, &r);
     const int h = r.bottom - r.top, bottom = rowY + h;
+    // The edit in the box stays at the top of the taller field (an edit draws its line at its top): it goes to the
+    // middle, one line high.
+    COMBOBOXINFO cbi{sizeof(cbi)};
+    if (GetComboBoxInfo(combo, &cbi) && cbi.hwndItem) {
+        TEXTMETRICW tm{};
+        if (HDC dc = GetDC(cbi.hwndItem)) {
+            const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(cbi.hwndItem, WM_GETFONT, 0, 0)));
+            GetTextMetricsW(dc, &tm);
+            SelectObject(dc, was);
+            ReleaseDC(cbi.hwndItem, dc);
+        }
+        const int line = int(tm.tmHeight), field = int(cbi.rcItem.bottom - cbi.rcItem.top);
+        if (line > 0 && line < field)
+            SetWindowPos(cbi.hwndItem, nullptr, cbi.rcItem.left, cbi.rcItem.top + (field - line) / 2, cbi.rcItem.right - cbi.rcItem.left, line,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     SetWindowPos(label, nullptr, x0, my, w - mx - x0, lineH, SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(browse, nullptr, browseX, rowY, h, h, SWP_NOZORDER | SWP_NOACTIVATE);  // square
     SetWindowPos(ok, nullptr, okX, rowY, okW, h, SWP_NOZORDER | SWP_NOACTIVATE);
