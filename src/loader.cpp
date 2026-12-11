@@ -151,6 +151,26 @@ void Loader::Evict(const std::wstring& path)
     if (it != entries_.end() && !it->second->inFlight) entries_.erase(it);
 }
 
+void Loader::Rename(const std::wstring& from, const std::wstring& to)
+{
+    std::lock_guard lk(m_);
+    const std::wstring key = Key(from), pages = key + L"|";
+    std::vector<EntryPtr> moved;
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        const bool mine = it->first == key || it->first.rfind(pages, 0) == 0;
+        if (!mine || it->second->inFlight) {
+            ++it;
+            continue;
+        }
+        uint32_t page = 0;
+        SourceFile(it->second->path, &page);
+        it->second->path = PageSource(to, page);
+        moved.push_back(it->second);
+        it = entries_.erase(it);
+    }
+    for (const EntryPtr& e : moved) entries_[Key(e->path)] = e;
+}
+
 uint64_t Loader::CachedBytes()
 {
     std::lock_guard lk(m_);

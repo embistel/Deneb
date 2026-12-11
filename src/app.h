@@ -173,6 +173,7 @@ private:
     void OpenDialog();
     void Reload();
     void DeleteCurrent();
+    void RenameCurrent();
     void ToggleFullscreen();
     void Toast(const std::wstring& text, double ms = 1800);
     static unsigned KeyMods();  // Ctrl/Shift/Alt held, as Keymap flags
@@ -302,7 +303,7 @@ private:
 
     std::vector<std::wstring> files_;
     uint32_t scanSeq_ = 0;    // folder scans started
-    uint32_t deleteSeq_ = 0;  // scans started before the last delete: their lists may still hold the deleted file
+    uint32_t deleteSeq_ = 0;  // scans started before the last delete or rename: their lists may hold the old name
     int index_ = -1;
     int navDir_ = 1;
     std::wstring currentPath_;

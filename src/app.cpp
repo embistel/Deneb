@@ -73,6 +73,7 @@ constexpr UINT IDM_COLOR_BAR = 0x1600;
 constexpr UINT IDM_TOOL = 0x1610;  // + 16 * (Tool - 1): Adjust > Brightness / Contrast .. Curves
 constexpr UINT IDM_AUTO_COLOR = 0x1660, IDM_CLEAR_ADJUST = 0x1670, IDM_TOOL_BAR = 0x1680;
 constexpr UINT IDM_MEASURE = 0x1690;  // + 16 * (Tool - ProfileH): Measure > Horizontal profile .. Region statistics
+constexpr UINT IDM_RENAME = 0x16C0;   // File > Rename
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -171,7 +172,7 @@ const wchar_t* kHelp =
     L"                             (of the ROI when one is selected; Esc while dragging: undo it)\n"
     L"Shift + panel drag           one axis: B H across or up, J a spoke, U round or out\n"
     L"L / K                        profile along a row / column (icons above the adjust ones):\n"
-    L"                             click puts the line, drag up-down (K: sideways) widens it;\n"
+    L"                             click puts the line, drag up-down (K: sideways) widens it to 1023;\n"
     L"                             the pointer reads the value; min max mean sd of the band\n"
     L"N                            region statistics + histogram of the ROI (else the image);\n"
     L"                             left drag draws the ROI while it is open\n"
@@ -181,6 +182,7 @@ const wchar_t* kHelp =
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
     L"Ctrl+Shift+C                 copy file path\n"
     L"Ctrl+O / drop file           open        F5  reload      Q  external editor (Deneb.ini)\n"
+    L"F2                           rename the file (never over another one)\n"
     L"Delete                       move the file to the Recycle Bin\n"
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
@@ -1951,6 +1953,120 @@ void App::DeleteCurrent()
     Invalidate();
 }
 
+namespace {
+
+constexpr int kRenameDialog = 101, kRenameEdit = 1001;  // res/deneb.rc
+
+// The Rename dialog over the middle of the window: the name in an edit box with the part before the extension
+// selected, as Explorer does; OK takes what is in the box. lParam: the name, in and out.
+INT_PTR CALLBACK RenameProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        SetWindowLongPtrW(dlg, DWLP_USER, lp);
+        const std::wstring& name = *reinterpret_cast<const std::wstring*>(lp);
+        const HWND edit = GetDlgItem(dlg, kRenameEdit);
+        SendMessageW(edit, EM_LIMITTEXT, 255, 0);  // the longest name a folder takes
+        SetWindowTextW(edit, name.c_str());
+        const size_t dot = name.find_last_of(L'.');
+        SendMessageW(edit, EM_SETSEL, 0, dot == std::wstring::npos || dot == 0 ? -1 : LPARAM(dot));
+        RECT owner{}, me{};
+        GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
+        GetWindowRect(dlg, &me);
+        SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
+                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetFocus(edit);
+        return FALSE;  // the focus is set
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK) {
+            const HWND edit = GetDlgItem(dlg, kRenameEdit);
+            std::wstring text(size_t(GetWindowTextLengthW(edit)) + 1, L'\0');
+            text.resize(size_t(GetWindowTextW(edit, text.data(), int(text.size()))));
+            *reinterpret_cast<std::wstring*>(GetWindowLongPtrW(dlg, DWLP_USER)) = text;
+            EndDialog(dlg, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+std::wstring SystemMessage(DWORD err)
+{
+    wchar_t* text = nullptr;
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, err, 0,
+                   reinterpret_cast<wchar_t*>(&text), 0, nullptr);
+    std::wstring s = text ? text : L"error " + std::to_wstring(err);
+    if (text) LocalFree(text);
+    while (!s.empty() && (s.back() == L'\n' || s.back() == L'\r' || s.back() == L'.')) s.pop_back();
+    return s;
+}
+
+}  // namespace
+
+// F2: the file on screen gets a new name in its folder, asked in a small dialog. Another file of that name is never
+// replaced. Nothing is read again: the image stays on screen, and what Deneb keeps for the file (its adjustments and
+// turn, its decoded pages) goes on under the new name.
+void App::RenameCurrent()
+{
+    if (currentPath_.empty()) return;
+    const std::wstring path = currentPath_, name = FileNameOf(path), folder = path.substr(0, path.size() - name.size());
+    std::wstring wanted = name;
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, RenameProc, LPARAM(&wanted)) != IDOK)
+        return;
+    // As Explorer: spaces round the name go, and dots at its end (Windows would drop those itself).
+    while (!wanted.empty() && (wanted.back() == L' ' || wanted.back() == L'.')) wanted.pop_back();
+    wanted.erase(0, std::min(wanted.size(), wanted.find_first_not_of(L' ')));
+    if (wanted.empty() || wanted == name) return;
+    if (wanted.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) {
+        Toast(L"Not renamed: a file name cannot have \\ / : * ? \" < > |", 3000);
+        return;
+    }
+    const std::wstring target = folder + wanted;
+    if (!MoveFileExW(path.c_str(), target.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
+        const DWORD err = GetLastError();
+        const bool taken = err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS;
+        Log("rename %s -> %s failed: %lu", WideToUtf8(name).c_str(), WideToUtf8(wanted).c_str(), err);
+        Toast(L"Not renamed: " + (taken ? wanted + L" is already there" : SystemMessage(err)), 3000);
+        return;
+    }
+    Log("renamed %s -> %s", WideToUtf8(name).c_str(), WideToUtf8(wanted).c_str());
+    loader_.Rename(path, target);
+    const std::wstring from = ToLower(path), to = ToLower(target);
+    if (from != to) {
+        std::vector<std::pair<std::wstring, FileAdjust>> moved;  // the file's, and its pages' ("file|N")
+        for (auto it = adjusts_.begin(); it != adjusts_.end();) {
+            if (it->first == from || it->first.rfind(from + L"|", 0) == 0) {
+                moved.emplace_back(to + it->first.substr(from.size()), std::move(it->second));
+                it = adjusts_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto& [key, adjust] : moved) adjusts_[key] = std::move(adjust);
+        if (const auto it = orients_.find(from); it != orients_.end()) {
+            const int o = it->second;
+            orients_.erase(it);
+            orients_[to] = o;
+        }
+    }
+    if (!_wcsicmp(savedOver_.c_str(), path.c_str())) savedOver_ = target;
+    currentPath_ = target;
+    if (const int at = FindPath(files_, path); at >= 0) files_[size_t(at)] = target;
+    deleteSeq_ = scanSeq_;  // a folder list read before now may still have the old name
+    StartDirScan(target);   // and the new name may sort elsewhere in the folder
+    if (player_.Active()) StartAnimation();  // its decoder goes on from the file under its new name
+    RequestAround();
+    UpdateTitle();
+    Toast(L"Renamed: " + wanted, 1800);
+    Invalidate();
+}
+
 void App::ToggleFullscreen()
 {
     DWORD style = DWORD(GetWindowLongW(hwnd_, GWL_STYLE));
@@ -2905,7 +3021,7 @@ void App::MeasureMove(int x, int y)
     ProfileLine& line = lines_[vertical ? 1 : 0];
     const double across = vertical ? (x + 0.5 - view_.originX) / view_.zoom : (y + 0.5 - view_.originY) / view_.zoom;
     const int extent = int(vertical ? DisplayWidth() : DisplayHeight());
-    line.half = std::min(std::abs(int(std::floor(across)) - line.center), std::max(0, extent));
+    line.half = std::min({std::abs(int(std::floor(across)) - line.center), std::max(0, extent), kMaxProfileHalf});
     Invalidate();
 }
 
@@ -3505,7 +3621,7 @@ bool App::TakeShot()
             ProfileLine& line = lines_[tool_ == Tool::ProfileV ? 1 : 0];
             line.set = true;
             line.center = shot_.profile[0];
-            line.half = std::max(0, shot_.profile[1]);
+            line.half = std::clamp(shot_.profile[1], 0, kMaxProfileHalf);
         }
         if (!shot_.saveAs.empty()) {
             std::string err;
@@ -3878,6 +3994,7 @@ void App::BuildWindowMenu()
     // Open, Reload and Save were keys of [Instance] before the File menu: their keys move here.
     cmds.push_back({IDM_OPEN, L"File", L"&Load ...", L"^O", L"Instance", L"Open"});
     cmds.push_back({IDM_RELOAD, L"File", L"&Reload", L"F5", L"Instance", L"Reload"});
+    cmds.push_back({IDM_RENAME, L"File", L"Re&name ...", L"F2"});
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
@@ -3947,6 +4064,7 @@ void App::BuildWindowMenu()
     fileMenu_ = CreatePopupMenu();
     item(fileMenu_, IDM_OPEN);
     item(fileMenu_, IDM_RELOAD);
+    item(fileMenu_, IDM_RENAME);
     AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
@@ -4020,6 +4138,7 @@ void App::SyncWindowMenu()
     // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
     const bool saveable = image_ && !image_->IsPreview();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(fileMenu_, IDM_RENAME, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
 }
@@ -4037,6 +4156,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
     else if (id == IDM_OPEN) OpenDialog();
     else if (id == IDM_RELOAD) Reload();
+    else if (id == IDM_RENAME) RenameCurrent();
     else if (id == IDM_SAVE) Save();
     else if (id == IDM_SAVE_AS) SaveAs();
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }

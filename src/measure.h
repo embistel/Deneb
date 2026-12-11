@@ -26,7 +26,9 @@ void ShownToPixel(const Image& img, int orientation, int dx, int dy, int& x, int
 
 // A row of the image as shown with orientation o (vertical: a column), from shown position `from` to `to`
 // ([from, to), kept inside the image), averaged across the rows center - half .. center + half that the image has
-// (vertical: those columns).
+// (vertical: those columns). The band is at most 1024 rows wide: the line and kMaxProfileHalf each side, 1023 in all,
+// so a pass stays a few hundred megabytes even across a gigapixel image.
+constexpr int kMaxProfileHalf = 511;
 struct LineProfile {
     int from = 0, to = 0;                        // the positions measured
     int bandFrom = 0, bandTo = 0;                // the rows (columns) measured, [bandFrom, bandTo)

@@ -1,7 +1,10 @@
 #include "measure.h"
 
+#include <intrin.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <mutex>
 #include <type_traits>
@@ -52,88 +55,184 @@ struct Sums {
     }
 };
 
-template <typename T>
-bool Usable(T v)
+// n * s2 - s1 * s1 exactly (in 128 bits; never below 0 for sums of the same samples), as a double.
+double ExactSpread(uint64_t n, uint64_t s2, uint64_t s1)
 {
-    if constexpr (std::is_floating_point_v<T>) return std::isfinite(v);
-    else return true;
+    uint64_t ah = 0, bh = 0;
+    const uint64_t al = _umul128(n, s2, &ah), bl = _umul128(s1, s1, &bh);
+    const uint64_t lo = al - bl, hi = ah - bh - (al < bl ? 1 : 0);
+    return std::ldexp(double(hi), 64) + double(lo);
 }
 
+// One pass over the band. The view's turn and flip make the step from one position to the next and from one band row
+// to the next each a whole pixel or a whole image row (forward or back), so a sample is origin + i * stepPos +
+// a * stepBand; the inner loop takes whichever runs along memory. Integer samples are summed exactly (sum and sum of
+// squares in 64 bits), so the spread needs no second pass; float samples are summed round the first value a part of
+// the work meets, and the parts merged by their means and spreads.
 template <typename T>
 void ProfileT(const Image& img, const Shown& map, bool vertical, const MeasureChannels& ch, LineProfile& out)
 {
-    const int count = out.to - out.from;
-    const size_t pixel = img.channels;
+    constexpr bool kFloat = std::is_floating_point_v<T>;
+    using Sum = std::conditional_t<kFloat, double, uint64_t>;
+    const int count = out.to - out.from, rows = out.bandTo - out.bandFrom;
     const uint32_t k = ch.count;
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-    for (uint32_t c = 0; c < k; ++c) {
-        out.mean[c].assign(size_t(count), nan);
-        out.lo[c].assign(size_t(count), nan);
-        out.hi[c].assign(size_t(count), nan);
-    }
-    const auto at = [&](int along, int across) {
-        int x, y;
+    const auto image = [&](int along, int across, int& x, int& y) {
         if (vertical) map.ToImage(across, along, x, y);
         else map.ToImage(along, across, x, y);
-        return reinterpret_cast<const T*>(img.Row(uint32_t(y))) + size_t(x) * pixel;
+    };
+    int x0, y0, xp, yp, xb, yb;
+    image(out.from, out.bandFrom, x0, y0);
+    image(out.from + 1, out.bandFrom, xp, yp);  // only the step is taken from these two: never read
+    image(out.from, out.bandFrom + 1, xb, yb);
+    const ptrdiff_t pixel = ptrdiff_t(img.channels), pitch = ptrdiff_t(img.RowBytes() / sizeof(T));
+    const ptrdiff_t stepPos = (xp - x0) * pixel + (yp - y0) * pitch, stepBand = (xb - x0) * pixel + (yb - y0) * pitch;
+    const T* origin = reinterpret_cast<const T*>(img.Row(uint32_t(y0))) + x0 * pixel;
+    const bool rowsOuter = std::abs(stepPos) < std::abs(stepBand);  // the positions lie side by side in a row
+
+    // Where the positions lie side by side in a row, a piece of the work is a strip of them over a group of the band's
+    // rows, a row after another: long runs along memory however wide the image. Elsewhere it is a run of positions,
+    // each down its band (a run along a row too).
+    const size_t n = size_t(count);
+    size_t strip = n, strips = 1, groups = 1;
+    if (rowsOuter) {
+        strip = std::min<size_t>(n, 512);
+        strips = (n + strip - 1) / strip;
+        groups = std::clamp<size_t>((2 * size_t(HardwareThreads()) + strips - 1) / strips, 1, size_t(rows));
+    }
+    T highest = std::numeric_limits<T>::max(), lowest = std::numeric_limits<T>::lowest();
+    if constexpr (kFloat) {
+        highest = std::numeric_limits<T>::infinity();
+        lowest = -highest;
+    }
+    // A group's own numbers for each position, a channel after another: the sum, smallest and largest (floats: how
+    // many were finite).
+    const size_t block = n * k;
+    std::vector<Sum> sum(block * groups, Sum(0));
+    std::vector<T> mn(block * groups, highest), mx(block * groups, lowest);
+    std::vector<uint32_t> used(kFloat ? block * groups : 0, 0);
+    struct Part {
+        Sum s2[4] = {};                    // integers: the sum of squares
+        double shift[4] = {}, s1[4] = {};  // floats: sums round shift
+        uint64_t n[4] = {};
     };
     std::mutex m;
-    Sums total;
-    const size_t perPosition = size_t(std::max(1, out.bandTo - out.bandFrom));
-    ParallelRange(size_t(count), std::max<size_t>(1, 16384 / perPosition), [&](size_t b, size_t e) {
-        Sums part;
-        for (size_t i = b; i < e; ++i) {
-            Sums here;
-            for (int a = out.bandFrom; a < out.bandTo; ++a) {
-                const T* p = at(out.from + int(i), a);
-                for (uint32_t c = 0; c < k; ++c) {
-                    const T v = p[ch.index[c]];
-                    if (!Usable(v)) continue;
-                    here.sum[c] += double(v);
-                    here.mn[c] = std::min(here.mn[c], double(v));
-                    here.mx[c] = std::max(here.mx[c], double(v));
-                    ++here.n[c];
-                }
-            }
-            for (uint32_t c = 0; c < k; ++c) {
-                if (!here.n[c]) continue;
-                out.mean[c][i] = here.sum[c] / double(here.n[c]);
-                out.lo[c][i] = here.mn[c];
-                out.hi[c][i] = here.mx[c];
-            }
-            part.Add(here, k);
+    uint64_t intS2[4] = {};
+    double fN[4] = {}, fMean[4] = {}, fM2[4] = {};
+    // One sample into a part's sums and a position's (floats: the count of finite ones, `u`).
+    const auto take = [&](Part& part, uint32_t c, T v, Sum& s, T& lo, T& hi, uint32_t& u) {
+        if constexpr (kFloat) {
+            if (!std::isfinite(v)) return;
+            ++u;
+            if (!part.n[c]++) part.shift[c] = v;
+            const double d = double(v) - part.shift[c];
+            part.s1[c] += d;
+            part.s2[c] += d * d;
+        } else {
+            part.s2[c] += uint64_t(v) * uint64_t(v);
         }
+        s += Sum(v);
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+    };
+    const auto keep = [&](const Part& part) {
         std::lock_guard lock(m);
-        total.Add(part, k);
-    });
-    double mean[4] = {};
-    for (uint32_t c = 0; c < k; ++c) mean[c] = total.n[c] ? total.sum[c] / double(total.n[c]) : 0.0;
-    // The spread round the mean, in a second pass (sums of squares would lose it on large values).
-    double spread[4] = {};
-    ParallelRange(size_t(count), std::max<size_t>(1, 16384 / perPosition), [&](size_t b, size_t e) {
-        double part[4] = {};
-        for (size_t i = b; i < e; ++i)
-            for (int a = out.bandFrom; a < out.bandTo; ++a) {
-                const T* p = at(out.from + int(i), a);
-                for (uint32_t c = 0; c < k; ++c) {
-                    const T v = p[ch.index[c]];
-                    if (!Usable(v)) continue;
-                    const double d = double(v) - mean[c];
-                    part[c] += d * d;
+        for (uint32_t c = 0; c < k; ++c) {
+            if constexpr (kFloat) {
+                if (!part.n[c]) continue;
+                const double pn = double(part.n[c]), pMean = part.shift[c] + part.s1[c] / pn;
+                const double pM2 = std::max(0.0, part.s2[c] - part.s1[c] * part.s1[c] / pn);
+                const double both = fN[c] + pn, d = pMean - fMean[c];
+                fM2[c] += pM2 + d * d * fN[c] * pn / both;
+                fMean[c] += d * pn / both;
+                fN[c] = both;
+            } else {
+                intS2[c] += part.s2[c];
+            }
+        }
+    };
+    if (rowsOuter) {
+        ParallelFor(strips * groups, [&](size_t piece) {
+            const size_t g = piece / strips, i0 = (piece % strips) * strip, i1 = std::min(n, i0 + strip);
+            const int a0 = int(size_t(rows) * g / groups), a1 = int(size_t(rows) * (g + 1) / groups);
+            Part part;
+            uint32_t none = 0;
+            for (int a = a0; a < a1; ++a) {
+                const T* row = origin + a * stepBand;
+                for (size_t i = i0; i < i1; ++i) {
+                    const T* p = row + ptrdiff_t(i) * stepPos;
+                    for (uint32_t c = 0; c < k; ++c) {
+                        const size_t at = g * block + c * n + i;
+                        if constexpr (kFloat) take(part, c, p[ch.index[c]], sum[at], mn[at], mx[at], used[at]);
+                        else take(part, c, p[ch.index[c]], sum[at], mn[at], mx[at], none);
+                    }
                 }
             }
-        std::lock_guard lock(m);
-        for (uint32_t c = 0; c < k; ++c) spread[c] += part[c];
-    });
+            keep(part);
+        });
+    } else {
+        // A position's sums stay local while its band is read, and are stored once.
+        ParallelRange(n, std::max<size_t>(1, 16384 / size_t(rows)), [&](size_t b, size_t e) {
+            Part part;
+            for (size_t i = b; i < e; ++i) {
+                const T* first = origin + ptrdiff_t(i) * stepPos;
+                Sum s[4] = {};
+                T lo[4] = {highest, highest, highest, highest}, hi[4] = {lowest, lowest, lowest, lowest};
+                uint32_t u[4] = {};
+                for (int a = 0; a < rows; ++a) {
+                    const T* p = first + a * stepBand;
+                    for (uint32_t c = 0; c < k; ++c) take(part, c, p[ch.index[c]], s[c], lo[c], hi[c], u[c]);
+                }
+                for (uint32_t c = 0; c < k; ++c) {
+                    const size_t at = c * n + i;
+                    sum[at] = s[c];
+                    mn[at] = lo[c];
+                    mx[at] = hi[c];
+                    if constexpr (kFloat) used[at] = u[c];
+                }
+            }
+            keep(part);
+        });
+    }
+    const double nan = std::numeric_limits<double>::quiet_NaN();
     for (uint32_t c = 0; c < k; ++c) {
+        out.mean[c].assign(n, nan);
+        out.lo[c].assign(n, nan);
+        out.hi[c].assign(n, nan);
+        double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+        uint64_t s1 = 0;
+        for (size_t i = 0; i < n; ++i) {
+            Sum total = 0;
+            T small = highest, large = lowest;
+            uint64_t here = kFloat ? 0 : uint64_t(rows);
+            for (size_t g = 0; g < groups; ++g) {
+                const size_t at = g * block + c * n + i;
+                total += sum[at];
+                small = std::min(small, mn[at]);
+                large = std::max(large, mx[at]);
+                if constexpr (kFloat) here += used[at];
+            }
+            if (!here) continue;
+            out.mean[c][i] = double(total) / double(here);
+            out.lo[c][i] = double(small);
+            out.hi[c][i] = double(large);
+            lo = std::min(lo, out.lo[c][i]);
+            hi = std::max(hi, out.hi[c][i]);
+            if constexpr (!kFloat) s1 += total;
+        }
         SampleStats& s = out.stats[c];
         s = SampleStats{};
-        s.n = total.n[c];
-        if (!s.n) continue;
-        s.min = total.mn[c];
-        s.max = total.mx[c];
-        s.mean = mean[c];
-        s.sd = std::sqrt(spread[c] / double(s.n));
+        if constexpr (kFloat) {
+            s.n = uint64_t(fN[c]);
+            if (!s.n) continue;
+            s.mean = fMean[c];
+            s.sd = std::sqrt(fM2[c] / fN[c]);
+        } else {
+            s.n = uint64_t(rows) * n;
+            s.mean = double(s1) / double(s.n);
+            s.sd = std::sqrt(ExactSpread(s.n, intS2[c], s1) / (double(s.n) * double(s.n)));
+        }
+        s.min = lo;
+        s.max = hi;
     }
 }
 

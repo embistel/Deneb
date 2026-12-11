@@ -67,6 +67,9 @@ public:
     bool DeviceReady() const { return deviceReady_; }
     // Drops a cached entry (reload).
     void Evict(const std::wstring& path);
+    // A file renamed on disk: its entries, and those of its pages, go on under the new name. One still being decoded
+    // is left as it is (it is decoded again under the new name when that is wanted).
+    void Rename(const std::wstring& from, const std::wstring& to);
     uint64_t CachedBytes();
     size_t CachedCount();
 
