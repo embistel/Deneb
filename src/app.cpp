@@ -2334,6 +2334,32 @@ HICON GlyphIcon(wchar_t glyph, int px, COLORREF color)
     return icon;
 }
 
+// The box's field is taller than its edit, which sits in the middle of it: the theme paints the field round the
+// edit in the dialog's gray. Once the box has painted itself, the strips above and below the edit become the edit's
+// white, so the field looks as one.
+LRESULT CALLBACK FolderBoxProc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR)
+{
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(combo, FolderBoxProc, id);
+    const LRESULT result = DefSubclassProc(combo, msg, wp, lp);
+    if (msg == WM_PAINT || msg == WM_PRINTCLIENT) {
+        COMBOBOXINFO cbi{sizeof(cbi)};
+        if (GetComboBoxInfo(combo, &cbi) && cbi.hwndItem) {
+            RECT e{};
+            GetWindowRect(cbi.hwndItem, &e);
+            MapWindowPoints(nullptr, combo, reinterpret_cast<POINT*>(&e), 2);
+            const RECT above{cbi.rcItem.left, cbi.rcItem.top, cbi.rcItem.right, e.top};
+            const RECT below{cbi.rcItem.left, e.bottom, cbi.rcItem.right, cbi.rcItem.bottom};
+            const HDC dc = msg == WM_PRINTCLIENT ? HDC(wp) : GetDC(combo);
+            if (dc) {
+                if (above.bottom > above.top) FillRect(dc, &above, GetSysColorBrush(COLOR_WINDOW));
+                if (below.bottom > below.top) FillRect(dc, &below, GetSysColorBrush(COLOR_WINDOW));
+                if (msg == WM_PAINT) ReleaseDC(combo, dc);
+            }
+        }
+    }
+    return result;
+}
+
 // The dialog laid out in pixels: the icon at the left; to its right the line saying what goes where and under it
 // the folder box, the folder button and OK, all three as high as a button. No Cancel: Esc and the X do that.
 void LayOutFolderDialog(HWND dlg, FolderAsk& ask)
@@ -2375,9 +2401,11 @@ void LayOutFolderDialog(HWND dlg, FolderAsk& ask)
             ReleaseDC(cbi.hwndItem, dc);
         }
         const int line = int(tm.tmHeight), field = int(cbi.rcItem.bottom - cbi.rcItem.top);
-        if (line > 0 && line < field)
+        if (line > 0 && line < field) {
             SetWindowPos(cbi.hwndItem, nullptr, cbi.rcItem.left, cbi.rcItem.top + (field - line) / 2, cbi.rcItem.right - cbi.rcItem.left, line,
                          SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowSubclass(combo, FolderBoxProc, 1, 0);
+        }
     }
     SetWindowPos(label, nullptr, x0, my, w - mx - x0, lineH, SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(browse, nullptr, browseX, rowY, h, h, SWP_NOZORDER | SWP_NOACTIVATE);  // square
