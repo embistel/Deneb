@@ -1,18 +1,26 @@
-// Encoders used by Save / Copy: PNG (libspng), TIFF (libtiff), lossless HTJ2K .jph (OpenJPH).
-// All keep the native precision (8/16-bit; float is saved as TIFF float). PNG carries the image's CICP colour
-// (cICP) and the source file's ICC profile and EXIF; TIFF its ICC profile (see SourceMeta in codec.h).
+// Encoders used by Save / Copy: PNG (libspng), TIFF (libtiff), lossless HTJ2K .jph (OpenJPH), and the lossy ones,
+// JPEG (libjpeg-turbo) and WebP (libwebp).
+// PNG, TIFF and JPH keep the native precision (8/16-bit; float is saved as TIFF float); JPEG and WebP are 8-bit.
+// PNG carries the image's CICP colour (cICP) and the source file's ICC profile and EXIF; TIFF its ICC profile; JPEG
+// and WebP its ICC profile and EXIF (see SourceMeta in codec.h).
 #include "codec/codec.h"
 #include "util.h"
 
+#include <cstdio>  // jpeglib.h needs FILE
+#include <jpeglib.h>
 #include <openjph/ojph_codestream.h>
 #include <openjph/ojph_file.h>
 #include <openjph/ojph_mem.h>
 #include <openjph/ojph_params.h>
 #include <spng.h>
 #include <tiffio.h>
+#include <webp/encode.h>
+#include <webp/mux.h>
 #include <zlib.h>
 
 #include <algorithm>
+#include <csetjmp>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -37,6 +45,69 @@ static size_t FittingIcc(const SourceMeta* meta, const Image& img)
 {
     return meta && IccFits(meta->icc, img) ? ReadBE32(meta->icc.data()) : 0;
 }
+
+// The EXIF of meta for a re-encoded image of img's size (PatchExifForSave), into exif; empty when there is none.
+static void SavedExif(const SourceMeta* meta, const Image& img, Buffer& exif)
+{
+    exif.Clear();
+    if (!meta || meta->exif.empty()) return;
+    exif.Resize(meta->exif.size());
+    std::memcpy(exif.data(), meta->exif.data(), exif.size());
+    PatchExifForSave(exif, img.width, img.height);
+}
+
+namespace {
+// Row y of img as 8-bit samples into dst: gray (outCh 1), RGB (3) or RGBA (4). 9..16-bit samples are scaled to 8
+// bits (rounded); where the image has alpha and outCh has none (1, 3), it is laid over white. outCh 1 only for a
+// gray image.
+template <typename T>
+void Row8T(const Image& img, uint32_t y, uint32_t outCh, uint8_t* dst)
+{
+    const T* s = reinterpret_cast<const T*>(img.Row(y));
+    const uint32_t ic = img.channels, sc = img.srcChannels;
+    const bool alpha = sc == 2 || sc == 4, gray = sc <= 2;
+    const uint32_t vmax = sizeof(T) == 1 ? 255u : (1u << std::clamp<uint32_t>(img.bitDepth, 1, 16)) - 1;
+    const auto to8 = [vmax](uint32_t v) -> uint32_t {
+        if constexpr (sizeof(T) == 1) return v;
+        else return (std::min(v, vmax) * 255u + vmax / 2) / vmax;
+    };
+    for (uint32_t x = 0; x < img.width; ++x, s += ic) {
+        uint32_t r, g, b;
+        if (gray) r = g = b = to8(s[0]);
+        else { r = to8(s[0]); g = to8(s[1]); b = to8(s[2]); }
+        const uint32_t a = alpha ? to8(s[sc - 1]) : 255u;
+        if (outCh == 4) {
+            dst[0] = uint8_t(r); dst[1] = uint8_t(g); dst[2] = uint8_t(b); dst[3] = uint8_t(a);
+            dst += 4;
+            continue;
+        }
+        if (a < 255) {
+            const uint32_t white = 255u * (255u - a);
+            r = (r * a + white + 127) / 255; g = (g * a + white + 127) / 255; b = (b * a + white + 127) / 255;
+        }
+        if (outCh == 1) {
+            *dst++ = uint8_t(r);
+        } else {
+            dst[0] = uint8_t(r); dst[1] = uint8_t(g); dst[2] = uint8_t(b);
+            dst += 3;
+        }
+    }
+}
+
+void Row8(const Image& img, uint32_t y, uint32_t outCh, uint8_t* dst)
+{
+    if (img.type == PixelType::U8) Row8T<uint8_t>(img, y, outCh, dst);
+    else Row8T<uint16_t>(img, y, outCh, dst);
+}
+
+// What 8-bit JPEG and WebP cannot hold (empty: img can go).
+std::string Lossy8Refusal(const Image& img, const char* format)
+{
+    if (img.type == PixelType::F32) return Format("%s cannot store float samples (save as TIFF)", format);
+    if (img.color.IsHdr()) return Format("8-bit %s cannot hold an HDR image (save as PNG, which keeps it)", format);
+    return {};
+}
+}  // namespace
 
 bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
 {
@@ -90,15 +161,11 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
     }
     Buffer exifData;
     spng_exif exif{};
-    if (meta && !meta->exif.empty()) {
-        exifData.Resize(meta->exif.size());
-        std::memcpy(exifData.data(), meta->exif.data(), exifData.size());
-        PatchExifForSave(exifData, img.width, img.height);
-        if (!exifData.empty()) {
-            exif.length = exifData.size();
-            exif.data = reinterpret_cast<char*>(exifData.data());
-            spng_set_exif(ctx, &exif);
-        }
+    SavedExif(meta, img, exifData);
+    if (!exifData.empty()) {
+        exif.length = exifData.size();
+        exif.data = reinterpret_cast<char*>(exifData.data());
+        spng_set_exif(ctx, &exif);
     }
     if (wide && bits < 16 && !stretch) {
         spng_sbit sb{};
@@ -189,6 +256,186 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
     TIFFClose(tif);
     if (!ok) err = cancelled ? "cancelled" : "TIFF: write failed";
     return ok;
+}
+
+bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
+{
+    if (err = Lossy8Refusal(img, "JPEG"); !err.empty()) return false;
+    if (img.width > 65500 || img.height > 65500) {
+        err = Format("JPEG is at most 65500 px a side, and this is %u x %u (save as PNG, TIFF or JPH)", img.width, img.height);
+        return false;
+    }
+    const bool gray = img.srcChannels <= 2;
+    const uint32_t oc = gray ? 1 : 3;
+    Buffer exif;
+    SavedExif(meta, img, exif);
+    const size_t iccBytes = FittingIcc(meta, img);
+    std::vector<uint8_t> marker;  // APP1: "Exif\0\0" and the TIFF structure, when it fits a segment
+    if (!exif.empty() && exif.size() + 6 <= 65533) {
+        marker.assign({'E', 'x', 'i', 'f', 0, 0});
+        marker.insert(marker.end(), exif.data(), exif.data() + exif.size());
+    }
+    std::vector<uint8_t> row(size_t(img.width) * oc);
+
+    struct Err {
+        jpeg_error_mgr pub;
+        jmp_buf jb;
+        char msg[JMSG_LENGTH_MAX];
+    } jerr{};
+    jpeg_compress_struct ci{};
+    unsigned char* mem = nullptr;  // jpeg_mem_dest's buffer (malloc), its address taken: it survives the longjmp
+    unsigned long memBytes = 0;
+    bool cancelled = false;
+    ci.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = [](j_common_ptr c) {
+        Err* e = reinterpret_cast<Err*>(c->err);
+        (*c->err->format_message)(c, e->msg);
+        longjmp(e->jb, 1);
+    };
+    if (setjmp(jerr.jb)) {
+        jpeg_destroy_compress(&ci);
+        free(mem);
+        err = std::string("JPEG encode: ") + jerr.msg;
+        return false;
+    }
+    jpeg_create_compress(&ci);
+    jpeg_mem_dest(&ci, &mem, &memBytes);
+    ci.image_width = img.width;
+    ci.image_height = img.height;
+    ci.input_components = int(oc);
+    ci.in_color_space = gray ? JCS_GRAYSCALE : JCS_RGB;
+    jpeg_set_defaults(&ci);
+    jpeg_set_quality(&ci, std::clamp(quality, 1, 100), TRUE);
+    if (!gray && quality >= 90) ci.comp_info[0].h_samp_factor = ci.comp_info[0].v_samp_factor = 1;  // 4:4:4
+    // Optimised Huffman tables take a second pass over the whole image's coefficients, kept in memory: only up to
+    // 64 MP (some 5 % smaller). Restart markers on every row of blocks, so Deneb decodes the file on every core.
+    ci.optimize_coding = uint64_t(img.width) * img.height <= (uint64_t(64) << 20) ? TRUE : FALSE;
+    ci.restart_in_rows = 1;
+    ci.write_JFIF_header = marker.empty() ? TRUE : FALSE;  // an Exif file starts with its APP1
+    jpeg_start_compress(&ci, TRUE);
+    if (!marker.empty()) jpeg_write_marker(&ci, JPEG_APP0 + 1, marker.data(), unsigned(marker.size()));
+    if (iccBytes) jpeg_write_icc_profile(&ci, meta->icc.data(), unsigned(iccBytes));
+    if (progress) progress->SetTotal(img.height);
+    for (uint32_t y = 0; y < img.height; ++y) {
+        Row8(img, y, oc, row.data());
+        JSAMPROW rows[1] = {row.data()};
+        jpeg_write_scanlines(&ci, rows, 1);
+        if (progress) {
+            progress->Add(1);
+            if (progress->Cancelled()) { cancelled = true; break; }
+        }
+    }
+    if (!cancelled) jpeg_finish_compress(&ci);
+    jpeg_destroy_compress(&ci);
+    if (cancelled) {
+        free(mem);
+        err = "cancelled";
+        return false;
+    }
+    out.Resize(memBytes);
+    std::memcpy(out.data(), mem, memBytes);
+    free(mem);
+    return true;
+}
+
+bool EncodeWebp(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
+{
+    if (err = Lossy8Refusal(img, "WebP"); !err.empty()) return false;
+    if (img.width > WEBP_MAX_DIMENSION || img.height > WEBP_MAX_DIMENSION) {
+        err = Format("WebP is at most %d px a side, and this is %u x %u (save as PNG, TIFF, JPH or JPEG)", WEBP_MAX_DIMENSION,
+                     img.width, img.height);
+        return false;
+    }
+    const bool alpha = img.srcChannels == 2 || img.srcChannels == 4;
+    const uint32_t oc = alpha ? 4 : 3;
+    WebPConfig config;
+    if (!WebPConfigInit(&config)) { err = "WebP: library version mismatch"; return false; }
+    config.lossless = lossless ? 1 : 0;
+    config.quality = lossless ? 75.0f : float(std::clamp(quality, 1, 100));  // lossless: how hard it tries
+    config.method = 4;
+    config.thread_level = 1;
+    WebPPicture pic;
+    if (!WebPPictureInit(&pic)) { err = "WebP: library version mismatch"; return false; }
+    pic.width = int(img.width);
+    pic.height = int(img.height);
+    pic.use_argb = lossless ? 1 : 0;
+    bool imported = false;
+    {
+        // The 8-bit pixels, on every core, then taken in by libwebp (and freed: it keeps its own copy).
+        const size_t stride = size_t(img.width) * oc;
+        std::vector<uint8_t> px(stride * img.height);
+        ParallelRange(img.height, 64, [&](size_t y0, size_t y1) {
+            for (size_t y = y0; y < y1; ++y) Row8(img, uint32_t(y), oc, px.data() + y * stride);
+        });
+        imported = alpha ? WebPPictureImportRGBA(&pic, px.data(), int(stride)) : WebPPictureImportRGB(&pic, px.data(), int(stride));
+    }
+    if (!imported) {
+        WebPPictureFree(&pic);
+        err = "WebP: out of memory";
+        return false;
+    }
+    WebPMemoryWriter writer;
+    WebPMemoryWriterInit(&writer);
+    pic.writer = WebPMemoryWrite;
+    pic.custom_ptr = &writer;
+    struct Hook {
+        Progress* progress;
+        int at = 0;
+    } hook{progress};
+    pic.user_data = &hook;
+    pic.progress_hook = [](int percent, const WebPPicture* p) -> int {
+        Hook& h = *static_cast<Hook*>(p->user_data);
+        if (!h.progress) return 1;
+        if (percent > h.at) {
+            h.progress->Add(uint64_t(percent - h.at));
+            h.at = percent;
+        }
+        return h.progress->Cancelled() ? 0 : 1;
+    };
+    if (progress) progress->SetTotal(100);
+    const bool encoded = WebPEncode(&config, &pic) != 0;
+    const WebPEncodingError code = pic.error_code;
+    WebPPictureFree(&pic);
+    if (!encoded) {
+        WebPMemoryWriterClear(&writer);
+        err = code == VP8_ENC_ERROR_USER_ABORT ? "cancelled" : Format("WebP encode: error %d", int(code));
+        return false;
+    }
+    // The ICC profile and EXIF as chunks of the extended format (WebPMux writes VP8X and its flags).
+    Buffer exif;
+    SavedExif(meta, img, exif);
+    const size_t iccBytes = FittingIcc(meta, img);
+    if (exif.empty() && !iccBytes) {
+        out.Resize(writer.size);
+        std::memcpy(out.data(), writer.mem, writer.size);
+        WebPMemoryWriterClear(&writer);
+        return true;
+    }
+    WebPMux* mux = WebPMuxNew();
+    const WebPData image{writer.mem, writer.size};
+    WebPMuxError e = mux ? WebPMuxSetImage(mux, &image, 0) : WEBP_MUX_MEMORY_ERROR;
+    if (e == WEBP_MUX_OK && iccBytes) {
+        const WebPData icc{meta->icc.data(), iccBytes};
+        e = WebPMuxSetChunk(mux, "ICCP", &icc, 0);
+    }
+    if (e == WEBP_MUX_OK && !exif.empty()) {
+        const WebPData tiff{exif.data(), exif.size()};
+        e = WebPMuxSetChunk(mux, "EXIF", &tiff, 0);
+    }
+    WebPData assembled;
+    WebPDataInit(&assembled);
+    if (e == WEBP_MUX_OK) e = WebPMuxAssemble(mux, &assembled);
+    if (mux) WebPMuxDelete(mux);
+    WebPMemoryWriterClear(&writer);
+    if (e != WEBP_MUX_OK) {
+        WebPDataClear(&assembled);
+        err = Format("WebP: metadata not written (mux error %d)", int(e));
+        return false;
+    }
+    out.Resize(assembled.size);
+    std::memcpy(out.data(), assembled.bytes, assembled.size);
+    WebPDataClear(&assembled);
+    return true;
 }
 
 bool EncodeJph(const Image& img, Buffer& out, std::string& err, Progress* progress)

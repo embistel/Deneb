@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <type_traits>
 #include <vector>
 
 namespace deneb {
@@ -333,6 +334,168 @@ ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_
         });
     }
     return out;
+}
+
+namespace {
+
+double Lanczos3(double x)
+{
+    x = std::abs(x);
+    if (x < 1e-9) return 1;
+    if (x >= 3) return 0;
+    constexpr double kPi = 3.14159265358979323846;
+    const double px = kPi * x;
+    return 3 * std::sin(px) * std::sin(px / 3) / (px * px);
+}
+
+// The weights of resampling n samples to m along one axis: output i is the sum over k < count[i] of
+// weights[offset[i] + k] times input first[i] + k. Lanczos-3, stretched over the inputs one output covers when it
+// shrinks (so every input counts: no aliasing), centres aligned as pixel areas; a sample beyond the edge is the edge's.
+struct Taps {
+    std::vector<int32_t> first, count;
+    std::vector<size_t> offset;
+    std::vector<float> weights;
+    void Make(uint32_t n, uint32_t m)
+    {
+        first.resize(m);
+        count.resize(m);
+        offset.resize(m);
+        if (n == m) {  // this axis stays: each output is its own input
+            weights.assign(m, 1.0f);
+            for (uint32_t i = 0; i < m; ++i) { first[i] = int32_t(i); count[i] = 1; offset[i] = i; }
+            return;
+        }
+        const double scale = double(n) / m, widen = std::max(1.0, scale), support = 3 * widen;
+        std::vector<double> w;
+        for (uint32_t i = 0; i < m; ++i) {
+            const double centre = (i + 0.5) * scale - 0.5;
+            const int lo = int(std::ceil(centre - support)), hi = int(std::floor(centre + support));
+            const int a = std::clamp(lo, 0, int(n) - 1), b = std::clamp(hi, 0, int(n) - 1);
+            w.assign(size_t(b - a + 1), 0.0);
+            double sum = 0;
+            for (int j = lo; j <= hi; ++j) {
+                const double k = Lanczos3((j - centre) / widen);
+                w[size_t(std::clamp(j, 0, int(n) - 1) - a)] += k;
+                sum += k;
+            }
+            first[i] = a;
+            count[i] = b - a + 1;
+            offset[i] = weights.size();
+            for (double v : w) weights.push_back(float(v / sum));
+        }
+    }
+};
+
+// Row y of src filtered across into dst (w x pc floats), colour premultiplied by alpha (its channel: ac, < 0 none).
+template <typename T>
+void ResizeAcross(const Image& src, uint32_t y, const Taps& tx, uint32_t pc, int ac, float alphaScale, float* dst)
+{
+    const T* s = reinterpret_cast<const T*>(src.Row(y));
+    const uint32_t ic = src.channels, w = uint32_t(tx.first.size());
+    for (uint32_t x = 0; x < w; ++x, dst += pc) {
+        float acc[4] = {0, 0, 0, 0};
+        const float* wt = tx.weights.data() + tx.offset[x];
+        const T* p = s + size_t(tx.first[x]) * ic;
+        const int32_t n = tx.count[x];
+        if (ac < 0) {
+            for (int32_t k = 0; k < n; ++k, p += ic)
+                for (uint32_t c = 0; c < pc; ++c) acc[c] += wt[k] * float(p[c]);
+        } else {
+            for (int32_t k = 0; k < n; ++k, p += ic) {
+                const float a = float(p[ac]), m = wt[k] * a * alphaScale;
+                for (uint32_t c = 0; c < pc; ++c) acc[c] += (int(c) == ac ? wt[k] * a : m * float(p[c]));
+            }
+        }
+        for (uint32_t c = 0; c < pc; ++c) dst[c] = acc[c];
+    }
+}
+
+// One output row from its sums (w x pc floats, premultiplied as ResizeAcross left them): rounded and clamped to the
+// type's range (integers: 0 .. the bit depth's maximum), the padding channel of RGB opaque.
+template <typename T>
+void ResizeStore(Image& out, uint32_t y, const float* acc, uint32_t pc, int ac, float alphaScale)
+{
+    T* d = reinterpret_cast<T*>(out.Row(y));
+    const uint32_t oc = out.channels;
+    const float top = std::is_floating_point_v<T> ? std::numeric_limits<float>::max() : float(out.NominalMax());
+    const float bottom = std::is_floating_point_v<T> ? std::numeric_limits<float>::lowest() : 0.0f;
+    for (uint32_t x = 0; x < out.width; ++x, d += oc, acc += pc) {
+        const float a = ac >= 0 ? acc[ac] * alphaScale : 1.0f;
+        for (uint32_t c = 0; c < pc; ++c) {
+            float v = acc[c];
+            if (ac >= 0 && int(c) != ac) v = a > 1e-6f ? v / a : 0.0f;
+            v = std::clamp(v, bottom, top);
+            if constexpr (std::is_floating_point_v<T>) d[c] = v;
+            else d[c] = T(v + 0.5f);
+        }
+        if (oc > pc) d[pc] = T(std::is_floating_point_v<T> ? 1.0f : top);
+    }
+}
+
+template <typename T>
+bool ResizeT(const Image& src, Image& out, Progress* progress)
+{
+    Taps tx, ty;
+    tx.Make(src.width, out.width);
+    ty.Make(src.height, out.height);
+    const uint32_t pc = src.srcChannels == 3 ? 3 : src.channels;  // RGB: not its padding channel
+    const int ac = src.srcChannels == 2 || src.srcChannels == 4 ? int(src.srcChannels) - 1 : -1;
+    const float alphaScale = float(1.0 / src.NominalMax());
+    const size_t rowFloats = size_t(out.width) * pc;
+    // Bands of output rows, one a task: the input rows a band needs are filtered across (a few at its edges twice,
+    // by the bands either side), then down into its rows. Memory: a band's rows, not a whole image of floats.
+    constexpr uint32_t kBand = 16;
+    const uint32_t bands = (out.height + kBand - 1) / kBand;
+    std::atomic<bool> stop{false};
+    if (progress) progress->SetTotal(bands);
+    ParallelFor(bands, [&](size_t b) {
+        if (stop.load(std::memory_order_relaxed)) return;
+        if (progress && progress->Cancelled()) { stop = true; return; }
+        const uint32_t y0 = uint32_t(b) * kBand, y1 = std::min(out.height, y0 + kBand);
+        int32_t r0 = ty.first[y0], r1 = r0;
+        for (uint32_t y = y0; y < y1; ++y) {
+            r0 = std::min(r0, ty.first[y]);
+            r1 = std::max(r1, ty.first[y] + ty.count[y]);
+        }
+        std::vector<float> across(size_t(r1 - r0) * rowFloats);
+        for (int32_t r = r0; r < r1; ++r) ResizeAcross<T>(src, uint32_t(r), tx, pc, ac, alphaScale, across.data() + size_t(r - r0) * rowFloats);
+        std::vector<float> acc(rowFloats);
+        for (uint32_t y = y0; y < y1; ++y) {
+            std::fill(acc.begin(), acc.end(), 0.0f);
+            const float* wt = ty.weights.data() + ty.offset[y];
+            for (int32_t k = 0; k < ty.count[y]; ++k) {
+                const float* row = across.data() + size_t(ty.first[y] + k - r0) * rowFloats;
+                const float c = wt[k];
+                for (size_t i = 0; i < rowFloats; ++i) acc[i] += c * row[i];
+            }
+            ResizeStore<T>(out, y, acc.data(), pc, ac, alphaScale);
+        }
+        if (progress) progress->Add(1);
+    });
+    return !stop.load();
+}
+
+}  // namespace
+
+ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progress)
+{
+    if (!w || !h || !src.width || !src.height) return nullptr;
+    auto out = std::make_shared<Image>();
+    out->Allocate(w, h, src.srcChannels, src.type, src.bitDepth);
+    out->channels = src.channels;
+    out->isGray = src.isGray;
+    out->color = src.color;
+    out->alphaOnBackground = src.alphaOnBackground;
+    out->pixels.Resize(out->TotalBytes());
+    out->format = src.format;
+    out->details = Format("resized %ux%u to %ux%u", src.width, src.height, w, h);
+    bool done = false;
+    switch (src.type) {
+    case PixelType::U8: done = ResizeT<uint8_t>(src, *out, progress); break;
+    case PixelType::U16: done = ResizeT<uint16_t>(src, *out, progress); break;
+    case PixelType::F32: done = ResizeT<float>(src, *out, progress); break;
+    }
+    return done ? out : nullptr;
 }
 
 } // namespace deneb

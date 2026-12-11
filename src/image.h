@@ -117,5 +117,9 @@ void OrientedToImage(int o, double w, double h, double dx, double dy, double& x,
 void ImageToOriented(int o, double w, double h, double x, double y, double& dx, double& dy);
 // Copies a sub-rectangle into a new image (same type).
 ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+// A copy of src resampled to w x h (same type and bit depth), Lanczos-3: sharp and without aliasing when it shrinks
+// (every pixel under an output pixel counts). Colour is weighted by alpha, so what is transparent does not bleed.
+// On every core; progress: the stage the caller started (bands of rows done); null when it was cancelled.
+ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progress = nullptr);
 
 } // namespace deneb

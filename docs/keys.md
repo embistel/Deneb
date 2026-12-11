@@ -24,8 +24,9 @@
 | . / , and Ctrl+PageDown / Ctrl+PageUp | Next / previous frame of an animation or page of a multi-page TIFF (pauses playing) |
 | Ctrl+Home / Ctrl+End | First / last frame or page |
 | Ctrl+C / Ctrl+X / Ctrl+Z | Copy ROI / crop / undo (crop or adjustment). Copy includes curves, tone and colour adjustments and the rotation |
-| Ctrl+S | Save: the crop, curves, tone and colour adjustments and rotation go into the open file itself, after a question (Save / Save as ... / Cancel; Enter alone cancels). Save as opens instead when nothing has changed, a ROI is selected, the TIFF has several pages, or the file cannot be written in place (Deneb writes PNG, TIFF and JPH, and a JPEG only as its own blocks: not when adjusted) |
-| Ctrl+Shift+S | Save as: the ROI or the image as PNG, TIFF or JPH, or a JPEG as a lossless crop; adjustments and rotation included |
+| Ctrl+S | Save: the crop, curves, tone and colour adjustments and rotation go into the open file itself, after a question (Save / Save as ... / Cancel; Enter alone cancels). Save as opens instead when nothing has changed, a ROI is selected, the TIFF has several pages, or the file cannot be written in place. Deneb writes PNG, TIFF, JPH, JPEG and WebP: a JPEG only cropped or turned keeps its own blocks, an adjusted one is encoded again at the JPEG / WebP quality of Save as, and so is a WebP (lossless if it was); the question says which. A 12-bit or lossless JPEG goes to Save as |
+| Ctrl+Shift+S | Save as: the ROI or the image as PNG, TIFF, JPH, JPEG or WebP, or a JPEG as a lossless crop; adjustments and rotation included. JPEG and WebP are 8-bit, at the quality chosen in the box at the bottom of the dialog (*JPEG / WebP quality*, 90 by default, remembered as `save-quality`); a JPEG lays transparency over white. The photo's EXIF and colour profile go along. Float and HDR images are not saved as JPEG or WebP |
+| Ctrl+Shift+R | Save resized as (File > Save resized as ...): the ROI or the image at another size, then Save as as above, with the size in the name it suggests (`photo_800x600.jpg`). A small dialog, as F7's, comes up with the size last used, ready for Enter, and the others in its list: at first common sizes and `75%`, `50%`, `25%`, then the ones used, newest first, up to 10 (`[Resize]` in `Deneb.ini`, below). Type `800,600` for a width and a height (`800x600` or `800 600` too), `800` for the long side, `800,` or `,600` for one side (the other follows the image), or `50%` for a scale. When `800,600` has another aspect ratio than the image, the options under the box choose: **Crop to fill** (the default: the middle of the image, cut to that ratio, makes exactly 800×600), **Stretch** (the whole image squashed to 800×600) or **Fit inside** (the ratio kept, inside 800×600: one side smaller). Under them a picture shows the image and what the size makes of it, side by side: the parts cut off hatched, a circle in the middle squashed when stretched, the box of Fit inside dashed round the result; then a line with the size and what is cut off. OK (*Save as ...*) waits for a size. Lanczos-3, transparency weighted; the image on screen does not change |
 | B / H / J / U / C | Adjust panels. They also open from the icon bar at the lower right (point at an icon for its name and key) and from Alt+Space > Adjust; Adjust > View adjust tools hides the bar (remembered), and the keys and the menu still open the panels, where the bar was. The same key, its icon or Esc closes the panel; another key or icon goes straight to that panel. The panel stands just left of the bar, straight on the image: white lines with a faint dark edge, no box. A click or drag in it sets the values under the pointer (a press on the handle takes it where it is) and the image follows; a right-click puts this panel's values back to 0. One press is one undo step, and Esc while dragging takes that drag back. Shift held while dragging keeps the handle on one line through where the press found it: in B and H across or up, whichever the pointer has gone further; in J along the spoke (red–cyan, green–magenta or blue–yellow) it has gone furthest along, so one channel gains what the other two lose; in U round the circle (the hue turns, the saturation stays) or out along the radius (the saturation changes, the hue stays), whichever the pointer is nearer. Pressing or letting go of Shift during the drag switches at once. Of the ROI when there is one (a new region starts as a copy of the image's curves and adjustment), else of the image; its outline shows while a panel is open. Step by step: [Adjusting tone and colour](adjust.md) |
 | B | Brightness / contrast: a square, contrast along its bottom ruler, brightness along its left one, 0 at the centre and ±100 at an edge |
 | H | Highlights / shadows: the same square, highlights along the bottom, shadows along the left. Highlights lift (+) or darken (−) the light tones, shadows lift (+) or deepen (−) the dark ones; black and white stay where they are |
@@ -37,6 +38,7 @@
 | T | Auto colour of the ROI when there is one, else of the whole image (a gray image: auto contrast). The darkest and lightest colours become black and white and near-neutral midtones are pulled to gray, so a colour cast goes while a strongly coloured scene keeps its colours. The result is curves: the tone part as the RGB curve (`C` shows it ready to edit, its ends the black and white points) and the colour part as the R, G and B curves under it (drawn thin; `Ctrl+1…3` + `C` to edit one), in place of that target's curves; the other panels still apply after them. One undo step; pressing it again reports no change |
 | Ctrl+Y / Ctrl+R | Redo / clear every curve, tone and colour adjustment of the image |
 | Ctrl+Shift+C | Copy file path |
+| Ctrl+E | Show in Explorer (File > Show in Explorer): the file's folder opens in Explorer with the file selected |
 | Ctrl+O, drop a file / F5 | Open / reload |
 | Q | Open the file on screen in your image editor (Photoshop, GIMP …), set in `Deneb.ini` (below). It gets the file as it is on disk: a crop, adjustment or turn not saved yet is not in it, and the toast says so. With no editor set, nothing happens |
 | F2 | Rename the file, in its folder (File > Rename ...). The name comes up with the part before the extension selected; Enter renames, Esc leaves it. Another file of that name is never replaced, and a name with `\ / : * ? " < > |` is refused. The image stays on screen as it is (nothing is read again), with its adjustments and turn, and takes its place in the folder's order under the new name |
@@ -47,7 +49,7 @@
 | F11, Enter, double-click | Full screen |
 | Esc | Cancel a save under way (the file stays as it was) → close the help → close the adjust or measure panel → clear the ROI → leave full screen → quit |
 | Ctrl+W | Close the window (quit) |
-| Alt+Space, title-bar icon | Window menu: File (load, reload, rename, save, save as), View (fit, reset zoom, 100%, full screen, rotate, flip, and the Colour map submenu: gray / viridis / inferno, display colour map: the bar and the clipping warning), Adjust (the five panels, auto colour, clear adjustments, view adjust tools: the icon bar on or off, measure icons included), Measure (horizontal profile, vertical profile, region statistics), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
+| Alt+Space, title-bar icon | Window menu: File (load, reload, rename, move to, copy to, show in Explorer, save, save as, save resized as), View (fit, reset zoom, 100%, full screen, rotate, flip, and the Colour map submenu: gray / viridis / inferno, display colour map: the bar and the clipping warning), Adjust (the five panels, auto colour, clear adjustments, view adjust tools: the icon bar on or off, measure icons included), Measure (horizontal profile, vertical profile, region statistics), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
 
 The wheel zoom step is the zoom levels (100, 150, 200, 300% …) by default; ×2, ×1.25 or ×1.1 per notch can be chosen instead, or any factor from 1.01 to 4 written as `wheel-zoom` in `Deneb.ini`. Precision touchpad scrolling and pinching zoom smoothly, in proportion, at the same rate. Ctrl+wheel is always ×1.1.
 
@@ -66,6 +68,7 @@ Every setting under `[View]` in `Deneb.ini` (`on` / `off` can also be written `1
 | `gpu-decode` | `on`, `off` | Config > GPU codec |
 | `confirm-delete` | `on`, `off` | Config > Ask before deleting |
 | `tool-bar` | `on`, `off` | Adjust > View adjust tools |
+| `save-quality` | `90`, or 1–100 | Save as > JPEG / WebP quality |
 | `vram-budget` | `128`, or 16–65536 (MB) | `Deneb.ini` only |
 | `max-threads` | `auto`, or 1–1024 | `Deneb.ini` only |
 
@@ -87,6 +90,17 @@ last-move=D:\Photos\_reject
 last-copy=E:\Backup\best
 1=D:\Photos\_reject
 2=E:\Backup\best
+```
+
+The sizes of Save resized as (`Ctrl+Shift+R`) are kept under `[Resize]`, newest first: `history` is how many (default 10, 1–100), `fit` the option last chosen (`crop`, `stretch` or `inside`). With no size there yet the list starts with the common ones; a size used goes to the front, and when the list is full the oldest one goes, a preset too. Delete the numbered lines to get the presets back.
+
+```ini
+[Resize]
+history=10
+fit=crop
+1=1920,1080
+2=50%
+3=800,600
 ```
 
 ### Customizing keys

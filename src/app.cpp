@@ -10,6 +10,7 @@
 #include "keymap.h"
 
 #include <commctrl.h>
+#include <d2d1.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -79,6 +80,15 @@ constexpr UINT IDM_AUTO_COLOR = 0x1660, IDM_CLEAR_ADJUST = 0x1670, IDM_TOOL_BAR 
 constexpr UINT IDM_MEASURE = 0x1690;  // + 16 * (Tool - ProfileH): Measure > Horizontal profile .. Region statistics
 constexpr UINT IDM_RENAME = 0x16C0;   // File > Rename
 constexpr UINT IDM_MOVE_TO = 0x16D0, IDM_COPY_TO = 0x16E0, IDM_MOVE_LAST = 0x16F0, IDM_COPY_LAST = 0x1700;  // File > Move to ...
+constexpr UINT IDM_SHOW_IN_EXPLORER = 0x1710;  // File > Show in Explorer
+constexpr UINT IDM_SAVE_RESIZED = 0x1720;      // File > Save resized as
+
+// The types of Save as, in its list (IFileDialog's type index, from 1). The lossless JPEG crop comes last: it is left
+// out when it cannot be made. 0: no type chosen (Save, a shot): the name's extension says.
+enum : UINT { kTypePng = 1, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJpegCrop };
+bool IsJpegName(const std::wstring& ext) { return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif"; }
+// A WebP file compressed losslessly: saved over, it stays lossless.
+bool LosslessWebp(const Image& img) { return img.format == "WebP" && img.details.rfind("lossless", 0) == 0; }
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -174,7 +184,9 @@ const wchar_t* kHelp =
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
     L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
     L"Ctrl+S                       save crop, adjustments, rotation over the file (asks)\n"
-    L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH; JPEG: lossless crop)\n"
+    L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH, JPEG, WebP; JPEG: lossless crop)\n"
+    L"Ctrl+Shift+R                 save resized as: 800,600 (another ratio: crop / stretch / fit inside),\n"
+    L"                             800 the long side, 800, or ,600 one side, 50% a scale\n"
     L"B / H / J / U / C            adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
     L"                             B brightness / contrast    H highlights / shadows\n"
     L"                             J RGB balance (hexagon)    U hue / saturation (wheel)\n"
@@ -191,7 +203,7 @@ const wchar_t* kHelp =
     L"                             (a channel shown alone: its own curve)\n"
     L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
-    L"Ctrl+Shift+C                 copy file path\n"
+    L"Ctrl+Shift+C / Ctrl+E        copy file path / show the file in Explorer\n"
     L"Ctrl+O / drop file           open        F5  reload      Q  external editor (Deneb.ini)\n"
     L"F2                           rename the file (never over another one)\n"
     L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
@@ -272,6 +284,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.background.empty()) ParseBackground(shot_.background, background_);
     wheelStep_ = settings_.wheelStep;
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
+    if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
@@ -1586,20 +1599,23 @@ void App::UndoCrop()
 // Save: the edits on screen (a crop, tone / colour adjustments, a turn) go into the file itself, in its own format,
 // once a question has been answered: a viewer should not change an original by a slip of the keys. What cannot go
 // there opens Save as instead: nothing edited, a selection (Save as writes the region), a multi-page file (its
-// other pages would be lost), a format Deneb does not write, a JPEG that cannot stay its own blocks.
+// other pages would be lost), a format Deneb does not write, a JPEG that would not stay what it was.
+// A JPEG goes in as its own blocks (a lossless crop) when nothing is adjusted; else it is encoded again, at the
+// quality of Save as, which the question says. A WebP is always encoded again: losslessly when it was lossless.
 void App::Save()
 {
     if (save_ || !SelectionImage()) return;
     const bool adjusted = HasAdjustment(), turned = view_.orientation != 1;
     if (hasRoi_ || (!original_ && !adjusted && !turned)) { SaveAs(); return; }
     const std::wstring ext = ExtensionOf(currentPath_), name = FileNameOf(currentPath_);
-    const bool jpeg = ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif";
+    const bool jpeg = IsJpegName(ext), webp = ext == L"webp";
+    const Image& src = original_ ? *original_ : *image_;
+    const bool reencode = jpeg && (adjusted || !JpegCropPossible());
     std::wstring why;
     if (MultiPage()) why = L"saving over this file would keep only this page";
     else if (player_.Active() || image_->animated) why = L"saving over this animation would keep only this frame";  // an APNG
-    else if (jpeg && !JpegCropPossible()) why = L"Deneb writes a JPEG only as a lossless crop of its blocks, and this one has none";
-    else if (jpeg && adjusted) why = L"a JPEG cannot hold tone or colour adjustments without re-encoding";
-    else if (!jpeg && ext != L"png" && ext != L"tif" && ext != L"tiff" && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
+    else if (reencode && src.format != "JPEG") why = L"this " + W(src.format) + L" would become an 8-bit lossy JPEG";
+    else if (!jpeg && !webp && ext != L"png" && ext != L"tif" && ext != L"tiff" && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
     if (!why.empty()) { Toast(L"Save as: " + why, 3500); SaveAs(); return; }
 
     std::wstring changes;
@@ -1607,7 +1623,11 @@ void App::Save()
     if (original_) add(L"cropped to " + std::to_wstring(image_->width) + L"×" + std::to_wstring(image_->height));
     if (adjusted) add(L"tone / colour adjusted");
     if (turned) add(OrientationText(view_.orientation));
-    const std::wstring content = name + L"\n" + changes + L"\n\nThe original cannot be brought back.";
+    const std::wstring quality = std::to_wstring(settings_.saveQuality);
+    std::wstring how;
+    if (reencode) how = L"\nre-encoded as JPEG at quality " + quality;
+    else if (webp) how = LosslessWebp(src) ? L"\nre-encoded as lossless WebP" : L"\nre-encoded as WebP at quality " + quality;
+    const std::wstring content = name + L"\n" + changes + how + L"\n\nThe original cannot be brought back.";
     enum { kSave = 100, kSaveAs };
     const TASKDIALOG_BUTTON buttons[] = {{kSave, L"&Save"}, {kSaveAs, L"Save &as ..."}};
     TASKDIALOGCONFIG tc{sizeof(tc)};
@@ -1625,28 +1645,82 @@ void App::Save()
     if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, nullptr))) return;
     if (button == kSaveAs) { SaveAs(); return; }
     if (button != kSave) return;
-    StartSave(currentPath_, 1, image_);
+    StartSave(currentPath_, 0, image_);
 }
 
-void App::SaveAs()
+namespace {
+
+constexpr DWORD kQualityGroup = 100, kQualityBox = 101;  // Save as: the quality box (IFileDialogCustomize ids)
+const uint32_t kQualities[] = {100, 95, 92, 90, 85, 80, 75, 70, 60, 50};
+
+// Save as's quality box is for JPEG and WebP: it can be used while one of them is the type chosen.
+class SaveTypeEvents final : public IFileDialogEvents {
+public:
+    explicit SaveTypeEvents(IFileDialogCustomize* custom) : custom_(custom) {}
+    void ShowFor(UINT type)
+    {
+        if (custom_) custom_->SetControlState(kQualityGroup, type == kTypeJpeg || type == kTypeWebp ? CDCS_ENABLEDVISIBLE : CDCS_VISIBLE);
+    }
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IFileDialogEvents)) {
+            *ppv = static_cast<IFileDialogEvents*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    IFACEMETHODIMP_(ULONG) Release() override { return --refs_; }  // it lives on SaveAs's stack
+    IFACEMETHODIMP OnFileOk(IFileDialog*) override { return S_OK; }
+    IFACEMETHODIMP OnFolderChanging(IFileDialog*, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP OnFolderChange(IFileDialog*) override { return S_OK; }
+    IFACEMETHODIMP OnSelectionChange(IFileDialog*) override { return S_OK; }
+    IFACEMETHODIMP OnShareViolation(IFileDialog*, IShellItem*, FDE_SHAREVIOLATION_RESPONSE*) override { return S_OK; }
+    IFACEMETHODIMP OnTypeChange(IFileDialog* dlg) override
+    {
+        UINT type = 0;
+        if (SUCCEEDED(dlg->GetFileTypeIndex(&type))) ShowFor(type);
+        return S_OK;
+    }
+    IFACEMETHODIMP OnOverwrite(IFileDialog*, IShellItem*, FDE_OVERWRITE_RESPONSE*) override { return S_OK; }
+
+private:
+    IFileDialogCustomize* custom_;
+    ULONG refs_ = 1;
+};
+
+}  // namespace
+
+void App::SaveAs(OutputSize size)
 {
     ImagePtr img = SelectionImage();
     if (save_ || !img) return;
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
     IFileSaveDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
-    // A JPEG with no adjustment is offered as a lossless JPEG crop: the file's own blocks, no re-encoding. It is the
-    // type first given when there is something to cut (else the name proposed would be the file itself).
-    // Brightness / contrast / colour cannot go into the blocks, so an adjusted JPEG is saved as the others.
-    const bool jpegCrop = JpegCropPossible() && !HasAdjustment();
-    const bool jpegFirst = jpegCrop && (hasRoi_ || original_ || view_.orientation != 1);
-    const COMDLG_FILTERSPEC types[] = {{L"PNG (lossless, 8/16-bit)", L"*.png"}, {L"TIFF (lossless, deflate)", L"*.tif"},
-                                       {L"JPH - HTJ2K lossless", L"*.jph"},
-                                       {L"JPEG - lossless crop / rotation (no re-encoding)", L"*.jpg;*.jpeg"}};
-    dlg->SetFileTypes(UINT(std::size(types)) - (jpegCrop ? 0 : 1), types);
+    // A JPEG with no adjustment (and its own size) is offered as a lossless JPEG crop: the file's own blocks, no
+    // re-encoding. It is the type first given when there is something to cut (else the name proposed would be the
+    // file itself). Brightness / contrast / colour and a new size cannot go into the blocks: an adjusted or resized
+    // JPEG is first given as JPEG, encoded again (a WebP as WebP), at the quality in the box under the types.
+    const bool adjusted = HasAdjustment(), resized = size.Any();
+    const bool jpegCrop = JpegCropPossible() && !adjusted && !resized;
+    const bool cut = hasRoi_ || original_ || view_.orientation != 1;
+    const Image& src = original_ ? *original_ : *image_;
     const bool isFloat = img->type == PixelType::F32;
-    dlg->SetFileTypeIndex(jpegFirst ? 4 : isFloat ? 2 : 1);
-    dlg->SetDefaultExtension(jpegFirst ? L"jpg" : isFloat ? L"tif" : L"png");
+    UINT first = isFloat ? kTypeTiff : kTypePng;
+    if (jpegCrop && cut) first = kTypeJpegCrop;
+    else if (src.format == "JPEG" && (adjusted || resized)) first = kTypeJpeg;
+    else if (src.format == "WebP" && (adjusted || resized || cut)) first = kTypeWebp;
+    const COMDLG_FILTERSPEC types[] = {{L"PNG (lossless, 8/16-bit)", L"*.png"}, {L"TIFF (lossless, deflate)", L"*.tif"},
+                                       {L"JPH - HTJ2K lossless", L"*.jph"}, {L"JPEG (8-bit, the quality below)", L"*.jpg;*.jpeg"},
+                                       {L"WebP (8-bit, the quality below)", L"*.webp"},
+                                       {L"JPEG - lossless crop / rotation (no re-encoding)", L"*.jpg;*.jpeg"}};
+    static const wchar_t* const kExtensions[] = {L"png", L"tif", L"jph", L"jpg", L"webp", L"jpg"};
+    dlg->SetFileTypes(UINT(std::size(types)) - (jpegCrop ? 0 : 1), types);
+    dlg->SetFileTypeIndex(first);
+    dlg->SetDefaultExtension(kExtensions[first - 1]);
     std::wstring stem = StemOf(currentPath_);
     if (ExtensionOf(stem).size() && (ExtensionOf(currentPath_) == L"gz" || ExtensionOf(currentPath_) == L"zst")) stem = StemOf(stem);
     if (MultiPage()) stem += L"_p" + std::to_wstring(page_ + 1);
@@ -1654,6 +1728,7 @@ void App::SaveAs()
     else if (original_) stem += L"_crop";
     static const wchar_t* const kTurned[9] = {L"", L"", L"_fh", L"_r180", L"_fv", L"_r90fh", L"_r90", L"_r270fh", L"_r270"};
     stem += kTurned[view_.orientation >= 1 && view_.orientation <= 8 ? view_.orientation : 1];
+    if (resized) stem += L"_" + std::to_wstring(size.width) + L"x" + std::to_wstring(size.height);
     dlg->SetFileName(stem.c_str());
     if (!currentPath_.empty()) {
         IShellItem* folder = nullptr;
@@ -1662,18 +1737,47 @@ void App::SaveAs()
             folder->Release();
         }
     }
+    // The quality of JPEG and WebP under the types: the presets, and the setting when it is another number.
+    std::vector<uint32_t> qualities(std::begin(kQualities), std::end(kQualities));
+    if (std::find(qualities.begin(), qualities.end(), settings_.saveQuality) == qualities.end()) {
+        qualities.push_back(settings_.saveQuality);
+        std::sort(qualities.rbegin(), qualities.rend());
+    }
+    IFileDialogCustomize* custom = nullptr;
+    if (SUCCEEDED(dlg->QueryInterface(IID_PPV_ARGS(&custom)))) {
+        custom->StartVisualGroup(kQualityGroup, L"JPEG / WebP &quality:");
+        custom->AddComboBox(kQualityBox);
+        for (size_t i = 0; i < qualities.size(); ++i) {
+            const std::wstring label = std::to_wstring(qualities[i]) + (qualities[i] == 90 ? L" (default)" : L"");
+            custom->AddControlItem(kQualityBox, DWORD(i), label.c_str());
+            if (qualities[i] == settings_.saveQuality) custom->SetSelectedControlItem(kQualityBox, DWORD(i));
+        }
+        custom->EndVisualGroup();
+    }
+    SaveTypeEvents events(custom);
+    events.ShowFor(first);
+    DWORD cookie = 0;
+    const bool advised = custom && SUCCEEDED(dlg->Advise(&events, &cookie));
     if (SUCCEEDED(dlg->Show(hwnd_))) {
         IShellItem* item = nullptr;
         PWSTR out = nullptr;
         UINT typeIndex = 1;
         dlg->GetFileTypeIndex(&typeIndex);
+        DWORD chosen = 0;
+        if (custom && SUCCEEDED(custom->GetSelectedControlItem(kQualityBox, &chosen)) && chosen < qualities.size() &&
+            qualities[chosen] != settings_.saveQuality) {
+            settings_.saveQuality = qualities[chosen];
+            if (shot_.out.empty()) settings_.Save(L"save-quality");
+        }
         if (SUCCEEDED(dlg->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &out))) {
             const std::wstring path = out;
             CoTaskMemFree(out);
-            StartSave(path, typeIndex, img);
+            StartSave(path, typeIndex, img, size);
         }
         if (item) item->Release();
     }
+    if (advised) dlg->Unadvise(cookie);
+    if (custom) custom->Release();
     dlg->Release();
 }
 
@@ -1729,38 +1833,75 @@ ImagePtr Turned(const ImagePtr& img, int orient, Progress& progress, double& fro
     from = 0.05;
     return OrientedImage(*img, orient);
 }
+
+// img cut to its part (cx, cy) cw x ch (0 wide: all of it), then resampled to w x h (0 x 0, or the size it has:
+// not), as progress's stage "Resizing" from `from` to `to`; from: where the next begins. Null when it was cancelled.
+ImagePtr Resized(ImagePtr img, uint32_t w, uint32_t h, uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch, Progress& progress,
+                 double& from, double to)
+{
+    if (!w || !h) return img;
+    progress.Stage(L"Resizing", from, to);
+    from = to;
+    if (cw && ch && (cw < img->width || ch < img->height)) img = CropImage(*img, cx, cy, cw, ch);
+    return img->width == w && img->height == h ? img : ResizeImage(*img, w, h, &progress);
+}
 }
 
-bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err)
+// What is written follows the name's extension; with none Deneb writes (or none at all), the type chosen in Save as.
+// A JPEG name is the lossless crop of a JPEG file when that type was chosen, or with no type (Save, a shot) when the
+// crop can be made: nothing adjusted or resized. Else it is JPEG, encoded again: never PNG / TIFF data under a .jpg.
+bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err, OutputSize size)
 {
     if (MultiPage() && _wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
         err = Format("this file has %u pages, and saving over it would keep only this one: save it under another name", pageCount_);
         return false;
     }
     const std::wstring ext = ExtensionOf(path);
-    const bool named = ext == L"png" || ext == L"tif" || ext == L"tiff" || ext == L"jph";
-    // A JPEG name is always a lossless JPEG crop (or an error): never PNG / TIFF data under a .jpg name.
-    const bool jpeg = ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif" || (!named && typeIndex == 4);
-    const bool tiff = !jpeg && (ext == L"tif" || ext == L"tiff" || (!named && typeIndex == 2));
-    const bool jph = !jpeg && !tiff && (ext == L"jph" || (!named && typeIndex == 3));
-    const bool adjusted = HasAdjustment();
+    const bool adjusted = HasAdjustment(), resized = size.Any();
+    UINT kind = typeIndex >= kTypePng && typeIndex <= kTypeJpegCrop ? typeIndex : kTypePng;
+    if (IsJpegName(ext)) {
+        if (kind != kTypeJpeg && kind != kTypeJpegCrop) kind = JpegCropPossible() && !adjusted && !resized ? kTypeJpegCrop : kTypeJpeg;
+    } else if (ext == L"png") {
+        kind = kTypePng;
+    } else if (ext == L"tif" || ext == L"tiff") {
+        kind = kTypeTiff;
+    } else if (ext == L"jph") {
+        kind = kTypeJph;
+    } else if (ext == L"webp") {
+        kind = kTypeWebp;
+    } else if (kind == kTypeJpegCrop) {
+        kind = kTypeJpeg;  // a name of its own (.jfi): the crop is for .jpg names only
+    }
+    const bool jpeg = kind == kTypeJpegCrop;
+    const bool tiff = kind == kTypeTiff, jph = kind == kTypeJph, lossy = kind == kTypeJpeg || kind == kTypeWebp;
     const int orient = view_.orientation;
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
     job.path = path;
     job.name = FileNameOf(path);
     job.over = _wcsicmp(path.c_str(), currentPath_.c_str()) == 0;
-    // A crop is read again too: on screen it would stay one, to be undone into pixels the file no longer has.
-    job.reload = job.over && (adjusted || jpeg || orient != 1 || original_);
+    // A crop is read again too: on screen it would stay one, to be undone into pixels the file no longer has. So is
+    // a file encoded again (its pixels are not quite those on screen) or resized.
+    job.reload = job.over && (adjusted || jpeg || lossy || resized || orient != 1 || original_);
     job.dropAdjust = job.over && (adjusted || orient != 1);
     const std::wstring turned = orient != 1 ? L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown" : std::wstring();
+    std::wstring resizedTo;
+    if (resized) {
+        resizedTo = L"  \u00B7  resized to " + std::to_wstring(size.width) + L"\u00D7" + std::to_wstring(size.height);
+        if (size.cropW) resizedTo += L" (cut to " + std::to_wstring(size.cropW) + L"\u00D7" + std::to_wstring(size.cropH) + L" first)";
+    }
+    const uint32_t outW = size.width, outH = size.height;
 
     if (jpeg) {
         if (!JpegCropPossible()) {
-            err = "only a lossy JPEG is saved as JPEG, as a lossless crop of its blocks (Deneb does not re-encode): choose PNG, TIFF or JPH";
+            err = "a lossless JPEG crop is made of a lossy JPEG file's own blocks, and this image has none: choose JPEG, PNG, TIFF or JPH";
             return false;
         }
         if (adjusted) {
-            err = "a lossless JPEG crop cannot hold brightness / contrast or colour: save as PNG, TIFF or JPH, or undo them";
+            err = "a lossless JPEG crop cannot hold brightness / contrast or colour: choose JPEG (encoded again), PNG, TIFF or JPH, or undo them";
+            return false;
+        }
+        if (resized) {
+            err = "a lossless JPEG crop keeps the image's own size: choose JPEG (encoded again), PNG, TIFF or JPH";
             return false;
         }
         // The region in pixels of the uncropped file as shown, which is what DecodeJpeg returned; the turn goes into
@@ -1799,40 +1940,59 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         const auto data = std::make_shared<Buffer>();
         ImagePtr host;
         std::string via;
-        if (adjusted && orient == 1) {
+        if (adjusted && orient == 1 && !resized) {
             // Baked on the GPU, and encoded there too when nvJPEG2000 takes its buffers: then only the writing is left.
             if (!BakeForOutput(raw, baked_, err) || !EncodeBakedJphOnGpu(renderer, baked_, *raw, *data, host, err, via)) return false;
-        } else if (!(host = AdjustedImage(raw, err))) {  // turned: the pixels (adjusted ones read back), turned on the CPU
+        } else if (!(host = AdjustedImage(raw, err))) {  // turned or resized: the pixels (adjusted ones read back), on the CPU
             return false;
         }
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             std::string v = via;
             double from = 0;
             if (host) {
-                const ImagePtr img = Turned(host, orient, progress, from);
+                const ImagePtr img = Resized(Turned(host, orient, progress, from), outW, outH, size.cropX, size.cropY, size.cropW,
+                                             size.cropH, progress, from, from + 0.35);
+                if (!img) { err = "cancelled"; return false; }
                 progress.Stage(L"Encoding", from, 0.9);
                 if (!EncodeHostJph(*img, *data, err, v, &progress)) return false;
                 from = 0.9;
             }
             if (!WriteSafely(path, *data, from, progress, err)) return false;
             if (adjusted) note = L"  \u00B7  adjustments applied, " + W(v);
-            note += turned;
+            note += resizedTo + turned;
             return true;
         };
         return true;
     }
 
-    // PNG, TIFF: with the file's ICC profile and EXIF (read from its headers on the save's thread, before the file is
-    // replaced); the image's CICP colour comes with it.
+    // PNG, TIFF, JPEG, WebP: with the file's ICC profile and EXIF (read from its headers on the save's thread, before
+    // the file is replaced); PNG with the image's CICP colour too. JPEG and WebP are 8-bit: what they cannot hold is
+    // refused here, before anything is done.
+    if (lossy && (raw->type == PixelType::F32 || raw->color.IsHdr())) {
+        const char* format = kind == kTypeJpeg ? "JPEG" : "WebP";
+        err = raw->type == PixelType::F32 ? Format("%s cannot store float samples: save as TIFF", format)
+                                          : Format("8-bit %s cannot hold an HDR image: save as PNG, which keeps it", format);
+        return false;
+    }
     const ImagePtr host = AdjustedImage(raw, err);
     if (!host) return false;
     const std::wstring file = ShownFile();
     const uint32_t page = ShownPage();
+    const int quality = int(settings_.saveQuality);
+    // Saved over, a lossless WebP stays lossless (at its own size).
+    const bool webpLossless = kind == kTypeWebp && job.over && !resized && LosslessWebp(original_ ? *original_ : *image_);
+    std::wstring how;
+    if (kind == kTypeJpeg) how = L"  \u00B7  JPEG quality " + std::to_wstring(quality);
+    else if (kind == kTypeWebp) how = webpLossless ? L"  \u00B7  lossless WebP" : L"  \u00B7  WebP quality " + std::to_wstring(quality);
+    if (lossy && raw->type == PixelType::U16) how += L", 8-bit";
+    if (kind == kTypeJpeg && (raw->srcChannels == 2 || raw->srcChannels == 4)) how += L", transparency on white";
     job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
         SourceMeta meta;
         ReadSourceMeta(file, meta, page);
         double from = 0;
-        const ImagePtr img = Turned(host, orient, progress, from);
+        const ImagePtr img = Resized(Turned(host, orient, progress, from), outW, outH, size.cropX, size.cropY, size.cropW,
+                                     size.cropH, progress, from, from + 0.35);
+        if (!img) { err = "cancelled"; return false; }
         bool ok = false;
         if (tiff) {
             ok = WriteFileSafely(path, err, [&](const std::wstring& tmp) {
@@ -1842,11 +2002,15 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         } else {
             Buffer data;
             progress.Stage(L"Encoding", from, 0.93);
-            ok = EncodePng(*img, data, err, &meta, &progress) && WriteSafely(path, data, 0.93, progress, err);
+            if (kind == kTypeJpeg) ok = EncodeJpeg(*img, quality, data, err, &meta, &progress);
+            else if (kind == kTypeWebp) ok = EncodeWebp(*img, quality, webpLossless, data, err, &meta, &progress);
+            else ok = EncodePng(*img, data, err, &meta, &progress);
+            ok = ok && WriteSafely(path, data, 0.93, progress, err);
         }
         if (!ok) return false;
-        if (adjusted) note = L"  \u00B7  adjustments applied";
-        note += turned;
+        note = how;
+        if (adjusted) note += L"  \u00B7  adjustments applied";
+        note += resizedTo + turned;
         return true;
     };
     return true;
@@ -1872,16 +2036,17 @@ void App::FinishOutput(const SaveJob& job)
     }
 }
 
-bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note)
+bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note,
+                      OutputSize size)
 {
     SaveJob job;
     note.clear();
-    if (!PrepareOutput(path, typeIndex, raw, job, err) || !job.work(job.progress, err, note)) return false;
+    if (!PrepareOutput(path, typeIndex, raw, job, err, size) || !job.work(job.progress, err, note)) return false;
     FinishOutput(job);
     return true;
 }
 
-void App::StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw)
+void App::StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, OutputSize size)
 {
     if (save_) return;
     save_ = std::make_unique<SaveJob>();
@@ -1891,7 +2056,7 @@ void App::StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& ra
     // The bar is up before this thread's part (adjustments baked in, read back). (A shot starts it in a frame.)
     if (swapReady_ && hud_.Ready() && shot_.out.empty()) Render();
     std::string err;
-    if (!PrepareOutput(path, typeIndex, raw, *save_, err)) {
+    if (!PrepareOutput(path, typeIndex, raw, *save_, err, size)) {
         Log("save %s: %s", WideToUtf8(path).c_str(), err.c_str());
         save_.reset();
         Toast(L"Save failed: " + W(err), 4000);
@@ -2323,6 +2488,9 @@ void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPat
 namespace {
 
 constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFolderBrowse = 1004, kFolderIcon = 1005;  // res/deneb.rc
+// res/deneb.rc: Save resized as (its box, line, icon and OK: the ids above), its note, its options and its picture.
+constexpr int kSizeDialog = 103, kSizeNote = 1006, kSizeFitLabel = 1007, kSizeFitCrop = 1008, kSizeFitStretch = 1009, kSizeFitInside = 1010,
+              kSizePreview = 1011;
 
 struct FolderAsk {
     bool move = true;
@@ -2406,12 +2574,15 @@ LRESULT CALLBACK FolderBoxProc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_
     return result;
 }
 
-// The dialog laid out in pixels: the icon at the left; to its right the line saying what goes where and under it
-// the folder box, the folder button and OK, all three as high as a button. No Cancel: Esc and the X do that.
-void LayOutFolderDialog(HWND dlg, FolderAsk& ask)
+// The Move to / Copy to dialog laid out in pixels, and Save resized as's (the same ids, no folder button, a row of
+// options, a picture and a note under the box): the icon (glyph) at the left; to its right the line saying what
+// goes where and under it the box, the folder button and OK, all three as high as a button; under them the options,
+// the picture, then the note, two lines. No Cancel: Esc and the X
+// do that. icons: the dialog's own and the folder button's, made here (DestroyIcon them after).
+void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
 {
     const HWND icon = GetDlgItem(dlg, kFolderIcon), label = GetDlgItem(dlg, kFolderLabel), combo = GetDlgItem(dlg, kFolderCombo);
-    const HWND browse = GetDlgItem(dlg, kFolderBrowse), ok = GetDlgItem(dlg, IDOK);
+    const HWND browse = GetDlgItem(dlg, kFolderBrowse), ok = GetDlgItem(dlg, IDOK), note = GetDlgItem(dlg, kSizeNote);
     RECT u{7, 7, 50, 14}, g{4, 4, 9, 9};  // margins, OK's width, a button's height; gaps, a line of text
     MapDialogRect(dlg, &u);
     MapDialogRect(dlg, &g);
@@ -2425,7 +2596,7 @@ void LayOutFolderDialog(HWND dlg, FolderAsk& ask)
     // grows until the box is a button high, and the buttons take the height it came to.
     const int want = u.bottom;
     const int x0 = mx + iconPx + 2 * gapX, rowY = my + lineH + gapY;
-    const int okX = w - mx - okW, browseX = okX - gapX - want;
+    const int okX = w - mx - okW, browseX = browse ? okX - gapX - want : okX;
     RECT dropped{};
     SendMessageW(combo, CB_GETDROPPEDCONTROLRECT, 0, LPARAM(&dropped));
     SetWindowPos(combo, nullptr, x0, rowY, browseX - gapX - x0, dropped.bottom - dropped.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2454,33 +2625,68 @@ void LayOutFolderDialog(HWND dlg, FolderAsk& ask)
         }
     }
     SetWindowPos(label, nullptr, x0, my, w - mx - x0, lineH, SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(browse, nullptr, browseX, rowY, h, h, SWP_NOZORDER | SWP_NOACTIVATE);  // square
     SetWindowPos(ok, nullptr, okX, rowY, okW, h, SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(icon, nullptr, mx, my + (bottom - my - iconPx) / 2, iconPx, iconPx, SWP_NOZORDER | SWP_NOACTIVATE);
-    // Move: a folder with an arrow; copy: two sheets. Blue, as Windows marks what a dialog is about.
-    ask.icons[0] = GlyphIcon(ask.move ? L'\uE8DE' : L'\uE8C8', iconPx, GetSysColor(COLOR_HOTLIGHT));
-    ask.icons[1] = GlyphIcon(L'\uED25', MulDiv(h, 9, 16), GetSysColor(COLOR_BTNTEXT));  // an open folder
-    if (ask.icons[0]) SendMessageW(icon, STM_SETICON, WPARAM(ask.icons[0]), 0);
-    if (ask.icons[1]) {
-        SendMessageW(browse, BM_SETIMAGE, IMAGE_ICON, LPARAM(ask.icons[1]));
-    } else {  // no icon font: the word, in a button wide enough for it
-        SetWindowLongPtrW(browse, GWL_STYLE, GetWindowLongPtrW(browse, GWL_STYLE) & ~LONG_PTR(BS_ICON));
-        SetWindowTextW(browse, L"&Browse \u2026");
+    // Blue, as Windows marks what a dialog is about.
+    icons[0] = GlyphIcon(glyph, iconPx, GetSysColor(COLOR_HOTLIGHT));
+    if (icons[0]) SendMessageW(icon, STM_SETICON, WPARAM(icons[0]), 0);
+    int end = bottom;  // the lowest control
+    if (browse) {
+        SetWindowPos(browse, nullptr, browseX, rowY, h, h, SWP_NOZORDER | SWP_NOACTIVATE);  // square
+        icons[1] = GlyphIcon(L'\uED25', MulDiv(h, 9, 16), GetSysColor(COLOR_BTNTEXT));  // an open folder
+        if (icons[1]) {
+            SendMessageW(browse, BM_SETIMAGE, IMAGE_ICON, LPARAM(icons[1]));
+        } else {  // no icon font: the word, in a button wide enough for it
+            SetWindowLongPtrW(browse, GWL_STYLE, GetWindowLongPtrW(browse, GWL_STYLE) & ~LONG_PTR(BS_ICON));
+            SetWindowTextW(browse, L"&Browse \u2026");
+        }
+        // The button's name (for Alt+B and screen readers) is "Browse"; the pointer over it says so too.
+        if (HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, dlg, nullptr,
+                                       GetModuleHandleW(nullptr), nullptr)) {
+            TTTOOLINFOW ti{sizeof(ti)};
+            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd = dlg;
+            ti.uId = UINT_PTR(browse);
+            ti.lpszText = const_cast<wchar_t*>(L"Choose a folder (Alt+B)");
+            SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&ti));
+        }
     }
-    // The button's name (for Alt+B and screen readers) is "Browse"; the pointer over it says so too.
-    if (HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, dlg, nullptr,
-                                   GetModuleHandleW(nullptr), nullptr)) {
-        TTTOOLINFOW ti{sizeof(ti)};
-        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-        ti.hwnd = dlg;
-        ti.uId = UINT_PTR(browse);
-        ti.lpszText = const_cast<wchar_t*>(L"Choose a folder (Alt+B)");
-        SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&ti));
+    if (GetDlgItem(dlg, kSizeFitLabel)) {
+        // The row of options (Save resized as) under the box, spaced as the template has them, from the box's left.
+        RECT first{};
+        GetWindowRect(GetDlgItem(dlg, kSizeFitLabel), &first);
+        MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&first), 2);
+        int rowH = 0;
+        for (int id = kSizeFitLabel; id <= kSizeFitInside; ++id) {
+            RECT c{};
+            GetWindowRect(GetDlgItem(dlg, id), &c);
+            rowH = std::max(rowH, int(c.bottom - c.top));
+        }
+        const int y = end + gapY;
+        for (int id = kSizeFitLabel; id <= kSizeFitInside; ++id) {
+            const HWND c = GetDlgItem(dlg, id);
+            RECT cr{};
+            GetWindowRect(c, &cr);
+            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&cr), 2);
+            SetWindowPos(c, nullptr, cr.left + x0 - first.left, y + (rowH - (cr.bottom - cr.top)) / 2, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        end = y + rowH;
     }
-    // The window fits round it: as wide as it was, as high as the row and the margins.
+    if (const HWND preview = GetDlgItem(dlg, kSizePreview)) {
+        // The picture of what the size makes (Save resized as), under the options: shapes four lines high and their
+        // sizes under them.
+        SetWindowPos(preview, nullptr, x0, end + gapY, w - mx - x0, 5 * lineH + lineH / 3, SWP_NOZORDER | SWP_NOACTIVATE);
+        end += gapY + 5 * lineH + lineH / 3;
+    }
+    if (note) {
+        SetWindowPos(note, nullptr, x0, end + gapY, w - mx - x0, 2 * lineH, SWP_NOZORDER | SWP_NOACTIVATE);
+        end += gapY + 2 * lineH;
+    }
+    // The window fits round it: as wide as it was, as high as the controls and the margins.
     RECT win{};
     GetWindowRect(dlg, &win);
-    SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, (win.bottom - win.top) - client.bottom + bottom + my,
+    SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, (win.bottom - win.top) - client.bottom + end + my,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -2558,8 +2764,9 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (GetComboBoxInfo(combo, &info) && info.hwndItem) SHAutoComplete(info.hwndItem, SHACF_FILESYS_DIRS);
         const int pad = GetSystemMetrics(SM_CXVSCROLL) + 12;  // a long path is seen whole in the list (never narrower than the box)
         if (widest > 0) SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(std::min(widest + pad, 1200)), 0);
-        // Last: a combo box sets its height back from its font when it is moved or its list changes.
-        LayOutFolderDialog(dlg, *reinterpret_cast<FolderAsk*>(lp));
+        // Last: a combo box sets its height back from its font when it is moved or its list changes. Move: a folder
+        // with an arrow; copy: two sheets.
+        LayOutAskDialog(dlg, ask.move ? L'\uE8DE' : L'\uE8C8', reinterpret_cast<FolderAsk*>(lp)->icons);
         RECT owner{}, me{};
         GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
         GetWindowRect(dlg, &me);
@@ -2792,6 +2999,436 @@ void App::SendCurrent(bool move, bool ask)
         PostMessageW(hwnd, WM_APP_SAVED, 0, 0);
     });
     Invalidate();
+}
+
+namespace {
+
+constexpr uint32_t kMaxSide = 65535;                  // a side of a resized image, at most
+constexpr uint64_t kMaxPixels = uint64_t(1) << 31;    // and its pixels
+
+// What a size typed in the box of Save resized as makes of an image of w x h as shown.
+struct SizeResult {
+    uint32_t width = 0, height = 0;                       // the size it becomes
+    uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;  // the part of the image kept first (0 wide: all of it)
+    bool box = false;                                     // a width and a height: the fit decides
+    uint32_t boxW = 0, boxH = 0;                          // and those two
+    bool stretched = false;                               // squashed to another aspect ratio
+};
+
+// "800,600" is that size; when the image has another aspect ratio, fit says how: its middle part cut to the ratio
+// (Crop), squashed (Stretch), or the image inside the box, its ratio kept (Inside). "800" is the long side, "800," or
+// ",600" one side (the other follows), "50%" scales it: the ratio stays, whatever fit says. x, X, the sign
+// times, * or a space may stand for the comma. The text as the list keeps it ("800,600") into norm; false with why when it is no size (why
+// empty: nothing typed).
+bool ParseSize(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit, SizeResult& r, std::wstring& norm, std::wstring& why)
+{
+    const auto trim = [](std::wstring s) {
+        const size_t a = s.find_first_not_of(L" \t"), b = s.find_last_not_of(L" \t");
+        return a == std::wstring::npos ? std::wstring() : s.substr(a, b - a + 1);
+    };
+    // A whole number, or nothing (0); false when it is something else.
+    const auto number = [](const std::wstring& s, uint64_t& n) {
+        n = 0;
+        for (wchar_t c : s) {
+            if (c < L'0' || c > L'9') return false;
+            n = std::min<uint64_t>(n * 10 + uint64_t(c - L'0'), uint64_t(1) << 40);
+        }
+        return true;
+    };
+    r = {};
+    why.clear();
+    std::wstring t = trim(typed);
+    if (t.empty() || !w || !h) return false;
+    why = L"Not a size";
+    double fw = 0, fh = 0;
+    if (t.back() == L'%') {
+        t = trim(t.substr(0, t.size() - 1));
+        wchar_t* end = nullptr;
+        const double p = wcstod(t.c_str(), &end);
+        if (t.empty() || *end || !(p > 0) || p > 10000) return false;
+        fw = std::max(1.0, std::round(w * p / 100));
+        fh = std::max(1.0, std::round(h * p / 100));
+        wchar_t buf[32];
+        swprintf(buf, std::size(buf), L"%.2f", p);
+        norm = buf;
+        while (norm.back() == L'0') norm.pop_back();
+        if (norm.back() == L'.') norm.pop_back();
+        norm += L'%';
+    } else {
+        static const wchar_t kSeparators[] = L",xX\u00D7* \t";
+        const size_t sep = t.find_first_of(kSeparators);
+        std::wstring a = trim(t.substr(0, sep)), b = sep == std::wstring::npos ? std::wstring() : t.substr(sep + 1);
+        b.erase(0, std::min(b.size(), b.find_first_not_of(kSeparators)));  // "800 x 600": the x after the space
+        b = trim(b);
+        uint64_t bw = 0, bh = 0;
+        if (!number(a, bw) || !number(b, bh) || (!bw && !bh)) return false;
+        norm = sep == std::wstring::npos ? std::to_wstring(bw)
+                                         : (bw ? std::to_wstring(bw) : L"") + L"," + (bh ? std::to_wstring(bh) : L"");
+        const bool longSide = sep == std::wstring::npos;
+        if (longSide) bh = bw;
+        r.box = bw && bh && !longSide;
+        if (r.box) {
+            r.boxW = uint32_t(std::min<uint64_t>(bw, UINT32_MAX));
+            r.boxH = uint32_t(std::min<uint64_t>(bh, UINT32_MAX));
+        }
+        if (bw && bh && (longSide || fit == ResizeFit::Inside)) {  // inside the box: the side that touches it is exact
+            const double sx = double(bw) / w, sy = double(bh) / h;
+            fw = sx <= sy ? double(bw) : std::max(1.0, std::round(w * sy));
+            fh = sx <= sy ? std::max(1.0, std::round(h * sx)) : double(bh);
+        } else if (bw && bh) {
+            fw = double(bw);
+            fh = double(bh);
+            // The ratio the image has, to a pixel of the box: nothing to cut, nothing squashed.
+            const double ratio = double(w) / h, want = double(bw) / double(bh);
+            const bool same = std::abs(std::round(bh * ratio) - double(bw)) < 1 || std::abs(std::round(bw / ratio) - double(bh)) < 1;
+            if (!same && fit == ResizeFit::Stretch) {
+                r.stretched = true;
+            } else if (!same) {  // Crop: the middle part of the image with the box's ratio
+                if (ratio > want) {
+                    r.cropH = h;
+                    r.cropW = uint32_t(std::clamp(std::round(h * want), 1.0, double(w)));
+                    r.cropX = (w - r.cropW) / 2;
+                } else {
+                    r.cropW = w;
+                    r.cropH = uint32_t(std::clamp(std::round(w / want), 1.0, double(h)));
+                    r.cropY = (h - r.cropH) / 2;
+                }
+            }
+        } else if (bw) {
+            fw = double(bw);
+            fh = std::max(1.0, std::round(double(h) * bw / w));
+        } else {
+            fh = double(bh);
+            fw = std::max(1.0, std::round(double(w) * bh / h));
+        }
+    }
+    if (fw > kMaxSide || fh > kMaxSide || fw * fh > double(kMaxPixels)) {
+        why = L"Too large: at most " + std::to_wstring(kMaxSide) + L" px a side";
+        return false;
+    }
+    r.width = uint32_t(fw);
+    r.height = uint32_t(fh);
+    why.clear();
+    return true;
+}
+
+struct SizeAsk {
+    std::wstring what;                 // what is resized: "photo.jpg", "the selection of photo.jpg"
+    uint32_t width = 0, height = 0;    // its size as shown (turned)
+    std::vector<std::wstring> sizes;   // the drop-down list, newest first
+    std::wstring text;                 // in: the box's text; out: the size as the list keeps it
+    ResizeFit fit = ResizeFit::Crop;   // in and out: the option chosen
+    SizeResult result;                 // out: what the size makes
+    SizeResult shown;                  // what the text in the box makes now, for the picture (0 wide: no size)
+    HICON icons[2] = {};
+};
+
+ResizeFit CheckedFit(HWND dlg)
+{
+    if (IsDlgButtonChecked(dlg, kSizeFitStretch) == BST_CHECKED) return ResizeFit::Stretch;
+    if (IsDlgButtonChecked(dlg, kSizeFitInside) == BST_CHECKED) return ResizeFit::Inside;
+    return ResizeFit::Crop;
+}
+
+// The note under the box: what the text makes with the option chosen (or why it makes nothing), then how a size is
+// written. The options count for a width and a height only; OK for a size only.
+void ShowSizeNote(HWND dlg, SizeAsk& ask, const std::wstring& text)
+{
+    SizeResult r;
+    std::wstring norm, why;
+    const bool ok = ParseSize(text, ask.width, ask.height, CheckedFit(dlg), r, norm, why);
+    ask.shown = ok ? r : SizeResult{};
+    InvalidateRect(GetDlgItem(dlg, kSizePreview), nullptr, FALSE);
+    std::wstring first = why.empty() && !ok ? L"Type a size" : why;
+    if (ok) {
+        first = L"\u2192 " + std::to_wstring(r.width) + L" \u00D7 " + std::to_wstring(r.height) + L" px";
+        if (r.cropW) first += r.cropW < ask.width ? L", its left and right cut off" : L", its top and bottom cut off";
+        if (r.stretched) first += L", stretched";
+        if (r.box && !r.cropW && !r.stretched && (r.width != r.boxW || r.height != r.boxH))
+            first += L", inside " + std::to_wstring(r.boxW) + L" \u00D7 " + std::to_wstring(r.boxH);
+        const bool larger = r.cropW ? r.width > r.cropW : r.width > ask.width || r.height > ask.height;
+        if (larger) first += L", enlarged";
+    }
+    SetDlgItemTextW(dlg, kSizeNote,
+                    (first + L"\n800,600 a size  \u00B7  800 the long side  \u00B7  800, or ,600 one side  \u00B7  50% a scale").c_str());
+    EnableWindow(GetDlgItem(dlg, IDOK), ok);
+    for (int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), !ok || r.box);
+}
+
+// The picture under the options of Save resized as: the image as shown (its shape) at the left, an arrow, and what
+// the size makes of it at the right, each as large as its place allows, with its size in pixels under it. A circle
+// in the middle of the image goes along: it stays round while the ratio is kept and is squashed with the image when
+// it is stretched. Crop to fill: the part of the image kept is blue, the parts cut off hatched. Fit inside: the box
+// typed is dashed round the result. No size typed: the image alone.
+void DrawSizePreview(const DRAWITEMSTRUCT& di, const SizeAsk& ask)
+{
+    static ID2D1Factory* const factory = [] {
+        ID2D1Factory* f = nullptr;
+        return SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &f)) ? f : nullptr;
+    }();
+    const int cw = di.rcItem.right - di.rcItem.left, ch = di.rcItem.bottom - di.rcItem.top;
+    if (cw <= 0 || ch <= 0 || !ask.width || !ask.height) return;
+    // Drawn off screen and copied at once: the picture changes with every key typed, without flickering.
+    const HDC dc = CreateCompatibleDC(di.hDC);
+    const HBITMAP bmp = CreateCompatibleBitmap(di.hDC, cw, ch);
+    const HGDIOBJ oldBmp = SelectObject(dc, bmp);
+    const RECT all{0, 0, cw, ch};
+    FillRect(dc, &all, GetSysColorBrush(COLOR_BTNFACE));
+    const HGDIOBJ oldFont = SelectObject(dc, HGDIOBJ(SendMessageW(GetParent(di.hwndItem), WM_GETFONT, 0, 0)));
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    const float line = float(std::max<LONG>(tm.tmHeight, 8));
+    const float stroke = std::max(1.0f, std::round(line / 16));
+    // The shapes over the line of sizes; each in a place half again as wide as high, the arrow between them.
+    const float shapeH = std::floor(float(ch) - line - std::round(line / 3));
+    const float slotW = std::round(shapeH * 1.6f), arrowW = std::round(shapeH * 0.9f);
+    const D2D1_RECT_F leftSlot{stroke, stroke, slotW - stroke, shapeH - stroke};
+    const D2D1_RECT_F rightSlot{slotW + arrowW + stroke, stroke, 2 * slotW + arrowW - stroke, shapeH - stroke};
+    // w x h as large as it fits in `in`, in its middle, on whole pixels.
+    const auto fit = [](double w, double h, const D2D1_RECT_F& in) {
+        const double s = std::min((in.right - in.left) / w, (in.bottom - in.top) / h);
+        const float fw = float(std::max(3.0, std::round(w * s))), fh = float(std::max(3.0, std::round(h * s)));
+        const float x = std::round(in.left + (in.right - in.left - fw) / 2), y = std::round(in.top + (in.bottom - in.top - fh) / 2);
+        return D2D1::RectF(x, y, x + fw, y + fh);
+    };
+    const auto color = [](COLORREF c) { return D2D1::ColorF(GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f); };
+
+    const SizeResult& r = ask.shown;
+    const bool sized = r.width && r.height;
+    const double W = ask.width, H = ask.height, radius = 0.3 * std::min(W, H);
+    const D2D1_RECT_F src = fit(W, H, leftSlot);
+    D2D1_RECT_F result{}, box{};  // box: Fit inside's, when it is larger than the result
+    bool hasBox = false;
+    if (sized && r.box && !r.cropW && !r.stretched && (r.width != r.boxW || r.height != r.boxH)) {
+        box = fit(r.boxW, r.boxH, rightSlot);
+        const double s = (box.right - box.left) / r.boxW;
+        const float fw = float(std::max(3.0, std::round(r.width * s))), fh = float(std::max(3.0, std::round(r.height * s)));
+        const float x = std::round((box.left + box.right - fw) / 2), y = std::round((box.top + box.bottom - fh) / 2);
+        result = D2D1::RectF(x, y, x + fw, y + fh);
+        hasBox = true;
+    } else if (sized) {
+        result = fit(r.width, r.height, rightSlot);
+    }
+
+    ID2D1DCRenderTarget* rt = nullptr;
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);  // a unit: a pixel
+    ID2D1SolidColorBrush *accent = nullptr, *ink = nullptr, *face = nullptr;
+    ID2D1StrokeStyle* dash = nullptr;
+    if (factory && SUCCEEDED(factory->CreateDCRenderTarget(&props, &rt)) && SUCCEEDED(rt->BindDC(dc, &all)) &&
+        SUCCEEDED(rt->CreateSolidColorBrush(color(GetSysColor(COLOR_HOTLIGHT)), &accent)) &&
+        SUCCEEDED(rt->CreateSolidColorBrush(color(GetSysColor(COLOR_BTNTEXT)), &ink)) &&
+        SUCCEEDED(rt->CreateSolidColorBrush(color(GetSysColor(COLOR_BTNFACE)), &face))) {
+        const float dashes[] = {3, 2};
+        factory->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                                                               D2D1_LINE_JOIN_MITER, 10, D2D1_DASH_STYLE_CUSTOM),
+                                   dashes, UINT32(std::size(dashes)), &dash);
+        // A frame drawn inside r, on whole pixels.
+        const auto frame = [&](const D2D1_RECT_F& f, ID2D1Brush* b, ID2D1StrokeStyle* style = nullptr) {
+            const float h = stroke / 2;
+            rt->DrawRectangle(D2D1::RectF(f.left + h, f.top + h, f.right - h, f.bottom - h), b, stroke, style);
+        };
+        // The circle of the image's middle, in the picture of the part (x, y) w x h of the image drawn as `to`.
+        const auto circle = [&](double x, double y, double w, double h, const D2D1_RECT_F& to) {
+            const double sx = (to.right - to.left) / w, sy = (to.bottom - to.top) / h;
+            const D2D1_ELLIPSE e = D2D1::Ellipse(D2D1::Point2F(float(to.left + (W / 2 - x) * sx), float(to.top + (H / 2 - y) * sy)),
+                                                 float(radius * sx), float(radius * sy));
+            rt->PushAxisAlignedClip(to, D2D1_ANTIALIAS_MODE_ALIASED);
+            accent->SetOpacity(0.28f);
+            rt->FillEllipse(e, accent);
+            accent->SetOpacity(1);
+            rt->DrawEllipse(e, accent, stroke);
+            rt->PopAxisAlignedClip();
+        };
+        rt->BeginDraw();
+        rt->Clear(color(GetSysColor(COLOR_BTNFACE)));
+
+        // The image; with Crop to fill, the part kept.
+        D2D1_RECT_F kept = src;
+        if (sized && r.cropW && r.cropH) {
+            const double sx = (src.right - src.left) / W, sy = (src.bottom - src.top) / H;
+            kept = D2D1::RectF(std::round(float(src.left + r.cropX * sx)), std::round(float(src.top + r.cropY * sy)),
+                               std::round(float(src.left + (r.cropX + r.cropW) * sx)), std::round(float(src.top + (r.cropY + r.cropH) * sy)));
+        }
+        accent->SetOpacity(0.14f);
+        rt->FillRectangle(kept, accent);
+        circle(0, 0, W, H, src);
+        // The parts cut off: gray, hatched, over the image.
+        const D2D1_RECT_F cuts[] = {{src.left, src.top, src.right, kept.top}, {src.left, kept.bottom, src.right, src.bottom},
+                                    {src.left, src.top, kept.left, src.bottom}, {kept.right, src.top, src.right, src.bottom}};
+        for (const D2D1_RECT_F& c : cuts) {
+            if (c.right - c.left < 1 || c.bottom - c.top < 1) continue;
+            rt->PushAxisAlignedClip(c, D2D1_ANTIALIAS_MODE_ALIASED);
+            face->SetOpacity(0.75f);
+            rt->FillRectangle(c, face);
+            ink->SetOpacity(0.35f);
+            const float step = 4 * stroke, span = src.bottom - src.top;
+            for (float x = src.left - span; x < src.right; x += step)
+                rt->DrawLine(D2D1::Point2F(x, src.bottom), D2D1::Point2F(x + span, src.top), ink, stroke * 0.75f);
+            rt->PopAxisAlignedClip();
+        }
+        ink->SetOpacity(0.55f);
+        frame(src, ink);
+        if (sized && r.cropW) frame(kept, accent);
+
+        if (sized) {
+            // The arrow, in the middle of the gap.
+            const float y = std::round(shapeH / 2) + 0.5f, x0 = slotW + arrowW * 0.22f, x1 = slotW + arrowW * 0.78f, head = arrowW * 0.14f;
+            ink->SetOpacity(0.6f);
+            rt->DrawLine(D2D1::Point2F(x0, y), D2D1::Point2F(x1, y), ink, stroke);
+            rt->DrawLine(D2D1::Point2F(x1 - head, y - head), D2D1::Point2F(x1, y), ink, stroke);
+            rt->DrawLine(D2D1::Point2F(x1 - head, y + head), D2D1::Point2F(x1, y), ink, stroke);
+            // The result: the part kept (or all of the image) as large as the result is drawn.
+            if (hasBox) {
+                ink->SetOpacity(0.5f);
+                frame(box, ink, dash);
+            }
+            accent->SetOpacity(0.14f);
+            rt->FillRectangle(result, accent);
+            if (r.cropW && r.cropH) circle(r.cropX, r.cropY, r.cropW, r.cropH, result);
+            else circle(0, 0, W, H, result);
+            accent->SetOpacity(1);
+            frame(result, accent);
+        }
+        rt->EndDraw();
+    }
+    if (dash) dash->Release();
+    if (face) face->Release();
+    if (ink) ink->Release();
+    if (accent) accent->Release();
+    if (rt) rt->Release();
+
+    // Under each shape its size, in the dialog's font.
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
+    const auto label = [&](float centre, uint32_t w, uint32_t h) {
+        const std::wstring t = std::to_wstring(w) + L" \u00D7 " + std::to_wstring(h);
+        RECT tr{LONG(centre - slotW / 2 - arrowW / 2), LONG(ch - line), LONG(centre + slotW / 2 + arrowW / 2), ch};
+        DrawTextW(dc, t.c_str(), int(t.size()), &tr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+    };
+    label(slotW / 2, ask.width, ask.height);
+    if (sized) label(slotW + arrowW + slotW / 2, r.width, r.height);
+
+    BitBlt(di.hDC, di.rcItem.left, di.rcItem.top, cw, ch, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+}
+
+// The Save resized as dialog over the middle of the window, as Move to's: the size in an editable box (the last one
+// used, ready for Enter), the others in its list; under it what to do when the ratio differs, and what it makes.
+// lParam: the SizeAsk.
+INT_PTR CALLBACK SizeProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        SetWindowLongPtrW(dlg, DWLP_USER, lp);
+        SizeAsk& ask = *reinterpret_cast<SizeAsk*>(lp);
+        const std::wstring label = L"Resize " + ask.what + L" (" + std::to_wstring(ask.width) + L" \u00D7 " + std::to_wstring(ask.height) +
+                                   L") to:";
+        SetDlgItemTextW(dlg, kFolderLabel, label.c_str());
+        SetDlgItemTextW(dlg, IDOK, L"&Save as \u2026");  // Save as comes next, with the size in the name
+        CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside,
+                         ask.fit == ResizeFit::Stretch ? kSizeFitStretch : ask.fit == ResizeFit::Inside ? kSizeFitInside : kSizeFitCrop);
+        const HWND combo = GetDlgItem(dlg, kFolderCombo);
+        for (const std::wstring& s : ask.sizes) SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(s.c_str()));
+        SetWindowTextW(combo, ask.text.c_str());
+        SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
+        // Last: a combo box sets its height back from its font when it is moved or its list changes. The icon: a
+        // frame with an arrow into its corner.
+        LayOutAskDialog(dlg, L'\uEE49', ask.icons);
+        ShowSizeNote(dlg, ask, ask.text);
+        RECT owner{}, me{};
+        GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
+        GetWindowRect(dlg, &me);
+        SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
+                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetFocus(combo);
+        return FALSE;  // the focus is set
+    }
+    case WM_DRAWITEM: {
+        const auto* ask = reinterpret_cast<const SizeAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        if (wp != kSizePreview || !ask) break;
+        DrawSizePreview(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp), *ask);
+        return TRUE;
+    }
+    case WM_COMMAND: {
+        SizeAsk& ask = *reinterpret_cast<SizeAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        const HWND combo = GetDlgItem(dlg, kFolderCombo);
+        const int id = LOWORD(wp);
+        if (id == kFolderCombo && HIWORD(wp) == CBN_EDITCHANGE) {
+            ShowSizeNote(dlg, ask, ComboText(combo));
+            return TRUE;
+        }
+        if (id == kFolderCombo && HIWORD(wp) == CBN_SELCHANGE) {  // the box shows the item only after this
+            const LRESULT at = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+            if (at >= 0 && size_t(at) < ask.sizes.size()) ShowSizeNote(dlg, ask, ask.sizes[size_t(at)]);
+            return TRUE;
+        }
+        if ((id == kSizeFitCrop || id == kSizeFitStretch || id == kSizeFitInside) && HIWORD(wp) == BN_CLICKED) {
+            ShowSizeNote(dlg, ask, ComboText(combo));
+            return TRUE;
+        }
+        if (id == IDOK) {
+            std::wstring norm, why;
+            ask.fit = CheckedFit(dlg);
+            if (!ParseSize(ComboText(combo), ask.width, ask.height, ask.fit, ask.result, norm, why)) return TRUE;
+            ask.text = norm;
+            EndDialog(dlg, IDOK);
+            return TRUE;
+        }
+        if (id == IDCANCEL) {
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    }
+    return FALSE;
+}
+
+}  // namespace
+
+void App::SaveResizedAs()
+{
+    const ImagePtr img = SelectionImage();
+    if (save_ || !img) return;
+    SizeAsk a;
+    a.what = (hasRoi_ ? L"the selection of " : L"") + FileNameOf(currentPath_);
+    a.width = img->width;
+    a.height = img->height;
+    if (OrientationSwaps(view_.orientation)) std::swap(a.width, a.height);
+    const RecentSizes recent = LoadRecentSizes();
+    a.sizes = recent.sizes;
+    a.fit = recent.fit;
+    if (!a.sizes.empty()) a.text = a.sizes.front();
+    const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSizeDialog), hwnd_, SizeProc, LPARAM(&a));
+    for (HICON i : a.icons)
+        if (i) DestroyIcon(i);
+    if (answer != IDOK) return;
+    if (shot_.out.empty()) RememberSize(a.text, a.fit);
+    const SizeResult& r = a.result;
+    SaveAs({r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH});
+}
+
+// The file Explorer shows is the file on disk (a page of a TIFF: its file). Gone since it was opened: its folder.
+void App::ShowInExplorer()
+{
+    const std::wstring file = ShownFile();
+    if (file.empty()) return;
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    HRESULT hr = E_FAIL;
+    if (PIDLIST_ABSOLUTE item = ILCreateFromPathW(file.c_str())) {
+        hr = SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+        ILFree(item);
+    }
+    if (SUCCEEDED(hr)) return;
+    const std::wstring folder = DirectoryOf(file);
+    if (IsFolder(folder) && INT_PTR(ShellExecuteW(hwnd_, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32)
+        Toast(FileNameOf(file) + L" is no longer there: its folder is shown", 2500);
+    else
+        Toast(L"Not shown in Explorer: " + FileNameOf(file) + L" and its folder are gone", 2500);
 }
 
 void App::ToggleFullscreen()
@@ -4384,12 +5021,22 @@ bool App::TakeShot()
             line.center = shot_.profile[0];
             line.half = std::clamp(shot_.profile[1], 0, kMaxProfileHalf);
         }
+        OutputSize size;  // --resize: as Save resized as makes it of the selection (or the image) as shown
+        if (const ImagePtr sel = SelectionImage(); sel && !shot_.resize.empty()) {
+            uint32_t w = sel->width, h = sel->height;
+            if (OrientationSwaps(view_.orientation)) std::swap(w, h);
+            const ResizeFit fit = shot_.resizeFit == L"stretch" ? ResizeFit::Stretch : shot_.resizeFit == L"inside" ? ResizeFit::Inside : ResizeFit::Crop;
+            SizeResult r;
+            std::wstring norm, why;
+            if (ParseSize(shot_.resize, w, h, fit, r, norm, why)) size = {r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH};
+            else Log("shot resize %s: %s", WideToUtf8(shot_.resize).c_str(), WideToUtf8(why).c_str());
+        }
         if (!shot_.saveAs.empty() && shot_.saveShotAt >= 0) {
-            StartSave(shot_.saveAs, 0, SelectionImage());
+            StartSave(shot_.saveAs, 0, SelectionImage(), size);
         } else if (!shot_.saveAs.empty()) {
             std::string err;
             std::wstring note;
-            const bool ok = WriteOutput(shot_.saveAs, 0, SelectionImage(), err, note);
+            const bool ok = WriteOutput(shot_.saveAs, 0, SelectionImage(), err, note, size);
             Log("shot save %s: %s%s", WideToUtf8(shot_.saveAs).c_str(), ok ? "saved" : err.c_str(), WideToUtf8(note).c_str());
         }
         if (shot_.zoom > 0) {
@@ -4776,8 +5423,10 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_COPY_TO, L"File", L"&Copy to ...", L"F8"});
     cmds.push_back({IDM_MOVE_LAST, L"File", L"Move to the las&t folder", L"+F7"});
     cmds.push_back({IDM_COPY_LAST, L"File", L"Copy to the last f&older", L"+F8"});
+    cmds.push_back({IDM_SHOW_IN_EXPLORER, L"File", L"Show in &Explorer", L"^E"});
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
+    cmds.push_back({IDM_SAVE_RESIZED, L"File", L"Save resi&zed as ...", L"^+R"});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
@@ -4850,9 +5499,11 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_COPY_TO);
     item(fileMenu_, IDM_MOVE_LAST);
     item(fileMenu_, IDM_COPY_LAST);
+    item(fileMenu_, IDM_SHOW_IN_EXPLORER);
     AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
+    item(fileMenu_, IDM_SAVE_RESIZED);
     viewMenu_ = CreatePopupMenu();
     item(viewMenu_, IDM_FIT);
     item(viewMenu_, IDM_RESET_ZOOM);
@@ -4942,6 +5593,8 @@ void App::SyncWindowMenu()
     EnableMenuItem(fileMenu_, IDM_COPY_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(fileMenu_, IDM_SAVE_RESIZED, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(fileMenu_, IDM_SHOW_IN_EXPLORER, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
 }
 
 bool App::OnWindowMenu(UINT id)
@@ -4962,6 +5615,8 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST) SendCurrent(id == IDM_MOVE_LAST, false);
     else if (id == IDM_SAVE) Save();
     else if (id == IDM_SAVE_AS) SaveAs();
+    else if (id == IDM_SAVE_RESIZED) SaveResizedAs();
+    else if (id == IDM_SHOW_IN_EXPLORER) ShowInExplorer();
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
     else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();

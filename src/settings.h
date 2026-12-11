@@ -23,6 +23,7 @@ struct Settings {
     bool gpuDecode = true;                // JPEG 2000 on the GPU (nvJPEG2000) unless other programs keep it busy; off: CPU only
     bool confirmDelete = true;            // Delete asks before moving the file to the Recycle Bin
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Adjust > View adjust tools)
+    uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (Deneb.ini only)
     uint32_t maxThreads = 0;              // CPU threads Deneb computes on at once; 0 (auto): all but one (Deneb.ini only)
     bool debugInfo = false;               // the info panel (I) also shows colour, bytes, range, timing, GPU, cache... (Deneb.ini only)
@@ -48,6 +49,23 @@ struct RecentFolders {
 RecentFolders LoadRecentFolders();
 // The folder to the front of the list (the oldest one goes when it is full), and the last one moved or copied to.
 void RememberFolder(const std::wstring& folder, bool move);
+
+// How Save resized as makes a width and a height of another aspect ratio than the image's (800,600 of a 3:2 photo):
+// that size, of the image's middle part cut to its ratio (Crop) or of the whole image squashed (Stretch); or the
+// image inside the box, its ratio kept, one side smaller (Inside).
+enum class ResizeFit : uint32_t { Crop, Stretch, Inside };
+
+// [Resize] in Deneb.ini: the sizes in the box of Save resized as (Ctrl+Shift+R), as typed there ("800,600", "50%"),
+// newest first, at most `history` of them (1..100, default 10). With none there yet, the presets (800,600 ...). `fit`
+// is the option last chosen (crop, stretch or inside). Read from the file each time, as the folders.
+struct RecentSizes {
+    std::vector<std::wstring> sizes;  // newest first: the box starts with the first
+    uint32_t history = 10;
+    ResizeFit fit = ResizeFit::Crop;
+};
+RecentSizes LoadRecentSizes();
+// The size to the front of the list (when it is full the oldest one goes, a preset too), and the option chosen.
+void RememberSize(const std::wstring& size, ResizeFit fit);
 
 bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
 bool ParseBackground(const std::wstring& name, Background& out);  // dark, black, gray, white

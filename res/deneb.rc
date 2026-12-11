@@ -29,6 +29,28 @@ BEGIN
     DEFPUSHBUTTON "Move", IDOK, 263, 20, 50, 14
 END
 
+// File > Save resized as (Ctrl+Shift+R): kSizeDialog and its controls in src/app.cpp. The icon, the line above the box,
+// the box and OK have the ids of the Move to dialog and are laid out by the same code (LayOutAskDialog); under the
+// box the options for a size of another aspect ratio (their row placed as here, from the box's left edge), a picture
+// of what the size makes of the image (drawn by the dialog), then the note: what the size makes, and how sizes are
+// written. OK goes on to Save as. Esc and the X cancel.
+103 DIALOGEX 0, 0, 300, 124
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Save resized as"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    CONTROL "", 1005, "Static", SS_ICON, 7, 7, 20, 20
+    LTEXT "", 1003, 36, 7, 257, 9, SS_ENDELLIPSIS | SS_NOPREFIX
+    COMBOBOX 1002, 36, 20, 203, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "Save as", IDOK, 243, 20, 50, 14
+    LTEXT "If the ratio differs:", 1007, 36, 39, 66, 9
+    AUTORADIOBUTTON "&Crop to fill", 1008, 104, 38, 56, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "S&tretch", 1009, 162, 38, 42, 10
+    AUTORADIOBUTTON "&Fit inside", 1010, 206, 38, 50, 10
+    CONTROL "", 1011, "Static", SS_OWNERDRAW, 36, 52, 257, 48
+    LTEXT "", 1006, 36, 100, 257, 18, SS_NOPREFIX
+END
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 1,5,12,0
  PRODUCTVERSION 1,5,12,0

@@ -143,6 +143,16 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
 bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta = nullptr,
                 Progress* progress = nullptr);
 bool EncodeJph(const Image& img, Buffer& out, std::string& err, Progress* progress = nullptr);  // lossless HTJ2K (OpenJPH)
+// Lossy JPEG (libjpeg-turbo) at quality 1..100: 8-bit gray or YCbCr, its colour at full resolution (4:4:4) from
+// quality 90 up and halved both ways (4:2:0) below, Huffman tables optimised. 10..16-bit samples are scaled to 8
+// bits; transparency is laid over white (JPEG has none). With meta's ICC profile and EXIF, as PNG. Float and HDR
+// (PQ / HLG) images are refused: 8-bit JPEG cannot hold them.
+bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, const SourceMeta* meta = nullptr,
+                Progress* progress = nullptr);
+// WebP (libwebp): lossy at quality 1..100, or lossless; transparency kept. 8-bit as JPEG; with meta's ICC profile
+// and EXIF (ICCP and EXIF chunks). At most 16383 px a side, as the format allows.
+bool EncodeWebp(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta = nullptr,
+                Progress* progress = nullptr);
 // A .jph file around a raw J2K codestream: signature, ftyp 'jph ', jp2h (ihdr + colr), jp2c. Every Deneb .jph
 // writer (OpenJPH and nvJPEG2000 alike) wraps its codestream here.
 void WrapJphBoxes(Buffer& out, uint32_t width, uint32_t height, uint32_t components, uint32_t precision,

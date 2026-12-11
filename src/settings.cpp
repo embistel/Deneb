@@ -14,8 +14,9 @@ namespace {
 const wchar_t* const kSection = L"View";
 const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell", L"lanczos"};
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
+const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode",
-                                L"confirm-delete", L"tool-bar", L"vram-budget", L"max-threads", L"debug_info"};
+                                L"confirm-delete", L"tool-bar", L"save-quality", L"vram-budget", L"max-threads", L"debug_info"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -76,6 +77,14 @@ void ParseThreads(const std::wstring& v, uint32_t& out)
     wchar_t* end = nullptr;
     const unsigned long n = wcstoul(v.c_str(), &end, 10);
     if (end != v.c_str() && *end == 0 && n <= 1024) out = uint32_t(n);
+}
+
+// JPEG / WebP quality, 1..100; anything else keeps the old value.
+void ParseQuality(const std::wstring& v, uint32_t& out)
+{
+    wchar_t* end = nullptr;
+    const unsigned long n = wcstoul(v.c_str(), &end, 10);
+    if (end != v.c_str() && *end == 0 && n >= 1 && n <= 100) out = uint32_t(n);
 }
 
 void ParseBool(const std::wstring& v, bool& out)
@@ -147,7 +156,49 @@ std::vector<std::pair<std::wstring, std::wstring>> IniSection(const std::wstring
 }
 
 const wchar_t* const kRecentSection = L"Recent folders";
+const wchar_t* const kSizeSection = L"Resize";
 constexpr uint32_t kDefaultHistory = 10, kMaxHistory = 100;
+// The sizes Save resized as offers before any has been used: common screens, then scales, so the list shows that a
+// size may be a percentage too.
+const wchar_t* const kPresetSizes[] = {L"800,600", L"1024,768", L"1280,720", L"1920,1080", L"3840,2160", L"75%", L"50%", L"25%"};
+
+// A list kept as numbered keys of a section (1=..., 2=...), in their order, without repeats (case ignored), at
+// most `history` (the section's history key, 1..100; else the default) long. Other keys go to `other`.
+std::vector<std::wstring> NumberedList(const wchar_t* section, uint32_t& history,
+                                       std::vector<std::pair<std::wstring, std::wstring>>* other = nullptr)
+{
+    history = kDefaultHistory;
+    std::vector<std::pair<uint32_t, std::wstring>> numbered;
+    for (const auto& [key, value] : IniSection(ReadIniText(Path()), section)) {
+        wchar_t* end = nullptr;
+        const unsigned long n = wcstoul(key.c_str(), &end, 10);
+        if (Is(key, L"history")) {
+            const unsigned long h = wcstoul(value.c_str(), &end, 10);
+            if (end != value.c_str() && *end == 0 && h >= 1 && h <= kMaxHistory) history = uint32_t(h);
+        } else if (!key.empty() && end != key.c_str() && *end == 0 && !value.empty()) {
+            numbered.emplace_back(uint32_t(n), value);
+        } else if (other) {
+            other->emplace_back(key, value);
+        }
+    }
+    std::stable_sort(numbered.begin(), numbered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::wstring> list;
+    for (auto& [n, item] : numbered) {
+        bool seen = false;
+        for (const std::wstring& f : list) seen = seen || _wcsicmp(f.c_str(), item.c_str()) == 0;
+        if (!seen && list.size() < history) list.push_back(std::move(item));
+    }
+    return list;
+}
+
+// item to the front of list (where it was before goes), cut to history.
+void ToFront(std::vector<std::wstring>& list, const std::wstring& item, uint32_t history)
+{
+    for (auto it = list.begin(); it != list.end();)
+        it = _wcsicmp(it->c_str(), item.c_str()) == 0 ? list.erase(it) : std::next(it);
+    list.insert(list.begin(), item);
+    if (list.size() > history) list.resize(history);
+}
 
 }  // namespace
 
@@ -163,27 +214,11 @@ std::wstring ExternalEditor()
 RecentFolders LoadRecentFolders()
 {
     RecentFolders r;
-    r.history = kDefaultHistory;
-    std::vector<std::pair<uint32_t, std::wstring>> numbered;
-    for (const auto& [key, value] : IniSection(ReadIniText(Path()), kRecentSection)) {
-        wchar_t* end = nullptr;
-        const unsigned long n = wcstoul(key.c_str(), &end, 10);
-        if (Is(key, L"history")) {
-            const unsigned long h = wcstoul(value.c_str(), &end, 10);
-            if (end != value.c_str() && *end == 0 && h >= 1 && h <= kMaxHistory) r.history = uint32_t(h);
-        } else if (Is(key, L"last-move")) {
-            r.move = value;
-        } else if (Is(key, L"last-copy")) {
-            r.copy = value;
-        } else if (!key.empty() && end != key.c_str() && *end == 0 && !value.empty()) {
-            numbered.emplace_back(uint32_t(n), value);
-        }
-    }
-    std::stable_sort(numbered.begin(), numbered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (auto& [n, folder] : numbered) {
-        bool seen = false;
-        for (const std::wstring& f : r.folders) seen = seen || _wcsicmp(f.c_str(), folder.c_str()) == 0;
-        if (!seen && r.folders.size() < r.history) r.folders.push_back(std::move(folder));
+    std::vector<std::pair<std::wstring, std::wstring>> other;
+    r.folders = NumberedList(kRecentSection, r.history, &other);
+    for (const auto& [key, value] : other) {
+        if (Is(key, L"last-move")) r.move = value;
+        else if (Is(key, L"last-copy")) r.copy = value;
     }
     return r;
 }
@@ -192,10 +227,7 @@ void RememberFolder(const std::wstring& folder, bool move)
 {
     const std::wstring& path = Path();
     RecentFolders r = LoadRecentFolders();
-    for (auto it = r.folders.begin(); it != r.folders.end();)
-        it = _wcsicmp(it->c_str(), folder.c_str()) == 0 ? r.folders.erase(it) : std::next(it);
-    r.folders.insert(r.folders.begin(), folder);
-    if (r.folders.size() > r.history) r.folders.resize(r.history);
+    ToFront(r.folders, folder, r.history);
     (move ? r.move : r.copy) = folder;
     // The section as a whole, so a folder that fell off the end goes from the file too.
     std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"last-move=" + r.move + L'\0' + L"last-copy=" + r.copy + L'\0';
@@ -218,6 +250,34 @@ void RememberFolder(const std::wstring& folder, bool move)
         }
     }
     WritePrivateProfileSectionW(kRecentSection, section.c_str(), path.c_str());
+}
+
+RecentSizes LoadRecentSizes()
+{
+    RecentSizes r;
+    std::vector<std::pair<std::wstring, std::wstring>> other;
+    r.sizes = NumberedList(kSizeSection, r.history, &other);
+    if (r.sizes.empty())
+        for (const wchar_t* s : kPresetSizes)
+            if (r.sizes.size() < r.history) r.sizes.push_back(s);
+    for (const auto& [key, value] : other) {
+        uint32_t i;
+        if (Is(key, L"fit") && Lookup(kFitNames, value, i)) r.fit = ResizeFit(i);
+    }
+    return r;
+}
+
+void RememberSize(const std::wstring& size, ResizeFit fit)
+{
+    RecentSizes r = LoadRecentSizes();
+    ToFront(r.sizes, size, r.history);
+    // The section as a whole (the presets too, once one size has been used), so a size that fell off the end goes
+    // from the file. Sizes are ASCII (digits, ',', '%'), as the rest of the file can be.
+    std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"fit=" + kFitNames[uint32_t(fit)] + L'\0';
+    for (size_t i = 0; i < r.sizes.size(); ++i) section += std::to_wstring(i + 1) + L'=' + r.sizes[i] + L'\0';
+    section += L'\0';
+    CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
+    WritePrivateProfileSectionW(kSizeSection, section.c_str(), Path().c_str());
 }
 
 bool ParseFilter(const std::wstring& name, ZoomFilter& out)
@@ -280,6 +340,7 @@ void Settings::Load()
         else if (Is(key, L"gpu-decode")) ParseBool(value, gpuDecode);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
+        else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
         else if (Is(key, L"max-threads")) ParseThreads(value, maxThreads);
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
@@ -289,8 +350,9 @@ void Settings::Load()
     for (size_t k = 0; k < std::size(kKeys); ++k)
         if (!seen[k]) Save(kKeys[k]);
     wchar_t history[16];
-    if (!GetPrivateProfileStringW(kRecentSection, L"history", L"", history, DWORD(std::size(history)), Path().c_str()))
-        WritePrivateProfileStringW(kRecentSection, L"history", std::to_wstring(kDefaultHistory).c_str(), Path().c_str());
+    for (const wchar_t* section : {kRecentSection, kSizeSection})
+        if (!GetPrivateProfileStringW(section, L"history", L"", history, DWORD(std::size(history)), Path().c_str()))
+            WritePrivateProfileStringW(section, L"history", std::to_wstring(kDefaultHistory).c_str(), Path().c_str());
 }
 
 void Settings::Save(const wchar_t* key) const
@@ -309,6 +371,10 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
         wchar_t step[16];
+        if (Is(k, L"save-quality")) {
+            swprintf(step, std::size(step), L"%u", saveQuality);
+            v = step;
+        }
         if (Is(k, L"vram-budget")) {
             swprintf(step, std::size(step), L"%u", vramBudgetMB);
             v = step;
@@ -328,6 +394,7 @@ void Settings::Save(const wchar_t* key) const
         for (const wchar_t* k : kKeys) put(k);                 // a new file lists every setting, ready to edit
         WritePrivateProfileStringW(L"External", L"editor", L"", path.c_str());
         WritePrivateProfileStringW(kRecentSection, L"history", std::to_wstring(kDefaultHistory).c_str(), path.c_str());
+        WritePrivateProfileStringW(kSizeSection, L"history", std::to_wstring(kDefaultHistory).c_str(), path.c_str());
     } else {
         put(key);
     }

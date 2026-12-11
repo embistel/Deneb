@@ -136,7 +136,7 @@ target_link_libraries(deneb_core PUBLIC
     deneb_jxl
     avif
     heif
-    WebP::webp WebP::webpdemux
+    WebP::webp WebP::webpdemux WebP::libwebpmux
     libjpeg-turbo::turbojpeg-static
     $<IF:$<TARGET_EXISTS:spng::spng_static>,spng::spng_static,spng::spng>
     TIFF::TIFF

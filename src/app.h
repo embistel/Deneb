@@ -60,6 +60,10 @@ struct ShotOptions {
     // --save-shot-at F: with --save-as, the save in the background as Save makes it (its thread, its bar, Esc), the
     // shot taken once it is F (0..1) of the way; the program ends when the save does.
     double saveShotAt = -1;
+    // --resize SIZE (as typed in Save resized as: 800,600  800  50% ...) and --resize-fit crop|stretch|inside: the
+    // --save-as resized so. --quality N: the JPEG / WebP quality for this run (1..100).
+    std::wstring resize, resizeFit;
+    uint32_t quality = 0;
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno: View > Colour map
@@ -160,9 +164,17 @@ private:
     // adjustments baked in and read back, a .jph encoded straight from the GPU's buffers) and leaves the rest
     // (turning, encoding, writing) to job.work, which StartSave runs on a thread of its own while the window shows
     // how far it is (ProgressNow). Until it is done (OnSaved) keys and buttons do nothing but Esc, which cancels it
-    // (SaveBlocks). PNG, TIFF or JPH; a .jpg (type 4) is the lossless crop of a JPEG file. Every file is written
-    // through a temporary one (WriteFileSafely): a cancel or a failure leaves the file as it was.
+    // (SaveBlocks). PNG, TIFF, JPH, JPEG or WebP (8-bit, at settings_.saveQuality), or the lossless crop of a JPEG
+    // file (see PrepareOutput for which a .jpg is). Every file is written through a temporary one (WriteFileSafely):
+    // a cancel or a failure leaves the file as it was.
     using SaveWork = std::function<bool(Progress& progress, std::string& err, std::wstring& note)>;
+    // The size an output is resampled to (Save resized as); 0 x 0: as it is. Before that, the part of the image as
+    // shown (turned) that is kept, when a size of another aspect ratio crops it (0 wide: all of it).
+    struct OutputSize {
+        uint32_t width = 0, height = 0;
+        uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;
+        bool Any() const { return width && height; }
+    };
     // A file moved to another drive or copied (F7, F8) is a job of the same kind: title says what it is, finish takes
     // OnSaved's part, and the bar waits showAfter ms (a photo is copied before it would be seen).
     struct SaveJob {
@@ -181,13 +193,15 @@ private:
         bool dropAdjust = false;  // ... and its adjustment and turn stop being applied once it is back (savedOver_)
         double started = 0;
     };
-    bool PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err);
+    bool PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err,
+                       OutputSize size = {});
     void FinishOutput(const SaveJob& job);  // the file written: the image on screen read again, or ...
-    void StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw);
+    void StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, OutputSize size = {});
     void OnSaved();
     bool SaveBlocks(UINT msg, WPARAM wp, LPARAM lp);
     // The same, all of it on this thread (the shot's --save-as).
-    bool WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note);
+    bool WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note,
+                     OutputSize size = {});
     // The bar at the bottom of the window (and on the taskbar button): a save, or the file on screen being read and
     // decoded, once that has taken 300 ms. 0: nothing under way; 1: something, nothing to show yet; 2: text and bar.
     int ProgressNow(std::wstring& text, double& at, double& upTo, bool& known);
@@ -213,7 +227,14 @@ private:
     void SetClipMark(int i, bool on, double value);
     double ClipMarkValue(double v) const;
     void Save();
-    void SaveAs();
+    // Save as: the selection or the image, adjusted and turned as shown; resized to size when one is given (Save
+    // resized as). The type list holds the lossy ones with a quality box (settings_.saveQuality).
+    void SaveAs(OutputSize size = {});
+    // Ctrl+Shift+R: a size asked in a small dialog (the list of [Resize] in Deneb.ini, the last one used first), then
+    // Save as with the image resized to it. The image on screen stays as it is.
+    void SaveResizedAs();
+    // Ctrl+E: the file on screen selected in an Explorer window of its folder.
+    void ShowInExplorer();
     void OpenDialog();
     void Reload();
     void DeleteCurrent();
