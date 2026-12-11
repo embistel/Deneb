@@ -185,8 +185,8 @@ bool MakeTileTexture(ID3D11Device* device, DXGI_FORMAT fmt, const void* data, UI
     return true;
 }
 
-constexpr size_t kRingPerFrame = 2;       // tiles of the ring (one around the screen) uploaded per frame
-constexpr double kStreamUploadMs = 6.0;  // tile uploads per frame stop after this long (the rest come next frame)
+constexpr double kStreamUploadMs = 6.0;     // tile uploads per frame stop after this long (the rest come next frame)
+constexpr double kStreamLookaheadMs = 150.0;  // where the window centre is expected this long ahead (pan velocity)
 
 // DENEB_D3D_DEBUG=1: the Direct3D debug layer (Graphics Tools), which validates everything the context is told
 // and explains failures. Renderer::D3dMessages() puts its last messages in the log when baking fails.
@@ -1055,7 +1055,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
 
 // A streamed image: the level whose scale leaves the zoom in (0.5, 1] (as the reduced levels of a whole image do),
 // drawn as an image of its own at zoom x 2^level. Its tiles under the window (and a few pixels beyond, which the
-// kernel reads) are uploaded, nearest the centre first, for up to kStreamUploadMs a frame. Until all of them are
+// kernel reads) are uploaded, nearest the predicted centre first, for up to kStreamUploadMs a frame. Until all of them are
 // there, the levels around it that are on the GPU are drawn first (the pinned one is complete): a coarser picture,
 // never a hole. Tiles nothing drew this frame are dropped, least recently used first, beyond the budget.
 void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust)
@@ -1076,6 +1076,33 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         const double s = double(uint64_t(1) << shift), z = view.zoom * s;
         OrientedToImage(view.orientation, gpu.width / s, gpu.height / s, (sx - view.originX) / z, (sy - view.originY) / z, x, y);
     };
+    // Where the window centre is heading: the smoothed pan velocity of the centre (full-resolution px per ms),
+    // projected kStreamLookaheadMs ahead, capped at two tiles of the wanted level, so no jump (a fit, a zoom)
+    // turns the tile order inside out. A step that projects further than eight tiles is a teleport, not a pan:
+    // the velocity is reset instead of learned from it. predOffX/Y are pixels of the wanted level.
+    double predOffX = 0, predOffY = 0;
+    {
+        const uint32_t shift = gpu.levels[size_t(want)].shift;
+        const double scale = double(uint64_t(1) << shift);
+        double lx, ly;
+        windowToLevel(shift, width_ * 0.5, height_ * 0.5, lx, ly);
+        const double fx = lx * scale, fy = ly * scale, now = NowMs(), dt = now - lastCentreMs_;
+        if (lastCentreW_ == gpu.width && lastCentreH_ == gpu.height && dt > 0 && dt <= 500) {
+            const double pvx = 0.5 * panVelX_ + 0.5 * (fx - lastCentreX_) / dt;
+            const double pvy = 0.5 * panVelY_ + 0.5 * (fy - lastCentreY_) / dt;
+            if (std::max(std::fabs(pvx * kStreamLookaheadMs / scale), std::fabs(pvy * kStreamLookaheadMs / scale)) <=
+                8 * double(gpu.tileSize)) {
+                panVelX_ = pvx;
+                panVelY_ = pvy;
+            } else
+                panVelX_ = panVelY_ = 0;
+        } else
+            panVelX_ = panVelY_ = 0;
+        lastCentreX_ = fx, lastCentreY_ = fy, lastCentreMs_ = now, lastCentreW_ = gpu.width, lastCentreH_ = gpu.height;
+        const double cap = 2 * double(gpu.tileSize);
+        predOffX = std::clamp(panVelX_ * kStreamLookaheadMs / scale, -cap, cap);
+        predOffY = std::clamp(panVelY_ * kStreamLookaheadMs / scale, -cap, cap);
+    }
     // Tiles of level l under the window, widened by margin pixels of the level: false when none.
     struct Range { uint32_t c0, c1, r0, r1; };  // half-open
     const auto visible = [&](const StreamLevel& l, double margin, Range& out) {
@@ -1100,7 +1127,11 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
             }
     };
 
-    // The wanted level: what is missing, nearest the centre first.
+    // The wanted level: what is missing, nearest the predicted centre first. The ring (one tile around the
+    // screen, widened ahead of the pan) is in the same list and under the same time cap: in a pan that is under
+    // way the screen is never complete, so the ring used to wait for a moment that never came, and centre-first
+    // order sent the tiles just entering the window last. Ordered for where the centre is heading, the tiles
+    // ahead of the window come before the ones it is leaving, on screen and off it alike.
     StreamLevel& wl = gpu.levels[size_t(want)];
     Range need{};
     std::vector<size_t> missing;
@@ -1109,66 +1140,63 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     if (any && !wl.pinned) {
         double cx, cy;
         windowToLevel(wl.shift, width_ * 0.5, height_ * 0.5, cx, cy);
+        const double px = cx + predOffX, py = cy + predOffY;
+        Range ring{need.c0 ? need.c0 - 1 : 0, std::min(wl.cols, need.c1 + 1), need.r0 ? need.r0 - 1 : 0, std::min(wl.rows, need.r1 + 1)};
+        const int aheadX = int(std::lround(predOffX / double(gpu.tileSize)));
+        const int aheadY = int(std::lround(predOffY / double(gpu.tileSize)));
+        if (aheadX > 0)
+            ring.c1 = std::min(wl.cols, ring.c1 + uint32_t(aheadX));
+        else if (aheadX < 0)
+            ring.c0 = uint32_t(std::max(0, int(ring.c0) + aheadX));
+        if (aheadY > 0)
+            ring.r1 = std::min(wl.rows, ring.r1 + uint32_t(aheadY));
+        else if (aheadY < 0)
+            ring.r0 = uint32_t(std::max(0, int(ring.r0) + aheadY));
+        // Kept resident: the prefetched ring, and one more row and column beyond it (the ones a pan has just
+        // left): without them a drag back and forth over a tile edge dropped a column of tiles and sent it again
+        // at every crossing (#9: 0.8 GB of tiles in a 6 s drag in a 2800x1700 window, where screen + ring is
+        // more than the budget). The ring is widened ahead of the pan, so what is kept grows with it.
+        {
+            const size_t pb = size_t(gpu.channels) * BytesPerSample(gpu.type);
+            const uint64_t tileBytes = uint64_t(gpu.tileSize) * gpu.tileSize * pb;
+            const uint64_t ringW = ring.c1 - ring.c0, ringH = ring.r1 - ring.r0;
+            keepBudget = std::max(keepBudget, gpu.pinnedBytes + (ringW * ringH + ringW + ringH + 1) * tileBytes);
+        }
         std::vector<std::pair<double, size_t>> order;
-        for (uint32_t y = need.r0; y < need.r1; ++y)
-            for (uint32_t x = need.c0; x < need.c1; ++x) {
+        for (uint32_t y = ring.r0; y < ring.r1; ++y)
+            for (uint32_t x = ring.c0; x < ring.c1; ++x) {
                 const size_t i = size_t(y) * wl.cols + x;
                 const GpuTile& t = wl.tiles[i];
                 if (t.srv) continue;
-                const double dx = t.x + t.w * 0.5 - cx, dy = t.y + t.h * 0.5 - cy;
+                const double dx = t.x + t.w * 0.5 - px, dy = t.y + t.h * 0.5 - py;
                 order.emplace_back(dx * dx + dy * dy, i);
             }
         std::sort(order.begin(), order.end());
         const double t0 = NowMs();
-        size_t uploaded = 0;
+        size_t uploaded = 0, ringToGo = 0;
         bool failed = false;
         for (const auto& [d, i] : order) {
+            const bool inNeed = i / wl.cols >= need.r0 && i / wl.cols < need.r1 && i % wl.cols >= need.c0 && i % wl.cols < need.c1;
             // After a failure (out of video memory): draw what there is, try again on the next frame something asks for.
-            if (failed || (uploaded && NowMs() - t0 > kStreamUploadMs)) { missing.push_back(i); continue; }
-            if (UploadStreamTile(gpu, wl, i, src)) ++uploaded;
-            else { failed = true; missing.push_back(i); }
-        }
-        if (!missing.empty() && !failed) streamPending_ = true;
-        if (uploaded && LogEnabled())
-            Log("stream level %d: %zu tiles in %.1f ms, %zu to go, on the GPU %.1f MB (+ coarse %.1f MB), process %.1f MB", want,
-                uploaded, NowMs() - t0, missing.size(), gpu.residentBytes / 1048576.0, gpu.pinnedBytes / 1048576.0,
-                VideoMemoryUsage() / 1048576.0);
-        markUsed(wl, need);
-        // The ring: one more tile all around the screen, kept resident so a pan never waits for an upload when a tile
-        // edge crosses the window. It is uploaded once everything on screen is there, nearest the centre first and at
-        // most kRingPerFrame tiles a frame (several at once would be a hitch of their own). Tiles of it are not held to the
-        // budget: it is the most that is kept beyond screen + ring, and what is not drawn this frame goes first.
-        const Range ring{need.c0 ? need.c0 - 1 : 0, std::min(wl.cols, need.c1 + 1), need.r0 ? need.r0 - 1 : 0, std::min(wl.rows, need.r1 + 1)};
-        markUsed(wl, ring);
-        if (missing.empty()) {
-            const size_t pb = size_t(gpu.channels) * BytesPerSample(gpu.type);
-            const uint64_t tileBytes = uint64_t(gpu.tileSize) * gpu.tileSize * pb;
-            // Beyond screen + ring, one more row and column are kept (the ones a pan has just left): without them a
-            // drag back and forth over a tile edge dropped a column of tiles and sent it again at every crossing
-            // (#9: 0.8 GB of tiles in a 6 s drag in a 2800x1700 window, where screen + ring is more than the budget).
-            const uint64_t ringW = ring.c1 - ring.c0, ringH = ring.r1 - ring.r0;
-            keepBudget = std::max(keepBudget, gpu.pinnedBytes + (ringW * ringH + ringW + ringH + 1) * tileBytes);
-            std::vector<std::pair<double, size_t>> ringOrder;
-            for (uint32_t y = ring.r0; y < ring.r1; ++y)
-                for (uint32_t x = ring.c0; x < ring.c1; ++x) {
-                    const size_t i = size_t(y) * wl.cols + x;
-                    const GpuTile& t = wl.tiles[i];
-                    if (t.srv) continue;
-                    const double dx = t.x + t.w * 0.5 - cx, dy = t.y + t.h * 0.5 - cy;
-                    ringOrder.emplace_back(dx * dx + dy * dy, i);
-                }
-            std::sort(ringOrder.begin(), ringOrder.end());
-            size_t done = 0;
-            for (const auto& [d, i] : ringOrder) {
-                if (done == kRingPerFrame) { streamPending_ = true; break; }
-                if (!UploadStreamTile(gpu, wl, i, src)) break;
-                wl.tiles[i].lastUse = frame_;
-                ++done;
+            if (failed || (uploaded && NowMs() - t0 > kStreamUploadMs)) {
+                if (inNeed) missing.push_back(i);
+                else ++ringToGo;
+                continue;
             }
-            if (done && LogEnabled())
-                Log("stream ring: %zu tiles, %zu to go, on the GPU %.1f MB (+ coarse %.1f MB, keep %.1f MB)", done, ringOrder.size() - done,
-                    gpu.residentBytes / 1048576.0, gpu.pinnedBytes / 1048576.0, keepBudget / 1048576.0);
+            if (UploadStreamTile(gpu, wl, i, src)) ++uploaded;
+            else {
+                failed = true;
+                if (inNeed) missing.push_back(i);
+                else ++ringToGo;
+            }
         }
+        if (!failed && (!missing.empty() || ringToGo)) streamPending_ = true;
+        if (uploaded && LogEnabled())
+            Log("stream level %d: %zu tiles in %.1f ms, %zu to go, %zu ring to go, on the GPU %.1f MB (+ coarse %.1f MB, keep %.1f MB), process %.1f MB",
+                want, uploaded, NowMs() - t0, missing.size(), ringToGo, gpu.residentBytes / 1048576.0, gpu.pinnedBytes / 1048576.0,
+                keepBudget / 1048576.0, VideoMemoryUsage() / 1048576.0);
+        markUsed(wl, need);
+        markUsed(wl, ring);
     }
 
     // Draws level l as an image of its own: 2^shift pixels of the image per pixel, no grid or values on a reduced one.
