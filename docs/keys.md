@@ -41,6 +41,8 @@
 | Q | Open the file on screen in your image editor (Photoshop, GIMP …), set in `Deneb.ini` (below). It gets the file as it is on disk: a crop, adjustment or turn not saved yet is not in it, and the toast says so. With no editor set, nothing happens |
 | F2 | Rename the file, in its folder (File > Rename ...). The name comes up with the part before the extension selected; Enter renames, Esc leaves it. Another file of that name is never replaced, and a name with `\ / : * ? " < > |` is refused. The image stays on screen as it is (nothing is read again), with its adjustments and turn, and takes its place in the folder's order under the new name |
 | Delete | Move the file to the Recycle Bin and show the next one. Asks first; tick "Don't ask me again" to stop asking (Config > Ask before deleting turns it back on). |
+| F7 / F8 | Move / copy the file to a folder (File > Move to ..., Copy to ...). A small dialog comes up with the folder last used for it, ready for Enter, and the recent ones in its list (`[Recent folders]` in `Deneb.ini`, below). Browse picks another one, or a path can be typed or pasted; one without a drive is taken from the image's folder (`_reject` is the folder next to the image). A folder that is not there yet is created after asking. Another file of that name there is never replaced: the file comes in as `name (2).jpg`. After a move the next image comes up, as after Delete; after a copy the image stays. On the same drive a move is a rename, done at once. To another drive the file is copied in the background, and only once the copy is whole is the file here deleted: the bar shows after 0.3 s, and `Esc` cancels with nothing changed. The file goes as it is on disk: a crop, adjustment or turn not saved yet is not in it |
+| Shift+F7 / Shift+F8 | Move / copy the file to the folder F7 / F8 used last, without asking (File > Move to the last folder, which names it). With no folder yet, or when it is gone, the dialog comes up |
 | I / Tab / F1 or `/` | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
 | Esc | Cancel a save under way (the file stays as it was) → close the help → close the adjust or measure panel → clear the ROI → leave full screen → quit |
@@ -74,6 +76,17 @@ The editor `Q` opens images in is set in `Deneb.ini` too, under `[External]`: a 
 editor=C:\Program Files\GIMP 3\bin\gimp-3.exe
 ; or: editor="C:\Program Files\Adobe\Adobe Photoshop 2025\Photoshop.exe"
 ; or, with arguments: editor="C:\Tools\editor.exe" --open "%1"
+```
+
+The folders F7 and F8 sent files to are kept under `[Recent folders]`, newest first. `history` is how many (default 10, 1–100); `last-move` and `last-copy` are where Shift+F7 and Shift+F8 send a file. Deneb writes the section each time a file is moved or copied, and reads it from the file each time, so several Deneb windows share the list. A folder with non-ASCII letters (Korean, say) makes the file Unicode (UTF-16) the first time one is written there; Notepad opens it as before.
+
+```ini
+[Recent folders]
+history=10
+last-move=D:\Photos\_reject
+last-copy=E:\Backup\best
+1=D:\Photos\_reject
+2=E:\Backup\best
 ```
 
 ### Customizing keys

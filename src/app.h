@@ -160,8 +160,13 @@ private:
     // (SaveBlocks). PNG, TIFF or JPH; a .jpg (type 4) is the lossless crop of a JPEG file. Every file is written
     // through a temporary one (WriteFileSafely): a cancel or a failure leaves the file as it was.
     using SaveWork = std::function<bool(Progress& progress, std::string& err, std::wstring& note)>;
+    // A file moved to another drive or copied (F7, F8) is a job of the same kind: title says what it is, finish takes
+    // OnSaved's part, and the bar waits showAfter ms (a photo is copied before it would be seen).
     struct SaveJob {
         std::wstring path, name;  // the file written
+        std::wstring title;       // the bar's text before the stage: "Saving name" when empty
+        std::function<void(SaveJob& job)> finish;
+        double showAfter = 0;
         SaveWork work;            // note: what was applied, which encoder a .jph came from
         Progress progress;
         std::thread thread;
@@ -210,6 +215,14 @@ private:
     void Reload();
     void DeleteCurrent();
     void RenameCurrent();
+    // F7 / F8: the file on screen moved or copied to a folder, asked in a small dialog that lists the recent ones
+    // ([Recent folders] in Deneb.ini); Shift+F7 / Shift+F8 (ask false): to the last one, without asking. Another file
+    // of that name there is never replaced: the new one is "name (2).ext". A move goes on to the next image.
+    void SendCurrent(bool move, bool ask);
+    // What follows a file leaving the folder (deleted, moved away): the next image comes up, toast says where it went.
+    void DropCurrent(const std::wstring& path, const std::wstring& toast);
+    // What Deneb keeps for a file under its path (its adjustments, its turn) goes on under another one.
+    void CarryFileState(const std::wstring& from, const std::wstring& to);
     void ToggleFullscreen();
     void Toast(const std::wstring& text, double ms = 1800);
     static unsigned KeyMods();  // Ctrl/Shift/Alt held, as Keymap flags

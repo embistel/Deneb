@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cwchar>
 #include <iterator>
 
@@ -84,9 +85,13 @@ void ParseBool(const std::wstring& v, bool& out)
 }
 }
 
-std::wstring ExternalEditor()
+namespace {
+
+// The whole of Deneb.ini as text: UTF-16 (with its byte-order mark, as Windows writes a "Unicode" .ini), else UTF-8
+// when it is valid UTF-8 (Notepad's default), else the ANSI code page. utf16: which it was.
+std::wstring ReadIniText(const std::wstring& path, bool* utf16 = nullptr)
 {
-    const std::wstring& path = Path();
+    if (utf16) *utf16 = false;
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return {};
     std::string bytes;
@@ -98,11 +103,10 @@ std::wstring ExternalEditor()
         bytes.resize(got);
     }
     CloseHandle(f);
-    // The text: UTF-16 (with its byte-order mark, as Windows writes a "Unicode" .ini), else UTF-8 when it is valid
-    // UTF-8 (Notepad's default), else the ANSI code page.
     std::wstring text;
     if (bytes.size() >= 2 && uint8_t(bytes[0]) == 0xFF && uint8_t(bytes[1]) == 0xFE) {
         text.assign(reinterpret_cast<const wchar_t*>(bytes.data() + 2), (bytes.size() - 2) / 2);
+        if (utf16) *utf16 = true;
     } else {
         const size_t skip = bytes.size() >= 3 && bytes.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
         const char* s = bytes.data() + skip;
@@ -116,8 +120,14 @@ std::wstring ExternalEditor()
         text.resize(size_t(w));
         if (w) MultiByteToWideChar(cp, 0, s, n, text.data(), w);
     }
-    bool inSection = false, found = false;
-    std::wstring value;
+    return text;
+}
+
+// The keys and values of one [section] of that text, in the file's order (comments and blank lines left out).
+std::vector<std::pair<std::wstring, std::wstring>> IniSection(const std::wstring& text, const wchar_t* section)
+{
+    std::vector<std::pair<std::wstring, std::wstring>> out;
+    bool inSection = false;
     for (size_t at = 0; at < text.size();) {
         size_t end = text.find(L'\n', at);
         if (end == std::wstring::npos) end = text.size();
@@ -127,18 +137,87 @@ std::wstring ExternalEditor()
         if (line.empty() || line[0] == L';') continue;
         if (line[0] == L'[') {
             const size_t close = line.find(L']');
-            inSection = close != std::wstring::npos && Is(Trim(line.substr(1, close - 1)), L"External");
+            inSection = close != std::wstring::npos && Is(Trim(line.substr(1, close - 1)), section);
             continue;
         }
         const size_t eq = line.find(L'=');
-        if (inSection && eq != std::wstring::npos && Is(Trim(line.substr(0, eq)), L"editor")) {
-            value = Trim(line.substr(eq + 1));
-            found = true;
-            break;
+        if (inSection && eq != std::wstring::npos) out.emplace_back(Trim(line.substr(0, eq)), Trim(line.substr(eq + 1)));
+    }
+    return out;
+}
+
+const wchar_t* const kRecentSection = L"Recent folders";
+constexpr uint32_t kDefaultHistory = 10, kMaxHistory = 100;
+
+}  // namespace
+
+std::wstring ExternalEditor()
+{
+    const std::wstring& path = Path();
+    for (const auto& [key, value] : IniSection(ReadIniText(path), L"External"))
+        if (Is(key, L"editor")) return value;
+    WritePrivateProfileStringW(L"External", L"editor", L"", path.c_str());
+    return {};
+}
+
+RecentFolders LoadRecentFolders()
+{
+    RecentFolders r;
+    r.history = kDefaultHistory;
+    std::vector<std::pair<uint32_t, std::wstring>> numbered;
+    for (const auto& [key, value] : IniSection(ReadIniText(Path()), kRecentSection)) {
+        wchar_t* end = nullptr;
+        const unsigned long n = wcstoul(key.c_str(), &end, 10);
+        if (Is(key, L"history")) {
+            const unsigned long h = wcstoul(value.c_str(), &end, 10);
+            if (end != value.c_str() && *end == 0 && h >= 1 && h <= kMaxHistory) r.history = uint32_t(h);
+        } else if (Is(key, L"last-move")) {
+            r.move = value;
+        } else if (Is(key, L"last-copy")) {
+            r.copy = value;
+        } else if (!key.empty() && end != key.c_str() && *end == 0 && !value.empty()) {
+            numbered.emplace_back(uint32_t(n), value);
         }
     }
-    if (!found) WritePrivateProfileStringW(L"External", L"editor", L"", path.c_str());
-    return value;
+    std::stable_sort(numbered.begin(), numbered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (auto& [n, folder] : numbered) {
+        bool seen = false;
+        for (const std::wstring& f : r.folders) seen = seen || _wcsicmp(f.c_str(), folder.c_str()) == 0;
+        if (!seen && r.folders.size() < r.history) r.folders.push_back(std::move(folder));
+    }
+    return r;
+}
+
+void RememberFolder(const std::wstring& folder, bool move)
+{
+    const std::wstring& path = Path();
+    RecentFolders r = LoadRecentFolders();
+    for (auto it = r.folders.begin(); it != r.folders.end();)
+        it = _wcsicmp(it->c_str(), folder.c_str()) == 0 ? r.folders.erase(it) : std::next(it);
+    r.folders.insert(r.folders.begin(), folder);
+    if (r.folders.size() > r.history) r.folders.resize(r.history);
+    (move ? r.move : r.copy) = folder;
+    // The section as a whole, so a folder that fell off the end goes from the file too.
+    std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"last-move=" + r.move + L'\0' + L"last-copy=" + r.copy + L'\0';
+    for (size_t i = 0; i < r.folders.size(); ++i) section += std::to_wstring(i + 1) + L'=' + r.folders[i] + L'\0';
+    section += L'\0';
+    // A folder name may have letters the ANSI code page does not (and the file may be UTF-8, which Windows would
+    // write ANSI into): before one is written, the file becomes UTF-16, which Windows reads and writes as it is.
+    bool ascii = true;
+    for (wchar_t c : section) ascii = ascii && c < 0x80;
+    bool utf16 = false;
+    const std::wstring text = ReadIniText(path, &utf16);
+    if (!ascii && !utf16) {
+        CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);
+        HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE) {
+            std::wstring body = L"\xFEFF" + text;
+            DWORD wrote = 0;
+            WriteFile(f, body.data(), DWORD(body.size() * sizeof(wchar_t)), &wrote, nullptr);
+            CloseHandle(f);
+        }
+    }
+    WritePrivateProfileSectionW(kRecentSection, section.c_str(), path.c_str());
 }
 
 bool ParseFilter(const std::wstring& name, ZoomFilter& out)
@@ -208,6 +287,9 @@ void Settings::Load()
     // so every option can be found and edited there.
     for (size_t k = 0; k < std::size(kKeys); ++k)
         if (!seen[k]) Save(kKeys[k]);
+    wchar_t history[16];
+    if (!GetPrivateProfileStringW(kRecentSection, L"history", L"", history, DWORD(std::size(history)), Path().c_str()))
+        WritePrivateProfileStringW(kRecentSection, L"history", std::to_wstring(kDefaultHistory).c_str(), Path().c_str());
 }
 
 void Settings::Save(const wchar_t* key) const
@@ -243,6 +325,7 @@ void Settings::Save(const wchar_t* key) const
         CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);  // %APPDATA%\Deneb
         for (const wchar_t* k : kKeys) put(k);                 // a new file lists every setting, ready to edit
         WritePrivateProfileStringW(L"External", L"editor", L"", path.c_str());
+        WritePrivateProfileStringW(kRecentSection, L"history", std::to_wstring(kDefaultHistory).c_str(), path.c_str());
     } else {
         put(key);
     }

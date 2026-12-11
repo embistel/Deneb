@@ -13,6 +13,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <windowsx.h>
 
@@ -76,6 +77,7 @@ constexpr UINT IDM_TOOL = 0x1610;  // + 16 * (Tool - 1): Adjust > Brightness / C
 constexpr UINT IDM_AUTO_COLOR = 0x1660, IDM_CLEAR_ADJUST = 0x1670, IDM_TOOL_BAR = 0x1680;
 constexpr UINT IDM_MEASURE = 0x1690;  // + 16 * (Tool - ProfileH): Measure > Horizontal profile .. Region statistics
 constexpr UINT IDM_RENAME = 0x16C0;   // File > Rename
+constexpr UINT IDM_MOVE_TO = 0x16D0, IDM_COPY_TO = 0x16E0, IDM_MOVE_LAST = 0x16F0, IDM_COPY_LAST = 0x1700;  // File > Move to ...
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -185,6 +187,8 @@ const wchar_t* kHelp =
     L"Ctrl+Shift+C                 copy file path\n"
     L"Ctrl+O / drop file           open        F5  reload      Q  external editor (Deneb.ini)\n"
     L"F2                           rename the file (never over another one)\n"
+    L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
+    L"Shift+F7 / Shift+F8          move / copy it to the last folder, without asking\n"
     L"Delete                       move the file to the Recycle Bin\n"
     L"I / Tab                      info panel / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
@@ -1864,6 +1868,12 @@ void App::OnSaved()
     if (!save_) return;
     const std::unique_ptr<SaveJob> job = std::move(save_);
     job->thread.join();
+    if (job->finish) {  // a file moved or copied
+        job->finish(*job);
+        Invalidate();
+        if (closeAfterSave_) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        return;
+    }
     Log("save %s%s: %s in %.0f ms", job->over ? "over " : "", WideToUtf8(job->path).c_str(), job->ok ? "ok" : job->err.c_str(),
         NowMs() - job->started);
     if (job->ok) {
@@ -1911,7 +1921,7 @@ bool App::SaveBlocks(UINT msg, WPARAM wp, LPARAM lp)
     default:
         return false;
     }
-    Toast(L"Saving " + save_->name + L"\u2026  Esc cancels", 1500);
+    Toast((save_->title.empty() ? L"Saving " + save_->name : save_->title) + L"\u2026  Esc cancels", 1500);
     return true;
 }
 
@@ -1921,8 +1931,9 @@ int App::ProgressNow(std::wstring& text, double& at, double& upTo, bool& known)
         return std::wstring(label ? label : L"") + (known ? L" " + std::to_wstring(int(at * 100)) + L"%" : L"\u2026");
     };
     if (save_) {
+        if (NowMs() - save_->started < save_->showAfter) return 1;
         save_->progress.Read(at, upTo, known);
-        text = L"Saving " + save_->name + L"  \u00B7  " +
+        text = (save_->title.empty() ? L"Saving " + save_->name : save_->title) + L"  \u00B7  " +
                (save_->progress.Cancelled() ? std::wstring(L"cancelling\u2026") : stage(save_->progress.Label()) + L"  \u00B7  Esc cancels");
         return 2;
     }
@@ -2099,6 +2110,12 @@ void App::DeleteCurrent()
         Toast(L"Not deleted: " + name, 2000);
         return;
     }
+    DropCurrent(path, L"Moved to the Recycle Bin: " + name);
+}
+
+void App::DropCurrent(const std::wstring& path, const std::wstring& toast)
+{
+    const std::wstring name = FileNameOf(path);
     deleteSeq_ = scanSeq_;  // folder lists read before now may still hold the file
     loader_.Evict(path);
     const std::wstring key = ToLower(path), pageKeys = key + L"|";  // the file, and any of its pages
@@ -2115,7 +2132,7 @@ void App::DeleteCurrent()
         at = 0;
         while (at < int(files_.size()) && StrCmpLogicalW(FileNameOf(files_[size_t(at)]).c_str(), name.c_str()) < 0) ++at;
     }
-    Toast(L"Moved to the Recycle Bin: " + name, 1800);
+    Toast(toast, 2000);
     if (files_.empty()) {
         StopAnimation();
         ResetPages();
@@ -2223,24 +2240,7 @@ void App::RenameCurrent()
     }
     Log("renamed %s -> %s", WideToUtf8(name).c_str(), WideToUtf8(wanted).c_str());
     loader_.Rename(path, target);
-    const std::wstring from = ToLower(path), to = ToLower(target);
-    if (from != to) {
-        std::vector<std::pair<std::wstring, FileAdjust>> moved;  // the file's, and its pages' ("file|N")
-        for (auto it = adjusts_.begin(); it != adjusts_.end();) {
-            if (it->first == from || it->first.rfind(from + L"|", 0) == 0) {
-                moved.emplace_back(to + it->first.substr(from.size()), std::move(it->second));
-                it = adjusts_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        for (auto& [key, adjust] : moved) adjusts_[key] = std::move(adjust);
-        if (const auto it = orients_.find(from); it != orients_.end()) {
-            const int o = it->second;
-            orients_.erase(it);
-            orients_[to] = o;
-        }
-    }
+    CarryFileState(path, target);
     if (!_wcsicmp(savedOver_.c_str(), path.c_str())) savedOver_ = target;
     currentPath_ = target;
     if (const int at = FindPath(files_, path); at >= 0) files_[size_t(at)] = target;
@@ -2250,6 +2250,345 @@ void App::RenameCurrent()
     RequestAround();
     UpdateTitle();
     Toast(L"Renamed: " + wanted, 1800);
+    Invalidate();
+}
+
+void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPath)
+{
+    const std::wstring from = ToLower(fromPath), to = ToLower(toPath);
+    if (from == to) return;
+    std::vector<std::pair<std::wstring, FileAdjust>> moved;  // the file's, and its pages' ("file|N")
+    for (auto it = adjusts_.begin(); it != adjusts_.end();) {
+        if (it->first == from || it->first.rfind(from + L"|", 0) == 0) {
+            moved.emplace_back(to + it->first.substr(from.size()), std::move(it->second));
+            it = adjusts_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto& [key, adjust] : moved) adjusts_[key] = std::move(adjust);
+    if (const auto it = orients_.find(from); it != orients_.end()) {
+        const int o = it->second;
+        orients_.erase(it);
+        orients_[to] = o;
+    }
+}
+
+namespace {
+
+constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFolderBrowse = 1004;  // res/deneb.rc
+
+struct FolderAsk {
+    bool move = true;
+    std::wstring name, here;            // the file, and its folder (where Browse starts when the box is empty)
+    std::vector<std::wstring> recent;   // the drop-down list, newest first
+    std::wstring text;                  // in: the box's text; out: what was in it at OK
+};
+
+std::wstring ComboText(HWND combo)
+{
+    std::wstring text(size_t(GetWindowTextLengthW(combo)) + 1, L'\0');
+    text.resize(size_t(GetWindowTextW(combo, text.data(), int(text.size()))));
+    return text;
+}
+
+bool IsFolder(const std::wstring& path)
+{
+    const DWORD a = GetFileAttributesW(path.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// Browse: Windows' own folder picker, starting at the folder in the box (else the file's own).
+void BrowseFolder(HWND dlg, FolderAsk& ask)
+{
+    const HWND combo = GetDlgItem(dlg, kFolderCombo);
+    IFileOpenDialog* pick = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pick)))) return;
+    DWORD opts = 0;
+    pick->GetOptions(&opts);
+    pick->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    pick->SetTitle(ask.move ? L"Move to" : L"Copy to");
+    std::wstring start = ComboText(combo);
+    if (!IsFolder(start)) start = ask.here;
+    IShellItem* at = nullptr;
+    if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&at)))) {
+        pick->SetFolder(at);
+        at->Release();
+    }
+    if (SUCCEEDED(pick->Show(dlg))) {
+        IShellItem* got = nullptr;
+        if (SUCCEEDED(pick->GetResult(&got))) {
+            wchar_t* p = nullptr;
+            if (SUCCEEDED(got->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
+                SetWindowTextW(combo, p);
+                CoTaskMemFree(p);
+                SetFocus(GetDlgItem(dlg, IDOK));
+            }
+            got->Release();
+        }
+    }
+    pick->Release();
+}
+
+// The Move to / Copy to dialog over the middle of the window: the folder in an editable box (the last one used, ready
+// for Enter), the recent ones in its list, Browse for another. lParam: the FolderAsk.
+INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        SetWindowLongPtrW(dlg, DWLP_USER, lp);
+        const FolderAsk& ask = *reinterpret_cast<const FolderAsk*>(lp);
+        SetWindowTextW(dlg, ask.move ? L"Move to" : L"Copy to");
+        SetDlgItemTextW(dlg, kFolderLabel, ((ask.move ? L"Move " : L"Copy ") + ask.name + L" to:").c_str());
+        SetDlgItemTextW(dlg, IDOK, ask.move ? L"&Move" : L"&Copy");
+        const HWND combo = GetDlgItem(dlg, kFolderCombo);
+        int widest = 0;
+        if (HDC dc = GetDC(combo)) {
+            const HGDIOBJ old = SelectObject(dc, HGDIOBJ(SendMessageW(combo, WM_GETFONT, 0, 0)));
+            for (const std::wstring& f : ask.recent) {
+                SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(f.c_str()));
+                SIZE size{};
+                if (GetTextExtentPoint32W(dc, f.c_str(), int(f.size()), &size)) widest = std::max(widest, int(size.cx));
+            }
+            SelectObject(dc, old);
+            ReleaseDC(combo, dc);
+        }
+        RECT box{};
+        GetWindowRect(combo, &box);
+        const int pad = GetSystemMetrics(SM_CXVSCROLL) + 12;  // a long path is seen whole in the list
+        if (widest + pad > box.right - box.left) SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(std::min(widest + pad, 1200)), 0);
+        SetWindowTextW(combo, ask.text.c_str());
+        SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
+        COMBOBOXINFO info{sizeof(info)};
+        if (GetComboBoxInfo(combo, &info) && info.hwndItem) SHAutoComplete(info.hwndItem, SHACF_FILESYS_DIRS);
+        RECT owner{}, me{};
+        GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
+        GetWindowRect(dlg, &me);
+        SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
+                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetFocus(combo);
+        return FALSE;  // the focus is set
+    }
+    case WM_COMMAND: {
+        FolderAsk& ask = *reinterpret_cast<FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        if (LOWORD(wp) == kFolderBrowse) {
+            BrowseFolder(dlg, ask);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDOK) {
+            ask.text = ComboText(GetDlgItem(dlg, kFolderCombo));
+            EndDialog(dlg, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    }
+    return FALSE;
+}
+
+// A folder as typed or pasted: quotes and spaces round it go, a path without a drive is taken from the file's own
+// folder ("_reject" is the one next to the file), and it is made whole (.. and the like). No trailing backslash, but
+// a drive's root keeps it ("D:\\").
+std::wstring ResolveFolder(std::wstring text, const std::wstring& here)
+{
+    const auto trim = [&] {
+        while (!text.empty() && (text.back() == L' ' || text.back() == L'"' || text.back() == L'\t')) text.pop_back();
+        text.erase(0, std::min(text.size(), text.find_first_not_of(L" \"\t")));
+    };
+    trim();
+    if (text.empty()) return {};
+    if (PathIsRelativeW(text.c_str())) text = here + L"\\" + text;
+    std::wstring full(32768, L'\0');
+    const DWORD n = GetFullPathNameW(text.c_str(), DWORD(full.size()), full.data(), nullptr);
+    if (n == 0 || n >= full.size()) return {};
+    full.resize(n);
+    while (full.size() > 3 && (full.back() == L'\\' || full.back() == L'/')) full.pop_back();
+    if (full.size() == 2 && full[1] == L':') full += L'\\';
+    return full;
+}
+
+std::wstring JoinPath(const std::wstring& folder, const std::wstring& name)
+{
+    return folder.empty() || folder.back() == L'\\' ? folder + name : folder + L'\\' + name;
+}
+
+bool SameFolder(std::wstring a, std::wstring b)
+{
+    while (!a.empty() && a.back() == L'\\') a.pop_back();
+    while (!b.empty() && b.back() == L'\\') b.pop_back();
+    return _wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+
+// name in folder, or "stem (2).ext", "stem (3).ext" ... when that is taken (as Explorer names a copy): never over
+// another file. Empty when no number up to 9999 is free.
+std::wstring FreeTarget(const std::wstring& folder, const std::wstring& name)
+{
+    const std::wstring first = JoinPath(folder, name);
+    if (GetFileAttributesW(first.c_str()) == INVALID_FILE_ATTRIBUTES) return first;
+    const size_t dot = name.find_last_of(L'.');
+    const std::wstring stem = dot == std::wstring::npos || dot == 0 ? name : name.substr(0, dot);
+    const std::wstring ext = stem.size() == name.size() ? std::wstring() : name.substr(dot);
+    for (int i = 2; i < 10000; ++i) {
+        const std::wstring p = JoinPath(folder, stem + L" (" + std::to_wstring(i) + L")" + ext);
+        if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) return p;
+    }
+    return {};
+}
+
+// A folder for a toast: whole when short, else its last two parts.
+std::wstring ShortFolder(const std::wstring& folder)
+{
+    if (folder.size() <= 48) return folder;
+    const size_t last = folder.find_last_of(L'\\');
+    const size_t before = last == std::wstring::npos || last == 0 ? std::wstring::npos : folder.find_last_of(L'\\', last - 1);
+    return before == std::wstring::npos ? folder : L"\u2026" + folder.substr(before);
+}
+
+struct CopyContext {
+    Progress* progress;
+    uint64_t had = 0;  // bytes already added
+};
+
+DWORD CALLBACK CopyProgressRoutine(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE,
+                                   LPVOID data)
+{
+    CopyContext& c = *static_cast<CopyContext*>(data);
+    c.progress->SetTotal(uint64_t(std::max<LONGLONG>(total.QuadPart, 1)));
+    if (uint64_t(done.QuadPart) > c.had) {
+        c.progress->Add(uint64_t(done.QuadPart) - c.had);
+        c.had = uint64_t(done.QuadPart);
+    }
+    return c.progress->Cancelled() ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
+}
+
+}  // namespace
+
+void App::SendCurrent(bool move, bool ask)
+{
+    if (currentPath_.empty() || save_) return;
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));  // Browse, the box's completion
+    const std::wstring path = currentPath_, name = FileNameOf(path), here = DirectoryOf(path);
+    const RecentFolders recent = LoadRecentFolders();
+    std::wstring last = move ? recent.move : recent.copy;
+    if (last.empty() && !recent.folders.empty()) last = recent.folders.front();
+    std::wstring folder;
+    if (!ask && !last.empty() && IsFolder(last)) {
+        folder = last;
+    } else {
+        // F7 / F8, or Shift with no folder yet (or the last one gone): the dialog, with that folder ready for Enter.
+        FolderAsk a;
+        a.move = move;
+        a.name = name;
+        a.here = here;
+        a.recent = recent.folders;
+        a.text = last;
+        if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), hwnd_, FolderProc, LPARAM(&a)) != IDOK) return;
+        folder = ResolveFolder(a.text, here);
+        if (folder.empty()) return;
+        const DWORD attr = GetFileAttributesW(folder.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            Toast(L"Not " + std::wstring(move ? L"moved" : L"copied") + L": " + folder + L" is a file, not a folder", 3500);
+            return;
+        }
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            const std::wstring question = L"Create the folder " + folder + L"?";
+            if (MessageBoxW(hwnd_, question.c_str(), move ? L"Move to" : L"Copy to", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+            const int made = SHCreateDirectoryExW(hwnd_, folder.c_str(), nullptr);
+            if (made != ERROR_SUCCESS && made != ERROR_ALREADY_EXISTS) {
+                Toast(L"Folder not created: " + SystemMessage(DWORD(made)), 3500);
+                return;
+            }
+        }
+    }
+    if (move && SameFolder(folder, here)) {
+        Toast(name + L" is in " + ShortFolder(folder) + L" already", 2500);
+        return;
+    }
+    const std::wstring target = FreeTarget(folder, name);
+    if (target.empty()) {
+        Toast(L"Not " + std::wstring(move ? L"moved" : L"copied") + L": no free name for " + name + L" in " + ShortFolder(folder), 3500);
+        return;
+    }
+    const std::wstring where = ShortFolder(folder) + (FileNameOf(target) != name ? L" as " + FileNameOf(target) : L"");
+    if (move) {
+        // On the same drive a move is a rename: at once, nothing copied.
+        if (MoveFileExW(path.c_str(), target.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
+            Log("moved %s -> %s", WideToUtf8(path).c_str(), WideToUtf8(target).c_str());
+            RememberFolder(folder, true);
+            CarryFileState(path, target);
+            DropCurrent(path, L"Moved to " + where);
+            return;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_NOT_SAME_DEVICE) {
+            Log("move %s -> %s failed: %lu", WideToUtf8(path).c_str(), WideToUtf8(target).c_str(), err);
+            Toast(L"Not moved: " + SystemMessage(err), 3500);
+            return;
+        }
+    }
+    // A copy, or a move to another drive: the bytes are copied in the background (the bar, Esc cancels) through a
+    // temporary file that takes the name only once it is whole; a move then deletes the file here.
+    save_ = std::make_unique<SaveJob>();
+    SaveJob& job = *save_;
+    job.path = target;
+    job.name = name;
+    job.title = (move ? L"Moving " : L"Copying ") + name + L" to " + ShortFolder(folder);
+    job.started = NowMs();
+    job.showAfter = 300;
+    job.progress.Stage(L"Copying", 0, 1);
+    job.work = [path, target](Progress& progress, std::string& err, std::wstring&) {
+        const std::wstring tmp = target + L".deneb-tmp";
+        CopyContext ctx{&progress};
+        BOOL cancel = FALSE;
+        if (!CopyFileExW(path.c_str(), tmp.c_str(), CopyProgressRoutine, &ctx, &cancel, COPY_FILE_FAIL_IF_EXISTS)) {
+            const DWORD e = GetLastError();
+            DeleteFileW(tmp.c_str());
+            err = progress.Cancelled() || e == ERROR_REQUEST_ABORTED ? "cancelled" : WideToUtf8(SystemMessage(e));
+            return false;
+        }
+        if (progress.Cancelled() || !MoveFileExW(tmp.c_str(), target.c_str(), 0)) {
+            const DWORD e = GetLastError();
+            DeleteFileW(tmp.c_str());
+            err = progress.Cancelled() ? "cancelled" : WideToUtf8(SystemMessage(e));
+            return false;
+        }
+        return true;
+    };
+    job.finish = [this, move, path, target, folder, where](SaveJob& done) {
+        const char* verb = move ? "move" : "copy";
+        Log("%s %s -> %s: %s in %.0f ms", verb, WideToUtf8(path).c_str(), WideToUtf8(target).c_str(), done.ok ? "ok" : done.err.c_str(),
+            NowMs() - done.started);
+        const std::wstring Verb = move ? L"Move" : L"Copy";
+        if (!done.ok) {
+            Toast(done.err == "cancelled" ? Verb + L" cancelled: nothing was changed" : L"Not " + std::wstring(move ? L"moved" : L"copied") + L": " + W(done.err), 3500);
+            return;
+        }
+        RememberFolder(folder, move);
+        if (!move) {
+            Toast(L"Copied to " + where, 2000);
+            if (SameFolder(folder, DirectoryOf(path))) StartDirScan(currentPath_);  // the copy is one of this folder's images
+            return;
+        }
+        // The file here goes only now that the copy is whole.
+        if (!DeleteFileW(path.c_str())) {
+            const DWORD e = GetLastError();
+            Log("move: %s copied, not deleted: %lu", WideToUtf8(path).c_str(), e);
+            Toast(L"Copied to " + where + L", but the file here was not removed: " + SystemMessage(e), 5000);
+            return;
+        }
+        CarryFileState(path, target);
+        DropCurrent(path, L"Moved to " + where);
+    };
+    const HWND hwnd = hwnd_;
+    SaveJob* running = save_.get();
+    running->thread = std::thread([running, hwnd] {
+        running->ok = running->work(running->progress, running->err, running->note);
+        PostMessageW(hwnd, WM_APP_SAVED, 0, 0);
+    });
     Invalidate();
 }
 
@@ -4200,6 +4539,10 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_OPEN, L"File", L"&Load ...", L"^O", L"Instance", L"Open"});
     cmds.push_back({IDM_RELOAD, L"File", L"&Reload", L"F5", L"Instance", L"Reload"});
     cmds.push_back({IDM_RENAME, L"File", L"Re&name ...", L"F2"});
+    cmds.push_back({IDM_MOVE_TO, L"File", L"&Move to ...", L"F7"});
+    cmds.push_back({IDM_COPY_TO, L"File", L"&Copy to ...", L"F8"});
+    cmds.push_back({IDM_MOVE_LAST, L"File", L"Move to the las&t folder", L"+F7"});
+    cmds.push_back({IDM_COPY_LAST, L"File", L"Copy to the last f&older", L"+F8"});
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
@@ -4270,6 +4613,10 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_OPEN);
     item(fileMenu_, IDM_RELOAD);
     item(fileMenu_, IDM_RENAME);
+    item(fileMenu_, IDM_MOVE_TO);
+    item(fileMenu_, IDM_COPY_TO);
+    item(fileMenu_, IDM_MOVE_LAST);
+    item(fileMenu_, IDM_COPY_LAST);
     AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
@@ -4344,6 +4691,22 @@ void App::SyncWindowMenu()
     const bool saveable = image_ && !image_->IsPreview();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_RENAME, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    // Move / Copy to the last folder: its name in the item ("Move to the last folder: _reject").
+    const RecentFolders recent = LoadRecentFolders();
+    for (const bool move : {true, false}) {
+        const UINT id = move ? IDM_MOVE_LAST : IDM_COPY_LAST;
+        std::wstring folder = move ? recent.move : recent.copy, text = keymap_.MenuText(id);
+        if (folder.empty() && !recent.folders.empty()) folder = recent.folders.front();
+        if (!folder.empty()) {
+            std::wstring shown = FileNameOf(folder).empty() ? folder : FileNameOf(folder);
+            for (size_t at = 0; (at = shown.find(L'&', at)) != std::wstring::npos; at += 2) shown.insert(at, 1, L'&');
+            const size_t tab = text.find(L'\t');
+            text.insert(tab == std::wstring::npos ? text.size() : tab, L": " + shown);
+        }
+        ModifyMenuW(fileMenu_, id, MF_BYCOMMAND | MF_STRING | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED), id, text.c_str());
+    }
+    EnableMenuItem(fileMenu_, IDM_MOVE_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(fileMenu_, IDM_COPY_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
 }
@@ -4362,6 +4725,8 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_OPEN) OpenDialog();
     else if (id == IDM_RELOAD) Reload();
     else if (id == IDM_RENAME) RenameCurrent();
+    else if (id == IDM_MOVE_TO || id == IDM_COPY_TO) SendCurrent(id == IDM_MOVE_TO, true);
+    else if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST) SendCurrent(id == IDM_MOVE_LAST, false);
     else if (id == IDM_SAVE) Save();
     else if (id == IDM_SAVE_AS) SaveAs();
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }

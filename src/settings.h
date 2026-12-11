@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace deneb {
 
@@ -34,6 +35,18 @@ struct Settings {
 // path with non-ASCII letters (a user name) works however it was saved. A file without the key gets it, empty, so
 // it can be found there.
 std::wstring ExternalEditor();
+
+// [Recent folders] in Deneb.ini: the folders files were moved (F7) or copied (F8) to, newest first, at most
+// `history` of them (1..100, default 10), and the last one of each, where Shift+F7 and Shift+F8 send a file without
+// asking. Read from the file each time, as the editor, so the folders another Deneb window used are there too.
+struct RecentFolders {
+    std::vector<std::wstring> folders;  // newest first
+    std::wstring move, copy;            // the folder a file was last moved / copied to (empty: none yet)
+    uint32_t history = 10;
+};
+RecentFolders LoadRecentFolders();
+// The folder to the front of the list (the oldest one goes when it is full), and the last one moved or copied to.
+void RememberFolder(const std::wstring& folder, bool move);
 
 bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
 bool ParseBackground(const std::wstring& name, Background& out);  // dark, black, gray, white
