@@ -109,8 +109,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,5,15,0
- PRODUCTVERSION 1,5,15,0
+ FILEVERSION 1,5,16,0
+ PRODUCTVERSION 1,5,16,0
  FILEFLAGSMASK 0x3fL
  FILEOS 0x40004L
  FILETYPE 0x1L
@@ -121,11 +121,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Luciora"
             VALUE "FileDescription", "Deneb image viewer"
-            VALUE "FileVersion", "1.5.15"
+            VALUE "FileVersion", "1.5.16"
             VALUE "InternalName", "Deneb"
             VALUE "OriginalFilename", "Deneb.exe"
             VALUE "ProductName", "Deneb"
-            VALUE "ProductVersion", "1.5.15"
+            VALUE "ProductVersion", "1.5.16"
         END
     END
     BLOCK "VarFileInfo"
