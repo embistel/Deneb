@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <string>
+#include <vector>
 
 namespace deneb {
 
@@ -110,6 +111,19 @@ void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h);
 // The TIFF structure of an EXIF block as a container holds it (bare, after "Exif\0\0", or after a 4-byte offset as
 // in HEIF / AVIF) into exif; false when it is not one.
 bool TakeExif(const uint8_t* p, size_t n, Buffer& exif);
+// ---- EXIF for the info panel (codec/exif.cpp)
+struct ExifLine {
+    std::wstring label, value;  // "Camera", "Canon EOS R5"
+};
+// What a photo's viewer shows of an EXIF block (a TIFF structure): camera, lens, exposure, mode, date taken, GPS
+// position, orientation, software, artist, copyright, caption, a line each (only those it has). page: the directory
+// read, for a TIFF file's own pages.
+std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page = 0);
+// Those lines for a file: the EXIF of a JPEG, PNG, WebP, AVIF, HEIF or JPEG XL file, the tags of a TIFF file's page.
+// found: the file has EXIF at all (lines may still be empty). Reads only the file's headers, as ReadSourceMeta.
+std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, bool& found);
+// The EXIF of a JPEG XL file (its Exif box, Brotli-compressed or not) as the TIFF structure; false when it has none.
+bool JxlExif(const uint8_t* data, size_t size, Buffer& exif);  // codec/jxl.cpp
 // Per-format parts of ReadSourceMeta, on the file in memory (each file maps only what it reads).
 void JpegSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/jpegcrop.cpp
 void PngSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/png.cpp

@@ -114,11 +114,22 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right)
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 }
 
-D2D1_RECT_F Hud::Panel(const std::wstring& text, int anchor, bool mono)
+D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
 {
     IDWriteTextFormat* fmt = mono ? mono_.Get() : ui_.Get();
     fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    // Rule lines: laid out as a line of one space (the room the rule gets), their places kept.
+    std::wstring text = textIn;
+    std::vector<UINT32> rules;
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find(L'\n', at), text.size());
+        if (end == at + 1 && text[at] == kPanelRule) {
+            text[at] = L' ';
+            rules.push_back(UINT32(at));
+        }
+        at = end + 1;
+    }
     ComPtr<IDWriteTextLayout> layout;
     const float vw = float(renderer_->Width()), vh = float(renderer_->Height());
     if (FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), fmt, vw, vh, &layout))) return D2D1::RectF(0, 0, 0, 0);
@@ -133,6 +144,16 @@ D2D1_RECT_F Hud::Panel(const std::wstring& text, int anchor, bool mono)
     dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), 6 * scale_, 6 * scale_), brush_.Get());
     SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 1.0f));
     dc_->DrawTextLayout(D2D1::Point2F(x + pad, y + pad), layout.Get(), brush_.Get());
+    if (!rules.empty()) {
+        SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.35f));
+        for (const UINT32 at : rules) {
+            float px = 0, py = 0;
+            DWRITE_HIT_TEST_METRICS hit{};
+            if (FAILED(layout->HitTestTextPosition(at, FALSE, &px, &py, &hit))) continue;
+            const float ry = std::floor(y + pad + hit.top + hit.height * 0.5f) + 0.5f;  // on a pixel row
+            dc_->DrawLine(D2D1::Point2F(x + pad, ry), D2D1::Point2F(x + bw - pad, ry), brush_.Get(), 1.0f * scale_);
+        }
+    }
     return D2D1::RectF(x, y, x + bw, y + bh);
 }
 

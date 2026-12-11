@@ -122,6 +122,7 @@ add_library(deneb_core STATIC
     src/codec/wic.cpp
     src/codec/encode.cpp
     src/codec/meta.cpp
+    src/codec/exif.cpp
     src/thumbnail.cpp
     src/thumb/thumbreg.cpp
 )

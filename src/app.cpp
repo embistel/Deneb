@@ -33,6 +33,7 @@ constexpr UINT WM_APP_DEVICE = WM_APP + 3;
 constexpr UINT WM_APP_ANIM_TICK = WM_APP + 4;   // FrameClock: next frame due (wParam = playback token)
 constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 5;  // Player: frame ready / first delay known (wParam = token)
 constexpr UINT WM_APP_SAVED = WM_APP + 6;       // a save's thread is done (App::OnSaved)
+constexpr UINT WM_APP_EXIF = WM_APP + 7;        // the EXIF of a file is read (lParam = ExifRead*)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
@@ -137,6 +138,12 @@ struct DirResult {
     uint32_t seq = 0;
 };
 
+struct ExifRead {
+    std::wstring key;  // App::exifKey_ when it was asked for
+    std::vector<ExifLine> lines;
+    bool found = false;
+};
+
 const wchar_t* kHelp =
     L"Deneb  -  keyboard & mouse\n"
     L"\n"
@@ -190,7 +197,7 @@ const wchar_t* kHelp =
     L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
     L"Shift+F7 / Shift+F8          move / copy it to the last folder, without asking\n"
     L"Delete                       move the file to the Recycle Bin\n"
-    L"I / Tab                      info panel / status panel\n"
+    L"I / Tab                      info panel (the photo's EXIF too) / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          close panel > clear ROI > exit full screen > quit\n"
     L"Alt+Space                    window menu: File, View, Adjust, Measure, Config, About\n"
@@ -272,6 +279,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
+    if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
     //    start-up can take hundreds of ms, so the first frame is drawn with GDI and never waits for it.
@@ -585,6 +593,34 @@ void App::StartDirScan(const std::wstring& path)
     std::thread([hwnd, path, seq] {
         auto* r = new DirResult{path, ListImages(DirectoryOf(path)), seq};
         if (!PostMessageW(hwnd, WM_APP_DIRLIST, 0, reinterpret_cast<LPARAM>(r))) delete r;
+    }).detach();
+}
+
+void App::RequestExif()
+{
+    if (!image_ || currentPath_.empty()) return;
+    const std::wstring file = ShownFile();
+    const uint32_t page = ShownPage();
+    const std::wstring key = file + L"|" + std::to_wstring(page);
+    if (key == exifKey_) return;
+    exifKey_ = key;
+    exifLines_.clear();
+    exifFound_ = exifReady_ = false;
+    if (!shot_.out.empty()) {  // a screenshot is one frame: read it now
+        exifLines_ = ReadExifLines(file, page, exifFound_);
+        exifReady_ = true;
+        return;
+    }
+    // Only the headers are read, but the file may be on a slow drive: not on the window's thread.
+    HWND hwnd = hwnd_;
+    std::thread([hwnd, key, file, page] {
+        auto* r = new ExifRead{key};
+        try {
+            r->lines = ReadExifLines(file, page, r->found);
+        } catch (...) {
+            r->lines.clear();
+        }
+        if (!PostMessageW(hwnd, WM_APP_EXIF, 0, reinterpret_cast<LPARAM>(r))) delete r;
     }).detach();
 }
 
@@ -1866,6 +1902,7 @@ void App::StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& ra
 void App::OnSaved()
 {
     if (!save_) return;
+    exifKey_.clear();  // a file was written: the panel reads the EXIF of the file on screen again
     const std::unique_ptr<SaveJob> job = std::move(save_);
     job->thread.join();
     if (job->finish) {  // a file moved or copied
@@ -2016,6 +2053,7 @@ void App::OpenDialog()
 void App::Reload()
 {
     if (currentPath_.empty()) return;
+    exifKey_.clear();
     StopAnimation();
     for (uint32_t p = 0; p < std::max(pageCount_, 1u); ++p) loader_.Evict(PageSource(currentPath_, p));
     shown_.reset();
@@ -4113,9 +4151,23 @@ std::wstring App::StatusRight() const
 
 std::wstring App::InfoText() const
 {
-    std::wstring s;
+    // Three sections, a rule between them: the image, its EXIF (when it has the tags shown), and with debug_info=1 in
+    // Deneb.ini how Deneb handled it (colour, bytes, range, timing, GPU, display window, cache, startup).
+    std::wstring s, debug;
     wchar_t buf[512];
-    s += L"File      " + currentPath_ + L"\n";
+    if (!currentPath_.empty()) {  // the folder, then the name: a long path no longer widens the panel's first line
+        std::wstring folder = DirectoryOf(currentPath_);
+        if (folder.size() == 2 && folder[1] == L':') folder += L'\\';  // a drive's root keeps its backslash
+        s += L"Root      " + folder + L"\n";
+        s += L"File      " + FileNameOf(currentPath_) + L"\n";
+    }
+    // The GPU in one line: the adapter, and what the image on screen keeps in video memory.
+    const auto megabytes = [](double bytes) {
+        wchar_t mb[32];
+        swprintf(mb, 32, bytes < 10 * 1048576.0 ? L"%.1f MB" : L"%.0f MB", bytes / 1048576.0);
+        return std::wstring(mb);
+    };
+    std::wstring gpuLine = L"GPU       " + W(renderer_.AdapterName());
     if (image_) {
         const Image& img = *image_;
         swprintf(buf, 512, L"Size      %u × %u   %s   (%u stored ch)\n", img.width, img.height, TypeText(img).c_str(), img.channels);
@@ -4123,7 +4175,8 @@ std::wstring App::InfoText() const
         s += L"Format    " + W(img.format) + (img.details.empty() ? L"" : L"  -  " + W(img.details)) + L"\n";
         s += L"Decoder   " + W(img.decoder) + L"\n";
         if (!img.decoderWhy.empty()) s += L"          not on the GPU: " + W(img.decoderWhy) + L"\n";
-        s += L"Color     " + W(ColorDescription(img.color)) + L"\n";
+        // How Deneb handles it goes to the debug part: colour, bytes, range, timing, GPU (debug_info=1).
+        debug += L"Color     " + W(ColorDescription(img.color)) + L"\n";
         if (img.color.Managed()) {
             const OutputInfo& out = renderer_.Output();
             const ColorTransform ct = MakeColorTransform(img, out);
@@ -4134,26 +4187,21 @@ std::wstring App::InfoText() const
                     ct.dstPeak, out.hdr ? L"display peak" : L"= SDR white");
             else
                 swprintf(buf, 512, L"Tone map  none: content peak %.0f cd/m² fits %.0f cd/m²\n", ct.srcPeak, ct.dstPeak);
-            s += buf;
+            debug += buf;
             if (out.hdr) {
                 swprintf(buf, 512, L"Output    HDR scRGB (FP16), display peak %.0f cd/m², SDR white %.0f cd/m²\n", out.peakNits, out.sdrWhiteNits);
-                s += buf;
+                debug += buf;
             }
         }
-        swprintf(buf, 512, L"File      %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
-        s += buf;
-        swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
-        s += buf;
-        if (gpu_ && gpu_->streamed) {
-            const uint64_t tiles = gpu_->residentBytes.load(std::memory_order_relaxed);
-            swprintf(buf, 512, L"GPU       %.1f MB streamed in %u px tiles (coarse levels %.1f + tiles %.1f), budget %.0f MB\n",
-                (gpu_->pinnedBytes + tiles) / 1048576.0, gpu_->tileSize, gpu_->pinnedBytes / 1048576.0, tiles / 1048576.0,
-                renderer_.StreamBudget() / 1048576.0);
-            s += buf;
-        } else if (gpu_) {
-            swprintf(buf, 512, L"GPU       %.1f MB\n", (gpu_->bytes + gpu_->mipBytes.load(std::memory_order_relaxed)) / 1048576.0);
-            s += buf;
-        }
+        // Whether the file has EXIF: when it has the tags shown, they are a section of their own at the bottom.
+        if (exifReady_ && exifLines_.empty()) s += exifFound_ ? L"EXIF      no camera, exposure or date tags\n" : L"EXIF      none\n";
+        swprintf(buf, 512, L"Bytes     file %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
+        debug += buf;
+        if (gpu_ && gpu_->streamed)
+            gpuLine += L"   " + megabytes(double(gpu_->pinnedBytes + gpu_->residentBytes.load(std::memory_order_relaxed))) +
+                       L" in tiles (budget " + megabytes(double(renderer_.StreamBudget())) + L")";
+        else if (gpu_)
+            gpuLine += L"   " + megabytes(double(gpu_->bytes + gpu_->mipBytes.load(std::memory_order_relaxed)));
         if (img.animated) {
             const uint32_t count = player_.Active() && player_.FrameCount() ? player_.FrameCount() : shown_ && shown_->image ? shown_->image->frameCount : 0;
             const uint32_t loops = player_.Active() ? player_.Loops() : 0;
@@ -4166,10 +4214,10 @@ std::wstring App::InfoText() const
         if (img.statsValid) {
             if (img.srcChannels <= 2) swprintf(buf, 512, L"Range     %.6g .. %.6g\n", img.minV[0], img.maxV[0]);
             else swprintf(buf, 512, L"Range     R %.6g..%.6g  G %.6g..%.6g  B %.6g..%.6g\n", img.minV[0], img.maxV[0], img.minV[1], img.maxV[1], img.minV[2], img.maxV[2]);
-            s += buf;
+            debug += buf;
         }
-        swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], levelsMode_ ? L"auto" : L"full bit depth");
-        s += buf;
+        swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
+        debug += buf;
         if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && !fa->set.Empty()) {
             const AdjustSet& set = fa->set;
             s += L"Adjust    " + (set.base.IsIdentity() ? std::wstring(L"image unchanged") : L"image " + AdjustText(set.base)) +
@@ -4189,18 +4237,37 @@ std::wstring App::InfoText() const
             }
         }
     }
-    swprintf(buf, 512, L"GPU       %hs\n", renderer_.AdapterName().c_str());
-    s += buf;
-    if (!settings_.gpuDecode) {
-        s += L"J2K GPU   off (Config > GPU codec)\n";
+    // The photo: camera, lens, exposure, when, where (App::RequestExif).
+    std::wstring exif;
+    if (image_ && exifReady_)
+        for (const ExifLine& l : exifLines_) exif += l.label + std::wstring(l.label.size() < 10 ? 10 - l.label.size() : 1, L' ') + l.value + L"\n";
+    if (settings_.debugInfo) {
+        debug += gpuLine + L"\n";
+        if (!currentPath_.empty() && IsJpeg2000Name(ShownFile())) {  // the GPU decoder: of a JPEG 2000 file only
+            if (!settings_.gpuDecode) {
+                debug += L"J2K GPU   off (Config > GPU codec)\n";
+            } else {
+                debug += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
+                if (const std::string load = gpuload::StatusText(); !load.empty()) debug += L"J2K load  " + W(load) + L"\n";
+            }
+        }
+        if (image_) {
+            swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], levelsMode_ ? L"auto" : L"full bit depth");
+            debug += buf;
+        }
+        swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
+        debug += buf;
+        swprintf(buf, 512, L"Startup   first frame %.0f ms after launch\n", firstPaintMs_);
+        debug += buf;
     } else {
-        s += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
-        if (const std::string load = gpuload::StatusText(); !load.empty()) s += L"J2K load  " + W(load) + L"\n";
+        debug.clear();
     }
-    swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
-    s += buf;
-    swprintf(buf, 512, L"Startup   first frame %.0f ms after launch", firstPaintMs_);
-    s += buf;
+    for (const std::wstring* section : {&exif, &debug}) {
+        if (section->empty()) continue;
+        if (!s.empty()) (s += Hud::kPanelRule) += L"\n";
+        s += *section;
+    }
+    if (!s.empty() && s.back() == L'\n') s.pop_back();
     return s;
 }
 
@@ -4433,7 +4500,9 @@ void App::Render()
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
         if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight());
-        infoBottom_ = showInfo_ ? hud_.Panel(InfoText(), 0, true).bottom : 0.0f;
+        if (showInfo_) RequestExif();
+        const std::wstring info = showInfo_ ? InfoText() : std::wstring();
+        infoBottom_ = info.empty() ? 0.0f : hud_.Panel(info, 0, true).bottom;
         DrawColorBar();
         DrawToolPanel();
         DrawToolBar();  // after the panel: an icon's label lies over it
@@ -5019,6 +5088,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_SAVED:
         OnSaved();
         return 0;
+    case WM_APP_EXIF: {
+        std::unique_ptr<ExifRead> r(reinterpret_cast<ExifRead*>(lp));
+        if (r->key == exifKey_) {  // still the file on screen
+            exifLines_ = std::move(r->lines);
+            exifFound_ = r->found;
+            exifReady_ = true;
+            if (showInfo_) Invalidate();
+        }
+        return 0;
+    }
     case WM_CLOSE:
         if (save_) {  // closed once the file is written (or the save has stopped, after Esc)
             closeAfterSave_ = true;

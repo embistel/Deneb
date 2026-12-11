@@ -124,6 +124,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--channel") { shot.channel = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--auto-levels") { shot.autoLevels = true; continue; }
         if (a == L"--info") { shot.info = true; continue; }
+        if (a == L"--debug-info") { shot.info = shot.debugInfo = true; continue; }  // the panel with its debug section
         if (a == L"--help-overlay") { shot.help = true; continue; }
         if (a == L"--copy") { shot.copy = true; continue; }
         if (a == L"--gdi") { shot.gdi = true; continue; }

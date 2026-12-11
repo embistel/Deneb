@@ -25,7 +25,9 @@ public:
 
     void StatusBar(const std::wstring& left, const std::wstring& right);
     float StatusBarHeight() const { return 26.0f * scale_; }
-    // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn.
+    // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn. A line holding only
+    // kPanelRule is drawn as a thin rule across the box (a section break).
+    static constexpr wchar_t kPanelRule = L'\x1E';
     D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono);
     void CenterMessage(const std::wstring& text, bool error);
     void Toast(const std::wstring& text, float alpha);

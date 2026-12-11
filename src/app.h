@@ -31,6 +31,7 @@ struct ShotOptions {
     double cx = -1, cy = -1;   // image point to centre (default: image centre)
     uint32_t channel = 0;
     bool autoLevels = false, info = false, help = false, copy = false;
+    bool debugInfo = false;    // --debug-info: the info panel with its debug section (Deneb.ini debug_info=1)
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
     std::wstring background;   // --background dark|black|gray|white
@@ -90,6 +91,8 @@ private:
     void PlaceInitialWindow(const Image* img);
     void OpenPath(const std::wstring& path);
     void StartDirScan(const std::wstring& path);
+    // The EXIF of the file on screen, for the info panel: read on a thread the first time the panel shows the file.
+    void RequestExif();
     void OnLoaded();
     void ShowEntry(const EntryPtr& e, bool preview = false);
     bool Preview() const { return image_ && image_->IsPreview(); }
@@ -352,6 +355,9 @@ private:
 
     std::vector<std::wstring> files_;
     uint32_t scanSeq_ = 0;    // folder scans started
+    std::wstring exifKey_;               // the file (and page) exifLines_ are of, or are being read for
+    std::vector<ExifLine> exifLines_;
+    bool exifFound_ = false, exifReady_ = false;  // the file has EXIF; exifLines_ have been read
     uint32_t deleteSeq_ = 0;  // scans started before the last delete or rename: their lists may hold the old name
     int index_ = -1;
     int navDir_ = 1;
