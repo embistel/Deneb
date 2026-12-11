@@ -66,6 +66,7 @@ struct ShotOptions {
     // --save-as resized so. --quality N: the JPEG / WebP quality for this run (1..100).
     std::wstring resize, resizeFit;
     uint32_t quality = 0;
+    bool saveXmp = false;      // --save-xmp: the --save-as with the colour adjustment kept in its XMP, as Save as offers
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno: View > Colour map
@@ -177,6 +178,12 @@ private:
         uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;
         bool Any() const { return width && height; }
     };
+    // Save as's choices: a colour adjustment of the whole image kept in the XMP of the file written, its pixels as the
+    // file has them (a copy of the file itself when nothing else changes them and the type is its own); WebP lossless.
+    struct SaveOptions {
+        bool adjustInXmp = false;
+        bool lossless = false;
+    };
     // A file moved to another drive or copied (F7, F8) is a job of the same kind: title says what it is, finish takes
     // OnSaved's part, and the bar waits showAfter ms (a photo is copied before it would be seen).
     struct SaveJob {
@@ -197,14 +204,14 @@ private:
         double started = 0;
     };
     bool PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err,
-                       OutputSize size = {});
+                       OutputSize size = {}, const SaveOptions& opt = {});
     void FinishOutput(const SaveJob& job);  // the file written: the image on screen read again, or ...
-    void StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, OutputSize size = {});
+    void StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, OutputSize size = {}, const SaveOptions& opt = {});
     void OnSaved();
     bool SaveBlocks(UINT msg, WPARAM wp, LPARAM lp);
     // The same, all of it on this thread (the shot's --save-as).
     bool WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note,
-                     OutputSize size = {});
+                     OutputSize size = {}, const SaveOptions& opt = {});
     // The bar at the bottom of the window (and on the taskbar button): a save, or the file on screen being read and
     // decoded, once that has taken 300 ms. 0: nothing under way; 1: something, nothing to show yet; 2: text and bar.
     int ProgressNow(std::wstring& text, double& at, double& upTo, bool& known);
@@ -230,12 +237,14 @@ private:
     void SetClipMark(int i, bool on, double value);
     double ClipMarkValue(double v) const;
     void Save();
-    // Save as: the selection or the image, adjusted and turned as shown; resized to size when one is given (Save
-    // resized as). The type list holds the lossy ones with a quality box (settings_.saveQuality).
-    void SaveAs(OutputSize size = {});
-    // Ctrl+Shift+R: a size asked in a small dialog (the list of [Resize] in Deneb.ini, the last one used first), then
-    // Save as with the image resized to it. The image on screen stays as it is.
-    void SaveResizedAs();
+    // Save as: the selection or the image, turned as shown, in the folder of the file on screen under a name asked as
+    // Rename asks it; then where a colour adjustment goes (the pixels, or the XMP), the type and its quality.
+    // resize: Save resized as's size too, under the name (the list of [Resize] in Deneb.ini, the last one used
+    // first). The image on screen stays as it is.
+    void SaveAs(bool resize = false);
+    void SaveResizedAs() { SaveAs(true); }  // Ctrl+Shift+R
+    // The adjustment on screen can be kept in an XMP: there is one, of the whole image (no region).
+    bool AdjustInXmpPossible() const;
     // Ctrl+E: the file on screen selected in an Explorer window of its folder.
     void ShowInExplorer();
     void OpenDialog();
@@ -405,7 +414,9 @@ private:
     void WaitXmp(const std::wstring& file);                // until what is being written for file is
     void SetRating(int stars);                             // of the file on screen (0: none)
     // Save (Ctrl+S) of an adjustment of the whole image, the file neither cropped nor turned: kept in the XMP
-    // instead of the pixels (an empty one: removed from it).
+    // instead of the pixels (an empty one: removed from it). XmpCanHold: it can be (XmpKeepable: and it is another
+    // than the one the XMP has).
+    bool XmpCanHold() const;
     bool XmpKeepable() const;
     void KeepAdjustInXmp();
     int StarAt(int x, int y) const;                        // the info panel's star under (x, y): 1..5, 0 none

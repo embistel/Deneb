@@ -16,7 +16,7 @@ const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode",
-                                L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"vram-budget", L"max-threads", L"debug_info"};
+                                L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"save-as-xmp", L"vram-budget", L"max-threads", L"debug_info"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -342,6 +342,7 @@ void Settings::Load()
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
+        else if (Is(key, L"save-as-xmp")) ParseBool(value, saveAsXmp);
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
         else if (Is(key, L"max-threads")) ParseThreads(value, maxThreads);
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
@@ -371,6 +372,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"confirm-delete")) v = confirmDelete ? L"on" : L"off";
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
+        else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
         wchar_t step[16];
         if (Is(k, L"save-quality")) {
