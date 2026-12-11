@@ -3,9 +3,35 @@
 1 ICON "deneb.ico"
 1 RT_MANIFEST "deneb.manifest"
 
+// File > Rename (F2): kRenameDialog and kRenameEdit in src/app.cpp.
+101 DIALOGEX 0, 0, 260, 54
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rename"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    EDITTEXT 1001, 7, 9, 246, 14, ES_AUTOHSCROLL
+    DEFPUSHBUTTON "OK", IDOK, 149, 33, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 203, 33, 50, 14
+END
+
+// File > Move to (F7), Copy to (F8): kFolderDialog and its controls in src/app.cpp. The caption, the line above the
+// folder, the icons and the OK button's text are set there (Move / Copy), and the controls laid out in pixels
+// (LayOutFolderDialog): the box, the folder button and OK as high as one another. Esc and the X cancel.
+102 DIALOGEX 0, 0, 320, 44
+STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Move to"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    CONTROL "", 1005, "Static", SS_ICON, 7, 7, 20, 20
+    LTEXT "", 1003, 36, 7, 277, 9, SS_ENDELLIPSIS | SS_NOPREFIX
+    COMBOBOX 1002, 36, 20, 203, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Browse", 1004, 243, 20, 16, 14, BS_ICON
+    DEFPUSHBUTTON "Move", IDOK, 263, 20, 50, 14
+END
+
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,5,7,0
- PRODUCTVERSION 1,5,7,0
+ FILEVERSION 1,5,11,0
+ PRODUCTVERSION 1,5,11,0
  FILEFLAGSMASK 0x3fL
  FILEOS 0x40004L
  FILETYPE 0x1L
@@ -16,11 +42,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Luciora"
             VALUE "FileDescription", "Deneb image viewer"
-            VALUE "FileVersion", "1.5.7"
+            VALUE "FileVersion", "1.5.11"
             VALUE "InternalName", "Deneb"
             VALUE "OriginalFilename", "Deneb.exe"
             VALUE "ProductName", "Deneb"
-            VALUE "ProductVersion", "1.5.7"
+            VALUE "ProductVersion", "1.5.11"
         END
     END
     BLOCK "VarFileInfo"

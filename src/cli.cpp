@@ -626,6 +626,16 @@ int wmain(int argc, wchar_t** argv)
                    icc ? reinterpret_cast<const char*>(m.icc.data() + 16) : "", m.exif.size(), ms);
         }
         return 0;
+    } else if (cmd == L"exif" && argc >= 3) {
+        // The EXIF lines of the info panel (I), for each file.
+        for (int i = 2; i < argc; ++i) {
+            bool found = false;
+            const double t0 = NowMs();
+            const std::vector<ExifLine> lines = ReadExifLines(argv[i], 0, found);
+            printf("%s\t%s\t%.2f ms\n", WideToUtf8(FileNameOf(argv[i])).c_str(), found ? "exif" : "none", NowMs() - t0);
+            for (const ExifLine& l : lines) printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
+        }
+        return 0;
     } else if (cmd == L"encode" && argc >= 4) {
         std::string err;
         ImagePtr img = DecodeFile(argv[2], err, opt);

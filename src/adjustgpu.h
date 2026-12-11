@@ -31,5 +31,11 @@ ImagePtr BakedHostImage(Renderer* renderer, BakedImage& baked, const Image& like
 // buffers (no pixel leaves the GPU), nvJPEG2000 from host pixels, OpenJPH on the host (no CUDA needed).
 // via gets the path that was taken.
 bool EncodeBakedJph(Renderer* renderer, BakedImage& baked, const Image& like, Buffer& out, std::string& err, std::string& via);
+// EncodeBakedJph in two parts, for a save on another thread. The first needs the renderer's context (its thread):
+// nvJPEG2000 straight from the GPU buffers (true, out is the file, host null), else the host pixels to encode
+// (true, out empty). The second is EncodeBakedJph's host part, on any thread (progress: OpenJPH's rows).
+bool EncodeBakedJphOnGpu(Renderer* renderer, BakedImage& baked, const Image& like, Buffer& out, ImagePtr& host, std::string& err,
+                         std::string& via);
+bool EncodeHostJph(const Image& img, Buffer& out, std::string& err, std::string& via, Progress* progress = nullptr);
 
 } // namespace deneb

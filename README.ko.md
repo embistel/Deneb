@@ -16,7 +16,8 @@
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
-- 오른쪽 아래 아이콘 바의 보정 패널을 클릭·드래그해 즉시 보정(Adjust > View adjust tools로 아이콘 바를 숨겨도 키와 메뉴로 열림): 밝기·대비(`B`), 하이라이트·섀도(`H`), 육각형 RGB 밸런스(`J`), 색상환 색조·채도(`U`), GPU 히스토그램 위의 커브(`C`), 자동 색상(`T`): GPU로 계산하고 저장 전까지 픽셀과 따로 보관, CPU 대체 경로는 AVX2 + 멀티스레드 최적화
+- 오른쪽 아래 아이콘 바의 보정 패널을 클릭·드래그해 즉시 보정(Adjust > View adjust tools로 아이콘 바를 숨겨도 키와 메뉴로 열림): 밝기·대비(`B`), 하이라이트·섀도(`H`), 육각형 RGB 밸런스(`J`), 색상환 색조·채도(`U`), GPU 히스토그램 위의 커브(`C`), 자동 색상(`T`): GPU로 계산하고 저장 전까지 픽셀과 따로 보관, CPU 대체 경로는 AVX2 + 멀티스레드 최적화. 드래그 중 Shift로 한 축에 고정
+- 그 위의 측정 아이콘: 가로(`L`)·세로(`K`) 라인 프로파일(드래그한 만큼 넓어지는 띠), 정밀 히스토그램이 있는 영역 통계(`N`). min, max, mean, sd를 모든 CPU 코어로 계산
 - `Q`로 `Deneb.ini`에 등록한 편집기(Photoshop, GIMP 등)에서 바로 열기
 - 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz` …
 
@@ -43,7 +44,8 @@
 - **GPU HTJ2K / JPEG 2000**: nvJPEG2000(16384×4096을 약 40 ms), GPU가 없으면 타일 병렬 OpenJPH. 둘 다 비트 단위로 같은 결과.
 - **픽셀 값**: 확대하면 픽셀 격자와 픽셀마다의 값(8–16-bit, R/G/B)을 셰이더가 그립니다. 12/16-bit 값은 그대로 유지합니다.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL, PNG를 SDR 모니터에서는 톤 매핑하고, Windows HDR을 켜면 모니터 최대 밝기로 보여 줍니다.
-- **실시간 밝기·대비·컬러·커브**: 아이콘 바나 키로 여는 패널 다섯 개: 정사각형 위의 밝기·대비(`B`)와 하이라이트·섀도(`H`), 육각형 RGB 밸런스(`J`), 색상환 색조·채도(`U`), 히스토그램 위의 커브(`C`). 클릭하거나 드래그하면 바로 반영되고, `T`는 자동 색상입니다. 저장하기 전까지 픽셀은 그대로입니다. 사용 순서: [밝기·색 보정하기](https://github.com/embistel/Deneb/blob/main/docs/adjust.ko.md).
+- **실시간 밝기·대비·컬러·커브**: 아이콘 바나 키로 여는 패널 다섯 개: 정사각형 위의 밝기·대비(`B`)와 하이라이트·섀도(`H`), 육각형 RGB 밸런스(`J`), 색상환 색조·채도(`U`), 히스토그램 위의 커브(`C`). 클릭하거나 드래그하면 바로 반영되고(Shift: 한 축 고정), `T`는 자동 색상입니다. 저장하기 전까지 픽셀은 그대로입니다. 사용 순서: [밝기·색 보정하기](https://github.com/embistel/Deneb/blob/main/docs/adjust.ko.md), 패널마다 그림으로: [색 보정 따라 하기](https://github.com/embistel/Deneb/blob/main/docs/color.ko.md).
+- **측정**: 화면에 보이는 구간의 가로(`L`)·세로(`K`) 라인 프로파일, 드래그한 폭의 띠에 대한 min, max, mean, sd와 포인터 위치의 값. ROI나 이미지 전체의 영역 통계와 코드값마다 한 칸인 히스토그램(`N`).
 - **ROI 복사·자르기·저장**: 클립보드에 16-bit PNG, 무손실 HTJ2K 저장, 다시 인코딩하지 않는 JPEG 무손실 자르기. ICC 프로파일·HDR 색 정보·EXIF를 유지합니다.
 - **회전·반전**: 크기와 상관없이 바로 돌아가고 픽셀 값은 바로 선 채로 보이며, JPEG은 다시 인코딩하지 않고 돌린 채로 저장합니다.
 - **컬러맵**: 그레이 이미지(8~16-bit, float)나 한 채널에 viridis·inferno를 셰이더로 입히며, 12/16-bit의 작은 차이도 구분됩니다. 왼쪽 컬러 막대를 클릭하면 클리핑 경고가 생기고, 드래그로 값 1 단위까지 맞춥니다.
@@ -67,6 +69,7 @@
 |---|---|
 | [기능과 동작 방식](https://github.com/embistel/Deneb/blob/main/docs/howto.ko.md) | 기능마다 무엇을 어떻게 하는지: 첫 화면, 병렬 디코딩, 타일 스트리밍, GPU 코덱, 미리 읽기, 확대 필터, 회전, 컬러맵, HDR, 밝기·컬러 보정, 저장과 메타데이터 |
 | [밝기·색 보정하기](https://github.com/embistel/Deneb/blob/main/docs/adjust.ko.md) | 보정 패널 쓰는 법: 밝기, 색, 커브, 자동 색상, 일부분만 보정, 되돌리기와 결과 남기기 |
+| [색 보정 따라 하기](https://github.com/embistel/Deneb/blob/main/docs/color.ko.md) | 색 보정 패널마다 보정 전·후 그림: 밝기, 하이라이트·섀도, RGB 밸런스, 색조·채도, 커브, 자동 색상, 일부분만 |
 | [단축키·마우스·설정](https://github.com/embistel/Deneb/blob/main/docs/keys.ko.md) | 모든 키와 마우스 동작, `Deneb.ini` 설정, `deneb_keys.ini`로 단축키 바꾸기 |
 | [지원 포맷](https://github.com/embistel/Deneb/blob/main/docs/formats.ko.md) | 지원 포맷과 디코더, 애니메이션, 다중 페이지 TIFF |
 | [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소)와 측정값 |
@@ -98,4 +101,4 @@ Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
 교체 가능한 별도 DLL로 배포되고, nvJPEG2000 런타임(`nvjpeg2k_0.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
-`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`)로 렌더링했습니다.
+`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기)로 렌더링했습니다.

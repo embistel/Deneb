@@ -150,3 +150,5 @@ On the i9-14900HX / RTX 4060 the 16384×8192 image is `tools/make_demo.py`'s waf
 
 Fast browsing on the Xeon (real 40 MP frames as `.bmp.gz`/`.jph` plus 67 MP frames, 27 PageDowns at 40 ms intervals): 20 cache
 hits shown instantly, the other 7 on screen 23–32 ms after the key; 1.4 GB working set, within the cache budget.
+
+Lossless JPEG crop (`deneb-cli jpegcrop`, the crop alone, the file already read; i9-14900HX / RTX 4060, Deneb 1.5.9): 38000×27000 out of the 39029×27727 (1082 MP) Carina JPEG, 1 GB written. TurboJPEG's transform on one thread took 27.0 s; Deneb's own crop on 32 threads takes 2.5 s, the same pixels (checked against TurboJPEG's crop with Deneb's decoder and with Windows' own). Save as in the viewer, reading and writing the gigabyte included, takes 3.0 s.

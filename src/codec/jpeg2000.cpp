@@ -560,12 +560,15 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
         nvj2k::WaitReady(30000);
         return finish(nvj2k::Decode(data, size, out, err));
     }
+    // Why the CPU decodes an image the GPU could (the info panel says it): set before CpuDecode, which keeps it.
+    std::string why;
     if (gpuEligible) {
         nvj2k::State st = nvj2k::GetState();
         if (st == nvj2k::State::Ready) {
             std::string gerr;
             if (nvj2k::Decode(data, size, out, gerr)) return finish(true);
             Log("GPU decode failed (%s), using CPU", gerr.c_str());
+            why = "the GPU decoder failed: " + gerr;
         } else if (st == nvj2k::State::Initializing && uint64_t(info.width) * info.height >= (uint64_t(2) << 20)) {
             // GPU still warming up: race the CPU decoder against GPU init + decode, take whichever finishes
             // first. (The decoder never starts CUDA itself; the app does that after its first frame.)
@@ -587,6 +590,7 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
             if (cpuOk && !race->gpuWon) {
                 race->cpuDone = true;
                 Log("J2K race: CPU won");
+                out.decoderWhy = "the GPU decoder was still starting, and the CPU was done first";
                 return finish(true);
             }
             race->cpuDone = true;  // stop a GPU decode that has not started yet
@@ -596,12 +600,23 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
                 out = std::move(race->gpuImage);
                 return finish(true);
             }
-            if (cpuOk) return finish(true);
+            if (cpuOk) {
+                out.decoderWhy = "the GPU decoder was still starting";
+                return finish(true);
+            }
             err = cerr.empty() ? race->gpuErr : cerr;
             return false;
+        } else if (st == nvj2k::State::NotStarted || st == nvj2k::State::Initializing) {
+            // Opened at launch (or with a neighbour read ahead then): CUDA starts only after the first frame, and the
+            // CPU has the image sooner than the GPU decoder could start and decode it.
+            why = "the GPU decoder starts after the first frame (F5 decodes it again)";
+        } else if (st == nvj2k::State::Unavailable) {
+            why = "the GPU decoder is not available: " + nvj2k::StatusText();
         }
     }
-    return finish(CpuDecode(data, size, info, out, err, opt.cancel));
+    const bool ok = CpuDecode(data, size, info, out, err, opt.cancel);
+    if (ok && !why.empty()) out.decoderWhy = why;
+    return finish(ok);
 }
 
 

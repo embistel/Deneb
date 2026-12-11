@@ -2,6 +2,7 @@
 // All keep the native precision (8/16-bit; float is saved as TIFF float). PNG carries the image's CICP colour
 // (cICP) and the source file's ICC profile and EXIF; TIFF its ICC profile (see SourceMeta in codec.h).
 #include "codec/codec.h"
+#include "util.h"
 
 #include <openjph/ojph_codestream.h>
 #include <openjph/ojph_file.h>
@@ -37,7 +38,7 @@ static size_t FittingIcc(const SourceMeta* meta, const Image& img)
     return meta && IccFits(meta->icc, img) ? ReadBE32(meta->icc.data()) : 0;
 }
 
-bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta)
+bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
 {
     if (img.type == PixelType::F32) { err = "PNG cannot store float samples (save as TIFF)"; return false; }
     const uint32_t oc = PackedChannels(img);
@@ -52,22 +53,20 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
     const bool cicp = c.Tagged();
     const uint32_t bits = std::clamp<uint32_t>(img.bitDepth, 1, 16);
     const uint32_t vmax = (1u << bits) - 1;
-    std::vector<uint8_t> raw(rowBytes * img.height);
-    uint16_t peak = 0;
-    for (uint32_t y = 0; y < img.height; ++y) {
-        uint8_t* d = raw.data() + rowBytes * y;
-        if (wide) {
-            uint16_t* s = reinterpret_cast<uint16_t*>(d);
-            PackRow<uint16_t>(img, y, s);  // SPNG_FMT_PNG takes host-endian samples
-            for (size_t i = 0, n = size_t(img.width) * oc; i < n; ++i) peak = std::max(peak, s[i]);
-        } else {
-            PackRow<uint8_t>(img, y, d);
-        }
-    }
-    const bool stretch = cicp && wide && bits < 16 && peak <= vmax;
-    if (stretch) {
-        uint16_t* s = reinterpret_cast<uint16_t*>(raw.data());
-        for (size_t i = 0, n = raw.size() / 2; i < n; ++i) s[i] = uint16_t((uint32_t(s[i]) * 65535u + vmax / 2) / vmax);
+    bool stretch = false;
+    if (cicp && wide && bits < 16) {  // the largest sample (on every thread, in bands of rows) says which it is
+        const uint32_t bands = (img.height + 63) / 64;
+        std::vector<uint16_t> peaks(bands, 0);
+        ParallelFor(bands, [&](size_t b) {
+            uint16_t m = 0;
+            for (uint32_t y = uint32_t(b) * 64, y1 = std::min(img.height, y + 64); y < y1; ++y) {
+                const uint16_t* r = reinterpret_cast<const uint16_t*>(img.Row(y));
+                for (uint32_t x = 0; x < img.width; ++x)
+                    for (uint32_t c = 0; c < oc; ++c) m = std::max(m, r[size_t(x) * img.channels + c]);
+            }
+            peaks[b] = m;
+        });
+        stretch = *std::max_element(peaks.begin(), peaks.end()) <= vmax;
     }
     spng_ctx* ctx = spng_ctx_new(SPNG_CTX_ENCODER);
     struct Guard { spng_ctx* c; ~Guard() { spng_ctx_free(c); } } g{ctx};
@@ -109,8 +108,27 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
         else sb.grayscale_bits = 0;
         spng_set_sbit(ctx, &sb);
     }
-    int r = spng_encode_image(ctx, raw.data(), raw.size(), SPNG_FMT_PNG, SPNG_ENCODE_FINALIZE);
+    // Row by row (each packed as it goes in: no copy of the whole image), so that progress moves and a cancel stops it.
+    int r = spng_encode_image(ctx, nullptr, 0, SPNG_FMT_PNG, SPNG_ENCODE_PROGRESSIVE | SPNG_ENCODE_FINALIZE);
     if (r) { err = std::string("PNG encode: ") + spng_strerror(r); return false; }
+    if (progress) progress->SetTotal(img.height);
+    std::vector<uint8_t> row(rowBytes);
+    for (uint32_t y = 0; y < img.height; ++y) {
+        if (wide) {
+            uint16_t* s = reinterpret_cast<uint16_t*>(row.data());
+            PackRow<uint16_t>(img, y, s);  // SPNG_FMT_PNG takes host-endian samples
+            if (stretch)
+                for (size_t i = 0, n = size_t(img.width) * oc; i < n; ++i) s[i] = uint16_t((uint32_t(s[i]) * 65535u + vmax / 2) / vmax);
+        } else {
+            PackRow<uint8_t>(img, y, row.data());
+        }
+        r = spng_encode_row(ctx, row.data(), rowBytes);
+        if (r == SPNG_EOI ? y + 1 < img.height : r != 0) { err = std::string("PNG encode: ") + spng_strerror(r); return false; }
+        if (progress) {
+            progress->Add(1);
+            if (progress->Cancelled()) { err = "cancelled"; return false; }
+        }
+    }
     size_t len = 0;
     int e = 0;
     void* buf = spng_get_png_buffer(ctx, &len, &e);
@@ -134,7 +152,7 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
     return true;
 }
 
-bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta)
+bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta, Progress* progress)
 {
     TIFF* tif = TIFFOpenW(path.c_str(), "w");
     if (!tif) { err = "TIFF: cannot create file"; return false; }
@@ -156,19 +174,24 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
     }
     if (const size_t n = FittingIcc(meta, img)) TIFFSetField(tif, TIFFTAG_ICCPROFILE, uint32_t(n), meta->icc.data());
     std::vector<uint8_t> row(size_t(img.width) * oc * (bps / 8));
-    bool ok = true;
+    bool ok = true, cancelled = false;
+    if (progress) progress->SetTotal(img.height);
     for (uint32_t y = 0; y < img.height && ok; ++y) {
         if (img.type == PixelType::U8) PackRow<uint8_t>(img, y, row.data());
         else if (img.type == PixelType::U16) PackRow<uint16_t>(img, y, reinterpret_cast<uint16_t*>(row.data()));
         else PackRow<float>(img, y, reinterpret_cast<float*>(row.data()));
         ok = TIFFWriteScanline(tif, row.data(), y, 0) >= 0;
+        if (progress) {
+            progress->Add(1);
+            if (progress->Cancelled()) ok = !(cancelled = true);
+        }
     }
     TIFFClose(tif);
-    if (!ok) err = "TIFF: write failed";
+    if (!ok) err = cancelled ? "cancelled" : "TIFF: write failed";
     return ok;
 }
 
-bool EncodeJph(const Image& img, Buffer& out, std::string& err)
+bool EncodeJph(const Image& img, Buffer& out, std::string& err, Progress* progress)
 {
     if (img.type == PixelType::F32) { err = "JPH export supports 8/16-bit integer images"; return false; }
     const uint32_t nc = PackedChannels(img);
@@ -194,6 +217,7 @@ bool EncodeJph(const Image& img, Buffer& out, std::string& err)
         cs.write_headers(&mf);
         ojph::ui32 next = 0;
         ojph::line_buf* line = cs.exchange(nullptr, next);
+        if (progress) progress->SetTotal(img.height);
         for (uint32_t y = 0; y < img.height; ++y) {
             for (uint32_t c = 0; c < nc; ++c) {
                 const uint8_t* row = img.Row(y);
@@ -202,6 +226,10 @@ bool EncodeJph(const Image& img, Buffer& out, std::string& err)
                     line->i32[x] = img.type == PixelType::U8 ? row[i] : reinterpret_cast<const uint16_t*>(row)[i];
                 }
                 line = cs.exchange(line, next);
+            }
+            if (progress) {
+                progress->Add(1);
+                if (progress->Cancelled()) { err = "cancelled"; return false; }
             }
         }
         cs.flush();

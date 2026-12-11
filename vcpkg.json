@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "deneb",
-  "version-string": "1.5.7",
+  "version-string": "1.5.11",
   "description": "Deneb - fast GPU image viewer for Luciora (HTJ2K/JPH, JP2, JXL, AVIF, HEIC, ...)",
   "builtin-baseline": "2f1d605400c8727cc00c15797aba796c88ccd523",
   "dependencies": [

@@ -35,6 +35,8 @@ struct CacheEntry {
     bool deferred = false;     // too large to prefetch: decoded only once it is the image on screen
     std::atomic<bool> cancel{false};
     std::mutex uploadMutex;
+    Progress progress;         // while it is decoded: reading, decoding, uploading (LoadProgress)
+    double started = 0;        // NowMs() when its decode began
     uint64_t Bytes() const
     {
         return (image ? image->TotalBytes() : 0) +
@@ -67,6 +69,12 @@ public:
     bool DeviceReady() const { return deviceReady_; }
     // Drops a cached entry (reload).
     void Evict(const std::wstring& path);
+    // How far the decode of path is (as Progress::Read), its stage, and how long it has been under way: false when
+    // it is not being decoded (not begun, or done and shown).
+    bool LoadProgress(const std::wstring& path, double& at, double& upTo, bool& known, const wchar_t*& stage, double& ms);
+    // A file renamed on disk: its entries, and those of its pages, go on under the new name. One still being decoded
+    // is left as it is (it is decoded again under the new name when that is wanted).
+    void Rename(const std::wstring& from, const std::wstring& to);
     uint64_t CachedBytes();
     size_t CachedCount();
 

@@ -11,7 +11,7 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
 endif()
 
-project(Deneb VERSION 1.5.7 LANGUAGES C CXX)
+project(Deneb VERSION 1.5.11 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -97,6 +97,7 @@ add_library(deneb_core STATIC
     src/image.cpp
     src/color.cpp
     src/adjust.cpp
+    src/measure.cpp
     src/dirlist.cpp
     src/codec/codec.cpp
     src/codec/decompress.cpp
@@ -121,6 +122,7 @@ add_library(deneb_core STATIC
     src/codec/wic.cpp
     src/codec/encode.cpp
     src/codec/meta.cpp
+    src/codec/exif.cpp
     src/thumbnail.cpp
     src/thumb/thumbreg.cpp
 )

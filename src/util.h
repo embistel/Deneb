@@ -1,5 +1,6 @@
 #pragma once
 // Small shared helpers: timing, file I/O into raw buffers, string conversion, a parallel-for pool.
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -35,11 +36,56 @@ private:
     size_t n_ = 0, cap_ = 0;
 };
 
-bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err);
+// Work long enough to be watched (Save, opening a large file): how far it is, and a request to stop it. It goes in
+// stages, each a part of the bar ([from, to) of 0..1) with a name; within one, done of total units (total 0: how
+// far is not known, only that it goes on). Written by the threads doing the work, read by the window's.
+class Progress {
+public:
+    void Stage(const wchar_t* label, double from, double to, uint64_t total = 0)
+    {
+        done_.store(0, std::memory_order_relaxed);
+        total_.store(total, std::memory_order_relaxed);
+        from_.store(from, std::memory_order_relaxed);
+        to_.store(to, std::memory_order_relaxed);
+        label_.store(label, std::memory_order_release);
+    }
+    void SetTotal(uint64_t total) { total_.store(total, std::memory_order_relaxed); }
+    void Add(uint64_t n) { done_.fetch_add(n, std::memory_order_relaxed); }
+    // How far along the bar: at (0..1), and whether the stage knows its length (known: at is exact; not: the work
+    // is somewhere in [at, upTo)).
+    void Read(double& at, double& upTo, bool& known) const
+    {
+        const double from = from_.load(std::memory_order_relaxed), to = to_.load(std::memory_order_relaxed);
+        const uint64_t total = total_.load(std::memory_order_relaxed), done = done_.load(std::memory_order_relaxed);
+        known = total > 0;
+        at = known ? from + (to - from) * double(done < total ? done : total) / double(total) : from;
+        upTo = to;
+    }
+    double From() const { return from_.load(std::memory_order_relaxed); }  // the stage's part of the bar
+    double To() const { return to_.load(std::memory_order_relaxed); }
+    const wchar_t* Label() const { return label_.load(std::memory_order_acquire); }
+    void Cancel() { cancel_.store(true, std::memory_order_relaxed); }
+    bool Cancelled() const { return cancel_.load(std::memory_order_relaxed); }
+    const std::atomic<bool>* CancelFlag() const { return &cancel_; }
+private:
+    std::atomic<const wchar_t*> label_{L""};
+    std::atomic<double> from_{0}, to_{0};
+    std::atomic<uint64_t> done_{0}, total_{0};
+    std::atomic<bool> cancel_{false};
+};
+
+// progress (optional): bytes read, as done of the stage the caller started (its total is set here); a cancel
+// stops the read (false, err "cancelled").
+bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress = nullptr);
 // Large files are read with several parallel readers by default (fast on SSDs and from the cache);
 // turn it off for sequential bulk jobs on spinning disks.
 void SetParallelFileReads(bool on);
-bool WriteWholeFile(const std::wstring& path, const void* data, size_t n, std::string& err);
+// progress (optional): bytes written, as ReadWholeFile; a cancelled write deletes what it wrote.
+bool WriteWholeFile(const std::wstring& path, const void* data, size_t n, std::string& err, Progress* progress = nullptr);
+// Writes a file through path + ".deneb-tmp", put in place only once it is whole: a file being replaced is never left
+// half written (by a failure, a cancel or the power going), and keeps its creation time, attributes and security
+// (ReplaceFile). write(tmp) writes the temporary file; it is deleted when write or the replace fails.
+bool WriteFileSafely(const std::wstring& path, std::string& err, const std::function<bool(const std::wstring& tmp)>& write);
 
 // A file mapped read-only (data is null when it cannot be): only the pages read are loaded. Windows refuses to
 // truncate a file while a view of it is mapped, so the bytes stay readable for as long as this lives.

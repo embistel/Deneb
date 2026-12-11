@@ -17,7 +17,12 @@
 #include <turbojpeg.h>
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <vector>
 
 namespace deneb {
 
@@ -294,12 +299,725 @@ void MapRect(Map map, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32
     ox1 = std::max(ax, bx) + 1;
     oy1 = std::max(ay, by) + 1;
 }
+
+// ---------------------------------------------------------------------------------------------- on many threads
+// The crop of a baseline JPEG (a single scan of every component, 8-bit, Huffman coded) is made here rather than by
+// TurboJPEG's transform, which decodes the coefficients of the whole image into memory on one thread and codes the
+// crop again on one thread: half a minute and gigabytes for a gigapixel. Here the scan's data is decoded MCU row by
+// MCU row on every thread, each stretch from a restart marker (any restart interval starts a stretch that decodes on
+// its own) or, in a scan without them, from where one walk through the data found the stretch to start. The
+// region's blocks are coded again in two passes: the symbols they need are counted, optimal Huffman tables made of
+// the counts (as TurboJPEG does with optimize), and the blocks coded with those. The crop has restart markers by MCU
+// rows (the source's interval when it was whole rows, else every row), so its stretches are coded on their own too,
+// and decode on their own in Deneb. The coefficients are the source's: nothing is quantised again. Anything in the
+// data that is not as it should be (a code no table has, a marker out of place, bytes left over before one) makes it
+// give up, and TurboJPEG makes the crop as before (and says what it found).
+
+constexpr int kFastBits = 9;
+
+struct HuffSpec {        // a table as DHT gives it: how many codes of each length, the values in code order
+    uint8_t counts[16] = {};
+    uint8_t values[256] = {};
+    int n = 0;
+    bool defined = false;
+};
+
+struct HuffDecode {
+    uint16_t fast[1 << kFastBits];  // (length << 8) | value of the code the next kFastBits bits start with; 0: longer
+    int32_t maxcode[17];            // the largest code of each length (-1: none)
+    int32_t offset[17];             // a code's value is values[code + offset[length]]
+    uint8_t values[256];
+};
+
+struct HuffEncode {
+    uint32_t code[256];
+    uint8_t size[256];              // 0: the value has no code
+};
+
+bool MakeDecode(const HuffSpec& s, HuffDecode& t)
+{
+    std::memset(t.fast, 0, sizeof(t.fast));
+    int code = 0, k = 0;
+    for (int len = 1; len <= 16; ++len) {
+        t.offset[len] = k - code;
+        const int n = s.counts[len - 1];
+        for (int i = 0; i < n; ++i, ++k, ++code)
+            if (len <= kFastBits)
+                for (int j = 0, shift = kFastBits - len; j < (1 << shift); ++j) t.fast[(code << shift) | j] = uint16_t((len << 8) | s.values[k]);
+        t.maxcode[len] = n ? code - 1 : -1;
+        if (code >= (1 << len)) return false;  // more codes than fit, or one of all ones (libjpeg refuses both)
+        code <<= 1;
+    }
+    std::memcpy(t.values, s.values, sizeof(t.values));
+    return true;
 }
 
-bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err)
+void MakeEncode(const HuffSpec& s, HuffEncode& e)
+{
+    std::memset(e.size, 0, sizeof(e.size));
+    int code = 0, k = 0;
+    for (int len = 1; len <= 16; ++len) {
+        for (int i = 0; i < s.counts[len - 1]; ++i, ++k, ++code) {
+            e.code[s.values[k]] = uint32_t(code);
+            e.size[s.values[k]] = uint8_t(len);
+        }
+        code <<= 1;
+    }
+}
+
+// Code lengths for the counts of each value, at most 16 bits (JPEG Annex K.2, as libjpeg's jpeg_gen_optimal_table):
+// a value 256 that is never coded takes the all-ones code, which JPEG forbids.
+bool OptimalTable(const uint64_t* counts, HuffSpec& s)
+{
+    uint64_t freq[257];
+    std::memcpy(freq, counts, 256 * sizeof(uint64_t));
+    freq[256] = 1;
+    int codesize[257] = {}, others[257];
+    std::fill(std::begin(others), std::end(others), -1);
+    for (;;) {
+        int c1 = -1, c2 = -1;
+        uint64_t v = ~uint64_t(0);
+        for (int i = 0; i <= 256; ++i)  // the least frequent (on a tie, the larger value) ...
+            if (freq[i] && freq[i] <= v) { v = freq[i]; c1 = i; }
+        v = ~uint64_t(0);
+        for (int i = 0; i <= 256; ++i)  // ... and the next
+            if (freq[i] && freq[i] <= v && i != c1) { v = freq[i]; c2 = i; }
+        if (c2 < 0) break;
+        freq[c1] += freq[c2];
+        freq[c2] = 0;
+        ++codesize[c1];
+        while (others[c1] >= 0) { c1 = others[c1]; ++codesize[c1]; }
+        others[c1] = c2;
+        ++codesize[c2];
+        while (others[c2] >= 0) { c2 = others[c2]; ++codesize[c2]; }
+    }
+    int bits[33] = {};
+    for (int i = 0; i <= 256; ++i)
+        if (codesize[i]) {
+            if (codesize[i] > 32) return false;
+            ++bits[codesize[i]];
+        }
+    for (int i = 32; i > 16; --i)  // longer than 16: a pair of them moves up, a shorter code makes room
+        while (bits[i] > 0) {
+            int j = i - 2;
+            while (bits[j] == 0) --j;
+            bits[i] -= 2;
+            ++bits[i - 1];
+            bits[j + 1] += 2;
+            --bits[j];
+        }
+    int i = 16;
+    while (bits[i] == 0) --i;
+    --bits[i];  // value 256's code
+    s.n = 0;
+    for (int len = 1; len <= 16; ++len) s.counts[len - 1] = uint8_t(bits[len]);
+    for (int len = 1; len <= 32; ++len)
+        for (int j = 0; j < 256; ++j)
+            if (codesize[j] == len) s.values[s.n++] = uint8_t(j);
+    s.defined = true;
+    return true;
+}
+
+// The scan's entropy-coded bits, markers left where they are: past one (or the end) the bits are zeros, counted.
+struct BitReader {
+    const uint8_t* d = nullptr;
+    size_t pos = 0, end = 0;
+    uint64_t acc = 0;  // the next bits, from the top
+    int bits = 0;      // how many there are
+    int zeros = 0;     // bytes of zeros put in past a marker or the end
+    void Fill()
+    {
+        while (bits <= 56) {
+            if (pos + 8 <= end) {  // eight bytes with no 0xFF: as many as fit, at once
+                uint64_t w;
+                std::memcpy(&w, d + pos, 8);
+                w = _byteswap_uint64(w);
+                if (!(((~w) - 0x0101010101010101ull) & w & 0x8080808080808080ull)) {
+                    const int take = (64 - bits) >> 3;
+                    const uint64_t add = take >= 8 ? w : (w >> (64 - 8 * take)) << (64 - 8 * take);
+                    acc |= add >> bits;
+                    bits += 8 * take;
+                    pos += size_t(take);
+                    return;
+                }
+            }
+            uint64_t c = 0;
+            if (pos < end) {
+                c = d[pos];
+                if (c == 0xFF) {
+                    if (pos + 1 < end && d[pos + 1] == 0) pos += 2;  // a stuffed 0xFF
+                    else { c = 0; ++zeros; }                         // a marker (or fill bytes before one): stays
+                } else {
+                    ++pos;
+                }
+            } else {
+                ++zeros;
+            }
+            acc |= c << (56 - bits);
+            bits += 8;
+        }
+    }
+    int Take(int n)  // 1..16 bits
+    {
+        const int v = int(acc >> (64 - n));
+        acc <<= n;
+        bits -= n;
+        return v;
+    }
+    bool Overrun() const { return bits < 8 * zeros; }  // bits past the data were taken as if they were data
+    // The restart marker RSTn the interval just decoded must end at: no more than its padding (7 bits) left before it.
+    bool Restart(int n)
+    {
+        const int left = bits - 8 * zeros;
+        if (left < 0 || left > 7) return false;
+        size_t p = pos;
+        while (p + 1 < end && d[p] == 0xFF && d[p + 1] == 0xFF) ++p;
+        if (p + 1 >= end || d[p] != 0xFF || d[p + 1] != 0xD0 + n) return false;
+        pos = p + 2;
+        acc = 0;
+        bits = zeros = 0;
+        return true;
+    }
+};
+
+inline int DecodeSymbol(BitReader& br, const HuffDecode& t)  // br holds 16 bits or more
+{
+    const uint16_t f = t.fast[br.acc >> (64 - kFastBits)];
+    if (f) {
+        br.acc <<= f >> 8;
+        br.bits -= f >> 8;
+        return f & 0xFF;
+    }
+    for (int len = kFastBits + 1; len <= 16; ++len) {
+        const int32_t code = int32_t(br.acc >> (64 - len));
+        if (code <= t.maxcode[len]) {
+            br.acc <<= len;
+            br.bits -= len;
+            return t.values[code + t.offset[len]];
+        }
+    }
+    return -1;
+}
+
+inline int Extend(int v, int s) { return v < (1 << (s - 1)) ? v - (1 << s) + 1 : v; }
+
+// The blocks of the region in one MCU row: absolute DC, and the nonzero AC coefficients as (zigzag index << 16) | value.
+struct RowBlocks {
+    std::vector<int32_t> dc;
+    std::vector<uint32_t> first;  // a block's first entry in ac
+    std::vector<uint32_t> ac;
+    void Clear() { dc.clear(); first.clear(); ac.clear(); }
+};
+
+// One block: its DC difference added to pred, its AC coefficients; kept in keep when not null.
+inline bool DecodeBlock(BitReader& br, const HuffDecode& dct, const HuffDecode& act, int& pred, RowBlocks* keep)
+{
+    if (br.bits < 32) br.Fill();
+    const int s = DecodeSymbol(br, dct);
+    if (s < 0 || s > 11) return false;
+    if (s) pred += Extend(br.Take(s), s);
+    if (keep) {
+        keep->dc.push_back(pred);
+        keep->first.push_back(uint32_t(keep->ac.size()));
+    }
+    for (int k = 1; k < 64;) {
+        if (br.bits < 32) br.Fill();
+        const int rs = DecodeSymbol(br, act);
+        if (rs < 0) return false;
+        const int r = rs >> 4, sz = rs & 15;
+        if (sz) {
+            k += r;
+            if (k > 63) return false;
+            const int v = Extend(br.Take(sz), sz);
+            if (keep) keep->ac.push_back((uint32_t(k) << 16) | uint16_t(int16_t(v)));
+            ++k;
+        } else if (r == 15) {
+            k += 16;  // sixteen zeros
+        } else {
+            break;    // end of block
+        }
+    }
+    return true;
+}
+
+// The crop's entropy-coded data, stuffed, into memory that grows as needed.
+struct BitWriter {
+    std::unique_ptr<uint8_t[]> mem;
+    size_t n = 0, cap = 0;
+    uint64_t acc = 0;  // the bits not out yet: the low `bits` of acc
+    int bits = 0;
+    void Reserve(size_t more)
+    {
+        if (n + more <= cap) return;
+        const size_t want = std::max(n + more, cap + cap / 2 + (size_t(1) << 16));
+        std::unique_ptr<uint8_t[]> m(new uint8_t[want]);
+        if (n) std::memcpy(m.get(), mem.get(), n);
+        mem = std::move(m);
+        cap = want;
+    }
+    void Drain()
+    {
+        while (bits >= 8) {
+            const uint8_t b = uint8_t(acc >> (bits - 8));
+            mem[n++] = b;
+            if (b == 0xFF) mem[n++] = 0;
+            bits -= 8;
+        }
+    }
+    void Put(uint32_t code, int size)
+    {
+        acc = (acc << size) | code;
+        bits += size;
+        if (bits >= 32) Drain();
+    }
+    void Pad()  // to a whole byte, with ones
+    {
+        if (bits & 7) Put((1u << (8 - (bits & 7))) - 1, 8 - (bits & 7));
+        Drain();
+    }
+    void Marker(uint8_t m)
+    {
+        Reserve(2);
+        mem[n++] = 0xFF;
+        mem[n++] = m;
+    }
+};
+
+struct Counts {  // how often each value of each table is coded: [slot][value]
+    uint64_t dc[4][256] = {};
+    uint64_t ac[4][256] = {};
+};
+
+// One block coded (Code) or its symbols counted.
+template <bool Code>
+inline bool CodeBlock(const RowBlocks& rb, size_t i, int& last, int dcSlot, int acSlot, Counts* counts, const HuffEncode* dce,
+                      const HuffEncode* ace, BitWriter* w)
+{
+    const int dcv = rb.dc[i], diff = dcv - last;
+    last = dcv;
+    const int dn = std::bit_width(unsigned(diff < 0 ? -diff : diff));
+    if (dn > 11) return false;
+    if constexpr (Code) {
+        if (!dce->size[dn]) return false;
+        w->Put(dce->code[dn], dce->size[dn]);
+        if (dn) w->Put(uint32_t(diff < 0 ? diff - 1 : diff) & ((1u << dn) - 1), dn);
+    } else {
+        ++counts->dc[dcSlot][dn];
+    }
+    const uint32_t a0 = rb.first[i], a1 = i + 1 < rb.first.size() ? rb.first[i + 1] : uint32_t(rb.ac.size());
+    int k = 0;  // the last coefficient coded
+    for (uint32_t j = a0; j < a1; ++j) {
+        const int z = int(rb.ac[j] >> 16), v = int16_t(rb.ac[j] & 0xFFFF);
+        int r = z - k - 1;
+        for (; r > 15; r -= 16) {
+            if constexpr (Code) {
+                if (!ace->size[0xF0]) return false;
+                w->Put(ace->code[0xF0], ace->size[0xF0]);
+            } else {
+                ++counts->ac[acSlot][0xF0];
+            }
+        }
+        const int s = std::bit_width(unsigned(v < 0 ? -v : v));
+        if (s > 10) return false;
+        const int sym = (r << 4) | s;
+        if constexpr (Code) {
+            if (!ace->size[sym]) return false;
+            w->Put(ace->code[sym], ace->size[sym]);
+            w->Put(uint32_t(v < 0 ? v - 1 : v) & ((1u << s) - 1), s);
+        } else {
+            ++counts->ac[acSlot][sym];
+        }
+        k = z;
+    }
+    if (k < 63) {  // end of block
+        if constexpr (Code) {
+            if (!ace->size[0]) return false;
+            w->Put(ace->code[0], ace->size[0]);
+        } else {
+            ++counts->ac[acSlot][0];
+        }
+    }
+    return true;
+}
+
+struct ScanLayout {
+    int comps = 0;
+    int blocks = 0;               // blocks in an MCU
+    int blockComp[10] = {};       // the component (in scan order) of each of them
+    int dcSlot[4] = {}, acSlot[4] = {};
+    HuffDecode dec[2][4];         // [DC, AC][slot]
+    uint32_t mcusPerRow = 0, mcuRows = 0;
+    uint32_t ri = 0;              // the source's restart interval in MCUs (0: none)
+    uint32_t cx0 = 0, cols = 0;   // the region's MCU columns, and rows
+    uint32_t cy0 = 0, rows = 0;
+    uint32_t rowsPerInterval = 1; // the crop's restart interval, in MCU rows
+    const uint8_t* d = nullptr;
+    size_t end = 0;               // of the file
+};
+
+struct DecodeState {              // where a stretch of the scan starts
+    size_t pos = 0;
+    uint64_t acc = 0;
+    int bits = 0, zeros = 0;
+    int pred[4] = {};
+    uint64_t mcu = 0;             // the MCU it starts with (counted from the scan's first)
+    uint32_t toGo = 0;            // MCUs left in its restart interval
+    uint32_t nextRst = 0;         // the number of the restart marker after it
+};
+
+// Decodes the scan from st up to the end of crop row rEnd (0-based in the region; rEnd = 0: up to the region's first
+// row), keeping the region's blocks of rows rBegin.. and counting their symbols (Code false) or coding them into w. The
+// crop's DC prediction starts again at rBegin, which starts one of its restart intervals. needEnd: st is left where
+// the next stretch starts (else the last row stops being decoded after the region's last column).
+template <bool Code>
+bool DecodeRows(const ScanLayout& L, DecodeState& st, uint32_t rBegin, uint32_t rEnd, bool needEnd, Counts* counts,
+                const HuffEncode (*enc)[4], BitWriter* w, Progress* progress)
+{
+    BitReader br;
+    br.d = L.d;
+    br.pos = st.pos;
+    br.end = L.end;
+    br.acc = st.acc;
+    br.bits = st.bits;
+    br.zeros = st.zeros;
+    int pred[4];
+    std::memcpy(pred, st.pred, sizeof(pred));
+    uint32_t toGo = st.toGo, nextRst = st.nextRst;
+    const uint64_t perRow = L.mcusPerRow;
+    const uint64_t keepFrom = uint64_t(L.cy0 + rBegin) * perRow, stopAt = uint64_t(L.cy0 + rEnd) * perRow;
+    const uint64_t last = needEnd || rEnd <= rBegin ? stopAt : uint64_t(L.cy0 + rEnd - 1) * perRow + L.cx0 + L.cols;
+    uint32_t x = uint32_t(st.mcu % perRow);
+    uint32_t y = uint32_t(st.mcu / perRow);
+    RowBlocks rb;
+    rb.dc.reserve(size_t(L.cols) * L.blocks);
+    rb.first.reserve(size_t(L.cols) * L.blocks);
+    rb.ac.reserve(size_t(L.cols) * L.blocks * 8);
+    int lastDc[4] = {};
+    for (uint64_t g = st.mcu; g < last; ++g) {
+        if (L.ri) {
+            if (toGo == 0) {
+                if (!br.Restart(int(nextRst))) return false;
+                nextRst = (nextRst + 1) & 7;
+                toGo = L.ri;
+                std::memset(pred, 0, sizeof(pred));
+            }
+            --toGo;
+        }
+        const bool keep = g >= keepFrom && x >= L.cx0 && x < L.cx0 + L.cols;
+        for (int b = 0; b < L.blocks; ++b) {
+            const int c = L.blockComp[b];
+            if (!DecodeBlock(br, L.dec[0][L.dcSlot[c]], L.dec[1][L.acSlot[c]], pred[c], keep ? &rb : nullptr)) return false;
+        }
+        if (keep && x == L.cx0 + L.cols - 1) {  // the region's part of this row: coded (or counted)
+            const uint32_t r = y - L.cy0;
+            if constexpr (Code) w->Reserve(size_t(L.cols) * L.blocks * 420 + 16);
+            for (size_t i = 0, n = rb.dc.size(); i < n; ++i) {
+                const int c = L.blockComp[i % size_t(L.blocks)];
+                if (!CodeBlock<Code>(rb, i, lastDc[c], L.dcSlot[c], L.acSlot[c], counts, Code ? &enc[0][L.dcSlot[c]] : nullptr,
+                                     Code ? &enc[1][L.acSlot[c]] : nullptr, w))
+                    return false;
+            }
+            rb.Clear();
+            if ((r + 1) % L.rowsPerInterval == 0 || r + 1 == L.rows) {  // the end of one of the crop's restart intervals
+                std::memset(lastDc, 0, sizeof(lastDc));
+                if constexpr (Code) {
+                    w->Pad();
+                    if (r + 1 < L.rows) w->Marker(uint8_t(0xD0 + (((r + 1) / L.rowsPerInterval - 1) & 7)));
+                }
+            }
+            if (progress) {
+                progress->Add(1);
+                if (progress->Cancelled()) return false;
+            }
+        }
+        if (++x == perRow) {
+            x = 0;
+            ++y;
+        }
+    }
+    if (br.Overrun()) return false;
+    if (needEnd) {
+        st.pos = br.pos;
+        st.acc = br.acc;
+        st.bits = br.bits;
+        st.zeros = br.zeros;
+        std::memcpy(st.pred, pred, sizeof(pred));
+        st.mcu = last;
+        st.toGo = toGo;
+        st.nextRst = nextRst;
+    }
+    return true;
+}
+
+// Where each restart interval of the scan [begin, end) starts, from its markers (found on every thread), up to the
+// first other marker. False when the markers are not RST0, RST1 ... in turn or another marker than EOI ends the scan.
+bool FindIntervals(const uint8_t* d, size_t begin, size_t end, std::vector<size_t>& starts)
+{
+    const size_t pieces = std::clamp<size_t>((end - begin) >> 22, 1, size_t(MaxThreads()) * 4);
+    std::vector<std::vector<size_t>> found(pieces);
+    std::vector<int> other(pieces, -1);  // the first other marker's code (256: a 0xFF that ends the file)
+    ParallelFor(pieces, [&](size_t i) {
+        const size_t a = begin + (end - begin) * i / pieces, b = begin + (end - begin) * (i + 1) / pieces;
+        size_t at = a;
+        while (at < b) {
+            const void* f = std::memchr(d + at, 0xFF, b - at);
+            if (!f) break;
+            at = size_t(static_cast<const uint8_t*>(f) - d);
+            if (at + 1 >= end) { other[i] = 256; break; }
+            const uint8_t m = d[at + 1];
+            if (m >= 0xD0 && m <= 0xD7) found[i].push_back(at);
+            else if (m != 0x00 && m != 0xFF) { other[i] = m; break; }
+            at += m == 0xFF ? 1 : 2;
+        }
+    });
+    starts.assign(1, begin);
+    for (size_t i = 0; i < pieces; ++i) {
+        for (const size_t at : found[i]) {
+            if (d[at + 1] != 0xD0 + ((starts.size() - 1) & 7)) return false;
+            starts.push_back(at + 2);
+        }
+        if (other[i] >= 0) return other[i] == 0xD9;
+    }
+    return true;
+}
+
+// The crop [sx0, sx1) x [sy0, sy1) of the stored image (its left and top on the MCU grid of mcuW x mcuH) into out,
+// with its EXIF (patched as PatchExif does) and orientation tag `tag` (the file's own is o). 1: done; 0: not this
+// way (why says what), TurboJPEG must do it; -1: cancelled.
+int CropJpegParallel(const uint8_t* d, size_t size, uint32_t sx0, uint32_t sy0, uint32_t sx1, uint32_t sy1, uint32_t mcuW,
+                     uint32_t mcuH, int o, int tag, Buffer& out, std::string& why, Progress* progress)
+{
+    const double t0 = NowMs();
+    ScanLayout L;
+    L.d = d;
+    L.end = size;
+    HuffSpec spec[2][4];
+    struct FrameComp { int id, h, v; } fc[4] = {};
+    int nf = 0;
+    uint32_t sw = 0, sh = 0;
+    std::vector<uint8_t> head{0xFF, 0xD8};
+    size_t sofAt = 0, sos = 0;
+    size_t p = 2;
+    for (;;) {
+        if (p + 4 > size || d[p] != 0xFF) { why = "headers not as expected"; return 0; }
+        const uint8_t m = d[p + 1];
+        if (m == 0xFF) { ++p; continue; }
+        const size_t len = ReadBE16(d + p + 2);
+        if (len < 2 || p + 2 + len > size) { why = "a header segment runs past the file"; return 0; }
+        const uint8_t* s = d + p + 4;
+        const size_t n = len - 2;
+        if (m == 0xC0 || m == 0xC1) {  // baseline / extended sequential, Huffman
+            if (n < 6 || s[0] != 8) { why = "not 8-bit"; return 0; }
+            sh = ReadBE16(s + 1);
+            sw = ReadBE16(s + 3);
+            nf = s[5];
+            if (!sh || !sw || nf < 1 || nf > 4 || n < size_t(6 + 3 * nf)) { why = "frame header not as expected"; return 0; }
+            for (int c = 0; c < nf; ++c) {
+                fc[c] = {s[6 + 3 * c], s[7 + 3 * c] >> 4, s[7 + 3 * c] & 15};
+                if (fc[c].h < 1 || fc[c].h > 4 || fc[c].v < 1 || fc[c].v > 4) { why = "sampling factors not as expected"; return 0; }
+            }
+            sofAt = head.size();
+            head.insert(head.end(), d + p, d + p + 2 + len);
+        } else if (m == 0xC4) {  // Huffman tables: kept here, written new
+            for (size_t q = 0; q < n;) {
+                if (q + 17 > n) { why = "Huffman table not as expected"; return 0; }
+                const int cls = s[q] >> 4, id = s[q] & 15;
+                if (cls > 1 || id > 3) { why = "Huffman table not as expected"; return 0; }
+                HuffSpec& h = spec[cls][id];
+                int total = 0;
+                for (int i = 0; i < 16; ++i) total += h.counts[i] = s[q + 1 + i];
+                if (total > 256 || q + 17 + size_t(total) > n) { why = "Huffman table not as expected"; return 0; }
+                std::memcpy(h.values, s + q + 17, size_t(total));
+                h.n = total;
+                h.defined = true;
+                q += 17 + size_t(total);
+            }
+        } else if (m == 0xDD) {  // restart interval: written new
+            if (n < 2) { why = "restart interval not as expected"; return 0; }
+            L.ri = ReadBE16(s);
+        } else if (m == 0xDB || (m >= 0xE0 && m <= 0xEF) || m == 0xFE) {  // quantisation tables, APPn, comments
+            head.insert(head.end(), d + p, d + p + 2 + len);
+        } else if (m == 0xDA) {
+            sos = p;
+            break;
+        } else {
+            why = Format("marker %02X", m);
+            return 0;
+        }
+        p += 2 + len;
+    }
+    if (!sofAt) { why = "no baseline frame header"; return 0; }
+    const uint8_t* s = d + sos + 4;
+    const size_t sosLen = ReadBE16(d + sos + 2);
+    const int ns = s[0];
+    if (ns != nf || sosLen != size_t(6 + 2 * ns) || sos + 2 + sosLen > size) { why = "not a single scan of every component"; return 0; }
+    if (s[1 + 2 * ns] != 0 || s[2 + 2 * ns] != 63 || s[3 + 2 * ns] != 0) { why = "scan not as expected"; return 0; }
+    int hmax = 1, vmax = 1;
+    for (int c = 0; c < nf; ++c) {
+        hmax = std::max(hmax, fc[c].h);
+        vmax = std::max(vmax, fc[c].v);
+    }
+    L.comps = ns;
+    for (int i = 0; i < ns; ++i) {
+        const int id = s[1 + 2 * i], td = s[2 + 2 * i] >> 4, ta = s[2 + 2 * i] & 15;
+        int c = 0;
+        while (c < nf && fc[c].id != id) ++c;
+        if (c == nf || td > 3 || ta > 3 || !spec[0][td].defined || !spec[1][ta].defined) { why = "scan refers to what is not there"; return 0; }
+        L.dcSlot[i] = td;
+        L.acSlot[i] = ta;
+        const int h = ns == 1 ? 1 : fc[c].h, v = ns == 1 ? 1 : fc[c].v;
+        for (int k = 0; k < h * v; ++k) {
+            if (L.blocks >= 10) { why = "too many blocks in an MCU"; return 0; }
+            L.blockComp[L.blocks++] = i;
+        }
+    }
+    for (int cls = 0; cls < 2; ++cls)
+        for (int id = 0; id < 4; ++id)
+            if (spec[cls][id].defined && !MakeDecode(spec[cls][id], L.dec[cls][id])) { why = "Huffman table not valid"; return 0; }
+    // The MCU: one block of the one component, or hmax x vmax blocks of 8 x 8 (of the image's pixels).
+    const uint32_t mw = ns == 1 ? 8 : 8u * uint32_t(hmax), mh = ns == 1 ? 8 : 8u * uint32_t(vmax);
+    if (mw != mcuW || mh != mcuH) { why = "MCU size not as TurboJPEG reads it"; return 0; }
+    L.mcusPerRow = (sw + mw - 1) / mw;
+    L.mcuRows = (sh + mh - 1) / mh;
+    L.cx0 = sx0 / mw;
+    L.cy0 = sy0 / mh;
+    L.cols = (sx1 - sx0 + mw - 1) / mw;
+    L.rows = (sy1 - sy0 + mh - 1) / mh;
+    if (sx0 % mw || sy0 % mh || L.cx0 + L.cols > L.mcusPerRow || L.cy0 + L.rows > L.mcuRows) { why = "region off the MCU grid"; return 0; }
+    L.rowsPerInterval = L.ri && L.ri % L.mcusPerRow == 0 ? L.ri / L.mcusPerRow : 1;
+    L.rowsPerInterval = std::max(1u, std::min(L.rowsPerInterval, 65535u / L.cols));
+    const size_t scanStart = sos + 2 + sosLen;
+
+    // Stretches of the crop to decode and code on their own: whole restart intervals of it, a few for each thread.
+    const uint32_t intervals = (L.rows + L.rowsPerInterval - 1) / L.rowsPerInterval;
+    const uint32_t perChunk = std::max(1u, intervals / (std::max(1u, MaxThreads()) * 6));
+    const uint32_t chunkRows = perChunk * L.rowsPerInterval;
+    const uint32_t chunks = (L.rows + chunkRows - 1) / chunkRows;
+    std::vector<DecodeState> starts(chunks);
+    std::vector<size_t> intervalStart;
+    const double from = progress ? progress->From() : 0, to = progress ? progress->To() : 1, mid = from + (to - from) * 0.45;
+    const auto stateAt = [&](uint32_t r) {  // a stretch starting at crop row r: from the restart interval it is in
+        DecodeState st;
+        const uint64_t g = uint64_t(L.cy0 + r) * L.mcusPerRow, q = g / L.ri;
+        st.pos = intervalStart[size_t(q)];
+        st.mcu = q * L.ri;
+        st.toGo = L.ri;
+        st.nextRst = uint32_t(q & 7);
+        return st;
+    };
+    std::vector<Counts> counts(L.ri ? chunks : 1);
+    std::atomic<bool> failed{false};
+    if (progress) progress->Stage(progress->Label(), from, mid, L.rows);
+    if (L.ri) {
+        if (!FindIntervals(d, scanStart, size, intervalStart)) { why = "restart markers not as expected"; return 0; }
+        const uint64_t lastMcu = uint64_t(L.cy0 + L.rows) * L.mcusPerRow - 1;
+        if (intervalStart.size() <= lastMcu / L.ri) { why = "fewer restart intervals than the region needs"; return 0; }
+        for (uint32_t c = 0; c < chunks; ++c) starts[c] = stateAt(c * chunkRows);
+        ParallelFor(chunks, [&](size_t c) {
+            if (failed) return;
+            DecodeState st = starts[c];
+            const uint32_t r0 = uint32_t(c) * chunkRows, r1 = std::min(L.rows, r0 + chunkRows);
+            if (!DecodeRows<false>(L, st, r0, r1, false, &counts[c], nullptr, nullptr, progress)) failed = true;
+        });
+    } else {
+        // No restart markers: one walk through the data, counting, notes where each stretch starts.
+        DecodeState st;
+        st.pos = scanStart;
+        if (!DecodeRows<false>(L, st, 0, 0, true, &counts[0], nullptr, nullptr, progress)) failed = true;
+        for (uint32_t c = 0; c < chunks && !failed; ++c) {
+            starts[c] = st;
+            const uint32_t r0 = c * chunkRows, r1 = std::min(L.rows, r0 + chunkRows);
+            if (!DecodeRows<false>(L, st, r0, r1, true, &counts[0], nullptr, nullptr, progress)) failed = true;
+        }
+    }
+    if (progress && progress->Cancelled()) return -1;
+    if (failed) { why = "the data does not decode as it should"; return 0; }
+    const double tCount = NowMs();
+
+    // Optimal tables of the counts, for the slots the scan uses.
+    Counts all;
+    for (const Counts& c : counts)
+        for (int t = 0; t < 4; ++t)
+            for (int v = 0; v < 256; ++v) {
+                all.dc[t][v] += c.dc[t][v];
+                all.ac[t][v] += c.ac[t][v];
+            }
+    HuffSpec opt[2][4];
+    HuffEncode enc[2][4];
+    for (int i = 0; i < ns; ++i)
+        for (int cls = 0; cls < 2; ++cls) {
+            const int slot = cls ? L.acSlot[i] : L.dcSlot[i];
+            if (opt[cls][slot].defined) continue;
+            if (!OptimalTable(cls ? all.ac[slot] : all.dc[slot], opt[cls][slot])) { why = "no optimal table"; return 0; }
+            MakeEncode(opt[cls][slot], enc[cls][slot]);
+        }
+
+    // The blocks coded with them, each stretch into its own memory.
+    if (progress) progress->Stage(progress->Label(), mid, to, L.rows);
+    std::vector<BitWriter> parts(chunks);
+    ParallelFor(chunks, [&](size_t c) {
+        if (failed) return;
+        DecodeState st = starts[c];
+        const uint32_t r0 = uint32_t(c) * chunkRows, r1 = std::min(L.rows, r0 + chunkRows);
+        // About the source's bytes for those rows, as many of them as the region takes.
+        const size_t next = c + 1 < chunks ? starts[c + 1].pos : size;
+        parts[c].Reserve(size_t(double(next > st.pos ? next - st.pos : 0) * L.cols / L.mcusPerRow * 1.05) + (size_t(1) << 16));
+        if (!DecodeRows<true>(L, st, r0, r1, false, nullptr, enc, &parts[c], progress)) failed = true;
+    });
+    if (progress && progress->Cancelled()) return -1;
+    if (failed) { why = "the data does not decode as it should"; return 0; }
+
+    // The headers: the source's, its frame header with the crop's size, the new tables, the restart interval, the scan.
+    head[sofAt + 5] = uint8_t((sy1 - sy0) >> 8);
+    head[sofAt + 6] = uint8_t(sy1 - sy0);
+    head[sofAt + 7] = uint8_t((sx1 - sx0) >> 8);
+    head[sofAt + 8] = uint8_t(sx1 - sx0);
+    std::vector<uint8_t> dht;
+    for (int cls = 0; cls < 2; ++cls)
+        for (int id = 0; id < 4; ++id) {
+            const HuffSpec& h = opt[cls][id];
+            if (!h.defined) continue;
+            dht.push_back(uint8_t((cls << 4) | id));
+            dht.insert(dht.end(), h.counts, h.counts + 16);
+            dht.insert(dht.end(), h.values, h.values + h.n);
+        }
+    head.insert(head.end(), {0xFF, 0xC4, uint8_t((dht.size() + 2) >> 8), uint8_t(dht.size() + 2)});
+    head.insert(head.end(), dht.begin(), dht.end());
+    const uint32_t interval = L.rowsPerInterval * L.cols;
+    head.insert(head.end(), {0xFF, 0xDD, 0x00, 0x04, uint8_t(interval >> 8), uint8_t(interval)});
+    head.insert(head.end(), d + sos, d + sos + 2 + sosLen);
+    Buffer h(head.size());
+    std::memcpy(h.data(), head.data(), head.size());
+    DropMpf(h);
+    PatchExif(h.data(), h.size(), sx1 - sx0, sy1 - sy0);
+    std::string terr;
+    if (tag != o && !SetJpegOrientation(h, tag, terr)) { why = terr; return 0; }
+
+    size_t total = h.size() + 2;
+    std::vector<size_t> at(chunks);
+    for (uint32_t c = 0; c < chunks; ++c) {
+        at[c] = total - 2;
+        total += parts[c].n;
+    }
+    out.Resize(total);
+    std::memcpy(out.data(), h.data(), h.size());
+    ParallelFor(chunks, [&](size_t c) {
+        std::memcpy(out.data() + at[c], parts[c].mem.get(), parts[c].n);
+        parts[c] = BitWriter();
+    });
+    out.data()[total - 2] = 0xFF;
+    out.data()[total - 1] = 0xD9;
+    Log("jpeg crop on %u threads: %u x %u MCUs of %u x %u in %u stretches (%s), counted %.0f ms, coded %.0f ms, %.1f MB",
+        std::min<uint32_t>(MaxThreads(), chunks), L.cols, L.rows, L.mcusPerRow, L.mcuRows, chunks,
+        L.ri ? "restart markers" : "one walk", tCount - t0, NowMs() - tCount, double(total) / (1 << 20));
+    return 1;
+}
+}
+
+bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Progress* progress)
 {
     Buffer file;
-    if (!ReadWholeFile(path, file, err)) return false;
+    if (!ReadWholeFile(path, file, err, progress)) return false;
     const FileFormat f = DetectFormat(file.data(), file.size(), ExtensionOf(path));
     if (f == FileFormat::GZIP || f == FileFormat::ZSTD) {
         if (!(f == FileFormat::GZIP ? Gunzip(file.data(), file.size(), jpeg, err) : Unzstd(file.data(), file.size(), jpeg, err)))
@@ -316,7 +1034,7 @@ bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err)
 }
 
 bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Buffer& out,
-                      JpegCropInfo& kept, std::string& err, int orient)
+                      JpegCropInfo& kept, std::string& err, int orient, Progress* progress)
 {
     tjhandle tj = tj3Init(TJINIT_TRANSFORM);
     if (!tj) { err = "TurboJPEG init failed"; return false; }
@@ -357,6 +1075,16 @@ bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, 
     // arithmetic coding, restart markers (by MCU rows when the source's interval is whole rows).
     const bool progressive = tj3Get(tj, TJPARAM_PROGRESSIVE) == 1;
     const bool arithmetic = tj3Get(tj, TJPARAM_ARITHMETIC) == 1;
+    // DENEB_JPEGCROP=turbo: TurboJPEG always (the reference the threaded crop is checked against).
+    static const bool turboOnly = [] { const char* e = std::getenv("DENEB_JPEGCROP"); return e && !std::strcmp(e, "turbo"); }();
+    if (!progressive && !arithmetic && !turboOnly) {  // a single Huffman-coded scan: on every thread (else TurboJPEG, on one)
+        std::string why;
+        const int r = CropJpegParallel(data, size, sx0, sy0, sx1, sy1, mcuW, mcuH, o, tag, out, why, progress);
+        if (r > 0) return true;
+        if (r < 0) { err = "cancelled"; return false; }
+        Log("jpeg crop by TurboJPEG on one thread: %s", why.c_str());
+    }
+    if (progress) progress->Stage(progress->Label(), progress->From(), progress->To());  // how far: not known
     tj3Set(tj, TJPARAM_SAVEMARKERS, 2);  // every marker
     if (const uint32_t ri = RestartInterval(data, size)) {
         const uint32_t mcusPerRow = (sw + mcuW - 1) / mcuW;

@@ -13,6 +13,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <windowsx.h>
 
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <cwchar>
 #include <cwctype>
+#include <limits>
 #include <thread>
 
 namespace deneb {
@@ -30,9 +32,12 @@ constexpr UINT WM_APP_DIRLIST = WM_APP + 2;
 constexpr UINT WM_APP_DEVICE = WM_APP + 3;
 constexpr UINT WM_APP_ANIM_TICK = WM_APP + 4;   // FrameClock: next frame due (wParam = playback token)
 constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 5;  // Player: frame ready / first delay known (wParam = token)
+constexpr UINT WM_APP_SAVED = WM_APP + 6;       // a save's thread is done (App::OnSaved)
+constexpr UINT WM_APP_EXIF = WM_APP + 7;        // the EXIF of a file is read (lParam = ExifRead*)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
+constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is under way, for its bar (App::DrawProgress)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = L"DenebViewer";
 const wchar_t* kSurfaceClassName = L"DenebSurface";
@@ -71,6 +76,9 @@ constexpr UINT IDM_COLORMAP = 0x15D0;  // + 16 * ColorMap
 constexpr UINT IDM_COLOR_BAR = 0x1600;
 constexpr UINT IDM_TOOL = 0x1610;  // + 16 * (Tool - 1): Adjust > Brightness / Contrast .. Curves
 constexpr UINT IDM_AUTO_COLOR = 0x1660, IDM_CLEAR_ADJUST = 0x1670, IDM_TOOL_BAR = 0x1680;
+constexpr UINT IDM_MEASURE = 0x1690;  // + 16 * (Tool - ProfileH): Measure > Horizontal profile .. Region statistics
+constexpr UINT IDM_RENAME = 0x16C0;   // File > Rename
+constexpr UINT IDM_MOVE_TO = 0x16D0, IDM_COPY_TO = 0x16E0, IDM_MOVE_LAST = 0x16F0, IDM_COPY_LAST = 0x1700;  // File > Move to ...
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -81,7 +89,8 @@ enum : uint32_t {
     IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL,
 };
-struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; };
+// was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
+struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; const wchar_t* was = L""; };
 const InstanceKey kInstanceKeys[] = {
     {IDC_NEXT, L"Next image", L"PageDown, Right, Space"}, {IDC_PREV, L"Previous image", L"PageUp, Left, Backspace"},
     {IDC_FIRST, L"First image", L"Home"}, {IDC_LAST, L"Last image", L"End"},
@@ -92,7 +101,8 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_ZOOM_12800, L"Zoom 12800%", L"8"},
     {IDC_CH_COMPOSITE, L"Channel composite", L"^0"}, {IDC_CH_RED, L"Channel red", L"^1"},
     {IDC_CH_GREEN, L"Channel green", L"^2"}, {IDC_CH_BLUE, L"Channel blue", L"^3"}, {IDC_CH_ALPHA, L"Channel alpha", L"^4"},
-    {IDC_LEVELS, L"Levels", L"L"}, {IDC_PAUSE, L"Pause animation", L"P"},
+    {IDC_LEVELS, L"Levels", L"A", L"L"},  // L is the horizontal profile's now
+    {IDC_PAUSE, L"Pause animation", L"P"},
     // Frames of an animation, or pages of a multi-page file. New keys are items of their own: an item already in a
     // user's deneb_keys.ini keeps the keys written there, so a key added to its defaults would never reach them.
     {IDC_FRAME_NEXT, L"Next frame", L"Period"}, {IDC_FRAME_PREV, L"Previous frame", L"Comma"},
@@ -128,6 +138,12 @@ struct DirResult {
     uint32_t seq = 0;
 };
 
+struct ExifRead {
+    std::wstring key;  // App::exifKey_ when it was asked for
+    std::vector<ExifLine> lines;
+    bool found = false;
+};
+
 const wchar_t* kHelp =
     L"Deneb  -  keyboard & mouse\n"
     L"\n"
@@ -145,7 +161,7 @@ const wchar_t* kHelp =
     L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
     L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
     L"Ctrl+0..4                    channel: composite / R / G / B / A (one alone: gray)\n"
-    L"L                            levels: full bit depth / auto min-max\n"
+    L"A                            levels: full bit depth / auto min-max\n"
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
     L"                             (Alt+Space > View > Colour map > Display colour map)\n"
@@ -165,17 +181,26 @@ const wchar_t* kHelp =
     L"                             C curves.  The same key, the icon or Esc closes it\n"
     L"Panel click / drag           the value under the pointer; right-click: this panel to 0\n"
     L"                             (of the ROI when one is selected; Esc while dragging: undo it)\n"
+    L"Shift + panel drag           one axis: B H across or up, J a spoke, U round or out\n"
+    L"L / K                        profile along a row / column (icons above the adjust ones):\n"
+    L"                             click puts the line, drag up-down (K: sideways) widens it to 1023;\n"
+    L"                             the pointer reads the value; min max mean sd of the band\n"
+    L"N                            region statistics + histogram of the ROI (else the image);\n"
+    L"                             left drag draws the ROI while it is open\n"
     L"Curves panel drag            add or move a point; right-click removes one\n"
     L"                             (a channel shown alone: its own curve)\n"
     L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
     L"Ctrl+Shift+C                 copy file path\n"
     L"Ctrl+O / drop file           open        F5  reload      Q  external editor (Deneb.ini)\n"
+    L"F2                           rename the file (never over another one)\n"
+    L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
+    L"Shift+F7 / Shift+F8          move / copy it to the last folder, without asking\n"
     L"Delete                       move the file to the Recycle Bin\n"
-    L"I / Tab                      info panel / status panel\n"
+    L"I / Tab                      info panel (the photo's EXIF too) / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          close panel > clear ROI > exit full screen > quit\n"
-    L"Alt+Space                    window menu: File, View, Adjust, Config, About\n"
+    L"Alt+Space                    window menu: File, View, Adjust, Measure, Config, About\n"
     L"F1                           this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
@@ -254,6 +279,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
+    if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
     //    start-up can take hundreds of ms, so the first frame is drawn with GDI and never waits for it.
@@ -575,6 +601,34 @@ void App::StartDirScan(const std::wstring& path)
     std::thread([hwnd, path, seq] {
         auto* r = new DirResult{path, ListImages(DirectoryOf(path)), seq};
         if (!PostMessageW(hwnd, WM_APP_DIRLIST, 0, reinterpret_cast<LPARAM>(r))) delete r;
+    }).detach();
+}
+
+void App::RequestExif()
+{
+    if (!image_ || currentPath_.empty()) return;
+    const std::wstring file = ShownFile();
+    const uint32_t page = ShownPage();
+    const std::wstring key = file + L"|" + std::to_wstring(page);
+    if (key == exifKey_) return;
+    exifKey_ = key;
+    exifLines_.clear();
+    exifFound_ = exifReady_ = false;
+    if (!shot_.out.empty()) {  // a screenshot is one frame: read it now
+        exifLines_ = ReadExifLines(file, page, exifFound_);
+        exifReady_ = true;
+        return;
+    }
+    // Only the headers are read, but the file may be on a slow drive: not on the window's thread.
+    HWND hwnd = hwnd_;
+    std::thread([hwnd, key, file, page] {
+        auto* r = new ExifRead{key};
+        try {
+            r->lines = ReadExifLines(file, page, r->found);
+        } catch (...) {
+            r->lines.clear();
+        }
+        if (!PostMessageW(hwnd, WM_APP_EXIF, 0, reinterpret_cast<LPARAM>(r))) delete r;
     }).detach();
 }
 
@@ -1535,7 +1589,7 @@ void App::UndoCrop()
 // other pages would be lost), a format Deneb does not write, a JPEG that cannot stay its own blocks.
 void App::Save()
 {
-    if (!SelectionImage()) return;
+    if (save_ || !SelectionImage()) return;
     const bool adjusted = HasAdjustment(), turned = view_.orientation != 1;
     if (hasRoi_ || (!original_ && !adjusted && !turned)) { SaveAs(); return; }
     const std::wstring ext = ExtensionOf(currentPath_), name = FileNameOf(currentPath_);
@@ -1571,17 +1625,13 @@ void App::Save()
     if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, nullptr))) return;
     if (button == kSaveAs) { SaveAs(); return; }
     if (button != kSave) return;
-    std::string err;
-    std::wstring note;
-    const bool ok = WriteOutput(currentPath_, 1, image_, err, note);
-    Log("save over %s: %s", WideToUtf8(name).c_str(), ok ? "ok" : err.c_str());
-    Toast(ok ? L"Saved " + name + note : L"Save failed: " + W(err), ok ? 2800 : 4000);
+    StartSave(currentPath_, 1, image_);
 }
 
 void App::SaveAs()
 {
     ImagePtr img = SelectionImage();
-    if (!img) return;
+    if (save_ || !img) return;
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
     IFileSaveDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
@@ -1618,12 +1668,9 @@ void App::SaveAs()
         UINT typeIndex = 1;
         dlg->GetFileTypeIndex(&typeIndex);
         if (SUCCEEDED(dlg->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &out))) {
-            std::wstring path = out;
+            const std::wstring path = out;
             CoTaskMemFree(out);
-            std::string err;
-            std::wstring note;
-            const bool ok = WriteOutput(path, typeIndex, img, err, note);
-            Toast(ok ? L"Saved " + FileNameOf(path) + note : L"Save failed: " + W(err), ok ? 2800 : 4000);
+            StartSave(path, typeIndex, img);
         }
         if (item) item->Release();
     }
@@ -1646,25 +1693,47 @@ bool App::BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err
                        SourceHeight(), x, y, raw->width, raw->height, baked, err);
 }
 
+// raw (SelectionImage(): the selection, or the whole image) with the file's adjustments baked in on the GPU and read
+// back; raw itself when it has none. Nullptr with err.
+ImagePtr App::AdjustedImage(const ImagePtr& raw, std::string& err)
+{
+    if (!HasAdjustment()) return raw;
+    if (!BakeForOutput(raw, baked_, err)) return nullptr;
+    return BakedHostImage(swapReady_ ? &renderer_ : nullptr, baked_, *raw, err);
+}
+
 // What Save and Copy write out: the pixels of raw as displayed, brightness / contrast included (raw itself
 // when there are none). Nullptr with err.
 ImagePtr App::OutputImage(const ImagePtr& raw, std::string& err)
 {
-    ImagePtr out = raw;
-    if (HasAdjustment()) {
-        if (!BakeForOutput(raw, baked_, err)) return nullptr;
-        if (!(out = BakedHostImage(swapReady_ ? &renderer_ : nullptr, baked_, *raw, err))) return nullptr;
-    }
+    ImagePtr out = AdjustedImage(raw, err);
     // Turned / flipped as shown: the pixels themselves, in a copy (the image on screen stays as the file has it).
-    if (view_.orientation != 1) out = OrientedImage(*out, view_.orientation);
+    if (out && view_.orientation != 1) out = OrientedImage(*out, view_.orientation);
     return out;
 }
 
-bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note)
+namespace {
+// data into path, through a temporary file (WriteFileSafely), as progress's stage "Writing" from `from` to the end.
+bool WriteSafely(const std::wstring& path, const Buffer& data, double from, Progress& progress, std::string& err)
 {
-    note.clear();
+    progress.Stage(L"Writing", from, 1);
+    return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err, &progress); });
+}
+
+// img turned as shown (orient), as progress's stage "Turning" (the first 5 % of the bar); from: where the next begins.
+ImagePtr Turned(const ImagePtr& img, int orient, Progress& progress, double& from)
+{
+    from = 0;
+    if (orient == 1) return img;
+    progress.Stage(L"Turning", 0, 0.05);
+    from = 0.05;
+    return OrientedImage(*img, orient);
+}
+}
+
+bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err)
+{
     if (MultiPage() && _wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
-        // Checked before anything is written: the TIFF encoder writes straight into the file.
         err = Format("this file has %u pages, and saving over it would keep only this one: save it under another name", pageCount_);
         return false;
     }
@@ -1677,67 +1746,287 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
     const bool adjusted = HasAdjustment();
     const int orient = view_.orientation;
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
-    bool ok = false;
-    Buffer data;
+    job.path = path;
+    job.name = FileNameOf(path);
+    job.over = _wcsicmp(path.c_str(), currentPath_.c_str()) == 0;
+    // A crop is read again too: on screen it would stay one, to be undone into pixels the file no longer has.
+    job.reload = job.over && (adjusted || jpeg || orient != 1 || original_);
+    job.dropAdjust = job.over && (adjusted || orient != 1);
+    const std::wstring turned = orient != 1 ? L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown" : std::wstring();
+
     if (jpeg) {
-        ok = WriteJpegCrop(path, raw, err, note);
-    } else if (jph) {
-        std::string via;
+        if (!JpegCropPossible()) {
+            err = "only a lossy JPEG is saved as JPEG, as a lossless crop of its blocks (Deneb does not re-encode): choose PNG, TIFF or JPH";
+            return false;
+        }
+        if (adjusted) {
+            err = "a lossless JPEG crop cannot hold brightness / contrast or colour: save as PNG, TIFF or JPH, or undo them";
+            return false;
+        }
+        // The region in pixels of the uncropped file as shown, which is what DecodeJpeg returned; the turn goes into
+        // the EXIF orientation tag (the blocks stay as they are).
+        const uint32_t x = uint32_t(cropX_ + (hasRoi_ ? std::max(0, roiX0_) : 0));
+        const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
+        const uint32_t w = raw->width, h = raw->height;
+        const std::wstring file = ShownFile();
+        job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+            Buffer src, out;
+            JpegCropInfo kept;
+            progress.Stage(L"Reading", 0, 0.15);
+            if (!ReadJpegFile(file, src, err, &progress)) return false;
+            progress.Stage(L"Cropping", 0.15, 0.8);
+            if (!CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err, orient, &progress)) return false;
+            src.Clear();
+            if (!WriteSafely(path, out, 0.8, progress, err)) return false;
+            note = kept.whole ? (orient == 1 ? L"  \u00B7  the JPEG as it is" : L"  \u00B7  the JPEG's own blocks") : L"  \u00B7  lossless JPEG crop";
+            if (orient != 1) note += L", " + std::wstring(OrientationText(orient)) + L" by its EXIF orientation";
+            if (kept.grown)
+                note += L", widened to its " + std::to_wstring(kept.mcuW) + L"\u00D7" + std::to_wstring(kept.mcuH) + L" px blocks: " +
+                        std::to_wstring(kept.w) + L"\u00D7" + std::to_wstring(kept.h) + L" at (" + std::to_wstring(kept.x) + L", " +
+                        std::to_wstring(kept.y) + L")";
+            return true;
+        };
+        return true;
+    }
+
+    if (jph) {
         // Encoding .jph on the GPU needs nvJPEG2000 up. It starts with the first JPEG 2000 file; with the GPU
         // codec on, saving one is as good a moment (never when the codec is off: CUDA then never starts).
         if (settings_.gpuDecode && swapReady_) {
             nvj2k::StartInit();
             nvj2k::WaitReady(3000);
         }
+        const auto data = std::make_shared<Buffer>();
+        ImagePtr host;
+        std::string via;
         if (adjusted && orient == 1) {
-            ok = BakeForOutput(raw, baked_, err) && EncodeBakedJph(renderer, baked_, *raw, data, err, via);
-            if (ok) note = L"  \u00B7  adjustments applied, " + W(via);
-        } else {
-            // Turned: the pixels on the CPU (adjusted ones read back), then encoded as a plain image.
-            const ImagePtr out = orient != 1 ? OutputImage(raw, err) : raw;
-            ok = out != nullptr;
-            if (ok) {
-                baked_.image = out;
-                baked_.onGpu = false;
-                baked_.planes.count = 0;
-                ok = EncodeBakedJph(renderer, baked_, *out, data, err, via);
+            // Baked on the GPU, and encoded there too when nvJPEG2000 takes its buffers: then only the writing is left.
+            if (!BakeForOutput(raw, baked_, err) || !EncodeBakedJphOnGpu(renderer, baked_, *raw, *data, host, err, via)) return false;
+        } else if (!(host = AdjustedImage(raw, err))) {  // turned: the pixels (adjusted ones read back), turned on the CPU
+            return false;
+        }
+        job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+            std::string v = via;
+            double from = 0;
+            if (host) {
+                const ImagePtr img = Turned(host, orient, progress, from);
+                progress.Stage(L"Encoding", from, 0.9);
+                if (!EncodeHostJph(*img, *data, err, v, &progress)) return false;
+                from = 0.9;
             }
-            if (ok && adjusted) note = L"  \u00B7  adjustments applied, " + W(via);
-        }
-        if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
-    } else {
-        // The file's ICC profile and EXIF (read from its headers now, before anything is written over it); the
-        // image's CICP colour comes with it. JPH carries none of these.
-        SourceMeta meta;
-        ReadSourceMeta(ShownFile(), meta, ShownPage());
-        ImagePtr out = raw;
-        if (!(out = OutputImage(raw, err))) ok = false;
-        else if (tiff) ok = EncodeTiff(*out, path, err, &meta);
-        else {
-            ok = EncodePng(*out, data, err, &meta);
-            if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
-        }
-        if (ok && adjusted) note = L"  \u00B7  adjustments applied";
+            if (!WriteSafely(path, *data, from, progress, err)) return false;
+            if (adjusted) note = L"  \u00B7  adjustments applied, " + W(v);
+            note += turned;
+            return true;
+        };
+        return true;
     }
-    if (!ok) return false;
-    if (orient != 1 && !jpeg) note += L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown";
-    if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
-        // A crop is read again too: on screen it would stay one, to be undone into pixels the file no longer has.
-        if (adjusted || jpeg || orient != 1 || original_) {
+
+    // PNG, TIFF: with the file's ICC profile and EXIF (read from its headers on the save's thread, before the file is
+    // replaced); the image's CICP colour comes with it.
+    const ImagePtr host = AdjustedImage(raw, err);
+    if (!host) return false;
+    const std::wstring file = ShownFile();
+    const uint32_t page = ShownPage();
+    job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+        SourceMeta meta;
+        ReadSourceMeta(file, meta, page);
+        double from = 0;
+        const ImagePtr img = Turned(host, orient, progress, from);
+        bool ok = false;
+        if (tiff) {
+            ok = WriteFileSafely(path, err, [&](const std::wstring& tmp) {
+                progress.Stage(L"Encoding", from, 1);
+                return EncodeTiff(*img, tmp, err, &meta, &progress);
+            });
+        } else {
+            Buffer data;
+            progress.Stage(L"Encoding", from, 0.93);
+            ok = EncodePng(*img, data, err, &meta, &progress) && WriteSafely(path, data, 0.93, progress, err);
+        }
+        if (!ok) return false;
+        if (adjusted) note = L"  \u00B7  adjustments applied";
+        note += turned;
+        return true;
+    };
+    return true;
+}
+
+void App::FinishOutput(const SaveJob& job)
+{
+    if (job.over) {
+        if (job.reload) {
             // The adjustment (or the crop, the turn) is in the file now. Read it again; an adjustment or a turn stops
             // being applied the moment the new image is on screen. Until then the old one stays as it was, so nothing
             // flickers.
-            if (adjusted || orient != 1) savedOver_ = path;
+            if (job.dropAdjust) savedOver_ = currentPath_;
             StopAnimation();
             loader_.Evict(currentPath_);
             shown_.reset();
             loader_.Request({currentPath_});
         }
     } else {
-        adjusts_.erase(ToLower(path));  // another file that had been adjusted (or turned) earlier in this session
-        orients_.erase(ToLower(path));
+        adjusts_.erase(ToLower(job.path));  // another file that had been adjusted (or turned) earlier in this session
+        orients_.erase(ToLower(job.path));
+        loader_.Evict(job.path);            // ... or decoded before (a neighbour): read again when it is wanted
     }
+}
+
+bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note)
+{
+    SaveJob job;
+    note.clear();
+    if (!PrepareOutput(path, typeIndex, raw, job, err) || !job.work(job.progress, err, note)) return false;
+    FinishOutput(job);
     return true;
+}
+
+void App::StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw)
+{
+    if (save_) return;
+    save_ = std::make_unique<SaveJob>();
+    save_->name = FileNameOf(path);
+    save_->started = NowMs();
+    save_->progress.Stage(L"Preparing", 0, 0.03);
+    // The bar is up before this thread's part (adjustments baked in, read back). (A shot starts it in a frame.)
+    if (swapReady_ && hud_.Ready() && shot_.out.empty()) Render();
+    std::string err;
+    if (!PrepareOutput(path, typeIndex, raw, *save_, err)) {
+        Log("save %s: %s", WideToUtf8(path).c_str(), err.c_str());
+        save_.reset();
+        Toast(L"Save failed: " + W(err), 4000);
+        Invalidate();
+        return;
+    }
+    SaveJob* job = save_.get();
+    const HWND hwnd = hwnd_;
+    job->thread = std::thread([job, hwnd] {
+        job->ok = job->work(job->progress, job->err, job->note);
+        PostMessageW(hwnd, WM_APP_SAVED, 0, 0);
+    });
+    Invalidate();
+}
+
+void App::OnSaved()
+{
+    if (!save_) return;
+    exifKey_.clear();  // a file was written: the panel reads the EXIF of the file on screen again
+    const std::unique_ptr<SaveJob> job = std::move(save_);
+    job->thread.join();
+    if (job->finish) {  // a file moved or copied
+        job->finish(*job);
+        Invalidate();
+        if (closeAfterSave_) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        return;
+    }
+    Log("save %s%s: %s in %.0f ms", job->over ? "over " : "", WideToUtf8(job->path).c_str(), job->ok ? "ok" : job->err.c_str(),
+        NowMs() - job->started);
+    if (job->ok) {
+        FinishOutput(*job);
+        Toast(L"Saved " + job->name + job->note, 2800);
+    } else if (job->err == "cancelled") {
+        Toast(L"Save cancelled: nothing was written", 2500);
+    } else {
+        Toast(L"Save failed: " + W(job->err), 4000);
+    }
+    Invalidate();
+    if (closeAfterSave_) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+}
+
+// While a save is being written, Esc cancels it and closing the window waits for it (WM_CLOSE); the window moves,
+// sizes and paints. Every other key or button only says so: nothing on screen changes under the save.
+bool App::SaveBlocks(UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (!save_) return false;
+    switch (msg) {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (wp == VK_ESCAPE) {
+            if (!save_->progress.Cancelled()) Log("save cancelled");
+            save_->progress.Cancel();
+            Invalidate();
+            return true;
+        }
+        if (msg == WM_SYSKEYDOWN && wp == VK_F4) return false;  // Alt+F4: closes once the save is done
+        if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU || (lp & 0x40000000)) return true;
+        break;
+    case WM_DROPFILES:
+        DragFinish(reinterpret_cast<HDROP>(wp));
+        break;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) >= 0xF000) return false;  // SC_*: the window moved, sized, closed, ...
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_XBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_MOUSEWHEEL:
+        break;
+    default:
+        return false;
+    }
+    Toast((save_->title.empty() ? L"Saving " + save_->name : save_->title) + L"\u2026  Esc cancels", 1500);
+    return true;
+}
+
+int App::ProgressNow(std::wstring& text, double& at, double& upTo, bool& known)
+{
+    const auto stage = [&](const wchar_t* label) {
+        return std::wstring(label ? label : L"") + (known ? L" " + std::to_wstring(int(at * 100)) + L"%" : L"\u2026");
+    };
+    if (save_) {
+        if (NowMs() - save_->started < save_->showAfter) return 1;
+        save_->progress.Read(at, upTo, known);
+        text = (save_->title.empty() ? L"Saving " + save_->name : save_->title) + L"  \u00B7  " +
+               (save_->progress.Cancelled() ? std::wstring(L"cancelling\u2026") : stage(save_->progress.Label()) + L"  \u00B7  Esc cancels");
+        return 2;
+    }
+    if (currentPath_.empty()) return 0;
+    const std::wstring want = CurrentSource();
+    if (shown_ && shown_->path == want && shown_->done && !shownIsPreview_) return 0;  // on screen, or why it cannot be
+    const wchar_t* label = nullptr;
+    double ms = 0;
+    if (!loader_.LoadProgress(want, at, upTo, known, label, ms) || ms < 300) return 1;
+    text = L"Loading " + FileNameOf(currentPath_) + L"  \u00B7  " + stage(label);
+    return 2;
+}
+
+void App::DrawProgress()
+{
+    std::wstring text;
+    double at = 0, upTo = 0;
+    bool known = false;
+    const int state = ProgressNow(text, at, upTo, known);
+    if (state && !progressTimer_) {  // frames go on coming while it is under way, for the bar to move
+        SetTimer(hwnd_, TIMER_PROGRESS, 50, nullptr);
+        progressTimer_ = true;
+    }
+    if (state == 2) {
+        hud_.ProgressBar(text, at, upTo, known, NowMs() / 1000.0, float(clientH_) - (showStatus_ ? hud_.StatusBarHeight() : 0.0f));
+        TaskbarProgress(save_ && save_->progress.Cancelled() ? TBPF_PAUSED : known || at > 0 ? TBPF_NORMAL : TBPF_INDETERMINATE, at);
+    } else {
+        TaskbarProgress(TBPF_NOPROGRESS, 0);
+    }
+}
+
+void App::TaskbarProgress(int state, double at)
+{
+    if (state == taskbarState_ && (state == TBPF_NOPROGRESS || state == TBPF_INDETERMINATE || std::abs(at - taskbarAt_) < 0.004)) return;
+    if (!taskbar_) {
+        if (state == TBPF_NOPROGRESS) return;
+        if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar_))) || FAILED(taskbar_->HrInit())) {
+            if (taskbar_) taskbar_->Release();
+            taskbar_ = nullptr;
+            taskbarState_ = state;  // not again until it changes
+            return;
+        }
+    }
+    taskbar_->SetProgressState(hwnd_, TBPFLAG(state));
+    if (state == TBPF_NORMAL || state == TBPF_PAUSED) taskbar_->SetProgressValue(hwnd_, ULONGLONG(std::clamp(at, 0.0, 1.0) * 1000), 1000);
+    taskbarState_ = state;
+    taskbarAt_ = at;
 }
 
 bool App::JpegCropPossible() const
@@ -1746,49 +2035,6 @@ bool App::JpegCropPossible() const
     const Image* src = original_ ? original_.get() : image_.get();
     return src && !src->IsPreview() && src->decoder.rfind("libjpeg-turbo", 0) == 0 &&
            src->format.rfind("JPEG", 0) == 0 && src->format.find("lossless") == std::string::npos;
-}
-
-bool App::WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::string& err, std::wstring& note)
-{
-    if (!JpegCropPossible()) {
-        err = "only a lossy JPEG is saved as JPEG, as a lossless crop of its blocks (Deneb does not re-encode): choose PNG, TIFF or JPH";
-        return false;
-    }
-    if (HasAdjustment()) {
-        err = "a lossless JPEG crop cannot hold brightness / contrast or colour: save as PNG, TIFF or JPH, or undo them";
-        return false;
-    }
-    // The region in pixels of the uncropped file as shown, which is what DecodeJpeg returned.
-    const uint32_t x = uint32_t(cropX_ + (hasRoi_ ? std::max(0, roiX0_) : 0));
-    const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
-    Buffer src, out;
-    JpegCropInfo kept;
-    const int orient = view_.orientation;  // into the EXIF orientation tag: the blocks stay as they are
-    if (!ReadJpegFile(ShownFile(), src, err) ||
-        !CropJpegLossless(src.data(), src.size(), x, y, raw->width, raw->height, out, kept, err, orient))
-        return false;
-    // Through a temporary file, so saving over the source JPEG never leaves it half written. A file that is there
-    // is replaced with ReplaceFile, which keeps its creation time, attributes and security.
-    const std::wstring tmp = path + L".deneb-tmp";
-    if (!WriteWholeFile(tmp, out.data(), out.size(), err)) {
-        DeleteFileW(tmp.c_str());
-        return false;
-    }
-    const bool exists = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
-    if (exists ? !ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
-                               nullptr, nullptr)
-               : !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
-        err = Format("cannot replace the file (error %lu)", GetLastError());
-        DeleteFileW(tmp.c_str());
-        return false;
-    }
-    note = kept.whole ? (orient == 1 ? L"  ·  the JPEG as it is" : L"  ·  the JPEG's own blocks") : L"  ·  lossless JPEG crop";
-    if (orient != 1) note += L", " + std::wstring(OrientationText(orient)) + L" by its EXIF orientation";
-    if (kept.grown)
-        note += L", widened to its " + std::to_wstring(kept.mcuW) + L"×" + std::to_wstring(kept.mcuH) + L" px blocks: " +
-                std::to_wstring(kept.w) + L"×" + std::to_wstring(kept.h) + L" at (" + std::to_wstring(kept.x) + L", " +
-                std::to_wstring(kept.y) + L")";
-    return true;
 }
 
 void App::OpenDialog()
@@ -1815,6 +2061,7 @@ void App::OpenDialog()
 void App::Reload()
 {
     if (currentPath_.empty()) return;
+    exifKey_.clear();
     StopAnimation();
     for (uint32_t p = 0; p < std::max(pageCount_, 1u); ++p) loader_.Evict(PageSource(currentPath_, p));
     shown_.reset();
@@ -1909,6 +2156,12 @@ void App::DeleteCurrent()
         Toast(L"Not deleted: " + name, 2000);
         return;
     }
+    DropCurrent(path, L"Moved to the Recycle Bin: " + name);
+}
+
+void App::DropCurrent(const std::wstring& path, const std::wstring& toast)
+{
+    const std::wstring name = FileNameOf(path);
     deleteSeq_ = scanSeq_;  // folder lists read before now may still hold the file
     loader_.Evict(path);
     const std::wstring key = ToLower(path), pageKeys = key + L"|";  // the file, and any of its pages
@@ -1925,7 +2178,7 @@ void App::DeleteCurrent()
         at = 0;
         while (at < int(files_.size()) && StrCmpLogicalW(FileNameOf(files_[size_t(at)]).c_str(), name.c_str()) < 0) ++at;
     }
-    Toast(L"Moved to the Recycle Bin: " + name, 1800);
+    Toast(toast, 2000);
     if (files_.empty()) {
         StopAnimation();
         ResetPages();
@@ -1946,6 +2199,598 @@ void App::DeleteCurrent()
     gpu_.reset();
     original_.reset();
     originalGpu_.reset();
+    Invalidate();
+}
+
+namespace {
+
+constexpr int kRenameDialog = 101, kRenameEdit = 1001;  // res/deneb.rc
+
+// The Rename dialog over the middle of the window: the name in an edit box with the part before the extension
+// selected, as Explorer does; OK takes what is in the box. lParam: the name, in and out.
+INT_PTR CALLBACK RenameProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        SetWindowLongPtrW(dlg, DWLP_USER, lp);
+        const std::wstring& name = *reinterpret_cast<const std::wstring*>(lp);
+        const HWND edit = GetDlgItem(dlg, kRenameEdit);
+        SendMessageW(edit, EM_LIMITTEXT, 255, 0);  // the longest name a folder takes
+        SetWindowTextW(edit, name.c_str());
+        const size_t dot = name.find_last_of(L'.');
+        SendMessageW(edit, EM_SETSEL, 0, dot == std::wstring::npos || dot == 0 ? -1 : LPARAM(dot));
+        RECT owner{}, me{};
+        GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
+        GetWindowRect(dlg, &me);
+        SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
+                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetFocus(edit);
+        return FALSE;  // the focus is set
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK) {
+            const HWND edit = GetDlgItem(dlg, kRenameEdit);
+            std::wstring text(size_t(GetWindowTextLengthW(edit)) + 1, L'\0');
+            text.resize(size_t(GetWindowTextW(edit, text.data(), int(text.size()))));
+            *reinterpret_cast<std::wstring*>(GetWindowLongPtrW(dlg, DWLP_USER)) = text;
+            EndDialog(dlg, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+std::wstring SystemMessage(DWORD err)
+{
+    wchar_t* text = nullptr;
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, err, 0,
+                   reinterpret_cast<wchar_t*>(&text), 0, nullptr);
+    std::wstring s = text ? text : L"error " + std::to_wstring(err);
+    if (text) LocalFree(text);
+    while (!s.empty() && (s.back() == L'\n' || s.back() == L'\r' || s.back() == L'.')) s.pop_back();
+    return s;
+}
+
+}  // namespace
+
+// F2: the file on screen gets a new name in its folder, asked in a small dialog. Another file of that name is never
+// replaced. Nothing is read again: the image stays on screen, and what Deneb keeps for the file (its adjustments and
+// turn, its decoded pages) goes on under the new name.
+void App::RenameCurrent()
+{
+    if (currentPath_.empty()) return;
+    const std::wstring path = currentPath_, name = FileNameOf(path), folder = path.substr(0, path.size() - name.size());
+    std::wstring wanted = name;
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, RenameProc, LPARAM(&wanted)) != IDOK)
+        return;
+    // As Explorer: spaces round the name go, and dots at its end (Windows would drop those itself).
+    while (!wanted.empty() && (wanted.back() == L' ' || wanted.back() == L'.')) wanted.pop_back();
+    wanted.erase(0, std::min(wanted.size(), wanted.find_first_not_of(L' ')));
+    if (wanted.empty() || wanted == name) return;
+    if (wanted.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) {
+        Toast(L"Not renamed: a file name cannot have \\ / : * ? \" < > |", 3000);
+        return;
+    }
+    const std::wstring target = folder + wanted;
+    if (!MoveFileExW(path.c_str(), target.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
+        const DWORD err = GetLastError();
+        const bool taken = err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS;
+        Log("rename %s -> %s failed: %lu", WideToUtf8(name).c_str(), WideToUtf8(wanted).c_str(), err);
+        Toast(L"Not renamed: " + (taken ? wanted + L" is already there" : SystemMessage(err)), 3000);
+        return;
+    }
+    Log("renamed %s -> %s", WideToUtf8(name).c_str(), WideToUtf8(wanted).c_str());
+    loader_.Rename(path, target);
+    CarryFileState(path, target);
+    if (!_wcsicmp(savedOver_.c_str(), path.c_str())) savedOver_ = target;
+    currentPath_ = target;
+    if (const int at = FindPath(files_, path); at >= 0) files_[size_t(at)] = target;
+    deleteSeq_ = scanSeq_;  // a folder list read before now may still have the old name
+    StartDirScan(target);   // and the new name may sort elsewhere in the folder
+    if (player_.Active()) StartAnimation();  // its decoder goes on from the file under its new name
+    RequestAround();
+    UpdateTitle();
+    Toast(L"Renamed: " + wanted, 1800);
+    Invalidate();
+}
+
+void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPath)
+{
+    const std::wstring from = ToLower(fromPath), to = ToLower(toPath);
+    if (from == to) return;
+    std::vector<std::pair<std::wstring, FileAdjust>> moved;  // the file's, and its pages' ("file|N")
+    for (auto it = adjusts_.begin(); it != adjusts_.end();) {
+        if (it->first == from || it->first.rfind(from + L"|", 0) == 0) {
+            moved.emplace_back(to + it->first.substr(from.size()), std::move(it->second));
+            it = adjusts_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto& [key, adjust] : moved) adjusts_[key] = std::move(adjust);
+    if (const auto it = orients_.find(from); it != orients_.end()) {
+        const int o = it->second;
+        orients_.erase(it);
+        orients_[to] = o;
+    }
+}
+
+namespace {
+
+constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFolderBrowse = 1004, kFolderIcon = 1005;  // res/deneb.rc
+
+struct FolderAsk {
+    bool move = true;
+    std::wstring name, here;            // the file, and its folder (where Browse starts when the box is empty)
+    std::vector<std::wstring> recent;   // the drop-down list, newest first
+    std::wstring text;                  // in: the box's text; out: what was in it at OK
+    HICON icons[2] = {};                // the dialog's own (move or copy) and the folder button's
+};
+
+// A glyph of Windows' icon font (Segoe Fluent Icons, else Segoe MDL2 Assets on Windows 10) as an icon of px pixels
+// in one colour, its edges smooth (alpha). Null when neither font is there.
+HICON GlyphIcon(wchar_t glyph, int px, COLORREF color)
+{
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return nullptr;
+    HFONT font = nullptr;
+    for (const wchar_t* face : {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"}) {
+        font = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+        wchar_t got[LF_FACESIZE] = {};
+        const HGDIOBJ was = SelectObject(dc, font);
+        GetTextFaceW(dc, LF_FACESIZE, got);
+        SelectObject(dc, was);
+        if (_wcsicmp(got, face) == 0) break;
+        DeleteObject(font);
+        font = nullptr;
+    }
+    HICON icon = nullptr;
+    BITMAPINFO bi{};
+    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), px, -px, 1, 32, BI_RGB};
+    void* bits = nullptr;
+    HBITMAP image = font ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    HBITMAP mask = image ? CreateBitmap(px, px, 1, 1, nullptr) : nullptr;
+    if (mask) {
+        // White on black: the coverage of each pixel, which becomes the alpha of the colour.
+        const HGDIOBJ oldBitmap = SelectObject(dc, image), oldFont = SelectObject(dc, font);
+        std::fill_n(static_cast<uint32_t*>(bits), size_t(px) * size_t(px), 0u);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        RECT r{0, 0, px, px};
+        DrawTextW(dc, &glyph, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        GdiFlush();
+        const uint32_t rgb = (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
+        uint32_t* p = static_cast<uint32_t*>(bits);
+        for (size_t i = 0; i < size_t(px) * size_t(px); ++i) p[i] = ((p[i] >> 8) & 0xFF) << 24 | rgb;  // green: the coverage
+        SelectObject(dc, oldFont);
+        SelectObject(dc, oldBitmap);
+        ICONINFO ii{TRUE, 0, 0, mask, image};
+        icon = CreateIconIndirect(&ii);
+    }
+    if (mask) DeleteObject(mask);
+    if (image) DeleteObject(image);
+    if (font) DeleteObject(font);
+    DeleteDC(dc);
+    return icon;
+}
+
+// The box's field is taller than its edit, which sits in the middle of it: the theme paints the field round the
+// edit in the dialog's gray. Once the box has painted itself, the strips above and below the edit become the edit's
+// white, so the field looks as one.
+LRESULT CALLBACK FolderBoxProc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR)
+{
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(combo, FolderBoxProc, id);
+    const LRESULT result = DefSubclassProc(combo, msg, wp, lp);
+    if (msg == WM_PAINT || msg == WM_PRINTCLIENT) {
+        COMBOBOXINFO cbi{sizeof(cbi)};
+        if (GetComboBoxInfo(combo, &cbi) && cbi.hwndItem) {
+            RECT e{};
+            GetWindowRect(cbi.hwndItem, &e);
+            MapWindowPoints(nullptr, combo, reinterpret_cast<POINT*>(&e), 2);
+            const RECT above{cbi.rcItem.left, cbi.rcItem.top, cbi.rcItem.right, e.top};
+            const RECT below{cbi.rcItem.left, e.bottom, cbi.rcItem.right, cbi.rcItem.bottom};
+            const HDC dc = msg == WM_PRINTCLIENT ? HDC(wp) : GetDC(combo);
+            if (dc) {
+                if (above.bottom > above.top) FillRect(dc, &above, GetSysColorBrush(COLOR_WINDOW));
+                if (below.bottom > below.top) FillRect(dc, &below, GetSysColorBrush(COLOR_WINDOW));
+                if (msg == WM_PAINT) ReleaseDC(combo, dc);
+            }
+        }
+    }
+    return result;
+}
+
+// The dialog laid out in pixels: the icon at the left; to its right the line saying what goes where and under it
+// the folder box, the folder button and OK, all three as high as a button. No Cancel: Esc and the X do that.
+void LayOutFolderDialog(HWND dlg, FolderAsk& ask)
+{
+    const HWND icon = GetDlgItem(dlg, kFolderIcon), label = GetDlgItem(dlg, kFolderLabel), combo = GetDlgItem(dlg, kFolderCombo);
+    const HWND browse = GetDlgItem(dlg, kFolderBrowse), ok = GetDlgItem(dlg, IDOK);
+    RECT u{7, 7, 50, 14}, g{4, 4, 9, 9};  // margins, OK's width, a button's height; gaps, a line of text
+    MapDialogRect(dlg, &u);
+    MapDialogRect(dlg, &g);
+    const int mx = u.left, my = u.top, okW = u.right, gapX = g.left, gapY = g.top, lineH = g.bottom;
+    const int dpi = int(GetDpiForWindow(dlg));
+    const int iconPx = MulDiv(32, dpi, 96);
+    RECT client{};
+    GetClientRect(dlg, &client);
+    const int w = client.right;
+    // The box goes in its place first (moving a combo box sets its field's height back from its font); then its field
+    // grows until the box is a button high, and the buttons take the height it came to.
+    const int want = u.bottom;
+    const int x0 = mx + iconPx + 2 * gapX, rowY = my + lineH + gapY;
+    const int okX = w - mx - okW, browseX = okX - gapX - want;
+    RECT dropped{};
+    SendMessageW(combo, CB_GETDROPPEDCONTROLRECT, 0, LPARAM(&dropped));
+    SetWindowPos(combo, nullptr, x0, rowY, browseX - gapX - x0, dropped.bottom - dropped.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT r{};
+    GetWindowRect(combo, &r);
+    const LRESULT field = SendMessageW(combo, CB_GETITEMHEIGHT, WPARAM(-1), 0);
+    if (field > 0) SendMessageW(combo, CB_SETITEMHEIGHT, WPARAM(-1), LPARAM(field + (want - (r.bottom - r.top))));
+    GetWindowRect(combo, &r);
+    const int h = r.bottom - r.top, bottom = rowY + h;
+    // The edit in the box stays at the top of the taller field (an edit draws its line at its top): it goes to the
+    // middle, one line high.
+    COMBOBOXINFO cbi{sizeof(cbi)};
+    if (GetComboBoxInfo(combo, &cbi) && cbi.hwndItem) {
+        TEXTMETRICW tm{};
+        if (HDC dc = GetDC(cbi.hwndItem)) {
+            const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(cbi.hwndItem, WM_GETFONT, 0, 0)));
+            GetTextMetricsW(dc, &tm);
+            SelectObject(dc, was);
+            ReleaseDC(cbi.hwndItem, dc);
+        }
+        const int line = int(tm.tmHeight), field = int(cbi.rcItem.bottom - cbi.rcItem.top);
+        if (line > 0 && line < field) {
+            SetWindowPos(cbi.hwndItem, nullptr, cbi.rcItem.left, cbi.rcItem.top + (field - line) / 2, cbi.rcItem.right - cbi.rcItem.left, line,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowSubclass(combo, FolderBoxProc, 1, 0);
+        }
+    }
+    SetWindowPos(label, nullptr, x0, my, w - mx - x0, lineH, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(browse, nullptr, browseX, rowY, h, h, SWP_NOZORDER | SWP_NOACTIVATE);  // square
+    SetWindowPos(ok, nullptr, okX, rowY, okW, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(icon, nullptr, mx, my + (bottom - my - iconPx) / 2, iconPx, iconPx, SWP_NOZORDER | SWP_NOACTIVATE);
+    // Move: a folder with an arrow; copy: two sheets. Blue, as Windows marks what a dialog is about.
+    ask.icons[0] = GlyphIcon(ask.move ? L'\uE8DE' : L'\uE8C8', iconPx, GetSysColor(COLOR_HOTLIGHT));
+    ask.icons[1] = GlyphIcon(L'\uED25', MulDiv(h, 9, 16), GetSysColor(COLOR_BTNTEXT));  // an open folder
+    if (ask.icons[0]) SendMessageW(icon, STM_SETICON, WPARAM(ask.icons[0]), 0);
+    if (ask.icons[1]) {
+        SendMessageW(browse, BM_SETIMAGE, IMAGE_ICON, LPARAM(ask.icons[1]));
+    } else {  // no icon font: the word, in a button wide enough for it
+        SetWindowLongPtrW(browse, GWL_STYLE, GetWindowLongPtrW(browse, GWL_STYLE) & ~LONG_PTR(BS_ICON));
+        SetWindowTextW(browse, L"&Browse \u2026");
+    }
+    // The button's name (for Alt+B and screen readers) is "Browse"; the pointer over it says so too.
+    if (HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, dlg, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr)) {
+        TTTOOLINFOW ti{sizeof(ti)};
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = dlg;
+        ti.uId = UINT_PTR(browse);
+        ti.lpszText = const_cast<wchar_t*>(L"Choose a folder (Alt+B)");
+        SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&ti));
+    }
+    // The window fits round it: as wide as it was, as high as the row and the margins.
+    RECT win{};
+    GetWindowRect(dlg, &win);
+    SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, (win.bottom - win.top) - client.bottom + bottom + my,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+std::wstring ComboText(HWND combo)
+{
+    std::wstring text(size_t(GetWindowTextLengthW(combo)) + 1, L'\0');
+    text.resize(size_t(GetWindowTextW(combo, text.data(), int(text.size()))));
+    return text;
+}
+
+bool IsFolder(const std::wstring& path)
+{
+    const DWORD a = GetFileAttributesW(path.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// Browse: Windows' own folder picker, starting at the folder in the box (else the file's own).
+void BrowseFolder(HWND dlg, FolderAsk& ask)
+{
+    const HWND combo = GetDlgItem(dlg, kFolderCombo);
+    IFileOpenDialog* pick = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pick)))) return;
+    DWORD opts = 0;
+    pick->GetOptions(&opts);
+    pick->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    pick->SetTitle(ask.move ? L"Move to" : L"Copy to");
+    std::wstring start = ComboText(combo);
+    if (!IsFolder(start)) start = ask.here;
+    IShellItem* at = nullptr;
+    if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&at)))) {
+        pick->SetFolder(at);
+        at->Release();
+    }
+    if (SUCCEEDED(pick->Show(dlg))) {
+        IShellItem* got = nullptr;
+        if (SUCCEEDED(pick->GetResult(&got))) {
+            wchar_t* p = nullptr;
+            if (SUCCEEDED(got->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
+                SetWindowTextW(combo, p);
+                CoTaskMemFree(p);
+                SetFocus(GetDlgItem(dlg, IDOK));
+            }
+            got->Release();
+        }
+    }
+    pick->Release();
+}
+
+// The Move to / Copy to dialog over the middle of the window: the folder in an editable box (the last one used, ready
+// for Enter), the recent ones in its list, Browse for another. lParam: the FolderAsk.
+INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        SetWindowLongPtrW(dlg, DWLP_USER, lp);
+        const FolderAsk& ask = *reinterpret_cast<const FolderAsk*>(lp);
+        SetWindowTextW(dlg, ask.move ? L"Move to" : L"Copy to");
+        SetDlgItemTextW(dlg, kFolderLabel, ((ask.move ? L"Move " : L"Copy ") + ask.name + L" to:").c_str());
+        SetDlgItemTextW(dlg, IDOK, ask.move ? L"&Move" : L"&Copy");
+        const HWND combo = GetDlgItem(dlg, kFolderCombo);
+        int widest = 0;
+        if (HDC dc = GetDC(combo)) {
+            const HGDIOBJ old = SelectObject(dc, HGDIOBJ(SendMessageW(combo, WM_GETFONT, 0, 0)));
+            for (const std::wstring& f : ask.recent) {
+                SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(f.c_str()));
+                SIZE size{};
+                if (GetTextExtentPoint32W(dc, f.c_str(), int(f.size()), &size)) widest = std::max(widest, int(size.cx));
+            }
+            SelectObject(dc, old);
+            ReleaseDC(combo, dc);
+        }
+        SetWindowTextW(combo, ask.text.c_str());
+        SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
+        COMBOBOXINFO info{sizeof(info)};
+        if (GetComboBoxInfo(combo, &info) && info.hwndItem) SHAutoComplete(info.hwndItem, SHACF_FILESYS_DIRS);
+        const int pad = GetSystemMetrics(SM_CXVSCROLL) + 12;  // a long path is seen whole in the list (never narrower than the box)
+        if (widest > 0) SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(std::min(widest + pad, 1200)), 0);
+        // Last: a combo box sets its height back from its font when it is moved or its list changes.
+        LayOutFolderDialog(dlg, *reinterpret_cast<FolderAsk*>(lp));
+        RECT owner{}, me{};
+        GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
+        GetWindowRect(dlg, &me);
+        SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
+                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetFocus(combo);
+        return FALSE;  // the focus is set
+    }
+    case WM_COMMAND: {
+        FolderAsk& ask = *reinterpret_cast<FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        if (LOWORD(wp) == kFolderBrowse) {
+            BrowseFolder(dlg, ask);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDOK) {
+            ask.text = ComboText(GetDlgItem(dlg, kFolderCombo));
+            EndDialog(dlg, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    }
+    return FALSE;
+}
+
+// A folder as typed or pasted: quotes and spaces round it go, a path without a drive is taken from the file's own
+// folder ("_reject" is the one next to the file), and it is made whole (.. and the like). No trailing backslash, but
+// a drive's root keeps it ("D:\\").
+std::wstring ResolveFolder(std::wstring text, const std::wstring& here)
+{
+    const auto trim = [&] {
+        while (!text.empty() && (text.back() == L' ' || text.back() == L'"' || text.back() == L'\t')) text.pop_back();
+        text.erase(0, std::min(text.size(), text.find_first_not_of(L" \"\t")));
+    };
+    trim();
+    if (text.empty()) return {};
+    if (PathIsRelativeW(text.c_str())) text = here + L"\\" + text;
+    std::wstring full(32768, L'\0');
+    const DWORD n = GetFullPathNameW(text.c_str(), DWORD(full.size()), full.data(), nullptr);
+    if (n == 0 || n >= full.size()) return {};
+    full.resize(n);
+    while (full.size() > 3 && (full.back() == L'\\' || full.back() == L'/')) full.pop_back();
+    if (full.size() == 2 && full[1] == L':') full += L'\\';
+    return full;
+}
+
+std::wstring JoinPath(const std::wstring& folder, const std::wstring& name)
+{
+    return folder.empty() || folder.back() == L'\\' ? folder + name : folder + L'\\' + name;
+}
+
+bool SameFolder(std::wstring a, std::wstring b)
+{
+    while (!a.empty() && a.back() == L'\\') a.pop_back();
+    while (!b.empty() && b.back() == L'\\') b.pop_back();
+    return _wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+
+// name in folder, or "stem (2).ext", "stem (3).ext" ... when that is taken (as Explorer names a copy): never over
+// another file. Empty when no number up to 9999 is free.
+std::wstring FreeTarget(const std::wstring& folder, const std::wstring& name)
+{
+    const std::wstring first = JoinPath(folder, name);
+    if (GetFileAttributesW(first.c_str()) == INVALID_FILE_ATTRIBUTES) return first;
+    const size_t dot = name.find_last_of(L'.');
+    const std::wstring stem = dot == std::wstring::npos || dot == 0 ? name : name.substr(0, dot);
+    const std::wstring ext = stem.size() == name.size() ? std::wstring() : name.substr(dot);
+    for (int i = 2; i < 10000; ++i) {
+        const std::wstring p = JoinPath(folder, stem + L" (" + std::to_wstring(i) + L")" + ext);
+        if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) return p;
+    }
+    return {};
+}
+
+// A folder for a toast: whole when short, else its last two parts.
+std::wstring ShortFolder(const std::wstring& folder)
+{
+    if (folder.size() <= 48) return folder;
+    const size_t last = folder.find_last_of(L'\\');
+    const size_t before = last == std::wstring::npos || last == 0 ? std::wstring::npos : folder.find_last_of(L'\\', last - 1);
+    return before == std::wstring::npos ? folder : L"\u2026" + folder.substr(before);
+}
+
+struct CopyContext {
+    Progress* progress;
+    uint64_t had = 0;  // bytes already added
+};
+
+DWORD CALLBACK CopyProgressRoutine(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE,
+                                   LPVOID data)
+{
+    CopyContext& c = *static_cast<CopyContext*>(data);
+    c.progress->SetTotal(uint64_t(std::max<LONGLONG>(total.QuadPart, 1)));
+    if (uint64_t(done.QuadPart) > c.had) {
+        c.progress->Add(uint64_t(done.QuadPart) - c.had);
+        c.had = uint64_t(done.QuadPart);
+    }
+    return c.progress->Cancelled() ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
+}
+
+}  // namespace
+
+void App::SendCurrent(bool move, bool ask)
+{
+    if (currentPath_.empty() || save_) return;
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));  // Browse, the box's completion
+    const std::wstring path = currentPath_, name = FileNameOf(path), here = DirectoryOf(path);
+    const RecentFolders recent = LoadRecentFolders();
+    std::wstring last = move ? recent.move : recent.copy;
+    if (last.empty() && !recent.folders.empty()) last = recent.folders.front();
+    std::wstring folder;
+    if (!ask && !last.empty() && IsFolder(last)) {
+        folder = last;
+    } else {
+        // F7 / F8, or Shift with no folder yet (or the last one gone): the dialog, with that folder ready for Enter.
+        FolderAsk a;
+        a.move = move;
+        a.name = name;
+        a.here = here;
+        a.recent = recent.folders;
+        a.text = last;
+        const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), hwnd_, FolderProc, LPARAM(&a));
+        for (HICON i : a.icons)
+            if (i) DestroyIcon(i);
+        if (answer != IDOK) return;
+        folder = ResolveFolder(a.text, here);
+        if (folder.empty()) return;
+        const DWORD attr = GetFileAttributesW(folder.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            Toast(L"Not " + std::wstring(move ? L"moved" : L"copied") + L": " + folder + L" is a file, not a folder", 3500);
+            return;
+        }
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            const std::wstring question = L"Create the folder " + folder + L"?";
+            if (MessageBoxW(hwnd_, question.c_str(), move ? L"Move to" : L"Copy to", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+            const int made = SHCreateDirectoryExW(hwnd_, folder.c_str(), nullptr);
+            if (made != ERROR_SUCCESS && made != ERROR_ALREADY_EXISTS) {
+                Toast(L"Folder not created: " + SystemMessage(DWORD(made)), 3500);
+                return;
+            }
+        }
+    }
+    if (move && SameFolder(folder, here)) {
+        Toast(name + L" is in " + ShortFolder(folder) + L" already", 2500);
+        return;
+    }
+    const std::wstring target = FreeTarget(folder, name);
+    if (target.empty()) {
+        Toast(L"Not " + std::wstring(move ? L"moved" : L"copied") + L": no free name for " + name + L" in " + ShortFolder(folder), 3500);
+        return;
+    }
+    const std::wstring where = ShortFolder(folder) + (FileNameOf(target) != name ? L" as " + FileNameOf(target) : L"");
+    if (move) {
+        // On the same drive a move is a rename: at once, nothing copied.
+        if (MoveFileExW(path.c_str(), target.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
+            Log("moved %s -> %s", WideToUtf8(path).c_str(), WideToUtf8(target).c_str());
+            RememberFolder(folder, true);
+            CarryFileState(path, target);
+            DropCurrent(path, L"Moved to " + where);
+            return;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_NOT_SAME_DEVICE) {
+            Log("move %s -> %s failed: %lu", WideToUtf8(path).c_str(), WideToUtf8(target).c_str(), err);
+            Toast(L"Not moved: " + SystemMessage(err), 3500);
+            return;
+        }
+    }
+    // A copy, or a move to another drive: the bytes are copied in the background (the bar, Esc cancels) through a
+    // temporary file that takes the name only once it is whole; a move then deletes the file here.
+    save_ = std::make_unique<SaveJob>();
+    SaveJob& job = *save_;
+    job.path = target;
+    job.name = name;
+    job.title = (move ? L"Moving " : L"Copying ") + name + L" to " + ShortFolder(folder);
+    job.started = NowMs();
+    job.showAfter = 300;
+    job.progress.Stage(L"Copying", 0, 1);
+    job.work = [path, target](Progress& progress, std::string& err, std::wstring&) {
+        const std::wstring tmp = target + L".deneb-tmp";
+        CopyContext ctx{&progress};
+        BOOL cancel = FALSE;
+        if (!CopyFileExW(path.c_str(), tmp.c_str(), CopyProgressRoutine, &ctx, &cancel, COPY_FILE_FAIL_IF_EXISTS)) {
+            const DWORD e = GetLastError();
+            DeleteFileW(tmp.c_str());
+            err = progress.Cancelled() || e == ERROR_REQUEST_ABORTED ? "cancelled" : WideToUtf8(SystemMessage(e));
+            return false;
+        }
+        if (progress.Cancelled() || !MoveFileExW(tmp.c_str(), target.c_str(), 0)) {
+            const DWORD e = GetLastError();
+            DeleteFileW(tmp.c_str());
+            err = progress.Cancelled() ? "cancelled" : WideToUtf8(SystemMessage(e));
+            return false;
+        }
+        return true;
+    };
+    job.finish = [this, move, path, target, folder, where](SaveJob& done) {
+        const char* verb = move ? "move" : "copy";
+        Log("%s %s -> %s: %s in %.0f ms", verb, WideToUtf8(path).c_str(), WideToUtf8(target).c_str(), done.ok ? "ok" : done.err.c_str(),
+            NowMs() - done.started);
+        const std::wstring Verb = move ? L"Move" : L"Copy";
+        if (!done.ok) {
+            Toast(done.err == "cancelled" ? Verb + L" cancelled: nothing was changed" : L"Not " + std::wstring(move ? L"moved" : L"copied") + L": " + W(done.err), 3500);
+            return;
+        }
+        RememberFolder(folder, move);
+        if (!move) {
+            Toast(L"Copied to " + where, 2000);
+            if (SameFolder(folder, DirectoryOf(path))) StartDirScan(currentPath_);  // the copy is one of this folder's images
+            return;
+        }
+        // The file here goes only now that the copy is whole.
+        if (!DeleteFileW(path.c_str())) {
+            const DWORD e = GetLastError();
+            Log("move: %s copied, not deleted: %lu", WideToUtf8(path).c_str(), e);
+            Toast(L"Copied to " + where + L", but the file here was not removed: " + SystemMessage(e), 5000);
+            return;
+        }
+        CarryFileState(path, target);
+        DropCurrent(path, L"Moved to " + where);
+    };
+    const HWND hwnd = hwnd_;
+    SaveJob* running = save_.get();
+    running->thread = std::thread([running, hwnd] {
+        running->ok = running->work(running->progress, running->err, running->note);
+        PostMessageW(hwnd, WM_APP_SAVED, 0, 0);
+    });
     Invalidate();
 }
 
@@ -2025,11 +2870,13 @@ bool App::ToolBarShown() const
 }
 
 // The bar: at the lower right, over the status bar when it is shown (at the top when the window is too short).
+// Two sections: the measure tools on top, then a little apart the adjust tools.
 D2D1_RECT_F App::ToolBarRect() const
 {
     const float s = DpiScale(), m = std::round(10 * s), pad = std::round(4 * s), icon = std::round(36 * s), gap = std::round(2 * s);
+    const float section = std::round(12 * s);
     const float right = float(clientW_) - m, left = right - icon - 2 * pad;
-    const float height = 2 * pad + kToolCount * icon + (kToolCount - 1) * gap;
+    const float height = 2 * pad + kIconCount * icon + (kIconCount - 1) * gap + section;
     const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
     const float top = std::max(m, std::floor(float(clientH_) - status - m - height));
     return D2D1::RectF(left, top, right, top + height);
@@ -2038,15 +2885,18 @@ D2D1_RECT_F App::ToolBarRect() const
 D2D1_RECT_F App::ToolIconRect(int i) const
 {
     const float s = DpiScale(), pad = std::round(4 * s), icon = std::round(36 * s), gap = std::round(2 * s);
+    const float section = std::round(12 * s);
     const D2D1_RECT_F bar = ToolBarRect();
-    const float top = bar.top + pad + float(i) * (icon + gap);
+    const bool measure = i >= kToolCount;
+    const int slot = measure ? i - kToolCount : kMeasureCount + i;
+    const float top = bar.top + pad + float(slot) * (icon + gap) + (measure ? 0.0f : section);
     return D2D1::RectF(bar.left + pad, top, bar.left + pad + icon, top + icon);
 }
 
 int App::ToolIconAt(int x, int y) const
 {
     if (!ToolBarShown()) return -1;
-    for (int i = 0; i < kToolCount; ++i) {
+    for (int i = 0; i < kIconCount; ++i) {
         const D2D1_RECT_F r = ToolIconRect(i);
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
     }
@@ -2078,14 +2928,14 @@ RECT App::ToolControlRect() const
 
 bool App::InToolPanel(int x, int y) const
 {
-    if (tool_ == Tool::None || !ToolsShown()) return false;
+    if (tool_ == Tool::None || IsProfile(tool_) || !ToolsShown()) return false;  // a profile has no panel
     const D2D1_RECT_F p = ToolPanelRect();
     return x >= p.left && x < p.right && y >= p.top && y < p.bottom;
 }
 
 bool App::ToolUsable(Tool t, bool toast)
 {
-    if (!image_) return true;
+    if (!image_ || IsMeasure(t)) return true;
     if ((t == Tool::Rgb || t == Tool::Hue) && image_->srcChannels < 3) {
         if (toast) Toast(t == Tool::Rgb ? L"RGB balance: of RGB images only" : L"Hue / saturation: of RGB images only", 1500);
         return false;
@@ -2102,8 +2952,14 @@ void App::SetTool(Tool t)
     if (toolDrag_) ToolRelease(false);
     if (t == tool_) t = Tool::None;
     if (t != Tool::None && !ToolUsable(t, true)) return;
+    if (measureDrag_) MeasureRelease();
     tool_ = t;
     curveHot_ = curveDrag_ = -1;
+    if (LogEnabled() && t != Tool::None && ToolsShown()) {
+        const RECT sq = ToolControlRect();
+        Log("tool %d open: control %ld,%ld %ldx%ld, wheel radius %.1f", int(t), sq.left, sq.top, sq.right - sq.left, sq.bottom - sq.top,
+            WheelRadius(sq, DpiScale()));
+    }
     Invalidate();
 }
 
@@ -2232,10 +3088,14 @@ void HexagonPoint(const Adjust& a, double& px, double& py)
 
 bool App::ToolHandle(double& hx, double& hy) const
 {
+    return HandlePoint(ShownAdjust(), hx, hy);
+}
+
+bool App::HandlePoint(const Adjust& a, double& hx, double& hy) const
+{
     const RECT sq = ToolControlRect();
     const double half = (sq.right - sq.left) * 0.5, cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
     const double wheel = WheelRadius(sq, DpiScale());
-    const Adjust a = ShownAdjust();
     switch (tool_) {
     case Tool::Tone:
         hx = cx + a.contrast / 100.0 * half;
@@ -2262,30 +3122,75 @@ bool App::ToolHandle(double& hx, double& hy) const
     }
 }
 
-void App::SetToolValue(double x, double y)
+void App::SetToolValue(double x, double y, bool lock)
 {
+    constexpr double kPi = 3.14159265358979323846;
     const RECT sq = ToolControlRect();
     const double half = (sq.right - sq.left) * 0.5, cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
     const double wheel = WheelRadius(sq, DpiScale());
     const auto axis = [](double v) { return std::clamp(int(std::lround(v * 100.0)), -100, 100); };
     Adjust a = adjustStart_;
+    // Shift: where the press found the handle is the anchor; the point keeps to one axis through it.
+    double ax = 0, ay = 0;
+    if (lock && !HandlePoint(adjustStart_, ax, ay)) lock = false;
+    // B and H: across (the value along the bottom ruler) or up (the left one), whichever the point went further.
+    const bool across = std::fabs(x - ax) >= std::fabs(y - ay);
     switch (tool_) {
     case Tool::Tone:  // right: more contrast, up: brighter
-        a.contrast = axis((x - cx) / half);
-        a.brightness = axis((cy - y) / half);
+        if (!lock || across) a.contrast = axis((x - cx) / half);
+        if (!lock || !across) a.brightness = axis((cy - y) / half);
         break;
     case Tool::Light:  // right: lighter highlights, up: lighter shadows
-        a.highlights = axis((x - cx) / half);
-        a.shadows = axis((cy - y) / half);
+        if (!lock || across) a.highlights = axis((x - cx) / half);
+        if (!lock || !across) a.shadows = axis((cy - y) / half);
         break;
-    case Tool::Rgb:
-        HexagonValues((x - cx) / wheel, (cy - y) / wheel, a.red, a.green, a.blue);
+    case Tool::Rgb: {
+        double px = (x - cx) / wheel, py = (cy - y) / wheel;
+        if (lock) {
+            // Along the spoke (R-C, G-M or B-Y) the point went furthest along, kept inside the hexagon on it:
+            // one channel gains what the other two lose.
+            const double qx = (ax - cx) / wheel, qy = (cy - ay) / wheel, dx = px - qx, dy = py - qy;
+            int best = 0;
+            double t = 0;
+            for (int c = 0; c < 3; ++c) {
+                const double along = dx * kChannelDir[c][0] + dy * kChannelDir[c][1];
+                if (std::fabs(along) > std::fabs(t)) {
+                    best = c;
+                    t = along;
+                }
+            }
+            const double ex = kChannelDir[best][0] * (t < 0 ? -1 : 1), ey = kChannelDir[best][1] * (t < 0 ? -1 : 1);
+            double reach = std::fabs(t);
+            for (int k = 0; k < 6; ++k) {  // the edges: kSin60 out along their normals (30 + 60k degrees from the top)
+                const double nx = std::sin((30.0 + 60.0 * k) * kPi / 180.0), ny = std::cos((30.0 + 60.0 * k) * kPi / 180.0);
+                const double toward = ex * nx + ey * ny;
+                if (toward > 1e-9) reach = std::min(reach, std::max(0.0, (kSin60 - (qx * nx + qy * ny)) / toward));
+            }
+            px = qx + ex * reach;
+            py = qy + ey * reach;
+        }
+        HexagonValues(px, py, a.red, a.green, a.blue);
         break;
+    }
     case Tool::Hue: {
         // The angle from the top, clockwise, is the hue turned; half way out saturation is as it is, the centre gray,
         // the ring twice as saturated. At the very centre the angle means nothing: the hue stays.
         const double px = (x - cx) / wheel, py = (cy - y) / wheel, r = std::hypot(px, py);
-        if (r * wheel >= 2.0) a.hue = std::clamp(int(std::lround(std::atan2(px, py) * 180.0 / 3.14159265358979323846)), -180, 180);
+        if (lock) {
+            // The anchor's circle (the hue turns, the saturation stays) or its radius from the centre out (the
+            // saturation changes, the hue stays): whichever the point is nearer. Beyond the centre the radius ends.
+            const double qx = (ax - cx) / wheel, qy = (cy - ay) / wheel, r0 = std::hypot(qx, qy);
+            const double t0 = adjustStart_.hue * kPi / 180.0, ux = std::sin(t0), uy = std::cos(t0);
+            const double out = px * ux + py * uy;  // along the radius
+            const double toRadius = out >= 0 ? std::fabs(px * uy - py * ux) : r, toCircle = std::fabs(r - r0);
+            if (toCircle < toRadius) {
+                if (r * wheel >= 2.0) a.hue = std::clamp(int(std::lround(std::atan2(px, py) * 180.0 / kPi)), -180, 180);
+            } else {
+                a.saturation = axis(std::clamp(out, 0.0, 1.0) * 2.0 - 1.0);
+            }
+            break;
+        }
+        if (r * wheel >= 2.0) a.hue = std::clamp(int(std::lround(std::atan2(px, py) * 180.0 / kPi)), -180, 180);
         a.saturation = axis(std::min(r, 1.0) * 2.0 - 1.0);
         break;
     }
@@ -2298,9 +3203,10 @@ void App::SetToolValue(double x, double y)
     Invalidate();
 }
 
-bool App::ToolPress(int x, int y, bool right)
+bool App::ToolPress(int x, int y, bool right, bool shift)
 {
     if (!InToolPanel(x, y)) return false;
+    if (tool_ == Tool::Stats) return true;  // the statistics only show: the pointer reads the histogram
     if (!ToolUsable(tool_, true)) return true;
     const RECT sq = ToolControlRect();
     const bool inSquare = x >= sq.left && x < sq.right && y >= sq.top && y < sq.bottom;
@@ -2341,15 +3247,15 @@ bool App::ToolPress(int x, int y, bool right)
     grabY_ = onHandle ? hy - y : 0.0;
     toolDrag_ = true;
     SetCapture(hwnd_);
-    ToolMove(x, y);
+    ToolMove(x, y, shift);
     return true;
 }
 
-void App::ToolMove(int x, int y)
+void App::ToolMove(int x, int y, bool shift)
 {
     if (!toolDrag_) return;
     if (tool_ == Tool::Curve) CurveMove(x, y);
-    else SetToolValue(x + grabX_, y + grabY_);
+    else SetToolValue(x + grabX_, y + grabY_, shift);
 }
 
 // One undo step a press: nothing changed (or every change taken back), nothing happened, and a region made for it
@@ -2380,6 +3286,8 @@ void App::ToolRelease(bool cancel)
             it->second.history.Record(adjustBefore_, set);
             cropWasLast_ = false;
         }
+        if (tool_ != Tool::Curve && LogEnabled())
+            Log("adjust press: %s -> %s", WideToUtf8(AdjustText(adjustStart_)).c_str(), WideToUtf8(AdjustText(now)).c_str());
         if (tool_ == Tool::Curve && LogEnabled()) {
             std::string pts = region ? Format(" region %d of %zu", adjustIndex_, set.rois.size()) : std::string(" image");
             for (uint32_t k = 0; k < kCurveCount; ++k) {
@@ -2659,15 +3567,16 @@ void App::DrawToolBar()
     if (!ToolBarShown()) return;
     Hud::ToolBarView v;
     v.bar = ToolBarRect();
-    for (int i = 0; i < kToolCount; ++i) {
+    for (int i = 0; i < kIconCount; ++i) {
         v.icons[i] = ToolIconRect(i);
         v.dim[i] = !ToolUsable(Tool(i + 1), false);
     }
     v.active = tool_ == Tool::None ? -1 : int(tool_) - 1;
     v.hot = toolHot_;
-    if (toolHot_ >= 0 && toolHot_ < kToolCount) {
+    if (toolHot_ >= 0 && toolHot_ < kIconCount) {
         // The label is the menu item's, with its key: "Brightness / Contrast   B".
-        for (const wchar_t c : keymap_.MenuText(IDM_TOOL + 16 * uint32_t(toolHot_))) {
+        const uint32_t id = toolHot_ < kToolCount ? IDM_TOOL + 16 * uint32_t(toolHot_) : IDM_MEASURE + 16 * uint32_t(toolHot_ - kToolCount);
+        for (const wchar_t c : keymap_.MenuText(id)) {
             if (c == L'\t') v.tip += L"   ";
             else if (c != L'&') v.tip += c;
         }
@@ -2678,6 +3587,8 @@ void App::DrawToolBar()
 void App::DrawToolPanel()
 {
     if (tool_ == Tool::None || !ToolsShown()) return;
+    if (IsProfile(tool_)) { DrawProfile(); return; }
+    if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Highlights \u00B7 Shadows", L"RGB balance",
                                                       L"Hue \u00B7 Saturation", L"Curves"};
     static const wchar_t* const kChannel[kCurveCount] = {L"RGB", L"Red", L"Green", L"Blue"};
@@ -2700,6 +3611,418 @@ void App::DrawToolPanel()
     default: break;
     }
     hud_.SetDim(1.0f);
+}
+
+// ---------------------------------------------------------------------------------------------- measure tools
+namespace {
+const wchar_t* ChannelName(const Image& img, uint32_t index)
+{
+    if (img.srcChannels >= 3) return index == 0 ? L"R" : index == 1 ? L"G" : index == 2 ? L"B" : L"A";
+    return index == 0 ? L"" : L"A";
+}
+
+D2D1_COLOR_F ChannelInk(const Image& img, uint32_t index)
+{
+    if (img.srcChannels < 3 || index > 2) return D2D1::ColorF(1, 1, 1, 1);
+    static const D2D1_COLOR_F kInk[3] = {D2D1::ColorF(1.0f, 0.45f, 0.45f, 1.0f), D2D1::ColorF(0.45f, 1.0f, 0.45f, 1.0f),
+                                         D2D1::ColorF(0.55f, 0.7f, 1.0f, 1.0f)};
+    return kInk[index];
+}
+
+// A measured value: integers as they are (exact) or to two places (a mean), floats to six significant digits.
+std::wstring StatValue(const Image& img, double v, bool exact)
+{
+    wchar_t buf[48];
+    if (img.type == PixelType::F32) swprintf(buf, 48, L"%.6g", v);
+    else if (exact) swprintf(buf, 48, L"%.0f", v);
+    else swprintf(buf, 48, L"%.2f", v);
+    return buf;
+}
+
+std::wstring Grouped(uint64_t n)  // 1234567 -> 1,234,567
+{
+    std::wstring s = std::to_wstring(n);
+    for (ptrdiff_t i = ptrdiff_t(s.size()) - 3; i > 0; i -= 3) s.insert(size_t(i), 1, L',');
+    return s;
+}
+}  // namespace
+
+MeasureChannels App::MeasuredChannels() const
+{
+    MeasureChannels ch;
+    if (!image_) return ch;
+    const Image& img = *image_;
+    const uint32_t mode = view_.channelMode;
+    if (mode == 4 && (img.srcChannels == 2 || img.srcChannels == 4)) {
+        ch.count = 1;
+        ch.index[0] = img.srcChannels == 2 ? 1 : 3;
+    } else if (img.srcChannels >= 3 && mode >= 1 && mode <= 3) {
+        ch.count = 1;
+        ch.index[0] = mode - 1;
+    } else if (img.srcChannels >= 3) {
+        ch.count = 3;
+        for (uint32_t c = 0; c < 3; ++c) ch.index[c] = c;
+    } else {
+        ch.count = 1;
+    }
+    return ch;
+}
+
+// min, max, mean and sd a channel, in columns:
+//        min      max     mean       sd
+//   R      0      255   120.53    45.21
+std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch) const
+{
+    if (!image_ || !ch.count) return {};
+    const Image& img = *image_;
+    static const wchar_t* const kHead[4] = {L"min", L"max", L"mean", L"sd"};
+    std::wstring cells[4][4];
+    size_t width = 4;
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        const SampleStats& s = stats[c];
+        if (!s.n) {
+            for (std::wstring& cell : cells[c]) cell = L"-";
+            continue;
+        }
+        cells[c][0] = StatValue(img, s.min, true);
+        cells[c][1] = StatValue(img, s.max, true);
+        cells[c][2] = StatValue(img, s.mean, false);
+        cells[c][3] = StatValue(img, s.sd, false);
+        for (const std::wstring& cell : cells[c]) width = std::max(width, cell.size());
+    }
+    const bool named = ch.count > 1 || *ChannelName(img, ch.index[0]);
+    const auto pad = [&](const std::wstring& t) { return std::wstring(width + 2 - t.size(), L' ') + t; };
+    std::wstring out = named ? L" " : L"";
+    for (const wchar_t* h : kHead) out += pad(h);
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        out += L"\n";
+        if (named) out += *ChannelName(img, ch.index[c]) ? ChannelName(img, ch.index[c]) : L" ";
+        for (const std::wstring& cell : cells[c]) out += pad(cell);
+    }
+    return out;
+}
+
+D2D1_RECT_F App::ProfileBand(bool vertical) const
+{
+    const float s = DpiScale(), m = std::round(10 * s), gap = std::round(8 * s);
+    const float w = float(clientW_), h = float(clientH_), status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    const D2D1_RECT_F bar = ToolBarRect();
+    const bool barShown = ToolBarShown();
+    const ProfileLine& line = lines_[vertical ? 1 : 0];
+    const double at = (vertical ? view_.originX : view_.originY) + (line.center + 0.5) * view_.zoom;
+    if (!vertical) {  // at the bottom (short of the bar), or at the top when the line is in the lower half
+        const float thick = std::clamp(std::round(h * 0.24f), std::round(80 * s), std::round(220 * s));
+        const bool top = line.set && at > (h - status) * 0.5;
+        D2D1_RECT_F r = top ? D2D1::RectF(m, m, w - m, m + thick) : D2D1::RectF(m, h - status - m - thick, w - m, h - status - m);
+        if (barShown && r.bottom > bar.top && r.top < bar.bottom) r.right = std::min(r.right, bar.left - gap);
+        return r;
+    }
+    // At the right (left of the bar), or at the left when the line is in the right half.
+    const float thick = std::clamp(std::round(w * 0.22f), std::round(80 * s), std::round(240 * s));
+    const bool left = line.set && at > w * 0.5;
+    const float right = barShown ? std::min(w - m, bar.left - gap) : w - m;
+    return left ? D2D1::RectF(m, m, m + thick, h - status - m) : D2D1::RectF(right - thick, m, right, h - status - m);
+}
+
+bool App::MeasurePress(int x, int y)
+{
+    if (!IsProfile(tool_) || !ToolsShown() || !image_ || Preview()) return false;
+    const bool vertical = tool_ == Tool::ProfileV;
+    ProfileLine& line = lines_[vertical ? 1 : 0];
+    const double across = vertical ? (x + 0.5 - view_.originX) / view_.zoom : (y + 0.5 - view_.originY) / view_.zoom;
+    const int extent = int(vertical ? DisplayWidth() : DisplayHeight());
+    line.set = true;
+    line.center = std::clamp(int(std::floor(across)), 0, std::max(0, extent - 1));
+    line.half = 0;
+    measureDrag_ = true;
+    SetCapture(hwnd_);
+    Invalidate();
+    return true;
+}
+
+// Held: the band reaches from the line to the pointer, as far the other side (across: up-down for L, sideways for K).
+void App::MeasureMove(int x, int y)
+{
+    if (!IsProfile(tool_)) return;
+    const bool vertical = tool_ == Tool::ProfileV;
+    ProfileLine& line = lines_[vertical ? 1 : 0];
+    const double across = vertical ? (x + 0.5 - view_.originX) / view_.zoom : (y + 0.5 - view_.originY) / view_.zoom;
+    const int extent = int(vertical ? DisplayWidth() : DisplayHeight());
+    line.half = std::min({std::abs(int(std::floor(across)) - line.center), std::max(0, extent), kMaxProfileHalf});
+    Invalidate();
+}
+
+void App::MeasureRelease()
+{
+    measureDrag_ = false;
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    Invalidate();
+}
+
+void App::UpdateMeasure()
+{
+    if (!IsMeasure(tool_) || !ToolsShown() || !image_ || Preview()) return;
+    const MeasureChannels ch = MeasuredChannels();
+    const Image& img = *image_;
+    if (IsProfile(tool_)) {
+        const bool vertical = tool_ == Tool::ProfileV;
+        const ProfileLine& line = lines_[vertical ? 1 : 0];
+        if (!line.set) {
+            profileOk_ = false;
+            return;
+        }
+        // The positions whose pixels lie (in part) along the graph.
+        const D2D1_RECT_F band = ProfileBand(vertical);
+        const double o = vertical ? view_.originY : view_.originX;
+        const double a0 = vertical ? band.top : band.left, a1 = vertical ? band.bottom : band.right;
+        const int along = int(vertical ? DisplayHeight() : DisplayWidth());
+        const int from = int(std::clamp(std::floor((a0 - o) / view_.zoom), 0.0, double(along)));
+        const int to = int(std::clamp(std::ceil((a1 - o) / view_.zoom), double(from), double(along)));
+        const int key[12] = {vertical ? 1 : 0, view_.orientation, line.center, line.half, from, to, int(ch.count),
+                             int(ch.index[0]), int(ch.index[1]), int(ch.index[2]), int(ch.index[3]), 1};
+        if (profileOf_.lock() == image_ && std::equal(key, key + 12, profileKey_)) return;
+        std::copy(key, key + 12, profileKey_);
+        profileOf_ = image_;
+        const double t0 = NowMs();
+        profileOk_ = MeasureProfile(img, view_.orientation, vertical, line.center, line.half, from, to, ch, profile_);
+        if (LogEnabled()) {
+            std::string vals;
+            for (uint32_t c = 0; c < ch.count; ++c)
+                vals += Format(" [n %llu min %.9g max %.9g mean %.9g sd %.9g]", (unsigned long long)profile_.stats[c].n, profile_.stats[c].min,
+                               profile_.stats[c].max, profile_.stats[c].mean, profile_.stats[c].sd);
+            Log("%s profile: positions %d..%d, band %d..%d, %.2f ms:%s", vertical ? "vertical" : "horizontal", profile_.from, profile_.to,
+                profile_.bandFrom, profile_.bandTo, NowMs() - t0, vals.c_str());
+        }
+        return;
+    }
+    if (selecting_) return;  // N: measured when the selection is let go
+    int rect[4] = {0, 0, int(img.width), int(img.height)};
+    if (hasRoi_) {
+        rect[0] = roiX0_;
+        rect[1] = roiY0_;
+        rect[2] = roiX1_;
+        rect[3] = roiY1_;
+    }
+    const int key[9] = {rect[0], rect[1], rect[2], rect[3], int(ch.count), int(ch.index[0]), int(ch.index[1]), int(ch.index[2]), int(ch.index[3])};
+    if (regionOf_.lock() == image_ && std::equal(key, key + 9, regionKey_)) return;
+    std::copy(key, key + 9, regionKey_);
+    regionOf_ = image_;
+    const double t0 = NowMs();
+    regionOk_ = MeasureRegion(img, rect, ch, region_);
+    if (LogEnabled()) {
+        std::string vals;
+        for (uint32_t c = 0; c < ch.count; ++c)
+            vals += Format(" [n %llu min %.9g max %.9g mean %.9g sd %.9g]", (unsigned long long)region_.stats[c].n, region_.stats[c].min,
+                           region_.stats[c].max, region_.stats[c].mean, region_.stats[c].sd);
+        Log("region statistics: %d,%d..%d,%d, %.2f ms:%s", rect[0], rect[1], rect[2], rect[3], NowMs() - t0, vals.c_str());
+    }
+}
+
+void App::DrawProfile()
+{
+    const bool vertical = tool_ == Tool::ProfileV;
+    const ProfileLine& line = lines_[vertical ? 1 : 0];
+    Hud::ProfileView v;
+    v.vertical = vertical;
+    v.band = ProfileBand(vertical);
+    v.title = vertical ? L"Vertical profile" : L"Horizontal profile";
+    const LineProfile& p = profile_;
+    const MeasureChannels ch = MeasuredChannels();
+    if (!line.set || !profileOk_ || !image_ || Preview() || profileOf_.lock() != image_ || p.to <= p.from) {
+        hud_.Profile(v);
+        return;
+    }
+    const Image& img = *image_;
+    const int n = p.to - p.from, rows = p.bandTo - p.bandFrom;
+    // Where the line is in the image's own pixels: the coordinate that stays along it (x or y), and n positions.
+    int fx, fy, lx, ly;
+    ShownToPixel(img, view_.orientation, vertical ? p.bandFrom : p.from, vertical ? p.from : p.bandFrom, fx, fy);
+    ShownToPixel(img, view_.orientation, vertical ? p.bandTo - 1 : p.from, vertical ? p.from : p.bandTo - 1, lx, ly);
+    const bool acrossIsY = vertical == OrientationSwaps(view_.orientation);
+    const int c0 = acrossIsY ? std::min(fy, ly) : std::min(fx, lx), c1 = acrossIsY ? std::max(fy, ly) : std::max(fx, lx);
+    v.title += std::wstring(L" · ") + (acrossIsY ? L"y " : L"x ") + std::to_wstring(c0);
+    if (c1 > c0) v.title += L"–" + std::to_wstring(c1) + L" (" + std::to_wstring(rows) + L")";
+    v.title += L" · " + std::to_wstring(n) + L" px";
+    v.table = StatsTable(p.stats, ch);
+
+    // The values from the smallest to the largest sample of the band across the graph (a few px in from its edges).
+    double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+    for (uint32_t c = 0; c < ch.count; ++c)
+        if (p.stats[c].n) {
+            lo = std::min(lo, p.stats[c].min);
+            hi = std::max(hi, p.stats[c].max);
+        }
+    if (!(lo <= hi)) {
+        hud_.Profile(v);
+        return;
+    }
+    v.hiText = StatValue(img, hi, true);
+    v.loText = StatValue(img, lo, true);
+    if (hi - lo < (img.type == PixelType::F32 ? std::max(1e-12, std::fabs(hi) * 1e-6) : 0.5)) {  // flat: in the middle
+        const double pad = img.type == PixelType::F32 ? std::max(1e-6, std::fabs(hi) * 0.01) : 1.0;
+        lo -= pad;
+        hi += pad;
+    }
+    const float s = DpiScale(), inset = std::round(6 * s);
+    const D2D1_RECT_F& b = v.band;
+    const auto value = [&](double val) {
+        const double t = (val - lo) / (hi - lo);
+        return vertical ? float(b.left + inset + t * (b.right - b.left - 2 * inset)) : float(b.bottom - inset - t * (b.bottom - b.top - 2 * inset));
+    };
+    const auto pt = [&](double along, float across) {
+        return vertical ? D2D1::Point2F(across, float(along)) : D2D1::Point2F(float(along), across);
+    };
+    const double o = vertical ? view_.originY : view_.originX, z = view_.zoom;
+    const double a0 = vertical ? b.top : b.left, a1 = vertical ? b.bottom : b.right;
+    const bool spread = rows > 1 || z < 1.0;
+    v.planes = ch.count;
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        v.ink[c] = ChannelInk(img, ch.index[c]);
+        std::vector<D2D1_POINT_2F>& mean = v.mean[c];
+        std::vector<D2D1_POINT_2F>& range = v.spread[c];
+        if (z >= 1.0) {  // a step a position, as wide as its pixels on screen
+            for (int i = 0; i < n; ++i) {
+                const double m = p.mean[c][size_t(i)];
+                if (!std::isfinite(m)) continue;
+                const double s0 = std::max(a0, o + (p.from + i) * z), s1 = std::min(a1, o + (p.from + i + 1) * z);
+                if (s1 <= s0) continue;
+                mean.push_back(pt(s0, value(m)));
+                mean.push_back(pt(s1, value(m)));
+                if (spread) {
+                    range.push_back(pt((s0 + s1) * 0.5, value(p.lo[c][size_t(i)])));
+                    range.push_back(pt((s0 + s1) * 0.5, value(p.hi[c][size_t(i)])));
+                }
+            }
+        } else {  // several positions a screen px: their mean, and the smallest and largest of them
+            for (double sp = std::floor(a0); sp < a1; sp += 1.0) {
+                const int i0 = std::max(0, int(std::floor((sp - o) / z)) - p.from), i1 = std::min(n, int(std::floor((sp + 1 - o) / z)) - p.from);
+                double sum = 0, mn = std::numeric_limits<double>::infinity(), mx = -mn;
+                int k = 0;
+                for (int i = i0; i < i1; ++i) {
+                    const double m = p.mean[c][size_t(i)];
+                    if (!std::isfinite(m)) continue;
+                    sum += m;
+                    mn = std::min(mn, p.lo[c][size_t(i)]);
+                    mx = std::max(mx, p.hi[c][size_t(i)]);
+                    ++k;
+                }
+                if (!k) continue;
+                mean.push_back(pt(sp + 0.5, value(sum / k)));
+                range.push_back(pt(sp + 0.5, value(mn)));
+                range.push_back(pt(sp + 0.5, value(mx)));
+            }
+        }
+    }
+    // The line on the image, as long as the part measured; its band's edges.
+    const double across = vertical ? view_.originX : view_.originY;
+    v.line = true;
+    v.lineAt = float(across + (line.center + 0.5) * z);
+    v.edge0 = float(across + p.bandFrom * z);
+    v.edge1 = float(across + p.bandTo * z);
+    v.from = float(std::max(a0, o + p.from * z));
+    v.to = float(std::min(a1, o + p.to * z));
+    // The pointer along the graph: the position under it, its pixel on the line and the values there.
+    const double m = vertical ? mouse_.y + 0.5 : mouse_.x + 0.5;
+    const int i = int(std::floor((m - o) / z)) - p.from;
+    if (mouse_.x >= 0 && m >= a0 && m < a1 && i >= 0 && i < n) {
+        int px, py;
+        ShownToPixel(img, view_.orientation, vertical ? line.center : p.from + i, vertical ? p.from + i : line.center, px, py);
+        const std::wstring place = L"(" + std::to_wstring(px) + L", " + std::to_wstring(py) + L")";
+        std::wstring text = place, stacked = place;
+        bool any = false;
+        for (uint32_t c = 0; c < ch.count; ++c) {
+            const double val = p.mean[c][size_t(i)];
+            const std::wstring one = std::wstring(ChannelName(img, ch.index[c])) + (*ChannelName(img, ch.index[c]) ? L" " : L"") +
+                                     (std::isfinite(val) ? StatValue(img, val, rows == 1) : std::wstring(L"-"));
+            text += L"  " + one;
+            stacked += L"\n" + one;
+            v.dots[c] = pt(m, std::isfinite(val) ? value(val) : (vertical ? b.left : b.bottom));
+            any = any || std::isfinite(val);
+        }
+        v.cursor = any;
+        v.cursorAt = float(m);
+        v.readout = text;
+        v.readoutStacked = stacked;
+    }
+    hud_.Profile(v);
+}
+
+void App::DrawRegionStats()
+{
+    std::wstring title = std::wstring(L"Region statistics · ") + (hasRoi_ ? L"ROI" : L"image");
+    hud_.ToolPanel(ToolPanelRect(), title);
+    if (!regionOk_ || !image_ || Preview() || regionOf_.lock() != image_) return;
+    const Image& img = *image_;
+    const RegionStats& r = region_;
+    const MeasureChannels ch = MeasuredChannels();
+    const RECT sq = ToolControlRect();
+    const float s = DpiScale(), lineH = std::round(17 * s), gap = std::round(6 * s);
+    Hud::RegionView v;
+    // Under the histogram the values of its ends, then the size of the region and the table.
+    const std::wstring size = std::to_wstring(regionKey_[2] - regionKey_[0]) + L" × " + std::to_wstring(regionKey_[3] - regionKey_[1]) +
+                              L" = " + Grouped(uint64_t(regionKey_[2] - regionKey_[0]) * uint64_t(regionKey_[3] - regionKey_[1])) + L" px";
+    v.table = size + L"\n" + StatsTable(r.stats, ch);
+    const float textTop = float(sq.bottom) - float(ch.count + 2) * lineH;
+    v.text = D2D1::RectF(float(sq.left), textTop, float(sq.right), float(sq.bottom));
+    v.hist = D2D1::RectF(float(sq.left), float(sq.top), float(sq.right), std::max(float(sq.top) + 20 * s, textTop - gap - lineH));
+    // The bins from the smallest sample to the largest (integers: a bin a code value; floats: the bins over their
+    // range), a column of the box per bin, or several bins a column when there are more of them than columns.
+    double mn = std::numeric_limits<double>::infinity(), mx = -mn;
+    for (uint32_t c = 0; c < ch.count; ++c)
+        if (r.stats[c].n) {
+            mn = std::min(mn, r.stats[c].min);
+            mx = std::max(mx, r.stats[c].max);
+        }
+    if (!(mn <= mx) || r.bins[0].empty()) {
+        hud_.RegionPanel(v);
+        return;
+    }
+    const bool integer = img.type != PixelType::F32;
+    const size_t last = r.bins[0].size() - 1;
+    const size_t b0 = integer ? size_t(mn) : 0, b1 = integer ? std::min(size_t(mx), last) : last;
+    const size_t count = b1 - b0 + 1;
+    const float left = v.hist.left + 2, inner = std::max(1.0f, v.hist.right - v.hist.left - 4), height = v.hist.bottom - v.hist.top - 4;
+    const size_t columns = size_t(inner);
+    const size_t per = count <= columns ? 1 : (count + columns - 1) / columns;  // bins a column
+    const size_t used = (count + per - 1) / per;
+    const float colW = count <= columns ? inner / float(count) : 1.0f;
+    std::vector<uint64_t> sums[4];
+    uint64_t peak = 1;
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        sums[c].assign(used, 0);
+        for (size_t k = 0; k < count; ++k) sums[c][k / per] += r.bins[c][b0 + k];
+        for (uint64_t t : sums[c]) peak = std::max(peak, t);
+    }
+    const float bottom = v.hist.bottom - 2;
+    v.planes = ch.count;
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        v.ink[c] = ChannelInk(img, ch.index[c]);
+        std::vector<D2D1_POINT_2F>& tops = v.tops[c];
+        tops.push_back(D2D1::Point2F(left, bottom));
+        for (size_t j = 0; j < used; ++j) {
+            const float x0 = left + float(j) * colW, y = bottom - float(double(sums[c][j]) / double(peak)) * height * 0.92f;
+            tops.push_back(D2D1::Point2F(x0, y));
+            tops.push_back(D2D1::Point2F(x0 + colW, y));
+        }
+        tops.push_back(D2D1::Point2F(left + float(used) * colW, bottom));
+    }
+    // A bin's values: integers the codes it holds, floats where it starts and ends.
+    const auto binText = [&](size_t first, size_t end) {  // bins [first, end]
+        if (integer) return first == end ? std::to_wstring(first) : std::to_wstring(first) + L"–" + std::to_wstring(end);
+        return StatValue(img, r.lo + double(first) * r.width, true) + L"–" + StatValue(img, r.lo + double(end + 1) * r.width, true);
+    };
+    v.loText = integer ? std::to_wstring(b0) : StatValue(img, mn, true);
+    v.hiText = integer ? std::to_wstring(b1) : StatValue(img, mx, true);
+    if (mouse_.x >= 0 && mouse_.x >= left && mouse_.x < left + float(used) * colW && mouse_.y >= v.hist.top && mouse_.y < v.hist.bottom) {
+        const size_t j = std::min(used - 1, size_t((float(mouse_.x) + 0.5f - left) / colW));
+        const size_t first = b0 + j * per, end = std::min(b1, first + per - 1);
+        std::wstring text = binText(first, end) + L":";
+        for (uint32_t c = 0; c < ch.count; ++c)
+            text += std::wstring(L" ") + ChannelName(img, ch.index[c]) + (*ChannelName(img, ch.index[c]) ? L" " : L"") + Grouped(sums[c][j]);
+        v.cursorX = left + (float(j) + 0.5f) * colW;
+        v.readout = text;
+    }
+    hud_.RegionPanel(v);
 }
 
 // Ctrl+Z: the last adjustment, or the crop when it was the last thing done (or no adjustment can be undone).
@@ -2836,16 +4159,32 @@ std::wstring App::StatusRight() const
 
 std::wstring App::InfoText() const
 {
-    std::wstring s;
+    // Three sections, a rule between them: the image, its EXIF (when it has the tags shown), and with debug_info=1 in
+    // Deneb.ini how Deneb handled it (colour, bytes, range, timing, GPU, display window, cache, startup).
+    std::wstring s, debug;
     wchar_t buf[512];
-    s += L"File      " + currentPath_ + L"\n";
+    if (!currentPath_.empty()) {  // the folder, then the name: a long path no longer widens the panel's first line
+        std::wstring folder = DirectoryOf(currentPath_);
+        if (folder.size() == 2 && folder[1] == L':') folder += L'\\';  // a drive's root keeps its backslash
+        s += L"Root      " + folder + L"\n";
+        s += L"File      " + FileNameOf(currentPath_) + L"\n";
+    }
+    // The GPU in one line: the adapter, and what the image on screen keeps in video memory.
+    const auto megabytes = [](double bytes) {
+        wchar_t mb[32];
+        swprintf(mb, 32, bytes < 10 * 1048576.0 ? L"%.1f MB" : L"%.0f MB", bytes / 1048576.0);
+        return std::wstring(mb);
+    };
+    std::wstring gpuLine = L"GPU       " + W(renderer_.AdapterName());
     if (image_) {
         const Image& img = *image_;
         swprintf(buf, 512, L"Size      %u × %u   %s   (%u stored ch)\n", img.width, img.height, TypeText(img).c_str(), img.channels);
         s += buf;
         s += L"Format    " + W(img.format) + (img.details.empty() ? L"" : L"  -  " + W(img.details)) + L"\n";
         s += L"Decoder   " + W(img.decoder) + L"\n";
-        s += L"Color     " + W(ColorDescription(img.color)) + L"\n";
+        if (!img.decoderWhy.empty()) s += L"          not on the GPU: " + W(img.decoderWhy) + L"\n";
+        // How Deneb handles it goes to the debug part: colour, bytes, range, timing, GPU (debug_info=1).
+        debug += L"Color     " + W(ColorDescription(img.color)) + L"\n";
         if (img.color.Managed()) {
             const OutputInfo& out = renderer_.Output();
             const ColorTransform ct = MakeColorTransform(img, out);
@@ -2856,26 +4195,21 @@ std::wstring App::InfoText() const
                     ct.dstPeak, out.hdr ? L"display peak" : L"= SDR white");
             else
                 swprintf(buf, 512, L"Tone map  none: content peak %.0f cd/m² fits %.0f cd/m²\n", ct.srcPeak, ct.dstPeak);
-            s += buf;
+            debug += buf;
             if (out.hdr) {
                 swprintf(buf, 512, L"Output    HDR scRGB (FP16), display peak %.0f cd/m², SDR white %.0f cd/m²\n", out.peakNits, out.sdrWhiteNits);
-                s += buf;
+                debug += buf;
             }
         }
-        swprintf(buf, 512, L"File      %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
-        s += buf;
-        swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
-        s += buf;
-        if (gpu_ && gpu_->streamed) {
-            const uint64_t tiles = gpu_->residentBytes.load(std::memory_order_relaxed);
-            swprintf(buf, 512, L"GPU       %.1f MB streamed in %u px tiles (coarse levels %.1f + tiles %.1f), budget %.0f MB\n",
-                (gpu_->pinnedBytes + tiles) / 1048576.0, gpu_->tileSize, gpu_->pinnedBytes / 1048576.0, tiles / 1048576.0,
-                renderer_.StreamBudget() / 1048576.0);
-            s += buf;
-        } else if (gpu_) {
-            swprintf(buf, 512, L"GPU       %.1f MB\n", (gpu_->bytes + gpu_->mipBytes.load(std::memory_order_relaxed)) / 1048576.0);
-            s += buf;
-        }
+        // Whether the file has EXIF: when it has the tags shown, they are a section of their own at the bottom.
+        if (exifReady_ && exifLines_.empty()) s += exifFound_ ? L"EXIF      no camera, exposure or date tags\n" : L"EXIF      none\n";
+        swprintf(buf, 512, L"Bytes     file %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
+        debug += buf;
+        if (gpu_ && gpu_->streamed)
+            gpuLine += L"   " + megabytes(double(gpu_->pinnedBytes + gpu_->residentBytes.load(std::memory_order_relaxed))) +
+                       L" in tiles (budget " + megabytes(double(renderer_.StreamBudget())) + L")";
+        else if (gpu_)
+            gpuLine += L"   " + megabytes(double(gpu_->bytes + gpu_->mipBytes.load(std::memory_order_relaxed)));
         if (img.animated) {
             const uint32_t count = player_.Active() && player_.FrameCount() ? player_.FrameCount() : shown_ && shown_->image ? shown_->image->frameCount : 0;
             const uint32_t loops = player_.Active() ? player_.Loops() : 0;
@@ -2888,10 +4222,10 @@ std::wstring App::InfoText() const
         if (img.statsValid) {
             if (img.srcChannels <= 2) swprintf(buf, 512, L"Range     %.6g .. %.6g\n", img.minV[0], img.maxV[0]);
             else swprintf(buf, 512, L"Range     R %.6g..%.6g  G %.6g..%.6g  B %.6g..%.6g\n", img.minV[0], img.maxV[0], img.minV[1], img.maxV[1], img.minV[2], img.maxV[2]);
-            s += buf;
+            debug += buf;
         }
-        swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], levelsMode_ ? L"auto" : L"full bit depth");
-        s += buf;
+        swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
+        debug += buf;
         if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && !fa->set.Empty()) {
             const AdjustSet& set = fa->set;
             s += L"Adjust    " + (set.base.IsIdentity() ? std::wstring(L"image unchanged") : L"image " + AdjustText(set.base)) +
@@ -2911,18 +4245,37 @@ std::wstring App::InfoText() const
             }
         }
     }
-    swprintf(buf, 512, L"GPU       %hs\n", renderer_.AdapterName().c_str());
-    s += buf;
-    if (!settings_.gpuDecode) {
-        s += L"J2K GPU   off (Config > GPU codec)\n";
+    // The photo: camera, lens, exposure, when, where (App::RequestExif).
+    std::wstring exif;
+    if (image_ && exifReady_)
+        for (const ExifLine& l : exifLines_) exif += l.label + std::wstring(l.label.size() < 10 ? 10 - l.label.size() : 1, L' ') + l.value + L"\n";
+    if (settings_.debugInfo) {
+        debug += gpuLine + L"\n";
+        if (!currentPath_.empty() && IsJpeg2000Name(ShownFile())) {  // the GPU decoder: of a JPEG 2000 file only
+            if (!settings_.gpuDecode) {
+                debug += L"J2K GPU   off (Config > GPU codec)\n";
+            } else {
+                debug += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
+                if (const std::string load = gpuload::StatusText(); !load.empty()) debug += L"J2K load  " + W(load) + L"\n";
+            }
+        }
+        if (image_) {
+            swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], levelsMode_ ? L"auto" : L"full bit depth");
+            debug += buf;
+        }
+        swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
+        debug += buf;
+        swprintf(buf, 512, L"Startup   first frame %.0f ms after launch\n", firstPaintMs_);
+        debug += buf;
     } else {
-        s += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
-        if (const std::string load = gpuload::StatusText(); !load.empty()) s += L"J2K load  " + W(load) + L"\n";
+        debug.clear();
     }
-    swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
-    s += buf;
-    swprintf(buf, 512, L"Startup   first frame %.0f ms after launch", firstPaintMs_);
-    s += buf;
+    for (const std::wstring* section : {&exif, &debug}) {
+        if (section->empty()) continue;
+        if (!s.empty()) (s += Hud::kPanelRule) += L"\n";
+        s += *section;
+    }
+    if (!s.empty() && s.back() == L'\n') s.pop_back();
     return s;
 }
 
@@ -3019,13 +4372,21 @@ bool App::TakeShot()
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
-            static const wchar_t kLetters[] = L"bhjuc";
+            static const wchar_t kLetters[] = L"bhjuclkn";
             const wchar_t* p = t.size() == 1 ? wcschr(kLetters, towlower(t[0])) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
         if (const int t = tool(shot_.tool); t >= 0) tool_ = Tool(t + 1);
         toolHot_ = tool(shot_.toolHover);
-        if (!shot_.saveAs.empty()) {
+        if (shot_.profile[0] >= 0 && IsProfile(tool_)) {  // --profile C,H: the line L or K would put there
+            ProfileLine& line = lines_[tool_ == Tool::ProfileV ? 1 : 0];
+            line.set = true;
+            line.center = shot_.profile[0];
+            line.half = std::clamp(shot_.profile[1], 0, kMaxProfileHalf);
+        }
+        if (!shot_.saveAs.empty() && shot_.saveShotAt >= 0) {
+            StartSave(shot_.saveAs, 0, SelectionImage());
+        } else if (!shot_.saveAs.empty()) {
             std::string err;
             std::wstring note;
             const bool ok = WriteOutput(shot_.saveAs, 0, SelectionImage(), err, note);
@@ -3043,6 +4404,7 @@ bool App::TakeShot()
             ClampView();
         }
         mouse_ = POINT{clientW_ / 2, clientH_ / 2};
+        if (shot_.mouse[0] >= 0) mouse_ = POINT{shot_.mouse[0], shot_.mouse[1]};  // --mouse: there instead
     }
     return true;
 }
@@ -3088,7 +4450,13 @@ void App::Render()
     double frameImage = 0, frameOverlay = 0;
     if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
     // (savedOver_: the shot waits until a file saved over itself is back on screen)
-    const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot() && savedOver_.empty();
+    bool shooting = !shot_.out.empty() && !shotTaken_ && swapReady_ && TakeShot() && savedOver_.empty();
+    if (shooting && shot_.saveShotAt >= 0) {  // the save in the background: the shot once it is that far
+        double at = 1, upTo = 1;
+        bool known = true;
+        if (save_) save_->progress.Read(at, upTo, known);
+        shooting = !save_ || at >= shot_.saveShotAt;  // (none: it is over already, or never began)
+    }
     UpdateOutput();
     if (clientW_ > 0 && clientH_ > 0) renderer_.Resize(UINT(clientW_), UINT(clientH_));  // no-op unless a resize was missed or failed
     const uint32_t bg = BackgroundColor(background_);
@@ -3111,9 +4479,10 @@ void App::Render()
     }
     if (frameStart) frameImage = NowMs();
     UpdateCurveHistogram();  // (the GPU's, before Direct2D draws)
+    UpdateMeasure();
     if (hud_.Begin()) {
         // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
-        if (tool_ != Tool::None && ToolsShown() && adjustFile && image_) {
+        if (tool_ != Tool::None && !IsMeasure(tool_) && ToolsShown() && adjustFile && image_) {
             const int current = toolDrag_ ? adjustIndex_ : PeekRegion(adjustFile->set);
             for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
                 int p[4];
@@ -3139,11 +4508,14 @@ void App::Render()
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
         if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight());
-        infoBottom_ = showInfo_ ? hud_.Panel(InfoText(), 0, true).bottom : 0.0f;
+        if (showInfo_) RequestExif();
+        const std::wstring info = showInfo_ ? InfoText() : std::wstring();
+        infoBottom_ = info.empty() ? 0.0f : hud_.Panel(info, 0, true).bottom;
         DrawColorBar();
         DrawToolPanel();
         DrawToolBar();  // after the panel: an icon's label lies over it
         if (showHelp_) hud_.Panel(kHelp, 2, true);
+        DrawProgress();
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
         hud_.End();
@@ -3191,7 +4563,12 @@ void App::Render()
             if (EncodePng(img, png, err)) WriteWholeFile(shot_.out, png.data(), png.size(), err);
             Log("shot saved: %s", WideToUtf8(shot_.out).c_str());
         }
-        TerminateProcess(GetCurrentProcess(), 0);
+        if (save_) {  // --save-shot-at: the program ends once the save does (OnSaved)
+            shotTaken_ = true;
+            closeAfterSave_ = true;
+        } else {
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
     }
     renderer_.Present();
     if (panning_ && panLog_.start) {
@@ -3394,6 +4771,11 @@ void App::BuildWindowMenu()
     // Open, Reload and Save were keys of [Instance] before the File menu: their keys move here.
     cmds.push_back({IDM_OPEN, L"File", L"&Load ...", L"^O", L"Instance", L"Open"});
     cmds.push_back({IDM_RELOAD, L"File", L"&Reload", L"F5", L"Instance", L"Reload"});
+    cmds.push_back({IDM_RENAME, L"File", L"Re&name ...", L"F2"});
+    cmds.push_back({IDM_MOVE_TO, L"File", L"&Move to ...", L"F7"});
+    cmds.push_back({IDM_COPY_TO, L"File", L"&Copy to ...", L"F8"});
+    cmds.push_back({IDM_MOVE_LAST, L"File", L"Move to the las&t folder", L"+F7"});
+    cmds.push_back({IDM_COPY_LAST, L"File", L"Copy to the last f&older", L"+F8"});
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
@@ -3418,6 +4800,9 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear adjustments", L"^R", L"Instance", L"Clear adjustments"});
     cmds.push_back({IDM_TOOL_BAR, L"Adjust", L"&View adjust tools", L""});
+    static const wchar_t* const kMeasureItems[kMeasureCount] = {L"&Horizontal profile", L"&Vertical profile", L"&Region statistics"};
+    static const wchar_t* const kMeasureKeys[kMeasureCount] = {L"L", L"K", L"N"};
+    for (uint32_t i = 0; i < kMeasureCount; ++i) cmds.push_back({IDM_MEASURE + 16 * i, L"Measure", kMeasureItems[i], kMeasureKeys[i]});
     cmds.push_back({IDM_GRID, L"Config", L"Pixel &grid", L"G"});
     cmds.push_back({IDM_VALUES, L"Config", L"Pixel &values", L"V"});
     cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
@@ -3431,7 +4816,7 @@ void App::BuildWindowMenu()
     // H no longer opens the help (F1 does): a file still holding the old defaults gives it up.
     cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1, Slash", {}, {}, L"F1, H, Slash"});
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
-    for (const InstanceKey& k : kInstanceKeys) cmds.push_back({k.id, L"Instance", k.name, k.keys});
+    for (const InstanceKey& k : kInstanceKeys) cmds.push_back({k.id, L"Instance", k.name, k.keys, {}, {}, k.was});
     // C cycled the channels before it became the curve (held): Ctrl+0..4 pick them.
     Keymap::Drop(L"Instance", L"Next channel");
     Keymap::Drop(L"Instance", L"Previous channel");
@@ -3460,6 +4845,11 @@ void App::BuildWindowMenu()
     fileMenu_ = CreatePopupMenu();
     item(fileMenu_, IDM_OPEN);
     item(fileMenu_, IDM_RELOAD);
+    item(fileMenu_, IDM_RENAME);
+    item(fileMenu_, IDM_MOVE_TO);
+    item(fileMenu_, IDM_COPY_TO);
+    item(fileMenu_, IDM_MOVE_LAST);
+    item(fileMenu_, IDM_COPY_LAST);
     AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
@@ -3486,11 +4876,14 @@ void App::BuildWindowMenu()
     item(adjustMenu_, IDM_CLEAR_ADJUST);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_TOOL_BAR);
+    measureMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kMeasureCount; ++i) item(measureMenu_, IDM_MEASURE + 16 * i);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     // C&onfig: C is Close's, and Alt+Space, C must go on closing the window at once.
     AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");  // A is About's
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(measureMenu_), L"M&easure");  // M is Move's
     AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"C&onfig");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     item(sys, IDM_HELP);
@@ -3525,9 +4918,28 @@ void App::SyncWindowMenu()
         EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
     }
     CheckMenuItem(adjustMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
+    for (uint32_t i = 0; i < kMeasureCount; ++i)
+        CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(tool_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
     // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
     const bool saveable = image_ && !image_->IsPreview();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(fileMenu_, IDM_RENAME, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    // Move / Copy to the last folder: its name in the item ("Move to the last folder: _reject").
+    const RecentFolders recent = LoadRecentFolders();
+    for (const bool move : {true, false}) {
+        const UINT id = move ? IDM_MOVE_LAST : IDM_COPY_LAST;
+        std::wstring folder = move ? recent.move : recent.copy, text = keymap_.MenuText(id);
+        if (folder.empty() && !recent.folders.empty()) folder = recent.folders.front();
+        if (!folder.empty()) {
+            std::wstring shown = FileNameOf(folder).empty() ? folder : FileNameOf(folder);
+            for (size_t at = 0; (at = shown.find(L'&', at)) != std::wstring::npos; at += 2) shown.insert(at, 1, L'&');
+            const size_t tab = text.find(L'\t');
+            text.insert(tab == std::wstring::npos ? text.size() : tab, L": " + shown);
+        }
+        ModifyMenuW(fileMenu_, id, MF_BYCOMMAND | MF_STRING | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED), id, text.c_str());
+    }
+    EnableMenuItem(fileMenu_, IDM_MOVE_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(fileMenu_, IDM_COPY_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
 }
@@ -3545,6 +4957,9 @@ bool App::OnWindowMenu(UINT id)
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
     else if (id == IDM_OPEN) OpenDialog();
     else if (id == IDM_RELOAD) Reload();
+    else if (id == IDM_RENAME) RenameCurrent();
+    else if (id == IDM_MOVE_TO || id == IDM_COPY_TO) SendCurrent(id == IDM_MOVE_TO, true);
+    else if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST) SendCurrent(id == IDM_MOVE_LAST, false);
     else if (id == IDM_SAVE) Save();
     else if (id == IDM_SAVE_AS) SaveAs();
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
@@ -3557,6 +4972,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id >= IDM_COLORMAP && id < IDM_COLORMAP + 16 * kColorMapCount) SetColorMap((id - IDM_COLORMAP) / 16);
     else if (id == IDM_COLOR_BAR) SetColorBar(!colorBar_);
     else if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) SetTool(Tool((id - IDM_TOOL) / 16 + 1));
+    else if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) SetTool(Tool(int(Tool::ProfileH) + int(id - IDM_MEASURE) / 16));
     else if (id == IDM_AUTO_COLOR) AutoColor();
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
@@ -3598,6 +5014,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         Log("  msg 0x%04X took %.1f ms (at %.1f)", msg, MsSinceProcessStart() - t0, t0);
         return r;
     }
+    if (SaveBlocks(msg, wp, lp)) return msg == WM_XBUTTONDOWN ? TRUE : 0;
     switch (msg) {
     case WM_PAINT:
         if (!swapReady_) {
@@ -3676,6 +5093,26 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_LOADED:
         OnLoaded();
         return 0;
+    case WM_APP_SAVED:
+        OnSaved();
+        return 0;
+    case WM_APP_EXIF: {
+        std::unique_ptr<ExifRead> r(reinterpret_cast<ExifRead*>(lp));
+        if (r->key == exifKey_) {  // still the file on screen
+            exifLines_ = std::move(r->lines);
+            exifFound_ = r->found;
+            exifReady_ = true;
+            if (showInfo_) Invalidate();
+        }
+        return 0;
+    }
+    case WM_CLOSE:
+        if (save_) {  // closed once the file is written (or the save has stopped, after Esc)
+            closeAfterSave_ = true;
+            Toast(L"Closing once " + save_->name + L" is saved  \u00B7  Esc cancels the save", 4000);
+            return 0;
+        }
+        break;
     case WM_APP_ANIM_TICK:
         OnAnimTick(wp);
         return 0;
@@ -3712,6 +5149,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Invalidate();
         } else if (wp == TIMER_PAGE) {
             OnPageTick();
+        } else if (wp == TIMER_PROGRESS) {
+            std::wstring text;
+            double at = 0, upTo = 0;
+            bool known = false;
+            if (!ProgressNow(text, at, upTo, known)) {
+                KillTimer(hwnd_, TIMER_PROGRESS);
+                progressTimer_ = false;
+                TaskbarProgress(TBPF_NOPROGRESS, 0);
+            }
+            Invalidate();
         }
         return 0;
     case WM_INITMENU:  // the window menu is about to open
@@ -3725,22 +5172,26 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN && !keymap_.Find(uint32_t(wp), KeyMods())) break;
         if (toolDrag_) {  // a drag in a panel: Esc puts the image back as it was before the press
             if (wp == VK_ESCAPE && !(lp & 0x40000000)) ToolRelease(true);
+            else if (wp == VK_SHIFT && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, true);  // the axis lock, at once
             return 0;
         }
         if (lp & 0x40000000) {
             if (wp == VK_DELETE) return 0;  // held down: one file per press, never a whole folder
             const uint32_t id = keymap_.Find(uint32_t(wp), KeyMods());
             if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return 0;  // a panel's key held: one toggle a press
+            if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return 0;
         }
         OnKey(wp);
         return 0;
     case WM_KEYUP:
+        if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
         return 0;
     case WM_KILLFOCUS:
         if (toolDrag_) ToolRelease(false);
+        if (measureDrag_) MeasureRelease();
         break;
     case WM_MOUSEWHEEL: {
-        if (toolDrag_) return 0;
+        if (toolDrag_ || measureDrag_) return 0;
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
         if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
@@ -3760,16 +5211,18 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
-        if (toolDrag_) return 0;  // the other button during a drag
+        if (toolDrag_ || measureDrag_) return 0;  // the other button during a drag
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // an icon: its panel opens, or closes when it is open
             if (msg == WM_LBUTTONDOWN) SetTool(Tool(icon + 1));
             return 0;
         }
-        if (ToolPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // in the open panel
+        if (ToolPress(x, y, msg == WM_RBUTTONDOWN, (wp & MK_SHIFT) != 0)) return 0;  // in the open panel
         if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
-        const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT);
+        if (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
+        // N: the left button draws the selection (its statistics) as the right one does.
+        const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT) || (tool_ == Tool::Stats && ToolsShown());
         dragStart_ = POINT{x, y};
         SetCapture(hwnd_);
         if (select && image_ && !Preview()) {
@@ -3788,10 +5241,13 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;  // --mouse: the shot's pointer stays where it was put
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         mouse_ = POINT{x, y};
         if (toolDrag_) {
-            ToolMove(x, y);
+            ToolMove(x, y, (wp & MK_SHIFT) != 0);
+        } else if (measureDrag_) {
+            MeasureMove(x, y);
         } else if (barDrag_ >= 0) {
             ColorBarDrag(y);
         } else if (panning_) {
@@ -3818,7 +5274,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 roiY1_ = std::max(roiAy_, iy) + 1;
             }
         }
-        if (!toolDrag_ && !panning_ && !selecting_ && barDrag_ < 0) {
+        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0) {
             toolHot_ = ToolIconAt(x, y);
             curveHot_ = tool_ == Tool::Curve && InToolPanel(x, y) ? CurvePointAt(x, y) : -1;
         }
@@ -3832,6 +5288,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_MOUSELEAVE:
+        if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;
         mouse_ = POINT{-1, -1};
         toolHot_ = -1;
         if (!toolDrag_) curveHot_ = -1;
@@ -3841,6 +5298,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_RBUTTONUP:
         if (toolDrag_) {
             if (msg == WM_LBUTTONUP) ToolRelease(false);
+            return 0;
+        }
+        if (measureDrag_) {
+            if (msg == WM_LBUTTONUP) MeasureRelease();
             return 0;
         }
         if (barDrag_ >= 0) {
@@ -3865,25 +5326,28 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         panning_ = selecting_ = false;
         barDrag_ = -1;
         if (toolDrag_) ToolRelease(false);
+        measureDrag_ = false;
         return 0;
     case WM_LBUTTONDBLCLK: {
-        if (toolDrag_) return 0;
+        if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (ToolIconAt(x, y) >= 0) return 0;     // a quick second click on an icon: the first one did it
-        if (ToolPress(x, y, false)) return 0;    // in a panel, a quick second click is a click
+        if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
+        if (!(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: a quick second click puts the line too
+        if (IsMeasure(tool_) && ToolsShown()) return 0;  // N: two quick clicks are no selection, nor full screen
         ToggleFullscreen();
         return 0;
     }
     case WM_MBUTTONDOWN: {
-        if (toolDrag_) return 0;
+        if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, x, y);
         else { autoFit_ = true; AutoFit(false); Invalidate(); }
         return 0;
     }
     case WM_XBUTTONDOWN:
-        if (toolDrag_) return 0;
+        if (toolDrag_ || measureDrag_) return 0;
         Navigate(index_ + (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1));
         return TRUE;
     case WM_SETCURSOR:
@@ -3891,9 +5355,14 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             POINT p{};
             GetCursorPos(&p);
             ScreenToClient(hwnd_, &p);
-            const bool idle = !toolDrag_ && !panning_ && !selecting_ && barDrag_ < 0;
+            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0;
             if (idle && ToolIconAt(p.x, p.y) >= 0) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            if (measureDrag_ || (idle && IsMeasure(tool_) && ToolsShown() && !InToolPanel(p.x, p.y) && ColorBarHit(p.x, p.y) < 0)) {
+                // L, K: the line goes where the cross is; N: the selection starts there.
+                SetCursor(LoadCursorW(nullptr, measureDrag_ ? (tool_ == Tool::ProfileV ? IDC_SIZEWE : IDC_SIZENS) : IDC_CROSS));
                 return TRUE;
             }
             if (toolDrag_ || (idle && InToolPanel(p.x, p.y))) {

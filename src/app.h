@@ -5,16 +5,21 @@
 #include "hud.h"
 #include "keymap.h"
 #include "loader.h"
+#include "measure.h"
 #include "player.h"
 #include "renderer.h"
 #include "settings.h"
 
 #include <windows.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
+
+struct ITaskbarList3;
 
 namespace deneb {
 
@@ -26,6 +31,7 @@ struct ShotOptions {
     double cx = -1, cy = -1;   // image point to centre (default: image centre)
     uint32_t channel = 0;
     bool autoLevels = false, info = false, help = false, copy = false;
+    bool debugInfo = false;    // --debug-info: the info panel with its debug section (Deneb.ini debug_info=1)
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
     std::wstring background;   // --background dark|black|gray|white
@@ -42,13 +48,18 @@ struct ShotOptions {
     std::vector<std::wstring> roiAdjusts;  // --roi-adjust x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT] (any number)
     std::vector<std::wstring> roiCurves;   // --roi-curve x0,y0,x1,y1:m|r|g|b:x,y;... (any number; the rectangle of an
                                            // earlier --roi-adjust / --roi-curve: of that region)
-    std::wstring tool;                     // --tool b|h|j|u|c: that panel open (and the icon bar) in the shot
-    std::wstring toolHover;                // --tool-hover b|h|j|u|c: the cursor on that icon (its label shows)
+    std::wstring tool;                     // --tool b|h|j|u|c|l|k|n: that panel open (and the icon bar) in the shot
+    std::wstring toolHover;                // --tool-hover b|h|j|u|c|l|k|n: the cursor on that icon (its label shows)
+    int profile[2] = {-1, 0};              // --profile C[,H]: with --tool l / k, the line through shown row (column) C, H either side
+    int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
     bool noToolBar = false;                // --tool-bar off: as with Adjust > View adjust tools off (panels only)
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
     std::wstring saveAs;
+    // --save-shot-at F: with --save-as, the save in the background as Save makes it (its thread, its bar, Esc), the
+    // shot taken once it is F (0..1) of the way; the program ends when the save does.
+    double saveShotAt = -1;
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno: View > Colour map
@@ -80,6 +91,8 @@ private:
     void PlaceInitialWindow(const Image* img);
     void OpenPath(const std::wstring& path);
     void StartDirScan(const std::wstring& path);
+    // The EXIF of the file on screen, for the info panel: read on a thread the first time the panel shows the file.
+    void RequestExif();
     void OnLoaded();
     void ShowEntry(const EntryPtr& e, bool preview = false);
     bool Preview() const { return image_ && image_->IsPreview(); }
@@ -141,13 +154,47 @@ private:
     // Save / Copy output with brightness / contrast baked in (the selection or the image), on the GPU.
     bool HasAdjustment() const;
     bool BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err);
+    ImagePtr AdjustedImage(const ImagePtr& raw, std::string& err);  // OutputImage, not turned
     ImagePtr OutputImage(const ImagePtr& raw, std::string& err);
-    // Writes it as PNG, TIFF or JPH; note tells what was applied and which encoder a .jph came from.
-    // A .jpg (type 4) is the lossless crop of a JPEG file (WriteJpegCrop).
+    // Save and Save as write in the background. PrepareOutput does on this thread what needs the renderer (the
+    // adjustments baked in and read back, a .jph encoded straight from the GPU's buffers) and leaves the rest
+    // (turning, encoding, writing) to job.work, which StartSave runs on a thread of its own while the window shows
+    // how far it is (ProgressNow). Until it is done (OnSaved) keys and buttons do nothing but Esc, which cancels it
+    // (SaveBlocks). PNG, TIFF or JPH; a .jpg (type 4) is the lossless crop of a JPEG file. Every file is written
+    // through a temporary one (WriteFileSafely): a cancel or a failure leaves the file as it was.
+    using SaveWork = std::function<bool(Progress& progress, std::string& err, std::wstring& note)>;
+    // A file moved to another drive or copied (F7, F8) is a job of the same kind: title says what it is, finish takes
+    // OnSaved's part, and the bar waits showAfter ms (a photo is copied before it would be seen).
+    struct SaveJob {
+        std::wstring path, name;  // the file written
+        std::wstring title;       // the bar's text before the stage: "Saving name" when empty
+        std::function<void(SaveJob& job)> finish;
+        double showAfter = 0;
+        SaveWork work;            // note: what was applied, which encoder a .jph came from
+        Progress progress;
+        std::thread thread;
+        bool ok = false;
+        std::string err;
+        std::wstring note;
+        bool over = false;        // over the file on screen ...
+        bool reload = false;      // ... which is read again: a crop, an adjustment, a turn is in it now
+        bool dropAdjust = false;  // ... and its adjustment and turn stop being applied once it is back (savedOver_)
+        double started = 0;
+    };
+    bool PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err);
+    void FinishOutput(const SaveJob& job);  // the file written: the image on screen read again, or ...
+    void StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw);
+    void OnSaved();
+    bool SaveBlocks(UINT msg, WPARAM wp, LPARAM lp);
+    // The same, all of it on this thread (the shot's --save-as).
     bool WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note);
+    // The bar at the bottom of the window (and on the taskbar button): a save, or the file on screen being read and
+    // decoded, once that has taken 300 ms. 0: nothing under way; 1: something, nothing to show yet; 2: text and bar.
+    int ProgressNow(std::wstring& text, double& at, double& upTo, bool& known);
+    void DrawProgress();
+    void TaskbarProgress(int state, double at);  // state: TBPF_*
     // The file on screen is a lossy JPEG decoded from its DCT blocks: a crop of it can be saved with no re-encoding.
     bool JpegCropPossible() const;
-    bool WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::string& err, std::wstring& note);
     void CopySelection();
     void CropToSelection();
     void UndoCrop();
@@ -170,6 +217,15 @@ private:
     void OpenDialog();
     void Reload();
     void DeleteCurrent();
+    void RenameCurrent();
+    // F7 / F8: the file on screen moved or copied to a folder, asked in a small dialog that lists the recent ones
+    // ([Recent folders] in Deneb.ini); Shift+F7 / Shift+F8 (ask false): to the last one, without asking. Another file
+    // of that name there is never replaced: the new one is "name (2).ext". A move goes on to the next image.
+    void SendCurrent(bool move, bool ask);
+    // What follows a file leaving the folder (deleted, moved away): the next image comes up, toast says where it went.
+    void DropCurrent(const std::wstring& path, const std::wstring& toast);
+    // What Deneb keeps for a file under its path (its adjustments, its turn) goes on under another one.
+    void CarryFileState(const std::wstring& from, const std::wstring& to);
     void ToggleFullscreen();
     void Toast(const std::wstring& text, double ms = 1800);
     static unsigned KeyMods();  // Ctrl/Shift/Alt held, as Keymap flags
@@ -181,8 +237,15 @@ private:
     // takes its place): Tone (B) brightness / contrast and Light (H) highlights / shadows on a square, Rgb (J) the
     // R G B balance on a hexagon, Hue (U) hue / saturation on a circle, Curve (C) the curves. A press in the panel
     // and its drag set the values where the cursor is (one undo step); elsewhere the mouse does what it always does.
-    enum class Tool { None, Tone, Light, Rgb, Hue, Curve };
-    static constexpr int kToolCount = 5;  // Tone .. Curve: the icons, top to bottom
+    // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
+    // ProfileH (L) and ProfileV (K) the profile along the shown row (column) a press puts the line on, its band
+    // widened by dragging across; Stats (N) the statistics and histogram of the selection, else of the image.
+    enum class Tool { None, Tone, Light, Rgb, Hue, Curve, ProfileH, ProfileV, Stats };
+    static constexpr int kToolCount = 5;      // Tone .. Curve: the adjust tools (Adjust menu)
+    static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu)
+    static constexpr int kIconCount = kToolCount + kMeasureCount;  // icon i is Tool(i + 1)
+    static bool IsMeasure(Tool t) { return t >= Tool::ProfileH; }
+    static bool IsProfile(Tool t) { return t == Tool::ProfileH || t == Tool::ProfileV; }
     struct FileAdjust { AdjustSet set; AdjustHistory history; };
     const FileAdjust* AdjustOf(const std::wstring& path) const;
     FileAdjust* AdjustOf(const std::wstring& path);
@@ -199,12 +262,17 @@ private:
     bool InToolPanel(int x, int y) const;
     void SetTool(Tool t);                 // t open: closes it; another: in its place
     bool ToolUsable(Tool t, bool toast);  // J and U need RGB, C a channel that is not alpha (toast: say why not)
-    bool ToolPress(int x, int y, bool right);  // a press in the panel (true: the panel took it)
-    void ToolMove(int x, int y);
+    // A press in the panel (true: the panel took it). shift: held with it (the axis lock), as the mouse message says.
+    bool ToolPress(int x, int y, bool right, bool shift);
+    void ToolMove(int x, int y, bool shift);
     void ToolRelease(bool cancel);        // end of a drag: one undo step (cancel: Esc, as it was)
     bool BeginToolEdit();                 // the target of a press (TargetRegion) and its values before it
-    void SetToolValue(double px, double py);  // the open tool's values for the control point (px, py) (client px)
+    // The open tool's values for the control point (px, py) (client px). lock (Shift held): only along the axis
+    // nearest the way the point went from where the press found the handle (B, H: across or up; J: one of the
+    // three spokes; U: round the circle, or out along the radius).
+    void SetToolValue(double px, double py, bool lock);
     bool ToolHandle(double& hx, double& hy) const;  // where the values shown put the handle (client px)
+    bool HandlePoint(const Adjust& a, double& hx, double& hy) const;  // ... where values a put it
     // The region a press adjusts while there is a selection: the adjusted region under the selection's centre,
     // which now follows the selection, else a new one, a copy of the image's adjustment and curves (nothing jumps).
     // -1 without a selection, -2 refused (16 regions already; a toast says so).
@@ -226,6 +294,18 @@ private:
     void DrawToolBar();
     void DrawToolPanel();
     void DrawCurveOverlay(const RECT& square);
+    // Measure tools. What they read: the channel shown alone, else every colour channel (gray: the one).
+    MeasureChannels MeasuredChannels() const;
+    std::wstring StatsTable(const SampleStats* stats, const MeasureChannels& ch) const;
+    // The profile's graph (client px): along the window's bottom or top (L), its right or left (K), on the side the
+    // line is not; its length is the part of the line measured.
+    D2D1_RECT_F ProfileBand(bool vertical) const;
+    bool MeasurePress(int x, int y);      // a left press on the image while a measure tool is open (true: taken)
+    void MeasureMove(int x, int y);
+    void MeasureRelease();
+    void UpdateMeasure();                 // profile_ / region_ of what is on screen now, when that changed
+    void DrawProfile();
+    void DrawRegionStats();
     void UndoAdjust();
     void RedoAdjust();
     void ClearAdjust();
@@ -275,7 +355,10 @@ private:
 
     std::vector<std::wstring> files_;
     uint32_t scanSeq_ = 0;    // folder scans started
-    uint32_t deleteSeq_ = 0;  // scans started before the last delete: their lists may still hold the deleted file
+    std::wstring exifKey_;               // the file (and page) exifLines_ are of, or are being read for
+    std::vector<ExifLine> exifLines_;
+    bool exifFound_ = false, exifReady_ = false;  // the file has EXIF; exifLines_ have been read
+    uint32_t deleteSeq_ = 0;  // scans started before the last delete or rename: their lists may hold the old name
     int index_ = -1;
     int navDir_ = 1;
     std::wstring currentPath_;
@@ -299,7 +382,7 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
@@ -340,6 +423,17 @@ private:
     std::weak_ptr<Image> curveBinsOf_;  // ... of this image
     int curveBinsRect_[4] = {-1, -1, -1, -1};  // ... and this part of it (-1: all)
     std::unique_ptr<CurveTable> curveTable_;  // the curves of the file on screen as the shaders take them
+    // Measure tools: the line of each profile (0: L, a shown row; 1: K, a shown column), kept for other images too;
+    // half: rows (columns) either side of it in the band.
+    struct ProfileLine { bool set = false; int center = 0, half = 0; } lines_[2];
+    bool measureDrag_ = false;      // the left button holds the line: across widens its band
+    LineProfile profile_;           // the profile on screen (valid: profileOk_)
+    bool profileOk_ = false;
+    RegionStats region_;            // the statistics on screen (valid: regionOk_)
+    bool regionOk_ = false;
+    // What profile_ and region_ were measured of: made again only when one of these changes.
+    std::weak_ptr<Image> profileOf_, regionOf_;
+    int profileKey_[12] = {}, regionKey_[9] = {};
     Adjust adjustStart_;            // the target's values when the press began
     AdjustSet adjustBefore_;        // the set when the press began (Esc puts it back)
     bool cropWasLast_ = false;      // the last thing Ctrl+Z would undo is a crop (else an adjustment)
@@ -352,6 +446,13 @@ private:
     const Image* gdiOrientedFrom_ = nullptr;
     int gdiOrientedAs_ = 1;
     BakedImage baked_;             // the last image baked in for Save / Copy (its GPU buffers are reused)
+    std::unique_ptr<SaveJob> save_;  // the save being written (null: none)
+    bool closeAfterSave_ = false;  // the window was closed while it was
+    bool shotTaken_ = false;       // --save-shot-at: the shot is out, the save goes on
+    bool progressTimer_ = false;   // TIMER_PROGRESS is on: something is under way (ProgressNow)
+    ITaskbarList3* taskbar_ = nullptr;
+    int taskbarState_ = 0;         // TBPF_* on the taskbar button
+    double taskbarAt_ = -1;
 
     std::wstring toast_;
     double toastUntil_ = 0;

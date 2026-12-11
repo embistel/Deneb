@@ -124,6 +124,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--channel") { shot.channel = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--auto-levels") { shot.autoLevels = true; continue; }
         if (a == L"--info") { shot.info = true; continue; }
+        if (a == L"--debug-info") { shot.info = shot.debugInfo = true; continue; }  // the panel with its debug section
         if (a == L"--help-overlay") { shot.help = true; continue; }
         if (a == L"--copy") { shot.copy = true; continue; }
         if (a == L"--gdi") { shot.gdi = true; continue; }
@@ -163,6 +164,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--roi-adjust") { shot.roiAdjusts.push_back(next()); continue; }
         if (a == L"--roi-curve") { shot.roiCurves.push_back(next()); continue; }
         if (a == L"--save-as") { shot.saveAs = next(); continue; }
+        if (a == L"--save-shot-at") { shot.saveShotAt = _wtof(next().c_str()); continue; }
         if (a == L"--page") { shot.page = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--orient") { shot.orient = _wtoi(next().c_str()); continue; }
         if (a == L"--colormap") {
@@ -178,6 +180,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--tool") { shot.tool = next(); continue; }
         if (a == L"--tool-hover") { shot.toolHover = next(); continue; }
         if (a == L"--tool-bar") { shot.noToolBar = next() == L"off"; continue; }
+        if (a == L"--profile") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d", &shot.profile[0], &shot.profile[1]); continue; }
+        if (a == L"--mouse") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d", &shot.mouse[0], &shot.mouse[1]); continue; }
         if (a == L"--curve-overlay") { shot.tool = L"c"; continue; }  // as earlier versions named it
         if (a == L"--auto-color") { shot.autoColor = true; continue; }
         if (a == L"--clip-high") { shot.clipHighOn = true; shot.clipHigh = _wtof(next().c_str()); continue; }

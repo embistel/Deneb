@@ -151,6 +151,26 @@ void Loader::Evict(const std::wstring& path)
     if (it != entries_.end() && !it->second->inFlight) entries_.erase(it);
 }
 
+void Loader::Rename(const std::wstring& from, const std::wstring& to)
+{
+    std::lock_guard lk(m_);
+    const std::wstring key = Key(from), pages = key + L"|";
+    std::vector<EntryPtr> moved;
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        const bool mine = it->first == key || it->first.rfind(pages, 0) == 0;
+        if (!mine || it->second->inFlight) {
+            ++it;
+            continue;
+        }
+        uint32_t page = 0;
+        SourceFile(it->second->path, &page);
+        it->second->path = PageSource(to, page);
+        moved.push_back(it->second);
+        it = entries_.erase(it);
+    }
+    for (const EntryPtr& e : moved) entries_[Key(e->path)] = e;
+}
+
 uint64_t Loader::CachedBytes()
 {
     std::lock_guard lk(m_);
@@ -219,6 +239,18 @@ GpuImagePtr Loader::EnsureGpu(const EntryPtr& e, bool preview)
     return g;
 }
 
+bool Loader::LoadProgress(const std::wstring& path, double& at, double& upTo, bool& known, const wchar_t*& stage, double& ms)
+{
+    std::lock_guard lk(m_);
+    const auto it = entries_.find(Key(path));
+    if (it == entries_.end() || !it->second->inFlight) return false;
+    const CacheEntry& e = *it->second;
+    e.progress.Read(at, upTo, known);
+    stage = e.progress.Label();
+    ms = NowMs() - e.started;
+    return true;
+}
+
 bool Loader::WaitDevice()
 {
     std::unique_lock lk(deviceMutex_);
@@ -250,6 +282,8 @@ void Loader::Worker()
             cv_.wait(lk, [&] { return stop_ || pick(); });
             if (stop_) return;
             job->inFlight = true;
+            job->started = NowMs();
+            job->progress.Stage(L"Reading", 0, 0.15);
             budget = budget_;
         }
         // Prefetch decodes run below normal priority so they never steal time from the image on screen.
@@ -287,6 +321,7 @@ void Loader::Worker()
             // A later page of a multi-page file: mapped, so a stack of many pages is never read whole for each one
             // (libtiff reads that page's directory and strips).
             MappedFile map(file);
+            job->progress.Stage(L"Decoding", 0, 0.95);
             if (!map.data) err = "cannot open the file";
             else {
                 const double readMs = NowMs() - t0;
@@ -296,8 +331,9 @@ void Loader::Worker()
                     img->fileBytes = map.size;
                 }
             }
-        } else if (ReadWholeFile(file, data, err)) {
+        } else if (ReadWholeFile(file, data, err, &job->progress)) {
             const double readMs = NowMs() - t0;
+            job->progress.Stage(L"Decoding", 0.15, 0.95);  // (the decoders do not say how far they are)
             const bool isJ2k = IsJpeg2000Data(data.data(), data.size());
             // JPEG 2000 on the CPU when GPU decoding is off, or while other programs keep the GPU busy and the CPU
             // is less loaded. Set for every file: a name.jph.gz only turns out to be JPEG 2000 after inflating.
@@ -329,6 +365,9 @@ void Loader::Worker()
             if (img) {
                 img->readMs = readMs;
                 img->fileBytes = data.size();
+                if (isJ2k && cpuRoute && img->decoderWhy.empty() && img->decoder.rfind("nvJPEG2000", 0) != 0)
+                    img->decoderWhy = !gpuDecode ? "Config > GPU codec is off"
+                                                 : Format("other programs kept the GPU busy (GPU %d%%, CPU %d%%)", load.gpu, load.cpu);
             }
             data.Clear();
         }
@@ -351,6 +390,7 @@ void Loader::Worker()
         cv_.notify_all();
         if (notify_) PostMessageW(notify_, message_, 0, 0);
         if (img) {
+            job->progress.Stage(L"Uploading", 0.95, 1);
             if (WaitDevice()) EnsureGpu(job, false);
             {
                 std::lock_guard lk(m_);

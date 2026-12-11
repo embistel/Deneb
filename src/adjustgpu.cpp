@@ -48,9 +48,11 @@ ImagePtr BakedHostImage(Renderer* renderer, BakedImage& baked, const Image& like
     return baked.image;
 }
 
-bool EncodeBakedJph(Renderer* renderer, BakedImage& baked, const Image& like, Buffer& out, std::string& err, std::string& via)
+bool EncodeBakedJphOnGpu(Renderer* renderer, BakedImage& baked, const Image& like, Buffer& out, ImagePtr& host, std::string& err,
+                         std::string& via)
 {
     via.clear();
+    host.reset();
     const uint32_t nc = like.srcChannels == 3 ? 3 : like.srcChannels == 1 ? 1 : like.channels;
     if (baked.onGpu && like.type != PixelType::F32 && baked.planes.count == nc && nvj2k::EncodeReady()) {
         nvj2k::GpuPlaneSet p;
@@ -72,10 +74,15 @@ bool EncodeBakedJph(Renderer* renderer, BakedImage& baked, const Image& like, Bu
         }
         Log(".jph from the GPU buffers did not work (%s): encoding host pixels", err.c_str());
     }
-    const ImagePtr img = BakedHostImage(renderer, baked, like, err);
-    if (!img) return false;
+    out.Resize(0);
+    host = BakedHostImage(renderer, baked, like, err);
+    return host != nullptr;
+}
+
+bool EncodeHostJph(const Image& img, Buffer& out, std::string& err, std::string& via, Progress* progress)
+{
     if (nvj2k::EncodeReady()) {
-        if (nvj2k::EncodeJph(*img, out, err)) {
+        if (nvj2k::EncodeJph(img, out, err)) {
             via = "nvJPEG2000";
             Log(".jph encoded by %s", via.c_str());
             return true;
@@ -84,7 +91,14 @@ bool EncodeBakedJph(Renderer* renderer, BakedImage& baked, const Image& like, Bu
     }
     via = "OpenJPH";
     Log(".jph encoded by %s", via.c_str());
-    return EncodeJph(*img, out, err);
+    return EncodeJph(img, out, err, progress);
+}
+
+bool EncodeBakedJph(Renderer* renderer, BakedImage& baked, const Image& like, Buffer& out, std::string& err, std::string& via)
+{
+    ImagePtr host;
+    if (!EncodeBakedJphOnGpu(renderer, baked, like, out, host, err, via)) return false;
+    return !host || EncodeHostJph(*host, out, err, via);
 }
 
 } // namespace deneb

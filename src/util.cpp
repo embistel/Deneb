@@ -58,7 +58,7 @@ MappedFile::~MappedFile()
     if (file_) CloseHandle(file_);
 }
 
-bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err)
+bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -73,6 +73,20 @@ bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err)
         return false;
     }
     out.Resize(size_t(size.QuadPart));
+    if (progress) progress->SetTotal(out.size());
+    // Read in pieces when someone watches: each adds to the progress, and a cancel stops between two.
+    const size_t piece = progress ? size_t(16) << 20 : size_t(1) << 30;
+    std::atomic<bool> cancelled{false};
+    const auto readRange = [&](HANDLE f, size_t at, size_t end) {
+        while (at < end) {
+            if (progress && progress->Cancelled()) { cancelled = true; return false; }
+            DWORD got = 0;
+            if (!ReadFile(f, out.data() + at, DWORD(std::min(end - at, piece)), &got, nullptr) || got == 0) return false;
+            at += got;
+            if (progress) progress->Add(got);
+        }
+        return true;
+    };
     // Large files: several readers on separate handles (a single ReadFile from the cache tops out near
     // 1 GB/s; parallel ranges scale, and SSDs like the deeper queue).
     if (g_parallelReads && out.size() >= (size_t(32) << 20)) {
@@ -90,53 +104,64 @@ bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err)
             LARGE_INTEGER pos;
             pos.QuadPart = LONGLONG(begin);
             SetFilePointerEx(hp, pos, nullptr, FILE_BEGIN);
-            size_t at = begin;
-            while (at < end) {
-                DWORD got = 0;
-                if (!ReadFile(hp, out.data() + at, DWORD(std::min<size_t>(end - at, size_t(1) << 30)), &got, nullptr) || got == 0) {
-                    ok = false;
-                    break;
-                }
-                at += got;
-            }
+            if (!readRange(hp, begin, end)) ok = false;
             CloseHandle(hp);
         });
-        if (!ok) err = "read failed";
+        if (!ok) err = cancelled ? "cancelled" : "read failed";
         return ok.load();
     }
-    size_t done = 0;
-    while (done < out.size()) {
-        DWORD chunk = DWORD(std::min<size_t>(out.size() - done, size_t(1) << 30)), got = 0;
-        if (!ReadFile(h, out.data() + done, chunk, &got, nullptr) || got == 0) {
-            CloseHandle(h);
-            err = Format("read failed (error %lu)", GetLastError());
-            return false;
-        }
-        done += got;
-    }
+    const bool ok = readRange(h, 0, out.size());
+    if (!ok) err = cancelled ? "cancelled" : Format("read failed (error %lu)", GetLastError());
     CloseHandle(h);
-    return true;
+    return ok;
 }
 
-bool WriteWholeFile(const std::wstring& path, const void* data, size_t n, std::string& err)
+bool WriteWholeFile(const std::wstring& path, const void* data, size_t n, std::string& err, Progress* progress)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         err = Format("cannot create file (error %lu)", GetLastError());
         return false;
     }
+    if (progress) progress->SetTotal(n);
+    const size_t piece = progress ? size_t(16) << 20 : size_t(1) << 30;
     const uint8_t* p = static_cast<const uint8_t*>(data);
     size_t done = 0;
     while (done < n) {
-        DWORD chunk = DWORD(std::min<size_t>(n - done, size_t(1) << 30)), put = 0;
-        if (!WriteFile(h, p + done, chunk, &put, nullptr) || put == 0) {
+        if (progress && progress->Cancelled()) {
             CloseHandle(h);
+            DeleteFileW(path.c_str());
+            err = "cancelled";
+            return false;
+        }
+        DWORD chunk = DWORD(std::min(n - done, piece)), put = 0;
+        if (!WriteFile(h, p + done, chunk, &put, nullptr) || put == 0) {
             err = Format("write failed (error %lu)", GetLastError());
+            CloseHandle(h);
             return false;
         }
         done += put;
+        if (progress) progress->Add(put);
     }
     CloseHandle(h);
+    return true;
+}
+
+bool WriteFileSafely(const std::wstring& path, std::string& err, const std::function<bool(const std::wstring& tmp)>& write)
+{
+    const std::wstring tmp = path + L".deneb-tmp";
+    if (!write(tmp)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    const bool exists = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (exists ? !ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
+                               nullptr, nullptr)
+               : !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        err = Format("cannot replace the file (error %lu)", GetLastError());
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
     return true;
 }
 
