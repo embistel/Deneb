@@ -296,6 +296,10 @@ private:
     bool streamPending_ = false;
     std::weak_ptr<GpuImage> lastStreamed_;  // the streamed image last drawn: the only one that keeps on-demand tiles
     Buffer streamScratch_;                  // a level-1 tile, reduced from the image on the CPU
+    // Pan velocity of the streamed view (full-resolution image px per ms, smoothed between frames): tile uploads
+    // are ordered for where the window centre will be, and the prefetch ring reaches ahead of the pan.
+    double lastCentreX_ = 0, lastCentreY_ = 0, lastCentreMs_ = 0, panVelX_ = 0, panVelY_ = 0;
+    uint32_t lastCentreW_ = 0, lastCentreH_ = 0;  // the image lastCentreX_/Y_ belong to (0: none)
 };
 
 } // namespace deneb

@@ -352,7 +352,15 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // window being moved) draws it at once.
     MSG msg;
     for (;;) {
-        if (framePending_) {
+        // A frame is also owed when the window is invalid, not only when WM_PAINT was retrieved to say so:
+        // WM_PAINT is the lowest-priority message and is generated only while the queue is empty, so a mouse
+        // whose moves keep the queue non-empty (a fast drag) can starve it for as long as the drag lasts, and
+        // no frame is drawn though every move asked for one. The update region says the same thing without
+        // waiting for the queue to drain; Render validates it as it draws.
+        RECT updateRect{};
+        const bool invalid = hwnd_ && swapReady_ && !IsIconic(hwnd_) && GetUpdateRect(hwnd_, &updateRect, FALSE) != 0;
+        if (invalid && !frameAsked_) frameAsked_ = NowMs();
+        if (framePending_ || invalid) {
             // The display before the messages: while those keep coming, MsgWaitForMultipleObjectsEx reports them
             // every time and never the handle. A display that takes no frame is waited for kFrameWaitMs in all.
             const HANDLE wait = renderer_.FrameWaitHandle();
@@ -5270,8 +5278,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             toolHot_ = ToolIconAt(x, y);
             curveHot_ = tool_ == Tool::Curve && InToolPanel(x, y) ? CurvePointAt(x, y) : -1;
         }
-        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
-        TrackMouseEvent(&tme);
+        // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
+        // delivered anyway, and at a gaming mouse's poll rate this call per move is the handler's expensive part.
+        if (!panning_ && !selecting_) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+            TrackMouseEvent(&tme);
+        }
         Invalidate();
         return 0;
     }
