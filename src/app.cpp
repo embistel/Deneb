@@ -2276,14 +2276,123 @@ void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPat
 
 namespace {
 
-constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFolderBrowse = 1004;  // res/deneb.rc
+constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFolderBrowse = 1004, kFolderIcon = 1005;  // res/deneb.rc
 
 struct FolderAsk {
     bool move = true;
     std::wstring name, here;            // the file, and its folder (where Browse starts when the box is empty)
     std::vector<std::wstring> recent;   // the drop-down list, newest first
     std::wstring text;                  // in: the box's text; out: what was in it at OK
+    HICON icons[2] = {};                // the dialog's own (move or copy) and the folder button's
 };
+
+// A glyph of Windows' icon font (Segoe Fluent Icons, else Segoe MDL2 Assets on Windows 10) as an icon of px pixels
+// in one colour, its edges smooth (alpha). Null when neither font is there.
+HICON GlyphIcon(wchar_t glyph, int px, COLORREF color)
+{
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return nullptr;
+    HFONT font = nullptr;
+    for (const wchar_t* face : {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"}) {
+        font = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+        wchar_t got[LF_FACESIZE] = {};
+        const HGDIOBJ was = SelectObject(dc, font);
+        GetTextFaceW(dc, LF_FACESIZE, got);
+        SelectObject(dc, was);
+        if (_wcsicmp(got, face) == 0) break;
+        DeleteObject(font);
+        font = nullptr;
+    }
+    HICON icon = nullptr;
+    BITMAPINFO bi{};
+    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), px, -px, 1, 32, BI_RGB};
+    void* bits = nullptr;
+    HBITMAP image = font ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    HBITMAP mask = image ? CreateBitmap(px, px, 1, 1, nullptr) : nullptr;
+    if (mask) {
+        // White on black: the coverage of each pixel, which becomes the alpha of the colour.
+        const HGDIOBJ oldBitmap = SelectObject(dc, image), oldFont = SelectObject(dc, font);
+        std::fill_n(static_cast<uint32_t*>(bits), size_t(px) * size_t(px), 0u);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        RECT r{0, 0, px, px};
+        DrawTextW(dc, &glyph, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        GdiFlush();
+        const uint32_t rgb = (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
+        uint32_t* p = static_cast<uint32_t*>(bits);
+        for (size_t i = 0; i < size_t(px) * size_t(px); ++i) p[i] = ((p[i] >> 8) & 0xFF) << 24 | rgb;  // green: the coverage
+        SelectObject(dc, oldFont);
+        SelectObject(dc, oldBitmap);
+        ICONINFO ii{TRUE, 0, 0, mask, image};
+        icon = CreateIconIndirect(&ii);
+    }
+    if (mask) DeleteObject(mask);
+    if (image) DeleteObject(image);
+    if (font) DeleteObject(font);
+    DeleteDC(dc);
+    return icon;
+}
+
+// The dialog laid out in pixels: the icon at the left; to its right the line saying what goes where and under it
+// the folder box, the folder button and OK, all three as high as a button. No Cancel: Esc and the X do that.
+void LayOutFolderDialog(HWND dlg, FolderAsk& ask)
+{
+    const HWND icon = GetDlgItem(dlg, kFolderIcon), label = GetDlgItem(dlg, kFolderLabel), combo = GetDlgItem(dlg, kFolderCombo);
+    const HWND browse = GetDlgItem(dlg, kFolderBrowse), ok = GetDlgItem(dlg, IDOK);
+    RECT u{7, 7, 50, 14}, g{4, 4, 9, 9};  // margins, OK's width, a button's height; gaps, a line of text
+    MapDialogRect(dlg, &u);
+    MapDialogRect(dlg, &g);
+    const int mx = u.left, my = u.top, okW = u.right, gapX = g.left, gapY = g.top, lineH = g.bottom;
+    const int dpi = int(GetDpiForWindow(dlg));
+    const int iconPx = MulDiv(32, dpi, 96);
+    RECT client{};
+    GetClientRect(dlg, &client);
+    const int w = client.right;
+    // The box goes in its place first (moving a combo box sets its field's height back from its font); then its field
+    // grows until the box is a button high, and the buttons take the height it came to.
+    const int want = u.bottom;
+    const int x0 = mx + iconPx + 2 * gapX, rowY = my + lineH + gapY;
+    const int okX = w - mx - okW, browseX = okX - gapX - want;
+    RECT dropped{};
+    SendMessageW(combo, CB_GETDROPPEDCONTROLRECT, 0, LPARAM(&dropped));
+    SetWindowPos(combo, nullptr, x0, rowY, browseX - gapX - x0, dropped.bottom - dropped.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT r{};
+    GetWindowRect(combo, &r);
+    const LRESULT field = SendMessageW(combo, CB_GETITEMHEIGHT, WPARAM(-1), 0);
+    if (field > 0) SendMessageW(combo, CB_SETITEMHEIGHT, WPARAM(-1), LPARAM(field + (want - (r.bottom - r.top))));
+    GetWindowRect(combo, &r);
+    const int h = r.bottom - r.top, bottom = rowY + h;
+    SetWindowPos(label, nullptr, x0, my, w - mx - x0, lineH, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(browse, nullptr, browseX, rowY, h, h, SWP_NOZORDER | SWP_NOACTIVATE);  // square
+    SetWindowPos(ok, nullptr, okX, rowY, okW, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(icon, nullptr, mx, my + (bottom - my - iconPx) / 2, iconPx, iconPx, SWP_NOZORDER | SWP_NOACTIVATE);
+    // Move: a folder with an arrow; copy: two sheets. Blue, as Windows marks what a dialog is about.
+    ask.icons[0] = GlyphIcon(ask.move ? L'\uE8DE' : L'\uE8C8', iconPx, GetSysColor(COLOR_HOTLIGHT));
+    ask.icons[1] = GlyphIcon(L'\uED25', MulDiv(h, 9, 16), GetSysColor(COLOR_BTNTEXT));  // an open folder
+    if (ask.icons[0]) SendMessageW(icon, STM_SETICON, WPARAM(ask.icons[0]), 0);
+    if (ask.icons[1]) {
+        SendMessageW(browse, BM_SETIMAGE, IMAGE_ICON, LPARAM(ask.icons[1]));
+    } else {  // no icon font: the word, in a button wide enough for it
+        SetWindowLongPtrW(browse, GWL_STYLE, GetWindowLongPtrW(browse, GWL_STYLE) & ~LONG_PTR(BS_ICON));
+        SetWindowTextW(browse, L"&Browse \u2026");
+    }
+    // The button's name (for Alt+B and screen readers) is "Browse"; the pointer over it says so too.
+    if (HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, dlg, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr)) {
+        TTTOOLINFOW ti{sizeof(ti)};
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = dlg;
+        ti.uId = UINT_PTR(browse);
+        ti.lpszText = const_cast<wchar_t*>(L"Choose a folder (Alt+B)");
+        SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&ti));
+    }
+    // The window fits round it: as wide as it was, as high as the row and the margins.
+    RECT win{};
+    GetWindowRect(dlg, &win);
+    SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, (win.bottom - win.top) - client.bottom + bottom + my,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
 
 std::wstring ComboText(HWND combo)
 {
@@ -2353,14 +2462,14 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             SelectObject(dc, old);
             ReleaseDC(combo, dc);
         }
-        RECT box{};
-        GetWindowRect(combo, &box);
-        const int pad = GetSystemMetrics(SM_CXVSCROLL) + 12;  // a long path is seen whole in the list
-        if (widest + pad > box.right - box.left) SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(std::min(widest + pad, 1200)), 0);
         SetWindowTextW(combo, ask.text.c_str());
         SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
         COMBOBOXINFO info{sizeof(info)};
         if (GetComboBoxInfo(combo, &info) && info.hwndItem) SHAutoComplete(info.hwndItem, SHACF_FILESYS_DIRS);
+        const int pad = GetSystemMetrics(SM_CXVSCROLL) + 12;  // a long path is seen whole in the list (never narrower than the box)
+        if (widest > 0) SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(std::min(widest + pad, 1200)), 0);
+        // Last: a combo box sets its height back from its font when it is moved or its list changes.
+        LayOutFolderDialog(dlg, *reinterpret_cast<FolderAsk*>(lp));
         RECT owner{}, me{};
         GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
         GetWindowRect(dlg, &me);
@@ -2486,7 +2595,10 @@ void App::SendCurrent(bool move, bool ask)
         a.here = here;
         a.recent = recent.folders;
         a.text = last;
-        if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), hwnd_, FolderProc, LPARAM(&a)) != IDOK) return;
+        const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), hwnd_, FolderProc, LPARAM(&a));
+        for (HICON i : a.icons)
+            if (i) DestroyIcon(i);
+        if (answer != IDOK) return;
         folder = ResolveFolder(a.text, here);
         if (folder.empty()) return;
         const DWORD attr = GetFileAttributesW(folder.c_str());

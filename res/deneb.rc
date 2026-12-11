@@ -15,17 +15,18 @@ BEGIN
 END
 
 // File > Move to (F7), Copy to (F8): kFolderDialog and its controls in src/app.cpp. The caption, the line above the
-// folder and the OK button's text are set there (Move / Copy).
-102 DIALOGEX 0, 0, 330, 66
+// folder, the icons and the OK button's text are set there (Move / Copy), and the controls laid out in pixels
+// (LayOutFolderDialog): the box, the folder button and OK as high as one another. Esc and the X cancel.
+102 DIALOGEX 0, 0, 320, 44
 STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Move to"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT "", 1003, 7, 7, 316, 9, SS_ENDELLIPSIS | SS_NOPREFIX
-    COMBOBOX 1002, 7, 19, 258, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON "&Browse ...", 1004, 271, 18, 52, 14
-    DEFPUSHBUTTON "Move", IDOK, 217, 45, 50, 14
-    PUSHBUTTON "Cancel", IDCANCEL, 273, 45, 50, 14
+    CONTROL "", 1005, "Static", SS_ICON, 7, 7, 20, 20
+    LTEXT "", 1003, 36, 7, 277, 9, SS_ENDELLIPSIS | SS_NOPREFIX
+    COMBOBOX 1002, 36, 20, 203, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Browse", 1004, 243, 20, 16, 14, BS_ICON
+    DEFPUSHBUTTON "Move", IDOK, 263, 20, 50, 14
 END
 
 VS_VERSION_INFO VERSIONINFO
