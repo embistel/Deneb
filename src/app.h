@@ -12,10 +12,14 @@
 
 #include <windows.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
+
+struct ITaskbarList3;
 
 namespace deneb {
 
@@ -52,6 +56,9 @@ struct ShotOptions {
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
     std::wstring saveAs;
+    // --save-shot-at F: with --save-as, the save in the background as Save makes it (its thread, its bar, Esc), the
+    // shot taken once it is F (0..1) of the way; the program ends when the save does.
+    double saveShotAt = -1;
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno: View > Colour map
@@ -144,13 +151,42 @@ private:
     // Save / Copy output with brightness / contrast baked in (the selection or the image), on the GPU.
     bool HasAdjustment() const;
     bool BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err);
+    ImagePtr AdjustedImage(const ImagePtr& raw, std::string& err);  // OutputImage, not turned
     ImagePtr OutputImage(const ImagePtr& raw, std::string& err);
-    // Writes it as PNG, TIFF or JPH; note tells what was applied and which encoder a .jph came from.
-    // A .jpg (type 4) is the lossless crop of a JPEG file (WriteJpegCrop).
+    // Save and Save as write in the background. PrepareOutput does on this thread what needs the renderer (the
+    // adjustments baked in and read back, a .jph encoded straight from the GPU's buffers) and leaves the rest
+    // (turning, encoding, writing) to job.work, which StartSave runs on a thread of its own while the window shows
+    // how far it is (ProgressNow). Until it is done (OnSaved) keys and buttons do nothing but Esc, which cancels it
+    // (SaveBlocks). PNG, TIFF or JPH; a .jpg (type 4) is the lossless crop of a JPEG file. Every file is written
+    // through a temporary one (WriteFileSafely): a cancel or a failure leaves the file as it was.
+    using SaveWork = std::function<bool(Progress& progress, std::string& err, std::wstring& note)>;
+    struct SaveJob {
+        std::wstring path, name;  // the file written
+        SaveWork work;            // note: what was applied, which encoder a .jph came from
+        Progress progress;
+        std::thread thread;
+        bool ok = false;
+        std::string err;
+        std::wstring note;
+        bool over = false;        // over the file on screen ...
+        bool reload = false;      // ... which is read again: a crop, an adjustment, a turn is in it now
+        bool dropAdjust = false;  // ... and its adjustment and turn stop being applied once it is back (savedOver_)
+        double started = 0;
+    };
+    bool PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err);
+    void FinishOutput(const SaveJob& job);  // the file written: the image on screen read again, or ...
+    void StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw);
+    void OnSaved();
+    bool SaveBlocks(UINT msg, WPARAM wp, LPARAM lp);
+    // The same, all of it on this thread (the shot's --save-as).
     bool WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note);
+    // The bar at the bottom of the window (and on the taskbar button): a save, or the file on screen being read and
+    // decoded, once that has taken 300 ms. 0: nothing under way; 1: something, nothing to show yet; 2: text and bar.
+    int ProgressNow(std::wstring& text, double& at, double& upTo, bool& known);
+    void DrawProgress();
+    void TaskbarProgress(int state, double at);  // state: TBPF_*
     // The file on screen is a lossy JPEG decoded from its DCT blocks: a crop of it can be saved with no re-encoding.
     bool JpegCropPossible() const;
-    bool WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::string& err, std::wstring& note);
     void CopySelection();
     void CropToSelection();
     void UndoCrop();
@@ -391,6 +427,13 @@ private:
     const Image* gdiOrientedFrom_ = nullptr;
     int gdiOrientedAs_ = 1;
     BakedImage baked_;             // the last image baked in for Save / Copy (its GPU buffers are reused)
+    std::unique_ptr<SaveJob> save_;  // the save being written (null: none)
+    bool closeAfterSave_ = false;  // the window was closed while it was
+    bool shotTaken_ = false;       // --save-shot-at: the shot is out, the save goes on
+    bool progressTimer_ = false;   // TIMER_PROGRESS is on: something is under way (ProgressNow)
+    ITaskbarList3* taskbar_ = nullptr;
+    int taskbarState_ = 0;         // TBPF_* on the taskbar button
+    double taskbarAt_ = -1;
 
     std::wstring toast_;
     double toastUntil_ = 0;

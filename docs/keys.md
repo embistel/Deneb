@@ -43,7 +43,7 @@
 | Delete | Move the file to the Recycle Bin and show the next one. Asks first; tick "Don't ask me again" to stop asking (Config > Ask before deleting turns it back on). |
 | I / Tab / F1 or `/` | Info panel / status panel at the bottom (remembered) / help |
 | F11, Enter, double-click | Full screen |
-| Esc | Close the help → close the adjust or measure panel → clear the ROI → leave full screen → quit |
+| Esc | Cancel a save under way (the file stays as it was) → close the help → close the adjust or measure panel → clear the ROI → leave full screen → quit |
 | Ctrl+W | Close the window (quit) |
 | Alt+Space, title-bar icon | Window menu: File (load, reload, rename, save, save as), View (fit, reset zoom, 100%, full screen, rotate, flip, and the Colour map submenu: gray / viridis / inferno, display colour map: the bar and the clipping warning), Adjust (the five panels, auto colour, clear adjustments, view adjust tools: the icon bar on or off, measure icons included), Measure (horizontal profile, vertical profile, region statistics), Config (zoom filter, wheel zoom step, pixel grid, pixel values, info panel, status panel, background, GPU codec, ask before deleting), help, About. Every item shows its key, and the keys can be changed (see Customizing keys below). |
 

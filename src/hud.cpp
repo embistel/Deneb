@@ -236,6 +236,45 @@ void Hud::Toast(const std::wstring& text, float alpha)
     dc_->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(), brush_.Get());
 }
 
+void Hud::ProgressBar(const std::wstring& text, double at, double upTo, bool known, double seconds, float bottom)
+{
+    const float vw = float(renderer_->Width()), s = scale_;
+    const float w = std::round(std::min(480 * s, vw - 24 * s)), pad = 12 * s, barH = 6 * s, gap = 9 * s;
+    if (w < 120 * s) return;
+    ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), ui_.Get(), w - 2 * pad, 200 * s, &layout))) return;
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);  // one line, cut with an ellipsis when it is too long
+    ComPtr<IDWriteInlineObject> ellipsis;
+    if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(ui_.Get(), &ellipsis))) {
+        const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        layout->SetTrimming(&trim, ellipsis.Get());
+    }
+    DWRITE_TEXT_METRICS m{};
+    layout->GetMetrics(&m);
+    const float h = pad + m.height + gap + barH + pad;
+    const float x0 = std::round((vw - w) * 0.5f), y1 = std::round(bottom - 14 * s), y0 = y1 - h;
+    SetBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.88f));
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, y0, x0 + w, y1), 8 * s, 8 * s), brush_.Get());
+    SetBrush(D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f));
+    dc_->DrawTextLayout(D2D1::Point2F(x0 + pad, y0 + pad), layout.Get(), brush_.Get());
+    const float bx0 = x0 + pad, bx1 = x0 + w - pad, by1 = y1 - pad, by0 = by1 - barH, r = barH * 0.5f;
+    const auto X = [&](double f) { return bx0 + float(std::clamp(f, 0.0, 1.0)) * (bx1 - bx0); };
+    const auto bar = [&](float a, float b) { dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(a, by0, std::max(b, a + barH), by1), r, r), brush_.Get()); };
+    SetBrush(D2D1::ColorF(1, 1, 1, 0.16f));
+    bar(bx0, bx1);
+    SetBrush(D2D1::ColorF(0.33f, 0.64f, 1.0f, 1.0f));
+    if (at > 0.002) bar(bx0, X(at));
+    if (!known) {  // a segment of a third of [at, upTo), eased to and fro across it
+        const double span = std::max(0.03, upTo - at), seg = span / 3;
+        const double t = std::fmod(seconds / 1.4, 2.0), u = t < 1 ? t : 2 - t, e = u * u * (3 - 2 * u);
+        const double a = at + (span - seg) * e;
+        SetBrush(D2D1::ColorF(0.33f, 0.64f, 1.0f, 0.7f));
+        bar(X(a), X(a + seg));
+    }
+}
+
 void Hud::Ink(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
               DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour)
 {
@@ -845,30 +884,58 @@ void Hud::Profile(const ProfileView& v)
     // The title and the statistics: beside the graph toward the window's middle, at its start.
     const std::wstring text = v.table.empty() ? v.title : v.title + L"\n" + v.table;
     const D2D1_SIZE_F size = TextSize(text, mono_.Get());
+    // Text is kept inside the window: a box that would cross an edge is moved in, over the graph if it must.
+    const float edge = 2 * s;
+    const auto inside = [&](float at, float extent, float limit) { return std::max(edge, std::min(at, limit - edge - extent)); };
     D2D1_RECT_F box;
     if (!v.vertical) {
         const bool atBottom = (b.top + b.bottom) * 0.5f > vh * 0.5f;
-        const float top = atBottom ? b.top - gap - size.height : b.bottom + gap;
-        box = D2D1::RectF(b.left, top, b.left + size.width + 4 * s, top + size.height + 2 * s);
+        const float top = inside(atBottom ? b.top - gap - size.height : b.bottom + gap, size.height + 2 * s, vh);
+        const float left = inside(b.left, size.width + 4 * s, vw);
+        box = D2D1::RectF(left, top, left + size.width + 4 * s, top + size.height + 2 * s);
     } else {
         const bool atRight = (b.left + b.right) * 0.5f > vw * 0.5f;
-        const float left = atRight ? b.left - gap - size.width - 4 * s : b.right + gap;
+        const float left = inside(atRight ? b.left - gap - size.width - 4 * s : b.right + gap, size.width + 4 * s, vw);
         box = D2D1::RectF(left, b.top, left + size.width + 4 * s, b.top + size.height + 2 * s);
     }
-    // The readout: in the graph by the pointer's line, on the side that has room.
+    // The readout: in the graph by the pointer's line, on the side that has room; on one line when it fits there, else
+    // the pixel and each value on a line of their own. Whatever the graph's size, it stays in the window whole.
     D2D1_RECT_F readout{};
     DWRITE_TEXT_ALIGNMENT readoutAlign = DWRITE_TEXT_ALIGNMENT_LEADING;
+    std::wstring readoutText = v.readout;
     if (v.cursor && !v.readout.empty()) {
-        const float w = TextSize(v.readout, mono_.Get()).width + 4 * s;
+        const float lo = std::max(b.left, 0.0f) + edge, hi = std::min(b.right, vw) - edge;  // across the graph, in the window
+        D2D1_SIZE_F one = TextSize(v.readout, mono_.Get());
+        one.width += 4 * s;
+        D2D1_SIZE_F stacked = v.readoutStacked.empty() ? one : TextSize(v.readoutStacked, mono_.Get());
+        if (!v.readoutStacked.empty()) stacked.width += 4 * s;
         if (!v.vertical) {
-            const bool right = v.cursorAt + gap + w <= b.right;
-            readout = right ? D2D1::RectF(v.cursorAt + gap, b.top + 2 * s, v.cursorAt + gap + w, b.top + 2 * s + textH)
-                            : D2D1::RectF(v.cursorAt - gap - w, b.top + 2 * s, v.cursorAt - gap, b.top + 2 * s + textH);
-            if (!right) readoutAlign = DWRITE_TEXT_ALIGNMENT_TRAILING;
+            const auto fits = [&](float w) { return v.cursorAt + gap + w <= hi || v.cursorAt - gap - w >= lo; };
+            const bool single = fits(one.width) || v.readoutStacked.empty();
+            const D2D1_SIZE_F sz = single ? one : stacked;
+            if (!single) readoutText = v.readoutStacked;
+            float left;
+            if (v.cursorAt + gap + sz.width <= hi) {
+                left = v.cursorAt + gap;
+            } else if (v.cursorAt - gap - sz.width >= lo) {
+                left = v.cursorAt - gap - sz.width;
+                readoutAlign = DWRITE_TEXT_ALIGNMENT_TRAILING;
+            } else {  // no room on either side: as near the line as the window lets it be
+                left = inside(v.cursorAt + gap, sz.width, vw);
+            }
+            const float top = inside(b.top + 2 * s, sz.height, vh);
+            readout = D2D1::RectF(left, top, left + sz.width, top + sz.height);
         } else {
-            const bool above = v.cursorAt - 2 * s - textH >= b.top;
-            const float top = above ? v.cursorAt - 2 * s - textH : v.cursorAt + 2 * s;
-            readout = D2D1::RectF(b.left + 4 * s, top, std::max(b.right, b.left + 4 * s + w), top + textH);
+            const bool single = one.width <= hi - lo || v.readoutStacked.empty();
+            const D2D1_SIZE_F sz = single ? one : stacked;
+            if (!single) readoutText = v.readoutStacked;
+            // Wider than the graph: it reaches over the image, away from the window's edge the graph is at.
+            const bool atRight = (b.left + b.right) * 0.5f > vw * 0.5f;
+            const float left = inside(sz.width <= hi - lo || !atRight ? lo : hi - sz.width, sz.width, vw);
+            const bool above = v.cursorAt - 2 * s - sz.height >= b.top;
+            const float top = inside(above ? v.cursorAt - 2 * s - sz.height : v.cursorAt + 2 * s, sz.height, vh);
+            readout = D2D1::RectF(left, top, left + sz.width, top + sz.height);
+            if (!single && atRight && sz.width > hi - lo) readoutAlign = DWRITE_TEXT_ALIGNMENT_TRAILING;
         }
     }
     // A graph of many values over a busy image: a faint shade under it (the adjust panels have none).
@@ -922,7 +989,7 @@ void Hud::Profile(const ProfileView& v)
                 Pen(v.ink[p], 1.2f);
                 Disc(v.dots[p], 3.0f * s, 3.0f * s);
             }
-            Text(v.readout, mono_.Get(), readout, readoutAlign, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+            Text(readoutText, mono_.Get(), readout, readoutAlign, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
         }
         Text(text, mono_.Get(), box, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
     });

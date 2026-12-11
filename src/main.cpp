@@ -163,6 +163,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--roi-adjust") { shot.roiAdjusts.push_back(next()); continue; }
         if (a == L"--roi-curve") { shot.roiCurves.push_back(next()); continue; }
         if (a == L"--save-as") { shot.saveAs = next(); continue; }
+        if (a == L"--save-shot-at") { shot.saveShotAt = _wtof(next().c_str()); continue; }
         if (a == L"--page") { shot.page = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--orient") { shot.orient = _wtoi(next().c_str()); continue; }
         if (a == L"--colormap") {

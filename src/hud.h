@@ -29,6 +29,10 @@ public:
     D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono);
     void CenterMessage(const std::wstring& text, bool error);
     void Toast(const std::wstring& text, float alpha);
+    // Work that takes a while (a save, a large file being read): its text over a bar, in a box centred above bottom.
+    // The bar is filled to at; known false: the work is somewhere in [at, upTo), which a short segment sweeps to and
+    // fro (seconds: any clock, in seconds).
+    void ProgressBar(const std::wstring& text, double at, double upTo, bool known, double seconds, float bottom);
     void Selection(float x0, float y0, float x1, float y1, const std::wstring& label);
     // The square of B (brightness / contrast) and H (highlights / shadows): a thin white square (App::ToolControlRect).
     // Its bottom edge is the X ruler (xTag: C or Hi), its left edge the Y ruler (yTag: B or Sh), 0 at the centre and
@@ -90,7 +94,8 @@ public:
         bool cursor = false;                // the pointer's place along the line, the values there
         float cursorAt = 0;
         D2D1_POINT_2F dots[4]{};
-        std::wstring readout;
+        std::wstring readout;               // one line: the pixel, then the values
+        std::wstring readoutStacked;        // the same, the pixel and each value on a line of its own (no room for one)
     };
     void Profile(const ProfileView& v);
     // N: the histogram in its box (a line a plane; one plane alone filled under), the values of its ends under it,

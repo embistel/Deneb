@@ -122,10 +122,13 @@ void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // cod
 // PNG with cICP when the image has CICP colour (primaries and transfer given; HDR and other tagged images with
 // fewer than 16 bits are then scaled to the full 16-bit range, as the PNG and CICP specifications read samples,
 // and get no sBIT, unless a sample is already above those bits), and with meta's ICC profile (iCCP) and EXIF (eXIf) when given and they fit the image.
-bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta = nullptr);
+// progress (Png, Tiff, Jph): the rows encoded, as done of the stage the caller started; a cancel stops it (false,
+// err "cancelled").
+bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta = nullptr, Progress* progress = nullptr);
 // TIFF with meta's ICC profile when given and it fits the image (TIFF has no CICP tag).
-bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta = nullptr);
-bool EncodeJph(const Image& img, Buffer& out, std::string& err);  // lossless HTJ2K (OpenJPH)
+bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta = nullptr,
+                Progress* progress = nullptr);
+bool EncodeJph(const Image& img, Buffer& out, std::string& err, Progress* progress = nullptr);  // lossless HTJ2K (OpenJPH)
 // A .jph file around a raw J2K codestream: signature, ftyp 'jph ', jp2h (ihdr + colr), jp2c. Every Deneb .jph
 // writer (OpenJPH and nvJPEG2000 alike) wraps its codestream here.
 void WrapJphBoxes(Buffer& out, uint32_t width, uint32_t height, uint32_t components, uint32_t precision,
@@ -139,14 +142,17 @@ struct JpegCropInfo {
     bool grown = false;           // larger than the region asked for
     bool whole = false;           // the whole image: the file was copied as it is
 };
-// The JPEG of a file as Deneb opens it: the file itself, or what a .gz / .zst holds.
-bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err);
+// The JPEG of a file as Deneb opens it: the file itself, or what a .gz / .zst holds. progress: the bytes read.
+bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Progress* progress = nullptr);
 // A crop of a lossy JPEG made from its DCT coefficients, with no decoding or re-encoding (as jpegtran -crop); every
 // marker kept. x, y, w, h are pixels of the image as DecodeJpeg returns it (EXIF orientation applied); the crop
 // keeps the orientation tag. Its edges move out to the 8/16-px block grid where they must: see kept.
 // orient: an orientation (EXIF-style 1..8) to show the crop in on top of the file's own, written into its EXIF
 // orientation tag (an APP1 "Exif" segment is added when the file has none): the blocks themselves stay as they are.
+// A single Huffman-coded scan (baseline) is cut on every thread (jpegcrop.cpp says how), anything else by TurboJPEG
+// on one. progress: the stage the caller started is the crop's (rows done, when that is known); cancelled: false
+// with err "cancelled".
 bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, uint32_t w, uint32_t h, Buffer& out,
-                      JpegCropInfo& kept, std::string& err, int orient = 1);
+                      JpegCropInfo& kept, std::string& err, int orient = 1, Progress* progress = nullptr);
 
 } // namespace deneb

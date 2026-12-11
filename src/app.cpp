@@ -31,9 +31,11 @@ constexpr UINT WM_APP_DIRLIST = WM_APP + 2;
 constexpr UINT WM_APP_DEVICE = WM_APP + 3;
 constexpr UINT WM_APP_ANIM_TICK = WM_APP + 4;   // FrameClock: next frame due (wParam = playback token)
 constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 5;  // Player: frame ready / first delay known (wParam = token)
+constexpr UINT WM_APP_SAVED = WM_APP + 6;       // a save's thread is done (App::OnSaved)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
+constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is under way, for its bar (App::DrawProgress)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = L"DenebViewer";
 const wchar_t* kSurfaceClassName = L"DenebSurface";
@@ -1539,7 +1541,7 @@ void App::UndoCrop()
 // other pages would be lost), a format Deneb does not write, a JPEG that cannot stay its own blocks.
 void App::Save()
 {
-    if (!SelectionImage()) return;
+    if (save_ || !SelectionImage()) return;
     const bool adjusted = HasAdjustment(), turned = view_.orientation != 1;
     if (hasRoi_ || (!original_ && !adjusted && !turned)) { SaveAs(); return; }
     const std::wstring ext = ExtensionOf(currentPath_), name = FileNameOf(currentPath_);
@@ -1575,17 +1577,13 @@ void App::Save()
     if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, nullptr))) return;
     if (button == kSaveAs) { SaveAs(); return; }
     if (button != kSave) return;
-    std::string err;
-    std::wstring note;
-    const bool ok = WriteOutput(currentPath_, 1, image_, err, note);
-    Log("save over %s: %s", WideToUtf8(name).c_str(), ok ? "ok" : err.c_str());
-    Toast(ok ? L"Saved " + name + note : L"Save failed: " + W(err), ok ? 2800 : 4000);
+    StartSave(currentPath_, 1, image_);
 }
 
 void App::SaveAs()
 {
     ImagePtr img = SelectionImage();
-    if (!img) return;
+    if (save_ || !img) return;
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
     IFileSaveDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
@@ -1622,12 +1620,9 @@ void App::SaveAs()
         UINT typeIndex = 1;
         dlg->GetFileTypeIndex(&typeIndex);
         if (SUCCEEDED(dlg->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &out))) {
-            std::wstring path = out;
+            const std::wstring path = out;
             CoTaskMemFree(out);
-            std::string err;
-            std::wstring note;
-            const bool ok = WriteOutput(path, typeIndex, img, err, note);
-            Toast(ok ? L"Saved " + FileNameOf(path) + note : L"Save failed: " + W(err), ok ? 2800 : 4000);
+            StartSave(path, typeIndex, img);
         }
         if (item) item->Release();
     }
@@ -1650,25 +1645,47 @@ bool App::BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err
                        SourceHeight(), x, y, raw->width, raw->height, baked, err);
 }
 
+// raw (SelectionImage(): the selection, or the whole image) with the file's adjustments baked in on the GPU and read
+// back; raw itself when it has none. Nullptr with err.
+ImagePtr App::AdjustedImage(const ImagePtr& raw, std::string& err)
+{
+    if (!HasAdjustment()) return raw;
+    if (!BakeForOutput(raw, baked_, err)) return nullptr;
+    return BakedHostImage(swapReady_ ? &renderer_ : nullptr, baked_, *raw, err);
+}
+
 // What Save and Copy write out: the pixels of raw as displayed, brightness / contrast included (raw itself
 // when there are none). Nullptr with err.
 ImagePtr App::OutputImage(const ImagePtr& raw, std::string& err)
 {
-    ImagePtr out = raw;
-    if (HasAdjustment()) {
-        if (!BakeForOutput(raw, baked_, err)) return nullptr;
-        if (!(out = BakedHostImage(swapReady_ ? &renderer_ : nullptr, baked_, *raw, err))) return nullptr;
-    }
+    ImagePtr out = AdjustedImage(raw, err);
     // Turned / flipped as shown: the pixels themselves, in a copy (the image on screen stays as the file has it).
-    if (view_.orientation != 1) out = OrientedImage(*out, view_.orientation);
+    if (out && view_.orientation != 1) out = OrientedImage(*out, view_.orientation);
     return out;
 }
 
-bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note)
+namespace {
+// data into path, through a temporary file (WriteFileSafely), as progress's stage "Writing" from `from` to the end.
+bool WriteSafely(const std::wstring& path, const Buffer& data, double from, Progress& progress, std::string& err)
 {
-    note.clear();
+    progress.Stage(L"Writing", from, 1);
+    return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err, &progress); });
+}
+
+// img turned as shown (orient), as progress's stage "Turning" (the first 5 % of the bar); from: where the next begins.
+ImagePtr Turned(const ImagePtr& img, int orient, Progress& progress, double& from)
+{
+    from = 0;
+    if (orient == 1) return img;
+    progress.Stage(L"Turning", 0, 0.05);
+    from = 0.05;
+    return OrientedImage(*img, orient);
+}
+}
+
+bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err)
+{
     if (MultiPage() && _wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
-        // Checked before anything is written: the TIFF encoder writes straight into the file.
         err = Format("this file has %u pages, and saving over it would keep only this one: save it under another name", pageCount_);
         return false;
     }
@@ -1681,67 +1698,279 @@ bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& 
     const bool adjusted = HasAdjustment();
     const int orient = view_.orientation;
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
-    bool ok = false;
-    Buffer data;
+    job.path = path;
+    job.name = FileNameOf(path);
+    job.over = _wcsicmp(path.c_str(), currentPath_.c_str()) == 0;
+    // A crop is read again too: on screen it would stay one, to be undone into pixels the file no longer has.
+    job.reload = job.over && (adjusted || jpeg || orient != 1 || original_);
+    job.dropAdjust = job.over && (adjusted || orient != 1);
+    const std::wstring turned = orient != 1 ? L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown" : std::wstring();
+
     if (jpeg) {
-        ok = WriteJpegCrop(path, raw, err, note);
-    } else if (jph) {
-        std::string via;
+        if (!JpegCropPossible()) {
+            err = "only a lossy JPEG is saved as JPEG, as a lossless crop of its blocks (Deneb does not re-encode): choose PNG, TIFF or JPH";
+            return false;
+        }
+        if (adjusted) {
+            err = "a lossless JPEG crop cannot hold brightness / contrast or colour: save as PNG, TIFF or JPH, or undo them";
+            return false;
+        }
+        // The region in pixels of the uncropped file as shown, which is what DecodeJpeg returned; the turn goes into
+        // the EXIF orientation tag (the blocks stay as they are).
+        const uint32_t x = uint32_t(cropX_ + (hasRoi_ ? std::max(0, roiX0_) : 0));
+        const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
+        const uint32_t w = raw->width, h = raw->height;
+        const std::wstring file = ShownFile();
+        job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+            Buffer src, out;
+            JpegCropInfo kept;
+            progress.Stage(L"Reading", 0, 0.15);
+            if (!ReadJpegFile(file, src, err, &progress)) return false;
+            progress.Stage(L"Cropping", 0.15, 0.8);
+            if (!CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err, orient, &progress)) return false;
+            src.Clear();
+            if (!WriteSafely(path, out, 0.8, progress, err)) return false;
+            note = kept.whole ? (orient == 1 ? L"  \u00B7  the JPEG as it is" : L"  \u00B7  the JPEG's own blocks") : L"  \u00B7  lossless JPEG crop";
+            if (orient != 1) note += L", " + std::wstring(OrientationText(orient)) + L" by its EXIF orientation";
+            if (kept.grown)
+                note += L", widened to its " + std::to_wstring(kept.mcuW) + L"\u00D7" + std::to_wstring(kept.mcuH) + L" px blocks: " +
+                        std::to_wstring(kept.w) + L"\u00D7" + std::to_wstring(kept.h) + L" at (" + std::to_wstring(kept.x) + L", " +
+                        std::to_wstring(kept.y) + L")";
+            return true;
+        };
+        return true;
+    }
+
+    if (jph) {
         // Encoding .jph on the GPU needs nvJPEG2000 up. It starts with the first JPEG 2000 file; with the GPU
         // codec on, saving one is as good a moment (never when the codec is off: CUDA then never starts).
         if (settings_.gpuDecode && swapReady_) {
             nvj2k::StartInit();
             nvj2k::WaitReady(3000);
         }
+        const auto data = std::make_shared<Buffer>();
+        ImagePtr host;
+        std::string via;
         if (adjusted && orient == 1) {
-            ok = BakeForOutput(raw, baked_, err) && EncodeBakedJph(renderer, baked_, *raw, data, err, via);
-            if (ok) note = L"  \u00B7  adjustments applied, " + W(via);
-        } else {
-            // Turned: the pixels on the CPU (adjusted ones read back), then encoded as a plain image.
-            const ImagePtr out = orient != 1 ? OutputImage(raw, err) : raw;
-            ok = out != nullptr;
-            if (ok) {
-                baked_.image = out;
-                baked_.onGpu = false;
-                baked_.planes.count = 0;
-                ok = EncodeBakedJph(renderer, baked_, *out, data, err, via);
+            // Baked on the GPU, and encoded there too when nvJPEG2000 takes its buffers: then only the writing is left.
+            if (!BakeForOutput(raw, baked_, err) || !EncodeBakedJphOnGpu(renderer, baked_, *raw, *data, host, err, via)) return false;
+        } else if (!(host = AdjustedImage(raw, err))) {  // turned: the pixels (adjusted ones read back), turned on the CPU
+            return false;
+        }
+        job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+            std::string v = via;
+            double from = 0;
+            if (host) {
+                const ImagePtr img = Turned(host, orient, progress, from);
+                progress.Stage(L"Encoding", from, 0.9);
+                if (!EncodeHostJph(*img, *data, err, v, &progress)) return false;
+                from = 0.9;
             }
-            if (ok && adjusted) note = L"  \u00B7  adjustments applied, " + W(via);
-        }
-        if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
-    } else {
-        // The file's ICC profile and EXIF (read from its headers now, before anything is written over it); the
-        // image's CICP colour comes with it. JPH carries none of these.
-        SourceMeta meta;
-        ReadSourceMeta(ShownFile(), meta, ShownPage());
-        ImagePtr out = raw;
-        if (!(out = OutputImage(raw, err))) ok = false;
-        else if (tiff) ok = EncodeTiff(*out, path, err, &meta);
-        else {
-            ok = EncodePng(*out, data, err, &meta);
-            if (ok) ok = WriteWholeFile(path, data.data(), data.size(), err);
-        }
-        if (ok && adjusted) note = L"  \u00B7  adjustments applied";
+            if (!WriteSafely(path, *data, from, progress, err)) return false;
+            if (adjusted) note = L"  \u00B7  adjustments applied, " + W(v);
+            note += turned;
+            return true;
+        };
+        return true;
     }
-    if (!ok) return false;
-    if (orient != 1 && !jpeg) note += L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown";
-    if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
-        // A crop is read again too: on screen it would stay one, to be undone into pixels the file no longer has.
-        if (adjusted || jpeg || orient != 1 || original_) {
+
+    // PNG, TIFF: with the file's ICC profile and EXIF (read from its headers on the save's thread, before the file is
+    // replaced); the image's CICP colour comes with it.
+    const ImagePtr host = AdjustedImage(raw, err);
+    if (!host) return false;
+    const std::wstring file = ShownFile();
+    const uint32_t page = ShownPage();
+    job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+        SourceMeta meta;
+        ReadSourceMeta(file, meta, page);
+        double from = 0;
+        const ImagePtr img = Turned(host, orient, progress, from);
+        bool ok = false;
+        if (tiff) {
+            ok = WriteFileSafely(path, err, [&](const std::wstring& tmp) {
+                progress.Stage(L"Encoding", from, 1);
+                return EncodeTiff(*img, tmp, err, &meta, &progress);
+            });
+        } else {
+            Buffer data;
+            progress.Stage(L"Encoding", from, 0.93);
+            ok = EncodePng(*img, data, err, &meta, &progress) && WriteSafely(path, data, 0.93, progress, err);
+        }
+        if (!ok) return false;
+        if (adjusted) note = L"  \u00B7  adjustments applied";
+        note += turned;
+        return true;
+    };
+    return true;
+}
+
+void App::FinishOutput(const SaveJob& job)
+{
+    if (job.over) {
+        if (job.reload) {
             // The adjustment (or the crop, the turn) is in the file now. Read it again; an adjustment or a turn stops
             // being applied the moment the new image is on screen. Until then the old one stays as it was, so nothing
             // flickers.
-            if (adjusted || orient != 1) savedOver_ = path;
+            if (job.dropAdjust) savedOver_ = currentPath_;
             StopAnimation();
             loader_.Evict(currentPath_);
             shown_.reset();
             loader_.Request({currentPath_});
         }
     } else {
-        adjusts_.erase(ToLower(path));  // another file that had been adjusted (or turned) earlier in this session
-        orients_.erase(ToLower(path));
+        adjusts_.erase(ToLower(job.path));  // another file that had been adjusted (or turned) earlier in this session
+        orients_.erase(ToLower(job.path));
+        loader_.Evict(job.path);            // ... or decoded before (a neighbour): read again when it is wanted
     }
+}
+
+bool App::WriteOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, std::string& err, std::wstring& note)
+{
+    SaveJob job;
+    note.clear();
+    if (!PrepareOutput(path, typeIndex, raw, job, err) || !job.work(job.progress, err, note)) return false;
+    FinishOutput(job);
     return true;
+}
+
+void App::StartSave(const std::wstring& path, UINT typeIndex, const ImagePtr& raw)
+{
+    if (save_) return;
+    save_ = std::make_unique<SaveJob>();
+    save_->name = FileNameOf(path);
+    save_->started = NowMs();
+    save_->progress.Stage(L"Preparing", 0, 0.03);
+    // The bar is up before this thread's part (adjustments baked in, read back). (A shot starts it in a frame.)
+    if (swapReady_ && hud_.Ready() && shot_.out.empty()) Render();
+    std::string err;
+    if (!PrepareOutput(path, typeIndex, raw, *save_, err)) {
+        Log("save %s: %s", WideToUtf8(path).c_str(), err.c_str());
+        save_.reset();
+        Toast(L"Save failed: " + W(err), 4000);
+        Invalidate();
+        return;
+    }
+    SaveJob* job = save_.get();
+    const HWND hwnd = hwnd_;
+    job->thread = std::thread([job, hwnd] {
+        job->ok = job->work(job->progress, job->err, job->note);
+        PostMessageW(hwnd, WM_APP_SAVED, 0, 0);
+    });
+    Invalidate();
+}
+
+void App::OnSaved()
+{
+    if (!save_) return;
+    const std::unique_ptr<SaveJob> job = std::move(save_);
+    job->thread.join();
+    Log("save %s%s: %s in %.0f ms", job->over ? "over " : "", WideToUtf8(job->path).c_str(), job->ok ? "ok" : job->err.c_str(),
+        NowMs() - job->started);
+    if (job->ok) {
+        FinishOutput(*job);
+        Toast(L"Saved " + job->name + job->note, 2800);
+    } else if (job->err == "cancelled") {
+        Toast(L"Save cancelled: nothing was written", 2500);
+    } else {
+        Toast(L"Save failed: " + W(job->err), 4000);
+    }
+    Invalidate();
+    if (closeAfterSave_) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+}
+
+// While a save is being written, Esc cancels it and closing the window waits for it (WM_CLOSE); the window moves,
+// sizes and paints. Every other key or button only says so: nothing on screen changes under the save.
+bool App::SaveBlocks(UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (!save_) return false;
+    switch (msg) {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (wp == VK_ESCAPE) {
+            if (!save_->progress.Cancelled()) Log("save cancelled");
+            save_->progress.Cancel();
+            Invalidate();
+            return true;
+        }
+        if (msg == WM_SYSKEYDOWN && wp == VK_F4) return false;  // Alt+F4: closes once the save is done
+        if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU || (lp & 0x40000000)) return true;
+        break;
+    case WM_DROPFILES:
+        DragFinish(reinterpret_cast<HDROP>(wp));
+        break;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) >= 0xF000) return false;  // SC_*: the window moved, sized, closed, ...
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_XBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_MOUSEWHEEL:
+        break;
+    default:
+        return false;
+    }
+    Toast(L"Saving " + save_->name + L"\u2026  Esc cancels", 1500);
+    return true;
+}
+
+int App::ProgressNow(std::wstring& text, double& at, double& upTo, bool& known)
+{
+    const auto stage = [&](const wchar_t* label) {
+        return std::wstring(label ? label : L"") + (known ? L" " + std::to_wstring(int(at * 100)) + L"%" : L"\u2026");
+    };
+    if (save_) {
+        save_->progress.Read(at, upTo, known);
+        text = L"Saving " + save_->name + L"  \u00B7  " +
+               (save_->progress.Cancelled() ? std::wstring(L"cancelling\u2026") : stage(save_->progress.Label()) + L"  \u00B7  Esc cancels");
+        return 2;
+    }
+    if (currentPath_.empty()) return 0;
+    const std::wstring want = CurrentSource();
+    if (shown_ && shown_->path == want && shown_->done && !shownIsPreview_) return 0;  // on screen, or why it cannot be
+    const wchar_t* label = nullptr;
+    double ms = 0;
+    if (!loader_.LoadProgress(want, at, upTo, known, label, ms) || ms < 300) return 1;
+    text = L"Loading " + FileNameOf(currentPath_) + L"  \u00B7  " + stage(label);
+    return 2;
+}
+
+void App::DrawProgress()
+{
+    std::wstring text;
+    double at = 0, upTo = 0;
+    bool known = false;
+    const int state = ProgressNow(text, at, upTo, known);
+    if (state && !progressTimer_) {  // frames go on coming while it is under way, for the bar to move
+        SetTimer(hwnd_, TIMER_PROGRESS, 50, nullptr);
+        progressTimer_ = true;
+    }
+    if (state == 2) {
+        hud_.ProgressBar(text, at, upTo, known, NowMs() / 1000.0, float(clientH_) - (showStatus_ ? hud_.StatusBarHeight() : 0.0f));
+        TaskbarProgress(save_ && save_->progress.Cancelled() ? TBPF_PAUSED : known || at > 0 ? TBPF_NORMAL : TBPF_INDETERMINATE, at);
+    } else {
+        TaskbarProgress(TBPF_NOPROGRESS, 0);
+    }
+}
+
+void App::TaskbarProgress(int state, double at)
+{
+    if (state == taskbarState_ && (state == TBPF_NOPROGRESS || state == TBPF_INDETERMINATE || std::abs(at - taskbarAt_) < 0.004)) return;
+    if (!taskbar_) {
+        if (state == TBPF_NOPROGRESS) return;
+        if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar_))) || FAILED(taskbar_->HrInit())) {
+            if (taskbar_) taskbar_->Release();
+            taskbar_ = nullptr;
+            taskbarState_ = state;  // not again until it changes
+            return;
+        }
+    }
+    taskbar_->SetProgressState(hwnd_, TBPFLAG(state));
+    if (state == TBPF_NORMAL || state == TBPF_PAUSED) taskbar_->SetProgressValue(hwnd_, ULONGLONG(std::clamp(at, 0.0, 1.0) * 1000), 1000);
+    taskbarState_ = state;
+    taskbarAt_ = at;
 }
 
 bool App::JpegCropPossible() const
@@ -1750,49 +1979,6 @@ bool App::JpegCropPossible() const
     const Image* src = original_ ? original_.get() : image_.get();
     return src && !src->IsPreview() && src->decoder.rfind("libjpeg-turbo", 0) == 0 &&
            src->format.rfind("JPEG", 0) == 0 && src->format.find("lossless") == std::string::npos;
-}
-
-bool App::WriteJpegCrop(const std::wstring& path, const ImagePtr& raw, std::string& err, std::wstring& note)
-{
-    if (!JpegCropPossible()) {
-        err = "only a lossy JPEG is saved as JPEG, as a lossless crop of its blocks (Deneb does not re-encode): choose PNG, TIFF or JPH";
-        return false;
-    }
-    if (HasAdjustment()) {
-        err = "a lossless JPEG crop cannot hold brightness / contrast or colour: save as PNG, TIFF or JPH, or undo them";
-        return false;
-    }
-    // The region in pixels of the uncropped file as shown, which is what DecodeJpeg returned.
-    const uint32_t x = uint32_t(cropX_ + (hasRoi_ ? std::max(0, roiX0_) : 0));
-    const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
-    Buffer src, out;
-    JpegCropInfo kept;
-    const int orient = view_.orientation;  // into the EXIF orientation tag: the blocks stay as they are
-    if (!ReadJpegFile(ShownFile(), src, err) ||
-        !CropJpegLossless(src.data(), src.size(), x, y, raw->width, raw->height, out, kept, err, orient))
-        return false;
-    // Through a temporary file, so saving over the source JPEG never leaves it half written. A file that is there
-    // is replaced with ReplaceFile, which keeps its creation time, attributes and security.
-    const std::wstring tmp = path + L".deneb-tmp";
-    if (!WriteWholeFile(tmp, out.data(), out.size(), err)) {
-        DeleteFileW(tmp.c_str());
-        return false;
-    }
-    const bool exists = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
-    if (exists ? !ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS,
-                               nullptr, nullptr)
-               : !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
-        err = Format("cannot replace the file (error %lu)", GetLastError());
-        DeleteFileW(tmp.c_str());
-        return false;
-    }
-    note = kept.whole ? (orient == 1 ? L"  ·  the JPEG as it is" : L"  ·  the JPEG's own blocks") : L"  ·  lossless JPEG crop";
-    if (orient != 1) note += L", " + std::wstring(OrientationText(orient)) + L" by its EXIF orientation";
-    if (kept.grown)
-        note += L", widened to its " + std::to_wstring(kept.mcuW) + L"×" + std::to_wstring(kept.mcuH) + L" px blocks: " +
-                std::to_wstring(kept.w) + L"×" + std::to_wstring(kept.h) + L" at (" + std::to_wstring(kept.x) + L", " +
-                std::to_wstring(kept.y) + L")";
-    return true;
 }
 
 void App::OpenDialog()
@@ -3200,18 +3386,22 @@ void App::DrawProfile()
     if (mouse_.x >= 0 && m >= a0 && m < a1 && i >= 0 && i < n) {
         int px, py;
         ShownToPixel(img, view_.orientation, vertical ? line.center : p.from + i, vertical ? p.from + i : line.center, px, py);
-        std::wstring text = L"(" + std::to_wstring(px) + L", " + std::to_wstring(py) + L")";
+        const std::wstring place = L"(" + std::to_wstring(px) + L", " + std::to_wstring(py) + L")";
+        std::wstring text = place, stacked = place;
         bool any = false;
         for (uint32_t c = 0; c < ch.count; ++c) {
             const double val = p.mean[c][size_t(i)];
-            text += std::wstring(L"  ") + ChannelName(img, ch.index[c]) + (*ChannelName(img, ch.index[c]) ? L" " : L"") +
-                    (std::isfinite(val) ? StatValue(img, val, rows == 1) : std::wstring(L"-"));
+            const std::wstring one = std::wstring(ChannelName(img, ch.index[c])) + (*ChannelName(img, ch.index[c]) ? L" " : L"") +
+                                     (std::isfinite(val) ? StatValue(img, val, rows == 1) : std::wstring(L"-"));
+            text += L"  " + one;
+            stacked += L"\n" + one;
             v.dots[c] = pt(m, std::isfinite(val) ? value(val) : (vertical ? b.left : b.bottom));
             any = any || std::isfinite(val);
         }
         v.cursor = any;
         v.cursorAt = float(m);
         v.readout = text;
+        v.readoutStacked = stacked;
     }
     hud_.Profile(v);
 }
@@ -3437,6 +3627,7 @@ std::wstring App::InfoText() const
         s += buf;
         s += L"Format    " + W(img.format) + (img.details.empty() ? L"" : L"  -  " + W(img.details)) + L"\n";
         s += L"Decoder   " + W(img.decoder) + L"\n";
+        if (!img.decoderWhy.empty()) s += L"          not on the GPU: " + W(img.decoderWhy) + L"\n";
         s += L"Color     " + W(ColorDescription(img.color)) + L"\n";
         if (img.color.Managed()) {
             const OutputInfo& out = renderer_.Output();
@@ -3623,7 +3814,9 @@ bool App::TakeShot()
             line.center = shot_.profile[0];
             line.half = std::clamp(shot_.profile[1], 0, kMaxProfileHalf);
         }
-        if (!shot_.saveAs.empty()) {
+        if (!shot_.saveAs.empty() && shot_.saveShotAt >= 0) {
+            StartSave(shot_.saveAs, 0, SelectionImage());
+        } else if (!shot_.saveAs.empty()) {
             std::string err;
             std::wstring note;
             const bool ok = WriteOutput(shot_.saveAs, 0, SelectionImage(), err, note);
@@ -3687,7 +3880,13 @@ void App::Render()
     double frameImage = 0, frameOverlay = 0;
     if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
     // (savedOver_: the shot waits until a file saved over itself is back on screen)
-    const bool shooting = !shot_.out.empty() && swapReady_ && TakeShot() && savedOver_.empty();
+    bool shooting = !shot_.out.empty() && !shotTaken_ && swapReady_ && TakeShot() && savedOver_.empty();
+    if (shooting && shot_.saveShotAt >= 0) {  // the save in the background: the shot once it is that far
+        double at = 1, upTo = 1;
+        bool known = true;
+        if (save_) save_->progress.Read(at, upTo, known);
+        shooting = !save_ || at >= shot_.saveShotAt;  // (none: it is over already, or never began)
+    }
     UpdateOutput();
     if (clientW_ > 0 && clientH_ > 0) renderer_.Resize(UINT(clientW_), UINT(clientH_));  // no-op unless a resize was missed or failed
     const uint32_t bg = BackgroundColor(background_);
@@ -3744,6 +3943,7 @@ void App::Render()
         DrawToolPanel();
         DrawToolBar();  // after the panel: an icon's label lies over it
         if (showHelp_) hud_.Panel(kHelp, 2, true);
+        DrawProgress();
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
         hud_.End();
@@ -3791,7 +3991,12 @@ void App::Render()
             if (EncodePng(img, png, err)) WriteWholeFile(shot_.out, png.data(), png.size(), err);
             Log("shot saved: %s", WideToUtf8(shot_.out).c_str());
         }
-        TerminateProcess(GetCurrentProcess(), 0);
+        if (save_) {  // --save-shot-at: the program ends once the save does (OnSaved)
+            shotTaken_ = true;
+            closeAfterSave_ = true;
+        } else {
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
     }
     renderer_.Present();
     if (panning_ && panLog_.start) {
@@ -4211,6 +4416,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         Log("  msg 0x%04X took %.1f ms (at %.1f)", msg, MsSinceProcessStart() - t0, t0);
         return r;
     }
+    if (SaveBlocks(msg, wp, lp)) return msg == WM_XBUTTONDOWN ? TRUE : 0;
     switch (msg) {
     case WM_PAINT:
         if (!swapReady_) {
@@ -4289,6 +4495,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_LOADED:
         OnLoaded();
         return 0;
+    case WM_APP_SAVED:
+        OnSaved();
+        return 0;
+    case WM_CLOSE:
+        if (save_) {  // closed once the file is written (or the save has stopped, after Esc)
+            closeAfterSave_ = true;
+            Toast(L"Closing once " + save_->name + L" is saved  \u00B7  Esc cancels the save", 4000);
+            return 0;
+        }
+        break;
     case WM_APP_ANIM_TICK:
         OnAnimTick(wp);
         return 0;
@@ -4325,6 +4541,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Invalidate();
         } else if (wp == TIMER_PAGE) {
             OnPageTick();
+        } else if (wp == TIMER_PROGRESS) {
+            std::wstring text;
+            double at = 0, upTo = 0;
+            bool known = false;
+            if (!ProgressNow(text, at, upTo, known)) {
+                KillTimer(hwnd_, TIMER_PROGRESS);
+                progressTimer_ = false;
+                TaskbarProgress(TBPF_NOPROGRESS, 0);
+            }
+            Invalidate();
         }
         return 0;
     case WM_INITMENU:  // the window menu is about to open
