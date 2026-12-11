@@ -404,6 +404,50 @@ bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string
     return true;
 }
 
+bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err)
+{
+    tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+    if (!tj) { err = "TurboJPEG init failed"; return false; }
+    bool ok = false;
+    if (tj3DecompressHeader(tj, data, size) == 0 && tj3Get(tj, TJPARAM_PRECISION) == 8 && tj3Get(tj, TJPARAM_LOSSLESS) != 1) {
+        const int w = tj3Get(tj, TJPARAM_JPEGWIDTH), h = tj3Get(tj, TJPARAM_JPEGHEIGHT);
+        const int cs = tj3Get(tj, TJPARAM_COLORSPACE);
+        const bool gray = cs == TJCS_GRAY;
+        const bool cmyk = cs == TJCS_CMYK || cs == TJCS_YCCK;
+        const int pf = gray ? TJPF_GRAY : cmyk ? TJPF_CMYK : TJPF_RGBA;
+        // The largest reduction whose long side still covers the thumbnail (DCT scaling: no full-size buffer).
+        tjscalingfactor factor{1, 1};
+        for (const int d : {8, 4, 2}) {
+            const tjscalingfactor f{1, d};
+            if (uint32_t(TJSCALED(std::max(w, h), f)) >= thumbSize) { factor = f; break; }
+        }
+        if (tj3SetScalingFactor(tj, factor) == 0) {
+            const int sw = TJSCALED(w, factor), sh = TJSCALED(h, factor);
+            out.Allocate(uint32_t(sw), uint32_t(sh), gray ? 1 : 3, PixelType::U8, 8);
+            const int r = tj3Decompress8(tj, data, size, out.pixels.data(), int(out.RowBytes()), pf);
+            if (r == 0 || tj3GetErrorCode(tj) == TJERR_WARNING) {
+                ok = true;
+                if (cmyk) {  // Adobe CMYK JPEGs are stored inverted
+                    uint8_t* p = out.pixels.data();
+                    for (size_t i = 0, n = size_t(sw) * sh; i < n; ++i) {
+                        uint8_t* q = p + i * 4;
+                        const unsigned k = q[3];
+                        q[0] = uint8_t(q[0] * k / 255); q[1] = uint8_t(q[1] * k / 255); q[2] = uint8_t(q[2] * k / 255); q[3] = 255;
+                    }
+                }
+                out.format = "JPEG";
+                out.decoder = "libjpeg-turbo";
+                out.details = "1/" + std::to_string(factor.denom) + " scale";
+                ApplyOrientation(out, ExifOrientation(data, size));
+            } else {
+                err = std::string("JPEG: ") + tj3GetErrorStr(tj);
+            }
+        }
+    }
+    tj3Destroy(tj);
+    return ok;
+}
+
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
     tjhandle tj = tj3Init(TJINIT_DECOMPRESS);

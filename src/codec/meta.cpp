@@ -85,6 +85,23 @@ bool TakeExif(const uint8_t* p, size_t n, Buffer& exif)
     return true;
 }
 
+void ReadSourceMeta(const uint8_t* data, size_t size, const std::wstring& name, SourceMeta& meta, uint32_t page)
+{
+    meta.icc.Clear();
+    meta.exif.Clear();
+    switch (DetectFormat(data, size, ExtensionOf(name))) {
+    case FileFormat::JPEG: JpegSourceMeta(data, size, meta); break;
+    case FileFormat::PNG: PngSourceMeta(data, size, meta); break;
+    case FileFormat::TIFF: TiffSourceMeta(data, size, meta, page); break;
+    case FileFormat::WEBP: WebpSourceMeta(data, size, meta); break;
+    case FileFormat::AVIF: AvifSourceMeta(data, size, meta); break;
+    case FileFormat::HEIF: HeifSourceMeta(data, size, meta); break;
+    case FileFormat::JXL: JxlSourceMeta(data, size, meta); break;
+    case FileFormat::J2KBox: Jp2SourceMeta(data, size, meta); break;
+    default: break;  // .gz / .zst (never inflated for this) and formats without these
+    }
+}
+
 void ReadSourceMeta(const std::wstring& path, SourceMeta& meta, uint32_t page)
 {
     meta.icc.Clear();
@@ -92,17 +109,7 @@ void ReadSourceMeta(const std::wstring& path, SourceMeta& meta, uint32_t page)
     // Mapped, and closed before this returns, so the file can be written over right after.
     MappedFile f(path);
     if (!f.data) return;
-    switch (DetectFormat(f.data, f.size, ExtensionOf(path))) {
-    case FileFormat::JPEG: JpegSourceMeta(f.data, f.size, meta); break;
-    case FileFormat::PNG: PngSourceMeta(f.data, f.size, meta); break;
-    case FileFormat::TIFF: TiffSourceMeta(f.data, f.size, meta, page); break;
-    case FileFormat::WEBP: WebpSourceMeta(f.data, f.size, meta); break;
-    case FileFormat::AVIF: AvifSourceMeta(f.data, f.size, meta); break;
-    case FileFormat::HEIF: HeifSourceMeta(f.data, f.size, meta); break;
-    case FileFormat::JXL: JxlSourceMeta(f.data, f.size, meta); break;
-    case FileFormat::J2KBox: Jp2SourceMeta(f.data, f.size, meta); break;
-    default: break;  // .gz / .zst (never inflated for this) and formats without these
-    }
+    ReadSourceMeta(f.data, f.size, path, meta, page);
 }
 
 bool IccFits(const Buffer& icc, const Image& img)

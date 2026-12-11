@@ -29,6 +29,7 @@
 #include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "thumbnail.h"
+#include "thumb/badge.h"
 #include "xmp.h"
 
 #include <windows.h>
@@ -348,14 +349,20 @@ int wmain(int argc, wchar_t** argv)
                 std::string err;
                 if (!ReadWholeFile(argv[2], file, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
                 const double r1 = NowMs();
+                const ThumbMarks marks = ReadThumbMarks(file.data(), file.size(), argv[2]);
+                const double rm = NowMs();
                 ImagePtr img = DecodeForThumbnail(file.data(), file.size(), size, err, argv[2]);
                 if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
                 const double r2 = NowMs();
                 MakeThumbnailBGRA(*img, size, px, w, h, alpha);
+                DrawThumbBadge(px, w, h, marks);
                 const double r3 = NowMs();
                 if (runs > 1)
-                    printf("  run %d: %.1f ms (read %.1f, decode %.1f, scale %.1f) %ux%u %s\n", run + 1, r3 - r0, r1 - r0,
-                        r2 - r1, r3 - r2, img->width, img->height, img->details.c_str());
+                    printf("  run %d: %.1f ms (read %.1f, marks %.2f, decode %.1f, scale + badge %.1f) %ux%u %s\n", run + 1, r3 - r0,
+                        r1 - r0, rm - r1, r2 - rm, r3 - r2, img->width, img->height, img->details.c_str());
+                else
+                    printf("  badge: %s%s  (decoded %ux%u %s)\n", marks.exif ? "EXIF" : "-",
+                        marks.tags ? (", " + std::to_string(marks.tags) + " tags").c_str() : "", img->width, img->height, img->details.c_str());
             }
             out.Allocate(w, h, 4, PixelType::U8, 8);
             for (size_t i = 0; i < px.size(); ++i) {

@@ -1,8 +1,10 @@
 // DenebThumb.dll - Explorer thumbnail provider (IThumbnailProvider) for formats Windows cannot preview:
-// JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR and image files inside .gz.
+// JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR and image files inside .gz; and for
+// JPEG, PNG, WebP and TIFF where Deneb is the default app, with a badge for their EXIF and point tags (badge.h).
 // Registered per user by "Deneb.exe --register-thumbnails" (or regsvr32 DenebThumb.dll).
 // Explorer runs it in its isolated thumbnail host (dllhost.exe), fed through IInitializeWithStream.
 #include "thumbnail.h"
+#include "thumb/badge.h"
 #include "thumb/thumbreg.h"
 
 #include <windows.h>
@@ -95,6 +97,7 @@ public:
             }
             if (done != data.size()) return E_FAIL;
             std::string err;
+            const ThumbMarks marks = ReadThumbMarks(data.data(), data.size(), name);
             ImagePtr img = DecodeForThumbnail(data.data(), data.size(), cx, err, name);
             data.Clear();
             if (!img) return E_FAIL;
@@ -102,6 +105,7 @@ public:
             uint32_t w = 0, h = 0;
             bool hasAlpha = false;
             MakeThumbnailBGRA(*img, cx, px, w, h, hasAlpha);
+            DrawThumbBadge(px, w, h, marks);
             BITMAPINFO bi{};
             bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bi.bmiHeader.biWidth = LONG(w);

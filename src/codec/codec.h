@@ -51,6 +51,9 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
 // Progressive JPEGs of 4 MP and more: a 1/8-scale preview from the DC scans (a small part of the file).
 bool WantsJpegPreview(const uint8_t* data, size_t size);
 bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err);
+// An 8-bit JPEG reduced by 2, 4 or 8 in the decoder, as far as its long side stays at least thumbSize, its EXIF
+// orientation applied: a thumbnail's worth (false for 12-bit and lossless JPEGs: the full decode takes those).
+bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
@@ -102,6 +105,8 @@ struct SourceMeta {
 // and HEIF only), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
 // page: the page of a multi-page TIFF whose profile is read.
 void ReadSourceMeta(const std::wstring& path, SourceMeta& meta, uint32_t page = 0);
+// The same of a file in memory (name: its name, for the formats told by their extension).
+void ReadSourceMeta(const uint8_t* data, size_t size, const std::wstring& name, SourceMeta& meta, uint32_t page = 0);
 // True when icc is an ICC profile the pixels of img can carry: a device profile (not a link, abstract or named
 // colour profile) of their colour space, GRAY for a gray image and RGB for a colour one. A CMYK JPEG (shown as
 // RGB) or an RGB file whose pixels Deneb found gray fails it, and is saved without its profile.
