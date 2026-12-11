@@ -296,6 +296,28 @@ void Hud::Fill(ID2D1Geometry* g)
     dc_->FillGeometry(g, brush_.Get());
 }
 
+void Hud::Polyline(const std::vector<D2D1_POINT_2F>& pts, float width)
+{
+    ComPtr<ID2D1PathGeometry> path;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (pts.size() < 2 || FAILED(factory_->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
+    sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLines(pts.data() + 1, UINT32(pts.size() - 1));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(path.Get(), brush_.Get(), W(width));
+}
+
+D2D1_SIZE_F Hud::TextSize(const std::wstring& text, IDWriteTextFormat* fmt)
+{
+    fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    ComPtr<IDWriteTextLayout> layout;
+    if (text.empty() || FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), fmt, 4096, 4096, &layout))) return D2D1::SizeF(0, 0);
+    DWRITE_TEXT_METRICS m{};
+    layout->GetMetrics(&m);
+    return D2D1::SizeF(m.widthIncludingTrailingWhitespace, m.height);
+}
+
 void Hud::Text(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
                DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour)
 {
@@ -639,6 +661,34 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha)
             dc_->DrawLine(Around(cx, cy, r * 0.82f, 15.0f * k - 8.0f), Around(cx, cy, r * 0.82f, 15.0f * k + 8.0f), brush_.Get(), 3.6f * s);
         }
         break;
+    case 5:    // horizontal profile: a jagged graph over the line it is of
+    case 6: {  // vertical profile: the same, standing
+        const bool up = i == 6;
+        const auto at = [&](float u, float w) {  // u along the line (-1..1), w across it (-1 top / left .. 1)
+            return up ? D2D1::Point2F(cx + w * r, cy + u * r) : D2D1::Point2F(cx + u * r, cy + w * r);
+        };
+        Pen(D2D1::ColorF(0.45f, 0.85f, 1.0f, alpha));
+        Line(at(-1.05f, 0.72f), at(1.05f, 0.72f), 1.6f * s);
+        static const float kGraph[7][2] = {{-1, 0.25f}, {-0.62f, -0.05f}, {-0.3f, 0.3f}, {0, -0.75f}, {0.3f, 0.12f}, {0.62f, -0.28f}, {1, 0.18f}};
+        std::vector<D2D1_POINT_2F> pts;
+        for (const auto& g : kGraph) pts.push_back(at(g[0], g[1]));
+        Pen(ink);
+        Polyline(pts, 2.0f * s);
+        break;
+    }
+    case 7: {  // region statistics: histogram bars in a dashed frame
+        Pen(D2D1::ColorF(1.0f, 0.85f, 0.2f, alpha));
+        dc_->DrawRectangle(D2D1::RectF(cx - r, cy - r, cx + r, cy + r), brush_.Get(), W(1.3f * s), glow_ ? nullptr : dash_.Get());
+        static const float kBars[4] = {0.35f, 0.9f, 0.6f, 0.25f};
+        const float bw = r * 0.34f, base = cy + r * 0.72f;
+        Pen(ink);
+        for (int k = 0; k < 4; ++k) {
+            const float x0 = cx - r * 0.72f + float(k) * (bw + r * 0.08f), top = base - kBars[k] * r * 1.35f;
+            const float e = glow_ ? kGlowWidth * s : 0.0f;
+            dc_->FillRectangle(D2D1::RectF(x0 - e, top - e, x0 + bw + e, base + e), brush_.Get());
+        }
+        break;
+    }
     default: {  // curves: an S in a frame
         Pen(D2D1::ColorF(1, 1, 1, alpha * 0.7f));
         dc_->DrawRectangle(D2D1::RectF(cx - r, cy - r, cx + r, cy + r), brush_.Get(), W(1.3f * s));
@@ -664,7 +714,7 @@ void Hud::ToolBar(const ToolBarView& v)
 {
     const float s = scale_;
     Glowing([&] {
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < kIcons; ++i) {
             const D2D1_RECT_F& b = v.icons[i];
             const float keep = dim_;
             dim_ *= v.dim[i] ? 0.35f : 1.0f;
@@ -677,7 +727,7 @@ void Hud::ToolBar(const ToolBarView& v)
             Icon(i, b, lit ? 1.0f : 0.92f);
             dim_ = keep;
         }
-        if (v.hot >= 0 && v.hot < 5 && !v.tip.empty()) {  // the label, to the left of the icon
+        if (v.hot >= 0 && v.hot < kIcons && !v.tip.empty()) {  // the label, to the left of the icon
             const D2D1_RECT_F& b = v.icons[v.hot];
             const float right = v.bar.left - 6 * s, cy = (b.top + b.bottom) * 0.5f, h = 20 * s;
             Text(v.tip, ui_.Get(), D2D1::RectF(right - 600 * s, cy - h * 0.5f, right, cy + h * 0.5f), DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -783,6 +833,144 @@ void Hud::HueCircle(const RECT& square, int hue, int sat, float hx, float hy)
         Handle(hx, hy);
         Text(text, mono_.Get(), D2D1::RectF(float(square.left) + 4 * s, float(square.bottom) - 18 * s, float(square.right), float(square.bottom)),
              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, D2D1::ColorF(1, 1, 1, 1));
+    });
+}
+
+void Hud::Profile(const ProfileView& v)
+{
+    const float s = scale_, vw = float(renderer_->Width()), vh = float(renderer_->Height());
+    const D2D1_RECT_F& b = v.band;
+    const float gap = 6 * s, textH = 17 * s;
+    const D2D1_COLOR_F white(1, 1, 1, 1), accent(0.45f, 0.85f, 1.0f, 0.95f);
+    // The title and the statistics: beside the graph toward the window's middle, at its start.
+    const std::wstring text = v.table.empty() ? v.title : v.title + L"\n" + v.table;
+    const D2D1_SIZE_F size = TextSize(text, mono_.Get());
+    D2D1_RECT_F box;
+    if (!v.vertical) {
+        const bool atBottom = (b.top + b.bottom) * 0.5f > vh * 0.5f;
+        const float top = atBottom ? b.top - gap - size.height : b.bottom + gap;
+        box = D2D1::RectF(b.left, top, b.left + size.width + 4 * s, top + size.height + 2 * s);
+    } else {
+        const bool atRight = (b.left + b.right) * 0.5f > vw * 0.5f;
+        const float left = atRight ? b.left - gap - size.width - 4 * s : b.right + gap;
+        box = D2D1::RectF(left, b.top, left + size.width + 4 * s, b.top + size.height + 2 * s);
+    }
+    // The readout: in the graph by the pointer's line, on the side that has room.
+    D2D1_RECT_F readout{};
+    DWRITE_TEXT_ALIGNMENT readoutAlign = DWRITE_TEXT_ALIGNMENT_LEADING;
+    if (v.cursor && !v.readout.empty()) {
+        const float w = TextSize(v.readout, mono_.Get()).width + 4 * s;
+        if (!v.vertical) {
+            const bool right = v.cursorAt + gap + w <= b.right;
+            readout = right ? D2D1::RectF(v.cursorAt + gap, b.top + 2 * s, v.cursorAt + gap + w, b.top + 2 * s + textH)
+                            : D2D1::RectF(v.cursorAt - gap - w, b.top + 2 * s, v.cursorAt - gap, b.top + 2 * s + textH);
+            if (!right) readoutAlign = DWRITE_TEXT_ALIGNMENT_TRAILING;
+        } else {
+            const bool above = v.cursorAt - 2 * s - textH >= b.top;
+            const float top = above ? v.cursorAt - 2 * s - textH : v.cursorAt + 2 * s;
+            readout = D2D1::RectF(b.left + 4 * s, top, std::max(b.right, b.left + 4 * s + w), top + textH);
+        }
+    }
+    // A graph of many values over a busy image: a faint shade under it (the adjust panels have none).
+    SetBrush(D2D1::ColorF(0.02f, 0.025f, 0.03f, 0.5f));
+    dc_->FillRectangle(b, brush_.Get());
+    Glowing([&] {
+        if (v.line) {  // on the image: the line, and its band's edges dashed when it is wider than a pixel
+            const auto seg = [&](float across, float width, ID2D1StrokeStyle* style) {
+                if (v.vertical) Line(D2D1::Point2F(across, v.from), D2D1::Point2F(across, v.to), width, style);
+                else Line(D2D1::Point2F(v.from, across), D2D1::Point2F(v.to, across), width, style);
+            };
+            Pen(accent);
+            seg(v.lineAt, 1.5f * s, nullptr);
+            if (v.edge1 - v.edge0 > 1.5f) {
+                Pen(D2D1::ColorF(accent.r, accent.g, accent.b, 0.8f));
+                seg(v.edge0, 1.0f, dash_.Get());
+                seg(v.edge1, 1.0f, dash_.Get());
+            }
+        }
+        // The graph's frame, faint; its spread (thin, no glow), its mean.
+        Pen(D2D1::ColorF(1, 1, 1, 0.5f), 0.6f);
+        dc_->DrawRectangle(D2D1::RectF(b.left + 0.5f, b.top + 0.5f, b.right - 0.5f, b.bottom - 0.5f), brush_.Get(), W(1.0f));
+        if (!glow_)
+            for (uint32_t p = 0; p < v.planes; ++p) {
+                SetBrush(D2D1::ColorF(v.ink[p].r, v.ink[p].g, v.ink[p].b, 0.35f));
+                for (size_t k = 0; k + 1 < v.spread[p].size(); k += 2)
+                    dc_->DrawLine(v.spread[p][k], v.spread[p][k + 1], brush_.Get(), 1.0f);
+            }
+        for (uint32_t p = 0; p < v.planes; ++p) {
+            Pen(v.ink[p], 0.8f);
+            Polyline(v.mean[p], 1.5f * s);
+        }
+        const float in = 3 * s;
+        if (!v.vertical) {
+            Text(v.hiText, mono_.Get(), D2D1::RectF(b.left + in, b.top + in, b.right - in, b.top + in + textH), DWRITE_TEXT_ALIGNMENT_LEADING,
+                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+            Text(v.loText, mono_.Get(), D2D1::RectF(b.left + in, b.bottom - in - textH, b.right - in, b.bottom - in), DWRITE_TEXT_ALIGNMENT_LEADING,
+                 DWRITE_PARAGRAPH_ALIGNMENT_FAR, white);
+        } else {
+            Text(v.loText, mono_.Get(), D2D1::RectF(b.left + in, b.bottom - in - textH, b.right - in, b.bottom - in), DWRITE_TEXT_ALIGNMENT_LEADING,
+                 DWRITE_PARAGRAPH_ALIGNMENT_FAR, white);
+            Text(v.hiText, mono_.Get(), D2D1::RectF(b.left + in, b.bottom - in - 2 * textH, b.right - in, b.bottom - in - textH),
+                 DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, white);
+        }
+        if (v.cursor) {  // the pointer's place, a dot on each line, the values there
+            Pen(D2D1::ColorF(1, 1, 1, 0.75f));
+            const float at = std::floor(v.cursorAt) + 0.5f;
+            if (v.vertical) Line(D2D1::Point2F(b.left + 1, at), D2D1::Point2F(b.right - 1, at), 1.0f);
+            else Line(D2D1::Point2F(at, b.top + 1), D2D1::Point2F(at, b.bottom - 1), 1.0f);
+            for (uint32_t p = 0; p < v.planes; ++p) {
+                Pen(v.ink[p], 1.2f);
+                Disc(v.dots[p], 3.0f * s, 3.0f * s);
+            }
+            Text(v.readout, mono_.Get(), readout, readoutAlign, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+        }
+        Text(text, mono_.Get(), box, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+    });
+}
+
+void Hud::RegionPanel(const RegionView& v)
+{
+    const float s = scale_;
+    const D2D1_RECT_F& h = v.hist;
+    const float textH = 17 * s, gap = 4 * s;
+    const D2D1_COLOR_F white(1, 1, 1, 1);
+    // One plane alone: filled under its line.
+    ComPtr<ID2D1PathGeometry> area;
+    if (v.planes == 1 && v.tops[0].size() >= 2) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory_->CreatePathGeometry(&area)) && SUCCEEDED(area->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(v.tops[0].front().x, h.bottom - 1), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLines(v.tops[0].data(), UINT32(v.tops[0].size()));
+            sink->AddLine(D2D1::Point2F(v.tops[0].back().x, h.bottom - 1));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (FAILED(sink->Close())) area.Reset();
+        } else {
+            area.Reset();
+        }
+    }
+    Glowing([&] {
+        Pen(white);
+        dc_->DrawRectangle(D2D1::RectF(h.left + 1.0f, h.top + 1.0f, h.right - 1.0f, h.bottom - 1.0f), brush_.Get(), W(1.5f));
+        if (area && !glow_) {
+            SetBrush(D2D1::ColorF(v.ink[0].r, v.ink[0].g, v.ink[0].b, 0.3f));
+            dc_->FillGeometry(area.Get(), brush_.Get());
+        }
+        for (uint32_t p = 0; p < v.planes; ++p) {
+            Pen(v.ink[p], 0.7f);
+            Polyline(v.tops[p], 1.3f * s);
+        }
+        if (v.cursorX >= 0) {
+            Pen(D2D1::ColorF(1, 1, 1, 0.75f));
+            const float at = std::floor(v.cursorX) + 0.5f;
+            Line(D2D1::Point2F(at, h.top + 2), D2D1::Point2F(at, h.bottom - 2), 1.0f);
+            Text(v.readout, mono_.Get(), D2D1::RectF(h.left + gap, h.top + gap, h.right - gap, h.top + gap + textH), DWRITE_TEXT_ALIGNMENT_TRAILING,
+                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+        }
+        Text(v.loText, mono_.Get(), D2D1::RectF(h.left, h.bottom + 2, h.right, h.bottom + 2 + textH), DWRITE_TEXT_ALIGNMENT_LEADING,
+             DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+        Text(v.hiText, mono_.Get(), D2D1::RectF(h.left, h.bottom + 2, h.right, h.bottom + 2 + textH), DWRITE_TEXT_ALIGNMENT_TRAILING,
+             DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+        Text(v.table, mono_.Get(), v.text, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
     });
 }
 

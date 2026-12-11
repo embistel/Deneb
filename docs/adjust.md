@@ -31,6 +31,11 @@ and written only when you save or copy. This page is the workflow. Each panel is
 
 - A press on the handle (the small circle) takes it where it is, so a short drag changes the value a little; a press
   anywhere else in the panel moves the handle to the pointer.
+- Hold Shift while dragging to change one thing at a time. In `B` and `H` the handle keeps to the row or the column
+  it started on, whichever way the pointer has gone further. In `J` it keeps to one line through the centre of the
+  hexagon (red–cyan, green–magenta or blue–yellow), so one channel gains what the other two lose. In `U` it goes
+  round the circle (the hue turns, the saturation stays) or out along the radius (the saturation changes, the hue
+  stays), whichever is nearer the pointer. Pressing or letting go of Shift during the drag switches at once.
 - `J` and `U` work on colour images. On a gray image use `B`, `H` and `C`.
 - The panels can be used in any order and each keeps its own values. The image goes through them as curves, then
   brightness / contrast, highlights / shadows, and last RGB balance, hue and saturation.

@@ -5,6 +5,7 @@
 #include "hud.h"
 #include "keymap.h"
 #include "loader.h"
+#include "measure.h"
 #include "player.h"
 #include "renderer.h"
 #include "settings.h"
@@ -42,8 +43,10 @@ struct ShotOptions {
     std::vector<std::wstring> roiAdjusts;  // --roi-adjust x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT] (any number)
     std::vector<std::wstring> roiCurves;   // --roi-curve x0,y0,x1,y1:m|r|g|b:x,y;... (any number; the rectangle of an
                                            // earlier --roi-adjust / --roi-curve: of that region)
-    std::wstring tool;                     // --tool b|h|j|u|c: that panel open (and the icon bar) in the shot
-    std::wstring toolHover;                // --tool-hover b|h|j|u|c: the cursor on that icon (its label shows)
+    std::wstring tool;                     // --tool b|h|j|u|c|l|k|n: that panel open (and the icon bar) in the shot
+    std::wstring toolHover;                // --tool-hover b|h|j|u|c|l|k|n: the cursor on that icon (its label shows)
+    int profile[2] = {-1, 0};              // --profile C[,H]: with --tool l / k, the line through shown row (column) C, H either side
+    int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
     bool noToolBar = false;                // --tool-bar off: as with Adjust > View adjust tools off (panels only)
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
@@ -181,8 +184,15 @@ private:
     // takes its place): Tone (B) brightness / contrast and Light (H) highlights / shadows on a square, Rgb (J) the
     // R G B balance on a hexagon, Hue (U) hue / saturation on a circle, Curve (C) the curves. A press in the panel
     // and its drag set the values where the cursor is (one undo step); elsewhere the mouse does what it always does.
-    enum class Tool { None, Tone, Light, Rgb, Hue, Curve };
-    static constexpr int kToolCount = 5;  // Tone .. Curve: the icons, top to bottom
+    // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
+    // ProfileH (L) and ProfileV (K) the profile along the shown row (column) a press puts the line on, its band
+    // widened by dragging across; Stats (N) the statistics and histogram of the selection, else of the image.
+    enum class Tool { None, Tone, Light, Rgb, Hue, Curve, ProfileH, ProfileV, Stats };
+    static constexpr int kToolCount = 5;      // Tone .. Curve: the adjust tools (Adjust menu)
+    static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu)
+    static constexpr int kIconCount = kToolCount + kMeasureCount;  // icon i is Tool(i + 1)
+    static bool IsMeasure(Tool t) { return t >= Tool::ProfileH; }
+    static bool IsProfile(Tool t) { return t == Tool::ProfileH || t == Tool::ProfileV; }
     struct FileAdjust { AdjustSet set; AdjustHistory history; };
     const FileAdjust* AdjustOf(const std::wstring& path) const;
     FileAdjust* AdjustOf(const std::wstring& path);
@@ -199,12 +209,17 @@ private:
     bool InToolPanel(int x, int y) const;
     void SetTool(Tool t);                 // t open: closes it; another: in its place
     bool ToolUsable(Tool t, bool toast);  // J and U need RGB, C a channel that is not alpha (toast: say why not)
-    bool ToolPress(int x, int y, bool right);  // a press in the panel (true: the panel took it)
-    void ToolMove(int x, int y);
+    // A press in the panel (true: the panel took it). shift: held with it (the axis lock), as the mouse message says.
+    bool ToolPress(int x, int y, bool right, bool shift);
+    void ToolMove(int x, int y, bool shift);
     void ToolRelease(bool cancel);        // end of a drag: one undo step (cancel: Esc, as it was)
     bool BeginToolEdit();                 // the target of a press (TargetRegion) and its values before it
-    void SetToolValue(double px, double py);  // the open tool's values for the control point (px, py) (client px)
+    // The open tool's values for the control point (px, py) (client px). lock (Shift held): only along the axis
+    // nearest the way the point went from where the press found the handle (B, H: across or up; J: one of the
+    // three spokes; U: round the circle, or out along the radius).
+    void SetToolValue(double px, double py, bool lock);
     bool ToolHandle(double& hx, double& hy) const;  // where the values shown put the handle (client px)
+    bool HandlePoint(const Adjust& a, double& hx, double& hy) const;  // ... where values a put it
     // The region a press adjusts while there is a selection: the adjusted region under the selection's centre,
     // which now follows the selection, else a new one, a copy of the image's adjustment and curves (nothing jumps).
     // -1 without a selection, -2 refused (16 regions already; a toast says so).
@@ -226,6 +241,18 @@ private:
     void DrawToolBar();
     void DrawToolPanel();
     void DrawCurveOverlay(const RECT& square);
+    // Measure tools. What they read: the channel shown alone, else every colour channel (gray: the one).
+    MeasureChannels MeasuredChannels() const;
+    std::wstring StatsTable(const SampleStats* stats, const MeasureChannels& ch) const;
+    // The profile's graph (client px): along the window's bottom or top (L), its right or left (K), on the side the
+    // line is not; its length is the part of the line measured.
+    D2D1_RECT_F ProfileBand(bool vertical) const;
+    bool MeasurePress(int x, int y);      // a left press on the image while a measure tool is open (true: taken)
+    void MeasureMove(int x, int y);
+    void MeasureRelease();
+    void UpdateMeasure();                 // profile_ / region_ of what is on screen now, when that changed
+    void DrawProfile();
+    void DrawRegionStats();
     void UndoAdjust();
     void RedoAdjust();
     void ClearAdjust();
@@ -299,7 +326,7 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
@@ -340,6 +367,17 @@ private:
     std::weak_ptr<Image> curveBinsOf_;  // ... of this image
     int curveBinsRect_[4] = {-1, -1, -1, -1};  // ... and this part of it (-1: all)
     std::unique_ptr<CurveTable> curveTable_;  // the curves of the file on screen as the shaders take them
+    // Measure tools: the line of each profile (0: L, a shown row; 1: K, a shown column), kept for other images too;
+    // half: rows (columns) either side of it in the band.
+    struct ProfileLine { bool set = false; int center = 0, half = 0; } lines_[2];
+    bool measureDrag_ = false;      // the left button holds the line: across widens its band
+    LineProfile profile_;           // the profile on screen (valid: profileOk_)
+    bool profileOk_ = false;
+    RegionStats region_;            // the statistics on screen (valid: regionOk_)
+    bool regionOk_ = false;
+    // What profile_ and region_ were measured of: made again only when one of these changes.
+    std::weak_ptr<Image> profileOf_, regionOf_;
+    int profileKey_[12] = {}, regionKey_[9] = {};
     Adjust adjustStart_;            // the target's values when the press began
     AdjustSet adjustBefore_;        // the set when the press began (Esc puts it back)
     bool cropWasLast_ = false;      // the last thing Ctrl+Z would undo is a crop (else an adjustment)

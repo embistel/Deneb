@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace deneb {
 
@@ -36,10 +37,12 @@ public:
     // The adjust UI (the icon bar, the panels, the regions) has no backdrop: white lines and text straight on the
     // image, each with a faint dark glow round it (Glowing below).
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
-    // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J, U).
+    // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J, U). Icons 0..4 are the
+    // adjust tools (B H J U C), 5..7 the measure tools (L K N).
+    static constexpr int kIcons = 8;
     struct ToolBarView {
-        D2D1_RECT_F bar{}, icons[5]{};
-        bool dim[5] = {};
+        D2D1_RECT_F bar{}, icons[kIcons]{};
+        bool dim[kIcons] = {};
         int active = -1, hot = -1;
         std::wstring tip;
     };
@@ -71,6 +74,37 @@ public:
         std::wstring title, value;
     };
     void CurveOverlay(const RECT& square, const CurveView& v);
+    // L, K: the profile's graph in its band (straight on the image, as the adjust UI), the line it is of on the image,
+    // and the title and statistics beside the graph, on the side toward the window's middle.
+    struct ProfileView {
+        bool vertical = false;
+        D2D1_RECT_F band{};
+        std::wstring title, table;          // the title alone: no line yet
+        bool line = false;                  // the line on the image: its centre and its band's edges across, its
+        float lineAt = 0, edge0 = 0, edge1 = 0, from = 0, to = 0;  // ends along (client px)
+        uint32_t planes = 0;
+        D2D1_COLOR_F ink[4]{};
+        std::vector<D2D1_POINT_2F> mean[4];    // a plane each: the band's mean along the line
+        std::vector<D2D1_POINT_2F> spread[4];  // pairs: the smallest and the largest sample there
+        std::wstring hiText, loText;        // the values at the graph's top and bottom (vertical: right and left)
+        bool cursor = false;                // the pointer's place along the line, the values there
+        float cursorAt = 0;
+        D2D1_POINT_2F dots[4]{};
+        std::wstring readout;
+    };
+    void Profile(const ProfileView& v);
+    // N: the histogram in its box (a line a plane; one plane alone filled under), the values of its ends under it,
+    // the column under the pointer with what it holds, and the statistics below.
+    struct RegionView {
+        D2D1_RECT_F hist{}, text{};
+        uint32_t planes = 0;
+        D2D1_COLOR_F ink[4]{};
+        std::vector<D2D1_POINT_2F> tops[4];
+        std::wstring loText, hiText;
+        float cursorX = -1;
+        std::wstring readout, table;
+    };
+    void RegionPanel(const RegionView& v);
     // View > Colour map > Display colour map: map (ColorMap, colormap.h) as a vertical bar, its low end at the bottom;
     // top and bottom: the values of its ends, written above and below it. A mark (clipping warning) is a white arrow at
     // arrowY pointing at the bar from its right, then a chip of its colour and its label, centred on labelY.
@@ -97,6 +131,8 @@ private:
     void Ring(const D2D1_ELLIPSE& e, float width, ID2D1StrokeStyle* style = nullptr);
     void Disc(D2D1_POINT_2F c, float rx, float ry);  // filled
     void Fill(ID2D1Geometry* g);
+    void Polyline(const std::vector<D2D1_POINT_2F>& pts, float width);
+    D2D1_SIZE_F TextSize(const std::wstring& text, IDWriteTextFormat* fmt);
     void Text(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
               DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour);
     void Handle(float x, float y);       // the handle of a control: a white ring

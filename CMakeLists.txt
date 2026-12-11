@@ -97,6 +97,7 @@ add_library(deneb_core STATIC
     src/image.cpp
     src/color.cpp
     src/adjust.cpp
+    src/measure.cpp
     src/dirlist.cpp
     src/codec/codec.cpp
     src/codec/decompress.cpp
