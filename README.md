@@ -44,7 +44,7 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Perfo
 - **HTJ2K / JPEG 2000 on the GPU**: nvJPEG2000 (16384×4096 in about 40 ms), or tile-parallel OpenJPH on the CPU; both bit-exact.
 - **Pixel values**: zoom in and the pixel grid and each pixel's value (8 to 16 bits, R/G/B) are drawn by the shader; 12/16-bit samples are kept as they are.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL and PNG, tone-mapped on an SDR monitor, at full brightness with Windows HDR on.
-- **Live tone and colour**: five panels from the icon bar or their keys: brightness / contrast (`B`) and highlights / shadows (`H`) on a square, RGB balance on a hexagon (`J`), hue / saturation on a colour wheel (`U`) and a curve over the image's histogram (`C`); click or drag and the image follows (Shift: one axis), or press `T` for auto colour. The pixels stay untouched until you save. Step by step: [Adjusting tone and colour](https://github.com/embistel/Deneb/blob/main/docs/adjust.md).
+- **Live tone and colour**: five panels from the icon bar or their keys: brightness / contrast (`B`) and highlights / shadows (`H`) on a square, RGB balance on a hexagon (`J`), hue / saturation on a colour wheel (`U`) and a curve over the image's histogram (`C`); click or drag and the image follows (Shift: one axis), or press `T` for auto colour. The pixels stay untouched until you save. Step by step: [Adjusting tone and colour](https://github.com/embistel/Deneb/blob/main/docs/adjust.md); with a picture of each panel: [Colour adjustment, step by step](https://github.com/embistel/Deneb/blob/main/docs/color.md).
 - **Measure**: a line profile along a row (`L`) or a column (`K`) over the part on screen, with min, max, mean and sd of a band as wide as you drag and the value under the pointer; region statistics of the ROI or the image with a histogram of every code (`N`).
 - **ROI copy, crop and save**: a 16-bit PNG on the clipboard, lossless HTJ2K, and a lossless JPEG crop that is never encoded again; the ICC profile, HDR colour and EXIF are kept.
 - **Rotate and flip**: the view turns instantly at any size, pixel values stay upright, and a JPEG is saved turned without re-encoding.
@@ -69,6 +69,7 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 |---|---|
 | [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md) | What each feature does and how: first frame, parallel decoding, tile streaming, GPU codec, prefetch, zoom filters, rotation, colour maps, HDR, adjustments, saving and metadata |
 | [Adjusting tone and colour](https://github.com/embistel/Deneb/blob/main/docs/adjust.md) | Using the adjust panels: brightness, colour, curves, auto colour, one region only, undo and keeping the result |
+| [Colour adjustment, step by step](https://github.com/embistel/Deneb/blob/main/docs/color.md) | Each colour panel with a before / after picture: brightness, highlights and shadows, RGB balance, hue and saturation, curves, auto colour, one region |
 | [Keyboard, mouse and settings](https://github.com/embistel/Deneb/blob/main/docs/keys.md) | Every key and mouse action, the `Deneb.ini` settings, changing keys in `deneb_keys.ini` |
 | [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF |
 | [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels) and measured timings |
@@ -100,4 +101,4 @@ Deneb's source code is under the [MIT License](LICENSE); the license covers Dene
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
 ship as separate, replaceable DLLs, and the nvJPEG2000 runtime (`nvjpeg2k_0.dll`) is redistributed unmodified under
-NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), a CC0 photo from Wikimedia Commons (`adjust.webp`) and an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp`).
+NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`) and an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide).

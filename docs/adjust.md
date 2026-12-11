@@ -4,7 +4,8 @@
 
 Deneb adjusts the picture without touching the file: the values are kept beside the pixels, applied live on the GPU,
 and written only when you save or copy. This page is the workflow. Each panel is described in full in
-[Keyboard, mouse and settings](keys.md#keyboard-and-mouse), and how it is computed in [How it works](howto.md).
+[Keyboard, mouse and settings](keys.md#keyboard-and-mouse), and how it is computed in [How it works](howto.md). Each
+panel with a before / after picture: [Colour adjustment, step by step](color.md).
 
 ![Colour on an Art Nouveau portrait with the adjust panels](images/color.webp)
 
