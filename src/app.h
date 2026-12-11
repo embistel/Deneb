@@ -9,6 +9,7 @@
 #include "player.h"
 #include "renderer.h"
 #include "settings.h"
+#include "xmp.h"
 
 #include <windows.h>
 
@@ -53,6 +54,7 @@ struct ShotOptions {
     int profile[2] = {-1, 0};              // --profile C[,H]: with --tool l / k, the line through shown row (column) C, H either side
     int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
     bool noToolBar = false;                // --tool-bar off: as with Adjust > View adjust tools off (panels only)
+    bool noTags = false;                   // --point-tags off: as with View > Show point tags off
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
@@ -179,6 +181,7 @@ private:
     // OnSaved's part, and the bar waits showAfter ms (a photo is copied before it would be seen).
     struct SaveJob {
         std::wstring path, name;  // the file written
+        std::wstring from;        // the file read (the one on screen, or the one moved or copied): its XMP is left alone
         std::wstring title;       // the bar's text before the stage: "Saving name" when empty
         std::function<void(SaveJob& job)> finish;
         double showAfter = 0;
@@ -261,10 +264,11 @@ private:
     // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
     // ProfileH (L) and ProfileV (K) the profile along the shown row (column) a press puts the line on, its band
     // widened by dragging across; Stats (N) the statistics and histogram of the selection, else of the image.
-    enum class Tool { None, Tone, Light, Rgb, Hue, Curve, ProfileH, ProfileV, Stats };
+    // Tag (D), last in that section, the point tags of the file (XMP): a click on the image puts one there.
+    enum class Tool { None, Tone, Light, Rgb, Hue, Curve, ProfileH, ProfileV, Stats, Tag };
     static constexpr int kToolCount = 5;      // Tone .. Curve: the adjust tools (Adjust menu)
-    static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu)
-    static constexpr int kIconCount = kToolCount + kMeasureCount;  // icon i is Tool(i + 1)
+    static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu, its first items)
+    static constexpr int kIconCount = kToolCount + kMeasureCount + 1;  // icon i is Tool(i + 1); the last Tag
     static bool IsMeasure(Tool t) { return t >= Tool::ProfileH; }
     static bool IsProfile(Tool t) { return t == Tool::ProfileH || t == Tool::ProfileV; }
     struct FileAdjust { AdjustSet set; AdjustHistory history; };
@@ -349,6 +353,7 @@ private:
     void SetGpuDecode(bool on);
     void SetConfirmDelete(bool on);
     void SetToolBar(bool on);
+    void SetPointTags(bool on);  // View > Show point tags
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
     void SyncWindowMenu();
@@ -379,6 +384,36 @@ private:
     std::wstring exifKey_;               // the file (and page) exifLines_ are of, or are being read for
     std::vector<ExifLine> exifLines_;
     bool exifFound_ = false, exifReady_ = false;  // the file has EXIF; exifLines_ have been read
+    // XMP (xmp.h) of the files shown, by the file's path in lower case: as the loader read it with the image, with
+    // Deneb's changes since (written in the background, xmpWriter_).
+    struct FileXmp {
+        Xmp xmp;
+        bool sidecar = false;        // read from (and written to) the sidecar
+        int rating = 0;              // 1..5 stars, 0 none, -1 rejected
+        std::vector<XmpTag> tags;    // point tags
+        AdjustSet kept;              // the adjustment kept in it (applied when the file is shown)
+        std::vector<XmpLine> lines;  // the info panel's
+        void Refresh();              // the fields above from xmp
+    };
+    std::map<std::wstring, FileXmp> xmps_;
+    std::unique_ptr<XmpWriter> xmpWriter_;
+    std::vector<D2D1_RECT_F> infoStars_;  // the rating's stars in the info panel as last drawn: a click sets it
+    const FileXmp* XmpOf(const std::wstring& file) const;  // null: not read yet
+    FileXmp& XmpFor(const std::wstring& file);             // read from the file now when it has not been
+    void TakeXmp(const std::wstring& source, const Image& img);  // the XMP that came with the image on screen
+    void StoreXmp(const std::wstring& file);               // xmps_[file] written, in the background
+    void WaitXmp(const std::wstring& file);                // until what is being written for file is
+    void SetRating(int stars);                             // of the file on screen (0: none)
+    // Save (Ctrl+S) of an adjustment of the whole image, the file neither cropped nor turned: kept in the XMP
+    // instead of the pixels (an empty one: removed from it).
+    bool XmpKeepable() const;
+    void KeepAdjustInXmp();
+    int StarAt(int x, int y) const;                        // the info panel's star under (x, y): 1..5, 0 none
+    // The file on screen's XMP may be changed: not while a save, move or copy of it is under way (false, a toast).
+    bool XmpEditable();
+    // The XMP a file written from the image on screen starts from: the file's, without the adjustment kept in it
+    // (in the pixels written now, or undone) and what told of the pixels as they were. Null: none.
+    std::shared_ptr<const Xmp> SourceXmp() const;
     uint32_t deleteSeq_ = 0;  // scans started before the last delete or rename: their lists may hold the old name
     int index_ = -1;
     int navDir_ = 1;
@@ -403,6 +438,7 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
+    HMENU ratingMenu_ = nullptr;
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
@@ -437,6 +473,35 @@ private:
     double grabX_ = 0, grabY_ = 0;  // the handle's offset from the cursor when the press took it (client px)
     int adjustIndex_ = -1;          // region entry a press adjusts; -1: the whole image
     int curveDrag_ = -1;            // point being dragged, -1 none
+    // Point tags (Tool::Tag): of the file on screen (FileXmp::tags), numbered from 1 in the order they were made.
+    int tagSel_ = -1, tagHot_ = -1;  // the tag selected (Delete removes it), the one under the pointer; -1 none
+    int tagDrag_ = -1;               // the tag the left button holds (it follows the pointer); -1 none
+    bool tagMoved_ = false;          // ... and it has moved
+    XmpTag tagFrom_;                 // where it was (Esc puts it back)
+    bool tagClick_ = false;          // a left press on the image that may be a click (a tag) or the start of a pan
+    double tagClickX_ = 0, tagClickY_ = 0;  // ... where it was, normalised
+    std::vector<XmpTag>* ShownTags();             // the tags of the file on screen (its first page), null none
+    const std::vector<XmpTag>* ShownTags() const;
+    bool TagToWindow(const XmpTag& t, double& x, double& y) const;    // where a tag is (client px)
+    bool WindowToTag(double x, double y, double& nx, double& ny) const;  // a point of the image, normalised
+    int TagAt(int x, int y) const;                // the marker under (x, y): its index, -1 none
+    // The tags are drawn: View > Show point tags, or their tool open (it shows them whatever that says).
+    bool TagsShown() const;
+    std::vector<D2D1_RECT_F> tagBoxes_;           // each tag's label and triangle as last drawn (empty: not on screen)
+    bool TagPress(int x, int y, bool right);      // on a marker (D open): held to move, right-click removes
+    void TagMove(int x, int y);
+    void TagRelease(bool cancel);
+    void AddTag(double nx, double ny);            // a tag there, its label asked for
+    void EditTagLabel(int i, bool fresh = false);  // fresh: just made (kept, labelled or not)
+    void RemoveTag(int i);
+    void JumpToTag(int i);                        // selected, centred, at 100% or more
+    void StepTag(int dir);                        // F3 / Shift+F3: the next / previous one
+    void StoreTags();                             // written to the file's XMP
+    void DrawTags();
+    void DrawTagPanel();
+    D2D1_RECT_F TagRowRect(int row) const;        // a row of the panel's list (row 0: the first shown)
+    int TagRowFirst() const;                      // the tag of the first row (the selected one stays in view)
+    int TagRowAt(int x, int y) const;             // the tag of the row under (x, y), -1 none
     int curveHot_ = -1;             // point under the cursor
     float curveGrabU_ = 0, curveGrabV_ = 0;  // the dragged point's offset from the cursor (curve units)
     Curve curveStart_[kCurveCount];  // the target's curves when the press began

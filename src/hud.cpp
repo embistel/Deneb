@@ -25,6 +25,9 @@ bool Hud::Init(Renderer& r, float dpiScale)
         return false;
     SetDpiScale(scale_);
     dc_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush_);
+    dc_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &starOn_);
+    dc_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &starOff_);
+    dc_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &label_);
     const float dashes[] = {4.0f, 3.0f};
     factory_->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
                                     D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f),
@@ -41,6 +44,8 @@ void Hud::SetDpiScale(float s)
     scale_ = s;
     if (!dwrite_) return;
     ui_.Reset();
+    uiTrim_.Reset();
+    ellipsis_.Reset();
     mono_.Reset();
     big_.Reset();
     dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -49,8 +54,14 @@ void Hud::SetDpiScale(float s)
         DWRITE_FONT_STRETCH_NORMAL, 13.0f * s, L"", &mono_);
     dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, 18.0f * s, L"", &big_);
-    for (IDWriteTextFormat* f : {ui_.Get(), mono_.Get(), big_.Get()})
+    dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 13.0f * s, L"", &uiTrim_);
+    for (IDWriteTextFormat* f : {ui_.Get(), mono_.Get(), big_.Get(), uiTrim_.Get()})
         if (f) f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    if (uiTrim_ && SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(uiTrim_.Get(), &ellipsis_))) {
+        const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        uiTrim_->SetTrimming(&trim, ellipsis_.Get());
+    }
 }
 
 void Hud::BindTarget()
@@ -66,10 +77,51 @@ void Hud::BindTarget()
     dc_->SetTarget(target_.Get());
 }
 
+D2D1_COLOR_F Hud::Shade(const D2D1_COLOR_F& c) const
+{
+    if (whiteScale_ <= 0) return D2D1::ColorF(c.r, c.g, c.b, c.a * dim_);
+    return D2D1::ColorF(SrgbToLinear(c.r) * whiteScale_, SrgbToLinear(c.g) * whiteScale_, SrgbToLinear(c.b) * whiteScale_, c.a * dim_);
+}
+
 void Hud::SetBrush(const D2D1_COLOR_F& c)
 {
-    if (whiteScale_ <= 0) { brush_->SetColor(D2D1::ColorF(c.r, c.g, c.b, c.a * dim_)); return; }
-    brush_->SetColor(D2D1::ColorF(SrgbToLinear(c.r) * whiteScale_, SrgbToLinear(c.g) * whiteScale_, SrgbToLinear(c.b) * whiteScale_, c.a * dim_));
+    brush_->SetColor(Shade(c));
+}
+
+void Hud::PaintStars(IDWriteTextLayout* layout, const std::wstring& text, float alpha)
+{
+    if (!starOn_ || text.find_first_of(L"\u2605\u2606\u25CF") == std::wstring::npos) return;
+    // The label's dot: the colours Lightroom and Bridge give their labels.
+    static const struct { const wchar_t* name; D2D1_COLOR_F c; } kLabels[] = {
+        {L"Red", {0.93f, 0.27f, 0.27f, 1}}, {L"Yellow", {0.98f, 0.82f, 0.2f, 1}}, {L"Green", {0.3f, 0.78f, 0.35f, 1}},
+        {L"Blue", {0.3f, 0.55f, 0.98f, 1}}, {L"Purple", {0.7f, 0.42f, 0.9f, 1}}};
+    for (size_t at = text.find(L'\u25CF'); at != std::wstring::npos; at = text.find(L'\u25CF', at + 1))
+        for (const auto& l : kLabels)
+            if (text.compare(at + 2, wcslen(l.name), l.name) == 0) {
+                label_->SetColor(Shade(D2D1::ColorF(l.c.r, l.c.g, l.c.b, alpha)));
+                layout->SetDrawingEffect(label_.Get(), DWRITE_TEXT_RANGE{UINT32(at), 1});
+            }
+    starOn_->SetColor(Shade(D2D1::ColorF(1.0f, 0.77f, 0.18f, alpha)));
+    starOff_->SetColor(Shade(D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.45f * alpha)));
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != kStarOn && text[i] != kStarOff) continue;
+        const DWRITE_TEXT_RANGE r{UINT32(i), 1};
+        layout->SetDrawingEffect(text[i] == kStarOn ? starOn_.Get() : starOff_.Get(), r);
+        float size = 0;
+        if (SUCCEEDED(layout->GetFontSize(UINT32(i), &size)) && size > 0) layout->SetFontSize(size * 1.2f, r);
+    }
+}
+
+void Hud::StarRects(IDWriteTextLayout* layout, const std::wstring& text, D2D1_POINT_2F origin, std::vector<D2D1_RECT_F>& out)
+{
+    out.clear();
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != kStarOn && text[i] != kStarOff) continue;
+        float px = 0, py = 0;
+        DWRITE_HIT_TEST_METRICS hit{};
+        if (SUCCEEDED(layout->HitTestTextPosition(UINT32(i), FALSE, &px, &py, &hit)))
+            out.push_back(D2D1::RectF(origin.x + hit.left, origin.y + hit.top, origin.x + hit.left + hit.width, origin.y + hit.top + hit.height));
+    }
 }
 
 void Hud::ReleaseTarget()
@@ -104,8 +156,14 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right)
     const float pad = 8.0f * scale_;
     ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    dc_->DrawText(left.c_str(), UINT32(left.size()), ui_.Get(), D2D1::RectF(pad, h - bh, w - pad, h), brush_.Get(),
-        D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    ComPtr<IDWriteTextLayout> layout;  // a layout, for the rating's stars in gold
+    if (SUCCEEDED(dwrite_->CreateTextLayout(left.c_str(), UINT32(left.size()), ui_.Get(), std::max(w - 2 * pad, 1.0f), bh, &layout))) {
+        layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        PaintStars(layout.Get(), left);
+        dc_->PushAxisAlignedClip(D2D1::RectF(pad, h - bh, w - pad, h), D2D1_ANTIALIAS_MODE_ALIASED);
+        dc_->DrawTextLayout(D2D1::Point2F(pad, h - bh), layout.Get(), brush_.Get());
+        dc_->PopAxisAlignedClip();
+    }
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     SetBrush(D2D1::ColorF(1.0f, 0.86f, 0.45f, 1.0f));
@@ -133,6 +191,7 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
     ComPtr<IDWriteTextLayout> layout;
     const float vw = float(renderer_->Width()), vh = float(renderer_->Height());
     if (FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), fmt, vw, vh, &layout))) return D2D1::RectF(0, 0, 0, 0);
+    PaintStars(layout.Get(), text);  // before it is measured
     DWRITE_TEXT_METRICS m{};
     layout->GetMetrics(&m);
     const float pad = 10.0f * scale_, margin = 10.0f * scale_;
@@ -143,6 +202,7 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
     SetBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.86f));
     dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), 6 * scale_, 6 * scale_), brush_.Get());
     SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 1.0f));
+    StarRects(layout.Get(), text, D2D1::Point2F(x + pad, y + pad), stars_);
     dc_->DrawTextLayout(D2D1::Point2F(x + pad, y + pad), layout.Get(), brush_.Get());
     if (!rules.empty()) {
         SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.35f));
@@ -246,6 +306,7 @@ void Hud::Toast(const std::wstring& text, float alpha)
     ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     if (FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), ui_.Get(), vw, 200, &layout))) return;
+    PaintStars(layout.Get(), text, alpha);  // before it is measured: larger stars widen the line
     DWRITE_TEXT_METRICS m{};
     layout->GetMetrics(&m);
     const float pad = 10 * scale_;
@@ -749,6 +810,15 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha)
         }
         break;
     }
+    case 8: {  // point tags: the marker, a line of text over a triangle pointing down at a spot
+        Pen(D2D1::ColorF(1.0f, 0.68f, 0.12f, alpha));
+        Line(D2D1::Point2F(cx - r * 0.85f, cy - r * 0.62f), D2D1::Point2F(cx + r * 0.85f, cy - r * 0.62f), 2.0f * s);
+        Line(D2D1::Point2F(cx - r * 0.5f, cy - r * 0.12f), D2D1::Point2F(cx + r * 0.5f, cy - r * 0.12f), 2.0f * s);
+        if (const ComPtr<ID2D1PathGeometry> t = Triangle(D2D1::Point2F(cx - r * 0.42f, cy + r * 0.3f), D2D1::Point2F(cx, cy + r * 0.95f),
+                                                        D2D1::Point2F(cx + r * 0.42f, cy + r * 0.3f)))
+            Fill(t.Get());
+        break;
+    }
     default: {  // curves: an S in a frame
         Pen(D2D1::ColorF(1, 1, 1, alpha * 0.7f));
         dc_->DrawRectangle(D2D1::RectF(cx - r, cy - r, cx + r, cy + r), brush_.Get(), W(1.3f * s));
@@ -793,6 +863,92 @@ void Hud::ToolBar(const ToolBarView& v)
             Text(v.tip, ui_.Get(), D2D1::RectF(right - 600 * s, cy - h * 0.5f, right, cy + h * 0.5f), DWRITE_TEXT_ALIGNMENT_TRAILING,
                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, 1));
         }
+    });
+}
+
+ComPtr<ID2D1PathGeometry> Hud::Triangle(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c)
+{
+    ComPtr<ID2D1PathGeometry> path;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(factory_->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return nullptr;
+    sink->BeginFigure(a, D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(b);
+    sink->AddLine(c);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) return nullptr;
+    return path;
+}
+
+D2D1_RECT_F Hud::TagMarker(float x, float y, int number, const std::wstring& label, int state, bool faint, const D2D1_RECT_F* avoid)
+{
+    const float s = scale_, a = faint ? 0.8f : 1.0f;
+    const D2D1_COLOR_F c = state == 2 ? D2D1::ColorF(1.0f, 0.9f, 0.3f, a) : state == 1 ? D2D1::ColorF(1, 1, 1, a) : D2D1::ColorF(1.0f, 0.66f, 0.1f, a);
+    const std::wstring text = std::to_wstring(number) + (label.empty() ? L"" : L"  " + label);
+    const float vw = float(renderer_->Width());
+    const float tailH = (state == 2 ? 10 : 8) * s, half = (state == 2 ? 6 : 5) * s, gap = 1 * s, space = 1 * s, edge = 3 * s;
+    const D2D1_SIZE_F size = TextSize(text, uiTrim_.Get());
+    const float textW = std::min(size.width, 280 * s) + 2 * s, textH = std::ceil(size.height);
+    // The text above the spot; below it when there is no room above.
+    const bool up = y - gap - tailH - space - textH < 0;
+    const D2D1_POINT_2F tip = D2D1::Point2F(x, up ? y + gap : y - gap);
+    const float baseY = up ? tip.y + tailH : tip.y - tailH;
+    const float top = up ? baseY + space : baseY - space - textH;
+    // Centred on the spot, moved into the window, and left of the panel when it would run into it.
+    float left = x - textW / 2;
+    float limit = vw - edge;
+    if (avoid && x < avoid->left && top < avoid->bottom && top + textH > avoid->top) limit = std::min(limit, avoid->left - edge);
+    left = std::max(edge, std::min(left, limit - textW));
+    const D2D1_RECT_F box = D2D1::RectF(left, top, left + textW, top + textH);
+    const ComPtr<ID2D1PathGeometry> triangle = Triangle(D2D1::Point2F(x - half, baseY), tip, D2D1::Point2F(x + half, baseY));
+    Glowing([&] {
+        Pen(c);
+        if (triangle) Fill(triangle.Get());
+        Text(text, uiTrim_.Get(), box, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, c);
+    });
+    return D2D1::RectF(std::min(box.left, x - half), std::min(box.top, tip.y), std::max(box.right, x + half), std::max(box.bottom, tip.y));
+}
+
+void Hud::TagList(const TagListView& v)
+{
+    const float s = scale_;
+    ToolPanel(v.box, v.title);
+    const float left = v.box.left + 10 * s, right = v.box.right - 10 * s;
+    // The position column, when the labels keep room enough beside it (a narrow panel: the labels alone).
+    const float whereW = 104 * s;
+    const bool where = right - whereW - 4 * s - (left + 28 * s) >= 90 * s;
+    const float labelRight = where ? right - whereW - 4 * s : right;
+    Glowing([&] {
+        const int count = int(v.labels.size());
+        for (int i = v.first; i < count; ++i) {
+            const float top = v.listTop + float(i - v.first) * v.rowH;
+            if (top + v.rowH > v.hintTop) break;
+            const bool selected = i == v.selected, hot = i == v.hot;
+            if ((selected || hot) && !glow_) {
+                SetBrush(D2D1::ColorF(1, 1, 1, selected ? 0.16f : 0.08f));
+                dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left - 4 * s, top, right + 4 * s, top + v.rowH), 4 * s, 4 * s), brush_.Get());
+            }
+            const D2D1_COLOR_F ink = selected ? D2D1::ColorF(1.0f, 0.9f, 0.3f, 1) : D2D1::ColorF(1, 1, 1, 0.95f);
+            const D2D1_COLOR_F faint(1, 1, 1, 0.55f);
+            Text(std::to_wstring(i + 1), mono_.Get(), D2D1::RectF(left, top, left + 26 * s, top + v.rowH), DWRITE_TEXT_ALIGNMENT_LEADING,
+                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER, ink);
+            const std::wstring& label = v.labels[size_t(i)];
+            Text(label.empty() ? L"(no label)" : label, uiTrim_.Get(), D2D1::RectF(left + 28 * s, top, labelRight, top + v.rowH),
+                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, label.empty() ? faint : ink);
+            if (where)
+                Text(v.where[size_t(i)], mono_.Get(), D2D1::RectF(right - whereW, top, right, top + v.rowH), DWRITE_TEXT_ALIGNMENT_TRAILING,
+                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, faint);
+        }
+        if (v.first > 0 || (count > v.first && v.listTop + float(count - v.first) * v.rowH > v.hintTop)) {
+            const int shown = std::max(1, int((v.hintTop - v.listTop) / v.rowH));
+            Text(std::to_wstring(v.first + 1) + L"\u2013" + std::to_wstring(std::min(count, v.first + shown)) + L" of " + std::to_wstring(count),
+                 ui_.Get(), D2D1::RectF(left, v.box.top, right, v.box.top + 24 * s), DWRITE_TEXT_ALIGNMENT_TRAILING,
+                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, 0.55f));
+        }
+        if (count == 0)
+            Text(L"No tags yet: click a spot of the image", ui_.Get(), D2D1::RectF(left, v.listTop, right, v.listTop + v.rowH),
+                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, 0.7f));
+        Text(v.hint, ui_.Get(), D2D1::RectF(left, v.hintTop, right, v.box.bottom), DWRITE_TEXT_ALIGNMENT_LEADING,
+             DWRITE_PARAGRAPH_ALIGNMENT_FAR, D2D1::ColorF(1, 1, 1, 0.6f));
     });
 }
 

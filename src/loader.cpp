@@ -2,6 +2,7 @@
 
 #include "codec/gpuload.h"
 #include "codec/nvj2k.h"
+#include "xmp.h"
 
 #include <algorithm>
 #include <cstring>
@@ -50,6 +51,13 @@ uint64_t EstimateDecodedBytes(const std::wstring& path)
     return 0;
 }
 
+// The file's XMP onto img: from its bytes (a .gz or .zst wrapper holds none that can be read), else its sidecar.
+void TakeXmp(Image& img, const uint8_t* data, size_t size, const std::wstring& file, const std::wstring& name)
+{
+    img.xmp = FindXmpPacket(data, size, name);
+    img.xmpSidecar = img.xmp.empty() && ReadXmpSidecar(file, img.xmp);
+    img.xmpRead = true;
+}
 } // namespace
 
 Loader::~Loader()
@@ -329,11 +337,15 @@ void Loader::Worker()
                 if (img) {
                     img->readMs = readMs;
                     img->fileBytes = map.size;
+                    TakeXmp(*img, map.data, map.size, file, name);
                 }
             }
         } else if (ReadWholeFile(file, data, err, &job->progress)) {
             const double readMs = NowMs() - t0;
             job->progress.Stage(L"Decoding", 0.15, 0.95);  // (the decoders do not say how far they are)
+            // The XMP comes with the image (rating, point tags, an adjustment kept there): from the bytes read.
+            Image xmpOf;
+            TakeXmp(xmpOf, data.data(), data.size(), file, name);
             const bool isJ2k = IsJpeg2000Data(data.data(), data.size());
             // JPEG 2000 on the CPU when GPU decoding is off, or while other programs keep the GPU busy and the CPU
             // is less loaded. Set for every file: a name.jph.gz only turns out to be JPEG 2000 after inflating.
@@ -352,6 +364,9 @@ void Loader::Worker()
                 std::string perr;
                 ImagePtr pv = DecodePreview(data.data(), data.size(), name, 2048, perr);
                 if (pv) {
+                    pv->xmp = xmpOf.xmp;
+                    pv->xmpRead = true;
+                    pv->xmpSidecar = xmpOf.xmpSidecar;
                     Log("preview %s: 1/%u %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->scale, pv->width, pv->height, NowMs() - t0);
                     {
                         std::lock_guard lk(m_);
@@ -365,6 +380,9 @@ void Loader::Worker()
             if (img) {
                 img->readMs = readMs;
                 img->fileBytes = data.size();
+                img->xmp = std::move(xmpOf.xmp);
+                img->xmpRead = true;
+                img->xmpSidecar = xmpOf.xmpSidecar;
                 if (isJ2k && cpuRoute && img->decoderWhy.empty() && img->decoder.rfind("nvJPEG2000", 0) != 0)
                     img->decoderWhy = !gpuDecode ? "Config > GPU codec is off"
                                                  : Format("other programs kept the GPU busy (GPU %d%%, CPU %d%%)", load.gpu, load.cpu);

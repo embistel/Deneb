@@ -18,6 +18,7 @@
     "tinyexr",
     "stb",
     "lunasvg",
+    "pugixml",
     "libdeflate",
     "zstd",
     "zlib"

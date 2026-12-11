@@ -240,6 +240,7 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
         TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, uint16_t(1), &extra);
     }
     if (const size_t n = FittingIcc(meta, img)) TIFFSetField(tif, TIFFTAG_ICCPROFILE, uint32_t(n), meta->icc.data());
+    if (meta && !meta->xmp.empty()) TIFFSetField(tif, TIFFTAG_XMLPACKET, uint32_t(meta->xmp.size()), meta->xmp.data());
     std::vector<uint8_t> row(size_t(img.width) * oc * (bps / 8));
     bool ok = true, cancelled = false;
     if (progress) progress->SetTotal(img.height);

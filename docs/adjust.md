@@ -51,8 +51,8 @@ colours. On a gray image it is auto contrast.
 
 Open `C` to see what it did. The white curve is the tone: its ends are the black and white points. The thin red,
 green and blue curves under it are the colour correction. Drag the white curve to refine the result. To change one
-channel's curve, show that channel alone with `Ctrl+1`, `Ctrl+2` or `Ctrl+3`: the panel then edits that channel's
-curve. `Ctrl+0` brings the colour view back.
+channel's curve, show that channel alone with `Alt+1`, `Alt+2` or `Alt+3`: the panel then edits that channel's
+curve. `Alt+0` brings the colour view back.
 
 `T` replaces the curves of what it adjusts (`Ctrl+Z` brings the old ones back). The other panels still apply after
 the curves, so `B`, `H`, `J` and `U` can be used on top of it.

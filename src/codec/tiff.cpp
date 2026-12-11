@@ -2,7 +2,9 @@
 // tiles, contiguous or planar. Compressed strips/tiles decode in parallel (one TIFF handle per thread).
 // Anything else (CMYK, YCbCr subsampling, 1-bit, palette) falls back to libtiff's RGBA path.
 #include "codec/codec.h"
+#include "util.h"
 
+#include <windows.h>
 #include <tiffio.h>
 
 #include <algorithm>
@@ -103,6 +105,30 @@ void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta, uint32_t
         meta.icc.Resize(count);
         std::memcpy(meta.icc.data(), icc, count);
     }
+}
+
+bool TiffWriteXmp(const std::wstring& path, const std::string& packet, std::string& err)
+{
+    // On a copy, put in place of the file once it is whole: a failure leaves the file as it was.
+    return WriteFileSafely(path, err, [&](const std::wstring& tmp) {
+        if (!CopyFileW(path.c_str(), tmp.c_str(), FALSE)) {
+            err = "cannot copy the file";
+            return false;
+        }
+        SetFileAttributesW(tmp.c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetTiffHandlers();
+        t_tiffError.clear();
+        TIFF* tif = TIFFOpenW(tmp.c_str(), "r+");
+        if (!tif) {
+            err = t_tiffError.empty() ? "TIFF: cannot open the file for writing" : t_tiffError;
+            return false;
+        }
+        bool ok = TIFFSetField(tif, TIFFTAG_XMLPACKET, uint32_t(packet.size()), packet.data()) == 1;
+        ok = ok && TIFFRewriteDirectory(tif) == 1;
+        TIFFClose(tif);
+        if (!ok) err = t_tiffError.empty() ? "TIFF: cannot write the directory" : t_tiffError;
+        return ok;
+    });
 }
 
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)

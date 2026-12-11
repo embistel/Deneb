@@ -28,7 +28,11 @@ public:
     // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn. A line holding only
     // kPanelRule is drawn as a thin rule across the box (a section break).
     static constexpr wchar_t kPanelRule = L'\x1E';
+    // Stars (\u2605 \u2606, a rating) are drawn gold; Stars() are where those of the last panel were drawn, in order.
+    // A dot (\u25CF) before a colour label's name (Red, Yellow, Green, Blue, Purple) is drawn in that colour.
     D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono);
+    const std::vector<D2D1_RECT_F>& Stars() const { return stars_; }
+    static constexpr wchar_t kStarOn = L'\u2605', kStarOff = L'\u2606';
     void CenterMessage(const std::wstring& text, bool error);
     void Toast(const std::wstring& text, float alpha);
     // Work that takes a while (a save, a large file being read): its text over a bar, in a box centred above bottom.
@@ -44,8 +48,8 @@ public:
     // image, each with a faint dark glow round it (Glowing below).
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
     // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J, U). Icons 0..4 are the
-    // adjust tools (B H J U C), 5..7 the measure tools (L K N).
-    static constexpr int kIcons = 8;
+    // adjust tools (B H J U C), 5..7 the measure tools (L K N), 8 the point tags (D).
+    static constexpr int kIcons = 9;
     struct ToolBarView {
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
@@ -55,6 +59,23 @@ public:
     void ToolBar(const ToolBarView& v);
     // The open tool's panel: its title in the top row (the control is drawn by the calls below).
     void ToolPanel(const D2D1_RECT_F& box, const std::wstring& title);
+    // A point tag at (x, y) (client px): a small solid triangle pointing down at the spot and its number and label
+    // above it, nothing round them but a faint dark halo (at the window's top: the text below, the triangle pointing
+    // up). The text stays in the window and out of avoid (the tag panel); the triangle stays on the spot.
+    // state: 0, 1 under the pointer, 2 selected; faint: the tool closed. Returns the text and triangle's bounds,
+    // where a press takes the tag.
+    D2D1_RECT_F TagMarker(float x, float y, int number, const std::wstring& label, int state, bool faint,
+                          const D2D1_RECT_F* avoid = nullptr);
+    // The point tags' panel (D): the title, a row a tag from first (its number, label and where it is), the selected
+    // one and the one under the pointer lit, the hint at the bottom.
+    struct TagListView {
+        D2D1_RECT_F box{};
+        std::wstring title, hint;
+        std::vector<std::wstring> labels, where;
+        int first = 0, selected = -1, hot = -1;
+        float listTop = 0, rowH = 0, hintTop = 0;
+    };
+    void TagList(const TagListView& v);
     // J: the hexagon in the square (radius WheelRadius), R at the top, then Y G C B M clockwise, its values under it;
     // the handle at (hx, hy).
     void RgbHexagon(const RECT& square, int r, int g, int b, float hx, float hy);
@@ -138,6 +159,7 @@ private:
     void Ring(const D2D1_ELLIPSE& e, float width, ID2D1StrokeStyle* style = nullptr);
     void Disc(D2D1_POINT_2F c, float rx, float ry);  // filled
     void Fill(ID2D1Geometry* g);
+    ComPtr<ID2D1PathGeometry> Triangle(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c);
     void Polyline(const std::vector<D2D1_POINT_2F>& pts, float width);
     D2D1_SIZE_F TextSize(const std::wstring& text, IDWriteTextFormat* fmt);
     void Text(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
@@ -157,8 +179,17 @@ private:
     ComPtr<ID2D1Bitmap1> target_;
     ComPtr<IDWriteFactory> dwrite_;
     ComPtr<IDWriteTextFormat> ui_, mono_, big_;
-    ComPtr<ID2D1SolidColorBrush> brush_;
+    ComPtr<IDWriteTextFormat> uiTrim_;  // ui_, a line too long for its box ending in "..."
+    ComPtr<IDWriteInlineObject> ellipsis_;
+    ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
     ComPtr<ID2D1StrokeStyle> dash_;
+    std::vector<D2D1_RECT_F> stars_;
+    D2D1_COLOR_F Shade(const D2D1_COLOR_F& c) const;  // c as SetBrush draws it (dimmed; on an HDR swap chain, linear)
+    // The stars of layout (text: what it lays out) in gold and gray, a little larger than the text, and a label's
+    // dot in its colour. Before the layout is measured: the stars widen the line.
+    void PaintStars(IDWriteTextLayout* layout, const std::wstring& text, float alpha = 1.0f);
+    // Where each star of a layout PaintStars did is, laid out at origin.
+    void StarRects(IDWriteTextLayout* layout, const std::wstring& text, D2D1_POINT_2F origin, std::vector<D2D1_RECT_F>& out);
 };
 
 } // namespace deneb

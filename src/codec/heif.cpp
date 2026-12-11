@@ -55,6 +55,37 @@ void HeifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
     }
 }
 
+bool HeifXmp(const uint8_t* data, size_t size, std::string& xmp)
+{
+    // XMP is a metadata block of type "mime" with the content type application/rdf+xml.
+    if (!HeifDllPresent()) return false;
+    heif_context* ctx = heif_context_alloc();
+    if (!ctx) return false;
+    struct Guard {
+        heif_context* c;
+        heif_image_handle* h = nullptr;
+        ~Guard()
+        {
+            if (h) heif_image_handle_release(h);
+            heif_context_free(c);
+        }
+    } g{ctx};
+    if (heif_context_read_from_memory_without_copy(ctx, data, size, nullptr).code != heif_error_Ok ||
+        heif_context_get_primary_image_handle(ctx, &g.h).code != heif_error_Ok)
+        return false;
+    heif_item_id ids[16];
+    const int n = heif_image_handle_get_list_of_metadata_block_IDs(g.h, "mime", ids, 16);
+    for (int i = 0; i < n; ++i) {
+        const char* type = heif_image_handle_get_metadata_content_type(g.h, ids[i]);
+        if (!type || std::string_view(type) != "application/rdf+xml") continue;
+        const size_t bytes = heif_image_handle_get_metadata_size(g.h, ids[i]);
+        xmp.resize(bytes);
+        if (bytes && heif_image_handle_get_metadata(g.h, ids[i], xmp.data()).code == heif_error_Ok) return true;
+        xmp.clear();
+    }
+    return false;
+}
+
 bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
     if (!HeifDllPresent()) { err = "HEIF: heif.dll not found next to Deneb.exe"; return false; }

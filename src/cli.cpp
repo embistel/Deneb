@@ -29,6 +29,7 @@
 #include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "thumbnail.h"
+#include "xmp.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -636,6 +637,93 @@ int wmain(int argc, wchar_t** argv)
             for (const ExifLine& l : lines) printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
         }
         return 0;
+    } else if (cmd == L"xmp" && argc >= 3) {
+        // The XMP of each file (in it or its sidecar): rating, the info panel's lines, the point tags and Deneb's
+        // adjustment; --packet prints it all. Options that change it write it back: --rating=N (0 none, -1
+        // rejected), --tag=x,y[,label] (normalised; repeated), --clear-tags, --brightness=N ... --saturation=N,
+        // --curve=x,y;x,y (also --curve-red / -green / -blue), --clear-adjust.
+        bool write = false, packet = false, clearTags = false, clearAdjust = false;
+        int rating = INT32_MIN;
+        std::vector<XmpTag> addTags;
+        AdjustSet adjust;
+        bool setAdjust = false;
+        struct { const wchar_t* name; int Adjust::*m; } fields[] = {
+            {L"brightness", &Adjust::brightness}, {L"contrast", &Adjust::contrast}, {L"highlights", &Adjust::highlights},
+            {L"shadows", &Adjust::shadows}, {L"red", &Adjust::red}, {L"green", &Adjust::green}, {L"blue", &Adjust::blue},
+            {L"hue", &Adjust::hue}, {L"saturation", &Adjust::saturation}};
+        const wchar_t* curves[kCurveCount] = {L"curve", L"curve-red", L"curve-green", L"curve-blue"};
+        for (int i = 2; i < argc; ++i) {
+            std::wstring a = argv[i];
+            if (a.rfind(L"--", 0) != 0) continue;
+            const size_t eq = a.find(L'=');
+            const std::wstring key = a.substr(2, eq == std::wstring::npos ? std::wstring::npos : eq - 2);
+            const std::wstring val = eq == std::wstring::npos ? L"" : a.substr(eq + 1);
+            if (key == L"packet") packet = true;
+            else if (key == L"rating") { rating = _wtoi(val.c_str()); write = true; }
+            else if (key == L"clear-tags") { clearTags = write = true; }
+            else if (key == L"clear-adjust") { clearAdjust = write = true; }
+            else if (key == L"tag") {
+                XmpTag t;
+                const size_t c1 = val.find(L','), c2 = c1 == std::wstring::npos ? c1 : val.find(L',', c1 + 1);
+                t.x = _wtof(val.c_str());
+                t.y = c1 == std::wstring::npos ? 0 : _wtof(val.c_str() + c1 + 1);
+                if (c2 != std::wstring::npos) t.label = val.substr(c2 + 1);
+                addTags.push_back(t);
+                write = true;
+            } else {
+                for (const auto& f : fields)
+                    if (key == f.name) { adjust.base.*f.m = _wtoi(val.c_str()); setAdjust = write = true; }
+                for (uint32_t c = 0; c < kCurveCount; ++c)
+                    if (key == curves[c] && ParseCurve(val, adjust.curves[c])) setAdjust = write = true;
+            }
+        }
+        for (const std::wstring& path : files(2)) {
+            bool sidecar = false;
+            const double t0 = NowMs();
+            const std::string raw = ReadXmpPacket(path, &sidecar);
+            const double ms = NowMs() - t0;
+            Xmp x;
+            const bool parsed = x.Parse(raw);
+            printf("%s\t%s\t%zu bytes\t%.2f ms\n", WideToUtf8(FileNameOf(path)).c_str(),
+                   raw.empty() ? "none" : !parsed ? "unreadable" : sidecar ? "sidecar" : "in file", raw.size(), ms);
+            if (write) {
+                if (rating != INT32_MIN) x.SetRating(rating);
+                std::vector<XmpTag> tags = clearTags ? std::vector<XmpTag>{} : x.Tags();
+                tags.insert(tags.end(), addTags.begin(), addTags.end());
+                if (clearTags || !addTags.empty()) {
+                    uint32_t w = 0, h = 0;
+                    std::string err;
+                    if (const ImagePtr img = DecodeFile(path, err)) { w = img->width; h = img->height; }
+                    x.SetTags(tags, w, h);
+                }
+                if (clearAdjust) x.SetAdjustment({});
+                else if (setAdjust) x.SetAdjustment(adjust);
+                std::string err;
+                const double w0 = NowMs();
+                if (!WriteXmp(path, x, err)) { printf("  write FAILED: %s\n", err.c_str()); ++failures; continue; }
+                printf("  written in %.2f ms (%s)\n", NowMs() - w0, XmpInsideFile(path) ? "in the file" : "sidecar");
+                Xmp again;
+                again.Parse(ReadXmpPacket(path, &sidecar));
+                x = again;
+            }
+            printf("  Rating    %d\n", x.Rating());
+            for (const XmpLine& l : x.Describe()) printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
+            for (const XmpTag& t : x.Tags()) printf("  Tag       %.6f, %.6f  %s\n", t.x, t.y, WideToUtf8(t.label).c_str());
+            AdjustSet set;
+            if (x.Adjustment(set)) {
+                printf("  Adjust   ");
+                for (const auto& f : fields)
+                    if (set.base.*f.m) printf(" %ls=%d", f.name, set.base.*f.m);
+                for (uint32_t c = 0; c < kCurveCount; ++c)
+                    if (!set.curves[c].Empty()) {
+                        printf(" %ls=", curves[c]);
+                        for (const CurvePoint& p : set.curves[c].points) printf("%g,%g;", p.x, p.y);
+                    }
+                printf("\n");
+            }
+            if (packet) printf("%s\n", x.Serialize(0).c_str());
+        }
+        return failures ? 1 : 0;
     } else if (cmd == L"encode" && argc >= 4) {
         std::string err;
         ImagePtr img = DecodeFile(argv[2], err, opt);

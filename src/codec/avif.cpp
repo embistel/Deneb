@@ -120,6 +120,20 @@ void AvifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
     if (img->exif.size) TakeExif(img->exif.data, img->exif.size, meta.exif);
 }
 
+bool AvifXmp(const uint8_t* data, size_t size, std::string& xmp)
+{
+    avifDecoder* dec = avifDecoderCreate();
+    if (!dec) return false;
+    struct Guard { avifDecoder* d; ~Guard() { avifDecoderDestroy(d); } } guard{dec};
+    dec->strictFlags = AVIF_STRICT_DISABLED;
+    dec->ignoreExif = AVIF_TRUE;
+    if (avifDecoderSetIOMemory(dec, data, size) != AVIF_RESULT_OK || avifDecoderParse(dec) != AVIF_RESULT_OK) return false;
+    const avifImage* img = dec->image;
+    if (!img->xmp.size) return false;
+    xmp.assign(reinterpret_cast<const char*>(img->xmp.data), img->xmp.size);
+    return true;
+}
+
 bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
     avifDecoder* dec = avifDecoderCreate();

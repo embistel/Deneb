@@ -183,6 +183,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--tool") { shot.tool = next(); continue; }
         if (a == L"--tool-hover") { shot.toolHover = next(); continue; }
         if (a == L"--tool-bar") { shot.noToolBar = next() == L"off"; continue; }
+        if (a == L"--point-tags") { shot.noTags = next() == L"off"; continue; }
         if (a == L"--profile") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d", &shot.profile[0], &shot.profile[1]); continue; }
         if (a == L"--mouse") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d", &shot.mouse[0], &shot.mouse[1]); continue; }
         if (a == L"--curve-overlay") { shot.tool = L"c"; continue; }  // as earlier versions named it

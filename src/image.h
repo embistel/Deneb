@@ -62,6 +62,10 @@ struct Image {
     uint32_t frameCount = 0;    // frames in the animation, 0 when not known from the header
     uint32_t page = 0;          // multi-page file (TIFF): this page, 0-based
     uint32_t pageCount = 0;     // pages in the file (0 or 1: a single page)
+    // The file's XMP packet as it was when it was read (xmp.h): in it, or in its sidecar (xmpSidecar); xmpRead
+    // false when it was not looked for (an image not read from a file).
+    std::string xmp;
+    bool xmpRead = false, xmpSidecar = false;
     // A drawing with no pixels of its own (SVG): where it is transparent the window's background colour shows,
     // as a page would, not the checkerboard that stands for the transparency of a picture.
     bool alphaOnBackground = false;

@@ -41,6 +41,7 @@ find_package(charls CONFIG REQUIRED)
 find_package(tinyexr CONFIG REQUIRED)
 find_package(Stb REQUIRED)
 find_package(lunasvg CONFIG REQUIRED)
+find_package(pugixml CONFIG REQUIRED)
 find_package(libdeflate CONFIG REQUIRED)
 find_package(zstd CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
@@ -123,6 +124,7 @@ add_library(deneb_core STATIC
     src/codec/encode.cpp
     src/codec/meta.cpp
     src/codec/exif.cpp
+    src/xmp.cpp
     src/thumbnail.cpp
     src/thumb/thumbreg.cpp
 )
@@ -143,6 +145,7 @@ target_link_libraries(deneb_core PUBLIC
     charls
     unofficial::tinyexr::tinyexr
     lunasvg::lunasvg
+    $<IF:$<TARGET_EXISTS:pugixml::static>,pugixml::static,pugixml::pugixml>
     $<IF:$<TARGET_EXISTS:libdeflate::libdeflate_static>,libdeflate::libdeflate_static,libdeflate::libdeflate_shared>
     $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
     ZLIB::ZLIB

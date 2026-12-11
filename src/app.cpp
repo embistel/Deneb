@@ -35,6 +35,7 @@ constexpr UINT WM_APP_ANIM_TICK = WM_APP + 4;   // FrameClock: next frame due (w
 constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 5;  // Player: frame ready / first delay known (wParam = token)
 constexpr UINT WM_APP_SAVED = WM_APP + 6;       // a save's thread is done (App::OnSaved)
 constexpr UINT WM_APP_EXIF = WM_APP + 7;        // the EXIF of a file is read (lParam = ExifRead*)
+constexpr UINT WM_APP_XMP = WM_APP + 8;         // a file's XMP could not be written (lParam = XmpFailed*)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
@@ -82,6 +83,10 @@ constexpr UINT IDM_RENAME = 0x16C0;   // File > Rename
 constexpr UINT IDM_MOVE_TO = 0x16D0, IDM_COPY_TO = 0x16E0, IDM_MOVE_LAST = 0x16F0, IDM_COPY_LAST = 0x1700;  // File > Move to ...
 constexpr UINT IDM_SHOW_IN_EXPLORER = 0x1710;  // File > Show in Explorer
 constexpr UINT IDM_SAVE_RESIZED = 0x1720;      // File > Save resized as
+constexpr UINT IDM_RATING = 0x1730;            // + 16 * stars: File > Rating > None, 1 .. 5 stars, then Rejected
+constexpr uint32_t kRatingItems = 7;
+constexpr UINT IDM_TAGS = 0x17A0;              // Measure > Point tags
+constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
 
 // The types of Save as, in its list (IFileDialog's type index, from 1). The lossless JPEG crop comes last: it is left
 // out when it cannot be made. 0: no type chosen (Save, a shot): the name's extension says.
@@ -97,7 +102,7 @@ enum : uint32_t {
     IDC_CH_COMPOSITE, IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA,  // consecutive
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
-    IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL,
+    IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL, IDC_TAG_NEXT, IDC_TAG_PREV,
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; const wchar_t* was = L""; };
@@ -109,8 +114,10 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_ZOOM_200, L"Zoom 200%", L"2"}, {IDC_ZOOM_400, L"Zoom 400%", L"3"}, {IDC_ZOOM_800, L"Zoom 800%", L"4"},
     {IDC_ZOOM_1600, L"Zoom 1600%", L"5"}, {IDC_ZOOM_3200, L"Zoom 3200%", L"6"}, {IDC_ZOOM_6400, L"Zoom 6400%", L"7"},
     {IDC_ZOOM_12800, L"Zoom 12800%", L"8"},
-    {IDC_CH_COMPOSITE, L"Channel composite", L"^0"}, {IDC_CH_RED, L"Channel red", L"^1"},
-    {IDC_CH_GREEN, L"Channel green", L"^2"}, {IDC_CH_BLUE, L"Channel blue", L"^3"}, {IDC_CH_ALPHA, L"Channel alpha", L"^4"},
+    // Ctrl+0..5 rate the file now (File > Rating, as XnView has them): the channels went to Alt.
+    {IDC_CH_COMPOSITE, L"Channel composite", L"!0", L"^0"}, {IDC_CH_RED, L"Channel red", L"!1", L"^1"},
+    {IDC_CH_GREEN, L"Channel green", L"!2", L"^2"}, {IDC_CH_BLUE, L"Channel blue", L"!3", L"^3"},
+    {IDC_CH_ALPHA, L"Channel alpha", L"!4", L"^4"},
     {IDC_LEVELS, L"Levels", L"A", L"L"},  // L is the horizontal profile's now
     {IDC_PAUSE, L"Pause animation", L"P"},
     // Frames of an animation, or pages of a multi-page file. New keys are items of their own: an item already in a
@@ -121,6 +128,7 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
     {IDC_OPEN_EXTERNAL, L"Open in external editor", L"Q"},
+    {IDC_TAG_NEXT, L"Next point tag", L"F3"}, {IDC_TAG_PREV, L"Previous point tag", L"+F3"},
     {IDC_CLOSE, L"Close window", L"^W"}, {IDC_SELECT_ALL, L"Select all", L"^A"},
     {IDC_DELETE, L"Delete file", L"Delete"},
     {IDC_CANCEL, L"Cancel: clear selection, leave full screen, quit", L"Esc"},
@@ -154,6 +162,20 @@ struct ExifRead {
     bool found = false;
 };
 
+struct XmpFailed {
+    std::wstring path;
+    std::string err;
+};
+
+// A rating as five stars (Hud draws them gold); rejected (-1) in words.
+std::wstring Stars(int rating)
+{
+    if (rating < 0) return L"rejected";
+    std::wstring s;
+    for (int i = 1; i <= 5; ++i) s += i <= rating ? Hud::kStarOn : Hud::kStarOff;
+    return s;
+}
+
 const wchar_t* kHelp =
     L"Deneb  -  keyboard & mouse\n"
     L"\n"
@@ -170,7 +192,7 @@ const wchar_t* kHelp =
     L"+ / -                        zoom in / out\n"
     L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
     L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
-    L"Ctrl+0..4                    channel: composite / R / G / B / A (one alone: gray)\n"
+    L"Alt+0..4                     channel: composite / R / G / B / A (one alone: gray)\n"
     L"A                            levels: full bit depth / auto min-max\n"
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
@@ -204,6 +226,11 @@ const wchar_t* kHelp =
     L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
     L"Ctrl+Shift+C / Ctrl+E        copy file path / show the file in Explorer\n"
+    L"Ctrl+1..5 / Ctrl+0           rate the file (XMP) / no rating; or click a star in the info panel (I)\n"
+    L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
+    L"                             Delete removes it, double-click: its label; the list jumps to one (XMP)\n"
+    L"F3 / Shift+F3                next / previous point tag (centred, at 100% or more)\n"
+    L"Shift+D                      show / hide the point tags (D shows them anyway)\n"
     L"Ctrl+O / drop file           open        F5  reload      Q  external editor (Deneb.ini)\n"
     L"F2                           rename the file (never over another one)\n"
     L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
@@ -275,6 +302,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     }
     // Preferences before the first frame (the GDI frame already uses them). Automated shots keep the defaults.
     if (shot_.out.empty()) settings_.Load();
+    else if (shot_.noTags) settings_.pointTags = false;
     view_.filter = settings_.filter;
     view_.grid = settings_.grid;
     view_.values = settings_.values;
@@ -645,6 +673,121 @@ void App::RequestExif()
     }).detach();
 }
 
+// ---------------------------------------------------------------------------------------------- XMP
+void App::FileXmp::Refresh()
+{
+    rating = xmp.Rating();
+    tags = xmp.Tags();
+    xmp.Adjustment(kept);
+    lines = xmp.Describe();
+}
+
+const App::FileXmp* App::XmpOf(const std::wstring& file) const
+{
+    const auto it = xmps_.find(ToLower(file));
+    return it == xmps_.end() ? nullptr : &it->second;
+}
+
+App::FileXmp& App::XmpFor(const std::wstring& file)
+{
+    auto [it, fresh] = xmps_.try_emplace(ToLower(file));
+    if (fresh) {  // asked for before the image brought it (still loading): from the file now
+        bool sidecar = false;
+        const std::string packet = ReadXmpPacket(file, &sidecar);
+        it->second.sidecar = sidecar;
+        if (!packet.empty()) it->second.xmp.Parse(packet);
+        it->second.Refresh();
+    }
+    return it->second;
+}
+
+void App::TakeXmp(const std::wstring& source, const Image& img)
+{
+    if (!img.xmpRead) return;
+    uint32_t page = 0;
+    const std::wstring file = SourceFile(source, &page);
+    auto [it, fresh] = xmps_.try_emplace(ToLower(file));
+    if (!fresh) return;  // Deneb's copy: as the file is now (the image may have been read before Deneb wrote it)
+    FileXmp& fx = it->second;
+    fx.sidecar = img.xmpSidecar;
+    if (!img.xmp.empty()) fx.xmp.Parse(img.xmp);
+    fx.Refresh();
+    // An adjustment kept in the XMP is applied, as if it had just been made (the XMP is of the first page).
+    if (page == 0 && !fx.kept.Empty() && !AdjustOf(source)) {
+        adjusts_[ToLower(source)].set = fx.kept;
+        Log("  XMP adjustment applied: %s", WideToUtf8(AdjustText(fx.kept.base)).c_str());
+    }
+}
+
+void App::StoreXmp(const std::wstring& file)
+{
+    const auto it = xmps_.find(ToLower(file));
+    if (it == xmps_.end()) return;
+    if (!xmpWriter_) {
+        HWND hwnd = hwnd_;
+        xmpWriter_ = std::make_unique<XmpWriter>([hwnd](const std::wstring& path, bool ok, const std::string& err) {
+            Log("XMP %s: %s%s", ok ? "written" : "NOT written", WideToUtf8(FileNameOf(path)).c_str(), ok ? "" : (" (" + err + ")").c_str());
+            if (ok) return;
+            auto* f = new XmpFailed{path, err};
+            if (!PostMessageW(hwnd, WM_APP_XMP, 0, reinterpret_cast<LPARAM>(f))) delete f;
+        });
+    }
+    it->second.sidecar = !XmpInsideFile(file);
+    xmpWriter_->Put(file, it->second.xmp);
+}
+
+void App::WaitXmp(const std::wstring& file)
+{
+    if (xmpWriter_) xmpWriter_->Wait(file);
+}
+
+void App::SetRating(int stars)
+{
+    if (!image_ || currentPath_.empty() || !XmpEditable()) return;
+    const std::wstring file = ShownFile();
+    FileXmp& fx = XmpFor(file);
+    stars = std::clamp(stars, -1, 5);
+    if (fx.rating != stars) {
+        fx.xmp.SetRating(stars);
+        fx.Refresh();
+        StoreXmp(file);
+    }
+    Toast(stars > 0 ? Stars(stars) + L"   " + FileNameOf(file) : stars < 0 ? L"Rejected: " + FileNameOf(file) : L"No rating: " + FileNameOf(file), 1200);
+    Invalidate();
+}
+
+int App::StarAt(int x, int y) const
+{
+    if (!showInfo_ || infoStars_.size() != 5) return 0;
+    for (size_t i = 0; i < infoStars_.size(); ++i) {
+        const D2D1_RECT_F& r = infoStars_[i];
+        const float pad = 2.0f;  // the stars touch: between two the right one
+        if (x >= r.left - pad && x < r.right + (i + 1 < infoStars_.size() ? 0.0f : pad) && y >= r.top - pad && y < r.bottom + pad) return int(i) + 1;
+    }
+    return 0;
+}
+
+bool App::XmpEditable()
+{
+    if (!save_ || currentPath_.empty()) return true;
+    const std::wstring file = ShownFile();
+    if (_wcsicmp(save_->path.c_str(), file.c_str()) && _wcsicmp(save_->from.c_str(), file.c_str())) return true;
+    Toast(L"Not changed: the file is being written. Try again when it is done", 2000);
+    return false;
+}
+
+std::shared_ptr<const Xmp> App::SourceXmp() const
+{
+    const FileXmp* fx = image_ && !currentPath_.empty() ? XmpOf(ShownFile()) : nullptr;
+    if (!fx) return nullptr;
+    auto out = std::make_shared<Xmp>(fx->xmp);
+    out->SetAdjustment({});
+    out->DropPixelFields();
+    if (ShownPage() != 0) out->MapRegions([](double&, double&, double&, double&) { return false; }, 0, 0);  // the first page's
+    if (out->Empty()) return nullptr;
+    return out;
+}
+
 // ---------------------------------------------------------------------------------------------- navigation
 void App::OnLoaded()
 {
@@ -667,6 +810,11 @@ void App::OnLoaded()
 void App::ShowEntry(const EntryPtr& e, bool preview)
 {
     StopAnimation();
+    if (!shown_ || _wcsicmp(SourceFile(shown_->path).c_str(), SourceFile(e->path).c_str()) != 0) {
+        if (tagDrag_ >= 0) TagRelease(true);
+        tagSel_ = tagHot_ = -1;  // another file: its own tags
+        tagClick_ = false;
+    }
     const ImagePtr prev = image_;
     shown_ = e;
     shownIsPreview_ = preview;
@@ -683,6 +831,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     }
     const ImagePtr img = preview ? e->preview : e->image;
     const GpuImagePtr gpu = preview ? e->previewGpu : e->gpu;  // may still be uploading: Render() asks for it
+    if (img) TakeXmp(e->path, *img);
     const int prevOrient = view_.orientation;
     view_.orientation = savedOverThis ? 1 : OrientationOf(e->path);
     if (view_.orientation != 1 && !preview) Log("  shown %s (as last time)", WideToUtf8(OrientationText(view_.orientation)).c_str());
@@ -1322,7 +1471,7 @@ void App::Orient(int by)
     Toast(t, 900);
 }
 
-// View > Colour map: false colour for the session, for every gray image and every channel shown alone (Ctrl+1..4); RGB
+// View > Colour map: false colour for the session, for every gray image and every channel shown alone (Alt+1..4); RGB
 // keeps its colours. Not saved: each launch starts gray, so the CPU first frame never needs it.
 bool App::GrayView() const
 {
@@ -1340,7 +1489,7 @@ void App::SetColorMap(uint32_t m)
     view_.colorMap = m;
     Log("colour map -> %s", WideToUtf8(ColorMapLabel(ColorMap(m))).c_str());
     std::wstring t = std::wstring(L"Colour map: ") + ColorMapLabel(ColorMap(m));
-    if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: Ctrl+1..4)";
+    if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: Alt+1..4)";
     Toast(t, 1100);
     Invalidate();
 }
@@ -1379,7 +1528,7 @@ void App::SetColorBar(bool on)
     }
     Log("colour map bar %s", on ? "on" : "off");
     // Short enough for a small window; F1 has the rest (drag, right-click).
-    const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (Ctrl+1..4)"
+    const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (Alt+1..4)"
                                                                        : L"Colour bar: click it for a clipping warning (F1)";
     Toast(t, on ? 2000 : 900);
     Invalidate();
@@ -1602,10 +1751,62 @@ void App::UndoCrop()
 // other pages would be lost), a format Deneb does not write, a JPEG that would not stay what it was.
 // A JPEG goes in as its own blocks (a lossless crop) when nothing is adjusted; else it is encoded again, at the
 // quality of Save as, which the question says. A WebP is always encoded again: losslessly when it was lossless.
+namespace {
+// An adjustment as the XMP keeps it: curves that change nothing are none.
+AdjustSet XmpForm(AdjustSet s)
+{
+    for (Curve& c : s.curves)
+        if (c.IsIdentity()) c.points.clear();
+    return s;
+}
+}
+
+bool App::XmpKeepable() const
+{
+    if (!image_ || currentPath_.empty() || hasRoi_ || original_ || view_.orientation != 1 || ShownPage() != 0 || MultiPage() ||
+        image_->animated)
+        return false;
+    const FileAdjust* fa = AdjustOf(ShownPath());
+    const AdjustSet now = XmpForm(fa ? fa->set : AdjustSet{});
+    const FileXmp* fx = XmpOf(ShownFile());
+    return now.rois.empty() && !(now == XmpForm(fx ? fx->kept : AdjustSet{}));
+}
+
+void App::KeepAdjustInXmp()
+{
+    const std::wstring file = ShownFile();
+    const FileAdjust* fa = AdjustOf(ShownPath());
+    const AdjustSet set = XmpForm(fa ? fa->set : AdjustSet{});
+    FileXmp& fx = XmpFor(file);
+    fx.xmp.SetAdjustment(set);
+    fx.Refresh();
+    StoreXmp(file);
+    Toast(set.Empty() ? L"Adjustment removed from the XMP of " + FileNameOf(file)
+                      : L"Adjustment kept in the XMP of " + FileNameOf(file) + L"  \u00B7  the pixels unchanged", 2200);
+    Invalidate();
+}
+
 void App::Save()
 {
     if (save_ || !SelectionImage()) return;
     const bool adjusted = HasAdjustment(), turned = view_.orientation != 1;
+    // The adjustment of the whole image (no region), the file neither cropped nor turned: the XMP can keep it in
+    // place of the pixels, applied each time the file is opened. Cleared (Ctrl+R), it can go from there.
+    const bool keepable = XmpKeepable();
+    if (keepable && !adjusted) {
+        const std::wstring content = FileNameOf(ShownFile()) + L"\nThe pixels stay as they are.";
+        TASKDIALOGCONFIG tc{sizeof(tc)};
+        tc.hwndParent = hwnd_;
+        tc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        tc.dwCommonButtons = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON;
+        tc.pszWindowTitle = L"Save";
+        tc.pszMainInstruction = L"Remove the adjustment kept in the XMP?";
+        tc.pszContent = content.c_str();
+        tc.pszMainIcon = TD_INFORMATION_ICON;
+        int button = IDCANCEL;
+        if (SUCCEEDED(TaskDialogIndirect(&tc, &button, nullptr, nullptr)) && button == IDOK) KeepAdjustInXmp();
+        return;
+    }
     if (hasRoi_ || (!original_ && !adjusted && !turned)) { SaveAs(); return; }
     const std::wstring ext = ExtensionOf(currentPath_), name = FileNameOf(currentPath_);
     const bool jpeg = IsJpegName(ext), webp = ext == L"webp";
@@ -1616,7 +1817,7 @@ void App::Save()
     else if (player_.Active() || image_->animated) why = L"saving over this animation would keep only this frame";  // an APNG
     else if (reencode && src.format != "JPEG") why = L"this " + W(src.format) + L" would become an 8-bit lossy JPEG";
     else if (!jpeg && !webp && ext != L"png" && ext != L"tif" && ext != L"tiff" && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
-    if (!why.empty()) { Toast(L"Save as: " + why, 3500); SaveAs(); return; }
+    if (!why.empty() && !keepable) { Toast(L"Save as: " + why, 3500); SaveAs(); return; }
 
     std::wstring changes;
     auto add = [&](const std::wstring& s) { changes += (changes.empty() ? L"" : L", ") + s; };
@@ -1627,22 +1828,48 @@ void App::Save()
     std::wstring how;
     if (reencode) how = L"\nre-encoded as JPEG at quality " + quality;
     else if (webp) how = LosslessWebp(src) ? L"\nre-encoded as lossless WebP" : L"\nre-encoded as WebP at quality " + quality;
-    const std::wstring content = name + L"\n" + changes + how + L"\n\nThe original cannot be brought back.";
-    enum { kSave = 100, kSaveAs };
-    const TASKDIALOG_BUTTON buttons[] = {{kSave, L"&Save"}, {kSaveAs, L"Save &as ..."}};
+    enum { kSave = 100, kSaveAs, kXmp };
     TASKDIALOGCONFIG tc{sizeof(tc)};
     tc.hwndParent = hwnd_;
     tc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
     tc.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    tc.pButtons = buttons;
-    tc.cButtons = UINT(std::size(buttons));
-    tc.nDefaultButton = IDCANCEL;  // as Windows' own "replace the file?": Enter by habit changes nothing
     tc.pszWindowTitle = L"Save";
-    tc.pszMainInstruction = L"Save the changes over the original file?";
+    std::wstring content, xmpNote, saveNote;
+    std::vector<TASKDIALOG_BUTTON> buttons;
+    if (keepable) {
+        // Three ways (command links, each with its note): the XMP first, and Enter takes it: nothing is lost.
+        const FileAdjust* fa = AdjustOf(ShownPath());
+        std::wstring what = fa && !fa->set.base.IsIdentity() ? AdjustText(fa->set.base) : std::wstring();
+        if (fa && fa->set.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fa->set.curves);
+        content = name + L"\n" + what;
+        xmpNote = L"Keep as XMP\nThe pixels stay as they are: Deneb applies the adjustment each time it opens the file "
+                  L"(" + std::wstring(XmpInsideFile(currentPath_) ? L"in the file's XMP" : L"in " + FileNameOf(XmpSidecarOf(currentPath_))) +
+                  L"; Ctrl+R, then Ctrl+S removes it)";
+        buttons.push_back({kXmp, xmpNote.c_str()});
+        if (why.empty()) {
+            saveNote = L"Save into the pixels" + (how.empty() ? std::wstring(L"\n") : how + L". ") + L"The original cannot be brought back.";
+            buttons.push_back({kSave, saveNote.c_str()});
+        } else {
+            content += L"\n\nNot over the file: " + why + L".";
+        }
+        buttons.push_back({kSaveAs, L"Save as ...\nA new file, with the adjustment in its pixels"});
+        tc.dwFlags |= TDF_USE_COMMAND_LINKS;
+        tc.nDefaultButton = kXmp;
+        tc.pszMainInstruction = L"Save the adjustment?";
+        tc.pszMainIcon = TD_INFORMATION_ICON;
+    } else {
+        content = name + L"\n" + changes + how + L"\n\nThe original cannot be brought back.";
+        buttons = {{kSave, L"&Save"}, {kSaveAs, L"Save &as ..."}};
+        tc.nDefaultButton = IDCANCEL;  // as Windows' own "replace the file?": Enter by habit changes nothing
+        tc.pszMainInstruction = L"Save the changes over the original file?";
+        tc.pszMainIcon = TD_WARNING_ICON;
+    }
+    tc.pButtons = buttons.data();
+    tc.cButtons = UINT(buttons.size());
     tc.pszContent = content.c_str();
-    tc.pszMainIcon = TD_WARNING_ICON;
     int button = IDCANCEL;
     if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, nullptr))) return;
+    if (button == kXmp) { KeepAdjustInXmp(); return; }
     if (button == kSaveAs) { SaveAs(); return; }
     if (button != kSave) return;
     StartSave(currentPath_, 0, image_);
@@ -1824,6 +2051,46 @@ bool WriteSafely(const std::wstring& path, const Buffer& data, double from, Prog
     return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err, &progress); });
 }
 
+// The regions of xmp (point tags, areas), normalised to the file as shown (sw x sh), moved into a file written of its
+// part (x, y) w x h, turned by orient (EXIF-style), then cut to size's part and resized to it; those outside go. Null
+// when nothing is left of xmp.
+std::shared_ptr<const Xmp> RegionsMoved(const std::shared_ptr<const Xmp>& xmp, double sw, double sh, double x, double y, double w,
+                                        double h, int orient, uint32_t outW, uint32_t outH, uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch)
+{
+    if (!xmp || !sw || !sh || !w || !h) return xmp;
+    const bool swap = orient >= 5 && orient <= 8;
+    const double tw = swap ? h : w, th = swap ? w : h;  // turned
+    const bool cut = outW && outH && cw && ch && (cw < tw || ch < th);
+    auto out = std::make_shared<Xmp>(*xmp);
+    out->MapRegions([&](double& nx, double& ny, double& nw, double& nh) {
+        double px = (nx * sw - x) / w, py = (ny * sh - y) / h, rw = nw * sw / w, rh = nh * sh / h;
+        if (px < 0 || py < 0 || px > 1 || py > 1) return false;
+        double qx = px, qy = py;
+        switch (orient) {
+        case 2: qx = 1 - px; break;
+        case 3: qx = 1 - px; qy = 1 - py; break;
+        case 4: qy = 1 - py; break;
+        case 5: qx = py; qy = px; break;
+        case 6: qx = 1 - py; qy = px; break;
+        case 7: qx = 1 - py; qy = 1 - px; break;
+        case 8: qx = py; qy = 1 - px; break;
+        default: break;
+        }
+        if (swap) std::swap(rw, rh);
+        if (cut) {
+            qx = (qx * tw - cx) / cw;
+            qy = (qy * th - cy) / ch;
+            rw *= tw / cw;
+            rh *= th / ch;
+            if (qx < 0 || qy < 0 || qx > 1 || qy > 1) return false;
+        }
+        nx = qx, ny = qy, nw = rw, nh = rh;
+        return true;
+    }, outW && outH ? outW : uint32_t(tw), outW && outH ? outH : uint32_t(th));
+    if (out->Empty()) return nullptr;
+    return out;
+}
+
 // img turned as shown (orient), as progress's stage "Turning" (the first 5 % of the bar); from: where the next begins.
 ImagePtr Turned(const ImagePtr& img, int orient, Progress& progress, double& from)
 {
@@ -1883,6 +2150,17 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     // a file encoded again (its pixels are not quite those on screen) or resized.
     job.reload = job.over && (adjusted || jpeg || lossy || resized || orient != 1 || original_);
     job.dropAdjust = job.over && (adjusted || orient != 1);
+    job.from = ShownFile();
+    // The file's XMP goes into the one written (beside a .jph), its tags moved with the part written; what Deneb is
+    // still writing into it lands first (the file is read, or replaced).
+    WaitXmp(job.from);
+    if (!job.over) WaitXmp(path);
+    const std::shared_ptr<const Xmp> xmpBase = SourceXmp();
+    const double srcW = SourceWidth(), srcH = SourceHeight();
+    const bool roi = hasRoi_ && raw != image_;
+    const double partX = cropX_ + (roi ? std::max(0, roiX0_) : 0), partY = cropY_ + (roi ? std::max(0, roiY0_) : 0);
+    const std::shared_ptr<const Xmp> xmpOut = RegionsMoved(xmpBase, srcW, srcH, partX, partY, raw->width, raw->height, orient,
+                                                           size.width, size.height, size.cropX, size.cropY, size.cropW, size.cropH);
     const std::wstring turned = orient != 1 ? L"  \u00B7  " + std::wstring(OrientationText(orient)) + L" as shown" : std::wstring();
     std::wstring resizedTo;
     if (resized) {
@@ -1918,6 +2196,9 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             progress.Stage(L"Cropping", 0.15, 0.8);
             if (!CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err, orient, &progress)) return false;
             src.Clear();
+            // The file's XMP came with its markers: the one of the part kept (widened to its blocks) instead.
+            const auto xmp = RegionsMoved(xmpBase, srcW, srcH, kept.x, kept.y, kept.w, kept.h, orient, 0, 0, 0, 0, 0, 0);
+            if (!EmbedXmp(out, xmp.get(), err)) return false;
             if (!WriteSafely(path, out, 0.8, progress, err)) return false;
             note = kept.whole ? (orient == 1 ? L"  \u00B7  the JPEG as it is" : L"  \u00B7  the JPEG's own blocks") : L"  \u00B7  lossless JPEG crop";
             if (orient != 1) note += L", " + std::wstring(OrientationText(orient)) + L" by its EXIF orientation";
@@ -1958,7 +2239,12 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
                 from = 0.9;
             }
             if (!WriteSafely(path, *data, from, progress, err)) return false;
-            if (adjusted) note = L"  \u00B7  adjustments applied, " + W(v);
+            // XMP beside it (name.jph.xmp): written, or (when it had one) left with nothing the pixels make untrue.
+            if (xmpOut || GetFileAttributesW(XmpSidecarOf(path).c_str()) != INVALID_FILE_ATTRIBUTES) {
+                std::string e;
+                if (!WriteXmp(path, xmpOut ? *xmpOut : Xmp(), e)) note = L"  \u00B7  its XMP not written: " + W(e);
+            }
+            if (adjusted) note += L"  \u00B7  adjustments applied, " + W(v);
             note += resizedTo + turned;
             return true;
         };
@@ -1989,6 +2275,11 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
         SourceMeta meta;
         ReadSourceMeta(file, meta, page);
+        if (xmpOut) {
+            Xmp stamped = *xmpOut;
+            stamped.Touch();
+            meta.xmp = stamped.Serialize(kXmpPadding);  // a TIFF's (the others' goes in after)
+        }
         double from = 0;
         const ImagePtr img = Resized(Turned(host, orient, progress, from), outW, outH, size.cropX, size.cropY, size.cropW,
                                      size.cropH, progress, from, from + 0.35);
@@ -2005,7 +2296,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             if (kind == kTypeJpeg) ok = EncodeJpeg(*img, quality, data, err, &meta, &progress);
             else if (kind == kTypeWebp) ok = EncodeWebp(*img, quality, webpLossless, data, err, &meta, &progress);
             else ok = EncodePng(*img, data, err, &meta, &progress);
-            ok = ok && WriteSafely(path, data, 0.93, progress, err);
+            ok = ok && EmbedXmp(data, xmpOut.get(), err) && WriteSafely(path, data, 0.93, progress, err);
         }
         if (!ok) return false;
         note = how;
@@ -2018,6 +2309,9 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
 
 void App::FinishOutput(const SaveJob& job)
 {
+    // The XMP of the file written, as it is now: read again (the one on screen's at once: its rating, its tags).
+    xmps_.erase(ToLower(job.path));
+    if (job.over) XmpFor(job.path);
     if (job.over) {
         if (job.reload) {
             // The adjustment (or the crop, the turn) is in the file now. Read it again; an adjustment or a turn stops
@@ -2227,6 +2521,8 @@ void App::Reload()
 {
     if (currentPath_.empty()) return;
     exifKey_.clear();
+    WaitXmp(currentPath_);
+    xmps_.erase(ToLower(currentPath_));  // read again with the image
     StopAnimation();
     for (uint32_t p = 0; p < std::max(pageCount_, 1u); ++p) loader_.Evict(PageSource(currentPath_, p));
     shown_.reset();
@@ -2309,6 +2605,7 @@ void App::DeleteCurrent()
             Remember(L"confirm-delete");
         }
     }
+    WaitXmp(path);  // what Deneb is writing into it, first
     std::wstring from = path;
     from.push_back(L'\0');  // a double-null-terminated list
     SHFILEOPSTRUCTW op{};
@@ -2321,6 +2618,7 @@ void App::DeleteCurrent()
         Toast(L"Not deleted: " + name, 2000);
         return;
     }
+    CarrySidecar(path, L"", false);  // its name.ext.xmp goes with it
     DropCurrent(path, L"Moved to the Recycle Bin: " + name);
 }
 
@@ -2333,6 +2631,7 @@ void App::DropCurrent(const std::wstring& path, const std::wstring& toast)
     for (auto it = adjusts_.begin(); it != adjusts_.end();)
         it = it->first == key || it->first.rfind(pageKeys, 0) == 0 ? adjusts_.erase(it) : std::next(it);
     orients_.erase(key);
+    xmps_.erase(key);
     if (_wcsicmp(path.c_str(), savedOver_.c_str()) == 0) savedOver_.clear();
     hasRoi_ = false;
     int at = FindPath(files_, path);
@@ -2410,6 +2709,55 @@ INT_PTR CALLBACK RenameProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
+// A point tag's label, in the Rename dialog: next to the tag (below it, else above), the label selected.
+struct TagAsk {
+    std::wstring label;
+    POINT at;    // the tag (screen px)
+    int number;  // the tag's, for the caption
+};
+
+INT_PTR CALLBACK TagLabelProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        SetWindowLongPtrW(dlg, DWLP_USER, lp);
+        const TagAsk& a = *reinterpret_cast<const TagAsk*>(lp);
+        SetWindowTextW(dlg, (L"Point tag " + std::to_wstring(a.number) + L": label").c_str());
+        const HWND edit = GetDlgItem(dlg, kRenameEdit);
+        SendMessageW(edit, EM_LIMITTEXT, 200, 0);
+        SetWindowTextW(edit, a.label.c_str());
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+        RECT me{};
+        GetWindowRect(dlg, &me);
+        const int w = me.right - me.left, h = me.bottom - me.top, gap = MulDiv(24, int(GetDpiForWindow(dlg)), 96);
+        MONITORINFO mi{sizeof(mi)};
+        GetMonitorInfoW(MonitorFromPoint(a.at, MONITOR_DEFAULTTONEAREST), &mi);
+        const RECT& wa = mi.rcWork;
+        int x = std::clamp(int(a.at.x) - w / 2, int(wa.left), std::max(int(wa.left), int(wa.right) - w));
+        int y = a.at.y + gap + h <= wa.bottom ? a.at.y + gap : a.at.y - gap - h;
+        y = std::clamp(y, int(wa.top), std::max(int(wa.top), int(wa.bottom) - h));
+        SetWindowPos(dlg, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetFocus(edit);
+        return FALSE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK) {
+            const HWND edit = GetDlgItem(dlg, kRenameEdit);
+            std::wstring text(size_t(GetWindowTextLengthW(edit)) + 1, L'\0');
+            text.resize(size_t(GetWindowTextW(edit, text.data(), int(text.size()))));
+            reinterpret_cast<TagAsk*>(GetWindowLongPtrW(dlg, DWLP_USER))->label = text;
+            EndDialog(dlg, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
 std::wstring SystemMessage(DWORD err)
 {
     wchar_t* text = nullptr;
@@ -2422,6 +2770,302 @@ std::wstring SystemMessage(DWORD err)
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------------------------- point tags
+// Spots of the image (D), kept in its XMP as MWG point regions: normalised to the whole file as shown unturned (a
+// crop of it on screen shows those inside it). Of the first page of a multi-page file.
+std::vector<XmpTag>* App::ShownTags()
+{
+    if (!image_ || currentPath_.empty() || ShownPage() != 0) return nullptr;
+    const auto it = xmps_.find(ToLower(ShownFile()));
+    return it == xmps_.end() ? nullptr : &it->second.tags;
+}
+
+const std::vector<XmpTag>* App::ShownTags() const
+{
+    return const_cast<App*>(this)->ShownTags();
+}
+
+bool App::TagToWindow(const XmpTag& t, double& x, double& y) const
+{
+    const double w = SourceWidth(), h = SourceHeight();
+    if (!image_ || !w || !h) return false;
+    ImageToWindow(t.x * w - cropX_, t.y * h - cropY_, x, y);
+    return true;
+}
+
+bool App::WindowToTag(double x, double y, double& nx, double& ny) const
+{
+    const double w = SourceWidth(), h = SourceHeight();
+    if (!image_ || !w || !h) return false;
+    double ix, iy;
+    WindowToImage(x, y, ix, iy);
+    if (ix < 0 || iy < 0 || ix > image_->FullWidth() || iy > image_->FullHeight()) return false;
+    nx = (ix + cropX_) / w;
+    ny = (iy + cropY_) / h;
+    return true;
+}
+
+int App::TagAt(int x, int y) const
+{
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || !TagsShown()) return -1;
+    // On a tag's label or triangle (of two on one another, the one on top: as DrawTags, the selected one, the one
+    // under the pointer, then the last) ...
+    const float px = x + 0.5f, py = y + 0.5f;
+    const int n = int(std::min(tagBoxes_.size(), tags->size()));
+    const auto on = [&](int i) {
+        if (i < 0 || i >= n) return false;
+        const D2D1_RECT_F& b = tagBoxes_[size_t(i)];
+        return b.right > b.left && px >= b.left && px < b.right && py >= b.top && py < b.bottom;
+    };
+    if (on(tagSel_)) return tagSel_;
+    if (on(tagHot_)) return tagHot_;
+    for (int i = n; i-- > 0;)
+        if (on(i)) return i;
+    // ... or near its spot.
+    const double reach = 12.0 * DpiScale();
+    int found = -1;
+    double best = reach * reach;
+    for (size_t i = 0; i < tags->size(); ++i) {
+        double tx, ty;
+        if (!TagToWindow((*tags)[i], tx, ty)) continue;
+        const double d = (tx - x - 0.5) * (tx - x - 0.5) + (ty - y - 0.5) * (ty - y - 0.5);
+        if (d <= best) {  // the nearest (of two on one another, the later)
+            best = d;
+            found = int(i);
+        }
+    }
+    return found;
+}
+
+bool App::TagPress(int x, int y, bool right)
+{
+    if (tool_ != Tool::Tag || !ToolsShown() || !image_) return false;
+    const int i = TagAt(x, y);
+    if (i < 0) return false;
+    if (!XmpEditable()) return true;
+    if (right) {
+        RemoveTag(i);
+        return true;
+    }
+    tagSel_ = tagDrag_ = i;
+    tagMoved_ = false;
+    tagFrom_ = (*ShownTags())[size_t(i)];
+    dragStart_ = POINT{x, y};
+    SetCapture(hwnd_);
+    Invalidate();
+    return true;
+}
+
+void App::TagMove(int x, int y)
+{
+    std::vector<XmpTag>* tags = ShownTags();
+    if (tagDrag_ < 0 || !tags || tagDrag_ >= int(tags->size())) return;
+    if (!tagMoved_ && std::abs(x - dragStart_.x) <= 2 && std::abs(y - dragStart_.y) <= 2) return;  // a click yet
+    // The tag keeps where it was from the pointer when it was taken; it stays on the image.
+    double fx, fy, ix, iy;
+    TagToWindow(tagFrom_, fx, fy);
+    WindowToImage(x + fx - dragStart_.x, y + fy - dragStart_.y, ix, iy);
+    ix = std::clamp(ix, 0.0, double(image_->FullWidth()));
+    iy = std::clamp(iy, 0.0, double(image_->FullHeight()));
+    XmpTag& t = (*tags)[size_t(tagDrag_)];
+    t.x = (ix + cropX_) / SourceWidth();
+    t.y = (iy + cropY_) / SourceHeight();
+    tagMoved_ = true;
+    Invalidate();
+}
+
+void App::TagRelease(bool cancel)
+{
+    if (tagDrag_ < 0) return;
+    const int i = tagDrag_;
+    tagDrag_ = -1;
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    std::vector<XmpTag>* tags = ShownTags();
+    if (tags && i < int(tags->size()) && tagMoved_) {
+        if (cancel) (*tags)[size_t(i)] = tagFrom_;
+        else StoreTags();
+    }
+    tagMoved_ = false;
+    Invalidate();
+}
+
+void App::AddTag(double nx, double ny)
+{
+    if (!image_ || currentPath_.empty() || ShownPage() != 0 || !XmpEditable()) return;
+    FileXmp& fx = XmpFor(ShownFile());
+    fx.tags.push_back({std::clamp(nx, 0.0, 1.0), std::clamp(ny, 0.0, 1.0), L""});
+    tagSel_ = int(fx.tags.size()) - 1;
+    Invalidate();
+    UpdateWindow(hwnd_);  // the marker on screen before its label is asked for
+    EditTagLabel(tagSel_, true);
+}
+
+void App::EditTagLabel(int i, bool fresh)
+{
+    std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || i < 0 || i >= int(tags->size()) || !XmpEditable()) return;
+    tagSel_ = i;
+    double x, y;
+    TagToWindow((*tags)[size_t(i)], x, y);
+    POINT at{LONG(std::clamp(x, 0.0, double(clientW_))), LONG(std::clamp(y, 0.0, double(clientH_)))};
+    ClientToScreen(hwnd_, &at);
+    TagAsk ask{(*tags)[size_t(i)].label, at, i + 1};
+    const bool ok = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, TagLabelProc, LPARAM(&ask)) == IDOK;
+    tags = ShownTags();  // (the dialog's loop ran the window's messages)
+    if (!tags || i >= int(tags->size())) return;
+    std::wstring label = ask.label;
+    while (!label.empty() && iswspace(label.back())) label.pop_back();
+    label.erase(0, std::min(label.size(), label.find_first_not_of(L" \t")));
+    const bool changed = ok && label != (*tags)[size_t(i)].label;
+    if (changed) (*tags)[size_t(i)].label = label;
+    if (changed || fresh) StoreTags();
+    if (fresh) Toast(L"Tag " + std::to_wstring(i + 1) + (label.empty() || !ok ? std::wstring() : L": " + label) + L"  \u00B7  in the XMP of " + FileNameOf(ShownFile()), 1800);
+    Invalidate();
+}
+
+void App::RemoveTag(int i)
+{
+    std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || i < 0 || i >= int(tags->size()) || !XmpEditable()) return;
+    const std::wstring label = (*tags)[size_t(i)].label;
+    tags->erase(tags->begin() + i);
+    tagSel_ = tags->empty() ? -1 : std::min(i, int(tags->size()) - 1);
+    tagHot_ = -1;
+    StoreTags();
+    Toast(L"Tag " + std::to_wstring(i + 1) + (label.empty() ? std::wstring() : L" (" + label + L")") + L" removed", 1500);
+    Invalidate();
+}
+
+void App::JumpToTag(int i)
+{
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || i < 0 || i >= int(tags->size())) return;
+    tagSel_ = i;
+    double x, y;
+    TagToWindow((*tags)[size_t(i)], x, y);
+    // At 100% (a large image fitted to the window shows a spot as a speck), or as near as it is; centred.
+    ZoomAt(std::max(view_.zoom, 1.0), x, y);
+    TagToWindow((*tags)[size_t(i)], x, y);
+    view_.originX += std::floor(clientW_ * 0.5 - x);
+    view_.originY += std::floor(clientH_ * 0.5 - y);
+    autoFit_ = false;
+    ClampView();
+    Invalidate();
+}
+
+void App::StepTag(int dir)
+{
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || tags->empty()) {
+        Toast(L"No point tags here (D: a click puts one)", 1500);
+        return;
+    }
+    const int n = int(tags->size());
+    const int next = tagSel_ < 0 || tagSel_ >= n ? (dir > 0 ? 0 : n - 1) : ((tagSel_ + dir) % n + n) % n;
+    JumpToTag(next);
+    const std::wstring& label = (*tags)[size_t(next)].label;
+    Toast(L"Tag " + std::to_wstring(next + 1) + L" of " + std::to_wstring(n) + (label.empty() ? std::wstring() : L": " + label), 1500);
+}
+
+void App::StoreTags()
+{
+    if (!image_ || currentPath_.empty()) return;
+    const auto it = xmps_.find(ToLower(ShownFile()));
+    if (it == xmps_.end()) return;
+    it->second.xmp.SetTags(it->second.tags, SourceWidth(), SourceHeight());
+    StoreXmp(ShownFile());
+}
+
+bool App::TagsShown() const
+{
+    return settings_.pointTags || (tool_ == Tool::Tag && ToolsShown());
+}
+
+void App::DrawTags()
+{
+    tagBoxes_.clear();
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || tags->empty() || !TagsShown()) return;
+    const bool open = tool_ == Tool::Tag && ToolsShown();
+    const D2D1_RECT_F panel = ToolPanelRect();  // the labels keep out of the open panel
+    tagBoxes_.assign(tags->size(), D2D1::RectF(0, 0, 0, 0));
+    const float margin = 60.0f * DpiScale();
+    const auto draw = [&](size_t i) {
+        double x, y;
+        if (!TagToWindow((*tags)[i], x, y) || x < -margin || y < -margin || x > clientW_ + margin || y > clientH_ + margin) return;
+        const int state = int(i) == tagSel_ ? 2 : int(i) == tagHot_ ? 1 : 0;
+        tagBoxes_[i] = hud_.TagMarker(float(x), float(y), int(i) + 1, (*tags)[i].label, state, !open && state == 0, open ? &panel : nullptr);
+    };
+    // In order, the one under the pointer and the selected one last: on top (TagAt looks in the same order).
+    for (size_t i = 0; i < tags->size(); ++i)
+        if (int(i) != tagHot_ && int(i) != tagSel_) draw(i);
+    if (tagHot_ >= 0 && tagHot_ < int(tags->size()) && tagHot_ != tagSel_) draw(size_t(tagHot_));
+    if (tagSel_ >= 0 && tagSel_ < int(tags->size())) draw(size_t(tagSel_));
+}
+
+namespace {
+constexpr float kTagRowH = 22.0f, kTagHintH = 58.0f;  // at 100%
+}
+
+D2D1_RECT_F App::TagRowRect(int row) const
+{
+    const float s = DpiScale(), pad = std::round(10 * s), title = std::round(28 * s), h = std::round(kTagRowH * s);
+    const D2D1_RECT_F p = ToolPanelRect();
+    const float top = p.top + title + float(row) * h;
+    return D2D1::RectF(p.left + pad - std::round(4 * s), top, p.right - pad + std::round(4 * s), top + h);
+}
+
+int App::TagRowFirst() const
+{
+    const float s = DpiScale();
+    const D2D1_RECT_F p = ToolPanelRect();
+    const float listTop = TagRowRect(0).top, hintTop = p.bottom - std::round(10 * s) - std::round(kTagHintH * s);
+    const int rows = std::max(1, int((hintTop - listTop) / std::round(kTagRowH * s)));
+    return tagSel_ < rows ? 0 : tagSel_ - rows + 1;
+}
+
+int App::TagRowAt(int x, int y) const
+{
+    if (tool_ != Tool::Tag || !InToolPanel(x, y)) return -1;
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags) return -1;
+    const float s = DpiScale();
+    const float hintTop = ToolPanelRect().bottom - std::round(10 * s) - std::round(kTagHintH * s);
+    const int first = TagRowFirst();
+    for (int row = 0; first + row < int(tags->size()); ++row) {
+        const D2D1_RECT_F r = TagRowRect(row);
+        if (r.bottom > hintTop) break;
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return first + row;
+    }
+    return -1;
+}
+
+void App::DrawTagPanel()
+{
+    const float s = DpiScale();
+    Hud::TagListView v;
+    v.box = ToolPanelRect();
+    const std::vector<XmpTag>* tags = ShownTags();
+    const size_t n = tags ? tags->size() : 0;
+    v.title = L"Point tags" + (n ? L" \u00B7 " + std::to_wstring(n) : std::wstring());
+    if (ShownPage() != 0) v.title += L" (of page 1)";
+    if (tags)
+        for (const XmpTag& t : *tags) {
+            v.labels.push_back(t.label);
+            v.where.push_back(L"(" + std::to_wstring(int(std::floor(t.x * SourceWidth()))) + L", " +
+                              std::to_wstring(int(std::floor(t.y * SourceHeight()))) + L")");
+        }
+    v.first = TagRowFirst();
+    v.selected = tagSel_;
+    v.hot = mouse_.x >= 0 ? TagRowAt(mouse_.x, mouse_.y) : -1;
+    v.listTop = TagRowRect(0).top;
+    v.rowH = std::round(kTagRowH * s);
+    v.hintTop = v.box.bottom - std::round(10 * s) - std::round(kTagHintH * s);
+    v.hint = L"Click the image: a tag there\nDrag: move \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
+    hud_.TagList(v);
+}
 
 // F2: the file on screen gets a new name in its folder, asked in a small dialog. Another file of that name is never
 // replaced. Nothing is read again: the image stays on screen, and what Deneb keeps for the file (its adjustments and
@@ -2442,6 +3086,7 @@ void App::RenameCurrent()
         return;
     }
     const std::wstring target = folder + wanted;
+    WaitXmp(path);  // what Deneb is writing into it, under its old name
     if (!MoveFileExW(path.c_str(), target.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
         const DWORD err = GetLastError();
         const bool taken = err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS;
@@ -2451,6 +3096,7 @@ void App::RenameCurrent()
     }
     Log("renamed %s -> %s", WideToUtf8(name).c_str(), WideToUtf8(wanted).c_str());
     loader_.Rename(path, target);
+    CarrySidecar(path, target, false);
     CarryFileState(path, target);
     if (!_wcsicmp(savedOver_.c_str(), path.c_str())) savedOver_ = target;
     currentPath_ = target;
@@ -2482,6 +3128,11 @@ void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPat
         const int o = it->second;
         orients_.erase(it);
         orients_[to] = o;
+    }
+    if (auto it = xmps_.find(from); it != xmps_.end()) {
+        FileXmp fx = std::move(it->second);
+        xmps_.erase(it);
+        xmps_[to] = std::move(fx);
     }
 }
 
@@ -2923,11 +3574,13 @@ void App::SendCurrent(bool move, bool ask)
         return;
     }
     const std::wstring where = ShortFolder(folder) + (FileNameOf(target) != name ? L" as " + FileNameOf(target) : L"");
+    WaitXmp(path);  // what Deneb is writing into it, before it goes
     if (move) {
         // On the same drive a move is a rename: at once, nothing copied.
         if (MoveFileExW(path.c_str(), target.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
             Log("moved %s -> %s", WideToUtf8(path).c_str(), WideToUtf8(target).c_str());
             RememberFolder(folder, true);
+            CarrySidecar(path, target, false);  // its name.ext.xmp goes with it
             CarryFileState(path, target);
             DropCurrent(path, L"Moved to " + where);
             return;
@@ -2944,6 +3597,7 @@ void App::SendCurrent(bool move, bool ask)
     save_ = std::make_unique<SaveJob>();
     SaveJob& job = *save_;
     job.path = target;
+    job.from = path;
     job.name = name;
     job.title = (move ? L"Moving " : L"Copying ") + name + L" to " + ShortFolder(folder);
     job.started = NowMs();
@@ -2978,6 +3632,7 @@ void App::SendCurrent(bool move, bool ask)
         }
         RememberFolder(folder, move);
         if (!move) {
+            CarrySidecar(path, target, true);  // its name.ext.xmp: a copy of it
             Toast(L"Copied to " + where, 2000);
             if (SameFolder(folder, DirectoryOf(path))) StartDirScan(currentPath_);  // the copy is one of this folder's images
             return;
@@ -2987,8 +3642,10 @@ void App::SendCurrent(bool move, bool ask)
             const DWORD e = GetLastError();
             Log("move: %s copied, not deleted: %lu", WideToUtf8(path).c_str(), e);
             Toast(L"Copied to " + where + L", but the file here was not removed: " + SystemMessage(e), 5000);
+            CarrySidecar(path, target, true);
             return;
         }
+        CarrySidecar(path, target, false);  // its name.ext.xmp goes with it
         CarryFileState(path, target);
         DropCurrent(path, L"Moved to " + where);
     };
@@ -3525,7 +4182,7 @@ D2D1_RECT_F App::ToolIconRect(int i) const
     const float section = std::round(12 * s);
     const D2D1_RECT_F bar = ToolBarRect();
     const bool measure = i >= kToolCount;
-    const int slot = measure ? i - kToolCount : kMeasureCount + i;
+    const int slot = measure ? i - kToolCount : (kIconCount - kToolCount) + i;
     const float top = bar.top + pad + float(slot) * (icon + gap) + (measure ? 0.0f : section);
     return D2D1::RectF(bar.left + pad, top, bar.left + pad + icon, top + icon);
 }
@@ -3578,7 +4235,7 @@ bool App::ToolUsable(Tool t, bool toast)
         return false;
     }
     if (t == Tool::Curve && view_.channelMode == 4) {
-        if (toast) Toast(L"Curves: not of the alpha channel (Ctrl+0: composite)", 1800);
+        if (toast) Toast(L"Curves: not of the alpha channel (Alt+0: composite)", 1800);
         return false;
     }
     return true;
@@ -3844,6 +4501,10 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
 {
     if (!InToolPanel(x, y)) return false;
     if (tool_ == Tool::Stats) return true;  // the statistics only show: the pointer reads the histogram
+    if (tool_ == Tool::Tag) {               // a row of the list: to that tag
+        if (const int t = TagRowAt(x, y); t >= 0) JumpToTag(t);
+        return true;
+    }
     if (!ToolUsable(tool_, true)) return true;
     const RECT sq = ToolControlRect();
     const bool inSquare = x >= sq.left && x < sq.right && y >= sq.top && y < sq.bottom;
@@ -4212,7 +4873,9 @@ void App::DrawToolBar()
     v.hot = toolHot_;
     if (toolHot_ >= 0 && toolHot_ < kIconCount) {
         // The label is the menu item's, with its key: "Brightness / Contrast   B".
-        const uint32_t id = toolHot_ < kToolCount ? IDM_TOOL + 16 * uint32_t(toolHot_) : IDM_MEASURE + 16 * uint32_t(toolHot_ - kToolCount);
+        const uint32_t id = toolHot_ < kToolCount                  ? IDM_TOOL + 16 * uint32_t(toolHot_)
+                            : toolHot_ < kToolCount + kMeasureCount ? IDM_MEASURE + 16 * uint32_t(toolHot_ - kToolCount)
+                                                                    : IDM_TAGS;
         for (const wchar_t c : keymap_.MenuText(id)) {
             if (c == L'\t') v.tip += L"   ";
             else if (c != L'&') v.tip += c;
@@ -4226,6 +4889,7 @@ void App::DrawToolPanel()
     if (tool_ == Tool::None || !ToolsShown()) return;
     if (IsProfile(tool_)) { DrawProfile(); return; }
     if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
+    if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Highlights \u00B7 Shadows", L"RGB balance",
                                                       L"Hue \u00B7 Saturation", L"Curves"};
     static const wchar_t* const kChannel[kCurveCount] = {L"RGB", L"Red", L"Green", L"Blue"};
@@ -4398,7 +5062,7 @@ void App::MeasureRelease()
 
 void App::UpdateMeasure()
 {
-    if (!IsMeasure(tool_) || !ToolsShown() || !image_ || Preview()) return;
+    if (!IsMeasure(tool_) || tool_ == Tool::Tag || !ToolsShown() || !image_ || Preview()) return;
     const MeasureChannels ch = MeasuredChannels();
     const Image& img = *image_;
     if (IsProfile(tool_)) {
@@ -4692,7 +5356,9 @@ void App::ClearAdjust()
     fa->set = AdjustSet{};
     fa->history.Record(before, fa->set);
     cropWasLast_ = false;
-    Toast(L"Adjustments cleared (Ctrl+Z to undo)", 1500);
+    const FileXmp* fx = XmpOf(ShownFile());
+    Toast(fx && !fx->kept.Empty() ? L"Adjustments cleared (Ctrl+Z to undo; Ctrl+S removes the one kept in the XMP)"
+                                  : L"Adjustments cleared (Ctrl+Z to undo)", fx && !fx->kept.Empty() ? 2600 : 1500);
     Invalidate();
 }
 
@@ -4738,6 +5404,8 @@ std::wstring App::StatusLeft() const
     std::wstring s;
     if (files_.size() > 1) s += L"[" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]  ";
     if (!currentPath_.empty()) s += FileNameOf(currentPath_);
+    if (const FileXmp* fx = currentPath_.empty() ? nullptr : XmpOf(currentPath_); fx && fx->rating)
+        s += L"  " + Stars(fx->rating);
     if (shown_ && shown_->path != CurrentSource()) s += L"   (loading…)";
     if (image_) {
         s += L"   " + std::to_wstring(image_->FullWidth()) + L"×" + std::to_wstring(image_->FullHeight()) + L"  " + TypeText(*image_);
@@ -4883,9 +5551,44 @@ std::wstring App::InfoText() const
         }
     }
     // The photo: camera, lens, exposure, when, where (App::RequestExif).
+    const auto line = [](const std::wstring& label, const std::wstring& value) {
+        return label + std::wstring(label.size() < 10 ? 10 - label.size() : 1, L' ') + value + L"\n";
+    };
     std::wstring exif;
     if (image_ && exifReady_)
-        for (const ExifLine& l : exifLines_) exif += l.label + std::wstring(l.label.size() < 10 ? 10 - l.label.size() : 1, L' ') + l.value + L"\n";
+        for (const ExifLine& l : exifLines_) exif += line(l.label, l.value);
+    // Its XMP: the rating first (its stars take a click), then what other programs put there, the point tags and the
+    // adjustment kept in it.
+    std::wstring xmp;
+    if (image_ && !currentPath_.empty()) {
+        if (const FileXmp* fx = XmpOf(ShownFile())) {
+            xmp += line(L"Rating", Stars(fx->rating));
+            for (const XmpLine& l : fx->lines) {
+                const bool colour = l.label == L"Label" && (l.value == L"Red" || l.value == L"Yellow" || l.value == L"Green" ||
+                                                             l.value == L"Blue" || l.value == L"Purple");
+                xmp += line(l.label, colour ? L"\u25CF " + l.value : l.value);  // the dot in the label's colour
+            }
+            if (!fx->tags.empty()) {
+                std::wstring names;  // the first labels, "..." for the others (D lists them all)
+                for (const XmpTag& t : fx->tags) {
+                    if (t.label.empty()) continue;
+                    if (names.size() >= 60) {
+                        names += L", \u2026";
+                        break;
+                    }
+                    names += (names.empty() ? L"" : L", ") + t.label;
+                }
+                xmp += line(L"Tags", std::to_wstring(fx->tags.size()) + (fx->tags.size() == 1 ? L" point" : L" points") +
+                                         (names.empty() ? L"" : L"  (" + names + L")"));
+            }
+            if (!fx->kept.Empty()) {
+                std::wstring what = fx->kept.base.IsIdentity() ? std::wstring() : AdjustText(fx->kept.base);
+                if (fx->kept.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fx->kept.curves);
+                xmp += line(L"Kept", what + L"   (in XMP, the pixels unchanged)");
+            }
+            if (fx->sidecar) xmp += line(L"Sidecar", FileNameOf(XmpSidecarOf(ShownFile())));
+        }
+    }
     if (settings_.debugInfo) {
         debug += gpuLine + L"\n";
         if (!currentPath_.empty() && IsJpeg2000Name(ShownFile())) {  // the GPU decoder: of a JPEG 2000 file only
@@ -4907,7 +5610,7 @@ std::wstring App::InfoText() const
     } else {
         debug.clear();
     }
-    for (const std::wstring* section : {&exif, &debug}) {
+    for (const std::wstring* section : {&exif, &xmp, &debug}) {
         if (section->empty()) continue;
         if (!s.empty()) (s += Hud::kPanelRule) += L"\n";
         s += *section;
@@ -5009,7 +5712,7 @@ bool App::TakeShot()
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
-            static const wchar_t kLetters[] = L"bhjuclkn";
+            static const wchar_t kLetters[] = L"bhjuclknd";
             const wchar_t* p = t.size() == 1 ? wcschr(kLetters, towlower(t[0])) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
@@ -5147,6 +5850,7 @@ void App::Render()
                                  std::to_wstring(roiX1_ - roiX0_) + L"×" + std::to_wstring(roiY1_ - roiY0_);
             hud_.Selection(x0, y0, x1, y1, label);
         }
+        DrawTags();
         if (currentPath_.empty()) {
             hud_.CenterMessage(L"Drop an image here or press Ctrl+O\nF1 for help", false);
         } else if (shown_ && shown_->path == CurrentSource() && !shown_->image) {
@@ -5158,6 +5862,7 @@ void App::Render()
         if (showInfo_) RequestExif();
         const std::wstring info = showInfo_ ? InfoText() : std::wstring();
         infoBottom_ = info.empty() ? 0.0f : hud_.Panel(info, 0, true).bottom;
+        infoStars_ = info.empty() ? std::vector<D2D1_RECT_F>{} : hud_.Stars();
         DrawColorBar();
         DrawToolPanel();
         DrawToolBar();  // after the panel: an icon's label lies over it
@@ -5295,9 +6000,17 @@ void App::DoCommand(uint32_t id)
         view_.channelMode = id - IDC_CH_COMPOSITE;
         Invalidate();
         break;
-    case IDC_DELETE: DeleteCurrent(); break;
+    case IDC_DELETE:
+        // D open with a tag selected: that tag (never the file).
+        if (tool_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
+        else DeleteCurrent();
+        break;
+    case IDC_TAG_NEXT: StepTag(1); break;
+    case IDC_TAG_PREV: StepTag(-1); break;
     case IDC_CANCEL:
-        if (showHelp_) showHelp_ = false;
+        if (tagDrag_ >= 0) TagRelease(true);
+        else if (showHelp_) showHelp_ = false;
+        else if (tool_ == Tool::Tag && tagSel_ >= 0) tagSel_ = -1;
         else if (tool_ != Tool::None) SetTool(Tool::None);
         else if (hasRoi_) hasRoi_ = false;
         else if (fullscreen_) ToggleFullscreen();
@@ -5388,6 +6101,19 @@ void App::SetToolBar(bool on)
     Invalidate();
 }
 
+void App::SetPointTags(bool on)
+{
+    settings_.pointTags = on;
+    Remember(L"point-tags");
+    const std::vector<XmpTag>* tags = ShownTags();
+    const size_t n = tags ? tags->size() : 0;
+    std::wstring what = on ? L"Point tags shown" : L"Point tags hidden: D (their tool) still shows them";
+    if (n) what += L"  \u00B7  " + std::to_wstring(n) + L" on this image";
+    Toast(what, 1600);
+    if (!TagsShown()) tagHot_ = -1;
+    Invalidate();
+}
+
 void App::SetConfirmDelete(bool on)
 {
     settings_.confirmDelete = on;
@@ -5427,6 +6153,10 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_SAVE_RESIZED, L"File", L"Save resi&zed as ...", L"^+R"});
+    static const wchar_t* const kRatingLabels[kRatingItems] = {L"&No rating", L"&1 star", L"&2 stars", L"&3 stars", L"&4 stars",
+                                                               L"&5 stars", L"&Rejected"};
+    static const wchar_t* const kRatingKeys[kRatingItems] = {L"^0", L"^1", L"^2", L"^3", L"^4", L"^5", L""};
+    for (uint32_t i = 0; i < kRatingItems; ++i) cmds.push_back({IDM_RATING + 16 * i, L"File/Rating", kRatingLabels[i], kRatingKeys[i]});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
@@ -5435,6 +6165,7 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_ROTATE_CCW, L"View", L"Rotate &counter-clockwise", L"+R"});
     cmds.push_back({IDM_FLIP_H, L"View", L"Flip &horizontal", L"M"});
     cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
+    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"+D"});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
     static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno"};
     static const wchar_t* const kColorMapWas[kColorMapCount] = {L"Colour map: Gray", L"Colour map: Viridis", L"Colour map: Inferno"};
@@ -5452,6 +6183,7 @@ void App::BuildWindowMenu()
     static const wchar_t* const kMeasureItems[kMeasureCount] = {L"&Horizontal profile", L"&Vertical profile", L"&Region statistics"};
     static const wchar_t* const kMeasureKeys[kMeasureCount] = {L"L", L"K", L"N"};
     for (uint32_t i = 0; i < kMeasureCount; ++i) cmds.push_back({IDM_MEASURE + 16 * i, L"Measure", kMeasureItems[i], kMeasureKeys[i]});
+    cmds.push_back({IDM_TAGS, L"Measure", L"Point &tags", L"D"});
     cmds.push_back({IDM_GRID, L"Config", L"Pixel &grid", L"G"});
     cmds.push_back({IDM_VALUES, L"Config", L"Pixel &values", L"V"});
     cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
@@ -5466,7 +6198,7 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1, Slash", {}, {}, L"F1, H, Slash"});
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
     for (const InstanceKey& k : kInstanceKeys) cmds.push_back({k.id, L"Instance", k.name, k.keys, {}, {}, k.was});
-    // C cycled the channels before it became the curve (held): Ctrl+0..4 pick them.
+    // C cycled the channels before it became the curve (held): Alt+0..4 pick them.
     Keymap::Drop(L"Instance", L"Next channel");
     Keymap::Drop(L"Instance", L"Previous channel");
     keymap_.Load(std::move(cmds));
@@ -5500,6 +6232,12 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_MOVE_LAST);
     item(fileMenu_, IDM_COPY_LAST);
     item(fileMenu_, IDM_SHOW_IN_EXPLORER);
+    ratingMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kRatingItems; ++i) {
+        if (i == kRatingItems - 1) AppendMenuW(ratingMenu_, MF_SEPARATOR, 0, nullptr);
+        item(ratingMenu_, IDM_RATING + 16 * i);
+    }
+    AppendMenuW(fileMenu_, MF_POPUP, UINT_PTR(ratingMenu_), L"Ra&ting");
     AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
@@ -5520,6 +6258,7 @@ void App::BuildWindowMenu()
     item(colorMapMenu_, IDM_COLOR_BAR);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(colorMapMenu_), L"Colour &map");
+    item(viewMenu_, IDM_SHOW_TAGS);
     adjustMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
@@ -5529,6 +6268,8 @@ void App::BuildWindowMenu()
     item(adjustMenu_, IDM_TOOL_BAR);
     measureMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kMeasureCount; ++i) item(measureMenu_, IDM_MEASURE + 16 * i);
+    AppendMenuW(measureMenu_, MF_SEPARATOR, 0, nullptr);
+    item(measureMenu_, IDM_TAGS);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     // C&onfig: C is Close's, and Alt+Space, C must go on closing the window at once.
     AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
@@ -5569,8 +6310,10 @@ void App::SyncWindowMenu()
         EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
     }
     CheckMenuItem(adjustMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
     for (uint32_t i = 0; i < kMeasureCount; ++i)
         CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(tool_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(measureMenu_, IDM_TAGS, MF_BYCOMMAND | (tool_ == Tool::Tag ? MF_CHECKED : MF_UNCHECKED));
     // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
     const bool saveable = image_ && !image_->IsPreview();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
@@ -5595,6 +6338,11 @@ void App::SyncWindowMenu()
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_RESIZED, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SHOW_IN_EXPLORER, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    const FileXmp* fx = image_ && !currentPath_.empty() ? XmpOf(ShownFile()) : nullptr;
+    const int rating = fx ? fx->rating : 0;
+    CheckMenuRadioItem(ratingMenu_, IDM_RATING, IDM_RATING + 16 * (kRatingItems - 1), IDM_RATING + 16 * uint32_t(rating < 0 ? 6 : rating), MF_BYCOMMAND);
+    for (uint32_t i = 0; i < kRatingItems; ++i)
+        EnableMenuItem(ratingMenu_, IDM_RATING + 16 * i, MF_BYCOMMAND | (image_ && !currentPath_.empty() ? MF_ENABLED : MF_GRAYED));
 }
 
 bool App::OnWindowMenu(UINT id)
@@ -5617,6 +6365,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_SAVE_AS) SaveAs();
     else if (id == IDM_SAVE_RESIZED) SaveResizedAs();
     else if (id == IDM_SHOW_IN_EXPLORER) ShowInExplorer();
+    else if (id >= IDM_RATING && id < IDM_RATING + 16 * kRatingItems) SetRating((id - IDM_RATING) / 16 == 6 ? -1 : int(id - IDM_RATING) / 16);
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
     else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();
@@ -5628,9 +6377,11 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_COLOR_BAR) SetColorBar(!colorBar_);
     else if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) SetTool(Tool((id - IDM_TOOL) / 16 + 1));
     else if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) SetTool(Tool(int(Tool::ProfileH) + int(id - IDM_MEASURE) / 16));
+    else if (id == IDM_TAGS) SetTool(Tool::Tag);
     else if (id == IDM_AUTO_COLOR) AutoColor();
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
+    else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;
@@ -5751,6 +6502,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_SAVED:
         OnSaved();
         return 0;
+    case WM_APP_XMP: {
+        std::unique_ptr<XmpFailed> f(reinterpret_cast<XmpFailed*>(lp));
+        Toast(L"Not written to " + FileNameOf(f->path) + L": " + W(f->err), 4000);
+        return 0;
+    }
     case WM_APP_EXIF: {
         std::unique_ptr<ExifRead> r(reinterpret_cast<ExifRead*>(lp));
         if (r->key == exifKey_) {  // still the file on screen
@@ -5835,6 +6591,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             const uint32_t id = keymap_.Find(uint32_t(wp), KeyMods());
             if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return 0;  // a panel's key held: one toggle a press
             if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return 0;
+            if (id == IDM_TAGS) return 0;
         }
         OnKey(wp);
         return 0;
@@ -5874,6 +6631,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (ToolPress(x, y, msg == WM_RBUTTONDOWN, (wp & MK_SHIFT) != 0)) return 0;  // in the open panel
+        if (const int star = StarAt(x, y); star > 0 && msg == WM_LBUTTONDOWN) {  // the info panel's rating
+            const FileXmp* fx = XmpOf(ShownFile());
+            SetRating(fx && fx->rating == star ? 0 : star);  // its own star again: none
+            return 0;
+        }
+        if (TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // D: a tag's marker
         if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
         if (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
         // N: the left button draws the selection (its statistics) as the right one does.
@@ -5889,6 +6652,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             hasRoi_ = false;
         } else {
             panning_ = true;
+            // D: a click on the image (no drag) puts a tag there; a drag pans, as ever.
+            tagClick_ = msg == WM_LBUTTONDOWN && tool_ == Tool::Tag && ToolsShown() && !Preview() &&
+                        WindowToTag(x + 0.5, y + 0.5, tagClickX_, tagClickY_);
             if (LogEnabled()) { panLog_ = {}; panLog_.start = panLog_.last = NowMs(); }
             dragOriginX_ = view_.originX;
             dragOriginY_ = view_.originY;
@@ -5899,13 +6665,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;  // --mouse: the shot's pointer stays where it was put
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         mouse_ = POINT{x, y};
-        if (toolDrag_) {
+        if (tagDrag_ >= 0) {
+            TagMove(x, y);
+        } else if (toolDrag_) {
             ToolMove(x, y, (wp & MK_SHIFT) != 0);
         } else if (measureDrag_) {
             MeasureMove(x, y);
         } else if (barDrag_ >= 0) {
             ColorBarDrag(y);
         } else if (panning_) {
+            if (tagClick_ && (std::abs(x - dragStart_.x) > 3 || std::abs(y - dragStart_.y) > 3)) tagClick_ = false;  // a pan
             ++panLog_.moves;
             if (panLog_.start && !panLog_.moved) {
                 // When the mouse moved, not when the message got its turn: a thread held up elsewhere reads it late.
@@ -5929,8 +6698,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 roiY1_ = std::max(roiAy_, iy) + 1;
             }
         }
-        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0) {
+        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0) {
             toolHot_ = ToolIconAt(x, y);
+            tagHot_ = toolHot_ < 0 ? TagAt(x, y) : -1;
             curveHot_ = tool_ == Tool::Curve && InToolPanel(x, y) ? CurvePointAt(x, y) : -1;
         }
         // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
@@ -5946,11 +6716,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;
         mouse_ = POINT{-1, -1};
         toolHot_ = -1;
+        if (tagDrag_ < 0) tagHot_ = -1;
         if (!toolDrag_) curveHot_ = -1;
         Invalidate();
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
+        if (tagDrag_ >= 0) {
+            if (msg == WM_LBUTTONUP) TagRelease(false);
+            return 0;
+        }
         if (toolDrag_) {
             if (msg == WM_LBUTTONUP) ToolRelease(false);
             return 0;
@@ -5964,6 +6739,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (panning_ || selecting_) {
+            const bool tagClick = tagClick_ && panning_ && msg == WM_LBUTTONUP;  // D: a click, not a pan
+            tagClick_ = false;
             if (panning_ && panLog_.start) {
                 const double ms = NowMs() - panLog_.start;
                 Log("pan: %u frames in %.0f ms (%.1f a second), longest %.1f ms between two, at most %.0f ms from a mouse move to its frame, "
@@ -5975,9 +6752,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             panning_ = selecting_ = false;
             ReleaseCapture();
             Invalidate();
+            if (tagClick) AddTag(tagClickX_, tagClickY_);
         }
         return 0;
     case WM_CAPTURECHANGED:
+        if (tagDrag_ >= 0) TagRelease(false);
         panning_ = selecting_ = false;
         barDrag_ = -1;
         if (toolDrag_) ToolRelease(false);
@@ -5990,6 +6769,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
         if (!(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: a quick second click puts the line too
+        if (tool_ == Tool::Tag && ToolsShown()) {         // D: two quick clicks on a tag: its label
+            if (const int t = TagAt(x, y); t >= 0) EditTagLabel(t);
+            return 0;
+        }
         if (IsMeasure(tool_) && ToolsShown()) return 0;  // N: two quick clicks are no selection, nor full screen
         ToggleFullscreen();
         return 0;
@@ -6010,9 +6793,13 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             POINT p{};
             GetCursorPos(&p);
             ScreenToClient(hwnd_, &p);
-            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0;
-            if (idle && ToolIconAt(p.x, p.y) >= 0) {
+            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0;
+            if (idle && (ToolIconAt(p.x, p.y) >= 0 || StarAt(p.x, p.y) > 0 || (tool_ == Tool::Tag && TagRowAt(p.x, p.y) >= 0))) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            if (tagDrag_ >= 0 || (idle && tool_ == Tool::Tag && ToolsShown() && TagAt(p.x, p.y) >= 0)) {  // D: a tag moves
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
                 return TRUE;
             }
             if (measureDrag_ || (idle && IsMeasure(tool_) && ToolsShown() && !InToolPanel(p.x, p.y) && ColorBarHit(p.x, p.y) < 0)) {

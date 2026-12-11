@@ -96,6 +96,7 @@ bool Unzstd(const uint8_t* data, size_t size, Buffer& out, std::string& err);
 struct SourceMeta {
     Buffer icc;   // ICC profile, as stored (empty: none)
     Buffer exif;  // EXIF as a TIFF structure ("II*\0" / "MM\0*"), as PNG eXIf holds it (empty: none)
+    std::string xmp;  // an XMP packet EncodeTiff writes (tag 700); the other encoders' output gets it after (EmbedXmp)
 };
 // ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL or JPEG 2000 file (EXIF from JPEG, PNG, WebP, AVIF
 // and HEIF only), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
@@ -131,6 +132,13 @@ void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta, uint32_t
 void AvifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/avif.cpp
 void HeifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);  // codec/heif.cpp
 void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/jxl.cpp
+// The XMP packet of the formats whose boxes need their library (xmp.cpp reads the rest itself); false: none.
+bool AvifXmp(const uint8_t* data, size_t size, std::string& xmp);  // codec/avif.cpp
+bool HeifXmp(const uint8_t* data, size_t size, std::string& xmp);  // codec/heif.cpp
+bool JxlXmp(const uint8_t* data, size_t size, std::string& xmp);   // codec/jxl.cpp
+// Sets the first directory's XMP (tag 700) of the TIFF file at path, in the file: libtiff writes the directory
+// again at the end of the file (the pixels stay where they are).
+bool TiffWriteXmp(const std::wstring& path, const std::string& packet, std::string& err);  // codec/tiff.cpp
 
 // ---- encoders (codec/encode.cpp)
 // PNG with cICP when the image has CICP colour (primaries and transfer given; HDR and other tagged images with

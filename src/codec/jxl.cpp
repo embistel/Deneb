@@ -184,26 +184,26 @@ void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
     if (JxlDecoderGetColorAsICCProfile(dec, JXL_COLOR_PROFILE_TARGET_DATA, meta.icc.data(), n) != JXL_DEC_SUCCESS) meta.icc.Clear();
 }
 
-bool JxlExif(const uint8_t* data, size_t size, Buffer& exif)
+namespace {
+// The contents of the first box of the given type (a brob box holding one Brotli-compressed is read too). A bare
+// codestream has no boxes. Only box events are asked for: no pixels are decoded.
+bool JxlBox(const uint8_t* data, size_t size, const char type4[4], std::vector<uint8_t>& box)
 {
-    // The Exif box (a 4-byte offset, then the TIFF structure), which a brob box may hold Brotli-compressed. A bare
-    // codestream has no boxes. Only box events are asked for: no pixels are decoded.
     static const uint8_t kContainer[12] = {0, 0, 0, 12, 'J', 'X', 'L', ' ', 0x0D, 0x0A, 0x87, 0x0A};
     if (size < 12 || std::memcmp(data, kContainer, 12)) return false;
     JxlDecoder* dec = JxlDecoderCreate(nullptr);
     if (!dec) return false;
     struct Guard { JxlDecoder* d; ~Guard() { JxlDecoderDestroy(d); } } guard{dec};
     if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BOX) != JXL_DEC_SUCCESS) return false;
-    JxlDecoderSetDecompressBoxes(dec, JXL_TRUE);  // without Brotli, an uncompressed Exif box is still read
+    JxlDecoderSetDecompressBoxes(dec, JXL_TRUE);  // without Brotli, an uncompressed box is still read
     JxlDecoderSetInput(dec, data, size);
     JxlDecoderCloseInput(dec);
-    std::vector<uint8_t> box;
-    bool inExif = false;
-    const auto finish = [&] {  // the Exif box being read has ended
-        if (!inExif) return false;
-        inExif = false;
-        const size_t left = JxlDecoderReleaseBoxBuffer(dec);
-        return TakeExif(box.data(), box.size() - left, exif);
+    bool inBox = false;
+    const auto finish = [&] {  // the box being read has ended
+        if (!inBox) return false;
+        inBox = false;
+        box.resize(box.size() - JxlDecoderReleaseBoxBuffer(dec));
+        return true;
     };
     for (;;) {
         const JxlDecoderStatus st = JxlDecoderProcessInput(dec);
@@ -211,9 +211,9 @@ bool JxlExif(const uint8_t* data, size_t size, Buffer& exif)
             if (finish()) return true;
             JxlBoxType type{};
             if (JxlDecoderGetBoxType(dec, type, JXL_TRUE) != JXL_DEC_SUCCESS) return false;
-            if (!std::memcmp(type, "Exif", 4)) {
+            if (!std::memcmp(type, type4, 4)) {
                 box.assign(64 << 10, 0);
-                inExif = true;
+                inBox = true;
                 if (JxlDecoderSetBoxBuffer(dec, box.data(), box.size()) != JXL_DEC_SUCCESS) return false;
             }
         } else if (st == JXL_DEC_BOX_NEED_MORE_OUTPUT) {
@@ -222,9 +222,25 @@ bool JxlExif(const uint8_t* data, size_t size, Buffer& exif)
             box.resize(box.size() * 2);
             if (JxlDecoderSetBoxBuffer(dec, box.data() + filled, box.size() - filled) != JXL_DEC_SUCCESS) return false;
         } else {
-            return st == JXL_DEC_SUCCESS && finish();  // the end of the file (the Exif box may have been the last)
+            return st == JXL_DEC_SUCCESS && finish();  // the end of the file (the box may have been the last)
         }
     }
+}
+} // namespace
+
+bool JxlExif(const uint8_t* data, size_t size, Buffer& exif)
+{
+    // The Exif box: a 4-byte offset, then the TIFF structure.
+    std::vector<uint8_t> box;
+    return JxlBox(data, size, "Exif", box) && TakeExif(box.data(), box.size(), exif);
+}
+
+bool JxlXmp(const uint8_t* data, size_t size, std::string& xmp)
+{
+    std::vector<uint8_t> box;
+    if (!JxlBox(data, size, "xml ", box) || box.empty()) return false;
+    xmp.assign(reinterpret_cast<const char*>(box.data()), box.size());
+    return true;
 }
 
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
