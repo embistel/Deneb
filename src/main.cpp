@@ -3,6 +3,7 @@
 //   Deneb.exe --register [--gz] per-user file associations (HKCU); --gz: also .gz double-click if unowned
 //   Deneb.exe --unregister     remove them         (--quiet: no message box)
 //   Deneb.exe --register-thumbnails / --unregister-thumbnails   Explorer thumbnails (DenebThumb.dll)
+//   Deneb.exe --explorer-badge on|off   Explorer's EXIF / point-tag badge (icon overlays: HKLM, asks for admin rights)
 //   --log                      write timings to %TEMP%\deneb.log (also DENEB_LOG=1)
 //   --vram-budget <MB>         video memory one image may keep for this run (Deneb.ini vram-budget, default 128)
 // The Microsoft Store (MSIX) build declares its file types and thumbnails in AppxManifest.xml instead, so the
@@ -14,6 +15,7 @@
 
 #include <windows.h>
 #include <appmodel.h>
+#include <shellapi.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -100,6 +102,52 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             bool ok = a == L"--register" ? RegisterShell(report, gz) : UnregisterShell(report);
             if (!quiet) MessageBoxW(nullptr, report.c_str(), L"Deneb", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
             return ok ? 0 : 1;
+        }
+        if (a == L"--explorer-badge") {
+            const bool on = !(i + 1 < argc && argv[i + 1] == L"off");
+            bool elevated = false;
+            for (const auto& b : argv) elevated |= b == L"--elevated";
+            if (IsPackaged()) {
+                if (!quiet) MessageBoxW(nullptr, L"The Explorer badge needs the installed version of Deneb (DenebSetup), not the Microsoft Store package.", L"Deneb", MB_ICONINFORMATION);
+                return 1;
+            }
+            wchar_t buf[MAX_PATH * 4];
+            const std::wstring exe(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))));
+            long s = SetExplorerBadge(on, DirectoryOf(exe) + L"\\DenebThumb.dll");
+            if (s == ERROR_ACCESS_DENIED && !elevated) {
+                // Again as administrator: Windows asks the user (UAC).
+                const std::wstring params = std::wstring(L"--explorer-badge ") + (on ? L"on" : L"off") + L" --elevated --quiet";
+                SHELLEXECUTEINFOW se{sizeof(se)};
+                se.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+                se.lpVerb = L"runas";
+                se.lpFile = exe.c_str();
+                se.lpParameters = params.c_str();
+                se.nShow = SW_HIDE;
+                if (ShellExecuteExW(&se) && se.hProcess) {
+                    WaitForSingleObject(se.hProcess, INFINITE);
+                    DWORD code = 1;
+                    GetExitCodeProcess(se.hProcess, &code);
+                    CloseHandle(se.hProcess);
+                    s = code == 0 ? ERROR_SUCCESS : long(code);
+                } else {
+                    s = long(GetLastError());  // ERROR_CANCELLED: the user said no
+                }
+            }
+            if (elevated) return int(s);
+            if (!quiet) {
+                std::wstring msg;
+                if (s == ERROR_SUCCESS && on)
+                    msg = L"The Explorer badge is on: the info sign on images with EXIF, with a + when they have point tags.\n\n"
+                          L"Explorer shows it once it restarts (sign out and in, or restart Windows).";
+                else if (s == ERROR_SUCCESS)
+                    msg = L"The Explorer badge is off (Explorer drops it once it restarts).";
+                else if (s == ERROR_CANCELLED)
+                    msg = L"Nothing changed: the Explorer badge needs administrator rights.";
+                else
+                    msg = L"The Explorer badge could not be changed (error " + std::to_wstring(s) + L").";
+                MessageBoxW(nullptr, msg.c_str(), L"Deneb", s == ERROR_SUCCESS ? MB_ICONINFORMATION : MB_ICONWARNING);
+            }
+            return s == ERROR_SUCCESS ? 0 : 1;
         }
         if (a == L"--register-thumbnails" || a == L"--unregister-thumbnails") {
             std::wstring report = L"Explorer thumbnails removed.";

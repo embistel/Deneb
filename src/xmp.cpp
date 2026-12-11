@@ -11,6 +11,7 @@
 #include <pugixml.hpp>
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -1109,6 +1110,9 @@ void XmpWriter::Run()
         } catch (...) {
             err = "out of memory";
         }
+        // Explorer asks again what the file's badge is (an overlay of DenebThumb.dll): a sidecar's change leaves the
+        // file itself untouched, so it would not know.
+        if (ok) SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, node.mapped().first.c_str(), nullptr);
         if (done_) done_(node.mapped().first, ok, err);
         lk.lock();
         busy_.clear();

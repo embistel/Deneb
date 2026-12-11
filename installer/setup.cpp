@@ -1,4 +1,5 @@
-// DenebSetup.exe - per-user installer / uninstaller (no administrator rights).
+// DenebSetup.exe - per-user installer / uninstaller (no administrator rights; only the Explorer badge, which it
+// offers after an interactive install, asks for them: Deneb.exe --explorer-badge).
 // The files to install are appended to this executable as a zstd-compressed payload (see pack.cpp).
 //
 //   DenebSetup.exe                 interactive install
@@ -64,6 +65,25 @@ std::wstring KnownFolder(REFKNOWNFOLDERID id)
 }
 
 std::wstring InstallDir() { return KnownFolder(FOLDERID_UserProgramFiles) + L"\\Deneb"; }
+
+// Explorer's EXIF / point-tag badge is on: its overlay identifiers are in HKLM (src/thumb/thumbreg.cpp).
+bool ExplorerBadgeOn()
+{
+    const wchar_t* const names[] = {L"DenebInfo", L"DenebInfoPlus"};
+    for (const wchar_t* n : names) {
+        HKEY k;
+        const std::wstring key = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers\\") + n;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS) return false;
+        RegCloseKey(k);
+    }
+    // and its classes there (Explorer creates overlays from HKLM's classes only); the first's stands for both
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Classes\\CLSID\\{597D1E3E-D0EA-4AAF-9087-FB8C8861EEEA}\\InprocServer32", 0,
+            KEY_READ | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS)
+        return false;
+    RegCloseKey(k);
+    return true;
+}
 bool InInstallDir(const std::wstring& path)
 {
     const std::wstring dir = InstallDir() + L"\\";
@@ -164,13 +184,13 @@ bool MakeShortcut(const std::wstring& link, const std::wstring& target, const st
     return ok;
 }
 
-DWORD RunAndWait(const std::wstring& exe, const std::wstring& args)
+DWORD RunAndWait(const std::wstring& exe, const std::wstring& args, DWORD waitMs = 30000)
 {
     std::wstring cmd = L"\"" + exe + L"\" " + args;
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return DWORD(-1);
-    WaitForSingleObject(pi.hProcess, 30000);
+    WaitForSingleObject(pi.hProcess, waitMs);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
@@ -277,6 +297,9 @@ bool Uninstall(bool quiet)
     }
     if (!quiet && MessageBoxW(nullptr, L"Remove Deneb and its file associations?", kTitle, MB_YESNO | MB_ICONQUESTION) != IDYES) return false;
     if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        // The badge's identifiers in HKLM (Windows asks for administrator rights). Left by a silent uninstall: with
+        // the classes gone they find nothing, and Explorer passes over them.
+        if (!quiet && ExplorerBadgeOn()) RunAndWait(exe, L"--explorer-badge off --quiet", 600000);  // the UAC prompt
         RunAndWait(exe, L"--unregister --quiet");
         RunAndWait(exe, L"--unregister-thumbnails --quiet");
     }
@@ -356,8 +379,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (!silent) MessageBoxW(nullptr, (L"Installation failed: " + err).c_str(), kTitle, MB_ICONERROR);
         return 3;
     }
+    bool badgeNow = false;
+    if (!silent && !ExplorerBadgeOn()) {
+        const int answer = MessageBoxW(nullptr,
+            L"Show a badge on images in Explorer?\n\n"
+            L"The info sign on images with EXIF, with a + when they have point tags, in every view (small icons and "
+            L"Details too).\n\n"
+            L"Windows asks for administrator rights for it, once. Deneb > Config > Explorer badge turns it off.",
+            kTitle, MB_YESNO | MB_ICONQUESTION);
+        if (answer == IDYES) badgeNow = RunAndWait(InstallDir() + L"\\Deneb.exe", L"--explorer-badge on --quiet", 600000) == 0;
+    }
     if (!silent) {
         std::wstring msg = L"Deneb " + pl.version + L" is installed. Start menu: Deneb.";
+        if (badgeNow) msg += L"\n\nExplorer shows the badge once it restarts: sign out and in, or restart Windows.";
         if (associate)
             msg += L"\n\nFor types another app already owns (.jpg, .png, ...): right-click a file > Open with > "
                    L"Choose another app > Deneb > Always.";

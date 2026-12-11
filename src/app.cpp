@@ -8,6 +8,7 @@
 #include "dirlist.h"
 #include "gdiview.h"
 #include "keymap.h"
+#include "thumb/thumbreg.h"
 
 #include <commctrl.h>
 #include <d2d1.h>
@@ -68,6 +69,7 @@ constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
 constexpr UINT IDM_STATUS = 0x1140;
 constexpr UINT IDM_CONFIRM_DELETE = 0x1150;
+constexpr UINT IDM_EXPLORER_BADGE = 0x1160;
 constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
 constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
@@ -6190,6 +6192,7 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_STATUS, L"Config", L"&Status panel", L"Tab"});
     cmds.push_back({IDM_GPU_DECODE, L"Config", L"GPU &codec (JPEG 2000 decode + save)", L""});
     cmds.push_back({IDM_CONFIRM_DELETE, L"Config", L"&Ask before deleting", L""});
+    cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
         cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
     for (uint32_t i = 0; i < kBackgroundCount; ++i)
@@ -6223,6 +6226,7 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_GPU_DECODE);
     item(configMenu_, IDM_CONFIRM_DELETE);
+    item(configMenu_, IDM_EXPLORER_BADGE);
     fileMenu_ = CreatePopupMenu();
     item(fileMenu_, IDM_OPEN);
     item(fileMenu_, IDM_RELOAD);
@@ -6299,6 +6303,7 @@ void App::SyncWindowMenu()
         IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
     CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_EXPLORER_BADGE, MF_BYCOMMAND | (ExplorerBadgeOn() ? MF_CHECKED : MF_UNCHECKED));
     // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
     const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
     EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
@@ -6354,6 +6359,12 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
     else if (id == IDM_CONFIRM_DELETE) SetConfirmDelete(!settings_.confirmDelete);
+    else if (id == IDM_EXPLORER_BADGE) {
+        // Deneb.exe --explorer-badge on|off: it asks for administrator rights (Windows' UAC) and says what it did.
+        wchar_t buf[MAX_PATH * 4];
+        const std::wstring exe(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))));
+        ShellExecuteW(hwnd_, L"open", exe.c_str(), ExplorerBadgeOn() ? L"--explorer-badge off" : L"--explorer-badge on", nullptr, SW_SHOWNORMAL);
+    }
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
     else if (id == IDM_OPEN) OpenDialog();

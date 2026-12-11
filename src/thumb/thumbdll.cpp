@@ -1,8 +1,10 @@
 // DenebThumb.dll - Explorer thumbnail provider (IThumbnailProvider) for formats Windows cannot preview:
-// JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR and image files inside .gz; and for
-// JPEG, PNG, WebP and TIFF where Deneb is the default app, with a badge for their EXIF and point tags (badge.h).
-// Registered per user by "Deneb.exe --register-thumbnails" (or regsvr32 DenebThumb.dll).
+// JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR and image files inside .gz.
 // Explorer runs it in its isolated thumbnail host (dllhost.exe), fed through IInitializeWithStream.
+// Also Explorer's badge, two icon overlays (IShellIconOverlayIdentifier, badge.h): the info sign on a file with
+// EXIF, with a "+" when its XMP has point tags. Those run inside Explorer itself, on any image file it shows; it
+// finds them in HKLM only ("Deneb.exe --explorer-badge on", thumbreg.h).
+// Registered per user by "Deneb.exe --register-thumbnails" (or regsvr32 DenebThumb.dll).
 #include "thumbnail.h"
 #include "thumb/badge.h"
 #include "thumb/thumbreg.h"
@@ -97,7 +99,6 @@ public:
             }
             if (done != data.size()) return E_FAIL;
             std::string err;
-            const ThumbMarks marks = ReadThumbMarks(data.data(), data.size(), name);
             ImagePtr img = DecodeForThumbnail(data.data(), data.size(), cx, err, name);
             data.Clear();
             if (!img) return E_FAIL;
@@ -105,7 +106,6 @@ public:
             uint32_t w = 0, h = 0;
             bool hasAlpha = false;
             MakeThumbnailBGRA(*img, cx, px, w, h, hasAlpha);
-            DrawThumbBadge(px, w, h, marks);
             BITMAPINFO bi{};
             bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bi.bmiHeader.biWidth = LONG(w);
@@ -132,8 +132,71 @@ private:
     IStream* stream_ = nullptr;
 };
 
+std::wstring ModulePath()
+{
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(g_module, buf, DWORD(std::size(buf)));
+    return std::wstring(buf, n);
+}
+
+// One of the badge's two overlays: Explorer asks each whether a file is one of its own (IsMemberOf) and draws the
+// first that says yes over the file's icon, at the size of the view. Their icons are this DLL's (res/thumb.rc).
+class Overlay final : public IShellIconOverlayIdentifier {
+public:
+    explicit Overlay(OverlayMark mark) : mark_(mark) { ++g_objects; }
+    ~Overlay() { --g_objects; }
+
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IShellIconOverlayIdentifier) *ppv = static_cast<IShellIconOverlayIdentifier*>(this);
+        else { *ppv = nullptr; return E_NOINTERFACE; }
+        AddRef();
+        return S_OK;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return ULONG(++ref_); }
+    IFACEMETHODIMP_(ULONG) Release() override
+    {
+        const long r = --ref_;
+        if (r == 0) delete this;
+        return ULONG(r);
+    }
+
+    IFACEMETHODIMP IsMemberOf(LPCWSTR path, DWORD attrib) override
+    {
+        // attrib: the file's attributes (FILE_ATTRIBUTE_*), not SFGAO flags.
+        if (attrib & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE)) return S_FALSE;
+        return FileOverlay(path) == mark_ ? S_OK : S_FALSE;
+    }
+    IFACEMETHODIMP GetOverlayInfo(LPWSTR iconFile, int cchMax, int* index, DWORD* flags) override
+    {
+        if (!iconFile || !index || !flags) return E_POINTER;
+        const std::wstring dll = ModulePath();
+        if (dll.empty() || int(dll.size()) >= cchMax) return E_FAIL;
+        wcscpy_s(iconFile, size_t(cchMax), dll.c_str());
+        *index = mark_ == OverlayMark::InfoPlus ? 1 : 0;  // the order of the icons in res/thumb.rc
+        *flags = ISIOI_ICONFILE | ISIOI_ICONINDEX;
+        return S_OK;
+    }
+    // Low (0 is the highest): a cloud's sync state or the like goes first when a file has another overlay too.
+    IFACEMETHODIMP GetPriority(int* priority) override
+    {
+        if (!priority) return E_POINTER;
+        *priority = 90;
+        return S_OK;
+    }
+
+private:
+    std::atomic<long> ref_{1};
+    const OverlayMark mark_;
+};
+
+// What each class of this DLL makes: the thumbnail provider, or one of the badge's overlays.
+enum class Kind { Thumbnail, Info, InfoPlus };
+
 class Factory final : public IClassFactory {
 public:
+    explicit Factory(Kind kind) : kind_(kind) {}
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override
     {
         if (!ppv) return E_POINTER;
@@ -145,23 +208,23 @@ public:
     IFACEMETHODIMP_(ULONG) Release() override { return 1; }
     IFACEMETHODIMP CreateInstance(IUnknown* outer, REFIID riid, void** ppv) override
     {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
         if (outer) return CLASS_E_NOAGGREGATION;
-        auto* p = new (std::nothrow) ThumbProvider;
+        IUnknown* p = nullptr;
+        if (kind_ == Kind::Thumbnail) p = static_cast<IInitializeWithStream*>(new (std::nothrow) ThumbProvider);
+        else p = new (std::nothrow) Overlay(kind_ == Kind::Info ? OverlayMark::Info : OverlayMark::InfoPlus);
         if (!p) return E_OUTOFMEMORY;
         const HRESULT hr = p->QueryInterface(riid, ppv);
         p->Release();
         return hr;
     }
     IFACEMETHODIMP LockServer(BOOL) override { return S_OK; }
-};
-Factory g_factory;
 
-std::wstring ModulePath()
-{
-    wchar_t buf[MAX_PATH * 4];
-    DWORD n = GetModuleFileNameW(g_module, buf, DWORD(std::size(buf)));
-    return std::wstring(buf, n);
-}
+private:
+    const Kind kind_;
+};
+Factory g_thumbnails(Kind::Thumbnail), g_info(Kind::Info), g_infoPlus(Kind::InfoPlus);
 }
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
@@ -178,8 +241,10 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv)
 {
-    if (clsid != kThumbnailClsid) return CLASS_E_CLASSNOTAVAILABLE;
-    return g_factory.QueryInterface(riid, ppv);
+    if (clsid == kThumbnailClsid) return g_thumbnails.QueryInterface(riid, ppv);
+    if (clsid == kOverlayInfoClsid) return g_info.QueryInterface(riid, ppv);
+    if (clsid == kOverlayInfoPlusClsid) return g_infoPlus.QueryInterface(riid, ppv);
+    return CLASS_E_CLASSNOTAVAILABLE;
 }
 
 // Never unload: the codecs keep a worker thread pool alive for the lifetime of the host process.

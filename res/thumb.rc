@@ -1,0 +1,4 @@
+// DenebThumb.dll: the icons of the Explorer badge's overlays (src/thumb/badge.h), made by tools/make_overlay_icons.py.
+// Their order is the index GetOverlayInfo gives: 0 the info sign (EXIF), 1 with a "+" (point tags).
+101 ICON "overlay_info.ico"
+102 ICON "overlay_info_plus.ico"

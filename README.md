@@ -51,7 +51,8 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Perfo
 - **XMP: stars, point tags and adjustments kept aside**: `Ctrl+1…5` rates a file (Explorer shows it too), `D` pins labelled tags on small spots of a large image (`F3` goes from one to the next), and an adjustment of the whole image can be kept in the XMP with the pixels untouched. Written inside JPEG, PNG, WebP and TIFF without re-encoding, beside other formats; the info panel shows the XMP after the EXIF.
 - **Rotate and flip**: the view turns instantly at any size, pixel values stay upright, and a JPEG is saved turned without re-encoding.
 - **Colour maps**: viridis or inferno over a gray image (8 to 16-bit, float) or one channel, in the shader, with 12/16-bit steps kept apart. A colour bar at the left edge sets a clipping warning with a click, to the unit by dragging.
-- **Explorer thumbnails** for `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …, and for JPEG, PNG, WebP and TIFF when Deneb is their default app, with a small badge: the info sign (a black **i** on a white disc) for a photo's EXIF, with a white **+** beside it when its XMP has point tags.
+- **Explorer thumbnails** for `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …
+- **Explorer badge** on image files, in every view (small icons and Details too): the info sign (a black **i** on a white disc) for a photo's EXIF, with a white **+** beside it when its XMP has point tags. The installer offers it (Windows asks for administrator rights once); Config > Explorer badge turns it on or off.
 - **Your own keys**: every shortcut can be changed in `deneb_keys.ini`.
 
 How each of them works: [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md).

@@ -20,6 +20,8 @@
 //                                            [--cpu|--gpu]  adjustments baked in (CPU reference vs compute shader)
 //   deneb-cli thumb <file> <out.png> [size] [--runs N]  thumbnail via Deneb's code path (N runs: timings)
 //   deneb-cli shellthumb <file> <out.png> [size] thumbnail via Explorer (tests the registered DenebThumb.dll)
+//   deneb-cli marks <file>...                Explorer badge: EXIF, point tags, the overlay (i, i+), timings
+//   deneb-cli shelloverlay <file>...         the registered overlay handlers' answers (tests DenebThumb.dll)
 //   deneb-cli frames <file> [outdir] [--loops N]  animation: every composited frame (PNG into outdir), delays,
 //                                                 decode times, memory; checks frame 1 = the still and loop 2 = loop 1
 #include "adjustgpu.h"
@@ -30,11 +32,14 @@
 #include "dirlist.h"
 #include "thumbnail.h"
 #include "thumb/badge.h"
+#include "thumb/thumbreg.h"
 #include "xmp.h"
 
 #include <windows.h>
 #include <bcrypt.h>
 #include <psapi.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <charls/charls.h>
 #include <jxl/encode.h>
@@ -330,6 +335,46 @@ int wmain(int argc, wchar_t** argv)
             PrintInfo(f, *img);
         }
         printf("%zu files, %d failures%s\n", list.size(), failures - orientFailures, orientFailures ? " (and the orientation check failed)" : "");
+    } else if ((cmd == L"marks" || cmd == L"shelloverlay") && argc >= 3) {
+        // marks: the Explorer badge a file gets (Deneb's code, twice: the second answer is the remembered one).
+        // shelloverlay: the answers of the registered overlay handlers, made through COM as Explorer makes them.
+        if (cmd == L"marks") {
+            for (int i = 2; i < argc; ++i) {
+                const double t0 = NowMs();
+                const ThumbMarks m = ReadFileMarks(argv[i]);
+                const double t1 = NowMs();
+                const OverlayMark o = FileOverlay(argv[i]);
+                const double t2 = NowMs();
+                const OverlayMark again = FileOverlay(argv[i]);
+                const double t3 = NowMs();
+                printf("%-8s EXIF %-3s tags %-3zu  read %.2f ms, overlay %.2f ms, again %.3f ms  %s\n",
+                    o == OverlayMark::InfoPlus ? "i+" : o == OverlayMark::Info ? "i" : "-", m.exif ? "yes" : "no", m.tags, t1 - t0,
+                    t2 - t1, t3 - t2, WideToUtf8(FileNameOf(argv[i])).c_str());
+                if (again != o) { printf("FAIL the remembered answer differs\n"); return 1; }
+            }
+        } else {
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            printf("Explorer badge %s (HKLM)\n", ExplorerBadgeOn() ? "on" : "off: Deneb.exe --explorer-badge on");
+            // The two handlers made as Explorer makes them (their registered classes), asked directly.
+            IShellIconOverlayIdentifier* ids[2] = {};
+            const CLSID clsids[2] = {kOverlayInfoClsid, kOverlayInfoPlusClsid};
+            for (int k = 0; k < 2; ++k) {
+                const HRESULT hr = CoCreateInstance(clsids[k], nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&ids[k]));
+                wchar_t file[MAX_PATH] = {};
+                int index = -1, priority = -1;
+                DWORD flags = 0;
+                if (ids[k]) ids[k]->GetOverlayInfo(file, MAX_PATH, &index, &flags), ids[k]->GetPriority(&priority);
+                printf("  %s handler: 0x%08lx, icon %d of %ls, priority %d\n", k ? "i+" : "i ", hr, index, file, priority);
+            }
+            for (int i = 2; i < argc; ++i) {
+                const DWORD attrib = GetFileAttributesW(argv[i]);
+                const bool a = ids[0] && ids[0]->IsMemberOf(argv[i], attrib) == S_OK;
+                const bool b = ids[1] && ids[1]->IsMemberOf(argv[i], attrib) == S_OK;
+                printf("%-4s %s\n", b ? "i+" : a ? "i" : "-", WideToUtf8(FileNameOf(argv[i])).c_str());
+            }
+            for (IShellIconOverlayIdentifier* id : ids)
+                if (id) id->Release();
+        }
     } else if ((cmd == L"thumb" || cmd == L"shellthumb") && argc >= 4) {
         // thumb: Deneb's thumbnail code path; shellthumb: Explorer's thumbnail machinery (registered handler).
         const uint32_t size = argc >= 5 ? uint32_t(_wtoi(argv[4])) : 256;
@@ -349,20 +394,14 @@ int wmain(int argc, wchar_t** argv)
                 std::string err;
                 if (!ReadWholeFile(argv[2], file, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
                 const double r1 = NowMs();
-                const ThumbMarks marks = ReadThumbMarks(file.data(), file.size(), argv[2]);
-                const double rm = NowMs();
                 ImagePtr img = DecodeForThumbnail(file.data(), file.size(), size, err, argv[2]);
                 if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
                 const double r2 = NowMs();
                 MakeThumbnailBGRA(*img, size, px, w, h, alpha);
-                DrawThumbBadge(px, w, h, marks);
                 const double r3 = NowMs();
                 if (runs > 1)
-                    printf("  run %d: %.1f ms (read %.1f, marks %.2f, decode %.1f, scale + badge %.1f) %ux%u %s\n", run + 1, r3 - r0,
-                        r1 - r0, rm - r1, r2 - rm, r3 - r2, img->width, img->height, img->details.c_str());
-                else
-                    printf("  badge: %s%s  (decoded %ux%u %s)\n", marks.exif ? "EXIF" : "-",
-                        marks.tags ? (", " + std::to_string(marks.tags) + " tags").c_str() : "", img->width, img->height, img->details.c_str());
+                    printf("  run %d: %.1f ms (read %.1f, decode %.1f, scale %.1f) %ux%u %s\n", run + 1, r3 - r0, r1 - r0,
+                        r2 - r1, r3 - r2, img->width, img->height, img->details.c_str());
             }
             out.Allocate(w, h, 4, PixelType::U8, 8);
             for (size_t i = 0; i < px.size(); ++i) {

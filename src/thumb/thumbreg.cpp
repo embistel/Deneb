@@ -19,9 +19,19 @@ const wchar_t* kPreviousKey = L"Software\\Deneb\\ThumbnailPrevious";
 const wchar_t* kExtensions[] = {
     L"jph", L"jhc", L"j2c", L"j2k", L"jpc", L"jp2", L"jpx", L"jpf", L"jxl", L"qoi", L"exr", L"hdr", L"pic", L"pfm",
     L"pgm", L"ppm", L"pbm", L"pnm", L"pam", L"jls", L"tga", L"psd", L"svg", L"svgz", L"gz",
-    // Windows makes these itself: Deneb's (with the EXIF and point-tag badge) only where Deneb is the default app.
-    L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"webp", L"tif", L"tiff",
 };
+// Deneb made these in 1.5.15 (to draw a badge in): Windows' own again, the badge now an overlay.
+const wchar_t* kRetired[] = {L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"webp", L"tif", L"tiff"};
+// The badge's icon overlays: their class and their name among Explorer's overlay identifiers.
+struct OverlayReg {
+    const wchar_t* clsid;
+    const wchar_t* name;
+};
+const OverlayReg kOverlays[] = {
+    {L"{597D1E3E-D0EA-4AAF-9087-FB8C8861EEEA}", L"DenebInfo"},
+    {L"{2CD95E88-FD27-4F83-BF86-8DB767115611}", L"DenebInfoPlus"},
+};
+const wchar_t* kOverlayIds = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellIconOverlayIdentifiers";
 
 bool SetValue(HKEY root, const std::wstring& key, const wchar_t* name, const std::wstring& value)
 {
@@ -95,6 +105,107 @@ Outcome RegisterExtension(const std::wstring& ext)
 }
 
 std::wstring Clsid() { return std::wstring(L"Software\\Classes\\CLSID\\") + kClsidText; }
+
+// Takes Deneb's handler off an extension: the per-user handler it replaced back, the perceived type it set gone.
+void RemoveExtension(const std::wstring& ext)
+{
+    const std::wstring key = L"Software\\Classes\\." + ext;
+    const std::wstring dotExt = L"." + ext;
+    if (IsOurs(GetValue(HKEY_CURRENT_USER, key + L"\\" + kThumbShellEx))) {
+        RegDeleteTreeW(HKEY_CURRENT_USER, (key + L"\\" + kThumbShellEx).c_str());
+        const std::wstring previous = GetValue(HKEY_CURRENT_USER, kPreviousKey, dotExt.c_str());
+        if (!previous.empty()) SetValue(HKEY_CURRENT_USER, key + L"\\" + kThumbShellEx, nullptr, previous);
+    }
+    DeleteValue(HKEY_CURRENT_USER, kPreviousKey, dotExt.c_str());
+    if (GetValue(HKEY_CURRENT_USER, key, L"PerceivedType") == L"image" && ext != L"gz")
+        DeleteValue(HKEY_CURRENT_USER, key, L"PerceivedType");
+}
+
+// The overlays' classes, per user as the thumbnail provider's: for deneb-cli and other programs' file dialogs.
+// Explorer itself creates them from HKLM only, where SetExplorerBadge puts them with their identifiers.
+bool RegisterOverlays(const std::wstring& dllPath)
+{
+    bool ok = true;
+    for (const OverlayReg& o : kOverlays) {
+        const std::wstring c = std::wstring(L"Software\\Classes\\CLSID\\") + o.clsid;
+        ok = SetValue(HKEY_CURRENT_USER, c, nullptr, std::wstring(L"Deneb badge: ") + o.name) &&
+             SetValue(HKEY_CURRENT_USER, c + L"\\InprocServer32", nullptr, dllPath) &&
+             SetValue(HKEY_CURRENT_USER, c + L"\\InprocServer32", L"ThreadingModel", L"Apartment") && ok;
+        RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(kOverlayIds) + L"\\" + o.name).c_str());  // never read there
+    }
+    return ok;
+}
+
+void UnregisterOverlays()
+{
+    for (const OverlayReg& o : kOverlays) {
+        RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(kOverlayIds) + L"\\" + o.name).c_str());
+        RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(L"Software\\Classes\\CLSID\\") + o.clsid).c_str());
+    }
+}
+}
+
+namespace {
+std::wstring MachineClass(const OverlayReg& o) { return std::wstring(L"Software\\Classes\\CLSID\\") + o.clsid; }
+
+std::wstring MachineValue(const std::wstring& key, const wchar_t* name = nullptr)
+{
+    wchar_t buf[MAX_PATH * 2];
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), name, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, buf, &size) != ERROR_SUCCESS)
+        return {};
+    return buf;
+}
+
+LSTATUS SetMachineValue(const std::wstring& key, const wchar_t* name, const std::wstring& value)
+{
+    HKEY h;
+    LSTATUS s = RegCreateKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &h, nullptr);
+    if (s != ERROR_SUCCESS) return s;
+    s = RegSetValueExW(h, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), DWORD((value.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(h);
+    return s;
+}
+
+LSTATUS DeleteMachineTree(const std::wstring& key)
+{
+    HKEY h;
+    LSTATUS s = RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, DELETE | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &h);
+    if (s == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;
+    if (s != ERROR_SUCCESS) return s;
+    s = RegDeleteTreeW(h, nullptr);
+    RegCloseKey(h);
+    if (s == ERROR_SUCCESS) s = RegDeleteKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), KEY_WOW64_64KEY, 0);
+    return s == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : s;
+}
+}  // namespace
+
+bool ExplorerBadgeOn()
+{
+    for (const OverlayReg& o : kOverlays) {
+        if (_wcsicmp(MachineValue(std::wstring(kOverlayIds) + L"\\" + o.name).c_str(), o.clsid) != 0) return false;
+        if (MachineValue(MachineClass(o) + L"\\InprocServer32").empty()) return false;
+    }
+    return true;
+}
+
+long SetExplorerBadge(bool on, const std::wstring& dllPath)
+{
+    for (const OverlayReg& o : kOverlays) {
+        const std::wstring id = std::wstring(kOverlayIds) + L"\\" + o.name;
+        LSTATUS s = ERROR_SUCCESS;
+        if (on) {
+            if (s == ERROR_SUCCESS) s = SetMachineValue(MachineClass(o), nullptr, std::wstring(L"Deneb badge: ") + o.name);
+            if (s == ERROR_SUCCESS) s = SetMachineValue(MachineClass(o) + L"\\InprocServer32", nullptr, dllPath);
+            if (s == ERROR_SUCCESS) s = SetMachineValue(MachineClass(o) + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+            if (s == ERROR_SUCCESS) s = SetMachineValue(id, nullptr, o.clsid);
+        } else {
+            s = DeleteMachineTree(id);
+            if (s == ERROR_SUCCESS) s = DeleteMachineTree(MachineClass(o));
+        }
+        if (s != ERROR_SUCCESS) return s;
+    }
+    return ERROR_SUCCESS;
 }
 
 bool RegisterThumbnailProvider(const std::wstring& dllPath, std::wstring& report)
@@ -102,6 +213,8 @@ bool RegisterThumbnailProvider(const std::wstring& dllPath, std::wstring& report
     bool ok = SetValue(HKEY_CURRENT_USER, Clsid(), nullptr, L"Deneb thumbnail provider") &&
               SetValue(HKEY_CURRENT_USER, Clsid() + L"\\InprocServer32", nullptr, dllPath) &&
               SetValue(HKEY_CURRENT_USER, Clsid() + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+    for (const wchar_t* e : kRetired) RemoveExtension(e);
+    ok = RegisterOverlays(dllPath) && ok;
     std::wstring done, tookOver, kept;
     for (const wchar_t* e : kExtensions) {
         const std::wstring ext = e;
@@ -116,6 +229,7 @@ bool RegisterThumbnailProvider(const std::wstring& dllPath, std::wstring& report
     report = L"Explorer thumbnails:" + done;
     if (!tookOver.empty()) report += L"\n(Deneb is the default app, so it now makes the thumbnails for:" + tookOver + L")";
     if (!kept.empty()) report += L"\n(kept another program's thumbnails for:" + kept + L")";
+    if (!ExplorerBadgeOn()) report += L"\nExplorer badge (EXIF, point tags): off (Deneb.exe --explorer-badge on)";
     return ok;
 }
 
@@ -137,18 +251,9 @@ bool RefreshThumbnailProvider()
 
 void UnregisterThumbnailProvider()
 {
-    for (const wchar_t* e : kExtensions) {
-        const std::wstring key = std::wstring(L"Software\\Classes\\.") + e;
-        const std::wstring dotExt = std::wstring(L".") + e;
-        if (IsOurs(GetValue(HKEY_CURRENT_USER, key + L"\\" + kThumbShellEx))) {
-            RegDeleteTreeW(HKEY_CURRENT_USER, (key + L"\\" + kThumbShellEx).c_str());
-            const std::wstring previous = GetValue(HKEY_CURRENT_USER, kPreviousKey, dotExt.c_str());
-            if (!previous.empty()) SetValue(HKEY_CURRENT_USER, key + L"\\" + kThumbShellEx, nullptr, previous);
-        }
-        DeleteValue(HKEY_CURRENT_USER, kPreviousKey, dotExt.c_str());
-        if (GetValue(HKEY_CURRENT_USER, key, L"PerceivedType") == L"image" && std::wstring(e) != L"gz")
-            DeleteValue(HKEY_CURRENT_USER, key, L"PerceivedType");
-    }
+    for (const wchar_t* e : kExtensions) RemoveExtension(e);
+    for (const wchar_t* e : kRetired) RemoveExtension(e);
+    UnregisterOverlays();
     RegDeleteTreeW(HKEY_CURRENT_USER, kPreviousKey);
     RegDeleteTreeW(HKEY_CURRENT_USER, Clsid().c_str());
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
