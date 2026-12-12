@@ -9,7 +9,9 @@ Deneb is about one thing above all: double-click a file and see it immediately. 
 (145 MB) is on screen about **0.2 s** after launch, and so is a 20 MP JPEG: the fastest of the viewers compared ([comparison](https://github.com/embistel/Deneb/blob/main/docs/performance.md#compared-with-other-viewers-jpeg)).
 A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more ([comparison](https://github.com/embistel/Deneb/blob/main/docs/performance.md#compared-with-other-viewers-13-gigapixel-jpeg)).
 
-![Zoom from the full 16K image down to the pixel values](docs/images/zoom.webp)
+![Zoom from the whole of NASA's 1.3-gigapixel Carina Nebula mosaic down to the pixel values of one star](docs/images/zoom.webp)
+
+*NASA's Carina Nebula mosaic from the Roman Space Telescope, one 45680×28406 JPEG of 1.3 GB, from the whole image down to one star's pixel values. Image: NASA, STScI, Caltech/IPAC.*
 
 ![Colour on an Art Nouveau portrait with the adjust panels: brightness/contrast (B), highlights/shadows (H), RGB balance on the hexagon (J), hue/saturation on the wheel (U), an S-curve over the histogram (C), auto colour and its curve (T), and the face alone warmed in a selection](docs/images/color.webp)
 
@@ -105,4 +107,4 @@ Deneb's source code is under the [MIT License](LICENSE); the license covers Dene
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
 ship as separate, replaceable DLLs, and the nvJPEG2000 runtime (`nvjpeg2k_0.dll`) is redistributed unmodified under
-NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`) and an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide).
+NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide) and NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`).

@@ -9,7 +9,9 @@
 약 **0.2초** 만에 화면에 나타납니다. 일반 JPEG도 20 MP 사진이 약 **0.2초**로, 비교한 뷰어 중 가장 빠릅니다([비교](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#다른-뷰어와-비교-jpeg)).
 13억 화소 JPEG은 **2.3초**로, 다른 뷰어는 17초 이상 걸립니다([비교](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#다른-뷰어와-비교-13억-화소-jpeg)).
 
-![16K 전체 화면에서 픽셀 값까지 확대](docs/images/zoom.webp)
+![NASA 카리나 성운 모자이크(13억 화소) 전체에서 별 하나의 픽셀 값까지 확대](docs/images/zoom.webp)
+
+*NASA 로만 우주망원경의 카리나 성운 모자이크(45680×28406, 1.3 GB JPEG 한 장)를 전체 화면에서 별 하나의 픽셀 값까지 확대합니다. 이미지: NASA, STScI, Caltech/IPAC.*
 
 ![아르누보 초상화를 보정 패널로: 밝기·대비(B), 하이라이트·섀도(H), 육각형 RGB 밸런스(J), 색상환 색조·채도(U), 히스토그램 위 S 커브(C), 자동 색상과 그 커브(T), 선택 영역의 얼굴만 따뜻하게](docs/images/color.webp)
 
@@ -105,4 +107,4 @@ Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
 교체 가능한 별도 DLL로 배포되고, nvJPEG2000 런타임(`nvjpeg2k_0.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
-`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기)로 렌더링했습니다.
+`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기), NASA 로만 우주망원경의 카리나 성운 모자이크(`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`)로 렌더링했습니다.
