@@ -20,6 +20,7 @@
     "lunasvg",
     "pugixml",
     "libdeflate",
+    "lcms",
     "zstd",
     "zlib"
   ]

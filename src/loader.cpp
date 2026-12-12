@@ -15,7 +15,7 @@ namespace {
 // What EstimateDecodedBytes says of a file that is not prefetched whatever the budget: it is decoded when shown.
 const uint64_t kDecodedWhenShown = ~uint64_t(0);
 
-// Decoded size of a JPEG or PNG from its size fields in the first 256 KB of the file, without reading the
+// Decoded size of a JPEG, PNG or FITS from its size fields in the first 256 KB of the file, without reading the
 // rest; 0 when the format is another or the header does not fit in that much. kDecodedWhenShown for an SVG that
 // fills those 256 KB.
 uint64_t EstimateDecodedBytes(const std::wstring& path)
@@ -32,6 +32,7 @@ uint64_t EstimateDecodedBytes(const std::wstring& path)
     const size_t n = got;
     if (n >= 26 && !std::memcmp(d, "\x89PNG\r\n\x1a\n", 8) && !std::memcmp(d + 12, "IHDR", 4))
         return uint64_t(ReadBE32(d + 16)) * ReadBE32(d + 20) * (d[24] == 16 ? 8 : 4);
+    if (const uint64_t fits = FitsDecodedBytes(d, n)) return fits;
     if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) {
         // An SVG costs by the number of its elements, whatever its size in pixels, and its drawing cannot be
         // cancelled: one of 256 KB or more takes from a good part of a second to many seconds (and, with layers,
@@ -56,7 +57,22 @@ void TakeXmp(Image& img, const uint8_t* data, size_t size, const std::wstring& f
 {
     img.xmp = FindXmpPacket(data, size, name);
     img.xmpSidecar = img.xmp.empty() && ReadXmpSidecar(file, img.xmp);
+    TakeFitsTags(data, size, img.xmp);  // a FITS file's tags are in its REGION table
     img.xmpRead = true;
+}
+
+// The file's ICC profile (what its colours mean on screen, colorprofile.h): from its headers, as Save reads it.
+void TakeIcc(Image& img, const uint8_t* data, size_t size, const std::wstring& name, uint32_t page)
+{
+    SourceMeta meta;
+    ReadSourceMeta(data, size, name, meta, page);
+    img.icc = std::move(meta.icc);
+}
+
+void CopyIcc(Image& to, const Image& from)
+{
+    to.icc.Resize(from.icc.size());
+    if (!from.icc.empty()) std::memcpy(to.icc.data(), from.icc.data(), from.icc.size());
 }
 } // namespace
 
@@ -69,6 +85,7 @@ Loader::~Loader()
     cv_.notify_all();
     deviceCv_.notify_all();
     for (auto& t : threads_) t.detach();  // the process exits right after; never wait on a decode
+    if (gpuHoldThread_.joinable()) gpuHoldThread_.join();  // (it looks every 50 ms)
 }
 
 std::wstring PageSource(const std::wstring& path, uint32_t page)
@@ -90,7 +107,51 @@ void Loader::Start(Renderer* renderer, HWND notify, UINT message, int workers)
     renderer_ = renderer;
     notify_ = notify;
     message_ = message;
+    wchar_t check[8] = {};
+    checkStretch_ = GetEnvironmentVariableW(L"DENEB_STRETCH_CHECK", check, 8) && check[0] == L'1';
     for (int i = 0; i < workers; ++i) threads_.emplace_back([this] { Worker(); });
+    // JPEG 2000 neighbours read ahead while the GPU decoder starts wait for it instead of decoding on the CPU beside
+    // the image on screen: that one has the CPU to itself, and they go to the GPU as soon as it is up, both at work
+    // at once (CUDA starts after the first GPU frame: App::WarmUpJpeg2000). Not when no GPU decoder can be expected,
+    // and 3 s at most (one that never starts: no Direct3D display, a start that hangs).
+    if (gpuDecode_ && nvj2k::Expected()) {
+        gpuHold_ = true;
+        gpuHoldThread_ = std::thread([this] {
+            constexpr double kMostMs = 3000;
+            const double t0 = NowMs();
+            nvj2k::State st = nvj2k::State::NotStarted;
+            for (;;) {
+                st = nvj2k::WaitSettled(50);
+                if (st == nvj2k::State::Ready || st == nvj2k::State::Unavailable || NowMs() - t0 >= kMostMs) break;
+                std::lock_guard lk(m_);
+                if (stop_ || !gpuHold_) return;
+            }
+            {
+                std::lock_guard lk(m_);
+                if (!gpuHold_) return;
+                gpuHold_ = false;
+            }
+            cv_.notify_all();
+            Log("JPEG 2000 read-ahead: no longer held, the GPU decoder %s",
+                st == nvj2k::State::Ready ? "is ready" : st == nvj2k::State::Unavailable ? "is unavailable" : "has not started in 3 s");
+        });
+    }
+}
+
+void Loader::SetGpuDecode(bool on)
+{
+    gpuDecode_ = on;
+    if (!on) EndGpuHold();
+}
+
+void Loader::EndGpuHold()
+{
+    {
+        std::lock_guard lk(m_);
+        if (!gpuHold_) return;
+        gpuHold_ = false;
+    }
+    cv_.notify_all();
 }
 
 void Loader::SetDeviceReady()
@@ -157,6 +218,29 @@ void Loader::Evict(const std::wstring& path)
     std::lock_guard lk(m_);
     auto it = entries_.find(Key(path));
     if (it != entries_.end() && !it->second->inFlight) entries_.erase(it);
+}
+
+namespace {
+// Images the Bayer option changes: FITS (a frame of it may be a Bayer one).
+bool BayerMatters(const ImagePtr& img) { return img && img->format.rfind("FITS", 0) == 0; }
+} // namespace
+
+void Loader::SetBayer(int bayer)
+{
+    {
+        std::lock_guard lk(m_);
+        if (bayer == bayer_) return;
+        bayer_ = bayer;
+        ++gen_;
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            CacheEntry& e = *it->second;
+            if (!BayerMatters(e.image)) { ++it; continue; }
+            if (!e.inFlight) { it = entries_.erase(it); continue; }
+            e.done = false;  // still uploading: dropped when that ends (Worker)
+            ++it;
+        }
+    }
+    cv_.notify_all();
 }
 
 void Loader::Rename(const std::wstring& from, const std::wstring& to)
@@ -259,6 +343,61 @@ bool Loader::LoadProgress(const std::wstring& path, double& at, double& upTo, bo
     return true;
 }
 
+std::shared_ptr<const StretchStats> Loader::Stretch(const EntryPtr& e)
+{
+    std::lock_guard lk(m_);
+    return e ? e->stretch : nullptr;
+}
+
+void Loader::KeepStretch(const EntryPtr& e, const ImagePtr& of, const StretchStats& s)
+{
+    std::lock_guard lk(m_);
+    if (e && !e->stretch && e->image == of) e->stretch = std::make_shared<const StretchStats>(s);
+}
+
+void Loader::MeasureStretchAhead(const EntryPtr& e)
+{
+    ImagePtr img;
+    GpuImagePtr gpu;
+    {
+        std::lock_guard lk(m_);
+        if (!e->image || e->stretch) return;
+        img = e->image;
+        gpu = e->gpu;
+    }
+    // Only an image whose min / max the decoder found (ComputeStats): MeasureStretch then only reads it, as the window
+    // may meanwhile (any other is measured when it is shown).
+    if (!img->statsValid || !(AstroImage(*img) ? stretchAstro_.load() : stretchOthers_.load())) return;
+    const std::string name = WideToUtf8(FileNameOf(e->path));
+    StretchStats s;
+    bool counted = false;
+    if (gpu && img->type != PixelType::F32) {
+        const double t0 = NowMs();
+        std::vector<uint32_t> counts;
+        std::string err;
+        if (renderer_->CountValues(*gpu, StretchChannels(*img), counts, err)) {
+            s = StretchFromCounts(*img, counts.data());
+            s.ms = NowMs() - t0;
+            counted = true;
+        } else {
+            Log("stretch of %s: not counted on the GPU (%s), on the CPU", name.c_str(), err.c_str());
+        }
+    }
+    if (!counted) s = MeasureStretch(*img);
+    if (counted && checkStretch_) {
+        const StretchStats cpu = MeasureStretch(*img);
+        Log("stretch check %s: the GPU's %s the CPU's (median %.17g / %.17g, MADN %.17g / %.17g; %.1f / %.1f ms)", name.c_str(),
+            SameStretch(s, cpu) ? "are" : "DIFFER FROM", s.median[0], cpu.median[0], s.madn[0], cpu.madn[0], s.ms, cpu.ms);
+    }
+    {
+        std::lock_guard lk(m_);
+        if (e->stretch || e->image != img) return;  // the window measured it first, or it was decoded again
+        e->stretch = std::make_shared<const StretchStats>(s);
+    }
+    Log("stretch of %s ahead: median %.6g, MADN %.6g, in %.1f ms on the %s", name.c_str(), s.median[0], s.madn[0], s.ms,
+        s.gpu ? "GPU" : "CPU");
+}
+
 bool Loader::WaitDevice()
 {
     std::unique_lock lk(deviceMutex_);
@@ -273,13 +412,16 @@ void Loader::Worker()
         EntryPtr job;
         bool isCurrent = false;
         uint64_t budget = 0;
+        int bayer = 0;
         {
             std::unique_lock lk(m_);
-            // The first wanted entry not yet decoded; a deferred one only when it is the image on screen.
+            // The first wanted entry not yet decoded; a deferred one only when it is the image on screen, a JPEG 2000
+            // neighbour not while it waits for the GPU decoder (gpuHold_).
             auto pick = [&] {
                 for (size_t i = 0; i < wanted_.size(); ++i) {
                     auto it = entries_.find(wanted_[i]);
-                    if (it != entries_.end() && !it->second->done && !it->second->inFlight && (i == 0 || !it->second->deferred)) {
+                    if (it != entries_.end() && !it->second->done && !it->second->inFlight &&
+                        (i == 0 || (!it->second->deferred && !(gpuHold_ && IsJpeg2000Name(SourceFile(it->second->path)))))) {
                         job = it->second;
                         isCurrent = i == 0;
                         return true;
@@ -291,6 +433,8 @@ void Loader::Worker()
             if (stop_) return;
             job->inFlight = true;
             job->started = NowMs();
+            job->gen = gen_;
+            bayer = bayer_;
             job->progress.Stage(L"Reading", 0, 0.15);
             budget = budget_;
         }
@@ -321,6 +465,7 @@ void Loader::Worker()
         DecodeOptions opt;
         opt.cancel = &job->cancel;
         opt.page = page;
+        opt.bayer = bayer;
         std::string err;
         const double t0 = NowMs();
         ImagePtr img;
@@ -338,6 +483,7 @@ void Loader::Worker()
                     img->readMs = readMs;
                     img->fileBytes = map.size;
                     TakeXmp(*img, map.data, map.size, file, name);
+                    TakeIcc(*img, map.data, map.size, name, page);
                 }
             }
         } else if (ReadWholeFile(file, data, err, &job->progress)) {
@@ -346,6 +492,7 @@ void Loader::Worker()
             // The XMP comes with the image (rating, point tags, an adjustment kept there): from the bytes read.
             Image xmpOf;
             TakeXmp(xmpOf, data.data(), data.size(), file, name);
+            TakeIcc(xmpOf, data.data(), data.size(), name, 0);
             const bool isJ2k = IsJpeg2000Data(data.data(), data.size());
             // JPEG 2000 on the CPU when GPU decoding is off, or while other programs keep the GPU busy and the CPU
             // is less loaded. Set for every file: a name.jph.gz only turns out to be JPEG 2000 after inflating.
@@ -367,6 +514,7 @@ void Loader::Worker()
                     pv->xmp = xmpOf.xmp;
                     pv->xmpRead = true;
                     pv->xmpSidecar = xmpOf.xmpSidecar;
+                    CopyIcc(*pv, xmpOf);
                     Log("preview %s: 1/%u %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->scale, pv->width, pv->height, NowMs() - t0);
                     {
                         std::lock_guard lk(m_);
@@ -383,6 +531,7 @@ void Loader::Worker()
                 img->xmp = std::move(xmpOf.xmp);
                 img->xmpRead = true;
                 img->xmpSidecar = xmpOf.xmpSidecar;
+                img->icc = std::move(xmpOf.icc);
                 if (isJ2k && cpuRoute && img->decoderWhy.empty() && img->decoder.rfind("nvJPEG2000", 0) != 0)
                     img->decoderWhy = !gpuDecode ? "Config > GPU codec is off"
                                                  : Format("other programs kept the GPU busy (GPU %d%%, CPU %d%%)", load.gpu, load.cpu);
@@ -392,13 +541,19 @@ void Loader::Worker()
         if (img) Log("decoded %s: read %.1f inflate %.1f decode %.1f (total %.1f ms) [%s]", WideToUtf8(FileNameOf(job->path)).c_str(),
                      img->readMs, img->inflateMs, img->decodeMs, NowMs() - t0, img->decoder.c_str());
         // Publish the CPU image first (the window can show it before the GPU device exists), then upload.
+        bool stale = false;
         {
             std::lock_guard lk(m_);
-            if (job->cancel && !img) {
+            stale = job->gen != gen_ && BayerMatters(img);  // decoded with a Bayer option no longer in force
+            if (stale) {
+                job->done = false;  // to be decoded again
+                job->inFlight = false;
+            } else if (job->cancel && !img) {
                 job->done = false;  // cancelled: may be requested again later
                 job->inFlight = false;
             } else {
                 job->image = img;
+                job->stretch.reset();
                 job->error = img ? std::string() : (err.empty() ? "decode failed" : err);
                 job->done = true;
                 if (!img) job->inFlight = false;
@@ -407,14 +562,22 @@ void Loader::Worker()
         doneCv_.notify_all();
         cv_.notify_all();
         if (notify_) PostMessageW(notify_, message_, 0, 0);
-        if (img) {
+        if (img && !stale) {
             job->progress.Stage(L"Uploading", 0.95, 1);
             if (WaitDevice()) EnsureGpu(job, false);
+            // Its auto stretch now, not when it is shown: there it would hold up the frame of the key that shows it.
+            MeasureStretchAhead(job);
             {
                 std::lock_guard lk(m_);
                 job->inFlight = false;
                 job->preview.reset();
                 job->previewGpu.reset();
+                if (job->gen != gen_ && BayerMatters(job->image)) {  // the option changed while it uploaded
+                    job->done = false;
+                    job->image.reset();
+                    job->gpu.reset();
+                    job->stretch.reset();
+                }
                 EvictLocked();
             }
             doneCv_.notify_all();

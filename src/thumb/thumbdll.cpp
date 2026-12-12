@@ -1,5 +1,5 @@
 // DenebThumb.dll - Explorer thumbnail provider (IThumbnailProvider) for formats Windows cannot preview:
-// JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR and image files inside .gz.
+// JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR, FITS and image files inside .gz.
 // Explorer runs it in its isolated thumbnail host (dllhost.exe), fed through IInitializeWithStream.
 // Also Explorer's badge, two icon overlays (IShellIconOverlayIdentifier, badge.h): the info sign on a file with
 // EXIF, with a "+" when its XMP has point tags. Those run inside Explorer itself, on any image file it shows; it

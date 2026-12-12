@@ -224,6 +224,30 @@ bool WaitReady(double timeoutMs)
     return g_state == State::Ready;
 }
 
+State WaitSettled(double timeoutMs)
+{
+    std::unique_lock lk(g_stateMutex);
+    g_stateCv.wait_for(lk, std::chrono::microseconds(int64_t(timeoutMs * 1000)),
+        [] { return g_state == State::Ready || g_state == State::Unavailable; });
+    return g_state;
+}
+
+bool Expected()
+{
+#ifdef DENEB_WITH_NVJPEG2K
+    static const bool found = [] {
+        wchar_t dir[MAX_PATH], path[MAX_PATH];
+        const UINT n = GetSystemDirectoryW(dir, MAX_PATH);
+        if (!n || n >= MAX_PATH) return false;
+        if (GetFileAttributesW((std::wstring(dir, n) + L"\\nvcuda.dll").c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+        return SearchPathW(nullptr, L"nvjpeg2k_0.dll", nullptr, MAX_PATH, path, nullptr) != 0;  // the program's folder first
+    }();
+    return found;
+#else
+    return false;
+#endif
+}
+
 double InitMs() { return g_initMs; }
 
 std::string StatusText()

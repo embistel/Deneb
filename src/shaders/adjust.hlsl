@@ -7,8 +7,9 @@
 //   1. tone:  c = (v - 0.5) * gain + 0.5 + b
 //   2. light (when hasLight), each channel:  u = clamp(c, 0, 1);  w = 1 - u;  c = c + (((sk * u) * w) * w + ((hk * u) * u) * w)
 //   3. colour (when hasColor, RGB only):  (r, g, b) = M (r, g, b), row by row:  r' = (m00 * r + m01 * g) + m02 * b
-//   4. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5)
-// Float samples (and alpha, which never comes here) are not clamped.
+//   4. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5);  float:  c * nominal
+// Float samples (and alpha, which never comes here) are not clamped. A float image's nominal is 1, or the 2^n - 1 that
+// holds its top when its data run past 2 (AdjustMax, image.h).
 
 #define MAX_ROI_ADJUST 16
 
@@ -107,6 +108,8 @@ float AdjustValue(float sample, Adj a)
         y = clamp(y, 0.0, 1.0);
         precise float x = y * gAdjNominal + 0.5;
         y = floor(x);
+    } else {
+        y = y * gAdjNominal;
     }
     return y;
 }
@@ -146,6 +149,10 @@ float3 AdjustColor(float3 rgb, float2 pos)
         r = floor(xr);
         g = floor(xg);
         b = floor(xb);
+    } else {
+        r = r * gAdjNominal;
+        g = g * gAdjNominal;
+        b = b * gAdjNominal;
     }
     return float3(r, g, b);
 }
@@ -165,5 +172,6 @@ float3 AdjustColorFreely(float3 rgb, float2 pos)
     }
     [branch] if (a.m1.w != 0.0) c = float3(dot(a.m0.xyz, c), dot(a.m1.xyz, c), dot(a.m2.xyz, c));
     if (gAdjInteger) c = floor(clamp(c, 0.0, 1.0) * gAdjNominal + 0.5);
+    else c *= gAdjNominal;
     return c;
 }

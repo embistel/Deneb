@@ -127,7 +127,7 @@ bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount]);
 //        gains (J):       1 + 0.30 * value / 100 a channel, divided by their Rec.709 luma (gray keeps its level)
 //        hue (U):         the luma-keeping hue rotation of SVG / CSS (feColorMatrix hueRotate) by the hue in degrees
 //        saturation (U):  luma + (c - luma) * (1 + S / 100)
-//   4. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5)
+//   4. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5);  float:  c * nominal (AdjustMax, image.h)
 // Every step is rounded float32 with no fused multiply-add, so the CPU reference, the image shader and the compute
 // shader (all fed from AdjustConstants) give the same bits.
 struct AdjustParams {
@@ -142,7 +142,7 @@ void MakeColorMatrix(const Adjust& a, float m[9]);  // identity when a has no co
 
 // Constant buffer b1 of image.hlsl and adjust_cs.hlsl (same layout). Rectangles are displayed-image pixels.
 struct alignas(16) AdjustConstants {
-    float nominal = 1.0f;         // Image::NominalMax(): the sample value that maps to full white
+    float nominal = 1.0f;         // AdjustMax (image.h): the sample value that maps to full white
     float invNominal = 1.0f;      // 1 / nominal
     uint32_t roiCount = 0;        // entries of rect / tone / color in use
     uint32_t integer = 1;         // 1: integer samples, rounded back to codes and clamped to 0..nominal

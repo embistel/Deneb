@@ -1,6 +1,7 @@
 #include "gdiview.h"
 
 #include "simd.h"
+#include "stretch.h"
 
 #include <algorithm>
 #include <cmath>
@@ -87,9 +88,9 @@ void DispatchManagedRow(const Image& img, const uint8_t* row, const int32_t* xs,
 // ColorTables (tabulated transfer, tone curve and encode, AVX2 for non-HLG), float images through the exact
 // per-pixel function.
 void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<int32_t>& xs, const std::vector<int32_t>& ys,
-    int width, uint32_t background, std::vector<uint32_t>& out)
+    int width, uint32_t background, std::vector<uint32_t>& out, bool wide)
 {
-    const ColorTransform ct = MakeColorTransform(img, OutputInfo{});
+    const ColorTransform ct = MakeColorTransform(img, OutputInfo{}, wide);
     const uint32_t ch = img.channels;
     const bool gray = img.srcChannels <= 2;
     std::unique_ptr<ColorTables> tables;
@@ -251,6 +252,42 @@ void RenderRowOnBackground(const uint8_t* row, const int32_t* xs, int width, uin
     }
 }
 
+// Auto stretch (ViewState::mid): the window to 65536 steps, then each channel's table (the midtones transfer
+// function) to 8 bits. A pixel at a time: only the first frame of a stretched image comes here (the GPU draws the
+// rest), and a table of 256 steps would band a dark sky that the stretch brings up steeply.
+template <typename T, uint32_t Ch>
+void RenderStretchedRow(const uint8_t* row, const int32_t* xs, int width, uint32_t* dst, uint32_t background,
+    bool gray, uint32_t grayCh, int lutChannel, const float lo[4], const float inv[4], const uint8_t* lut)
+{
+    const T* src = reinterpret_cast<const T*>(row);
+    const auto map = [&](float s, int c) -> uint32_t {
+        const float f = (s - lo[c]) * inv[c];  // NaN fails both tests: black, as the shader draws it
+        return lut[size_t(c) << 16 | (f > 0 ? (f < 65535.0f ? uint32_t(f + 0.5f) : 65535u) : 0u)];
+    };
+    for (int x = 0; x < width; ++x) {
+        const int32_t sx = xs[x];
+        if (sx < 0) { dst[x] = background; continue; }
+        const T* p = src + size_t(sx) * Ch;
+        if (gray) {
+            const uint32_t g = map(float(p[grayCh]), lutChannel);
+            dst[x] = 0xFF000000u | (g << 16) | (g << 8) | g;
+        } else if constexpr (Ch >= 3) {
+            dst[x] = 0xFF000000u | (map(float(p[0]), 0) << 16) | (map(float(p[1]), 1) << 8) | map(float(p[2]), 2);
+        }
+    }
+}
+
+template <typename T>
+void DispatchStretchedRow(const Image& img, const uint8_t* row, const int32_t* xs, int width, uint32_t* dst,
+    uint32_t background, bool gray, uint32_t grayCh, int lutChannel, const float lo[4], const float inv[4], const uint8_t* lut)
+{
+    switch (img.channels) {
+    case 1: RenderStretchedRow<T, 1>(row, xs, width, dst, background, gray, grayCh, lutChannel, lo, inv, lut); break;
+    case 2: RenderStretchedRow<T, 2>(row, xs, width, dst, background, gray, grayCh, lutChannel, lo, inv, lut); break;
+    default: RenderStretchedRow<T, 4>(row, xs, width, dst, background, gray, grayCh, lutChannel, lo, inv, lut); break;
+    }
+}
+
 template <typename T>
 void DispatchRow(const Image& img, const uint8_t* row, const int32_t* xs, int width, uint32_t* dst,
     uint32_t background, bool gray, uint32_t grayCh, int lutChannel, const float lo[4], const float inv[4], bool safeGather)
@@ -264,7 +301,13 @@ void DispatchRow(const Image& img, const uint8_t* row, const int32_t* xs, int wi
 
 }  // namespace
 
-void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height, uint32_t background, std::vector<uint32_t>& out)
+namespace {
+void RenderPicture(const Image& img, const ViewState& v, int width, int height, uint32_t background, std::vector<uint32_t>& out,
+                   const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, bool wide);
+}
+
+void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height, uint32_t background, std::vector<uint32_t>& out,
+                    const ColorConversion* conv)
 {
     if (width <= 0 || height <= 0) { out.clear(); return; }
     const size_t total = size_t(width) * size_t(height);
@@ -281,8 +324,28 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
         const double iy = std::floor((y + 0.5 - v.originY) / z);
         ys[size_t(y)] = iy >= 0 && iy < img.height ? int32_t(iy) : -1;
     }
+    // Colour management: the pixels of the image (not the background around it), in place. An HDR / BT.2020 image's
+    // table starts from BT.2020: its transform goes there (not the raw signal, L).
+    const bool falseColor = v.colorMap != 0 && img.srcChannels <= 2;
+    const bool convert = conv && v.channelMode == 0 && !falseColor && (v.colorManage || !img.color.Managed());
+    RenderPicture(img, v, width, height, background, out, xs, ys, convert);
+    if (!convert) return;
+    int x0 = 0, x1 = width;
+    while (x0 < width && xs[size_t(x0)] < 0) ++x0;
+    while (x1 > x0 && xs[size_t(x1) - 1] < 0) --x1;
+    if (x0 >= x1) return;
+    ParallelRange(size_t(height), 16, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y)
+            if (ys[y] >= 0) conv->ApplyBGRA(out.data() + y * size_t(width) + size_t(x0), size_t(x1 - x0));
+    });
+}
+
+namespace {
+void RenderPicture(const Image& img, const ViewState& v, int width, int height, uint32_t background, std::vector<uint32_t>& out,
+                   const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, bool wide)
+{
     if (v.colorManage && v.channelMode == 0 && img.color.Managed()) {
-        RenderManagedBGRA(img, v, xs, ys, width, background, out);
+        RenderManagedBGRA(img, v, xs, ys, width, background, out, wide);
         return;
     }
     float inv[4];
@@ -296,6 +359,30 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
     const int lutChannel = v.channelMode == 0 ? 0 : int(v.channelMode - 1);
     const int32_t* xsPtr = xs.data();
     const bool onBackground = img.alphaOnBackground && v.channelMode == 0 && img.type == PixelType::U8 && img.srcChannels == 4;
+
+    if (v.Stretched()) {
+        std::vector<uint8_t> lut(size_t(4) << 16);  // R, G, B and alpha (linear)
+        float inv16[4];
+        for (int c = 0; c < 4; ++c) {
+            const double m = c < 3 ? v.mid[c] : 0.5;
+            for (uint32_t i = 0; i < 65536; ++i) lut[size_t(c) << 16 | i] = uint8_t(Mtf(m, i / 65535.0) * 255.0 + 0.5);
+            inv16[c] = inv[c] * (65535.0f / 255.0f);
+        }
+        ParallelRange(size_t(height), 16, [&](size_t y0, size_t y1) {
+            for (size_t y = y0; y < y1; ++y) {
+                const int32_t sy = ys[y];
+                uint32_t* dst = out.data() + y * size_t(width);
+                if (sy < 0) { FillRow(dst, width, background); continue; }
+                const uint8_t* row = img.Row(uint32_t(sy));
+                switch (img.type) {
+                case PixelType::U8:  DispatchStretchedRow<uint8_t>(img, row, xsPtr, width, dst, background, gray, grayCh, lutChannel, v.lo, inv16, lut.data()); break;
+                case PixelType::U16: DispatchStretchedRow<uint16_t>(img, row, xsPtr, width, dst, background, gray, grayCh, lutChannel, v.lo, inv16, lut.data()); break;
+                case PixelType::F32: DispatchStretchedRow<float>(img, row, xsPtr, width, dst, background, gray, grayCh, lutChannel, v.lo, inv16, lut.data()); break;
+                }
+            }
+        });
+        return;
+    }
 
     ParallelRange(size_t(height), 16, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y) {
@@ -313,5 +400,6 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
         }
     });
 }
+} // namespace
 
 } // namespace deneb

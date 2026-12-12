@@ -43,6 +43,7 @@ ImagePtr BakedHostImage(Renderer* renderer, BakedImage& baked, const Image& like
     img->alphaOnBackground = like.alphaOnBackground;
     img->format = like.format;
     img->details = like.details;
+    img->bayerInfo = like.bayerInfo;
     img->decoder = like.decoder;
     baked.image = std::move(img);
     return baked.image;

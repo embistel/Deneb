@@ -17,6 +17,10 @@ bool Compiled();                 // built with nvJPEG2000 support
 void StartInit();                // idempotent; initialises CUDA + nvJPEG2000 on a background thread
 State GetState();
 bool WaitReady(double timeoutMs); // true when Ready
+State WaitSettled(double timeoutMs); // until Ready or Unavailable, started yet or not (the app starts it)
+// Whether a start can be expected to succeed, from files only (CUDA is not started): built with nvJPEG2000,
+// nvjpeg2k_0.dll found, and NVIDIA's CUDA driver (nvcuda.dll) in System32.
+bool Expected();
 double InitMs();
 std::string StatusText();        // "RTX 3090 (init 180 ms)" or why it is unavailable
 

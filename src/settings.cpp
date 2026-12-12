@@ -16,7 +16,8 @@ const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode",
-                                L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"save-as-xmp", L"vram-budget", L"max-threads", L"debug_info"};
+                                L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"save-as-xmp", L"vram-budget", L"max-threads", L"debug_info",
+                                L"color-management", L"display-profile"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -155,6 +156,27 @@ std::vector<std::pair<std::wstring, std::wstring>> IniSection(const std::wstring
     return out;
 }
 
+// A value may have letters the ANSI code page does not (and the file may be UTF-8, which Windows would write ANSI
+// into): before one is written, the file becomes UTF-16, which Windows reads and writes as it is.
+void UnicodeFor(const std::wstring& value)
+{
+    bool ascii = true;
+    for (wchar_t c : value) ascii = ascii && c < 0x80;
+    if (ascii) return;
+    const std::wstring& path = Path();
+    bool utf16 = false;
+    const std::wstring text = ReadIniText(path, &utf16);
+    if (utf16) return;
+    CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        std::wstring body = L"\xFEFF" + text;
+        DWORD wrote = 0;
+        WriteFile(f, body.data(), DWORD(body.size() * sizeof(wchar_t)), &wrote, nullptr);
+        CloseHandle(f);
+    }
+}
+
 const wchar_t* const kRecentSection = L"Recent folders";
 const wchar_t* const kSizeSection = L"Resize";
 constexpr uint32_t kDefaultHistory = 10, kMaxHistory = 100;
@@ -211,6 +233,25 @@ std::wstring ExternalEditor()
     return {};
 }
 
+void SetExternalEditor(const std::wstring& exe)
+{
+    UnicodeFor(exe);
+    WritePrivateProfileStringW(L"External", L"editor", (L"\"" + exe + L"\"").c_str(), Path().c_str());
+}
+
+std::wstring DisplayProfileOverride()
+{
+    for (const auto& [key, value] : IniSection(ReadIniText(Path()), kSection))
+        if (Is(key, L"display-profile")) {
+            std::wstring v = value;
+            if (v.size() >= 2 && v.front() == L'"' && v.back() == L'"') v = v.substr(1, v.size() - 2);
+            wchar_t expanded[MAX_PATH * 4];
+            const DWORD n = ExpandEnvironmentStringsW(v.c_str(), expanded, DWORD(std::size(expanded)));
+            return n > 0 && n <= std::size(expanded) ? std::wstring(expanded) : v;
+        }
+    return {};
+}
+
 RecentFolders LoadRecentFolders()
 {
     RecentFolders r;
@@ -233,22 +274,7 @@ void RememberFolder(const std::wstring& folder, bool move)
     std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"last-move=" + r.move + L'\0' + L"last-copy=" + r.copy + L'\0';
     for (size_t i = 0; i < r.folders.size(); ++i) section += std::to_wstring(i + 1) + L'=' + r.folders[i] + L'\0';
     section += L'\0';
-    // A folder name may have letters the ANSI code page does not (and the file may be UTF-8, which Windows would
-    // write ANSI into): before one is written, the file becomes UTF-16, which Windows reads and writes as it is.
-    bool ascii = true;
-    for (wchar_t c : section) ascii = ascii && c < 0x80;
-    bool utf16 = false;
-    const std::wstring text = ReadIniText(path, &utf16);
-    if (!ascii && !utf16) {
-        CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);
-        HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (f != INVALID_HANDLE_VALUE) {
-            std::wstring body = L"\xFEFF" + text;
-            DWORD wrote = 0;
-            WriteFile(f, body.data(), DWORD(body.size() * sizeof(wchar_t)), &wrote, nullptr);
-            CloseHandle(f);
-        }
-    }
+    UnicodeFor(section);  // a folder name may have letters the ANSI code page does not
     WritePrivateProfileSectionW(kRecentSection, section.c_str(), path.c_str());
 }
 
@@ -339,6 +365,7 @@ void Settings::Load()
         else if (Is(key, L"wheel-zoom")) ParseWheelStep(value, wheelStep);
         else if (Is(key, L"gpu-decode")) ParseBool(value, gpuDecode);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
+        else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
@@ -370,6 +397,8 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
         else if (Is(k, L"gpu-decode")) v = gpuDecode ? L"on" : L"off";
         else if (Is(k, L"confirm-delete")) v = confirmDelete ? L"on" : L"off";
+        else if (Is(k, L"color-management")) v = colorManagement ? L"on" : L"off";
+        else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";

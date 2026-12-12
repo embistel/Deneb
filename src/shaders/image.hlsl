@@ -33,9 +33,10 @@ cbuffer CB : register(b0)
                            // bits 8..15: which of the 8 neighbours (gNb0..gNb7) are bound (a streamed image's
                            // tile is not always on the GPU: the kernel then stops at that edge instead);
                            // bits 16..18: the view's orientation (OrientationBits: see ScreenToImageDir);
-                           // bits 19..20: false colour of a gray view, 0 none, 1 viridis, 2 inferno (ColorMap);
+                           // bits 19..20: false colour of a gray view, 0 none, 1 viridis, 2 inferno, 3 log helix (ColorMap);
                            // bit 21 / 22: clipping warning at or above gClipHi / at or below gClipLo (a gray view);
-                           // bit 23: alpha over gBackColor instead of the checkerboard (Image::alphaOnBackground)
+                           // bit 23: alpha over gBackColor instead of the checkerboard (Image::alphaOnBackground);
+                           // bit 24: colour management through gColorTable (DisplayColor)
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
     float  gTextHeight;    // glyph height (px)
@@ -69,6 +70,7 @@ cbuffer CB : register(b0)
     float4 gClipLoColor;
     float4 gClipHiColor;
     float4 gBackColor;     // flag 23: the window's background colour (sRGB)
+    float4 gMid;           // midtones balance of R, G, B after the window (auto stretch): 0.5 linear
 };
 
 Texture2D<float4> gTex    : register(t0);
@@ -83,6 +85,13 @@ Texture2D<float4> gNb4 : register(t6);
 Texture2D<float4> gNb5 : register(t7);
 Texture2D<float4> gNb6 : register(t8);
 Texture2D<float4> gNb7 : register(t9);
+// Flag 24: colour management (colorprofile.h), the image's colours -> the monitor's: each channel by its curve in (4096
+// entries), the 65-node table, clamped, each channel's square root by its curve out. All read with Load and
+// interpolated here in floats, as the CPU does it: a sampler's weights have 8 bits, too coarse for dark tones in a
+// table of linear light.
+Texture3D<float4> gColorTable   : register(t11);
+Texture1D<float4> gColorShape   : register(t12);
+Texture1D<float4> gColorUnshape : register(t13);
 SamplerState gPoint  : register(s0);
 SamplerState gLinear : register(s1);
 
@@ -313,18 +322,84 @@ float3 ManagedColor(float3 s)
     rgb *= gOutScale;
     return gOutput == 1 ? rgb : LinearToSrgb(saturate(rgb));
 }
-// ---- false colour (flag bits 19..20): a gray value (0..1, after the window) -> an sRGB-encoded colour, between
-// the 256 entries of the map linearly, so 12/16-bit and float steps stay apart. src/colormap.cpp is its CPU twin.
+// ---- false colour (flag bits 19..20): a gray value (0..1, after the window) -> an sRGB-encoded colour: of viridis
+// and inferno between the 256 entries of the map linearly, so 12/16-bit and float steps stay apart. src/colormap.cpp is its CPU twin.
 static const float3 kColorMaps[512] = {
 #include "colormap_table.inc"
 };
 uint ColorMapOf() { return (gFlags >> 19) & 3; }
+// Map 3, the log helix (colormap.h): the hue once round for every doubling of the value (from 1/65535 of the window),
+// the lightness rising a little, OKLCH L 0.44 .. 0.74, C 0.14 or toward the gray of the same lightness until sRGB
+// has it. Computed, not a table: each of the 65536 steps of a 16-bit window is its own.
+float3 LogHelix(float v)
+{
+    float oct = log2(1 + saturate(v) * 65535);
+    float L = 0.44 + 0.30 * oct / 16, h = 6.2831853 * oct;
+    float a = 0.14 * cos(h), b = 0.14 * sin(h);
+    float3 lms = float3(L + 0.3963377774 * a + 0.2158037573 * b, L - 0.1055613458 * a - 0.0638541728 * b,
+                        L - 0.0894841775 * a - 1.2914855480 * b);
+    lms = lms * lms * lms;
+    float3 lin = float3(dot(lms, float3(4.0767416621, -3.3077115913, 0.2309699292)),
+                        dot(lms, float3(-1.2684380046, 2.6097574011, -0.3413193965)),
+                        dot(lms, float3(-0.0041960863, -0.7034186147, 1.7076147010)));
+    float g = L * L * L;
+    float3 d = lin - g;
+    float3 room = d > 0 ? (1 - g) / max(d, 1e-6) : g / max(-d, 1e-6);
+    float k = min(1, min(room.x, min(room.y, room.z)));
+    return LinearToSrgb(saturate(g + k * d));
+}
 float3 ColorMap(uint map, float v)
 {
-    float x = saturate(v) * 255.0;
-    uint i = min((uint)x, 254u);
-    uint base = (map - 1) * 256;
-    return lerp(kColorMaps[base + i], kColorMaps[base + i + 1], x - i);
+    float3 c;
+    [branch] if (map == 3) {
+        c = LogHelix(v);
+    } else {
+        float x = saturate(v) * 255.0;
+        uint i = min((uint)x, 254u);
+        uint base = (map - 1) * 256;
+        c = lerp(kColorMaps[base + i], kColorMaps[base + i + 1], x - i);
+    }
+    return c;
+}
+
+// Colour management (flag 24): a colour of the image, as the window leaves it (or as the HDR / BT.2020 transform
+// gives it, sRGB), in the monitor's colours, from the table between its nodes (trilinear).
+float3 ColorCurve(Texture1D<float4> curve, float3 c)
+{
+    float3 x = saturate(c) * 4095.0;
+    int3 i = min(int3(x), 4094);
+    float3 f = x - float3(i);
+    float3 lo = float3(curve.Load(int2(i.r, 0)).r, curve.Load(int2(i.g, 0)).g, curve.Load(int2(i.b, 0)).b);
+    float3 hi = float3(curve.Load(int2(i.r + 1, 0)).r, curve.Load(int2(i.g + 1, 0)).g, curve.Load(int2(i.b + 1, 0)).b);
+    return lerp(lo, hi, f);
+}
+// Tetrahedral, as ColorConversion::Run (an affine function exactly).
+float3 ColorTable(float3 c)
+{
+    float3 x = saturate(c) * 64.0;
+    int3 i = min(int3(x), 63);
+    float3 f = x - float3(i);
+    int3 da, db;
+    float3 w;
+    if (f.x >= f.y) {
+        if (f.y >= f.z)      { da = int3(1, 0, 0); db = int3(1, 1, 0); w = f.xyz; }
+        else if (f.x >= f.z) { da = int3(1, 0, 0); db = int3(1, 0, 1); w = f.xzy; }
+        else                 { da = int3(0, 0, 1); db = int3(1, 0, 1); w = f.zxy; }
+    } else {
+        if (f.x >= f.z)      { da = int3(0, 1, 0); db = int3(1, 1, 0); w = f.yxz; }
+        else if (f.y >= f.z) { da = int3(0, 1, 0); db = int3(0, 1, 1); w = f.yzx; }
+        else                 { da = int3(0, 0, 1); db = int3(0, 1, 1); w = f.zyx; }
+    }
+    float3 c0 = gColorTable.Load(int4(i, 0)).rgb;
+    float3 a = gColorTable.Load(int4(i + da, 0)).rgb;
+    float3 b = gColorTable.Load(int4(i + db, 0)).rgb;
+    float3 c1 = gColorTable.Load(int4(i + 1, 0)).rgb;
+    return c0 + w.x * (a - c0) + w.y * (b - a) + w.z * (c1 - b);
+}
+float3 DisplayColor(float3 c)
+{
+    float3 v = ColorTable(ColorCurve(gColorShape, c));
+    return ColorCurve(gColorUnshape, sqrt(saturate(v)));
 }
 
 // Display-encoded (sRGB) UI colour -> output space, and back (for contrast decisions). Identity on SDR.
@@ -374,6 +449,9 @@ float4 PSMain(VSOut input) : SV_Target
 float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
 {
     float4 n = saturate((t - gLo) * gInvRange);
+    // Auto stretch: the midtones transfer function, (m - 1) x / ((2m - 1) x - m), in the shader itself and not as a
+    // curve table, as a balance of 0.002 rises steeply from 0 and a table would band a dark sky.
+    [branch] if (any(gMid.rgb != 0.5)) n.rgb = (gMid.rgb - 1) * n.rgb / ((2 * gMid.rgb - 1) * n.rgb - gMid.rgb);
     float3 col;
     float alpha = 1;
     uint map = ColorMapOf();  // false colour: of a gray image, or of one channel shown alone (never of RGB)
@@ -381,8 +459,11 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
         col = n.rgb;
         if (gSrcChannels == 2 || gSrcChannels == 4) alpha = n.a;
         if (map != 0 && gSrcChannels <= 2) col = ToOut(ColorMap(map, n.r));  // the windowed signal, not tone-mapped
-        else if (gTransfer != 0) col = ManagedColor((t.rgb - gLo.rgb) * gInvRange.rgb);
-        else col = ToOut(col);
+        else {
+            if (gTransfer != 0) col = ManagedColor((t.rgb - gLo.rgb) * gInvRange.rgb);
+            else col = ToOut(col);
+            [branch] if (gFlags & (1u << 24)) col = DisplayColor(col);
+        }
     } else {
         uint c = gChannelMode - 1;
         float v = c == 0 ? n.r : c == 1 ? n.g : c == 2 ? n.b : n.a;

@@ -22,6 +22,7 @@
 | BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |
 | GIF | `.gif` | built in |
 | TGA, PSD, HDR | | stb_image |
+| FITS | `.fit` `.fits` `.fts` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered) |
 | SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
 | JPEG XR, DDS, ICO, camera RAW, … | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
@@ -44,6 +45,43 @@ takes from a few tenths of a second to seconds, and a drawing cannot be cancelle
 more is not prefetched (it is drawn when it is shown), and one over 8 MB gets no Explorer thumbnail. Saving goes to
 PNG, TIFF or JPH (Deneb does not write SVG, and `Ctrl+S` refuses to overwrite one).
 
+FITS, the astronomers' format, opens with its physical values (BZERO + BSCALE x the stored value). A camera's
+16-bit file (BZERO 32768), and any other whose values are whole numbers from 0 to 65535, stays 16-bit; the rest is
+float, where a pixel set to BLANK is undefined (NaN): drawn black, read `nan` under the cursor, left out of the
+statistics and the histogram. FITS files open in the auto stretch (`A`, see [keys](keys.md)), which brings the faint
+sky of a linear frame up to where it can be seen; `Shift+A` locks it, so the frames of a series are seen through one
+stretch and a cloudy or hazy one stands out (`F7` moves it aside).
+Every 2-D image of the file is a page: the image extensions of a multi-extension file (`SCI`, `ERR`, `DQ`, ...) and
+each plane of a cube; three planes (NAXIS3 = 3) are one RGB picture. The info panel (`I`) gives BITPIX, the scaling,
+the HDU with its EXTNAME and the row order, a `Bayer` line (the pattern, where it came from, debayered or not), and
+below the rule, in place of EXIF, what the header says of the observation, a line each when it has the cards: object,
+frame type, exposure (with gain and offset, or ISO), filter, camera, sensor (temperature and its set point, pixel size,
+binning), telescope (focal length, f-ratio), pointing (OBJCTRA / OBJCTDEC, or RA / DEC in degrees), the plate
+solution (WCS: projection, arcseconds per pixel, reference point), when it was taken (DATE-OBS, UTC; the old
+DD/MM/YY form too), site, stack (NCOMBINE), focuser, observer and software. The header of the page's HDU comes first,
+then the primary one; a `.fits.gz` is read from the start of what it holds. Rows are drawn as the FITS convention has them, the first row at the
+bottom (as DS9 and Siril show them), unless the header says `ROWORDER = 'TOP-DOWN'`, as NINA, SharpCap and other
+capture programs write. A colour camera's raw frame (BAYERPAT) is debayered (bilinear) and shown in colour, each
+channel stretched on its own so the sky comes out grey rather than as green as the sensor saw it. The pattern is
+placed at the top left of the rows in top-down order and moved by XBAYROFF / YBAYROFF (the rule under which all of
+Han Kleijn's reference frames come out right). A
+file whose greens are on the other diagonal than its BAYERPAT says (written bottom-up without ROWORDER) is read a
+row over, and the info panel says so. `Shift+B` shows the raw frame (the status bar reads `Bayer ... raw`, and the
+value under the cursor gives the colour of its site), `Ctrl+Shift+B` picks the pattern in place of the file's,
+also for a frame with no BAYERPAT (the info panel says when one looks like a Bayer frame). Tables,
+random groups and tile-compressed files (fpack, `.fz`) are not read; the error says which it is. A `.fits.gz` opens
+like any gzip-wrapped file. Deneb does not save images as FITS, but it keeps point tags (`D`) in the FITS file itself,
+as the FITS way has them rather than in XMP: a REGION binary table (the ASC FITS region convention that DS9, CIAO and
+astropy's `regions` read) appended after the HDUs, a `POINT` row per tag at its pixel position (FITS convention:
+1-based, X to the right, Y up the rows as stored, so a bottom-up file's top is the high Y), each label as `TEXTn` in
+that extension's header (`\uXXXX` for what is not ASCII). The pixels and the other HDUs are never touched: a change
+cuts the old table off the end and appends the new one, taking the last tag away takes the table away and leaves the
+file byte for byte as it was, and `EXTEND = F` becomes `T`. The rating and an adjustment kept aside stay in the
+`name.fits.xmp` sidecar, as do the tags of a `.fits.gz`, of a read-only file and of one whose REGION table is
+someone else's (other shapes than points, or not the last HDU), which is left as it is. Tags a sidecar held before go
+into the file at the next change. Its Explorer thumbnails (`.fit`, `.fits`, `.fts`, `.fits.gz`)
+are drawn in the auto stretch too, as the file opens; a Bayer frame's is binned 2x2 into colour rather than debayered.
+
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
 prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first
 loop fits the memory budget (a quarter of the free physical memory, at most 1.5 GB), every frame is kept and later
@@ -51,7 +89,7 @@ loops play without decoding (1080p, 60 frames: about 475 MB; 4K, 30 frames: abou
 to another file). Longer animations are decoded a few frames ahead on every loop. Animated WebP frames are decoded
 several at a time.
 
-Multi-page TIFF files open on their first page, exactly like a single-page file, and the title and the status bar
+Multi-page TIFF and FITS files open on their first page, exactly like a single-page file, and the title and the status bar
 show the page (`page 3/12`). The keys of animation frames work on pages: `.` / `,` (or Ctrl+PageDown / Ctrl+PageUp)
 go to the next / previous page, Ctrl+Home / Ctrl+End to the first / last, and `P` plays them one after another
 (at least 0.1 s each, back to the first after the last). Pages may differ in size, bit depth and compression. Each page

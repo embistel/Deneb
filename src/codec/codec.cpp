@@ -15,6 +15,8 @@ const wchar_t* const kExtensions[] = {
     L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"apng", L"gif", L"bmp", L"dib", L"tif", L"tiff",
     L"exr", L"hdr", L"pic", L"psd", L"tga", L"dds", L"ico", L"cur",
     L"pbm", L"pgm", L"ppm", L"pnm", L"pam", L"pfm",
+    // astronomy
+    L"fit", L"fits", L"fts",
     // vector, drawn to pixels when opened (svgz: gzip around an SVG)
     L"svg", L"svgz",
     // camera raw (decoded by WIC when the Raw Image Extension is installed)
@@ -122,6 +124,7 @@ FileFormat DetectFormat(const uint8_t* d, size_t n, const std::wstring& ext)
     if (StartsWith(d, n, "8BPS", 4)) return FileFormat::PSD;
     if (StartsWith(d, n, "#?RADIANCE", 10) || StartsWith(d, n, "#?RGBE", 6)) return FileFormat::HDR;
     if (StartsWith(d, n, "DDS ", 4)) return FileFormat::DDS;
+    if (StartsWith(d, n, "SIMPLE  =", 9)) return FileFormat::FITS;
     if (n >= 3 && d[0] == 'P' && ((d[1] >= '1' && d[1] <= '7') || d[1] == 'f' || d[1] == 'F') &&
         (d[2] == '\n' || d[2] == '\r' || d[2] == ' ' || d[2] == '\t'))
         return FileFormat::PNM;
@@ -159,6 +162,7 @@ const char* FormatName(FileFormat f)
     case FileFormat::ICO: return "ICO";
     case FileFormat::TGA: return "TGA";
     case FileFormat::SVG: return "SVG";
+    case FileFormat::FITS: return "FITS";
     case FileFormat::GZIP: return "gzip";
     case FileFormat::ZSTD: return "zstd";
     default: return "unknown";
@@ -204,6 +208,7 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
     case FileFormat::PSD: case FileFormat::HDR: case FileFormat::TGA:
         tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::SVG: ok = DecodeSvg(data, size, 0, *img, e, opt.cancel); break;
+    case FileFormat::FITS: ok = DecodeFits(data, size, opt.page, opt.bayer, *img, e); break;
     case FileFormat::GZIP: case FileFormat::ZSTD: {
         Buffer inner;
         const double ti = NowMs();

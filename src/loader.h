@@ -3,6 +3,7 @@
 // The first path in each Request() is the image on screen; the rest are prefetch candidates.
 #include "codec/codec.h"
 #include "renderer.h"
+#include "stretch.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -37,6 +38,10 @@ struct CacheEntry {
     std::mutex uploadMutex;
     Progress progress;         // while it is decoded: reading, decoding, uploading (LoadProgress)
     double started = 0;        // NowMs() when its decode began
+    uint32_t gen = 0;          // the loader's decode options (their generation) it was decoded with
+    // The auto stretch statistics of image (stretch.h), measured once it is decoded and on the GPU (Loader::Stretch),
+    // or by the window when it needed them first (KeepStretch). Under the loader's lock; reset with image.
+    std::shared_ptr<const StretchStats> stretch;
     uint64_t Bytes() const
     {
         return (image ? image->TotalBytes() : 0) +
@@ -54,7 +59,18 @@ public:
     void SetDeviceReady();
     void SetBudget(uint64_t bytes) { budget_ = bytes; }
     // Config > GPU codec. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
-    void SetGpuDecode(bool on) { gpuDecode_ = on; }
+    void SetGpuDecode(bool on);
+    // The GPU decoder is not going to start (no Direct3D display): JPEG 2000 neighbours no longer wait for it.
+    void EndGpuHold();
+    // Which images get their auto stretch statistics measured ahead: those of astronomy files (FITS) and those of
+    // the others, as the levels mode of each is the auto stretch (App::LevelsMode). Images decoded from now on.
+    void SetAutoStretch(bool astro, bool others) { stretchAstro_ = astro; stretchOthers_ = others; }
+    // The statistics measured ahead for e's image (null: none yet), and the window's own, kept for the next time.
+    std::shared_ptr<const StretchStats> Stretch(const EntryPtr& e);
+    void KeepStretch(const EntryPtr& e, const ImagePtr& of, const StretchStats& s);
+    // View > Debayer / Bayer pattern (DecodeOptions::bayer): FITS images decoded with another value are dropped, and
+    // decoded again when they are wanted (one decoding now is dropped when it ends).
+    void SetBayer(int bayer);
 
     // Replaces the wanted set (priority order). Entries outside it may be evicted when over budget.
     void Request(const std::vector<std::wstring>& wanted);
@@ -81,6 +97,9 @@ public:
 private:
     void Worker();
     bool WaitDevice();
+    // The auto stretch statistics of e's image, after its upload: counted on the GPU (an 8- or 16-bit image all on
+    // it), else on the CPU.
+    void MeasureStretchAhead(const EntryPtr& e);
     void EvictLocked();
     static std::wstring Key(const std::wstring& path);
 
@@ -94,9 +113,16 @@ private:
     std::vector<std::wstring> wanted_;     // keys, priority order
     std::atomic<bool> deviceReady_{false};
     std::atomic<bool> gpuDecode_{true};
+    std::atomic<bool> stretchAstro_{true}, stretchOthers_{false};
+    bool checkStretch_ = false;  // DENEB_STRETCH_CHECK=1: the GPU's statistics checked against the CPU's (logged)
+    int bayer_ = 0;     // under m_
+    uint32_t gen_ = 0;  // under m_: one more each time a decode option above changes
     std::mutex deviceMutex_;
     std::condition_variable deviceCv_;
     bool stop_ = false;
+    // Under m_: JPEG 2000 neighbours read ahead wait for the GPU decoder (Start), which gpuHoldThread_ watches.
+    bool gpuHold_ = false;
+    std::thread gpuHoldThread_;
     uint64_t budget_ = uint64_t(3) << 30;
 };
 

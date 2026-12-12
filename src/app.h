@@ -9,11 +9,13 @@
 #include "player.h"
 #include "renderer.h"
 #include "settings.h"
+#include "stretch.h"
 #include "xmp.h"
 
 #include <windows.h>
 
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <string>
@@ -32,6 +34,8 @@ struct ShotOptions {
     double cx = -1, cy = -1;   // image point to centre (default: image centre)
     uint32_t channel = 0;
     bool autoLevels = false, info = false, help = false, copy = false;
+    int levels = -1;           // --levels full|auto|stretch: the levels mode of every file (-1: as they open)
+    int bayer = -2;            // --bayer off|file|RGGB|GRBG|GBRG|BGGR: DecodeOptions::bayer (-2: not given)
     bool debugInfo = false;    // --debug-info: the info panel with its debug section (Deneb.ini debug_info=1)
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
@@ -70,12 +74,15 @@ struct ShotOptions {
     bool saveTag = false;      // --save-tag: ... and the turn (--orient) in its orientation tag
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
-    int colorMap = -1;         // --colormap gray|viridis|inferno: View > Colour map
+    int colorMap = -1;         // --colormap gray|viridis|inferno|helix: View > Colour map
     bool colorBar = false;     // --color-bar: View > Colour map > Display colour map
     bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
     double clipHigh = 0, clipLow = 0;
     std::wstring curves[4];    // --curve / --curve-r / --curve-g / --curve-b x,y;x,y;...: the file's curves
     bool autoColor = false;    // --auto-color: as T (with --roi: of that region)
+    // Colour management in a shot: converted to sRGB (the file a shot is), or with --display-profile to that ICC
+    // profile, as a monitor with it shows the image. --color-management on|off: Config > Colour management.
+    std::wstring displayProfile, colorManagement;
 };
 
 class App {
@@ -142,6 +149,13 @@ private:
     void ZoomAt(double newZoom, double cx, double cy);
     void ZoomStep(int dir, double cx, double cy);
     void ResetLevels();
+    // The levels mode of the image shown (A cycles it): astronomy files have their own, which starts at the auto
+    // stretch, the rest theirs, which starts at full bit depth.
+    int& LevelsMode() { return image_ && AstroImage(*image_) ? astroLevelsMode_ : levelsMode_; }
+    int LevelsMode() const { return image_ && AstroImage(*image_) ? astroLevelsMode_ : levelsMode_; }
+    // The levels mode in effect: under the log helix (a gray view), which is a stretch of its own, the auto stretch
+    // gives way to full bit depth.
+    int ShownLevelsMode() const;
     bool ScreenToImage(int sx, int sy, int& ix, int& iy) const;
     // The image as shown (view_.orientation applied): its size, and points of the window <-> points of the image
     // (continuous: (0, 0) is the corner of pixel (0, 0)). Image coordinates are the file's whatever the orientation.
@@ -227,6 +241,7 @@ private:
     void SetColorMap(uint32_t m);
     bool GrayView() const;     // a gray image, or one channel shown alone: what a colour map and the bar are for
     bool ColorMapped() const;  // a colour map on, over what is on screen
+    bool HelixShown() const;   // the log helix on, over what is on screen
     // View > Colour map > Display colour map: the bar, and its marks (the clipping warning; 0 low, 1 high).
     void SetColorBar(bool on);
     bool ColorBarRect(D2D1_RECT_F& bar) const;
@@ -372,7 +387,8 @@ private:
     // Auto colour (T): AutoCurves() of the selection's region (TargetRegion) or of the image, from their own pixels,
     // in place of their curves; one undo step. Nothing to change: a toast says so and nothing is recorded.
     void AutoColor();
-    void OpenExternal();                 // Q: the file in the [External] editor of Deneb.ini (none: nothing)
+    void OpenExternal();                 // Q: the file in the [External] editor of Deneb.ini (none: one is asked for)
+    bool ChooseExternalEditor();         // the program Q opens files in, picked and kept in Deneb.ini
     const Image* GdiImage();  // image_ for the CPU (GDI) display, its adjustment baked in, turned as shown
     const Image* GdiAdjustedImage();
     std::wstring AdjustSummary() const;
@@ -387,8 +403,15 @@ private:
     void SetWheelStep(double step);
     void SetGpuDecode(bool on);
     void SetConfirmDelete(bool on);
+    void SetColorManagement(bool on);
     void SetToolBar(bool on);
     void SetPointTags(bool on);  // View > Show point tags
+    // View > Lock levels (Shift+A): on, the window and stretch on screen are kept for the images after this one.
+    void SetLevelsLock(bool on);
+    // View > Debayer (Shift+B) and View > Bayer pattern (Ctrl+Shift+B the next): for the session, every Bayer frame.
+    void SetBayer(bool on, int pattern);
+    int BayerOption() const { return bayerOn_ ? bayerPattern_ : -1; }
+    void CaptureLevelsLock();
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
     void SyncWindowMenu();
@@ -467,7 +490,27 @@ private:
     bool autoFit_ = true;
     bool fitUpscale_ = false;  // the last fit was allowed to zoom past 100% (F): a turn of the view fits the same way
     std::map<std::wstring, int> orients_;  // files shown turned / flipped (lowercase path -> orientation), this session
-    int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max)
+    int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max), 2 = auto stretch (stretch.h)
+    int astroLevelsMode_ = 2; // the same, of astronomy files (FITS)
+    // The auto stretch's statistics, of the image they were measured on (measured when it is first stretched).
+    std::weak_ptr<Image> stretchOf_;
+    StretchStats stretchStats_;
+    bool stretchFlat_ = false;  // the image shown in auto stretch had no spread: shown min..max instead
+    // View > Lock levels: the window and midtones of the image it was set on (native values), used for every image
+    // after it of the same kind (pixel type and full scale) instead of fitting each. A series of frames is then seen
+    // through one stretch: a frame with cloud, haze or a brighter sky shows as such (with F7, a culling tool).
+    struct LevelsLock {
+        bool on = false;
+        float lo[4] = {}, hi[4] = {}, mid[3] = {0.5f, 0.5f, 0.5f};
+        bool colorManage = false;
+        PixelType type = PixelType::U8;
+        double nominal = 0;
+        bool gray = false;
+        bool stretch = false;  // set in the auto stretch (for the status bar)
+    } lock_;
+    bool bayerOn_ = true;  // Bayer frames debayered (else shown raw, one channel)
+    int bayerPattern_ = 0;  // 0 the file's pattern, 1..4 that one (BayerName) in its place
+    bool lockApplied_ = false;  // the image shown is drawn with the lock (on, and of its kind)
     bool sizing_ = false;  // live resize by dragging the frame: the status bar is not drawn (a stale copy would show)
     bool showStatus_ = true, showInfo_ = false, showHelp_ = false;  // status panel (Tab), info panel (I), help (F1)
     Settings settings_;
@@ -475,7 +518,7 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU ratingMenu_ = nullptr;
+    HMENU ratingMenu_ = nullptr, bayerMenu_ = nullptr;
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
@@ -586,6 +629,39 @@ private:
     bool swapReady_ = false;
     bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR images only)
     HMONITOR monitor_ = nullptr;
+    // Colour management (colorprofile.h): the monitor as it is for it (read for the first frame, and again when the
+    // window goes to another monitor, the displays change or Deneb comes back to the front), the profile of the
+    // image on screen, and the conversion between them (null: drawn as stored). A few conversions are kept.
+    DisplayColor displayColor_;
+    bool displayColorRead_ = false;
+    ColorProfile imageProfile_;         // of the file shown (ShowEntry; an HDR / BT.2020 one: UpdateColorConversion)
+    bool imageProfileWide_ = false;     // imageProfile_ of an HDR / BT.2020 image is the wide one (BT.2020)
+    std::shared_ptr<const ColorConversion> colorConv_;
+    std::string colorConvKey_, colorConvError_;
+    struct ColorConversionMade {
+        std::string key;
+        std::shared_ptr<const ColorConversion> conv;  // null: the same profile, or none could be made (error)
+        std::string error;
+    };
+    std::vector<ColorConversionMade> colorConvs_;
+    void ReadDisplayColor();
+    void LogDisplayColor(const char* how) const;
+    // The monitor's colour and the first image's conversion, made on a thread of their own right after the first
+    // frame (GDI, drawn as stored): the GPU frames take them without waiting (TakeColorPrep).
+    struct ColorPrep {
+        HMONITOR monitor = nullptr;
+        DisplayColor display;
+        std::string key, error;  // the first image's conversion: its cache key, and why none could be made
+        std::shared_ptr<const ColorConversion> conv;
+        double displayMs = 0, convMs = 0;
+    };
+    std::future<ColorPrep> colorPrep_;
+    void StartColorPrep();
+    void TakeColorPrep();
+    bool ColorReady() const;  // the monitor's colour is known (or made): a GDI frame converts without waiting
+    void UpdateColorConversion();
+    std::shared_ptr<const ColorConversion> ConversionFor(const ColorProfile& src, std::string& err);  // cached
+    std::wstring ColorText() const;     // the info panel's Profile, Monitor, Display and Colour lines
     void UpdateOutput();
     ShotOptions shot_;
     bool TakeShot();          // GPU display active (until then: GDI frames)

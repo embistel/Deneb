@@ -1,0 +1,726 @@
+#include "colorprofile.h"
+
+#include "color.h"
+#include "codec/codec.h"
+
+#include <windows.h>
+#include <icm.h>
+#include <lcms2.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace deneb {
+
+namespace {
+
+uint64_t Fnv64(const uint8_t* p, size_t n)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+std::string IccKey(const Buffer& icc) { return Format("icc %016llx %zu", static_cast<unsigned long long>(Fnv64(icc.data(), icc.size())), icc.size()); }
+
+uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+
+// The header says an ICC profile of a device (or colour space) whose colours are RGB (rgb) or gray (gray).
+bool IccHeaderIs(const uint8_t* p, size_t n, bool rgb, bool gray)
+{
+    if (n < 132 || std::memcmp(p + 36, "acsp", 4) != 0 || Be32(p) > n + 4096) return false;
+    const uint32_t cls = Be32(p + 12), space = Be32(p + 16);
+    const bool device = cls == cmsSigDisplayClass || cls == cmsSigInputClass || cls == cmsSigOutputClass || cls == cmsSigColorSpaceClass;
+    return device && ((rgb && space == cmsSigRgbData) || (gray && space == cmsSigGrayData));
+}
+
+// A profile lcms2 does not take is not used: its calls stay silent (no message box, nothing on stderr).
+void QuietLcms()
+{
+    static const bool once = [] {
+        cmsSetLogErrorHandler([](cmsContext, cmsUInt32Number, const char*) {});
+        return true;
+    }();
+    (void)once;
+}
+
+cmsToneCurve* TransferCurve(uint8_t transfer)
+{
+    switch (transfer) {
+    case 1: case 6: case 14: case 15: {  // BT.709 / BT.601 / BT.2020: the inverse of their OETF
+        const double p[5] = {1 / 0.45, 1 / 1.099, 0.099 / 1.099, 1 / 4.5, 0.081};
+        return cmsBuildParametricToneCurve(nullptr, 4, p);
+    }
+    case 7: {  // SMPTE 240M
+        const double p[5] = {1 / 0.45, 1 / 1.1115, 0.1115 / 1.1115, 1 / 4.0, 0.0913};
+        return cmsBuildParametricToneCurve(nullptr, 4, p);
+    }
+    case 4: return cmsBuildGamma(nullptr, 2.2);
+    case 5: return cmsBuildGamma(nullptr, 2.8);
+    case 17: return cmsBuildGamma(nullptr, 2.6);
+    default: {  // 13 sRGB
+        const double p[5] = {2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045};
+        return cmsBuildParametricToneCurve(nullptr, 4, p);
+    }
+    }
+}
+
+bool KnownTransfer(uint8_t t) { return t == 1 || t == 4 || t == 5 || t == 6 || t == 7 || t == 13 || t == 14 || t == 15 || t == 17; }
+
+// CICP primaries (xy of R, G, B and white); false for primaries not known here.
+bool CicpPrimaries(uint8_t p, cmsCIExyYTRIPLE& rgb, cmsCIExyY& white)
+{
+    white = {0.3127, 0.3290, 1.0};  // D65
+    switch (p) {
+    case 1: rgb = {{0.64, 0.33, 1}, {0.30, 0.60, 1}, {0.15, 0.06, 1}}; return true;
+    case 4: rgb = {{0.67, 0.33, 1}, {0.21, 0.71, 1}, {0.14, 0.08, 1}}; white = {0.310, 0.316, 1.0}; return true;
+    case 5: rgb = {{0.64, 0.33, 1}, {0.29, 0.60, 1}, {0.15, 0.06, 1}}; return true;
+    case 6: case 7: rgb = {{0.630, 0.340, 1}, {0.310, 0.595, 1}, {0.155, 0.070, 1}}; return true;
+    case 9: rgb = {{0.708, 0.292, 1}, {0.170, 0.797, 1}, {0.131, 0.046, 1}}; return true;
+    case 11: rgb = {{0.680, 0.320, 1}, {0.265, 0.690, 1}, {0.150, 0.060, 1}}; white = {0.314, 0.351, 1.0}; return true;
+    case 12: rgb = {{0.680, 0.320, 1}, {0.265, 0.690, 1}, {0.150, 0.060, 1}}; return true;
+    case 22: rgb = {{0.630, 0.340, 1}, {0.295, 0.605, 1}, {0.155, 0.077, 1}}; return true;
+    default: return false;
+    }
+}
+
+cmsHPROFILE OpenProfile(const ColorProfile& p)
+{
+    if (!p.icc.empty()) return cmsOpenProfileFromMem(p.icc.data(), cmsUInt32Number(p.icc.size()));
+    if (p.IsSrgb()) return cmsCreate_sRGBProfile();
+    cmsCIExyYTRIPLE rgb;
+    cmsCIExyY white;
+    if (!CicpPrimaries(p.primaries, rgb, white)) return cmsCreate_sRGBProfile();
+    cmsToneCurve* curve = TransferCurve(p.transfer);
+    cmsToneCurve* curves[3] = {curve, curve, curve};
+    cmsHPROFILE h = cmsCreateRGBProfile(&white, &rgb, curves);
+    cmsFreeToneCurve(curve);
+    return h;
+}
+
+std::wstring ProfileDescription(cmsHPROFILE h)
+{
+    wchar_t buf[256] = {};
+    if (!h || !cmsGetProfileInfo(h, cmsInfoDescription, "en", "US", buf, std::size(buf))) return {};
+    std::wstring s(buf);
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\0')) s.pop_back();
+    return s;
+}
+
+// The DisplayConfig path of the monitor whose GDI name is device (\\.\DISPLAY1).
+bool FindPath(const std::wstring& device, DISPLAYCONFIG_PATH_INFO& found)
+{
+    UINT32 np = 0, nm = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return false;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) return false;
+    for (UINT32 i = 0; i < np; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
+        src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        src.header.size = sizeof(src);
+        src.header.adapterId = paths[i].sourceInfo.adapterId;
+        src.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&src.header) == ERROR_SUCCESS && _wcsicmp(src.viewGdiDeviceName, device.c_str()) == 0) {
+            found = paths[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+// "HDR", "Auto colour management" (wide colour gamut on an SDR monitor), or empty for plain SDR. support: what the
+// monitor can do and what is turned on, for the info panel ("8-bit   ACM off   HDR not supported").
+std::wstring AdvancedColorMode(const DISPLAYCONFIG_PATH_INFO& path, std::wstring& support)
+{
+    // on: active; enabled: turned on in Settings but not active (ACM while HDR is on, or held off by policy).
+    const auto state = [](const wchar_t* what, bool supported, bool on, bool enabled) {
+        return std::wstring(what) + (!supported ? L" not supported" : on ? L" on" : enabled ? L" on, not active" : L" off");
+    };
+    wchar_t bits[32] = {};
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 info2{};
+    info2.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2;
+    info2.header.size = sizeof(info2);
+    info2.header.adapterId = path.targetInfo.adapterId;
+    info2.header.id = path.targetInfo.id;
+    if (DisplayConfigGetDeviceInfo(&info2.header) == ERROR_SUCCESS) {
+        const auto mode = info2.activeColorMode;
+        if (info2.bitsPerColorChannel) swprintf(bits, std::size(bits), L"%u-bit   ", info2.bitsPerColorChannel);
+        support = bits + state(L"ACM", info2.wideColorSupported, mode == DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG, info2.wideColorUserEnabled) +
+                  L"   " + state(L"HDR", info2.highDynamicRangeSupported, mode == DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR, info2.highDynamicRangeUserEnabled) +
+                  (info2.advancedColorLimitedByPolicy ? L"   (limited by policy)" : L"");
+        if (mode == DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR) return L"HDR";
+        if (mode == DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG) return L"Auto colour management";
+        return {};
+    }
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO info{};  // before Windows 11 24H2, which tells HDR from ACM less well
+    info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+    info.header.size = sizeof(info);
+    info.header.adapterId = path.targetInfo.adapterId;
+    info.header.id = path.targetInfo.id;
+    if (DisplayConfigGetDeviceInfo(&info.header) != ERROR_SUCCESS) return {};
+    if (info.bitsPerColorChannel) swprintf(bits, std::size(bits), L"%u-bit   ", info.bitsPerColorChannel);
+    const bool acm = info.advancedColorEnabled && info.wideColorEnforced, hdr = info.advancedColorEnabled && !info.wideColorEnforced;
+    support = bits + (acm ? std::wstring(L"ACM on") : state(L"HDR", info.advancedColorSupported, hdr, false)) +
+              (info.advancedColorForceDisabled ? L"   (off by policy)" : L"");
+    if (!info.advancedColorEnabled) return {};
+    return acm ? L"Auto colour management" : L"HDR";
+}
+
+// The profile Windows gives the monitor in SDR: per user when the user chose so for it, else the system's
+// (ColorProfileGetDisplayDefault, Windows 10 1809 on); GetICMProfile of the monitor's DC before that.
+std::wstring WindowsDisplayProfile(const std::wstring& device, const DISPLAYCONFIG_PATH_INFO* path)
+{
+    std::wstring name;
+    if (path) {
+        using UserScopeFn = HRESULT(WINAPI*)(LUID, UINT32, WCS_PROFILE_MANAGEMENT_SCOPE*);
+        using DefaultFn = HRESULT(WINAPI*)(WCS_PROFILE_MANAGEMENT_SCOPE, LUID, UINT32, COLORPROFILETYPE, COLORPROFILESUBTYPE, LPWSTR*);
+        if (HMODULE mscms = LoadLibraryExW(L"mscms.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            const auto userScope = reinterpret_cast<UserScopeFn>(GetProcAddress(mscms, "ColorProfileGetDisplayUserScope"));
+            const auto getDefault = reinterpret_cast<DefaultFn>(GetProcAddress(mscms, "ColorProfileGetDisplayDefault"));
+            if (userScope && getDefault) {
+                WCS_PROFILE_MANAGEMENT_SCOPE scope = WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE;
+                if (FAILED(userScope(path->targetInfo.adapterId, path->sourceInfo.id, &scope))) scope = WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE;
+                for (const COLORPROFILESUBTYPE sub : {CPST_STANDARD_DISPLAY_COLOR_MODE, CPST_NONE}) {
+                    LPWSTR got = nullptr;
+                    if (SUCCEEDED(getDefault(scope, path->targetInfo.adapterId, path->sourceInfo.id, CPT_ICC, sub, &got)) && got) {
+                        name = got;
+                        LocalFree(got);
+                        if (!name.empty()) break;
+                    }
+                }
+            }
+            FreeLibrary(mscms);
+        }
+    }
+    if (name.empty()) {
+        if (HDC dc = CreateDCW(L"DISPLAY", device.c_str(), nullptr, nullptr)) {
+            wchar_t buf[MAX_PATH * 2] = {};
+            DWORD n = DWORD(std::size(buf));
+            if (GetICMProfileW(dc, &n, buf)) name = buf;
+            DeleteDC(dc);
+        }
+    }
+    if (!name.empty() && name.find(L'\\') == std::wstring::npos) {  // a name in the colour folder
+        wchar_t sys[MAX_PATH];
+        const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        name = std::wstring(sys, n) + L"\\spool\\drivers\\color\\" + name;
+    }
+    return name;
+}
+
+// Reads path into d as the target: an RGB display (or colour space) profile lcms2 takes; else d stays sRGB with a
+// note why.
+// The area of a matrix / TRC profile's primaries in CIE xy (its colorant tags, adapted to D50), 0 when it has none.
+double PrimariesArea(cmsHPROFILE h)
+{
+    double x[3], y[3];
+    const cmsTagSignature tags[3] = {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag};
+    for (int i = 0; i < 3; ++i) {
+        const auto* c = static_cast<const cmsCIEXYZ*>(cmsReadTag(h, tags[i]));
+        const double sum = c ? c->X + c->Y + c->Z : 0;
+        if (sum <= 0) return 0;
+        x[i] = c->X / sum;
+        y[i] = c->Y / sum;
+    }
+    return 0.5 * std::fabs((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
+}
+
+void UseProfileFile(DisplayColor& d, const std::wstring& path)
+{
+    d.path = path;
+    Buffer bytes;
+    std::string err;
+    if (!ReadWholeFile(path, bytes, err)) {
+        d.note = L"cannot be read";
+        return;
+    }
+    cmsHPROFILE h = cmsOpenProfileFromMem(bytes.data(), cmsUInt32Number(bytes.size()));
+    d.name = ProfileDescription(h);
+    const bool rgb = h && cmsGetColorSpace(h) == cmsSigRgbData;
+    if (rgb) {
+        static const double srgbArea = [] {
+            cmsHPROFILE s = cmsCreate_sRGBProfile();
+            const double a = PrimariesArea(s);
+            cmsCloseProfile(s);
+            return a;
+        }();
+        if (srgbArea > 0) d.gamut = PrimariesArea(h) / srgbArea;
+    }
+    const cmsProfileClassSignature cls = h ? cmsGetDeviceClass(h) : cmsProfileClassSignature(0);
+    const bool display = cls == cmsSigDisplayClass || cls == cmsSigColorSpaceClass || cls == cmsSigOutputClass;
+    // A profile whose RGB it cannot reach (a link, an abstract one, or a CLUT lcms2 cannot invert) is no target.
+    const bool usable = rgb && display && cmsIsIntentSupported(h, INTENT_RELATIVE_COLORIMETRIC, LCMS_USED_AS_OUTPUT);
+    if (h) cmsCloseProfile(h);
+    if (!h) d.note = L"not an ICC profile";
+    else if (!usable) d.note = L"not an RGB display profile";
+    else {
+        d.icc = std::move(bytes);
+        d.key = IccKey(d.icc);
+    }
+}
+
+// Tetrahedral interpolation in the table (RGB floats) at (x, y, z), each 0..kNodes - 1.
+inline void Tetra(const float* t, float x, float y, float z, float out[3])
+{
+    constexpr uint32_t N = ColorConversion::kNodes;
+    x = std::clamp(x, 0.0f, float(N - 1));
+    y = std::clamp(y, 0.0f, float(N - 1));
+    z = std::clamp(z, 0.0f, float(N - 1));
+    const uint32_t ix = std::min(uint32_t(x), N - 2), iy = std::min(uint32_t(y), N - 2), iz = std::min(uint32_t(z), N - 2);
+    const float fx = x - float(ix), fy = y - float(iy), fz = z - float(iz);
+    const auto at = [&](uint32_t dx, uint32_t dy, uint32_t dz) { return t + (((iz + dz) * N + (iy + dy)) * N + (ix + dx)) * 3; };
+    const float* c000 = at(0, 0, 0);
+    const float* c111 = at(1, 1, 1);
+    const float *a, *b;
+    float w0, w1, w2;  // weights of c000 -> a, a -> b, b -> c111
+    if (fx >= fy) {
+        if (fy >= fz) { a = at(1, 0, 0); b = at(1, 1, 0); w0 = fx; w1 = fy; w2 = fz; }
+        else if (fx >= fz) { a = at(1, 0, 0); b = at(1, 0, 1); w0 = fx; w1 = fz; w2 = fy; }
+        else { a = at(0, 0, 1); b = at(1, 0, 1); w0 = fz; w1 = fx; w2 = fy; }
+    } else {
+        if (fx >= fz) { a = at(0, 1, 0); b = at(1, 1, 0); w0 = fy; w1 = fx; w2 = fz; }
+        else if (fy >= fz) { a = at(0, 1, 0); b = at(0, 1, 1); w0 = fy; w1 = fz; w2 = fx; }
+        else { a = at(0, 0, 1); b = at(0, 1, 1); w0 = fz; w1 = fy; w2 = fx; }
+    }
+    for (int c = 0; c < 3; ++c) out[c] = c000[c] + w0 * (a[c] - c000[c]) + w1 * (b[c] - a[c]) + w2 * (c111[c] - b[c]);
+}
+
+// A curve of kCurve entries at v (0..1), linearly between entries.
+inline float CurveAt(const std::vector<float>& t, float v)
+{
+    const float x = std::clamp(v, 0.0f, 1.0f) * float(ColorConversion::kCurve - 1);
+    const uint32_t i = std::min(uint32_t(x), ColorConversion::kCurve - 2);
+    return t[i] + (x - float(i)) * (t[i + 1] - t[i]);
+}
+
+// The matrix from one matrix / TRC profile's linear RGB to another's (gray: its gray on each channel, the identity),
+// from their colorants; false when a colorant tag is missing.
+bool ColorantMatrix(cmsHPROFILE in, cmsHPROFILE out, bool gray, double m[3][3])
+{
+    const auto colorants = [](cmsHPROFILE h, double a[3][3]) {
+        const cmsTagSignature sig[3] = {cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag};
+        for (int c = 0; c < 3; ++c) {
+            const auto* xyz = static_cast<const cmsCIEXYZ*>(cmsReadTag(h, sig[c]));
+            if (!xyz) return false;
+            a[0][c] = xyz->X;
+            a[1][c] = xyz->Y;
+            a[2][c] = xyz->Z;
+        }
+        return true;
+    };
+    double s[3][3], d[3][3];
+    if (gray) {
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) m[r][c] = r == c ? 1.0 : 0.0;
+        return colorants(out, d);
+    }
+    if (!colorants(in, s) || !colorants(out, d)) return false;
+    // d^-1 (cofactors over the determinant), then d^-1 s.
+    const double det = d[0][0] * (d[1][1] * d[2][2] - d[1][2] * d[2][1]) - d[0][1] * (d[1][0] * d[2][2] - d[1][2] * d[2][0]) +
+                       d[0][2] * (d[1][0] * d[2][1] - d[1][1] * d[2][0]);
+    if (std::fabs(det) < 1e-9) return false;
+    double inv[3][3];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) {
+            const int r1 = (c + 1) % 3, r2 = (c + 2) % 3, c1 = (r + 1) % 3, c2 = (r + 2) % 3;
+            inv[r][c] = (d[r1][c1] * d[r2][c2] - d[r1][c2] * d[r2][c1]) / det;
+        }
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) m[r][c] = inv[r][0] * s[0][c] + inv[r][1] * s[1][c] + inv[r][2] * s[2][c];
+    return true;
+}
+
+} // namespace
+
+// The tone curves of a matrix / TRC profile (gray: its one curve three times), else none: the shaping of that side
+// is then left out (values as they are).
+struct ToneCurves {
+    const cmsToneCurve* fwd[3] = {};  // value -> linear light (owned by the profile)
+    cmsToneCurve* rev[3] = {};        // linear light -> value
+    explicit ToneCurves(cmsHPROFILE h)
+    {
+        if (!h || !cmsIsMatrixShaper(h)) return;
+        const bool gray = cmsGetColorSpace(h) == cmsSigGrayData;
+        const cmsTagSignature sig[3] = {gray ? cmsSigGrayTRCTag : cmsSigRedTRCTag, gray ? cmsSigGrayTRCTag : cmsSigGreenTRCTag,
+                                        gray ? cmsSigGrayTRCTag : cmsSigBlueTRCTag};
+        for (int c = 0; c < 3; ++c) {
+            fwd[c] = static_cast<const cmsToneCurve*>(cmsReadTag(h, sig[c]));
+            rev[c] = fwd[c] ? cmsReverseToneCurve(fwd[c]) : nullptr;
+            if (!rev[c]) {
+                Clear();
+                return;
+            }
+        }
+    }
+    ~ToneCurves() { Clear(); }
+    void Clear()
+    {
+        for (int c = 0; c < 3; ++c) {
+            if (rev[c]) cmsFreeToneCurve(rev[c]);
+            rev[c] = nullptr;
+            fwd[c] = nullptr;
+        }
+    }
+    bool On() const { return fwd[0] != nullptr; }
+    // Shaped (the square root of linear light, signed) of a value; and back.
+    float Shaped(int c, float v) const
+    {
+        if (!On()) return v;
+        const float y = cmsEvalToneCurveFloat(fwd[c], std::fabs(v));
+        return std::copysign(std::sqrt(std::max(y, 0.0f)), v);
+    }
+    float Value(int c, float u) const
+    {
+        if (!On()) return u;
+        return std::copysign(cmsEvalToneCurveFloat(rev[c], u * u), u);
+    }
+};
+
+// conv against lcms2 (xf) on the gray ramp, then random 8-bit colours: the largest difference in 8-bit steps (mean:
+// the mean one).
+static double Worst(cmsHTRANSFORM xf, bool gray, const ColorConversion& conv, int samples, double* mean)
+{
+    uint32_t seed = 12345;
+    const auto rnd = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return float(seed >> 8) / float(1 << 24);
+    };
+    double worst = 0, sum = 0;
+    for (int i = 0; i < samples; ++i) {
+        float v[3] = {std::round(rnd() * 255) / 255, std::round(rnd() * 255) / 255, std::round(rnd() * 255) / 255};
+        if (i < 256) v[0] = v[1] = v[2] = float(i) / 255;  // the gray ramp first: dark tones are where tables fail
+        if (gray) v[1] = v[2] = v[0];
+        float exact[3], got[3];
+        cmsDoTransform(xf, v, exact, 1);
+        conv.Apply(v, got);
+        for (int c = 0; c < 3; ++c) {
+            const double d = std::fabs(double(std::clamp(exact[c], 0.0f, 1.0f)) - got[c]) * 255.0;
+            worst = std::max(worst, d);
+            sum += d;
+        }
+    }
+    if (mean) *mean = sum / (samples * 3.0);
+    return worst;
+}
+
+
+std::wstring IccDescription(const uint8_t* icc, size_t size)
+{
+    QuietLcms();
+    if (!icc || size < 132) return {};
+    cmsHPROFILE h = cmsOpenProfileFromMem(icc, cmsUInt32Number(size));
+    std::wstring s = ProfileDescription(h);
+    if (h) cmsCloseProfile(h);
+    return s;
+}
+
+ColorProfile ImageProfile(const Image& img, bool wideManaged)
+{
+    QuietLcms();
+    ColorProfile p;
+    p.key = "srgb";
+    p.name = L"sRGB";
+    p.from = L"assumed";
+    const ColorInfo& c = img.color;
+    if (c.Managed()) {  // tone-mapped / converted by the shader first (color.h): to sRGB, or to BT.2020 for a wide monitor
+        p.from = L"after the HDR / BT.2020 transform";
+        if (wideManaged) {
+            p.primaries = 9;
+            p.transfer = 13;
+            p.key = "cicp 9 13";
+            p.name = L"BT.2020 (sRGB curve)";
+        }
+        return p;
+    }
+    // PNG: cICP goes before iCCP. Elsewhere an ICC profile and a tag that both say something agree (JPEG XL), or
+    // the profile is what the file means (AVIF / HEIF with both).
+    const bool cicp = c.Tagged() && !c.IsLinear() && KnownTransfer(c.transfer);
+    cmsCIExyYTRIPLE rgb;
+    cmsCIExyY white;
+    const bool cicpKnown = cicp && CicpPrimaries(c.primaries, rgb, white);
+    if (!(cicpKnown && img.format == "PNG") && IccHeaderIs(img.icc.data(), img.icc.size(), true, img.isGray)) {
+        cmsHPROFILE h = cmsOpenProfileFromMem(img.icc.data(), cmsUInt32Number(img.icc.size()));
+        const bool ok = h && cmsIsIntentSupported(h, INTENT_RELATIVE_COLORIMETRIC, LCMS_USED_AS_INPUT);
+        std::wstring name = ProfileDescription(h);
+        if (h) cmsCloseProfile(h);
+        if (ok) {
+            p.icc.Resize(img.icc.size());
+            std::memcpy(p.icc.data(), img.icc.data(), img.icc.size());
+            p.key = IccKey(p.icc);
+            p.name = name.empty() ? L"(no description)" : name;
+            p.from = L"ICC profile";
+            return p;
+        }
+    }
+    if (cicpKnown) {
+        p.from = L"CICP tag";
+        if (c.primaries == 1 && c.transfer == 13) return p;  // sRGB itself
+        p.primaries = c.primaries;
+        p.transfer = c.transfer;
+        p.key = Format("cicp %u %u", c.primaries, c.transfer);
+        ColorInfo shown = c;
+        shown.peakNits = 0;
+        p.name = Utf8ToWide(ColorDescription(shown));
+        return p;
+    }
+    if (c.IsLinear() || img.type == PixelType::F32) p.from = L"assumed (data shown through its window)";
+    return p;
+}
+
+DisplayColor DisplayColorFromFile(const std::wstring& path)
+{
+    QuietLcms();
+    DisplayColor d;
+    d.key = "srgb";
+    d.mode = L"file";
+    if (!path.empty()) UseProfileFile(d, path);
+    return d;
+}
+
+DisplayColor QueryDisplayColor(void* monitor, const std::wstring& overridePath)
+{
+    QuietLcms();
+    DisplayColor d;
+    d.key = "srgb";
+    d.mode = L"SDR";
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!monitor || !GetMonitorInfoW(static_cast<HMONITOR>(monitor), &mi)) return d;
+    d.device = mi.szDevice;
+    DISPLAYCONFIG_PATH_INFO path{};
+    const bool havePath = FindPath(d.device, path);
+    if (havePath) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
+        target.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        target.header.size = sizeof(target);
+        target.header.adapterId = path.targetInfo.adapterId;
+        target.header.id = path.targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&target.header) == ERROR_SUCCESS) d.monitor = target.monitorFriendlyDeviceName;
+    }
+    if (havePath) {
+        const std::wstring advanced = AdvancedColorMode(path, d.support);
+        if (!advanced.empty()) {
+            d.mode = advanced;
+            d.windowsManages = true;
+        }
+    }
+    const std::wstring file = !overridePath.empty() ? overridePath : WindowsDisplayProfile(d.device, havePath ? &path : nullptr);
+    if (file.empty()) return d;
+    UseProfileFile(d, file);
+    if (d.windowsManages) {  // Windows converts the sRGB frame to the monitor itself: converting here would do it twice
+        d.icc.Clear();
+        d.key = "srgb";
+    }
+    return d;
+}
+
+std::shared_ptr<const ColorConversion> ColorConversion::Make(const ColorProfile& src, const DisplayColor& dst, std::string& err)
+{
+    QuietLcms();
+    err.clear();
+    if (src.key == dst.key) return nullptr;
+    const double t0 = NowMs();
+    cmsHPROFILE in = OpenProfile(src);
+    cmsHPROFILE out = dst.icc.empty() ? cmsCreate_sRGBProfile() : cmsOpenProfileFromMem(dst.icc.data(), cmsUInt32Number(dst.icc.size()));
+    if (!in || !out) {
+        if (in) cmsCloseProfile(in);
+        if (out) cmsCloseProfile(out);
+        err = !in ? "the image's profile cannot be read" : "the display profile cannot be read";
+        return nullptr;
+    }
+    const bool gray = cmsGetColorSpace(in) == cmsSigGrayData;
+    // Relative colorimetric with black point compensation, as image editors show a picture on a monitor: white is
+    // the monitor's white, colours outside its gamut are clipped, the image's black lands on the monitor's.
+    cmsHTRANSFORM xf = cmsCreateTransform(in, gray ? TYPE_GRAY_FLT : TYPE_RGB_FLT, out, TYPE_RGB_FLT, INTENT_RELATIVE_COLORIMETRIC,
+                                          cmsFLAGS_BLACKPOINTCOMPENSATION | cmsFLAGS_NOCACHE);
+    if (!xf) {
+        cmsCloseProfile(in);
+        cmsCloseProfile(out);
+        err = "lcms2 cannot convert between the two profiles";
+        return nullptr;
+    }
+    // The same as stored: every colour of a 17-node grid within three quarters of an 8-bit step of itself (the gray
+    // axis of a gray image). Two encodings of one colour space differ by about that much: Windows' own "sRGB Color
+    // Space Profile.icm", the profile of most monitors, is 0.37 step from lcms2's sRGB on the grid and 0.52 at worst
+    // over every 8-bit colour, where 0.04% of them would move by one step. Converting would change nothing one could
+    // see, and an untagged or sRGB image is drawn as stored, as it was without colour management.
+    {
+        constexpr uint32_t G = 17;
+        std::vector<float> a, b(size_t(G) * G * G * 3);
+        a.reserve(b.size());
+        for (uint32_t z = 0; z < G; ++z)
+            for (uint32_t y = 0; y < G; ++y)
+                for (uint32_t x = 0; x < G; ++x) {
+                    if (gray) a.push_back(float(x) / (G - 1));
+                    else for (uint32_t v : {x, y, z}) a.push_back(float(v) / (G - 1));
+                }
+        const size_t n = gray ? a.size() : a.size() / 3;
+        cmsDoTransform(xf, a.data(), b.data(), cmsUInt32Number(n));
+        double worst = 0;
+        for (size_t i = 0; i < n; ++i)
+            for (int c = 0; c < 3; ++c) worst = std::max(worst, double(std::fabs(std::clamp(b[i * 3 + c], 0.0f, 1.0f) - a[gray ? i : i * 3 + c])));
+        if (worst * 255.0 < 0.75) {
+            cmsDeleteTransform(xf);
+            cmsCloseProfile(in);
+            cmsCloseProfile(out);
+            return nullptr;
+        }
+    }
+    auto conv = std::make_shared<ColorConversion>();
+    double m[3][3] = {};
+    bool haveMatrix = false;
+    {
+        const ToneCurves inTrc(in), outTrc(out);
+        if (!forceTable && inTrc.On() && outTrc.On() && (haveMatrix = ColorantMatrix(in, out, gray, m))) {
+            conv->FillMatrix(inTrc, outTrc, m);
+            conv->matrix = true;
+            // As lcms2 has it, or the table after all (a profile whose black point is not its curves' zero).
+            if (Worst(xf, gray, *conv, 4096, nullptr) >= 0.5) {
+                conv->FillTable(xf, gray);
+                conv->matrix = false;
+            }
+        } else {
+            conv->FillTable(xf, gray);
+        }
+    }
+    {
+        static const float kRgb[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, kGray[3] = {64 / 255.0f, 128 / 255.0f, 192 / 255.0f};
+        float out3[9];
+        cmsDoTransform(xf, gray ? kGray : kRgb, out3, 3);
+        for (int i = 0; i < 9; ++i) {
+            conv->sample[i / 3][i % 3] = std::clamp(out3[i], 0.0f, 1.0f);
+            conv->clipped |= out3[i] < -0.002f || out3[i] > 1.002f;
+        }
+        // lcms2 may clip on its way: the matrix between the two linear spaces says it whatever it returns (a primary
+        // goes to its column, which lies beyond 0..1 when the monitor cannot show that primary).
+        if (haveMatrix && !gray)
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c) conv->clipped |= m[r][c] < -0.002 || m[r][c] > 1.002;
+    }
+    cmsDeleteTransform(xf);
+    cmsCloseProfile(in);
+    cmsCloseProfile(out);
+    // For the GPU: RGBA floats.
+    conv->shapeTex_.resize(size_t(kCurve) * 4);
+    conv->unshapeTex_.resize(size_t(kCurve) * 4);
+    for (uint32_t i = 0; i < kCurve; ++i)
+        for (int c = 0; c < 4; ++c) {
+            conv->shapeTex_[size_t(i) * 4 + c] = c < 3 ? conv->shape_[c][i] : 1.0f;
+            conv->unshapeTex_[size_t(i) * 4 + c] = c < 3 ? conv->unshape_[c][i] : 1.0f;
+        }
+    const size_t count = conv->table_.size() / 3;
+    conv->tableTex_.resize(count * 4);
+    for (size_t i = 0; i < count; ++i)
+        for (int c = 0; c < 4; ++c) conv->tableTex_[i * 4 + c] = c < 3 ? conv->table_[i * 3 + c] : 1.0f;
+    conv->key = src.key + "|" + dst.key;
+    conv->buildMs = NowMs() - t0;
+    return conv;
+}
+
+// Two matrix / TRC profiles: in linear light, one is a matrix of the other (both white points on the PCS's D50).
+// Curve in: each channel's tone curve (value -> linear); table: the matrix, which its nodes hold exactly (any affine
+// function is interpolated exactly, so no colour between them is off); curve out: the monitor's curves back, looked
+// up by the square root of linear light (fine steps where a gamma curve is steep).
+void ColorConversion::FillMatrix(const ToneCurves& in, const ToneCurves& out, const double m[3][3])
+{
+    for (int c = 0; c < 3; ++c) {
+        shape_[c].resize(kCurve);
+        unshape_[c].resize(kCurve);
+        shape8_[c].resize(256);
+        for (uint32_t i = 0; i < kCurve; ++i) {
+            const float v = float(i) / (kCurve - 1);
+            shape_[c][i] = std::clamp(cmsEvalToneCurveFloat(in.fwd[c], v), 0.0f, 1.0f);
+            unshape_[c][i] = std::clamp(cmsEvalToneCurveFloat(out.rev[c], v * v), 0.0f, 1.0f);
+        }
+        for (uint32_t i = 0; i < 256; ++i) shape8_[c][i] = std::clamp(cmsEvalToneCurveFloat(in.fwd[c], float(i) / 255), 0.0f, 1.0f);
+    }
+    constexpr uint32_t N = kNodes;
+    table_.resize(size_t(N) * N * N * 3);
+    for (uint32_t b = 0, i = 0; b < N; ++b)
+        for (uint32_t g = 0; g < N; ++g)
+            for (uint32_t r = 0; r < N; ++r, ++i) {
+                const double v[3] = {double(r) / (N - 1), double(g) / (N - 1), double(b) / (N - 1)};
+                for (int c = 0; c < 3; ++c) table_[size_t(i) * 3 + c] = float(m[c][0] * v[0] + m[c][1] * v[1] + m[c][2] * v[2]);
+            }
+}
+
+// Any other pair: the table holds lcms2's conversion of the values themselves (as lcms2 interpolates its own
+// tables), the curves are none (in) and the square (out, the inverse of the square root the shader takes).
+void ColorConversion::FillTable(void* xf, bool gray)
+{
+    for (int c = 0; c < 3; ++c) {
+        shape_[c].resize(kCurve);
+        unshape_[c].resize(kCurve);
+        shape8_[c].resize(256);
+        for (uint32_t i = 0; i < kCurve; ++i) {
+            const float v = float(i) / (kCurve - 1);
+            shape_[c][i] = v;
+            unshape_[c][i] = v * v;
+        }
+        for (uint32_t i = 0; i < 256; ++i) shape8_[c][i] = float(i) / 255;
+    }
+    constexpr uint32_t N = kNodes;
+    const size_t count = size_t(N) * N * N;
+    std::vector<float> input(count * (gray ? 1 : 3));
+    table_.resize(count * 3);
+    for (uint32_t b = 0, i = 0; b < N; ++b)
+        for (uint32_t g = 0; g < N; ++g)
+            for (uint32_t r = 0; r < N; ++r, ++i) {
+                const float v[3] = {float(r) / (N - 1), float(g) / (N - 1), float(b) / (N - 1)};
+                if (gray) input[i] = (v[0] + v[1] + v[2]) / 3;
+                else std::memcpy(&input[size_t(i) * 3], v, sizeof(v));
+            }
+    // In slices across the pool (cmsFLAGS_NOCACHE: one transform is safe on several threads at once).
+    ParallelRange(count, 4096, [&](size_t from, size_t to) {
+        cmsDoTransform(xf, input.data() + from * (gray ? 1 : 3), table_.data() + from * 3, cmsUInt32Number(to - from));
+    });
+    for (float& v : table_) v = std::clamp(v, 0.0f, 1.0f);
+}
+
+void ColorConversion::Run(const float shaped[3], float out[3]) const
+{
+    constexpr float k = float(kNodes - 1);
+    float t[3];
+    Tetra(table_.data(), shaped[0] * k, shaped[1] * k, shaped[2] * k, t);
+    for (int c = 0; c < 3; ++c) out[c] = CurveAt(unshape_[c], std::sqrt(std::clamp(t[c], 0.0f, 1.0f)));
+}
+
+void ColorConversion::Apply(const float in[3], float out[3]) const
+{
+    float s[3];
+    for (int c = 0; c < 3; ++c) s[c] = CurveAt(shape_[c], in[c]);
+    Run(s, out);
+}
+
+void ColorConversion::ApplyBGRA(uint32_t* px, size_t n) const
+{
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t p = px[i];
+        const float s[3] = {shape8_[0][(p >> 16) & 0xFF], shape8_[1][(p >> 8) & 0xFF], shape8_[2][p & 0xFF]};
+        float o[3];
+        Run(s, o);
+        const auto q = [](float v) { return uint32_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+        px[i] = (p & 0xFF000000u) | q(o[0]) << 16 | q(o[1]) << 8 | q(o[2]);
+    }
+}
+
+void ColorConversion::Check(const ColorProfile& src, const DisplayColor& dst, const ColorConversion& conv, int samples, double& worst,
+                            double& mean)
+{
+    worst = mean = 0;
+    cmsHPROFILE in = OpenProfile(src);
+    cmsHPROFILE out = dst.icc.empty() ? cmsCreate_sRGBProfile() : cmsOpenProfileFromMem(dst.icc.data(), cmsUInt32Number(dst.icc.size()));
+    const bool gray = in && cmsGetColorSpace(in) == cmsSigGrayData;
+    cmsHTRANSFORM xf = in && out ? cmsCreateTransform(in, gray ? TYPE_GRAY_FLT : TYPE_RGB_FLT, out, TYPE_RGB_FLT, INTENT_RELATIVE_COLORIMETRIC,
+                                                       cmsFLAGS_BLACKPOINTCOMPENSATION | cmsFLAGS_NOCACHE)
+                                 : nullptr;
+    if (in) cmsCloseProfile(in);
+    if (out) cmsCloseProfile(out);
+    if (!xf) return;
+    worst = Worst(xf, gray, conv, samples, &mean);
+    cmsDeleteTransform(xf);
+}
+
+} // namespace deneb

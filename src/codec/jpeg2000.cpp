@@ -609,7 +609,7 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
         } else if (st == nvj2k::State::NotStarted || st == nvj2k::State::Initializing) {
             // Opened at launch (or with a neighbour read ahead then): CUDA starts only after the first frame, and the
             // CPU has the image sooner than the GPU decoder could start and decode it.
-            why = "the GPU decoder starts after the first frame (F5 decodes it again)";
+            why = "the GPU decoder starts after the first frame";
         } else if (st == nvj2k::State::Unavailable) {
             why = "the GPU decoder is not available: " + nvj2k::StatusText();
         }

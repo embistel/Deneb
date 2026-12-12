@@ -81,7 +81,7 @@ one. The histogram shows where the photo's values lie.
 - **Right-click** a point to remove it. Up to 16 points can be used.
 
 A gentle S, as here, darkens the shadows and brightens the highlights: the midtones get more contrast. To edit one
-channel's curve, show that channel alone with `Alt+1`, `Alt+2` or `Alt+3`. `Alt+0` brings the colour view
+channel's curve, show that channel alone with `Ctrl+1`, `Ctrl+2` or `Ctrl+3`. `Ctrl+0` brings the colour view
 back.
 
 ## 7. Auto colour (`T`), then fine-tune

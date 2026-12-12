@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include "clipboard.h"
+#include "codec/bayer.h"
 #include "codec/codec.h"
 #include "codec/gpuload.h"
 #include "codec/nvj2k.h"
@@ -76,7 +77,7 @@ constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
 constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
 constexpr UINT IDM_ROTATE_CW = 0x1550, IDM_ROTATE_CCW = 0x1560, IDM_FLIP_H = 0x1570, IDM_FLIP_V = 0x1580;
 constexpr UINT IDM_OPEN = 0x1590, IDM_RELOAD = 0x15A0, IDM_SAVE = 0x15B0, IDM_SAVE_AS = 0x15C0;
-constexpr UINT IDM_COLORMAP = 0x15D0;  // + 16 * ColorMap
+constexpr UINT IDM_COLORMAP = 0x15D0;  // + 16 * ColorMap, of the first three (IDM_COLOR_BAR follows)
 constexpr UINT IDM_COLOR_BAR = 0x1600;
 constexpr UINT IDM_TOOL = 0x1610;  // + 16 * (Tool - 1): Adjust > Brightness / Contrast .. Curves
 constexpr UINT IDM_AUTO_COLOR = 0x1660, IDM_CLEAR_ADJUST = 0x1670, IDM_TOOL_BAR = 0x1680;
@@ -89,6 +90,22 @@ constexpr UINT IDM_RATING = 0x1730;            // + 16 * stars: File > Rating > 
 constexpr uint32_t kRatingItems = 7;
 constexpr UINT IDM_TAGS = 0x17A0;              // Measure > Point tags
 constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
+constexpr UINT IDM_LOCK_LEVELS = 0x17C0;       // View > Lock levels
+constexpr UINT IDM_DEBAYER = 0x17D0;           // View > Debayer
+constexpr UINT IDM_BAYER = 0x17E0;             // + 16 * i: View > Bayer pattern > From the file, RGGB .. BGGR
+constexpr uint32_t kBayerItems = 5;
+constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
+constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Config > Colour management
+constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // File > Choose external editor
+constexpr UINT IDM_COLORMAP_MORE = 0x1930;     // + 16 * (ColorMap - 3): View > Colour map > Log helix
+// The menu item of colour map m, and the colour map of a menu item (-1: none).
+constexpr UINT ColorMapId(uint32_t m) { return m < 3 ? IDM_COLORMAP + 16 * m : IDM_COLORMAP_MORE + 16 * (m - 3); }
+int ColorMapOfId(UINT id)
+{
+    for (uint32_t m = 0; m < kColorMapCount; ++m)
+        if (id == ColorMapId(m)) return int(m);
+    return -1;
+}
 
 // The types of Save as, in its list (IFileDialog's type index, from 1). The lossless JPEG crop comes last: it is left
 // out when it cannot be made. 0: no type chosen (Save, a shot): the name's extension says.
@@ -105,6 +122,7 @@ enum : uint32_t {
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL, IDC_TAG_NEXT, IDC_TAG_PREV,
+    IDC_BAYER_NEXT,
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; const wchar_t* was = L""; };
@@ -116,10 +134,10 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_ZOOM_200, L"Zoom 200%", L"2"}, {IDC_ZOOM_400, L"Zoom 400%", L"3"}, {IDC_ZOOM_800, L"Zoom 800%", L"4"},
     {IDC_ZOOM_1600, L"Zoom 1600%", L"5"}, {IDC_ZOOM_3200, L"Zoom 3200%", L"6"}, {IDC_ZOOM_6400, L"Zoom 6400%", L"7"},
     {IDC_ZOOM_12800, L"Zoom 12800%", L"8"},
-    // Ctrl+0..5 rate the file now (File > Rating, as XnView has them): the channels went to Alt.
-    {IDC_CH_COMPOSITE, L"Channel composite", L"!0", L"^0"}, {IDC_CH_RED, L"Channel red", L"!1", L"^1"},
-    {IDC_CH_GREEN, L"Channel green", L"!2", L"^2"}, {IDC_CH_BLUE, L"Channel blue", L"!3", L"^3"},
-    {IDC_CH_ALPHA, L"Channel alpha", L"!4", L"^4"},
+    // Ctrl+0..4 pick the channels (again): the rating, which had them a while as XnView has them, is on Alt+0..5.
+    {IDC_CH_COMPOSITE, L"Channel composite", L"^0", L"!0"}, {IDC_CH_RED, L"Channel red", L"^1", L"!1"},
+    {IDC_CH_GREEN, L"Channel green", L"^2", L"!2"}, {IDC_CH_BLUE, L"Channel blue", L"^3", L"!3"},
+    {IDC_CH_ALPHA, L"Channel alpha", L"^4", L"!4"},
     {IDC_LEVELS, L"Levels", L"A", L"L"},  // L is the horizontal profile's now
     {IDC_PAUSE, L"Pause animation", L"P"},
     // Frames of an animation, or pages of a multi-page file. New keys are items of their own: an item already in a
@@ -129,8 +147,8 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_FRAME_FIRST, L"First frame", L"^Home"}, {IDC_FRAME_LAST, L"Last frame", L"^End"},
     {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
-    {IDC_OPEN_EXTERNAL, L"Open in external editor", L"Q"},
     {IDC_TAG_NEXT, L"Next point tag", L"F3"}, {IDC_TAG_PREV, L"Previous point tag", L"+F3"},
+    {IDC_BAYER_NEXT, L"Next Bayer pattern", L"^+B"},
     {IDC_CLOSE, L"Close window", L"^W"}, {IDC_SELECT_ALL, L"Select all", L"^A"},
     {IDC_DELETE, L"Delete file", L"Delete"},
     {IDC_CANCEL, L"Cancel: clear selection, leave full screen, quit", L"Esc"},
@@ -194,8 +212,10 @@ const wchar_t* kHelp =
     L"+ / -                        zoom in / out\n"
     L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
     L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
-    L"Alt+0..4                     channel: composite / R / G / B / A (one alone: gray)\n"
-    L"A                            levels: full bit depth / auto min-max\n"
+    L"Ctrl+0..4                    channel: composite / R / G / B / A (one alone: gray)\n"
+    L"A                            levels: full bit depth / auto min-max / auto stretch\n"
+    L"Shift+A                      lock levels: the next images through this window / stretch\n"
+    L"Shift+B / Ctrl+Shift+B       debayer on / off; next Bayer pattern (the file's, RGGB .. BGGR)\n"
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
     L"                             (Alt+Space > View > Colour map > Display colour map)\n"
@@ -228,12 +248,12 @@ const wchar_t* kHelp =
     L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
     L"Ctrl+Shift+C / Ctrl+E        copy file path / show the file in Explorer\n"
-    L"Ctrl+1..5 / Ctrl+0           rate the file (XMP) / no rating; or click a star in the info panel (I)\n"
+    L"Alt+1..5 / Alt+0             rate the file (XMP) / no rating; or click a star in the info panel (I)\n"
     L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
     L"                             Delete removes it, double-click: its label; the list jumps to one (XMP)\n"
     L"F3 / Shift+F3                next / previous point tag (centred, at 100% or more)\n"
     L"Shift+D                      show / hide the point tags (D shows them anyway)\n"
-    L"Ctrl+O / drop file           open        F5  reload      Q  external editor (Deneb.ini)\n"
+    L"Ctrl+O / drop file           open        F5  reload      Q  open in external editor\n"
     L"F2                           rename the file (never over another one)\n"
     L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
     L"Shift+F7 / Shift+F8          move / copy it to the last folder, without asking\n"
@@ -276,11 +296,28 @@ const wchar_t* OrientationShort(int o)
     return kShort[o >= 1 && o <= 8 ? o : 1];
 }
 
+// A shot that cannot be taken (the file is missing or does not decode): why, on the standard error it was given (a
+// pipe or a file), else on the console it was started from, and exit code 1, no window left waiting.
+[[noreturn]] void ShotFailed(const std::wstring& why)
+{
+    const std::string s = "Deneb: no shot: " + WideToUtf8(why) + "\n";
+    Log("%s", s.c_str());
+    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+    if ((!h || h == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS))
+        h = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    DWORD n = 0;
+    if (h && h != INVALID_HANDLE_VALUE) WriteFile(h, s.data(), DWORD(s.size()), &n, nullptr);
+    TerminateProcess(GetCurrentProcess(), 1);
+    ExitProcess(1);  // (not reached)
+}
+
 std::wstring TypeText(const Image& img)
 {
     std::wstring s = img.srcChannels == 1 ? L"Gray" : img.srcChannels == 2 ? L"Gray+A" : img.srcChannels == 3 ? L"RGB" : L"RGBA";
+    if (!img.cfa.empty() && !img.debayered) s = L"Bayer";
     if (img.type == PixelType::F32) s += L" float";
     else s += L" " + std::to_wstring(img.bitDepth) + L"-bit";
+    if (!img.cfa.empty()) s += img.debayered ? L" debayered" : L" raw";
     return s;
 }
 }
@@ -314,8 +351,14 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.background.empty()) ParseBackground(shot_.background, background_);
     wheelStep_ = settings_.wheelStep;
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
+    if (!shot_.colorManagement.empty()) settings_.colorManagement = shot_.colorManagement != L"off" && shot_.colorManagement != L"0";
     if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
+    if (shot_.bayer >= -1) {
+        bayerOn_ = shot_.bayer >= 0;
+        bayerPattern_ = std::max(shot_.bayer, 0);
+    }
+    loader_.SetBayer(BayerOption());
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
     if (settings_.maxThreads) SetMaxThreads(settings_.maxThreads);  // the default (all but one) is already in force
@@ -370,6 +413,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     GdiFlush();
     firstPaintMs_ = MsSinceProcessStart();
     Log("first paint at %.1f ms (%s)", firstPaintMs_, swapReady_ ? "GPU" : "GDI");
+    if (shot_.out.empty()) StartColorPrep();  // the monitor's profile beside what follows (the first frame did not wait)
     if (shot_.out.empty() && !shot_.noActivate) {  // automated shots and --no-activate never take the keyboard focus (keys typed elsewhere would land here)
         SetForegroundWindow(hwnd_);
         SetActiveWindow(hwnd_);
@@ -440,6 +484,7 @@ void App::OnDeviceReady(bool ok)
     displayReady_ = true;
     const bool animated = shown_ && !shownIsPreview_ && shown_->image && image_ == shown_->image && image_->animated;
     if (!ok) {
+        loader_.EndGpuHold();  // CUDA starts with the GPU display: not now
         Toast(L"Direct3D unavailable - software display (" + W(deviceError_) + L")", 4000);
         if (animated) StartAnimation();
         return;
@@ -461,6 +506,7 @@ void App::OnDeviceReady(bool ok)
         if (surface_) DestroyWindow(surface_);
         else err = Format("window creation failed (%lu)", GetLastError());
         surface_ = nullptr;
+        loader_.EndGpuHold();
         Toast(L"Swap chain failed - software display (" + W(err) + L")", 4000);
         if (animated) StartAnimation();
         return;
@@ -541,7 +587,16 @@ void App::GdiPaint()
     const int w = clientW_, h = clientH_;
     if (w > 0 && h > 0) {
         const uint32_t bg = BackgroundColor(background_);
-        if (image_) RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_);
+        if (image_) {
+            // The first frames (GDI, nearest neighbour, before the GPU's) are drawn as stored until the monitor's
+            // profile, read beside them (StartColorPrep), is there: they never wait for it. A shot converts.
+            const ColorConversion* conv = nullptr;
+            if (!shot_.out.empty() || ColorReady()) {
+                UpdateColorConversion();
+                conv = colorConv_.get();
+            }
+            RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_, conv);
+        }
         else gdiBuffer_.assign(size_t(w) * h, bg);
         BITMAPINFO bi{};
         bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -811,6 +866,8 @@ void App::OnLoaded()
 
 void App::ShowEntry(const EntryPtr& e, bool preview)
 {
+    if (!shot_.out.empty() && !preview && e->done && !e->image && e->path == CurrentSource())
+        ShotFailed(L"cannot open " + currentPath_ + L": " + Utf8ToWide(e->error.empty() ? "decode failed" : e->error));
     StopAnimation();
     if (!shown_ || _wcsicmp(SourceFile(shown_->path).c_str(), SourceFile(e->path).c_str()) != 0) {
         if (tagDrag_ >= 0) TagRelease(true);
@@ -840,6 +897,10 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     if (img) {
         image_ = img;
         gpu_ = gpu;
+        // What its colours mean (colorprofile.h): read once for each file shown, kept through a crop or the frames
+        // of an animation.
+        imageProfile_ = ImageProfile(*img);
+        imageProfileWide_ = false;
         const bool sameSize = prev && prev->FullWidth() == image_->FullWidth() && prev->FullHeight() == image_->FullHeight();
         // The view stays for an image that is shown the same size (the selection, in pixels of the file, for one
         // that is the same size).
@@ -1358,14 +1419,62 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
 
 void App::ResetLevels()
 {
+    loader_.SetAutoStretch(astroLevelsMode_ == 2, levelsMode_ == 2);  // the images read ahead are measured for it
     if (!image_) return;
     Image& img = *image_;
     const float nominal = float(img.NominalMax());
     ComputeStats(img);
-    bool useAuto = levelsMode_ == 1;
+    lockApplied_ = false;
+    stretchFlat_ = false;
+    if (lock_.on && img.type == lock_.type && img.NominalMax() == lock_.nominal && img.isGray == lock_.gray) {
+        std::copy(lock_.lo, lock_.lo + 4, view_.lo);
+        std::copy(lock_.hi, lock_.hi + 4, view_.hi);
+        std::copy(lock_.mid, lock_.mid + 3, view_.mid);
+        view_.colorManage = lock_.colorManage;
+        lockApplied_ = true;
+        return;
+    }
+    const int mode = ShownLevelsMode();
+    for (float& m : view_.mid) m = 0.5f;
+    if (mode == 2) {
+        // Auto stretch: the window from just below the sky background to the top, and the midtones balance that
+        // brings the background to a quarter of full brightness (stretch.h). Linked: R, G and B alike.
+        if (stretchOf_.lock() != image_) {
+            // Measured when it was read ahead (Loader::MeasureStretchAhead), or now; then kept with it for the next
+            // time it is shown.
+            const bool cached = shown_ && !shownIsPreview_ && shown_->image == image_;
+            const std::shared_ptr<const StretchStats> ahead = cached ? loader_.Stretch(shown_) : nullptr;
+            if (ahead) {
+                stretchStats_ = *ahead;
+            } else {
+                stretchStats_ = MeasureStretch(img);
+                if (cached) loader_.KeepStretch(shown_, image_, stretchStats_);
+            }
+            stretchOf_ = image_;
+            if (LogEnabled())
+                Log("stretch: median %.6g, MADN %.6g of %.6g..%.6g, %s %.1f ms%s", stretchStats_.median[0], stretchStats_.madn[0],
+                    stretchStats_.base0, stretchStats_.base1, ahead ? "measured ahead in" : "measured now in", stretchStats_.ms,
+                    stretchStats_.gpu ? " on the GPU" : " on the CPU");
+        }
+        // Linked (one stretch for R, G and B), but unlinked for a debayered frame: its sky is green-cast as the
+        // sensor saw it, and each channel fitted on its own makes it grey.
+        const Stretch st = AutoStretch(img, stretchStats_, !img.debayered);
+        view_.colorManage = false;
+        for (int c = 0; c < 3; ++c) {
+            view_.lo[c] = st.lo[c];
+            view_.hi[c] = st.hi[c];
+            view_.mid[c] = st.mid[c];
+        }
+        view_.lo[3] = 0;
+        view_.hi[3] = nominal;
+        stretchFlat_ = !st.stretched;
+        if (img.NominalMax() != clipScale_) view_.clipHiOn = view_.clipLoOn = false;
+        return;
+    }
+    bool useAuto = mode == 1;
     // PQ / HLG / BT.2020: full bit depth = the whole signal range through the colour transform; auto levels shows
     // the raw signal min..max instead (no transform), like any other image.
-    view_.colorManage = levelsMode_ == 0;
+    view_.colorManage = mode == 0;
     if (img.type == PixelType::F32 && !useAuto && !img.color.Managed()) {
         // Float data outside [0,1] (raw sensor values, depth, ...) is shown min..max.
         for (uint32_t c = 0; c < std::min(img.channels, 3u); ++c)
@@ -1525,7 +1634,7 @@ void App::Orient(int by)
     Toast(t, 900);
 }
 
-// View > Colour map: false colour for the session, for every gray image and every channel shown alone (Alt+1..4); RGB
+// View > Colour map: false colour for the session, for every gray image and every channel shown alone (Ctrl+1..4); RGB
 // keeps its colours. Not saved: each launch starts gray, so the CPU first frame never needs it.
 bool App::GrayView() const
 {
@@ -1537,13 +1646,27 @@ bool App::ColorMapped() const
     return view_.colorMap != 0 && GrayView();
 }
 
+bool App::HelixShown() const
+{
+    return view_.colorMap == uint32_t(ColorMap::LogHelix) && GrayView();
+}
+
+int App::ShownLevelsMode() const
+{
+    const int mode = LevelsMode();
+    return mode == 2 && HelixShown() ? 0 : mode;
+}
+
 void App::SetColorMap(uint32_t m)
 {
     if (m >= kColorMapCount) return;
+    const bool helixWas = HelixShown();
     view_.colorMap = m;
+    if (HelixShown() != helixWas && LevelsMode() == 2) ResetLevels();  // the stretch, or full bit depth for the helix
     Log("colour map -> %s", WideToUtf8(ColorMapLabel(ColorMap(m))).c_str());
     std::wstring t = std::wstring(L"Colour map: ") + ColorMapLabel(ColorMap(m));
-    if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: Alt+1..4)";
+    if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: Ctrl+1..4)";
+    else if (HelixShown() && LevelsMode() == 2) t += L"  (in place of the auto stretch: full bit depth)";
     Toast(t, 1100);
     Invalidate();
 }
@@ -1560,14 +1683,16 @@ float BarY(const ViewState& v, const D2D1_RECT_F& bar, double value)
 {
     const int c = BarChannel(v);
     const double range = double(v.hi[c]) - v.lo[c];
-    const double f = range != 0 ? std::clamp((value - v.lo[c]) / range, 0.0, 1.0) : 0.0;
+    double f = range != 0 ? std::clamp((value - v.lo[c]) / range, 0.0, 1.0) : 0.0;
+    if (c < 3) f = Mtf(v.mid[c], f);  // the bar is of what is shown: through the stretch
     return float(bar.bottom - f * (bar.bottom - bar.top));
 }
 
 double BarValue(const ViewState& v, const D2D1_RECT_F& bar, float y)
 {
     const int c = BarChannel(v);
-    const double f = std::clamp(double(bar.bottom - y) / (bar.bottom - bar.top), 0.0, 1.0);
+    double f = std::clamp(double(bar.bottom - y) / (bar.bottom - bar.top), 0.0, 1.0);
+    if (c < 3) f = Mtf(1.0 - v.mid[c], f);  // the stretch's inverse
     return v.lo[c] + f * (double(v.hi[c]) - v.lo[c]);
 }
 } // namespace
@@ -1582,7 +1707,7 @@ void App::SetColorBar(bool on)
     }
     Log("colour map bar %s", on ? "on" : "off");
     // Short enough for a small window; F1 has the rest (drag, right-click).
-    const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (Alt+1..4)"
+    const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (Ctrl+1..4)"
                                                                        : L"Colour bar: click it for a clipping warning (F1)";
     Toast(t, on ? 2000 : 900);
     Invalidate();
@@ -2455,14 +2580,12 @@ void App::Reload()
 // saved yet is not in it, which the toast says). None set: nothing happens. The value is the program's path
 // (environment variables such as %LOCALAPPDATA% are expanded), quoted when arguments follow it; "%1" in them stands
 // for the file, else the file comes last. It starts in the image's folder; Deneb does not wait for it.
-void App::OpenExternal()
+// The [External] editor value: the program (environment variables expanded) and the arguments after it.
+void SplitEditor(const std::wstring& value, std::wstring& exe, std::wstring& args)
 {
-    const std::wstring file = ShownFile();
-    if (file.empty()) return;
-    const std::wstring value = ExternalEditor();
-    if (value.empty()) return;
-    std::wstring exe = value, args;
-    if (value[0] == L'"') {
+    exe = value;
+    args.clear();
+    if (!value.empty() && value[0] == L'"') {
         const size_t q = value.find(L'"', 1);
         exe = value.substr(1, q == std::wstring::npos ? std::wstring::npos : q - 1);
         if (q != std::wstring::npos) {
@@ -2474,6 +2597,32 @@ void App::OpenExternal()
     wchar_t expanded[MAX_PATH * 4];
     const DWORD n = ExpandEnvironmentStringsW(exe.c_str(), expanded, DWORD(std::size(expanded)));
     if (n > 0 && n <= std::size(expanded)) exe = expanded;
+}
+
+// The editor's name as the File menu shows it ("GIMP 2.10" from its version resource, else "gimp-2.10"); empty when
+// none is set.
+std::wstring EditorName(const std::wstring& value)
+{
+    if (value.empty()) return {};
+    std::wstring exe, args;
+    SplitEditor(value, exe, args);
+    std::wstring name = FileNameOf(exe);
+    if (const size_t dot = name.rfind(L'.'); dot != std::wstring::npos && dot > 0) name.resize(dot);
+    return name;
+}
+
+void App::OpenExternal()
+{
+    const std::wstring file = ShownFile();
+    if (file.empty()) return;
+    std::wstring value = ExternalEditor();
+    if (value.empty()) {  // none yet: the program is asked for, and kept
+        if (!ChooseExternalEditor()) return;
+        value = ExternalEditor();
+        if (value.empty()) return;
+    }
+    std::wstring exe, args;
+    SplitEditor(value, exe, args);
     const std::wstring quoted = L"\"" + file + L"\"";
     if (const size_t at = args.find(L"%1"); at == std::wstring::npos) args += (args.empty() ? L"" : L" ") + quoted;
     else args.replace(at, 2, at > 0 && args[at - 1] == L'"' ? file : quoted);
@@ -4875,7 +5024,7 @@ bool App::ToolUsable(Tool t, bool toast)
         return false;
     }
     if (t == Tool::Curve && view_.channelMode == 4) {
-        if (toast) Toast(L"Curves: not of the alpha channel (Alt+0: composite)", 1800);
+        if (toast) Toast(L"Curves: not of the alpha channel (Ctrl+0: composite)", 1800);
         return false;
     }
     return true;
@@ -5491,9 +5640,9 @@ void App::DrawCurveOverlay(const RECT& square)
         out = curve.At(u);
     }
     if (in >= 0) {
-        const double nominal = image_->NominalMax();
+        const double nominal = AdjustMax(*image_);
         wchar_t buf[96];
-        if (image_->type == PixelType::F32) swprintf(buf, 96, L"%.3f \u2192 %.3f", in * nominal, out * nominal);
+        if (image_->type == PixelType::F32) swprintf(buf, 96, nominal > 1 ? L"%.1f \u2192 %.1f" : L"%.3f \u2192 %.3f", in * nominal, out * nominal);
         else swprintf(buf, 96, L"%.0f \u2192 %.0f", std::floor(in * nominal + 0.5), std::floor(out * nominal + 0.5));
         cv.value = buf;
     }
@@ -6099,17 +6248,28 @@ std::wstring App::StatusRight() const
                  L"  B " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 2));
             if (img.srcChannels == 4) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 3));
         }
+        // A Bayer frame: the colour of the filter at that site (debayered, its sample is that channel's value).
+        if (img.cfa.size() == 4) s += std::wstring(L" (") + wchar_t(img.cfa[size_t((iy & 1) * 2 + (ix & 1))]) + L" site)";
         s += L"   ";
     }
     s += AdjustSummary();
     if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"\u00D7" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
     static const wchar_t* kCh[] = {L"", L"[R] ", L"[G] ", L"[B] ", L"[A] "};
     s += kCh[std::min(view_.channelMode, 4u)];
-    if (levelsMode_ == 1 || (image_ && image_->type == PixelType::F32)) {
+    if (lockApplied_ && lock_.stretch) {
+        s += L"[stretch, locked] ";
+    } else if (lockApplied_) {
+        wchar_t buf[64];
+        swprintf(buf, 64, L"[%.4g..%.4g, locked] ", view_.lo[0], view_.hi[0]);
+        s += buf;
+    } else if (ShownLevelsMode() == 2 && !stretchFlat_) {
+        s += L"[stretch] ";
+    } else if (ShownLevelsMode() != 0 || (image_ && image_->type == PixelType::F32)) {
         wchar_t buf[64];
         swprintf(buf, 64, L"[%.4g..%.4g] ", view_.lo[0], view_.hi[0]);
         s += buf;
     }
+    if (lock_.on && !lockApplied_ && image_) s += L"[lock: another kind of image] ";
     wchar_t z[32];
     swprintf(z, 32, view_.zoom >= 1 ? L"%.0f%%" : L"%.1f%%", view_.zoom * 100);
     s += z;
@@ -6140,8 +6300,9 @@ std::wstring App::InfoText() const
         swprintf(buf, 512, L"Size      %u × %u   %s   (%u stored ch)\n", img.width, img.height, TypeText(img).c_str(), img.channels);
         s += buf;
         s += L"Format    " + W(img.format) + (img.details.empty() ? L"" : L"  -  " + W(img.details)) + L"\n";
-        s += L"Decoder   " + W(img.decoder) + L"\n";
-        if (!img.decoderWhy.empty()) s += L"          not on the GPU: " + W(img.decoderWhy) + L"\n";
+        s += L"Decoder   " + W(img.decoder) + L"\n";  // only the decoder: CPU and GPU give the same pixels
+        if (!img.bayerInfo.empty()) s += L"Bayer     " + W(img.bayerInfo) + L"\n";  // the pattern, whence, debayered or not
+        s += ColorText();
         // How Deneb handles it goes to the debug part: colour, bytes, range, timing, GPU (debug_info=1).
         debug += L"Color     " + W(ColorDescription(img.color)) + L"\n";
         if (img.color.Managed()) {
@@ -6160,10 +6321,15 @@ std::wstring App::InfoText() const
                 debug += buf;
             }
         }
-        // Whether the file has EXIF: when it has the tags shown, they are a section of their own at the bottom.
-        if (exifReady_ && exifLines_.empty()) s += exifFound_ ? L"EXIF      no camera, exposure or date tags\n" : L"EXIF      none\n";
+        // Whether the file has EXIF: when it has the tags shown, they are a section of their own at the bottom. A
+        // FITS file's are its header's observation cards (DescribeFits).
+        if (exifReady_ && exifLines_.empty()) {
+            if (img.format.rfind("FITS", 0) == 0) s += L"Header    no observation cards (object, exposure, camera, ...)\n";
+            else s += exifFound_ ? L"EXIF      no camera, exposure or date tags\n" : L"EXIF      none\n";
+        }
         swprintf(buf, 512, L"Bytes     file %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
         debug += buf;
+        if (!img.decoderWhy.empty()) debug += L"Route     the CPU, not the GPU: " + W(img.decoderWhy) + L"\n";
         if (gpu_ && gpu_->streamed)
             gpuLine += L"   " + megabytes(double(gpu_->pinnedBytes + gpu_->residentBytes.load(std::memory_order_relaxed))) +
                        L" in tiles (budget " + megabytes(double(renderer_.StreamBudget())) + L")";
@@ -6254,7 +6420,16 @@ std::wstring App::InfoText() const
             }
         }
         if (image_) {
-            swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], levelsMode_ ? L"auto" : L"full bit depth");
+            if (lockApplied_)
+                swprintf(buf, 512, L"Display   window %.6g .. %.6g, midtones %.5g   locked (View > Lock levels)\n",
+                    view_.lo[0], view_.hi[0], view_.mid[0]);
+            else if (ShownLevelsMode() == 2 && !stretchFlat_)
+                swprintf(buf, 512, L"Display   window %.6g .. %.6g, midtones %.5g   auto stretch (median %.6g, MADN %.4g, %.1f ms)\n",
+                    view_.lo[0], view_.hi[0], view_.mid[0], stretchStats_.median[0], stretchStats_.madn[0], stretchStats_.ms);
+            else
+                swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0],
+                    ShownLevelsMode() == 0 ? (LevelsMode() == 2 ? L"full bit depth (the log helix, in place of the auto stretch)" : L"full bit depth")
+                    : ShownLevelsMode() == 1 ? L"auto" : L"auto stretch (no spread: min..max)");
             debug += buf;
         }
         swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
@@ -6294,7 +6469,8 @@ bool App::TakeShot()
         if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
         if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
         view_.channelMode = shot_.channel;
-        levelsMode_ = shot_.autoLevels ? 1 : 0;
+        if (shot_.levels >= 0) levelsMode_ = astroLevelsMode_ = shot_.levels;
+        else if (shot_.autoLevels) levelsMode_ = astroLevelsMode_ = 1;
         ResetLevels();
         colorBar_ = shot_.colorBar;
         if (shot_.clipHighOn) SetClipMark(1, true, ClipMarkValue(shot_.clipHigh));
@@ -6426,6 +6602,8 @@ void App::UpdateOutput()
         displayQueried_ = true;
     }
     renderer_.SetHdrOutput(hdrImage);
+    UpdateColorConversion();
+    renderer_.SetColorConversion(colorConv_);
     const OutputInfo& out = renderer_.Output();
     hud_.SetWhiteScale(out.hdr ? out.sdrWhiteNits / kScRgbUnit : 0.0f);
 }
@@ -6537,7 +6715,7 @@ void App::Render()
         if (shot_.gdi) {
             // The CPU (first-frame) renderer instead of the GPU frame: image only, no overlay.
             const double t0 = NowMs();
-            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_);
+            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_, colorConv_.get());
             Log("gdi frame %dx%d: %.1f ms", clientW_, clientH_, NowMs() - t0);
             w = UINT(clientW_);
             h = UINT(clientH_);
@@ -6624,12 +6802,24 @@ void App::DoCommand(uint32_t id)
     case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
     case IDC_ZOOM_IN: ZoomStep(+1, a.x, a.y); break;
     case IDC_ZOOM_OUT: ZoomStep(-1, a.x, a.y); break;
-    case IDC_LEVELS:
-        levelsMode_ ^= 1;
+    case IDC_BAYER_NEXT:
+        SetBayer(true, (bayerPattern_ + 1) % int(kBayerItems));
+        break;
+    case IDC_LEVELS: {
+        // Locked, the next mode is fitted to this image and becomes what is locked.
+        const bool locked = lock_.on;
+        lock_.on = false;
+        int& mode = LevelsMode();
+        mode = (mode + 1) % 3;
         ResetLevels();
-        Toast(levelsMode_ ? L"Levels: auto (min..max)" : L"Levels: full bit depth", 1100);
+        if (locked) CaptureLevelsLock();
+        Toast(std::wstring(mode == 0 ? L"Levels: full bit depth" : mode == 1 ? L"Levels: auto (min..max)"
+            : HelixShown() ? L"Levels: auto stretch (the log helix in its place: full bit depth)"
+            : stretchFlat_ ? L"Levels: auto stretch (no spread to stretch: min..max)" : L"Levels: auto stretch") +
+            (locked ? L", locked" : L""), 1100);
         Invalidate();
         break;
+    }
     case IDC_PAUSE: TogglePlay(); break;
     case IDC_FRAME_NEXT: case IDC_PAGE_NEXT: StepPageOrFrame(+1); break;
     case IDC_FRAME_PREV: case IDC_PAGE_PREV: StepPageOrFrame(-1); break;
@@ -6648,15 +6838,17 @@ void App::DoCommand(uint32_t id)
     case IDC_CROP: CropToSelection(); break;
     case IDC_UNDO: UndoAdjust(); break;
     case IDC_REDO: RedoAdjust(); break;
-    case IDC_OPEN_EXTERNAL: OpenExternal(); break;
     case IDC_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
     case IDC_SELECT_ALL:
         if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); }
         break;
-    case IDC_CH_COMPOSITE: case IDC_CH_RED: case IDC_CH_GREEN: case IDC_CH_BLUE: case IDC_CH_ALPHA:
+    case IDC_CH_COMPOSITE: case IDC_CH_RED: case IDC_CH_GREEN: case IDC_CH_BLUE: case IDC_CH_ALPHA: {
+        const bool helixWas = HelixShown();
         view_.channelMode = id - IDC_CH_COMPOSITE;
+        if (HelixShown() != helixWas && LevelsMode() == 2) ResetLevels();  // one channel alone under the log helix
         Invalidate();
         break;
+    }
     case IDC_DELETE:
         // D open with a tag selected: that tag (never the file).
         if (tool_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
@@ -6771,6 +6963,296 @@ void App::SetPointTags(bool on)
     Invalidate();
 }
 
+// The window and midtones on screen become the lock (lockApplied_: this image is drawn with them, as it is).
+void App::CaptureLevelsLock()
+{
+    if (!image_) return;
+    lock_.on = true;
+    std::copy(view_.lo, view_.lo + 4, lock_.lo);
+    std::copy(view_.hi, view_.hi + 4, lock_.hi);
+    std::copy(view_.mid, view_.mid + 3, lock_.mid);
+    lock_.colorManage = view_.colorManage;
+    lock_.type = image_->type;
+    lock_.nominal = image_->NominalMax();
+    lock_.gray = image_->isGray;
+    lock_.stretch = view_.Stretched() || (ShownLevelsMode() == 2 && !stretchFlat_);
+    lockApplied_ = true;
+}
+
+void App::SetBayer(bool on, int pattern)
+{
+    bayerOn_ = on;
+    bayerPattern_ = pattern;
+    loader_.SetBayer(BayerOption());
+    std::wstring what = !on ? L"Debayer off: Bayer frames raw, in grey"
+        : pattern ? L"Bayer pattern " + Utf8ToWide(BayerName(pattern)) + L", in place of the file's"
+                  : std::wstring(L"Debayer on: Bayer frames in colour, in the file's pattern");
+    // FITS on screen: decoded again (the loader dropped it), shown when it is ready.
+    if (image_ && AstroImage(*image_) && !currentPath_.empty()) {
+        shown_.reset();
+        loader_.Request({CurrentSource()});
+        if (image_->cfa.empty() && pattern == 0) what += L"  \u00B7  this image is not a Bayer frame";
+    }
+    Toast(what, 1500);
+    Invalidate();
+}
+
+void App::SetLevelsLock(bool on)
+{
+    if (on) {
+        if (!image_) return;
+        CaptureLevelsLock();
+        Toast(std::wstring(L"Levels locked: the next images are shown through this ") + (lock_.stretch ? L"stretch" : L"window") +
+            L" (Shift+A unlocks)", 1800);
+    } else {
+        lock_.on = false;
+        ResetLevels();
+        Toast(L"Levels unlocked: each image fitted again", 1300);
+    }
+    Invalidate();
+}
+
+// The program Q opens files in: an .exe picked in the Open dialog, kept as [External] editor in Deneb.ini.
+bool App::ChooseExternalEditor()
+{
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return false;
+    const COMDLG_FILTERSPEC types[] = {{L"Programs", L"*.exe"}, {L"All files", L"*.*"}};
+    dlg->SetFileTypes(2, types);
+    dlg->SetTitle(L"The program Q opens images in (external editor)");
+    dlg->SetOkButtonLabel(L"Use");
+    IShellItem* folder = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder)))) {
+        dlg->SetDefaultFolder(folder);
+        folder->Release();
+    }
+    std::wstring exe, now, nowArgs;
+    SplitEditor(ExternalEditor(), now, nowArgs);
+    if (!now.empty()) {  // the one set: its folder, its name
+        IShellItem* at = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(DirectoryOf(now).c_str(), nullptr, IID_PPV_ARGS(&at)))) {
+            dlg->SetFolder(at);
+            at->Release();
+        }
+        dlg->SetFileName(FileNameOf(now).c_str());
+    }
+    if (SUCCEEDED(dlg->Show(hwnd_))) {
+        IShellItem* item = nullptr;
+        PWSTR out = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &out))) {
+            exe = out;
+            CoTaskMemFree(out);
+        }
+        if (item) item->Release();
+    }
+    dlg->Release();
+    if (exe.empty()) return false;
+    SetExternalEditor(exe);
+    Toast(L"External editor: " + EditorName(L"\"" + exe + L"\"") + L"  (Deneb.ini [External] editor)", 2500);
+    return true;
+}
+
+void App::SetColorManagement(bool on)
+{
+    settings_.colorManagement = on;
+    Remember(L"color-management");
+    UpdateColorConversion();
+    Toast(on ? L"Colour management on: images in the monitor's colours" : L"Colour management off: images drawn as stored", 2000);
+    Invalidate();
+}
+
+// The monitor as colour management sees it. A shot is a file: sRGB, or the profile --display-profile names,
+// whatever the monitor here has.
+void App::ReadDisplayColor()
+{
+    displayColorRead_ = true;
+    if (!shot_.out.empty()) displayColor_ = DisplayColorFromFile(shot_.displayProfile);
+    else
+        displayColor_ = QueryDisplayColor(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST),
+                                          !shot_.displayProfile.empty() ? shot_.displayProfile : DisplayProfileOverride());
+    LogDisplayColor("");
+}
+
+void App::LogDisplayColor(const char* how) const
+{
+    if (LogEnabled())
+        Log("display colour %ls %ls: profile %ls (%ls)%s%ls -> %s%s", displayColor_.device.c_str(), displayColor_.mode.c_str(),
+            displayColor_.path.empty() ? L"none" : displayColor_.path.c_str(), displayColor_.name.c_str(),
+            displayColor_.note.empty() ? "" : ", ", displayColor_.note.c_str(), displayColor_.icc.empty() ? "sRGB" : "that profile", how);
+}
+
+namespace {
+ColorProfile CopyProfile(const ColorProfile& p)
+{
+    ColorProfile c;
+    if (!p.icc.empty()) {
+        c.icc.Resize(p.icc.size());
+        std::memcpy(c.icc.data(), p.icc.data(), p.icc.size());
+    }
+    c.primaries = p.primaries;
+    c.transfer = p.transfer;
+    c.name = p.name;
+    c.from = p.from;
+    c.key = p.key;
+    return c;
+}
+} // namespace
+
+void App::StartColorPrep()
+{
+    if (colorPrep_.valid() || displayColorRead_) return;
+    const HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    std::wstring overridePath = DisplayProfileOverride();
+    const bool convert = settings_.colorManagement && image_;
+    ColorProfile src = convert ? CopyProfile(imageProfile_) : ColorProfile{};
+    colorPrep_ = std::async(std::launch::async, [mon, overridePath = std::move(overridePath), convert, src = std::move(src)] {
+        ColorPrep p;
+        const double t0 = NowMs();
+        p.monitor = mon;
+        p.display = QueryDisplayColor(mon, overridePath);
+        p.displayMs = NowMs() - t0;
+        if (convert && src.key != p.display.key) {
+            p.key = src.key + "|" + p.display.key;
+            p.conv = ColorConversion::Make(src, p.display, p.error);
+            p.convMs = NowMs() - t0 - p.displayMs;
+        }
+        return p;
+    });
+}
+
+bool App::ColorReady() const
+{
+    return displayColorRead_ || (colorPrep_.valid() && colorPrep_.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+}
+
+void App::TakeColorPrep()
+{
+    ColorPrep p = colorPrep_.get();  // done long since, as a rule: the GPU takes some 200 ms to start
+    if (p.monitor != MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST)) return;  // the window has moved on: read again
+    displayColor_ = std::move(p.display);
+    displayColorRead_ = true;
+    LogDisplayColor(Format(" (read beside the first frame, %.1f ms)", p.displayMs).c_str());
+    if (p.key.empty()) return;
+    for (const ColorConversionMade& m : colorConvs_)
+        if (m.key == p.key) return;
+    if (LogEnabled())
+        Log("colour %s: %s in %.1f ms (beside the first frame)", p.key.c_str(),
+            p.conv ? (p.conv->matrix ? "matrix" : "table") : p.error.empty() ? "the same, drawn as stored" : p.error.c_str(), p.convMs);
+    colorConvs_.push_back({p.key, p.conv, p.error});
+    if (colorConvs_.size() > 8) colorConvs_.erase(colorConvs_.begin());
+}
+
+// The conversion of the image on screen to the monitor, made when the image's profile or the monitor's changes (a
+// few kept: going back and forth between files makes none twice).
+void App::UpdateColorConversion()
+{
+    if (!displayColorRead_ && colorPrep_.valid()) TakeColorPrep();
+    if (!displayColorRead_) ReadDisplayColor();
+    // An HDR / BT.2020 image on a monitor whose colours are not sRGB's: the shader's transform keeps BT.2020 (sRGB
+    // would clip the colours the monitor has beyond it) and the table takes it to the monitor. On an sRGB one, and
+    // with colour management off, as before: to sRGB, drawn as such.
+    if (image_ && image_->color.Managed()) {
+        bool wide = false;
+        if (settings_.colorManagement && !renderer_.Output().hdr && displayColor_.key != "srgb") {
+            ColorProfile srgb;
+            srgb.key = "srgb";
+            std::string err;
+            wide = ConversionFor(srgb, err) != nullptr;
+        }
+        if (wide != imageProfileWide_) {
+            imageProfile_ = ImageProfile(*image_, wide);
+            imageProfileWide_ = wide;
+        }
+    }
+    std::string key;
+    if (settings_.colorManagement && image_) key = imageProfile_.key + "|" + displayColor_.key;
+    if (key == colorConvKey_) return;
+    colorConvKey_ = key;
+    colorConv_.reset();
+    colorConvError_.clear();
+    if (key.empty() || imageProfile_.key == displayColor_.key) return;
+    colorConv_ = ConversionFor(imageProfile_, colorConvError_);
+}
+
+std::shared_ptr<const ColorConversion> App::ConversionFor(const ColorProfile& src, std::string& err)
+{
+    const std::string key = src.key + "|" + displayColor_.key;
+    for (const ColorConversionMade& m : colorConvs_)
+        if (m.key == key) {
+            err = m.error;
+            return m.conv;
+        }
+    const double t0 = NowMs();
+    std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(src, displayColor_, err);
+    Log("colour %ls -> %ls: %s in %.1f ms", src.name.c_str(), displayColor_.icc.empty() ? L"sRGB" : displayColor_.name.c_str(),
+        conv ? (conv->matrix ? "matrix" : "table") : err.empty() ? "the same, drawn as stored" : err.c_str(), NowMs() - t0);
+    colorConvs_.push_back({key, conv, err});
+    if (colorConvs_.size() > 8) colorConvs_.erase(colorConvs_.begin());
+    return conv;
+}
+
+// The info panel's colour lines: the image's profile, the monitor, the profile converted to, and what is done, with
+// what the image's red, green and blue are sent to the monitor as.
+//   Profile   sRGB IEC61966-2.1  (ICC profile)
+//   Monitor   PA32UCR  (\\.\DISPLAY2)   10-bit   ACM off   HDR off
+//   Display   Display P3  (DisplayP3.icc), 132% of sRGB
+//   Colour    GPU, lcms2 relative colorimetric + BPC (matrix)
+//             red -> 234 51 35   green -> 117 251 76   blue -> 0 0 245
+std::wstring App::ColorText() const
+{
+    std::wstring s = L"Profile   " + imageProfile_.name + L"  (" + imageProfile_.from + L")\n";
+    if (!settings_.colorManagement) return s + L"Colour    off (Config), as stored\n";
+    const DisplayColor& d = displayColor_;
+    if (shot_.out.empty() && !d.device.empty())
+        s += L"Monitor   " + (d.monitor.empty() ? d.device : d.monitor + L"  (" + d.device + L")") + L"   " +
+             (d.support.empty() ? d.mode : d.support) + L"\n";
+    const std::wstring file = FileNameOf(d.path);
+    std::wstring target;
+    if (!shot_.out.empty() && d.icc.empty()) target = L"sRGB (shot)";
+    else if (d.windowsManages) target = L"sRGB (Windows converts)";
+    else if (!d.icc.empty()) target = d.name.empty() || d.name == file ? file : d.name + L"  (" + file + L")";
+    else if (!d.note.empty()) target = L"sRGB (" + file + L": " + d.note + L")";
+    else target = L"sRGB (no monitor profile)";
+    wchar_t buf[160];
+    if (!d.icc.empty() && d.gamut > 0 && std::fabs(d.gamut - 1) >= 0.03) {  // its gamut's area in CIE xy
+        swprintf(buf, std::size(buf), L", %.0f%% of sRGB", d.gamut * 100);
+        target += buf;
+    }
+    s += L"Display   " + target + L"\n";
+    // What is done, as the shader does it (Renderer::DrawTiles).
+    const Image& img = *image_;
+    const bool falseColor = view_.colorMap != 0 && (img.srcChannels <= 2 || view_.channelMode != 0);
+    const std::wstring windows = L"Windows (" + d.mode + L")";
+    std::wstring what;
+    if (renderer_.Output().hdr) what = L"Windows (HDR output)";
+    else if (view_.channelMode != 0 || falseColor) what = L"none (channel or colour map shown)";
+    else if (img.color.Managed() && !view_.colorManage) what = L"none (raw signal, L)";
+    else if (!colorConvError_.empty()) what = L"none (" + W(colorConvError_) + L")";
+    else if (!colorConv_) what = d.windowsManages ? windows : imageProfile_.key == d.key ? L"none, as stored (same profile)" : L"none, as stored (same colours)";
+    else {
+        what = std::wstring(L"GPU, lcms2 relative colorimetric + BPC (") + (colorConv_->matrix ? L"matrix)" : L"table)") +
+               (d.windowsManages ? L", then " + windows : L"");
+        // What the image's primaries (or grays) are sent as. Not for an HDR image, converted after tone mapping.
+        if (!img.color.Managed()) {
+            const bool gray = img.srcChannels <= 2;
+            static const int kGray[3] = {64, 128, 192};
+            static const wchar_t* const kNames[3] = {L"red", L"green", L"blue"};
+            const auto q = [](float v) { return int(std::lround(v * 255)); };
+            std::wstring line;
+            for (int i = 0; i < 3; ++i) {
+                const float* out = colorConv_->sample[i];
+                if (gray) swprintf(buf, std::size(buf), L"%sgray %d -> %d %d %d", i ? L"   " : L"", kGray[i], q(out[0]), q(out[1]), q(out[2]));
+                else swprintf(buf, std::size(buf), L"%s%s -> %d %d %d", i ? L"   " : L"", kNames[i], q(out[0]), q(out[1]), q(out[2]));
+                line += buf;
+            }
+            if (colorConv_->clipped && !gray) line += L"   (clipped)";
+            what += L"\n          " + line;
+        }
+    }
+    return s + L"Colour    " + what + L"\n";
+}
+
 void App::SetConfirmDelete(bool on)
 {
     settings_.confirmDelete = on;
@@ -6807,13 +7289,19 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_MOVE_LAST, L"File", L"Move to the las&t folder", L"+F7"});
     cmds.push_back({IDM_COPY_LAST, L"File", L"Copy to the last f&older", L"+F8"});
     cmds.push_back({IDM_SHOW_IN_EXPLORER, L"File", L"Show in &Explorer", L"^E"});
+    // Q was a key of [Instance] before the File menu had it: its keys move here.
+    cmds.push_back({IDM_OPEN_EXTERNAL, L"File", L"Open in e&xternal editor", L"Q", L"Instance", L"Open in external editor"});
+    cmds.push_back({IDM_CHOOSE_EDITOR, L"File", L"C&hoose external editor ...", L""});
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_SAVE_RESIZED, L"File", L"Save resi&zed as ...", L"^+R"});
     static const wchar_t* const kRatingLabels[kRatingItems] = {L"&No rating", L"&1 star", L"&2 stars", L"&3 stars", L"&4 stars",
                                                                L"&5 stars", L"&Rejected"};
-    static const wchar_t* const kRatingKeys[kRatingItems] = {L"^0", L"^1", L"^2", L"^3", L"^4", L"^5", L""};
-    for (uint32_t i = 0; i < kRatingItems; ++i) cmds.push_back({IDM_RATING + 16 * i, L"File/Rating", kRatingLabels[i], kRatingKeys[i]});
+    // Alt+0..5: Ctrl+0..5 were theirs a while (as XnView has them), and are the channels' again.
+    static const wchar_t* const kRatingKeys[kRatingItems] = {L"!0", L"!1", L"!2", L"!3", L"!4", L"!5", L""};
+    static const wchar_t* const kRatingWas[kRatingItems] = {L"^0", L"^1", L"^2", L"^3", L"^4", L"^5", L""};
+    for (uint32_t i = 0; i < kRatingItems; ++i)
+        cmds.push_back({IDM_RATING + 16 * i, L"File/Rating", kRatingLabels[i], kRatingKeys[i], {}, {}, kRatingWas[i]});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
@@ -6823,11 +7311,16 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_FLIP_H, L"View", L"Flip &horizontal", L"M"});
     cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
     cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"+D"});
+    cmds.push_back({IDM_LOCK_LEVELS, L"View", L"&Lock levels", L"+A"});
+    cmds.push_back({IDM_DEBAYER, L"View", L"&Debayer", L"+B"});
+    static const wchar_t* const kBayerItems_[kBayerItems] = {L"&From the file", L"RGGB", L"GRBG", L"GBRG", L"BGGR"};
+    for (uint32_t i = 0; i < kBayerItems; ++i) cmds.push_back({IDM_BAYER + 16 * i, L"View/Bayer pattern", kBayerItems_[i], L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
-    static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno"};
-    static const wchar_t* const kColorMapWas[kColorMapCount] = {L"Colour map: Gray", L"Colour map: Viridis", L"Colour map: Inferno"};
+    static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno", L"&Log helix"};
+    static const wchar_t* const kColorMapWas[3] = {L"Colour map: Gray", L"Colour map: Viridis", L"Colour map: Inferno"};
     for (uint32_t i = 0; i < kColorMapCount; ++i)
-        cmds.push_back({IDM_COLORMAP + 16 * i, kColorMapSec, kColorMapItems[i], L"", L"View", kColorMapWas[i]});
+        if (i < 3) cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L"", L"View", kColorMapWas[i]});
+        else cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L""});
     cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
     static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"&Highlights / Shadows", L"&RGB balance",
                                                           L"H&ue / Saturation", L"&Curves"};
@@ -6847,6 +7340,7 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_STATUS, L"Config", L"&Status panel", L"Tab"});
     cmds.push_back({IDM_GPU_DECODE, L"Config", L"GPU &codec (JPEG 2000 decode + save)", L""});
     cmds.push_back({IDM_CONFIRM_DELETE, L"Config", L"&Ask before deleting", L""});
+    cmds.push_back({IDM_COLOR_MANAGEMENT, L"Config", L"Colour &management (the monitor's profile)", L""});
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
         cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
@@ -6856,7 +7350,7 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1, Slash", {}, {}, L"F1, H, Slash"});
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
     for (const InstanceKey& k : kInstanceKeys) cmds.push_back({k.id, L"Instance", k.name, k.keys, {}, {}, k.was});
-    // C cycled the channels before it became the curve (held): Alt+0..4 pick them.
+    // C cycled the channels before it became the curve (held): Ctrl+0..4 pick them.
     Keymap::Drop(L"Instance", L"Next channel");
     Keymap::Drop(L"Instance", L"Previous channel");
     keymap_.Load(std::move(cmds));
@@ -6878,6 +7372,7 @@ void App::BuildWindowMenu()
     item(configMenu_, IDM_INFO);
     item(configMenu_, IDM_STATUS);
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
+    item(configMenu_, IDM_COLOR_MANAGEMENT);
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_GPU_DECODE);
     item(configMenu_, IDM_CONFIRM_DELETE);
@@ -6891,6 +7386,8 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_MOVE_LAST);
     item(fileMenu_, IDM_COPY_LAST);
     item(fileMenu_, IDM_SHOW_IN_EXPLORER);
+    item(fileMenu_, IDM_OPEN_EXTERNAL);
+    item(fileMenu_, IDM_CHOOSE_EDITOR);
     ratingMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kRatingItems; ++i) {
         if (i == kRatingItems - 1) AppendMenuW(ratingMenu_, MF_SEPARATOR, 0, nullptr);
@@ -6912,12 +7409,21 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_FLIP_H);
     item(viewMenu_, IDM_FLIP_V);
     colorMapMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kColorMapCount; ++i) item(colorMapMenu_, IDM_COLORMAP + 16 * i);
+    for (uint32_t i = 0; i < kColorMapCount; ++i) item(colorMapMenu_, ColorMapId(i));
     AppendMenuW(colorMapMenu_, MF_SEPARATOR, 0, nullptr);
     item(colorMapMenu_, IDM_COLOR_BAR);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(colorMapMenu_), L"Colour &map");
     item(viewMenu_, IDM_SHOW_TAGS);
+    item(viewMenu_, IDM_LOCK_LEVELS);
+    AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
+    item(viewMenu_, IDM_DEBAYER);
+    bayerMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kBayerItems; ++i) {
+        if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
+        item(bayerMenu_, IDM_BAYER + 16 * i);
+    }
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
     adjustMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
@@ -6958,11 +7464,22 @@ void App::SyncWindowMenu()
         IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
     CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_COLOR_MANAGEMENT, MF_BYCOMMAND | (settings_.colorManagement ? MF_CHECKED : MF_UNCHECKED));
+    {  // Open in external editor: the program's name in the item, "..." while none is set (it is asked for then)
+        std::wstring name = EditorName(ExternalEditor()), text = keymap_.MenuText(IDM_OPEN_EXTERNAL);
+        for (size_t at = 0; (at = name.find(L'&', at)) != std::wstring::npos; at += 2) name.insert(at, 1, L'&');
+        const size_t tab = text.find(L'\t');
+        text.insert(tab == std::wstring::npos ? text.size() : tab, name.empty() ? L" ..." : L": " + name);
+        ModifyMenuW(fileMenu_, IDM_OPEN_EXTERNAL, MF_BYCOMMAND | MF_STRING | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED),
+                    IDM_OPEN_EXTERNAL, text.c_str());
+    }
     CheckMenuItem(configMenu_, IDM_EXPLORER_BADGE, MF_BYCOMMAND | (ExplorerBadgeOn() ? MF_CHECKED : MF_UNCHECKED));
     // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
     const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
     EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
-    CheckMenuRadioItem(colorMapMenu_, IDM_COLORMAP, IDM_COLORMAP + 16 * (kColorMapCount - 1), IDM_COLORMAP + 16 * view_.colorMap, MF_BYCOMMAND);
+    for (uint32_t i = 0; i < kColorMapCount; ++i)  // their ids are not one run: one at a time
+        if (i == view_.colorMap) CheckMenuRadioItem(colorMapMenu_, ColorMapId(i), ColorMapId(i), ColorMapId(i), MF_BYCOMMAND);
+        else CheckMenuItem(colorMapMenu_, ColorMapId(i), MF_BYCOMMAND | MF_UNCHECKED);
     CheckMenuItem(colorMapMenu_, IDM_COLOR_BAR, MF_BYCOMMAND | (colorBar_ ? MF_CHECKED : MF_UNCHECKED));
     for (uint32_t i = 0; i < kToolCount; ++i) {
         const UINT id = IDM_TOOL + 16 * i;
@@ -6971,6 +7488,9 @@ void App::SyncWindowMenu()
     }
     CheckMenuItem(adjustMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_LOCK_LEVELS, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_DEBAYER, MF_BYCOMMAND | (bayerOn_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(bayerMenu_, IDM_BAYER, IDM_BAYER + 16 * (kBayerItems - 1), IDM_BAYER + 16 * uint32_t(bayerPattern_), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kMeasureCount; ++i)
         CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(tool_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(measureMenu_, IDM_TAGS, MF_BYCOMMAND | (tool_ == Tool::Tag ? MF_CHECKED : MF_UNCHECKED));
@@ -7014,6 +7534,9 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
     else if (id == IDM_CONFIRM_DELETE) SetConfirmDelete(!settings_.confirmDelete);
+    else if (id == IDM_COLOR_MANAGEMENT) SetColorManagement(!settings_.colorManagement);
+    else if (id == IDM_OPEN_EXTERNAL) OpenExternal();
+    else if (id == IDM_CHOOSE_EDITOR) ChooseExternalEditor();
     else if (id == IDM_EXPLORER_BADGE) {
         // Deneb.exe --explorer-badge on|off: it asks for administrator rights (Windows' UAC) and says what it did.
         wchar_t buf[MAX_PATH * 4];
@@ -7039,7 +7562,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_ROTATE_CCW) Orient(8);
     else if (id == IDM_FLIP_H) Orient(2);
     else if (id == IDM_FLIP_V) Orient(4);
-    else if (id >= IDM_COLORMAP && id < IDM_COLORMAP + 16 * kColorMapCount) SetColorMap((id - IDM_COLORMAP) / 16);
+    else if (ColorMapOfId(id) >= 0) SetColorMap(uint32_t(ColorMapOfId(id)));
     else if (id == IDM_COLOR_BAR) SetColorBar(!colorBar_);
     else if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) SetTool(Tool((id - IDM_TOOL) / 16 + 1));
     else if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) SetTool(Tool(int(Tool::ProfileH) + int(id - IDM_MEASURE) / 16));
@@ -7048,6 +7571,9 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
+    else if (id == IDM_LOCK_LEVELS) SetLevelsLock(!lock_.on);
+    else if (id == IDM_DEBAYER) SetBayer(!bayerOn_, bayerPattern_);
+    else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(true, int(id - IDM_BAYER) / 16);
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;
@@ -7139,8 +7665,17 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Invalidate();
         }
         break;
+    case WM_ACTIVATEAPP:  // back at the front: the monitor's profile may have been changed meanwhile (Settings > Display)
+        if (wp && displayColorRead_) {
+            const std::string was = displayColor_.key;
+            const std::wstring wasPath = displayColor_.path, wasMode = displayColor_.mode;
+            ReadDisplayColor();
+            if (displayColor_.key != was || displayColor_.path != wasPath || displayColor_.mode != wasMode) Invalidate();
+        }
+        break;
     case WM_DISPLAYCHANGE:  // also sent when Windows HDR is switched on or off
         displayQueried_ = false;
+        displayColorRead_ = false;
         Invalidate();
         return 0;
     case WM_WINDOWPOSCHANGED: {
@@ -7148,7 +7683,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (mon != monitor_) {
             monitor_ = mon;
             displayQueried_ = false;
-            if (image_ && image_->color.IsHdr()) Invalidate();
+            displayColorRead_ = false;  // its profile may be another
+            Invalidate();
         }
         break;
     }

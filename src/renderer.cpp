@@ -9,7 +9,10 @@
 #include "image_adjfree_ps.h"
 #include "image_ps.h"
 #include "image_vs.h"
+#include "stats_count_cs.h"
+#include "stats_sum_cs.h"
 
+#include <d3d11_4.h>
 #include <dxgi1_6.h>
 #include <d3d11sdklayers.h>
 
@@ -62,8 +65,9 @@ struct alignas(16) Constants {
     float clipLoColor[4];
     float clipHiColor[4];
     float backColor[4];    // flag 23: the window's background colour, sRGB
+    float mid[4];          // midtones balance of R, G, B after the window (0.5: linear)
 };
-static_assert(sizeof(Constants) == 304, "constant buffer layout must match image.hlsl");
+static_assert(sizeof(Constants) == 320, "constant buffer layout must match image.hlsl");
 
 // b0 of adjust_cs.hlsl (b1 is the same AdjustConstants the image shader draws with).
 struct alignas(16) ApplyConstants {
@@ -235,6 +239,13 @@ bool Renderer::CreateDevice(std::string& err)
     if (FAILED(hr)) { err = Format("Direct3D 11 device creation failed (0x%08lX)", hr); return false; }
     featureLevel_ = got;
     maxTexture_ = got >= D3D_FEATURE_LEVEL_11_0 ? 16384 : 8192;
+    // The immediate context is used from more than one thread: the UI thread draws with it, and the loader's threads
+    // count values with it (CountValues). Protected, each call into it takes the runtime's lock; computeMutex_ keeps
+    // a compute shader's set-up and dispatch together.
+    ComPtr<ID3D11Multithread> mt;
+    if (SUCCEEDED(context_.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    else Log("Direct3D: no multithread protection (values are counted on the CPU)");
+    multithread_ = mt != nullptr;
     ComPtr<IDXGIDevice1> dxgiDevice;
     if (SUCCEEDED(device_.As(&dxgiDevice))) {
         dxgiDevice->SetMaximumFrameLatency(1);
@@ -814,6 +825,39 @@ bool Renderer::SetHdrOutput(bool on)
     return output_.hdr;
 }
 
+void Renderer::SetColorConversion(const std::shared_ptr<const ColorConversion>& conv)
+{
+    if (conv == colorConv_) return;
+    colorConv_ = conv;
+    for (auto& srv : colorSrv_) srv.Reset();
+    if (!conv || !device_) return;
+    constexpr UINT n = ColorConversion::kNodes, m = ColorConversion::kCurve;
+    D3D11_TEXTURE3D_DESC td{};
+    td.Width = td.Height = td.Depth = n;
+    td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;  // read with Load, interpolated in the shader (no filtering)
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{conv->Table().data(), n * 16, n * n * 16};
+    ComPtr<ID3D11Texture3D> tex;
+    bool ok = SUCCEEDED(device_->CreateTexture3D(&td, &init, &tex)) && SUCCEEDED(device_->CreateShaderResourceView(tex.Get(), nullptr, &colorSrv_[0]));
+    D3D11_TEXTURE1D_DESC cd{};
+    cd.Width = m;
+    cd.MipLevels = cd.ArraySize = 1;
+    cd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    cd.Usage = D3D11_USAGE_IMMUTABLE;
+    cd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    for (int i = 1; i <= 2 && ok; ++i) {
+        D3D11_SUBRESOURCE_DATA curve{(i == 1 ? conv->Shape() : conv->Unshape()).data(), m * 16, 0};
+        ComPtr<ID3D11Texture1D> t1;
+        ok = SUCCEEDED(device_->CreateTexture1D(&cd, &curve, &t1)) && SUCCEEDED(device_->CreateShaderResourceView(t1.Get(), nullptr, &colorSrv_[i]));
+    }
+    if (!ok) {
+        Log("colour table: no textures, drawn as stored");
+        for (auto& srv : colorSrv_) srv.Reset();
+    }
+}
+
 void Renderer::BeginFrame(float r, float g, float b)
 {
     backSrgb_[0] = r, backSrgb_[1] = g, backSrgb_[2] = b;
@@ -959,6 +1003,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         c.lo[i] = v.lo[i];
         float range = v.hi[i] - v.lo[i];
         c.invRange[i] = std::fabs(range) > 1e-20f ? 1.0f / range : 1e20f;
+        c.mid[i] = i < 3 ? v.mid[i] : 0.5f;
     }
     c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u | OrientationBits(orient) << 16 |
               (v.colorMap & 3u) << 19;
@@ -987,8 +1032,13 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     c.glyphLod = std::max(0.0f, std::log2(glyphBoxPx_ / std::max(1.0f, text.height)));
     c.alphaMax = float(img.NominalMax());
     c.gridMinZoom = 8.0f;
+    // Colour management: the image's colours into the monitor's (flag 24), of a picture shown as one (not a channel
+    // alone, nor the false colour of a gray image), on the SDR swap chain (an HDR one is Windows' to convert). An
+    // HDR / BT.2020 image's table starts from BT.2020 (colorprofile.h): with its transform (not the raw signal, L).
+    const bool falseColor = v.colorMap != 0 && (img.srcChannels <= 2 || v.channelMode != 0);
+    const bool convert = colorSrv_[0] && !output_.hdr && v.channelMode == 0 && !falseColor && (v.colorManage || !img.color.Managed());
     // PQ / HLG / BT.2020: tone-mapped / gamut-converted in the shader. Everything else keeps transfer 0 (as stored).
-    const ColorTransform ct = v.colorManage ? MakeColorTransform(img, output_) : ColorTransform{};
+    const ColorTransform ct = v.colorManage ? MakeColorTransform(img, output_, convert) : ColorTransform{};
     std::memcpy(c.csc, ct.csc, sizeof(c.csc));
     c.transfer = uint32_t(ct.transfer);
     c.output = output_.hdr ? 1u : 0u;
@@ -1002,6 +1052,11 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     c.tileStride = float(grid.tileSize);
     c.imageSize[0] = float(grid.width);
     c.imageSize[1] = float(grid.height);
+    if (convert) {
+        c.flags |= 1u << 24;
+        ID3D11ShaderResourceView* color[3] = {colorSrv_[0].Get(), colorSrv_[1].Get(), colorSrv_[2].Get()};
+        context_->PSSetShaderResources(11, 3, color);
+    }
     const uint32_t baseFlags = c.flags;
     const size_t cols = grid.cols, rows = grid.rows, count = cols * rows;
 
@@ -1049,8 +1104,9 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         context_->PSSetShaderResources(0, 10, srvs);
         context_->Draw(4, 0);
     }
-    ID3D11ShaderResourceView* none[10] = {};
+    ID3D11ShaderResourceView* none[12] = {};
     context_->PSSetShaderResources(0, 10, none);
+    if (convert) context_->PSSetShaderResources(11, 3, none);
 }
 
 // A streamed image: the level whose scale leaves the zoom in (0.5, 1] (as the reduced levels of a whole image do),
@@ -1424,8 +1480,9 @@ bool Renderer::Histogram(GpuImage& gpu, const Image& img, const int* rect, uint3
     c.step[0] = step;
     c.step[1] = img.srcChannels >= 3 ? 3u : 1u;
     const double texScale = img.type == PixelType::U8 ? 255.0 : img.type == PixelType::U16 ? 65535.0 : 1.0;
-    c.scale[0] = float(texScale / img.NominalMax());
+    c.scale[0] = float(texScale / AdjustMax(img));  // the curves' 0..1 (a float image in ADU: its own top)
     const UINT zero[4] = {};
+    std::lock_guard compute(computeMutex_);
     context_->ClearUnorderedAccessViewUint(histUav_.Get(), zero);
     context_->CSSetShader(histCs_.Get(), nullptr, 0);
     context_->CSSetConstantBuffers(0, 1, histCb_.GetAddressOf());
@@ -1463,6 +1520,143 @@ bool Renderer::Histogram(GpuImage& gpu, const Image& img, const int* rect, uint3
     std::memcpy(bins, m.pData, 768 * 4);
     context_->Unmap(histStaging_.Get(), 0);
     return true;
+}
+
+namespace {
+struct alignas(16) CountConstants {
+    uint32_t tile[4];   // tile width, height; channels counted; bins
+    uint32_t count[4];  // thread groups across the tile; copies of the bins
+    float scale[4];     // texture value (UNORM) -> code
+};
+static_assert(sizeof(CountConstants) == 48, "constant buffer layout must match stats_cs.hlsl");
+constexpr uint32_t kCountCopies = 16;                     // copies of the bins (stats_cs.hlsl)
+constexpr uint32_t kCountMost = 3 * 65536;                // channels x bins at most
+constexpr double kCountWaitMs = 5000;                     // a count the GPU has not finished by then: on the CPU instead
+}  // namespace
+
+bool Renderer::CountValues(const GpuImage& gpu, uint32_t channels, std::vector<uint32_t>& counts, std::string& err)
+{
+    err.clear();
+    if (!device_ || !multithread_ || featureLevel_ < D3D_FEATURE_LEVEL_11_0) { err = "no compute shaders"; return false; }
+    if (gpu.type == PixelType::F32) { err = "a float image"; return false; }
+    if (gpu.streamed || gpu.tiles.empty()) { err = "not all of it is on the GPU"; return false; }
+    if (channels != 1 && channels != 3) { err = "not 1 or 3 channels"; return false; }
+    for (const GpuTile& t : gpu.tiles)
+        if (!t.srv) { err = "a tile is missing"; return false; }
+    const uint32_t bins = gpu.type == PixelType::U8 ? 256 : 65536, n = channels * bins;
+    std::lock_guard one(countMutex_);
+    if (!countCs_) {
+        bool ok = SUCCEEDED(device_->CreateComputeShader(g_CSStatsCount, sizeof(g_CSStatsCount), nullptr, &countCs_)) &&
+                  SUCCEEDED(device_->CreateComputeShader(g_CSStatsSum, sizeof(g_CSStatsSum), nullptr, &countSumCs_));
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = sizeof(CountConstants);
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        ok = ok && SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &countCb_));
+        const auto rawBuffer = [&](UINT words, ComPtr<ID3D11Buffer>& buf, ComPtr<ID3D11UnorderedAccessView>& uav) {
+            D3D11_BUFFER_DESC d{};
+            d.ByteWidth = words * 4;
+            d.Usage = D3D11_USAGE_DEFAULT;
+            d.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+            d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+            ud.Format = DXGI_FORMAT_R32_TYPELESS;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            ud.Buffer.NumElements = words;
+            ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+            return SUCCEEDED(device_->CreateBuffer(&d, nullptr, &buf)) && SUCCEEDED(device_->CreateUnorderedAccessView(buf.Get(), &ud, &uav));
+        };
+        ok = ok && rawBuffer(kCountCopies * kCountMost, countCopies_, countCopiesUav_) && rawBuffer(kCountMost, countSum_, countSumUav_);
+        bd = {};
+        bd.ByteWidth = kCountMost * 4;
+        bd.Usage = D3D11_USAGE_STAGING;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ok = ok && SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &countStaging_));
+        if (!ok) {
+            countCs_.Reset();
+            err = "count shaders or buffers failed";
+            return false;
+        }
+        // A fence to wait on (Windows 10 1703 and a WDDM 2 driver), else the read-back is polled.
+        ComPtr<ID3D11Device5> device5;
+        if (SUCCEEDED(device_.As(&device5)) && SUCCEEDED(context_.As(&countContext4_)) &&
+            SUCCEEDED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&countFence_)))) {
+            countEvent_.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+            if (!countEvent_) countFence_.Reset();
+        }
+    }
+    {
+        std::lock_guard compute(computeMutex_);
+        CountConstants c{};
+        c.tile[2] = channels;
+        c.tile[3] = bins;
+        c.count[1] = kCountCopies;
+        c.scale[0] = gpu.type == PixelType::U8 ? 255.0f : 65535.0f;
+        const auto constants = [&]() {
+            D3D11_MAPPED_SUBRESOURCE m;
+            if (FAILED(context_->Map(countCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+            std::memcpy(m.pData, &c, sizeof(c));
+            context_->Unmap(countCb_.Get(), 0);
+            return true;
+        };
+        const UINT zero[4] = {};
+        context_->ClearUnorderedAccessViewUint(countCopiesUav_.Get(), zero);
+        context_->CSSetShader(countCs_.Get(), nullptr, 0);
+        context_->CSSetConstantBuffers(0, 1, countCb_.GetAddressOf());
+        ID3D11UnorderedAccessView* uavs[2] = {countCopiesUav_.Get(), countSumUav_.Get()};
+        context_->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+        bool ok = true;
+        for (const GpuTile& t : gpu.tiles) {
+            c.tile[0] = t.w;
+            c.tile[1] = t.h;
+            c.count[0] = (t.w + 15) / 16;
+            if (!(ok = constants())) break;
+            ID3D11ShaderResourceView* srv = t.srv.Get();
+            context_->CSSetShaderResources(0, 1, &srv);
+            context_->Dispatch((t.w + 15) / 16, (t.h + 15) / 16, 1);
+        }
+        ID3D11ShaderResourceView* noSrv = nullptr;
+        context_->CSSetShaderResources(0, 1, &noSrv);
+        if (ok && (ok = constants())) {
+            context_->CSSetShader(countSumCs_.Get(), nullptr, 0);
+            context_->Dispatch((n + 255) / 256, 1, 1);
+        }
+        ID3D11UnorderedAccessView* noUav[2] = {};
+        context_->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+        context_->CSSetShader(nullptr, nullptr, 0);
+        if (!ok) { err = "constant buffer failed"; return false; }
+        D3D11_BOX box{0, 0, 0, n * 4, 1, 1};
+        context_->CopySubresourceRegion(countStaging_.Get(), 0, 0, 0, 0, countSum_.Get(), 0, &box);
+        if (countFence_) countContext4_->Signal(countFence_.Get(), ++countFenceValue_);
+        context_->Flush();  // to the GPU now: nothing else may flush the context for a while (an idle window)
+    }
+    // Read once the GPU is done, the context taken only to look: the UI thread draws meanwhile. Woken by the fence
+    // when there is one; else looked at every timer tick (1 to 15.6 ms).
+    const double t0 = NowMs();
+    bool done = false;
+    if (countFence_) {
+        if (countFence_->GetCompletedValue() < countFenceValue_ &&
+            SUCCEEDED(countFence_->SetEventOnCompletion(countFenceValue_, countEvent_.get())))
+            WaitForSingleObject(countEvent_.get(), DWORD(kCountWaitMs));
+        done = countFence_->GetCompletedValue() >= countFenceValue_;
+    }
+    for (;;) {
+        D3D11_MAPPED_SUBRESOURCE m{};
+        // Done: a plain map, which returns at once (one that must not wait may still say the GPU is busy, the
+        // runtime not having seen the fence yet). Never a map that waits on the GPU: it would hold the context's
+        // lock, and the frame, meanwhile.
+        const HRESULT hr = context_->Map(countStaging_.Get(), 0, D3D11_MAP_READ, done ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+        if (hr == S_OK) {
+            const uint32_t* p = static_cast<const uint32_t*>(m.pData);
+            counts.assign(p, p + n);
+            context_->Unmap(countStaging_.Get(), 0);
+            return true;
+        }
+        if (hr != DXGI_ERROR_WAS_STILL_DRAWING) { err = Format("read-back failed (0x%08lX)", hr); return false; }
+        if (NowMs() - t0 > kCountWaitMs) { err = "the GPU did not finish"; return false; }
+        Sleep(1);
+    }
 }
 
 bool Renderer::EnsureCompute()
@@ -1535,6 +1729,7 @@ bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstant
         uavs[p] = uav[p].Get();
     }
     // Compute state only: the frame drawing sets all of its own state again on its next call.
+    std::lock_guard compute(computeMutex_);
     context_->CSSetShader(adjustCs_.Get(), nullptr, 0);
     context_->CSSetConstantBuffers(0, 1, adjustCsCb_.GetAddressOf());
     context_->CSSetConstantBuffers(1, 1, adjustCb_.GetAddressOf());

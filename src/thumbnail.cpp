@@ -1,6 +1,8 @@
 #include "thumbnail.h"
 
+#include "codec/bayer.h"
 #include "codec/codec.h"
+#include "stretch.h"
 #include "util.h"
 
 #include <zlib.h>
@@ -76,6 +78,16 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
         std::string jerr;
         if (DecodeJxlThumbnail(data, size, thumbSize, *img, jerr)) return img;
     }
+    if (f == FileFormat::FITS) {
+        // A Bayer frame binned 2x2 into colour (BayerBin), not debayered at full size: a quarter of the pixels.
+        opt.bayer = -1;
+        ImagePtr img = DecodeMemory(data, size, nameHint, err, opt);
+        if (img && !img->cfa.empty() && BayerBin(*img, img->cfa)) {
+            img->debayered = true;  // its colours made: the stretch is fitted to each (as the viewer does)
+            img->details += ", binned 2x2 for the thumbnail";
+        }
+        return img;
+    }
     if (f == FileFormat::SVG) {
         // Drawn at the thumbnail's size, not at the viewer's and scaled down. What a drawing costs goes with the
         // number of its elements, not with its pixels (0.1 to 0.3 s per MB of plot or map), and it cannot be
@@ -89,7 +101,7 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
     return DecodeMemory(data, size, nameHint, err, opt);
 }
 
-void MakeThumbnailBGRA(const Image& img, uint32_t thumbSize, std::vector<uint32_t>& bgra, uint32_t& w, uint32_t& h,
+void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bgra, uint32_t& w, uint32_t& h,
     bool& hasAlpha)
 {
     const double scale = std::min(1.0, std::min(double(thumbSize) / img.width, double(thumbSize) / img.height));
@@ -106,6 +118,15 @@ void MakeThumbnailBGRA(const Image& img, uint32_t thumbSize, std::vector<uint32_
         if (mn < 0 || mx > 1) { lo = mn; hi = mx > mn ? mx : mn + 1; }
     }
     const float inv = 255.0f / std::max(1e-20f, hi - lo);
+    // Astronomy data in the auto stretch, as the viewer opens it: the window and the midtones balance of each colour.
+    // The pixels are averaged first, then stretched (the mean of the light, as the viewer's reduced levels show it).
+    const bool astro = AstroImage(img);
+    Stretch st;
+    float stInv[3] = {0, 0, 0};
+    if (astro) {
+        st = AutoStretch(img, MeasureStretch(img), !img.debayered);
+        for (int c = 0; c < 3; ++c) stInv[c] = 1.0f / std::max(1e-20f, st.hi[c] - st.lo[c]);
+    }
     const float alphaInv = 255.0f / float(img.NominalMax());
     const uint32_t ch = img.channels;
     ParallelRange(h, 4, [&](size_t y0, size_t y1) {
@@ -123,9 +144,12 @@ void MakeThumbnailBGRA(const Image& img, uint32_t thumbSize, std::vector<uint32_
                 float v[4];
                 for (uint32_t c = 0; c < 4; ++c) v[c] = c < ch ? float(sum[c] / n) : 0.0f;
                 float r, g, b, a = 255;
-                auto map = [&](float s) { return std::clamp((s - lo) * inv, 0.0f, 255.0f); };
-                if (ch <= 2) { r = g = b = map(v[0]); if (ch == 2) a = std::clamp(v[1] * alphaInv, 0.0f, 255.0f); }
-                else { r = map(v[0]); g = map(v[1]); b = map(v[2]); if (img.srcChannels == 4) a = std::clamp(v[3] * alphaInv, 0.0f, 255.0f); }
+                auto map = [&](float s, int c) {
+                    if (astro) return float(255.0 * Mtf(st.mid[c], std::clamp((s - st.lo[c]) * stInv[c], 0.0f, 1.0f)));
+                    return std::clamp((s - lo) * inv, 0.0f, 255.0f);
+                };
+                if (ch <= 2) { r = g = b = map(v[0], 0); if (ch == 2) a = std::clamp(v[1] * alphaInv, 0.0f, 255.0f); }
+                else { r = map(v[0], 0); g = map(v[1], 1); b = map(v[2], 2); if (img.srcChannels == 4) a = std::clamp(v[3] * alphaInv, 0.0f, 255.0f); }
                 const float pa = a / 255.0f;  // premultiply
                 bgra[y * w + x] = (uint32_t(a + 0.5f) << 24) | (uint32_t(r * pa + 0.5f) << 16) | (uint32_t(g * pa + 0.5f) << 8) | uint32_t(b * pa + 0.5f);
             }

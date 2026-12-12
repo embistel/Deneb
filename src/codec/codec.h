@@ -15,12 +15,15 @@ struct DecodeOptions {
     CpuGpu j2kPath = CpuGpu::Auto;           // JPEG 2000: nvJPEG2000 vs OpenJPH/OpenJPEG
     const std::atomic<bool>* cancel = nullptr; // cooperative cancel (checked by long-running decoders)
     bool computeStats = true;
-    uint32_t page = 0;                         // multi-page TIFF: the page to decode (0-based); other formats: 0
+    uint32_t page = 0;                         // multi-page TIFF or FITS: the page to decode (0-based); others: 0
+    // A Bayer CFA frame (FITS): 0 debayered in the file's pattern, -1 kept raw (one channel), 1..4 debayered in
+    // that pattern (BayerName) in place of the file's.
+    int bayer = 0;
 };
 
 enum class FileFormat : uint8_t {
     Unknown, J2KBox, J2KStream, JXL, PNG, JPEG, JPEGLS, GIF, BMP, TIFF, WEBP, AVIF, HEIF, EXR, QOI,
-    PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, GZIP, ZSTD,
+    PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, FITS, GZIP, ZSTD,
 };
 
 FileFormat DetectFormat(const uint8_t* data, size_t size, const std::wstring& ext);
@@ -87,10 +90,22 @@ bool DecodeSvg(const uint8_t* data, size_t size, uint32_t fit, Image& out, std::
     const std::atomic<bool>* cancel = nullptr);
 // SVG has no signature: true for XML whose root element is <svg> (only the prolog before the root is read).
 bool LooksLikeSvg(const uint8_t* data, size_t size);
+// FITS (codec/fits.cpp): page `page` of the file's images. Each 2-D plane of an image HDU (the primary one or an
+// IMAGE extension) is a page, three planes in a row (NAXIS3 = 3) one RGB page; sets out.page and out.pageCount.
+// Physical values (BZERO + BSCALE x stored): 8- / 16-bit when they are whole numbers from 0 to 65535 with no BLANK
+// pixel, float otherwise (BLANK: NaN). Rows drawn bottom-up, as the FITS convention has it, unless ROWORDER is
+// TOP-DOWN. Tables, random groups and tile-compressed (fpack) images are not read.
+bool DecodeFits(const uint8_t* data, size_t size, uint32_t page, int bayer, Image& out, std::string& err);
+// The decoded size of a FITS file's first page from its headers in data (the first part of the file); 0 when that
+// is not FITS or its first image header is not in it.
+uint64_t FitsDecodedBytes(const uint8_t* data, size_t size);
 
 // ---- decompression (codec/decompress.cpp)
 // Multi-member gzip is decoded member-parallel when member boundaries can be found.
 bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int* members = nullptr);
+// The first `want` bytes (or fewer: all there are) of what a gzip stream holds, for reading a header; false when
+// nothing could be inflated.
+bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out);
 bool Unzstd(const uint8_t* data, size_t size, Buffer& out, std::string& err);
 
 // ---- metadata carried into Save / Copy (codec/meta.cpp)
@@ -131,6 +146,30 @@ std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page 
 // Those lines for a file: the EXIF of a JPEG, PNG, WebP, AVIF, HEIF or JPEG XL file, the tags of a TIFF file's page.
 // found: the file has EXIF at all (lines may still be empty). Reads only the file's headers, as ReadSourceMeta.
 std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, bool& found);
+// What a FITS header says of the observation, for the same section: object, frame type, exposure (gain, offset or
+// ISO), filter, camera, sensor (temperature, pixel size, binning), telescope (focal length, f-ratio), pointing, plate
+// solution (WCS: projection, sky per pixel), date taken, site, stack, focuser, observer, software; a line each (only
+// those it has). The page's HDU first, then the primary header. codec/fits.cpp; ReadExifLines calls it for FITS
+// files (a .fits.gz: the start of it, inflated).
+std::vector<ExifLine> DescribeFits(const uint8_t* data, size_t size, uint32_t page);
+// Point tags kept in a FITS file: its REGION binary table (codec/fits.cpp says which and how), normalised (0..1) to
+// the first page as shown (rows turned over as Deneb shows them), as XmpTag is.
+struct FitsTag {
+    double x = 0, y = 0;
+    std::wstring label;
+    bool operator==(const FitsTag&) const = default;
+};
+// The file's tags (data: the whole file); w x h: that page. false: not a FITS file whose REGION table Deneb takes (none,
+// or not one of points only at the end).
+bool ReadFitsTags(const uint8_t* data, size_t size, std::vector<FitsTag>& tags, uint32_t& w, uint32_t& h);
+enum class FitsTagsWrite {
+    Written,  // in the file (none: its REGION table taken away), or already so
+    Sidecar,  // not this file's to hold (a .fits.gz, someone else's regions, read-only, ...): the XMP sidecar's
+    Failed,   // err says why
+};
+// Puts tags in the file's REGION table: the old one cut off the end and the new one appended (when the file is mapped
+// elsewhere, the file is written again through a copy); EXTEND = F becomes T. w x h: the first page.
+FitsTagsWrite WriteFitsTags(const std::wstring& path, const std::vector<FitsTag>& tags, uint32_t& w, uint32_t& h, std::string& err);
 // The EXIF of a JPEG XL file (its Exif box, Brotli-compressed or not) as the TIFF structure; false when it has none.
 bool JxlExif(const uint8_t* data, size_t size, Buffer& exif);  // codec/jxl.cpp
 // Per-format parts of ReadSourceMeta, on the file in memory (each file maps only what it reads).

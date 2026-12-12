@@ -202,7 +202,7 @@ void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768])
     if (x1 <= x0 || y1 <= y0) return;
     const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / 262144.0))));
     const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
-    const float inv = float(1.0 / img.NominalMax());
+    const float inv = float(1.0 / AdjustMax(img));
     for (uint32_t y = y0; y < y1; y += step) {
         const uint8_t* row = img.Row(y);
         for (uint32_t x = x0; x < x1; x += step)
@@ -225,7 +225,7 @@ bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount])
     if (x1 <= x0 || y1 <= y0) return false;
     const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / 262144.0))));
     const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
-    const double nominal = img.NominalMax();
+    const double nominal = AdjustMax(img);
     const float inv = float(1.0 / nominal);
     // The samples (0..1 of the nominal range), pixel by pixel.
     std::vector<float> px;
@@ -382,6 +382,7 @@ float AdjustValue(float sample, const AdjustParams& p, float invNominal, float n
     float out = (v - 0.5f) * p.gain + 0.5f + p.b;
     if (p.hasLight) out = Light(out, p.sk, p.hk);
     if (integer) out = std::floor(std::clamp(out, 0.0f, 1.0f) * nominal + 0.5f);
+    else out = out * nominal;  // a float image's own scale (AdjustMax); 1 for most
     return out;
 }
 
@@ -417,6 +418,10 @@ void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNom
         r = std::floor(std::clamp(r, 0.0f, 1.0f) * nominal + 0.5f);
         g = std::floor(std::clamp(g, 0.0f, 1.0f) * nominal + 0.5f);
         b = std::floor(std::clamp(b, 0.0f, 1.0f) * nominal + 0.5f);
+    } else {
+        r = r * nominal;
+        g = g * nominal;
+        b = b * nominal;
     }
 }
 
@@ -453,7 +458,7 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
     c = AdjustConstants{};
     if (set.Empty() || !img.width || !img.height || !uncroppedWidth || !uncroppedHeight) return 0;
     const bool rgb = img.srcChannels >= 3;  // colour applies to RGB images only (keeps screen = saved 1-ch file)
-    c.nominal = float(img.NominalMax());
+    c.nominal = float(AdjustMax(img));
     c.invNominal = 1.0f / c.nominal;
     c.integer = img.type == PixelType::F32 ? 0u : 1u;
     // One adjustment's tone and colour rows (the colour of a gray image: none).
@@ -560,6 +565,8 @@ inline __m256 Adjust8(__m256 v, const VecParams& p)
     v = ToneLight8(v, p);
     if (p.integer)
         v = _mm256_floor_ps(_mm256_add_ps(_mm256_mul_ps(simd::Clamp(v, _mm256_setzero_ps(), _mm256_set1_ps(1.0f)), p.nominal), vHalf));
+    else
+        v = _mm256_mul_ps(v, p.nominal);
     return v;
 }
 
@@ -588,6 +595,10 @@ inline void AdjustRgb8(__m256& r, __m256& g, __m256& b, const VecParams& p)
         r = quant(r);
         g = quant(g);
         b = quant(b);
+    } else {
+        r = _mm256_mul_ps(r, p.nominal);
+        g = _mm256_mul_ps(g, p.nominal);
+        b = _mm256_mul_ps(b, p.nominal);
     }
 }
 

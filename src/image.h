@@ -55,7 +55,7 @@ struct Image {
     std::string format;         // "HTJ2K (JPH)", "PNG", ...
     std::string details;        // "lossless, 4 tiles", "palette (gray)", ...
     std::string decoder;        // "nvJPEG2000 (GPU)", "OpenJPH", ...
-    std::string decoderWhy;     // why a JPEG 2000 the GPU could decode was decoded on the CPU (empty: it was not)
+    std::string decoderWhy;     // why a JPEG 2000 the GPU could decode was decoded on the CPU (empty: it was not); debug info
     double readMs = 0, inflateMs = 0, decodeMs = 0, uploadMs = 0;
     uint64_t fileBytes = 0;
     bool animated = false;      // more frames follow (only frame 1 is decoded here; see codec/anim.h)
@@ -65,6 +65,13 @@ struct Image {
     int orientation = 1;
     uint32_t page = 0;          // multi-page file (TIFF): this page, 0-based
     uint32_t pageCount = 0;     // pages in the file (0 or 1: a single page)
+    // A Bayer CFA frame: the pattern of its top left 2x2 cell as shown ("RGGB" ...; empty: none), and whether its
+    // colours were made (debayered: RGB) or it is the raw frame (one channel, each sample of its site's colour).
+    std::string cfa;
+    bool debayered = false;
+    // What the decoder made of it, for the info panel's Bayer line: "RGGB (BAYERPAT), debayered (bilinear)",
+    // "no BAYERPAT, but looks like a Bayer frame ..." (empty: nothing to say).
+    std::string bayerInfo;
     // The file's XMP packet as it was when it was read (xmp.h): in it, or in its sidecar (xmpSidecar); xmpRead
     // false when it was not looked for (an image not read from a file).
     std::string xmp;
@@ -72,6 +79,8 @@ struct Image {
     // A drawing with no pixels of its own (SVG): where it is transparent the window's background colour shows,
     // as a page would, not the checkerboard that stands for the transparency of a picture.
     bool alphaOnBackground = false;
+    // The ICC profile of its file (empty: none), read with it: what its colours mean on screen (colorprofile.h).
+    Buffer icc;
 
     // Per-channel statistics (native units), filled by ComputeStats.
     bool statsValid = false;
@@ -100,6 +109,11 @@ void ComputeStats(Image& img);
 // Images with a colour tag (CICP primaries and transfer, or PQ/HLG/linear/BT.2020) keep their bit depth (it defines
 // the signal scale).
 void RefineBitDepth(Image& img);
+// The sample value the adjustments (curves, brightness / contrast, highlights / shadows) take as full white:
+// NominalMax, but for float data that reaches 2 or more and no colour tag reads (raw sensor values, ADU, ...) the
+// 2^n - 1 that holds its top, as an integer image of n bits would have it (1.0 there would leave every sample above
+// it as it was). From the statistics, or from the pixels when there are none.
+double AdjustMax(const Image& img);
 // Collapses an RGB(A) image whose color channels are identical into gray(+alpha).
 bool CollapseGrayRGB(Image& img);
 // Marks an all-opaque alpha channel as absent (RGBA -> RGB, gray+alpha -> gray).

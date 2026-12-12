@@ -54,16 +54,22 @@ static void StatsT(Image& img)
         for (size_t y = y0; y < y1; ++y) {
             const T* row = reinterpret_cast<const T*>(img.Row(uint32_t(y)));
             const size_t n = size_t(img.width) * ch;
+            // Floats: NaN (an undefined pixel, as FITS has them) and infinities are left out; a NaN fails every
+            // comparison, an infinity the bounds.
+            constexpr T kLo = std::numeric_limits<T>::lowest(), kHi = std::numeric_limits<T>::max();
             if (ch == 1) {
                 T a = lmn[0], b = lmx[0];
-                for (size_t i = 0; i < n; ++i) { T v = row[i]; a = v < a ? v : a; b = v > b ? v : b; }
+                if constexpr (std::is_floating_point_v<T>)
+                    for (size_t i = 0; i < n; ++i) { T v = row[i]; a = v < a && v >= kLo ? v : a; b = v > b && v <= kHi ? v : b; }
+                else
+                    for (size_t i = 0; i < n; ++i) { T v = row[i]; a = v < a ? v : a; b = v > b ? v : b; }
                 lmn[0] = a; lmx[0] = b;
             } else {
                 for (size_t i = 0; i < n; i += ch)
                     for (uint32_t c = 0; c < ch; ++c) {
                         T v = row[i + c];
-                        if (v < lmn[c]) lmn[c] = v;
-                        if (v > lmx[c]) lmx[c] = v;
+                        if (v < lmn[c] && v >= kLo) lmn[c] = v;
+                        if (v > lmx[c] && v <= kHi) lmx[c] = v;
                     }
             }
         }
@@ -108,6 +114,34 @@ void RefineBitDepth(Image& img)
     uint32_t bits = 16;
     while (bits > 10 && mx < float(1u << (bits - 1))) --bits;
     img.bitDepth = bits;
+}
+
+double AdjustMax(const Image& img)
+{
+    if (img.type != PixelType::F32) return img.NominalMax();
+    if (img.color.Tagged() || img.color.Managed() || img.color.IsLinear()) return 1.0;  // 1.0 is white there
+    const uint32_t colorCh = std::min(img.isGray ? 1u : 3u, img.channels);
+    float mx = 0;
+    if (img.statsValid) {
+        for (uint32_t c = 0; c < colorCh; ++c) mx = std::max(mx, img.maxV[c]);
+    } else if (!img.pixels.empty()) {
+        std::mutex m;
+        ParallelRange(img.height, 64, [&](size_t y0, size_t y1) {
+            float local = 0;
+            for (size_t y = y0; y < y1; ++y) {
+                const float* p = reinterpret_cast<const float*>(img.Row(uint32_t(y)));
+                for (uint32_t x = 0; x < img.width; ++x)
+                    for (uint32_t c = 0; c < colorCh; ++c)
+                        if (std::isfinite(p[size_t(x) * img.channels + c])) local = std::max(local, p[size_t(x) * img.channels + c]);
+            }
+            std::lock_guard lock(m);
+            mx = std::max(mx, local);
+        });
+    }
+    // Below 2: data on the 0..1 scale, perhaps a little over it (its excess keeps its distance from white).
+    if (!std::isfinite(mx) || mx < 2.0f) return 1.0;
+    const int bits = std::min(126, int(std::ceil(std::log2(double(mx) + 1.0))));
+    return std::ldexp(1.0, bits) - 1.0;
 }
 
 bool CollapseGrayRGB(Image& img)
@@ -250,6 +284,7 @@ ImagePtr OrientedImage(const Image& src, int o)
     out->pixels.Resize(out->TotalBytes());
     out->format = src.format;
     out->details = src.details;
+    out->bayerInfo = src.bayerInfo;
     out->decoder = src.decoder;
     out->scale = src.scale;
     out->fullWidth = swap ? src.fullHeight : src.fullWidth;
@@ -325,6 +360,10 @@ ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_
     out->pixels.Resize(out->TotalBytes());
     out->format = src.format;
     out->details = Format("crop %ux%u at (%u, %u)", w, h, x, y);
+    // A Bayer frame's pattern from the crop's top left: moved by an odd column or row.
+    if (src.cfa.size() == 4)
+        for (uint32_t i = 0; i < 4; ++i) out->cfa += src.cfa[(((i >> 1) + y) & 1) * 2 + (((i & 1) + x) & 1)];
+    out->debayered = src.debayered;
     const size_t pb = src.PixelBytes();
     const size_t rowBytes = size_t(w) * pb;
     if (rowBytes > 0) {

@@ -171,6 +171,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--at") { std::wstring v = next(); swscanf(v.c_str(), L"%lf,%lf", &shot.cx, &shot.cy); continue; }
         if (a == L"--channel") { shot.channel = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--auto-levels") { shot.autoLevels = true; continue; }
+        if (a == L"--levels") {
+            const std::wstring m = next();
+            shot.levels = m == L"full" ? 0 : m == L"auto" ? 1 : m == L"stretch" ? 2 : -1;
+            continue;
+        }
+        if (a == L"--bayer") {
+            const std::wstring m = next();
+            static const wchar_t* const kNames[] = {L"file", L"rggb", L"grbg", L"gbrg", L"bggr"};
+            shot.bayer = !_wcsicmp(m.c_str(), L"off") ? -1 : -2;
+            for (int i = 0; i < 5; ++i)
+                if (!_wcsicmp(m.c_str(), kNames[i])) shot.bayer = i;
+            continue;
+        }
         if (a == L"--info") { shot.info = true; continue; }
         if (a == L"--debug-info") { shot.info = shot.debugInfo = true; continue; }  // the panel with its debug section
         if (a == L"--help-overlay") { shot.help = true; continue; }
@@ -222,7 +235,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--orient") { shot.orient = _wtoi(next().c_str()); continue; }
         if (a == L"--colormap") {
             const std::wstring m = next();
-            shot.colorMap = m == L"viridis" ? 1 : m == L"inferno" ? 2 : m == L"gray" ? 0 : _wtoi(m.c_str());
+            shot.colorMap = m == L"viridis" ? 1 : m == L"inferno" ? 2 : m == L"helix" ? 3 : m == L"gray" ? 0 : _wtoi(m.c_str());
             continue;
         }
         if (a == L"--color-bar") { shot.colorBar = true; continue; }
@@ -238,6 +251,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--mouse") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d", &shot.mouse[0], &shot.mouse[1]); continue; }
         if (a == L"--curve-overlay") { shot.tool = L"c"; continue; }  // as earlier versions named it
         if (a == L"--auto-color") { shot.autoColor = true; continue; }
+        if (a == L"--display-profile") { shot.displayProfile = next(); continue; }
+        if (a == L"--color-management") { shot.colorManagement = next(); continue; }
         if (a == L"--clip-high") { shot.clipHighOn = true; shot.clipHigh = _wtof(next().c_str()); continue; }
         if (a == L"--clip-low") { shot.clipLowOn = true; shot.clipLow = _wtof(next().c_str()); continue; }
         if (a == L"--no-activate") { shot.noActivate = true; continue; }

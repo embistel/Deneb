@@ -313,6 +313,20 @@ std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, boo
         found = !lines.empty();
         return lines;
     }
+    // FITS: what its header says of the observation (found: it is FITS, even with none of those cards). Of a .fits.gz,
+    // the headers in its first megabyte.
+    if (format == FileFormat::FITS) {
+        found = true;
+        return DescribeFits(f.data, f.size, page);
+    }
+    if (format == FileFormat::GZIP) {
+        std::vector<uint8_t> head;
+        if (GunzipPrefix(f.data, f.size, size_t(1) << 20, head) && DetectFormat(head.data(), head.size(), L"") == FileFormat::FITS) {
+            found = true;
+            return DescribeFits(head.data(), head.size(), page);
+        }
+        return {};
+    }
     Buffer exif;
     if (format == FileFormat::JXL && JxlExif(f.data, f.size, exif)) {
         found = true;

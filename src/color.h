@@ -39,8 +39,10 @@ struct ColorTransform {
     bool Active() const { return transfer != SignalTransfer::Off; }
 };
 
-// Transform for drawing img to out. Off when the image is not Managed().
-ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out);
+// Transform for drawing img to out. Off when the image is not Managed(). wide (SDR output only): the output is in
+// BT.2020 primaries, sRGB-encoded, for colour management to take to a wide-gamut monitor (colorprofile.h) rather
+// than clipped to sRGB first.
+ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out, bool wide = false);
 // CPU twin of the shader's ManagedColor(): windowed signal (0..1; linear may exceed 1) -> output colour
 // (sRGB-encoded 0..1, or scRGB when t.scRgb).
 void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3]);

@@ -462,6 +462,13 @@ bool Xmp::Empty() const
     return true;
 }
 
+bool Xmp::Bare() const
+{
+    Xmp copy(*this);
+    RemoveProp(FindRdf(*copy.doc_), kNsXmp, "MetadataDate");
+    return copy.Empty();
+}
+
 void Xmp::MapRegions(const std::function<bool(double& x, double& y, double& w, double& h)>& map, uint32_t w, uint32_t h)
 {
     pugi::xml_node rdf = FindRdf(*doc_);
@@ -1021,16 +1028,28 @@ std::string FindXmpPacket(const uint8_t* data, size_t size, const std::wstring& 
 std::string ReadXmpPacket(const std::wstring& path, bool* sidecar)
 {
     if (sidecar) *sidecar = false;
-    {
-        MappedFile f(path);
-        if (f.data) {
-            std::string p = FindXmpPacket(f.data, f.size, path);
-            if (!p.empty()) return p;
-        }
+    MappedFile f(path);
+    if (f.data) {
+        std::string p = FindXmpPacket(f.data, f.size, path);
+        if (!p.empty()) return p;
     }
     std::string p;
     if (ReadXmpSidecar(path, p) && sidecar) *sidecar = true;
+    if (f.data) TakeFitsTags(f.data, f.size, p);
     return p;
+}
+
+void TakeFitsTags(const uint8_t* data, size_t size, std::string& packet)
+{
+    std::vector<FitsTag> fits;
+    uint32_t w = 0, h = 0;
+    if (!ReadFitsTags(data, size, fits, w, h)) return;
+    Xmp xmp;
+    if (!packet.empty()) xmp.Parse(packet);
+    std::vector<XmpTag> tags;
+    for (FitsTag& t : fits) tags.push_back({t.x, t.y, std::move(t.label)});
+    xmp.SetTags(tags, w, h);
+    packet = xmp.Serialize(0);
 }
 
 std::wstring XmpSidecarOf(const std::wstring& path) { return path + L".xmp"; }
@@ -1120,10 +1139,35 @@ void XmpWriter::Run()
     }
 }
 
+namespace {
+bool IsFitsName(const std::wstring& path)
+{
+    const std::wstring e = ExtensionOf(path);
+    return e == L"fit" || e == L"fits" || e == L"fts";
+}
+} // namespace
+
 bool WriteXmp(const std::wstring& path, const Xmp& xmpIn, std::string& err)
 {
     Xmp xmp = xmpIn;
     xmp.Touch();
+    if (IsFitsName(path)) {
+        // The point tags into the file's REGION table; what else there is (a rating, an adjustment, ...) into the
+        // sidecar, which is not made for nothing.
+        std::vector<FitsTag> tags;
+        for (XmpTag& t : xmp.Tags()) tags.push_back({t.x, t.y, std::move(t.label)});
+        uint32_t w = 0, h = 0;
+        const FitsTagsWrite r = WriteFitsTags(path, tags, w, h, err);
+        if (r == FitsTagsWrite::Failed) return false;
+        if (r == FitsTagsWrite::Written) {
+            xmp.SetTags({}, w, h);
+            std::string old;
+            if (xmp.Bare() && !ReadXmpSidecar(path, old)) return true;
+            const std::string s = xmp.Serialize(0);
+            return WriteFileSafely(XmpSidecarOf(path), err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, s.data(), s.size(), err); });
+        }
+        err.clear();
+    }
     const FileFormat format = XmpInsideFile(path) ? FormatOf(path) : FileFormat::Unknown;
     if (format != FileFormat::JPEG && format != FileFormat::PNG && format != FileFormat::WEBP && format != FileFormat::TIFF) {
         const std::string s = xmp.Serialize(0);

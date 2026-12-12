@@ -2,10 +2,11 @@
 // Direct3D 11 renderer: flip-model swap chain, tiled textures in native precision, one shader pass per tile.
 #include "adjust.h"
 #include "color.h"
+#include "colorprofile.h"
 #include "codec/nvj2k.h"
 #include "image.h"
 
-#include <d3d11_1.h>
+#include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <windows.h>
 #include <wrl/client.h>
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -112,6 +114,9 @@ struct ViewState {
     ZoomFilter filter = ZoomFilter::CatmullRom;
     float lo[4] = {0, 0, 0, 0};       // window per display channel (native units)
     float hi[4] = {255, 255, 255, 255};
+    // Midtones balance per colour channel after the window (auto stretch, stretch.h): 0.5 linear, below it brighter.
+    float mid[3] = {0.5f, 0.5f, 0.5f};
+    bool Stretched() const { return mid[0] != 0.5f || mid[1] != 0.5f || mid[2] != 0.5f; }
     bool colorManage = true;          // PQ/HLG/BT.2020 images tone-mapped (false: raw signal through the window)
 };
 
@@ -145,6 +150,9 @@ public:
     void ForceHdrDisplay(float peakNits, float sdrWhiteNits);  // testing on SDR monitors (--hdr-display)
     bool DisplayIsHdr() const { return display_.hdr; }
     bool SetHdrOutput(bool on);
+    // Colour management (colorprofile.h): the table the image shader converts the image's colours to the monitor's
+    // with, after the display window, on the SDR swap chain (null: drawn as stored). Main thread only.
+    void SetColorConversion(const std::shared_ptr<const ColorConversion>& conv);
 
     // Thread-safe (uses only the free-threaded device). dynamic: textures UpdateImage can overwrite later.
     // An image whose textures (with their reduced levels) would take more than the stream budget is streamed: only
@@ -200,6 +208,12 @@ public:
     // half-open): only those, null for all. Compute shader (hist_cs.hlsl) and its buffers made the first time; main
     // thread only. False, with err, without compute shaders.
     bool Histogram(GpuImage& gpu, const Image& img, const int* rect, uint32_t bins[768], std::string& err);
+    // The values of an 8- or 16-bit image on the GPU, every pixel counted: channels (1: the first, 3: R, G, B) x 256 or
+    // 65536 bins into counts, for the auto stretch (StretchFromCounts). Compute shaders (stats_cs.hlsl). Any thread:
+    // one count at a time, the immediate context taken only while the commands are given and the result read (the
+    // UI thread never waits for the GPU's work). False, with err, without compute shaders, for a float or a streamed
+    // image, or when it did not work.
+    bool CountValues(const GpuImage& gpu, uint32_t channels, std::vector<uint32_t>& counts, std::string& err);
     // Reads the planes back into img, interleaved again (allocated here).
     bool ReadPlanes(const GpuPlanes& planes, Image& img, std::string& err);
 
@@ -265,12 +279,27 @@ private:
     ComPtr<ID3D11ComputeShader> histCs_;    // the histogram under the curve (Histogram), made when first needed
     ComPtr<ID3D11Buffer> histCb_, histBins_, histStaging_;
     ComPtr<ID3D11UnorderedAccessView> histUav_;
+    // The compute stage of the immediate context is set up by more than one thread (CountValues runs on the loader's):
+    // whoever sets a compute shader holds this until it has dispatched and unbound it. (Each call into the context is
+    // itself safe: the device is multithread protected, see CreateDevice.)
+    std::mutex computeMutex_;
+    bool multithread_ = false;              // the context is multithread protected (CreateDevice)
+    std::mutex countMutex_;                 // one CountValues at a time: its buffers are reused
+    ComPtr<ID3D11ComputeShader> countCs_, countSumCs_;  // CountValues, made when first needed
+    ComPtr<ID3D11Buffer> countCb_, countCopies_, countSum_, countStaging_;
+    ComPtr<ID3D11UnorderedAccessView> countCopiesUav_, countSumUav_;
+    ComPtr<ID3D11DeviceContext4> countContext4_;  // its fence: signalled once the counts are copied back
+    ComPtr<ID3D11Fence> countFence_;
+    uint64_t countFenceValue_ = 0;
+    std::unique_ptr<void, decltype(&CloseHandle)> countEvent_{nullptr, &CloseHandle};
     ComPtr<ID3D11Buffer> staging_;          // read-back buffer (ReadPlanes), reused
     UINT stagingCapacity_ = 0;
     D3D_FEATURE_LEVEL featureLevel_ = D3D_FEATURE_LEVEL_11_0;
     ComPtr<ID3D11SamplerState> pointSampler_, linearSampler_;
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11ShaderResourceView> glyphSrv_;
+    std::shared_ptr<const ColorConversion> colorConv_;  // SetColorConversion
+    ComPtr<ID3D11ShaderResourceView> colorSrv_[3];      // its table (t11, 3D), curves in (t12) and out (t13)
     float glyphBox_[4] = {0, 0, 1, 1};
     float glyphAspect_ = 0.6f;
     float glyphBoxPx_ = 64.0f;

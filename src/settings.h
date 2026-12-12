@@ -22,6 +22,7 @@ struct Settings {
     double wheelStep = 0;                 // wheel zoom per notch: 0 = the zoom levels (100, 150, 200, 300% ...), else x factor
     bool gpuDecode = true;                // JPEG 2000 on the GPU (nvJPEG2000) unless other programs keep it busy; off: CPU only
     bool confirmDelete = true;            // Delete asks before moving the file to the Recycle Bin
+    bool colorManagement = true;          // images converted from their colour profile to the monitor's (colorprofile.h)
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Adjust > View adjust tools)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)
@@ -39,6 +40,12 @@ struct Settings {
 // path with non-ASCII letters (a user name) works however it was saved. A file without the key gets it, empty, so
 // it can be found there.
 std::wstring ExternalEditor();
+// Sets it (Q with none set asks for the program): the path, quoted.
+void SetExternalEditor(const std::wstring& exe);
+
+// [View] display-profile in Deneb.ini: an ICC file Deneb converts images to instead of the profile Windows gives the
+// monitor (empty: that one). Read as the editor is, each time the monitor is looked at.
+std::wstring DisplayProfileOverride();
 
 // [Recent folders] in Deneb.ini: the folders files were moved (F7) or copied (F8) to, newest first, at most
 // `history` of them (1..100, default 10), and the last one of each, where Shift+F7 and Shift+F8 send a file without

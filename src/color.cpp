@@ -26,6 +26,23 @@ const float kFromP3[3][4] = {
     {-0.0196376f, -0.0786361f, 1.0982735f, 0.0793f},
 };
 
+// The same to linear BT.2020 RGB (the wide output, for colour management).
+const float k2020To2020[3][4] = {
+    {1.0f, 0.0f, 0.0f, 0.2627f},
+    {0.0f, 1.0f, 0.0f, 0.6780f},
+    {0.0f, 0.0f, 1.0f, 0.0593f},
+};
+const float kP3To2020[3][4] = {
+    {0.7538330f, 0.1985974f, 0.0475696f, 0.2290f},
+    {0.0457438f, 0.9417772f, 0.0124789f, 0.6917f},
+    {-0.0012103f, 0.0176017f, 0.9836086f, 0.0793f},
+};
+const float k709To2020[3][4] = {
+    {0.6274039f, 0.3292830f, 0.0433131f, 0.2126f},
+    {0.0690973f, 0.9195404f, 0.0113623f, 0.7152f},
+    {0.0163914f, 0.0880133f, 0.8955953f, 0.0722f},
+};
+
 float HlgInverseOetf(float e)
 {
     constexpr float a = 0.17883277f, b = 0.28466892f, c = 0.55991073f;
@@ -97,7 +114,7 @@ float NitsToPq(float nits)
 float SrgbToLinear(float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); }
 float LinearToSrgb(float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; }
 
-ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out)
+ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out, bool wide)
 {
     ColorTransform t;
     const ColorInfo& c = img.color;
@@ -107,6 +124,11 @@ ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out)
                : c.transfer == ColorInfo::kLinear ? SignalTransfer::Linear : SignalTransfer::Sdr;
     if (c.primaries == ColorInfo::kBT2020) std::memcpy(t.csc, kFrom2020, sizeof(t.csc));
     else if (c.primaries == ColorInfo::kDisplayP3 || c.primaries == ColorInfo::kDciP3) std::memcpy(t.csc, kFromP3, sizeof(t.csc));
+    if (wide && !out.hdr) {
+        if (c.primaries == ColorInfo::kBT2020) std::memcpy(t.csc, k2020To2020, sizeof(t.csc));
+        else if (c.primaries == ColorInfo::kDisplayP3 || c.primaries == ColorInfo::kDciP3) std::memcpy(t.csc, kP3To2020, sizeof(t.csc));
+        else std::memcpy(t.csc, k709To2020, sizeof(t.csc));
+    }
 
     const float sdrWhite = out.hdr ? std::max(out.sdrWhiteNits, 1.0f) : kSdrReferenceWhite;
     t.scRgb = out.hdr;

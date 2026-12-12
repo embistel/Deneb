@@ -2,6 +2,7 @@
 #include "codec/codec.h"
 
 #include <libdeflate.h>
+#include <zlib.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
@@ -101,6 +102,40 @@ bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int
     out = std::move(buf);
     if (members) *members = int(n);
     return true;
+}
+
+bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out)
+{
+    // The gzip member's header (RFC 1952) is read here and its deflate stream inflated raw: Deneb's zlib is built
+    // without the gzip wrapper.
+    out.clear();
+    if (size < 18 || data[0] != 0x1F || data[1] != 0x8B || data[2] != 8) return false;
+    const uint8_t flags = data[3];
+    size_t p = 10;
+    if (flags & 4) {  // FEXTRA
+        if (p + 2 > size) return false;
+        p += 2 + (data[p] | data[p + 1] << 8);
+    }
+    for (const uint8_t bit : {uint8_t(8), uint8_t(16)})  // FNAME, FCOMMENT: zero-terminated
+        if (flags & bit) {
+            while (p < size && data[p]) ++p;
+            ++p;
+        }
+    if (flags & 2) p += 2;  // FHCRC
+    if (p >= size) return false;
+    out.assign(want, 0);
+    z_stream z{};
+    if (inflateInit2(&z, -MAX_WBITS) != Z_OK) return false;
+    z.next_in = const_cast<uint8_t*>(data + p);
+    z.avail_in = uInt(std::min<size_t>(size - p, 0x40000000));
+    z.next_out = out.data();
+    z.avail_out = uInt(want);
+    int r = Z_OK;
+    while (z.avail_out > 0 && r == Z_OK) r = inflate(&z, Z_NO_FLUSH);
+    const size_t got = want - z.avail_out;
+    inflateEnd(&z);
+    out.resize(got);
+    return got > 0;
 }
 
 bool Unzstd(const uint8_t* data, size_t size, Buffer& out, std::string& err)

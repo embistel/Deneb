@@ -5,7 +5,9 @@
 //   deneb-cli bench <file> [n] [--cpu|--gpu] decode n times, print min/avg
 //   deneb-cli selftest <dir>                 decode every supported file in a folder (and check the orientation
 //                                            arithmetic the rotated / flipped view and Save rely on)
-//   deneb-cli dump <file> <out.raw>          write packed native pixels
+//   deneb-cli dump <file> <out.raw> [--page N]  write packed native pixels (N: a page of a multi-page TIFF or
+//                                            FITS, 1-based)
+//   (info / hash / dump: --bayer off|RGGB|GRBG|GBRG|BGGR: a Bayer FITS frame raw, or debayered in that pattern)
 //   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests; PNG / TIFF carry the input's
 //                                            ICC profile and EXIF as Save writes them)
 //   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
@@ -26,8 +28,10 @@
 //                                                 decode times, memory; checks frame 1 = the still and loop 2 = loop 1
 #include "adjustgpu.h"
 #include "codec/anim.h"
+#include "codec/bayer.h"
 #include "codec/codec.h"
 #include "color.h"
+#include "colorprofile.h"
 #include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "thumbnail.h"
@@ -273,14 +277,23 @@ int wmain(int argc, wchar_t** argv)
     bool allPages = false;
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--pages")) allPages = true;
+        if (!wcscmp(argv[i], L"--page") && i + 1 < argc) opt.page = uint32_t(std::max(1, _wtoi(argv[i + 1])) - 1);
+        if (!wcscmp(argv[i], L"--bayer") && i + 1 < argc) {
+            const std::string b = BayerParse(WideToUtf8(argv[i + 1]));
+            opt.bayer = !_wcsicmp(argv[i + 1], L"off") ? -1 : 0;
+            for (int k = 1; k <= 4; ++k)
+                if (b == BayerName(k)) opt.bayer = k;
+        }
         if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = CpuGpu::ForceCpu;
         if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = CpuGpu::ForceGpu;
         if (!wcscmp(argv[i], L"--log")) EnableLog(true);
     }
     auto files = [&](int from) {
         std::vector<std::wstring> v;
-        for (int i = from; i < argc; ++i)
+        for (int i = from; i < argc; ++i) {
+            if (!wcscmp(argv[i], L"--page") || !wcscmp(argv[i], L"--bayer")) { ++i; continue; }  // and its value
             if (argv[i][0] != L'-') v.push_back(argv[i]);
+        }
         return v;
     };
     int failures = 0;
@@ -504,13 +517,14 @@ int wmain(int argc, wchar_t** argv)
         printf("%u frames, %.0f ms per loop, decode avg %.2f ms max %.2f ms, peak working set %.1f MB, %u mismatches\n", n, duration,
             n ? total / n : 0.0, worst, pmc.PeakWorkingSetSize / 1048576.0, mismatches);
         failures += int(mismatches);
-    } else if (cmd == L"dump" && argc >= 4) {
+    } else if (cmd == L"dump" && files(2).size() >= 2) {
+        const auto fl = files(2);
         std::string err;
-        ImagePtr img = DecodeFile(argv[2], err, opt);
+        ImagePtr img = DecodeFile(fl[0], err, opt);
         if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
         auto p = Packed(*img);
-        if (!WriteWholeFile(argv[3], p.data(), p.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
-        PrintInfo(argv[2], *img);
+        if (!WriteWholeFile(fl[1], p.data(), p.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+        PrintInfo(fl[0], *img);
     } else if (cmd == L"adjust" && argc >= 4) {
         // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--highlights H] [--shadows S] [--red R]
         //   [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T (as --red T --green 2T/15 --blue -T)]
@@ -661,6 +675,67 @@ int wmain(int argc, wchar_t** argv)
                        kept.grown ? " grown" : "", kept.whole ? " whole" : "", ms);
         else printf("FAIL %s\n", err.c_str());
         return ok ? 0 : 1;
+    } else if (cmd == L"color" && argc >= 3) {
+        // Colour management as Deneb has it on screen: each image's profile, the target (the ICC file given with
+        // --display, else the monitor's as Windows sets it), the conversion (matrix or table), its error against
+        // lcms2, and some colours
+        // of the image (--at x,y, any number; default its centre) and fixed ones, 8-bit, before and after.
+        std::wstring displayFile;
+        std::vector<std::pair<uint32_t, uint32_t>> at;
+        // --table: lcms2's table for every pair, as for a profile of tables (its error against lcms2 itself).
+        for (int i = 2; i < argc; ++i)
+            if (!wcscmp(argv[i], L"--table")) ColorConversion::forceTable = true;
+        for (int i = 2; i + 1 < argc; ++i) {
+            if (!wcscmp(argv[i], L"--display")) displayFile = argv[i + 1];
+            if (!wcscmp(argv[i], L"--at")) {
+                unsigned x = 0, y = 0;
+                if (swscanf(argv[i + 1], L"%u,%u", &x, &y) == 2) at.emplace_back(x, y);
+            }
+        }
+        const DisplayColor d = !displayFile.empty() ? DisplayColorFromFile(displayFile)
+                                                    : QueryDisplayColor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+        printf("display\t%ls %ls\t%ls (%ls)%s%ls -> %s\n", d.device.c_str(), d.mode.c_str(), d.path.empty() ? L"no profile" : d.path.c_str(),
+               d.name.c_str(), d.note.empty() ? "" : ", ", d.note.c_str(), d.icc.empty() ? "sRGB" : d.key.c_str());
+        for (int i = 2; i < argc; ++i) {
+            if (!wcscmp(argv[i], L"--display") || !wcscmp(argv[i], L"--at")) { ++i; continue; }
+            if (argv[i][0] == L'-') continue;
+            std::string err;
+            ImagePtr img = DecodeFile(argv[i], err, opt);
+            if (!img) { printf("FAIL\t%ls\t%s\n", FileNameOf(argv[i]).c_str(), err.c_str()); ++failures; continue; }
+            SourceMeta m;
+            ReadSourceMeta(argv[i], m, opt.page);
+            img->icc = std::move(m.icc);
+            const ColorProfile p = ImageProfile(*img);
+            const double t0 = NowMs();
+            const std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(p, d, err);
+            printf("%ls\t%ls (%ls)\t%s\t%s %.1f ms\n", FileNameOf(argv[i]).c_str(), p.name.c_str(), p.from.c_str(), p.key.c_str(),
+                   conv ? (conv->matrix ? "matrix" : "table") : err.empty() ? "same: as stored" : err.c_str(), NowMs() - t0);
+            if (conv) {
+                double worst = 0, mean = 0;
+                ColorConversion::Check(p, d, *conv, 20000, worst, mean);
+                printf("  table vs lcms2: worst %.3f, mean %.4f (8-bit steps)\n", worst, mean);
+            }
+            const auto show = [&](const char* what, const float v[3]) {
+                float o[3] = {v[0], v[1], v[2]};
+                if (conv) conv->Apply(v, o);
+                printf("  %-12s %3.0f %3.0f %3.0f  ->  %3.0f %3.0f %3.0f\n", what, v[0] * 255, v[1] * 255, v[2] * 255, o[0] * 255, o[1] * 255, o[2] * 255);
+            };
+            if (at.empty()) at.emplace_back(img->width / 2, img->height / 2);
+            const double nominal = img->NominalMax();
+            for (const auto& [x, y] : at) {
+                if (x >= img->width || y >= img->height) continue;
+                float v[3];
+                for (uint32_t c = 0; c < 3; ++c)
+                    v[c] = float(std::clamp(img->Sample(x, y, img->isGray ? 0 : c) / nominal, 0.0, 1.0));
+                char label[32];
+                snprintf(label, sizeof(label), "(%u,%u)", x, y);
+                show(label, v);
+            }
+            static const float kFixed[][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 1}, {0.5f, 0.5f, 0.5f}, {0, 0, 0}};
+            static const char* const kNames[] = {"red", "green", "blue", "white", "gray 50%", "black"};
+            for (size_t k = 0; k < std::size(kFixed); ++k) show(kNames[k], kFixed[k]);
+        }
+        return failures ? 1 : 0;
     } else if (cmd == L"meta" && argc >= 3) {
         // The metadata Save / Copy carry from each file into PNG / TIFF: ICC profile (size, colour space) and EXIF.
         for (int i = 2; i < argc; ++i) {
@@ -747,7 +822,10 @@ int wmain(int argc, wchar_t** argv)
                 std::string err;
                 const double w0 = NowMs();
                 if (!WriteXmp(path, x, err)) { printf("  write FAILED: %s\n", err.c_str()); ++failures; continue; }
-                printf("  written in %.2f ms (%s)\n", NowMs() - w0, XmpInsideFile(path) ? "in the file" : "sidecar");
+                const std::wstring ext = ExtensionOf(path);
+                const bool fits = ext == L"fit" || ext == L"fits" || ext == L"fts";
+                printf("  written in %.2f ms (%s)\n", NowMs() - w0,
+                       XmpInsideFile(path) ? "in the file" : fits ? "tags: the file's REGION table if it can hold them; the rest: sidecar" : "sidecar");
                 Xmp again;
                 again.Parse(ReadXmpPacket(path, &sidecar));
                 x = again;

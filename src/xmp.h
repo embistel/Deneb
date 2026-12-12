@@ -67,6 +67,7 @@ public:
     // xmp:MetadataDate (and the toolkit name): set on every write.
     void Touch();
     bool Empty() const;  // no property at all
+    bool Bare() const;   // nothing but what Touch writes (xmp:MetadataDate)
     // Every MWG region (point tags and areas) moved by map: its centre x, y and size w, h (0 for a point),
     // normalised, in and out; false leaves it out. The regions' AppliedToDimensions become w x h.
     void MapRegions(const std::function<bool(double& x, double& y, double& w, double& h)>& map, uint32_t w, uint32_t h);
@@ -82,6 +83,9 @@ private:
 std::string FindXmpPacket(const uint8_t* data, size_t size, const std::wstring& name);
 // The file's packet, or its sidecar's when the file has none (sidecar: which it was). Reads only the headers.
 std::string ReadXmpPacket(const std::wstring& path, bool* sidecar = nullptr);
+// A FITS file keeps its point tags in a REGION table (codec/fits.cpp): they become packet's point tags (packet: its
+// sidecar's XMP, or empty). Nothing for any other file. data: the whole file.
+void TakeFitsTags(const uint8_t* data, size_t size, std::string& packet);
 std::wstring XmpSidecarOf(const std::wstring& path);  // path + ".xmp"
 // The sidecar's packet (name.ext.xmp, else name.xmp, as other programs name it); false when there is none.
 bool ReadXmpSidecar(const std::wstring& path, std::string& out);
@@ -89,7 +93,8 @@ bool ReadXmpSidecar(const std::wstring& path, std::string& out);
 bool XmpInsideFile(const std::wstring& path);
 // Writes xmp for path: into the file's own packet when it has room for it (in place: only those bytes change),
 // else the file is written again round its pixels (through a temporary file; a TIFF gets a new first directory at
-// its end); other formats: the sidecar. err: why not.
+// its end); other formats: the sidecar. A FITS file takes the point tags into its REGION table (WriteFitsTags), the
+// rest going to the sidecar (only when there is some, or a sidecar already). err: why not.
 bool WriteXmp(const std::wstring& path, const Xmp& xmp, std::string& err);
 // A JPEG, PNG or WebP file in memory (as an encoder made it) with xmp as its XMP, in place of what it had; null:
 // without XMP. false (err) when it is none of those formats.
