@@ -7,7 +7,7 @@
 #include <zstd.h>
 
 #include <algorithm>
-#include <atomic>
+#include <cstring>
 #include <vector>
 
 namespace deneb {
@@ -64,44 +64,106 @@ bool GunzipSequential(const uint8_t* data, size_t size, Buffer& out, std::string
 bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int* members)
 {
     if (size < 18) { err = "gzip: file too small"; return false; }
-    // Candidate member starts: "1F 8B 08" with reserved flag bits clear. Every real member start matches;
-    // a match inside compressed data is a false positive that the verification below rejects.
-    std::vector<size_t> starts{0};
+    // Candidate member starts: "1F 8B 08" with the reserved flag bits clear. Every member starts so, and so does
+    // compressed data now and then (once in 2^27 bytes: about a quarter of 40 MB files). A candidate whose whole
+    // 10-byte header repeats the first member's is taken as a member: Luciora's nvCOMP writes 1F 8B 08 00 00000000
+    // 00 FF before each one, and a false start repeats that with odds of 2^-56 more. The other candidates are tried
+    // only inside a segment that fails (a member from another writer), all of them when no header repeats.
+    struct Candidate { size_t at; bool repeated, tried; };
+    std::vector<Candidate> cand{{0, true, true}};
     for (const uint8_t* p = data + 18; p + 10 <= data + size;) {
         p = static_cast<const uint8_t*>(std::memchr(p, 0x1F, size_t(data + size - p) - 9));
         if (!p) break;
-        if (p[1] == 0x8B && p[2] == 0x08 && (p[3] & 0xE0) == 0) starts.push_back(size_t(p - data));
+        if (p[1] == 0x8B && p[2] == 0x08 && (p[3] & 0xE0) == 0)
+            cand.push_back({size_t(p - data), std::memcmp(p, data, 10) == 0, false});
         ++p;
     }
-    // Plan: segment i = [starts[i], starts[i+1]) holds one member whose ISIZE is the 4 bytes before the end.
-    const size_t n = starts.size();
-    std::vector<size_t> outOff(n + 1, 0);
-    bool plausible = true;
-    for (size_t i = 0; i < n; ++i) {
-        size_t end = i + 1 < n ? starts[i + 1] : size;
-        if (end - starts[i] < 18) { plausible = false; break; }
-        uint32_t isize = ReadLE32(data + end - 4);
-        outOff[i + 1] = outOff[i] + isize;
-    }
-    if (plausible && outOff[n] > (size_t(1) << 34)) plausible = false;
-    if (!plausible) return GunzipSequential(data, size, out, err, 0, members);
+    const bool anyRepeated = std::any_of(cand.begin() + 1, cand.end(), [](const Candidate& c) { return c.repeated; });
+    std::vector<size_t> plan;  // indices into cand, in file order
+    for (size_t k = 0; k < cand.size(); ++k)
+        if (cand[k].repeated || !anyRepeated) {
+            cand[k].tried = true;
+            plan.push_back(k);
+        }
 
-    Buffer buf(outOff[n]);
-    std::atomic<bool> ok{true};
-    auto decodeSegment = [&](size_t i) {
-        if (!ok.load(std::memory_order_relaxed)) return;
-        size_t end = i + 1 < n ? starts[i + 1] : size;
-        size_t inUsed = 0, outUsed = 0;
-        libdeflate_result r = libdeflate_gzip_decompress_ex(ThreadInflater(), data + starts[i], end - starts[i],
-            buf.data() + outOff[i], outOff[i + 1] - outOff[i], &inUsed, &outUsed);
-        if (r != LIBDEFLATE_SUCCESS || inUsed != end - starts[i] || outUsed != outOff[i + 1] - outOff[i]) ok = false;
-    };
-    if (n == 1) decodeSegment(0);
-    else ParallelFor(n, decodeSegment);
-    if (!ok) return GunzipSequential(data, size, out, err, outOff[n], members);
-    out = std::move(buf);
-    if (members) *members = int(n);
-    return true;
+    // Each round inflates segment i = [start i, start i+1) as one member, checked whole: its deflate stream ends
+    // there and its CRC32 and ISIZE match. A segment the last round inflated whole is copied, not inflated again.
+    Buffer prev;
+    std::vector<size_t> prevAt, prevEnd, prevOff;  // the last round's segments that inflated whole
+    for (int round = 0; round < 6; ++round) {
+        const size_t n = plan.size();
+        auto at = [&](size_t i) { return cand[plan[i]].at; };
+        auto end = [&](size_t i) { return i + 1 < n ? at(i + 1) : size; };
+        std::vector<uint8_t> failed(n, 0);
+        std::vector<size_t> outOff(n + 1, 0);
+        for (size_t i = 0; i < n; ++i) {
+            // ISIZE, the member's output size, is its last 4 bytes. Deflate cannot pass 1032:1, so a larger one
+            // (the bytes before a false start) fails the segment without inflating it.
+            const size_t in = end(i) - at(i);
+            const size_t isize = in < 18 ? 0 : ReadLE32(data + end(i) - 4);
+            if (in < 18 || isize > in * 1032 + 1024) failed[i] = 1;
+            outOff[i + 1] = outOff[i] + (failed[i] ? 0 : isize);
+        }
+        if (outOff[n] > (size_t(1) << 34)) break;
+        Buffer buf(outOff[n]);
+        auto inflateSegment = [&](size_t i) {
+            if (failed[i]) return;
+            const size_t want = outOff[i + 1] - outOff[i];
+            const size_t j = size_t(std::lower_bound(prevAt.begin(), prevAt.end(), at(i)) - prevAt.begin());
+            if (j < prevAt.size() && prevAt[j] == at(i) && prevEnd[j] == end(i)) {
+                std::memcpy(buf.data() + outOff[i], prev.data() + prevOff[j], want);
+                return;
+            }
+            size_t inUsed = 0, outUsed = 0;
+            const libdeflate_result r = libdeflate_gzip_decompress_ex(ThreadInflater(), data + at(i), end(i) - at(i),
+                buf.data() + outOff[i], want, &inUsed, &outUsed);
+            if (r != LIBDEFLATE_SUCCESS || inUsed != end(i) - at(i) || outUsed != want) failed[i] = 1;
+        };
+        if (n == 1) inflateSegment(0);
+        else ParallelFor(n, inflateSegment);
+        if (std::find(failed.begin(), failed.end(), uint8_t(1)) == failed.end()) {
+            out = std::move(buf);
+            if (members) *members = int(n);
+            return true;
+        }
+        // The next plan. A false start fails the segment it begins and the one before it: it is dropped, a repeated
+        // header only when nothing else changes (stored, uncompressed data holding a copy of one). A failed segment
+        // may hold a member from another writer: the candidates inside it not yet tried are added. Nothing to change
+        // (a corrupt member, bytes after the last one): inflated in order instead.
+        std::vector<size_t> next;
+        bool changed = false;
+        for (int pass = 0; pass < 2 && !changed; ++pass) {
+            next.clear();
+            for (size_t i = 0; i < n; ++i) {
+                if (i > 0 && failed[i] && failed[i - 1] && (pass == 1 || !cand[plan[i]].repeated)) {
+                    changed = true;
+                    continue;
+                }
+                next.push_back(plan[i]);
+                if (failed[i])
+                    for (size_t k = plan[i] + 1; k < cand.size() && cand[k].at < end(i); ++k)
+                        if (!cand[k].tried) {
+                            cand[k].tried = true;
+                            next.push_back(k);
+                            changed = true;
+                        }
+            }
+        }
+        if (!changed) break;
+        std::sort(next.begin(), next.end());
+        prevAt.clear();
+        prevEnd.clear();
+        prevOff.clear();
+        for (size_t i = 0; i < n; ++i)
+            if (!failed[i]) {
+                prevAt.push_back(at(i));
+                prevEnd.push_back(end(i));
+                prevOff.push_back(outOff[i]);
+            }
+        prev = std::move(buf);
+        plan = std::move(next);
+    }
+    return GunzipSequential(data, size, out, err, 0, members);
 }
 
 bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out)
