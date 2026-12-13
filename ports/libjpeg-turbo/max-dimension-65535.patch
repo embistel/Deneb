@@ -1,0 +1,12 @@
+diff --git a/src/jmorecfg.h b/src/jmorecfg.h
+--- a/src/jmorecfg.h
++++ b/src/jmorecfg.h
+@@ -155,7 +155,7 @@
+ 
+ typedef unsigned int JDIMENSION;
+ 
+-#define JPEG_MAX_DIMENSION  65500L  /* a tad under 64K to prevent overflows */
++#define JPEG_MAX_DIMENSION  65535L  /* the JPEG limit (SOF fields are 16-bit); Deneb opens 65535 px images */
+ 
+ 
+ /* These macros are used in all function definitions and extern declarations.

@@ -85,6 +85,13 @@ bool IsJpeg2000Name(const std::wstring& name)
            ext == L"jpx" || ext == L"jpf";
 }
 
+bool IsGpuDecodeName(const std::wstring& name)
+{
+    if (IsJpeg2000Name(name)) return true;
+    const std::wstring ext = ExtensionOf(ToLower(name));
+    return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif";
+}
+
 bool IsSupportedFileName(const std::wstring& name)
 {
     std::wstring ext = ExtensionOf(name);
@@ -191,7 +198,16 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
         break;
     case FileFormat::JXL: tryDecoder(DecodeJxl); break;
     case FileFormat::PNG: tryDecoder(DecodePng); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
-    case FileFormat::JPEG: tryDecoder(DecodeJpeg); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::JPEG: {
+        // Why the GPU did not decode it, for the info panel (not an error: the CPU's, if any, is the one to tell).
+        // Sent to the CPU by the caller: only what the file itself says (the caller adds its own reason).
+        std::string why;
+        if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait);
+        else if (opt.wantWhy) why = JpegGpuWhyNot(data, size);
+        tryDecoder(DecodeJpeg); tryDecoder(DecodeStb); tryDecoder(DecodeWic);
+        if (ok && img->decoder.rfind("nvJPEG", 0) != 0) img->decoderWhy = why;
+        break;
+    }
     case FileFormat::JPEGLS: tryDecoder(DecodeJpegLS); break;
     case FileFormat::BMP: tryDecoder(DecodeBmp); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::TIFF:

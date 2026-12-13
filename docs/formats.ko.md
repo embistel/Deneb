@@ -12,7 +12,7 @@
 | AVIF | `.avif` `.avifs` | libavif + dav1d |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
 | WebP | `.webp` | libwebp |
-| JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩) |
+| JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩, 한 변 65535 px까지: libjpeg와 Windows는 65500까지). VRAM에 들어가는 8 MP 이상(프로그레시브는 1 MP 이상) 8-bit 사진은 nvJPEG(GPU), 단 재시작 마커가 있는 베이스라인 JPEG는 CPU가 더 빨라 제외 |
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG | `.png` | libspng (16-bit, sBIT), APNG 프레임 합성은 자체 구현 |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩, 다중 페이지 파일의 모든 페이지) |

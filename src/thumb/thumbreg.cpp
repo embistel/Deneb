@@ -3,6 +3,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 
+#include <algorithm>
 #include <vector>
 
 #pragma comment(lib, "shlwapi.lib")
@@ -20,8 +21,13 @@ const wchar_t* kExtensions[] = {
     L"jph", L"jhc", L"j2c", L"j2k", L"jpc", L"jp2", L"jpx", L"jpf", L"jxl", L"qoi", L"exr", L"hdr", L"pic", L"pfm",
     L"pgm", L"ppm", L"pbm", L"pnm", L"pam", L"jls", L"tga", L"psd", L"svg", L"svgz", L"fit", L"fits", L"fts", L"gz",
 };
+// JPEG: Deneb takes these over from the handler Explorer has for them (Windows' own), recorded as their delegate
+// (kDelegateKey), and passes each file on to it: Deneb makes a JPEG's thumbnail only when the delegate cannot, as for
+// 65501..65535 px a side (libjpeg's limit, Windows' with it), 12-bit or lossless JPEG.
+const wchar_t* kWrapped[] = {L"jpg", L"jpeg", L"jpe", L"jfif"};
+const wchar_t* kDelegateKey = L"Software\\Deneb\\ThumbnailDelegate";
 // Deneb made these in 1.5.15 (to draw a badge in): Windows' own again, the badge now an overlay.
-const wchar_t* kRetired[] = {L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"webp", L"tif", L"tiff"};
+const wchar_t* kRetired[] = {L"png", L"webp", L"tif", L"tiff"};
 // The badge's icon overlays: their class and their name among Explorer's overlay identifiers.
 struct OverlayReg {
     const wchar_t* clsid;
@@ -117,8 +123,29 @@ void RemoveExtension(const std::wstring& ext)
         if (!previous.empty()) SetValue(HKEY_CURRENT_USER, key + L"\\" + kThumbShellEx, nullptr, previous);
     }
     DeleteValue(HKEY_CURRENT_USER, kPreviousKey, dotExt.c_str());
+    DeleteValue(HKEY_CURRENT_USER, kDelegateKey, dotExt.c_str());
     if (GetValue(HKEY_CURRENT_USER, key, L"PerceivedType") == L"image" && ext != L"gz")
         DeleteValue(HKEY_CURRENT_USER, key, L"PerceivedType");
+}
+
+// Takes a JPEG extension over (kWrapped): Deneb's registration of it taken off first (1.5.15's, or an earlier one of
+// this kind), the handler Explorer then resolves is recorded as the delegate, and Deneb's handler goes in at the
+// extension's own key. Kept when a handler above that key (the default app's ProgID) would still win.
+Outcome WrapExtension(const std::wstring& ext)
+{
+    RemoveExtension(ext);
+    const std::wstring key = L"Software\\Classes\\." + ext;
+    const std::wstring dotExt = L"." + ext;
+    const std::wstring effective = EffectiveHandler(ext);
+    const std::wstring mine = GetValue(HKEY_CURRENT_USER, key + L"\\" + kThumbShellEx);
+    if (!mine.empty()) SetValue(HKEY_CURRENT_USER, kPreviousKey, dotExt.c_str(), mine);
+    if (!effective.empty() && !IsOurs(effective) && !SetValue(HKEY_CURRENT_USER, kDelegateKey, dotExt.c_str(), effective)) return Outcome::Failed;
+    if (!SetValue(HKEY_CURRENT_USER, key + L"\\" + kThumbShellEx, nullptr, kClsidText)) return Outcome::Failed;
+    if (!IsOurs(EffectiveHandler(ext))) {
+        RemoveExtension(ext);
+        return Outcome::Kept;
+    }
+    return Outcome::Registered;
 }
 
 // The overlays' classes, per user as the thumbnail provider's: for deneb-cli and other programs' file dialogs.
@@ -215,7 +242,14 @@ bool RegisterThumbnailProvider(const std::wstring& dllPath, std::wstring& report
               SetValue(HKEY_CURRENT_USER, Clsid() + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
     for (const wchar_t* e : kRetired) RemoveExtension(e);
     ok = RegisterOverlays(dllPath) && ok;
-    std::wstring done, tookOver, kept;
+    std::wstring done, tookOver, kept, wrapped;
+    for (const wchar_t* e : kWrapped) {
+        switch (WrapExtension(e)) {
+        case Outcome::Registered: wrapped += std::wstring(L" .") + e; break;
+        case Outcome::Kept: kept += std::wstring(L" .") + e; break;
+        default: ok = false; break;
+        }
+    }
     for (const wchar_t* e : kExtensions) {
         const std::wstring ext = e;
         switch (RegisterExtension(ext)) {
@@ -227,10 +261,20 @@ bool RegisterThumbnailProvider(const std::wstring& dllPath, std::wstring& report
     }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     report = L"Explorer thumbnails:" + done;
+    if (!wrapped.empty()) report += L"\n(Windows makes the thumbnails, Deneb those Windows cannot, for:" + wrapped + L")";
     if (!tookOver.empty()) report += L"\n(Deneb is the default app, so it now makes the thumbnails for:" + tookOver + L")";
     if (!kept.empty()) report += L"\n(kept another program's thumbnails for:" + kept + L")";
     if (!ExplorerBadgeOn()) report += L"\nExplorer badge (EXIF, point tags): off (Deneb.exe --explorer-badge on)";
     return ok;
+}
+
+std::wstring ThumbnailDelegate(const std::wstring& ext)
+{
+    if (std::none_of(std::begin(kWrapped), std::end(kWrapped), [&](const wchar_t* e) { return _wcsicmp(e, ext.c_str()) == 0; }))
+        return {};
+    std::wstring d = GetValue(HKEY_CURRENT_USER, kDelegateKey, (L"." + ext).c_str());
+    if (d.empty()) d = EffectiveHandler(ext);  // not taken over (deneb-cli dllthumb): the handler Explorer uses
+    return IsOurs(d) ? std::wstring() : d;
 }
 
 bool RefreshThumbnailProvider()
@@ -253,8 +297,10 @@ void UnregisterThumbnailProvider()
 {
     for (const wchar_t* e : kExtensions) RemoveExtension(e);
     for (const wchar_t* e : kRetired) RemoveExtension(e);
+    for (const wchar_t* e : kWrapped) RemoveExtension(e);
     UnregisterOverlays();
     RegDeleteTreeW(HKEY_CURRENT_USER, kPreviousKey);
+    RegDeleteTreeW(HKEY_CURRENT_USER, kDelegateKey);
     RegDeleteTreeW(HKEY_CURRENT_USER, Clsid().c_str());
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }

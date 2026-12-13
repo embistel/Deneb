@@ -19,6 +19,10 @@ struct DecodeOptions {
     // A Bayer CFA frame (FITS): 0 debayered in the file's pattern, -1 kept raw (one channel), 1..4 debayered in
     // that pattern (BayerName) in place of the file's.
     int bayer = 0;
+    // (Last: the fields above are given in order in places.)
+    CpuGpu jpegPath = CpuGpu::Auto;          // JPEG: nvJPEG (when CUDA is up and it fits) vs libjpeg-turbo's strips
+    bool gpuWait = true;                     // a GPU decoder busy with another file is waited for a moment (false: not)
+    bool wantWhy = false;                    // a JPEG sent to the CPU: Image::decoderWhy from its headers all the same
 };
 
 enum class FileFormat : uint8_t {
@@ -46,11 +50,23 @@ bool IsSupportedFileName(const std::wstring& name);
 const wchar_t* const* SupportedExtensions();
 // True for JPEG 2000 family extensions (used to warm up the GPU decoder early).
 bool IsJpeg2000Name(const std::wstring& name);
+// True for the files a GPU decoder takes: JPEG 2000 and JPEG (CUDA is started for a folder that holds them).
+bool IsGpuDecodeName(const std::wstring& name);
 
 // ---- per-format decoders (codec/*.cpp). Return false + err on failure.
 bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
 bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Image& out, std::string& err);
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
+// The same decode on the GPU (nvJPEG) for an 8-bit lossy gray or YCbCr JPEG where the GPU is faster (baseline from
+// 8 MP without restart markers, progressive from 1 MP), when CUDA is up and the decode fits the GPU's free memory.
+// False leaves it to DecodeJpeg, with err saying why (empty when there is no GPU to decode on). wait: as
+// DecodeOptions::gpuWait.
+bool DecodeJpegGpu(const uint8_t* data, size_t size, Image& out, std::string& err, bool wait);
+// Why a JPEG is not one for the GPU, from its headers ("under 8 MP, as fast on the CPU"; memory: also when its decode
+// would not fit the GPU's free memory now); empty when it is.
+std::string JpegGpuWhyNot(const uint8_t* data, size_t size, bool memory = false);
+// Once CUDA is up: a small JPEG decoded on the GPU, so the first photo does not wait for nvJPEG's start.
+void WarmUpJpegGpu();
 // Progressive JPEGs of 4 MP and more: a 1/8-scale preview from the DC scans (a small part of the file).
 bool WantsJpegPreview(const uint8_t* data, size_t size);
 bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err);

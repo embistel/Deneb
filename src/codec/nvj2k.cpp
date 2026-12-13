@@ -94,6 +94,9 @@ void InitThread()
     // Watch the GPU's load from now on: while other programs keep it busy, decodes may go to the CPU.
     char bus[32] = {};
     gpuload::Start(cudaDeviceGetPCIBusId(bus, int(sizeof(bus)), 0) == cudaSuccess ? bus : nullptr);
+    // nvJPEG on the same context, made here (its kernels loaded, its first buffers in place: about 15 ms) rather
+    // than in the first photo's decode.
+    WarmUpJpegGpu();
 }
 
 bool Reserve(void*& p, size_t& cap, size_t need, bool pinned)
@@ -198,6 +201,11 @@ bool Compiled()
 void StartInit()
 {
 #ifdef DENEB_WITH_NVJPEG2K
+    // No NVIDIA driver (an Intel or AMD GPU alone): nothing to load or try, for every JPEG folder opened.
+    if (!Expected()) {
+        if (GetState() == State::NotStarted) SetState(State::Unavailable, "no NVIDIA driver / nvjpeg2k_0.dll");
+        return;
+    }
     {
         std::lock_guard lk(g_stateMutex);
         if (g_state != State::NotStarted) return;

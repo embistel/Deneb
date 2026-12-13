@@ -12,7 +12,7 @@
 | AVIF | `.avif` `.avifs` | libavif + dav1d |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
 | WebP | `.webp` | libwebp |
-| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips) |
+| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips; up to 65535 px a side, where libjpeg and Windows stop at 65500); nvJPEG (GPU) for 8-bit photos from 8 MP, progressive from 1 MP, that fit in video memory, except baseline ones with restart markers (faster on the CPU) |
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG | `.png` | libspng (16-bit, sBIT); APNG frames composited by Deneb |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel; every page of a multi-page file) |

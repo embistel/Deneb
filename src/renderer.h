@@ -191,6 +191,13 @@ public:
     void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr,
                    const CurveTable* curve = nullptr);
     void Present();
+    // The frame as drawn so far (BeginFrame, DrawImage) kept aside, and put back in a later frame in place of drawing
+    // it again: for frames where only what Direct2D draws over it moves (the browse list), which a gigapixel image's
+    // resampling would otherwise slow to half the display's pace on a GPU idling at its lowest clock. RestoreLayer:
+    // false when there is none of the back buffer's size and format.
+    bool SaveLayer();
+    bool RestoreLayer();
+    void DropLayer() { layer_.Reset(); }
     // Reads the current back buffer (call after drawing, before Present). RGB, top-down. An FP16 (HDR) back buffer
     // is converted to sRGB with SDR white = 255; scRgb (optional) receives its raw linear RGB values.
     bool CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, std::vector<float>* scRgb = nullptr);
@@ -262,6 +269,7 @@ private:
     bool frameWaited_ = false;      // the caller waited on it for the frame about to be drawn (FrameWaited)
     bool frameLate_ = false;        // the last wait ran out: no waiting until the handle is signalled again
     ComPtr<ID3D11RenderTargetView> rtv_;
+    ComPtr<ID3D11Texture2D> layer_;  // SaveLayer's copy
     ComPtr<ID3D11VertexShader> vs_;
     ComPtr<ID3D11PixelShader> ps_;
     // The image shader for files with a brightness / contrast adjustment: image_adjfree_ps.h while the pixels are

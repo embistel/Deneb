@@ -35,6 +35,9 @@ struct CacheEntry {
     bool inFlight = false;
     bool deferred = false;     // too large to prefetch: decoded only once it is the image on screen
     std::atomic<bool> cancel{false};
+    // Decoded and going onto the GPU on the loader's thread: not shown until it is there (Get, GetShowable), else
+    // the window's next frame would wait for the upload (hundreds of ms for a gigapixel image) and stall what moves.
+    std::atomic<bool> uploading{false};
     std::mutex uploadMutex;
     Progress progress;         // while it is decoded: reading, decoding, uploading (LoadProgress)
     double started = 0;        // NowMs() when its decode began

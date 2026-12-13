@@ -7,6 +7,7 @@
 // The strips are front-loaded to balance that skipped work. Output is identical to a one-pass decode.
 // Progressive JPEGs get a quick preview from their first (DC) scans while the full decode runs.
 #include "codec/codec.h"
+#include "codec/nvjpg.h"
 #include "util.h"
 
 #include <cstdio>  // jpeglib.h needs FILE
@@ -164,6 +165,29 @@ bool ParseRestartLayout(const uint8_t* d, size_t n, RestartLayout& L)
     return false;
 }
 
+// Where restart strips can start: every stepIntervals-th restart interval (a multiple of 8 that begins an MCU row),
+// stepRows MCU rows apart; granules of them in the image.
+struct RestartSteps {
+    uint64_t intervals = 1, rows = 1, granules = 0;
+};
+RestartSteps StepsOf(const RestartLayout& L)
+{
+    RestartSteps r;
+    const uint64_t interval = uint64_t(L.interval), perRow = uint64_t(L.mcusPerRow);
+    r.intervals = std::lcm(uint64_t(8), perRow / std::gcd(interval, perRow));
+    r.rows = r.intervals * interval / perRow;
+    r.granules = (uint64_t(L.mcuRows) + r.rows - 1) / r.rows;
+    return r;
+}
+
+// True when DecodeRestartStrips8 can take the file (from its headers: the markers themselves are checked as it
+// decodes).
+bool RestartStripsFit(const uint8_t* d, size_t n)
+{
+    RestartLayout L;
+    return ParseRestartLayout(d, n, L) && RestartThreads() >= 2 && StepsOf(L).granules >= 4;
+}
+
 // Decodes rows [skip, skip + rows) of a strip whose stream is head (the patched headers) followed by
 // d[from..n). False on any error or warning.
 bool DecodeRestartStrip(const std::vector<uint8_t>& head, const uint8_t* d, size_t n, size_t from, int skip, int rows,
@@ -234,12 +258,10 @@ bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int p
     if (!ParseRestartLayout(d, n, L)) return false;
     const int threads = RestartThreads();
     const uint64_t mcus = uint64_t(L.mcusPerRow) * uint64_t(L.mcuRows);
-    const uint64_t interval = uint64_t(L.interval), perRow = uint64_t(L.mcusPerRow);
-    const uint64_t intervals = (mcus + interval - 1) / interval;
+    const uint64_t intervals = (mcus + uint64_t(L.interval) - 1) / uint64_t(L.interval);
     // Strip boundaries: restart intervals that start an MCU row and whose number is a multiple of 8.
-    const uint64_t stepIntervals = std::lcm(uint64_t(8), perRow / std::gcd(interval, perRow));
-    const uint64_t stepRows = stepIntervals * interval / perRow;
-    const uint64_t granules = (uint64_t(L.mcuRows) + stepRows - 1) / stepRows;
+    const RestartSteps steps = StepsOf(L);
+    const uint64_t stepIntervals = steps.intervals, stepRows = steps.rows, granules = steps.granules;
     if (threads < 2 || granules < 4) return false;
 
     // Find the restart markers in chunks: count them all, and keep where every 8th interval starts.
@@ -502,6 +524,84 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
     }
     tj3Destroy(tj);
     return ok;
+}
+
+std::string JpegGpuWhyNot(const uint8_t* data, size_t size, bool memory)
+{
+    // Where the GPU is faster, measured in the viewer (i9-14900HX, RTX 4060 Laptop): a baseline JPEG from 8 MP
+    // (below, the CPU's strips are as quick: 6 MP 17 ms either way; 12 MP 34 ms against 27), a progressive one
+    // from 1 MP (one thread on the CPU: 1 MP 11 ms against 6, 24 MP 273 against 113). Never a baseline JPEG with
+    // restart markers the CPU's restart strips can cut at (cameras write them, and Deneb's own JPEGs have one an
+    // MCU row), given 4 threads: those take 3 to 6 times less on the CPU at every size (12 MP 7 ms against 21,
+    // 100 MP 44 against 176, a 393 MP 4:4:4 121 against 719), and still no more on 4 cores alone (100 MP 164,
+    // 393 MP 448).
+    constexpr uint64_t kLeastBaseline = 8000000, kLeastProgressive = 1000000;
+    tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+    if (!tj) return "no JPEG decoder";
+    std::string why;
+    if (tj3DecompressHeader(tj, data, size) != 0) {
+        why = "its header cannot be read";
+    } else {
+        const int cs = tj3Get(tj, TJPARAM_COLORSPACE);
+        const uint64_t px = uint64_t(tj3Get(tj, TJPARAM_JPEGWIDTH)) * uint64_t(tj3Get(tj, TJPARAM_JPEGHEIGHT));
+        const bool progressive = tj3Get(tj, TJPARAM_PROGRESSIVE) == 1;
+        if (tj3Get(tj, TJPARAM_PRECISION) != 8 || tj3Get(tj, TJPARAM_LOSSLESS) == 1) why = "a 12-bit or lossless JPEG";
+        else if (cs != TJCS_YCbCr && cs != TJCS_GRAY) why = "a CMYK or RGB-coded JPEG";
+        else if (px < (progressive ? kLeastProgressive : kLeastBaseline))
+            why = progressive ? "under 1 MP, as fast on the CPU" : "under 8 MP, as fast on the CPU";
+        else if (!progressive && RestartThreads() >= 4 && RestartStripsFit(data, size))
+            why = "restart markers, faster in strips on the CPU";
+        if (why.empty() && memory) {
+            const uint64_t w = uint64_t(tj3Get(tj, TJPARAM_JPEGWIDTH)), h = uint64_t(tj3Get(tj, TJPARAM_JPEGHEIGHT));
+            const int ss = tj3Get(tj, TJPARAM_SUBSAMP);
+            const bool gray = cs == TJCS_GRAY;
+            uint64_t samples = w * h;
+            if (!gray && ss >= 0 && ss < TJ_NUMSAMP) {  // the chroma planes, by the MCU's size against the 8x8 block
+                const uint64_t sx = uint64_t(tjMCUWidth[ss] / 8), sy = uint64_t(tjMCUHeight[ss] / 8);
+                samples += 2 * ((w + sx - 1) / sx) * ((h + sy - 1) / sy);
+            } else if (!gray) {
+                samples *= 3;
+            }
+            why = nvjpg::MemoryWhyNot(w, h, samples, gray ? 1 : 3);
+        }
+    }
+    tj3Destroy(tj);
+    return why;
+}
+
+bool DecodeJpegGpu(const uint8_t* data, size_t size, Image& out, std::string& err, bool wait)
+{
+    err = JpegGpuWhyNot(data, size, true);
+    if (!err.empty() || !nvjpg::Decode(data, size, out, err, wait)) return false;
+    out.format = "JPEG";
+    out.orientation = ExifOrientation(data, size);
+    ApplyOrientation(out, out.orientation);
+    return true;
+}
+
+void WarmUpJpegGpu()
+{
+    // A 256x256 4:2:0 JPEG, made here: what a camera's photo takes on the GPU, at a sliver of its size.
+    constexpr int kSide = 256;
+    std::vector<uint8_t> rgb(size_t(kSide) * kSide * 3);
+    for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = uint8_t((i * 7) ^ (i >> 9));
+    tjhandle tj = tj3Init(TJINIT_COMPRESS);
+    if (!tj) {
+        nvjpg::MarkWarm();
+        return;
+    }
+    unsigned char* jpeg = nullptr;
+    size_t n = 0;
+    tj3Set(tj, TJPARAM_SUBSAMP, TJSAMP_420);
+    tj3Set(tj, TJPARAM_QUALITY, 90);
+    if (tj3Compress8(tj, rgb.data(), kSide, 0, kSide, TJPF_RGB, &jpeg, &n) == 0) {
+        Image img;
+        std::string err;
+        nvjpg::Decode(jpeg, n, img, err, false);
+    }
+    tj3Free(jpeg);
+    tj3Destroy(tj);
+    nvjpg::MarkWarm();
 }
 
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err)

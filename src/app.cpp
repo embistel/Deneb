@@ -1,10 +1,12 @@
 #include "app.h"
 
+#include "appshared.h"
 #include "clipboard.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
 #include "codec/gpuload.h"
 #include "codec/nvj2k.h"
+#include "codec/nvjpg.h"
 #include "colormap.h"
 #include "dirlist.h"
 #include "gdiview.h"
@@ -38,6 +40,7 @@ constexpr UINT WM_APP_ANIM_FRAME = WM_APP + 5;  // Player: frame ready / first d
 constexpr UINT WM_APP_SAVED = WM_APP + 6;       // a save's thread is done (App::OnSaved)
 constexpr UINT WM_APP_EXIF = WM_APP + 7;        // the EXIF of a file is read (lParam = ExifRead*)
 constexpr UINT WM_APP_XMP = WM_APP + 8;         // a file's XMP could not be written (lParam = XmpFailed*)
+// WM_APP + 9, + 10: App::kMsgThumbs, App::kMsgBatch (browse.cpp); timers 4, 5: App::kTimerBrowse*
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
@@ -98,6 +101,9 @@ constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor
 constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Config > Colour management
 constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // File > Choose external editor
 constexpr UINT IDM_COLORMAP_MORE = 0x1930;     // + 16 * (ColorMap - 3): View > Colour map > Log helix
+// Batch > ... (the folder's images, browse.cpp), Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
+constexpr UINT IDM_BATCH_CONVERT = 0x1940, IDM_BATCH_BAKE = 0x1950, IDM_BATCH_RESIZE = 0x1960, IDM_BATCH_QUICK = 0x1970,
+               IDM_BATCH_CANCEL = 0x1980, IDM_QUICK_COLOR = 0x1990, IDM_CLEAR_XMP_COLOR = 0x19A0;
 // The menu item of colour map m, and the colour map of a menu item (-1: none).
 constexpr UINT ColorMapId(uint32_t m) { return m < 3 ? IDM_COLORMAP + 16 * m : IDM_COLORMAP_MORE + 16 * (m - 3); }
 int ColorMapOfId(UINT id)
@@ -122,14 +128,16 @@ enum : uint32_t {
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL, IDC_TAG_NEXT, IDC_TAG_PREV,
-    IDC_BAYER_NEXT,
+    IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT,
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; const wchar_t* was = L""; };
 const InstanceKey kInstanceKeys[] = {
     {IDC_NEXT, L"Next image", L"PageDown, Right, Space"}, {IDC_PREV, L"Previous image", L"PageUp, Left, Backspace"},
     {IDC_FIRST, L"First image", L"Home"}, {IDC_LAST, L"Last image", L"End"},
-    {IDC_SCROLL_UP, L"Scroll up", L"Up"}, {IDC_SCROLL_DOWN, L"Scroll down", L"Down"},
+    // Up / Down browse the folder (the list at the left): scrolling takes Shift with them.
+    {IDC_BROWSE_PREV, L"Browse: previous image", L"Up"}, {IDC_BROWSE_NEXT, L"Browse: next image", L"Down"},
+    {IDC_SCROLL_UP, L"Scroll up", L"+Up", L"Up"}, {IDC_SCROLL_DOWN, L"Scroll down", L"+Down", L"Down"},
     {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus"},
     {IDC_ZOOM_200, L"Zoom 200%", L"2"}, {IDC_ZOOM_400, L"Zoom 400%", L"3"}, {IDC_ZOOM_800, L"Zoom 800%", L"4"},
     {IDC_ZOOM_1600, L"Zoom 1600%", L"5"}, {IDC_ZOOM_3200, L"Zoom 3200%", L"6"}, {IDC_ZOOM_6400, L"Zoom 6400%", L"7"},
@@ -202,6 +210,14 @@ const wchar_t* kHelp =
     L"PageDown / Right / Space     next image (prefetched)\n"
     L"PageUp / Left / Backspace    previous image\n"
     L"Home / End                   first / last image\n"
+    L"Up / Down                    browse list: the folder's thumbnails over the image, the current one in\n"
+    L"                             the middle, on screen once it is read; Enter opens it, Esc goes back;\n"
+    L"                             Left / Right sort (name, date, size); held: faster; where it stops, opened\n"
+    L"                             0.5 s after its image is up (any other key first: the list stays);\n"
+    L"                             rating, Delete, F7 / F8, colour edits act on the highlighted file\n"
+    L"                             (a colour edit goes into its XMP as the highlight moves on)\n"
+    L"R (in the browse list)       clear the colour edit kept in the file's XMP\n"
+    L"E                            quick colour apply: the whole-image colour edit last made\n"
     L"Wheel                        zoom at cursor (step: Alt+Space > Config)\n"
     L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
     L"Middle click                 100% / back to fit\n"
@@ -253,6 +269,7 @@ const wchar_t* kHelp =
     L"                             Delete removes it, double-click: its label; the list jumps to one (XMP)\n"
     L"F3 / Shift+F3                next / previous point tag (centred, at 100% or more)\n"
     L"Shift+D                      show / hide the point tags (D shows them anyway)\n"
+    L"Alt+Space > Batch            the folder: convert, XMP colour into pixels, resize, quick colour\n"
     L"Ctrl+O / drop file           open        F5  reload      Q  open in external editor\n"
     L"F2                           rename the file (never over another one)\n"
     L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
@@ -260,7 +277,7 @@ const wchar_t* kHelp =
     L"Delete                       move the file to the Recycle Bin\n"
     L"I / Tab                      info panel (the photo's EXIF too) / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
-    L"Esc                          close panel > clear ROI > exit full screen > quit\n"
+    L"Esc                          close panel > clear ROI > stop a batch > exit full screen > quit\n"
     L"Alt+Space                    window menu: File, View, Adjust, Measure, Config, About\n"
     L"F1                           this help";
 
@@ -437,6 +454,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // (a drag: where the mouse is by then) and nothing waits in a queue behind another frame. WM_PAINT is not asked
     // for meanwhile; the window stays invalid, so the WM_PAINT of anyone else's message loop (a menu, a dialog, the
     // window being moved) draws it at once.
+    // The window's thread above the decoders' (ABOVE_NORMAL, every core but one): a frame takes it a few ms, and
+    // without this a gigapixel decode beside it halves the frame rate of whatever moves (a pan, the browse list).
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     MSG msg;
     for (;;) {
         // A frame is also owed when the window is invalid, not only when WM_PAINT was retrieved to say so:
@@ -471,7 +491,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         DispatchMessageW(&msg);
         loopPaint_ = false;
     }
-    // Instant exit: no teardown of caches, threads, CUDA.
+    // Instant exit: no teardown of caches, threads, CUDA. What XMP is still to be written is, first.
+    if (xmpWriter_) xmpWriter_->Wait();
     TerminateProcess(GetCurrentProcess(), 0);
     return 0;
 }
@@ -517,7 +538,7 @@ void App::OnDeviceReady(bool ok)
     Render();
     Log("GPU display active at %.1f ms", MsSinceProcessStart());
     // CUDA only now: it would otherwise contend with the D3D driver start-up.
-    WarmUpJpeg2000();
+    WarmUpGpuDecode();
     if (animated) StartAnimation();
 }
 
@@ -572,12 +593,13 @@ void App::SizeSurface(int w, int h)
     SetWindowPos(surface_, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW | SWP_NOSENDCHANGING);
 }
 
-void App::WarmUpJpeg2000()
+// CUDA (nvJPEG2000, and nvJPEG on it) started for a folder with files a GPU decoder takes: JPEG 2000 or JPEG.
+void App::WarmUpGpuDecode()
 {
     if (!settings_.gpuDecode) return;  // GPU decode off: CUDA never starts (no context, no GPU memory)
-    if (!currentPath_.empty() && IsJpeg2000Name(currentPath_)) { nvj2k::StartInit(); return; }
+    if (!currentPath_.empty() && IsGpuDecodeName(currentPath_)) { nvj2k::StartInit(); return; }
     for (const auto& f : files_)
-        if (IsJpeg2000Name(f)) { nvj2k::StartInit(); return; }
+        if (IsGpuDecodeName(f)) { nvj2k::StartInit(); return; }
 }
 
 void App::GdiPaint()
@@ -675,7 +697,7 @@ void App::OpenPath(const std::wstring& path)
     wchar_t full[MAX_PATH * 4];
     DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr);
     const std::wstring p = n ? std::wstring(full, n) : path;
-    if (swapReady_ && settings_.gpuDecode && IsJpeg2000Name(p)) nvj2k::StartInit();
+    if (swapReady_ && settings_.gpuDecode && IsGpuDecodeName(p)) nvj2k::StartInit();
     StopAnimation();
     ResetPages();
     files_ = {p};
@@ -800,8 +822,10 @@ void App::WaitXmp(const std::wstring& file)
 
 void App::SetRating(int stars)
 {
-    if (!image_ || currentPath_.empty() || !XmpEditable()) return;
-    const std::wstring file = ShownFile();
+    if (currentPath_.empty() || (!image_ && !browse_.on)) return;
+    // The browse list up: the highlighted file, whether its image is up yet or not.
+    const std::wstring file = browse_.on ? currentPath_ : ShownFile();
+    if (!XmpWritable(file)) return;
     FileXmp& fx = XmpFor(file);
     stars = std::clamp(stars, -1, 5);
     if (fx.rating != stars) {
@@ -826,11 +850,7 @@ int App::StarAt(int x, int y) const
 
 bool App::XmpEditable()
 {
-    if (!save_ || currentPath_.empty()) return true;
-    const std::wstring file = ShownFile();
-    if (_wcsicmp(save_->path.c_str(), file.c_str()) && _wcsicmp(save_->from.c_str(), file.c_str())) return true;
-    Toast(L"Not changed: the file is being written. Try again when it is done", 2000);
-    return false;
+    return currentPath_.empty() || XmpWritable(ShownFile());
 }
 
 std::shared_ptr<const Xmp> App::SourceXmp() const
@@ -850,7 +870,7 @@ void App::OnLoaded()
 {
     if (currentPath_.empty()) return;
     EntryPtr e = loader_.GetShowable(CurrentSource());
-    if (e && e->done) {
+    if (e && e->done && !e->uploading) {
         if (e != shown_ || shownIsPreview_) {
             if (navStartMs_ > 0) Log("  [%d] shown %.0f ms after the key (decode miss)", index_ + 1, NowMs() - navStartMs_);
             ShowEntry(e);
@@ -924,9 +944,10 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     if (!preview && img) pageCount_ = img->pageCount;  // a page that cannot be read keeps the count (the others can)
     if (pagePlaying_) SetTimer(hwnd_, TIMER_PAGE, kPageMs, nullptr);  // the next page once this one has been up a while
     UpdateTitle();
+    if (browse_.on && !preview) BrowseShown(e);
 }
 
-void App::Navigate(int target)
+void App::Navigate(int target, bool request)
 {
     if (files_.empty()) return;
     const int n = int(files_.size());
@@ -943,11 +964,15 @@ void App::Navigate(int target)
     EntryPtr cached = loader_.Get(currentPath_);
     Log("navigate -> [%d] %s (%s)", index_ + 1, WideToUtf8(FileNameOf(currentPath_)).c_str(), cached ? "cached, shown instantly" : "not ready, decoding");
     navStartMs_ = NowMs();
+    bool shown = true;
     if (cached) ShowEntry(cached);
     else if (EntryPtr pe = loader_.GetShowable(currentPath_)) ShowEntry(pe, true);
-    RequestAround();
+    else shown = false;
+    if (request) RequestAround();
     UpdateTitle();
-    Invalidate();
+    // Not read yet: the image on screen stays as it is drawn (only the HUD has news) until OnLoaded shows it.
+    if (shown) Invalidate();
+    else InvalidateOverlay();
 }
 
 void App::RequestAround()
@@ -1717,7 +1742,7 @@ void App::SetColorBar(bool on)
 // at most 480 px high; its ends' values are written above and below it. False: not shown.
 bool App::ColorBarRect(D2D1_RECT_F& bar) const
 {
-    if (!colorBar_ || !GrayView() || clientW_ <= 0 || clientH_ <= 0) return false;
+    if (!colorBar_ || browse_.on || !GrayView() || clientW_ <= 0 || clientH_ <= 0) return false;  // (the list's place)
     const float s = DpiScale(), label = std::round(22 * s), margin = std::round(10 * s), least = 64 * s;
     const float bottom = std::round(float(clientH_) - margin - label - (showStatus_ ? hud_.StatusBarHeight() : 0.0f));
     float top = margin + label;
@@ -1862,7 +1887,7 @@ ImagePtr App::SelectionImage() const
 
 void App::CopySelection()
 {
-    ImagePtr img = SelectionImage();
+    ImagePtr img = PixelsForOutput(SelectionImage());
     if (!img) return;
     std::string err;
     if (!(img = OutputImage(img, err))) { Toast(L"Copy failed: " + W(err), 3000); return; }
@@ -1966,6 +1991,8 @@ void App::KeepAdjustInXmp()
     fx.xmp.SetAdjustment(set);
     fx.Refresh();
     StoreXmp(file);
+    if (browse_.on && browse_.snapValid && !_wcsicmp(browse_.snapPath.c_str(), ShownPath().c_str()))
+        browse_.snap = fa ? fa->set : AdjustSet{};  // kept now: nothing left for the list to keep
     Toast(set.Empty() ? L"Adjustment removed from the XMP of " + FileNameOf(file)
                       : L"Adjustment kept in the XMP of " + FileNameOf(file) + L"  \u00B7  the pixels unchanged", 2200);
     Invalidate();
@@ -2004,6 +2031,75 @@ ImagePtr App::AdjustedImage(const ImagePtr& raw, std::string& err)
 
 // What Save and Copy write out: the pixels of raw as displayed, brightness / contrast included (raw itself
 // when there are none). Nullptr with err.
+ImagePtr App::PixelsForOutput(const ImagePtr& raw)
+{
+    // nvJPEG's pixels differ from libjpeg-turbo's by a level or two here and there (its IDCT and chroma upsampling),
+    // and which of the two decoded the image on screen depends on the moment (the file Deneb opened with, a GPU busy
+    // with another file). Pixels written out are libjpeg-turbo's, as Batch writes them: one file saves the same
+    // whatever showed it. The image on screen becomes that decode, cropped as it was, and stays it (a second save
+    // decodes nothing). When the file cannot be decoded so again (gone, changed since): raw as it is, logged.
+    const ImagePtr full = original_ ? original_ : image_;
+    if (!raw || !full || full->decoder != "nvJPEG (GPU)" || (raw != image_ && !hasRoi_)) return raw;
+    const double t0 = NowMs();
+    const std::wstring file = ShownFile();
+    std::string err;
+    Buffer data;
+    ImagePtr cpu;
+    if (ReadWholeFile(file, data, err)) {
+        DecodeOptions opt;
+        opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+        cpu = DecodeMemory(data.data(), data.size(), FileNameOf(file), err, opt);
+    }
+    if (cpu && (cpu->width != full->width || cpu->height != full->height || cpu->channels != full->channels ||
+                cpu->type != full->type || cpu->decoder.rfind("libjpeg-turbo", 0) != 0)) {
+        err = "the file is not what was shown (changed since?)";
+        cpu.reset();
+    }
+    // What the loader read with it: XMP, ICC profile.
+    if (cpu) {
+        cpu->xmp = full->xmp;
+        cpu->xmpRead = full->xmpRead;
+        cpu->xmpSidecar = full->xmpSidecar;
+        cpu->icc.Resize(full->icc.size());
+        if (!full->icc.empty()) std::memcpy(cpu->icc.data(), full->icc.data(), full->icc.size());
+        cpu->readMs = full->readMs;
+        cpu->fileBytes = full->fileBytes;
+        cpu->decoderWhy = "decoded again on the CPU for a save, to write libjpeg-turbo's pixels";
+    }
+    ImagePtr crop;
+    if (cpu && original_) {
+        crop = CropImage(*cpu, uint32_t(cropX_), uint32_t(cropY_), image_->width, image_->height);
+        if (crop->width != image_->width || crop->height != image_->height) {
+            err = "the crop does not fit the file";
+            cpu.reset();
+        } else {
+            crop->details = image_->details;
+            crop->statsValid = false;
+        }
+    }
+    GpuImagePtr cpuGpu, cropGpu;
+    if (cpu && swapReady_ && (!(cpuGpu = renderer_.Upload(*cpu, err)) || (crop && !(cropGpu = renderer_.Upload(*crop, err)))))
+        cpu.reset();
+    if (!cpu) {
+        Log("save: %s not decoded again on the CPU (%s): nvJPEG's pixels written", WideToUtf8(FileNameOf(file)).c_str(), err.c_str());
+        return raw;
+    }
+    const bool whole = raw == image_;
+    if (original_) {
+        original_ = cpu;
+        originalGpu_ = cpuGpu;
+        image_ = crop;
+        gpu_ = cropGpu;
+    } else {
+        image_ = cpu;
+        gpu_ = cpuGpu;
+    }
+    Log("save: %s decoded again on the CPU in %.1f ms (libjpeg-turbo's pixels written, not nvJPEG's)", WideToUtf8(FileNameOf(file)).c_str(),
+        NowMs() - t0);
+    Invalidate();
+    return whole ? image_ : SelectionImage();
+}
+
 ImagePtr App::OutputImage(const ImagePtr& raw, std::string& err)
 {
     ImagePtr out = AdjustedImage(raw, err);
@@ -2086,9 +2182,10 @@ ImagePtr Resized(ImagePtr img, uint32_t w, uint32_t h, uint32_t cx, uint32_t cy,
 // What is written follows the name's extension; with none Deneb writes (or none at all), the type chosen in Save as.
 // A JPEG name is the lossless crop of a JPEG file when that type was chosen, or with no type (Save, a shot) when the
 // crop can be made: nothing adjusted or resized. Else it is JPEG, encoded again: never PNG / TIFF data under a .jpg.
-bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err, OutputSize size,
+bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& given, SaveJob& job, std::string& err, OutputSize size,
                         const SaveOptions& opt)
 {
+    ImagePtr raw = given;  // libjpeg-turbo's pixels in place of nvJPEG's, below, when pixels are written
     if (MultiPage() && _wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
         err = Format("this file has %u pages, and saving over it would keep only this one: save it under another name", pageCount_);
         return false;
@@ -2124,6 +2221,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         kind = kTypeJpeg;  // a name of its own (.jfi): the crop is for .jpg names only
     }
     const bool jpeg = kind == kTypeJpegCrop;
+    if (!jpeg) raw = PixelsForOutput(raw);  // a lossless crop cuts the file's own blocks: no pixels to write
     const bool tiff = kind == kTypeTiff, jph = kind == kTypeJph, lossy = kind == kTypeJpeg || kind == kTypeWebp;
     // A turn kept in the orientation tag (JPH has none): the pixels go in not turned, and the tag says how to show
     // them, as it would have on screen. (A JPEG's own blocks always keep it there.)
@@ -2535,9 +2633,10 @@ void App::TaskbarProgress(int state, double at)
 
 bool App::JpegCropPossible() const
 {
-    // DecodeJpeg's own image (stb / WIC fallbacks may treat EXIF orientation otherwise), lossy: it has DCT blocks.
+    // DecodeJpeg's own image, or nvJPEG's (the same pixels, EXIF orientation applied the same way; stb / WIC
+    // fallbacks may treat it otherwise), lossy: it has DCT blocks. The crop is cut from the file, not the pixels.
     const Image* src = original_ ? original_.get() : image_.get();
-    return src && !src->IsPreview() && src->decoder.rfind("libjpeg-turbo", 0) == 0 &&
+    return src && !src->IsPreview() && (src->decoder.rfind("libjpeg-turbo", 0) == 0 || src->decoder == "nvJPEG (GPU)") &&
            src->format.rfind("JPEG", 0) == 0 && src->format.find("lossless") == std::string::npos;
 }
 
@@ -5111,7 +5210,7 @@ const Curve* App::ShownCurves() const
 
 bool App::BeginToolEdit()
 {
-    if (!image_ || Preview() || ShownPath().empty() || !savedOver_.empty()) return false;
+    if (!image_ || Preview() || ShownPath().empty() || !savedOver_.empty() || !BrowseEditable()) return false;
     const std::wstring key = ToLower(ShownPath());
     FileAdjust& fa = adjusts_[key];
     const AdjustSet before = fa.set;
@@ -5372,6 +5471,7 @@ void App::ToolRelease(bool cancel)
         } else {
             it->second.history.Record(adjustBefore_, set);
             cropWasLast_ = false;
+            NoteColourEdit(adjustBefore_, set);
         }
         if (tool_ != Tool::Curve && LogEnabled())
             Log("adjust press: %s -> %s", WideToUtf8(AdjustText(adjustStart_)).c_str(), WideToUtf8(AdjustText(now)).c_str());
@@ -5433,7 +5533,9 @@ Curve* App::TargetCurves()
 
 void App::AutoColor()
 {
-    if (toolDrag_ || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty()) return;
+    if (toolDrag_ || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty() ||
+        !BrowseEditable())
+        return;
     const std::wstring key = ToLower(ShownPath());
     FileAdjust& fa = adjusts_[key];
     AdjustSet& set = fa.set;
@@ -5474,6 +5576,7 @@ void App::AutoColor()
     std::copy(curves, curves + kCurveCount, dst);
     fa.history.Record(before, set);
     cropWasLast_ = false;
+    NoteColourEdit(before, set);
     Toast(what, 1200);
     Invalidate();
 }
@@ -6132,20 +6235,26 @@ void App::DrawRegionStats()
 // Ctrl+Z: the last adjustment, or the crop when it was the last thing done (or no adjustment can be undone).
 void App::UndoAdjust()
 {
+    if (!BrowseEditable()) return;
     FileAdjust* fa = AdjustOf(ShownPath());
     const bool hasStep = fa && fa->history.CanUndo();
     if (original_ && (cropWasLast_ || !hasStep)) { UndoCrop(); return; }
+    const AdjustSet was = fa ? fa->set : AdjustSet{};
     if (hasStep && fa->history.Undo(fa->set)) {
         cropWasLast_ = false;
+        NoteColourEdit(was, fa->set);
         Invalidate();
     }
 }
 
 void App::RedoAdjust()
 {
+    if (!BrowseEditable()) return;
     FileAdjust* fa = AdjustOf(ShownPath());
+    const AdjustSet was = fa ? fa->set : AdjustSet{};
     if (fa && fa->history.Redo(fa->set)) {
         cropWasLast_ = false;
+        NoteColourEdit(was, fa->set);
         Invalidate();
     }
 }
@@ -6153,6 +6262,7 @@ void App::RedoAdjust()
 // All Clear: every adjustment of the file, as one undoable step.
 void App::ClearAdjust()
 {
+    if (!BrowseEditable()) return;
     FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa || fa->set.Empty()) return;
     const AdjustSet before = fa->set;
@@ -6300,7 +6410,11 @@ std::wstring App::InfoText() const
         swprintf(buf, 512, L"Size      %u × %u   %s   (%u stored ch)\n", img.width, img.height, TypeText(img).c_str(), img.channels);
         s += buf;
         s += L"Format    " + W(img.format) + (img.details.empty() ? L"" : L"  -  " + W(img.details)) + L"\n";
-        s += L"Decoder   " + W(img.decoder) + L"\n";  // only the decoder: CPU and GPU give the same pixels
+        // The decoder (CPU and GPU give the same pixels), and why the CPU took a file the GPU decodes when there is
+        // an NVIDIA GPU to decode on ("not on the GPU: under 8 MP, as fast on the CPU").
+        const bool whyShown = !img.decoderWhy.empty() && settings_.gpuDecode && nvj2k::Compiled() &&
+                              nvj2k::GetState() != nvj2k::State::Unavailable;
+        s += L"Decoder   " + W(img.decoder) + (whyShown ? L"   (not on the GPU: " + W(img.decoderWhy) + L")" : L"") + L"\n";
         if (!img.bayerInfo.empty()) s += L"Bayer     " + W(img.bayerInfo) + L"\n";  // the pattern, whence, debayered or not
         s += ColorText();
         // How Deneb handles it goes to the debug part: colour, bytes, range, timing, GPU (debug_info=1).
@@ -6329,7 +6443,7 @@ std::wstring App::InfoText() const
         }
         swprintf(buf, 512, L"Bytes     file %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
         debug += buf;
-        if (!img.decoderWhy.empty()) debug += L"Route     the CPU, not the GPU: " + W(img.decoderWhy) + L"\n";
+        if (!img.decoderWhy.empty() && !whyShown) debug += L"Route     the CPU, not the GPU: " + W(img.decoderWhy) + L"\n";
         if (gpu_ && gpu_->streamed)
             gpuLine += L"   " + megabytes(double(gpu_->pinnedBytes + gpu_->residentBytes.load(std::memory_order_relaxed))) +
                        L" in tiles (budget " + megabytes(double(renderer_.StreamBudget())) + L")";
@@ -6411,12 +6525,14 @@ std::wstring App::InfoText() const
     }
     if (settings_.debugInfo) {
         debug += gpuLine + L"\n";
-        if (!currentPath_.empty() && IsJpeg2000Name(ShownFile())) {  // the GPU decoder: of a JPEG 2000 file only
+        if (!currentPath_.empty() && IsGpuDecodeName(ShownFile())) {  // the GPU decoder: of a JPEG 2000 or JPEG file
+            const bool j2k = IsJpeg2000Name(ShownFile());
+            const std::wstring gpu = j2k ? L"J2K GPU   " : L"JPEG GPU  ", load = j2k ? L"J2K load  " : L"JPEG load ";
             if (!settings_.gpuDecode) {
-                debug += L"J2K GPU   off (Config > GPU codec)\n";
+                debug += gpu + L"off (Config > GPU codec)\n";
             } else {
-                debug += L"J2K GPU   " + W(nvj2k::StatusText()) + L"\n";
-                if (const std::string load = gpuload::StatusText(); !load.empty()) debug += L"J2K load  " + W(load) + L"\n";
+                debug += gpu + W(j2k ? nvj2k::StatusText() : nvjpg::StatusText()) + L"\n";
+                if (const std::string l = gpuload::StatusText(); !l.empty()) debug += load + W(l) + L"\n";
             }
         }
         if (image_) {
@@ -6658,14 +6774,55 @@ void App::Render()
     if (adjustFile && image_ &&
         FillAdjustConstants(adjustConstants, adjustFile->set, *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, curveTable))
         adjust = &adjustConstants;
-    if (image_ && gpu_) {
+    // While the browse list is up, its motion asks for frames (InvalidateOverlay) in which nothing of the image
+    // changes: the image as drawn is kept aside and put back in them, not drawn again.
+    const bool keepLayer = browse_.on || browse_.appear > 0;
+    const uint64_t epoch = sceneEpoch_;
+    bool reused = false;
+    if (keepLayer) {
+        LayerKey key;
+        std::memset(&key, 0, sizeof(key));
+        key.image = image_.get();
+        key.gpu = gpu_.get();
+        key.conv = colorConv_.get();
+        key.view = view_;
+        if (adjust) {
+            key.hasAdjust = true;
+            std::memcpy(&key.adjust, adjust, sizeof(key.adjust));
+        }
+        if (curveTable && adjust) {
+            uint64_t h = 1469598103934665603ull;  // FNV-1a over the blocks in use
+            const auto* p = reinterpret_cast<const uint8_t*>(curveTable->v);
+            for (size_t i = 0, n = sizeof(CurveBlock) * std::min<size_t>(curveTable->blocks, kCurveBlocks); i < n; ++i)
+                h = (h ^ p[i]) * 1099511628211ull;
+            key.curves = h | 1;
+        }
+        key.hdr = renderer_.Output().hdr;
+        key.white = renderer_.Output().sdrWhiteNits;
+        key.bg = bg;
+        key.w = clientW_;
+        key.h = clientH_;
+        reused = layerKept_ && layerEpoch_ == epoch && std::memcmp(&key, &layerKey_, sizeof(key)) == 0 && renderer_.RestoreLayer();
+        if (!reused) std::memcpy(&layerKey_, &key, sizeof(key));
+    } else if (layerKept_) {
+        renderer_.DropLayer();
+        layerKept_ = false;
+    }
+    if (image_ && gpu_ && !reused) {
         renderer_.DrawImage(*gpu_, *image_, view_, adjust, curveTable);
         if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
+    }
+    if (keepLayer && !reused) {
+        layerKept_ = renderer_.SaveLayer();
+        layerEpoch_ = epoch;  // (an Invalidate since, above: the next frame draws it again)
     }
     if (frameStart) frameImage = NowMs();
     UpdateCurveHistogram();  // (the GPU's, before Direct2D draws)
     UpdateMeasure();
+    StepBrowse();  // (before SyncThumbs: what it shows)
+    SyncThumbs();
     if (hud_.Begin()) {
+        hud_.SetLeftInset(browse_.on ? LayOutBrowse().box.right : 0.0f);  // the info panel right of the browse list
         // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
         if (tool_ != Tool::None && !IsMeasure(tool_) && ToolsShown() && adjustFile && image_) {
             const int current = toolDrag_ ? adjustIndex_ : PeekRegion(adjustFile->set);
@@ -6688,19 +6845,23 @@ void App::Render()
         DrawTags();
         if (currentPath_.empty()) {
             hud_.CenterMessage(L"Drop an image here or press Ctrl+O\nF1 for help", false);
-        } else if (shown_ && shown_->path == CurrentSource() && !shown_->image) {
+        } else if (shown_ && shown_->path == CurrentSource() && shown_->done && !shown_->image) {
+            // (done: a progressive JPEG's preview is shown while its full decode, still under way, has no image yet)
             hud_.CenterMessage(L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error), true);
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
         if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight());
-        if (showInfo_) RequestExif();
-        const std::wstring info = showInfo_ ? InfoText() : std::wstring();
+        // The browse list up: the info panel and the colour map's bar stand aside (they come back as it closes).
+        const bool infoUp = showInfo_ && !browse_.on;
+        if (infoUp) RequestExif();
+        const std::wstring info = infoUp ? InfoText() : std::wstring();
         infoBottom_ = info.empty() ? 0.0f : hud_.Panel(info, 0, true).bottom;
         infoStars_ = info.empty() ? std::vector<D2D1_RECT_F>{} : hud_.Stars();
         DrawColorBar();
         DrawToolPanel();
         DrawToolBar();  // after the panel: an icon's label lies over it
+        DrawBrowse();  // the browse list over the image (and a batch job's bar)
         if (showHelp_) hud_.Panel(kHelp, 2, true);
         DrawProgress();
         const double now = NowMs();
@@ -6783,6 +6944,14 @@ unsigned App::KeyMods()
 
 void App::OnKey(WPARAM vk)
 {
+    if (browse_.on && vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU) {
+        if (browse_.autoConfirm && !keyRepeat_) {  // another key before the auto-open: the list stays up (unless
+            browse_.autoConfirm = false;           // the key moves the highlight on: BrowseGo)
+            browse_.keyDown = 0;
+            KillTimer(hwnd_, kTimerBrowseConfirm);
+        }
+        if (BrowseKey(vk)) return;  // the list's own keys first
+    }
     // Every key is a command: menu items and the [Instance] list, both with the keys of deneb_keys.ini.
     const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
     if (!id) return;
@@ -6793,7 +6962,17 @@ void App::OnKey(WPARAM vk)
 void App::DoCommand(uint32_t id)
 {
     const POINT a = ZoomAnchor();
+    if (browse_.on) {  // the list up: the moves are its highlight's
+        switch (id) {
+        case IDC_NEXT: BrowseStep(+1, keyRepeat_); return;
+        case IDC_PREV: BrowseStep(-1, keyRepeat_); return;
+        case IDC_FIRST: BrowseGo(0, false); return;
+        case IDC_LAST: BrowseGo(int(files_.size()) - 1, false); return;
+        }
+    }
     switch (id) {
+    case IDC_BROWSE_PREV: BrowseStep(-1, keyRepeat_); break;
+    case IDC_BROWSE_NEXT: BrowseStep(+1, keyRepeat_); break;
     case IDC_NEXT: Navigate(index_ + 1); break;
     case IDC_PREV: Navigate(index_ - 1); break;
     case IDC_FIRST: Navigate(0); break;
@@ -6862,6 +7041,7 @@ void App::DoCommand(uint32_t id)
         else if (tool_ == Tool::Tag && tagSel_ >= 0) tagSel_ = -1;
         else if (tool_ != Tool::None) SetTool(Tool::None);
         else if (hasRoi_) hasRoi_ = false;
+        else if (batch_ && !batch_->cancel) CancelBatch();
         else if (fullscreen_) ToggleFullscreen();
         else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         Invalidate();
@@ -6936,9 +7116,9 @@ void App::SetGpuDecode(bool on)
     settings_.gpuDecode = on;
     loader_.SetGpuDecode(on);
     Remember(L"gpu-decode");
-    if (on && swapReady_) WarmUpJpeg2000();
-    Toast(on ? L"GPU codec on: JPEG 2000 decodes on the GPU, .jph saves straight from GPU memory"
-             : L"GPU codec off: JPEG 2000 decodes on the CPU, .jph saves with OpenJPH", 2200);
+    if (on && swapReady_) WarmUpGpuDecode();
+    Toast(on ? L"GPU codec on: JPEG 2000 and JPEG decode on the GPU, .jph saves straight from GPU memory"
+             : L"GPU codec off: JPEG 2000 and JPEG decode on the CPU, .jph saves with OpenJPH", 2200);
     Invalidate();
 }
 
@@ -7329,11 +7509,18 @@ void App::BuildWindowMenu()
     // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear adjustments", L"^R", L"Instance", L"Clear adjustments"});
+    cmds.push_back({IDM_QUICK_COLOR, L"Adjust", L"&Quick colour apply", L"E"});
+    cmds.push_back({IDM_CLEAR_XMP_COLOR, L"Adjust", L"Clear colour &edit in the XMP", L""});
     cmds.push_back({IDM_TOOL_BAR, L"Adjust", L"&View adjust tools", L""});
     static const wchar_t* const kMeasureItems[kMeasureCount] = {L"&Horizontal profile", L"&Vertical profile", L"&Region statistics"};
     static const wchar_t* const kMeasureKeys[kMeasureCount] = {L"L", L"K", L"N"};
     for (uint32_t i = 0; i < kMeasureCount; ++i) cmds.push_back({IDM_MEASURE + 16 * i, L"Measure", kMeasureItems[i], kMeasureKeys[i]});
     cmds.push_back({IDM_TAGS, L"Measure", L"Point &tags", L"D"});
+    cmds.push_back({IDM_BATCH_CONVERT, L"Batch", L"&Convert the folder's images ...", L""});
+    cmds.push_back({IDM_BATCH_BAKE, L"Batch", L"Put XMP colour edits into the &pixels ...", L""});
+    cmds.push_back({IDM_BATCH_RESIZE, L"Batch", L"&Resize the folder's images ...", L""});
+    cmds.push_back({IDM_BATCH_QUICK, L"Batch", L"&Quick colour apply to the folder ...", L""});
+    cmds.push_back({IDM_BATCH_CANCEL, L"Batch", L"C&ancel the batch job", L""});
     cmds.push_back({IDM_GRID, L"Config", L"Pixel &grid", L"G"});
     cmds.push_back({IDM_VALUES, L"Config", L"Pixel &values", L"V"});
     cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
@@ -7354,6 +7541,7 @@ void App::BuildWindowMenu()
     Keymap::Drop(L"Instance", L"Next channel");
     Keymap::Drop(L"Instance", L"Previous channel");
     keymap_.Load(std::move(cmds));
+    LoadBrowseKeys();
     auto item = [&](HMENU menu, UINT id) { AppendMenuW(menu, MF_STRING, id, keymap_.MenuText(id).c_str()); };
 
     filterMenu_ = CreatePopupMenu();
@@ -7430,6 +7618,9 @@ void App::BuildWindowMenu()
     item(adjustMenu_, IDM_AUTO_COLOR);
     item(adjustMenu_, IDM_CLEAR_ADJUST);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
+    item(adjustMenu_, IDM_QUICK_COLOR);
+    item(adjustMenu_, IDM_CLEAR_XMP_COLOR);
+    AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_TOOL_BAR);
     measureMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kMeasureCount; ++i) item(measureMenu_, IDM_MEASURE + 16 * i);
@@ -7441,6 +7632,14 @@ void App::BuildWindowMenu()
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");  // A is About's
     AppendMenuW(sys, MF_POPUP, UINT_PTR(measureMenu_), L"M&easure");  // M is Move's
+    batchMenu_ = CreatePopupMenu();
+    item(batchMenu_, IDM_BATCH_CONVERT);
+    item(batchMenu_, IDM_BATCH_BAKE);
+    item(batchMenu_, IDM_BATCH_RESIZE);
+    item(batchMenu_, IDM_BATCH_QUICK);
+    AppendMenuW(batchMenu_, MF_SEPARATOR, 0, nullptr);
+    item(batchMenu_, IDM_BATCH_CANCEL);
+    AppendMenuW(sys, MF_POPUP, UINT_PTR(batchMenu_), L"&Batch");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"C&onfig");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     item(sys, IDM_HELP);
@@ -7450,6 +7649,10 @@ void App::BuildWindowMenu()
 void App::SyncWindowMenu()
 {
     if (!configMenu_) return;
+    for (UINT id : {IDM_BATCH_CONVERT, IDM_BATCH_BAKE, IDM_BATCH_RESIZE, IDM_BATCH_QUICK})
+        EnableMenuItem(batchMenu_, id, MF_BYCOMMAND | (batch_ || files_.empty() ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(batchMenu_, IDM_BATCH_CANCEL, MF_BYCOMMAND | (batch_ ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(adjustMenu_, IDM_QUICK_COLOR, MF_BYCOMMAND | (QuickColor().Empty() ? MF_GRAYED : MF_ENABLED));
     CheckMenuRadioItem(filterMenu_, IDM_FILTER, IDM_FILTER + 16 * (kFilterCount - 1), IDM_FILTER + 16 * uint32_t(view_.filter), MF_BYCOMMAND);
     // A factor typed into Deneb.ini that is not one of the presets: nothing checked.
     for (uint32_t i = 0; i < kWheelCount; ++i) CheckMenuItem(wheelMenu_, IDM_WHEEL + 16 * i, MF_BYCOMMAND | MF_UNCHECKED);
@@ -7569,6 +7772,13 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_TAGS) SetTool(Tool::Tag);
     else if (id == IDM_AUTO_COLOR) AutoColor();
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
+    else if (id == IDM_QUICK_COLOR) QuickColorApply();
+    else if (id == IDM_CLEAR_XMP_COLOR) ClearXmpColor();
+    else if (id == IDM_BATCH_CONVERT) StartBatch(BatchKind::Convert);
+    else if (id == IDM_BATCH_BAKE) StartBatch(BatchKind::Bake);
+    else if (id == IDM_BATCH_RESIZE) StartBatch(BatchKind::Resize);
+    else if (id == IDM_BATCH_QUICK) StartBatch(BatchKind::QuickColor);
+    else if (id == IDM_BATCH_CANCEL) CancelBatch();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
     else if (id == IDM_LOCK_LEVELS) SetLevelsLock(!lock_.on);
@@ -7704,6 +7914,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_SAVED:
         OnSaved();
         return 0;
+    case kMsgThumbs:
+        OnThumbs();
+        return 0;
+    case kMsgBatch:
+        OnBatch();
+        return 0;
     case WM_APP_XMP: {
         std::unique_ptr<XmpFailed> f(reinterpret_cast<XmpFailed*>(lp));
         Toast(L"Not written to " + FileNameOf(f->path) + L": " + W(f->err), 4000);
@@ -7723,6 +7939,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (save_) {  // closed once the file is written (or the save has stopped, after Esc)
             closeAfterSave_ = true;
             Toast(L"Closing once " + save_->name + L" is saved  \u00B7  Esc cancels the save", 4000);
+            return 0;
+        }
+        if (browse_.on) BrowseCommit();  // the highlighted file's colour edit, as moving on would keep it
+        if (batch_) {  // stopped after the file it is on, then closed
+            closeAfterBatch_ = true;
+            CancelBatch();
             return 0;
         }
         break;
@@ -7747,9 +7969,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             files_ = std::move(list);
             index_ = idx;
-            // Warm up the GPU JPEG 2000 decoder when the folder holds such files (prefetch will use it),
+            if (browse_.sort) SortFiles(browse_.sort);  // the order the list was put in
+            // The folder's thumbnails, made in the background from now on (the browse list shows them).
+            if (!thumbsStarted_ && shot_.out.empty()) {
+                thumbs_.Start(hwnd_, kMsgThumbs);
+                thumbsStarted_ = true;
+            }
+            SyncThumbs();
+            // Warm up the GPU decoders when the folder holds JPEG 2000 or JPEG files (prefetch will use them),
             // but never while Direct3D is still starting (both stall on the driver's loader lock).
-            if (swapReady_) WarmUpJpeg2000();
+            if (swapReady_) WarmUpGpuDecode();
             RequestAround();
             UpdateTitle();
             Invalidate();
@@ -7762,6 +7991,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Invalidate();
         } else if (wp == TIMER_PAGE) {
             OnPageTick();
+        } else if (wp == kTimerBrowseLoad || wp == kTimerBrowseConfirm) {
+            OnBrowseTimer(wp);
         } else if (wp == TIMER_PROGRESS) {
             std::wstring text;
             double at = 0, upTo = 0;
@@ -7771,7 +8002,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 progressTimer_ = false;
                 TaskbarProgress(TBPF_NOPROGRESS, 0);
             }
-            Invalidate();
+            InvalidateOverlay();  // the bar alone (what the load or save brings on screen asks for its own frame)
         }
         return 0;
     case WM_INITMENU:  // the window menu is about to open
@@ -7788,19 +8019,28 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             else if (wp == VK_SHIFT && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, true);  // the axis lock, at once
             return 0;
         }
-        if (lp & 0x40000000) {
+        keyRepeat_ = (lp & 0x40000000) != 0;
+        if (keyRepeat_) {
             if (wp == VK_DELETE) return 0;  // held down: one file per press, never a whole folder
             const uint32_t id = keymap_.Find(uint32_t(wp), KeyMods());
             if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return 0;  // a panel's key held: one toggle a press
             if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return 0;
-            if (id == IDM_TAGS) return 0;
+            if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return 0;
+            if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO) return 0;
         }
+        keyNow_ = wp;
         OnKey(wp);
+        keyNow_ = 0;
+        keyRepeat_ = false;
         return 0;
     case WM_KEYUP:
+    case WM_SYSKEYUP:
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
+        if (browse_.held || browse_.keyDown) BrowseKeyUp(wp);
+        if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
+        if (browse_.keyDown) BrowseKeyUp(browse_.keyDown);  // its key-up goes elsewhere
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
         break;
@@ -7810,6 +8050,15 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         ScreenToClient(hwnd_, &p);
         if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
         const bool ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0, shift = (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0;
+        if (browse_.on && (shift || InBrowseList(p.x, p.y))) {  // the list: a notch a file
+            wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
+            while (std::abs(wheelAccum_) >= WHEEL_DELTA) {
+                const int dir = wheelAccum_ > 0 ? 1 : -1;
+                wheelAccum_ -= dir * WHEEL_DELTA;
+                BrowseStep(-dir, false);
+            }
+            return 0;
+        }
         if (!shift) {
             wheelAccum_ = 0;
             WheelZoom(GET_WHEEL_DELTA_WPARAM(wp), ctrl, p);
@@ -7828,6 +8077,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_ || measureDrag_) return 0;  // the other button during a drag
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (browse_.on && InBrowseList(x, y)) {  // a row: the highlight goes there
+            if (const int row = BrowseRowAt(x, y); row >= 0 && msg == WM_LBUTTONDOWN) BrowseGo(row, false);
+            return 0;
+        }
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // an icon: its panel opens, or closes when it is open
             if (icon >= kIconCount) ToolButton(icon - kIconCount, msg == WM_RBUTTONDOWN);  // a button: it turns the image
             else if (msg == WM_LBUTTONDOWN) SetTool(Tool(icon + 1));
@@ -7901,6 +8154,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 roiY1_ = std::max(roiAy_, iy) + 1;
             }
         }
+        if (browse_.on) browse_.hotRow = !panning_ && !selecting_ ? BrowseRowAt(x, y) : -1;
         if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0) {
             toolHot_ = ToolIconAt(x, y);
             tagHot_ = toolHot_ < 0 ? TagAt(x, y) : -1;
@@ -7919,6 +8173,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;
         mouse_ = POINT{-1, -1};
         toolHot_ = -1;
+        browse_.hotRow = -1;
         if (tagDrag_ < 0) tagHot_ = -1;
         if (!toolDrag_) curveHot_ = -1;
         Invalidate();
@@ -7974,6 +8229,13 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDBLCLK: {
         if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (browse_.on && InBrowseList(x, y)) {  // two quick clicks on a row: that image opened (as Enter)
+            if (const int row = BrowseRowAt(x, y); row >= 0) {
+                BrowseGo(row, false);
+                BrowseClose(true);
+            }
+            return 0;
+        }
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // a quick second click on an icon: the first one did it,
             if (icon >= kIconCount) ToolButton(icon - kIconCount, false);  // but a button's turns once more
             return 0;
@@ -7998,7 +8260,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_XBUTTONDOWN:
         if (toolDrag_ || measureDrag_) return 0;
-        Navigate(index_ + (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1));
+        if (browse_.on) BrowseStep(GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1, false);
+        else Navigate(index_ + (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1));
         return TRUE;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
@@ -8006,6 +8269,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             GetCursorPos(&p);
             ScreenToClient(hwnd_, &p);
             const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0;
+            if (idle && browse_.on && InBrowseList(p.x, p.y)) {
+                SetCursor(LoadCursorW(nullptr, BrowseRowAt(p.x, p.y) >= 0 ? IDC_HAND : IDC_ARROW));
+                return TRUE;
+            }
             if (idle && (ToolIconAt(p.x, p.y) >= 0 || StarAt(p.x, p.y) > 0 || (tool_ == Tool::Tag && TagRowAt(p.x, p.y) >= 0))) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
@@ -8047,6 +8314,91 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+// ---------------------------------------------------------------------------------------------- shared with browse.cpp
+AdjustSet XmpAdjustForm(const AdjustSet& set) { return XmpForm(set); }
+std::wstring RatingStars(int rating) { return Stars(rating); }
+std::wstring FreeFileName(const std::wstring& folder, const std::wstring& name) { return FreeTarget(folder, name); }
+
+bool BatchSizeOf(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit, BatchSize& out, std::wstring& norm, std::wstring& why)
+{
+    SizeResult r;
+    if (!ParseSize(typed, w, h, fit, r, norm, why)) return false;
+    out.width = r.width;
+    out.height = r.height;
+    out.cropX = r.cropX;
+    out.cropY = r.cropY;
+    out.cropW = r.cropW;
+    out.cropH = r.cropH;
+    out.box = r.box;
+    return true;
+}
+
+namespace {
+
+struct BatchSizeAsk {
+    std::wstring what;
+    std::vector<std::wstring> sizes;  // the drop-down list, newest first
+    std::wstring text;                // in: the box's text; out: what was in it at OK
+    HICON icons[2] = {};
+};
+
+// Move to's dialog (res/deneb.rc) without its folder button: the size in an editable box, the recent ones listed.
+INT_PTR CALLBACK BatchSizeProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_INITDIALOG: {
+        SetWindowLongPtrW(dlg, DWLP_USER, lp);
+        BatchSizeAsk& ask = *reinterpret_cast<BatchSizeAsk*>(lp);
+        SetWindowTextW(dlg, L"Batch resize");
+        SetDlgItemTextW(dlg, kFolderLabel, (L"Resize " + ask.what + L" to  (800,600 · 800 · 800, · ,600 · 50%):").c_str());
+        SetDlgItemTextW(dlg, IDOK, L"&Resize");
+        if (const HWND browse = GetDlgItem(dlg, kFolderBrowse)) DestroyWindow(browse);
+        const HWND combo = GetDlgItem(dlg, kFolderCombo);
+        for (const std::wstring& t : ask.sizes) SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(t.c_str()));
+        SetWindowTextW(combo, ask.text.c_str());
+        SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
+        LayOutAskDialog(dlg, L'', ask.icons);  // arrows out to the corners
+        RECT owner{}, me{};
+        GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
+        GetWindowRect(dlg, &me);
+        SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
+                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetFocus(combo);
+        return FALSE;
+    }
+    case WM_COMMAND: {
+        BatchSizeAsk& ask = *reinterpret_cast<BatchSizeAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        if (LOWORD(wp) == IDOK) {
+            ask.text = ComboText(GetDlgItem(dlg, kFolderCombo));
+            EndDialog(dlg, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    }
+    return FALSE;
+}
+
+}  // namespace
+
+bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text)
+{
+    BatchSizeAsk ask;
+    ask.what = what;
+    ask.sizes = LoadRecentSizes().sizes;
+    ask.text = ask.sizes.empty() ? std::wstring() : ask.sizes.front();
+    const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), owner, BatchSizeProc, LPARAM(&ask));
+    for (HICON i : ask.icons)
+        if (i) DestroyIcon(i);
+    if (answer != IDOK) return false;
+    text = ask.text;
+    return true;
 }
 
 } // namespace deneb

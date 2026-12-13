@@ -270,8 +270,8 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
 bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
 {
     if (err = Lossy8Refusal(img, "JPEG"); !err.empty()) return false;
-    if (img.width > 65500 || img.height > 65500) {
-        err = Format("JPEG is at most 65500 px a side, and this is %u x %u (save as PNG, TIFF or JPH)", img.width, img.height);
+    if (img.width > 65535 || img.height > 65535) {  // the SOF fields; ports/libjpeg-turbo lifts libjpeg's 65500
+        err = Format("JPEG is at most 65535 px a side, and this is %u x %u (save as PNG, TIFF or JPH)", img.width, img.height);
         return false;
     }
     const bool gray = img.srcChannels <= 2;

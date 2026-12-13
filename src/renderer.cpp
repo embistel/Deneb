@@ -360,6 +360,7 @@ void Renderer::Resize(UINT w, UINT h)
     if (!swapChain_ || (w == width_ && h == height_)) return;
     if (onBeforeResize) onBeforeResize();
     rtv_.Reset();
+    layer_.Reset();
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     context_->Flush();
     const HRESULT hr = swapChain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, swapFlags_);
@@ -1346,6 +1347,53 @@ void Renderer::WaitForFrame()
     if (!frameWait_) return;
     if (!frameWaited_) frameLate_ = WaitForSingleObjectEx(frameWait_, frameLate_ ? 0 : kFrameWaitMs, FALSE) != WAIT_OBJECT_0;
     frameWaited_ = false;
+}
+
+namespace {
+ComPtr<ID3D11Texture2D> BackTexture(ID3D11RenderTargetView* rtv)
+{
+    ComPtr<ID3D11Resource> res;
+    ComPtr<ID3D11Texture2D> tex;
+    if (rtv) rtv->GetResource(&res);
+    if (res) res.As(&tex);
+    return tex;
+}
+bool SameShape(ID3D11Texture2D* a, ID3D11Texture2D* b)
+{
+    D3D11_TEXTURE2D_DESC da{}, db{};
+    a->GetDesc(&da);
+    b->GetDesc(&db);
+    return da.Width == db.Width && da.Height == db.Height && da.Format == db.Format;
+}
+} // namespace
+
+bool Renderer::SaveLayer()
+{
+    const ComPtr<ID3D11Texture2D> back = BackTexture(rtv_.Get());
+    if (!back) return false;
+    if (layer_ && !SameShape(layer_.Get(), back.Get())) layer_.Reset();
+    if (!layer_) {
+        D3D11_TEXTURE2D_DESC d{};
+        back->GetDesc(&d);
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.SampleDesc = {1, 0};
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        d.CPUAccessFlags = 0;
+        d.MiscFlags = 0;
+        if (FAILED(device_->CreateTexture2D(&d, nullptr, &layer_))) return false;
+    }
+    context_->CopyResource(layer_.Get(), back.Get());
+    return true;
+}
+
+bool Renderer::RestoreLayer()
+{
+    const ComPtr<ID3D11Texture2D> back = BackTexture(rtv_.Get());
+    if (!layer_ || !back || !SameShape(layer_.Get(), back.Get())) return false;
+    context_->CopyResource(back.Get(), layer_.Get());
+    return true;
 }
 
 void Renderer::Present()

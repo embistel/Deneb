@@ -76,6 +76,18 @@ RecentSizes LoadRecentSizes();
 // The size to the front of the list (when it is full the oldest one goes, a preset too), and the option chosen.
 void RememberSize(const std::wstring& size, ResizeFit fit);
 
+// [Quick colour] in Deneb.ini: the colour adjustment of the whole image last saved (kept in a file's XMP, or put into
+// its pixels), which Quick colour apply (E) and the batch put on other files. adjust: the tools' values as
+// ParseAdjust takes them ("B,C,HI,SH,R,G,B,HUE,SAT"); curve, curve-r, curve-g, curve-b: the curves as ParseCurve takes
+// them ("x,y;x,y;..."). Empty: none.
+struct QuickColorText {
+    std::wstring adjust;
+    std::wstring curves[4];
+    bool Empty() const { return adjust.empty() && curves[0].empty() && curves[1].empty() && curves[2].empty() && curves[3].empty(); }
+};
+QuickColorText LoadQuickColor();
+void SaveQuickColor(const QuickColorText& q);
+
 bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
 bool ParseBackground(const std::wstring& name, Background& out);  // dark, black, gray, white
 const wchar_t* FilterLabel(ZoomFilter f);                     // menus and toasts

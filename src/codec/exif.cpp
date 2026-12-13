@@ -31,7 +31,7 @@ struct Entry {
 size_t TypeSize(uint16_t type)
 {
     switch (type) {
-    case 1: case 2: case 6: case 7: return 1;  // BYTE ASCII SBYTE UNDEFINED
+    case 1: case 2: case 6: case 7: case 129: return 1;  // BYTE ASCII SBYTE UNDEFINED, Exif 3.0's UTF-8
     case 3: case 8: return 2;                  // SHORT SSHORT
     case 4: case 9: case 11: return 4;         // LONG SLONG FLOAT
     case 5: case 10: case 12: return 8;        // RATIONAL SRATIONAL DOUBLE
@@ -104,12 +104,12 @@ bool Number(const Tiff& t, const Entry* e, uint32_t i, double& v)
 
 bool Number(const Tiff& t, const std::vector<Entry>& ifd, uint16_t tag, double& v) { return Number(t, Find(ifd, tag), 0, v); }
 
-// An ASCII (or UNDEFINED) value as text: up to its first NUL, spaces round it gone. UTF-8 when it is valid UTF-8 (as
-// newer cameras and editors write it), else Latin-1; control characters become spaces.
+// An ASCII, UTF-8 (Exif 3.0) or UNDEFINED value as text: up to its first NUL, spaces round it gone. UTF-8 when it is
+// valid UTF-8 (as newer cameras and editors write it), else Latin-1; control characters become spaces.
 std::wstring Text(const Tiff& t, const std::vector<Entry>& ifd, uint16_t tag)
 {
     const Entry* e = Find(ifd, tag);
-    if (!e || (e->type != 2 && e->type != 7 && e->type != 1)) return {};
+    if (!e || (e->type != 2 && e->type != 7 && e->type != 1 && e->type != 129)) return {};
     const char* s = reinterpret_cast<const char*>(t.p + e->at);
     const size_t len = strnlen(s, e->count);
     std::wstring w;
@@ -237,14 +237,20 @@ std::vector<ExifLine> Describe(const Tiff& t, uint32_t page)
     if (Number(t, exif, 0xA403, v) && (v == 0 || v == 1)) Join(mode, v == 0 ? L"auto white balance" : L"manual white balance", L", ");
     Add(out, L"Mode", mode);
 
-    // When: the original date with its UTC offset, else the file's own date.
-    std::wstring taken = Text(t, exif, 0x9003);
-    if (!taken.empty()) {
-        taken = DateText(taken);
+    // When: the original date with its UTC offset, else the file's own date. The file's date is when a program last
+    // wrote it: one other than the original (a camera writes the two alike) says it was written again since.
+    const std::wstring original = Text(t, exif, 0x9003), written = Text(t, ifd0, 0x0132);
+    if (!original.empty()) {
+        std::wstring taken = DateText(original);
         Join(taken, Text(t, exif, 0x9011), L" ");
         Add(out, L"Taken", taken);
+        if (!written.empty() && written != original) {
+            std::wstring modified = DateText(written);
+            Join(modified, Text(t, exif, 0x9010), L" ");
+            Add(out, L"Modified", modified);
+        }
     } else {
-        Add(out, L"Date", DateText(Text(t, ifd0, 0x0132)));
+        Add(out, L"Date", DateText(written));
     }
 
     // Where: latitude and longitude in degrees (from degrees, minutes, seconds), and the altitude.
@@ -274,6 +280,12 @@ std::vector<ExifLine> Describe(const Tiff& t, uint32_t page)
         Add(out, L"Orient", Fmt(L"%.0f", v) + L": " + kOrient[int(v) - 2]);
     }
     Add(out, L"Software", Text(t, ifd0, 0x0131));
+    // Edited: Exif 3.0's own record of it (the image editor, the editor, the RAW developer, the metadata editor).
+    std::wstring edited = Text(t, exif, 0xA43B);
+    if (const std::wstring who = Text(t, exif, 0xA438); !who.empty()) Join(edited, L"by " + who);
+    if (const std::wstring raw = Text(t, exif, 0xA43A); !raw.empty()) Join(edited, L"RAW: " + raw);
+    if (const std::wstring meta = Text(t, exif, 0xA43C); !meta.empty()) Join(edited, L"metadata: " + meta);
+    Add(out, L"Edited", edited);
     Add(out, L"Artist", Text(t, ifd0, 0x013B));
     Add(out, L"Copyright", Text(t, ifd0, 0x8298));
     Add(out, L"Caption", Text(t, ifd0, 0x010E));

@@ -65,6 +65,19 @@ else()
     set(DENEB_WITH_NVJPEG2K OFF)
     message(STATUS "Deneb: nvJPEG2000 not found - JPEG 2000 decodes on the CPU only")
 endif()
+# nvJPEG (CUDA Toolkit, GPU JPEG decode) runs on the CUDA session nvJPEG2000 starts: only with it.
+set(DENEB_WITH_NVJPEG OFF)
+if(DENEB_WITH_NVJPEG2K AND TARGET CUDA::nvjpeg)
+    get_filename_component(DENEB_CUDA_BIN "${CUDAToolkit_BIN_DIR}" ABSOLUTE)
+    file(GLOB DENEB_NVJPEG_DLL "${DENEB_CUDA_BIN}/nvjpeg64_*.dll" "${DENEB_CUDA_BIN}/x64/nvjpeg64_*.dll")
+    if(DENEB_NVJPEG_DLL)
+        list(GET DENEB_NVJPEG_DLL 0 DENEB_NVJPEG_DLL)
+        get_filename_component(DENEB_NVJPEG_DLL_NAME "${DENEB_NVJPEG_DLL}" NAME)
+        find_file(DENEB_CUDA_EULA EULA.txt HINTS "${DENEB_CUDA_BIN}/.." "${DENEB_CUDA_BIN}/../.." NO_DEFAULT_PATH)
+        set(DENEB_WITH_NVJPEG ON)
+        message(STATUS "Deneb: nvJPEG GPU decode enabled (${DENEB_NVJPEG_DLL})")
+    endif()
+endif()
 
 # ---------------------------------------------------------------- shaders (compiled offline: no d3dcompiler at runtime)
 find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64" REQUIRED)
@@ -110,6 +123,7 @@ add_library(deneb_core STATIC
     src/codec/decompress.cpp
     src/codec/jpeg2000.cpp
     src/codec/nvj2k.cpp
+    src/codec/nvjpg.cpp
     src/codec/gpuload.cpp
     src/codec/jpeg.cpp
     src/codec/jpegcrop.cpp
@@ -166,6 +180,10 @@ if(DENEB_WITH_NVJPEG2K)
     target_include_directories(deneb_core PUBLIC "${NVJPEG2K_INCLUDE_DIR}")
     target_link_libraries(deneb_core PUBLIC "${NVJPEG2K_LIBRARY}" CUDA::cudart_static)
 endif()
+if(DENEB_WITH_NVJPEG)
+    target_compile_definitions(deneb_core PUBLIC DENEB_WITH_NVJPEG)
+    target_link_libraries(deneb_core PUBLIC CUDA::nvjpeg)
+endif()
 
 # Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), nvJPEG2000 (delay-loaded).
 function(deneb_runtime target)
@@ -178,6 +196,12 @@ function(deneb_runtime target)
         target_link_options(${target} PRIVATE "/DELAYLOAD:nvjpeg2k_0.dll")
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DENEB_NVJPEG2K_ROOT}/bin/nvjpeg2k_0.dll" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+    endif()
+    if(DENEB_WITH_NVJPEG)
+        target_link_options(${target} PRIVATE "/DELAYLOAD:${DENEB_NVJPEG_DLL_NAME}")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DENEB_NVJPEG_DLL}" "$<TARGET_FILE_DIR:${target}>"
             VERBATIM)
     endif()
 endfunction()
@@ -197,6 +221,8 @@ add_executable(Deneb WIN32
     src/gdiview.cpp
     src/settings.cpp
     src/keymap.cpp
+    src/browsethumbs.cpp
+    src/browse.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
 )
@@ -249,7 +275,8 @@ set(DENEB_NOTICES "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES.txt")
 file(GLOB DENEB_COPYRIGHTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/*/copyright")
 add_custom_command(OUTPUT "${DENEB_NOTICES}"
     COMMAND ${CMAKE_COMMAND} "-DOUT=${DENEB_NOTICES}" "-DSHARE=${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share"
-            "-DNVJ2K=${DENEB_NVJPEG2K_ROOT}/LICENSE" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake"
+            "-DNVJ2K=${DENEB_NVJPEG2K_ROOT}/LICENSE" "-DNVJPEG=$<$<BOOL:${DENEB_WITH_NVJPEG}>:${DENEB_CUDA_EULA}>"
+            "-DNVJPEG_DLL=${DENEB_NVJPEG_DLL_NAME}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json" ${DENEB_COPYRIGHTS}
     VERBATIM)
 set(DENEB_SETUP "${CMAKE_BINARY_DIR}/DenebSetup-${PROJECT_VERSION}.exe")
@@ -264,6 +291,9 @@ set(DENEB_RUNTIME_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE=LICENSE.txt")
 if(DENEB_WITH_NVJPEG2K)
     list(APPEND DENEB_RUNTIME_FILES "${DENEB_NVJPEG2K_ROOT}/bin/nvjpeg2k_0.dll=nvjpeg2k_0.dll")
+endif()
+if(DENEB_WITH_NVJPEG)
+    list(APPEND DENEB_RUNTIME_FILES "${DENEB_NVJPEG_DLL}=${DENEB_NVJPEG_DLL_NAME}")
 endif()
 set(DENEB_PAYLOAD ${DENEB_RUNTIME_FILES}
     "${CMAKE_CURRENT_SOURCE_DIR}/README.md=README.md"

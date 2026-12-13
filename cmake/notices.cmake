@@ -1,5 +1,6 @@
-# Builds THIRD_PARTY_NOTICES.txt from the vcpkg copyright files (+ nvJPEG2000 license).
-#   cmake -DOUT=<file> -DSHARE=<vcpkg_installed/triplet/share> [-DNVJ2K=<LICENSE>] -P notices.cmake
+# Builds THIRD_PARTY_NOTICES.txt from the vcpkg copyright files (+ the nvJPEG and nvJPEG2000 licenses).
+#   cmake -DOUT=<file> -DSHARE=<vcpkg_installed/triplet/share> [-DNVJ2K=<LICENSE>] [-DNVJPEG=<CUDA EULA> -DNVJPEG_DLL=<name>]
+#         -P notices.cmake
 file(WRITE "${OUT}" "Deneb - third-party software notices\n")
 file(APPEND "${OUT}" "=====================================\n\n")
 file(APPEND "${OUT}" "Deneb includes the following open-source components (statically linked unless noted).\n")
@@ -24,6 +25,13 @@ file(APPEND "${OUT}" "matplotlib colour maps viridis and inferno (the colour tab
 file(APPEND "${OUT}" "------------------------------------------------------------------------------\n")
 file(APPEND "${OUT}" "By Nathaniel J. Smith, Stefan van der Walt and (viridis) Eric Firing. Released under the CC0 1.0\n")
 file(APPEND "${OUT}" "Universal public domain dedication: https://creativecommons.org/publicdomain/zero/1.0/\n\n")
+if(NVJPEG AND EXISTS "${NVJPEG}")
+    file(READ "${NVJPEG}" text)
+    file(APPEND "${OUT}" "------------------------------------------------------------------------------\n")
+    file(APPEND "${OUT}" "NVIDIA nvJPEG (${NVJPEG_DLL}, CUDA Toolkit, redistributed unmodified under its license)\n")
+    file(APPEND "${OUT}" "------------------------------------------------------------------------------\n")
+    file(APPEND "${OUT}" "${text}\n")
+endif()
 if(NVJ2K AND EXISTS "${NVJ2K}")
     file(READ "${NVJ2K}" text)
     file(APPEND "${OUT}" "------------------------------------------------------------------------------\n")

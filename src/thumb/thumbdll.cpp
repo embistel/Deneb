@@ -1,5 +1,7 @@
 // DenebThumb.dll - Explorer thumbnail provider (IThumbnailProvider) for formats Windows cannot preview:
 // JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR, FITS and image files inside .gz.
+// And JPEG, which Windows previews: each file goes to Windows' handler first (ThumbnailDelegate), and Deneb makes the
+// thumbnail only when it fails (65501..65535 px a side, 12-bit, lossless).
 // Explorer runs it in its isolated thumbnail host (dllhost.exe), fed through IInitializeWithStream.
 // Also Explorer's badge, two icon overlays (IShellIconOverlayIdentifier, badge.h): the info sign on a file with
 // EXIF, with a "+" when its XMP has point tags. Those run inside Explorer itself, on any image file it shows; it
@@ -8,6 +10,7 @@
 #include "thumbnail.h"
 #include "thumb/badge.h"
 #include "thumb/thumbreg.h"
+#include "util.h"
 
 #include <windows.h>
 #include <objidl.h>
@@ -16,6 +19,7 @@
 
 #include <atomic>
 #include <new>
+#include <string>
 #include <vector>
 
 using namespace deneb;
@@ -23,6 +27,32 @@ using namespace deneb;
 namespace {
 HMODULE g_module = nullptr;
 std::atomic<long> g_objects{0};
+
+// The thumbnail of another handler (clsid: a CLSID string), fed the same stream, as Explorer would have asked it.
+HRESULT DelegateThumbnail(const std::wstring& clsidText, IStream* stream, UINT cx, HBITMAP* bmp, WTS_ALPHATYPE* alpha)
+{
+    CLSID clsid{};
+    if (FAILED(CLSIDFromString(clsidText.c_str(), &clsid)) || clsid == kThumbnailClsid) return E_FAIL;
+    IInitializeWithStream* init = nullptr;
+    HRESULT hr = CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&init));
+    if (FAILED(hr)) return hr;
+    LARGE_INTEGER zero{};
+    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    IThumbnailProvider* provider = nullptr;
+    hr = init->Initialize(stream, STGM_READ);
+    if (SUCCEEDED(hr)) hr = init->QueryInterface(IID_PPV_ARGS(&provider));
+    if (SUCCEEDED(hr)) {
+        hr = provider->GetThumbnail(cx, bmp, alpha);
+        provider->Release();
+    }
+    init->Release();
+    if (SUCCEEDED(hr) && !*bmp) hr = E_FAIL;
+    if (FAILED(hr) && *bmp) {
+        DeleteObject(*bmp);
+        *bmp = nullptr;
+    }
+    return hr;
+}
 
 class ThumbProvider final : public IInitializeWithStream, public IThumbnailProvider {
 public:
@@ -84,6 +114,9 @@ public:
         } else if (FAILED(stream_->Stat(&st, STATFLAG_NONAME))) {
             return E_FAIL;
         }
+        // A JPEG: Windows' thumbnail, as without Deneb, unless Windows cannot make one.
+        if (const std::wstring delegate = ThumbnailDelegate(ExtensionOf(name)); !delegate.empty())
+            if (SUCCEEDED(DelegateThumbnail(delegate, stream_, cx, phbmp, alpha))) return S_OK;
         const uint64_t size = st.cbSize.QuadPart;
         if (size == 0 || size > (uint64_t(2) << 30)) return E_FAIL;
         try {

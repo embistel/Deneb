@@ -2,6 +2,7 @@
 
 #include "codec/gpuload.h"
 #include "codec/nvj2k.h"
+#include "codec/nvjpg.h"
 #include "xmp.h"
 
 #include <algorithm>
@@ -110,9 +111,9 @@ void Loader::Start(Renderer* renderer, HWND notify, UINT message, int workers)
     wchar_t check[8] = {};
     checkStretch_ = GetEnvironmentVariableW(L"DENEB_STRETCH_CHECK", check, 8) && check[0] == L'1';
     for (int i = 0; i < workers; ++i) threads_.emplace_back([this] { Worker(); });
-    // JPEG 2000 neighbours read ahead while the GPU decoder starts wait for it instead of decoding on the CPU beside
-    // the image on screen: that one has the CPU to itself, and they go to the GPU as soon as it is up, both at work
-    // at once (CUDA starts after the first GPU frame: App::WarmUpJpeg2000). Not when no GPU decoder can be expected,
+    // JPEG and JPEG 2000 neighbours read ahead while the GPU decoder starts wait for it instead of decoding on the
+    // CPU beside the image on screen: that one has the CPU to itself, and they go to the GPU as soon as it is up, both
+    // at work at once (a JPEG the GPU does not take, a small or restart-marked one, a moment later on the CPU) (CUDA starts after the first GPU frame: App::WarmUpGpuDecode). Not when no GPU decoder can be expected,
     // and 3 s at most (one that never starts: no Direct3D display, a start that hangs).
     if (gpuDecode_ && nvj2k::Expected()) {
         gpuHold_ = true;
@@ -126,13 +127,16 @@ void Loader::Start(Renderer* renderer, HWND notify, UINT message, int workers)
                 std::lock_guard lk(m_);
                 if (stop_ || !gpuHold_) return;
             }
+            // nvJPEG's warm-up decode follows the start (about 15 ms): a JPEG let go before it ends would find the
+            // decoder busy and go to the CPU.
+            if (st == nvj2k::State::Ready) nvjpg::WaitWarm(int(std::max(0.0, kMostMs - (NowMs() - t0))));
             {
                 std::lock_guard lk(m_);
                 if (!gpuHold_) return;
                 gpuHold_ = false;
             }
             cv_.notify_all();
-            Log("JPEG 2000 read-ahead: no longer held, the GPU decoder %s",
+            Log("JPEG / JPEG 2000 read-ahead: no longer held, the GPU decoder %s",
                 st == nvj2k::State::Ready ? "is ready" : st == nvj2k::State::Unavailable ? "is unavailable" : "has not started in 3 s");
         });
     }
@@ -191,7 +195,7 @@ EntryPtr Loader::Get(const std::wstring& path)
 {
     std::lock_guard lk(m_);
     auto it = entries_.find(Key(path));
-    return it != entries_.end() && it->second->done ? it->second : nullptr;
+    return it != entries_.end() && it->second->done && !it->second->uploading ? it->second : nullptr;
 }
 
 EntryPtr Loader::WaitFor(const std::wstring& path, double timeoutMs, bool previewIsEnough)
@@ -210,7 +214,7 @@ EntryPtr Loader::GetShowable(const std::wstring& path)
 {
     std::lock_guard lk(m_);
     auto it = entries_.find(Key(path));
-    return it != entries_.end() && (it->second->done || it->second->preview) ? it->second : nullptr;
+    return it != entries_.end() && ((it->second->done && !it->second->uploading) || it->second->preview) ? it->second : nullptr;
 }
 
 void Loader::Evict(const std::wstring& path)
@@ -415,13 +419,13 @@ void Loader::Worker()
         int bayer = 0;
         {
             std::unique_lock lk(m_);
-            // The first wanted entry not yet decoded; a deferred one only when it is the image on screen, a JPEG 2000
-            // neighbour not while it waits for the GPU decoder (gpuHold_).
+            // The first wanted entry not yet decoded; a deferred one only when it is the image on screen, a JPEG or
+            // JPEG 2000 neighbour not while it waits for the GPU decoder (gpuHold_).
             auto pick = [&] {
                 for (size_t i = 0; i < wanted_.size(); ++i) {
                     auto it = entries_.find(wanted_[i]);
                     if (it != entries_.end() && !it->second->done && !it->second->inFlight &&
-                        (i == 0 || (!it->second->deferred && !(gpuHold_ && IsJpeg2000Name(SourceFile(it->second->path)))))) {
+                        (i == 0 || (!it->second->deferred && !(gpuHold_ && IsGpuDecodeName(SourceFile(it->second->path)))))) {
                         job = it->second;
                         isCurrent = i == 0;
                         return true;
@@ -494,12 +498,14 @@ void Loader::Worker()
             TakeXmp(xmpOf, data.data(), data.size(), file, name);
             TakeIcc(xmpOf, data.data(), data.size(), name, 0);
             const bool isJ2k = IsJpeg2000Data(data.data(), data.size());
-            // JPEG 2000 on the CPU when GPU decoding is off, or while other programs keep the GPU busy and the CPU
+            // JPEG 2000 and JPEG on the CPU when GPU decoding is off, or while other programs keep the GPU busy and the CPU
             // is less loaded. Set for every file: a name.jph.gz only turns out to be JPEG 2000 after inflating.
             const bool gpuDecode = gpuDecode_;
             const gpuload::Reading load = gpuload::Current();
             const bool cpuRoute = !gpuDecode || gpuload::PreferCpu(load);
-            if (cpuRoute) opt.j2kPath = CpuGpu::ForceCpu;
+            if (cpuRoute) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+            opt.gpuWait = isCurrent;  // a read-ahead does not queue behind another file on the GPU: the CPU takes it
+            opt.wantWhy = gpuDecode && nvj2k::GetState() != nvj2k::State::Unavailable;  // for the info panel
             if (isJ2k && !gpuDecode) Log("J2K route CPU: GPU decode off");
             else if (isJ2k && load.valid)
                 Log("J2K route %s: GPU %d%%, CPU %d%% (other processes)", cpuRoute ? "CPU" : "GPU", load.gpu, load.cpu);
@@ -532,14 +538,15 @@ void Loader::Worker()
                 img->xmpRead = true;
                 img->xmpSidecar = xmpOf.xmpSidecar;
                 img->icc = std::move(xmpOf.icc);
-                if (isJ2k && cpuRoute && img->decoderWhy.empty() && img->decoder.rfind("nvJPEG2000", 0) != 0)
+                if ((isJ2k || img->format == "JPEG") && cpuRoute && img->decoderWhy.empty() && img->decoder.rfind("nvJPEG", 0) != 0)
                     img->decoderWhy = !gpuDecode ? "Config > GPU codec is off"
                                                  : Format("other programs kept the GPU busy (GPU %d%%, CPU %d%%)", load.gpu, load.cpu);
             }
             data.Clear();
         }
-        if (img) Log("decoded %s: read %.1f inflate %.1f decode %.1f (total %.1f ms) [%s]", WideToUtf8(FileNameOf(job->path)).c_str(),
-                     img->readMs, img->inflateMs, img->decodeMs, NowMs() - t0, img->decoder.c_str());
+        if (img) Log("decoded %s: read %.1f inflate %.1f decode %.1f (total %.1f ms) [%s%s%s]", WideToUtf8(FileNameOf(job->path)).c_str(),
+                     img->readMs, img->inflateMs, img->decodeMs, NowMs() - t0, img->decoder.c_str(),
+                     img->decoderWhy.empty() ? "" : ": ", img->decoderWhy.c_str());
         // Publish the CPU image first (the window can show it before the GPU device exists), then upload.
         bool stale = false;
         {
@@ -556,6 +563,7 @@ void Loader::Worker()
                 job->stretch.reset();
                 job->error = img ? std::string() : (err.empty() ? "decode failed" : err);
                 job->done = true;
+                job->uploading = img && deviceReady_.load();  // (no device yet: the window may show it without one)
                 if (!img) job->inFlight = false;
             }
         }
@@ -570,6 +578,7 @@ void Loader::Worker()
             {
                 std::lock_guard lk(m_);
                 job->inFlight = false;
+                job->uploading = false;
                 job->preview.reset();
                 job->previewGpu.reset();
                 if (job->gen != gen_ && BayerMatters(job->image)) {  // the option changed while it uploaded

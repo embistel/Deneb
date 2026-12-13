@@ -17,9 +17,14 @@ inline constexpr CLSID kOverlayInfoPlusClsid = {0x2CD95E88, 0xFD27, 0x4F83, {0xB
 
 // Registers dllPath for Deneb's extensions. Where another program (or Windows) already has a thumbnail
 // handler, it is kept unless Deneb is the user's default app for that extension; a per-user handler that
-// gets replaced is saved and put back by UnregisterThumbnailProvider. The badge's overlays are registered too
+// gets replaced is saved and put back by UnregisterThumbnailProvider. JPEG's extensions are taken over from
+// their handler, which DenebThumb asks first (ThumbnailDelegate). The badge's overlays are registered too
 // (Explorer loads overlays when it starts: they show after it restarts). report lists what was registered.
 bool RegisterThumbnailProvider(const std::wstring& dllPath, std::wstring& report);
+// The thumbnail handler a JPEG (.jpg .jpeg .jpe .jfif) is passed to first, as a CLSID string: the one Explorer
+// had for the extension when Deneb took it over (Windows' own), or that Explorer has now where Deneb has not.
+// Empty for other extensions, and where there is no other handler: Deneb then makes the thumbnail itself.
+std::wstring ThumbnailDelegate(const std::wstring& ext);
 // For extensions whose default app has since become Deneb: makes Deneb's handler the one Explorer uses.
 // Does nothing unless the thumbnail provider is registered per user. Returns true if anything changed.
 bool RefreshThumbnailProvider();

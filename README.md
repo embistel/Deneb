@@ -18,6 +18,7 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
+- GPU JPEG decoding with NVIDIA nvJPEG where the GPU is faster (photos from 8 MP without restart markers, progressive from 1 MP); parallel strips on the CPU otherwise
 - Adjust panels on an icon bar at the lower right (Adjust > View adjust tools hides it; the keys and the menu still open them), click-and-drag: brightness / contrast (`B`), highlights / shadows (`H`), RGB balance on a hexagon (`J`), hue / saturation on a colour wheel (`U`), curves over a GPU histogram (`C`) and auto colour (`T`), computed on the GPU and kept apart from the pixels until saved; AVX2 + multi-threaded CPU fallbacks when no GPU is used. Shift while dragging keeps a panel to one axis
 - Measure icons at the top right: a line profile along a row (`L`) or a column (`K`) with a band as wide as you drag, and region statistics with an exact histogram (`N`), min, max, mean and sd computed on all CPU cores
 - Colour management: each image's ICC profile (or CICP colour, else sRGB) shown in the monitor's colours, through lcms2 on the GPU; an sRGB photo is not oversaturated on a wide-gamut monitor
@@ -42,7 +43,7 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Perfo
 ## Highlights
 
 - **Instant first frame**: decoding starts with the process, and the first frame is drawn with GDI while Direct3D and CUDA start up in the background.
-- **Parallel JPEG decoding**: a large JPEG is decoded in strips on every core; the 1.3-gigapixel Carina Nebula mosaic in 1.2 s instead of 15 s.
+- **Parallel JPEG decoding**: a large JPEG is decoded in strips on every core; the 1.3-gigapixel Carina Nebula mosaic in 1.2 s instead of 15 s. On an NVIDIA GPU, photos go through nvJPEG: 24 MP in 50 ms instead of 65, a progressive one in 113 ms instead of 273.
 - **Huge images in tiles**: only the tiles on screen go to the GPU; 83 MB of video memory for a 1.3-gigapixel image instead of 5 GB.
 - **HTJ2K / JPEG 2000 on the GPU**: nvJPEG2000 (16384×4096 in about 40 ms), or tile-parallel OpenJPH on the CPU; both bit-exact.
 - **Pixel values**: zoom in and the pixel grid and each pixel's value (8 to 16 bits, R/G/B) are drawn by the shader; 12/16-bit samples are kept as they are.
@@ -54,7 +55,7 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Perfo
 - **XMP: stars, point tags and adjustments kept aside**: `Alt+1…5` rates a file (Explorer shows it too), `D` pins labelled tags on small spots of a large image (`F3` goes from one to the next), and an adjustment of the whole image can be kept in the XMP with the pixels untouched (by Save, or in a new file by Save as). Written inside JPEG, PNG, WebP and TIFF without re-encoding, beside other formats (a FITS file's point tags go into a REGION table in the file, the FITS way); the info panel shows the XMP after the EXIF, and a FITS header's observation cards (object, exposure, camera, telescope, WCS, ...) where a photo has its EXIF.
 - **Rotate and flip**: the view turns instantly at any size, pixel values stay upright; from the keys or buttons at the top right, whose icons turn and flip as the image does. Saved in the file's orientation tag (JPEG, PNG, WebP, TIFF: the pixels as they are, a JPEG not encoded again) or into the pixels, as you choose.
 - **Colour maps**: viridis or inferno over a gray image (8 to 16-bit, float) or one channel, in the shader, with 12/16-bit steps kept apart; the log helix shows a linear 16-bit sky frame without a stretch, its stars another hue than the sky wherever the sky lies. A colour bar at the left edge sets a clipping warning with a click, to the unit by dragging.
-- **Explorer thumbnails** for `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …
+- **Explorer thumbnails** for `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …, and for the JPEGs Windows cannot preview (over 65,500 px a side, 12-bit, lossless)
 - **Explorer badge** on image files, in every view (small icons and Details too): the info sign (a black **i** on a white disc) for a photo's EXIF, with a white **+** beside it when its XMP has point tags. The installer offers it (Windows asks for administrator rights once); Config > Explorer badge turns it on or off.
 - **Your own keys**: every shortcut can be changed in `deneb_keys.ini`.
 
@@ -92,7 +93,7 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
   over a default another app already owns; for those, right-click a file → Open with → Choose another app → Deneb → Always.
 - `.gz`: you can choose to have double-clicking a `.gz` open Deneb when no other program owns `.gz` (for `*.bmp.gz`
   frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
-- Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs.
+- Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs. JPEG is the exception: Deneb's handler passes each JPEG to Windows' own and makes the thumbnail only when Windows cannot.
 - Uninstall: Settings → Apps → Deneb image viewer, or `Uninstall.exe` in the install folder (`%LOCALAPPDATA%\Programs\Deneb`). It is the installer without the files it installs; up to 1.3.1 a full copy named `DenebSetup.exe` stayed there instead, and installing 1.4.0 or later removes it.
 - Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone).
 - The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway".
@@ -105,5 +106,5 @@ Portable use: put `Deneb.exe` and the DLLs in one folder; `Deneb.exe --register`
 Deneb's source code is under the [MIT License](LICENSE); the license covers Deneb's own code only.
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
-ship as separate, replaceable DLLs, and the nvJPEG2000 runtime (`nvjpeg2k_0.dll`) is redistributed unmodified under
-NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide) and NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`).
+ship as separate, replaceable DLLs, and the nvJPEG2000 and nvJPEG runtimes (`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`) are
+redistributed unmodified under NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide) and NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`).

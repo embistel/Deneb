@@ -44,7 +44,7 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
     const std::wstring& nameHint)
 {
     DecodeOptions opt;
-    opt.j2kPath = CpuGpu::ForceCpu;
+    opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;  // the GPU is the viewer's
     const FileFormat f = DetectFormat(data, size, ExtensionOf(nameHint));
     if (f == FileFormat::GZIP) {
         // name.tga.gz -> name.tga: the inner name for formats recognised by extension only.

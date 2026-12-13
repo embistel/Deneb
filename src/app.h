@@ -10,14 +10,17 @@
 #include "renderer.h"
 #include "settings.h"
 #include "stretch.h"
+#include "browsethumbs.h"
 #include "xmp.h"
 
 #include <windows.h>
 
+#include <atomic>
 #include <functional>
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -101,8 +104,15 @@ private:
     void PresizeClient(int w, int h);  // the client area is about to be w x h (WM_NCCALCSIZE)
     void ResizeClient(int w, int h);   // the view, the swap chain and a frame for a client area of w x h
     void SizeSurface(int w, int h);
-    void WarmUpJpeg2000();
-    void Invalidate() { InvalidateRect(hwnd_, nullptr, FALSE); }
+    void WarmUpGpuDecode();
+    // A frame for a change: of the image too (it is drawn again). InvalidateOverlay: for what Direct2D draws alone
+    // (the browse list's motion), the image as the last frame drew it (Render keeps it aside while the list is up).
+    void Invalidate()
+    {
+        ++sceneEpoch_;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+    void InvalidateOverlay() { InvalidateRect(hwnd_, nullptr, FALSE); }
     void PlaceInitialWindow(const Image* img);
     void OpenPath(const std::wstring& path);
     void StartDirScan(const std::wstring& path);
@@ -111,7 +121,7 @@ private:
     void OnLoaded();
     void ShowEntry(const EntryPtr& e, bool preview = false);
     bool Preview() const { return image_ && image_->IsPreview(); }
-    void Navigate(int target);
+    void Navigate(int target, bool request = true);  // request false: what is cached shows, nothing is decoded yet
     void RequestAround();
     void UpdateTitle();
 
@@ -178,6 +188,10 @@ private:
     bool BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err);
     ImagePtr AdjustedImage(const ImagePtr& raw, std::string& err);  // OutputImage, not turned
     ImagePtr OutputImage(const ImagePtr& raw, std::string& err);
+    // Before pixels are written out (Save, Save as, Copy): a JPEG nvJPEG decoded is decoded again by libjpeg-turbo
+    // and shown so from then on, so what is written does not hang on which decoder happened to show it. raw:
+    // image_ or SelectionImage(); given back for the image now on screen.
+    ImagePtr PixelsForOutput(const ImagePtr& raw);
     // Save and Save as write in the background. PrepareOutput does on this thread what needs the renderer (the
     // adjustments baked in and read back, a .jph encoded straight from the GPU's buffers) and leaves the rest
     // (turning, encoding, writing) to job.work, which StartSave runs on a thread of its own while the window shows
@@ -423,6 +437,132 @@ private:
     std::wstring InfoText() const;
     float DpiScale() const;
 
+    // ------------------------------------------------------------------------------------------ quick browsing (browse.cpp)
+    // Up / Down (Browse: previous / next image) open the browse list at the window's left, a thumbnail a row, and
+    // move its highlight: the highlighted image is the current one (shown at once when it is cached, else when it
+    // is decoded). Enter opens it (the list closes), Esc goes back to the image the list opened on; Left / Right
+    // sort the list (name, date, size). A key held moves faster and faster, nothing decoded on the way. Wherever
+    // the highlight stops (the key let go, a wheel notch, a click), its image is opened as with Enter once it has
+    // been on screen for 500 ms; any other key before that keeps the list up. While the list is up, the
+    // keys of a file (rating, Delete, F7 / F8 and Shift+F7 / Shift+F8, the adjust tools, E) work on the highlighted
+    // one, and a colour edit of it goes into its XMP when the highlight leaves it. R (Browse: clear colour edit)
+    // takes Deneb's colour edit out of its XMP.
+    static constexpr UINT kMsgThumbs = WM_APP + 9;   // ThumbCache: thumbnails or files' information ready
+    static constexpr UINT kMsgBatch = WM_APP + 10;   // a batch job went on (or ended)
+    static constexpr UINT_PTR kTimerBrowseLoad = 4;     // a held key paused: the image at the highlight decoded
+    static constexpr UINT_PTR kTimerBrowseConfirm = 5;  // the highlight stopped, its image up 500 ms: opened
+    struct Browse {
+        bool on = false;
+        std::wstring origin;        // the file on screen when the list opened (Esc goes back to it)
+        int sort = 0;               // files_' order: 0 name, 1 date (oldest first), 2 size (largest first)
+        bool held = false;          // the key repeats: moves go without decoding until it is let go
+        WPARAM keyDown = 0;         // the key that moved the highlight, not let go yet (no auto-open until it is)
+        double pressedAt = 0;       // the key's first press (how fast a held key goes)
+        bool autoConfirm = false;   // the highlight moved: its image, once up 500 ms with the key let go, is opened
+        // The highlighted file's colour adjustment as it was when its image came up: a change of it is written to
+        // its XMP when the highlight leaves it (snapXmp: the file can keep one: one page, still).
+        std::wstring snapPath;
+        AdjustSet snap;
+        bool snapValid = false, snapXmp = false;
+        int hotRow = -1;            // the file under the pointer in the list, -1 none
+        // Its motion (StepBrowse, a frame at a time): where the list is, in files, and how fast it goes (files a ms:
+        // a spring takes it to index_); where it is drawn (that, and a bump at an end); the last frame's time, the
+        // time this one moves things on and the display's pace; how far it is up (0..1: it comes in and goes out);
+        // when the order changed (the tag flashes, the files come in); the tag's height over the middle (it follows
+        // the picture's).
+        double pos = 0, vel = 0, view = 0, frameAt = 0, frameDt = 0, period = 1000.0 / 60, bumpAt = -1e9, sortAt = -1e9;
+        int bumpDir = 0;
+        bool moving = false;  // the last frame moved something: this one follows it at the display's pace
+        int workers = THREAD_PRIORITY_ABOVE_NORMAL;  // the decoders' threads' priority set last (StepBrowse)
+        float appear = 0, tagLift = 0;
+    } browse_;
+    ThumbCache thumbs_;
+    std::vector<std::wstring> thumbList_;  // files_ as thumbs_ was last given them
+    uint32_t thumbPx_ = 0;
+    bool thumbsStarted_ = false;
+    Keymap browseKeys_;                    // [Browse] of deneb_keys.ini: the list's own keys, before every other
+    bool keyRepeat_ = false;               // the key being handled is an auto-repeat
+    WPARAM keyNow_ = 0;                    // the key being handled (0: none, the mouse)
+    AdjustSet quickColor_;                 // Quick colour apply's adjustment ([Quick colour] in Deneb.ini)
+    bool quickColorRead_ = false;
+    void LoadBrowseKeys();
+    bool BrowseKey(WPARAM vk);             // a key of [Browse] while the list is up (true: taken)
+    void BrowseOpen();
+    void BrowseClose(bool open);           // open: Enter (the highlighted image stays); else Esc (back to the origin)
+    void BrowseStep(int dir, bool repeat, int rows = 1);
+    void BrowseGo(int target, bool held);  // the highlight to target (the file left: its colour edit kept first)
+    void BrowseKeyUp(WPARAM vk);
+    void OnBrowseTimer(UINT_PTR id);
+    void BrowseShown(const EntryPtr& e);   // ShowEntry: the highlighted file's image is up (snapshot, auto-open)
+    bool BrowseImageUp() const;            // the highlighted file's own image on screen (not a preview of it)
+    void BrowseCommit();                   // the highlighted file's colour edit into its XMP, when it changed
+    bool BrowseEditable();                 // an edit goes to the file on screen: not while another is highlighted
+    void BrowseSort(int dir);
+    void SortFiles(int mode);              // files_ in that order, the current file kept
+    void SyncThumbs();                     // thumbs_ given files_ (when they changed), the list's rows and focus
+    void OnThumbs();
+    bool XmpWritable(const std::wstring& file);  // no save or batch job is writing it (false: a toast says so)
+    const AdjustSet& QuickColor();
+    void RememberQuickColor(const AdjustSet& set);  // a whole-image colour adjustment: E's from now on
+    // A colour edit just made on the file on screen (a tool let go, auto colour, undo, redo): the whole image's
+    // colour it leaves is E's from now on, when the edit changed it (a region's edit alone does not).
+    void NoteColourEdit(const AdjustSet& before, const AdjustSet& after);
+    void QuickColorApply();                // E: Quick colour apply's adjustment on the file on screen (one undo step)
+    void ClearXmpColor();                  // the colour edit kept in the XMP of the file (and on screen) removed
+    // The list over the image: the thumbnails on an axis near the window's left edge, the current file's (larger)
+    // in the middle of the view, the others above and below it in the folder's order, the text column right of them.
+    struct BrowseLayout {
+        D2D1_RECT_F box{};                 // the room it takes (the info panel starts right of it)
+        float cx = 0, cy = 0, half = 0;    // the thumbnails' axis, the middle, and half the view's height
+        float cell = 0, cellMid = 0;       // a thumbnail's square, and the current file's
+        float gap = 0, gapMid = 0;         // between two thumbnails, and round the middle one (the tag above it)
+        float textLeft = 0, textRight = 0;
+        double pos = 0;                    // where it is drawn, in files (index_ in the middle when still)
+        int first = 0, last = -1;          // the files shown
+    };
+    BrowseLayout LayOutBrowse() const;
+    // File i's square (its thumbnail fitted in it), how near the middle it is (focus 1: there), and its row: the
+    // square and its text, what a click takes.
+    D2D1_RECT_F BrowseCell(const BrowseLayout& l, int i, float* focus = nullptr, D2D1_RECT_F* row = nullptr) const;
+    int BrowseRowAt(int x, int y) const;   // the file whose row is under (x, y), -1 none
+    bool InBrowseList(int x, int y) const;
+    void StepBrowse();                     // the list's motion, once a frame (another frame while it moves)
+    void DrawBrowse();
+    // Batch jobs on the folder's images (Alt+Space > Batch), on a thread of their own; a bar above the status bar
+    // says how far they are. Esc (the list closed) or Batch > Cancel stops one after the file it is on.
+    enum class BatchKind { Convert, Bake, Resize, QuickColor };
+    struct Batch {
+        BatchKind kind = BatchKind::Convert;
+        std::wstring title;                 // "Converting to PNG"
+        std::vector<std::wstring> files;
+        std::thread thread;
+        std::atomic<bool> cancel{false}, finished{false};
+        std::atomic<size_t> done{0};
+        std::mutex m;
+        std::wstring now;                   // the file it is on
+        std::vector<std::wstring> changed;  // files whose pixels or XMP changed (taken by OnBatch)
+        std::vector<std::wstring> made;     // files written anew
+        std::vector<std::pair<std::wstring, std::wstring>> gone;  // originals to the Recycle Bin, and what they became
+        HWND notify = nullptr;
+        std::atomic<bool> posted{false};    // a message is on its way to the window
+        size_t ok = 0, skipped = 0, failed = 0;
+        std::wstring firstError;
+        // the job's choices
+        UINT type = 0;                      // Convert: kTypePng ..
+        bool recycle = false;               // Convert: the originals to the Recycle Bin
+        int quality = 90;
+        std::wstring size;                  // Resize: as typed
+        ResizeFit fit = ResizeFit::Crop;
+        AdjustSet set;                      // QuickColor's
+    };
+    std::unique_ptr<Batch> batch_;
+    bool closeAfterBatch_ = false;
+    void StartBatch(BatchKind kind);
+    void RunBatch(Batch& b);                // on the batch's thread
+    void OnBatch();
+    void CancelBatch();
+    bool BatchBusy() const { return batch_ != nullptr; }
+
     HWND hwnd_ = nullptr;
     // The swap chain's window: a child that fills the client area, made with the swap chain (never for GDI frames).
     // Not the frame window itself: that one has a caption and borders and was painted with GDI (the first frame),
@@ -519,6 +659,7 @@ private:
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
     HMENU ratingMenu_ = nullptr, bayerMenu_ = nullptr;
+    HMENU batchMenu_ = nullptr;
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
@@ -527,6 +668,25 @@ private:
     int barDragY_ = 0;        // where the press was, and the mark's value then: it moves one value a pixel from there
     double barDragValue_ = 0;
     double clipScale_ = 0;    // NominalMax of the image the marks were put on: an image of another depth drops them
+
+    // The image as drawn, kept aside while the browse list is up (Renderer::SaveLayer): put back in a frame that
+    // nothing but InvalidateOverlay asked for (sceneEpoch_ the same: no Invalidate since) and whose image would be
+    // drawn from all the same things (LayerKey, compared as bytes).
+    struct LayerKey {
+        const void* image;
+        const void* gpu;
+        const void* conv;
+        ViewState view;
+        AdjustConstants adjust;
+        uint64_t curves;  // a hash of the curve table in use, 0 none
+        float white;
+        uint32_t bg;
+        int w, h;
+        bool hasAdjust, hdr;
+    };
+    uint64_t sceneEpoch_ = 0, layerEpoch_ = 0;
+    bool layerKept_ = false;
+    LayerKey layerKey_{};
 
     bool panning_ = false, selecting_ = false;
     // --log: the frames of one drag of the view (how many, the longest time between two, the mouse moves behind them,

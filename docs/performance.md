@@ -148,6 +148,35 @@ Decoding only (warm, `deneb-cli bench`, best run):
 
 On the i9-14900HX / RTX 4060 the 16384×8192 image is `tools/make_demo.py`'s wafer and the 16384×4096 one `tools/corpus.py`'s synthetic frame, both written by `deneb-mkjph`; a real 16384×4096 inspection frame took 230 / 74 / 39 ms. "1 thread" there is `deneb-cli` pinned to one P-core. On the i9-14900HX / RTX 4060, tile-parallel OpenJPH comes within 1.2–1.9× of nvJPEG2000, where it was 1.7–5× slower on the Xeon.
 
+JPEG on the GPU (nvJPEG, GPU-assisted Huffman decoding) against the CPU's strips (libjpeg-turbo), in the viewer: the
+image opened with End in a folder, not read ahead (i9-14900HX / RTX 4060 Laptop, Deneb 1.5.17, the decode alone):
+
+| JPEG (4:2:0, q92) | CPU strips | nvJPEG |
+|---|---|---|
+| 6 MP | 17 ms | 18 ms (stays on the CPU) |
+| 12 MP | 34 ms | 27 ms |
+| 24 MP | 65 ms | 50 ms |
+| 24 MP progressive | 273 ms | 113 ms |
+| 48 MP | 120 ms | 92 ms |
+| 100 MP | 251 ms | 184 ms |
+| 300 MP (20470×14881) | 700 ms | 517 ms |
+
+nvJPEG's hardware JPEG engine is not on the RTX 4060; the Huffman decoding runs on the CPU, one thread per image,
+and the rest on the GPU. The decode takes about 11 bytes of video memory a pixel at 4:2:0 and 16 at 4:4:4 (300 MP
+3.4 GB, 522 MP 5.8 GB), so a gigapixel JPEG (11 GB and more) stays with the CPU's strips.
+
+A baseline JPEG with restart markers stays on the CPU at every size: each core decodes its own strip from a marker,
+with nothing to repeat. Restart markers alone, the same files (the decode alone; nvJPEG measured outside the viewer):
+
+| JPEG with restart markers | CPU, 32 threads | CPU, 8 threads | CPU, 4 cores | nvJPEG |
+|---|---|---|---|---|
+| 24 MP, 4:2:0 | 11 ms | 29 ms | 41 ms | 40 ms |
+| 100 MP, 4:2:0 | 45 ms | 114 ms | 164 ms | 176 ms |
+| 256 MP, 4:4:4 (saved by Deneb) | 88 ms | 235 ms | 326 ms | 511 ms |
+| 393 MP, 4:4:4 (saved by Deneb) | 121 ms | 325 ms | 448 ms | 719 ms |
+
+"8 threads" and "4 cores" are `deneb-cli` held to 4 P-cores with and without their second threads.
+
 Fast browsing on the Xeon (real 40 MP frames as `.bmp.gz`/`.jph` plus 67 MP frames, 27 PageDowns at 40 ms intervals): 20 cache
 hits shown instantly, the other 7 on screen 23–32 ms after the key; 1.4 GB working set, within the cache budget.
 

@@ -1,0 +1,32 @@
+#pragma once
+// What app.cpp shares with browse.cpp: helpers of its own, defined there.
+#include "adjust.h"
+#include "settings.h"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace deneb {
+
+AdjustSet XmpAdjustForm(const AdjustSet& set);   // as an XMP keeps it: curves that change nothing are none
+std::wstring RatingStars(int rating);             // five stars (the HUD draws them gold); rejected in words
+// name in folder, or "stem (2).ext" ... when that is taken: never over another file. Empty when none is free.
+std::wstring FreeFileName(const std::wstring& folder, const std::wstring& name);
+// What a size typed as Save resized as takes it ("800,600", "800", "800," / ",600", "50%") makes of an image of
+// w x h: false (why) when it is no size.
+struct BatchSize {
+    uint32_t width = 0, height = 0;
+    uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;  // the part kept first (0 wide: all of it)
+    bool box = false;                                     // a width and a height: the fit decided
+};
+bool BatchSizeOf(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit, BatchSize& out, std::wstring& norm,
+                 std::wstring& why);
+// The size of Batch > Resize, asked as Move to asks a folder (the recent sizes listed). false: cancelled.
+bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text);
+// The types Batch > Convert writes: (as Save as numbers them) PNG, TIFF, JPH, JPEG, WebP.
+enum : unsigned { kBatchPng = 1, kBatchTiff, kBatchJph, kBatchJpeg, kBatchWebp };
+
+} // namespace deneb

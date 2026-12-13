@@ -332,10 +332,19 @@ unsigned HardwareThreads()
 
 void SetWorkerPriority(int priority) { g_workerPriority = priority; }
 
+namespace {
+thread_local bool t_serial = false;
+}
+
+void SetThreadSerial(bool on) { t_serial = on; }
+
 void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
 {
     if (n == 0) return;
-    if (n == 1) { fn(0); return; }
+    if (n == 1 || t_serial) {
+        for (size_t i = 0; i < n; ++i) fn(i);
+        return;
+    }
     Pool& pool = GetPool();
     struct Shared {
         std::atomic<size_t> next{0};

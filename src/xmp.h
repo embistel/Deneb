@@ -55,7 +55,8 @@ public:
     int Rating() const;          // xmp:Rating: 1..5 stars, 0 none, -1 rejected
     void SetRating(int stars);   // 0: none (removed); also MicrosoftPhoto:Rating, which Windows reads too
     // The usual fields, a line each when present: label, title, caption, keywords, creator, rights, location, the
-    // dates, the program, named regions (faces and the like).
+    // dates, the program, what tells of editing (the edit history, the file it was derived from, Camera Raw develop
+    // settings, IPTC's digital source type), named regions (faces and the like).
     std::vector<XmpLine> Describe() const;
     // Deneb's whole-image adjustment kept here (tone, light, colour, curves); false when there is none.
     bool Adjustment(AdjustSet& out) const;

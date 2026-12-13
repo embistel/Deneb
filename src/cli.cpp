@@ -8,8 +8,8 @@
 //   deneb-cli dump <file> <out.raw> [--page N]  write packed native pixels (N: a page of a multi-page TIFF or
 //                                            FITS, 1-based)
 //   (info / hash / dump: --bayer off|RGGB|GRBG|GBRG|BGGR: a Bayer FITS frame raw, or debayered in that pattern)
-//   deneb-cli encode <file> <out.png|.tif|.jph>  re-encode (round-trip tests; PNG / TIFF carry the input's
-//                                            ICC profile and EXIF as Save writes them)
+//   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
+//                                            input's ICC profile and EXIF as Save writes them; JPEG at quality 90)
 //   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
 //   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h [--orient N]  lossless JPEG crop as Save writes it (region
 //                                            as shown, EXIF orientation applied; --orient: the view turned as N on top,
@@ -22,6 +22,8 @@
 //                                            [--cpu|--gpu]  adjustments baked in (CPU reference vs compute shader)
 //   deneb-cli thumb <file> <out.png> [size] [--runs N]  thumbnail via Deneb's code path (N runs: timings)
 //   deneb-cli shellthumb <file> <out.png> [size] thumbnail via Explorer (tests the registered DenebThumb.dll)
+//   deneb-cli dllthumb <file> <out.png> [size] [--dll <DenebThumb.dll>]  thumbnail of the DenebThumb.dll beside
+//                                            deneb-cli (or --dll) as Explorer's thumbnail host runs it, unregistered
 //   deneb-cli marks <file>...                Explorer badge: EXIF, point tags, the overlay (i, i+), timings
 //   deneb-cli shelloverlay <file>...         the registered overlay handlers' answers (tests DenebThumb.dll)
 //   deneb-cli frames <file> [outdir] [--loops N]  animation: every composited frame (PNG into outdir), delays,
@@ -44,7 +46,9 @@
 #include <psapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
+#include <thumbcache.h>
 #include <charls/charls.h>
 #include <jxl/encode.h>
 #include <jxl/thread_parallel_runner.h>
@@ -284,9 +288,14 @@ int wmain(int argc, wchar_t** argv)
             for (int k = 1; k <= 4; ++k)
                 if (b == BayerName(k)) opt.bayer = k;
         }
-        if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = CpuGpu::ForceCpu;
-        if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = CpuGpu::ForceGpu;
+        if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+        if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = opt.jpegPath = CpuGpu::ForceGpu;
         if (!wcscmp(argv[i], L"--log")) EnableLog(true);
+    }
+    // --gpu: CUDA up before the first decode (the viewer starts it after its first frame), for every command.
+    if (opt.j2kPath == CpuGpu::ForceGpu && cmd != L"bench") {
+        nvj2k::StartInit();
+        nvj2k::WaitReady(30000);
     }
     auto files = [&](int from) {
         std::vector<std::wstring> v;
@@ -317,7 +326,11 @@ int wmain(int argc, wchar_t** argv)
         if (fl.empty()) return 2;
         int n = fl.size() > 1 ? _wtoi(fl[1].c_str()) : 10;
         n = std::max(1, n);
-        if (opt.j2kPath == CpuGpu::ForceGpu) { nvj2k::StartInit(); nvj2k::WaitReady(30000); printf("GPU: %s\n", nvj2k::StatusText().c_str()); }
+        if (opt.j2kPath == CpuGpu::ForceGpu) {
+            nvj2k::StartInit();
+            nvj2k::WaitReady(30000);
+            printf("GPU: %s\n", nvj2k::StatusText().c_str());
+        }
         double best = 1e30, sum = 0, bestDecode = 1e30, bestInflate = 1e30;
         ImagePtr last;
         for (int i = 0; i < n; ++i) {
@@ -388,8 +401,9 @@ int wmain(int argc, wchar_t** argv)
             for (IShellIconOverlayIdentifier* id : ids)
                 if (id) id->Release();
         }
-    } else if ((cmd == L"thumb" || cmd == L"shellthumb") && argc >= 4) {
-        // thumb: Deneb's thumbnail code path; shellthumb: Explorer's thumbnail machinery (registered handler).
+    } else if ((cmd == L"thumb" || cmd == L"shellthumb" || cmd == L"dllthumb") && argc >= 4) {
+        // thumb: Deneb's thumbnail code path; shellthumb: Explorer's thumbnail machinery (registered handler);
+        // dllthumb: DenebThumb.dll's provider made from the DLL and fed the file as a stream, as the thumbnail host does.
         const uint32_t size = argc >= 5 ? uint32_t(_wtoi(argv[4])) : 256;
         Image out;
         const double t0 = NowMs();
@@ -423,11 +437,40 @@ int wmain(int argc, wchar_t** argv)
             }
         } else {
             CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-            IShellItemImageFactory* factory = nullptr;
-            if (FAILED(SHCreateItemFromParsingName(argv[2], nullptr, IID_PPV_ARGS(&factory)))) { printf("FAIL shell item\n"); return 1; }
             HBITMAP bmp = nullptr;
-            const HRESULT hr = factory->GetImage(SIZE{LONG(size), LONG(size)}, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &bmp);
-            factory->Release();
+            HRESULT hr = E_FAIL;
+            if (cmd == L"shellthumb") {
+                IShellItemImageFactory* factory = nullptr;
+                if (FAILED(SHCreateItemFromParsingName(argv[2], nullptr, IID_PPV_ARGS(&factory)))) { printf("FAIL shell item\n"); return 1; }
+                hr = factory->GetImage(SIZE{LONG(size), LONG(size)}, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &bmp);
+                factory->Release();
+            } else {
+                std::wstring dllPath;
+                for (int i = 4; i + 1 < argc; ++i)
+                    if (!wcscmp(argv[i], L"--dll")) dllPath = argv[i + 1];
+                if (dllPath.empty()) {
+                    wchar_t buf[MAX_PATH * 4];
+                    dllPath = DirectoryOf(std::wstring(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))))) + L"\\DenebThumb.dll";
+                }
+                using GetClassObject = HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**);
+                HMODULE dll = LoadLibraryW(dllPath.c_str());
+                auto get = dll ? reinterpret_cast<GetClassObject>(GetProcAddress(dll, "DllGetClassObject")) : nullptr;
+                if (!get) { printf("FAIL cannot load %s\n", WideToUtf8(dllPath).c_str()); return 1; }
+                IClassFactory* factory = nullptr;
+                IInitializeWithStream* init = nullptr;
+                IThumbnailProvider* provider = nullptr;
+                IStream* stream = nullptr;
+                WTS_ALPHATYPE alpha{};
+                hr = get(kThumbnailClsid, IID_PPV_ARGS(&factory));
+                if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&init));
+                if (SUCCEEDED(hr)) hr = SHCreateStreamOnFileEx(argv[2], STGM_READ | STGM_SHARE_DENY_WRITE, 0, FALSE, nullptr, &stream);
+                if (SUCCEEDED(hr)) hr = init->Initialize(stream, STGM_READ);
+                if (SUCCEEDED(hr)) hr = init->QueryInterface(IID_PPV_ARGS(&provider));
+                if (SUCCEEDED(hr)) hr = provider->GetThumbnail(size, &bmp, &alpha);
+                for (IUnknown* p : {static_cast<IUnknown*>(provider), static_cast<IUnknown*>(stream), static_cast<IUnknown*>(init),
+                                    static_cast<IUnknown*>(factory)})
+                    if (p) p->Release();
+            }
             if (FAILED(hr) || !bmp) { printf("FAIL no thumbnail (0x%08lX)\n", hr); return 1; }
             BITMAP bm{};
             GetObjectW(bmp, sizeof(bm), &bm);
@@ -864,7 +907,7 @@ int wmain(int argc, wchar_t** argv)
         }
         bool ok = true;
         double best = 1e30;
-        SourceMeta meta;  // PNG / TIFF as Save writes them: the input's ICC profile and EXIF
+        SourceMeta meta;  // PNG / TIFF / JPEG as Save writes them: the input's ICC profile and EXIF
         ReadSourceMeta(argv[2], meta);
         if (ext == L"tif" || ext == L"tiff") {
             const double t0 = NowMs();
@@ -877,7 +920,9 @@ int wmain(int argc, wchar_t** argv)
                 ok = ext == L"jxl" ? TestEncodeJxl(*img, b, lossy, effort, decodingSpeed, err)
                    : ext == L"jls" ? TestEncodeJls(*img, b, err)
                    : ext == L"exr" ? TestEncodeExr(*img, b, err)
-                   : ext == L"jph" ? EncodeJph(*img, b, err) : EncodePng(*img, b, err, &meta);
+                   : ext == L"jph" ? EncodeJph(*img, b, err)
+                   : ext == L"jpg" || ext == L"jpeg" ? EncodeJpeg(*img, 90, b, err, &meta)
+                   : EncodePng(*img, b, err, &meta);
                 best = std::min(best, NowMs() - t0);
             }
             if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);

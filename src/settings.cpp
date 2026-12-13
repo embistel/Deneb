@@ -306,6 +306,32 @@ void RememberSize(const std::wstring& size, ResizeFit fit)
     WritePrivateProfileSectionW(kSizeSection, section.c_str(), Path().c_str());
 }
 
+namespace {
+const wchar_t* const kQuickSection = L"Quick colour";
+const wchar_t* const kQuickCurveKeys[4] = {L"curve", L"curve-r", L"curve-g", L"curve-b"};
+}
+
+QuickColorText LoadQuickColor()
+{
+    QuickColorText q;
+    wchar_t buf[2048];
+    if (GetPrivateProfileStringW(kQuickSection, L"adjust", L"", buf, DWORD(std::size(buf)), Path().c_str())) q.adjust = Trim(buf);
+    for (int i = 0; i < 4; ++i)
+        if (GetPrivateProfileStringW(kQuickSection, kQuickCurveKeys[i], L"", buf, DWORD(std::size(buf)), Path().c_str())) q.curves[i] = Trim(buf);
+    return q;
+}
+
+void SaveQuickColor(const QuickColorText& q)
+{
+    // The section as a whole: a curve the new one has not goes from the file. ASCII only, as the rest of the file.
+    std::wstring section = L"adjust=" + q.adjust + L'\0';
+    for (int i = 0; i < 4; ++i)
+        if (!q.curves[i].empty()) section += std::wstring(kQuickCurveKeys[i]) + L'=' + q.curves[i] + L'\0';
+    section += L'\0';
+    CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
+    WritePrivateProfileSectionW(kQuickSection, section.c_str(), Path().c_str());
+}
+
 bool ParseFilter(const std::wstring& name, ZoomFilter& out)
 {
     uint32_t i;

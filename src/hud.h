@@ -2,12 +2,15 @@
 // Direct2D / DirectWrite overlay drawn on the swap chain back buffer (status bar, info, ROI, help, toasts).
 // Created after the first frame is presented so it never delays the first image.
 #include "renderer.h"
+#include "browsethumbs.h"
 
 #include <d2d1_1.h>
 #include <dwrite.h>
 
 #include <functional>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace deneb {
@@ -142,6 +145,31 @@ public:
     // arrowY pointing at the bar from its right, then a chip of its colour and its label, centred on labelY.
     struct BarMark { bool on = false; float arrowY = 0, labelY = 0; float rgb[3] = {}; std::wstring label; };
     void ColorBar(const D2D1_RECT_F& bar, uint32_t map, const std::wstring& top, const std::wstring& bottom, const BarMark marks[2]);
+    // The browse list (App's quick browsing): a panel at the window's left, a row an image (its thumbnail, its name
+    // and marks), the highlighted row taller with what is known of the file beside its thumbnail. The header (the
+    // sort, the place in the list) above, the keys below, a batch job's progress over them. App lays it out (the
+    // same boxes take the mouse); this draws it.
+    // The browse list (App's quick browsing): the folder's thumbnails straight over the image, no pane. Each in a
+    // white box with a dark glow round it, its name, rating and colour edit beside it; the current file's larger, in
+    // the middle of the window, the sort order in a tag just above it.
+    struct BrowseItem {
+        D2D1_RECT_F cell{};                  // the square the thumbnail is fitted in (its box hugs the picture)
+        float textLeft = 0, textRight = 0;   // the name and the lines under it, centred on the cell's height
+        std::shared_ptr<const Thumb> thumb;  // null: not made yet
+        bool failed = false, origin = false; // failed: none can be made; origin: the file the list opened on
+        std::wstring name, marks;            // marks: the rating's stars and the colour edit, under the name
+        std::vector<std::wstring> lines;     // the current file's more, under its marks
+        float alpha = 1, focus = 0;          // focus 1: the current file (a wider box, its name larger)
+    };
+    struct BrowseView {
+        std::vector<BrowseItem> items;       // drawn in order: the current file last, over its neighbours
+        std::wstring sort, place;            // the tag: the order ("Name"), and the place in the folder ("3 / 5")
+        D2D1_POINT_2F tag{};                 // the middle of its bottom edge
+        float tagAlpha = 1, tagFlash = 0;    // tagFlash 1..0: the order just changed
+    };
+    void BrowseList(const BrowseView& v);
+    // Panels anchored top left (the info panel) start this far right: the browse list's room.
+    void SetLeftInset(float x) { leftInset_ = x; }
     // HDR (FP16 scRGB) swap chain: colours are sRGB values meant for SDR white, so they are linearised and
     // scaled to the Windows SDR white level (whiteScale = SDR white / 80 cd/m2). 0 = SDR swap chain.
     void SetWhiteScale(float whiteScale) { whiteScale_ = whiteScale; }
@@ -178,7 +206,12 @@ private:
     float scale_ = 1.0f;
     float whiteScale_ = 0.0f;
     float dim_ = 1.0f;
+    float leftInset_ = 0.0f;
     bool glow_ = false;
+    // The browse list's thumbnails as bitmaps, under their Thumb's serial (made again for another white level).
+    std::unordered_map<uint64_t, ComPtr<ID2D1Bitmap1>> thumbBitmaps_;
+    float thumbWhite_ = -1.0f;
+    ID2D1Bitmap1* ThumbBitmap(const Thumb& t);
     ComPtr<ID2D1Factory1> factory_;
     ComPtr<ID2D1Device> device_;
     ComPtr<ID2D1DeviceContext> dc_;

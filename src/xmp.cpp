@@ -38,6 +38,11 @@ constexpr const char* kNsDim = "http://ns.adobe.com/xap/1.0/sType/Dimensions#";
 constexpr const char* kNsDeneb = "https://github.com/embistel/Deneb/ns/1.0/";
 constexpr const char* kNsTiff = "http://ns.adobe.com/tiff/1.0/";
 constexpr const char* kNsExif = "http://ns.adobe.com/exif/1.0/";
+constexpr const char* kNsXmpMM = "http://ns.adobe.com/xap/1.0/mm/";
+constexpr const char* kNsStEvt = "http://ns.adobe.com/xap/1.0/sType/ResourceEvent#";
+constexpr const char* kNsStRef = "http://ns.adobe.com/xap/1.0/sType/ResourceRef#";
+constexpr const char* kNsCrs = "http://ns.adobe.com/camera-raw-settings/1.0/";
+constexpr const char* kNsIptcExt = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
 
 constexpr char kJpegXmpId[] = "http://ns.adobe.com/xap/1.0/";  // and its NUL: 29 bytes before the packet
 constexpr size_t kJpegXmpIdSize = sizeof(kJpegXmpId);
@@ -222,16 +227,20 @@ void SetField(pugi::xml_node s, const char* uri, const char* preferred, const ch
     s.append_attribute((PrefixFor(s, uri, preferred) + ":" + local).c_str()) = v.c_str();
 }
 
-// The items of the RegionList of mwg-rs:Regions, as structs.
-std::vector<pugi::xml_node> RegionItems(pugi::xml_node regions)
+// The items of an array property (its rdf:Bag or rdf:Seq).
+std::vector<pugi::xml_node> ItemsOf(pugi::xml_node e)
 {
     std::vector<pugi::xml_node> out;
-    const pugi::xml_node list = Child(StructOf(regions), kNsMwgRs, "RegionList");
-    for (const pugi::xml_node c : list.children())
+    for (const pugi::xml_node c : e.children())
         if (Is(c, kNsRdf, "Bag") || Is(c, kNsRdf, "Seq"))
             for (const pugi::xml_node li : c.children())
                 if (Is(li, kNsRdf, "li")) out.push_back(li);
     return out;
+}
+// The items of the RegionList of mwg-rs:Regions, as structs.
+std::vector<pugi::xml_node> RegionItems(pugi::xml_node regions)
+{
+    return ItemsOf(Child(StructOf(regions), kNsMwgRs, "RegionList"));
 }
 // A region's area: x, y (its centre), w, h (0: a point), normalised; false when it has none in those units.
 bool AreaOf(pugi::xml_node li, double& x, double& y, double& w, double& h)
@@ -276,6 +285,108 @@ std::string Join(const std::vector<std::string>& v, const char* sep)
     for (const std::string& x : v) s += (s.empty() ? "" : sep) + x;
     return s;
 }
+void JoinTo(std::wstring& s, const std::wstring& part, const wchar_t* sep = L"   ")
+{
+    if (part.empty()) return;
+    if (!s.empty()) s += sep;
+    s += part;
+}
+bool IsTrue(const std::string& v) { return !_stricmp(v.c_str(), "True") || v == "1"; }
+
+// What the edit history (xmpMM:History, as Photoshop, Lightroom and Bridge keep it) says: its actions in the order
+// they first come, a count when there are several, "(metadata only)" when every change it records is to the metadata
+// (a rating or keywords written, the pixels not saved again), then the last event's date and program.
+std::wstring HistoryText(pugi::xml_node rdf)
+{
+    const Found f = FindProp(rdf, kNsXmpMM, "History");
+    if (!f.elem) return {};
+    std::vector<std::pair<std::string, int>> actions;
+    std::string when, agent;
+    bool changes = false, content = false;
+    for (const pugi::xml_node li : ItemsOf(f.elem)) {
+        const pugi::xml_node s = StructOf(li);
+        const std::string action = Field(s, kNsStEvt, "action");
+        if (action.empty()) continue;
+        const auto a = std::find_if(actions.begin(), actions.end(), [&](const auto& x) { return x.first == action; });
+        if (a == actions.end()) actions.push_back({action, 1});
+        else ++a->second;
+        // The last event that says when or with what (Photoshop's "converted" and "derived" say neither).
+        if (std::string w = Field(s, kNsStEvt, "when"), sw = Field(s, kNsStEvt, "softwareAgent"); !w.empty() || !sw.empty()) {
+            when = std::move(w);
+            agent = std::move(sw);
+        }
+        // stEvt:changed: the parts changed, ";"-separated ("/" the whole, "/metadata" ...). The actions that make
+        // the image anew change it whatever they say.
+        static const char* const kRemade[] = {"converted", "cropped", "derived", "edited", "filtered", "produced", "resized"};
+        for (const char* r : kRemade)
+            if (action == r) content = true;
+        std::string changed = Field(s, kNsStEvt, "changed");
+        for (size_t at = 0; at <= changed.size();) {
+            size_t end = changed.find(';', at);
+            if (end == std::string::npos) end = changed.size();
+            const std::string part = Trim(changed.substr(at, end - at));
+            if (!part.empty()) {
+                changes = true;
+                if (part != "/metadata") content = true;
+            }
+            at = end + 1;
+        }
+    }
+    if (actions.empty()) return {};
+    std::wstring text;
+    for (const auto& [action, n] : actions) JoinTo(text, Utf8ToWide(action) + (n > 1 ? L" " + std::to_wstring(n) + L"×" : L""), L", ");
+    if (changes && !content) text += L" (metadata only)";  // before the program's name, which may be long
+    std::wstring last = when.empty() ? std::wstring() : DateText(when);
+    JoinTo(last, Utf8ToWide(agent), L", ");
+    if (!last.empty()) JoinTo(text, L"last " + last);
+    return text;
+}
+
+// xmpMM:DerivedFrom: the file this one was made from (its name, when the reference keeps its path).
+std::wstring DerivedText(pugi::xml_node rdf)
+{
+    const Found f = FindProp(rdf, kNsXmpMM, "DerivedFrom");
+    if (!f) return {};
+    const std::string path = f.elem ? Field(StructOf(f.elem), kNsStRef, "filePath") : std::string();
+    return L"from " + (path.empty() ? std::wstring(L"another document") : FileNameOf(Utf8ToWide(path)));
+}
+
+// Camera Raw / Lightroom develop settings (crs:): the version, a crop, and whether they are already in the pixels (an
+// exported or rendered image) or only kept in the XMP (a raw file's sidecar, or settings other programs do not see).
+std::wstring DevelopText(pugi::xml_node rdf)
+{
+    const bool settings = IsTrue(Get1(rdf, kNsCrs, "HasSettings")), applied = IsTrue(Get1(rdf, kNsCrs, "AlreadyApplied"));
+    if (!settings && !applied) return {};
+    std::wstring text = L"Camera Raw";
+    if (const std::string v = Get1(rdf, kNsCrs, "Version"); !v.empty()) text += L" " + Utf8ToWide(v);
+    if (IsTrue(Get1(rdf, kNsCrs, "HasCrop"))) text += L", cropped";
+    JoinTo(text, applied ? L"applied to the pixels" : L"in XMP, the pixels unchanged");
+    return text;
+}
+
+// IPTC's digital source type (Iptc4xmpExt:DigitalSourceType): how the image was made, a code of IPTC's list in
+// words ("compositeWithTrainedAlgorithmicMedia" -> "composite with trained algorithmic media"), the AI ones said so.
+std::wstring OriginText(pugi::xml_node rdf)
+{
+    std::string code = Get1(rdf, kNsIptcExt, "DigitalSourceType");
+    while (!code.empty() && code.back() == '/') code.pop_back();
+    code = code.substr(code.find_last_of('/') + 1);
+    if (code.empty()) return {};
+    std::string words;
+    for (const char c : code) {
+        if (c >= 'A' && c <= 'Z') {
+            if (!words.empty()) words += ' ';
+            words += char(c - 'A' + 'a');
+        } else {
+            words += c;
+        }
+    }
+    std::wstring text = Utf8ToWide(words);
+    if (code.rfind("trainedAlgorithmic", 0) == 0) text += L" (AI generated)";
+    else if (code.find("TrainedAlgorithmic") != std::string::npos) text += L" (AI edited)";
+    return text;
+}
+
 std::string CurvePoints(const Curve& c)
 {
     std::string s;
@@ -436,6 +547,14 @@ std::vector<XmpLine> Xmp::Describe() const
     if (const std::string modified = Get1(rdf, kNsXmp, "ModifyDate"); !modified.empty() && modified != created)
         out.push_back({L"Modified", DateText(modified)});
     add(L"Program", Get1(rdf, kNsXmp, "CreatorTool"));
+    // What tells of editing: the edit history, the file it was made from, raw develop settings, how it was made.
+    const auto addText = [&](const wchar_t* label, const std::wstring& v) {
+        if (!v.empty()) out.push_back({label, v});
+    };
+    addText(L"History", HistoryText(rdf));
+    addText(L"Derived", DerivedText(rdf));
+    addText(L"Develop", DevelopText(rdf));
+    addText(L"Origin", OriginText(rdf));
     // Named regions with an area (faces, pets, ...): the points are Deneb's tags, shown apart.
     if (Found f = FindProp(rdf, kNsMwgRs, "Regions"); f.elem) {
         std::vector<std::string> names;

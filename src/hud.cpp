@@ -1,9 +1,11 @@
 #include "hud.h"
 
+#include "color.h"
 #include "colormap.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <vector>
 
@@ -199,7 +201,7 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
     layout->GetMetrics(&m);
     const float pad = 10.0f * scale_, margin = 10.0f * scale_;
     const float bw = m.width + 2 * pad, bh = m.height + 2 * pad;
-    float x = margin, y = margin;
+    float x = margin + leftInset_, y = margin;
     if (anchor == 1) x = vw - bw - margin;
     if (anchor == 2) { x = (vw - bw) * 0.5f; y = (vh - bh) * 0.5f; }
     SetBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.86f));
@@ -312,8 +314,11 @@ void Hud::Toast(const std::wstring& text, float alpha)
     PaintStars(layout.Get(), text, alpha);  // before it is measured: larger stars widen the line
     DWRITE_TEXT_METRICS m{};
     layout->GetMetrics(&m);
+    // Beside the browse list when it fits there, else in the middle of the window.
     const float pad = 10 * scale_;
-    const float x = (vw - m.width) * 0.5f, y = 18 * scale_;
+    const float right = (vw - leftInset_ - m.width) * 0.5f;
+    const bool beside = leftInset_ > 0 && right >= pad * 2;
+    const float x = beside ? leftInset_ + right : (vw - m.width) * 0.5f, y = 18 * scale_;
     SetBrush(D2D1::ColorF(0.10f, 0.32f, 0.55f, 0.92f * alpha));
     dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - pad, y - pad * 0.6f, x + m.width + pad, y + m.height + pad * 0.6f),
                                   6 * scale_, 6 * scale_), brush_.Get());
@@ -1294,6 +1299,207 @@ void Hud::RegionPanel(const RegionView& v)
              DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
         Text(v.table, mono_.Get(), v.text, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
     });
+}
+
+// ---------------------------------------------------------------------------------------------- browse list
+namespace {
+
+uint16_t HalfOf(float f)  // float to IEEE half, rounded; tiny values to 0
+{
+    uint32_t x;
+    memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    const int e = int((x >> 23) & 0xFF) - 127 + 15;
+    if (e <= 0) return uint16_t(sign);
+    if (e >= 31) return uint16_t(sign | 0x7C00u);
+    return uint16_t(sign | ((uint32_t(e) << 10) + (((x & 0x7FFFFFu) + 0x1000u) >> 13)));
+}
+
+} // namespace
+
+ID2D1Bitmap1* Hud::ThumbBitmap(const Thumb& t)
+{
+    if (thumbWhite_ != whiteScale_) {
+        thumbBitmaps_.clear();
+        thumbWhite_ = whiteScale_;
+    }
+    auto it = thumbBitmaps_.find(t.serial);
+    if (it != thumbBitmaps_.end()) return it->second.Get();
+    if (thumbBitmaps_.size() > 400) thumbBitmaps_.clear();
+    if (!t.width || !t.height || t.bgra.size() < size_t(t.width) * t.height) return nullptr;
+    ComPtr<ID2D1Bitmap1> bmp;
+    const D2D1_SIZE_U size = D2D1::SizeU(t.width, t.height);
+    if (whiteScale_ <= 0) {
+        const D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        dc_->CreateBitmap(size, t.bgra.data(), t.width * 4, &bp, &bmp);
+    } else {
+        // An HDR swap chain: linear light, SDR white at whiteScale (as Shade does colours), half floats.
+        float lin[256];
+        for (int i = 0; i < 256; ++i) lin[i] = SrgbToLinear(float(i) / 255.0f) * whiteScale_;
+        std::vector<uint16_t> px(size_t(t.width) * t.height * 4);
+        for (size_t i = 0; i < size_t(t.width) * t.height; ++i) {
+            const uint32_t p = t.bgra[i], a = p >> 24;
+            uint16_t* q = &px[i * 4];
+            if (!a) {
+                q[0] = q[1] = q[2] = q[3] = 0;
+                continue;
+            }
+            const float af = float(a) / 255.0f;
+            const auto chan = [&](uint32_t v) { return HalfOf(lin[std::min(255u, (v * 255 + a / 2) / a)] * af); };
+            q[0] = chan((p >> 16) & 0xFF);
+            q[1] = chan((p >> 8) & 0xFF);
+            q[2] = chan(p & 0xFF);
+            q[3] = HalfOf(af);
+        }
+        const D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_R16G16B16A16_FLOAT, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        dc_->CreateBitmap(size, px.data(), t.width * 8, &bp, &bmp);
+    }
+    if (!bmp) return nullptr;
+    return (thumbBitmaps_[t.serial] = bmp).Get();
+}
+
+void Hud::BrowseList(const BrowseView& v)
+{
+    const float s = scale_;
+    // A line of text straight over the image: a dark halo round it, stars in gold, cut with an ellipsis. size: the
+    // font's (0: the HUD's). glow: a wider, softer halo of that colour in place of the plain one.
+    const auto line = [&](const std::wstring& text, const D2D1_RECT_F& box, const D2D1_COLOR_F& c, float size, bool bold,
+                          const D2D1_COLOR_F* glow = nullptr) {
+        if (text.empty() || box.right - box.left < 4 || box.bottom - box.top < 2 || c.a <= 0.01f) return;
+        ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        const auto make = [&](bool paint) {
+            ComPtr<IDWriteTextLayout> layout;
+            if (FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), ui_.Get(), box.right - box.left,
+                                                 box.bottom - box.top, &layout)))
+                return layout;
+            const DWRITE_TEXT_RANGE all{0, UINT32(text.size())};
+            if (size > 0) layout->SetFontSize(size, all);
+            if (bold) layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, all);
+            if (ellipsis_) {
+                const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                layout->SetTrimming(&trim, ellipsis_.Get());
+            }
+            if (paint) {
+                PaintStars(layout.Get(), text, c.a);
+            } else {  // the halo's: the stars as large as PaintStars makes them, not coloured
+                for (size_t i = 0; i < text.size(); ++i) {
+                    float at = 0;
+                    if ((text[i] == kStarOn || text[i] == kStarOff) && SUCCEEDED(layout->GetFontSize(UINT32(i), &at)) && at > 0)
+                        layout->SetFontSize(at * 1.2f, DWRITE_TEXT_RANGE{UINT32(i), 1});
+                }
+            }
+            return layout;
+        };
+        const ComPtr<IDWriteTextLayout> halo = make(false), ink = make(true);
+        if (!halo || !ink) return;
+        dc_->PushAxisAlignedClip(D2D1::RectF(box.left - 3 * s, box.top - 3 * s, box.right + 3 * s, box.bottom + 3 * s),
+                                 D2D1_ANTIALIAS_MODE_ALIASED);
+        const auto ring = [&](float e, const D2D1_COLOR_F& col) {
+            SetBrush(col);
+            const float d = e * 0.7071f;
+            const D2D1_POINT_2F around[8] = {{e, 0}, {-e, 0}, {0, e}, {0, -e}, {d, d}, {-d, d}, {d, -d}, {-d, -d}};
+            for (const D2D1_POINT_2F& o : around) dc_->DrawTextLayout(D2D1::Point2F(box.left + o.x, box.top + o.y), halo.Get(), brush_.Get());
+        };
+        if (glow) {
+            ring(2.6f * s, D2D1::ColorF(glow->r, glow->g, glow->b, glow->a * 0.35f * c.a));
+            ring(1.4f * s, D2D1::ColorF(glow->r, glow->g, glow->b, glow->a * c.a));
+        } else {
+            ring(1.2f * s, D2D1::ColorF(0, 0, 0, 0.32f * c.a));
+        }
+        SetBrush(c);
+        dc_->DrawTextLayout(D2D1::Point2F(box.left, box.top), ink.Get(), brush_.Get());
+        dc_->PopAxisAlignedClip();
+    };
+    for (const BrowseItem& it : v.items) {
+        const float a = std::clamp(it.alpha, 0.0f, 1.0f), f = std::clamp(it.focus, 0.0f, 1.0f);
+        if (a <= 0.01f) continue;
+        const D2D1_RECT_F& c = it.cell;
+        const float cw = c.right - c.left, ch = c.bottom - c.top;
+        // The picture: the thumbnail fitted in the cell; a 3:2 box while it is not made.
+        float pw = cw, ph = std::round(ch * 2.0f / 3.0f);
+        if (it.thumb && it.thumb->width && it.thumb->height) {
+            const float k = std::min(cw / float(it.thumb->width), ch / float(it.thumb->height));
+            pw = float(it.thumb->width) * k;
+            ph = float(it.thumb->height) * k;
+        }
+        const float px = c.left + (cw - pw) * 0.5f, py = c.top + (ch - ph) * 0.5f;
+        const D2D1_RECT_F pic = D2D1::RectF(px, py, px + pw, py + ph);
+        const float fw = (1.5f + 1.5f * f) * s;  // the white box round it
+        const D2D1_RECT_F box = D2D1::RectF(pic.left - fw, pic.top - fw, pic.right + fw, pic.bottom + fw);
+        // The dark glow: rounded layers round the box, darker towards it.
+        const int layers = 7;
+        const float step = (1.8f + 1.0f * f) * s;
+        SetBrush(D2D1::ColorF(0, 0, 0, 0.075f * a));
+        for (int k = layers; k >= 1; --k) {
+            const float g = step * float(k);
+            dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left - g, box.top - g, box.right + g, box.bottom + g), g, g),
+                                      brush_.Get());
+        }
+        ID2D1Bitmap1* bmp = it.thumb ? ThumbBitmap(*it.thumb) : nullptr;
+        if (bmp) {
+            dc_->DrawBitmap(bmp, &pic, a * dim_, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
+        } else {
+            SetBrush(D2D1::ColorF(0.10f, 0.11f, 0.13f, 0.85f * a));
+            dc_->FillRectangle(pic, brush_.Get());
+            if (it.failed) {
+                big_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                big_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                SetBrush(D2D1::ColorF(1, 1, 1, 0.45f * a));
+                dc_->DrawText(L"?", 1, big_.Get(), pic, brush_.Get());
+            }
+        }
+        SetBrush(D2D1::ColorF(1, 1, 1, 0.97f * a));
+        dc_->DrawRectangle(D2D1::RectF(pic.left - fw * 0.5f, pic.top - fw * 0.5f, pic.right + fw * 0.5f, pic.bottom + fw * 0.5f),
+                           brush_.Get(), fw);
+        if (it.origin) {  // where Esc goes back to: a gold dot left of the box
+            const D2D1_POINT_2F at = D2D1::Point2F(box.left - 10 * s, (c.top + c.bottom) * 0.5f);
+            SetBrush(D2D1::ColorF(0, 0, 0, 0.5f * a));
+            dc_->FillEllipse(D2D1::Ellipse(at, 4.5f * s, 4.5f * s), brush_.Get());
+            SetBrush(D2D1::ColorF(1.0f, 0.8f, 0.35f, a));
+            dc_->FillEllipse(D2D1::Ellipse(at, 3 * s, 3 * s), brush_.Get());
+        }
+        // The text beside it: the name, the marks, the current file's lines (coming in as it comes to the middle).
+        const float nameH = (20 + 3 * f) * s, lh = 18 * s;
+        float total = nameH + (it.marks.empty() ? 0 : lh);
+        for (size_t i = 0; i < it.lines.size(); ++i) total += lh * f;
+        float y = std::round((c.top + c.bottom) * 0.5f - total * 0.5f);
+        line(it.name, D2D1::RectF(it.textLeft, y, it.textRight, y + nameH), D2D1::ColorF(1, 1, 1, a), (13.0f + 2.0f * f) * s, f > 0.5f);
+        y += nameH;
+        if (!it.marks.empty()) {
+            line(it.marks, D2D1::RectF(it.textLeft, y, it.textRight, y + lh), D2D1::ColorF(0.92f, 0.94f, 0.97f, 0.9f * a), 0, false);
+            y += lh;
+        }
+        for (const std::wstring& l : it.lines) {
+            line(l, D2D1::RectF(it.textLeft, y, it.textRight, y + lh), D2D1::ColorF(0.88f, 0.91f, 0.95f, 0.85f * a * f), 0, false);
+            y += lh * f;
+        }
+    }
+    // The tag just over the middle thumbnail, white words in a dark glow: the order, and dimmer, the place in the
+    // folder. When the order changed the word comes in larger and its glow lights up, settling as tagFlash runs out.
+    if (!v.sort.empty() && v.tagAlpha > 0.01f) {
+        const float a = std::clamp(v.tagAlpha, 0.0f, 1.0f), fl = std::clamp(v.tagFlash, 0.0f, 1.0f);
+        const float sortSize = 14.5f * s * (1 + 0.14f * fl), placeSize = 12 * s, gap = v.place.empty() ? 0 : 8 * s;
+        const auto width = [&](const std::wstring& t, float size, bool bold) {
+            ComPtr<IDWriteTextLayout> layout;
+            DWRITE_TEXT_METRICS m{};
+            if (t.empty() || FAILED(dwrite_->CreateTextLayout(t.c_str(), UINT32(t.size()), ui_.Get(), 4096, 256, &layout))) return 0.0f;
+            const DWRITE_TEXT_RANGE all{0, UINT32(t.size())};
+            layout->SetFontSize(size, all);
+            if (bold) layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, all);
+            return SUCCEEDED(layout->GetMetrics(&m)) ? m.widthIncludingTrailingWhitespace : 0.0f;
+        };
+        const float ws = width(v.sort, sortSize, true), wp = width(v.place, placeSize, false);
+        const float h = std::round(22 * s * (1 + 0.14f * fl)), left = std::round(v.tag.x - (ws + gap + wp) * 0.5f);
+        const D2D1_COLOR_F glow = D2D1::ColorF(0.16f * fl, 0.45f * fl, 0.80f * fl, 0.42f + 0.33f * fl);
+        line(v.sort, D2D1::RectF(left, v.tag.y - h, left + ws + 2, v.tag.y), D2D1::ColorF(1, 1, 1, a), sortSize, true, &glow);
+        if (!v.place.empty()) {
+            const float x = left + ws + gap;
+            line(v.place, D2D1::RectF(x, v.tag.y - h, x + wp + 2, v.tag.y), D2D1::ColorF(1, 1, 1, 0.72f * a), placeSize, false, &glow);
+        }
+    }
 }
 
 } // namespace deneb
