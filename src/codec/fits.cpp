@@ -3,7 +3,9 @@
 //
 // Deneb shows the image HDUs (the primary one, unless it holds random groups, and IMAGE extensions) with two axes
 // or more. Every 2-D plane of them is a page, in the order of the file, except three planes in a row (NAXIS3 = 3),
-// which are R, G and B. Tables, random groups and tile-compressed images (fpack: a binary table) are passed over.
+// which are R, G and B. A tile-compressed image (fpack, .fz: a binary table with ZIMAGE = T) is an image HDU as well,
+// its tiles unpacked into the layout an uncompressed one has (see "Tile-compressed images" below). Tables and random
+// groups are passed over.
 //
 // Samples are physical values, BZERO + BSCALE * stored. Integers that stay integers between 0 and 65535 are kept as
 // 8- or 16-bit samples (BITPIX 16 with BZERO 32768, the usual camera file, is a byte swap and a flipped top bit);
@@ -33,6 +35,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +43,7 @@
 #include <cwchar>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 
 namespace deneb {
@@ -55,7 +59,10 @@ struct Hdu {
     std::vector<uint64_t> axes; // NAXIS1, NAXIS2, ...
     bool image = false;         // the primary HDU (not random groups) or an IMAGE extension
     bool groups = false;        // random groups (radio interferometry)
-    bool tiled = false;         // ZIMAGE = T: a tile-compressed image in a binary table
+    bool tiled = false;         // ZIMAGE = T: a tile-compressed image in a binary table. bitpix and axes are then the
+                                // image's (ZBITPIX, ZNAXISn), and image is true, when its header gives them
+    uint64_t rowBytes = 0, rows = 0, heap = 0;  // a tiled image's table: bytes in a row, rows (a tile each), where its
+                                                // heap starts in the data
     std::string xtension, extname, rowOrder, bayer;
     double bzero = 0, bscale = 1;
     int64_t xBayOff = 0, yBayOff = 0;
@@ -119,6 +126,8 @@ bool ParseReal(std::string s, double& out)
 bool ReadHeader(const uint8_t* d, size_t n, size_t& off, bool primary, Hdu& h, std::string& err)
 {
     int64_t naxis = 0, pcount = 0, gcount = 1;
+    int64_t zbitpix = 0, znaxis = -1, theap = -1;  // a tile-compressed image's
+    std::vector<uint64_t> zaxes;
     bool ended = false;
     h.header = off;
     for (size_t p = off; !ended; p += kBlock) {
@@ -150,6 +159,16 @@ bool ReadHeader(const uint8_t* d, size_t n, size_t& off, bool primary, Hdu& h, s
             else if (key == "XTENSION") h.xtension = v;
             else if (key == "EXTNAME") h.extname = v;
             else if (key == "ZIMAGE") h.tiled = v == "T";
+            else if (key == "ZBITPIX" && ParseInt(v, iv)) zbitpix = iv;
+            else if (key == "ZNAXIS" && ParseInt(v, iv)) znaxis = iv;
+            else if (key.rfind("ZNAXIS", 0) == 0 && key.size() > 6 && ParseInt(v, iv)) {
+                const long k = strtol(key.c_str() + 6, nullptr, 10);
+                if (k >= 1 && k <= 999 && iv >= 0) {
+                    if (zaxes.size() < size_t(k)) zaxes.resize(size_t(k), 0);
+                    zaxes[size_t(k - 1)] = uint64_t(iv);
+                }
+            }
+            else if (key == "THEAP" && ParseInt(v, iv)) theap = iv;
             else if (key == "BZERO" && ParseReal(v, rv)) h.bzero = rv;
             else if (key == "BSCALE" && ParseReal(v, rv)) h.bscale = rv;
             else if (key == "BLANK" && ParseInt(v, iv)) { h.hasBlank = true; h.blank = iv; }
@@ -177,6 +196,17 @@ bool ReadHeader(const uint8_t* d, size_t n, size_t& off, bool primary, Hdu& h, s
     h.dataBytes = uint64_t(bytes) * uint64_t(gcount) * (uint64_t(pcount) + count);
     h.data = off;
     h.image = primary ? !h.groups : h.xtension == "IMAGE";
+    // A tile-compressed image: the walk past it goes by the table (dataBytes above), the rest of the reader by its image.
+    const bool zbits = zbitpix == 8 || zbitpix == 16 || zbitpix == 32 || zbitpix == 64 || zbitpix == -32 || zbitpix == -64;
+    if (h.tiled && h.xtension == "BINTABLE" && naxis == 2 && zbits && znaxis >= 1 && znaxis <= 999) {
+        zaxes.resize(size_t(znaxis), 0);
+        h.rowBytes = h.axes[0];
+        h.rows = h.axes[1];
+        h.heap = theap >= 0 ? uint64_t(theap) : h.rowBytes * h.rows;
+        h.axes = std::move(zaxes);
+        h.bitpix = int(zbitpix);
+        h.image = true;
+    }
     return true;
 }
 
@@ -410,6 +440,495 @@ std::string BayerFrame(const Hdu& h, const std::string& rows, int bayer, Image& 
     img.debayered = true;
     return det + ", debayered (bilinear)";
 }
+
+std::string Upper(std::string s)
+{
+    for (char& c : s) c = char(toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// The value of a card of h (nullptr: none).
+const std::string* Card(const Hdu& h, const std::string& key)
+{
+    for (const auto& [k, v] : h.cards)
+        if (k == key) return &v;
+    return nullptr;
+}
+
+inline uint64_t ReadBE64(const uint8_t* p) { return uint64_t(ReadBE32(p)) << 32 | ReadBE32(p + 4); }
+
+// ---- Binary tables: their columns
+// A column of a binary table: where it is in a row and what it holds (TFORMn: repeat count and type letter; P and Q,
+// an array in the heap, have the type of its elements after them).
+struct Column {
+    size_t at = 0;
+    uint64_t repeat = 1;
+    char type = 0;
+    char heap = 0;  // P / Q: the type of the array's elements
+    double scale = 1, zero = 0;
+    bool found = false;
+};
+
+// The bytes of TFORM's type letter, per element (X: bits, rounded up by the caller).
+size_t ElementBytes(char t)
+{
+    switch (t) {
+    case 'L': case 'B': case 'A': case 'X': return 1;
+    case 'I': return 2;
+    case 'J': case 'E': return 4;
+    case 'K': case 'D': case 'C': case 'P': return 8;
+    case 'M': case 'Q': return 16;
+    default: return 0;
+    }
+}
+
+double Element(const uint8_t* p, const Column& c, uint64_t i)
+{
+    uint64_t raw = 0;
+    const size_t n = ElementBytes(c.type);
+    p += c.at + n * i;
+    for (size_t k = 0; k < n && k < 8; ++k) raw = raw << 8 | p[k];
+    double v = 0;
+    switch (c.type) {
+    case 'B': v = double(uint8_t(raw)); break;
+    case 'I': v = double(int16_t(uint16_t(raw))); break;
+    case 'J': v = double(int32_t(uint32_t(raw))); break;
+    case 'K': v = double(int64_t(raw)); break;
+    case 'E': { const uint32_t u = uint32_t(raw); float f; std::memcpy(&f, &u, 4); v = f; break; }
+    case 'D': std::memcpy(&v, &raw, 8); break;
+    default: return std::nan("");
+    }
+    return c.zero + c.scale * v;
+}
+
+// The columns of table t by name (TTYPEn, upper case), and the bytes they make up in a row (UINT64_MAX: too many).
+uint64_t ParseColumns(const Hdu& t, std::map<std::string, Column>& cols)
+{
+    std::map<int, std::string> names, forms;
+    std::map<int, double> scales, zeros;
+    for (const auto& [k, v] : t.cards) {
+        const auto index = [&](const char* prefix) {
+            const size_t len = strlen(prefix);
+            return k.size() > len && k.compare(0, len, prefix) == 0 ? atoi(k.c_str() + len) : 0;
+        };
+        double rv = 0;
+        if (int i = index("TTYPE")) names[i] = Upper(Trim(v));
+        else if (int i2 = index("TFORM")) forms[i2] = Upper(Trim(v));
+        else if (int i3 = index("TSCAL"); i3 && ParseReal(v, rv)) scales[i3] = rv;
+        else if (int i4 = index("TZERO"); i4 && ParseReal(v, rv)) zeros[i4] = rv;
+    }
+    uint64_t at = 0;
+    for (const auto& [i, form] : forms) {
+        Column c;
+        c.at = size_t(at);
+        size_t k = 0;
+        while (k < form.size() && isdigit(static_cast<unsigned char>(form[k]))) ++k;
+        c.repeat = k ? strtoull(form.c_str(), nullptr, 10) : 1;
+        c.type = k < form.size() ? form[k] : 0;
+        if ((c.type == 'P' || c.type == 'Q') && k + 1 < form.size()) c.heap = form[k + 1];
+        if (const auto s = scales.find(i); s != scales.end()) c.scale = s->second;
+        if (const auto z = zeros.find(i); z != zeros.end()) c.zero = z->second;
+        c.found = true;
+        if (c.repeat > (uint64_t(1) << 40)) return UINT64_MAX;
+        at += c.type == 'X' ? (c.repeat + 7) / 8 : c.repeat * ElementBytes(c.type);
+        if (const auto nm = names.find(i); nm != names.end()) cols[nm->second] = c;
+    }
+    return at;
+}
+
+// ---- Tile-compressed images (the tiled image convention: FITS 4.0, section 10; fpack and astropy write them)
+//
+// The image is cut into tiles of ZTILEn pixels along axis n (by default a row each), the first axis fastest, and each
+// tile is a row of the table. Its COMPRESSED_DATA holds the tile: RICE_1 (Rice codes of the differences between
+// neighbouring pixels, in blocks), GZIP_1 (the big-endian pixels gzipped), GZIP_2 (the same with their bytes
+// shuffled: every first byte, then every second, ...) or NOCOMPRESS. Floats are mostly quantized: stored as integers
+// with a scale and a zero per tile (ZSCALE, ZZERO), less a dither taken from a fixed table of random numbers
+// (SUBTRACTIVE_DITHER_1 and _2; ZDITHER0 says where in the table the first tile starts), ZBLANK marking undefined
+// pixels (NaN). A tile that does not quantize is kept as it is, gzipped in GZIP_COMPRESSED_DATA or plain in
+// UNCOMPRESSED_DATA, its COMPRESSED_DATA empty. The tiles of the planes asked for are unpacked into big-endian
+// samples laid out as an uncompressed image's data is, and the rest of the reader takes those as it takes that.
+constexpr int kRandoms = 10000;
+
+// The dither's random numbers (FITS 4.0, 10.2.2): Park and Miller's generator from seed 1 (the 10000th seed is
+// 1043618065).
+const float* DitherRandoms()
+{
+    static const std::vector<float> r = [] {
+        std::vector<float> v(kRandoms);
+        double seed = 1;
+        for (float& x : v) {
+            const double t = 16807.0 * seed;
+            seed = t - 2147483647.0 * double(int(t / 2147483647.0));
+            x = float(seed / 2147483647.0);
+        }
+        return v;
+    }();
+    return r.data();
+}
+
+// The bits of a RICE_1 tile, first bit the top one of the first byte.
+struct Bits {
+    const uint8_t* p;
+    const uint8_t* end;
+    uint64_t buf = 0;  // the next bits, from the top; those below the n that are the stream's are 0
+    int n = 0;
+    void Fill()
+    {
+        while (n <= 56 && p < end) {
+            buf |= uint64_t(*p++) << (56 - n);
+            n += 8;
+        }
+    }
+    bool Get(int k, uint32_t& v)  // k: 0 to 32
+    {
+        if (n < k) {
+            Fill();
+            if (n < k) return false;
+        }
+        if (k == 0) { v = 0; return true; }
+        v = uint32_t(buf >> (64 - k));
+        buf <<= k;
+        n -= k;
+        return true;
+    }
+    bool Zeros(uint32_t& z)  // the 0 bits before the next 1 (the 1 taken too)
+    {
+        z = 0;
+        for (;;) {
+            Fill();
+            if (buf) {
+                const int c = std::countl_zero(buf);
+                z += uint32_t(c);
+                buf = (buf << c) << 1;
+                n -= c + 1;
+                return true;
+            }
+            z += uint32_t(n);
+            n = 0;
+            if (p >= end || z > (1u << 26)) return false;
+        }
+    }
+};
+
+// RICE_1 (cfitsio's fits_rdecomp): n values of `bytes` bytes (1: unsigned; 2, 4: signed), in blocks of `block`.
+// The first value is stored as it is; then each block has its code length, fs, in a few bits: below 0, every
+// difference is 0; the largest, each difference is stored as it is; else each is a run of 0 bits (its top bits) and
+// fs bits. A difference d is folded to keep small ones short: even d is d / 2, odd d is ~(d / 2).
+bool RiceDecode(const uint8_t* c, size_t size, int bytes, uint64_t block, size_t n, int64_t* out)
+{
+    const int fsbits = bytes == 1 ? 3 : bytes == 2 ? 4 : 5, fsmax = bytes == 1 ? 6 : bytes == 2 ? 14 : 25;
+    const int bbits = bytes * 8;
+    if (size < size_t(bytes) || block == 0) return false;
+    uint32_t last = 0;
+    for (int k = 0; k < bytes; ++k) last = last << 8 | c[k];
+    Bits b{c + bytes, c + size};
+    const auto put = [&](size_t i) {
+        out[i] = bytes == 1 ? int64_t(uint8_t(last)) : bytes == 2 ? int64_t(int16_t(uint16_t(last))) : int64_t(int32_t(last));
+    };
+    for (size_t i = 0; i < n;) {
+        const size_t stop = size_t(std::min<uint64_t>(n, i + block));
+        uint32_t f = 0;
+        if (!b.Get(fsbits, f)) return false;
+        const int fs = int(f) - 1;
+        if (fs > fsmax) return false;
+        if (fs < 0) {
+            for (; i < stop; ++i) put(i);
+        } else if (fs == fsmax) {
+            for (; i < stop; ++i) {
+                uint32_t d = 0;
+                if (!b.Get(bbits, d)) return false;
+                last += (d & 1) ? ~(d >> 1) : (d >> 1);
+                put(i);
+            }
+        } else {
+            for (; i < stop; ++i) {
+                uint32_t z = 0, low = 0;
+                if (!b.Zeros(z) || !b.Get(fs, low)) return false;
+                const uint32_t d = z << fs | low;
+                last += (d & 1) ? ~(d >> 1) : (d >> 1);
+                put(i);
+            }
+        }
+    }
+    return true;
+}
+
+// n big-endian samples of `width` bytes (1: unsigned) into ints, or into reals when real and width is 4 or 8 (IEEE
+// floats). Returns whether reals got them.
+bool ReadSamples(const uint8_t* p, size_t n, size_t width, bool real, int64_t* ints, double* reals)
+{
+    switch (width) {
+    case 1: for (size_t i = 0; i < n; ++i) ints[i] = p[i]; return false;
+    case 2: for (size_t i = 0; i < n; ++i) ints[i] = int16_t(ReadBE16(p + i * 2)); return false;
+    case 4:
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t u = ReadBE32(p + i * 4);
+            if (real) { float f; std::memcpy(&f, &u, 4); reals[i] = f; }
+            else ints[i] = int32_t(u);
+        }
+        return real;
+    default:
+        for (size_t i = 0; i < n; ++i) {
+            const uint64_t u = ReadBE64(p + i * 8);
+            if (real) { double f; std::memcpy(&f, &u, 8); reals[i] = f; }
+            else ints[i] = int64_t(u);
+        }
+        return real;
+    }
+}
+
+// A big-endian sample of BITPIX bitpix at o.
+inline void PutSample(uint8_t* o, int bitpix, int64_t v)
+{
+    switch (bitpix) {
+    case 8: o[0] = uint8_t(v); break;
+    case 16: o[0] = uint8_t(v >> 8); o[1] = uint8_t(v); break;
+    case 32: for (int k = 0; k < 4; ++k) o[k] = uint8_t(v >> (24 - 8 * k)); break;
+    case 64: for (int k = 0; k < 8; ++k) o[k] = uint8_t(v >> (56 - 8 * k)); break;
+    case -32: { const float f = float(v); uint32_t u; std::memcpy(&u, &f, 4); PutSample(o, 32, int64_t(u)); break; }
+    default: { const double f = double(v); uint64_t u; std::memcpy(&u, &f, 8); PutSample(o, 64, int64_t(u)); break; }
+    }
+}
+
+inline void PutSample(uint8_t* o, int bitpix, double v)
+{
+    if (bitpix == -32) { const float f = float(v); uint32_t u; std::memcpy(&u, &f, 4); PutSample(o, 32, int64_t(u)); }
+    else if (bitpix == -64) { uint64_t u; std::memcpy(&u, &v, 8); PutSample(o, 64, int64_t(u)); }
+    else PutSample(o, bitpix, std::isfinite(v) ? int64_t(std::llround(v)) : int64_t(0));
+}
+
+// Planes [plane0, plane0 + planes) of tiled image h, unpacked into out as the uncompressed data would hold them.
+// how: the compression, for the details.
+bool Untile(const uint8_t* d, size_t size, const Hdu& h, uint64_t plane0, uint32_t planes, std::unique_ptr<uint8_t[]>& out,
+            std::string& how, std::string& err)
+{
+    std::string algo = Card(h, "ZCMPTYPE") ? Upper(Trim(*Card(h, "ZCMPTYPE"))) : "";
+    if (algo == "RICE_ONE") algo = "RICE_1";
+    if (algo != "RICE_1" && algo != "GZIP_1" && algo != "GZIP_2" && algo != "NOCOMPRESS") {
+        err = algo.empty() ? "FITS: a tile-compressed image with no ZCMPTYPE"
+                           : "FITS: " + algo + " tile compression; Deneb reads RICE_1, GZIP_1, GZIP_2 and NOCOMPRESS";
+        return false;
+    }
+    int64_t block = 32, bytepix = 0;  // RICE_1's
+    for (int i = 1; i < 1000; ++i) {
+        const std::string* name = Card(h, "ZNAME" + std::to_string(i));
+        if (!name) break;
+        const std::string* value = Card(h, "ZVAL" + std::to_string(i));
+        int64_t iv = 0;
+        if (!value || !ParseInt(*value, iv)) continue;
+        if (Upper(Trim(*name)) == "BLOCKSIZE") block = iv;
+        else if (Upper(Trim(*name)) == "BYTEPIX") bytepix = iv;
+    }
+
+    // The table: its columns, rows and heap, all in the file.
+    std::map<std::string, Column> cols;
+    if (ParseColumns(h, cols) != h.rowBytes) {
+        err = "FITS: the columns of the tile table do not make up its rows";
+        return false;
+    }
+    const Column data = cols["COMPRESSED_DATA"], gzipped = cols["GZIP_COMPRESSED_DATA"], plain = cols["UNCOMPRESSED_DATA"];
+    const Column zscaleCol = cols["ZSCALE"], zzeroCol = cols["ZZERO"], zblankCol = cols["ZBLANK"];
+    if (!data.found || (data.type != 'P' && data.type != 'Q')) {
+        err = "FITS: a tile-compressed image with no COMPRESSED_DATA column";
+        return false;
+    }
+    if (h.data > size || h.rowBytes * h.rows > size - h.data || h.heap > h.dataBytes) {
+        err = "FITS: the file stops before the tile table ends (truncated)";
+        return false;
+    }
+    const uint8_t* table = d + h.data;
+    const uint8_t* heap = d + h.data + std::min<uint64_t>(h.heap, size - h.data);
+    const uint64_t heapBytes = std::min<uint64_t>(h.dataBytes, size - h.data) - std::min<uint64_t>(h.heap, size - h.data);
+
+    // Floats: quantized when there is a scale (a column, or a keyword for every tile), with the dither ZQUANTIZ names.
+    const bool real = h.bitpix < 0;
+    double zscaleKey = 1, zzeroKey = 0;
+    const bool zscaleKw = Card(h, "ZSCALE") && ParseReal(*Card(h, "ZSCALE"), zscaleKey);
+    if (Card(h, "ZZERO")) ParseReal(*Card(h, "ZZERO"), zzeroKey);
+    int dither = 0;  // NO_DITHER; SUBTRACTIVE_DITHER_1, _2
+    std::string method = "NO_DITHER";
+    if (const std::string* q = Card(h, "ZQUANTIZ")) {
+        method = Upper(Trim(*q));
+        dither = method == "SUBTRACTIVE_DITHER_1" ? 1 : method == "SUBTRACTIVE_DITHER_2" ? 2 : 0;
+    }
+    const bool quantized = real && (zscaleCol.found || zscaleKw) && method != "NONE";
+    int64_t seed0 = 1;
+    if (const std::string* s = Card(h, "ZDITHER0")) ParseInt(*s, seed0);
+    // The quantized value of an undefined pixel: ZBLANK, a column or a keyword (else BLANK).
+    int64_t blankKey = h.blank;
+    const bool hasBlankKey = (Card(h, "ZBLANK") && ParseInt(*Card(h, "ZBLANK"), blankKey)) || h.hasBlank;
+
+    // The tiles: their size along each axis, how many there are along it.
+    const size_t nd = h.axes.size();
+    std::vector<uint64_t> tile(nd), count(nd), stride(nd, 0);  // stride: of a plane index, along the axes past the second
+    uint64_t tiles = 1;
+    for (size_t k = 0; k < nd; ++k) {
+        int64_t t = k == 0 ? int64_t(h.axes[0]) : 1;
+        if (const std::string* s = Card(h, "ZTILE" + std::to_string(k + 1))) ParseInt(*s, t);
+        if (t < 1 || h.axes[k] == 0) {
+            err = Format("FITS: ZTILE%zu %lld is not a tile size", k + 1, (long long)t);
+            return false;
+        }
+        tile[k] = std::min<uint64_t>(uint64_t(t), h.axes[k]);
+        count[k] = (h.axes[k] + tile[k] - 1) / tile[k];
+        if (count[k] > (uint64_t(1) << 40) / tiles) { err = "FITS: too many tiles"; return false; }
+        tiles *= count[k];
+        stride[k] = k < 2 ? 0 : k == 2 ? 1 : stride[k - 1] * h.axes[k - 1];
+    }
+    if (tiles != h.rows) {
+        err = Format("FITS: %llu tiles, but the tile table has %llu rows", (unsigned long long)tiles, (unsigned long long)h.rows);
+        return false;
+    }
+    const uint64_t W = h.axes[0], H = h.axes[1], B = uint64_t(std::abs(h.bitpix) / 8);
+    out = std::make_unique_for_overwrite<uint8_t[]>(size_t(W * H * planes * B));
+    uint8_t* const o = out.get();
+
+    std::atomic<bool> failed{false};
+    std::mutex m;
+    const bool truncated = h.data + h.dataBytes > size;
+    const auto fail = [&](uint64_t t, const char* what) {  // what: nullptr, the tile's data is not in the file
+        std::lock_guard lk(m);
+        if (failed.exchange(true)) return;
+        err = what ? Format("FITS: tile %llu of %llu is damaged (%s)", (unsigned long long)t + 1, (unsigned long long)tiles, what)
+            : truncated ? "FITS: the file stops before the image data ends (truncated)"
+            : Format("FITS: tile %llu of %llu is damaged (its data is not in the heap)", (unsigned long long)t + 1, (unsigned long long)tiles);
+    };
+    // Row r's array in column c (P: 32-bit count and offset, Q: 64-bit), when it is in the heap.
+    const auto arrayOf = [&](const Column& c, uint64_t r, const uint8_t*& p, uint64_t& bytes) {
+        const uint8_t* at = table + r * h.rowBytes + c.at;
+        const uint64_t n = c.type == 'P' ? ReadBE32(at) : ReadBE64(at);
+        const uint64_t off = c.type == 'P' ? ReadBE32(at + 4) : ReadBE64(at + 8);
+        const uint64_t eb = ElementBytes(c.heap);
+        if (!eb || n > heapBytes / eb || off > heapBytes - n * eb) return false;
+        p = heap + off;
+        bytes = n * eb;
+        return true;
+    };
+    const float* rnd = DitherRandoms();
+    ParallelRange(size_t(tiles), 8, [&](size_t t0, size_t t1) {
+        std::vector<uint64_t> s(nd), e(nd);
+        std::vector<int64_t> ints;
+        std::vector<double> reals;
+        std::vector<uint8_t> raw, shuffled;
+        for (uint64_t t = t0; t < t1 && !failed; ++t) {
+            // Where the tile is; passed over when it has none of the planes asked for.
+            uint64_t rest = t, n = 1, lo = 0, hi = 0;
+            for (size_t k = 0; k < nd; ++k) {
+                s[k] = rest % count[k] * tile[k];
+                rest /= count[k];
+                e[k] = std::min(tile[k], h.axes[k] - s[k]);
+                n *= e[k];
+                lo += s[k] * stride[k];
+                hi += (s[k] + e[k] - 1) * stride[k];
+            }
+            if (hi < plane0 || lo >= plane0 + planes) continue;
+            ints.resize(size_t(n));
+            reals.resize(size_t(n));
+            bool isReal = false;
+            const uint8_t* p = nullptr;
+            uint64_t bytes = 0;
+            if (!arrayOf(data, t, p, bytes)) { fail(t, nullptr); return; }
+            // Bytes that are the tile's samples, once unwrapped: their width is what they hold over n. shuffle: GZIP_2's
+            // order (every sample's first byte, then every second byte, ...).
+            const auto samples = [&](const uint8_t* q, uint64_t len, bool wantReal, bool shuffle) {
+                const uint64_t width = len / n;
+                if (width * n != len || (width != 1 && width != 2 && width != 4 && width != 8)) return false;
+                if (shuffle && width > 1) {
+                    shuffled.resize(size_t(len));
+                    for (uint64_t i = 0; i < n; ++i)
+                        for (uint64_t k = 0; k < width; ++k) shuffled[size_t(i * width + k)] = q[k * n + i];
+                    q = shuffled.data();
+                }
+                isReal = ReadSamples(q, size_t(n), size_t(width), wantReal, ints.data(), reals.data());
+                return true;
+            };
+            const auto inflate = [&](const uint8_t* q, uint64_t len, uint64_t& got) {
+                raw.resize(size_t(n * 8));
+                size_t g = 0;
+                const bool ok = InflateInto(q, size_t(len), raw.data(), raw.size(), g);
+                got = g;
+                return ok;
+            };
+            if (bytes > 0) {
+                if (algo == "RICE_1") {
+                    const int64_t bp = bytepix ? bytepix : real ? 4 : int64_t(B);
+                    if ((bp != 1 && bp != 2 && bp != 4) || !RiceDecode(p, size_t(bytes), int(bp), uint64_t(block), size_t(n), ints.data())) {
+                        fail(t, "RICE_1");
+                        return;
+                    }
+                } else if (algo == "NOCOMPRESS") {
+                    if (!samples(p, bytes, real && !quantized, false)) { fail(t, "NOCOMPRESS"); return; }
+                } else {
+                    uint64_t got = 0;
+                    if (!inflate(p, bytes, got) || !samples(raw.data(), got, real && !quantized, algo == "GZIP_2")) {
+                        fail(t, algo.c_str());
+                        return;
+                    }
+                }
+                if (quantized && !isReal) {
+                    // value = (q - random + 0.5) x scale + zero (dithered), q x scale + zero (not); ZBLANK: undefined.
+                    const uint8_t* row = table + t * h.rowBytes;
+                    const double scale = zscaleCol.found ? Element(row, zscaleCol, 0) : zscaleKey;
+                    const double zero = zzeroCol.found ? Element(row, zzeroCol, 0) : zzeroKey;
+                    const bool hasBlank = zblankCol.found || hasBlankKey;
+                    const int64_t blank = zblankCol.found ? int64_t(Element(row, zblankCol, 0)) : blankKey;
+                    int64_t seed = ((int64_t(t) + seed0 - 1) % kRandoms + kRandoms) % kRandoms;
+                    int next = int(rnd[seed] * 500);
+                    for (uint64_t i = 0; i < n; ++i) {
+                        const int64_t q = ints[i];
+                        double v;
+                        if (hasBlank && q == blank) v = std::numeric_limits<double>::quiet_NaN();
+                        else if (dither == 2 && q == -2147483646) v = 0.0;
+                        else if (dither) v = (double(q) - rnd[next] + 0.5) * scale + zero;
+                        else v = double(q) * scale + zero;
+                        reals[i] = v;
+                        if (dither && ++next == kRandoms) {
+                            if (++seed == kRandoms) seed = 0;
+                            next = int(rnd[seed] * 500);
+                        }
+                    }
+                    isReal = true;
+                }
+            } else if (real && gzipped.found && arrayOf(gzipped, t, p, bytes) && bytes > 0) {
+                uint64_t got = 0;  // a float tile that did not quantize, gzipped as it is
+                if (!inflate(p, bytes, got) || !samples(raw.data(), got, true, false) || !isReal) {
+                    fail(t, "GZIP_COMPRESSED_DATA");
+                    return;
+                }
+            } else if (real && plain.found && arrayOf(plain, t, p, bytes) && bytes > 0) {
+                const uint64_t eb = ElementBytes(plain.heap);  // stored as it is
+                if (bytes != n * eb) { fail(t, "UNCOMPRESSED_DATA"); return; }
+                isReal = ReadSamples(p, size_t(n), size_t(eb), plain.heap == 'E' || plain.heap == 'D', ints.data(), reals.data());
+            } else {
+                fail(t, "no data");
+                return;
+            }
+            // Into place: runs of e[0] samples, one for each row of the tile.
+            for (uint64_t j = 0; j < n / e[0]; ++j) {
+                uint64_t r = j;
+                const uint64_t y = s[1] + r % e[1];
+                r /= e[1];
+                uint64_t plane = 0;
+                for (size_t k = 2; k < nd; ++k) {
+                    plane += (s[k] + r % e[k]) * stride[k];
+                    r /= e[k];
+                }
+                if (plane < plane0 || plane >= plane0 + planes) continue;
+                uint8_t* at = o + (((plane - plane0) * H + y) * W + s[0]) * B;
+                const uint64_t base = j * e[0];
+                if (isReal)
+                    for (uint64_t x = 0; x < e[0]; ++x) PutSample(at + x * B, h.bitpix, reals[base + x]);
+                else
+                    for (uint64_t x = 0; x < e[0]; ++x) PutSample(at + x * B, h.bitpix, ints[base + x]);
+            }
+        }
+    });
+    if (failed) return false;
+    std::string dims = std::to_string(tile[0]);
+    for (size_t k = 1; k < nd; ++k) dims += " x " + std::to_string(tile[k]);
+    how = algo + " tiles of " + dims + (quantized ? ", quantized (" + method + ")" : real ? ", lossless" : "");
+    return true;
+}
 } // namespace
 
 bool DecodeFits(const uint8_t* data, size_t size, uint32_t page, int bayer, Image& out, std::string& err)
@@ -422,15 +941,18 @@ bool DecodeFits(const uint8_t* data, size_t size, uint32_t page, int bayer, Imag
     }
     const std::vector<Page> pages = ListPages(hdus);
     if (pages.empty()) {
-        bool tiled = false, groups = false, tables = false;
+        bool tiledBad = false, groups = false, tables = false;
+        uint64_t line = 0;  // the values of a 1-D image
         for (const Hdu& h : hdus) {
-            tiled = tiled || h.tiled;
+            tiledBad = tiledBad || (h.tiled && !h.image);
             groups = groups || h.groups;
-            tables = tables || h.xtension == "TABLE" || h.xtension == "BINTABLE";
+            tables = tables || (!h.tiled && (h.xtension == "TABLE" || h.xtension == "BINTABLE"));
+            if (h.image && h.axes.size() == 1 && h.axes[0]) line = h.axes[0];
         }
-        err = tiled ? "FITS: a tile-compressed image (fpack); Deneb does not read those yet"
+        err = tiledBad ? "FITS: a tile-compressed image (fpack) whose ZBITPIX / ZNAXIS Deneb cannot follow"
             : groups ? "FITS: random groups (radio interferometry data), no image"
             : !scanErr.empty() ? scanErr
+            : line ? Format("FITS: a 1-D image (%llu values), no 2-D one to show", (unsigned long long)line)
             : Format("FITS: no 2-D image in its %zu HDU%s%s", hdus.size(), hdus.size() == 1 ? "" : "s",
                 tables ? " (tables)" : "");
         return false;
@@ -448,16 +970,24 @@ bool DecodeFits(const uint8_t* data, size_t size, uint32_t page, int bayer, Imag
     }
     const uint32_t ch = pg.rgb ? 3 : 1;
     const uint64_t planeBytes = w * hgt * uint64_t(std::abs(h.bitpix) / 8);
-    const uint64_t first = h.data + planeBytes * pg.plane;
-    if (first + planeBytes * ch > size) {
-        err = "FITS: the file stops before the image data ends (truncated)";
-        return false;
+    const uint8_t* first = nullptr;
+    std::unique_ptr<uint8_t[]> unpacked;  // a tiled image's planes
+    std::string tiles;
+    if (h.tiled) {
+        if (!Untile(data, size, h, pg.plane, ch, unpacked, tiles, err)) return false;
+        first = unpacked.get();
+    } else {
+        if (h.data + planeBytes * pg.plane + planeBytes * ch > size) {
+            err = "FITS: the file stops before the image data ends (truncated)";
+            return false;
+        }
+        first = data + h.data + planeBytes * pg.plane;
     }
     Plan pl;
     pl.w = uint32_t(w);
     pl.h = uint32_t(hgt);
     pl.ch = ch;
-    for (uint32_t c = 0; c < ch; ++c) pl.planes[c] = data + first + planeBytes * c;
+    for (uint32_t c = 0; c < ch; ++c) pl.planes[c] = first + planeBytes * c;
     std::string rows = h.rowOrder;
     for (char& c : rows) c = char(toupper(static_cast<unsigned char>(c)));
     pl.flip = rows != "TOP-DOWN";
@@ -465,6 +995,8 @@ bool DecodeFits(const uint8_t* data, size_t size, uint32_t page, int bayer, Imag
     pl.bscale = h.bscale;
     pl.blank = h.hasBlank && h.bitpix > 0;
     pl.blankValue = h.blank;
+    if (h.tiled && h.bitpix > 0 && !pl.blank)  // an integer image's undefined value may be given as ZBLANK instead
+        if (const std::string* z = Card(h, "ZBLANK")) pl.blank = ParseInt(*z, pl.blankValue);
     std::string type;
     switch (h.bitpix) {
     case 8: Convert<8>(pl, out, type); break;
@@ -474,13 +1006,15 @@ bool DecodeFits(const uint8_t* data, size_t size, uint32_t page, int bayer, Imag
     case -32: Convert<-32>(pl, out, type); break;
     default: Convert<-64>(pl, out, type); break;
     }
+    unpacked.reset();  // let go before the debayer below
 
     out.format = "FITS";
     out.decoder = "Deneb";
     std::string det = Format("BITPIX %d", h.bitpix);
+    if (h.tiled) det += ", tile-compressed: " + tiles;
     if (h.bscale != 1) det += ", BSCALE " + Number(h.bscale);
     if (h.bzero != 0) det += ", BZERO " + Number(h.bzero);
-    if (pl.blank) det += ", BLANK " + std::to_string(h.blank);
+    if (pl.blank) det += ", BLANK " + std::to_string(pl.blankValue);
     det += " -> " + type;
     if (pg.rgb) det += ", RGB planes";
     if (pages.size() > 1) det += Format(", page %u/%zu", page + 1, pages.size());
@@ -777,53 +1311,6 @@ std::vector<ExifLine> DescribeFits(const uint8_t* data, size_t size, uint32_t pa
 // ---- Point tags: a REGION binary table (the file's comment at the top says what it holds)
 namespace {
 
-// A column of a binary table: where it is in a row and what it holds (TFORMn: repeat count and type letter).
-struct Column {
-    size_t at = 0;
-    uint64_t repeat = 1;
-    char type = 0;
-    double scale = 1, zero = 0;
-    bool found = false;
-};
-
-// The bytes of TFORM's type letter, per element (X: bits, rounded up by the caller).
-size_t ElementBytes(char t)
-{
-    switch (t) {
-    case 'L': case 'B': case 'A': case 'X': return 1;
-    case 'I': return 2;
-    case 'J': case 'E': return 4;
-    case 'K': case 'D': case 'C': case 'P': return 8;
-    case 'M': case 'Q': return 16;
-    default: return 0;
-    }
-}
-
-double Element(const uint8_t* p, const Column& c, uint64_t i)
-{
-    uint64_t raw = 0;
-    const size_t n = ElementBytes(c.type);
-    p += c.at + n * i;
-    for (size_t k = 0; k < n && k < 8; ++k) raw = raw << 8 | p[k];
-    double v = 0;
-    switch (c.type) {
-    case 'B': v = double(uint8_t(raw)); break;
-    case 'I': v = double(int16_t(uint16_t(raw))); break;
-    case 'J': v = double(int32_t(uint32_t(raw))); break;
-    case 'K': v = double(int64_t(raw)); break;
-    case 'E': { const uint32_t u = uint32_t(raw); float f; std::memcpy(&f, &u, 4); v = f; break; }
-    case 'D': std::memcpy(&v, &raw, 8); break;
-    default: return std::nan("");
-    }
-    return c.zero + c.scale * v;
-}
-
-std::string Upper(std::string s)
-{
-    for (char& c : s) c = char(toupper(static_cast<unsigned char>(c)));
-    return s;
-}
-
 // A label as a FITS string (ASCII only): \uXXXX for each UTF-16 unit outside printable ASCII, \\ for a backslash.
 std::string EncodeLabel(const std::wstring& label)
 {
@@ -883,36 +1370,7 @@ Region FindRegion(const uint8_t* d, size_t n, const std::vector<Hdu>& hdus, uint
     const uint64_t rowBytes = t.axes[0], rows = t.axes[1];
     // The columns: SHAPE, and X and Y (or POS, a pair), by name in any case.
     std::map<std::string, Column> cols;
-    {
-        std::map<int, std::string> names, forms;
-        std::map<int, double> scales, zeros;
-        for (const auto& [k, v] : t.cards) {
-            const auto index = [&](const char* prefix) {
-                const size_t len = strlen(prefix);
-                return k.size() > len && k.compare(0, len, prefix) == 0 ? atoi(k.c_str() + len) : 0;
-            };
-            double rv = 0;
-            if (int i = index("TTYPE")) names[i] = Upper(Trim(v));
-            else if (int i2 = index("TFORM")) forms[i2] = Upper(Trim(v));
-            else if (int i3 = index("TSCAL"); i3 && ParseReal(v, rv)) scales[i3] = rv;
-            else if (int i4 = index("TZERO"); i4 && ParseReal(v, rv)) zeros[i4] = rv;
-        }
-        size_t at = 0;
-        for (const auto& [i, form] : forms) {
-            Column c;
-            c.at = at;
-            size_t k = 0;
-            while (k < form.size() && isdigit(static_cast<unsigned char>(form[k]))) ++k;
-            c.repeat = k ? strtoull(form.c_str(), nullptr, 10) : 1;
-            c.type = k < form.size() ? form[k] : 0;
-            if (const auto s = scales.find(i); s != scales.end()) c.scale = s->second;
-            if (const auto z = zeros.find(i); z != zeros.end()) c.zero = z->second;
-            c.found = true;
-            at += c.type == 'X' ? size_t((c.repeat + 7) / 8) : size_t(c.repeat) * ElementBytes(c.type);
-            if (const auto nm = names.find(i); nm != names.end()) cols[nm->second] = c;
-        }
-        if (at != rowBytes) return r;  // the columns do not make up a row: not a table Deneb understands
-    }
+    if (ParseColumns(t, cols) != rowBytes) return r;  // the columns do not make up a row: not a table Deneb understands
     const Column shape = cols["SHAPE"];
     Column x = cols["X"], y = cols["Y"];
     uint64_t yIndex = 0;

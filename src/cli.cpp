@@ -886,7 +886,7 @@ int wmain(int argc, wchar_t** argv)
                 const double w0 = NowMs();
                 if (!WriteXmp(path, x, err)) { printf("  write FAILED: %s\n", err.c_str()); ++failures; continue; }
                 const std::wstring ext = ExtensionOf(path);
-                const bool fits = ext == L"fit" || ext == L"fits" || ext == L"fts";
+                const bool fits = ext == L"fit" || ext == L"fits" || ext == L"fts" || ext == L"fz";
                 printf("  written in %.2f ms (%s)\n", NowMs() - w0,
                        XmpInsideFile(path) ? "in the file" : fits ? "tags: the file's REGION table if it can hold them; the rest: sidecar" : "sidecar");
                 Xmp again;

@@ -115,7 +115,8 @@ bool LooksLikeSvg(const uint8_t* data, size_t size);
 // IMAGE extension) is a page, three planes in a row (NAXIS3 = 3) one RGB page; sets out.page and out.pageCount.
 // Physical values (BZERO + BSCALE x stored): 8- / 16-bit when they are whole numbers from 0 to 65535 with no BLANK
 // pixel, float otherwise (BLANK: NaN). Rows drawn bottom-up, as the FITS convention has it, unless ROWORDER is
-// TOP-DOWN. Tables, random groups and tile-compressed (fpack) images are not read.
+// TOP-DOWN. Tile-compressed images (fpack, .fz) are read like the others when their tiles are RICE_1, GZIP_1, GZIP_2
+// or NOCOMPRESS (floats quantized or not); tables, random groups, HCOMPRESS_1 and PLIO_1 are not.
 bool DecodeFits(const uint8_t* data, size_t size, uint32_t page, int bayer, Image& out, std::string& err);
 // The decoded size of a FITS file's first page from its headers in data (the first part of the file); 0 when that
 // is not FITS or its first image header is not in it.
@@ -127,6 +128,9 @@ bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int
 // The first `want` bytes (or fewer: all there are) of what a gzip stream holds, for reading a header; false when
 // nothing could be inflated.
 bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out);
+// One gzip, zlib or raw deflate stream (told apart by its first bytes) into out, at most cap bytes; n: the bytes it
+// held. False when it is damaged or holds more than cap. Small pieces (a FITS tile): no threads of its own.
+bool InflateInto(const uint8_t* data, size_t size, uint8_t* out, size_t cap, size_t& n);
 bool Unzstd(const uint8_t* data, size_t size, Buffer& out, std::string& err);
 
 // ---- metadata carried into Save / Copy (codec/meta.cpp)

@@ -17,8 +17,8 @@ const wchar_t* const kExtensions[] = {
     L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"apng", L"gif", L"bmp", L"dib", L"tif", L"tiff",
     L"exr", L"hdr", L"pic", L"psd", L"tga", L"dds", L"ico", L"cur",
     L"pbm", L"pgm", L"ppm", L"pnm", L"pam", L"pfm",
-    // astronomy
-    L"fit", L"fits", L"fts",
+    // astronomy (fz: fpack's tile-compressed FITS)
+    L"fit", L"fits", L"fts", L"fz",
     // vector, drawn to pixels when opened (svgz: gzip around an SVG)
     L"svg", L"svgz",
     // camera raw (LibRaw, with WIC fallback)

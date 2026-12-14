@@ -1263,7 +1263,7 @@ namespace {
 bool IsFitsName(const std::wstring& path)
 {
     const std::wstring e = ExtensionOf(path);
-    return e == L"fit" || e == L"fits" || e == L"fts";
+    return e == L"fit" || e == L"fits" || e == L"fts" || e == L"fz";
 }
 } // namespace
 

@@ -22,7 +22,7 @@
 | BMP | `.bmp` `.dib` | 자체 구현 (그레이 팔레트는 그레이로) |
 | GIF | `.gif` | 자체 구현 |
 | TGA, PSD, HDR | | stb_image |
-| FITS | `.fit` `.fits` `.fts` | 자체 구현 (8/16-bit, float, BZERO / BSCALE / BLANK, 이미지 HDU와 큐브 평면마다 한 페이지) |
+| FITS | `.fit` `.fits` `.fts` `.fz` | 자체 구현 (8/16-bit, float, BZERO / BSCALE / BLANK, 이미지 HDU와 큐브 평면마다 한 페이지, 타일 압축 이미지: RICE_1, GZIP_1, GZIP_2) |
 | SVG | `.svg` `.svgz` | lunasvg (CPU, 열 때 한 번 픽셀로 그림, 텍스트는 설치된 글꼴) |
 | 카메라 RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | LibRaw(DLL)은 언팩만, 베이어 RAW는 Deneb 셰이더가 실시간 디모자이크(16-bit sRGB, 카메라 WB, 내장 프리뷰 우선 표시, 다른 센서는 LibRaw 현상, WIC 대체) |
 | JPEG XR, DDS, ICO 등 | `.jxr` `.wdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
@@ -88,7 +88,7 @@ REGION 바이너리 테이블(DS9, CIAO, astropy `regions`가 읽는 ASC FITS re
 바이트 단위로 원래대로 돌아갑니다. `EXTEND = F`는 `T`로 바꿉니다. 별점과 따로 보관한 보정은 `이름.fits.xmp`
 사이드카에 남고, `.fits.gz`, 읽기 전용 파일, 다른 프로그램의 REGION 테이블(점 말고 다른 모양이 있거나 마지막 HDU가
 아님)이 있는 파일의 태그도 사이드카에 둡니다(그 테이블은 그대로 둠). 전에 사이드카에 있던 태그는 다음에 바꿀 때
-파일 안으로 옮겨집니다. 탐색기 썸네일(`.fit`, `.fits`, `.fts`, `.fits.gz`)도 파일을 열 때처럼 자동 스트레치로 그립니다.
+파일 안으로 옮겨집니다. 탐색기 썸네일(`.fit`, `.fits`, `.fts`, `.fz`, `.fits.gz`)도 파일을 열 때처럼 자동 스트레치로 그립니다.
 Bayer 프레임의 썸네일은 디베이어하지 않고 2×2씩 묶어 컬러로 만듭니다.
 
 GIF, APNG, WebP, JPEG XL, AVIF 애니메이션을 재생합니다. 첫 프레임은 정지 이미지와 똑같이 열리고(같은 디코딩,

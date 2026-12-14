@@ -200,6 +200,21 @@ bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uin
     return got > 0;
 }
 
+bool InflateInto(const uint8_t* data, size_t size, uint8_t* out, size_t cap, size_t& n)
+{
+    n = 0;
+    if (size < 2) return false;
+    libdeflate_decompressor* d = ThreadInflater();
+    if (!d) return false;
+    size_t in = 0;
+    libdeflate_result r;
+    if (data[0] == 0x1F && data[1] == 0x8B) r = libdeflate_gzip_decompress_ex(d, data, size, out, cap, &in, &n);
+    else if ((data[0] & 0x0F) == 8 && ((data[0] << 8) | data[1]) % 31 == 0)
+        r = libdeflate_zlib_decompress_ex(d, data, size, out, cap, &in, &n);
+    else r = libdeflate_deflate_decompress_ex(d, data, size, out, cap, &in, &n);
+    return r == LIBDEFLATE_SUCCESS;
+}
+
 bool Unzstd(const uint8_t* data, size_t size, Buffer& out, std::string& err)
 {
     unsigned long long total = ZSTD_findDecompressedSize(data, size);

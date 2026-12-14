@@ -22,7 +22,7 @@
 | BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |
 | GIF | `.gif` | built in |
 | TGA, PSD, HDR | | stb_image |
-| FITS | `.fit` `.fits` `.fts` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered) |
+| FITS | `.fit` `.fits` `.fts` `.fz` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered, tile-compressed images: RICE_1, GZIP_1, GZIP_2) |
 | SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
 | Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
 | JPEG XR, DDS, ICO, … | `.jxr` `.wdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
@@ -101,7 +101,7 @@ cuts the old table off the end and appends the new one, taking the last tag away
 file byte for byte as it was, and `EXTEND = F` becomes `T`. The rating and an adjustment kept aside stay in the
 `name.fits.xmp` sidecar, as do the tags of a `.fits.gz`, of a read-only file and of one whose REGION table is
 someone else's (other shapes than points, or not the last HDU), which is left as it is. Tags a sidecar held before go
-into the file at the next change. Its Explorer thumbnails (`.fit`, `.fits`, `.fts`, `.fits.gz`)
+into the file at the next change. Its Explorer thumbnails (`.fit`, `.fits`, `.fts`, `.fz`, `.fits.gz`)
 are drawn in the auto stretch too, as the file opens; a Bayer frame's is binned 2x2 into colour rather than debayered.
 
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
