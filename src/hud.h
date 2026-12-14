@@ -45,14 +45,16 @@ public:
     void Selection(float x0, float y0, float x1, float y1, const std::wstring& label);
     // The square of B (brightness / contrast) and H (highlights / shadows): a thin white square (App::ToolControlRect).
     // Its bottom edge is the X ruler (xTag: C or Hi), its left edge the Y ruler (yTag: B or Sh), 0 at the centre and
-    // 100 at an edge: white hairlines and ticks in the HUD's font, the values at the point they make.
-    void AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_t* xTag, const wchar_t* yTag);
+    // 100 at an edge: white hairlines and ticks in the HUD's font, the values at the point they make. xText / yText,
+    // when given, write an axis' values (its ruler's numbers and the value) in its own units, as X's EV and gamma.
+    void AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_t* xTag, const wchar_t* yTag,
+                       std::wstring (*xText)(int) = nullptr, std::wstring (*yText)(int) = nullptr);
     // The adjust UI (the icon bar, the panels, the regions) has no backdrop: white lines and text straight on the
     // image, each with a faint dark glow round it (Glowing below).
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
-    // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J, U). Icons 0..4 are the
-    // adjust tools (B H J U C), 5..7 the measure tools (L K N), 8 the point tags (D).
-    static constexpr int kIcons = 12;
+    // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J, U). Icons 0..5 are the
+    // adjust tools (B X H J U C), 6..8 the measure tools (L K N), 9 the point tags (D).
+    static constexpr int kIcons = 13;
     struct ToolBarView {
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
@@ -197,7 +199,7 @@ private:
     void Text(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
               DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour);
     void Handle(float x, float y);       // the handle of a control: a white ring
-    // The icon of tool i (0 B .. 4 C, 5 .. 8 the measure tools and the tags) or button (9 rotate, 10 and 11 flip) in its
+    // The icon of tool i (0 B .. 5 C, 6 .. 9 the measure tools and the tags) or button (10 rotate, 11 and 12 flip) in its
     // square; state: the rotate button's quarters, a flip button's flip.
     void Icon(int i, const D2D1_RECT_F& box, float alpha, int state = 0);
 

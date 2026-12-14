@@ -40,6 +40,7 @@ cbuffer CB : register(b0)
                            // bit 23: alpha over gBackColor instead of the checkerboard (Image::alphaOnBackground);
                            // bit 24: colour management through gColorTable (DisplayColor);
                            // bit 25: a camera RAW's Bayer mosaic (raw.hlsl): this pixel is demosaiced here
+                           // bit 26 (with 25): that mosaic shown as its sites (CFA, Ctrl+5: RawSite), nearest
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
     float  gTextHeight;    // glyph height (px)
@@ -239,7 +240,7 @@ float4 PixelValue(int2 cell)
     float4 v = 0;
 #ifdef DENEB_IMAGE_RAW
     [branch]
-    if (gFlags & (1u << 25)) v = RawDevelop(cell);
+    if (gFlags & (1u << 25)) v = (gFlags & (1u << 26)) ? RawSite(cell) : RawDevelop(cell);
     else
 #endif
     v = Native(gTex.Load(int3(cell, 0)));
@@ -452,8 +453,12 @@ float4 PSMain(VSOut input) : SV_Target
 #ifdef DENEB_IMAGE_RAW
     [branch]
     if (gFlags & (1u << 25)) {  // the mosaic's own resolution: demosaiced here, smoothly magnified when filtered
-        raw = RawDevelop(cell);
-        t = (gFlags & 4) ? RawDevelopFiltered(local) : raw;
+        [branch] if (gFlags & (1u << 26)) {  // CFA: the site under the screen pixel, never blended
+            raw = t = RawSite(cell);
+        } else {
+            raw = RawDevelop(cell);
+            t = (gFlags & 4) ? RawDevelopFiltered(local) : raw;
+        }
     } else
 #endif
     if (gFlags & 4) {

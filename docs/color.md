@@ -15,8 +15,8 @@ They are written into an image only when you save or copy it. Every key is liste
 
 ![The icons at the right edge, the pointer on the brightness / contrast icon](images/guide-bar.webp)
 
-The five icons at the lower right of the window are the colour panels: brightness / contrast (`B`), highlights /
-shadows (`H`), RGB balance (`J`), hue / saturation (`U`) and curves (`C`). Point at an icon to see its name and key.
+The six icons at the lower right of the window are the colour panels: brightness / contrast (`B`), exposure /
+gamma (`X`), highlights / shadows (`H`), RGB balance (`J`), hue / saturation (`U`) and curves (`C`). Point at an icon to see its name and key.
 At the top right are the measure tools and the point tags, and under them three buttons that turn the image: rotate
 (a click clockwise, a right-click counter-clockwise), flip horizontally and flip vertically, their icons turned and
 flipped as the image is.
@@ -45,7 +45,19 @@ Here a night street is lifted a little (`B+18`), with a little more contrast (`C
 Hold Shift while dragging to change only one of the two: the handle keeps to the row or the column it started on,
 whichever way the pointer has gone further.
 
-## 3. Highlights and shadows (`H`)
+## 3. Exposure and gamma (`X`)
+
+The same kind of square, for a photo that came out too dark or too light as a whole, as a camera RAW often does.
+Right adds exposure and left takes it away, in EV (stops) from −5 to +5: it is worked out in linear light, so +1 EV
+doubles the light, as one stop more on the camera would. Up raises the gamma, which brightens the midtones while
+black and white stay where they are, and down lowers it; the gamma goes from 0.25 to 4, 1 at the centre. The panel
+writes the values in those units (`EV+1.25`, `γ1.41`). Shift keeps to a row or a column as in `B`.
+
+Exposure and gamma come after the curves and before brightness / contrast, so the curves' histogram (`C`) and auto
+colour (`T`) still see the file's own values. Less exposure does not bring back what a RAW's brightness curve has
+already taken to white: those tones are white in what is decoded.
+
+## 4. Highlights and shadows (`H`)
 
 ![The sea less bright and the shaded hill opened up: Hi−30 Sh+45](images/guide-h.webp)
 
@@ -56,7 +68,7 @@ and Shift keeps to a row or a column as in `B`.
 Here the glare on the sea is turned down (`Hi−30`), and the hill in the shade is opened up (`Sh+45`). That is the usual
 fix for a photo taken against the light.
 
-## 4. RGB balance (`J`)
+## 5. RGB balance (`J`)
 
 ![A sunny harbour made warmer: R+20 G0 B−20](images/guide-j.webp)
 
@@ -68,7 +80,7 @@ Here the harbour gets a warmer, late-afternoon light (`R+20 B−20`). With Shift
 the centre (red–cyan, green–magenta or blue–yellow), so one channel gains what the other two lose. `J` works on
 colour images only.
 
-## 5. Hue and saturation (`U`)
+## 6. Hue and saturation (`U`)
 
 ![The same harbour more vivid: saturation +30](images/guide-u.webp)
 
@@ -81,7 +93,7 @@ With Shift, the handle either goes round the circle (only the hue changes) or ou
 saturation changes), whichever is nearer the pointer. Like `J`, `U` works on colour images only: on a gray image
 use `B`, `H` and `C`.
 
-## 6. Curves (`C`)
+## 7. Curves (`C`)
 
 ![An S-curve over the histogram: darker shadows, brighter highlights](images/guide-c.webp)
 
@@ -92,10 +104,10 @@ one. The histogram shows where the photo's values lie.
 - **Right-click** a point to remove it. Up to 16 points can be used.
 
 A gentle S, as here, darkens the shadows and brightens the highlights: the midtones get more contrast. To edit one
-channel's curve, show that channel alone with `Ctrl+1`, `Ctrl+2` or `Ctrl+3`. `Ctrl+0` brings the colour view
-back.
+channel's curve, show that channel alone with `Ctrl+1`, `Ctrl+2` or `Ctrl+3`. ``Ctrl+` `` (or `Ctrl+0`) brings the colour
+view back.
 
-## 7. Auto colour (`T`), then fine-tune
+## 8. Auto colour (`T`), then fine-tune
 
 ![A photo with a blue cast, corrected by auto colour](images/guide-t.webp)
 
@@ -119,7 +131,7 @@ Open `C` after `T` to see what it did:
 Drag any curve to refine the result. `T` replaces the curves it adjusts, and `Ctrl+Z` brings the old ones back. `B`,
 `H`, `J` and `U` still apply on top of the curves.
 
-## 8. Only one part of the photo
+## 9. Only one part of the photo
 
 ![The face alone made warmer inside a selection](images/guide-roi.webp)
 
@@ -133,7 +145,7 @@ where two overlap, the one made later wins. To change a region later, select abo
 centre inside the region: the panels go on from that region's values, and the region takes the new selection's
 outline. `T` and the histogram under `C` use the selection too.
 
-## 9. Undo, start again, keep the result
+## 10. Undo, start again, keep the result
 
 - **Undo**: each press in a panel is one step. `Ctrl+Z` undoes it and `Ctrl+Y` redoes it. `Esc` while you are still
   dragging takes that drag back.

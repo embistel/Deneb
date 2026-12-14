@@ -87,6 +87,15 @@ float4 RawDevelop(int2 p)
     return v;
 }
 
+// CFA (Ctrl+5, flag 26): the sensor site at p as it is, in its filter's colour (the other two 0), through the same
+// tone curve as a developed pixel (no colour matrix: a site has one colour): native 16-bit values, opaque.
+float4 RawSite(int2 p)
+{
+    const int c = RawColorOf(uint((p.y & 1) << 1) | uint(p.x & 1));
+    const float v = float(gRawTone[clamp(int(RawTap(p, 0, 0)), 0, 65535)]);
+    return float4(c == 0 ? v : 0.0f, c == 1 ? v : 0.0f, c == 2 ? v : 0.0f, 65535.0f);
+}
+
 // Zoomed in with the pixel grid off: the demosaiced pixels around the position (texel centres on integers),
 // linearly blended, a smooth magnification as of any other image. On a texel's centre only one is computed.
 float4 RawDevelopFiltered(float2 local)

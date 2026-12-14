@@ -107,6 +107,9 @@ struct ViewState {
     double zoom = 1;                  // screen px per image px
     int orientation = 1;
     uint32_t channelMode = 0;         // 0 composite, 1..4 = R, G, B, A isolated
+    // Ctrl+5, with channelMode 0: a camera RAW's mosaic, where it is drawn at its own resolution (50% and up), as its
+    // sites, each in its filter's colour and not demosaiced (raw.hlsl RawSite). Of any other image: nothing.
+    bool cfa = false;
     uint32_t colorMap = 0;            // false colour of a gray image or one channel: ColorMap (colormap.h), 0 none
     // Clipping warning (the marks on View > Colour map > Display colour map's bar), of what the colour map applies to:
     // a pixel at or above clipHi / at or below clipLo (native units) is painted ClipColor (colormap.h).

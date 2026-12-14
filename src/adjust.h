@@ -1,6 +1,6 @@
 #pragma once
-// Non-destructive curves, tone (brightness / contrast), light (highlights / shadows) and colour (R G B balance,
-// hue / saturation). The pixels are never touched while adjusting: each file keeps an AdjustSet (curves, a base
+// Non-destructive curves, exposure / gamma, tone (brightness / contrast), light (highlights / shadows) and colour
+// (R G B balance, hue / saturation). The pixels are never touched while adjusting: each file keeps an AdjustSet (curves, a base
 // adjustment plus ordered region adjustments) and the image shader applies it while drawing. Saving bakes it in
 // once, with the compute shader (GPU) or, without one, the CPU reference in adjust.cpp.
 #include "image.h"
@@ -20,12 +20,26 @@ struct Adjust {
     int red = 0, green = 0, blue = 0;  // -100..100 (J: the hexagon gives three that add up to 0)
     int hue = 0;          // -180..180 degrees (U: the angle on the circle, clockwise from the top; +120: red -> green)
     int saturation = 0;   // -100..100 (U: the radius, 0 half way out, -100 the centre, +100 the edge)
+    int exposure = 0;     // -100..100: ExposureEv, +-5 EV (X: the square's X axis)
+    int gamma = 0;        // -100..100: GammaOf, 0.25..4, up brighter (X: Y axis)
     bool HasTone() const { return brightness != 0 || contrast != 0; }
+    bool HasExposure() const { return exposure != 0 || gamma != 0; }
     bool HasLight() const { return highlights != 0 || shadows != 0; }
     bool HasColor() const { return red != 0 || green != 0 || blue != 0 || hue != 0 || saturation != 0; }
-    bool IsIdentity() const { return !HasTone() && !HasLight() && !HasColor(); }
+    bool IsIdentity() const { return !HasTone() && !HasExposure() && !HasLight() && !HasColor(); }
     bool operator==(const Adjust&) const = default;
 };
+// Exposure (X) in EV: a 20th of the value. Gamma (X): 2 to the 50th of the value; the shown value v becomes
+// v^(1 / gamma), so above 1 is brighter.
+inline double ExposureEv(int v) { return v / 20.0; }
+double GammaOf(int v);
+// One value as shown (0..1, the curves' output) through exposure and gamma: to linear light (sRGB), times 2^EV,
+// back to sRGB (above 1 when it goes past white: clipped where the result is quantised), then the gamma. In
+// double; the curve table holds it (FillCurveBlock), so the shaders and the CPU reference give the same bits.
+double ExposeValue(double v, const Adjust& a);
+// The two as numbers, no trailing zeros: exposure in EV ("+1.25", "-0.5", "0"), the gamma ("1.41", "0.5", "1").
+std::wstring ExposureText(int v);
+std::wstring GammaText(int v);
 // The colour temperature of earlier versions (and of --temperature): as the R G B balance, warm up.
 inline void SetTemperature(Adjust& a, int t)
 {
@@ -73,7 +87,8 @@ struct AdjustSet {
     std::vector<RoiAdjust> rois;  // later entries win where they overlap; an identity entry clears its region
     Curve curves[kCurveCount];    // of the whole image, before tone and colour
     bool HasCurve() const { return HasCurves(curves); }  // the whole image's
-    bool AnyCurve() const;                               // the image's or a region's
+    // The image or a region has curves, or exposure / gamma (both are in the curve table).
+    bool NeedsCurveTable() const;
     bool Empty() const { return base.IsIdentity() && rois.empty() && !HasCurve(); }
     bool operator==(const AdjustSet&) const = default;
 };
@@ -81,8 +96,8 @@ struct AdjustSet {
 // The curves as tables for the shaders and the CPU reference, one block for the image's curves and one for each
 // region that has its own (AdjustConstants says which block where). In a block, entry i is input i / kCurveSteps
 // (exact in float32): x the gray image's (master) curve, y z w those of R G B (each channel's curve, then the
-// master; a gray image has the master in all four). Between entries the output is interpolated linearly, as
-// CurveAt() does it.
+// master; a gray image has the master in all four), each then through the exposure and gamma (ExposeValue) of
+// the adjustment the block is of. Between entries the output is interpolated linearly, as CurveAt() does it.
 constexpr uint32_t kCurveSteps = 1024;
 constexpr uint32_t kCurveBlocks = 1 + kMaxRoiAdjust;
 using CurveBlock = float[kCurveSteps + 1][4];
@@ -90,7 +105,7 @@ struct CurveTable {
     uint32_t blocks = 0;  // in use, from the first
     CurveBlock v[kCurveBlocks];
 };
-void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], bool rgb);
+void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Adjust& exposure, bool rgb);
 // v (sample / nominal) through column c of a block: t = v clamped to 0..1, f = t * kCurveSteps, i = min(int(f),
 // kCurveSteps - 1), y = a + (b - a) * (f - i) with a, b entries i and i + 1; a float sample beyond 0..1 keeps its
 // distance from the end (y + (v - t)). float32, no fused multiply-add, the same in adjust.hlsl.
@@ -116,7 +131,8 @@ void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768]);
 bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount]);
 
 // ---- the adjustment itself:
-//   0. curves (when there are any): v = sample / nominal;  v = CurveAt(v)   (each RGB channel through its column)
+//   0. curves, then exposure / gamma (when there are any): v = sample / nominal;  v = CurveAt(v)   (each RGB
+//      channel through its column of the table, which holds both)
 //   1. tone:  c = (v - 0.5) * gain + 0.5 + b    (gain = 1 + contrast / 100, b = brightness / 200)
 //   2. light (when hasLight), each channel:  u = clamp(c, 0, 1);  w = 1 - u;
 //        c = c + (((sk * u) * w) * w + ((hk * u) * u) * w)
@@ -213,12 +229,14 @@ void ApplyAdjust(Image& img, const AdjustSet& set, int cropX = 0, int cropY = 0,
                  uint32_t uncroppedHeight = 0);
 
 std::wstring SignedText(int v);                // "+12", "-5", "0"
-// What is set, by tool: "B+12 C-5", "Hi-20 Sh+30", "RGB +10 -5 -5", "Hue+30 Sat-10" (one space apart; none: "B0 C0").
+// What is set, by tool: "B+12 C-5", "EV+1.25 γ1.41", "Hi-20 Sh+30", "RGB +10 -5 -5", "Hue+30 Sat-10" (one space
+// apart; none: "B0 C0").
 std::wstring AdjustText(const Adjust& a);
 std::wstring CurveText(const Curve curves[kCurveCount]);  // "Curve", "Curve (R B)": the curves there are (channels in brackets), "" none
 std::wstring RoiAdjustText(const RoiAdjust& r);           // "B+12 C-5", "Curve", "B+12 C-5 Curve (R)"
-// Values of the tools in order, comma separated: "B,C" or "B,C,HI,SH,R,G,B,HUE,SAT", the rest 0; four ("B,C,S,T") are
-// saturation and colour temperature as earlier versions had them. False when malformed.
+// Values of the tools in order, comma separated: "B,C", "B,C,HI,SH,R,G,B,HUE,SAT" or "B,C,HI,SH,R,G,B,HUE,SAT,EX,GA"
+// (EX, GA: exposure and gamma as the X square has them), the rest 0; four ("B,C,S,T") are saturation and colour
+// temperature as earlier versions had them. False when malformed.
 bool ParseAdjust(const std::wstring& text, Adjust& out);
 // "x0,y0,x1,y1:" and the values as ParseAdjust takes them: a pixel rectangle of a w x h image. False when malformed.
 bool ParseRoiAdjust(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out);

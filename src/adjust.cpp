@@ -1,4 +1,5 @@
-// Curves, tone (brightness / contrast), light (highlights / shadows) and colour (R G B balance, hue / saturation):
+// Curves, exposure / gamma, tone (brightness / contrast), light (highlights / shadows) and colour (R G B balance,
+// hue / saturation):
 // the adjustment itself, its GPU constants and the CPU AVX2 version of the baked result (pixel by pixel when there
 // are curves).
 #include "adjust.h"
@@ -123,23 +124,38 @@ struct Pchip {
 
 double Curve::At(double x) const { return Pchip(*this).At(x); }
 
-bool AdjustSet::AnyCurve() const
+bool AdjustSet::NeedsCurveTable() const
 {
-    if (HasCurve()) return true;
+    if (HasCurve() || base.HasExposure()) return true;
     for (const RoiAdjust& r : rois)
-        if (HasCurves(r.curves)) return true;
+        if (HasCurves(r.curves) || r.adj.HasExposure()) return true;
     return false;
 }
 
-void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], bool rgb)
+double GammaOf(int v) { return std::exp2(v / 50.0); }
+
+double ExposeValue(double v, const Adjust& a)
+{
+    if (a.exposure != 0) {
+        const double lin = v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+        const double e = lin * std::exp2(ExposureEv(a.exposure));
+        v = e <= 0.0031308 ? e * 12.92 : 1.055 * std::pow(e, 1.0 / 2.4) - 0.055;
+    }
+    if (a.gamma != 0 && v > 0) v = std::pow(v, 1.0 / GammaOf(a.gamma));
+    return v;
+}
+
+void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Adjust& exposure, bool rgb)
 {
     const Pchip master(curves[kCurveMaster]), red(curves[kCurveRed]), green(curves[kCurveGreen]), blue(curves[kCurveBlue]);
     const Pchip* channel[3] = {&red, &green, &blue};
+    const bool expose = exposure.HasExposure();
+    const auto out = [&](double v) { return float(expose ? ExposeValue(v, exposure) : v); };
     for (uint32_t i = 0; i <= kCurveSteps; ++i) {
         const double x = double(i) / kCurveSteps;
         const double m = master.At(x);
-        block[i][0] = float(m);
-        for (uint32_t c = 1; c < kCurveCount; ++c) block[i][c] = rgb ? float(master.At(channel[c - 1]->At(x))) : float(m);
+        block[i][0] = out(m);
+        for (uint32_t c = 1; c < kCurveCount; ++c) block[i][c] = rgb ? out(master.At(channel[c - 1]->At(x))) : out(m);
     }
 }
 
@@ -492,18 +508,28 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
         color[1][3] = hc ? 1.0f : 0.0f;
     };
     put(set.base, c.baseTone, c.baseColor);
-    // Curve blocks: the image's first, then each visible region's with curves of its own; curves equal to those of
-    // an earlier block share it (a region starts as a copy of the image's).
-    const Curve* blocks[kCurveBlocks];
+    // Curve blocks: the image's first, then each visible region's with curves or exposure / gamma of its own; the
+    // same curves, exposure and gamma as an earlier block share it (a region starts as a copy of the image's).
+    struct Block {
+        const Curve* curves;
+        Adjust exposure;  // its exposure and gamma alone
+    };
+    Block blocks[kCurveBlocks];
     uint32_t used = 0;
-    const auto block = [&](const Curve* curves) -> float {
-        if (!HasCurves(curves)) return 0.0f;
+    const auto block = [&](const Curve* curves, const Adjust& a) -> float {
+        if (!HasCurves(curves) && !a.HasExposure()) return 0.0f;
         for (uint32_t b = 0; b < used; ++b)
-            if (std::equal(curves, curves + kCurveCount, blocks[b])) return float(b + 1);
-        blocks[used++] = curves;
+            if (std::equal(curves, curves + kCurveCount, blocks[b].curves) && blocks[b].exposure.exposure == a.exposure &&
+                blocks[b].exposure.gamma == a.gamma)
+                return float(b + 1);
+        Block& n = blocks[used++];
+        n.curves = curves;
+        n.exposure = Adjust{};
+        n.exposure.exposure = a.exposure;
+        n.exposure.gamma = a.gamma;
         return float(used);
     };
-    c.curve = block(set.curves);
+    c.curve = block(set.curves, set.base);
     for (const AdjustPixelRect& r : AdjustPixelRects(set, img, uncroppedWidth, uncroppedHeight, cropX, cropY)) {
         if (c.roiCount == kMaxRoiAdjust) break;
         const size_t i = c.roiCount++;
@@ -512,12 +538,12 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
         c.rect[i][2] = float(r.x1);
         c.rect[i][3] = float(r.y1);
         put(r.adj, c.tone[i], c.color[i]);
-        c.color[i][2][3] = block(r.curves);
+        c.color[i][2][3] = block(r.curves, r.adj);
     }
     c.curveBlocks = float(used);
     if (table) {
         table->blocks = used;
-        for (uint32_t b = 0; b < used; ++b) FillCurveBlock(table->v[b], blocks[b], rgb);
+        for (uint32_t b = 0; b < used; ++b) FillCurveBlock(table->v[b], blocks[b].curves, blocks[b].exposure, rgb);
     }
     c.Active() = 1.0f;
     return sizeof(AdjustConstants);
@@ -927,6 +953,7 @@ std::wstring AdjustText(const Adjust& a)
     std::wstring s;
     const auto add = [&](const std::wstring& part) { s += (s.empty() ? L"" : L" ") + part; };
     if (a.HasTone() || a.IsIdentity()) add(L"B" + SignedText(a.brightness) + L" C" + SignedText(a.contrast));
+    if (a.HasExposure()) add(L"EV" + ExposureText(a.exposure) + L" \u03B3" + GammaText(a.gamma));
     if (a.HasLight()) add(L"Hi" + SignedText(a.highlights) + L" Sh" + SignedText(a.shadows));
     if (a.red || a.green || a.blue) add(L"RGB " + SignedText(a.red) + L" " + SignedText(a.green) + L" " + SignedText(a.blue));
     if (a.hue || a.saturation) add(L"Hue" + SignedText(a.hue) + L" Sat" + SignedText(a.saturation));
@@ -935,10 +962,11 @@ std::wstring AdjustText(const Adjust& a)
 
 bool ParseAdjust(const std::wstring& text, Adjust& out)
 {
-    int v[9] = {};
+    int v[11] = {};
     wchar_t end = 0;
-    const int n = swscanf(text.c_str(), L"%d,%d,%d,%d,%d,%d,%d,%d,%d%c", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &end);
-    if (n != 2 && n != 4 && n != 9) return false;
+    const int n = swscanf(text.c_str(), L"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%c", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7],
+                          &v[8], &v[9], &v[10], &end);
+    if (n != 2 && n != 4 && n != 9 && n != 11) return false;
     const auto c = [](int x, int lim = 100) { return std::clamp(x, -lim, lim); };
     out = Adjust{};
     out.brightness = c(v[0]);
@@ -955,8 +983,27 @@ bool ParseAdjust(const std::wstring& text, Adjust& out)
     out.blue = c(v[6]);
     out.hue = c(v[7], 180);
     out.saturation = c(v[8]);
+    out.exposure = c(v[9]);
+    out.gamma = c(v[10]);
     return true;
 }
+
+namespace {
+// v with two decimals, its trailing zeros (and point) dropped: "1.25", "0.5", "4", "0"; with sign, "+1.25", "-0.5".
+std::wstring Decimal(double v, bool sign)
+{
+    wchar_t buf[32];
+    swprintf(buf, std::size(buf), sign ? L"%+.2f" : L"%.2f", v);
+    std::wstring s = buf;
+    while (!s.empty() && s.back() == L'0') s.pop_back();
+    if (!s.empty() && s.back() == L'.') s.pop_back();
+    if (s == L"+0" || s == L"-0") s = L"0";
+    return s;
+}
+}  // namespace
+
+std::wstring ExposureText(int v) { return Decimal(ExposureEv(v), true); }
+std::wstring GammaText(int v) { return Decimal(GammaOf(v), false); }
 
 std::wstring CurveText(const Curve curves[kCurveCount])
 {

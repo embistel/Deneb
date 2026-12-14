@@ -159,13 +159,15 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right)
     dc_->FillRectangle(D2D1::RectF(0, h - bh, w, h), brush_.Get());
     SetBrush(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
     const float pad = 8.0f * scale_;
+    // Where the two meet, the right one (the pixel under the pointer) wins: the left one stops a gap short of it.
+    const float leftEnd = std::max(pad, w - pad - (right.empty() ? 0.0f : TextSize(right, mono_.Get()).width + 2 * pad));
     ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     ComPtr<IDWriteTextLayout> layout;  // a layout, for the rating's stars in gold
     if (SUCCEEDED(dwrite_->CreateTextLayout(left.c_str(), UINT32(left.size()), ui_.Get(), std::max(w - 2 * pad, 1.0f), bh, &layout))) {
         layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         PaintStars(layout.Get(), left);
-        dc_->PushAxisAlignedClip(D2D1::RectF(pad, h - bh, w - pad, h), D2D1_ANTIALIAS_MODE_ALIASED);
+        dc_->PushAxisAlignedClip(D2D1::RectF(pad, h - bh, leftEnd, h), D2D1_ANTIALIAS_MODE_ALIASED);
         dc_->DrawTextLayout(D2D1::Point2F(pad, h - bh), layout.Get(), brush_.Get());
         dc_->PopAxisAlignedClip();
     }
@@ -476,15 +478,21 @@ void Hud::Handle(float x, float y)
     Ring(D2D1::Ellipse(D2D1::Point2F(x, y), 6.5f * scale_, 6.5f * scale_), 2.0f * scale_);
 }
 
-void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_t* xTag, const wchar_t* yTag)
+void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_t* xTag, const wchar_t* yTag,
+                        std::wstring (*xText)(int), std::wstring (*yText)(int))
 {
+    if (!xText) xText = SignedText;
+    if (!yText) yText = SignedText;
     const float s = scale_;
     const float l = float(square.left), t = float(square.top), r = float(square.right), b = float(square.bottom);
     const float cx = (l + r) * 0.5f, cy = (t + b) * 0.5f, half = (r - l) * 0.5f;  // 0 at the centre, 100 at an edge
     auto atX = [cx, half](int v) { return cx + float(v) / 100.0f * half; };
     auto atY = [cy, half](int v) { return cy - float(v) / 100.0f * half; };
     auto snap = [](float p) { return std::floor(p) + 0.5f; };  // a hairline on one pixel column / row
-    const float textH = 17.0f * s, tick = 10.0f * s, minor = 5.0f * s, gap = 4.0f * s, labelW = 34.0f * s, valueW = 44.0f * s;
+    const float textH = 17.0f * s, tick = 10.0f * s, minor = 5.0f * s, gap = 4.0f * s, labelW = 34.0f * s;
+    const std::wstring xShown = xTag + xText(xValue), yShown = yTag + yText(yValue);
+    // 44 px holds "C+100"; a longer value ("EV+1.25") widens its box by the mono font's 8.5 px a character.
+    const float valueW = std::max(44.0f, 8.5f * float(std::max(xShown.size(), yShown.size()))) * s;
     const D2D1_COLOR_F ink(1, 1, 1, 1), soft(1, 1, 1, 0.95f), guide(1, 1, 1, 0.6f);
     const float mx = snap(atX(xValue)), my = snap(atY(yValue));
     // Both values sit at the corner of the cursor, inside the square: X one line above its ruler's numbers, Y one
@@ -521,7 +529,7 @@ void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_
                 Line(D2D1::Point2F(px, b - 2.0f), D2D1::Point2F(px, b - 2.0f - (major ? tick : minor)), 1.0f);
                 if (major && v != -100 && v != 100) {
                     const D2D1_RECT_F box = D2D1::RectF(px - labelW * 0.5f, numberTop, px + labelW * 0.5f, numberTop + textH);
-                    if (!meets(box, yBox)) Text(SignedText(v), mono_.Get(), box, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, soft);
+                    if (!meets(box, yBox)) Text(xText(v), mono_.Get(), box, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, soft);
                 }
             }
             if (y >= t && y <= b) {
@@ -532,7 +540,7 @@ void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_
                     // Inside the square (the top one would else sit on the top edge).
                     const float top = std::max(t + gap, std::min(py - textH * 0.5f, b - gap - textH));
                     const D2D1_RECT_F box = D2D1::RectF(numberLeft, top, numberLeft + labelW, top + textH);
-                    if (!meets(box, xBox)) Text(SignedText(v), mono_.Get(), box, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, soft);
+                    if (!meets(box, xBox)) Text(yText(v), mono_.Get(), box, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, soft);
                 }
             }
         }
@@ -541,8 +549,8 @@ void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_
         Pen(ink);
         Line(D2D1::Point2F(mx + 0.5f, b - 2.0f), D2D1::Point2F(mx + 0.5f, b - 2.0f - tick - minor), 2.0f);
         Line(D2D1::Point2F(l + 2.0f, my + 0.5f), D2D1::Point2F(l + 2.0f + tick + minor, my + 0.5f), 2.0f);
-        Text(xTag + SignedText(xValue), mono_.Get(), xBox, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
-        Text(yTag + SignedText(yValue), mono_.Get(), yBox, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+        Text(xShown, mono_.Get(), xBox, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+        Text(yShown, mono_.Get(), yBox, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
         Handle(atX(xValue), atY(yValue));
     });
 }
@@ -749,7 +757,18 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         Disc(D2D1::Point2F(cx, cy), r * 0.42f, r * 0.42f);
         for (int k = 0; k < 8; ++k) Line(Around(cx, cy, r * 0.64f, 45.0f * k), Around(cx, cy, r * 1.0f, 45.0f * k), 2.0f * s);
         break;
-    case 1: {  // highlights / shadows: a white ball lit from the upper left, its dark side and its shadow on the ground
+    case 1: {  // exposure / gamma: a camera's exposure compensation sign, a square cut by its diagonal, + above it, - below
+        const float e = r * 0.9f, k = r * 0.26f, w = 1.6f * s;
+        Pen(ink);
+        dc_->DrawRectangle(D2D1::RectF(cx - e, cy - e, cx + e, cy + e), brush_.Get(), W(w));
+        Line(D2D1::Point2F(cx - e, cy + e), D2D1::Point2F(cx + e, cy - e), w);
+        const float px = cx - e * 0.48f, py = cy - e * 0.48f, mx = cx + e * 0.48f, my = cy + e * 0.48f;
+        Line(D2D1::Point2F(px - k, py), D2D1::Point2F(px + k, py), 2.0f * s);
+        Line(D2D1::Point2F(px, py - k), D2D1::Point2F(px, py + k), 2.0f * s);
+        Line(D2D1::Point2F(mx - k, my), D2D1::Point2F(mx + k, my), 2.0f * s);
+        break;
+    }
+    case 2: {  // highlights / shadows: a white ball lit from the upper left, its dark side and its shadow on the ground
         const float R = r * 0.66f;
         const D2D1_POINT_2F c = D2D1::Point2F(cx - r * 0.1f, cy - r * 0.22f);
         Pen(D2D1::ColorF(0.62f, 0.63f, 0.66f, alpha * 0.9f));
@@ -770,7 +789,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         }
         break;
     }
-    case 2: {  // RGB: a red, a green and a blue dot, as on the hexagon (red at the top, green right, blue left), in a circle
+    case 3: {  // RGB: a red, a green and a blue dot, as on the hexagon (red at the top, green right, blue left), in a circle
         Pen(ink);
         Ring(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.98f, r * 0.98f), 1.6f * s);
         static const D2D1_COLOR_F kDot[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f), D2D1::ColorF(0.3f, 0.95f, 0.35f), D2D1::ColorF(0.35f, 0.55f, 1.0f)};
@@ -781,7 +800,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         }
         break;
     }
-    case 3:  // hue / saturation: a ring of the hues in a circle
+    case 4:  // hue / saturation: a ring of the hues in a circle
         Pen(ink);
         Ring(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.98f, r * 0.98f), 1.6f * s);
         if (glow_) {
@@ -795,9 +814,9 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
             dc_->DrawLine(Around(cx, cy, r * 0.6f, 15.0f * k - 8.0f), Around(cx, cy, r * 0.6f, 15.0f * k + 8.0f), brush_.Get(), 3.4f * s);
         }
         break;
-    case 5:    // horizontal profile: a jagged graph over the line it is of
-    case 6: {  // vertical profile: the same, standing
-        const bool up = i == 6;
+    case 6:    // horizontal profile: a jagged graph over the line it is of
+    case 7: {  // vertical profile: the same, standing
+        const bool up = i == 7;
         const auto at = [&](float u, float w) {  // u along the line (-1..1), w across it (-1 top / left .. 1)
             return up ? D2D1::Point2F(cx + w * r, cy + u * r) : D2D1::Point2F(cx + u * r, cy + w * r);
         };
@@ -810,7 +829,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         Polyline(pts, 2.0f * s);
         break;
     }
-    case 7: {  // region statistics: histogram bars in a dashed frame
+    case 8: {  // region statistics: histogram bars in a dashed frame
         Pen(D2D1::ColorF(1, 1, 1, alpha * 0.7f));
         dc_->DrawRectangle(D2D1::RectF(cx - r, cy - r, cx + r, cy + r), brush_.Get(), W(1.3f * s), glow_ ? nullptr : dash_.Get());
         static const float kBars[4] = {0.35f, 0.9f, 0.6f, 0.25f};
@@ -823,7 +842,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         }
         break;
     }
-    case 8: {  // point tags: a tag, its point to the upper left and a hole by it
+    case 9: {  // point tags: a tag, its point to the upper left and a hole by it
         // Along the tag u (-1 the point .. 1 its end), across it v; turned 45 degrees and moved so that it is centred.
         const float k = r * 0.98f, shift = 0.205f * k;
         const auto at = [&](float u, float v) {
@@ -843,7 +862,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         Disc(at(-0.36f, 0), k * 0.17f, k * 0.17f);
         break;
     }
-    case 9: {  // rotate: a picture (a frame, the sun, hills) and a clockwise arrow round its corner, all turned by state quarters
+    case 10: {  // rotate: a picture (a frame, the sun, hills) and a clockwise arrow round its corner, all turned by state quarters
         D2D1_MATRIX_3X2_F keep;
         dc_->GetTransform(&keep);
         dc_->SetTransform(D2D1::Matrix3x2F::Rotation(90.0f * float(state & 3), D2D1::Point2F(cx, cy)) * keep);
@@ -879,9 +898,9 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         dc_->SetTransform(keep);
         break;
     }
-    case 10:    // flip horizontally: a solid triangle and its outline mirrored across an upright dashed line, the solid
-    case 11: {  // one at the left (flip vertically: lying, at the top); state on, flipped: on the other side
-        const bool down = i == 11;
+    case 11:    // flip horizontally: a solid triangle and its outline mirrored across an upright dashed line, the solid
+    case 12: {  // one at the left (flip vertically: lying, at the top); state on, flipped: on the other side
+        const bool down = i == 12;
         const float side = state ? -1.0f : 1.0f;
         const auto at = [&](float u, float w) {
             u *= side;
@@ -937,7 +956,7 @@ void Hud::ToolBar(const ToolBarView& v)
                 dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + 1.0f, b.top + 1.0f, b.right - 1.0f, b.bottom - 1.0f), 6 * s, 6 * s),
                     brush_.Get(), W(1.5f * s));
             }
-            Icon(i, b, lit ? 1.0f : 0.92f, i == 9 ? v.quarter : i == 10 ? int(v.flipH) : i == 11 ? int(v.flipV) : 0);
+            Icon(i, b, lit ? 1.0f : 0.92f, i == 10 ? v.quarter : i == 11 ? int(v.flipH) : i == 12 ? int(v.flipV) : 0);
             dim_ = keep;
         }
         if (v.hot >= 0 && v.hot < kIcons && !v.tip.empty()) {  // the label, to the left of the icon

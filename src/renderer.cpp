@@ -1306,7 +1306,8 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
                     ++k;
                 }
         }
-        c.flags = baseFlags | (tileRaw ? (1u << 25) : 0u) | (across ? 16u : 0u) | bound;
+        c.flags = baseFlags | (tileRaw ? (1u << 25) : 0u) | (tileRaw && v.cfa && v.channelMode == 0 ? (1u << 26) : 0u) |
+                  (across ? 16u : 0u) | bound;
         D3D11_MAPPED_SUBRESOURCE m;
         if (FAILED(context_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) continue;
         std::memcpy(m.pData, &c, sizeof(c));

@@ -403,7 +403,8 @@ constexpr AdjustField kAdjustFields[] = {
     {"Highlights", &Adjust::highlights, -100, 100}, {"Shadows", &Adjust::shadows, -100, 100},
     {"Red", &Adjust::red, -100, 100},               {"Green", &Adjust::green, -100, 100},
     {"Blue", &Adjust::blue, -100, 100},             {"Hue", &Adjust::hue, -180, 180},
-    {"Saturation", &Adjust::saturation, -100, 100},
+    {"Saturation", &Adjust::saturation, -100, 100}, {"Exposure", &Adjust::exposure, -100, 100},
+    {"Gamma", &Adjust::gamma, -100, 100},
 };
 constexpr const char* kCurveNames[kCurveCount] = {"Curve", "CurveRed", "CurveGreen", "CurveBlue"};
 

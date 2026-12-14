@@ -82,7 +82,7 @@ constexpr UINT IDM_ROTATE_CW = 0x1550, IDM_ROTATE_CCW = 0x1560, IDM_FLIP_H = 0x1
 constexpr UINT IDM_OPEN = 0x1590, IDM_RELOAD = 0x15A0, IDM_SAVE = 0x15B0, IDM_SAVE_AS = 0x15C0;
 constexpr UINT IDM_COLORMAP = 0x15D0;  // + 16 * ColorMap, of the first three (IDM_COLOR_BAR follows)
 constexpr UINT IDM_COLOR_BAR = 0x1600;
-constexpr UINT IDM_TOOL = 0x1610;  // + 16 * (Tool - 1): Adjust > Brightness / Contrast .. Curves
+constexpr UINT IDM_TOOL = 0x19B0;  // + 16 * (Tool - 1): Adjust > Brightness / Contrast .. Curves (0x19B0..0x1A00)
 constexpr UINT IDM_AUTO_COLOR = 0x1660, IDM_CLEAR_ADJUST = 0x1670, IDM_TOOL_BAR = 0x1680;
 constexpr UINT IDM_MEASURE = 0x1690;  // + 16 * (Tool - ProfileH): Measure > Horizontal profile .. Region statistics
 constexpr UINT IDM_RENAME = 0x16C0;   // File > Rename
@@ -128,7 +128,7 @@ enum : uint32_t {
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL, IDC_TAG_NEXT, IDC_TAG_PREV,
-    IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT,
+    IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT, IDC_CH_CFA,
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; const wchar_t* was = L""; };
@@ -143,9 +143,10 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_ZOOM_1600, L"Zoom 1600%", L"5"}, {IDC_ZOOM_3200, L"Zoom 3200%", L"6"}, {IDC_ZOOM_6400, L"Zoom 6400%", L"7"},
     {IDC_ZOOM_12800, L"Zoom 12800%", L"8"},
     // Ctrl+0..4 pick the channels (again): the rating, which had them a while as XnView has them, is on Alt+0..5.
-    {IDC_CH_COMPOSITE, L"Channel composite", L"^0", L"!0"}, {IDC_CH_RED, L"Channel red", L"^1", L"!1"},
+    // The colour view is on Ctrl+` too, next to Ctrl+1 (1.6.1; a file holding Ctrl+0 alone takes both).
+    {IDC_CH_COMPOSITE, L"Channel composite", L"^Backtick, ^0", L"^0"}, {IDC_CH_RED, L"Channel red", L"^1", L"!1"},
     {IDC_CH_GREEN, L"Channel green", L"^2", L"!2"}, {IDC_CH_BLUE, L"Channel blue", L"^3", L"!3"},
-    {IDC_CH_ALPHA, L"Channel alpha", L"^4", L"!4"},
+    {IDC_CH_ALPHA, L"Channel alpha", L"^4", L"!4"}, {IDC_CH_CFA, L"Channel CFA (camera RAW)", L"^5"},
     {IDC_LEVELS, L"Levels", L"A", L"L"},  // L is the horizontal profile's now
     {IDC_PAUSE, L"Pause animation", L"P"},
     // Frames of an animation, or pages of a multi-page file. New keys are items of their own: an item already in a
@@ -228,7 +229,9 @@ const wchar_t* kHelp =
     L"+ / -                        zoom in / out\n"
     L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
     L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
-    L"Ctrl+0..4                    channel: composite / R / G / B / A (one alone: gray)\n"
+    L"Ctrl+` Ctrl+1..4             channel: colour (Ctrl+0 too) / R / G / B / A (one alone: gray),\n"
+    L"                             named at the status bar's left\n"
+    L"Ctrl+5                       CFA: a camera RAW's sensor sites, each in its filter's colour (50% and up)\n"
     L"A                            levels: full bit depth / auto min-max / auto stretch\n"
     L"Shift+A                      lock levels: the next images through this window / stretch\n"
     L"Shift+B / Ctrl+Shift+B       debayer on / off; next Bayer pattern (the file's, RGGB .. BGGR)\n"
@@ -247,13 +250,14 @@ const wchar_t* kHelp =
     L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH, JPEG, WebP; JPEG: lossless crop)\n"
     L"Ctrl+Shift+R                 save resized as: 800,600 (another ratio: crop / stretch / fit inside),\n"
     L"                             800 the long side, 800, or ,600 one side, 50% a scale\n"
-    L"B / H / J / U / C            adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
-    L"                             B brightness / contrast    H highlights / shadows\n"
+    L"B / X / H / J / U / C        adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
+    L"                             B brightness / contrast    X exposure (EV) / gamma\n"
+    L"                             H highlights / shadows\n"
     L"                             J RGB balance (hexagon)    U hue / saturation (wheel)\n"
     L"                             C curves.  The same key, the icon or Esc closes it\n"
     L"Panel click / drag           the value under the pointer; right-click: this panel to 0\n"
     L"                             (of the ROI when one is selected; Esc while dragging: undo it)\n"
-    L"Shift + panel drag           one axis: B H across or up, J a spoke, U round or out\n"
+    L"Shift + panel drag           one axis: B X H across or up, J a spoke, U round or out\n"
     L"L / K                        profile along a row / column (icons above the adjust ones):\n"
     L"                             click puts the line, drag up-down (K: sideways) widens it to 1023;\n"
     L"                             the pointer reads the value; min max mean sd of the band\n"
@@ -5124,7 +5128,7 @@ bool App::ToolUsable(Tool t, bool toast)
         return false;
     }
     if (t == Tool::Curve && view_.channelMode == 4) {
-        if (toast) Toast(L"Curves: not of the alpha channel (Ctrl+0: composite)", 1800);
+        if (toast) Toast(L"Curves: not of the alpha channel (Ctrl+`: colour)", 1800);
         return false;
     }
     return true;
@@ -5284,6 +5288,10 @@ bool App::HandlePoint(const Adjust& a, double& hx, double& hy) const
         hx = cx + a.contrast / 100.0 * half;
         hy = cy - a.brightness / 100.0 * half;
         return true;
+    case Tool::Exposure:
+        hx = cx + a.exposure / 100.0 * half;
+        hy = cy - a.gamma / 100.0 * half;
+        return true;
     case Tool::Light:
         hx = cx + a.highlights / 100.0 * half;
         hy = cy - a.shadows / 100.0 * half;
@@ -5316,12 +5324,16 @@ void App::SetToolValue(double x, double y, bool lock)
     // Shift: where the press found the handle is the anchor; the point keeps to one axis through it.
     double ax = 0, ay = 0;
     if (lock && !HandlePoint(adjustStart_, ax, ay)) lock = false;
-    // B and H: across (the value along the bottom ruler) or up (the left one), whichever the point went further.
+    // B, X and H: across (the value along the bottom ruler) or up (the left one), whichever the point went further.
     const bool across = std::fabs(x - ax) >= std::fabs(y - ay);
     switch (tool_) {
     case Tool::Tone:  // right: more contrast, up: brighter
         if (!lock || across) a.contrast = axis((x - cx) / half);
         if (!lock || !across) a.brightness = axis((cy - y) / half);
+        break;
+    case Tool::Exposure:  // right: more exposure, up: a higher gamma (brighter midtones)
+        if (!lock || across) a.exposure = axis((x - cx) / half);
+        if (!lock || !across) a.gamma = axis((cy - y) / half);
         break;
     case Tool::Light:  // right: lighter highlights, up: lighter shadows
         if (!lock || across) a.highlights = axis((x - cx) / half);
@@ -5418,6 +5430,7 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
         Adjust a = adjustStart_;
         switch (tool_) {
         case Tool::Tone: a.brightness = a.contrast = 0; break;
+        case Tool::Exposure: a.exposure = a.gamma = 0; break;
         case Tool::Light: a.highlights = a.shadows = 0; break;
         case Tool::Rgb: a.red = a.green = a.blue = 0; break;
         case Tool::Hue: a.hue = a.saturation = 0; break;
@@ -5797,7 +5810,8 @@ void App::DrawToolPanel()
     if (IsProfile(tool_)) { DrawProfile(); return; }
     if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
     if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
-    static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Highlights \u00B7 Shadows", L"RGB balance",
+    static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Exposure \u00B7 Gamma", L"Highlights \u00B7 Shadows",
+                                                      L"RGB balance",
                                                       L"Hue \u00B7 Saturation", L"Curves"};
     static const wchar_t* const kChannel[kCurveCount] = {L"RGB", L"Red", L"Green", L"Blue"};
     std::wstring title = kTitle[int(tool_) - 1];
@@ -5812,6 +5826,7 @@ void App::DrawToolPanel()
     hud_.SetDim(usable ? 1.0f : 0.35f);
     switch (tool_) {
     case Tool::Tone: hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B"); break;
+    case Tool::Exposure: hud_.AdjustOverlay(sq, a.exposure, a.gamma, L"EV", L"\u03B3", ExposureText, GammaText); break;
     case Tool::Light: hud_.AdjustOverlay(sq, a.highlights, a.shadows, L"Hi", L"Sh"); break;
     case Tool::Rgb: hud_.RgbHexagon(sq, a.red, a.green, a.blue, float(hx), float(hy)); break;
     case Tool::Hue: hud_.HueCircle(sq, a.hue, a.saturation, float(hx), float(hy)); break;
@@ -6317,6 +6332,13 @@ const Image* App::GdiAdjustedImage()
 std::wstring App::StatusLeft() const
 {
     std::wstring s;
+    // The channel shown, first: [Colour] (of an RGB image; a gray one has none), [R] [G] [B] [A], [CFA] (a camera
+    // RAW's mosaic as its sites).
+    if (image_) {
+        static const wchar_t* const kCh[] = {L"[Colour]  ", L"[R]  ", L"[G]  ", L"[B]  ", L"[A]  "};
+        if (view_.channelMode == 0 && view_.cfa && image_->IsRawBayer()) s += L"[CFA]  ";
+        else if (view_.channelMode != 0 || image_->srcChannels >= 3) s += kCh[std::min(view_.channelMode, 4u)];
+    }
     if (files_.size() > 1) s += L"[" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]  ";
     if (!currentPath_.empty()) s += FileNameOf(currentPath_);
     if (const FileXmp* fx = currentPath_.empty() ? nullptr : XmpOf(currentPath_); fx && fx->rating)
@@ -6372,12 +6394,13 @@ std::wstring App::StatusRight() const
         }
         // A Bayer frame: the colour of the filter at that site (debayered, its sample is that channel's value).
         if (img.cfa.size() == 4) s += std::wstring(L" (") + wchar_t(img.cfa[size_t((iy & 1) * 2 + (ix & 1))]) + L" site)";
+        // A camera RAW shown as its sites (Ctrl+5): the filter there (the values are the demosaiced pixel's).
+        if (view_.cfa && view_.channelMode == 0 && img.IsRawBayer())
+            s += std::wstring(L" (") + L"RGB"[img.raw->ColorOf(uint32_t((iy & 1) << 1 | (ix & 1)))] + L" site)";
         s += L"   ";
     }
     s += AdjustSummary();
     if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"\u00D7" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
-    static const wchar_t* kCh[] = {L"", L"[R] ", L"[G] ", L"[B] ", L"[A] "};
-    s += kCh[std::min(view_.channelMode, 4u)];
     if (lockApplied_ && lock_.stretch) {
         s += L"[stretch, locked] ";
     } else if (lockApplied_) {
@@ -6608,7 +6631,8 @@ bool App::TakeShot()
         applied = true;
         if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
         if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
-        view_.channelMode = shot_.channel;
+        view_.channelMode = shot_.channel == 5 ? 0 : shot_.channel;  // 5: CFA (Ctrl+5)
+        view_.cfa = shot_.channel == 5;
         if (shot_.levels >= 0) levelsMode_ = astroLevelsMode_ = shot_.levels;
         else if (shot_.autoLevels) levelsMode_ = astroLevelsMode_ = 1;
         ResetLevels();
@@ -6682,7 +6706,7 @@ bool App::TakeShot()
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
-            static const wchar_t kLetters[] = L"bhjuclkndrmv";  // the tools, then (--tool-hover) the turn's buttons
+            static const wchar_t kLetters[] = L"bxhjuclkndrmv";  // the tools, then (--tool-hover) the turn's buttons
             const wchar_t* p = t.size() == 1 ? wcschr(kLetters, towlower(t[0])) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
@@ -6791,7 +6815,7 @@ void App::Render()
     AdjustConstants adjustConstants;
     const AdjustConstants* adjust = nullptr;
     CurveTable* curveTable = nullptr;
-    if (adjustFile && adjustFile->set.AnyCurve()) {
+    if (adjustFile && adjustFile->set.NeedsCurveTable()) {
         if (!curveTable_) curveTable_ = std::make_unique<CurveTable>();
         curveTable = curveTable_.get();
     }
@@ -7045,10 +7069,18 @@ void App::DoCommand(uint32_t id)
     case IDC_SELECT_ALL:
         if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); }
         break;
-    case IDC_CH_COMPOSITE: case IDC_CH_RED: case IDC_CH_GREEN: case IDC_CH_BLUE: case IDC_CH_ALPHA: {
+    case IDC_CH_COMPOSITE: case IDC_CH_RED: case IDC_CH_GREEN: case IDC_CH_BLUE: case IDC_CH_ALPHA: case IDC_CH_CFA: {
+        // CFA (Ctrl+5): the colour view, with a camera RAW's mosaic drawn as its sites (renderer, raw.hlsl); kept for
+        // the next RAW until another channel is picked. An image that has no mosaic shows its colours.
+        if (id == IDC_CH_CFA && image_ && !image_->IsRawBayer() && !image_->IsPreview()) {
+            Toast(L"CFA: of a camera RAW's Bayer mosaic", 1500);
+            break;
+        }
         const bool helixWas = HelixShown();
-        view_.channelMode = id - IDC_CH_COMPOSITE;
+        view_.channelMode = id == IDC_CH_CFA ? 0 : id - IDC_CH_COMPOSITE;
+        view_.cfa = id == IDC_CH_CFA;
         if (HelixShown() != helixWas && LevelsMode() == 2) ResetLevels();  // one channel alone under the log helix
+        if (view_.cfa && view_.zoom < 0.5) Toast(L"CFA: the sites show from 50% up", 1500);
         Invalidate();
         break;
     }
@@ -7526,9 +7558,10 @@ void App::BuildWindowMenu()
         if (i < 3) cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L"", L"View", kColorMapWas[i]});
         else cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L""});
     cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
-    static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"&Highlights / Shadows", L"&RGB balance",
+    static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"E&xposure / Gamma", L"&Highlights / Shadows",
+                                                          L"&RGB balance",
                                                           L"H&ue / Saturation", L"&Curves"};
-    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H", L"J", L"U", L"C"};
+    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"X", L"H", L"J", L"U", L"C"};
     for (uint32_t i = 0; i < kToolCount; ++i) cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i]});
     // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});

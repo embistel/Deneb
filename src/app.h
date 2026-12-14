@@ -298,15 +298,15 @@ private:
 
     // Adjustments: kept per file for this session, drawn by the image shader and baked in when the file is saved.
     // Each tool is a panel (the icon bar on the right, its key, or Alt+Space > Adjust opens and closes it; another
-    // takes its place): Tone (B) brightness / contrast and Light (H) highlights / shadows on a square, Rgb (J) the
-    // R G B balance on a hexagon, Hue (U) hue / saturation on a circle, Curve (C) the curves. A press in the panel
+    // takes its place): Tone (B) brightness / contrast, Exposure (X) exposure / gamma and Light (H) highlights /
+    // shadows on a square, Rgb (J) the R G B balance on a hexagon, Hue (U) hue / saturation on a circle, Curve (C) the curves. A press in the panel
     // and its drag set the values where the cursor is (one undo step); elsewhere the mouse does what it always does.
     // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
     // ProfileH (L) and ProfileV (K) the profile along the shown row (column) a press puts the line on, its band
     // widened by dragging across; Stats (N) the statistics and histogram of the selection, else of the image.
     // Tag (D), last in that section, the point tags of the file (XMP): a click on the image puts one there.
-    enum class Tool { None, Tone, Light, Rgb, Hue, Curve, ProfileH, ProfileV, Stats, Tag };
-    static constexpr int kToolCount = 5;      // Tone .. Curve: the adjust tools (Adjust menu)
+    enum class Tool { None, Tone, Exposure, Light, Rgb, Hue, Curve, ProfileH, ProfileV, Stats, Tag };
+    static constexpr int kToolCount = 6;      // Tone .. Curve: the adjust tools (Adjust menu)
     static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu, its first items)
     static constexpr int kIconCount = kToolCount + kMeasureCount + 1;  // icon i is Tool(i + 1); the last Tag
     // Then the bar's buttons, which open no panel: rotate (a click clockwise, the right button counter-clockwise),

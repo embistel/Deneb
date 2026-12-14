@@ -199,8 +199,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
         if (a == L"--crop") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.crop[0], &shot.crop[1], &shot.crop[2], &shot.crop[3]); continue; }
         // The adjustment (of the --roi selection when there is one): --adjust B,C (B,C,S,T: saturation and temperature
-        // as earlier versions had them), --light HI,SH, --rgb R,G,B, --hue HUE,SAT, --color S,T (saturation, temperature).
-        if (a == L"--adjust" || a == L"--light" || a == L"--rgb" || a == L"--hue" || a == L"--color") {
+        // as earlier versions had them), --light HI,SH, --rgb R,G,B, --hue HUE,SAT, --color S,T (saturation, temperature),
+        // --exposure EX,GA (the X square's values).
+        if (a == L"--adjust" || a == L"--light" || a == L"--rgb" || a == L"--hue" || a == L"--color" || a == L"--exposure") {
             const std::wstring v = next();
             int x[4] = {};
             const int n = swscanf(v.c_str(), L"%d,%d,%d,%d", &x[0], &x[1], &x[2], &x[3]);
@@ -208,6 +209,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             if (a == L"--adjust" && n >= 2) {
                 j.brightness = x[0]; j.contrast = x[1];
                 if (n >= 4) { j.saturation = x[2]; SetTemperature(j, x[3]); }
+            } else if (a == L"--exposure" && n == 2) {
+                j.exposure = x[0]; j.gamma = x[1];
             } else if (a == L"--light" && n == 2) {
                 j.highlights = x[0]; j.shadows = x[1];
             } else if (a == L"--rgb" && n == 3) {

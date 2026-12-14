@@ -16,6 +16,7 @@
 //                                            written into the orientation tag); prints the region kept
 //   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--highlights H] [--shadows S] [--red R]
 //                                            [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T]
+//                                            [--exposure EX] [--gamma GA] (X's values: EX / 20 EV, gamma 2^(GA / 50))
 //                                            [--curve x,y;...] [--curve-r|-g|-b x,y;...] [--roi x0,y0,x1,y1:B,C[,...]]...
 //                                            [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... [--auto] [--roi-auto x0,y0,x1,y1]...
 //                                            [--crop x,y,w,h]
@@ -581,6 +582,7 @@ int wmain(int argc, wchar_t** argv)
     } else if (cmd == L"adjust" && argc >= 4) {
         // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--highlights H] [--shadows S] [--red R]
         //   [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T (as --red T --green 2T/15 --blue -T)]
+        //   [--exposure EX] [--gamma GA] (-100..100 each, as the X square: EX / 20 EV, gamma 2^(GA / 50))
         //   [--curve x,y;x,y;...] [--curve-r|-g|-b x,y;...]
         //   [--roi x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT]]... (B,C,S,T: saturation, temperature as before)
         //   [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... (a region's curve; with the
@@ -609,6 +611,8 @@ int wmain(int argc, wchar_t** argv)
             else if (!wcscmp(argv[i], L"--blue") && i + 1 < argc) set.base.blue = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--hue") && i + 1 < argc) set.base.hue = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--saturation") && i + 1 < argc) set.base.saturation = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--exposure") && i + 1 < argc) set.base.exposure = std::clamp(_wtoi(argv[++i]), -100, 100);
+            else if (!wcscmp(argv[i], L"--gamma") && i + 1 < argc) set.base.gamma = std::clamp(_wtoi(argv[++i]), -100, 100);
             else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) SetTemperature(set.base, _wtoi(argv[++i]));
             else if ((!wcscmp(argv[i], L"--curve") || !wcscmp(argv[i], L"--curve-r") || !wcscmp(argv[i], L"--curve-g") ||
                       !wcscmp(argv[i], L"--curve-b")) && i + 1 < argc) {
@@ -829,7 +833,8 @@ int wmain(int argc, wchar_t** argv)
         struct { const wchar_t* name; int Adjust::*m; } fields[] = {
             {L"brightness", &Adjust::brightness}, {L"contrast", &Adjust::contrast}, {L"highlights", &Adjust::highlights},
             {L"shadows", &Adjust::shadows}, {L"red", &Adjust::red}, {L"green", &Adjust::green}, {L"blue", &Adjust::blue},
-            {L"hue", &Adjust::hue}, {L"saturation", &Adjust::saturation}};
+            {L"hue", &Adjust::hue}, {L"saturation", &Adjust::saturation}, {L"exposure", &Adjust::exposure},
+            {L"gamma", &Adjust::gamma}};
         const wchar_t* curves[kCurveCount] = {L"curve", L"curve-red", L"curve-green", L"curve-blue"};
         for (int i = 2; i < argc; ++i) {
             std::wstring a = argv[i];
