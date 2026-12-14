@@ -36,8 +36,12 @@ bool DecodeBmp(const uint8_t* d, size_t n, Image& out, std::string& err)
         return false;
     }
     if (compression == 1 || compression == 2 || compression == 4 || compression == 5) { err = "BMP: RLE/embedded (fallback)"; return false; }
+    if (bpp != 1 && bpp != 2 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) {
+        err = Format("BMP: %u bits per pixel", unsigned(bpp));
+        return false;
+    }
     const bool topDown = h < 0;
-    const uint32_t W = uint32_t(w), H = uint32_t(topDown ? -h : h);
+    const uint32_t W = uint32_t(w), H = topDown ? 0u - uint32_t(h) : uint32_t(h);
     if (w <= 0 || H == 0 || offBits >= n) { err = "BMP: bad dimensions"; return false; }
     const size_t pitch = ((size_t(W) * bpp + 31) / 32) * 4;
     if (offBits + pitch * (H - 1) + (size_t(W) * bpp + 7) / 8 > n) { err = "BMP: truncated"; return false; }
@@ -111,12 +115,15 @@ bool DecodeBmp(const uint8_t* d, size_t n, Image& out, std::string& err)
         bool alpha = masks[3] != 0;
         out.Allocate(W, H, alpha ? 4 : 3, PixelType::U8, 8);
         int shift[4], width[4];
+        uint64_t maxf[4];  // a mask may be 32 bits wide
         for (int c = 0; c < 4; ++c) {
             uint32_t m = masks[c];
             shift[c] = 0; width[c] = 0;
+            maxf[c] = 1;
             if (!m) continue;
             while (!(m & 1)) { m >>= 1; ++shift[c]; }
             while (m & 1) { m >>= 1; ++width[c]; }
+            maxf[c] = (uint64_t(1) << width[c]) - 1;
         }
         ParallelRange(H, 64, [&](size_t y0, size_t y1) {
             for (size_t y = y0; y < y1; ++y) {
@@ -126,9 +133,8 @@ bool DecodeBmp(const uint8_t* d, size_t n, Image& out, std::string& err)
                     const uint32_t v = bpp == 16 ? ReadLE16(s + x * 2) : ReadLE32(s + x * 4);
                     for (int c = 0; c < 4; ++c) {
                         if (!width[c]) { o[x * 4 + c] = 255; continue; }
-                        uint32_t f = (v & masks[c]) >> shift[c];
-                        const uint32_t maxf = (1u << width[c]) - 1;
-                        o[x * 4 + c] = uint8_t((f * 255 + maxf / 2) / maxf);
+                        const uint64_t f = std::min<uint64_t>((v & masks[c]) >> shift[c], maxf[c]);  // (a mask with a gap)
+                        o[x * 4 + c] = uint8_t((f * 255 + maxf[c] / 2) / maxf[c]);
                     }
                 }
             }

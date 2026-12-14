@@ -54,6 +54,13 @@ bool ParseCodestream(const uint8_t* d, size_t n, J2kInfo& info, std::string& err
             info.tileH = ReadBE32(s + 22);
             const uint32_t xto = ReadBE32(s + 26), yto = ReadBE32(s + 30);
             info.nc = ReadBE16(s + 34);
+            // ISO 15444-1 A.5.1: the image and the first tile start inside the reference grid. Checked here, before
+            // the sizes allocate anything (OpenJPH checks them only once it reads the stream).
+            if (xsiz <= xo || ysiz <= yo || !info.tileW || !info.tileH || xto > xo || yto > yo ||
+                uint64_t(xto) + info.tileW <= xo || uint64_t(yto) + info.tileH <= yo || !info.nc || info.nc > 16384) {
+                err = "JPEG 2000: bad SIZ (image or tile outside the grid)";
+                return false;
+            }
             info.width = xsiz - xo;
             info.height = ysiz - yo;
             info.xsiz = xsiz; info.ysiz = ysiz; info.xo = xo; info.yo = yo;

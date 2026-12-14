@@ -5,10 +5,21 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <type_traits>
 #include <vector>
 
 namespace deneb {
+
+namespace {
+// The pixels' size, as std::bad_alloc when it does not fit a size_t (a header's sizes, before anything is written).
+size_t CheckedBytes(uint32_t w, uint32_t h, size_t pixelBytes)
+{
+    const uint64_t row = uint64_t(w) * pixelBytes;  // at most 2^32 x 16
+    if (h && row > std::numeric_limits<size_t>::max() / h) throw std::bad_alloc();
+    return size_t(row) * h;
+}
+}
 
 void Image::Allocate(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32_t bits)
 {
@@ -20,7 +31,7 @@ void Image::Allocate(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32
     bitDepth = bits;
     isGray = srcCh <= 2;
     raw.reset();
-    pixels.Resize(TotalBytes());
+    pixels.Resize(CheckedBytes(w, h, PixelBytes()));
     statsValid = false;
 }
 
@@ -38,7 +49,7 @@ void Image::AllocateRawBayer(uint32_t w, uint32_t h, std::shared_ptr<RawBayer> b
     color.transfer = ColorInfo::kSrgb;
     color.fullRange = true;
     raw = std::move(bayer);
-    pixels.Resize(TotalBytes());
+    pixels.Resize(CheckedBytes(w, h, PixelBytes()));
     statsValid = false;
 }
 

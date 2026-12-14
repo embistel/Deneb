@@ -80,8 +80,9 @@ struct alignas(16) ApplyConstants {
     int32_t tileOrigin[2];   // x, y of the tile being read
     uint32_t layout[4];      // bytes per row of a plane, bytes per plane, planes, samples per thread
     float format[4];         // texture value -> native units (255, 65535, 1), bytes per sample, colour planes
+    int32_t outEnd[4];       // x past the rectangle the planes cover (then unused)
 };
-static_assert(sizeof(ApplyConstants) == 64, "constant buffer layout must match adjust_cs.hlsl");
+static_assert(sizeof(ApplyConstants) == 80, "constant buffer layout must match adjust_cs.hlsl");
 
 // b2 of raw.hlsl: the Bayer pattern and the camera's colour matrix for the GPU demosaic (the tiles hold the
 // white-balanced linear mosaic already: RawNormalize at upload).
@@ -2032,6 +2033,7 @@ bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstant
     c.format[0] = img.type == PixelType::U8 ? 255.0f : img.type == PixelType::U16 ? 65535.0f : 1.0f;
     c.format[1] = float(bytes);
     c.format[2] = float(img.srcChannels >= 3 ? 3 : 1);  // the planes after them are alpha: copied, not adjusted
+    c.outEnd[0] = int32_t(x + w);
     const uint32_t groupW = 64 * spt;
     bool ok = true;
     Buffer scratch;
@@ -2039,11 +2041,11 @@ bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstant
         const int64_t x0 = std::max<int64_t>(t.x, x), y0 = std::max<int64_t>(t.y, y);
         const int64_t x1 = std::min<int64_t>(int64_t(t.x) + t.w, int64_t(x) + w), y1 = std::min<int64_t>(int64_t(t.y) + t.h, int64_t(y) + h);
         if (x1 <= x0 || y1 <= y0) continue;
-        // Threads start a whole number of samples-per-thread steps from the output's left edge, so every uint
-        // they write lies inside its (padded) row.
-        const int64_t startX = int64_t(x) + ((x0 - x + spt - 1) / spt) * spt;
-        if (startX >= x1) continue;
-        c.region[0] = int32_t(startX);
+        // The shader starts its threads on the uint holding x0 (a whole number of samples-per-thread steps from
+        // the output's left edge), so every uint lies inside its (padded) row. A uint a tile edge cuts gets its
+        // samples from both tiles' dispatches, each writing only its own bytes.
+        const int64_t startX = int64_t(x) + ((x0 - x) / spt) * spt;
+        c.region[0] = int32_t(x0);
         c.region[1] = int32_t(y0);
         c.region[2] = int32_t(x1);
         c.region[3] = int32_t(y1);

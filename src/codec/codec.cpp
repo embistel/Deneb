@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
+#include <new>
 
 namespace deneb {
 
@@ -201,7 +203,8 @@ const char* FormatName(FileFormat f)
     }
 }
 
-ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& nameHint, std::string& err,
+namespace {
+ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstring& nameHint, std::string& err,
     const DecodeOptions& opt)
 {
     std::wstring ext = ExtensionOf(nameHint);
@@ -263,7 +266,9 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
         const double inflateMs = NowMs() - ti;
         std::wstring innerName = nameHint;
         if (!ext.empty()) innerName.resize(innerName.size() - ext.size() - 1);
-        if (DetectFormat(inner.data(), inner.size(), ExtensionOf(innerName)) == f) {
+        // One level only: gzip in zstd in gzip ... would recurse once a level, as deep as a small file asks.
+        const FileFormat innerFormat = DetectFormat(inner.data(), inner.size(), ExtensionOf(innerName));
+        if (innerFormat == FileFormat::GZIP || innerFormat == FileFormat::ZSTD) {
             e = "nested compressed stream";
             break;
         }
@@ -292,6 +297,7 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
     }
     return img;
 }
+}  // namespace
 
 bool IsJpeg2000Data(const uint8_t* data, size_t size)
 {
@@ -304,7 +310,8 @@ bool IsRawData(const uint8_t* data, size_t size, const std::wstring& nameHint)
     return DetectFormat(data, size, ExtensionOf(nameHint)) == FileFormat::RAW;
 }
 
-ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err)
+namespace {
+ImagePtr DecodePreviewUnguarded(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err)
 {
     const std::wstring ext = ExtensionOf(nameHint);
     FileFormat f = DetectFormat(data, size, ext);
@@ -323,6 +330,33 @@ ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nam
     img->decodeMs = NowMs() - t0;
     ComputeStats(*img);
     return img;
+}
+
+// A header's sizes can ask for more memory than there is (or than a size_t holds: Image::Allocate): an error for
+// that file, not the end of the viewer, of Explorer's thumbnail host or of a neighbour's read-ahead.
+template <class F>
+ImagePtr Guarded(std::string& err, F&& decode)
+{
+    try {
+        return decode();
+    } catch (const std::bad_alloc&) {
+        err = "not enough memory for its pixels";
+    } catch (const std::exception& ex) {
+        err = ex.what();
+    }
+    return nullptr;
+}
+}  // namespace
+
+ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& nameHint, std::string& err,
+    const DecodeOptions& opt)
+{
+    return Guarded(err, [&] { return DecodeMemoryUnguarded(data, size, nameHint, err, opt); });
+}
+
+ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err)
+{
+    return Guarded(err, [&] { return DecodePreviewUnguarded(data, size, nameHint, maxDim, err); });
 }
 
 ImagePtr DecodeFile(const std::wstring& path, std::string& err, const DecodeOptions& opt)
