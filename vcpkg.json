@@ -12,7 +12,7 @@
     { "name": "libheif", "default-features": false },
     "libwebp",
     "libjpeg-turbo",
-    { "name": "libraw", "features": [ "dng-lossy" ] },
+    { "name": "libraw", "features": [ "dng-lossy", "openmp" ] },
     "libspng",
     { "name": "tiff", "features": [ "jpeg", "lzma", "zip", "zstd", "webp", "libdeflate" ] },
     "charls",

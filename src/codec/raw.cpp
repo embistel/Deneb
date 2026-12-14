@@ -60,9 +60,43 @@ bool RawDllPresent()
     return s_ok;
 }
 
+// LibRaw's OpenMP loops (vcpkg's libraw[openmp]: the X-Trans and AHD demosaics, unpacking Fuji's, Canon's CR3 and
+// Panasonic's compressed files) share the max-threads setting among the LibRaw handles open at once (read-ahead
+// decodes the neighbours beside the file on screen, a decode left behind runs to its next stage before it stops):
+// each takes its part when it opens and again at each of its stages (ProgressCb). Each thread of a demosaic has a
+// buffer of its own (12.5 MB for X-Trans): stepping quickly through ten 40 MP X-Trans files, Deneb took 4.5 GB at
+// most unshared, 3.6 GB shared (2.0 GB with LibRaw on one thread). OpenMP keeps the number per thread: it is set
+// on the thread that calls LibRaw. Nothing when raw_r.dll is built without OpenMP.
+std::atomic<int> g_rawHandles{0};  // RawGuard
+
+void CapRawThreads()
+{
+    using SetThreads = void(__cdecl*)(int);
+    static std::atomic<SetThreads> s_set{nullptr};
+    SetThreads set = s_set.load(std::memory_order_relaxed);
+    if (!set) {
+        if (const HMODULE m = GetModuleHandleW(L"vcomp140.dll"))
+            set = reinterpret_cast<SetThreads>(GetProcAddress(m, "omp_set_num_threads"));
+        if (!set) return;
+        s_set.store(set, std::memory_order_relaxed);
+    }
+    set(std::max(1, int(MaxThreads()) / std::max(1, g_rawHandles.load(std::memory_order_relaxed))));
+}
+
 struct RawGuard {
     libraw_data_t* r = nullptr;
-    ~RawGuard() { if (r) libraw_close(r); }
+    explicit RawGuard(libraw_data_t* raw) : r(raw)
+    {
+        g_rawHandles.fetch_add(1, std::memory_order_relaxed);
+        CapRawThreads();
+    }
+    ~RawGuard()
+    {
+        if (r) libraw_close(r);
+        g_rawHandles.fetch_sub(1, std::memory_order_relaxed);
+    }
+    RawGuard(const RawGuard&) = delete;
+    RawGuard& operator=(const RawGuard&) = delete;
 };
 
 struct MemGuard {
@@ -72,6 +106,7 @@ struct MemGuard {
 
 int ProgressCb(void* ctx, enum LibRaw_progress, int, int)
 {
+    CapRawThreads();  // the next stage's share
     const auto* cancel = static_cast<const std::atomic<bool>*>(ctx);
     return cancel && cancel->load(std::memory_order_relaxed) ? 1 : 0;
 }

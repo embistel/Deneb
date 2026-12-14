@@ -197,13 +197,21 @@ if(DENEB_WITH_NVJPEG)
     target_link_libraries(deneb_core PUBLIC CUDA::nvjpeg)
 endif()
 
-# Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), LibRaw (LGPL/CDDL, delay-loaded), nvJPEG2000 (delay-loaded).
+# LibRaw is built with OpenMP (vcpkg.json): Visual C++'s OpenMP runtime goes beside raw_r.dll.
+get_filename_component(DENEB_MSVC_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)  # VC/Tools/MSVC/<version>/bin/Hostx64/x64
+file(GLOB DENEB_VCOMP_DIRS "$ENV{VCToolsRedistDir}x64/Microsoft.VC*.OpenMP"
+     "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/x64/Microsoft.VC*.OpenMP")
+find_file(DENEB_VCOMP_DLL vcomp140.dll PATHS ${DENEB_VCOMP_DIRS} NO_DEFAULT_PATH REQUIRED)
+
+# Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), LibRaw (LGPL/CDDL, delay-loaded) and
+# its OpenMP runtime, nvJPEG2000 (delay-loaded).
 function(deneb_runtime target)
     target_link_options(${target} PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO "/DELAYLOAD:heif.dll" "/DELAYLOAD:raw_r.dll")
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/heif.dll" "$<TARGET_FILE_DIR:${target}>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/libde265.dll" "$<TARGET_FILE_DIR:${target}>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/raw_r.dll" "$<TARGET_FILE_DIR:${target}>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DENEB_VCOMP_DLL}" "$<TARGET_FILE_DIR:${target}>"
         VERBATIM)
     if(DENEB_WITH_NVJPEG2K)
         target_link_options(${target} PRIVATE "/DELAYLOAD:nvjpeg2k_0.dll")
@@ -301,6 +309,7 @@ set(DENEB_RUNTIME_FILES
     "${DENEB_BIN}/heif.dll=heif.dll"
     "${DENEB_BIN}/libde265.dll=libde265.dll"
     "${DENEB_BIN}/raw_r.dll=raw_r.dll"
+    "${DENEB_VCOMP_DLL}=vcomp140.dll"
     "${DENEB_NOTICES}=THIRD_PARTY_NOTICES.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE=LICENSE.txt")
 if(DENEB_WITH_NVJPEG2K)

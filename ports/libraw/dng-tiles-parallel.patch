@@ -1,0 +1,613 @@
+--- a/libraw/libraw_datastream.h
++++ b/libraw/libraw_datastream.h
+@@ -284,6 +284,9 @@
+     if (streampos >= streamsize)   return -1;
+     return buf[streampos++];
+   }
++  /* Deneb: the whole buffer (size() bytes), for a decoder that reads several parts of it at once, on several
++     threads (the tiles of a lossless DNG), without moving the stream. */
++  const unsigned char *bytes() const { return buf; }
+ 
+ private:
+   unsigned char *buf;
+--- a/src/decoders/dng.cpp
++++ b/src/decoders/dng.cpp
+@@ -53,6 +53,388 @@
+   if (tiff_samples == 2 && shot_select)
+     (*rp)--;
+ }
++
++/* Deneb: the tiles of a lossless DNG are separate JPEG streams, and a JPEG with restart markers starts afresh at
++   each of them, so tiles, or the restart intervals of a file that is one JPEG, are decoded on all threads at once
++   here. Each is read from the buffer the file is in by code that does what ljpeg_start, make_decoder_ref,
++   getbithuff, ljpeg_diff, ljpeg_row_unrolled and adobe_copy_pixel do, read for read, so it writes the pixels the
++   loop in lossless_dng_load_raw writes. Where an interval starts is only known once the one before it has been
++   read: the threads take each to start after the next marker, and those guesses are checked in order afterwards
++   (a wrong one, in a damaged file, has the rest decoded again one interval after another, as the loop does).
++   What this does not cover (sRAW, the 0xc1 kind, a tile ljpeg_start refuses, a tile that would write outside its
++   own rectangle, restart markers in tiles, intervals that predict from the row above, a file not read from a
++   buffer) still goes through that loop. */
++namespace
++{
++struct dng_tile_head // what ljpeg_start fills in, for one tile
++{
++  int algo, bits, high, wide, clrs, sraw, psv, restart, vpred[6];
++  const ushort *huff[20];
++};
++
++struct dng_tile_table // a table make_decoder_ref builds, and the bytes it was built from
++{
++  std::vector<uchar> key;
++  std::vector<ushort> huff;
++};
++
++struct dng_tile_thread // what one thread keeps from tile to tile
++{
++  std::vector<uchar> data;              // ljpeg_start's segment buffer, and room for make_decoder_ref to read past it
++  size_t dirty;                         // how much of it the last header wrote (ljpeg_start's buffer starts zeroed)
++  std::vector<dng_tile_table> tables;   // the same bytes make the same table
++  std::vector<ushort> rows;             // jh->row
++  dng_tile_thread() : data(0x10000 + 0x2000), dirty(0) {}
++};
++
++const ushort dng_tile_skipped[1] = {0}; // a table only stepped over (when the headers are first checked)
++
++struct dng_tile_stream // a LibRaw_buffer_datastream of its own over the same bytes, with getbithuff's state
++{
++  const uchar *buf;
++  INT64 size, pos;
++  unsigned bitbuf;
++  int vbits, reset;
++  unsigned errors;     // derror() calls
++  int err_eof;         // the first one: whether the stream was at its end then
++  INT64 err_pos;       // and where it was
++
++  dng_tile_stream(const uchar *b, INT64 sz, INT64 at)
++      : buf(b), size(sz), pos(at < 0 ? 0 : at > sz ? sz : at), bitbuf(0), vbits(0), reset(0), errors(0),
++        err_eof(0), err_pos(0)
++  {
++  }
++  int read(uchar *ptr, size_t sz, size_t nmemb, dng_tile_thread &t) // ptr is always t.data
++  {
++    size_t to_read = sz * nmemb;
++    if (to_read > size_t(size - pos))
++      to_read = size_t(size - pos);
++    if (to_read < 1)
++      return 0;
++    memmove(ptr, buf + pos, to_read);
++    pos += to_read;
++    if (to_read > t.dirty)
++      t.dirty = to_read;
++    return int((to_read + sz - 1) / (sz > 0 ? sz : 1));
++  }
++  int get_char() { return pos < size ? buf[pos++] : -1; }
++  void to_marker() // ljpeg_row at a restart: fseek(ifp, -2, SEEK_CUR), then on past the next FFDx
++  {
++    ushort mark = 0;
++    int c;
++    pos = pos <= 2 ? 0 : pos - 2;
++    do
++      mark = (mark << 8) + (c = get_char());
++    while (c != EOF && mark >> 4 != 0xffd);
++  }
++  void derror()
++  {
++    if (!errors)
++    {
++      err_eof = pos >= size;
++      err_pos = pos;
++    }
++    errors++;
++  }
++  unsigned bithuff(int nbits, const ushort *huff) // getbithuff, with zero_after_ff set (ljpeg_start sets it)
++  {
++    unsigned c;
++    if (nbits > 25)
++      return 0;
++    if (nbits < 0)
++      return bitbuf = vbits = reset = 0;
++    if (nbits == 0 || vbits < 0)
++      return 0;
++    while (!reset && vbits < nbits && (c = get_char()) != (unsigned)EOF && !(reset = c == 0xff && get_char()))
++    {
++      bitbuf = (bitbuf << 8) + (uchar)c;
++      vbits += 8;
++    }
++    c = vbits == 0 ? 0 : bitbuf << (32 - vbits) >> (32 - nbits);
++    if (huff)
++    {
++      vbits -= huff[c] >> 8;
++      c = (uchar)huff[c];
++    }
++    else
++      vbits -= nbits;
++    if (vbits < 0)
++      derror();
++    return c;
++  }
++  int diff(const ushort *huff, int dng11) // ljpeg_diff
++  {
++    int len, diff;
++    len = bithuff(*huff, huff + 1);
++    if (len == 16 && dng11)
++      return -32768;
++    diff = bithuff(len, 0);
++    if ((diff & (1 << (len - 1))) == 0)
++      diff -= (1 << len) - 1;
++    return diff;
++  }
++};
++
++// make_decoder_ref: steps dp over one table; builds it (or finds it built) when build is set.
++const ushort *dng_tile_table_at(const uchar *&dp, dng_tile_thread &t, bool build)
++{
++  const uchar *count = dp - 1, *key = dp, *src;
++  int max, len, h, i, j, n = 0;
++  for (max = 16; max && !count[max]; max--)
++    ;
++  for (len = 1; len <= max; len++)
++    n += count[len];
++  dp += 16 + n;
++  if (!build)
++    return dng_tile_skipped;
++  const size_t klen = 16 + n;
++  for (size_t e = 0; e < t.tables.size(); e++)
++    if (t.tables[e].key.size() == klen && !memcmp(&t.tables[e].key[0], key, klen))
++      return &t.tables[e].huff[0];
++  dng_tile_table e;
++  e.key.assign(key, key + klen);
++  e.huff.assign(1 + (1 << max), 0);
++  e.huff[0] = max;
++  for (src = key + 16, h = len = 1; len <= max; len++)
++    for (i = 0; i < count[len]; i++, ++src)
++      for (j = 0; j < 1 << (max - len); j++)
++        if (h <= 1 << max)
++          e.huff[h++] = len << 8 | *src;
++  t.tables.push_back(std::move(e)); // a vector's move keeps its buffer: the pointers handed out stay good
++  return &t.tables.back().huff[0];
++}
++
++// ljpeg_start, on the tile at s.pos; leaves s at the start of the coded data.
++int dng_tile_start(dng_tile_head &jh, dng_tile_stream &s, dng_tile_thread &t, unsigned dngver, bool build)
++{
++  ushort c, tag, len;
++  int cnt = 0;
++  uchar *data = &t.data[0];
++  const uchar *dp;
++
++  memset(data, 0, t.dirty);
++  t.dirty = 0;
++  memset(&jh, 0, sizeof jh);
++  jh.restart = INT_MAX;
++  if (s.read(data, 2, 1, t) != 1 || data[1] != 0xd8)
++    return 0;
++  do
++  {
++    if (s.pos >= s.size)
++      return 0;
++    if (cnt++ > 1024)
++      return 0;
++    if (s.read(data, 2, 2, t) != 2)
++      return 0;
++    tag = data[0] << 8 | data[1];
++    len = (data[2] << 8 | data[3]) - 2;
++    if (tag <= 0xff00)
++      return 0;
++    if (s.read(data, 1, len, t) != len)
++      return 0;
++    switch (tag)
++    {
++    case 0xffc3:
++      jh.sraw = ((data[7] >> 4) * (data[7] & 15) - 1) & 3;
++      /* fall through */
++    case 0xffc1:
++    case 0xffc0:
++      jh.algo = tag & 0xff;
++      jh.bits = data[0];
++      jh.high = data[1] << 8 | data[2];
++      jh.wide = data[3] << 8 | data[4];
++      jh.clrs = data[5] + jh.sraw;
++      if (len == 9 && !dngver)
++        s.get_char();
++      break;
++    case 0xffc4:
++      for (dp = data; dp < data + len && !((c = *dp++) & -20);)
++        jh.huff[c] = dng_tile_table_at(dp, t, build);
++      break;
++    case 0xffda:
++      jh.psv = data[1 + data[0] * 2];
++      jh.bits -= data[3 + data[0] * 2] & 15;
++      break;
++    case 0xffdd:
++      jh.restart = data[0] << 8 | data[1];
++    }
++  } while (tag != 0xffda);
++  if (jh.bits > 16 || jh.clrs > 6 || !jh.bits || !jh.high || !jh.wide || !jh.clrs)
++    return 0;
++  if (!jh.huff[0])
++    return 0;
++  FORC(19) if (!jh.huff[c + 1]) jh.huff[c + 1] = jh.huff[c];
++  if (jh.sraw)
++  {
++    FORC(4) jh.huff[2 + c] = jh.huff[1];
++    FORC(jh.sraw) jh.huff[1 + c] = jh.huff[0];
++  }
++  return 1;
++}
++
++// ljpeg_row_unrolled (no sRAW); rows is jh->row (wide * clrs * 8). scan 0: at a restart, s is past its marker.
++ushort *dng_tile_row(int jrow, dng_tile_head &jh, dng_tile_stream &s, ushort *rows, int dng11, int scan)
++{
++  int col, c, diff, pred;
++  ushort *row[3];
++
++  if (jh.restart != 0 && jrow * jh.wide % jh.restart == 0)
++  {
++    FORC(6) jh.vpred[c] = 1 << (jh.bits - 1);
++    if (jrow && scan)
++      s.to_marker();
++    s.bithuff(-1, 0);
++  }
++  FORC3 row[c] = rows + jh.wide * jh.clrs * ((jrow + c) & 1);
++
++  FORC(jh.clrs)
++  {
++    diff = s.diff(jh.huff[c], dng11);
++    pred = (jh.vpred[c] += diff) - diff;
++    if ((**row = pred + diff) >> jh.bits)
++      s.derror();
++    row[0]++;
++    row[1]++;
++  }
++
++  if (!jrow)
++  {
++    for (col = 1; col < jh.wide; col++)
++      FORC(jh.clrs)
++      {
++        diff = s.diff(jh.huff[c], dng11);
++        pred = row[0][-jh.clrs];
++        if ((**row = pred + diff) >> jh.bits)
++          s.derror();
++        row[0]++;
++        row[1]++;
++      }
++  }
++  else if (jh.psv == 1)
++  {
++    for (col = 1; col < jh.wide; col++)
++      FORC(jh.clrs)
++      {
++        diff = s.diff(jh.huff[c], dng11);
++        pred = row[0][-jh.clrs];
++        if ((**row = pred + diff) >> jh.bits)
++          s.derror();
++        row[0]++;
++      }
++  }
++  else
++  {
++    for (col = 1; col < jh.wide; col++)
++      FORC(jh.clrs)
++      {
++        diff = s.diff(jh.huff[c], dng11);
++        pred = row[0][-jh.clrs];
++        switch (jh.psv)
++        {
++        case 1:
++          break;
++        case 2:
++          pred = row[1][0];
++          break;
++        case 3:
++          pred = row[1][-jh.clrs];
++          break;
++        case 4:
++          pred = pred + row[1][0] - row[1][-jh.clrs];
++          break;
++        case 5:
++          pred = pred + ((row[1][0] - row[1][-jh.clrs]) >> 1);
++          break;
++        case 6:
++          pred = row[1][0] + ((pred - row[1][-jh.clrs]) >> 1);
++          break;
++        case 7:
++          pred = (pred + row[1][0]) >> 1;
++          break;
++        default:
++          pred = 0;
++        }
++        if ((**row = pred + diff) >> jh.bits)
++          s.derror();
++        row[0]++;
++        row[1]++;
++      }
++  }
++  return row[2];
++}
++
++struct dng_tile_put // what adobe_copy_pixel and the loop around it use
++{
++  unsigned ts, rw, rh, tilew;
++  int sel, bayer, mono;
++  ushort *rimg;
++  ushort (*img)[4];
++  const ushort *crv;
++};
++
++unsigned dng_tile_per_row(const dng_tile_head &jh, const dng_tile_put &o) // the values the loop takes from a row
++{
++  unsigned jwide = jh.wide;
++  if (o.bayer || o.mono)
++    jwide *= jh.clrs;
++  if (o.bayer && (o.ts == 2))
++    jwide /= 2;
++  return o.ts == 1 && jh.clrs > 1 && jh.clrs * jwide == o.rw ? jwide * jh.clrs : jwide;
++}
++
++// Rows [j0, j1) of the JPEG of a tile at (r0, c0), the loop's counters taken to where row j0 starts. at_marker: s is
++// already past the marker row j0 starts after, so it is not looked for.
++void dng_tile_decode(dng_tile_head &jh, dng_tile_stream &s, dng_tile_thread &t, const dng_tile_put &o, unsigned r0,
++                     unsigned c0, unsigned j0, unsigned j1, int at_marker, int dng11)
++{
++  const unsigned per = dng_tile_per_row(jh, o), weff = MIN(o.tilew, o.rw); // a row of the loop ends at either
++  const INT64 first = INT64(j0) * per;
++  unsigned y = unsigned(first / weff), x = unsigned(first % weff);
++  t.rows.assign(size_t(jh.wide) * jh.clrs * 8, 0);
++  for (unsigned jy = j0; jy < j1; jy++)
++  {
++    ushort *p = dng_tile_row(int(jy), jh, s, &t.rows[0], dng11, !(at_marker && jy == j0));
++    for (unsigned jx = 0; jx < per; jx++)
++    {
++      const unsigned py = r0 + y, px = c0 + x; // adobe_copy_pixel
++      if (o.ts == 2 && o.sel)
++        p++;
++      if (o.rimg)
++      {
++        if (py < o.rh && px < o.rw)
++          o.rimg[py * o.rw + px] = o.crv[*p];
++        p += o.ts;
++      }
++      else
++      {
++        if (py < o.rh && px < o.rw)
++          for (unsigned k = 0; k < o.ts; k++)
++            o.img[py * o.rw + px][k] = o.crv[p[k]];
++        p += o.ts;
++      }
++      if (o.ts == 2 && o.sel)
++        p--;
++      if (++x >= o.tilew || x >= o.rw)
++        y += 1 + (x = 0);
++    }
++  }
++}
++
++struct dng_tile_spot // where a tile's offset says it starts, and where the loop puts it
++{
++  INT64 offset;
++  unsigned trow, tcol;
++};
++
++struct dng_tile_piece // a tile, or a restart interval of the one JPEG, once decoded
++{
++  INT64 start, end; // where its coded data was taken to start (for an interval: a guess), where reading stopped
++  unsigned errors;
++  int err_eof;
++  INT64 err_pos;
++};
++} // namespace
++
+ void LibRaw::lossless_dng_load_raw()
+ {
+   unsigned trow = 0, tcol = 0, jwide, jrow, jcol, row, col, i, j;
+@@ -63,6 +445,209 @@
+   int ss = shot_select;
+   shot_select = libraw_internal_data.unpacker_data.dng_frames[LIM(ss,0,(LIBRAW_IFD_MAXCOUNT*2-1))] & 0xff;
+ 
++  /* Deneb: the tiles, or the restart intervals of a file that is one JPEG, each on a thread (see dng_tile_head). */
++  LibRaw_buffer_datastream *mem = dynamic_cast<LibRaw_buffer_datastream *>(ifp);
++  if (mem && tile_width && raw_width && tiff_samples >= 1 && tiff_samples <= 4 && (raw_image || image))
++  {
++    const bool tiled = tile_length < INT_MAX;
++    const INT64 start = ftell(ifp), fsize = ifp->size();
++    const uchar *file = mem->bytes();
++    const int dng11 = !dng_version || dng_version >= 0x1010000;
++    const unsigned weff = MIN(tile_width, unsigned(raw_width)); // a tile's row ends at either
++    dng_tile_put o;
++    o.ts = tiff_samples;
++    o.rw = raw_width;
++    o.rh = raw_height;
++    o.tilew = tile_width;
++    o.sel = shot_select;
++    o.bayer = filters != 0;
++    o.mono = colors == 1;
++    o.rimg = raw_image;
++    o.img = image;
++    o.crv = curve;
++    std::vector<dng_tile_spot> spots;
++    std::vector<unsigned> firsts; // one JPEG: the rows its restart intervals start at
++    INT64 coded = 0;              // and where its coded data starts
++    bool all = true;
++    for (unsigned tr = 0, tc = 0; tr < raw_height;) // the loop below, reading the offsets only
++    {
++      if (spots.size() >= 0x100000)
++      {
++        all = false;
++        break;
++      }
++      checkCancel();
++      const INT64 at = ftell(ifp);
++      dng_tile_spot sp;
++      sp.offset = tiled ? INT64(get4()) : at;
++      sp.trow = tr;
++      sp.tcol = tc;
++      spots.push_back(sp);
++      fseek(ifp, at + 4, SEEK_SET);
++      if ((tc += tile_width) >= raw_width)
++        tr += tile_length + (tc = 0);
++    }
++    if (spots.empty())
++      all = false;
++    if (all) // each header, here first (the threads read it again): what the JPEG is, and how it can be shared out
++    {
++      dng_tile_thread t;
++      for (size_t n = 0; all && n < spots.size(); n++)
++      {
++        dng_tile_head th;
++        dng_tile_stream s(file, fsize, spots[n].offset);
++        if (!dng_tile_start(th, s, t, dng_version, false) || th.algo != 0xc3 || th.sraw || !th.restart ||
++            th.bits < 1 || INT64(th.high - 1) * th.wide >= INT_MAX)
++        {
++          all = false;
++          break;
++        }
++        const unsigned per = dng_tile_per_row(th, o);
++        const INT64 span = INT64(th.wide) * th.clrs;
++        if (span + INT64(per) * tiff_samples + 1 > span * 8) // the loop would read past jh->row
++          all = false;
++        else if (spots.size() > 1) // tiles: no restart markers, each in its own rectangle
++          all = th.restart == INT_MAX && (INT64(th.high) * per + weff - 1) / weff <= tile_length;
++        else // one JPEG: restart intervals that need nothing from the one before (the left neighbour predicts)
++        {
++          all = th.restart != INT_MAX && th.psv == 1 && INT64(per) * tiff_samples <= span;
++          for (unsigned j = 0; all && j < unsigned(th.high); j++)
++            if (int(j) * th.wide % th.restart == 0)
++              firsts.push_back(j);
++          coded = s.pos;
++          if (firsts.size() < 2)
++            all = false;
++        }
++      }
++    }
++    std::vector<dng_tile_piece> pieces;
++    if (all && spots.size() == 1) // each interval taken to start past the next marker (a reader stops at it)
++    {
++      pieces.resize(firsts.size());
++      pieces[0].start = coded;
++      INT64 p = coded;
++      for (size_t k = 1; all && k < pieces.size(); k++)
++        for (;;)
++        {
++          const uchar *ff = p < fsize ? (const uchar *)memchr(file + p, 0xff, size_t(fsize - p)) : 0;
++          if (!ff || ff + 1 >= file + fsize)
++          {
++            all = false;
++            break;
++          }
++          p = ff - file + 1;
++          if ((file[p] & 0xf0) == 0xd0)
++          {
++            pieces[k].start = ++p;
++            break;
++          }
++        }
++    }
++    else if (all)
++      pieces.resize(spots.size());
++    if (all)
++    {
++      const unsigned dver = dng_version;
++      const int one = spots.size() == 1, npieces = int(pieces.size());
++      int failed = 0;
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp parallel
++#endif
++      {
++        dng_tile_thread *tt = 0;
++        try
++        {
++          tt = new dng_tile_thread;
++        }
++        catch (...)
++        {
++          tt = 0;
++        }
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp for schedule(dynamic)
++#endif
++        for (int n = 0; n < npieces; n++)
++        {
++          try
++          {
++            if (!tt)
++              throw LIBRAW_EXCEPTION_ALLOC;
++            dng_tile_thread &t = *tt;
++            if (t.tables.size() > 32)
++              t.tables.clear();
++            const dng_tile_spot &sp = spots[one ? 0 : n];
++            dng_tile_head th;
++            dng_tile_stream s(file, fsize, sp.offset);
++            if (!dng_tile_start(th, s, t, dver, true)) // passed above
++              throw LIBRAW_EXCEPTION_IO_CORRUPT;
++            if (one)
++              s.pos = pieces[n].start;
++            else
++              pieces[n].start = s.pos;
++            const unsigned j0 = one ? firsts[n] : 0, j1 = one && n + 1 < npieces ? firsts[n + 1] : unsigned(th.high);
++            dng_tile_decode(th, s, t, o, sp.trow, sp.tcol, j0, j1, one && n > 0, dng11);
++            pieces[n].end = s.pos;
++            pieces[n].errors = s.errors;
++            pieces[n].err_eof = s.err_eof;
++            pieces[n].err_pos = s.err_pos;
++          }
++          catch (...)
++          {
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp atomic
++#endif
++            failed++;
++          }
++        }
++        delete tt;
++      }
++      shot_select = ss;
++      if (failed)
++        throw LIBRAW_EXCEPTION_ALLOC;
++      if (one) // the guesses, in order: an interval starts past the marker found from where the one before stopped
++        for (size_t k = 1; k < pieces.size(); k++)
++        {
++          dng_tile_stream s(file, fsize, pieces[k - 1].end);
++          s.to_marker();
++          if (s.pos == pieces[k].start)
++            continue;
++          dng_tile_thread t; // a wrong guess (a damaged file): from here on, one interval after another
++          dng_tile_head th;
++          dng_tile_stream r(file, fsize, spots[0].offset);
++          if (!dng_tile_start(th, r, t, dng_version, true))
++            throw LIBRAW_EXCEPTION_IO_CORRUPT;
++          r.pos = pieces[k - 1].end;
++          dng_tile_decode(th, r, t, o, spots[0].trow, spots[0].tcol, firsts[k], unsigned(th.high), 0, dng11);
++          pieces[k].end = r.pos;
++          pieces[k].errors = r.errors;
++          pieces[k].err_eof = r.err_eof;
++          pieces[k].err_pos = r.err_pos;
++          pieces.resize(k + 1);
++          break;
++        }
++      zero_after_ff = 1;
++      for (size_t n = 0; n < pieces.size(); n++) // derror(), for each call, in the order the loop below makes them
++        if (pieces[n].errors)
++        {
++          LibRaw_abstract_datastream *input = libraw_internal_data.internal_data.input;
++          if (!data_error && input)
++          {
++            if (pieces[n].err_eof)
++            {
++              if (callbacks.data_cb)
++                (*callbacks.data_cb)(callbacks.datacb_data, input->fname(), -1);
++              throw LIBRAW_EXCEPTION_IO_EOF;
++            }
++            if (callbacks.data_cb)
++              (*callbacks.data_cb)(callbacks.datacb_data, input->fname(), pieces[n].err_pos);
++          }
++          data_error += pieces[n].errors;
++        }
++      return;
++    }
++    fseek(ifp, start, SEEK_SET); // the loop reads the offsets again
++  }
++
+   while (trow < raw_height)
+   {
+     checkCancel();

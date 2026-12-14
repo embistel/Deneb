@@ -40,6 +40,12 @@ and through a half-resolution, already demosaiced mipmap below. So the time to o
 24 MP file are as immediate as on any other image. The filter is edge-directed with a colour-difference median
 stage, in the manner of AHD. The values shown under the cursor and in the pixel grid, and what saving, copying,
 measuring and `deneb-cli` produce, come from the same filter run on the CPU, so they match what is on screen.
+A DNG whose sensor data is cut into tiles, each its own lossless JPEG (of the files tried: the Pixel 8 Pro's, the
+iPhone 12 Pro's, the Sigma fp's and the Adobe DNG Converter's), has its tiles unpacked at once on as many CPU
+threads as `max-threads` allows, by a patch to LibRaw that gives the same values: on a 32-thread PC `deneb-cli`
+decoded a 50 MP phone DNG in 0.17 s, 1.9–2.2 s with its tiles unpacked one after another. A DNG that is one JPEG
+with restart markers (the Galaxy S23 Ultra's) is unpacked the same way, an interval between two markers to a
+thread: 0.45–0.52 s to decode where it took 1.4–1.7 s.
 Files with another sensor layout (Fujifilm X-Trans, Foveon, a 4-colour CFA, monochrome or LinearRaw DNG) are
 developed by LibRaw itself with AHD demosaicing. Explorer thumbnails extract the embedded thumbnail directly and
 fall back to a fast half-size 8-bit develop only when a file carries none. Saving writes PNG, TIFF or JPH (`Ctrl+S`

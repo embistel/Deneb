@@ -1,0 +1,79 @@
+--- a/src/demosaic/xtrans_demosaic.cpp
++++ b/src/demosaic/xtrans_demosaic.cpp
+@@ -165,6 +165,20 @@
+ 		  }
+ 	  }
+ 
++  /* Each tile reads the mosaic as it was before any tile wrote its result (a copy), not the green a neighbouring
++     tile has written over green1, its lower bound: the tiles depend neither on each other nor on their order, the
++     result is the same on any number of threads, and every tile, not only every row of tiles, can be worked on at
++     once. */
++  const size_t xtrans_pixels = size_t(height) * width;
++  ushort(*src)[4] = (ushort(*)[4])malloc(xtrans_pixels * sizeof *image);
++  if (!src)
++    throw LIBRAW_EXCEPTION_ALLOC;
++  memcpy(src, image, xtrans_pixels * sizeof *image);
++  int tile_step = LIBRAW_AHD_TILE - 16;
++  int tile_cols = width > 22 ? (width - 22 + tile_step - 1) / tile_step : 0;
++  int tile_rows = height > 22 ? (height - 22 + tile_step - 1) / tile_step : 0;
++  int tiles = tile_rows * tile_cols;
++
+ #if defined(LIBRAW_USE_OPENMP)
+   int buffer_count = omp_get_max_threads();
+ #else
+@@ -175,10 +189,11 @@
+   char** buffers = malloc_omp_buffers(buffer_count, buffer_size);
+ 
+ #if defined(LIBRAW_USE_OPENMP)
+-# pragma omp parallel for schedule(dynamic) default(none) firstprivate(buffers, allhex, passes, sgrow, sgcol, ndir) shared(dir) 
++# pragma omp parallel for schedule(dynamic) default(none) firstprivate(buffers, allhex, passes, sgrow, sgcol, ndir, src, tile_step, tile_cols, tiles) shared(dir) 
+ #endif
+-    for (int top = 3; top < height - 19; top += LIBRAW_AHD_TILE - 16)
++    for (int tile = 0; tile < tiles; tile++)
+     {
++        const int top = 3 + tile / tile_cols * tile_step;
+ #if defined(LIBRAW_USE_OPENMP)
+         char* buffer = buffers[omp_get_thread_num()];
+ #else
+@@ -198,13 +213,13 @@
+         homo = (char(*)[LIBRAW_AHD_TILE][LIBRAW_AHD_TILE])(
+             buffer + LIBRAW_AHD_TILE * LIBRAW_AHD_TILE * (ndir * 10 + 6));
+ 
+-        for (int left = 3; left < width - 19; left += LIBRAW_AHD_TILE - 16)
+         {
++            const int left = 3 + tile % tile_cols * tile_step;
+             int mrow = MIN(top + LIBRAW_AHD_TILE, height - 3);
+             int mcol = MIN(left + LIBRAW_AHD_TILE, width - 3);
+             for (int row = top; row < mrow; row++)
+                 for (int col = left; col < mcol; col++)
+-                    memcpy(rgb[0][row - top][col - left], image[row * width + col], 6);
++                    memcpy(rgb[0][row - top][col - left], src[row * width + col], 6);
+             int c;
+             FORC3 memcpy(rgb[c + 1], rgb[0], sizeof * rgb);
+ 
+@@ -217,7 +232,7 @@
+                     int f;
+                     if ((f = fcol(row, col)) == 1)
+                         continue;
+-                    ushort (*pix)[4] = image + row * width + col;
++                    ushort (*pix)[4] = src + row * width + col;
+                     short* hex = allhex[row % 3][col % 3][0];
+                     color[1][0] = 174 * (pix[hex[1]][1] + pix[hex[0]][1]) -
+                         46 * (pix[2 * hex[1]][1] + pix[2 * hex[0]][1]);
+@@ -246,7 +261,7 @@
+                             int f;
+                             if ((f = fcol(row, col)) == 1)
+                                 continue;
+-                            ushort(*pix)[4] = image + row * width + col;
++                            ushort(*pix)[4] = src + row * width + col;
+                             short* hex = allhex[row % 3][col % 3][1];
+                             for (int d = 3; d < 6; d++)
+                             {
+@@ -430,6 +445,7 @@
+ #endif
+ 
+     free_omp_buffers(buffers, buffer_count);
++    free(src);
+ 
+     border_interpolate(8);
+ }
