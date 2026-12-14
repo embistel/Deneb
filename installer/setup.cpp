@@ -16,6 +16,8 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <shlwapi.h>
+#include <tlhelp32.h>
 #include <zstd.h>
 
 #include <cstdint>
@@ -152,6 +154,56 @@ void RemoveFile(const std::wstring& path)
     if (MoveFileExW(path.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) MoveFileExW(old.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
+// Explorer's thumbnail host (dllhost.exe) keeps the DenebThumb.dll it loaded for as long as it runs, days on end: an
+// upgrade only renames that file aside (RemoveFile), and the host goes on making thumbnails with the old code (a new
+// format's files then get Windows' own thumbnail, or none). Ended here, Explorer starts another on its next
+// thumbnail, with the new DLL. Only a dllhost.exe that has DenebThumb.dll of this folder loaded is ended; a
+// thumbnail it was making is asked for again.
+void EndThumbnailHosts(const std::wstring& dir)
+{
+    const std::wstring prefix = dir + L"\\";
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe{sizeof(pe)};
+    for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
+        if (_wcsicmp(pe.szExeFile, L"dllhost.exe") != 0) continue;
+        HANDLE mods = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pe.th32ProcessID);
+        if (mods == INVALID_HANDLE_VALUE) continue;
+        bool ours = false;
+        MODULEENTRY32W me{sizeof(me)};
+        for (BOOL m = Module32FirstW(mods, &me); m && !ours; m = Module32NextW(mods, &me))
+            ours = _wcsicmp(me.szModule, L"DenebThumb.dll") == 0 && _wcsnicmp(me.szExePath, prefix.c_str(), prefix.size()) == 0;
+        CloseHandle(mods);
+        if (!ours) continue;
+        if (HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID)) {
+            if (TerminateProcess(p, 0)) WaitForSingleObject(p, 5000);
+            CloseHandle(p);
+        }
+    }
+    CloseHandle(snap);
+}
+
+// Camera RAW extensions whose default app is another program's (Windows lets only the user change that), as
+// ".cr2 .nef ...", with that program's name; empty when Deneb has them or no program does.
+std::wstring RawTypesOwnedElsewhere(std::wstring& owner)
+{
+    static const wchar_t* const kRaw[] = {L"cr2", L"cr3", L"nef", L"arw", L"dng", L"rw2", L"raf", L"orf", L"pef", L"srw"};
+    std::wstring list;
+    for (const wchar_t* e : kRaw) {
+        const std::wstring ext = std::wstring(L".") + e;
+        wchar_t buf[512];
+        DWORD n = DWORD(std::size(buf));
+        if (FAILED(AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_PROGID, ext.c_str(), nullptr, buf, &n)) ||
+            _wcsicmp(buf, L"Deneb.Image") == 0)
+            continue;
+        list += (list.empty() ? L"" : L" ") + ext;
+        n = DWORD(std::size(buf));
+        if (owner.empty() && SUCCEEDED(AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, ext.c_str(), nullptr, buf, &n)))
+            owner = buf;
+    }
+    return list;
+}
+
 bool WriteFileReplacing(const std::wstring& path, const uint8_t* data, size_t size, std::wstring& err)
 {
     RemoveFile(path);
@@ -207,6 +259,7 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
 {
     const std::wstring dir = InstallDir();
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    EndThumbnailHosts(dir);  // the thumbnail DLL free, and an older one renamed aside by an earlier upgrade
     // Files that were in use during an earlier upgrade were renamed to *.old<tick>; "delete on reboot"
     // needs admin rights, so remove whatever is no longer in use now.
     WIN32_FIND_DATAW fd;
@@ -225,6 +278,7 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
         if (!WriteFileReplacing(target, pl.data.data() + f.offset, f.size, err)) return false;
         total += f.size;
     }
+    EndThumbnailHosts(dir);  // one that loaded the old DLL again meanwhile
     // The uninstaller: this program without its payload. Before 1.4.0 a whole copy of the installer stayed here as
     // DenebSetup.exe, which looked like a leftover of the installation.
     const std::wstring uninstaller = dir + L"\\" + kUninstaller;
@@ -303,6 +357,7 @@ bool Uninstall(bool quiet)
         RunAndWait(exe, L"--unregister --quiet");
         RunAndWait(exe, L"--unregister-thumbnails --quiet");
     }
+    EndThumbnailHosts(dir);  // so the thumbnail DLL can go with the folder
     DeleteFileW(StartMenuLink().c_str());
     DeleteFileW(DesktopLink().c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
@@ -342,10 +397,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         const std::wstring main = L"Install Deneb " + pl.version;
         const std::wstring content =
             L"Fast GPU image viewer for Luciora: JPH (HTJ2K), JP2/J2K, JPEG XL, AVIF, HEIC, WebP, JPEG, PNG, TIFF, "
-            L"EXR, QOI, JPEG-LS, .gz and more. Adds Explorer thumbnails for .jph, .jp2, .jxl, .exr, .qoi, .bmp.gz, ...\n\n"
+            L"EXR, QOI, JPEG-LS, camera RAW, .gz and more. Adds Explorer thumbnails for .jph, .jp2, .jxl, .exr, .qoi, "
+            L".bmp.gz, camera RAW (.cr2 .nef .arw .dng ...), ...\n\n"
             L"Installs for the current user into\n" + dir + L"\n(no administrator rights needed).";
         TASKDIALOG_BUTTON buttons[] = {
-            {100, L"Install and associate image files\nDeneb becomes the viewer for .jph .j2c .jp2 .jxl and other types no app has "
+            {100, L"Install and associate image files\nDeneb becomes the viewer for .jph .j2c .jp2 .jxl, camera RAW and other types no app has "
                   L"claimed yet, and is added to \"Open with\" for the rest (.jpg, .png, ...)."},
             {101, L"Install only\nNo file associations; use \"Open with\" or drag files onto Deneb."},
         };
@@ -399,6 +455,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
             const std::wstring exe = InstallDir() + L"\\Deneb.exe";
             ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        // Camera RAW another program opens: Windows lets only the user give those types to Deneb, in its Default apps
+        // (where --register lists Deneb with every type it opens).
+        std::wstring owner;
+        const std::wstring raw = associate ? RawTypesOwnedElsewhere(owner) : std::wstring();
+        if (!raw.empty()) {
+            const std::wstring ask = L"Camera RAW files (" + raw + L") open in " + (owner.empty() ? L"another app" : owner) +
+                L".\n\nWindows lets only you change that. Open Windows' Default apps to choose Deneb for them?\n\n"
+                L"There: Choose default apps by file type, or Set defaults by app > Deneb > Manage.";
+            if (MessageBoxW(nullptr, ask.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES)
+                ShellExecuteW(nullptr, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL);
         }
     }
     return 0;

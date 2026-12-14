@@ -11,6 +11,10 @@ namespace {
 const wchar_t* kProgId = L"Deneb.Image";
 const wchar_t* kClasses = L"Software\\Classes\\";
 const wchar_t* kGzVerb = L"SystemFileAssociations\\.gz\\shell\\Deneb.Open";
+// Windows' Default apps: Deneb with every type it opens (Set defaults by app > Deneb > Manage, and each type's list
+// in Choose default apps by file type), where the user can give it a type another program has.
+const wchar_t* kCapabilities = L"Software\\Deneb\\Capabilities";
+const wchar_t* kRegisteredApps = L"Software\\RegisteredApplications";
 
 bool SetString(HKEY root, const std::wstring& key, const wchar_t* name, const std::wstring& value)
 {
@@ -70,10 +74,15 @@ bool RegisterShell(std::wstring& report, bool gzDefault)
     std::vector<std::wstring> exts;
     for (const wchar_t* const* e = SupportedExtensions(); *e; ++e) exts.push_back(*e);
     exts.push_back(L"gz");
+    SetString(HKEY_CURRENT_USER, kCapabilities, L"ApplicationName", L"Deneb");
+    SetString(HKEY_CURRENT_USER, kCapabilities, L"ApplicationDescription", L"Fast GPU image viewer");
+    SetString(HKEY_CURRENT_USER, kCapabilities, L"ApplicationIcon", L"\"" + exe + L"\",0");
+    SetString(HKEY_CURRENT_USER, kRegisteredApps, L"Deneb", kCapabilities);
     for (const auto& ext : exts) {
         const std::wstring key = std::wstring(kClasses) + L"." + ext;
         ok &= SetEmpty(HKEY_CURRENT_USER, key + L"\\OpenWithProgids", kProgId);
         SetEmpty(HKEY_CURRENT_USER, app + L"\\SupportedTypes", (L"." + ext).c_str());
+        SetString(HKEY_CURRENT_USER, std::wstring(kCapabilities) + L"\\FileAssociations", (L"." + ext).c_str(), kProgId);
         if (ext == L"gz") {
             // Right-click "Open with Deneb" on every .gz; double-click only when asked and .gz is unowned.
             const std::wstring verb = std::wstring(kClasses) + kGzVerb;
@@ -105,7 +114,8 @@ bool RegisterShell(std::wstring& report, bool gzDefault)
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     report = L"Deneb registered for the current user.\n\nDefault viewer for:" + (taken.empty() ? L" (none)" : taken) +
              L"\n\nAdded to \"Open with\" for:" + (claimed.empty() ? L" (none)" : claimed) +
-             L"\n\nFor those, right-click a file > Open with > Choose another app > Deneb > Always.";
+             L"\n\nFor those, right-click a file > Open with > Choose another app > Deneb > Always, or in Windows' "
+             L"Default apps: Set defaults by app > Deneb > Manage.";
     return ok;
 }
 
@@ -115,6 +125,11 @@ bool UnregisterShell(std::wstring& report)
     RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(kClasses) + kProgId).c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(kClasses) + L"Applications\\" + FileNameOf(exe)).c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(kClasses) + kGzVerb).c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, kCapabilities);
+    if (HKEY h; RegOpenKeyExW(HKEY_CURRENT_USER, kRegisteredApps, 0, KEY_WRITE, &h) == ERROR_SUCCESS) {
+        RegDeleteValueW(h, L"Deneb");
+        RegCloseKey(h);
+    }
     std::vector<std::wstring> exts;
     for (const wchar_t* const* e = SupportedExtensions(); *e; ++e) exts.push_back(*e);
     exts.push_back(L"gz");

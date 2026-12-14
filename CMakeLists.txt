@@ -284,7 +284,7 @@ target_compile_definitions(DenebSetupStub PRIVATE UNICODE _UNICODE NOMINMAX WIN3
 target_compile_options(DenebSetupStub PRIVATE /W3 /utf-8 /EHsc /O1)
 target_link_libraries(DenebSetupStub PRIVATE
     $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
-    comctl32 shell32 ole32 advapi32 uuid)
+    comctl32 shell32 shlwapi ole32 advapi32 uuid)
 target_link_options(DenebSetupStub PRIVATE /MANIFEST:NO)
 
 add_executable(deneb-pack installer/pack.cpp)

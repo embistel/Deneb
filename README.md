@@ -90,7 +90,11 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
 - Per-user install into `%LOCALAPPDATA%\Programs\Deneb`; no administrator rights needed.
 - "Install and associate image files" makes Deneb the default viewer for types no other program has claimed yet
   (`.jph`, `.j2c`, …) and adds it to "Open with" for the rest (`.jpg`, `.png`, …). Windows does not let programs take
-  over a default another app already owns; for those, right-click a file → Open with → Choose another app → Deneb → Always.
+  over a default another app already owns; for those, right-click a file → Open with → Choose another app → Deneb → Always,
+  or in Windows' Default apps → Set defaults by app → Deneb → Manage, which lists every type Deneb opens. When camera RAW
+  files (`.cr2`, `.nef`, `.arw`, `.dng`, …) open in another app, the installer offers to open Default apps at the end.
+- An upgrade ends Explorer's thumbnail host if it still holds the previous `DenebThumb.dll` (it keeps a DLL it loaded
+  for as long as it runs), so new thumbnails come from the new version; Explorer starts another host by itself.
 - `.gz`: you can choose to have double-clicking a `.gz` open Deneb when no other program owns `.gz` (for `*.bmp.gz`
   frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
 - Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs. JPEG is the exception: Deneb's handler passes each JPEG to Windows' own and makes the thumbnail only when Windows cannot.
