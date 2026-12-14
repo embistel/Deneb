@@ -982,6 +982,53 @@ bool SupportedThumbFormat(enum LibRaw_internal_thumbnail_formats f)
     }
 }
 
+// Newer Panasonic cameras (S5 II, G9 II, S9, GH7) keep their full-size JPEG in IFD0 tag 0x0127 (JpgFromRaw2), beside
+// the 1920-wide one of tag 0x002e; LibRaw 0.22 lists only the second. Adds the first to raw's list, as LibRaw lists
+// an image it finds, so that CameraPictureIndex makes it the RAW's second page as it does Sony's or Canon's. For
+// DecodeRaw only: the preview and the thumbnails keep the small one, which decodes in a fraction of the time.
+void ListPanasonicPicture(libraw_data_t* raw, const uint8_t* data, size_t size)
+{
+    if (size < 8 || std::memcmp(data, "IIU\0", 4)) return;  // a Panasonic RW2 / RWL: TIFF, little-endian, magic 0x55
+    const auto le16 = [data](size_t p) { return uint32_t(data[p]) | uint32_t(data[p + 1]) << 8; };
+    const auto le32 = [&](size_t p) { return le16(p) | le16(p + 2) << 16; };
+    const auto be16 = [data](size_t p) { return uint32_t(data[p]) << 8 | data[p + 1]; };
+    const size_t ifd = le32(4);
+    if (ifd > size - 2) return;
+    const size_t entries = le16(ifd);
+    for (size_t e = ifd + 2; e + 12 <= size && e < ifd + 2 + 12 * entries; e += 12) {
+        if (le16(e) != 0x0127 || le16(e + 2) != 7) continue;  // UNDEFINED bytes
+        const size_t len = le32(e + 4), off = le32(e + 8);
+        if (len < 64 || off >= size || len > size - off || data[off] != 0xFF || data[off + 1] != 0xD8) return;
+        uint32_t w = 0, h = 0;
+        for (size_t p = off + 2; p + 9 < off + len && data[p] == 0xFF;) {
+            const uint8_t m = data[p + 1];
+            if (m == 0xFF) { ++p; continue; }  // fill byte
+            if (m == 0x01 || (m >= 0xD0 && m <= 0xD8)) { p += 2; continue; }
+            if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {  // SOFn: P, Y, X
+                h = be16(p + 5);
+                w = be16(p + 7);
+                break;
+            }
+            if (m == 0xDA || m == 0xD9) break;
+            p += 2 + be16(p + 2);
+        }
+        libraw_thumbnail_list_t& list = raw->thumbs_list;
+        if (!w || !h || list.thumbcount < 0 || list.thumbcount >= LIBRAW_THUMBNAIL_MAXCOUNT) return;
+        for (int i = 0; i < list.thumbcount; ++i)
+            if (list.thumblist[i].toffset == INT64(off)) return;  // listed already
+        libraw_thumbnail_item_t& t = list.thumblist[list.thumbcount++];
+        t = {};
+        t.tformat = LIBRAW_INTERNAL_THUMBNAIL_JPEG;
+        t.twidth = uint16_t(w);
+        t.theight = uint16_t(h);
+        t.tflip = 0xFFFF;  // (none of its own: the JPEG's EXIF, or the RAW's, as for the others)
+        t.tlength = unsigned(len);
+        t.tmisc = 8 | (3 << 5);  // 8 bits, 3 samples
+        t.toffset = INT64(off);
+        return;
+    }
+}
+
 int PickBestThumbIndex(const libraw_data_t* raw)
 {
     const int n = std::min<int>(raw->thumbs_list.thumbcount, LIBRAW_THUMBNAIL_MAXCOUNT);
@@ -1001,9 +1048,10 @@ int PickBestThumbIndex(const libraw_data_t* raw)
 }
 
 // The camera's own picture in the file, the RAW's second page: the largest embedded image when it is at least half
-// the RAW's size each way (a full-size JPEG in Sony's ARW, Canon's CR2, Nikon's NEF; a smaller one in Fujifilm's
-// RAF), whose picture style, lens corrections and crop the camera made (or a converter: a DNG's). A smaller one (a 1616 x 1080 preview) is no page: it stands in while the RAW
-// develops (DecodeRawPreview) and makes the thumbnails. Its thumbs_list index, or -1.
+// the RAW's size each way (a full-size JPEG in Sony's ARW, Canon's CR2, Nikon's NEF, a newer Panasonic's RW2; a
+// smaller one in Fujifilm's RAF), whose picture style, lens corrections and crop the camera made (or a converter: a
+// DNG's). A smaller one (a 1616 x 1080 preview) is no page: it stands in while the RAW develops (DecodeRawPreview)
+// and makes the thumbnails. Its thumbs_list index, or -1.
 int CameraPictureIndex(const libraw_data_t* raw)
 {
     const int best = PickBestThumbIndex(raw);
@@ -1287,6 +1335,7 @@ bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image&
         err = std::string("LibRaw: ") + libraw_strerror(rc);
         return false;
     }
+    ListPanasonicPicture(g.r, data, size);
     const uint32_t pages = CameraPictureIndex(g.r) >= 0 ? 2 : 0;  // (0: one page, as Image::pageCount has it)
     if (opt.page > 0) {
         if (opt.page >= pages) { err = "RAW: no such page"; return false; }
