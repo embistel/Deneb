@@ -38,6 +38,16 @@ struct LineProfile {
 bool MeasureProfile(const Image& img, int orientation, bool vertical, int center, int half, int from, int to,
                     const MeasureChannels& ch, LineProfile& out);
 
+// The spectrum of a profile: the discrete Fourier transform of each plane's mean along it, its n positions exactly
+// (bin k: k cycles over the n positions, k / n a pixel), bins 0 .. n / 2. A position whose mean is not finite counts
+// as the mean of the others. Amplitude in the image's units: a sinusoid of amplitude A reads A at its bin, bin 0 the
+// mean; phase in radians, of the first position measured (from).
+struct LineSpectrum {
+    int n = 0;
+    std::vector<double> amp[4], phase[4];
+};
+bool MeasureSpectrum(const LineProfile& p, uint32_t planes, LineSpectrum& out);
+
 // A rectangle of the image (x0, y0, x1, y1 in its pixels): statistics and histogram. U8 and U16 have a bin a code
 // value (256 or 65536 bins: bin v counts the samples that are v); F32 has kFloatBins bins from the smallest finite
 // sample of the channels measured to the largest.

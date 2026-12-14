@@ -128,8 +128,19 @@ public:
         D2D1_POINT_2F dots[4]{};
         std::wstring readout;               // one line: the pixel, then the values
         std::wstring readoutStacked;        // the same, the pixel and each value on a line of its own (no room for one)
+        // The spectrum of the mean along the line in a box of its own: frequency along (0 .. 0.5 a pixel), amplitude
+        // across on a log scale; the bin under the pointer read as the profile's position is.
+        bool fft = false;
+        D2D1_RECT_F fftBox{};
+        std::vector<D2D1_POINT_2F> fftLine[4];
+        std::wstring fftTitle, fftHiText, fftLoText, fftEndText;  // the amplitudes of its ends across, the frequency at its end
+        bool fftCursor = false;
+        float fftCursorAt = 0;
+        D2D1_POINT_2F fftDots[4]{};
+        std::wstring fftReadout, fftReadoutStacked;
     };
     void Profile(const ProfileView& v);
+    D2D1_SIZE_F MonoTextSize(const std::wstring& text) { return mono_ ? TextSize(text, mono_.Get()) : D2D1::SizeF(0, 0); }  // as Profile's text
     // N: the histogram in its box (a line a plane; one plane alone filled under), the values of its ends under it,
     // the column under the pointer with what it holds, and the statistics below.
     struct RegionView {
@@ -194,7 +205,7 @@ private:
     void Disc(D2D1_POINT_2F c, float rx, float ry);  // filled
     void Fill(ID2D1Geometry* g);
     ComPtr<ID2D1PathGeometry> Triangle(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c);
-    void Polyline(const std::vector<D2D1_POINT_2F>& pts, float width);
+    void Polyline(const std::vector<D2D1_POINT_2F>& pts, float width, ID2D1StrokeStyle* style = nullptr);  // null: mitred
     D2D1_SIZE_F TextSize(const std::wstring& text, IDWriteTextFormat* fmt);
     void Text(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
               DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour);

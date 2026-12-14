@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <limits>
 #include <mutex>
@@ -371,6 +372,147 @@ void RegionFloat(const Image& img, int x0, int y0, int x1, int y1, const Measure
     }
 }
 
+// ---------------------------------------------------------------------------------------------- spectrum
+using Cplx = std::complex<double>;
+constexpr double kPi = 3.14159265358979323846;
+
+// a * b written out (std::complex's operator* may check for infinities on the way).
+inline Cplx Mul(const Cplx& a, const Cplx& b)
+{
+    return Cplx(a.real() * b.real() - a.imag() * b.imag(), a.real() * b.imag() + a.imag() * b.real());
+}
+
+// Radix-2 passes in place, m a power of two. The forward transform by decimation in frequency takes natural order
+// and leaves the bins in bit-reversed order; the inverse (unscaled) by decimation in time takes them so and gives
+// natural order: a convolution between the two needs no reordering. The stages of spans up to kFftBlock points run
+// block by block, each block whole in cache; the wider ones over the whole array. Both on the worker pool.
+constexpr size_t kFftBlock = 4096;
+
+// A butterfly of the forward transform (u + v, (u - v) w) or of the inverse (u + v w*, u - v w*).
+template <bool Forward>
+inline void Butterfly(Cplx& u, Cplx& v, const Cplx& w)
+{
+    const double ur = u.real(), ui = u.imag(), wr = w.real();
+    if constexpr (Forward) {
+        const double wi = w.imag(), vr = v.real(), vi = v.imag(), dr = ur - vr, di = ui - vi;
+        u = Cplx(ur + vr, ui + vi);
+        v = Cplx(dr * wr - di * wi, dr * wi + di * wr);
+    } else {
+        const double wi = -w.imag(), vr = v.real() * wr - v.imag() * wi, vi = v.real() * wi + v.imag() * wr;
+        u = Cplx(ur + vr, ui + vi);
+        v = Cplx(ur - vr, ui - vi);
+    }
+}
+
+// One stage over count points (blocks of 2 half), twiddle k: tw[k * step]. Span 1 has the twiddle 1 alone.
+template <bool Forward>
+void Stage(Cplx* a, size_t count, size_t half, const Cplx* tw, size_t step)
+{
+    if (half == 1) {
+        for (size_t i = 0; i < count; i += 2) {
+            const Cplx u = a[i], v = a[i + 1];
+            a[i] = Cplx(u.real() + v.real(), u.imag() + v.imag());
+            a[i + 1] = Cplx(u.real() - v.real(), u.imag() - v.imag());
+        }
+        return;
+    }
+    for (size_t i = 0; i < count; i += 2 * half)
+        for (size_t k = 0; k < half; ++k) Butterfly<Forward>(a[i + k], a[i + k + half], tw[k * step]);
+}
+
+// A wide stage (span half >= kFftBlock / 2) shared out: its butterflies numbered [b, e), half of them a block.
+template <bool Forward>
+void WideStage(Cplx* a, size_t half, const Cplx* tw, size_t step, size_t b, size_t e)
+{
+    for (size_t j = b; j < e;) {
+        const size_t blk = j / half, k0 = j - blk * half, k1 = std::min(half, k0 + (e - j));
+        Cplx* u = a + blk * 2 * half;
+        for (size_t k = k0; k < k1; ++k) Butterfly<Forward>(u[k], u[k + half], tw[k * step]);
+        j += k1 - k0;
+    }
+}
+
+// tw: e^(-2 pi i k / m), k < m / 2; twBlock: the same of length min(m, kFftBlock).
+void ForwardDif(Cplx* a, size_t m, const Cplx* tw, const Cplx* twBlock)
+{
+    const size_t block = std::min(m, kFftBlock);
+    for (size_t len = m; len > block; len >>= 1)
+        ParallelRange(m / 2, 8192, [&](size_t b, size_t e) { WideStage<true>(a, len / 2, tw, m / len, b, e); });
+    ParallelRange(m / block, 1, [&](size_t b, size_t e) {
+        for (size_t blk = b; blk < e; ++blk)
+            for (size_t len = block; len >= 2; len >>= 1) Stage<true>(a + blk * block, block, len / 2, twBlock, block / len);
+    });
+}
+
+void InverseDit(Cplx* a, size_t m, const Cplx* tw, const Cplx* twBlock)
+{
+    const size_t block = std::min(m, kFftBlock);
+    ParallelRange(m / block, 1, [&](size_t b, size_t e) {
+        for (size_t blk = b; blk < e; ++blk)
+            for (size_t len = 2; len <= block; len <<= 1) Stage<false>(a + blk * block, block, len / 2, twBlock, block / len);
+    });
+    for (size_t len = block * 2; len <= m; len <<= 1)
+        ParallelRange(m / 2, 8192, [&](size_t b, size_t e) { WideStage<false>(a, len / 2, tw, m / len, b, e); });
+}
+
+void BitReverse(Cplx* a, size_t m)
+{
+    for (size_t i = 1, j = 0; i < m; ++i) {
+        size_t bit = m >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(a[i], a[j]);
+    }
+}
+
+// What a transform of n points needs, kept for the next of that length (the line moved, the band widened). A power
+// of two goes straight through; any other length through Bluestein's chirp, the DFT of n points as a convolution of
+// length m >= 2n - 1 (a power of two), so the bins stay k / n: its chirp and the transform of its filter.
+struct SpectrumPlan {
+    size_t n = 0, m = 0;
+    bool pow2 = false;
+    std::vector<Cplx> tw, twBlock, chirp, filter;
+};
+
+const SpectrumPlan& PlanFor(size_t n)
+{
+    // The thread's own (a lambda names a thread_local as the thread it runs on has it: the pool's work goes through
+    // this reference).
+    thread_local SpectrumPlan cache;
+    SpectrumPlan& plan = cache;
+    if (plan.n == n) return plan;
+    plan = SpectrumPlan{};
+    plan.pow2 = (n & (n - 1)) == 0;
+    size_t m = 2;
+    while (m < (plan.pow2 ? n : 2 * n - 1)) m <<= 1;
+    plan.m = m;
+    plan.tw.resize(m / 2);
+    ParallelRange(m / 2, 16384, [&](size_t b, size_t e) {
+        for (size_t k = b; k < e; ++k) {
+            const double a = -2.0 * kPi * double(k) / double(m);
+            plan.tw[k] = Cplx(std::cos(a), std::sin(a));
+        }
+    });
+    const size_t block = std::min(m, kFftBlock);
+    plan.twBlock.resize(block / 2);
+    for (size_t k = 0; k < block / 2; ++k) plan.twBlock[k] = plan.tw[k * (m / block)];
+    if (!plan.pow2) {
+        plan.chirp.resize(n);
+        ParallelRange(n, 16384, [&](size_t b, size_t e) {
+            for (size_t k = b; k < e; ++k) {  // e^(-pi i k^2 / n), k^2 taken mod 2n so the angle stays exact
+                const double a = kPi * double((uint64_t(k) * k) % (2 * uint64_t(n))) / double(n);
+                plan.chirp[k] = Cplx(std::cos(a), -std::sin(a));
+            }
+        });
+        plan.filter.assign(m, Cplx());
+        plan.filter[0] = std::conj(plan.chirp[0]);
+        for (size_t k = 1; k < n; ++k) plan.filter[k] = plan.filter[m - k] = std::conj(plan.chirp[k]);
+        ForwardDif(plan.filter.data(), m, plan.tw.data(), plan.twBlock.data());
+    }
+    plan.n = n;
+    return plan;
+}
+
 }  // namespace
 
 void ShownToPixel(const Image& img, int orientation, int dx, int dy, int& x, int& y)
@@ -418,6 +560,71 @@ bool MeasureProfile(const Image& img, int orientation, bool vertical, int center
     case PixelType::U16: ProfileT<uint16_t>(img, map, vertical, ch, out); break;
     case PixelType::F32: ProfileT<float>(img, map, vertical, ch, out); break;
     }
+    return true;
+}
+
+bool MeasureSpectrum(const LineProfile& p, uint32_t planes, LineSpectrum& out)
+{
+    out = LineSpectrum{};
+    const int n = p.to - p.from;
+    if (n < 2 || planes == 0 || planes > 4) return false;
+    const size_t N = size_t(n);
+    for (uint32_t c = 0; c < planes; ++c)
+        if (p.mean[c].size() < N) return false;
+    const SpectrumPlan& plan = PlanFor(N);
+    const size_t m = plan.m;
+    std::vector<Cplx> z(N), work(plan.pow2 ? 0 : m);
+    const auto dft = [&] {
+        if (plan.pow2) {
+            ForwardDif(z.data(), N, plan.tw.data(), plan.twBlock.data());
+            BitReverse(z.data(), N);
+            return;
+        }
+        for (size_t k = 0; k < N; ++k) work[k] = Mul(z[k], plan.chirp[k]);
+        std::fill(work.begin() + ptrdiff_t(N), work.end(), Cplx());
+        ForwardDif(work.data(), m, plan.tw.data(), plan.twBlock.data());
+        for (size_t i = 0; i < m; ++i) work[i] = Mul(work[i], plan.filter[i]);
+        InverseDit(work.data(), m, plan.tw.data(), plan.twBlock.data());
+        const double scale = 1.0 / double(m);
+        for (size_t k = 0; k < N; ++k) z[k] = Mul(work[k], plan.chirp[k]) * scale;
+    };
+    // Two planes a transform: one the real part, the other the imaginary, parted again from the bins k and n - k.
+    const size_t bins = N / 2 + 1;
+    for (uint32_t c = 0; c < planes; c += 2) {
+        const uint32_t pair = std::min(2u, planes - c);
+        double fill[2] = {};
+        for (uint32_t q = 0; q < pair; ++q) {  // a position whose mean is not finite: the mean of the others
+            const std::vector<double>& mean = p.mean[c + q];
+            double sum = 0;
+            size_t finite = 0;
+            for (size_t i = 0; i < N; ++i)
+                if (std::isfinite(mean[i])) {
+                    sum += mean[i];
+                    ++finite;
+                }
+            fill[q] = finite ? sum / double(finite) : 0.0;
+        }
+        const auto at = [&](uint32_t q, size_t i) {
+            const double v = p.mean[c + q][i];
+            return std::isfinite(v) ? v : fill[q];
+        };
+        for (size_t i = 0; i < N; ++i) z[i] = Cplx(at(0, i), pair > 1 ? at(1, i) : 0.0);
+        dft();
+        for (uint32_t q = 0; q < pair; ++q) {
+            out.amp[c + q].resize(bins);
+            out.phase[c + q].resize(bins);
+        }
+        for (size_t k = 0; k < bins; ++k) {
+            const Cplx a = z[k], b = std::conj(z[(N - k) % N]);
+            const double weight = (k == 0 || 2 * k == N ? 1.0 : 2.0) / double(N);
+            for (uint32_t q = 0; q < pair; ++q) {
+                const Cplx X = q == 0 ? (a + b) * 0.5 : Mul(a - b, Cplx(0, -0.5));
+                out.amp[c + q][k] = std::sqrt(X.real() * X.real() + X.imag() * X.imag()) * weight;
+                out.phase[c + q][k] = std::atan2(X.imag(), X.real());
+            }
+        }
+    }
+    out.n = n;
     return true;
 }
 

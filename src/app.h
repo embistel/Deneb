@@ -389,6 +389,10 @@ private:
     // The profile's graph (client px): along the window's bottom or top (L), its right or left (K), on the side the
     // line is not; its length is the part of the line measured.
     D2D1_RECT_F ProfileBand(bool vertical) const;
+    // The spectrum's box: beside the graph toward the window's middle, as thick as it, on the half of its length away
+    // from the title and statistics (title: their size); L: the right half, K: the lower. Empty: no room for it.
+    D2D1_RECT_F SpectrumRect(bool vertical, const D2D1_RECT_F& band, D2D1_SIZE_F title) const;
+    bool DrawSpectrum(Hud::ProfileView& v);  // its part of the view; true: the pointer is in its box
     bool MeasurePress(int x, int y);      // a left press on the image while a measure tool is open (true: taken)
     void MeasureMove(int x, int y);
     void MeasureRelease();
@@ -755,6 +759,9 @@ private:
     bool measureDrag_ = false;      // the left button holds the line: across widens its band
     LineProfile profile_;           // the profile on screen (valid: profileOk_)
     bool profileOk_ = false;
+    LineSpectrum spectrum_;         // its spectrum, measured with it (valid: spectrumOk_)
+    bool spectrumOk_ = false;
+    bool spectrumStale_ = false;    // kept through a band drag: measured again when it is let go
     RegionStats region_;            // the statistics on screen (valid: regionOk_)
     bool regionOk_ = false;
     // What profile_ and region_ were measured of: made again only when one of these changes.

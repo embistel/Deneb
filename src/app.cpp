@@ -5991,7 +5991,7 @@ void App::UpdateMeasure()
         const bool vertical = tool_ == Tool::ProfileV;
         const ProfileLine& line = lines_[vertical ? 1 : 0];
         if (!line.set) {
-            profileOk_ = false;
+            profileOk_ = spectrumOk_ = false;
             return;
         }
         // The positions whose pixels lie (in part) along the graph.
@@ -6003,18 +6003,33 @@ void App::UpdateMeasure()
         const int to = int(std::clamp(std::ceil((a1 - o) / view_.zoom), double(from), double(along)));
         const int key[12] = {vertical ? 1 : 0, view_.orientation, line.center, line.half, from, to, int(ch.count),
                              int(ch.index[0]), int(ch.index[1]), int(ch.index[2]), int(ch.index[3]), 1};
-        if (profileOf_.lock() == image_ && std::equal(key, key + 12, profileKey_)) return;
+        if (profileOf_.lock() == image_ && std::equal(key, key + 12, profileKey_)) {
+            if (spectrumStale_ && !measureDrag_) {
+                const double t0 = NowMs();
+                spectrumOk_ = profileOk_ && MeasureSpectrum(profile_, ch.count, spectrum_);
+                spectrumStale_ = false;
+                Log("spectrum after the band drag: %.2f ms", NowMs() - t0);
+            }
+            return;
+        }
+        bool onlyBand = profileOf_.lock() == image_;  // the band's width alone changed (key 3): see the spectrum below
+        for (int i = 0; i < 12 && onlyBand; ++i) onlyBand = i == 3 || key[i] == profileKey_[i];
         std::copy(key, key + 12, profileKey_);
         profileOf_ = image_;
         const double t0 = NowMs();
         profileOk_ = MeasureProfile(img, view_.orientation, vertical, line.center, line.half, from, to, ch, profile_);
+        const double t1 = NowMs();
+        // A band being dragged wider keeps the spectrum of its line until it is let go: the drag stays as quick as the
+        // profile alone, a gigapixel image's too.
+        spectrumStale_ = measureDrag_ && spectrumOk_ && onlyBand;
+        if (!spectrumStale_) spectrumOk_ = profileOk_ && MeasureSpectrum(profile_, ch.count, spectrum_);
         if (LogEnabled()) {
             std::string vals;
             for (uint32_t c = 0; c < ch.count; ++c)
                 vals += Format(" [n %llu min %.9g max %.9g mean %.9g sd %.9g]", (unsigned long long)profile_.stats[c].n, profile_.stats[c].min,
                                profile_.stats[c].max, profile_.stats[c].mean, profile_.stats[c].sd);
-            Log("%s profile: positions %d..%d, band %d..%d, %.2f ms:%s", vertical ? "vertical" : "horizontal", profile_.from, profile_.to,
-                profile_.bandFrom, profile_.bandTo, NowMs() - t0, vals.c_str());
+            Log("%s profile: positions %d..%d, band %d..%d, %.2f ms, spectrum %.2f ms:%s", vertical ? "vertical" : "horizontal", profile_.from,
+                profile_.to, profile_.bandFrom, profile_.bandTo, t1 - t0, NowMs() - t1, vals.c_str());
         }
         return;
     }
@@ -6067,6 +6082,7 @@ void App::DrawProfile()
     if (c1 > c0) v.title += L"–" + std::to_wstring(c1) + L" (" + std::to_wstring(rows) + L")";
     v.title += L" · " + std::to_wstring(n) + L" px";
     v.table = StatsTable(p.stats, ch);
+    const bool inSpectrum = DrawSpectrum(v);
 
     // The values from the smallest to the largest sample of the band across the graph (a few px in from its edges).
     double lo = std::numeric_limits<double>::infinity(), hi = -lo;
@@ -6147,7 +6163,7 @@ void App::DrawProfile()
     // The pointer along the graph: the position under it, its pixel on the line and the values there.
     const double m = vertical ? mouse_.y + 0.5 : mouse_.x + 0.5;
     const int i = int(std::floor((m - o) / z)) - p.from;
-    if (mouse_.x >= 0 && m >= a0 && m < a1 && i >= 0 && i < n) {
+    if (mouse_.x >= 0 && !inSpectrum && m >= a0 && m < a1 && i >= 0 && i < n) {
         int px, py;
         ShownToPixel(img, view_.orientation, vertical ? line.center : p.from + i, vertical ? p.from + i : line.center, px, py);
         const std::wstring place = L"(" + std::to_wstring(px) + L", " + std::to_wstring(py) + L")";
@@ -6168,6 +6184,160 @@ void App::DrawProfile()
         v.readoutStacked = stacked;
     }
     hud_.Profile(v);
+}
+
+D2D1_RECT_F App::SpectrumRect(bool vertical, const D2D1_RECT_F& b, D2D1_SIZE_F title) const
+{
+    const float s = DpiScale(), gap = std::round(6 * s), w = float(clientW_), h = float(clientH_);
+    D2D1_RECT_F r;
+    float length;
+    if (!vertical) {  // above the graph at the bottom (below it at the top), right of the title and statistics
+        const float thick = b.bottom - b.top, left = std::max(std::round((b.left + b.right) * 0.5f), b.left + title.width + 4 * s + gap);
+        const bool atBottom = (b.top + b.bottom) * 0.5f > h * 0.5f;
+        r = atBottom ? D2D1::RectF(left, b.top - gap - thick, b.right, b.top - gap) : D2D1::RectF(left, b.bottom + gap, b.right, b.bottom + gap + thick);
+        if (ToolBarShown()) {
+            const D2D1_RECT_F bar = ToolBarRect();
+            if (r.bottom > bar.top && r.top < bar.bottom) r.right = std::min(r.right, bar.left - std::round(8 * s));
+        }
+        length = r.right - r.left;
+    } else {  // left of the graph at the right (right of it at the left), under the title and statistics
+        const float thick = b.right - b.left, top = std::max(std::round((b.top + b.bottom) * 0.5f), b.top + title.height + 2 * s + gap);
+        const bool atRight = (b.left + b.right) * 0.5f > w * 0.5f;
+        r = atRight ? D2D1::RectF(b.left - gap - thick, top, b.left - gap, b.bottom) : D2D1::RectF(b.right + gap, top, b.right + gap + thick, b.bottom);
+        length = r.bottom - r.top;
+    }
+    const float graph = vertical ? b.bottom - b.top : b.right - b.left;
+    if (length < std::max(std::round(120 * s), graph * 0.25f) || r.left < 0 || r.top < 0 || r.right > w || r.bottom > h) return {};
+    return r;
+}
+
+namespace {
+std::wstring Sig(double v, int digits)  // v to that many significant digits; 1000 up to 10^7 whole (5909, not 5.91e+03)
+{
+    wchar_t buf[48];
+    if (std::fabs(v) >= 1000 && std::fabs(v) < 1e7) swprintf(buf, 48, L"%.0f", v);
+    else swprintf(buf, 48, L"%.*g", digits, v);
+    return buf;
+}
+}  // namespace
+
+// The spectrum of the profile on screen (spectrum_, made with it): its box, the line of each plane through its bins
+// from 1 (more bins than pixels along: the largest of those a pixel takes; bin 0, the mean, is read but not drawn),
+// the values of its ends, and under the pointer the bin's frequency, period and each plane's amplitude and phase. A
+// wide one: the bin of the pointer's pixel that stands highest, so a peak is read where it is drawn.
+bool App::DrawSpectrum(Hud::ProfileView& v)
+{
+    const LineSpectrum& sp = spectrum_;
+    const LineProfile& p = profile_;
+    const MeasureChannels ch = MeasuredChannels();
+    if (!spectrumOk_ || sp.n != p.to - p.from || sp.n < 2 || !image_) return false;
+    for (uint32_t c = 0; c < ch.count; ++c)
+        if (sp.amp[c].size() != size_t(sp.n / 2 + 1)) return false;
+    const bool vertical = v.vertical;
+    const D2D1_RECT_F r = SpectrumRect(vertical, v.band, hud_.MonoTextSize(v.table.empty() ? v.title : v.title + L"\n" + v.table));
+    if (r.right <= r.left || r.bottom <= r.top) return false;
+    v.fft = true;
+    v.fftBox = r;
+    v.fftTitle = L"FFT";
+    const Image& img = *image_;
+    const int n = sp.n, bins = n / 2 + 1;
+    // The amplitudes over the bins but the mean, at most five decades.
+    // One under a billionth of the largest (the mean too) is the arithmetic's rounding: none.
+    double zero = 0;
+    for (uint32_t c = 0; c < ch.count; ++c)
+        for (const double a : sp.amp[c]) zero = std::max(zero, a);
+    zero *= 1e-9;
+    double hi = 0, lo = std::numeric_limits<double>::infinity();
+    for (uint32_t c = 0; c < ch.count; ++c)
+        for (int k = 1; k < bins; ++k) {
+            const double a = sp.amp[c][size_t(k)];
+            if (a <= zero) continue;
+            hi = std::max(hi, a);
+            lo = std::min(lo, a);
+        }
+    const bool flat = !(hi > 0);
+    if (flat) hi = lo = 1;
+    lo = std::min(std::max(lo, hi * 1e-5), hi * 0.1);
+    const double lhi = std::log10(hi), llo = std::log10(lo);
+    if (!flat) {
+        v.fftHiText = Sig(hi, 3);
+        v.fftLoText = Sig(lo, 3);
+    }
+    v.fftEndText = L"0.5 /px";
+    const float s = DpiScale(), inset = std::round(6 * s);
+    const double a0 = (vertical ? r.top : r.left) + inset, a1 = (vertical ? r.bottom : r.right) - inset;
+    const auto along = [&](int k) { return a0 + (a1 - a0) * (2.0 * k / n); };  // bin k: k / n a pixel, of 0.5
+    const auto across = [&](double a) {
+        const double t = a > zero && !flat ? std::clamp((std::log10(a) - llo) / (lhi - llo), 0.0, 1.0) : 0.0;
+        return vertical ? float(r.left + inset + t * (r.right - r.left - 2 * inset)) : float(r.bottom - inset - t * (r.bottom - r.top - 2 * inset));
+    };
+    const auto pt = [&](double at, float to) { return vertical ? D2D1::Point2F(to, float(at)) : D2D1::Point2F(float(at), to); };
+    const bool wide = double(bins) > a1 - a0;
+    v.planes = ch.count;
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        v.ink[c] = ChannelInk(img, ch.index[c]);
+        const std::vector<double>& amp = sp.amp[c];
+        std::vector<D2D1_POINT_2F>& line = v.fftLine[c];
+        if (!wide) {
+            for (int k = 1; k < bins; ++k) line.push_back(pt(along(k), across(amp[size_t(k)])));
+            continue;
+        }
+        int col = std::numeric_limits<int>::min();
+        double top = 0;
+        for (int k = 1; k < bins; ++k) {
+            const int at = int(std::floor(along(k)));
+            if (at != col) {
+                if (k > 1) line.push_back(pt(col + 0.5, across(top)));
+                col = at;
+                top = amp[size_t(k)];
+            } else {
+                top = std::max(top, amp[size_t(k)]);
+            }
+        }
+        line.push_back(pt(col + 0.5, across(top)));
+    }
+    // The pointer in the box: its bin.
+    if (mouse_.x < 0 || mouse_.x < r.left || mouse_.x >= r.right || mouse_.y < r.top || mouse_.y >= r.bottom) return false;
+    const double m = (vertical ? mouse_.y : mouse_.x) + 0.5;
+    int k = std::clamp(int(std::lround((m - a0) / (a1 - a0) * 0.5 * n)), 0, bins - 1);
+    double at = along(k);
+    if (wide) {  // the highest of the pointer's pixel
+        const double px = std::floor(m);
+        const int k0 = std::clamp(int(std::ceil((px - a0) / (a1 - a0) * 0.5 * n)), 0, bins - 1);
+        const int k1 = std::clamp(int(std::ceil((px + 1 - a0) / (a1 - a0) * 0.5 * n)), k0 + 1, bins);
+        double best = -1;
+        for (int j = k1 > 1 ? std::max(k0, 1) : 0; j < k1; ++j)  // the mean only where it is all the pixel has
+            for (uint32_t c = 0; c < ch.count; ++c)
+                if (sp.amp[c][size_t(j)] > best) {
+                    best = sp.amp[c][size_t(j)];
+                    k = j;
+                }
+        at = px + 0.5;
+    }
+    std::wstring head = L"k " + std::to_wstring(k) + L" \u00B7 " + (k ? Sig(double(k) / n, 4) : std::wstring(L"0")) + L" /px";
+    if (k) head += L" \u00B7 " + Sig(double(n) / k, 4) + L" px";
+    std::wstring text = head, stacked = head;
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        const double a = sp.amp[c][size_t(k)];
+        const std::wstring name = ChannelName(img, ch.index[c]);
+        std::wstring one = name + (name.empty() ? L"" : L" ");
+        if (a > zero) {
+            wchar_t phase[32];
+            const double deg = sp.phase[c][size_t(k)] * 180.0 / 3.14159265358979323846;
+            swprintf(phase, 32, L" \u2220%.1f\u00B0", std::fabs(deg) < 0.05 ? 0.0 : deg);
+            one += Sig(a, 4) + phase;
+        } else {
+            one += L"0";
+        }
+        text += L"  " + one;
+        stacked += L"\n" + one;
+        v.fftDots[c] = pt(at, across(a));
+    }
+    v.fftCursor = true;
+    v.fftCursorAt = float(at);
+    v.fftReadout = text;
+    v.fftReadoutStacked = stacked;
+    return true;
 }
 
 void App::DrawRegionStats()
