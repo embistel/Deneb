@@ -299,7 +299,7 @@ int wmain(int argc, wchar_t** argv)
             for (int k = 1; k <= 4; ++k)
                 if (b == BayerName(k)) opt.bayer = k;
         }
-        if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+        if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = opt.jpegPath = opt.rawPath = CpuGpu::ForceCpu;
         if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = opt.jpegPath = CpuGpu::ForceGpu;
         if (!wcscmp(argv[i], L"--log")) EnableLog(true);
     }

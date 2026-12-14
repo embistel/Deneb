@@ -42,8 +42,19 @@ DNG(시험한 파일 중에서는 Pixel 8 Pro, iPhone 12 Pro, Sigma fp, Adobe DN
 CPU 스레드에서 한꺼번에 풉니다. LibRaw에 붙인 패치로 하고, 값은 같습니다. 32스레드 PC에서 `deneb-cli`로 50 MP 휴대폰
 DNG를 디코드하는 데 0.17초 걸렸습니다(타일을 하나씩 풀면 1.9~2.2초). restart 마커가 든 JPEG 하나로 된 DNG(Galaxy S23
 Ultra)도 마커 사이 구간을 스레드마다 하나씩 맡겨 같은 식으로 풉니다. 디코드가 1.4~1.7초에서 0.45~0.52초로 줄었습니다.
-센서 배치가 다른 파일(후지필름 X-Trans, Foveon, 4색 CFA,
-흑백·LinearRaw DNG)은 LibRaw가 AHD 디모자이킹으로 현상합니다. 탐색기 썸네일도 내장 썸네일을 바로 추출하며, 내장
+후지필름 X-Trans 파일은 GPU에서 디모자이크합니다. LibRaw와
+똑같이 계산하는 Markesteijn 1패스 필터라 값도 같고, LibRaw의 512픽셀 타일이 맞닿는 줄 옆만 다릅니다. 40 MP X-Trans 파일을
+RTX 3090이 달린 32스레드 PC에서 여는 데 1.4~1.6초 걸렸고(LibRaw가 같은 스레드로 디모자이크하면 3.7~4.6초), 그동안 내장
+미리보기를 보여 줍니다. 센서 배치가 다른 파일(후지필름 SuperCCD, Foveon, 4색 CFA, 흑백·LinearRaw DNG: 휴대폰이나 변환기가
+이미 디모자이크한 것), 카메라가 YCbCr로 작게 저장한 캐논 sRAW·mRAW, 행·열마다 보정값이 있는 Phase One 파일, 그리고
+Direct3D 11 GPU가 없거나 Config > GPU codec을 끈 경우(`deneb-cli --cpu`)의 X-Trans 파일은 LibRaw가 AHD 디모자이킹(X-Trans는 Markesteijn 1패스)으로 `max-threads`만큼의
+CPU 스레드에서 현상합니다. X-Trans 파일과 이 파일들은 RGB(흑백은 그레이)로 열리고, `Ctrl+5`로 보여 줄 사이트가 없습니다.
+파일 안에 카메라가 만든 그림이 RAW의 절반 크기 이상으로 들어 있으면(소니 ARW·캐논 CR2·니콘 NEF·펜탁스 PEF의 전체 크기
+JPEG, 후지필름 RAF·OM System ORF의 그보다 작은 JPEG, 여러 DNG에서 카메라나 변환기가 만든 JPEG; 시험한 CR3 파일에는
+없음) 그 그림이 파일의 두 번째 페이지입니다. 제목에 `page 1/2`가, 상태
+표시줄의 페이지 바에 블록 두 개가 나오고, `Ctrl+PageDown`으로 그 그림(카메라가 만든 그대로: 픽처 스타일·렌즈 보정·잘라내기)을, `Ctrl+PageUp`으로 다시
+RAW를 봅니다. 미리 읽지 않고 볼 때 디코딩합니다. 그보다 작은 미리보기는
+페이지가 아니라, RAW가 열리는 동안 먼저 보여 주고 썸네일을 만드는 데 씁니다. 탐색기 썸네일도 내장 썸네일을 바로 추출하며, 내장
 썸네일이 없을 때만 하프사이즈 8-bit 현상으로 대체합니다. 저장은 PNG, TIFF, JPH로 하며(`Ctrl+S`는 RAW 원본을
 덮어쓰지 않음) PNG 저장 시 촬영 EXIF를 유지합니다.
 

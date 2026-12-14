@@ -24,6 +24,7 @@ struct DecodeOptions {
     bool gpuWait = true;                     // a GPU decoder busy with another file is waited for a moment (false: not)
     bool wantWhy = false;                    // a JPEG sent to the CPU: Image::decoderWhy from its headers all the same
     uint64_t maxPixels = 0;                  // > 0: a TIFF page of more pixels is not decoded (page thumbnails)
+    CpuGpu rawPath = CpuGpu::Auto;           // X-Trans RAW: demosaiced on the GPU (Direct3D 11) vs by LibRaw
 };
 
 enum class FileFormat : uint8_t {

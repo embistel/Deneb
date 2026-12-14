@@ -7,6 +7,7 @@
 #include "codec/gpuload.h"
 #include "codec/nvj2k.h"
 #include "codec/nvjpg.h"
+#include "codec/xtrans_gpu.h"
 #include "colormap.h"
 #include "dirlist.h"
 #include "gdiview.h"
@@ -353,7 +354,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
 {
     shot_ = shot;
     Log("entry at %.1f ms", MsSinceProcessStart());
-    // 1) Start decoding before anything else exists.
+    // 1) Start decoding before anything else exists. (An X-Trans file's GPU develop waits for the window's device.)
+    HoldXTransGpu();
     loader_.Start(&renderer_, nullptr, WM_APP_LOADED, 3);
     MEMORYSTATUSEX ms{sizeof(ms)};
     if (GlobalMemoryStatusEx(&ms)) loader_.SetBudget(std::clamp<uint64_t>(ms.ullTotalPhys * 2 / 5, uint64_t(1) << 30, uint64_t(12) << 30));
@@ -451,6 +453,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     std::thread([this] {
         std::string err;
         const bool ok = renderer_.CreateDevice(err);
+        ReleaseXTransGpu();
         Log("device %s at %.1f ms (%s)", ok ? "ready" : "FAILED", MsSinceProcessStart(), ok ? renderer_.AdapterName().c_str() : err.c_str());
         if (!ok) deviceError_ = err;
         loader_.SetDeviceReady();

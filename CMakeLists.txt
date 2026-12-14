@@ -118,6 +118,24 @@ add_custom_command(
     DEPENDS "${SHADER_SRC}" ${SHADER_INCLUDES}
     COMMENT "Compiling HLSL shaders"
     VERBATIM)
+# The X-Trans develop's compute passes (codec/xtrans_gpu.cpp), one header each, for the core: the CLI develops with
+# them too.
+set(XTRANS_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/xtrans_cs.hlsl")
+set(XTRANS_SHADER_HEADERS)
+set(XTRANS_SHADER_COMMANDS)
+foreach(pass Scale Green Solitary RedBlue GreenBlock Derive Homogeneity Final)
+    string(TOLOWER "${pass}" lower)
+    list(APPEND XTRANS_SHADER_HEADERS "${SHADER_OUT}/xtrans_${lower}_cs.h")
+    list(APPEND XTRANS_SHADER_COMMANDS COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CS${pass} /Vn g_CS${pass}
+        /Fh "${SHADER_OUT}/xtrans_${lower}_cs.h" "${XTRANS_SHADER_SRC}")
+endforeach()
+add_custom_command(
+    OUTPUT ${XTRANS_SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    ${XTRANS_SHADER_COMMANDS}
+    DEPENDS "${XTRANS_SHADER_SRC}"
+    COMMENT "Compiling the X-Trans compute shaders"
+    VERBATIM)
 
 # ---------------------------------------------------------------- core (codecs, shared by the viewer and the CLI)
 add_library(deneb_core STATIC
@@ -144,6 +162,8 @@ add_library(deneb_core STATIC
     src/codec/avif.cpp
     src/codec/heif.cpp
     src/codec/raw.cpp
+    src/codec/xtrans_gpu.cpp
+    ${XTRANS_SHADER_HEADERS}
     src/codec/webp.cpp
     src/codec/exr.cpp
     src/codec/bayer.cpp
@@ -163,6 +183,7 @@ add_library(deneb_core STATIC
     src/thumb/thumbreg.cpp
 )
 target_include_directories(deneb_core PUBLIC src ${Stb_INCLUDE_DIR})
+target_include_directories(deneb_core PRIVATE "${SHADER_OUT}")
 target_compile_definitions(deneb_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     DENEB_VERSION="${PROJECT_VERSION}")
 target_compile_options(deneb_core PUBLIC /W3 /utf-8 /EHsc /MP /permissive- /Zc:__cplusplus /arch:AVX2 /Zi /O2 /Ob3 /GL)

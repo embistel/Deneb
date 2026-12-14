@@ -44,7 +44,7 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
     const std::wstring& nameHint, uint32_t page)
 {
     DecodeOptions opt;
-    opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;  // the GPU is the viewer's
+    opt.j2kPath = opt.jpegPath = opt.rawPath = CpuGpu::ForceCpu;  // the GPU is the viewer's
     if (page > 0) {  // a later page (the page row): decoded whole, so not one of gigapixels (up to 24 are asked at once)
         opt.page = page;
         opt.maxPixels = 100'000'000;

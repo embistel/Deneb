@@ -46,8 +46,21 @@ threads as `max-threads` allows, by a patch to LibRaw that gives the same values
 decoded a 50 MP phone DNG in 0.17 s, 1.9–2.2 s with its tiles unpacked one after another. A DNG that is one JPEG
 with restart markers (the Galaxy S23 Ultra's) is unpacked the same way, an interval between two markers to a
 thread: 0.45–0.52 s to decode where it took 1.4–1.7 s.
-Files with another sensor layout (Fujifilm X-Trans, Foveon, a 4-colour CFA, monochrome or LinearRaw DNG) are
-developed by LibRaw itself with AHD demosaicing. Explorer thumbnails extract the embedded thumbnail directly and
+Fujifilm's X-Trans files are demosaiced on the GPU, by Markesteijn's filter in one pass worked out as LibRaw works
+it out (the same values, but beside the lines where LibRaw's 512-pixel tiles meet): a 40 MP X-Trans file took
+1.4–1.6 s to open on a 32-thread PC with an RTX 3090, 3.7–4.6 s when LibRaw demosaiced it on those threads, its
+embedded preview shown meanwhile. Files with another sensor layout (Fujifilm's SuperCCD, Foveon, a 4-colour CFA,
+monochrome or LinearRaw DNG: a phone's, or a converter's already demosaiced), Canon's sRAW / mRAW (stored by the
+camera as YCbCr, smaller), Phase One's (a sensor calibrated per row and column), and X-Trans files without a
+Direct3D 11 GPU or with Config > GPU codec off (`deneb-cli --cpu`), are developed by LibRaw itself with AHD
+demosaicing (X-Trans: Markesteijn's, one pass), on as many CPU threads as `max-threads` allows. These and X-Trans
+files open as RGB (gray: monochrome), and `Ctrl+5` has no sites to show for them.
+When the file also holds the camera's own picture at half its size or more (the full-size JPEG of Sony's ARW,
+Canon's CR2, Nikon's NEF or Pentax's PEF, a smaller one in Fujifilm's RAF or OM System's ORF; in many DNGs the one
+the camera or the converter made; not in the CR3 files tried), that picture is the file's second page:
+the title reads `page 1/2` and the status bar's bar of pages has two blocks, `Ctrl+PageDown` shows it (as the camera made it: its picture style, lens
+corrections and crop), `Ctrl+PageUp` the RAW again. It is decoded when it is
+asked for, not read ahead. A smaller preview is no page: it stands in while the RAW opens, and makes the thumbnails. Explorer thumbnails extract the embedded thumbnail directly and
 fall back to a fast half-size 8-bit develop only when a file carries none. Saving writes PNG, TIFF or JPH (`Ctrl+S`
 never overwrites a RAW) and carries the camera EXIF into PNG.
 

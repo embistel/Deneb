@@ -498,12 +498,13 @@ void Loader::Worker()
             TakeXmp(xmpOf, data.data(), data.size(), file, name);
             TakeIcc(xmpOf, data.data(), data.size(), name, 0);
             const bool isJ2k = IsJpeg2000Data(data.data(), data.size());
-            // JPEG 2000 and JPEG on the CPU when GPU decoding is off, or while other programs keep the GPU busy and the CPU
-            // is less loaded. Set for every file: a name.jph.gz only turns out to be JPEG 2000 after inflating.
+            // JPEG 2000, JPEG and X-Trans RAW on the CPU when GPU decoding is off, or while other programs keep the GPU
+            // busy and the CPU is less loaded. Set for every file: a name.jph.gz only turns out to be JPEG 2000 after
+            // inflating.
             const bool gpuDecode = gpuDecode_;
             const gpuload::Reading load = gpuload::Current();
             const bool cpuRoute = !gpuDecode || gpuload::PreferCpu(load);
-            if (cpuRoute) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+            if (cpuRoute) opt.j2kPath = opt.jpegPath = opt.rawPath = CpuGpu::ForceCpu;
             opt.gpuWait = isCurrent;  // a read-ahead does not queue behind another file on the GPU: the CPU takes it
             opt.wantWhy = gpuDecode && nvj2k::GetState() != nvj2k::State::Unavailable;  // for the info panel
             if (isJ2k && !gpuDecode) Log("J2K route CPU: GPU decode off");

@@ -180,10 +180,12 @@ bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int q
     return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err); });
 }
 
-ImagePtr DecodeForBatch(const std::wstring& path, std::string& err)
+ImagePtr DecodeForBatch(const std::wstring& path, bool gpuRaw, std::string& err)
 {
     DecodeOptions opt;
-    opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;  // the GPU is the viewer's
+    opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;  // the GPU decoders are the viewer's
+    // An X-Trans RAW developed where the viewer develops it (the GPU unless the GPU codec is off): what Save writes.
+    if (!gpuRaw) opt.rawPath = CpuGpu::ForceCpu;
     opt.computeStats = false;
     return DecodeFile(path, err, opt);
 }
@@ -978,6 +980,7 @@ void App::StartBatch(BatchKind kind)
     }
     }
     if (xmpWriter_) xmpWriter_->Wait();  // what Deneb was writing, first
+    b->gpuRaw = settings_.gpuDecode;
     b->notify = hwnd_;
     Batch* job = b.get();
     batch_ = std::move(b);
@@ -1016,7 +1019,7 @@ void App::RunBatch(Batch& b)
             case BatchKind::Convert: {
                 const unsigned type = b.type;
                 if (TypeOfExt(ext) == type) { out = Outcome::Skipped; break; }
-                const ImagePtr img = DecodeForBatch(path, err);
+                const ImagePtr img = DecodeForBatch(path, b.gpuRaw, err);
                 if (!img) break;
                 const bool lossy = type == kBatchJpeg || type == kBatchWebp;
                 if (lossy && (img->type == PixelType::F32 || img->color.IsHdr())) { out = Outcome::Skipped; break; }
@@ -1045,7 +1048,7 @@ void App::RunBatch(Batch& b)
                 const std::string packet = ReadXmpPacket(path);
                 AdjustSet set;
                 if (packet.empty() || !xmp.Parse(packet) || !xmp.Adjustment(set) || set.Empty()) { out = Outcome::Skipped; break; }
-                const ImagePtr img = DecodeForBatch(path, err);
+                const ImagePtr img = DecodeForBatch(path, b.gpuRaw, err);
                 if (!img) break;
                 if (img->pageCount > 1 || img->animated) { out = Outcome::Skipped; break; }
                 const bool lossless = type == kBatchWebp && LosslessWebpImage(*img);
@@ -1060,7 +1063,7 @@ void App::RunBatch(Batch& b)
                 break;
             }
             case BatchKind::Resize: {
-                const ImagePtr img = DecodeForBatch(path, err);
+                const ImagePtr img = DecodeForBatch(path, b.gpuRaw, err);
                 if (!img) break;
                 BatchSize size;
                 std::wstring norm, why;

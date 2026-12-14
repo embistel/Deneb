@@ -12,6 +12,7 @@
 //
 // Every LibRaw call goes through its C API so /DELAYLOAD:raw_r.dll and the /MT static CRT boundary stay clean.
 #include "codec/codec.h"
+#include "codec/xtrans_gpu.h"
 #include "color.h"
 #include "util.h"
 
@@ -694,6 +695,277 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out)
     return true;
 }
 
+// The base X-Trans layout. Every X-Trans sensor so far has it at some phase (or transposed), and the steps on the GPU
+// rely on where its colours lie (which sites around a red or blue one are green, which of its own colour).
+bool IsXTransLayout(const char (&xt)[6][6])
+{
+    static const uint8_t base[6][6] = {{1, 1, 0, 1, 1, 2}, {1, 1, 2, 1, 1, 0}, {2, 0, 1, 0, 2, 1},
+                                       {1, 1, 2, 1, 1, 0}, {1, 1, 0, 1, 1, 2}, {0, 2, 1, 2, 0, 1}};
+    for (int t = 0; t < 2; ++t)
+        for (int dy = 0; dy < 6; ++dy)
+            for (int dx = 0; dx < 6; ++dx) {
+                bool same = true;
+                for (int r = 0; r < 6 && same; ++r)
+                    for (int c = 0; c < 6 && same; ++c)
+                        same = xt[r][c] == (t ? base[(c + dx) % 6][(r + dy) % 6] : base[(r + dy) % 6][(c + dx) % 6]);
+                if (same) return true;
+            }
+    return false;
+}
+
+// A Fujifilm X-Trans file developed on the GPU (codec/xtrans_gpu.cpp) as LibRaw develops it with Deneb's settings:
+// what dcraw_process works out first (adjust_bl, copy_bayer, adjust_maximum, scale_colors) and the colour
+// (convert_to_rgb) here, the demosaic (one pass of Markesteijn's) on the GPU, then LibRaw's tone curve (its
+// auto-brightness from every pixel) and the camera's orientation here. 1: done; 0: not for this path (LibRaw
+// develops the file); -1: cancelled.
+int TryDevelopXTrans(libraw_data_t* raw, const std::wstring& ext, const std::atomic<bool>* cancel, Image& out,
+                     std::string& err)
+{
+    const libraw_rawdata_t& rd = raw->rawdata;
+    const libraw_output_params_t& o = raw->params;
+    if (rd.iparams.filters != 9 || rd.iparams.colors != 3 || rd.iparams.is_foveon) return 0;
+    if (!rd.raw_image || rd.color3_image || rd.color4_image || rd.float_image || rd.float3_image || rd.float4_image)
+        return 0;
+    if (rd.ioparams.fuji_width || rd.ioparams.zero_is_bad || rd.ph1_cblack || rd.ph1_rblack) return 0;
+    if (rd.sizes.pixel_aspect < 0.995 || rd.sizes.pixel_aspect > 1.005) return 0;
+    // Deneb's settings (DecodeRaw); with any other, LibRaw.
+    if (o.user_black >= 0 || o.user_sat > 0 || o.user_mul[0] != 0.0f || o.use_auto_wb || !o.use_camera_wb ||
+        o.highlight || o.half_size || o.four_color_rgb || o.threshold > 0.0f || o.med_passes > 0 || o.green_matching ||
+        o.exp_correc > 0 || o.bad_pixels || o.dark_frame || o.camera_profile || o.output_color != 1 ||
+        o.no_interpolation || o.no_auto_scale || o.aber[0] != 1.0 || o.aber[2] != 1.0 || o.bright <= 0.0f ||
+        o.gamm[0] != 1.0 / 2.4 || o.gamm[1] != 12.92 || (~o.cropbox[2] && ~o.cropbox[3]))
+        return 0;
+    for (int i = 0; i < 4; ++i)
+        if (o.user_cblack[i] > -1000000) return 0;
+    const uint32_t w = rd.sizes.width, h = rd.sizes.height;
+    const uint32_t top = rd.sizes.top_margin, left = rd.sizes.left_margin;
+    const uint32_t pitchU16 = rd.sizes.raw_pitch / 2u;
+    if (w < 64 || h < 64 || w > 16384 || h > 16384 || rd.sizes.raw_pitch == 0 || (rd.sizes.raw_pitch & 1u) != 0)
+        return 0;
+    if (top + h > rd.sizes.raw_height || left + w > rd.sizes.raw_width || left + w > pitchU16) return 0;
+    if (!IsXTransLayout(rd.iparams.xtrans)) return 0;
+
+    const double t0 = NowMs();
+    XTransJob job;
+    job.width = w;
+    job.height = h;
+    job.rawRows = rd.raw_image + size_t(top) * pitchU16;
+    job.rawPitch = rd.sizes.raw_pitch;
+    job.rawLeft = left;
+    job.cancel = cancel;
+    for (int r = 0; r < 6; ++r)
+        for (int c = 0; c < 6; ++c) job.cfa[r][c] = uint8_t(rd.iparams.xtrans[r][c]);
+    auto fcol = [&](int row, int col) { return int(rd.iparams.xtrans[(row + 6) % 6][(col + 6) % 6]); };
+
+    // The hexagon of greens around each site (LibRaw's allhex) and the solitary green, as xtrans_interpolate maps them.
+    static const short orth[12] = {1, 0, 0, 1, -1, 0, 0, -1, 1, 0, 0, 1};
+    static const short patt[2][16] = {{0, 1, 0, -1, 2, 0, -1, 0, 1, 1, 1, -1, 0, 0, 0, 0},
+                                      {0, 1, 0, -2, 1, 0, -2, 0, 1, 1, -2, -2, 1, -1, -1, 1}};
+    bool hexSet[3][3][8] = {};
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            for (int ng = 0, d = 0; d < 10; d += 2) {
+                const int g = fcol(row, col) == 1 ? 1 : 0;
+                if (fcol(row + orth[d], col + orth[d + 2]) == 1) ng = 0;
+                else ++ng;
+                if (ng == 4) {
+                    job.sgRow = row;
+                    job.sgCol = col;
+                }
+                if (ng == g + 1)
+                    for (int c = 0; c < 8; ++c) {
+                        const int v = orth[d] * patt[g][c * 2] + orth[d + 1] * patt[g][c * 2 + 1];
+                        const int hh = orth[d + 2] * patt[g][c * 2] + orth[d + 3] * patt[g][c * 2 + 1];
+                        const int k = c ^ (g * 2 & d);
+                        job.hex[row][col][k][0] = int8_t(hh);
+                        job.hex[row][col][k][1] = int8_t(v);
+                        hexSet[row][col][k] = true;
+                    }
+            }
+    for (const auto& a : hexSet)
+        for (const auto& b : a)
+            for (bool set : b)
+                if (!set) return 0;
+
+    // Black: LibRaw's adjust_bl; copy_bayer then takes off each colour's, scale_colors the pattern's that is left.
+    unsigned cblack[LIBRAW_CBLACK_SIZE];
+    std::memcpy(cblack, rd.color.cblack, sizeof cblack);
+    unsigned black = rd.color.black;
+    if (cblack[4] == 1 && cblack[5] == 1) {  // ("Fuji RAF dng")
+        for (int c = 0; c < 4; ++c) cblack[c] += cblack[6];
+        cblack[4] = cblack[5] = 0;
+    }
+    int least = int(cblack[3]);
+    for (int c = 0; c < 3; ++c)
+        if (least > int(cblack[c])) least = int(cblack[c]);
+    for (int c = 0; c < 4; ++c) cblack[c] -= unsigned(least);
+    black += unsigned(least);
+    if (cblack[4] && cblack[5]) {
+        const unsigned n = cblack[4] * cblack[5];
+        if (n > LIBRAW_CBLACK_SIZE - 6) return 0;
+        least = int(cblack[6]);
+        for (unsigned i = 1; i < n; ++i)
+            if (least > int(cblack[6 + i])) least = int(cblack[6 + i]);
+        int nonzero = 0;
+        for (unsigned i = 0; i < n; ++i)
+            if ((cblack[6 + i] -= unsigned(least)) != 0) ++nonzero;
+        black += unsigned(least);
+        if (!nonzero) cblack[4] = cblack[5] = 0;
+    }
+    for (int c = 0; c < 4; ++c) cblack[c] += black;
+    job.hasPattern = cblack[4] && cblack[5];
+    if (job.hasPattern && (6 % cblack[4] || 6 % cblack[5])) return 0;  // a pattern that does not repeat every 6 sites
+    for (int r = 0; r < 6; ++r)
+        for (int c = 0; c < 6; ++c) {
+            job.black[r][c] = uint16_t(cblack[job.cfa[r][c]]);
+            if (job.hasPattern) job.pattern[r][c] = int32_t(cblack[6 + (r % cblack[4]) * cblack[5] + c % cblack[5]]);
+        }
+
+    // The white level less the black (raw2image_ex), or the brightest value when it is a little below (adjust_maximum).
+    if (rd.color.maximum <= black) return 0;
+    unsigned maximum = rd.color.maximum - black;
+    std::atomic<uint32_t> dataMax{0};
+    ParallelRange(h, 64, [&](size_t y0, size_t y1) {
+        uint32_t m = 0;
+        for (size_t y = y0; y < y1; ++y) {
+            const uint16_t* s = job.rawRows + y * pitchU16 + left;
+            const uint16_t* b = job.black[y % 6];
+            uint32_t x = 0;
+            for (; x + 6 <= w; x += 6)
+                for (uint32_t k = 0; k < 6; ++k)
+                    if (s[x + k] > b[k] && uint32_t(s[x + k] - b[k]) > m) m = s[x + k] - b[k];
+            for (; x < w; ++x)
+                if (s[x] > b[x % 6] && uint32_t(s[x] - b[x % 6]) > m) m = s[x] - b[x % 6];
+        }
+        uint32_t cur = dataMax.load(std::memory_order_relaxed);
+        while (m > cur && !dataMax.compare_exchange_weak(cur, m, std::memory_order_relaxed)) {}
+    });
+    const uint16_t dmax = uint16_t(dataMax.load());
+    if (!dmax) return 0;  // (LibRaw takes the black off again)
+    const unsigned whiteLevel = maximum;
+    libraw_decoder_info_t di{};
+    libraw_get_decoder_info(raw, &di);
+    if (!(di.decoder_flags & LIBRAW_DECODER_FIXEDMAXC) && o.adjust_maximum_thr >= 0.00001f) {
+        const float thr = o.adjust_maximum_thr > 0.99999f ? LIBRAW_DEFAULT_ADJUST_MAXIMUM_THRESHOLD : o.adjust_maximum_thr;
+        if (dmax < maximum && float(dmax) > float(maximum) * thr) maximum = dmax;
+    }
+
+    // White balance (scale_colors with the camera's): the 8x8 white table read with Bayer colours as LibRaw does
+    // (filters 9 has no fourth), so in practice the camera's multipliers.
+    if (!(rd.color.cam_mul[0] > 0.00001f)) return 0;  // none in the file: LibRaw's grey-box average
+    float preMul[4] = {rd.color.pre_mul[0], rd.color.pre_mul[1], rd.color.pre_mul[2], rd.color.pre_mul[3]};
+    {
+        unsigned sum[8] = {};
+        for (int row = 0; row < 8; ++row)
+            for (int col = 0; col < 8; ++col) {
+                const int c = LibRawFc(rd.iparams.filters, row, col);
+                const int val = int(rd.color.white[row][col]);  // (cblack is 0 by then)
+                if (val > 0) sum[c] += unsigned(val);
+                ++sum[c + 4];
+            }
+        if (rd.color.as_shot_wb_applied) {
+            preMul[0] = preMul[1] = preMul[2] = preMul[3] = 1.0f;
+        } else if (sum[0] && sum[1] && sum[2] && sum[3]) {
+            for (int c = 0; c < 4; ++c) preMul[c] = float(sum[c + 4]) / float(sum[c]);
+        } else if (rd.color.cam_mul[0] > 0.00001f && rd.color.cam_mul[2] > 0.00001f) {
+            for (int c = 0; c < 4; ++c) preMul[c] = rd.color.cam_mul[c];
+        }
+    }
+    if (preMul[1] == 0.0f) preMul[1] = 1.0f;
+    if (preMul[3] == 0.0f) preMul[3] = preMul[1];
+    double dmin = std::numeric_limits<double>::max();
+    for (int c = 0; c < 4; ++c)
+        if (dmin > preMul[c]) dmin = preMul[c];
+    for (int c = 0; c < 4; ++c)
+        job.scale[c] = dmin > 0.00001 && maximum > 0 ? preMul[c] / float(dmin) * 65535.f / float(maximum) : 1.0f;
+
+    // Colour: camera RGB -> linear sRGB (convert_to_rgb's out_cam), and -> XYZ for the demosaic's CIELab (cielab).
+    static const double xyzRgb[3][3] = {{0.4124564, 0.3575761, 0.1804375},
+                                        {0.2126729, 0.7151522, 0.0721750},
+                                        {0.0193339, 0.1191920, 0.9503041}};
+    static const float d65[3] = {0.95047f, 1.0f, 1.08883f};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            job.rgbCam[i][j] = rd.ioparams.raw_color ? (i == j ? 1.0f : 0.0f) : rd.color.rgb_cam[i][j];
+            float acc = 0.0f;
+            for (int k = 0; k < 3; ++k) acc += float(xyzRgb[i][k] * rd.color.rgb_cam[k][j] / d65[i]);
+            job.xyzCam[i][j] = acc;
+        }
+
+    const double t1 = NowMs();
+    if (!DevelopXTransGpu(job, out, err)) {
+        if (err == "cancelled") return -1;
+        Log("raw: X-Trans not developed on the GPU: %s", err.c_str());
+        err.clear();
+        out = Image();
+        return 0;
+    }
+    const double t2 = NowMs();
+
+    // LibRaw's auto-brightness: the white point below which 99% of every pixel's values of each colour lie.
+    constexpr size_t kBins = 3u * 8192u;
+    const size_t bands = std::clamp<size_t>(h / 32u, 1u, MaxThreads());
+    const size_t bandRows = (h + bands - 1) / bands;
+    std::unique_ptr<uint32_t[]> bandHist(new uint32_t[bands * kBins]);
+    ParallelFor(bands, [&](size_t band) {
+        uint32_t* local = bandHist.get() + band * kBins;
+        std::memset(local, 0, kBins * sizeof(uint32_t));
+        const size_t y1 = std::min<size_t>(h, (band + 1) * bandRows);
+        for (size_t y = band * bandRows; y < y1; ++y) {
+            const auto* px = reinterpret_cast<const uint16_t*>(out.Row(uint32_t(y)));
+            for (uint32_t x = 0; x < w; ++x, px += 4) {
+                ++local[px[0] >> 3];
+                ++local[8192u + (px[1] >> 3)];
+                ++local[16384u + (px[2] >> 3)];
+            }
+        }
+    });
+    std::vector<uint32_t> hist(kBins);
+    ParallelRange(kBins, 2048, [&](size_t b0, size_t b1) {
+        for (size_t band = 0; band < bands; ++band) {
+            const uint32_t* part = bandHist.get() + band * kBins;
+            for (size_t b = b0; b < b1; ++b) hist[b] += part[b];
+        }
+    });
+    const int perc = int(float(int(w) * int(h)) * o.auto_bright_thr);
+    int tWhite = 0x2000;
+    if (!((o.highlight & ~2) || o.no_auto_bright)) {
+        tWhite = 0;
+        for (int c = 0; c < 3; ++c) {
+            int total = 0, val = 0x2000;
+            while (--val > 32)
+                if ((total += int(hist[size_t(c) * 8192u + size_t(val)])) > perc) break;
+            if (tWhite < val) tWhite = val;
+        }
+    }
+    const auto tone = BuildLibRawSrgbCurve(int(float(tWhite << 3) / o.bright));
+    const uint16_t* lut = tone->data();
+    ParallelRange(h, 32, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            auto* px = reinterpret_cast<uint16_t*>(out.Row(uint32_t(y)));
+            for (uint32_t x = 0; x < w; ++x, px += 4) {
+                px[0] = lut[px[0]];
+                px[1] = lut[px[1]];
+                px[2] = lut[px[2]];
+            }
+        }
+    });
+    const int exifOrient = FlipToExif(rd.sizes.flip);
+    if (exifOrient != 1) ApplyOrientation(out, exifOrient);
+    if (LogEnabled())
+        Log("raw: X-Trans: %.0f ms to the GPU, %.0f ms there, %.0f ms tone and orientation (white point %d; black %u%s, "
+            "maximum %u%s)", t1 - t0, t2 - t1, NowMs() - t2, tWhite, black, job.hasPattern ? " and a 6x6 pattern" : "",
+            maximum, maximum != whiteLevel ? " (the brightest value)" : "");
+
+    out.color.primaries = ColorInfo::kBT709;  // (as DevelopRaw)
+    out.color.transfer = ColorInfo::kSrgb;
+    out.color.fullRange = true;
+    out.format = RawFormatLabel(ext, raw);
+    out.decoder = "LibRaw (GPU X-Trans)";
+    out.details = RawDetails(raw, 3);
+    return 1;
+}
+
 bool SupportedThumbFormat(enum LibRaw_internal_thumbnail_formats f)
 {
     switch (f) {
@@ -806,7 +1078,10 @@ bool DevelopRaw(libraw_data_t* raw, bool fastThumb, bool alreadyUnpacked, const 
     raw->params.gamm[1] = 12.92;
     raw->params.use_camera_wb = 1;
     raw->params.use_camera_matrix = 1;
-    raw->params.user_qual = fastThumb ? 0 : 3;  // fast linear for fallback thumbs, AHD for non-Bayer full view
+    // Fast linear for fallback thumbs, AHD for a non-Bayer full view; X-Trans one pass of Markesteijn's demosaic
+    // (darktable's default), not three: on one thread a 40 MP X-T5 file opened in 41.5 s with three, 19.8 s with
+    // one, and the picture differs little (a mean of 0.16 in 8 bits at 200%).
+    raw->params.user_qual = fastThumb ? 0 : raw->idata.filters == 9 ? 2 : 3;  // 2: LibRaw's X-Trans 1 pass (1 is VNG)
     raw->params.half_size = fastThumb ? 1 : 0;
     raw->params.user_flip = -1;             // apply camera orientation automatically
 
@@ -1028,13 +1303,21 @@ bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image&
         out.pageCount = pages;
         return true;
     }
+    const bool xtransGpu = g.r->idata.filters == 9 && opt.rawPath != CpuGpu::ForceCpu;
+    if (xtransGpu) PrepareXTransGpu();
     rc = libraw_unpack(g.r);
     if (rc != LIBRAW_SUCCESS) {
         err = rc == LIBRAW_CANCELLED_BY_CALLBACK ? "cancelled" : std::string("LibRaw: ") + libraw_strerror(rc);
         return false;
     }
-    if (TryUnpackFastBayer(g.r, ext, out)) return true;
-    return DevelopRaw(g.r, false, true, ext, out, err);
+    if (!TryUnpackFastBayer(g.r, ext, out)) {
+        const int xtrans = xtransGpu ? TryDevelopXTrans(g.r, ext, opt.cancel, out, err) : 0;
+        if (xtrans < 0) return false;
+        if (xtrans == 0 && !DevelopRaw(g.r, false, true, ext, out, err)) return false;
+    }
+    out.page = 0;
+    out.pageCount = pages;
+    return true;
 }
 
 bool DecodeRawPreview(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err)

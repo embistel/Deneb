@@ -606,6 +606,7 @@ private:
         std::wstring size;                  // Resize: as typed
         ResizeFit fit = ResizeFit::Crop;
         AdjustSet set;                      // QuickColor's
+        bool gpuRaw = true;                 // X-Trans RAW on the GPU (Config > GPU codec)
     };
     std::unique_ptr<Batch> batch_;
     bool closeAfterBatch_ = false;
