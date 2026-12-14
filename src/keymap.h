@@ -20,7 +20,7 @@ struct KeyCommand {
     // section, the keys written there move here, and that line goes.
     std::wstring wasSection = {}, wasItem = {};
     // The defaults of an earlier version: an item that still holds exactly these (never changed by its user) takes
-    // the new defaults once. "F1, H, Slash" -> "F1, Slash" frees H.
+    // the new defaults once. "F1, H, Slash" -> "F1, Slash" frees H. Several earlier ones: "|" between them.
     std::wstring wasDefaults = {};
 };
 

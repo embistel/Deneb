@@ -41,10 +41,15 @@ bool SniffGzip(const uint8_t* d, size_t n, std::vector<uint8_t>& head, std::stri
 }
 
 ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, std::string& err,
-    const std::wstring& nameHint)
+    const std::wstring& nameHint, uint32_t page)
 {
     DecodeOptions opt;
     opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;  // the GPU is the viewer's
+    if (page > 0) {  // a later page (the page row): decoded whole, so not one of gigapixels (up to 24 are asked at once)
+        opt.page = page;
+        opt.maxPixels = 100'000'000;
+        return DecodeMemory(data, size, nameHint, err, opt);
+    }
     const FileFormat f = DetectFormat(data, size, ExtensionOf(nameHint));
     if (f == FileFormat::GZIP) {
         // name.tga.gz -> name.tga: the inner name for formats recognised by extension only.

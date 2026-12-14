@@ -18,6 +18,18 @@ namespace deneb {
 // The radius of the hexagon (J) and of the hue ring (U) in a control square: room around them for their letters.
 inline float WheelRadius(const RECT& square, float scale) { return float(square.right - square.left) * 0.5f - 18.0f * scale; }
 
+// The channel the view shows, as the status bar's first item (Hud::StatusBar): none (a gray image in colour), the
+// colour view, one channel alone, a camera RAW's mosaic as its sites (CFA).
+enum class ShownChannel { None, Colour, R, G, B, A, Cfa, Sites };  // Cfa: Ctrl+5, Sites: Ctrl+6 (grey)
+
+// Where the view is in a file of several pages or frames (a multi-page TIFF, a RAW and the camera's picture, an
+// animation; a stack of slices later), as a bar after the channel icon (Hud::StatusBar). count 0: not counted yet
+// (an animation before its end has been decoded).
+struct StatusStrip {
+    bool show = false;
+    uint32_t index = 0, count = 0;
+};
+
 class Hud {
 public:
     bool Init(Renderer& r, float dpiScale);
@@ -26,7 +38,13 @@ public:
     bool Begin();
     void End();
 
-    void StatusBar(const std::wstring& left, const std::wstring& right);
+    // channel: drawn first, a small icon in white: a tile with a dark "RGB" (colour) or "R" "G" "B" "A" (one channel
+    // alone), or a 2x2 quad of sites (CFA); the left text follows it.
+    // strip: after the icon, a bar the length of eight blocks: two to four pages a numbered block each, five to eight
+    // a block each with only the current one numbered, more a tick each (as many as fit) either side of the current
+    // one's numbered block, placed where it lies in the file, and the count after the bar. The current one is lit.
+    void StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel = ShownChannel::None,
+        const StatusStrip& strip = {});
     float StatusBarHeight() const { return 26.0f * scale_; }
     // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn. A line holding only
     // kPanelRule is drawn as a thin rule across the box (a section break).
@@ -232,6 +250,9 @@ private:
     ComPtr<IDWriteFactory> dwrite_;
     ComPtr<IDWriteTextFormat> ui_, mono_, big_;
     ComPtr<IDWriteTextFormat> uiTrim_;  // ui_, a line too long for its box ending in "..."
+    ComPtr<IDWriteTextFormat> badge_;   // the status bar's channel icon: small, bold
+    float ChannelIcon(ShownChannel c, float x, float midY);  // drawn at x, centred on midY; its width
+    float PageStrip(const StatusStrip& s, float x, float midY);  // the same, for the pages or frames
     ComPtr<IDWriteInlineObject> ellipsis_;
     ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
     ComPtr<ID2D1StrokeStyle> dash_;

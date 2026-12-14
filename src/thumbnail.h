@@ -13,8 +13,9 @@ namespace deneb {
 // 2x2 into colour instead of debayered. CPU only.
 // nameHint (file name or path, may be empty) only matters for formats without a signature (TGA, raw J2K
 // codestreams by extension); content detection always comes first. name.tga.gz hints .tga for the inside.
+// page: one after the first of a multi-page file (a TIFF's, a camera RAW's picture), decoded whole and scaled.
 ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, std::string& err,
-    const std::wstring& nameHint = {});
+    const std::wstring& nameHint = {}, uint32_t page = 0);
 
 // Area-averaged downscale to fit thumbSize, mapped to 8-bit (full bit depth; float min..max); astronomy data (FITS)
 // in the auto stretch, as the viewer opens it (stretch.h: its statistics measured here, its min / max filled when

@@ -158,7 +158,13 @@ void Keymap::Load(std::vector<KeyCommand> commands)
             WritePrivateProfileStringW(c.section.c_str(), name.c_str(), keys.c_str(), path.c_str());
         } else {
             keys = buf;
-            if (!c.wasDefaults.empty() && keys == c.wasDefaults) {
+            bool old = false;
+            for (size_t at = 0; !old && at <= c.wasDefaults.size() && !c.wasDefaults.empty();) {
+                const size_t bar = std::min(c.wasDefaults.find(L'|', at), c.wasDefaults.size());
+                old = keys == c.wasDefaults.substr(at, bar - at);
+                at = bar + 1;
+            }
+            if (old) {
                 keys = c.defaults;
                 WritePrivateProfileStringW(c.section.c_str(), name.c_str(), keys.c_str(), path.c_str());
             }

@@ -13,6 +13,8 @@
 
 namespace deneb {
 
+struct Thumb;
+
 struct AnimFrame {
     ImagePtr image;
     double delayMs = 0;
@@ -40,6 +42,11 @@ public:
     void WantNotify();                   // post the message as soon as a frame is ready
     bool FirstDelay(double& ms) const;   // display time of the still frame, once the thread knows it
     uint32_t FrameCount() const;         // 0 until known
+    // Thumbnails of the frames, for the window's row of frames: px 0 none; else each frame decoded (or taken from the
+    // frame cache) gets one of px, and while the thread has nothing else to do the cached frames nearest focus. The
+    // file is never decoded again for them: a frame not decoded yet has none.
+    void WantThumbs(uint32_t px, uint32_t focus);
+    std::shared_ptr<const Thumb> FrameThumb(uint32_t frame) const;
     uint32_t Loops() const;
     bool Ended() const;                  // the thread stopped (single frame or an error)
     std::string Error() const;

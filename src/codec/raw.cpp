@@ -728,6 +728,19 @@ int PickBestThumbIndex(const libraw_data_t* raw)
     return best;
 }
 
+// The camera's own picture in the file, the RAW's second page: the largest embedded image when it is at least half
+// the RAW's size each way (a full-size JPEG in Sony's ARW, Canon's CR2, Nikon's NEF; a smaller one in Fujifilm's
+// RAF), whose picture style, lens corrections and crop the camera made (or a converter: a DNG's). A smaller one (a 1616 x 1080 preview) is no page: it stands in while the RAW
+// develops (DecodeRawPreview) and makes the thumbnails. Its thumbs_list index, or -1.
+int CameraPictureIndex(const libraw_data_t* raw)
+{
+    const int best = PickBestThumbIndex(raw);
+    if (best < 0) return -1;
+    const libraw_thumbnail_item_t& t = raw->thumbs_list.thumblist[best];
+    const uint64_t rawArea = uint64_t(raw->sizes.width) * raw->sizes.height;
+    return rawArea && uint64_t(t.twidth) * t.theight * 4 >= rawArea ? best : -1;
+}
+
 // Extracts and decodes the largest embedded thumbnail from an already-opened LibRaw handle.
 bool UnpackAndDecodeThumb(libraw_data_t* raw, Image& out, bool& needsFlipCheck, std::string& err)
 {
@@ -998,6 +1011,22 @@ bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image&
     if (rc != LIBRAW_SUCCESS) {
         err = std::string("LibRaw: ") + libraw_strerror(rc);
         return false;
+    }
+    const uint32_t pages = CameraPictureIndex(g.r) >= 0 ? 2 : 0;  // (0: one page, as Image::pageCount has it)
+    if (opt.page > 0) {
+        if (opt.page >= pages) { err = "RAW: no such page"; return false; }
+        bool needsFlipCheck = false;
+        if (!UnpackAndDecodeThumb(g.r, out, needsFlipCheck, err)) return false;
+        libraw_adjust_sizes_info_only(g.r);
+        const uint32_t fullW = g.r->sizes.iwidth, fullH = g.r->sizes.iheight;
+        // (as DecodeRawPreview: a camera that keeps the rotation only in its own tags)
+        if (needsFlipCheck && (g.r->sizes.flip & 4) && fullW && fullH && ((fullW > fullH) != (out.width > out.height)))
+            ApplyOrientation(out, FlipToExif(g.r->sizes.flip));
+        out.format = RawFormatLabel(ext, g.r) + ", embedded " + (out.format.empty() ? std::string("picture") : out.format);
+        out.details = RawDetails(g.r, out.srcChannels);
+        out.page = opt.page;
+        out.pageCount = pages;
+        return true;
     }
     rc = libraw_unpack(g.r);
     if (rc != LIBRAW_SUCCESS) {

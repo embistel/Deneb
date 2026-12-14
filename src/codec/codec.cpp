@@ -112,6 +112,11 @@ bool IsGpuDecodeName(const std::wstring& name)
     return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif";
 }
 
+bool IsRawFileName(const std::wstring& name)
+{
+    return IsRawExtension(ExtensionOf(name));
+}
+
 bool IsSupportedFileName(const std::wstring& name)
 {
     std::wstring ext = ExtensionOf(name);
@@ -239,7 +244,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     case FileFormat::JPEGLS: tryDecoder(DecodeJpegLS); break;
     case FileFormat::BMP: tryDecoder(DecodeBmp); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::TIFF:
-        ok = DecodeTiffPage(data, size, opt.page, *img, e);
+        ok = DecodeTiffPage(data, size, opt.page, *img, e, opt.maxPixels);
         if (!opt.page) tryDecoder(DecodeWic);  // WIC would show the first page of a later one
         break;
     case FileFormat::WEBP: tryDecoder(DecodeWebp); tryDecoder(DecodeWic); break;
@@ -255,7 +260,8 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     case FileFormat::FITS: ok = DecodeFits(data, size, opt.page, opt.bayer, *img, e); break;
     case FileFormat::RAW:
         ok = DecodeRaw(data, size, ext, *img, e, opt);
-        if (!ok && !(opt.cancel && opt.cancel->load(std::memory_order_relaxed))) tryDecoder(DecodeWic);
+        // (not for the camera's picture, page 2: WIC would give the RAW again)
+        if (!ok && !opt.page && !(opt.cancel && opt.cancel->load(std::memory_order_relaxed))) tryDecoder(DecodeWic);
         break;
     case FileFormat::GZIP: case FileFormat::ZSTD: {
         Buffer inner;

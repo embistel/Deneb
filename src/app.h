@@ -76,6 +76,7 @@ struct ShotOptions {
     bool saveXmp = false;      // --save-xmp: the --save-as with the colour adjustment kept in its XMP, as Save as offers
     bool saveTag = false;      // --save-tag: ... and the turn (--orient) in its orientation tag
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
+    bool pageRow = false;      // --page-row: the row of pages (or frames) up, its thumbnails made
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno|helix: View > Colour map
     bool colorBar = false;     // --color-bar: View > Colour map > Display colour map
@@ -426,8 +427,9 @@ private:
     void SetPointTags(bool on);  // View > Show point tags
     // View > Lock levels (Shift+A): on, the window and stretch on screen are kept for the images after this one.
     void SetLevelsLock(bool on);
-    // View > Debayer (Shift+B) and View > Bayer pattern (Ctrl+Shift+B the next): for the session, every Bayer frame.
-    void SetBayer(bool on, int pattern);
+    // View > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
+    // grey frame given one is shown as its sites (Ctrl+5).
+    void SetBayer(int pattern);
     int BayerOption() const { return bayerOn_ ? bayerPattern_ : -1; }
     void CaptureLevelsLock();
     void Remember(const wchar_t* key);
@@ -437,6 +439,9 @@ private:
     void ShowAbout();
 
     std::wstring StatusLeft() const;
+    ShownChannel StatusChannel() const;  // the status bar's channel icon
+    StatusStrip StatusPages() const;     // and its bar of pages or frames
+    bool CfaShown() const;  // a Bayer mosaic's sites on screen (Ctrl+5 / 6, from 100% up: the renderer's own test)
     std::wstring StatusRight() const;
     std::wstring InfoText() const;
     float DpiScale() const;
@@ -532,6 +537,49 @@ private:
     bool InBrowseList(int x, int y) const;
     void StepBrowse();                     // the list's motion, once a frame (another frame while it moves)
     void DrawBrowse();
+
+    // ------------------------------------------------------------------------------------------ the row of pages (pagerow.cpp)
+    // A step through a multi-page file's pages or an animation's frames (. / , Ctrl+PageDown / PageUp, Ctrl+Home /
+    // End) brings their thumbnails in along the bottom of the window: the one on screen in the middle, larger, the
+    // others left and right of it in order, each step gliding the row on. It goes 1.5 s after the last step, or with
+    // Esc; a click on one shows it. A page's thumbnail is made when it comes near (pageThumbs_: a dozen either side,
+    // never the whole file); a frame's by the player as it decodes it (the file is not decoded again for them).
+    static constexpr UINT kMsgPageThumbs = WM_APP + 11;  // pageThumbs_: thumbnails ready
+    static constexpr UINT_PTR kTimerPageRow = 6;         // the last step 1.5 s ago: the row goes
+    struct PageRow {
+        bool on = false;
+        float appear = 0;        // 0..1: it comes in and goes out
+        double view = 0, vel = 0;  // where it is drawn, in pages (a spring takes it to the one on screen)
+        double frameAt = 0, period = 1000.0 / 60;
+        bool moving = false;
+        uint32_t framePx = 0, frameFocus = 0;  // what the player was last asked for (WantThumbs)
+    } pageRow_;
+    ThumbCache pageThumbs_;
+    std::vector<std::wstring> pageThumbList_;  // the pages as pageThumbs_ was last given them
+    uint32_t pageThumbPx_ = 0;
+    bool pageThumbsStarted_ = false;
+    struct PageRowLayout {
+        float cx = 0, cy = 0;                // the middle one's centre
+        float cell = 0, cellMid = 0;         // a thumbnail's square, and the middle one's
+        float gap = 0, gapMid = 0;           // between two, and either side of the middle one
+        double pos = 0;                      // where it is drawn (the one on screen in the middle when still)
+        int count = 0, first = 0, last = -1; // the pages or frames, and those laid out
+    };
+    bool RowFrames() const;                // the row is an animation's frames (else a file's pages)
+    uint32_t RowCount() const;             // its pages or frames (an animation's not counted yet: those so far)
+    uint32_t RowCurrent() const;
+    uint32_t RowThumbPx() const;
+    void PageRowShow();                    // a step: the row comes (or stays), its time again
+    void PageRowHide();
+    void OnPageThumbs();
+    PageRowLayout LayOutPageRow() const;
+    D2D1_RECT_F PageRowCell(const PageRowLayout& l, int i, float* focus) const;
+    int PageRowAt(int x, int y) const;     // the page or frame under (x, y), -1 none
+    void PageRowGo(int i);
+    void SyncPageThumbs();
+    bool PageRowThumbsReady();             // those shown have their thumbnails (or none can be made)
+    void StepPageRow();
+    void DrawPageRow();
     // Batch jobs on the folder's images (Alt+Space > Batch), on a thread of their own; a bar above the status bar
     // says how far they are. Esc (the list closed) or Batch > Cancel stops one after the file it is on.
     enum class BatchKind { Convert, Bake, Resize, QuickColor };
@@ -652,7 +700,7 @@ private:
         bool gray = false;
         bool stretch = false;  // set in the auto stretch (for the status bar)
     } lock_;
-    bool bayerOn_ = true;  // Bayer frames debayered (else shown raw, one channel)
+    bool bayerOn_ = true;  // Bayer frames debayered (else shown raw, one channel: only --bayer off, a shot's)
     int bayerPattern_ = 0;  // 0 the file's pattern, 1..4 that one (BayerName) in its place
     bool lockApplied_ = false;  // the image shown is drawn with the lock (on, and of its kind)
     bool sizing_ = false;  // live resize by dragging the frame: the status bar is not drawn (a stale copy would show)

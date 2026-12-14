@@ -107,9 +107,11 @@ struct ViewState {
     double zoom = 1;                  // screen px per image px
     int orientation = 1;
     uint32_t channelMode = 0;         // 0 composite, 1..4 = R, G, B, A isolated
-    // Ctrl+5, with channelMode 0: a camera RAW's mosaic, where it is drawn at its own resolution (50% and up), as its
-    // sites, each in its filter's colour and not demosaiced (raw.hlsl RawSite). Of any other image: nothing.
-    bool cfa = false;
+    // With channelMode 0, a Bayer mosaic (Image::BayerSites: a camera RAW, a FITS frame with BAYERPAT) from 100% up
+    // as its sites, not demosaiced: 1 (Ctrl+5) each in its filter's colour (raw.hlsl RawSite, image.hlsl
+    // FrameSite), 2 (Ctrl+6) each in grey, its own value (a RAW's before the white balance), all through one
+    // window. Below 100% the colour image (sites sampled there alias). Of any other image: nothing.
+    uint32_t cfa = 0;
     uint32_t colorMap = 0;            // false colour of a gray image or one channel: ColorMap (colormap.h), 0 none
     // Clipping warning (the marks on View > Colour map > Display colour map's bar), of what the colour map applies to:
     // a pixel at or above clipHi / at or below clipLo (native units) is painted ClipColor (colormap.h).
@@ -176,7 +178,8 @@ public:
     // Main thread only: replaces the pixels of a dynamic GpuImage with an image of the same size and format.
     bool UpdateImage(GpuImage& gpu, const Image& img);
 
-    TextLayout ComputeTextLayout(const Image& img, uint32_t channelMode, double zoom) const;
+    // cfa: a camera RAW's sites (Ctrl+5), one value each: one row of five digits in the site's colour.
+    TextLayout ComputeTextLayout(const Image& img, uint32_t channelMode, double zoom, bool cfa = false) const;
 
     // The display takes one frame a refresh, and a frame is drawn only once it can take another: FrameWaitHandle is
     // signalled then (the swap chain's frame latency waitable object). Drawn earlier, a frame would only wait in a

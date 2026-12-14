@@ -435,7 +435,7 @@ std::string BayerFrame(const Hdu& h, const std::string& rows, int bayer, Image& 
     }
     img.cfa = shown;
     std::string det = filed + why;
-    if (bayer < 0) return det + ", not debayered (Shift+B)";
+    if (bayer < 0) return det + ", not debayered";
     if (!Debayer(img, shown)) return det + ", too small to debayer";
     img.debayered = true;
     return det + ", debayered (bilinear)";

@@ -23,6 +23,7 @@ struct DecodeOptions {
     CpuGpu jpegPath = CpuGpu::Auto;          // JPEG: nvJPEG (when CUDA is up and it fits) vs libjpeg-turbo's strips
     bool gpuWait = true;                     // a GPU decoder busy with another file is waited for a moment (false: not)
     bool wantWhy = false;                    // a JPEG sent to the CPU: Image::decoderWhy from its headers all the same
+    uint64_t maxPixels = 0;                  // > 0: a TIFF page of more pixels is not decoded (page thumbnails)
 };
 
 enum class FileFormat : uint8_t {
@@ -47,6 +48,8 @@ bool IsRawData(const uint8_t* data, size_t size, const std::wstring& nameHint);
 
 // True when the file name has an extension Deneb opens (including name.ext.gz / name.ext.zst).
 bool IsSupportedFileName(const std::wstring& name);
+// A camera RAW's extension (.cr2, .nef, .arw, .dng, ...).
+bool IsRawFileName(const std::wstring& name);
 // Extensions Deneb offers in shell registration / file dialogs.
 const wchar_t* const* SupportedExtensions();
 // True for JPEG 2000 family extensions (used to warm up the GPU decoder early).
@@ -77,8 +80,9 @@ bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, I
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
-// One page (IFD) of a multi-page TIFF, 0-based; sets out.page and out.pageCount.
-bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err);
+// One page (IFD) of a multi-page TIFF, 0-based; sets out.page and out.pageCount. maxPixels > 0: a page of more
+// pixels is not decoded (err says so).
+bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels = 0);
 // libjxl's working memory is recycled between JPEG XL decodes and thumbnails (BlockCache in jxl.cpp).
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);
 // Thumbnail-sized decode (longest side thumbSize, sampled like MakeThumbnailBGRA) without a full-size

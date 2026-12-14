@@ -1,5 +1,8 @@
 #include "player.h"
 
+#include "browsethumbs.h"
+#include "thumbnail.h"
+
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
@@ -106,6 +109,9 @@ struct Player::State {
     PixelType stillType = PixelType::U8;
     uint32_t stillBits = 8;
     uint64_t stillPixels = 0;  // canvas size: sizes the decoder's thread pool
+    uint32_t thumbPx = 0, thumbFocus = 0;              // WantThumbs (px 0: none, as when the row is not up)
+    std::vector<std::shared_ptr<const Thumb>> thumbs;  // by frame
+    std::vector<uint8_t> thumbFailed;                  // by frame: no thumbnail came of it (not tried again)
 
     void Post() const
     {
@@ -202,6 +208,28 @@ bool Player::FirstDelay(double& ms) const
     std::lock_guard lk(s_->m);
     ms = s_->firstDelay;
     return ms >= 0;
+}
+
+void Player::WantThumbs(uint32_t px, uint32_t focus)
+{
+    if (!s_) return;
+    {
+        std::lock_guard lk(s_->m);
+        if (px != s_->thumbPx) {
+            s_->thumbs.clear();
+            s_->thumbFailed.clear();
+        }
+        s_->thumbPx = px;
+        s_->thumbFocus = focus;
+    }
+    s_->cv.notify_all();
+}
+
+std::shared_ptr<const Thumb> Player::FrameThumb(uint32_t frame) const
+{
+    if (!s_) return nullptr;
+    std::lock_guard lk(s_->m);
+    return frame < s_->thumbs.size() ? s_->thumbs[frame] : nullptr;
 }
 
 uint32_t Player::FrameCount() const
@@ -320,19 +348,70 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
         return fresh ? fresh->Take() : std::make_shared<Image>();
     };
 
+    // A frame's thumbnail (WantThumbs), when it has none yet. Only read: the frame may be on screen already.
+    auto thumbFor = [&](const ImagePtr& img, uint32_t index) {
+        uint32_t px = 0;
+        {
+            std::lock_guard lk(s->m);
+            px = s->thumbPx;
+            if (!px || !img || (index < s->thumbs.size() && s->thumbs[index])) return;
+        }
+        auto t = std::make_shared<Thumb>();
+        bool alpha = false;
+        try {
+            MakeThumbnailBGRA(*img, px, t->bgra, t->width, t->height, alpha);
+        } catch (...) {
+            t->width = 0;
+        }
+        const bool made = t->width && t->height;
+        if (made) t->serial = NewThumbSerial();
+        std::lock_guard lk(s->m);
+        if (px != s->thumbPx) return;
+        if (!made) {
+            if (s->thumbFailed.size() <= index) s->thumbFailed.resize(size_t(index) + 1);
+            s->thumbFailed[index] = 1;
+            return;
+        }
+        if (s->thumbs.size() <= index) s->thumbs.resize(size_t(index) + 1);
+        s->thumbs[index] = std::move(t);
+    };
+    // Under s->m: a cached frame near the focus with no thumbnail yet, -1 none.
+    auto idleThumb = [&]() -> int64_t {
+        if (!s->thumbPx || cache.empty()) return -1;
+        const int64_t n = int64_t(cache.size()), f = std::min<int64_t>(s->thumbFocus, n - 1);
+        for (int64_t d = 0; d <= 64; ++d)
+            for (const int64_t j : {f + d, f - d})
+                if (j >= 0 && j < n && (size_t(j) >= s->thumbs.size() || !s->thumbs[size_t(j)]) &&
+                    (size_t(j) >= s->thumbFailed.size() || !s->thumbFailed[size_t(j)]))
+                    return j;
+        return -1;
+    };
+
     bool firstPass = true;  // frame 0 is the still image already on screen: not queued the first time
     uint32_t next = 0;      // frame to deliver next
     uint32_t pos = 0;       // frames the decoder has produced since it was opened or rewound
     for (;;) {
         uint32_t gen = 0;
-        int64_t seek = -1;
+        int64_t seek = -1, thumbAt = -1;
         {
             std::unique_lock lk(s->m);
-            s->cv.wait(lk, [&] { return s->stop || s->seekTo >= 0 || s->ready.size() < s->capacity; });
+            s->cv.wait(lk, [&] {
+                if (s->stop || s->seekTo >= 0 || s->ready.size() < s->capacity) return true;
+                thumbAt = idleThumb();  // nothing to decode: a cached frame's thumbnail
+                return thumbAt >= 0;
+            });
             if (s->stop) return;
-            gen = s->generation;
-            seek = s->seekTo;
-            s->seekTo = -1;
+            if (s->seekTo >= 0 || s->ready.size() < s->capacity) {
+                thumbAt = -1;
+                gen = s->generation;
+                seek = s->seekTo;
+                s->seekTo = -1;
+            }
+        }
+        if (thumbAt >= 0) {
+            const ImagePtr img = cache[size_t(thumbAt)].image;
+            thumbFor(img, uint32_t(thumbAt));
+            continue;
         }
         if (seek >= 0) {
             firstPass = false;
@@ -394,6 +473,7 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
         }
         const uint32_t i = next;
         next = cacheComplete && next + 1 == cache.size() ? 0 : next + 1;
+        thumbFor(out.image, i);
         if (firstPass && i == 0) {
             const bool still = dec && dec->firstIsStill;
             {

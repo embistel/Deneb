@@ -61,6 +61,13 @@ struct RawBayer {
     int ColorOf(uint32_t phase) const;
     // "RGGB", "GRBG", "GBRG" or "BGGR": the colours of the top-left 2x2 quad.
     const char* PatternName() const;
+    // A site's RawNormalize value times this: the same before the white balance (black subtracted, on the scale of
+    // the least-gained colour), what Ctrl+6 shows. scale's gains over the smallest; 1 for that colour.
+    float Unbalance(uint32_t phase) const
+    {
+        const float least = std::min(std::min(scale[0], scale[1]), std::min(scale[2], scale[3]));
+        return scale[phase & 3] > 0.0f ? least / scale[phase & 3] : 1.0f;
+    }
 };
 
 struct Image {
@@ -102,6 +109,10 @@ struct Image {
     // colours were made (debayered: RGB) or it is the raw frame (one channel, each sample of its site's colour).
     std::string cfa;
     bool debayered = false;
+    // A Bayer mosaic whose sites can be shown (Ctrl+5 in their filters' colours, Ctrl+6 in grey): a camera RAW the
+    // shader demosaics, or a frame debayered here (FITS BAYERPAT; bayer.cpp's debayer keeps each site's own value
+    // in its colour's channel, so the shader reads the mosaic back from the RGB).
+    bool BayerSites() const { return IsRawBayer() || (debayered && cfa.size() == 4); }
     // What the decoder made of it, for the info panel's Bayer line: "RGGB (BAYERPAT), debayered (bilinear)",
     // "no BAYERPAT, but looks like a Bayer frame ..." (empty: nothing to say).
     std::string bayerInfo;

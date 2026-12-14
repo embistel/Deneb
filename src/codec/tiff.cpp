@@ -152,7 +152,7 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
     return DecodeTiffPage(data, size, 0, out, err);
 }
 
-bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err)
+bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels)
 {
     SetTiffHandlers();
     t_tiffError.clear();
@@ -177,6 +177,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &comp);
     if (!TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photo)) photo = spp >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK;
     if (!w || !ht) { err = "TIFF: no image size"; return false; }
+    if (maxPixels && uint64_t(w) * ht > maxPixels) { err = Format("TIFF: page %u is %ux%u, too large here", page + 1, w, ht); return false; }
     // The orientation tag (as EXIF's, which copies it): the pixels are read as stored, then turned (libtiff's RGBA
     // reader would flip them, but not turn them a quarter).
     uint16_t orient = ORIENTATION_TOPLEFT;

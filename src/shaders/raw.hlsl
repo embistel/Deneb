@@ -21,6 +21,7 @@ cbuffer RawCB : register(b2)
     float4 gRawM0;       // linear camera RGB -> linear sRGB (rows): LibRaw's rgb_cam
     float4 gRawM1;
     float4 gRawM2;
+    float4 gRawUnbalance;  // per phase: a site's value times this is the same before the white balance (Ctrl+6)
 };
 Buffer<uint> gRawTone : register(t14);  // LibRaw's curve: linear 16-bit in, sRGB 16-bit out
 
@@ -33,8 +34,7 @@ static const int2 RAW_HALO2 = int2(RAW_HALO, RAW_HALO);
 // opposite, the two others are green (RawBayer::ColorOf).
 int RawColorOf(uint phase)
 {
-    const uint px = (gRawPattern & 1u) ^ (phase & 1u), py = (gRawPattern >> 1) ^ (phase >> 1);
-    return px == py ? (px == 0 ? 0 : 2) : 1;
+    return CfaColorOf(gRawPattern, phase);
 }
 
 // The sensor site (dx, dy) from tile-local p: its white-balanced linear value, an integer 0..65535 (p a pixel
@@ -87,13 +87,57 @@ float4 RawDevelop(int2 p)
     return v;
 }
 
-// CFA (Ctrl+5, flag 26): the sensor site at p as it is, in its filter's colour (the other two 0), through the same
-// tone curve as a developed pixel (no colour matrix: a site has one colour): native 16-bit values, opaque.
+// CFA (Ctrl+5, flag 26): the sensor site at p in its filter's colour, through the same tone curve as a developed
+// pixel: native 16-bit values, opaque. From 1600% the site as it is (the other two colours 0, no colour matrix: a
+// site has one colour). Up to 400% a 2x2 quad reads as the colour image there, in colour and in brightness, not as
+// a darker green (two of its four sites are green, and each site lights one colour of three): the site counts
+// four times (red, blue: one a quad) or twice (green: two), and the developed pixel is mixed in, at kCfaMix or
+// more: in a bright part as much as keeps a red or blue site (four times, the first to reach white) below white,
+// all of it at white. The quad's mean is then the developed pixel's, its sites the less distinct the brighter it
+// is. Between the two, from one to the other (kCfaMix: image.hlsl, which a debayered frame's sites share).
+// Ctrl+6 (flag 27): the site in grey, its value before the white balance (RawUnbalanced), through the same curve.
+float RawUnbalanced(int2 p, uint phase)
+{
+    precise float v = RawTap(p, 0, 0) * gRawUnbalance[phase];
+    return floor(v);
+}
+
 float4 RawSite(int2 p)
 {
-    const int c = RawColorOf(uint((p.y & 1) << 1) | uint(p.x & 1));
-    const float v = float(gRawTone[clamp(int(RawTap(p, 0, 0)), 0, 65535)]);
-    return float4(c == 0 ? v : 0.0f, c == 1 ? v : 0.0f, c == 2 ? v : 0.0f, 65535.0f);
+    const uint phase = uint((p.y & 1) << 1) | uint(p.x & 1);
+    [branch] if (gFlags & (1u << 27)) {
+        const float g = float(gRawTone[clamp(int(RawUnbalanced(p, phase)), 0, 65535)]);
+        return float4(g, g, g, 65535.0f);
+    }
+    const int c = RawColorOf(phase);
+    const float near = saturate((4.0f - log2(gZoom)) * 0.5f);  // 1 up to 400%, 0 from 1600%
+    const float gainRB = 1.0f + 3.0f * near;  // a red or blue site's weight (a green one's: 1 + near)
+    const float v = RawTap(p, 0, 0) * (c == 1 ? 1.0f + near : gainRB);
+    float3 o = float3(c == 0 ? v : 0.0f, c == 1 ? v : 0.0f, c == 2 ? v : 0.0f);
+    [branch] if (near > 0.0f) {
+        const int cx = RawColorOf(uint((p.y & 1) << 1) | uint((p.x + 1) & 1));
+        float3 lin = 0;
+        RawDemosaic(p, c, cx, lin);
+        const float3 developed = float3(dot(gRawM0.xyz, lin), dot(gRawM1.xyz, lin), dot(gRawM2.xyz, lin));
+        // Its brightest colour as a part of the curve's white (the curve: that white, then the sRGB transfer).
+        const float e = float(gRawTone[clamp(int(max(developed.r, max(developed.g, developed.b))), 0, 65535)]) / 65535.0f;
+        const float top = e <= 0.04045f ? e / 12.92f : pow((e + 0.055f) / 1.055f, 2.4f);
+        const float keep = top > 0.0f ? saturate((gainRB - 1.0f / top) / (gainRB - 1.0f)) : 0.0f;
+        o = lerp(o, developed, max(kCfaMix * near, keep));
+    }
+    const int3 k = clamp(int3(o), 0, 65535);
+    return float4(float(gRawTone[k.r]), float(gRawTone[k.g]), float(gRawTone[k.b]), 65535.0f);
+}
+
+// The same site's own value, for the digits: what the demosaic gets (black subtracted, white balanced, 0..65535),
+// under Ctrl+6 before the white balance, as the status bar gives it (App::StatusRight, RawNormalize on the CPU: the
+// same number). In its colour's channel, the other two 0, the colour in alpha (Shade's digits).
+float4 RawSiteValue(int2 p)
+{
+    const uint phase = uint((p.y & 1) << 1) | uint(p.x & 1);
+    const int c = RawColorOf(phase);
+    const float v = (gFlags & (1u << 27)) ? RawUnbalanced(p, phase) : RawTap(p, 0, 0);
+    return float4(c == 0 ? v : 0.0f, c == 1 ? v : 0.0f, c == 2 ? v : 0.0f, float(c));
 }
 
 // Zoomed in with the pixel grid off: the demosaiced pixels around the position (texel centres on integers),

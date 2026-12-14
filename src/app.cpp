@@ -94,8 +94,8 @@ constexpr uint32_t kRatingItems = 7;
 constexpr UINT IDM_TAGS = 0x17A0;              // Measure > Point tags
 constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
 constexpr UINT IDM_LOCK_LEVELS = 0x17C0;       // View > Lock levels
-constexpr UINT IDM_DEBAYER = 0x17D0;           // View > Debayer
-constexpr UINT IDM_BAYER = 0x17E0;             // + 16 * i: View > Bayer pattern > From the file, RGGB .. BGGR
+// 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
+constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: View > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
 constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Config > Colour management
@@ -128,10 +128,13 @@ enum : uint32_t {
     IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL, IDC_TAG_NEXT, IDC_TAG_PREV,
-    IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT, IDC_CH_CFA,
+    IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT, IDC_CH_CFA, IDC_CH_SITES,
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
-struct InstanceKey { uint32_t id; const wchar_t* name; const wchar_t* keys; const wchar_t* was = L""; };
+// wasName: its name in an earlier version (the keys written under it move to this one).
+struct InstanceKey {
+    uint32_t id; const wchar_t* name; const wchar_t* keys; const wchar_t* was = L""; const wchar_t* wasName = L"";
+};
 const InstanceKey kInstanceKeys[] = {
     {IDC_NEXT, L"Next image", L"PageDown, Right, Space"}, {IDC_PREV, L"Previous image", L"PageUp, Left, Backspace"},
     {IDC_FIRST, L"First image", L"Home"}, {IDC_LAST, L"Last image", L"End"},
@@ -146,9 +149,10 @@ const InstanceKey kInstanceKeys[] = {
     // The colour view is on Ctrl+` too, next to Ctrl+1 (1.6.1; a file holding Ctrl+0 alone takes both).
     {IDC_CH_COMPOSITE, L"Channel composite", L"^Backtick, ^0", L"^0"}, {IDC_CH_RED, L"Channel red", L"^1", L"!1"},
     {IDC_CH_GREEN, L"Channel green", L"^2", L"!2"}, {IDC_CH_BLUE, L"Channel blue", L"^3", L"!3"},
-    {IDC_CH_ALPHA, L"Channel alpha", L"^4", L"!4"}, {IDC_CH_CFA, L"Channel CFA (camera RAW)", L"^5"},
+    {IDC_CH_ALPHA, L"Channel alpha", L"^4", L"!4"}, {IDC_CH_CFA, L"Channel CFA (Bayer sites in colour)", L"^5", L"", L"Channel CFA (camera RAW)"},
+    {IDC_CH_SITES, L"Channel Bayer sites in grey", L"^6"},
     {IDC_LEVELS, L"Levels", L"A", L"L"},  // L is the horizontal profile's now
-    {IDC_PAUSE, L"Pause animation", L"P"},
+    {IDC_PAUSE, L"Pause animation", L"P, Slash", L"P"},  // Slash was the help's (1.6.1)
     // Frames of an animation, or pages of a multi-page file. New keys are items of their own: an item already in a
     // user's deneb_keys.ini keeps the keys written there, so a key added to its defaults would never reach them.
     {IDC_FRAME_NEXT, L"Next frame", L"Period"}, {IDC_FRAME_PREV, L"Previous frame", L"Comma"},
@@ -230,15 +234,16 @@ const wchar_t* kHelp =
     L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
     L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
     L"Ctrl+` Ctrl+1..4             channel: colour (Ctrl+0 too) / R / G / B / A (one alone: gray),\n"
-    L"                             named at the status bar's left\n"
-    L"Ctrl+5                       CFA: a camera RAW's sensor sites, each in its filter's colour (50% and up)\n"
+    L"                             shown by an icon at the status bar's left\n"
+    L"Ctrl+5 / Ctrl+6              CFA: a Bayer frame's sites (camera RAW, FITS with BAYERPAT), from 100% up,\n"
+    L"                             each in its filter's colour / in grey (a RAW's before white balance)\n"
     L"A                            levels: full bit depth / auto min-max / auto stretch\n"
     L"Shift+A                      lock levels: the next images through this window / stretch\n"
-    L"Shift+B / Ctrl+Shift+B       debayer on / off; next Bayer pattern (the file's, RGGB .. BGGR)\n"
+    L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
     L"                             (Alt+Space > View > Colour map > Display colour map)\n"
-    L"P                            play / pause: animation, multi-page TIFF\n"
+    L"P or /                       play / pause: animation, multi-page TIFF\n"
     L". / ,   Ctrl+PgDn / PgUp     next / previous frame or page\n"
     L"Ctrl+Home / Ctrl+End         first / last frame or page\n"
     L"G / V                        pixel grid / pixel values\n"
@@ -983,7 +988,9 @@ void App::RequestAround()
 {
     if (files_.empty() || index_ < 0) return;
     std::vector<std::wstring> want{CurrentSource()};
-    if (MultiPage()) {
+    // A camera RAW's second page (the camera's picture) only when asked for: read ahead, every RAW opened would decode
+    // a 25 to 45 MP JPEG beside it (a tenth of a second, 100 MB of the cache).
+    if (MultiPage() && !IsRawFileName(currentPath_)) {
         // The next two pages the way they are going (round to the first while they play) and the one before.
         const int pages = int(pageCount_);
         const auto page = [&](int p) {
@@ -1026,13 +1033,15 @@ void App::UpdateTitle()
 void App::StartAnimation()
 {
     StopAnimation();
-    if (!shown_ || shownIsPreview_ || !shown_->image || !shown_->image->animated || original_ || !shot_.out.empty()) return;
+    if (!shown_ || shownIsPreview_ || !shown_->image || !shown_->image->animated || original_ || (!shot_.out.empty() && !shot_.pageRow))
+        return;  // (a shot: a still, but for --page-row: the frames' row)
     ++animToken_;
     animIndex_ = 0;
     animDueMs_ = -1;
     animDelay_ = 0;
     animWaiting_ = animStep_ = false;
     animShownMs_ = NowMs();
+    pageRow_.framePx = pageRow_.frameFocus = 0;  // a new player has no thumbnails asked of it
     player_.Start(ShownFile(), *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_);
 }
 
@@ -1194,11 +1203,27 @@ std::wstring App::AnimText() const
 {
     if (!image_ || !image_->animated || image_->IsPreview()) return {};
     if (player_.Active() && player_.Ended()) return {};  // a single frame after all, or it cannot be played
-    uint32_t count = player_.Active() ? player_.FrameCount() : 0;
-    if (!count && shown_ && shown_->image) count = shown_->image->frameCount;
-    std::wstring s = L"   frame " + std::to_wstring(animIndex_ + 1);
-    if (count) s += L"/" + std::to_wstring(count);
-    if (animPaused_) s += L" (paused)";
+    return animPaused_ ? L"   (paused)" : std::wstring();  // the frame is on the status bar's strip (StatusPages)
+}
+
+StatusStrip App::StatusPages() const
+{
+    StatusStrip s;
+    if (!image_ || image_->IsPreview()) return s;
+    if (image_->animated) {
+        if (player_.Active() && player_.Ended()) return s;  // a single frame after all, or it cannot be played
+        uint32_t count = player_.Active() ? player_.FrameCount() : 0;
+        if (!count && shown_ && shown_->image) count = shown_->image->frameCount;
+        s.show = true;
+        s.index = animIndex_;
+        s.count = count;
+        return s;
+    }
+    if (MultiPage()) {
+        s.show = true;
+        s.index = page_;
+        s.count = pageCount_;
+    }
     return s;
 }
 
@@ -1231,6 +1256,8 @@ void App::SeekFrame(bool last)
 // file: the way the pages are going is decoded ahead, so stepping through a stack is as fast as through a folder.
 void App::ResetPages()
 {
+    PageRowHide();
+    pageRow_.appear = 0;  // another file's: gone at once
     SetPagePlay(false);
     page_ = 0;
     pageCount_ = 0;
@@ -1277,8 +1304,8 @@ void App::OnPageTick()
 
 std::wstring App::PageText() const
 {
-    if (!MultiPage()) return {};
-    return L"   page " + std::to_wstring(page_ + 1) + L"/" + std::to_wstring(pageCount_) + (pagePlaying_ ? L" (playing)" : L"");
+    // The page itself is on the status bar's strip (StatusPages).
+    return MultiPage() && pagePlaying_ ? L"   (playing)" : std::wstring();
 }
 
 void App::StepPageOrFrame(int dir)
@@ -6502,15 +6529,9 @@ const Image* App::GdiAdjustedImage()
 std::wstring App::StatusLeft() const
 {
     std::wstring s;
-    // The channel shown, first: [Colour] (of an RGB image; a gray one has none), [R] [G] [B] [A], [CFA] (a camera
-    // RAW's mosaic as its sites).
-    if (image_) {
-        static const wchar_t* const kCh[] = {L"[Colour]  ", L"[R]  ", L"[G]  ", L"[B]  ", L"[A]  "};
-        if (view_.channelMode == 0 && view_.cfa && image_->IsRawBayer()) s += L"[CFA]  ";
-        else if (view_.channelMode != 0 || image_->srcChannels >= 3) s += kCh[std::min(view_.channelMode, 4u)];
-    }
     if (files_.size() > 1) s += L"[" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]  ";
     if (!currentPath_.empty()) s += FileNameOf(currentPath_);
+    s += PageText();  // right after the name: a narrow window cuts the end of this line
     if (const FileXmp* fx = currentPath_.empty() ? nullptr : XmpOf(currentPath_); fx && fx->rating)
         s += L"  " + Stars(fx->rating);
     if (shown_ && shown_->path != CurrentSource()) s += L"   (loading…)";
@@ -6528,7 +6549,6 @@ std::wstring App::StatusLeft() const
             }
         }
         s += AnimText();
-        s += PageText();
         if (view_.orientation != 1) s += L"   " + std::wstring(OrientationShort(view_.orientation));
         if (ColorMapped()) s += L"   " + std::wstring(ColorMapLabel(ColorMap(view_.colorMap)));
         s += L"   " + W(image_->format);
@@ -6547,6 +6567,22 @@ std::wstring App::StatusLeft() const
     return s;
 }
 
+// The channel shown, the status bar's first item: the colour view (of an RGB image; a gray one has none), one
+// channel alone, or a Bayer mosaic as its sites (Ctrl+5 in colour, Ctrl+6 in grey).
+bool App::CfaShown() const
+{
+    return image_ && view_.cfa && view_.channelMode == 0 && image_->BayerSites() && view_.zoom >= 0.999;
+}
+
+ShownChannel App::StatusChannel() const
+{
+    if (!image_) return ShownChannel::None;
+    // Ctrl+5 / Ctrl+6 at any zoom: the mode is on (below 100% the picture and the readout are the colour view's).
+    if (view_.channelMode == 0 && view_.cfa && image_->BayerSites()) return view_.cfa == 2 ? ShownChannel::Sites : ShownChannel::Cfa;
+    if (view_.channelMode != 0) return ShownChannel(int(ShownChannel::R) + int(std::min(view_.channelMode, 4u)) - 1);
+    return image_->srcChannels >= 3 ? ShownChannel::Colour : ShownChannel::None;
+}
+
 std::wstring App::StatusRight() const
 {
     std::wstring s;
@@ -6554,7 +6590,21 @@ std::wstring App::StatusRight() const
     if (image_ && ScreenToImage(mouse_.x, mouse_.y, ix, iy)) {
         const Image& img = *image_;
         s += L"(" + std::to_wstring(ix) + L", " + std::to_wstring(iy) + L")  ";
-        if (img.srcChannels <= 2) {
+        const uint32_t phase = uint32_t((iy & 1) << 1 | (ix & 1));
+        if (CfaShown() && img.IsRawBayer()) {
+            // A camera RAW shown as its sites (Ctrl+5): that site's own value, as the demosaic gets it (black
+            // subtracted, white balanced, 0..65535: the cell digits' number), then the sensor's value in the file.
+            // Ctrl+6: before the white balance (raw.hlsl RawUnbalanced, the same float steps).
+            const uint16_t sensor = reinterpret_cast<const uint16_t*>(img.Row(uint32_t(iy)))[ix];
+            float v = RawNormalize(sensor, img.raw->black[phase], img.raw->scale[phase]);
+            if (view_.cfa == 2) v = std::floor(v * img.raw->Unbalance(phase));
+            s += std::wstring(1, L"RGB"[img.raw->ColorOf(phase)]) + L" site " + std::to_wstring(int(v)) + L"  (raw " +
+                 std::to_wstring(sensor) + L")";
+        } else if (CfaShown()) {
+            // A debayered frame (FITS BAYERPAT) shown as its sites: the site's own value, its colour's channel there.
+            const char f = img.cfa[phase];
+            s += std::wstring(1, wchar_t(f)) + L" site " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), f == 'R' ? 0 : f == 'G' ? 1 : 2));
+        } else if (img.srcChannels <= 2) {
             s += FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 0));
             if (img.srcChannels == 2) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1));
         } else {
@@ -6563,10 +6613,7 @@ std::wstring App::StatusRight() const
             if (img.srcChannels == 4) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 3));
         }
         // A Bayer frame: the colour of the filter at that site (debayered, its sample is that channel's value).
-        if (img.cfa.size() == 4) s += std::wstring(L" (") + wchar_t(img.cfa[size_t((iy & 1) * 2 + (ix & 1))]) + L" site)";
-        // A camera RAW shown as its sites (Ctrl+5): the filter there (the values are the demosaiced pixel's).
-        if (view_.cfa && view_.channelMode == 0 && img.IsRawBayer())
-            s += std::wstring(L" (") + L"RGB"[img.raw->ColorOf(uint32_t((iy & 1) << 1 | (ix & 1)))] + L" site)";
+        if (img.cfa.size() == 4 && !CfaShown()) s += std::wstring(L" (") + wchar_t(img.cfa[phase]) + L" site)";
         s += L"   ";
     }
     s += AdjustSummary();
@@ -6801,8 +6848,8 @@ bool App::TakeShot()
         applied = true;
         if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
         if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
-        view_.channelMode = shot_.channel == 5 ? 0 : shot_.channel;  // 5: CFA (Ctrl+5)
-        view_.cfa = shot_.channel == 5;
+        view_.channelMode = shot_.channel >= 5 ? 0 : shot_.channel;  // 5 / 6: Bayer sites (Ctrl+5 / Ctrl+6)
+        view_.cfa = shot_.channel == 5 ? 1 : shot_.channel == 6 ? 2 : 0;
         if (shot_.levels >= 0) levelsMode_ = astroLevelsMode_ = shot_.levels;
         else if (shot_.autoLevels) levelsMode_ = astroLevelsMode_ = 1;
         ResetLevels();
@@ -6923,6 +6970,29 @@ bool App::TakeShot()
         mouse_ = POINT{clientW_ / 2, clientH_ / 2};
         if (shot_.mouse[0] >= 0) mouse_ = POINT{shot_.mouse[0], shot_.mouse[1]};  // --mouse: there instead
     }
+    if (shot_.pageRow) {  // --page-row: the row up, still, once the thumbnails shown are made (4 s at most)
+        static double since = 0, asked = NowMs();
+        if (!since) {
+            if (image_->animated && !player_.Active() && NowMs() - asked < 3000) {  // its player first (the frames)
+                InvalidateOverlay();
+                return false;
+            }
+            since = NowMs();
+            if (player_.Active()) {  // paused on the frame on screen
+                animPaused_ = true;
+                clock_.Cancel();
+                animWaiting_ = false;
+            }
+            PageRowShow();
+            pageRow_.appear = 1;
+            pageRow_.view = RowCurrent();
+            pageRow_.vel = 0;
+        }
+        if (NowMs() - since < 4000 && (!PageRowThumbsReady() || pageRow_.view != double(RowCurrent()))) {
+            InvalidateOverlay();
+            return false;
+        }
+    }
     return true;
 }
 
@@ -6994,7 +7064,7 @@ void App::Render()
         adjust = &adjustConstants;
     // While the browse list is up, its motion asks for frames (InvalidateOverlay) in which nothing of the image
     // changes: the image as drawn is kept aside and put back in them, not drawn again.
-    const bool keepLayer = browse_.on || browse_.appear > 0;
+    const bool keepLayer = browse_.on || browse_.appear > 0 || pageRow_.on || pageRow_.appear > 0;
     const uint64_t epoch = sceneEpoch_;
     bool reused = false;
     if (keepLayer) {
@@ -7039,6 +7109,8 @@ void App::Render()
     UpdateMeasure();
     StepBrowse();  // (before SyncThumbs: what it shows)
     SyncThumbs();
+    StepPageRow();
+    SyncPageThumbs();
     if (hud_.Begin()) {
         hud_.SetLeftInset(browse_.on ? LayOutBrowse().box.right : 0.0f);  // the info panel right of the browse list
         // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
@@ -7069,7 +7141,7 @@ void App::Render()
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
-        if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight());
+        if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages());
         // The browse list up: the info panel and the colour map's bar stand aside (they come back as it closes).
         const bool infoUp = showInfo_ && !browse_.on;
         if (infoUp) RequestExif();
@@ -7080,6 +7152,7 @@ void App::Render()
         DrawToolPanel();
         DrawToolBar();  // after the panel: an icon's label lies over it
         DrawBrowse();  // the browse list over the image (and a batch job's bar)
+        DrawPageRow();
         if (showHelp_) hud_.Panel(kHelp, 2, true);
         DrawProgress();
         const double now = NowMs();
@@ -7200,7 +7273,7 @@ void App::DoCommand(uint32_t id)
     case IDC_ZOOM_IN: ZoomStep(+1, a.x, a.y); break;
     case IDC_ZOOM_OUT: ZoomStep(-1, a.x, a.y); break;
     case IDC_BAYER_NEXT:
-        SetBayer(true, (bayerPattern_ + 1) % int(kBayerItems));
+        SetBayer((bayerPattern_ + 1) % int(kBayerItems));
         break;
     case IDC_LEVELS: {
         // Locked, the next mode is fitted to this image and becomes what is locked.
@@ -7218,10 +7291,11 @@ void App::DoCommand(uint32_t id)
         break;
     }
     case IDC_PAUSE: TogglePlay(); break;
-    case IDC_FRAME_NEXT: case IDC_PAGE_NEXT: StepPageOrFrame(+1); break;
-    case IDC_FRAME_PREV: case IDC_PAGE_PREV: StepPageOrFrame(-1); break;
-    case IDC_FRAME_FIRST: GoToFirstOrLast(false); break;
-    case IDC_FRAME_LAST: GoToFirstOrLast(true); break;
+    // (the row of pages first: it comes in from the one on screen, and glides on with the step)
+    case IDC_FRAME_NEXT: case IDC_PAGE_NEXT: PageRowShow(); StepPageOrFrame(+1); break;
+    case IDC_FRAME_PREV: case IDC_PAGE_PREV: PageRowShow(); StepPageOrFrame(-1); break;
+    case IDC_FRAME_FIRST: PageRowShow(); GoToFirstOrLast(false); break;
+    case IDC_FRAME_LAST: PageRowShow(); GoToFirstOrLast(true); break;
     case IDC_COPY: CopySelection(); break;
     case IDC_COPY_PATH:
         if (!currentPath_.empty() && OpenClipboard(hwnd_)) {
@@ -7239,18 +7313,21 @@ void App::DoCommand(uint32_t id)
     case IDC_SELECT_ALL:
         if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); }
         break;
-    case IDC_CH_COMPOSITE: case IDC_CH_RED: case IDC_CH_GREEN: case IDC_CH_BLUE: case IDC_CH_ALPHA: case IDC_CH_CFA: {
-        // CFA (Ctrl+5): the colour view, with a camera RAW's mosaic drawn as its sites (renderer, raw.hlsl); kept for
-        // the next RAW until another channel is picked. An image that has no mosaic shows its colours.
-        if (id == IDC_CH_CFA && image_ && !image_->IsRawBayer() && !image_->IsPreview()) {
-            Toast(L"CFA: of a camera RAW's Bayer mosaic", 1500);
+    case IDC_CH_COMPOSITE: case IDC_CH_RED: case IDC_CH_GREEN: case IDC_CH_BLUE: case IDC_CH_ALPHA: case IDC_CH_CFA:
+    case IDC_CH_SITES: {
+        // CFA (Ctrl+5, Ctrl+6 in grey): the colour view, with a Bayer mosaic drawn as its sites (renderer, raw.hlsl,
+        // image.hlsl FrameSite); kept for the next Bayer frame until another channel is picked. An image that has
+        // no mosaic shows its colours.
+        const bool sites = id == IDC_CH_CFA || id == IDC_CH_SITES;
+        if (sites && image_ && !image_->BayerSites() && !image_->IsPreview()) {
+            Toast(L"CFA: only a Bayer frame (a camera RAW Deneb demosaics, a FITS frame with a Bayer pattern)", 1800);
             break;
         }
         const bool helixWas = HelixShown();
-        view_.channelMode = id == IDC_CH_CFA ? 0 : id - IDC_CH_COMPOSITE;
-        view_.cfa = id == IDC_CH_CFA;
+        view_.channelMode = sites ? 0 : id - IDC_CH_COMPOSITE;
+        view_.cfa = id == IDC_CH_CFA ? 1 : id == IDC_CH_SITES ? 2 : 0;
         if (HelixShown() != helixWas && LevelsMode() == 2) ResetLevels();  // one channel alone under the log helix
-        if (view_.cfa && view_.zoom < 0.5) Toast(L"CFA: the sites show from 50% up", 1500);
+        if (view_.cfa && view_.zoom < 0.999) Toast(L"CFA: the sites show from 100% up", 1500);
         Invalidate();
         break;
     }
@@ -7263,6 +7340,7 @@ void App::DoCommand(uint32_t id)
     case IDC_TAG_PREV: StepTag(-1); break;
     case IDC_CANCEL:
         if (tagDrag_ >= 0) TagRelease(true);
+        else if (pageRow_.on) PageRowHide();
         else if (showHelp_) showHelp_ = false;
         else if (tool_ == Tool::Tag && tagSel_ >= 0) tagSel_ = -1;
         else if (tool_ != Tool::None) SetTool(Tool::None);
@@ -7385,19 +7463,25 @@ void App::CaptureLevelsLock()
     lockApplied_ = true;
 }
 
-void App::SetBayer(bool on, int pattern)
+void App::SetBayer(int pattern)
 {
-    bayerOn_ = on;
+    bayerOn_ = true;
     bayerPattern_ = pattern;
     loader_.SetBayer(BayerOption());
-    std::wstring what = !on ? L"Debayer off: Bayer frames raw, in grey"
-        : pattern ? L"Bayer pattern " + Utf8ToWide(BayerName(pattern)) + L", in place of the file's"
-                  : std::wstring(L"Debayer on: Bayer frames in colour, in the file's pattern");
+    std::wstring what = pattern ? L"Bayer pattern " + Utf8ToWide(BayerName(pattern)) + L", in place of the file's"
+                                : std::wstring(L"Bayer pattern: the file's");
     // FITS on screen: decoded again (the loader dropped it), shown when it is ready.
     if (image_ && AstroImage(*image_) && !currentPath_.empty()) {
         shown_.reset();
         loader_.Request({CurrentSource()});
         if (image_->cfa.empty() && pattern == 0) what += L"  \u00B7  this image is not a Bayer frame";
+        // A grey frame given a pattern is seen as the sites it now has (Ctrl+5), as a camera RAW's would be:
+        // Ctrl+0 shows its colours.
+        if (pattern != 0 && !image_->debayered && view_.cfa == 0) {
+            view_.channelMode = 0;
+            view_.cfa = 1;
+            what += view_.zoom < 0.999 ? L"  \u00B7  CFA: the sites show from 100% up" : L"  \u00B7  CFA";
+        }
     }
     Toast(what, 1500);
     Invalidate();
@@ -7718,7 +7802,6 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
     cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"+D"});
     cmds.push_back({IDM_LOCK_LEVELS, L"View", L"&Lock levels", L"+A"});
-    cmds.push_back({IDM_DEBAYER, L"View", L"&Debayer", L"+B"});
     static const wchar_t* const kBayerItems_[kBayerItems] = {L"&From the file", L"RGGB", L"GRBG", L"GBRG", L"BGGR"};
     for (uint32_t i = 0; i < kBayerItems; ++i) cmds.push_back({IDM_BAYER + 16 * i, L"View/Bayer pattern", kBayerItems_[i], L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
@@ -7760,10 +7843,13 @@ void App::BuildWindowMenu()
         cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
     for (uint32_t i = 0; i < kBackgroundCount; ++i)
         cmds.push_back({IDM_BACKGROUND + 16 * i, kBackgroundSec, L"&" + std::wstring(BackgroundLabel(Background(i))), L""});
-    // H no longer opens the help (F1 does): a file still holding the old defaults gives it up.
-    cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1, Slash", {}, {}, L"F1, H, Slash"});
+    // H no longer opens the help (F1 does), nor / (play / pause, 1.6.1): a file still holding the old defaults gives
+    // them up.
+    cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1", {}, {}, L"F1, H, Slash|F1, Slash"});
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
-    for (const InstanceKey& k : kInstanceKeys) cmds.push_back({k.id, L"Instance", k.name, k.keys, {}, {}, k.was});
+    for (const InstanceKey& k : kInstanceKeys)
+        cmds.push_back({k.id, L"Instance", k.name, k.keys, *k.wasName ? L"Instance" : L"", k.wasName, k.was});
+    Keymap::Drop(L"View", L"Debayer");  // View > Debayer (Shift+B) until 1.6.1: Ctrl+6 shows a Bayer frame raw now
     // C cycled the channels before it became the curve (held): Ctrl+0..4 pick them.
     Keymap::Drop(L"Instance", L"Next channel");
     Keymap::Drop(L"Instance", L"Previous channel");
@@ -7832,7 +7918,6 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_SHOW_TAGS);
     item(viewMenu_, IDM_LOCK_LEVELS);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
-    item(viewMenu_, IDM_DEBAYER);
     bayerMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kBayerItems; ++i) {
         if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
@@ -7919,7 +8004,6 @@ void App::SyncWindowMenu()
     CheckMenuItem(adjustMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_LOCK_LEVELS, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(viewMenu_, IDM_DEBAYER, MF_BYCOMMAND | (bayerOn_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(bayerMenu_, IDM_BAYER, IDM_BAYER + 16 * (kBayerItems - 1), IDM_BAYER + 16 * uint32_t(bayerPattern_), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kMeasureCount; ++i)
         CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(tool_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
@@ -8009,8 +8093,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
     else if (id == IDM_LOCK_LEVELS) SetLevelsLock(!lock_.on);
-    else if (id == IDM_DEBAYER) SetBayer(!bayerOn_, bayerPattern_);
-    else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(true, int(id - IDM_BAYER) / 16);
+    else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(int(id - IDM_BAYER) / 16);
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;
@@ -8144,6 +8227,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case kMsgThumbs:
         OnThumbs();
         return 0;
+    case kMsgPageThumbs:
+        OnPageThumbs();
+        return 0;
     case kMsgBatch:
         OnBatch();
         return 0;
@@ -8220,6 +8306,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             OnPageTick();
         } else if (wp == kTimerBrowseLoad || wp == kTimerBrowseConfirm) {
             OnBrowseTimer(wp);
+        } else if (wp == kTimerPageRow) {
+            PageRowHide();
         } else if (wp == TIMER_PROGRESS) {
             std::wstring text;
             double at = 0, upTo = 0;
@@ -8306,6 +8394,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (browse_.on && InBrowseList(x, y)) {  // a row: the highlight goes there
             if (const int row = BrowseRowAt(x, y); row >= 0 && msg == WM_LBUTTONDOWN) BrowseGo(row, false);
+            return 0;
+        }
+        if (const int at = PageRowAt(x, y); at >= 0) {  // a page (frame) of the row: shown
+            if (msg == WM_LBUTTONDOWN) PageRowGo(at);
             return 0;
         }
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // an icon: its panel opens, or closes when it is open

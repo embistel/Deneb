@@ -85,13 +85,14 @@ struct alignas(16) ApplyConstants {
 static_assert(sizeof(ApplyConstants) == 80, "constant buffer layout must match adjust_cs.hlsl");
 
 // b2 of raw.hlsl: the Bayer pattern and the camera's colour matrix for the GPU demosaic (the tiles hold the
-// white-balanced linear mosaic already: RawNormalize at upload).
+// white-balanced linear mosaic already: RawNormalize at upload), and per phase what undoes the white balance (Ctrl+6).
 struct alignas(16) RawConstants {
     uint32_t pattern;
     uint32_t pad[3];
     float m[3][4];
+    float unbalance[4];
 };
-static_assert(sizeof(RawConstants) == 64, "constant buffer layout must match raw.hlsl");
+static_assert(sizeof(RawConstants) == 80, "constant buffer layout must match raw.hlsl");
 
 DXGI_FORMAT TextureFormat(PixelType t, uint32_t ch)
 {
@@ -770,6 +771,7 @@ bool Renderer::BindRawState(const RawBayer& bayer, ID3D11ShaderResourceView* ton
     RawConstants rc{};
     rc.pattern = bayer.pattern;
     std::memcpy(rc.m, bayer.camToSrgb, sizeof(rc.m));
+    for (uint32_t p = 0; p < 4; ++p) rc.unbalance[p] = bayer.Unbalance(p);
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(context_->Map(rawCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
     std::memcpy(m.pData, &rc, sizeof(rc));
@@ -937,13 +939,14 @@ void Renderer::EnsureGlyphAtlas()
     DeleteDC(dc);
 }
 
-TextLayout Renderer::ComputeTextLayout(const Image& img, uint32_t channelMode, double zoom) const
+TextLayout Renderer::ComputeTextLayout(const Image& img, uint32_t channelMode, double zoom, bool cfa) const
 {
     TextLayout t;
     const bool composite = channelMode == 0 && img.srcChannels >= 3;
-    if (composite) t.mode = img.type == PixelType::F32 ? 5 : (img.type == PixelType::U8 || img.bitDepth <= 8) ? 3 : 4;
+    if (cfa) t.mode = img.type == PixelType::F32 ? 7 : 6;
+    else if (composite) t.mode = img.type == PixelType::F32 ? 5 : (img.type == PixelType::U8 || img.bitDepth <= 8) ? 3 : 4;
     else t.mode = img.type == PixelType::F32 ? 2 : (img.type == PixelType::U8 || img.bitDepth <= 8) ? 0 : 1;
-    const uint32_t rows = t.mode == 0 ? 1 : t.mode <= 2 ? 2 : 3;
+    const uint32_t rows = t.mode == 0 || t.mode >= 6 ? 1 : t.mode <= 2 ? 2 : 3;
     const uint32_t cols = t.mode <= 3 ? 3 : 5;
     const double cell = zoom;
     const double byWidth = cell * 0.70 / (cols * glyphAspect_);  // ~15% margin each side between cells
@@ -1123,7 +1126,13 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
                          const AdjustConstants* adjust, bool rawLevel, ID3D11ShaderResourceView* rawToneSrv, bool gpuIsRaw)
 {
     if (v.values && v.zoom >= 8.0) EnsureGlyphAtlas();  // layout needs the real glyph aspect
-    const TextLayout text = ComputeTextLayout(img, v.channelMode, v.zoom);
+    // Ctrl+5 / Ctrl+6 from 100% up: a Bayer mosaic as its sites, never blended. A camera RAW's tiles are
+    // demosaiced here (rawLevel: raw.hlsl RawSite); a frame debayered on the CPU (FITS BAYERPAT) is read back
+    // from its RGB (image.hlsl FrameSite), its pattern as red's phase in flag bits 28..29.
+    const bool sitesOn = v.cfa != 0 && v.channelMode == 0 && v.zoom >= 0.999;
+    const bool frameSites = sitesOn && !img.IsRawBayer() && img.BayerSites();
+    const bool greySites = v.cfa == 2 && ((sitesOn && rawLevel) || frameSites);
+    const TextLayout text = ComputeTextLayout(img, v.channelMode, v.zoom, (sitesOn && rawLevel) || frameSites);
     const bool showValues = v.values && text.visible && glyphSrv_;
     // Zoomed out, a linear or cubic kernel widened to the zoom resamples the image. Zoomed in, the same kernel at
     // its plain width (4x4 for cubic) interpolates when the pixel grid is off; with the grid on, magnification
@@ -1131,7 +1140,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     // (Mitchell-Netravali would soften them, and the others only cost time). A preview follows the user's grid
     // setting (its own is forced off), so it looks like the image it stands in for. Below 50% the kernel reads the
     // reduced level 2^-level, so the scale left for it is in (0.5, 1] and it never spans more than 8 texels per axis (12 for Lanczos).
-    const bool resample = v.filter != ZoomFilter::Nearest && (v.zoom < 1.0 || (v.zoom > 1.0 && !userGrid));
+    const bool resample = !frameSites && v.filter != ZoomFilter::Nearest && (v.zoom < 1.0 || (v.zoom > 1.0 && !userGrid));
     const uint32_t level = resample && mips ? uint32_t(std::max(0.0, std::floor(std::log2(1.0 / v.zoom)))) : 0;
     if (level > 0) EnsureMips(*mips, rawLevel ? img.raw.get() : nullptr);
 
@@ -1210,8 +1219,14 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         c.invRange[i] = std::fabs(range) > 1e-20f ? 1.0f / range : 1e20f;
         c.mid[i] = i < 3 ? v.mid[i] : 0.5f;
     }
+    if (greySites) {  // Ctrl+6: every site through one window, green's (a debayered frame's stretch is per colour)
+        c.lo[0] = c.lo[2] = c.lo[1];
+        c.invRange[0] = c.invRange[2] = c.invRange[1];
+        c.mid[0] = c.mid[2] = c.mid[1];
+    }
     c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u | OrientationBits(orient) << 16 |
-              (v.colorMap & 3u) << 19;
+              (v.colorMap & 3u) << 19 | (greySites ? 1u << 27 : 0u);
+    if (frameSites) c.flags |= 1u << 26 | uint32_t(img.cfa.find('R') & 3) << 28;
     if (img.alphaOnBackground) {  // a drawing: on the window's background, as on a page
         c.flags |= 1u << 23;
         std::memcpy(c.backColor, backSrgb_, sizeof(backSrgb_));
@@ -1307,8 +1322,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
                     ++k;
                 }
         }
-        c.flags = baseFlags | (tileRaw ? (1u << 25) : 0u) | (tileRaw && v.cfa && v.channelMode == 0 ? (1u << 26) : 0u) |
-                  (across ? 16u : 0u) | bound;
+        c.flags = baseFlags | (tileRaw ? (1u << 25) : 0u) | (tileRaw && sitesOn ? (1u << 26) : 0u) | (across ? 16u : 0u) | bound;
         D3D11_MAPPED_SUBRESOURCE m;
         if (FAILED(context_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) continue;
         std::memcpy(m.pData, &c, sizeof(c));

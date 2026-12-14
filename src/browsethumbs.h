@@ -25,6 +25,9 @@
 
 namespace deneb {
 
+// A number for a thumbnail made outside a ThumbCache (an animation's frame), of the same series.
+uint64_t NewThumbSerial();
+
 struct Thumb {
     uint64_t serial = 0;         // a number of its own (the window's bitmaps are kept under it)
     uint32_t width = 0, height = 0;
@@ -65,6 +68,9 @@ public:
     void ForgetInfo(const std::wstring& path);  // its XMP changed: read again
     // How many of the folder's images have a thumbnail (in memory, or in Explorer's cache), and how many there are.
     void Counts(size_t& ready, size_t& total);
+    // Before Start: how many either side of the focus are made (100), and whether the rest are made in the background
+    // too while there is room (the folder's: yes; a file's pages: no, a thousand-page stack is not decoded whole).
+    void SetReach(int reach, bool sweep) { reach_ = reach; sweepAll_ = sweep; }
 
 private:
     struct Entry {
@@ -101,6 +107,8 @@ private:
     uint64_t gen_ = 1;                       // one more each time px_ changes: a thumbnail made for another size goes
     int focus_ = 0, first_ = -1, last_ = -1;
     size_t sweep_ = 0;                       // the background pass: how far through list_
+    int reach_ = 100;                        // SetReach
+    bool sweepAll_ = true;
     size_t bytes_ = 0;
     bool stop_ = false, started_ = false;
     std::thread quick_, slow_;

@@ -15,12 +15,23 @@ namespace deneb {
 
 namespace {
 
-constexpr int kNear = 100;                       // rows either side of the focus the quick thread looks after
 constexpr size_t kBudget = 96u << 20;            // thumbnails kept in memory
 constexpr size_t kKeep = kBudget / 10 * 8;       // ... down to this when over it
 constexpr uint64_t kLargestDecode = 1ull << 30;  // larger files get no thumbnail of Deneb's own (the shell's, if any)
 
 std::atomic<uint64_t> g_serial{1};
+
+// A page of a multi-page file, "path|N" (loader.h's PageSource): the file, and N.
+std::wstring PageFile(const std::wstring& source, uint32_t& page)
+{
+    page = 0;
+    const size_t bar = source.rfind(L'|');
+    if (bar == std::wstring::npos || bar + 1 >= source.size()) return source;
+    for (size_t i = bar + 1; i < source.size(); ++i)
+        if (source[i] < L'0' || source[i] > L'9') return source;
+    page = uint32_t(_wtoi(source.c_str() + bar + 1));
+    return source.substr(0, bar);
+}
 
 size_t BytesOf(const Thumb& t) { return t.bgra.size() * sizeof(uint32_t) + sizeof(Thumb); }
 
@@ -96,6 +107,7 @@ bool ReadBitmap(HBITMAP bmp, std::vector<uint32_t>& out, uint32_t& w, uint32_t& 
 // (it is in the cache from then on).
 bool ShellThumb(const std::wstring& path, uint32_t px, bool cacheOnly, Thumb& out)
 {
+    if (path.find(L'|') != std::wstring::npos) return false;  // a page after the first: the shell knows the file's alone
     IShellItemImageFactory* factory = nullptr;
     if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory))) || !factory) return false;
     int flags = SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK;
@@ -113,13 +125,17 @@ bool ShellThumb(const std::wstring& path, uint32_t px, bool cacheOnly, Thumb& ou
 }
 
 // Deneb's own decoders (CPU), for what the shell has no thumbnail of.
-bool DenebThumb(const std::wstring& path, uint32_t px, Thumb& out)
+bool DenebThumb(const std::wstring& source, uint32_t px, Thumb& out)
 {
+    uint32_t page = 0;
+    const std::wstring path = PageFile(source, page);
     MappedFile f(path);
-    if (!f.data || !f.size || f.size > kLargestDecode) return false;
+    // A later page is a part of its file: not the whole file's size (a stack of pages over 1 GiB), only its own
+    // pixels count (DecodeForThumbnail).
+    if (!f.data || !f.size || (!page && f.size > kLargestDecode)) return false;
     std::string err;
     try {
-        ImagePtr img = DecodeForThumbnail(f.data, f.size, px, err, path);
+        ImagePtr img = DecodeForThumbnail(f.data, f.size, px, err, path, page);
         if (!img) return false;
         bool alpha = false;
         MakeThumbnailBGRA(*img, px, out.bgra, out.width, out.height, alpha);
@@ -179,6 +195,11 @@ struct Com {
 };
 
 } // namespace
+
+uint64_t NewThumbSerial()
+{
+    return g_serial.fetch_add(1);
+}
 
 ThumbCache::~ThumbCache()
 {
@@ -357,7 +378,7 @@ void ThumbCache::Evict()
 ThumbCache::Job ThumbCache::NextQuick(size_t& at)
 {
     Job job = Job::None;
-    VisitNear(int(at_.size()), first_, last_, focus_, kNear, [&](size_t i) {
+    VisitNear(int(at_.size()), first_, last_, focus_, reach_, [&](size_t i) {
         Entry& e = *at_[i];
         if (!e.busy && !e.thumb && !e.failed && (!e.looked || e.inCache)) job = Job::Look;
         else if (!e.infoBusy && !e.info.read) job = Job::Info;
@@ -371,14 +392,14 @@ ThumbCache::Job ThumbCache::NextQuick(size_t& at)
 ThumbCache::Job ThumbCache::NextSlow(size_t& at)
 {
     Job job = Job::None;
-    VisitNear(int(at_.size()), first_, last_, focus_, kNear, [&](size_t i) {
+    VisitNear(int(at_.size()), first_, last_, focus_, reach_, [&](size_t i) {
         const Entry& e = *at_[i];
         if (e.busy || e.thumb || e.failed || !e.looked || e.inCache) return false;
         job = Job::Make;
         at = i;
         return true;
     });
-    if (job != Job::None) return job;
+    if (job != Job::None || !sweepAll_) return job;
     while (sweep_ < at_.size()) {
         Entry& e = *at_[sweep_];
         if (e.swept || e.busy) {
@@ -504,7 +525,7 @@ void ThumbCache::SlowRun()
                 e.failed = tried;
                 continue;
             }
-            const bool keep = job == Job::Make || Distance(e.index) <= kNear || bytes_ + BytesOf(*thumb) <= kKeep;
+            const bool keep = job == Job::Make || Distance(e.index) <= reach_ || bytes_ + BytesOf(*thumb) <= kKeep;
             if (keep) {
                 thumb->serial = g_serial.fetch_add(1);
                 bytes_ += BytesOf(*thumb);

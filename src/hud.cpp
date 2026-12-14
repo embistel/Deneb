@@ -53,6 +53,7 @@ void Hud::SetDpiScale(float s)
     ellipsis_.Reset();
     mono_.Reset();
     big_.Reset();
+    badge_.Reset();
     dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, 13.0f * s, L"", &ui_);
     dwrite_->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -61,7 +62,9 @@ void Hud::SetDpiScale(float s)
         DWRITE_FONT_STRETCH_NORMAL, 18.0f * s, L"", &big_);
     dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, 13.0f * s, L"", &uiTrim_);
-    for (IDWriteTextFormat* f : {ui_.Get(), mono_.Get(), big_.Get(), uiTrim_.Get()})
+    dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 10.0f * s, L"", &badge_);
+    for (IDWriteTextFormat* f : {ui_.Get(), mono_.Get(), big_.Get(), uiTrim_.Get(), badge_.Get()})
         if (f) f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     if (uiTrim_ && SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(uiTrim_.Get(), &ellipsis_))) {
         const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -152,23 +155,115 @@ void Hud::End()
     }
 }
 
-void Hud::StatusBar(const std::wstring& left, const std::wstring& right)
+float Hud::ChannelIcon(ShownChannel c, float x, float midY)
+{
+    const D2D1_COLOR_F white = D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f);  // the status bar's text
+    const float side = std::round(14.0f * scale_), top = std::round(midY - side * 0.5f);
+    if (c == ShownChannel::Cfa || c == ShownChannel::Sites) {  // four sites, as a Bayer quad; in grey, two of them dim
+        const float gap = std::max(1.0f, std::round(1.5f * scale_)), cell = (side - gap) * 0.5f;
+        for (int i = 0; i < 4; ++i) {
+            const float cx = x + float(i & 1) * (cell + gap), cy = top + float(i >> 1) * (cell + gap);
+            SetBrush(c == ShownChannel::Sites && (i == 0 || i == 3) ? D2D1::ColorF(white.r, white.g, white.b, 0.45f) : white);
+            dc_->FillRectangle(D2D1::RectF(cx, cy, cx + cell, cy + cell), brush_.Get());
+        }
+        return side;
+    }
+    static const wchar_t* const kText[] = {L"", L"RGB", L"R", L"G", L"B", L"A"};
+    const std::wstring text = kText[int(c)];
+    const float tw = std::round(std::max(side, TextSize(text, badge_.Get()).width + 6.0f * scale_));
+    const D2D1_RECT_F box = D2D1::RectF(x, top, x + tw, top + side);
+    SetBrush(white);
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(box, 2.5f * scale_, 2.5f * scale_), brush_.Get());
+    SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f));  // the bar's own dark
+    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    badge_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    dc_->DrawText(text.c_str(), UINT32(text.size()), badge_.Get(), box, brush_.Get());
+    return tw;
+}
+
+float Hud::PageStrip(const StatusStrip& st, float x, float midY)
+{
+    if (!st.show || st.count == 1) return 0.0f;
+    const float s = scale_;
+    const float side = std::round(14.0f * s), top = std::round(midY - side * 0.5f), gap = std::max(1.0f, std::round(2.0f * s));
+    const float width = 8 * side + 7 * gap, radius = 2.5f * s;
+    const D2D1_COLOR_F ink = D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f);  // the status bar's text, as the channel icon
+    const auto block = [&](float l, float r, bool lit, const std::wstring& label) {
+        const D2D1_RECT_F b = D2D1::RectF(std::round(l), top, std::max(std::round(l) + 1.0f, std::round(r)), top + side);
+        SetBrush(lit ? ink : D2D1::ColorF(ink.r, ink.g, ink.b, 0.22f));
+        dc_->FillRoundedRectangle(D2D1::RoundedRect(b, radius, radius), brush_.Get());
+        if (label.empty()) return;
+        SetBrush(lit ? D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f) : D2D1::ColorF(ink.r, ink.g, ink.b, 0.9f));
+        badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);  // TextSize leaves it leading
+        badge_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        dc_->DrawText(label.c_str(), UINT32(label.size()), badge_.Get(), b, brush_.Get());
+    };
+    const uint32_t n = st.count, i = n ? std::min(st.index, n - 1) : st.index;
+    if (n >= 2 && n <= 4) {  // [ 1 ][ 2 ][ 3 ]
+        const float bw = (width - float(n - 1) * gap) / float(n);
+        for (uint32_t k = 0; k < n; ++k) block(x + float(k) * (bw + gap), x + float(k) * (bw + gap) + bw, k == i, std::to_wstring(k + 1));
+        return width;
+    }
+    const std::wstring label = std::to_wstring(i + 1);
+    float cw = std::round(std::max(side, TextSize(label, badge_.Get()).width + 6.0f * s));
+    if (n >= 5 && n <= 8) {  // [][][3][][]: the current one no narrower than the others
+        cw = std::max(cw, std::floor((width - float(n - 1) * gap) / float(n)));
+        const float ow = (width - cw - float(n - 1) * gap) / float(n - 1);
+        float l = x;
+        for (uint32_t k = 0; k < n; ++k) {
+            const float bw = k == i ? cw : ow;
+            block(l, l + bw, k == i, k == i ? label : std::wstring());
+            l += bw + gap;
+        }
+        return width;
+    }
+    // |||[15]||||  120: the numbered block where the current one lies (at the end while the frames are not counted),
+    // the others a tick each, or evenly spaced ticks where they are too many to fit.
+    const float at = std::round(x + (width - cw) * (n ? float(i) / float(n - 1) : 1.0f));
+    const float tick = std::max(1.0f, std::round(s)), th = std::round(side * 0.6f), ty = std::round(midY - th * 0.5f);
+    SetBrush(D2D1::ColorF(ink.r, ink.g, ink.b, 0.45f));
+    const auto ticks = [&](float a, float b, uint32_t m) {
+        if (m == 0 || b - a < tick) return;
+        const uint32_t t = std::min<uint32_t>(m, std::max<uint32_t>(1, uint32_t((b - a) / (3.0f * s))));
+        for (uint32_t k = 0; k < t; ++k) {
+            const float tx = std::round(a + (float(k) + 0.5f) * (b - a) / float(t) - tick * 0.5f);
+            dc_->FillRectangle(D2D1::RectF(tx, ty, tx + tick, ty + th), brush_.Get());
+        }
+    };
+    ticks(x, at - gap, i);
+    if (n) ticks(at + cw + gap, x + width, n - 1 - i);
+    block(at, at + cw, true, label);
+    if (!n) return width;
+    const std::wstring total = std::to_wstring(n);
+    const float tw = std::round(TextSize(total, badge_.Get()).width), tl = x + width + 4.0f * s;
+    SetBrush(D2D1::ColorF(ink.r, ink.g, ink.b, 0.6f));
+    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    dc_->DrawText(total.c_str(), UINT32(total.size()), badge_.Get(), D2D1::RectF(tl, top, tl + tw + 2.0f * s, top + side), brush_.Get());
+    return width + 4.0f * s + tw;
+}
+
+void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel, const StatusStrip& strip)
 {
     const float w = float(renderer_->Width()), h = float(renderer_->Height()), bh = StatusBarHeight();
     SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 0.78f));
     dc_->FillRectangle(D2D1::RectF(0, h - bh, w, h), brush_.Get());
-    SetBrush(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
     const float pad = 8.0f * scale_;
     // Where the two meet, the right one (the pixel under the pointer) wins: the left one stops a gap short of it.
     const float leftEnd = std::max(pad, w - pad - (right.empty() ? 0.0f : TextSize(right, mono_.Get()).width + 2 * pad));
+    float textX = channel == ShownChannel::None || !badge_ ? pad : pad + ChannelIcon(channel, pad, h - bh * 0.5f) + 7.0f * scale_;
+    if (badge_) {
+        const float sw = PageStrip(strip, textX, h - bh * 0.5f);
+        if (sw > 0) textX += sw + 9.0f * scale_;
+    }
+    SetBrush(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
     ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     ComPtr<IDWriteTextLayout> layout;  // a layout, for the rating's stars in gold
     if (SUCCEEDED(dwrite_->CreateTextLayout(left.c_str(), UINT32(left.size()), ui_.Get(), std::max(w - 2 * pad, 1.0f), bh, &layout))) {
         layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         PaintStars(layout.Get(), left);
-        dc_->PushAxisAlignedClip(D2D1::RectF(pad, h - bh, leftEnd, h), D2D1_ANTIALIAS_MODE_ALIASED);
-        dc_->DrawTextLayout(D2D1::Point2F(pad, h - bh), layout.Get(), brush_.Get());
+        dc_->PushAxisAlignedClip(D2D1::RectF(textX, h - bh, std::max(textX, leftEnd), h), D2D1_ANTIALIAS_MODE_ALIASED);
+        dc_->DrawTextLayout(D2D1::Point2F(textX, h - bh), layout.Get(), brush_.Get());
         dc_->PopAxisAlignedClip();
     }
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -757,15 +852,33 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         Disc(D2D1::Point2F(cx, cy), r * 0.42f, r * 0.42f);
         for (int k = 0; k < 8; ++k) Line(Around(cx, cy, r * 0.64f, 45.0f * k), Around(cx, cy, r * 1.0f, 45.0f * k), 2.0f * s);
         break;
-    case 1: {  // exposure / gamma: a camera's exposure compensation sign, a square cut by its diagonal, + above it, - below
-        const float e = r * 0.9f, k = r * 0.26f, w = 1.6f * s;
+    case 1: {  // exposure / gamma: a camera's exposure compensation sign (Material's "exposure"): a rounded square cut
+               // by its diagonal, + in the open half, the other half filled with - cut out of it
+        const float e = r * 0.92f, round = e * 0.32f, k = e * 0.3f, w = 1.6f * s;
+        const D2D1_ROUNDED_RECT sq = D2D1::RoundedRect(D2D1::RectF(cx - e, cy - e, cx + e, cy + e), round, round);
         Pen(ink);
-        dc_->DrawRectangle(D2D1::RectF(cx - e, cy - e, cx + e, cy + e), brush_.Get(), W(w));
-        Line(D2D1::Point2F(cx - e, cy + e), D2D1::Point2F(cx + e, cy - e), w);
-        const float px = cx - e * 0.48f, py = cy - e * 0.48f, mx = cx + e * 0.48f, my = cy + e * 0.48f;
-        Line(D2D1::Point2F(px - k, py), D2D1::Point2F(px + k, py), 2.0f * s);
-        Line(D2D1::Point2F(px, py - k), D2D1::Point2F(px, py + k), 2.0f * s);
-        Line(D2D1::Point2F(mx - k, my), D2D1::Point2F(mx + k, my), 2.0f * s);
+        dc_->DrawRoundedRectangle(sq, brush_.Get(), W(w));
+        ComPtr<ID2D1RoundedRectangleGeometry> box;
+        ComPtr<ID2D1PathGeometry> lower, half;
+        ComPtr<ID2D1GeometrySink> sink, cut;
+        if (SUCCEEDED(factory_->CreateRoundedRectangleGeometry(sq, &box)) && SUCCEEDED(factory_->CreatePathGeometry(&lower)) &&
+            SUCCEEDED(lower->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(cx + e, cy - e), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(cx + e, cy + e));
+            sink->AddLine(D2D1::Point2F(cx - e, cy + e));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(sink->Close()) && SUCCEEDED(factory_->CreatePathGeometry(&half)) && SUCCEEDED(half->Open(&cut)) &&
+                SUCCEEDED(box->CombineWithGeometry(lower.Get(), D2D1_COMBINE_MODE_INTERSECT, nullptr, cut.Get())) &&
+                SUCCEEDED(cut->Close()))
+                Fill(half.Get());
+        }
+        const float px = cx - e * 0.44f, py = cy - e * 0.44f, mx = cx + e * 0.44f, my = cy + e * 0.44f;
+        Line(D2D1::Point2F(px - k, py), D2D1::Point2F(px + k, py), 1.8f * s, round_.Get());
+        Line(D2D1::Point2F(px, py - k), D2D1::Point2F(px, py + k), 1.8f * s, round_.Get());
+        if (!glow_) {  // the minus: the image's own dark through the filled half
+            SetBrush(D2D1::ColorF(0.12f, 0.12f, 0.14f, alpha));
+            dc_->DrawLine(D2D1::Point2F(mx - k, my), D2D1::Point2F(mx + k, my), brush_.Get(), 1.8f * s, round_.Get());
+        }
         break;
     }
     case 2: {  // highlights / shadows: a white ball lit from the upper left, its dark side and its shadow on the ground

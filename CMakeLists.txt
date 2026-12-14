@@ -244,6 +244,7 @@ add_executable(Deneb WIN32
     src/keymap.cpp
     src/browsethumbs.cpp
     src/browse.cpp
+    src/pagerow.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
 )

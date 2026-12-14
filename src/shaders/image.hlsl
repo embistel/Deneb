@@ -40,9 +40,13 @@ cbuffer CB : register(b0)
                            // bit 23: alpha over gBackColor instead of the checkerboard (Image::alphaOnBackground);
                            // bit 24: colour management through gColorTable (DisplayColor);
                            // bit 25: a camera RAW's Bayer mosaic (raw.hlsl): this pixel is demosaiced here
-                           // bit 26 (with 25): that mosaic shown as its sites (CFA, Ctrl+5: RawSite), nearest
+                           // bit 26: a Bayer mosaic shown as its sites (Ctrl+5 / Ctrl+6), nearest: with 25 a camera
+                           // RAW's (RawSite), without it a frame debayered on the CPU (FrameSite), whose pattern is
+                           // bits 28..29 (the phase of its red, as gRawPattern);
+                           // bit 27 (with 26): those sites in grey (Ctrl+6), all through one window (the CPU's)
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
-    uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
+    uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float,
+                           // 6 / 7 a Bayer site (Ctrl+5 / Ctrl+6): its one value, wide int / float, in its filter's colour
     float  gTextHeight;    // glyph height (px)
     float  gGlyphAspect;   // glyph width / height
     float  gGlyphLod;      // atlas mip level for gTextHeight
@@ -176,9 +180,49 @@ float4 TexelAcross(int2 p)
     return v;
 }
 
+// ---- Bayer sites (flag 26). The colour (0 R, 1 G, 2 B) of a site's 2x2 phase ((y & 1) << 1 | (x & 1)) under a
+// pattern given as the phase of its red (0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR): blue is red's diagonal opposite, the two
+// others are green (RawBayer::ColorOf).
+int CfaColorOf(uint pattern, uint phase)
+{
+    const uint px = (pattern & 1u) ^ (phase & 1u), py = (pattern >> 1) ^ (phase >> 1);
+    return px == py ? (px == 0 ? 0 : 2) : 1;
+}
+
+// Ctrl+5 up to 400%: the least share of the colour image mixed into a site (raw.hlsl RawSite says why).
+static const float kCfaMix = 0.5f;
+
 #ifdef DENEB_IMAGE_RAW
 #include "raw.hlsl"  // a camera RAW's Bayer mosaic: demosaiced per pixel (flag 25)
 #endif
+
+// A frame debayered on the CPU (FITS BAYERPAT; codec/bayer.cpp) as its sites (flag 26 without 25). The debayer kept
+// each site's own value in its colour's channel, so the mosaic is read back from the RGB pixel t (native units) at
+// tile-local cell. value: that site's value in its colour's channel, the other two 0, the colour in alpha (the
+// digits). Returned, what is shown: Ctrl+6 (flag 27) the value in grey (the CPU gives all three channels green's
+// window); Ctrl+5 the site in its filter's colour, the others at the window's low end, and up to 400% weighted and
+// the debayered pixel mixed in as a camera RAW's are (RawSite), its gains taken from the window's low end, which is
+// what is black on screen (an astronomical frame's sky is above the file's zero).
+float4 FrameSite(float4 t, int2 cell, out float4 value)
+{
+    const int2 at = cell + int2(gTileRect.xy);
+    const int c = CfaColorOf((gFlags >> 28) & 3u, uint((at.y & 1) << 1) | uint(at.x & 1));
+    const float v = c == 0 ? t.r : c == 1 ? t.g : t.b;
+    value = float4(c == 0 ? v : 0.0f, c == 1 ? v : 0.0f, c == 2 ? v : 0.0f, float(c));
+    [branch] if (gFlags & (1u << 27)) return float4(v, v, v, t.a);
+    const float near = saturate((4.0f - log2(gZoom)) * 0.5f);  // 1 up to 400%, 0 from 1600%
+    const float gainRB = 1.0f + 3.0f * near;
+    const float lo = c == 0 ? gLo.r : c == 1 ? gLo.g : gLo.b;
+    const float s = lo + (v - lo) * (c == 1 ? 1.0f + near : gainRB);
+    float3 o = float3(c == 0 ? s : gLo.r, c == 1 ? s : gLo.g, c == 2 ? s : gLo.b);
+    [branch] if (near > 0.0f) {
+        const float3 w = (t.rgb - gLo.rgb) * gInvRange.rgb;  // the debayered pixel in the window, before the stretch
+        const float top = max(w.r, max(w.g, w.b));
+        const float keep = top > 0.0f ? saturate((gainRB - 1.0f / top) / (gainRB - 1.0f)) : 0.0f;
+        o = lerp(o, t.rgb, max(kCfaMix * near, keep));
+    }
+    return float4(o, t.a);
+}
 
 float4 Resample(float2 local)  // tile-local image position -> filtered texture value
 {
@@ -443,6 +487,10 @@ float4 PSMain(VSOut input) : SV_Target
     int2 cell = clamp((int2)floor(local), int2(0, 0), (int2)gTileRect.zw - 1);
 #ifdef DENEB_IMAGE_ADJUST_EXACT
     float4 raw = PixelValue(cell), t = raw;  // raw: the pixel's own value, for the digits
+#ifdef DENEB_IMAGE_RAW
+    [branch] if ((gFlags & (3u << 25)) == (3u << 25)) raw = RawSiteValue(cell);  // CFA: the site's own value
+#endif
+    [branch] if ((gFlags & (3u << 25)) == (1u << 26)) t = FrameSite(t, cell, raw);  // a debayered frame's sites
     float4 probe = raw;
     [branch] if (gAdjActive) t.rgb = AdjustColor(gAdjInteger ? round(t.rgb) : t.rgb, float2(cell) + gTileRect.xy);
 #else
@@ -454,7 +502,8 @@ float4 PSMain(VSOut input) : SV_Target
     [branch]
     if (gFlags & (1u << 25)) {  // the mosaic's own resolution: demosaiced here, smoothly magnified when filtered
         [branch] if (gFlags & (1u << 26)) {  // CFA: the site under the screen pixel, never blended
-            raw = t = RawSite(cell);
+            raw = RawSiteValue(cell);  // the digits: the site's own value (the status bar's)
+            t = RawSite(cell);
         } else {
             raw = RawDevelop(cell);
             t = (gFlags & 4) ? RawDevelopFiltered(local) : raw;
@@ -465,6 +514,8 @@ float4 PSMain(VSOut input) : SV_Target
         t = Native(Resample(local));
         if ((gFlags & 2) || clipOwn) raw = PixelValue(cell);
     } else t = raw = PixelValue(cell);
+    // A debayered frame's sites (never resampled: the CPU leaves flag 4 off).
+    [branch] if ((gFlags & (3u << 25)) == (1u << 26)) t = FrameSite(t, cell, raw);
     float4 probe = clipOwn ? raw : t;  // before brightness / contrast: the file's values
 #ifdef DENEB_IMAGE_ADJUST_FREE
     [branch] if (gAdjActive) t.rgb = AdjustColorFreely(gAdjInteger ? round(t.rgb) : t.rgb, local + gTileRect.xy);
@@ -527,7 +578,7 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
     }
 
     if (gFlags & 2) {
-        uint rows = gTextMode == 0 ? 1 : gTextMode <= 2 ? 2 : 3;
+        uint rows = gTextMode == 0 || gTextMode >= 6 ? 1 : gTextMode <= 2 ? 2 : 3;
         uint cols = gTextMode <= 3 ? 3 : 5;
         float h = gTextHeight, cw = h * gGlyphAspect, lh = h * 1.08;
         float2 block = float2(cols * cw, rows * lh - (lh - h));
@@ -563,10 +614,17 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
                         else glyph = Digit(frac2, 2 - ci);
                     }
                 } else {
+                    // A Bayer site: its value on one row (RawSiteValue / FrameSite hold it in its own colour's
+                    // channel, the other two 0, and the colour in alpha)
+                    uint tintRow = row;
                     float v = row == 0 ? raw.r : row == 1 ? raw.g : raw.b;
-                    if (gTextMode == 5) FloatGlyph(v, ci, cols, glyph, dim);
+                    [branch] if (gTextMode >= 6) {
+                        tintRow = uint(raw.a);
+                        v = raw.r + raw.g + raw.b;
+                    }
+                    if (gTextMode == 5 || gTextMode == 7) FloatGlyph(v, ci, cols, glyph, dim);
                     else IntGlyph((uint)(max(v, 0) + 0.5), ci, cols, glyph, dim);
-                    float3 tint = row == 0 ? float3(1, 0.25, 0.25) : row == 1 ? float3(0.25, 1, 0.25) : float3(0.35, 0.55, 1);
+                    float3 tint = tintRow == 0 ? float3(1, 0.25, 0.25) : tintRow == 1 ? float3(0.25, 1, 0.25) : float3(0.35, 0.55, 1);
                     float lum = dot(ToEnc(col), float3(0.299, 0.587, 0.114));
                     tc = lum > 0.55 ? tint * 0.45 : lerp(tint, float3(1, 1, 1), 0.25);
                 }

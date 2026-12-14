@@ -253,6 +253,7 @@ bool App::BrowseKey(WPARAM vk)
 
 void App::BrowseOpen()
 {
+    PageRowHide();  // the one list at a time
     if (browse_.on || files_.empty() || currentPath_.empty()) return;
     browse_.on = true;
     browse_.origin = currentPath_;

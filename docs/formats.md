@@ -88,11 +88,15 @@ channel stretched on its own so the sky comes out grey rather than as green as t
 placed at the top left of the rows in top-down order and moved by XBAYROFF / YBAYROFF (the rule under which all of
 Han Kleijn's reference frames come out right). A
 file whose greens are on the other diagonal than its BAYERPAT says (written bottom-up without ROWORDER) is read a
-row over, and the info panel says so. `Shift+B` shows the raw frame (the status bar reads `Bayer ... raw`, and the
-value under the cursor gives the colour of its site), `Ctrl+Shift+B` picks the pattern in place of the file's,
-also for a frame with no BAYERPAT (the info panel says when one looks like a Bayer frame). Tables,
-random groups and tile-compressed files (fpack, `.fz`) are not read; the error says which it is. A `.fits.gz` opens
-like any gzip-wrapped file. Deneb does not save images as FITS, but it keeps point tags (`D`) in the FITS file itself,
+row over, and the info panel says so. Such a frame is seen as a camera RAW is: in colour, and as its sensor sites
+with `Ctrl+5` (each in its filter's colour) or `Ctrl+6` (in grey, all through one window: the values as the sensor
+took them), from 100% up, the readout giving the site's own value. `Ctrl+Shift+B` picks the pattern in place of
+the file's, also for a frame with no BAYERPAT (the info panel says when one looks like a Bayer frame); a grey frame
+given one is shown as its sites, `Ctrl+0` showing its colours. A tile-compressed
+image (fpack's `.fz`, or a compressed HDU in any FITS file) opens like the others when its tiles are RICE_1, GZIP_1,
+GZIP_2 or NOCOMPRESS, floats quantized (with or without the subtractive dither) or kept lossless; the info panel says
+which, and only the tiles of the page on screen are unpacked. Tables, random groups and HCOMPRESS_1 or PLIO_1 tiles
+are not read; the error says which it is. A `.fits.gz` opens like any gzip-wrapped file. Deneb does not save images as FITS, but it keeps point tags (`D`) in the FITS file itself,
 as the FITS way has them rather than in XMP: a REGION binary table (the ASC FITS region convention that DS9, CIAO and
 astropy's `regions` read) appended after the HDUs, a `POINT` row per tag at its pixel position (FITS convention:
 1-based, X to the right, Y up the rows as stored, so a bottom-up file's top is the high Y), each label as `TEXTn` in
@@ -111,9 +115,10 @@ loops play without decoding (1080p, 60 frames: about 475 MB; 4K, 30 frames: abou
 to another file). Longer animations are decoded a few frames ahead on every loop. Animated WebP frames are decoded
 several at a time.
 
-Multi-page TIFF and FITS files open on their first page, exactly like a single-page file, and the title and the status bar
-show the page (`page 3/12`). The keys of animation frames work on pages: `.` / `,` (or Ctrl+PageDown / Ctrl+PageUp)
-go to the next / previous page, Ctrl+Home / Ctrl+End to the first / last, and `P` plays them one after another
+Multi-page TIFF and FITS files open on their first page, exactly like a single-page file; the title shows the page
+(`page 3/12`) and the status bar a bar of the pages (see [Pages and frames](keys.md#pages-and-frames)). The keys of
+animation frames work on pages: `.` / `,` (or Ctrl+PageDown / Ctrl+PageUp) go to the next / previous page, with a row
+of the pages' thumbnails along the bottom of the window, Ctrl+Home / Ctrl+End to the first / last, and `P` plays them one after another
 (at least 0.1 s each, back to the first after the last). Pages may differ in size, bit depth and compression. Each page
 is decoded like a file of the folder: the next two pages the way you are going and the one before are decoded ahead,
 and a later page maps the file and reads only its own part of it (a stack of several GB is never read whole for each
