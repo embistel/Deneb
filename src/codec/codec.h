@@ -27,7 +27,7 @@ struct DecodeOptions {
 
 enum class FileFormat : uint8_t {
     Unknown, J2KBox, J2KStream, JXL, PNG, JPEG, JPEGLS, GIF, BMP, TIFF, WEBP, AVIF, HEIF, EXR, QOI,
-    PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, FITS, GZIP, ZSTD,
+    PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, FITS, RAW, GZIP, ZSTD,
 };
 
 FileFormat DetectFormat(const uint8_t* data, size_t size, const std::wstring& ext);
@@ -39,10 +39,11 @@ ImagePtr DecodeFile(const std::wstring& path, std::string& err, const DecodeOpti
 ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& nameHint, std::string& err,
     const DecodeOptions& opt = {});
 
-// Fast reduced-resolution decode (largest side <= maxDim) for formats that support it cheaply
-// (JPEG 2000 family, progressive JPEG). Returns nullptr when not applicable (small image, other format).
+// Fast reduced-resolution or embedded preview for formats that support it cheaply
+// (JPEG 2000 family, progressive JPEG, camera RAW). Returns nullptr when not applicable.
 ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err);
 bool IsJpeg2000Data(const uint8_t* data, size_t size);
+bool IsRawData(const uint8_t* data, size_t size, const std::wstring& nameHint);
 
 // True when the file name has an extension Deneb opens (including name.ext.gz / name.ext.zst).
 bool IsSupportedFileName(const std::wstring& name);
@@ -86,6 +87,10 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
 bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err,
+               const DecodeOptions& opt);
+bool DecodeRawPreview(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err);
+bool DecodeRawThumbnail(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err);
 bool DecodeWebp(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeQoi(const uint8_t* data, size_t size, Image& out, std::string& err);
@@ -202,6 +207,7 @@ bool JxlXmp(const uint8_t* data, size_t size, std::string& xmp);   // codec/jxl.
 // Sets the first directory's XMP (tag 700) of the TIFF file at path, in the file: libtiff writes the directory
 // again at the end of the file (the pixels stay where they are).
 bool TiffWriteXmp(const std::wstring& path, const std::string& packet, std::string& err);  // codec/tiff.cpp
+void RawSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/raw.cpp
 
 // ---- encoders (codec/encode.cpp)
 // PNG with cICP when the image has CICP colour (primaries and transfer given; HDR and other tagged images with

@@ -2,9 +2,12 @@
 // Decoded image in its native precision. Pixels are tightly packed, top-down rows.
 #include "util.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace deneb {
 
@@ -34,22 +37,52 @@ struct ColorInfo {
     bool Managed() const { return IsHdr() || primaries == kBT2020; }
 };
 
+// LibRaw's scale_colors on one sensor value: black subtracted, scaled, truncated, at most 65535. The demosaic
+// (shaders/raw_demosaic.inc) works on these; the GPU's tiles hold them, as R16_UNORM of value / 65535.
+inline float RawNormalize(uint16_t v, float black, float scale)
+{
+    const float d = float(v) - black;
+    return std::min(d > 0.0f ? std::floor(d * scale) : 0.0f, 65535.0f);
+}
+
+// Camera RAW as the sensor's Bayer mosaic, demosaiced where it is drawn (the image shader on the GPU, raw.cpp's
+// CPU twin for the GDI display, Image::Sample and DevelopRawImage). Physically stored as one U16 channel of
+// sensor values (channels == 1, 2 bytes/px), while its logical appearance is 16-bit sRGB (srcChannels == 3,
+// isGray == false) so RGB UI features (channel isolation, colour adjustments, RGB curves/histogram, pixel
+// readout) work uniformly. Consumers that read Image::pixels as RGB must check IsRawBayer() and call
+// DevelopRawImage().
+struct RawBayer {
+    uint8_t pattern = 0;        // colour at (0, 0) of the image: 0 = RGGB, 1 = GRBG, 2 = GBRG, 3 = BGGR
+    float black[4] = {};        // black level per 2x2 phase ((y & 1) << 1) | (x & 1), in raw values
+    float scale[4] = {1, 1, 1, 1};  // per phase: RawNormalize's scale, the white balance (of the linear 16-bit value)
+    float camToSrgb[3][4] = {}; // LibRaw's rgb_cam: linear camera RGB (16-bit) -> linear sRGB (16-bit); column 3 unused
+    std::shared_ptr<const std::vector<uint16_t>> tone;  // 65536 entries: linear 16-bit -> sRGB 16-bit, LibRaw's curve
+    // Colour of the phase (0 R, 1 G, 2 B).
+    int ColorOf(uint32_t phase) const;
+    // "RGGB", "GRBG", "GBRG" or "BGGR": the colours of the top-left 2x2 quad.
+    const char* PatternName() const;
+};
+
 struct Image {
     uint32_t width = 0, height = 0;
-    uint32_t channels = 0;      // stored channels per pixel: 1, 2 or 4 (RGB is stored as RGBA)
+    uint32_t channels = 0;      // stored channels per pixel: 1, 2 or 4 (RGB is stored as RGBA; raw Bayer is 1)
     uint32_t srcChannels = 0;   // meaningful channels: 1 gray, 2 gray+alpha, 3 RGB, 4 RGBA
     PixelType type = PixelType::U8;
     uint32_t bitDepth = 8;      // significant bits of integer samples (e.g. 12 in a U16 container)
     bool isGray = false;        // single luminance channel (possibly + alpha)
     ColorInfo color;
+    std::shared_ptr<RawBayer> raw;  // set: pixels are the U16 Bayer mosaic, developed where they are drawn
     Buffer pixels;
 
-    // Progressive preview: a reduced-resolution decode shown while the full image is decoding.
-    uint32_t scale = 1;                 // 1 = full resolution, 2^k for a preview
+    bool IsRawBayer() const { return raw != nullptr; }
+
+    // Progressive preview: a reduced-resolution or embedded preview shown while the full image is decoding.
+    bool isPreview = false;             // true for a preview (even at 1:1, e.g. embedded JPEG in a RAW)
+    double scale = 1.0;                 // 1 = full resolution, fullWidth / width for a reduced preview
     uint32_t fullWidth = 0, fullHeight = 0;
-    bool IsPreview() const { return scale > 1; }
-    uint32_t FullWidth() const { return scale > 1 ? fullWidth : width; }
-    uint32_t FullHeight() const { return scale > 1 ? fullHeight : height; }
+    bool IsPreview() const { return isPreview || scale > 1.0; }
+    uint32_t FullWidth() const { return IsPreview() && fullWidth ? fullWidth : width; }
+    uint32_t FullHeight() const { return IsPreview() && fullHeight ? fullHeight : height; }
 
     // Descriptive metadata for the HUD.
     std::string format;         // "HTJ2K (JPH)", "PNG", ...
@@ -94,6 +127,8 @@ struct Image {
 
     // Allocates storage. srcCh in 1..4; RGB is padded to 4 channels.
     void Allocate(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32_t bits);
+    // Allocates 1-channel U16 Bayer CFA storage for real-time GPU demosaicing (logical 16-bit RGB).
+    void AllocateRawBayer(uint32_t w, uint32_t h, std::shared_ptr<RawBayer> bayer);
     // Sample of channel c at (x, y) in native units (raw integer value or float).
     double Sample(uint32_t x, uint32_t y, uint32_t c) const;
     // Value that maps to full white when no window is applied.
@@ -101,6 +136,35 @@ struct Image {
 };
 
 using ImagePtr = std::shared_ptr<Image>;
+
+// Mirror an integer index into [0, n) while preserving parity (i & 1) for Bayer CFA reflection.
+inline int MirrorBayerIndex(int i, int n)
+{
+    if (n <= 1) return 0;
+    while (i < 0 || i >= n) {
+        if (i < 0) i = -i;
+        if (i >= n) i = 2 * (n - 1) - i;
+    }
+    return i;
+}
+// Pixels of border around an uploaded Bayer tile (its neighbours' pixels, at the image's edge the image
+// reflected): a site's demosaic reads 3 around it (shaders/raw_demosaic.inc), and a smooth magnification
+// demosaics one pixel outside the tile.
+constexpr uint32_t kRawHalo = 4;
+
+// A Bayer image's 65536-entry tone curve (linear 16-bit -> sRGB 16-bit): LibRaw's curve, or sRGB gamma when the
+// file gave none. The same table is read by the GPU (raw.hlsl's gRawTone) and the CPU twin.
+const uint16_t* RawToneTable(const RawBayer& b);
+// Bayer phase transforms for CropImage / ApplyOrientation / OrientedImage.
+RawBayer ShiftRawBayer(const RawBayer& src, uint32_t dx, uint32_t dy);
+RawBayer OrientRawBayer(const RawBayer& src, int orientation, uint32_t w, uint32_t h);
+// Single-pixel and full/ROI multi-threaded CPU twin of the GPU Bayer demosaic (codec/raw.cpp).
+void DemosaicRawPixel(const Image& img, uint32_t x, uint32_t y, uint16_t rgb[3]);
+ImagePtr DevelopRawImage(const Image& src, uint32_t x = 0, uint32_t y = 0, uint32_t w = 0, uint32_t h = 0);
+// Half-size 2x2-quad demosaic of a rectangle of a Bayer image (codec/raw.cpp): the CPU twin of PSDownRaw, for a
+// streamed RAW's reduced levels (renderer.cpp). Each output pixel covers one 2x2 quad starting at (sx + 2*x, sy + 2*y);
+// sx and sy must be even.
+void DevelopRawQuads(const Image& src, uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, uint16_t* dst, size_t dstRowU16s);
 
 // Fills min/max per channel (multi-threaded).
 void ComputeStats(Image& img);

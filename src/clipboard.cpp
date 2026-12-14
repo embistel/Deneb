@@ -308,8 +308,16 @@ void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bit
 
 bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::string& err, const SourceMeta* meta)
 {
+    // A camera RAW's mosaic is developed first: its window / levels then apply to RGB pixels.
+    ImagePtr developed;
+    const Image* shown = &img;
+    if (img.IsRawBayer()) {
+        developed = DevelopRawImage(img);
+        if (!developed) { err = "the RAW could not be developed"; return false; }
+        shown = developed.get();
+    }
     std::vector<uint8_t> rgb;
-    RenderDisplay8(img, v, rgb);
+    RenderDisplay8(*shown, v, rgb);
     const size_t pitch = (size_t(img.width) * 3 + 3) & ~size_t(3);
     const size_t dibBytes = sizeof(BITMAPINFOHEADER) + pitch * img.height;
     HGLOBAL hDib = GlobalAlloc(GMEM_MOVEABLE, dibBytes);
@@ -331,7 +339,7 @@ bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::strin
     HGLOBAL hPng = nullptr;
     Buffer png;
     std::string perr;
-    if (img.type != PixelType::F32 && EncodePng(img, png, perr, meta)) {
+    if (shown->type != PixelType::F32 && EncodePng(*shown, png, perr, meta)) {
         hPng = GlobalAlloc(GMEM_MOVEABLE, png.size());
         if (hPng) {
             std::memcpy(GlobalLock(hPng), png.data(), png.size());

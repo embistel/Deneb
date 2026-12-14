@@ -10,6 +10,8 @@
 //      RGB composite   three rows (R, G, B)
 //  - brightness / contrast kept apart from the pixels (adjust.hlsl: constant buffer b1), in two of the three
 //    ways this file is compiled: see PSMain
+//  - a camera RAW's Bayer mosaic demosaiced per pixel (raw.hlsl, flag 25), in the variants compiled with
+//    DENEB_IMAGE_RAW: the same three again, for those images only
 
 #if defined(DENEB_IMAGE_ADJUST_EXACT) || defined(DENEB_IMAGE_ADJUST_FREE)
 #include "adjust.hlsl"
@@ -36,7 +38,8 @@ cbuffer CB : register(b0)
                            // bits 19..20: false colour of a gray view, 0 none, 1 viridis, 2 inferno, 3 log helix (ColorMap);
                            // bit 21 / 22: clipping warning at or above gClipHi / at or below gClipLo (a gray view);
                            // bit 23: alpha over gBackColor instead of the checkerboard (Image::alphaOnBackground);
-                           // bit 24: colour management through gColorTable (DisplayColor)
+                           // bit 24: colour management through gColorTable (DisplayColor);
+                           // bit 25: a camera RAW's Bayer mosaic (raw.hlsl): this pixel is demosaiced here
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float
     float  gTextHeight;    // glyph height (px)
@@ -172,6 +175,10 @@ float4 TexelAcross(int2 p)
     return v;
 }
 
+#ifdef DENEB_IMAGE_RAW
+#include "raw.hlsl"  // a camera RAW's Bayer mosaic: demosaiced per pixel (flag 25)
+#endif
+
 float4 Resample(float2 local)  // tile-local image position -> filtered texture value
 {
     uint lw, lh, levels;
@@ -223,6 +230,19 @@ float4 Native(float4 t)
     float4 v = t * gTexScale;
     if (gChannels == 1) return float4(v.r, v.r, v.r, gAlphaMax);
     if (gChannels == 2) return float4(v.r, v.r, v.r, v.g);
+    return v;
+}
+
+// One pixel of the bound full-resolution texture in native units (flag 25: a camera RAW's mosaic, demosaiced).
+float4 PixelValue(int2 cell)
+{
+    float4 v = 0;
+#ifdef DENEB_IMAGE_RAW
+    [branch]
+    if (gFlags & (1u << 25)) v = RawDevelop(cell);
+    else
+#endif
+    v = Native(gTex.Load(int3(cell, 0)));
     return v;
 }
 
@@ -421,7 +441,7 @@ float4 PSMain(VSOut input) : SV_Target
     float2 local = (gAnchorImage - gTileRect.xy) + ScreenToImageDir((input.pos.xy - gAnchorScreen) / gZoom);  // tile-local image position
     int2 cell = clamp((int2)floor(local), int2(0, 0), (int2)gTileRect.zw - 1);
 #ifdef DENEB_IMAGE_ADJUST_EXACT
-    float4 raw = Native(gTex.Load(int3(cell, 0))), t = raw;  // raw: the pixel's own value, for the digits
+    float4 raw = PixelValue(cell), t = raw;  // raw: the pixel's own value, for the digits
     float4 probe = raw;
     [branch] if (gAdjActive) t.rgb = AdjustColor(gAdjInteger ? round(t.rgb) : t.rgb, float2(cell) + gTileRect.xy);
 #else
@@ -429,10 +449,17 @@ float4 PSMain(VSOut input) : SV_Target
     // The clipping warning tests the pixel's own value from 100% up (a smooth kernel overshoots at an edge, and the
     // digits and Copy have that value); zoomed out, what the screen pixel shows of several.
     const bool clipOwn = (gFlags & (3u << 21)) != 0 && gZoom >= 1;
+#ifdef DENEB_IMAGE_RAW
+    [branch]
+    if (gFlags & (1u << 25)) {  // the mosaic's own resolution: demosaiced here, smoothly magnified when filtered
+        raw = RawDevelop(cell);
+        t = (gFlags & 4) ? RawDevelopFiltered(local) : raw;
+    } else
+#endif
     if (gFlags & 4) {
         t = Native(Resample(local));
-        if ((gFlags & 2) || clipOwn) raw = Native(gTex.Load(int3(cell, 0)));
-    } else t = raw = Native(gTex.Load(int3(cell, 0)));
+        if ((gFlags & 2) || clipOwn) raw = PixelValue(cell);
+    } else t = raw = PixelValue(cell);
     float4 probe = clipOwn ? raw : t;  // before brightness / contrast: the file's values
 #ifdef DENEB_IMAGE_ADJUST_FREE
     [branch] if (gAdjActive) t.rgb = AdjustColorFreely(gAdjInteger ? round(t.rgb) : t.rgb, local + gTileRect.xy);

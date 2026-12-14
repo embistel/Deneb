@@ -24,10 +24,23 @@
 | TGA, PSD, HDR | | stb_image |
 | FITS | `.fit` `.fits` `.fts` | 자체 구현 (8/16-bit, float, BZERO / BSCALE / BLANK, 이미지 HDU와 큐브 평면마다 한 페이지) |
 | SVG | `.svg` `.svgz` | lunasvg (CPU, 열 때 한 번 픽셀로 그림, 텍스트는 설치된 글꼴) |
-| JPEG XR, DDS, ICO, 카메라 RAW 등 | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
+| 카메라 RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | LibRaw(DLL)은 언팩만, 베이어 RAW는 Deneb 셰이더가 실시간 디모자이크(16-bit sRGB, 카메라 WB, 내장 프리뷰 우선 표시, 다른 센서는 LibRaw 현상, WIC 대체) |
+| JPEG XR, DDS, ICO 등 | `.jxr` `.wdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
 | gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
 
 포맷은 확장자가 아니라 파일 시그니처로 판별합니다(시그니처가 없는 SVG는 루트 요소로).
+
+카메라 RAW 파일은 LibRaw(`raw_r.dll`, 지연 로딩)로 엽니다. 파일 안에 비율이 일치하는 내장 프리뷰(JPEG·JPEG XL·비트맵)가
+있으면 즉시 먼저 보여 주고, 그동안 센서 데이터를 언팩합니다. 베이어 파일(거의 모든 카메라)은 CPU에서 디모자이크하지
+않습니다. LibRaw는 모자이크(픽셀당 2 B)를 풀고 블랙 레벨·카메라 화이트밸런스·색 행렬·밝기 커브만 넘겨 주고, Deneb의
+Direct3D 픽셀 셰이더가 이를 적용해 그리면서 16-bit sRGB로 실시간 디모자이크합니다. 50% 이상에서는 전체 해상도로,
+그 아래에서는 디모자이크된 절반 해상도 밉맵으로 그립니다. 그래서 파일을 여는 시간은 언팩 시간입니다(24 MP DNG 약
+0.2초, CPU에서 전체 현상을 하면 4~5초). 24 MP 파일의 확대·이동·보정도 다른 이미지만큼 즉각적입니다. 필터는 AHD
+방식의, 색차 중간값 단계를 둔 에지 방향성 필터입니다. 커서 아래와 픽셀 격자에 보이는 값, 저장·복사·측정·`deneb-cli`의
+결과는 같은 필터를 CPU에서 돌린 것이라 화면과 일치합니다. 센서 배치가 다른 파일(후지필름 X-Trans, Foveon, 4색 CFA,
+흑백·LinearRaw DNG)은 LibRaw가 AHD 디모자이킹으로 현상합니다. 탐색기 썸네일도 내장 썸네일을 바로 추출하며, 내장
+썸네일이 없을 때만 하프사이즈 8-bit 현상으로 대체합니다. 저장은 PNG, TIFF, JPH로 하며(`Ctrl+S`는 RAW 원본을
+덮어쓰지 않음) PNG 저장 시 촬영 EXIF를 유지합니다.
 
 SVG에는 픽셀이 없으므로 열 때 한 번 그립니다. 3840 x 2160 상자를 채우도록 키워 그리고, 문서가 그보다 크면 원래
 크기로(한 변 최대 8192 px) 그립니다. 정보 패널(`I`)에 문서 크기와 그린 배율이 나옵니다(`1000 x 522 at 3.84x`).

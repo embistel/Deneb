@@ -33,6 +33,7 @@ target_link_libraries(deneb_jxl INTERFACE ${DENEB_JXL_LIBS})
 target_compile_definitions(deneb_jxl INTERFACE JXL_STATIC_DEFINE JXL_THREADS_STATIC_DEFINE JXL_CMS_STATIC_DEFINE)
 find_package(libavif CONFIG REQUIRED)
 find_package(libheif CONFIG REQUIRED)
+find_package(libraw CONFIG REQUIRED)
 find_package(WebP CONFIG REQUIRED)
 find_package(libjpeg-turbo CONFIG REQUIRED)
 find_package(SPNG CONFIG REQUIRED)
@@ -84,14 +85,19 @@ find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" "C:/Program Files (x
 set(SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/image.hlsl")
 set(SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust_cs.hlsl"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/colormap_table.inc" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/hist_cs.hlsl"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/stats_cs.hlsl")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/stats_cs.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/raw.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/raw_demosaic.inc")
 set(SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_HEADERS "${SHADER_OUT}/image_vs.h" "${SHADER_OUT}/image_ps.h" "${SHADER_OUT}/image_adjfree_ps.h"
     "${SHADER_OUT}/image_adjexact_ps.h" "${SHADER_OUT}/down_vs.h" "${SHADER_OUT}/down_ps.h" "${SHADER_OUT}/adjust_cs.h"
-    "${SHADER_OUT}/hist_cs.h" "${SHADER_OUT}/stats_count_cs.h" "${SHADER_OUT}/stats_sum_cs.h")
+    "${SHADER_OUT}/hist_cs.h" "${SHADER_OUT}/stats_count_cs.h" "${SHADER_OUT}/stats_sum_cs.h"
+    "${SHADER_OUT}/image_raw_ps.h" "${SHADER_OUT}/image_raw_adjfree_ps.h" "${SHADER_OUT}/image_raw_adjexact_ps.h"
+    "${SHADER_OUT}/down_raw_ps.h")
 # The three pixel shaders come from the same source (see PSMain in image.hlsl): image_ps.h has no brightness /
 # contrast code at all — the one nearly every frame is drawn with; the other two are for files that have an
 # adjustment, the free one while their pixels are filtered, the exact one while they are not.
+# The same three with DENEB_IMAGE_RAW (raw.hlsl: a camera RAW's Bayer mosaic demosaiced per pixel) are for those
+# images alone, with down_raw_ps.h (PSDownRaw: their first reduced level), so no other image pays for the code.
 add_custom_command(
     OUTPUT ${SHADER_HEADERS}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
@@ -99,8 +105,12 @@ add_custom_command(
     COMMAND "${FXC}" /nologo /O3 /T ps_5_0 /E PSMain /Vn g_PSImage /Fh "${SHADER_OUT}/image_ps.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_ADJUST_FREE /T ps_5_0 /E PSMain /Vn g_PSImageAdjustFree /Fh "${SHADER_OUT}/image_adjfree_ps.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_ADJUST_EXACT /T ps_5_0 /E PSMain /Vn g_PSImageAdjustExact /Fh "${SHADER_OUT}/image_adjexact_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_RAW /T ps_5_0 /E PSMain /Vn g_PSImageRaw /Fh "${SHADER_OUT}/image_raw_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_RAW /D DENEB_IMAGE_ADJUST_FREE /T ps_5_0 /E PSMain /Vn g_PSImageRawAdjustFree /Fh "${SHADER_OUT}/image_raw_adjfree_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_RAW /D DENEB_IMAGE_ADJUST_EXACT /T ps_5_0 /E PSMain /Vn g_PSImageRawAdjustExact /Fh "${SHADER_OUT}/image_raw_adjexact_ps.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T vs_5_0 /E VSFull /Vn g_VSFull /Fh "${SHADER_OUT}/down_vs.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T ps_5_0 /E PSDown /Vn g_PSDown /Fh "${SHADER_OUT}/down_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_RAW /T ps_5_0 /E PSDownRaw /Vn g_PSDownRaw /Fh "${SHADER_OUT}/down_raw_ps.h" "${SHADER_SRC}"
     COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSAdjust /Vn g_CSAdjust /Fh "${SHADER_OUT}/adjust_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/adjust_cs.hlsl"
     COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSHist /Vn g_CSHist /Fh "${SHADER_OUT}/hist_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/hist_cs.hlsl"
     COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSCount /Vn g_CSStatsCount /Fh "${SHADER_OUT}/stats_count_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/stats_cs.hlsl"
@@ -133,6 +143,7 @@ add_library(deneb_core STATIC
     src/codec/jxl.cpp
     src/codec/avif.cpp
     src/codec/heif.cpp
+    src/codec/raw.cpp
     src/codec/webp.cpp
     src/codec/exr.cpp
     src/codec/bayer.cpp
@@ -161,6 +172,7 @@ target_link_libraries(deneb_core PUBLIC
     deneb_jxl
     avif
     heif
+    libraw::raw_r
     WebP::webp WebP::webpdemux WebP::libwebpmux
     libjpeg-turbo::turbojpeg-static
     $<IF:$<TARGET_EXISTS:spng::spng_static>,spng::spng_static,spng::spng>
@@ -185,12 +197,13 @@ if(DENEB_WITH_NVJPEG)
     target_link_libraries(deneb_core PUBLIC CUDA::nvjpeg)
 endif()
 
-# Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), nvJPEG2000 (delay-loaded).
+# Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), LibRaw (LGPL/CDDL, delay-loaded), nvJPEG2000 (delay-loaded).
 function(deneb_runtime target)
-    target_link_options(${target} PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO "/DELAYLOAD:heif.dll")
+    target_link_options(${target} PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO "/DELAYLOAD:heif.dll" "/DELAYLOAD:raw_r.dll")
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/heif.dll" "$<TARGET_FILE_DIR:${target}>"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/libde265.dll" "$<TARGET_FILE_DIR:${target}>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/raw_r.dll" "$<TARGET_FILE_DIR:${target}>"
         VERBATIM)
     if(DENEB_WITH_NVJPEG2K)
         target_link_options(${target} PRIVATE "/DELAYLOAD:nvjpeg2k_0.dll")
@@ -287,6 +300,7 @@ set(DENEB_RUNTIME_FILES
     "$<TARGET_FILE:DenebThumb>=DenebThumb.dll"
     "${DENEB_BIN}/heif.dll=heif.dll"
     "${DENEB_BIN}/libde265.dll=libde265.dll"
+    "${DENEB_BIN}/raw_r.dll=raw_r.dll"
     "${DENEB_NOTICES}=THIRD_PARTY_NOTICES.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE=LICENSE.txt")
 if(DENEB_WITH_NVJPEG2K)

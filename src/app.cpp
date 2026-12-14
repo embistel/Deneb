@@ -1507,10 +1507,10 @@ void App::ResetLevels()
     }
     float lo = 0, hi = nominal;
     if (useAuto) {
-        const uint32_t colorCh = img.isGray ? 1 : 3;
+        const uint32_t colorCh = img.isGray ? 1u : img.IsRawBayer() ? 3u : img.channels;  // a mosaic's statistics are of its demosaiced pixels
         lo = img.minV[0];
         hi = img.maxV[0];
-        for (uint32_t c = 1; c < std::min(colorCh, img.channels); ++c) {
+        for (uint32_t c = 1; c < std::min(3u, colorCh); ++c) {
             lo = std::min(lo, img.minV[c]);
             hi = std::max(hi, img.maxV[c]);
         }
@@ -1679,7 +1679,8 @@ bool App::HelixShown() const
 int App::ShownLevelsMode() const
 {
     const int mode = LevelsMode();
-    return mode == 2 && HelixShown() ? 0 : mode;
+    // A camera RAW's mosaic is not stretched: LibRaw's brightness curve is already in what it shows.
+    return mode == 2 && (HelixShown() || (image_ && image_->IsRawBayer())) ? 0 : mode;
 }
 
 void App::SetColorMap(uint32_t m)
@@ -6300,6 +6301,7 @@ const Image* App::GdiAdjustedImage()
         gdiOriented_.reset();  // made from the copy before
         gdiAdjusted_ = CropImage(*image_, 0, 0, image_->width, image_->height);
         if (gdiAdjusted_) {
+            gdiAdjusted_->isPreview = image_->isPreview;
             gdiAdjusted_->scale = image_->scale;  // a preview stays one (it is drawn at view_.zoom * scale)
             gdiAdjusted_->fullWidth = image_->fullWidth;
             gdiAdjusted_->fullHeight = image_->fullHeight;
@@ -6322,7 +6324,17 @@ std::wstring App::StatusLeft() const
     if (shown_ && shown_->path != CurrentSource()) s += L"   (loading…)";
     if (image_) {
         s += L"   " + std::to_wstring(image_->FullWidth()) + L"×" + std::to_wstring(image_->FullHeight()) + L"  " + TypeText(*image_);
-        if (image_->IsPreview()) s += L"   (preview 1/" + std::to_wstring(image_->scale) + L", decoding full resolution…)";
+        if (image_->IsPreview()) {
+            if (image_->scale > 1.01) {
+                wchar_t pbuf[64];
+                const double rounded = std::round(image_->scale);
+                if (std::fabs(image_->scale - rounded) < 0.05) swprintf(pbuf, 64, L"   (preview 1/%.0f, decoding full resolution…)", rounded);
+                else swprintf(pbuf, 64, L"   (preview 1/%.1f, decoding full resolution…)", image_->scale);
+                s += pbuf;
+            } else {
+                s += L"   (embedded preview, decoding RAW…)";
+            }
+        }
         s += AnimText();
         s += PageText();
         if (view_.orientation != 1) s += L"   " + std::wstring(OrientationShort(view_.orientation));
@@ -6416,6 +6428,18 @@ std::wstring App::InfoText() const
                               nvj2k::GetState() != nvj2k::State::Unavailable;
         s += L"Decoder   " + W(img.decoder) + (whyShown ? L"   (not on the GPU: " + W(img.decoderWhy) + L")" : L"") + L"\n";
         if (!img.bayerInfo.empty()) s += L"Bayer     " + W(img.bayerInfo) + L"\n";  // the pattern, whence, debayered or not
+        if (img.raw) {  // the mosaic is demosaiced as it is drawn; levels of its colours (two phases each, averaged)
+            const RawBayer& b = *img.raw;
+            double black[3] = {}, gain[3] = {};
+            for (uint32_t p = 0; p < 4; ++p) {
+                const int c = b.ColorOf(p);
+                black[c] += b.black[p] * 0.5;
+                gain[c] += b.scale[p] * 0.5;
+            }
+            swprintf(buf, 512, L"Raw       Bayer %hs, demosaiced on the GPU   black R %.4g G %.4g B %.4g   gain R %.4g G %.4g B %.4g\n",
+                b.PatternName(), black[0], black[1], black[2], gain[0], gain[1], gain[2]);
+            s += buf;
+        }
         s += ColorText();
         // How Deneb handles it goes to the debug part: colour, bytes, range, timing, GPU (debug_info=1).
         debug += L"Color     " + W(ColorDescription(img.color)) + L"\n";

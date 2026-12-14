@@ -15,7 +15,7 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 
 Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
 `DenebSetup-<version>.exe`. Dependencies are built by vcpkg from `vcpkg.json` (manifest) and
-`triplets/x64-windows-deneb.cmake` (static libraries + static CRT; only libheif/libde265 are DLLs). Without
+`triplets/x64-windows-deneb.cmake` (static libraries + static CRT; only libheif/libde265 and LibRaw are DLLs). Without
 nvJPEG2000, JPEG 2000 and JPEG are decoded on the CPU only.
 
 Build through `build.cmd` rather than `cmake --build` straight from a console: it switches the console to UTF-8

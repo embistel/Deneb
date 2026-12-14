@@ -63,8 +63,14 @@
 using namespace deneb;
 
 namespace {
+// The pixels interleaved without the RGB padding channel. A camera RAW's mosaic (one sample a pixel, three of
+// colour) is developed first: what the viewer's GPU draws for it.
 std::vector<uint8_t> Packed(const Image& img)
 {
+    if (img.IsRawBayer()) {
+        const ImagePtr developed = DevelopRawImage(img);
+        return developed ? Packed(*developed) : std::vector<uint8_t>();
+    }
     const uint32_t oc = img.srcChannels == 3 ? 3 : img.channels;
     const size_t bps = BytesPerSample(img.type);
     std::vector<uint8_t> out(size_t(img.width) * img.height * oc * bps);
@@ -172,6 +178,10 @@ bool TestEncodeJls(const Image& img, Buffer& out, std::string& err)
 
 bool TestEncodeExr(const Image& img, Buffer& out, std::string& err)
 {
+    if (img.IsRawBayer()) {  // Sample would demosaic every pixel four times
+        const ImagePtr developed = DevelopRawImage(img);
+        return developed ? TestEncodeExr(*developed, out, err) : (err = "RAW develop failed", false);
+    }
     std::vector<float> rgba(size_t(img.width) * img.height * 4);
     for (uint32_t y = 0; y < img.height; ++y)
         for (uint32_t x = 0; x < img.width; ++x)
@@ -581,6 +591,11 @@ int wmain(int argc, wchar_t** argv)
         std::string err;
         ImagePtr img = DecodeFile(argv[2], err, opt);
         if (!img) { printf("FAIL decode: %s\n", err.c_str()); return 1; }
+        if (img->IsRawBayer()) {  // a camera RAW: developed on the CPU first (the viewer demosaics on the GPU as it draws)
+            const ImagePtr developed = DevelopRawImage(*img);
+            if (!developed) { printf("FAIL decode: the RAW could not be developed\n"); return 1; }
+            img = developed;
+        }
         AdjustSet set;
         int crop[4] = {0, 0, -1, -1};
         bool forceCpu = false;

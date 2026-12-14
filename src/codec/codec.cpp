@@ -19,10 +19,26 @@ const wchar_t* const kExtensions[] = {
     L"fit", L"fits", L"fts",
     // vector, drawn to pixels when opened (svgz: gzip around an SVG)
     L"svg", L"svgz",
-    // camera raw (decoded by WIC when the Raw Image Extension is installed)
-    L"dng", L"cr2", L"cr3", L"nef", L"arw", L"orf", L"rw2", L"raf", L"srw", L"pef",
+    // camera raw (LibRaw, with WIC fallback)
+    L"dng", L"cr2", L"cr3", L"crw", L"nef", L"nrw", L"arw", L"srf", L"sr2",
+    L"orf", L"ori", L"rw2", L"rwl", L"raf", L"pef", L"ptx", L"srw",
+    L"iiq", L"cap", L"3fr", L"fff", L"mrw", L"mdc", L"x3f",
+    L"mef", L"mos", L"erf", L"dcr", L"kdc", L"k25", L"sti", L"bay", L"ari",
     nullptr,
 };
+
+bool IsRawExtension(const std::wstring& ext)
+{
+    static const wchar_t* const kRawExts[] = {
+        L"dng", L"cr2", L"cr3", L"crw", L"nef", L"nrw", L"arw", L"srf", L"sr2",
+        L"orf", L"ori", L"rw2", L"rwl", L"raf", L"pef", L"ptx", L"srw",
+        L"iiq", L"cap", L"3fr", L"fff", L"mrw", L"mdc", L"x3f",
+        L"mef", L"mos", L"erf", L"dcr", L"kdc", L"k25", L"sti", L"bay", L"ari",
+    };
+    for (const wchar_t* e : kRawExts)
+        if (ext == e) return true;
+    return false;
+}
 
 bool HasExtension(const std::wstring& ext)
 {
@@ -36,22 +52,24 @@ bool StartsWith(const uint8_t* d, size_t n, const char* sig, size_t len)
     return n >= len && std::memcmp(d, sig, len) == 0;
 }
 
-// ISOBMFF 'ftyp' brands: AVIF vs HEIF.
+// ISOBMFF 'ftyp' brands: AVIF, HEIF, Canon CR3.
 FileFormat DetectIsoBmff(const uint8_t* d, size_t n)
 {
     if (n < 16 || std::memcmp(d + 4, "ftyp", 4) != 0) return FileFormat::Unknown;
     uint32_t boxSize = ReadBE32(d);
     if (boxSize < 16 || boxSize > n) boxSize = uint32_t(std::min<size_t>(n, 64));
-    bool avif = false, heif = false;
+    bool avif = false, heif = false, cr3 = false;
     for (uint32_t off = 8; off + 4 <= boxSize; off += 4) {
         if (off == 12) continue;  // minor version
         const uint8_t* b = d + off;
+        if (!std::memcmp(b, "crx ", 4)) cr3 = true;
         if (!std::memcmp(b, "avif", 4) || !std::memcmp(b, "avis", 4)) avif = true;
         if (!std::memcmp(b, "heic", 4) || !std::memcmp(b, "heix", 4) || !std::memcmp(b, "hevc", 4) ||
             !std::memcmp(b, "hevx", 4) || !std::memcmp(b, "heim", 4) || !std::memcmp(b, "heis", 4) ||
             !std::memcmp(b, "mif1", 4) || !std::memcmp(b, "msf1", 4) || !std::memcmp(b, "mif2", 4))
             heif = true;
     }
+    if (cr3) return FileFormat::RAW;
     if (avif) return FileFormat::AVIF;
     if (heif) return FileFormat::HEIF;
     return FileFormat::Unknown;
@@ -117,12 +135,17 @@ FileFormat DetectFormat(const uint8_t* d, size_t n, const std::wstring& ext)
     if (StartsWith(d, n, "BM", 2) && n >= 26) return FileFormat::BMP;
     if (StartsWith(d, n, "II*\0", 4) || StartsWith(d, n, "MM\0*", 4) || StartsWith(d, n, "II+\0", 4) ||
         StartsWith(d, n, "MM\0+", 4)) {
-        // Camera raws are TIFF containers too; leave those to WIC.
-        if (ext == L"dng" || ext == L"cr2" || ext == L"nef" || ext == L"arw" || ext == L"orf" || ext == L"pef" ||
-            ext == L"srw")
-            return FileFormat::Unknown;
+        // Camera RAW formats built on TIFF containers (CR2 has a unique marker; others by extension).
+        if ((n >= 11 && d[0] == 'I' && d[1] == 'I' && d[8] == 'C' && d[9] == 'R' && d[10] == 2) || IsRawExtension(ext))
+            return FileFormat::RAW;
         return FileFormat::TIFF;
     }
+    // Non-TIFF camera RAW signatures (Olympus ORF/ORI, Panasonic RW2, Fujifilm RAF, Canon CRW, Minolta MRW, Sigma X3F, ARRI).
+    if (StartsWith(d, n, "IIRO", 4) || StartsWith(d, n, "IIRS", 4) || StartsWith(d, n, "IIU\0", 4) ||
+        StartsWith(d, n, "FUJIFILMCCD-RAW ", 16) || StartsWith(d, n, "\0MRM", 4) || StartsWith(d, n, "FOVb", 4) ||
+        StartsWith(d, n, "ARRI", 4) ||
+        (n >= 14 && (StartsWith(d, n, "II", 2) || StartsWith(d, n, "MM", 2)) && !std::memcmp(d + 6, "HEAPCCDR", 8)))
+        return FileFormat::RAW;
     if (n >= 4 && d[0] == 'I' && d[1] == 'I' && d[2] == 0xBC) return FileFormat::JXR;
     if (n >= 12 && StartsWith(d, n, "RIFF", 4) && !std::memcmp(d + 8, "WEBP", 4)) return FileFormat::WEBP;
     if (FileFormat f = DetectIsoBmff(d, n); f != FileFormat::Unknown) return f;
@@ -139,6 +162,7 @@ FileFormat DetectFormat(const uint8_t* d, size_t n, const std::wstring& ext)
         return FileFormat::ICO;
     // No signature: the root element, after every signature above has had its say.
     if (LooksLikeSvg(d, n) || ext == L"svg") return FileFormat::SVG;
+    if (IsRawExtension(ext)) return FileFormat::RAW;
     if (ext == L"tga") return FileFormat::TGA;
     if (ext == L"j2c" || ext == L"j2k" || ext == L"jpc" || ext == L"jhc") return FileFormat::J2KStream;
     return FileFormat::Unknown;
@@ -170,6 +194,7 @@ const char* FormatName(FileFormat f)
     case FileFormat::TGA: return "TGA";
     case FileFormat::SVG: return "SVG";
     case FileFormat::FITS: return "FITS";
+    case FileFormat::RAW: return "Camera RAW";
     case FileFormat::GZIP: return "gzip";
     case FileFormat::ZSTD: return "zstd";
     default: return "unknown";
@@ -225,6 +250,10 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
         tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::SVG: ok = DecodeSvg(data, size, 0, *img, e, opt.cancel); break;
     case FileFormat::FITS: ok = DecodeFits(data, size, opt.page, opt.bayer, *img, e); break;
+    case FileFormat::RAW:
+        ok = DecodeRaw(data, size, ext, *img, e, opt);
+        if (!ok && !(opt.cancel && opt.cancel->load(std::memory_order_relaxed))) tryDecoder(DecodeWic);
+        break;
     case FileFormat::GZIP: case FileFormat::ZSTD: {
         Buffer inner;
         const double ti = NowMs();
@@ -270,9 +299,15 @@ bool IsJpeg2000Data(const uint8_t* data, size_t size)
     return f == FileFormat::J2KBox || f == FileFormat::J2KStream;
 }
 
+bool IsRawData(const uint8_t* data, size_t size, const std::wstring& nameHint)
+{
+    return DetectFormat(data, size, ExtensionOf(nameHint)) == FileFormat::RAW;
+}
+
 ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err)
 {
-    FileFormat f = DetectFormat(data, size, ExtensionOf(nameHint));
+    const std::wstring ext = ExtensionOf(nameHint);
+    FileFormat f = DetectFormat(data, size, ext);
     auto img = std::make_shared<Image>();
     const double t0 = NowMs();
     if (f == FileFormat::JPEG) {
@@ -280,6 +315,8 @@ ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nam
     } else if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) {
         if (!DecodeJpeg2000Preview(data, size, maxDim, *img, err)) return nullptr;
         img->format = f == FileFormat::J2KBox ? "JPEG 2000 family" : "JPEG 2000 codestream";
+    } else if (f == FileFormat::RAW) {
+        if (!DecodeRawPreview(data, size, ext, *img, err)) return nullptr;
     } else {
         return nullptr;
     }

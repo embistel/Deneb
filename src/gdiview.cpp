@@ -299,6 +299,54 @@ void DispatchRow(const Image& img, const uint8_t* row, const int32_t* xs, int wi
     }
 }
 
+// A camera RAW's mosaic, demosaiced as it is drawn (image.hlsl's RawDevelop does this on the GPU, from the same
+// raw_demosaic.inc): one site per screen pixel. Zoomed in, a screen row reads one image row: demosaiced once and
+// gathered; zoomed out, every screen pixel its own (each is about a hundred nanoseconds).
+void RenderRawBGRA(const Image& img, const ViewState& v, const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, int width,
+                   int height, uint32_t background, std::vector<uint32_t>& out)
+{
+    float inv[4];
+    for (int c = 0; c < 4; ++c) {
+        const float r = v.hi[c] - v.lo[c];
+        inv[c] = std::fabs(r) > 1e-20f ? 255.0f / r : 1e20f;
+    }
+    const uint32_t channel = v.channelMode == 0 ? 4u : std::min<uint32_t>(v.channelMode - 1, 2u);  // 4: all three
+    const int32_t* xsPtr = xs.data();
+    const bool rowCache = v.zoom * img.scale >= 1.0;
+    ParallelRange(size_t(height), 8, [&](size_t y0, size_t y1) {
+        std::vector<uint16_t> line;
+        int32_t cachedRow = -1;
+        for (size_t y = y0; y < y1; ++y) {
+            const int32_t sy = ys[y];
+            uint32_t* dst = out.data() + y * size_t(width);
+            if (sy < 0) { FillRow(dst, width, background); continue; }
+            if (rowCache && sy != cachedRow) {
+                line.resize(size_t(img.width) * 4);
+                for (uint32_t x = 0; x < img.width; ++x) {
+                    DemosaicRawPixel(img, x, uint32_t(sy), line.data() + size_t(x) * 4);
+                    line[size_t(x) * 4 + 3] = 65535u;
+                }
+                cachedRow = sy;
+            }
+            for (int x = 0; x < width; ++x) {
+                const int32_t sx = xsPtr[x];
+                if (sx < 0) { dst[x] = background; continue; }
+                uint16_t rgb[3];
+                const uint16_t* p = rgb;
+                if (rowCache) p = line.data() + size_t(sx) * 4;
+                else DemosaicRawPixel(img, uint32_t(sx), uint32_t(sy), rgb);
+                if (channel == 4) {
+                    dst[x] = 0xFF000000u | (Map255Scalar(float(p[0]), v.lo[0], inv[0]) << 16) | (Map255Scalar(float(p[1]), v.lo[1], inv[1]) << 8) |
+                            Map255Scalar(float(p[2]), v.lo[2], inv[2]);
+                } else {
+                    const uint32_t g = Map255Scalar(float(p[channel]), v.lo[channel], inv[channel]);
+                    dst[x] = 0xFF000000u | (g << 16) | (g << 8) | g;
+                }
+            }
+        }
+    });
+}
+
 }  // namespace
 
 namespace {
@@ -346,6 +394,10 @@ void RenderPicture(const Image& img, const ViewState& v, int width, int height, 
 {
     if (v.colorManage && v.channelMode == 0 && img.color.Managed()) {
         RenderManagedBGRA(img, v, xs, ys, width, background, out, wide);
+        return;
+    }
+    if (img.IsRawBayer()) {  // one sample a pixel, three of colour: demosaiced as it is drawn
+        RenderRawBGRA(img, v, xs, ys, width, height, background, out);
         return;
     }
     float inv[4];

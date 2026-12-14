@@ -98,6 +98,16 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
         img->format = FormatName(f);
         return img;
     }
+    if (f == FileFormat::RAW) {
+        // Embedded thumbnail first (a few ms), else half-size 8-bit LibRaw develop, else WIC fallback.
+        auto img = std::make_shared<Image>();
+        if (DecodeRawThumbnail(data, size, ExtensionOf(nameHint), *img, err) || DecodeWic(data, size, *img, err)) {
+            DropOpaqueAlpha(*img);
+            ComputeStats(*img);
+            return img;
+        }
+        return nullptr;
+    }
     return DecodeMemory(data, size, nameHint, err, opt);
 }
 
@@ -128,7 +138,8 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
         for (int c = 0; c < 3; ++c) stInv[c] = 1.0f / std::max(1e-20f, st.hi[c] - st.lo[c]);
     }
     const float alphaInv = 255.0f / float(img.NominalMax());
-    const uint32_t ch = img.channels;
+    const RawBayer* raw = img.raw.get();
+    const uint32_t ch = raw ? 3u : img.channels;  // a mosaic: the demosaiced pixel's channels
     ParallelRange(h, 4, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y) {
             const uint32_t sy0 = uint32_t(uint64_t(y) * img.height / h), sy1 = std::max(sy0 + 1, uint32_t(uint64_t(y + 1) * img.height / h));
@@ -139,8 +150,15 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
                 const uint32_t stepY = std::max(1u, (sy1 - sy0) / 16), stepX = std::max(1u, (sx1 - sx0) / 16);
                 uint32_t n = 0;
                 for (uint32_t sy = sy0; sy < sy1; sy += stepY)
-                    for (uint32_t sx = sx0; sx < sx1; sx += stepX, ++n)
-                        for (uint32_t c = 0; c < ch; ++c) sum[c] += img.Sample(sx, sy, c);
+                    for (uint32_t sx = sx0; sx < sx1; sx += stepX, ++n) {
+                        if (raw) {  // one demosaic of the sample, its three channels
+                            uint16_t rgb[3];
+                            DemosaicRawPixel(img, sx, sy, rgb);
+                            for (uint32_t c = 0; c < 3; ++c) sum[c] += rgb[c];
+                        } else {
+                            for (uint32_t c = 0; c < ch; ++c) sum[c] += img.Sample(sx, sy, c);
+                        }
+                    }
                 float v[4];
                 for (uint32_t c = 0; c < 4; ++c) v[c] = c < ch ? float(sum[c] / n) : 0.0f;
                 float r, g, b, a = 255;

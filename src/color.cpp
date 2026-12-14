@@ -144,7 +144,7 @@ ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out, bool 
     float maxSignal = 1.0f;
     bool haveStats = img.statsValid && !img.animated;
     if (haveStats) {
-        const uint32_t cc = std::min(img.isGray ? 1u : 3u, img.channels);
+        const uint32_t cc = img.IsRawBayer() ? 3u : std::min(img.isGray ? 1u : 3u, img.channels);
         float m = 0;
         for (uint32_t i = 0; i < cc; ++i) m = std::max(m, img.maxV[i]);
         maxSignal = img.type == PixelType::F32 ? m : m / float(img.NominalMax());

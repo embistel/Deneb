@@ -369,6 +369,10 @@ bool EncodeJph(const Image& img, Buffer& out, std::string& err, JphEncodeOptions
 #ifdef DENEB_WITH_NVJPEG2K
     if (!EncodeReady() || !g_session) { err = "nvJPEG2000 is not available"; return false; }
     if (img.type == PixelType::F32 || !img.width || !img.height) { err = "JPH export supports 8/16-bit integer images"; return false; }
+    if (img.IsRawBayer()) {  // a camera RAW's mosaic: its developed pixels (one demosaiced RGB pixel a sensor site)
+        const ImagePtr developed = DevelopRawImage(img);
+        return developed ? EncodeJph(*developed, out, err, opt) : (err = "the RAW could not be developed", false);
+    }
     const uint32_t nc = img.srcChannels == 3 ? 3 : img.srcChannels == 1 ? 1 : img.channels;
     const uint32_t prec = img.type == PixelType::U8 ? 8 : img.bitDepth;
     const size_t bps = BytesPerSample(img.type);

@@ -23,7 +23,7 @@
 - 오른쪽 위의 측정 아이콘: 가로(`L`)·세로(`K`) 라인 프로파일(드래그한 만큼 넓어지는 띠), 정밀 히스토그램이 있는 영역 통계(`N`). min, max, mean, sd를 모든 CPU 코어로 계산
 - 색 관리: 이미지의 ICC 프로필(또는 CICP 색 정보, 없으면 sRGB)을 GPU에서 lcms2로 모니터 색으로 변환. 광색역 모니터에서 sRGB 사진이 과포화되지 않음
 - `Q`(File > Open in external editor)로 한 번 골라 둔 편집기(Photoshop, GIMP 등)에서 바로 열기
-- 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz` …
+- 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, 카메라 RAW(`.dng`, `.cr3`, `.nef`, `.arw` …), `*.bmp.gz` …
 
 ## 다운로드
 
@@ -105,6 +105,6 @@ Deneb 안에서는 `F1`을 누르면 모든 키가 나옵니다.
 
 Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는 Deneb 자체 코드에만 적용됩니다.
 
-서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)는
-교체 가능한 별도 DLL로 배포되고, nvJPEG2000·nvJPEG 런타임(`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
+서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)와
+LibRaw(LGPL-2.1/CDDL-1.0)는 교체 가능한 별도 DLL로 배포되고, nvJPEG2000·nvJPEG 런타임(`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
 `docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기), NASA 로만 우주망원경의 카리나 성운 모자이크(`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`)로 렌더링했습니다.

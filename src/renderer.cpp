@@ -3,11 +3,15 @@
 #include "adjust_cs.h"
 #include "colormap.h"
 #include "down_ps.h"
+#include "down_raw_ps.h"
 #include "down_vs.h"
 #include "hist_cs.h"
 #include "image_adjexact_ps.h"
 #include "image_adjfree_ps.h"
 #include "image_ps.h"
+#include "image_raw_adjexact_ps.h"
+#include "image_raw_adjfree_ps.h"
+#include "image_raw_ps.h"
 #include "image_vs.h"
 #include "stats_count_cs.h"
 #include "stats_sum_cs.h"
@@ -78,6 +82,15 @@ struct alignas(16) ApplyConstants {
     float format[4];         // texture value -> native units (255, 65535, 1), bytes per sample, colour planes
 };
 static_assert(sizeof(ApplyConstants) == 64, "constant buffer layout must match adjust_cs.hlsl");
+
+// b2 of raw.hlsl: the Bayer pattern and the camera's colour matrix for the GPU demosaic (the tiles hold the
+// white-balanced linear mosaic already: RawNormalize at upload).
+struct alignas(16) RawConstants {
+    uint32_t pattern;
+    uint32_t pad[3];
+    float m[3][4];
+};
+static_assert(sizeof(RawConstants) == 64, "constant buffer layout must match raw.hlsl");
 
 DXGI_FORMAT TextureFormat(PixelType t, uint32_t ch)
 {
@@ -165,16 +178,17 @@ void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, si
     });
 }
 
-bool MakeTileTexture(ID3D11Device* device, DXGI_FORMAT fmt, const void* data, UINT pitch, GpuTile& t, HRESULT& hr)
+bool MakeTileTexture(ID3D11Device* device, DXGI_FORMAT fmt, const void* data, UINT pitch, uint32_t texW, uint32_t texH, GpuTile& t,
+                     HRESULT& hr, bool dynamic = false)
 {
     D3D11_TEXTURE2D_DESC d{};
-    d.Width = t.w;
-    d.Height = t.h;
+    d.Width = texW;
+    d.Height = texH;
     d.MipLevels = 1;
     d.ArraySize = 1;
     d.Format = fmt;
     d.SampleDesc.Count = 1;
-    d.Usage = D3D11_USAGE_IMMUTABLE;
+    d.Usage = dynamic ? D3D11_USAGE_DEFAULT : D3D11_USAGE_IMMUTABLE;
     d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA s{};
     s.pSysMem = data;
@@ -187,6 +201,84 @@ bool MakeTileTexture(ID3D11Device* device, DXGI_FORMAT fmt, const void* data, UI
         return false;
     }
     return true;
+}
+
+bool CreateRawToneBuffer(ID3D11Device* device, const RawBayer& b, ComPtr<ID3D11Buffer>& buf, ComPtr<ID3D11ShaderResourceView>& srv,
+                         HRESULT& hr)
+{
+    // gRawTone is a Buffer<uint>, so the 16-bit entries go up one by one.
+    std::vector<uint32_t> table(65536);
+    const uint16_t* src = RawToneTable(b);
+    for (uint32_t i = 0; i < 65536; ++i) table[i] = src[i];
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 65536u * sizeof(uint32_t);
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = table.data();
+    hr = device->CreateBuffer(&bd, &init, &buf);
+    if (FAILED(hr)) return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_R32_UINT;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sd.Buffer.FirstElement = 0;
+    sd.Buffer.NumElements = 65536;
+    hr = device->CreateShaderResourceView(buf.Get(), &sd, &srv);
+    if (FAILED(hr)) {
+        buf.Reset();
+        return false;
+    }
+    return true;
+}
+
+// Packs a (tw + 2*kRawHalo) x (th + 2*kRawHalo) R16_UNORM Bayer tile into scratch: interior halo pixels come from
+// adjacent tiles, while pixels beyond the image edge are reflected with MirrorBayerIndex (preserving Bayer phase).
+// What goes in is the mosaic white-balanced (RawNormalize), so the shader reads linear values without arithmetic.
+bool MakeBayerTileTexture(ID3D11Device* device, const Image& img, GpuTile& t, Buffer& scratch, bool dynamic, HRESULT& hr)
+{
+    const int halo = int(kRawHalo);
+    const uint32_t hw = t.w + 2 * kRawHalo, hh = t.h + 2 * kRawHalo;
+    const size_t pitch = size_t(hw) * sizeof(uint16_t);
+    scratch.Resize(pitch * hh);
+    const int W = int(img.width), H = int(img.height);
+    const RawBayer& b = *img.raw;
+    const auto* srcBase = reinterpret_cast<const uint16_t*>(img.pixels.data());
+    auto* dstBase = reinterpret_cast<uint16_t*>(scratch.data());
+    const int xStart = int(t.x) - halo;
+    const auto fillRows = [&](size_t r0, size_t r1) {
+        for (size_t r = r0; r < r1; ++r) {
+            const int sy = MirrorBayerIndex(int(t.y) - halo + int(r), H);
+            const uint32_t rowPhase = (uint32_t(sy) & 1u) << 1;
+            const uint16_t* sRow = srcBase + size_t(sy) * img.width;
+            uint16_t* dRow = dstBase + r * hw;
+            for (int c = 0; c < int(hw); ++c) {
+                const int sx = MirrorBayerIndex(xStart + c, W);
+                dRow[c] = uint16_t(RawNormalize(sRow[sx], b.black[rowPhase | (uint32_t(sx) & 1u)],
+                                                b.scale[rowPhase | (uint32_t(sx) & 1u)]));
+            }
+        }
+    };
+    if (hh >= 64) ParallelRange(hh, 32, fillRows);
+    else fillRows(0, hh);
+    return MakeTileTexture(device, DXGI_FORMAT_R16_UNORM, scratch.data(), UINT(pitch), hw, hh, t, hr, dynamic);
+}
+
+size_t StreamLevelBytesPerPixel(const GpuImage& gpu, uint32_t shift)
+{
+    if (gpu.rawBayer) return shift == 0 ? 2 : 8;
+    return size_t(gpu.channels) * BytesPerSample(gpu.type);
+}
+
+DXGI_FORMAT StreamLevelFormat(const GpuImage& gpu, uint32_t shift)
+{
+    if (gpu.rawBayer) return shift == 0 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R16G16B16A16_UNORM;
+    return TextureFormat(gpu.type, gpu.channels);
+}
+
+uint64_t StreamTileVramBytes(const GpuImage& gpu, uint32_t shift, uint32_t w, uint32_t h)
+{
+    if (gpu.rawBayer && shift == 0) return uint64_t(w + 2 * kRawHalo) * (h + 2 * kRawHalo) * 2;
+    return uint64_t(w) * h * StreamLevelBytesPerPixel(gpu, shift);
 }
 
 constexpr size_t kRingPerFrame = 2;       // tiles of the ring (one around the screen) uploaded per frame
@@ -384,9 +476,12 @@ void Renderer::Resize(UINT w, UINT h)
 GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) const
 {
     if (!device_) { err = "no GPU device"; return nullptr; }
-    // Whole, with the reduced levels zooming out below 50% adds (a third more), or streamed.
+    // Whole, with the reduced levels zooming out below 50% adds (a third more, or 4/3 for a 1-ch Bayer RAW whose
+    // reduced levels are half-res RGBA16), or streamed.
+    const bool bayer = img.IsRawBayer();
     const uint64_t whole = uint64_t(img.TotalBytes());
-    if (!dynamic && !img.IsPreview() && whole + whole / 3 > streamBudget_.load(std::memory_order_relaxed)) {
+    const uint64_t mipsEst = bayer ? whole * 4 / 3 : whole / 3;
+    if (!dynamic && !img.IsPreview() && whole + mipsEst > streamBudget_.load(std::memory_order_relaxed)) {
         GpuImagePtr s = UploadStreamed(img, err);
         if (s || !err.empty()) return s;
     }
@@ -396,12 +491,22 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) c
     gpu->channels = img.channels;
     gpu->type = img.type;
     gpu->dynamic = dynamic;
+    gpu->rawBayer = bayer;
+    if (bayer) {
+        HRESULT hr = S_OK;
+        if (!CreateRawToneBuffer(device_.Get(), *img.raw, gpu->rawToneBuf, gpu->rawToneSrv, hr)) {
+            err = Format("GPU tone table upload failed (0x%08lX)", hr);
+            return nullptr;
+        }
+        gpu->bytes += 65536u * sizeof(uint16_t);
+    }
     const DXGI_FORMAT fmt = TextureFormat(img.type, img.channels);
     const size_t pb = img.PixelBytes();
-    // Keep each tile at or below ~512 MiB and within the hardware limit.
-    uint32_t tileSize = maxTexture_;
-    while (tileSize > 1024 && size_t(tileSize) * tileSize * pb > (size_t(512) << 20)) tileSize /= 2;
+    // Keep each tile at or below ~512 MiB and within the hardware limit (even tile size for Bayer phase alignment).
+    uint32_t tileSize = bayer ? ((maxTexture_ - 2 * kRawHalo) & ~1u) : maxTexture_;
+    while (tileSize > 1024 && size_t(tileSize) * tileSize * pb > (size_t(512) << 20)) tileSize = (tileSize / 2) & ~1u;
     gpu->tileSize = tileSize;
+    Buffer haloScratch;
     for (uint32_t ty = 0; ty < img.height; ty += tileSize) {
         for (uint32_t tx = 0; tx < img.width; tx += tileSize) {
             GpuTile t;
@@ -409,24 +514,20 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) c
             t.y = ty;
             t.w = std::min(tileSize, img.width - tx);
             t.h = std::min(tileSize, img.height - ty);
-            D3D11_TEXTURE2D_DESC d{};
-            d.Width = t.w;
-            d.Height = t.h;
-            d.MipLevels = 1;
-            d.ArraySize = 1;
-            d.Format = fmt;
-            d.SampleDesc.Count = 1;
-            d.Usage = dynamic ? D3D11_USAGE_DEFAULT : D3D11_USAGE_IMMUTABLE;
-            d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            D3D11_SUBRESOURCE_DATA s{};
-            s.pSysMem = img.Row(ty) + size_t(tx) * pb;
-            s.SysMemPitch = UINT(img.RowBytes());
-            HRESULT hr = device_->CreateTexture2D(&d, &s, &t.tex);
-            if (FAILED(hr) || FAILED(device_->CreateShaderResourceView(t.tex.Get(), nullptr, &t.srv))) {
-                err = Format("GPU texture upload failed (0x%08lX)", hr);
-                return nullptr;
+            HRESULT hr = S_OK;
+            if (bayer) {
+                if (!MakeBayerTileTexture(device_.Get(), img, t, haloScratch, dynamic, hr)) {
+                    err = Format("GPU texture upload failed (0x%08lX)", hr);
+                    return nullptr;
+                }
+                gpu->bytes += uint64_t(t.w + 2 * kRawHalo) * (t.h + 2 * kRawHalo) * pb;
+            } else {
+                if (!MakeTileTexture(device_.Get(), fmt, img.Row(ty) + size_t(tx) * pb, UINT(img.RowBytes()), t.w, t.h, t, hr, dynamic)) {
+                    err = Format("GPU texture upload failed (0x%08lX)", hr);
+                    return nullptr;
+                }
+                gpu->bytes += uint64_t(t.w) * t.h * pb;
             }
-            gpu->bytes += uint64_t(t.w) * t.h * pb;
             gpu->tiles.push_back(std::move(t));
         }
     }
@@ -434,15 +535,16 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) c
 }
 
 // The pyramid of a streamed image: level k is the image reduced 2^k times, down to 256 px or less on the long side,
-// cut into tiles of 1024 px (512 for 8- and 16-byte pixels: about 4 MB a tile). Levels 0 and 1 are read from the
-// image itself when their tiles are needed (level 1 reduced on the fly); levels 2+ are kept here on the CPU, a
-// twelfth of the image's memory. The coarse levels that fit in a quarter of the budget (from level 2 on) are
-// uploaded now and always kept: the whole image can be drawn from them at once.
+// cut into tiles of 1024 px (512 for 8- and 16-byte pixels or Bayer RAWs whose reduced levels are 8-byte RGBA16).
+// Levels 0 and 1 are read from the image itself when their tiles are needed (level 1 reduced / quad-demosaiced on
+// the fly); levels 2+ are kept here on the CPU. The coarse levels that fit in a quarter of the budget (from level 2
+// on) are uploaded now and always kept: the whole image can be drawn from them at once.
 GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
 {
     const double t0 = NowMs();
+    const bool bayer = img.IsRawBayer();
     const size_t pb = img.PixelBytes();
-    const uint32_t tileSize = pb >= 8 ? 512 : 1024;
+    const uint32_t tileSize = (bayer || pb >= 8) ? 512 : 1024;
     auto gpu = std::make_shared<GpuImage>();
     gpu->width = img.width;
     gpu->height = img.height;
@@ -450,6 +552,15 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
     gpu->type = img.type;
     gpu->tileSize = tileSize;
     gpu->streamed = true;
+    gpu->rawBayer = bayer;
+    if (bayer) {
+        HRESULT hr = S_OK;
+        if (!CreateRawToneBuffer(device_.Get(), *img.raw, gpu->rawToneBuf, gpu->rawToneSrv, hr)) {
+            err = Format("GPU tone table upload failed (0x%08lX)", hr);
+            return nullptr;
+        }
+        gpu->pinnedBytes += 65536u * sizeof(uint16_t);
+    }
     for (uint32_t shift = 0, w = img.width, h = img.height;; ++shift, w = (w + 1) / 2, h = (h + 1) / 2) {
         StreamLevel l;
         l.shift = shift;
@@ -472,31 +583,58 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
     if (gpu->levels.size() < 3) return nullptr;  // small enough to upload whole after all
     const uint64_t pinCap = std::max<uint64_t>(streamBudget_.load(std::memory_order_relaxed) / 4, uint64_t(4) << 20);
     size_t firstPinned = gpu->levels.size() - 1;
-    while (firstPinned > 2 && uint64_t(gpu->levels[firstPinned - 1].width) * gpu->levels[firstPinned - 1].height * pb <= pinCap) --firstPinned;
+    while (firstPinned > 2 &&
+           uint64_t(gpu->levels[firstPinned - 1].width) * gpu->levels[firstPinned - 1].height *
+                   StreamLevelBytesPerPixel(*gpu, gpu->levels[firstPinned - 1].shift) <=
+               pinCap)
+        --firstPinned;
     uint64_t cpuBytes = 0;
     for (size_t i = 2; i < gpu->levels.size(); ++i) {
         StreamLevel& l = gpu->levels[i];
         auto px = std::make_shared<Image>();
         px->Allocate(l.width, l.height, img.srcChannels, img.type, img.bitDepth);
-        if (px->channels != img.channels) { err = "pyramid level format mismatch"; return nullptr; }
-        const Image& from = i == 2 ? img : *gpu->levels[i - 1].pixels;
-        ReduceBlock(img.type, img.channels, i == 2 ? 4 : 2, from.pixels.data(), from.RowBytes(), from.width, from.height,
-                    px->pixels.data(), px->RowBytes());
+        if (bayer) {
+            if (i == 2) {
+                // Build 1/4-scale RGBA16 directly from Bayer 2x2 quads in parallel row strips (small temp scratch).
+                const uint32_t l1w = gpu->levels[1].width;
+                const uint32_t l1h = gpu->levels[1].height;
+                ParallelRange(l.height, 8, [&](size_t r0, size_t r1) {
+                    const uint32_t y1Start = uint32_t(r0) * 2u;
+                    const uint32_t y1Rows = std::min(l1h - y1Start, uint32_t(r1 - r0) * 2u);
+                    const uint32_t srcY = y1Start * 2u;
+                    const uint32_t srcH = std::min(img.height - srcY, y1Rows * 2u);
+                    std::vector<uint16_t> strip(size_t(l1w) * y1Rows * 4u);
+                    DevelopRawQuads(img, 0, srcY, img.width, srcH, strip.data(), size_t(l1w) * 4u);
+                    ReduceRows<uint16_t, 4, 2>(reinterpret_cast<const uint8_t*>(strip.data()), size_t(l1w) * 8u, l1w, y1Rows,
+                                               px->Row(uint32_t(r0)), px->RowBytes(), l.width, 0, uint32_t(r1 - r0));
+                });
+            } else {
+                const Image& from = *gpu->levels[i - 1].pixels;
+                ReduceBlock(PixelType::U16, 4, 2, from.pixels.data(), from.RowBytes(), from.width, from.height, px->pixels.data(),
+                            px->RowBytes());
+            }
+        } else {
+            if (px->channels != img.channels) { err = "pyramid level format mismatch"; return nullptr; }
+            const Image& from = i == 2 ? img : *gpu->levels[i - 1].pixels;
+            ReduceBlock(img.type, img.channels, i == 2 ? 4 : 2, from.pixels.data(), from.RowBytes(), from.width, from.height,
+                        px->pixels.data(), px->RowBytes());
+        }
         cpuBytes += px->TotalBytes();
         l.pixels = std::move(px);
     }
     const double tPyramid = NowMs();
-    const DXGI_FORMAT fmt = TextureFormat(img.type, img.channels);
     for (size_t i = firstPinned; i < gpu->levels.size(); ++i) {
         StreamLevel& l = gpu->levels[i];
         l.pinned = true;
+        const DXGI_FORMAT fmt = StreamLevelFormat(*gpu, l.shift);
+        const size_t lpb = StreamLevelBytesPerPixel(*gpu, l.shift);
         for (GpuTile& t : l.tiles) {
             HRESULT hr = S_OK;
-            if (!MakeTileTexture(device_.Get(), fmt, l.pixels->Row(t.y) + size_t(t.x) * pb, UINT(l.pixels->RowBytes()), t, hr)) {
+            if (!MakeTileTexture(device_.Get(), fmt, l.pixels->Row(t.y) + size_t(t.x) * lpb, UINT(l.pixels->RowBytes()), t.w, t.h, t, hr)) {
                 err = Format("GPU texture upload failed (0x%08lX)", hr);
                 return nullptr;
             }
-            gpu->pinnedBytes += uint64_t(t.w) * t.h * pb;
+            gpu->pinnedBytes += StreamTileVramBytes(*gpu, l.shift, t.w, t.h);
         }
     }
     // The level fit-to-window needs in the window as it is now, when the budget has room for all of it: here too, so
@@ -508,15 +646,17 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
         const double fit = std::min({double(vw) / img.width, double(vh) / img.height, 1.0});
         const int l = fit >= 1.0 ? 0 : int(std::floor(std::log2(1.0 / fit)));
         const uint64_t budget = streamBudget_.load(std::memory_order_relaxed);
-        if (l >= 0 && size_t(l) < firstPinned &&
-            gpu->pinnedBytes + uint64_t(gpu->levels[size_t(l)].width) * gpu->levels[size_t(l)].height * pb <= budget) {
-            Buffer scratch;
-            StreamLevel& fl = gpu->levels[size_t(l)];
-            for (GpuTile& t : fl.tiles) {
-                if (!MakeStreamTile(*gpu, fl, t, &img, scratch)) break;
-                gpu->residentBytes += uint64_t(t.w) * t.h * pb;
+        if (l >= 0 && size_t(l) < firstPinned) {
+            const size_t lpb = StreamLevelBytesPerPixel(*gpu, gpu->levels[size_t(l)].shift);
+            if (gpu->pinnedBytes + uint64_t(gpu->levels[size_t(l)].width) * gpu->levels[size_t(l)].height * lpb <= budget) {
+                Buffer scratch;
+                StreamLevel& fl = gpu->levels[size_t(l)];
+                for (GpuTile& t : fl.tiles) {
+                    if (!MakeStreamTile(*gpu, fl, t, &img, scratch)) break;
+                    gpu->residentBytes += StreamTileVramBytes(*gpu, fl.shift, t.w, t.h);
+                }
+                fitLevel = l;
             }
-            fitLevel = l;
         }
     }
     gpu->bytes = gpu->pinnedBytes + cpuBytes;
@@ -529,7 +669,16 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
 
 bool Renderer::MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile& t, const Image* src, Buffer& scratch) const
 {
-    const size_t pb = size_t(gpu.channels) * BytesPerSample(gpu.type);
+    HRESULT hr = S_OK;
+    if (gpu.rawBayer && l.shift == 0) {
+        if (!src || !src->IsRawBayer()) return false;
+        if (!MakeBayerTileTexture(device_.Get(), *src, t, scratch, false, hr)) {
+            Log("stream Bayer tile %u,%u failed (0x%08lX)", t.x, t.y, hr);
+            return false;
+        }
+        return true;
+    }
+    const size_t pb = StreamLevelBytesPerPixel(gpu, l.shift);
     const uint8_t* data = nullptr;
     UINT pitch = 0;
     if (l.pixels) {
@@ -540,6 +689,14 @@ bool Renderer::MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile
     } else if (l.shift == 0) {
         data = src->Row(t.y) + size_t(t.x) * pb;
         pitch = UINT(src->RowBytes());
+    } else if (gpu.rawBayer) {  // level 1 of a Bayer RAW: 2x2-quad demosaic into RGBA16
+        if (!src->IsRawBayer()) return false;
+        const uint32_t sx = t.x * 2, sy = t.y * 2;
+        const uint32_t sw = std::min(src->width - sx, t.w * 2), sh = std::min(src->height - sy, t.h * 2);
+        pitch = UINT(size_t(t.w) * 8);
+        scratch.Resize(size_t(pitch) * t.h);
+        DevelopRawQuads(*src, sx, sy, sw, sh, reinterpret_cast<uint16_t*>(scratch.data()), size_t(t.w) * 4);
+        data = scratch.data();
     } else {  // level 1: the 2x2 boxes of the image under the tile
         const uint32_t sx = t.x * 2, sy = t.y * 2;
         const uint32_t sw = std::min(src->width - sx, t.w * 2), sh = std::min(src->height - sy, t.h * 2);
@@ -548,8 +705,7 @@ bool Renderer::MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile
         ReduceBlock(gpu.type, gpu.channels, 2, src->Row(sy) + size_t(sx) * pb, src->RowBytes(), sw, sh, scratch.data(), pitch);
         data = scratch.data();
     }
-    HRESULT hr = S_OK;
-    if (!MakeTileTexture(device_.Get(), TextureFormat(gpu.type, gpu.channels), data, pitch, t, hr)) {
+    if (!MakeTileTexture(device_.Get(), StreamLevelFormat(gpu, l.shift), data, pitch, t.w, t.h, t, hr)) {
         Log("stream tile %u,%u of level %u failed (0x%08lX)", t.x, t.y, l.shift, hr);
         return false;
     }
@@ -560,7 +716,7 @@ bool Renderer::UploadStreamTile(GpuImage& gpu, StreamLevel& l, size_t index, con
 {
     GpuTile& t = l.tiles[index];
     if (!MakeStreamTile(gpu, l, t, src, streamScratch_)) return false;
-    gpu.residentBytes += uint64_t(t.w) * t.h * gpu.channels * BytesPerSample(gpu.type);
+    gpu.residentBytes += StreamTileVramBytes(gpu, l.shift, t.w, t.h);
     return true;
 }
 
@@ -599,21 +755,54 @@ bool Renderer::UpdateImage(GpuImage& gpu, const Image& img)
     return true;
 }
 
+bool Renderer::BindRawState(const RawBayer& bayer, ID3D11ShaderResourceView* toneSrv)
+{
+    if (!toneSrv) return false;
+    if (!rawCb_) {
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = sizeof(RawConstants);
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(device_->CreateBuffer(&bd, nullptr, &rawCb_))) return false;
+    }
+    RawConstants rc{};
+    rc.pattern = bayer.pattern;
+    std::memcpy(rc.m, bayer.camToSrgb, sizeof(rc.m));
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(context_->Map(rawCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+    std::memcpy(m.pData, &rc, sizeof(rc));
+    context_->Unmap(rawCb_.Get(), 0);
+    context_->PSSetConstantBuffers(2, 1, rawCb_.GetAddressOf());
+    context_->PSSetShaderResources(14, 1, &toneSrv);  // t14 (raw.hlsl); t11..t13 are colour management's
+    return true;
+}
+
 // Reduced levels for zooming out below 50%. Level 0 of mipTex is half the tile (a 2x2 box of the original, drawn
-// here), the rest come from GenerateMips: about a third of the tile's size, where a full mip chain copied from
-// the original would take more than its whole size again. Leaves the main render target and viewport bound.
-void Renderer::EnsureMips(GpuImage& gpu)
+// here — or 2x2 Bayer quad demosaic into RGBA16 for camera RAWs), the rest come from GenerateMips. Leaves the main
+// render target and viewport bound.
+void Renderer::EnsureMips(GpuImage& gpu, const RawBayer* raw)
 {
     if (gpu.mipsBuilt) return;
-    gpu.mipsBuilt = true;
     if (!downVs_ || !downPs_) return;
-    const DXGI_FORMAT fmt = TextureFormat(gpu.type, gpu.channels);
-    const uint64_t pb = uint64_t(gpu.channels) * (gpu.type == PixelType::U8 ? 1 : gpu.type == PixelType::U16 ? 2 : 4);
+    const bool bayer = gpu.rawBayer;
+    if (bayer) {
+        if (!raw || !gpu.rawToneSrv) return;
+        if (!downRawPs_) device_->CreatePixelShader(g_PSDownRaw, sizeof(g_PSDownRaw), nullptr, &downRawPs_);
+        if (!downRawPs_) return;
+    }
+    gpu.mipsBuilt = true;
+    const DXGI_FORMAT fmt = bayer ? DXGI_FORMAT_R16G16B16A16_UNORM : TextureFormat(gpu.type, gpu.channels);
+    const uint64_t pb = bayer ? 8u : uint64_t(gpu.channels) * (gpu.type == PixelType::U8 ? 1 : gpu.type == PixelType::U16 ? 2 : 4);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->IASetInputLayout(nullptr);
     context_->VSSetShader(downVs_.Get(), nullptr, 0);
-    context_->PSSetShader(downPs_.Get(), nullptr, 0);
+    context_->PSSetShader(bayer ? downRawPs_.Get() : downPs_.Get(), nullptr, 0);
     context_->RSSetState(raster_.Get());
+    if (bayer && !BindRawState(*raw, gpu.rawToneSrv.Get())) {
+        gpu.mipsBuilt = false;
+        return;
+    }
     for (GpuTile& t : gpu.tiles) {
         if (t.w < 2 && t.h < 2) continue;
         const UINT w1 = std::max(1u, t.w / 2), h1 = std::max(1u, t.h / 2);
@@ -648,6 +837,7 @@ void Renderer::EnsureMips(GpuImage& gpu)
     }
     ID3D11ShaderResourceView* none = nullptr;
     context_->PSSetShaderResources(0, 1, &none);
+    if (bayer) context_->PSSetShaderResources(14, 1, &none);
     context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     const D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
     context_->RSSetViewports(1, &vp);
@@ -909,9 +1099,9 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
         DrawStreamed(gpu, img, view, adjust);
         return;
     }
-    // A preview (reduced resolution) is drawn with its pixels scaled up; no grid/values on it.
+    // A preview (reduced resolution or embedded) is drawn with its pixels scaled up; no grid/values on it.
     ViewState v = view;
-    if (img.scale > 1) {
+    if (img.IsPreview()) {
         v.zoom *= img.scale;
         v.grid = v.values = false;
     }
@@ -925,10 +1115,11 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
     grid.height = gpu.height;
     grid.extentW = double(img.FullWidth()) / img.scale;  // a preview: the full image's size over its scale
     grid.extentH = double(img.FullHeight()) / img.scale;
-    DrawTiles(grid, &gpu, img, v, view.grid, adjust);
+    DrawTiles(grid, &gpu, img, v, view.grid, adjust, gpu.rawBayer && img.IsRawBayer(), gpu.rawToneSrv.Get(), gpu.rawBayer);
 }
 
-void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, bool userGrid, const AdjustConstants* adjust)
+void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, bool userGrid,
+                         const AdjustConstants* adjust, bool rawLevel, ID3D11ShaderResourceView* rawToneSrv, bool gpuIsRaw)
 {
     if (v.values && v.zoom >= 8.0) EnsureGlyphAtlas();  // layout needs the real glyph aspect
     const TextLayout text = ComputeTextLayout(img, v.channelMode, v.zoom);
@@ -941,7 +1132,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     // reduced level 2^-level, so the scale left for it is in (0.5, 1] and it never spans more than 8 texels per axis (12 for Lanczos).
     const bool resample = v.filter != ZoomFilter::Nearest && (v.zoom < 1.0 || (v.zoom > 1.0 && !userGrid));
     const uint32_t level = resample && mips ? uint32_t(std::max(0.0, std::floor(std::log2(1.0 / v.zoom)))) : 0;
-    if (level > 0) EnsureMips(*mips);
+    if (level > 0) EnsureMips(*mips, rawLevel ? img.raw.get() : nullptr);
 
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     context_->IASetInputLayout(nullptr);
@@ -949,21 +1140,33 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     // A file with a brightness / contrast adjustment: pixels the resampling filter made take the image shader
     // compiled freely, one sample on one screen pixel the one with the exact formula (image.hlsl, PSMain); a
     // file without one the shader that has no such code at all. Each is made when it is first needed.
-    ID3D11PixelShader* ps = ps_.Get();
+    ID3D11PixelShader* psStd = ps_.Get();
     if (adjust) {
         ComPtr<ID3D11PixelShader>& want = resample ? psAdjustFree_ : psAdjustExact_;
         const BYTE* code = resample ? g_PSImageAdjustFree : g_PSImageAdjustExact;
         if (!want) device_->CreatePixelShader(code, resample ? sizeof(g_PSImageAdjustFree) : sizeof(g_PSImageAdjustExact), nullptr, &want);
-        if (want) ps = want.Get();
+        if (want) psStd = want.Get();
     }
-    context_->PSSetShader(ps, nullptr, 0);
+    ID3D11PixelShader* psRaw = nullptr;
+    bool rawBound = false;
+    if (rawLevel && img.IsRawBayer() && rawToneSrv) {
+        ComPtr<ID3D11PixelShader>& want = !adjust ? psRaw_ : (resample ? psRawAdjustFree_ : psRawAdjustExact_);
+        const BYTE* code = !adjust ? g_PSImageRaw : (resample ? g_PSImageRawAdjustFree : g_PSImageRawAdjustExact);
+        const size_t codeSize = !adjust ? sizeof(g_PSImageRaw) : (resample ? sizeof(g_PSImageRawAdjustFree) : sizeof(g_PSImageRawAdjustExact));
+        if (!want) device_->CreatePixelShader(code, codeSize, nullptr, &want);
+        if (want && BindRawState(*img.raw, rawToneSrv)) {
+            psRaw = want.Get();
+            rawBound = true;
+        }
+    }
+    ID3D11PixelShader* curPs = nullptr;
     context_->RSSetState(raster_.Get());
     ID3D11SamplerState* samplers[2] = {pointSampler_.Get(), linearSampler_.Get()};
     context_->PSSetSamplers(0, 2, samplers);
     context_->VSSetConstantBuffers(0, 1, cb_.GetAddressOf());
     context_->PSSetConstantBuffers(0, 1, cb_.GetAddressOf());
     // Written with every draw that uses it, so the shader never sees the previous image's adjustment.
-    if (ps != ps_.Get() && adjustCb_) {
+    if (adjust && adjustCb_) {
         D3D11_MAPPED_SUBRESOURCE m;
         if (SUCCEEDED(context_->Map(adjustCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
             std::memcpy(m.pData, adjust, sizeof(AdjustConstants));
@@ -1075,14 +1278,20 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         c.tileRect[3] = float(t.h);
         // A tile whose reduced levels are missing (or too few) falls back to the closest level it has.
         const uint32_t tileLevel = t.mipSrv ? std::min(level, t.mipLevels) : 0;
+        const bool tileRaw = rawBound && tileLevel == 0;
+        ID3D11PixelShader* wantPs = tileRaw ? psRaw : psStd;
+        if (wantPs != curPs) {
+            context_->PSSetShader(wantPs, nullptr, 0);
+            curPs = wantPs;
+        }
+        c.channels = (gpuIsRaw && !tileRaw) ? 4u : img.channels;
         c.level = tileLevel > 0 ? tileLevel - 1 : 0;
         // On the full-resolution level the kernel reads on into the 8 neighbouring tiles (t2..t9, row by row,
         // the tile itself left out), so smooth zoom shows no seam where tiles meet. Reduced levels stop at the
-        // tile edge (zoomed out below 50% a seam is under a screen pixel). A streamed image's levels are drawn as
-        // images of their own, so this holds at every level; its neighbours that are not on the GPU are left out
-        // (flag bits 8..15 say which are bound) and the kernel stops at that edge instead.
+        // tile edge (zoomed out below 50% a seam is under a screen pixel). Bayer tiles carry their own 3-px halo,
+        // so they need no neighbour SRVs.
         ID3D11ShaderResourceView* srvs[10] = {tileLevel > 0 ? t.mipSrv.Get() : t.srv.Get(), glyphSrv_.Get()};
-        const bool across = resample && tileLevel == 0 && count > 1;
+        const bool across = !tileRaw && resample && tileLevel == 0 && count > 1;
         uint32_t bound = 0;
         if (across) {
             const ptrdiff_t row = ptrdiff_t(i / cols), col = ptrdiff_t(i % cols);
@@ -1097,7 +1306,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
                     ++k;
                 }
         }
-        c.flags = baseFlags | (across ? 16u : 0u) | bound;
+        c.flags = baseFlags | (tileRaw ? (1u << 25) : 0u) | (across ? 16u : 0u) | bound;
         D3D11_MAPPED_SUBRESOURCE m;
         if (FAILED(context_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) continue;
         std::memcpy(m.pData, &c, sizeof(c));
@@ -1108,6 +1317,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     ID3D11ShaderResourceView* none[12] = {};
     context_->PSSetShaderResources(0, 10, none);
     if (convert) context_->PSSetShaderResources(11, 3, none);
+    if (rawBound) context_->PSSetShaderResources(14, 1, none);
 }
 
 // A streamed image: the level whose scale leaves the zoom in (0.5, 1] (as the reduced levels of a whole image do),
@@ -1120,7 +1330,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     lastStreamed_ = gpu.weak_from_this();
     // Levels 0 and 1 are read from the image the GpuImage was made from: without it, level 2 is the finest.
     const bool haveSource = img.width == gpu.width && img.height == gpu.height && img.channels == gpu.channels && img.type == gpu.type &&
-                            img.pixels.data() && img.scale == 1;
+                            img.pixels.data() && !img.IsPreview();
     const Image* src = haveSource ? &img : nullptr;
     const int last = int(gpu.levels.size()) - 1;
     int pinned = last;
@@ -1198,8 +1408,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         const Range ring{need.c0 ? need.c0 - 1 : 0, std::min(wl.cols, need.c1 + 1), need.r0 ? need.r0 - 1 : 0, std::min(wl.rows, need.r1 + 1)};
         markUsed(wl, ring);
         if (missing.empty()) {
-            const size_t pb = size_t(gpu.channels) * BytesPerSample(gpu.type);
-            const uint64_t tileBytes = uint64_t(gpu.tileSize) * gpu.tileSize * pb;
+            const uint64_t tileBytes = StreamTileVramBytes(gpu, wl.shift, gpu.tileSize, gpu.tileSize);
             // Beyond screen + ring, one more row and column are kept (the ones a pan has just left): without them a
             // drag back and forth over a tile edge dropped a column of tiles and sent it again at every crossing
             // (#9: 0.8 GB of tiles in a 6 s drag in a 2800x1700 window, where screen + ring is more than the budget).
@@ -1251,7 +1460,8 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         grid.height = l.height;
         grid.extentW = gpu.width / s;
         grid.extentH = gpu.height / s;
-        DrawTiles(grid, nullptr, img, v, view.grid, a);
+        // Level 0 of a Bayer RAW is the mosaic itself (demosaiced as it is drawn); level 1 up is developed on the CPU.
+        DrawTiles(grid, nullptr, img, v, view.grid, a, haveSource && gpu.rawBayer && l.shift == 0, gpu.rawToneSrv.Get(), gpu.rawBayer);
     };
     if (!missing.empty()) {
         // Coarse to fine: the pinned level (whole), the levels between it and the wanted one, then the next finer
@@ -1275,18 +1485,22 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     // Over the budget: tiles no draw needed this frame go, least recently used first.
     const uint64_t budget = keepBudget;
     if (gpu.pinnedBytes + gpu.residentBytes > budget) {
-        std::vector<std::pair<uint64_t, GpuTile*>> old;
+        struct OldTile {
+            uint64_t use;
+            GpuTile* tile;
+            uint32_t shift;
+        };
+        std::vector<OldTile> old;
         for (StreamLevel& l : gpu.levels)
             if (!l.pinned)
                 for (GpuTile& t : l.tiles)
-                    if (t.srv && t.lastUse != frame_) old.emplace_back(t.lastUse, &t);
-        std::sort(old.begin(), old.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        const size_t pb = size_t(gpu.channels) * BytesPerSample(gpu.type);
-        for (const auto& [use, t] : old) {
+                    if (t.srv && t.lastUse != frame_) old.push_back({t.lastUse, &t, l.shift});
+        std::sort(old.begin(), old.end(), [](const OldTile& a, const OldTile& b) { return a.use < b.use; });
+        for (const OldTile& o : old) {
             if (gpu.pinnedBytes + gpu.residentBytes <= budget) break;
-            t->srv.Reset();
-            t->tex.Reset();
-            gpu.residentBytes -= uint64_t(t->w) * t->h * pb;
+            o.tile->srv.Reset();
+            o.tile->tex.Reset();
+            gpu.residentBytes -= StreamTileVramBytes(gpu, o.shift, o.tile->w, o.tile->h);
         }
     }
 }
@@ -1511,7 +1725,15 @@ bool Renderer::Histogram(GpuImage& gpu, const Image& img, const int* rect, uint3
         lw = best->width;
         lh = best->height;
         shift = best->shift;
+    } else if (gpu.rawBayer) {
+        // A Bayer mosaic holds one colour per pixel: the histogram is of its first reduced level, developed (RGBA16).
+        if (!img.IsRawBayer()) { err = "the RAW's parameters are missing"; return false; }
+        EnsureMips(gpu, img.raw.get());
+        shift = 1;
+        lw = std::max(1u, gpu.width / 2);
+        lh = std::max(1u, gpu.height / 2);
     }
+    const bool rawTiles = !gpu.streamed && gpu.rawBayer;
     uint32_t r0 = 0, r1 = 0, r2 = lw, r3 = lh;
     if (rect) {
         const auto lo = [&](int v, uint32_t n) { return std::min(uint32_t(std::max(v, 0)) >> shift, n); };
@@ -1537,21 +1759,31 @@ bool Renderer::Histogram(GpuImage& gpu, const Image& img, const int* rect, uint3
     context_->CSSetUnorderedAccessViews(0, 1, histUav_.GetAddressOf(), nullptr);
     uint32_t dispatched = 0;
     for (const GpuTile& t : *tiles) {
-        if (!t.srv) continue;
+        // A Bayer tile's texture is its mosaic with a border; what is sampled is its reduced level, a quarter of the tile.
+        ID3D11ShaderResourceView* srv = t.srv.Get();
+        uint32_t tx = t.x, ty = t.y, tw = t.w, th = t.h;
+        if (rawTiles) {
+            srv = t.mipSrv.Get();
+            if (!srv) continue;
+            tx /= 2;
+            ty /= 2;
+            tw = std::max(1u, tw / 2);
+            th = std::max(1u, th / 2);
+        }
+        if (!srv) continue;
         // The samples at whole multiples of step from the rectangle's corner that lie in this tile.
-        const uint32_t ax0 = std::max(t.x, r0), ay0 = std::max(t.y, r1), ax1 = std::min(t.x + t.w, r2), ay1 = std::min(t.y + t.h, r3);
+        const uint32_t ax0 = std::max(tx, r0), ay0 = std::max(ty, r1), ax1 = std::min(tx + tw, r2), ay1 = std::min(ty + th, r3);
         if (ax0 >= ax1 || ay0 >= ay1) continue;
         const uint32_t fx = r0 + (ax0 - r0 + step - 1) / step * step, fy = r1 + (ay0 - r1 + step - 1) / step * step;
         if (fx >= ax1 || fy >= ay1) continue;
-        c.grid[0] = fx - t.x;
-        c.grid[1] = fy - t.y;
+        c.grid[0] = fx - tx;
+        c.grid[1] = fy - ty;
         c.grid[2] = (ax1 - fx + step - 1) / step;
         c.grid[3] = (ay1 - fy + step - 1) / step;
         D3D11_MAPPED_SUBRESOURCE m;
         if (FAILED(context_->Map(histCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) break;
         std::memcpy(m.pData, &c, sizeof(c));
         context_->Unmap(histCb_.Get(), 0);
-        ID3D11ShaderResourceView* srv = t.srv.Get();
         context_->CSSetShaderResources(0, 1, &srv);
         context_->Dispatch((c.grid[2] + 15) / 16, (c.grid[3] + 15) / 16, 1);
         ++dispatched;
@@ -1725,6 +1957,8 @@ bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstant
                            uint32_t w, uint32_t h, GpuPlanes& planes, std::string& err)
 {
     err.clear();
+    // A Bayer mosaic has no RGB pixels to read on the GPU: BakeAdjust develops them on the CPU and adjusts there.
+    if (img.IsRawBayer()) { err = "a Bayer mosaic is developed on the CPU"; return false; }
     if (!EnsureCompute() || !adjustCb_) { err = "no compute shader"; return false; }
     ID3D11ShaderResourceView* curveSrv = nullptr;
     if (adjust.curveBlocks != 0.0f && (!curve || !(curveSrv = CurveSrv(*curve)))) { err = "no curve table on the GPU"; return false; }

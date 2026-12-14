@@ -24,10 +24,26 @@
 | TGA, PSD, HDR | | stb_image |
 | FITS | `.fit` `.fits` `.fts` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered) |
 | SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
-| JPEG XR, DDS, ICO, camera RAW, … | `.jxr` `.wdp` `.dds` `.dng` `.cr2` … | Windows Imaging Component |
+| Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
+| JPEG XR, DDS, ICO, … | `.jxr` `.wdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
 Formats are detected from the file signature, not the extension (SVG, which has none, from its root element).
+
+Camera RAW files open through LibRaw (`raw_r.dll`, delay-loaded): when a file embeds a preview (JPEG, JPEG XL or
+bitmap matching the image's aspect ratio), Deneb displays it immediately while the sensor data is unpacked.
+Bayer files (nearly every camera) are not demosaiced on the CPU at all. LibRaw only unpacks the mosaic (2 B per
+pixel) and hands over the black level, camera white balance, colour matrix and brightness curve; Deneb's Direct3D
+pixel shader applies them and demosaics into 16-bit sRGB in real time as it draws, at full resolution from 50% up
+and through a half-resolution, already demosaiced mipmap below. So the time to open a file is the time to unpack it
+(a 24 MP DNG: about 0.2 s, where a full develop on the CPU took 4 to 5 s), and zooming, panning and adjusting a
+24 MP file are as immediate as on any other image. The filter is edge-directed with a colour-difference median
+stage, in the manner of AHD. The values shown under the cursor and in the pixel grid, and what saving, copying,
+measuring and `deneb-cli` produce, come from the same filter run on the CPU, so they match what is on screen.
+Files with another sensor layout (Fujifilm X-Trans, Foveon, a 4-colour CFA, monochrome or LinearRaw DNG) are
+developed by LibRaw itself with AHD demosaicing. Explorer thumbnails extract the embedded thumbnail directly and
+fall back to a fast half-size 8-bit develop only when a file carries none. Saving writes PNG, TIFF or JPH (`Ctrl+S`
+never overwrites a RAW) and carries the camera EXIF into PNG.
 
 An SVG has no pixels of its own, so Deneb draws it once when it is opened: scaled up to fill a 3840 x 2160 box, or
 at its own size when that is larger (up to 8192 px a side). The info panel (`I`) gives the document's size and

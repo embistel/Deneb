@@ -19,13 +19,51 @@ void Image::Allocate(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32
     type = t;
     bitDepth = bits;
     isGray = srcCh <= 2;
+    raw.reset();
     pixels.Resize(TotalBytes());
     statsValid = false;
 }
 
+void Image::AllocateRawBayer(uint32_t w, uint32_t h, std::shared_ptr<RawBayer> bayer)
+{
+    width = w;
+    height = h;
+    channels = 1;
+    srcChannels = 3;
+    type = PixelType::U16;
+    bitDepth = 16;
+    isGray = false;
+    color = ColorInfo{};
+    color.primaries = ColorInfo::kBT709;
+    color.transfer = ColorInfo::kSrgb;
+    color.fullRange = true;
+    raw = std::move(bayer);
+    pixels.Resize(TotalBytes());
+    statsValid = false;
+}
+
+int RawBayer::ColorOf(uint32_t phase) const
+{
+    const uint32_t px = uint32_t(pattern & 1u) ^ (phase & 1u), py = uint32_t(pattern >> 1) ^ (phase >> 1);
+    return px == py ? (px == 0 ? 0 : 2) : 1;
+}
+
+const char* RawBayer::PatternName() const
+{
+    static const char* const kNames[4] = {"RGGB", "GRBG", "GBRG", "BGGR"};
+    return kNames[pattern & 3u];
+}
+
 double Image::Sample(uint32_t x, uint32_t y, uint32_t c) const
 {
-    if (x >= width || y >= height || c >= channels) return 0;
+    if (x >= width || y >= height) return 0;
+    if (IsRawBayer()) {
+        if (c >= 3) return c == 3 ? 65535.0 : 0.0;
+        uint16_t rgb[3];
+        DemosaicRawPixel(*this, x, y, rgb);
+        return rgb[c];
+    }
+    if (c >= channels) return 0;
     const uint8_t* p = Row(y) + size_t(x) * PixelBytes();
     switch (type) {
     case PixelType::U8: return p[c];
@@ -95,6 +133,26 @@ static void StatsT(Image& img)
 void ComputeStats(Image& img)
 {
     if (img.statsValid || img.pixels.empty()) return;
+    if (img.IsRawBayer()) {
+        // Sparse RGB stats (~65K samples) from the demosaic so Auto levels works without CPU-developing the whole RAW.
+        const uint64_t total = uint64_t(img.width) * img.height;
+        const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(total) / 65536.0))));
+        uint16_t mn[3] = {65535, 65535, 65535}, mx[3] = {0, 0, 0};
+        for (uint32_t y = 0; y < img.height; y += step) {
+            for (uint32_t x = 0; x < img.width; x += step) {
+                uint16_t rgb[3];
+                DemosaicRawPixel(img, x, y, rgb);
+                for (int c = 0; c < 3; ++c) {
+                    if (rgb[c] < mn[c]) mn[c] = rgb[c];
+                    if (rgb[c] > mx[c]) mx[c] = rgb[c];
+                }
+            }
+        }
+        for (int c = 0; c < 3; ++c) { img.minV[c] = float(mn[c]); img.maxV[c] = float(mx[c]); }
+        img.minV[3] = img.maxV[3] = 65535.0f;
+        img.statsValid = true;
+        return;
+    }
     switch (img.type) {
     case PixelType::U8: StatsT<uint8_t>(img); break;
     case PixelType::U16: StatsT<uint16_t>(img); break;
@@ -104,7 +162,7 @@ void ComputeStats(Image& img)
 
 void RefineBitDepth(Image& img)
 {
-    if (img.type != PixelType::U16 || img.bitDepth < 16) return;
+    if (img.IsRawBayer() || img.type != PixelType::U16 || img.bitDepth < 16) return;
     // A colour tag (sRGB, Display P3, PQ, ...) reads samples on the full 16-bit scale.
     if (img.color.Tagged() || img.color.Managed() || img.color.IsLinear()) return;
     ComputeStats(img);
@@ -146,7 +204,7 @@ double AdjustMax(const Image& img)
 
 bool CollapseGrayRGB(Image& img)
 {
-    if (img.channels != 4 || img.srcChannels < 3) return false;
+    if (img.IsRawBayer() || img.channels != 4 || img.srcChannels < 3) return false;
     const size_t bps = BytesPerSample(img.type);
     const size_t n = size_t(img.width) * img.height;
     const uint8_t* p = img.pixels.data();
@@ -262,13 +320,65 @@ void OrientMatrix(int o, int m[4])
 }
 }
 
+RawBayer ShiftRawBayer(const RawBayer& src, uint32_t dx, uint32_t dy)
+{
+    RawBayer out = src;
+    out.pattern = src.pattern ^ uint8_t(((dy & 1u) << 1) | (dx & 1u));
+    for (uint32_t ny = 0; ny < 2; ++ny)
+        for (uint32_t nx = 0; nx < 2; ++nx) {
+            const uint32_t np = (ny << 1) | nx;
+            const uint32_t op = (((ny + dy) & 1u) << 1) | ((nx + dx) & 1u);
+            out.black[np] = src.black[op];
+            out.scale[np] = src.scale[op];
+        }
+    return out;
+}
+
+RawBayer OrientRawBayer(const RawBayer& src, int o, uint32_t w, uint32_t h)
+{
+    // The new image's pixel (x, y) is the old one at (sx, sy), as OrientPixels moves it.
+    auto old = [&](uint32_t x, uint32_t y, uint32_t& sx, uint32_t& sy) {
+        switch (o) {
+        case 2: sx = w - 1 - x; sy = y; break;
+        case 3: sx = w - 1 - x; sy = h - 1 - y; break;
+        case 4: sx = x; sy = h - 1 - y; break;
+        case 5: sx = y; sy = x; break;
+        case 6: sx = y; sy = h - 1 - x; break;
+        case 7: sx = w - 1 - y; sy = h - 1 - x; break;
+        case 8: sx = w - 1 - y; sy = x; break;
+        default: sx = x; sy = y; break;
+        }
+    };
+    RawBayer out = src;
+    if (o < 1 || o > 8 || w < 2 || h < 2) return out;
+    const uint32_t nw = o >= 5 ? h : w;
+    uint32_t op[4];
+    int color[4];
+    for (uint32_t dy = 0; dy < 2; ++dy) {
+        for (uint32_t dx = 0; dx < 2; ++dx) {
+            uint32_t sx = 0, sy = 0;
+            old(std::min(dx, nw - 1), std::min(dy, (o >= 5 ? w : h) - 1), sx, sy);
+            op[dy * 2 + dx] = (sy & 1u) * 2 + (sx & 1u);
+            color[dy * 2 + dx] = src.ColorOf(op[dy * 2 + dx]);
+        }
+    }
+    for (int p = 0; p < 4; ++p) {
+        out.black[p] = src.black[op[p]];
+        out.scale[p] = src.scale[op[p]];
+    }
+    out.pattern = color[0] == 0 ? 0 : color[0] == 2 ? 3 : color[1] == 0 ? 1 : 2;
+    return out;
+}
+
 void ApplyOrientation(Image& img, int o)
 {
     if (o <= 1 || o > 8 || img.pixels.empty()) return;
+    const uint32_t oldW = img.width, oldH = img.height;
     Buffer out(img.TotalBytes());
     OrientPixels(img, o, out.data());
     img.pixels = std::move(out);
     if (o >= 5) std::swap(img.width, img.height);
+    if (img.IsRawBayer()) img.raw = std::make_shared<RawBayer>(OrientRawBayer(*img.raw, o, oldW, oldH));
 }
 
 ImagePtr OrientedImage(const Image& src, int o)
@@ -276,16 +386,21 @@ ImagePtr OrientedImage(const Image& src, int o)
     if (o < 1 || o > 8) o = 1;
     const bool swap = o >= 5;
     auto out = std::make_shared<Image>();
-    out->Allocate(swap ? src.height : src.width, swap ? src.width : src.height, src.srcChannels, src.type, src.bitDepth);
-    out->channels = src.channels;
-    out->isGray = src.isGray;
+    if (src.IsRawBayer()) {
+        out->AllocateRawBayer(swap ? src.height : src.width, swap ? src.width : src.height,
+                              std::make_shared<RawBayer>(OrientRawBayer(*src.raw, o, src.width, src.height)));
+    } else {
+        out->Allocate(swap ? src.height : src.width, swap ? src.width : src.height, src.srcChannels, src.type, src.bitDepth);
+        out->channels = src.channels;
+        out->isGray = src.isGray;
+        out->pixels.Resize(out->TotalBytes());
+    }
     out->color = src.color;
-    out->alphaOnBackground = src.alphaOnBackground;
-    out->pixels.Resize(out->TotalBytes());
     out->format = src.format;
     out->details = src.details;
     out->bayerInfo = src.bayerInfo;
     out->decoder = src.decoder;
+    out->isPreview = src.isPreview;
     out->scale = src.scale;
     out->fullWidth = swap ? src.fullHeight : src.fullWidth;
     out->fullHeight = swap ? src.fullWidth : src.fullHeight;
@@ -352,13 +467,18 @@ ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_
     y = std::min(y, src.height);
     w = std::min(w, src.width - x);
     h = std::min(h, src.height - y);
-    out->Allocate(w, h, src.srcChannels, src.type, src.bitDepth);
-    out->channels = src.channels;
-    out->isGray = src.isGray;
+    if (src.IsRawBayer()) {
+        out->AllocateRawBayer(w, h, std::make_shared<RawBayer>(ShiftRawBayer(*src.raw, x, y)));
+    } else {
+        out->Allocate(w, h, src.srcChannels, src.type, src.bitDepth);
+        out->channels = src.channels;
+        out->isGray = src.isGray;
+        out->pixels.Resize(out->TotalBytes());
+    }
     out->color = src.color;
     out->alphaOnBackground = src.alphaOnBackground;
-    out->pixels.Resize(out->TotalBytes());
     out->format = src.format;
+    out->decoder = src.decoder;
     out->details = Format("crop %ux%u at (%u, %u)", w, h, x, y);
     // A Bayer frame's pattern from the crop's top left: moved by an odd column or row.
     if (src.cfa.size() == 4)
@@ -519,6 +639,10 @@ bool ResizeT(const Image& src, Image& out, Progress* progress)
 ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progress)
 {
     if (!w || !h || !src.width || !src.height) return nullptr;
+    if (src.IsRawBayer()) {  // a camera RAW's mosaic: its developed pixels are resized
+        const ImagePtr developed = DevelopRawImage(src);
+        return developed ? ResizeImage(*developed, w, h, progress) : nullptr;
+    }
     auto out = std::make_shared<Image>();
     out->Allocate(w, h, src.srcChannels, src.type, src.bitDepth);
     out->channels = src.channels;

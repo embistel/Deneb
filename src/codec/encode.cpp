@@ -26,6 +26,15 @@
 
 namespace deneb {
 
+// A camera RAW's mosaic (one sample a pixel) is developed before it is written: the developed image carries the
+// colour tag, format and source times of the mosaic.
+static bool DevelopIfRaw(const Image& img, ImagePtr& developed)
+{
+    if (!img.IsRawBayer()) return true;
+    developed = DevelopRawImage(img);
+    return developed != nullptr;
+}
+
 namespace {
 // Interleaved copy without the RGB padding channel: returns channels written.
 uint32_t PackedChannels(const Image& img) { return img.srcChannels == 3 ? 3 : img.channels; }
@@ -118,6 +127,11 @@ std::string Lossy8Refusal(const Image& img, const char* format)
 
 bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
 {
+    if (img.IsRawBayer()) {
+        ImagePtr developed;
+        if (!DevelopIfRaw(img, developed)) { err = "PNG encode: the RAW could not be developed"; return false; }
+        return EncodePng(*developed, out, err, meta, progress);
+    }
     if (img.type == PixelType::F32) { err = "PNG cannot store float samples (save as TIFF)"; return false; }
     const uint32_t oc = PackedChannels(img);
     const bool wide = img.type == PixelType::U16;
@@ -228,6 +242,11 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
 
 bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta, Progress* progress)
 {
+    if (img.IsRawBayer()) {
+        ImagePtr developed;
+        if (!DevelopIfRaw(img, developed)) { err = "TIFF: the RAW could not be developed"; return false; }
+        return EncodeTiff(*developed, path, err, meta, progress);
+    }
     TIFF* tif = TIFFOpenW(path.c_str(), "w");
     if (!tif) { err = "TIFF: cannot create file"; return false; }
     const uint32_t oc = PackedChannels(img);
@@ -269,6 +288,11 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
 
 bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
 {
+    if (img.IsRawBayer()) {
+        ImagePtr developed;
+        if (!DevelopIfRaw(img, developed)) { err = "JPEG: the RAW could not be developed"; return false; }
+        return EncodeJpeg(*developed, quality, out, err, meta, progress);
+    }
     if (err = Lossy8Refusal(img, "JPEG"); !err.empty()) return false;
     if (img.width > 65535 || img.height > 65535) {  // the SOF fields; ports/libjpeg-turbo lifts libjpeg's 65500
         err = Format("JPEG is at most 65535 px a side, and this is %u x %u (save as PNG, TIFF or JPH)", img.width, img.height);
@@ -349,6 +373,11 @@ bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, co
 
 bool EncodeWebp(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
 {
+    if (img.IsRawBayer()) {
+        ImagePtr developed;
+        if (!DevelopIfRaw(img, developed)) { err = "WebP: the RAW could not be developed"; return false; }
+        return EncodeWebp(*developed, quality, lossless, out, err, meta, progress);
+    }
     if (err = Lossy8Refusal(img, "WebP"); !err.empty()) return false;
     if (img.width > WEBP_MAX_DIMENSION || img.height > WEBP_MAX_DIMENSION) {
         err = Format("WebP is at most %d px a side, and this is %u x %u (save as PNG, TIFF, JPH or JPEG)", WEBP_MAX_DIMENSION,
@@ -449,6 +478,11 @@ bool EncodeWebp(const Image& img, int quality, bool lossless, Buffer& out, std::
 
 bool EncodeJph(const Image& img, Buffer& out, std::string& err, Progress* progress)
 {
+    if (img.IsRawBayer()) {
+        ImagePtr developed;
+        if (!DevelopIfRaw(img, developed)) { err = "JPH export: the RAW could not be developed"; return false; }
+        return EncodeJph(*developed, out, err, progress);
+    }
     if (img.type == PixelType::F32) { err = "JPH export supports 8/16-bit integer images"; return false; }
     const uint32_t nc = PackedChannels(img);
     const uint32_t bits = img.type == PixelType::U8 ? 8 : std::clamp<uint32_t>(img.bitDepth, 9, 16);

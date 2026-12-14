@@ -60,6 +60,9 @@ struct GpuImage : std::enable_shared_from_this<GpuImage> {
     bool dynamic = false;    // DEFAULT usage: UpdateImage can overwrite it (animation frames)
     uint64_t bytes = 0;      // streamed: the pinned levels plus the CPU copies of the reduced levels
     std::atomic<uint64_t> mipBytes{0};  // reduced levels, added on the UI thread once built (the loader counts them)
+    bool rawBayer = false;   // level 0 textures are 1-ch R16_UNORM Bayer mosaics with kRawHalo border; mips / level 1+ are RGBA16
+    ComPtr<ID3D11Buffer> rawToneBuf;        // 65536-entry R16_UINT tone curve (t11 in raw.hlsl)
+    ComPtr<ID3D11ShaderResourceView> rawToneSrv;
     bool streamed = false;
     std::vector<StreamLevel> levels;    // streamed: level 0 (full resolution) first
     uint64_t pinnedBytes = 0;           // streamed: video memory of the pinned levels
@@ -245,12 +248,15 @@ private:
     ID3D11ShaderResourceView* CurveSrv(const CurveTable& t);
     std::string D3dMessages() const;  // last Direct3D debug-layer messages (DENEB_D3D_DEBUG=1), else empty
     void EnsureGlyphAtlas();
-    void EnsureMips(GpuImage& gpu);
+    void EnsureMips(GpuImage& gpu, const RawBayer* raw = nullptr);
+    bool BindRawState(const RawBayer& bayer, ID3D11ShaderResourceView* toneSrv);
     void CreateRenderTarget();
     // Draws the tiles of grid that are on the GPU. mips: the image whose reduced levels may be built and read
     // (null: grid is a level of a streamed image, drawn as it is). userGrid: the pixel grid setting (v.grid may be
-    // forced off for a preview or a reduced level, and resampling still follows the user's).
-    void DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, bool userGrid, const AdjustConstants* adjust);
+    // forced off for a preview or a reduced level, and resampling still follows the user's). rawLevel: tiles of this
+    // grid hold 1-ch Bayer mosaics (t.srv) rather than RGBA16.
+    void DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, bool userGrid, const AdjustConstants* adjust,
+                   bool rawLevel, ID3D11ShaderResourceView* rawToneSrv, bool gpuIsRaw);
     void DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
     // The pyramid of a streamed image and its pinned levels; null with err empty when img is not worth streaming.
     GpuImagePtr UploadStreamed(const Image& img, std::string& err) const;
@@ -275,10 +281,13 @@ private:
     // The image shader for files with a brightness / contrast adjustment: image_adjfree_ps.h while the pixels are
     // filtered, image_adjexact_ps.h while they are not (image.hlsl, PSMain). Made when first needed.
     ComPtr<ID3D11PixelShader> psAdjustFree_, psAdjustExact_;
+    // Real-time GPU Bayer demosaic variants (raw.hlsl, made lazily when a Bayer RAW is first drawn).
+    ComPtr<ID3D11PixelShader> psRaw_, psRawAdjustFree_, psRawAdjustExact_, downRawPs_;
     ComPtr<ID3D11VertexShader> downVs_;  // 2x2 box reduction into a tile's first reduced level
     ComPtr<ID3D11PixelShader> downPs_;
     ComPtr<ID3D11Buffer> cb_;
     ComPtr<ID3D11Buffer> adjustCb_;  // b1: brightness / contrast (image.hlsl, adjust_cs.hlsl); written whenever used
+    ComPtr<ID3D11Buffer> rawCb_;     // b2: Bayer pattern and camToSrgb (raw.hlsl); created lazily
     ComPtr<ID3D11ComputeShader> adjustCs_;  // brightness / contrast baked in (adjust_cs.hlsl)
     ComPtr<ID3D11Buffer> adjustCsCb_;       // its b0
     ComPtr<ID3D11Buffer> curveBuf_;         // the curve blocks (CurveSrv), made when a curve is first drawn

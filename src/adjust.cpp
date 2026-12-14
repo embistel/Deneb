@@ -203,17 +203,26 @@ void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768])
     const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / 262144.0))));
     const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
     const float inv = float(1.0 / AdjustMax(img));
+    // A camera RAW's mosaic has one sample a pixel: its samples are those of the demosaiced pixel, as drawn.
+    const bool raw = img.IsRawBayer();
     for (uint32_t y = y0; y < y1; y += step) {
         const uint8_t* row = img.Row(y);
-        for (uint32_t x = x0; x < x1; x += step)
+        for (uint32_t x = x0; x < x1; x += step) {
+            uint16_t rgb[3];
+            if (raw) DemosaicRawPixel(img, x, y, rgb);
             for (uint32_t c = 0; c < planes; ++c) {
-                const size_t i = size_t(x) * ch + c;
-                const float s = img.type == PixelType::U8    ? float(row[i])
-                                : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
-                                                             : reinterpret_cast<const float*>(row)[i];
+                float s;
+                if (raw) s = float(rgb[c]);
+                else {
+                    const size_t i = size_t(x) * ch + c;
+                    s = img.type == PixelType::U8    ? float(row[i])
+                        : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
+                                                    : reinterpret_cast<const float*>(row)[i];
+                }
                 const float v = s * inv * 256.0f;
                 ++bins[c * 256 + (v > 0.0f ? std::min(uint32_t(v), 255u) : 0u)];
             }
+        }
     }
 }
 
@@ -227,19 +236,27 @@ bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount])
     const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
     const double nominal = AdjustMax(img);
     const float inv = float(1.0 / nominal);
+    const bool raw = img.IsRawBayer();  // one sample a pixel: the demosaiced pixel's channels
     // The samples (0..1 of the nominal range), pixel by pixel.
     std::vector<float> px;
     px.reserve(size_t((x1 - x0 + step - 1) / step) * ((y1 - y0 + step - 1) / step) * planes);
     for (uint32_t y = y0; y < y1; y += step) {
         const uint8_t* row = img.Row(y);
-        for (uint32_t x = x0; x < x1; x += step)
+        for (uint32_t x = x0; x < x1; x += step) {
+            uint16_t rgb[3];
+            if (raw) DemosaicRawPixel(img, x, y, rgb);
             for (uint32_t c = 0; c < planes; ++c) {
-                const size_t i = size_t(x) * ch + c;
-                const float s = img.type == PixelType::U8    ? float(row[i])
-                                : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
-                                                             : reinterpret_cast<const float*>(row)[i];
+                float s;
+                if (raw) s = float(rgb[c]);
+                else {
+                    const size_t i = size_t(x) * ch + c;
+                    s = img.type == PixelType::U8    ? float(row[i])
+                        : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
+                                                    : reinterpret_cast<const float*>(row)[i];
+                }
                 px.push_back(std::isfinite(s) ? s * inv : 0.0f);
             }
+        }
     }
     const size_t n = px.size() / planes;
     if (n < 16) return false;
@@ -431,7 +448,7 @@ bool RoiPixelRect(const RoiAdjust& r, const Image& img, uint32_t uncroppedWidth,
     if (!img.width || !img.height || !uncroppedWidth || !uncroppedHeight) return false;
     // Normalised (of the uncropped file) -> pixels of img, where the pixel centres lie, rounded half up. A crop
     // is at the file's own scale; a reduced preview shows the same part of it, smaller.
-    const double s = img.scale > 1 ? 1.0 / img.scale : 1.0;
+    const double s = img.scale > 1.0 ? 1.0 / img.scale : 1.0;
     const double cx = cropX * s, cy = cropY * s;
     out[0] = int(std::clamp(std::floor(r.x0 * uncroppedWidth * s + 0.5) - cx, 0.0, double(img.width)));
     out[1] = int(std::clamp(std::floor(r.y0 * uncroppedHeight * s + 0.5) - cy, 0.0, double(img.height)));
@@ -869,6 +886,13 @@ void AdjustSpans(uint8_t* row, const Span* spans, uint32_t n, uint32_t ch, float
 
 void ApplyAdjust(Image& img, const AdjustSet& set, int cropX, int cropY, uint32_t uncroppedWidth, uint32_t uncroppedHeight)
 {
+    // A camera RAW's mosaic is developed in place first: the adjustment works on RGB pixels (what is saved is
+    // what the screen shows).
+    if (img.IsRawBayer()) {
+        ImagePtr developed = DevelopRawImage(img);
+        if (!developed) return;
+        img = std::move(*developed);
+    }
     AdjustConstants c;
     const auto table = std::make_unique<CurveTable>();
     if (!FillAdjustConstants(c, set, img, uncroppedWidth ? uncroppedWidth : img.FullWidth(),

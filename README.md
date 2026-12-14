@@ -23,7 +23,7 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 - Measure icons at the top right: a line profile along a row (`L`) or a column (`K`) with a band as wide as you drag, and region statistics with an exact histogram (`N`), min, max, mean and sd computed on all CPU cores
 - Colour management: each image's ICC profile (or CICP colour, else sRGB) shown in the monitor's colours, through lcms2 on the GPU; an sRGB photo is not oversaturated on a wide-gamut monitor
 - `Q` (File > Open in external editor) opens the image in your editor (Photoshop, GIMP …), chosen once
-- Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …
+- Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, camera RAW (`.dng`, `.cr3`, `.nef`, `.arw`, …), `*.bmp.gz`, …
 
 ## Download
 
@@ -106,5 +106,5 @@ Portable use: put `Deneb.exe` and the DLLs in one folder; `Deneb.exe --register`
 Deneb's source code is under the [MIT License](LICENSE); the license covers Deneb's own code only.
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
-ship as separate, replaceable DLLs, and the nvJPEG2000 and nvJPEG runtimes (`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`) are
+and LibRaw (LGPL-2.1/CDDL-1.0) ship as separate, replaceable DLLs, and the nvJPEG2000 and nvJPEG runtimes (`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`) are
 redistributed unmodified under NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide) and NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`).

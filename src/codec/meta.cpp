@@ -98,6 +98,7 @@ void ReadSourceMeta(const uint8_t* data, size_t size, const std::wstring& name, 
     case FileFormat::HEIF: HeifSourceMeta(data, size, meta); break;
     case FileFormat::JXL: JxlSourceMeta(data, size, meta); break;
     case FileFormat::J2KBox: Jp2SourceMeta(data, size, meta); break;
+    case FileFormat::RAW: RawSourceMeta(data, size, meta); break;
     default: break;  // .gz / .zst (never inflated for this) and formats without these
     }
 }

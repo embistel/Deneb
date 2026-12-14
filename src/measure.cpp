@@ -36,6 +36,18 @@ struct Shown {
     }
 };
 
+// The same mapping into a rectangle of the image developed from a camera RAW's mosaic (its pixels start at ox, oy).
+struct OffsetMap {
+    Shown map;
+    int ox, oy;
+    void ToImage(int dx, int dy, int& x, int& y) const
+    {
+        map.ToImage(dx, dy, x, y);
+        x -= ox;
+        y -= oy;
+    }
+};
+
 struct Sums {
     double sum[4] = {}, mn[4], mx[4];
     uint64_t n[4] = {};
@@ -69,8 +81,8 @@ double ExactSpread(uint64_t n, uint64_t s2, uint64_t s1)
 // a * stepBand; the inner loop takes whichever runs along memory. Integer samples are summed exactly (sum and sum of
 // squares in 64 bits), so the spread needs no second pass; float samples are summed round the first value a part of
 // the work meets, and the parts merged by their means and spreads.
-template <typename T>
-void ProfileT(const Image& img, const Shown& map, bool vertical, const MeasureChannels& ch, LineProfile& out)
+template <typename T, class Map>
+void ProfileT(const Image& img, const Map& map, bool vertical, const MeasureChannels& ch, LineProfile& out)
 {
     constexpr bool kFloat = std::is_floating_point_v<T>;
     using Sum = std::conditional_t<kFloat, double, uint64_t>;
@@ -371,8 +383,9 @@ bool MeasureProfile(const Image& img, int orientation, bool vertical, int center
 {
     out = LineProfile{};
     if (img.pixels.empty() || ch.count == 0 || ch.count > 4) return false;
+    const uint32_t channels = img.IsRawBayer() ? 3u : img.channels;  // a mosaic: the demosaiced pixel's channels
     for (uint32_t c = 0; c < ch.count; ++c)
-        if (ch.index[c] >= img.channels) return false;
+        if (ch.index[c] >= channels) return false;
     const Shown map(img, orientation);
     const int along = vertical ? map.Height() : map.Width(), across = vertical ? map.Width() : map.Height();
     out.from = std::clamp(from, 0, along);
@@ -381,6 +394,25 @@ bool MeasureProfile(const Image& img, int orientation, bool vertical, int center
     out.bandFrom = std::clamp(center - half, 0, across);
     out.bandTo = std::clamp(center + half + 1, out.bandFrom, across);
     if (out.from >= out.to || out.bandFrom >= out.bandTo) return false;
+    if (img.IsRawBayer()) {
+        // A camera RAW's mosaic has one sample a pixel: the band's rectangle of it is developed (codec/raw.cpp), and read.
+        const int kIntMax = std::numeric_limits<int>::max();
+        int bx0 = kIntMax, by0 = kIntMax, bx1 = -kIntMax, by1 = -kIntMax;
+        for (int i = 0; i < 4; ++i) {
+            int x, y;
+            if (vertical) map.ToImage(i & 1 ? out.bandTo - 1 : out.bandFrom, i & 2 ? out.to - 1 : out.from, x, y);
+            else map.ToImage(i & 2 ? out.to - 1 : out.from, i & 1 ? out.bandTo - 1 : out.bandFrom, x, y);
+            bx0 = std::min(bx0, x);
+            by0 = std::min(by0, y);
+            bx1 = std::max(bx1, x + 1);
+            by1 = std::max(by1, y + 1);
+        }
+        const ImagePtr developed = DevelopRawImage(img, uint32_t(std::max(bx0, 0)), uint32_t(std::max(by0, 0)),
+                                                   uint32_t(std::max(bx1 - std::max(bx0, 0), 0)), uint32_t(std::max(by1 - std::max(by0, 0), 0)));
+        if (!developed) return false;
+        ProfileT<uint16_t>(*developed, OffsetMap{map, std::max(bx0, 0), std::max(by0, 0)}, vertical, ch, out);
+        return true;
+    }
     switch (img.type) {
     case PixelType::U8: ProfileT<uint8_t>(img, map, vertical, ch, out); break;
     case PixelType::U16: ProfileT<uint16_t>(img, map, vertical, ch, out); break;
@@ -393,11 +425,18 @@ bool MeasureRegion(const Image& img, const int rect[4], const MeasureChannels& c
 {
     out = RegionStats{};
     if (img.pixels.empty() || ch.count == 0 || ch.count > 4) return false;
+    const uint32_t channels = img.IsRawBayer() ? 3u : img.channels;  // a mosaic: the demosaiced pixel's channels
     for (uint32_t c = 0; c < ch.count; ++c)
-        if (ch.index[c] >= img.channels) return false;
+        if (ch.index[c] >= channels) return false;
     const int x0 = std::clamp(rect[0], 0, int(img.width)), y0 = std::clamp(rect[1], 0, int(img.height));
     const int x1 = std::clamp(rect[2], x0, int(img.width)), y1 = std::clamp(rect[3], y0, int(img.height));
     if (x0 >= x1 || y0 >= y1) return false;
+    if (img.IsRawBayer()) {  // the rectangle of a camera RAW's mosaic, developed (codec/raw.cpp) and counted
+        const ImagePtr developed = DevelopRawImage(img, uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0));
+        if (!developed) return false;
+        RegionInt<uint16_t>(*developed, 0, 0, x1 - x0, y1 - y0, ch, out);
+        return true;
+    }
     switch (img.type) {
     case PixelType::U8: RegionInt<uint8_t>(img, x0, y0, x1, y1, ch, out); break;
     case PixelType::U16: RegionInt<uint16_t>(img, x0, y0, x1, y1, ch, out); break;

@@ -371,7 +371,7 @@ void Loader::MeasureStretchAhead(const EntryPtr& e)
     }
     // Only an image whose min / max the decoder found (ComputeStats): MeasureStretch then only reads it, as the window
     // may meanwhile (any other is measured when it is shown).
-    if (!img->statsValid || !(AstroImage(*img) ? stretchAstro_.load() : stretchOthers_.load())) return;
+    if (!img->statsValid || img->IsRawBayer() || !(AstroImage(*img) ? stretchAstro_.load() : stretchOthers_.load())) return;
     const std::string name = WideToUtf8(FileNameOf(e->path));
     StretchStats s;
     bool counted = false;
@@ -510,10 +510,11 @@ void Loader::Worker()
             else if (isJ2k && load.valid)
                 Log("J2K route %s: GPU %d%%, CPU %d%% (other processes)", cpuRoute ? "CPU" : "GPU", load.gpu, load.cpu);
             // Progressive preview for the image on screen: a JPEG 2000 reduced-resolution decode while the
-            // GPU decoder is cold or busy (a small fraction of the work, identical at fit zoom), or the DC
-            // scans of a large progressive JPEG (whose full decode cannot be split across threads).
+            // GPU decoder is cold or busy (a small fraction of the work, identical at fit zoom), the DC
+            // scans of a large progressive JPEG, or the embedded JPEG preview of a camera RAW file.
             const bool j2kPreview = isJ2k && (cpuRoute || nvj2k::GetState() != nvj2k::State::Ready);
-            if (isCurrent && !job->preview && (j2kPreview || WantsJpegPreview(data.data(), data.size()))) {
+            const bool rawPreview = IsRawData(data.data(), data.size(), name);
+            if (isCurrent && !job->preview && (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()))) {
                 std::string perr;
                 ImagePtr pv = DecodePreview(data.data(), data.size(), name, 2048, perr);
                 if (pv) {
@@ -521,7 +522,7 @@ void Loader::Worker()
                     pv->xmpRead = true;
                     pv->xmpSidecar = xmpOf.xmpSidecar;
                     CopyIcc(*pv, xmpOf);
-                    Log("preview %s: 1/%u %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->scale, pv->width, pv->height, NowMs() - t0);
+                    Log("preview %s: 1/%.2g %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->scale, pv->width, pv->height, NowMs() - t0);
                     {
                         std::lock_guard lk(m_);
                         job->preview = pv;
