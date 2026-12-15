@@ -166,9 +166,9 @@ bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int q
             !WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err); }))
             return false;
         // The XMP beside it (name.jph.xmp); one there before goes when there is none now.
-        if (stamped || GetFileAttributesW(XmpSidecarOf(path).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (stamped || HasXmpSidecar(path)) {
             std::string e;
-            WriteXmp(path, stamped ? *stamped : Xmp(), e);
+            WriteXmp(path, stamped ? *stamped : Xmp(), e, XmpWrite::Replace);
         }
         return true;
     }
@@ -815,11 +815,13 @@ void App::DrawBrowse()
         const bool haveInfo = thumbs_.Info(path, info);
         const FileXmp* fx = XmpOf(path);
         const int rating = fx ? fx->rating : info.rating;
+        const std::wstring& label = fx ? fx->label : info.label;
         const bool kept = fx ? !fx->kept.Empty() : info.colorKept;
         const std::wstring keptText = fx ? ColourSummary(fx->kept) : info.colorText;
         const FileAdjust* fa = AdjustOf(path);
         const bool edited = fa && !SameColour(fa->set, fx ? fx->kept : AdjustSet{}) && (fx || !fa->set.Empty());
         it.marks = rating < 0 ? std::wstring(L"Rejected") : RatingStars(rating);
+        if (!label.empty()) it.marks += L"   ● " + label;  // the dot in the label's colour
         if (edited) it.marks += L"   colour edited";
         else if (kept) it.marks += L"   colour (XMP)";
         if (i == index_) {

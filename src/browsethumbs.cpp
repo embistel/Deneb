@@ -159,6 +159,7 @@ void ReadInfo(const std::wstring& path, ThumbFileInfo& info)
     Xmp xmp;
     if (!packet.empty() && xmp.Parse(packet)) {
         info.rating = xmp.Rating();
+        info.label = xmp.Label();
         AdjustSet set;
         if (xmp.Adjustment(set) && (!set.base.IsIdentity() || set.HasCurve())) {
             info.colorKept = true;

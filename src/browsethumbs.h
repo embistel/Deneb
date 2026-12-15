@@ -39,6 +39,7 @@ struct Thumb {
 struct ThumbFileInfo {
     bool read = false;
     int rating = 0;              // 1..5 stars, 0 none, -1 rejected
+    std::wstring label;          // its colour label ("Red" ...), empty: none
     bool colorKept = false;      // its XMP keeps a colour adjustment of Deneb's
     std::wstring colorText;      // which: "B+12 C-5 Curve"
     uint64_t bytes = 0;

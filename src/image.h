@@ -119,7 +119,9 @@ struct Image {
     // The file's XMP packet as it was when it was read (xmp.h): in it, or in its sidecar (xmpSidecar); xmpRead
     // false when it was not looked for (an image not read from a file).
     std::string xmp;
-    bool xmpRead = false, xmpSidecar = false;
+    bool xmpRead = false;
+    std::wstring xmpSidecar;  // the sidecar it came from; empty: none
+    bool xmpSidecarLater = false;  // the file's own packet: a sidecar written after it is looked for later (App)
     // A drawing with no pixels of its own (SVG): where it is transparent the window's background colour shows,
     // as a page would, not the checkerboard that stands for the transparency of a picture.
     bool alphaOnBackground = false;

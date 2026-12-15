@@ -42,6 +42,8 @@ constexpr UINT WM_APP_SAVED = WM_APP + 6;       // a save's thread is done (App:
 constexpr UINT WM_APP_EXIF = WM_APP + 7;        // the EXIF of a file is read (lParam = ExifRead*)
 constexpr UINT WM_APP_XMP = WM_APP + 8;         // a file's XMP could not be written (lParam = XmpFailed*)
 // WM_APP + 9, + 10: App::kMsgThumbs, App::kMsgBatch (browse.cpp); timers 4, 5: App::kTimerBrowse*
+// WM_APP + 11: App::kMsgPageThumbs
+constexpr UINT WM_APP_XMP_SIDECAR = WM_APP + 12;  // a sidecar newer than a file's XMP looked for (lParam = SidecarRead*)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
@@ -92,6 +94,10 @@ constexpr UINT IDM_SHOW_IN_EXPLORER = 0x1710;  // File > Show in Explorer
 constexpr UINT IDM_SAVE_RESIZED = 0x1720;      // File > Save resized as
 constexpr UINT IDM_RATING = 0x1730;            // + 16 * stars: File > Rating > None, 1 .. 5 stars, then Rejected
 constexpr uint32_t kRatingItems = 7;
+constexpr UINT IDM_LABEL = 0x1840;             // + 16 * i: File > Label > None, Red, Yellow, Green, Blue, Purple
+constexpr uint32_t kLabelItems = 6;
+// The colour labels as Lightroom and Bridge name them (darktable takes the same names).
+const wchar_t* const kLabelNames[kLabelItems] = {L"", L"Red", L"Yellow", L"Green", L"Blue", L"Purple"};
 constexpr UINT IDM_TAGS = 0x17A0;              // Measure > Point tags
 constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
 constexpr UINT IDM_LOCK_LEVELS = 0x17C0;       // View > Lock levels
@@ -201,6 +207,11 @@ struct XmpFailed {
     std::string err;
 };
 
+struct SidecarRead {  // App::AfterFrame
+    std::wstring file, from;  // from: the sidecar written after the file; empty: none
+    std::string merged;       // the file's own packet with its fields (TakeNewerSidecar)
+};
+
 // A rating as five stars (Hud draws them gold); rejected (-1) in words.
 std::wstring Stars(int rating)
 {
@@ -275,6 +286,7 @@ const wchar_t* kHelp =
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
     L"Ctrl+Shift+C / Ctrl+E        copy file path / show the file in Explorer\n"
     L"Alt+1..5 / Alt+0             rate the file (XMP) / no rating; or click a star in the info panel (I)\n"
+    L"Alt+6..9                     colour label red, yellow, green, blue (XMP); the same again: none\n"
     L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
     L"                             Delete removes it, double-click: its label; the list jumps to one (XMP)\n"
     L"F3 / Shift+F3                next / previous point tag (centred, at 100% or more)\n"
@@ -441,6 +453,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     GdiFlush();
     firstPaintMs_ = MsSinceProcessStart();
     Log("first paint at %.1f ms (%s)", firstPaintMs_, swapReady_ ? "GPU" : "GDI");
+    AfterFrame();
     if (shot_.out.empty()) StartColorPrep();  // the monitor's profile beside what follows (the first frame did not wait)
     if (shot_.out.empty() && !shot_.noActivate) {  // automated shots and --no-activate never take the keyboard focus (keys typed elsewhere would land here)
         SetForegroundWindow(hwnd_);
@@ -647,6 +660,7 @@ void App::GdiPaint()
         if (!msg.empty()) GdiMessage(dc, msg, msg.rfind(L"Cannot open", 0) == 0, w, h, bg);
     }
     EndPaint(hwnd_, &ps);
+    AfterFrame();
 }
 
 // Hud::CenterMessage in GDI, for the frames before Direct3D is up: the same face, size, box and colours, so the
@@ -768,6 +782,7 @@ void App::RequestExif()
 void App::FileXmp::Refresh()
 {
     rating = xmp.Rating();
+    label = xmp.Label();
     tags = xmp.Tags();
     xmp.Adjustment(kept);
     lines = xmp.Describe();
@@ -786,10 +801,54 @@ App::FileXmp& App::XmpFor(const std::wstring& file)
         bool sidecar = false;
         const std::string packet = ReadXmpPacket(file, &sidecar);
         it->second.sidecar = sidecar;
+        if (sidecar) it->second.sidecarName = FileNameOf(XmpSidecarOf(file));
         if (!packet.empty()) it->second.xmp.Parse(packet);
         it->second.Refresh();
     }
+    TakeSidecarNow(it->second, file);  // about to change: with the newer sidecar's rating and label
     return it->second;
+}
+
+void App::TakeSidecarNow(FileXmp& fx, const std::wstring& file)
+{
+    if (!fx.sidecarLater) return;
+    fx.sidecarLater = false;
+    std::string packet = fx.xmp.Serialize(0);
+    std::wstring from;
+    if (TakeNewerSidecar(file, packet, &from)) TakeSidecarFields(fx, packet, from);
+}
+
+// The rating and label of the sidecar that merged has them from (TakeNewerSidecar); the rest stays as it is (point
+// tags being edited among it).
+void App::TakeSidecarFields(FileXmp& fx, const std::string& merged, const std::wstring& from)
+{
+    Xmp x;
+    if (!x.Parse(merged)) return;
+    fx.xmp.SetRating(x.Rating());
+    fx.xmp.SetLabel(x.Label());
+    fx.rating = fx.xmp.Rating();
+    fx.label = fx.xmp.Label();
+    fx.lines = fx.xmp.Describe();
+    fx.sidecar = true;
+    fx.sidecarName = FileNameOf(from);
+}
+
+void App::AfterFrame()
+{
+    if (xmpLater_.empty() || !firstPaintMs_) return;
+    HWND hwnd = hwnd_;
+    std::thread([hwnd, later = std::move(xmpLater_)]() mutable {
+        for (auto& [file, packet] : later) {
+            auto* r = new SidecarRead{file, {}, std::move(packet)};
+            try {
+                if (!TakeNewerSidecar(file, r->merged, &r->from)) r->from.clear();
+            } catch (...) {
+                r->from.clear();
+            }
+            if (!PostMessageW(hwnd, WM_APP_XMP_SIDECAR, 0, reinterpret_cast<LPARAM>(r))) delete r;
+        }
+    }).detach();
+    xmpLater_.clear();
 }
 
 void App::TakeXmp(const std::wstring& source, const Image& img)
@@ -800,9 +859,15 @@ void App::TakeXmp(const std::wstring& source, const Image& img)
     auto [it, fresh] = xmps_.try_emplace(ToLower(file));
     if (!fresh) return;  // Deneb's copy: as the file is now (the image may have been read before Deneb wrote it)
     FileXmp& fx = it->second;
-    fx.sidecar = img.xmpSidecar;
+    fx.sidecar = !img.xmpSidecar.empty();
+    fx.sidecarName = FileNameOf(img.xmpSidecar);
     if (!img.xmp.empty()) fx.xmp.Parse(img.xmp);
     fx.Refresh();
+    if (img.xmpSidecarLater) {
+        fx.sidecarLater = true;
+        if (!shot_.out.empty()) TakeSidecarNow(fx, file);  // a screenshot is one frame: now
+        else xmpLater_.push_back({file, img.xmp});
+    }
     // An adjustment kept in the XMP is applied, as if it had just been made (the XMP is of the first page).
     if (page == 0 && !fx.kept.Empty() && !AdjustOf(source)) {
         adjusts_[ToLower(source)].set = fx.kept;
@@ -823,7 +888,9 @@ void App::StoreXmp(const std::wstring& file)
             if (!PostMessageW(hwnd, WM_APP_XMP, 0, reinterpret_cast<LPARAM>(f))) delete f;
         });
     }
-    it->second.sidecar = !XmpInsideFile(file);
+    TakeSidecarNow(it->second, file);  // (point tags changed before the look after the frame came back)
+    it->second.sidecar = !XmpInsideFile(file) || HasXmpSidecar(file);  // (another program's beside the file: written too)
+    if (it->second.sidecar && it->second.sidecarName.empty()) it->second.sidecarName = FileNameOf(XmpSidecarOf(file));
     xmpWriter_->Put(file, it->second.xmp);
 }
 
@@ -846,6 +913,22 @@ void App::SetRating(int stars)
         StoreXmp(file);
     }
     Toast(stars > 0 ? Stars(stars) + L"   " + FileNameOf(file) : stars < 0 ? L"Rejected: " + FileNameOf(file) : L"No rating: " + FileNameOf(file), 1200);
+    Invalidate();
+}
+
+void App::SetLabel(const std::wstring& wanted)
+{
+    if (currentPath_.empty() || (!image_ && !browse_.on)) return;
+    const std::wstring file = browse_.on ? currentPath_ : ShownFile();
+    if (!XmpWritable(file)) return;
+    FileXmp& fx = XmpFor(file);
+    const std::wstring label = _wcsicmp(fx.label.c_str(), wanted.c_str()) ? wanted : std::wstring();  // its own again: none
+    if (fx.label != label) {
+        fx.xmp.SetLabel(label);
+        fx.Refresh();
+        StoreXmp(file);
+    }
+    Toast(label.empty() ? L"No label: " + FileNameOf(file) : L"● " + label + L"   " + FileNameOf(file), 1200);
     Invalidate();
 }
 
@@ -2095,6 +2178,7 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
         cpu->xmp = full->xmp;
         cpu->xmpRead = full->xmpRead;
         cpu->xmpSidecar = full->xmpSidecar;
+        cpu->xmpSidecarLater = full->xmpSidecarLater;
         cpu->icc.Resize(full->icc.size());
         if (!full->icc.empty()) std::memcpy(cpu->icc.data(), full->icc.data(), full->icc.size());
         cpu->readMs = full->readMs;
@@ -2274,6 +2358,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     // still writing into it lands first (the file is read, or replaced).
     WaitXmp(job.from);
     if (!job.over) WaitXmp(path);
+    if (const auto it = xmps_.find(ToLower(job.from)); it != xmps_.end()) TakeSidecarNow(it->second, job.from);
     const std::shared_ptr<const Xmp> xmpBase = SourceXmp();
     const double srcW = SourceWidth(), srcH = SourceHeight();
     const bool roi = hasRoi_ && raw != image_;
@@ -2322,7 +2407,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
                        : L"  \u00B7  a copy of the file";
             if (xmpOut) {
                 std::string e;
-                if (!WriteXmp(path, *xmpOut, e)) note += L"  \u00B7  its XMP not written: " + W(e);
+                if (!WriteXmp(path, *xmpOut, e, XmpWrite::Replace)) note += L"  \u00B7  its XMP not written: " + W(e);
             }
             note += keptNote;
             return true;
@@ -2402,9 +2487,9 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             }
             if (!WriteSafely(path, *data, from, progress, err)) return false;
             // XMP beside it (name.jph.xmp): written, or (when it had one) left with nothing the pixels make untrue.
-            if (xmpOut || GetFileAttributesW(XmpSidecarOf(path).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            if (xmpOut || HasXmpSidecar(path)) {
                 std::string e;
-                if (!WriteXmp(path, xmpOut ? *xmpOut : Xmp(), e)) note = L"  \u00B7  its XMP not written: " + W(e);
+                if (!WriteXmp(path, xmpOut ? *xmpOut : Xmp(), e, XmpWrite::Replace)) note = L"  \u00B7  its XMP not written: " + W(e);
             }
             if (adjusted) note += L"  \u00B7  adjustments applied, " + W(v);
             note += keptNote + resizedTo + turned;
@@ -4882,12 +4967,15 @@ void App::Save()
     a.name = FileNameOf(currentPath_);
     a.size = std::to_wstring(src.width) + L" \u00D7 " + std::to_wstring(src.height) + L" px";
     a.folder = DirectoryOf(currentPath_);
-    const std::wstring where = XmpInsideFile(currentPath_) ? L"in the file's XMP" : L"in " + FileNameOf(XmpSidecarOf(currentPath_));
+    // The file's XMP, and a sidecar beside it (another program's) too; else the sidecar.
+    const bool inside = XmpInsideFile(currentPath_), beside = HasXmpSidecar(currentPath_);
+    const std::wstring xmpIn = inside ? (beside ? L"the file's XMP and " + FileNameOf(XmpSidecarOf(currentPath_)) : L"the file's XMP")
+                                      : FileNameOf(XmpSidecarOf(currentPath_));
+    const std::wstring where = L"in " + xmpIn;
     if (keepable && !adjusted) {
         // The adjustment taken off (Ctrl+R): it can go from the XMP.
         a.question = L"Remove the adjustment kept in the XMP?";
-        a.detail = L"The pixels stay as they are: only " +
-                   (XmpInsideFile(currentPath_) ? std::wstring(L"the file's XMP") : FileNameOf(XmpSidecarOf(currentPath_))) + L" changes.";
+        a.detail = L"The pixels stay as they are: only " + xmpIn + (inside && beside ? L" change." : L" changes.");
         a.okSafe = true;
         const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSaveOverDialog), hwnd_, SaveOverProc, LPARAM(&a));
         a.header.Free();
@@ -6787,7 +6875,7 @@ std::wstring App::InfoText() const
                 if (fx->kept.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fx->kept.curves);
                 xmp += line(L"Kept", what + L"   (in XMP, the pixels unchanged)");
             }
-            if (fx->sidecar) xmp += line(L"Sidecar", FileNameOf(XmpSidecarOf(ShownFile())));
+            if (fx->sidecar && !fx->sidecarName.empty()) xmp += line(L"Sidecar", fx->sidecarName);
         }
     }
     if (settings_.debugInfo) {
@@ -7228,6 +7316,7 @@ void App::Render()
             Log("slow frame: %.1f ms (display %.1f, image %.1f, overlay %.1f, present %.1f)", now - frameAsked, frameStart - frameAsked,
                 frameImage - frameStart, frameOverlay - frameImage, now - frameOverlay);
     }
+    AfterFrame();
 }
 
 // ---------------------------------------------------------------------------------------------- input
@@ -7795,6 +7884,10 @@ void App::BuildWindowMenu()
     static const wchar_t* const kRatingWas[kRatingItems] = {L"^0", L"^1", L"^2", L"^3", L"^4", L"^5", L""};
     for (uint32_t i = 0; i < kRatingItems; ++i)
         cmds.push_back({IDM_RATING + 16 * i, L"File/Rating", kRatingLabels[i], kRatingKeys[i], {}, {}, kRatingWas[i]});
+    // Alt+6..9: Lightroom's 6..9 for red, yellow, green, blue, beside the rating's Alt+0..5.
+    static const wchar_t* const kLabelLabels[kLabelItems] = {L"&No label", L"&Red", L"&Yellow", L"&Green", L"&Blue", L"&Purple"};
+    static const wchar_t* const kLabelKeys[kLabelItems] = {L"", L"!6", L"!7", L"!8", L"!9", L""};
+    for (uint32_t i = 0; i < kLabelItems; ++i) cmds.push_back({IDM_LABEL + 16 * i, L"File/Label", kLabelLabels[i], kLabelKeys[i]});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
@@ -7898,6 +7991,12 @@ void App::BuildWindowMenu()
         item(ratingMenu_, IDM_RATING + 16 * i);
     }
     AppendMenuW(fileMenu_, MF_POPUP, UINT_PTR(ratingMenu_), L"Ra&ting");
+    labelMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kLabelItems; ++i) {
+        if (i == 1) AppendMenuW(labelMenu_, MF_SEPARATOR, 0, nullptr);
+        item(labelMenu_, IDM_LABEL + 16 * i);
+    }
+    AppendMenuW(fileMenu_, MF_POPUP, UINT_PTR(labelMenu_), L"&Label");
     AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
@@ -8040,6 +8139,12 @@ void App::SyncWindowMenu()
     CheckMenuRadioItem(ratingMenu_, IDM_RATING, IDM_RATING + 16 * (kRatingItems - 1), IDM_RATING + 16 * uint32_t(rating < 0 ? 6 : rating), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kRatingItems; ++i)
         EnableMenuItem(ratingMenu_, IDM_RATING + 16 * i, MF_BYCOMMAND | (image_ && !currentPath_.empty() ? MF_ENABLED : MF_GRAYED));
+    uint32_t label = 0;
+    for (uint32_t i = 1; i < kLabelItems && fx; ++i)
+        if (!_wcsicmp(fx->label.c_str(), kLabelNames[i])) label = i;
+    CheckMenuRadioItem(labelMenu_, IDM_LABEL, IDM_LABEL + 16 * (kLabelItems - 1), IDM_LABEL + 16 * label, MF_BYCOMMAND);
+    for (uint32_t i = 0; i < kLabelItems; ++i)
+        EnableMenuItem(labelMenu_, IDM_LABEL + 16 * i, MF_BYCOMMAND | (image_ && !currentPath_.empty() ? MF_ENABLED : MF_GRAYED));
 }
 
 bool App::OnWindowMenu(UINT id)
@@ -8072,6 +8177,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_SAVE_RESIZED) SaveResizedAs();
     else if (id == IDM_SHOW_IN_EXPLORER) ShowInExplorer();
     else if (id >= IDM_RATING && id < IDM_RATING + 16 * kRatingItems) SetRating((id - IDM_RATING) / 16 == 6 ? -1 : int(id - IDM_RATING) / 16);
+    else if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) SetLabel(kLabelNames[(id - IDM_LABEL) / 16]);
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
     else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();
@@ -8241,6 +8347,17 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         Toast(L"Not written to " + FileNameOf(f->path) + L": " + W(f->err), 4000);
         return 0;
     }
+    case WM_APP_XMP_SIDECAR: {
+        std::unique_ptr<SidecarRead> r(reinterpret_cast<SidecarRead*>(lp));
+        const auto it = xmps_.find(ToLower(r->file));
+        if (it == xmps_.end() || !it->second.sidecarLater) return 0;  // looked at already (its XMP changed since)
+        it->second.sidecarLater = false;
+        if (r->from.empty()) return 0;
+        TakeSidecarFields(it->second, r->merged, r->from);
+        Log("  XMP rating and label of %s taken at %.1f ms", WideToUtf8(FileNameOf(r->from)).c_str(), MsSinceProcessStart());
+        Invalidate();
+        return 0;
+    }
     case WM_APP_EXIF: {
         std::unique_ptr<ExifRead> r(reinterpret_cast<ExifRead*>(lp));
         if (r->key == exifKey_) {  // still the file on screen
@@ -8344,6 +8461,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return 0;  // a panel's key held: one toggle a press
             if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return 0;
             if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return 0;
+            if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return 0;  // a label toggles: once a press
             if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO) return 0;
         }
         keyNow_ = wp;

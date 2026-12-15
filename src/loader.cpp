@@ -53,11 +53,11 @@ uint64_t EstimateDecodedBytes(const std::wstring& path)
     return 0;
 }
 
-// The file's XMP onto img: from its bytes (a .gz or .zst wrapper holds none that can be read), else its sidecar.
+// The file's XMP onto img: from its bytes (a .gz or .zst wrapper holds none that can be read), else its sidecar; a
+// camera RAW's sidecar first, else the camera's packet in it.
 void TakeXmp(Image& img, const uint8_t* data, size_t size, const std::wstring& file, const std::wstring& name)
 {
-    img.xmp = FindXmpPacket(data, size, name);
-    img.xmpSidecar = img.xmp.empty() && ReadXmpSidecar(file, img.xmp);
+    img.xmp = XmpOfFile(data, size, file, name, &img.xmpSidecar, &img.xmpSidecarLater);  // (a newer sidecar: App, after the frame)
     TakeFitsTags(data, size, img.xmp);  // a FITS file's tags are in its REGION table
     img.xmpRead = true;
 }
@@ -522,6 +522,7 @@ void Loader::Worker()
                     pv->xmp = xmpOf.xmp;
                     pv->xmpRead = true;
                     pv->xmpSidecar = xmpOf.xmpSidecar;
+                    pv->xmpSidecarLater = xmpOf.xmpSidecarLater;
                     CopyIcc(*pv, xmpOf);
                     Log("preview %s: 1/%.2g %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->scale, pv->width, pv->height, NowMs() - t0);
                     {
@@ -539,6 +540,7 @@ void Loader::Worker()
                 img->xmp = std::move(xmpOf.xmp);
                 img->xmpRead = true;
                 img->xmpSidecar = xmpOf.xmpSidecar;
+                img->xmpSidecarLater = xmpOf.xmpSidecarLater;
                 img->icc = std::move(xmpOf.icc);
                 if ((isJ2k || img->format == "JPEG") && cpuRoute && img->decoderWhy.empty() && img->decoder.rfind("nvJPEG", 0) != 0)
                     img->decoderWhy = !gpuDecode ? "Config > GPU codec is off"

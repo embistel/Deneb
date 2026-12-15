@@ -159,6 +159,28 @@ void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Ad
     }
 }
 
+void ChannelTones(const AdjustSet& set, uint32_t steps, std::vector<double> out[3])
+{
+    Adjust gammaOnly, tone = set.base, gains;
+    gammaOnly.gamma = set.base.gamma;
+    tone.exposure = tone.gamma = tone.hue = tone.saturation = tone.red = tone.green = tone.blue = 0;
+    gains.red = set.base.red;
+    gains.green = set.base.green;
+    gains.blue = set.base.blue;
+    const AdjustParams p(tone);
+    float m[9];
+    MakeColorMatrix(gains, m);  // with no hue or saturation: the gains alone, on its diagonal
+    const Pchip master(set.curves[kCurveMaster]), red(set.curves[kCurveRed]), green(set.curves[kCurveGreen]), blue(set.curves[kCurveBlue]);
+    const Pchip* channel[3] = {&red, &green, &blue};
+    for (uint32_t c = 0; c < 3; ++c) {
+        out[c].resize(size_t(steps) + 1);
+        for (uint32_t i = 0; i <= steps; ++i) {
+            const double v = ExposeValue(master.At(channel[c]->At(double(i) / steps)), gammaOnly);
+            out[c][i] = double(AdjustValue(float(v), p, 1.0f, 1.0f, false)) * m[c * 4];
+        }
+    }
+}
+
 float CurveAt(float v, const CurveBlock& block, uint32_t c)
 {
     const float u = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;  // NaN -> 0, as clamp() in the shader

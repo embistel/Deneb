@@ -111,6 +111,12 @@ void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Ad
 // distance from the end (y + (v - t)). float32, no fused multiply-add, the same in adjust.hlsl.
 float CurveAt(float v, const CurveBlock& block, uint32_t c);
 
+// The whole image's adjustment as one tone curve per channel: what a value x of R, G or B (0..1) becomes through
+// every step that acts on that channel alone (its curve and the master curve, the gamma, tone, light, the R G B
+// balance), the exposure, hue and saturation left out (the Camera Raw settings in the XMP give those their own).
+// out[c]: steps + 1 values at x = i / steps, not clamped.
+void ChannelTones(const AdjustSet& set, uint32_t steps, std::vector<double> out[3]);
+
 // "x,y;x,y;...": a curve's points, 0..1, in any order (ends included). False when malformed.
 bool ParseCurve(const std::wstring& text, Curve& out);
 // "x0,y0,x1,y1:m|r|g|b:x,y;x,y;...": a curve of a pixel rectangle of a w x h image (m: the master curve). The

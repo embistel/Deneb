@@ -15,6 +15,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <iterator>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -43,6 +44,7 @@ constexpr const char* kNsStEvt = "http://ns.adobe.com/xap/1.0/sType/ResourceEven
 constexpr const char* kNsStRef = "http://ns.adobe.com/xap/1.0/sType/ResourceRef#";
 constexpr const char* kNsCrs = "http://ns.adobe.com/camera-raw-settings/1.0/";
 constexpr const char* kNsIptcExt = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
+constexpr const char* kNsDarktable = "http://darktable.sf.net/";
 
 constexpr char kJpegXmpId[] = "http://ns.adobe.com/xap/1.0/";  // and its NUL: 29 bytes before the packet
 constexpr size_t kJpegXmpIdSize = sizeof(kJpegXmpId);
@@ -351,10 +353,189 @@ std::wstring DerivedText(pugi::xml_node rdf)
     return L"from " + (path.empty() ? std::wstring(L"another document") : FileNameOf(Utf8ToWide(path)));
 }
 
+// ---------------------------------------------------------------------------------------------- Camera Raw settings
+// What Deneb writes of its adjustment as Camera Raw settings (crs:) is its own while the packet's crs: properties
+// are exactly those: deneb:CameraRaw holds a sum of them. Any other (Lightroom's develop settings, or Deneb's
+// changed there since) are another program's, never touched.
+enum class CrsOwner { None, Deneb, Other };
+
+// Every crs: property of the packet, a line each ("name=value", a list's items "|"-joined), sorted.
+std::string CrsText(pugi::xml_node rdf)
+{
+    std::vector<std::string> lines;
+    for (const pugi::xml_node d : rdf.children()) {
+        if (!Is(d, kNsRdf, "Description")) continue;
+        for (const pugi::xml_attribute a : d.attributes())
+            if (Is(a, d, kNsCrs, LocalOf(a.name()))) lines.push_back(std::string(LocalOf(a.name())) + "=" + Trim(a.value()));
+        for (const pugi::xml_node c : d.children())
+            if (Is(c, kNsCrs, LocalOf(c.name()))) lines.push_back(std::string(LocalOf(c.name())) + "=" + Join(ValuesOf(c), "|"));
+    }
+    std::sort(lines.begin(), lines.end());
+    return Join(lines, "\n");
+}
+
+std::string Sum(const std::string& s)  // FNV-1a, 64 bits, in hex
+{
+    uint64_t h = 1469598103934665603ull;
+    for (const unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char b[24];
+    std::snprintf(b, sizeof(b), "%016llx", static_cast<unsigned long long>(h));
+    return b;
+}
+
+CrsOwner CrsOwnerOf(pugi::xml_node rdf)
+{
+    const std::string text = CrsText(rdf);
+    if (text.empty()) return CrsOwner::None;
+    return Get1(rdf, kNsDeneb, "CameraRaw") == Sum(text) ? CrsOwner::Deneb : CrsOwner::Other;
+}
+
+void RemoveCrs(pugi::xml_node rdf)
+{
+    for (pugi::xml_node d : rdf.children()) {
+        if (!Is(d, kNsRdf, "Description")) continue;
+        for (pugi::xml_attribute a = d.first_attribute(); a;) {
+            const pugi::xml_attribute next = a.next_attribute();
+            if (Is(a, d, kNsCrs, LocalOf(a.name()))) d.remove_attribute(a);
+            a = next;
+        }
+        for (pugi::xml_node c = d.first_child(); c;) {
+            const pugi::xml_node next = c.next_sibling();
+            if (Is(c, kNsCrs, LocalOf(c.name()))) d.remove_child(c);
+            c = next;
+        }
+    }
+}
+
+// The second derivatives of the natural cubic spline through x, y (at least two points).
+std::vector<double> SplineSecond(const std::vector<double>& x, const std::vector<double>& y)
+{
+    const size_t n = x.size();
+    std::vector<double> m(n, 0.0), u(n, 0.0);
+    for (size_t i = 1; i + 1 < n; ++i) {
+        const double sig = (x[i] - x[i - 1]) / (x[i + 1] - x[i - 1]), p = sig * m[i - 1] + 2.0;
+        m[i] = (sig - 1.0) / p;
+        const double d = (y[i + 1] - y[i]) / (x[i + 1] - x[i]) - (y[i] - y[i - 1]) / (x[i] - x[i - 1]);
+        u[i] = (6.0 * d / (x[i + 1] - x[i - 1]) - sig * u[i - 1]) / p;
+    }
+    for (size_t i = n - 1; i-- > 1;) m[i] = m[i] * m[i + 1] + u[i];
+    m[0] = m[n - 1] = 0.0;
+    return m;
+}
+
+double SplineAt(const std::vector<double>& x, const std::vector<double>& y, const std::vector<double>& m, double v)
+{
+    size_t k = 0;
+    while (k + 2 < x.size() && v > x[k + 1]) ++k;
+    const double h = x[k + 1] - x[k], a = (x[k + 1] - v) / h, b = (v - x[k]) / h;
+    const double r = a * y[k] + b * y[k + 1] + ((a * a * a - a) * m[k] + (b * b * b - b) * m[k + 1]) * h * h / 6.0;
+    return std::clamp(r, 0.0, 1.0);
+}
+
+using CurvePoints255 = std::vector<std::pair<int, int>>;
+
+// A channel's tone (f: 256 values at the inputs 0..255, 0..1) as points of 0..255, at most kMaxCurvePoints: the
+// ends, then the input where a curve through the points so far is farthest from it, until it is within a level
+// everywhere. Both curves are checked: the monotone cubic Deneb draws its own with, and a natural cubic spline, as
+// other programs may draw a point curve (a curve close for both stays close for what lies between).
+CurvePoints255 FitCurve(const std::vector<double>& f)
+{
+    const auto want = [&](int i) { return std::clamp(f[size_t(i)], 0.0, 1.0) * 255.0; };
+    const auto level = [&](int i) { return std::clamp(int(std::lround(want(i))), 0, 255); };
+    std::vector<int> at = {0, 255};
+    for (;;) {
+        Curve c;
+        std::vector<double> x, y;
+        for (const int i : at) {
+            c.points.push_back({float(i / 255.0), float(level(i) / 255.0)});
+            x.push_back(i / 255.0);
+            y.push_back(level(i) / 255.0);
+        }
+        const std::vector<double> m = SplineSecond(x, y);
+        double worst = 0;
+        int where = -1;
+        for (int i = 1; i < 255; ++i) {
+            if (std::binary_search(at.begin(), at.end(), i)) continue;
+            const double e = std::max(std::fabs(c.At(i / 255.0) * 255.0 - want(i)), std::fabs(SplineAt(x, y, m, i / 255.0) * 255.0 - want(i)));
+            if (e > worst) {
+                worst = e;
+                where = i;
+            }
+        }
+        if (worst <= 1.0 || where < 0 || at.size() >= kMaxCurvePoints) break;
+        at.insert(std::upper_bound(at.begin(), at.end(), where), where);
+    }
+    CurvePoints255 out;
+    for (const int i : at) out.push_back({i, level(i)});
+    return out;
+}
+
+// The adjustment's Camera Raw settings in place of Deneb's earlier ones (Xmp::SetAdjustment); none when another
+// program's are there.
+void WriteCameraRaw(pugi::xml_node rdf, const AdjustSet& set)
+{
+    if (CrsOwnerOf(rdf) == CrsOwner::Other) {
+        RemoveProp(rdf, kNsDeneb, "CameraRaw");
+        return;
+    }
+    RemoveCrs(rdf);
+    RemoveProp(rdf, kNsDeneb, "CameraRaw");
+    if (set.Empty()) return;
+    std::vector<double> tone[3];
+    ChannelTones(set, 255, tone);
+    bool identity[3], same = true;
+    for (int c = 0; c < 3; ++c) {
+        identity[c] = true;
+        for (int i = 0; i <= 255; ++i) {
+            const double v = std::clamp(tone[c][size_t(i)], 0.0, 1.0) * 255.0;
+            if (std::fabs(v - i) >= 0.5) identity[c] = false;
+            if (c && std::fabs(v - std::clamp(tone[0][size_t(i)], 0.0, 1.0) * 255.0) >= 0.5) same = false;
+        }
+    }
+    const bool curves = !identity[0] || !identity[1] || !identity[2];
+    const int ev = set.base.exposure, sat = set.base.saturation;
+    if (!curves && !ev && !sat) return;  // the hue alone: nothing Camera Raw has
+    pugi::xml_node d = FirstDesc(rdf);
+    const std::string p = PrefixFor(d, kNsCrs, "crs") + ":", r = RdfPrefix(rdf);
+    const auto attr = [&](const char* name, const std::string& v) { d.append_attribute((p + name).c_str()) = v.c_str(); };
+    char b[32];
+    attr("ProcessVersion", "11.0");
+    if (ev) {
+        std::snprintf(b, sizeof(b), "%+.2f", ExposureEv(ev));
+        attr("Exposure2012", b);
+    }
+    if (sat) {
+        std::snprintf(b, sizeof(b), "%+d", sat);
+        attr("Saturation", b);
+    }
+    if (curves) attr("ToneCurveName2012", "Custom");
+    attr("HasSettings", "True");
+    attr("AlreadyApplied", "False");
+    const auto seq = [&](const char* name, const CurvePoints255& points) {
+        pugi::xml_node s = d.append_child((p + name).c_str()).append_child((r + "Seq").c_str());
+        for (const auto& [x, y] : points) s.append_child((r + "li").c_str()).text() = (std::to_string(x) + ", " + std::to_string(y)).c_str();
+    };
+    if (curves) {
+        // The same for R, G and B: the master curve alone (darktable takes no other). Else the channels' own.
+        static const CurvePoints255 kLinear = {{0, 0}, {255, 255}};
+        seq("ToneCurvePV2012", same ? FitCurve(tone[0]) : kLinear);
+        if (!same) {
+            static const char* const kNames[3] = {"ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"};
+            for (int c = 0; c < 3; ++c) seq(kNames[c], identity[c] ? kLinear : FitCurve(tone[c]));
+        }
+    }
+    SetSimple(rdf, kNsDeneb, "deneb", "CameraRaw", Sum(CrsText(rdf)));
+}
+
 // Camera Raw / Lightroom develop settings (crs:): the version, a crop, and whether they are already in the pixels (an
 // exported or rendered image) or only kept in the XMP (a raw file's sidecar, or settings other programs do not see).
+// Not Deneb's own (its adjustment, shown as that).
 std::wstring DevelopText(pugi::xml_node rdf)
 {
+    if (CrsOwnerOf(rdf) == CrsOwner::Deneb) return {};
     const bool settings = IsTrue(Get1(rdf, kNsCrs, "HasSettings")), applied = IsTrue(Get1(rdf, kNsCrs, "AlreadyApplied"));
     if (!settings && !applied) return {};
     std::wstring text = L"Camera Raw";
@@ -508,8 +689,9 @@ void Xmp::SetRating(int stars)
 {
     pugi::xml_node rdf = FindRdf(*doc_);
     stars = std::clamp(stars, -1, 5);
-    if (stars == 0) {
-        RemoveProp(rdf, kNsXmp, "Rating");
+    if (stars == 0) {  // xmp:Rating 0 where there was one (xmp.h)
+        if (const std::string had = Get1(rdf, kNsXmp, "Rating"); !had.empty() && had != "0")
+            SetSimple(rdf, kNsXmp, "xmp", "Rating", "0");
         RemoveProp(rdf, kNsMsPhoto, "Rating");
         return;
     }
@@ -517,6 +699,51 @@ void Xmp::SetRating(int stars)
     static const int kPercent[6] = {0, 1, 25, 50, 75, 99};
     if (stars > 0) SetSimple(rdf, kNsMsPhoto, "MicrosoftPhoto", "Rating", std::to_string(kPercent[stars]));
     else RemoveProp(rdf, kNsMsPhoto, "Rating");
+}
+
+namespace {
+// darktable's colour label numbers, 0..4.
+constexpr const wchar_t* kDarktableLabels[5] = {L"Red", L"Yellow", L"Green", L"Blue", L"Purple"};
+// A sidecar darktable keeps (it writes its xmp_version into each).
+bool DarktableSidecar(pugi::xml_node rdf) { return bool(FindProp(rdf, kNsDarktable, "xmp_version")); }
+// An array property: an rdf:Seq of values (none: the property removed).
+void SetSeq(pugi::xml_node rdf, const char* uri, const char* preferred, const char* local, const std::vector<std::string>& values)
+{
+    RemoveProp(rdf, uri, local);
+    if (values.empty()) return;
+    pugi::xml_node d = FirstDesc(rdf);
+    const std::string name = PrefixFor(d, uri, preferred) + ":" + local, r = RdfPrefix(rdf);
+    pugi::xml_node seq = d.append_child(name.c_str()).append_child((r + "Seq").c_str());
+    for (const std::string& v : values) seq.append_child((r + "li").c_str()).text() = v.c_str();
+}
+} // namespace
+
+std::wstring Xmp::Label() const
+{
+    pugi::xml_node rdf = FindRdf(*doc_);
+    if (DarktableSidecar(rdf)) {
+        int first = -1;
+        for (const std::string& v : Get(rdf, kNsDarktable, "colorlabels"))
+            if (const int i = std::atoi(v.c_str()); i >= 0 && i < 5 && (first < 0 || i < first)) first = i;
+        return first < 0 ? std::wstring() : kDarktableLabels[first];
+    }
+    return Utf8ToWide(Get1(rdf, kNsXmp, "Label"));
+}
+
+void Xmp::SetLabel(const std::wstring& label)
+{
+    pugi::xml_node rdf = FindRdf(*doc_);
+    if (DarktableSidecar(rdf)) {
+        const auto it = std::find(std::begin(kDarktableLabels), std::end(kDarktableLabels), label);
+        if (it != std::end(kDarktableLabels)) {
+            SetSeq(rdf, kNsDarktable, "darktable", "colorlabels", {std::to_string(it - std::begin(kDarktableLabels))});
+            RemoveProp(rdf, kNsXmp, "Label");
+            return;
+        }
+        RemoveProp(rdf, kNsDarktable, "colorlabels");  // none, or a name darktable has no colour for (kept below)
+    }
+    if (label.empty()) RemoveProp(rdf, kNsXmp, "Label");
+    else SetSimple(rdf, kNsXmp, "xmp", "Label", WideToUtf8(label));
 }
 
 std::vector<XmpLine> Xmp::Describe() const
@@ -527,7 +754,7 @@ std::vector<XmpLine> Xmp::Describe() const
     const auto add = [&](const wchar_t* label, const std::string& v) {
         if (!v.empty()) out.push_back({label, Utf8ToWide(v)});
     };
-    add(L"Label", Get1(rdf, kNsXmp, "Label"));
+    add(L"Label", WideToUtf8(Label()));
     add(L"Title", Get1(rdf, kNsDc, "title"));
     add(L"Caption", Get1(rdf, kNsDc, "description"));
     std::vector<std::string> keys = Get(rdf, kNsDc, "subject");
@@ -650,6 +877,62 @@ void Xmp::SetAdjustment(const AdjustSet& set)
         if (!set.curves[c].Empty() && !set.curves[c].IsIdentity()) SetSimple(rdf, kNsDeneb, "deneb", kCurveNames[c], CurvePoints(set.curves[c]));
         else RemoveProp(rdf, kNsDeneb, kCurveNames[c]);
     }
+    AdjustSet whole = set;
+    whole.rois.clear();  // the XMP keeps the whole image's
+    WriteCameraRaw(rdf, whole);
+}
+
+bool Xmp::DenebCameraRaw() const { return CrsOwnerOf(FindRdf(*doc_)) == CrsOwner::Deneb; }
+
+namespace {
+// The regions' AppliedToDimensions; false when there are none.
+bool RegionDims(pugi::xml_node rdf, uint32_t& w, uint32_t& h)
+{
+    const Found f = FindProp(rdf, kNsMwgRs, "Regions");
+    const pugi::xml_node dims = f.elem ? Child(StructOf(f.elem), kNsMwgRs, "AppliedToDimensions") : pugi::xml_node();
+    if (!dims) return false;
+    w = uint32_t(std::max(0, std::atoi(Field(StructOf(dims), kNsDim, "w").c_str())));
+    h = uint32_t(std::max(0, std::atoi(Field(StructOf(dims), kNsDim, "h").c_str())));
+    return w && h;
+}
+} // namespace
+
+void Xmp::TakeOwnFields(const Xmp& from)
+{
+    pugi::xml_node rdf = FindRdf(*doc_);
+    const pugi::xml_node src = FindRdf(*from.doc_);
+    struct Simple { const char* uri; const char* prefix; const char* name; };
+    for (const Simple& s : {Simple{kNsXmp, "xmp", "Rating"}, Simple{kNsMsPhoto, "MicrosoftPhoto", "Rating"}}) {
+        const std::string v = Get1(src, s.uri, s.name), had = Get1(rdf, s.uri, s.name);
+        if (!v.empty()) {
+            if (had != v) SetSimple(rdf, s.uri, s.prefix, s.name, v);
+        } else if (s.uri == kNsXmp && !had.empty()) {  // none: 0 where it had one (SetRating)
+            if (had != "0") SetSimple(rdf, s.uri, s.prefix, s.name, "0");
+        } else {
+            RemoveProp(rdf, s.uri, s.name);
+        }
+    }
+    if (const std::wstring label = from.Label(); label != Label()) SetLabel(label);  // (darktable's other labels stay)
+    AdjustSet set;
+    from.Adjustment(set);
+    SetAdjustment(set);
+    if (const std::vector<XmpTag> tags = from.Tags(); tags != Tags()) {
+        uint32_t w = 0, h = 0;
+        if (!RegionDims(src, w, h)) RegionDims(rdf, w, h);
+        SetTags(tags, w, h);
+    }
+}
+
+void Xmp::FillOwnFields(const Xmp& older)
+{
+    AdjustSet set;
+    if (!Adjustment(set) && older.Adjustment(set)) SetAdjustment(set);
+    if (Tags().empty())
+        if (const std::vector<XmpTag> tags = older.Tags(); !tags.empty()) {
+            uint32_t w = 0, h = 0;
+            RegionDims(FindRdf(*older.doc_), w, h);
+            SetTags(tags, w, h);
+        }
 }
 
 std::vector<XmpTag> Xmp::Tags() const
@@ -805,8 +1088,9 @@ void WebpSpot(const uint8_t* d, size_t n, Spot& s)
     }
 }
 
-// TIFF: tag 700 (XMLPacket) of the first directory.
-void TiffSpot(const uint8_t* d, size_t n, Spot& s)
+// TIFF: tag 700 (XMLPacket) of the first directory. raw: also the camera RAWs on TIFF's structure with a magic of
+// their own (Olympus "RO" / "RS", Panasonic "U").
+void TiffSpot(const uint8_t* d, size_t n, Spot& s, bool raw = false)
 {
     if (n < 16) return;
     const bool le = d[0] == 'I';
@@ -815,7 +1099,7 @@ void TiffSpot(const uint8_t* d, size_t n, Spot& s)
     const auto u64 = [&](size_t o) { return le ? (uint64_t(ReadLE32(d + o + 4)) << 32) | ReadLE32(d + o) : (uint64_t(ReadBE32(d + o)) << 32) | ReadBE32(d + o + 4); };
     const uint16_t magic = u16(2);
     const bool big = magic == 43;
-    if (magic != 42 && !big) return;
+    if (magic != 42 && !big && !(raw && le && (magic == 0x4F52 || magic == 0x5352 || magic == 0x0055))) return;
     const uint64_t ifd = big ? u64(8) : u32(4);
     const size_t entry = big ? 20 : 12, inlineBytes = big ? 8 : 4;
     if (ifd + (big ? 8 : 2) > n) return;
@@ -883,15 +1167,135 @@ std::string PacketOf(const uint8_t* d, const Spot& s)
     return s.inPlace || s.packet.empty() ? std::string(reinterpret_cast<const char*>(d + s.at), s.size) : s.packet;
 }
 
+// A camera RAW's own packet (only read: Deneb never writes into a RAW): tag 700 of the first directory of the
+// TIFF-like ones (CR2, NEF, ARW, DNG, PEF, ORF, RW2, ...), a top-level XMP uuid box of CR3 (ISO BMFF, as JPEG 2000
+// keeps it).
+std::string RawPacket(const uint8_t* d, size_t n)
+{
+    Spot s;
+    if (n >= 16 && (d[0] == 'I' || d[0] == 'M') && d[1] == d[0]) TiffSpot(d, n, s, true);
+    else if (n >= 16 && !std::memcmp(d + 4, "ftyp", 4)) Jp2Spot(d, n, s);
+    return PacketOf(d, s);
+}
+
+// ---------------------------------------------------------------------------------------------- sidecars
+// path with ".xmp" in place of its extension (name.xmp); empty when it has none.
+std::wstring StemSidecar(const std::wstring& path)
+{
+    const size_t dot = path.find_last_of(L'.'), slash = path.find_last_of(L"\\/");
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) return {};
+    return path.substr(0, dot) + L".xmp";
+}
+
+// Whether another file beside path has its name with another extension (sidecars left out) and is what want says.
+template <class F>
+bool Beside(const std::wstring& path, F want)
+{
+    const std::wstring dir = DirectoryOf(path), stem = StemOf(path), self = FileNameOf(path);
+    WIN32_FIND_DATAW fd;
+    const HANDLE h = FindFirstFileExW(((dir.empty() ? std::wstring() : dir + L"\\") + stem + L".*").c_str(), FindExInfoBasic, &fd,
+                                      FindExSearchNameMatch, nullptr, 0);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool hit = false;
+    do {
+        const std::wstring name = fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (!_wcsicmp(name.c_str(), self.c_str()) || _wcsicmp(StemOf(name).c_str(), stem.c_str()) || ExtensionOf(name) == L"xmp") continue;
+        hit = want(name);
+    } while (!hit && FindNextFileW(h, &fd));
+    FindClose(h);
+    return hit;
+}
+bool RawBeside(const std::wstring& path) { return Beside(path, [](const std::wstring& name) { return IsRawFileName(name); }); }
+bool AnyBeside(const std::wstring& path) { return Beside(path, [](const std::wstring&) { return true; }); }
+
+uint64_t WrittenAt(const std::wstring& path)  // FILETIME of its last write; 0: no such file
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a) || (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    return std::max<uint64_t>(1, (uint64_t(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime);
+}
+
+bool WriteText(const std::wstring& path, const std::string& s, std::string& err)
+{
+    return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, s.data(), s.size(), err); });
+}
+
+// xmp into path's sidecars: Deneb's own fields into each there (Update), or the whole of it (Replace); a new one
+// when there is none.
+bool WriteSidecars(const std::wstring& path, const Xmp& xmp, XmpWrite how, std::string& err)
+{
+    const std::vector<std::wstring> there = XmpSidecarsOf(path);
+    if (there.empty()) return WriteText(XmpSidecarOf(path), xmp.Serialize(0), err);
+    bool ok = true;
+    for (const std::wstring& side : there) {
+        std::string s;
+        Buffer b;
+        std::string e;
+        Xmp now;
+        if (how == XmpWrite::Update && ReadWholeFile(side, b, e) && now.Parse(std::string(reinterpret_cast<const char*>(b.data()), b.size()))) {
+            now.TakeOwnFields(xmp);
+            now.Touch();
+            s = now.Serialize(0);
+        } else {
+            s = xmp.Serialize(0);  // unreadable as XMP: written anew
+        }
+        if (!WriteText(side, s, e)) {
+            ok = false;
+            err = e;
+        }
+    }
+    return ok;
+}
+
 } // namespace
 
-bool ReadXmpSidecar(const std::wstring& path, std::string& out)
+std::vector<std::wstring> XmpSidecarsOf(const std::wstring& path)
 {
-    for (const std::wstring& name : {XmpSidecarOf(path), DirectoryOf(path) + L"\\" + StemOf(path) + L".xmp"}) {
+    std::vector<std::pair<uint64_t, std::wstring>> there;
+    const std::wstring own = path + L".xmp", stem = StemSidecar(path);
+    if (const uint64_t t = WrittenAt(own)) there.push_back({t, own});
+    if (!stem.empty())
+        if (const uint64_t t = WrittenAt(stem); t && (IsRawFileName(path) || !RawBeside(path))) there.push_back({t, stem});
+    std::stable_sort(there.begin(), there.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<std::wstring> out;
+    for (auto& [t, name] : there) out.push_back(std::move(name));
+    return out;
+}
+
+std::wstring XmpSidecarOf(const std::wstring& path)
+{
+    const std::vector<std::wstring> there = XmpSidecarsOf(path);
+    if (!there.empty()) return there.front();
+    const std::wstring stem = StemSidecar(path);
+    return IsRawFileName(path) && !stem.empty() ? stem : path + L".xmp";
+}
+
+bool HasXmpSidecar(const std::wstring& path) { return !XmpSidecarsOf(path).empty(); }
+
+bool ReadXmpSidecar(const std::wstring& path, std::string& out, std::wstring* from)
+{
+    const std::vector<std::wstring> names = XmpSidecarsOf(path);
+    for (size_t i = 0; i < names.size(); ++i) {
         Buffer b;
         std::string err;
-        if (GetFileAttributesW(name.c_str()) == INVALID_FILE_ATTRIBUTES || !ReadWholeFile(name, b, err)) continue;
+        if (!ReadWholeFile(names[i], b, err)) continue;
         out.assign(reinterpret_cast<const char*>(b.data()), b.size());
+        if (from) *from = names[i];
+        // The other (older) sidecar's adjustment and point tags where this one has none.
+        Xmp x;
+        if (i + 1 < names.size() && x.Parse(out)) {
+            AdjustSet set;
+            if (x.Adjustment(set) && !x.Tags().empty()) return true;
+            const std::string before = x.Serialize(0);
+            for (size_t j = i + 1; j < names.size(); ++j) {
+                Buffer ob;
+                Xmp older;
+                if (ReadWholeFile(names[j], ob, err) && older.Parse(std::string(reinterpret_cast<const char*>(ob.data()), ob.size())))
+                    x.FillOwnFields(older);
+            }
+            if (std::string after = x.Serialize(0); after != before) out = std::move(after);
+        }
         return true;
     }
     return false;
@@ -1145,17 +1549,48 @@ std::string FindXmpPacket(const uint8_t* data, size_t size, const std::wstring& 
     return PacketOf(data, FindSpot(data, size, DetectFormat(data, size, ExtensionOf(name))));
 }
 
+// A file that keeps its XMP inside, with a sidecar as well: Deneb writes into both, and the file's own packet stays
+// the one read, with the newer sidecar's rating and label (its adjustment and point tags are Deneb's, in the file too).
+bool TakeNewerSidecar(const std::wstring& path, std::string& packet, std::wstring* from)
+{
+    const std::vector<std::wstring> there = XmpSidecarsOf(path);
+    if (there.empty() || WrittenAt(there.front()) <= WrittenAt(path)) return false;
+    std::string side;
+    std::wstring name;
+    if (!ReadXmpSidecar(path, side, &name)) return false;
+    Xmp own, newer;
+    if (!own.Parse(packet) || !newer.Parse(side)) return false;
+    const std::string before = own.Serialize(0);
+    own.SetRating(newer.Rating());  // with MicrosoftPhoto:Rating, which other programs' sidecars leave out
+    if (const std::wstring label = newer.Label(); label != own.Label()) own.SetLabel(label);
+    if (std::string after = own.Serialize(0); after != before) packet = std::move(after);
+    if (from) *from = name;
+    return true;
+}
+
+std::string XmpOfFile(const uint8_t* data, size_t size, const std::wstring& path, const std::wstring& name, std::wstring* sidecar,
+                      bool* sidecarLater)
+{
+    if (sidecar) sidecar->clear();
+    if (sidecarLater) *sidecarLater = false;
+    const bool raw = data && size && DetectFormat(data, size, ExtensionOf(name)) == FileFormat::RAW;
+    std::string p;
+    if (!raw && (p = FindXmpPacket(data, size, name), !p.empty())) {
+        if (sidecarLater) *sidecarLater = true;
+        else TakeNewerSidecar(path, p, sidecar);
+        return p;
+    }
+    if (ReadXmpSidecar(path, p, sidecar)) return p;
+    return raw ? RawPacket(data, size) : std::string();
+}
+
 std::string ReadXmpPacket(const std::wstring& path, bool* sidecar)
 {
-    if (sidecar) *sidecar = false;
     MappedFile f(path);
-    if (f.data) {
-        std::string p = FindXmpPacket(f.data, f.size, path);
-        if (!p.empty()) return p;
-    }
-    std::string p;
-    if (ReadXmpSidecar(path, p) && sidecar) *sidecar = true;
-    if (f.data) TakeFitsTags(f.data, f.size, p);
+    std::wstring side;
+    std::string p = XmpOfFile(f.data, f.size, path, path, &side);
+    if (sidecar) *sidecar = !side.empty();
+    if (f.data && (!side.empty() || p.empty())) TakeFitsTags(f.data, f.size, p);
     return p;
 }
 
@@ -1172,24 +1607,27 @@ void TakeFitsTags(const uint8_t* data, size_t size, std::string& packet)
     packet = xmp.Serialize(0);
 }
 
-std::wstring XmpSidecarOf(const std::wstring& path) { return path + L".xmp"; }
-
 void CarrySidecar(const std::wstring& from, const std::wstring& to, bool copy)
 {
-    const std::wstring side = XmpSidecarOf(from);
-    if (GetFileAttributesW(side.c_str()) == INVALID_FILE_ATTRIBUTES) return;
-    if (to.empty()) {  // to the Recycle Bin with its file
-        std::wstring list = side + L'\0';  // double NUL ended
-        SHFILEOPSTRUCTW op{};
-        op.wFunc = FO_DELETE;
-        op.pFrom = list.c_str();
-        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-        SHFileOperationW(&op);
-        return;
+    for (const std::wstring& side : XmpSidecarsOf(from)) {
+        const bool stem = _wcsicmp(side.c_str(), (from + L".xmp").c_str()) != 0;  // name.xmp
+        // name.xmp read by another file too: another RAW of that name; for a file that is no RAW, any other.
+        const bool shared = stem && (IsRawFileName(from) ? RawBeside(from) : AnyBeside(from));
+        if (to.empty()) {  // to the Recycle Bin with its file
+            if (shared) continue;
+            std::wstring list = side + L'\0';  // double NUL ended
+            SHFILEOPSTRUCTW op{};
+            op.wFunc = FO_DELETE;
+            op.pFrom = list.c_str();
+            op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+            SHFileOperationW(&op);
+            continue;
+        }
+        const std::wstring toStem = StemSidecar(to);
+        const std::wstring target = stem && !toStem.empty() ? toStem : to + L".xmp";
+        if (copy || shared) CopyFileW(side.c_str(), target.c_str(), FALSE);
+        else MoveFileExW(side.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
     }
-    const std::wstring target = XmpSidecarOf(to);
-    if (copy) CopyFileW(side.c_str(), target.c_str(), FALSE);
-    else MoveFileExW(side.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
 }
 
 bool XmpInsideFile(const std::wstring& path)
@@ -1265,9 +1703,55 @@ bool IsFitsName(const std::wstring& path)
     const std::wstring e = ExtensionOf(path);
     return e == L"fit" || e == L"fits" || e == L"fts" || e == L"fz";
 }
+
+// xmp into the file's own packet: the whole of it, or (ownOnly) Deneb's own fields, the rest of that packet kept.
+bool WriteInside(const std::wstring& path, FileFormat format, const Xmp& given, bool ownOnly, std::string& err)
+{
+    Xmp xmp = given;
+    Spot s;
+    size_t n = 0;
+    std::string inPlace;
+    uint32_t crc = 0;
+    std::vector<Piece> pieces;  // a new copy of the file: written once this mapping is closed (a file still mapped
+    {                           // is not replaced: Windows leaves it beside, as name~RF....TMP)
+        MappedFile f(path);
+        if (!f.data) {
+            err = "cannot open the file";
+            return false;
+        }
+        n = f.size;
+        if (ownOnly) {
+            Xmp own;
+            if (const std::string p = FindXmpPacket(f.data, f.size, path); p.empty() || !own.Parse(p)) own = Xmp();
+            own.TakeOwnFields(given);
+            own.SetRating(given.Rating());
+            own.Touch();
+            xmp = own;
+        }
+        s = FindSpot(f.data, f.size, format);
+        if (s.found && s.inPlace) inPlace = xmp.SerializeTo(s.size);
+        if (!inPlace.empty() && format == FileFormat::PNG) {  // the chunk's CRC: its type and data, with the new text
+            crc = uint32_t(crc32(0, f.data + s.unitAt + 4, uInt(s.at - s.unitAt - 4)));
+            crc = uint32_t(crc32(crc, reinterpret_cast<const Bytef*>(inPlace.data()), uInt(inPlace.size())));
+        }
+        if (inPlace.empty() && format != FileFormat::TIFF) {
+            const std::string packet = NewPacket(xmp, format);
+            if (!XmpPieces(format, f.data, f.size, s, &packet, pieces, err)) return false;
+        }
+    }
+    if (!pieces.empty()) return WritePieces(path, n, pieces, err);
+    if (inPlace.empty()) return TiffWriteXmp(path, xmp.Serialize(kNewPadding), err);  // a new first directory
+    if (!WriteAt(path, s.at, inPlace.data(), inPlace.size(), err)) return false;
+    if (format == FileFormat::PNG) {
+        const std::string c = BE32(crc);
+        return WriteAt(path, s.unitEnd - 4, c.data(), 4, err);
+    }
+    (void)n;
+    return true;
+}
 } // namespace
 
-bool WriteXmp(const std::wstring& path, const Xmp& xmpIn, std::string& err)
+bool WriteXmp(const std::wstring& path, const Xmp& xmpIn, std::string& err, XmpWrite how)
 {
     Xmp xmp = xmpIn;
     xmp.Touch();
@@ -1281,50 +1765,19 @@ bool WriteXmp(const std::wstring& path, const Xmp& xmpIn, std::string& err)
         if (r == FitsTagsWrite::Failed) return false;
         if (r == FitsTagsWrite::Written) {
             xmp.SetTags({}, w, h);
-            std::string old;
-            if (xmp.Bare() && !ReadXmpSidecar(path, old)) return true;
-            const std::string s = xmp.Serialize(0);
-            return WriteFileSafely(XmpSidecarOf(path), err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, s.data(), s.size(), err); });
+            if (xmp.Bare() && !HasXmpSidecar(path)) return true;
+            return WriteSidecars(path, xmp, how, err);
         }
         err.clear();
     }
     const FileFormat format = XmpInsideFile(path) ? FormatOf(path) : FileFormat::Unknown;
-    if (format != FileFormat::JPEG && format != FileFormat::PNG && format != FileFormat::WEBP && format != FileFormat::TIFF) {
-        const std::string s = xmp.Serialize(0);
-        return WriteFileSafely(XmpSidecarOf(path), err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, s.data(), s.size(), err); });
-    }
-    Spot s;
-    size_t n = 0;
-    std::string inPlace;
-    uint32_t crc = 0;
-    {
-        MappedFile f(path);
-        if (!f.data) {
-            err = "cannot open the file";
-            return false;
-        }
-        n = f.size;
-        s = FindSpot(f.data, f.size, format);
-        if (s.found && s.inPlace) inPlace = xmp.SerializeTo(s.size);
-        if (!inPlace.empty() && format == FileFormat::PNG) {  // the chunk's CRC: its type and data, with the new text
-            crc = uint32_t(crc32(0, f.data + s.unitAt + 4, uInt(s.at - s.unitAt - 4)));
-            crc = uint32_t(crc32(crc, reinterpret_cast<const Bytef*>(inPlace.data()), uInt(inPlace.size())));
-        }
-        if (inPlace.empty() && format != FileFormat::TIFF) {
-            const std::string packet = NewPacket(xmp, format);
-            std::vector<Piece> pieces;
-            if (!XmpPieces(format, f.data, f.size, s, &packet, pieces, err)) return false;
-            return WritePieces(path, f.size, pieces, err);
-        }
-    }
-    if (inPlace.empty()) return TiffWriteXmp(path, xmp.Serialize(kNewPadding), err);  // a new first directory
-    if (!WriteAt(path, s.at, inPlace.data(), inPlace.size(), err)) return false;
-    if (format == FileFormat::PNG) {
-        const std::string c = BE32(crc);
-        return WriteAt(path, s.unitEnd - 4, c.data(), 4, err);
-    }
-    (void)n;
-    return true;
+    if (format != FileFormat::JPEG && format != FileFormat::PNG && format != FileFormat::WEBP && format != FileFormat::TIFF)
+        return WriteSidecars(path, xmp, how, err);
+    // A sidecar beside it is another program's (darktable and LightCraft never write into a JPEG and keep its rating
+    // and label there): Deneb's own fields go into each as well, and (Update) into the file's own packet rather than
+    // the one given, which is the sidecar's when the file has none.
+    if (!HasXmpSidecar(path)) return WriteInside(path, format, xmp, false, err);
+    return WriteInside(path, format, xmp, how == XmpWrite::Update, err) && WriteSidecars(path, xmp, XmpWrite::Update, err);
 }
 
 } // namespace deneb

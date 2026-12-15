@@ -640,7 +640,10 @@ private:
     struct FileXmp {
         Xmp xmp;
         bool sidecar = false;        // read from (and written to) the sidecar
+        std::wstring sidecarName;    // which (the newest there, or the one a write makes), found when read or written
+        bool sidecarLater = false;   // its own packet: a sidecar written after the file not looked for yet (AfterFrame)
         int rating = 0;              // 1..5 stars, 0 none, -1 rejected
+        std::wstring label;          // the colour label ("Red" ...), empty: none
         std::vector<XmpTag> tags;    // point tags
         AdjustSet kept;              // the adjustment kept in it (applied when the file is shown)
         std::vector<XmpLine> lines;  // the info panel's
@@ -652,9 +655,17 @@ private:
     const FileXmp* XmpOf(const std::wstring& file) const;  // null: not read yet
     FileXmp& XmpFor(const std::wstring& file);             // read from the file now when it has not been
     void TakeXmp(const std::wstring& source, const Image& img);  // the XMP that came with the image on screen
+    // A sidecar written after a file that keeps its XMP inside (another program's: darktable, LightCraft keep a JPEG's
+    // rating and label there) is looked for once the frame is up, not before (the first frame never waits for it),
+    // off the window's thread; or at once, when the XMP is to change before that. Its rating and label are taken.
+    std::vector<std::pair<std::wstring, std::string>> xmpLater_;  // file, its own packet: looked for after the frame
+    void AfterFrame();
+    void TakeSidecarNow(FileXmp& fx, const std::wstring& file);
+    void TakeSidecarFields(FileXmp& fx, const std::string& merged, const std::wstring& from);
     void StoreXmp(const std::wstring& file);               // xmps_[file] written, in the background
     void WaitXmp(const std::wstring& file);                // until what is being written for file is
     void SetRating(int stars);                             // of the file on screen (0: none)
+    void SetLabel(const std::wstring& label);              // of the file on screen (empty, or its own again: none)
     // Save (Ctrl+S) of an adjustment of the whole image, the file neither cropped nor turned: kept in the XMP
     // instead of the pixels (an empty one: removed from it). XmpCanHold: it can be (XmpKeepable: and it is another
     // than the one the XMP has); turnAside: a turn of the view is no hindrance (it goes into the file with it).
@@ -711,7 +722,7 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU ratingMenu_ = nullptr, bayerMenu_ = nullptr;
+    HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr;
     HMENU batchMenu_ = nullptr;
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
 

@@ -823,10 +823,12 @@ int wmain(int argc, wchar_t** argv)
     } else if (cmd == L"xmp" && argc >= 3) {
         // The XMP of each file (in it or its sidecar): rating, the info panel's lines, the point tags and Deneb's
         // adjustment; --packet prints it all. Options that change it write it back: --rating=N (0 none, -1
-        // rejected), --tag=x,y[,label] (normalised; repeated), --clear-tags, --brightness=N ... --saturation=N,
-        // --curve=x,y;x,y (also --curve-red / -green / -blue), --clear-adjust.
-        bool write = false, packet = false, clearTags = false, clearAdjust = false;
+        // rejected), --label=NAME (Red, Yellow, Green, Blue, Purple; empty: none), --tag=x,y[,label] (normalised;
+        // repeated), --clear-tags, --brightness=N ... --saturation=N, --curve=x,y;x,y (also --curve-red / -green /
+        // -blue), --clear-adjust. The sidecars there are listed, the newest (the one read) first.
+        bool write = false, packet = false, clearTags = false, clearAdjust = false, setLabel = false;
         int rating = INT32_MIN;
+        std::wstring label;
         std::vector<XmpTag> addTags;
         AdjustSet adjust;
         bool setAdjust = false;
@@ -844,6 +846,7 @@ int wmain(int argc, wchar_t** argv)
             const std::wstring val = eq == std::wstring::npos ? L"" : a.substr(eq + 1);
             if (key == L"packet") packet = true;
             else if (key == L"rating") { rating = _wtoi(val.c_str()); write = true; }
+            else if (key == L"label") { label = val; setLabel = write = true; }
             else if (key == L"clear-tags") { clearTags = write = true; }
             else if (key == L"clear-adjust") { clearAdjust = write = true; }
             else if (key == L"tag") {
@@ -872,6 +875,7 @@ int wmain(int argc, wchar_t** argv)
                    raw.empty() ? "none" : !parsed ? "unreadable" : sidecar ? "sidecar" : "in file", raw.size(), ms);
             if (write) {
                 if (rating != INT32_MIN) x.SetRating(rating);
+                if (setLabel) x.SetLabel(label);
                 std::vector<XmpTag> tags = clearTags ? std::vector<XmpTag>{} : x.Tags();
                 tags.insert(tags.end(), addTags.begin(), addTags.end());
                 if (clearTags || !addTags.empty()) {
@@ -888,12 +892,15 @@ int wmain(int argc, wchar_t** argv)
                 const std::wstring ext = ExtensionOf(path);
                 const bool fits = ext == L"fit" || ext == L"fits" || ext == L"fts" || ext == L"fz";
                 printf("  written in %.2f ms (%s)\n", NowMs() - w0,
-                       XmpInsideFile(path) ? "in the file" : fits ? "tags: the file's REGION table if it can hold them; the rest: sidecar" : "sidecar");
+                       XmpInsideFile(path) ? (HasXmpSidecar(path) ? "in the file and its sidecar" : "in the file")
+                       : fits ? "tags: the file's REGION table if it can hold them; the rest: sidecar" : "sidecar");
                 Xmp again;
                 again.Parse(ReadXmpPacket(path, &sidecar));
                 x = again;
             }
             printf("  Rating    %d\n", x.Rating());
+            for (const std::wstring& side : XmpSidecarsOf(path)) printf("  Sidecar   %s\n", WideToUtf8(FileNameOf(side)).c_str());
+            if (x.DenebCameraRaw()) printf("  CameraRaw Deneb's (crs:)\n");
             for (const XmpLine& l : x.Describe()) printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
             for (const XmpTag& t : x.Tags()) printf("  Tag       %.6f, %.6f  %s\n", t.x, t.y, WideToUtf8(t.label).c_str());
             AdjustSet set;
