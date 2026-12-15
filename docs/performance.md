@@ -8,7 +8,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/bench-jpeg-dark.svg">
-  <img src="images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.2.0 takes 182 ms for 2 MP, 209 ms for 20 MP and 317 ms for 45 MP, the fastest of the viewers compared" width="100%">
+  <img src="images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.6.1 takes 150 ms for 2 MP, 221 ms for 20 MP and 313 ms for 45 MP, the fastest of the viewers compared" width="100%">
 </picture>
 
 <details>
@@ -16,7 +16,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 
 | Viewer | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF rotated | 45 MP EXIF thumbnail |
 |---|---|---|---|---|---|---|---|---|
-| **Deneb 1.2.0** | **182** | **210** | **209** | **317** | **409** | **275** | **279** | **319** |
+| **Deneb 1.6.1** | **150** | **214** | **221** | **313** | **409** | **284** | **271** | **316** |
 | Glide (Speed Boost) | 506 | 550 | 599 | 735 | 982 | 638 | 776 | 640 |
 | IrfanView 4.76 | 475 | 666 | 743 | 975 | 1899 | 814 | 1335 | 925 |
 | JPEGView 1.3.46 | 477 | 707 | 854 | 1066 | 1595 | 958 | 775 | 1077 |
@@ -38,7 +38,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 - **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Files were in the disk cache. Every viewer ran with default settings and was started fresh for each run (Glide: see below).
 - **Reference row**: Deneb 1.4.2 on a newer PC, a Core i9-14900HX with an RTX 4060 Laptop GPU and a 3200×2000 60 Hz panel (Windows 11, December 2026, 9 runs per file, ±17 ms). The other viewers were not measured on it, so it is not part of the comparison; it shows what the same test gives on current hardware (see *Performance (measured)* below).
 - **First visible frame** counts. Viewers that show an EXIF thumbnail or a low-resolution preview first are timed at that point; Deneb also shows a 1/8 preview first for progressive JPEGs.
-- Other viewers ran 8–9 times each; Deneb 1.2.0 ran 3 times in a separate session. Deneb 1.1.0, measured in both sessions, was about 10% slower in the later one, so if anything the comparison favours the other viewers.
+- Other viewers ran 8–9 times each; Deneb 1.6.1 ran 9 times in a later session (15 December 2026). JPEGView, measured again 5 times in that session, came within -13% to +5% of the table values. Deneb 1.2.0, in the table until then, had taken 182, 210, 209, 317, 409, 275, 279 and 319 ms: 1.6.1 showed the 2 MP file about one 30 Hz frame sooner and came within a frame of it on the others.
 - IrfanView 4.76 (64-bit) was added later and ran 5 times. JPEGView, measured again in that session, came within -16% to +8% of the table values.
 - QuickView 6.59.2.1 ran 5 times in another later session. JPEGView, measured again there, came within -15% to +15% of the table values.
 - Glide 5.2.9 ran 5 times in yet another session. JPEGView, measured again there, came within -14% to -1% of the table values. **Glide 5.2.9** is a fresh start each time with Speed Boost off; **Glide (Speed Boost)** is Glide's default, where a Glide process left running in the background opens the file. Glide stops opening a file if it is terminated while decoding it (crash protection), so unlike the other viewers it was closed with WM_CLOSE after each run. Deneb, measured in the same session, was 2.1–3.2× faster than Glide even with Speed Boost.
@@ -50,7 +50,7 @@ All of them decode JPEG XL on the CPU with libjxl (Glide uses libjxl 0.13). Time
 
 | Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless |
 |---|---|---|---|---|---|---|
-| **Deneb 1.2.0** | **174** | **284** | **430** | **666** | **545** | **1766** |
+| **Deneb 1.6.1** | **184** | **288** | **442** | **642** | **510** | **1513** |
 | Glide (Speed Boost) | 598 | 712 | 942 | 1577 | 885 | 2338 |
 | QuickView 6.59 | 1215 | 1286 | 1527 | 1922 | 1320 | 3500 |
 | qView 7.1 | 1388 | 1687 | 1919 | 2553 | 2037 | 5204 |
@@ -61,16 +61,16 @@ Memory with the 100 MP file open (MB):
 
 | Viewer | Lossy: peak RAM | Lossy: RAM once shown | Lossy: GPU | Lossless: peak RAM | Lossless: RAM once shown | Lossless: GPU |
 |---|---|---|---|---|---|---|
-| **Deneb 1.2.0** | 858 | 858 | 414 | 1661 | 858 | 406 |
+| **Deneb 1.6.1** | 854 | 547 | 86 | 1665 | 550 | 86 |
 | QuickView 6.59 | 1132 | 508 | 207 | 2102 | 588 | 161 |
 | qView 7.1 | 3006 | 830 | – | 4132 | 931 | – |
 | Glide 5.2.9 | 1774 | 593 | 67 | 1945 | 581 | 67 |
 
 - **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless set is a 20 MP and a 100 MP file (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
-- **Time**: measured with `tools/viewbench`, as for JPEG, in two sessions (Deneb + qView, Deneb + QuickView), 5 runs each. Deneb's values are the median of its 10 runs across both. Glide ran 5 times in two more sessions (fresh start, Speed Boost), each with Deneb. Deneb came within -10% to +21% of the table values there; comparing values from the same session, Deneb was 1.7–12× faster than a freshly started Glide and 1.5–2.8× faster than Glide with Speed Boost.
+- **Time**: measured with `tools/viewbench`, as for JPEG. qView and QuickView ran 5 times each in two sessions, each with Deneb; Glide ran 5 times in two more sessions (fresh start, Speed Boost), also with Deneb, which came within -10% to +21% of Deneb 1.2.0's values there. Comparing values from the same session, Deneb was 1.7–12× faster than a freshly started Glide and 1.5–2.8× faster than Glide with Speed Boost. Deneb 1.6.1 ran 9 times in a later session (15 December 2026); QuickView, measured again 3 times there, came within 0% to +18% of the table values. Deneb 1.2.0, in the table until then, had taken 174, 284, 430, 666, 545 and 1766 ms.
 - **Memory** (`tools/viewmem.py`, median of 3): peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled after the image is up (8–12 s after launch); GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters. Glide was measured from a fresh start.
 - **Reference row**: Deneb 1.4.2 on the Core i9-14900HX PC described for JPEG above, 9 runs per file. The other viewers were not measured on it, so it is not part of the comparison.
-- QuickView and qView take 1.2–1.4 s even at 2 MP, and Glide 2.4 s, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection as well as on the GPU, so once the image is shown it uses more memory than QuickView and Glide.
+- QuickView and qView take 1.2–1.4 s even at 2 MP, and Glide 2.4 s, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection; since 1.4.0 an image this large goes to the GPU in tiles within a video memory budget (see *Huge images* in [How it works](howto.md)), where Deneb 1.2.0 held all of it (414 MB).
 
 ## Compared with other viewers (1.3-gigapixel JPEG)
 
@@ -78,7 +78,7 @@ The NASA Roman Carina Nebula mosaic: one 45680×28406 JPEG of 1.3 gigapixels (1.
 
 | Viewer | On screen (s) | Peak RAM (MB) | GPU (MB) |
 |---|---|---|---|
-| **Deneb 1.4.0** | **2.3** | 6226 | **48** |
+| **Deneb 1.6.1** | **2.2** | 6225 | 290 |
 | QuickView 6.59 | 17.1 | 106 | 166 |
 | Glide 5.2.9 | 17.4 | 504 | 172 |
 | Deneb 1.3.1 | 18.4 | 19997 | 5163 |
@@ -92,8 +92,8 @@ The NASA Roman Carina Nebula mosaic: one 45680×28406 JPEG of 1.3 gigapixels (1.
 | JPEGView 1.3.46, XnView MP 1.12.3, nomacs 3.22.5 | did not show it | | |
 
 - **Test file**: the mosaic with `tools/viewbench`'s colour marker drawn in the middle, encoded again as the original is: its quantisation tables, 4:4:4, a restart marker every MCU row, ICC and EXIF kept (1.28 GB).
-- **Time**: measured with `tools/viewbench`, as for JPEG; every viewer was started fresh (Glide without Speed Boost). The other viewers and Deneb 1.3.1 ran 3 times in one session, Deneb 1.4.0 3 times in a later one (2.50, 2.34, 2.32 s). A development build with 1.4.0's decoding and tile streaming took 2.30 s in the first session and 2.34 s when measured again later, so the sessions compare.
-- **Memory**: read a few seconds after the image is up. Peak RAM is the process's peak committed memory (private bytes), GPU its dedicated GPU memory from the Windows performance counters; – means none was counted.
+- **Time**: measured with `tools/viewbench`, as for JPEG; every viewer was started fresh (Glide without Speed Boost). The other viewers and Deneb 1.3.1 ran 3 times in one session; Deneb 1.6.1 ran 3 times in the later session of the JPEG table's Deneb row (2.18, 2.19, 2.17 s), where no other viewer was measured again on this file. Deneb 1.4.0 had taken 2.3 s in another session (2.50, 2.34, 2.32 s), and a development build with its decoding and tile streaming 2.30 s in the first one.
+- **Memory**: read a few seconds after the image is up. Peak RAM is the process's peak committed memory (private bytes), GPU its dedicated GPU memory from the Windows performance counters; – means none was counted. Deneb's 290 MB is mostly CUDA with the nvJPEG and nvJPEG 2000 decoders, which Deneb starts since 1.6.0 when it opens a JPEG; this file is decoded on the CPU in strips (restart markers), so they go unused here. With `gpu-decode` off it was 61 MB (median of 3), against 48 MB for Deneb 1.4.0.
 - Deneb decodes the whole image into RAM (5.2 GB of pixels), so every part of it can be shown at 100% and its pixel values read at once, and keeps only the tiles on screen in video memory (see *Huge images* in [How it works](howto.md)). Viewers that stay under 600 MB cannot hold the full-resolution image in their own memory; how they zoom in was not measured.
 - ImageGlass showed the image after 1.7 s in one run (21.7 and 27.0 s in the others). JPEGView, XnView MP and nomacs showed no image within 120 s.
 
@@ -101,7 +101,7 @@ The NASA Roman Carina Nebula mosaic: one 45680×28406 JPEG of 1.3 gigapixels (1.
 
 Measured on two PCs:
 
-- **Xeon / RTX 3090**: Xeon E5-2698 v3 (16 cores, 2014), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz. These are the values published so far (on-screen JPEG times with Deneb 1.2.0).
+- **Xeon / RTX 3090**: Xeon E5-2698 v3 (16 cores, 2014), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz. These are the values published so far (on-screen JPEG times with Deneb 1.6.1).
 - **i9-14900HX / RTX 4060**: Core i9-14900HX (8 P + 16 E cores, 2024), RTX 4060 Laptop GPU (the 3200×2000 60 Hz panel is driven by the Intel iGPU), 96 GB, Windows 11, on AC power with the Balanced power plan. Deneb 1.4.2 built from this repository, measured in December 2026.
 
 – means the file was not measured on that PC: the Luciora frames of 1204×32843 are only on the Xeon; the 16384×4096 inspection frame is a real frame only on the i9-14900HX / RTX 4060 PC.
@@ -116,13 +116,13 @@ Time to first frame (process created → image painted in the window; i9-14900HX
 | Inspection frame `.jph` 16384×4096 8-bit, 4 tiles | – | 28 ms | 1/8 preview; full resolution decoded at 84 ms |
 | `.jpg` 1920×1080 | 135 ms | 22 ms | |
 
-JPEG open to **image actually on screen** (`tools/viewbench.py`: screen capture detects a colour marker in the image centre; medians. Xeon: Deneb 1.2.0, 30 Hz monitor, so ±33 ms. i9-14900HX / RTX 4060: Deneb 1.4.2, 60 Hz panel, so ±17 ms, 9 runs per file):
+JPEG open to **image actually on screen** (`tools/viewbench.py`: screen capture detects a colour marker in the image centre; medians. Xeon: Deneb 1.6.1, 30 Hz monitor, so ±33 ms, 9 runs per file. i9-14900HX / RTX 4060: Deneb 1.4.2, 60 Hz panel, so ±17 ms, 9 runs per file):
 
 | File | Xeon / RTX 3090 | i9-14900HX / RTX 4060 | Notes |
 |---|---|---|---|
-| 1920×1080 (2 MP) | 182 ms | 53 ms | |
-| 6000×3375 (20 MP) | 209 ms | 84 ms | 4:4:4: 275 / 114 ms |
-| 8256×5504 (45 MP) | 317 ms | 126 ms | |
+| 1920×1080 (2 MP) | 150 ms | 53 ms | |
+| 6000×3375 (20 MP) | 221 ms | 84 ms | 4:4:4: 284 / 114 ms |
+| 8256×5504 (45 MP) | 313 ms | 126 ms | |
 | 8256×5504 (45 MP) progressive | 409 ms | 122 ms | 1/8 preview; full resolution about 0.9 s later on the Xeon |
 
 JPEG XL, measured the same way:

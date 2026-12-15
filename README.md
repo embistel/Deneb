@@ -35,7 +35,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-dark.svg">
-  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.2.0 takes 182 ms for 2 MP, 209 ms for 20 MP and 317 ms for 45 MP, the fastest of the viewers compared" width="100%">
+  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.6.1 takes 150 ms for 2 MP, 221 ms for 20 MP and 313 ms for 45 MP, the fastest of the viewers compared" width="100%">
 </picture>
 
 Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md).

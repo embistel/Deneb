@@ -35,7 +35,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-dark.svg">
-  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG 열기 시간 비교: Deneb 1.2.0은 2 MP 182 ms, 20 MP 209 ms, 45 MP 317 ms로 비교한 뷰어 중 가장 빠름" width="100%">
+  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG 열기 시간 비교: Deneb 1.6.1은 2 MP 150 ms, 20 MP 221 ms, 45 MP 313 ms로 비교한 뷰어 중 가장 빠름" width="100%">
 </picture>
 
 전체 결과, JPEG XL, 13억 화소 JPEG, 측정 방법: [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md).

@@ -2,8 +2,8 @@
 
     python tools/make_benchchart.py
 
-Reads build/bench/results/open.csv (all viewers), open_dev.csv (the Deneb build under test, viewer
-"Deneb-dev", shown as Deneb 1.2.0), open_irfan.csv (IrfanView), open_quickview.csv (QuickView),
+Reads build/bench/results/open.csv (all viewers), open_161_20261215.csv (Deneb 1.6.1 as installed, viewer
+"Deneb-1.6.1", with JPEGView measured again beside it), open_irfan.csv (IrfanView), open_quickview.csv (QuickView),
 open_glide.csv (Glide, cold start) and open_glide_boost.csv (Glide with Speed Boost: its resident process
 opens the file), the last four measured later. Writes docs/images/bench-jpeg-{light,dark}.svg and prints the
 Markdown tables. Medians of launch -> image visible, in ms.
@@ -16,8 +16,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "build", "bench", "results")
 OUT = os.path.join(ROOT, "docs", "images")
 
+DENEB = "Deneb-1.6.1"  # the Deneb row, drawn in the accent colour
 NAMES = {
-    "Deneb-dev": "Deneb 1.2.0",  # the build measured in open_dev.csv
+    "Deneb-1.6.1": "Deneb 1.6.1",  # measured in open_161_20261215.csv
     "JPEGView": "JPEGView 1.3.46",
     "HoneyView": "HoneyView 5.53",
     "IrfanView": "IrfanView 4.76",
@@ -38,7 +39,7 @@ PANELS = [("web_2mp.jpg", "2 MP (1920×1080)"), ("photo_20mp.jpg", "20 MP (6000�
           ("photo_45mp.jpg", "45 MP (8256×5504)")]
 
 rows = [r for r in csv.DictReader(open(os.path.join(RES, "open.csv"))) if r["viewer"] != "Deneb"]
-rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_dev.csv"))) if r["viewer"] == "Deneb-dev"]
+rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_161_20261215.csv"))) if r["viewer"] == DENEB]
 rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_irfan.csv"))) if r["viewer"] == "IrfanView"]
 rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_quickview.csv"))) if r["viewer"] == "QuickView"]
 rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_glide.csv"))) if r["viewer"] == "Glide"]
@@ -74,11 +75,11 @@ def svg(theme):
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" {font}>']
     o.append(f'<title>JPEG open time by image viewer: launch to image on screen, median ms</title>')
     o.append(f'<text x="0" y="22" font-size="17" font-weight="600" fill="{t["ink"]}">Launch → JPEG on screen (ms, lower is better)</text>')
-    o.append(f'<text x="0" y="44" font-size="12.5" fill="{t["ink2"]}">Median of 3–9 launches, timed from the screen (DXGI Desktop Duplication, 30 Hz). '
+    o.append(f'<text x="0" y="44" font-size="12.5" fill="{t["ink2"]}">Median of 5–9 launches, timed from the screen (DXGI Desktop Duplication, 30 Hz). '
              f'Xeon E5-2698 v3, RTX 3090, Windows 10, warm file cache, default settings.</text>')
     for i, v in enumerate(order):
         y = top + i * row
-        weight = "600" if v == "Deneb-dev" else "400"
+        weight = "600" if v == DENEB else "400"
         o.append(f'<text x="{label_w - 12}" y="{y + bh / 2 + 4.5:.1f}" font-size="13" font-weight="{weight}" text-anchor="end" fill="{t["ink"]}">{NAMES[v]}</text>')
     for p, (f, title) in enumerate(PANELS):
         x0 = label_w + p * (panel_w + gap)
@@ -94,8 +95,8 @@ def svg(theme):
             ms = med[v, f]
             y = top + i * row
             w = max(2.0, plot_w * ms / scale_max)
-            o.append(bar(x0 + 0.5, y, w, bh, 4, t["accent"] if v == "Deneb-dev" else t["other"]))
-            weight = "600" if v == "Deneb-dev" else "400"
+            o.append(bar(x0 + 0.5, y, w, bh, 4, t["accent"] if v == DENEB else t["other"]))
+            weight = "600" if v == DENEB else "400"
             o.append(f'<text x="{x0 + w + 6:.1f}" y="{y + bh / 2 + 4.5:.1f}" font-size="12" font-weight="{weight}" fill="{t["ink"]}">{ms:.0f}</text>')
     o.append(f'<text x="0" y="{H - 6}" font-size="12" fill="{t["ink2"]}">Glide (Speed Boost): opened by Glide\'s resident '
              f'background process. Every other viewer, Glide 5.2.9 included, was started fresh for each launch.</text>')
@@ -118,11 +119,11 @@ for lang, head in (("ko", ["뷰어", "2 MP", "12 MP", "20 MP", "45 MP", "45 MP p
     for v in order:
         cells = [f"{med[v, f]:.0f}" if med[v, f] is not None else "–" for f in cols]
         name = NAMES[v]
-        if v == "Deneb-dev":
+        if v == DENEB:
             name, cells = f"**{name}**", [f"**{c}**" for c in cells]
         print("| " + " | ".join([name] + cells) + " |")
 
 # How much faster Deneb is than the fastest other viewer, per file.
-ratios = [min(med[v, f] for v in NAMES if v != "Deneb-dev") / med["Deneb-dev", f] for f in cols]
+ratios = [min(med[v, f] for v in NAMES if v != DENEB) / med[DENEB, f] for f in cols]
 print()
 print(f"next fastest / Deneb: {min(ratios):.2f}-{max(ratios):.2f}x  ({', '.join(f'{r:.2f}' for r in ratios)})")
