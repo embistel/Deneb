@@ -136,19 +136,26 @@ enum : uint32_t {
     IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL, IDC_TAG_NEXT, IDC_TAG_PREV,
     IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT, IDC_CH_CFA, IDC_CH_SITES,
+    IDC_FINE_ZOOM_IN, IDC_FINE_ZOOM_OUT,  // x1.1 a notch (Ctrl+wheel)
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 // wasName: its name in an earlier version (the keys written under it move to this one).
 struct InstanceKey {
     uint32_t id; const wchar_t* name; const wchar_t* keys; const wchar_t* was = L""; const wchar_t* wasName = L"";
 };
+// The wheel is two keys, WheelUp and WheelDown (1.6.2), on the items it does: Shift+wheel next / previous image,
+// the wheel zoom, Ctrl+wheel fine zoom. A file from before gets them added once (BuildWindowMenu).
 const InstanceKey kInstanceKeys[] = {
-    {IDC_NEXT, L"Next image", L"PageDown, Right, Space"}, {IDC_PREV, L"Previous image", L"PageUp, Left, Backspace"},
+    {IDC_NEXT, L"Next image", L"PageDown, Right, Space, +WheelDown"},
+    {IDC_PREV, L"Previous image", L"PageUp, Left, Backspace, +WheelUp"},
     {IDC_FIRST, L"First image", L"Home"}, {IDC_LAST, L"Last image", L"End"},
     // Up / Down browse the folder (the list at the left): scrolling takes Shift with them.
     {IDC_BROWSE_PREV, L"Browse: previous image", L"Up"}, {IDC_BROWSE_NEXT, L"Browse: next image", L"Down"},
     {IDC_SCROLL_UP, L"Scroll up", L"+Up", L"Up"}, {IDC_SCROLL_DOWN, L"Scroll down", L"+Down", L"Down"},
-    {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus"},
+    // From the wheel the zooms are the wheel's (at the cursor, the step of Config > Wheel zoom, a touchpad smoothly);
+    // from a key, a step of the zoom levels.
+    {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus, WheelUp"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus, WheelDown"},
+    {IDC_FINE_ZOOM_IN, L"Fine zoom in", L"^WheelUp"}, {IDC_FINE_ZOOM_OUT, L"Fine zoom out", L"^WheelDown"},
     {IDC_ZOOM_200, L"Zoom 200%", L"2"}, {IDC_ZOOM_400, L"Zoom 400%", L"3"}, {IDC_ZOOM_800, L"Zoom 800%", L"4"},
     {IDC_ZOOM_1600, L"Zoom 1600%", L"5"}, {IDC_ZOOM_3200, L"Zoom 3200%", L"6"}, {IDC_ZOOM_6400, L"Zoom 6400%", L"7"},
     {IDC_ZOOM_12800, L"Zoom 12800%", L"8"},
@@ -237,6 +244,7 @@ const wchar_t* kHelp =
     L"E                            quick colour apply: the whole-image colour edit last made\n"
     L"Wheel                        zoom at cursor (step: Alt+Space > Config)\n"
     L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
+    L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
     L"Middle click                 100% / back to fit\n"
     L"Left drag                    pan\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
@@ -1491,11 +1499,12 @@ POINT App::ZoomAnchor() const
     return POINT{LONG(clientW_ / 2), LONG(clientH_ / 2)};
 }
 
-// Wheel zoom at client point p. Whole notches step the ladder (Ctrl: x1.1), exactly as a mouse wheel always has.
+// Wheel zoom at client point p. Whole notches step the ladder (fineRate: x1.1), exactly as a mouse wheel always has.
 // Fine deltas (touchpad, high-resolution wheel) zoom by 2^(delta * rate). The image point under the cursor is kept
 // for the gesture, so the origin rounding at >= 100% cannot make the image creep away from the cursor over dozens
-// of small steps.
-void App::WheelZoom(int delta, bool ctrl, POINT p)
+// of small steps. fineRate: Fine zoom in / out (Ctrl+wheel by default, so a pinch, which arrives as
+// Ctrl+wheel, too).
+void App::WheelZoom(int delta, bool fineRate, POINT p)
 {
     const double before = view_.zoom, now = NowMs();
     const bool newGesture = now - fineLastMs_ > kFineGestureMs;
@@ -1504,7 +1513,7 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
     const double step = wheelStep_;  // 0: the zoom levels
     if (!fine) {
         for (int n = std::abs(delta) / WHEEL_DELTA, dir = delta > 0 ? 1 : -1; n > 0; --n) {
-            if (ctrl) ZoomAt(view_.zoom * (dir > 0 ? 1.1 : 1 / 1.1), p.x, p.y);
+            if (fineRate) ZoomAt(view_.zoom * (dir > 0 ? 1.1 : 1 / 1.1), p.x, p.y);
             else if (step > 0) {
                 // A factor per notch; a step across 100% lands on 100%, as the levels do.
                 const double cur = view_.zoom, z = cur * (dir > 0 ? step : 1 / step);
@@ -1514,7 +1523,7 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
     } else if (image_) {
         // Ctrl holds for the rest of the gesture: if a pinch's Ctrl flag goes missing on some messages, the rate
         // still does not alternate between the two.
-        fineCtrl_ = (fineCtrl_ && !newGesture) || ctrl;
+        fineCtrl_ = (fineCtrl_ && !newGesture) || fineRate;
         // The same total as notches: the levels' mean step (sqrt(2)), or the chosen factor, per 120.
         const double perDelta = fineCtrl_ ? kFineCtrlLog2PerDelta : step > 0 ? std::log2(step) / WHEEL_DELTA : kFineLog2PerDelta;
         // The anchor is kept, per axis, while it is still under the cursor (within the rounding). It is taken anew
@@ -1555,8 +1564,8 @@ void App::WheelZoom(int delta, bool ctrl, POINT p)
         }
     }
     if (LogEnabled() && image_)
-        Log("wheel %+d%s %s: zoom %.4f -> %.4f, image point under the cursor (%.2f, %.2f)", delta, ctrl ? " ctrl" : "",
-            fine ? (fineCtrl_ ? "fine/ctrl-rate" : "fine") : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
+        Log("wheel %+d%s %s: zoom %.4f -> %.4f, image point under the cursor (%.2f, %.2f)", delta, fineRate ? " fine-rate" : "",
+            fine ? (fineCtrl_ ? "fine/fine-rate" : "fine") : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
 }
 
 void App::ResetLevels()
@@ -7336,10 +7345,44 @@ void App::OnKey(WPARAM vk)
         if (BrowseKey(vk)) return;  // the list's own keys first
     }
     // Every key is a command: menu items and the [Instance] list, both with the keys of deneb_keys.ini.
-    const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
-    if (!id) return;
+    if (const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods())) RunCommand(id);
+}
+
+void App::RunCommand(uint32_t id)
+{
     if (id == IDM_FILTER) SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest);  // its key toggles
     else if (!OnWindowMenu(id)) DoCommand(id);
+}
+
+// The wheel is two keys, WheelUp and WheelDown, with the modifiers held, bound in deneb_keys.ini as any key is
+// (Zoom in, Fine zoom in, Previous image ... by default). The zooms get the delta as it comes, at the cursor; every
+// other command runs once a notch (120 of delta), so a touchpad's two-finger scroll steps through images as a wheel
+// does.
+void App::OnWheel(int delta, WPARAM keys, POINT p)
+{
+    if (delta == 0) return;
+    const double now = NowMs();
+    unsigned mods = ((keys & MK_CONTROL) ? Keymap::Ctrl : 0) | ((keys & MK_SHIFT) ? Keymap::Shift : 0) | (GetKeyState(VK_MENU) < 0 ? Keymap::Alt : 0);
+    // A touchpad gesture keeps the modifiers it began with: a pinch is Ctrl+wheel, and its Ctrl can go missing on
+    // some messages (which would be the plain wheel's command, the next image say, halfway through the pinch).
+    const bool gesture = now - wheelFineMs_ <= kFineGestureMs;
+    if (gesture) mods = wheelMods_;
+    else wheelMods_ = mods;
+    if (gesture || delta % WHEEL_DELTA != 0) wheelFineMs_ = now;
+    const uint32_t key = delta > 0 ? Keymap::WheelUp : Keymap::WheelDown, chord = key << 8 | mods, id = keymap_.Find(key, mods);
+    if (chord != wheelChord_) {
+        wheelChord_ = chord;
+        wheelAccum_ = 0;
+    }
+    if (!id) return;
+    if (id == IDC_ZOOM_IN || id == IDC_ZOOM_OUT || id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT) {
+        wheelAccum_ = 0;
+        const bool in = id == IDC_ZOOM_IN || id == IDC_FINE_ZOOM_IN;
+        WheelZoom(in ? std::abs(delta) : -std::abs(delta), id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT, p);
+        return;
+    }
+    // (keyRepeat_ false, keyNow_ 0: a tap, so a step of the browse list opens its image 0.5 s after it is up)
+    for (wheelAccum_ += std::abs(delta); wheelAccum_ >= WHEEL_DELTA; wheelAccum_ -= WHEEL_DELTA) RunCommand(id);
 }
 
 void App::DoCommand(uint32_t id)
@@ -7364,6 +7407,9 @@ void App::DoCommand(uint32_t id)
     case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
     case IDC_ZOOM_IN: ZoomStep(+1, a.x, a.y); break;
     case IDC_ZOOM_OUT: ZoomStep(-1, a.x, a.y); break;
+    // Fine zoom given a key: a Ctrl+wheel notch's.
+    case IDC_FINE_ZOOM_IN: WheelZoom(WHEEL_DELTA, true, a); break;
+    case IDC_FINE_ZOOM_OUT: WheelZoom(-WHEEL_DELTA, true, a); break;
     case IDC_BAYER_NEXT:
         SetBayer((bayerPattern_ + 1) % int(kBayerItems));
         break;
@@ -7945,6 +7991,14 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
     for (const InstanceKey& k : kInstanceKeys)
         cmds.push_back({k.id, L"Instance", k.name, k.keys, *k.wasName ? L"Instance" : L"", k.wasName, k.was});
+    // 1.6.2: the wheel became keys, on the items it does. A file from before (no Fine zoom in yet) gets them added to
+    // those items once, whatever the items hold, so its wheel goes on as it was; after that the lines are the user's.
+    if (!Keymap::Has(L"Instance", L"Fine zoom in")) {
+        Keymap::AddKeys(L"Instance", L"Zoom in", L"WheelUp");
+        Keymap::AddKeys(L"Instance", L"Zoom out", L"WheelDown");
+        Keymap::AddKeys(L"Instance", L"Previous image", L"+WheelUp");
+        Keymap::AddKeys(L"Instance", L"Next image", L"+WheelDown");
+    }
     Keymap::Drop(L"View", L"Debayer");  // View > Debayer (Shift+B) until 1.6.1: Ctrl+6 shows a Bayer frame raw now
     // C cycled the channels before it became the curve (held): Ctrl+0..4 pick them.
     Keymap::Drop(L"Instance", L"Next channel");
@@ -8485,8 +8539,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
         if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
-        const bool ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0, shift = (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0;
-        if (browse_.on && (shift || InBrowseList(p.x, p.y))) {  // the list: a notch a file
+        if (browse_.on && InBrowseList(p.x, p.y)) {  // over the list: a notch a file, whatever the wheel's keys
+            if (wheelChord_) {  // OnWheel's count is another one
+                wheelChord_ = 0;
+                wheelAccum_ = 0;
+            }
             wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
             while (std::abs(wheelAccum_) >= WHEEL_DELTA) {
                 const int dir = wheelAccum_ > 0 ? 1 : -1;
@@ -8495,17 +8552,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
-        if (!shift) {
-            wheelAccum_ = 0;
-            WheelZoom(GET_WHEEL_DELTA_WPARAM(wp), ctrl, p);
-            return 0;
-        }
-        wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
-        while (std::abs(wheelAccum_) >= WHEEL_DELTA) {
-            const int dir = wheelAccum_ > 0 ? 1 : -1;
-            wheelAccum_ -= dir * WHEEL_DELTA;
-            Navigate(index_ - dir);
-        }
+        OnWheel(GET_WHEEL_DELTA_WPARAM(wp), GET_KEYSTATE_WPARAM(wp), p);
         return 0;
     }
     case WM_LBUTTONDOWN:

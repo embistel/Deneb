@@ -9,7 +9,7 @@
 | PageDown / → / Space | Next image |
 | PageUp / ← / Backspace | Previous image |
 | Home / End | First / last |
-| Wheel / Ctrl+Wheel / Shift+Wheel | Zoom (step: Config > Wheel zoom) / fine zoom / previous-next |
+| Wheel / Ctrl+Wheel / Shift+Wheel | Zoom (step: Config > Wheel zoom) / fine zoom / previous-next. The wheel is two keys in `deneb_keys.ini`, `WheelUp` and `WheelDown`: see Customizing keys below |
 | Middle click | 100% ↔ fit |
 | Left drag | Pan |
 | ↑ / ↓ | Browse list: the previous / next image, the folder's thumbnails over the left of the image (see Browse list below) |
@@ -192,7 +192,20 @@ Next image=PageDown, Right, Space
 - Put **`^`** (Ctrl), **`+`** (Shift) or **`!`** (Alt) in front of a key, no spaces: `^S` is Ctrl+S, `^+C` Ctrl+Shift+C, `+C` Shift+C, `!Enter` Alt+Enter.
 - **`[Browse]`** holds the browse list's own keys (Open the highlighted image, Back, Next / Previous sort order, Page up / down, First / Last image, Clear colour edit (XMP)); they count only while the list is open, before every other key. `[Instance]`'s *Browse: previous image* / *Browse: next image* (`Up` / `Down`) open it. Scroll up / down moved to `+Up` / `+Down`: a line still on the old default `Up` / `Down` changes on the first launch. `[Batch]` is the Batch menu (no keys by default); `[Adjust]` has *Quick colour apply* (`E`).
 - A key given to two items goes to the one that comes first in the file; the other gets nothing. The menu shows the first key of an item.
-- The mouse and the wheel stay as they are, and the F1 help lists the default keys.
+- **The mouse wheel** is two keys, `WheelUp` and `WheelDown`, with `^`, `+` or `!` in front as any key, written on the items they do. By default *Zoom in* / *Zoom out* have `WheelUp` / `WheelDown`, the new *Fine zoom in* / *Fine zoom out* `^WheelUp` / `^WheelDown` (×1.1 a notch) and *Previous image* / *Next image* `+WheelUp` / `+WheelDown`. From the wheel the zooms are at the cursor, with the step of Config > Wheel zoom, and follow a touchpad's scroll and pinch smoothly (from a key, *Zoom in* / *Zoom out* step the zoom levels); every other item runs once a notch, and *Browse: previous image* / *Browse: next image* with a wheel key move the browse list one image a notch, where it stops opening 0.5 s after its image is up, as after a tap of ↑ / ↓. A file from before 1.6.2 gets those wheel keys added at the end of those four lines once, on the first launch, whatever the lines hold, so its wheel goes on as it was. Browsing with the wheel, zooming with Ctrl and fine zoom with Shift:
+
+  ```ini
+  [Instance]
+  Next image=PageDown, Right, Space, WheelDown
+  Previous image=PageUp, Left, Backspace, WheelUp
+  Zoom in=Plus, NumpadPlus, ^WheelUp
+  Zoom out=Minus, NumpadMinus, ^WheelDown
+  Fine zoom in=+WheelUp
+  Fine zoom out=+WheelDown
+  ```
+
+  (or `Browse: next image=Down, WheelDown` for the thumbnail list). Any other item takes them too (`Next page=!WheelDown`). Over the browse list the wheel always moves its highlight, and over the adjust panels and their icons it does nothing.
+- The mouse buttons stay as they are, and the F1 help lists the default keys.
 
 **Key names** are written out in full, as below. A letter or a digit is itself (`G`, `5`).
 
@@ -204,3 +217,4 @@ Next image=PageDown, Right, Space
 | Esc | `Esc` | F1 – F24 | `F1` … `F24` |
 | Numpad 0 – 9 | `Numpad0` … `Numpad9` | Numpad + / − | `NumpadPlus` / `NumpadMinus` |
 | + / − (main keys) | `Plus` / `Minus` | , . / | `Comma` `Period` `Slash` |
+| Mouse wheel up / down | `WheelUp` / `WheelDown` | | |

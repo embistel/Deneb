@@ -180,7 +180,7 @@ private:
     void SetOrientation(int o);
     int OrientationOf(const std::wstring& source) const;  // as remembered for the file (any page of it): 1 if none
     POINT ZoomAnchor() const;
-    void WheelZoom(int delta, bool ctrl, POINT p);
+    void WheelZoom(int delta, bool fineRate, POINT p);  // fineRate: x1.1 a notch (Fine zoom in / out) whatever the step
 
     // tools
     ImagePtr SelectionImage() const;
@@ -296,6 +296,8 @@ private:
     static unsigned KeyMods();  // Ctrl/Shift/Alt held, as Keymap flags
     void OnKey(WPARAM vk);
     void DoCommand(uint32_t id);  // a key that is not in a menu
+    void RunCommand(uint32_t id);  // what a key or a wheel notch bound to it does (deneb_keys.ini)
+    void OnWheel(int delta, WPARAM keys, POINT p);  // WheelUp / WheelDown with the modifiers held: their command
 
     // Adjustments: kept per file for this session, drawn by the image shader and baked in when the file is saved.
     // Each tool is a panel (the icon bar on the right, its key, or Alt+Space > Adjust opens and closes it; another
@@ -762,12 +764,15 @@ private:
     int roiAx_ = 0, roiAy_ = 0;            // selection anchor (image px)
     int roiX0_ = 0, roiY0_ = 0, roiX1_ = 0, roiY1_ = 0;  // [x0, x1) x [y0, y1)
     POINT mouse_{-1, -1};
-    int wheelAccum_ = 0;                  // Shift+wheel navigation: one image per 120
+    int wheelAccum_ = 0;                  // a wheel command other than a zoom: once per 120
+    uint32_t wheelChord_ = 0;             // the wheel key (and modifiers) wheelAccum_ counts for
+    unsigned wheelMods_ = 0;              // the modifiers a touchpad gesture began with (they hold for all of it)
+    double wheelFineMs_ = -1e9;           // last fine (touchpad / high-resolution) wheel delta
     double fineLastMs_ = -1e9;            // last fine (touchpad / high-resolution) wheel zoom
     POINT fineCursor_{-1, -1};
     double fineIx_ = 0, fineIy_ = 0;      // image point a fine zoom keeps under the cursor
     double fineDetent_ = 0;               // wheel units spent at 100%
-    bool fineCtrl_ = false;               // the gesture zooms at the Ctrl rate
+    bool fineCtrl_ = false;               // the gesture zooms at the fine rate (x1.1 per 120)
     double navStartMs_ = 0;
 
     std::map<std::wstring, FileAdjust> adjusts_;  // files with an adjustment or a history of one

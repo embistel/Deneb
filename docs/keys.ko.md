@@ -9,7 +9,7 @@
 | PageDown / → / Space | 다음 이미지 |
 | PageUp / ← / Backspace | 이전 이미지 |
 | Home / End | 처음 / 마지막 |
-| 휠 / Ctrl+휠 / Shift+휠 | 확대·축소(단계는 Config > Wheel zoom) / 미세 확대 / 이전·다음 |
+| 휠 / Ctrl+휠 / Shift+휠 | 확대·축소(단계는 Config > Wheel zoom) / 미세 확대 / 이전·다음. 휠은 `deneb_keys.ini`에서 `WheelUp`, `WheelDown`이라는 키입니다: 아래 "단축키 바꾸기" |
 | 가운데 클릭 | 100% ↔ 화면 맞춤 |
 | 왼쪽 드래그 | 이동 |
 | ↑ / ↓ | 탐색 목록: 이전 / 다음 이미지, 이미지 왼쪽 위에 폴더의 썸네일(아래 "탐색 목록") |
@@ -192,7 +192,20 @@ Next image=PageDown, Right, Space
 - 키 앞에 **`^`**(Ctrl), **`+`**(Shift), **`!`**(Alt)를 붙입니다. 띄어쓰지 않습니다: `^S`는 Ctrl+S, `^+C`는 Ctrl+Shift+C, `+C`는 Shift+C, `!Enter`는 Alt+Enter입니다.
 - **`[Browse]`**는 탐색 목록 자체의 키입니다(Open the highlighted image, Back, Next / Previous sort order, Page up / down, First / Last image, Clear colour edit (XMP)). 목록이 열려 있을 때만, 다른 모든 키보다 먼저 적용됩니다. 목록은 `[Instance]`의 *Browse: previous image* / *Browse: next image*(`Up` / `Down`)로 열립니다. Scroll up / down은 `+Up` / `+Down`으로 옮겨졌고, 옛 기본값 `Up` / `Down` 그대로인 줄은 처음 실행할 때 바뀝니다. `[Batch]`는 Batch 메뉴(기본 키 없음)이고, `[Adjust]`에 *Quick colour apply*(`E`)가 있습니다.
 - 같은 키를 두 항목에 주면 파일에서 먼저 나오는 항목이 가지고, 다른 쪽은 키가 없습니다. 메뉴에는 항목의 첫 번째 키가 표시됩니다.
-- 마우스와 휠 동작은 바꿀 수 없습니다. F1 도움말에는 기본 키가 적혀 있습니다.
+- **마우스 휠**은 `WheelUp`, `WheelDown`이라는 두 키이고, 다른 키처럼 앞에 `^`, `+`, `!`를 붙여 그 동작을 하는 항목에 적습니다. 기본값은 *Zoom in* / *Zoom out*에 `WheelUp` / `WheelDown`, 새 항목 *Fine zoom in* / *Fine zoom out*에 `^WheelUp` / `^WheelDown`(한 칸에 ×1.1), *Previous image* / *Next image*에 `+WheelUp` / `+WheelDown`입니다. 휠로 하는 확대·축소는 커서 위치에서 Config > Wheel zoom의 단계로, 터치패드의 스크롤과 핀치를 따라 부드럽게 움직입니다(키로 하는 *Zoom in* / *Zoom out*은 확대 단계를 한 칸씩). 나머지 항목은 휠 한 칸에 한 번 실행되고, *Browse: previous image* / *Browse: next image*에 휠 키를 주면 한 칸마다 탐색 목록이 한 장씩 움직이며 멈춘 곳의 이미지가 화면에 0.5초 있은 뒤 열립니다(↑ / ↓를 한 번 눌렀을 때와 같음). 1.6.2 이전의 파일은 처음 실행할 때 그 네 줄 끝에 휠 키가 한 번 덧붙습니다(줄에 무엇이 적혀 있든). 그래서 휠은 예전처럼 동작합니다. 휠로 넘기고, Ctrl+휠로 확대·축소, Shift+휠로 미세 확대하려면:
+
+  ```ini
+  [Instance]
+  Next image=PageDown, Right, Space, WheelDown
+  Previous image=PageUp, Left, Backspace, WheelUp
+  Zoom in=Plus, NumpadPlus, ^WheelUp
+  Zoom out=Minus, NumpadMinus, ^WheelDown
+  Fine zoom in=+WheelUp
+  Fine zoom out=+WheelDown
+  ```
+
+  (썸네일 목록으로 넘기려면 `Browse: next image=Down, WheelDown`). 다른 항목에도 쓸 수 있습니다(`Next page=!WheelDown`). 탐색 목록 위에서는 휠이 언제나 강조를 움직이고, 보정 패널과 그 아이콘 위에서는 아무것도 하지 않습니다.
+- 마우스 버튼 동작은 바꿀 수 없습니다. F1 도움말에는 기본 키가 적혀 있습니다.
 
 **키 이름**은 줄이지 않고 전체를 씁니다. 글자와 숫자는 그대로 씁니다(`G`, `5`).
 
@@ -204,3 +217,4 @@ Next image=PageDown, Right, Space
 | Esc | `Esc` | F1 – F24 | `F1` … `F24` |
 | 숫자패드 0 – 9 | `Numpad0` … `Numpad9` | 숫자패드 + / − | `NumpadPlus` / `NumpadMinus` |
 | + / − (본 키) | `Plus` / `Minus` | , . / | `Comma` `Period` `Slash` |
+| 마우스 휠 위 / 아래 | `WheelUp` / `WheelDown` | | |

@@ -20,7 +20,7 @@ const Named kNames[] = {
     {L"Backspace", VK_BACK}, {L"Home", VK_HOME}, {L"End", VK_END},
     {L"PageUp", VK_PRIOR}, {L"PageDown", VK_NEXT}, 
     {L"Left", VK_LEFT}, {L"Right", VK_RIGHT}, {L"Up", VK_UP}, {L"Down", VK_DOWN},
-    {L"Insert", VK_INSERT},
+    {L"Insert", VK_INSERT}, {L"WheelUp", Keymap::WheelUp}, {L"WheelDown", Keymap::WheelDown},
     {L"Plus", VK_OEM_PLUS}, {L"Minus", VK_OEM_MINUS}, {L"Comma", VK_OEM_COMMA}, {L"Period", VK_OEM_PERIOD},
     {L"Slash", VK_OEM_2}, {L"Backslash", VK_OEM_5}, {L"Semicolon", VK_OEM_1}, {L"Quote", VK_OEM_7},
     {L"Backtick", VK_OEM_3}, {L"LeftBracket", VK_OEM_4}, {L"RightBracket", VK_OEM_6},
@@ -119,7 +119,7 @@ const char kHeader[] =
     "; Deneb keyboard shortcuts: one [section] per menu (Alt+Space), one line per menu item.\r\n"
     ";   item name = key, key ...      e.g.  Full screen=F11, Enter      (empty: no key)\r\n"
     "; Keys: A-Z 0-9 F1-F24 Numpad0-9 Tab Enter Space Esc Delete Backspace Insert Home End PageUp PageDown\r\n"
-    ";       Left Right Up Down Plus Minus Comma Period Slash\r\n"
+    ";       Left Right Up Down Plus Minus Comma Period Slash, and the mouse wheel: WheelUp WheelDown\r\n"
     "; In front: ^ Ctrl, + Shift, ! Alt  (^c  ^+c  !Enter).\r\n"
     "; A key given to two items goes to the first one in this file. Items missing here are added at launch.\r\n"
     "\r\n";
@@ -198,6 +198,36 @@ void Keymap::Drop(const wchar_t* section, const wchar_t* item)
     wchar_t buf[8];
     GetPrivateProfileStringW(section, item, L"\x01", buf, DWORD(std::size(buf)), path.c_str());
     if (buf[0] != L'\x01') WritePrivateProfileStringW(section, item, nullptr, path.c_str());  // the line is there
+}
+
+bool Keymap::Has(const wchar_t* section, const wchar_t* item)
+{
+    const std::wstring path = Path();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    wchar_t buf[8];
+    GetPrivateProfileStringW(section, item, L"\x01", buf, DWORD(std::size(buf)), path.c_str());
+    return buf[0] != L'\x01';
+}
+
+void Keymap::AddKeys(const wchar_t* section, const wchar_t* item, const wchar_t* key)
+{
+    const std::wstring path = Path();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    static const wchar_t kMissing[] = L"\x01<missing>";
+    wchar_t buf[256];
+    GetPrivateProfileStringW(section, item, kMissing, buf, DWORD(std::size(buf)), path.c_str());
+    if (wcscmp(buf, kMissing) == 0) return;
+    uint32_t vk, wantVk;
+    unsigned mods, wantMods;
+    if (!ParseChord(key, wantVk, wantMods)) return;
+    const std::wstring keys = Trim(buf);
+    for (size_t pos = 0; pos <= keys.size();) {
+        const size_t comma = std::min(keys.find(L',', pos), keys.size());
+        if (ParseChord(Trim(keys.substr(pos, comma - pos)), vk, mods) && vk == wantVk && mods == wantMods) return;  // has it
+        pos = comma + 1;
+    }
+    const std::wstring line = keys.empty() ? std::wstring(key) : keys + L", " + key;
+    WritePrivateProfileStringW(section, item, line.c_str(), path.c_str());
 }
 
 uint32_t Keymap::Find(uint32_t vk, unsigned mods) const
