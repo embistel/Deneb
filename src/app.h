@@ -423,6 +423,7 @@ private:
     void SetBackground(Background b);
     void SetWheelStep(double step);
     void SetGpuDecode(bool on);
+    void SetRawDevelop(bool on);
     void SetConfirmDelete(bool on);
     void SetColorManagement(bool on);
     void SetToolBar(bool on);

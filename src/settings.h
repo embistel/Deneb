@@ -21,6 +21,7 @@ struct Settings {
     Background background = Background::Dark;
     double wheelStep = 0;                 // wheel zoom per notch: 0 = the zoom levels (100, 150, 200, 300% ...), else x factor
     bool gpuDecode = true;                // JPEG 2000 on the GPU (nvJPEG2000) unless other programs keep it busy; off: CPU only
+    bool rawDevelop = false;              // camera RAW: off shows the camera's embedded picture only; on develops the RAW (slower)
     bool confirmDelete = true;            // Delete asks before moving the file to the Recycle Bin
     bool colorManagement = true;          // images converted from their colour profile to the monitor's (colorprofile.h)
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Adjust > View adjust tools)

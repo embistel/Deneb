@@ -63,6 +63,9 @@ public:
     void SetBudget(uint64_t bytes) { budget_ = bytes; }
     // Config > GPU codec. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
     void SetGpuDecode(bool on);
+    // Config > Develop RAW. Off: a camera RAW opens as its embedded picture alone (no development). RAW files kept
+    // decoded the other way are dropped (decoded again when wanted).
+    void SetRawDevelop(bool on);
     // The GPU decoder is not going to start (no Direct3D display): JPEG 2000 neighbours no longer wait for it.
     void EndGpuHold();
     // Which images get their auto stretch statistics measured ahead: those of astronomy files (FITS) and those of
@@ -116,6 +119,7 @@ private:
     std::vector<std::wstring> wanted_;     // keys, priority order
     std::atomic<bool> deviceReady_{false};
     std::atomic<bool> gpuDecode_{true};
+    std::atomic<bool> rawDevelop_{false};
     std::atomic<bool> stretchAstro_{true}, stretchOthers_{false};
     bool checkStretch_ = false;  // DENEB_STRETCH_CHECK=1: the GPU's statistics checked against the CPU's (logged)
     int bayer_ = 0;     // under m_

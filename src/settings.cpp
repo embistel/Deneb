@@ -15,7 +15,7 @@ const wchar_t* const kSection = L"View";
 const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell", L"lanczos"};
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
-const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode",
+const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode", L"raw-develop",
                                 L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"save-as-xmp", L"vram-budget", L"max-threads", L"debug_info",
                                 L"color-management", L"display-profile"};
 
@@ -390,6 +390,7 @@ void Settings::Load()
         else if (Is(key, L"background")) { if (Lookup(kBackgroundNames, value, i)) background = Background(i); }
         else if (Is(key, L"wheel-zoom")) ParseWheelStep(value, wheelStep);
         else if (Is(key, L"gpu-decode")) ParseBool(value, gpuDecode);
+        else if (Is(key, L"raw-develop")) ParseBool(value, rawDevelop);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
         else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
@@ -422,6 +423,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"status-panel")) v = statusPanel ? L"on" : L"off";
         else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
         else if (Is(k, L"gpu-decode")) v = gpuDecode ? L"on" : L"off";
+        else if (Is(k, L"raw-develop")) v = rawDevelop ? L"on" : L"off";
         else if (Is(k, L"confirm-delete")) v = confirmDelete ? L"on" : L"off";
         else if (Is(k, L"color-management")) v = colorManagement ? L"on" : L"off";
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays

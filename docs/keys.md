@@ -98,6 +98,7 @@ Every setting under `[View]` in `Deneb.ini` (`on` / `off` can also be written `1
 | `display-profile` | empty (the monitor's, as Windows has it), or the path of an `.icc` / `.icm` file | `Deneb.ini` only (below) |
 | `wheel-zoom` | `levels`, or a factor per notch from 1.01 to 4 | Config > Wheel zoom |
 | `gpu-decode` | `on`, `off` | Config > GPU codec |
+| `raw-develop` | `off`, `on` | Config > Develop RAW (off: a camera RAW opens as its embedded picture) |
 | `confirm-delete` | `on`, `off` | Config > Ask before deleting |
 | `tool-bar` | `on`, `off` | Adjust > View adjust tools |
 | `point-tags` | `on`, `off` | View > Show point tags (Shift+D); the tag tool shows them either way |

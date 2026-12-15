@@ -229,6 +229,24 @@ namespace {
 bool BayerMatters(const ImagePtr& img) { return img && img->format.rfind("FITS", 0) == 0; }
 } // namespace
 
+void Loader::SetRawDevelop(bool on)
+{
+    if (rawDevelop_.exchange(on) == on) return;
+    {
+        std::lock_guard lk(m_);
+        ++gen_;
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            CacheEntry& e = *it->second;
+            const bool raw = e.image && e.image->decoder.rfind("LibRaw", 0) == 0;
+            if (!raw) { ++it; continue; }
+            if (!e.inFlight) { it = entries_.erase(it); continue; }
+            e.done = false;
+            ++it;
+        }
+    }
+    cv_.notify_all();
+}
+
 void Loader::SetBayer(int bayer)
 {
     {
@@ -515,7 +533,21 @@ void Loader::Worker()
             // scans of a large progressive JPEG, or the embedded JPEG preview of a camera RAW file.
             const bool j2kPreview = isJ2k && (cpuRoute || nvj2k::GetState() != nvj2k::State::Ready);
             const bool rawPreview = IsRawData(data.data(), data.size(), name);
-            if (isCurrent && !job->preview && (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()))) {
+            // Config > Develop RAW off: the camera's own embedded picture is the image (no development, neighbours too).
+            // A RAW without a usable one (none, or a small icon) is developed as before.
+            if (rawPreview && !rawDevelop_.load()) {
+                std::string perr;
+                if (ImagePtr pv = DecodePreview(data.data(), data.size(), name, 0, perr)) {
+                    pv->isPreview = false;
+                    pv->scale = 1.0;
+                    pv->fullWidth = pv->fullHeight = 0;
+                    pv->decoder = "LibRaw (embedded picture)";
+                    pv->decoderWhy = "Config > Develop RAW is off";
+                    img = pv;
+                    Log("embedded picture %s: %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->width, pv->height, NowMs() - t0);
+                }
+            }
+            if (!img && isCurrent && !job->preview && (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()))) {
                 std::string perr;
                 ImagePtr pv = DecodePreview(data.data(), data.size(), name, 2048, perr);
                 if (pv) {
@@ -533,7 +565,7 @@ void Loader::Worker()
                     if (notify_) PostMessageW(notify_, message_, 0, 0);
                 }
             }
-            img = DecodeMemory(data.data(), data.size(), name, err, opt);
+            if (!img) img = DecodeMemory(data.data(), data.size(), name, err, opt);
             if (img) {
                 img->readMs = readMs;
                 img->fileBytes = data.size();

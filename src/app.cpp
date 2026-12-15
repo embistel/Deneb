@@ -74,6 +74,7 @@ constexpr UINT IDM_GRID = 0x1100;
 constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
+constexpr UINT IDM_RAW_DEVELOP = 0x1170;
 constexpr UINT IDM_STATUS = 0x1140;
 constexpr UINT IDM_CONFIRM_DELETE = 0x1150;
 constexpr UINT IDM_EXPLORER_BADGE = 0x1160;
@@ -401,6 +402,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     if (!shot_.colorManagement.empty()) settings_.colorManagement = shot_.colorManagement != L"off" && shot_.colorManagement != L"0";
     if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
+    loader_.SetRawDevelop(settings_.rawDevelop);
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     if (shot_.bayer >= -1) {
         bayerOn_ = shot_.bayer >= 0;
@@ -7564,6 +7566,17 @@ void App::SetGpuDecode(bool on)
     Invalidate();
 }
 
+void App::SetRawDevelop(bool on)
+{
+    settings_.rawDevelop = on;
+    loader_.SetRawDevelop(on);
+    Remember(L"raw-develop");
+    Reload();
+    Toast(on ? L"Develop RAW on: camera RAW files are developed (slower, full detail)"
+             : L"Develop RAW off: camera RAW files show the camera's embedded picture", 2200);
+    Invalidate();
+}
+
 void App::SetToolBar(bool on)
 {
     settings_.toolBar = on;
@@ -7978,6 +7991,7 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
     cmds.push_back({IDM_STATUS, L"Config", L"&Status panel", L"Tab"});
     cmds.push_back({IDM_GPU_DECODE, L"Config", L"GPU &codec (JPEG 2000 decode + save)", L""});
+    cmds.push_back({IDM_RAW_DEVELOP, L"Config", L"Develop &RAW (off: the camera's embedded picture)", L""});
     cmds.push_back({IDM_CONFIRM_DELETE, L"Config", L"&Ask before deleting", L""});
     cmds.push_back({IDM_COLOR_MANAGEMENT, L"Config", L"Colour &management (the monitor's profile)", L""});
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
@@ -8026,6 +8040,7 @@ void App::BuildWindowMenu()
     item(configMenu_, IDM_COLOR_MANAGEMENT);
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_GPU_DECODE);
+    item(configMenu_, IDM_RAW_DEVELOP);
     item(configMenu_, IDM_CONFIRM_DELETE);
     item(configMenu_, IDM_EXPLORER_BADGE);
     fileMenu_ = CreatePopupMenu();
@@ -8133,6 +8148,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(configMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
         IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
+    CheckMenuItem(configMenu_, IDM_RAW_DEVELOP, MF_BYCOMMAND | (settings_.rawDevelop ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_COLOR_MANAGEMENT, MF_BYCOMMAND | (settings_.colorManagement ? MF_CHECKED : MF_UNCHECKED));
@@ -8209,6 +8225,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_INFO) SetInfo(!showInfo_);
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
+    else if (id == IDM_RAW_DEVELOP) SetRawDevelop(!settings_.rawDevelop);
     else if (id == IDM_CONFIRM_DELETE) SetConfirmDelete(!settings_.confirmDelete);
     else if (id == IDM_COLOR_MANAGEMENT) SetColorManagement(!settings_.colorManagement);
     else if (id == IDM_OPEN_EXTERNAL) OpenExternal();

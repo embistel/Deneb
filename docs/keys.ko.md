@@ -98,6 +98,7 @@ Config에서 바꾼 설정은 같은 단축키로 바꾼 것까지 바로 `%APPD
 | `display-profile` | 비움(Windows가 모니터에 지정한 프로필), 또는 `.icc` / `.icm` 파일 경로 | `Deneb.ini`에서만(아래 참고) |
 | `wheel-zoom` | `levels`, 또는 노치당 배율 1.01–4 | Config > Wheel zoom |
 | `gpu-decode` | `on`, `off` | Config > GPU codec |
+| `raw-develop` | `off`, `on` | Config > Develop RAW (끔: 카메라 RAW를 내장 사진으로 엽니다) |
 | `confirm-delete` | `on`, `off` | Config > Ask before deleting |
 | `tool-bar` | `on`, `off` | Adjust > View adjust tools |
 | `point-tags` | `on`, `off` | View > Show point tags(Shift+D). 태그 도구를 열면 설정과 관계없이 보임 |
