@@ -252,7 +252,7 @@ private:
     ComPtr<IDWriteTextFormat> uiTrim_;  // ui_, a line too long for its box ending in "..."
     ComPtr<IDWriteTextFormat> badge_;   // the status bar's channel icon: small, bold
     float ChannelIcon(ShownChannel c, float x, float midY);  // drawn at x, centred on midY; its width
-    float PageStrip(const StatusStrip& s, float x, float midY);  // the same, for the pages or frames
+    float PageStrip(const StatusStrip& s, float x, float midY, float maxWidth);  // the same, for the pages or frames
     ComPtr<IDWriteInlineObject> ellipsis_;
     ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
     ComPtr<ID2D1StrokeStyle> dash_;

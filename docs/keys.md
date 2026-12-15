@@ -149,12 +149,15 @@ curve=0,0.02;0.5,0.55;1,1
 ### Pages and frames
 
 A file of several pages (a multi-page TIFF or FITS, a camera RAW holding the camera's own picture) or an animation
-shows where you are on the status bar, right after the channel icon: a bar the length of eight blocks, the current
-one lit. Two to four pages are a numbered block each (`[ 1 ][ 2 ]`); five to eight a block each with only the current
-one numbered (`[][][3][][]`); more, the current one's numbered block where it lies in the file with a tick for each
-of the others either side (as many as fit), and the count after the bar (`||||[15]|||| 120`). An animation's frames
-are shown the same way; while its frames are not counted yet (until its end has been decoded once), the current one
-sits at the end of the bar with no count.
+shows where you are on the status bar, right after the channel icon: a bar of the pages, the current
+one lit. Two to four pages are a numbered block each (`[ 1 ][ 2 ]`); five or more a block each with only the current
+one numbered (`[][][3][][]`), narrower the more pages there are, in a bar eight blocks long, with the count after it
+from nine pages on. Where the blocks would be narrower than two pixels (at 100 %: from about 37 pages), the others
+become a tick each, a pixel wide with a pixel's gap, either side of the current one's numbered block
+(`||||[15]|||| 120`). The bar keeps its eight blocks' length while the ticks need less (the rest left empty), is two
+pixels longer for each page past that, up to a third of the window's width, and past that spreads the ticks over the
+bar, as many as fit. An animation's frames are shown the same way; while its frames are not counted yet (until its
+end has been decoded once), the bar is eight blocks long with ticks, the current one at its end and no count.
 
 `.` / `,` (and Ctrl+PageDown / Ctrl+PageUp, Ctrl+Home / Ctrl+End) also bring the pages' (frames') thumbnails in along
 the bottom of the window: the one on screen in the middle, larger, with `Page 3 / 12` (`Frame 15 / 120`) over it, the

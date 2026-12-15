@@ -181,17 +181,19 @@ float Hud::ChannelIcon(ShownChannel c, float x, float midY)
     return tw;
 }
 
-float Hud::PageStrip(const StatusStrip& st, float x, float midY)
+float Hud::PageStrip(const StatusStrip& st, float x, float midY, float maxWidth)
 {
     if (!st.show || st.count == 1) return 0.0f;
     const float s = scale_;
     const float side = std::round(14.0f * s), top = std::round(midY - side * 0.5f), gap = std::max(1.0f, std::round(2.0f * s));
-    const float width = 8 * side + 7 * gap, radius = 2.5f * s;
+    const float base = 8 * side + 7 * gap, radius = 2.5f * s;
+    float width = base;
     const D2D1_COLOR_F ink = D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f);  // the status bar's text, as the channel icon
     const auto block = [&](float l, float r, bool lit, const std::wstring& label) {
         const D2D1_RECT_F b = D2D1::RectF(std::round(l), top, std::max(std::round(l) + 1.0f, std::round(r)), top + side);
+        const float rr = std::min(radius, (b.right - b.left) * 0.5f);  // a block split down to 2 px
         SetBrush(lit ? ink : D2D1::ColorF(ink.r, ink.g, ink.b, 0.22f));
-        dc_->FillRoundedRectangle(D2D1::RoundedRect(b, radius, radius), brush_.Get());
+        dc_->FillRoundedRectangle(D2D1::RoundedRect(b, rr, rr), brush_.Get());
         if (label.empty()) return;
         SetBrush(lit ? D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f) : D2D1::ColorF(ink.r, ink.g, ink.b, 0.9f));
         badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);  // TextSize leaves it leading
@@ -204,8 +206,11 @@ float Hud::PageStrip(const StatusStrip& st, float x, float midY)
         for (uint32_t k = 0; k < n; ++k) block(x + float(k) * (bw + gap), x + float(k) * (bw + gap) + bw, k == i, std::to_wstring(k + 1));
         return width;
     }
-    const std::wstring label = std::to_wstring(i + 1);
-    float cw = std::round(std::max(side, TextSize(label, badge_.Get()).width + 6.0f * s));
+    const std::wstring label = std::to_wstring(i + 1), total = n ? std::to_wstring(n) : std::wstring();
+    // The numbered block is as wide as the count's digits (the current one's while not counted), so a growing bar keeps
+    // its width from frame 99 to frame 100.
+    const float totalW = n ? TextSize(total, badge_.Get()).width : 0.0f;
+    float cw = std::round(std::max(side, (n ? totalW : TextSize(label, badge_.Get()).width) + 6.0f * s));
     if (n >= 5 && n <= 8) {  // [][][3][][]: the current one no narrower than the others
         cw = std::max(cw, std::floor((width - float(n - 1) * gap) / float(n)));
         const float ow = (width - cw - float(n - 1) * gap) / float(n - 1);
@@ -217,25 +222,50 @@ float Hud::PageStrip(const StatusStrip& st, float x, float midY)
         }
         return width;
     }
-    // |||[15]||||  120: the numbered block where the current one lies (at the end while the frames are not counted),
-    // the others a tick each, or evenly spaced ticks where they are too many to fit.
-    const float at = std::round(x + (width - cw) * (n ? float(i) / float(n - 1) : 1.0f));
-    const float tick = std::max(1.0f, std::round(s)), th = std::round(side * 0.6f), ty = std::round(midY - th * 0.5f);
-    SetBrush(D2D1::ColorF(ink.r, ink.g, ink.b, 0.45f));
-    const auto ticks = [&](float a, float b, uint32_t m) {
-        if (m == 0 || b - a < tick) return;
-        const uint32_t t = std::min<uint32_t>(m, std::max<uint32_t>(1, uint32_t((b - a) / (3.0f * s))));
-        for (uint32_t k = 0; k < t; ++k) {
-            const float tx = std::round(a + (float(k) + 0.5f) * (b - a) / float(t) - tick * 0.5f);
-            dc_->FillRectangle(D2D1::RectF(tx, ty, tx + tick, ty + th), brush_.Get());
+    x = std::round(x);
+    const float tick = std::max(1.0f, std::round(s)), pitch = 2.0f * tick;
+    const float ow = n ? (base - cw - float(n - 1) * tick) / float(n - 1) : 0.0f;
+    if (ow >= pitch) {
+        // [][][15][][]  20: from nine on, the others split the eight blocks' length, a 1 px gap apart (at 100 %),
+        // down to 2 px each (narrower ones would come out 1 or 2 px wide at random).
+        float l = x;
+        for (uint32_t k = 0; k < n; ++k) {
+            const float bw = k == i ? cw : ow;
+            block(l, l + bw, k == i, k == i ? label : std::wstring());
+            l += bw + tick;
         }
-    };
-    ticks(x, at - gap, i);
-    if (n) ticks(at + cw + gap, x + width, n - 1 - i);
-    block(at, at + cw, true, label);
+    } else {
+        // |||[15]||||  120: a 1 px tick and a 1 px gap for each of the others, the numbered block where the current one
+        // lies. The bar keeps the eight blocks' length while that is more than they need (the rest left empty, so the
+        // count stays where it was), and grows by 2 px for each one past it, up to maxWidth. Past that, and while the
+        // frames are not counted (the current one at the end, and the text after the bar would creep on every frame
+        // if it grew), the ticks are spread evenly, as many as fit a tick and a gap apart.
+        const float th = std::round(side * 0.6f), ty = std::round(midY - th * 0.5f);
+        const double natural = n ? double(n - 1) * pitch + cw : 0.0;  // n may be anything a header says (2^31 + 1)
+        const float limit = std::max(base, std::round(maxWidth));
+        const bool exact = n && natural <= limit;
+        if (n) width = float(std::clamp(natural, double(base), double(limit)));
+        SetBrush(D2D1::ColorF(ink.r, ink.g, ink.b, 0.45f));
+        const auto tickAt = [&](float tx) { dc_->FillRectangle(D2D1::RectF(tx, ty, tx + tick, ty + th), brush_.Get()); };
+        float at;
+        if (exact) {  // tick, gap, tick, gap, [block], gap, tick, gap, tick
+            at = x + float(i) * pitch;
+            for (uint32_t k = 0; k < i; ++k) tickAt(x + float(k) * pitch);
+            for (uint32_t k = i + 1; k < n; ++k) tickAt(at + cw + tick + float(k - i - 1) * pitch);
+        } else {
+            at = std::round(x + (width - cw) * (n ? float(i) / float(n - 1) : 1.0f));
+            const auto ticks = [&](float a, float b, uint32_t m) {
+                if (m == 0 || b - a < tick) return;
+                const uint32_t t = std::min<uint32_t>(m, std::max<uint32_t>(1, uint32_t((b - a) / pitch)));
+                for (uint32_t k = 0; k < t; ++k) tickAt(std::round(a + (float(k) + 0.5f) * (b - a) / float(t) - tick * 0.5f));
+            };
+            ticks(x, at - gap, i);
+            if (n) ticks(at + cw + gap, x + width, n - 1 - i);
+        }
+        block(at, at + cw, true, label);
+    }
     if (!n) return width;
-    const std::wstring total = std::to_wstring(n);
-    const float tw = std::round(TextSize(total, badge_.Get()).width), tl = x + width + 4.0f * s;
+    const float tw = std::round(totalW), tl = x + width + 4.0f * s;
     SetBrush(D2D1::ColorF(ink.r, ink.g, ink.b, 0.6f));
     badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     dc_->DrawText(total.c_str(), UINT32(total.size()), badge_.Get(), D2D1::RectF(tl, top, tl + tw + 2.0f * s, top + side), brush_.Get());
@@ -252,7 +282,8 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownCh
     const float leftEnd = std::max(pad, w - pad - (right.empty() ? 0.0f : TextSize(right, mono_.Get()).width + 2 * pad));
     float textX = channel == ShownChannel::None || !badge_ ? pad : pad + ChannelIcon(channel, pad, h - bh * 0.5f) + 7.0f * scale_;
     if (badge_) {
-        const float sw = PageStrip(strip, textX, h - bh * 0.5f);
+        // At most a third of the window: not of the room the text leaves, which changes as the pointer moves.
+        const float sw = PageStrip(strip, textX, h - bh * 0.5f, std::round(w / 3.0f));
         if (sw > 0) textX += sw + 9.0f * scale_;
     }
     SetBrush(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
