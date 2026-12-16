@@ -11,6 +11,9 @@ vcpkg_from_github(
         # Deneb: the tiles of a lossless DNG, or the restart intervals of one that is a single JPEG, are decoded on
         # all threads at once (the same pixels as one by one).
         dng-tiles-parallel.patch
+        # Deneb: a compressed NEF's codes read from the file's buffer 64 bits at a time, not a byte at a time through
+        # the stream (the same pixels and data errors; needs the buffer access dng-tiles-parallel.patch adds).
+        nikon-bits-from-buffer.patch
 )
 
 vcpkg_from_github(

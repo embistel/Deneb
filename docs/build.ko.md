@@ -15,8 +15,9 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
 `DenebSetup-<버전>.exe`. 의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 +
 정적 CRT, libheif/libde265와 LibRaw만 DLL)로 자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000과 JPEG는 CPU로만 디코딩합니다.
-LibRaw는 `ports\libraw`의 오버레이 포트로 빌드합니다. OpenMP를 켜고, 패치 두 개(`*.patch`)를 붙입니다. X-Trans 디모자이크의
-타일이 모자이크 사본을 읽게 하는 것과 무손실 DNG의 타일(또는 restart 구간)을 모든 스레드에서 푸는 것입니다. vcpkg는
+LibRaw는 `ports\libraw`의 오버레이 포트로 빌드합니다. OpenMP를 켜고, 패치 세 개(`*.patch`)를 붙입니다. X-Trans 디모자이크의
+타일이 모자이크 사본을 읽게 하는 것, 무손실 DNG의 타일(또는 restart 구간)을 모든 스레드에서 푸는 것, 압축 NEF의 코드를
+파일 버퍼에서 64비트씩 읽는 것입니다. vcpkg는
 빌드 폴더를 구성할 때만 돌므로, 거기 파일을 고친 뒤에는 `build.cmd` 전에 `vcpkg.json`의 수정 시각을 바꿔 주세요(날짜만
 바꾸면 됩니다).
 

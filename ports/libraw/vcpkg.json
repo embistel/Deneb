@@ -1,8 +1,8 @@
 {
   "name": "libraw",
   "version": "0.22.1",
-  "port-version": 2,
-  "description": "raw image decoder library (Deneb: the X-Trans demosaic's tiles read a copy of the mosaic, the same result on any number of threads; the tiles or restart intervals of a lossless DNG decoded on all threads)",
+  "port-version": 3,
+  "description": "raw image decoder library (Deneb: the X-Trans demosaic's tiles read a copy of the mosaic, the same result on any number of threads; the tiles or restart intervals of a lossless DNG decoded on all threads; a compressed NEF's codes read from the buffer 64 bits at a time)",
   "homepage": "https://www.libraw.org",
   "license": "LGPL-2.1-only OR CDDL-1.0",
   "supports": "!uwp & !xbox",

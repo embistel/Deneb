@@ -46,6 +46,10 @@ threads as `max-threads` allows, by a patch to LibRaw that gives the same values
 decoded a 50 MP phone DNG in 0.17 s, 1.9–2.2 s with its tiles unpacked one after another. A DNG that is one JPEG
 with restart markers (the Galaxy S23 Ultra's) is unpacked the same way, an interval between two markers to a
 thread: 0.45–0.52 s to decode where it took 1.4–1.7 s.
+A compressed NEF (Nikon's lossless or lossy compression) can only be unpacked one code after another, each following
+on from the last; a third patch reads those codes from the file's buffer 64 bits at a time, where LibRaw takes them
+a byte at a time through its stream, with the same values. On the same PC the unpack of a 45 MP Z 7II file went from
+1.17 s to 0.27 s, and of a 24 MP Z 5 file from 0.62 s to 0.14 s (the best of five runs).
 Fujifilm's X-Trans files are demosaiced on the GPU, by Markesteijn's filter in one pass worked out as LibRaw works
 it out (the same values, but beside the lines where LibRaw's 512-pixel tiles meet): a 40 MP X-Trans file took
 1.4–1.6 s to open on a 32-thread PC with an RTX 3090, 3.7–4.6 s when LibRaw demosaiced it on those threads, its

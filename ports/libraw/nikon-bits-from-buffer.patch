@@ -1,0 +1,231 @@
+--- a/src/decoders/decoders_dcraw.cpp
++++ b/src/decoders/decoders_dcraw.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "../../internal/dcraw_defs.h"
+ #include "../../internal/libraw_cameraids.h"
++#include <memory>
+ 
+ unsigned LibRaw::getbithuff(int nbits, ushort *huff)
+ {
+@@ -868,6 +869,177 @@ void LibRaw::nikon_read_curve()
+     read_shorts(curve, max = csize);
+ }
+ 
++/* Deneb: nikon_load_raw's loop, for a file read from a buffer. getbithuff takes the file a byte at a time through
++   the stream (a virtual call for each) and is called twice for each pixel; this reads the same bits from the buffer
++   64 at a time and puts them through the same tables, predictions and curve, so it writes the pixels the loop
++   writes, and leaves the stream and getbithuff's state where the loop leaves them. Where the loop would report a
++   data error (a value out of range, codes running past the end of the file) it gives up: the loop then reads the
++   file again from the start, and reports it as it does. */
++namespace
++{
++inline UINT64 nikon_fast_be64(const uchar *p)
++{
++  UINT64 v;
++  memcpy(&v, p, 8);
++#if defined(_MSC_VER)
++  return _byteswap_uint64(v);
++#else
++  return __builtin_bswap64(v);
++#endif
++}
++
++struct nikon_fast_end // where the loop's reading would have stopped
++{
++  INT64 fetched; // the bytes getbithuff took from the stream
++  INT64 used;    // the bits of them it used
++};
++
++// A pixel's difference as the loop works it out from its code (symbol sym) and the bits after it (v, len - shl
++// of them).
++inline int nikon_fast_diff(int sym, unsigned v)
++{
++  const int len = sym & 15, shl = sym >> 4;
++  int diff = ((v << 1) + 1) << shl >> 1;
++  if (len > 0 && (diff & (1 << (len - 1))) == 0)
++    diff -= (1 << len) - !shl;
++  return diff;
++}
++
++// For each value of the next nikon_lut_bits bits: the code they start with and the bits after it, when those fit
++// in them: how many bits they are (low byte) and the difference they give (above it). nikon_lut_long when not.
++const int nikon_lut_bits = 12, nikon_lut_long = 0xff;
++
++struct nikon_fast_table
++{
++  const ushort *huff; // make_decoder's table: huff[0] the longest code, huff[1 + its bits] length << 8 | symbol
++  int hb;             // = huff[0], the bits getbithuff looks ahead for a code
++  int lut[1 << nikon_lut_bits];
++
++  explicit nikon_fast_table(const ushort *h) : huff(h), hb(h ? h[0] : 0)
++  {
++    for (unsigned i = 0; i < (1u << nikon_lut_bits); i++)
++    {
++      lut[i] = nikon_lut_long;
++      if (!h || hb < 1 || hb > nikon_lut_bits)
++        continue;
++      const unsigned e = h[1 + (i >> (nikon_lut_bits - hb))];
++      const int cl = e >> 8, sym = e & 0xff, xb = (sym & 15) - (sym >> 4);
++      if (xb < 0 || cl + xb > nikon_lut_bits)
++        continue;
++      const unsigned v = xb ? (i >> (nikon_lut_bits - cl - xb)) & ((1u << xb) - 1) : 0;
++      lut[i] = int(unsigned(nikon_fast_diff(sym, v)) << 8) | (cl + xb);
++    }
++  }
++};
++
++template <class Cancel>
++bool nikon_fast_load(const uchar *data, INT64 avail, ushort *img, int cols, int rows, const ushort *crv,
++                     const ushort (&vpred0)[2][2], int vmax, int split, const nikon_fast_table &t1,
++                     const nikon_fast_table *t2, Cancel cancel, nikon_fast_end &end)
++{
++  ushort vpred[2][2] = {{vpred0[0][0], vpred0[0][1]}, {vpred0[1][0], vpred0[1][1]}};
++  const nikon_fast_table *t = &t1;
++  int vmin = 0, last = 0; // last: the bits the last pixel used
++  INT64 bp = 0;           // the next byte of data to load
++  UINT64 acc = 0;         // the bits not yet used, from the top
++  int nb = 0;             // how many of acc's bits are loaded
++  // The next pixel's difference: false where getbits would start afresh (no table has such a code).
++  auto next = [&](int &diff) -> bool {
++    if (bp + 8 <= avail) // 56 bits or more in acc: a pixel uses 31 at most
++    {
++      acc |= nikon_fast_be64(data + bp) >> nb;
++      const int take = (63 - nb) >> 3;
++      bp += take;
++      nb += take << 3;
++    }
++    else // past the end of the file the bits read 0, as getbithuff has them
++      for (; nb <= 56; nb += 8, bp++)
++        if (bp < avail)
++          acc |= UINT64(data[bp]) << (56 - nb);
++    const int ent = t->lut[acc >> (64 - nikon_lut_bits)];
++    if ((ent & 0xff) != nikon_lut_long)
++    {
++      last = ent & 0xff;
++      diff = ent >> 8;
++    }
++    else
++    {
++      const unsigned e = t->huff[1 + (acc >> (64 - t->hb))];
++      const int cl = e >> 8, sym = e & 0xff, xb = (sym & 15) - (sym >> 4);
++      if (xb < 0)
++        return false;
++      const unsigned v = xb ? unsigned((acc << cl) >> (64 - xb)) : 0;
++      last = cl + xb;
++      diff = nikon_fast_diff(sym, v);
++    }
++    acc <<= last;
++    nb -= last;
++    return true;
++  };
++  for (int row = 0; row < rows; row++)
++  {
++    cancel();
++    if (split && row == split)
++    {
++      t = t2;
++      vmax += (vmin = 16) << 1;
++    }
++    ushort *out = img + INT64(row) * cols;
++    int diff;
++    ushort h0 = 0, h1 = 0;
++    // (as the loop: a value out of range is a data error, which it reports)
++#define NIKON_FAST_PUT(h, col)                                                                                         \
++  if ((ushort)(h + vmin) >= vmax)                                                                                      \
++    return false;                                                                                                      \
++  out[col] = crv[LIM((short)h, 0, 0x3fff)];
++    if (cols > 0)
++    {
++      if (!next(diff))
++        return false;
++      h0 = vpred[row & 1][0] += diff;
++      NIKON_FAST_PUT(h0, 0)
++    }
++    if (cols > 1)
++    {
++      if (!next(diff))
++        return false;
++      h1 = vpred[row & 1][1] += diff;
++      NIKON_FAST_PUT(h1, 1)
++    }
++    int col = 2;
++    for (; col + 1 < cols; col += 2)
++    {
++      if (!next(diff))
++        return false;
++      h0 += diff;
++      NIKON_FAST_PUT(h0, col)
++      if (!next(diff))
++        return false;
++      h1 += diff;
++      NIKON_FAST_PUT(h1, col + 1)
++    }
++    if (col < cols)
++    {
++      if (!next(diff))
++        return false;
++      h0 += diff;
++      NIKON_FAST_PUT(h0, col)
++    }
++#undef NIKON_FAST_PUT
++    if (bp * 8 - nb > avail * 8)
++      return false; // the loop calls derror() (which throws: the stream is at its end)
++  }
++  // getbithuff takes bytes until it has the bits asked for: the last code's lookahead or its last bits
++  const INT64 used = bp * 8 - nb;
++  INT64 need = used;
++  if (rows > 0 && cols > 0 && used - last + t->hb > need)
++    need = used - last + t->hb;
++  end.fetched = (need + 7) >> 3 < avail ? (need + 7) >> 3 : avail;
++  end.used = used;
++  return true;
++}
++} // namespace
++
+ void LibRaw::nikon_load_raw()
+ {
+   static const uchar nikon_tree[][32] = {
+@@ -915,6 +1087,42 @@ void LibRaw::nikon_load_raw()
+   getbits(-1);
+   try
+   {
++#ifndef LIBRAW_NOTHREADS
++    /* Deneb: the rows from the buffer the file is in, 64 bits at a time (see nikon_fast_load) */
++    LibRaw_buffer_datastream *mem = dynamic_cast<LibRaw_buffer_datastream *>(ifp);
++    const INT64 fsize = mem ? ifp->size() : 0;
++    if (mem && !zero_after_ff && raw_image && data_offset >= 0 && data_offset <= fsize)
++    {
++      ushort *huff2 = split > 0 && split < height ? make_decoder(nikon_tree[tree + 1]) : 0;
++      nikon_fast_end end = {0, 0};
++      bool done;
++      try
++      {
++        std::unique_ptr<nikon_fast_table> t1(new nikon_fast_table(huff)), t2(huff2 ? new nikon_fast_table(huff2) : 0);
++        done = nikon_fast_load(mem->bytes() + data_offset, fsize - data_offset, raw_image, raw_width, height, curve,
++                               vpred, max, split, *t1, t2.get(), [this]() { checkCancel(); }, end);
++      }
++      catch (...)
++      {
++        free(huff2);
++        throw;
++      }
++      free(huff2);
++      if (done) // the stream and getbithuff left as the loop leaves them
++      {
++        const uchar *last = mem->bytes() + data_offset + end.fetched;
++        unsigned bits = 0;
++        for (INT64 k = end.fetched < 4 ? end.fetched : 4; k > 0; k--)
++          bits = (bits << 8) | last[-k];
++        tls->getbits.bitbuf = bits;
++        tls->getbits.vbits = int(end.fetched * 8 - end.used);
++        tls->getbits.reset = 0;
++        fseek(ifp, data_offset + end.fetched, SEEK_SET);
++        free(huff);
++        return;
++      }
++    }
++#endif
+     for (min = row = 0; row < height; row++)
+     {
+       checkCancel();
