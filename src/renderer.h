@@ -210,6 +210,14 @@ public:
     // Reads the current back buffer (call after drawing, before Present). RGB, top-down. An FP16 (HDR) back buffer
     // is converted to sRGB with SDR white = 255; scRgb (optional) receives its raw linear RGB values.
     bool CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, std::vector<float>* scRgb = nullptr);
+    // The image as DrawImage draws it in the window (view: zoom, origin, rotation, filter ...), drawn again into a
+    // texture of the window's size of its own, as on an SDR display with conv's colours (the image's into sRGB; null:
+    // as stored), and its rectangle (x, y, w, h) read back: 8-bit RGB, top-down. The window's frame, swap chain and
+    // colour table are left as they were. Main thread only. partial: a streamed image's tiles for the view were not
+    // all on the GPU yet (drawn from a coarser level, as the window would be).
+    bool RenderView(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
+                    const std::shared_ptr<const ColorConversion>& conv, UINT x, UINT y, UINT w, UINT h, std::vector<uint8_t>& rgb,
+                    bool& partial);
 
     // Brightness / contrast baked in on the GPU (compute shader, feature level 11+): reads the tiles of gpu (the
     // image img) and writes the rectangle (x, y, w, h) of it into planes. Main thread only. False, with err, when
@@ -281,6 +289,7 @@ private:
     bool frameWaited_ = false;      // the caller waited on it for the frame about to be drawn (FrameWaited)
     bool frameLate_ = false;        // the last wait ran out: no waiting until the handle is signalled again
     ComPtr<ID3D11RenderTargetView> rtv_;
+    ID3D11RenderTargetView* drawRtv_ = nullptr;  // RenderView's target while it draws (EnsureMips binds it back)
     ComPtr<ID3D11Texture2D> layer_;  // SaveLayer's copy
     ComPtr<ID3D11VertexShader> vs_;
     ComPtr<ID3D11PixelShader> ps_;

@@ -109,6 +109,8 @@ constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Config > Remember window position
 constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Config > Resize window to image on Next / Previous
 constexpr UINT IDM_REDEVELOP = 0x1A50;        // View > Redevelop RAW (the camera RAW on screen developed)
+constexpr UINT IDM_RELOAD_CONFIG = 0x1A60;    // Config > Reload config (Deneb.ini, deneb_keys.ini read again)
+constexpr UINT IDM_SETTINGS = 0x1A70;         // Config > Settings (deneb_config.exe)
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -146,6 +148,7 @@ enum : uint32_t {
     IDC_FINE_ZOOM_IN, IDC_FINE_ZOOM_OUT,  // x1.1 a notch (Ctrl+wheel)
     IDC_PAN,         // held: the mouse pans the image as a left drag does (Space)
     IDC_POPUP_MENU,  // the menu of File .. Batch at the pointer (the Menu key; File .. Measure a right click's, RButton=Menu)
+    IDC_COPY_VIEW,   // the image as the window shows it, to the clipboard (Ctrl+Shift+C)
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 // wasName: its name in an earlier version (the keys written under it move to this one).
@@ -182,7 +185,9 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_FRAME_NEXT, L"Next frame", L"Period"}, {IDC_FRAME_PREV, L"Previous frame", L"Comma"},
     {IDC_PAGE_NEXT, L"Next page", L"^PageDown"}, {IDC_PAGE_PREV, L"Previous page", L"^PageUp"},
     {IDC_FRAME_FIRST, L"First frame", L"^Home"}, {IDC_FRAME_LAST, L"Last frame", L"^End"},
-    {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_PATH, L"Copy path", L"^+C"},
+    // Ctrl+Shift+C was the path's until Copy view took it (after 1.6.5): a line still on that default gives it up. Copy view
+    // comes first, so that a line the user changed and kept Ctrl+Shift+C in loses it to the view.
+    {IDC_COPY, L"Copy", L"^C"}, {IDC_COPY_VIEW, L"Copy view", L"^+C"}, {IDC_COPY_PATH, L"Copy path", L"^!C", L"^+C"},
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
     {IDC_TAG_NEXT, L"Next point tag", L"F3"}, {IDC_TAG_PREV, L"Previous point tag", L"+F3"},
     {IDC_BAYER_NEXT, L"Next Bayer pattern", L"^+B"},
@@ -289,6 +294,7 @@ const wchar_t* kHelp =
     L"S                            zoom filter: smooth / nearest neighbour\n"
     L"                             (zoomed in: only with the grid off)\n"
     L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
+    L"Ctrl+Shift+C                 copy the view: the part of the image on screen, as shown\n"
     L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
     L"Ctrl+S                       save crop, adjustments, rotation over the file (asks)\n"
     L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH, JPEG, WebP; JPEG: lossless crop)\n"
@@ -311,7 +317,7 @@ const wchar_t* kHelp =
     L"                             (a channel shown alone: its own curve)\n"
     L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
-    L"Ctrl+Shift+C / Ctrl+E        copy file path / show the file in Explorer\n"
+    L"Ctrl+Alt+C / Ctrl+E          copy file path / show the file in Explorer\n"
     L"Alt+1..5 / Alt+0             rate the file (XMP) / no rating; or click a star in the info panel (I)\n"
     L"Alt+6..9                     colour label red, yellow, green, blue (XMP); the same again: none\n"
     L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
@@ -412,6 +418,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Now, not later: the image requested above splits its decode by it as soon as it is read (max-1, the default, is
     // already in force).
     if (settings_.maxThreads != -1) SetMaxThreads(settings_.maxThreads);
+    gpuload::SetBusyPercent(int(settings_.gpuBusyPercent));
     view_.filter = settings_.filter;
     view_.grid = settings_.grid;
     view_.values = settings_.values;
@@ -420,6 +427,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     background_ = settings_.background;
     if (!shot_.background.empty()) ParseBackground(shot_.background, background_);
     wheelStep_ = settings_.wheelStep;
+    browse_.sort = int(std::min(settings_.browseSort, 2u));  // the folder's list is put in it as it comes
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     if (!shot_.colorManagement.empty()) settings_.colorManagement = shot_.colorManagement != L"off" && shot_.colorManagement != L"0";
     if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
@@ -2169,6 +2177,61 @@ void App::CopySelection()
     } else {
         Toast(L"Copy failed: " + W(err));
     }
+}
+
+// Copy view (Ctrl+Shift+C): the part of the image the window shows, as Deneb draws it there (zoom, rotation, filter,
+// adjustments, colour map, pixel grid and values), drawn again on its own, nothing that is drawn over it (marks,
+// panels, icons): an sRGB bitmap. The image's colours go to sRGB's, not the monitor's; an HDR image is as on an SDR
+// monitor.
+void App::CopyView()
+{
+    if (!image_ || !gpu_ || !swapReady_) { Toast(L"Copy view: no image on screen"); return; }
+    const double t0 = NowMs();
+    const int w = int(renderer_.Width()), h = int(renderer_.Height());
+    const double right = view_.originX + DisplayWidth() * view_.zoom, bottom = view_.originY + DisplayHeight() * view_.zoom;
+    const int x0 = std::clamp(int(std::lround(view_.originX)), 0, w), y0 = std::clamp(int(std::lround(view_.originY)), 0, h);
+    const int x1 = std::clamp(int(std::lround(right)), 0, w), y1 = std::clamp(int(std::lround(bottom)), 0, h);
+    if (x1 <= x0 || y1 <= y0) { Toast(L"Copy view: the image is outside the window"); return; }
+    std::shared_ptr<const ColorConversion> conv;  // (null: drawn as stored, which is sRGB already)
+    std::string err;
+    if (settings_.colorManagement) {
+        const ColorProfile src = ImageProfile(*image_);
+        if (!src.IsSrgb()) conv = ColorConversion::Make(src, DisplayColorFromFile({}), err);
+    }
+    AdjustConstants adjustConstants;
+    CurveTable* curveTable = nullptr;
+    const AdjustConstants* adjust = DrawAdjust(adjustConstants, curveTable);
+    const uint32_t cw = uint32_t(x1 - x0), ch = uint32_t(y1 - y0);
+    std::vector<uint8_t> rgb;
+    bool partial = false;
+    if (!renderer_.RenderView(*gpu_, *image_, view_, adjust, curveTable, conv, UINT(x0), UINT(y0), cw, ch, rgb, partial)) {
+        Toast(L"Copy view failed: the image could not be drawn", 2500);
+        return;
+    }
+    const double t1 = NowMs();
+    const bool copied = CopyRgbToClipboard(hwnd_, rgb.data(), cw, ch, err);
+    Log("copy view %ux%u: drawn and read in %.1f ms, onto the clipboard in %.1f ms%s", cw, ch, t1 - t0, NowMs() - t1,
+        partial ? " (tiles still to come)" : "");
+    if (copied)
+        Toast(L"Copied the view " + std::to_wstring(cw) + L"×" + std::to_wstring(ch) +
+                  (partial ? L" (still loading here: not all of it at full detail yet)" : L""),
+              partial ? 2500 : 1800);
+    else
+        Toast(L"Copy view failed: " + W(err));
+}
+
+const AdjustConstants* App::DrawAdjust(AdjustConstants& c, CurveTable*& curve)
+{
+    // Brightness / contrast of the file on screen, if any: applied by the image shader (what a save bakes in).
+    curve = nullptr;
+    const FileAdjust* adjustFile = AdjustOf(ShownPath());
+    if (adjustFile && adjustFile->set.NeedsCurveTable()) {
+        if (!curveTable_) curveTable_ = std::make_unique<CurveTable>();
+        curve = curveTable_.get();
+    }
+    if (adjustFile && image_ && FillAdjustConstants(c, adjustFile->set, *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, curve))
+        return &c;
+    return nullptr;
 }
 
 void App::CropToSelection()
@@ -7495,18 +7558,10 @@ void App::Render()
     if (clientW_ > 0 && clientH_ > 0) renderer_.Resize(UINT(clientW_), UINT(clientH_));  // no-op unless a resize was missed or failed
     const uint32_t bg = BackgroundColor(background_);
     renderer_.BeginFrame(float((bg >> 16) & 0xFF) / 255, float((bg >> 8) & 0xFF) / 255, float(bg & 0xFF) / 255);
-    // Brightness / contrast of the file on screen, if any: applied by the image shader (what a save bakes in).
-    const FileAdjust* adjustFile = AdjustOf(ShownPath());
+    const FileAdjust* adjustFile = AdjustOf(ShownPath());  // (also for the adjusted regions' outlines, below)
     AdjustConstants adjustConstants;
-    const AdjustConstants* adjust = nullptr;
     CurveTable* curveTable = nullptr;
-    if (adjustFile && adjustFile->set.NeedsCurveTable()) {
-        if (!curveTable_) curveTable_ = std::make_unique<CurveTable>();
-        curveTable = curveTable_.get();
-    }
-    if (adjustFile && image_ &&
-        FillAdjustConstants(adjustConstants, adjustFile->set, *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, curveTable))
-        adjust = &adjustConstants;
+    const AdjustConstants* adjust = DrawAdjust(adjustConstants, curveTable);
     // While the browse list is up, its motion asks for frames (InvalidateOverlay) in which nothing of the image
     // changes: the image as drawn is kept aside and put back in them, not drawn again.
     const bool keepLayer = browse_.on || browse_.appear > 0 || pageRow_.on || pageRow_.appear > 0;
@@ -7835,6 +7890,7 @@ void App::DoCommand(uint32_t id)
     case IDC_FRAME_FIRST: PageRowShow(); GoToFirstOrLast(false); break;
     case IDC_FRAME_LAST: PageRowShow(); GoToFirstOrLast(true); break;
     case IDC_COPY: CopySelection(); break;
+    case IDC_COPY_VIEW: CopyView(); break;
     case IDC_COPY_PATH:
         if (!currentPath_.empty() && OpenClipboard(hwnd_)) {
             EmptyClipboard();
@@ -8387,10 +8443,8 @@ void App::Remember(const wchar_t* key)
     if (shot_.out.empty()) settings_.Save(key);
 }
 
-void App::BuildWindowMenu()
+std::vector<KeyCommand> App::WindowKeyCommands()
 {
-    HMENU sys = GetSystemMenu(hwnd_, FALSE);
-    if (!sys || configMenu_) return;
     // Every item is a command whose keys deneb_keys.ini names ([section] item=keys); the menu shows the first one.
     static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background", kColorMapSec[] = L"View/Colour map";
     std::vector<KeyCommand> cmds;
@@ -8479,6 +8533,8 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
     cmds.push_back({IDM_REMEMBER_POS, L"Config", L"Remember window posi&tion", L""});
     cmds.push_back({IDM_RESIZE_ON_NEXT, L"Config", L"Resize window to image on &Next / Previous", L""});
+    cmds.push_back({IDM_SETTINGS, L"Config", L"&Settings ...", L""});
+    cmds.push_back({IDM_RELOAD_CONFIG, L"Config", L"Rel&oad config", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
         cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
     for (uint32_t i = 0; i < kBackgroundCount; ++i)
@@ -8489,6 +8545,23 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
     for (const InstanceKey& k : kInstanceKeys)
         cmds.push_back({k.id, L"Instance", k.name, k.keys, *k.wasName ? L"Instance" : L"", k.wasName, k.was});
+    return cmds;
+}
+
+int App::ListKeys()
+{
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE) return 1;
+    std::wstring text;
+    for (const std::vector<KeyCommand>& list : {WindowKeyCommands(), BrowseKeyCommands()})
+        for (const KeyCommand& c : list) text += c.section + L'\t' + Keymap::ItemName(c.label) + L'\t' + c.defaults + L"\r\n";
+    const std::string utf8 = WideToUtf8(text);
+    DWORD wrote = 0;
+    return WriteFile(out, utf8.data(), DWORD(utf8.size()), &wrote, nullptr) && wrote == utf8.size() ? 0 : 1;
+}
+
+void App::LoadKeys()
+{
     // 1.6.2: the wheel became keys, on the items it does. A file from before (no Fine zoom in yet) gets them added to
     // those items once, whatever the items hold, so its wheel goes on as it was; after that the lines are the user's.
     if (!Keymap::Has(L"Instance", L"Fine zoom in")) {
@@ -8501,10 +8574,17 @@ void App::BuildWindowMenu()
     // C cycled the channels before it became the curve (held): Ctrl+0..4 pick them.
     Keymap::Drop(L"Instance", L"Next channel");
     Keymap::Drop(L"Instance", L"Previous channel");
-    keymap_.Load(std::move(cmds));
+    keymap_.Load(WindowKeyCommands());
     LoadBrowseKeys();
     // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
     rButtonMenu_ = _wcsnicmp(Keymap::Value(L"Mouse", L"RButton", L"ROI").c_str(), L"Menu", 4) == 0;
+}
+
+void App::BuildWindowMenu()
+{
+    HMENU sys = GetSystemMenu(hwnd_, FALSE);
+    if (!sys || configMenu_) return;
+    LoadKeys();
     auto item = [&](HMENU menu, UINT id) { AppendMenuW(menu, MF_STRING, id, keymap_.MenuText(id).c_str()); };
 
     filterMenu_ = CreatePopupMenu();
@@ -8538,6 +8618,9 @@ void App::BuildWindowMenu()
     item(configMenu_, IDM_CAMERA_COLOR);
     item(configMenu_, IDM_CONFIRM_DELETE);
     item(configMenu_, IDM_EXPLORER_BADGE);
+    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
+    item(configMenu_, IDM_SETTINGS);
+    item(configMenu_, IDM_RELOAD_CONFIG);
     fileMenu_ = CreatePopupMenu();
     item(fileMenu_, IDM_OPEN);
     item(fileMenu_, IDM_RELOAD);
@@ -8806,8 +8889,85 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_REDEVELOP) RedevelopRaw();
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
+    else if (id == IDM_SETTINGS) OpenSettings();
+    else if (id == IDM_RELOAD_CONFIG) ReloadConfig();
     else return false;
     return true;
+}
+
+void App::RefreshMenuText()
+{
+    // An item's text changed where it is (its check and grey state stay); the menu key's and a right click's menus
+    // share these submenus.
+    const HMENU menus[] = {filterMenu_, backgroundMenu_, bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, fileMenu_, viewMenu_,
+                           adjustMenu_, measureMenu_, batchMenu_, configMenu_, GetSystemMenu(hwnd_, FALSE)};
+    for (const KeyCommand& c : WindowKeyCommands()) {
+        std::wstring text = keymap_.MenuText(c.id);
+        MENUITEMINFOW mi{sizeof(mi)};
+        mi.fMask = MIIM_STRING;
+        mi.dwTypeData = text.data();
+        for (HMENU m : menus)
+            if (m && SetMenuItemInfoW(m, c.id, FALSE, &mi)) break;
+    }
+}
+
+void App::ReloadConfig()
+{
+    if (!shot_.out.empty() || !configMenu_) return;  // a shot never reads Deneb.ini
+    const Settings was = settings_;
+    Settings s;  // from the defaults: a key taken out of the file is its default again
+    s.Load();
+    settings_ = s;
+    // What Run takes from the settings, as it is now.
+    SetMaxThreads(s.maxThreads);
+    gpuload::SetBusyPercent(int(s.gpuBusyPercent));
+    view_.filter = s.filter;
+    if (s.filter != ZoomFilter::Nearest) lastSmooth_ = s.filter;
+    view_.grid = s.grid;
+    view_.values = s.values;
+    showInfo_ = s.info;
+    showStatus_ = s.statusPanel;
+    background_ = s.background;
+    wheelStep_ = s.wheelStep;
+    if (s.browseSort != uint32_t(browse_.sort)) {  // put in another order (another window's browse list): the folder too
+        SortFiles(int(std::min(s.browseSort, 2u)));
+        if (browse_.on) browse_.pos = browse_.view = index_;
+        RequestAround();
+        SyncThumbs();
+    }
+    renderer_.SetStreamBudget(uint64_t(s.vramBudgetMB) << 20);
+    loader_.SetGpuDecode(s.gpuDecode);
+    if (s.gpuDecode && !was.gpuDecode && swapReady_) WarmUpGpuDecode();
+    loader_.SetRawDevelop(s.rawDevelop);
+    loader_.SetLens(s.lensCorrection);
+    loader_.SetCameraColor(s.cameraColor);
+    // A camera RAW on screen decoded again when an option of RAWs changed, as its menu item does (the loader dropped it).
+    const bool raw = image_ && !currentPath_.empty() && IsRawFileName(currentPath_);
+    if ((s.rawDevelop && !was.rawDevelop && ShowsEmbeddedRaw()) ||
+        (raw && (s.lensCorrection != was.lensCorrection || s.cameraColor != was.cameraColor))) {
+        shown_.reset();
+        loader_.Request({CurrentSource()});
+    }
+    if (displayColorRead_) ReadDisplayColor();  // display-profile may name another file (colour management: as drawn)
+    if (!s.toolBar) toolHot_ = -1;
+    if (!TagsShown()) tagHot_ = -1;
+    LoadKeys();
+    RefreshMenuText();
+    Toast(L"Config reloaded: Deneb.ini, deneb_keys.ini", 1500);
+    Invalidate();
+}
+
+void App::OpenSettings()
+{
+    wchar_t buf[MAX_PATH * 4];
+    const std::wstring dir = DirectoryOf(std::wstring(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)))));
+    const std::wstring exe = dir + L"\\deneb_config.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        Toast(L"Settings: deneb_config.exe is not next to Deneb.exe", 2000);
+        return;
+    }
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", exe.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL)) <= 32)
+        Toast(L"Settings: deneb_config.exe could not be started", 2000);
 }
 
 void App::ShowAbout()

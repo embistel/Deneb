@@ -1,0 +1,161 @@
+// deneb_config.exe: Deneb's settings in pages (a property sheet), src/config/config.cpp. The version comes from
+// CMakeLists.txt (DENEB_VERSION_RC, DENEB_VERSION_STR), so this file needs no bump at a release.
+#include <winres.h>
+#include <commctrl.h>
+#include "config_ids.h"
+
+#ifndef DENEB_VERSION_RC
+#define DENEB_VERSION_RC 0,0,0,0
+#define DENEB_VERSION_STR "0.0.0"
+#endif
+
+1 ICON "deneb.ico"
+1 RT_MANIFEST "config.manifest"
+
+IDD_PERFORMANCE DIALOGEX 0, 0, 300, 260
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION | WS_DISABLED
+CAPTION "Performance"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    GROUPBOX "CPU", -1, 7, 7, 286, 78
+    LTEXT "Threads Deneb decodes and computes on at once:", -1, 15, 20, 270, 9
+    AUTORADIOBUTTON "&All but", IDC_THREADS_BUT, 15, 35, 44, 10, WS_GROUP | WS_TABSTOP
+    EDITTEXT IDC_THREADS_BUT_N, 62, 33, 40, 13, ES_NUMBER
+    CONTROL "", IDC_THREADS_BUT_SPIN, UPDOWN_CLASS, UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_AUTOBUDDY | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0
+    LTEXT "of the hardware threads (0: all of them)", -1, 107, 35, 180, 9
+    AUTORADIOBUTTON "E&xactly", IDC_THREADS_EXACT, 15, 52, 44, 10
+    EDITTEXT IDC_THREADS_EXACT_N, 62, 50, 40, 13, ES_NUMBER
+    CONTROL "", IDC_THREADS_EXACT_SPIN, UPDOWN_CLASS, UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_AUTOBUDDY | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0
+    LTEXT "threads", -1, 107, 52, 60, 9
+    LTEXT "", IDC_THREADS_NOTE, 15, 68, 270, 9, SS_NOPREFIX
+
+    GROUPBOX "GPU", -1, 7, 92, 286, 92
+    AUTOCHECKBOX "&GPU codec: JPEG 2000 and JPEG decoded on the GPU (NVIDIA)", IDC_GPU_DECODE, 15, 105, 270, 10, WS_GROUP | WS_TABSTOP
+    AUTOCHECKBOX "&Decode on the CPU while other programs keep the GPU at", IDC_GPU_BUSY, 27, 121, 190, 10
+    EDITTEXT IDC_GPU_BUSY_N, 219, 119, 40, 13, ES_NUMBER
+    CONTROL "", IDC_GPU_BUSY_SPIN, UPDOWN_CLASS, UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_AUTOBUDDY | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0
+    LTEXT "%", IDC_GPU_BUSY_UNIT, 262, 121, 20, 9
+    LTEXT "or more (an AI job, a game) and the CPU is less busy than the GPU. Default 70 %.", -1, 39, 134, 254, 9
+    LTEXT "&Video memory one image may keep:", -1, 15, 155, 122, 9
+    EDITTEXT IDC_VRAM_N, 139, 153, 50, 13, ES_NUMBER
+    CONTROL "", IDC_VRAM_SPIN, UPDOWN_CLASS, UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_AUTOBUDDY | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0
+    LTEXT "MB", -1, 193, 155, 20, 9
+    LTEXT "Larger images are streamed to the GPU in tiles. Default 128 MB.", -1, 15, 168, 270, 9
+
+    LTEXT "Deneb windows take the changes when they start, or with Alt+Space > Config > Reload config.", -1, 7, 234, 286, 9
+    LTEXT "", IDC_FILES, 7, 246, 286, 9, SS_PATHELLIPSIS | SS_NOPREFIX
+END
+
+IDD_UI DIALOGEX 0, 0, 300, 260
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION | WS_DISABLED
+CAPTION "UI"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Mouse", -1, 7, 7, 286, 50
+    LTEXT "Right button on the image:", -1, 15, 21, 90, 9
+    AUTORADIOBUTTON "&Selects a region (ROI)", IDC_RBUTTON_ROI, 108, 20, 92, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Opens the &menu", IDC_RBUTTON_MENU, 203, 20, 84, 10
+    LTEXT "&Wheel zoom:", -1, 15, 38, 90, 9
+    COMBOBOX IDC_WHEEL, 108, 36, 179, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP
+
+    GROUPBOX "Window", -1, 7, 62, 286, 38
+    AUTOCHECKBOX "&Remember window position: a new window opens where the last one was closed", IDC_REMEMBER_POS, 15, 74, 274, 10, WS_GROUP | WS_TABSTOP
+    AUTOCHECKBOX "Resize window to image on &Next / Previous", IDC_RESIZE_ON_NEXT, 15, 86, 274, 10
+
+    GROUPBOX "On screen", -1, 7, 105, 286, 78
+    AUTOCHECKBOX "&Adjust tool icons at the lower right", IDC_TOOL_BAR, 15, 117, 135, 10
+    AUTOCHECKBOX "&Point tags on the image", IDC_POINT_TAGS, 152, 117, 135, 10
+    AUTOCHECKBOX "S&tatus panel", IDC_STATUS_PANEL, 15, 129, 135, 10
+    AUTOCHECKBOX "&Info panel", IDC_INFO_PANEL, 152, 129, 135, 10
+    AUTOCHECKBOX "Pixel &grid (zoomed in)", IDC_GRID, 15, 141, 135, 10
+    AUTOCHECKBOX "Pixel &values (zoomed in)", IDC_VALUES, 152, 141, 135, 10
+    AUTOCHECKBOX "Debug &lines in the info panel", IDC_DEBUG_INFO, 15, 153, 135, 10
+    LTEXT "Zoom &filter:", -1, 15, 168, 40, 9
+    COMBOBOX IDC_FILTER, 58, 166, 92, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP
+    LTEXT "&Background:", -1, 156, 168, 42, 9
+    COMBOBOX IDC_BACKGROUND, 201, 166, 86, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP
+
+    GROUPBOX "Files", -1, 7, 188, 286, 42
+    AUTOCHECKBOX "Ask before &deleting (Delete moves the file to the Recycle Bin)", IDC_CONFIRM_DELETE, 15, 200, 274, 10, WS_GROUP | WS_TABSTOP
+    LTEXT "&External editor (Q):", -1, 15, 214, 66, 9
+    EDITTEXT IDC_EDITOR, 84, 212, 177, 13, ES_AUTOHSCROLL
+    PUSHBUTTON "...", IDC_EDITOR_BROWSE, 265, 212, 22, 13
+
+    LTEXT "Deneb windows take the changes when they start, or with Alt+Space > Config > Reload config.", -1, 7, 234, 286, 9
+    LTEXT "", IDC_FILES, 7, 246, 286, 9, SS_PATHELLIPSIS | SS_NOPREFIX
+END
+
+IDD_IMAGE DIALOGEX 0, 0, 300, 260
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION | WS_DISABLED
+CAPTION "Image"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    GROUPBOX "Colour", -1, 7, 7, 286, 58
+    AUTOCHECKBOX "&Colour management: images converted to the monitor's colours", IDC_COLOR_MANAGEMENT, 15, 19, 274, 10, WS_GROUP | WS_TABSTOP
+    LTEXT "&Monitor profile, in place of the one Windows gives the monitor (empty: that one):", -1, 15, 33, 274, 9
+    EDITTEXT IDC_DISPLAY_PROFILE, 15, 45, 246, 13, ES_AUTOHSCROLL
+    PUSHBUTTON "...", IDC_DISPLAY_PROFILE_BROWSE, 265, 45, 22, 13
+
+    GROUPBOX "Camera RAW", -1, 7, 70, 286, 52
+    AUTOCHECKBOX "&Develop RAW files (off: the camera's embedded picture, much faster)", IDC_RAW_DEVELOP, 15, 82, 274, 10, WS_GROUP | WS_TABSTOP
+    AUTOCHECKBOX "Camera co&lour: developed RAWs matched to the camera's own picture", IDC_CAMERA_COLOR, 15, 94, 274, 10
+    AUTOCHECKBOX "Le&ns correction: the distortion straightened as the camera does", IDC_LENS, 15, 106, 274, 10
+
+    GROUPBOX "Save", -1, 7, 127, 286, 42
+    LTEXT "JPEG / WebP &quality:", -1, 15, 141, 72, 9
+    EDITTEXT IDC_QUALITY_N, 89, 139, 40, 13, ES_NUMBER
+    CONTROL "", IDC_QUALITY_SPIN, UPDOWN_CLASS, UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_AUTOBUDDY | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0
+    LTEXT "1 .. 100, default 90", -1, 134, 141, 100, 9
+    AUTOCHECKBOX "Save as keeps a colour adjustment in the &XMP (not in the pixels)", IDC_SAVE_XMP, 15, 155, 274, 10, WS_GROUP | WS_TABSTOP
+
+    LTEXT "Deneb windows take the changes when they start, or with Alt+Space > Config > Reload config.", -1, 7, 234, 286, 9
+    LTEXT "", IDC_FILES, 7, 246, 286, 9, SS_PATHELLIPSIS | SS_NOPREFIX
+END
+
+IDD_KEYS DIALOGEX 0, 0, 300, 260
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION | WS_DISABLED
+CAPTION "Keys"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT "&Find:", -1, 7, 9, 22, 9
+    EDITTEXT IDC_FIND, 31, 7, 150, 13, ES_AUTOHSCROLL
+    PUSHBUTTON "All to defa&ults", IDC_ALL_DEFAULT, 223, 7, 70, 13
+    CONTROL "", IDC_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 24, 286, 136
+    LTEXT "", IDC_ACTION, 7, 165, 286, 9, SS_NOPREFIX | SS_ENDELLIPSIS
+    LISTBOX IDC_CHORDS, 7, 177, 100, 52, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    LTEXT "Add a key:", -1, 113, 180, 38, 9
+    CONTROL "", IDC_CAPTURE, "DenebKeyCapture", WS_TABSTOP, 152, 177, 141, 15, WS_EX_CLIENTEDGE
+    PUSHBUTTON "&Remove", IDC_REMOVE, 152, 195, 45, 13
+    PUSHBUTTON "&Clear", IDC_CLEAR, 200, 195, 45, 13
+    PUSHBUTTON "&Default", IDC_DEFAULT, 248, 195, 45, 13
+    LTEXT "", IDC_KEY_NOTE, 113, 211, 180, 20, SS_NOPREFIX
+
+    LTEXT "Deneb windows take the changes when they start, or with Alt+Space > Config > Reload config.", -1, 7, 234, 286, 9
+    LTEXT "", IDC_FILES, 7, 246, 286, 9, SS_PATHELLIPSIS | SS_NOPREFIX
+END
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION DENEB_VERSION_RC
+ PRODUCTVERSION DENEB_VERSION_RC
+ FILEFLAGSMASK 0x3fL
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Luciora"
+            VALUE "FileDescription", "Deneb settings"
+            VALUE "FileVersion", DENEB_VERSION_STR
+            VALUE "InternalName", "deneb_config"
+            VALUE "OriginalFilename", "deneb_config.exe"
+            VALUE "ProductName", "Deneb"
+            VALUE "ProductVersion", DENEB_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

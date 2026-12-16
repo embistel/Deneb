@@ -1,0 +1,68 @@
+// deneb_config.exe: the dialog pages of res/config.rc and their controls (src/config/config.cpp).
+#pragma once
+
+#define IDD_PERFORMANCE 201
+#define IDD_UI 202
+#define IDD_IMAGE 203
+#define IDD_KEYS 204
+
+// Performance
+#define IDC_THREADS_BUT 1101
+#define IDC_THREADS_BUT_N 1102
+#define IDC_THREADS_BUT_SPIN 1103
+#define IDC_THREADS_EXACT 1104
+#define IDC_THREADS_EXACT_N 1105
+#define IDC_THREADS_EXACT_SPIN 1106
+#define IDC_THREADS_NOTE 1107
+#define IDC_GPU_DECODE 1110
+#define IDC_GPU_BUSY 1111
+#define IDC_GPU_BUSY_N 1112
+#define IDC_GPU_BUSY_SPIN 1113
+#define IDC_GPU_BUSY_UNIT 1114
+#define IDC_VRAM_N 1115
+#define IDC_VRAM_SPIN 1116
+
+// UI
+#define IDC_RBUTTON_ROI 1201
+#define IDC_RBUTTON_MENU 1202
+#define IDC_WHEEL 1203
+#define IDC_REMEMBER_POS 1204
+#define IDC_RESIZE_ON_NEXT 1205
+#define IDC_TOOL_BAR 1206
+#define IDC_POINT_TAGS 1207
+#define IDC_STATUS_PANEL 1208
+#define IDC_INFO_PANEL 1209
+#define IDC_GRID 1210
+#define IDC_VALUES 1211
+#define IDC_DEBUG_INFO 1212
+#define IDC_FILTER 1213
+#define IDC_BACKGROUND 1214
+#define IDC_CONFIRM_DELETE 1215
+#define IDC_EDITOR 1216
+#define IDC_EDITOR_BROWSE 1217
+
+// Image
+#define IDC_COLOR_MANAGEMENT 1301
+#define IDC_DISPLAY_PROFILE 1302
+#define IDC_DISPLAY_PROFILE_BROWSE 1303
+#define IDC_RAW_DEVELOP 1304
+#define IDC_CAMERA_COLOR 1305
+#define IDC_LENS 1306
+#define IDC_QUALITY_N 1307
+#define IDC_QUALITY_SPIN 1308
+#define IDC_SAVE_XMP 1309
+
+// Keys
+#define IDC_FIND 1401
+#define IDC_LIST 1402
+#define IDC_ACTION 1403
+#define IDC_CHORDS 1404
+#define IDC_CAPTURE 1405
+#define IDC_REMOVE 1406
+#define IDC_CLEAR 1407
+#define IDC_DEFAULT 1408
+#define IDC_ALL_DEFAULT 1409
+#define IDC_KEY_NOTE 1410
+
+// Every page: where the files are
+#define IDC_FILES 1990

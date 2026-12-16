@@ -34,14 +34,29 @@ struct Settings {
     bool windowPosSet = false;            // windowX, windowY: that window's top-left corner (screen px), written as it closes
     int windowX = 0, windowY = 0;
     bool resizeOnNext = false;            // Next / Previous size the window to the image (Config > Resize window to image on Next / Previous)
-    uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (Deneb.ini only)
-    int32_t maxThreads = -1;              // CPU threads Deneb computes on at once (Deneb.ini only): N > 0 that many ("N"),
+    uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (not in the menu)
+    int32_t maxThreads = -1;              // CPU threads Deneb computes on at once (not in the menu): N > 0 that many ("N"),
                                           // N <= 0 every hardware thread but -N ("max", "max-N"); the default max-1
-    bool debugInfo = false;               // the info panel (I) also shows colour, bytes, range, timing, GPU, cache... (Deneb.ini only)
+    bool debugInfo = false;               // the info panel (I) also shows colour, bytes, range, timing, GPU, cache... (not in the menu)
+    // GPU decoding goes to the CPU while other programs keep the GPU at this percent or more (and the CPU is less
+    // loaded), 10..100; 0 never ("off"). gpu-busy in Deneb.ini, deneb_config's Performance page.
+    uint32_t gpuBusyPercent = 70;
+    // The folder's order, as the browse list was last put in it (Left / Right there): 0 name, 1 date (oldest first),
+    // 2 size (largest first). Next / Previous go in it too.
+    uint32_t browseSort = 0;
 
-    void Load();                          // a missing file or key keeps the default
+    void Load();                         // a missing file or key keeps the default
     void Save(const wchar_t* key) const;  // one key only: another Deneb window may have changed the others since
 };
+
+// Deneb.ini as Deneb finds it: next to Deneb.exe when it is there (portable use), otherwise %APPDATA%\Deneb\Deneb.ini.
+// deneb_config.exe, beside Deneb.exe, finds the same one.
+const std::wstring& SettingsPath();
+// A value of Deneb.ini as written there (the file may be ANSI, UTF-8 or UTF-16), and one written: the file becomes
+// UTF-16 first when it has letters the ANSI code page has not. For deneb_config's paths ([External] editor,
+// [View] display-profile).
+std::wstring IniValue(const wchar_t* section, const wchar_t* key);
+void SetIniValue(const wchar_t* section, const wchar_t* key, const std::wstring& value);
 
 // [External] editor in Deneb.ini: the program Q opens the image in, as written there (empty: none). Read from the
 // file each time, not at start-up, so an edit of it takes effect at once; the file may be ANSI, UTF-8 or UTF-16, so a

@@ -206,9 +206,9 @@ bool MoveToRecycleBin(const std::wstring& path)
 } // namespace
 
 // ---------------------------------------------------------------------------------------------- the browse list
-void App::LoadBrowseKeys()
+std::vector<KeyCommand> App::BrowseKeyCommands()
 {
-    std::vector<KeyCommand> cmds = {
+    return {
         {kBrowseOpen, L"Browse", L"Open the highlighted image", L"Enter"},
         {kBrowseBack, L"Browse", L"Back to the image the list opened on", L"Esc"},
         {kBrowseSortNext, L"Browse", L"Next sort order", L"Right"},
@@ -219,8 +219,9 @@ void App::LoadBrowseKeys()
         {kBrowseEnd, L"Browse", L"Last image", L"End"},
         {kBrowseClear, L"Browse", L"Clear colour edit (XMP)", L"R"},
     };
-    browseKeys_.Load(std::move(cmds));
 }
+
+void App::LoadBrowseKeys() { browseKeys_.Load(BrowseKeyCommands()); }
 
 bool App::BrowseKey(WPARAM vk)
 {
@@ -265,7 +266,7 @@ void App::BrowseOpen()
     browse_.held = browse_.autoConfirm = false;
     browse_.keyDown = 0;
     browse_.snapValid = false;
-    if (browse_.sort != 0) SortFiles(0);  // a list shown anew: by name
+    // (in the order it was last put in, kept in Deneb.ini: the folder's list already is)
     browse_.pos = browse_.view = index_;  // (it comes in where it is: no glide)
     browse_.vel = 0;
     browse_.frameAt = NowMs();
@@ -441,6 +442,8 @@ void App::BrowseSort(int dir)
 {
     if (!browse_.on || files_.size() < 2) return;
     SortFiles((browse_.sort + 3 + dir) % 3);
+    settings_.browseSort = uint32_t(browse_.sort);  // remembered: the next list, folder and window come in it
+    Remember(L"browse-sort");
     browse_.pos = browse_.view = index_;  // the new order comes in (the tag flashes), no glide through it
     browse_.vel = 0;
     browse_.sortAt = NowMs();

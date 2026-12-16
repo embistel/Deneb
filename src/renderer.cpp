@@ -841,7 +841,7 @@ void Renderer::EnsureMips(GpuImage& gpu, const RawBayer* raw)
     ID3D11ShaderResourceView* none = nullptr;
     context_->PSSetShaderResources(0, 1, &none);
     if (bayer) context_->PSSetShaderResources(14, 1, &none);
-    context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
+    context_->OMSetRenderTargets(1, drawRtv_ ? &drawRtv_ : rtv_.GetAddressOf(), nullptr);
     const D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
     context_->RSSetViewports(1, &vp);
     for (GpuTile& t : gpu.tiles)
@@ -1567,6 +1567,67 @@ bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, st
         const uint8_t* s = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
         uint8_t* o = rgb.data() + size_t(y) * w * 3;
         for (UINT x = 0; x < w; ++x) { o[x * 3] = s[x * 4 + 2]; o[x * 3 + 1] = s[x * 4 + 1]; o[x * 3 + 2] = s[x * 4]; }
+    }
+    context_->Unmap(staging.Get(), 0);
+    return true;
+}
+
+bool Renderer::RenderView(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
+                          const std::shared_ptr<const ColorConversion>& conv, UINT x, UINT y, UINT w, UINT h, std::vector<uint8_t>& rgb,
+                          bool& partial)
+{
+    partial = false;
+    if (!device_ || !rtv_ || !w || !h || x + w > width_ || y + h > height_) return false;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = width_;  // the window's: the view's origin and zoom place the image in it as on screen
+    td.Height = height_;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;  // the SDR swap chain's
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target, staging;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &target)) || FAILED(device_->CreateRenderTargetView(target.Get(), nullptr, &rtv)))
+        return false;
+    td.Width = w;
+    td.Height = h;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.BindFlags = 0;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &staging))) return false;
+    // For this one draw: SDR, and conv's colour table in place of the window's.
+    const OutputInfo output = output_;
+    const std::shared_ptr<const ColorConversion> windowConv = colorConv_;
+    ComPtr<ID3D11ShaderResourceView> windowSrv[std::size(colorSrv_)];
+    for (size_t i = 0; i < std::size(colorSrv_); ++i) windowSrv[i] = std::move(colorSrv_[i]);
+    const bool pending = streamPending_;
+    output_.hdr = false;
+    colorConv_.reset();
+    if (conv) SetColorConversion(conv);
+    const float clear[4] = {backSrgb_[0], backSrgb_[1], backSrgb_[2], 1};
+    drawRtv_ = rtv.Get();
+    context_->OMSetRenderTargets(1, &drawRtv_, nullptr);
+    context_->ClearRenderTargetView(rtv.Get(), clear);
+    const D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
+    context_->RSSetViewports(1, &vp);
+    DrawImage(gpu, img, view, adjust, curve);
+    partial = streamPending_;
+    drawRtv_ = nullptr;
+    context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
+    output_ = output;
+    colorConv_ = windowConv;
+    for (size_t i = 0; i < std::size(colorSrv_); ++i) colorSrv_[i] = std::move(windowSrv[i]);
+    streamPending_ = pending;
+    const D3D11_BOX box{x, y, 0, x + w, y + h, 1};
+    context_->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, target.Get(), 0, &box);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+    rgb.resize(size_t(w) * h * 3);
+    for (UINT row = 0; row < h; ++row) {
+        const uint8_t* s = static_cast<const uint8_t*>(m.pData) + size_t(row) * m.RowPitch;
+        uint8_t* o = rgb.data() + size_t(row) * w * 3;
+        for (UINT i = 0; i < w; ++i) { o[i * 3] = s[i * 4 + 2]; o[i * 3 + 1] = s[i * 4 + 1]; o[i * 3 + 2] = s[i * 4]; }
     }
     context_->Unmap(staging.Get(), 0);
     return true;

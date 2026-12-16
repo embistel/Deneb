@@ -16,5 +16,8 @@ void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bit
 // image's CICP colour and meta's ICC profile, and EXIF when meta has it, as Save writes them).
 struct SourceMeta;
 bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::string& err, const SourceMeta* meta = nullptr);
+// Puts 8-bit RGB pixels (rows top-down, 3 bytes a pixel) on the clipboard as a bitmap (CF_DIB) alone: a PNG of them
+// would hold nothing more, and encoding one takes seconds for a window of a large monitor.
+bool CopyRgbToClipboard(HWND hwnd, const uint8_t* rgb, uint32_t width, uint32_t height, std::string& err);
 
 } // namespace deneb

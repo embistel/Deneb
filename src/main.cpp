@@ -6,6 +6,7 @@
 //   Deneb.exe --explorer-badge on|off   Explorer's EXIF / point-tag badge (icon overlays: HKLM, asks for admin rights)
 //   --log                      write timings to %TEMP%\deneb.log (also DENEB_LOG=1)
 //   --vram-budget <MB>         video memory one image may keep for this run (Deneb.ini vram-budget, default 128)
+//   --list-keys                every deneb_keys.ini item and its default keys to standard output (deneb_config.exe)
 // The Microsoft Store (MSIX) build declares its file types and thumbnails in AppxManifest.xml instead, so the
 // register commands only explain that there (registry writes from a package go to its private hive).
 #include "app.h"
@@ -87,6 +88,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     }
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
+        if (a == L"--list-keys") return App::ListKeys();
         if (IsRegisterCommand(a) && IsPackaged()) {
             if (!quiet)
                 MessageBoxW(nullptr,

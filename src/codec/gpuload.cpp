@@ -27,6 +27,7 @@ constexpr DWORD kIntervalMs = 500;
 std::once_flag g_started;
 std::atomic<uint64_t> g_ownGpuUs{0};
 std::atomic<uint32_t> g_reading{0};  // 0 = none, else 0x10000 | gpu << 8 | cpu
+std::atomic<int> g_busyPercent{kBusyPercent};
 
 uint64_t Ticks(const FILETIME& f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; }
 
@@ -104,6 +105,10 @@ void Start(const char* pciBusId)
     std::string bus = pciBusId ? pciBusId : "";
     std::call_once(g_started, [&] { std::thread(Sampler, std::move(bus)).detach(); });
 }
+
+void SetBusyPercent(int percent) { g_busyPercent.store(percent > 0 ? std::clamp(percent, 1, 100) : 0, std::memory_order_relaxed); }
+
+int BusyPercent() { return g_busyPercent.load(std::memory_order_relaxed); }
 
 void AddOwnGpuMs(double ms)
 {
