@@ -542,6 +542,7 @@ void ApplyLens(LensStep& lens, Image& img)
 // The details line's note of it.
 void NoteLens(const LensStep& lens, Image& out)
 {
+    out.lensCorrected = lens.done ? 1 : 0;
     if (!lens.done) return;
     if (!out.details.empty()) out.details += ", ";
     out.details += std::string("lens corrected (") + lens.warp.source + ")";

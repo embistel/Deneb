@@ -43,8 +43,10 @@ public:
     // strip: after the icon, a bar the length of eight blocks: two to four pages a numbered block each, five to eight
     // a block each with only the current one numbered, more a tick each (as many as fit) either side of the current
     // one's numbered block, placed where it lies in the file, and the count after the bar. The current one is lit.
+    // lens: after the strip, for a developed camera RAW (Image::lensCorrected), a lens drawn dark on a lit tile when
+    // its distortion was corrected, light on a faint one when not; -1: none.
     void StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel = ShownChannel::None,
-        const StatusStrip& strip = {});
+        const StatusStrip& strip = {}, int lens = -1);
     float StatusBarHeight() const { return 26.0f * scale_; }
     // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn. A line holding only
     // kPanelRule is drawn as a thin rule across the box (a section break).
@@ -271,6 +273,7 @@ private:
     ComPtr<IDWriteTextFormat> badge_;   // the status bar's channel icon: small, bold
     float ChannelIcon(ShownChannel c, float x, float midY);  // drawn at x, centred on midY; its width
     float PageStrip(const StatusStrip& s, float x, float midY, float maxWidth);  // the same, for the pages or frames
+    float LensIcon(bool corrected, float x, float midY);  // the same, for a developed camera RAW's lens correction
     ComPtr<IDWriteInlineObject> ellipsis_;
     ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
     ComPtr<ID2D1StrokeStyle> dash_;

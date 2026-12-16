@@ -418,6 +418,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     if (!shot_.colorManagement.empty()) settings_.colorManagement = shot_.colorManagement != L"off" && shot_.colorManagement != L"0";
     if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
+    if (!shot_.rawDevelop.empty()) settings_.rawDevelop = shot_.rawDevelop != L"off" && shot_.rawDevelop != L"0";
+    if (!shot_.lens.empty()) settings_.lensCorrection = shot_.lens != L"off" && shot_.lens != L"0";
     loader_.SetRawDevelop(settings_.rawDevelop);
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     if (shot_.bayer >= -1) {
@@ -7576,7 +7578,8 @@ void App::Render()
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
-        if (showStatus_ && !sizing_) hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages());
+        if (showStatus_ && !sizing_)
+            hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages(), image_ ? image_->lensCorrected : -1);
         // The browse list up: the info panel and the colour map's bar stand aside (they come back as it closes).
         const bool infoUp = showInfo_ && !browse_.on;
         if (infoUp) RequestExif();

@@ -96,6 +96,9 @@ struct Image {
     std::string details;        // "lossless, 4 tiles", "palette (gray)", ...
     std::string decoder;        // "nvJPEG2000 (GPU)", "OpenJPH", ...
     std::string decoderWhy;     // why a JPEG 2000 the GPU could decode was decoded on the CPU (empty: it was not); debug info
+    // A camera RAW developed here: 1 its lens's distortion corrected (View > Lens correction), 0 not (the option off, or
+    // no correction in the file); -1 not one (another format, or a RAW's embedded picture). The status bar's lens icon.
+    int8_t lensCorrected = -1;
     double readMs = 0, inflateMs = 0, decodeMs = 0, uploadMs = 0;
     uint64_t fileBytes = 0;
     bool animated = false;      // more frames follow (only frame 1 is decoded here; see codec/anim.h)

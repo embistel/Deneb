@@ -272,7 +272,23 @@ float Hud::PageStrip(const StatusStrip& st, float x, float midY, float maxWidth)
     return width + 4.0f * s + tw;
 }
 
-void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel, const StatusStrip& strip)
+float Hud::LensIcon(bool corrected, float x, float midY)
+{
+    const float s = scale_, side = std::round(14.0f * s), top = std::round(midY - side * 0.5f), l = std::round(x);
+    const D2D1_COLOR_F ink = D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f);  // the status bar's text, as the page strip
+    const D2D1_RECT_F box = D2D1::RectF(l, top, l + side, top + side);
+    SetBrush(corrected ? ink : D2D1::ColorF(ink.r, ink.g, ink.b, 0.22f));  // lit or faint, as a page block
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(box, 2.5f * s, 2.5f * s), brush_.Get());
+    // A lens seen from the front: a ring and its centre.
+    const D2D1_POINT_2F c = D2D1::Point2F(l + side * 0.5f, top + side * 0.5f);
+    const float ring = side * 0.32f, stroke = std::max(1.0f, 1.4f * s), dot = side * 0.12f;
+    SetBrush(corrected ? D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f) : D2D1::ColorF(ink.r, ink.g, ink.b, 0.9f));
+    dc_->DrawEllipse(D2D1::Ellipse(c, ring, ring), brush_.Get(), stroke);
+    dc_->FillEllipse(D2D1::Ellipse(c, dot, dot), brush_.Get());
+    return side;
+}
+
+void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel, const StatusStrip& strip, int lens)
 {
     const float w = float(renderer_->Width()), h = float(renderer_->Height()), bh = StatusBarHeight();
     SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 0.78f));
@@ -286,6 +302,7 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownCh
         const float sw = PageStrip(strip, textX, h - bh * 0.5f, std::round(w / 3.0f));
         if (sw > 0) textX += sw + 9.0f * scale_;
     }
+    if (lens >= 0) textX += LensIcon(lens > 0, textX, h - bh * 0.5f) + 7.0f * scale_;
     SetBrush(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
     ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
