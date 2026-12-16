@@ -5230,13 +5230,45 @@ D2D1_RECT_F App::ToolPanelRect() const
     const D2D1_RECT_F bar = ToolBarRect();
     const float right = ToolBarShown() ? bar.left - std::round(6 * s) : bar.right;
     const bool top = IsMeasure(tool_);
+    // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons).
+    const float foot = std::round(30 * s);
     float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
     side = std::min(side, right - m - 2 * pad);
-    side = std::min(side, bar.bottom - m - title - pad);
+    side = std::min(side, bar.bottom - m - title - (top ? pad : foot));
     side = std::floor(std::max(side, 60.0f));
     if (top) return D2D1::RectF(right - side - 2 * pad, bar.top, right, bar.top + title + side + pad);
-    const float bottom = std::max(bar.bottom, m + title + side + pad);
-    return D2D1::RectF(right - side - 2 * pad, bottom - title - side - pad, right, bottom);
+    const float bottom = std::max(bar.bottom, m + title + side + foot);
+    return D2D1::RectF(right - side - 2 * pad, bottom - title - side - foot, right, bottom);
+}
+
+// The foot's buttons sit on the square's bottom border (no gap), the reset icon at the left end, the R G B buttons,
+// joined in a row, after it.
+D2D1_RECT_F App::PanelResetRect() const
+{
+    const RECT sq = ToolControlRect();
+    const float h = std::round(24 * DpiScale());
+    return D2D1::RectF(float(sq.left), float(sq.bottom), float(sq.left) + h, float(sq.bottom) + h);
+}
+
+D2D1_RECT_F App::PanelChannelRect(int c) const
+{
+    const float s = DpiScale(), h = std::round(24 * s), w = std::round(32 * s);
+    const D2D1_RECT_F reset = PanelResetRect();
+    const float left = reset.right + std::round(8 * s) + float(c) * (w - 1.0f);  // one pixel shared between two
+    return D2D1::RectF(left, reset.top, left + w, reset.top + h);
+}
+
+int App::PanelButtonAt(int x, int y) const
+{
+    if (!ToolsShown() || int(tool_) < 1 || int(tool_) > int(kToolCount) || !image_) return -1;
+    if ((tool_ == Tool::Rgb || tool_ == Tool::Hue) && image_->srcChannels < 3) return -1;  // not usable (ToolUsable)
+    if (tool_ == Tool::Curve && view_.channelMode == 4) return -1;
+    const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
+    if (in(PanelResetRect())) return 3;
+    if (tool_ == Tool::Curve && image_ && image_->srcChannels >= 3)
+        for (int c = 0; c < 3; ++c)
+            if (in(PanelChannelRect(c))) return c;
+    return -1;
 }
 
 RECT App::ToolControlRect() const
@@ -5276,6 +5308,7 @@ void App::SetTool(Tool t)
     if (measureDrag_) MeasureRelease();
     tool_ = t;
     curveHot_ = curveDrag_ = -1;
+    panelHot_ = -1;
     if (LogEnabled() && t != Tool::None && ToolsShown()) {
         const RECT sq = ToolControlRect();
         Log("tool %d open: control %ld,%ld %ldx%ld, wheel radius %.1f", int(t), sq.left, sq.top, sq.right - sq.left, sq.bottom - sq.top,
@@ -5532,6 +5565,60 @@ void App::SetToolValue(double x, double y, bool lock)
     Invalidate();
 }
 
+// The values of tool t back to 0 (the curves are not Adjust values: ResetTool clears them).
+void App::ClearToolValues(Tool t, Adjust& a)
+{
+    switch (t) {
+    case Tool::Tone: a.brightness = a.contrast = 0; break;
+    case Tool::Exposure: a.exposure = a.gamma = 0; break;
+    case Tool::Light: a.highlights = a.shadows = 0; break;
+    case Tool::Rgb: a.red = a.green = a.blue = 0; break;
+    case Tool::Hue: a.hue = a.saturation = 0; break;
+    default: break;
+    }
+}
+
+// The reset icon: everything the open tool adjusts (of the image, or of the selected region) back to 0; the curves'
+// every curve (the channels' too, not only the picked ones). One undo step.
+void App::ResetTool()
+{
+    if (!BeginToolEdit()) return;
+    if (FileAdjust* fa = AdjustOf(ShownPath())) {
+        Adjust a = adjustStart_;
+        ClearToolValues(tool_, a);
+        if (adjustIndex_ < 0) fa->set.base = a;
+        else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
+        if (tool_ == Tool::Curve)
+            if (Curve* curves = TargetCurves())
+                for (uint32_t c = 0; c < kCurveCount; ++c) curves[c].points.clear();
+    }
+    ToolRelease(false);
+}
+
+bool App::PanelPress(int x, int y, bool right)
+{
+    const int b = PanelButtonAt(x, y);
+    if (b < 0) return false;
+    if (b == 3) {
+        ResetTool();
+        return true;
+    }
+    if (right) return true;
+    if (view_.channelMode >= 1 && view_.channelMode <= 3) {
+        Toast(L"One channel is shown alone: the buttons pick channels in the colour view (Ctrl+`)", 2200);
+        return true;
+    }
+    const uint32_t picked = curveMask_ ^ (1u << b);
+    if (picked == 0) {
+        Toast(L"At least one channel stays picked", 1400);
+        return true;
+    }
+    curveMask_ = picked;
+    curveHot_ = -1;
+    Invalidate();
+    return true;
+}
+
 bool App::ToolPress(int x, int y, bool right, bool shift)
 {
     if (!InToolPanel(x, y)) return false;
@@ -5540,6 +5627,7 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
         if (const int t = TagRowAt(x, y); t >= 0) JumpToTag(t);
         return true;
     }
+    if (PanelPress(x, y, right)) return true;
     if (!ToolUsable(tool_, true)) return true;
     const RECT sq = ToolControlRect();
     const bool inSquare = x >= sq.left && x < sq.right && y >= sq.top && y < sq.bottom;
@@ -5562,14 +5650,7 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
     if (!BeginToolEdit()) return true;
     if (right) {  // right-click: the tool's values back to 0
         Adjust a = adjustStart_;
-        switch (tool_) {
-        case Tool::Tone: a.brightness = a.contrast = 0; break;
-        case Tool::Exposure: a.exposure = a.gamma = 0; break;
-        case Tool::Light: a.highlights = a.shadows = 0; break;
-        case Tool::Rgb: a.red = a.green = a.blue = 0; break;
-        case Tool::Hue: a.hue = a.saturation = 0; break;
-        default: break;
-        }
+        ClearToolValues(tool_, a);
         if (FileAdjust* fa = AdjustOf(ShownPath())) {
             if (adjustIndex_ < 0) fa->set.base = a;
             else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
@@ -5638,9 +5719,23 @@ void App::ToolRelease(bool cancel)
     Invalidate();
 }
 
-uint32_t App::CurveChannel() const
+uint32_t App::CurveMask() const
 {
-    return image_ && image_->srcChannels >= 3 && view_.channelMode >= 1 && view_.channelMode <= 3 ? view_.channelMode : uint32_t(kCurveMaster);
+    if (!image_ || image_->srcChannels < 3) return 7;
+    if (view_.channelMode >= 1 && view_.channelMode <= 3) return 1u << (view_.channelMode - 1);
+    return (curveMask_ & 7u) ? (curveMask_ & 7u) : 7u;
+}
+
+int App::CurvesOf(Curve* all, uint32_t mask, Curve* out[3]) const
+{
+    if (mask == 7) {
+        out[0] = &all[kCurveMaster];
+        return 1;
+    }
+    int n = 0;
+    for (uint32_t c = 0; c < 3; ++c)
+        if (mask >> c & 1u) out[n++] = &all[kCurveRed + c];
+    return n;
 }
 
 // The histogram under the curve: of the selection (what a press adjusts), else of the whole image; made again only
@@ -5738,105 +5833,165 @@ bool App::CurveAt(int x, int y, float& u, float& v) const
     return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
 }
 
-int App::CurvePointAt(int x, int y) const
-{
-    const Curve& c = ShownCurves()[CurveChannel()];
-    const RECT sq = ToolControlRect();
-    static const CurvePoint kEnds[2] = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
-    const CurvePoint* pts = c.points.empty() ? kEnds : c.points.data();
-    const size_t n = c.points.empty() ? 2 : c.points.size();
-    const float span = float(std::max(1L, sq.right - sq.left - 1));
-    const float reach = 8.0f * DpiScale();
-    int best = -1;
-    float bestD = reach * reach;
-    for (size_t i = 0; i < n; ++i) {
-        const float dx = sq.left + pts[i].x * span - float(x), dy = sq.bottom - 1 - pts[i].y * span - float(y);
-        if (dx * dx + dy * dy <= bestD) {
-            bestD = dx * dx + dy * dy;
-            best = int(i);
-        }
-    }
-    return best;
-}
-
-Curve* App::EditedCurve()
-{
-    Curve* curves = TargetCurves();
-    return curves ? &curves[CurveChannel()] : nullptr;
-}
-
+// Two points of different curves count as one place (a marker in the mix of their colours, one grab) when they are
+// within this of each other (curve units: about a pixel of the square).
+constexpr float kSamePlace = 0.004f;
 // Points keep at least this far apart in x (curve units): about four pixels of the square at its usual size.
 constexpr float kCurveGap = 1.0f / 128;
 
-void App::CurvePress(int x, int y, bool right)
+// The nearest point of the curves being edited (the master's, or the picked channels') within reach of (x, y).
+bool App::CurveHit(int x, int y, float& px, float& py) const
 {
-    Curve* c = EditedCurve();
-    if (!c) return;
-    float u, v;
-    const bool inside = CurveAt(x, y, u, v);
-    int hit = CurvePointAt(x, y);
-    if (right) {  // a point goes; an end goes back to its corner
-        if (hit < 0 || c->points.empty()) return;
-        const size_t last = c->points.size() - 1;
-        if (hit == 0) c->points[0] = CurvePoint{0, 0};
-        else if (size_t(hit) == last) c->points[last] = CurvePoint{1, 1};
-        else c->points.erase(c->points.begin() + hit);
-        if (c->IsIdentity()) c->points.clear();
-        curveDrag_ = -1;
-        curveHot_ = CurvePointAt(x, y);
-        Invalidate();
-        return;
-    }
-    if (hit < 0 && !inside) return;
-    std::vector<CurvePoint>& pts = c->points;
-    if (pts.empty()) pts = {CurvePoint{0, 0}, CurvePoint{1, 1}};
-    u = std::clamp(u, 0.0f, 1.0f);
-    v = std::clamp(v, 0.0f, 1.0f);
-    if (hit >= 0) {  // taken where it was grabbed: it does not jump to the cursor
-        curveGrabU_ = pts[size_t(hit)].x - u;
-        curveGrabV_ = pts[size_t(hit)].y - v;
-    } else {
-        // Beyond an end, that end comes to the cursor; between two points a new one, unless one is as good as
-        // there already (that one comes).
-        curveGrabU_ = curveGrabV_ = 0;
-        if (u <= pts.front().x + kCurveGap) {
-            hit = 0;
-        } else if (u >= pts.back().x - kCurveGap) {
-            hit = int(pts.size() - 1);
-        } else {
-            size_t k = 1;
-            while (pts[k].x < u) ++k;  // pts[k - 1].x < u <= pts[k].x
-            if (u - pts[k - 1].x < kCurveGap) hit = int(k - 1);
-            else if (pts[k].x - u < kCurveGap) hit = int(k);
-            else if (pts.size() >= kMaxCurvePoints) {
-                Toast(L"Up to 16 points on a curve (right-click takes one away)", 1800);
-                return;
-            } else {
-                pts.insert(pts.begin() + ptrdiff_t(k), CurvePoint{u, v});
-                hit = int(k);
+    Curve* edited[3];
+    const int n = CurvesOf(const_cast<Curve*>(ShownCurves()), CurveMask(), edited);
+    const RECT sq = ToolControlRect();
+    static const CurvePoint kEnds[2] = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
+    const float span = float(std::max(1L, sq.right - sq.left - 1));
+    const float reach = 8.0f * DpiScale();
+    bool found = false;
+    float bestD = reach * reach;
+    for (int k = 0; k < n; ++k) {
+        const Curve& c = *edited[k];
+        const CurvePoint* pts = c.points.empty() ? kEnds : c.points.data();
+        const size_t count = c.points.empty() ? 2 : c.points.size();
+        for (size_t i = 0; i < count; ++i) {
+            const float dx = sq.left + pts[i].x * span - float(x), dy = sq.bottom - 1 - pts[i].y * span - float(y);
+            if (dx * dx + dy * dy <= bestD) {
+                bestD = dx * dx + dy * dy;
+                px = pts[i].x;
+                py = pts[i].y;
+                found = true;
             }
         }
     }
-    curveDrag_ = hit;
+    return found;
+}
+
+int App::CurvePointAt(int x, int y) const
+{
+    float px, py;
+    return CurveHit(x, y, px, py) ? 0 : -1;
+}
+
+void App::UpdateCurveHot(int x, int y)
+{
+    float px, py;
+    if (CurveHit(x, y, px, py)) {
+        curveHot_ = 0;
+        curveHotX_ = px;
+        curveHotY_ = py;
+    } else {
+        curveHot_ = -1;
+        curveHotX_ = curveHotY_ = -1;
+    }
+}
+
+void App::CurvePress(int x, int y, bool right)
+{
+    Curve* all = TargetCurves();
+    if (!all) return;
+    Curve* edited[3];
+    const int n = CurvesOf(all, CurveMask(), edited);
+    float u, v;
+    const bool inside = CurveAt(x, y, u, v);
+    float hx = 0, hy = 0;
+    const bool hit = CurveHit(x, y, hx, hy);
+    const auto there = [&](const CurvePoint& p) { return std::fabs(p.x - hx) <= kSamePlace && std::fabs(p.y - hy) <= kSamePlace; };
+    std::fill(std::begin(curveDragAt_), std::end(curveDragAt_), -1);
+    curveDrag_ = -1;
+    if (right) {  // a point goes (of every picked channel that has one there); an end goes back to its corner
+        if (!hit) return;
+        for (int k = 0; k < n; ++k) {
+            Curve& c = *edited[k];
+            const auto at = std::find_if(c.points.begin(), c.points.end(), there);
+            if (at == c.points.end()) continue;
+            const size_t i = size_t(at - c.points.begin()), last = c.points.size() - 1;
+            if (i == 0) c.points[0] = CurvePoint{0, 0};
+            else if (i == last) c.points[last] = CurvePoint{1, 1};
+            else c.points.erase(at);
+            if (c.IsIdentity()) c.points.clear();
+        }
+        UpdateCurveHot(x, y);
+        Invalidate();
+        return;
+    }
+    if (!hit && !inside) return;
+    u = std::clamp(u, 0.0f, 1.0f);
+    v = std::clamp(v, 0.0f, 1.0f);
+    // On a point: every picked channel with a point there takes it (a channel with none stays out of it). Elsewhere
+    // each picked channel gets a point there, or its nearest one comes.
+    curveGrabU_ = hit ? hx - u : 0.0f;
+    curveGrabV_ = hit ? hy - v : 0.0f;
+    bool any = false, full = false;
+    for (int k = 0; k < n; ++k) {
+        Curve& c = *edited[k];
+        std::vector<CurvePoint> pts = c.points;
+        if (pts.empty()) pts = {CurvePoint{0, 0}, CurvePoint{1, 1}};
+        int at = -1;
+        if (hit) {
+            const auto found = std::find_if(pts.begin(), pts.end(), there);
+            if (found != pts.end()) at = int(found - pts.begin());
+        } else if (u <= pts.front().x + kCurveGap) {  // beyond an end, that end comes to the cursor
+            at = 0;
+        } else if (u >= pts.back().x - kCurveGap) {
+            at = int(pts.size() - 1);
+        } else {  // between two points a new one, unless one is as good as there already (that one comes)
+            size_t j = 1;
+            while (pts[j].x < u) ++j;  // pts[j - 1].x < u <= pts[j].x
+            if (u - pts[j - 1].x < kCurveGap) at = int(j - 1);
+            else if (pts[j].x - u < kCurveGap) at = int(j);
+            else if (pts.size() >= kMaxCurvePoints) full = true;
+            else {
+                pts.insert(pts.begin() + ptrdiff_t(j), CurvePoint{u, v});
+                at = int(j);
+            }
+        }
+        if (at < 0) continue;
+        c.points = std::move(pts);
+        curveDragAt_[k] = at;
+        any = true;
+    }
+    if (full && !any) Toast(L"Up to 16 points on a curve (right-click takes one away)", 1800);
+    if (!any) return;
+    curveDrag_ = 0;
     CurveMove(x, y);
 }
 
 void App::CurveMove(int x, int y)
 {
-    Curve* c = EditedCurve();
-    if (!c) return;
-    if (curveDrag_ < 0 || size_t(curveDrag_) >= c->points.size()) {
-        curveHot_ = CurvePointAt(x, y);
+    Curve* all = TargetCurves();
+    if (!all) return;
+    if (curveDrag_ < 0) {
+        UpdateCurveHot(x, y);
         Invalidate();  // the value under the cursor follows it
         return;
     }
+    Curve* edited[3];
+    const int n = CurvesOf(all, CurveMask(), edited);
     float u, v;
     CurveAt(x, y, u, v);
-    std::vector<CurvePoint>& pts = c->points;
-    const size_t i = size_t(curveDrag_), last = pts.size() - 1;
-    const float lo = i == 0 ? 0.0f : pts[i - 1].x + kCurveGap, hi = i == last ? 1.0f : pts[i + 1].x - kCurveGap;
-    pts[i] = CurvePoint{std::clamp(u + curveGrabU_, lo, std::max(lo, hi)), std::clamp(v + curveGrabV_, 0.0f, 1.0f)};
-    curveHot_ = curveDrag_;
+    // The channels dragged together keep together: the room between neighbours is the narrowest of theirs.
+    float lo = 0.0f, hi = 1.0f;
+    bool any = false;
+    for (int k = 0; k < n; ++k) {
+        const std::vector<CurvePoint>& pts = edited[k]->points;
+        const int at = curveDragAt_[k];
+        if (at < 0 || size_t(at) >= pts.size()) continue;
+        const size_t i = size_t(at), last = pts.size() - 1;
+        if (i > 0) lo = std::max(lo, pts[i - 1].x + kCurveGap);
+        if (i < last) hi = std::min(hi, pts[i + 1].x - kCurveGap);
+        any = true;
+    }
+    if (!any) return;
+    const CurvePoint now{std::clamp(u + curveGrabU_, lo, std::max(lo, hi)), std::clamp(v + curveGrabV_, 0.0f, 1.0f)};
+    for (int k = 0; k < n; ++k) {
+        std::vector<CurvePoint>& pts = edited[k]->points;
+        const int at = curveDragAt_[k];
+        if (at >= 0 && size_t(at) < pts.size()) pts[size_t(at)] = now;
+    }
+    curveHot_ = 0;
+    curveHotX_ = now.x;
+    curveHotY_ = now.y;
     Invalidate();
 }
 
@@ -5844,19 +5999,27 @@ void App::DrawCurveOverlay(const RECT& square)
 {
     const Curve* curves = ShownCurves();
     const bool rgb = image_->srcChannels >= 3;
-    const uint32_t channel = CurveChannel();
-    const Curve& curve = curves[channel];
+    const uint32_t mask = CurveMask();
+    const bool pinned = rgb && view_.channelMode >= 1 && view_.channelMode <= 3;  // one channel shown alone
+    Curve* edited[3];
+    CurvesOf(const_cast<Curve*>(curves), mask, edited);
+    const Curve& curve = *edited[0];  // the first curve being edited: the one the value shows
     Hud::CurveView cv;
     cv.bins = curveBins_;
-    cv.planes = !rgb ? 1u : channel == kCurveMaster ? 7u : 1u << (channel - 1);
-    cv.curve = &curve;
+    cv.planes = !rgb ? 1u : pinned ? mask : 7u;
+    cv.mask = mask;
+    cv.sub = rgb && mask != 7;
+    cv.hover = panelHot_ >= 0 && panelHot_ < 3 ? 1u << panelHot_ : 0u;
+    cv.curve = pinned ? nullptr : &curves[kCurveMaster];
+    if (rgb)
+        for (uint32_t c = 0; c < 3; ++c)
+            if (!pinned || (mask >> c & 1u)) cv.channels[c] = &curves[kCurveRed + c];
     // The composite view over channel curves (auto colour leaves its colour part there): the master works on what
     // they give, so the histogram is of that, each bin spread over the codes its range goes to.
     uint32_t through[768];
-    if (rgb && channel == kCurveMaster) {
+    if (rgb && mask == 7) {
         bool any = false;
         for (uint32_t c = 0; c < 3; ++c) {
-            cv.channels[c] = &curves[kCurveRed + c];
             const Curve& k = curves[kCurveRed + c];
             const uint32_t* in = curveBins_ + c * 256;
             uint32_t* out = through + c * 256;
@@ -5878,14 +6041,13 @@ void App::DrawCurveOverlay(const RECT& square)
         }
         if (any) cv.bins = through;
     }
-    static const float kInk[kCurveCount][3] = {{1, 1, 1}, {1, 0.45f, 0.45f}, {0.45f, 1, 0.45f}, {0.55f, 0.7f, 1}};
-    std::copy(kInk[channel], kInk[channel] + 3, cv.rgb);
-    cv.hot = curveHot_;
+    cv.hotX = curveHot_ >= 0 ? curveHotX_ : -1.0f;
+    cv.hotY = curveHot_ >= 0 ? curveHotY_ : -1.0f;
     // In -> out in the image's own units: of the point under the cursor (or dragged), else of the cursor's column.
     double in = -1, out = 0;
-    if (curveHot_ >= 0 && size_t(curveHot_) < curve.points.size()) {
-        in = curve.points[size_t(curveHot_)].x;
-        out = curve.points[size_t(curveHot_)].y;
+    if (curveHot_ >= 0) {
+        in = curveHotX_;
+        out = curveHotY_;
     } else if (float u, v; CurveAt(mouse_.x, mouse_.y, u, v)) {
         in = u;
         out = curve.At(u);
@@ -5947,9 +6109,18 @@ void App::DrawToolPanel()
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Exposure \u00B7 Gamma", L"Highlights \u00B7 Shadows",
                                                       L"RGB balance",
                                                       L"Hue \u00B7 Saturation", L"Curves"};
-    static const wchar_t* const kChannel[kCurveCount] = {L"RGB", L"Red", L"Green", L"Blue"};
     std::wstring title = kTitle[int(tool_) - 1];
-    if (tool_ == Tool::Curve && image_->srcChannels >= 3) title += L" \u00B7 " + std::wstring(kChannel[CurveChannel()]);
+    if (tool_ == Tool::Curve && image_->srcChannels >= 3) {
+        static const wchar_t* const kChannel[3] = {L"Red", L"Green", L"Blue"};
+        const uint32_t mask = CurveMask();
+        if (mask == 7) {
+            title += L" \u00B7 RGB";
+        } else {
+            title += L" \u00B7 ";
+            for (uint32_t c = 0, n = 0; c < 3; ++c)
+                if (mask >> c & 1u) title += (n++ ? L" + " : L"") + std::wstring(kChannel[c]);
+        }
+    }
     if (hasRoi_) title += L" \u00B7 ROI";
     const bool usable = ToolUsable(tool_, false);  // a gray image under J or U: the panel, dimmed
     hud_.ToolPanel(ToolPanelRect(), title);
@@ -5966,6 +6137,25 @@ void App::DrawToolPanel()
     case Tool::Hue: hud_.HueCircle(sq, a.hue, a.saturation, float(hx), float(hy)); break;
     case Tool::Curve: DrawCurveOverlay(sq); break;
     default: break;
+    }
+    {  // the foot: the reset icon and, for the curves, the R G B buttons
+        Hud::PanelFootView f;
+        f.reset = PanelResetRect();
+        f.resetHot = panelHot_ == 3;
+        switch (tool_) {
+        case Tool::Tone: f.resetActive = a.HasTone(); break;
+        case Tool::Exposure: f.resetActive = a.HasExposure(); break;
+        case Tool::Light: f.resetActive = a.HasLight(); break;
+        case Tool::Rgb: f.resetActive = a.red != 0 || a.green != 0 || a.blue != 0; break;
+        case Tool::Hue: f.resetActive = a.hue != 0 || a.saturation != 0; break;
+        case Tool::Curve: f.resetActive = HasCurves(ShownCurves()); break;
+        default: break;
+        }
+        f.channels = tool_ == Tool::Curve && image_->srcChannels >= 3;
+        for (int c = 0; c < 3; ++c) f.cell[c] = PanelChannelRect(c);
+        f.mask = CurveMask();
+        f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : -1;
+        hud_.PanelFoot(f);
     }
     hud_.SetDim(1.0f);
 }
@@ -7036,6 +7226,19 @@ bool App::TakeShot()
         };
         if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = Tool(t + 1);
         toolHot_ = tool(shot_.toolHover);
+        if (!shot_.curveMask.empty()) {
+            curveMask_ = 0;
+            static const wchar_t kRgb[] = L"rgb";
+            for (const wchar_t ch : shot_.curveMask) {
+                const wchar_t* at = wcschr(kRgb, towlower(ch));
+                if (at && *at) curveMask_ |= 1u << (at - kRgb);
+            }
+            if (!curveMask_) curveMask_ = 7;
+        }
+        if (!shot_.panelHover.empty()) {
+            const std::wstring& h = shot_.panelHover;
+            panelHot_ = h == L"reset" ? 3 : h == L"r" ? 0 : h == L"g" ? 1 : h == L"b" ? 2 : -1;
+        }
         if (shot_.profile[0] >= 0 && IsProfile(tool_)) {  // --profile C,H: the line L or K would put there
             ProfileLine& line = lines_[tool_ == Tool::ProfileV ? 1 : 0];
             line.set = true;
@@ -8003,7 +8206,7 @@ void App::BuildWindowMenu()
     for (uint32_t i = 0; i < kToolCount; ++i) cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i]});
     // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
-    cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear adjustments", L"^R", L"Instance", L"Clear adjustments"});
+    cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
     cmds.push_back({IDM_QUICK_COLOR, L"Adjust", L"&Quick colour apply", L"E"});
     cmds.push_back({IDM_CLEAR_XMP_COLOR, L"Adjust", L"Clear colour &edit in the XMP", L""});
     cmds.push_back({IDM_TOOL_BAR, L"Adjust", L"&View adjust tools", L""});
@@ -8695,7 +8898,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0) {
             toolHot_ = ToolIconAt(x, y);
             tagHot_ = toolHot_ < 0 ? TagAt(x, y) : -1;
-            curveHot_ = tool_ == Tool::Curve && InToolPanel(x, y) ? CurvePointAt(x, y) : -1;
+            panelHot_ = InToolPanel(x, y) ? PanelButtonAt(x, y) : -1;
+            if (tool_ == Tool::Curve && panelHot_ < 0 && InToolPanel(x, y)) UpdateCurveHot(x, y);
+            else curveHot_ = -1;
         }
         // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
         // delivered anyway, and at a gaming mouse's poll rate this call per move is the handler's expensive part.
@@ -8710,6 +8915,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;
         mouse_ = POINT{-1, -1};
         toolHot_ = -1;
+        panelHot_ = -1;
         browse_.hotRow = -1;
         if (tagDrag_ < 0) tagHot_ = -1;
         if (!toolDrag_) curveHot_ = -1;
@@ -8828,7 +9034,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 const RECT sq = ToolControlRect();
                 const bool inSquare = p.x >= sq.left && p.x < sq.right && p.y >= sq.top && p.y < sq.bottom;
                 LPCWSTR c = IDC_ARROW;
-                if (tool_ == Tool::Curve) c = curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : inSquare ? IDC_CROSS : IDC_ARROW;
+                if (!toolDrag_ && PanelButtonAt(p.x, p.y) >= 0) c = IDC_HAND;
+                else if (tool_ == Tool::Curve) c = curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : inSquare ? IDC_CROSS : IDC_ARROW;
                 else if (toolDrag_ || inSquare) c = IDC_CROSS;
                 SetCursor(LoadCursorW(nullptr, c));
                 return TRUE;

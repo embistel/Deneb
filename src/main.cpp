@@ -248,6 +248,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--curve-g") { shot.curves[2] = next(); continue; }
         if (a == L"--curve-b") { shot.curves[3] = next(); continue; }
         if (a == L"--tool") { shot.tool = next(); continue; }
+        if (a == L"--curve-mask") { shot.curveMask = next(); continue; }
+        if (a == L"--panel-hover") { shot.panelHover = next(); continue; }
         if (a == L"--tool-hover") { shot.toolHover = next(); continue; }
         if (a == L"--tool-bar") { shot.noToolBar = next() == L"off"; continue; }
         if (a == L"--point-tags") { shot.noTags = next() == L"off"; continue; }

@@ -126,8 +126,26 @@ public:
         float rgb[3] = {1, 1, 1};
         int hot = -1;
         std::wstring title, value;
+        // The channels picked under the square (bit 0 R, 1 G, 2 B). sub: the picked channels' own curves are edited
+        // (their points, a colour mixed of their channels'); not sub: the master curve (all three). The channels
+        // not picked are drawn pale, the picked ones strong; hover: the one the cursor is over at the buttons
+        // (bit mask, 0 none) is drawn lit, its histogram filled.
+        uint32_t mask = 7, hover = 0;
+        bool sub = false;
+        float hotX = -1, hotY = -1;  // the point under the cursor or dragged (curve units), x < 0: none
     };
     void CurveOverlay(const RECT& square, const CurveView& v);
+    // The foot of an adjust tool's panel, just under its square: at the left the reset icon (every value of the tool
+    // back to 0), and for the curves the R G B buttons joined in a row after it (on: picked).
+    struct PanelFootView {
+        D2D1_RECT_F reset{};
+        bool resetHot = false, resetActive = false;  // active: there is something to reset
+        bool channels = false;
+        D2D1_RECT_F cell[3]{};
+        uint32_t mask = 7;
+        int hot = -1;  // the cell under the cursor
+    };
+    void PanelFoot(const PanelFootView& v);
     // L, K: the profile's graph in its band (straight on the image, as the adjust UI), the line it is of on the image,
     // and the title and statistics beside the graph, on the side toward the window's middle.
     struct ProfileView {

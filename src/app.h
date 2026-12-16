@@ -57,6 +57,8 @@ struct ShotOptions {
     std::vector<std::wstring> roiCurves;   // --roi-curve x0,y0,x1,y1:m|r|g|b:x,y;... (any number; the rectangle of an
                                            // earlier --roi-adjust / --roi-curve: of that region)
     std::wstring tool;                     // --tool b|h|j|u|c|l|k|n: that panel open (and the icon bar) in the shot
+    std::wstring curveMask;                // --curve-mask r|g|b|rg|..: the channels the curve panel's R G B buttons pick
+    std::wstring panelHover;               // --panel-hover r|g|b|reset: the cursor on that button of the panel's foot
     std::wstring toolHover;                // --tool-hover b|h|j|u|c|l|k|n: the cursor on that icon (its label shows)
     int profile[2] = {-1, 0};              // --profile C[,H]: with --tool l / k, the line through shown row (column) C, H either side
     int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
@@ -375,14 +377,27 @@ private:
     // Curves (C): the histogram under the curve; a left drag adds a point (or takes the one under the cursor) and
     // moves it, a right-click takes a point away (an end goes back to its corner). The master curve in the
     // composite view, a channel's own when that channel is shown alone.
-    uint32_t CurveChannel() const;
+    // The channels the curve panel edits (bit 0 R, 1 G, 2 B): all three (the master curve) unless the R G B buttons
+    // under the square pick fewer, or one channel is shown alone (that one). A gray image: all (its master).
+    uint32_t CurveMask() const;
+    // The curves of the target a mask edits (the master, or those of the picked channels); n of them.
+    int CurvesOf(Curve* all, uint32_t mask, Curve* out[3]) const;
     void UpdateCurveHistogram();          // curveBins_ of what the curve panel adjusts, when that changed
     Curve* TargetCurves();                // the curves a drag edits (kCurveCount): the region's or the image's
     bool CurveAt(int x, int y, float& u, float& v) const;  // client px -> curve units (0..1 inside the square)
     int CurvePointAt(int x, int y) const;  // the point under (x, y), -1 none
+    bool CurveHit(int x, int y, float& px, float& py) const;  // ... its place (curve units): of the nearest point of the edited curves
+    void UpdateCurveHot(int x, int y);
     void CurvePress(int x, int y, bool right);
     void CurveMove(int x, int y);
-    Curve* EditedCurve();
+    // The foot of an adjust tool's panel, just under its square: the reset icon at the left (every value of the tool
+    // back to 0) and, for the curves, the R G B buttons next to it. PanelButtonAt: 0..2 a channel, 3 the reset, -1 none.
+    D2D1_RECT_F PanelResetRect() const;
+    D2D1_RECT_F PanelChannelRect(int c) const;
+    int PanelButtonAt(int x, int y) const;
+    bool PanelPress(int x, int y, bool right);  // true: it was on a button
+    static void ClearToolValues(Tool t, Adjust& a);  // the tool's Adjust values back to 0
+    void ResetTool();                     // the open tool's values back to 0, one undo step
     void DrawToolBar();
     void DrawToolPanel();
     void DrawCurveOverlay(const RECT& square);
@@ -814,7 +829,11 @@ private:
     D2D1_RECT_F TagRowRect(int row) const;        // a row of the panel's list (row 0: the first shown)
     int TagRowFirst() const;                      // the tag of the first row (the selected one stays in view)
     int TagRowAt(int x, int y) const;             // the tag of the row under (x, y), -1 none
-    int curveHot_ = -1;             // point under the cursor
+    int curveHot_ = -1;             // a point is under the cursor (0), -1 none
+    float curveHotX_ = -1, curveHotY_ = -1;  // ... where it is (curve units)
+    int curveDragAt_[kCurveCount] = {-1, -1, -1, -1};  // the point of each curve being dragged (the picked channels', or the master's)
+    uint32_t curveMask_ = 7;        // the channels the R G B buttons pick (bit 0 R, 1 G, 2 B); all by default
+    int panelHot_ = -1;             // the button of the panel's foot under the cursor (PanelButtonAt)
     float curveGrabU_ = 0, curveGrabV_ = 0;  // the dragged point's offset from the cursor (curve units)
     Curve curveStart_[kCurveCount];  // the target's curves when the press began
     uint32_t curveBins_[768] = {};  // histogram under the curve: gray or R, G, B
