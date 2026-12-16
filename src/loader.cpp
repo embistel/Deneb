@@ -235,8 +235,8 @@ bool LensMatters(const ImagePtr& img)
         if (img->decoder.find(not_) != std::string::npos) return false;
     return true;
 }
-// Images the camera colour option changes: camera RAWs developed on the GPU (the X-Trans and CPU develops keep LibRaw's).
-bool ColorMatters(const ImagePtr& img) { return img && img->decoder == "LibRaw (GPU Bayer)"; }
+// Images the camera colour option changes: camera RAWs developed on the GPU (those LibRaw develops keep its colour).
+bool ColorMatters(const ImagePtr& img) { return img && (img->decoder == "LibRaw (GPU Bayer)" || img->decoder == "LibRaw (GPU X-Trans)"); }
 // A camera RAW shown as the camera's embedded picture (Config > Develop RAW off): decoded again once it is to be
 // developed. A developed one is kept when the option goes off.
 bool EmbeddedRaw(const ImagePtr& img) { return img && img->decoder == "LibRaw (embedded picture)"; }

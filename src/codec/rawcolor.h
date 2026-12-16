@@ -1,7 +1,8 @@
 // A developed camera RAW's colour made to match the camera's own picture (its embedded JPEG): a 3x3 matrix on the
 // linear values and one tone curve, fitted per picture on small areas of the two (raw.cpp samples them). What the
-// camera's picture style, white balance and tone did is taken from that picture; the GPU's develop applies the matrix
-// (RawBayer::camToSrgb) and the curve (RawBayer::tone) as it applies LibRaw's.
+// camera's picture style, white balance and tone did is taken from that picture. The Bayer develop applies the matrix
+// (RawBayer::camToSrgb) and the curve (RawBayer::tone) as it applies LibRaw's; the X-Trans develop where it puts
+// LibRaw's curve on the developed picture.
 #pragma once
 
 #include <cstdint>

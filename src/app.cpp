@@ -7983,7 +7983,7 @@ void App::SetCameraColor(bool on)
     loader_.SetCameraColor(on);
     // A camera RAW developed on screen: developed again (the loader dropped it), shown when it is ready.
     const ImagePtr& shown = original_ ? original_ : image_;
-    if (shown && shown->decoder == "LibRaw (GPU Bayer)") {
+    if (shown && (shown->decoder == "LibRaw (GPU Bayer)" || shown->decoder == "LibRaw (GPU X-Trans)")) {
         shown_.reset();
         loader_.Request({CurrentSource()});
     }

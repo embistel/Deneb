@@ -28,8 +28,8 @@ struct DecodeOptions {
     // Camera RAW: the lens distortion corrected as the camera corrects its JPEG, from the correction in the file
     // (codec/lens.h; on the GPU unless rawPath is ForceCpu).
     bool lensCorrection = true;
-    // Camera RAW developed on the GPU from its Bayer mosaic: its colour and tone fitted to the camera's own picture
-    // (the embedded JPEG; codec/rawcolor.h) in place of LibRaw's neutral develop.
+    // Camera RAW developed on the GPU (a Bayer or X-Trans sensor's): its colour and tone fitted to the camera's own
+    // picture (the embedded JPEG; codec/rawcolor.h) in place of LibRaw's neutral develop.
     bool cameraColor = true;
 };
 
