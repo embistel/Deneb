@@ -75,9 +75,11 @@ never overwrites a RAW) and carries the camera EXIF into PNG.
 
 A camera RAW has its lens's distortion corrected as it opens (View > Lens correction, `Shift+L`; on to start with), by
 the correction the camera wrote into the file to straighten its own JPEG: Sony's (`0x7037`), Fujifilm's (`0xF00B` in
-the RAF), Nikon Z's (`0x0053` in the makernote), Panasonic's and Leica's (`0x0119` in the RW2 or RWL) and a DNG's own
-(its WarpRectilinear opcode, as phones, drones and converters write it). The picture is magnified to fill the camera's
-frame, as its JPEG is. Bayer data is resampled before it is demosaiced, each site from sites of its own colour, so the
+the RAF), Nikon Z's (`0x0053` in the makernote), Panasonic's and Leica's (`0x0119` in the RW2 or RWL), Canon's (`0x4015`
+in a CR3's CTMD track, when the camera had its distortion correction on) and a DNG's own (its WarpRectilinear opcode, as
+phones, drones and converters write it). The picture is magnified to fill the camera's frame, as its JPEG is (a Canon
+with an RF lens or a compact's own keeps the picture's size, as its JPEG does, unless the corners would then come from
+beyond the sensor). Bayer data is resampled before it is demosaiced, each site from sites of its own colour, so the
 shader still demosaics it as it draws; X-Trans pictures and those LibRaw develops are resampled in RGB. This is done
 on the GPU, on the Direct3D device of the X-Trans path (made once, after the window's own); an X-Trans picture is
 corrected in its develop there, its rows read from the GPU's memory as they are developed (not brought back and sent
@@ -88,8 +90,11 @@ with Config > GPU codec off, it is done on the CPU threads: on 32 threads 615 ms
 from the JPEG's (root mean square; −11% at the corners) came to 1.2 px; the other Sony, Nikon Z and Fujifilm files
 tried came within a pixel of it out to 60% of the way to the corners, and 1–18 px from it in the far corners. Of
 eleven Panasonic and Leica files (ten bodies; wide zooms and compacts up to 290 px off in the far corners), nine came
-within 0.7 px of it at every distance from the centre and the other two within 1.4 and 1.6 px. Files of other makes
-(Canon, OM System) open uncorrected, as before; vignetting and colour fringes (lateral chromatic aberration) are not
+within 0.7 px of it at every distance from the centre and the other two within 1.4 and 1.6 px. Of five Canon CR3 files
+(an R100 with the RF-S18-45 at 18 mm, an R50 V with the RF28, an M50 with the EF-M18-150 at 18 mm, a PowerShot G7 X
+Mark III, an R5 in its 1.6 crop; uncorrected 0.4–82 px off, median, and up to 477 px in the far corners), four came within 0.3–1.3 px
+of it (median) and the G7 X Mark III within 2.7 px. Files of other makes (OM System) and Canon's CR2 open uncorrected,
+as before; vignetting and colour fringes (lateral chromatic aberration) are not
 corrected. This is for RAWs that are developed: with Config > Develop RAW off (the default) a RAW shows the camera's
 own picture, which the camera has corrected.
 

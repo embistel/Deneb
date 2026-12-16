@@ -433,6 +433,201 @@ bool ReadPanasonic(const LensInput& in, LensWarp& w, std::string& why)
     return true;
 }
 
+// ---- Canon CR3: an ISO BMFF file ----------------------------------------------------------------------------------
+
+uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
+uint32_t Le32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
+constexpr uint32_t Fourcc(const char (&s)[5])
+{
+    return uint32_t(uint8_t(s[0])) << 24 | uint32_t(uint8_t(s[1])) << 16 | uint32_t(uint8_t(s[2])) << 8 | uint8_t(s[3]);
+}
+
+struct Box {
+    uint32_t type = 0;
+    size_t body = 0, end = 0;
+};
+
+// The box at at, within [at, end). false: none, or malformed.
+bool NextBox(const uint8_t* d, size_t at, size_t end, Box& b)
+{
+    if (at > end || end - at < 8) return false;
+    uint64_t size = Be32(d + at);
+    size_t header = 8;
+    if (size == 1) {
+        if (end - at < 16) return false;
+        size = uint64_t(Be32(d + at + 8)) << 32 | Be32(d + at + 12);
+        header = 16;
+    } else if (size == 0) {
+        size = end - at;
+    }
+    if (size < header || size > end - at) return false;
+    b.type = Be32(d + at + 4);
+    b.body = at + header;
+    b.end = at + size_t(size);
+    return true;
+}
+
+// The first box of a type among those in [at, end).
+bool FindBox(const uint8_t* d, size_t at, size_t end, uint32_t type, Box& found)
+{
+    Box b;
+    for (int i = 0; i < 4096 && NextBox(d, at, end, b); ++i, at = b.end)
+        if (b.type == type) {
+            found = b;
+            return true;
+        }
+    return false;
+}
+
+// The first sample of the CR3's CTMD track (its timed metadata): where it is in the file and its size.
+bool Cr3Ctmd(const uint8_t* d, size_t n, size_t& off, size_t& size)
+{
+    Box moov, trak;
+    if (!FindBox(d, 0, n, Fourcc("moov"), moov)) return false;
+    size_t at = moov.body;
+    for (int i = 0; i < 64 && NextBox(d, at, moov.end, trak); ++i, at = trak.end) {
+        if (trak.type != Fourcc("trak")) continue;
+        Box mdia, minf, stbl, stsd, stsz, chunk;
+        if (!FindBox(d, trak.body, trak.end, Fourcc("mdia"), mdia) || !FindBox(d, mdia.body, mdia.end, Fourcc("minf"), minf) ||
+            !FindBox(d, minf.body, minf.end, Fourcc("stbl"), stbl) || !FindBox(d, stbl.body, stbl.end, Fourcc("stsd"), stsd))
+            continue;
+        // stsd: version and flags, the entry count, then the first entry's size and format.
+        if (stsd.end - stsd.body < 16 || Be32(d + stsd.body + 12) != Fourcc("CTMD")) continue;
+        // stsz: version and flags, the size of every sample (0: each its own), the count, the sizes.
+        if (!FindBox(d, stbl.body, stbl.end, Fourcc("stsz"), stsz) || stsz.end - stsz.body < 12) return false;
+        uint64_t bytes = Be32(d + stsz.body + 4);
+        if (!bytes) {
+            if (stsz.end - stsz.body < 16 || !Be32(d + stsz.body + 8)) return false;
+            bytes = Be32(d + stsz.body + 12);
+        }
+        // co64 or stco: version and flags, the count, the chunks' offsets.
+        uint64_t o = 0;
+        if (FindBox(d, stbl.body, stbl.end, Fourcc("co64"), chunk) && chunk.end - chunk.body >= 16)
+            o = uint64_t(Be32(d + chunk.body + 8)) << 32 | Be32(d + chunk.body + 12);
+        else if (FindBox(d, stbl.body, stbl.end, Fourcc("stco"), chunk) && chunk.end - chunk.body >= 12)
+            o = Be32(d + chunk.body + 8);
+        else
+            return false;
+        if (o >= n || bytes > n - o) return false;
+        off = size_t(o);
+        size = size_t(bytes);
+        return true;
+    }
+    return false;
+}
+
+// The makernote in the CTMD sample's record of a type: records are a little-endian size and type, and from 12 bytes
+// in, entries of a little-endian size and tag and then a TIFF; the makernote's tag is 0x927C. Its first IFD's offset,
+// 0 if none.
+uint32_t CtmdMakernote(const uint8_t* d, size_t off, size_t size, uint16_t type, Tiff& t)
+{
+    size_t q = off;
+    const size_t end = off + size;
+    while (end - q >= 6) {
+        const uint32_t bytes = Le32(d + q);
+        const uint16_t kind = uint16_t(d[q + 4] | d[q + 5] << 8);
+        if (bytes < 6 || bytes > end - q) return 0;
+        if (kind == type) {
+            for (size_t p = q + 12; p + 8 <= q + bytes;) {
+                const uint32_t entry = Le32(d + p), tag = Le32(d + p + 4);
+                if (entry < 8 || entry > q + bytes - p) return 0;
+                if (tag == 0x927c) return OpenTiff(t, d, p + entry, p + 8);
+                p += entry;
+            }
+            return 0;
+        }
+        q += bytes;
+    }
+    return 0;
+}
+
+// The unit of the knots of Canon's distortion curve, in micrometres on the sensor (the file gives the pixel pitch):
+// fitted against the cameras' JPEGs, 6.05 (R100) and 6.06 (G7 X Mark III); a third file left out of the fit (R50 V)
+// came closest at 6.05 to 6.10.
+constexpr double kCanonKnotUm = 6.06;
+
+// Canon CR3: VignettingCorr (0x4015) of the makernote in the CTMD track's record 9, as int16 (the 0x5000 versions keep
+// their header 178 words in). Header word 16 is the pixel pitch in nanometres. After the vignetting curve (8191 at the
+// centre) come curves that start at 16384 (1), each with its knots (from 0, the radius in kCanonKnotUm); the third is
+// the distortion: the sensor's radius over the picture's, at the picture's radius. The camera's settings, VignettingCorr2
+// (0x4016) in record 7, say whether it corrected its JPEG (word 7): when it did not, neither does this. How the camera
+// frames it went with the lens (CameraSettings 0x0001 word 22, the lens type): with an RF lens (61182; an R100 with the
+// RF-S18-45 at 18 mm, an R50 V with the RF28) or a compact's own (65535; a G7 X Mark III) its JPEG keeps the size, and
+// is magnified only where the corners would come from beyond the sensor (pincushion); with an EF or EF-M lens (an M50
+// with the EF-M18-150 at 18 mm, an R5 with a Sigma 50 in its 1.6 crop) it is magnified to fill the frame (the M50's
+// 2.70% wider, its fill scale 2.78%; the R5's 0.05%, its fill 0.05%). Checked against those JPEGs, a median of 0.3 to
+// 1.3 px apart (the G7 X Mark III 2.7, its optical centre about 13 px from the frame's). A CR2 holds no curve (an EOS
+// 6D's 0x4015 has none).
+bool ReadCanon(const LensInput& in, LensWarp& w, std::string& why)
+{
+    if (in.size < 16 || std::memcmp(in.file + 4, "ftypcrx ", 8) != 0) { why = "Canon: not a CR3 (no correction in a CR2)"; return false; }
+    size_t off = 0, size = 0;
+    if (!Cr3Ctmd(in.file, in.size, off, size)) { why = "Canon CR3: no CTMD track"; return false; }
+    Tiff t;
+    std::vector<Entry> ifd;
+    uint32_t ifd0 = CtmdMakernote(in.file, off, size, 7, t);
+    int lensType = -1;
+    if (ifd0 && ReadIfd(t, ifd0, ifd)) {
+        if (const Entry* s = Find(ifd, 0x4016); s && s->count > 7 && Number(t, *s, 7) == 0.0) {
+            why = "Canon CR3: distortion correction off in the camera";
+            return false;
+        }
+        if (const Entry* s = Find(ifd, 0x0001); s && s->count > 22 && TypeSize(s->type) == 2)
+            lensType = int(t.U16(s->value + 44));
+    }
+    ifd0 = CtmdMakernote(in.file, off, size, 9, t);
+    const Entry* e = ifd0 && ReadIfd(t, ifd0, ifd) ? Find(ifd, 0x4015) : nullptr;
+    if (!e || e->type != 7 || e->count < 128) { why = "Canon CR3: no 0x4015 in CTMD"; return false; }
+    std::vector<int> v(e->count / 2);
+    for (size_t i = 0; i < v.size(); ++i) v[i] = int16_t(t.U16(e->value + i * 2));
+    const size_t h = v[0] >= 0x5000 ? 178 : 0;
+    if (v.size() < h + 64) { why = Format("Canon CR3 0x4015 (%04x): %zu words", v[0], v.size()); return false; }
+    const double pitch = v[h + 16] / 1000.0;
+    if (!(pitch > 0.8 && pitch < 10.0)) { why = Format("Canon CR3 0x4015 (%04x): pitch %d nm", v[0], v[h + 16]); return false; }
+    size_t i = h + 20;
+    while (i < v.size() && !(v[i] == 8191 && v[i - 1] > 1 && v[i - 1] < 64)) ++i;
+    std::vector<double> xs, ys;
+    size_t curveEnd = 0;
+    for (size_t j = i + 1, found = 0; j < v.size(); ++j) {
+        if (v[j] != 16384 || !(v[j - 1] >= 0 && v[j - 1] < 64)) continue;
+        size_t k = j;
+        while (k < v.size() && v[k] != 0) ++k;
+        if (k - j >= 8 && ++found == 3) {
+            for (size_t m = j; m < k; ++m) ys.push_back(v[m] / 16384.0);
+            curveEnd = k;
+            break;
+        }
+        j = k;
+    }
+    const size_t n = ys.size();
+    for (size_t j = curveEnd; n && j + n <= v.size() && xs.empty(); ++j) {
+        if (v[j] != 0) continue;
+        bool rising = true;
+        for (size_t m = 1; m < n && rising; ++m) rising = v[j + m] > v[j + m - 1];
+        if (rising && (j + n == v.size() || v[j + n] <= v[j + n - 1]))
+            for (size_t m = 0; m < n; ++m) xs.push_back(v[j + m]);
+    }
+    if (xs.empty()) { why = Format("Canon CR3 0x4015 (%04x): no distortion curve", v[0]); return false; }
+    for (double y : ys)
+        if (!(y > 0.5 && y < 1.5)) { why = Format("Canon CR3 0x4015 (%04x): a ratio of %.3f", v[0], y); return false; }
+    double fw, fh, cx, cy;
+    Frame(in, cx, cy, fw, fh);
+    w.cx = float(cx);
+    w.cy = float(cy);
+    w.radius = float(xs.back() * kCanonKnotUm / pitch);  // the last knot, in pixels
+    for (double& x : xs) x /= xs.back();
+    FillTable(w, 1.0, [&](double r) { return Interp(r, xs, ys); });
+    const double fill = FillScale(w, fw, fh);
+    const bool fills = lensType >= 0 && lensType != 61182 && lensType != 65535;  // an EF or EF-M lens
+    w.scale = float(fills ? fill : std::min(1.0, fill));
+    w.source = "Canon";
+    why = Format("Canon CR3 0x4015 (%04x): %zu knots to %.0f px, %+.2f%% at the corner, pitch %.2f um, lens type %d, "
+                 "scale %.5f (filling %.5f)",
+                 v[0], n, double(w.radius), (RatioAt(w, 0.5 * std::hypot(fw, fh) * w.scale / w.radius) - 1.0) * 100.0, pitch,
+                 lensType, double(w.scale), fill);
+    return true;
+}
+
 // DNG: WarpRectilinear (opcode 1) in OpcodeList3, big-endian: per plane kr0..kr3, kt0, kt1, then the centre (cx, cy)
 // as fractions of the image. r is of the distance from the centre to the farthest corner.
 bool ReadDng(const LensInput& in, LensWarp& w, std::string& why)
@@ -602,6 +797,7 @@ bool ReadLensWarp(const LensInput& in, LensWarp& warp, std::string& why)
     else if (StartsWith(in.make, "Fujifilm") || StartsWith(in.make, "FUJIFILM")) ok = ReadFujifilm(in, warp, why);
     else if (StartsWith(in.make, "Nikon") || StartsWith(in.make, "NIKON")) ok = ReadNikon(in, warp, why);
     else if (StartsWith(in.make, "Panasonic") || StartsWith(in.make, "Leica")) ok = ReadPanasonic(in, warp, why);
+    else if (StartsWith(in.make, "Canon")) ok = ReadCanon(in, warp, why);
     else why = std::string("no correction known for ") + (in.make ? in.make : "?");
     if (!ok) {
         warp = LensWarp{};

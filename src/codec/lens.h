@@ -2,7 +2,7 @@
 
 // A camera RAW's lens distortion, corrected as the camera corrects its own JPEG: from the correction the camera wrote
 // into the file. Sony (ARW 0x7037), Fujifilm (RAF 0xF00B), Nikon Z (makernote 0x0053), Panasonic and Leica (RW2 and RWL
-// 0x0119) and DNG (OpcodeList3 WarpRectilinear). Each was checked against the camera's JPEG of the same shot (to about a pixel; see raw.cpp).
+// 0x0119), Canon (CR3: 0x4015 in the CTMD track) and DNG (OpcodeList3 WarpRectilinear). Each was checked against the camera's JPEG of the same shot (to about a pixel; see raw.cpp).
 //
 // LensWarp says where each pixel of the corrected picture comes from in the sensor's picture. codec/raw.cpp applies it
 // when a file is decoded: the Bayer mosaic is demosaiced, resampled and made a mosaic again (lens_gpu.cpp on the GPU,
@@ -32,7 +32,7 @@ struct LensWarp {
     float kt0 = 0.0f, kt1 = 0.0f;  // DNG WarpRectilinear tangential terms
     float tableMax = 1.0f;
     std::vector<float> ratio;    // kLensTable entries; empty: no correction
-    const char* source = "";     // "Sony", "Fujifilm", "Nikon", "Panasonic", "DNG"
+    const char* source = "";     // "Sony", "Fujifilm", "Nikon", "Panasonic", "Canon", "DNG"
 
     bool Empty() const { return ratio.empty(); }
     void Map(float px, float py, float& sx, float& sy) const;

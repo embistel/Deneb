@@ -278,7 +278,7 @@ const wchar_t* kHelp =
     L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
     L"Shift+L                      lens correction of camera RAWs on / off: the distortion straightened as\n"
     L"                             the camera straightens its JPEG (Sony, Fujifilm, Nikon Z, Panasonic,\n"
-    L"                             Leica, DNG); for developed RAWs (Config > Develop RAW)\n"
+    L"                             Leica, Canon CR3, DNG); for developed RAWs (Config > Develop RAW)\n"
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
     L"                             (Alt+Space > View > Colour map > Display colour map)\n"
