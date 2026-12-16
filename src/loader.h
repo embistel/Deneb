@@ -76,7 +76,7 @@ public:
     // The statistics measured ahead for e's image (null: none yet), and the window's own, kept for the next time.
     std::shared_ptr<const StretchStats> Stretch(const EntryPtr& e);
     void KeepStretch(const EntryPtr& e, const ImagePtr& of, const StretchStats& s);
-    // View > Bayer pattern, --bayer (DecodeOptions::bayer): FITS images decoded with another value are dropped, and
+    // Config > Bayer pattern, --bayer (DecodeOptions::bayer): FITS images decoded with another value are dropped, and
     // decoded again when they are wanted (one decoding now is dropped when it ends).
     void SetBayer(int bayer);
     // View > Lens correction (DecodeOptions::lensCorrection): camera RAWs decoded with the other value are dropped, as

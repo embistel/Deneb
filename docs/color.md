@@ -21,7 +21,7 @@ At the top right are the measure tools and the point tags, and under them three 
 (a click clockwise, a right-click counter-clockwise), flip horizontally and flip vertically, their icons turned and
 flipped as the image is.
 
-- **Open** a panel by pressing its key, by clicking its icon, or with Alt+Space > Adjust.
+- **Open** a panel by pressing its key, by clicking its icon, or from the menu's Adjust (the Menu key, or Alt+Space).
 - **Use** it by clicking or dragging inside it. The photo follows as you move. A press on the handle (the small
   circle) takes it where it is, so a short drag changes the value a little; a press anywhere else in the panel moves
   the handle to the pointer.
@@ -31,7 +31,7 @@ flipped as the image is.
   point under the pointer instead).
 - **Close** it with the same key, the same icon or `Esc`. Pressing another panel's key opens that panel instead.
 
-Each panel keeps its own values. Adjust > View adjust tools hides the icon bar; the keys and the menu still open
+Each panel keeps its own values. Config > View adjust tools hides the icon bar; the keys and the menu still open
 the panels, where the bar was.
 
 ## 2. Brightness and contrast (`B`)

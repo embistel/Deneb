@@ -21,6 +21,7 @@ const Named kNames[] = {
     {L"PageUp", VK_PRIOR}, {L"PageDown", VK_NEXT}, 
     {L"Left", VK_LEFT}, {L"Right", VK_RIGHT}, {L"Up", VK_UP}, {L"Down", VK_DOWN},
     {L"Insert", VK_INSERT}, {L"WheelUp", Keymap::WheelUp}, {L"WheelDown", Keymap::WheelDown},
+    {L"Menu", VK_APPS},  // the Menu (application) key, beside the right Ctrl
     {L"Plus", VK_OEM_PLUS}, {L"Minus", VK_OEM_MINUS}, {L"Comma", VK_OEM_COMMA}, {L"Period", VK_OEM_PERIOD},
     {L"Slash", VK_OEM_2}, {L"Backslash", VK_OEM_5}, {L"Semicolon", VK_OEM_1}, {L"Quote", VK_OEM_7},
     {L"Backtick", VK_OEM_3}, {L"LeftBracket", VK_OEM_4}, {L"RightBracket", VK_OEM_6},
@@ -119,9 +120,10 @@ const char kHeader[] =
     "; Deneb keyboard shortcuts: one [section] per menu (Alt+Space), one line per menu item.\r\n"
     ";   item name = key, key ...      e.g.  Full screen=F11, Enter      (empty: no key)\r\n"
     "; Keys: A-Z 0-9 F1-F24 Numpad0-9 Tab Enter Space Esc Delete Backspace Insert Home End PageUp PageDown\r\n"
-    ";       Left Right Up Down Plus Minus Comma Period Slash, and the mouse wheel: WheelUp WheelDown\r\n"
+    ";       Left Right Up Down Plus Minus Comma Period Slash Menu, and the mouse wheel: WheelUp WheelDown\r\n"
     "; In front: ^ Ctrl, + Shift, ! Alt  (^c  ^+c  !Enter).\r\n"
     "; A key given to two items goes to the first one in this file. Items missing here are added at launch.\r\n"
+    "; [Mouse] RButton=ROI: a right drag on the image selects; RButton=Menu: a right click opens the menu instead.\r\n"
     "\r\n";
 
 } // namespace
@@ -228,6 +230,17 @@ void Keymap::AddKeys(const wchar_t* section, const wchar_t* item, const wchar_t*
     }
     const std::wstring line = keys.empty() ? std::wstring(key) : keys + L", " + key;
     WritePrivateProfileStringW(section, item, line.c_str(), path.c_str());
+}
+
+std::wstring Keymap::Value(const wchar_t* section, const wchar_t* item, const wchar_t* fallback)
+{
+    const std::wstring path = Path();
+    static const wchar_t kMissing[] = L"\x01<missing>";
+    wchar_t buf[256];
+    GetPrivateProfileStringW(section, item, kMissing, buf, DWORD(std::size(buf)), path.c_str());
+    if (wcscmp(buf, kMissing) != 0) return Trim(buf);
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) WritePrivateProfileStringW(section, item, fallback, path.c_str());
+    return fallback;
 }
 
 uint32_t Keymap::Find(uint32_t vk, unsigned mods) const

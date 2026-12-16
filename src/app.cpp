@@ -104,11 +104,11 @@ constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
 constexpr UINT IDM_LOCK_LEVELS = 0x17C0;       // View > Lock levels
 // 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
 constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
-constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: View > Bayer pattern > From the file, RGGB .. BGGR
+constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
 constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Config > Colour management
-constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // File > Choose external editor
+constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // Config > Choose external editor
 constexpr UINT IDM_COLORMAP_MORE = 0x1930;     // + 16 * (ColorMap - 3): View > Colour map > Log helix
 // Batch > ... (the folder's images, browse.cpp), Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
 constexpr UINT IDM_BATCH_CONVERT = 0x1940, IDM_BATCH_BAKE = 0x1950, IDM_BATCH_RESIZE = 0x1960, IDM_BATCH_QUICK = 0x1970,
@@ -139,6 +139,8 @@ enum : uint32_t {
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL, IDC_TAG_NEXT, IDC_TAG_PREV,
     IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT, IDC_CH_CFA, IDC_CH_SITES,
     IDC_FINE_ZOOM_IN, IDC_FINE_ZOOM_OUT,  // x1.1 a notch (Ctrl+wheel)
+    IDC_PAN,         // held: the mouse pans the image as a left drag does (Space)
+    IDC_POPUP_MENU,  // the menu of File .. Batch at the pointer (the Menu key; a right click too with RButton=Menu)
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 // wasName: its name in an earlier version (the keys written under it move to this one).
@@ -148,7 +150,8 @@ struct InstanceKey {
 // The wheel is two keys, WheelUp and WheelDown (1.6.2), on the items it does: Shift+wheel next / previous image,
 // the wheel zoom, Ctrl+wheel fine zoom. A file from before gets them added once (BuildWindowMenu).
 const InstanceKey kInstanceKeys[] = {
-    {IDC_NEXT, L"Next image", L"PageDown, Right, Space, +WheelDown"},
+    // Space was the next image's until it became Panning's (held, the mouse pans): a line still on that default lets it go.
+    {IDC_NEXT, L"Next image", L"PageDown, Right, +WheelDown", L"PageDown, Right, Space, +WheelDown|PageDown, Right, Space"},
     {IDC_PREV, L"Previous image", L"PageUp, Left, Backspace, +WheelUp"},
     {IDC_FIRST, L"First image", L"Home"}, {IDC_LAST, L"Last image", L"End"},
     // Up / Down browse the folder (the list at the left): scrolling takes Shift with them.
@@ -181,6 +184,9 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_CLOSE, L"Close window", L"^W"}, {IDC_SELECT_ALL, L"Select all", L"^A"},
     {IDC_DELETE, L"Delete file", L"Delete"},
     {IDC_CANCEL, L"Cancel: clear selection, leave full screen, quit", L"Esc"},
+    // Last: a line of an earlier file that still gives Space to Next image keeps it there (the first item has a key).
+    {IDC_PAN, L"Panning", L"Space"},
+    {IDC_POPUP_MENU, L"PopupMenu", L"Menu"},
 };
 constexpr uint32_t kFilterCount = 5, kBackgroundCount = 4;
 // Wheel zoom per notch (Config > Wheel zoom; Deneb.ini wheel-zoom = levels or a factor). 0 = the zoom levels.
@@ -233,7 +239,7 @@ std::wstring Stars(int rating)
 const wchar_t* kHelp =
     L"Deneb  -  keyboard & mouse\n"
     L"\n"
-    L"PageDown / Right / Space     next image (prefetched)\n"
+    L"PageDown / Right             next image (prefetched)\n"
     L"PageUp / Left / Backspace    previous image\n"
     L"Home / End                   first / last image\n"
     L"Up / Down                    browse list: the folder's thumbnails over the image, the current one in\n"
@@ -248,8 +254,10 @@ const wchar_t* kHelp =
     L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
     L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
     L"Middle click                 100% / back to fit\n"
-    L"Left drag                    pan\n"
+    L"Left drag / Space held       pan (Space: as the mouse moves)\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
+    L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
+    L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it instead)\n"
     L"F / 0                        fit to window / reset zoom (as opened)\n"
     L"1 .. 8                       100% 200% 400% ... 12800%\n"
     L"+ / -                        zoom in / out\n"
@@ -313,7 +321,7 @@ const wchar_t* kHelp =
     L"I / Tab                      info panel (the photo's EXIF too) / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          close panel > clear ROI > stop a batch > exit full screen > quit\n"
-    L"Alt+Space                    window menu: File, View, Adjust, Measure, Config, About\n"
+    L"Alt+Space, title-bar icon    window menu: the same, and Config, help, About\n"
     L"F1                           this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
@@ -5161,7 +5169,7 @@ bool App::ToolsShown() const
     return shot_.out.empty() || !shot_.tool.empty() || !shot_.toolHover.empty();
 }
 
-// Hidden (Adjust > View adjust tools off), a panel a key or the menu opens still shows, where the bar was.
+// Hidden (Config > View adjust tools off), a panel a key or the menu opens still shows, where the bar was.
 bool App::ToolBarShown() const
 {
     return ToolsShown() && (shot_.out.empty() ? settings_.toolBar : !shot_.noToolBar);
@@ -7564,6 +7572,50 @@ void App::RunCommand(uint32_t id)
     else if (!OnWindowMenu(id)) DoCommand(id);
 }
 
+// Panning (Space) held: the mouse pans the image as a left drag does, from where the pointer is, until the key is let
+// go (EndKeyPan). A button pressed meanwhile takes over, as a drag of its own.
+void App::StartKeyPan()
+{
+    if (keyRepeat_ || !keyNow_ || keyPan_ || panning_ || selecting_ || toolDrag_ || measureDrag_ || barDrag_ >= 0 || tagDrag_ >= 0)
+        return;
+    POINT p{};
+    GetCursorPos(&p);
+    ScreenToClient(hwnd_, &p);
+    keyPan_ = keyNow_;
+    panning_ = true;
+    tagClick_ = false;
+    dragStart_ = p;
+    dragOriginX_ = view_.originX;
+    dragOriginY_ = view_.originY;
+    if (LogEnabled()) { panLog_ = {}; panLog_.start = panLog_.last = NowMs(); }
+    // With no button down the moves come only over the window (the pan stops at its edge); held, the capture ends the
+    // pan when another window takes it (WM_CAPTURECHANGED).
+    SetCapture(hwnd_);
+}
+
+void App::EndKeyPan()
+{
+    if (!keyPan_) return;
+    keyPan_ = 0;
+    if (!panning_) return;
+    LogPan();
+    panning_ = false;
+    ReleaseCapture();
+    Invalidate();
+}
+
+// --log: the frames of the pan that ends, a line (how many, the longest gap, the mouse moves behind them).
+void App::LogPan()
+{
+    if (!panLog_.start) return;
+    const double ms = NowMs() - panLog_.start;
+    Log("pan: %u frames in %.0f ms (%.1f a second), longest %.1f ms between two, at most %.0f ms from a mouse move to its frame, "
+        "%u mouse moves (%.0f a second)",
+        panLog_.frames, ms, panLog_.frames * 1000.0 / std::max(ms, 1.0), panLog_.maxGap, panLog_.maxLag, panLog_.moves,
+        panLog_.moves * 1000.0 / std::max(ms, 1.0));
+    panLog_ = {};
+}
+
 // The wheel is two keys, WheelUp and WheelDown, with the modifiers held, bound in deneb_keys.ini as any key is
 // (Zoom in, Fine zoom in, Previous image ... by default). The zooms get the delta as it comes, at the cursor; every
 // other command runs once a notch (120 of delta), so a touchpad's two-finger scroll steps through images as a wheel
@@ -7620,6 +7672,16 @@ void App::DoCommand(uint32_t id)
     // Fine zoom given a key: a Ctrl+wheel notch's.
     case IDC_FINE_ZOOM_IN: WheelZoom(WHEEL_DELTA, true, a); break;
     case IDC_FINE_ZOOM_OUT: WheelZoom(-WHEEL_DELTA, true, a); break;
+    case IDC_PAN: StartKeyPan(); break;
+    case IDC_POPUP_MENU: {  // at the pointer when it is over the window, else in the middle
+        if (keyRepeat_) break;
+        POINT p{};
+        GetCursorPos(&p);
+        ScreenToClient(hwnd_, &p);
+        if (p.x < 0 || p.y < 0 || p.x >= clientW_ || p.y >= clientH_) p = POINT{clientW_ / 2, clientH_ / 2};
+        ShowPopupMenu(p);
+        break;
+    }
     case IDC_BAYER_NEXT:
         SetBayer((bayerPattern_ + 1) % int(kBayerItems));
         break;
@@ -8164,7 +8226,6 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_SHOW_IN_EXPLORER, L"File", L"Show in &Explorer", L"^E"});
     // Q was a key of [Instance] before the File menu had it: its keys move here.
     cmds.push_back({IDM_OPEN_EXTERNAL, L"File", L"Open in e&xternal editor", L"Q", L"Instance", L"Open in external editor"});
-    cmds.push_back({IDM_CHOOSE_EDITOR, L"File", L"C&hoose external editor ...", L""});
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_SAVE_RESIZED, L"File", L"Save resi&zed as ...", L"^+R"});
@@ -8187,10 +8248,14 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_ROTATE_CCW, L"View", L"Rotate &counter-clockwise", L"+R"});
     cmds.push_back({IDM_FLIP_H, L"View", L"Flip &horizontal", L"M"});
     cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
+    // The grid, the values and the two panels were items of Config until the right-click menu (which has no Config):
+    // keys written there move here.
+    cmds.push_back({IDM_GRID, L"View", L"Pixel &grid", L"G", L"Config", L"Pixel grid"});
+    cmds.push_back({IDM_VALUES, L"View", L"Pi&xel values", L"V", L"Config", L"Pixel values"});
+    cmds.push_back({IDM_INFO, L"View", L"&Info panel", L"I", L"Config", L"Info panel"});
+    cmds.push_back({IDM_STATUS, L"View", L"&Status panel", L"Tab", L"Config", L"Status panel"});
     cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"+D"});
     cmds.push_back({IDM_LOCK_LEVELS, L"View", L"&Lock levels", L"+A"});
-    static const wchar_t* const kBayerItems_[kBayerItems] = {L"&From the file", L"RGGB", L"GRBG", L"GBRG", L"BGGR"};
-    for (uint32_t i = 0; i < kBayerItems; ++i) cmds.push_back({IDM_BAYER + 16 * i, L"View/Bayer pattern", kBayerItems_[i], L""});
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
     static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno", L"&Log helix"};
@@ -8209,7 +8274,6 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
     cmds.push_back({IDM_QUICK_COLOR, L"Adjust", L"&Quick colour apply", L"E"});
     cmds.push_back({IDM_CLEAR_XMP_COLOR, L"Adjust", L"Clear colour &edit in the XMP", L""});
-    cmds.push_back({IDM_TOOL_BAR, L"Adjust", L"&View adjust tools", L""});
     static const wchar_t* const kMeasureItems[kMeasureCount] = {L"&Horizontal profile", L"&Vertical profile", L"&Region statistics"};
     static const wchar_t* const kMeasureKeys[kMeasureCount] = {L"L", L"K", L"N"};
     for (uint32_t i = 0; i < kMeasureCount; ++i) cmds.push_back({IDM_MEASURE + 16 * i, L"Measure", kMeasureItems[i], kMeasureKeys[i]});
@@ -8219,10 +8283,13 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_BATCH_RESIZE, L"Batch", L"&Resize the folder's images ...", L""});
     cmds.push_back({IDM_BATCH_QUICK, L"Batch", L"&Quick colour apply to the folder ...", L""});
     cmds.push_back({IDM_BATCH_CANCEL, L"Batch", L"C&ancel the batch job", L""});
-    cmds.push_back({IDM_GRID, L"Config", L"Pixel &grid", L"G"});
-    cmds.push_back({IDM_VALUES, L"Config", L"Pixel &values", L"V"});
-    cmds.push_back({IDM_INFO, L"Config", L"&Info panel", L"I"});
-    cmds.push_back({IDM_STATUS, L"Config", L"&Status panel", L"Tab"});
+    // Choose external editor (File), View adjust tools (Adjust) and the Bayer pattern (View) are set once and left: Config's
+    // now, their keys with them.
+    cmds.push_back({IDM_CHOOSE_EDITOR, L"Config", L"C&hoose external editor ...", L"", L"File", L"Choose external editor ..."});
+    cmds.push_back({IDM_TOOL_BAR, L"Config", L"&View adjust tools", L"", L"Adjust", L"View adjust tools"});
+    static const wchar_t* const kBayerItems_[kBayerItems] = {L"&From the file", L"RGGB", L"GRBG", L"GBRG", L"BGGR"};
+    for (uint32_t i = 0; i < kBayerItems; ++i)
+        cmds.push_back({IDM_BAYER + 16 * i, L"Config/Bayer pattern", kBayerItems_[i], L"", L"View/Bayer pattern", i ? kBayerItems_[i] : L"From the file"});
     cmds.push_back({IDM_GPU_DECODE, L"Config", L"GPU &codec (JPEG 2000 decode + save)", L""});
     cmds.push_back({IDM_RAW_DEVELOP, L"Config", L"Develop &RAW (off: the camera's embedded picture)", L""});
     cmds.push_back({IDM_CONFIRM_DELETE, L"Config", L"&Ask before deleting", L""});
@@ -8252,6 +8319,8 @@ void App::BuildWindowMenu()
     Keymap::Drop(L"Instance", L"Previous channel");
     keymap_.Load(std::move(cmds));
     LoadBrowseKeys();
+    // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
+    rButtonMenu_ = _wcsnicmp(Keymap::Value(L"Mouse", L"RButton", L"ROI").c_str(), L"Menu", 4) == 0;
     auto item = [&](HMENU menu, UINT id) { AppendMenuW(menu, MF_STRING, id, keymap_.MenuText(id).c_str()); };
 
     filterMenu_ = CreatePopupMenu();
@@ -8261,16 +8330,21 @@ void App::BuildWindowMenu()
         AppendMenuW(wheelMenu_, MF_STRING, IDM_WHEEL + 16 * i, (L"&" + std::wstring(kWheelLabels[i])).c_str());
     backgroundMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kBackgroundCount; ++i) item(backgroundMenu_, IDM_BACKGROUND + 16 * i);
+    bayerMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kBayerItems; ++i) {
+        if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
+        item(bayerMenu_, IDM_BAYER + 16 * i);
+    }
+    // What is set once and left: the window menu's alone (the right-click menu has the rest).
     configMenu_ = CreatePopupMenu();
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom &filter");
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(wheelMenu_), L"&Wheel zoom");
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    item(configMenu_, IDM_GRID);
-    item(configMenu_, IDM_VALUES);
-    item(configMenu_, IDM_INFO);
-    item(configMenu_, IDM_STATUS);
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
     item(configMenu_, IDM_COLOR_MANAGEMENT);
+    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
+    item(configMenu_, IDM_CHOOSE_EDITOR);
+    item(configMenu_, IDM_TOOL_BAR);
+    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_GPU_DECODE);
     item(configMenu_, IDM_RAW_DEVELOP);
@@ -8286,7 +8360,6 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_COPY_LAST);
     item(fileMenu_, IDM_SHOW_IN_EXPLORER);
     item(fileMenu_, IDM_OPEN_EXTERNAL);
-    item(fileMenu_, IDM_CHOOSE_EDITOR);
     ratingMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kRatingItems; ++i) {
         if (i == kRatingItems - 1) AppendMenuW(ratingMenu_, MF_SEPARATOR, 0, nullptr);
@@ -8313,6 +8386,11 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_ROTATE_CCW);
     item(viewMenu_, IDM_FLIP_H);
     item(viewMenu_, IDM_FLIP_V);
+    AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
+    item(viewMenu_, IDM_GRID);
+    item(viewMenu_, IDM_VALUES);
+    item(viewMenu_, IDM_INFO);
+    item(viewMenu_, IDM_STATUS);
     colorMapMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kColorMapCount; ++i) item(colorMapMenu_, ColorMapId(i));
     AppendMenuW(colorMapMenu_, MF_SEPARATOR, 0, nullptr);
@@ -8322,12 +8400,6 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_SHOW_TAGS);
     item(viewMenu_, IDM_LOCK_LEVELS);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
-    bayerMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kBayerItems; ++i) {
-        if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
-        item(bayerMenu_, IDM_BAYER + 16 * i);
-    }
-    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
     item(viewMenu_, IDM_LENS);
     adjustMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
@@ -8337,8 +8409,6 @@ void App::BuildWindowMenu()
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_QUICK_COLOR);
     item(adjustMenu_, IDM_CLEAR_XMP_COLOR);
-    AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
-    item(adjustMenu_, IDM_TOOL_BAR);
     measureMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kMeasureCount; ++i) item(measureMenu_, IDM_MEASURE + 16 * i);
     AppendMenuW(measureMenu_, MF_SEPARATOR, 0, nullptr);
@@ -8361,6 +8431,24 @@ void App::BuildWindowMenu()
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     item(sys, IDM_HELP);
     item(sys, IDM_ABOUT);
+    // The right-click menu (and the Menu key's): the same submenus as the window menu's, all but Config, help, About.
+    popupMenu_ = CreatePopupMenu();
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(adjustMenu_), L"&Adjust");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(measureMenu_), L"&Measure");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(batchMenu_), L"&Batch");
+}
+
+// The right-click menu at p (client coordinates). Its items run as the window menu's do.
+void App::ShowPopupMenu(POINT p)
+{
+    if (!popupMenu_) return;
+    SyncWindowMenu();
+    ClientToScreen(hwnd_, &p);
+    const UINT id = UINT(TrackPopupMenuEx(popupMenu_, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, hwnd_, nullptr));
+    if (id) OnWindowMenu(id);
+    Invalidate();  // the hover state the menu took away
 }
 
 void App::SyncWindowMenu()
@@ -8376,10 +8464,10 @@ void App::SyncWindowMenu()
     for (uint32_t i = 0; i < kWheelCount; ++i)
         if (kWheelSteps[i] == wheelStep_)
             CheckMenuRadioItem(wheelMenu_, IDM_WHEEL, IDM_WHEEL + 16 * (kWheelCount - 1), IDM_WHEEL + 16 * i, MF_BYCOMMAND);
-    CheckMenuItem(configMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
         IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
     CheckMenuItem(configMenu_, IDM_RAW_DEVELOP, MF_BYCOMMAND | (settings_.rawDevelop ? MF_CHECKED : MF_UNCHECKED));
@@ -8407,7 +8495,7 @@ void App::SyncWindowMenu()
         CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 ? MF_CHECKED : MF_UNCHECKED));
         EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
     }
-    CheckMenuItem(adjustMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_LOCK_LEVELS, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_LENS, MF_BYCOMMAND | (settings_.lensCorrection ? MF_CHECKED : MF_UNCHECKED));
@@ -8779,11 +8867,13 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYUP:
     case WM_SYSKEYUP:
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
+        if (keyPan_ && wp == keyPan_) EndKeyPan();  // Panning's key let go
         if (browse_.held || browse_.keyDown) BrowseKeyUp(wp);
         if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
         if (browse_.keyDown) BrowseKeyUp(browse_.keyDown);  // its key-up goes elsewhere
+        EndKeyPan();  // so does Panning's
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
         break;
@@ -8810,6 +8900,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
+        if (msg == WM_RBUTTONDOWN) rMenuPress_ = false;
         if (toolDrag_ || measureDrag_) return 0;  // the other button during a drag
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
@@ -8835,6 +8926,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // D: a tag's marker
         if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
         if (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
+        // [Mouse] RButton=Menu: a right click on the image opens the menu as it is let go, instead of a selection.
+        if (msg == WM_RBUTTONDOWN && rButtonMenu_) {
+            rMenuPress_ = true;
+            SetCapture(hwnd_);  // its release comes here wherever it is
+            return 0;
+        }
         // N: the left button draws the selection (its statistics) as the right one does.
         const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT) || (tool_ == Tool::Stats && ToolsShown());
         dragStart_ = POINT{x, y};
@@ -8923,6 +9020,13 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
+        if (msg == WM_RBUTTONUP && rMenuPress_) {  // [Mouse] RButton=Menu: let go over the window, the menu there
+            rMenuPress_ = false;
+            ReleaseCapture();
+            const POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p);
+            return 0;
+        }
         if (tagDrag_ >= 0) {
             if (msg == WM_LBUTTONUP) TagRelease(false);
             return 0;
@@ -8942,14 +9046,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (panning_ || selecting_) {
             const bool tagClick = tagClick_ && panning_ && msg == WM_LBUTTONUP;  // D: a click, not a pan
             tagClick_ = false;
-            if (panning_ && panLog_.start) {
-                const double ms = NowMs() - panLog_.start;
-                Log("pan: %u frames in %.0f ms (%.1f a second), longest %.1f ms between two, at most %.0f ms from a mouse move to its frame, "
-                    "%u mouse moves (%.0f a second)",
-                    panLog_.frames, ms, panLog_.frames * 1000.0 / std::max(ms, 1.0), panLog_.maxGap, panLog_.maxLag, panLog_.moves,
-                    panLog_.moves * 1000.0 / std::max(ms, 1.0));
-                panLog_ = {};
-            }
+            if (panning_) LogPan();
             panning_ = selecting_ = false;
             ReleaseCapture();
             Invalidate();
@@ -8959,6 +9056,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_CAPTURECHANGED:
         if (tagDrag_ >= 0) TagRelease(false);
         panning_ = selecting_ = false;
+        keyPan_ = 0;
+        rMenuPress_ = false;
         barDrag_ = -1;
         if (toolDrag_) ToolRelease(false);
         measureDrag_ = false;
@@ -8968,6 +9067,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             ToolButton(icon - kIconCount, true);
             return 0;
         }
+        if (rButtonMenu_) return Handle(WM_RBUTTONDOWN, wp, lp);  // RButton=Menu: a quick second right click is a click
         break;
     case WM_LBUTTONDBLCLK: {
         if (toolDrag_ || measureDrag_) return 0;

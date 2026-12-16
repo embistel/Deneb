@@ -6,6 +6,8 @@
 //     Full screen=F11, Enter      item name = keys, comma separated; ^ Ctrl, + Shift, ! Alt in front (^+F5); empty = no key
 //     [Instance]                  the keys that are in no menu; the mouse wheel is two keys too, WheelUp and
 //     Zoom in=Plus, WheelUp       WheelDown (+WheelDown: Shift and the wheel down)
+//     [Mouse]                     what the right button does on the image: ROI (a right drag selects) or Menu
+//     RButton=ROI                 (a right click opens the menu of File .. Batch)
 // Items missing from the file are added with their default keys at launch.
 #include <cstdint>
 #include <string>
@@ -39,6 +41,9 @@ public:
     // Adds a key at the end of an item's line once (call before Load): for a file from before the key was among the
     // item's defaults. Nothing when the line is not there (Load writes the defaults, the key with them) or has it.
     static void AddKeys(const wchar_t* section, const wchar_t* item, const wchar_t* key);
+    // A setting that is not a key ([Mouse] RButton=ROI): the file's value, or fallback, written there when the line is
+    // missing (call after Load, which creates the file).
+    static std::wstring Value(const wchar_t* section, const wchar_t* item, const wchar_t* fallback);
     uint32_t Find(uint32_t vk, unsigned mods) const;   // the command bound to this key, 0 for none
     std::wstring MenuText(uint32_t id) const;          // "&Fit to window\tF": the label and its first key
 

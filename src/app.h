@@ -62,7 +62,7 @@ struct ShotOptions {
     std::wstring toolHover;                // --tool-hover b|h|j|u|c|l|k|n: the cursor on that icon (its label shows)
     int profile[2] = {-1, 0};              // --profile C[,H]: with --tool l / k, the line through shown row (column) C, H either side
     int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
-    bool noToolBar = false;                // --tool-bar off: as with Adjust > View adjust tools off (panels only)
+    bool noToolBar = false;                // --tool-bar off: as with Config > View adjust tools off (panels only)
     bool noTags = false;                   // --point-tags off: as with View > Show point tags off
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
@@ -341,7 +341,7 @@ private:
     uint32_t SourceWidth() const { return original_ ? original_->width : image_ ? image_->FullWidth() : 0; }  // uncropped file
     uint32_t SourceHeight() const { return original_ ? original_->height : image_ ? image_->FullHeight() : 0; }
     bool ToolsShown() const;    // the panels and the regions' outlines can be drawn
-    bool ToolBarShown() const;  // and the icons too (Adjust > View adjust tools)
+    bool ToolBarShown() const;  // and the icons too (Config > View adjust tools)
     // The bar's sizes (client px): its icons 36 px at 100%, smaller (down to 24) when the window is too short for them.
     struct BarLayout {
         float icon, gap, pad, section, margin;
@@ -445,7 +445,7 @@ private:
     void SetPointTags(bool on);  // View > Show point tags
     // View > Lock levels (Shift+A): on, the window and stretch on screen are kept for the images after this one.
     void SetLevelsLock(bool on);
-    // View > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
+    // Config > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
     // grey frame given one is shown as its sites (Ctrl+5).
     void SetBayer(int pattern);
     void SetLensCorrection(bool on);
@@ -455,6 +455,10 @@ private:
     void BuildWindowMenu();
     void SyncWindowMenu();
     bool OnWindowMenu(UINT id);
+    void ShowPopupMenu(POINT p);  // the right-click menu (File .. Batch) at p, client coordinates
+    void StartKeyPan();           // Panning (Space) pressed: the mouse pans until its key is let go
+    void EndKeyPan();
+    void LogPan();                // --log: the pan that ends (panLog_)
     void ShowAbout();
 
     std::wstring StatusLeft() const;
@@ -745,6 +749,10 @@ private:
     HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr;
     HMENU batchMenu_ = nullptr;
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU popupMenu_ = nullptr;  // the Menu key's menu: File .. Batch, the window menu's own submenus
+    bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
+    bool rMenuPress_ = false;    // the right button went down on the image for the menu: it opens as it is let go
+    WPARAM keyPan_ = 0;          // the key of Panning held (0: none): the mouse pans while it is down
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it

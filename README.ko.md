@@ -19,7 +19,7 @@
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
 - JPEG는 GPU가 더 빠른 경우(재시작 마커 없는 8 MP 이상 사진, 프로그레시브는 1 MP 이상) NVIDIA nvJPEG GPU 디코딩, 그 밖에는 CPU 병렬 분할 디코딩
-- 오른쪽 아래 아이콘 바의 보정 패널을 클릭·드래그해 즉시 보정(Adjust > View adjust tools로 아이콘 바를 숨겨도 키와 메뉴로 열림): 밝기·대비(`B`), 노출·감마(`X`), 하이라이트·섀도(`H`), 육각형 RGB 밸런스(`J`), 색상환 색조·채도(`U`), GPU 히스토그램 위의 커브(`C`), 자동 색상(`T`): GPU로 계산하고 저장 전까지 픽셀과 따로 보관, CPU 대체 경로는 AVX2 + 멀티스레드 최적화. 드래그 중 Shift로 한 축에 고정
+- 오른쪽 아래 아이콘 바의 보정 패널을 클릭·드래그해 즉시 보정(Config > View adjust tools로 아이콘 바를 숨겨도 키와 메뉴로 열림): 밝기·대비(`B`), 노출·감마(`X`), 하이라이트·섀도(`H`), 육각형 RGB 밸런스(`J`), 색상환 색조·채도(`U`), GPU 히스토그램 위의 커브(`C`), 자동 색상(`T`): GPU로 계산하고 저장 전까지 픽셀과 따로 보관, CPU 대체 경로는 AVX2 + 멀티스레드 최적화. 드래그 중 Shift로 한 축에 고정
 - 오른쪽 위의 측정 아이콘: 가로(`L`)·세로(`K`) 라인 프로파일(드래그한 만큼 넓어지는 띠), 정밀 히스토그램이 있는 영역 통계(`N`). min, max, mean, sd를 모든 CPU 코어로 계산
 - 색 관리: 이미지의 ICC 프로필(또는 CICP 색 정보, 없으면 sRGB)을 GPU에서 lcms2로 모니터 색으로 변환. 광색역 모니터에서 sRGB 사진이 과포화되지 않음
 - `Q`(File > Open in external editor)로 한 번 골라 둔 편집기(Photoshop, GIMP 등)에서 바로 열기
