@@ -470,7 +470,8 @@ private:
     void BuildWindowMenu();
     void SyncWindowMenu();
     bool OnWindowMenu(UINT id);
-    void ShowPopupMenu(POINT p);  // the right-click menu (File .. Batch) at p, client coordinates
+    // The Menu key's menu (File .. Batch) at p, client coordinates; batch false: a right click's (File .. Measure).
+    void ShowPopupMenu(POINT p, bool batch = true);
     void StartKeyPan();           // Panning (Space) pressed: the mouse pans until its key is let go
     void EndKeyPan();
     void LogPan();                // --log: the pan that ends (panLog_)
@@ -769,6 +770,7 @@ private:
     HMENU batchMenu_ = nullptr;
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu: File .. Batch, the window menu's own submenus
+    HMENU mouseMenu_ = nullptr;  // a right click's (RButton=Menu): File .. Measure
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
     bool rMenuPress_ = false;    // the right button went down on the image for the menu: it opens as it is let go
     WPARAM keyPan_ = 0;          // the key of Panning held (0: none): the mouse pans while it is down

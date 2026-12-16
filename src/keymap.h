@@ -7,7 +7,7 @@
 //     [Instance]                  the keys that are in no menu; the mouse wheel is two keys too, WheelUp and
 //     Zoom in=Plus, WheelUp       WheelDown (+WheelDown: Shift and the wheel down)
 //     [Mouse]                     what the right button does on the image: ROI (a right drag selects) or Menu
-//     RButton=ROI                 (a right click opens the menu of File .. Batch)
+//     RButton=ROI                 (a right click opens the menu of File .. Measure)
 // Items missing from the file are added with their default keys at launch.
 #include <cstdint>
 #include <string>

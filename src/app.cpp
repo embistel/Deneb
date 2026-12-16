@@ -145,7 +145,7 @@ enum : uint32_t {
     IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT, IDC_CH_CFA, IDC_CH_SITES,
     IDC_FINE_ZOOM_IN, IDC_FINE_ZOOM_OUT,  // x1.1 a notch (Ctrl+wheel)
     IDC_PAN,         // held: the mouse pans the image as a left drag does (Space)
-    IDC_POPUP_MENU,  // the menu of File .. Batch at the pointer (the Menu key; a right click too with RButton=Menu)
+    IDC_POPUP_MENU,  // the menu of File .. Batch at the pointer (the Menu key; File .. Measure a right click's, RButton=Menu)
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 // wasName: its name in an earlier version (the keys written under it move to this one).
@@ -262,7 +262,7 @@ const wchar_t* kHelp =
     L"Left drag / Space held       pan (Space: as the mouse moves)\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
     L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
-    L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it instead)\n"
+    L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it, Batch left out)\n"
     L"F / 0                        fit to window / reset zoom (as opened)\n"
     L"Shift+F                      window to the image as shown (Config: on Next / Previous too)\n"
     L"1 .. 8                       100% 200% 400% ... 12800%\n"
@@ -8617,22 +8617,28 @@ void App::BuildWindowMenu()
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     item(sys, IDM_HELP);
     item(sys, IDM_ABOUT);
-    // The right-click menu (and the Menu key's): the same submenus as the window menu's, all but Config, help, About.
+    // The Menu key's menu: the same submenus as the window menu's, all but Config, help, About. A right click's
+    // (RButton=Menu) leaves Batch out too.
     popupMenu_ = CreatePopupMenu();
-    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
-    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
-    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(adjustMenu_), L"&Adjust");
-    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(measureMenu_), L"&Measure");
+    mouseMenu_ = CreatePopupMenu();
+    for (HMENU m : {popupMenu_, mouseMenu_}) {
+        AppendMenuW(m, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
+        AppendMenuW(m, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
+        AppendMenuW(m, MF_POPUP, UINT_PTR(adjustMenu_), L"&Adjust");
+        AppendMenuW(m, MF_POPUP, UINT_PTR(measureMenu_), L"&Measure");
+    }
     AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(batchMenu_), L"&Batch");
 }
 
-// The right-click menu at p (client coordinates). Its items run as the window menu's do.
-void App::ShowPopupMenu(POINT p)
+// The Menu key's menu, or with batch false a right click's, at p (client coordinates). Its items run as the window
+// menu's do.
+void App::ShowPopupMenu(POINT p, bool batch)
 {
-    if (!popupMenu_) return;
+    const HMENU menu = batch ? popupMenu_ : mouseMenu_;
+    if (!menu) return;
     SyncWindowMenu();
     ClientToScreen(hwnd_, &p);
-    const UINT id = UINT(TrackPopupMenuEx(popupMenu_, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, hwnd_, nullptr));
+    const UINT id = UINT(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, hwnd_, nullptr));
     if (id) OnWindowMenu(id);
     Invalidate();  // the hover state the menu took away
 }
@@ -9221,7 +9227,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             rMenuPress_ = false;
             ReleaseCapture();
             const POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p);
+            if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p, false);
             return 0;
         }
         if (tagDrag_ >= 0) {
