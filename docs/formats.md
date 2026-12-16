@@ -33,7 +33,10 @@ Formats are detected from the file signature, not the extension (SVG, which has 
 Camera RAW files open through LibRaw (`raw_r.dll`, delay-loaded). With Config > Develop RAW off (the default) a file
 opens as the picture the camera embedded in it (JPEG, JPEG XL or bitmap, its longer side 320 px or more and matching the image's
 aspect ratio), as the camera rendered it, and its sensor data is not unpacked at all; a file without one is developed
-as below. With Develop RAW on, Deneb displays that picture immediately while the sensor data is unpacked.
+as below. With Develop RAW on, Deneb displays that picture immediately while the sensor data is unpacked (a RAW read
+ahead too, so moving to one still developing shows its picture). The option decides whether a RAW is developed as it
+comes in: with it off, View > Redevelop RAW develops the RAW on screen (one shown as its embedded picture), and it stays
+developed until Deneb closes; turning the option off keeps the RAWs already developed.
 Bayer files (nearly every camera) are not demosaiced on the CPU at all. LibRaw only unpacks the mosaic (2 B per
 pixel) and hands over the black level, camera white balance, colour matrix and brightness curve; Deneb's Direct3D
 pixel shader applies them and demosaics into 16-bit sRGB in real time as it draws, at full resolution from 50% up

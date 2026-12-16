@@ -107,6 +107,7 @@ constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera 
 constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Config > Remember window position
 constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Config > Resize window to image on Next / Previous
+constexpr UINT IDM_REDEVELOP = 0x1A50;        // View > Redevelop RAW (the camera RAW on screen developed)
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -7961,13 +7962,34 @@ void App::SetRawDevelop(bool on)
     settings_.rawDevelop = on;
     loader_.SetRawDevelop(on);
     Remember(L"raw-develop");
-    // A camera RAW on screen: opened again the other way (the loader dropped it), shown when it is ready.
-    if (image_ && !currentPath_.empty() && IsRawFileName(currentPath_)) {
+    // On, a camera RAW on screen as its embedded picture: developed now (the loader dropped that picture), the picture
+    // shown while it develops. Off: what is on screen stays, developed or not.
+    if (on && ShowsEmbeddedRaw()) {
         shown_.reset();
         loader_.Request({CurrentSource()});
     }
-    Toast(on ? L"Develop RAW on: camera RAW files are developed (slower, full detail)"
-             : L"Develop RAW off: camera RAW files show the camera's embedded picture", 2200);
+    Toast(on ? L"Develop RAW on: camera RAW files are developed (their embedded picture first)"
+             : L"Develop RAW off: camera RAW files show the camera's embedded picture (those developed stay)", 2200);
+    Invalidate();
+}
+
+bool App::ShowsEmbeddedRaw() const
+{
+    const ImagePtr& shown = original_ ? original_ : image_;
+    return shown && shown->decoder == "LibRaw (embedded picture)" && !currentPath_.empty() && IsRawFileName(currentPath_);
+}
+
+void App::RedevelopRaw()
+{
+    if (!ShowsEmbeddedRaw()) {
+        const bool raw = image_ && !currentPath_.empty() && IsRawFileName(currentPath_);
+        Toast(raw ? L"Redevelop RAW: this RAW is developed already" : L"Redevelop RAW: not a camera RAW", 1500);
+        return;
+    }
+    loader_.DevelopRaw(CurrentSource());
+    shown_.reset();
+    loader_.Request({CurrentSource()});
+    Toast(L"Developing the camera RAW", 1500);
     Invalidate();
 }
 
@@ -8392,6 +8414,7 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"+D"});
     cmds.push_back({IDM_LOCK_LEVELS, L"View", L"&Lock levels", L"+A"});
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
+    cmds.push_back({IDM_REDEVELOP, L"View", L"Re&develop RAW", L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
     static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno", L"&Log helix"};
     static const wchar_t* const kColorMapWas[3] = {L"Colour map: Gray", L"Colour map: Viridis", L"Colour map: Inferno"};
@@ -8542,6 +8565,7 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_LOCK_LEVELS);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     item(viewMenu_, IDM_LENS);
+    item(viewMenu_, IDM_REDEVELOP);
     adjustMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
@@ -8617,6 +8641,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(configMenu_, IDM_REMEMBER_POS, MF_BYCOMMAND | (settings_.rememberPosition ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_RESIZE_ON_NEXT, MF_BYCOMMAND | (settings_.resizeOnNext ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(viewMenu_, IDM_REDEVELOP, MF_BYCOMMAND | (ShowsEmbeddedRaw() ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(configMenu_, IDM_COLOR_MANAGEMENT, MF_BYCOMMAND | (settings_.colorManagement ? MF_CHECKED : MF_UNCHECKED));
     {  // Open in external editor: the program's name in the item, "..." while none is set (it is asked for then)
         std::wstring name = EditorName(ExternalEditor()), text = keymap_.MenuText(IDM_OPEN_EXTERNAL);
@@ -8745,6 +8770,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_LOCK_LEVELS) SetLevelsLock(!lock_.on);
     else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(int(id - IDM_BAYER) / 16);
     else if (id == IDM_LENS) SetLensCorrection(!settings_.lensCorrection);
+    else if (id == IDM_REDEVELOP) RedevelopRaw();
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;

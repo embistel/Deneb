@@ -43,7 +43,7 @@ struct CacheEntry {
     double started = 0;        // NowMs() when its decode began
     uint32_t gen = 0;          // the loader's decode options (their generation) it was decoded with
     bool lens = true;          // DecodeOptions::lensCorrection it was decoded with
-    bool rawDevelop = false;   // Config > Develop RAW as it was when it was decoded
+    bool rawDevelop = false;   // a camera RAW developed when it was decoded (Config > Develop RAW, or Redevelop RAW for it)
     // The auto stretch statistics of image (stretch.h), measured once it is decoded and on the GPU (Loader::Stretch),
     // or by the window when it needed them first (KeepStretch). Under the loader's lock; reset with image.
     std::shared_ptr<const StretchStats> stretch;
@@ -82,6 +82,9 @@ public:
     // View > Lens correction (DecodeOptions::lensCorrection): camera RAWs decoded with the other value are dropped, as
     // for SetBayer.
     void SetLens(bool on);
+    // View > Redevelop RAW: the camera RAW at path developed from the sensor's values (until the program ends), whatever
+    // Config > Develop RAW says; what is cached of it is dropped, to be decoded again when it is wanted.
+    void DevelopRaw(const std::wstring& path);
 
     // Replaces the wanted set (priority order). Entries outside it may be evicted when over budget.
     void Request(const std::vector<std::wstring>& wanted);
@@ -129,6 +132,8 @@ private:
     int bayer_ = 0;     // under m_
     bool lens_ = true;  // under m_
     bool rawDevelop_ = false;  // under m_
+    std::vector<std::wstring> developKeys_;  // under m_: the RAWs Redevelop RAW was given (keys)
+    bool WantsDevelopLocked(const CacheEntry& e) const;  // Develop RAW on, or Redevelop RAW given for it
     uint32_t gen_ = 0;  // under m_: one more each time the Bayer option changes
     std::mutex deviceMutex_;
     std::condition_variable deviceCv_;

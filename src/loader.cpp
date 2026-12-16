@@ -235,9 +235,15 @@ bool LensMatters(const ImagePtr& img)
         if (img->decoder.find(not_) != std::string::npos) return false;
     return true;
 }
-// Images the Develop RAW option changes: camera RAWs LibRaw opened (their embedded picture, or developed).
-bool RawMatters(const ImagePtr& img) { return img && img->decoder.rfind("LibRaw", 0) == 0; }
+// A camera RAW shown as the camera's embedded picture (Config > Develop RAW off): decoded again once it is to be
+// developed. A developed one is kept when the option goes off.
+bool EmbeddedRaw(const ImagePtr& img) { return img && img->decoder == "LibRaw (embedded picture)"; }
 } // namespace
+
+bool Loader::WantsDevelopLocked(const CacheEntry& e) const
+{
+    return rawDevelop_ || std::find(developKeys_.begin(), developKeys_.end(), Key(e.path)) != developKeys_.end();
+}
 
 void Loader::SetRawDevelop(bool on)
 {
@@ -245,12 +251,30 @@ void Loader::SetRawDevelop(bool on)
         std::lock_guard lk(m_);
         if (on == rawDevelop_) return;
         rawDevelop_ = on;
-        for (auto it = entries_.begin(); it != entries_.end();) {
-            CacheEntry& e = *it->second;
-            if (!RawMatters(e.image)) { ++it; continue; }
-            if (!e.inFlight) { it = entries_.erase(it); continue; }
-            e.done = false;  // still uploading: dropped when that ends (Worker)
-            ++it;
+        // Off: what is developed stays (the RAWs after it show their embedded picture). On: the embedded pictures go.
+        if (on) {
+            for (auto it = entries_.begin(); it != entries_.end();) {
+                CacheEntry& e = *it->second;
+                if (!EmbeddedRaw(e.image)) { ++it; continue; }
+                if (!e.inFlight) { it = entries_.erase(it); continue; }
+                e.done = false;  // still uploading: dropped when that ends (Worker)
+                ++it;
+            }
+        }
+    }
+    cv_.notify_all();
+}
+
+void Loader::DevelopRaw(const std::wstring& path)
+{
+    {
+        std::lock_guard lk(m_);
+        const std::wstring k = Key(path);
+        if (std::find(developKeys_.begin(), developKeys_.end(), k) == developKeys_.end()) developKeys_.push_back(k);
+        auto it = entries_.find(k);
+        if (it != entries_.end()) {
+            if (!it->second->inFlight) entries_.erase(it);
+            else it->second->done = false;  // decoding or uploading: decoded again when that ends (Worker)
         }
     }
     cv_.notify_all();
@@ -309,6 +333,7 @@ void Loader::Rename(const std::wstring& from, const std::wstring& to)
         it = entries_.erase(it);
     }
     for (const EntryPtr& e : moved) entries_[Key(e->path)] = e;
+    if (std::find(developKeys_.begin(), developKeys_.end(), key) != developKeys_.end()) developKeys_.push_back(Key(to));
 }
 
 uint64_t Loader::CachedBytes()
@@ -484,7 +509,7 @@ void Loader::Worker()
             job->gen = gen_;
             bayer = bayer_;
             job->lens = lens_;
-            job->rawDevelop = rawDevelop_;
+            job->rawDevelop = WantsDevelopLocked(*job);
             job->progress.Stage(L"Reading", 0, 0.15);
             budget = budget_;
         }
@@ -575,7 +600,10 @@ void Loader::Worker()
                     Log("embedded picture %s: %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->width, pv->height, NowMs() - t0);
                 }
             }
-            if (!img && isCurrent && !job->preview && (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()))) {
+            // A RAW being developed has its embedded picture first wherever it is in the list: moved to while it
+            // develops, it shows that picture until the develop is ready.
+            if (!img && (isCurrent || (rawPreview && job->rawDevelop)) && !job->preview &&
+                (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()))) {
                 std::string perr;
                 ImagePtr pv = DecodePreview(data.data(), data.size(), name, 2048, perr);
                 if (pv) {
@@ -615,9 +643,10 @@ void Loader::Worker()
         bool stale = false;
         {
             std::lock_guard lk(m_);
-            // decoded with a Bayer, lens or Develop RAW option no longer in force
+            // decoded with a Bayer or lens option no longer in force, or the embedded picture of a RAW now to be
+            // developed (or Redevelop RAW given while it decoded)
             stale = (job->gen != gen_ && BayerMatters(img)) || (job->lens != lens_ && LensMatters(img)) ||
-                    (job->rawDevelop != rawDevelop_ && RawMatters(img));
+                    (EmbeddedRaw(img) && WantsDevelopLocked(*job));
             if (stale) {
                 job->done = false;  // to be decoded again
                 job->inFlight = false;
@@ -649,7 +678,7 @@ void Loader::Worker()
                 job->previewGpu.reset();
                 if ((job->gen != gen_ && BayerMatters(job->image)) ||
                     (job->lens != lens_ && LensMatters(job->image)) ||
-                    (job->rawDevelop != rawDevelop_ && RawMatters(job->image))) {  // an option changed while it uploaded
+                    (EmbeddedRaw(job->image) && WantsDevelopLocked(*job))) {  // an option changed while it uploaded
                     job->done = false;
                     job->image.reset();
                     job->gpu.reset();

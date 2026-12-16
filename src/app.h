@@ -460,6 +460,8 @@ private:
     // grey frame given one is shown as its sites (Ctrl+5).
     void SetBayer(int pattern);
     void SetLensCorrection(bool on);
+    void RedevelopRaw();  // View > Redevelop RAW: the camera RAW on screen developed from the sensor's values
+    bool ShowsEmbeddedRaw() const;  // a camera RAW on screen as its embedded picture (Develop RAW off): not developed
     int BayerOption() const { return bayerOn_ ? bayerPattern_ : -1; }
     void CaptureLevelsLock();
     void Remember(const wchar_t* key);
