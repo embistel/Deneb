@@ -409,6 +409,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Preferences before the first frame (the GDI frame already uses them). Automated shots keep the defaults.
     if (shot_.out.empty()) settings_.Load();
     else if (shot_.noTags) settings_.pointTags = false;
+    // Now, not later: the image requested above splits its decode by it as soon as it is read (max-1, the default, is
+    // already in force).
+    if (settings_.maxThreads != -1) SetMaxThreads(settings_.maxThreads);
     view_.filter = settings_.filter;
     view_.grid = settings_.grid;
     view_.values = settings_.values;
@@ -434,7 +437,6 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     loader_.SetCameraColor(settings_.cameraColor);
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
-    if (settings_.maxThreads) SetMaxThreads(settings_.maxThreads);  // the default (all but one) is already in force
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";

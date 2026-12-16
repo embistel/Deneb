@@ -35,7 +35,8 @@ struct Settings {
     int windowX = 0, windowY = 0;
     bool resizeOnNext = false;            // Next / Previous size the window to the image (Config > Resize window to image on Next / Previous)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (Deneb.ini only)
-    uint32_t maxThreads = 0;              // CPU threads Deneb computes on at once; 0 (auto): all but one (Deneb.ini only)
+    int32_t maxThreads = -1;              // CPU threads Deneb computes on at once (Deneb.ini only): N > 0 that many ("N"),
+                                          // N <= 0 every hardware thread but -N ("max", "max-N"); the default max-1
     bool debugInfo = false;               // the info panel (I) also shows colour, bytes, range, timing, GPU, cache... (Deneb.ini only)
 
     void Load();                          // a missing file or key keeps the default

@@ -72,13 +72,28 @@ void ParseMegabytes(const std::wstring& v, uint32_t& out)
     if ((*end == 0 || !_wcsicmp(end, L"mb")) && n >= 16 && n <= 65536) out = uint32_t(n);
 }
 
-// CPU threads: "auto" (or 0) = every hardware thread but one, else 1..1024; anything else keeps the old value.
-void ParseThreads(const std::wstring& v, uint32_t& out)
+// CPU threads: "max" every hardware thread, "max-N" all but N (1..1023), "N" that many (1..1024); anything else keeps
+// the old value. "auto" and "0", what earlier versions wrote, are max-1: true when the value was one of them.
+bool ParseThreads(const std::wstring& value, int32_t& out)
 {
-    if (Is(v, L"auto")) { out = 0; return; }
+    std::wstring v;
+    for (const wchar_t c : value)
+        if (c != L' ' && c != L'\t') v += c;  // "max - 1" too
+    if (Is(v, L"auto") || v == L"0") {
+        out = -1;
+        return true;
+    }
+    const bool fromMax = v.size() >= 3 && !_wcsnicmp(v.c_str(), L"max", 3);
+    if (fromMax && v.size() == 3) {
+        out = 0;
+        return false;
+    }
+    const wchar_t* s = v.c_str() + (fromMax ? 4 : 0);
+    if (fromMax && v[3] != L'-') return false;
     wchar_t* end = nullptr;
-    const unsigned long n = wcstoul(v.c_str(), &end, 10);
-    if (end != v.c_str() && *end == 0 && n <= 1024) out = uint32_t(n);
+    const unsigned long n = wcstoul(s, &end, 10);
+    if (end != s && *end == 0 && n >= 1 && n <= (fromMax ? 1023ul : 1024ul)) out = fromMax ? -int32_t(n) : int32_t(n);
+    return false;
 }
 
 // JPEG / WebP quality, 1..100; anything else keeps the old value.
@@ -386,6 +401,7 @@ void Settings::Load()
     wchar_t buf[2048];
     const DWORD n = GetPrivateProfileSectionW(kSection, buf, DWORD(std::size(buf)), Path().c_str());
     bool seen[std::size(kKeys)] = {};
+    bool threadsUpgrade = false;
     for (const wchar_t* p = buf; p < buf + n && *p; p += wcslen(p) + 1) {
         const wchar_t* eq = wcschr(p, L'=');
         if (!eq) continue;
@@ -414,9 +430,10 @@ void Settings::Load()
         else if (Is(key, L"window-position")) ParsePoint(value, windowPosSet, windowX, windowY);
         else if (Is(key, L"resize-window-on-next")) ParseBool(value, resizeOnNext);
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
-        else if (Is(key, L"max-threads")) ParseThreads(value, maxThreads);
+        else if (Is(key, L"max-threads")) threadsUpgrade = ParseThreads(value, maxThreads);
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
     }
+    if (threadsUpgrade) Save(L"max-threads");  // once: "auto" as max-1, so the file shows the form to edit
     // A setting missing from the file (no file yet, or one written by an older version) is added with its default,
     // so every option can be found and edited there.
     for (size_t k = 0; k < std::size(kKeys); ++k)
@@ -465,8 +482,9 @@ void Settings::Save(const wchar_t* key) const
             v = step;
         }
         if (Is(k, L"max-threads")) {
-            swprintf(step, std::size(step), L"%u", maxThreads);
-            v = maxThreads ? step : L"auto";
+            if (maxThreads > 0) swprintf(step, std::size(step), L"%d", maxThreads);
+            else if (maxThreads < 0) swprintf(step, std::size(step), L"max-%d", -maxThreads);
+            v = maxThreads ? step : L"max";
         }
         if (Is(k, L"wheel-zoom")) {
             if (wheelStep > 0) swprintf(step, std::size(step), L"%.4g", wheelStep);

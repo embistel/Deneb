@@ -234,7 +234,7 @@ std::string Format(const char* fmt, ...)
 // ------------------------------------------------------------------ parallel pool
 namespace {
 std::atomic<int> g_workerPriority{THREAD_PRIORITY_ABOVE_NORMAL};
-std::atomic<unsigned> g_maxThreads{0};  // 0: every hardware thread but one
+std::atomic<int> g_maxThreads{-1};  // SetMaxThreads: > 0 that many, <= 0 every hardware thread but -n (max-1)
 
 // Worker threads beside the thread that calls ParallelFor, which works too: MaxThreads() in all, at most 32.
 // Workers above that number (after SetMaxThreads lowered it) stay parked and take no work.
@@ -311,11 +311,11 @@ Pool& GetPool()
 
 unsigned MaxThreads()
 {
-    const unsigned hw = HardwareThreads(), n = g_maxThreads.load(std::memory_order_relaxed);
-    return n ? std::min(n, hw) : std::max(1u, hw - 1);
+    const int hw = int(HardwareThreads()), n = g_maxThreads.load(std::memory_order_relaxed);
+    return unsigned(std::max(1, n > 0 ? std::min(n, hw) : hw + n));
 }
 
-void SetMaxThreads(unsigned n)
+void SetMaxThreads(int n)
 {
     g_maxThreads = n;
     if (Pool* p = g_pool.load()) p->Retune();  // not made here: the first ParallelFor makes it
