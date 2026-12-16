@@ -182,6 +182,7 @@ add_library(deneb_core STATIC
     src/codec/xtrans_gpu.cpp
     ${XTRANS_SHADER_HEADERS}
     src/codec/lens.cpp
+    src/codec/rawcolor.cpp
     src/codec/lens_gpu.cpp
     ${LENS_SHADER_HEADERS}
     src/codec/webp.cpp

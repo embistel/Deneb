@@ -103,6 +103,7 @@ Every setting under `[View]` in `Deneb.ini` (`on` / `off` can also be written `1
 | `wheel-zoom` | `levels`, or a factor per notch from 1.01 to 4 | Config > Wheel zoom |
 | `gpu-decode` | `on`, `off` | Config > GPU codec |
 | `raw-develop` | `off`, `on` | Config > Develop RAW (off: a camera RAW opens as its embedded picture) |
+| `camera-color` | `on`, `off` | Config > Camera colour for RAW (on: a developed RAW takes its colour and tone from the camera's own picture) |
 | `confirm-delete` | `on`, `off` | Config > Ask before deleting |
 | `tool-bar` | `on`, `off` | Config > View adjust tools |
 | `point-tags` | `on`, `off` | View > Show point tags (Shift+D); the tag tool shows them either way |

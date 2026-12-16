@@ -93,6 +93,26 @@ within 0.7 px of it at every distance from the centre and the other two within 1
 corrected. This is for RAWs that are developed: with Config > Develop RAW off (the default) a RAW shows the camera's
 own picture, which the camera has corrected.
 
+A developed Bayer RAW takes its colour and tone from the camera's own picture (Config > Camera colour for RAW; on
+to start with). LibRaw's develop is neutral, the camera's colour matrix and a plain sRGB curve, so it is flatter and
+coloured otherwise than the JPEG the camera made of the same shot with its picture style and tone curve. Deneb
+decodes the largest JPEG in the file at 1/8 size, on another thread while the sensor data is unpacked, and sets the
+flatter half of its 8 x 8 blocks (none near black or white, none over a clipped sensor site; mapped through the lens
+correction when that is off, as the camera's picture is corrected) against the same areas of the mosaic. A 3 x 3
+matrix and one tone curve for the three channels are fitted on half of those blocks and checked on the other half,
+and they take the place of LibRaw's only when they come closer to the picture (a median CIE76 difference 20% and 0.5
+lower at least). The matrix goes into the shader's colour matrix and the curve becomes its tone table, so drawing
+costs nothing more; the info panel's Format line says "colour matched to the camera's picture". The step took 11–28
+ms a file on a 32-thread PC; the picture was decoded before the unpack ended in every file tried but a Sigma fp DNG
+(87 ms). Against each camera's JPEG (CIEDE2000, median of the flatter half of the 8 px blocks), twelve cameras went
+from 3.0–16.7 with LibRaw's colour to 0.7–4.2: a Canon EOS R5 Mark II from 10.2 to 0.7, a Sony ZV-E10 from 15.4 to
+0.8, a Nikon Z 7II from 3.0 to 1.0, a Nikon Z 50 from 12.1 to 2.2, a Fujifilm GFX 50S II from 16.7 to 3.2, a Pixel
+8 Pro DNG (whose own picture is tone-mapped region by region) from 9.8 to 4.2. A file whose picture is black and
+white (a monochrome picture style), has another aspect ratio, is too small to compare or comes no closer is
+developed in LibRaw's colour, and the log (`--log`) says why. X-Trans files and the RAWs LibRaw develops itself keep
+LibRaw's colour. A camera set to Adobe RGB embeds its picture in Adobe RGB, whose numbers are then taken as sRGB, as
+the picture itself is shown.
+
 An SVG has no pixels of its own, so Deneb draws it once when it is opened: scaled up to fill a 3840 x 2160 box, or
 at its own size when that is larger (up to 8192 px a side). The info panel (`I`) gives the document's size and
 the scale it was drawn at (`1000 x 522 at 3.84x`). Zooming in magnifies those pixels; the document is not drawn again.

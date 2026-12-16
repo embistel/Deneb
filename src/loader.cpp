@@ -235,6 +235,8 @@ bool LensMatters(const ImagePtr& img)
         if (img->decoder.find(not_) != std::string::npos) return false;
     return true;
 }
+// Images the camera colour option changes: camera RAWs developed on the GPU (the X-Trans and CPU develops keep LibRaw's).
+bool ColorMatters(const ImagePtr& img) { return img && img->decoder == "LibRaw (GPU Bayer)"; }
 // A camera RAW shown as the camera's embedded picture (Config > Develop RAW off): decoded again once it is to be
 // developed. A developed one is kept when the option goes off.
 bool EmbeddedRaw(const ImagePtr& img) { return img && img->decoder == "LibRaw (embedded picture)"; }
@@ -298,19 +300,35 @@ void Loader::SetBayer(int bayer)
     cv_.notify_all();
 }
 
+void Loader::DropLocked(bool (*matters)(const ImagePtr&))
+{
+    for (auto it = entries_.begin(); it != entries_.end();) {
+        CacheEntry& e = *it->second;
+        if (!matters(e.image)) { ++it; continue; }
+        if (!e.inFlight) { it = entries_.erase(it); continue; }
+        e.done = false;  // still uploading: dropped when that ends (Worker)
+        ++it;
+    }
+}
+
 void Loader::SetLens(bool on)
 {
     {
         std::lock_guard lk(m_);
         if (on == lens_) return;
         lens_ = on;
-        for (auto it = entries_.begin(); it != entries_.end();) {
-            CacheEntry& e = *it->second;
-            if (!LensMatters(e.image)) { ++it; continue; }
-            if (!e.inFlight) { it = entries_.erase(it); continue; }
-            e.done = false;  // still uploading: dropped when that ends (Worker)
-            ++it;
-        }
+        DropLocked(LensMatters);
+    }
+    cv_.notify_all();
+}
+
+void Loader::SetCameraColor(bool on)
+{
+    {
+        std::lock_guard lk(m_);
+        if (on == cameraColor_) return;
+        cameraColor_ = on;
+        DropLocked(ColorMatters);
     }
     cv_.notify_all();
 }
@@ -509,6 +527,7 @@ void Loader::Worker()
             job->gen = gen_;
             bayer = bayer_;
             job->lens = lens_;
+            job->cameraColor = cameraColor_;
             job->rawDevelop = WantsDevelopLocked(*job);
             job->progress.Stage(L"Reading", 0, 0.15);
             budget = budget_;
@@ -542,6 +561,7 @@ void Loader::Worker()
         opt.page = page;
         opt.bayer = bayer;
         opt.lensCorrection = job->lens;
+        opt.cameraColor = job->cameraColor;
         std::string err;
         const double t0 = NowMs();
         ImagePtr img;
@@ -643,10 +663,10 @@ void Loader::Worker()
         bool stale = false;
         {
             std::lock_guard lk(m_);
-            // decoded with a Bayer or lens option no longer in force, or the embedded picture of a RAW now to be
-            // developed (or Redevelop RAW given while it decoded)
+            // decoded with a Bayer, lens or camera colour option no longer in force, or the embedded picture of a RAW
+            // now to be developed (or Redevelop RAW given while it decoded)
             stale = (job->gen != gen_ && BayerMatters(img)) || (job->lens != lens_ && LensMatters(img)) ||
-                    (EmbeddedRaw(img) && WantsDevelopLocked(*job));
+                    (job->cameraColor != cameraColor_ && ColorMatters(img)) || (EmbeddedRaw(img) && WantsDevelopLocked(*job));
             if (stale) {
                 job->done = false;  // to be decoded again
                 job->inFlight = false;
@@ -678,6 +698,7 @@ void Loader::Worker()
                 job->previewGpu.reset();
                 if ((job->gen != gen_ && BayerMatters(job->image)) ||
                     (job->lens != lens_ && LensMatters(job->image)) ||
+                    (job->cameraColor != cameraColor_ && ColorMatters(job->image)) ||
                     (EmbeddedRaw(job->image) && WantsDevelopLocked(*job))) {  // an option changed while it uploaded
                     job->done = false;
                     job->image.reset();

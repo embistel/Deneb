@@ -196,6 +196,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--gpu-codec") { shot.gpuCodec = next(); continue; }
         if (a == L"--raw-develop") { shot.rawDevelop = next(); continue; }
         if (a == L"--lens") { shot.lens = next(); continue; }
+        if (a == L"--camera-color") { shot.cameraColor = next(); continue; }
         if (a == L"--vram-budget") { shot.vramBudgetMB = uint32_t(_wtoi(next().c_str())); continue; }
         if (a == L"--hdr-display") { std::wstring v = next(); swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite); continue; }
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }

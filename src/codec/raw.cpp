@@ -13,6 +13,7 @@
 // Every LibRaw call goes through its C API so /DELAYLOAD:raw_r.dll and the /MT static CRT boundary stay clean.
 #include "codec/codec.h"
 #include "codec/lens.h"
+#include "codec/rawcolor.h"
 #include "codec/xtrans_gpu.h"
 #include "color.h"
 #include "util.h"
@@ -28,6 +29,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <limits>
 #include <memory>
 #include <string>
@@ -548,10 +550,186 @@ void NoteLens(const LensStep& lens, Image& out)
     out.details += std::string("lens corrected (") + lens.warp.source + ")";
 }
 
+// DecodeOptions::cameraColor: the camera's own picture (its embedded JPEG) at 1/8, decoded beside the unpack, and the
+// lens correction read for it alone when the lens option is off (the picture is corrected; the mosaic then is not).
+struct ColorStep {
+    Image eighth;                     // each pixel an 8 x 8 block of the camera's picture, RGB, as stored
+    uint32_t width = 0, height = 0;   // the picture's full size
+    std::string err;
+    LensWarp warp;
+    bool wanted = false;              // DecodeOptions::cameraColor
+    std::future<bool> picture;        // DecodeJpegEighth (last: waited for before the rest goes)
+};
+
+// The tone table's white (LibRaw's curve reaches 1 at limit): the mosaic's areas against the camera's picture's
+// blocks, a matrix and a curve fitted on them (rawcolor.h), applied to bayer in place of LibRaw's. The flattest half
+// of the picture's blocks, none near white or black or with a clipped site; mapped through the lens correction when
+// the mosaic was not corrected.
+bool MatchCameraColor(ColorStep& color, const libraw_data_t* r, const LensStep& lens, int maximum, int limit,
+                      RawBayer& bayer, Image& out)
+{
+    const double t0 = NowMs();
+    if (!color.picture.valid()) {
+        if (color.wanted) Log("raw: camera colour: none (no JPEG picture in the file)");
+        return false;
+    }
+    if (!color.picture.get()) {
+        Log("raw: camera colour: none (%s)", color.err.c_str());
+        return false;
+    }
+    const double tPicture = NowMs();
+    const uint32_t w = out.width, h = out.height;
+    double cl = 0, ct = 0, cw = w, ch = h;  // the camera's crop of the visible area: what its picture shows
+    const libraw_raw_inset_crop_t& c = r->sizes.raw_inset_crops[0];
+    if (c.cwidth && c.cheight && c.cleft != 0xffff && c.ctop != 0xffff) {
+        const double l = double(int(c.cleft) - int(r->sizes.left_margin)), t = double(int(c.ctop) - int(r->sizes.top_margin));
+        if (l >= 0 && t >= 0 && l + c.cwidth <= w + 2 && t + c.cheight <= h + 2) {
+            cl = l;
+            ct = t;
+            cw = c.cwidth;
+            ch = c.cheight;
+        }
+    }
+    const double aspect = (double(color.width) / color.height) / (cw / ch);
+    if (aspect < 0.98 || aspect > 1.02) {
+        Log("raw: camera colour: none (the picture is %ux%u, the RAW's %.0fx%.0f)", color.width, color.height, cw, ch);
+        return false;
+    }
+    const double sx = cw / color.width, sy = ch / color.height;  // the RAW's pixels to the picture's
+    const uint32_t bw = std::min(color.width / 8, color.eighth.width), bh = std::min(color.height / 8, color.eighth.height);
+    if (bw < 32 || bh < 32) return false;
+    const LensWarp* warp = lens.done ? nullptr : !lens.warp.Empty() ? &lens.warp : !color.warp.Empty() ? &color.warp : nullptr;
+
+    // The blocks: unclipped in the picture, and how much they differ from their neighbours (255: not one to compare).
+    std::vector<uint8_t> tex(size_t(bw) * bh, 255);
+    const uint8_t* const base = color.eighth.Row(0);
+    const size_t stride = color.eighth.RowBytes();
+    const size_t step = size_t(bw) * bh > 160000 ? 2 : 1;  // a large picture: every other block each way
+    ParallelRange(bh - 2, 32, [&](size_t r0, size_t r1) {
+        for (size_t y = r0 + 1; y < r1 + 1; ++y) {
+            if (y % step) continue;
+            const uint8_t* up = base + (y - 1) * stride;
+            const uint8_t* row = base + y * stride;
+            const uint8_t* down = base + (y + 1) * stride;
+            for (size_t x = step; x + 1 < bw; x += step) {
+                const size_t o = x * 3;
+                const int c0 = row[o], c1 = row[o + 1], c2 = row[o + 2];
+                if (std::max(c0, std::max(c1, c2)) > 244 || std::min(c0, std::min(c1, c2)) < 4) continue;
+                int t = 0;
+                for (size_t k = 0; k < 3; ++k) {
+                    const int v = row[o + k];
+                    t = std::max({t, std::abs(v - row[o + k - 3]), std::abs(v - row[o + k + 3]), std::abs(v - up[o + k]),
+                                  std::abs(v - down[o + k])});
+                }
+                tex[y * bw + x] = uint8_t(std::min(t, 254));
+            }
+        }
+    });
+    size_t hist[256] = {}, count = 0;
+    for (const uint8_t t : tex) ++hist[t];
+    count = tex.size() - hist[255];
+    if (count < 4000) {
+        Log("raw: camera colour: none (%zu blocks to compare)", count);
+        return false;
+    }
+    int flat = 0;  // the median difference: the flatter half is compared
+    for (size_t below = 0; flat < 255 && (below += hist[flat]) < count / 2; ++flat) {}
+    std::vector<uint32_t> fitBlocks, scoreBlocks;
+    fitBlocks.reserve(count / 2);
+    scoreBlocks.reserve(count / 2);
+    for (uint32_t i = 0; i < uint32_t(tex.size()); ++i) {
+        if (tex[i] > flat) continue;
+        ((i % bw / step + i / bw / step) & 1 ? scoreBlocks : fitBlocks).push_back(i);
+    }
+    auto thin = [](std::vector<uint32_t>& v, size_t most) {  // evenly over the picture
+        if (v.size() <= most) return;
+        std::vector<uint32_t> t;
+        t.reserve(most);
+        for (size_t i = 0; i < most; ++i) t.push_back(v[i * v.size() / most]);
+        v.swap(t);
+    };
+    thin(fitBlocks, 4000);
+    thin(scoreBlocks, 3000);
+    size_t tinted = 0;  // a picture in black and white (a monochrome picture style): LibRaw's colour stays
+    for (const uint32_t b : fitBlocks) {
+        const uint8_t* p = base + size_t(b / bw) * stride + size_t(b % bw) * 3;
+        tinted += std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]}) > 3;
+    }
+    if (tinted * 50 < fitBlocks.size()) {
+        Log("raw: camera colour: none (the camera's picture is black and white)");
+        return false;
+    }
+    std::vector<ColorSample> samples(fitBlocks.size() + scoreBlocks.size());
+    std::vector<uint8_t> ok(samples.size(), 0);
+    const float clipAt = 0.97f * float(maximum);
+    ParallelRange(samples.size(), 256, [&](size_t i0, size_t i1) {
+        for (size_t i = i0; i < i1; ++i) {
+            const bool fit = i < fitBlocks.size();
+            const uint32_t b = fit ? fitBlocks[i] : scoreBlocks[i - fitBlocks.size()];
+            const uint32_t bx = b % bw, by = b / bw;
+            double mx = cl + (bx * 8.0 + 4.0) * sx, my = ct + (by * 8.0 + 4.0) * sy;
+            if (warp) {
+                float fx, fy;
+                warp->Map(float(mx), float(my), fx, fy);
+                mx = fx;
+                my = fy;
+            }
+            const int x0 = std::max(0, int(std::floor(mx - 4.0 * sx))), x1 = std::min(int(w), int(std::ceil(mx + 4.0 * sx)));
+            const int y0 = std::max(0, int(std::floor(my - 4.0 * sy))), y1 = std::min(int(h), int(std::ceil(my + 4.0 * sy)));
+            if (x1 - x0 < 2 || y1 - y0 < 2) continue;
+            double sum[3] = {};
+            int n[3] = {};
+            bool clipped = false;
+            for (int y = y0; y < y1 && !clipped; ++y) {
+                const auto* row = reinterpret_cast<const uint16_t*>(out.Row(uint32_t(y)));
+                for (int x = x0; x < x1; ++x) {
+                    const uint32_t phase = (uint32_t(y & 1) << 1) | uint32_t(x & 1);
+                    if (float(row[x]) - bayer.black[phase] >= clipAt) { clipped = true; break; }
+                    const int col = bayer.ColorOf(phase);
+                    sum[col] += RawNormalize(row[x], bayer.black[phase], bayer.scale[phase]);
+                    ++n[col];
+                }
+            }
+            if (clipped || !n[0] || !n[1] || !n[2]) continue;
+            const double cam[3] = {sum[0] / n[0], sum[1] / n[1], sum[2] / n[2]};
+            ColorSample& s = samples[i];
+            for (int k = 0; k < 3; ++k)
+                s.x[k] = float(std::max(0.0, (bayer.camToSrgb[k][0] * cam[0] + bayer.camToSrgb[k][1] * cam[1] + bayer.camToSrgb[k][2] * cam[2]) / limit));
+            const uint8_t* p = base + size_t(by) * stride + size_t(bx) * 3;
+            for (int k = 0; k < 3; ++k) s.y[k] = p[k] / 255.0f;
+            s.fit = fit;
+            ok[i] = 1;
+        }
+    });
+    size_t kept = 0;
+    for (size_t i = 0; i < samples.size(); ++i)
+        if (ok[i]) samples[kept++] = samples[i];
+    samples.resize(kept);
+    const double tSample = NowMs();
+    CameraColor fit;
+    std::string why;
+    if (!FitCameraColor(samples, limit, fit, why)) {
+        Log("raw: camera colour: LibRaw's kept (%s; %zu areas fitted, %zu scored, dE %.2f -> %.2f; %.1f ms)", why.c_str(),
+            fit.fitted, fit.scored, fit.before, fit.after, NowMs() - t0);
+        return false;
+    }
+    float m[3][3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            m[i][j] = fit.m[i][0] * bayer.camToSrgb[0][j] + fit.m[i][1] * bayer.camToSrgb[1][j] + fit.m[i][2] * bayer.camToSrgb[2][j];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) bayer.camToSrgb[i][j] = m[i][j];
+    bayer.tone = fit.tone;
+    Log("raw: camera colour: %zu areas fitted, %zu scored: dE76 median %.2f -> %.2f, 90th %.2f -> %.2f (waited %.1f ms for the "
+        "picture, sampled in %.1f ms, fitted in %.1f ms)", fit.fitted, fit.scored, fit.before, fit.after, fit.before90, fit.after90,
+        tPicture - t0, tSample - tPicture, NowMs() - tSample);
+    return true;
+}
+
 // Fast unpack-only Bayer path: skips CPU demosaicing completely (GPU shades directly from 1-ch U16 mosaic).
 // Returns false when the file needs LibRaw's full CPU pipeline (X-Trans, Foveon, 4-colour, monochrome,
 // SuperCCD, non-square pixels, Phase One compressed, etc.) — caller then invokes DevelopRaw().
-bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out, LensStep& lens)
+bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out, LensStep& lens, ColorStep* color)
 {
     const libraw_rawdata_t& rd = raw->rawdata;
     if (!rd.raw_image || rd.color3_image || rd.color4_image || rd.float_image || rd.float3_image || rd.float4_image)
@@ -848,6 +1026,8 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - histStart).count(), tWhite);
     if (tWhite <= 32) tWhite = 0x2000;
     bayer->tone = BuildLibRawSrgbCurve(tWhite << 3);
+    // The camera's own colour and tone in place of LibRaw's (DecodeOptions::cameraColor).
+    const bool matched = color && MatchCameraColor(*color, raw, lens, maximum, tWhite << 3, *bayer, out);
 
     // Apply camera orientation to the 1-channel mosaic and rotate RawBayer's pattern/black/scale with it.
     const int exifOrient = FlipToExif(rd.sizes.flip);
@@ -857,6 +1037,7 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out,
     out.decoder = "LibRaw (GPU Bayer)";
     out.details = RawDetails(raw, 3);
     NoteLens(lens, out);
+    if (matched) out.details += std::string(out.details.empty() ? "" : ", ") + "colour matched to the camera's picture";
     return true;
 }
 
@@ -1496,6 +1677,29 @@ void DevelopRawQuads(const Image& src, uint32_t sx, uint32_t sy, uint32_t sw, ui
     else runRows(0, dh);
 }
 
+// The camera's own picture for DecodeOptions::cameraColor: its largest embedded JPEG, decoded at 1/8 on another thread
+// while the sensor data is unpacked; and when the lens option is off, the lens correction its picture went through.
+void StartCameraPicture(const libraw_data_t* r, const uint8_t* data, size_t size, bool readLens, ColorStep& color)
+{
+    color.wanted = true;
+    const int best = PickBestThumbIndex(r);
+    if (best < 0) return;
+    const libraw_thumbnail_item_t& t = r->thumbs_list.thumblist[best];
+    if (t.tformat != LIBRAW_INTERNAL_THUMBNAIL_JPEG || t.toffset < 0 || uint64_t(t.toffset) + t.tlength > size || t.tlength < 1024)
+        return;
+    const uint8_t* jpeg = data + t.toffset;
+    if (jpeg[0] != 0xFF || jpeg[1] != 0xD8) return;
+    if (readLens) {
+        LensStep lens;
+        ReadLens(r, data, size, lens);
+        color.warp = std::move(lens.warp);
+    }
+    const size_t length = t.tlength;
+    color.picture = std::async(std::launch::async, [&color, jpeg, length] {
+        return DecodeJpegEighth(jpeg, length, color.eighth, color.width, color.height, color.err);
+    });
+}
+
 bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err,
                const DecodeOptions& opt)
 {
@@ -1540,6 +1744,8 @@ bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image&
     lens.gpu = opt.rawPath != CpuGpu::ForceCpu;
     lens.cancel = opt.cancel;
     if (opt.lensCorrection) ReadLens(g.r, data, size, lens);
+    ColorStep color;
+    if (opt.cameraColor && g.r->idata.filters > 1000u) StartCameraPicture(g.r, data, size, !opt.lensCorrection, color);
     const bool xtransGpu = g.r->idata.filters == 9 && opt.rawPath != CpuGpu::ForceCpu;
     if (xtransGpu || (lens.gpu && !lens.warp.Empty())) PrepareXTransGpu();
     rc = libraw_unpack(g.r);
@@ -1547,7 +1753,7 @@ bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image&
         err = rc == LIBRAW_CANCELLED_BY_CALLBACK ? "cancelled" : std::string("LibRaw: ") + libraw_strerror(rc);
         return false;
     }
-    if (!TryUnpackFastBayer(g.r, ext, out, lens)) {
+    if (!TryUnpackFastBayer(g.r, ext, out, lens, &color)) {
         const int xtrans = xtransGpu ? TryDevelopXTrans(g.r, ext, opt.cancel, out, err, lens) : 0;
         if (xtrans < 0) return false;
         if (xtrans == 0 && !DevelopRaw(g.r, false, true, ext, out, err, &lens)) return false;

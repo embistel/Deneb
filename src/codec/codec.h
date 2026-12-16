@@ -28,6 +28,9 @@ struct DecodeOptions {
     // Camera RAW: the lens distortion corrected as the camera corrects its JPEG, from the correction in the file
     // (codec/lens.h; on the GPU unless rawPath is ForceCpu).
     bool lensCorrection = true;
+    // Camera RAW developed on the GPU from its Bayer mosaic: its colour and tone fitted to the camera's own picture
+    // (the embedded JPEG; codec/rawcolor.h) in place of LibRaw's neutral develop.
+    bool cameraColor = true;
 };
 
 enum class FileFormat : uint8_t {
@@ -81,6 +84,9 @@ bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string
 // An 8-bit JPEG reduced by 2, 4 or 8 in the decoder, as far as its long side stays at least thumbSize, its EXIF
 // orientation applied: a thumbnail's worth (false for 12-bit and lossless JPEGs: the full decode takes those).
 bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
+// An 8-bit colour JPEG at 1/8 in the decoder (each pixel an 8 x 8 block's mean), RGB, as stored (no orientation);
+// width and height: its full size.
+bool DecodeJpegEighth(const uint8_t* data, size_t size, Image& out, uint32_t& width, uint32_t& height, std::string& err);
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);

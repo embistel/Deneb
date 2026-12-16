@@ -25,6 +25,7 @@ struct Settings {
     bool confirmDelete = true;            // Delete asks before moving the file to the Recycle Bin
     bool colorManagement = true;          // images converted from their colour profile to the monitor's (colorprofile.h)
     bool lensCorrection = true;           // camera RAWs: the lens distortion corrected as the camera does (View > Lens correction)
+    bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Config > View adjust tools)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)

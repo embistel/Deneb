@@ -43,6 +43,7 @@ struct CacheEntry {
     double started = 0;        // NowMs() when its decode began
     uint32_t gen = 0;          // the loader's decode options (their generation) it was decoded with
     bool lens = true;          // DecodeOptions::lensCorrection it was decoded with
+    bool cameraColor = true;   // DecodeOptions::cameraColor it was decoded with
     bool rawDevelop = false;   // a camera RAW developed when it was decoded (Config > Develop RAW, or Redevelop RAW for it)
     // The auto stretch statistics of image (stretch.h), measured once it is decoded and on the GPU (Loader::Stretch),
     // or by the window when it needed them first (KeepStretch). Under the loader's lock; reset with image.
@@ -82,6 +83,9 @@ public:
     // View > Lens correction (DecodeOptions::lensCorrection): camera RAWs decoded with the other value are dropped, as
     // for SetBayer.
     void SetLens(bool on);
+    // Config > Camera colour for RAW (DecodeOptions::cameraColor): camera RAWs developed on the GPU with the other value
+    // are dropped, as for SetBayer.
+    void SetCameraColor(bool on);
     // View > Redevelop RAW: the camera RAW at path developed from the sensor's values (until the program ends), whatever
     // Config > Develop RAW says; what is cached of it is dropped, to be decoded again when it is wanted.
     void DevelopRaw(const std::wstring& path);
@@ -131,6 +135,8 @@ private:
     bool checkStretch_ = false;  // DENEB_STRETCH_CHECK=1: the GPU's statistics checked against the CPU's (logged)
     int bayer_ = 0;     // under m_
     bool lens_ = true;  // under m_
+    bool cameraColor_ = true;  // under m_
+    void DropLocked(bool (*matters)(const ImagePtr&));  // what an option changes: dropped, to be decoded again
     bool rawDevelop_ = false;  // under m_
     std::vector<std::wstring> developKeys_;  // under m_: the RAWs Redevelop RAW was given (keys)
     bool WantsDevelopLocked(const CacheEntry& e) const;  // Develop RAW on, or Redevelop RAW given for it

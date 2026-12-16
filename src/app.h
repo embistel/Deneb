@@ -48,6 +48,7 @@ struct ShotOptions {
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
     std::wstring rawDevelop;   // --raw-develop on|off: Config > Develop RAW for this run
     std::wstring lens;         // --lens on|off: View > Lens correction for this run
+    std::wstring cameraColor;  // --camera-color on|off: Config > Camera colour for RAW for this run
     uint32_t vramBudgetMB = 0; // --vram-budget MB: Deneb.ini vram-budget for this run (0: the setting)
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
@@ -448,6 +449,7 @@ private:
     void SetWheelStep(double step);
     void SetGpuDecode(bool on);
     void SetRawDevelop(bool on);
+    void SetCameraColor(bool on);  // Config > Camera colour for RAW
     void SetConfirmDelete(bool on);
     void SetRememberPosition(bool on);  // Config > Remember window position
     void SetResizeOnNext(bool on);      // Config > Resize window to image on Next / Previous
@@ -644,6 +646,7 @@ private:
         AdjustSet set;                      // QuickColor's
         bool gpuRaw = true;                 // X-Trans RAW on the GPU (Config > GPU codec)
         bool lens = true;                   // camera RAWs' lens distortion corrected (View > Lens correction)
+        bool cameraColor = true;            // developed RAWs in the camera's colour (Config > Camera colour for RAW)
     };
     std::unique_ptr<Batch> batch_;
     bool closeAfterBatch_ = false;

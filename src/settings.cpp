@@ -16,8 +16,9 @@ const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode", L"raw-develop",
-                                L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"save-as-xmp", L"vram-budget", L"max-threads", L"debug_info",
-                                L"color-management", L"display-profile", L"remember-position", L"window-position", L"resize-window-on-next"};
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"save-as-xmp", L"vram-budget",
+                                L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
+                                L"resize-window-on-next"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -401,6 +402,7 @@ void Settings::Load()
         else if (Is(key, L"wheel-zoom")) ParseWheelStep(value, wheelStep);
         else if (Is(key, L"gpu-decode")) ParseBool(value, gpuDecode);
         else if (Is(key, L"raw-develop")) ParseBool(value, rawDevelop);
+        else if (Is(key, L"camera-color")) ParseBool(value, cameraColor);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
         else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
@@ -438,6 +440,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
         else if (Is(k, L"gpu-decode")) v = gpuDecode ? L"on" : L"off";
         else if (Is(k, L"raw-develop")) v = rawDevelop ? L"on" : L"off";
+        else if (Is(k, L"camera-color")) v = cameraColor ? L"on" : L"off";
         else if (Is(k, L"confirm-delete")) v = confirmDelete ? L"on" : L"off";
         else if (Is(k, L"color-management")) v = colorManagement ? L"on" : L"off";
         else if (Is(k, L"lens-correction")) v = lensCorrection ? L"on" : L"off";

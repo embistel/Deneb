@@ -103,6 +103,7 @@ Config에서 바꾼 설정은 같은 단축키로 바꾼 것까지 바로 `%APPD
 | `wheel-zoom` | `levels`, 또는 노치당 배율 1.01–4 | Config > Wheel zoom |
 | `gpu-decode` | `on`, `off` | Config > GPU codec |
 | `raw-develop` | `off`, `on` | Config > Develop RAW (끔: 카메라 RAW를 내장 사진으로 엽니다) |
+| `camera-color` | `on`, `off` | Config > Camera colour for RAW (켬: 현상한 RAW가 색과 톤을 카메라 자신의 사진에서 가져옵니다) |
 | `confirm-delete` | `on`, `off` | Config > Ask before deleting |
 | `tool-bar` | `on`, `off` | Config > View adjust tools |
 | `point-tags` | `on`, `off` | View > Show point tags(Shift+D). 태그 도구를 열면 설정과 관계없이 보임 |

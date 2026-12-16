@@ -427,6 +427,36 @@ bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string
     return true;
 }
 
+bool DecodeJpegEighth(const uint8_t* data, size_t size, Image& out, uint32_t& width, uint32_t& height, std::string& err)
+{
+    tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+    if (!tj) { err = "TurboJPEG init failed"; return false; }
+    bool ok = false;
+    if (tj3DecompressHeader(tj, data, size) != 0) {
+        err = std::string("JPEG: ") + tj3GetErrorStr(tj);
+    } else if (tj3Get(tj, TJPARAM_PRECISION) != 8 || tj3Get(tj, TJPARAM_LOSSLESS) == 1) {
+        err = "JPEG: not 8-bit lossy";
+    } else {
+        const int cs = tj3Get(tj, TJPARAM_COLORSPACE);
+        const int w = tj3Get(tj, TJPARAM_JPEGWIDTH), h = tj3Get(tj, TJPARAM_JPEGHEIGHT);
+        const tjscalingfactor eighth{1, 8};
+        if (cs != TJCS_YCbCr && cs != TJCS_RGB) {
+            err = "JPEG: not colour";
+        } else if (w < 64 || h < 64 || tj3SetScalingFactor(tj, eighth) != 0) {
+            err = "JPEG: too small";
+        } else {
+            out.Allocate(uint32_t(TJSCALED(w, eighth)), uint32_t(TJSCALED(h, eighth)), 3, PixelType::U8, 8);
+            const int r = tj3Decompress8(tj, data, size, out.pixels.data(), int(out.RowBytes()), TJPF_RGB);
+            ok = r == 0 || tj3GetErrorCode(tj) == TJERR_WARNING;
+            if (!ok) err = std::string("JPEG: ") + tj3GetErrorStr(tj);
+            width = uint32_t(w);
+            height = uint32_t(h);
+        }
+    }
+    tj3Destroy(tj);
+    return ok;
+}
+
 bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err)
 {
     tjhandle tj = tj3Init(TJINIT_DECOMPRESS);

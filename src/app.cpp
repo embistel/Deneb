@@ -75,6 +75,7 @@ constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
 constexpr UINT IDM_RAW_DEVELOP = 0x1170;
+constexpr UINT IDM_CAMERA_COLOR = 0x1180;  // Config > Camera colour for RAW
 constexpr UINT IDM_STATUS = 0x1140;
 constexpr UINT IDM_CONFIRM_DELETE = 0x1150;
 constexpr UINT IDM_EXPLORER_BADGE = 0x1160;
@@ -421,6 +422,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
     if (!shot_.rawDevelop.empty()) settings_.rawDevelop = shot_.rawDevelop != L"off" && shot_.rawDevelop != L"0";
     if (!shot_.lens.empty()) settings_.lensCorrection = shot_.lens != L"off" && shot_.lens != L"0";
+    if (!shot_.cameraColor.empty()) settings_.cameraColor = shot_.cameraColor != L"off" && shot_.cameraColor != L"0";
     loader_.SetRawDevelop(settings_.rawDevelop);
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     if (shot_.bayer >= -1) {
@@ -429,6 +431,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     }
     loader_.SetBayer(BayerOption());
     loader_.SetLens(settings_.lensCorrection);
+    loader_.SetCameraColor(settings_.cameraColor);
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
     if (settings_.maxThreads) SetMaxThreads(settings_.maxThreads);  // the default (all but one) is already in force
@@ -7973,6 +7976,22 @@ void App::SetRawDevelop(bool on)
     Invalidate();
 }
 
+void App::SetCameraColor(bool on)
+{
+    settings_.cameraColor = on;
+    Remember(L"camera-color");
+    loader_.SetCameraColor(on);
+    // A camera RAW developed on screen: developed again (the loader dropped it), shown when it is ready.
+    const ImagePtr& shown = original_ ? original_ : image_;
+    if (shown && shown->decoder == "LibRaw (GPU Bayer)") {
+        shown_.reset();
+        loader_.Request({CurrentSource()});
+    }
+    Toast(on ? L"Camera colour on: developed RAWs take their colour and tone from the camera's own picture"
+             : L"Camera colour off: developed RAWs in LibRaw's neutral colour", 2000);
+    Invalidate();
+}
+
 bool App::ShowsEmbeddedRaw() const
 {
     const ImagePtr& shown = original_ ? original_ : image_;
@@ -8450,6 +8469,7 @@ void App::BuildWindowMenu()
         cmds.push_back({IDM_BAYER + 16 * i, L"Config/Bayer pattern", kBayerItems_[i], L"", L"View/Bayer pattern", i ? kBayerItems_[i] : L"From the file"});
     cmds.push_back({IDM_GPU_DECODE, L"Config", L"GPU &codec (JPEG 2000 decode + save)", L""});
     cmds.push_back({IDM_RAW_DEVELOP, L"Config", L"Develop &RAW (off: the camera's embedded picture)", L""});
+    cmds.push_back({IDM_CAMERA_COLOR, L"Config", L"Camera co&lour for RAW (matched to its own picture)", L""});
     cmds.push_back({IDM_CONFIRM_DELETE, L"Config", L"&Ask before deleting", L""});
     cmds.push_back({IDM_COLOR_MANAGEMENT, L"Config", L"Colour &management (the monitor's profile)", L""});
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
@@ -8511,6 +8531,7 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_GPU_DECODE);
     item(configMenu_, IDM_RAW_DEVELOP);
+    item(configMenu_, IDM_CAMERA_COLOR);
     item(configMenu_, IDM_CONFIRM_DELETE);
     item(configMenu_, IDM_EXPLORER_BADGE);
     fileMenu_ = CreatePopupMenu();
@@ -8636,6 +8657,7 @@ void App::SyncWindowMenu()
     CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
         IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
     CheckMenuItem(configMenu_, IDM_RAW_DEVELOP, MF_BYCOMMAND | (settings_.rawDevelop ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_CAMERA_COLOR, MF_BYCOMMAND | (settings_.cameraColor ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_REMEMBER_POS, MF_BYCOMMAND | (settings_.rememberPosition ? MF_CHECKED : MF_UNCHECKED));
@@ -8718,6 +8740,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
     else if (id == IDM_RAW_DEVELOP) SetRawDevelop(!settings_.rawDevelop);
+    else if (id == IDM_CAMERA_COLOR) SetCameraColor(!settings_.cameraColor);
     else if (id == IDM_CONFIRM_DELETE) SetConfirmDelete(!settings_.confirmDelete);
     else if (id == IDM_COLOR_MANAGEMENT) SetColorManagement(!settings_.colorManagement);
     else if (id == IDM_OPEN_EXTERNAL) OpenExternal();
