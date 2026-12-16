@@ -556,8 +556,8 @@ constexpr double kCanonKnotUm = 6.06;
 // is magnified only where the corners would come from beyond the sensor (pincushion); with an EF or EF-M lens (an M50
 // with the EF-M18-150 at 18 mm, an R5 with a Sigma 50 in its 1.6 crop) it is magnified to fill the frame (the M50's
 // 2.70% wider, its fill scale 2.78%; the R5's 0.05%, its fill 0.05%). Checked against those JPEGs, a median of 0.3 to
-// 1.3 px apart (the G7 X Mark III 2.7, its optical centre about 13 px from the frame's). A CR2 holds no curve (an EOS
-// 6D's 0x4015 has none).
+// 1.3 px apart (the G7 X Mark III 2.7; with its scale fitted, 0.9988, 0.7). A CR2 holds no curve (an EOS 6D's 0x4015
+// has none).
 bool ReadCanon(const LensInput& in, LensWarp& w, std::string& why)
 {
     if (in.size < 16 || std::memcmp(in.file + 4, "ftypcrx ", 8) != 0) { why = "Canon: not a CR3 (no correction in a CR2)"; return false; }
