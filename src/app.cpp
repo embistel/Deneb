@@ -104,6 +104,9 @@ constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
 constexpr UINT IDM_LOCK_LEVELS = 0x17C0;       // View > Lock levels
 // 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
 constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
+constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
+constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Config > Remember window position
+constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Config > Resize window to image on Next / Previous
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -259,6 +262,7 @@ const wchar_t* kHelp =
     L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
     L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it instead)\n"
     L"F / 0                        fit to window / reset zoom (as opened)\n"
+    L"Shift+F                      window to the image as shown (Config: on Next / Previous too)\n"
     L"1 .. 8                       100% 200% 400% ... 12800%\n"
     L"+ / -                        zoom in / out\n"
     L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
@@ -719,26 +723,130 @@ void App::GdiMessage(HDC dc, const std::wstring& msg, bool error, int w, int h, 
 
 float App::DpiScale() const { return hwnd_ ? float(GetDpiForWindow(hwnd_)) / 96.0f : 1.0f; }
 
-void App::PlaceInitialWindow(const Image* img)
+namespace {
+// The zoom an image of iw x ih opens at in a window of its own: 100%, or less so it takes 90% of the work area at most.
+double OpeningZoom(double iw, double ih, const RECT& wa)
 {
-    POINT cursor;
-    GetCursorPos(&cursor);
-    HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+    return std::min({1.0, (wa.right - wa.left) * 0.9 / std::max(iw, 1.0), (wa.bottom - wa.top) * 0.9 / std::max(ih, 1.0)});
+}
+
+RECT WorkArea(HMONITOR mon)
+{
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(mon, &mi);
-    const RECT wa = mi.rcWork;
-    const int waW = wa.right - wa.left, waH = wa.bottom - wa.top;
-    int cw = int(waW * 0.6), ch = int(waH * 0.6);
-    if (img) {
-        const double fit = std::min({1.0, waW * 0.9 / img->FullWidth(), waH * 0.9 / img->FullHeight()});
-        cw = std::max(int(std::ceil(img->FullWidth() * fit)), 520);
-        ch = std::max(int(std::ceil(img->FullHeight() * fit)), 360);
+    return mi.rcWork;
+}
+}  // namespace
+
+RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client) const
+{
+    const int w = std::max(cw, 520), h = std::max(ch, 360);
+    RECT r{0, 0, w, h};
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
+    const int ww = std::min<int>(r.right - r.left, wa.right - wa.left), wh = std::min<int>(r.bottom - r.top, wa.bottom - wa.top);
+    if (client) *client = SIZE{w - (r.right - r.left - ww), h - (r.bottom - r.top - wh)};
+    const int x = std::clamp<int>(corner ? c.x : c.x - ww / 2, wa.left, wa.right - ww);
+    const int y = std::clamp<int>(corner ? c.y : c.y - wh / 2, wa.top, wa.bottom - wh);
+    return RECT{x, y, x + ww, y + wh};
+}
+
+// The window sized to the first image (OpeningZoom), in the middle of the monitor the pointer is on; with Config >
+// Remember window position, its top-left corner where the last window closed, while that monitor is still there (the
+// probe starts there and goes a little in: a window's rect starts in its invisible resize border, off a left edge).
+void App::PlaceInitialWindow(const Image* img)
+{
+    POINT at{settings_.windowX, settings_.windowY};
+    const RECT probe{at.x, at.y, at.x + 64, at.y + 64};
+    HMONITOR mon = settings_.rememberPosition && settings_.windowPosSet && shot_.out.empty() ? MonitorFromRect(&probe, MONITOR_DEFAULTTONULL) : nullptr;
+    const bool corner = mon != nullptr;
+    if (!corner) {
+        GetCursorPos(&at);
+        mon = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
     }
-    const UINT dpi = GetDpiForWindow(hwnd_);
-    RECT r{0, 0, cw, ch};
-    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, dpi);
-    const int ww = std::min<int>(r.right - r.left, waW), wh = std::min<int>(r.bottom - r.top, waH);
-    SetWindowPos(hwnd_, nullptr, wa.left + (waW - ww) / 2, wa.top + (waH - wh) / 2, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+    const RECT wa = WorkArea(mon);
+    int cw = int((wa.right - wa.left) * 0.6), ch = int((wa.bottom - wa.top) * 0.6);
+    if (img) {
+        const double z = OpeningZoom(img->FullWidth(), img->FullHeight(), wa);
+        cw = int(std::ceil(img->FullWidth() * z));
+        ch = int(std::ceil(img->FullHeight() * z));
+    }
+    if (!corner) at = POINT{(wa.left + wa.right) / 2, (wa.top + wa.bottom) / 2};
+    const RECT r = WindowRectFor(cw, ch, wa, at, corner);
+    SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// The window sized so its client area shows the image at zoom whole (520 x 360 at least, the work area at most), its
+// centre where it is (kept inside the work area), and the point of the image in the middle of the view with it.
+void App::SizeWindowToImage(double zoom)
+{
+    RECT wr;
+    GetWindowRect(hwnd_, &wr);
+    SIZE client{};
+    const RECT r = WindowRectFor(int(std::ceil(DisplayWidth() * zoom - 1e-6)), int(std::ceil(DisplayHeight() * zoom - 1e-6)),
+                                 WorkArea(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST)),
+                                 POINT{(wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2}, false, &client);
+    // Set before the size changes: the frame drawn as it does (PresizeClient, WM_SIZE) shows the view as it ends.
+    const double ix = (clientW_ * 0.5 - view_.originX) / view_.zoom, iy = (clientH_ * 0.5 - view_.originY) / view_.zoom;
+    view_.zoom = zoom;
+    view_.originX = client.cx * 0.5 - ix * zoom;
+    view_.originY = client.cy * 0.5 - iy * zoom;
+    if (!EqualRect(&r, &wr)) {
+        const bool fit = autoFit_;
+        autoFit_ = false;  // the zoom as it is: a fit as the size changes would stop at 100% (after F, past it)
+        SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        autoFit_ = fit;
+    }
+    ClampView();
+    Invalidate();
+}
+
+// View > Fit window to image (Shift+F): the window the size of the image as it is shown. A maximized window is
+// restored first; full screen has no window to fit.
+void App::FitWindowToImage()
+{
+    if (!image_ || IsIconic(hwnd_)) return;
+    if (fullscreen_) {
+        Toast(L"Full screen: leave it first to fit the window", 1500);
+        return;
+    }
+    const double zoom = view_.zoom;
+    if (IsZoomed(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+    SizeWindowToImage(zoom);
+}
+
+// Config > Resize window to image on Next / Previous: the window as a file opens in (OpeningZoom), the view fitted to
+// it. Not with the browse list up, in full screen, maximized or minimized.
+void App::SizeWindowToNext()
+{
+    if (!image_ || !shot_.out.empty() || fullscreen_ || browse_.on || !IsWindowVisible(hwnd_) || IsZoomed(hwnd_) || IsIconic(hwnd_)) return;
+    SizeWindowToImage(OpeningZoom(DisplayWidth(), DisplayHeight(), WorkArea(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST))));
+    AutoFit(false);
+    Invalidate();
+}
+
+// Config > Remember window position: the window's top-left corner as it is in a window (maximized, minimized or in
+// full screen: as it was before), into Deneb.ini as it closes.
+void App::SaveWindowPosition()
+{
+    if (!settings_.rememberPosition || !shot_.out.empty()) return;
+    RECT r{};
+    if (!fullscreen_ && !IsZoomed(hwnd_) && !IsIconic(hwnd_)) {
+        GetWindowRect(hwnd_, &r);
+    } else {
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        if (fullscreen_) wp = placement_;
+        else if (!GetWindowPlacement(hwnd_, &wp)) return;
+        // Workspace coordinates: from the corner of the work area, not of the monitor, when the taskbar is at its top
+        // or left.
+        r = wp.rcNormalPosition;
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi))
+            OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+    }
+    settings_.windowX = r.left;
+    settings_.windowY = r.top;
+    settings_.windowPosSet = true;
+    settings_.Save(L"window-position");
 }
 
 void App::OpenPath(const std::wstring& path)
@@ -1032,6 +1140,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     const int prevOrient = view_.orientation;
     view_.orientation = savedOverThis ? 1 : OrientationOf(e->path);
     if (view_.orientation != 1 && !preview) Log("  shown %s (as last time)", WideToUtf8(OrientationText(view_.orientation)).c_str());
+    bool fitted = false;  // the view fitted to it (not a zoom kept for an image shown the same size)
     if (img) {
         image_ = img;
         gpu_ = gpu;
@@ -1049,7 +1158,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
             if (view_.channelMode > image_->srcChannels && !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4)))
                 view_.channelMode = 0;
         }
-        if (autoFit_ || !sameShown) AutoFit(false);
+        fitted = autoFit_ || !sameShown;
+        if (fitted) AutoFit(false);
         ClampView();
         ResetLevels();
     } else {
@@ -1063,6 +1173,12 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     if (pagePlaying_) SetTimer(hwnd_, TIMER_PAGE, kPageMs, nullptr);  // the next page once this one has been up a while
     UpdateTitle();
     if (browse_.on && !preview) BrowseShown(e);
+    // After the rest: the window's new size is drawn at once, so the view must be this image's by then. Its preview
+    // sizes it; its full image, shown the same size, then leaves it as it is.
+    if (sizeOnShow_) {
+        if (img && fitted) SizeWindowToNext();
+        if (!preview) sizeOnShow_ = false;
+    }
 }
 
 void App::Navigate(int target, bool request)
@@ -1074,6 +1190,7 @@ void App::Navigate(int target, bool request)
         return;
     }
     if (target == index_ && shown_) return;
+    sizeOnShow_ = settings_.resizeOnNext;  // Config > Resize window to image on Next / Previous (ShowEntry)
     StopAnimation();
     ResetPages();
     navDir_ = target >= index_ ? 1 : -1;
@@ -8195,6 +8312,20 @@ void App::SetConfirmDelete(bool on)
     Toast(on ? L"Delete asks before moving a file to the Recycle Bin" : L"Delete moves files to the Recycle Bin without asking", 1500);
 }
 
+void App::SetRememberPosition(bool on)
+{
+    settings_.rememberPosition = on;
+    Remember(L"remember-position");
+    Toast(on ? L"The window opens where the last one was closed" : L"The window opens in the middle of the screen", 1500);
+}
+
+void App::SetResizeOnNext(bool on)
+{
+    settings_.resizeOnNext = on;
+    Remember(L"resize-window-on-next");
+    Toast(on ? L"Next / Previous size the window to the image" : L"Next / Previous leave the window's size", 1500);
+}
+
 // Preferences stick as soon as they change, from a key or the menu; only the changed key is written.
 void App::Remember(const wchar_t* key)
 {
@@ -8241,6 +8372,7 @@ void App::BuildWindowMenu()
     static const wchar_t* const kLabelKeys[kLabelItems] = {L"", L"!6", L"!7", L"!8", L"!9", L""};
     for (uint32_t i = 0; i < kLabelItems; ++i) cmds.push_back({IDM_LABEL + 16 * i, L"File/Label", kLabelLabels[i], kLabelKeys[i]});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
+    cmds.push_back({IDM_FIT_WINDOW, L"View", L"Fit &window to image", L"+F"});
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
     cmds.push_back({IDM_FULLSCREEN, L"View", L"F&ull screen", L"F11, Enter"});
@@ -8295,6 +8427,8 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_CONFIRM_DELETE, L"Config", L"&Ask before deleting", L""});
     cmds.push_back({IDM_COLOR_MANAGEMENT, L"Config", L"Colour &management (the monitor's profile)", L""});
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
+    cmds.push_back({IDM_REMEMBER_POS, L"Config", L"Remember window posi&tion", L""});
+    cmds.push_back({IDM_RESIZE_ON_NEXT, L"Config", L"Resize window to image on &Next / Previous", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
         cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
     for (uint32_t i = 0; i < kBackgroundCount; ++i)
@@ -8342,6 +8476,9 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
     item(configMenu_, IDM_COLOR_MANAGEMENT);
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
+    item(configMenu_, IDM_REMEMBER_POS);
+    item(configMenu_, IDM_RESIZE_ON_NEXT);
+    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_CHOOSE_EDITOR);
     item(configMenu_, IDM_TOOL_BAR);
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
@@ -8378,6 +8515,7 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_SAVE_RESIZED);
     viewMenu_ = CreatePopupMenu();
     item(viewMenu_, IDM_FIT);
+    item(viewMenu_, IDM_FIT_WINDOW);
     item(viewMenu_, IDM_RESET_ZOOM);
     item(viewMenu_, IDM_ACTUAL);
     item(viewMenu_, IDM_FULLSCREEN);
@@ -8473,6 +8611,9 @@ void App::SyncWindowMenu()
     CheckMenuItem(configMenu_, IDM_RAW_DEVELOP, MF_BYCOMMAND | (settings_.rawDevelop ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_REMEMBER_POS, MF_BYCOMMAND | (settings_.rememberPosition ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_RESIZE_ON_NEXT, MF_BYCOMMAND | (settings_.resizeOnNext ? MF_CHECKED : MF_UNCHECKED));
+    EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(configMenu_, IDM_COLOR_MANAGEMENT, MF_BYCOMMAND | (settings_.colorManagement ? MF_CHECKED : MF_UNCHECKED));
     {  // Open in external editor: the program's name in the item, "..." while none is set (it is asked for then)
         std::wstring name = EditorName(ExternalEditor()), text = keymap_.MenuText(IDM_OPEN_EXTERNAL);
@@ -8573,6 +8714,9 @@ bool App::OnWindowMenu(UINT id)
     else if (id >= IDM_RATING && id < IDM_RATING + 16 * kRatingItems) SetRating((id - IDM_RATING) / 16 == 6 ? -1 : int(id - IDM_RATING) / 16);
     else if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) SetLabel(kLabelNames[(id - IDM_LABEL) / 16]);
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
+    else if (id == IDM_FIT_WINDOW) FitWindowToImage();
+    else if (id == IDM_REMEMBER_POS) SetRememberPosition(!settings_.rememberPosition);
+    else if (id == IDM_RESIZE_ON_NEXT) SetResizeOnNext(!settings_.resizeOnNext);
     else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();
     else if (id == IDM_ROTATE_CW) Orient(6);  // EXIF orientations: a quarter clockwise, counter-clockwise, mirrored
@@ -8775,6 +8919,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             CancelBatch();
             return 0;
         }
+        SaveWindowPosition();  // Config > Remember window position
         break;
     case WM_APP_ANIM_TICK:
         OnAnimTick(wp);

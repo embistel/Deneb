@@ -29,6 +29,10 @@ struct Settings {
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)
     bool saveAsXmp = true;                // Save as keeps a colour adjustment in the new file's XMP, not in its pixels
+    bool rememberPosition = false;        // the window opens where the last one was closed (Config > Remember window position)
+    bool windowPosSet = false;            // windowX, windowY: that window's top-left corner (screen px), written as it closes
+    int windowX = 0, windowY = 0;
+    bool resizeOnNext = false;            // Next / Previous size the window to the image (Config > Resize window to image on Next / Previous)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (Deneb.ini only)
     uint32_t maxThreads = 0;              // CPU threads Deneb computes on at once; 0 (auto): all but one (Deneb.ini only)
     bool debugInfo = false;               // the info panel (I) also shows colour, bytes, range, timing, GPU, cache... (Deneb.ini only)

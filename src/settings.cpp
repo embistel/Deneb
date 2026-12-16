@@ -17,7 +17,7 @@ const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"}
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode", L"raw-develop",
                                 L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"save-as-xmp", L"vram-budget", L"max-threads", L"debug_info",
-                                L"color-management", L"display-profile"};
+                                L"color-management", L"display-profile", L"remember-position", L"window-position", L"resize-window-on-next"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -92,6 +92,16 @@ void ParseBool(const std::wstring& v, bool& out)
 {
     if (v == L"1" || Is(v, L"on") || Is(v, L"true") || Is(v, L"yes")) out = true;
     else if (v == L"0" || Is(v, L"off") || Is(v, L"false") || Is(v, L"no")) out = false;
+}
+
+// A point "x,y" in screen pixels (either may be negative: a monitor left of or above the main one); empty or anything
+// else: none.
+void ParsePoint(const std::wstring& v, bool& set, int& x, int& y)
+{
+    int a = 0, b = 0;
+    wchar_t rest = 0;
+    set = swscanf_s(v.c_str(), L"%d , %d %c", &a, &b, &rest, 1) == 2;
+    if (set) { x = a; y = b; }
 }
 }
 
@@ -398,6 +408,9 @@ void Settings::Load()
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
         else if (Is(key, L"save-as-xmp")) ParseBool(value, saveAsXmp);
+        else if (Is(key, L"remember-position")) ParseBool(value, rememberPosition);
+        else if (Is(key, L"window-position")) ParsePoint(value, windowPosSet, windowX, windowY);
+        else if (Is(key, L"resize-window-on-next")) ParseBool(value, resizeOnNext);
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
         else if (Is(key, L"max-threads")) ParseThreads(value, maxThreads);
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
@@ -432,8 +445,14 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
+        else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
+        else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
-        wchar_t step[16];
+        wchar_t step[32];
+        if (Is(k, L"window-position")) {
+            if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);
+            v = windowPosSet ? step : L"";
+        }
         if (Is(k, L"save-quality")) {
             swprintf(step, std::size(step), L"%u", saveQuality);
             v = step;

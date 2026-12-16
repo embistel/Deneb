@@ -117,6 +117,13 @@ private:
     }
     void InvalidateOverlay() { InvalidateRect(hwnd_, nullptr, FALSE); }
     void PlaceInitialWindow(const Image* img);
+    // The window rect whose client area is cw x ch (520 x 360 at least, the work area wa at most), centred on c, or
+    // with its top-left corner at c (corner), inside wa. client: the client area it has then.
+    RECT WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client = nullptr) const;
+    void SizeWindowToImage(double zoom);  // the client area the image at zoom, the window's centre and the view's kept
+    void FitWindowToImage();              // View > Fit window to image (Shift+F): at the zoom it is shown at
+    void SizeWindowToNext();              // Config > Resize window to image on Next / Previous: as a file opens
+    void SaveWindowPosition();            // Config > Remember window position: as the window closes
     void OpenPath(const std::wstring& path);
     void StartDirScan(const std::wstring& path);
     // The EXIF of the file on screen, for the info panel: read on a thread the first time the panel shows the file.
@@ -440,6 +447,8 @@ private:
     void SetGpuDecode(bool on);
     void SetRawDevelop(bool on);
     void SetConfirmDelete(bool on);
+    void SetRememberPosition(bool on);  // Config > Remember window position
+    void SetResizeOnNext(bool on);      // Config > Resize window to image on Next / Previous
     void SetColorManagement(bool on);
     void SetToolBar(bool on);
     void SetPointTags(bool on);  // View > Show point tags
@@ -717,6 +726,9 @@ private:
     ViewState view_;
     bool autoFit_ = true;
     bool fitUpscale_ = false;  // the last fit was allowed to zoom past 100% (F): a turn of the view fits the same way
+    // Next / Previous went to another image with Config > Resize window to image on Next / Previous on: the window is
+    // sized to it as it is shown (its preview first), until its full image is up.
+    bool sizeOnShow_ = false;
     std::map<std::wstring, int> orients_;  // files shown turned / flipped (lowercase path -> orientation), this session
     int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max), 2 = auto stretch (stretch.h)
     int astroLevelsMode_ = 2; // the same, of astronomy files (FITS)
