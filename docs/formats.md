@@ -110,8 +110,7 @@ from 3.0–16.7 with LibRaw's colour to 0.7–4.2: a Canon EOS R5 Mark II from 1
 8 Pro DNG (whose own picture is tone-mapped region by region) from 9.8 to 4.2. A file whose picture is black and
 white (a monochrome picture style), has another aspect ratio, is too small to compare or comes no closer is
 developed in LibRaw's colour, and the log (`--log`) says why. X-Trans files and the RAWs LibRaw develops itself keep
-LibRaw's colour. A camera set to Adobe RGB embeds its picture in Adobe RGB, whose numbers are then taken as sRGB, as
-the picture itself is shown.
+LibRaw's colour. A camera set to Adobe RGB embeds its picture in Adobe RGB, whose numbers are then taken as sRGB.
 
 An SVG has no pixels of its own, so Deneb draws it once when it is opened: scaled up to fill a 3840 x 2160 box, or
 at its own size when that is larger (up to 8192 px a side). The info panel (`I`) gives the document's size and
