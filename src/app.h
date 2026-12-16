@@ -410,7 +410,7 @@ private:
     void ResetTool();                     // the open tool's values back to 0, one undo step
     void DrawToolBar();
     void DrawToolPanel();
-    void DrawCurveOverlay(const RECT& square);
+    void DrawCurveOverlay(const RECT& square, const Hud::PanelFootView& foot);  // foot: drawn with the square
     // Measure tools. What they read: the channel shown alone, else every colour channel (gray: the one).
     MeasureChannels MeasuredChannels() const;
     std::wstring StatsTable(const SampleStats* stats, const MeasureChannels& ch) const;

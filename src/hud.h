@@ -120,6 +120,7 @@ public:
     // draw, bit 0 gray / R, bit 1 G, bit 2 B), each scaled to its own tallest bin between the ends: a feel for
     // where the values lie. Then the diagonal, the curve in rgb through its points (hot: the one under the cursor
     // or dragged, filled), the title at the top left and value at the bottom right.
+    struct PanelFootView;
     struct CurveView {
         const uint32_t* bins = nullptr;
         uint32_t planes = 1;
@@ -135,13 +136,19 @@ public:
         uint32_t mask = 7, hover = 0;
         bool sub = false;
         float hotX = -1, hotY = -1;  // the point under the cursor or dragged (curve units), x < 0: none
+        // The panel's foot, drawn with the square (its frame, then the foot, then the points on top: the point at
+        // 0,0 sits on the corner the reset tab hangs from). Null: none.
+        const PanelFootView* foot = nullptr;
     };
     void CurveOverlay(const RECT& square, const CurveView& v);
-    // The foot of an adjust tool's panel, just under its square: at the left the reset icon (every value of the tool
-    // back to 0), and for the curves the R G B buttons joined in a row after it (on: picked).
+    // The foot of an adjust tool's panel, tabs hanging from its square's frame: at the left the reset tab (every
+    // value of the tool back to 0; white, as the frame), and for the curves the R G B tabs joined in a row after it
+    // (their sides the frame's white line; on: picked, filled with its colour). framed false: the square has no
+    // frame (the RGB hexagon, the hue circle), so the reset tab is not joined to one.
     struct PanelFootView {
         D2D1_RECT_F reset{};
         bool resetHot = false, resetActive = false;  // active: there is something to reset
+        bool framed = true;
         bool channels = false;
         D2D1_RECT_F cell[3]{};
         uint32_t mask = 7;
@@ -248,6 +255,7 @@ private:
     void Text(const std::wstring& text, IDWriteTextFormat* fmt, const D2D1_RECT_F& box, DWRITE_TEXT_ALIGNMENT align,
               DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour);
     void Handle(float x, float y);       // the handle of a control: a white ring
+    void FootShapes(const PanelFootView& v);  // PanelFoot's drawing, for the pass Glowing is in
     // The icon of tool i (0 B .. 5 C, 6 .. 9 the measure tools and the tags) or button (10 rotate, 11 and 12 flip) in its
     // square; state: the rotate button's quarters, a flip button's flip.
     void Icon(int i, const D2D1_RECT_F& box, float alpha, int state = 0);

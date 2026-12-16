@@ -5372,8 +5372,8 @@ D2D1_RECT_F App::ToolPanelRect() const
     return D2D1::RectF(right - side - 2 * pad, bottom - title - side - foot, right, bottom);
 }
 
-// The foot's buttons sit on the square's bottom border (no gap), the reset icon at the left end, the R G B buttons,
-// joined in a row, after it.
+// The foot's tabs hang from the square's bottom border (no gap), the reset tab at the left end, the R G B tabs,
+// joined in a row (one border between two), after it.
 D2D1_RECT_F App::PanelResetRect() const
 {
     const RECT sq = ToolControlRect();
@@ -5385,7 +5385,7 @@ D2D1_RECT_F App::PanelChannelRect(int c) const
 {
     const float s = DpiScale(), h = std::round(24 * s), w = std::round(32 * s);
     const D2D1_RECT_F reset = PanelResetRect();
-    const float left = reset.right + std::round(8 * s) + float(c) * (w - 1.0f);  // one pixel shared between two
+    const float left = reset.right + std::round(8 * s) + float(c) * w;  // the border between two on where they meet
     return D2D1::RectF(left, reset.top, left + w, reset.top + h);
 }
 
@@ -6126,7 +6126,7 @@ void App::CurveMove(int x, int y)
     Invalidate();
 }
 
-void App::DrawCurveOverlay(const RECT& square)
+void App::DrawCurveOverlay(const RECT& square, const Hud::PanelFootView& foot)
 {
     const Curve* curves = ShownCurves();
     const bool rgb = image_->srcChannels >= 3;
@@ -6190,6 +6190,7 @@ void App::DrawCurveOverlay(const RECT& square)
         else swprintf(buf, 96, L"%.0f \u2192 %.0f", std::floor(in * nominal + 0.5), std::floor(out * nominal + 0.5));
         cv.value = buf;
     }
+    cv.foot = &foot;
     hud_.CurveOverlay(square, cv);
 }
 
@@ -6259,6 +6260,25 @@ void App::DrawToolPanel()
     const Adjust a = ShownAdjust();
     double hx = 0, hy = 0;
     ToolHandle(hx, hy);
+    // The foot: the reset tab and, for the curves, the R G B tabs, hanging from the square's frame (the curves draw
+    // it with their square, under their points).
+    Hud::PanelFootView f;
+    f.reset = PanelResetRect();
+    f.resetHot = panelHot_ == 3;
+    switch (tool_) {
+    case Tool::Tone: f.resetActive = a.HasTone(); break;
+    case Tool::Exposure: f.resetActive = a.HasExposure(); break;
+    case Tool::Light: f.resetActive = a.HasLight(); break;
+    case Tool::Rgb: f.resetActive = a.red != 0 || a.green != 0 || a.blue != 0; break;
+    case Tool::Hue: f.resetActive = a.hue != 0 || a.saturation != 0; break;
+    case Tool::Curve: f.resetActive = HasCurves(ShownCurves()); break;
+    default: break;
+    }
+    f.framed = tool_ != Tool::Rgb && tool_ != Tool::Hue;  // the hexagon and the circle have no frame
+    f.channels = tool_ == Tool::Curve && image_->srcChannels >= 3;
+    for (int c = 0; c < 3; ++c) f.cell[c] = PanelChannelRect(c);
+    f.mask = CurveMask();
+    f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : -1;
     hud_.SetDim(usable ? 1.0f : 0.35f);
     switch (tool_) {
     case Tool::Tone: hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B"); break;
@@ -6266,28 +6286,10 @@ void App::DrawToolPanel()
     case Tool::Light: hud_.AdjustOverlay(sq, a.highlights, a.shadows, L"Hi", L"Sh"); break;
     case Tool::Rgb: hud_.RgbHexagon(sq, a.red, a.green, a.blue, float(hx), float(hy)); break;
     case Tool::Hue: hud_.HueCircle(sq, a.hue, a.saturation, float(hx), float(hy)); break;
-    case Tool::Curve: DrawCurveOverlay(sq); break;
+    case Tool::Curve: DrawCurveOverlay(sq, f); break;
     default: break;
     }
-    {  // the foot: the reset icon and, for the curves, the R G B buttons
-        Hud::PanelFootView f;
-        f.reset = PanelResetRect();
-        f.resetHot = panelHot_ == 3;
-        switch (tool_) {
-        case Tool::Tone: f.resetActive = a.HasTone(); break;
-        case Tool::Exposure: f.resetActive = a.HasExposure(); break;
-        case Tool::Light: f.resetActive = a.HasLight(); break;
-        case Tool::Rgb: f.resetActive = a.red != 0 || a.green != 0 || a.blue != 0; break;
-        case Tool::Hue: f.resetActive = a.hue != 0 || a.saturation != 0; break;
-        case Tool::Curve: f.resetActive = HasCurves(ShownCurves()); break;
-        default: break;
-        }
-        f.channels = tool_ == Tool::Curve && image_->srcChannels >= 3;
-        for (int c = 0; c < 3; ++c) f.cell[c] = PanelChannelRect(c);
-        f.mask = CurveMask();
-        f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : -1;
-        hud_.PanelFoot(f);
-    }
+    if (tool_ != Tool::Curve) hud_.PanelFoot(f);
     hud_.SetDim(1.0f);
 }
 

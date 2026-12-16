@@ -818,6 +818,7 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
             Pen(masterInk, 1.3f);
             stroke(pts, (v.sub ? 1.0f : 2.0f) * s);
         }
+        if (v.foot) FootShapes(*v.foot);  // over the frame's glow, under the points
         static const std::vector<CurvePoint> kEnds = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
         const float half = 4.0f * s;
         const auto isHot = [&](const CurvePoint& p) { return v.hotX >= 0 && std::fabs(p.x - v.hotX) < 0.004f && std::fabs(p.y - v.hotY) < 0.004f; };
@@ -882,21 +883,30 @@ D2D1_POINT_2F Around(float cx, float cy, float r, float deg);  // below
 
 void Hud::PanelFoot(const PanelFootView& v)
 {
-    const float s = scale_;
-    static const wchar_t* const kLetter[3] = {L"R", L"G", L"B"};
-    static const D2D1_COLOR_F kChannel[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f), D2D1::ColorF(0.3f, 0.95f, 0.35f), D2D1::ColorF(0.4f, 0.58f, 1.0f)};
-    Glowing([&] {
-        // The reset icon: nearly a full circle, counter-clockwise, with its arrow head at the top.
-        {
-            const D2D1_RECT_F& r = v.reset;
-            const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f, R = (r.right - r.left) * 0.28f;
-            const float a = v.resetHot ? 1.0f : v.resetActive ? 0.85f : 0.4f;
-            if (v.resetHot && !glow_) {
-                SetBrush(D2D1::ColorF(1, 1, 1, 0.18f));
-                dc_->FillRectangle(r, brush_.Get());
-            }
-            Pen(D2D1::ColorF(1, 1, 1, a));
-            dc_->DrawRectangle(D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), brush_.Get(), W(v.resetHot ? 1.5f * s : 1.0f));
+    Glowing([&] { FootShapes(v); });
+}
+
+// The tabs hang from the square's frame, the white line 2 px wide (not scaled) the overlays draw along its last two
+// rows: a tab starts on the row under it, so the frame is its top, and its glow leaves the top out. The tabs come
+// after the frame's line (in its pass or after it): their white and their fills cover the frame's glow under the line.
+void Hud::FootShapes(const PanelFootView& v)
+{
+    const float s = scale_, frame = 2.0f;
+    const D2D1_COLOR_F white(1, 1, 1, 1);
+    // The reset tab: white, as the frame, the arrow on it dark and bold; gray when there is nothing to reset, on pale
+    // blue under the cursor.
+    {
+        const D2D1_RECT_F& r = v.reset;
+        if (glow_) {
+            const float e = kGlowWidth * s;
+            SetBrush(D2D1::ColorF(0, 0, 0, kGlowAlpha));
+            dc_->FillRectangle(D2D1::RectF(r.left - e, v.framed ? r.top : r.top - e, r.right + e, r.bottom + e), brush_.Get());
+        } else {
+            SetBrush(v.resetHot ? D2D1::ColorF(0.78f, 0.92f, 1.0f) : white);
+            dc_->FillRectangle(r, brush_.Get());
+            // Nearly a full circle, counter-clockwise, with its arrow head at the top.
+            const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f, R = (r.right - r.left) * 0.26f;
+            SetBrush(v.resetHot ? D2D1::ColorF(0, 0, 0) : v.resetActive ? D2D1::ColorF(0.1f, 0.1f, 0.1f) : D2D1::ColorF(0.6f, 0.6f, 0.6f));
             const float from = 25.0f, to = 325.0f;  // clockwise from the top: from the upper right round to the upper left
             ComPtr<ID2D1PathGeometry> arc;
             ComPtr<ID2D1GeometrySink> sink;
@@ -905,34 +915,43 @@ void Hud::PanelFoot(const PanelFootView& v)
                 sink->AddArc(D2D1::ArcSegment(Around(cx, cy, R, to), D2D1::SizeF(R, R), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE,
                                               D2D1_ARC_SIZE_LARGE));
                 sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(arc.Get(), brush_.Get(), W(1.6f * s), round_.Get());
+                if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(arc.Get(), brush_.Get(), 2.4f * s, round_.Get());
             }
             // The head at the arc's end (angle `to`), pointing the way the arc runs there (clockwise).
             const float turn = to * 3.14159265f / 180.0f;
             const D2D1_POINT_2F end = Around(cx, cy, R, to);
             const float tx = std::cos(turn), ty = std::sin(turn), nx = std::sin(turn), ny = -std::cos(turn);
-            const float h = R * 0.8f, w = R * 0.5f;
+            const float h = R * 0.95f, w = R * 0.62f;
             if (const ComPtr<ID2D1PathGeometry> head = Triangle(D2D1::Point2F(end.x + tx * h, end.y + ty * h),
                                                                 D2D1::Point2F(end.x + nx * w, end.y + ny * w),
                                                                 D2D1::Point2F(end.x - nx * w, end.y - ny * w)))
-                Fill(head.Get());
+                dc_->FillGeometry(head.Get(), brush_.Get());
         }
-        if (!v.channels) return;
+    }
+    if (!v.channels) return;
+    // The R G B tabs: one row, their sides and bottom the frame's line, each filled: on, with its channel's colour;
+    // off, dark with the letter gray. The one under the cursor lighter.
+    static const wchar_t* const kLetter[3] = {L"R", L"G", L"B"};
+    static const D2D1_COLOR_F kChannel[3] = {D2D1::ColorF(0.9f, 0.22f, 0.22f), D2D1::ColorF(0.2f, 0.72f, 0.27f), D2D1::ColorF(0.3f, 0.47f, 0.95f)};
+    if (!glow_)
         for (int c = 0; c < 3; ++c) {
-            const D2D1_RECT_F& r = v.cell[c];
             const bool on = (v.mask >> c & 1u) != 0, hot = v.hot == c;
             const D2D1_COLOR_F k = kChannel[c];
-            if (!glow_) {
-                // On: the channel's colour, strong; off: a dark pane with the colour drained away. The one under the cursor lighter.
-                SetBrush(on ? D2D1::ColorF(k.r, k.g, k.b, hot ? 0.75f : 0.55f) : D2D1::ColorF(0.55f, 0.55f, 0.55f, hot ? 0.3f : 0.12f));
-                dc_->FillRectangle(r, brush_.Get());
-            }
-            Pen(on ? D2D1::ColorF(k.r, k.g, k.b, 1.0f) : D2D1::ColorF(0.75f, 0.75f, 0.75f, hot ? 0.9f : 0.6f));
-            dc_->DrawRectangle(D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), brush_.Get(), W((hot ? 2.0f : 1.2f) * s));
-            Text(kLetter[c], mono_.Get(), r, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                 on ? D2D1::ColorF(1, 1, 1, 1) : D2D1::ColorF(0.7f, 0.7f, 0.7f, hot ? 1.0f : 0.7f));
+            SetBrush(on ? D2D1::ColorF(k.r, k.g, k.b, hot ? 1.0f : 0.82f)
+                        : hot ? D2D1::ColorF(0.4f, 0.4f, 0.4f, 0.85f) : D2D1::ColorF(0.1f, 0.1f, 0.1f, 0.78f));
+            dc_->FillRectangle(v.cell[c], brush_.Get());
         }
-    });
+    const float top = v.cell[0].top, bottom = v.cell[0].bottom, left = v.cell[0].left, right = v.cell[2].right;
+    Pen(white);
+    Polyline({D2D1::Point2F(left + 1, top), D2D1::Point2F(left + 1, bottom - 1), D2D1::Point2F(right - 1, bottom - 1),
+              D2D1::Point2F(right - 1, top)},
+             frame);
+    for (int c = 1; c < 3; ++c) Line(D2D1::Point2F(v.cell[c].left, top), D2D1::Point2F(v.cell[c].left, bottom - 1), frame);
+    for (int c = 0; c < 3; ++c) {
+        const bool on = (v.mask >> c & 1u) != 0, hot = v.hot == c;
+        Text(kLetter[c], mono_.Get(), v.cell[c], DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+             on || hot ? white : D2D1::ColorF(0.72f, 0.72f, 0.72f, 0.85f));
+    }
 }
 
 void Hud::AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current)
