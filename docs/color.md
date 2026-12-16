@@ -149,7 +149,7 @@ outline. `T` and the histogram under `C` use the selection too.
 
 - **Undo**: each press in a panel is one step. `Ctrl+Z` undoes it and `Ctrl+Y` redoes it. `Esc` while you are still
   dragging takes that drag back.
-- **Start again**: `Ctrl+R` (Adjust > Clear adjustments) clears every adjustment of the photo, its curves and regions
+- **Start again**: `Ctrl+R` (Adjust > Clear all colour adjustments) clears every adjustment of the photo, its curves and regions
   included. `Ctrl+Z` brings them back.
 - **Keep the result**: the adjustments stay with the file while Deneb is open, even when you go to other images and
   back. When Deneb closes they are gone unless you keep them:

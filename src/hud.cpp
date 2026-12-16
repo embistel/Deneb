@@ -759,40 +759,162 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
         Pen(D2D1::ColorF(1, 1, 1, 1));
         dc_->DrawRectangle(D2D1::RectF(l + 1.0f, t + 1.0f, r - 1.0f, b - 1.0f), brush_.Get(), W(2.0f));
 
-        static const D2D1_COLOR_F kPlane[3] = {D2D1::ColorF(1.0f, 0.36f, 0.36f, 0.85f), D2D1::ColorF(0.36f, 1.0f, 0.36f, 0.85f),
-                                               D2D1::ColorF(0.45f, 0.62f, 1.0f, 0.9f)};
+        // A channel's colours: strong when it is picked (or the whole of RGB is), pale (grayed, faint) when it is not.
+        static const D2D1_COLOR_F kPlane[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f, 0.95f), D2D1::ColorF(0.3f, 1.0f, 0.3f, 0.95f),
+                                               D2D1::ColorF(0.4f, 0.58f, 1.0f, 0.95f)};
+        static const D2D1_COLOR_F kLine[3] = {D2D1::ColorF(1.0f, 0.3f, 0.3f, 0.95f), D2D1::ColorF(0.3f, 1.0f, 0.3f, 0.95f),
+                                              D2D1::ColorF(0.42f, 0.6f, 1.0f, 0.95f)};
+        const auto pale = [](const D2D1_COLOR_F& c) {
+            const float g = 0.62f, k = 0.78f;  // toward gray, and fainter
+            return D2D1::ColorF(c.r + (g - c.r) * k, c.g + (g - c.g) * k, c.b + (g - c.b) * k, 0.5f);
+        };
+        const auto picked = [&](uint32_t c) { return (v.mask >> c & 1u) != 0; };
+        const auto lit = [&](uint32_t c) { return (v.hover >> c & 1u) != 0; };
         for (uint32_t p = 0; p < 3; ++p) {
             if (hist[p].empty()) continue;
-            Pen(v.planes == 1 ? D2D1::ColorF(1, 1, 1, 0.85f) : kPlane[p], 0.7f);
-            stroke(hist[p], 1.3f * s);
+            if (lit(p)) {  // the hovered channel: the area under its histogram filled, its line thicker
+                ComPtr<ID2D1PathGeometry> area;
+                ComPtr<ID2D1GeometrySink> sink;
+                if (!glow_ && SUCCEEDED(factory_->CreatePathGeometry(&area)) && SUCCEEDED(area->Open(&sink))) {
+                    sink->BeginFigure(D2D1::Point2F(hist[p].front().x, Y(0)), D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLines(hist[p].data(), UINT32(hist[p].size()));
+                    sink->AddLine(D2D1::Point2F(hist[p].back().x, Y(0)));
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if (SUCCEEDED(sink->Close())) {
+                        SetBrush(D2D1::ColorF(kPlane[p].r, kPlane[p].g, kPlane[p].b, 0.28f));
+                        dc_->FillGeometry(area.Get(), brush_.Get());
+                    }
+                }
+            }
+            const bool strong = v.planes == 1 || picked(p);
+            Pen(v.planes == 1 ? D2D1::ColorF(1, 1, 1, 0.85f) : strong ? kPlane[p] : pale(kPlane[p]), 0.7f);
+            stroke(hist[p], (lit(p) ? 2.4f : strong ? 1.5f : 1.0f) * s);
         }
-        static const D2D1_COLOR_F kLine[3] = {D2D1::ColorF(1.0f, 0.45f, 0.45f, 0.8f), D2D1::ColorF(0.45f, 1.0f, 0.45f, 0.8f),
-                                              D2D1::ColorF(0.55f, 0.7f, 1.0f, 0.85f)};
         for (uint32_t c = 0; c < 3; ++c) {
             if (channel[c].empty()) continue;
-            Pen(kLine[c]);
-            stroke(channel[c], 1.0f * s);
+            const bool strong = !v.sub || picked(c);
+            Pen(strong ? kLine[c] : pale(kLine[c]));
+            stroke(channel[c], (lit(c) ? 3.0f : v.sub && strong ? 2.2f : 1.0f) * s);
         }
-        Pen(ink, 1.3f);
-        stroke(pts, 2.0f * s);
+        const D2D1_COLOR_F masterInk = v.sub ? D2D1::ColorF(1, 1, 1, 0.45f) : ink;
+        if (!v.sub || (v.curve && !v.curve->Empty())) {
+            Pen(masterInk, 1.3f);
+            stroke(pts, (v.sub ? 1.0f : 2.0f) * s);
+        }
         static const std::vector<CurvePoint> kEnds = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
-        const std::vector<CurvePoint>& points = v.curve && !v.curve->Empty() ? v.curve->points : kEnds;
         const float half = 4.0f * s;
-        for (size_t i = 0; i < points.size(); ++i) {
-            const CurvePoint& p = points[i];
-            const D2D1_RECT_F box = D2D1::RectF(X(p.x) - half, Y(p.y) - half, X(p.x) + half, Y(p.y) + half);
-            if (!glow_) {  // hot: the one under the cursor or dragged, filled
-                SetBrush(int(i) == v.hot ? ink : D2D1::ColorF(0, 0, 0, 0.55f));
-                dc_->FillRectangle(box, brush_.Get());
+        const auto isHot = [&](const CurvePoint& p) { return v.hotX >= 0 && std::fabs(p.x - v.hotX) < 0.004f && std::fabs(p.y - v.hotY) < 0.004f; };
+        if (!v.sub) {
+            const std::vector<CurvePoint>& points = v.curve && !v.curve->Empty() ? v.curve->points : kEnds;
+            for (size_t i = 0; i < points.size(); ++i) {
+                const CurvePoint& p = points[i];
+                const D2D1_RECT_F box = D2D1::RectF(X(p.x) - half, Y(p.y) - half, X(p.x) + half, Y(p.y) + half);
+                if (!glow_) {  // hot: the one under the cursor or dragged, filled
+                    SetBrush(isHot(p) ? ink : D2D1::ColorF(0, 0, 0, 0.55f));
+                    dc_->FillRectangle(box, brush_.Get());
+                }
+                Pen(ink, 1.3f);
+                dc_->DrawRectangle(box, brush_.Get(), W(1.5f * s));
             }
-            Pen(ink, 1.3f);
-            dc_->DrawRectangle(box, brush_.Get(), W(1.5f * s));
+        } else {
+            // The picked channels' points: where two or three have one at the same place, one marker in the mix of
+            // their colours (R + B magenta, R + G yellow, G + B cyan, all three white).
+            struct Marker {
+                CurvePoint at;
+                uint32_t channels;
+            };
+            std::vector<Marker> markers;
+            for (uint32_t c = 0; c < 3; ++c) {
+                if (!picked(c)) continue;
+                const Curve* k = v.channels[c];
+                const std::vector<CurvePoint>& points = k && !k->Empty() ? k->points : kEnds;
+                for (const CurvePoint& p : points) {
+                    bool merged = false;
+                    for (Marker& m : markers)
+                        if (std::fabs(m.at.x - p.x) < 0.004f && std::fabs(m.at.y - p.y) < 0.004f) {
+                            m.channels |= 1u << c;
+                            merged = true;
+                            break;
+                        }
+                    if (!merged) markers.push_back({p, 1u << c});
+                }
+            }
+            for (const Marker& m : markers) {
+                const auto mix = [&](uint32_t bit) { return 0.25f + 0.75f * ((m.channels & bit) != 0 ? 1.0f : 0.0f); };
+                const D2D1_COLOR_F mixed(mix(1), mix(2), mix(4), 1.0f);
+                const D2D1_RECT_F box = D2D1::RectF(X(m.at.x) - half, Y(m.at.y) - half, X(m.at.x) + half, Y(m.at.y) + half);
+                if (!glow_) {
+                    SetBrush(isHot(m.at) ? mixed : D2D1::ColorF(0, 0, 0, 0.55f));
+                    dc_->FillRectangle(box, brush_.Get());
+                }
+                Pen(mixed, 1.3f);
+                dc_->DrawRectangle(box, brush_.Get(), W(1.5f * s));
+            }
         }
         const float gap = 6.0f * s, textH = 18.0f * s;
         Text(v.title, ui_.Get(), D2D1::RectF(l + gap, t + gap, r - gap, t + gap + textH), DWRITE_TEXT_ALIGNMENT_LEADING,
              DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
         Text(v.value, mono_.Get(), D2D1::RectF(l + gap, b - gap - textH, r - gap, b - gap), DWRITE_TEXT_ALIGNMENT_TRAILING,
              DWRITE_PARAGRAPH_ALIGNMENT_FAR, D2D1::ColorF(1, 1, 1, 1));
+    });
+}
+
+namespace {
+D2D1_POINT_2F Around(float cx, float cy, float r, float deg);  // below
+}
+
+void Hud::PanelFoot(const PanelFootView& v)
+{
+    const float s = scale_;
+    static const wchar_t* const kLetter[3] = {L"R", L"G", L"B"};
+    static const D2D1_COLOR_F kChannel[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f), D2D1::ColorF(0.3f, 0.95f, 0.35f), D2D1::ColorF(0.4f, 0.58f, 1.0f)};
+    Glowing([&] {
+        // The reset icon: nearly a full circle, counter-clockwise, with its arrow head at the top.
+        {
+            const D2D1_RECT_F& r = v.reset;
+            const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f, R = (r.right - r.left) * 0.28f;
+            const float a = v.resetHot ? 1.0f : v.resetActive ? 0.85f : 0.4f;
+            if (v.resetHot && !glow_) {
+                SetBrush(D2D1::ColorF(1, 1, 1, 0.18f));
+                dc_->FillRectangle(r, brush_.Get());
+            }
+            Pen(D2D1::ColorF(1, 1, 1, a));
+            dc_->DrawRectangle(D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), brush_.Get(), W(v.resetHot ? 1.5f * s : 1.0f));
+            const float from = 25.0f, to = 325.0f;  // clockwise from the top: from the upper right round to the upper left
+            ComPtr<ID2D1PathGeometry> arc;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(factory_->CreatePathGeometry(&arc)) && SUCCEEDED(arc->Open(&sink))) {
+                sink->BeginFigure(Around(cx, cy, R, from), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddArc(D2D1::ArcSegment(Around(cx, cy, R, to), D2D1::SizeF(R, R), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                              D2D1_ARC_SIZE_LARGE));
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(arc.Get(), brush_.Get(), W(1.6f * s), round_.Get());
+            }
+            // The head at the arc's end (angle `to`), pointing the way the arc runs there (clockwise).
+            const float turn = to * 3.14159265f / 180.0f;
+            const D2D1_POINT_2F end = Around(cx, cy, R, to);
+            const float tx = std::cos(turn), ty = std::sin(turn), nx = std::sin(turn), ny = -std::cos(turn);
+            const float h = R * 0.8f, w = R * 0.5f;
+            if (const ComPtr<ID2D1PathGeometry> head = Triangle(D2D1::Point2F(end.x + tx * h, end.y + ty * h),
+                                                                D2D1::Point2F(end.x + nx * w, end.y + ny * w),
+                                                                D2D1::Point2F(end.x - nx * w, end.y - ny * w)))
+                Fill(head.Get());
+        }
+        if (!v.channels) return;
+        for (int c = 0; c < 3; ++c) {
+            const D2D1_RECT_F& r = v.cell[c];
+            const bool on = (v.mask >> c & 1u) != 0, hot = v.hot == c;
+            const D2D1_COLOR_F k = kChannel[c];
+            if (!glow_) {
+                // On: the channel's colour, strong; off: a dark pane with the colour drained away. The one under the cursor lighter.
+                SetBrush(on ? D2D1::ColorF(k.r, k.g, k.b, hot ? 0.75f : 0.55f) : D2D1::ColorF(0.55f, 0.55f, 0.55f, hot ? 0.3f : 0.12f));
+                dc_->FillRectangle(r, brush_.Get());
+            }
+            Pen(on ? D2D1::ColorF(k.r, k.g, k.b, 1.0f) : D2D1::ColorF(0.75f, 0.75f, 0.75f, hot ? 0.9f : 0.6f));
+            dc_->DrawRectangle(D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), brush_.Get(), W((hot ? 2.0f : 1.2f) * s));
+            Text(kLetter[c], mono_.Get(), r, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 on ? D2D1::ColorF(1, 1, 1, 1) : D2D1::ColorF(0.7f, 0.7f, 0.7f, hot ? 1.0f : 0.7f));
+        }
     });
 }
 
