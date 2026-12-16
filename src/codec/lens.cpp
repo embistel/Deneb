@@ -312,9 +312,13 @@ bool ReadFujifilm(const LensInput& in, LensWarp& w, std::string& why)
     return true;
 }
 
-// Nikon Z: the makernote's 0x0053, 176 bytes from "0100": from byte 16 three colour planes, each an int32 count and
-// five rationals; the first three of green's, (c1, c2, c3), make the ratio 1 + c3 r^2 + c2 r^4 + c1 r^6 of the
-// magnified radius (r: of the frame's half diagonal). The magnification is 1 / (1 + t), t the rational at byte 152.
+// Nikon Z: the makernote's 0x0053, 176 bytes from "0100": from byte 16 three planes, each an int32 count and five
+// rationals. The first three of the first plane, (k0, k1, k2), make the ratio 1 + k2 x^2 + k1 x^3 + k0 x^4 of a
+// point's radius in the sensor's picture to its radius in the corrected one, x that radius over the frame's half
+// diagonal; the corrected picture is then magnified by 1 / (1 + t), t the rational at byte 152. 0x0054, "0100" and
+// two rationals, moves the optical centre from the frame's (pixels). Checked against the camera's JPEGs (Z 50 at
+// 20 mm, Z 5, Z 7II at 70 mm): a median of 0.4 to 0.6 px apart, the magnification within 0.01%. The other two planes
+// are not the lateral colour (R and B lie within a pixel of G uncorrected); they are not used.
 bool ReadNikon(const LensInput& in, LensWarp& w, std::string& why)
 {
     Tiff t;
@@ -337,26 +341,39 @@ bool ReadNikon(const LensInput& in, LensWarp& w, std::string& why)
         return den ? double(i32(byte)) / den : 0.0;
     };
     // Plane p at 16 + p * 44: its count, then the rationals.
-    const size_t green = 16 + 44;
-    const double c1 = rational(green + 4), c2 = rational(green + 12), c3 = rational(green + 20);
+    const size_t plane = 16;
+    const double k0 = rational(plane + 4), k1 = rational(plane + 12), k2 = rational(plane + 20);
     const double tail = rational(152);
-    if (c1 == 0.0 && c2 == 0.0 && c3 == 0.0) { why = "Nikon 0x0053: no distortion"; return false; }
+    if (k0 == 0.0 && k1 == 0.0 && k2 == 0.0) { why = "Nikon 0x0053: no distortion"; return false; }
     if (!(tail > -0.5 && tail < 0.5)) { why = "Nikon 0x0053: magnification out of range"; return false; }
     double fw, fh, cx, cy;
     Frame(in, cx, cy, fw, fh);
-    w.cx = float(cx);
-    w.cy = float(cy);
+    double ox = 0.0, oy = 0.0;
+    const Entry* c = Find(ifd, 0x0054);
+    if (c && c->count >= 20 && mt.Has(c->value, 20) && std::memcmp(in.file + mt.base + c->value, "0100", 4) == 0) {
+        auto part = [&](size_t byte) {
+            const int32_t den = int32_t(mt.U32(c->value + byte + 4));
+            return den ? double(int32_t(mt.U32(c->value + byte))) / den : 0.0;
+        };
+        ox = part(4);
+        oy = part(12);
+        if (!(std::fabs(ox) < fw * 0.05 && std::fabs(oy) < fh * 0.05)) ox = oy = 0.0;  // not a centre's offset
+    }
+    w.cx = float(cx + ox);
+    w.cy = float(cy + oy);
     w.radius = float(0.5 * std::hypot(fw, fh));
-    w.scale = float(1.0 / (1.0 + tail));
+    const double s = 1.0 / (1.0 + tail);
+    w.scale = float(s);
+    // The table is looked up at s times the corrected radius (LensWarp::Map); the polynomial is of the radius itself.
     // Up to the visible area's farthest corner, magnified.
-    const double far = std::hypot(std::max(cx, in.width - cx), std::max(cy, in.height - cy));
-    const double rmax = std::max(1.0, w.scale * far / w.radius * 1.02);
+    const double far = std::hypot(std::max(w.cx, in.width - w.cx), std::max(w.cy, in.height - w.cy));
+    const double rmax = std::max(1.0, s * far / w.radius * 1.02);
     FillTable(w, rmax, [&](double r) {
-        const double r2 = r * r;
-        return 1.0 + c3 * r2 + c2 * r2 * r2 + c1 * r2 * r2 * r2;
+        const double x = r / s, x2 = x * x;
+        return 1.0 + k2 * x2 + k1 * x2 * x + k0 * x2 * x2;
     });
     w.source = "Nikon";
-    why = Format("Nikon 0x0053: %.5f r2 %+.5f r4 %+.5f r6, scale %.5f", c3, c2, c1, double(w.scale));
+    why = Format("Nikon 0x0053: %.5f x2 %+.5f x3 %+.5f x4, scale %.5f, centre %+.1f %+.1f", k2, k1, k0, s, ox, oy);
     return true;
 }
 
