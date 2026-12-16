@@ -1,5 +1,6 @@
 #include "codec/xtrans_gpu.h"
 
+#include "codec/lens_gpu.h"
 #include "image.h"
 #include "util.h"
 
@@ -181,8 +182,9 @@ HRESULT StructuredBuffer(ID3D11Device* dev, UINT stride, UINT count, ComPtr<ID3D
     return dev->CreateUnorderedAccessView(buf.Get(), &u, &uav);
 }
 
-bool Develop(Gpu& g, const XTransJob& job, Image& out, std::string& err)
+bool Develop(Gpu& g, const XTransJob& job, Image& out, std::string& err, bool& lensDone)
 {
+    lensDone = false;
     ID3D11Device* dev = g.device.Get();
     ID3D11DeviceContext* ctx = g.context.Get();
     const int w = int(job.width), h = int(job.height);
@@ -246,12 +248,24 @@ bool Develop(Gpu& g, const XTransJob& job, Image& out, std::string& err)
     const int bandRows = std::clamp(int((96u << 20) / (32u * job.width)) - 2 * kHalo, 16, 256);
     const int scratchRows = bandRows + 2 * kHalo;
     const UINT scratch = UINT(scratchRows) * job.width, band = UINT(bandRows) * job.width;
+
+    // The lens correction in the develop, when it fits (lens_gpu.h): the output rows are then a ring it reads, and
+    // only the corrected rows come back.
+    LensRing ring;
+    bool fused = false;
+    if (job.lens) {
+        std::string why;
+        fused = ring.Plan(*job.lens, job.width, job.height, uint32_t(bandRows), why) && ring.Make(dev, why);
+        if (!fused) Log("raw: lens correction not in the X-Trans develop: %s", why.c_str());
+    }
+    const UINT outRows = fused ? ring.Rows() : UINT(bandRows);
+
     ComPtr<ID3D11Buffer> rgbBuf, drvBuf, homoBuf, outBuf, staging[2];
     ComPtr<ID3D11UnorderedAccessView> rgbUav, drvUav, homoUav, outUav;
     if (FAILED(hr = StructuredBuffer(dev, 8, 4 * scratch, rgbBuf, rgbUav)) ||
         FAILED(hr = StructuredBuffer(dev, 16, scratch, drvBuf, drvUav)) ||
         FAILED(hr = StructuredBuffer(dev, 4, scratch, homoBuf, homoUav)) ||
-        FAILED(hr = StructuredBuffer(dev, 8, band, outBuf, outUav))) {
+        FAILED(hr = StructuredBuffer(dev, 8, outRows * job.width, outBuf, outUav))) {
         err = HrText("the scratch buffers", hr);
         return false;
     }
@@ -259,8 +273,9 @@ bool Develop(Gpu& g, const XTransJob& job, Image& out, std::string& err)
     sd.ByteWidth = 8 * band;
     sd.Usage = D3D11_USAGE_STAGING;
     sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    for (auto& s : staging)
-        if (FAILED(hr = dev->CreateBuffer(&sd, nullptr, &s))) { err = HrText("the readback buffers", hr); return false; }
+    if (!fused)
+        for (auto& s : staging)
+            if (FAILED(hr = dev->CreateBuffer(&sd, nullptr, &s))) { err = HrText("the readback buffers", hr); return false; }
 
     Constants c{};
     c.width = w;
@@ -316,10 +331,15 @@ bool Develop(Gpu& g, const XTransJob& job, Image& out, std::string& err)
     if (!run(kScale, 0, 0, w, h)) { err = HrText("Map", hr); return false; }
     ID3D11UnorderedAccessView* none[4] = {};
     ctx->CSSetUnorderedAccessViews(0, 4, none, nullptr);
-    ID3D11ShaderResourceView* srvs[] = {nullptr, mosSrv.Get(), g.cbrt.Get()};
-    ctx->CSSetShaderResources(0, 3, srvs);
-    ID3D11UnorderedAccessView* uavs[] = {rgbUav.Get(), drvUav.Get(), homoUav.Get(), outUav.Get()};
-    ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+    // The develop's state (again after each step of the lens correction, which binds its own).
+    auto bind = [&] {
+        ctx->CSSetConstantBuffers(0, 1, cbs);
+        ID3D11ShaderResourceView* srvs[] = {nullptr, mosSrv.Get(), g.cbrt.Get()};
+        ctx->CSSetShaderResources(0, 3, srvs);
+        ID3D11UnorderedAccessView* uavs[] = {rgbUav.Get(), drvUav.Get(), homoUav.Get(), outUav.Get()};
+        ctx->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+    };
+    bind();
 
     out.Allocate(job.width, job.height, 3, PixelType::U16, 16);
     if (out.RowBytes() != size_t(job.width) * 8u) { err = "unexpected row size"; return false; }
@@ -345,7 +365,7 @@ bool Develop(Gpu& g, const XTransJob& job, Image& out, std::string& err)
         if (job.cancel && job.cancel->load(std::memory_order_relaxed)) { err = "cancelled"; return false; }
         const int y0 = b * bandRows, y1 = std::min(h, y0 + bandRows);
         c.scratchTop = std::max(0, y0 - kHalo);
-        c.outTop = y0;
+        c.outTop = fused ? y0 - y0 % int(outRows) : y0;  // the ring: row y at y % outRows (a multiple of bandRows)
         // Each pass over the rows the next needs (see xtrans_cs.hlsl), within the rows LibRaw works each step on.
         int solTop = std::max(solRow0, y0 - 10);
         solTop += ((job.sgRow - solTop) % 3 + 3) % 3;
@@ -359,13 +379,26 @@ bool Develop(Gpu& g, const XTransJob& job, Image& out, std::string& err)
             err = HrText("Map", hr);
             return false;
         }
+        if (fused) {
+            if (!ring.Advance(ctx, outUav.Get(), uint32_t(y1), out, err)) return false;
+            bind();
+            continue;
+        }
         ctx->CopyResource(staging[b & 1].Get(), outBuf.Get());
         ctx->Flush();
         if (b > 0 && !readBack(b - 1)) { err = HrText("reading back", hr); return false; }
     }
-    if (!readBack(bands - 1)) { err = HrText("reading back", hr); return false; }
+    if (fused ? !ring.Finish(ctx, out, err) : !readBack(bands - 1)) {
+        if (!fused) err = HrText("reading back", hr);
+        return false;
+    }
     ctx->ClearState();
-    Log("raw: X-Trans developed on the GPU in %.0f ms (%d bands of %d rows)", NowMs() - t0, bands, bandRows);
+    lensDone = fused;
+    if (fused)
+        Log("raw: X-Trans developed and lens corrected on the GPU in %.0f ms (%d bands of %d rows; the lens's %zu of %u, "
+            "a ring of %u rows)", NowMs() - t0, bands, bandRows, ring.Bands(), ring.BandRows(), ring.Rows());
+    else
+        Log("raw: X-Trans developed on the GPU in %.0f ms (%d bands of %d rows)", NowMs() - t0, bands, bandRows);
     return true;
 }
 
@@ -416,15 +449,34 @@ void PrepareXTransGpu()
     }).detach();
 }
 
-bool DevelopXTransGpu(const XTransJob& job, Image& out, std::string& err)
+bool DevelopXTransGpu(const XTransJob& job, Image& out, std::string& err, bool* lensDone)
 {
+    bool fused = false;
     if (!WaitGate(job.cancel)) {
         err = "cancelled";
         return false;
     }
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!EnsureGpu(err)) return false;
-    if (Develop(*g_gpu, job, out, err)) return true;
+    if (Develop(*g_gpu, job, out, err, fused)) {
+        if (lensDone) *lensDone = fused;
+        return true;
+    }
+    g_gpu->context->ClearState();
+    if (g_gpu->device->GetDeviceRemovedReason() != S_OK) g_gpu.reset();
+    return false;
+}
+
+bool RunOnRawGpu(const std::atomic<bool>* cancel,
+                 const std::function<bool(ID3D11Device*, ID3D11DeviceContext*, std::string&)>& fn, std::string& err)
+{
+    if (!WaitGate(cancel)) {
+        err = "cancelled";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!EnsureGpu(err)) return false;
+    if (fn(g_gpu->device.Get(), g_gpu->context.Get(), err)) return true;
     g_gpu->context->ClearState();
     if (g_gpu->device->GetDeviceRemovedReason() != S_OK) g_gpu.reset();
     return false;

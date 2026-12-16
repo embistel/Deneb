@@ -8,6 +8,7 @@
 //   deneb-cli dump <file> <out.raw> [--page N]  write packed native pixels (N: a page of a multi-page TIFF or
 //                                            FITS, 1-based)
 //   (info / hash / dump: --bayer off|RGGB|GRBG|GBRG|BGGR: a Bayer FITS frame raw, or debayered in that pattern)
+//   (every decode: --lens off: a camera RAW without its lens distortion corrected)
 //   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
 //                                            input's ICC profile and EXIF as Save writes them; JPEG at quality 90)
 //   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
@@ -299,6 +300,7 @@ int wmain(int argc, wchar_t** argv)
             for (int k = 1; k <= 4; ++k)
                 if (b == BayerName(k)) opt.bayer = k;
         }
+        if (!wcscmp(argv[i], L"--lens") && i + 1 < argc) opt.lensCorrection = _wcsicmp(argv[i + 1], L"off") != 0;
         if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = opt.jpegPath = opt.rawPath = CpuGpu::ForceCpu;
         if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = opt.jpegPath = CpuGpu::ForceGpu;
         if (!wcscmp(argv[i], L"--log")) EnableLog(true);
@@ -311,7 +313,7 @@ int wmain(int argc, wchar_t** argv)
     auto files = [&](int from) {
         std::vector<std::wstring> v;
         for (int i = from; i < argc; ++i) {
-            if (!wcscmp(argv[i], L"--page") || !wcscmp(argv[i], L"--bayer")) { ++i; continue; }  // and its value
+            if (!wcscmp(argv[i], L"--page") || !wcscmp(argv[i], L"--bayer") || !wcscmp(argv[i], L"--lens")) { ++i; continue; }  // and its value
             if (argv[i][0] != L'-') v.push_back(argv[i]);
         }
         return v;

@@ -7,11 +7,16 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+
+struct ID3D11Device;
+struct ID3D11DeviceContext;
 
 namespace deneb {
 
 struct Image;
+struct LensWarp;
 
 struct XTransJob {
     uint32_t width = 0, height = 0;      // LibRaw's visible area
@@ -28,6 +33,8 @@ struct XTransJob {
     float xyzCam[3][3] = {};             // LibRaw's xyz_cam
     float rgbCam[3][3] = {};             // camera RGB -> linear sRGB (LibRaw's out_cam)
     const std::atomic<bool>* cancel = nullptr;
+    // The lens correction to make in the develop, on the GPU (lens_gpu.h), when it fits; else none is made here.
+    const LensWarp* lens = nullptr;
 };
 
 // Starts making the GPU device on a thread of its own, the first time a file turns out to be X-Trans: it is ready by
@@ -41,7 +48,13 @@ void HoldXTransGpu();
 void ReleaseXTransGpu();
 
 // Develops job into out: RGBA16, linear sRGB as LibRaw's convert_to_rgb leaves it (before the tone curve). false: no
-// GPU here, or it failed or was cancelled (err says which); the caller then leaves the file to LibRaw.
-bool DevelopXTransGpu(const XTransJob& job, Image& out, std::string& err);
+// GPU here, or it failed or was cancelled (err says which); the caller then leaves the file to LibRaw. lensDone: the
+// picture is corrected for job.lens too (else the caller corrects it, when it asked for that).
+bool DevelopXTransGpu(const XTransJob& job, Image& out, std::string& err, bool* lensDone = nullptr);
+
+// Runs fn on that device (made if need be, as DevelopXTransGpu makes it), alone on it: a RAW's other work on the GPU
+// (lens_gpu.cpp). false: no GPU here, cancelled while the device was held, or fn failed (err says which).
+bool RunOnRawGpu(const std::atomic<bool>* cancel,
+                 const std::function<bool(ID3D11Device*, ID3D11DeviceContext*, std::string&)>& fn, std::string& err);
 
 }  // namespace deneb

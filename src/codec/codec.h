@@ -25,6 +25,9 @@ struct DecodeOptions {
     bool wantWhy = false;                    // a JPEG sent to the CPU: Image::decoderWhy from its headers all the same
     uint64_t maxPixels = 0;                  // > 0: a TIFF page of more pixels is not decoded (page thumbnails)
     CpuGpu rawPath = CpuGpu::Auto;           // X-Trans RAW: demosaiced on the GPU (Direct3D 11) vs by LibRaw
+    // Camera RAW: the lens distortion corrected as the camera corrects its JPEG, from the correction in the file
+    // (codec/lens.h; on the GPU unless rawPath is ForceCpu).
+    bool lensCorrection = true;
 };
 
 enum class FileFormat : uint8_t {

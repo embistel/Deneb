@@ -24,14 +24,16 @@
 | TGA, PSD, HDR | | stb_image |
 | FITS | `.fit` `.fits` `.fts` `.fz` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered, tile-compressed images: RICE_1, GZIP_1, GZIP_2) |
 | SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
-| Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
+| Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | The camera's embedded picture (Config > Develop RAW off, the default); developed: LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
 | JPEG XR, DDS, ICO, … | `.jxr` `.wdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
 Formats are detected from the file signature, not the extension (SVG, which has none, from its root element).
 
-Camera RAW files open through LibRaw (`raw_r.dll`, delay-loaded): when a file embeds a preview (JPEG, JPEG XL or
-bitmap matching the image's aspect ratio), Deneb displays it immediately while the sensor data is unpacked.
+Camera RAW files open through LibRaw (`raw_r.dll`, delay-loaded). With Config > Develop RAW off (the default) a file
+opens as the picture the camera embedded in it (JPEG, JPEG XL or bitmap, its longer side 320 px or more and matching the image's
+aspect ratio), as the camera rendered it, and its sensor data is not unpacked at all; a file without one is developed
+as below. With Develop RAW on, Deneb displays that picture immediately while the sensor data is unpacked.
 Bayer files (nearly every camera) are not demosaiced on the CPU at all. LibRaw only unpacks the mosaic (2 B per
 pixel) and hands over the black level, camera white balance, colour matrix and brightness curve; Deneb's Direct3D
 pixel shader applies them and demosaics into 16-bit sRGB in real time as it draws, at full resolution from 50% up
@@ -67,6 +69,26 @@ corrections and crop), `Ctrl+PageUp` the RAW again. It is decoded when it is
 asked for, not read ahead. A smaller preview is no page: it stands in while the RAW opens, and makes the thumbnails. Explorer thumbnails extract the embedded thumbnail directly and
 fall back to a fast half-size 8-bit develop only when a file carries none. Saving writes PNG, TIFF or JPH (`Ctrl+S`
 never overwrites a RAW) and carries the camera EXIF into PNG.
+
+A camera RAW has its lens's distortion corrected as it opens (View > Lens correction, `Shift+L`; on to start with), by
+the correction the camera wrote into the file to straighten its own JPEG: Sony's (`0x7037`), Fujifilm's (`0xF00B` in
+the RAF), Nikon Z's (`0x0053` in the makernote), Panasonic's and Leica's (`0x0119` in the RW2 or RWL) and a DNG's own
+(its WarpRectilinear opcode, as phones, drones and converters write it). The picture is magnified to fill the camera's
+frame, as its JPEG is. Bayer data is resampled before it is demosaiced, each site from sites of its own colour, so the
+shader still demosaics it as it draws; X-Trans pictures and those LibRaw develops are resampled in RGB. This is done
+on the GPU, on the Direct3D device of the X-Trans path (made once, after the window's own); an X-Trans picture is
+corrected in its develop there, its rows read from the GPU's memory as they are developed (not brought back and sent
+up again). On an RTX 3090, once the device was warm, it took 30–140 ms for 20–45 MP of Bayer data, and a 40 MP X-Trans
+develop took 130–171 ms with it where it took 84–120 ms without (the first Bayer file 100–130 ms). Without a GPU, or
+with Config > GPU codec off, it is done on the CPU threads: on 32 threads 615 ms for a 26 MP Sony file, 304 ms for the
+40 MP X-Trans picture. Measured against the camera's JPEG of the same shot, a Sony a6700 file whose features lay 44 px
+from the JPEG's (root mean square; −11% at the corners) came to 1.2 px; the other Sony, Nikon Z and Fujifilm files
+tried came within a pixel of it out to 60% of the way to the corners, and 1–18 px from it in the far corners. Of
+eleven Panasonic and Leica files (ten bodies; wide zooms and compacts up to 290 px off in the far corners), nine came
+within 0.7 px of it at every distance from the centre and the other two within 1.4 and 1.6 px. Files of other makes
+(Canon, OM System) open uncorrected, as before; vignetting and colour fringes (lateral chromatic aberration) are not
+corrected. This is for RAWs that are developed: with Config > Develop RAW off (the default) a RAW shows the camera's
+own picture, which the camera has corrected.
 
 An SVG has no pixels of its own, so Deneb draws it once when it is opened: scaled up to fill a 3840 x 2160 box, or
 at its own size when that is larger (up to 8192 px a side). The info panel (`I`) gives the document's size and

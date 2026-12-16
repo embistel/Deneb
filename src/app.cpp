@@ -103,6 +103,7 @@ constexpr UINT IDM_TAGS = 0x17A0;              // Measure > Point tags
 constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
 constexpr UINT IDM_LOCK_LEVELS = 0x17C0;       // View > Lock levels
 // 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
+constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: View > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -261,6 +262,9 @@ const wchar_t* kHelp =
     L"A                            levels: full bit depth / auto min-max / auto stretch\n"
     L"Shift+A                      lock levels: the next images through this window / stretch\n"
     L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
+    L"Shift+L                      lens correction of camera RAWs on / off: the distortion straightened as\n"
+    L"                             the camera straightens its JPEG (Sony, Fujifilm, Nikon Z, Panasonic,\n"
+    L"                             Leica, DNG); for developed RAWs (Config > Develop RAW)\n"
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
     L"                             (Alt+Space > View > Colour map > Display colour map)\n"
@@ -409,6 +413,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         bayerPattern_ = std::max(shot_.bayer, 0);
     }
     loader_.SetBayer(BayerOption());
+    loader_.SetLens(settings_.lensCorrection);
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
     if (settings_.maxThreads) SetMaxThreads(settings_.maxThreads);  // the default (all but one) is already in force
@@ -7571,7 +7576,11 @@ void App::SetRawDevelop(bool on)
     settings_.rawDevelop = on;
     loader_.SetRawDevelop(on);
     Remember(L"raw-develop");
-    Reload();
+    // A camera RAW on screen: opened again the other way (the loader dropped it), shown when it is ready.
+    if (image_ && !currentPath_.empty() && IsRawFileName(currentPath_)) {
+        shown_.reset();
+        loader_.Request({CurrentSource()});
+    }
     Toast(on ? L"Develop RAW on: camera RAW files are developed (slower, full detail)"
              : L"Develop RAW off: camera RAW files show the camera's embedded picture", 2200);
     Invalidate();
@@ -7635,6 +7644,26 @@ void App::SetBayer(int pattern)
         }
     }
     Toast(what, 1500);
+    Invalidate();
+}
+
+void App::SetLensCorrection(bool on)
+{
+    settings_.lensCorrection = on;
+    Remember(L"lens-correction");
+    loader_.SetLens(on);
+    // A camera RAW on screen: decoded again (the loader dropped it), shown when it is ready.
+    if (image_ && !currentPath_.empty() && IsRawFileName(currentPath_)) {
+        shown_.reset();
+        loader_.Request({CurrentSource()});
+    }
+    // Develop RAW off: RAWs show the camera's own picture, which the camera corrected (the option is for developed ones).
+    if (!settings_.rawDevelop)
+        Toast(on ? L"Lens correction on, for developed RAWs (Develop RAW is off: the camera's own picture is shown)"
+                 : L"Lens correction off, for developed RAWs (Develop RAW is off: the camera's own picture is shown)", 2200);
+    else
+        Toast(on ? L"Lens correction on: camera RAWs straightened as the camera straightens its JPEG"
+                 : L"Lens correction off: camera RAWs as the lens drew them", 1800);
     Invalidate();
 }
 
@@ -7959,6 +7988,7 @@ void App::BuildWindowMenu()
     cmds.push_back({IDM_LOCK_LEVELS, L"View", L"&Lock levels", L"+A"});
     static const wchar_t* const kBayerItems_[kBayerItems] = {L"&From the file", L"RGGB", L"GRBG", L"GBRG", L"BGGR"};
     for (uint32_t i = 0; i < kBayerItems; ++i) cmds.push_back({IDM_BAYER + 16 * i, L"View/Bayer pattern", kBayerItems_[i], L""});
+    cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
     static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno", L"&Log helix"};
     static const wchar_t* const kColorMapWas[3] = {L"Colour map: Gray", L"Colour map: Viridis", L"Colour map: Inferno"};
@@ -8095,6 +8125,7 @@ void App::BuildWindowMenu()
         item(bayerMenu_, IDM_BAYER + 16 * i);
     }
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
+    item(viewMenu_, IDM_LENS);
     adjustMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
@@ -8176,6 +8207,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(adjustMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_LOCK_LEVELS, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_LENS, MF_BYCOMMAND | (settings_.lensCorrection ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(bayerMenu_, IDM_BAYER, IDM_BAYER + 16 * (kBayerItems - 1), IDM_BAYER + 16 * uint32_t(bayerPattern_), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kMeasureCount; ++i)
         CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(tool_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
@@ -8274,6 +8306,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
     else if (id == IDM_LOCK_LEVELS) SetLevelsLock(!lock_.on);
     else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(int(id - IDM_BAYER) / 16);
+    else if (id == IDM_LENS) SetLensCorrection(!settings_.lensCorrection);
     else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
     else if (id == IDM_ABOUT) ShowAbout();
     else return false;

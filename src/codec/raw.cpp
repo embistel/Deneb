@@ -12,6 +12,7 @@
 //
 // Every LibRaw call goes through its C API so /DELAYLOAD:raw_r.dll and the /MT static CRT boundary stay clean.
 #include "codec/codec.h"
+#include "codec/lens.h"
 #include "codec/xtrans_gpu.h"
 #include "color.h"
 #include "util.h"
@@ -388,10 +389,168 @@ void RemoveZeroSites(Image& img, uint32_t filters, const std::vector<uint8_t>& z
     }
 }
 
+// The CPU twin of lens_gpu.cpp's mosaic (shaders/lens_cs.hlsl CSDemosaic, CSRemosaic), for a file decoded without the
+// GPU: a band of output rows at a time, the source rows it reads demosaiced (as the screen demosaics them), each site
+// then its own colour Catmull-Rom at the position the warp gives, made a sensor value again. false: cancelled.
+bool RemosaicLensCpu(const LensWarp& warp, Image& img, const std::atomic<bool>* cancel)
+{
+    if (!img.IsRawBayer() || warp.Empty() || img.pixels.size() < img.TotalBytes()) return false;
+    const double t0 = NowMs();
+    const RawBayer& b = *img.raw;
+    const uint32_t w = img.width, h = img.height;
+    const auto* base = reinterpret_cast<const uint16_t*>(img.pixels.data());
+    Buffer dst(img.TotalBytes());
+    auto* out = reinterpret_cast<uint16_t*>(dst.data());
+    int col0[4], colX[4];
+    float pBlack[4][4], pScale[4][4];
+    for (uint32_t p = 0; p < 4; ++p) {
+        col0[p] = b.ColorOf(p);
+        colX[p] = b.ColorOf(p ^ 1u);
+        for (uint32_t k = 0; k < 4; ++k) {
+            pBlack[p][k] = b.black[p ^ k];
+            pScale[p][k] = b.scale[p ^ k];
+        }
+    }
+    constexpr uint32_t kBand = 512;
+    std::vector<uint16_t> scratch;  // the band's source rows, demosaiced: R, G, B
+    for (uint32_t y0 = 0; y0 < h; y0 += kBand) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+        const uint32_t y1 = std::min(h, y0 + kBand);
+        uint32_t top = 0, bottom = 0;
+        warp.SourceRows(w, h, y0, y1, top, bottom);
+        scratch.resize(size_t(bottom - top) * w * 3);
+        ParallelRange(bottom - top, 8, [&](size_t r0, size_t r1) {
+            for (size_t r = r0; r < r1; ++r) {
+                const uint32_t sy = top + uint32_t(r);
+                const bool innerY = sy >= kRawInner && sy + kRawInner < h;
+                uint16_t* row = scratch.data() + r * w * 3;
+                for (uint32_t sx = 0; sx < w; ++sx) {
+                    const uint32_t phase = ((sy & 1u) << 1) | (sx & 1u);
+                    RawRgbF lin{};
+                    if (innerY && sx >= kRawInner && sx + kRawInner < w) {
+                        CpuRawInnerTaps taps;
+                        taps.center = base + size_t(sy) * w + sx;
+                        taps.stride = ptrdiff_t(w);
+                        std::memcpy(taps.black, pBlack[phase], sizeof(taps.black));
+                        std::memcpy(taps.scale, pScale[phase], sizeof(taps.scale));
+                        RawDemosaicInner(taps, col0[phase], colX[phase], lin);
+                    } else {
+                        CpuRawTaps taps{base, w, int(w), int(h), int(sx), int(sy), &b};
+                        RawDemosaicMirror(taps, col0[phase], colX[phase], lin);
+                    }
+                    row[size_t(sx) * 3 + 0] = uint16_t(std::clamp(std::nearbyint(lin.r), 0.0f, 65535.0f));
+                    row[size_t(sx) * 3 + 1] = uint16_t(std::clamp(std::nearbyint(lin.g), 0.0f, 65535.0f));
+                    row[size_t(sx) * 3 + 2] = uint16_t(std::clamp(std::nearbyint(lin.b), 0.0f, 65535.0f));
+                }
+            }
+        });
+        ParallelRange(y1 - y0, 8, [&](size_t r0, size_t r1) {
+            for (size_t r = r0; r < r1; ++r) {
+                const uint32_t y = y0 + uint32_t(r);
+                uint16_t* line = out + size_t(y) * w;
+                for (uint32_t x = 0; x < w; ++x) {
+                    const uint32_t phase = ((y & 1u) << 1) | (x & 1u);
+                    const int c = col0[phase];
+                    float sx, sy;
+                    warp.Map(float(x) + 0.5f, float(y) + 0.5f, sx, sy);
+                    sx -= 0.5f;
+                    sy -= 0.5f;
+                    const float fx = std::floor(sx), fy = std::floor(sy);
+                    float wx[4], wy[4];
+                    CatmullRom(sx - fx, wx);
+                    CatmullRom(sy - fy, wy);
+                    const int ix = int(fx) - 1, iy = int(fy) - 1;
+                    float sum = 0.0f;
+                    for (int j = 0; j < 4; ++j) {
+                        const int ry = std::clamp(iy + j, int(top), int(bottom) - 1) - int(top);
+                        const uint16_t* srow = scratch.data() + size_t(ry) * w * 3 + c;
+                        float across = 0.0f;
+                        for (int i = 0; i < 4; ++i) across += wx[i] * float(srow[size_t(std::clamp(ix + i, 0, int(w) - 1)) * 3]);
+                        sum += wy[j] * across;
+                    }
+                    const float lin = std::clamp(sum, 0.0f, 65535.0f);
+                    const float v = lin / b.scale[phase] + b.black[phase];
+                    line[x] = uint16_t(std::clamp(lin >= 65535.0f ? std::ceil(v) : std::nearbyint(v), 0.0f, 65535.0f));
+                }
+            }
+        });
+    }
+    img.pixels = std::move(dst);
+    Log("raw: lens corrected on the CPU in %.0f ms (%s, mosaic)", NowMs() - t0, warp.source);
+    return true;
+}
+
+// A RAW's lens correction (lens.h): what was read from the file, and where it may be worked out.
+struct LensStep {
+    LensWarp warp;
+    uint32_t width = 0, height = 0;  // the picture it was read for (the visible area, the sensor's way up)
+    bool gpu = false;                // the decode may use the GPU
+    const std::atomic<bool>* cancel = nullptr;
+    bool done = false;
+};
+
+void ReadLens(const libraw_data_t* r, const uint8_t* data, size_t size, LensStep& lens)
+{
+    LensInput in;
+    in.file = data;
+    in.size = size;
+    in.make = r->idata.make;
+    in.width = r->sizes.width;
+    in.height = r->sizes.height;
+    const libraw_raw_inset_crop_t& c = r->sizes.raw_inset_crops[0];
+    if (c.cwidth && c.cheight && c.cleft != 0xffff && c.ctop != 0xffff) {
+        in.cropLeft = int(c.cleft) - int(r->sizes.left_margin);
+        in.cropTop = int(c.ctop) - int(r->sizes.top_margin);
+        in.cropWidth = c.cwidth;
+        in.cropHeight = c.cheight;
+    }
+    if (r->idata.dng_version) {
+        const libraw_dng_rawopcode_t& op = r->color.dng_levels.rawopcodes[2];
+        in.dngOpcodes3 = static_cast<const uint8_t*>(op.data);
+        in.dngOpcodes3Size = op.data ? op.len : 0;
+    }
+    const double t0 = NowMs();
+    std::string why;
+    const bool ok = ReadLensWarp(in, lens.warp, why);
+    lens.width = in.width;
+    lens.height = in.height;
+    if (LogEnabled())
+        Log("raw: lens: %s%s (%.2f ms; crop %d,%d %dx%d of %ux%u)", ok ? "" : "none: ", why.c_str(), NowMs() - t0,
+            in.cropLeft, in.cropTop, in.cropWidth, in.cropHeight, in.width, in.height);
+}
+
+// Corrects img (the sensor's way up, before the picture is turned): on the GPU when the decode may use it, on the CPU
+// when not (or when that fails).
+void ApplyLens(LensStep& lens, Image& img)
+{
+    if (lens.warp.Empty() || lens.done) return;
+    if (img.width != lens.width || img.height != lens.height) {
+        Log("raw: lens correction skipped: the picture is %ux%u, not %ux%u", img.width, img.height, lens.width, lens.height);
+        return;
+    }
+    std::string err;
+    if (lens.gpu) {
+        lens.done = img.IsRawBayer() ? RemosaicLensGpu(lens.warp, img, lens.cancel, err)
+                                     : WarpRgbLensGpu(lens.warp, img, lens.cancel, err);
+        if (!lens.done && err == "cancelled") return;
+        if (!lens.done) Log("raw: lens correction not done on the GPU (%s): on the CPU", err.c_str());
+    }
+    if (!lens.done)
+        lens.done = img.IsRawBayer() ? RemosaicLensCpu(lens.warp, img, lens.cancel) : WarpRgbLensCpu(lens.warp, img, lens.cancel);
+}
+
+// The details line's note of it.
+void NoteLens(const LensStep& lens, Image& out)
+{
+    if (!lens.done) return;
+    if (!out.details.empty()) out.details += ", ";
+    out.details += std::string("lens corrected (") + lens.warp.source + ")";
+}
+
 // Fast unpack-only Bayer path: skips CPU demosaicing completely (GPU shades directly from 1-ch U16 mosaic).
 // Returns false when the file needs LibRaw's full CPU pipeline (X-Trans, Foveon, 4-colour, monochrome,
 // SuperCCD, non-square pixels, Phase One compressed, etc.) — caller then invokes DevelopRaw().
-bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out)
+bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out, LensStep& lens)
 {
     const libraw_rawdata_t& rd = raw->rawdata;
     if (!rd.raw_image || rd.color3_image || rd.color4_image || rd.float_image || rd.float3_image || rd.float4_image)
@@ -586,6 +745,10 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out)
         }
     }
 
+    // The lens correction, the mosaic resampled (as the sensor has it: before the histogram counts it, and before it
+    // is turned upright).
+    ApplyLens(lens, out);
+
     // Histogram of every 2x2 quad, for LibRaw's 99th-percentile auto-brightness curve. LibRaw counts every pixel of
     // the developed image; a sparse grid of quads put the white point up to a third higher on some files (Leica D-LUX
     // Typ 109) and so the picture darker. Eight quads at a time in AVX2, the same operations in the same order as
@@ -692,6 +855,7 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out)
     out.format = RawFormatLabel(ext, raw);
     out.decoder = "LibRaw (GPU Bayer)";
     out.details = RawDetails(raw, 3);
+    NoteLens(lens, out);
     return true;
 }
 
@@ -719,7 +883,7 @@ bool IsXTransLayout(const char (&xt)[6][6])
 // auto-brightness from every pixel) and the camera's orientation here. 1: done; 0: not for this path (LibRaw
 // develops the file); -1: cancelled.
 int TryDevelopXTrans(libraw_data_t* raw, const std::wstring& ext, const std::atomic<bool>* cancel, Image& out,
-                     std::string& err)
+                     std::string& err, LensStep& lens)
 {
     const libraw_rawdata_t& rd = raw->rawdata;
     const libraw_output_params_t& o = raw->params;
@@ -892,14 +1056,21 @@ int TryDevelopXTrans(libraw_data_t* raw, const std::wstring& ext, const std::ato
             job.xyzCam[i][j] = acc;
         }
 
+    // The lens correction in the develop, on the GPU: the developed picture then never comes back to be uploaded again.
+    if (lens.gpu && !lens.done && !lens.warp.Empty() && job.width == lens.width && job.height == lens.height)
+        job.lens = &lens.warp;
+
     const double t1 = NowMs();
-    if (!DevelopXTransGpu(job, out, err)) {
+    bool lensDone = false;
+    if (!DevelopXTransGpu(job, out, err, &lensDone)) {
         if (err == "cancelled") return -1;
         Log("raw: X-Trans not developed on the GPU: %s", err.c_str());
         err.clear();
         out = Image();
         return 0;
     }
+    lens.done = lens.done || lensDone;
+    ApplyLens(lens, out);  // linear, the sensor's way up (when the develop did not)
     const double t2 = NowMs();
 
     // LibRaw's auto-brightness: the white point below which 99% of every pixel's values of each colour lie.
@@ -963,6 +1134,7 @@ int TryDevelopXTrans(libraw_data_t* raw, const std::wstring& ext, const std::ato
     out.format = RawFormatLabel(ext, raw);
     out.decoder = "LibRaw (GPU X-Trans)";
     out.details = RawDetails(raw, 3);
+    NoteLens(lens, out);
     return 1;
 }
 
@@ -1118,7 +1290,8 @@ bool UnpackAndDecodeThumb(libraw_data_t* raw, Image& out, bool& needsFlipCheck, 
     return ok;
 }
 
-bool DevelopRaw(libraw_data_t* raw, bool fastThumb, bool alreadyUnpacked, const std::wstring& ext, Image& out, std::string& err)
+bool DevelopRaw(libraw_data_t* raw, bool fastThumb, bool alreadyUnpacked, const std::wstring& ext, Image& out, std::string& err,
+                LensStep* lens = nullptr)
 {
     raw->params.output_bps = fastThumb ? 8 : 16;
     raw->params.output_color = 1;           // sRGB
@@ -1132,6 +1305,10 @@ bool DevelopRaw(libraw_data_t* raw, bool fastThumb, bool alreadyUnpacked, const 
     raw->params.user_qual = fastThumb ? 0 : raw->idata.filters == 9 ? 2 : 3;  // 2: LibRaw's X-Trans 1 pass (1 is VNG)
     raw->params.half_size = fastThumb ? 1 : 0;
     raw->params.user_flip = -1;             // apply camera orientation automatically
+    // With a lens correction to make, the picture the sensor's way up: corrected, then turned as LibRaw would.
+    const bool lensFirst = lens && !lens->warp.Empty() && !fastThumb;
+    const int flip = raw->sizes.flip;
+    if (lensFirst) raw->params.user_flip = 0;
 
     int rc = alreadyUnpacked ? LIBRAW_SUCCESS : libraw_unpack(raw);
     if (rc == LIBRAW_SUCCESS) rc = libraw_dcraw_process(raw);
@@ -1151,6 +1328,11 @@ bool DevelopRaw(libraw_data_t* raw, bool fastThumb, bool alreadyUnpacked, const 
     }
     if (!CopyBitmap(mem.p->data, mem.p->data_size, mem.p->width, mem.p->height, mem.p->colors, mem.p->bits, out, err))
         return false;
+    if (lensFirst) {
+        if (out.type == PixelType::U16 && out.channels == 4) ApplyLens(*lens, out);
+        const int exifOrient = FlipToExif(flip);
+        if (exifOrient != 1) ApplyOrientation(out, exifOrient);
+    }
 
     // Tag as sRGB so RefineBitDepth keeps 16-bit precision even on dark/low-key RAW shots,
     // while keeping ColorInfo::Managed() == false (direct display with zero shader overhead).
@@ -1160,6 +1342,7 @@ bool DevelopRaw(libraw_data_t* raw, bool fastThumb, bool alreadyUnpacked, const 
     out.format = RawFormatLabel(ext, raw);
     out.decoder = fastThumb ? "LibRaw (half-size)" : "LibRaw";
     out.details = RawDetails(raw, out.srcChannels);
+    if (lens) NoteLens(*lens, out);
     return true;
 }
 
@@ -1352,17 +1535,21 @@ bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image&
         out.pageCount = pages;
         return true;
     }
+    LensStep lens;
+    lens.gpu = opt.rawPath != CpuGpu::ForceCpu;
+    lens.cancel = opt.cancel;
+    if (opt.lensCorrection) ReadLens(g.r, data, size, lens);
     const bool xtransGpu = g.r->idata.filters == 9 && opt.rawPath != CpuGpu::ForceCpu;
-    if (xtransGpu) PrepareXTransGpu();
+    if (xtransGpu || (lens.gpu && !lens.warp.Empty())) PrepareXTransGpu();
     rc = libraw_unpack(g.r);
     if (rc != LIBRAW_SUCCESS) {
         err = rc == LIBRAW_CANCELLED_BY_CALLBACK ? "cancelled" : std::string("LibRaw: ") + libraw_strerror(rc);
         return false;
     }
-    if (!TryUnpackFastBayer(g.r, ext, out)) {
-        const int xtrans = xtransGpu ? TryDevelopXTrans(g.r, ext, opt.cancel, out, err) : 0;
+    if (!TryUnpackFastBayer(g.r, ext, out, lens)) {
+        const int xtrans = xtransGpu ? TryDevelopXTrans(g.r, ext, opt.cancel, out, err, lens) : 0;
         if (xtrans < 0) return false;
-        if (xtrans == 0 && !DevelopRaw(g.r, false, true, ext, out, err)) return false;
+        if (xtrans == 0 && !DevelopRaw(g.r, false, true, ext, out, err, &lens)) return false;
     }
     out.page = 0;
     out.pageCount = pages;

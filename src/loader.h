@@ -42,6 +42,8 @@ struct CacheEntry {
     Progress progress;         // while it is decoded: reading, decoding, uploading (LoadProgress)
     double started = 0;        // NowMs() when its decode began
     uint32_t gen = 0;          // the loader's decode options (their generation) it was decoded with
+    bool lens = true;          // DecodeOptions::lensCorrection it was decoded with
+    bool rawDevelop = false;   // Config > Develop RAW as it was when it was decoded
     // The auto stretch statistics of image (stretch.h), measured once it is decoded and on the GPU (Loader::Stretch),
     // or by the window when it needed them first (KeepStretch). Under the loader's lock; reset with image.
     std::shared_ptr<const StretchStats> stretch;
@@ -64,7 +66,7 @@ public:
     // Config > GPU codec. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
     void SetGpuDecode(bool on);
     // Config > Develop RAW. Off: a camera RAW opens as its embedded picture alone (no development). RAW files kept
-    // decoded the other way are dropped (decoded again when wanted).
+    // decoded the other way are dropped, as for SetBayer.
     void SetRawDevelop(bool on);
     // The GPU decoder is not going to start (no Direct3D display): JPEG 2000 neighbours no longer wait for it.
     void EndGpuHold();
@@ -77,6 +79,9 @@ public:
     // View > Bayer pattern, --bayer (DecodeOptions::bayer): FITS images decoded with another value are dropped, and
     // decoded again when they are wanted (one decoding now is dropped when it ends).
     void SetBayer(int bayer);
+    // View > Lens correction (DecodeOptions::lensCorrection): camera RAWs decoded with the other value are dropped, as
+    // for SetBayer.
+    void SetLens(bool on);
 
     // Replaces the wanted set (priority order). Entries outside it may be evicted when over budget.
     void Request(const std::vector<std::wstring>& wanted);
@@ -119,11 +124,12 @@ private:
     std::vector<std::wstring> wanted_;     // keys, priority order
     std::atomic<bool> deviceReady_{false};
     std::atomic<bool> gpuDecode_{true};
-    std::atomic<bool> rawDevelop_{false};
     std::atomic<bool> stretchAstro_{true}, stretchOthers_{false};
     bool checkStretch_ = false;  // DENEB_STRETCH_CHECK=1: the GPU's statistics checked against the CPU's (logged)
     int bayer_ = 0;     // under m_
-    uint32_t gen_ = 0;  // under m_: one more each time a decode option above changes
+    bool lens_ = true;  // under m_
+    bool rawDevelop_ = false;  // under m_
+    uint32_t gen_ = 0;  // under m_: one more each time the Bayer option changes
     std::mutex deviceMutex_;
     std::condition_variable deviceCv_;
     bool stop_ = false;

@@ -393,6 +393,7 @@ void Settings::Load()
         else if (Is(key, L"raw-develop")) ParseBool(value, rawDevelop);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
         else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
+        else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
@@ -426,6 +427,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"raw-develop")) v = rawDevelop ? L"on" : L"off";
         else if (Is(k, L"confirm-delete")) v = confirmDelete ? L"on" : L"off";
         else if (Is(k, L"color-management")) v = colorManagement ? L"on" : L"off";
+        else if (Is(k, L"lens-correction")) v = lensCorrection ? L"on" : L"off";
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";

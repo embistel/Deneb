@@ -29,7 +29,7 @@ LibRaw는 `ports\libraw`의 오버레이 포트로 빌드합니다. OpenMP를 �
 
 | 도구 | 용도 |
 |---|---|
-| `deneb-cli info/hash/bench/selftest/dump/encode/meta/thumb/shellthumb` | 헤드리스 디코딩, 픽셀 SHA-256(`--pages`: 다중 페이지 TIFF의 모든 페이지), 벤치마크(`--cpu`/`--gpu`), 저장 시 유지할 ICC 프로필·EXIF(`meta`), 썸네일(자체 경로 / 탐색기 경유). `selftest`는 회전·반전의 방향 계산도 검사 |
+| `deneb-cli info/hash/bench/selftest/dump/encode/meta/thumb/shellthumb` | 헤드리스 디코딩, 픽셀 SHA-256(`--pages`: 다중 페이지 TIFF의 모든 페이지), 벤치마크(`--cpu`/`--gpu`; `--lens off`: 카메라 RAW를 렌즈 보정 없이), 저장 시 유지할 ICC 프로필·EXIF(`meta`), 썸네일(자체 경로 / 탐색기 경유). `selftest`는 회전·반전의 방향 계산도 검사 |
 | `deneb-cli frames <file> [outdir] [--loops N]` | 애니메이션 검증: 합성된 모든 프레임(PNG), 지연, 디코딩 시간, 1프레임 대 정지 이미지, 2회차 대 1회차, 최대 메모리 |
 | `deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--highlights H] [--shadows S] [--red R] [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T] [--curve x,y;x,y;…] [--curve-r\|-g\|-b x,y;…] [--roi x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT]]… [--roi-curve x0,y0,x1,y1:m\|r\|g\|b:x,y;…]… [--auto] [--roi-auto x0,y0,x1,y1]… [--crop x,y,w,h] [--cpu\|--gpu]` | 뷰어 없이 커브와 보정 패널 값 적용(커브 점은 0..1, `--temperature T`는 `--red T --green 2T/15 --blue -T`와 같고, 영역 값 네 개 `B,C,S,T`는 예전처럼 채도·색온도): 같은 컴퓨트 셰이더를 쓰고 `.jph`는 GPU 버퍼에서 바로 기록. `--cpu`는 비트 일치 기준 구현 |
 | `deneb-cli color <파일들> [--display <icc>] [--at x,y]… [--table]` | 화면과 같은 색 관리: 모니터 프로필(또는 `--display`), 이미지마다 프로필, 변환 방식(행렬 또는 표)과 lcms2 자체와의 최대 오차, 변환 전후 색(`--at`, 기본은 가운데, 그다음 고정 색들). `--table`은 표로 된 프로필처럼 모든 조합을 lcms2 표로 만듦 |

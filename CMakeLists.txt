@@ -136,6 +136,23 @@ add_custom_command(
     DEPENDS "${XTRANS_SHADER_SRC}"
     COMMENT "Compiling the X-Trans compute shaders"
     VERBATIM)
+# The lens distortion correction's compute passes (codec/lens_gpu.cpp), on the same device.
+set(LENS_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/lens_cs.hlsl")
+set(LENS_SHADER_HEADERS)
+set(LENS_SHADER_COMMANDS)
+foreach(pass Demosaic Remosaic WarpRgb WarpRing)
+    string(TOLOWER "${pass}" lower)
+    list(APPEND LENS_SHADER_HEADERS "${SHADER_OUT}/lens_${lower}_cs.h")
+    list(APPEND LENS_SHADER_COMMANDS COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CS${pass} /Vn g_CSLens${pass}
+        /Fh "${SHADER_OUT}/lens_${lower}_cs.h" "${LENS_SHADER_SRC}")
+endforeach()
+add_custom_command(
+    OUTPUT ${LENS_SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    ${LENS_SHADER_COMMANDS}
+    DEPENDS "${LENS_SHADER_SRC}" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/raw_demosaic.inc"
+    COMMENT "Compiling the lens correction compute shaders"
+    VERBATIM)
 
 # ---------------------------------------------------------------- core (codecs, shared by the viewer and the CLI)
 add_library(deneb_core STATIC
@@ -164,6 +181,9 @@ add_library(deneb_core STATIC
     src/codec/raw.cpp
     src/codec/xtrans_gpu.cpp
     ${XTRANS_SHADER_HEADERS}
+    src/codec/lens.cpp
+    src/codec/lens_gpu.cpp
+    ${LENS_SHADER_HEADERS}
     src/codec/webp.cpp
     src/codec/exr.cpp
     src/codec/bayer.cpp

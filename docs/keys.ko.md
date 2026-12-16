@@ -24,6 +24,7 @@
 | A | 레벨: 비트 깊이 전체 → 자동(min–max) → 자동 스트레치. 자동 스트레치는 선형 데이터, 특히 천체 사진을 천문 소프트웨어의 화면 스트레치처럼 보여 줍니다. 배경보다 조금 아래(median − 2.8 × MADN)에서 창을 시작하고, 미드톤 곡선으로 배경을 최대 밝기의 1/4로 올립니다(R, G, B 같은 값). 이미 중간 밝기가 밝은 이미지는 어둡게 만들지 않습니다. FITS 파일은 따로 모드를 기억하며 자동 스트레치로 시작하고, 다른 파일은 비트 깊이 전체로 시작합니다. 파일의 픽셀은 바뀌지 않습니다 |
 | Shift+A | 레벨 고정(View > Lock levels): 지금 화면의 창과 스트레치를 다음 이미지들에도 그대로 씁니다. 이미지마다 다시 맞추지 않으며, 같은 종류(픽셀 타입과 전체 범위)일 때만 적용됩니다(다른 종류는 평소처럼 맞추고, 상태 표시줄에 고정이 적용되지 않는다고 나옴). 연속 촬영한 프레임들을 한 스트레치로 보게 되므로 구름, 연무, 밝아진 하늘이 낀 프레임이 그대로 드러납니다. 프레임마다 자동 스트레치를 하면 다른 프레임과 비슷해 보이는 것들입니다. F7(`_reject`로 이동)과 함께 쓰면 하룻밤 프레임을 골라내는 도구가 됩니다. 고정한 상태에서 `A`를 누르면 다음 모드를 지금 이미지에 맞춰 그것을 고정합니다. 상태 표시줄에 `locked`가 나옵니다. 이번 실행 동안만 유지됩니다 |
 | Ctrl+Shift+B | FITS 프레임의 다음 Bayer 패턴(View > Bayer pattern): 파일의 패턴 대신 RGGB, GRBG, GBRG, BGGR을 차례로 쓰고, 그다음은 다시 파일의 패턴입니다. BAYERPAT이 틀리거나 없는 프레임에 씁니다. 회색 프레임에 패턴을 주면 그 사이트(Ctrl+5)로 보여 주어 패턴을 사이트 위에서 볼 수 있고, Ctrl+0으로 컬러를 봅니다. 이번 실행 동안만 유지됩니다 |
+| Shift+L | 카메라 RAW의 렌즈 보정(View > Lens correction), 처음에는 켜져 있음: 카메라가 파일에 기록한 보정값으로, 카메라가 자기 JPEG을 펴듯이 렌즈 왜곡을 폅니다(Sony, Fujifilm, Nikon Z, 보정값이 든 DNG; [포맷](formats.ko.md) 참고). 끄면 렌즈가 센서에 그린 그대로입니다. 화면의 RAW는 바뀐 설정으로 다시 엽니다. 현상하는 RAW에 쓰입니다. Config > Develop RAW가 꺼져 있으면 RAW는 카메라가 이미 보정한 자기 사진으로 보입니다. `Deneb.ini`에 저장됩니다(`lens-correction`) |
 | G / V / S | 픽셀 격자(끄면 확대도 부드럽게) / 픽셀 값 / 확대·축소 필터: 부드럽게 ↔ Nearest-Neighbor |
 | P 또는 / | 재생 / 일시정지: 애니메이션, 또는 다중 페이지 TIFF의 페이지(0.1초마다 한 장) |
 | . / , 그리고 Ctrl+PageDown / Ctrl+PageUp | 애니메이션의 다음 / 이전 프레임, 다중 페이지 TIFF의 다음 / 이전 페이지, 또는 카메라 RAW와 그 안의 카메라 JPEG(두 번째 페이지)(재생은 멈춤). 창 아래에 썸네일 줄이 나옴(아래 페이지와 프레임 참고) |
@@ -95,6 +96,7 @@ Config에서 바꾼 설정은 같은 단축키로 바꾼 것까지 바로 `%APPD
 | `status-panel` | `on`, `off` | Config > Status panel(`Tab`) |
 | `background` | `dark`, `black`, `gray`, `white` | Config > Background |
 | `color-management` | `on`, `off` | Config > Colour management(아래 참고) |
+| `lens-correction` | `on`, `off` | View > Lens correction(Shift+L) |
 | `display-profile` | 비움(Windows가 모니터에 지정한 프로필), 또는 `.icc` / `.icm` 파일 경로 | `Deneb.ini`에서만(아래 참고) |
 | `wheel-zoom` | `levels`, 또는 노치당 배율 1.01–4 | Config > Wheel zoom |
 | `gpu-decode` | `on`, `off` | Config > GPU codec |

@@ -433,6 +433,7 @@ private:
     // View > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
     // grey frame given one is shown as its sites (Ctrl+5).
     void SetBayer(int pattern);
+    void SetLensCorrection(bool on);
     int BayerOption() const { return bayerOn_ ? bayerPattern_ : -1; }
     void CaptureLevelsLock();
     void Remember(const wchar_t* key);
@@ -610,6 +611,7 @@ private:
         ResizeFit fit = ResizeFit::Crop;
         AdjustSet set;                      // QuickColor's
         bool gpuRaw = true;                 // X-Trans RAW on the GPU (Config > GPU codec)
+        bool lens = true;                   // camera RAWs' lens distortion corrected (View > Lens correction)
     };
     std::unique_ptr<Batch> batch_;
     bool closeAfterBatch_ = false;
