@@ -15,6 +15,10 @@
 
 ![아르누보 초상화를 보정 패널로: 밝기·대비(B), 하이라이트·섀도(H), 육각형 RGB 밸런스(J), 색상환 색조·채도(U), 히스토그램 위 S 커브(C), 자동 색상과 그 커브(T), 선택 영역의 얼굴만 따뜻하게](docs/images/color.webp)
 
+![61 프레임 DICOM 유방 단층 합성 시리즈: 썸네일 줄로 프레임을 끝까지 넘겼다가 돌아오고, viridis·inferno 컬러맵과 컬러 바, 히스토그램 위 커브로 치밀 조직의 값을 넓힘](docs/images/dicom.webp)
+
+*DICOM 유방 단층 합성 시리즈(1890×2457 10-bit 61 프레임, 566 MB): 첫 프레임 뒤에 모든 프레임을 백그라운드에서 디코딩해 두므로 썸네일 줄로 바로 넘겨 보고, 컬러맵과 커브로 치밀 조직을 드러냅니다. 이미지: NCI Imaging Data Commons, 컬렉션 ea1141 (CC BY 4.0).*
+
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
@@ -23,7 +27,7 @@
 - 오른쪽 위의 측정 아이콘: 가로(`L`)·세로(`K`) 라인 프로파일(드래그한 만큼 넓어지는 띠), 정밀 히스토그램이 있는 영역 통계(`N`). min, max, mean, sd를 모든 CPU 코어로 계산
 - 색 관리: 이미지의 ICC 프로필(또는 CICP 색 정보, 없으면 sRGB)을 GPU에서 lcms2로 모니터 색으로 변환. 광색역 모니터에서 sRGB 사진이 과포화되지 않음
 - `Q`(File > Open in external editor)로 한 번 골라 둔 편집기(Photoshop, GIMP 등)에서 바로 열기
-- 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, 카메라 RAW(`.dng`, `.cr3`, `.nef`, `.arw` …), `*.bmp.gz` …
+- 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, 카메라 RAW(`.dng`, `.cr3`, `.nef`, `.arw` …), DICOM(`.dcm`), `*.bmp.gz` …
 
 ## 다운로드
 
@@ -77,7 +81,7 @@
 | [기능과 동작 방식](https://github.com/embistel/Deneb/blob/main/docs/howto.ko.md) | 기능마다 무엇을 어떻게 하는지: 첫 화면, 병렬 디코딩, 타일 스트리밍, GPU 코덱, 미리 읽기, 확대 필터, 회전, 컬러맵, HDR, 밝기·컬러 보정, 저장과 메타데이터 |
 | [색 보정 따라 하기](https://github.com/embistel/Deneb/blob/main/docs/color.ko.md) | 색 보정 패널마다 보정 전·후 그림: 밝기, 하이라이트·섀도, RGB 밸런스, 색조·채도, 커브, 자동 색상, 일부분만 보정, 되돌리기와 결과 남기기 |
 | [단축키·마우스·설정](https://github.com/embistel/Deneb/blob/main/docs/keys.ko.md) | 모든 키와 마우스 동작, `Deneb.ini` 설정, `deneb_keys.ini`로 단축키 바꾸기 |
-| [지원 포맷](https://github.com/embistel/Deneb/blob/main/docs/formats.ko.md) | 지원 포맷과 디코더, 애니메이션, 다중 페이지 TIFF |
+| [지원 포맷](https://github.com/embistel/Deneb/blob/main/docs/formats.ko.md) | 지원 포맷과 디코더, 애니메이션, 다중 페이지 TIFF, DICOM |
 | [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소)와 측정값 |
 | [빌드](https://github.com/embistel/Deneb/blob/main/docs/build.ko.md) | 소스에서 빌드, 도구, 소스 구조 |
 
@@ -111,4 +115,4 @@ Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)와
 LibRaw(LGPL-2.1/CDDL-1.0)는 교체 가능한 별도 DLL로 배포되고, nvJPEG2000·nvJPEG 런타임(`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
-`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기), NASA 로만 우주망원경의 카리나 성운 모자이크(`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`)로 렌더링했습니다.
+`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기), NASA 로만 우주망원경의 카리나 성운 모자이크(`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`), NCI Imaging Data Commons의 유방 단층 합성 시리즈(`dicom.webp`: 컬렉션 ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`)로 렌더링했습니다.

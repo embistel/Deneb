@@ -15,6 +15,10 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 
 ![Colour on an Art Nouveau portrait with the adjust panels: brightness/contrast (B), highlights/shadows (H), RGB balance on the hexagon (J), hue/saturation on the wheel (U), an S-curve over the histogram (C), auto colour and its curve (T), and the face alone warmed in a selection](docs/images/color.webp)
 
+![A 61-frame DICOM breast tomosynthesis series: its frames stepped through on the row of thumbnails and back, then the viridis and inferno colour maps with the colour bar and a curve over the histogram that spreads the dense tissue's values](docs/images/dicom.webp)
+
+*A DICOM breast tomosynthesis series (61 frames of 1890×2457, 10-bit, 566 MB): every frame decoded in the background after the first, so the row of thumbnails steps through them, then a colour map and a curve to bring out the dense tissue. Image: NCI Imaging Data Commons, collection ea1141 (CC BY 4.0).*
+
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
@@ -23,7 +27,7 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 - Measure icons at the top right: a line profile along a row (`L`) or a column (`K`) with a band as wide as you drag, and region statistics with an exact histogram (`N`), min, max, mean and sd computed on all CPU cores
 - Colour management: each image's ICC profile (or CICP colour, else sRGB) shown in the monitor's colours, through lcms2 on the GPU; an sRGB photo is not oversaturated on a wide-gamut monitor
 - `Q` (File > Open in external editor) opens the image in your editor (Photoshop, GIMP …), chosen once
-- Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, camera RAW (`.dng`, `.cr3`, `.nef`, `.arw`, …), `*.bmp.gz`, …
+- Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.exr`, `.qoi`, `.svg`, camera RAW (`.dng`, `.cr3`, `.nef`, `.arw`, …), DICOM (`.dcm`), `*.bmp.gz`, …
 
 ## Download
 
@@ -77,7 +81,7 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 | [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md) | What each feature does and how: first frame, parallel decoding, tile streaming, GPU codec, prefetch, zoom filters, rotation, colour maps, HDR, adjustments, saving and metadata |
 | [Colour adjustment, step by step](https://github.com/embistel/Deneb/blob/main/docs/color.md) | Each colour panel with a before / after picture: brightness, highlights and shadows, RGB balance, hue and saturation, curves, auto colour, one region only, undo and keeping the result |
 | [Keyboard, mouse and settings](https://github.com/embistel/Deneb/blob/main/docs/keys.md) | Every key and mouse action, the `Deneb.ini` settings, changing keys in `deneb_keys.ini` |
-| [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF |
+| [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF, DICOM |
 | [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels) and measured timings |
 | [Building](https://github.com/embistel/Deneb/blob/main/docs/build.md) | Building from source, tools, source layout |
 
@@ -111,4 +115,4 @@ Deneb's source code is under the [MIT License](LICENSE); the license covers Dene
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
 and LibRaw (LGPL-2.1/CDDL-1.0) ship as separate, replaceable DLLs, and the nvJPEG2000 and nvJPEG runtimes (`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`) are
-redistributed unmodified under NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide) and NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`).
+redistributed unmodified under NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide), NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`) and a breast tomosynthesis series of the NCI Imaging Data Commons (`dicom.webp`: collection ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`).
