@@ -63,7 +63,7 @@ Every result, JPEG XL, the 1.3-gigapixel JPEG, DICOM series and how they were me
 - **Colour maps**: viridis or inferno over a gray image (8 to 16-bit, float) or one channel, in the shader, with 12/16-bit steps kept apart; the log helix shows a linear 16-bit sky frame without a stretch, its stars another hue than the sky wherever the sky lies. A colour bar at the left edge sets a clipping warning with a click, to the unit by dragging.
 - **Explorer thumbnails** for `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …, and for the JPEGs Windows cannot preview (over 65,500 px a side, 12-bit, lossless)
 - **Explorer badge** on image files, in every view (small icons and Details too): the info sign (a black **i** on a white disc) for a photo's EXIF, with a white **+** beside it when its XMP has point tags. The installer offers it (Windows asks for administrator rights once); Config > Explorer badge turns it on or off.
-- **Your own keys**: every shortcut can be changed in `deneb_keys.ini`.
+- **Your own keys and settings**: every shortcut and setting can be changed in Config > Settings ... (`deneb_config.exe`, beside Deneb) or in `deneb_keys.ini` / `Deneb.ini`; a Deneb window takes them when it starts or with Config > Reload config.
 
 How each of them works: [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md).
 

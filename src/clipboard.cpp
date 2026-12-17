@@ -306,6 +306,11 @@ void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bit
     });
 }
 
+namespace {
+// The bitmap (rgb: 8-bit RGB rows, top-down) and the PNG, when there is one, onto the clipboard in place of what it held.
+bool PutOnClipboard(HWND hwnd, const uint8_t* rgb, uint32_t width, uint32_t height, const Buffer* png, std::string& err);
+} // namespace
+
 bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::string& err, const SourceMeta* meta)
 {
     // A camera RAW's mosaic is developed first: its window / levels then apply to RGB pixels.
@@ -318,31 +323,43 @@ bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::strin
     }
     std::vector<uint8_t> rgb;
     RenderDisplay8(*shown, v, rgb);
-    const size_t pitch = (size_t(img.width) * 3 + 3) & ~size_t(3);
-    const size_t dibBytes = sizeof(BITMAPINFOHEADER) + pitch * img.height;
+    Buffer png;
+    std::string perr;
+    const bool hasPng = shown->type != PixelType::F32 && EncodePng(*shown, png, perr, meta);
+    return PutOnClipboard(hwnd, rgb.data(), img.width, img.height, hasPng ? &png : nullptr, err);
+}
+
+bool CopyRgbToClipboard(HWND hwnd, const uint8_t* rgb, uint32_t width, uint32_t height, std::string& err)
+{
+    return PutOnClipboard(hwnd, rgb, width, height, nullptr, err);
+}
+
+namespace {
+bool PutOnClipboard(HWND hwnd, const uint8_t* rgb, uint32_t width, uint32_t height, const Buffer* png, std::string& err)
+{
+    const size_t pitch = (size_t(width) * 3 + 3) & ~size_t(3);
+    const size_t dibBytes = sizeof(BITMAPINFOHEADER) + pitch * height;
     HGLOBAL hDib = GlobalAlloc(GMEM_MOVEABLE, dibBytes);
     if (!hDib) { err = "out of memory"; return false; }
     {
         auto* p = static_cast<uint8_t*>(GlobalLock(hDib));
         BITMAPINFOHEADER bih{};
         bih.biSize = sizeof(bih);
-        bih.biWidth = LONG(img.width);
-        bih.biHeight = LONG(img.height);  // bottom-up
+        bih.biWidth = LONG(width);
+        bih.biHeight = LONG(height);  // bottom-up
         bih.biPlanes = 1;
         bih.biBitCount = 24;
         bih.biCompression = BI_RGB;
-        bih.biSizeImage = DWORD(pitch * img.height);
+        bih.biSizeImage = DWORD(pitch * height);
         std::memcpy(p, &bih, sizeof(bih));
-        FillDib24(rgb.data(), img.width, img.height, p + sizeof(bih));
+        FillDib24(rgb, width, height, p + sizeof(bih));
         GlobalUnlock(hDib);
     }
     HGLOBAL hPng = nullptr;
-    Buffer png;
-    std::string perr;
-    if (shown->type != PixelType::F32 && EncodePng(*shown, png, perr, meta)) {
-        hPng = GlobalAlloc(GMEM_MOVEABLE, png.size());
+    if (png && png->size()) {
+        hPng = GlobalAlloc(GMEM_MOVEABLE, png->size());
         if (hPng) {
-            std::memcpy(GlobalLock(hPng), png.data(), png.size());
+            std::memcpy(GlobalLock(hPng), png->data(), png->size());
             GlobalUnlock(hPng);
         }
     }
@@ -358,5 +375,6 @@ bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::strin
     CloseClipboard();
     return true;
 }
+} // namespace
 
 } // namespace deneb

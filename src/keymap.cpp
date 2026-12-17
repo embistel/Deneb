@@ -72,7 +72,7 @@ std::wstring KeyName(uint32_t vk)
 }
 
 // "^+F5" -> (vk, mods): ^ Ctrl, + Shift, ! Alt in front (as AutoHotkey has them), then the key; false when not understood.
-bool ParseChord(const std::wstring& text, uint32_t& vk, unsigned& mods)
+bool ReadChord(const std::wstring& text, uint32_t& vk, unsigned& mods)
 {
     mods = 0;
     size_t pos = 0;
@@ -85,7 +85,7 @@ bool ParseChord(const std::wstring& text, uint32_t& vk, unsigned& mods)
     return ParseKeyName(text.substr(pos), vk);
 }
 
-std::wstring ChordText(uint32_t vk, unsigned mods)
+std::wstring ShowChord(uint32_t vk, unsigned mods)
 {
     std::wstring s;
     if (mods & Keymap::Ctrl) s += L"Ctrl+";
@@ -127,6 +127,25 @@ const char kHeader[] =
     "\r\n";
 
 } // namespace
+
+const std::wstring& Keymap::FilePath()
+{
+    static const std::wstring path = Path();
+    return path;
+}
+
+std::wstring Keymap::ItemName(const std::wstring& label) { return StripMnemonic(label); }
+
+bool Keymap::ParseChord(const std::wstring& text, uint32_t& vk, unsigned& mods) { return ReadChord(text, vk, mods); }
+
+std::wstring Keymap::ChordText(uint32_t vk, unsigned mods) { return ShowChord(vk, mods); }
+
+std::wstring Keymap::ChordIni(uint32_t vk, unsigned mods)
+{
+    const std::wstring name = KeyName(vk);
+    if (name == L"?") return {};
+    return std::wstring(mods & Ctrl ? L"^" : L"") + (mods & Shift ? L"+" : L"") + (mods & Alt ? L"!" : L"") + name;
+}
 
 void Keymap::Load(std::vector<KeyCommand> commands)
 {

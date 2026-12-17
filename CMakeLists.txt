@@ -300,6 +300,19 @@ foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut
     target_link_options(Deneb PRIVATE "/DELAYLOAD:${dll}.dll")
 endforeach()
 
+# ---------------------------------------------------------------- settings: deneb_config.exe
+# Deneb.ini and deneb_keys.ini in pages, beside Deneb.exe (its Config > Settings starts it). Not linked with
+# deneb_core (every codec): only the files that read and write the settings as Deneb does are compiled in.
+add_executable(deneb_config WIN32 src/config/config.cpp src/settings.cpp src/keymap.cpp src/util.cpp res/config.rc)
+target_include_directories(deneb_config PRIVATE src res)
+target_compile_definitions(deneb_config PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
+    DENEB_VERSION="${PROJECT_VERSION}")
+set_source_files_properties(res/config.rc PROPERTIES COMPILE_DEFINITIONS
+    "DENEB_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0;DENEB_VERSION_STR=\"${PROJECT_VERSION}\"")
+target_compile_options(deneb_config PRIVATE /W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /O1 /GL /Zi)
+target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32)
+target_link_options(deneb_config PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO)
+
 # ---------------------------------------------------------------- Explorer thumbnail provider (COM in-proc server)
 add_library(DenebThumb SHARED src/thumb/thumbdll.cpp src/thumb/badge.cpp src/thumb/thumbdll.def res/thumb.rc)
 target_link_libraries(DenebThumb PRIVATE deneb_core ole32 shell32 gdi32)
@@ -350,6 +363,7 @@ set(DENEB_BIN "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
 set(DENEB_RUNTIME_FILES
     "$<TARGET_FILE:Deneb>=Deneb.exe"
     "$<TARGET_FILE:DenebThumb>=DenebThumb.dll"
+    "$<TARGET_FILE:deneb_config>=deneb_config.exe"
     "${DENEB_BIN}/heif.dll=heif.dll"
     "${DENEB_BIN}/libde265.dll=libde265.dll"
     "${DENEB_BIN}/raw_r.dll=raw_r.dll"
@@ -367,7 +381,7 @@ set(DENEB_PAYLOAD ${DENEB_RUNTIME_FILES}
     "${CMAKE_CURRENT_SOURCE_DIR}/README.ko.md=README.ko.md")
 add_custom_command(OUTPUT "${DENEB_SETUP}"
     COMMAND deneb-pack "$<TARGET_FILE:DenebSetupStub>" "${DENEB_SETUP}" "${PROJECT_VERSION}" ${DENEB_PAYLOAD}
-    DEPENDS Deneb DenebThumb DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    DEPENDS Deneb DenebThumb deneb_config DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
             "${CMAKE_CURRENT_SOURCE_DIR}/README.ko.md"
             "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
     COMMENT "Packing ${DENEB_SETUP}"
@@ -399,7 +413,7 @@ if(DENEB_MAKEAPPX AND DENEB_MAKEPRI)
                 "-DMAKEAPPX=${DENEB_MAKEAPPX}" "-DMAKEPRI=${DENEB_MAKEPRI}" "-DFILES=${DENEB_RUNTIME_FILES}"
                 "-DUNVIRTUALIZED=${DENEB_MSIX_UNVIRTUALIZED}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msix.cmake"
-        DEPENDS Deneb DenebThumb "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        DEPENDS Deneb DenebThumb deneb_config "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
                 "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msix.cmake"
                 "${CMAKE_CURRENT_SOURCE_DIR}/packaging/msix/AppxManifest.xml.in"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/codec/codec.cpp"

@@ -97,6 +97,9 @@ struct ShotOptions {
 class App {
 public:
     int Run(const std::wstring& path, const ShotOptions& shot = {});
+    // Deneb.exe --list-keys: every item of deneb_keys.ini with its default keys, a line each to standard output
+    // (UTF-8: section, item, keys, tab between), in the menus' order, [Browse] last. deneb_config.exe reads it.
+    static int ListKeys();
 
 private:
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -270,6 +273,10 @@ private:
     // The file on screen is a lossy JPEG decoded from its DCT blocks: a crop of it can be saved with no re-encoding.
     bool JpegCropPossible() const;
     void CopySelection();
+    void CopyView();  // Ctrl+Shift+C
+    // The adjustments of the file on screen as the image shader takes them (null: none); curve: their curve table
+    // when they need one. For Render and Copy view.
+    const AdjustConstants* DrawAdjust(AdjustConstants& c, CurveTable*& curve);
     void CropToSelection();
     void UndoCrop();
     void SetColorMap(uint32_t m);
@@ -481,6 +488,14 @@ private:
     void CaptureLevelsLock();
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
+    static std::vector<KeyCommand> WindowKeyCommands();  // the window menu's items and [Instance]'s, default keys
+    // deneb_keys.ini read (again): the window menu's keys, the browse list's and [Mouse] RButton.
+    void LoadKeys();
+    void RefreshMenuText();  // every menu item's text with the keys loaded now
+    // Config > Reload config: Deneb.ini and deneb_keys.ini read again, as they are now (deneb_config.exe wrote
+    // them, or they were edited by hand): this window only, the others when they reload or start.
+    void ReloadConfig();
+    void OpenSettings();     // Config > Settings: deneb_config.exe, next to Deneb.exe
     void SyncWindowMenu();
     bool OnWindowMenu(UINT id);
     // The Menu key's menu (File .. Batch) at p, client coordinates; batch false: a right click's (File .. Measure).
@@ -548,6 +563,7 @@ private:
     AdjustSet quickColor_;                 // Quick colour apply's adjustment ([Quick colour] in Deneb.ini)
     bool quickColorRead_ = false;
     void LoadBrowseKeys();
+    static std::vector<KeyCommand> BrowseKeyCommands();  // the [Browse] items and their default keys
     bool BrowseKey(WPARAM vk);             // a key of [Browse] while the list is up (true: taken)
     void BrowseOpen();
     void BrowseClose(bool open);           // open: Enter (the highlighted image stays); else Esc (back to the origin)

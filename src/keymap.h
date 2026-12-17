@@ -47,6 +47,14 @@ public:
     uint32_t Find(uint32_t vk, unsigned mods) const;   // the command bound to this key, 0 for none
     std::wstring MenuText(uint32_t id) const;          // "&Fit to window\tF": the label and its first key
 
+    // For deneb_config.exe, which edits the file with the same rules.
+    static const std::wstring& FilePath();             // deneb_keys.ini, wherever Deneb.exe next to this program finds it
+    static std::wstring ItemName(const std::wstring& label);  // the .ini name of a menu label: '&' left out
+    // "^+F5" -> (vk, mods): ^ Ctrl, + Shift, ! Alt in front, then the key's name; false when not understood.
+    static bool ParseChord(const std::wstring& text, uint32_t& vk, unsigned& mods);
+    static std::wstring ChordText(uint32_t vk, unsigned mods);  // as menus show it: "Ctrl+Shift+F5"
+    static std::wstring ChordIni(uint32_t vk, unsigned mods);   // as the file has it: "^+F5"; empty for a key with no name
+
 private:
     struct Entry {
         KeyCommand cmd;

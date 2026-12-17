@@ -15,10 +15,11 @@ const wchar_t* const kSection = L"View";
 const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell", L"lanczos"};
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
+const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"auto-levels", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
-                                L"resize-window-on-next", L"ram-budget"};
+                                L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -112,6 +113,17 @@ bool ParseThreads(const std::wstring& value, int32_t& out)
     const unsigned long n = wcstoul(s, &end, 10);
     if (end != s && *end == 0 && n >= 1 && n <= (fromMax ? 1023ul : 1024ul)) out = fromMax ? -int32_t(n) : int32_t(n);
     return false;
+}
+
+// The GPU's busy mark, 10..100 ("70", "70%"), or "off" (0: never busy); anything else keeps the old value.
+void ParseBusy(const std::wstring& v, uint32_t& out)
+{
+    if (Is(v, L"off") || Is(v, L"never")) { out = 0; return; }
+    wchar_t* end = nullptr;
+    const unsigned long n = wcstoul(v.c_str(), &end, 10);
+    if (end == v.c_str()) return;
+    while (*end == L' ') ++end;
+    if ((*end == 0 || (end[0] == L'%' && end[1] == 0)) && n >= 10 && n <= 100) out = uint32_t(n);
 }
 
 // JPEG / WebP quality, 1..100; anything else keeps the old value.
@@ -268,6 +280,22 @@ void ToFront(std::vector<std::wstring>& list, const std::wstring& item, uint32_t
 
 }  // namespace
 
+const std::wstring& SettingsPath() { return Path(); }
+
+std::wstring IniValue(const wchar_t* section, const wchar_t* key)
+{
+    for (const auto& [k, value] : IniSection(ReadIniText(Path()), section))
+        if (Is(k, key)) return value;
+    return {};
+}
+
+void SetIniValue(const wchar_t* section, const wchar_t* key, const std::wstring& value)
+{
+    UnicodeFor(value);
+    CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
+    WritePrivateProfileStringW(section, key, value.c_str(), Path().c_str());
+}
+
 std::wstring ExternalEditor()
 {
     const std::wstring& path = Path();
@@ -390,6 +418,15 @@ uint64_t RamBudgetBytes(uint32_t ramBudgetMB, uint64_t physical)
     return physical ? std::min(set, physical / 5 * 4) : set;
 }
 
+std::wstring MemorySizeText(uint64_t bytes)
+{
+    wchar_t buf[32];
+    if (bytes < (uint64_t(1) << 30)) swprintf(buf, 32, L"%u MB", unsigned(bytes >> 20));
+    else if (bytes % (uint64_t(1) << 30) == 0) swprintf(buf, 32, L"%u GB", unsigned(bytes >> 30));
+    else swprintf(buf, 32, L"%.1f GB", double(bytes) / double(uint64_t(1) << 30));
+    return buf;
+}
+
 bool ParseFilter(const std::wstring& name, ZoomFilter& out)
 {
     uint32_t i;
@@ -465,6 +502,8 @@ void Settings::Load()
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
         else if (Is(key, L"ram-budget")) ParseRamBudget(value, ramBudgetMB);
         else if (Is(key, L"max-threads")) threadsUpgrade = ParseThreads(value, maxThreads);
+        else if (Is(key, L"gpu-busy")) ParseBusy(value, gpuBusyPercent);
+        else if (Is(key, L"browse-sort")) { if (Lookup(kSortNames, value, i)) browseSort = i; }
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
     }
     if (threadsUpgrade) Save(L"max-threads");  // once: "auto" as max-1, so the file shows the form to edit
@@ -503,6 +542,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
+        else if (Is(k, L"browse-sort")) v = kSortNames[std::min(browseSort, 2u)];
         wchar_t step[32];
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);
@@ -520,6 +560,10 @@ void Settings::Save(const wchar_t* key) const
             if (ramBudgetMB % 1024 == 0) swprintf(step, std::size(step), L"%u GB", ramBudgetMB / 1024);
             else swprintf(step, std::size(step), L"%u MB", ramBudgetMB);
             v = ramBudgetMB ? step : L"auto";
+        }
+        if (Is(k, L"gpu-busy")) {
+            swprintf(step, std::size(step), L"%u", gpuBusyPercent);
+            v = gpuBusyPercent ? step : L"off";
         }
         if (Is(k, L"max-threads")) {
             if (maxThreads > 0) swprintf(step, std::size(step), L"%d", maxThreads);
