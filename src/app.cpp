@@ -44,6 +44,7 @@ constexpr UINT WM_APP_XMP = WM_APP + 8;         // a file's XMP could not be wri
 // WM_APP + 9, + 10: App::kMsgThumbs, App::kMsgBatch (browse.cpp); timers 4, 5: App::kTimerBrowse*
 // WM_APP + 11: App::kMsgPageThumbs
 constexpr UINT WM_APP_XMP_SIDECAR = WM_APP + 12;  // a sidecar newer than a file's XMP looked for (lParam = SidecarRead*)
+constexpr UINT WM_APP_DEVICE_LOST = WM_APP + 13;  // Present found the device lost (App::OnDeviceLost)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
@@ -571,8 +572,38 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     }
     // Instant exit: no teardown of caches, threads, CUDA. What XMP is still to be written is, first.
     if (xmpWriter_) xmpWriter_->Wait();
+    if (restart_) {  // OnDeviceLost: a new Deneb, with a new device, once this one has written all it had to
+        wchar_t buf[MAX_PATH * 4];
+        const std::wstring exe(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))));
+        std::wstring line = L"\"" + exe + L"\"" + (restartOn_.empty() ? L"" : L" \"" + restartOn_ + L"\"");
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
     TerminateProcess(GetCurrentProcess(), 0);
     return 0;
+}
+
+// The display device is gone (Renderer::DeviceLost: a driver update or reset, the GPU removed): nothing drawn reaches
+// the screen any more. Direct3D is not made anew within a run (every texture, buffer and view of the renderer, the
+// overlay's Direct2D device, the loader's uploads and CUDA's registrations would have to be), so Deneb offers to
+// start again on the same file, as closing and opening it again would. No toast: it would be drawn by the lost device.
+void App::OnDeviceLost()
+{
+    if (!shot_.out.empty()) return;  // an automated shot: its log says so
+    const std::wstring file = currentPath_.empty() ? std::wstring() : SourceFile(currentPath_);
+    const bool unsaved = original_ || HasAdjustment() || view_.orientation != 1;  // (as OpenExternal says)
+    const std::wstring msg = L"The graphics driver was reset or updated, and Deneb's display stopped with it.\n\n" +
+                             std::wstring(unsaved ? L"The edits to this image are not saved: starting again loses them.\n\n" : L"") +
+                             L"Start Deneb again" + (file.empty() ? std::wstring(L"?") : L" on " + FileNameOf(file) + L"?");
+    // With edits, No is the default: the answer that keeps them.
+    if (MessageBoxW(hwnd_, msg.c_str(), L"Deneb", MB_YESNO | MB_ICONWARNING | (unsaved ? MB_DEFBUTTON2 : 0)) != IDYES) return;
+    restart_ = true;
+    restartOn_ = file;
+    PostMessageW(hwnd_, WM_CLOSE, 0, 0);  // a save under way finishes first, as for any close
 }
 
 void App::OnDeviceReady(bool ok)
@@ -7926,6 +7957,10 @@ void App::Render()
         }
     }
     renderer_.Present();
+    if (renderer_.DeviceLost() && !deviceLostAsked_) {  // asked outside the frame: a message box runs a message loop
+        deviceLostAsked_ = true;
+        PostMessageW(hwnd_, WM_APP_DEVICE_LOST, 0, 0);
+    }
     if (panning_ && panLog_.start) {
         const double now = NowMs();
         panLog_.maxGap = std::max(panLog_.maxGap, now - panLog_.last);
@@ -9319,6 +9354,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_DEVICE:
         OnDeviceReady(wp != 0);
         return 0;
+    case WM_APP_DEVICE_LOST:
+        OnDeviceLost();
+        return 0;
     case WM_ERASEBKGND:
         return 1;
     case WM_NCCALCSIZE: {
@@ -9441,6 +9479,15 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         SaveWindowPosition();  // Config > Remember window position
         break;
+    case WM_ENDSESSION:
+        // Signing out or shutting down: Windows ends the process once this returns, and the message loop never
+        // gets to its own wait for the XMP writer (Run). What is still to go into XMP is written first. A save on
+        // its way is not waited for: at worst its temporary file stays, the file it was to replace as it was.
+        if (wp) {
+            if (browse_.on) BrowseCommit();
+            if (xmpWriter_) xmpWriter_->Wait();
+        }
+        return 0;
     case WM_APP_ANIM_TICK:
         OnAnimTick(wp);
         return 0;

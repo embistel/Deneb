@@ -295,6 +295,9 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring cmd = argv[1];
     DecodeOptions opt;
     bool allPages = false;
+    // The options below that take a value: files() skips the value with the option (a new one goes in both places).
+    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color"};
+    auto valued = [](const wchar_t* a) { return std::any_of(std::begin(kValued), std::end(kValued), [a](const wchar_t* v) { return !wcscmp(a, v); }); };
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--pages")) allPages = true;
         if (!wcscmp(argv[i], L"--page") && i + 1 < argc) opt.page = uint32_t(std::max(1, _wtoi(argv[i + 1])) - 1);
@@ -318,7 +321,7 @@ int wmain(int argc, wchar_t** argv)
     auto files = [&](int from) {
         std::vector<std::wstring> v;
         for (int i = from; i < argc; ++i) {
-            if (!wcscmp(argv[i], L"--page") || !wcscmp(argv[i], L"--bayer") || !wcscmp(argv[i], L"--lens")) { ++i; continue; }  // and its value
+            if (valued(argv[i])) { ++i; continue; }  // and its value
             if (argv[i][0] != L'-') v.push_back(argv[i]);
         }
         return v;

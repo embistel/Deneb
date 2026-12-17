@@ -1689,10 +1689,16 @@ bool Renderer::RestoreLayer()
 
 void Renderer::Present()
 {
-    if (!swapChain_) return;
+    if (!swapChain_ || deviceLost_) return;
     const HRESULT hr = swapChain_->Present(1, 0);
     if (hr == DXGI_STATUS_OCCLUDED) frameLate_ = frameWait_ != nullptr;  // not composed: nothing to wait for
-    if (hr != S_OK) Log("Present -> 0x%08lX", hr);  // e.g. DXGI_STATUS_OCCLUDED, or a device loss
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        deviceLost_ = true;
+        frameLate_ = frameWait_ != nullptr;  // no frame is waited for any more
+        Log("Present -> 0x%08lX: device lost (reason 0x%08lX)", hr, HRESULT(device_->GetDeviceRemovedReason()));
+        return;
+    }
+    if (hr != S_OK) Log("Present -> 0x%08lX", hr);  // e.g. DXGI_STATUS_OCCLUDED
 }
 
 // ---------------------------------------------------------------------------------------------- brightness / contrast
@@ -2042,7 +2048,17 @@ bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstant
     if (!gpu.tileSize || !w || !h || uint64_t(x) + w > gpu.width || uint64_t(y) + h > gpu.height) { err = "rectangle outside the image"; return false; }
     const uint32_t count = img.srcChannels == 3 ? 3 : img.channels;  // the RGB padding channel is not written
     const uint32_t bytes = uint32_t(BytesPerSample(img.type)), spt = 4 / bytes;
-    const uint32_t pitch = (w * bytes + 3u) & ~3u, planeBytes = pitch * h;
+    // In 64 bits: a plane of 4 GiB or more wrapped round to a size that fits, and its buffer came out too small for
+    // the image (wrong pixels in the file, no error). Such a plane is baked on the CPU (BakeAdjust). Below that,
+    // Direct3D says what fits: a buffer or a view it refuses sends the bake to the CPU too. (A view of more than
+    // 2^27 uints, which the D3D11 limits name, was measured to work and to give the CPU's pixels: 17000 x 17000
+    // 16-bit, RTX 3090.)
+    const uint64_t pitch64 = (uint64_t(w) * bytes + 3u) & ~uint64_t(3), planeBytes64 = pitch64 * h;
+    if (planeBytes64 > UINT32_MAX) {
+        err = Format("a plane of %llu MB is more than a GPU buffer takes", (unsigned long long)(planeBytes64 >> 20));
+        return false;
+    }
+    const uint32_t pitch = uint32_t(pitch64), planeBytes = uint32_t(planeBytes64);
     if (gpu.streamed && (uint64_t(pitch) * h * count > kMaxStreamedPlaneBytes || gpu.levels.empty() || img.width != gpu.width ||
                          img.height != gpu.height)) {
         err = "image streamed in tiles: its planes would not fit";

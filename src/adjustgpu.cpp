@@ -68,7 +68,11 @@ bool EncodeBakedJphOnGpu(Renderer* renderer, BakedImage& baked, const Image& lik
             p.buffer[c] = baked.planes.plane[c].Get();
             p.registration[c] = baked.planes.cudaRegistration[c];
         }
-        if (nvj2k::EncodeJphFromGpu(p, out, err)) {
+        const bool encoded = nvj2k::EncodeJphFromGpu(p, out, err);
+        // The registrations it made belong to the buffers' owner (released with them), failed or not: a buffer it
+        // registered before another one failed is registered all the same, and would not be again.
+        for (uint32_t c = 0; c < p.planes; ++c) baked.planes.cudaRegistration[c] = p.registration[c];
+        if (encoded) {
             via = "nvJPEG2000, straight from the GPU";
             Log(".jph encoded by %s", via.c_str());
             return true;

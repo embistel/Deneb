@@ -270,8 +270,16 @@ function(deneb_runtime target)
     endif()
 endfunction()
 
+# ---------------------------------------------------------------- CPU check: the entry point of Deneb.exe and DenebThumb.dll
+# deneb_core is compiled for AVX2 (above), and so is every source linked with it. src/cpucheck.cpp is not: it runs
+# first, before the C runtime starts (/ENTRY), and on a CPU without AVX2 says so (Deneb.exe) or refuses to load
+# (DenebThumb.dll) instead of an illegal instruction exception. No /GS either (the cookie is set up later), no /GL.
+# (cl warns D9025 that /arch:SSE2 overrides /arch:AVX2: the source's options come after the target's.)
+set_source_files_properties(src/cpucheck.cpp PROPERTIES COMPILE_OPTIONS "/arch:SSE2;/GS-;/GL-")
+
 # ---------------------------------------------------------------- viewer
 add_executable(Deneb WIN32
+    src/cpucheck.cpp
     src/main.cpp
     src/app.cpp
     src/renderer.cpp
@@ -294,6 +302,7 @@ add_executable(Deneb WIN32
 target_include_directories(Deneb PRIVATE "${SHADER_OUT}")
 target_link_libraries(Deneb PRIVATE deneb_core d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32)
 deneb_runtime(Deneb)
+target_link_options(Deneb PRIVATE /ENTRY:DenebEntry)  # src/cpucheck.cpp, then wWinMainCRTStartup
 # Start-up: only kernel32/user32/gdi32 load before wWinMain; the rest maps when first used
 # (d3d11/dxgi on the device thread, shell32/ole32 for dialogs and drag & drop, comctl32 for the delete question, ...).
 foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut32 windowscodecs shlwapi)
@@ -314,9 +323,11 @@ target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32)
 target_link_options(deneb_config PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO)
 
 # ---------------------------------------------------------------- Explorer thumbnail provider (COM in-proc server)
-add_library(DenebThumb SHARED src/thumb/thumbdll.cpp src/thumb/badge.cpp src/thumb/thumbdll.def res/thumb.rc)
+add_library(DenebThumb SHARED src/cpucheck.cpp src/thumb/thumbdll.cpp src/thumb/badge.cpp src/thumb/thumbdll.def res/thumb.rc)
 target_link_libraries(DenebThumb PRIVATE deneb_core ole32 shell32 gdi32)
 deneb_runtime(DenebThumb)
+target_compile_definitions(DenebThumb PRIVATE DENEB_CPUCHECK_DLL)
+target_link_options(DenebThumb PRIVATE /ENTRY:DenebDllEntry)  # src/cpucheck.cpp, then _DllMainCRTStartup
 
 # ---------------------------------------------------------------- command line (tests, benchmarks)
 # The GPU side of brightness / contrast (renderer.cpp, adjustgpu.cpp) is tested here too: `deneb-cli adjust`.

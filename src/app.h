@@ -110,6 +110,7 @@ private:
     void GdiPaint();
     void GdiMessage(HDC dc, const std::wstring& msg, bool error, int w, int h, uint32_t bg);
     void OnDeviceReady(bool ok);
+    void OnDeviceLost();
     void PresizeClient(int w, int h);  // the client area is about to be w x h (WM_NCCALCSIZE)
     void ResizeClient(int w, int h);   // the view, the swap chain and a frame for a client area of w x h
     void SizeSurface(int w, int h);
@@ -952,6 +953,9 @@ private:
     WINDOWPLACEMENT placement_{sizeof(WINDOWPLACEMENT)};
     bool comInit_ = false;
     bool swapReady_ = false;
+    bool deviceLostAsked_ = false;    // OnDeviceLost has asked (once a run)
+    std::wstring restartOn_;          // OnDeviceLost: Deneb starts again once this run has ended, on this file
+    bool restart_ = false;
     bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR images only)
     HMONITOR monitor_ = nullptr;
     // Colour management (colorprofile.h): the monitor as it is for it (read for the first frame, and again when the

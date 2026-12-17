@@ -25,6 +25,8 @@
 #include <string>
 #include <vector>
 
+#include "../src/cpucheck.h"
+
 namespace {
 const wchar_t* kTitle = L"Deneb Setup";
 const wchar_t* kUninstallKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Deneb";
@@ -390,6 +392,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (InInstallDir(SelfPath())) return Uninstall(silent) ? 0 : 1;
         if (!silent) MessageBoxW(nullptr, err.c_str(), kTitle, MB_ICONERROR);
         return 2;
+    }
+    // Deneb is compiled for AVX2 (src/cpucheck.h): on a CPU without it, nothing is installed. (Not before an
+    // uninstall above: what is there can always be removed.)
+    if (!deneb::CpuHasAvx2()) {
+        if (!silent) MessageBoxW(nullptr, deneb::kNeedsAvx2, kTitle, MB_ICONERROR);
+        return 4;
     }
     bool associate = !noassoc, gzDefault = !nogz, desktop = false;
     if (!silent) {

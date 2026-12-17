@@ -200,6 +200,10 @@ public:
     void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr,
                    const CurveTable* curve = nullptr);
     void Present();
+    // Present found the device lost (removed, or reset by its driver: an update, a recovery from a hang): nothing
+    // drawn reaches the screen any more, and Present does nothing from then on. Direct3D is not made anew within
+    // a run (App::OnDeviceLost offers to start Deneb again).
+    bool DeviceLost() const { return deviceLost_; }
     // The frame as drawn so far (BeginFrame, DrawImage) kept aside, and put back in a later frame in place of drawing
     // it again: for frames where only what Direct2D draws over it moves (the browse list), which a gigapixel image's
     // resampling would otherwise slow to half the display's pace on a GPU idling at its lowest clock. RestoreLayer:
@@ -288,6 +292,7 @@ private:
     HANDLE frameWait_ = nullptr;    // its frame latency waitable object (null: none, Present waits)
     bool frameWaited_ = false;      // the caller waited on it for the frame about to be drawn (FrameWaited)
     bool frameLate_ = false;        // the last wait ran out: no waiting until the handle is signalled again
+    bool deviceLost_ = false;       // DeviceLost
     ComPtr<ID3D11RenderTargetView> rtv_;
     ID3D11RenderTargetView* drawRtv_ = nullptr;  // RenderView's target while it draws (EnsureMips binds it back)
     ComPtr<ID3D11Texture2D> layer_;  // SaveLayer's copy
