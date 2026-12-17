@@ -19,6 +19,8 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 
 *A DICOM breast tomosynthesis series (61 frames of 1890×2457, 10-bit, 566 MB): every frame decoded in the background after the first, so the row of thumbnails steps through them, then a colour map and a curve to bring out the dense tissue. Image: NCI Imaging Data Commons, collection ea1141 (CC BY 4.0).*
 
+<sub>Data citation: Comstock, C., Gatsonis, C., Newstead, G., Snyder, B., Gareen, I., Bergin, J., Rahbar, H., Sung, J., Jacobs, C., Harvey, J., Nicholson, M., Ward, R., Holt, J., Prather, A., Miller, K., Schnall, M., Kuhl, C. (2023). Abbreviated Breast MRI and Digital Tomosynthesis Mammography in Screening Women With Dense Breasts (EA1141) (Version 2) [dataset]. The Cancer Imaging Archive. https://doi.org/10.7937/2bas-hr33</sub>
+
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available

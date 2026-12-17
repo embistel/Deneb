@@ -19,6 +19,8 @@
 
 *DICOM 유방 단층 합성 시리즈(1890×2457 10-bit 61 프레임, 566 MB): 첫 프레임 뒤에 모든 프레임을 백그라운드에서 디코딩해 두므로 썸네일 줄로 바로 넘겨 보고, 컬러맵과 커브로 치밀 조직을 드러냅니다. 이미지: NCI Imaging Data Commons, 컬렉션 ea1141 (CC BY 4.0).*
 
+<sub>데이터 인용: Comstock, C., Gatsonis, C., Newstead, G., Snyder, B., Gareen, I., Bergin, J., Rahbar, H., Sung, J., Jacobs, C., Harvey, J., Nicholson, M., Ward, R., Holt, J., Prather, A., Miller, K., Schnall, M., Kuhl, C. (2023). Abbreviated Breast MRI and Digital Tomosynthesis Mammography in Screening Women With Dense Breasts (EA1141) (Version 2) [dataset]. The Cancer Imaging Archive. https://doi.org/10.7937/2bas-hr33</sub>
+
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
