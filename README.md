@@ -42,7 +42,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
   <img src="docs/images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.6.1 takes 150 ms for 2 MP, 221 ms for 20 MP and 313 ms for 45 MP, the fastest of the viewers compared" width="100%">
 </picture>
 
-Every result, JPEG XL, the 1.3-gigapixel JPEG and how they were measured: [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md).
+Every result, JPEG XL, the 1.3-gigapixel JPEG, DICOM series and how they were measured: [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md).
 
 ## Highlights
 
@@ -82,7 +82,7 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 | [Colour adjustment, step by step](https://github.com/embistel/Deneb/blob/main/docs/color.md) | Each colour panel with a before / after picture: brightness, highlights and shadows, RGB balance, hue and saturation, curves, auto colour, one region only, undo and keeping the result |
 | [Keyboard, mouse and settings](https://github.com/embistel/Deneb/blob/main/docs/keys.md) | Every key and mouse action, the `Deneb.ini` settings, changing keys in `deneb_keys.ini` |
 | [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF, DICOM |
-| [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels) and measured timings |
+| [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels, DICOM) and measured timings |
 | [Building](https://github.com/embistel/Deneb/blob/main/docs/build.md) | Building from source, tools, source layout |
 
 In Deneb, `F1` shows every key.

@@ -42,7 +42,7 @@
   <img src="docs/images/bench-jpeg-light.svg" alt="JPEG 열기 시간 비교: Deneb 1.6.1은 2 MP 150 ms, 20 MP 221 ms, 45 MP 313 ms로 비교한 뷰어 중 가장 빠름" width="100%">
 </picture>
 
-전체 결과, JPEG XL, 13억 화소 JPEG, 측정 방법: [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md).
+전체 결과, JPEG XL, 13억 화소 JPEG, DICOM 시리즈, 측정 방법: [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md).
 
 ## 주요 기능
 
@@ -82,7 +82,7 @@
 | [색 보정 따라 하기](https://github.com/embistel/Deneb/blob/main/docs/color.ko.md) | 색 보정 패널마다 보정 전·후 그림: 밝기, 하이라이트·섀도, RGB 밸런스, 색조·채도, 커브, 자동 색상, 일부분만 보정, 되돌리기와 결과 남기기 |
 | [단축키·마우스·설정](https://github.com/embistel/Deneb/blob/main/docs/keys.ko.md) | 모든 키와 마우스 동작, `Deneb.ini` 설정, `deneb_keys.ini`로 단축키 바꾸기 |
 | [지원 포맷](https://github.com/embistel/Deneb/blob/main/docs/formats.ko.md) | 지원 포맷과 디코더, 애니메이션, 다중 페이지 TIFF, DICOM |
-| [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소)와 측정값 |
+| [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소, DICOM)와 측정값 |
 | [빌드](https://github.com/embistel/Deneb/blob/main/docs/build.ko.md) | 소스에서 빌드, 도구, 소스 구조 |
 
 Deneb 안에서는 `F1`을 누르면 모든 키가 나옵니다.

@@ -97,6 +97,33 @@ The NASA Roman Carina Nebula mosaic: one 45680×28406 JPEG of 1.3 gigapixels (1.
 - Deneb decodes the whole image into RAM (5.2 GB of pixels), so every part of it can be shown at 100% and its pixel values read at once, and keeps only the tiles on screen in video memory (see *Huge images* in [How it works](howto.md)). Viewers that stay under 600 MB cannot hold the full-resolution image in their own memory; how they zoom in was not measured.
 - ImageGlass showed the image after 1.7 s in one run (21.7 and 27.0 s in the others). JPEGView, XnView MP and nomacs showed no image within 120 s.
 
+## Compared with other viewers (DICOM)
+
+Two breast tomosynthesis series from the NCI Imaging Data Commons, as a modality writes them: time to the first frame on screen, and until every frame is decoded (lower is better).
+
+| Viewer | Uncompressed, 61 frames: first frame | Every frame | JPEG 2000, 104 frames: first frame | Every frame |
+|---|---|---|---|---|
+| **Deneb 1.6.6** | **0.10–0.12 s** | **0.52 s** | **0.15–0.19 s** | **5.1 s** |
+| Deneb 1.6.5 | 0.11–0.13 s | – (two frames ahead) | 0.16–0.18 s | – (two frames ahead) |
+| RadiAnt 2026.1 (trial) | ~1.1 s | not measured | ~1.5 s | ~79 s |
+| MicroDicom 2026.6 (portable) | ~9–11 s | ~10–13 s | ~9–11 s | ~80 s |
+
+Frames not ready (shown when decoded) when stepped through with `.`, 40 steps from the first frame:
+
+| Stepped | Uncompressed: 1.6.5 | 1.6.6 | JPEG 2000: 1.6.5 | 1.6.6 |
+|---|---|---|---|---|
+| From 0.4 s after launch, every 15 ms | 40 | **0** | 40 | 35 |
+| From 3 s, every 15 ms | 0 | 0 | 38 | **0** |
+| From 3 s, every 100 ms | 0 | 0 | 0 | 0 |
+
+- **Test files**: a Hologic Selenia Dimensions tomosynthesis, 61 frames of 1890×2457, 10-bit, uncompressed (566 MB; collection ea1141, CC BY 4.0), and a Duke tomosynthesis, 104 frames of 1996×2457, JPEG 2000 lossless (295 MB; collection breast_cancer_screening_dbt, CC BY-NC 4.0). Both in the disk cache.
+- **Deneb**: started fresh on the file, timed by its own log (`--log`): the first frame painted and the last frame decoded, from the start of the process (the range over 2–7 runs). In 1.6.6 every frame is decoded in the background once the first is on screen, within Config > Memory budget (12 GB here, the default on this PC); 1.6.5 decoded two frames ahead of the one shown. While being stepped through, the JPEG 2000 series was all decoded 5.9 s after launch. The steps were sent as key presses; a frame not decoded when its key came counts as not ready, in 4 runs of 1.6.6 at 3 s and 15 ms (all 0).
+- **RadiAnt**: its trial shows a start screen on every launch, so the file was handed to a RadiAnt already running (it opens it in a window of its own, as a drop does): its own start-up is not counted. Timed by capturing that window (PrintWindow) until the image showed; every frame decoded, when its CPU use stopped. It decoded the JPEG 2000 frames on one core.
+- **MicroDicom**: started fresh on the file; it shows a start screen of 7–8 s each time, then the study (7.4–8.2 s), then the image. Timed as RadiAnt, from launch; the window captures slow it a little. It too decodes every frame on opening, on one core for JPEG 2000 (78–92 s of CPU).
+- **Memory**: Deneb keeps every decoded frame (about 1.2 GB of private bytes for the uncompressed series and 1.6 GB for the JPEG 2000 one, after stepping through them); MicroDicom's working set was 585 MB and 1 GB.
+- **4 cores**: on the same PC limited to 4 cores (affinity) with `max-threads=4`, stepping the JPEG 2000 series every 100 ms from 3 s found 0 of 30 frames not ready in both 1.6.5 and 1.6.6; every 15 ms from 5 s, 28 of 30 in 1.6.5 and 18–19 in 1.6.6.
+- **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10 (17 December 2026; RadiAnt and MicroDicom the day before). MicroDicom's first-run questions (default viewer, registration) were answered before the runs.
+
 ## Performance (measured)
 
 Measured on two PCs:
