@@ -16,9 +16,9 @@ const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"background", L"wheel-zoom", L"gpu-decode", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"save-quality", L"save-as-xmp", L"vram-budget",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"auto-levels", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
-                                L"resize-window-on-next"};
+                                L"resize-window-on-next", L"ram-budget"};
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -70,6 +70,24 @@ void ParseMegabytes(const std::wstring& v, uint32_t& out)
     if (end == v.c_str()) return;
     while (*end == L' ') ++end;
     if ((*end == 0 || !_wcsicmp(end, L"mb")) && n >= 16 && n <= 65536) out = uint32_t(n);
+}
+
+// The memory budget: "auto" (0), or a size in MB ("6000", "6000 MB") or GB ("16 GB", "1.5GB"), at least 512 MB; anything
+// else keeps the old value. (The top is the computer's memory, applied where it is used: RamBudgetBytes.)
+void ParseRamBudget(const std::wstring& v, uint32_t& out)
+{
+    if (!_wcsicmp(v.c_str(), L"auto")) {
+        out = 0;
+        return;
+    }
+    wchar_t* end = nullptr;
+    const double n = wcstod(v.c_str(), &end);
+    if (end == v.c_str() || !(n > 0)) return;
+    while (*end == L' ') ++end;
+    double mb = n;
+    if (!_wcsicmp(end, L"gb")) mb = n * 1024;
+    else if (*end && _wcsicmp(end, L"mb")) return;
+    if (mb >= 512 && mb <= 64.0 * 1024 * 1024) out = uint32_t(mb + 0.5);
 }
 
 // CPU threads: "max" every hardware thread, "max-N" all but N (1..1023), "N" that many (1..1024); anything else keeps
@@ -358,6 +376,20 @@ void SaveQuickColor(const QuickColorText& q)
     WritePrivateProfileSectionW(kQuickSection, section.c_str(), Path().c_str());
 }
 
+uint64_t PhysicalMemoryBytes()
+{
+    MEMORYSTATUSEX ms{sizeof(ms)};
+    return GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : 0;
+}
+
+uint64_t RamBudgetBytes(uint32_t ramBudgetMB, uint64_t physical)
+{
+    constexpr uint64_t GB = uint64_t(1) << 30;
+    if (!ramBudgetMB) return physical ? std::clamp<uint64_t>(physical * 2 / 5, GB, 12 * GB) : 3 * GB;
+    const uint64_t set = uint64_t(ramBudgetMB) << 20;
+    return physical ? std::min(set, physical / 5 * 4) : set;
+}
+
 bool ParseFilter(const std::wstring& name, ZoomFilter& out)
 {
     uint32_t i;
@@ -424,12 +456,14 @@ void Settings::Load()
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
+        else if (Is(key, L"auto-levels")) { if (Is(value, L"stretch")) autoStretch = true; else if (Is(value, L"min-max")) autoStretch = false; }
         else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
         else if (Is(key, L"save-as-xmp")) ParseBool(value, saveAsXmp);
         else if (Is(key, L"remember-position")) ParseBool(value, rememberPosition);
         else if (Is(key, L"window-position")) ParsePoint(value, windowPosSet, windowX, windowY);
         else if (Is(key, L"resize-window-on-next")) ParseBool(value, resizeOnNext);
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
+        else if (Is(key, L"ram-budget")) ParseRamBudget(value, ramBudgetMB);
         else if (Is(key, L"max-threads")) threadsUpgrade = ParseThreads(value, maxThreads);
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
     }
@@ -464,6 +498,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
+        else if (Is(k, L"auto-levels")) v = autoStretch ? L"stretch" : L"min-max";
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
         else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
@@ -480,6 +515,11 @@ void Settings::Save(const wchar_t* key) const
         if (Is(k, L"vram-budget")) {
             swprintf(step, std::size(step), L"%u", vramBudgetMB);
             v = step;
+        }
+        if (Is(k, L"ram-budget")) {
+            if (ramBudgetMB % 1024 == 0) swprintf(step, std::size(step), L"%u GB", ramBudgetMB / 1024);
+            else swprintf(step, std::size(step), L"%u MB", ramBudgetMB);
+            v = ramBudgetMB ? step : L"auto";
         }
         if (Is(k, L"max-threads")) {
             if (maxThreads > 0) swprintf(step, std::size(step), L"%d", maxThreads);

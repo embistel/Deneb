@@ -19,6 +19,8 @@ const wchar_t* const kExtensions[] = {
     L"pbm", L"pgm", L"ppm", L"pnm", L"pam", L"pfm",
     // astronomy (fz: fpack's tile-compressed FITS)
     L"fit", L"fits", L"fts", L"fz",
+    // medical imaging
+    L"dcm", L"dicom",
     // vector, drawn to pixels when opened (svgz: gzip around an SVG)
     L"svg", L"svgz",
     // camera raw (LibRaw, with WIC fallback)
@@ -109,7 +111,8 @@ bool IsGpuDecodeName(const std::wstring& name)
 {
     if (IsJpeg2000Name(name)) return true;
     const std::wstring ext = ExtensionOf(ToLower(name));
-    return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif";
+    // (DICOM: the large ones mostly hold JPEG 2000 or JPEG)
+    return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif" || ext == L"dcm" || ext == L"dicom";
 }
 
 bool IsRawFileName(const std::wstring& name)
@@ -129,6 +132,8 @@ bool IsSupportedFileName(const std::wstring& name)
 
 FileFormat DetectFormat(const uint8_t* d, size_t n, const std::wstring& ext)
 {
+    // First: a DICOM file's preamble may hold a TIFF header (a file both formats read).
+    if (LooksLikeDicom(d, n, ext)) return FileFormat::DICOM;
     if (n >= 2 && d[0] == 0x1F && d[1] == 0x8B) return FileFormat::GZIP;
     if (n >= 4 && ReadLE32(d) == 0xFD2FB528u) return FileFormat::ZSTD;
     if (n >= 12 && ReadBE32(d) == 12 && !std::memcmp(d + 4, "jP  ", 4) && ReadBE32(d + 8) == 0x0D0A870A)
@@ -204,6 +209,7 @@ const char* FormatName(FileFormat f)
     case FileFormat::RAW: return "Camera RAW";
     case FileFormat::GZIP: return "gzip";
     case FileFormat::ZSTD: return "zstd";
+    case FileFormat::DICOM: return "DICOM";
     default: return "unknown";
     }
 }
@@ -258,6 +264,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::SVG: ok = DecodeSvg(data, size, 0, *img, e, opt.cancel); break;
     case FileFormat::FITS: ok = DecodeFits(data, size, opt.page, opt.bayer, *img, e); break;
+    case FileFormat::DICOM: ok = DecodeDicom(data, size, opt.page, *img, e, opt); break;
     case FileFormat::RAW:
         ok = DecodeRaw(data, size, ext, *img, e, opt);
         // (not for the camera's picture, page 2: WIC would give the RAW again)

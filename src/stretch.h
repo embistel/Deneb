@@ -36,7 +36,8 @@ inline bool AstroImage(const Image& img) { return img.format.rfind("FITS", 0) ==
 inline uint32_t StretchChannels(const Image& img) { return img.isGray || img.srcChannels <= 2 ? 1 : 3; }
 
 // On the CPU, on all its threads. Integer images: every pixel, through a histogram (exact). Float: about a million
-// pixels spread over the image. Fills the image's min / max (ComputeStats) when they are not.
+// pixels spread over the image. Pure black is left out as no data: 0, and a float channel's smallest value (unless
+// that is all there is). Fills the image's min / max (ComputeStats) when they are not.
 StretchStats MeasureStretch(Image& img);
 // The same for an 8- or 16-bit image from the counts of its values (Renderer::CountValues: StretchChannels(img) x
 // 256 or 65536 bins), which every pixel was counted in: the same numbers MeasureStretch gives. Not valid for a

@@ -288,14 +288,26 @@ float Hud::LensIcon(bool corrected, float x, float midY)
     return side;
 }
 
-void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel, const StatusStrip& strip, int lens)
+void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel, const StatusStrip& strip, int lens,
+                    const std::vector<std::wstring>& tags)
 {
     const float w = float(renderer_->Width()), h = float(renderer_->Height()), bh = StatusBarHeight();
     SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 0.78f));
     dc_->FillRectangle(D2D1::RectF(0, h - bh, w, h), brush_.Get());
     const float pad = 8.0f * scale_;
+    const D2D1_COLOR_F gold = D2D1::ColorF(1.0f, 0.86f, 0.45f, 1.0f);  // the right text's
+    // The tags at the right end, laid out first: the right text ends a gap short of them.
+    const float side = std::round(14.0f * scale_), tagGap = std::round(3.0f * scale_);
+    std::vector<float> tagW;
+    float tagsW = 0.0f;
+    if (badge_)
+        for (const std::wstring& t : tags) {
+            tagW.push_back(std::round(std::max(side, TextSize(t, badge_.Get()).width + 8.0f * scale_)));
+            tagsW += tagW.back() + (tagW.size() > 1 ? tagGap : 0.0f);
+        }
+    const float rightEnd = w - pad - (tagsW > 0 ? tagsW + 7.0f * scale_ : 0.0f);
     // Where the two meet, the right one (the pixel under the pointer) wins: the left one stops a gap short of it.
-    const float leftEnd = std::max(pad, w - pad - (right.empty() ? 0.0f : TextSize(right, mono_.Get()).width + 2 * pad));
+    const float leftEnd = std::max(pad, rightEnd - (right.empty() ? 0.0f : TextSize(right, mono_.Get()).width + 2 * pad));
     float textX = channel == ShownChannel::None || !badge_ ? pad : pad + ChannelIcon(channel, pad, h - bh * 0.5f) + 7.0f * scale_;
     if (badge_) {
         // At most a third of the window: not of the room the text leaves, which changes as the pointer moves.
@@ -316,10 +328,24 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownCh
     }
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    SetBrush(D2D1::ColorF(1.0f, 0.86f, 0.45f, 1.0f));
-    dc_->DrawText(right.c_str(), UINT32(right.size()), mono_.Get(), D2D1::RectF(pad, h - bh, w - pad, h), brush_.Get(),
+    SetBrush(gold);
+    dc_->DrawText(right.c_str(), UINT32(right.size()), mono_.Get(), D2D1::RectF(pad, h - bh, std::max(pad, rightEnd), h), brush_.Get(),
         D2D1_DRAW_TEXT_OPTIONS_CLIP);
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (tagsW <= 0) return;
+    const float top = std::round(h - bh * 0.5f - side * 0.5f);
+    float x = std::round(w - pad - tagsW);
+    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);  // TextSize leaves it leading
+    badge_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    for (size_t i = 0; i < tagW.size(); ++i) {
+        const D2D1_RECT_F box = D2D1::RectF(x, top, x + tagW[i], top + side);
+        SetBrush(gold);
+        dc_->FillRoundedRectangle(D2D1::RoundedRect(box, 2.5f * scale_, 2.5f * scale_), brush_.Get());
+        SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f));  // the bar's own dark, as the channel icon's
+        dc_->DrawText(tags[i].c_str(), UINT32(tags[i].size()), badge_.Get(), box, brush_.Get());
+        x += tagW[i] + tagGap;
+    }
+    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 }
 
 D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
@@ -367,7 +393,7 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
     return D2D1::RectF(x, y, x + bw, y + bh);
 }
 
-void Hud::ColorBar(const D2D1_RECT_F& bar, uint32_t map, const std::wstring& top, const std::wstring& bottom, const BarMark marks[2])
+void Hud::ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2])
 {
     const float s = scale_, w = bar.right - bar.left, h = bar.bottom - bar.top;
     if (w <= 0 || h <= 0) return;
@@ -385,10 +411,31 @@ void Hud::ColorBar(const D2D1_RECT_F& bar, uint32_t map, const std::wstring& top
     dc_->DrawRectangle(D2D1::RectF(bar.left - 0.5f, bar.top - 0.5f, bar.right + 0.5f, bar.bottom + 0.5f), brush_.Get(), 1.0f);
     const D2D1_COLOR_F ink(0.9f, 0.92f, 0.95f, 1.0f);
     const float lh = 18 * s, lw = 160 * s;
-    Ink(top, mono_.Get(), D2D1::RectF(bar.left - 2 * s, bar.top - 3 * s - lh, bar.left + lw, bar.top - 3 * s), DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_FAR, ink);
-    Ink(bottom, mono_.Get(), D2D1::RectF(bar.left - 2 * s, bar.bottom + 3 * s, bar.left + lw, bar.bottom + 3 * s + lh), DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+    if (span.on) {  // the file's window: a thin line down the bar's left, a tick in towards it at an end on the bar
+        const float x = bar.left - 5 * s;
+        SetBrush(D2D1::ColorF(1, 1, 1, 0.5f));
+        dc_->DrawLine(D2D1::Point2F(x, span.top), D2D1::Point2F(x, span.bottom), brush_.Get(), 1.5f * s);
+        if (span.topTick) dc_->DrawLine(D2D1::Point2F(x, span.top), D2D1::Point2F(bar.left - 2 * s, span.top), brush_.Get(), 1.5f * s);
+        if (span.bottomTick) dc_->DrawLine(D2D1::Point2F(x, span.bottom), D2D1::Point2F(bar.left - 2 * s, span.bottom), brush_.Get(), 1.5f * s);
+    }
+    for (int i = 0; i < 2; ++i) {
+        const BarEnd& e = ends[i];
+        if (e.tab) {  // a dark box round the value: it can be dragged (lit: the mouse is over it or holds it)
+            const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(e.rect, 3 * s, 3 * s);
+            SetBrush(e.lit ? D2D1::ColorF(0.2f, 0.215f, 0.25f, 0.95f) : D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.8f));
+            dc_->FillRoundedRectangle(box, brush_.Get());
+            SetBrush(D2D1::ColorF(1, 1, 1, e.lit ? 0.85f : 0.3f));
+            dc_->DrawRoundedRectangle(box, brush_.Get(), 1.0f);
+            Ink(e.text, mono_.Get(), D2D1::RectF(e.rect.left + 4 * s, e.rect.top, e.rect.left + lw, e.rect.bottom), DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER, e.lit ? D2D1::ColorF(1, 1, 1, 1) : ink);
+        } else if (i) {
+            Ink(e.text, mono_.Get(), D2D1::RectF(bar.left - 2 * s, bar.top - 3 * s - lh, bar.left + lw, bar.top - 3 * s), DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_FAR, ink);
+        } else {
+            Ink(e.text, mono_.Get(), D2D1::RectF(bar.left - 2 * s, bar.bottom + 3 * s, bar.left + lw, bar.bottom + 3 * s + lh), DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR, ink);
+        }
+    }
     for (int i = 0; i < 2; ++i) {
         const BarMark& k = marks[i];
         if (!k.on) continue;

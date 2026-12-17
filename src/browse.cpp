@@ -596,7 +596,7 @@ void App::QuickColorApply()
         return;
     }
     if (!BrowseEditable()) return;
-    const std::wstring key = ToLower(ShownPath());
+    const std::wstring key = AdjustKey(ShownPath());
     FileAdjust& fa = adjusts_[key];
     if (SameColour(fa.set, q)) {
         Toast(L"Quick colour is on already: " + ColourSummary(q), 1200);

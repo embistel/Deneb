@@ -23,6 +23,7 @@
 | GIF | `.gif` | built in |
 | TGA, PSD, HDR | | stb_image |
 | FITS | `.fit` `.fits` `.fts` `.fz` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered, tile-compressed images: RICE_1, GZIP_1, GZIP_2) |
+| DICOM | `.dcm` `.dicom` | built in (uncompressed, deflated and RLE pixel data; every frame a page); compressed frames through the decoders above: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
 | Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | The camera's embedded picture (Config > Develop RAW off, the default); developed: LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
 | JPEG XR, DDS, ICO, … | `.jxr` `.wdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
@@ -140,8 +141,8 @@ PNG, TIFF or JPH (Deneb does not write SVG, and `Ctrl+S` refuses to overwrite on
 FITS, the astronomers' format, opens with its physical values (BZERO + BSCALE x the stored value). A camera's
 16-bit file (BZERO 32768), and any other whose values are whole numbers from 0 to 65535, stays 16-bit; the rest is
 float, where a pixel set to BLANK is undefined (NaN): drawn black, read `nan` under the cursor, left out of the
-statistics and the histogram. FITS files open in the auto stretch (`A`, see [keys](keys.md)), which brings the faint
-sky of a linear frame up to where it can be seen; `Shift+A` locks it, so the frames of a series are seen through one
+statistics and the histogram. FITS files open with auto levels on, the auto stretch (`A`, see [keys](keys.md)), which
+brings the faint sky of a linear frame up to where it can be seen; `Shift+A` locks it, so the frames of a series are seen through one
 stretch and a cloudy or hazy one stands out (`F7` moves it aside).
 Every 2-D image of the file is a page: the image extensions of a multi-extension file (`SCI`, `ERR`, `DQ`, ...) and
 each plane of a cube; three planes (NAXIS3 = 3) are one RGB picture. The info panel (`I`) gives BITPIX, the scaling,
@@ -178,20 +179,52 @@ someone else's (other shapes than points, or not the last HDU), which is left as
 into the file at the next change. Its Explorer thumbnails (`.fit`, `.fits`, `.fts`, `.fz`, `.fits.gz`)
 are drawn in the auto stretch too, as the file opens; a Bayer frame's is binned 2x2 into colour rather than debayered.
 
+DICOM, the files of medical imaging, opens with the values the modality measured: the stored values (Bits Stored of
+them, signed when Pixel Representation says so) through Rescale Slope / Intercept, so a CT's are Hounsfield units.
+When that turns every value the stored bits can hold into a whole number from 0 to 65535 (most radiographs and
+mammograms), the image stays 8- or 16-bit; otherwise (a CT's intercept of -1024, a signed MR) it is float. It opens
+through the file's own window, its first Window Center / Width (or a VOI LUT's range), as DICOM viewers show it (the
+`Window` tag); a file without one opens at full bit depth as any other image does (a float one over its min..max). `A`
+turns auto levels on and off, and the colour bar's ends (View > Colour map > Display colour map) set a window by hand,
+kept as the frames are paged through; while the levels are another window, the file's is the faint bracket beside the
+bar. The info panel lists the file's windows. MONOCHROME1, and a Presentation LUT Shape of INVERSE, are shown inverted. Colour is RGB: YBR_FULL and YBR_FULL_422 converted, a palette (a segmented one too) looked up. Read:
+Implicit and Explicit VR, little and big endian, Deflated, Encapsulated Uncompressed and Deflated Image Frame data,
+RLE (decoded by Deneb, its segments side by side), JPEG baseline, extended and lossless (libjpeg-turbo; nvJPEG where
+it takes a `.jpg`), JPEG-LS (CharLS), JPEG 2000 and HTJ2K (nvJPEG2000, OpenJPH, OpenJPEG) and JPEG XL (libjxl).
+A multi-frame file's frames are its pages, as a multi-page TIFF's are (below): each frame is decoded on its own,
+found through the Basic or Extended Offset Table or by where each codestream starts, and the file is mapped, so a
+300 MB tomosynthesis series shows its first frame without being read whole. An Enhanced object's window and rescale
+are the frame's own functional groups', else the shared ones. The info panel gives, in place of EXIF, what the
+header says of the picture: modality, equipment, body part, study, series, date, exposure, pixel size, windows,
+rescale, pixels, encoding and frames; never the patient's name, ID or birth date. Files without pixels (structured
+reports, RT plans, a DICOMDIR) are refused with what they are. Not read yet: a whole-slide image's tiles (refused),
+video (MPEG-2, H.264, HEVC), 32-bit colour, overlays and the Modality LUT Sequence; a VOI LUT is shown as its range
+and SIGMOID as LINEAR. A file without the 128-byte preamble opens when its name ends in `.dcm` or `.dicom`. Its
+Explorer thumbnails are drawn as it opens (through its window, else full bit depth), inverted where the file is.
+
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
 prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first
-loop fits the memory budget (a quarter of the free physical memory, at most 1.5 GB), every frame is kept and later
-loops play without decoding (1080p, 60 frames: about 475 MB; 4K, 30 frames: about 950 MB; freed as soon as you move
-to another file). Longer animations are decoded a few frames ahead on every loop. Animated WebP frames are decoded
-several at a time.
+loop fits the memory budget (Config > Memory budget less what the files around it take; on Auto a quarter of the free
+physical memory, at most 1.5 GB), every frame is kept and later loops play without decoding (1080p, 60 frames: about
+475 MB; 4K, 30 frames: about 950 MB; freed as soon as you move to another file). Longer animations are decoded a few
+frames ahead on every loop. Animated WebP frames are decoded several at a time. When the frames are not all kept, a
+second decoder goes through the file once, below normal priority, as soon as the row of frame thumbnails is shown,
+and makes every frame's thumbnail without keeping the frames; it goes on when the row hides. On a 32-thread PC, 4K
+with 120 frames, the row was full in 4.9 s for a GIF and 8.4 s for a WebP while it played.
 
-Multi-page TIFF and FITS files open on their first page, exactly like a single-page file; the title shows the page
+Multi-page TIFF, FITS and DICOM files open on their first page, exactly like a single-page file; the title shows the page
 (`page 3/12`) and the status bar a bar of the pages (see [Pages and frames](keys.md#pages-and-frames)). The keys of
 animation frames work on pages: `.` / `,` (or Ctrl+PageDown / Ctrl+PageUp) go to the next / previous page, with a row
 of the pages' thumbnails along the bottom of the window, Ctrl+Home / Ctrl+End to the first / last, and `P` plays them one after another
 (at least 0.1 s each, back to the first after the last). Pages may differ in size, bit depth and compression. Each page
 is decoded like a file of the folder: the next two pages the way you are going and the one before are decoded ahead,
 and a later page maps the file and reads only its own part of it (a stack of several GB is never read whole for each
-page). Zoom, ROI and channel stay when the next page has the same size; tone and colour adjustments are kept per page.
+page). Once the first page is on screen, the other pages are decoded too, at low priority, nearest first and the way
+you are going first: all of them when they fit Config > Memory budget, else as many around the page on screen as fit,
+following it. Paging through them then decodes nothing; the row of page thumbnails is made from them. On a 32-thread
+PC with an RTX 3090, the 104 frames of a 1996 × 2457 JPEG 2000 tomosynthesis series were all decoded 5.1 s after
+launch (5.9 s while being paged through), and in four runs of 40 steps 15 ms apart from 3 s on, every frame was
+ready. Zoom, ROI and channel stay when the next page has the same size; tone and colour adjustments are kept per page,
+except a DICOM file's frames, one series: they share one, so it stays as they are paged through.
 Save writes the page on screen (`name_p3.png`); saving over the multi-page file itself is refused, because only that
 page would be left. Ctrl+Home / Ctrl+End also go to the first / last frame of an animation.

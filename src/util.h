@@ -129,6 +129,9 @@ unsigned MaxThreads();
 // n > 0: that many threads ("N"); n <= 0: every hardware thread but -n ("max", "max-N"); -1 is the default. The pool
 // follows at once; codecs from their next decode.
 void SetMaxThreads(int n);
+// The calling thread's own limit below that (0: none): MaxThreads() on it gives at most n, so the codecs it runs take a
+// share of the cores (the loader's background read-ahead); with 1 they run on that thread alone, at its priority.
+void SetThreadLimit(unsigned n);
 
 // Optional timing/diagnostic log (enabled by --log or DENEB_LOG=1): %TEMP%\deneb.log
 void EnableLog(bool on);

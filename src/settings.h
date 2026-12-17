@@ -28,6 +28,7 @@ struct Settings {
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Config > View adjust tools)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
+    bool autoStretch = true;              // what A's auto levels are: the auto stretch, else min..max (View > Auto levels)
     uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)
     bool saveAsXmp = true;                // Save as keeps a colour adjustment in the new file's XMP, not in its pixels
     bool rememberPosition = false;        // the window opens where the last one was closed (Config > Remember window position)
@@ -35,6 +36,8 @@ struct Settings {
     int windowX = 0, windowY = 0;
     bool resizeOnNext = false;            // Next / Previous size the window to the image (Config > Resize window to image on Next / Previous)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (Deneb.ini only)
+    uint32_t ramBudgetMB = 0;             // memory decoded images may keep (Config > Memory budget): the images read ahead,
+                                          // an animation's frames, a multi-page file's pages; 0 auto (RamBudgetBytes)
     int32_t maxThreads = -1;              // CPU threads Deneb computes on at once (Deneb.ini only): N > 0 that many ("N"),
                                           // N <= 0 every hardware thread but -N ("max", "max-N"); the default max-1
     bool debugInfo = false;               // the info panel (I) also shows colour, bytes, range, timing, GPU, cache... (Deneb.ini only)
@@ -95,6 +98,11 @@ struct QuickColorText {
 };
 QuickColorText LoadQuickColor();
 void SaveQuickColor(const QuickColorText& q);
+
+// The memory budget in bytes (Settings::ramBudgetMB): auto is two fifths of the computer's memory, 1 to 12 GB; a size
+// set is that, at most four fifths of it. physical: the computer's memory (0: unknown, then auto is 3 GB).
+uint64_t RamBudgetBytes(uint32_t ramBudgetMB, uint64_t physical);
+uint64_t PhysicalMemoryBytes();  // GlobalMemoryStatusEx's total (0 if it fails)
 
 bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
 bool ParseBackground(const std::wstring& name, Background& out);  // dark, black, gray, white

@@ -63,7 +63,10 @@ void App::PageRowShow()
     }
     pageRow_.on = true;
     if (!pageThumbsStarted_) {
-        pageThumbs_.SetReach(12, false);  // the pages near the one on screen only: a stack is never decoded whole
+        // The pages near the one on screen only: a stack is never decoded whole for them (all of a file the loader reads
+        // whole: SyncPageThumbs). Those the loader has are made from its pixels, those it is reading when it has them.
+        pageThumbs_.SetReach(12, false);
+        pageThumbs_.SetSource([this](const std::wstring& path, ImagePtr& img) { return loader_.ImageFor(path, img); });
         pageThumbs_.Start(hwnd_, kMsgPageThumbs);
         pageThumbsStarted_ = true;
     }
@@ -167,6 +170,8 @@ void App::SyncPageThumbs()
         pageThumbPx_ = px;
         pageThumbs_.SetList(pageThumbList_, px);
     }
+    // A file the loader reads whole: the row has all its pages (from the loader's pixels).
+    pageThumbs_.ChangeReach(readAheadAll_ ? int(pageCount_) : 12);
     const PageRowLayout l = LayOutPageRow();
     pageThumbs_.SetFocus(int(page_), l.first, l.last);
 }
@@ -200,7 +205,7 @@ void App::StepPageRow()
     } else if (!pageRow_.on && pageRow_.appear > 0) {
         pageRow_.appear = std::max(0.0f, pageRow_.appear - float(dt / 160.0));
         moving = true;
-        if (pageRow_.appear <= 0) {  // gone: an animation's frames get no thumbnails from now on (and lose those made)
+        if (pageRow_.appear <= 0) {  // gone: an animation's frames played get no thumbnails from now on (those made stay)
             player_.WantThumbs(0, 0);
             pageRow_.framePx = pageRow_.frameFocus = 0;
         }

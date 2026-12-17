@@ -527,7 +527,8 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
             ok = DecodeStrips8(data, size, w, h, tjMCUHeight[subsamp], out.pixels.data(), pitch, pf, err);
             r = ok ? 0 : -1;
         } else if (prec <= 8) r = tj3Decompress8(tj, data, size, out.pixels.data(), pitch, pf);
-        else if (prec <= 12 && !lossless) r = tj3Decompress12(tj, data, size, reinterpret_cast<short*>(out.pixels.data()), pitch, pf);
+        // (lossless too: libjpeg-turbo decodes 9 to 12 bits of either kind in its 12-bit samples, 13 to 16 in 16-bit)
+        else if (prec <= 12) r = tj3Decompress12(tj, data, size, reinterpret_cast<short*>(out.pixels.data()), pitch, pf);
         else r = tj3Decompress16(tj, data, size, reinterpret_cast<unsigned short*>(out.pixels.data()), pitch, pf);
         if (r == 0 || (!strips && tj3GetErrorCode(tj) == TJERR_WARNING)) {
             ok = true;

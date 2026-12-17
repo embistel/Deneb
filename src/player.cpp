@@ -23,12 +23,14 @@ constexpr size_t kQueueBytes = size_t(128) << 20;
 constexpr size_t kMaxQueue = 6;
 constexpr size_t kMaxSpare = 2;
 
-// Memory for keeping every frame of the first loop, so that later loops are not decoded again: a quarter of
-// the free physical memory, at most 1.5 GB (1080p: about 180 frames). Bigger animations are decoded on every loop.
-size_t CacheBudget()
+// Memory for keeping every frame of the first loop, so that later loops are not decoded again: by default a quarter of
+// the free physical memory, at most 1.5 GB (1080p: about 180 frames); with Config > Memory budget set, what it leaves
+// (`set`), as long as 1 GB of physical memory stays free. Bigger animations are decoded on every loop.
+size_t CacheBudget(uint64_t set)
 {
     MEMORYSTATUSEX ms{sizeof(ms)};
     if (!GlobalMemoryStatusEx(&ms)) return 0;
+    if (set) return size_t(std::min<uint64_t>(set, ms.ullAvailPhys - std::min<uint64_t>(ms.ullAvailPhys, uint64_t(1) << 30)));
     return size_t(std::min<uint64_t>(ms.ullAvailPhys / 4, uint64_t(1536) << 20));
 }
 
@@ -109,13 +111,50 @@ struct Player::State {
     PixelType stillType = PixelType::U8;
     uint32_t stillBits = 8;
     uint64_t stillPixels = 0;  // canvas size: sizes the decoder's thread pool
-    uint32_t thumbPx = 0, thumbFocus = 0;              // WantThumbs (px 0: none, as when the row is not up)
+    uint32_t thumbPx = 0, thumbFocus = 0;              // WantThumbs: the size made (0: none asked yet), the frame on screen
+    bool thumbRow = false;                             // the row is up: played and cached frames get thumbnails
+    uint32_t thumbEpoch = 0;                           // bumped when the thumbnails are dropped (px changed)
+    size_t thumbBytes = 0;                             // the thumbnails' pixels
     std::vector<std::shared_ptr<const Thumb>> thumbs;  // by frame
     std::vector<uint8_t> thumbFailed;                  // by frame: no thumbnail came of it (not tried again)
 
     void Post() const
     {
         if (hwnd) PostMessageW(hwnd, message, token, 0);
+    }
+    // A decoded frame takes the file's numbers (the HUD and info panel show those, not per-frame ones).
+    void Stamp(Image& f) const
+    {
+        f.format = format;
+        f.decoder = decoder;
+        f.details = details;
+        f.color = color;
+        f.fileBytes = fileBytes;
+        f.readMs = readMs;
+        f.inflateMs = inflateMs;
+        f.decodeMs = decodeMs;
+        f.uploadMs = uploadMs;
+        f.animated = true;
+        // Frame 1 may have had its bit depth narrowed (12-bit data in 16 bits): keep the same display range.
+        if (f.type == stillType && stillBits < f.bitDepth) f.bitDepth = stillBits;
+    }
+    // Under m: frame i has a thumbnail, or none can be made of it.
+    bool HasThumb(size_t i) const
+    {
+        return (i < thumbs.size() && thumbs[i]) || (i < thumbFailed.size() && thumbFailed[i]);
+    }
+    // Under m: keeps frame i's thumbnail made at px (t without a size: none could be), unless px changed meanwhile.
+    void PutThumb(size_t i, uint32_t px, std::shared_ptr<Thumb>&& t)
+    {
+        if (px != thumbPx) return;
+        if (!t->width || !t->height) {
+            if (thumbFailed.size() <= i) thumbFailed.resize(i + 1);
+            thumbFailed[i] = 1;
+            return;
+        }
+        if (thumbs.size() <= i) thumbs.resize(i + 1);
+        thumbBytes += t->bgra.size() * sizeof(uint32_t);
+        thumbs[i] = std::move(t);
     }
     // Only a buffer nobody else holds is decoded into again: a frame in the cache (or on screen) is shared.
     void Spare(ImagePtr&& img)
@@ -124,7 +163,7 @@ struct Player::State {
     }
 };
 
-void Player::Start(const std::wstring& path, const Image& still, HWND notify, UINT message, WPARAM token)
+void Player::Start(const std::wstring& path, const Image& still, HWND notify, UINT message, WPARAM token, uint64_t cacheBudget)
 {
     Stop();
     s_ = std::make_shared<State>();
@@ -144,7 +183,7 @@ void Player::Start(const std::wstring& path, const Image& still, HWND notify, UI
     s_->stillBits = still.bitDepth;
     s_->stillPixels = uint64_t(still.width) * still.height;
     s_->frameCount = still.frameCount;
-    std::thread(Run, s_, path).detach();
+    std::thread(Run, s_, path, cacheBudget).detach();
 }
 
 void Player::Stop()
@@ -215,11 +254,15 @@ void Player::WantThumbs(uint32_t px, uint32_t focus)
     if (!s_) return;
     {
         std::lock_guard lk(s_->m);
-        if (px != s_->thumbPx) {
+        // The row hidden (px 0) keeps those made: they are there when it comes back (the pass goes on making them).
+        if (px && px != s_->thumbPx) {
             s_->thumbs.clear();
             s_->thumbFailed.clear();
+            s_->thumbBytes = 0;
+            ++s_->thumbEpoch;
+            s_->thumbPx = px;
         }
-        s_->thumbPx = px;
+        s_->thumbRow = px != 0;
         s_->thumbFocus = focus;
     }
     s_->cv.notify_all();
@@ -260,7 +303,101 @@ std::string Player::Error() const
     return s_->error;
 }
 
-void Player::Run(std::shared_ptr<State> s, std::wstring path)
+// The frames' thumbnails when the frame cache is off (the playback decoder delivers a frame only when it is due):
+// once the row has asked for them, a decoder of its own goes through the file once, one frame in memory, and makes
+// the ones still missing, the row up or not. Below normal priority, on half the playback's threads and a quarter
+// of max-threads at most (on four cores one, at that priority): the frames played come first. Again when the row's
+// size changes; not past 256 MB of thumbnails (a very long animation).
+void Player::ThumbPass(std::shared_ptr<State> s, std::wstring path, unsigned threads)
+{
+    constexpr size_t kMaxThumbBytes = size_t(256) << 20;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    const unsigned limit = std::max(1u, MaxThreads() / 4);
+    SetThreadLimit(limit);
+    const std::string name = WideToUtf8(FileNameOf(path));
+    uint32_t doneEpoch = ~0u;
+    for (;;) {
+        uint32_t px = 0, epoch = 0;
+        {
+            std::unique_lock lk(s->m);
+            s->cv.wait(lk, [&] { return s->stop || (s->thumbRow && s->thumbPx && s->thumbEpoch != doneEpoch); });
+            if (s->stop) return;
+            px = s->thumbPx;
+            epoch = s->thumbEpoch;
+        }
+        const double t0 = NowMs();
+        Buffer file;
+        std::string err;
+        std::unique_ptr<AnimDecoder> dec;
+        if (ReadWholeFile(path, file, err)) dec = OpenAnimation(std::move(file), FileNameOf(path), threads, err);
+        if (!dec) {
+            Log("animation %s: no frame thumbnails ahead (%s)", name.c_str(), err.c_str());
+            return;
+        }
+        // A frame's thumbnail is made while the next one is decoded (two frames in memory, by turns).
+        Image frames[2];
+        double delay = 0, thumbMs = 0, lastMs = 0;
+        uint32_t made = 0, n = 0, pendingAt = 0;
+        bool changed = false, full = false;
+        std::shared_ptr<Thumb> pendingThumb;
+        struct Helper {  // the thumbnail being made: joined before frames go (declared after them)
+            std::thread t;
+            ~Helper() { if (t.joinable()) t.join(); }
+        } pending;
+        auto keepPending = [&] {  // false: the size changed meanwhile
+            if (!pending.t.joinable()) return true;
+            pending.t.join();
+            thumbMs += lastMs;
+            std::lock_guard lk(s->m);
+            if (s->thumbEpoch != epoch) return false;
+            s->PutThumb(pendingAt, px, std::move(pendingThumb));
+            ++made;
+            return true;
+        };
+        for (;; ++n) {
+            {
+                std::lock_guard lk(s->m);
+                if (s->stop) return;
+                if (s->thumbEpoch != epoch) { changed = true; break; }
+                if (s->thumbBytes > kMaxThumbBytes) { full = true; break; }
+            }
+            Image& frame = frames[n & 1];
+            if (!dec->Next(frame, delay, err)) break;
+            if (!keepPending()) { changed = true; break; }
+            {
+                std::lock_guard lk(s->m);
+                if (s->HasThumb(n)) continue;
+            }
+            s->Stamp(frame);
+            pendingAt = n;
+            pending.t = std::thread([&frame, px, &lastMs, &pendingThumb, limit] {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                SetThreadLimit(limit);
+                const double t1 = NowMs();
+                auto t = std::make_shared<Thumb>();
+                bool alpha = false;
+                try {
+                    MakeThumbnailBGRA(frame, px, t->bgra, t->width, t->height, alpha);
+                } catch (...) {
+                    t->width = 0;
+                }
+                if (t->width && t->height) t->serial = NewThumbSerial();
+                lastMs = NowMs() - t1;
+                pendingThumb = std::move(t);
+            });
+        }
+        if (!changed && !keepPending()) changed = true;
+        if (pending.t.joinable()) pending.t.join();
+        if (changed) continue;
+        doneEpoch = epoch;
+        if (full) Log("animation %s: frame thumbnails ahead stopped at %u frames (%.0f MB of them)", name.c_str(), n,
+                      double(kMaxThumbBytes) / 1048576.0);
+        else Log("animation %s: all %u frame thumbnails in %.0f ms (%u made here, %u threads; %.0f ms of it thumbnails)", name.c_str(),
+                 n, NowMs() - t0, made, threads, thumbMs);
+    }
+}
+
+void Player::Run(std::shared_ptr<State> s, std::wstring path, uint64_t cacheBudget)
 {
     const std::string name = WideToUtf8(FileNameOf(path));
     auto finish = [&](const std::string& err) {
@@ -285,8 +422,10 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
                                                       BytesPerSample(dec->type));
     // The first loop keeps every frame while they fit the budget (the frame count is known up front except for
     // JPEG XL). Afterwards frames come from the cache and the decoder is closed.
-    const size_t budget = CacheBudget();
+    const size_t budget = CacheBudget(cacheBudget);
     bool caching = budget >= 2 * frameBytes && uint64_t(dec->frameCount) * frameBytes <= budget;
+    auto thumbsAhead = [&] { std::thread(ThumbPass, s, path, std::max(1u, std::min(threads / 2, MaxThreads() / 4))).detach(); };  // (the cache does not hold them all)
+    if (!caching) thumbsAhead();
     // While the first loop is being cached the decoder runs ahead as far as it can: the queued frames are the
     // cached ones and cost no memory of their own. Otherwise it stops a few frames ahead.
     const size_t queueFrames = std::clamp<size_t>(kQueueBytes / frameBytes, 1, kMaxQueue);
@@ -308,20 +447,6 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
     Log("animation %s: %ux%u, %u frames, %u threads, opened in %.1f ms; frame cache %s (budget %.0f MB)", name.c_str(), dec->width,
         dec->height, dec->frameCount, threads, NowMs() - t0, caching ? "on" : "off: too big", budget / 1048576.0);
 
-    auto stamp = [&](Image& f) {
-        f.format = s->format;
-        f.decoder = s->decoder;
-        f.details = s->details;
-        f.color = s->color;
-        f.fileBytes = s->fileBytes;
-        f.readMs = s->readMs;
-        f.inflateMs = s->inflateMs;
-        f.decodeMs = s->decodeMs;
-        f.uploadMs = s->uploadMs;
-        f.animated = true;
-        // Frame 1 may have had its bit depth narrowed (12-bit data in 16 bits): keep the same display range.
-        if (f.type == s->stillType && s->stillBits < f.bitDepth) f.bitDepth = s->stillBits;
-    };
     auto keep = [&](const ImagePtr& img, double delay) {
         if (!caching) return;
         cacheBytes += img->TotalBytes();
@@ -332,6 +457,7 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
             cache.shrink_to_fit();
             setCapacity(queueFrames);
             Log("animation %s: frame cache off: more than %.0f MB", name.c_str(), budget / 1048576.0);
+            thumbsAhead();
             return;
         }
         cache.push_back(AnimFrame{img, delay, uint32_t(cache.size())});
@@ -354,7 +480,7 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
         {
             std::lock_guard lk(s->m);
             px = s->thumbPx;
-            if (!px || !img || (index < s->thumbs.size() && s->thumbs[index])) return;
+            if (!s->thumbRow || !px || !img || s->HasThumb(index)) return;
         }
         auto t = std::make_shared<Thumb>();
         bool alpha = false;
@@ -363,27 +489,17 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
         } catch (...) {
             t->width = 0;
         }
-        const bool made = t->width && t->height;
-        if (made) t->serial = NewThumbSerial();
+        if (t->width && t->height) t->serial = NewThumbSerial();
         std::lock_guard lk(s->m);
-        if (px != s->thumbPx) return;
-        if (!made) {
-            if (s->thumbFailed.size() <= index) s->thumbFailed.resize(size_t(index) + 1);
-            s->thumbFailed[index] = 1;
-            return;
-        }
-        if (s->thumbs.size() <= index) s->thumbs.resize(size_t(index) + 1);
-        s->thumbs[index] = std::move(t);
+        s->PutThumb(index, px, std::move(t));
     };
-    // Under s->m: a cached frame near the focus with no thumbnail yet, -1 none.
+    // Under s->m: the cached frame nearest the focus with no thumbnail yet, -1 none.
     auto idleThumb = [&]() -> int64_t {
-        if (!s->thumbPx || cache.empty()) return -1;
+        if (!s->thumbRow || !s->thumbPx || cache.empty()) return -1;
         const int64_t n = int64_t(cache.size()), f = std::min<int64_t>(s->thumbFocus, n - 1);
-        for (int64_t d = 0; d <= 64; ++d)
+        for (int64_t d = 0; d < n; ++d)
             for (const int64_t j : {f + d, f - d})
-                if (j >= 0 && j < n && (size_t(j) >= s->thumbs.size() || !s->thumbs[size_t(j)]) &&
-                    (size_t(j) >= s->thumbFailed.size() || !s->thumbFailed[size_t(j)]))
-                    return j;
+                if (j >= 0 && j < n && !s->HasThumb(size_t(j))) return j;
         return -1;
     };
 
@@ -432,7 +548,7 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path)
             bool end = false, restart = false;
             for (;;) {
                 if (!dec->Next(*img, delay, e)) { end = true; break; }
-                stamp(*img);
+                s->Stamp(*img);
                 const uint32_t i = pos++;
                 keep(img, delay);
                 if (i == next) break;

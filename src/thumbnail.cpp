@@ -125,14 +125,21 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
     hasAlpha = img.srcChannels == 2 || img.srcChannels == 4;
     bgra.assign(size_t(w) * h, 0);
 
-    // Display window: the image's bit depth for integers, min..max for float data outside [0, 1].
+    // Display window, as the viewer opens it: a DICOM file's own window (one among its values), else the image's bit
+    // depth for integers and min..max for float data outside [0, 1]. Inverted (MONOCHROME1): turned round, lo above hi.
     float lo = 0, hi = float(img.NominalMax());
-    if (img.type == PixelType::F32 && img.statsValid) {
+    if (img.HasFileWindow() && !img.statsValid) ComputeStats(img);  // (whether its window lies among its values)
+    if (img.UsesFileWindow()) {
+        lo = img.windowLo;
+        hi = img.windowHi;
+    } else if (img.type == PixelType::F32 && img.statsValid) {
         float mn = img.minV[0], mx = img.maxV[0];
         for (uint32_t c = 1; c < std::min<uint32_t>(img.channels, 3); ++c) { mn = std::min(mn, img.minV[c]); mx = std::max(mx, img.maxV[c]); }
         if (mn < 0 || mx > 1) { lo = mn; hi = mx > mn ? mx : mn + 1; }
     }
-    const float inv = 255.0f / std::max(1e-20f, hi - lo);
+    if (img.inverted) std::swap(lo, hi);
+    const float range = hi - lo;
+    const float inv = 255.0f / (std::fabs(range) > 1e-20f ? range : 1e-20f);
     // Astronomy data in the auto stretch, as the viewer opens it: the window and the midtones balance of each colour.
     // The pixels are averaged first, then stretched (the mean of the light, as the viewer's reduced levels show it).
     const bool astro = AstroImage(img);

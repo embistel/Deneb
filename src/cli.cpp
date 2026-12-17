@@ -1,12 +1,13 @@
 // deneb-cli: headless decoder front-end for testing and benchmarking.
 //   deneb-cli info <file>...                 format, size, type, decoder, timings
 //   deneb-cli hash <file>...                 SHA-256 of the packed native pixels (compare with reference decoders)
-//                                            (info / hash --pages: every page of a multi-page TIFF, "name#N")
+//                                            (info / hash --pages: every page of a multi-page TIFF, FITS or
+//                                            DICOM file, "name#N")
 //   deneb-cli bench <file> [n] [--cpu|--gpu] decode n times, print min/avg
 //   deneb-cli selftest <dir>                 decode every supported file in a folder (and check the orientation
 //                                            arithmetic the rotated / flipped view and Save rely on)
 //   deneb-cli dump <file> <out.raw> [--page N]  write packed native pixels (N: a page of a multi-page TIFF or
-//                                            FITS, 1-based)
+//                                            FITS, a frame of a DICOM file, 1-based)
 //   (info / hash / dump: --bayer off|RGGB|GRBG|GBRG|BGGR: a Bayer FITS frame raw, or debayered in that pattern)
 //   (every decode: --lens off: a camera RAW without its lens distortion corrected)
 //   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
@@ -233,6 +234,9 @@ void PrintInfo(const std::wstring& path, const Image& img)
         const ColorTransform t = MakeColorTransform(img, OutputInfo{});
         printf("\t%s: content peak %.0f cd/m2%s", ColorShortName(c).c_str(), t.srcPeak, t.toneMap ? ", tone-mapped" : "");
     }
+    if (img.HasFileWindow()) printf("\twindow=%g..%g (%s)", img.windowLo, img.windowHi, img.windowText.c_str());
+    if (img.inverted) printf("\tinverted");
+    if (img.pageCount > 1) printf("\tpage %u of %u", img.page + 1, img.pageCount);
     printf("\n");
 }
 
@@ -326,7 +330,7 @@ int wmain(int argc, wchar_t** argv)
             for (uint32_t page = 0; page < pages; ++page) {
                 std::string err;
                 DecodeOptions po = opt;
-                po.page = page;
+                po.page = opt.page + page;  // (from the page --page names)
                 ImagePtr img = DecodeFile(f, err, po);
                 const std::wstring name = page ? f + L"#" + std::to_wstring(page + 1) : f;
                 if (!img) { printf("FAIL\t%s\t%s\n", WideToUtf8(FileNameOf(name)).c_str(), err.c_str()); ++failures; break; }

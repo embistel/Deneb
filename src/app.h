@@ -172,10 +172,17 @@ private:
     void ZoomAt(double newZoom, double cx, double cy);
     void ZoomStep(int dir, double cx, double cy);
     void ResetLevels();
-    // The levels mode of the image shown (A cycles it): astronomy files have their own, which starts at the auto
-    // stretch, the rest theirs, which starts at full bit depth.
-    int& LevelsMode() { return image_ && AstroImage(*image_) ? astroLevelsMode_ : levelsMode_; }
-    int LevelsMode() const { return image_ && AstroImage(*image_) ? astroLevelsMode_ : levelsMode_; }
+    // What the levels mode in effect shows the image through, as the A key's toast says it.
+    std::wstring LevelsModeText() const;
+    // A's auto levels of the image shown, on or off: astronomy files have their own, on as they open, the rest theirs,
+    // off (full bit depth). What auto is, the auto stretch or min..max, is View > Auto levels (settings_.autoStretch).
+    bool& LevelsAuto() { return image_ && AstroImage(*image_) ? astroLevelsAuto_ : levelsAuto_; }
+    // The levels mode that makes: 0 full bit depth, 1 auto (min..max), 2 auto stretch.
+    int LevelsMode() const
+    {
+        const bool on = image_ && AstroImage(*image_) ? astroLevelsAuto_ : levelsAuto_;
+        return !on ? 0 : settings_.autoStretch ? 2 : 1;
+    }
     // The levels mode in effect: under the log helix (a gray view), which is a stretch of its own, the auto stretch
     // gives way to full bit depth.
     int ShownLevelsMode() const;
@@ -273,10 +280,14 @@ private:
     void SetColorBar(bool on);
     bool ColorBarRect(D2D1_RECT_F& bar) const;
     void ColorBarMarks(const D2D1_RECT_F& bar, float arrowY[2], float labelY[2]) const;
+    // The tab of the bar's low (0) or high (1) end, where its value is written; dragged, it sets the window by hand.
+    // False: the bar has none (no bar, or the alpha channel shown).
+    bool ColorBarEnd(const D2D1_RECT_F& bar, int end, D2D1_RECT_F& tab) const;
     int ColorBarHit(int x, int y) const;
     bool ColorBarPress(int x, int y, bool right);
     void ColorBarDrag(int y);
     void ColorBarRelease();
+    void SetAutoLevelsKind(bool stretch);  // View > Auto levels: what A's auto is
     void DrawColorBar();
     void SetClipMark(int i, bool on, double value);
     double ClipMarkValue(double v) const;
@@ -347,6 +358,7 @@ private:
     struct FileAdjust { AdjustSet set; AdjustHistory history; };
     const FileAdjust* AdjustOf(const std::wstring& path) const;
     FileAdjust* AdjustOf(const std::wstring& path);
+    std::wstring AdjustKey(const std::wstring& source) const;  // adjusts_'s key of a source (a DICOM file's frames: the file's)
     std::wstring ShownPath() const { return shown_ ? shown_->path : CurrentSource(); }  // the source on screen
     uint32_t SourceWidth() const { return original_ ? original_->width : image_ ? image_->FullWidth() : 0; }  // uncropped file
     uint32_t SourceHeight() const { return original_ ? original_->height : image_ ? image_->FullHeight() : 0; }
@@ -447,6 +459,7 @@ private:
     void SetStatusPanel(bool on);
     void SetBackground(Background b);
     void SetWheelStep(double step);
+    void SetRamBudget(uint32_t mb);  // Config > Memory budget (0: auto)
     void SetGpuDecode(bool on);
     void SetRawDevelop(bool on);
     void SetCameraColor(bool on);  // Config > Camera colour for RAW
@@ -482,6 +495,7 @@ private:
     StatusStrip StatusPages() const;     // and its bar of pages or frames
     bool CfaShown() const;  // a Bayer mosaic's sites on screen (Ctrl+5 / 6, from 100% up: the renderer's own test)
     std::wstring StatusRight() const;
+    std::vector<std::wstring> StatusTags() const;  // the badges at its right end: how the levels show the image
     std::wstring InfoText() const;
     float DpiScale() const;
 
@@ -738,8 +752,8 @@ private:
     // sized to it as it is shown (its preview first), until its full image is up.
     bool sizeOnShow_ = false;
     std::map<std::wstring, int> orients_;  // files shown turned / flipped (lowercase path -> orientation), this session
-    int levelsMode_ = 0;      // 0 = full bit depth, 1 = auto (min..max), 2 = auto stretch (stretch.h)
-    int astroLevelsMode_ = 2; // the same, of astronomy files (FITS)
+    bool levelsAuto_ = false;      // A: auto levels (View > Auto levels: the auto stretch, stretch.h, or min..max), else full bit depth
+    bool astroLevelsAuto_ = true;  // the same, of astronomy files (FITS)
     // The auto stretch's statistics, of the image they were measured on (measured when it is first stretched).
     std::weak_ptr<Image> stretchOf_;
     StretchStats stretchStats_;
@@ -755,6 +769,8 @@ private:
         double nominal = 0;
         bool gray = false;
         bool stretch = false;  // set in the auto stretch (for the status bar)
+        bool byHand = false;   // the window set by dragging the colour bar's ends (Manual): A goes back to auto
+        bool inverted = false; // of an inverted image (lo above hi): an image the other way has it turned round
     } lock_;
     bool bayerOn_ = true;  // Bayer frames debayered (else shown raw, one channel: only --bayer off, a shot's)
     int bayerPattern_ = 0;  // 0 the file's pattern, 1..4 that one (BayerName) in its place
@@ -766,9 +782,14 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr;
+    HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr, ramMenu_ = nullptr;
+    uint32_t ramIniMB_ = 0;  // Config > Memory budget's last item: the size Deneb.ini gave that is none of the presets (0: none)
+    uint64_t ramBudget_ = uint64_t(3) << 30;  // the memory budget in bytes (RamBudgetBytes), as the loader has it
+    std::wstring readAheadFile_;              // RequestAround's log: the file whose pages it last read ahead, and how many
+    size_t readAheadMost_ = 0;
+    bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
     HMENU batchMenu_ = nullptr;
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, autoLevelsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu: File .. Batch, the window menu's own submenus
     HMENU mouseMenu_ = nullptr;  // a right click's (RButton=Menu): File .. Measure
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
@@ -777,9 +798,14 @@ private:
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
-    int barDrag_ = -1;        // the mark the left button holds on the bar (0 low, 1 high), -1 none
+    int barDrag_ = -1;        // what the left button holds on the bar: 0 / 1 the low / high mark, 3 / 4 its low / high end; -1 none
+    int barHot_ = -1;         // what the mouse is over there (ColorBarHit), for an end's tab to light up
     int barDragY_ = 0;        // where the press was, and the mark's value then: it moves one value a pixel from there
     double barDragValue_ = 0;
+    // An end held: the window as it was pressed (R, G, B), its value a pixel then (signed: lo to hi, up the bar), and
+    // how far the mouse has moved it (Shift: a tenth a pixel, as it moves).
+    float barEndLo_[3] = {}, barEndHi_[3] = {};
+    double barEndStep_ = 0, barEndMoved_ = 0;
     double clipScale_ = 0;    // NominalMax of the image the marks were put on: an image of another depth drops them
 
     // The image as drawn, kept aside while the browse list is up (Renderer::SaveLayer): put back in a frame that

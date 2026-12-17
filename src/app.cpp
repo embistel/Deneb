@@ -109,6 +109,8 @@ constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Config > Remember window position
 constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Config > Resize window to image on Next / Previous
 constexpr UINT IDM_REDEVELOP = 0x1A50;        // View > Redevelop RAW (the camera RAW on screen developed)
+constexpr UINT IDM_AUTO_STRETCH = 0x1A60, IDM_AUTO_MINMAX = 0x1A70;  // View > Auto levels > Stretch, Min..max (A's auto)
+constexpr UINT IDM_RAM_BUDGET = 0x1A80;  // + 16 * i: Config > Memory budget > Auto, kRamSizesGB..., then a size Deneb.ini gave
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -199,6 +201,20 @@ constexpr double kWheelSteps[] = {2.0, 0, 1.25, 1.1};
 const wchar_t* const kWheelLabels[] = {L"Coarse: \u00D72 per notch", L"Levels: 100, 150, 200, 300% \u2026 (default)",
                                        L"Smooth: \u00D71.25 per notch", L"Fine: \u00D71.1 per notch"};
 constexpr uint32_t kWheelCount = uint32_t(std::size(kWheelSteps));
+// Config > Memory budget: Auto, then these (those up to four fifths of the computer's memory), then a size Deneb.ini
+// gave that is none of them.
+constexpr uint32_t kRamSizesGB[] = {2, 4, 8, 16, 32, 64, 128};
+constexpr uint32_t kRamItems = 2 + uint32_t(std::size(kRamSizesGB));
+
+// "16 GB", "1.5 GB", "800 MB"
+std::wstring MemorySizeText(uint64_t bytes)
+{
+    wchar_t buf[32];
+    if (bytes < (uint64_t(1) << 30)) swprintf(buf, 32, L"%u MB", unsigned(bytes >> 20));
+    else if (bytes % (uint64_t(1) << 30) == 0) swprintf(buf, 32, L"%u GB", unsigned(bytes >> 30));
+    else swprintf(buf, 32, L"%.1f GB", double(bytes) / double(uint64_t(1) << 30));
+    return buf;
+}
 
 const double kLadder[] = {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
                           2.0 / 3, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256};
@@ -273,7 +289,8 @@ const wchar_t* kHelp =
     L"                             shown by an icon at the status bar's left\n"
     L"Ctrl+5 / Ctrl+6              CFA: a Bayer frame's sites (camera RAW, FITS with BAYERPAT), from 100% up,\n"
     L"                             each in its filter's colour / in grey (a RAW's before white balance)\n"
-    L"A                            levels: full bit depth / auto min-max / auto stretch\n"
+    L"A                            auto levels on / off (off: full bit depth; DICOM: its window); auto is\n"
+    L"                             the auto stretch or min..max (View > Auto levels); a tag says which\n"
     L"Shift+A                      lock levels: the next images through this window / stretch\n"
     L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
     L"Shift+L                      lens correction of camera RAWs on / off: the distortion straightened as\n"
@@ -282,6 +299,8 @@ const wchar_t* kHelp =
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
     L"                             (Alt+Space > View > Colour map > Display colour map)\n"
+    L"Colour bar end drag          the window by hand (Manual): the value under or over the bar, up or\n"
+    L"                             down; Shift finer. Kept for the next images; A goes back to auto\n"
     L"P or /                       play / pause: animation, multi-page TIFF\n"
     L". / ,   Ctrl+PgDn / PgUp     next / previous frame or page\n"
     L"Ctrl+Home / Ctrl+End         first / last frame or page\n"
@@ -396,8 +415,6 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // 1) Start decoding before anything else exists. (An X-Trans file's GPU develop waits for the window's device.)
     HoldXTransGpu();
     loader_.Start(&renderer_, nullptr, WM_APP_LOADED, 3);
-    MEMORYSTATUSEX ms{sizeof(ms)};
-    if (GlobalMemoryStatusEx(&ms)) loader_.SetBudget(std::clamp<uint64_t>(ms.ullTotalPhys * 2 / 5, uint64_t(1) << 30, uint64_t(12) << 30));
     if (!path.empty()) {
         // CUDA is NOT initialised here: it serialises with D3D11 device creation inside the driver
         // (both load large driver DLLs under the loader lock). It starts right after the first frame.
@@ -412,6 +429,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Now, not later: the image requested above splits its decode by it as soon as it is read (max-1, the default, is
     // already in force).
     if (settings_.maxThreads != -1) SetMaxThreads(settings_.maxThreads);
+    ramBudget_ = RamBudgetBytes(settings_.ramBudgetMB, PhysicalMemoryBytes());  // (Config > Memory budget)
+    loader_.SetBudget(ramBudget_);
     view_.filter = settings_.filter;
     view_.grid = settings_.grid;
     view_.values = settings_.values;
@@ -488,6 +507,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     GdiFlush();
     firstPaintMs_ = MsSinceProcessStart();
     Log("first paint at %.1f ms (%s)", firstPaintMs_, swapReady_ ? "GPU" : "GDI");
+    loader_.FirstFramePainted();
+    if (MultiPage()) RequestAround();  // its other pages in the background, now that the first is on screen
     AfterFrame();
     if (shot_.out.empty()) StartColorPrep();  // the monitor's profile beside what follows (the first frame did not wait)
     if (shot_.out.empty() && !shot_.noActivate) {  // automated shots and --no-activate never take the keyboard focus (keys typed elsewhere would land here)
@@ -1103,6 +1124,7 @@ std::shared_ptr<const Xmp> App::SourceXmp() const
 void App::OnLoaded()
 {
     if (currentPath_.empty()) return;
+    if (pageThumbsStarted_) pageThumbs_.Retry();  // the page row's thumbnails of pages the loader was reading
     EntryPtr e = loader_.GetShowable(CurrentSource());
     if (e && e->done && !e->uploading) {
         if (e != shown_ || shownIsPreview_) {
@@ -1242,7 +1264,48 @@ void App::RequestAround()
     }
     int back = index_ - navDir_;
     if (back >= 0 && back < n) want.push_back(files_[size_t(back)]);
-    loader_.Request(want);
+    const size_t nearEnd = want.size();
+    // The file's other pages in the background, as many as fit nine tenths of the memory budget beside the near ones
+    // (counted as decoded and on the GPU): nearest first, the way they are going first (round to the first while they
+    // play), so that those farther away are let go as it moves. Loader::Request keeps to the budget as they decode. Only
+    // once a page of it is on screen and the window is painted: nothing of this before the first frame.
+    if (MultiPage() && !IsRawFileName(currentPath_) && firstPaintMs_ > 0 && image_ && ShownFile() == currentPath_) {
+        const int pages = int(pageCount_);
+        const uint64_t page = std::max<uint64_t>(1, image_->TotalBytes()), room = ramBudget_ / 10 * 9,
+                       nearBytes = uint64_t(nearEnd) * page * 2;
+        const size_t most = room > nearBytes ? size_t(std::min<uint64_t>((room - nearBytes) / page, 4096)) : 0;
+        std::vector<uint8_t> seen(size_t(pages), 0);  // the pages wanted already
+        seen[page_] = 1;
+        size_t wanted = 1;
+        for (size_t i = 1; i < nearEnd; ++i) {
+            uint32_t p = 0;
+            if (SourceFile(want[i], &p) == currentPath_ && p < uint32_t(pages) && !seen[p]) {
+                seen[p] = 1;
+                ++wanted;
+            }
+        }
+        size_t added = 0;
+        for (int d = 1; d < pages && added < most; ++d)
+            for (const int side : {pageDir_, -pageDir_}) {
+                int p = int(page_) + side * d;
+                if (pagePlaying_) p = (p % pages + pages) % pages;
+                if (p < 0 || p >= pages || seen[size_t(p)] || added >= most) continue;
+                seen[size_t(p)] = 1;
+                want.push_back(PageSource(currentPath_, uint32_t(p)));
+                ++added;
+            }
+        wanted += added;  // every page wanted: the page row has them all (SyncPageThumbs)
+        if (currentPath_ != readAheadFile_ || added != readAheadMost_) {
+            Log("read ahead: %zu of %d pages of %s in the background (%.0f MB a page, budget %.1f GB)", added, pages,
+                WideToUtf8(FileNameOf(currentPath_)).c_str(), double(page) / 1048576.0, ramBudget_ / 1073741824.0);
+            readAheadFile_ = currentPath_;
+            readAheadMost_ = added;
+        }
+        readAheadAll_ = wanted >= size_t(pages);
+    } else {
+        readAheadAll_ = false;
+    }
+    loader_.Request(want, nearEnd);
 }
 
 void App::UpdateTitle()
@@ -1276,7 +1339,9 @@ void App::StartAnimation()
     animWaiting_ = animStep_ = false;
     animShownMs_ = NowMs();
     pageRow_.framePx = pageRow_.frameFocus = 0;  // a new player has no thumbnails asked of it
-    player_.Start(ShownFile(), *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_);
+    // Its frame cache: Config > Memory budget less what the loader keeps (auto: the player's own figure).
+    const uint64_t cacheBudget = settings_.ramBudgetMB ? std::max<uint64_t>(1, ramBudget_ - std::min(ramBudget_, loader_.CachedBytes())) : 0;
+    player_.Start(ShownFile(), *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_, cacheBudget);
 }
 
 void App::StopAnimation()
@@ -1710,7 +1775,8 @@ void App::WheelZoom(int delta, bool fineRate, POINT p)
 
 void App::ResetLevels()
 {
-    loader_.SetAutoStretch(astroLevelsMode_ == 2, levelsMode_ == 2);  // the images read ahead are measured for it
+    // The images read ahead are measured for it.
+    loader_.SetAutoStretch(astroLevelsAuto_ && settings_.autoStretch, levelsAuto_ && settings_.autoStretch);
     if (!image_) return;
     Image& img = *image_;
     const float nominal = float(img.NominalMax());
@@ -1721,6 +1787,8 @@ void App::ResetLevels()
         std::copy(lock_.lo, lock_.lo + 4, view_.lo);
         std::copy(lock_.hi, lock_.hi + 4, view_.hi);
         std::copy(lock_.mid, lock_.mid + 3, view_.mid);
+        if (img.inverted != lock_.inverted)  // (DICOM MONOCHROME1 after MONOCHROME2, or the other way)
+            for (int c = 0; c < 3; ++c) std::swap(view_.lo[c], view_.hi[c]);
         view_.colorManage = lock_.colorManage;
         lockApplied_ = true;
         return;
@@ -1760,13 +1828,18 @@ void App::ResetLevels()
         view_.hi[3] = nominal;
         stretchFlat_ = !st.stretched;
         if (img.NominalMax() != clipScale_) view_.clipHiOn = view_.clipLoOn = false;
+        if (img.inverted)
+            for (int c = 0; c < 3; ++c) std::swap(view_.lo[c], view_.hi[c]);
         return;
     }
     bool useAuto = mode == 1;
+    // A DICOM file with a window of its own (Window Center / Width, or a VOI LUT's range) opens through it, as a
+    // DICOM viewer shows it, in place of its full bit depth (one among its values: Image::UsesFileWindow).
+    const bool fileWindow = mode == 0 && img.UsesFileWindow();
     // PQ / HLG / BT.2020: full bit depth = the whole signal range through the colour transform; auto levels shows
     // the raw signal min..max instead (no transform), like any other image.
     view_.colorManage = mode == 0;
-    if (img.type == PixelType::F32 && !useAuto && !img.color.Managed()) {
+    if (img.type == PixelType::F32 && !useAuto && !fileWindow && !img.color.Managed()) {
         // Float data outside [0,1] (raw sensor values, depth, ...) is shown min..max.
         for (uint32_t c = 0; c < std::min(img.channels, 3u); ++c)
             if (img.maxV[c] > 1.0f || img.minV[c] < 0.0f) useAuto = true;
@@ -1781,12 +1854,34 @@ void App::ResetLevels()
             hi = std::max(hi, img.maxV[c]);
         }
         if (hi <= lo) hi = lo + (img.type == PixelType::F32 ? 1e-6f : 1.0f);
+    } else if (fileWindow) {
+        lo = img.windowLo;
+        hi = img.windowHi;
     }
+    // Inverted (MONOCHROME1): the window turned round, its low end white (the views take lo above hi).
+    if (img.inverted) std::swap(lo, hi);
     for (int c = 0; c < 3; ++c) { view_.lo[c] = lo; view_.hi[c] = hi; }
     view_.lo[3] = 0;
     view_.hi[3] = nominal;
     // The clipping marks are values of the depth they were put on: an image of another depth goes without them.
     if (img.NominalMax() != clipScale_) view_.clipHiOn = view_.clipLoOn = false;
+}
+
+std::wstring App::LevelsModeText() const
+{
+    const int shown = ShownLevelsMode();
+    std::wstring t;
+    if (lockApplied_ && lock_.byHand && image_) {
+        return L"by hand (" + FormatSample(*image_, std::min(view_.lo[0], view_.hi[0])) + L".." +
+               FormatSample(*image_, std::max(view_.lo[0], view_.hi[0])) + (image_->inverted ? L"), inverted" : L")");
+    }
+    if (shown == 0 && image_ && image_->UsesFileWindow()) t = L"the file's window (" + Utf8ToWide(image_->windowText) + L")";
+    else if (shown == 0) t = LevelsMode() == 2 ? L"full bit depth (the log helix, in place of the auto stretch)" : L"full bit depth";
+    else if (shown == 1) t = L"auto (min..max)";
+    else t = HelixShown() ? L"auto stretch (the log helix in its place: full bit depth)"
+           : stretchFlat_ ? L"auto stretch (no spread to stretch: min..max)" : L"auto stretch";
+    if (image_ && image_->inverted) t += L", inverted";
+    return t;
 }
 
 bool App::ScreenToImage(int sx, int sy, int& ix, int& iy) const
@@ -1993,7 +2088,7 @@ void App::SetColorBar(bool on)
 {
     colorBar_ = on;
     if (!on) {
-        barDrag_ = -1;
+        barDrag_ = barHot_ = -1;
         if (GetCapture() == hwnd_) ReleaseCapture();
         view_.clipHiOn = view_.clipLoOn = false;
     }
@@ -2036,12 +2131,32 @@ void App::ColorBarMarks(const D2D1_RECT_F& bar, float arrowY[2], float labelY[2]
     }
 }
 
-// What client point (x, y) is over: 0 / 1 the low / high mark (its arrow or label), 2 the bar, -1 neither.
+// The ends' tabs: below and above the bar, as wide as the value written on them (Consolas, a digit 0.55 of its size).
+bool App::ColorBarEnd(const D2D1_RECT_F& bar, int end, D2D1_RECT_F& tab) const
+{
+    if (!image_ || BarChannel(view_) > 2) return false;  // alpha: a window of its own (0..full), not the levels
+    const float s = DpiScale(), h = std::round(17 * s);
+    const int c = BarChannel(view_);
+    const size_t chars = FormatSample(*image_, end ? view_.hi[c] : view_.lo[c]).size();
+    tab.left = bar.left - std::round(3 * s);
+    tab.right = std::round(bar.left + std::max(float(chars) * 7.2f * s + 5 * s, bar.right - bar.left + 3 * s));
+    tab.top = end ? bar.top - std::round(3 * s) - h : bar.bottom + std::round(3 * s);
+    tab.bottom = tab.top + h;
+    return true;
+}
+
+// What client point (x, y) is over: 3 / 4 the tab of the bar's low / high end; 0 / 1 the low / high mark (its arrow
+// or label); 2 the bar; -1 none. The tabs first: a mark's label near an end can sit over one.
 int App::ColorBarHit(int x, int y) const
 {
     D2D1_RECT_F bar;
     if (!ColorBarRect(bar)) return -1;
     const float s = DpiScale(), fx = float(x), fy = float(y);
+    for (int end = 1; end >= 0; --end) {
+        D2D1_RECT_F tab;
+        if (ColorBarEnd(bar, end, tab) && fx >= tab.left - 3 * s && fx <= tab.right + 3 * s && fy >= tab.top - 2 * s && fy <= tab.bottom + 2 * s)
+            return 3 + end;
+    }
     float arrowY[2], labelY[2];
     ColorBarMarks(bar, arrowY, labelY);
     const bool on[2] = {view_.clipLoOn, view_.clipHiOn};
@@ -2049,7 +2164,7 @@ int App::ColorBarHit(int x, int y) const
         if (on[i] && fx >= bar.left - 4 * s && fx <= bar.right + 130 * s &&
             (std::fabs(fy - labelY[i]) <= 10 * s || (fx <= bar.right + 12 * s && std::fabs(fy - arrowY[i]) <= 6 * s)))
             return i;
-    if (fx >= bar.left - 6 * s && fx <= bar.right + 6 * s && fy >= bar.top - 6 * s && fy <= bar.bottom + 6 * s) return 2;
+    if (fx >= bar.left - 6 * s && fx <= bar.right + 6 * s && fy >= bar.top && fy <= bar.bottom) return 2;
     return -1;
 }
 
@@ -2058,6 +2173,21 @@ bool App::ColorBarPress(int x, int y, bool right)
 {
     const int hit = ColorBarHit(x, y);
     if (hit < 0) return false;
+    if (hit >= 3) {  // an end: the left button holds it (the right does nothing there: the marks stay)
+        if (right || !image_) return true;
+        D2D1_RECT_F bar;
+        ColorBarRect(bar);
+        const int c = BarChannel(view_);
+        std::copy(view_.lo, view_.lo + 3, barEndLo_);
+        std::copy(view_.hi, view_.hi + 3, barEndHi_);
+        barEndStep_ = (double(view_.hi[c]) - view_.lo[c]) / std::max(1.0f, bar.bottom - bar.top);
+        barEndMoved_ = 0;
+        barDrag_ = hit;
+        barDragY_ = y;
+        SetCapture(hwnd_);
+        Invalidate();
+        return true;
+    }
     if (right) {
         if (hit != 1) SetClipMark(0, false, 0);
         if (hit != 0) SetClipMark(1, false, 0);
@@ -2081,6 +2211,40 @@ bool App::ColorBarPress(int x, int y, bool right)
 void App::ColorBarDrag(int y)
 {
     if (barDrag_ < 0 || !image_) return;
+    if (barDrag_ >= 3) {
+        // An end: up the bar, the way its values go (lo to hi, which an inverted image has the other way round), by
+        // the window's width over the bar's height a pixel, as it was pressed; Shift: a tenth of that.
+        barEndMoved_ += double(barDragY_ - y) * barEndStep_ * (GetKeyState(VK_SHIFT) < 0 ? 0.1 : 1.0);
+        barDragY_ = y;
+        const bool high = barDrag_ == 4, integer = image_->type != PixelType::F32;
+        const double full = image_->NominalMax();
+        const int c = BarChannel(view_);
+        // The ends keep their order and a gap: a whole value of an integer image, a millionth of the window of a float one.
+        const double sign = barEndHi_[c] >= barEndLo_[c] ? 1 : -1;
+        const double gap = integer ? 1 : std::max(1e-6 * std::fabs(double(barEndHi_[c]) - barEndLo_[c]), 1e-12);
+        double moved = integer ? std::round(barEndMoved_) : barEndMoved_;
+        // (the held end of channel c: the others go by as much)
+        const double held = (high ? barEndHi_[c] : barEndLo_[c]) + moved, other = high ? barEndLo_[c] : barEndHi_[c];
+        double v = held;
+        if (integer) v = std::clamp(v, 0.0, full);
+        if (high && sign * (v - other) < gap) v = other + sign * gap;
+        if (!high && sign * (other - v) < gap) v = other - sign * gap;
+        moved = v - (high ? barEndHi_[c] : barEndLo_[c]);
+        float* ends = high ? view_.hi : view_.lo;
+        const float* from = high ? barEndHi_ : barEndLo_;
+        bool changed = false;
+        for (int k = 0; k < 3; ++k) {
+            const float nv = float(from[k] + moved);
+            changed |= nv != ends[k];
+            ends[k] = nv;
+        }
+        if (changed) {
+            CaptureLevelsLock();  // kept for the images after this one, as Lock levels keeps it
+            lock_.byHand = true;
+        }
+        Invalidate();
+        return;
+    }
     double step = 1;
     if (image_->type == PixelType::F32) {
         const int c = BarChannel(view_);
@@ -2095,6 +2259,14 @@ void App::ColorBarRelease()
     if (barDrag_ < 0) return;
     const int i = barDrag_;
     barDrag_ = -1;
+    if (i >= 3) {
+        const int c = BarChannel(view_);
+        if (view_.lo[c] != barEndLo_[c] || view_.hi[c] != barEndHi_[c])
+            Log("levels by hand: %.10g..%.10g (was %.10g..%.10g)", view_.lo[c], view_.hi[c], barEndLo_[c], barEndHi_[c]);
+        if (GetCapture() == hwnd_) ReleaseCapture();
+        Invalidate();
+        return;
+    }
     const double v = i ? view_.clipHi : view_.clipLo;
     if (v != barDragValue_) Log("clip %s -> %.10g (dragged)", i ? "high" : "low", v);
     if (GetCapture() == hwnd_) ReleaseCapture();
@@ -2141,7 +2313,29 @@ void App::DrawColorBar()
         ClipColor(map, i == 1, marks[i].rgb);
         marks[i].label = (i ? L"\u2265 " : L"\u2264 ") + FormatSample(*image_, i ? view_.clipHi : view_.clipLo);
     }
-    hud_.ColorBar(bar, uint32_t(map), FormatSample(*image_, view_.hi[c]), FormatSample(*image_, view_.lo[c]), marks);
+    Hud::BarEnd ends[2];
+    for (int i = 0; i < 2; ++i) {
+        ends[i].text = FormatSample(*image_, i ? view_.hi[c] : view_.lo[c]);
+        ends[i].tab = ColorBarEnd(bar, i, ends[i].rect);
+        ends[i].lit = barDrag_ == 3 + i || (barDrag_ < 0 && barHot_ == 3 + i);
+    }
+    // A DICOM file's own window (its Window Center / Width), which it opens through: where it is on the bar while the
+    // levels are another window (auto, or set by hand on the bar's ends).
+    Hud::BarSpan span;
+    if (image_->HasFileWindow() && c < 3) {
+        const double w0 = image_->windowLo, w1 = image_->windowHi;
+        const float y0 = BarY(view_, bar, w0), y1 = BarY(view_, bar, w1);
+        const double a = std::min(view_.lo[c], view_.hi[c]), z = std::max(view_.lo[c], view_.hi[c]);
+        const bool in0 = w0 > a && w0 < z, in1 = w1 > a && w1 < z, same = w0 == a && w1 == z;
+        if (!same && (std::fabs(y0 - y1) >= 1 || in0 || in1)) {
+            span.on = true;
+            span.top = std::min(y0, y1);
+            span.bottom = std::max(y0, y1);
+            span.topTick = y0 < y1 ? in0 : in1;
+            span.bottomTick = y0 < y1 ? in1 : in0;
+        }
+    }
+    hud_.ColorBar(bar, uint32_t(map), ends, span, marks);
 }
 
 // ---------------------------------------------------------------------------------------------- tools
@@ -5256,15 +5450,26 @@ void App::Toast(const std::wstring& text, double ms)
 }
 
 // ---------------------------------------------------------------------------------------------- brightness / contrast
+// A page of a multi-page file has its own adjustment ("file|N"), but a DICOM file's frames are one series, read with
+// one adjustment: theirs is the file's, so it stays as they are paged through.
+std::wstring App::AdjustKey(const std::wstring& source) const
+{
+    uint32_t page = 0;
+    const std::wstring file = SourceFile(source, &page);
+    if (page > 0 && (IsDicomName(file) || (image_ && image_->format.rfind("DICOM", 0) == 0 && !_wcsicmp(file.c_str(), ShownFile().c_str()))))
+        return ToLower(file);
+    return ToLower(source);
+}
+
 App::FileAdjust* App::AdjustOf(const std::wstring& path)
 {
-    const auto it = adjusts_.find(ToLower(path));
+    const auto it = adjusts_.find(AdjustKey(path));
     return it == adjusts_.end() ? nullptr : &it->second;
 }
 
 const App::FileAdjust* App::AdjustOf(const std::wstring& path) const
 {
-    const auto it = adjusts_.find(ToLower(path));
+    const auto it = adjusts_.find(AdjustKey(path));
     return it == adjusts_.end() ? nullptr : &it->second;
 }
 
@@ -5516,7 +5721,7 @@ const Curve* App::ShownCurves() const
 bool App::BeginToolEdit()
 {
     if (!image_ || Preview() || ShownPath().empty() || !savedOver_.empty() || !BrowseEditable()) return false;
-    const std::wstring key = ToLower(ShownPath());
+    const std::wstring key = AdjustKey(ShownPath());
     FileAdjust& fa = adjusts_[key];
     const AdjustSet before = fa.set;
     const int target = TargetRegion(fa.set);
@@ -5814,7 +6019,7 @@ void App::ToolRelease(bool cancel)
     toolDrag_ = false;
     curveDrag_ = -1;
     if (held && GetCapture() == hwnd_) ReleaseCapture();
-    const auto it = adjusts_.find(ToLower(ShownPath()));
+    const auto it = adjusts_.find(AdjustKey(ShownPath()));
     if (it == adjusts_.end()) {
         Invalidate();
         return;
@@ -5912,7 +6117,7 @@ void App::AutoColor()
     if (toolDrag_ || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty() ||
         !BrowseEditable())
         return;
-    const std::wstring key = ToLower(ShownPath());
+    const std::wstring key = AdjustKey(ShownPath());
     FileAdjust& fa = adjusts_[key];
     AdjustSet& set = fa.set;
     const AdjustSet before = set;
@@ -7050,24 +7255,40 @@ std::wstring App::StatusRight() const
     }
     s += AdjustSummary();
     if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"\u00D7" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
-    if (lockApplied_ && lock_.stretch) {
-        s += L"[stretch, locked] ";
-    } else if (lockApplied_) {
+    // The levels' mode is a badge (StatusTags); a float image as it opens is shown over its range, written here.
+    if (!lockApplied_ && ShownLevelsMode() == 0 && image_ && image_->type == PixelType::F32 && !image_->UsesFileWindow()) {
         wchar_t buf[64];
-        swprintf(buf, 64, L"[%.4g..%.4g, locked] ", view_.lo[0], view_.hi[0]);
-        s += buf;
-    } else if (ShownLevelsMode() == 2 && !stretchFlat_) {
-        s += L"[stretch] ";
-    } else if (ShownLevelsMode() != 0 || (image_ && image_->type == PixelType::F32)) {
-        wchar_t buf[64];
-        swprintf(buf, 64, L"[%.4g..%.4g] ", view_.lo[0], view_.hi[0]);
+        swprintf(buf, 64, L"[%.4g..%.4g] ", std::min(view_.lo[0], view_.hi[0]), std::max(view_.lo[0], view_.hi[0]));
         s += buf;
     }
-    if (lock_.on && !lockApplied_ && image_) s += L"[lock: another kind of image] ";
+    if (lock_.on && !lockApplied_ && image_) s += lock_.byHand ? L"[manual: another kind of image] " : L"[lock: another kind of image] ";
     wchar_t z[32];
     swprintf(z, 32, view_.zoom >= 1 ? L"%.0f%%" : L"%.1f%%", view_.zoom * 100);
     s += z;
     return s;
+}
+
+// What the levels do to the image on screen besides its adjustments (which the XMP can keep): none when it is shown
+// at its full bit depth, as stored (a float image over its range); a DICOM file's own window (Window); auto (min..max)
+// or the auto stretch (A); a window set on the colour bar's ends (Manual) or held by Lock levels (Shift+A); drawn
+// inverted (DICOM MONOCHROME1, INVERSE).
+std::vector<std::wstring> App::StatusTags() const
+{
+    std::vector<std::wstring> t;
+    if (!image_) return t;
+    const int shown = ShownLevelsMode();
+    if (lockApplied_) {
+        if (lock_.stretch) t.push_back(L"Stretch");
+        t.push_back(lock_.byHand ? L"Manual" : L"Lock");
+    } else if (shown == 2 && !stretchFlat_) {
+        t.push_back(L"Stretch");
+    } else if (shown != 0) {
+        t.push_back(L"Auto");
+    } else if (image_->UsesFileWindow()) {
+        t.push_back(L"Window");
+    }
+    if (view_.lo[0] > view_.hi[0]) t.push_back(L"Inverted");  // (as drawn: the lock's window may be either way)
+    return t;
 }
 
 std::wstring App::InfoText() const
@@ -7239,9 +7460,7 @@ std::wstring App::InfoText() const
                 swprintf(buf, 512, L"Display   window %.6g .. %.6g, midtones %.5g   auto stretch (median %.6g, MADN %.4g, %.1f ms)\n",
                     view_.lo[0], view_.hi[0], view_.mid[0], stretchStats_.median[0], stretchStats_.madn[0], stretchStats_.ms);
             else
-                swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0],
-                    ShownLevelsMode() == 0 ? (LevelsMode() == 2 ? L"full bit depth (the log helix, in place of the auto stretch)" : L"full bit depth")
-                    : ShownLevelsMode() == 1 ? L"auto" : L"auto stretch (no spread: min..max)");
+                swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], LevelsModeText().c_str());
             debug += buf;
         }
         swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
@@ -7282,8 +7501,10 @@ bool App::TakeShot()
         if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
         view_.channelMode = shot_.channel >= 5 ? 0 : shot_.channel;  // 5 / 6: Bayer sites (Ctrl+5 / Ctrl+6)
         view_.cfa = shot_.channel == 5 ? 1 : shot_.channel == 6 ? 2 : 0;
-        if (shot_.levels >= 0) levelsMode_ = astroLevelsMode_ = shot_.levels;
-        else if (shot_.autoLevels) levelsMode_ = astroLevelsMode_ = 1;
+        // (for this run: a shot writes nothing to Deneb.ini)
+        if (shot_.levels >= 0) levelsAuto_ = astroLevelsAuto_ = shot_.levels > 0;
+        else if (shot_.autoLevels) levelsAuto_ = astroLevelsAuto_ = true;
+        if (shot_.levels > 0 || shot_.autoLevels) settings_.autoStretch = shot_.levels == 2;
         ResetLevels();
         colorBar_ = shot_.colorBar;
         if (shot_.clipHighOn) SetClipMark(1, true, ClipMarkValue(shot_.clipHigh));
@@ -7307,13 +7528,13 @@ bool App::TakeShot()
             return RoiAdjust{float((cropX_ + x0) / w), float((cropY_ + y0) / h), float((cropX_ + x1) / w), float((cropY_ + y1) / h), a};
         };
         if (!shot_.curves[0].empty() || !shot_.curves[1].empty() || !shot_.curves[2].empty() || !shot_.curves[3].empty()) {
-            FileAdjust& fa = adjusts_[ToLower(ShownPath())];
+            FileAdjust& fa = adjusts_[AdjustKey(ShownPath())];
             for (uint32_t c = 0; c < kCurveCount; ++c)
                 if (!shot_.curves[c].empty() && !ParseCurve(shot_.curves[c], fa.set.curves[c]))
                     Log("shot: cannot read curve %u \"%s\" (x,y;x,y;... in 0..1)", c, WideToUtf8(shot_.curves[c]).c_str());
         }
         if (shot_.hasAdjust || !shot_.roiAdjusts.empty()) {
-            FileAdjust& fa = adjusts_[ToLower(ShownPath())];
+            FileAdjust& fa = adjusts_[AdjustKey(ShownPath())];
             if (shot_.hasAdjust) {
                 const Adjust& adj = shot_.adjust;
                 if (shot_.roi[0] >= 0)  // --adjust, --light, --rgb, --hue with --roi: the adjustment of that region
@@ -7330,7 +7551,7 @@ bool App::TakeShot()
             }
         }
         if (!shot_.roiCurves.empty()) {
-            FileAdjust& fa = adjusts_[ToLower(ShownPath())];
+            FileAdjust& fa = adjusts_[AdjustKey(ShownPath())];
             for (const std::wstring& spec : shot_.roiCurves) {
                 RoiAdjust r;
                 uint32_t c = 0;
@@ -7482,7 +7703,11 @@ void App::Render()
     renderer_.WaitForFrame();  // (no wait when Run waited already)
     const double frameStart = frameAsked ? NowMs() : 0;
     double frameImage = 0, frameOverlay = 0;
-    if (image_ && !gpu_ && shown_ && !original_) gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
+    if (image_ && !gpu_ && shown_ && !original_) {
+        const double t0 = NowMs();
+        gpu_ = loader_.EnsureGpu(shown_, shownIsPreview_);
+        if (NowMs() - t0 > 1) Log("render waited %.1f ms for the image's upload", NowMs() - t0);  // (a page kept off the GPU)
+    }
     // (savedOver_: the shot waits until a file saved over itself is back on screen)
     bool shooting = !shot_.out.empty() && !shotTaken_ && swapReady_ && TakeShot() && savedOver_.empty();
     if (shooting && shot_.saveShotAt >= 0) {  // the save in the background: the shot once it is that far
@@ -7587,7 +7812,8 @@ void App::Render()
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
         if (showStatus_ && !sizing_)
-            hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages(), image_ ? image_->lensCorrected : -1);
+            hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages(), image_ ? image_->lensCorrected : -1,
+                           StatusTags());
         // The browse list up: the info panel and the colour map's bar stand aside (they come back as it closes).
         const bool infoUp = showInfo_ && !browse_.on;
         if (infoUp) RequestExif();
@@ -7814,17 +8040,16 @@ void App::DoCommand(uint32_t id)
         SetBayer((bayerPattern_ + 1) % int(kBayerItems));
         break;
     case IDC_LEVELS: {
-        // Locked, the next mode is fitted to this image and becomes what is locked.
-        const bool locked = lock_.on;
-        lock_.on = false;
-        int& mode = LevelsMode();
-        mode = (mode + 1) % 3;
+        // Auto levels on and off. A window set by hand (the colour bar's ends) goes back to auto; one set by hand on
+        // another kind of image is dropped too. Locked (Shift+A), the new state is fitted to this image and becomes
+        // what is locked.
+        const bool byHand = lock_.on && lock_.byHand, locked = lock_.on && !lock_.byHand;
+        lock_.on = lock_.byHand = false;
+        bool& on = LevelsAuto();
+        on = byHand && lockApplied_ ? true : !on;
         ResetLevels();
         if (locked) CaptureLevelsLock();
-        Toast(std::wstring(mode == 0 ? L"Levels: full bit depth" : mode == 1 ? L"Levels: auto (min..max)"
-            : HelixShown() ? L"Levels: auto stretch (the log helix in its place: full bit depth)"
-            : stretchFlat_ ? L"Levels: auto stretch (no spread to stretch: min..max)" : L"Levels: auto stretch") +
-            (locked ? L", locked" : L""), 1100);
+        Toast(L"Levels: " + LevelsModeText() + (locked ? L", locked" : L""), 1100);
         Invalidate();
         break;
     }
@@ -7953,6 +8178,17 @@ void App::SetWheelStep(double step)
     Toast(L"Wheel zoom: " + label, 1100);
 }
 
+void App::SetRamBudget(uint32_t mb)
+{
+    settings_.ramBudgetMB = mb;
+    Remember(L"ram-budget");
+    const uint64_t bytes = RamBudgetBytes(mb, PhysicalMemoryBytes());
+    ramBudget_ = bytes;
+    loader_.SetBudget(bytes);
+    RequestAround();  // as much read ahead as now fits (an animation playing keeps its frames until it is opened again)
+    Toast(L"Memory budget: " + (mb ? MemorySizeText(bytes) : L"auto (" + MemorySizeText(bytes) + L")"), 1100);
+}
+
 void App::SetGpuDecode(bool on)
 {
     settings_.gpuDecode = on;
@@ -8050,6 +8286,8 @@ void App::CaptureLevelsLock()
     lock_.nominal = image_->NominalMax();
     lock_.gray = image_->isGray;
     lock_.stretch = view_.Stretched() || (ShownLevelsMode() == 2 && !stretchFlat_);
+    lock_.byHand = false;
+    lock_.inverted = image_->inverted;
     lockApplied_ = true;
 }
 
@@ -8097,6 +8335,18 @@ void App::SetLensCorrection(bool on)
     Invalidate();
 }
 
+// View > Auto levels: what A's auto levels are, kept in Deneb.ini (auto-levels). An image shown in auto is fitted again.
+void App::SetAutoLevelsKind(bool stretch)
+{
+    if (settings_.autoStretch == stretch) return;
+    settings_.autoStretch = stretch;
+    Remember(L"auto-levels");
+    if (!lockApplied_) ResetLevels();
+    else loader_.SetAutoStretch(astroLevelsAuto_ && stretch, levelsAuto_ && stretch);
+    Toast(stretch ? L"Auto levels (A): the auto stretch" : L"Auto levels (A): min..max", 1300);
+    Invalidate();
+}
+
 void App::SetLevelsLock(bool on)
 {
     if (on) {
@@ -8105,7 +8355,7 @@ void App::SetLevelsLock(bool on)
         Toast(std::wstring(L"Levels locked: the next images are shown through this ") + (lock_.stretch ? L"stretch" : L"window") +
             L" (Shift+A unlocks)", 1800);
     } else {
-        lock_.on = false;
+        lock_.on = lock_.byHand = false;
         ResetLevels();
         Toast(L"Levels unlocked: each image fitted again", 1300);
     }
@@ -8393,6 +8643,7 @@ void App::BuildWindowMenu()
     if (!sys || configMenu_) return;
     // Every item is a command whose keys deneb_keys.ini names ([section] item=keys); the menu shows the first one.
     static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background", kColorMapSec[] = L"View/Colour map";
+    static const wchar_t kAutoLevelsSec[] = L"View/Auto levels";
     std::vector<KeyCommand> cmds;
     // Open, Reload and Save were keys of [Instance] before the File menu: their keys move here.
     cmds.push_back({IDM_OPEN, L"File", L"&Load ...", L"^O", L"Instance", L"Open"});
@@ -8445,6 +8696,8 @@ void App::BuildWindowMenu()
         if (i < 3) cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L"", L"View", kColorMapWas[i]});
         else cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L""});
     cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
+    cmds.push_back({IDM_AUTO_STRETCH, kAutoLevelsSec, L"&Stretch", L""});
+    cmds.push_back({IDM_AUTO_MINMAX, kAutoLevelsSec, L"&Min..max", L""});
     static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"E&xposure / Gamma", L"&Highlights / Shadows",
                                                           L"&RGB balance",
                                                           L"H&ue / Saturation", L"&Curves"};
@@ -8519,6 +8772,23 @@ void App::BuildWindowMenu()
         if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
         item(bayerMenu_, IDM_BAYER + 16 * i);
     }
+    ramMenu_ = CreatePopupMenu();
+    {
+        const uint64_t physical = PhysicalMemoryBytes();
+        AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET, (L"&Auto (" + MemorySizeText(RamBudgetBytes(0, physical)) + L")").c_str());
+        bool listed = settings_.ramBudgetMB == 0;
+        for (uint32_t i = 0; i < std::size(kRamSizesGB); ++i) {
+            if (physical && (uint64_t(kRamSizesGB[i]) << 30) > physical / 5 * 4) break;
+            AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET + 16 * (1 + i), (L"&" + std::to_wstring(kRamSizesGB[i]) + L" GB").c_str());
+            listed = listed || settings_.ramBudgetMB == kRamSizesGB[i] * 1024;
+        }
+        if (!listed) {  // Deneb.ini's own size
+            ramIniMB_ = settings_.ramBudgetMB;
+            AppendMenuW(ramMenu_, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET + 16 * (kRamItems - 1),
+                        (MemorySizeText(uint64_t(ramIniMB_) << 20) + L" (Deneb.ini)").c_str());
+        }
+    }
     // What is set once and left: the window menu's alone (the right-click menu has the rest).
     configMenu_ = CreatePopupMenu();
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom &filter");
@@ -8533,6 +8803,7 @@ void App::BuildWindowMenu()
     item(configMenu_, IDM_TOOL_BAR);
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(ramMenu_), L"Memory b&udget");
     item(configMenu_, IDM_GPU_DECODE);
     item(configMenu_, IDM_RAW_DEVELOP);
     item(configMenu_, IDM_CAMERA_COLOR);
@@ -8586,6 +8857,10 @@ void App::BuildWindowMenu()
     item(colorMapMenu_, IDM_COLOR_BAR);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(colorMapMenu_), L"Colour &map");
+    autoLevelsMenu_ = CreatePopupMenu();
+    item(autoLevelsMenu_, IDM_AUTO_STRETCH);
+    item(autoLevelsMenu_, IDM_AUTO_MINMAX);
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(autoLevelsMenu_), L"&Auto levels");
     item(viewMenu_, IDM_SHOW_TAGS);
     item(viewMenu_, IDM_LOCK_LEVELS);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
@@ -8660,6 +8935,10 @@ void App::SyncWindowMenu()
     for (uint32_t i = 0; i < kWheelCount; ++i)
         if (kWheelSteps[i] == wheelStep_)
             CheckMenuRadioItem(wheelMenu_, IDM_WHEEL, IDM_WHEEL + 16 * (kWheelCount - 1), IDM_WHEEL + 16 * i, MF_BYCOMMAND);
+    for (uint32_t i = 0; i < kRamItems; ++i) {
+        const uint32_t mb = i == 0 ? 0 : i == kRamItems - 1 ? ramIniMB_ : kRamSizesGB[i - 1] * 1024;
+        CheckMenuItem(ramMenu_, IDM_RAM_BUDGET + 16 * i, MF_BYCOMMAND | (mb == settings_.ramBudgetMB && (i != kRamItems - 1 || mb) ? MF_CHECKED : MF_UNCHECKED));
+    }
     CheckMenuItem(viewMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
@@ -8699,6 +8978,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(configMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_LOCK_LEVELS, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(autoLevelsMenu_, IDM_AUTO_STRETCH, IDM_AUTO_MINMAX, settings_.autoStretch ? IDM_AUTO_STRETCH : IDM_AUTO_MINMAX, MF_BYCOMMAND);
     CheckMenuItem(viewMenu_, IDM_LENS, MF_BYCOMMAND | (settings_.lensCorrection ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(bayerMenu_, IDM_BAYER, IDM_BAYER + 16 * (kBayerItems - 1), IDM_BAYER + 16 * uint32_t(bayerPattern_), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kMeasureCount; ++i)
@@ -8763,6 +9043,10 @@ bool App::OnWindowMenu(UINT id)
     }
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
     else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
+    else if (id >= IDM_RAM_BUDGET && id < IDM_RAM_BUDGET + 16 * kRamItems) {
+        const uint32_t i = (id - IDM_RAM_BUDGET) / 16;
+        SetRamBudget(i == 0 ? 0 : i == kRamItems - 1 ? ramIniMB_ : kRamSizesGB[i - 1] * 1024);
+    }
     else if (id == IDM_OPEN) OpenDialog();
     else if (id == IDM_RELOAD) Reload();
     else if (id == IDM_RENAME) RenameCurrent();
@@ -8801,6 +9085,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
     else if (id == IDM_LOCK_LEVELS) SetLevelsLock(!lock_.on);
+    else if (id == IDM_AUTO_STRETCH || id == IDM_AUTO_MINMAX) SetAutoLevelsKind(id == IDM_AUTO_STRETCH);
     else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(int(id - IDM_BAYER) / 16);
     else if (id == IDM_LENS) SetLensCorrection(!settings_.lensCorrection);
     else if (id == IDM_REDEVELOP) RedevelopRaw();
@@ -9202,6 +9487,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0) {
             toolHot_ = ToolIconAt(x, y);
             tagHot_ = toolHot_ < 0 ? TagAt(x, y) : -1;
+            barHot_ = toolHot_ < 0 && tagHot_ < 0 ? ColorBarHit(x, y) : -1;
             panelHot_ = InToolPanel(x, y) ? PanelButtonAt(x, y) : -1;
             if (tool_ == Tool::Curve && panelHot_ < 0 && InToolPanel(x, y)) UpdateCurveHot(x, y);
             else curveHot_ = -1;
@@ -9222,6 +9508,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         panelHot_ = -1;
         browse_.hotRow = -1;
         if (tagDrag_ < 0) tagHot_ = -1;
+        barHot_ = -1;
         if (!toolDrag_) curveHot_ = -1;
         Invalidate();
         return 0;

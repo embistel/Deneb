@@ -35,7 +35,7 @@ struct DecodeOptions {
 
 enum class FileFormat : uint8_t {
     Unknown, J2KBox, J2KStream, JXL, PNG, JPEG, JPEGLS, GIF, BMP, TIFF, WEBP, AVIF, HEIF, EXR, QOI,
-    PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, FITS, RAW, GZIP, ZSTD,
+    PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, FITS, RAW, GZIP, ZSTD, DICOM,
 };
 
 FileFormat DetectFormat(const uint8_t* data, size_t size, const std::wstring& ext);
@@ -135,6 +135,18 @@ bool DecodeFits(const uint8_t* data, size_t size, uint32_t page, int bayer, Imag
 // The decoded size of a FITS file's first page from its headers in data (the first part of the file); 0 when that
 // is not FITS or its first image header is not in it.
 uint64_t FitsDecodedBytes(const uint8_t* data, size_t size);
+// DICOM (codec/dicom.cpp, which says what is read and how): frame `page` of the file's pixel data (a multi-frame
+// file's frames are its pages; sets out.page and out.pageCount), the modality's values (Rescale applied: 8- / 16-bit
+// when they are whole numbers from 0 to 65535 for every stored value, float otherwise), colour as RGB; the file's
+// window and MONOCHROME1's inversion on out (Image::windowLo / windowHi, inverted). opt: the codecs' GPU options.
+bool DecodeDicom(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, const DecodeOptions& opt);
+// "DICM" after the 128-byte preamble; or, for a .dcm / .dicom (ext) without one, a dataset's first group there.
+bool LooksLikeDicom(const uint8_t* data, size_t size, const std::wstring& ext);
+// A .dcm or .dicom file name.
+bool IsDicomName(const std::wstring& name);
+// The decoded size of a DICOM file's frame from its header in data (the first part of the file; 0: not DICOM with
+// the preamble, or no size in it).
+uint64_t DicomDecodedBytes(const uint8_t* data, size_t size);
 
 // ---- decompression (codec/decompress.cpp)
 // Multi-member gzip is decoded member-parallel when member boundaries can be found.
@@ -191,6 +203,10 @@ std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, boo
 // those it has). The page's HDU first, then the primary header. codec/fits.cpp; ReadExifLines calls it for FITS
 // files (a .fits.gz: the start of it, inflated).
 std::vector<ExifLine> DescribeFits(const uint8_t* data, size_t size, uint32_t page);
+// What a DICOM header says of the picture, for the same section: modality, equipment, body part, study, series,
+// date, exposure, pixel size, windows, rescale, pixels, encoding, frames (only those it has). Never the patient's
+// name, ID or birth date. Text in the file's character set (UTF-8, ISO 8859, Korean, Chinese). codec/dicom.cpp.
+std::vector<ExifLine> DescribeDicom(const uint8_t* data, size_t size, uint32_t page);
 // Point tags kept in a FITS file: its REGION binary table (codec/fits.cpp says which and how), normalised (0..1) to
 // the first page as shown (rows turned over as Deneb shows them), as XmpTag is.
 struct FitsTag {

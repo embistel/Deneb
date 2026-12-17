@@ -20,6 +20,7 @@ const wchar_t* kPreviousKey = L"Software\\Deneb\\ThumbnailPrevious";
 const wchar_t* kExtensions[] = {
     L"jph", L"jhc", L"j2c", L"j2k", L"jpc", L"jp2", L"jpx", L"jpf", L"jxl", L"qoi", L"exr", L"hdr", L"pic", L"pfm",
     L"pgm", L"ppm", L"pbm", L"pnm", L"pam", L"jls", L"tga", L"psd", L"svg", L"svgz", L"fit", L"fits", L"fts", L"fz", L"gz",
+    L"dcm", L"dicom",
     L"dng", L"cr2", L"cr3", L"crw", L"nef", L"nrw", L"arw", L"srf", L"sr2",
     L"orf", L"ori", L"rw2", L"rwl", L"raf", L"pef", L"ptx", L"srw",
     L"iiq", L"cap", L"3fr", L"fff", L"mrw", L"mdc", L"x3f",

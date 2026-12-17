@@ -189,6 +189,7 @@ add_library(deneb_core STATIC
     src/codec/exr.cpp
     src/codec/bayer.cpp
     src/codec/fits.cpp
+    src/codec/dicom.cpp
     src/codec/misc.cpp
     src/codec/stb.cpp
     src/codec/svg.cpp

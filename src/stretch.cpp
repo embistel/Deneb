@@ -16,12 +16,12 @@ constexpr double kTargetBackground = 0.25;  // where the median lands
 constexpr size_t kFloatSamples = size_t(1) << 20;
 
 // The point below which half of a histogram's count lies, bin b covering [b - 0.5, b + 0.5) and the count spread
-// evenly over it (from0: bin 0 covers [0, 0.5), as a histogram of distances has it).
-template <typename C> double HalfPoint(const C* h, size_t bins, uint64_t n, bool from0)
+// evenly over it (from0: bin 0 covers [0, 0.5), as a histogram of distances has it); the bins from first on.
+template <typename C> double HalfPoint(const C* h, size_t bins, uint64_t n, bool from0, size_t first = 0)
 {
     const double half = double(n) * 0.5;
     double acc = 0;
-    for (size_t b = 0; b < bins; ++b) {
+    for (size_t b = first; b < bins; ++b) {
         if (!h[b]) continue;
         const double start = from0 && b == 0 ? 0.0 : double(b) - 0.5, width = from0 && b == 0 ? 0.5 : 1.0;
         if (acc + double(h[b]) >= half) return start + width * (half - acc) / double(h[b]);
@@ -30,14 +30,19 @@ template <typename C> double HalfPoint(const C* h, size_t bins, uint64_t n, bool
     return double(bins - 1);
 }
 
-// The median and the MADN of n samples from their histogram h (bin b: code b), exactly.
+// The median and the MADN of n samples from their histogram h (bin b: code b), exactly. The samples of 0, pure black,
+// are left out: no data (a mammogram's air, a mosaic's border, the frame around a scan), which would otherwise be the
+// "background" the stretch lifts, whatever the picture; unless every sample is 0.
 template <typename C> void MedianMadn(const C* h, size_t bins, uint64_t n, double& median, double& madn)
 {
-    median = HalfPoint(h, bins, n, false);
+    const uint64_t black = h[0];
+    const size_t first = black && n > black ? 1 : 0;
+    if (first) n -= black;
+    median = HalfPoint(h, bins, n, false, first);
     // Distances from the median's code (whole codes: a bin each).
     const size_t mc = size_t(std::clamp(std::lround(median), 0L, long(bins - 1)));
     std::vector<uint64_t> dev(bins, 0);
-    for (size_t b = 0; b < bins; ++b)
+    for (size_t b = first; b < bins; ++b)
         if (h[b]) dev[b > mc ? b - mc : mc - b] += h[b];
     madn = kMadToSigma * HalfPoint(dev.data(), bins, n, true);
 }
@@ -81,8 +86,9 @@ template <typename T> void IntegerStats(const Image& img, uint32_t nch, double m
 }
 
 // Float samples: about a million pixels spread over the image (an odd step through them), NaN and infinities
-// left out; the median and the MADN of those, exactly. The samples are gathered in parallel (most of the time: they
-// lie far apart in memory), then each channel is ranked on a thread of its own.
+// left out, and pure black too (0, and the channel's smallest value: a CT's padding outside the scan) unless that is
+// all there is; the median and the MADN of those, exactly. The samples are gathered in parallel (most of the time:
+// they lie far apart in memory), then each channel is ranked on a thread of its own.
 void FloatStats(const Image& img, uint32_t nch, double median[3], double madn[3])
 {
     const size_t total = size_t(img.width) * img.height;
@@ -98,11 +104,14 @@ void FloatStats(const Image& img, uint32_t nch, double median[3], double madn[3]
     });
     ParallelFor(nch, [&](size_t c) {
         float* const b = all.data() + c * count;
-        float* const e = std::remove_if(b, b + count, [](float s) { return !std::isfinite(s); });
+        float* e = std::remove_if(b, b + count, [](float s) { return !std::isfinite(s); });
         if (e == b) {
             median[c] = madn[c] = std::numeric_limits<double>::quiet_NaN();
             return;
         }
+        const float least = img.minV[c];
+        float* const data = std::partition(b, e, [least](float s) { return s != 0 && s != least; });
+        if (data != b) e = data;
         float* const mid = b + (e - b) / 2;
         std::nth_element(b, mid, e);
         const float med = *mid;

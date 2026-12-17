@@ -16,7 +16,7 @@ namespace {
 // What EstimateDecodedBytes says of a file that is not prefetched whatever the budget: it is decoded when shown.
 const uint64_t kDecodedWhenShown = ~uint64_t(0);
 
-// Decoded size of a JPEG, PNG or FITS from its size fields in the first 256 KB of the file, without reading the
+// Decoded size of a JPEG, PNG, FITS or DICOM from its size fields in the first 256 KB of the file, without reading the
 // rest; 0 when the format is another or the header does not fit in that much. kDecodedWhenShown for an SVG that
 // fills those 256 KB.
 uint64_t EstimateDecodedBytes(const std::wstring& path)
@@ -34,6 +34,7 @@ uint64_t EstimateDecodedBytes(const std::wstring& path)
     if (n >= 26 && !std::memcmp(d, "\x89PNG\r\n\x1a\n", 8) && !std::memcmp(d + 12, "IHDR", 4))
         return uint64_t(ReadBE32(d + 16)) * ReadBE32(d + 20) * (d[24] == 16 ? 8 : 4);
     if (const uint64_t fits = FitsDecodedBytes(d, n)) return fits;
+    if (const uint64_t dicom = DicomDecodedBytes(d, n)) return dicom;
     if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) {
         // An SVG costs by the number of its elements, whatever its size in pixels, and its drawing cannot be
         // cancelled: one of 256 KB or more takes from a good part of a second to many seconds (and, with layers,
@@ -108,6 +109,7 @@ void Loader::Start(Renderer* renderer, HWND notify, UINT message, int workers)
     renderer_ = renderer;
     notify_ = notify;
     message_ = message;
+    workers_ = workers;
     wchar_t check[8] = {};
     checkStretch_ = GetEnvironmentVariableW(L"DENEB_STRETCH_CHECK", check, 8) && check[0] == L'1';
     for (int i = 0; i < workers; ++i) threads_.emplace_back([this] { Worker(); });
@@ -158,6 +160,15 @@ void Loader::EndGpuHold()
     cv_.notify_all();
 }
 
+void Loader::FirstFramePainted()
+{
+    {
+        std::lock_guard lk(m_);
+        painted_ = true;
+    }
+    cv_.notify_all();
+}
+
 void Loader::SetDeviceReady()
 {
     {
@@ -165,16 +176,22 @@ void Loader::SetDeviceReady()
         deviceReady_ = true;
     }
     deviceCv_.notify_all();
+    { std::lock_guard lk(m_); }  // (a worker between its pick and its wait sees it: pick reads it under m_)
+    cv_.notify_all();            // the images decoded before it go onto the GPU (pick's uploads)
 }
 
-void Loader::Request(const std::vector<std::wstring>& wanted)
+void Loader::Request(const std::vector<std::wstring>& wanted, size_t nearEnd)
 {
     {
         std::lock_guard lk(m_);
         wanted_.clear();
-        for (const auto& p : wanted) {
+        wantedSet_.clear();
+        size_t nearCount = 0;
+        for (size_t i = 0; i < wanted.size(); ++i) {
+            const std::wstring& p = wanted[i];
             std::wstring k = Key(p);
-            if (std::find(wanted_.begin(), wanted_.end(), k) != wanted_.end()) continue;
+            if (!wantedSet_.insert(k).second) continue;
+            if (i < nearEnd) ++nearCount;
             wanted_.push_back(k);
             auto& e = entries_[k];
             if (!e) {
@@ -183,12 +200,52 @@ void Loader::Request(const std::vector<std::wstring>& wanted)
             }
             e->cancel = false;
         }
+        near_ = nearCount;
+        // A page being decoded in the background that has come near (a slow decode on a quarter of the threads): read
+        // again at once, as a near one, in a fresh entry; the background decode finishes into the old one, let go.
+        for (size_t i = 0; i < near_; ++i) {
+            EntryPtr& e = entries_[wanted_[i]];
+            if (e->inFlight && e->bgJob) {
+                e->cancel = true;
+                auto fresh = std::make_shared<CacheEntry>();
+                fresh->path = e->path;
+                e = std::move(fresh);
+            }
+        }
+        if (near_ < wanted_.size()) {  // a file's pages in the background: when they are all decoded (pick's log)
+            std::wstring file = SourceFile(wanted_[near_]);
+            if (file != bgFile_) {
+                bgFile_ = std::move(file);
+                bgStart_ = NowMs();
+                bgLogged_ = false;
+            }
+        }
+        // A page gone back into the background gives its GPU textures up (the window keeps the one it shows): the video
+        // memory holds the pages near the one on screen, not the whole file.
+        for (size_t i = near_; i < wanted_.size(); ++i) {
+            CacheEntry& e = *entries_[wanted_[i]];
+            if (e.gpu && e.done && !e.inFlight && !e.uploading) {
+                e.gpu.reset();
+                e.uploadTried = false;
+            }
+        }
         // Cancel decodes nobody wants any more (only cooperative decoders react).
         for (auto& [k, e] : entries_)
-            if (e->inFlight && std::find(wanted_.begin(), wanted_.end(), k) == wanted_.end()) e->cancel = true;
+            if (e->inFlight && !wantedSet_.count(k)) e->cancel = true;
         EvictLocked();
     }
     cv_.notify_all();
+}
+
+bool Loader::BackgroundFitsLocked(const CacheEntry& e) const
+{
+    const auto it = pageBytes_.find(Key(SourceFile(e.path)));
+    if (it == pageBytes_.end()) return true;  // (none decoded yet: the one on screen is, as a rule)
+    // What is wanted: the rest goes first when the budget is exceeded (EvictLocked).
+    uint64_t used = 0;
+    for (const std::wstring& k : wanted_)
+        if (const auto x = entries_.find(k); x != entries_.end()) used += x->second->Bytes();
+    return used + uint64_t(backgroundBusy_ + 1) * it->second <= budget_ / 10 * 9;
 }
 
 EntryPtr Loader::Get(const std::wstring& path)
@@ -196,6 +253,21 @@ EntryPtr Loader::Get(const std::wstring& path)
     std::lock_guard lk(m_);
     auto it = entries_.find(Key(path));
     return it != entries_.end() && it->second->done && !it->second->uploading ? it->second : nullptr;
+}
+
+int Loader::ImageFor(const std::wstring& path, ImagePtr& img)
+{
+    std::lock_guard lk(m_);
+    const std::wstring k = Key(path);
+    const auto it = entries_.find(k);
+    if (it == entries_.end()) return 0;
+    const CacheEntry& e = *it->second;
+    if (e.done) {
+        if (!e.image || !e.image->statsValid) return 0;
+        img = e.image;
+        return 1;
+    }
+    return wantedSet_.count(k) && !e.deferred ? -1 : 0;
 }
 
 EntryPtr Loader::WaitFor(const std::wstring& path, double timeoutMs, bool previewIsEnough)
@@ -378,7 +450,7 @@ void Loader::EvictLocked()
     // important wanted ones, never the current image (wanted_[0]).
     for (auto it = entries_.begin(); it != entries_.end() && total > budget_;) {
         auto& e = it->second;
-        if (!e->inFlight && std::find(wanted_.begin(), wanted_.end(), it->first) == wanted_.end()) {
+        if (!e->inFlight && !wantedSet_.count(it->first)) {
             total -= e->Bytes();
             it = entries_.erase(it);
         } else {
@@ -387,7 +459,7 @@ void Loader::EvictLocked()
     }
     // Drop unwanted error/empty entries regardless of budget.
     for (auto it = entries_.begin(); it != entries_.end();) {
-        if (!it->second->inFlight && !it->second->done && std::find(wanted_.begin(), wanted_.end(), it->first) == wanted_.end())
+        if (!it->second->inFlight && !it->second->done && !wantedSet_.count(it->first))
             it = entries_.erase(it);
         else
             ++it;
@@ -500,29 +572,88 @@ void Loader::Worker()
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     for (;;) {
+        SetThreadLimit(0);  // (a background job's, below)
         EntryPtr job;
-        bool isCurrent = false;
+        bool isCurrent = false, background = false, upload = false;
+        uint64_t pageBytes = 0;  // a page of this file decoded before: its bytes (0: none)
         uint64_t budget = 0;
         int bayer = 0;
         {
             std::unique_lock lk(m_);
             // The first wanted entry not yet decoded; a deferred one only when it is the image on screen, a JPEG or
-            // JPEG 2000 neighbour not while it waits for the GPU decoder (gpuHold_).
+            // JPEG 2000 neighbour not while it waits for the GPU decoder (gpuHold_), but for a later page of a file once
+            // the window's first frame is painted (a DICOM frame: the CPU takes it). A background one (a page past near_)
+            // while fewer than a quarter of the threads decode those and it fits the budget. Or a near one decoded in the
+            // background, to go onto the GPU.
             auto pick = [&] {
+                const bool painted = painted_;
+                bool bgPending = false;  // a background page not decoded yet
                 for (size_t i = 0; i < wanted_.size(); ++i) {
                     auto it = entries_.find(wanted_[i]);
-                    if (it != entries_.end() && !it->second->done && !it->second->inFlight &&
-                        (i == 0 || (!it->second->deferred && !(gpuHold_ && IsGpuDecodeName(SourceFile(it->second->path)))))) {
+                    if (it == entries_.end() || it->second->inFlight) {
+                        bgPending |= i >= near_;
+                        continue;
+                    }
+                    CacheEntry& e = *it->second;
+                    const bool bg = i >= near_;
+                    if (!e.done) {
+                        if (i != 0 && e.deferred) continue;
+                        bgPending |= bg;
+                        if (bg) {
+                            // The rest is further away: wait for a worker, or for room in the budget. As many at once
+                            // as a quarter of the threads (on four cores one: the others stay with the near ones).
+                            const int most = std::clamp(int(MaxThreads()) / 4, 1, std::max(1, workers_ - 1));
+                            if (backgroundBusy_ >= most || !BackgroundFitsLocked(e)) return false;
+                        } else if (i != 0 && gpuHold_ && IsGpuDecodeName(SourceFile(e.path)) &&
+                                   !(painted && e.path.find(L'|') != std::wstring::npos)) {
+                            continue;
+                        }
                         job = it->second;
                         isCurrent = i == 0;
+                        background = bg;
                         return true;
                     }
+                    if (!bg && e.image && !e.gpu && !e.uploadTried && !e.uploading && deviceReady_) {
+                        job = it->second;
+                        upload = true;
+                        return true;
+                    }
+                }
+                if (!bgLogged_ && near_ < wanted_.size() && !bgPending) {
+                    bgLogged_ = true;
+                    Log("read ahead: the %zu pages wanted of %s decoded in %.0f ms", wanted_.size() - near_,
+                        WideToUtf8(FileNameOf(bgFile_)).c_str(), NowMs() - bgStart_);
                 }
                 return false;
             };
             cv_.wait(lk, [&] { return stop_ || pick(); });
             if (stop_) return;
             job->inFlight = true;
+            if (upload) {
+                job->uploadTried = true;
+            } else {
+                job->uploadTried = false;
+                if (background) {
+                    ++backgroundBusy_;
+                    job->bgJob = true;
+                }
+                if (const auto pb = pageBytes_.find(Key(SourceFile(job->path))); pb != pageBytes_.end()) pageBytes = pb->second;
+            }
+        }
+        if (upload) {  // a page decoded in the background (or before the GPU device) has come near: onto the GPU
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            EnsureGpu(job, false);
+            MeasureStretchAhead(job);  // (its auto stretch, on the GPU now)
+            {
+                std::lock_guard lk(m_);
+                job->inFlight = false;
+                EvictLocked();
+            }
+            cv_.notify_all();
+            continue;
+        }
+        {
+            std::lock_guard lk(m_);
             job->started = NowMs();
             job->gen = gen_;
             bayer = bayer_;
@@ -532,15 +663,20 @@ void Loader::Worker()
             job->progress.Stage(L"Reading", 0, 0.15);
             budget = budget_;
         }
-        // Prefetch decodes run below normal priority so they never steal time from the image on screen.
-        SetThreadPriority(GetCurrentThread(), isCurrent ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
+        // Prefetch decodes run below normal priority so they never steal time from the image on screen; the background
+        // ones lower still, below the near ones, and on half the threads at most (the codecs' own pools run at normal
+        // priority; pick lets a quarter of the threads take background jobs at once, so on four cores one, on two).
+        SetThreadPriority(GetCurrentThread(), isCurrent    ? THREAD_PRIORITY_ABOVE_NORMAL
+                                              : background ? THREAD_PRIORITY_LOWEST
+                                                           : THREAD_PRIORITY_BELOW_NORMAL);
+        if (background) SetThreadLimit(std::max(1u, MaxThreads() / 2));
         uint32_t page = 0;
         const std::wstring file = SourceFile(job->path, &page), name = FileNameOf(file);
         // A neighbour whose decoded pixels would take over a quarter of the cache budget is not prefetched: it would
         // double the memory of a huge image on screen (its file and pixels next to the current ones) and compete with
-        // its upload. It decodes when it is shown.
+        // its upload. It decodes when it is shown. (A page: the file's estimate, or the largest of its pages decoded.)
         if (!isCurrent) {
-            const uint64_t estimate = EstimateDecodedBytes(file);
+            const uint64_t estimate = std::max(pageBytes, EstimateDecodedBytes(file));
             if (estimate > budget / 4) {
                 if (estimate == kDecodedWhenShown)
                     Log("prefetch %s deferred: a large SVG is drawn when it is shown", WideToUtf8(FileNameOf(job->path)).c_str());
@@ -551,6 +687,10 @@ void Loader::Worker()
                     std::lock_guard lk(m_);
                     job->deferred = true;
                     job->inFlight = false;
+                    if (background) {
+                        --backgroundBusy_;
+                        job->bgJob = false;
+                    }
                 }
                 cv_.notify_all();
                 continue;
@@ -566,11 +706,20 @@ void Loader::Worker()
         const double t0 = NowMs();
         ImagePtr img;
         Buffer data;
-        if (page > 0) {
+        const bool dicom = IsDicomName(name);
+        if (page > 0 || dicom) {
             // A later page of a multi-page file: mapped, so a stack of many pages is never read whole for each one
-            // (libtiff reads that page's directory and strips).
+            // (libtiff reads that page's directory and strips). A DICOM file's first frame too: a tomosynthesis
+            // series of a few hundred MB is read only as far as that frame's fragments.
             MappedFile map(file);
             job->progress.Stage(L"Decoding", 0, 0.95);
+            if (dicom) {  // its frames are JPEG 2000 or JPEG: routed as those files are (below)
+                const gpuload::Reading load = gpuload::Current();
+                // (a background frame on the CPU: on the GPU the frame on screen would queue behind it)
+                if (background || !gpuDecode_ || gpuload::PreferCpu(load)) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+                opt.gpuWait = isCurrent;
+                opt.wantWhy = gpuDecode_ && nvj2k::GetState() != nvj2k::State::Unavailable;
+            }
             if (!map.data) err = "cannot open the file";
             else {
                 const double readMs = NowMs() - t0;
@@ -595,7 +744,7 @@ void Loader::Worker()
             // inflating.
             const bool gpuDecode = gpuDecode_;
             const gpuload::Reading load = gpuload::Current();
-            const bool cpuRoute = !gpuDecode || gpuload::PreferCpu(load);
+            const bool cpuRoute = background || !gpuDecode || gpuload::PreferCpu(load);
             if (cpuRoute) opt.j2kPath = opt.jpegPath = opt.rawPath = CpuGpu::ForceCpu;
             opt.gpuWait = isCurrent;  // a read-ahead does not queue behind another file on the GPU: the CPU takes it
             opt.wantWhy = gpuDecode && nvj2k::GetState() != nvj2k::State::Unavailable;  // for the info panel
@@ -656,9 +805,9 @@ void Loader::Worker()
             }
             data.Clear();
         }
-        if (img) Log("decoded %s: read %.1f inflate %.1f decode %.1f (total %.1f ms) [%s%s%s]", WideToUtf8(FileNameOf(job->path)).c_str(),
+        if (img) Log("decoded %s: read %.1f inflate %.1f decode %.1f (total %.1f ms) [%s%s%s]%s", WideToUtf8(FileNameOf(job->path)).c_str(),
                      img->readMs, img->inflateMs, img->decodeMs, NowMs() - t0, img->decoder.c_str(),
-                     img->decoderWhy.empty() ? "" : ": ", img->decoderWhy.c_str());
+                     img->decoderWhy.empty() ? "" : ": ", img->decoderWhy.c_str(), background ? " in the background" : "");
         // Publish the CPU image first (the window can show it before the GPU device exists), then upload.
         bool stale = false;
         {
@@ -678,8 +827,17 @@ void Loader::Worker()
                 job->stretch.reset();
                 job->error = img ? std::string() : (err.empty() ? "decode failed" : err);
                 job->done = true;
-                job->uploading = img && deviceReady_.load();  // (no device yet: the window may show it without one)
+                // (no device yet: the window may show it without one; a background page stays off the GPU)
+                job->uploading = img && !background && deviceReady_.load();
                 if (!img) job->inFlight = false;
+                if (img && (page > 0 || img->pageCount > 1)) {  // the largest page decoded (pages of other sizes: a pyramid)
+                    uint64_t& most = pageBytes_[Key(file)];
+                    most = std::max<uint64_t>(most, img->TotalBytes());
+                }
+            }
+            if (background && !(img && !stale)) {
+                --backgroundBusy_;
+                job->bgJob = false;
             }
         }
         doneCv_.notify_all();
@@ -687,13 +845,26 @@ void Loader::Worker()
         if (notify_) PostMessageW(notify_, message_, 0, 0);
         if (img && !stale) {
             job->progress.Stage(L"Uploading", 0.95, 1);
-            if (WaitDevice()) EnsureGpu(job, false);
-            // Its auto stretch now, not when it is shown: there it would hold up the frame of the key that shows it.
-            MeasureStretchAhead(job);
+            // Not before the GPU device is there: the worker goes on decoding meanwhile (the window shows the image
+            // without one), and a worker puts it on the GPU once it is (pick's uploads), its stretch with it.
+            if (!background && deviceReady_) {
+                EnsureGpu(job, false);
+                {
+                    std::lock_guard lk(m_);
+                    job->uploadTried = true;
+                }
+                // Its auto stretch now, not when it is shown: there it would hold up the frame of the key that shows
+                // it. (A background page's when it comes near: on the CPU it would take all the cores.)
+                MeasureStretchAhead(job);
+            }
             {
                 std::lock_guard lk(m_);
                 job->inFlight = false;
                 job->uploading = false;
+                if (background) {
+                    --backgroundBusy_;
+                    job->bgJob = false;
+                }
                 job->preview.reset();
                 job->previewGpu.reset();
                 if ((job->gen != gen_ && BayerMatters(job->image)) ||

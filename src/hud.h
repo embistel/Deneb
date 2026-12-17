@@ -45,8 +45,9 @@ public:
     // one's numbered block, placed where it lies in the file, and the count after the bar. The current one is lit.
     // lens: after the strip, for a developed camera RAW (Image::lensCorrected), a lens drawn dark on a lit tile when
     // its distortion was corrected, light on a faint one when not; -1: none.
+    // tags: at the right end, after the right text, a word each on a tile of that text's gold ("Stretch", "Lock").
     void StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel = ShownChannel::None,
-        const StatusStrip& strip = {}, int lens = -1);
+        const StatusStrip& strip = {}, int lens = -1, const std::vector<std::wstring>& tags = {});
     float StatusBarHeight() const { return 26.0f * scale_; }
     // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn. A line holding only
     // kPanelRule is drawn as a thin rule across the box (a section break).
@@ -198,11 +199,15 @@ public:
         std::wstring readout, table;
     };
     void RegionPanel(const RegionView& v);
-    // View > Colour map > Display colour map: map (ColorMap, colormap.h) as a vertical bar, its low end at the bottom;
-    // top and bottom: the values of its ends, written above and below it. A mark (clipping warning) is a white arrow at
-    // arrowY pointing at the bar from its right, then a chip of its colour and its label, centred on labelY.
+    // View > Colour map > Display colour map: map (ColorMap, colormap.h) as a vertical bar, its low end at the bottom.
+    // ends: the values of its low (0) and high (1) ends, written below and above it; on a tab (a dark box) when it can
+    // be dragged, lit while the mouse is over it or holds it. span: a faint bracket at the bar's left, top..bottom (a
+    // DICOM file's own window), with a tick at an end that is on the bar. A mark (clipping warning) is a white arrow
+    // at arrowY pointing at the bar from its right, then a chip of its colour and its label, centred on labelY.
+    struct BarEnd { std::wstring text; bool tab = false, lit = false; D2D1_RECT_F rect{}; };
+    struct BarSpan { bool on = false; float top = 0, bottom = 0; bool topTick = false, bottomTick = false; };
     struct BarMark { bool on = false; float arrowY = 0, labelY = 0; float rgb[3] = {}; std::wstring label; };
-    void ColorBar(const D2D1_RECT_F& bar, uint32_t map, const std::wstring& top, const std::wstring& bottom, const BarMark marks[2]);
+    void ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2]);
     // The browse list (App's quick browsing): a panel at the window's left, a row an image (its thumbnail, its name
     // and marks), the highlighted row taller with what is known of the file beside its thumbnail. The header (the
     // sort, the place in the list) above, the keys below, a batch job's progress over them. App lays it out (the

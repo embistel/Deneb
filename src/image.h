@@ -130,6 +130,24 @@ struct Image {
     bool alphaOnBackground = false;
     // The ICC profile of its file (empty: none), read with it: what its colours mean on screen (colorprofile.h).
     Buffer icc;
+    // The window its file asks it to be shown through (DICOM Window Center / Width), in the units of its samples:
+    // windowLo..windowHi black to white. It opens through it (A off), and it is marked on the colour bar while the
+    // levels are another. windowText: as the file gives it.
+    float windowLo = 0, windowHi = 0;
+    std::string windowText;
+    bool HasFileWindow() const { return windowHi > windowLo; }
+    // The file's window as it opens: only one whose centre lies among its values (with its min / max known). A For
+    // Processing projection's can lie below all of them, which would show it black: that one opens at full bit depth.
+    bool UsesFileWindow() const
+    {
+        if (!HasFileWindow()) return false;
+        if (!statsValid) return true;
+        const float c = 0.5f * (windowLo + windowHi);
+        return c >= minV[0] && c <= maxV[0];
+    }
+    // Shown inverted, its smallest value white (DICOM MONOCHROME1, or a Presentation LUT Shape of INVERSE): the
+    // levels' window is turned round (lo above hi), in every levels mode.
+    bool inverted = false;
 
     // Per-channel statistics (native units), filled by ComputeStats.
     bool statsValid = false;

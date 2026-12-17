@@ -124,6 +124,20 @@ bool ShellThumb(const std::wstring& path, uint32_t px, bool cacheOnly, Thumb& ou
     return true;
 }
 
+// A thumbnail of an image decoded already (only read: its min / max are known).
+bool ThumbOfImage(Image& img, uint32_t px, Thumb& out)
+{
+    try {
+        bool alpha = false;
+        MakeThumbnailBGRA(img, px, out.bgra, out.width, out.height, alpha);
+    } catch (...) {
+        return false;
+    }
+    if (!out.width || !out.height || out.bgra.size() != size_t(out.width) * out.height) return false;
+    out.explorer = false;
+    return true;
+}
+
 // Deneb's own decoders (CPU), for what the shell has no thumbnail of.
 bool DenebThumb(const std::wstring& source, uint32_t px, Thumb& out)
 {
@@ -317,7 +331,7 @@ void ThumbCache::Forget(const std::wstring& path)
         Entry& e = it->second;
         if (e.thumb) bytes_ -= std::min(bytes_, BytesOf(*e.thumb));
         e.thumb.reset();
-        e.looked = e.inCache = e.failed = e.swept = false;
+        e.looked = e.inCache = e.failed = e.swept = e.coming = false;
         e.info.read = false;
         ++e.epoch;
         ++e.infoEpoch;
@@ -376,6 +390,31 @@ void ThumbCache::Evict()
     }
 }
 
+void ThumbCache::ChangeReach(int reach)
+{
+    {
+        std::lock_guard lk(m_);
+        if (reach == reach_) return;
+        reach_ = reach;
+    }
+    quickCv_.notify_all();
+    slowCv_.notify_all();
+}
+
+void ThumbCache::Retry()
+{
+    bool any = false;
+    {
+        std::lock_guard lk(m_);
+        for (Entry* e : at_)
+            if (e->coming) {
+                e->coming = false;
+                any = true;
+            }
+    }
+    if (any) slowCv_.notify_all();
+}
+
 ThumbCache::Job ThumbCache::NextQuick(size_t& at)
 {
     Job job = Job::None;
@@ -395,7 +434,7 @@ ThumbCache::Job ThumbCache::NextSlow(size_t& at)
     Job job = Job::None;
     VisitNear(int(at_.size()), first_, last_, focus_, reach_, [&](size_t i) {
         const Entry& e = *at_[i];
-        if (e.busy || e.thumb || e.failed || !e.looked || e.inCache) return false;
+        if (e.busy || e.thumb || e.failed || !e.looked || e.inCache || e.coming) return false;
         job = Job::Make;
         at = i;
         return true;
@@ -507,11 +546,26 @@ void ThumbCache::SlowRun()
             roomy = bytes_ < kKeep;
         }
         auto thumb = std::make_shared<Thumb>();
+        // An image the source has decoded already (a page the loader read): from it, nothing decoded again; one it is
+        // decoding: when it has it (Retry).
+        std::shared_ptr<Image> decoded;
+        const int from = source_ ? source_(path, decoded) : 0;
+        if (from < 0) {
+            std::lock_guard lk(m_);
+            auto it = entries_.find(key);
+            if (it != entries_.end()) {
+                it->second.busy = false;
+                it->second.coming = it->second.epoch == epoch && gen == gen_;
+            }
+            continue;
+        }
         // Made by the shell: in Explorer's cache from then on. Deneb's own, kept in memory alone: in the background
         // pass only while there is room for it (else when it comes near).
-        bool shell = ShellThumb(path, px, false, *thumb);
-        bool made = shell || ((job == Job::Make || roomy) && DenebThumb(path, px, *thumb));
-        const bool tried = shell || job == Job::Make || roomy;
+        bool shell = !decoded && ShellThumb(path, px, false, *thumb);
+        bool made = shell || (decoded ? ThumbOfImage(*decoded, px, *thumb)
+                                      : (job == Job::Make || roomy) && DenebThumb(path, px, *thumb));
+        const bool tried = shell || decoded || job == Job::Make || roomy;
+        decoded.reset();
         {
             std::lock_guard lk(m_);
             auto it = entries_.find(key);

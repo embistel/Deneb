@@ -236,7 +236,14 @@ namespace {
 std::atomic<int> g_workerPriority{THREAD_PRIORITY_ABOVE_NORMAL};
 std::atomic<int> g_maxThreads{-1};  // SetMaxThreads: > 0 that many, <= 0 every hardware thread but -n (max-1)
 
-// Worker threads beside the thread that calls ParallelFor, which works too: MaxThreads() in all, at most 32.
+// The max-threads setting's threads: MaxThreads() without a thread's own limit (SetThreadLimit), the pool's size.
+unsigned AllThreads()
+{
+    const int hw = int(HardwareThreads()), n = g_maxThreads.load(std::memory_order_relaxed);
+    return unsigned(std::max(1, n > 0 ? std::min(n, hw) : hw + n));
+}
+
+// Worker threads beside the thread that calls ParallelFor, which works too: AllThreads() in all, at most 32.
 // Workers above that number (after SetMaxThreads lowered it) stay parked and take no work.
 class Pool {
 public:
@@ -258,7 +265,7 @@ public:
     {
         {
             std::lock_guard lk(m_);
-            const size_t n = std::min(MaxThreads(), 32u) - 1;
+            const size_t n = std::min(AllThreads(), 32u) - 1;
             active_ = n;
             while (threads_.size() < n) threads_.emplace_back([this, i = threads_.size()] { Run(i); });
         }
@@ -309,11 +316,17 @@ Pool& GetPool()
 }
 }
 
+namespace {
+thread_local unsigned t_limit = 0;  // SetThreadLimit
+}
+
 unsigned MaxThreads()
 {
-    const int hw = int(HardwareThreads()), n = g_maxThreads.load(std::memory_order_relaxed);
-    return unsigned(std::max(1, n > 0 ? std::min(n, hw) : hw + n));
+    const unsigned all = AllThreads();
+    return t_limit ? std::min(all, t_limit) : all;
 }
+
+void SetThreadLimit(unsigned n) { t_limit = n; }
 
 void SetMaxThreads(int n)
 {
@@ -341,7 +354,7 @@ void SetThreadSerial(bool on) { t_serial = on; }
 void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
 {
     if (n == 0) return;
-    if (n == 1 || t_serial) {
+    if (n == 1 || t_serial || t_limit == 1) {
         for (size_t i = 0; i < n; ++i) fn(i);
         return;
     }
@@ -353,7 +366,7 @@ void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
         std::condition_variable cv;
     };
     auto sh = std::make_shared<Shared>();
-    const size_t helpers = std::min(n - 1, pool.Workers());
+    const size_t helpers = std::min({n - 1, pool.Workers(), t_limit ? size_t(t_limit) - 1 : n});  // (SetThreadLimit)
     auto work = [sh, n, &fn] {
         size_t i;
         while ((i = sh->next.fetch_add(1)) < n) {

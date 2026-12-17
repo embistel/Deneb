@@ -331,11 +331,19 @@ std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, boo
         found = true;
         return DescribeFits(f.data, f.size, page);
     }
+    // DICOM: what its header says of the picture, never of the patient (the same for a .dcm.gz's first megabyte).
+    if (format == FileFormat::DICOM) {
+        found = true;
+        return DescribeDicom(f.data, f.size, page);
+    }
     if (format == FileFormat::GZIP) {
         std::vector<uint8_t> head;
-        if (GunzipPrefix(f.data, f.size, size_t(1) << 20, head) && DetectFormat(head.data(), head.size(), L"") == FileFormat::FITS) {
-            found = true;
-            return DescribeFits(head.data(), head.size(), page);
+        if (GunzipPrefix(f.data, f.size, size_t(1) << 20, head)) {
+            const FileFormat inner = DetectFormat(head.data(), head.size(), L"");
+            if (inner == FileFormat::FITS || inner == FileFormat::DICOM) {
+                found = true;
+                return inner == FileFormat::FITS ? DescribeFits(head.data(), head.size(), page) : DescribeDicom(head.data(), head.size(), page);
+            }
         }
         return {};
     }

@@ -16,6 +16,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -24,6 +25,8 @@
 #include <vector>
 
 namespace deneb {
+
+struct Image;
 
 // A number for a thumbnail made outside a ThumbCache (an animation's frame), of the same series.
 uint64_t NewThumbSerial();
@@ -72,6 +75,13 @@ public:
     // Before Start: how many either side of the focus are made (100), and whether the rest are made in the background
     // too while there is room (the folder's: yes; a file's pages: no, a thousand-page stack is not decoded whole).
     void SetReach(int reach, bool sweep) { reach_ = reach; sweepAll_ = sweep; }
+    // After Start: another reach (a file's pages all read ahead: all of them).
+    void ChangeReach(int reach);
+    // Before Start: where an image already decoded comes from (a file's pages, from the loader): 1 and the image
+    // (only read), -1 one that is coming (asked again after Retry), 0 none (made as without it).
+    using Source = std::function<int(const std::wstring& path, std::shared_ptr<Image>& img)>;
+    void SetSource(Source source) { source_ = std::move(source); }
+    void Retry();  // the source has more: those that were coming are asked again
 
 private:
     struct Entry {
@@ -80,6 +90,7 @@ private:
         bool inCache = false;     // ... and it has one (or the shell made one)
         bool failed = false;      // neither the shell nor Deneb could make one
         bool swept = false;       // the background pass is done with it
+        bool coming = false;      // the source will have it (SetSource): not made until Retry
         bool infoBusy = false, busy = false;
         size_t index = 0;         // in list_
         uint32_t epoch = 0;       // one more for each Forget: what a job made of the file before is not kept
@@ -110,6 +121,7 @@ private:
     size_t sweep_ = 0;                       // the background pass: how far through list_
     int reach_ = 100;                        // SetReach
     bool sweepAll_ = true;
+    Source source_;
     size_t bytes_ = 0;
     bool stop_ = false, started_ = false;
     std::thread quick_, slow_;

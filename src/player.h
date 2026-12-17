@@ -30,8 +30,10 @@ public:
 
     // Starts decoding path's animation. `still` is frame 1 as shown (its metadata and bit depth are copied to every
     // frame). message is posted to notify (wParam = token) when the first frame's display time becomes known and
-    // when a frame arrives while the window waits for one (WantNotify).
-    void Start(const std::wstring& path, const Image& still, HWND notify, UINT message, WPARAM token);
+    // when a frame arrives while the window waits for one (WantNotify). cacheBudget: the bytes the first loop's frames
+    // may keep (Config > Memory budget, less what the loader keeps), 0 auto (a quarter of the free memory, 1.5 GB at
+    // most).
+    void Start(const std::wstring& path, const Image& still, HWND notify, UINT message, WPARAM token, uint64_t cacheBudget = 0);
     // Never blocks: the thread finishes the frame it is decoding and exits on its own.
     void Stop();
     bool Active() const { return s_ != nullptr; }
@@ -42,9 +44,11 @@ public:
     void WantNotify();                   // post the message as soon as a frame is ready
     bool FirstDelay(double& ms) const;   // display time of the still frame, once the thread knows it
     uint32_t FrameCount() const;         // 0 until known
-    // Thumbnails of the frames, for the window's row of frames: px 0 none; else each frame decoded (or taken from the
-    // frame cache) gets one of px, and while the thread has nothing else to do the cached frames nearest focus. The
-    // file is never decoded again for them: a frame not decoded yet has none.
+    // Thumbnails of the frames, for the window's row of frames: px 0 none (the row hidden: those made are kept); else
+    // each frame decoded (or taken from the frame cache) gets one of px, and while the thread has nothing else to do
+    // the cached frames, nearest focus first. An animation too big for the frame cache has a second decoder of its own
+    // go through the file once for the others (below normal priority, one frame in memory, the row up or not), so that
+    // the row fills in before the frames are played.
     void WantThumbs(uint32_t px, uint32_t focus);
     std::shared_ptr<const Thumb> FrameThumb(uint32_t frame) const;
     uint32_t Loops() const;
@@ -53,7 +57,8 @@ public:
 
 private:
     struct State;
-    static void Run(std::shared_ptr<State> s, std::wstring path);
+    static void Run(std::shared_ptr<State> s, std::wstring path, uint64_t cacheBudget);
+    static void ThumbPass(std::shared_ptr<State> s, std::wstring path, unsigned threads);
     std::shared_ptr<State> s_;
 };
 

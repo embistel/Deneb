@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace deneb {
@@ -39,6 +40,8 @@ struct CacheEntry {
     // the window's next frame would wait for the upload (hundreds of ms for a gigapixel image) and stall what moves.
     std::atomic<bool> uploading{false};
     std::mutex uploadMutex;
+    bool uploadTried = false;  // under the loader's lock: its image went (or is going) onto the GPU once, gpu or not
+    bool bgJob = false;        // under the loader's lock: a background decode of it is under way
     Progress progress;         // while it is decoded: reading, decoding, uploading (LoadProgress)
     double started = 0;        // NowMs() when its decode began
     uint32_t gen = 0;          // the loader's decode options (their generation) it was decoded with
@@ -71,6 +74,8 @@ public:
     void SetRawDevelop(bool on);
     // The GPU decoder is not going to start (no Direct3D display): JPEG 2000 neighbours no longer wait for it.
     void EndGpuHold();
+    // The window's first frame is painted: a multi-page file's next pages no longer wait for the GPU decoder (gpuHold_).
+    void FirstFramePainted();
     // Which images get their auto stretch statistics measured ahead: those of astronomy files (FITS) and those of
     // the others, as the levels mode of each is the auto stretch (App::LevelsMode). Images decoded from now on.
     void SetAutoStretch(bool astro, bool others) { stretchAstro_ = astro; stretchOthers_ = others; }
@@ -90,10 +95,17 @@ public:
     // Config > Develop RAW says; what is cached of it is dropped, to be decoded again when it is wanted.
     void DevelopRaw(const std::wstring& path);
 
-    // Replaces the wanted set (priority order). Entries outside it may be evicted when over budget.
-    void Request(const std::vector<std::wstring>& wanted);
+    // Replaces the wanted set (priority order). Entries outside it may be evicted when over budget. The first `nearEnd`
+    // are read as they always are (decoded, put on the GPU); the rest is the background (a multi-page file's other
+    // pages): decoded on the CPU at low priority when nothing nearer waits, on a quarter of the threads at most, as long
+    // as they fit the budget with the rest, and kept in memory without GPU textures. One that comes near is put on the
+    // GPU, one that goes back into the background gives its textures up.
+    void Request(const std::vector<std::wstring>& wanted, size_t nearEnd = ~size_t(0));
     // Finished entry for path (image or error), or nullptr.
     EntryPtr Get(const std::wstring& path);
+    // For a thumbnail of path (a page): 1 and its decoded image (with its min / max, which a thumbnail then only
+    // reads), -1 while it is wanted and yet to be decoded (ask again later), 0 neither (decode it yourself).
+    int ImageFor(const std::wstring& path, ImagePtr& img);
     // Blocks until path is finished (or has a preview) or timeout; returns the entry or nullptr.
     EntryPtr WaitFor(const std::wstring& path, double timeoutMs, bool previewIsEnough = false);
     // Entry that has either the finished image or a preview.
@@ -129,6 +141,16 @@ private:
     std::condition_variable cv_, doneCv_;
     std::map<std::wstring, EntryPtr> entries_;
     std::vector<std::wstring> wanted_;     // keys, priority order
+    std::unordered_set<std::wstring> wantedSet_;  // the same keys, to look up
+    size_t near_ = 0;                      // wanted_'s first entries read as always; the rest is the background (Request)
+    int workers_ = 0;
+    int backgroundBusy_ = 0;               // background decodes under way (pick: max-threads / 4, 1 .. workers_ - 1)
+    std::map<std::wstring, uint64_t> pageBytes_;  // a multi-page file (key) and the bytes of its largest page decoded
+    std::wstring bgFile_;                  // the file read in the background, since when, and whether all of it is told
+    double bgStart_ = 0;
+    bool bgLogged_ = false;
+    bool painted_ = false;                 // under m_: FirstFramePainted
+    bool BackgroundFitsLocked(const CacheEntry& e) const;  // one more background page decoded stays within the budget
     std::atomic<bool> deviceReady_{false};
     std::atomic<bool> gpuDecode_{true};
     std::atomic<bool> stretchAstro_{true}, stretchOthers_{false};
