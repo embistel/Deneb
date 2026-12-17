@@ -50,12 +50,26 @@ public:
         const StatusStrip& strip = {}, int lens = -1, const std::vector<std::wstring>& tags = {});
     float StatusBarHeight() const { return 26.0f * scale_; }
     // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn. A line holding only
-    // kPanelRule is drawn as a thin rule across the box (a section break).
+    // kPanelRule is drawn as a thin rule across the box (a section break); kPanelRule and one of the kRule letters
+    // after it, as that rule with the section's icon at its left end.
     static constexpr wchar_t kPanelRule = L'\x1E';
+    static constexpr wchar_t kRuleCamera = L'c', kRuleImage = L'i', kRulePlace = L'p', kRuleObservation = L'o',
+                             kRuleMedical = L'm', kRuleTags = L't', kRuleDebug = L'g';
+    // kPanelLink in a line (in the place of a space): the rest of the line is a link, drawn in a link's blue and
+    // underlined; Links() are where those of the last panel were drawn, in order.
+    static constexpr wchar_t kPanelLink = L'\x1D';
+    // kPanelIcon and one of the kIcon letters at a line's start: that icon, drawn in those two cells (the text after a
+    // space); kIconNone: none, the text in the column of those lines' text. kPanelBold in a line (in the place of a
+    // space): the rest of the line in bold.
+    static constexpr wchar_t kPanelIcon = L'\x1C', kPanelBold = L'\x1F';
+    static constexpr wchar_t kIconFile = L'f', kIconFolder = L'd', kIconNone = L' ';
     // Stars (\u2605 \u2606, a rating) are drawn gold; Stars() are where those of the last panel were drawn, in order.
     // A dot (\u25CF) before a colour label's name (Red, Yellow, Green, Blue, Purple) is drawn in that colour.
     D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono);
     const std::vector<D2D1_RECT_F>& Stars() const { return stars_; }
+    const std::vector<D2D1_RECT_F>& Links() const { return links_; }
+    // How many cells of the fixed-width font a top-left Panel's line has room for across the window.
+    int PanelColumns();
     static constexpr wchar_t kStarOn = L'\u2605', kStarOff = L'\u2606';
     void CenterMessage(const std::wstring& text, bool error);
     void Toast(const std::wstring& text, float alpha);
@@ -264,6 +278,10 @@ private:
     // The icon of tool i (0 B .. 5 C, 6 .. 9 the measure tools and the tags) or button (10 rotate, 11 and 12 flip) in its
     // square; state: the rotate button's quarters, a flip button's flip.
     void Icon(int i, const D2D1_RECT_F& box, float alpha, int state = 0);
+    // The small icon of a panel section's rule (one of the kRule letters) in its square: a camera, a picture, a map
+    // pin, a sparkle (FITS), a heartbeat (DICOM), a tag (XMP), a gear (debug); or a line's (kIcon): a page (the file),
+    // a folder.
+    void PanelIcon(wchar_t icon, const D2D1_RECT_F& box);  // a kRule or kIcon letter's, in that square
 
     Renderer* renderer_ = nullptr;
     bool ready_ = false;
@@ -284,14 +302,16 @@ private:
     ComPtr<IDWriteTextFormat> ui_, mono_, big_;
     ComPtr<IDWriteTextFormat> uiTrim_;  // ui_, a line too long for its box ending in "..."
     ComPtr<IDWriteTextFormat> badge_;   // the status bar's channel icon: small, bold
+    float monoCell_ = 0.0f;             // the width of one of mono_'s cells (0: not measured at this scale yet)
     float ChannelIcon(ShownChannel c, float x, float midY);  // drawn at x, centred on midY; its width
     float PageStrip(const StatusStrip& s, float x, float midY, float maxWidth);  // the same, for the pages or frames
     float LensIcon(bool corrected, float x, float midY);  // the same, for a developed camera RAW's lens correction
     ComPtr<IDWriteInlineObject> ellipsis_;
     ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
+    ComPtr<ID2D1SolidColorBrush> link_;  // made with the first link drawn
     ComPtr<ID2D1StrokeStyle> dash_;
     ComPtr<ID2D1StrokeStyle> round_;  // round caps and joins: an outline drawn as with a pen
-    std::vector<D2D1_RECT_F> stars_;
+    std::vector<D2D1_RECT_F> stars_, links_;
     D2D1_COLOR_F Shade(const D2D1_COLOR_F& c) const;  // c as SetBrush draws it (dimmed; on an HDR swap chain, linear)
     // The stars of layout (text: what it lays out) in gold and gray, a little larger than the text, and a label's
     // dot in its colour. Before the layout is measured: the stars widen the line.

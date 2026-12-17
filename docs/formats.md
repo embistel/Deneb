@@ -109,8 +109,8 @@ Bayer file's mosaic, an X-Trans file's demosaiced picture before its tone curve)
 for the three channels are fitted on half of those blocks and checked on the other half, and they take the place of
 LibRaw's only when they come closer to the picture (a median CIE76 difference 20% and 0.5 lower at least). On a Bayer
 file the matrix goes into the shader's colour matrix and the curve becomes its tone table, so drawing costs nothing
-more; on an X-Trans file they go into the pass that puts the tone curve on the picture. The info panel's Format line
-says "colour matched to the camera's picture". On a 32-thread PC the step took 11–28 ms a Bayer file, and an X-Trans
+more; on an X-Trans file they go into the pass that puts the tone curve on the picture. The info panel's debug part
+(`debug_info=1`) says "colour matched to the camera's picture" on its Develop line. On a 32-thread PC the step took 11–28 ms a Bayer file, and an X-Trans
 file's tone step took 20–35 ms longer with it; the picture was decoded before the unpack ended in every file tried
 but a Sigma fp DNG (87 ms). Against each camera's JPEG (CIEDE2000, median of the flatter half of the 8 px blocks),
 twelve cameras went from 3.0–16.7 with LibRaw's colour to 0.7–4.2: a Canon EOS R5 Mark II from 10.2 to 0.7, a Sony

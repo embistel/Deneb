@@ -85,9 +85,36 @@ bool CicpPrimaries(uint8_t p, cmsCIExyYTRIPLE& rgb, cmsCIExyY& white)
     }
 }
 
+// A camera JPEG's Adobe RGB, its EXIF's word for it (ImageProfile): the profile is made with the conversion, beside
+// the first frame, not when the image is shown.
+const char* const kAdobeRgbKey = "exif adobe rgb";
+
+// Adobe RGB (1998): its primaries, D65 white, gamma 563/256. Version 2, which every reader takes, and named as a
+// compatible one, not Adobe's own.
+cmsHPROFILE AdobeRgbProfile()
+{
+    const cmsCIExyY white = {0.3127, 0.3290, 1.0};
+    const cmsCIExyYTRIPLE rgb = {{0.64, 0.33, 1.0}, {0.21, 0.71, 1.0}, {0.15, 0.06, 1.0}};
+    cmsToneCurve* gamma = cmsBuildGamma(nullptr, 563.0 / 256.0);
+    if (!gamma) return nullptr;
+    cmsToneCurve* curves[3] = {gamma, gamma, gamma};
+    cmsHPROFILE h = cmsCreateRGBProfile(&white, &rgb, curves);
+    cmsFreeToneCurve(gamma);
+    if (h) {
+        cmsSetProfileVersion(h, 2.1);
+        if (cmsMLU* name = cmsMLUalloc(nullptr, 1)) {
+            cmsMLUsetASCII(name, "en", "US", "Adobe RGB (1998) compatible");
+            cmsWriteTag(h, cmsSigProfileDescriptionTag, name);
+            cmsMLUfree(name);
+        }
+    }
+    return h;
+}
+
 cmsHPROFILE OpenProfile(const ColorProfile& p)
 {
     if (!p.icc.empty()) return cmsOpenProfileFromMem(p.icc.data(), cmsUInt32Number(p.icc.size()));
+    if (p.key == kAdobeRgbKey) return AdobeRgbProfile();
     if (p.IsSrgb()) return cmsCreate_sRGBProfile();
     cmsCIExyYTRIPLE rgb;
     cmsCIExyY white;
@@ -97,6 +124,50 @@ cmsHPROFILE OpenProfile(const ColorProfile& p)
     cmsHPROFILE h = cmsCreateRGBProfile(&white, &rgb, curves);
     cmsFreeToneCurve(curve);
     return h;
+}
+
+// libjxl names the ICC profiles it writes by their fields: "RGB_D65_SRG_Rel_SRG" is colour space, white, primaries,
+// intent and curve (a gray one has no primaries). Said in words, as the CICP colours are: "sRGB", "Display P3",
+// "BT.2020, PQ", "sRGB, linear", "Gray, sRGB curve". Any other name stays as it is.
+std::wstring ReadableProfileName(const std::wstring& name)
+{
+    std::vector<std::wstring> f;
+    for (size_t at = 0;;) {
+        const size_t end = name.find(L'_', at);
+        f.push_back(name.substr(at, end == std::wstring::npos ? end : end - at));
+        if (end == std::wstring::npos) break;
+        at = end + 1;
+    }
+    const bool gray = f.size() == 4 && f[0] == L"Gra";
+    if (!gray && !(f.size() == 5 && f[0] == L"RGB")) return name;
+    const std::wstring& white = f[1];
+    const std::wstring& intent = f[f.size() - 2];
+    const std::wstring& tf = f.back();
+    const std::wstring prim = gray ? L"" : f[2];
+    if (intent != L"Per" && intent != L"Rel" && intent != L"Sat" && intent != L"Abs") return name;
+    std::wstring space, own;  // own: the curve the space has of itself (left unsaid)
+    if (gray) space = L"Gray";
+    else if (prim == L"SRG") space = L"sRGB", own = L"SRG";
+    else if (prim == L"202") space = L"BT.2020", own = L"709";
+    else if (prim == L"DCI") space = white == L"DCI" ? L"DCI-P3" : L"Display P3", own = white == L"DCI" ? L"DCI" : L"SRG";
+    else return name;
+    if (white != L"D65" && !(prim == L"DCI" && white == L"DCI")) {
+        if (white == L"EER") space += L", white E";
+        else if (white == L"DCI") space += L", DCI white";
+        else return name;
+    }
+    if (tf == own) return space;
+    if (tf == L"SRG") return space + L", sRGB curve";
+    if (tf == L"Lin") return space + L", linear";
+    if (tf == L"709") return space + L", BT.709 curve";
+    if (tf == L"PeQ") return space + L", PQ";
+    if (tf == L"HLG") return space + L", HLG";
+    if (tf == L"DCI") return space + L", gamma 2.6";
+    if (tf.size() > 1 && tf[0] == L'g') {
+        const double g = _wtof(tf.c_str() + 1);
+        if (g > 0) return space + L", gamma " + Utf8ToWide(Format("%.3g", 1.0 / g));
+    }
+    return name;
 }
 
 std::wstring ProfileDescription(cmsHPROFILE h)
@@ -416,6 +487,37 @@ std::wstring IccDescription(const uint8_t* icc, size_t size)
     return s;
 }
 
+// The Adobe RGB profile as ICC bytes, made once, for a file saved from such a JPEG (AddExifSpaceIcc).
+static const std::vector<uint8_t>& AdobeRgbIcc()
+{
+    static const std::vector<uint8_t> icc = [] {
+        QuietLcms();
+        std::vector<uint8_t> bytes;
+        cmsHPROFILE h = AdobeRgbProfile();
+        cmsUInt32Number n = 0;
+        if (h && cmsSaveProfileToMem(h, nullptr, &n) && n) {
+            bytes.resize(n);
+            if (!cmsSaveProfileToMem(h, bytes.data(), &n)) bytes.clear();
+        }
+        if (h) cmsCloseProfile(h);
+        // A fixed creation date (2026-12-17) in place of the clock's: a file saved twice is the same.
+        static const uint8_t kDate[12] = {0x07, 0xEA, 0, 12, 0, 17, 0, 0, 0, 0, 0, 0};
+        if (bytes.size() >= 128) std::memcpy(bytes.data() + 24, kDate, sizeof kDate);
+        return bytes;
+    }();
+    return icc;
+}
+
+void AddExifSpaceIcc(SourceMeta& meta, const std::wstring& file)
+{
+    const std::wstring ext = ExtensionOf(file);
+    if (!meta.icc.empty() || meta.exif.empty() || !(ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif")) return;
+    if (ExifColorSpace(meta.exif.data(), meta.exif.size()) != Image::ExifSpace::AdobeRgb) return;
+    const std::vector<uint8_t>& icc = AdobeRgbIcc();
+    meta.icc.Resize(icc.size());
+    if (!icc.empty()) std::memcpy(meta.icc.data(), icc.data(), icc.size());
+}
+
 ColorProfile ImageProfile(const Image& img, bool wideManaged)
 {
     QuietLcms();
@@ -449,7 +551,7 @@ ColorProfile ImageProfile(const Image& img, bool wideManaged)
             p.icc.Resize(img.icc.size());
             std::memcpy(p.icc.data(), img.icc.data(), img.icc.size());
             p.key = IccKey(p.icc);
-            p.name = name.empty() ? L"(no description)" : name;
+            p.name = name.empty() ? L"(no description)" : ReadableProfileName(name);
             p.from = L"ICC profile";
             return p;
         }
@@ -465,6 +567,14 @@ ColorProfile ImageProfile(const Image& img, bool wideManaged)
         p.name = Utf8ToWide(ColorDescription(shown));
         return p;
     }
+    // A camera JPEG with no profile: the colour space its EXIF names. Only named here: OpenProfile makes it.
+    if (img.exifSpace == Image::ExifSpace::AdobeRgb && !img.isGray) {
+        p.key = kAdobeRgbKey;
+        p.name = L"Adobe RGB (1998)";
+        p.from = L"EXIF colour space";
+        return p;
+    }
+    if (img.exifSpace == Image::ExifSpace::Srgb) p.from = L"EXIF colour space";
     if (c.IsLinear() || img.type == PixelType::F32) p.from = L"assumed (data shown through its window)";
     return p;
 }

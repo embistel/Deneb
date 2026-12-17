@@ -777,6 +777,7 @@ int wmain(int argc, wchar_t** argv)
             SourceMeta m;
             ReadSourceMeta(argv[i], m, opt.page);
             img->icc = std::move(m.icc);
+            if (img->format == "JPEG" && img->icc.empty() && !m.exif.empty()) img->exifSpace = ExifColorSpace(m.exif.data(), m.exif.size());
             const ColorProfile p = ImageProfile(*img);
             const double t0 = NowMs();
             const std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(p, d, err);
@@ -827,7 +828,10 @@ int wmain(int argc, wchar_t** argv)
             const double t0 = NowMs();
             const std::vector<ExifLine> lines = ReadExifLines(argv[i], 0, found);
             printf("%s\t%s\t%.2f ms\n", WideToUtf8(FileNameOf(argv[i])).c_str(), found ? "exif" : "none", NowMs() - t0);
-            for (const ExifLine& l : lines) printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
+            for (const ExifLine& l : lines) {
+                printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
+                if (!l.link.empty()) printf("  %-10s%s\n", "", WideToUtf8(l.link).c_str());  // where a click on it goes
+            }
         }
         return 0;
     } else if (cmd == L"xmp" && argc >= 3) {
@@ -946,6 +950,7 @@ int wmain(int argc, wchar_t** argv)
         double best = 1e30;
         SourceMeta meta;  // PNG / TIFF / JPEG as Save writes them: the input's ICC profile and EXIF
         ReadSourceMeta(argv[2], meta);
+        AddExifSpaceIcc(meta, argv[2]);
         if (ext == L"tif" || ext == L"tiff") {
             const double t0 = NowMs();
             ok = EncodeTiff(*img, out, err, &meta);

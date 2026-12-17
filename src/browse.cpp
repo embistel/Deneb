@@ -1034,6 +1034,7 @@ void App::RunBatch(Batch& b)
                 if (lossy && (img->type == PixelType::F32 || img->color.IsHdr())) { out = Outcome::Skipped; break; }
                 SourceMeta meta;
                 ReadSourceMeta(path, meta);
+                AddExifSpaceIcc(meta, path);
                 meta.orientation = 1;  // (the decoder turned the pixels)
                 Xmp xmp;
                 const std::string packet = ReadXmpPacket(path);
@@ -1064,6 +1065,7 @@ void App::RunBatch(Batch& b)
                 ApplyAdjust(*img, set);
                 SourceMeta meta;
                 ReadSourceMeta(path, meta);
+                AddExifSpaceIcc(meta, path);
                 meta.orientation = 1;
                 xmp.SetAdjustment({});
                 xmp.DropPixelFields();
@@ -1090,6 +1092,7 @@ void App::RunBatch(Batch& b)
                 const bool lossless = type == kBatchWebp && LosslessWebpImage(*img);
                 SourceMeta meta;
                 ReadSourceMeta(path, meta);
+                AddExifSpaceIcc(meta, path);
                 meta.orientation = 1;
                 Xmp xmp;
                 const std::string packet = ReadXmpPacket(path);

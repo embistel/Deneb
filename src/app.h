@@ -512,7 +512,7 @@ private:
     bool CfaShown() const;  // a Bayer mosaic's sites on screen (Ctrl+5 / 6, from 100% up: the renderer's own test)
     std::wstring StatusRight() const;
     std::vector<std::wstring> StatusTags() const;  // the badges at its right end: how the levels show the image
-    std::wstring InfoText() const;
+    std::wstring InfoText(std::vector<std::wstring>* links = nullptr, int columns = 0) const;
     float DpiScale() const;
 
     // ------------------------------------------------------------------------------------------ quick browsing (browse.cpp)
@@ -724,6 +724,7 @@ private:
     std::map<std::wstring, FileXmp> xmps_;
     std::unique_ptr<XmpWriter> xmpWriter_;
     std::vector<D2D1_RECT_F> infoStars_;  // the rating's stars in the info panel as last drawn: a click sets it
+    std::vector<std::pair<D2D1_RECT_F, std::wstring>> infoLinks_;  // its links (GPS) as last drawn, and where each goes
     const FileXmp* XmpOf(const std::wstring& file) const;  // null: not read yet
     FileXmp& XmpFor(const std::wstring& file);             // read from the file now when it has not been
     void TakeXmp(const std::wstring& source, const Image& img);  // the XMP that came with the image on screen
@@ -745,6 +746,7 @@ private:
     bool XmpKeepable() const;
     void KeepAdjustInXmp();
     int StarAt(int x, int y) const;                        // the info panel's star under (x, y): 1..5, 0 none
+    int InfoLinkAt(int x, int y) const;                    // the info panel's link under (x, y): its index, -1 none
     // The file on screen's XMP may be changed: not while a save, move or copy of it is under way (false, a toast).
     bool XmpEditable();
     // The XMP a file written from the image on screen starts from: the file's, without the adjustment kept in it

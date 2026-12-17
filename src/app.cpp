@@ -339,7 +339,7 @@ const wchar_t* kHelp =
     L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
     L"Shift+F7 / Shift+F8          move / copy it to the last folder, without asking\n"
     L"Delete                       move the file to the Recycle Bin\n"
-    L"I / Tab                      info panel (the photo's EXIF too) / status panel\n"
+    L"I / Tab                      info panel (the photo's EXIF too; click the GPS line: Google Maps) / status panel\n"
     L"F11 / Enter / double-click   full screen\n"
     L"Esc                          close panel > clear ROI > stop a batch > exit full screen > quit\n"
     L"Alt+Space, title-bar icon    window menu: the same, and Config, help, About\n"
@@ -1118,6 +1118,16 @@ void App::SetLabel(const std::wstring& wanted)
     }
     Toast(label.empty() ? L"No label: " + FileNameOf(file) : L"● " + label + L"   " + FileNameOf(file), 1200);
     Invalidate();
+}
+
+int App::InfoLinkAt(int x, int y) const
+{
+    if (!showInfo_) return -1;
+    for (size_t i = 0; i < infoLinks_.size(); ++i) {
+        const D2D1_RECT_F& r = infoLinks_[i].first;
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return int(i);
+    }
+    return -1;
 }
 
 int App::StarAt(int x, int y) const
@@ -2384,6 +2394,7 @@ void App::CopySelection()
     // (camera, place, time), and nobody asked for those by copying pixels.
     SourceMeta meta;
     ReadSourceMeta(ShownFile(), meta, ShownPage());
+    AddExifSpaceIcc(meta, ShownFile());  // (a camera JPEG's Adobe RGB, from the EXIF left out below)
     meta.exif.Clear();
     if (CopyToClipboard(hwnd_, *img, view_, err, &meta)) {
         std::wstring what = img->type == PixelType::U16 ? L"bitmap + 16-bit PNG" : img->type == PixelType::F32 ? L"bitmap" : L"bitmap + PNG";
@@ -2607,6 +2618,7 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
         cpu->xmpSidecarLater = full->xmpSidecarLater;
         cpu->icc.Resize(full->icc.size());
         if (!full->icc.empty()) std::memcpy(cpu->icc.data(), full->icc.data(), full->icc.size());
+        cpu->exifSpace = full->exifSpace;
         cpu->readMs = full->readMs;
         cpu->fileBytes = full->fileBytes;
         cpu->decoderWhy = "decoded again on the CPU for a save, to write libjpeg-turbo's pixels";
@@ -2962,6 +2974,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
         SourceMeta meta;
         ReadSourceMeta(file, meta, page);
+        AddExifSpaceIcc(meta, file);
         meta.orientation = turnTag ? orient : 1;
         if (xmpOut) {
             Xmp stamped = *xmpOut;
@@ -7374,17 +7387,122 @@ std::vector<std::wstring> App::StatusTags() const
     return t;
 }
 
-std::wstring App::InfoText() const
+// A RAW's details (RawDetails) less the camera and exposure they start with, for the info panel when its EXIF has
+// them: "Fujifilm X-T5, ISO 125, f/4, 1/160 s, 18 mm, lens corrected (camera)" -> "lens corrected (camera)".
+static std::wstring RawNotes(const std::wstring& details)
 {
-    // Three sections, a rule between them: the image, its EXIF (when it has the tags shown), and with debug_info=1 in
-    // Deneb.ini how Deneb handled it (colour, bytes, range, timing, GPU, display window, cache, startup).
+    std::vector<std::wstring> parts(1);
+    int depth = 0;
+    for (size_t i = 0; i < details.size(); ++i) {  // split at ", " outside brackets
+        const wchar_t c = details[i];
+        if (c == L'(') ++depth;
+        else if (c == L')') depth = std::max(0, depth - 1);
+        if (depth == 0 && c == L',' && i + 1 < details.size() && details[i + 1] == L' ') {
+            parts.emplace_back();
+            ++i;
+            continue;
+        }
+        parts.back() += c;
+    }
+    const auto shot = [](const std::wstring& p) {  // "ISO 125", "f/4", "1/160 s", "2.5 s", "18 mm"
+        const auto ends = [&](const wchar_t* tail) {
+            const size_t n = wcslen(tail);
+            return p.size() > n && p.compare(p.size() - n, n, tail) == 0 && iswdigit(p[p.size() - n - 1]);
+        };
+        return p.rfind(L"ISO ", 0) == 0 || p.rfind(L"f/", 0) == 0 || ends(L" s") || ends(L" mm");
+    };
+    const size_t first = parts.size() >= 2 && !shot(parts[0]) && shot(parts[1]) ? 1 : 0;  // the camera, then its exposure
+    std::wstring out;
+    for (size_t i = first; i < parts.size(); ++i)
+        if (!shot(parts[i])) out += (out.empty() ? L"" : L", ") + parts[i];
+    return out;
+}
+
+// The info panel's lines fitted to columns cells of its fixed-width font (CJK and Hangul take two): a longer one goes
+// on under its value's column (an icon line's: under its text, bold when it is), broken at a space or after a path's
+// backslash (within a word longer than the room: anywhere), in at most four lines, the last ending in "..." when more
+// is left.
+static std::wstring WrapPanelText(const std::wstring& text, int columns)
+{
+    constexpr size_t kLabel = 10;  // where values start, after their label
+    constexpr size_t kMaxRows = 4;
+    const auto cells = [](wchar_t c) {
+        if (c >= 0xDC00 && c <= 0xDFFF) return 0;  // a pair's second half: counted with the first
+        const bool wide = (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) ||
+                          (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) ||
+                          (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0xD800 && c <= 0xDBFF);
+        return wide ? 2 : 1;
+    };
+    const auto width = [&](const std::wstring& s) {
+        int w = 0;
+        for (wchar_t c : s) w += cells(c);
+        return w;
+    };
+    const int room = std::max(columns, int(kLabel) + 20);
+    std::wstring out;
+    for (size_t at = 0; at <= text.size();) {
+        const size_t end = std::min(text.find(L'\n', at), text.size());
+        const std::wstring line = text.substr(at, end - at);
+        // An icon line's text starts after the icon's two cells and a space (Hud::kPanelIcon), a value after its label.
+        const bool icon = !line.empty() && line[0] == Hud::kPanelIcon;
+        const size_t indent = icon ? 3 : kLabel;
+        std::wstring lead(indent, L' ');
+        if (icon && line.size() > 2 && line[2] == Hud::kPanelBold) lead[2] = Hud::kPanelBold;  // bold on the next lines too
+        if (line.size() <= indent || width(line) <= room) {
+            out += line;
+        } else {
+            std::vector<std::wstring> rows;
+            size_t pos = 0;
+            while (pos < line.size() && rows.size() < kMaxRows) {
+                const int avail = rows.empty() ? room : room - int(indent);
+                size_t take = pos, brk = std::wstring::npos;  // where to break: at a space, or after a backslash
+                for (int used = 0; take < line.size() && used + cells(line[take]) <= avail; ++take) {
+                    if (!rows.empty() || take >= indent) {  // not in the label's padding
+                        if (line[take] == L' ') brk = take;
+                        else if (line[take] == L'\\' || line[take] == L'/') brk = take + 1;
+                    }
+                    used += cells(line[take]);
+                }
+                size_t cut = take;
+                if (take < line.size() && line[take] != L' ' && brk != std::wstring::npos && brk > pos) cut = brk;
+                if (cut < line.size() && cut > pos && line[cut - 1] >= 0xD800 && line[cut - 1] <= 0xDBFF) --cut;  // a pair stays whole
+                if (cut == pos) cut = take > pos ? take : pos + 1;
+                std::wstring row = line.substr(pos, cut - pos);
+                while (!row.empty() && row.back() == L' ') row.pop_back();
+                rows.push_back(rows.empty() ? row : lead + row);
+                pos = cut;
+                while (pos < line.size() && line[pos] == L' ') ++pos;
+            }
+            if (pos < line.size()) {  // more than the rows hold: the last one ends in an ellipsis
+                std::wstring& last = rows.back();
+                while (last.size() > indent && width(last) + 1 > room) last.pop_back();
+                while (!last.empty() && last.back() == L' ') last.pop_back();
+                last += L'…';
+            }
+            for (size_t i = 0; i < rows.size(); ++i) out += (i ? L"\n" : L"") + rows[i];
+        }
+        if (end < text.size()) out += L'\n';
+        at = end + 1;
+    }
+    return out;
+}
+
+std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
+{
+    // Sections, each after a rule with its icon: the image; its EXIF in groups (the camera, the image, the place) when
+    // it has the tags shown, or a FITS or DICOM header's lines; its XMP; and with debug_info=1 in Deneb.ini how Deneb
+    // handled it (colour, bytes, range, timing, GPU, display window, cache, startup). links: the web address of each
+    // link in the text (Hud::kPanelLink), in order. columns: the lines fitted to that many (WrapPanelText); 0: as they are.
     std::wstring s, debug;
     wchar_t buf[512];
-    if (!currentPath_.empty()) {  // the folder, then the name: a long path no longer widens the panel's first line
+    // The folder, then the name in bold (the panel's title), an icon before each; the size and format below them
+    // with no label, in their text's column.
+    const std::wstring under{Hud::kPanelIcon, Hud::kIconNone, L' '};
+    if (!currentPath_.empty()) {
         std::wstring folder = DirectoryOf(currentPath_);
         if (folder.size() == 2 && folder[1] == L':') folder += L'\\';  // a drive's root keeps its backslash
-        s += L"Root      " + folder + L"\n";
-        s += L"File      " + FileNameOf(currentPath_) + L"\n";
+        s += std::wstring{Hud::kPanelIcon, Hud::kIconFolder, L' '} + folder + L"\n";
+        s += std::wstring{Hud::kPanelIcon, Hud::kIconFile, Hud::kPanelBold} + FileNameOf(currentPath_) + L"\n";
     }
     // The GPU in one line: the adapter, and what the image on screen keeps in video memory.
     const auto megabytes = [](double bytes) {
@@ -7395,15 +7513,57 @@ std::wstring App::InfoText() const
     std::wstring gpuLine = L"GPU       " + W(renderer_.AdapterName());
     if (image_) {
         const Image& img = *image_;
-        swprintf(buf, 512, L"Size      %u × %u   %s   (%u stored ch)\n", img.width, img.height, TypeText(img).c_str(), img.channels);
-        s += buf;
-        s += L"Format    " + W(img.format) + (img.details.empty() ? L"" : L"  -  " + W(img.details)) + L"\n";
-        // The decoder (CPU and GPU give the same pixels), and why the CPU took a file the GPU decodes when there is
-        // an NVIDIA GPU to decode on ("not on the GPU: under 8 MP, as fast on the CPU").
-        const bool whyShown = !img.decoderWhy.empty() && settings_.gpuDecode && nvj2k::Compiled() &&
-                              nvj2k::GetState() != nvj2k::State::Unavailable;
-        s += L"Decoder   " + W(img.decoder) + (whyShown ? L"   (not on the GPU: " + W(img.decoderWhy) + L")" : L"") + L"\n";
-        if (!img.bayerInfo.empty()) s += L"Bayer     " + W(img.bayerInfo) + L"\n";  // the pattern, whence, debayered or not
+        // The image's own part: its size, type and format (lossless, animated, a page, ...) on a line, then its colour
+        // space. How Deneb decoded and shows it goes to the debug part: the decoder, a RAW's development (its colour
+        // matched, its lens corrected), the mosaic, the colour profiles and conversion.
+        std::wstring details = W(img.details), develop;
+        if (img.format.rfind("RAW", 0) == 0) {
+            if (exifReady_ && std::any_of(exifLines_.begin(), exifLines_.end(),
+                                          [](const ExifLine& l) { return l.group == ExifLine::Group::Camera; }))
+                details = RawNotes(details);  // the camera and exposure are in the EXIF below
+            develop.swap(details);
+        }
+        // Of the format's details, what a viewer asks about: lossless or not, animated, which page, CMYK, cut short.
+        // All of them (a FITS file's BITPIX, a JPH's levels, a TIFF's compression, ...) and a DICOM file's transfer
+        // syntax are on the debug part's Format line.
+        const auto asked = [](const std::wstring& d) {
+            for (const wchar_t* p : {L"lossless", L"lossy", L"near-lossless", L"mixed", L"animated", L"page ", L"plane ", L"CMYK",
+                                     L"truncated"})
+                if (d.rfind(p, 0) == 0) return true;
+            return d.size() > 7 && d.compare(d.size() - 7, 7, L" frames") == 0;
+        };
+        std::wstring shown;
+        for (size_t at = 0; at < details.size();) {
+            size_t end = details.find(L", ", at);
+            if (end == std::wstring::npos) end = details.size();
+            const std::wstring d = details.substr(at, end - at);
+            if (asked(d)) shown += (shown.empty() ? L"" : L", ") + d;
+            at = end + 2;
+        }
+        const std::wstring format = img.format.rfind("DICOM (", 0) == 0 ? L"DICOM" : W(img.format);
+        swprintf(buf, 512, L"%u × %u · %s · ", img.width, img.height, TypeText(img).c_str());
+        s += under + buf + format + (shown.empty() ? L"" : L" · " + shown) + L"\n";
+        if (shown != details || format != W(img.format))
+            debug += L"Format    " + W(img.format) + (details.empty() ? L"" : L"  -  " + details) + L"\n";
+        // The colour space as the file gives it: its profile's own name, its CICP colours (an HDR image's), the one a
+        // camera's EXIF names; sRGB, taken, when it gives none (a camera RAW is developed in it). FITS and DICOM data,
+        // and float or linear data shown through its window, have none.
+        const bool data = img.format.rfind("FITS", 0) == 0 || img.format.rfind("DICOM", 0) == 0 || img.type == PixelType::F32 ||
+                          img.color.IsLinear();
+        if (img.color.Managed()) {
+            ColorInfo shown = img.color;
+            shown.peakNits = 0;
+            s += under + W(ColorDescription(shown)) + L"\n";
+        } else if (!data && !imageProfile_.name.empty()) {
+            const bool taken = imageProfile_.from.rfind(L"assumed", 0) == 0 && img.format.rfind("RAW", 0) != 0;
+            s += under + imageProfile_.name + (taken ? L"  (no profile)" : L"") + L"\n";
+        }
+        // A FITS frame's mosaic is the file's own: its pattern and whence, debayered or not, or that it looks like one.
+        if (!img.bayerInfo.empty()) s += L"Bayer     " + W(img.bayerInfo) + L"\n";
+        // The decoder (CPU and GPU give the same pixels), and why the CPU took a file the GPU decodes (Route, below).
+        debug += L"Decoder   " + W(img.decoder) + L"\n";
+        if (!img.decoderWhy.empty()) debug += L"Route     the CPU, not the GPU: " + W(img.decoderWhy) + L"\n";
+        if (!develop.empty()) debug += L"Develop   " + develop + L"\n";
         if (img.raw) {  // the mosaic is demosaiced as it is drawn; levels of its colours (two phases each, averaged)
             const RawBayer& b = *img.raw;
             double black[3] = {}, gain[3] = {};
@@ -7414,11 +7574,10 @@ std::wstring App::InfoText() const
             }
             swprintf(buf, 512, L"Raw       Bayer %hs, demosaiced on the GPU   black R %.4g G %.4g B %.4g   gain R %.4g G %.4g B %.4g\n",
                 b.PatternName(), black[0], black[1], black[2], gain[0], gain[1], gain[2]);
-            s += buf;
+            debug += buf;
         }
-        s += ColorText();
-        // How Deneb handles it goes to the debug part: colour, bytes, range, timing, GPU (debug_info=1).
-        debug += L"Color     " + W(ColorDescription(img.color)) + L"\n";
+        debug += ColorText();
+        debug += L"Encoding  " + W(ColorDescription(img.color)) + L"\n";  // the image's colour signal (after Colour)
         if (img.color.Managed()) {
             const OutputInfo& out = renderer_.Output();
             const ColorTransform ct = MakeColorTransform(img, out);
@@ -7435,15 +7594,15 @@ std::wstring App::InfoText() const
                 debug += buf;
             }
         }
-        // Whether the file has EXIF: when it has the tags shown, they are a section of their own at the bottom. A
-        // FITS file's are its header's observation cards (DescribeFits).
+        // A file with no EXIF shown has no section for it: that it has none, or none of the tags shown, is for the
+        // debug part. A FITS file's are its header's observation cards (DescribeFits).
         if (exifReady_ && exifLines_.empty()) {
-            if (img.format.rfind("FITS", 0) == 0) s += L"Header    no observation cards (object, exposure, camera, ...)\n";
-            else s += exifFound_ ? L"EXIF      no camera, exposure or date tags\n" : L"EXIF      none\n";
+            if (img.format.rfind("FITS", 0) == 0) debug += L"Header    no observation cards (object, exposure, camera, ...)\n";
+            else debug += exifFound_ ? L"EXIF      no camera, exposure or date tags\n" : L"EXIF      none\n";
         }
-        swprintf(buf, 512, L"Bytes     file %.2f MB   pixels %.1f MB\n", img.fileBytes / 1048576.0, img.TotalBytes() / 1048576.0);
+        swprintf(buf, 512, L"Bytes     file %.2f MB   pixels %.1f MB   (%u stored ch)\n", img.fileBytes / 1048576.0,
+                 img.TotalBytes() / 1048576.0, img.channels);
         debug += buf;
-        if (!img.decoderWhy.empty() && !whyShown) debug += L"Route     the CPU, not the GPU: " + W(img.decoderWhy) + L"\n";
         if (gpu_ && gpu_->streamed)
             gpuLine += L"   " + megabytes(double(gpu_->pinnedBytes + gpu_->residentBytes.load(std::memory_order_relaxed))) +
                        L" in tiles (budget " + megabytes(double(renderer_.StreamBudget())) + L")";
@@ -7455,8 +7614,8 @@ std::wstring App::InfoText() const
             std::wstring frames = count ? std::to_wstring(count) : L"?";
             swprintf(buf, 512, L"Animation frame %u/%s   %.0f ms   file loops: %s   %s\n", animIndex_ + 1, frames.c_str(), animDelay_,
                 loops ? std::to_wstring(loops).c_str() : L"forever", !player_.Active() ? L"stopped" : animPaused_ ? L"paused" : L"playing");
-            s += buf;
-            if (player_.Active() && !player_.Error().empty()) s += L"          cannot play: " + W(player_.Error()) + L"\n";
+            debug += buf;  // the frame is on the status bar's strip
+            if (player_.Active() && !player_.Error().empty()) s += L"Animation cannot play: " + W(player_.Error()) + L"\n";
         }
         if (img.statsValid) {
             if (img.srcChannels <= 2) swprintf(buf, 512, L"Range     %.6g .. %.6g\n", img.minV[0], img.maxV[0]);
@@ -7484,13 +7643,47 @@ std::wstring App::InfoText() const
             }
         }
     }
-    // The photo: camera, lens, exposure, when, where (App::RequestExif).
-    const auto line = [](const std::wstring& label, const std::wstring& value) {
-        return label + std::wstring(label.size() < 10 ? 10 - label.size() : 1, L' ') + value + L"\n";
+    // The photo in groups, a section each: the camera and how it shot, the image (when, what wrote it, whose), the
+    // place (a click on it opens the map); or a FITS or DICOM header's lines (App::RequestExif).
+    const auto line = [](const std::wstring& label, const std::wstring& value, bool link = false) {
+        std::wstring pad(label.size() < 10 ? 10 - label.size() : 1, L' ');
+        if (link) pad.back() = Hud::kPanelLink;  // in the place of a space: the columns stay
+        return label + pad + value + L"\n";
     };
-    std::wstring exif;
-    if (image_ && exifReady_)
-        for (const ExifLine& l : exifLines_) exif += line(l.label, l.value);
+    struct Section {
+        wchar_t icon;
+        std::wstring text;
+    };
+    std::vector<Section> sections;
+    // A caption the XMP has as well (Photoshop writes both; EXIF's is cut at 160 characters) is shown once: the XMP's.
+    std::wstring xmpCaption;
+    if (image_ && !currentPath_.empty())
+        if (const FileXmp* fx = XmpOf(ShownFile()))
+            for (const XmpLine& l : fx->lines)
+                if (l.label == L"Caption") xmpCaption = l.value;
+    const auto sameCaption = [&](const ExifLine& l) {
+        if (l.label != L"Caption" || xmpCaption.empty()) return false;
+        std::wstring v = l.value;
+        if (!v.empty() && v.back() == L'…') v.pop_back();
+        return !v.empty() && xmpCaption.compare(0, v.size(), v) == 0;
+    };
+    if (image_ && exifReady_) {
+        using G = ExifLine::Group;
+        static const struct {
+            G group;
+            wchar_t icon;
+        } kGroups[] = {{G::Camera, Hud::kRuleCamera}, {G::Image, Hud::kRuleImage}, {G::Place, Hud::kRulePlace},
+                       {G::Observation, Hud::kRuleObservation}, {G::Medical, Hud::kRuleMedical}};
+        for (const auto& g : kGroups) {
+            std::wstring text;
+            for (const ExifLine& l : exifLines_) {
+                if (l.group != g.group || sameCaption(l)) continue;
+                text += line(l.label, l.value, links && !l.link.empty());
+                if (links && !l.link.empty()) links->push_back(l.link);
+            }
+            if (!text.empty()) sections.push_back({g.icon, std::move(text)});
+        }
+    }
     // Its XMP: the rating first (its stars take a click), then what other programs put there, the point tags and the
     // adjustment kept in it.
     std::wstring xmp;
@@ -7537,13 +7730,13 @@ std::wstring App::InfoText() const
         }
         if (image_) {
             if (lockApplied_)
-                swprintf(buf, 512, L"Display   window %.6g .. %.6g, midtones %.5g   locked (View > Lock levels)\n",
+                swprintf(buf, 512, L"Levels    window %.6g .. %.6g, midtones %.5g   locked (View > Lock levels)\n",
                     view_.lo[0], view_.hi[0], view_.mid[0]);
             else if (ShownLevelsMode() == 2 && !stretchFlat_)
-                swprintf(buf, 512, L"Display   window %.6g .. %.6g, midtones %.5g   auto stretch (median %.6g, MADN %.4g, %.1f ms)\n",
+                swprintf(buf, 512, L"Levels    window %.6g .. %.6g, midtones %.5g   auto stretch (median %.6g, MADN %.4g, %.1f ms)\n",
                     view_.lo[0], view_.hi[0], view_.mid[0], stretchStats_.median[0], stretchStats_.madn[0], stretchStats_.ms);
             else
-                swprintf(buf, 512, L"Display   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], LevelsModeText().c_str());
+                swprintf(buf, 512, L"Levels    window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], LevelsModeText().c_str());
             debug += buf;
         }
         swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
@@ -7553,13 +7746,15 @@ std::wstring App::InfoText() const
     } else {
         debug.clear();
     }
-    for (const std::wstring* section : {&exif, &xmp, &debug}) {
-        if (section->empty()) continue;
-        if (!s.empty()) (s += Hud::kPanelRule) += L"\n";
-        s += *section;
+    sections.push_back({Hud::kRuleTags, std::move(xmp)});
+    sections.push_back({Hud::kRuleDebug, std::move(debug)});
+    for (const Section& section : sections) {
+        if (section.text.empty()) continue;
+        ((s += Hud::kPanelRule) += section.icon) += L"\n";
+        s += section.text;
     }
     if (!s.empty() && s.back() == L'\n') s.pop_back();
-    return s;
+    return columns > 0 ? WrapPanelText(s, columns) : s;
 }
 
 // ---------------------------------------------------------------------------------------------- render
@@ -7892,9 +8087,14 @@ void App::Render()
         // The browse list up: the info panel and the colour map's bar stand aside (they come back as it closes).
         const bool infoUp = showInfo_ && !browse_.on;
         if (infoUp) RequestExif();
-        const std::wstring info = infoUp ? InfoText() : std::wstring();
+        std::vector<std::wstring> links;
+        constexpr int kInfoColumns = 100;  // the panel's widest: a long caption or path goes on below
+        const std::wstring info = infoUp ? InfoText(&links, std::min(hud_.PanelColumns(), kInfoColumns)) : std::wstring();
         infoBottom_ = info.empty() ? 0.0f : hud_.Panel(info, 0, true).bottom;
         infoStars_ = info.empty() ? std::vector<D2D1_RECT_F>{} : hud_.Stars();
+        infoLinks_.clear();
+        if (!info.empty())
+            for (size_t i = 0; i < links.size() && i < hud_.Links().size(); ++i) infoLinks_.push_back({hud_.Links()[i], std::move(links[i])});
         DrawColorBar();
         DrawToolPanel();
         DrawToolBar();  // after the panel: an icon's label lies over it
@@ -9635,6 +9835,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             SetRating(fx && fx->rating == star ? 0 : star);  // its own star again: none
             return 0;
         }
+        if (const int link = InfoLinkAt(x, y); link >= 0 && msg == WM_LBUTTONDOWN) {  // the info panel's GPS: the map
+            const std::wstring& url = infoLinks_[size_t(link)].second;
+            if (INT_PTR(ShellExecuteW(hwnd_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) Toast(L"Cannot open the map", 2000);
+            return 0;
+        }
         if (TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // D: a tag's marker
         if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
         if (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
@@ -9830,7 +10035,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 SetCursor(LoadCursorW(nullptr, BrowseRowAt(p.x, p.y) >= 0 ? IDC_HAND : IDC_ARROW));
                 return TRUE;
             }
-            if (idle && (ToolIconAt(p.x, p.y) >= 0 || StarAt(p.x, p.y) > 0 || (tool_ == Tool::Tag && TagRowAt(p.x, p.y) >= 0))) {
+            if (idle && (ToolIconAt(p.x, p.y) >= 0 || StarAt(p.x, p.y) > 0 || InfoLinkAt(p.x, p.y) >= 0 ||
+                         (tool_ == Tool::Tag && TagRowAt(p.x, p.y) >= 0))) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }

@@ -1,7 +1,8 @@
 #pragma once
 // Colour management of the picture on screen: the image's colour profile converted to the monitor's (lcms2).
 //  - The image's profile: its ICC profile (Image::icc, from the file), else its CICP tag (primaries and transfer, as
-//    PNG cICP, AVIF / HEIF nclx and JPEG XL give it), else sRGB, which an untagged image is taken to be. A PNG's cICP
+//    PNG cICP, AVIF / HEIF nclx and JPEG XL give it), else, for a camera JPEG, the Adobe RGB its EXIF names (made by
+//    lcms with the conversion, beside the first frame), else sRGB, which an untagged image is taken to be. A PNG's cICP
 //    goes before its ICC profile (as the PNG specification has it). Linear data (EXR, float files) stays sRGB: it
 //    is shown through its display window as before. PQ / HLG / BT.2020 images come out of their own transform
 //    (color.h) as sRGB: they are converted from sRGB.
@@ -25,7 +26,7 @@ struct ColorProfile {
     uint8_t primaries = 1, transfer = 13;  // CICP when icc is empty (1, 13: sRGB)
     std::wstring name;     // what the info panel calls it: the profile's description, "Display P3", "sRGB"
     std::wstring from;     // where it came from: "ICC profile", "CICP tag", "assumed", "after tone mapping"
-    std::string key;       // its identity (cache key): "srgb", "cicp 12 13", "icc <hash>"
+    std::string key;       // its identity (cache key): "srgb", "cicp 12 13", "icc <hash>", "exif adobe rgb"
     bool IsSrgb() const { return key == "srgb"; }
 };
 
@@ -33,6 +34,11 @@ struct ColorProfile {
 // colour image or a gray one, gray for a gray one), else the image is sRGB. An HDR / BT.2020 image (Managed()) is
 // what the shader's transform makes of it: sRGB, or BT.2020 with the sRGB curve when wideManaged (color.h).
 ColorProfile ImageProfile(const Image& img, bool wideManaged = false);
+struct SourceMeta;  // codec.h
+// What Save, Copy and Batch write from a camera JPEG that names Adobe RGB in its EXIF only (Image::exifSpace): an
+// Adobe RGB ICC profile in meta, so a PNG, WebP or TIFF made from it keeps what its colours mean. Nothing for one
+// that carries a profile, names sRGB or is not a JPEG.
+void AddExifSpaceIcc(SourceMeta& meta, const std::wstring& file);
 // An ICC profile's description (its 'desc' tag), empty when it has none or is not a profile.
 std::wstring IccDescription(const uint8_t* icc, size_t size);
 

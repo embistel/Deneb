@@ -186,15 +186,25 @@ void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h);
 // The TIFF structure of an EXIF block as a container holds it (bare, after "Exif\0\0", or after a 4-byte offset as
 // in HEIF / AVIF) into exif; false when it is not one.
 bool TakeExif(const uint8_t* p, size_t n, Buffer& exif);
+// The colour space an EXIF block (a TIFF structure) names: ColorSpace 1 sRGB; Adobe RGB when it is "uncalibrated"
+// and the interoperability index is DCF's option file ("R03"), or 2 as some cameras write it; else none.
+Image::ExifSpace ExifColorSpace(const uint8_t* tiff, size_t n);
 // ---- EXIF for the info panel (codec/exif.cpp)
 struct ExifLine {
+    // The info panel's groups, each under a rule with its icon: the camera and how it shot (camera, lens, exposure,
+    // mode), the image (when, orientation, what wrote it, whose), the place (GPS), a FITS file's observation, a DICOM
+    // file's picture.
+    enum class Group : uint8_t { Camera, Image, Place, Observation, Medical };
     std::wstring label, value;  // "Camera", "Canon EOS R5"
+    Group group = Group::Image;
+    std::wstring link;  // a web address a click on the value opens (GPS: the place on Google Maps); empty: none
 };
 // What a photo's viewer shows of an EXIF block (a TIFF structure): camera, lens, exposure, mode, date taken, GPS
 // position, orientation, software, artist, copyright, caption, a line each (only those it has). page: the directory
 // read, for a TIFF file's own pages.
 std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page = 0);
-// Those lines for a file: the EXIF of a JPEG, PNG, WebP, AVIF, HEIF or JPEG XL file, the tags of a TIFF file's page.
+// Those lines for a file: the EXIF of a JPEG, PNG, WebP, AVIF, HEIF or JPEG XL file, the tags of a TIFF file's page,
+// a camera RAW's own (the TIFF structure most RAWs are, a CR3's CMT boxes; else what LibRaw gives of its preview).
 // found: the file has EXIF at all (lines may still be empty). Reads only the file's headers, as ReadSourceMeta.
 std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, bool& found);
 // What a FITS header says of the observation, for the same section: object, frame type, exposure (gain, offset or

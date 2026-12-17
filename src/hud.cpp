@@ -47,6 +47,7 @@ bool Hud::Init(Renderer& r, float dpiScale)
 void Hud::SetDpiScale(float s)
 {
     scale_ = s;
+    monoCell_ = 0.0f;
     if (!dwrite_) return;
     ui_.Reset();
     uiTrim_.Reset();
@@ -353,14 +354,34 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
     IDWriteTextFormat* fmt = mono ? mono_.Get() : ui_.Get();
     fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    // Rule lines: laid out as a line of one space (the room the rule gets), their places kept.
+    // Rule lines: laid out as a line of spaces (the room the rule gets), their places and icons kept. An icon at a
+    // line's start: two spaces, its place kept. Links and bold: the marker a space, the rest of its line the range.
     std::wstring text = textIn;
-    std::vector<UINT32> rules;
+    struct Rule {
+        UINT32 at;
+        wchar_t icon;
+    };
+    std::vector<Rule> rules, heads;
+    std::vector<DWRITE_TEXT_RANGE> links, bolds;
     for (size_t at = 0; at < text.size();) {
         const size_t end = std::min(text.find(L'\n', at), text.size());
-        if (end == at + 1 && text[at] == kPanelRule) {
+        if (text[at] == kPanelRule && (end == at + 1 || end == at + 2)) {
+            rules.push_back({UINT32(at), end == at + 2 ? text[at + 1] : L'\0'});
             text[at] = L' ';
-            rules.push_back(UINT32(at));
+            if (end == at + 2) text[at + 1] = L' ';
+        } else {
+            if (text[at] == kPanelIcon && end >= at + 3) {
+                if (text[at + 1] != kIconNone) heads.push_back({UINT32(at), text[at + 1]});
+                text[at] = text[at + 1] = L' ';
+            }
+            if (const size_t k = text.find(kPanelBold, at); k < end) {
+                text[k] = L' ';
+                if (end > k + 1) bolds.push_back({UINT32(k + 1), UINT32(end - k - 1)});
+            }
+            if (const size_t k = text.find(kPanelLink, at); k < end) {
+                text[k] = L' ';
+                if (end > k + 1) links.push_back({UINT32(k + 1), UINT32(end - k - 1)});
+            }
         }
         at = end + 1;
     }
@@ -368,6 +389,13 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
     const float vw = float(renderer_->Width()), vh = float(renderer_->Height());
     if (FAILED(dwrite_->CreateTextLayout(text.c_str(), UINT32(text.size()), fmt, vw, vh, &layout))) return D2D1::RectF(0, 0, 0, 0);
     PaintStars(layout.Get(), text);  // before it is measured
+    if (!links.empty() && !link_) dc_->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &link_);
+    if (link_) link_->SetColor(Shade(D2D1::ColorF(0.55f, 0.76f, 1.0f, 1.0f)));
+    for (const DWRITE_TEXT_RANGE& r : links) {
+        layout->SetUnderline(TRUE, r);
+        if (link_) layout->SetDrawingEffect(link_.Get(), r);
+    }
+    for (const DWRITE_TEXT_RANGE& r : bolds) layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, r);
     DWRITE_TEXT_METRICS m{};
     layout->GetMetrics(&m);
     const float pad = 10.0f * scale_, margin = 10.0f * scale_;
@@ -379,18 +407,141 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
     dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + bw, y + bh), 6 * scale_, 6 * scale_), brush_.Get());
     SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 1.0f));
     StarRects(layout.Get(), text, D2D1::Point2F(x + pad, y + pad), stars_);
-    dc_->DrawTextLayout(D2D1::Point2F(x + pad, y + pad), layout.Get(), brush_.Get());
-    if (!rules.empty()) {
-        SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.35f));
-        for (const UINT32 at : rules) {
-            float px = 0, py = 0;
-            DWRITE_HIT_TEST_METRICS hit{};
-            if (FAILED(layout->HitTestTextPosition(at, FALSE, &px, &py, &hit))) continue;
-            const float ry = std::floor(y + pad + hit.top + hit.height * 0.5f) + 0.5f;  // on a pixel row
-            dc_->DrawLine(D2D1::Point2F(x + pad, ry), D2D1::Point2F(x + bw - pad, ry), brush_.Get(), 1.0f * scale_);
+    links_.clear();
+    for (const DWRITE_TEXT_RANGE& r : links) {  // the box round the link's text (its first line: a line never wraps)
+        DWRITE_HIT_TEST_METRICS hit[4]{};
+        UINT32 count = 0;
+        if (FAILED(layout->HitTestTextRange(r.startPosition, r.length, 0, 0, hit, UINT32(std::size(hit)), &count)) || !count) {
+            links_.push_back(D2D1::RectF(0, 0, 0, 0));  // kept, so the others stay in order
+            continue;
         }
+        links_.push_back(D2D1::RectF(x + pad + hit[0].left, y + pad + hit[0].top, x + pad + hit[0].left + hit[0].width,
+                                     y + pad + hit[0].top + hit[0].height));
+    }
+    dc_->DrawTextLayout(D2D1::Point2F(x + pad, y + pad), layout.Get(), brush_.Get());
+    for (const Rule& head : heads) {  // in the line's first two cells, centred on its height
+        float x0 = 0, x2 = 0, py = 0;
+        DWRITE_HIT_TEST_METRICS hit{}, hit2{};
+        if (FAILED(layout->HitTestTextPosition(head.at, FALSE, &x0, &py, &hit)) ||
+            FAILED(layout->HitTestTextPosition(head.at + 2, FALSE, &x2, &py, &hit2)))
+            continue;
+        const float room = x2 - x0, side = std::round(std::min(hit.height * 0.86f, room));
+        const float left = std::round(x + pad + x0 + (room - side) * 0.5f), top = std::round(y + pad + hit.top + (hit.height - side) * 0.5f);
+        PanelIcon(head.icon, D2D1::RectF(left, top, left + side, top + side));
+    }
+    for (const Rule& rule : rules) {
+        float px = 0, py = 0;
+        DWRITE_HIT_TEST_METRICS hit{};
+        if (FAILED(layout->HitTestTextPosition(rule.at, FALSE, &px, &py, &hit))) continue;
+        const float ry = std::floor(y + pad + hit.top + hit.height * 0.5f) + 0.5f;  // on a pixel row
+        float left = x + pad;
+        if (rule.icon) {  // the section's icon at the left end, the rule after it
+            const float side = std::round(hit.height * 0.86f), top = std::round(ry - side * 0.5f);
+            PanelIcon(rule.icon, D2D1::RectF(left, top, left + side, top + side));
+            left += side + std::round(6.0f * scale_);
+        }
+        SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.35f));
+        dc_->DrawLine(D2D1::Point2F(left, ry), D2D1::Point2F(x + bw - pad, ry), brush_.Get(), 1.0f * scale_);
     }
     return D2D1::RectF(x, y, x + bw, y + bh);
+}
+
+int Hud::PanelColumns()
+{
+    if (!mono_) return 0;
+    if (monoCell_ <= 0.0f) monoCell_ = TextSize(L"0000000000", mono_.Get()).width / 10.0f;
+    if (monoCell_ <= 0.0f) return 0;
+    const float room = float(renderer_->Width()) - leftInset_ - 2 * (10.0f + 10.0f) * scale_;  // Panel's margin and padding
+    return std::max(0, int(room / monoCell_));
+}
+
+void Hud::PanelIcon(wchar_t icon, const D2D1_RECT_F& box)
+{
+    const float s = scale_, cx = (box.left + box.right) * 0.5f, cy = (box.top + box.bottom) * 0.5f, h = (box.right - box.left) * 0.5f;
+    const float stroke = 1.25f * s;
+    const auto at = [&](float u, float v) { return D2D1::Point2F(cx + u * h, cy + v * h); };  // -1..1 across the square
+    const auto path = [&](std::initializer_list<D2D1_POINT_2F> pts, bool closed) {
+        ComPtr<ID2D1PathGeometry> g;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (pts.size() < 2 || FAILED(factory_->CreatePathGeometry(&g)) || FAILED(g->Open(&sink))) return ComPtr<ID2D1PathGeometry>();
+        sink->BeginFigure(*pts.begin(), closed ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddLines(pts.begin() + 1, UINT32(pts.size() - 1));
+        sink->EndFigure(closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
+        if (FAILED(sink->Close())) return ComPtr<ID2D1PathGeometry>();
+        return g;
+    };
+    SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.8f));  // brighter than the rule, fainter than the text
+    switch (icon) {
+    case kRuleCamera: {  // a body, the viewfinder's hump on top, the lens
+        const D2D1_POINT_2F a = at(-1.0f, -0.42f), b = at(1.0f, 0.8f);
+        dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(a.x, a.y, b.x, b.y), 0.24f * h, 0.24f * h), brush_.Get(), stroke);
+        if (const auto hump = path({at(-0.46f, -0.42f), at(-0.28f, -0.8f), at(0.28f, -0.8f), at(0.46f, -0.42f)}, true))
+            dc_->FillGeometry(hump.Get(), brush_.Get());
+        dc_->DrawEllipse(D2D1::Ellipse(at(0, 0.19f), 0.36f * h, 0.36f * h), brush_.Get(), stroke);
+        break;
+    }
+    case kRuleImage: {  // a picture: a frame, the sun, hills
+        const D2D1_POINT_2F a = at(-1.0f, -0.78f), b = at(1.0f, 0.78f);
+        dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(a.x, a.y, b.x, b.y), 0.2f * h, 0.2f * h), brush_.Get(), stroke);
+        dc_->FillEllipse(D2D1::Ellipse(at(-0.42f, -0.3f), 0.17f * h, 0.17f * h), brush_.Get());
+        if (const auto hills = path({at(-0.8f, 0.62f), at(-0.22f, 0.0f), at(0.12f, 0.34f), at(0.42f, 0.08f), at(0.8f, 0.62f)}, true))
+            dc_->FillGeometry(hills.Get(), brush_.Get());
+        break;
+    }
+    case kRulePlace: {  // a map pin: a round head drawn down to a point, a dot in the head
+        const D2D1_POINT_2F c = at(0, -0.28f), tip = at(0, 1.0f);
+        const float r = 0.62f * h;
+        // Where the sides leave the head: tangents from the tip (the angle from straight down, cos = r / distance).
+        const float dist = tip.y - c.y, ca = r / dist, sa = std::sqrt(std::max(0.0f, 1 - ca * ca));
+        ComPtr<ID2D1PathGeometry> pin;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory_->CreatePathGeometry(&pin)) && SUCCEEDED(pin->Open(&sink))) {
+            sink->BeginFigure(tip, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddLine(D2D1::Point2F(c.x - r * sa, c.y + r * ca));
+            sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(c.x + r * sa, c.y + r * ca), D2D1::SizeF(r, r), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                          D2D1_ARC_SIZE_LARGE));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(pin.Get(), brush_.Get(), stroke, round_.Get());
+        }
+        dc_->FillEllipse(D2D1::Ellipse(c, 0.2f * h, 0.2f * h), brush_.Get());
+        break;
+    }
+    case kRuleObservation:  // a four-pointed sparkle (a star in a FITS frame)
+        if (const auto star = path({at(0, -1), at(0.2f, -0.2f), at(1, 0), at(0.2f, 0.2f), at(0, 1), at(-0.2f, 0.2f), at(-1, 0), at(-0.2f, -0.2f)}, true))
+            dc_->FillGeometry(star.Get(), brush_.Get());
+        break;
+    case kRuleMedical:  // a heartbeat's trace
+        if (const auto trace = path({at(-1, 0.12f), at(-0.42f, 0.12f), at(-0.22f, -0.86f), at(0.04f, 0.86f), at(0.24f, 0.12f), at(1, 0.12f)}, false))
+            dc_->DrawGeometry(trace.Get(), brush_.Get(), stroke, round_.Get());
+        break;
+    case kRuleTags: {  // a tag, its point to the upper left and a hole by it (the point tags' icon)
+        const float k = 0.98f, d = 0.70710678f, shift = 0.205f * k;
+        const auto tag = [&](float u, float v) { return at(-shift + k * d * (u - v), -shift + k * d * (u + v)); };
+        if (const auto outline = path({tag(-1, 0), tag(-0.42f, -0.58f), tag(1, -0.58f), tag(1, 0.58f), tag(-0.42f, 0.58f)}, true))
+            dc_->DrawGeometry(outline.Get(), brush_.Get(), stroke, round_.Get());
+        dc_->FillEllipse(D2D1::Ellipse(tag(-0.36f, 0), 0.16f * h, 0.16f * h), brush_.Get());
+        break;
+    }
+    case kIconFile:  // a page, its upper right corner folded down
+        if (const auto page = path({at(-0.72f, -1), at(0.3f, -1), at(0.72f, -0.58f), at(0.72f, 1), at(-0.72f, 1)}, true))
+            dc_->DrawGeometry(page.Get(), brush_.Get(), stroke, round_.Get());
+        if (const auto fold = path({at(0.3f, -1), at(0.3f, -0.58f), at(0.72f, -0.58f)}, false))
+            dc_->DrawGeometry(fold.Get(), brush_.Get(), stroke, round_.Get());
+        break;
+    case kIconFolder:  // a folder: its tab at the upper left, the front's edge across
+        if (const auto folder = path({at(-1, -0.74f), at(-0.32f, -0.74f), at(-0.12f, -0.5f), at(1, -0.5f), at(1, 0.78f), at(-1, 0.78f)}, true))
+            dc_->DrawGeometry(folder.Get(), brush_.Get(), stroke, round_.Get());
+        dc_->DrawLine(at(-1, -0.2f), at(1, -0.2f), brush_.Get(), stroke);
+        break;
+    case kRuleDebug:  // a gear: a ring and eight teeth
+        dc_->DrawEllipse(D2D1::Ellipse(at(0, 0), 0.5f * h, 0.5f * h), brush_.Get(), 1.5f * s);
+        for (int t = 0; t < 8; ++t) {
+            const float a = float(t) * 0.78539816f, u = std::cos(a), v = std::sin(a);
+            dc_->DrawLine(at(0.52f * u, 0.52f * v), at(0.95f * u, 0.95f * v), brush_.Get(), 1.9f * s);
+        }
+        break;
+    default: break;
+    }
 }
 
 void Hud::ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2])

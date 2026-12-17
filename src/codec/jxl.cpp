@@ -315,7 +315,7 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
     }
     out.format = "JPEG XL";
     out.decoder = "libjxl";
-    out.details = info.uses_original_profile ? "lossless/original profile" : "XYB (lossy)";
+    out.details = info.uses_original_profile ? "lossless" : "lossy";  // (in its own colours, or XYB)
     if (info.have_animation) {
         out.animated = true;  // the frame count is not in the header: known once playback reaches the end
         out.details += ", animated";
@@ -635,7 +635,7 @@ bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Im
     }
     out.format = "JPEG XL";
     out.decoder = "libjxl";
-    out.details = info.uses_original_profile ? "lossless/original profile" : "XYB (lossy)";
+    out.details = info.uses_original_profile ? "lossless" : "lossy";
     if (fromDc) out.details += ", thumbnail from the 1/8 DC";
     if (info.have_animation) out.details += ", animated (frame 1)";
     return true;

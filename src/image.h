@@ -130,6 +130,10 @@ struct Image {
     bool alphaOnBackground = false;
     // The ICC profile of its file (empty: none), read with it: what its colours mean on screen (colorprofile.h).
     Buffer icc;
+    // A JPEG with no ICC profile: the colour space its EXIF names (a camera's: ColorSpace sRGB, or Adobe RGB as DCF
+    // marks it), what its colours mean then. None: it names none.
+    enum class ExifSpace : uint8_t { None, Srgb, AdobeRgb };
+    ExifSpace exifSpace = ExifSpace::None;
     // The window its file asks it to be shown through (DICOM Window Center / Width), in the units of its samples:
     // windowLo..windowHi black to white. It opens through it (A off), and it is marked on the colour bar while the
     // levels are another. windowText: as the file gives it.
