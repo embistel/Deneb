@@ -25,6 +25,7 @@
 // interpretations other than MONOCHROME1/2, RGB, YBR_FULL(_422), YBR_ICT/RCT and PALETTE COLOR. Not applied:
 // overlays, Modality LUT Sequence, the VOI LUT's own curve (its range is the window), SIGMOID (as LINEAR).
 #include "codec/codec.h"
+#include "codec/igpu.h"
 
 #include <windows.h>
 
@@ -1317,8 +1318,9 @@ bool DecodeDicom(const uint8_t* data, size_t size, uint32_t page, Image& out, st
         sub.page = 0;
         std::string e;
         if (ts->codec == Codec::Jpeg) {
-            if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(fp, fn, c, why, opt.gpuWait);
+            if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(fp, fn, c, why, opt.gpuWait, JpegPathOf(opt));
             if (!ok) ok = DecodeJpeg(fp, fn, c, e);
+            igpu::ScreenDecodeDone(igpu::Decoder::Cpu, 0, 0);  // (a frame's time not weighed: forgotten)
         } else if (ts->codec == Codec::JpegLs) {
             ok = DecodeJpegLS(fp, fn, c, e);
         } else if (ts->codec == Codec::J2k) {

@@ -16,7 +16,7 @@ const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
-const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"raw-develop",
+const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"auto-levels", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort"};
@@ -497,6 +497,7 @@ void Settings::Load()
         else if (Is(key, L"background")) { if (Lookup(kBackgroundNames, value, i)) background = Background(i); }
         else if (Is(key, L"wheel-zoom")) ParseWheelStep(value, wheelStep);
         else if (Is(key, L"gpu-decode")) ParseBool(value, gpuDecode);
+        else if (Is(key, L"igpu")) ParseBool(value, igpu);
         else if (Is(key, L"raw-develop")) ParseBool(value, rawDevelop);
         else if (Is(key, L"camera-color")) ParseBool(value, cameraColor);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
@@ -539,6 +540,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"background")) background = from.background;
     else if (Is(key, L"wheel-zoom")) wheelStep = from.wheelStep;
     else if (Is(key, L"gpu-decode")) gpuDecode = from.gpuDecode;
+    else if (Is(key, L"igpu")) igpu = from.igpu;
     else if (Is(key, L"raw-develop")) rawDevelop = from.rawDevelop;
     else if (Is(key, L"camera-color")) cameraColor = from.cameraColor;
     else if (Is(key, L"confirm-delete")) confirmDelete = from.confirmDelete;
@@ -579,6 +581,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"pointer-value")) v = pointerValue ? L"on" : L"off";
         else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
         else if (Is(k, L"gpu-decode")) v = gpuDecode ? L"on" : L"off";
+        else if (Is(k, L"igpu")) v = igpu ? L"on" : L"off";
         else if (Is(k, L"raw-develop")) v = rawDevelop ? L"on" : L"off";
         else if (Is(k, L"camera-color")) v = cameraColor ? L"on" : L"off";
         else if (Is(k, L"confirm-delete")) v = confirmDelete ? L"on" : L"off";

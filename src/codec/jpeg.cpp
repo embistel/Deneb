@@ -7,7 +7,9 @@
 // The strips are front-loaded to balance that skipped work. Output is identical to a one-pass decode.
 // Progressive JPEGs get a quick preview from their first (DC) scans while the full decode runs.
 #include "codec/codec.h"
+#include "codec/igpu.h"
 #include "codec/jpegtune.h"
+#include "codec/nvj2k.h"
 #include "codec/nvjpg.h"
 #include "util.h"
 
@@ -646,14 +648,93 @@ std::string JpegGpuWhyNot(const uint8_t* data, size_t size, bool memory)
     return why;
 }
 
-bool DecodeJpegGpu(const uint8_t* data, size_t size, Image& out, std::string& err, bool wait)
+std::string JpegIgpuWhyNot(const uint8_t* data, size_t size)
 {
+    // What the engine decodes, measured on an Intel UHD Graphics (Raptor Lake): baseline 4:2:0, 4:2:2 and gray
+    // JPEGs, restart markers or not, odd sizes, up to 16384 pixels each way. 4:4:4 and 16400 across it never answers,
+    // 20000 across and 16400 high it refuses. Under 2 MP the CPU decodes in one pass, in a few ms.
+    constexpr uint64_t kLeast = 2000000;
+    constexpr int kMostSide = 16384;
+    tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+    if (!tj) return "no JPEG decoder";
+    std::string why;
+    if (tj3DecompressHeader(tj, data, size) != 0) {
+        why = "its header cannot be read";
+    } else {
+        const int w = tj3Get(tj, TJPARAM_JPEGWIDTH), h = tj3Get(tj, TJPARAM_JPEGHEIGHT);
+        const int cs = tj3Get(tj, TJPARAM_COLORSPACE), ss = tj3Get(tj, TJPARAM_SUBSAMP);
+        if (tj3Get(tj, TJPARAM_PRECISION) != 8 || tj3Get(tj, TJPARAM_LOSSLESS) == 1) why = "a 12-bit or lossless JPEG";
+        else if (tj3Get(tj, TJPARAM_PROGRESSIVE) == 1) why = "progressive (the engine decodes baseline JPEGs)";
+        else if (tj3Get(tj, TJPARAM_ARITHMETIC) == 1) why = "arithmetic-coded";
+        else if (cs != TJCS_YCbCr && cs != TJCS_GRAY) why = "a CMYK or RGB-coded JPEG";
+        else if (cs == TJCS_YCbCr && ss != TJSAMP_420 && ss != TJSAMP_422) why = "4:4:4 or other chroma the engine does not decode";
+        else if (w > kMostSide || h > kMostSide) why = "over 16384 pixels across or high";
+        else if (uint64_t(w) * uint64_t(h) < kLeast) why = "under 2 MP, as fast on the CPU";
+        else if (RestartThreads() >= 4 && RestartStripsFit(data, size)) why = "restart markers, faster in strips on the CPU";
+    }
+    tj3Destroy(tj);
+    return why;
+}
+
+bool IsGpuJpegDecoder(const std::string& decoder) { return decoder == "nvJPEG (GPU)" || decoder == igpu::kDecoderName; }
+
+bool DecodeJpegGpu(const uint8_t* data, size_t size, Image& out, std::string& err, bool wait, CpuGpu path)
+{
+    auto oriented = [&] {
+        out.format = "JPEG";
+        out.orientation = ExifOrientation(data, size);
+        ApplyOrientation(out, out.orientation);
+        return true;
+    };
+    auto mpix = [&] { return double(out.width) * out.height / 1e6; };
+    std::string igWhy;
+    bool cpu = false;  // the CPU chosen for the image on screen
+    if (path != CpuGpu::ForceGpu) {
+        if (path == CpuGpu::ForceIgpu && igpu::GetState() != igpu::State::Ready) {
+            igpu::StartInit();
+            igpu::WaitReady(30000);
+        }
+        if (igpu::GetState() == igpu::State::Ready) {
+            igWhy = JpegIgpuWhyNot(data, size);
+            // A neighbour read ahead goes to the engine whenever it is free: the CPU is then the image on screen's
+            // alone. The image on screen to the decoder fastest for it in this power state (igpu::ForScreen), its time
+            // noted for that (the CPU's by the caller, DecodeMemory).
+            if (igWhy.empty() && path == CpuGpu::Auto && wait) {
+                igpu::ScreenDecodeBegins();
+                const bool nv = nvj2k::GetState() == nvj2k::State::Ready && JpegGpuWhyNot(data, size).empty();
+                std::string why;
+                const igpu::Decoder d = igpu::ForScreen(nv, &why);
+                if (d == igpu::Decoder::Nvjpeg) igWhy = "the image on screen to nvJPEG, " + why;
+                if (d == igpu::Decoder::Cpu) {
+                    igWhy = "the image on screen to the CPU, " + why;
+                    cpu = true;
+                }
+            }
+            if (!igWhy.empty()) igpu::Unclaim();  // (not one for the engine: neighbours may have it)
+            const double t0 = NowMs();
+            if (igWhy.empty() && igpu::Decode(data, size, out, igWhy, path == CpuGpu::ForceIgpu ? -1 : wait ? 40 : 0)) {
+                igpu::ScreenDecodeDone(igpu::Decoder::Engine, NowMs() - t0, mpix());
+                return oriented();
+            }
+            igpu::Unclaim();
+        }
+        if (path == CpuGpu::ForceIgpu) {
+            err = igWhy.empty() ? "the iGPU's JPEG engine is unavailable (" + igpu::StatusText() + ")" : igWhy;
+            return false;
+        }
+    }
+    if (cpu) {
+        err = igWhy;
+        return false;
+    }
     err = JpegGpuWhyNot(data, size, true);
-    if (!err.empty() || !nvjpg::Decode(data, size, out, err, wait)) return false;
-    out.format = "JPEG";
-    out.orientation = ExifOrientation(data, size);
-    ApplyOrientation(out, out.orientation);
-    return true;
+    const double t0 = NowMs();
+    if (err.empty() && nvjpg::Decode(data, size, out, err, wait)) {
+        igpu::ScreenDecodeDone(igpu::Decoder::Nvjpeg, NowMs() - t0, mpix());
+        return oriented();
+    }
+    if (!igWhy.empty()) err = err.empty() ? "iGPU: " + igWhy : "iGPU: " + igWhy + "; nvJPEG: " + err;
+    return false;
 }
 
 void WarmUpJpegGpu()

@@ -1,6 +1,7 @@
 #include "loader.h"
 
 #include "codec/gpuload.h"
+#include "codec/igpu.h"
 #include "codec/nvj2k.h"
 #include "codec/nvjpg.h"
 #include "xmp.h"
@@ -678,6 +679,9 @@ void Loader::Worker()
         if (background) SetThreadLimit(std::max(1u, MaxThreads() / 2));
         uint32_t page = 0;
         const std::wstring file = SourceFile(job->path, &page), name = FileNameOf(file);
+        // The image on screen, a JPEG: the iGPU's JPEG engine kept for it while its file is read and decoded (a
+        // neighbour's smaller file, read sooner, would otherwise take the engine first).
+        igpu::ScreenClaim screenClaim(isCurrent && gpuDecode_ && igpu_ && IsGpuDecodeName(file) && !IsJpeg2000Name(file));
         // A neighbour whose decoded pixels would take over a quarter of the cache budget is not prefetched: it would
         // double the memory of a huge image on screen (its file and pixels next to the current ones) and compete with
         // its upload. It decodes when it is shown. (A page: the file's estimate, or the largest of its pages decoded.)
@@ -723,6 +727,7 @@ void Loader::Worker()
                 const gpuload::Reading load = gpuload::Current();
                 // (a background frame on the CPU: on the GPU the frame on screen would queue behind it)
                 if (background || !gpuDecode_ || gpuload::PreferCpu(load)) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+                opt.igpu = igpu_;
                 opt.gpuWait = isCurrent;
                 opt.wantWhy = gpuDecode_ && nvj2k::GetState() != nvj2k::State::Unavailable;
             }
@@ -751,7 +756,8 @@ void Loader::Worker()
             const bool gpuDecode = gpuDecode_;
             const gpuload::Reading load = gpuload::Current();
             const bool cpuRoute = background || !gpuDecode || gpuload::PreferCpu(load);
-            if (cpuRoute) opt.j2kPath = opt.jpegPath = opt.rawPath = CpuGpu::ForceCpu;
+            if (cpuRoute) opt.j2kPath = opt.jpegPath = opt.rawPath = opt.jxlPath = CpuGpu::ForceCpu;
+            opt.igpu = igpu_;
             opt.gpuWait = isCurrent;  // a read-ahead does not queue behind another file on the GPU: the CPU takes it
             opt.wantWhy = gpuDecode && nvj2k::GetState() != nvj2k::State::Unavailable;  // for the info panel
             if (isJ2k && !gpuDecode) Log("J2K route CPU: GPU decode off");
@@ -806,7 +812,7 @@ void Loader::Worker()
                 img->xmpSidecarLater = xmpOf.xmpSidecarLater;
                 img->icc = std::move(xmpOf.icc);
                 img->exifSpace = xmpOf.exifSpace;
-                if ((isJ2k || img->format == "JPEG") && cpuRoute && img->decoderWhy.empty() && img->decoder.rfind("nvJPEG", 0) != 0)
+                if ((isJ2k || img->format == "JPEG") && cpuRoute && img->decoderWhy.empty() && !IsGpuJpegDecoder(img->decoder))
                     img->decoderWhy = !gpuDecode ? "Config > GPU codec is off"
                                                  : Format("other programs kept the GPU busy (GPU %d%%, CPU %d%%)", load.gpu, load.cpu);
             }

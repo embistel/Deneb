@@ -211,7 +211,7 @@ bool LoadKeyList(std::wstring& err)
 
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
-    kThreads, kGpu, kGpuBusy, kVram, kRam,                                       // Performance
+    kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
     kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
     kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
     kColorMgmt, kProfile, kAutoLevels,                                           // Colour
@@ -264,10 +264,20 @@ const Item kItems[kIdCount] = {
      L"Deneb runs on, which suits a portable Deneb carried between PCs; “Exactly N” stays the same everywhere.",
      nullptr, L"max-threads", kIdCount},
     {kGpu, kPerformance, Kind::Toggle, 0xE964, L"Graphics card", L"GPU codec",
-     L"Decode JPEG 2000 and JPEG on an NVIDIA graphics card.",
+     L"Decode JPEG 2000, JPEG and JPEG XL on the graphics card and the integrated GPU.",
      L"With an NVIDIA GPU, JPEG 2000 / HTJ2K and JPEG files are decoded by nvJPEG2000 and nvJPEG: for large images many "
-     L"times faster than the CPU, with the same pixels. On a PC without one this changes nothing, the CPU decodes them.",
+     L"times faster than the CPU, with the same pixels. The integrated GPU helps too, as the next setting says. On a PC "
+     L"with neither this changes nothing, the CPU decodes them. Off: the CPU decodes everything.",
      L"Config › GPU codec", L"gpu-decode", kIdCount},
+    {kIgpu, kPerformance, Kind::Toggle, 0xE7F8, L"Graphics card", L"Integrated GPU",
+     L"Let the integrated GPU decode JPEG and finish large JPEG XL images.",
+     L"Where the integrated GPU shares the PC's memory (Intel UHD Graphics and the like), its hardware JPEG engine decodes "
+     L"photos, and it takes the last steps of JPEG XL images of 8 megapixels and more while the CPU decodes the rest: a "
+     L"JPEG recompressed into JPEG XL comes out as libjpeg-turbo decodes the original JPEG, a lossy one within a level or "
+     L"two of libjxl's. Its pixels stay in the memory the image keeps, never copied. Saving and copying decode the file "
+     L"again on the CPU, so what is written out is the same either way. Off: nvJPEG or the CPU decodes JPEG, libjxl "
+     L"alone JPEG XL. On a PC without such a GPU this changes nothing.",
+     nullptr, L"igpu", kGpu},
     {kGpuBusy, kPerformance, Kind::GpuBusy, 0xE9D9, L"Graphics card", L"Make way for busy GPU work",
      L"Decode on the CPU while another program (an AI job, a game) keeps the GPU busy.",
      L"Before decoding on the GPU, Deneb looks at how busy it is. When other programs keep it at this level or more, and "
@@ -427,6 +437,7 @@ int Get(Id id, const State& st)
     switch (id) {
     case kThreads: return s.maxThreads;
     case kGpu: return s.gpuDecode;
+    case kIgpu: return s.igpu;
     case kGpuBusy: return int(s.gpuBusyPercent);
     case kVram: return int(s.vramBudgetMB);
     case kRam: return int(s.ramBudgetMB);
@@ -465,6 +476,7 @@ void Set(Id id, State& st, int v)
     switch (id) {
     case kThreads: s.maxThreads = v; break;
     case kGpu: s.gpuDecode = v != 0; break;
+    case kIgpu: s.igpu = v != 0; break;
     case kGpuBusy: s.gpuBusyPercent = uint32_t(v); break;
     case kVram: s.vramBudgetMB = uint32_t(v); break;
     case kRam: s.ramBudgetMB = uint32_t(v); break;

@@ -16,23 +16,56 @@ double NowMs();
 // Milliseconds since this process was created (GetProcessTimes), for startup measurements.
 double MsSinceProcessStart();
 
-// Uninitialised byte buffer (std::vector would zero-fill tens of MB for nothing).
+// Uninitialised byte buffer (std::vector would zero-fill tens of MB for nothing). Its memory is its own, or memory
+// it was given with Adopt (a GPU buffer the CPU reads in place: codec/igpu.cpp), kept alive by keep until the buffer
+// lets go of it (Clear, a larger Resize, destruction).
 class Buffer {
 public:
     Buffer() = default;
     explicit Buffer(size_t n) { Resize(n); }
+    Buffer(Buffer&& o) noexcept { *this = std::move(o); }
+    Buffer& operator=(Buffer&& o) noexcept
+    {
+        if (this != &o) {
+            own_ = std::move(o.own_);
+            keep_ = std::move(o.keep_);
+            p_ = o.p_;
+            n_ = o.n_;
+            cap_ = o.cap_;
+            o.p_ = nullptr;
+            o.n_ = o.cap_ = 0;
+        }
+        return *this;
+    }
     void Resize(size_t n)
     {
-        if (n > cap_) { p_.reset(new uint8_t[n]); cap_ = n; }
+        if (n > cap_) {
+            keep_.reset();
+            own_.reset();  // (before the new one: not both at once)
+            own_.reset(new uint8_t[n]);
+            p_ = own_.get();
+            cap_ = n;
+        }
         n_ = n;
     }
-    void Clear() { p_.reset(); n_ = cap_ = 0; }
-    uint8_t* data() { return p_.get(); }
-    const uint8_t* data() const { return p_.get(); }
+    // n bytes at p (readable and writable), alive as long as keep is held.
+    void Adopt(uint8_t* p, size_t n, std::shared_ptr<void> keep)
+    {
+        own_.reset();
+        keep_ = std::move(keep);
+        p_ = p;
+        n_ = cap_ = n;
+    }
+    void Clear() { own_.reset(); keep_.reset(); p_ = nullptr; n_ = cap_ = 0; }
+    uint8_t* data() { return p_; }
+    const uint8_t* data() const { return p_; }
     size_t size() const { return n_; }
     bool empty() const { return n_ == 0; }
+    bool adopted() const { return keep_ != nullptr; }
 private:
-    std::unique_ptr<uint8_t[]> p_;
+    std::unique_ptr<uint8_t[]> own_;
+    std::shared_ptr<void> keep_;
+    uint8_t* p_ = nullptr;
     size_t n_ = 0, cap_ = 0;
 };
 

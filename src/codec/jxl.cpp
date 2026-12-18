@@ -1,7 +1,9 @@
 // JPEG XL via libjxl (multi-threaded runner, original bit depth preserved), and animation playback with
-// libjxl's coalesced (fully composited) frames.
+// libjxl's coalesced (fully composited) frames. A large still image's last steps may go to the integrated GPU
+// (codec/jxlgpu.h: a recompressed JPEG's IDCT and colour, a lossy image's XYB to sRGB).
 #include "codec/anim.h"
 #include "codec/codec.h"
+#include "codec/jxlgpu.h"
 
 #include <jxl/decode.h>
 #include <jxl/thread_parallel_runner.h>
@@ -243,14 +245,20 @@ bool JxlXmp(const uint8_t* data, size_t size, std::string& xmp)
     return true;
 }
 
-bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
+namespace {
+// One still image (the first frame), with the GPU's hybrid when gpu is given and active: then the decoder keeps the
+// orientation (the frame as stored is what the GPU gets) and it is applied here, and a recompressed JPEG's
+// coefficients go to the GPU when it takes them.
+bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& err, jxlgpu::Hybrid* gpu)
 {
     RecycledDecoder decoder;
     JxlDecoder* dec = decoder.dec;
     void* runner = decoder.runner;
-    if (!dec || !runner ||
-        JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
-        JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS) {
+    const bool hybrid = gpu && gpu->Active();
+    const int events = JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE | (hybrid ? JXL_DEC_JPEG_RECONSTRUCTION : 0);
+    if (!dec || !runner || JxlDecoderSubscribeEvents(dec, events) != JXL_DEC_SUCCESS ||
+        JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS ||
+        (hybrid && JxlDecoderSetKeepOrientation(dec, JXL_TRUE) != JXL_DEC_SUCCESS)) {
         err = "JPEG XL: decoder setup failed";
         return false;
     }
@@ -302,6 +310,11 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
                 JxlBitDepth bd{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
                 JxlDecoderSetImageOutBitDepth(dec, &bd);
             }
+        } else if (st == JXL_DEC_JPEG_RECONSTRUCTION) {
+            // A recompressed JPEG: its coefficients to the GPU when it takes them (no JPEG is written), else no buffer
+            // and libjxl decodes the pixels.
+            size_t n = 0;
+            if (uint8_t* sink = gpu->JpegSink(n)) JxlDecoderSetJPEGBuffer(dec, sink, n);
         } else if (st == JXL_DEC_FULL_IMAGE) {
             haveImage = true;
             break;  // first frame is enough
@@ -313,14 +326,76 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
     if (info.num_color_channels == 3 && info.alpha_bits == 0) {
         // libjxl filled the 4th channel with opaque alpha already when asked for 4 channels.
     }
+    if (hybrid) {
+        if (!gpu->Finish(out, err)) return false;
+        if (info.orientation > JXL_ORIENT_IDENTITY && info.orientation <= JXL_ORIENT_ROTATE_90_CCW)
+            ApplyOrientation(out, int(info.orientation));
+    }
     out.format = "JPEG XL";
-    out.decoder = "libjxl";
+    if (out.decoder != jxlgpu::kDecoderName) out.decoder = "libjxl";
     out.details = info.uses_original_profile ? "lossless" : "lossy";  // (in its own colours, or XYB)
     if (info.have_animation) {
         out.animated = true;  // the frame count is not in the header: known once playback reaches the end
         out.details += ", animated";
     }
     return true;
+}
+
+// From the header alone: a still 8-bit colour image without alpha of jxlgpu::kMinPixels to kMaxPixels, its size as
+// stored (the orientation not applied): one whose last steps the GPU may take.
+bool IgpuCandidate(const uint8_t* data, size_t size, uint32_t& w, uint32_t& h)
+{
+    JxlDecoder* dec = JxlDecoderCreate(nullptr);
+    if (!dec) return false;
+    struct Guard { JxlDecoder* d; ~Guard() { JxlDecoderDestroy(d); } } guard{dec};
+    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO) != JXL_DEC_SUCCESS ||
+        JxlDecoderSetKeepOrientation(dec, JXL_TRUE) != JXL_DEC_SUCCESS)
+        return false;
+    JxlDecoderSetInput(dec, data, size);
+    JxlDecoderCloseInput(dec);
+    JxlBasicInfo info{};
+    if (JxlDecoderProcessInput(dec) != JXL_DEC_BASIC_INFO || JxlDecoderGetBasicInfo(dec, &info) != JXL_DEC_SUCCESS) return false;
+    w = info.xsize;
+    h = info.ysize;
+    const uint64_t px = uint64_t(w) * h;
+    return info.num_color_channels == 3 && info.alpha_bits == 0 && info.bits_per_sample <= 8 &&
+           info.exponent_bits_per_sample == 0 && !info.have_animation && px >= jxlgpu::kMinPixels && px <= jxlgpu::kMaxPixels;
+}
+} // namespace
+
+bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
+{
+    return DecodeJxlWith(data, size, out, err, nullptr);
+}
+
+bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt)
+{
+    if (opt.igpu && opt.jxlPath != CpuGpu::ForceCpu && opt.jxlPath != CpuGpu::ForceGpu) {
+        if (opt.jxlPath == CpuGpu::ForceIgpu && jxlgpu::GetState() != jxlgpu::State::Ready) {
+            jxlgpu::StartInit();
+            jxlgpu::WaitReady(30000);
+        }
+        uint32_t w = 0, h = 0;
+        if (jxlgpu::GetState() == jxlgpu::State::Ready && IgpuCandidate(data, size, w, h)) {
+            std::string why;
+            {
+                // The image on screen waits a moment for a neighbour's decode on the GPU; a neighbour does not wait.
+                jxlgpu::Hybrid gpu(w, h, opt.jxlPath == CpuGpu::ForceIgpu ? -1 : opt.gpuWait ? 100 : 0);
+                std::string e;
+                if (DecodeJxlWith(data, size, out, e, &gpu)) return true;
+                if (!gpu.Engaged()) {  // libjxl's own failure: the file's
+                    err = e;
+                    return false;
+                }
+                why = gpu.Why().empty() ? e : gpu.Why();
+            }  // (the decoder destroyed first, then the GPU let go)
+            Log("JPEG XL: the iGPU's part failed (%s), decoded again by libjxl alone", why.c_str());
+            if (!DecodeJxlWith(data, size, out, err, nullptr)) return false;
+            out.decoderWhy = "the iGPU's part failed (" + why + "), libjxl decoded it alone";
+            return true;
+        }
+    }
+    return DecodeJxlWith(data, size, out, err, nullptr);
 }
 
 namespace {

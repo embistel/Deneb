@@ -69,6 +69,9 @@ public:
     void SetBudget(uint64_t bytes) { budget_ = bytes; }
     // Config > GPU codec. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
     void SetGpuDecode(bool on);
+    // Config > Integrated GPU (with the GPU codec on). Off: the integrated GPU decodes nothing (its JPEG engine, JPEG
+    // XL's last steps), from the next decode on.
+    void SetIgpu(bool on) { igpu_ = on; }
     // Config > Develop RAW. Off: a camera RAW opens as its embedded picture alone (no development). RAW files kept
     // decoded the other way are dropped, as for SetBayer.
     void SetRawDevelop(bool on);
@@ -153,6 +156,7 @@ private:
     bool BackgroundFitsLocked(const CacheEntry& e) const;  // one more background page decoded stays within the budget
     std::atomic<bool> deviceReady_{false};
     std::atomic<bool> gpuDecode_{true};
+    std::atomic<bool> igpu_{true};
     std::atomic<bool> stretchAstro_{true}, stretchOthers_{false};
     bool checkStretch_ = false;  // DENEB_STRETCH_CHECK=1: the GPU's statistics checked against the CPU's (logged)
     int bayer_ = 0;     // under m_

@@ -154,6 +154,30 @@ add_custom_command(
     COMMENT "Compiling the lens correction compute shaders"
     VERBATIM)
 
+# The iGPU JPEG engine's YUY2 made into pixels (codec/igpu.cpp).
+set(YUY2_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/yuy2_cs.hlsl")
+set(YUY2_SHADER_HEADERS "${SHADER_OUT}/yuy2_rgba_cs.h" "${SHADER_OUT}/yuy2_gray_cs.h")
+add_custom_command(
+    OUTPUT ${YUY2_SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSRgba /Vn g_CSYuy2Rgba /Fh "${SHADER_OUT}/yuy2_rgba_cs.h" "${YUY2_SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSGray /Vn g_CSYuy2Gray /Fh "${SHADER_OUT}/yuy2_gray_cs.h" "${YUY2_SHADER_SRC}"
+    DEPENDS "${YUY2_SHADER_SRC}"
+    COMMENT "Compiling the iGPU JPEG compute shaders"
+    VERBATIM)
+
+# JPEG XL's last steps on the iGPU (codec/jxlgpu.cpp): a recompressed JPEG's IDCT and colour, a lossy image's XYB.
+set(JXLGPU_SHADER_HEADERS "${SHADER_OUT}/jxl_idct_cs.h" "${SHADER_OUT}/jxl_fused_cs.h" "${SHADER_OUT}/jxl_xyb_cs.h")
+add_custom_command(
+    OUTPUT ${JXLGPU_SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSIdct /Vn g_CSJxlIdct /Fh "${SHADER_OUT}/jxl_idct_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/jxl_jpeg_cs.hlsl"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSFused /Vn g_CSJxlFused /Fh "${SHADER_OUT}/jxl_fused_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/jxl_jpeg_cs.hlsl"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSXyb /Vn g_CSJxlXyb /Fh "${SHADER_OUT}/jxl_xyb_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/jxl_xyb_cs.hlsl"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/jxl_jpeg_cs.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/jxl_xyb_cs.hlsl"
+    COMMENT "Compiling the JPEG XL iGPU compute shaders"
+    VERBATIM)
+
 # ---------------------------------------------------------------- core (codecs, shared by the viewer and the CLI)
 add_library(deneb_core STATIC
     src/util.cpp
@@ -169,6 +193,8 @@ add_library(deneb_core STATIC
     src/codec/jpeg2000.cpp
     src/codec/nvj2k.cpp
     src/codec/nvjpg.cpp
+    src/codec/igpu.cpp
+    ${YUY2_SHADER_HEADERS}
     src/codec/gpuload.cpp
     src/codec/jpeg.cpp
     src/codec/jpegtune.cpp
@@ -177,6 +203,8 @@ add_library(deneb_core STATIC
     src/codec/png.cpp
     src/codec/tiff.cpp
     src/codec/jxl.cpp
+    src/codec/jxlgpu.cpp
+    ${JXLGPU_SHADER_HEADERS}
     src/codec/avif.cpp
     src/codec/heif.cpp
     src/codec/raw.cpp

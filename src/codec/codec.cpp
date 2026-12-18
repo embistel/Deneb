@@ -1,4 +1,5 @@
 #include "codec/codec.h"
+#include "codec/igpu.h"
 
 #include <algorithm>
 #include <cstring>
@@ -106,6 +107,8 @@ bool IsJpeg2000Name(const std::wstring& name)
     return ext == L"jph" || ext == L"jhc" || ext == L"j2c" || ext == L"j2k" || ext == L"jpc" || ext == L"jp2" ||
            ext == L"jpx" || ext == L"jpf";
 }
+
+bool IsJxlName(const std::wstring& name) { return ExtensionOf(ToLower(name)) == L"jxl"; }
 
 bool IsGpuDecodeName(const std::wstring& name)
 {
@@ -235,16 +238,22 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     case FileFormat::J2KStream:
         ok = DecodeJpeg2000(data, size, *img, e, opt);
         break;
-    case FileFormat::JXL: tryDecoder(DecodeJxl); break;
+    case FileFormat::JXL: ok = DecodeJxl(data, size, *img, e, opt); break;
     case FileFormat::PNG: tryDecoder(DecodePng); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::JPEG: {
         // Why the GPU did not decode it, for the info panel (not an error: the CPU's, if any, is the one to tell).
         // Sent to the CPU by the caller: only what the file itself says (the caller adds its own reason).
         std::string why;
-        if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait);
+        igpu::ScreenDecodeDone(igpu::Decoder::Cpu, 0, 0);  // (none from before on this thread)
+        if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait, JpegPathOf(opt));
         else if (opt.wantWhy) why = JpegGpuWhyNot(data, size);
-        tryDecoder(DecodeJpeg); tryDecoder(DecodeStb); tryDecoder(DecodeWic);
-        if (ok && img->decoder.rfind("nvJPEG", 0) != 0) img->decoderWhy = why;
+        const double tCpu = NowMs();
+        tryDecoder(DecodeJpeg);
+        // The image on screen decoded by the CPU, when it is one the iGPU's engine takes: its time weighed against the GPUs'.
+        const bool cpu = ok && img->decoder.rfind("libjpeg-turbo", 0) == 0;
+        igpu::ScreenDecodeDone(igpu::Decoder::Cpu, cpu ? NowMs() - tCpu : 0, double(img->width) * img->height / 1e6);
+        tryDecoder(DecodeStb); tryDecoder(DecodeWic);
+        if (ok && !IsGpuJpegDecoder(img->decoder)) img->decoderWhy = why;
         break;
     }
     case FileFormat::JPEGLS: tryDecoder(DecodeJpegLS); break;

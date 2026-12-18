@@ -47,6 +47,7 @@ struct ShotOptions {
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     std::wstring pointerValue; // --pointer-value on|off: the point and pixel value under the pointer in the status panel
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
+    std::wstring igpu;         // --igpu on|off: Config > Integrated GPU for this run; force: on, up before the first decode
     std::wstring rawDevelop;   // --raw-develop on|off: Config > Develop RAW for this run
     std::wstring lens;         // --lens on|off: View > Lens correction for this run
     std::wstring cameraColor;  // --camera-color on|off: Config > Camera colour for RAW for this run

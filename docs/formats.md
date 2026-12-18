@@ -8,11 +8,11 @@
 |---|---|---|
 | HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000 (GPU) / OpenJPH (CPU, tile-parallel) |
 | JPEG 2000 | `.jp2` `.j2k` `.jpc` `.jpx` `.jpf` | nvJPEG2000 / OpenJPEG |
-| JPEG XL | `.jxl` | libjxl |
+| JPEG XL | `.jxl` | libjxl (Deneb's build carries a patch that lets the integrated GPU take the last steps); still 8-bit colour images of 8 to 134 MP share the decode with the integrated GPU (Intel, unified memory): a recompressed JPEG's IDCT and colour, with the pixels libjpeg-turbo decodes from the original JPEG, and a lossy sRGB image's XYB to sRGB conversion, nearly all within a level of libjxl's (rarely 5, in the dark channel of saturated colours) |
 | AVIF | `.avif` `.avifs` | libavif + dav1d |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
 | WebP | `.webp` | libwebp |
-| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips; up to 65535 px a side, where libjpeg and Windows stop at 65500); nvJPEG (GPU) for 8-bit photos from 8 MP, progressive from 1 MP, that fit in video memory, except baseline ones with restart markers (faster on the CPU) |
+| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips; up to 65535 px a side, where libjpeg and Windows stop at 65500); nvJPEG (GPU) for 8-bit photos from 8 MP, progressive from 1 MP, that fit in video memory, except baseline ones with restart markers (faster on the CPU); the integrated GPU's hardware JPEG engine (Intel, unified memory) for baseline 4:2:0, 4:2:2 and gray ones from 2 MP up to 16384 px a side, without restart markers |
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG | `.png` | libspng (16-bit, sBIT); APNG frames composited by Deneb |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel; every page of a multi-page file) |

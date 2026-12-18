@@ -165,6 +165,8 @@ struct Image {
 
     // Allocates storage. srcCh in 1..4; RGB is padded to 4 channels.
     void Allocate(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32_t bits);
+    // Allocate's fields without the storage: pixels are then given (Buffer::Adopt), RowBytes() * height of them.
+    void Shape(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32_t bits);
     // Allocates 1-channel U16 Bayer CFA storage for real-time GPU demosaicing (logical 16-bit RGB).
     void AllocateRawBayer(uint32_t w, uint32_t h, std::shared_ptr<RawBayer> bayer);
     // Sample of channel c at (x, y) in native units (raw integer value or float).

@@ -23,6 +23,12 @@ size_t CheckedBytes(uint32_t w, uint32_t h, size_t pixelBytes)
 
 void Image::Allocate(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32_t bits)
 {
+    Shape(w, h, srcCh, t, bits);
+    pixels.Resize(CheckedBytes(w, h, PixelBytes()));
+}
+
+void Image::Shape(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32_t bits)
+{
     width = w;
     height = h;
     srcChannels = srcCh;
@@ -31,7 +37,6 @@ void Image::Allocate(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32
     bitDepth = bits;
     isGray = srcCh <= 2;
     raw.reset();
-    pixels.Resize(CheckedBytes(w, h, PixelBytes()));
     statsValid = false;
 }
 

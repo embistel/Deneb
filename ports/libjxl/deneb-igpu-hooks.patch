@@ -1,0 +1,495 @@
+--- a/lib/jxl/dec_cache.cc
++++ b/lib/jxl/dec_cache.cc
+@@ -221,7 +221,17 @@
+     }
+   }
+ 
+-  if (fast_xyb_srgb8_conversion) {
++  if (fast_xyb_srgb8_conversion && deneb_xyb[0]) {
++    // Deneb (deneb_hooks.h): the XYB planes out, no conversion here.
++    JXL_ENSURE(!NeedsBlending(frame_header));
++    JXL_ENSURE(!frame_header.CanBeReferenced() ||
++               frame_header.save_before_color_transform);
++    JXL_ENSURE(!options.render_spotcolors ||
++               !metadata->Find(ExtraChannel::kSpotColor));
++    JXL_RETURN_IF_ERROR(builder.AddStage(
++        GetDenebXybStage(deneb_xyb, deneb_xyb_stride, deneb_xyb_bytes, width,
++                         height, deneb_xyb_hooks)));
++  } else if (fast_xyb_srgb8_conversion) {
+ #if !JXL_HIGH_PRECISION
+     JXL_ENSURE(!NeedsBlending(frame_header));
+     JXL_ENSURE(!frame_header.CanBeReferenced() ||
+--- a/lib/jxl/dec_cache.h
++++ b/lib/jxl/dec_cache.h
+@@ -25,6 +25,7 @@
+ #include "lib/jxl/dct_util.h"
+ #include "lib/jxl/dec_ans.h"
+ #include "lib/jxl/dec_xyb.h"
++#include "lib/jxl/deneb_hooks.h"
+ #include "lib/jxl/frame_dimensions.h"
+ #include "lib/jxl/frame_header.h"
+ #include "lib/jxl/image.h"
+@@ -114,6 +115,11 @@
+ 
+   // Whether to use int16 float-XYB-to-uint8-srgb conversion.
+   bool fast_xyb_srgb8_conversion;
++  // Deneb (deneb_hooks.h): with fast_xyb_srgb8_conversion, the XYB planes written where these say instead.
++  void* deneb_xyb[3] = {};
++  size_t deneb_xyb_stride = 0;
++  int deneb_xyb_bytes = 2;
++  const DenebXybHooks* deneb_xyb_hooks = nullptr;
+ 
+   // If true, the RGBA output will be unpremultiplied before writing to the
+   // output.
+@@ -166,6 +172,9 @@
+     extra_output.clear();
+ 
+     fast_xyb_srgb8_conversion = false;
++    deneb_xyb[0] = deneb_xyb[1] = deneb_xyb[2] = nullptr;
++    deneb_xyb_stride = 0;
++    deneb_xyb_hooks = nullptr;
+     unpremul_alpha = false;
+     undo_orientation = Orientation::kIdentity;
+ 
+--- a/lib/jxl/dec_frame.cc
++++ b/lib/jxl/dec_frame.cc
+@@ -3,6 +3,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
++#include "lib/jxl/deneb_hooks.h"
+ #include "lib/jxl/dec_frame.h"
+ 
+ #include <jxl/decode.h>
+@@ -56,6 +57,11 @@
+ #include "lib/jxl/toc.h"
+ 
+ namespace jxl {
++thread_local DenebJpegHooks* g_deneb_jpeg_hooks = nullptr;
++thread_local DenebXybHooks* g_deneb_xyb_hooks = nullptr;
++}  // namespace jxl
++
++namespace jxl {
+ 
+ namespace {
+ Status DecodeGlobalDCInfo(BitReader* reader, bool is_jpeg,
+@@ -242,8 +248,46 @@
+           1 << frame_header_.chroma_subsampling.RawHShift(c);
+       component.v_samp_factor =
+           1 << frame_header_.chroma_subsampling.RawVShift(c);
+-      component.coeffs.resize(component.width_in_blocks *
+-                              component.height_in_blocks * jxl::kDCTBlockSize);
++    }
++    // Deneb (deneb_hooks.h): the coefficients to the caller, when it takes them.
++    DenebJpegHooks* deneb = g_deneb_jpeg_hooks;
++    jpeg_data->deneb_hooks = nullptr;
++    if (deneb && deneb->take && deneb->coeff_row &&
++        jpeg_data->components.size() <= 3) {
++      DenebJpegFrame& f = jpeg_data->deneb_frame;
++      f = DenebJpegFrame();
++      f.width = jpeg_data->width;
++      f.height = jpeg_data->height;
++      f.components = jpeg_data->components.size();
++      for (size_t i = 0; i < f.components; i++) {
++        const auto& component = jpeg_data->components[i];
++        f.width_in_blocks[i] = component.width_in_blocks;
++        f.height_in_blocks[i] = component.height_in_blocks;
++        f.h_samp_factor[i] = component.h_samp_factor;
++        f.v_samp_factor[i] = component.v_samp_factor;
++        f.quant[i] = component.quant_idx < jpeg_data->quant.size()
++                         ? jpeg_data->quant[component.quant_idx].values.data()
++                         : nullptr;
++      }
++      if (deneb->take(deneb->user, &f)) {
++        jpeg_data->deneb_hooks = deneb;
++      } else if (deneb->refused) {
++        return JXL_FAILURE("Deneb: the caller refused the frame");
++      }
++    }
++    for (size_t c = 0; c < num_components; c++) {
++      auto& component = jpeg_data->components[jpeg_c_map[c]];
++      if (jpeg_data->deneb_hooks) {
++        // (any non-null pointer: coeff_row gives the rows)
++        component.ext_coeffs = reinterpret_cast<jpeg::coeff_t*>(jpeg_data);
++        component.coeffs.clear();
++        component.coeffs.shrink_to_fit();
++      } else {
++        component.ext_coeffs = nullptr;
++        component.coeffs.resize(component.width_in_blocks *
++                                component.height_in_blocks *
++                                jxl::kDCTBlockSize);
++      }
+     }
+   }
+ 
+--- a/lib/jxl/dec_frame.h
++++ b/lib/jxl/dec_frame.h
+@@ -23,6 +23,9 @@
+ #include "lib/jxl/common.h"  // JXL_HIGH_PRECISION
+ #include "lib/jxl/dec_bit_reader.h"
+ #include "lib/jxl/dec_cache.h"
++#include "lib/jxl/deneb_hooks.h"
++#include "lib/jxl/blending.h"
++#include "lib/jxl/dec_xyb.h"
+ #include "lib/jxl/dec_modular.h"
+ #include "lib/jxl/frame_header.h"
+ #include "lib/jxl/image_bundle.h"
+@@ -30,6 +33,17 @@
+ 
+ namespace jxl {
+ 
++// Deneb (deneb_hooks.h): the inverse opsin as the hooks have it.
++inline DenebOpsin DenebOpsinOf(const OpsinParams& p) {
++  DenebOpsin o;
++  for (size_t i = 0; i < 9 * 4; i++) o.inverse_matrix[i] = p.inverse_opsin_matrix[i];
++  for (size_t i = 0; i < 4; i++) {
++    o.biases[i] = p.opsin_biases[i];
++    o.biases_cbrt[i] = p.opsin_biases_cbrt[i];
++  }
++  return o;
++}
++
+ // Decodes a frame. Groups may be processed in parallel by `pool`.
+ // `metadata` is the metadata that applies to all frames of the codestream
+ // `decoded->metadata` must already be set and must match metadata.m.
+@@ -213,7 +227,8 @@
+       }
+     }
+     dec_state_->extra_output.clear();
+-#if !JXL_HIGH_PRECISION
++    // libjxl's fast XYB -> sRGB8 conditions (fast_xyb_srgb8_conversion); with JXL_HIGH_PRECISION (the default) only
++    // Deneb's hook (deneb_hooks.h) takes that way, for the image's last frame drawn as it is.
+     if (dec_state_->main_output.buffer &&
+         (format.data_type == JXL_TYPE_UINT8) && (format.num_channels >= 3) &&
+         !dec_state_->unpremul_alpha &&
+@@ -223,10 +238,30 @@
+         dec_state_->output_encoding_info.all_default_opsin &&
+         (dec_state_->output_encoding_info.desired_intensity_target ==
+          dec_state_->output_encoding_info.orig_intensity_target) &&
+-        HasFastXYBTosRGB8() && frame_header_.needs_color_transform()) {
+-      dec_state_->fast_xyb_srgb8_conversion = true;
+-    }
++        frame_header_.needs_color_transform()) {
++      size_t stride = 0;
++      int bytes = 2;
++      const DenebXybHooks* deneb = g_deneb_xyb_hooks;
++      if (deneb && deneb->planes && frame_header_.is_last &&
++          frame_header_.frame_type == FrameType::kRegularFrame &&
++          !NeedsBlending(frame_header_) && !frame_header_.CanBeReferenced() &&
++          !decoded_->metadata()->Find(jxl::ExtraChannel::kAlpha) &&
++          !decoded_->metadata()->Find(jxl::ExtraChannel::kSpotColor) &&
++          deneb->planes(deneb->user, dec_state_->width, dec_state_->height,
++                        DenebOpsinOf(dec_state_->output_encoding_info.opsin_params),
++                        dec_state_->deneb_xyb, &stride, &bytes) &&
++          (bytes == 2 || bytes == 4)) {
++        dec_state_->deneb_xyb_stride = stride;
++        dec_state_->deneb_xyb_bytes = bytes;
++        dec_state_->deneb_xyb_hooks = deneb;
++        dec_state_->fast_xyb_srgb8_conversion = true;
++      }
++#if !JXL_HIGH_PRECISION
++      else if (HasFastXYBTosRGB8()) {
++        dec_state_->fast_xyb_srgb8_conversion = true;
++      }
+ #endif
++    }
+   }
+ 
+   void AddExtraChannelOutput(void* buffer, size_t buffer_size, size_t xsize,
+--- a/lib/jxl/dec_group.cc
++++ b/lib/jxl/dec_group.cc
+@@ -4,6 +4,7 @@
+ // license that can be found in the LICENSE file.
+ 
+ #include "lib/jxl/dec_group.h"
++#include "lib/jxl/deneb_hooks.h"
+ 
+ #include <algorithm>
+ #include <cstdint>
+@@ -257,6 +258,11 @@
+     }
+   }
+ 
++  // Deneb (deneb_hooks.h): the coefficients a row at a time where the caller says (bands of GPU buffers).
++  const DenebJpegHooks* deneb =
++      jpeg_data && jpeg_data->deneb_hooks && jpeg_data->deneb_hooks->coeff_row
++          ? jpeg_data->deneb_hooks
++          : nullptr;
+   for (size_t by = 0; by < ysize_blocks; ++by) {
+     get_block->StartRow(by);
+     size_t sby[3] = {by >> vshift[0], by >> vshift[1], by >> vshift[2]};
+@@ -286,8 +292,16 @@
+       idct_row[c] = buffer.second.Row(buffer.first, sby[c] * kBlockDim);
+       if (jpeg_data) {
+         auto& component = jpeg_data->components[jpeg_c_map[c]];
++        if (deneb) {
++          int16_t* row =
++              deneb->coeff_row(deneb->user, jpeg_c_map[c], r[c].y0() + sby[c]);
++          if (!row) return JXL_FAILURE("Deneb: no memory for the coefficients");
++          jpeg_row[c] = row + r[c].x0() * kDCTBlockSize;
++          continue;
++        }
+         jpeg_row[c] =
+-            component.coeffs.data() +
++            (component.ext_coeffs ? component.ext_coeffs
++                                  : component.coeffs.data()) +
+             (component.width_in_blocks * (r[c].y0() + sby[c]) + r[c].x0()) *
+                 kDCTBlockSize;
+       }
+@@ -438,6 +452,12 @@
+       }
+     }
+   }
++  if (jpeg_data && draw == kDraw && jpeg_data->deneb_hooks &&
++      jpeg_data->deneb_hooks->written) {
++    jpeg_data->deneb_hooks->written(jpeg_data->deneb_hooks->user,
++                                    block_rect.y0(), block_rect.x0(),
++                                    ysize_blocks, xsize_blocks);
++  }
+   return true;
+ }
+ 
+--- a/lib/jxl/decode.cc
++++ b/lib/jxl/decode.cc
+@@ -1887,6 +1887,13 @@
+       JxlDecoderStatus status = jxl::JxlDecoderProcessCodestream(dec);
+ #if JPEGXL_ENABLE_TRANSCODE_JPEG
+       if (status == JXL_DEC_FULL_IMAGE) {
++        // Deneb (deneb_hooks.h): coefficients decoded into the caller's memory are the result; no JPEG is written.
++        if (dec->recon_output_jpeg != JpegReconStage::kNone && dec->ib &&
++            dec->ib->jpeg_data && !dec->ib->jpeg_data->components.empty() &&
++            dec->ib->jpeg_data->components[0].ext_coeffs) {
++          dec->recon_output_jpeg = JpegReconStage::kNone;
++          return JXL_DEC_FULL_IMAGE;
++        }
+         if (dec->recon_output_jpeg != JpegReconStage::kNone) {
+           continue;
+         }
+--- /dev/null
++++ b/lib/jxl/deneb_hooks.h
+@@ -0,0 +1,71 @@
++// Deneb (an image viewer): lets the caller of a decode take a frame out before libjxl makes pixels of it, into memory
++// it gives (buffers the integrated GPU reads in place), so the GPU does the rest while libjxl still decodes:
++//   - a JPEG-recompressed frame: its JPEG coefficients (DenebJpegHooks), no JPEG written;
++//   - a lossy (XYB) frame: its X, Y, B planes (DenebXybHooks), no 8-bit sRGB made.
++// The hooks are the calling thread's (set around JxlDecoderProcessInput on the thread that calls it): libjxl reads
++// them there as a frame is set up and keeps them with the frame, so decodes on other threads are not affected.
++#ifndef LIB_JXL_DENEB_HOOKS_H_
++#define LIB_JXL_DENEB_HOOKS_H_
++#include <cstddef>
++#include <cstdint>
++namespace jxl {
++// A JPEG-recompressed frame as the JPEG it was: its components in the JPEG's order (Y, Cb, Cr, or one gray).
++struct DenebJpegFrame {
++  size_t width = 0, height = 0;  // pixels
++  size_t components = 0;         // 1 or 3
++  size_t width_in_blocks[3] = {}, height_in_blocks[3] = {};
++  int h_samp_factor[3] = {}, v_samp_factor[3] = {};
++  // Each component's quantization table: 64 values, in the order of its coefficients (libjpeg's). Filled in by
++  // libjxl before any group's coefficients are written (so from the first written() on).
++  const int32_t* quant[3] = {};
++};
++struct DenebJpegHooks {
++  void* user = nullptr;
++  // Called on the calling thread when a frame decoded to JPEG coefficients is set up (no JPEG is asked for, only
++  // the coefficients): true to take them, a block row at a time where coeff_row says (no JPEG is written then);
++  // false to leave them to libjxl. Before it returns false it may set refused: the decode then fails at once (the
++  // caller decodes the file again without hooks). The frame stays valid until the decoder is destroyed.
++  bool (*take)(void* user, const DenebJpegFrame* frame) = nullptr;
++  bool refused = false;
++  // Asked from libjxl's worker threads before a group writes blocks of `component`'s block row `row` (in that
++  // component's own block grid): the row's first block (column 0), `width_in_blocks` blocks of 64 int16 in libjpeg's
++  // layout. It may wait, for example for a buffer to come free. Null: the decode fails.
++  int16_t* (*coeff_row)(void* user, size_t component, size_t row) = nullptr;
++  // Optional: called from libjxl's worker threads once a group has written all its blocks, with its rectangle in the
++  // frame's (full resolution) block grid, so the caller can use a band of rows as soon as it is whole.
++  void (*written)(void* user, size_t y0, size_t x0, size_t ysize, size_t xsize) = nullptr;
++};
++// The calling thread's, or null.
++extern thread_local DenebJpegHooks* g_deneb_jpeg_hooks;
++
++// The inverse opsin (XYB -> linear) of the image, as libjxl's OpsinParams has it.
++struct DenebOpsin {
++  float inverse_matrix[9 * 4];  // each of the 3 x 3 entries 4 times
++  float biases[4];
++  float biases_cbrt[4];
++};
++struct DenebXybHooks {
++  void* user = nullptr;
++  // Called on the calling thread when libjxl could hand the image's last frame out still in XYB (the conditions of its
++  // own fast XYB -> sRGB8 path: 8-bit output, sRGB, no alpha, no orientation to undo, a single frame drawn as it is):
++  // the three planes (X, Y, B; float16 or float32 as *bytes says, 2 or 4; `stride` samples a row) to write into
++  // instead of making 8-bit sRGB on the CPU, or false to decode to pixels as usual. libjxl then neither converts nor
++  // writes the pixels.
++  bool (*planes)(void* user, size_t width, size_t height, const DenebOpsin& opsin,
++                 void* out[3], size_t* stride, int* bytes) = nullptr;
++  // Optional, set by planes() before it returns true: the rows go in bands of band_rows rows, band b's planes at
++  // band_planes[b * 3 + c] (rows counted from the band's first, the same stride), and written(user, y, n) is called
++  // once n samples of row y are in all three planes (from libjxl's worker threads), so the caller can use a band as
++  // soon as it is whole. band_rows 0: one plane each, out[] as above.
++  size_t band_rows = 0;
++  void* const* band_planes = nullptr;
++  // Optional with band_rows: instead of band_planes, asked for band b's three planes before each row of it is
++  // written (from libjxl's worker threads; it may wait, for example for a buffer to come free). Null: the decode
++  // fails.
++  void* const* (*band_planes_for)(void* user, size_t band) = nullptr;
++  void (*written)(void* user, size_t y, size_t n) = nullptr;
++};
++// The calling thread's, or null.
++extern thread_local DenebXybHooks* g_deneb_xyb_hooks;
++}  // namespace jxl
++#endif
+--- a/lib/jxl/jpeg/jpeg_data.h
++++ b/lib/jxl/jpeg/jpeg_data.h
+@@ -14,6 +14,7 @@
+ #include <vector>
+ 
+ #include "lib/jxl/base/status.h"
++#include "lib/jxl/deneb_hooks.h"
+ #include "lib/jxl/common.h"  // JPEGXL_ENABLE_TRANSCODE_JPEG
+ #include "lib/jxl/field_encodings.h"
+ #include "lib/jxl/fields.h"
+@@ -154,6 +155,8 @@
+   // The DCT coefficients of this component, laid out block-by-block, divided
+   // through the quantization matrix values.
+   std::vector<coeff_t> coeffs;
++  // Deneb (deneb_hooks.h): set when the caller takes the coefficients (coeff_row says where they go), coeffs empty.
++  coeff_t* ext_coeffs = nullptr;
+ };
+ 
+ enum class AppMarkerType : uint32_t {
+@@ -167,6 +170,10 @@
+ struct JPEGData : public Fields {
+   JPEGData()
+       : width(0), height(0), restart_interval(0), has_zero_padding_bit(false) {}
++  // Deneb (deneb_hooks.h): the hooks of the decode whose coefficients go to the caller's memory (or null), and the
++  // frame as they were given it.
++  const DenebJpegHooks* deneb_hooks = nullptr;
++  DenebJpegFrame deneb_frame;
+ 
+   JXL_FIELDS_NAME(JPEGData)
+ #if JPEGXL_ENABLE_TRANSCODE_JPEG
+--- a/lib/jxl/render_pipeline/stage_xyb.cc
++++ b/lib/jxl/render_pipeline/stage_xyb.cc
+@@ -7,6 +7,9 @@
+ 
+ #include "lib/jxl/base/common.h"
+ #include "lib/jxl/base/sanitizers.h"
++#include "lib/jxl/deneb_hooks.h"
++#include <immintrin.h>
++#include <cstring>
+ 
+ #undef HWY_TARGET_INCLUDE
+ #define HWY_TARGET_INCLUDE "lib/jxl/render_pipeline/stage_xyb.cc"
+@@ -119,6 +122,96 @@
+   return HWY_DYNAMIC_DISPATCH(GetXYBStage)(output_encoding_info);
+ }
+ 
++namespace {
++class DenebXybStage : public RenderPipelineStage {
++ public:
++  DenebXybStage(void* const planes[3], size_t stride, int bytes, size_t width,
++                size_t height, const DenebXybHooks* hooks)
++      : RenderPipelineStage(RenderPipelineStage::Settings()),
++        stride_(stride),
++        bytes_(bytes),
++        width_(width),
++        height_(height) {
++    for (int c = 0; c < 3; c++) planes_[c] = planes[c];
++    if (hooks && hooks->band_rows) {
++      band_rows_ = hooks->band_rows;
++      band_planes_ = hooks->band_planes;
++      band_planes_for_ = hooks->band_planes_for;
++    }
++    if (hooks) {
++      written_ = hooks->written;
++      user_ = hooks->user;
++    }
++  }
++
++  Status ProcessRow(const RowInfo& input_rows, const RowInfo& output_rows,
++                    size_t xextra, size_t xsize, size_t xpos, size_t ypos,
++                    size_t thread_id) const final {
++    if (ypos >= height_ || xpos >= width_) return true;
++    const size_t n = xsize + xpos <= width_ ? xsize : width_ - xpos;
++    void* const* band = nullptr;
++    if (band_rows_) {
++      const size_t b = ypos / band_rows_;
++      band = band_planes_for_ ? band_planes_for_(user_, b) : band_planes_ + b * 3;
++      if (!band) return JXL_FAILURE("Deneb: no planes for the band");
++    }
++    for (size_t c = 0; c < 3; c++) {
++      const float* in = GetInputRow(input_rows, c, 0);
++      void* plane = planes_[c];
++      size_t row = ypos;
++      if (band) {
++        plane = band[c];
++        row = ypos % band_rows_;
++      }
++      if (bytes_ == 4) {
++        memcpy(static_cast<float*>(plane) + stride_ * row + xpos, in,
++               n * sizeof(float));
++        continue;
++      }
++      uint16_t* out = static_cast<uint16_t*>(plane) + stride_ * row + xpos;
++      size_t i = 0;
++      for (; i + 8 <= n; i += 8) {
++        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i),
++                         _mm256_cvtps_ph(_mm256_loadu_ps(in + i),
++                                         _MM_FROUND_TO_NEAREST_INT));
++      }
++      for (; i < n; i++) {
++        out[i] = static_cast<uint16_t>(_mm_cvtsi128_si32(
++            _mm_cvtps_ph(_mm_set_ss(in[i]), _MM_FROUND_TO_NEAREST_INT)));
++      }
++    }
++    if (written_) written_(user_, ypos, n);
++    return true;
++  }
++
++  RenderPipelineChannelMode GetChannelMode(size_t c) const final {
++    return c < 3 ? RenderPipelineChannelMode::kInput
++                 : RenderPipelineChannelMode::kIgnored;
++  }
++
++  const char* GetName() const override { return "DenebXYBOut"; }
++
++ private:
++  void* planes_[3];
++  size_t stride_;
++  int bytes_;
++  size_t width_;
++  size_t height_;
++  size_t band_rows_ = 0;
++  void* const* band_planes_ = nullptr;
++  void* const* (*band_planes_for_)(void* user, size_t band) = nullptr;
++  void (*written_)(void* user, size_t y, size_t n) = nullptr;
++  void* user_ = nullptr;
++};
++}  // namespace
++
++std::unique_ptr<RenderPipelineStage> GetDenebXybStage(
++    void* const planes[3], size_t stride, int bytes, size_t width,
++    size_t height, const DenebXybHooks* hooks) {
++  return make_unique<DenebXybStage>(planes, stride, bytes, width, height,
++                                    hooks);
++}
++
+ #if !JXL_HIGH_PRECISION
+ namespace {
+ class FastXYBStage : public RenderPipelineStage {
+--- a/lib/jxl/render_pipeline/stage_xyb.h
++++ b/lib/jxl/render_pipeline/stage_xyb.h
+@@ -21,6 +21,12 @@
+ std::unique_ptr<RenderPipelineStage> GetFastXYBTosRGB8Stage(
+     uint8_t* rgb, size_t stride, size_t width, size_t height, bool rgba,
+     bool has_alpha, size_t alpha_c);
++// Deneb (deneb_hooks.h): writes the X, Y, B rows as float16 or float32 planes and nothing else.
++struct DenebXybHooks;
++std::unique_ptr<RenderPipelineStage> GetDenebXybStage(
++    void* const planes[3], size_t stride, int bytes, size_t width,
++    size_t height, const DenebXybHooks* hooks);
++
+ }  // namespace jxl
+ 
+ #endif  // LIB_JXL_RENDER_PIPELINE_STAGE_XYB_H_

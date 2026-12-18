@@ -9,7 +9,8 @@
 
 namespace deneb {
 
-enum class CpuGpu : uint8_t { Auto, ForceCpu, ForceGpu };
+// ForceIgpu: JPEG only, on the integrated GPU's JPEG engine (codec/igpu.h); ForceGpu there: nvJPEG only.
+enum class CpuGpu : uint8_t { Auto, ForceCpu, ForceGpu, ForceIgpu };
 
 struct DecodeOptions {
     CpuGpu j2kPath = CpuGpu::Auto;           // JPEG 2000: nvJPEG2000 vs OpenJPH/OpenJPEG
@@ -20,7 +21,7 @@ struct DecodeOptions {
     // that pattern (BayerName) in place of the file's.
     int bayer = 0;
     // (Last: the fields above are given in order in places.)
-    CpuGpu jpegPath = CpuGpu::Auto;          // JPEG: nvJPEG (when CUDA is up and it fits) vs libjpeg-turbo's strips
+    CpuGpu jpegPath = CpuGpu::Auto;          // JPEG: the iGPU's JPEG engine or nvJPEG (when up) vs libjpeg-turbo's strips
     bool gpuWait = true;                     // a GPU decoder busy with another file is waited for a moment (false: not)
     bool wantWhy = false;                    // a JPEG sent to the CPU: Image::decoderWhy from its headers all the same
     uint64_t maxPixels = 0;                  // > 0: a TIFF page of more pixels is not decoded (page thumbnails)
@@ -31,7 +32,16 @@ struct DecodeOptions {
     // Camera RAW developed on the GPU (a Bayer or X-Trans sensor's): its colour and tone fitted to the camera's own
     // picture (the embedded JPEG; codec/rawcolor.h) in place of LibRaw's neutral develop.
     bool cameraColor = true;
+    // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps: codec/igpu.h, codec/jxlgpu.h); off
+    // (Config > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone.
+    bool igpu = true;
+    CpuGpu jxlPath = CpuGpu::Auto;  // JPEG XL: libjxl with the iGPU's last steps (when up) vs libjxl alone (ForceCpu)
 };
+// The JPEG path opt asks for, Config > Integrated GPU off counted in (nvJPEG or the CPU).
+inline CpuGpu JpegPathOf(const DecodeOptions& opt)
+{
+    return !opt.igpu && opt.jpegPath == CpuGpu::Auto ? CpuGpu::ForceGpu : opt.jpegPath;
+}
 
 enum class FileFormat : uint8_t {
     Unknown, J2KBox, J2KStream, JXL, PNG, JPEG, JPEGLS, GIF, BMP, TIFF, WEBP, AVIF, HEIF, EXR, QOI,
@@ -61,6 +71,8 @@ bool IsRawFileName(const std::wstring& name);
 const wchar_t* const* SupportedExtensions();
 // True for JPEG 2000 family extensions (used to warm up the GPU decoder early).
 bool IsJpeg2000Name(const std::wstring& name);
+// .jxl (the integrated GPU's JPEG XL compute is started for a folder that holds them).
+bool IsJxlName(const std::wstring& name);
 // True for the files a GPU decoder takes: JPEG 2000 and JPEG (CUDA is started for a folder that holds them).
 bool IsGpuDecodeName(const std::wstring& name);
 
@@ -84,14 +96,21 @@ struct JpegStripDecode {
     std::string state;   // "ac.balanced" ...
 };
 JpegStripDecode LastJpegStripDecode();
-// The same decode on the GPU (nvJPEG) for an 8-bit lossy gray or YCbCr JPEG where the GPU is faster (baseline from
-// 8 MP without restart markers, progressive from 1 MP), when CUDA is up and the decode fits the GPU's free memory.
-// False leaves it to DecodeJpeg, with err saying why (empty when there is no GPU to decode on). wait: as
-// DecodeOptions::gpuWait.
-bool DecodeJpegGpu(const uint8_t* data, size_t size, Image& out, std::string& err, bool wait);
+// The same decode on a GPU: the integrated GPU's JPEG engine (codec/igpu.h) for a baseline JPEG it takes
+// (JpegIgpuWhyNot), a neighbour read ahead whenever the engine is free (wait false: the CPU stays with the image on
+// screen), the image on screen when the engine has been as fast as the CPU in this power state or nvJPEG would take
+// it; else nvJPEG for an 8-bit lossy gray or YCbCr JPEG where the GPU is faster (baseline from 8 MP without restart
+// markers, progressive from 1 MP), when CUDA is up and the decode fits the GPU's free memory. False leaves it to
+// DecodeJpeg, with err saying why (empty when there is no GPU to decode on). wait: as DecodeOptions::gpuWait; path:
+// DecodeOptions::jpegPath (ForceGpu nvJPEG only, ForceIgpu the engine only).
+bool DecodeJpegGpu(const uint8_t* data, size_t size, Image& out, std::string& err, bool wait, CpuGpu path = CpuGpu::Auto);
 // Why a JPEG is not one for the GPU, from its headers ("under 8 MP, as fast on the CPU"; memory: also when its decode
 // would not fit the GPU's free memory now); empty when it is.
 std::string JpegGpuWhyNot(const uint8_t* data, size_t size, bool memory = false);
+// Why a JPEG is not one for the integrated GPU's JPEG engine, from its headers; empty when it is.
+std::string JpegIgpuWhyNot(const uint8_t* data, size_t size);
+// A decoder name of a GPU JPEG decoder (nvJPEG, the iGPU's engine): pixels a level or so off libjpeg-turbo's.
+bool IsGpuJpegDecoder(const std::string& decoder);
 // Once CUDA is up: a small JPEG decoded on the GPU, so the first photo does not wait for nvJPEG's start.
 void WarmUpJpegGpu();
 // Progressive JPEGs of 4 MP and more: a 1/8-scale preview from the DC scans (a small part of the file).
@@ -110,7 +129,9 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
 // pixels is not decoded (err says so).
 bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels = 0);
 // libjxl's working memory is recycled between JPEG XL decodes and thumbnails (BlockCache in jxl.cpp).
-bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);  // libjxl alone
+// With the integrated GPU's last steps when opt allows them (igpu, jxlPath) and the image is one it takes.
+bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
 // Thumbnail-sized decode (longest side thumbSize, sampled like MakeThumbnailBGRA) without a full-size
 // buffer; lossy images stop after the 1/8-resolution DC when that is at least the thumbnail size.
 // False for float images.

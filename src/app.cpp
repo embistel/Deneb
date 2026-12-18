@@ -5,6 +5,8 @@
 #include "codec/bayer.h"
 #include "codec/codec.h"
 #include "codec/gpuload.h"
+#include "codec/igpu.h"
+#include "codec/jxlgpu.h"
 #include "codec/nvj2k.h"
 #include "codec/nvjpg.h"
 #include "codec/xtrans_gpu.h"
@@ -409,6 +411,12 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
 {
     shot_ = shot;
     Log("entry at %.1f ms", MsSinceProcessStart());
+    if (shot_.igpu == L"force") {  // (tests) the integrated GPU up before the first decode, so that it decodes it too
+        igpu::StartInit(path);
+        jxlgpu::StartInit();
+        igpu::WaitReady(30000);
+        jxlgpu::WaitReady(30000);
+    }
     // 1) Start decoding before anything else exists. (An X-Trans file's GPU develop waits for the window's device.)
     HoldXTransGpu();
     // The JPEG strip counts this computer has learned (codec.h), for the first image's decode too. Not in automated
@@ -442,6 +450,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     wheelStep_ = settings_.wheelStep;
     browse_.sort = int(std::min(settings_.browseSort, 2u));  // the folder's list is put in it as it comes
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
+    if (!shot_.igpu.empty()) settings_.igpu = shot_.igpu != L"off" && shot_.igpu != L"0";
     if (!shot_.colorManagement.empty()) settings_.colorManagement = shot_.colorManagement != L"off" && shot_.colorManagement != L"0";
     if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
     if (!shot_.rawDevelop.empty()) settings_.rawDevelop = shot_.rawDevelop != L"off" && shot_.rawDevelop != L"0";
@@ -449,6 +458,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.cameraColor.empty()) settings_.cameraColor = shot_.cameraColor != L"off" && shot_.cameraColor != L"0";
     loader_.SetRawDevelop(settings_.rawDevelop);
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
+    loader_.SetIgpu(settings_.igpu);
     if (shot_.bayer >= -1) {
         bayerOn_ = shot_.bayer >= 0;
         bayerPattern_ = std::max(shot_.bayer, 0);
@@ -707,13 +717,25 @@ void App::SizeSurface(int w, int h)
     SetWindowPos(surface_, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW | SWP_NOSENDCHANGING);
 }
 
-// CUDA (nvJPEG2000, and nvJPEG on it) started for a folder with files a GPU decoder takes: JPEG 2000 or JPEG.
+// CUDA (nvJPEG2000, and nvJPEG on it) started for a folder with files a GPU decoder takes: JPEG 2000 or JPEG; the
+// integrated GPU's JPEG engine for one with JPEG files, its JPEG XL compute for one with JPEG XL files (Config >
+// Integrated GPU on).
 void App::WarmUpGpuDecode()
 {
     if (!settings_.gpuDecode) return;  // GPU decode off: CUDA never starts (no context, no GPU memory)
-    if (!currentPath_.empty() && IsGpuDecodeName(currentPath_)) { nvj2k::StartInit(); return; }
-    for (const auto& f : files_)
-        if (IsGpuDecodeName(f)) { nvj2k::StartInit(); return; }
+    bool gpu = !currentPath_.empty() && IsGpuDecodeName(currentPath_);
+    bool jpeg = gpu && !IsJpeg2000Name(currentPath_);
+    for (size_t i = 0; i < files_.size() && !jpeg; ++i)
+        if (IsGpuDecodeName(files_[i])) {
+            gpu = true;
+            jpeg = !IsJpeg2000Name(files_[i]);
+        }
+    if (gpu) nvj2k::StartInit();
+    if (!settings_.igpu) return;
+    if (jpeg) igpu::StartInit(!currentPath_.empty() && !IsJpeg2000Name(currentPath_) ? currentPath_ : std::wstring());
+    bool jxl = !currentPath_.empty() && IsJxlName(currentPath_);
+    for (size_t i = 0; i < files_.size() && !jxl; ++i) jxl = IsJxlName(files_[i]);
+    if (jxl) jxlgpu::StartInit();
 }
 
 void App::GdiPaint()
@@ -925,7 +947,11 @@ void App::OpenPath(const std::wstring& path)
     wchar_t full[MAX_PATH * 4];
     DWORD n = GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr);
     const std::wstring p = n ? std::wstring(full, n) : path;
-    if (swapReady_ && settings_.gpuDecode && IsGpuDecodeName(p)) nvj2k::StartInit();
+    if (swapReady_ && settings_.gpuDecode && IsGpuDecodeName(p)) {
+        nvj2k::StartInit();
+        if (!IsJpeg2000Name(p) && settings_.igpu) igpu::StartInit(p);
+    }
+    if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsJxlName(p)) jxlgpu::StartInit();
     StopAnimation();
     ResetPages();
     files_ = {p};
@@ -2602,13 +2628,16 @@ ImagePtr App::AdjustedImage(const ImagePtr& raw, std::string& err)
 // when there are none). Nullptr with err.
 ImagePtr App::PixelsForOutput(const ImagePtr& raw)
 {
-    // nvJPEG's pixels differ from libjpeg-turbo's by a level or two here and there (its IDCT and chroma upsampling),
-    // and which of the two decoded the image on screen depends on the moment (the file Deneb opened with, a GPU busy
-    // with another file). Pixels written out are libjpeg-turbo's, as Batch writes them: one file saves the same
+    // A GPU decoder's pixels (nvJPEG's, the iGPU JPEG engine's) differ from libjpeg-turbo's by a level or a few here
+    // and there (their IDCT and chroma upsampling), and which decoded the image on screen depends on the moment (the
+    // file Deneb opened with, a GPU busy with another file, the power state). Pixels written out are libjpeg-turbo's, as Batch writes them: one file saves the same
     // whatever showed it. The image on screen becomes that decode, cropped as it was, and stays it (a second save
     // decodes nothing). When the file cannot be decoded so again (gone, changed since): raw as it is, logged.
+    // JPEG XL whose last steps the iGPU took (a recompressed JPEG's pixels as libjpeg-turbo's of the original, a lossy
+    // image's within a level or two of libjxl's): written out as libjxl alone decodes the file.
     const ImagePtr full = original_ ? original_ : image_;
-    if (!raw || !full || full->decoder != "nvJPEG (GPU)" || (raw != image_ && !hasRoi_)) return raw;
+    const bool jxl = full && full->decoder == jxlgpu::kDecoderName;
+    if (!raw || !full || !(jxl || IsGpuJpegDecoder(full->decoder)) || (raw != image_ && !hasRoi_)) return raw;
     const double t0 = NowMs();
     const std::wstring file = ShownFile();
     std::string err;
@@ -2616,11 +2645,11 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
     ImagePtr cpu;
     if (ReadWholeFile(file, data, err)) {
         DecodeOptions opt;
-        opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+        opt.j2kPath = opt.jpegPath = opt.jxlPath = CpuGpu::ForceCpu;
         cpu = DecodeMemory(data.data(), data.size(), FileNameOf(file), err, opt);
     }
     if (cpu && (cpu->width != full->width || cpu->height != full->height || cpu->channels != full->channels ||
-                cpu->type != full->type || cpu->decoder.rfind("libjpeg-turbo", 0) != 0)) {
+                cpu->type != full->type || (jxl ? cpu->decoder != "libjxl" : cpu->decoder.rfind("libjpeg-turbo", 0) != 0))) {
         err = "the file is not what was shown (changed since?)";
         cpu.reset();
     }
@@ -2635,7 +2664,8 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
         cpu->exifSpace = full->exifSpace;
         cpu->readMs = full->readMs;
         cpu->fileBytes = full->fileBytes;
-        cpu->decoderWhy = "decoded again on the CPU for a save, to write libjpeg-turbo's pixels";
+        cpu->decoderWhy = jxl ? "decoded again by libjxl alone for a save, to write libjxl's pixels"
+                              : "decoded again on the CPU for a save, to write libjpeg-turbo's pixels";
     }
     ImagePtr crop;
     if (cpu && original_) {
@@ -2652,7 +2682,8 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
     if (cpu && swapReady_ && (!(cpuGpu = renderer_.Upload(*cpu, err)) || (crop && !(cropGpu = renderer_.Upload(*crop, err)))))
         cpu.reset();
     if (!cpu) {
-        Log("save: %s not decoded again on the CPU (%s): nvJPEG's pixels written", WideToUtf8(FileNameOf(file)).c_str(), err.c_str());
+        Log("save: %s not decoded again on the CPU (%s): the pixels of %s written", WideToUtf8(FileNameOf(file)).c_str(), err.c_str(),
+            full->decoder.c_str());
         return raw;
     }
     const bool whole = raw == image_;
@@ -2665,8 +2696,8 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
         image_ = cpu;
         gpu_ = cpuGpu;
     }
-    Log("save: %s decoded again on the CPU in %.1f ms (libjpeg-turbo's pixels written, not nvJPEG's)", WideToUtf8(FileNameOf(file)).c_str(),
-        NowMs() - t0);
+    Log("save: %s decoded again on the CPU in %.1f ms (%s's pixels written, not those of %s)", WideToUtf8(FileNameOf(file)).c_str(),
+        NowMs() - t0, jxl ? "libjxl" : "libjpeg-turbo", full->decoder.c_str());
     Invalidate();
     return whole ? image_ : SelectionImage();
 }
@@ -3206,10 +3237,10 @@ void App::TaskbarProgress(int state, double at)
 
 bool App::JpegCropPossible() const
 {
-    // DecodeJpeg's own image, or nvJPEG's (the same pixels, EXIF orientation applied the same way; stb / WIC
-    // fallbacks may treat it otherwise), lossy: it has DCT blocks. The crop is cut from the file, not the pixels.
+    // DecodeJpeg's own image, or a GPU decoder's (nearly the same pixels, EXIF orientation applied the same way; stb /
+    // WIC fallbacks may treat it otherwise), lossy: it has DCT blocks. The crop is cut from the file, not the pixels.
     const Image* src = original_ ? original_.get() : image_.get();
-    return src && !src->IsPreview() && (src->decoder.rfind("libjpeg-turbo", 0) == 0 || src->decoder == "nvJPEG (GPU)") &&
+    return src && !src->IsPreview() && (src->decoder.rfind("libjpeg-turbo", 0) == 0 || IsGpuJpegDecoder(src->decoder)) &&
            src->format.rfind("JPEG", 0) == 0 && src->format.find("lossless") == std::string::npos;
 }
 
@@ -7740,8 +7771,13 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                 debug += gpu + L"off (Config > GPU codec)\n";
             } else {
                 debug += gpu + W(j2k ? nvj2k::StatusText() : nvjpg::StatusText()) + L"\n";
+                if (!j2k) debug += L"JPEG iGPU " + (settings_.igpu ? W(igpu::StatusText()) : std::wstring(L"off (Config > Integrated GPU)")) + L"\n";
                 if (const std::string l = gpuload::StatusText(); !l.empty()) debug += load + W(l) + L"\n";
             }
+        } else if (!currentPath_.empty() && IsJxlName(ShownFile())) {  // JPEG XL's last steps on the integrated GPU
+            debug += L"JXL iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+                                                           : W(jxlgpu::StatusText())) + L"\n";
         }
         if (image_) {
             if (lockApplied_)
@@ -9496,7 +9532,8 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
         else loader_.SetAutoStretch(astroLevelsAuto_ && s.autoStretch, levelsAuto_ && s.autoStretch);
     }
     loader_.SetGpuDecode(s.gpuDecode);
-    if (s.gpuDecode && !was.gpuDecode && swapReady_) WarmUpGpuDecode();
+    loader_.SetIgpu(s.igpu);
+    if (s.gpuDecode && (!was.gpuDecode || (s.igpu && !was.igpu)) && swapReady_) WarmUpGpuDecode();
     loader_.SetRawDevelop(s.rawDevelop);
     loader_.SetLens(s.lensCorrection);
     loader_.SetCameraColor(s.cameraColor);
