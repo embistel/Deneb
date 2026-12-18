@@ -5,9 +5,10 @@
 **A fast GPU image viewer for Windows**, built for machine-vision and inspection images. It opens HTJ2K (`.jph`), the
 format most viewers cannot show, along with many other modern and less common formats.
 
-Deneb is about one thing above all: double-click a file and see it immediately. A 16384×8192 12-bit HTJ2K image
-(145 MB) is on screen about **0.2 s** after launch, and so is a 20 MP JPEG: the fastest of the viewers compared ([comparison](https://github.com/embistel/Deneb/blob/main/docs/performance.md#compared-with-other-viewers-jpeg)).
-A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more ([comparison](https://github.com/embistel/Deneb/blob/main/docs/performance.md#compared-with-other-viewers-13-gigapixel-jpeg)).
+Deneb is about one thing above all: double-click a file and see it immediately. On a Core i9-14900HX laptop, a 20 MP
+JPEG is on screen **0.08 s** after launch and a 100 MP JPEG XL **0.27 s**, the fastest of the viewers compared ([comparison](https://github.com/embistel/Deneb/blob/main/docs/performance.md#compared-with-other-viewers-jpeg)),
+and a 16384×8192 12-bit HTJ2K image (145 MB) shows a preview at 0.04 s and is decoded in full by 0.13 s.
+A 1.3-gigapixel JPEG takes **1.0 s**, where the other viewers take 7.3 s or more ([comparison](https://github.com/embistel/Deneb/blob/main/docs/performance.md#compared-with-other-viewers-13-gigapixel-jpeg)).
 
 ![Zoom from the whole of NASA's 1.3-gigapixel Carina Nebula mosaic down to the pixel values of one star](docs/images/zoom.webp)
 
@@ -38,14 +39,25 @@ A 1.3-gigapixel JPEG takes **2.3 s**, where the other viewers take 17 s or more 
 
 ## Speed
 
-Time from launching each viewer on a JPEG to the **image being visible on screen**, on the same PC (median, lower is better).
+Time from launching each viewer on a JPEG to the **image being visible on screen** (median of 5, lower is better), on one laptop, 18 December 2026:
+
+- Core i9-14900HX (8 P + 16 E cores, 32 threads), 96 GB RAM
+- NVIDIA RTX 4060 Laptop GPU + Intel UHD Graphics, 3200×2000 panel at 60 Hz
+- Windows 11 Pro, on AC power
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-dark.svg">
-  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG open time: Deneb 1.6.1 takes 150 ms for 2 MP, 221 ms for 20 MP and 313 ms for 45 MP, the fastest of the viewers compared" width="100%">
+  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG open time on a Core i9-14900HX laptop: Deneb 1.6.10 takes 50 ms for 2 MP, 82 ms for 20 MP and 116 ms for 45 MP, the fastest of the 14 viewers compared" width="100%">
 </picture>
 
-Every result, JPEG XL, the 1.3-gigapixel JPEG, DICOM series and how they were measured: [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md).
+| | Deneb 1.6.10 | Next fastest viewer |
+|---|---|---|
+| 20 MP JPEG | **82 ms** | JPEGView, 148 ms |
+| 45 MP progressive JPEG | **124 ms** | Glide, 442 ms |
+| 100 MP JPEG XL | **270 ms** | QuickView, 356 ms |
+| 1.3-gigapixel JPEG | **0.98 s** | QuickView, 7.27 s |
+
+Every result, memory, the earlier comparison on a Xeon workstation, DICOM series and how they were measured: [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md).
 
 ## Highlights
 

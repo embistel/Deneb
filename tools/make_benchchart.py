@@ -2,11 +2,14 @@
 
     python tools/make_benchchart.py
 
-Reads build/bench/results/open.csv (all viewers), open_161_20261215.csv (Deneb 1.6.1 as installed, viewer
-"Deneb-1.6.1", with JPEGView measured again beside it), open_irfan.csv (IrfanView), open_quickview.csv (QuickView),
-open_glide.csv (Glide, cold start) and open_glide_boost.csv (Glide with Speed Boost: its resident process
-opens the file), the last four measured later. Writes docs/images/bench-jpeg-{light,dark}.svg and prints the
-Markdown tables. Medians of launch -> image visible, in ms.
+Reads the viewer comparison on the Core i9-14900HX laptop (18 December 2026, Deneb 1.6.10 as installed against 13
+other viewers, every one of them in the same session): build/bench/results/open_laptop.csv (JPEG, 5 runs),
+jxl_laptop.csv (JPEG XL, 5 runs), giga_laptop.csv (the 1.3-gigapixel JPEG, 3 runs) and mem_giga_laptop.csv
+(tools/viewmem.py on that file, 3 runs). Writes docs/images/bench-jpeg-{light,dark}.svg and prints the Markdown
+tables. Medians of launch -> image visible, in ms.
+
+docs/images/bench-jpeg-xeon-{light,dark}.svg, the earlier comparison on the Xeon E5-2698 v3 / RTX 3090 (Deneb 1.6.1),
+were made by this script's version before 18 December 2026 and are kept as they are.
 """
 import csv
 import os
@@ -16,39 +19,43 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "build", "bench", "results")
 OUT = os.path.join(ROOT, "docs", "images")
 
-DENEB = "Deneb-1.6.1"  # the Deneb row, drawn in the accent colour
+DENEB = "Deneb"  # the Deneb row, drawn in the accent colour
 NAMES = {
-    "Deneb-1.6.1": "Deneb 1.6.1",  # measured in open_161_20261215.csv
+    "Deneb": "Deneb 1.6.10",
     "JPEGView": "JPEGView 1.3.46",
     "HoneyView": "HoneyView 5.53",
     "IrfanView": "IrfanView 4.76",
     "QuickView": "QuickView 6.59",
-    "Glide": "Glide 5.2.9",
+    "Glide": "Glide 5.2.10",
     "Glide-boost": "Glide (Speed Boost)",
-    "Imagine": "Imagine 2.6.5",
-    "FastStone": "FastStone 8.0",
-    "XnViewMP": "XnView MP 1.12.3",
+    "Imagine": "Imagine 2.8.3",
+    "FastStone": "FastStone 8.5",
+    "XnViewMP": "XnView MP 1.12.4",
     "qView": "qView 7.1",
     "nomacs": "nomacs 3.22.5",
     "ImageGlass": "ImageGlass 10.0.6",
     "PhotoViewer": "Windows Photo Viewer",
 }
+NAMES_KO = dict(NAMES, HoneyView="꿀뷰(HoneyView) 5.53", PhotoViewer="Windows 사진 뷰어")
 FILES = ["web_2mp.jpg", "photo_12mp.jpg", "photo_20mp.jpg", "photo_45mp.jpg", "photo_45mp_prog.jpg",
          "photo_20mp_444.jpg", "photo_20mp_rot6.jpg", "photo_45mp_thumb.jpg"]
 PANELS = [("web_2mp.jpg", "2 MP (1920×1080)"), ("photo_20mp.jpg", "20 MP (6000×3375)"),
           ("photo_45mp.jpg", "45 MP (8256×5504)")]
+JXL = ["jxl_2mp.jxl", "jxl_20mp.jxl", "jxl_45mp.jxl", "jxl_100mp.jxl", "jxl_ll_20mp.jxl", "jxl_ll_100mp.jxl"]
 
-rows = [r for r in csv.DictReader(open(os.path.join(RES, "open.csv"))) if r["viewer"] != "Deneb"]
-rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_161_20261215.csv"))) if r["viewer"] == DENEB]
-rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_irfan.csv"))) if r["viewer"] == "IrfanView"]
-rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_quickview.csv"))) if r["viewer"] == "QuickView"]
-rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_glide.csv"))) if r["viewer"] == "Glide"]
-rows += [r for r in csv.DictReader(open(os.path.join(RES, "open_glide_boost.csv"))) if r["viewer"] == "Glide-boost"]
-med = {}
-for v in NAMES:
-    for f in FILES:
-        xs = [float(r["visible_ms"]) for r in rows if r["viewer"] == v and r["file"] == f and float(r["visible_ms"]) >= 0]
-        med[v, f] = statistics.median(xs) if xs else None
+
+def medians(name):
+    """{(viewer, file name): median visible_ms over the runs that showed the image, or None}"""
+    runs = {}
+    for r in csv.DictReader(open(os.path.join(RES, name))):
+        key = (r["viewer"], os.path.basename(r["file"].replace("\\", "/")))
+        runs.setdefault(key, [])
+        if float(r["visible_ms"]) >= 0:
+            runs[key].append(float(r["visible_ms"]))
+    return {k: statistics.median(v) if v else None for k, v in runs.items()}
+
+
+med = medians("open_laptop.csv")
 order = sorted(NAMES, key=lambda v: med[v, "photo_20mp.jpg"])
 
 THEMES = {
@@ -68,15 +75,15 @@ def svg(theme):
     t = THEMES[theme]
     W, label_w, gap, top, row, bh = 1000, 168, 26, 78, 27, 16
     panel_w = (W - label_w - 2 * gap - 8) / 3
-    scale_max = 3000.0
+    scale_max = 600.0
     plot_w = panel_w - 48
     H = top + row * len(order) + 66
     font = "font-family=\"Segoe UI, -apple-system, Helvetica, Arial, sans-serif\""
     o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" {font}>']
     o.append(f'<title>JPEG open time by image viewer: launch to image on screen, median ms</title>')
     o.append(f'<text x="0" y="22" font-size="17" font-weight="600" fill="{t["ink"]}">Launch → JPEG on screen (ms, lower is better)</text>')
-    o.append(f'<text x="0" y="44" font-size="12.5" fill="{t["ink2"]}">Median of 5–9 launches, timed from the screen (DXGI Desktop Duplication, 30 Hz). '
-             f'Xeon E5-2698 v3, RTX 3090, Windows 10, warm file cache, default settings.</text>')
+    o.append(f'<text x="0" y="44" font-size="12.5" fill="{t["ink2"]}">Median of 5 launches, timed from the screen (DXGI Desktop Duplication, 60 Hz). '
+             f'Core i9-14900HX laptop, RTX 4060, Windows 11, warm file cache, default settings.</text>')
     for i, v in enumerate(order):
         y = top + i * row
         weight = "600" if v == DENEB else "400"
@@ -85,7 +92,7 @@ def svg(theme):
         x0 = label_w + p * (panel_w + gap)
         o.append(f'<text x="{x0}" y="{top - 14}" font-size="13" font-weight="600" fill="{t["ink"]}">{title}</text>')
         y_end = top + row * len(order) - (row - bh)
-        for ms in (1000, 2000, 3000):
+        for ms in (200, 400, 600):
             gx = x0 + plot_w * ms / scale_max
             o.append(f'<line x1="{gx:.1f}" y1="{top - 4}" x2="{gx:.1f}" y2="{y_end + 4}" stroke="{t["grid"]}" stroke-width="1"/>')
             o.append(f'<text x="{gx:.1f}" y="{y_end + 20}" font-size="11.5" text-anchor="middle" fill="{t["ink2"]}">{ms}</text>')
@@ -99,7 +106,7 @@ def svg(theme):
             weight = "600" if v == DENEB else "400"
             o.append(f'<text x="{x0 + w + 6:.1f}" y="{y + bh / 2 + 4.5:.1f}" font-size="12" font-weight="{weight}" fill="{t["ink"]}">{ms:.0f}</text>')
     o.append(f'<text x="0" y="{H - 6}" font-size="12" fill="{t["ink2"]}">Glide (Speed Boost): opened by Glide\'s resident '
-             f'background process. Every other viewer, Glide 5.2.9 included, was started fresh for each launch.</text>')
+             f'background process. Every other viewer, Glide 5.2.10 included, was started fresh for each launch.</text>')
     o.append("</svg>")
     return "\n".join(o)
 
@@ -109,21 +116,61 @@ for theme in THEMES:
     with open(os.path.join(OUT, f"bench-jpeg-{theme}.svg"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(svg(theme) + "\n")
 
-cols = ["web_2mp.jpg", "photo_12mp.jpg", "photo_20mp.jpg", "photo_45mp.jpg", "photo_45mp_prog.jpg",
-        "photo_20mp_444.jpg", "photo_20mp_rot6.jpg", "photo_45mp_thumb.jpg"]
-for lang, head in (("ko", ["뷰어", "2 MP", "12 MP", "20 MP", "45 MP", "45 MP progressive", "20 MP 4:4:4", "20 MP EXIF 회전", "45 MP EXIF 썸네일"]),
-                   ("en", ["Viewer", "2 MP", "12 MP", "20 MP", "45 MP", "45 MP progressive", "20 MP 4:4:4", "20 MP EXIF rotated", "45 MP EXIF thumbnail"])):
-    print(f"\n[{lang}]")
+
+def table(head, viewers, names, cells):
     print("| " + " | ".join(head) + " |")
     print("|" + "---|" * len(head))
-    for v in order:
-        cells = [f"{med[v, f]:.0f}" if med[v, f] is not None else "–" for f in cols]
-        name = NAMES[v]
+    for v in viewers:
+        row = cells(v)
+        name = names[v]
         if v == DENEB:
-            name, cells = f"**{name}**", [f"**{c}**" for c in cells]
-        print("| " + " | ".join([name] + cells) + " |")
+            name, row = f"**{name}**", [f"**{c}**" for c in row]
+        print("| " + " | ".join([name] + row) + " |")
 
-# How much faster Deneb is than the fastest other viewer, per file.
-ratios = [min(med[v, f] for v in NAMES if v != DENEB) / med[DENEB, f] for f in cols]
-print()
-print(f"next fastest / Deneb: {min(ratios):.2f}-{max(ratios):.2f}x  ({', '.join(f'{r:.2f}' for r in ratios)})")
+
+def ms(x):
+    return f"{x:.0f}" if x is not None else "–"
+
+
+def ratios(m, files, viewers):
+    """How much sooner Deneb shows each file than the fastest other viewer."""
+    rs = [min(m[v, f] for v in viewers if v != DENEB and m.get((v, f)) is not None) / m[DENEB, f] for f in files]
+    return f"{min(rs):.2f}-{max(rs):.2f}x  ({', '.join(f'{r:.2f}' for r in rs)})"
+
+
+for lang, names, head in (
+        ("en", NAMES, ["Viewer", "2 MP", "12 MP", "20 MP", "45 MP", "45 MP progressive", "20 MP 4:4:4", "20 MP EXIF rotated", "45 MP EXIF thumbnail"]),
+        ("ko", NAMES_KO, ["뷰어", "2 MP", "12 MP", "20 MP", "45 MP", "45 MP progressive", "20 MP 4:4:4", "20 MP EXIF 회전", "45 MP EXIF 썸네일"])):
+    print(f"\n[JPEG, {lang}]")
+    table(head, order, names, lambda v: [ms(med[v, f]) for f in FILES])
+print("\nJPEG, next fastest / Deneb:", ratios(med, FILES, NAMES))
+
+jxl = medians("jxl_laptop.csv")
+jxl_viewers = sorted({v for v, _ in jxl}, key=lambda v: jxl[v, "jxl_100mp.jxl"])
+for lang, names, head in (
+        ("en", NAMES, ["Viewer", "2 MP", "20 MP", "45 MP", "100 MP", "20 MP lossless", "100 MP lossless"]),
+        ("ko", NAMES_KO, ["뷰어", "2 MP", "20 MP", "45 MP", "100 MP", "20 MP 무손실", "100 MP 무손실"])):
+    print(f"\n[JPEG XL, {lang}]")
+    table(head, jxl_viewers, names, lambda v: [ms(jxl[v, f]) for f in JXL])
+print("\nJPEG XL, next fastest / Deneb:", ratios(jxl, JXL, jxl_viewers))
+
+giga = medians("giga_laptop.csv")
+mem = {}
+for r in csv.DictReader(open(os.path.join(RES, "mem_giga_laptop.csv"))):
+    mem.setdefault(r["viewer"], []).append(r)
+
+
+def mem_med(v, col):
+    xs = [float(r[col]) for r in mem.get(v, []) if float(r[col]) >= 0]
+    return f"{statistics.median(xs):.0f}" if xs else "–"
+
+
+g_file = "carina_1300mp_mark.jpg"
+g_viewers = sorted({v for v, _ in giga}, key=lambda v: (giga[v, g_file] is None, giga[v, g_file] or 0))
+for lang, names, head in (
+        ("en", NAMES, ["Viewer", "On screen (s)", "Peak RAM (MB)", "RAM once shown (MB)", "GPU, dedicated (MB)", "GPU, shared (MB)"]),
+        ("ko", NAMES_KO, ["뷰어", "화면 표시 (초)", "최대 RAM (MB)", "표시 후 RAM (MB)", "GPU 전용 (MB)", "GPU 공유 (MB)"])):
+    print(f"\n[1.3 GP, {lang}]")
+    table(head, g_viewers, names, lambda v: [f"{giga[v, g_file] / 1000:.2f}" if giga[v, g_file] is not None else "–"]
+          + [mem_med(v, c) for c in ("peak_private_mb", "private_mb", "gpu_dedicated_mb", "gpu_shared_mb")])
+print("\n1.3 GP, next fastest / Deneb:", ratios(giga, [g_file], g_viewers))

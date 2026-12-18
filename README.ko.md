@@ -5,9 +5,10 @@
 머신비전·검사 영상을 위한 **초고속 GPU 이미지 뷰어**(Windows)입니다. 일반 뷰어들이 제대로 못 여는
 **HTJ2K(`.jph`)** 를 비롯해 최신·비주류 포맷을 폭넓게 지원합니다.
 
-쉘에서 더블클릭하면 즉시 이미지를 띄우는 것에 가장 집중했습니다. 16384×8192 12-bit HTJ2K(145 MB)가 실행 후
-약 **0.2초** 만에 화면에 나타납니다. 일반 JPEG도 20 MP 사진이 약 **0.2초**로, 비교한 뷰어 중 가장 빠릅니다([비교](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#다른-뷰어와-비교-jpeg)).
-13억 화소 JPEG은 **2.3초**로, 다른 뷰어는 17초 이상 걸립니다([비교](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#다른-뷰어와-비교-13억-화소-jpeg)).
+쉘에서 더블클릭하면 즉시 이미지를 띄우는 것에 가장 집중했습니다. Core i9-14900HX 노트북에서 20 MP JPEG은 실행 후
+**0.08초**, 100 MP JPEG XL은 **0.27초** 만에 화면에 나타나 비교한 뷰어 중 가장 빠릅니다([비교](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#다른-뷰어와-비교-jpeg)).
+16384×8192 12-bit HTJ2K(145 MB)는 0.04초에 미리보기가 뜨고 0.13초에 전체 해상도 디코딩이 끝납니다.
+13억 화소 JPEG은 **1.0초**로, 다른 뷰어는 7.3초 이상 걸립니다([비교](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#다른-뷰어와-비교-13억-화소-jpeg)).
 
 ![NASA 카리나 성운 모자이크(13억 화소) 전체에서 별 하나의 픽셀 값까지 확대](docs/images/zoom.webp)
 
@@ -38,14 +39,25 @@
 
 ## 속도
 
-같은 PC에서 각 뷰어로 JPEG을 열었을 때 **실행부터 사진이 화면에 보일 때까지** 걸린 시간입니다(중앙값, 낮을수록 빠름).
+각 뷰어로 JPEG을 열었을 때 **실행부터 사진이 화면에 보일 때까지** 걸린 시간입니다(5회 중앙값, 낮을수록 빠름). 2026년 12월 18일, 노트북 한 대에서 쟀습니다.
+
+- Core i9-14900HX(P코어 8 + E코어 16, 32스레드), RAM 96 GB
+- NVIDIA RTX 4060 Laptop GPU + Intel UHD Graphics, 3200×2000 패널 60 Hz
+- Windows 11 Pro, 전원 연결
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-dark.svg">
-  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG 열기 시간 비교: Deneb 1.6.1은 2 MP 150 ms, 20 MP 221 ms, 45 MP 313 ms로 비교한 뷰어 중 가장 빠름" width="100%">
+  <img src="docs/images/bench-jpeg-light.svg" alt="Core i9-14900HX 노트북의 JPEG 열기 시간 비교: Deneb 1.6.10은 2 MP 50 ms, 20 MP 82 ms, 45 MP 116 ms로 비교한 뷰어 14종 중 가장 빠름" width="100%">
 </picture>
 
-전체 결과, JPEG XL, 13억 화소 JPEG, DICOM 시리즈, 측정 방법: [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md).
+| | Deneb 1.6.10 | 다음으로 빠른 뷰어 |
+|---|---|---|
+| 20 MP JPEG | **82 ms** | JPEGView, 148 ms |
+| 45 MP progressive JPEG | **124 ms** | Glide, 442 ms |
+| 100 MP JPEG XL | **270 ms** | QuickView, 356 ms |
+| 13억 화소 JPEG | **0.98초** | QuickView, 7.27초 |
+
+전체 결과, 메모리, 앞서 Xeon 워크스테이션에서 잰 비교, DICOM 시리즈, 측정 방법: [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md).
 
 ## 주요 기능
 
