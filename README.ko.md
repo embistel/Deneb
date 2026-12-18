@@ -64,7 +64,7 @@
 - **컬러맵**: 그레이 이미지(8~16-bit, float)나 한 채널에 viridis·inferno를 셰이더로 입히며, 12/16-bit의 작은 차이도 구분됩니다. log helix는 선형 16-bit 하늘 프레임을 스트레치 없이 보여 주며, 하늘이 범위의 어디에 있든 별이 하늘과 다른 색으로 드러납니다. 왼쪽 컬러 막대를 클릭하면 클리핑 경고가 생기고, 드래그로 값 1 단위까지 맞춥니다.
 - **탐색기 썸네일**: `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz` …, 그리고 Windows가 미리 보지 못하는 JPEG(한 변 65,500 px 초과, 12비트, 무손실)
 - **탐색기 배지**: 이미지 파일 아이콘에 붙는 표시로, 모든 보기(작은 아이콘, 자세히 포함)에서 보입니다. 사진에 EXIF가 있으면 정보 배지(흰 원 안의 검은 **i**), XMP에 지점 태그가 있으면 그 옆에 흰 **+**. 설치할 때 켤지 묻고(Windows가 관리자 권한을 한 번 요청), Config > Explorer badge로 켜고 끕니다.
-- **내 단축키와 설정**: 모든 단축키와 설정을 Config > Settings ...(Deneb 옆의 `deneb_config.exe`)나 `deneb_keys.ini` / `Deneb.ini`에서 바꿀 수 있습니다. Deneb 창은 시작할 때나 Config > Reload config를 고를 때 읽습니다.
+- **내 단축키와 설정**: 모든 단축키와 설정을 Config > Settings ...(Deneb 옆의 `deneb_config.exe`)나 `deneb_keys.ini` / `Deneb.ini`에서 바꿀 수 있습니다. Settings에서 OK나 Apply를 누르면 열려 있는 Deneb 창에 바로 반영되고, 파일을 직접 고쳤다면 창이 시작할 때나 Config > Reload config를 고를 때 읽습니다.
 
 각 기능이 어떻게 동작하는지: [기능과 동작 방식](https://github.com/embistel/Deneb/blob/main/docs/howto.ko.md).
 

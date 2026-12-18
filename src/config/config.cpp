@@ -3,9 +3,9 @@
 // has it too, its line in Deneb.ini, its default). Drawn with Direct2D in Deneb's dark colours; the boxes that take
 // text are edit controls. It lives next to Deneb.exe and finds the files where Deneb does (settings.cpp and
 // keymap.cpp are compiled in, with their rules). Only what was changed is written, a key at a time, as Deneb writes
-// them: other Deneb windows may write theirs meanwhile. A Deneb window takes the changes when it starts, or with
-// Alt+Space > Config > Reload config. The keys' list and their defaults come from Deneb.exe itself (--list-keys), so
-// they are always that version's.
+// them: other Deneb windows may write theirs meanwhile. Apply and OK then tell the open Deneb windows which keys were
+// written (settings.h, kConfigChanged), and each takes those at once. The keys' list and their defaults come from
+// Deneb.exe itself (--list-keys), so they are always that version's.
 //   deneb_config.exe [--keys | --page performance|view|mouse|colour|raw|files|keys]
 #include "keymap.h"
 #include "settings.h"
@@ -310,7 +310,7 @@ const Item kItems[kIdCount] = {
      L"View › Pixel values · V", L"values", kIdCount},
     {kStatus, kView, Kind::Toggle, 0xE8A1, L"Panels", L"Status panel",
      L"The bar at the bottom: the file, its size and format, the zoom and what the levels do.",
-     L"Tab shows and hides it while viewing; this is how a Deneb window starts.",
+     L"Tab shows and hides it while viewing; this is how every Deneb window has it, the open ones too.",
      L"View › Status panel · Tab", L"status-panel", kIdCount},
     {kPointer, kView, Kind::Toggle, 0xEF3C, L"Panels", L"Value under the pointer",
      L"Show the pointer's image coordinates and the pixel's value in the status panel.",
@@ -321,7 +321,7 @@ const Item kItems[kIdCount] = {
     {kInfo, kView, Kind::Toggle, 0xE946, L"Panels", L"Info panel",
      L"The file's details and EXIF, open from the start.",
      L"The panel lists the file, its size and format, then the camera, exposure, lens and date taken, grouped under "
-     L"icons. I shows and hides it while viewing; this is how a Deneb window starts.",
+     L"icons. I shows and hides it while viewing; this is how every Deneb window has it, the open ones too.",
      L"View › Info panel · I", L"info", kIdCount},
     {kDebug, kView, Kind::Toggle, 0xEBE8, L"Panels", L"Debug lines in the info panel",
      L"Add technical lines: colour, bytes, value range, timing, GPU and cache.",
@@ -635,23 +635,61 @@ void LoadModel()
     if (!LoadKeyList(g.keysError)) g.keys.clear();
 }
 
-// Every changed value written, a key at a time (Apply and OK).
-void SaveModel()
+// Every changed value written, a key at a time (Apply and OK). Returns the keys written, as Deneb is told them:
+// Deneb.ini's own, "editor", and "keys" for anything of deneb_keys.ini.
+std::vector<std::wstring> SaveModel()
 {
+    std::vector<std::wstring> written;
+    bool keys = false;
     const std::wstring& keysPath = Keymap::FilePath();
     for (int id = 0; id < kIdCount; ++id) {
         if (!Changed(id)) continue;
-        if (id == kRButton) WritePrivateProfileStringW(L"Mouse", L"RButton", g.now.rbutton.c_str(), keysPath.c_str());
-        else if (id == kEditor) SetIniValue(L"External", L"editor", g.now.editor);
+        if (id == kRButton) {
+            WritePrivateProfileStringW(L"Mouse", L"RButton", g.now.rbutton.c_str(), keysPath.c_str());
+            keys = true;
+            continue;
+        }
+        if (id == kEditor) SetIniValue(L"External", L"editor", g.now.editor);
         else if (id == kProfile) SetIniValue(L"View", L"display-profile", g.now.profile);
         else g.now.s.Save(kItems[id].ini);
+        written.push_back(kItems[id].ini);
     }
     g.was = g.now;
     for (KeyItem& k : g.keys)
         if (KeyChanged(k)) {
             WritePrivateProfileStringW(k.section.c_str(), k.name.c_str(), IniText(k.now).c_str(), keysPath.c_str());
             k.was = k.now;
+            keys = true;
         }
+    if (keys) written.push_back(L"keys");
+    return written;
+}
+
+// The open Deneb windows told which keys were written (settings.h, kConfigChanged); how many took them. A window
+// that uses another Deneb.ini (a portable Deneb elsewhere) leaves them, and one that does not answer within a second
+// (hung) is left out.
+int TellDeneb(const std::vector<std::wstring>& written, HWND from)
+{
+    if (written.empty()) return 0;
+    std::wstring text = SettingsPath();
+    for (const std::wstring& k : written) text += L"\n" + k;
+    struct Told {
+        COPYDATASTRUCT cd;
+        HWND from;
+        int n;
+    } told{{kConfigChanged, DWORD(text.size() * sizeof(wchar_t)), text.data()}, from, 0};
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            Told& t = *reinterpret_cast<Told*>(lp);
+            wchar_t cls[64];
+            DWORD_PTR took = 0;
+            if (GetClassNameW(h, cls, int(std::size(cls))) && !wcscmp(cls, kViewerWindowClass) &&
+                SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(t.from), LPARAM(&t.cd), SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, &took) && took)
+                ++t.n;
+            return TRUE;
+        },
+        LPARAM(&told));
+    return told.n;
 }
 
 // ------------------------------------------------------------------------------------------------ colours, drawing
@@ -904,6 +942,7 @@ struct Ui {
     bool popFrame = false;     // its border is drawn here (no rounded corners from DWM)
     // the rest
     bool animating = false, saved = false;
+    int told = 0;  // the open Deneb windows the last Apply reached
     ULONGLONG tick = 0;
 } ui;
 
@@ -1754,7 +1793,7 @@ void PaintMain()
         Label(kPages[p].name, R(n.left + 50, n.top, Wd(n) - 56, Ht(n)), 13.5f, on ? 600 : 400, on ? col::text : col::text2, kMiddle | kDots);
         if (Focused(zNav, p)) FocusRing(n, 6);
     }
-    const std::wstring note = L"Open Deneb windows take the changes when they start, or with Alt\u2060+\u2060Space › Config › Reload config.";
+    const std::wstring note = L"Apply and OK change the Deneb windows that are open at once.";
     const float noteH = Measure(note, 11.5f, 400, kSideW - 48, true).height;
     Label(note, R(24, ui.folderLink.top - 12 - noteH, kSideW - 48, noteH), 11.5f, 400, col::text3, kWrap);
     Label(L"Open the settings folder", ui.folderLink, 12.5f, 600, Hot(zFolderLink) ? col::text : col::accent, kMiddle);
@@ -1794,7 +1833,10 @@ void PaintMain()
         Label(std::to_wstring(n) + (n == 1 ? L" change" : L" changes") + L" not saved yet", Inset(st, 16, 0), 13, 600, col::text, kMiddle | kDots);
     } else if (ui.saved) {
         Glyph(0xE73E, hx + 7, Cy(st), 13, col::good);
-        Label(L"Saved. Open Deneb windows take it with Config › Reload config.", R(st.left + 22, st.top, Wd(st) - 22, Ht(st)), 12.5f,
+        const std::wstring done = !ui.told ? L"Saved."
+                                  : ui.told == 1 ? L"Saved, and the open Deneb window took it."
+                                                 : L"Saved, and the " + std::to_wstring(ui.told) + L" open Deneb windows took it.";
+        Label(done, R(st.left + 22, st.top, Wd(st) - 22, Ht(st)), 12.5f,
               400, col::text2, kMiddle | kDots);
     } else {
         Label(L"No changes yet", st, 12.5f, 400, col::text3, kMiddle);
@@ -2150,7 +2192,7 @@ unsigned Mods()
 void Apply()
 {
     if (!Pending()) return;
-    SaveModel();
+    ui.told = TellDeneb(SaveModel(), ui.main);
     ui.saved = true;
     LayoutView();
     Relayout();
@@ -2391,7 +2433,7 @@ bool OnKey(UINT vk, bool alt)
         case zCancel: DestroyWindow(ui.main); break;
         case zApply: Apply(); break;
         case zOk:
-            SaveModel();
+            TellDeneb(SaveModel(), ui.main);
             DestroyWindow(ui.main);
             break;
         default: done = false; break;
@@ -2532,7 +2574,7 @@ void ClickMain(const Hit& h)
     case zCancel: DestroyWindow(ui.main); break;
     case zApply: Apply(); break;
     case zOk:
-        SaveModel();
+        TellDeneb(SaveModel(), ui.main);
         DestroyWindow(ui.main);
         break;
     case zKeysResetAll: ResetAllKeys(); break;
@@ -2927,7 +2969,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             const std::wstring text = L"Save " + std::to_wstring(n) + (n == 1 ? L" change" : L" changes") + L" to Deneb's settings before closing?";
             const int a = MessageBoxW(h, text.c_str(), L"Deneb settings", MB_YESNOCANCEL | MB_ICONQUESTION);
             if (a == IDCANCEL) return 0;
-            if (a == IDYES) SaveModel();
+            if (a == IDYES) TellDeneb(SaveModel(), h);
         }
         DestroyWindow(h);
         return 0;

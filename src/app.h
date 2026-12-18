@@ -494,9 +494,12 @@ private:
     // deneb_keys.ini read (again): the window menu's keys, the browse list's and [Mouse] RButton.
     void LoadKeys();
     void RefreshMenuText();  // every menu item's text with the keys loaded now
-    // Config > Reload config: Deneb.ini and deneb_keys.ini read again, as they are now (deneb_config.exe wrote
-    // them, or they were edited by hand): this window only, the others when they reload or start.
-    void ReloadConfig();
+    // Config > Reload config (only null): Deneb.ini and deneb_keys.ini read again, as they are now (edited by hand,
+    // or by another program). With only: the keys deneb_config.exe just wrote (kConfigChanged), taken from the file,
+    // while the rest stays as this window has it (its info panel, S's filter, what another window wrote since).
+    void ReloadConfig(const std::vector<std::wstring>* only = nullptr);
+    // The keys deneb_config sent, taken now, or when the menu or the dialog open over this window closes.
+    void TakeConfigChanges();
     void OpenSettings();     // Config > Settings: deneb_config.exe, next to Deneb.exe
     void SyncWindowMenu();
     bool OnWindowMenu(UINT id);
@@ -797,6 +800,8 @@ private:
     bool lockApplied_ = false;  // the image shown is drawn with the lock (on, and of its kind)
     bool sizing_ = false;  // live resize by dragging the frame: the status bar is not drawn (a stale copy would show)
     bool showStatus_ = true, showInfo_ = false, showHelp_ = false;  // status panel (Tab), info panel (I), help (F1)
+    std::vector<std::wstring> configChanged_;  // keys deneb_config wrote, not taken yet (TakeConfigChanges)
+    bool menuLoop_ = false;                    // a menu of this window is open (WM_ENTERMENULOOP .. WM_EXITMENULOOP)
     Settings settings_;
     Keymap keymap_;           // shortcuts of the window menu items (deneb_keys.ini)
     Background background_ = Background::Dark;

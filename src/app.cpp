@@ -45,12 +45,13 @@ constexpr UINT WM_APP_XMP = WM_APP + 8;         // a file's XMP could not be wri
 // WM_APP + 11: App::kMsgPageThumbs
 constexpr UINT WM_APP_XMP_SIDECAR = WM_APP + 12;  // a sidecar newer than a file's XMP looked for (lParam = SidecarRead*)
 constexpr UINT WM_APP_DEVICE_LOST = WM_APP + 13;  // Present found the device lost (App::OnDeviceLost)
+constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings (App::TakeConfigChanges)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
 constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is under way, for its bar (App::DrawProgress)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
-const wchar_t* kClassName = L"DenebViewer";
+const wchar_t* kClassName = kViewerWindowClass;  // (settings.h: deneb_config finds the open windows by it)
 const wchar_t* kSurfaceClassName = L"DenebSurface";
 
 // The swap chain's window (App::surface_): it draws nothing itself and takes no input. Disabled, so the mouse, touch
@@ -9434,31 +9435,42 @@ void App::RefreshMenuText()
     }
 }
 
-void App::ReloadConfig()
+void App::ReloadConfig(const std::vector<std::wstring>* only)
 {
     if (!shot_.out.empty() || !configMenu_) return;  // a shot never reads Deneb.ini
     const Settings was = settings_;
-    Settings s;  // from the defaults: a key taken out of the file is its default again
-    s.Load();
+    Settings file;  // from the defaults: a key taken out of the file is its default again
+    file.Load();
+    const auto changed = [&](const wchar_t* key) {
+        if (!only) return true;
+        for (const std::wstring& k : *only)
+            if (!_wcsicmp(k.c_str(), key)) return true;
+        return false;
+    };
+    Settings s = only ? was : file;
+    if (only)
+        for (const std::wstring& k : *only) s.Take(file, k.c_str());
     settings_ = s;
     // What Run takes from the settings, as it is now.
-    SetMaxThreads(s.maxThreads);
-    gpuload::SetBusyPercent(int(s.gpuBusyPercent));
-    view_.filter = s.filter;
-    if (s.filter != ZoomFilter::Nearest) lastSmooth_ = s.filter;
-    view_.grid = s.grid;
-    view_.values = s.values;
-    showInfo_ = s.info;
-    showStatus_ = s.statusPanel;
-    background_ = s.background;
-    wheelStep_ = s.wheelStep;
-    if (s.browseSort != uint32_t(browse_.sort)) {  // put in another order (another window's browse list): the folder too
+    if (changed(L"max-threads")) SetMaxThreads(s.maxThreads);
+    if (changed(L"gpu-busy")) gpuload::SetBusyPercent(int(s.gpuBusyPercent));
+    if (changed(L"filter")) {
+        view_.filter = s.filter;
+        if (s.filter != ZoomFilter::Nearest) lastSmooth_ = s.filter;
+    }
+    if (changed(L"grid")) view_.grid = s.grid;
+    if (changed(L"values")) view_.values = s.values;
+    if (changed(L"info")) showInfo_ = s.info;
+    if (changed(L"status-panel")) showStatus_ = s.statusPanel;
+    if (changed(L"background")) background_ = s.background;
+    if (changed(L"wheel-zoom")) wheelStep_ = s.wheelStep;
+    if (s.browseSort != uint32_t(browse_.sort) && changed(L"browse-sort")) {  // put in another order (another window's browse list): the folder too
         SortFiles(int(std::min(s.browseSort, 2u)));
         if (browse_.on) browse_.pos = browse_.view = index_;
         RequestAround();
         SyncThumbs();
     }
-    renderer_.SetStreamBudget(uint64_t(s.vramBudgetMB) << 20);
+    if (changed(L"vram-budget")) renderer_.SetStreamBudget(uint64_t(s.vramBudgetMB) << 20);
     if (s.ramBudgetMB != was.ramBudgetMB) {
         const uint64_t physical = PhysicalMemoryBytes();
         ramBudget_ = RamBudgetBytes(s.ramBudgetMB, physical);
@@ -9495,13 +9507,27 @@ void App::ReloadConfig()
         shown_.reset();
         loader_.Request({CurrentSource()});
     }
-    if (displayColorRead_) ReadDisplayColor();  // display-profile may name another file (colour management: as drawn)
+    // display-profile may name another file (colour management: as drawn).
+    if (displayColorRead_ && changed(L"display-profile")) ReadDisplayColor();
+    if (s.colorManagement != was.colorManagement || changed(L"display-profile")) UpdateColorConversion();
     if (!s.toolBar) toolHot_ = -1;
     if (!TagsShown()) tagHot_ = -1;
-    LoadKeys();
-    RefreshMenuText();
-    Toast(L"Config reloaded: Deneb.ini, deneb_keys.ini", 1500);
+    if (changed(L"keys")) {
+        LoadKeys();
+        RefreshMenuText();
+    }
+    Toast(only ? L"Settings updated" : L"Config reloaded: Deneb.ini, deneb_keys.ini", 1500);
     Invalidate();
+}
+
+void App::TakeConfigChanges()
+{
+    // Not under an open menu or a dialog (Save as, a question): the menu's items and what the dialog shows stay as
+    // they are until it closes (WM_EXITMENULOOP, WM_ENABLE).
+    if (configChanged_.empty() || menuLoop_ || !IsWindowEnabled(hwnd_)) return;
+    std::vector<std::wstring> keys;
+    keys.swap(configChanged_);
+    ReloadConfig(&keys);
 }
 
 void App::OpenSettings()
@@ -9571,6 +9597,38 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_DEVICE_LOST:
         OnDeviceLost();
         return 0;
+    case WM_COPYDATA: {  // deneb_config wrote settings (settings.h, kConfigChanged): noted here, taken as posted
+        const auto* cd = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if (!cd || cd->dwData != kConfigChanged || !cd->lpData) break;
+        const auto* data = static_cast<const wchar_t*>(cd->lpData);
+        const std::wstring text(data, wcsnlen(data, cd->cbData / sizeof(wchar_t)));
+        std::vector<std::wstring> lines;
+        for (size_t at = 0; at <= text.size();) {
+            const size_t end = std::min(text.find(L'\n', at), text.size());
+            if (end > at) lines.push_back(text.substr(at, end - at));
+            at = end + 1;
+        }
+        // Another Deneb.ini (a portable Deneb elsewhere, or this one portable): not this window's settings.
+        if (lines.empty() || _wcsicmp(lines[0].c_str(), SettingsPath().c_str()) != 0 || !shot_.out.empty()) return FALSE;
+        for (size_t i = 1; i < lines.size(); ++i)
+            if (std::find(configChanged_.begin(), configChanged_.end(), lines[i]) == configChanged_.end())
+                configChanged_.push_back(lines[i]);
+        PostMessageW(hwnd_, WM_APP_CONFIG, 0, 0);
+        return TRUE;
+    }
+    case WM_APP_CONFIG:
+        TakeConfigChanges();
+        return 0;
+    case WM_ENTERMENULOOP:
+        menuLoop_ = true;
+        break;
+    case WM_EXITMENULOOP:
+        menuLoop_ = false;
+        if (!configChanged_.empty()) PostMessageW(hwnd_, WM_APP_CONFIG, 0, 0);
+        break;
+    case WM_ENABLE:  // a dialog over this window closed
+        if (wp && !configChanged_.empty()) PostMessageW(hwnd_, WM_APP_CONFIG, 0, 0);
+        break;
     case WM_ERASEBKGND:
         return 1;
     case WM_NCCALCSIZE: {

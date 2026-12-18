@@ -51,11 +51,21 @@ struct Settings {
 
     void Load();                         // a missing file or key keeps the default
     void Save(const wchar_t* key) const;  // one key only: another Deneb window may have changed the others since
+    // One key's value taken from another Settings: an open window takes what deneb_config wrote and keeps its own
+    // state for the rest. False: no value here by that name (display-profile is read from the file when used).
+    bool Take(const Settings& from, const wchar_t* key);
 };
 
 // Deneb.ini as Deneb finds it: next to Deneb.exe when it is there (portable use), otherwise %APPDATA%\Deneb\Deneb.ini.
 // deneb_config.exe, beside Deneb.exe, finds the same one.
 const std::wstring& SettingsPath();
+
+// deneb_config.exe, as Apply or OK writes the files, tells the Deneb windows that are open (the top-level windows of
+// this class) with WM_COPYDATA: dwData kConfigChanged, the data UTF-16 lines, Deneb.ini's path first (a window that
+// uses another Deneb.ini leaves it), then each key written: a [View] key of Deneb.ini, "editor" ([External]), or
+// "keys" for deneb_keys.ini (its keys or [Mouse] RButton). Each window takes those at once (App::ReloadConfig).
+inline constexpr wchar_t kViewerWindowClass[] = L"DenebViewer";
+inline constexpr uintptr_t kConfigChanged = 0x434E4244;  // "DBNC": Deneb, config
 // A value of Deneb.ini as written there (the file may be ANSI, UTF-8 or UTF-16), and one written: the file becomes
 // UTF-16 first when it has letters the ANSI code page has not. For deneb_config's paths ([External] editor,
 // [View] display-profile).

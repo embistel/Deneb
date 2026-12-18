@@ -528,6 +528,44 @@ void Settings::Load()
             WritePrivateProfileStringW(section, L"history", std::to_wstring(kDefaultHistory).c_str(), Path().c_str());
 }
 
+bool Settings::Take(const Settings& from, const wchar_t* key)
+{
+    if (Is(key, L"filter")) filter = from.filter;
+    else if (Is(key, L"grid")) grid = from.grid;
+    else if (Is(key, L"values")) values = from.values;
+    else if (Is(key, L"info")) info = from.info;
+    else if (Is(key, L"status-panel")) statusPanel = from.statusPanel;
+    else if (Is(key, L"pointer-value")) pointerValue = from.pointerValue;
+    else if (Is(key, L"background")) background = from.background;
+    else if (Is(key, L"wheel-zoom")) wheelStep = from.wheelStep;
+    else if (Is(key, L"gpu-decode")) gpuDecode = from.gpuDecode;
+    else if (Is(key, L"raw-develop")) rawDevelop = from.rawDevelop;
+    else if (Is(key, L"camera-color")) cameraColor = from.cameraColor;
+    else if (Is(key, L"confirm-delete")) confirmDelete = from.confirmDelete;
+    else if (Is(key, L"color-management")) colorManagement = from.colorManagement;
+    else if (Is(key, L"lens-correction")) lensCorrection = from.lensCorrection;
+    else if (Is(key, L"tool-bar")) toolBar = from.toolBar;
+    else if (Is(key, L"point-tags")) pointTags = from.pointTags;
+    else if (Is(key, L"auto-levels")) autoStretch = from.autoStretch;
+    else if (Is(key, L"save-quality")) saveQuality = from.saveQuality;
+    else if (Is(key, L"save-as-xmp")) saveAsXmp = from.saveAsXmp;
+    else if (Is(key, L"remember-position")) rememberPosition = from.rememberPosition;
+    else if (Is(key, L"window-position")) {
+        windowPosSet = from.windowPosSet;
+        windowX = from.windowX;
+        windowY = from.windowY;
+    }
+    else if (Is(key, L"resize-window-on-next")) resizeOnNext = from.resizeOnNext;
+    else if (Is(key, L"vram-budget")) vramBudgetMB = from.vramBudgetMB;
+    else if (Is(key, L"ram-budget")) ramBudgetMB = from.ramBudgetMB;
+    else if (Is(key, L"max-threads")) maxThreads = from.maxThreads;
+    else if (Is(key, L"debug_info")) debugInfo = from.debugInfo;
+    else if (Is(key, L"gpu-busy")) gpuBusyPercent = from.gpuBusyPercent;
+    else if (Is(key, L"browse-sort")) browseSort = from.browseSort;
+    else return false;
+    return true;
+}
+
 void Settings::Save(const wchar_t* key) const
 {
     const std::wstring& path = Path();
