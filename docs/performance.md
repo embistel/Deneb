@@ -94,11 +94,11 @@ Time from launch to the image being visible on screen, on the laptop above (medi
 | JPEGView 1.3.46 | 173 | 198 | 339 | 657 | 329 | 1211 |
 | qView 7.1 | 204 | 252 | 389 | 674 | 450 | 1510 |
 | FastStone 8.5 | 403 | 563 | 681 | 956 | 888 | 2457 |
-| ImageGlass 10.0.6 | 405 | 226 | 1145 | 2143 | 236 | 226 |
+| ImageGlass 10.0.6 | 315 | 695 | 1204 | 2294 | 950 | 3509 |
 
 - **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless set is a 20 MP and a 100 MP file (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
-- **Time**: measured as for JPEG, on the same day, 5 runs per viewer and file in one session. Deneb 1.6.10 decodes JPEG XL with libjxl on the CPU. It showed five of the six files first, 1.3–1.9× sooner than the next fastest viewer (1.08× for the 20 MP lossless file).
-- **ImageGlass** showed the 20 MP lossy file and both lossless ones in 0.23–0.24 s, sooner than its 2 MP file (0.41 s) and than Deneb on the 100 MP lossless file; what it put on screen first (a preview or the whole image) was not checked.
+- **Time**: measured as for JPEG, on the same day, 5 runs per viewer and file in one session. Deneb 1.6.10 decodes JPEG XL with libjxl on the CPU. It showed every file first, 1.3–1.9× sooner than the next fastest viewer.
+- **ImageGlass** shows its gallery thumbnail, stretched over the window, while it decodes (its image preview, on by default). In the first measurement that preview came up after 0.2 s once a file had been opened before, and it was taken for the image in 1 to 3 of the 5 runs of every file. So ImageGlass was measured again on 19 December 2026 with its thumbnail cache emptied before each run: its times above are for the whole image, as on a first open, and the screen of every run was checked at the moment it counted. Deneb 1.6.11, measured beside it in that session, came within +3% to +14% of the table values.
 - **The integrated GPU**: a development build with it (the code released in 1.6.11 and 1.7.0), measured beside 1.6.10 in another session, came within -9% to +10% of it on every file (60 to 826 ms): the first file after launch is decoded by libjxl alone, and the integrated GPU takes part from the next one (see [How it works](howto.md)).
 
 ### Earlier, on a Xeon workstation (JPEG XL)

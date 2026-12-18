@@ -5,7 +5,8 @@ when the test image's marker becomes visible. Test images come from tools/make_b
 
     python tools/viewbench.py probe   [--viewers a,b]            one run each, snapshots in <bench>/probe
     python tools/viewbench.py open    [--runs 15] [--files ...]  launch-to-visible per viewer and file (a file is a name in
-                                                                 <bench>/photos/open or a path; --timeout ms, default 20000)
+                                                                 <bench>/photos/open or a path; --timeout ms, default 20000;
+                                                                 --snap-dir: the screen as the harness saw it, one BMP a run)
     python tools/viewbench.py nav     [--runs 5] [--steps 8]     next-image time in a folder of 20-24 MP photos
     python tools/viewbench.py report                             summary tables from the CSV files
 
@@ -46,8 +47,12 @@ VIEWERS = {
     "FastStone": dict(exe=first(os.path.join(V, "faststone", "FSViewer85", "FSViewer.exe"),
                                 os.path.join(V, "faststone", "FSViewer80", "FSViewer.exe")), kill=["FSViewer.exe"], key="next"),
     "XnViewMP": dict(exe=os.path.join(V, "xnviewmp", "XnViewMP", "xnviewmp.exe"), kill=["xnviewmp.exe"], key="next"),
+    # ImageGlass stretches its cached gallery thumbnail over the window while it decodes (EnableImagePreview, on by
+    # default). Once a file had been opened, that preview came up in about 0.2 s and its blurred marker passed for the
+    # image, so its thumbnail cache is emptied before each run: every run times the full image, as on a first open.
     "ImageGlass": dict(exe=os.path.join(V, "imageglass", "ImageGlass_10.0.6.906_win-x64", "ImageGlass.exe"),
-                       kill=["ImageGlass.exe"], key="right"),
+                       kill=["ImageGlass.exe"], key="right",
+                       clear=[os.path.join(V, "imageglass", "ImageGlass_10.0.6.906_win-x64", "_cache", "_thumbnails")]),
     "qView": dict(exe=os.path.join(V, "qview", "qView", "qView.exe"), kill=["qView.exe"], key="right"),
     "nomacs": dict(exe=os.path.join(V, "nomacs", "nomacs-3.22.5", "nomacs.exe"), kill=["nomacs.exe"], key="right"),
     "Imagine": dict(exe=first(os.path.join(V, "imagine", "Imagine64.exe"), os.path.join(LOCAL, "Imagine", "Imagine64.exe")),
@@ -178,6 +183,10 @@ def glide_speed_boost(exe, on):
 def prepare(name):
     v = VIEWERS[name]
     image = os.path.basename(v.get("exe", ""))
+    for d in v.get("clear", []):  # caches that would let a run show something other than the image sooner
+        for e in os.scandir(d) if os.path.isdir(d) else []:
+            if e.is_file():
+                os.remove(e.path)
     if "speed_boost" in v:
         glide_speed_boost(v["exe"], v["speed_boost"])
     if v.get("keep") and not v.get("standby") and procs(image):
@@ -250,7 +259,12 @@ def cmd_open(a):
             order = names[r % len(names):] + names[:r % len(names)]
             for fname in files:
                 for name in order:
-                    res = run_viewer(name, harness_args(name, os.path.join(BENCH, "photos", "open", fname), extra=["--timeout", str(a.timeout)]),
+                    extra = ["--timeout", str(a.timeout)]
+                    if a.snap_dir:
+                        stem = os.path.splitext(os.path.basename(fname))[0]
+                        extra += ["--snap-ok", os.path.join(a.snap_dir, f"{name}_{stem}_{r + 1}.bmp"),
+                                  "--snap", os.path.join(a.snap_dir, f"{name}_{stem}_{r + 1}_fail.bmp")]
+                    res = run_viewer(name, harness_args(name, os.path.join(BENCH, "photos", "open", fname), extra=extra),
                                      timeout=max(90, a.timeout / 1000 + 30))
                     w.writerow([time.strftime("%H:%M:%S"), r, name, fname, res.get("visible_ms", -1), res.get("window_ms", -1),
                                 res.get("launch_ms", -1), res.get("error", "")])
@@ -335,6 +349,7 @@ def main():
     p = sub.add_parser("open"); p.add_argument("--viewers"); p.add_argument("--files"); p.add_argument("--runs", type=int, default=15)
     p.add_argument("--gap", type=float, default=0.5); p.add_argument("--out")
     p.add_argument("--timeout", type=int, default=20000, help="ms to wait for the image (120000 for the 1.3 GP file)")
+    p.add_argument("--snap-dir", help="save the screen at the moment the image counted as visible, one BMP a run")
     p = sub.add_parser("nav"); p.add_argument("--viewers"); p.add_argument("--runs", type=int, default=5)
     p.add_argument("--steps", type=int, default=8); p.add_argument("--dwell", type=int, default=1200)
     p.add_argument("--gap", type=float, default=0.5); p.add_argument("--out")

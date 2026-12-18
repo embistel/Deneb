@@ -4,9 +4,9 @@
 
 Reads the viewer comparison on the Core i9-14900HX laptop (18 December 2026, Deneb 1.6.10 as installed against 13
 other viewers, every one of them in the same session): build/bench/results/open_laptop.csv (JPEG, 5 runs),
-jxl_laptop.csv (JPEG XL, 5 runs), giga_laptop.csv (the 1.3-gigapixel JPEG, 3 runs) and mem_giga_laptop.csv
-(tools/viewmem.py on that file, 3 runs). Writes docs/images/bench-jpeg-laptop-{light,dark}.svg and prints the Markdown
-tables. Medians of launch -> image visible, in ms.
+jxl_laptop.csv (JPEG XL, 5 runs; ImageGlass from jxl_laptop_ig.csv, measured again on 19 December), giga_laptop.csv
+(the 1.3-gigapixel JPEG, 3 runs) and mem_giga_laptop.csv (tools/viewmem.py on that file, 3 runs). Writes
+docs/images/bench-jpeg-laptop-{light,dark}.svg and prints the Markdown tables. Medians of launch -> image visible, in ms.
 
 docs/images/bench-jpeg-xeon-{light,dark}.svg, the earlier comparison on the dual Xeon E5-2698 v3 / RTX 3090 (Deneb 1.6.1),
 were made by this script's version before 18 December 2026 and are kept as they are.
@@ -146,6 +146,10 @@ for lang, names, head in (
 print("\nJPEG, next fastest / Deneb:", ratios(med, FILES, NAMES))
 
 jxl = medians("jxl_laptop.csv")
+# ImageGlass, measured again on 19 December 2026 with its thumbnail cache emptied before each run (jxl_laptop_ig.csv,
+# beside Deneb 1.6.11): on 18 December its cached preview, shown while it decodes, had passed for the image in 1 to 3 of
+# the 5 runs of every file.
+jxl.update({k: v for k, v in medians("jxl_laptop_ig.csv").items() if k[0] == "ImageGlass"})
 jxl_viewers = sorted({v for v, _ in jxl}, key=lambda v: jxl[v, "jxl_100mp.jxl"])
 for lang, names, head in (
         ("en", NAMES, ["Viewer", "2 MP", "20 MP", "45 MP", "100 MP", "20 MP lossless", "100 MP lossless"]),
