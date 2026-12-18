@@ -6,7 +6,7 @@
 // them: other Deneb windows may write theirs meanwhile. Apply and OK then tell the open Deneb windows which keys were
 // written (settings.h, kConfigChanged), and each takes those at once. The keys' list and their defaults come from
 // Deneb.exe itself (--list-keys), so they are always that version's.
-//   deneb_config.exe [--keys | --page performance|view|mouse|colour|raw|files|keys]
+//   deneb_config.exe [--keys | --page performance|view|mouse|input|colour|raw|files|keys]
 #include "keymap.h"
 #include "settings.h"
 #include "util.h"
@@ -214,6 +214,8 @@ enum Id : int {
     kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
     kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
     kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
+    k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHue, k3dSat, k3dSpeed, k3dDead,         // 3D mouse & joystick
+    kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHue, kJoySat, kJoySpeed, kJoyDead,
     kColorMgmt, kProfile, kAutoLevels,                                           // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
     kConfirmDelete, kEditor, kQuality, kSaveXmp,                                 // Files & saving
@@ -223,7 +225,7 @@ enum Id : int {
 // How a setting is set: Threads is a slider of threads and how it is kept; GpuBusy an on / off with a slider under it.
 enum class Kind : uint8_t { Toggle, Segments, Dropdown, Slider, Stepper, Swatches, Path, Threads, GpuBusy };
 
-enum Page : int { kPerformance, kView, kMouse, kColour, kRaw, kFiles, kKeys, kPageCount, kSearch = kPageCount };
+enum Page : int { kPerformance, kView, kMouse, kInput, kColour, kRaw, kFiles, kKeys, kPageCount, kSearch = kPageCount };
 
 struct PageInfo {
     wchar_t icon;  // Segoe Fluent Icons / Segoe MDL2 Assets
@@ -235,6 +237,7 @@ const PageInfo kPages[kPageCount] = {
     {0xEC4A, L"Performance", L"How much of this PC Deneb may use to open and show images fast."},
     {0xE7B3, L"View", L"What is shown on and around the image."},
     {0xE962, L"Mouse & window", L"How Deneb answers the mouse, and where its window opens."},
+    {0xE7FC, L"3D mouse & joystick", L"Panning, zooming and the colour panels with a 3D mouse, a joystick or a gamepad."},
     {0xE790, L"Colour", L"How colours are shown, and what auto levels fit."},
     {0xE722, L"Camera RAW", L"How raw files from cameras open."},
     {0xE8B7, L"Files & saving", L"Deleting, opening in another program, and saving."},
@@ -371,6 +374,100 @@ const Item kItems[kIdCount] = {
      L"the screen. Not while the window is maximized or full screen. Shift+F does it once, for the image on screen.",
      L"Config › Resize window to image on Next / Previous", L"resize-window-on-next", kIdCount},
 
+    {k3dOn, kInput, Kind::Toggle, 0xE962, L"3D mouse", L"Use a 3D mouse",
+     L"Pan, zoom and move the colour panels' handles with a 3D mouse (3Dconnexion SpaceMouse and its kin).",
+     L"Deneb reads the device itself, with or without 3Dconnexion's driver, and only while its window is in "
+     L"front. As it comes: pushed sideways or forward and back the view pans, pushed down it zooms in, pulled "
+     L"up out; with the U panel open a twist turns the hue round and a tilt forward or back sets the "
+     L"saturation. One undo step for each move of the cap.",
+     L"Config › 3D mouse", L"3d-mouse", kIdCount},
+    {k3dPanX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Pan left / right",
+     L"The axis that pans the view sideways.",
+     L"Positive pans the view to the right: the image's right part comes in. With B, X, H or J open it moves "
+     L"the panel's handle across instead. How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"the other way; None leaves the action off.",
+     nullptr, L"3d-mouse-pan-x", k3dOn},
+    {k3dPanY, kInput, Kind::Dropdown, 0xE74B, L"3D mouse", L"Pan up / down",
+     L"The axis that pans the view up and down.",
+     L"Positive pans the view down: the image's lower part comes in. With B, X, H or J open it moves the "
+     L"panel's handle up or down instead. How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"the other way; None leaves the action off.",
+     nullptr, L"3d-mouse-pan-y", k3dOn},
+    {k3dZoom, kInput, Kind::Dropdown, 0xE71E, L"3D mouse", L"Zoom",
+     L"The axis that zooms in and out, at the window's centre.",
+     L"Positive zooms in. Zoom works with the colour panels open too. How far the axis is pushed is how fast "
+     L"it goes. Reversed turns it the other way; None leaves the action off.",
+     nullptr, L"3d-mouse-zoom", k3dOn},
+    {k3dHue, kInput, Kind::Dropdown, 0xE790, L"3D mouse", L"Hue (U panel)",
+     L"The axis that turns the hue round the U panel's circle.",
+     L"Positive turns it clockwise. Only while the hue and saturation panel (U) is open. How far the axis is "
+     L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off.",
+     nullptr, L"3d-mouse-hue", k3dOn},
+    {k3dSat, kInput, Kind::Dropdown, 0xE706, L"3D mouse", L"Saturation (U panel)",
+     L"The axis that makes colours more saturated or grayer.",
+     L"Positive raises the saturation. Only while the hue and saturation panel (U) is open. How far the axis "
+     L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off.",
+     nullptr, L"3d-mouse-saturation", k3dOn},
+    {k3dSpeed, kInput, Kind::Slider, 0xEC4A, L"3D mouse", L"Speed",
+     L"How fast every action goes at full deflection.",
+     L"100 % pans about 1600 pixels, zooms in two doublings and turns the hue half way round a second at full "
+     L"deflection. A light touch goes much slower: the speed grows with the square of how far an axis is "
+     L"pushed.",
+     nullptr, L"3d-mouse-speed", k3dOn},
+    {k3dDead, kInput, Kind::Slider, 0xE769, L"3D mouse", L"Dead zone",
+     L"How far an axis may be off its centre and still be at rest.",
+     L"A cap at rest never reads quite 0. Raise it if the view creeps with the cap let go; lower it for a "
+     L"lighter touch. An axis far weaker than the strongest one is left out too, as pushing the cap always "
+     L"tilts it a little.",
+     nullptr, L"3d-mouse-dead-zone", k3dOn},
+
+    {kJoyOn, kInput, Kind::Toggle, 0xE7FC, L"Joystick / gamepad", L"Use a joystick or gamepad",
+     L"Pan, zoom and move the colour panels' handles with a joystick or a gamepad.",
+     L"Any joystick or gamepad Windows sees as a game controller, while Deneb's window is in front. As it "
+     L"comes: the left stick pans, the triggers zoom (the right one in), and with the U panel open the right "
+     L"stick turns the hue and, pushed up, raises the saturation. Gamepads differ: an Xbox pad has its right "
+     L"stick on Rx and Ry and the triggers on Z; others have the right stick on Z and Rz. Pick the axes that "
+     L"move what you want below.",
+     L"Config › Joystick / gamepad", L"joystick", kIdCount},
+    {kJoyPanX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Pan left / right",
+     L"The axis that pans the view sideways.",
+     L"Positive pans the view to the right: the image's right part comes in. With B, X, H or J open it moves "
+     L"the panel's handle across instead. How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"the other way; None leaves the action off.",
+     nullptr, L"joystick-pan-x", kJoyOn},
+    {kJoyPanY, kInput, Kind::Dropdown, 0xE74B, L"Joystick / gamepad", L"Pan up / down",
+     L"The axis that pans the view up and down.",
+     L"Positive pans the view down: the image's lower part comes in. With B, X, H or J open it moves the "
+     L"panel's handle up or down instead. How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"the other way; None leaves the action off.",
+     nullptr, L"joystick-pan-y", kJoyOn},
+    {kJoyZoom, kInput, Kind::Dropdown, 0xE71E, L"Joystick / gamepad", L"Zoom",
+     L"The axis that zooms in and out, at the window's centre.",
+     L"Positive zooms in. Zoom works with the colour panels open too. How far the axis is pushed is how fast "
+     L"it goes. Reversed turns it the other way; None leaves the action off.",
+     nullptr, L"joystick-zoom", kJoyOn},
+    {kJoyHue, kInput, Kind::Dropdown, 0xE790, L"Joystick / gamepad", L"Hue (U panel)",
+     L"The axis that turns the hue round the U panel's circle.",
+     L"Positive turns it clockwise. Only while the hue and saturation panel (U) is open. How far the axis is "
+     L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off.",
+     nullptr, L"joystick-hue", kJoyOn},
+    {kJoySat, kInput, Kind::Dropdown, 0xE706, L"Joystick / gamepad", L"Saturation (U panel)",
+     L"The axis that makes colours more saturated or grayer.",
+     L"Positive raises the saturation. Only while the hue and saturation panel (U) is open. How far the axis "
+     L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off.",
+     nullptr, L"joystick-saturation", kJoyOn},
+    {kJoySpeed, kInput, Kind::Slider, 0xEC4A, L"Joystick / gamepad", L"Speed",
+     L"How fast every action goes at full deflection.",
+     L"100 % pans about 1600 pixels, zooms in two doublings and turns the hue half way round a second at full "
+     L"deflection. A light touch goes much slower: the speed grows with the square of how far an axis is "
+     L"pushed.",
+     nullptr, L"joystick-speed", kJoyOn},
+    {kJoyDead, kInput, Kind::Slider, 0xE769, L"Joystick / gamepad", L"Dead zone",
+     L"How far an axis may be off its centre and still be at rest.",
+     L"A stick let go rests a little off its centre. Raise it if the view creeps with the sticks let go; lower "
+     L"it for a lighter touch.",
+     nullptr, L"joystick-dead-zone", kJoyOn},
+
     {kColorMgmt, kColour, Kind::Toggle, 0xE790, L"Colour management", L"Colour management",
      L"Show images in their true colours on this monitor, from their colour profiles.",
      L"As Photoshop or a browser does: each image's colour profile (its ICC profile, or the colour space a camera JPEG "
@@ -431,6 +528,28 @@ const Item kItems[kIdCount] = {
      L"Save as › Colour adjustment", L"save-as-xmp", kIdCount},
 };
 
+// The game controller settings: which kind an item is of, which action (k3dPanX .. k3dSat, kJoyPanX ..).
+InputKind InputOf(Id id) { return id >= kJoyOn ? kInputJoystick : kInput3dMouse; }
+uint32_t ActOf(Id id) { return uint32_t(id - (id >= kJoyOn ? kJoyPanX : k3dPanX)); }
+
+// A slider's range and step, and its value as shown.
+struct SliderRange {
+    int lo, hi, step;
+};
+SliderRange RangeOf(int id)
+{
+    switch (id) {
+    case k3dSpeed: case kJoySpeed: return {10, 400, 10};
+    case k3dDead: case kJoyDead: return {0, 50, 1};
+    default: return {1, 100, 1};
+    }
+}
+std::wstring SliderText(int id, int v)
+{
+    const bool percent = id == k3dSpeed || id == kJoySpeed || id == k3dDead || id == kJoyDead;
+    return std::to_wstring(v) + (percent ? L" %" : L"");
+}
+
 int Get(Id id, const State& st)
 {
     const Settings& s = st.s;
@@ -455,6 +574,14 @@ int Get(Id id, const State& st)
     case kWheel: return int(std::lround(s.wheelStep * 1000));
     case kRememberPos: return s.rememberPosition;
     case kResizeOnNext: return s.resizeOnNext;
+    case k3dOn: case kJoyOn: return s.input[InputOf(id)].on;
+    case k3dPanX: case k3dPanY: case k3dZoom: case k3dHue: case k3dSat:
+    case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHue: case kJoySat: {
+        const AxisBind& b = s.input[InputOf(id)].act[ActOf(id)];
+        return int(b.axis) * 2 + (b.invert ? 1 : 0);
+    }
+    case k3dSpeed: case kJoySpeed: return int(s.input[InputOf(id)].speed);
+    case k3dDead: case kJoyDead: return int(s.input[InputOf(id)].deadZone);
     case kColorMgmt: return s.colorManagement;
     case kAutoLevels: return s.autoStretch;
     case kRawDevelop: return s.rawDevelop;
@@ -494,6 +621,13 @@ void Set(Id id, State& st, int v)
     case kWheel: s.wheelStep = v == gCustomWheelKey ? gCustomWheel : v / 1000.0; break;
     case kRememberPos: s.rememberPosition = v != 0; break;
     case kResizeOnNext: s.resizeOnNext = v != 0; break;
+    case k3dOn: case kJoyOn: s.input[InputOf(id)].on = v != 0; break;
+    case k3dPanX: case k3dPanY: case k3dZoom: case k3dHue: case k3dSat:
+    case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHue: case kJoySat:
+        s.input[InputOf(id)].act[ActOf(id)] = {InputAxis(std::clamp(v / 2, 0, int(kInputAxes))), v >= 2 && (v & 1)};
+        break;
+    case k3dSpeed: case kJoySpeed: s.input[InputOf(id)].speed = uint32_t(std::clamp(v, 10, 400)); break;
+    case k3dDead: case kJoyDead: s.input[InputOf(id)].deadZone = uint32_t(std::clamp(v, 0, 50)); break;
     case kColorMgmt: s.colorManagement = v != 0; break;
     case kAutoLevels: s.autoStretch = v != 0; break;
     case kRawDevelop: s.rawDevelop = v != 0; break;
@@ -564,7 +698,7 @@ std::wstring ValueText(int id, const State& st)
     case Kind::GpuBusy: return v ? std::to_wstring(v) + L" %" : L"Off";
     case Kind::Threads: return v == 0 ? L"All threads" : v < 0 ? L"All but " + std::to_wstring(-v) : std::to_wstring(v) + L" threads";
     case Kind::Stepper: return MemorySizeText(uint64_t(v) << 20);
-    case Kind::Slider: return std::to_wstring(v);
+    case Kind::Slider: return SliderText(id, v);
     default: {
         const int i = OptIndex(id, v);
         return i >= 0 ? gOpts[id][size_t(i)].label : std::to_wstring(v);
@@ -604,6 +738,24 @@ void BuildOptions()
         {int(ZoomFilter::Nearest), L"Nearest neighbour", L"No smoothing: every pixel as it is"},
     };
     gOpts[kRButton] = {{0, L"Select a region"}, {1, L"Open the menu"}};
+    static const wchar_t* const kAxisHint[2][kInputAxes] = {
+        {L"push sideways", L"push forward / back", L"push down / pull up", L"tilt forward / back", L"tilt sideways", L"twist",
+         L"", L"", L""},
+        {L"stick across", L"stick up / down", L"triggers, or a second stick", L"right stick across", L"right stick up / down",
+         L"twist, or a second stick", L"throttle", L"", L""},
+    };
+    for (int id = k3dPanX; id <= kJoySat; ++id) {
+        if (id > k3dSat && id < kJoyPanX) continue;
+        const int kind = InputOf(Id(id));
+        gOpts[id].push_back({0, L"None"});
+        for (uint32_t a = 1; a <= kInputAxes; ++a)
+            for (int rev = 0; rev < 2; ++rev) {
+                std::wstring label = InputAxisName(InputAxis(a));
+                if (rev) label += L" reversed";
+                if (*kAxisHint[kind][a - 1]) label += L" · " + std::wstring(kAxisHint[kind][a - 1]);
+                gOpts[id].push_back({int(a * 2 + rev), label});
+            }
+    }
     gOpts[kWheel] = {
         {0, L"Zoom levels", L"100, 150, 200, 300 % … (default)"},
         {2000, L"×2 per notch", L"Big steps"},
@@ -1544,7 +1696,11 @@ void PaintControl(const CardBox& c)
         break;
     }
     case Kind::Dropdown: PaintDropdown(c.ctrl, ValueText(id, g.now), Hot(zControl, id), ui.popId == id, a); break;
-    case Kind::Slider: PaintSlider(c.ctrl, v, 1, 100, std::to_wstring(v), Hot(zControl, id), a); break;
+    case Kind::Slider: {
+        const SliderRange r = RangeOf(id);
+        PaintSlider(c.ctrl, v, r.lo, r.hi, SliderText(id, v), Hot(zControl, id), a);
+        break;
+    }
     case Kind::Stepper: {
         FillRound(c.ctrl, 6, col::ctrl, a);
         StrokeRound(c.ctrl, 6, col::ctrlStroke, 1, a);
@@ -2337,10 +2493,12 @@ bool KeyOnControl(int id, bool sub, UINT vk, bool alt)
         SetValue(id, gOpts[id][size_t(i)].value);
         return true;
     }
-    case Kind::Slider:
+    case Kind::Slider: {
         if (!slideKey) return false;
-        SetValue(id, slide(v, 1, 100, 1));
+        const SliderRange r = RangeOf(id);
+        SetValue(id, slide(v, r.lo, r.hi, r.step));
         return true;
+    }
     case Kind::Threads:
         if (!slideKey) return false;
         SetThreadsUsed(slide(ThreadsUsed(v), 1, Hw(), 1));
@@ -2538,7 +2696,11 @@ void DragSlider(float x)
     const Kind k = kItems[c->id].kind;
     if (ui.drag.z == zSub) SetValue(kGpuBusy, SliderAt(c->sub, x, 10, 100));
     else if (k == Kind::Threads) SetThreadsUsed(SliderAt(c->ctrl, x, 1, Hw()));
-    else SetValue(c->id, SliderAt(c->ctrl, x, 1, 100));
+    else {
+        const SliderRange r = RangeOf(c->id);
+        const int v = SliderAt(c->ctrl, x, r.lo, r.hi);
+        SetValue(c->id, std::clamp(r.lo + (v - r.lo + r.step / 2) / r.step * r.step, r.lo, r.hi));
+    }
 }
 
 Hit FocusOf(const Hit& h)
@@ -2994,7 +3156,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 
 int PageFromArg(const wchar_t* a)
 {
-    static const wchar_t* const names[] = {L"performance", L"view", L"mouse", L"colour", L"raw", L"files", L"keys"};
+    static const wchar_t* const names[] = {L"performance", L"view", L"mouse", L"input", L"colour", L"raw", L"files", L"keys"};
     for (int p = 0; p < kPageCount; ++p)
         if (!_wcsicmp(a, names[p])) return p;
     if (!_wcsicmp(a, L"color")) return kColour;

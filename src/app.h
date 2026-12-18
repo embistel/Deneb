@@ -9,7 +9,7 @@
 #include "player.h"
 #include "renderer.h"
 #include "settings.h"
-#include "spacemouse.h"
+#include "controller.h"
 #include "stretch.h"
 #include "browsethumbs.h"
 #include "xmp.h"
@@ -514,17 +514,21 @@ private:
     void LogPan();                // --log: the pan that ends (panLog_)
     void ShowAbout();
 
-    // 3D mouse (spacemouse.h). The cap is a rate control: how far it is pushed is how fast things go, for as long as
-    // it is held. On the view, X and Y pan (the way the cap goes the view goes: right, the image's right part comes
-    // in; pushed away, its upper part) and Z zooms at the window's centre (pushed down: in, pulled up: out). While a
-    // panel with a handle is open (B, X, H, J), X and Y move its handle instead, as a drag would; with the hue circle
-    // (U) twisting the cap turns the hue round and tilting it forward or back sets the saturation. One undo step from
-    // the cap leaving its rest to its return; Z still zooms. Other panels, the curves and the measure tools leave
-    // the view to the cap.
-    void OnSpaceInput(const SpaceState& s);  // a report: the cap's state now
-    void SpaceStep();                        // the motion since the last step, at the cap's state (reports and timer)
-    void EndSpace();                         // the cap back at rest, or the window left: motion stops
-    bool SpacePanel() const;                 // X and Y go to the open panel's handle
+    // Game controllers (controller.h): a 3D mouse and joysticks or gamepads, each kind on or off with the axes of its
+    // actions as Settings::input has them (Config, deneb_config's page). An axis is a rate control: how far it is
+    // pushed is how fast things go, for as long as it is held. On the view, the pan actions pan (the way the axis goes
+    // the view goes: Pan X positive, the image's right part comes in) and Zoom zooms at the window's centre. While a
+    // panel with a handle is open (B, X, H, J), the pan actions move its handle instead, as a drag would; with the hue
+    // circle (U) Hue turns the hue round and Saturation sets the saturation. One undo step from the controls leaving
+    // their rest to their return; Zoom still zooms. Other panels, the curves and the measure tools leave the view to
+    // them.
+    void RegisterControllers();               // Raw Input for the kinds turned on
+    void OnControllerInput(const ControllerReport& r);  // a report: the device's axes now
+    void UpdateControllerActions();           // spaceAction_ from every device's axes, through its kind's settings
+    void SetControllerOn(InputKind k, bool on);  // Config > 3D mouse, Config > Joystick / gamepad
+    void SpaceStep();                        // the motion since the last step, at the controls' state (reports and timer)
+    void EndSpace();                         // the controls back at rest, or the window left: motion stops
+    bool SpacePanel() const;                 // the pan actions go to the open panel's handle
     bool BeginSpaceEdit();
     void EndSpaceEdit();                     // the handle's move ends: one undo step
 
@@ -843,12 +847,16 @@ private:
     // when they last came and when the motion was last applied (ms). spaceIx_ / spaceIy_ / spaceZoom_: the view's
     // exact place, the shown image's point at the window's centre and the zoom (ClampView rounds the origin from
     // 100% up, which would eat a slow pan), taken anew when anything else moved the view (spaceSet*_ differ).
-    SpaceMouse spaceMouse_;
-    float spaceRaw_[6] = {};        // the cap as last reported: X Y Z, then its rotation about them (-1..1)
-    float spaceAxis_[6] = {};
+    Controllers controllers_;
+    struct ControllerAxes {
+        InputKind kind = kInput3dMouse;
+        float axis[kInputAxes] = {};  // as last reported (-1..1)
+    };
+    std::unordered_map<HANDLE, ControllerAxes> controllerAxes_;  // a device each
+    float spaceAction_[kActCount] = {};  // what the actions do now (dead zone, response curve, speed): + right, down, in, ...
     bool spaceMoving_ = false;
     bool spaceRefused_ = false;     // a panel edit could not start: not tried again until the cap is at rest
-    double spaceInputMs_ = 0, spaceStepMs_ = 0;
+    double spaceStepMs_ = 0;
     double spaceIx_ = 0, spaceIy_ = 0, spaceZoom_ = 0;
     double spaceSetX_ = -1e300, spaceSetY_ = 0, spaceSetZoom_ = 0;
     bool spaceEdit_ = false;        // the handle is being moved by the cap (adjustBefore_ .. as a drag has them)

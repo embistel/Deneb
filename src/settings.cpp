@@ -19,7 +19,14 @@ const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browse
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"auto-levels", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
-                                L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort"};
+                                L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
+                                L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-hue",
+                                L"3d-mouse-saturation", L"3d-mouse-speed", L"3d-mouse-dead-zone",
+                                L"joystick", L"joystick-pan-x", L"joystick-pan-y", L"joystick-zoom", L"joystick-hue",
+                                L"joystick-saturation", L"joystick-speed", L"joystick-dead-zone"};
+const wchar_t* const kInputNames[] = {L"3d-mouse", L"joystick"};  // InputKind
+const wchar_t* const kInputFields[] = {L"pan-x", L"pan-y", L"zoom", L"hue", L"saturation", L"speed", L"dead-zone"};
+const wchar_t* const kAxisIni[] = {L"none", L"x", L"y", L"z", L"rx", L"ry", L"rz", L"slider", L"dial", L"wheel"};  // InputAxis
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays
 // off the start-up path. Every value is ASCII, so the file stays a plain .ini (no UTF-16 BOM needed).
@@ -51,6 +58,28 @@ bool Lookup(const wchar_t* const (&names)[N], const std::wstring& v, uint32_t& o
     for (size_t i = 0; i < N; ++i)
         if (Is(v, names[i])) { out = uint32_t(i); return true; }
     return false;
+}
+
+// key is one of the game controllers' (InputKey): which device, which field (-1: on / off).
+bool InputField(const std::wstring& key, uint32_t& kind, int& field)
+{
+    for (uint32_t k = 0; k < kInputKinds; ++k)
+        for (int f = -1; f < int(std::size(kInputFields)); ++f)
+            if (Is(key, InputKey(InputKind(k), f).c_str())) {
+                kind = k;
+                field = f;
+                return true;
+            }
+    return false;
+}
+
+void ParsePercent(const std::wstring& v, uint32_t lo, uint32_t hi, uint32_t& out)
+{
+    std::wstring t = v;
+    while (!t.empty() && (t.back() == L'%' || t.back() == L' ')) t.pop_back();
+    wchar_t* end = nullptr;
+    const unsigned long n = wcstoul(t.c_str(), &end, 10);
+    if (end != t.c_str() && *end == 0 && n >= lo && n <= hi) out = uint32_t(n);
 }
 
 // "levels" (the zoom ladder) or a factor per notch, 1.01..4 ("1.25", "x1.25"); anything else keeps the old value.
@@ -475,9 +504,39 @@ uint32_t BackgroundColor(Background b)
     }
 }
 
+std::wstring AxisBindIni(const AxisBind& b)
+{
+    if (b.axis == InputAxis::None) return L"none";
+    return (b.invert ? L"-" : L"") + std::wstring(kAxisIni[std::min(uint32_t(b.axis), kInputAxes)]);
+}
+
+bool ParseAxisBind(const std::wstring& text, AxisBind& out)
+{
+    std::wstring t = Trim(text);
+    const bool invert = !t.empty() && t[0] == L'-';
+    if (invert) t = Trim(t.substr(1));
+    uint32_t i;
+    if (!Lookup(kAxisIni, t, i)) return false;
+    out = {InputAxis(i), i != 0 && invert};
+    return true;
+}
+
+const wchar_t* InputAxisName(InputAxis a)
+{
+    static const wchar_t* const names[] = {L"None", L"X", L"Y", L"Z", L"Rx", L"Ry", L"Rz", L"Slider", L"Dial", L"Wheel"};
+    return names[std::min(uint32_t(a), kInputAxes)];
+}
+
+std::wstring InputKey(InputKind k, int field)
+{
+    std::wstring key = kInputNames[k < kInputKinds ? k : 0];
+    if (field >= 0 && field < int(std::size(kInputFields))) key += L"-" + std::wstring(kInputFields[field]);
+    return key;
+}
+
 void Settings::Load()
 {
-    wchar_t buf[2048];
+    wchar_t buf[8192];
     const DWORD n = GetPrivateProfileSectionW(kSection, buf, DWORD(std::size(buf)), Path().c_str());
     bool seen[std::size(kKeys)] = {};
     bool threadsUpgrade = false;
@@ -517,6 +576,13 @@ void Settings::Load()
         else if (Is(key, L"gpu-busy")) ParseBusy(value, gpuBusyPercent);
         else if (Is(key, L"browse-sort")) { if (Lookup(kSortNames, value, i)) browseSort = i; }
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
+        else if (int f; InputField(key, i, f)) {
+            InputDevice& d = input[i];
+            if (f < 0) ParseBool(value, d.on);
+            else if (f < int(kActCount)) ParseAxisBind(value, d.act[f]);
+            else if (f == int(kActCount)) ParsePercent(value, 10, 400, d.speed);
+            else ParsePercent(value, 0, 50, d.deadZone);
+        }
     }
     if (threadsUpgrade) Save(L"max-threads");  // once: "auto" as max-1, so the file shows the form to edit
     // A setting missing from the file (no file yet, or one written by an older version) is added with its default,
@@ -531,6 +597,8 @@ void Settings::Load()
 
 bool Settings::Take(const Settings& from, const wchar_t* key)
 {
+    uint32_t k = 0;
+    int f = 0;
     if (Is(key, L"filter")) filter = from.filter;
     else if (Is(key, L"grid")) grid = from.grid;
     else if (Is(key, L"values")) values = from.values;
@@ -564,6 +632,12 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"debug_info")) debugInfo = from.debugInfo;
     else if (Is(key, L"gpu-busy")) gpuBusyPercent = from.gpuBusyPercent;
     else if (Is(key, L"browse-sort")) browseSort = from.browseSort;
+    else if (InputField(key, k, f)) {
+        if (f < 0) input[k].on = from.input[k].on;
+        else if (f < int(kActCount)) input[k].act[f] = from.input[k].act[f];
+        else if (f == int(kActCount)) input[k].speed = from.input[k].speed;
+        else input[k].deadZone = from.input[k].deadZone;
+    }
     else return false;
     return true;
 }
@@ -626,6 +700,15 @@ void Settings::Save(const wchar_t* key) const
         if (Is(k, L"wheel-zoom")) {
             if (wheelStep > 0) swprintf(step, std::size(step), L"%.4g", wheelStep);
             v = wheelStep > 0 ? step : L"levels";
+        }
+        std::wstring text;
+        uint32_t kind = 0;
+        if (int f = 0; InputField(k, kind, f)) {
+            const InputDevice& d = input[kind];
+            if (f < 0) text = d.on ? L"on" : L"off";
+            else if (f < int(kActCount)) text = AxisBindIni(d.act[f]);
+            else text = std::to_wstring(f == int(kActCount) ? d.speed : d.deadZone);
+            v = text.c_str();
         }
         if (v) WritePrivateProfileStringW(kSection, k, v, path.c_str());
     };

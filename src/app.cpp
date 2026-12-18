@@ -49,8 +49,8 @@ constexpr UINT WM_APP_XMP = WM_APP + 8;         // a file's XMP could not be wri
 constexpr UINT WM_APP_XMP_SIDECAR = WM_APP + 12;  // a sidecar newer than a file's XMP looked for (lParam = SidecarRead*)
 constexpr UINT WM_APP_DEVICE_LOST = WM_APP + 13;  // Present found the device lost (App::OnDeviceLost)
 constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings (App::TakeConfigChanges)
-// A 3D mouse report made up (checks without the device): wParam the cap's X, Y and Z counts (as the device's, about
-// +-350), 16 bits each from the lowest, lParam its rotation about them so; as a report of both.
+// A game controller's report made up (checks without the device): wParam X, Y and Z, lParam Rx, Ry and Rz, as a 3D
+// mouse's counts (about +-350 full deflection), 16 bits each from the lowest; wParam's bit 48: of a joystick.
 constexpr UINT WM_APP_SPACE = WM_APP + 15;
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
@@ -123,6 +123,8 @@ constexpr UINT IDM_RAM_BUDGET = 0x1A80;  // + 16 * i: Config > Memory budget > A
 constexpr UINT IDM_RELOAD_CONFIG = 0x1B10;    // Config > Reload config (Deneb.ini, deneb_keys.ini read again)
 constexpr UINT IDM_SETTINGS = 0x1B20;         // Config > Settings (deneb_config.exe)
 constexpr UINT IDM_COPY_FILE = 0x1B30;        // File > Copy file (to the clipboard, as Explorer's Ctrl+C)
+constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
+constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -280,8 +282,8 @@ const wchar_t* kHelp =
     L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
     L"Middle click                 100% / back to fit\n"
     L"Left drag / Space held       pan (Space: as the mouse moves)\n"
-    L"3D mouse                     pan / zoom (pushed down: in); with B X H J open: their handle;\n"
-    L"                             with U open: twist the hue round, tilt forward / back the saturation\n"
+    L"3D mouse, joystick           pan / zoom; with B X H J open: their handle; with U: hue, saturation\n"
+    L"                             (Config > 3D mouse, Joystick / gamepad; the axes: Config > Settings)\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
     L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
     L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it, Batch left out)\n"
@@ -502,8 +504,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     Log("window created at %.1f ms", MsSinceProcessStart());
     loader_.SetNotifyWindow(hwnd_);
     clock_.Init(hwnd_, WM_APP_ANIM_TICK);  // no timer or thread until an animation plays
-    // A 3D mouse, when there is one: its reports come as WM_INPUT while the window is in front. (Never in a shot.)
-    if (shot_.out.empty() && !spaceMouse_.Register(hwnd_)) Log("3D mouse: raw input not registered (%lu)", GetLastError());
+    // Game controllers, when there are any: their reports come as WM_INPUT while the window is in front.
+    RegisterControllers();
     BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
 
@@ -8340,57 +8342,87 @@ void App::LogPan()
     panLog_ = {};
 }
 
-// ---------------------------------------------------------------------------------------------- 3D mouse
+// ---------------------------------------------------------------------------------------------- game controllers
 namespace {
-constexpr double kSpaceDead = 0.06;       // of full deflection: the cap's rest (its sensors never read quite 0)
-constexpr double kSpaceDominant = 0.3;    // an axis below this part of the strongest one is cross-talk: dropped
+constexpr double kSpaceDominant = 0.3;    // 3D mouse: an axis below this part of the strongest one is cross-talk: dropped
 constexpr double kSpacePanPx = 1600;      // px a second at full deflection (at 100% DPI)
 constexpr double kSpaceZoomLog2 = 2.0;    // doublings a second at full deflection
 constexpr double kSpaceHandleSec = 0.6;   // a panel's handle from its centre to the edge at full deflection
-constexpr double kSpaceHueDeg = 180;      // U: degrees of hue a second at a full twist
-constexpr double kSpaceIdleMs = 1000;     // no report for this long: the cap is taken to be at rest (a report lost)
+constexpr double kSpaceHueDeg = 180;      // U: degrees of hue a second at full deflection
 }  // namespace
 
-void App::OnSpaceInput(const SpaceState& s)
+void App::RegisterControllers()
 {
-    if (!s.hasT && !s.hasR) return;  // the buttons do nothing yet
-    // The older devices send the translation and the rotation in reports of their own: the cap is what both said last.
-    if (s.hasT) std::copy(s.t, s.t + 3, spaceRaw_);
-    if (s.hasR) std::copy(s.r, s.r + 3, spaceRaw_ + 3);
-    // Each axis past the dead zone from 0 to 1, the ones far weaker than the strongest dropped (pushing the cap
-    // sideways always tilts it a little too, tilting it pushes it), then squared: fine at a light touch, fast at full
-    // deflection.
-    double a[6];
-    double strongest = 0;
-    for (int i = 0; i < 6; ++i) {
-        const double m = std::fabs(spaceRaw_[i]);
-        a[i] = m <= kSpaceDead ? 0.0 : std::copysign((m - kSpaceDead) / (1.0 - kSpaceDead), spaceRaw_[i]);
-        strongest = std::max(strongest, std::fabs(a[i]));
-    }
-    bool moving = false;
-    for (int i = 0; i < 6; ++i) {
-        if (std::fabs(a[i]) < kSpaceDominant * strongest) a[i] = 0;
-        spaceAxis_[i] = float(a[i] * std::fabs(a[i]));
-        moving |= spaceAxis_[i] != 0;
-    }
-    const double now = NowMs();
-    spaceInputMs_ = now;
+    controllerAxes_.clear();
+    EndSpace();
+    if (!shot_.out.empty() || !hwnd_) return;  // a shot never takes input
+    if (!controllers_.Register(hwnd_, settings_.input[kInput3dMouse].on, settings_.input[kInputJoystick].on))
+        Log("controllers: raw input not registered (%lu)", GetLastError());
+}
+
+void App::SetControllerOn(InputKind k, bool on)
+{
+    settings_.input[k].on = on;
+    Remember(InputKey(k, -1).c_str());
+    RegisterControllers();
+    Toast(std::wstring(k == kInput3dMouse ? L"3D mouse" : L"Joystick / gamepad") + (on ? L": on" : L": off"), 1500);
+}
+
+void App::OnControllerInput(const ControllerReport& r)
+{
+    if (!settings_.input[r.kind].on) return;
+    ControllerAxes& d = controllerAxes_[r.device];
+    d.kind = r.kind;
+    for (uint32_t i = 0; i < kInputAxes; ++i)
+        if (r.has & (1u << i)) d.axis[i] = r.axis[i];
+    UpdateControllerActions();
+    const bool moving = std::any_of(spaceAction_, spaceAction_ + kActCount, [](float v) { return v != 0; });
     if (!moving) {
-        EndSpace();
+        if (spaceMoving_ || spaceEdit_) EndSpace();  // (a gamepad goes on sending reports at rest)
         return;
     }
     if (!spaceMoving_) {
         spaceMoving_ = true;
-        spaceStepMs_ = now;  // the first report starts the clock; the motion comes with the next one
-        // The reports come as fast as the device sends them; the timer goes on between them (and if it sends none
-        // while the cap is held still), at the timer's own pace.
+        spaceStepMs_ = NowMs();  // the first report starts the clock; the motion comes with the next one
+        // The reports come as fast as the device sends them; the timer goes on between them (a stick held still sends
+        // none), at the timer's own pace.
         SetTimer(hwnd_, TIMER_SPACE, 10, nullptr);
         if (LogEnabled())
-            Log("3D mouse: moving (X %+.2f Y %+.2f Z %+.2f, tilt %+.2f roll %+.2f twist %+.2f)%s", spaceRaw_[0], spaceRaw_[1], spaceRaw_[2],
-                spaceRaw_[3], spaceRaw_[4], spaceRaw_[5], SpacePanel() ? ", the panel's handle" : "");
+            Log("%s: moving (pan %+.2f %+.2f, zoom %+.2f, hue %+.2f, saturation %+.2f)%s", r.kind == kInput3dMouse ? "3D mouse" : "joystick",
+                spaceAction_[kActPanX], spaceAction_[kActPanY], spaceAction_[kActZoom], spaceAction_[kActHue], spaceAction_[kActSaturation],
+                SpacePanel() ? ", the panel's handle" : "");
         return;
     }
     SpaceStep();
+}
+
+// Each axis past its kind's dead zone from 0 to 1 (a 3D mouse's far weaker axes dropped: pushing the cap sideways
+// always tilts it a little too, tilting it pushes it), squared (fine at a light touch, fast at full deflection),
+// reversed where its action has it so, times the kind's speed; the devices add up.
+void App::UpdateControllerActions()
+{
+    std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
+    for (const auto& [device, d] : controllerAxes_) {
+        const InputDevice& set = settings_.input[d.kind];
+        if (!set.on) continue;
+        const double dead = std::min(set.deadZone, 90u) / 100.0;
+        double a[kInputAxes];
+        double strongest = 0;
+        for (uint32_t i = 0; i < kInputAxes; ++i) {
+            const double m = std::fabs(d.axis[i]);
+            a[i] = m <= dead ? 0.0 : std::copysign((m - dead) / (1.0 - dead), d.axis[i]);
+            if (i < 6) strongest = std::max(strongest, std::fabs(a[i]));
+        }
+        if (d.kind == kInput3dMouse)
+            for (uint32_t i = 0; i < 6; ++i)
+                if (std::fabs(a[i]) < kSpaceDominant * strongest) a[i] = 0;
+        for (uint32_t act = 0; act < kActCount; ++act) {
+            const AxisBind& b = set.act[act];
+            if (b.axis == InputAxis::None || uint32_t(b.axis) > kInputAxes) continue;
+            const double v = (b.invert ? -1.0 : 1.0) * a[uint32_t(b.axis) - 1];
+            spaceAction_[act] += float(v * std::fabs(v) * set.speed / 100.0);
+        }
+    }
 }
 
 bool App::SpacePanel() const
@@ -8440,13 +8472,12 @@ void App::EndSpaceEdit()
 void App::EndSpace()
 {
     if (spaceMoving_ && LogEnabled())
-        Log("3D mouse: at rest, zoom %.4f, the window's centre on (%.1f, %.1f)", view_.zoom, (clientW_ * 0.5 - view_.originX) / view_.zoom,
+        Log("controllers: at rest, zoom %.4f, the window's centre on (%.1f, %.1f)", view_.zoom, (clientW_ * 0.5 - view_.originX) / view_.zoom,
             (clientH_ * 0.5 - view_.originY) / view_.zoom);
     spaceMoving_ = false;
     spaceRefused_ = false;
-    std::fill(spaceAxis_, spaceAxis_ + 6, 0.0f);
-    std::fill(spaceRaw_, spaceRaw_ + 6, 0.0f);
-    KillTimer(hwnd_, TIMER_SPACE);
+    std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
+    if (hwnd_) KillTimer(hwnd_, TIMER_SPACE);
     EndSpaceEdit();
 }
 
@@ -8454,26 +8485,22 @@ void App::SpaceStep()
 {
     if (!spaceMoving_) return;
     const double now = NowMs();
-    if (now - spaceInputMs_ > kSpaceIdleMs) {
-        EndSpace();
-        return;
-    }
     const double dt = std::clamp((now - spaceStepMs_) / 1000.0, 0.0, 0.05);  // a stall (a slow frame) is not a jump
     spaceStepMs_ = now;
     // Nothing under a drag of the mouse (it has the view or the panel), nor during a save (as the wheel).
     if (!image_ || save_ || dt <= 0 || panning_ || selecting_ || toolDrag_ || measureDrag_ || barDrag_ >= 0 || tagDrag_ >= 0) return;
-    // tilt: forward (the cap's top away from you) positive; twist: counter-clockwise from above positive.
-    const double x = spaceAxis_[0], y = spaceAxis_[1], z = spaceAxis_[2], tilt = spaceAxis_[3], twist = spaceAxis_[5];
+    const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], z = spaceAction_[kActZoom];
+    const double hue = spaceAction_[kActHue], sat = spaceAction_[kActSaturation];
     const bool panel = SpacePanel(), wheel = panel && tool_ == Tool::Hue;
-    const bool editing = panel && (wheel ? tilt != 0 || twist != 0 : x != 0 || y != 0);
+    const bool editing = panel && (wheel ? hue != 0 || sat != 0 : x != 0 || y != 0);
     if (!editing) EndSpaceEdit();
     if (editing && wheel && BeginSpaceEdit()) {
-        // U, a circle: the cap twisted turns the hue round it (clockwise: as the hue's angle goes), tilted forward the
-        // colour goes more saturated, back toward gray.
-        spaceHue_ -= twist * kSpaceHueDeg * dt;
+        // U, a circle: Hue turns the hue round it (positive clockwise, as the hue's angle goes; a 3D mouse's twist),
+        // Saturation makes the colour more saturated or grayer (a 3D mouse tilted forward or back).
+        spaceHue_ += hue * kSpaceHueDeg * dt;
         if (spaceHue_ > 180) spaceHue_ -= 360;
         if (spaceHue_ < -180) spaceHue_ += 360;
-        spaceSat_ = std::clamp(spaceSat_ + tilt * 100.0 / kSpaceHandleSec * dt, -100.0, 100.0);
+        spaceSat_ = std::clamp(spaceSat_ + sat * 100.0 / kSpaceHandleSec * dt, -100.0, 100.0);
         Adjust a = adjustStart_;
         a.hue = std::clamp(int(std::lround(spaceHue_)), -180, 180);
         a.saturation = int(std::lround(spaceSat_));
@@ -9294,6 +9321,8 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
     cmds.push_back({IDM_REMEMBER_POS, L"Config", L"Remember window posi&tion", L""});
     cmds.push_back({IDM_RESIZE_ON_NEXT, L"Config", L"Resize window to image on &Next / Previous", L""});
+    cmds.push_back({IDM_INPUT_3D, L"Config", L"&3D mouse", L""});
+    cmds.push_back({IDM_INPUT_JOY, L"Config", L"&Joystick / gamepad", L""});
     cmds.push_back({IDM_SETTINGS, L"Config", L"&Settings ...", L""});
     cmds.push_back({IDM_RELOAD_CONFIG, L"Config", L"Rel&oad config", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
@@ -9386,6 +9415,8 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_REMEMBER_POS);
     item(configMenu_, IDM_RESIZE_ON_NEXT);
+    item(configMenu_, IDM_INPUT_3D);
+    item(configMenu_, IDM_INPUT_JOY);
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_CHOOSE_EDITOR);
     item(configMenu_, IDM_TOOL_BAR);
@@ -9543,6 +9574,8 @@ void App::SyncWindowMenu()
     CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_REMEMBER_POS, MF_BYCOMMAND | (settings_.rememberPosition ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_RESIZE_ON_NEXT, MF_BYCOMMAND | (settings_.resizeOnNext ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_INPUT_3D, MF_BYCOMMAND | (settings_.input[kInput3dMouse].on ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_INPUT_JOY, MF_BYCOMMAND | (settings_.input[kInputJoystick].on ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(viewMenu_, IDM_REDEVELOP, MF_BYCOMMAND | (ShowsEmbeddedRaw() ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(configMenu_, IDM_COLOR_MANAGEMENT, MF_BYCOMMAND | (settings_.colorManagement ? MF_CHECKED : MF_UNCHECKED));
@@ -9656,6 +9689,8 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_FIT_WINDOW) FitWindowToImage();
     else if (id == IDM_REMEMBER_POS) SetRememberPosition(!settings_.rememberPosition);
     else if (id == IDM_RESIZE_ON_NEXT) SetResizeOnNext(!settings_.resizeOnNext);
+    else if (id == IDM_INPUT_3D) SetControllerOn(kInput3dMouse, !settings_.input[kInput3dMouse].on);
+    else if (id == IDM_INPUT_JOY) SetControllerOn(kInputJoystick, !settings_.input[kInputJoystick].on);
     else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();
     else if (id == IDM_ROTATE_CW) Orient(6);  // EXIF orientations: a quarter clockwise, counter-clockwise, mirrored
@@ -9736,6 +9771,7 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     if (changed(L"status-panel")) showStatus_ = s.statusPanel;
     if (changed(L"background")) background_ = s.background;
     if (changed(L"wheel-zoom")) wheelStep_ = s.wheelStep;
+    if (!std::equal(s.input, s.input + kInputKinds, was.input)) RegisterControllers();  // on / off, the axes: from rest
     if (s.browseSort != uint32_t(browse_.sort) && changed(L"browse-sort")) {  // put in another order (another window's browse list): the folder too
         SortFiles(int(std::min(s.browseSort, 2u)));
         if (browse_.on) browse_.pos = browse_.view = index_;
@@ -9858,19 +9894,31 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
     }
     switch (msg) {
-    case WM_INPUT: {  // a 3D mouse's report (the only raw input registered)
-        SpaceState s;
-        if (spaceMouse_.Parse(reinterpret_cast<HRAWINPUT>(lp), s)) OnSpaceInput(s);
+    case WM_INPUT: {  // a game controller's report (the only raw input registered)
+        ControllerReport r;
+        if (controllers_.Parse(reinterpret_cast<HRAWINPUT>(lp), r)) OnControllerInput(r);
         break;  // DefWindowProc frees the input
     }
-    case WM_APP_SPACE: {
-        SpaceState s;
-        for (int i = 0; i < 3; ++i) {
-            s.t[i] = std::clamp(int16_t(uint16_t(uint64_t(wp) >> (16 * i))) / SpaceMouse::kFullScale, -1.0f, 1.0f);
-            s.r[i] = std::clamp(int16_t(uint16_t(uint64_t(lp) >> (16 * i))) / SpaceMouse::kFullScale, -1.0f, 1.0f);
+    case WM_INPUT_DEVICE_CHANGE:
+        if (wp == GIDC_REMOVAL) {  // pulled out (perhaps held off its rest): it moves nothing any more
+            const HANDLE device = reinterpret_cast<HANDLE>(lp);
+            controllers_.Forget(device);
+            if (controllerAxes_.erase(device)) {  // the actions again from the devices left
+                UpdateControllerActions();
+                if (std::all_of(spaceAction_, spaceAction_ + kActCount, [](float v) { return v == 0; })) EndSpace();
+            }
         }
-        s.hasT = s.hasR = true;
-        OnSpaceInput(s);
+        return 0;
+    case WM_APP_SPACE: {
+        ControllerReport r;
+        r.kind = (uint64_t(wp) >> 48) & 1 ? kInputJoystick : kInput3dMouse;
+        r.device = reinterpret_cast<HANDLE>(uintptr_t(0xDE7E0) + r.kind);  // no real device has it
+        for (int i = 0; i < 3; ++i) {
+            r.axis[i] = std::clamp(int16_t(uint16_t(uint64_t(wp) >> (16 * i))) / Controllers::kFullScale, -1.0f, 1.0f);
+            r.axis[3 + i] = std::clamp(int16_t(uint16_t(uint64_t(lp) >> (16 * i))) / Controllers::kFullScale, -1.0f, 1.0f);
+        }
+        r.has = 0x3F;
+        OnControllerInput(r);
         return 0;
     }
     case WM_PAINT:
@@ -10160,7 +10208,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
-        EndSpace();  // the 3D mouse's reports go to the window in front now
+        controllerAxes_.clear();  // the controllers' reports go to the window in front now: what they did is unknown
+        EndSpace();
         if (browse_.keyDown) BrowseKeyUp(browse_.keyDown);  // its key-up goes elsewhere
         EndKeyPan();  // so does Panning's
         if (toolDrag_) ToolRelease(false);
