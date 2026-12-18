@@ -767,8 +767,10 @@ void Loader::Worker()
                 Log("J2K route %s: GPU %d%%, CPU %d%% (other processes)", cpuRoute ? "CPU" : "GPU", load.gpu, load.cpu);
             // Progressive preview for the image on screen: a JPEG 2000 reduced-resolution decode while the
             // GPU decoder is cold or busy (a small fraction of the work, identical at fit zoom), the DC
-            // scans of a large progressive JPEG, or the embedded JPEG preview of a camera RAW file.
-            const bool j2kPreview = isJ2k && (cpuRoute || nvj2k::GetState() != nvj2k::State::Ready);
+            // scans of a large progressive JPEG, or the embedded JPEG preview of a camera RAW file. Not for an
+            // HTJ2K the iGPU's hybrid takes: that has all of it about as soon (67 MP in 30 ms on a UHD Graphics).
+            const bool j2kPreview = isJ2k && (cpuRoute || nvj2k::GetState() != nvj2k::State::Ready) &&
+                                    !(!cpuRoute && igpu_ && Jpeg2000ForIgpu(data.data(), data.size()));
             const bool rawPreview = IsRawData(data.data(), data.size(), name);
             // Config > Develop RAW off: the camera's own embedded picture is the image (no development, neighbours too).
             // A RAW without a usable one (none, or a small icon) is developed as before.

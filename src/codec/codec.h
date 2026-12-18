@@ -32,9 +32,9 @@ struct DecodeOptions {
     // Camera RAW developed on the GPU (a Bayer or X-Trans sensor's): its colour and tone fitted to the camera's own
     // picture (the embedded JPEG; codec/rawcolor.h) in place of LibRaw's neutral develop.
     bool cameraColor = true;
-    // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps, AVIF's AV1: codec/igpu.h, codec/jxlgpu.h,
-    // codec/avifgpu.h); off (Config > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone, AVIF to
-    // libavif + dav1d.
+    // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps, AVIF's AV1, HTJ2K's wavelet: codec/igpu.h,
+    // codec/jxlgpu.h, codec/avifgpu.h, codec/j2kgpu.h); off (Config > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL
+    // to libjxl alone, AVIF to libavif + dav1d, HTJ2K to nvJPEG2000 or OpenJPH alone.
     bool igpu = true;
     CpuGpu jxlPath = CpuGpu::Auto;  // JPEG XL: libjxl with the iGPU's last steps (when up) vs libjxl alone (ForceCpu)
     CpuGpu avifPath = CpuGpu::Auto;  // AVIF: the iGPU's AV1 decoder (when up; ForceIgpu: only it) vs libavif + dav1d (ForceCpu)
@@ -83,6 +83,9 @@ bool IsGpuDecodeName(const std::wstring& name);
 // ---- per-format decoders (codec/*.cpp). Return false + err on failure.
 bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
 bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Image& out, std::string& err);
+// An HTJ2K file the integrated GPU's hybrid would take now (codec/j2kgpu.h: its engine up, the headers within what it
+// decodes): whole as soon as a reduced-resolution preview would be.
+bool Jpeg2000ForIgpu(const uint8_t* data, size_t size);
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
 // How many strips a JPEG without restart markers is decoded in is learned from its decodes, for each power state
 // (on battery or not, and the Windows power mode), when this is called (codec/jpegtune.cpp); otherwise a fixed rule

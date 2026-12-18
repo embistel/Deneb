@@ -6,7 +6,7 @@
 
 | 포맷 | 확장자 | 디코더 |
 |---|---|---|
-| HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000(GPU) / OpenJPH(CPU, 타일 병렬) |
+| HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000(GPU) / OpenJPH(CPU, 타일 병렬). 성분 1개나 3개인 2 MP 이상 무손실 파일은 OpenJPH가 모든 스레드로 블록을 풀고 내장 GPU(Intel, 통합 메모리)가 역 웨이블릿을 하는 경로도 있음(OpenJPH와 같은 픽셀) |
 | JPEG 2000 | `.jp2` `.j2k` `.jpc` `.jpx` `.jpf` | nvJPEG2000 / OpenJPEG |
 | JPEG XL | `.jxl` | libjxl (Deneb 빌드는 내장 GPU가 마지막 단계를 맡도록 패치한 것). 8~134 MP의 8-bit 컬러 정지 이미지는 내장 GPU(Intel, 통합 메모리)와 디코딩을 나눔: 재압축한 JPEG는 IDCT·색 변환을 맡아 원본 JPEG를 libjpeg-turbo로 푼 것과 같은 픽셀, sRGB 손실 이미지는 XYB → sRGB 변환을 맡아 libjxl과 거의 모두 1단계 이내(채도 높은 색의 어두운 채널은 드물게 5단계) |
 | AVIF | `.avif` `.avifs` | libavif + dav1d(색 변환은 띠로 나눠 동시에, libavif와 같은 픽셀). 알파와 필름 그레인이 없는 2 MP 이상, 한 변 16384 px 이하의 8-bit 4:2:0 정지 이미지는 내장 GPU의 하드웨어 AV1 디코더(Windows의 AV1 Video Extension)로도 풀며 픽셀은 같음 |

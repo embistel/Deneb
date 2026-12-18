@@ -1,6 +1,8 @@
 // JPEG 2000 family: JPH (HTJ2K file, 15444-15), JP2/JPX boxes, raw J2K/J2C/JHC codestreams.
-// Routing: nvJPEG2000 on the GPU when ready; OpenJPH for HT codestreams on the CPU; OpenJPEG otherwise.
+// Routing: nvJPEG2000 on the GPU when ready; else for a lossless HT codestream the integrated GPU with OpenJPH
+// (codec/j2kgpu.h) when it is up; OpenJPH for HT codestreams on the CPU; OpenJPEG otherwise.
 #include "codec/codec.h"
+#include "codec/j2kgpu.h"
 #include "codec/nvj2k.h"
 
 #include <openjph/ojph_codestream.h>
@@ -220,16 +222,32 @@ struct TileStream {
 // OpenJPH input over a TileStream's segments.
 class SegmentInfile final : public ojph::infile_base {
 public:
-    SegmentInfile(const TileStream& t, const uint8_t* base)
+    // base, baseSize: the whole codestream the segments not owned are in.
+    SegmentInfile(const TileStream& t, const uint8_t* base, size_t baseSize) : base_(base), baseSize_(baseSize)
     {
         size_t at = 0;
         for (const auto& sg : t.segs) {
             ptr_.push_back(sg.owned ? t.owned.data() + sg.off : base + sg.off);
+            owned_.push_back(sg.owned);
             len_.push_back(sg.n);
             start_.push_back(at);
             at += sg.n;
         }
         total_ = at;
+    }
+    // A code block's bytes where they are (ports/openjph: OpenJPH then copies none), when they lie in one segment of the
+    // codestream's own bytes, with the bytes OpenJPH's block decoder reads around them inside the codestream too.
+    const ojph::ui8* deneb_direct(size_t size, size_t before, size_t after) override
+    {
+        if (pos_ >= total_) return nullptr;
+        const size_t i = size_t(std::upper_bound(start_.begin(), start_.end(), pos_) - start_.begin()) - 1;
+        const size_t in = pos_ - start_[i];
+        if (owned_[i] || len_[i] - in < size) return nullptr;
+        const uint8_t* p = ptr_[i] + in;
+        const size_t at = size_t(p - base_);
+        if (at < before || baseSize_ - at < size + after) return nullptr;
+        pos_ += size;
+        return p;
     }
     size_t read(void* dst, size_t size) override
     {
@@ -256,7 +274,10 @@ public:
     bool eof() override { return pos_ >= total_; }
 
 private:
+    const uint8_t* base_;
+    size_t baseSize_;
     std::vector<const uint8_t*> ptr_;
+    std::vector<char> owned_;
     std::vector<size_t> len_, start_;
     size_t total_ = 0, pos_ = 0;
 };
@@ -355,7 +376,7 @@ bool DecodeOpenJph(const J2kInfo& info, Image& out, std::string& err, const std:
         ParallelFor(tiles.size(), [&](size_t t) {
             if (failed) return;
             std::string e;
-            SegmentInfile in(tiles[t], info.cs);
+            SegmentInfile in(tiles[t], info.cs, info.csSize);
             if (!OjphDecodeInto(in, out, tiles[t].x0, tiles[t].y0, cancel, e)) {
                 std::lock_guard lk(em);
                 if (firstErr.empty()) firstErr = e;
@@ -508,6 +529,22 @@ bool CpuDecode(const uint8_t* data, size_t size, const J2kInfo& info, Image& out
     return false;
 }
 
+// From the headers alone: an HT codestream the integrated GPU's hybrid may take (codec/j2kgpu.h; it checks the rest
+// once OpenJPH has read the codestream).
+bool IgpuCandidate(const J2kInfo& info)
+{
+    if (!info.ht || info.palette || !info.reversible || info.levels < 1 || (info.nc != 1 && info.nc != 3)) return false;
+    uint32_t prec = 0;
+    for (uint32_t c = 0; c < info.nc; ++c) {
+        if (info.sgnd[c] || info.prec[c] > 16 || info.dx[c] != 1 || info.dy[c] != 1) return false;
+        prec = std::max(prec, info.prec[c]);
+    }
+    const uint64_t px = uint64_t(info.width) * info.height;
+    const uint64_t rowBytes = (uint64_t(info.width) * (info.nc == 3 ? 4 : 1) * (prec > 8 ? 2 : 1) + 3) & ~uint64_t(3);
+    return px >= j2kgpu::kMinPixels && uint64_t(info.tilesX) * info.tilesY <= j2kgpu::kMaxTiles &&
+           rowBytes * info.height <= j2kgpu::kMaxBytes;
+}
+
 std::string Describe(const J2kInfo& info)
 {
     std::string s = info.reversible ? "lossless" : "lossy";
@@ -569,15 +606,62 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
         nvj2k::WaitReady(30000);
         return finish(nvj2k::Decode(data, size, out, err));
     }
+    // The integrated GPU's hybrid (OpenJPH's block decoding on the CPU's threads, the wavelet on the iGPU): the same
+    // pixels as OpenJPH's. 1 decoded, -1 cancelled, 0 not (iwhy: why).
+    const bool igpu = opt.igpu && opt.j2kPath != CpuGpu::ForceCpu && opt.j2kPath != CpuGpu::ForceGpu && IgpuCandidate(info);
+    std::string iwhy;
+    auto viaIgpu = [&](int waitMs) {
+        std::string w;
+        switch (j2kgpu::Decode(info.cs, info.csSize, out, waitMs, opt.cancel, w)) {
+        case j2kgpu::Result::Done: return 1;
+        case j2kgpu::Result::Cancelled: return -1;
+        case j2kgpu::Result::Declined:
+            Log("HTJ2K: not for the iGPU (%s)", w.c_str());
+            iwhy = "the iGPU did not take it: " + w;
+            return 0;
+        case j2kgpu::Result::Failed:
+            Log("HTJ2K: the iGPU's part failed (%s), decoding with OpenJPH alone", w.c_str());
+            iwhy = "the iGPU's part failed: " + w;
+            return 0;
+        }
+        return 0;
+    };
+    auto cpuAfterIgpu = [&](const std::string& nvWhy) {
+        const bool ok = CpuDecode(data, size, info, out, err, opt.cancel);
+        if (ok) {
+            const std::string w = nvWhy.empty() ? iwhy : iwhy.empty() ? nvWhy : nvWhy + "; " + iwhy;
+            if (!w.empty()) out.decoderWhy = w;
+        }
+        return finish(ok);
+    };
+    if (opt.j2kPath == CpuGpu::ForceIgpu && igpu) {
+        j2kgpu::StartInit();
+        j2kgpu::WaitReady(30000);
+        const int r = viaIgpu(-1);
+        if (r != 0) return r > 0 && finish(true);
+        return cpuAfterIgpu({});
+    }
+    // The image on screen as the iGPU's engine starts (25-70 ms, after Deneb's first frame): waited for, not sent to a
+    // CPU decode up to ten times as long.
+    if (igpu && opt.gpuWait && j2kgpu::GetState() == j2kgpu::State::Starting) j2kgpu::WaitReady(300);
+    const bool igpuUp = igpu && j2kgpu::GetState() == j2kgpu::State::Ready;
     // Why the CPU decodes an image the GPU could (the info panel says it): set before CpuDecode, which keeps it.
     std::string why;
     if (gpuEligible) {
         nvj2k::State st = nvj2k::GetState();
+        if (st != nvj2k::State::Ready && igpuUp) {  // (the image on screen waits a moment for a neighbour's decode)
+            const int r = viaIgpu(opt.gpuWait ? 100 : 0);
+            if (r != 0) return r > 0 && finish(true);
+        }
         if (st == nvj2k::State::Ready) {
             std::string gerr;
             if (nvj2k::Decode(data, size, out, gerr)) return finish(true);
             Log("GPU decode failed (%s), using CPU", gerr.c_str());
             why = "the GPU decoder failed: " + gerr;
+            if (igpuUp) {
+                const int r = viaIgpu(opt.gpuWait ? 100 : 0);
+                if (r != 0) return r > 0 && finish(true);
+            }
         } else if (st == nvj2k::State::Initializing && uint64_t(info.width) * info.height >= (uint64_t(2) << 20)) {
             // GPU still warming up: race the CPU decoder against GPU init + decode, take whichever finishes
             // first. (The decoder never starts CUDA itself; the app does that after its first frame.)
@@ -622,10 +706,11 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
         } else if (st == nvj2k::State::Unavailable) {
             why = "the GPU decoder is not available: " + nvj2k::StatusText();
         }
+    } else if (igpuUp) {
+        const int r = viaIgpu(opt.gpuWait ? 100 : 0);
+        if (r != 0) return r > 0 && finish(true);
     }
-    const bool ok = CpuDecode(data, size, info, out, err, opt.cancel);
-    if (ok && !why.empty()) out.decoderWhy = why;
-    return finish(ok);
+    return cpuAfterIgpu(why);
 }
 
 
@@ -643,6 +728,14 @@ bool ParseJ2k(const uint8_t* data, size_t size, J2kInfo& info, std::string& err)
 }
 
 uint32_t CeilDiv(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
+}
+
+bool Jpeg2000ForIgpu(const uint8_t* data, size_t size)
+{
+    if (j2kgpu::GetState() != j2kgpu::State::Ready) return false;
+    J2kInfo info;
+    std::string err;
+    return ParseJ2k(data, size, info, err) && IgpuCandidate(info);
 }
 
 bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Image& out, std::string& err)
@@ -671,7 +764,7 @@ bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Im
             ParallelFor(tiles.size(), [&](size_t t) {
                 std::string e;
                 const uint32_t ox = CeilDiv(tiles[t].ax0, f) - CeilDiv(info.xo, f), oy = CeilDiv(tiles[t].ay0, f) - CeilDiv(info.yo, f);
-                SegmentInfile in(tiles[t], info.cs);
+                SegmentInfile in(tiles[t], info.cs, info.csSize);
                 if (!failed && !OjphDecodeInto(in, out, ox, oy, nullptr, e, k)) failed = true;
             });
             ok = !failed;

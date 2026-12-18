@@ -190,6 +190,25 @@ add_custom_command(
     COMMENT "Compiling the JPEG XL iGPU compute shaders"
     VERBATIM)
 
+# HTJ2K's wavelet and colour transform on the iGPU (codec/j2kgpu.cpp): a level below the last for each band and LL
+# sample size, the last level for 1 or 3 components and each band sample size.
+set(J2KGPU_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/j2k_idwt_cs.hlsl")
+set(J2KGPU_SHADER_HEADERS "${SHADER_OUT}/j2k_level44_cs.h" "${SHADER_OUT}/j2k_level24_cs.h" "${SHADER_OUT}/j2k_level22_cs.h"
+    "${SHADER_OUT}/j2k_top144_cs.h" "${SHADER_OUT}/j2k_top124_cs.h" "${SHADER_OUT}/j2k_top344_cs.h" "${SHADER_OUT}/j2k_top324_cs.h")
+add_custom_command(
+    OUTPUT ${J2KGPU_SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSLevel /D BANDB=4 /D LLB=4 /Vn g_CSJ2kLevel44 /Fh "${SHADER_OUT}/j2k_level44_cs.h" "${J2KGPU_SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSLevel /D BANDB=2 /D LLB=4 /Vn g_CSJ2kLevel24 /Fh "${SHADER_OUT}/j2k_level24_cs.h" "${J2KGPU_SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSLevel /D BANDB=2 /D LLB=2 /Vn g_CSJ2kLevel22 /Fh "${SHADER_OUT}/j2k_level22_cs.h" "${J2KGPU_SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSTop /D J2K_TOP /D NC=1 /D BANDB=4 /D LLB=4 /Vn g_CSJ2kTop144 /Fh "${SHADER_OUT}/j2k_top144_cs.h" "${J2KGPU_SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSTop /D J2K_TOP /D NC=1 /D BANDB=2 /D LLB=4 /Vn g_CSJ2kTop124 /Fh "${SHADER_OUT}/j2k_top124_cs.h" "${J2KGPU_SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSTop /D J2K_TOP /D NC=3 /D BANDB=4 /D LLB=4 /Vn g_CSJ2kTop344 /Fh "${SHADER_OUT}/j2k_top344_cs.h" "${J2KGPU_SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSTop /D J2K_TOP /D NC=3 /D BANDB=2 /D LLB=4 /Vn g_CSJ2kTop324 /Fh "${SHADER_OUT}/j2k_top324_cs.h" "${J2KGPU_SHADER_SRC}"
+    DEPENDS "${J2KGPU_SHADER_SRC}"
+    COMMENT "Compiling the HTJ2K iGPU compute shaders"
+    VERBATIM)
+
 # ---------------------------------------------------------------- core (codecs, shared by the viewer and the CLI)
 add_library(deneb_core STATIC
     src/util.cpp
@@ -217,6 +236,8 @@ add_library(deneb_core STATIC
     src/codec/jxl.cpp
     src/codec/jxlgpu.cpp
     ${JXLGPU_SHADER_HEADERS}
+    src/codec/j2kgpu.cpp
+    ${J2KGPU_SHADER_HEADERS}
     src/codec/avif.cpp
     src/codec/avifgpu.cpp
     ${NV12_SHADER_HEADERS}

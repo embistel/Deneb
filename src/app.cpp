@@ -6,6 +6,7 @@
 #include "codec/codec.h"
 #include "codec/gpuload.h"
 #include "codec/igpu.h"
+#include "codec/j2kgpu.h"
 #include "codec/jxlgpu.h"
 #include "codec/avifgpu.h"
 #include "codec/nvj2k.h"
@@ -418,9 +419,11 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         igpu::StartInit(path);
         jxlgpu::StartInit();
         avifgpu::StartInit();
+        j2kgpu::StartInit();
         igpu::WaitReady(30000);
         jxlgpu::WaitReady(30000);
         avifgpu::WaitReady(30000);
+        j2kgpu::WaitReady(30000);
     }
     // 1) Start decoding before anything else exists. (An X-Trans file's GPU develop waits for the window's device.)
     HoldXTransGpu();
@@ -723,8 +726,8 @@ void App::SizeSurface(int w, int h)
 }
 
 // CUDA (nvJPEG2000, and nvJPEG on it) started for a folder with files a GPU decoder takes: JPEG 2000 or JPEG; the
-// integrated GPU's JPEG engine for one with JPEG files, its JPEG XL compute for one with JPEG XL files (Config >
-// Integrated GPU on).
+// integrated GPU's JPEG engine for one with JPEG files, its JPEG XL compute for one with JPEG XL files, its HTJ2K
+// wavelet for one with JPEG 2000 or DICOM files (whose frames may be HTJ2K) (Config > Integrated GPU on).
 void App::WarmUpGpuDecode()
 {
     if (!settings_.gpuDecode) return;  // GPU decode off: CUDA never starts (no context, no GPU memory)
@@ -738,6 +741,10 @@ void App::WarmUpGpuDecode()
     if (gpu) nvj2k::StartInit();
     if (!settings_.igpu) return;
     if (jpeg) igpu::StartInit(!currentPath_.empty() && !IsJpeg2000Name(currentPath_) ? currentPath_ : std::wstring());
+    auto j2kName = [](const std::wstring& f) { return IsJpeg2000Name(f) || IsDicomName(f); };
+    bool j2k = (!currentPath_.empty() && j2kName(currentPath_)) || (image_ && image_->format.rfind("DICOM", 0) == 0);  // (a DICOM file often has no extension)
+    for (size_t i = 0; i < files_.size() && !j2k; ++i) j2k = j2kName(files_[i]);
+    if (j2k) j2kgpu::StartInit();
     bool jxl = !currentPath_.empty() && IsJxlName(currentPath_);
     for (size_t i = 0; i < files_.size() && !jxl; ++i) jxl = IsJxlName(files_[i]);
     if (jxl) jxlgpu::StartInit();
@@ -958,7 +965,9 @@ void App::OpenPath(const std::wstring& path)
     if (swapReady_ && settings_.gpuDecode && IsGpuDecodeName(p)) {
         nvj2k::StartInit();
         if (!IsJpeg2000Name(p) && settings_.igpu) igpu::StartInit(p);
+        if (IsJpeg2000Name(p) && settings_.igpu) j2kgpu::StartInit();
     }
+    if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsDicomName(p)) j2kgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsJxlName(p)) jxlgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsAvifName(p)) avifgpu::StartInit();
     StopAnimation();
@@ -7799,6 +7808,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             } else {
                 debug += gpu + W(j2k ? nvj2k::StatusText() : nvjpg::StatusText()) + L"\n";
                 if (!j2k) debug += L"JPEG iGPU " + (settings_.igpu ? W(igpu::StatusText()) : std::wstring(L"off (Config > Integrated GPU)")) + L"\n";
+                else debug += L"J2K iGPU  " + (settings_.igpu ? W(j2kgpu::StatusText()) : std::wstring(L"off (Config > Integrated GPU)")) + L"\n";
                 if (const std::string l = gpuload::StatusText(); !l.empty()) debug += load + W(l) + L"\n";
             }
         } else if (!currentPath_.empty() && IsJxlName(ShownFile())) {  // JPEG XL's last steps on the integrated GPU

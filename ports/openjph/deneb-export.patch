@@ -1,0 +1,516 @@
+diff --git a/src/core/codestream/ojph_bitbuffer_read.h b/src/core/codestream/ojph_bitbuffer_read.h
+index cacdfa9..3924998 100644
+--- a/src/core/codestream/ojph_bitbuffer_read.h
++++ b/src/core/codestream/ojph_bitbuffer_read.h
+@@ -136,6 +136,20 @@ namespace ojph {
+                        mem_elastic_allocator *elastic)
+     {
+       assert(bbp->avail_bits == 0 && bbp->unstuff == false);
++      // Deneb: in place when the file is in memory (the block decoders only read it)
++      if (num_bytes <= bbp->bytes_left)
++      {
++        const ui8* d = bbp->file->deneb_direct(num_bytes,
++          coded_cb_header::prefix_buf_size, coded_cb_header::suffix_buf_size);
++        if (d != NULL)
++        {
++          elastic->get_buffer(0, cur_coded_list);
++          cur_coded_list->buf = const_cast<ui8*>(d) - coded_cb_header::prefix_buf_size;
++          cur_coded_list->buf_size = cur_coded_list->avail_size = 0;
++          bbp->bytes_left -= num_bytes;
++          return true;
++        }
++      }
+       elastic->get_buffer(num_bytes + coded_cb_header::prefix_buf_size
+         + coded_cb_header::suffix_buf_size, cur_coded_list);
+       ui32 bytes = ojph_min(num_bytes, bbp->bytes_left);
+diff --git a/src/core/codestream/ojph_codestream_local.h b/src/core/codestream/ojph_codestream_local.h
+index 8166d59..4e056c5 100644
+--- a/src/core/codestream/ojph_codestream_local.h
++++ b/src/core/codestream/ojph_codestream_local.h
+@@ -63,6 +63,7 @@ namespace ojph {
+     //////////////////////////////////////////////////////////////////////////
+     class codestream
+     {
++      friend struct deneb_access;
+       friend ::ojph::codestream;
+ 
+     public:
+diff --git a/src/core/codestream/ojph_deneb.cpp b/src/core/codestream/ojph_deneb.cpp
+new file mode 100644
+index 0000000..1659ea0
+--- /dev/null
++++ b/src/core/codestream/ojph_deneb.cpp
+@@ -0,0 +1,264 @@
++//***************************************************************************/
++// Deneb's addition to OpenJPH (BSD-2-Clause, as OpenJPH): see ojph_deneb.h.
++//***************************************************************************/
++
++#include <cstring>
++
++#include "ojph_deneb.h"
++#include "ojph_mem.h"
++#include "ojph_params.h"
++#include "ojph_codestream.h"
++#include "ojph_codestream_local.h"
++#include "ojph_resolution.h"
++#include "ojph_tile_comp.h"
++#include "ojph_tile.h"
++#include "ojph_subband.h"
++#include "ojph_precinct.h"
++#include "ojph_codeblock.h"
++#include "ojph_codeblock_fun.h"
++#include "ojph_params_local.h"
++#include "../transform/ojph_transform.h"
++#if defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_I386)
++#include <emmintrin.h>
++#endif
++
++namespace ojph {
++  namespace local {
++
++    struct deneb_access
++    {
++      static bool describe(ojph::codestream& pub, deneb::layout& out, std::string& why)
++      {
++        codestream* cs = pub.state;
++        out = deneb::layout{};
++        if (cs->skipped_res_for_read || cs->skipped_res_for_recon) { why = "a resolution skipped"; return false; }
++        const ui32 num_tiles = (ui32)cs->num_tiles.area();
++        for (ui32 t = 0; t < num_tiles; ++t)
++        {
++          tile& tl = cs->tiles[t];
++          deneb::tile dt;
++          dt.x0 = tl.tile_rect.org.x; dt.y0 = tl.tile_rect.org.y;
++          dt.w = tl.tile_rect.siz.w; dt.h = tl.tile_rect.siz.h;
++          dt.colour_transform = tl.employ_color_transform && tl.num_comps >= 3;
++          dt.first_comp = (ui32)out.comps.size();
++          dt.num_comps = tl.num_comps;
++          for (ui32 c = 0; c < tl.num_comps; ++c)
++          {
++            tile_comp& tc = tl.comps[c];
++            deneb::comp dc;
++            dc.tile = t; dc.index = c;
++            dc.x0 = tc.comp_rect.org.x; dc.y0 = tc.comp_rect.org.y;
++            dc.w = tc.comp_rect.siz.w; dc.h = tc.comp_rect.siz.h;
++            dc.decomps = tc.num_decomps;
++            dc.bit_depth = tl.num_bits[c];
++            dc.is_signed = tl.is_signed[c];
++            dc.reversible = tl.reversible[c];
++            dc.nlt_type3 = tl.nlt_type3[c] ==
++              param_nlt::nonlinearity::OJPH_NLT_BINARY_COMPLEMENT_NLT;
++            dc.downsampled = tc.comp_downsamp.x != 1 || tc.comp_downsamp.y != 1;
++            const param_cod* cdp = cs->get_coc(c);
++            dc.stripe_causal = cdp->get_block_vertical_causality();
++            const param_qcd* qcd = cs->access_qcd()->get_qcc(c);
++            const bool wide = qcd->propose_precision(cdp) > 32;
++            dc.levels.resize(tc.num_decomps + 1);
++            // tile_comp::res is the highest resolution; child_res walks down to 0
++            for (resolution* r = tc.res; r != NULL; r = r->child_res)
++            {
++              if (r->res_num > tc.num_decomps) { why = "bad resolution number"; return false; }
++              deneb::level& dl = dc.levels[r->res_num];
++              dl.x0 = r->res_rect.org.x; dl.y0 = r->res_rect.org.y;
++              dl.w = r->res_rect.siz.w; dl.h = r->res_rect.siz.h;
++              dl.horz = (r->transform_flags & resolution::HORZ_TRX) != 0;
++              dl.vert = (r->transform_flags & resolution::VERT_TRX) != 0;
++              if (r->res_num == tc.num_decomps && r->atk != NULL)
++              {
++                const param_atk* atk = r->atk;
++                dc.K = atk->get_K();
++                for (ui32 s = 0; s < atk->get_num_steps(); ++s)
++                {
++                  const lifting_step* ls = atk->get_step(s);
++                  deneb::lifting st;
++                  if (atk->is_reversible()) {
++                    st.a = ls->rev.Aatk; st.b = ls->rev.Batk; st.e = ls->rev.Eatk;
++                  }
++                  else
++                    st.fa = ls->irv.Aatk;
++                  dc.steps.push_back(st);
++                }
++              }
++              const ui32 first = r->res_num == 0 ? 0 : 1, last = r->res_num == 0 ? 0 : 3;
++              for (ui32 b = first; b <= last; ++b)
++              {
++                subband& sb = r->bands[b];
++                if (sb.empty) continue;
++                deneb::band db;
++                db.x0 = sb.band_rect.org.x; db.y0 = sb.band_rect.org.y;
++                db.w = sb.band_rect.siz.w; db.h = sb.band_rect.siz.h;
++                db.orient = b;
++                db.comp = (ui32)out.comps.size();
++                db.K_max = sb.K_max;
++                db.delta = sb.delta;
++                db.reversible = sb.reversible;
++                db.wide = wide;
++                db.first_block = (ui32)out.blocks.size();
++                db.num_blocks = (ui32)sb.num_blocks.area();
++                const ui32 bi = (ui32)out.bands.size();
++                dl.band[b] = bi;
++                // as subband::pull_line places them
++                const ui32 tbx0 = sb.band_rect.org.x, tby0 = sb.band_rect.org.y;
++                const ui32 tbx1 = tbx0 + sb.band_rect.siz.w, tby1 = tby0 + sb.band_rect.siz.h;
++                const ui32 nw = 1u << sb.xcb_prime, nh = 1u << sb.ycb_prime;
++                const ui32 xlb = (tbx0 >> sb.xcb_prime) << sb.xcb_prime;
++                const ui32 ylb = (tby0 >> sb.ycb_prime) << sb.ycb_prime;
++                for (ui32 j = 0; j < sb.num_blocks.h; ++j)
++                {
++                  const ui32 cby0 = ojph_max(tby0, ylb + j * nh);
++                  const ui32 cby1 = ojph_min(tby1, ylb + (j + 1) * nh);
++                  for (ui32 i = 0; i < sb.num_blocks.w; ++i)
++                  {
++                    const ui32 cbx0 = ojph_max(tbx0, xlb + i * nw);
++                    const ui32 cbx1 = ojph_min(tbx1, xlb + (i + 1) * nw);
++                    const coded_cb_header& cb = sb.coded_cbs[i + j * sb.num_blocks.w];
++                    deneb::block blk;
++                    if (cb.pass_length[0] > 0 && cb.num_passes > 0 && cb.next_coded != NULL)
++                      blk.data = cb.next_coded->buf + coded_cb_header::prefix_buf_size;
++                    blk.pass_length[0] = cb.pass_length[0];
++                    blk.pass_length[1] = cb.pass_length[1];
++                    blk.num_passes = cb.num_passes;
++                    blk.missing_msbs = cb.missing_msbs;
++                    blk.x = cbx0 - tbx0; blk.y = cby0 - tby0;
++                    blk.w = cbx1 - cbx0; blk.h = cby1 - cby0;
++                    blk.band = bi;
++                    out.blocks.push_back(blk);
++                  }
++                }
++                out.bands.push_back(db);
++              }
++            }
++            out.comps.push_back(std::move(dc));
++          }
++          out.tiles.push_back(dt);
++        }
++        return true;
++      }
++    };
++
++    // The block functions OpenJPH picks for this CPU, one set for each kind of band.
++    static const codeblock_fun& block_functions(bool reversible)
++    {
++      static const codeblock_fun rev = [] { codeblock_fun f; f.init(true); return f; }();
++      static const codeblock_fun irv = [] { codeblock_fun f; f.init(false); return f; }();
++      return reversible ? rev : irv;
++    }
++  }
++
++  namespace deneb {
++
++    bool describe(codestream& cs, layout& out, std::string& why)
++    {
++      return local::deneb_access::describe(cs, out, why);
++    }
++
++    // A block's samples as its own codeblock holds them: rows a stride apart, the width rounded up as codeblock
++    // rounds it (to byte_alignment). A code block is 4096 samples at most, 1024 wide or high at most, so 4 x 1024
++    // takes the most: 16 x 1024 with its rows rounded up.
++    static ui32 stride_of(ui32 w)
++    {
++      const ui32 f = byte_alignment / sizeof(ui32) - 1;
++      return (w + f) & ~f;
++    }
++    size_t scratch_elements() { return 1024 * stride_of(4); }
++
++    bool decode(const layout& l, const block& b, void* dst, size_t pitch, ui32* scratch)
++    {
++      const band& bd = l.bands[b.band];
++      const size_t es = 4;  // si32 or float
++      if (bd.wide) return false;  // (64-bit samples: not decoded here)
++      if (b.data == nullptr)
++      {
++        for (ui32 y = 0; y < b.h; ++y)
++          memset((ui8*)dst + y * pitch * es, 0, b.w * es);
++        return true;
++      }
++      const ui32 stride = stride_of(b.w);
++      if (b.w > 1024 || (size_t)stride * b.h > scratch_elements()) return false;
++      const local::codeblock_fun& f = local::block_functions(bd.reversible);
++      // (OpenJPH's decoder reads a coded block through to suffix_buf_size bytes past its end: the precinct
++      // parser leaves them there.)
++      const bool ok = f.decode_cb32(const_cast<ui8*>(b.data), scratch, b.missing_msbs, b.num_passes,
++        b.pass_length[0], b.pass_length[1], b.w, b.h, stride, l.comps[bd.comp].stripe_causal);
++      if (!ok)
++      {
++        for (ui32 y = 0; y < b.h; ++y)
++          memset((ui8*)dst + y * pitch * es, 0, b.w * es);
++        return false;
++      }
++      // OpenJPH's tx_from_cb32 writes whole groups of SIMD width: through a row of its own, then the block's width
++      alignas(64) ui32 row[1024 + 16];
++      for (ui32 y = 0; y < b.h; ++y)
++      {
++        f.tx_from_cb32(scratch + (size_t)y * stride, row, bd.K_max, bd.delta, b.w);
++        memcpy((ui8*)dst + y * pitch * es, row, b.w * es);
++      }
++      return true;
++    }
++
++    bool decode16(const layout& l, const block& b, si16* dst, size_t pitch, ui32* scratch)
++    {
++      const band& bd = l.bands[b.band];
++      if (bd.wide || !bd.reversible || bd.K_max > 15) return false;
++      if (b.data == nullptr)
++      {
++        for (ui32 y = 0; y < b.h; ++y)
++          memset(dst + y * pitch, 0, b.w * sizeof(si16));
++        return true;
++      }
++      const ui32 stride = stride_of(b.w);
++      if (b.w > 1024 || (size_t)stride * b.h > scratch_elements()) return false;
++      const local::codeblock_fun& f = local::block_functions(true);
++      const bool ok = f.decode_cb32(const_cast<ui8*>(b.data), scratch, b.missing_msbs, b.num_passes,
++        b.pass_length[0], b.pass_length[1], b.w, b.h, stride, l.comps[bd.comp].stripe_causal);
++      if (!ok)
++      {
++        for (ui32 y = 0; y < b.h; ++y)
++          memset(dst + y * pitch, 0, b.w * sizeof(si16));
++        return false;
++      }
++      // sign and magnitude to two's complement, as tx_from_cb32 (reversible) does, 8 at a time (a row of scratch
++      // is whole groups of 16: stride), a row at a time through row[] into dst
++#if !defined(OJPH_ARCH_X86_64) && !defined(OJPH_ARCH_I386)
++      for (ui32 y = 0; y < b.h; ++y)
++      {
++        const ui32* sp = scratch + (size_t)y * stride;
++        si16* dp = dst + y * pitch;
++        for (ui32 x = 0; x < b.w; ++x)
++        {
++          const si32 m = (si32)((sp[x] & 0x7FFFFFFFu) >> (31 - bd.K_max));
++          dp[x] = (si16)((sp[x] & 0x80000000u) ? -m : m);
++        }
++      }
++#else
++      const __m128i mask = _mm_set1_epi32(0x7FFFFFFF);
++      const __m128i sh = _mm_cvtsi32_si128((int)(31 - bd.K_max));
++      alignas(64) si16 row[1024 + 16];
++      for (ui32 y = 0; y < b.h; ++y)
++      {
++        const ui32* sp = scratch + (size_t)y * stride;
++        for (ui32 x = 0; x < b.w; x += 8)
++        {
++          const __m128i v0 = _mm_load_si128((const __m128i*)(sp + x));
++          const __m128i v1 = _mm_load_si128((const __m128i*)(sp + x + 4));
++          const __m128i s0 = _mm_srai_epi32(v0, 31), s1 = _mm_srai_epi32(v1, 31);
++          __m128i m0 = _mm_srl_epi32(_mm_and_si128(v0, mask), sh);
++          __m128i m1 = _mm_srl_epi32(_mm_and_si128(v1, mask), sh);
++          m0 = _mm_sub_epi32(_mm_xor_si128(m0, s0), s0);
++          m1 = _mm_sub_epi32(_mm_xor_si128(m1, s1), s1);
++          _mm_store_si128((__m128i*)(row + x), _mm_packs_epi32(m0, m1));
++        }
++        memcpy(dst + y * pitch, row, b.w * sizeof(si16));
++      }
++#endif
++      return true;
++    }
++  }
++}
+diff --git a/src/core/codestream/ojph_resolution.h b/src/core/codestream/ojph_resolution.h
+index 6156455..66999a2 100644
+--- a/src/core/codestream/ojph_resolution.h
++++ b/src/core/codestream/ojph_resolution.h
+@@ -60,6 +60,7 @@ namespace ojph {
+     //////////////////////////////////////////////////////////////////////////
+     class resolution
+     {
++      friend struct deneb_access;
+     public:
+       enum : ui32 {
+         HORZ_TRX = 0x01,   // horizontal transform
+diff --git a/src/core/codestream/ojph_subband.h b/src/core/codestream/ojph_subband.h
+index e1c291a..83bfc8f 100644
+--- a/src/core/codestream/ojph_subband.h
++++ b/src/core/codestream/ojph_subband.h
+@@ -61,6 +61,7 @@ namespace ojph {
+   //////////////////////////////////////////////////////////////////////////
+     class subband
+     {
++      friend struct deneb_access;
+       friend struct precinct;
+     public:
+       subband() { 
+diff --git a/src/core/codestream/ojph_tile.h b/src/core/codestream/ojph_tile.h
+index 0314361..e57a1c5 100644
+--- a/src/core/codestream/ojph_tile.h
++++ b/src/core/codestream/ojph_tile.h
+@@ -59,6 +59,7 @@ namespace ojph {
+     //////////////////////////////////////////////////////////////////////////
+     class tile
+     {
++      friend struct deneb_access;
+     public:
+       static void pre_alloc(codestream *codestream, const rect& tile_rect,
+                             const rect& recon_tile_rect, ui32 &num_tileparts);
+diff --git a/src/core/codestream/ojph_tile_comp.h b/src/core/codestream/ojph_tile_comp.h
+index 62b8fba..489a2b6 100644
+--- a/src/core/codestream/ojph_tile_comp.h
++++ b/src/core/codestream/ojph_tile_comp.h
+@@ -61,6 +61,7 @@ namespace ojph {
+     //////////////////////////////////////////////////////////////////////////
+     class tile_comp
+     {
++      friend struct deneb_access;
+     public:
+       static void pre_alloc(codestream *codestream, ui32 comp_num, 
+                             const rect& comp_rect,
+diff --git a/src/core/openjph/ojph_codestream.h b/src/core/openjph/ojph_codestream.h
+index 772415d..d37c1c4 100644
+--- a/src/core/openjph/ojph_codestream.h
++++ b/src/core/openjph/ojph_codestream.h
+@@ -50,6 +50,7 @@ namespace ojph {
+   //local prototyping
+   namespace local {
+     class codestream;
++    struct deneb_access;  // Deneb: ojph_deneb.cpp reads the parsed codestream
+   };
+ 
+   ////////////////////////////////////////////////////////////////////////////
+@@ -379,6 +380,7 @@ namespace ojph {
+     bool is_planar() const;
+ 
+   private:
++    friend struct local::deneb_access;
+     local::codestream* state;
+   };
+ 
+diff --git a/src/core/openjph/ojph_deneb.h b/src/core/openjph/ojph_deneb.h
+new file mode 100644
+index 0000000..67a875d
+--- /dev/null
++++ b/src/core/openjph/ojph_deneb.h
+@@ -0,0 +1,104 @@
++//***************************************************************************/
++// Deneb's addition to OpenJPH (BSD-2-Clause, as OpenJPH).
++//
++// A codestream read with codestream::create() laid out for a decoder of its own: the code blocks to decode, on
++// threads of the caller's, into the subbands they belong to, and what it takes to invert the wavelet and colour
++// transforms elsewhere (on a GPU). Plain data only: none of OpenJPH's internal types.
++//***************************************************************************/
++
++#ifndef OJPH_DENEB_H
++#define OJPH_DENEB_H
++
++#include <string>
++#include <vector>
++
++#include "ojph_arch.h"
++#include "ojph_defs.h"
++
++namespace ojph {
++
++  class codestream;
++
++  namespace deneb {
++
++    // One coded block: its passes (pass_length[0] bytes of cleanup, then pass_length[1] of refinement), where it
++    // goes in its subband (x, y from the subband's top left), and its size.
++    struct block {
++      const ui8* data = nullptr;  // nullptr: no coded passes, all zero
++      ui32 pass_length[2] = {0, 0};
++      ui32 num_passes = 0;
++      ui32 missing_msbs = 0;
++      ui32 x = 0, y = 0, w = 0, h = 0;
++      ui32 band = 0;              // into layout::bands
++    };
++
++    // One subband: LL (orient 0) at resolution 0 only, HL/LH/HH (1, 2, 3) above it.
++    struct band {
++      ui32 x0 = 0, y0 = 0, w = 0, h = 0;  // band_rect, in its own coordinates
++      ui32 orient = 0;
++      ui32 comp = 0;              // into layout::comps
++      ui32 K_max = 0;
++      float delta = 0;            // irreversible: a sample's value per unit (with the 31 - K_max shift folded in)
++      bool reversible = true;
++      bool wide = false;          // needs 64-bit samples
++      ui32 first_block = 0, num_blocks = 0;
++    };
++
++    // One resolution of a tile-component: its rectangle and its subbands (~0u where there is none).
++    struct level {
++      ui32 x0 = 0, y0 = 0, w = 0, h = 0;
++      bool horz = false, vert = false;  // transformed in each direction (both, in a Part 1 codestream)
++      ui32 band[4] = {~0u, ~0u, ~0u, ~0u};
++    };
++
++    struct lifting {  // one lifting step, in synthesis order
++      si32 a = 0, b = 0;  // reversible: a, beta
++      ui32 e = 0;         //             epsilon
++      float fa = 0;       // irreversible: its coefficient
++    };
++
++    struct comp {
++      ui32 tile = 0, index = 0;
++      ui32 x0 = 0, y0 = 0, w = 0, h = 0;  // tile-component rectangle (comp_rect)
++      ui32 decomps = 0;
++      ui32 bit_depth = 0;
++      bool is_signed = false;
++      bool reversible = true;
++      bool nlt_type3 = false;
++      bool stripe_causal = false;
++      bool downsampled = false;
++      std::vector<level> levels;          // 0 (LL only) .. decomps
++      std::vector<lifting> steps;
++      float K = 1.0f;                     // irreversible: the low-pass gain
++    };
++
++    struct tile {
++      ui32 x0 = 0, y0 = 0, w = 0, h = 0;
++      bool colour_transform = false;      // RCT (reversible) or ICT on components 0..2
++      ui32 first_comp = 0, num_comps = 0; // into layout::comps
++    };
++
++    struct layout {
++      std::vector<tile> tiles;
++      std::vector<comp> comps;
++      std::vector<band> bands;
++      std::vector<block> blocks;
++    };
++
++    // The layout of a codestream create() has read. False, with why, for what this does not describe (a
++    // resolution skipped for reading).
++    OJPH_EXPORT bool describe(codestream& cs, layout& out, std::string& why);
++
++    // Decodes one block into dst: w x h, rows pitch elements apart, si32 coefficients when its band is reversible,
++    // floats otherwise, exactly as OpenJPH's own decoding gives them. scratch: 64-byte aligned, at least
++    // scratch_elements() (ui32); one per thread. The block's data is only read (it may be the file's memory, as the
++    // zero-copy mem_infile leaves it). False when the block is corrupt (dst then holds zeros), or 64-bit (wide).
++    OJPH_EXPORT size_t scratch_elements();
++    OJPH_EXPORT bool decode(const layout& l, const block& b, void* dst, size_t pitch, ui32* scratch);
++    // The same as si16, for a reversible band whose K_max is 15 at most (its samples then fit exactly).
++    OJPH_EXPORT bool decode16(const layout& l, const block& b, si16* dst, size_t pitch, ui32* scratch);
++
++  }
++}
++
++#endif // !OJPH_DENEB_H
+diff --git a/src/core/openjph/ojph_file.h b/src/core/openjph/ojph_file.h
+index 72d9931..5f44642 100644
+--- a/src/core/openjph/ojph_file.h
++++ b/src/core/openjph/ojph_file.h
+@@ -281,6 +281,10 @@ namespace ojph {
+     virtual si64 tell() = 0;
+     virtual bool eof() = 0;
+     virtual void close() {}
++    // Deneb: the next size bytes where they are, when before bytes before them and after bytes after them can be
++    // read too (and the position moved past them), for a code block's data not to be copied; else NULL: read() them.
++    virtual const ui8* deneb_direct(size_t size, size_t before, size_t after)
++    { (void)size; (void)before; (void)after; return NULL; }
+   };
+ 
+   ////////////////////////////////////////////////////////////////////////////
+@@ -334,6 +338,15 @@ namespace ojph {
+     si64 tell() override { return cur_ptr - data; }
+     bool eof() override { return cur_ptr >= data + size; }
+     void close() override { data = cur_ptr = NULL; size = 0; }
++    const ui8* deneb_direct(size_t n, size_t before, size_t after) override
++    {
++      if (data == NULL || (size_t)(cur_ptr - data) < before
++          || (size_t)(data + size - cur_ptr) < n + after)
++        return NULL;
++      const ui8* p = cur_ptr;
++      cur_ptr += n;
++      return p;
++    }
+ 
+   private:
+     // swap the contents of two instances

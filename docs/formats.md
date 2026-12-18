@@ -6,7 +6,7 @@
 
 | Format | Extensions | Decoder |
 |---|---|---|
-| HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000 (GPU) / OpenJPH (CPU, tile-parallel) |
+| HTJ2K / JPEG 2000 Part 15 | `.jph` `.jhc` `.j2c` | nvJPEG2000 (GPU) / OpenJPH (CPU, tile-parallel); lossless ones of 1 or 3 components from 2 MP also OpenJPH on every thread with the integrated GPU (Intel, unified memory) inverting the wavelet, with OpenJPH's pixels |
 | JPEG 2000 | `.jp2` `.j2k` `.jpc` `.jpx` `.jpf` | nvJPEG2000 / OpenJPEG |
 | JPEG XL | `.jxl` | libjxl (Deneb's build carries a patch that lets the integrated GPU take the last steps); still 8-bit colour images of 8 to 134 MP share the decode with the integrated GPU (Intel, unified memory): a recompressed JPEG's IDCT and colour, with the pixels libjpeg-turbo decodes from the original JPEG, and a lossy sRGB image's XYB to sRGB conversion, nearly all within a level of libjxl's (rarely 5, in the dark channel of saturated colours) |
 | AVIF | `.avif` `.avifs` | libavif + dav1d (the colour conversion in bands at once, the pixels libavif gives); still 8-bit 4:2:0 images of 2 MP to 16384 px a side without alpha or film grain also on the integrated GPU's hardware AV1 decoder (Windows' AV1 Video Extension), with the same pixels |
