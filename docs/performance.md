@@ -44,7 +44,7 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 
 ### Earlier, on a Xeon workstation (JPEG)
 
-The same test on a Xeon E5-2698 v3 workstation with an RTX 3090 and a 30 Hz monitor (Windows 10, Deneb 1.6.1), the chart shown here until 18 December 2026. The other viewers took 2.0–3.2× as long as Deneb there, against 1.4–1.9× on the laptop.
+The same test on a dual Xeon E5-2698 v3 workstation (2 × 16 cores, 32 threads) with an RTX 3090 and a 30 Hz monitor (Windows 10, Deneb 1.6.1), the chart shown here until 18 December 2026. The other viewers took 2.0–3.2× as long as Deneb there, against 1.4–1.9× on the laptop.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/bench-jpeg-xeon-dark.svg">
@@ -71,7 +71,7 @@ The same test on a Xeon E5-2698 v3 workstation with an RTX 3090 and a 30 Hz moni
 | Glide 5.2.9 | 1970 | 1934 | 1962 | 1873 | 2023 | 2306 | 2251 | 1874 |
 | Windows Photo Viewer | 2121 | 2310 | 2381 | 2773 | 3952 | 2481 | 2874 | 2853 |
 
-- **Setup**: Xeon E5-2698 v3 (16 cores, 32 threads), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Measured the same way, files in the disk cache, every viewer with default settings and started fresh for each run (Glide: see below), in several sessions up to 15 December 2026.
+- **Setup**: 2 × Xeon E5-2698 v3 (2 × 16 cores, 32 threads), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz (±33 ms per value). Measured the same way, files in the disk cache, every viewer with default settings and started fresh for each run (Glide: see below), in several sessions up to 15 December 2026.
 - Other viewers ran 8–9 times each; Deneb 1.6.1 ran 9 times in a later session (15 December 2026). JPEGView, measured again 5 times in that session, came within -13% to +5% of the table values. Deneb 1.2.0, in the table until then, had taken 182, 210, 209, 317, 409, 275, 279 and 319 ms: 1.6.1 showed the 2 MP file about one 30 Hz frame sooner and came within a frame of it on the others.
 - IrfanView 4.76 (64-bit) was added later and ran 5 times. JPEGView, measured again in that session, came within -16% to +8% of the table values.
 - QuickView 6.59.2.1 ran 5 times in another later session. JPEGView, measured again there, came within -15% to +15% of the table values.
@@ -104,7 +104,7 @@ Time from launch to the image being visible on screen, on the laptop above (medi
 ### Earlier, on a Xeon workstation (JPEG XL)
 
 <details>
-<summary>Xeon E5-2698 v3 / RTX 3090, Deneb 1.6.1, with memory (ms, MB)</summary>
+<summary>2 × Xeon E5-2698 v3 / RTX 3090, Deneb 1.6.1, with memory (ms, MB)</summary>
 
 All of them decode JPEG XL on the CPU with libjxl (Glide 5.2.9 uses libjxl 0.13).
 
@@ -159,7 +159,7 @@ The NASA Roman Carina Nebula mosaic: one 45680×28406 JPEG of 1.3 gigapixels (1.
 ### Earlier, on a Xeon workstation (1.3-gigapixel JPEG)
 
 <details>
-<summary>Xeon E5-2698 v3 / RTX 3090, Deneb 1.6.1 (s, MB)</summary>
+<summary>2 × Xeon E5-2698 v3 / RTX 3090, Deneb 1.6.1 (s, MB)</summary>
 
 | Viewer | On screen (s) | Peak RAM (MB) | GPU (MB) |
 |---|---|---|---|
@@ -207,11 +207,11 @@ Frames not ready (shown when decoded) when stepped through with `.`, 40 steps fr
 - **MicroDicom**: started fresh on the file; it shows a start screen of 7–8 s each time, then the study (7.4–8.2 s), then the image. Timed as RadiAnt, from launch; the window captures slow it a little. It too decodes every frame on opening, on one core for JPEG 2000 (78–92 s of CPU).
 - **Memory**: Deneb keeps every decoded frame (about 1.2 GB of private bytes for the uncompressed series and 1.6 GB for the JPEG 2000 one, after stepping through them); MicroDicom's working set was 585 MB and 1 GB.
 - **4 cores**: on the same PC limited to 4 cores (affinity) with `max-threads=4`, stepping the JPEG 2000 series every 100 ms from 3 s found 0 of 30 frames not ready in both 1.6.5 and 1.6.6; every 15 ms from 5 s, 28 of 30 in 1.6.5 and 18–19 in 1.6.6.
-- **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10 (17 December 2026; RadiAnt and MicroDicom the day before). MicroDicom's first-run questions (default viewer, registration) were answered before the runs.
+- **Setup**: 2 × Xeon E5-2698 v3, RTX 3090, Windows 10 (17 December 2026; RadiAnt and MicroDicom the day before). MicroDicom's first-run questions (default viewer, registration) were answered before the runs.
 
 ## Integrated GPU (1.6.11 and later)
 
-The viewer comparisons above ran Deneb from before the integrated GPU work: 1.6.10 on the laptop, 1.6.1 on the Xeon (whose CPU has no integrated GPU). Since 1.6.11 an integrated GPU that shares the PC's memory (Intel UHD Graphics on the laptop) decodes too: its hardware JPEG engine takes baseline JPEGs, and it takes the last steps of JPEG XL images of 8 to 134 MP while the CPU decodes the rest ([Formats](formats.md)). It starts once the first image is on screen.
+The viewer comparisons above ran Deneb from before the integrated GPU work: 1.6.10 on the laptop, 1.6.1 on the Xeon (whose CPUs have no integrated GPU). Since 1.6.11 an integrated GPU that shares the PC's memory (Intel UHD Graphics on the laptop) decodes too: its hardware JPEG engine takes baseline JPEGs, and it takes the last steps of JPEG XL images of 8 to 134 MP while the CPU decodes the rest ([Formats](formats.md)). It starts once the first image is on screen.
 
 JPEG, the decode alone (`deneb-cli bench` on the i9-14900HX laptop, on AC power in the Best performance power mode, median of 5 after a first run; back to back / each after 1.5 s of rest):
 
@@ -244,7 +244,7 @@ JPEG XL, the decode alone (`deneb-cli bench` on the same laptop, on AC power, 32
 
 Measured on two PCs:
 
-- **Xeon / RTX 3090**: Xeon E5-2698 v3 (16 cores, 32 threads, 2014), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz. The viewer comparisons up to 17 December 2026 were measured on it (on-screen JPEG times with Deneb 1.6.1).
+- **Xeon / RTX 3090**: 2 × Xeon E5-2698 v3 (2 × 16 cores, 32 threads, 2014), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz. The viewer comparisons up to 17 December 2026 were measured on it (on-screen JPEG times with Deneb 1.6.1).
 - **i9-14900HX / RTX 4060**: Core i9-14900HX (8 P + 16 E cores, 32 threads, 2024), RTX 4060 Laptop GPU (the 3200×2000 60 Hz panel is driven by the Intel iGPU), 96 GB, Windows 11, on AC power with the Balanced power plan. Deneb 1.4.2 built from this repository, measured in December 2026; the viewer comparisons above (Deneb 1.6.10) on 18 December 2026.
 
 – means the file was not measured on that PC: the Luciora frames of 1204×32843 are only on the Xeon; the 16384×4096 inspection frame is a real frame only on the i9-14900HX / RTX 4060 PC.

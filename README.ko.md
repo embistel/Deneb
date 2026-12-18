@@ -57,11 +57,11 @@
 | 100 MP JPEG XL | **270 ms** | QuickView, 356 ms |
 | 13억 화소 JPEG | **0.98초** | QuickView, 7.27초 |
 
-**앞서 Xeon 워크스테이션에서 잰 결과.** 같은 시험을 Xeon E5-2698 v3, RTX 3090, 30 Hz 모니터(Windows 10, Deneb 1.6.1, 2026년 12월 15일까지)에서 잰 것으로, 지금까지 이 페이지에 있던 차트입니다. 그 PC에서는 다른 뷰어들이 훨씬 느렸습니다. Deneb보다 2.0–3.2배 오래 걸렸는데, 위 노트북에서는 1.4–1.9배입니다(progressive JPEG은 3.6배). 예를 들어 20 MP 사진을 JPEGView는 Xeon에서 854 ms, 노트북에서 148 ms에 열었고, Deneb는 221 ms와 82 ms였습니다.
+**앞서 Xeon 워크스테이션에서 잰 결과.** 같은 시험을 Xeon E5-2698 v3 2개(2소켓, 2 × 16코어, 32스레드), RTX 3090, 30 Hz 모니터(Windows 10, Deneb 1.6.1, 2026년 12월 15일까지)에서 잰 것으로, 지금까지 이 페이지에 있던 차트입니다. 그 PC에서는 다른 뷰어들이 훨씬 느렸습니다. Deneb보다 2.0–3.2배 오래 걸렸는데, 위 노트북에서는 1.4–1.9배입니다(progressive JPEG은 3.6배). 예를 들어 20 MP 사진을 JPEGView는 Xeon에서 854 ms, 노트북에서 148 ms에 열었고, Deneb는 221 ms와 82 ms였습니다.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-xeon-dark.svg">
-  <img src="docs/images/bench-jpeg-xeon-light.svg" alt="Xeon E5-2698 v3 워크스테이션의 JPEG 열기 시간 비교: Deneb 1.6.1은 2 MP 150 ms, 20 MP 221 ms, 45 MP 313 ms이고 다른 뷰어는 2 MP에 475 ms 이상" width="100%">
+  <img src="docs/images/bench-jpeg-xeon-light.svg" alt="Xeon E5-2698 v3 2소켓 워크스테이션의 JPEG 열기 시간 비교: Deneb 1.6.1은 2 MP 150 ms, 20 MP 221 ms, 45 MP 313 ms이고 다른 뷰어는 2 MP에 475 ms 이상" width="100%">
 </picture>
 
 **내장 GPU (1.6.11부터).** 두 벤치마크 모두 그 전의 Deneb로 쟀습니다. 1.6.11부터는 첫 이미지가 화면에 뜬 뒤 내장 GPU(노트북은 Intel UHD Graphics, Xeon에는 없음)도 디코딩합니다. 노트북에서 전원을 연결하고 디코딩만 잰 값입니다(`deneb-cli bench`).

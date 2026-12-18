@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="522" viewBox="0 0 1000 522" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
 <title>JPEG open time by image viewer: launch to image on screen, median ms</title>
 <text x="0" y="22" font-size="17" font-weight="600" fill="#191919">Launch → JPEG on screen (ms, lower is better)</text>
-<text x="0" y="44" font-size="12.5" fill="#666666">Median of 5–9 launches, timed from the screen (DXGI Desktop Duplication, 30 Hz). Xeon E5-2698 v3, RTX 3090, Windows 10, warm file cache, default settings.</text>
+<text x="0" y="44" font-size="12.5" fill="#666666">Median of 5–9 launches, timed from the screen (DXGI Desktop Duplication, 30 Hz). 2 × Xeon E5-2698 v3, RTX 3090, Windows 10, warm file cache, default settings.</text>
 <text x="156" y="90.5" font-size="13" font-weight="600" text-anchor="end" fill="#191919">Deneb 1.6.1</text>
 <text x="156" y="117.5" font-size="13" font-weight="400" text-anchor="end" fill="#191919">Glide (Speed Boost)</text>
 <text x="156" y="144.5" font-size="13" font-weight="400" text-anchor="end" fill="#191919">IrfanView 4.76</text>

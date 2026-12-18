@@ -8,7 +8,7 @@ jxl_laptop.csv (JPEG XL, 5 runs), giga_laptop.csv (the 1.3-gigapixel JPEG, 3 run
 (tools/viewmem.py on that file, 3 runs). Writes docs/images/bench-jpeg-{light,dark}.svg and prints the Markdown
 tables. Medians of launch -> image visible, in ms.
 
-docs/images/bench-jpeg-xeon-{light,dark}.svg, the earlier comparison on the Xeon E5-2698 v3 / RTX 3090 (Deneb 1.6.1),
+docs/images/bench-jpeg-xeon-{light,dark}.svg, the earlier comparison on the dual Xeon E5-2698 v3 / RTX 3090 (Deneb 1.6.1),
 were made by this script's version before 18 December 2026 and are kept as they are.
 """
 import csv
