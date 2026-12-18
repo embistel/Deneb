@@ -1,55 +1,61 @@
-// deneb_config.exe - Deneb's settings in pages: Performance, UI, Image (Deneb.ini) and Keys (deneb_keys.ini).
-// It lives next to Deneb.exe and finds the files where Deneb does (settings.cpp and keymap.cpp are compiled in, with
-// their rules). Only what was changed is written, a key at a time, as Deneb writes them: other Deneb windows may write
-// theirs meanwhile. A Deneb window takes the changes when it starts, or with Alt+Space > Config > Reload config.
-// The keys' list and their defaults come from Deneb.exe itself (--list-keys), so they are always that version's.
-#include "config_ids.h"
+// deneb_config.exe - Deneb's settings: Deneb.ini and deneb_keys.ini in a window of their own. Pages on the left, a
+// card for each setting on the right with a line on what it does; a card opens for more (what it is for, where Deneb
+// has it too, its line in Deneb.ini, its default). Drawn with Direct2D in Deneb's dark colours; the boxes that take
+// text are edit controls. It lives next to Deneb.exe and finds the files where Deneb does (settings.cpp and
+// keymap.cpp are compiled in, with their rules). Only what was changed is written, a key at a time, as Deneb writes
+// them: other Deneb windows may write theirs meanwhile. A Deneb window takes the changes when it starts, or with
+// Alt+Space > Config > Reload config. The keys' list and their defaults come from Deneb.exe itself (--list-keys), so
+// they are always that version's.
+//   deneb_config.exe [--keys | --page performance|view|mouse|colour|raw|files|keys]
 #include "keymap.h"
 #include "settings.h"
 #include "util.h"
 
 #include <windows.h>
+#include <windowsx.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <d2d1.h>
+#include <dwmapi.h>
+#include <dwrite.h>
 #include <imm.h>
-#include <windowsx.h>
+#include <shellapi.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cwchar>
 #include <cwctype>
 #include <iterator>
 #include <string>
 #include <vector>
 
+#ifndef DENEB_VERSION
+#define DENEB_VERSION ""
+#endif
+
 using namespace deneb;
 
 namespace {
-
-constexpr UINT WM_APP_CHORD = WM_APP + 1;  // the capture box to its page: a key pressed (wParam vk, lParam mods)
-const wchar_t kCaptureClass[] = L"DenebKeyCapture";
 
 using Chord = std::pair<uint32_t, unsigned>;  // (vk, Keymap::Ctrl | Shift | Alt)
 
 struct KeyItem {
     std::wstring section, name, defaults;  // as Deneb.exe --list-keys gives them
-    std::vector<Chord> was, now;           // in the file (its defaults while it has no line), and as edited here
+    std::vector<Chord> was, now, def;      // in the file (its defaults while it has no line), as edited here, the defaults
 };
 
-// Wheel zoom per notch, as Deneb's Config > Wheel zoom has them (0: the zoom levels).
-const double kWheelSteps[] = {2.0, 0, 1.25, 1.1};
-const wchar_t* const kWheelLabels[] = {L"Coarse: ×2 per notch", L"Levels: 100, 150, 200, 300% … (default)",
-                                       L"Smooth: ×1.25 per notch", L"Fine: ×1.1 per notch"};
+// Everything a page sets: Deneb.ini's settings, and the three values written as text.
+struct State {
+    Settings s;
+    std::wstring rbutton = L"ROI";  // deneb_keys.ini [Mouse] RButton: ROI or Menu
+    std::wstring editor, profile;   // Deneb.ini [External] editor, [View] display-profile, as written there
+};
 
 struct Model {
-    Settings was, now;
-    std::wstring rbuttonWas, rbutton;  // deneb_keys.ini [Mouse] RButton: ROI or Menu
-    std::wstring editorWas, editor;    // Deneb.ini [External] editor, as written there
-    std::wstring profileWas, profile;  // Deneb.ini [View] display-profile, as written there
+    State was, now, def;  // in the files, as edited here, and the defaults
     std::vector<KeyItem> keys;
-    std::wstring keysError;            // why there is no list
-    HWND capture = nullptr;            // the Keys page's capture box, once it is made
-    int sel = -1;                      // the item the Keys page edits (index in keys)
-    bool filling = false;              // controls being set: no change reported
+    std::wstring keysError;  // why there is no list
 } g;
 
 std::wstring Trim(const std::wstring& s)
@@ -58,10 +64,43 @@ std::wstring Trim(const std::wstring& s)
     return a == std::wstring::npos ? std::wstring() : s.substr(a, b - a + 1);
 }
 
+std::wstring Lower(std::wstring s)
+{
+    for (wchar_t& c : s) c = wchar_t(towlower(c));
+    return s;
+}
+
+std::vector<std::wstring> Words(const std::wstring& text)
+{
+    std::vector<std::wstring> out;
+    const std::wstring t = Lower(text);
+    for (size_t at = 0; at < t.size();) {
+        const size_t sp = std::min(t.find(L' ', at), t.size());
+        if (sp > at) out.push_back(t.substr(at, sp - at));
+        at = sp + 1;
+    }
+    return out;
+}
+
+bool HasAll(const std::wstring& hay, const std::vector<std::wstring>& words)
+{
+    const std::wstring h = Lower(hay);
+    for (const std::wstring& w : words)
+        if (h.find(w) == std::wstring::npos) return false;
+    return true;
+}
+
 std::wstring ExeDir()
 {
     wchar_t buf[MAX_PATH * 4];
     return DirectoryOf(std::wstring(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)))));
+}
+
+std::wstring WindowText(HWND h)
+{
+    std::wstring s(size_t(GetWindowTextLengthW(h)) + 1, L'\0');
+    s.resize(size_t(GetWindowTextW(h, s.data(), int(s.size()))));
+    return s;
 }
 
 // ------------------------------------------------------------------------------------------------ keys
@@ -104,18 +143,18 @@ std::wstring SectionTitle(const std::wstring& s)
     if (s == L"Menu") return L"Window menu";
     if (s == L"Browse") return L"Browse list (Up / Down opens it)";
     std::wstring t;
-    for (wchar_t c : s) t += c == L'/' ? std::wstring(L" > ") : std::wstring(1, c);
+    for (wchar_t c : s) t += c == L'/' ? std::wstring(L" › ") : std::wstring(1, c);
     return t;
 }
 
-std::wstring ItemTitle(const KeyItem& k) { return SectionTitle(k.section) + L" > " + k.name; }
+std::wstring ItemTitle(const KeyItem& k) { return SectionTitle(k.section) + L" › " + k.name; }
 
 // Deneb.exe --list-keys: section, item and default keys, a line each.
 bool LoadKeyList(std::wstring& err)
 {
     const std::wstring exe = ExeDir() + L"\\Deneb.exe";
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        err = L"Deneb.exe is not next to deneb_config.exe: the keys cannot be listed.";
+        err = L"Deneb.exe is not next to deneb_config.exe, so the keys cannot be listed.";
         return false;
     }
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -160,128 +199,1690 @@ bool LoadKeyList(std::wstring& err)
         k.section = line.substr(0, t1);
         k.name = line.substr(t1 + 1, t2 - t1 - 1);
         k.defaults = line.substr(t2 + 1);
+        k.def = ParseKeys(k.defaults);
         wchar_t value[512];
         GetPrivateProfileStringW(k.section.c_str(), k.name.c_str(), kMissing, value, DWORD(std::size(value)), path.c_str());
-        k.was = k.now = ParseKeys(wcscmp(value, kMissing) == 0 ? k.defaults : value);
+        k.was = k.now = wcscmp(value, kMissing) == 0 ? k.def : ParseKeys(value);
         g.keys.push_back(std::move(k));
     }
     if (g.keys.empty()) err = L"Deneb.exe listed no keys (an older Deneb?).";
     return !g.keys.empty();
 }
 
-// ------------------------------------------------------------------------------------------------ model
+// ------------------------------------------------------------------------------------------------ the settings
+enum Id : int {
+    kThreads, kGpu, kGpuBusy, kVram, kRam,                                       // Performance
+    kBackground, kFilter, kGrid, kValues, kStatus, kInfo, kDebug, kToolBar, kPointTags,  // View
+    kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
+    kColorMgmt, kProfile, kAutoLevels,                                           // Colour
+    kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
+    kConfirmDelete, kEditor, kQuality, kSaveXmp,                                 // Files & saving
+    kIdCount
+};
+
+// How a setting is set: Threads is a slider of threads and how it is kept; GpuBusy an on / off with a slider under it.
+enum class Kind : uint8_t { Toggle, Segments, Dropdown, Slider, Stepper, Swatches, Path, Threads, GpuBusy };
+
+enum Page : int { kPerformance, kView, kMouse, kColour, kRaw, kFiles, kKeys, kPageCount, kSearch = kPageCount };
+
+struct PageInfo {
+    wchar_t icon;  // Segoe Fluent Icons / Segoe MDL2 Assets
+    const wchar_t* name;
+    const wchar_t* subtitle;
+};
+
+const PageInfo kPages[kPageCount] = {
+    {0xEC4A, L"Performance", L"How much of this PC Deneb may use to open and show images fast."},
+    {0xE7B3, L"View", L"What is shown on and around the image."},
+    {0xE962, L"Mouse & window", L"How Deneb answers the mouse, and where its window opens."},
+    {0xE790, L"Colour", L"How colours are shown, and what auto levels fit."},
+    {0xE722, L"Camera RAW", L"How raw files from cameras open."},
+    {0xE8B7, L"Files & saving", L"Deleting, opening in another program, and saving."},
+    {0xE765, L"Keys", L"Every shortcut Deneb has. Pick an action, then press the keys you want for it."},
+};
+
+struct Item {
+    Id id;
+    Page page;
+    Kind kind;
+    wchar_t icon;
+    const wchar_t* group;  // the heading over it on its page
+    const wchar_t* title;
+    const wchar_t* desc;   // the line under the title
+    const wchar_t* help;   // more, when the card is opened
+    const wchar_t* where;  // where Deneb has it too: menu and key (nullptr: only here)
+    const wchar_t* ini;    // its key in Deneb.ini
+    Id needs;              // works while this one is on (kIdCount: always)
+};
+
+// In the order of Id.
+const Item kItems[kIdCount] = {
+    {kThreads, kPerformance, Kind::Threads, 0xE950, L"Processor", L"CPU threads",
+     L"How many threads Deneb decodes and processes images on at once.",
+     L"More threads open a large image sooner. Leaving one free keeps the mouse, music and other programs smooth while "
+     L"Deneb works flat out; with 4 threads or fewer, using every one is a little faster. “Leave N free” follows the PC "
+     L"Deneb runs on, which suits a portable Deneb carried between PCs; “Exactly N” stays the same everywhere.",
+     nullptr, L"max-threads", kIdCount},
+    {kGpu, kPerformance, Kind::Toggle, 0xE964, L"Graphics card", L"GPU codec",
+     L"Decode JPEG 2000 and JPEG on an NVIDIA graphics card.",
+     L"With an NVIDIA GPU, JPEG 2000 / HTJ2K and JPEG files are decoded by nvJPEG2000 and nvJPEG: for large images many "
+     L"times faster than the CPU, with the same pixels. On a PC without one this changes nothing, the CPU decodes them.",
+     L"Config › GPU codec", L"gpu-decode", kIdCount},
+    {kGpuBusy, kPerformance, Kind::GpuBusy, 0xE9D9, L"Graphics card", L"Make way for busy GPU work",
+     L"Decode on the CPU while another program (an AI job, a game) keeps the GPU busy.",
+     L"Before decoding on the GPU, Deneb looks at how busy it is. When other programs keep it at this level or more, and "
+     L"the CPU is less busy than the GPU, the image is decoded on the CPU instead, so neither job slows the other down. "
+     L"Off: always on the GPU.",
+     nullptr, L"gpu-busy", kGpu},
+    {kVram, kPerformance, Kind::Stepper, 0xE8B3, L"Graphics card", L"Video memory per image",
+     L"An image larger than this is streamed to the GPU in tiles.",
+     L"The video memory one image may take on the graphics card. A larger image is kept there as a small overview and the "
+     L"1024 × 1024 tiles on screen, loaded as you pan and zoom. 128 MB holds a 24-megapixel 8-bit image whole. More "
+     L"streams less on a card with memory to spare; less leaves it to other programs.",
+     nullptr, L"vram-budget", kIdCount},
+    {kRam, kPerformance, Kind::Dropdown, 0xF156, L"Memory", L"Memory for decoded images",
+     L"Room for the images read ahead, a file's pages and an animation's frames.",
+     L"Deneb decodes the files next to the one on screen ahead of time, so they open at once, and keeps the pages of a "
+     L"multi-page TIFF, FITS or DICOM file and the frames of an animation. Auto is two fifths of this PC's memory, from "
+     L"1 to 12 GB. More helps long DICOM series and 4K animations; less leaves memory to other programs, and pages are "
+     L"then decoded again when they come back.",
+     L"Config › Memory budget", L"ram-budget", kIdCount},
+
+    {kBackground, kView, Kind::Swatches, 0xE793, L"Around the image", L"Background",
+     L"The colour around the image and behind its transparent parts.",
+     L"Dark is easy on the eyes and lets most photos stand out; black suits astronomy and night scenes; gray is neutral "
+     L"for judging colour and tone; white shows dark logos and line art.",
+     L"Config › Background", L"background", kIdCount},
+    {kFilter, kView, Kind::Dropdown, 0xE71C, L"Around the image", L"Zoom filter",
+     L"How the image is smoothed when it is shown smaller than 100 %.",
+     L"Shown smaller, each screen pixel stands for several image pixels, and the filter decides how they are blended. "
+     L"With the pixel grid off it smooths zooming in as well. Press S while viewing to switch to nearest neighbour and back.",
+     L"Config › Zoom filter · S", L"filter", kIdCount},
+    {kGrid, kView, Kind::Toggle, 0xE80A, L"Zoomed in", L"Pixel grid",
+     L"Outline each pixel from 800 % up.",
+     L"Lines between the pixels when zoomed in to 800 % or more, so single pixels can be told apart and counted. Off: "
+     L"zooming in past 100 % is smooth, with the zoom filter, instead of showing hard pixels.",
+     L"View › Pixel grid · G", L"grid", kIdCount},
+    {kValues, kView, Kind::Toggle, 0xE8EF, L"Zoomed in", L"Pixel values",
+     L"Write each pixel's value on it from 800 % up.",
+     L"Zoomed in to 800 % or more, each pixel shows its value: R, G and B of a colour image, the gray value of a gray "
+     L"one, in the file's own bit depth.",
+     L"View › Pixel values · V", L"values", kIdCount},
+    {kStatus, kView, Kind::Toggle, 0xE8A1, L"Panels", L"Status panel",
+     L"The bar at the bottom: the file, its size and format, and the value under the pointer.",
+     L"Tab shows and hides it while viewing; this is how a Deneb window starts.",
+     L"View › Status panel · Tab", L"status-panel", kIdCount},
+    {kInfo, kView, Kind::Toggle, 0xE946, L"Panels", L"Info panel",
+     L"The file's details and EXIF, open from the start.",
+     L"The panel lists the file, its size and format, then the camera, exposure, lens and date taken, grouped under "
+     L"icons. I shows and hides it while viewing; this is how a Deneb window starts.",
+     L"View › Info panel · I", L"info", kIdCount},
+    {kDebug, kView, Kind::Toggle, 0xEBE8, L"Panels", L"Debug lines in the info panel",
+     L"Add technical lines: colour, bytes, value range, timing, GPU and cache.",
+     L"For checking how a file was read: its colour handling, the bytes in memory, the range of its values, how long "
+     L"decoding took and where (CPU or GPU), and what the cache holds.",
+     nullptr, L"debug_info", kIdCount},
+    {kToolBar, kView, Kind::Toggle, 0xE9E9, L"Panels", L"Adjust tool icons",
+     L"The icons at the lower right that open brightness, curves, colour and the other tools.",
+     L"Off hides them for a cleaner view. The tools still open with their keys (B, H, J, U, C, T) and from the Adjust menu.",
+     L"Config › View adjust tools", L"tool-bar", kIdCount},
+    {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags",
+     L"Show the tags marked on an image while the tag tool is closed.",
+     L"Point tags are numbered marks with a short label on spots of a large image, kept in its XMP. The tag tool (D) "
+     L"always shows them; this shows them the rest of the time too.",
+     L"View › Show point tags · Shift+D", L"point-tags", kIdCount},
+
+    {kRButton, kMouse, Kind::Segments, 0xE962, L"Mouse", L"Right button",
+     L"What the right mouse button does on the image.",
+     L"Select a region: a right drag draws a region (ROI) to measure, crop, copy or adjust; the menu is on Alt+Space, the "
+     L"title-bar icon and the Menu key. Open the menu: a right click opens the menu, and Shift+drag selects a region.",
+     nullptr, L"RButton", kIdCount},
+    {kWheel, kMouse, Kind::Dropdown, 0xE8A3, L"Mouse", L"Wheel zoom",
+     L"How far one notch of the mouse wheel zooms.",
+     L"Zoom levels steps through fixed zooms (100, 150, 200, 300 % …), so 100 % is never more than a notch or two away. "
+     L"The others multiply the zoom by a factor each notch. Ctrl+wheel is always ×1.1, and a precision touchpad zooms "
+     L"smoothly either way.",
+     L"Config › Wheel zoom", L"wheel-zoom", kIdCount},
+    {kRememberPos, kMouse, Kind::Toggle, 0xE7B7, L"Window", L"Remember window position",
+     L"Open a new window where the last one was closed.",
+     L"The window's top-left corner goes where the last Deneb window was when it closed, on that monitor while it is "
+     L"connected. Its size still comes from the image. Off: each window opens in the middle of the monitor the pointer "
+     L"is on.",
+     L"Config › Remember window position", L"remember-position", kIdCount},
+    {kResizeOnNext, kMouse, Kind::Toggle, 0xE9A6, L"Window", L"Fit the window on Next / Previous",
+     L"Resize the window to each image as you move through a folder.",
+     L"Each image Next, Previous, First or Last goes to sizes the window as opening a file does: 100 %, or smaller to fit "
+     L"the screen. Not while the window is maximized or full screen. Shift+F does it once, for the image on screen.",
+     L"Config › Resize window to image on Next / Previous", L"resize-window-on-next", kIdCount},
+
+    {kColorMgmt, kColour, Kind::Toggle, 0xE790, L"Colour management", L"Colour management",
+     L"Show images in their true colours on this monitor, from their colour profiles.",
+     L"As Photoshop or a browser does: each image's colour profile (its ICC profile, or the colour space a camera JPEG "
+     L"names) is converted to the monitor's, so a wide-gamut photo looks right on any monitor and an sRGB one is not "
+     L"oversaturated on a wide-gamut screen. Off: the values go to the monitor as they are stored.",
+     L"Config › Colour management", L"color-management", kIdCount},
+    {kProfile, kColour, Kind::Path, 0xE7F4, L"Colour management", L"Monitor profile",
+     L"An ICC profile to use instead of the one Windows gives the monitor.",
+     L"Leave it empty to use the profile Windows has for the monitor the window is on. Pick an .icc or .icm file only "
+     L"when that one is wrong or missing, for example a calibration profile Windows does not know about.",
+     nullptr, L"display-profile", kColorMgmt},
+    {kAutoLevels, kColour, Kind::Segments, 0xE9D2, L"Levels", L"Auto levels (A)",
+     L"What A fits the image's levels to.",
+     L"Auto stretch shows linear data, an astronomical image above all, as astronomy programs' screen stretch does: the "
+     L"background dark, the faint detail lifted. Min .. max spreads the darkest to the brightest value over black to "
+     L"white. A turns auto levels on and off while viewing.",
+     L"View › Auto levels · A", L"auto-levels", kIdCount},
+
+    {kRawDevelop, kRaw, Kind::Toggle, 0xE91B, L"Developing", L"Develop RAW files",
+     L"Develop the sensor data. Off: show the camera's own preview picture, much faster.",
+     L"Every RAW file carries a picture the camera made. Off, Deneb shows that picture at once. On, Deneb develops the "
+     L"sensor data itself: slower, but it shows what the sensor recorded at its full bit depth, for pixel values and "
+     L"adjustments.",
+     L"Config › Develop RAW", L"raw-develop", kIdCount},
+    {kCameraColor, kRaw, Kind::Toggle, 0xE771, L"Developing", L"Camera colour",
+     L"Match a developed RAW's colour and tone to the camera's own picture.",
+     L"On, a developed RAW takes its colour and tone from the picture the camera made, so it looks as it did on the "
+     L"camera's screen. Off: in LibRaw's own colour, often flatter.",
+     L"Config › Camera colour for RAW", L"camera-color", kRawDevelop},
+    {kLens, kRaw, Kind::Toggle, 0xE93C, L"Developing", L"Lens correction",
+     L"Straighten the lens's distortion as the camera does in its own picture.",
+     L"From the correction the camera wrote into the file (Sony, Fujifilm, Nikon Z, Panasonic, Leica, Canon CR3 and DNGs "
+     L"that carry one). Off: the picture as the lens drew it on the sensor. The lens icon on the status bar shows "
+     L"whether a RAW was corrected.",
+     L"View › Lens correction · Shift+L", L"lens-correction", kRawDevelop},
+
+    {kConfirmDelete, kFiles, Kind::Toggle, 0xE74D, L"Files", L"Ask before deleting",
+     L"Delete asks first. The file goes to the Recycle Bin either way.",
+     L"Off: Delete moves the file to the Recycle Bin at once and the next image takes its place. It can still be "
+     L"restored from the Recycle Bin.",
+     L"Config › Ask before deleting", L"confirm-delete", kIdCount},
+    {kEditor, kFiles, Kind::Path, 0xE70F, L"Files", L"External editor",
+     L"The program Q opens the image in (Photoshop, GIMP …).",
+     L"Q hands the file on screen to this program as it is on disk: a crop or adjustment not saved yet is not in it. "
+     L"Empty: Q asks for the program the first time.",
+     L"File › Open in external editor · Q", L"editor", kIdCount},
+    {kQuality, kFiles, Kind::Slider, 0xE734, L"Saving", L"JPEG and WebP quality",
+     L"The quality Save and Save as write JPEG and WebP files at.",
+     L"Higher keeps more detail and makes larger files. 90 looks the same as the original for nearly every photo; "
+     L"75–85 saves space with little to see; 95–100 is for archiving. Lossless formats (PNG, TIFF …) are not affected. "
+     L"Save as can change it for one file.",
+     L"Save as › Quality", L"save-quality", kIdCount},
+    {kSaveXmp, kFiles, Kind::Toggle, 0xE8A5, L"Saving", L"Keep colour edits in XMP",
+     L"Save as keeps a colour adjustment beside the pixels instead of in them.",
+     L"On, a colour adjustment of the whole image goes into the new file's XMP and the pixels stay as they were: Deneb "
+     L"and Lightroom show it adjusted, and it can be changed or taken off later. Off, it is applied to the pixels. Save "
+     L"as can change it for one file.",
+     L"Save as › Colour adjustment", L"save-as-xmp", kIdCount},
+};
+
+int Get(Id id, const State& st)
+{
+    const Settings& s = st.s;
+    switch (id) {
+    case kThreads: return s.maxThreads;
+    case kGpu: return s.gpuDecode;
+    case kGpuBusy: return int(s.gpuBusyPercent);
+    case kVram: return int(s.vramBudgetMB);
+    case kRam: return int(s.ramBudgetMB);
+    case kBackground: return int(s.background);
+    case kFilter: return int(s.filter);
+    case kGrid: return s.grid;
+    case kValues: return s.values;
+    case kStatus: return s.statusPanel;
+    case kInfo: return s.info;
+    case kDebug: return s.debugInfo;
+    case kToolBar: return s.toolBar;
+    case kPointTags: return s.pointTags;
+    case kRButton: return st.rbutton == L"Menu";
+    case kWheel: return int(std::lround(s.wheelStep * 1000));
+    case kRememberPos: return s.rememberPosition;
+    case kResizeOnNext: return s.resizeOnNext;
+    case kColorMgmt: return s.colorManagement;
+    case kAutoLevels: return s.autoStretch;
+    case kRawDevelop: return s.rawDevelop;
+    case kCameraColor: return s.cameraColor;
+    case kLens: return s.lensCorrection;
+    case kConfirmDelete: return s.confirmDelete;
+    case kQuality: return int(s.saveQuality);
+    case kSaveXmp: return s.saveAsXmp;
+    default: return 0;
+    }
+}
+
+double gCustomWheel = 0;   // a wheel factor Deneb.ini had that is not among the choices (kept as a choice of its own)
+int gCustomWheelKey = -1;  // its Get(kWheel)
+
+void Set(Id id, State& st, int v)
+{
+    Settings& s = st.s;
+    switch (id) {
+    case kThreads: s.maxThreads = v; break;
+    case kGpu: s.gpuDecode = v != 0; break;
+    case kGpuBusy: s.gpuBusyPercent = uint32_t(v); break;
+    case kVram: s.vramBudgetMB = uint32_t(v); break;
+    case kRam: s.ramBudgetMB = uint32_t(v); break;
+    case kBackground: s.background = Background(v); break;
+    case kFilter: s.filter = ZoomFilter(v); break;
+    case kGrid: s.grid = v != 0; break;
+    case kValues: s.values = v != 0; break;
+    case kStatus: s.statusPanel = v != 0; break;
+    case kInfo: s.info = v != 0; break;
+    case kDebug: s.debugInfo = v != 0; break;
+    case kToolBar: s.toolBar = v != 0; break;
+    case kPointTags: s.pointTags = v != 0; break;
+    case kRButton: st.rbutton = v ? L"Menu" : L"ROI"; break;
+    case kWheel: s.wheelStep = v == gCustomWheelKey ? gCustomWheel : v / 1000.0; break;
+    case kRememberPos: s.rememberPosition = v != 0; break;
+    case kResizeOnNext: s.resizeOnNext = v != 0; break;
+    case kColorMgmt: s.colorManagement = v != 0; break;
+    case kAutoLevels: s.autoStretch = v != 0; break;
+    case kRawDevelop: s.rawDevelop = v != 0; break;
+    case kCameraColor: s.cameraColor = v != 0; break;
+    case kLens: s.lensCorrection = v != 0; break;
+    case kConfirmDelete: s.confirmDelete = v != 0; break;
+    case kQuality: s.saveQuality = uint32_t(v); break;
+    case kSaveXmp: s.saveAsXmp = v != 0; break;
+    default: break;
+    }
+}
+
+const std::wstring* Str(Id id, const State& st) { return id == kEditor ? &st.editor : id == kProfile ? &st.profile : nullptr; }
+std::wstring* Str(Id id, State& st) { return id == kEditor ? &st.editor : id == kProfile ? &st.profile : nullptr; }
+
+bool Same(Id id, const State& a, const State& b)
+{
+    if (const std::wstring* s = Str(id, a)) return *s == *Str(id, b);
+    return Get(id, a) == Get(id, b);
+}
+
+bool Changed(int id) { return !Same(Id(id), g.now, g.was); }
+bool NotDefault(int id) { return !Same(Id(id), g.now, g.def); }
+bool KeyChanged(const KeyItem& k) { return k.now != k.was; }
+
+int Pending()
+{
+    int n = 0;
+    for (int id = 0; id < kIdCount; ++id) n += Changed(id);
+    for (const KeyItem& k : g.keys) n += KeyChanged(k);
+    return n;
+}
+
+// Off while the setting it needs is off (the GPU busy mark without the GPU codec, camera colour without developing).
+bool Disabled(int id) { return kItems[id].needs != kIdCount && !Get(kItems[id].needs, g.now); }
+
+int Hw()
+{
+    static const int hw = std::max(1, int(HardwareThreads()));
+    return hw;
+}
+
+// The threads a max-threads value comes to on this PC.
+int ThreadsUsed(int maxThreads) { return maxThreads <= 0 ? std::max(1, Hw() + maxThreads) : std::min(maxThreads, Hw()); }
+
+struct Opt {
+    int value;
+    std::wstring label, desc;
+    uint32_t color = 0;  // a swatch's
+};
+std::vector<Opt> gOpts[kIdCount];
+int gBusyLast = 70;  // the GPU busy mark it comes back with when it is turned on again
+
+int OptIndex(int id, int v)
+{
+    for (size_t i = 0; i < gOpts[id].size(); ++i)
+        if (gOpts[id][i].value == v) return int(i);
+    return -1;
+}
+
+std::wstring ValueText(int id, const State& st)
+{
+    if (const std::wstring* s = Str(Id(id), st))
+        return !s->empty() ? *s : id == kProfile ? L"empty (the profile Windows gives the monitor)" : L"empty (Q asks for the program)";
+    const int v = Get(Id(id), st);
+    switch (kItems[id].kind) {
+    case Kind::Toggle: return v ? L"On" : L"Off";
+    case Kind::GpuBusy: return v ? std::to_wstring(v) + L" %" : L"Off";
+    case Kind::Threads: return v == 0 ? L"All threads" : v < 0 ? L"All but " + std::to_wstring(-v) : std::to_wstring(v) + L" threads";
+    case Kind::Stepper: return MemorySizeText(uint64_t(v) << 20);
+    case Kind::Slider: return std::to_wstring(v);
+    default: {
+        const int i = OptIndex(id, v);
+        return i >= 0 ? gOpts[id][size_t(i)].label : std::to_wstring(v);
+    }
+    }
+}
+
+std::wstring NeedText(int id)
+{
+    return Disabled(id) ? L"Works while “" + std::wstring(kItems[kItems[id].needs].title) + L"” is on." : std::wstring();
+}
+
+std::wstring WhereText(int id)
+{
+    const Item& it = kItems[id];
+    std::wstring s = it.where ? L"In Deneb: " + std::wstring(it.where) + L"     " : std::wstring();
+    if (id == kRButton) return s + L"deneb_keys.ini: [Mouse] RButton";
+    if (id == kEditor) return s + L"Deneb.ini: [External] editor";
+    return s + L"Deneb.ini: " + it.ini;
+}
+
+std::array<std::wstring, 2> ThreadModes()
+{
+    const int used = ThreadsUsed(g.now.s.maxThreads), free = Hw() - used;
+    return {free ? L"Leave " + std::to_wstring(free) + L" free" : std::wstring(L"Use all of them"), L"Exactly " + std::to_wstring(used)};
+}
+
+void BuildOptions()
+{
+    static const wchar_t* const kBg[] = {L"Dark", L"Black", L"Gray", L"White"};
+    for (uint32_t i = 0; i < 4; ++i) gOpts[kBackground].push_back({int(i), kBg[i], L"", BackgroundColor(Background(i)) & 0xFFFFFF});
+    gOpts[kFilter] = {
+        {int(ZoomFilter::CatmullRom), L"Catmull-Rom", L"Sharp and clean (default)"},
+        {int(ZoomFilter::Mitchell), L"Mitchell", L"Softer, with fewer halos"},
+        {int(ZoomFilter::Lanczos), L"Lanczos", L"The sharpest; may ring at hard edges"},
+        {int(ZoomFilter::Linear), L"Linear", L"Soft and simple"},
+        {int(ZoomFilter::Nearest), L"Nearest neighbour", L"No smoothing: every pixel as it is"},
+    };
+    gOpts[kRButton] = {{0, L"Select a region"}, {1, L"Open the menu"}};
+    gOpts[kWheel] = {
+        {0, L"Zoom levels", L"100, 150, 200, 300 % … (default)"},
+        {2000, L"×2 per notch", L"Big steps"},
+        {1250, L"×1.25 per notch", L"Medium steps"},
+        {1100, L"×1.1 per notch", L"Small steps"},
+    };
+    if (const int wk = Get(kWheel, g.was); OptIndex(kWheel, wk) < 0) {  // a factor typed into Deneb.ini: kept, as the last choice
+        gCustomWheel = g.was.s.wheelStep;
+        gCustomWheelKey = wk;
+        wchar_t text[64];
+        swprintf(text, std::size(text), L"×%.4g per notch", gCustomWheel);
+        gOpts[kWheel].push_back({wk, text, L"As Deneb.ini has it"});
+    }
+    gOpts[kAutoLevels] = {{1, L"Auto stretch"}, {0, L"Min .. max"}};
+    // As Deneb's Config > Memory budget: Auto, the sizes up to four fifths of this PC's memory, the file's own size.
+    const uint64_t physical = PhysicalMemoryBytes();
+    gOpts[kRam].push_back({0, L"Auto (" + MemorySizeText(RamBudgetBytes(0, physical)) + L")", L"Two fifths of this PC's memory (default)"});
+    for (uint32_t gb : kRamSizesGB) {
+        if (physical && (uint64_t(gb) << 30) > physical / 5 * 4) break;
+        gOpts[kRam].push_back({int(gb * 1024), std::to_wstring(gb) + L" GB"});
+    }
+    if (const int mb = Get(kRam, g.was); OptIndex(kRam, mb) < 0)
+        gOpts[kRam].push_back({mb, MemorySizeText(uint64_t(mb) << 20), L"As Deneb.ini has it"});
+    if (g.was.s.gpuBusyPercent) gBusyLast = int(g.was.s.gpuBusyPercent);
+}
+
+// ------------------------------------------------------------------------------------------------ reading, writing
 void LoadModel()
 {
-    g.was.Load();  // as Deneb reads it (a key missing from the file is added with its default)
-    g.now = g.was;
-    g.editor = g.editorWas = IniValue(L"External", L"editor");
-    g.profile = g.profileWas = IniValue(L"View", L"display-profile");
+    g.was.s.Load();  // as Deneb reads it (a key missing from the file is added with its default)
+    g.was.editor = IniValue(L"External", L"editor");
+    g.was.profile = IniValue(L"View", L"display-profile");
     // deneb_keys.ini, created as Deneb creates it (its header) when it is not there yet.
     if (GetFileAttributesW(Keymap::FilePath().c_str()) == INVALID_FILE_ATTRIBUTES) {
         Keymap k;
         k.Load({});
     }
     const std::wstring rb = Keymap::Value(L"Mouse", L"RButton", L"ROI");
-    g.rbutton = g.rbuttonWas = _wcsnicmp(rb.c_str(), L"Menu", 4) == 0 ? L"Menu" : L"ROI";
+    g.was.rbutton = _wcsnicmp(rb.c_str(), L"Menu", 4) == 0 ? L"Menu" : L"ROI";
+    g.now = g.was;
     if (!LoadKeyList(g.keysError)) g.keys.clear();
 }
 
-// Every changed value written, a key at a time (Apply and OK, from each page that was opened: once is enough).
+// Every changed value written, a key at a time (Apply and OK).
 void SaveModel()
 {
-    const Settings& n = g.now;
-    const Settings& w = g.was;
-    const struct { const wchar_t* key; bool changed; } keys[] = {
-        {L"max-threads", n.maxThreads != w.maxThreads},
-        {L"gpu-decode", n.gpuDecode != w.gpuDecode},
-        {L"gpu-busy", n.gpuBusyPercent != w.gpuBusyPercent},
-        {L"vram-budget", n.vramBudgetMB != w.vramBudgetMB},
-        {L"ram-budget", n.ramBudgetMB != w.ramBudgetMB},
-        {L"wheel-zoom", n.wheelStep != w.wheelStep},
-        {L"remember-position", n.rememberPosition != w.rememberPosition},
-        {L"resize-window-on-next", n.resizeOnNext != w.resizeOnNext},
-        {L"tool-bar", n.toolBar != w.toolBar},
-        {L"point-tags", n.pointTags != w.pointTags},
-        {L"status-panel", n.statusPanel != w.statusPanel},
-        {L"info", n.info != w.info},
-        {L"grid", n.grid != w.grid},
-        {L"values", n.values != w.values},
-        {L"debug_info", n.debugInfo != w.debugInfo},
-        {L"filter", n.filter != w.filter},
-        {L"background", n.background != w.background},
-        {L"confirm-delete", n.confirmDelete != w.confirmDelete},
-        {L"color-management", n.colorManagement != w.colorManagement},
-        {L"raw-develop", n.rawDevelop != w.rawDevelop},
-        {L"camera-color", n.cameraColor != w.cameraColor},
-        {L"lens-correction", n.lensCorrection != w.lensCorrection},
-        {L"save-quality", n.saveQuality != w.saveQuality},
-        {L"save-as-xmp", n.saveAsXmp != w.saveAsXmp},
-        {L"auto-levels", n.autoStretch != w.autoStretch},
-    };
-    for (const auto& k : keys)
-        if (k.changed) n.Save(k.key);
-    g.was = g.now;
-    if (g.editor != g.editorWas) SetIniValue(L"External", L"editor", g.editor);
-    if (g.profile != g.profileWas) SetIniValue(L"View", L"display-profile", g.profile);
-    g.editorWas = g.editor;
-    g.profileWas = g.profile;
     const std::wstring& keysPath = Keymap::FilePath();
-    if (g.rbutton != g.rbuttonWas) WritePrivateProfileStringW(L"Mouse", L"RButton", g.rbutton.c_str(), keysPath.c_str());
-    g.rbuttonWas = g.rbutton;
+    for (int id = 0; id < kIdCount; ++id) {
+        if (!Changed(id)) continue;
+        if (id == kRButton) WritePrivateProfileStringW(L"Mouse", L"RButton", g.now.rbutton.c_str(), keysPath.c_str());
+        else if (id == kEditor) SetIniValue(L"External", L"editor", g.now.editor);
+        else if (id == kProfile) SetIniValue(L"View", L"display-profile", g.now.profile);
+        else g.now.s.Save(kItems[id].ini);
+    }
+    g.was = g.now;
     for (KeyItem& k : g.keys)
-        if (k.now != k.was) {
+        if (KeyChanged(k)) {
             WritePrivateProfileStringW(k.section.c_str(), k.name.c_str(), IniText(k.now).c_str(), keysPath.c_str());
             k.was = k.now;
         }
 }
 
-// ------------------------------------------------------------------------------------------------ page helpers
-void Changed(HWND page)
+// ------------------------------------------------------------------------------------------------ colours, drawing
+namespace col {
+constexpr uint32_t side = 0x111219;        // the sidebar and the title bar
+constexpr uint32_t bg = 0x16171E;          // the pages
+constexpr uint32_t card = 0x1D1F28;
+constexpr uint32_t cardHover = 0x22252F;
+constexpr uint32_t stroke = 0x2A2D39;
+constexpr uint32_t panel = 0x1A1B23;       // the key editor
+constexpr uint32_t ctrl = 0x272A35;        // a control's face, the text boxes
+constexpr uint32_t ctrlHover = 0x30333F;
+constexpr uint32_t ctrlStroke = 0x3A3D4B;
+constexpr uint32_t popup = 0x23252F;
+constexpr uint32_t text = 0xECEEF5;
+constexpr uint32_t text2 = 0xA2A7B8;
+constexpr uint32_t text3 = 0x6C7184;
+constexpr uint32_t accent = 0x7C9BFF;      // Deneb's star blue: links, marks, focus
+constexpr uint32_t accentFill = 0x4D6CEB;  // filled: OK, a switch on, the chosen part
+constexpr uint32_t accentHover = 0x5C79F0;
+constexpr uint32_t accentSoft = 0x252C48;  // the chosen row, the page in the list
+constexpr uint32_t navHover = 0x1C1E27;
+constexpr uint32_t white = 0xFFFFFF;
+constexpr uint32_t warn = 0xF0B45C;
+constexpr uint32_t good = 0x6FD49A;
+constexpr uint32_t keycap = 0x2E3140;
+constexpr uint32_t keycapEdge = 0x1F2129;
+constexpr uint32_t keycapStroke = 0x454A5C;
+constexpr uint32_t thumb = 0x3B3E4D;
+} // namespace col
+
+COLORREF Gdi(uint32_t rgb) { return RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
+
+D2D1_COLOR_F Col(uint32_t rgb, float a = 1)
 {
-    if (!g.filling) PropSheet_Changed(GetParent(page), page);
+    return {((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f, a};
 }
 
-void SetCheck(HWND page, int id, bool on) { CheckDlgButton(page, id, on ? BST_CHECKED : BST_UNCHECKED); }
-bool Checked(HWND page, int id) { return IsDlgButtonChecked(page, id) == BST_CHECKED; }
-
-void SetSpin(HWND page, int id, int lo, int hi, int value)
+uint32_t Mix(uint32_t a, uint32_t b, float t)
 {
-    SendDlgItemMessageW(page, id, UDM_SETRANGE32, WPARAM(lo), LPARAM(hi));
-    SendDlgItemMessageW(page, id, UDM_SETPOS32, 0, LPARAM(value));
+    uint32_t out = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        const float x = float((a >> sh) & 255), y = float((b >> sh) & 255);
+        out |= uint32_t(std::lround(x + (y - x) * t)) << sh;
+    }
+    return out;
 }
 
-// The number in a spin's box, held to its range.
-int SpinValue(HWND page, int id)
+D2D1_RECT_F R(float x, float y, float w, float h) { return {x, y, x + w, y + h}; }
+float Wd(const D2D1_RECT_F& r) { return r.right - r.left; }
+float Ht(const D2D1_RECT_F& r) { return r.bottom - r.top; }
+float Cx(const D2D1_RECT_F& r) { return (r.left + r.right) / 2; }
+float Cy(const D2D1_RECT_F& r) { return (r.top + r.bottom) / 2; }
+D2D1_RECT_F Inset(const D2D1_RECT_F& r, float dx, float dy) { return {r.left + dx, r.top + dy, r.right - dx, r.bottom - dy}; }
+bool In(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
+bool Empty(const D2D1_RECT_F& r) { return r.right <= r.left || r.bottom <= r.top; }
+
+ID2D1Factory* gD2D;
+IDWriteFactory* gDW;
+ID2D1DCRenderTarget* gRT;      // one for every window: bound to the DC of the one painting
+ID2D1SolidColorBrush* gBrush;
+ID2D1StrokeStyle* gDash;
+ID2D1Bitmap* gLogo;
+HBRUSH gEditBrush;
+std::wstring gTextFont = L"Segoe UI", gTitleFont = L"Segoe UI", gIconFont = L"Segoe MDL2 Assets";
+
+enum Fam { kFamText, kFamTitle, kFamIcon };
+
+struct Fmt {
+    float size;
+    int weight, fam;
+    IDWriteTextFormat* f;
+    IDWriteInlineObject* dots;
+};
+std::vector<Fmt> gFormats;
+
+bool HasFont(const wchar_t* family)
 {
-    int lo = 0, hi = 0;
-    SendDlgItemMessageW(page, id, UDM_GETRANGE32, WPARAM(&lo), LPARAM(&hi));
-    BOOL bad = FALSE;
-    const int v = int(SendDlgItemMessageW(page, id, UDM_GETPOS32, 0, LPARAM(&bad)));
-    return std::clamp(v, lo, hi);
+    IDWriteFontCollection* fc = nullptr;
+    if (FAILED(gDW->GetSystemFontCollection(&fc, FALSE))) return false;
+    UINT32 i = 0;
+    BOOL ok = FALSE;
+    fc->FindFamilyName(family, &i, &ok);
+    fc->Release();
+    return ok != FALSE;
 }
 
-void ShowFiles(HWND page)
+const Fmt& Format(float size, int weight, int fam)
 {
-    SetDlgItemTextW(page, IDC_FILES, (L"Files: " + SettingsPath() + L", " + Keymap::FilePath()).c_str());
+    for (const Fmt& f : gFormats)
+        if (f.size == size && f.weight == weight && f.fam == fam) return f;
+    Fmt f{size, weight, fam, nullptr, nullptr};
+    const std::wstring& family = fam == kFamIcon ? gIconFont : fam == kFamTitle ? gTitleFont : gTextFont;
+    gDW->CreateTextFormat(family.c_str(), nullptr, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                          size, L"en-us", &f.f);
+    if (f.f) gDW->CreateEllipsisTrimmingSign(f.f, &f.dots);
+    gFormats.push_back(f);
+    return gFormats.back();
 }
 
-std::wstring Text(HWND page, int id)
+enum : unsigned { kLeft = 0, kCenter = 1, kRight = 2, kMiddle = 4, kWrap = 8, kDots = 16 };
+
+IDWriteTextLayout* MakeLayout(const std::wstring& s, float size, int weight, float w, float h, unsigned flags, int fam = kFamText)
 {
-    const HWND h = GetDlgItem(page, id);
-    std::wstring s(size_t(GetWindowTextLengthW(h)) + 1, L'\0');
-    s.resize(size_t(GetWindowTextW(h, s.data(), int(s.size()))));
-    return Trim(s);
+    const Fmt& f = Format(size, weight, fam);
+    IDWriteTextLayout* l = nullptr;
+    if (!f.f || FAILED(gDW->CreateTextLayout(s.c_str(), UINT32(s.size()), f.f, std::max(w, 1.f), std::max(h, 1.f), &l))) return nullptr;
+    l->SetWordWrapping((flags & kWrap) ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    l->SetTextAlignment((flags & kCenter) ? DWRITE_TEXT_ALIGNMENT_CENTER : (flags & kRight) ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
+    l->SetParagraphAlignment((flags & kMiddle) ? DWRITE_PARAGRAPH_ALIGNMENT_CENTER : DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    if ((flags & kDots) && f.dots) {
+        const DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        l->SetTrimming(&t, f.dots);
+    }
+    return l;
+}
+
+D2D1_SIZE_F Measure(const std::wstring& s, float size, int weight = 400, float maxW = 4000, bool wrap = false, int fam = kFamText)
+{
+    D2D1_SIZE_F out{0, 0};
+    if (IDWriteTextLayout* l = MakeLayout(s, size, weight, maxW, 4000, wrap ? kWrap : 0, fam)) {
+        DWRITE_TEXT_METRICS m;
+        if (SUCCEEDED(l->GetMetrics(&m))) out = {m.widthIncludingTrailingWhitespace, m.height};
+        l->Release();
+    }
+    return out;
+}
+
+void Label(const std::wstring& s, const D2D1_RECT_F& r, float size, int weight, uint32_t c, unsigned flags = 0, float a = 1, int fam = kFamText)
+{
+    if (s.empty() || Wd(r) <= 0) return;
+    if (IDWriteTextLayout* l = MakeLayout(s, size, weight, Wd(r), std::max(Ht(r), 1.f), flags, fam)) {
+        gBrush->SetColor(Col(c, a));
+        gRT->DrawTextLayout({r.left, r.top}, l, gBrush, (flags & kDots) ? D2D1_DRAW_TEXT_OPTIONS_CLIP : D2D1_DRAW_TEXT_OPTIONS_NONE);
+        l->Release();
+    }
+}
+
+void Glyph(wchar_t glyph, float cx, float cy, float size, uint32_t c, float a = 1)
+{
+    const wchar_t s[2] = {glyph, 0};
+    Label(s, {cx - size, cy - size, cx + size, cy + size}, size, 400, c, kCenter | kMiddle, a, kFamIcon);
+}
+
+void FillR(const D2D1_RECT_F& r, uint32_t c, float a = 1)
+{
+    gBrush->SetColor(Col(c, a));
+    gRT->FillRectangle(r, gBrush);
+}
+
+void FillRound(const D2D1_RECT_F& r, float rad, uint32_t c, float a = 1)
+{
+    if (Empty(r)) return;
+    gBrush->SetColor(Col(c, a));
+    gRT->FillRoundedRectangle({r, rad, rad}, gBrush);
+}
+
+void StrokeRound(const D2D1_RECT_F& r, float rad, uint32_t c, float w = 1, float a = 1, ID2D1StrokeStyle* style = nullptr)
+{
+    if (Empty(r)) return;
+    gBrush->SetColor(Col(c, a));
+    gRT->DrawRoundedRectangle({Inset(r, w / 2, w / 2), rad, rad}, gBrush, w, style);
+}
+
+void Disc(float cx, float cy, float rad, uint32_t c, float a = 1)
+{
+    gBrush->SetColor(Col(c, a));
+    gRT->FillEllipse({{cx, cy}, rad, rad}, gBrush);
+}
+
+void Ring(float cx, float cy, float rad, uint32_t c, float w = 1, float a = 1)
+{
+    gBrush->SetColor(Col(c, a));
+    gRT->DrawEllipse({{cx, cy}, rad - w / 2, rad - w / 2}, gBrush, w);
+}
+
+// ------------------------------------------------------------------------------------------------ the window's state
+enum Zone : uint8_t {
+    zNone,
+    // the main window: the sidebar, the header, the key editor, the footer
+    zNav, zSearchEdit, zKeyFindEdit, zKeysResetAll, zFolderLink, zKeyChipX, zKeyCapture, zKeyDefault, zKeyClear, zCancel, zApply, zOk,
+    // the view under the header (zones from zCard on)
+    zCard, zControl, zSub, zChevron, zClear, zPathEdit, zResetLink, zSearchKeysLink, zScroll, zKeyList, zKeyRow,
+};
+
+struct Hit {
+    Zone z = zNone;
+    int a = -1, b = -1;
+    bool operator==(const Hit&) const = default;
+};
+
+// A card's parts, in the view's content (DIPs from the top of the page, not scrolled).
+struct CardBox {
+    int id = 0;
+    D2D1_RECT_F card{}, title{}, desc{}, need{}, ctrl{}, sub{}, subLabel{}, clear{}, chevron{}, help{}, def{}, reset{}, where{};
+    std::vector<D2D1_RECT_F> parts, subParts;  // the segments, swatches, stepper buttons; the threads' modes
+    float rowH = 0, base = 0, fullH = 0, titleW = 0;
+};
+
+struct Heading {
+    std::wstring text;
+    wchar_t icon;
+    D2D1_RECT_F r;
+};
+
+struct KeyGroup {
+    std::wstring title;
+    std::vector<int> items;  // indices in g.keys
+    float headY = 0;
+    D2D1_RECT_F card{};
+};
+
+constexpr float kSideW = 248, kHeadH = 108, kFootH = 68, kEditorH = 172, kRowH = 38;
+constexpr UINT_PTR kAnimTimer = 1;
+
+struct Ui {
+    HWND main = nullptr, view = nullptr, pop = nullptr, search = nullptr, keyFind = nullptr, pathEdit[2] = {};
+    HFONT editFont = nullptr;
+    int editH = 20;            // an edit control's height, pixels
+    UINT dpi = 96;
+    float s = 1;               // pixels per DIP
+    float W = 0, H = 0, viewW = 0, viewH = 0;
+    int page = kPerformance, lastPage = kPerformance;
+    std::wstring keyQuery;
+    // the view
+    std::vector<CardBox> cards;
+    std::vector<Heading> heads;
+    D2D1_RECT_F keysLink{};
+    std::vector<KeyGroup> groups;
+    float contentH = 0, scroll = 0, scrollTo = 0;
+    bool open[kIdCount] = {};
+    float openT[kIdCount] = {}, knob[kIdCount] = {};
+    // the main window's parts
+    D2D1_RECT_F searchBox{}, nav[kPageCount]{}, folderLink{}, keyFindBox{}, resetAll{}, cancel{}, apply{}, ok{}, editor{}, capture{},
+        keyDefault{}, keyClear{};
+    std::vector<D2D1_RECT_F> chips, chipX;
+    // input
+    Hit hoverM, hoverV, press, focus, drag;
+    bool cues = false;         // focus marks drawn: the keyboard was used
+    bool trackM = false, trackV = false;
+    float dragY0 = 0, dragScroll0 = 0;
+    // keys
+    int sel = -1;
+    bool capturing = false;
+    std::wstring keyNote;
+    // the drop-down list
+    int popId = -1, popHot = -1;
+    std::vector<D2D1_RECT_F> popRows;
+    float popW = 0, popH = 0;
+    bool popFrame = false;     // its border is drawn here (no rounded corners from DWM)
+    // the rest
+    bool animating = false, saved = false;
+    ULONGLONG tick = 0;
+} ui;
+
+bool KeysPage() { return ui.page == kKeys; }
+bool Searching() { return ui.page == kSearch; }
+
+HWND PathEdit(int id) { return ui.pathEdit[id == kEditor ? 1 : 0]; }
+
+const CardBox* FindCard(int id)
+{
+    for (const CardBox& c : ui.cards)
+        if (c.id == id) return &c;
+    return nullptr;
+}
+
+bool Hot(Zone z, int a = -1, int b = -2)
+{
+    const Hit& h = z >= zCard ? ui.hoverV : ui.hoverM;
+    return h.z == z && h.a == a && (b == -2 || h.b == b);
+}
+
+bool Focused(Zone z, int a = -1) { return ui.cues && ui.focus.z == z && ui.focus.a == a; }
+
+void FocusRing(const D2D1_RECT_F& r, float rad) { StrokeRound(Inset(r, -3, -3), rad + 3, col::accent, 2); }
+
+void InvalidateAll()
+{
+    InvalidateRect(ui.main, nullptr, FALSE);
+    InvalidateRect(ui.view, nullptr, FALSE);
+}
+
+// ------------------------------------------------------------------------------------------------ layout
+float SegWidth(const std::wstring& s) { return Measure(s, 13, 600).width + 30; }
+
+float ControlWidth(int id)
+{
+    switch (kItems[id].kind) {
+    case Kind::Toggle:
+    case Kind::GpuBusy: return 100;
+    case Kind::Segments: {
+        float w = 6;
+        for (const Opt& o : gOpts[id]) w += SegWidth(o.label);
+        return w;
+    }
+    case Kind::Dropdown: return 264;
+    case Kind::Slider:
+    case Kind::Threads: return 284;
+    case Kind::Stepper: return 154;
+    case Kind::Swatches: return 76 + 4 * 30 + 3 * 10;
+    case Kind::Path: return 108;
+    }
+    return 0;
+}
+
+// A slider's track in its control (the value is written at the right).
+D2D1_RECT_F Track(const D2D1_RECT_F& r) { return {r.left + 10, r.top, r.right - 86, r.bottom}; }
+
+int SliderAt(const D2D1_RECT_F& r, float x, int lo, int hi)
+{
+    const D2D1_RECT_F t = Track(r);
+    const float f = std::clamp((x - t.left) / std::max(1.f, Wd(t)), 0.f, 1.f);
+    return lo + int(std::lround(f * float(hi - lo)));
+}
+
+CardBox LayoutCard(int id, float x, float y, float cw)
+{
+    const Item& it = kItems[id];
+    CardBox c;
+    c.id = id;
+    const float ctrlW = ControlWidth(id);
+    const float right = x + cw - 54;  // the chevron's column after it
+    const float tx = x + 58;
+    const float tw = std::max(170.f, right - ctrlW - 28 - tx);
+    const D2D1_SIZE_F ts = Measure(it.title, 14.5f, 600, tw, true), ds = Measure(it.desc, 12.5f, 400, tw, true);
+    const std::wstring need = NeedText(id);
+    const D2D1_SIZE_F ns = need.empty() ? D2D1_SIZE_F{0, 0} : Measure(need, 12, 400, tw, true);
+    const float block = ts.height + 3 + ds.height + (need.empty() ? 0 : 5 + ns.height);
+    c.rowH = std::max(70.f, block + 30);
+    float ty = y + (c.rowH - block) / 2;
+    c.titleW = std::min(tw, Measure(it.title, 14.5f, 600).width);
+    c.title = R(tx, ty, tw, ts.height);
+    ty += ts.height + 3;
+    c.desc = R(tx, ty, tw, ds.height);
+    ty += ds.height + 5;
+    if (!need.empty()) c.need = R(tx, ty, tw, ns.height);
+    const float mid = y + c.rowH / 2;
+    c.ctrl = R(right - ctrlW, mid - 17, ctrlW, 34);
+    c.chevron = R(x + cw - 46, mid - 16, 32, 32);
+    switch (it.kind) {
+    case Kind::Segments: {
+        float px = c.ctrl.left + 3;
+        for (const Opt& o : gOpts[id]) {
+            const float w = SegWidth(o.label);
+            c.parts.push_back(R(px, c.ctrl.top + 3, w, 28));
+            px += w;
+        }
+        break;
+    }
+    case Kind::Swatches:
+        for (int i = 0; i < 4; ++i) c.parts.push_back(R(c.ctrl.left + 76 + 40.f * float(i), mid - 15, 30, 30));
+        break;
+    case Kind::Stepper:
+        c.parts.push_back(R(c.ctrl.left, c.ctrl.top, 40, 34));
+        c.parts.push_back(R(c.ctrl.right - 40, c.ctrl.top, 40, 34));
+        break;
+    default: break;
+    }
+    float base = y + c.rowH;
+    if (it.kind == Kind::Threads || it.kind == Kind::GpuBusy || it.kind == Kind::Path) {
+        const float smid = base + 12;  // a row under the first, the control at the text's left
+        if (it.kind == Kind::Path) {
+            c.sub = R(tx, smid - 18, x + cw - 20 - tx, 36);
+            c.clear = R(c.sub.right - 34, smid - 14, 28, 28);
+        } else if (it.kind == Kind::Threads) {
+            const auto modes = ThreadModes();
+            c.subLabel = R(tx, smid - 10, 76, 20);
+            const float w0 = SegWidth(modes[0]), w1 = SegWidth(modes[1]), px = tx + 76;
+            c.sub = R(px, smid - 17, w0 + w1 + 6, 34);
+            c.subParts = {R(px + 3, smid - 14, w0, 28), R(px + 3 + w0, smid - 14, w1, 28)};
+        } else {
+            c.subLabel = R(tx, smid - 10, 100, 20);
+            c.sub = R(tx + 100, smid - 17, 284, 34);
+        }
+        base = smid + 18 + 16;
+    }
+    c.base = base;
+    // Opened: what it is for, its default, where else it is.
+    const float hw = cw - 58 - 34;
+    float oy = base + 14;
+    const D2D1_SIZE_F hs = Measure(it.help, 13, 400, hw, true);
+    c.help = R(tx, oy, hw, hs.height);
+    oy += hs.height + 12;
+    const float dw = std::min(hw, Measure(L"Default: " + ValueText(id, g.def), 12.5f, 400).width);
+    c.def = R(tx, oy, dw + 2, 18);
+    c.reset = R(tx + dw + 18, oy, Measure(L"Reset to default", 12.5f, 600).width + 2, 18);
+    oy += 22;
+    const D2D1_SIZE_F ws = Measure(WhereText(id), 12, 400, hw, true);
+    c.where = R(tx, oy, hw, ws.height);
+    oy += ws.height + 18;
+    c.fullH = oy - y;
+    const float closedH = base - y;
+    c.card = R(x, y, cw, closedH + (c.fullH - closedH) * ui.openT[id]);
+    return c;
+}
+
+std::vector<int> VisibleIds()
+{
+    std::vector<int> out;
+    const std::vector<std::wstring> words = Words(WindowText(ui.search));
+    for (int id = 0; id < kIdCount; ++id) {
+        const Item& it = kItems[id];
+        if (!Searching()) {
+            if (it.page == ui.page) out.push_back(id);
+            continue;
+        }
+        std::wstring hay = std::wstring(it.title) + L" " + it.desc + L" " + it.help + L" " + (it.where ? it.where : L"") + L" " +
+                           it.ini + L" " + it.group + L" " + kPages[it.page].name;
+        for (const Opt& o : gOpts[id]) hay += L" " + o.label + L" " + o.desc;
+        if (HasAll(hay, words)) out.push_back(id);
+    }
+    return out;
+}
+
+void LayoutCards()
+{
+    ui.cards.clear();
+    ui.heads.clear();
+    ui.keysLink = {};
+    const float x = 32, cw = std::min(ui.viewW - 64, 940.f);
+    float y = 4;
+    int lastPage = -1;
+    const wchar_t* lastGroup = nullptr;
+    for (int id : VisibleIds()) {
+        const Item& it = kItems[id];
+        const bool head = Searching() ? it.page != lastPage : (!lastGroup || wcscmp(lastGroup, it.group) != 0);
+        if (head) {
+            if (lastPage >= 0) y += 22;
+            ui.heads.push_back({Searching() ? kPages[it.page].name : it.group, Searching() ? kPages[it.page].icon : wchar_t(0), R(x + 2, y, cw, 22)});
+            y += 32;
+            lastPage = it.page;
+            lastGroup = it.group;
+        } else {
+            y += 6;
+        }
+        ui.cards.push_back(LayoutCard(id, x, y, cw));
+        y = ui.cards.back().card.bottom;
+    }
+    if (Searching()) {
+        if (ui.cards.empty()) y = 96;
+        ui.keysLink = R(x + 2, y + 24, Measure(L"Looking for a shortcut? Search the keys for it", 13, 600).width + 4, 22);
+        y = ui.keysLink.bottom;
+    }
+    ui.contentH = y + 28;
+}
+
+// The key list's rows: the items whose name, menu or keys have every word of the Find box, under their menu.
+void BuildKeyGroups()
+{
+    ui.groups.clear();
+    const std::vector<std::wstring> words = Words(ui.keyQuery);
+    for (size_t i = 0; i < g.keys.size(); ++i) {
+        const KeyItem& k = g.keys[i];
+        if (!HasAll(SectionTitle(k.section) + L" " + k.name + L" " + ShownText(k.now) + L" " + IniText(k.now), words)) continue;
+        const std::wstring title = SectionTitle(k.section);
+        auto gr = std::find_if(ui.groups.begin(), ui.groups.end(), [&](const KeyGroup& x) { return x.title == title; });
+        if (gr == ui.groups.end()) {
+            ui.groups.push_back({title});
+            gr = ui.groups.end() - 1;
+        }
+        gr->items.push_back(int(i));
+    }
+}
+
+void LayoutKeys()
+{
+    const float x = 32, w = std::min(ui.viewW - 64, 940.f);
+    float y = 4;
+    for (KeyGroup& gr : ui.groups) {
+        gr.headY = y;
+        y += 32;
+        gr.card = R(x, y, w, kRowH * float(gr.items.size()));
+        y = gr.card.bottom + 22;
+    }
+    ui.contentH = y + 8;
+}
+
+float MaxScroll() { return std::max(0.f, ui.contentH - ui.viewH); }
+
+std::vector<std::wstring> KeyParts(const Chord& c)
+{
+    std::vector<std::wstring> p;
+    if (c.second & Keymap::Ctrl) p.push_back(L"Ctrl");
+    if (c.second & Keymap::Shift) p.push_back(L"Shift");
+    if (c.second & Keymap::Alt) p.push_back(L"Alt");
+    p.push_back(Keymap::ChordText(c.first, 0));
+    return p;
+}
+
+float KeycapWidth(const std::wstring& s) { return std::max(26.f, Measure(s, 12, 600).width + 16); }
+
+float ChordWidth(const Chord& c)
+{
+    float w = 0;
+    const auto parts = KeyParts(c);
+    for (size_t i = 0; i < parts.size(); ++i) w += KeycapWidth(parts[i]) + (i ? 14.f : 0.f);
+    return w;
+}
+
+void LayoutEditor()
+{
+    ui.chips.clear();
+    ui.chipX.clear();
+    ui.capture = ui.keyDefault = ui.keyClear = {};
+    if (!KeysPage() || ui.sel < 0) return;
+    const D2D1_RECT_F& e = ui.editor;
+    const float x0 = e.left + 32, x1 = e.right - 32;
+    ui.keyClear = R(x1 - 120, e.top + 20, 120, 32);
+    ui.keyDefault = R(ui.keyClear.left - 10 - 150, e.top + 20, 150, 32);
+    float x = x0;
+    const float y = e.top + 72;
+    for (const Chord& c : g.keys[size_t(ui.sel)].now) {
+        const float w = ChordWidth(c) + 22 + 30;
+        ui.chips.push_back(R(x, y, w, 40));
+        ui.chipX.push_back(R(x + w - 34, y + 6, 28, 28));
+        x += w + 10;
+    }
+    ui.capture = R(x, y, 260, 40);
+}
+
+void LayoutMain()
+{
+    RECT rc;
+    GetClientRect(ui.main, &rc);
+    ui.W = float(rc.right) / ui.s;
+    ui.H = float(rc.bottom) / ui.s;
+    ui.searchBox = R(16, 84, kSideW - 32, 36);
+    for (int p = 0; p < kPageCount; ++p) ui.nav[p] = R(12, 136 + 44.f * float(p), kSideW - 24, 40);
+    ui.folderLink = R(24, ui.H - 56, Measure(L"Open the settings folder", 12.5f, 600).width + 2, 20);
+    const float x1 = ui.W - 32;
+    ui.ok = R(x1 - 104, ui.H - kFootH + 17, 104, 34);
+    ui.apply = R(ui.ok.left - 10 - 104, ui.ok.top, 104, 34);
+    ui.cancel = R(ui.apply.left - 10 - 104, ui.ok.top, 104, 34);
+    ui.keyFindBox = R(x1 - 300, 28, 300, 36);
+    ui.resetAll = R(ui.keyFindBox.left - 12 - 150, 28, 150, 36);
+    ui.editor = KeysPage() ? R(kSideW, ui.H - kFootH - kEditorH, ui.W - kSideW, kEditorH) : D2D1_RECT_F{};
+    LayoutEditor();
+    ui.viewW = ui.W - kSideW;
+    ui.viewH = std::max(0.f, ui.H - kHeadH - kFootH - (KeysPage() ? kEditorH : 0));
+}
+
+void LayoutView()
+{
+    if (KeysPage()) LayoutKeys();
+    else LayoutCards();
+    ui.scrollTo = std::clamp(ui.scrollTo, 0.f, MaxScroll());
+    ui.scroll = std::clamp(ui.scroll, 0.f, MaxScroll());
+}
+
+void PlaceEdit(HWND e, const D2D1_RECT_F& box, bool show, float left, float right)
+{
+    if (!show) {
+        if (IsWindowVisible(e)) {
+            if (GetFocus() == e) SetFocus(ui.main);
+            ShowWindow(e, SW_HIDE);
+        }
+        return;
+    }
+    const int x = int(std::lround(left * ui.s)), r = int(std::lround(right * ui.s)), cy = int(std::lround(Cy(box) * ui.s));
+    SetWindowPos(e, nullptr, x, cy - ui.editH / 2, std::max(1, r - x), ui.editH, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void PlaceEdits()
+{
+    PlaceEdit(ui.search, ui.searchBox, true, ui.searchBox.left + 36, ui.searchBox.right - 10);
+    PlaceEdit(ui.keyFind, ui.keyFindBox, KeysPage(), ui.keyFindBox.left + 36, ui.keyFindBox.right - 10);
+    for (int id : {kProfile, kEditor}) {
+        const HWND e = PathEdit(id);
+        const CardBox* c = KeysPage() ? nullptr : FindCard(id);
+        if (!c) {
+            PlaceEdit(e, {}, false, 0, 0);
+            continue;
+        }
+        D2D1_RECT_F b = c->sub;
+        b.top -= ui.scroll;
+        b.bottom -= ui.scroll;
+        PlaceEdit(e, b, true, b.left + 12, b.right - 40);
+        EnableWindow(e, !Disabled(id));
+    }
+}
+
+void Relayout()
+{
+    LayoutMain();
+    SetWindowPos(ui.view, nullptr, int(std::lround(kSideW * ui.s)), int(std::lround(kHeadH * ui.s)), int(std::lround(ui.viewW * ui.s)),
+                 int(std::lround(ui.viewH * ui.s)), SWP_NOZORDER | SWP_NOACTIVATE);
+    LayoutView();
+    PlaceEdits();
+    InvalidateAll();
+}
+
+// ------------------------------------------------------------------------------------------------ animation
+void Animate()
+{
+    if (ui.animating) return;
+    ui.animating = true;
+    ui.tick = GetTickCount64();
+    SetTimer(ui.main, kAnimTimer, 10, nullptr);
+}
+
+float KnobTarget(int id)
+{
+    const Kind k = kItems[id].kind;
+    return (k == Kind::Toggle || k == Kind::GpuBusy) && Get(Id(id), g.now) ? 1.f : 0.f;
+}
+
+Hit HitView(float x, float y);
+
+void Tick()
+{
+    const ULONGLONG now = GetTickCount64();
+    const float dt = std::min(0.05f, float(now - ui.tick) / 1000.f);
+    ui.tick = now;
+    const auto step = [&](float& v, float to, float rate, float snap) {
+        if (v == to) return false;
+        v += (to - v) * (1 - std::exp(-rate * dt));
+        if (std::fabs(to - v) < snap) v = to;
+        return true;
+    };
+    bool moved = false, opened = false;
+    for (int id = 0; id < kIdCount; ++id) {
+        moved |= step(ui.knob[id], KnobTarget(id), 20, 0.004f);
+        opened |= step(ui.openT[id], ui.open[id] ? 1.f : 0.f, 15, 0.003f);
+    }
+    const bool scrolled = step(ui.scroll, ui.scrollTo, 18, 0.4f);
+    if (opened) LayoutView();
+    if (opened || scrolled) {
+        PlaceEdits();
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(ui.view, &p);
+        if (ui.drag.z == zNone && ui.press.z == zNone) ui.hoverV = HitView(float(p.x) / ui.s, float(p.y) / ui.s);
+    }
+    InvalidateRect(ui.view, nullptr, FALSE);
+    if (!moved && !opened && !scrolled) {
+        KillTimer(ui.main, kAnimTimer);
+        ui.animating = false;
+    }
+}
+
+void ScrollTo(float y)
+{
+    ui.scrollTo = std::clamp(y, 0.f, MaxScroll());
+    Animate();
+}
+
+// ------------------------------------------------------------------------------------------------ painting
+bool EnsureRT()
+{
+    if (gRT) return true;
+    const D2D1_RENDER_TARGET_PROPERTIES p =
+        D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+                                     float(ui.dpi), float(ui.dpi));
+    if (FAILED(gD2D->CreateDCRenderTarget(&p, &gRT))) return false;
+    gRT->CreateSolidColorBrush(Col(0), &gBrush);
+    return gBrush != nullptr;
+}
+
+void DropRT()
+{
+    if (gLogo) gLogo->Release();
+    if (gBrush) gBrush->Release();
+    if (gRT) gRT->Release();
+    gLogo = nullptr;
+    gBrush = nullptr;
+    gRT = nullptr;
+}
+
+template <class F>
+void PaintWith(HWND h, F draw)
+{
+    PAINTSTRUCT ps;
+    const HDC dc = BeginPaint(h, &ps);
+    RECT rc;
+    GetClientRect(h, &rc);
+    if (rc.right > 0 && rc.bottom > 0 && EnsureRT() && SUCCEEDED(gRT->BindDC(dc, &rc))) {
+        gRT->BeginDraw();
+        gRT->SetTransform(D2D1::Matrix3x2F::Identity());
+        draw();
+        if (gRT->EndDraw() == D2DERR_RECREATE_TARGET) {
+            DropRT();
+            InvalidateRect(h, nullptr, FALSE);
+        }
+    }
+    EndPaint(h, &ps);
+}
+
+// Deneb's icon at 36 DIPs, from the icon resource (its alpha premultiplied).
+ID2D1Bitmap* Logo()
+{
+    if (gLogo) return gLogo;
+    const int px = int(std::lround(36 * ui.s));
+    const HICON icon = HICON(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, px, px, LR_DEFAULTCOLOR));
+    ICONINFO ii{};
+    if (!icon || !GetIconInfo(icon, &ii)) return nullptr;
+    std::vector<uint32_t> bits(size_t(px) * size_t(px));
+    BITMAPINFO bi{};
+    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), px, -px, 1, 32, BI_RGB};
+    const HDC dc = GetDC(nullptr);
+    const bool ok = ii.hbmColor && GetDIBits(dc, ii.hbmColor, 0, UINT(px), bits.data(), &bi, DIB_RGB_COLORS);
+    ReleaseDC(nullptr, dc);
+    bool alpha = false;
+    for (uint32_t p : bits) alpha = alpha || (p >> 24);
+    for (uint32_t& p : bits) {
+        const uint32_t a = alpha ? p >> 24 : 255;
+        const auto pm = [&](int sh) { return ((((p >> sh) & 255) * a + 127) / 255) << sh; };
+        p = (a << 24) | pm(16) | pm(8) | pm(0);
+    }
+    if (ok)
+        gRT->CreateBitmap(D2D1::SizeU(UINT32(px), UINT32(px)), bits.data(), UINT32(px * 4),
+                          D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), float(ui.dpi),
+                                                 float(ui.dpi)),
+                          &gLogo);
+    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    DestroyIcon(icon);
+    return gLogo;
+}
+
+void PaintButton(const D2D1_RECT_F& r, const std::wstring& text, bool hot, bool primary, float a = 1)
+{
+    if (primary) {
+        FillRound(r, 6, hot ? col::accentHover : col::accentFill, a);
+        Label(text, r, 13, 600, col::white, kCenter | kMiddle, a);
+    } else {
+        FillRound(r, 6, hot ? col::ctrlHover : col::ctrl, a);
+        StrokeRound(r, 6, col::ctrlStroke, 1, a);
+        Label(text, r, 13, 400, col::text, kCenter | kMiddle, a);
+    }
+}
+
+void PaintToggle(const D2D1_RECT_F& r, float t, bool on, bool hot, float a)
+{
+    const float mid = Cy(r);
+    Label(on ? L"On" : L"Off", R(r.left, r.top, Wd(r) - 56, Ht(r)), 13, 400, col::text2, kRight | kMiddle, a);
+    const D2D1_RECT_F sw = R(r.right - 44, mid - 11, 44, 22);
+    if (t < 1) {
+        FillRound(sw, 11, hot ? col::ctrlHover : col::ctrl, a * (1 - t));
+        StrokeRound(sw, 11, col::text3, 1.2f, a * (1 - t));
+    }
+    if (t > 0) FillRound(sw, 11, hot ? col::accentHover : col::accentFill, a * t);
+    Disc(sw.left + 11 + 22 * t, mid, hot ? 7.5f : 7, Mix(col::text2, col::white, t), a);
+}
+
+void PaintSegments(const D2D1_RECT_F& r, const std::vector<D2D1_RECT_F>& parts, const std::vector<std::wstring>& labels, int sel,
+                   Zone zone, int id, float a)
+{
+    FillRound(r, 7, col::ctrl, a);
+    StrokeRound(r, 7, col::ctrlStroke, 1, a);
+    for (size_t i = 0; i < parts.size() && i < labels.size(); ++i) {
+        const bool on = int(i) == sel;
+        if (on) FillRound(parts[i], 5, col::accentFill, a);
+        else if (Hot(zone, id, int(i))) FillRound(parts[i], 5, col::ctrlHover, a);
+        Label(labels[i], parts[i], 13, on ? 600 : 400, on ? col::white : col::text, kCenter | kMiddle, a);
+    }
+}
+
+void PaintSlider(const D2D1_RECT_F& r, int v, int lo, int hi, const std::wstring& value, bool hot, float a)
+{
+    const D2D1_RECT_F t = Track(r);
+    const float mid = Cy(r), f = hi > lo ? float(v - lo) / float(hi - lo) : 0;
+    const float tx = t.left + std::clamp(f, 0.f, 1.f) * Wd(t);
+    FillRound(R(t.left, mid - 2, Wd(t), 4), 2, col::ctrlStroke, a);
+    FillRound(R(t.left, mid - 2, tx - t.left, 4), 2, col::accentFill, a);
+    Disc(tx, mid, 10, col::thumb, a);
+    Ring(tx, mid, 10, col::ctrlStroke, 1, a);
+    Disc(tx, mid, hot ? 6.5f : 5.5f, col::accent, a);
+    Label(value, R(r.right - 74, r.top, 74, Ht(r)), 13, 600, col::text, kRight | kMiddle, a);
+}
+
+void PaintDropdown(const D2D1_RECT_F& r, const std::wstring& text, bool hot, bool open, float a)
+{
+    FillRound(r, 6, hot || open ? col::ctrlHover : col::ctrl, a);
+    StrokeRound(r, 6, open ? col::accent : col::ctrlStroke, 1, a);
+    Label(text, R(r.left + 12, r.top, Wd(r) - 46, Ht(r)), 13, 400, col::text, kMiddle | kDots, a);
+    Glyph(0xE70D, r.right - 18, Cy(r), 10, col::text2, a);
+}
+
+// A key and its modifiers as keycaps: Ctrl + Shift + S. The width drawn.
+float DrawChord(const Chord& c, float x, float cy, float a = 1, bool warn = false)
+{
+    const float x0 = x;
+    const auto parts = KeyParts(c);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i) {
+            Label(L"+", R(x, cy - 10, 14, 20), 11.5f, 400, col::text3, kCenter | kMiddle, a);
+            x += 14;
+        }
+        const float w = KeycapWidth(parts[i]);
+        FillRound(R(x, cy - 12, w, 25), 5, col::keycapEdge, a);
+        FillRound(R(x, cy - 12, w, 23), 5, col::keycap, a);
+        StrokeRound(R(x, cy - 12, w, 23), 5, warn ? col::warn : col::keycapStroke, 1, a);
+        Label(parts[i], R(x, cy - 12, w, 23), 12, 600, warn ? col::warn : col::text, kCenter | kMiddle, a);
+        x += w;
+    }
+    return x - x0;
+}
+
+// A key this item has that goes to another one above it (in the same keymap): this one never gets it.
+bool Shadowed(int item, const Chord& c)
+{
+    const KeyItem& k = g.keys[size_t(item)];
+    for (int j = 0; j < item; ++j) {
+        const KeyItem& o = g.keys[size_t(j)];
+        if (SameScope(k, o) && std::find(o.now.begin(), o.now.end(), c) != o.now.end()) return true;
+    }
+    return false;
+}
+
+void PaintControl(const CardBox& c)
+{
+    const int id = c.id;
+    const Item& it = kItems[id];
+    const float a = Disabled(id) ? 0.38f : 1.f;
+    const int v = Get(Id(id), g.now);
+    switch (it.kind) {
+    case Kind::Toggle: PaintToggle(c.ctrl, ui.knob[id], v != 0, Hot(zControl, id), a); break;
+    case Kind::GpuBusy: {
+        PaintToggle(c.ctrl, ui.knob[id], v != 0, Hot(zControl, id), a);
+        const float sa = a * (v ? 1.f : 0.38f);
+        Label(L"Make way at", c.subLabel, 13, 400, col::text2, kMiddle, sa);
+        const int at = v ? v : gBusyLast;
+        PaintSlider(c.sub, at, 10, 100, std::to_wstring(at) + L" % busy", Hot(zSub, id), sa);
+        break;
+    }
+    case Kind::Threads: {
+        const int used = ThreadsUsed(v);
+        PaintSlider(c.ctrl, used, 1, Hw(), std::to_wstring(used) + L" of " + std::to_wstring(Hw()), Hot(zControl, id), a);
+        Label(L"Saved as", c.subLabel, 13, 400, col::text2, kMiddle, a);
+        const auto modes = ThreadModes();
+        PaintSegments(c.sub, c.subParts, {modes[0], modes[1]}, v <= 0 ? 0 : 1, zSub, id, a);
+        break;
+    }
+    case Kind::Segments: {
+        std::vector<std::wstring> labels;
+        for (const Opt& o : gOpts[id]) labels.push_back(o.label);
+        PaintSegments(c.ctrl, c.parts, labels, OptIndex(id, v), zControl, id, a);
+        break;
+    }
+    case Kind::Dropdown: PaintDropdown(c.ctrl, ValueText(id, g.now), Hot(zControl, id), ui.popId == id, a); break;
+    case Kind::Slider: PaintSlider(c.ctrl, v, 1, 100, std::to_wstring(v), Hot(zControl, id), a); break;
+    case Kind::Stepper: {
+        FillRound(c.ctrl, 6, col::ctrl, a);
+        StrokeRound(c.ctrl, 6, col::ctrlStroke, 1, a);
+        for (int i = 0; i < 2; ++i) {
+            const bool can = i ? v < 65536 : v > 16;
+            if (can && Hot(zControl, id, i)) FillRound(Inset(c.parts[size_t(i)], 2, 2), 5, col::ctrlHover, a);
+            Glyph(i ? 0xE710 : 0xE738, Cx(c.parts[size_t(i)]), Cy(c.ctrl), 11, col::text, a * (can ? 1.f : 0.35f));
+        }
+        FillR(R(c.parts[0].right, c.ctrl.top + 7, 1, 20), col::ctrlStroke, a);
+        FillR(R(c.parts[1].left - 1, c.ctrl.top + 7, 1, 20), col::ctrlStroke, a);
+        Label(MemorySizeText(uint64_t(v) << 20), {c.parts[0].right, c.ctrl.top, c.parts[1].left, c.ctrl.bottom}, 13, 600, col::text,
+              kCenter | kMiddle, a);
+        break;
+    }
+    case Kind::Swatches: {
+        const int at = OptIndex(id, v);
+        if (at >= 0) Label(gOpts[id][size_t(at)].label, R(c.ctrl.left, c.ctrl.top, 64, Ht(c.ctrl)), 13, 400, col::text2, kRight | kMiddle, a);
+        for (size_t i = 0; i < c.parts.size() && i < gOpts[id].size(); ++i) {
+            const D2D1_RECT_F& p = c.parts[i];
+            if (int(i) == at) StrokeRound(Inset(p, -4, -4), 10, col::accent, 2, a);
+            else if (Hot(zControl, id, int(i))) StrokeRound(Inset(p, -3, -3), 9, col::text3, 1, a);
+            FillRound(p, 7, gOpts[id][i].color, a);
+            StrokeRound(p, 7, col::ctrlStroke, 1, a);
+        }
+        break;
+    }
+    case Kind::Path: {
+        PaintButton(c.ctrl, L"Browse…", Hot(zControl, id), false, a);
+        const bool focus = GetFocus() == PathEdit(id);
+        FillRound(c.sub, 6, col::ctrl, a);
+        StrokeRound(c.sub, 6, focus ? col::accent : col::ctrlStroke, 1, a);
+        if (focus) FillRound(R(c.sub.left + 3, c.sub.bottom - 2.5f, Wd(c.sub) - 6, 2), 1, col::accent);
+        if (!Str(Id(id), g.now)->empty()) {
+            if (Hot(zClear, id)) FillRound(c.clear, 5, col::ctrlHover, a);
+            Glyph(0xE711, Cx(c.clear), Cy(c.clear), 10, col::text2, a);
+        }
+        break;
+    }
+    }
+    if (Focused(zControl, id)) FocusRing(it.kind == Kind::Toggle || it.kind == Kind::GpuBusy ? R(c.ctrl.right - 44, Cy(c.ctrl) - 11, 44, 22) : c.ctrl,
+                                         it.kind == Kind::Toggle || it.kind == Kind::GpuBusy ? 11.f : 7.f);
+    if (Focused(zSub, id)) FocusRing(c.sub, 7);
+}
+
+void PaintCard(const CardBox& c)
+{
+    const int id = c.id;
+    const Item& it = kItems[id];
+    const bool hot = ui.hoverV.z >= zCard && ui.hoverV.z <= zResetLink && ui.hoverV.a == id;
+    FillRound(c.card, 8, hot ? col::cardHover : col::card);
+    StrokeRound(c.card, 8, col::stroke);
+    gRT->PushAxisAlignedClip(Inset(c.card, 1, 1), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    const float mid = c.card.top + c.rowH / 2;
+    Glyph(it.icon, c.card.left + 29, mid, 18, Disabled(id) ? col::text3 : col::text2);
+    Label(it.title, c.title, 14.5f, 600, Disabled(id) ? col::text2 : col::text, kWrap);
+    if (NotDefault(id)) Disc(c.title.left + c.titleW + 9, c.title.top + Ht(c.title) / 2 + 0.5f, 3.5f, col::accent);
+    Label(it.desc, c.desc, 12.5f, 400, col::text2, kWrap);
+    if (!Empty(c.need)) Label(NeedText(id), c.need, 12, 400, col::warn, kWrap);
+    PaintControl(c);
+    if (Hot(zChevron, id)) FillRound(c.chevron, 6, col::ctrlHover);
+    Glyph(ui.open[id] ? 0xE70E : 0xE70D, Cx(c.chevron), Cy(c.chevron), 11, col::text2);
+    if (Focused(zChevron, id)) FocusRing(c.chevron, 6);
+    if (const float a = ui.openT[id]; a > 0.001f) {
+        FillR(R(c.title.left, c.base, c.card.right - 20 - c.title.left, 1), col::stroke, a);
+        Label(it.help, c.help, 13, 400, col::text2, kWrap, a);
+        Label(L"Default: " + ValueText(id, g.def), c.def, 12.5f, 400, col::text3, kDots, a);
+        if (NotDefault(id)) Label(L"Reset to default", c.reset, 12.5f, 600, Hot(zResetLink, id) ? col::text : col::accent, 0, a);
+        Label(WhereText(id), c.where, 12, 400, col::text3, kWrap, a);
+    }
+    gRT->PopAxisAlignedClip();
+}
+
+D2D1_RECT_F ScrollThumb()
+{
+    if (ui.contentH <= ui.viewH + 0.5f) return {};
+    const float th = std::max(36.f, ui.viewH * ui.viewH / ui.contentH);
+    const float ty = ui.scroll / MaxScroll() * (ui.viewH - th);
+    return R(ui.viewW - 13, ty + 3, 10, th - 6);
+}
+
+void PaintKeys()
+{
+    const float top = ui.scroll, bottom = ui.scroll + ui.viewH;
+    if (!g.keysError.empty() || ui.groups.empty()) {
+        const std::wstring text = !g.keysError.empty() ? g.keysError : L"No action matches “" + Trim(ui.keyQuery) + L"”.";
+        Glyph(!g.keysError.empty() ? 0xE7BA : 0xE721, ui.viewW / 2, 70, 30, col::text3);
+        Label(text, R(40, 100, ui.viewW - 80, 60), 14, 400, col::text2, kCenter | kWrap);
+        return;
+    }
+    for (const KeyGroup& gr : ui.groups) {
+        if (gr.card.bottom < top || gr.headY > bottom) continue;
+        Label(gr.title, R(gr.card.left + 2, gr.headY, Wd(gr.card), 22), 13, 600, col::text, kMiddle);
+        FillRound(gr.card, 8, col::card);
+        StrokeRound(gr.card, 8, col::stroke);
+        const float colX = gr.card.left + std::max(270.f, Wd(gr.card) * 0.46f);
+        for (size_t r = 0; r < gr.items.size(); ++r) {
+            const D2D1_RECT_F row = R(gr.card.left, gr.card.top + kRowH * float(r), Wd(gr.card), kRowH);
+            if (row.bottom < top || row.top > bottom) continue;
+            const int item = gr.items[r];
+            const KeyItem& k = g.keys[size_t(item)];
+            const bool sel = item == ui.sel;
+            const float mid = Cy(row);
+            if (r) FillR(R(row.left + 16, row.top, Wd(row) - 32, 1), col::stroke, 0.8f);
+            if (sel) {
+                FillRound(Inset(row, 4, 3), 6, col::accentSoft);
+                FillRound(R(row.left + 4, mid - 8, 3, 16), 1.5f, col::accent);
+            } else if (Hot(zKeyRow, item)) {
+                FillRound(Inset(row, 4, 3), 6, col::cardHover);
+            }
+            if (k.now != k.def) Disc(row.left + 18, mid, 3.5f, col::accent);
+            Label(k.name, R(row.left + 30, row.top, colX - row.left - 44, kRowH), 13.5f, sel ? 600 : 400, col::text, kMiddle | kDots);
+            float x = colX;
+            if (k.now.empty()) Label(L"No key", R(x, row.top, 120, kRowH), 12.5f, 400, col::text3, kMiddle);
+            for (const Chord& c : k.now) {
+                if (x + ChordWidth(c) > row.right - 16) {
+                    Label(L"…", R(x, row.top, 20, kRowH), 13, 400, col::text3, kMiddle);
+                    break;
+                }
+                x += DrawChord(c, x, mid, 1, Shadowed(item, c)) + 14;
+            }
+            if (sel && Focused(zKeyList)) FocusRing(Inset(row, 4, 3), 6);
+        }
+    }
+}
+
+void PaintView()
+{
+    FillR(R(0, 0, ui.viewW, ui.viewH), col::bg);
+    gRT->SetTransform(D2D1::Matrix3x2F::Translation(0, -ui.scroll));
+    if (KeysPage()) {
+        PaintKeys();
+    } else {
+        for (const Heading& h : ui.heads) {
+            float hx = h.r.left;
+            if (h.icon) {
+                Glyph(h.icon, hx + 8, Cy(h.r), 14, col::accent);
+                hx += 26;
+            }
+            Label(h.text, R(hx, h.r.top, Wd(h.r), Ht(h.r)), 13, 600, col::text, kMiddle);
+        }
+        for (const CardBox& c : ui.cards)
+            if (c.card.bottom >= ui.scroll && c.card.top <= ui.scroll + ui.viewH) PaintCard(c);
+        if (Searching()) {
+            if (ui.cards.empty()) {
+                Glyph(0xE721, ui.viewW / 2, 34, 30, col::text3);
+                Label(L"No setting matches “" + Trim(WindowText(ui.search)) + L"”.", R(32, 62, ui.viewW - 64, 24), 14, 400, col::text2, kCenter);
+                ui.keysLink.left = (ui.viewW - Wd(ui.keysLink)) / 2;
+                ui.keysLink.right = ui.keysLink.left + Wd(ui.keysLink);
+            }
+            Label(L"Looking for a shortcut? Search the keys for it", ui.keysLink, 13, 600, Hot(zSearchKeysLink) ? col::text : col::accent, kMiddle);
+            if (Focused(zSearchKeysLink)) FocusRing(ui.keysLink, 4);
+        }
+    }
+    gRT->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (ui.scroll > 0.5f) {  // a shade under the header once the page is scrolled
+        ID2D1GradientStopCollection* stops = nullptr;
+        const D2D1_GRADIENT_STOP s[2] = {{0, Col(0, 0.45f)}, {1, Col(0, 0)}};
+        if (SUCCEEDED(gRT->CreateGradientStopCollection(s, 2, &stops))) {
+            ID2D1LinearGradientBrush* lb = nullptr;
+            if (SUCCEEDED(gRT->CreateLinearGradientBrush({{0, 0}, {0, 12}}, stops, &lb))) {
+                gRT->FillRectangle(R(0, 0, ui.viewW, 12), lb);
+                lb->Release();
+            }
+            stops->Release();
+        }
+    }
+    if (const D2D1_RECT_F t = ScrollThumb(); !Empty(t)) {
+        const bool hot = ui.hoverV.z == zScroll || ui.drag.z == zScroll;
+        FillRound(hot ? t : Inset(t, 2, 0), hot ? 5.f : 3.f, col::white, hot ? 0.34f : 0.16f);
+    }
+}
+
+void PaintEditor()
+{
+    const D2D1_RECT_F& e = ui.editor;
+    FillR(e, col::panel);
+    FillR(R(e.left, e.top, Wd(e), 1), col::stroke);
+    const float x0 = e.left + 32, x1 = e.right - 32;
+    if (ui.sel < 0) {
+        Glyph(0xE765, Cx(e), e.top + 62, 26, col::text3);
+        Label(g.keysError.empty() ? L"Pick an action in the list to change its keys." : L"No keys to change.", R(x0, e.top + 88, x1 - x0, 22),
+              13.5f, 400, col::text2, kCenter);
+        return;
+    }
+    const KeyItem& k = g.keys[size_t(ui.sel)];
+    Label(k.name, R(x0, e.top + 18, ui.keyDefault.left - x0 - 16, 26), 17, 600, col::text, kDots | kMiddle);
+    Label(SectionTitle(k.section), R(x0, e.top + 44, ui.keyDefault.left - x0 - 16, 18), 12.5f, 400, col::text2, kDots);
+    const bool canDefault = k.now != k.def, canClear = !k.now.empty();
+    PaintButton(ui.keyDefault, L"Reset to default", canDefault && Hot(zKeyDefault), false, canDefault ? 1.f : 0.4f);
+    PaintButton(ui.keyClear, L"Remove all", canClear && Hot(zKeyClear), false, canClear ? 1.f : 0.4f);
+    if (Focused(zKeyDefault)) FocusRing(ui.keyDefault, 6);
+    if (Focused(zKeyClear)) FocusRing(ui.keyClear, 6);
+    gRT->PushAxisAlignedClip(R(x0 - 4, e.top + 60, x1 - x0 + 8, 70), D2D1_ANTIALIAS_MODE_ALIASED);
+    for (size_t i = 0; i < ui.chips.size() && i < k.now.size(); ++i) {
+        const D2D1_RECT_F& c = ui.chips[i];
+        FillRound(c, 8, col::ctrl);
+        StrokeRound(c, 8, col::ctrlStroke);
+        DrawChord(k.now[i], c.left + 11, Cy(c), 1, Shadowed(ui.sel, k.now[i]));
+        if (Hot(zKeyChipX, ui.sel, int(i))) FillRound(ui.chipX[i], 5, col::ctrlHover);
+        Glyph(0xE711, Cx(ui.chipX[i]), Cy(ui.chipX[i]), 10, col::text2);
+    }
+    const D2D1_RECT_F& cap = ui.capture;
+    if (ui.capturing) {
+        FillRound(cap, 8, col::accentSoft);
+        StrokeRound(cap, 8, col::accent, 1.5f);
+        Glyph(0xE765, cap.left + 22, Cy(cap), 14, col::accent);
+        Label(L"Press a key or turn the wheel…", R(cap.left + 42, cap.top, Wd(cap) - 50, Ht(cap)), 13, 600, col::accent, kMiddle | kDots);
+    } else {
+        FillRound(cap, 8, Hot(zKeyCapture) ? col::ctrlHover : col::panel);
+        StrokeRound(cap, 8, col::text3, 1.2f, 1, gDash);
+        Glyph(0xE710, cap.left + 22, Cy(cap), 12, col::text2);
+        Label(L"Add a key", R(cap.left + 42, cap.top, Wd(cap) - 50, Ht(cap)), 13, 600, col::text, kMiddle);
+    }
+    gRT->PopAxisAlignedClip();
+    if (Focused(zKeyCapture)) FocusRing(cap, 8);
+    // What happened, and what the keys do.
+    std::wstring clash;
+    for (const Chord& c : k.now)
+        for (size_t j = 0; j < g.keys.size(); ++j) {
+            const KeyItem& o = g.keys[j];
+            if (int(j) == ui.sel || !SameScope(k, o) || std::find(o.now.begin(), o.now.end(), c) == o.now.end()) continue;
+            clash += Keymap::ChordText(c.first, c.second) + (int(j) < ui.sel ? L" goes to " : L" is also on ") + ItemTitle(o) +
+                     (int(j) < ui.sel ? L" (above), not here. " : L", which leaves it to this one. ");
+        }
+    const D2D1_RECT_F note = R(x0 + 24, e.top + 124, x1 - x0 - 24, 40);
+    if (!clash.empty()) {
+        Glyph(0xE7BA, x0 + 8, note.top + 9, 13, col::warn);
+        Label(ui.keyNote + clash, note, 12.5f, 400, col::warn, kWrap);
+    } else if (!ui.keyNote.empty()) {
+        Glyph(0xE946, x0 + 8, note.top + 9, 13, col::text2);
+        Label(ui.keyNote, note, 12.5f, 400, col::text2, kWrap);
+    } else {
+        Label(L"Click “Add a key”, then press it, with Ctrl, Shift or Alt if you like. A key another action had moves here.", note, 12.5f, 400,
+              col::text3, kWrap);
+    }
+}
+
+void PaintMain()
+{
+    FillR(R(0, 0, ui.W, ui.H), col::bg);
+    FillR(R(0, 0, kSideW, ui.H), col::side);
+    // The sidebar: Deneb, the search box, the pages, the files.
+    if (ID2D1Bitmap* b = Logo()) gRT->DrawBitmap(b, R(22, 24, 36, 36));
+    Label(L"Deneb", R(70, 21, kSideW - 80, 24), 17, 600, col::text, 0, 1, kFamTitle);
+    Label(L"Settings", R(70, 44, kSideW - 80, 18), 12.5f, 400, col::text2);
+    const bool sf = GetFocus() == ui.search;
+    FillRound(ui.searchBox, 6, col::ctrl);
+    StrokeRound(ui.searchBox, 6, sf ? col::accent : col::ctrlStroke);
+    if (sf) FillRound(R(ui.searchBox.left + 3, ui.searchBox.bottom - 2.5f, Wd(ui.searchBox) - 6, 2), 1, col::accent);
+    Glyph(0xE721, ui.searchBox.left + 19, Cy(ui.searchBox), 13, col::text3);
+    for (int p = 0; p < kPageCount; ++p) {
+        const D2D1_RECT_F& n = ui.nav[p];
+        const bool on = ui.page == p;
+        if (on) FillRound(n, 6, col::accentSoft);
+        else if (Hot(zNav, p)) FillRound(n, 6, col::navHover);
+        if (on) FillRound(R(n.left, Cy(n) - 9, 3, 18), 1.5f, col::accent);
+        Glyph(kPages[p].icon, n.left + 25, Cy(n), 16, on ? col::accent : col::text2);
+        Label(kPages[p].name, R(n.left + 50, n.top, Wd(n) - 56, Ht(n)), 13.5f, on ? 600 : 400, on ? col::text : col::text2, kMiddle | kDots);
+        if (Focused(zNav, p)) FocusRing(n, 6);
+    }
+    const std::wstring note = L"Open Deneb windows take the changes when they start, or with Alt\u2060+\u2060Space › Config › Reload config.";
+    const float noteH = Measure(note, 11.5f, 400, kSideW - 48, true).height;
+    Label(note, R(24, ui.folderLink.top - 12 - noteH, kSideW - 48, noteH), 11.5f, 400, col::text3, kWrap);
+    Label(L"Open the settings folder", ui.folderLink, 12.5f, 600, Hot(zFolderLink) ? col::text : col::accent, kMiddle);
+    Label(L"Deneb " DENEB_VERSION, R(24, ui.H - 32, kSideW - 48, 18), 11.5f, 400, col::text3);
+    // The header.
+    const float hx = kSideW + 32, titleW = (KeysPage() ? ui.resetAll.left : ui.W - 32) - hx - 16;
+    std::wstring title, subtitle;
+    if (Searching()) {
+        title = L"Search";
+        const size_t n = ui.cards.size();
+        const std::wstring q = L"“" + Trim(WindowText(ui.search)) + L"”";
+        subtitle = n ? std::to_wstring(n) + (n == 1 ? L" setting matches " : L" settings match ") + q : L"Nothing matches " + q;
+    } else {
+        title = kPages[ui.page].name;
+        subtitle = kPages[ui.page].subtitle;
+    }
+    Label(title, R(hx, 22, titleW, 42), 28, 600, col::text, kDots | kMiddle, 1, kFamTitle);
+    Label(subtitle, R(hx, 68, ui.W - hx - 32, 22), 13.5f, 400, col::text2, kDots);
+    if (KeysPage()) {
+        const bool kf = GetFocus() == ui.keyFind;
+        FillRound(ui.keyFindBox, 6, col::ctrl);
+        StrokeRound(ui.keyFindBox, 6, kf ? col::accent : col::ctrlStroke);
+        if (kf) FillRound(R(ui.keyFindBox.left + 3, ui.keyFindBox.bottom - 2.5f, Wd(ui.keyFindBox) - 6, 2), 1, col::accent);
+        Glyph(0xE721, ui.keyFindBox.left + 19, Cy(ui.keyFindBox), 13, col::text3);
+        const bool can = !g.keys.empty();
+        PaintButton(ui.resetAll, L"Reset all keys", can && Hot(zKeysResetAll), false, can ? 1.f : 0.4f);
+        if (Focused(zKeysResetAll)) FocusRing(ui.resetAll, 6);
+        PaintEditor();
+    }
+    // The footer.
+    FillR(R(kSideW, ui.H - kFootH, ui.W - kSideW, kFootH), col::bg);
+    FillR(R(kSideW, ui.H - kFootH, ui.W - kSideW, 1), col::stroke);
+    const int n = Pending();
+    const D2D1_RECT_F st = R(hx, ui.H - kFootH, ui.cancel.left - hx - 16, kFootH);
+    if (n) {
+        Disc(hx + 4, Cy(st), 4, col::accent);
+        Label(std::to_wstring(n) + (n == 1 ? L" change" : L" changes") + L" not saved yet", Inset(st, 16, 0), 13, 600, col::text, kMiddle | kDots);
+    } else if (ui.saved) {
+        Glyph(0xE73E, hx + 7, Cy(st), 13, col::good);
+        Label(L"Saved. Open Deneb windows take it with Config › Reload config.", R(st.left + 22, st.top, Wd(st) - 22, Ht(st)), 12.5f,
+              400, col::text2, kMiddle | kDots);
+    } else {
+        Label(L"No changes yet", st, 12.5f, 400, col::text3, kMiddle);
+    }
+    PaintButton(ui.cancel, L"Cancel", Hot(zCancel), false);
+    PaintButton(ui.apply, L"Apply", n && Hot(zApply), false, n ? 1.f : 0.4f);
+    PaintButton(ui.ok, L"OK", Hot(zOk), true);
+    if (Focused(zCancel)) FocusRing(ui.cancel, 6);
+    if (Focused(zApply)) FocusRing(ui.apply, 6);
+    if (Focused(zOk)) FocusRing(ui.ok, 6);
+}
+
+void PaintPopup()
+{
+    FillR(R(0, 0, ui.popW, ui.popH), col::popup);
+    if (ui.popFrame) StrokeRound(R(0, 0, ui.popW, ui.popH), 0, col::ctrlStroke);
+    if (ui.popId < 0) return;
+    const int v = Get(Id(ui.popId), g.now);
+    const auto& opts = gOpts[ui.popId];
+    for (size_t i = 0; i < ui.popRows.size() && i < opts.size(); ++i) {
+        const D2D1_RECT_F& r = ui.popRows[i];
+        const bool on = opts[i].value == v, hot = int(i) == ui.popHot;
+        if (hot) FillRound(r, 6, col::ctrlHover);
+        if (on) FillRound(R(r.left + 2, Cy(r) - 9, 3, 18), 1.5f, col::accent);
+        if (opts[i].desc.empty()) {
+            Label(opts[i].label, R(r.left + 16, r.top, Wd(r) - 52, Ht(r)), 13.5f, on ? 600 : 400, col::text, kMiddle | kDots);
+        } else {
+            Label(opts[i].label, R(r.left + 16, r.top + 8, Wd(r) - 52, 20), 13.5f, on ? 600 : 400, col::text, kDots);
+            Label(opts[i].desc, R(r.left + 16, r.top + 28, Wd(r) - 52, 18), 12, 400, col::text2, kDots);
+        }
+        if (on) Glyph(0xE73E, r.right - 20, Cy(r), 12, col::accent);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ changing things
+void ValueChanged()
+{
+    ui.saved = false;
+    LayoutView();
+    LayoutEditor();
+    PlaceEdits();
+    InvalidateAll();
+    Animate();
+}
+
+void SetValue(int id, int v)
+{
+    if (Get(Id(id), g.now) == v) return;
+    Set(Id(id), g.now, v);
+    ValueChanged();
+}
+
+void SetThreadsUsed(int used)
+{
+    const int v = Get(kThreads, g.now);
+    SetValue(kThreads, v <= 0 ? -(Hw() - used) : used);
+}
+
+void SetThreadsMode(int exact)
+{
+    const int used = ThreadsUsed(Get(kThreads, g.now));
+    SetValue(kThreads, exact ? used : -(Hw() - used));
+}
+
+void ToggleBusy()
+{
+    const int v = Get(kGpuBusy, g.now);
+    if (v) gBusyLast = v;
+    SetValue(kGpuBusy, v ? 0 : gBusyLast);
+}
+
+void StepVram(int dir)
+{
+    std::vector<int> sizes;
+    for (int mb = 16; mb <= 65536; mb *= 2) sizes.push_back(mb);
+    const int file = Get(kVram, g.was);
+    if (std::find(sizes.begin(), sizes.end(), file) == sizes.end()) sizes.insert(std::lower_bound(sizes.begin(), sizes.end(), file), file);
+    const int cur = Get(kVram, g.now);
+    if (dir > 0) {
+        const auto next = std::upper_bound(sizes.begin(), sizes.end(), cur);
+        if (next != sizes.end()) SetValue(kVram, *next);
+    } else {
+        const auto at = std::lower_bound(sizes.begin(), sizes.end(), cur);
+        if (at != sizes.begin()) SetValue(kVram, *(at - 1));
+    }
 }
 
 // An open-file box for a program or an ICC profile: the file chosen, quoted when it is a program; empty: none chosen.
-std::wstring Browse(HWND page, const std::wstring& current, bool program)
+std::wstring BrowseFile(const std::wstring& current, bool program)
 {
     wchar_t file[MAX_PATH * 4] = L"";
     std::wstring start = current;
     if (start.size() >= 2 && start.front() == L'"') start = start.substr(1, start.find(L'"', 1) - 1);
     wcsncpy_s(file, start.c_str(), _TRUNCATE);
     OPENFILENAMEW of{sizeof(of)};
-    of.hwndOwner = page;
+    of.hwndOwner = ui.main;
     of.lpstrFile = file;
     of.nMaxFile = DWORD(std::size(file));
     of.lpstrFilter = program ? L"Programs (*.exe)\0*.exe\0All files\0*.*\0" : L"ICC profiles (*.icc, *.icm)\0*.icc;*.icm\0All files\0*.*\0";
@@ -290,582 +1891,1147 @@ std::wstring Browse(HWND page, const std::wstring& current, bool program)
     return program ? L"\"" + std::wstring(file) + L"\"" : std::wstring(file);
 }
 
-// ------------------------------------------------------------------------------------------------ Performance
-void PerformanceShowEnabled(HWND page)
+void BrowsePath(int id)
 {
-    const bool but = Checked(page, IDC_THREADS_BUT), gpu = Checked(page, IDC_GPU_DECODE), busy = gpu && Checked(page, IDC_GPU_BUSY);
-    for (int id : {IDC_THREADS_BUT_N, IDC_THREADS_BUT_SPIN}) EnableWindow(GetDlgItem(page, id), but);
-    for (int id : {IDC_THREADS_EXACT_N, IDC_THREADS_EXACT_SPIN}) EnableWindow(GetDlgItem(page, id), !but);
-    EnableWindow(GetDlgItem(page, IDC_GPU_BUSY), gpu);
-    for (int id : {IDC_GPU_BUSY_N, IDC_GPU_BUSY_SPIN, IDC_GPU_BUSY_UNIT}) EnableWindow(GetDlgItem(page, id), busy);
+    const std::wstring f = BrowseFile(*Str(Id(id), g.now), id == kEditor);
+    if (!f.empty()) SetWindowTextW(PathEdit(id), f.c_str());
 }
 
-void PerformanceNote(HWND page)
+void ResetToDefault(int id)
 {
-    const int hw = int(HardwareThreads());
-    const int n = Checked(page, IDC_THREADS_BUT) ? std::max(1, hw - SpinValue(page, IDC_THREADS_BUT_SPIN))
-                                                 : std::min(hw, SpinValue(page, IDC_THREADS_EXACT_SPIN));
-    wchar_t text[160];
-    swprintf(text, std::size(text), L"This PC has %d hardware threads: Deneb would use %d. Default: all but 1.", hw, n);
-    SetDlgItemTextW(page, IDC_THREADS_NOTE, text);
+    if (Str(Id(id), g.now)) SetWindowTextW(PathEdit(id), L"");
+    else SetValue(id, Get(Id(id), g.def));
 }
 
-void PerformanceInit(HWND page)
+void EnsureVisible(float top, float bottom)
 {
-    const Settings& s = g.now;
-    const int hw = int(HardwareThreads());
-    const bool but = s.maxThreads <= 0;
-    CheckRadioButton(page, IDC_THREADS_BUT, IDC_THREADS_EXACT, but ? IDC_THREADS_BUT : IDC_THREADS_EXACT);
-    SetSpin(page, IDC_THREADS_BUT_SPIN, 0, std::max(0, hw - 1), but ? std::min(-s.maxThreads, hw - 1) : 1);
-    SetSpin(page, IDC_THREADS_EXACT_SPIN, 1, hw, but ? std::max(1, hw - 1) : std::min(s.maxThreads, hw));
-    SetCheck(page, IDC_GPU_DECODE, s.gpuDecode);
-    SetCheck(page, IDC_GPU_BUSY, s.gpuBusyPercent > 0);
-    SetSpin(page, IDC_GPU_BUSY_SPIN, 10, 100, s.gpuBusyPercent > 0 ? int(s.gpuBusyPercent) : 70);
-    SetSpin(page, IDC_VRAM_SPIN, 16, 65536, int(s.vramBudgetMB));
-    // As Deneb's Config > Memory budget: Auto, the sizes up to four fifths of this PC's memory, the file's own size.
-    const HWND ram = GetDlgItem(page, IDC_RAM);
-    const uint64_t physical = PhysicalMemoryBytes();
-    const auto add = [&](const std::wstring& text, uint32_t mb) {
-        const int i = ComboBox_AddString(ram, text.c_str());
-        ComboBox_SetItemData(ram, i, mb);
-        if (mb == s.ramBudgetMB) ComboBox_SetCurSel(ram, i);
-    };
-    add(L"Auto (" + MemorySizeText(RamBudgetBytes(0, physical)) + L")", 0);
-    bool listed = s.ramBudgetMB == 0;
-    for (uint32_t gb : kRamSizesGB) {
-        if (physical && (uint64_t(gb) << 30) > physical / 5 * 4) break;
-        add(std::to_wstring(gb) + L" GB", gb * 1024);
-        listed = listed || s.ramBudgetMB == gb * 1024;
+    float to = ui.scrollTo;
+    if (bottom + 12 > to + ui.viewH) to = bottom + 12 - ui.viewH;
+    if (top - 12 < to) to = top - 12;
+    if (to != ui.scrollTo) ScrollTo(to);
+}
+
+void ToggleOpen(int id)
+{
+    ui.open[id] = !ui.open[id];
+    if (const CardBox* c = FindCard(id); c && ui.open[id]) EnsureVisible(c->card.top, c->card.top + c->fullH);
+    Animate();
+}
+
+void ClosePopup()
+{
+    if (ui.popId < 0) return;
+    ui.popId = -1;
+    ShowWindow(ui.pop, SW_HIDE);
+    if (GetCapture() == ui.pop) ReleaseCapture();
+    InvalidateRect(ui.view, nullptr, FALSE);
+}
+
+void OpenPopup(int id)
+{
+    const CardBox* c = FindCard(id);
+    if (!c) return;
+    ui.popRows.clear();
+    const float w = std::max(Wd(c->ctrl), 300.f);
+    float y = 6;
+    for (const Opt& o : gOpts[id]) {
+        const float h = o.desc.empty() ? 36.f : 52.f;
+        ui.popRows.push_back(R(6, y, w - 12, h));
+        y += h;
     }
-    if (!listed) add(MemorySizeText(uint64_t(s.ramBudgetMB) << 20) + L" (Deneb.ini)", s.ramBudgetMB);
-    PerformanceShowEnabled(page);
-    PerformanceNote(page);
+    ui.popW = w;
+    ui.popH = y + 6;
+    const int pw = int(std::lround(w * ui.s)), ph = int(std::lround(ui.popH * ui.s));
+    POINT below{LONG(std::lround(c->ctrl.right * ui.s)) - pw, LONG(std::lround((c->ctrl.bottom - ui.scroll + 4) * ui.s))};
+    POINT above{below.x, LONG(std::lround((c->ctrl.top - ui.scroll - 4) * ui.s)) - ph};
+    ClientToScreen(ui.view, &below);
+    ClientToScreen(ui.view, &above);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromWindow(ui.view, MONITOR_DEFAULTTONEAREST), &mi);
+    POINT at = below.y + ph <= mi.rcWork.bottom || above.y < mi.rcWork.top ? below : above;
+    at.x = std::clamp(at.x, mi.rcWork.left, std::max(mi.rcWork.left, LONG(mi.rcWork.right - pw)));
+    ui.popId = id;
+    ui.popHot = OptIndex(id, Get(Id(id), g.now));
+    SetWindowPos(ui.pop, HWND_TOP, at.x, at.y, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(ui.pop, nullptr, FALSE);
+    SetCapture(ui.pop);
+    InvalidateRect(ui.view, nullptr, FALSE);
 }
 
-void PerformanceCollect(HWND page)
+void ChoosePopup(int i)
 {
-    Settings& s = g.now;
-    s.maxThreads = Checked(page, IDC_THREADS_BUT) ? -SpinValue(page, IDC_THREADS_BUT_SPIN) : SpinValue(page, IDC_THREADS_EXACT_SPIN);
-    s.gpuDecode = Checked(page, IDC_GPU_DECODE);
-    // Off while the GPU codec is off too: a busy mark only matters to it, and it keeps its value meanwhile.
-    s.gpuBusyPercent = Checked(page, IDC_GPU_BUSY) ? uint32_t(SpinValue(page, IDC_GPU_BUSY_SPIN)) : 0;
-    s.vramBudgetMB = uint32_t(SpinValue(page, IDC_VRAM_SPIN));
-    const HWND ram = GetDlgItem(page, IDC_RAM);
-    if (const int i = ComboBox_GetCurSel(ram); i >= 0) s.ramBudgetMB = uint32_t(ComboBox_GetItemData(ram, i));
+    const int id = ui.popId;
+    ClosePopup();
+    if (id >= 0 && i >= 0 && i < int(gOpts[id].size())) SetValue(id, gOpts[id][size_t(i)].value);
 }
 
-// ------------------------------------------------------------------------------------------------ UI
-void UiInit(HWND page)
+void SelectPage(int p)
 {
-    const Settings& s = g.now;
-    CheckRadioButton(page, IDC_RBUTTON_ROI, IDC_RBUTTON_MENU, g.rbutton == L"Menu" ? IDC_RBUTTON_MENU : IDC_RBUTTON_ROI);
-    const HWND wheel = GetDlgItem(page, IDC_WHEEL);
-    int at = -1;
-    for (size_t i = 0; i < std::size(kWheelSteps); ++i) {
-        ComboBox_AddString(wheel, kWheelLabels[i]);
-        if (kWheelSteps[i] == s.wheelStep) at = int(i);
+    ClosePopup();
+    ui.capturing = false;
+    ui.lastPage = p;
+    if (GetWindowTextLengthW(ui.search)) {
+        SetWindowTextW(ui.search, L"");  // EN_CHANGE takes it to lastPage
+        return;
     }
-    if (at < 0) {  // a factor typed into Deneb.ini: kept, as the last entry
-        wchar_t text[64];
-        swprintf(text, std::size(text), L"×%.4g per notch (Deneb.ini)", s.wheelStep);
-        at = ComboBox_AddString(wheel, text);
+    if (ui.page == p) return;
+    ui.page = p;
+    ui.scroll = ui.scrollTo = 0;
+    ui.hoverV = {};
+    Relayout();
+}
+
+void OnSearch()
+{
+    const bool any = !Trim(WindowText(ui.search)).empty();
+    ClosePopup();
+    if (any && !Searching()) {
+        ui.lastPage = ui.page;
+        ui.page = kSearch;
+    } else if (!any && Searching()) {
+        ui.page = ui.lastPage;
     }
-    ComboBox_SetCurSel(wheel, at);
-    SetCheck(page, IDC_REMEMBER_POS, s.rememberPosition);
-    SetCheck(page, IDC_RESIZE_ON_NEXT, s.resizeOnNext);
-    SetCheck(page, IDC_TOOL_BAR, s.toolBar);
-    SetCheck(page, IDC_POINT_TAGS, s.pointTags);
-    SetCheck(page, IDC_STATUS_PANEL, s.statusPanel);
-    SetCheck(page, IDC_INFO_PANEL, s.info);
-    SetCheck(page, IDC_GRID, s.grid);
-    SetCheck(page, IDC_VALUES, s.values);
-    SetCheck(page, IDC_DEBUG_INFO, s.debugInfo);
-    const HWND filter = GetDlgItem(page, IDC_FILTER), background = GetDlgItem(page, IDC_BACKGROUND);
-    for (uint32_t i = 0; i < 5; ++i) ComboBox_AddString(filter, FilterLabel(ZoomFilter(i)));
-    ComboBox_SetCurSel(filter, int(s.filter));
-    for (uint32_t i = 0; i < 4; ++i) ComboBox_AddString(background, BackgroundLabel(Background(i)));
-    ComboBox_SetCurSel(background, int(s.background));
-    SetCheck(page, IDC_CONFIRM_DELETE, s.confirmDelete);
-    SetDlgItemTextW(page, IDC_EDITOR, g.editor.c_str());
+    ui.scroll = ui.scrollTo = 0;
+    ui.hoverV = {};
+    Relayout();
 }
 
-void UiCollect(HWND page)
+void SearchKeys()
 {
-    Settings& s = g.now;
-    g.rbutton = Checked(page, IDC_RBUTTON_MENU) ? L"Menu" : L"ROI";
-    const int wheel = ComboBox_GetCurSel(GetDlgItem(page, IDC_WHEEL));
-    if (wheel >= 0 && wheel < int(std::size(kWheelSteps))) s.wheelStep = kWheelSteps[wheel];  // else the file's own factor stays
-    s.rememberPosition = Checked(page, IDC_REMEMBER_POS);
-    s.resizeOnNext = Checked(page, IDC_RESIZE_ON_NEXT);
-    s.toolBar = Checked(page, IDC_TOOL_BAR);
-    s.pointTags = Checked(page, IDC_POINT_TAGS);
-    s.statusPanel = Checked(page, IDC_STATUS_PANEL);
-    s.info = Checked(page, IDC_INFO_PANEL);
-    s.grid = Checked(page, IDC_GRID);
-    s.values = Checked(page, IDC_VALUES);
-    s.debugInfo = Checked(page, IDC_DEBUG_INFO);
-    s.filter = ZoomFilter(std::max(0, ComboBox_GetCurSel(GetDlgItem(page, IDC_FILTER))));
-    s.background = Background(std::max(0, ComboBox_GetCurSel(GetDlgItem(page, IDC_BACKGROUND))));
-    s.confirmDelete = Checked(page, IDC_CONFIRM_DELETE);
-    g.editor = Text(page, IDC_EDITOR);
+    const std::wstring q = Trim(WindowText(ui.search));
+    SelectPage(kKeys);
+    SetWindowTextW(ui.keyFind, q.c_str());
+    SetFocus(ui.keyFind);
 }
 
-// ------------------------------------------------------------------------------------------------ Image
-void ImageInit(HWND page)
+// ------------------------------------------------------------------------------------------------ the keys
+void KeysChanged()
 {
-    const Settings& s = g.now;
-    SetCheck(page, IDC_COLOR_MANAGEMENT, s.colorManagement);
-    SetDlgItemTextW(page, IDC_DISPLAY_PROFILE, g.profile.c_str());
-    SetCheck(page, IDC_RAW_DEVELOP, s.rawDevelop);
-    SetCheck(page, IDC_CAMERA_COLOR, s.cameraColor);
-    SetCheck(page, IDC_LENS, s.lensCorrection);
-    SetSpin(page, IDC_QUALITY_SPIN, 1, 100, int(s.saveQuality));
-    SetCheck(page, IDC_SAVE_XMP, s.saveAsXmp);
-    const HWND levels = GetDlgItem(page, IDC_AUTO_LEVELS);  // as View > Auto levels
-    ComboBox_AddString(levels, L"Auto stretch (default)");
-    ComboBox_AddString(levels, L"Min .. max");
-    ComboBox_SetCurSel(levels, s.autoStretch ? 0 : 1);
+    ui.saved = false;
+    LayoutMain();
+    LayoutView();
+    InvalidateAll();
 }
 
-void ImageCollect(HWND page)
+void OnKeyFind()
 {
-    Settings& s = g.now;
-    s.colorManagement = Checked(page, IDC_COLOR_MANAGEMENT);
-    g.profile = Text(page, IDC_DISPLAY_PROFILE);
-    s.rawDevelop = Checked(page, IDC_RAW_DEVELOP);
-    s.cameraColor = Checked(page, IDC_CAMERA_COLOR);
-    s.lensCorrection = Checked(page, IDC_LENS);
-    s.saveQuality = uint32_t(SpinValue(page, IDC_QUALITY_SPIN));
-    s.saveAsXmp = Checked(page, IDC_SAVE_XMP);
-    s.autoStretch = ComboBox_GetCurSel(GetDlgItem(page, IDC_AUTO_LEVELS)) != 1;
+    ui.keyQuery = WindowText(ui.keyFind);
+    BuildKeyGroups();
+    ui.scroll = ui.scrollTo = 0;
+    LayoutView();
+    InvalidateAll();
 }
 
-// ------------------------------------------------------------------------------------------------ Keys
-int RowOf(HWND list, int item)
+std::vector<int> KeyOrder()
 {
-    LVFINDINFOW f{};
-    f.flags = LVFI_PARAM;
-    f.lParam = item;
-    return int(SendMessageW(list, LVM_FINDITEMW, WPARAM(-1), LPARAM(&f)));
+    std::vector<int> out;
+    for (const KeyGroup& gr : ui.groups) out.insert(out.end(), gr.items.begin(), gr.items.end());
+    return out;
 }
 
-void UpdateRow(HWND list, int item)
+void EnsureKeyVisible(int item)
 {
-    const int row = RowOf(list, item);
-    if (row < 0) return;
-    std::wstring keys = ShownText(g.keys[size_t(item)].now);
-    ListView_SetItemText(list, row, 1, keys.data());
+    for (const KeyGroup& gr : ui.groups)
+        for (size_t r = 0; r < gr.items.size(); ++r)
+            if (gr.items[r] == item) {
+                const float top = gr.card.top + kRowH * float(r);
+                EnsureVisible(r ? top : gr.headY, top + kRowH);
+                return;
+            }
 }
 
-// The list: the items whose name, menu or keys have every word of the Find box, under their menu.
-void FillList(HWND page)
+void SelectKey(int item)
 {
-    const HWND list = GetDlgItem(page, IDC_LIST);
-    std::wstring find = Text(page, IDC_FIND);
-    for (wchar_t& c : find) c = wchar_t(towlower(c));
-    std::vector<std::wstring> words;
-    for (size_t at = 0; at < find.size();) {
-        const size_t sp = std::min(find.find(L' ', at), find.size());
-        if (sp > at) words.push_back(find.substr(at, sp - at));
-        at = sp + 1;
-    }
-    g.filling = true;
-    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
-    ListView_DeleteAllItems(list);
-    ListView_RemoveAllGroups(list);
-    std::vector<std::wstring> groups;
-    int row = 0, selRow = -1;
-    for (size_t i = 0; i < g.keys.size(); ++i) {
-        const KeyItem& k = g.keys[i];
-        std::wstring hay = SectionTitle(k.section) + L" " + k.name + L" " + ShownText(k.now) + L" " + IniText(k.now);
-        for (wchar_t& c : hay) c = wchar_t(towlower(c));
-        bool match = true;
-        for (const std::wstring& w : words) match = match && hay.find(w) != std::wstring::npos;
-        if (!match) continue;
-        auto group = std::find(groups.begin(), groups.end(), k.section);
-        if (group == groups.end()) {
-            std::wstring header = SectionTitle(k.section);
-            LVGROUP gr{sizeof(gr)};
-            gr.mask = LVGF_HEADER | LVGF_GROUPID;
-            gr.pszHeader = header.data();
-            gr.iGroupId = int(groups.size());
-            ListView_InsertGroup(list, -1, &gr);
-            groups.push_back(k.section);
-            group = groups.end() - 1;
-        }
-        std::wstring name = k.name, keys = ShownText(k.now), defaults = ShownText(ParseKeys(k.defaults));
-        LVITEMW it{};
-        it.mask = LVIF_TEXT | LVIF_PARAM | LVIF_GROUPID;
-        it.iItem = row;
-        it.pszText = name.data();
-        it.lParam = LPARAM(i);
-        it.iGroupId = int(group - groups.begin());
-        const int at = int(SendMessageW(list, LVM_INSERTITEMW, 0, LPARAM(&it)));
-        ListView_SetItemText(list, at, 1, keys.data());
-        ListView_SetItemText(list, at, 2, defaults.data());
-        if (int(i) == g.sel) selRow = at;
-        ++row;
-    }
-    if (selRow >= 0) {
-        ListView_SetItemState(list, selRow, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        ListView_EnsureVisible(list, selRow, FALSE);
-    }
-    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
-    InvalidateRect(list, nullptr, TRUE);
-    g.filling = false;
+    if (ui.sel != item) ui.keyNote.clear();
+    ui.sel = item;
+    ui.capturing = false;
+    LayoutEditor();
+    InvalidateAll();
 }
 
-// What the selected item's keys do: one given to an item above it (in the same keymap) is that one's.
-std::wstring ClashNote(int item)
+void KeyStep(int delta, bool toEnd = false)
 {
-    const KeyItem& k = g.keys[size_t(item)];
-    std::wstring note;
-    for (const Chord& c : k.now)
-        for (size_t j = 0; j < g.keys.size(); ++j) {
-            const KeyItem& o = g.keys[j];
-            if (int(j) == item || !SameScope(k, o) || std::find(o.now.begin(), o.now.end(), c) == o.now.end()) continue;
-            note += Keymap::ChordText(c.first, c.second) + (int(j) < item ? L" goes to " : L" is also on ") + ItemTitle(o) +
-                    (int(j) < item ? L" (above), not here. " : L", which leaves it to this one. ");
-        }
-    return note;
-}
-
-void ShowItem(HWND page, const std::wstring& note = {})
-{
-    const bool on = g.sel >= 0;
-    SetDlgItemTextW(page, IDC_ACTION, on ? ItemTitle(g.keys[size_t(g.sel)]).c_str() : L"Pick an item in the list.");
-    const HWND chords = GetDlgItem(page, IDC_CHORDS);
-    ListBox_ResetContent(chords);
-    if (on)
-        for (const Chord& c : g.keys[size_t(g.sel)].now) ListBox_AddString(chords, Keymap::ChordText(c.first, c.second).c_str());
-    for (int id : {IDC_CHORDS, IDC_CAPTURE, IDC_CLEAR, IDC_DEFAULT}) EnableWindow(GetDlgItem(page, id), on);
-    EnableWindow(GetDlgItem(page, IDC_REMOVE), on && ListBox_GetCount(chords) > 0);
-    std::wstring text = note;
-    if (on) text += ClashNote(g.sel);
-    if (!g.keysError.empty()) text = g.keysError;
-    SetDlgItemTextW(page, IDC_KEY_NOTE, text.c_str());
+    const std::vector<int> order = KeyOrder();
+    if (order.empty()) return;
+    int i = int(std::find(order.begin(), order.end(), ui.sel) - order.begin());
+    if (i >= int(order.size())) i = delta > 0 ? -1 : int(order.size());
+    i = toEnd ? (delta > 0 ? int(order.size()) - 1 : 0) : std::clamp(i + delta, 0, int(order.size()) - 1);
+    SelectKey(order[size_t(i)]);
+    EnsureKeyVisible(order[size_t(i)]);
 }
 
 // The item's keys are now `chords`: a key another item of the same keymap had is taken from it (said in the note).
-void SetChords(HWND page, std::vector<Chord> chords)
+void SetChords(std::vector<Chord> chords)
 {
-    if (g.sel < 0) return;
-    KeyItem& k = g.keys[size_t(g.sel)];
-    const HWND list = GetDlgItem(page, IDC_LIST);
+    if (ui.sel < 0) return;
+    KeyItem& k = g.keys[size_t(ui.sel)];
     std::wstring note;
     for (const Chord& c : chords) {
         if (std::find(k.now.begin(), k.now.end(), c) != k.now.end()) continue;  // had it: nothing taken
         for (size_t j = 0; j < g.keys.size(); ++j) {
             KeyItem& o = g.keys[j];
             const auto at = std::find(o.now.begin(), o.now.end(), c);
-            if (int(j) == g.sel || !SameScope(k, o) || at == o.now.end()) continue;
+            if (int(j) == ui.sel || !SameScope(k, o) || at == o.now.end()) continue;
             o.now.erase(at);
-            UpdateRow(list, int(j));
             note += Keymap::ChordText(c.first, c.second) + L" taken from " + ItemTitle(o) + L". ";
         }
     }
     k.now = std::move(chords);
-    UpdateRow(list, g.sel);
-    ShowItem(page, note);
-    Changed(page);
+    ui.keyNote = note;
+    KeysChanged();
 }
 
-void AddChord(HWND page, uint32_t vk, unsigned mods)
+void AddChord(uint32_t vk, unsigned mods)
 {
-    if (g.sel < 0) return;
+    if (ui.sel < 0) return;
     if (Keymap::ChordIni(vk, mods).empty()) {
-        ShowItem(page, L"Deneb has no name for that key: it cannot be given. ");
+        ui.keyNote = L"Deneb has no name for that key, so it cannot be given. ";
+        InvalidateAll();
         return;
     }
-    std::vector<Chord> chords = g.keys[size_t(g.sel)].now;
+    std::vector<Chord> chords = g.keys[size_t(ui.sel)].now;
     if (std::find(chords.begin(), chords.end(), Chord{vk, mods}) != chords.end()) {
-        ShowItem(page, Keymap::ChordText(vk, mods) + L" is this item's already. ");
+        ui.keyNote = Keymap::ChordText(vk, mods) + L" is this action's already. ";
+        InvalidateAll();
         return;
     }
     chords.push_back({vk, mods});
-    SetChords(page, std::move(chords));
+    SetChords(std::move(chords));
 }
 
-void KeysInit(HWND page)
+void RemoveChord(int i)
 {
-    const HWND list = GetDlgItem(page, IDC_LIST);
-    ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-    SendMessageW(list, LVM_ENABLEGROUPVIEW, TRUE, 0);
-    RECT r;
-    GetClientRect(list, &r);
-    const int w = r.right - r.left - GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(list));
-    const struct { const wchar_t* title; int part; } cols[] = {{L"Action", 46}, {L"Keys", 30}, {L"Default", 24}};
-    for (int i = 0; i < 3; ++i) {
-        LVCOLUMNW c{};
-        c.mask = LVCF_TEXT | LVCF_WIDTH;
-        c.pszText = const_cast<wchar_t*>(cols[i].title);
-        c.cx = w * cols[i].part / 100;
-        ListView_InsertColumn(list, i, &c);
+    if (ui.sel < 0) return;
+    std::vector<Chord> chords = g.keys[size_t(ui.sel)].now;
+    if (i < 0) i = int(chords.size()) - 1;  // the last one
+    if (i < 0 || i >= int(chords.size())) return;
+    chords.erase(chords.begin() + i);
+    SetChords(std::move(chords));
+}
+
+void ResetAllKeys()
+{
+    for (KeyItem& k : g.keys) k.now = k.def;
+    ui.keyNote = L"Every action has its default keys again. ";
+    KeysChanged();
+}
+
+void StartCapture()
+{
+    if (ui.sel < 0) return;
+    ui.capturing = true;
+    ui.focus = {zKeyCapture};
+    SetFocus(ui.main);
+    InvalidateRect(ui.main, nullptr, FALSE);
+}
+
+void StopCapture()
+{
+    if (!ui.capturing) return;
+    ui.capturing = false;
+    InvalidateRect(ui.main, nullptr, FALSE);
+}
+
+unsigned Mods()
+{
+    return unsigned((GetKeyState(VK_CONTROL) < 0 ? Keymap::Ctrl : 0) | (GetKeyState(VK_SHIFT) < 0 ? Keymap::Shift : 0) |
+                    (GetKeyState(VK_MENU) < 0 ? Keymap::Alt : 0));
+}
+
+// ------------------------------------------------------------------------------------------------ OK, Apply, Cancel
+void Apply()
+{
+    if (!Pending()) return;
+    SaveModel();
+    ui.saved = true;
+    LayoutView();
+    Relayout();
+}
+
+void OpenFolder()
+{
+    const std::wstring args = L"/select,\"" + SettingsPath() + L"\"";
+    ShellExecuteW(ui.main, nullptr, L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+// ------------------------------------------------------------------------------------------------ focus and keys
+std::vector<Hit> Stops()
+{
+    std::vector<Hit> s;
+    s.push_back({zSearchEdit});
+    s.push_back({zNav, Searching() ? ui.lastPage : ui.page});
+    if (KeysPage()) {
+        s.push_back({zKeyFindEdit});
+        if (!g.keys.empty()) s.push_back({zKeysResetAll});
+        if (!ui.groups.empty()) s.push_back({zKeyList});
+        if (ui.sel >= 0) {
+            s.push_back({zKeyCapture});
+            if (g.keys[size_t(ui.sel)].now != g.keys[size_t(ui.sel)].def) s.push_back({zKeyDefault});
+            if (!g.keys[size_t(ui.sel)].now.empty()) s.push_back({zKeyClear});
+        }
+    } else {
+        for (const CardBox& c : ui.cards) {
+            const Item& it = kItems[c.id];
+            if (!Disabled(c.id)) {
+                if (it.kind == Kind::Path) s.push_back({zPathEdit, c.id});
+                s.push_back({zControl, c.id});
+                if (it.kind == Kind::Threads || (it.kind == Kind::GpuBusy && Get(kGpuBusy, g.now))) s.push_back({zSub, c.id});
+            }
+            s.push_back({zChevron, c.id});
+        }
+        if (Searching()) s.push_back({zSearchKeysLink});
     }
-    g.capture = GetDlgItem(page, IDC_CAPTURE);
-    ImmAssociateContext(g.capture, nullptr);  // keys, not a Korean or Japanese input method's letters
-    FillList(page);
-    ShowItem(page);
+    s.push_back({zCancel});
+    if (Pending()) s.push_back({zApply});
+    s.push_back({zOk});
+    return s;
 }
 
-// ------------------------------------------------------------------------------------------------ the capture box
-// Takes every key (Tab, Enter, Esc, Alt+... too: the program's message loop sends them here while it has the focus)
-// and the wheel, and tells its page the key pressed with Ctrl / Shift / Alt.
-LRESULT CALLBACK CaptureProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+Hit EditStop(HWND h)
 {
-    auto mods = [] {
-        return unsigned((GetKeyState(VK_CONTROL) < 0 ? Keymap::Ctrl : 0) | (GetKeyState(VK_SHIFT) < 0 ? Keymap::Shift : 0) |
-                        (GetKeyState(VK_MENU) < 0 ? Keymap::Alt : 0));
+    if (h == ui.search) return {zSearchEdit};
+    if (h == ui.keyFind) return {zKeyFindEdit};
+    if (h == ui.pathEdit[0]) return {zPathEdit, kProfile};
+    if (h == ui.pathEdit[1]) return {zPathEdit, kEditor};
+    return {};
+}
+
+void FocusStop(const Hit& h)
+{
+    ui.focus = h;
+    HWND want = ui.main;
+    if (h.z == zSearchEdit) want = ui.search;
+    else if (h.z == zKeyFindEdit) want = ui.keyFind;
+    else if (h.z == zPathEdit) want = PathEdit(h.a);
+    if (h.z >= zCard && h.a >= 0 && h.z != zKeyList)
+        if (const CardBox* c = FindCard(h.a)) EnsureVisible(c->card.top, std::min(c->card.bottom, c->card.top + ui.viewH - 24));
+    if (h.z == zKeyList && ui.sel < 0) KeyStep(1);
+    if (h.z == zKeyList && ui.sel >= 0) EnsureKeyVisible(ui.sel);
+    if (h.z == zSearchKeysLink) EnsureVisible(ui.keysLink.top, ui.keysLink.bottom);
+    SetFocus(want);
+    if (want != ui.main) SendMessageW(want, EM_SETSEL, 0, -1);
+    InvalidateAll();
+}
+
+void MoveFocus(int dir)
+{
+    const std::vector<Hit> s = Stops();
+    const Hit cur = GetFocus() != ui.main && EditStop(GetFocus()).z != zNone ? EditStop(GetFocus()) : ui.focus;
+    int i = -1;
+    for (size_t j = 0; j < s.size(); ++j)
+        if (s[j].z == cur.z && (s[j].a == cur.a || cur.z == zNav)) i = int(j);
+    const int n = int(s.size());
+    i = i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n;
+    ui.cues = true;
+    FocusStop(s[size_t(i)]);
+}
+
+bool KeyOnControl(int id, bool sub, UINT vk, bool alt)
+{
+    const Item& it = kItems[id];
+    if (Disabled(id)) return false;
+    const int v = Get(Id(id), g.now);
+    const bool act = vk == VK_SPACE || vk == VK_RETURN;
+    const int horiz = vk == VK_RIGHT ? 1 : vk == VK_LEFT ? -1 : 0;
+    const int any = vk == VK_RIGHT || vk == VK_UP ? 1 : vk == VK_LEFT || vk == VK_DOWN ? -1 : 0;
+    const int page = vk == VK_PRIOR ? 10 : vk == VK_NEXT ? -10 : 0;
+    const auto slide = [&](int cur, int lo, int hi, int stepBy) {
+        int to = cur + any * stepBy + page;
+        if (vk == VK_HOME) to = lo;
+        if (vk == VK_END) to = hi;
+        return std::clamp(to, lo, hi);
     };
+    const bool slideKey = any || page || vk == VK_HOME || vk == VK_END;
+    if (sub) {
+        if (it.kind == Kind::Threads && horiz) SetThreadsMode(horiz > 0);
+        else if (it.kind == Kind::GpuBusy && v && slideKey) SetValue(kGpuBusy, slide(v, 10, 100, 5));
+        else return false;
+        return true;
+    }
+    switch (it.kind) {
+    case Kind::Toggle:
+        if (!act) return false;
+        SetValue(id, !v);
+        return true;
+    case Kind::GpuBusy:
+        if (!act) return false;
+        ToggleBusy();
+        return true;
+    case Kind::Segments:
+    case Kind::Swatches: {
+        if (!horiz) return false;
+        const int i = std::clamp(OptIndex(id, v) + horiz, 0, int(gOpts[id].size()) - 1);
+        SetValue(id, gOpts[id][size_t(i)].value);
+        return true;
+    }
+    case Kind::Dropdown: {
+        if (act || (alt && vk == VK_DOWN)) {
+            OpenPopup(id);
+            return true;
+        }
+        const int d = vk == VK_DOWN || vk == VK_RIGHT ? 1 : vk == VK_UP || vk == VK_LEFT ? -1 : 0;
+        if (!d) return false;
+        const int i = std::clamp(OptIndex(id, v) + d, 0, int(gOpts[id].size()) - 1);
+        SetValue(id, gOpts[id][size_t(i)].value);
+        return true;
+    }
+    case Kind::Slider:
+        if (!slideKey) return false;
+        SetValue(id, slide(v, 1, 100, 1));
+        return true;
+    case Kind::Threads:
+        if (!slideKey) return false;
+        SetThreadsUsed(slide(ThreadsUsed(v), 1, Hw(), 1));
+        return true;
+    case Kind::Stepper:
+        if (!any) return false;
+        StepVram(any);
+        return true;
+    case Kind::Path:
+        if (!act) return false;
+        BrowsePath(id);
+        return true;
+    }
+    return false;
+}
+
+bool OnKey(UINT vk, bool alt)
+{
+    const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    if (ui.popId >= 0) {
+        const int n = int(gOpts[ui.popId].size());
+        switch (vk) {
+        case VK_UP: ui.popHot = std::max(0, ui.popHot - 1); break;
+        case VK_DOWN: ui.popHot = std::min(n - 1, ui.popHot + 1); break;
+        case VK_HOME: ui.popHot = 0; break;
+        case VK_END: ui.popHot = n - 1; break;
+        case VK_RETURN:
+        case VK_SPACE: ChoosePopup(ui.popHot); return true;
+        case VK_ESCAPE:
+        case VK_TAB: ClosePopup(); return true;
+        default: return alt ? false : true;
+        }
+        InvalidateRect(ui.pop, nullptr, FALSE);
+        return true;
+    }
+    if (alt) return ui.focus.z == zControl && vk == VK_DOWN && KeyOnControl(ui.focus.a, false, vk, true);
+    if (vk == VK_TAB && ctrl) {
+        const int p = Searching() ? ui.lastPage : ui.page;
+        SelectPage((p + (shift ? kPageCount - 1 : 1)) % kPageCount);
+        ui.focus = {zNav, ui.page};
+        return true;
+    }
+    if (vk == VK_TAB) {
+        MoveFocus(shift ? -1 : 1);
+        return true;
+    }
+    if (ctrl && vk == 'F') {
+        FocusStop(KeysPage() ? Hit{zKeyFindEdit} : Hit{zSearchEdit});
+        return true;
+    }
+    if (ctrl && vk == 'S') {
+        Apply();
+        return true;
+    }
+    if (vk == VK_ESCAPE) {
+        PostMessageW(ui.main, WM_CLOSE, 0, 0);
+        return true;
+    }
+    const bool act = vk == VK_SPACE || vk == VK_RETURN;
+    const Hit& f = ui.focus;
+    bool done = false;
+    switch (f.z) {
+    case zNav:
+        if (vk == VK_UP || vk == VK_DOWN) {
+            const int p = std::clamp((Searching() ? ui.lastPage : ui.page) + (vk == VK_DOWN ? 1 : -1), 0, kPageCount - 1);
+            SelectPage(p);
+            ui.focus = {zNav, p};
+            done = true;
+        } else if (act) {
+            SelectPage(f.a);
+            done = true;
+        }
+        break;
+    case zControl:
+    case zSub: done = KeyOnControl(f.a, f.z == zSub, vk, false); break;
+    case zChevron:
+        if (act) ToggleOpen(f.a);
+        done = act;
+        break;
+    case zKeyList:
+        if (vk == VK_UP || vk == VK_DOWN) KeyStep(vk == VK_DOWN ? 1 : -1);
+        else if (vk == VK_PRIOR || vk == VK_NEXT) KeyStep((vk == VK_NEXT ? 1 : -1) * std::max(1, int(ui.viewH / kRowH) - 1));
+        else if (vk == VK_HOME || vk == VK_END) KeyStep(vk == VK_END ? 1 : -1, true);
+        else if (act) StartCapture();
+        else break;
+        done = true;
+        break;
+    case zKeyCapture:
+        if (act) StartCapture();
+        else if (vk == VK_DELETE || vk == VK_BACK) RemoveChord(-1);
+        else break;
+        done = true;
+        break;
+    default:
+        if (!act) break;
+        done = true;
+        switch (f.z) {
+        case zKeysResetAll: ResetAllKeys(); break;
+        case zKeyDefault: SetChords(g.keys[size_t(ui.sel)].def); break;
+        case zKeyClear: SetChords({}); break;
+        case zSearchKeysLink: SearchKeys(); break;
+        case zCancel: DestroyWindow(ui.main); break;
+        case zApply: Apply(); break;
+        case zOk:
+            SaveModel();
+            DestroyWindow(ui.main);
+            break;
+        default: done = false; break;
+        }
+    }
+    if (done) {
+        ui.cues = true;
+        InvalidateAll();
+    }
+    return done;
+}
+
+// ------------------------------------------------------------------------------------------------ the mouse
+Hit HitMain(float x, float y)
+{
+    for (int p = 0; p < kPageCount; ++p)
+        if (In(ui.nav[p], x, y)) return {zNav, p};
+    if (In(ui.folderLink, x, y)) return {zFolderLink};
+    if (In(ui.cancel, x, y)) return {zCancel};
+    if (In(ui.apply, x, y) && Pending()) return {zApply};
+    if (In(ui.ok, x, y)) return {zOk};
+    if (In(ui.searchBox, x, y)) return {zSearchEdit};
+    if (KeysPage()) {
+        if (In(ui.keyFindBox, x, y)) return {zKeyFindEdit};
+        if (In(ui.resetAll, x, y) && !g.keys.empty()) return {zKeysResetAll};
+        if (ui.sel >= 0) {
+            const KeyItem& k = g.keys[size_t(ui.sel)];
+            for (size_t i = 0; i < ui.chipX.size(); ++i)
+                if (In(ui.chipX[i], x, y)) return {zKeyChipX, ui.sel, int(i)};
+            if (In(ui.capture, x, y)) return {zKeyCapture};
+            if (In(ui.keyDefault, x, y) && k.now != k.def) return {zKeyDefault};
+            if (In(ui.keyClear, x, y) && !k.now.empty()) return {zKeyClear};
+        }
+    }
+    return {};
+}
+
+Hit HitView(float x, float y)
+{
+    if (const D2D1_RECT_F t = ScrollThumb(); !Empty(t) && In(Inset(t, -3, 0), x, y)) return {zScroll};
+    const float cy = y + ui.scroll;
+    if (KeysPage()) {
+        for (const KeyGroup& gr : ui.groups)
+            if (In(gr.card, x, cy)) {
+                const size_t r = std::min(gr.items.size() - 1, size_t((cy - gr.card.top) / kRowH));
+                return {zKeyRow, gr.items[r]};
+            }
+        return {};
+    }
+    if (Searching() && In(ui.keysLink, x, cy)) return {zSearchKeysLink};
+    for (const CardBox& c : ui.cards) {
+        if (!In(c.card, x, cy)) continue;
+        const int id = c.id;
+        const Item& it = kItems[id];
+        if (In(c.chevron, x, cy)) return {zChevron, id};
+        if (!Disabled(id)) {
+            if (it.kind == Kind::Path && !Str(Id(id), g.now)->empty() && In(c.clear, x, cy)) return {zClear, id};
+            if (In(c.ctrl, x, cy)) {
+                int b = -1;
+                for (size_t i = 0; i < c.parts.size(); ++i)
+                    if (In(c.parts[i], x, cy)) b = int(i);
+                return {zControl, id, b};
+            }
+            const bool subOn = it.kind == Kind::Threads || (it.kind == Kind::GpuBusy && Get(kGpuBusy, g.now));
+            if (subOn && In(c.sub, x, cy)) {
+                int b = -1;
+                for (size_t i = 0; i < c.subParts.size(); ++i)
+                    if (In(c.subParts[i], x, cy)) b = int(i);
+                return {zSub, id, b};
+            }
+        }
+        if (ui.openT[id] > 0.5f && NotDefault(id) && In(c.reset, x, cy)) return {zResetLink, id};
+        if (it.kind == Kind::Path && In(c.sub, x, cy)) return {zPathEdit, id};
+        return {zCard, id};
+    }
+    return {};
+}
+
+bool IsSlider(const Hit& h)
+{
+    if (h.a < 0 || h.a >= kIdCount) return false;
+    const Kind k = kItems[h.a].kind;
+    return (h.z == zControl && (k == Kind::Slider || k == Kind::Threads)) || (h.z == zSub && k == Kind::GpuBusy);
+}
+
+void DragSlider(float x)
+{
+    const CardBox* c = FindCard(ui.drag.a);
+    if (!c) return;
+    const Kind k = kItems[c->id].kind;
+    if (ui.drag.z == zSub) SetValue(kGpuBusy, SliderAt(c->sub, x, 10, 100));
+    else if (k == Kind::Threads) SetThreadsUsed(SliderAt(c->ctrl, x, 1, Hw()));
+    else SetValue(c->id, SliderAt(c->ctrl, x, 1, 100));
+}
+
+Hit FocusOf(const Hit& h)
+{
+    switch (h.z) {
+    case zNav: case zControl: case zSub: case zChevron: return {h.z, h.a};
+    case zKeyRow: return {zKeyList};
+    case zKeysResetAll: case zKeyCapture: case zKeyDefault: case zKeyClear: case zCancel: case zApply: case zOk: case zSearchKeysLink:
+        return {h.z};
+    default: return {};
+    }
+}
+
+void ClickView(const Hit& h)
+{
+    switch (h.z) {
+    case zCard:
+    case zChevron: ToggleOpen(h.a); break;
+    case zControl: {
+        const Kind k = kItems[h.a].kind;
+        if (k == Kind::Toggle) SetValue(h.a, !Get(Id(h.a), g.now));
+        else if (k == Kind::GpuBusy) ToggleBusy();
+        else if ((k == Kind::Segments || k == Kind::Swatches) && h.b >= 0) SetValue(h.a, gOpts[h.a][size_t(h.b)].value);
+        else if (k == Kind::Dropdown) OpenPopup(h.a);
+        else if (k == Kind::Stepper && h.b >= 0) StepVram(h.b ? 1 : -1);
+        else if (k == Kind::Path) BrowsePath(h.a);
+        break;
+    }
+    case zSub:
+        if (kItems[h.a].kind == Kind::Threads && h.b >= 0) SetThreadsMode(h.b);
+        break;
+    case zClear: SetWindowTextW(PathEdit(h.a), L""); break;
+    case zPathEdit: SetFocus(PathEdit(h.a)); break;
+    case zResetLink: ResetToDefault(h.a); break;
+    case zSearchKeysLink: SearchKeys(); break;
+    default: break;
+    }
+}
+
+void ClickMain(const Hit& h)
+{
+    switch (h.z) {
+    case zNav: SelectPage(h.a); break;
+    case zFolderLink: OpenFolder(); break;
+    case zCancel: DestroyWindow(ui.main); break;
+    case zApply: Apply(); break;
+    case zOk:
+        SaveModel();
+        DestroyWindow(ui.main);
+        break;
+    case zKeysResetAll: ResetAllKeys(); break;
+    case zKeyChipX: RemoveChord(h.b); break;
+    case zKeyCapture: StartCapture(); break;
+    case zKeyDefault: SetChords(g.keys[size_t(ui.sel)].def); break;
+    case zKeyClear: SetChords({}); break;
+    case zSearchEdit: SetFocus(ui.search); break;
+    case zKeyFindEdit: SetFocus(ui.keyFind); break;
+    default: break;
+    }
+}
+
+void Track(HWND h, bool& tracking)
+{
+    if (tracking) return;
+    TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
+    tracking = TrackMouseEvent(&t) != FALSE;
+}
+
+// The wheel over the view scrolls it; over the key box while it listens, it is a key.
+bool Wheel(WPARAM wp, LPARAM lp)
+{
+    ClosePopup();
+    POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+    POINT m = p;
+    ScreenToClient(ui.main, &m);
+    if (ui.capturing && In(ui.capture, float(m.x) / ui.s, float(m.y) / ui.s)) {
+        const unsigned mods = ((GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) ? Keymap::Ctrl : 0) | ((GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) ? Keymap::Shift : 0) |
+                              (GetKeyState(VK_MENU) < 0 ? Keymap::Alt : 0);
+        AddChord(delta > 0 ? Keymap::WheelUp : Keymap::WheelDown, mods);
+        return true;
+    }
+    RECT vr;
+    GetWindowRect(ui.view, &vr);
+    if (!PtInRect(&vr, p)) return false;
+    ScrollTo(ui.scrollTo - float(delta) / WHEEL_DELTA * 72);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ fonts, DPI
+void MakeEditFont()
+{
+    if (ui.editFont) DeleteObject(ui.editFont);
+    const int h = -int(std::lround(13.5f * ui.s));
+    ui.editFont = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, DEFAULT_PITCH, gTextFont.c_str());
+    const HDC dc = GetDC(ui.main);
+    const HGDIOBJ old = SelectObject(dc, ui.editFont);
+    wchar_t face[LF_FACESIZE] = L"";
+    GetTextFaceW(dc, LF_FACESIZE, face);
+    if (_wcsicmp(face, gTextFont.c_str()) != 0) {  // not known to GDI under that name
+        SelectObject(dc, old);
+        DeleteObject(ui.editFont);
+        ui.editFont = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        SelectObject(dc, ui.editFont);
+    }
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    SelectObject(dc, old);
+    ReleaseDC(ui.main, dc);
+    ui.editH = tm.tmHeight + 2;
+    for (HWND e : {ui.search, ui.keyFind, ui.pathEdit[0], ui.pathEdit[1]})
+        if (e) SendMessageW(e, WM_SETFONT, WPARAM(ui.editFont), TRUE);
+}
+
+void SetDpi(UINT dpi)
+{
+    ui.dpi = dpi;
+    ui.s = float(dpi) / 96.f;
+    if (gRT) gRT->SetDpi(float(dpi), float(dpi));
+    if (gLogo) gLogo->Release();
+    gLogo = nullptr;
+    MakeEditFont();
+}
+
+LRESULT EditColours(WPARAM wp, LPARAM lp)
+{
+    const HDC dc = HDC(wp);
+    SetTextColor(dc, Gdi(IsWindowEnabled(HWND(lp)) ? col::text : col::text3));
+    SetBkColor(dc, Gdi(col::ctrl));
+    return LRESULT(gEditBrush);
+}
+
+// ------------------------------------------------------------------------------------------------ the windows
+const wchar_t kMainClass[] = L"DenebConfig", kViewClass[] = L"DenebConfigView", kPopClass[] = L"DenebConfigList";
+
+LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
+{
     switch (msg) {
-    case WM_GETDLGCODE:
-        return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
+    case WM_KEYDOWN: {
+        const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (wp == VK_TAB || (ctrl && (wp == 'F' || wp == 'S'))) {
+            OnKey(UINT(wp), false);
+            return 0;
+        }
+        if (wp == VK_ESCAPE) {
+            if ((h == ui.search || h == ui.keyFind) && GetWindowTextLengthW(h)) SetWindowTextW(h, L"");
+            else PostMessageW(ui.main, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        if (h == ui.keyFind && (wp == VK_RETURN || wp == VK_DOWN)) {
+            ui.cues = true;
+            FocusStop({zKeyList});
+            return 0;
+        }
+        if (h == ui.search && (wp == VK_RETURN || wp == VK_DOWN) && !ui.cards.empty()) {
+            ui.cues = true;
+            FocusStop({zControl, ui.cards.front().id});
+            return 0;
+        }
+        break;
+    }
+    case WM_CHAR:
+        if (wp == L'\t' || wp == L'\r' || wp == L'\n' || wp == 27 || wp == 6 || wp == 19) return 0;  // no beep (Ctrl+F, Ctrl+S too)
+        break;
+    case WM_SETFOCUS:
+        ui.focus = EditStop(h);
+        InvalidateAll();
+        break;
+    case WM_KILLFOCUS:
+        InvalidateAll();
+        break;
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+HWND MakeEdit(HWND parent, const wchar_t* cue)
+{
+    const HWND e = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+    SetWindowSubclass(e, EditProc, 1, 0);
+    SendMessageW(e, EM_SETCUEBANNER, FALSE, LPARAM(cue));
+    SendMessageW(e, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+    return e;
+}
+
+LRESULT CALLBACK PopProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: PaintWith(h, PaintPopup); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_MOUSEMOVE: {
+        const float x = float(GET_X_LPARAM(lp)) / ui.s, y = float(GET_Y_LPARAM(lp)) / ui.s;
+        int hot = ui.popHot;
+        for (size_t i = 0; i < ui.popRows.size(); ++i)
+            if (In(ui.popRows[i], x, y)) hot = int(i);
+        if (hot != ui.popHot) {
+            ui.popHot = hot;
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    }
     case WM_LBUTTONDOWN:
-        SetFocus(h);
+    case WM_RBUTTONDOWN: {
+        const float x = float(GET_X_LPARAM(lp)) / ui.s, y = float(GET_Y_LPARAM(lp)) / ui.s;
+        if (x < 0 || y < 0 || x >= ui.popW || y >= ui.popH) ClosePopup();  // a click outside the list
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        const float x = float(GET_X_LPARAM(lp)) / ui.s, y = float(GET_Y_LPARAM(lp)) / ui.s;
+        for (size_t i = 0; i < ui.popRows.size(); ++i)
+            if (In(ui.popRows[i], x, y)) {
+                ChoosePopup(int(i));
+                break;
+            }
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (HWND(lp) != h) ClosePopup();
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: PaintWith(h, PaintView); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: return EditColours(wp, lp);
+    case WM_COMMAND:
+        if (HIWORD(wp) == EN_CHANGE)
+            for (int id : {kProfile, kEditor})
+                if (HWND(lp) == PathEdit(id)) {
+                    const std::wstring t = Trim(WindowText(HWND(lp)));
+                    if (t != *Str(Id(id), g.now)) {
+                        *Str(Id(id), g.now) = t;
+                        ui.saved = false;
+                        InvalidateAll();
+                    }
+                }
+        return 0;
+    case WM_MOUSEMOVE: {
+        const float x = float(GET_X_LPARAM(lp)) / ui.s, y = float(GET_Y_LPARAM(lp)) / ui.s;
+        Track(h, ui.trackV);
+        if (ui.drag.z == zScroll) {
+            const D2D1_RECT_F t = ScrollThumb();
+            const float range = ui.viewH - (Ht(t) + 6);
+            if (range > 0) {
+                ui.scroll = ui.scrollTo = std::clamp(ui.dragScroll0 + (y - ui.dragY0) / range * MaxScroll(), 0.f, MaxScroll());
+                PlaceEdits();
+                InvalidateRect(h, nullptr, FALSE);
+            }
+        } else if (ui.drag.z != zNone) {
+            DragSlider(x);
+        } else {
+            const Hit hit = HitView(x, y);
+            if (!(hit == ui.hoverV)) {
+                ui.hoverV = hit;
+                InvalidateRect(h, nullptr, FALSE);
+            }
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        ui.trackV = false;
+        if (ui.hoverV.z != zNone) {
+            ui.hoverV = {};
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: {
+        const float x = float(GET_X_LPARAM(lp)) / ui.s, y = float(GET_Y_LPARAM(lp)) / ui.s;
+        StopCapture();
+        ui.cues = false;
+        const Hit hit = HitView(x, y);
+        if (hit.z != zPathEdit) SetFocus(ui.main);
+        if (const Hit f = FocusOf(hit); f.z != zNone) ui.focus = f;
+        if (hit.z == zScroll) {
+            ui.drag = hit;
+            ui.dragY0 = y;
+            ui.dragScroll0 = ui.scroll;
+            SetCapture(h);
+        } else if (IsSlider(hit)) {
+            ui.drag = hit;
+            SetCapture(h);
+            DragSlider(x);
+        } else if (hit.z == zKeyRow) {
+            SelectKey(hit.a);
+            if (msg == WM_LBUTTONDBLCLK) StartCapture();
+        } else {
+            ui.press = hit;
+            SetCapture(h);
+        }
+        InvalidateAll();
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        const float x = float(GET_X_LPARAM(lp)) / ui.s, y = float(GET_Y_LPARAM(lp)) / ui.s;
+        const Hit press = ui.press;
+        ui.press = ui.drag = {};
+        if (GetCapture() == h) ReleaseCapture();
+        if (press.z != zNone && HitView(x, y) == press) ClickView(press);
+        InvalidateAll();
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        ui.press = ui.drag = {};
+        return 0;
+    case WM_MOUSEWHEEL:
+        if (Wheel(wp, lp)) return 0;
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && (ui.hoverV.z == zSearchKeysLink || ui.hoverV.z == zResetLink)) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: PaintWith(h, PaintMain); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_SIZE:
+        if (ui.view) {
+            ClosePopup();
+            Relayout();
+        }
+        return 0;
+    case WM_MOVE:
+        ClosePopup();
+        return 0;
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* m = reinterpret_cast<MINMAXINFO*>(lp);
+        const float s = float(GetDpiForWindow(h)) / 96.f;
+        m->ptMinTrackSize = {LONG(900 * s), LONG(600 * s)};
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        SetDpi(HIWORD(wp));
+        const RECT* r = reinterpret_cast<const RECT*>(lp);
+        SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        Relayout();
+        return 0;
+    }
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) ClosePopup();
+        break;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: return EditColours(wp, lp);
+    case WM_COMMAND:
+        if (HIWORD(wp) == EN_CHANGE && HWND(lp) == ui.search) OnSearch();
+        else if (HIWORD(wp) == EN_CHANGE && HWND(lp) == ui.keyFind) OnKeyFind();
+        return 0;
+    case WM_TIMER:
+        if (wp == kAnimTimer) Tick();
+        return 0;
+    case WM_KILLFOCUS:
+        StopCapture();
+        InvalidateRect(h, nullptr, FALSE);
         return 0;
     case WM_SETFOCUS:
-    case WM_KILLFOCUS:
-    case WM_ENABLE:
-        InvalidateRect(h, nullptr, TRUE);
+        InvalidateAll();
         return 0;
-    case WM_SETFONT:
-        SetWindowLongPtrW(h, GWLP_USERDATA, LONG_PTR(wp));
-        if (lp) InvalidateRect(h, nullptr, TRUE);
-        return 0;
-    case WM_GETFONT:
-        return LRESULT(GetWindowLongPtrW(h, GWLP_USERDATA));
     case WM_KEYDOWN:
-    case WM_SYSKEYDOWN: {
-        const UINT vk = UINT(wp);
-        if (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN || vk == VK_PROCESSKEY ||
-            (lp & (1 << 30)))  // a modifier alone, or the key repeating
+    case WM_SYSKEYDOWN:
+        if (ui.capturing) {  // every key is one to give, Tab, Enter, Esc and Alt+... too
+            const UINT vk = UINT(wp);
+            if (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN || vk == VK_PROCESSKEY || (lp & (1 << 30)))
+                return 0;  // a modifier alone, or the key repeating
+            AddChord(vk, Mods());
             return 0;
-        SendMessageW(GetParent(h), WM_APP_CHORD, vk, mods());
-        return 0;
-    }
+        }
+        if (OnKey(UINT(wp), msg == WM_SYSKEYDOWN)) return 0;
+        break;
     case WM_KEYUP:
     case WM_SYSKEYUP:
     case WM_CHAR:
     case WM_SYSCHAR:
     case WM_DEADCHAR:
     case WM_SYSDEADCHAR:
-        return 0;  // no beep, no menu (F10, Alt)
-    case WM_MOUSEWHEEL: {
-        if (WindowFromPoint(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}) != h) break;  // turned elsewhere
-        const unsigned m = ((GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) ? Keymap::Ctrl : 0) | ((GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) ? Keymap::Shift : 0) |
-                           (GetKeyState(VK_MENU) < 0 ? Keymap::Alt : 0);
-        SendMessageW(GetParent(h), WM_APP_CHORD, GET_WHEEL_DELTA_WPARAM(wp) > 0 ? Keymap::WheelUp : Keymap::WheelDown, m);
-        return 0;
-    }
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        const HDC dc = BeginPaint(h, &ps);
-        RECT r;
-        GetClientRect(h, &r);
-        const bool focus = GetFocus() == h, enabled = IsWindowEnabled(h);
-        FillRect(dc, &r, GetSysColorBrush(enabled ? COLOR_WINDOW : COLOR_BTNFACE));
-        const HGDIOBJ old = SelectObject(dc, HGDIOBJ(GetWindowLongPtrW(h, GWLP_USERDATA)));
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, GetSysColor(focus ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
-        const wchar_t* text = !enabled ? L"" : focus ? L"Press the key (or turn the wheel)" : L"Click here, then press a key";
-        DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-        if (focus) {
-            InflateRect(&r, -2, -2);
-            DrawFocusRect(dc, &r);
+        if (ui.capturing) return 0;  // no beep, no menu (F10, Alt)
+        if (msg == WM_CHAR) return 0;
+        break;
+    case WM_MOUSEMOVE: {
+        Track(h, ui.trackM);
+        const Hit hit = HitMain(float(GET_X_LPARAM(lp)) / ui.s, float(GET_Y_LPARAM(lp)) / ui.s);
+        if (!(hit == ui.hoverM)) {
+            ui.hoverM = hit;
+            InvalidateRect(h, nullptr, FALSE);
         }
-        SelectObject(dc, old);
-        EndPaint(h, &ps);
         return 0;
     }
+    case WM_MOUSELEAVE:
+        ui.trackM = false;
+        if (ui.hoverM.z != zNone) {
+            ui.hoverM = {};
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK: {
+        const Hit hit = HitMain(float(GET_X_LPARAM(lp)) / ui.s, float(GET_Y_LPARAM(lp)) / ui.s);
+        if (hit.z != zKeyCapture) StopCapture();
+        ui.cues = false;
+        if (hit.z != zSearchEdit && hit.z != zKeyFindEdit) SetFocus(h);
+        if (const Hit f = FocusOf(hit); f.z != zNone) ui.focus = f;
+        ui.press = hit;
+        SetCapture(h);
+        InvalidateAll();
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        const Hit press = ui.press;
+        ui.press = {};
+        if (GetCapture() == h) ReleaseCapture();
+        if (press.z != zNone && HitMain(float(GET_X_LPARAM(lp)) / ui.s, float(GET_Y_LPARAM(lp)) / ui.s) == press) ClickMain(press);
+        if (IsWindow(h)) InvalidateAll();
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+        if (Wheel(wp, lp)) return 0;
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && HWND(wp) == h && ui.hoverM.z == zFolderLink) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    case WM_CLOSE:
+        if (Pending()) {
+            const int n = Pending();
+            const std::wstring text = L"Save " + std::to_wstring(n) + (n == 1 ? L" change" : L" changes") + L" to Deneb's settings before closing?";
+            const int a = MessageBoxW(h, text.c_str(), L"Deneb settings", MB_YESNOCANCEL | MB_ICONQUESTION);
+            if (a == IDCANCEL) return 0;
+            if (a == IDYES) SaveModel();
+        }
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-// ------------------------------------------------------------------------------------------------ the pages
-using InitFn = void (*)(HWND);
-using CollectFn = void (*)(HWND);
-struct PageFns { InitFn init; CollectFn collect; };
-
-INT_PTR PageCommon(HWND page, UINT msg, WPARAM wp, LPARAM lp, const PageFns& fns)
+int PageFromArg(const wchar_t* a)
 {
-    switch (msg) {
-    case WM_INITDIALOG:
-        g.filling = true;
-        fns.init(page);
-        ShowFiles(page);
-        g.filling = false;
-        return TRUE;
-    case WM_NOTIFY: {
-        const NMHDR* n = reinterpret_cast<const NMHDR*>(lp);
-        if (n->code == PSN_APPLY) {
-            if (fns.collect) fns.collect(page);
-            SaveModel();
-            SetWindowLongPtrW(page, DWLP_MSGRESULT, PSNRET_NOERROR);
-            return TRUE;
-        }
-        if (n->code == UDN_DELTAPOS) Changed(page);
-        break;
-    }
-    case WM_COMMAND: {
-        const int code = HIWORD(wp);
-        if (code == BN_CLICKED || code == EN_CHANGE || code == CBN_SELCHANGE) Changed(page);
-        break;
-    }
-    }
-    return FALSE;
-}
-
-INT_PTR CALLBACK PerformanceProc(HWND page, UINT msg, WPARAM wp, LPARAM lp)
-{
-    if (msg == WM_COMMAND && (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == EN_CHANGE) && !g.filling) {
-        PerformanceShowEnabled(page);
-        PerformanceNote(page);
-    }
-    return PageCommon(page, msg, wp, lp, {PerformanceInit, PerformanceCollect});
-}
-
-INT_PTR CALLBACK UiProc(HWND page, UINT msg, WPARAM wp, LPARAM lp)
-{
-    if (msg == WM_COMMAND && LOWORD(wp) == IDC_EDITOR_BROWSE && HIWORD(wp) == BN_CLICKED) {
-        const std::wstring exe = Browse(page, Text(page, IDC_EDITOR), true);
-        if (!exe.empty()) SetDlgItemTextW(page, IDC_EDITOR, exe.c_str());
-        return TRUE;
-    }
-    return PageCommon(page, msg, wp, lp, {UiInit, UiCollect});
-}
-
-INT_PTR CALLBACK ImageProc(HWND page, UINT msg, WPARAM wp, LPARAM lp)
-{
-    if (msg == WM_COMMAND && LOWORD(wp) == IDC_DISPLAY_PROFILE_BROWSE && HIWORD(wp) == BN_CLICKED) {
-        const std::wstring icc = Browse(page, Text(page, IDC_DISPLAY_PROFILE), false);
-        if (!icc.empty()) SetDlgItemTextW(page, IDC_DISPLAY_PROFILE, icc.c_str());
-        return TRUE;
-    }
-    return PageCommon(page, msg, wp, lp, {ImageInit, ImageCollect});
-}
-
-INT_PTR CALLBACK KeysProc(HWND page, UINT msg, WPARAM wp, LPARAM lp)
-{
-    switch (msg) {
-    case WM_APP_CHORD:
-        AddChord(page, uint32_t(wp), unsigned(lp));
-        return TRUE;
-    case WM_NOTIFY: {
-        const NMHDR* n = reinterpret_cast<const NMHDR*>(lp);
-        if (n->idFrom == IDC_LIST && n->code == LVN_ITEMCHANGED && !g.filling) {
-            const NMLISTVIEW* v = reinterpret_cast<const NMLISTVIEW*>(lp);
-            if ((v->uChanged & LVIF_STATE) && (v->uNewState & LVIS_SELECTED) && !(v->uOldState & LVIS_SELECTED)) {
-                LVITEMW it{};
-                it.mask = LVIF_PARAM;
-                it.iItem = v->iItem;
-                ListView_GetItem(n->hwndFrom, &it);
-                g.sel = int(it.lParam);
-                ShowItem(page);
-            }
-            return TRUE;
-        }
-        if (n->code == PSN_APPLY) {
-            SaveModel();
-            SetWindowLongPtrW(page, DWLP_MSGRESULT, PSNRET_NOERROR);
-            return TRUE;
-        }
-        break;
-    }
-    case WM_COMMAND:
-        switch (LOWORD(wp)) {
-        case IDC_FIND:
-            if (HIWORD(wp) == EN_CHANGE && !g.filling) FillList(page);
-            return TRUE;
-        case IDC_CHORDS:
-            if (HIWORD(wp) == LBN_SELCHANGE) EnableWindow(GetDlgItem(page, IDC_REMOVE), ListBox_GetCurSel(GetDlgItem(page, IDC_CHORDS)) >= 0);
-            return TRUE;
-        case IDC_REMOVE:
-            if (g.sel >= 0) {
-                std::vector<Chord> chords = g.keys[size_t(g.sel)].now;
-                const int at = ListBox_GetCurSel(GetDlgItem(page, IDC_CHORDS));
-                const size_t i = at >= 0 ? size_t(at) : chords.size() - 1;  // none picked: the last one
-                if (i < chords.size()) chords.erase(chords.begin() + ptrdiff_t(i));
-                SetChords(page, std::move(chords));
-            }
-            return TRUE;
-        case IDC_CLEAR:
-            SetChords(page, {});
-            return TRUE;
-        case IDC_DEFAULT:
-            if (g.sel >= 0) SetChords(page, ParseKeys(g.keys[size_t(g.sel)].defaults));
-            return TRUE;
-        case IDC_ALL_DEFAULT:
-            for (KeyItem& k : g.keys) k.now = ParseKeys(k.defaults);
-            FillList(page);
-            ShowItem(page, L"Every item has its default keys again (written with OK or Apply). ");
-            Changed(page);
-            return TRUE;
-        }
-        break;
-    case WM_INITDIALOG:
-        g.filling = true;
-        KeysInit(page);
-        ShowFiles(page);
-        g.filling = false;
-        return TRUE;
-    }
-    return FALSE;
+    static const wchar_t* const names[] = {L"performance", L"view", L"mouse", L"colour", L"raw", L"files", L"keys"};
+    for (int p = 0; p < kPageCount; ++p)
+        if (!_wcsicmp(a, names[p])) return p;
+    if (!_wcsicmp(a, L"color")) return kColour;
+    return -1;
 }
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 {
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_UPDOWN_CLASS | ICC_TAB_CLASSES | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
-    WNDCLASSEXW wc{sizeof(wc)};
-    wc.lpfnWndProc = CaptureProc;
-    wc.hInstance = inst;
-    wc.hCursor = LoadCursorW(nullptr, IDC_IBEAM);
-    wc.lpszClassName = kCaptureClass;
-    RegisterClassExW(&wc);
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &gD2D)) ||
+        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&gDW)))) {
+        MessageBoxW(nullptr, L"Direct2D is not available.", L"Deneb settings", MB_ICONERROR);
+        return 1;
+    }
+    gFormats.reserve(64);
+    if (HasFont(L"Segoe UI Variable Text")) gTextFont = L"Segoe UI Variable Text";
+    if (HasFont(L"Segoe UI Variable Display")) gTitleFont = L"Segoe UI Variable Display";
+    if (HasFont(L"Segoe Fluent Icons")) gIconFont = L"Segoe Fluent Icons";
+    const D2D1_STROKE_STYLE_PROPERTIES dash = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                                         D2D1_LINE_JOIN_ROUND, 10, D2D1_DASH_STYLE_DASH);
+    gD2D->CreateStrokeStyle(dash, nullptr, 0, &gDash);
+    gEditBrush = CreateSolidBrush(Gdi(col::ctrl));
 
     LoadModel();
-
-    const DLGPROC procs[] = {PerformanceProc, UiProc, ImageProc, KeysProc};
-    PROPSHEETPAGEW pages[4] = {};
-    for (int i = 0; i < 4; ++i) {
-        pages[i].dwSize = sizeof(pages[i]);
-        pages[i].hInstance = inst;
-        pages[i].pszTemplate = MAKEINTRESOURCEW(IDD_PERFORMANCE + i);
-        pages[i].pfnDlgProc = procs[i];
+    BuildOptions();
+    BuildKeyGroups();
+    for (int id = 0; id < kIdCount; ++id) ui.knob[id] = KnobTarget(id);
+    for (int i = 1; i < __argc; ++i) {
+        if (!_wcsicmp(__wargv[i], L"--keys")) ui.page = kKeys;
+        else if (!_wcsicmp(__wargv[i], L"--page") && i + 1 < __argc && PageFromArg(__wargv[i + 1]) >= 0) ui.page = PageFromArg(__wargv[++i]);
     }
-    int start = 0;
-    for (int i = 1; i < __argc; ++i)
-        if (!_wcsicmp(__wargv[i], L"--keys")) start = 3;
-    PROPSHEETHEADERW h{sizeof(h)};
-    h.dwFlags = PSH_PROPSHEETPAGE | PSH_MODELESS | PSH_USEICONID | PSH_NOCONTEXTHELP;
-    h.hInstance = inst;
-    h.pszIcon = MAKEINTRESOURCEW(1);
-    h.pszCaption = L"Deneb settings";
-    h.nPages = 4;
-    h.nStartPage = UINT(start);
-    h.ppsp = pages;
-    const HWND sheet = reinterpret_cast<HWND>(PropertySheetW(&h));
-    if (!sheet) return 1;
-    // Modeless, so that the capture box has the keys the sheet would take for itself (Ctrl+Tab, Ctrl+PageDown switch
-    // pages; Enter, Esc close it), and the wheel turned over it (over the list, the wheel scrolls the list).
+    ui.lastPage = ui.page;
+
+    const HICON big = HICON(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
+    const HICON smallIcon = HICON(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = MainProc;
+    wc.hInstance = inst;
+    wc.hIcon = big;
+    wc.hIconSm = smallIcon;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kMainClass;
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc = ViewProc;
+    wc.hIcon = wc.hIconSm = nullptr;
+    wc.lpszClassName = kViewClass;
+    RegisterClassExW(&wc);
+    wc.style = CS_DROPSHADOW;
+    wc.lpfnWndProc = PopProc;
+    wc.lpszClassName = kPopClass;
+    RegisterClassExW(&wc);
+
+    // The window in the middle of the monitor the pointer is on, sized for its DPI.
+    POINT pt;
+    GetCursorPos(&pt);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
+    ui.main = CreateWindowExW(0, kMainClass, L"Deneb settings", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, mi.rcWork.left, mi.rcWork.top, 200, 200,
+                              nullptr, nullptr, inst, nullptr);
+    if (!ui.main) return 1;
+    SetDpi(GetDpiForWindow(ui.main));
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(ui.main, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    const COLORREF caption = Gdi(col::side);
+    DwmSetWindowAttribute(ui.main, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
+    ImmAssociateContext(ui.main, nullptr);  // keys, not a Korean or Japanese input method's letters
+    ui.view = CreateWindowExW(0, kViewClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 10, 10, ui.main, nullptr, inst, nullptr);
+    ui.pop = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, kPopClass, L"", WS_POPUP, 0, 0, 10, 10, ui.main, nullptr, inst, nullptr);
+    const int round = 3;  // DWMWCP_ROUNDSMALL
+    ui.popFrame = FAILED(DwmSetWindowAttribute(ui.pop, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof(round)));
+    const COLORREF border = Gdi(col::ctrlStroke);
+    DwmSetWindowAttribute(ui.pop, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof(border));
+    ui.search = MakeEdit(ui.main, L"Find a setting");
+    ui.keyFind = MakeEdit(ui.main, L"Find an action or a key");
+    ui.pathEdit[0] = MakeEdit(ui.view, L"Empty: the profile Windows gives the monitor");
+    ui.pathEdit[1] = MakeEdit(ui.view, L"Empty: Q asks for the program the first time");
+    MakeEditFont();
+    SetWindowTextW(ui.pathEdit[0], g.now.profile.c_str());
+    SetWindowTextW(ui.pathEdit[1], g.now.editor.c_str());
+
+    RECT r{0, 0, LONG(1100 * ui.s), LONG(780 * ui.s)};
+    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, ui.dpi);
+    const int ww = std::min(int(r.right - r.left), int((mi.rcWork.right - mi.rcWork.left) * 94 / 100));
+    const int wh = std::min(int(r.bottom - r.top), int((mi.rcWork.bottom - mi.rcWork.top) * 94 / 100));
+    SetWindowPos(ui.main, nullptr, (mi.rcWork.left + mi.rcWork.right - ww) / 2, (mi.rcWork.top + mi.rcWork.bottom - wh) / 2, ww, wh,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    Relayout();
+    ui.focus = {zNav, ui.page};
+    ShowWindow(ui.main, show);
+    SetFocus(ui.main);
+
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        const bool key = msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST;
-        const bool wheel = msg.message == WM_MOUSEWHEEL &&
-                           WindowFromPoint(POINT{GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)}) == g.capture;
-        if (g.capture && GetFocus() == g.capture && (key || wheel)) {
-            msg.hwnd = g.capture;
-            DispatchMessageW(&msg);
-        } else if (!PropSheet_IsDialogMessage(sheet, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        if (!PropSheet_GetCurrentPageHwnd(sheet)) {  // OK or Cancel (or the X)
-            DestroyWindow(sheet);
-            break;
-        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
     }
     return 0;
 }
