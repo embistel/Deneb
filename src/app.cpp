@@ -49,10 +49,14 @@ constexpr UINT WM_APP_XMP = WM_APP + 8;         // a file's XMP could not be wri
 constexpr UINT WM_APP_XMP_SIDECAR = WM_APP + 12;  // a sidecar newer than a file's XMP looked for (lParam = SidecarRead*)
 constexpr UINT WM_APP_DEVICE_LOST = WM_APP + 13;  // Present found the device lost (App::OnDeviceLost)
 constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings (App::TakeConfigChanges)
+// A 3D mouse report made up (checks without the device): wParam the cap's X, Y and Z counts (as the device's, about
+// +-350), 16 bits each from the lowest, lParam its rotation about them so; as a report of both.
+constexpr UINT WM_APP_SPACE = WM_APP + 15;
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
 constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is under way, for its bar (App::DrawProgress)
+constexpr UINT_PTR TIMER_SPACE = 7;     // the 3D mouse's cap off its rest: the motion between its reports (App::SpaceStep)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = kViewerWindowClass;  // (settings.h: deneb_config finds the open windows by it)
 const wchar_t* kSurfaceClassName = L"DenebSurface";
@@ -276,6 +280,8 @@ const wchar_t* kHelp =
     L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
     L"Middle click                 100% / back to fit\n"
     L"Left drag / Space held       pan (Space: as the mouse moves)\n"
+    L"3D mouse                     pan / zoom (pushed down: in); with B X H J open: their handle;\n"
+    L"                             with U open: twist the hue round, tilt forward / back the saturation\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
     L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
     L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it, Batch left out)\n"
@@ -496,6 +502,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     Log("window created at %.1f ms", MsSinceProcessStart());
     loader_.SetNotifyWindow(hwnd_);
     clock_.Init(hwnd_, WM_APP_ANIM_TICK);  // no timer or thread until an animation plays
+    // A 3D mouse, when there is one: its reports come as WM_INPUT while the window is in front. (Never in a shot.)
+    if (shot_.out.empty() && !spaceMouse_.Register(hwnd_)) Log("3D mouse: raw input not registered (%lu)", GetLastError());
     BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
 
@@ -5809,6 +5817,7 @@ bool App::ToolUsable(Tool t, bool toast)
 void App::SetTool(Tool t)
 {
     if (toolDrag_) ToolRelease(false);
+    EndSpaceEdit();
     if (t == tool_) t = Tool::None;
     if (t != Tool::None && !ToolUsable(t, true)) return;
     if (measureDrag_) MeasureRelease();
@@ -5872,7 +5881,7 @@ Adjust App::ShownAdjust() const
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa) return {};
     const AdjustSet& set = fa->set;
-    const int i = toolDrag_ ? adjustIndex_ : PeekRegion(set);
+    const int i = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(set);
     return i >= 0 && size_t(i) < set.rois.size() ? set.rois[size_t(i)].adj : set.base;
 }
 
@@ -5882,7 +5891,7 @@ const Curve* App::ShownCurves() const
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa) return kNone;
     const AdjustSet& set = fa->set;
-    const int i = toolDrag_ ? adjustIndex_ : PeekRegion(set);
+    const int i = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(set);
     return i >= 0 && size_t(i) < set.rois.size() ? set.rois[size_t(i)].curves : set.curves;
 }
 
@@ -8137,7 +8146,7 @@ void App::Render()
         hud_.SetLeftInset(browse_.on ? LayOutBrowse().box.right : 0.0f);  // the info panel right of the browse list
         // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
         if (tool_ != Tool::None && !IsMeasure(tool_) && ToolsShown() && adjustFile && image_) {
-            const int current = toolDrag_ ? adjustIndex_ : PeekRegion(adjustFile->set);
+            const int current = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(adjustFile->set);
             for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
                 int p[4];
                 if (!RoiPixelRect(adjustFile->set.rois[i], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, p)) continue;
@@ -8329,6 +8338,197 @@ void App::LogPan()
         panLog_.frames, ms, panLog_.frames * 1000.0 / std::max(ms, 1.0), panLog_.maxGap, panLog_.maxLag, panLog_.moves,
         panLog_.moves * 1000.0 / std::max(ms, 1.0));
     panLog_ = {};
+}
+
+// ---------------------------------------------------------------------------------------------- 3D mouse
+namespace {
+constexpr double kSpaceDead = 0.06;       // of full deflection: the cap's rest (its sensors never read quite 0)
+constexpr double kSpaceDominant = 0.3;    // an axis below this part of the strongest one is cross-talk: dropped
+constexpr double kSpacePanPx = 1600;      // px a second at full deflection (at 100% DPI)
+constexpr double kSpaceZoomLog2 = 2.0;    // doublings a second at full deflection
+constexpr double kSpaceHandleSec = 0.6;   // a panel's handle from its centre to the edge at full deflection
+constexpr double kSpaceHueDeg = 180;      // U: degrees of hue a second at a full twist
+constexpr double kSpaceIdleMs = 1000;     // no report for this long: the cap is taken to be at rest (a report lost)
+}  // namespace
+
+void App::OnSpaceInput(const SpaceState& s)
+{
+    if (!s.hasT && !s.hasR) return;  // the buttons do nothing yet
+    // The older devices send the translation and the rotation in reports of their own: the cap is what both said last.
+    if (s.hasT) std::copy(s.t, s.t + 3, spaceRaw_);
+    if (s.hasR) std::copy(s.r, s.r + 3, spaceRaw_ + 3);
+    // Each axis past the dead zone from 0 to 1, the ones far weaker than the strongest dropped (pushing the cap
+    // sideways always tilts it a little too, tilting it pushes it), then squared: fine at a light touch, fast at full
+    // deflection.
+    double a[6];
+    double strongest = 0;
+    for (int i = 0; i < 6; ++i) {
+        const double m = std::fabs(spaceRaw_[i]);
+        a[i] = m <= kSpaceDead ? 0.0 : std::copysign((m - kSpaceDead) / (1.0 - kSpaceDead), spaceRaw_[i]);
+        strongest = std::max(strongest, std::fabs(a[i]));
+    }
+    bool moving = false;
+    for (int i = 0; i < 6; ++i) {
+        if (std::fabs(a[i]) < kSpaceDominant * strongest) a[i] = 0;
+        spaceAxis_[i] = float(a[i] * std::fabs(a[i]));
+        moving |= spaceAxis_[i] != 0;
+    }
+    const double now = NowMs();
+    spaceInputMs_ = now;
+    if (!moving) {
+        EndSpace();
+        return;
+    }
+    if (!spaceMoving_) {
+        spaceMoving_ = true;
+        spaceStepMs_ = now;  // the first report starts the clock; the motion comes with the next one
+        // The reports come as fast as the device sends them; the timer goes on between them (and if it sends none
+        // while the cap is held still), at the timer's own pace.
+        SetTimer(hwnd_, TIMER_SPACE, 10, nullptr);
+        if (LogEnabled())
+            Log("3D mouse: moving (X %+.2f Y %+.2f Z %+.2f, tilt %+.2f roll %+.2f twist %+.2f)%s", spaceRaw_[0], spaceRaw_[1], spaceRaw_[2],
+                spaceRaw_[3], spaceRaw_[4], spaceRaw_[5], SpacePanel() ? ", the panel's handle" : "");
+        return;
+    }
+    SpaceStep();
+}
+
+bool App::SpacePanel() const
+{
+    if (!ToolsShown() || !image_) return false;
+    switch (tool_) {
+    case Tool::Tone: case Tool::Exposure: case Tool::Light: return true;
+    case Tool::Rgb: case Tool::Hue: return image_->srcChannels >= 3;
+    default: return false;
+    }
+}
+
+bool App::BeginSpaceEdit()
+{
+    if (spaceEdit_) return true;
+    if (spaceRefused_ || !BeginToolEdit()) {
+        spaceRefused_ = true;
+        return false;
+    }
+    spaceEdit_ = true;
+    spaceEditKey_ = AdjustKey(ShownPath());
+    spaceHue_ = adjustStart_.hue;
+    spaceSat_ = adjustStart_.saturation;
+    if (!HandlePoint(adjustStart_, spaceHx_, spaceHy_)) {
+        const RECT sq = ToolControlRect();
+        spaceHx_ = (sq.left + sq.right) * 0.5;
+        spaceHy_ = (sq.top + sq.bottom) * 0.5;
+    }
+    return true;
+}
+
+void App::EndSpaceEdit()
+{
+    if (!spaceEdit_) return;
+    spaceEdit_ = false;
+    if (AdjustKey(ShownPath()) == spaceEditKey_) {
+        ToolRelease(false);
+        return;
+    }
+    // Another file came on screen under the cap: the step is recorded on the one it was made on.
+    const auto it = adjusts_.find(spaceEditKey_);
+    if (it == adjusts_.end() || it->second.set == adjustBefore_) return;
+    it->second.history.Record(adjustBefore_, it->second.set);
+    NoteColourEdit(adjustBefore_, it->second.set);
+}
+
+void App::EndSpace()
+{
+    if (spaceMoving_ && LogEnabled())
+        Log("3D mouse: at rest, zoom %.4f, the window's centre on (%.1f, %.1f)", view_.zoom, (clientW_ * 0.5 - view_.originX) / view_.zoom,
+            (clientH_ * 0.5 - view_.originY) / view_.zoom);
+    spaceMoving_ = false;
+    spaceRefused_ = false;
+    std::fill(spaceAxis_, spaceAxis_ + 6, 0.0f);
+    std::fill(spaceRaw_, spaceRaw_ + 6, 0.0f);
+    KillTimer(hwnd_, TIMER_SPACE);
+    EndSpaceEdit();
+}
+
+void App::SpaceStep()
+{
+    if (!spaceMoving_) return;
+    const double now = NowMs();
+    if (now - spaceInputMs_ > kSpaceIdleMs) {
+        EndSpace();
+        return;
+    }
+    const double dt = std::clamp((now - spaceStepMs_) / 1000.0, 0.0, 0.05);  // a stall (a slow frame) is not a jump
+    spaceStepMs_ = now;
+    // Nothing under a drag of the mouse (it has the view or the panel), nor during a save (as the wheel).
+    if (!image_ || save_ || dt <= 0 || panning_ || selecting_ || toolDrag_ || measureDrag_ || barDrag_ >= 0 || tagDrag_ >= 0) return;
+    // tilt: forward (the cap's top away from you) positive; twist: counter-clockwise from above positive.
+    const double x = spaceAxis_[0], y = spaceAxis_[1], z = spaceAxis_[2], tilt = spaceAxis_[3], twist = spaceAxis_[5];
+    const bool panel = SpacePanel(), wheel = panel && tool_ == Tool::Hue;
+    const bool editing = panel && (wheel ? tilt != 0 || twist != 0 : x != 0 || y != 0);
+    if (!editing) EndSpaceEdit();
+    if (editing && wheel && BeginSpaceEdit()) {
+        // U, a circle: the cap twisted turns the hue round it (clockwise: as the hue's angle goes), tilted forward the
+        // colour goes more saturated, back toward gray.
+        spaceHue_ -= twist * kSpaceHueDeg * dt;
+        if (spaceHue_ > 180) spaceHue_ -= 360;
+        if (spaceHue_ < -180) spaceHue_ += 360;
+        spaceSat_ = std::clamp(spaceSat_ + tilt * 100.0 / kSpaceHandleSec * dt, -100.0, 100.0);
+        Adjust a = adjustStart_;
+        a.hue = std::clamp(int(std::lround(spaceHue_)), -180, 180);
+        a.saturation = int(std::lround(spaceSat_));
+        if (FileAdjust* fa = AdjustOf(ShownPath())) {
+            if (adjustIndex_ < 0) fa->set.base = a;
+            else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
+            Invalidate();
+        }
+    } else if (editing && BeginSpaceEdit()) {
+        // The handle as a drag moves it, kept in its control: the square (B X H), the circle round the hexagon (J).
+        const RECT sq = ToolControlRect();
+        const double half = (sq.right - sq.left) * 0.5, cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
+        const double speed = half / kSpaceHandleSec;
+        spaceHx_ += x * speed * dt;
+        spaceHy_ += y * speed * dt;
+        if (tool_ == Tool::Rgb) {
+            const double reach = WheelRadius(sq, DpiScale()), d = std::hypot(spaceHx_ - cx, spaceHy_ - cy);
+            if (d > reach) {
+                spaceHx_ = cx + (spaceHx_ - cx) * reach / d;
+                spaceHy_ = cy + (spaceHy_ - cy) * reach / d;
+            }
+        } else {
+            spaceHx_ = std::clamp(spaceHx_, cx - half, cx + half);
+            spaceHy_ = std::clamp(spaceHy_, cy - half, cy + half);
+        }
+        SetToolValue(spaceHx_, spaceHy_, false);
+    }
+    const double pan = panel ? 0.0 : 1.0;
+    if (z == 0 && (pan == 0 || (x == 0 && y == 0))) return;
+    // The view: its exact place taken anew when something else moved it since the last step.
+    const double mx = clientW_ * 0.5, my = clientH_ * 0.5;
+    if (view_.originX != spaceSetX_ || view_.originY != spaceSetY_ || view_.zoom != spaceSetZoom_) {
+        spaceZoom_ = view_.zoom;
+        spaceIx_ = (mx - view_.originX) / view_.zoom;
+        spaceIy_ = (my - view_.originY) / view_.zoom;
+    }
+    const double zoom = std::clamp(spaceZoom_ * std::exp2(z * kSpaceZoomLog2 * dt), kMinZoom, kMaxZoom);
+    const double px = kSpacePanPx * DpiScale() * dt * pan;
+    spaceIx_ += x * px / zoom;
+    spaceIy_ += y * px / zoom;
+    view_.zoom = zoom;
+    view_.originX = mx - spaceIx_ * zoom;
+    view_.originY = my - spaceIy_ * zoom;
+    autoFit_ = false;
+    ClampView();
+    // What ClampView did beyond its rounding (an edge reached, a small image centred) the place follows, so pushing
+    // on past an edge does not store up a way back.
+    const double ix = (mx - view_.originX) / view_.zoom, iy = (my - view_.originY) / view_.zoom;
+    if (std::fabs(ix - spaceIx_) * view_.zoom > 1) spaceIx_ = ix;
+    if (std::fabs(iy - spaceIy_) * view_.zoom > 1) spaceIy_ = iy;
+    spaceZoom_ = view_.zoom;
+    spaceSetX_ = view_.originX;
+    spaceSetY_ = view_.originY;
+    spaceSetZoom_ = view_.zoom;
+    Invalidate();
 }
 
 // The wheel is two keys, WheelUp and WheelDown, with the modifiers held, bound in deneb_keys.ini as any key is
@@ -9649,7 +9849,30 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return r;
     }
     if (SaveBlocks(msg, wp, lp)) return msg == WM_XBUTTONDOWN ? TRUE : 0;
+    if (spaceEdit_) {  // the 3D mouse moving a panel's handle: anything else the user does ends that step first
+        switch (msg) {
+        case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        case WM_XBUTTONDOWN: case WM_MOUSEWHEEL: case WM_COMMAND: case WM_SYSCOMMAND: case WM_INITMENU: case WM_DROPFILES:
+            EndSpaceEdit();
+            break;
+        }
+    }
     switch (msg) {
+    case WM_INPUT: {  // a 3D mouse's report (the only raw input registered)
+        SpaceState s;
+        if (spaceMouse_.Parse(reinterpret_cast<HRAWINPUT>(lp), s)) OnSpaceInput(s);
+        break;  // DefWindowProc frees the input
+    }
+    case WM_APP_SPACE: {
+        SpaceState s;
+        for (int i = 0; i < 3; ++i) {
+            s.t[i] = std::clamp(int16_t(uint16_t(uint64_t(wp) >> (16 * i))) / SpaceMouse::kFullScale, -1.0f, 1.0f);
+            s.r[i] = std::clamp(int16_t(uint16_t(uint64_t(lp) >> (16 * i))) / SpaceMouse::kFullScale, -1.0f, 1.0f);
+        }
+        s.hasT = s.hasR = true;
+        OnSpaceInput(s);
+        return 0;
+    }
     case WM_PAINT:
         if (!swapReady_) {
             GdiPaint();
@@ -9882,6 +10105,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             OnBrowseTimer(wp);
         } else if (wp == kTimerPageRow) {
             PageRowHide();
+        } else if (wp == TIMER_SPACE) {
+            SpaceStep();
         } else if (wp == TIMER_PROGRESS) {
             std::wstring text;
             double at = 0, upTo = 0;
@@ -9935,6 +10160,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
+        EndSpace();  // the 3D mouse's reports go to the window in front now
         if (browse_.keyDown) BrowseKeyUp(browse_.keyDown);  // its key-up goes elsewhere
         EndKeyPan();  // so does Panning's
         if (toolDrag_) ToolRelease(false);

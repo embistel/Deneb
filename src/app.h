@@ -9,6 +9,7 @@
 #include "player.h"
 #include "renderer.h"
 #include "settings.h"
+#include "spacemouse.h"
 #include "stretch.h"
 #include "browsethumbs.h"
 #include "xmp.h"
@@ -513,6 +514,20 @@ private:
     void LogPan();                // --log: the pan that ends (panLog_)
     void ShowAbout();
 
+    // 3D mouse (spacemouse.h). The cap is a rate control: how far it is pushed is how fast things go, for as long as
+    // it is held. On the view, X and Y pan (the way the cap goes the view goes: right, the image's right part comes
+    // in; pushed away, its upper part) and Z zooms at the window's centre (pushed down: in, pulled up: out). While a
+    // panel with a handle is open (B, X, H, J), X and Y move its handle instead, as a drag would; with the hue circle
+    // (U) twisting the cap turns the hue round and tilting it forward or back sets the saturation. One undo step from
+    // the cap leaving its rest to its return; Z still zooms. Other panels, the curves and the measure tools leave
+    // the view to the cap.
+    void OnSpaceInput(const SpaceState& s);  // a report: the cap's state now
+    void SpaceStep();                        // the motion since the last step, at the cap's state (reports and timer)
+    void EndSpace();                         // the cap back at rest, or the window left: motion stops
+    bool SpacePanel() const;                 // X and Y go to the open panel's handle
+    bool BeginSpaceEdit();
+    void EndSpaceEdit();                     // the handle's move ends: one undo step
+
     std::wstring StatusLeft() const;
     ShownChannel StatusChannel() const;  // the status bar's channel icon
     StatusStrip StatusPages() const;     // and its bar of pages or frames
@@ -824,6 +839,22 @@ private:
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
     bool rMenuPress_ = false;    // the right button went down on the image for the menu: it opens as it is let go
     WPARAM keyPan_ = 0;          // the key of Panning held (0: none): the mouse pans while it is down
+    // 3D mouse: the axes as they act (dead zone, the weaker axes dropped, the response curve; X right, Y down, Z in),
+    // when they last came and when the motion was last applied (ms). spaceIx_ / spaceIy_ / spaceZoom_: the view's
+    // exact place, the shown image's point at the window's centre and the zoom (ClampView rounds the origin from
+    // 100% up, which would eat a slow pan), taken anew when anything else moved the view (spaceSet*_ differ).
+    SpaceMouse spaceMouse_;
+    float spaceRaw_[6] = {};        // the cap as last reported: X Y Z, then its rotation about them (-1..1)
+    float spaceAxis_[6] = {};
+    bool spaceMoving_ = false;
+    bool spaceRefused_ = false;     // a panel edit could not start: not tried again until the cap is at rest
+    double spaceInputMs_ = 0, spaceStepMs_ = 0;
+    double spaceIx_ = 0, spaceIy_ = 0, spaceZoom_ = 0;
+    double spaceSetX_ = -1e300, spaceSetY_ = 0, spaceSetZoom_ = 0;
+    bool spaceEdit_ = false;        // the handle is being moved by the cap (adjustBefore_ .. as a drag has them)
+    std::wstring spaceEditKey_;     // the file it is of
+    double spaceHx_ = 0, spaceHy_ = 0;  // the handle's exact place (client px)
+    double spaceHue_ = 0, spaceSat_ = 0;  // U: the exact hue and saturation
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it

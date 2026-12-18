@@ -12,6 +12,7 @@
 | Wheel / Ctrl+Wheel / Shift+Wheel | Zoom (step: Config > Wheel zoom) / fine zoom / previous-next. The wheel is two keys in `deneb_keys.ini`, `WheelUp` and `WheelDown`: see Customizing keys below |
 | Middle click | 100% ↔ fit |
 | Left drag, Space held | Pan. With Space held down the image follows the mouse as in a left drag, no button pressed (*Panning* in `deneb_keys.ini`) |
+| 3D mouse (3Dconnexion SpaceMouse) | The cap pans and zooms, faster the further it is pushed: left / right and away / toward you pan the way the cap goes (right: the image's right part comes in), pushed down zooms in at the window's centre, pulled up out. With a panel that has a handle open (`B`, `X`, `H`, `J`), left / right and away / toward you move its handle instead, as a drag would; with the hue / saturation circle (`U`) twisting the cap turns the hue round (clockwise as the circle's angle goes) and tilting it forward makes the colour more saturated, back toward gray. One undo step each time the cap goes back to rest; push and pull still zoom. Read from the device itself, with or without 3DxWare; only while the window is in front |
 | ↑ / ↓ | Browse list: the previous / next image, the folder's thumbnails over the left of the image (see Browse list below) |
 | Shift+↑ / Shift+↓ | Scroll the image up / down (15% of the window's height) |
 | Right drag, Shift+drag | Select ROI (`Ctrl+A` all) |
