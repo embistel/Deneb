@@ -312,6 +312,8 @@ private:
     bool AdjustInXmpPossible() const;
     // Ctrl+E: the file on screen selected in an Explorer window of its folder.
     void ShowInExplorer();
+    // Alt+C: the file itself onto the clipboard, as Explorer's Ctrl+C puts it (to paste into a folder, a mail, a chat).
+    void CopyShownFile();
     void OpenDialog();
     void Reload();
     void DeleteCurrent();
@@ -566,6 +568,7 @@ private:
     Keymap browseKeys_;                    // [Browse] of deneb_keys.ini: the list's own keys, before every other
     bool keyRepeat_ = false;               // the key being handled is an auto-repeat
     WPARAM keyNow_ = 0;                    // the key being handled (0: none, the mouse)
+    bool sysKeyRan_ = false;               // the last Alt key ran a command: its WM_SYSCHAR is dropped (no beep)
     AdjustSet quickColor_;                 // Quick colour apply's adjustment ([Quick colour] in Deneb.ini)
     bool quickColorRead_ = false;
     void LoadBrowseKeys();

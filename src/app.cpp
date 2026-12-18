@@ -117,6 +117,7 @@ constexpr UINT IDM_AUTO_STRETCH = 0x1A60, IDM_AUTO_MINMAX = 0x1A70;  // View > A
 constexpr UINT IDM_RAM_BUDGET = 0x1A80;  // + 16 * i: Config > Memory budget > Auto, kRamSizesGB..., then a size Deneb.ini gave
 constexpr UINT IDM_RELOAD_CONFIG = 0x1B10;    // Config > Reload config (Deneb.ini, deneb_keys.ini read again)
 constexpr UINT IDM_SETTINGS = 0x1B20;         // Config > Settings (deneb_config.exe)
+constexpr UINT IDM_COPY_FILE = 0x1B30;        // File > Copy file (to the clipboard, as Explorer's Ctrl+C)
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -265,7 +266,7 @@ const wchar_t* kHelp =
     L"                             the middle, on screen once it is read; Enter opens it, Esc goes back;\n"
     L"                             Left / Right sort (name, date, size); held: faster; where it stops, opened\n"
     L"                             0.5 s after its image is up (any other key first: the list stays);\n"
-    L"                             rating, Delete, F7 / F8, colour edits act on the highlighted file\n"
+    L"                             rating, Delete, F7 / F8, Alt+C, colour edits act on the highlighted file\n"
     L"                             (a colour edit goes into its XMP as the highlight moves on)\n"
     L"R (in the browse list)       clear the colour edit kept in the file's XMP\n"
     L"E                            quick colour apply: the whole-image colour edit last made\n"
@@ -330,6 +331,7 @@ const wchar_t* kHelp =
     L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
     L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
     L"Ctrl+Alt+C / Ctrl+E          copy file path / show the file in Explorer\n"
+    L"Alt+C                        copy the file itself, as Explorer's Ctrl+C (paste: a folder, a mail, a chat)\n"
     L"Alt+1..5 / Alt+0             rate the file (XMP) / no rating; or click a star in the info panel (I)\n"
     L"Alt+6..9                     colour label red, yellow, green, blue (XMP); the same again: none\n"
     L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
@@ -5560,6 +5562,24 @@ void App::ShowInExplorer()
         Toast(L"Not shown in Explorer: " + FileNameOf(file) + L" and its folder are gone", 2500);
 }
 
+// Alt+C: the file on disk onto the clipboard as Explorer's Ctrl+C puts it (the browse list up: the highlighted one,
+// as F8 takes it). Pasted into a folder it is copied there; into a mail or a chat, attached. A crop or an adjustment
+// not saved is not in it: Ctrl+C copies what is on screen.
+void App::CopyShownFile()
+{
+    const std::wstring file = currentPath_;
+    if (file.empty()) return;
+    const DWORD attr = GetFileAttributesW(file.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        Toast(L"Not copied: " + FileNameOf(file) + L" is no longer there", 2500);
+        return;
+    }
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));  // the shell's item list
+    std::string err;
+    if (CopyFileToClipboard(hwnd_, file, err)) Toast(L"Copied the file: " + FileNameOf(file));
+    else Toast(L"File not copied: " + W(err), 2500);
+}
+
 void App::ToggleFullscreen()
 {
     DWORD style = DWORD(GetWindowLongW(hwnd_, GWL_STYLE));
@@ -8982,6 +9002,8 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_COPY_TO, L"File", L"&Copy to ...", L"F8"});
     cmds.push_back({IDM_MOVE_LAST, L"File", L"Move to the las&t folder", L"+F7"});
     cmds.push_back({IDM_COPY_LAST, L"File", L"Copy to the last f&older", L"+F8"});
+    // The file itself, as Explorer's Ctrl+C puts it: pasted into a folder, a mail or a chat. (Ctrl+C: the pixels.)
+    cmds.push_back({IDM_COPY_FILE, L"File", L"Copy &file to the clipboard", L"!C"});
     cmds.push_back({IDM_SHOW_IN_EXPLORER, L"File", L"Show in &Explorer", L"^E"});
     // Q was a key of [Instance] before the File menu had it: its keys move here.
     cmds.push_back({IDM_OPEN_EXTERNAL, L"File", L"Open in e&xternal editor", L"Q", L"Instance", L"Open in external editor"});
@@ -9175,6 +9197,7 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_COPY_TO);
     item(fileMenu_, IDM_MOVE_LAST);
     item(fileMenu_, IDM_COPY_LAST);
+    item(fileMenu_, IDM_COPY_FILE);
     item(fileMenu_, IDM_SHOW_IN_EXPLORER);
     item(fileMenu_, IDM_OPEN_EXTERNAL);
     ratingMenu_ = CreatePopupMenu();
@@ -9366,6 +9389,7 @@ void App::SyncWindowMenu()
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_RESIZED, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SHOW_IN_EXPLORER, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(fileMenu_, IDM_COPY_FILE, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     const FileXmp* fx = image_ && !currentPath_.empty() ? XmpOf(ShownFile()) : nullptr;
     const int rating = fx ? fx->rating : 0;
     CheckMenuRadioItem(ratingMenu_, IDM_RATING, IDM_RATING + 16 * (kRatingItems - 1), IDM_RATING + 16 * uint32_t(rating < 0 ? 6 : rating), MF_BYCOMMAND);
@@ -9414,6 +9438,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_SAVE_AS) SaveAs();
     else if (id == IDM_SAVE_RESIZED) SaveResizedAs();
     else if (id == IDM_SHOW_IN_EXPLORER) ShowInExplorer();
+    else if (id == IDM_COPY_FILE) CopyShownFile();
     else if (id >= IDM_RATING && id < IDM_RATING + 16 * kRatingItems) SetRating((id - IDM_RATING) / 16 == 6 ? -1 : int(id - IDM_RATING) / 16);
     else if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) SetLabel(kLabelNames[(id - IDM_LABEL) / 16]);
     else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
@@ -9866,7 +9891,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
-        if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN && !keymap_.Find(uint32_t(wp), KeyMods())) break;
+        if (msg == WM_SYSKEYDOWN) sysKeyRan_ = keymap_.Find(uint32_t(wp), KeyMods()) != 0;
+        if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN && !sysKeyRan_) break;
         if (toolDrag_) {  // a drag in a panel: Esc puts the image back as it was before the press
             if (wp == VK_ESCAPE && !(lp & 0x40000000)) ToolRelease(true);
             else if (wp == VK_SHIFT && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, true);  // the axis lock, at once
@@ -9880,13 +9906,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return 0;
             if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return 0;
             if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return 0;  // a label toggles: once a press
-            if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO) return 0;
+            if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_COPY_FILE) return 0;
         }
         keyNow_ = wp;
         OnKey(wp);
         keyNow_ = 0;
         keyRepeat_ = false;
         return 0;
+    case WM_SYSCHAR:  // the character of an Alt key Deneb ran (Alt+C, Alt+1): not a menu's letter, so no beep
+        if (sysKeyRan_) return 0;
+        break;
     case WM_KEYUP:
     case WM_SYSKEYUP:
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go

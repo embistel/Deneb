@@ -19,5 +19,8 @@ bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::strin
 // Puts 8-bit RGB pixels (rows top-down, 3 bytes a pixel) on the clipboard as a bitmap (CF_DIB) alone: a PNG of them
 // would hold nothing more, and encoding one takes seconds for a window of a large monitor.
 bool CopyRgbToClipboard(HWND hwnd, const uint8_t* rgb, uint32_t width, uint32_t height, std::string& err);
+// Puts the file itself on the clipboard as Explorer's Ctrl+C does: CF_HDROP, Shell IDList Array, FileNameW and
+// Preferred DropEffect = copy. Pasted into a folder it is copied there; into a mail or a chat, attached.
+bool CopyFileToClipboard(HWND hwnd, const std::wstring& path, std::string& err);
 
 } // namespace deneb

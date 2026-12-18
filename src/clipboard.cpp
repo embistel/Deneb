@@ -5,6 +5,8 @@
 #include "simd.h"
 #include "stretch.h"
 
+#include <shlobj.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -375,6 +377,65 @@ bool PutOnClipboard(HWND hwnd, const uint8_t* rgb, uint32_t width, uint32_t heig
     CloseClipboard();
     return true;
 }
+
+HGLOBAL GlobalCopy(const void* data, size_t bytes)
+{
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (h) { std::memcpy(GlobalLock(h), data, bytes); GlobalUnlock(h); }
+    return h;
+}
+
+// Shell IDList Array (CIDA) of one file: the count, the offsets of its folder's item list and of its own (relative to
+// the folder), then the two lists. Explorer's paste takes this before CF_HDROP. nullptr when the shell cannot name it.
+HGLOBAL ShellIdList(const std::wstring& path)
+{
+    HGLOBAL h = nullptr;
+    PIDLIST_ABSOLUTE item = ILCreateFromPathW(path.c_str());
+    PIDLIST_ABSOLUTE folder = item ? ILClone(item) : nullptr;
+    if (folder && ILRemoveLastID(folder)) {
+        const PCUIDLIST_RELATIVE own = ILFindLastID(item);
+        const UINT folderBytes = ILGetSize(folder), ownBytes = ILGetSize(own), head = 3 * sizeof(UINT);
+        if ((h = GlobalAlloc(GMEM_MOVEABLE, head + folderBytes + ownBytes))) {
+            auto* p = static_cast<uint8_t*>(GlobalLock(h));
+            const UINT cida[3] = {1, head, head + folderBytes};
+            std::memcpy(p, cida, head);
+            std::memcpy(p + head, folder, folderBytes);
+            std::memcpy(p + head + folderBytes, own, ownBytes);
+            GlobalUnlock(h);
+        }
+    }
+    ILFree(folder);
+    ILFree(item);
+    return h;
+}
 } // namespace
+
+bool CopyFileToClipboard(HWND hwnd, const std::wstring& path, std::string& err)
+{
+    // CF_HDROP: DROPFILES, then the names, each ending in a 0, and a 0 after the last.
+    std::vector<uint8_t> drop(sizeof(DROPFILES) + (path.size() + 2) * sizeof(wchar_t), 0);
+    DROPFILES df{};
+    df.pFiles = sizeof(DROPFILES);
+    df.fWide = TRUE;
+    std::memcpy(drop.data(), &df, sizeof(df));
+    std::memcpy(drop.data() + sizeof(df), path.c_str(), path.size() * sizeof(wchar_t));
+    const DWORD effect = DROPEFFECT_COPY;  // Explorer's Ctrl+X says DROPEFFECT_MOVE here
+    const struct { UINT format; HGLOBAL h; } items[] = {
+        {RegisterClipboardFormatW(CFSTR_SHELLIDLIST), ShellIdList(path)},
+        {CF_HDROP, GlobalCopy(drop.data(), drop.size())},
+        {RegisterClipboardFormatW(CFSTR_FILENAMEW), GlobalCopy(path.c_str(), (path.size() + 1) * sizeof(wchar_t))},
+        {RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT), GlobalCopy(&effect, sizeof(effect))},
+    };
+    const auto freeAll = [&] { for (const auto& it : items) if (it.h) GlobalFree(it.h); };
+    if (!items[1].h || !items[2].h || !items[3].h) { freeAll(); err = "out of memory"; return false; }
+    if (!OpenClipboard(hwnd)) { freeAll(); err = "clipboard is busy"; return false; }
+    EmptyClipboard();
+    bool ok = true;
+    for (const auto& it : items)
+        if (it.h && !SetClipboardData(it.format, it.h)) { GlobalFree(it.h); ok = ok && it.format != CF_HDROP; }
+    CloseClipboard();
+    if (!ok) err = "the clipboard did not take the file";
+    return ok;
+}
 
 } // namespace deneb
