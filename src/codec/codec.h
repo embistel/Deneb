@@ -32,10 +32,12 @@ struct DecodeOptions {
     // Camera RAW developed on the GPU (a Bayer or X-Trans sensor's): its colour and tone fitted to the camera's own
     // picture (the embedded JPEG; codec/rawcolor.h) in place of LibRaw's neutral develop.
     bool cameraColor = true;
-    // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps: codec/igpu.h, codec/jxlgpu.h); off
-    // (Config > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone.
+    // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps, AVIF's AV1: codec/igpu.h, codec/jxlgpu.h,
+    // codec/avifgpu.h); off (Config > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone, AVIF to
+    // libavif + dav1d.
     bool igpu = true;
     CpuGpu jxlPath = CpuGpu::Auto;  // JPEG XL: libjxl with the iGPU's last steps (when up) vs libjxl alone (ForceCpu)
+    CpuGpu avifPath = CpuGpu::Auto;  // AVIF: the iGPU's AV1 decoder (when up; ForceIgpu: only it) vs libavif + dav1d (ForceCpu)
 };
 // The JPEG path opt asks for, Config > Integrated GPU off counted in (nvJPEG or the CPU).
 inline CpuGpu JpegPathOf(const DecodeOptions& opt)
@@ -73,6 +75,8 @@ const wchar_t* const* SupportedExtensions();
 bool IsJpeg2000Name(const std::wstring& name);
 // .jxl (the integrated GPU's JPEG XL compute is started for a folder that holds them).
 bool IsJxlName(const std::wstring& name);
+// .avif (the integrated GPU's AV1 decoder is started for a folder that holds them).
+bool IsAvifName(const std::wstring& name);
 // True for the files a GPU decoder takes: JPEG 2000 and JPEG (CUDA is started for a folder that holds them).
 bool IsGpuDecodeName(const std::wstring& name);
 
@@ -136,7 +140,7 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, c
 // buffer; lossy images stop after the 1/8-resolution DC when that is at least the thumbnail size.
 // False for float images.
 bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
-bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
 bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err,
                const DecodeOptions& opt);

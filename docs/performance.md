@@ -236,8 +236,19 @@ JPEG XL, the decode alone (`deneb-cli bench` on the same laptop, on AC power, 32
 | 45 MP, lossy | 94.4 | 76.3 |
 | 100 MP, lossy | 190.8 | **145.4** |
 
+AVIF, after 1.7.0 (in development): the CPU path converts the colours straight into the image in bands at once, and the integrated GPU's hardware AV1 decoder (Windows' AV1 Video Extension) takes 8-bit 4:2:0 stills of 2 MP and up. The decode alone (`deneb-cli bench` on the same laptop, on AC power, best of 8; fewer threads with `--threads`):
+
+| AVIF, 8-bit 4:2:0 | Deneb 1.7.0 | CPU, 32 threads | CPU, 4 threads | Integrated GPU |
+|---|---|---|---|---|
+| 12 MP | 91 ms | 38.2 ms | 52.9 ms | **30.9** ms |
+| 20 MP | 122 | 46.8 | 74.7 | **45.4** |
+| 45 MP | 236 | 102.4 | 167.1 | **95.5** |
+| 100 MP | 474 | **173.2** | 376.1 | 227.0 |
+| 144 MP | — | **214.6** | 480.4 | 296.5 |
+
 - **In the viewer** it gains less. The first image after launch is decoded before the integrated GPU starts, so the times on screen in the comparisons above stay as they are (a build with it came within -9% to +10% of 1.6.10 on the JPEG XL files). Jumping with End to a 45 MP JPEG in a folder of 60 (after 2.5 s of rest, 3 runs) took 120–128 ms from the key to the screen with the JPEG engine, 116–118 ms with nvJPEG and 116–129 ms on the CPU: on this laptop on AC power the three are alike, the integrated GPU clocking down when it rests (the right-hand numbers above). Stepped through every 120 ms, every image was shown from the cache, the JPEG engine, nvJPEG and the CPU reading ahead at the same time. The 100 MP lossy JPEG XL decoded in 174–178 ms in the viewer with the integrated GPU ready, against 205–213 ms with libjxl alone.
 - **Pixels**: a recompressed JPEG XL comes out exactly as the original JPEG decodes with libjpeg-turbo. The JPEG engine differs from libjpeg-turbo by 3 levels at most (0.02 on average), a lossy JPEG XL from libjxl by 1 level in nearly all samples (in the 100 MP test file 3.2% of the samples differ, 0.004% by 3 to 5). Saving and copying decode the file again on the CPU.
+- **AVIF**: on 32 threads the CPU path is 2.3 to 2.7 times as fast as 1.7.0, and faster than the integrated GPU from 100 MP; with 4 threads (the i9's fast cores standing in for a smaller CPU) the integrated GPU is 1.6 to 1.75 times as fast at every size. It takes little CPU time (under 16 ms for the decode of 100 MP), so the CPU and the integrated GPU decoding two 100 MP files at once hardly slow each other: 9.4 images a second against 5.5 on the CPU alone (6.8 against 2.6 with 4 threads). In the viewer the two take turns with the neighbours read ahead. Both give libavif's pixels.
 - Not measured: the JPEG engine on battery, and PCs with a larger integrated GPU or fewer cores. How each piece was built and measured: [roadmap](dev/roadmap.md) (Korean).
 
 ## Performance (measured)

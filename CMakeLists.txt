@@ -32,6 +32,7 @@ add_library(deneb_jxl INTERFACE)
 target_link_libraries(deneb_jxl INTERFACE ${DENEB_JXL_LIBS})
 target_compile_definitions(deneb_jxl INTERFACE JXL_STATIC_DEFINE JXL_THREADS_STATIC_DEFINE JXL_CMS_STATIC_DEFINE)
 find_package(libavif CONFIG REQUIRED)
+find_package(libyuv CONFIG REQUIRED)  # (libavif's: its 4:2:0 conversion called here in bands, codec/avif.cpp)
 find_package(libheif CONFIG REQUIRED)
 find_package(libraw CONFIG REQUIRED)
 find_package(WebP CONFIG REQUIRED)
@@ -166,6 +167,17 @@ add_custom_command(
     COMMENT "Compiling the iGPU JPEG compute shaders"
     VERBATIM)
 
+# AVIF's AV1 picture, decoded by the iGPU's video block, made into pixels (codec/avifgpu.cpp).
+set(NV12_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/nv12_cs.hlsl")
+set(NV12_SHADER_HEADERS "${SHADER_OUT}/nv12_rgba_cs.h")
+add_custom_command(
+    OUTPUT ${NV12_SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSRgba /Vn g_CSNv12Rgba /Fh "${SHADER_OUT}/nv12_rgba_cs.h" "${NV12_SHADER_SRC}"
+    DEPENDS "${NV12_SHADER_SRC}"
+    COMMENT "Compiling the iGPU AVIF compute shader"
+    VERBATIM)
+
 # JPEG XL's last steps on the iGPU (codec/jxlgpu.cpp): a recompressed JPEG's IDCT and colour, a lossy image's XYB.
 set(JXLGPU_SHADER_HEADERS "${SHADER_OUT}/jxl_idct_cs.h" "${SHADER_OUT}/jxl_fused_cs.h" "${SHADER_OUT}/jxl_xyb_cs.h")
 add_custom_command(
@@ -206,6 +218,8 @@ add_library(deneb_core STATIC
     src/codec/jxlgpu.cpp
     ${JXLGPU_SHADER_HEADERS}
     src/codec/avif.cpp
+    src/codec/avifgpu.cpp
+    ${NV12_SHADER_HEADERS}
     src/codec/heif.cpp
     src/codec/raw.cpp
     src/codec/xtrans_gpu.cpp
@@ -243,6 +257,7 @@ target_link_libraries(deneb_core PUBLIC
     openjp2
     deneb_jxl
     avif
+    yuv
     heif
     libraw::raw_r
     WebP::webp WebP::webpdemux WebP::libwebpmux

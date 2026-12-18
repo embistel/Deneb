@@ -7,6 +7,7 @@
 #include "codec/gpuload.h"
 #include "codec/igpu.h"
 #include "codec/jxlgpu.h"
+#include "codec/avifgpu.h"
 #include "codec/nvj2k.h"
 #include "codec/nvjpg.h"
 #include "codec/xtrans_gpu.h"
@@ -416,8 +417,10 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (shot_.igpu == L"force") {  // (tests) the integrated GPU up before the first decode, so that it decodes it too
         igpu::StartInit(path);
         jxlgpu::StartInit();
+        avifgpu::StartInit();
         igpu::WaitReady(30000);
         jxlgpu::WaitReady(30000);
+        avifgpu::WaitReady(30000);
     }
     // 1) Start decoding before anything else exists. (An X-Trans file's GPU develop waits for the window's device.)
     HoldXTransGpu();
@@ -738,6 +741,9 @@ void App::WarmUpGpuDecode()
     bool jxl = !currentPath_.empty() && IsJxlName(currentPath_);
     for (size_t i = 0; i < files_.size() && !jxl; ++i) jxl = IsJxlName(files_[i]);
     if (jxl) jxlgpu::StartInit();
+    bool avif = !currentPath_.empty() && IsAvifName(currentPath_);
+    for (size_t i = 0; i < files_.size() && !avif; ++i) avif = IsAvifName(files_[i]);
+    if (avif) avifgpu::StartInit();
 }
 
 void App::GdiPaint()
@@ -954,6 +960,7 @@ void App::OpenPath(const std::wstring& path)
         if (!IsJpeg2000Name(p) && settings_.igpu) igpu::StartInit(p);
     }
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsJxlName(p)) jxlgpu::StartInit();
+    if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsAvifName(p)) avifgpu::StartInit();
     StopAnimation();
     ResetPages();
     files_ = {p};
@@ -7798,6 +7805,10 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             debug += L"JXL iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
                                       : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
                                                            : W(jxlgpu::StatusText())) + L"\n";
+        } else if (!currentPath_.empty() && IsAvifName(ShownFile())) {  // AVIF's AV1 on the integrated GPU
+            debug += L"AVIF iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+                                                           : W(avifgpu::StatusText())) + L"\n";
         }
         if (image_) {
             if (lockApplied_)

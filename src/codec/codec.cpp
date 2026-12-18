@@ -110,6 +110,8 @@ bool IsJpeg2000Name(const std::wstring& name)
 
 bool IsJxlName(const std::wstring& name) { return ExtensionOf(ToLower(name)) == L"jxl"; }
 
+bool IsAvifName(const std::wstring& name) { return ExtensionOf(ToLower(name)) == L"avif"; }
+
 bool IsGpuDecodeName(const std::wstring& name)
 {
     if (IsJpeg2000Name(name)) return true;
@@ -263,7 +265,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         if (!opt.page) tryDecoder(DecodeWic);  // WIC would show the first page of a later one
         break;
     case FileFormat::WEBP: tryDecoder(DecodeWebp); tryDecoder(DecodeWic); break;
-    case FileFormat::AVIF: tryDecoder(DecodeAvif); tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
+    case FileFormat::AVIF: ok = DecodeAvif(data, size, *img, e, opt); tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
     case FileFormat::HEIF: tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
     case FileFormat::EXR: tryDecoder(DecodeExr); break;
     case FileFormat::QOI: tryDecoder(DecodeQoi); break;
