@@ -212,7 +212,7 @@ bool LoadKeyList(std::wstring& err)
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
     kThreads, kGpu, kGpuBusy, kVram, kRam,                                       // Performance
-    kBackground, kFilter, kGrid, kValues, kStatus, kInfo, kDebug, kToolBar, kPointTags,  // View
+    kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
     kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
     kColorMgmt, kProfile, kAutoLevels,                                           // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
@@ -309,9 +309,15 @@ const Item kItems[kIdCount] = {
      L"one, in the file's own bit depth.",
      L"View › Pixel values · V", L"values", kIdCount},
     {kStatus, kView, Kind::Toggle, 0xE8A1, L"Panels", L"Status panel",
-     L"The bar at the bottom: the file, its size and format, and the value under the pointer.",
+     L"The bar at the bottom: the file, its size and format, the zoom and what the levels do.",
      L"Tab shows and hides it while viewing; this is how a Deneb window starts.",
      L"View › Status panel · Tab", L"status-panel", kIdCount},
+    {kPointer, kView, Kind::Toggle, 0xEF3C, L"Panels", L"Value under the pointer",
+     L"Show the pointer's image coordinates and the pixel's value in the status panel.",
+     L"As the pointer moves over the image, the right end of the status panel follows it: the pixel's coordinates (x, y) "
+     L"and its value, R, G and B (and A) of a colour image or the gray value, in the file's own bit depth. Off keeps the "
+     L"panel still while the mouse moves; zoomed in, Pixel values still write each pixel's value on it.",
+     nullptr, L"pointer-value", kStatus},
     {kInfo, kView, Kind::Toggle, 0xE946, L"Panels", L"Info panel",
      L"The file's details and EXIF, open from the start.",
      L"The panel lists the file, its size and format, then the camera, exposure, lens and date taken, grouped under "
@@ -429,6 +435,7 @@ int Get(Id id, const State& st)
     case kGrid: return s.grid;
     case kValues: return s.values;
     case kStatus: return s.statusPanel;
+    case kPointer: return s.pointerValue;
     case kInfo: return s.info;
     case kDebug: return s.debugInfo;
     case kToolBar: return s.toolBar;
@@ -466,6 +473,7 @@ void Set(Id id, State& st, int v)
     case kGrid: s.grid = v != 0; break;
     case kValues: s.values = v != 0; break;
     case kStatus: s.statusPanel = v != 0; break;
+    case kPointer: s.pointerValue = v != 0; break;
     case kInfo: s.info = v != 0; break;
     case kDebug: s.debugInfo = v != 0; break;
     case kToolBar: s.toolBar = v != 0; break;

@@ -102,6 +102,7 @@ Config에서 바꾼 설정은 같은 단축키로 바꾼 것까지 바로 `%APPD
 | `grid` / `values` | `on`, `off` | View > Pixel grid(`G`) / Pixel values(`V`) |
 | `info` | `off`, `on` | View > Info panel(`I`) |
 | `status-panel` | `on`, `off` | View > Status panel(`Tab`) |
+| `pointer-value` | `off`, `on` | Settings > View의 *Value under the pointer*: 포인터가 이미지 위를 움직이면 상태 패널 오른쪽 끝에 그 픽셀의 좌표와 값이 나옵니다(Ctrl+5: 그 사이트 자체의 값). 이 설정과 상관없이 확대하면 Pixel values(`V`)가 픽셀마다 값을 적어 줍니다 |
 | `background` | `dark`, `black`, `gray`, `white` | Config > Background |
 | `color-management` | `on`, `off` | Config > Colour management(아래 참고) |
 | `lens-correction` | `on`, `off` | View > Lens correction(Shift+L) |

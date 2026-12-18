@@ -195,6 +195,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--background") { shot.background = next(); continue; }
         if (a == L"--grid") { shot.grid = next(); continue; }
         if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
+        if (a == L"--pointer-value") { shot.pointerValue = next(); continue; }
         if (a == L"--gpu-codec") { shot.gpuCodec = next(); continue; }
         if (a == L"--raw-develop") { shot.rawDevelop = next(); continue; }
         if (a == L"--lens") { shot.lens = next(); continue; }

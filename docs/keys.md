@@ -102,6 +102,7 @@ Every setting under `[View]` in `Deneb.ini` (`on` / `off` can also be written `1
 | `grid` / `values` | `on`, `off` | View > Pixel grid (`G`) / Pixel values (`V`) |
 | `info` | `off`, `on` | View > Info panel (`I`) |
 | `status-panel` | `on`, `off` | View > Status panel (`Tab`) |
+| `pointer-value` | `off`, `on` | Settings > View, *Value under the pointer*: the status panel's right end follows the pointer over the image with the pixel's coordinates and value (Ctrl+5: the site's own). Zoomed in, Pixel values (`V`) write each pixel's value either way |
 | `background` | `dark`, `black`, `gray`, `white` | Config > Background |
 | `color-management` | `on`, `off` | Config > Colour management (below) |
 | `lens-correction` | `on`, `off` | View > Lens correction (Shift+L) |

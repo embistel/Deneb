@@ -460,6 +460,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
+    if (!shot_.pointerValue.empty()) settings_.pointerValue = shot_.pointerValue != L"off" && shot_.pointerValue != L"0";
     if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
@@ -7332,7 +7333,8 @@ std::wstring App::StatusRight() const
 {
     std::wstring s;
     int ix, iy;
-    if (image_ && ScreenToImage(mouse_.x, mouse_.y, ix, iy)) {
+    // The point and value under the pointer: only with pointer-value on (Deneb.ini, deneb_config's View page).
+    if (settings_.pointerValue && image_ && ScreenToImage(mouse_.x, mouse_.y, ix, iy)) {
         const Image& img = *image_;
         s += L"(" + std::to_wstring(ix) + L", " + std::to_wstring(iy) + L")  ";
         const uint32_t phase = uint32_t((iy & 1) << 1 | (ix & 1));
