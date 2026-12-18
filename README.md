@@ -46,8 +46,8 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 - Windows 11 Pro, on AC power
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-dark.svg">
-  <img src="docs/images/bench-jpeg-light.svg" alt="JPEG open time on a Core i9-14900HX laptop: Deneb 1.6.10 takes 50 ms for 2 MP, 82 ms for 20 MP and 116 ms for 45 MP, the fastest of the 14 viewers compared" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-laptop-dark.svg">
+  <img src="docs/images/bench-jpeg-laptop-light.svg" alt="JPEG open time on a Core i9-14900HX laptop: Deneb 1.6.10 takes 50 ms for 2 MP, 82 ms for 20 MP and 116 ms for 45 MP, the fastest of the 14 viewers compared" width="100%">
 </picture>
 
 | | Deneb 1.6.10 | Next fastest viewer |

@@ -4,7 +4,7 @@
 
 Deterministic (fixed seeds). The two SVGs of this repository are copied in as the light cases.
   icon.svg            res/sw_deneb.svg: 16 paths, crisp edges
-  chart_text.svg      docs/images/bench-jpeg-dark.svg: a chart with 74 <text> elements
+  chart_text.svg      docs/images/bench-jpeg-xeon-dark.svg: a chart with 74 <text> elements
   mpl_plot.svg        a 2x2 matplotlib figure, text as paths, an embedded base64 PNG (<image>)
   mpl_plot_text.svg   the same with real <text> elements
   mpl_scatter100k.svg 100,000 markers as <use> elements under a clip path
@@ -39,7 +39,7 @@ def color(rng):
 
 # ---- the repository's own
 shutil.copyfile(os.path.join(ROOT, "res", "sw_deneb.svg"), os.path.join(OUT, "icon.svg"))
-shutil.copyfile(os.path.join(ROOT, "docs", "images", "bench-jpeg-dark.svg"), os.path.join(OUT, "chart_text.svg"))
+shutil.copyfile(os.path.join(ROOT, "docs", "images", "bench-jpeg-xeon-dark.svg"), os.path.join(OUT, "chart_text.svg"))
 print("icon.svg, chart_text.svg copied")
 
 # ---- matplotlib figures

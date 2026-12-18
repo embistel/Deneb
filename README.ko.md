@@ -46,8 +46,8 @@
 - Windows 11 Pro, 전원 연결
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-dark.svg">
-  <img src="docs/images/bench-jpeg-light.svg" alt="Core i9-14900HX 노트북의 JPEG 열기 시간 비교: Deneb 1.6.10은 2 MP 50 ms, 20 MP 82 ms, 45 MP 116 ms로 비교한 뷰어 14종 중 가장 빠름" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-laptop-dark.svg">
+  <img src="docs/images/bench-jpeg-laptop-light.svg" alt="Core i9-14900HX 노트북의 JPEG 열기 시간 비교: Deneb 1.6.10은 2 MP 50 ms, 20 MP 82 ms, 45 MP 116 ms로 비교한 뷰어 14종 중 가장 빠름" width="100%">
 </picture>
 
 | | Deneb 1.6.10 | 다음으로 빠른 뷰어 |

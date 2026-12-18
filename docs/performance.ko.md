@@ -7,8 +7,8 @@
 같은 PC에서 각 뷰어로 JPEG을 열었을 때 **실행부터 사진이 화면에 보일 때까지** 걸린 시간입니다(중앙값, 낮을수록 빠름). Core i9-14900HX 노트북에서 2026년 12월 18일에 쟀습니다. 앞서 Xeon 워크스테이션에서 잰 비교는 [아래](#앞서-xeon-워크스테이션에서-잰-결과-jpeg)에 있습니다.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/bench-jpeg-dark.svg">
-  <img src="images/bench-jpeg-light.svg" alt="Core i9-14900HX 노트북의 JPEG 열기 시간 비교: Deneb 1.6.10은 2 MP 50 ms, 20 MP 82 ms, 45 MP 116 ms로 비교한 뷰어 14종 중 가장 빠름" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="images/bench-jpeg-laptop-dark.svg">
+  <img src="images/bench-jpeg-laptop-light.svg" alt="Core i9-14900HX 노트북의 JPEG 열기 시간 비교: Deneb 1.6.10은 2 MP 50 ms, 20 MP 82 ms, 45 MP 116 ms로 비교한 뷰어 14종 중 가장 빠름" width="100%">
 </picture>
 
 <details>

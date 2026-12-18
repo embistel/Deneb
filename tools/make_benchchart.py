@@ -5,7 +5,7 @@
 Reads the viewer comparison on the Core i9-14900HX laptop (18 December 2026, Deneb 1.6.10 as installed against 13
 other viewers, every one of them in the same session): build/bench/results/open_laptop.csv (JPEG, 5 runs),
 jxl_laptop.csv (JPEG XL, 5 runs), giga_laptop.csv (the 1.3-gigapixel JPEG, 3 runs) and mem_giga_laptop.csv
-(tools/viewmem.py on that file, 3 runs). Writes docs/images/bench-jpeg-{light,dark}.svg and prints the Markdown
+(tools/viewmem.py on that file, 3 runs). Writes docs/images/bench-jpeg-laptop-{light,dark}.svg and prints the Markdown
 tables. Medians of launch -> image visible, in ms.
 
 docs/images/bench-jpeg-xeon-{light,dark}.svg, the earlier comparison on the dual Xeon E5-2698 v3 / RTX 3090 (Deneb 1.6.1),
@@ -113,7 +113,7 @@ def svg(theme):
 
 os.makedirs(OUT, exist_ok=True)
 for theme in THEMES:
-    with open(os.path.join(OUT, f"bench-jpeg-{theme}.svg"), "w", encoding="utf-8", newline="\n") as fh:
+    with open(os.path.join(OUT, f"bench-jpeg-laptop-{theme}.svg"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(svg(theme) + "\n")
 
 
