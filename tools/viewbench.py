@@ -4,7 +4,8 @@ Drives deneb-viewbench (tools/viewbench.cpp), which launches a viewer and times,
 when the test image's marker becomes visible. Test images come from tools/make_benchset.py.
 
     python tools/viewbench.py probe   [--viewers a,b]            one run each, snapshots in <bench>/probe
-    python tools/viewbench.py open    [--runs 15] [--files ...]  launch-to-visible per viewer and file
+    python tools/viewbench.py open    [--runs 15] [--files ...]  launch-to-visible per viewer and file (a file is a name in
+                                                                 <bench>/photos/open or a path; --timeout ms, default 20000)
     python tools/viewbench.py nav     [--runs 5] [--steps 8]     next-image time in a folder of 20-24 MP photos
     python tools/viewbench.py report                             summary tables from the CSV files
 
@@ -30,6 +31,11 @@ HARNESS = os.path.join(ROOT, "build", "release", "deneb-viewbench.exe")
 V = os.path.join(BENCH, "viewers")
 LOCAL = os.environ.get("LOCALAPPDATA", "")
 
+def first(*paths):
+    """The first of these that exists (a portable copy in <bench>/viewers, else where an installer puts it)."""
+    return next((p for p in paths if os.path.exists(p)), paths[0])
+
+
 # name -> launch description. "cmd" gets the file path appended (quoted); "kill" lists image names to
 # terminate before and after each run (viewers that reuse a running instance would otherwise cheat).
 VIEWERS = {
@@ -37,14 +43,17 @@ VIEWERS = {
     "Deneb-dev": dict(exe=os.path.join(ROOT, "build", "release", "Deneb.exe"), kill=["Deneb.exe"], key="next"),
     "HoneyView": dict(exe=os.path.join(V, "honeyview", "Honeyview32.exe"), kill=["Honeyview32.exe"], key="next"),
     "JPEGView": dict(exe=os.path.join(V, "jpegview", "JPEGView.exe"), kill=["JPEGView.exe"], key="next"),
-    "FastStone": dict(exe=os.path.join(V, "faststone", "FSViewer80", "FSViewer.exe"), kill=["FSViewer.exe"], key="next"),
+    "FastStone": dict(exe=first(os.path.join(V, "faststone", "FSViewer85", "FSViewer.exe"),
+                                os.path.join(V, "faststone", "FSViewer80", "FSViewer.exe")), kill=["FSViewer.exe"], key="next"),
     "XnViewMP": dict(exe=os.path.join(V, "xnviewmp", "XnViewMP", "xnviewmp.exe"), kill=["xnviewmp.exe"], key="next"),
     "ImageGlass": dict(exe=os.path.join(V, "imageglass", "ImageGlass_10.0.6.906_win-x64", "ImageGlass.exe"),
                        kill=["ImageGlass.exe"], key="right"),
     "qView": dict(exe=os.path.join(V, "qview", "qView", "qView.exe"), kill=["qView.exe"], key="right"),
     "nomacs": dict(exe=os.path.join(V, "nomacs", "nomacs-3.22.5", "nomacs.exe"), kill=["nomacs.exe"], key="right"),
-    "Imagine": dict(exe=os.path.join(LOCAL, "Imagine", "Imagine64.exe"), kill=["Imagine64.exe"], key="next"),
-    "IrfanView": dict(exe=os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "IrfanView", "i_view64.exe"),
+    "Imagine": dict(exe=first(os.path.join(V, "imagine", "Imagine64.exe"), os.path.join(LOCAL, "Imagine", "Imagine64.exe")),
+                    kill=["Imagine64.exe"], key="next"),
+    "IrfanView": dict(exe=first(os.path.join(V, "irfanview", "i_view64.exe"),
+                                os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "IrfanView", "i_view64.exe")),
                       kill=["i_view64.exe"], key="next"),
     "QuickView": dict(exe=os.path.join(V, "quickview", "QuickView.exe"), kill=["QuickView.exe"], key="right"),
     # Glide treats being terminated while it decodes (it prefetches the rest of the folder) as a crash: such
@@ -241,7 +250,8 @@ def cmd_open(a):
             order = names[r % len(names):] + names[:r % len(names)]
             for fname in files:
                 for name in order:
-                    res = run_viewer(name, harness_args(name, os.path.join(BENCH, "photos", "open", fname), extra=["--timeout", "20000"]))
+                    res = run_viewer(name, harness_args(name, os.path.join(BENCH, "photos", "open", fname), extra=["--timeout", str(a.timeout)]),
+                                     timeout=max(90, a.timeout / 1000 + 30))
                     w.writerow([time.strftime("%H:%M:%S"), r, name, fname, res.get("visible_ms", -1), res.get("window_ms", -1),
                                 res.get("launch_ms", -1), res.get("error", "")])
                     fh.flush()
@@ -324,6 +334,7 @@ def main():
     p = sub.add_parser("setup"); p.add_argument("--viewers"); p.add_argument("--file", default="web_2mp.jpg")
     p = sub.add_parser("open"); p.add_argument("--viewers"); p.add_argument("--files"); p.add_argument("--runs", type=int, default=15)
     p.add_argument("--gap", type=float, default=0.5); p.add_argument("--out")
+    p.add_argument("--timeout", type=int, default=20000, help="ms to wait for the image (120000 for the 1.3 GP file)")
     p = sub.add_parser("nav"); p.add_argument("--viewers"); p.add_argument("--runs", type=int, default=5)
     p.add_argument("--steps", type=int, default=8); p.add_argument("--dwell", type=int, default=1200)
     p.add_argument("--gap", type=float, default=0.5); p.add_argument("--out")
