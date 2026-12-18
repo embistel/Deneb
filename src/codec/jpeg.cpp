@@ -7,8 +7,11 @@
 // The strips are front-loaded to balance that skipped work. Output is identical to a one-pass decode.
 // Progressive JPEGs get a quick preview from their first (DC) scans while the full decode runs.
 #include "codec/codec.h"
+#include "codec/jpegtune.h"
 #include "codec/nvjpg.h"
 #include "util.h"
+
+#include <windows.h>
 
 #include <cstdio>  // jpeglib.h needs FILE
 #include <jpeglib.h>
@@ -92,10 +95,24 @@ int JpegThreadsOverride()
     return n;
 }
 
+// Strips cut anywhere, the fixed rule: one a physical core of the fastest kind, 12 at most (measured best on the
+// 32-thread Xeon). The strips are sized for cores of one speed, so one on a slower core (a hybrid CPU's E-core, a
+// core's second thread) holds up the rest, and past a few strips the rows above that each decodes again are most of
+// what more strips add: more power, which a laptop pays in clock speed. On an i9-14900HX (8 P-cores, 16 E-cores) a
+// 45 MP JPEG without restart markers took 148 ms in 12 strips and 128 ms in 8, with 1.46 and 1.08 s of CPU time.
+// With EnableJpegStripTuning the count is learned instead, starting from this (jpegtune.cpp).
 int JpegThreads()
 {
     const int v = JpegThreadsOverride();
-    return v > 0 ? v : int(std::min(12u, MaxThreads()));  // 12: measured best on 32 cores
+    return v > 0 ? v : int(std::min({12u, PerformanceCores(), MaxThreads()}));
+}
+
+// The most strips now: 12, within MaxThreads(); 1 on a thread whose ParallelFor runs serially, where strips would only
+// repeat the Huffman decoding one after another.
+int MostStrips()
+{
+    const int v = JpegThreadsOverride();
+    return v > 0 ? v : ThreadSerial() ? 1 : int(std::min(12u, MaxThreads()));
 }
 
 // Restart-marker strips repeat no work, so they use every thread Deneb may.
@@ -328,16 +345,30 @@ bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int p
     return ok;
 }
 
-// Decodes an 8-bit lossy JPEG into dst in strips; false (with err) if any strip failed.
-bool DecodeStrips8(const uint8_t* data, size_t size, int w, int h, int mcuH, uint8_t* dst, int pitch, int pf, std::string& err)
+// Decodes an 8-bit lossy JPEG into dst in strips; false (with err) if any strip failed. samplesPerPixel: the
+// components' samples a pixel has after the subsampling (1.5 for 4:2:0), which the strip count's learning weighs by.
+bool DecodeStrips8(const uint8_t* data, size_t size, int w, int h, int mcuH, double samplesPerPixel, uint8_t* dst,
+                   int pitch, int pf, std::string& err)
 {
     if (DecodeRestartStrips8(data, size, h, dst, pitch, pf)) return true;
-    const double bpp = double(size) * 8.0 / (double(w) * h);
-    const std::vector<int> b = StripBounds(h, mcuH, JpegThreads(), EntropyShare(bpp));
+    const double t0 = NowMs();
+    const double bpp = double(size) * 8.0 / (double(w) * h), share = EntropyShare(bpp);
+    const bool fixed = JpegThreadsOverride() > 0;
+    const jpegtune::Choice choice = fixed ? jpegtune::Choice{MostStrips()}
+                                          : jpegtune::Choose(JpegThreads(), MostStrips(), ThreadLimited());
+    const std::vector<int> b = StripBounds(h, mcuH, choice.strips, share);
     const size_t strips = b.size() - 1;
     std::vector<std::string> errs(strips);
     std::atomic<bool> ok{true};
+    // Whether the decode ran alone: the CPU cycles of the process against those of the strips (a learned decode only).
+    const bool learn = choice.state >= 0;
+    ULONG64 process0 = 0, process1 = 0;
+    std::atomic<uint64_t> own{0};
+    if (learn) QueryProcessCycleTime(GetCurrentProcess(), &process0);
+    const double t1 = NowMs();
     ParallelFor(strips, [&](size_t k) {
+        ULONG64 c0 = 0, c1 = 0;
+        if (learn) QueryThreadCycleTime(GetCurrentThread(), &c0);
         tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
         if (!tj) { ok = false; errs[k] = "TurboJPEG init failed"; return; }
         bool good = tj3DecompressHeader(tj, data, size) == 0;
@@ -346,7 +377,20 @@ bool DecodeStrips8(const uint8_t* data, size_t size, int w, int h, int mcuH, uin
                          tj3GetErrorCode(tj) == TJERR_WARNING;
         if (!good) { ok = false; errs[k] = tj3GetErrorStr(tj); }
         tj3Destroy(tj);
+        if (learn) {
+            QueryThreadCycleTime(GetCurrentThread(), &c1);
+            own += c1 - c0;
+        }
     });
+    const double ms = NowMs() - t1;
+    if (learn) QueryProcessCycleTime(GetCurrentProcess(), &process1);
+    const double others = double(process1 - process0) - double(own.load());
+    const bool alone = ok && others < double(own.load()) / 6;
+    jpegtune::Finish(choice, ms, double(w) * h * samplesPerPixel / 1e6, share, alone);
+    const JpegStripDecode last = LastJpegStripDecode();
+    Log("jpeg strips: %zu at %.2f bits a pixel, decoded in %.1f ms (%.1f in all)%s%s%s%s", strips, bpp, ms, NowMs() - t0,
+        learn ? " for " : "", last.state.c_str(), choice.trial ? ", a trial" : "",
+        !learn ? "" : alone ? "" : Format(", not counted: %.0f%% more cycles elsewhere", 100 * others / std::max(1.0, double(own.load()))).c_str());
     if (!ok) for (const auto& e : errs) if (!e.empty()) { err = "JPEG: " + e; break; }
     return ok;
 }
@@ -521,10 +565,12 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
         const int pitch = int(out.RowBytes() / BytesPerSample(type));
         const int subsamp = tj3Get(tj, TJPARAM_SUBSAMP);
         const bool strips = prec <= 8 && !lossless && tj3Get(tj, TJPARAM_PROGRESSIVE) != 1 && subsamp >= 0 &&
-                            uint64_t(w) * uint64_t(h) >= 2000000 && JpegThreads() > 1;
+                            uint64_t(w) * uint64_t(h) >= 2000000 && MostStrips() > 1;
         int r = -1;
         if (strips) {
-            ok = DecodeStrips8(data, size, w, h, tjMCUHeight[subsamp], out.pixels.data(), pitch, pf, err);
+            // Samples a pixel: 1 gray, else luma plus two chroma blocks for each MCU's luma blocks (1.5 for 4:2:0).
+            const double samples = gray ? 1.0 : 1.0 + 128.0 / (tjMCUWidth[subsamp] * tjMCUHeight[subsamp]);
+            ok = DecodeStrips8(data, size, w, h, tjMCUHeight[subsamp], samples, out.pixels.data(), pitch, pf, err);
             r = ok ? 0 : -1;
         } else if (prec <= 8) r = tj3Decompress8(tj, data, size, out.pixels.data(), pitch, pf);
         // (lossless too: libjpeg-turbo decodes 9 to 12 bits of either kind in its 12-bit samples, 13 to 16 in 16-bit)

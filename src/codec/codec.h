@@ -68,6 +68,22 @@ bool IsGpuDecodeName(const std::wstring& name);
 bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
 bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Image& out, std::string& err);
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
+// How many strips a JPEG without restart markers is decoded in is learned from its decodes, for each power state
+// (on battery or not, and the Windows power mode), when this is called (codec/jpegtune.cpp); otherwise a fixed rule
+// gives it. stored: what an earlier run learned on this computer (JpegStripTuning's text, "" none). The viewer and
+// deneb-cli tune turn it on, never the Explorer thumbnail DLL (CurrentPowerState).
+void EnableJpegStripTuning(const std::string& stored);
+// stored with what this run has learned put in: the text to keep for the next run (stored itself when nothing new).
+std::string JpegStripTuning(const std::string& stored);
+// The calling thread's last decode in strips (for deneb-cli tune).
+struct JpegStripDecode {
+    int strips = 0;      // 0: none on this thread yet
+    bool trial = false;  // a neighbour of the best count, tried
+    bool counted = false;  // the decode ran alone and its time was learned from
+    int best = 0;        // the best count for the state now
+    std::string state;   // "ac.balanced" ...
+};
+JpegStripDecode LastJpegStripDecode();
 // The same decode on the GPU (nvJPEG) for an 8-bit lossy gray or YCbCr JPEG where the GPU is faster (baseline from
 // 8 MP without restart markers, progressive from 1 MP), when CUDA is up and the decode fits the GPU's free memory.
 // False leaves it to DecodeJpeg, with err saying why (empty when there is no GPU to decode on). wait: as

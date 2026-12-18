@@ -946,13 +946,14 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out,
     // the developed image; a sparse grid of quads put the white point up to a third higher on some files (Leica D-LUX
     // Typ 109) and so the picture darker. Eight quads at a time in AVX2, the same operations in the same order as
     // RawNormalize and the scalar quad below (which takes the end of each row), so the counts match it exactly. Each
-    // band of rows counts into its own slot of one block, zeroed by the thread that fills it (a vector per band took
-    // longer to allocate than to fill); the slots are then added up in parallel, bin range by bin range.
+    // task counts into its own slot of one block, zeroed by the thread that fills it (a vector per task took longer to
+    // allocate than to fill), taking eight quad rows at a time while any are left (a slower core takes fewer); the
+    // slots are then added up in parallel, bin range by bin range.
     const auto histStart = std::chrono::steady_clock::now();
     constexpr size_t kHistBins = 3u * 8192u;
     const uint32_t quadRows = h / 2u, quadCols = w / 2u;
     const size_t bands = std::clamp<size_t>(quadRows / 32u, 1u, MaxThreads());
-    const size_t bandRows = (quadRows + bands - 1) / bands;
+    ChunkQueue rows(quadRows, 8);
     std::unique_ptr<uint32_t[]> bandHist(new uint32_t[bands * kHistBins]);
     const uint64_t sampled = uint64_t(quadRows) * quadCols;
     const auto* rawPtr = reinterpret_cast<const uint16_t*>(out.pixels.data());
@@ -963,7 +964,6 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out,
         else iG[gSeen++] = p;
     }
     ParallelFor(bands, [&](size_t band) {
-        const size_t q0 = band * bandRows, q1 = std::min<size_t>(quadRows, q0 + bandRows);
         uint32_t* local = bandHist.get() + band * kHistBins;
         std::memset(local, 0, kHistBins * sizeof(uint32_t));
         __m256 vBlack[4], vScale[4], vM[3][3];
@@ -981,39 +981,42 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out,
             return _mm256_min_ps(_mm256_and_ps(_mm256_cmp_ps(d, zero, _CMP_GT_OQ), f), top);
         };
         alignas(32) int32_t bins[3][8];
-        for (size_t qy = q0; qy < q1; ++qy) {
-            const uint16_t* r0 = rawPtr + qy * 2u * w;
-            const uint16_t* r1 = r0 + w;
-            uint32_t x = 0;
-            for (; x + 16 <= w; x += 16) {
-                const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(r0 + x));
-                const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(r1 + x));
-                const __m256 n[4] = {normalize8(_mm256_and_si256(a, low16), 0), normalize8(_mm256_srli_epi32(a, 16), 1),
-                                     normalize8(_mm256_and_si256(b, low16), 2), normalize8(_mm256_srli_epi32(b, 16), 3)};
-                const __m256 linR = n[iR], linG = _mm256_mul_ps(_mm256_add_ps(n[iG[0]], n[iG[1]]), half), linB = n[iB];
-                for (int c = 0; c < 3; ++c) {
-                    const __m256 v = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(vM[c][0], linR), _mm256_mul_ps(vM[c][1], linG)),
-                                                   _mm256_mul_ps(vM[c][2], linB));
-                    const __m256i k = _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), iZero), iTop);
-                    _mm256_store_si256(reinterpret_cast<__m256i*>(bins[c]), _mm256_srli_epi32(k, 3));
+        size_t q0, q1;
+        while (rows.Take(q0, q1)) {
+            for (size_t qy = q0; qy < q1; ++qy) {
+                const uint16_t* r0 = rawPtr + qy * 2u * w;
+                const uint16_t* r1 = r0 + w;
+                uint32_t x = 0;
+                for (; x + 16 <= w; x += 16) {
+                    const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(r0 + x));
+                    const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(r1 + x));
+                    const __m256 n[4] = {normalize8(_mm256_and_si256(a, low16), 0), normalize8(_mm256_srli_epi32(a, 16), 1),
+                                         normalize8(_mm256_and_si256(b, low16), 2), normalize8(_mm256_srli_epi32(b, 16), 3)};
+                    const __m256 linR = n[iR], linG = _mm256_mul_ps(_mm256_add_ps(n[iG[0]], n[iG[1]]), half), linB = n[iB];
+                    for (int c = 0; c < 3; ++c) {
+                        const __m256 v = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(vM[c][0], linR), _mm256_mul_ps(vM[c][1], linG)),
+                                                       _mm256_mul_ps(vM[c][2], linB));
+                        const __m256i k = _mm256_min_epi32(_mm256_max_epi32(_mm256_cvttps_epi32(v), iZero), iTop);
+                        _mm256_store_si256(reinterpret_cast<__m256i*>(bins[c]), _mm256_srli_epi32(k, 3));
+                    }
+                    for (int i = 0; i < 8; ++i) {
+                        ++local[size_t(bins[0][i])];
+                        ++local[8192u + size_t(bins[1][i])];
+                        ++local[16384u + size_t(bins[2][i])];
+                    }
                 }
-                for (int i = 0; i < 8; ++i) {
-                    ++local[size_t(bins[0][i])];
-                    ++local[8192u + size_t(bins[1][i])];
-                    ++local[16384u + size_t(bins[2][i])];
-                }
-            }
-            for (; x + 1 < w; x += 2) {
-                float chSum[3] = {0.0f, 0.0f, 0.0f};
-                chSum[rgb4[0]] += RawNormalize(r0[x], bayer->black[0], bayer->scale[0]);
-                chSum[rgb4[1]] += RawNormalize(r0[x + 1], bayer->black[1], bayer->scale[1]);
-                chSum[rgb4[2]] += RawNormalize(r1[x], bayer->black[2], bayer->scale[2]);
-                chSum[rgb4[3]] += RawNormalize(r1[x + 1], bayer->black[3], bayer->scale[3]);
-                const float linR = chSum[0], linG = chSum[1] * 0.5f, linB = chSum[2];
-                for (int c = 0; c < 3; ++c) {
-                    const float v = bayer->camToSrgb[c][0] * linR + bayer->camToSrgb[c][1] * linG + bayer->camToSrgb[c][2] * linB;
-                    const int k = std::clamp(int(v), 0, 65535);
-                    ++local[size_t(c) * 8192u + size_t(k >> 3)];
+                for (; x + 1 < w; x += 2) {
+                    float chSum[3] = {0.0f, 0.0f, 0.0f};
+                    chSum[rgb4[0]] += RawNormalize(r0[x], bayer->black[0], bayer->scale[0]);
+                    chSum[rgb4[1]] += RawNormalize(r0[x + 1], bayer->black[1], bayer->scale[1]);
+                    chSum[rgb4[2]] += RawNormalize(r1[x], bayer->black[2], bayer->scale[2]);
+                    chSum[rgb4[3]] += RawNormalize(r1[x + 1], bayer->black[3], bayer->scale[3]);
+                    const float linR = chSum[0], linG = chSum[1] * 0.5f, linB = chSum[2];
+                    for (int c = 0; c < 3; ++c) {
+                        const float v = bayer->camToSrgb[c][0] * linR + bayer->camToSrgb[c][1] * linG + bayer->camToSrgb[c][2] * linB;
+                        const int k = std::clamp(int(v), 0, 65535);
+                        ++local[size_t(c) * 8192u + size_t(k >> 3)];
+                    }
                 }
             }
         }
@@ -1270,21 +1273,24 @@ int TryDevelopXTrans(libraw_data_t* raw, const std::wstring& ext, const std::ato
     ApplyLens(lens, out);  // linear, the sensor's way up (when the develop did not)
     const double t2 = NowMs();
 
-    // LibRaw's auto-brightness: the white point below which 99% of every pixel's values of each colour lie.
+    // LibRaw's auto-brightness: the white point below which 99% of every pixel's values of each colour lie. Each task
+    // counts into a histogram of its own, 16 rows at a time while any are left (ChunkQueue: a slower core takes fewer).
     constexpr size_t kBins = 3u * 8192u;
     const size_t bands = std::clamp<size_t>(h / 32u, 1u, MaxThreads());
-    const size_t bandRows = (h + bands - 1) / bands;
+    ChunkQueue rows(h, 16);
     std::unique_ptr<uint32_t[]> bandHist(new uint32_t[bands * kBins]);
     ParallelFor(bands, [&](size_t band) {
         uint32_t* local = bandHist.get() + band * kBins;
         std::memset(local, 0, kBins * sizeof(uint32_t));
-        const size_t y1 = std::min<size_t>(h, (band + 1) * bandRows);
-        for (size_t y = band * bandRows; y < y1; ++y) {
-            const auto* px = reinterpret_cast<const uint16_t*>(out.Row(uint32_t(y)));
-            for (uint32_t x = 0; x < w; ++x, px += 4) {
-                ++local[px[0] >> 3];
-                ++local[8192u + (px[1] >> 3)];
-                ++local[16384u + (px[2] >> 3)];
+        size_t y0, y1;
+        while (rows.Take(y0, y1)) {
+            for (size_t y = y0; y < y1; ++y) {
+                const auto* px = reinterpret_cast<const uint16_t*>(out.Row(uint32_t(y)));
+                for (uint32_t x = 0; x < w; ++x, px += 4) {
+                    ++local[px[0] >> 3];
+                    ++local[8192u + (px[1] >> 3)];
+                    ++local[16384u + (px[2] >> 3)];
+                }
             }
         }
     });

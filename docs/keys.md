@@ -166,6 +166,13 @@ adjust=10,5,0,0,0,0,0,0,0
 curve=0,0.02;0.5,0.55;1,1
 ```
 
+`[Tuning]` is not a setting: `jpeg-strips` is how many strips this computer decodes a large JPEG without restart markers in, learned for each power state (on AC or battery, and the Windows power mode; see [Performance](performance.md)). Deneb writes it as the window closes, tagged with the CPU it was learned on; on another CPU (a portable `Deneb.ini` taken along) it is ignored. Delete the line to learn again from the start.
+
+```ini
+[Tuning]
+jpeg-strips=cpu:e22c4450 ac.performance:6 battery.balanced:4 battery.efficiency:4
+```
+
 ### Pages and frames
 
 A file of several pages (a multi-page TIFF or FITS, a camera RAW holding the camera's own picture) or an animation

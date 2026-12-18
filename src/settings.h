@@ -114,6 +114,12 @@ struct QuickColorText {
 QuickColorText LoadQuickColor();
 void SaveQuickColor(const QuickColorText& q);
 
+// [Tuning] jpeg-strips in Deneb.ini: the JPEG strip counts learned on this computer for each power state
+// (EnableJpegStripTuning, JpegStripTuning), "cpu:1a2b3c4d ac.performance:8 battery.balanced:4". Not a setting: written
+// as the viewer closes, read as it starts.
+std::string LoadJpegStripTuning();
+void SaveJpegStripTuning(const std::string& text);
+
 // The memory budget in bytes (Settings::ramBudgetMB): auto is two fifths of the computer's memory, 1 to 12 GB; a size
 // set is that, at most four fifths of it. physical: the computer's memory (0: unknown, then auto is 3 GB).
 uint64_t RamBudgetBytes(uint32_t ramBudgetMB, uint64_t physical);

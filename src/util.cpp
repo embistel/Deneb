@@ -343,6 +343,55 @@ unsigned HardwareThreads()
     return s_n;
 }
 
+unsigned PerformanceCores()
+{
+    static const unsigned s_n = [] {
+        // One entry a logical processor (every processor group): its core and its efficiency class, higher faster.
+        ULONG size = 0;
+        GetSystemCpuSetInformation(nullptr, 0, &size, nullptr, 0);
+        std::vector<uint8_t> buf(size);
+        auto* info = reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(buf.data());
+        if (!size || !GetSystemCpuSetInformation(info, size, &size, nullptr, 0)) return HardwareThreads();
+        // Only the processors the process may run on, when it has a mask (start /affinity, a tool that sets one) on a
+        // computer with one processor group, where the mask covers them all.
+        DWORD_PTR mask = 0, system = 0;
+        const bool masked = GetActiveProcessorGroupCount() == 1 && GetProcessAffinityMask(GetCurrentProcess(), &mask, &system) &&
+                            mask && mask != system;
+        struct Lp { uint32_t core; uint8_t cls; };
+        std::vector<Lp> lps;
+        uint8_t top = 0;
+        for (ULONG at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= size;) {
+            const auto* e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buf.data() + at);
+            if (e->Size == 0) break;
+            if (e->Type == CpuSetInformation &&
+                (!masked || (e->CpuSet.LogicalProcessorIndex < 64 && (mask >> e->CpuSet.LogicalProcessorIndex & 1)))) {
+                lps.push_back({uint32_t(e->CpuSet.Group) << 8 | e->CpuSet.CoreIndex, e->CpuSet.EfficiencyClass});
+                top = std::max(top, e->CpuSet.EfficiencyClass);
+            }
+            at += e->Size;
+        }
+        std::vector<uint32_t> cores, fast;
+        unsigned fastThreads = 0;
+        for (const Lp& lp : lps) {
+            cores.push_back(lp.core);
+            if (lp.cls == top) {
+                fast.push_back(lp.core);
+                ++fastThreads;
+            }
+        }
+        for (auto* v : {&cores, &fast}) {
+            std::sort(v->begin(), v->end());
+            v->erase(std::unique(v->begin(), v->end()), v->end());
+        }
+        if (fast.empty()) return HardwareThreads();
+        Log("CPU: %zu logical processors on %zu cores, %zu of them the fastest kind (%u threads)%s%s", lps.size(),
+            cores.size(), fast.size(), fastThreads, fast.size() < cores.size() ? ": a hybrid CPU" : "",
+            masked ? ", those the process's affinity allows" : "");
+        return unsigned(fast.size());
+    }();
+    return s_n;
+}
+
 void SetWorkerPriority(int priority) { g_workerPriority = priority; }
 
 namespace {
@@ -350,6 +399,52 @@ thread_local bool t_serial = false;
 }
 
 void SetThreadSerial(bool on) { t_serial = on; }
+
+bool ThreadSerial() { return t_serial || t_limit == 1; }
+
+bool ThreadLimited() { return t_serial || t_limit != 0; }
+
+// ------------------------------------------------------------------ power state
+namespace {
+std::atomic<int> g_powerMode{-1};
+HANDLE g_powerModeKnown = nullptr;  // set by the first answer
+
+void WINAPI OnPowerMode(int mode, void*)
+{
+    g_powerMode = mode;
+    SetEvent(g_powerModeKnown);
+}
+}
+
+PowerState CurrentPowerState()
+{
+    static const bool s_listening = [] {
+        using Callback = void(WINAPI*)(int, void*);
+        using Register = HRESULT(WINAPI*)(ULONG, Callback, void*, void**);
+        const double t0 = NowMs();
+        HMODULE dll = LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto reg = dll ? reinterpret_cast<Register>(GetProcAddress(dll, "PowerRegisterForEffectivePowerModeNotifications")) : nullptr;
+        if (!reg) return false;
+        g_powerModeKnown = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        void* handle = nullptr;
+        // EFFECTIVE_POWER_MODE_V2 (Windows 10 1903: game mode and mixed reality too), else V1 (1809)
+        if (FAILED(reg(2, OnPowerMode, nullptr, &handle)) && FAILED(reg(1, OnPowerMode, nullptr, &handle))) return false;
+        WaitForSingleObject(g_powerModeKnown, 50);
+        Log("power mode %d, known after %.1f ms", g_powerMode.load(), NowMs() - t0);
+        return true;
+    }();
+    PowerState s;
+    SYSTEM_POWER_STATUS ps;
+    s.battery = GetSystemPowerStatus(&ps) && ps.ACLineStatus == 0;
+    s.mode = s_listening ? g_powerMode.load(std::memory_order_relaxed) : -1;
+    return s;
+}
+
+std::string PowerStateName(const PowerState& s)
+{
+    static const char* const kModes[] = {"saver", "efficiency", "balanced", "high-performance", "performance", "game", "mixed-reality"};
+    return std::string(s.battery ? "battery." : "ac.") + (s.mode >= 0 && s.mode < 7 ? kModes[s.mode] : "unknown");
+}
 
 void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
 {

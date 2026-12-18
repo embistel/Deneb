@@ -47,31 +47,34 @@ template <typename C> void MedianMadn(const C* h, size_t bins, uint64_t n, doubl
     madn = kMadToSigma * HalfPoint(dev.data(), bins, n, true);
 }
 
-// Integer samples: a histogram of every pixel of each channel, then the median and the MADN from it. Each thread
-// counts a band of rows into bins of its own; the bands are then summed a range of bins per thread (no lock, no
-// thread waiting for another's bins).
+// Integer samples: a histogram of every pixel of each channel, then the median and the MADN from it. Each task counts
+// rows into bins of its own, 16 rows at a time while any are left (ChunkQueue: a slower core takes fewer); the tasks'
+// bins are then summed a range of bins per thread (no lock, no thread waiting for another's bins).
 template <typename T> void IntegerStats(const Image& img, uint32_t nch, double median[3], double madn[3])
 {
     const size_t bins = size_t(std::numeric_limits<T>::max()) + 1, width = bins * nch;
     const size_t bands = std::clamp<size_t>(img.height / 64, 1, MaxThreads());
-    // A band of an image of at most 2^31 pixels: no overflow. Each band clears its own bins (in parallel).
+    // The rows of an image of at most 2^31 pixels: no overflow. Each task clears its own bins (in parallel).
     std::unique_ptr<uint32_t[]> local(new uint32_t[bands * width]);
     const uint32_t stride = img.channels;
+    ChunkQueue rows(img.height, 16);
     ParallelFor(bands, [&](size_t k) {
         uint32_t* h = local.get() + k * width;
         std::fill(h, h + width, 0u);
-        const uint32_t y0 = uint32_t(img.height * k / bands), y1 = uint32_t(img.height * (k + 1) / bands);
-        for (uint32_t y = y0; y < y1; ++y) {
-            const T* row = reinterpret_cast<const T*>(img.Row(y));
-            if (nch == 1)
-                for (uint32_t x = 0; x < img.width; ++x) ++h[row[size_t(x) * stride]];
-            else
-                for (uint32_t x = 0; x < img.width; ++x) {
-                    const T* p = row + size_t(x) * stride;
-                    ++h[p[0]];
-                    ++h[bins + p[1]];
-                    ++h[2 * bins + p[2]];
-                }
+        size_t y0, y1;
+        while (rows.Take(y0, y1)) {
+            for (uint32_t y = uint32_t(y0); y < uint32_t(y1); ++y) {
+                const T* row = reinterpret_cast<const T*>(img.Row(y));
+                if (nch == 1)
+                    for (uint32_t x = 0; x < img.width; ++x) ++h[row[size_t(x) * stride]];
+                else
+                    for (uint32_t x = 0; x < img.width; ++x) {
+                        const T* p = row + size_t(x) * stride;
+                        ++h[p[0]];
+                        ++h[bins + p[1]];
+                        ++h[2 * bins + p[2]];
+                    }
+            }
         }
     });
     std::vector<uint64_t> h(width, 0);

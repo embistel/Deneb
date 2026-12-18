@@ -121,7 +121,31 @@ void SetWorkerPriority(int priority);
 void SetThreadSerial(bool on);
 // Splits [0, total) into roughly equal chunks of at least minChunk and runs fn(begin, end) in parallel.
 void ParallelRange(size_t total, size_t minChunk, const std::function<void(size_t, size_t)>& fn);
+// Chunks of [0, total) handed out in turn to whichever task asks next. Tasks that each keep state of their own (a
+// histogram per task, ParallelFor over MaxThreads() of them) take as many chunks as their core gets through, so a
+// slower core (a hybrid CPU's E-core, a core's second thread) takes fewer instead of holding up the rest with an
+// equal share.
+class ChunkQueue {
+public:
+    ChunkQueue(size_t total, size_t grain) : total_(total), grain_(grain ? grain : 1) {}
+    // The next chunk [begin, end): false when none is left.
+    bool Take(size_t& begin, size_t& end)
+    {
+        begin = next_.fetch_add(grain_, std::memory_order_relaxed);
+        if (begin >= total_) return false;
+        end = total_ - begin < grain_ ? total_ : begin + grain_;
+        return true;
+    }
+private:
+    std::atomic<size_t> next_{0};
+    const size_t total_, grain_;
+};
 unsigned HardwareThreads();
+// Physical cores of the fastest kind, at least 1: a hybrid CPU's P-cores without their second threads and without its
+// E-cores, every core when they are all alike; of those the process's affinity mask allows, when it has one. Work cut
+// into equal shares beforehand (the strips of a JPEG without restart markers) runs on no more threads than this, so
+// no share waits on a slower core.
+unsigned PerformanceCores();
 // Most threads Deneb computes on at once: the max-threads setting, by default every hardware thread but one, so
 // other programs keep a core (at least 1, at most HardwareThreads()). The shared pool (with the thread that calls
 // ParallelFor), the JPEG strips and the codecs' own thread pools stay within it.
@@ -132,6 +156,25 @@ void SetMaxThreads(int n);
 // The calling thread's own limit below that (0: none): MaxThreads() on it gives at most n, so the codecs it runs take a
 // share of the cores (the loader's background read-ahead); with 1 they run on that thread alone, at its priority.
 void SetThreadLimit(unsigned n);
+// The calling thread's ParallelFor runs on it alone (SetThreadSerial, or a limit of 1).
+bool ThreadSerial();
+// The calling thread has a limit of its own or runs serially: its timings are not those of the whole pool.
+bool ThreadLimited();
+
+// The power the computer runs on now: on battery or not, and the power mode Windows applies (Settings > System > Power
+// & battery, battery saver included). For work whose best number of threads depends on how much power each core gets.
+struct PowerState {
+    bool battery = false;
+    // EFFECTIVE_POWER_MODE: 0 battery saver, 1 best power efficiency, 2 balanced, 3 high performance (a legacy plan's),
+    // 4 best performance, 5 game mode, 6 mixed reality; -1 not known (Windows 10 before 1809, or no answer yet).
+    int mode = -1;
+};
+// The first call starts listening to the power mode (powrprof.dll), which stays for the life of the process: never
+// from the Explorer thumbnail DLL, which can be unloaded. Windows answers with the current mode at once, on another
+// thread; the first call waits a little for it.
+PowerState CurrentPowerState();
+// "ac.balanced", "battery.efficiency", "battery.saver" ... ("unknown" for the mode -1)
+std::string PowerStateName(const PowerState& s);
 
 // Optional timing/diagnostic log (enabled by --log or DENEB_LOG=1): %TEMP%\deneb.log
 void EnableLog(bool on);

@@ -4,6 +4,9 @@
 //                                            (info / hash --pages: every page of a multi-page TIFF, FITS or
 //                                            DICOM file, "name#N")
 //   deneb-cli bench <file> [n] [--cpu|--gpu] decode n times, print min/avg
+//   deneb-cli tune <file.jpg>... [--runs N] [--stored TEXT]  the JPEG strip count learned for this power state as the
+//                                            viewer learns it: the files decoded in turn N times (default 10), each
+//                                            decode's count and time, then what the viewer would keep in Deneb.ini
 //   deneb-cli selftest <dir>                 decode every supported file in a folder (and check the orientation
 //                                            arithmetic the rotated / flipped view and Save rely on)
 //   deneb-cli dump <file> <out.raw> [--page N]  write packed native pixels (N: a page of a multi-page TIFF or
@@ -296,7 +299,7 @@ int wmain(int argc, wchar_t** argv)
     DecodeOptions opt;
     bool allPages = false;
     // The options below that take a value: files() skips the value with the option (a new one goes in both places).
-    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color"};
+    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored"};
     auto valued = [](const wchar_t* a) { return std::any_of(std::begin(kValued), std::end(kValued), [a](const wchar_t* v) { return !wcscmp(a, v); }); };
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--pages")) allPages = true;
@@ -370,6 +373,35 @@ int wmain(int argc, wchar_t** argv)
         PrintInfo(fl[0], *last);
         printf("best %.1f ms (decode %.1f, inflate %.1f), avg %.1f ms, %.0f MPix/s\n", best, bestDecode, bestInflate, sum / n,
             double(last->width) * last->height / 1e6 / (best / 1000));
+    } else if (cmd == L"tune") {
+        // The JPEG strip count learned as the viewer learns it, over the files decoded in turn, --runs N rounds
+        // (default 10), from --stored TEXT (what the viewer keeps in Deneb.ini) or from nothing.
+        int runs = 10;
+        std::string stored;
+        for (int i = 2; i + 1 < argc; ++i) {
+            if (!wcscmp(argv[i], L"--runs")) runs = std::max(1, _wtoi(argv[i + 1]));
+            if (!wcscmp(argv[i], L"--stored")) stored = WideToUtf8(argv[i + 1]);
+        }
+        const auto fl = files(2);
+        if (fl.empty()) return 2;
+        std::vector<Buffer> data(fl.size());
+        for (size_t f = 0; f < fl.size(); ++f) {
+            std::string err;
+            if (!ReadWholeFile(fl[f], data[f], err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+        }
+        EnableJpegStripTuning(stored);
+        for (int run = 0; run < runs; ++run)
+            for (size_t f = 0; f < fl.size(); ++f) {
+                Image img;
+                std::string err;
+                const double t0 = NowMs();
+                if (!DecodeJpeg(data[f].data(), data[f].size(), img, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+                const double ms = NowMs() - t0;
+                const JpegStripDecode d = LastJpegStripDecode();
+                printf("%3d %-28s %2d strips%-7s %7.1f ms  %s best %d%s\n", run + 1, WideToUtf8(FileNameOf(fl[f])).c_str(),
+                       d.strips, d.trial ? " (try)" : "", ms, d.state.c_str(), d.best, d.counted ? "" : "  (not counted)");
+            }
+        printf("learned: %s\n", JpegStripTuning(stored).c_str());
     } else if (cmd == L"selftest") {
         const int orientFailures = CheckOrientations();
         failures += orientFailures;

@@ -171,6 +171,7 @@ add_library(deneb_core STATIC
     src/codec/nvjpg.cpp
     src/codec/gpuload.cpp
     src/codec/jpeg.cpp
+    src/codec/jpegtune.cpp
     src/codec/jpegcrop.cpp
     src/codec/orient.cpp
     src/codec/png.cpp

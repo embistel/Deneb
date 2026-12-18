@@ -166,6 +166,13 @@ adjust=10,5,0,0,0,0,0,0,0
 curve=0,0.02;0.5,0.55;1,1
 ```
 
+`[Tuning]`은 설정이 아닙니다. `jpeg-strips`는 재시작 마커가 없는 큰 JPEG을 이 컴퓨터가 몇 개의 띠로 나눠 디코딩할지를 전원 상태(AC·배터리와 Windows 전원 모드)마다 배운 값입니다([성능](performance.ko.md) 참고). Deneb가 창을 닫을 때 배운 CPU의 표시와 함께 쓰고, 다른 CPU에서는(포터블 `Deneb.ini`를 가져간 경우) 쓰지 않습니다. 줄을 지우면 처음부터 다시 배웁니다.
+
+```ini
+[Tuning]
+jpeg-strips=cpu:e22c4450 ac.performance:6 battery.balanced:4 battery.efficiency:4
+```
+
 ### 페이지와 프레임
 
 페이지가 여럿인 파일(다중 페이지 TIFF·FITS, 카메라가 만든 그림이 들어 있는 카메라 RAW)이나 애니메이션은 상태

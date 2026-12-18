@@ -296,6 +296,16 @@ void SetIniValue(const wchar_t* section, const wchar_t* key, const std::wstring&
     WritePrivateProfileStringW(section, key, value.c_str(), Path().c_str());
 }
 
+// ASCII, so read as the [View] keys are: GetPrivateProfileString takes any of the file's encodings.
+std::string LoadJpegStripTuning()
+{
+    wchar_t buf[512];
+    const DWORD n = GetPrivateProfileStringW(L"Tuning", L"jpeg-strips", L"", buf, DWORD(std::size(buf)), Path().c_str());
+    return WideToUtf8(std::wstring_view(buf, n));
+}
+
+void SaveJpegStripTuning(const std::string& text) { SetIniValue(L"Tuning", L"jpeg-strips", Utf8ToWide(text)); }
+
 std::wstring ExternalEditor()
 {
     const std::wstring& path = Path();

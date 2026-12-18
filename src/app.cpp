@@ -410,6 +410,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     Log("entry at %.1f ms", MsSinceProcessStart());
     // 1) Start decoding before anything else exists. (An X-Trans file's GPU develop waits for the window's device.)
     HoldXTransGpu();
+    // The JPEG strip counts this computer has learned (codec.h), for the first image's decode too. Not in automated
+    // shots, which keep the fixed rule.
+    if (shot_.out.empty()) EnableJpegStripTuning(LoadJpegStripTuning());
     loader_.Start(&renderer_, nullptr, WM_APP_LOADED, 3);
     if (!path.empty()) {
         // CUDA is NOT initialised here: it serialises with D3D11 device creation inside the driver
@@ -879,6 +882,15 @@ void App::SizeWindowToNext()
     SizeWindowToImage(OpeningZoom(DisplayWidth(), DisplayHeight(), WorkArea(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST))));
     AutoFit(false);
     Invalidate();
+}
+
+namespace {
+// The JPEG strip counts learned in this run, into Deneb.ini with those another Deneb window may have written since.
+void KeepJpegStripTuning()
+{
+    const std::string was = LoadJpegStripTuning(), now = JpegStripTuning(was);
+    if (now != was) SaveJpegStripTuning(now);
+}
 }
 
 // Config > Remember window position: the window's top-left corner as it is in a window (maximized, minimized or in
@@ -9678,6 +9690,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         SaveWindowPosition();  // Config > Remember window position
+        KeepJpegStripTuning();
         break;
     case WM_ENDSESSION:
         // Signing out or shutting down: Windows ends the process once this returns, and the message loop never
@@ -9686,6 +9699,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (wp) {
             if (browse_.on) BrowseCommit();
             if (xmpWriter_) xmpWriter_->Wait();
+            KeepJpegStripTuning();
         }
         return 0;
     case WM_APP_ANIM_TICK:

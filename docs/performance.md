@@ -204,6 +204,48 @@ with nothing to repeat. Restart markers alone, the same files (the decode alone;
 
 "8 threads" and "4 cores" are `deneb-cli` held to 4 P-cores with and without their second threads.
 
+A JPEG without restart markers is cut into strips that each decode again the Huffman data of the rows above them, and
+the strips are sized for cores of one speed. Deneb starts from one strip per physical core of the fastest kind (12 at
+most) and learns from there (below): on a hybrid CPU the P-cores, not their second threads or the E-cores, where a
+strip would hold up the rest. It used to take every thread but one, up to 12. Measured with `deneb-cli bench --cpu` on
+the i9-14900HX (on AC power), held by affinity to the cores of smaller CPUs; camera-sized JPEGs, q95 4:2:2 at 4 bits a
+pixel, the decode alone:
+
+| CPU (held to) | 45 MP: strips, before → now | CPU time per decode | 24 MP |
+|---|---|---|---|
+| 8 P + 16 E cores (the whole i9-14900HX) | 131 ms (12) → 111 ms (8) | 1.46 → 0.99 s | 69 → 59 ms |
+| 6 P + 8 E | 136 ms (12) → 111 ms (6) | 1.51 → 0.76 s | 72 → 58 ms |
+| 2 P + 8 E | 153 ms (11) → 131 ms (2) | 1.48 → 0.43 s | 86 → 68 ms |
+| 4 cores with their second threads | 167 ms (7) → 118 ms (4) | 0.98 → 0.59 s | 90 → 64 ms |
+
+On 2 P + 8 E, 3, 4 and 6 strips took 137, 137 and 140 ms: the E-cores' strips finish last.
+
+The CPU time is what a laptop on battery pays in clock speed: its cores share a lower power limit, so fewer strips are
+best there, and how many depends on the Windows power mode. 45 MP on the whole i9-14900HX, unplugged (the decode alone,
+median of 10):
+
+| Power mode, on battery | Best | 4 strips | 8 strips | 12 strips |
+|---|---|---|---|---|
+| Best power efficiency | 4 (3 as fast) | 170 ms | 201 ms | 223 ms |
+| Balanced | 4 (5 as fast) | 118 ms | 131 ms | 155 ms |
+| Best performance | 5 | 117 ms (5: 114) | 124 ms | 150 ms |
+
+Those limits are set by the laptop's maker and the power mode, and no specification gives them, so the viewer learns the
+count for each power state (on AC or battery, and the power mode): a state not seen yet starts at the count above, on
+battery at half of it. Some decodes try the counts next to the best one (best ± a quarter of it), each weighed against
+the decodes just before and after it, so a CPU warming up or another program's load falls on both; with four such pairs
+for each neighbour, a smaller count takes over when it is at most 1% slower (less CPU time; steps down add up to 1% at
+most) and a larger one when it is 3% faster. Then the state is settled, and one decode in eight tries a neighbour. Only
+decodes that ran alone count (not while the next image is read ahead: the rest of the process takes under a sixth of
+their CPU cycles). What it learned is kept in `Deneb.ini` (`[Tuning]`, [keys](keys.md)) for this CPU.
+`deneb-cli tune <file.jpg>...` runs the same learning and prints each decode; `DENEB_JPEG_THREADS` still fixes the count.
+On the same PC on AC, over the 45 and 24 MP files, it settled at 5 or 6 for the whole CPU (5 to 8 within 1.5%), 6 held to
+6 P + 8 E (fastest: 6), 2 held to 2 P + 8 E (2) and 4 or, in another run, 3 held to 4 cores with their second threads
+(4: 118 ms, 3: 122 ms). Unplugged, in Balanced, it settled at 4 for the whole CPU (4 and 5 equally fast, 117 ms; 8
+strips 131 ms), went from 3 to 4 held to 6 P + 8 E (fastest: 4) and kept 2 held to 2 P + 8 E (2). In Best performance
+it kept 4, where 5 is 2% faster on the 45 MP file (115 against 117 ms; 8 strips 125 ms): its trials, on the 24 MP
+file, found 5 no faster.
+
 Fast browsing on the Xeon (real 40 MP frames as `.bmp.gz`/`.jph` plus 67 MP frames, 27 PageDowns at 40 ms intervals): 20 cache
 hits shown instantly, the other 7 on screen 23–32 ms after the key; 1.4 GB working set, within the cache budget.
 
