@@ -44,13 +44,15 @@
 
 ### 앞서 Xeon 워크스테이션에서 잰 결과 (JPEG)
 
-<details>
-<summary>Xeon E5-2698 v3 / RTX 3090, Deneb 1.6.1 (8종, ms)</summary>
+같은 시험을 Xeon E5-2698 v3, RTX 3090, 30 Hz 모니터(Windows 10, Deneb 1.6.1)에서 잰 것으로, 2026년 12월 18일까지 여기 있던 차트입니다. 그 PC에서는 다른 뷰어가 Deneb보다 2.0–3.2배 오래 걸렸고, 노트북에서는 1.4–1.9배입니다.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/bench-jpeg-xeon-dark.svg">
   <img src="images/bench-jpeg-xeon-light.svg" alt="Xeon의 JPEG 열기 시간 비교: Deneb 1.6.1은 2 MP 150 ms, 20 MP 221 ms, 45 MP 313 ms로 비교한 뷰어 중 가장 빠름" width="100%">
 </picture>
+
+<details>
+<summary>Xeon 전체 결과 (8종, ms)</summary>
 
 | 뷰어 | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF 회전 | 45 MP EXIF 썸네일 |
 |---|---|---|---|---|---|---|---|---|
@@ -206,6 +208,37 @@ NCI Imaging Data Commons의 유방 단층 합성 시리즈 두 개(장비가 쓴
 - **메모리**: Deneb는 디코딩한 프레임을 모두 들고 있습니다(끝까지 넘긴 뒤 private bytes가 압축 없는 시리즈는 약 1.2 GB, JPEG 2000은 약 1.6 GB). MicroDicom의 working set은 585 MB와 1 GB였습니다.
 - **4코어**: 같은 PC를 affinity로 4코어로 묶고 `max-threads=4`로 JPEG 2000 시리즈를 3초 뒤부터 100 ms 간격으로 넘기면 1.6.5와 1.6.6 모두 30번 중 0이었고, 5초 뒤부터 15 ms 간격으로는 1.6.5가 28, 1.6.6이 18–19였습니다.
 - **환경**: Xeon E5-2698 v3, RTX 3090, Windows 10(2026년 12월 17일; RadiAnt와 MicroDicom은 그 전날). MicroDicom의 첫 실행 질문(기본 뷰어, 등록)은 측정 전에 답해 두었습니다.
+
+## 내장 GPU (1.6.11부터)
+
+위의 뷰어 비교는 내장 GPU 작업 전의 Deneb로 쟀습니다. 노트북은 1.6.10, Xeon은 1.6.1이고 Xeon의 CPU에는 내장 GPU가 없습니다. 1.6.11부터는 PC 메모리를 함께 쓰는 내장 GPU(노트북은 Intel UHD Graphics)도 디코딩합니다. 하드웨어 JPEG 엔진이 baseline JPEG을 풀고, 8~134 MP JPEG XL은 CPU가 나머지를 푸는 동안 마지막 단계를 맡습니다([지원 형식](formats.ko.md)). 첫 이미지가 화면에 뜬 뒤에 시작합니다.
+
+JPEG, 디코딩만(i9-14900HX 노트북에서 `deneb-cli bench`, 전원 연결·최고 성능 전원 모드, 첫 회를 뺀 5회 중앙값. 왼쪽은 연달아, 오른쪽은 매번 1.5초 쉰 뒤):
+
+| JPEG, 4:2:0 q92 | CPU strip | nvJPEG | 내장 GPU의 JPEG 엔진 |
+|---|---|---|---|
+| 12 MP | 17.4 / 20.6 ms | 17.3 / 23 ms | **12.1** / 18.8 ms |
+| 24 MP | 32.7 / 34.2 | 31.7 / 35.6 | **21.9** / 34.5 |
+| 45 MP | 61.3 / 64.1 | 58.2 / 139.3 | **40.5** / 62.6 |
+| 100 MP | 103.8 / 105.7 | 131.8 / 143.8 | **75.6** / 124.1 |
+| 179 MP | 162.5 / 166.2 | 215.9 / 231.8 | **132.5** / 181.9 |
+
+JPEG XL, 디코딩만(같은 노트북에서 `deneb-cli bench`, 전원 연결, 32스레드, 최솟값):
+
+| JPEG XL | libjxl 단독 | 내장 GPU와 함께 |
+|---|---|---|
+| 8 MP, JPEG 재압축 | 17.9 ms | 15.0 ms |
+| 24 MP, JPEG 재압축 | 38.1 | 30.5 |
+| 45 MP, JPEG 재압축 | 64.8 | 45.0 |
+| 100 MP, JPEG 재압축 | 117.0 | **79.7** |
+| 8 MP, 손실 | 27.1 | 25.3 |
+| 24 MP, 손실 | 54.8 | 49.2 |
+| 45 MP, 손실 | 94.4 | 76.3 |
+| 100 MP, 손실 | 190.8 | **145.4** |
+
+- **뷰어에서는** 이득이 더 작습니다. 실행할 때 여는 첫 이미지는 내장 GPU가 시작하기 전에 디코딩하므로, 위 비교의 화면 표시 시간은 그대로입니다(내장 GPU가 들어간 빌드는 JPEG XL 파일에서 1.6.10과 -9~+10% 차이). 60장이 든 폴더에서 End로 45 MP JPEG에 건너뛰면(2.5초 쉰 뒤, 3회) 키에서 화면까지 JPEG 엔진 120–128 ms, nvJPEG 116–118 ms, CPU 116–129 ms였습니다. 전원을 연결한 이 노트북에서는 셋이 비슷하고, 쉬는 동안 내장 GPU의 클럭이 내려갑니다(위 표의 오른쪽 값). 120 ms 간격으로 넘기면 모든 이미지가 캐시에서 바로 보였고, JPEG 엔진·nvJPEG·CPU가 동시에 미리 읽었습니다. 100 MP 손실 JPEG XL은 뷰어에서 내장 GPU가 준비돼 있으면 174–178 ms, libjxl 단독이면 205–213 ms에 디코딩됐습니다.
+- **픽셀**: JPEG을 재압축한 JPEG XL은 원본 JPEG을 libjpeg-turbo로 푼 것과 똑같이 나옵니다. JPEG 엔진은 libjpeg-turbo와 최대 3단계(평균 0.02), 손실 JPEG XL은 거의 모든 샘플이 libjxl과 1단계 이내입니다(100 MP 시험 파일에서 샘플의 3.2%가 다르고 0.004%가 3~5단계). 저장과 복사는 CPU로 파일을 다시 디코딩합니다.
+- 재지 않은 것: 배터리에서의 JPEG 엔진, 내장 GPU가 더 크거나 코어가 적은 PC. 구현과 측정의 자세한 내용: [로드맵](dev/roadmap.md).
 
 ## 성능 (측정값)
 

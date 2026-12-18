@@ -44,13 +44,15 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 
 ### Earlier, on a Xeon workstation (JPEG)
 
-<details>
-<summary>Xeon E5-2698 v3 / RTX 3090, Deneb 1.6.1 (8 files, ms)</summary>
+The same test on a Xeon E5-2698 v3 workstation with an RTX 3090 and a 30 Hz monitor (Windows 10, Deneb 1.6.1), the chart shown here until 18 December 2026. The other viewers took 2.0–3.2× as long as Deneb there, against 1.4–1.9× on the laptop.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/bench-jpeg-xeon-dark.svg">
   <img src="images/bench-jpeg-xeon-light.svg" alt="JPEG open time on the Xeon: Deneb 1.6.1 takes 150 ms for 2 MP, 221 ms for 20 MP and 313 ms for 45 MP, the fastest of the viewers compared" width="100%">
 </picture>
+
+<details>
+<summary>All results on the Xeon (8 files, ms)</summary>
 
 | Viewer | 2 MP | 12 MP | 20 MP | 45 MP | 45 MP progressive | 20 MP 4:4:4 | 20 MP EXIF rotated | 45 MP EXIF thumbnail |
 |---|---|---|---|---|---|---|---|---|
@@ -206,6 +208,37 @@ Frames not ready (shown when decoded) when stepped through with `.`, 40 steps fr
 - **Memory**: Deneb keeps every decoded frame (about 1.2 GB of private bytes for the uncompressed series and 1.6 GB for the JPEG 2000 one, after stepping through them); MicroDicom's working set was 585 MB and 1 GB.
 - **4 cores**: on the same PC limited to 4 cores (affinity) with `max-threads=4`, stepping the JPEG 2000 series every 100 ms from 3 s found 0 of 30 frames not ready in both 1.6.5 and 1.6.6; every 15 ms from 5 s, 28 of 30 in 1.6.5 and 18–19 in 1.6.6.
 - **Setup**: Xeon E5-2698 v3, RTX 3090, Windows 10 (17 December 2026; RadiAnt and MicroDicom the day before). MicroDicom's first-run questions (default viewer, registration) were answered before the runs.
+
+## Integrated GPU (1.6.11 and later)
+
+The viewer comparisons above ran Deneb from before the integrated GPU work: 1.6.10 on the laptop, 1.6.1 on the Xeon (whose CPU has no integrated GPU). Since 1.6.11 an integrated GPU that shares the PC's memory (Intel UHD Graphics on the laptop) decodes too: its hardware JPEG engine takes baseline JPEGs, and it takes the last steps of JPEG XL images of 8 to 134 MP while the CPU decodes the rest ([Formats](formats.md)). It starts once the first image is on screen.
+
+JPEG, the decode alone (`deneb-cli bench` on the i9-14900HX laptop, on AC power in the Best performance power mode, median of 5 after a first run; back to back / each after 1.5 s of rest):
+
+| JPEG, 4:2:0 q92 | CPU strips | nvJPEG | Integrated GPU's JPEG engine |
+|---|---|---|---|
+| 12 MP | 17.4 / 20.6 ms | 17.3 / 23 ms | **12.1** / 18.8 ms |
+| 24 MP | 32.7 / 34.2 | 31.7 / 35.6 | **21.9** / 34.5 |
+| 45 MP | 61.3 / 64.1 | 58.2 / 139.3 | **40.5** / 62.6 |
+| 100 MP | 103.8 / 105.7 | 131.8 / 143.8 | **75.6** / 124.1 |
+| 179 MP | 162.5 / 166.2 | 215.9 / 231.8 | **132.5** / 181.9 |
+
+JPEG XL, the decode alone (`deneb-cli bench` on the same laptop, on AC power, 32 threads, best run):
+
+| JPEG XL | libjxl alone | With the integrated GPU |
+|---|---|---|
+| 8 MP, recompressed JPEG | 17.9 ms | 15.0 ms |
+| 24 MP, recompressed JPEG | 38.1 | 30.5 |
+| 45 MP, recompressed JPEG | 64.8 | 45.0 |
+| 100 MP, recompressed JPEG | 117.0 | **79.7** |
+| 8 MP, lossy | 27.1 | 25.3 |
+| 24 MP, lossy | 54.8 | 49.2 |
+| 45 MP, lossy | 94.4 | 76.3 |
+| 100 MP, lossy | 190.8 | **145.4** |
+
+- **In the viewer** it gains less. The first image after launch is decoded before the integrated GPU starts, so the times on screen in the comparisons above stay as they are (a build with it came within -9% to +10% of 1.6.10 on the JPEG XL files). Jumping with End to a 45 MP JPEG in a folder of 60 (after 2.5 s of rest, 3 runs) took 120–128 ms from the key to the screen with the JPEG engine, 116–118 ms with nvJPEG and 116–129 ms on the CPU: on this laptop on AC power the three are alike, the integrated GPU clocking down when it rests (the right-hand numbers above). Stepped through every 120 ms, every image was shown from the cache, the JPEG engine, nvJPEG and the CPU reading ahead at the same time. The 100 MP lossy JPEG XL decoded in 174–178 ms in the viewer with the integrated GPU ready, against 205–213 ms with libjxl alone.
+- **Pixels**: a recompressed JPEG XL comes out exactly as the original JPEG decodes with libjpeg-turbo. The JPEG engine differs from libjpeg-turbo by 3 levels at most (0.02 on average), a lossy JPEG XL from libjxl by 1 level in nearly all samples (in the 100 MP test file 3.2% of the samples differ, 0.004% by 3 to 5). Saving and copying decode the file again on the CPU.
+- Not measured: the JPEG engine on battery, and PCs with a larger integrated GPU or fewer cores. How each piece was built and measured: [roadmap](dev/roadmap.md) (Korean).
 
 ## Performance (measured)
 

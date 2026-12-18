@@ -57,7 +57,25 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 | 100 MP JPEG XL | **270 ms** | QuickView, 356 ms |
 | 1.3-gigapixel JPEG | **0.98 s** | QuickView, 7.27 s |
 
-Every result, memory, the earlier comparison on a Xeon workstation, DICOM series and how they were measured: [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md).
+**Earlier, on a Xeon workstation.** The same test on a Xeon E5-2698 v3 with an RTX 3090 and a 30 Hz monitor (Windows 10, Deneb 1.6.1, up to 15 December 2026), the chart this page showed until now. The other viewers were much slower there: they took 2.0–3.2× as long as Deneb, where on the laptop above they take 1.4–1.9× as long (3.6× for a progressive JPEG). JPEGView, for one, opened the 20 MP photo in 854 ms there and in 148 ms on the laptop; Deneb in 221 and 82 ms.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-jpeg-xeon-dark.svg">
+  <img src="docs/images/bench-jpeg-xeon-light.svg" alt="JPEG open time on the Xeon E5-2698 v3 workstation: Deneb 1.6.1 takes 150 ms for 2 MP, 221 ms for 20 MP and 313 ms for 45 MP; the other viewers take 475 ms or more for 2 MP" width="100%">
+</picture>
+
+**The integrated GPU (1.6.11 and later).** Both benches ran Deneb from before it. Since 1.6.11 the integrated GPU (Intel UHD Graphics on the laptop; the Xeon has none) decodes too, once the first image is on screen. The decode alone, on the laptop on AC power (`deneb-cli bench`):
+
+| Decode alone | Without the integrated GPU | With it |
+|---|---|---|
+| 45 MP JPEG, baseline 4:2:0 | 61 ms (CPU), 58 ms (nvJPEG) | **41 ms** |
+| 100 MP JPEG, baseline 4:2:0 | 104 ms (CPU) | **76 ms** |
+| 100 MP JPEG XL, recompressed JPEG | 117 ms | **80 ms** |
+| 100 MP JPEG XL, lossy | 191 ms | **145 ms** |
+
+The first image after launch is decoded before the integrated GPU starts, so the times on screen above stay as they are; it helps with the images after it, and it helps less than these numbers in the viewer on this laptop on AC power (see [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md#integrated-gpu-1611-and-later)).
+
+Every result, memory, the Xeon tables, DICOM series and how they were measured: [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md).
 
 ## Highlights
 
