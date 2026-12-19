@@ -1,7 +1,8 @@
 """The colour-adjustment demo of the README (docs/images/color.webp): every frame is a Deneb --shot of
 docs/images/Art_Nouveau_goddess.png, so what it shows is the app itself: the icon bar, then each adjust panel being
-dragged: B (brightness / contrast), H (highlights / shadows), J (RGB balance on the hexagon), U (hue / saturation on the
-wheel), C (a curve over the histogram), T (auto colour, then its curve) and J on a selected region only.
+dragged: B (brightness / contrast), H (highlights / shadows), J (the R G B point in the colour circle, then its ring
+turned for the hue and its inner circle widened for the saturation), C (a curve over the histogram), T (auto colour,
+then its curve) and J on a selected region only.
 
     python tools/make_color_demo.py [Deneb.exe] [out.webp]
 
@@ -50,7 +51,7 @@ def curve(t):
 
 
 def rgb(x, y):
-    """The R, G, B values of a point of the J hexagon (circumradius 1, y up): each is 100 x its projection on that
+    """The R, G, B values of a point of J's colour circle (radius 1, y up): each is 100 x its projection on that
     channel's direction (R up, G lower right, B lower left), as the panel sets them."""
     s = 0.8660254037844386
     return f"{round(100 * y)},{round(100 * (s * x - 0.5 * y))},{round(100 * (-s * x - 0.5 * y))}"
@@ -75,8 +76,10 @@ def frames():
         f.append((tone + ["--tool", "j", "--rgb", rgb(x / 1000, y / 1000)], 70))
     f[-1] = (f[-1][0], 500)
     tone += ["--rgb", rgb(0.12, 0.2)]
-    for h, s in path([(0, 0), (35, 10), (-25, 20), (0, 18)], 15):  # U: the hues turned and back, a little more vivid
-        f.append((tone + ["--tool", "u", "--hue", f"{h},{s}"], 70))
+    for h, in path([(0,), (35,), (-25,), (0,)], 12):  # J's ring: the hues turned and back
+        f.append((tone + ["--tool", "j", "--panel-hover", "hue", "--hue", f"{h},0"], 70))
+    for s, in path([(0,), (18,)], 6):  # J's inner circle: a little more vivid
+        f.append((tone + ["--tool", "j", "--panel-hover", "sat", "--hue", f"0,{s}"], 70))
     f[-1] = (f[-1][0], 500)
     tone += ["--hue", "0,18"]
     f.append((tone + bar, 900))  # closed

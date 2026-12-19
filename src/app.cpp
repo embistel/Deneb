@@ -316,14 +316,17 @@ const wchar_t* kHelp =
     L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH, JPEG, WebP; JPEG: lossless crop)\n"
     L"Ctrl+Shift+R                 save resized as: 800,600 (another ratio: crop / stretch / fit inside),\n"
     L"                             800 the long side, 800, or ,600 one side, 50% a scale\n"
-    L"B / X / H / J / U / C        adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
+    L"B / X / H / J / C            adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
     L"                             B brightness / contrast    X exposure (EV) / gamma\n"
-    L"                             H highlights / shadows\n"
-    L"                             J RGB balance (hexagon)    U hue / saturation (wheel)\n"
-    L"                             C curves.  The same key, the icon or Esc closes it\n"
+    L"                             H highlights / shadows     C curves\n"
+    L"                             J (or U) R G B, hue and saturation in one colour circle.\n"
+    L"                             The same key, the icon or Esc closes it\n"
     L"Panel click / drag           the value under the pointer; right-click: this panel to 0\n"
     L"                             (of the ROI when one is selected; Esc while dragging: undo it)\n"
-    L"Shift + panel drag           one axis: B X H across or up, J a spoke, U round or out\n"
+    L"Colour circle (J)            inside: the R G B point; drag the ring round: hue;\n"
+    L"                             drag the circle inside it in or out: saturation;\n"
+    L"                             right-click on one of them: that one to 0\n"
+    L"Shift + panel drag           one axis: B X H across or up, J's point along a spoke\n"
     L"L / K                        profile along a row / column (icons above the adjust ones):\n"
     L"                             click puts the line, drag up-down (K: sideways) widens it to 1023;\n"
     L"                             the pointer reads the value; min max mean sd of the band\n"
@@ -5783,7 +5786,7 @@ D2D1_RECT_F App::PanelChannelRect(int c) const
 int App::PanelButtonAt(int x, int y) const
 {
     if (!ToolsShown() || int(tool_) < 1 || int(tool_) > int(kToolCount) || !image_) return -1;
-    if ((tool_ == Tool::Rgb || tool_ == Tool::Hue) && image_->srcChannels < 3) return -1;  // not usable (ToolUsable)
+    if (tool_ == Tool::Color && image_->srcChannels < 3) return -1;  // not usable (ToolUsable)
     if (tool_ == Tool::Curve && view_.channelMode == 4) return -1;
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
     if (in(PanelResetRect())) return 3;
@@ -5811,8 +5814,8 @@ bool App::InToolPanel(int x, int y) const
 bool App::ToolUsable(Tool t, bool toast)
 {
     if (!image_ || IsMeasure(t)) return true;
-    if ((t == Tool::Rgb || t == Tool::Hue) && image_->srcChannels < 3) {
-        if (toast) Toast(t == Tool::Rgb ? L"RGB balance: of RGB images only" : L"Hue / saturation: of RGB images only", 1500);
+    if (t == Tool::Color && image_->srcChannels < 3) {
+        if (toast) Toast(L"R G B, hue and saturation: of RGB images only", 1500);
         return false;
     }
     if (t == Tool::Curve && view_.channelMode == 4) {
@@ -5831,6 +5834,7 @@ void App::SetTool(Tool t)
     tool_ = t;
     curveHot_ = curveDrag_ = -1;
     panelHot_ = -1;
+    colorHot_ = colorPart_ = ColorPart::None;
     if (LogEnabled() && t != Tool::None && ToolsShown()) {
         const RECT sq = ToolControlRect();
         Log("tool %d open: control %ld,%ld %ldx%ld, wheel radius %.1f", int(t), sq.left, sq.top, sq.right - sq.left, sq.bottom - sq.top,
@@ -5925,24 +5929,21 @@ bool App::BeginToolEdit()
     return true;
 }
 
-// The hexagon (J): R at the top, then Y, G, C, B, M clockwise, each colour opposite its complement. A point p (in
-// circumradii, y up) gives each channel its projection on that channel's direction: 100 at its own corner, -100 at
-// its complement's, the three adding up to 0. Values that do not add up to 0 show where their projection lies.
+// The colour circle (J): R at the top, then Y, G, C, B, M clockwise round the ring, each colour opposite its
+// complement. A point p (in ring radii, y up) gives each channel its projection on that channel's direction: 100 at its
+// own colour on the ring, -100 at its complement's, the three adding up to 0. Values that do not add up to 0 show where
+// their projection lies.
 namespace {
+constexpr double kPi = 3.14159265358979323846;
 constexpr double kSin60 = 0.86602540378443864676;
 const double kChannelDir[3][2] = {{0.0, 1.0}, {kSin60, -0.5}, {-kSin60, -0.5}};  // R, G, B
 
-void HexagonValues(double px, double py, int& r, int& g, int& b)
+void CircleValues(double px, double py, int& r, int& g, int& b)
 {
-    // Into the hexagon (its edges are kSin60 from the centre, their normals at 30 + 60k degrees from the top).
-    double reach = 0;
-    for (int k = 0; k < 6; ++k) {
-        const double a = (30.0 + 60.0 * k) * 3.14159265358979323846 / 180.0;
-        reach = std::max(reach, px * std::sin(a) + py * std::cos(a));
-    }
-    if (reach > kSin60) {
-        px *= kSin60 / reach;
-        py *= kSin60 / reach;
+    const double reach = std::hypot(px, py);  // into the circle
+    if (reach > 1.0) {
+        px /= reach;
+        py /= reach;
     }
     int v[3];
     for (int c = 0; c < 3; ++c) v[c] = std::clamp(int(std::lround(100.0 * (px * kChannelDir[c][0] + py * kChannelDir[c][1]))), -100, 100);
@@ -5951,7 +5952,7 @@ void HexagonValues(double px, double py, int& r, int& g, int& b)
     b = v[2];
 }
 
-void HexagonPoint(const Adjust& a, double& px, double& py)
+void CirclePoint(const Adjust& a, double& px, double& py)
 {
     const int v[3] = {a.red, a.green, a.blue};
     px = py = 0;
@@ -5960,7 +5961,41 @@ void HexagonPoint(const Adjust& a, double& px, double& py)
         py += v[c] * kChannelDir[c][1] / 150.0;
     }
 }
+
+int WrapHue(double deg)  // -180..179
+{
+    double h = std::fmod(deg + 180.0, 360.0);
+    if (h < 0) h += 360.0;
+    return std::clamp(int(std::lround(h)) % 360 - 180, -180, 179);
+}
 }  // namespace
+
+App::ColorPart App::ColorPartAt(int x, int y) const
+{
+    if (tool_ != Tool::Color || !ToolsShown() || !image_ || image_->srcChannels < 3) return ColorPart::None;
+    const RECT sq = ToolControlRect();
+    if (x < sq.left || x >= sq.right || y < sq.top || y >= sq.bottom) return ColorPart::None;
+    const double s = DpiScale(), cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
+    const double wheel = WheelRadius(sq, float(s)), r = std::hypot(x - cx, y - cy);
+    double hx = 0, hy = 0;
+    if (ToolHandle(hx, hy) && std::hypot(hx - x, hy - y) <= 9.0 * s) return ColorPart::Rgb;  // the handle first
+    const Adjust a = ShownAdjust();
+    const double toRing = std::fabs(r - wheel), toCircle = std::fabs(r - SaturationRadius(float(wheel), a.saturation));
+    const bool ring = r >= wheel - 8.0 * s && r <= wheel + 10.0 * s, circle = toCircle <= 6.0 * s;
+    if (ring && (!circle || toRing <= toCircle)) return ColorPart::Hue;
+    if (circle) return ColorPart::Saturation;
+    return ColorPart::Rgb;
+}
+
+void App::ClearColorPart(ColorPart part, Adjust& a)
+{
+    switch (part) {
+    case ColorPart::Rgb: a.red = a.green = a.blue = 0; break;
+    case ColorPart::Hue: a.hue = 0; break;
+    case ColorPart::Saturation: a.saturation = 0; break;
+    default: break;
+    }
+}
 
 bool App::ToolHandle(double& hx, double& hy) const
 {
@@ -5985,17 +6020,11 @@ bool App::HandlePoint(const Adjust& a, double& hx, double& hy) const
         hx = cx + a.highlights / 100.0 * half;
         hy = cy - a.shadows / 100.0 * half;
         return true;
-    case Tool::Rgb: {
+    case Tool::Color: {
         double px, py;
-        HexagonPoint(a, px, py);
+        CirclePoint(a, px, py);
         hx = cx + px * wheel;
         hy = cy - py * wheel;
-        return true;
-    }
-    case Tool::Hue: {
-        const double r = (std::clamp(a.saturation, -100, 100) / 100.0 + 1.0) * 0.5 * wheel, t = a.hue * 3.14159265358979323846 / 180.0;
-        hx = cx + r * std::sin(t);
-        hy = cy - r * std::cos(t);
         return true;
     }
     default: return false;
@@ -6004,7 +6033,6 @@ bool App::HandlePoint(const Adjust& a, double& hx, double& hy) const
 
 void App::SetToolValue(double x, double y, bool lock)
 {
-    constexpr double kPi = 3.14159265358979323846;
     const RECT sq = ToolControlRect();
     const double half = (sq.right - sq.left) * 0.5, cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
     const double wheel = WheelRadius(sq, DpiScale());
@@ -6028,11 +6056,32 @@ void App::SetToolValue(double x, double y, bool lock)
         if (!lock || across) a.highlights = axis((x - cx) / half);
         if (!lock || !across) a.shadows = axis((cy - y) / half);
         break;
-    case Tool::Rgb: {
-        double px = (x - cx) / wheel, py = (cy - y) / wheel;
+    case Tool::Color: {
+        const double px = (x - cx) / wheel, py = (cy - y) / wheel;
+        if (colorPart_ == ColorPart::Hue) {
+            // Round the ring: the hue turns as far as the pointer went round the centre since the press, either way
+            // and as many times (the mark under a press on it stays under the pointer). At the centre the angle
+            // means nothing: the hue stays.
+            if (std::hypot(x - cx, y - cy) < 2.0) return;
+            const double angle = std::atan2(px, py) * 180.0 / kPi;
+            double step = std::fmod(angle - colorAngle_, 360.0);
+            if (step > 180.0) step -= 360.0;
+            if (step < -180.0) step += 360.0;
+            colorAngle_ = angle;
+            colorTurn_ += step;
+            if (std::fabs(colorTurn_) >= 0.5) a.hue = WrapHue(adjustStart_.hue + colorTurn_);  // (180 stays 180)
+            break;
+        }
+        if (colorPart_ == ColorPart::Saturation) {
+            // In or out: the circle keeps the pointer's distance from it at the press.
+            const double r = std::hypot(x - cx, y - cy);
+            a.saturation = std::clamp(int(std::lround(adjustStart_.saturation + (r - colorRadius_) / (0.4 * wheel) * 100.0)), -100, 100);
+            break;
+        }
+        double ux = px, uy = py;
         if (lock) {
-            // Along the spoke (R-C, G-M or B-Y) the point went furthest along, kept inside the hexagon on it:
-            // one channel gains what the other two lose.
+            // Along the spoke (R-C, G-M or B-Y) the point went furthest along, kept inside the circle on it: one
+            // channel gains what the other two lose.
             const double qx = (ax - cx) / wheel, qy = (cy - ay) / wheel, dx = px - qx, dy = py - qy;
             int best = 0;
             double t = 0;
@@ -6044,38 +6093,13 @@ void App::SetToolValue(double x, double y, bool lock)
                 }
             }
             const double ex = kChannelDir[best][0] * (t < 0 ? -1 : 1), ey = kChannelDir[best][1] * (t < 0 ? -1 : 1);
-            double reach = std::fabs(t);
-            for (int k = 0; k < 6; ++k) {  // the edges: kSin60 out along their normals (30 + 60k degrees from the top)
-                const double nx = std::sin((30.0 + 60.0 * k) * kPi / 180.0), ny = std::cos((30.0 + 60.0 * k) * kPi / 180.0);
-                const double toward = ex * nx + ey * ny;
-                if (toward > 1e-9) reach = std::min(reach, std::max(0.0, (kSin60 - (qx * nx + qy * ny)) / toward));
-            }
-            px = qx + ex * reach;
-            py = qy + ey * reach;
+            // How far the circle lets it go from q that way: |q + e d| = 1.
+            const double qe = qx * ex + qy * ey, room = qe * qe - (qx * qx + qy * qy) + 1.0;
+            const double reach = std::min(std::fabs(t), std::max(0.0, -qe + std::sqrt(std::max(0.0, room))));
+            ux = qx + ex * reach;
+            uy = qy + ey * reach;
         }
-        HexagonValues(px, py, a.red, a.green, a.blue);
-        break;
-    }
-    case Tool::Hue: {
-        // The angle from the top, clockwise, is the hue turned; half way out saturation is as it is, the centre gray,
-        // the ring twice as saturated. At the very centre the angle means nothing: the hue stays.
-        const double px = (x - cx) / wheel, py = (cy - y) / wheel, r = std::hypot(px, py);
-        if (lock) {
-            // The anchor's circle (the hue turns, the saturation stays) or its radius from the centre out (the
-            // saturation changes, the hue stays): whichever the point is nearer. Beyond the centre the radius ends.
-            const double qx = (ax - cx) / wheel, qy = (cy - ay) / wheel, r0 = std::hypot(qx, qy);
-            const double t0 = adjustStart_.hue * kPi / 180.0, ux = std::sin(t0), uy = std::cos(t0);
-            const double out = px * ux + py * uy;  // along the radius
-            const double toRadius = out >= 0 ? std::fabs(px * uy - py * ux) : r, toCircle = std::fabs(r - r0);
-            if (toCircle < toRadius) {
-                if (r * wheel >= 2.0) a.hue = std::clamp(int(std::lround(std::atan2(px, py) * 180.0 / kPi)), -180, 180);
-            } else {
-                a.saturation = axis(std::clamp(out, 0.0, 1.0) * 2.0 - 1.0);
-            }
-            break;
-        }
-        if (r * wheel >= 2.0) a.hue = std::clamp(int(std::lround(std::atan2(px, py) * 180.0 / kPi)), -180, 180);
-        a.saturation = axis(std::min(r, 1.0) * 2.0 - 1.0);
+        CircleValues(ux, uy, a.red, a.green, a.blue);
         break;
     }
     default: return;
@@ -6094,8 +6118,7 @@ void App::ClearToolValues(Tool t, Adjust& a)
     case Tool::Tone: a.brightness = a.contrast = 0; break;
     case Tool::Exposure: a.exposure = a.gamma = 0; break;
     case Tool::Light: a.highlights = a.shadows = 0; break;
-    case Tool::Rgb: a.red = a.green = a.blue = 0; break;
-    case Tool::Hue: a.hue = a.saturation = 0; break;
+    case Tool::Color: a.red = a.green = a.blue = a.hue = a.saturation = 0; break;
     default: break;
     }
 }
@@ -6165,14 +6188,17 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
         return true;
     }
     // On the handle, it is taken where it is (a press alone moves nothing); elsewhere in the control it comes to the
-    // cursor. The title row takes the press and does nothing.
+    // cursor. The title row takes the press and does nothing. The colour circle: the ring takes the hue, the
+    // saturation circle the saturation (ColorPartAt).
     double hx = 0, hy = 0;
     const bool onHandle = ToolHandle(hx, hy) && std::hypot(hx - x, hy - y) <= 9.0 * DpiScale();
     if (!inSquare && !onHandle) return true;
+    const ColorPart part = tool_ == Tool::Color ? ColorPartAt(x, y) : ColorPart::None;
     if (!BeginToolEdit()) return true;
-    if (right) {  // right-click: the tool's values back to 0
+    if (right) {  // right-click: the tool's values back to 0 (the colour circle: those of the part under it)
         Adjust a = adjustStart_;
-        ClearToolValues(tool_, a);
+        if (tool_ == Tool::Color) ClearColorPart(part == ColorPart::None ? ColorPart::Rgb : part, a);
+        else ClearToolValues(tool_, a);
         if (FileAdjust* fa = AdjustOf(ShownPath())) {
             if (adjustIndex_ < 0) fa->set.base = a;
             else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
@@ -6180,8 +6206,17 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
         ToolRelease(false);
         return true;
     }
-    grabX_ = onHandle ? hx - x : 0.0;
-    grabY_ = onHandle ? hy - y : 0.0;
+    colorPart_ = part;
+    const bool point = tool_ != Tool::Color || part == ColorPart::Rgb;
+    grabX_ = onHandle && point ? hx - x : 0.0;
+    grabY_ = onHandle && point ? hy - y : 0.0;
+    if (part == ColorPart::Hue || part == ColorPart::Saturation) {
+        const double cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
+        colorAngle_ = std::atan2(x - cx, cy - y) * 180.0 / kPi;
+        colorTurn_ = 0;
+        colorRadius_ = std::hypot(x - cx, y - cy);
+        colorHot_ = part;
+    }
     toolDrag_ = true;
     SetCapture(hwnd_);
     ToolMove(x, y, shift);
@@ -6202,6 +6237,7 @@ void App::ToolRelease(bool cancel)
     const bool held = toolDrag_;
     toolDrag_ = false;
     curveDrag_ = -1;
+    colorPart_ = ColorPart::None;
     if (held && GetCapture() == hwnd_) ReleaseCapture();
     const auto it = adjusts_.find(AdjustKey(ShownPath()));
     if (it == adjusts_.end()) {
@@ -6630,8 +6666,7 @@ void App::DrawToolPanel()
     if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
     if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Exposure \u00B7 Gamma", L"Highlights \u00B7 Shadows",
-                                                      L"RGB balance",
-                                                      L"Hue \u00B7 Saturation", L"Curves"};
+                                                      L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
     std::wstring title = kTitle[int(tool_) - 1];
     if (tool_ == Tool::Curve && image_->srcChannels >= 3) {
         static const wchar_t* const kChannel[3] = {L"Red", L"Green", L"Blue"};
@@ -6645,7 +6680,7 @@ void App::DrawToolPanel()
         }
     }
     if (hasRoi_) title += L" \u00B7 ROI";
-    const bool usable = ToolUsable(tool_, false);  // a gray image under J or U: the panel, dimmed
+    const bool usable = ToolUsable(tool_, false);  // a gray image under J: the panel, dimmed
     hud_.ToolPanel(ToolPanelRect(), title);
     const RECT sq = ToolControlRect();
     const Adjust a = ShownAdjust();
@@ -6660,12 +6695,11 @@ void App::DrawToolPanel()
     case Tool::Tone: f.resetActive = a.HasTone(); break;
     case Tool::Exposure: f.resetActive = a.HasExposure(); break;
     case Tool::Light: f.resetActive = a.HasLight(); break;
-    case Tool::Rgb: f.resetActive = a.red != 0 || a.green != 0 || a.blue != 0; break;
-    case Tool::Hue: f.resetActive = a.hue != 0 || a.saturation != 0; break;
+    case Tool::Color: f.resetActive = a.HasColor(); break;
     case Tool::Curve: f.resetActive = HasCurves(ShownCurves()); break;
     default: break;
     }
-    f.framed = tool_ != Tool::Rgb && tool_ != Tool::Hue;  // the hexagon and the circle have no frame
+    f.framed = tool_ != Tool::Color;  // the circle has no frame
     f.channels = tool_ == Tool::Curve && image_->srcChannels >= 3;
     for (int c = 0; c < 3; ++c) f.cell[c] = PanelChannelRect(c);
     f.mask = CurveMask();
@@ -6675,8 +6709,19 @@ void App::DrawToolPanel()
     case Tool::Tone: hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B"); break;
     case Tool::Exposure: hud_.AdjustOverlay(sq, a.exposure, a.gamma, L"EV", L"\u03B3", ExposureText, GammaText); break;
     case Tool::Light: hud_.AdjustOverlay(sq, a.highlights, a.shadows, L"Hi", L"Sh"); break;
-    case Tool::Rgb: hud_.RgbHexagon(sq, a.red, a.green, a.blue, float(hx), float(hy)); break;
-    case Tool::Hue: hud_.HueCircle(sq, a.hue, a.saturation, float(hx), float(hy)); break;
+    case Tool::Color: {
+        Hud::ColorWheelView w;
+        w.r = a.red;
+        w.g = a.green;
+        w.b = a.blue;
+        w.hue = a.hue;
+        w.sat = a.saturation;
+        w.hx = float(hx);
+        w.hy = float(hy);
+        w.hot = int(toolDrag_ ? colorPart_ : colorHot_);
+        hud_.ColorWheel(sq, w);
+        break;
+    }
     case Tool::Curve: DrawCurveOverlay(sq, f); break;
     default: break;
     }
@@ -7957,8 +8002,9 @@ bool App::TakeShot()
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
-            static const wchar_t kLetters[] = L"bxhjuclkndrmv";  // the tools, then (--tool-hover) the turn's buttons
-            const wchar_t* p = t.size() == 1 ? wcschr(kLetters, towlower(t[0])) : nullptr;
+            static const wchar_t kLetters[] = L"bxhjclkndrmv";  // the tools, then (--tool-hover) the turn's buttons
+            const wchar_t c = t.size() == 1 ? (towlower(t[0]) == L'u' ? L'j' : towlower(t[0])) : 0;  // U: J's other key
+            const wchar_t* p = c ? wcschr(kLetters, c) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
         if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = Tool(t + 1);
@@ -7975,6 +8021,7 @@ bool App::TakeShot()
         if (!shot_.panelHover.empty()) {
             const std::wstring& h = shot_.panelHover;
             panelHot_ = h == L"reset" ? 3 : h == L"r" ? 0 : h == L"g" ? 1 : h == L"b" ? 2 : -1;
+            colorHot_ = h == L"hue" ? ColorPart::Hue : h == L"sat" ? ColorPart::Saturation : ColorPart::None;  // J's ring, its circle
         }
         if (shot_.profile[0] >= 0 && IsProfile(tool_)) {  // --profile C,H: the line L or K would put there
             ProfileLine& line = lines_[tool_ == Tool::ProfileV ? 1 : 0];
@@ -9082,10 +9129,13 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_AUTO_STRETCH, kAutoLevelsSec, L"&Stretch", L""});
     cmds.push_back({IDM_AUTO_MINMAX, kAutoLevelsSec, L"&Min..max", L""});
     static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"E&xposure / Gamma", L"&Highlights / Shadows",
-                                                          L"&RGB balance",
-                                                          L"H&ue / Saturation", L"&Curves"};
-    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"X", L"H", L"J", L"U", L"C"};
-    for (uint32_t i = 0; i < kToolCount; ++i) cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i]});
+                                                          L"&RGB / Hue / Saturation", L"&Curves"};
+    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"X", L"H", L"J, U", L"C"};
+    // RGB balance (J) and Hue / Saturation (U) were two panels until 1.7.2: one now, with the keys of both (LoadKeys
+    // moves the second's to the first).
+    for (uint32_t i = 0; i < kToolCount; ++i)
+        cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i], Tool(i + 1) == Tool::Color ? L"Adjust" : L"",
+                        Tool(i + 1) == Tool::Color ? L"RGB balance" : L""});
     // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
@@ -9156,6 +9206,9 @@ void App::LoadKeys()
     // C cycled the channels before it became the curve (held): Ctrl+0..4 pick them.
     Keymap::Drop(L"Instance", L"Next channel");
     Keymap::Drop(L"Instance", L"Previous channel");
+    // 1.7.2: RGB balance and Hue / Saturation one panel, its item what RGB balance's was (WindowKeyCommands): the keys
+    // of Hue / Saturation go with them.
+    Keymap::Merge(L"Adjust", L"Hue / Saturation", L"RGB balance");
     keymap_.Load(WindowKeyCommands());
     LoadBrowseKeys();
     // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
@@ -10088,6 +10141,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             panelHot_ = InToolPanel(x, y) ? PanelButtonAt(x, y) : -1;
             if (tool_ == Tool::Curve && panelHot_ < 0 && InToolPanel(x, y)) UpdateCurveHot(x, y);
             else curveHot_ = -1;
+            colorHot_ = panelHot_ < 0 ? ColorPartAt(x, y) : ColorPart::None;
         }
         // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
         // delivered anyway, and at a gaming mouse's poll rate this call per move is the handler's expensive part.
@@ -10107,6 +10161,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (tagDrag_ < 0) tagHot_ = -1;
         barHot_ = -1;
         if (!toolDrag_) curveHot_ = -1;
+        if (!toolDrag_) colorHot_ = ColorPart::None;
         Invalidate();
         return 0;
     case WM_LBUTTONUP:
@@ -10228,6 +10283,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 LPCWSTR c = IDC_ARROW;
                 if (!toolDrag_ && PanelButtonAt(p.x, p.y) >= 0) c = IDC_HAND;
                 else if (tool_ == Tool::Curve) c = curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : inSquare ? IDC_CROSS : IDC_ARROW;
+                else if (tool_ == Tool::Color && (toolDrag_ ? colorPart_ : ColorPartAt(p.x, p.y)) >= ColorPart::Hue) c = IDC_HAND;  // the ring, the circle
                 else if (toolDrag_ || inSquare) c = IDC_CROSS;
                 SetCursor(LoadCursorW(nullptr, c));
                 return TRUE;

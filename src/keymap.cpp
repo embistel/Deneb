@@ -251,6 +251,24 @@ void Keymap::AddKeys(const wchar_t* section, const wchar_t* item, const wchar_t*
     WritePrivateProfileStringW(section, item, line.c_str(), path.c_str());
 }
 
+void Keymap::Merge(const wchar_t* section, const wchar_t* from, const wchar_t* into)
+{
+    const std::wstring path = Path();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    static const wchar_t kMissing[] = L"\x01<missing>";
+    wchar_t buf[256];
+    GetPrivateProfileStringW(section, from, kMissing, buf, DWORD(std::size(buf)), path.c_str());
+    if (wcscmp(buf, kMissing) == 0) return;
+    const std::wstring keys = Trim(buf);
+    for (size_t pos = 0; pos < keys.size();) {
+        const size_t comma = std::min(keys.find(L',', pos), keys.size());
+        const std::wstring key = Trim(keys.substr(pos, comma - pos));
+        if (!key.empty()) AddKeys(section, into, key.c_str());
+        pos = comma + 1;
+    }
+    WritePrivateProfileStringW(section, from, nullptr, path.c_str());
+}
+
 std::wstring Keymap::Value(const wchar_t* section, const wchar_t* item, const wchar_t* fallback)
 {
     const std::wstring path = Path();

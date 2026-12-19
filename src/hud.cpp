@@ -1209,7 +1209,7 @@ void Hud::Selection(float x0, float y0, float x1, float y1, const std::wstring& 
 }
 
 namespace {
-// Fully saturated hue deg (0 red, 120 green, 240 blue): the colours of the hexagon's corners and the hue ring.
+// Fully saturated hue deg (0 red, 120 green, 240 blue): the colours of the hue ring and of its letters.
 void HueRgb(float deg, float rgb[3])
 {
     const float h = std::fmod(std::fmod(deg, 360.0f) + 360.0f, 360.0f) / 60.0f;
@@ -1226,8 +1226,8 @@ D2D1_POINT_2F Around(float cx, float cy, float r, float deg)  // deg clockwise f
 }
 }  // namespace
 
-// The icons are white, as the glyphs of a menu: colour only where it is what the tool is about (RGB's three dots, the
-// hue ring), and those inside a white circle, so they keep the look of the others.
+// The icons are white, as the glyphs of a menu: colour only where it is what the tool is about (the colour tool's
+// hue ring), and that inside a white circle, so it keeps the look of the others.
 void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
 {
     const float s = scale_;
@@ -1289,18 +1289,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         }
         break;
     }
-    case 3: {  // RGB: a red, a green and a blue dot, as on the hexagon (red at the top, green right, blue left), in a circle
-        Pen(ink);
-        Ring(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.98f, r * 0.98f), 1.6f * s);
-        static const D2D1_COLOR_F kDot[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f), D2D1::ColorF(0.3f, 0.95f, 0.35f), D2D1::ColorF(0.35f, 0.55f, 1.0f)};
-        for (int k = 0; k < 3; ++k) {
-            Pen(D2D1::ColorF(kDot[k].r, kDot[k].g, kDot[k].b, alpha));
-            const D2D1_POINT_2F p = Around(cx, cy, r * 0.4f, 120.0f * k);
-            Disc(p, r * 0.32f, r * 0.32f);
-        }
-        break;
-    }
-    case 4:  // hue / saturation: a ring of the hues in a circle
+    case 3:  // R G B, hue and saturation: a ring of the hues in a circle
         Pen(ink);
         Ring(D2D1::Ellipse(D2D1::Point2F(cx, cy), r * 0.98f, r * 0.98f), 1.6f * s);
         if (glow_) {
@@ -1314,9 +1303,9 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
             dc_->DrawLine(Around(cx, cy, r * 0.6f, 15.0f * k - 8.0f), Around(cx, cy, r * 0.6f, 15.0f * k + 8.0f), brush_.Get(), 3.4f * s);
         }
         break;
-    case 6:    // horizontal profile: a jagged graph over the line it is of
-    case 7: {  // vertical profile: the same, standing
-        const bool up = i == 7;
+    case 5:    // horizontal profile: a jagged graph over the line it is of
+    case 6: {  // vertical profile: the same, standing
+        const bool up = i == 6;
         const auto at = [&](float u, float w) {  // u along the line (-1..1), w across it (-1 top / left .. 1)
             return up ? D2D1::Point2F(cx + w * r, cy + u * r) : D2D1::Point2F(cx + u * r, cy + w * r);
         };
@@ -1329,7 +1318,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         Polyline(pts, 2.0f * s);
         break;
     }
-    case 8: {  // region statistics: histogram bars in a dashed frame
+    case 7: {  // region statistics: histogram bars in a dashed frame
         Pen(D2D1::ColorF(1, 1, 1, alpha * 0.7f));
         dc_->DrawRectangle(D2D1::RectF(cx - r, cy - r, cx + r, cy + r), brush_.Get(), W(1.3f * s), glow_ ? nullptr : dash_.Get());
         static const float kBars[4] = {0.35f, 0.9f, 0.6f, 0.25f};
@@ -1342,7 +1331,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         }
         break;
     }
-    case 9: {  // point tags: a tag, its point to the upper left and a hole by it
+    case 8: {  // point tags: a tag, its point to the upper left and a hole by it
         // Along the tag u (-1 the point .. 1 its end), across it v; turned 45 degrees and moved so that it is centred.
         const float k = r * 0.98f, shift = 0.205f * k;
         const auto at = [&](float u, float v) {
@@ -1362,7 +1351,7 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         Disc(at(-0.36f, 0), k * 0.17f, k * 0.17f);
         break;
     }
-    case 10: {  // rotate: a picture (a frame, the sun, hills) and a clockwise arrow round its corner, all turned by state quarters
+    case 9: {  // rotate: a picture (a frame, the sun, hills) and a clockwise arrow round its corner, all turned by state quarters
         D2D1_MATRIX_3X2_F keep;
         dc_->GetTransform(&keep);
         dc_->SetTransform(D2D1::Matrix3x2F::Rotation(90.0f * float(state & 3), D2D1::Point2F(cx, cy)) * keep);
@@ -1398,9 +1387,9 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         dc_->SetTransform(keep);
         break;
     }
-    case 11:    // flip horizontally: a solid triangle and its outline mirrored across an upright dashed line, the solid
-    case 12: {  // one at the left (flip vertically: lying, at the top); state on, flipped: on the other side
-        const bool down = i == 12;
+    case 10:    // flip horizontally: a solid triangle and its outline mirrored across an upright dashed line, the solid
+    case 11: {  // one at the left (flip vertically: lying, at the top); state on, flipped: on the other side
+        const bool down = i == 11;
         const float side = state ? -1.0f : 1.0f;
         const auto at = [&](float u, float w) {
             u *= side;
@@ -1456,7 +1445,7 @@ void Hud::ToolBar(const ToolBarView& v)
                 dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + 1.0f, b.top + 1.0f, b.right - 1.0f, b.bottom - 1.0f), 6 * s, 6 * s),
                     brush_.Get(), W(1.5f * s));
             }
-            Icon(i, b, lit ? 1.0f : 0.92f, i == 10 ? v.quarter : i == 11 ? int(v.flipH) : i == 12 ? int(v.flipV) : 0);
+            Icon(i, b, lit ? 1.0f : 0.92f, i == 9 ? v.quarter : i == 10 ? int(v.flipH) : i == 11 ? int(v.flipV) : 0);
             dim_ = keep;
         }
         if (v.hot >= 0 && v.hot < kIcons && !v.tip.empty()) {  // the label, to the left of the icon
@@ -1563,63 +1552,25 @@ void Hud::ToolPanel(const D2D1_RECT_F& box, const std::wstring& title)
     });
 }
 
-void Hud::RgbHexagon(const RECT& square, int r, int g, int b, float hx, float hy)
-{
-    const float s = scale_;
-    const float cx = (square.left + square.right) * 0.5f, cy = (square.top + square.bottom) * 0.5f, rad = WheelRadius(square, s);
-    // The centre and the corners on pixel centres: the two upright sides and the line up to red fall on whole pixels.
-    const D2D1_POINT_2F o = D2D1::Point2F(std::floor(cx) + 0.5f, std::floor(cy) + 0.5f);
-    D2D1_POINT_2F p[6];
-    for (int k = 0; k < 6; ++k) {
-        p[k] = Around(cx, cy, rad, 60.0f * k);
-        p[k] = D2D1::Point2F(std::floor(p[k].x) + 0.5f, std::floor(p[k].y) + 0.5f);
-    }
-    static const wchar_t* const kLetter[6] = {L"R", L"Y", L"G", L"C", L"B", L"M"};
-    static const D2D1_COLOR_F kChannel[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f), D2D1::ColorF(0.3f, 0.95f, 0.35f), D2D1::ColorF(0.35f, 0.55f, 1.0f)};
-    const int amount[3] = {r, g, b};
-    const float box = 16 * s;
-    const std::wstring text = L"R" + SignedText(r) + L" G" + SignedText(g) + L" B" + SignedText(b);
-    Glowing([&] {
-        // The outline and, faint, the spokes the channels' lines run along; the corners in their colours, and their
-        // letters.
-        Pen(D2D1::ColorF(1, 1, 1, 1));
-        for (int k = 0; k < 6; ++k) Line(p[k], p[(k + 1) % 6], 1.5f * s);
-        Pen(D2D1::ColorF(1, 1, 1, 0.3f));
-        for (int k = 0; k < 6; ++k) Line(o, p[k], 1.0f * s);
-        for (int k = 0; k < 6; ++k) {
-            float c[3];
-            HueRgb(60.0f * k, c);
-            Pen(D2D1::ColorF(c[0], c[1], c[2], 1.0f));
-            Disc(p[k], 4.0f * s, 4.0f * s);
-            const D2D1_POINT_2F t = Around(cx, cy, rad + 11 * s, 60.0f * k);
-            Text(kLetter[k], mono_.Get(), D2D1::RectF(t.x - box * 0.5f, t.y - box * 0.5f, t.x + box * 0.5f, t.y + box * 0.5f),
-                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                 D2D1::ColorF(c[0] * 0.5f + 0.5f, c[1] * 0.5f + 0.5f, c[2] * 0.5f + 0.5f, 1.0f));
-        }
-        // Each channel's amount, from the centre: toward its own corner when it is added, toward the opposite one
-        // when it is taken away, the whole way at 100 (where the handle falls square on that axis).
-        for (int k = 0; k < 3; ++k) {
-            if (amount[k] == 0) continue;
-            const D2D1_POINT_2F e = Around(o.x, o.y, rad * float(std::clamp(amount[k], -100, 100)) / 100.0f, 120.0f * k);
-            Pen(kChannel[k]);
-            Line(o, e, 3.0f * s);
-            Disc(e, 3.0f * s, 3.0f * s);
-        }
-        Handle(hx, hy);
-        Text(text, mono_.Get(), D2D1::RectF(float(square.left) + 4 * s, float(square.bottom) - 18 * s, float(square.right), float(square.bottom)),
-             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, D2D1::ColorF(1, 1, 1, 1));
-    });
-}
-
-void Hud::HueCircle(const RECT& square, int hue, int sat, float hx, float hy)
+void Hud::ColorWheel(const RECT& square, const ColorWheelView& v)
 {
     const float s = scale_;
     const float cx = (square.left + square.right) * 0.5f, cy = (square.top + square.bottom) * 0.5f, rad = WheelRadius(square, s);
     const D2D1_POINT_2F c = D2D1::Point2F(cx, cy);
-    const std::wstring text = L"Hue" + SignedText(hue) + L"° Sat" + SignedText(sat);
-    const float ring = 4.0f * s, level = (std::clamp(sat, -100, 100) / 100.0f + 1.0f) * 0.5f * rad;
+    static const wchar_t* const kLetter[6] = {L"R", L"Y", L"G", L"C", L"B", L"M"};
+    static const D2D1_COLOR_F kChannel[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f), D2D1::ColorF(0.3f, 0.95f, 0.35f), D2D1::ColorF(0.35f, 0.55f, 1.0f)};
+    const int amount[3] = {v.r, v.g, v.b};
+    const bool ringHot = v.hot == 2, satHot = v.hot == 3;
+    const float box = 16 * s, ring = (ringHot ? 7.0f : 4.0f) * s, level = SaturationRadius(rad, v.sat), zero = SaturationRadius(rad, 0);
+    const std::wstring rgbText = L"R" + SignedText(v.r) + L" G" + SignedText(v.g) + L" B" + SignedText(v.b);
+    const std::wstring hueText = L"Hue" + SignedText(v.hue) + L"\u00B0", satText = L"Sat" + SignedText(v.sat);
+    const float l = float(square.left), t = float(square.top), r = float(square.right), b = float(square.bottom);
     Glowing([&] {
-        // The ring of the hues, red at the top; what is at the top turns into what is at the handle's angle.
+        // Faint, the spokes from the centre to the six colours (the lines the channels' amounts run along).
+        Pen(D2D1::ColorF(1, 1, 1, 0.22f));
+        for (int k = 0; k < 6; ++k) Line(c, Around(cx, cy, rad - ring * 0.5f, 60.0f * k), 1.0f * s);
+        // The ring of the hues, red at the top; what is at the top turns into what is under the hue's mark. Lit (wider,
+        // edged in white) while it is under the pointer or turned.
         if (glow_) {
             Pen(D2D1::ColorF(1, 1, 1, 1));
             Ring(D2D1::Ellipse(c, rad, rad), ring);
@@ -1633,24 +1584,46 @@ void Hud::HueCircle(const RECT& square, int hue, int sat, float hx, float hy)
                 dc_->DrawLine(Around(cx, cy, rad, a - 2.4f), Around(cx, cy, rad, a + 2.4f), brush_.Get(), ring);
             }
         }
-        // Saturation: as it is half way out (dashed), and the circle the handle is on (solid) when it is not 0 and
-        // clear of the centre and of the ring; the hue's mark across the ring; the centre (gray).
-        Pen(D2D1::ColorF(1, 1, 1, 0.75f));
-        Ring(D2D1::Ellipse(c, rad * 0.5f, rad * 0.5f), 1.2f * s, dash_.Get());
-        if (sat != 0 && level > 6.0f * s && level < rad - 1.5f * ring) {
+        if (ringHot) {
             Pen(D2D1::ColorF(1, 1, 1, 0.9f));
-            Ring(D2D1::Ellipse(c, level, level), 1.2f * s);
+            Ring(D2D1::Ellipse(c, rad - ring * 0.5f - 0.8f * s, rad - ring * 0.5f - 0.8f * s), 1.0f * s);
+            Ring(D2D1::Ellipse(c, rad + ring * 0.5f + 0.8f * s, rad + ring * 0.5f + 0.8f * s), 1.0f * s);
+        }
+        for (int k = 0; k < 6; ++k) {
+            float rgb[3];
+            HueRgb(60.0f * k, rgb);
+            const D2D1_POINT_2F at = Around(cx, cy, rad + 12 * s, 60.0f * k);
+            Text(kLetter[k], mono_.Get(), D2D1::RectF(at.x - box * 0.5f, at.y - box * 0.5f, at.x + box * 0.5f, at.y + box * 0.5f),
+                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 D2D1::ColorF(rgb[0] * 0.5f + 0.5f, rgb[1] * 0.5f + 0.5f, rgb[2] * 0.5f + 0.5f, 1.0f));
         }
         const float tick = ring * 0.5f + 4.0f * s;
         Pen(D2D1::ColorF(1, 1, 1, 1));
-        Line(Around(cx, cy, rad - tick, float(hue)), Around(cx, cy, rad + tick, float(hue)), 2.0f * s);
+        Line(Around(cx, cy, rad - tick, float(v.hue)), Around(cx, cy, rad + tick, float(v.hue)), (ringHot ? 3.0f : 2.0f) * s);
+        // The saturation circle, always there (a press on it takes it); dashed where 0 is while it is elsewhere. Lit
+        // while it is under the pointer or dragged.
+        if (v.sat != 0) {
+            Pen(D2D1::ColorF(1, 1, 1, 0.5f));
+            Ring(D2D1::Ellipse(c, zero, zero), 1.0f * s, dash_.Get());
+        }
+        Pen(D2D1::ColorF(1, 1, 1, satHot ? 1.0f : 0.85f));
+        Ring(D2D1::Ellipse(c, level, level), (satHot ? 2.6f : 1.4f) * s);
+        // Each channel's amount, from the centre: toward its own colour when it is added, toward the opposite one when
+        // it is taken away, the whole way to the ring at 100 (where the handle falls square on that spoke).
+        for (int k = 0; k < 3; ++k) {
+            if (amount[k] == 0) continue;
+            const D2D1_POINT_2F e = Around(cx, cy, rad * float(std::clamp(amount[k], -100, 100)) / 100.0f, 120.0f * k);
+            Pen(kChannel[k]);
+            Line(c, e, 3.0f * s);
+            Disc(e, 3.0f * s, 3.0f * s);
+        }
         Pen(D2D1::ColorF(0.6f, 0.6f, 0.6f, 1.0f));
-        Disc(c, 3.0f * s, 3.0f * s);
-        Pen(D2D1::ColorF(1, 1, 1, 0.8f));
-        Line(c, D2D1::Point2F(hx, hy), 1.2f * s);
-        Handle(hx, hy);
-        Text(text, mono_.Get(), D2D1::RectF(float(square.left) + 4 * s, float(square.bottom) - 18 * s, float(square.right), float(square.bottom)),
-             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, D2D1::ColorF(1, 1, 1, 1));
+        Disc(c, 2.5f * s, 2.5f * s);
+        Handle(v.hx, v.hy);
+        const D2D1_COLOR_F white(1, 1, 1, 1);
+        Text(hueText, mono_.Get(), D2D1::RectF(l + 4 * s, t, r, t + 18 * s), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+        Text(satText, mono_.Get(), D2D1::RectF(l, t, r - 4 * s, t + 18 * s), DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+        Text(rgbText, mono_.Get(), D2D1::RectF(l + 4 * s, b - 18 * s, r, b), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, white);
     });
 }
 

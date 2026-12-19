@@ -63,7 +63,7 @@ struct ShotOptions {
                                            // earlier --roi-adjust / --roi-curve: of that region)
     std::wstring tool;                     // --tool b|h|j|u|c|l|k|n: that panel open (and the icon bar) in the shot
     std::wstring curveMask;                // --curve-mask r|g|b|rg|..: the channels the curve panel's R G B buttons pick
-    std::wstring panelHover;               // --panel-hover r|g|b|reset: the cursor on that button of the panel's foot
+    std::wstring panelHover;               // --panel-hover r|g|b|reset: the cursor on that button of the panel's foot; hue|sat: on J's ring, its circle
     std::wstring toolHover;                // --tool-hover b|h|j|u|c|l|k|n: the cursor on that icon (its label shows)
     int profile[2] = {-1, 0};              // --profile C[,H]: with --tool l / k, the line through shown row (column) C, H either side
     int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
@@ -337,14 +337,15 @@ private:
     // Adjustments: kept per file for this session, drawn by the image shader and baked in when the file is saved.
     // Each tool is a panel (the icon bar on the right, its key, or Alt+Space > Adjust opens and closes it; another
     // takes its place): Tone (B) brightness / contrast, Exposure (X) exposure / gamma and Light (H) highlights /
-    // shadows on a square, Rgb (J) the R G B balance on a hexagon, Hue (U) hue / saturation on a circle, Curve (C) the curves. A press in the panel
-    // and its drag set the values where the cursor is (one undo step); elsewhere the mouse does what it always does.
+    // shadows on a square, Color (J, U) the R G B balance, hue and saturation in one circle, Curve (C) the curves. A press
+    // in the panel and its drag set the values where the cursor is (one undo step); elsewhere the mouse does what it
+    // always does.
     // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
     // ProfileH (L) and ProfileV (K) the profile along the shown row (column) a press puts the line on, its band
     // widened by dragging across; Stats (N) the statistics and histogram of the selection, else of the image.
     // Tag (D), last in that section, the point tags of the file (XMP): a click on the image puts one there.
-    enum class Tool { None, Tone, Exposure, Light, Rgb, Hue, Curve, ProfileH, ProfileV, Stats, Tag };
-    static constexpr int kToolCount = 6;      // Tone .. Curve: the adjust tools (Adjust menu)
+    enum class Tool { None, Tone, Exposure, Light, Color, Curve, ProfileH, ProfileV, Stats, Tag };
+    static constexpr int kToolCount = 5;      // Tone .. Curve: the adjust tools (Adjust menu)
     static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu, its first items)
     static constexpr int kIconCount = kToolCount + kMeasureCount + 1;  // icon i is Tool(i + 1); the last Tag
     // Then the bar's buttons, which open no panel: rotate (a click clockwise, the right button counter-clockwise),
@@ -386,19 +387,28 @@ private:
     D2D1_RECT_F ToolIconRect(int i) const;
     int ToolIconAt(int x, int y) const;   // the icon under (x, y): 0..kBarCount-1 (kIconCount.. the buttons), -1 none
     D2D1_RECT_F ToolPanelRect() const;    // the open tool's panel, just left of its icon's part: its title, then the control
-    RECT ToolControlRect() const;         // the control's square (the hexagon and the circle fill it)
+    RECT ToolControlRect() const;         // the control's square (the colour circle fills it)
     bool InToolPanel(int x, int y) const;
     void SetTool(Tool t);                 // t open: closes it; another: in its place
-    bool ToolUsable(Tool t, bool toast);  // J and U need RGB, C a channel that is not alpha (toast: say why not)
+    bool ToolUsable(Tool t, bool toast);  // J needs RGB, C a channel that is not alpha (toast: say why not)
     // A press in the panel (true: the panel took it). shift: held with it (the axis lock), as the mouse message says.
     bool ToolPress(int x, int y, bool right, bool shift);
     void ToolMove(int x, int y, bool shift);
     void ToolRelease(bool cancel);        // end of a drag: one undo step (cancel: Esc, as it was)
     bool BeginToolEdit();                 // the target of a press (TargetRegion) and its values before it
     // The open tool's values for the control point (px, py) (client px). lock (Shift held): only along the axis
-    // nearest the way the point went from where the press found the handle (B, H: across or up; J: one of the
-    // three spokes; U: round the circle, or out along the radius).
+    // nearest the way the point went from where the press found the handle (B, X, H: across or up; J's R G B point:
+    // one of the three spokes). J: what the press took (colorPart_): the R G B point, the hue as the pointer goes
+    // round the ring since the press, or the saturation as it goes in or out since the press.
     void SetToolValue(double px, double py, bool lock);
+    // The colour circle (J): R G B are a point in it, as on a colour wheel (a channel +100 at its own colour on the
+    // ring, -100 at the opposite one, the three adding up to 0), the hue the ring turned, the saturation the size of
+    // the circle inside it (SaturationRadius). A press on the handle takes the point where it is; on the ring, the
+    // hue; on the saturation circle, the saturation (the nearer of the two when both are in reach); anywhere else the
+    // point comes to the cursor. A right-click puts back to 0 what a press there would take.
+    enum class ColorPart { None, Rgb, Hue, Saturation };
+    ColorPart ColorPartAt(int x, int y) const;
+    static void ClearColorPart(ColorPart part, Adjust& a);
     bool ToolHandle(double& hx, double& hy) const;  // where the values shown put the handle (client px)
     bool HandlePoint(const Adjust& a, double& hx, double& hy) const;  // ... where values a put it
     // The region a press adjusts while there is a selection: the adjusted region under the selection's centre,
@@ -882,6 +892,10 @@ private:
     bool toolDrag_ = false;         // the left button holds the panel's control
     int toolHot_ = -1;              // the icon under the cursor, -1 none
     double grabX_ = 0, grabY_ = 0;  // the handle's offset from the cursor when the press took it (client px)
+    ColorPart colorPart_ = ColorPart::None;  // J: what the press took
+    ColorPart colorHot_ = ColorPart::None;   // ... and what one would take under the pointer
+    double colorAngle_ = 0, colorTurn_ = 0;  // J's hue: the pointer's last angle round the centre, the turn since the press (deg)
+    double colorRadius_ = 0;                 // J's saturation: the pointer's distance from the centre at the press (client px)
     int adjustIndex_ = -1;          // region entry a press adjusts; -1: the whole image
     int curveDrag_ = -1;            // point being dragged, -1 none
     // Point tags (Tool::Tag): of the file on screen (FileXmp::tags), numbered from 1 in the order they were made.

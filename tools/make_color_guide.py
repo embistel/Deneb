@@ -27,7 +27,7 @@ FACE = (330, 300, 700, 640)  # the selection of the region step: the face (image
 
 
 def rgb(x, y):
-    """R, G, B of a point of the J hexagon (circumradius 1, y up), as the panel sets them."""
+    """R, G, B of a point of J's colour circle (radius 1, y up), as the panel sets them."""
     s = 0.8660254037844386
     return f"{round(100 * y)},{round(100 * (s * x - 0.5 * y))},{round(100 * (-s * x - 0.5 * y))}"
 
@@ -40,7 +40,7 @@ STEPS = {
     "guide-b": ("tertre.jpg", ["--tool", "b", "--adjust", "18,14"], 0.5),
     "guide-h": ("sugarloaf.jpg", ["--tool", "h", "--light", "-30,45"], 0.5),
     "guide-j": ("bourtzi.jpg", ["--tool", "j", "--rgb", rgb(0.12, 0.2)], 0.5),
-    "guide-u": ("bourtzi.jpg", ["--tool", "u", "--hue", "0,30"], 0.5),
+    "guide-u": ("bourtzi.jpg", ["--tool", "j", "--panel-hover", "sat", "--hue", "0,30"], 0.5),  # J's inner circle, lit
     "guide-c": ("sugarloaf.jpg", ["--tool", "c", "--curve", S_CURVE], 0.5),
     "guide-t": ("sugarloaf-cast.jpg", ["--tool", "none", "--auto-color"], 0.4),  # the "Auto colour" note, top centre, all after
     "guide-t-curves": ("sugarloaf-cast.jpg", ["--auto-color", "--tool", "c"], 0),

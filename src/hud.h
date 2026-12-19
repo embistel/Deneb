@@ -15,8 +15,11 @@
 
 namespace deneb {
 
-// The radius of the hexagon (J) and of the hue ring (U) in a control square: room around them for their letters.
+// The radius of the colour circle's hue ring (J) in a control square: room around it for its letters.
 inline float WheelRadius(const RECT& square, float scale) { return float(square.right - square.left) * 0.5f - 18.0f * scale; }
+// The radius of the saturation circle inside it: a tenth of the ring's at -100 (gray), half at 0, nine tenths at +100, so
+// it never meets the ring nor closes on the centre (each is a place a press takes something else).
+inline float SaturationRadius(float wheel, int sat) { return wheel * (0.5f + 0.4f * float(sat < -100 ? -100 : sat > 100 ? 100 : sat) / 100.0f); }
 
 // The channel the view shows, as the status bar's first item (Hud::StatusBar): none (a gray image in colour), the
 // colour view, one channel alone, a camera RAW's mosaic as its sites (CFA).
@@ -87,9 +90,9 @@ public:
     // The adjust UI (the icon bar, the panels, the regions) has no backdrop: white lines and text straight on the
     // image, each with a faint dark glow round it (Glowing below).
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
-    // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J, U). Icons 0..5 are the
-    // adjust tools (B X H J U C), 6..8 the measure tools (L K N), 9 the point tags (D).
-    static constexpr int kIcons = 13;
+    // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J). Icons 0..4 are the
+    // adjust tools (B X H J C), 5..7 the measure tools (L K N), 8 the point tags (D), 9..11 the turn buttons.
+    static constexpr int kIcons = 12;
     struct ToolBarView {
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
@@ -120,12 +123,18 @@ public:
         float listTop = 0, rowH = 0, hintTop = 0;
     };
     void TagList(const TagListView& v);
-    // J: the hexagon in the square (radius WheelRadius), R at the top, then Y G C B M clockwise, its values under it;
-    // the handle at (hx, hy).
-    void RgbHexagon(const RECT& square, int r, int g, int b, float hx, float hy);
-    // U: the hue ring (red at the top, the hues clockwise as on the hexagon), the circle of saturation 0 half way
-    // out, the handle at (hx, hy) and the values.
-    void HueCircle(const RECT& square, int hue, int sat, float hx, float hy);
+    // J: R G B, hue and saturation in one circle (radius WheelRadius). The ring of the hues, red at the top, then Y G C B M
+    // clockwise (their letters outside it), the hue's mark across it; the saturation circle (SaturationRadius, and
+    // dashed where 0 is while it is not 0); each channel's amount as a line from the centre in its colour (+100 the
+    // whole way to its own colour on the ring, -100 to the opposite one); the handle at (hx, hy); the values in the
+    // corners. hot: the part under the pointer or dragged, drawn lit (ColorPart: 1 the R G B point, 2 the ring, 3
+    // the saturation circle, 0 none).
+    struct ColorWheelView {
+        int r = 0, g = 0, b = 0, hue = 0, sat = 0;
+        float hx = 0, hy = 0;
+        int hot = 0;
+    };
+    void ColorWheel(const RECT& square, const ColorWheelView& v);
     // Everything drawn after this at alpha x dim (1: as it is).
     void SetDim(float dim) { dim_ = dim; }
     // An adjusted region: thin outline and a tag with its values. current: the one being adjusted.
@@ -159,7 +168,7 @@ public:
     // The foot of an adjust tool's panel, tabs hanging from its square's frame: at the left the reset tab (every
     // value of the tool back to 0; white, as the frame), and for the curves the R G B tabs joined in a row after it
     // (their sides the frame's white line; on: picked, filled with its colour). framed false: the square has no
-    // frame (the RGB hexagon, the hue circle), so the reset tab is not joined to one.
+    // frame (the colour circle), so the reset tab is not joined to one.
     struct PanelFootView {
         D2D1_RECT_F reset{};
         bool resetHot = false, resetActive = false;  // active: there is something to reset

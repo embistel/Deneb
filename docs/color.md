@@ -15,8 +15,8 @@ They are written into an image only when you save or copy it. Every key is liste
 
 ![The icons at the right edge, the pointer on the brightness / contrast icon](images/guide-bar.webp)
 
-The six icons at the lower right of the window are the colour panels: brightness / contrast (`B`), exposure /
-gamma (`X`), highlights / shadows (`H`), RGB balance (`J`), hue / saturation (`U`) and curves (`C`). Point at an icon to see its name and key.
+The five icons at the lower right of the window are the colour panels: brightness / contrast (`B`), exposure /
+gamma (`X`), highlights / shadows (`H`), R G B, hue and saturation (`J`) and curves (`C`). Point at an icon to see its name and key.
 At the top right are the measure tools and the point tags, and under them three buttons that turn the image: rotate
 (a click clockwise, a right-click counter-clockwise), flip horizontally and flip vertically, their icons turned and
 flipped as the image is.
@@ -27,8 +27,8 @@ flipped as the image is.
   the handle to the pointer.
 - **One thing at a time**: hold Shift while dragging (each panel below says what it keeps). Pressing or letting go
   of Shift during the drag switches at once.
-- **Reset** it with a right-click inside it, which puts that panel back to 0 (in `C` a right-click removes the
-  point under the pointer instead).
+- **Reset** it with a right-click inside it, which puts that panel back to 0 (in `J` only what a press there would
+  take; in `C` a right-click removes the point under the pointer instead).
 - **Close** it with the same key, the same icon or `Esc`. Pressing another panel's key opens that panel instead.
 
 Each panel keeps its own values. Config > View adjust tools hides the icon bar; the keys and the menu still open
@@ -68,32 +68,34 @@ and Shift keeps to a row or a column as in `B`.
 Here the glare on the sea is turned down (`Hi−30`), and the hill in the shade is opened up (`Sh+45`). That is the usual
 fix for a photo taken against the light.
 
-## 5. RGB balance (`J`)
+## 5. R G B, hue and saturation (`J`)
 
 ![A sunny harbour made warmer: R+20 G0 B−20](images/guide-j.webp)
 
-A hexagon with a colour at each corner: red, yellow, green, cyan, blue and magenta. Dragging towards a corner adds
-that colour, and dragging towards the opposite corner takes it away. Warmer is towards orange, between red and
-yellow. Cooler is towards blue. Red, green and blue each go from −100 to +100.
+One colour circle for all three. Round it runs a ring of the hues: red at the top, then yellow, green, cyan, blue and
+magenta clockwise. Inside the ring is a white circle. `U`, the key of the hue panel of earlier versions, opens it too.
+
+- **R G B**: click or drag inside the circle. Towards a colour of the ring adds that colour, and towards the
+  opposite side takes it away. Warmer is towards orange, between red and yellow. Cooler is towards blue. Red, green
+  and blue each go from −100 to +100: a channel is +100 on its own colour of the ring.
+- **Hue**: press on the ring and drag it round. Every hue turns as far as the pointer goes round, from −180° to 180°.
+  The mark across the ring shows the colour red becomes.
+- **Saturation**: press on the white circle inside the ring and drag it in or out. Larger is more vivid, smaller is
+  grayer, from −100 to +100. While it is away from 0, a dashed circle shows where 0 is.
+
+The ring and the circle light up when the pointer is over them, so you can see which one a press will take. A
+right-click on the ring puts the hue back to 0, on the circle the saturation, and anywhere else inside the red, green
+and blue.
 
 Here the harbour gets a warmer, late-afternoon light (`R+20 B−20`). With Shift, the handle keeps to one line through
-the centre (red–cyan, green–magenta or blue–yellow), so one channel gains what the other two lose. `J` works on
-colour images only.
+the centre (red–cyan, green–magenta or blue–yellow), so one channel gains what the other two lose.
 
-## 6. Hue and saturation (`U`)
+![The same harbour more vivid: the circle dragged out to saturation +30](images/guide-u.webp)
 
-![The same harbour more vivid: saturation +30](images/guide-u.webp)
+Here the circle is dragged out (`Sat+30`): the sea and the sky get deeper and the hue stays the same. `J` works on
+colour images only: on a gray image use `B`, `H` and `C`.
 
-A colour wheel. The handle's angle from the top turns every hue together, from −180° to 180°. Its distance from the
-centre is the saturation, from −100 to +100. On the dashed circle the colours are as they are, at the rim they are
-vivid, and at the centre they are gray.
-
-Here the handle is moved out towards the rim (`Sat+30`): the sea and the sky get deeper and the hue stays the same.
-With Shift, the handle either goes round the circle (only the hue changes) or out along the radius (only the
-saturation changes), whichever is nearer the pointer. Like `J`, `U` works on colour images only: on a gray image
-use `B`, `H` and `C`.
-
-## 7. Curves (`C`)
+## 6. Curves (`C`)
 
 ![An S-curve over the histogram: darker shadows, brighter highlights](images/guide-c.webp)
 
@@ -107,7 +109,7 @@ A gentle S, as here, darkens the shadows and brightens the highlights: the midto
 channel's curve, show that channel alone with `Ctrl+1`, `Ctrl+2` or `Ctrl+3`. ``Ctrl+` `` (or `Ctrl+0`) brings the colour
 view back.
 
-## 8. Auto colour (`T`), then fine-tune
+## 7. Auto colour (`T`), then fine-tune
 
 ![A photo with a blue cast, corrected by auto colour](images/guide-t.webp)
 
@@ -129,9 +131,9 @@ Open `C` after `T` to see what it did:
 - The thin red, green and blue curves are the colour correction.
 
 Drag any curve to refine the result. `T` replaces the curves it adjusts, and `Ctrl+Z` brings the old ones back. `B`,
-`H`, `J` and `U` still apply on top of the curves.
+`H` and `J` still apply on top of the curves.
 
-## 9. Only one part of the photo
+## 8. Only one part of the photo
 
 ![The face alone made warmer inside a selection](images/guide-roi.webp)
 
@@ -145,7 +147,7 @@ where two overlap, the one made later wins. To change a region later, select abo
 centre inside the region: the panels go on from that region's values, and the region takes the new selection's
 outline. `T` and the histogram under `C` use the selection too.
 
-## 10. Undo, start again, keep the result
+## 9. Undo, start again, keep the result
 
 - **Undo**: each press in a panel is one step. `Ctrl+Z` undoes it and `Ctrl+Y` redoes it. `Esc` while you are still
   dragging takes that drag back.

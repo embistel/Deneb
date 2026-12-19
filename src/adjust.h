@@ -17,9 +17,9 @@ struct Adjust {
     int contrast = 0;     // -100..100 (B: X axis)
     int highlights = 0;   // -100..100 (H: X axis)
     int shadows = 0;      // -100..100 (H: Y axis)
-    int red = 0, green = 0, blue = 0;  // -100..100 (J: the hexagon gives three that add up to 0)
-    int hue = 0;          // -180..180 degrees (U: the angle on the circle, clockwise from the top; +120: red -> green)
-    int saturation = 0;   // -100..100 (U: the radius, 0 half way out, -100 the centre, +100 the edge)
+    int red = 0, green = 0, blue = 0;  // -100..100 (J: a point in the colour circle gives three that add up to 0)
+    int hue = 0;          // -180..180 degrees (J: the ring turned, clockwise from the top; +120: red -> green)
+    int saturation = 0;   // -100..100 (J: the size of the circle in the ring, half its radius at 0)
     int exposure = 0;     // -100..100: ExposureEv, +-5 EV (X: the square's X axis)
     int gamma = 0;        // -100..100: GammaOf, 0.25..4, up brighter (X: Y axis)
     bool HasTone() const { return brightness != 0 || contrast != 0; }
@@ -147,8 +147,8 @@ bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount]);
 //   3. colour (when hasColor, RGB only):  (r, g, b) = M (r, g, b), row by row:  r' = (m00 * r + m01 * g) + m02 * b
 //      M = saturation * hue * R G B gains, made in double (MakeColorMatrix):
 //        gains (J):       1 + 0.30 * value / 100 a channel, divided by their Rec.709 luma (gray keeps its level)
-//        hue (U):         the luma-keeping hue rotation of SVG / CSS (feColorMatrix hueRotate) by the hue in degrees
-//        saturation (U):  luma + (c - luma) * (1 + S / 100)
+//        hue (J):         the luma-keeping hue rotation of SVG / CSS (feColorMatrix hueRotate) by the hue in degrees
+//        saturation (J):  luma + (c - luma) * (1 + S / 100)
 //   4. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5);  float:  c * nominal (AdjustMax, image.h)
 // Every step is rounded float32 with no fused multiply-add, so the CPU reference, the image shader and the compute
 // shader (all fed from AdjustConstants) give the same bits.
