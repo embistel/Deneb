@@ -303,7 +303,7 @@ void App::BrowseClose(bool open)
     Invalidate();
 }
 
-void App::BrowseStep(int dir, bool repeat, int rows)
+void App::BrowseStep(int dir, bool repeat, int rows, bool paced)
 {
     if (files_.empty() || currentPath_.empty()) return;
     if (!browse_.on) BrowseOpen();
@@ -312,7 +312,7 @@ void App::BrowseStep(int dir, bool repeat, int rows)
     int step = std::max(1, rows);
     if (!repeat) {
         browse_.pressedAt = NowMs();
-    } else {
+    } else if (!paced) {
         // Held: faster and faster, never more than a twentieth of the folder a step.
         const double t = NowMs() - browse_.pressedAt;
         const int speed = t < 700 ? 1 : t < 1600 ? 2 : t < 3000 ? 4 : 8;

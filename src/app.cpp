@@ -51,10 +51,15 @@ constexpr UINT WM_APP_XMP = WM_APP + 8;         // a file's XMP could not be wri
 constexpr UINT WM_APP_XMP_SIDECAR = WM_APP + 12;  // a sidecar newer than a file's XMP looked for (lParam = SidecarRead*)
 constexpr UINT WM_APP_DEVICE_LOST = WM_APP + 13;  // Present found the device lost (App::OnDeviceLost)
 constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings (App::TakeConfigChanges)
+// A game controller's report made up (checks without the device): wParam X, Y and Z, lParam Rx, Ry and Rz, as a 3D
+// mouse's counts (about +-350 full deflection), 16 bits each from the lowest; wParam's bit 48: of a joystick.
+constexpr UINT WM_APP_SPACE = WM_APP + 15;
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
 constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is under way, for its bar (App::DrawProgress)
+constexpr UINT_PTR TIMER_SPACE = 7;     // the 3D mouse's cap off its rest: the motion between its reports (App::SpaceStep)
+constexpr UINT_PTR TIMER_KEYZOOM = 8;   // a zoom key held: its smooth zoom (App::KeyZoomStep)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = kViewerWindowClass;  // (settings.h: deneb_config finds the open windows by it)
 const wchar_t* kSurfaceClassName = L"DenebSurface";
@@ -121,6 +126,8 @@ constexpr UINT IDM_RAM_BUDGET = 0x1A80;  // + 16 * i: Config > Memory budget > A
 constexpr UINT IDM_RELOAD_CONFIG = 0x1B10;    // Config > Reload config (Deneb.ini, deneb_keys.ini read again)
 constexpr UINT IDM_SETTINGS = 0x1B20;         // Config > Settings (deneb_config.exe)
 constexpr UINT IDM_COPY_FILE = 0x1B30;        // File > Copy file (to the clipboard, as Explorer's Ctrl+C)
+constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
+constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -278,13 +285,16 @@ const wchar_t* kHelp =
     L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
     L"Middle click                 100% / back to fit\n"
     L"Left drag / Space held       pan (Space: as the mouse moves)\n"
+    L"3D mouse, joystick           pan / zoom; with B X H J open: their handle; with U: hue, saturation;\n"
+    L"                             tilted / right stick across: next image; twisted / stick up: next frame\n"
+    L"                             (Config > 3D mouse, Joystick / gamepad; the axes: Config > Settings)\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
     L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
     L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it, Batch left out)\n"
     L"F / 0                        fit to window / reset zoom (as opened)\n"
     L"Shift+F                      window to the image as shown (Config: on Next / Previous too)\n"
     L"1 .. 8                       100% 200% 400% ... 12800%\n"
-    L"+ / -                        zoom in / out\n"
+    L"+ / -                        zoom in / out (held: smoothly, faster the longer)\n"
     L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
     L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
     L"Ctrl+` Ctrl+1..4             channel: colour (Ctrl+0 too) / R / G / B / A (one alone: gray),\n"
@@ -505,6 +515,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     Log("window created at %.1f ms", MsSinceProcessStart());
     loader_.SetNotifyWindow(hwnd_);
     clock_.Init(hwnd_, WM_APP_ANIM_TICK);  // no timer or thread until an animation plays
+    // Game controllers, when there are any: their reports come as WM_INPUT while the window is in front.
+    RegisterControllers();
     BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
 
@@ -5828,6 +5840,7 @@ bool App::ToolUsable(Tool t, bool toast)
 void App::SetTool(Tool t)
 {
     if (toolDrag_) ToolRelease(false);
+    EndSpaceEdit();
     if (t == tool_) t = Tool::None;
     if (t != Tool::None && !ToolUsable(t, true)) return;
     if (measureDrag_) MeasureRelease();
@@ -5892,7 +5905,7 @@ Adjust App::ShownAdjust() const
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa) return {};
     const AdjustSet& set = fa->set;
-    const int i = toolDrag_ ? adjustIndex_ : PeekRegion(set);
+    const int i = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(set);
     return i >= 0 && size_t(i) < set.rois.size() ? set.rois[size_t(i)].adj : set.base;
 }
 
@@ -5902,7 +5915,7 @@ const Curve* App::ShownCurves() const
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa) return kNone;
     const AdjustSet& set = fa->set;
-    const int i = toolDrag_ ? adjustIndex_ : PeekRegion(set);
+    const int i = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(set);
     return i >= 0 && size_t(i) < set.rois.size() ? set.rois[size_t(i)].curves : set.curves;
 }
 
@@ -8205,7 +8218,7 @@ void App::Render()
         hud_.SetLeftInset(browse_.on ? LayOutBrowse().box.right : 0.0f);  // the info panel right of the browse list
         // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
         if (tool_ != Tool::None && !IsMeasure(tool_) && ToolsShown() && adjustFile && image_) {
-            const int current = toolDrag_ ? adjustIndex_ : PeekRegion(adjustFile->set);
+            const int current = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(adjustFile->set);
             for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
                 int p[4];
                 if (!RoiPixelRect(adjustFile->set.rois[i], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, p)) continue;
@@ -8399,6 +8412,395 @@ void App::LogPan()
     panLog_ = {};
 }
 
+// ---------------------------------------------------------------------------------------------- game controllers
+namespace {
+constexpr double kSpaceDominant = 0.3;    // 3D mouse: an axis below this part of the strongest one is cross-talk: dropped
+constexpr double kSpacePanPx = 1600;      // px a second at full deflection (at 100% DPI)
+constexpr double kSpaceZoomLog2 = 2.0;    // doublings a second at full deflection
+constexpr double kSpaceHandleSec = 0.6;   // a panel's handle from its centre to the edge at full deflection
+constexpr double kSpaceHueDeg = 180;      // J: degrees of hue a second at full deflection
+// Browse and Frames step: the action's value (dead zone gone, squared, times the speed) a step takes, and below which
+// the axis is at rest again; the steps a second just past it and at full deflection (Browse, Frames). On a 3D mouse
+// the axis must be about the strongest too: a push sideways tilts the cap a little, and should not leave the image.
+constexpr double kSpaceStepOn = 0.05, kSpaceStepOff = 0.02;
+constexpr double kSpaceStepSlow = 2, kSpaceStepFast[2] = {20, 30};
+constexpr double kSpaceStepDominant = 0.75;
+constexpr WPARAM kSpaceKey = 0x10000;     // the controllers, as a key held down for the folder's list (no key has it)
+}  // namespace
+
+void App::RegisterControllers()
+{
+    controllerAxes_.clear();
+    EndSpace();
+    if (!shot_.out.empty() || !hwnd_) return;  // a shot never takes input
+    if (!controllers_.Register(hwnd_, settings_.input[kInput3dMouse].on, settings_.input[kInputJoystick].on))
+        Log("controllers: raw input not registered (%lu)", GetLastError());
+}
+
+void App::SetControllerOn(InputKind k, bool on)
+{
+    settings_.input[k].on = on;
+    Remember(InputKey(k, -1).c_str());
+    RegisterControllers();
+    Toast(std::wstring(k == kInput3dMouse ? L"3D mouse" : L"Joystick / gamepad") + (on ? L": on" : L": off"), 1500);
+}
+
+void App::OnControllerInput(const ControllerReport& r)
+{
+    if (!settings_.input[r.kind].on) return;
+    ControllerAxes& d = controllerAxes_[r.device];
+    d.kind = r.kind;
+    for (uint32_t i = 0; i < kInputAxes; ++i)
+        if (r.has & (1u << i)) d.axis[i] = r.axis[i];
+    UpdateControllerActions();
+    const bool moving = std::any_of(spaceAction_, spaceAction_ + kActCount, [](float v) { return v != 0; });
+    if (!moving) {
+        if (spaceMoving_ || spaceEdit_) EndSpace();  // (a gamepad goes on sending reports at rest)
+        return;
+    }
+    if (!spaceMoving_) {
+        spaceMoving_ = true;
+        spaceStepMs_ = NowMs();  // the first report starts the clock; the motion comes with the next one
+        // The reports come as fast as the device sends them; the timer goes on between them (a stick held still sends
+        // none), at the timer's own pace.
+        SetTimer(hwnd_, TIMER_SPACE, 10, nullptr);
+        if (LogEnabled())
+            Log("%s: moving (pan %+.2f %+.2f, zoom %+.2f, handle %+.2f %+.2f, hue %+.2f, saturation %+.2f, browse %+.2f, frames %+.2f)%s",
+                r.kind == kInput3dMouse ? "3D mouse" : "joystick", spaceAction_[kActPanX], spaceAction_[kActPanY], spaceAction_[kActZoom],
+                spaceAction_[kActHandleX], spaceAction_[kActHandleY], spaceAction_[kActHue], spaceAction_[kActSaturation],
+                spaceAction_[kActBrowse], spaceAction_[kActFrames],
+                SpacePanel() ? ", the panel's handle" : "");
+        return;
+    }
+    SpaceStep();
+}
+
+// Each axis past its kind's dead zone from 0 to 1 (a 3D mouse's far weaker axes dropped: pushing the cap sideways
+// always tilts it a little too, tilting it pushes it), squared (fine at a light touch, fast at full deflection),
+// reversed where its action has it so, times the kind's speed; the devices add up. Zoom is left out on an axis the
+// open panel moves something with (its handle; J's hue and saturation): a 3D mouse's push down is J's saturation.
+void App::UpdateControllerActions()
+{
+    std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
+    const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color;
+    for (const auto& [device, d] : controllerAxes_) {
+        const InputDevice& set = settings_.input[d.kind];
+        if (!set.on) continue;
+        const double dead = std::min(set.deadZone, 90u) / 100.0;
+        double a[kInputAxes];
+        double strongest = 0;
+        for (uint32_t i = 0; i < kInputAxes; ++i) {
+            const double m = std::fabs(d.axis[i]);
+            a[i] = m <= dead ? 0.0 : std::copysign((m - dead) / (1.0 - dead), d.axis[i]);
+            if (i < 6) strongest = std::max(strongest, std::fabs(a[i]));
+        }
+        if (d.kind == kInput3dMouse)
+            for (uint32_t i = 0; i < 6; ++i)
+                if (std::fabs(a[i]) < kSpaceDominant * strongest) a[i] = 0;
+        uint32_t taken = 0;  // the axes the open panel has (bit i: axis i + 1)
+        if (panel)
+            for (const uint32_t act : {kActPanX, kActPanY, kActHandleX, kActHandleY, kActHue, kActSaturation})
+                if ((act != kActHue && act != kActSaturation) || color) taken |= 1u << uint32_t(set.act[act].axis);
+        for (uint32_t act = 0; act < kActCount; ++act) {
+            const AxisBind& b = set.act[act];
+            if (b.axis == InputAxis::None || uint32_t(b.axis) > kInputAxes) continue;
+            if (act == kActZoom && (taken >> uint32_t(b.axis) & 1u)) continue;
+            const uint32_t i = uint32_t(b.axis) - 1;
+            const bool steps = act == kActBrowse || act == kActFrames;
+            if (steps && d.kind == kInput3dMouse && i < 6 && std::fabs(a[i]) < kSpaceStepDominant * strongest) continue;
+            const double v = (b.invert ? -1.0 : 1.0) * a[i];
+            spaceAction_[act] += float(v * std::fabs(v) * set.speed / 100.0);
+        }
+    }
+}
+
+bool App::SpacePanel() const
+{
+    if (!ToolsShown() || !image_) return false;
+    switch (tool_) {
+    case Tool::Tone: case Tool::Exposure: case Tool::Light: return true;
+    case Tool::Color: return image_->srcChannels >= 3;
+    default: return false;
+    }
+}
+
+bool App::BeginSpaceEdit()
+{
+    if (spaceEdit_) return true;
+    if (spaceRefused_ || !BeginToolEdit()) {
+        spaceRefused_ = true;
+        return false;
+    }
+    spaceEdit_ = true;
+    spaceEditKey_ = AdjustKey(ShownPath());
+    spaceHue_ = adjustStart_.hue;
+    spaceSat_ = adjustStart_.saturation;
+    if (!HandlePoint(adjustStart_, spaceHx_, spaceHy_)) {
+        const RECT sq = ToolControlRect();
+        spaceHx_ = (sq.left + sq.right) * 0.5;
+        spaceHy_ = (sq.top + sq.bottom) * 0.5;
+    }
+    return true;
+}
+
+void App::EndSpaceEdit()
+{
+    if (!spaceEdit_) return;
+    spaceEdit_ = false;
+    if (AdjustKey(ShownPath()) == spaceEditKey_) {
+        ToolRelease(false);
+        return;
+    }
+    // Another file came on screen under the cap: the step is recorded on the one it was made on.
+    const auto it = adjusts_.find(spaceEditKey_);
+    if (it == adjusts_.end() || it->second.set == adjustBefore_) return;
+    it->second.history.Record(adjustBefore_, it->second.set);
+    NoteColourEdit(adjustBefore_, it->second.set);
+}
+
+void App::EndSpace()
+{
+    if (spaceMoving_ && LogEnabled())
+        Log("controllers: at rest, zoom %.4f, the window's centre on (%.1f, %.1f)", view_.zoom, (clientW_ * 0.5 - view_.originX) / view_.zoom,
+            (clientH_ * 0.5 - view_.originY) / view_.zoom);
+    spaceMoving_ = false;
+    spaceRefused_ = false;
+    std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
+    if (hwnd_) KillTimer(hwnd_, TIMER_SPACE);
+    EndSpaceEdit();
+    EndSpaceSteps();
+}
+
+// Browse and Frames, as a key held down: a step as soon as the axis is pushed past kSpaceStepOn, then on at a rate
+// from kSpaceStepSlow just past it to kSpaceStepFast at full deflection, until it is back under kSpaceStepOff. Not
+// while a colour panel is open (its handle, or the hue, has the axes).
+void App::SpaceSteps(double dt)
+{
+    const bool off = SpacePanel();
+    for (int k = 0; k < 2; ++k) {
+        SpaceStepper& s = spaceStep_[k];
+        const double v = off ? 0.0 : spaceAction_[k ? kActFrames : kActBrowse], m = std::fabs(v);
+        const int dir = m >= kSpaceStepOn || (s.dir && m > kSpaceStepOff) ? (v > 0 ? 1 : -1) : 0;
+        if (dir != s.dir) {  // pushed, let go, or the other way: a step at once
+            if (!dir && !k && spaceBrowsing_) {  // a browse run ends: its image opened, as a key let go
+                spaceBrowsing_ = false;
+                BrowseKeyUp(kSpaceKey);
+            }
+            s.dir = dir;
+            s.owed = dir ? 1.0 : 0.0;
+            s.first = dir != 0;
+        }
+        if (!dir) continue;
+        const double t = std::clamp((m - kSpaceStepOn) / (1.0 - kSpaceStepOn), 0.0, 3.0);
+        s.owed = std::min(1.0, s.owed + dt * (kSpaceStepSlow + (kSpaceStepFast[k] - kSpaceStepSlow) * t));
+        if (s.owed < 1.0) continue;
+        bool done = true;
+        if (k) done = SpaceFrame(dir, s.first);
+        else SpaceBrowse(dir, s.first);
+        if (done) {
+            s.owed = 0;
+            s.first = false;
+        }
+    }
+}
+
+void App::SpaceBrowse(int dir, bool first)
+{
+    if (files_.empty()) return;
+    // As a key held down: what is cached shows on the way and nothing decodes until it pauses; the image is opened
+    // once the axis is back at rest (EndSpaceSteps: the key let go).
+    const WPARAM key = keyNow_;
+    keyNow_ = kSpaceKey;
+    BrowseStep(dir, !first, 1, true);
+    keyNow_ = key;
+    spaceBrowsing_ = browse_.on;
+}
+
+bool App::SpaceFrame(int dir, bool first)
+{
+    if (player_.Active()) {
+        if (original_) return true;
+        if (animStep_) return false;  // the last step's frame is still decoding
+        if (LogEnabled()) Log("controllers: frame %u, a step %+d", animIndex_ + 1, dir);
+        PageRowShow();
+        StepFrame(dir);
+        return true;
+    }
+    if (!MultiPage()) return true;
+    if (!first && (!shown_ || shown_->path != CurrentSource())) return false;  // the last page is still decoding
+    const int target = int(page_) + dir;
+    if (target < 0 || target >= int(pageCount_)) {
+        if (first) Toast(target < 0 ? L"First page" : L"Last page", 900);
+        return true;
+    }
+    PageRowShow();
+    SetPagePlay(false);
+    ShowPage(uint32_t(target));
+    return true;
+}
+
+void App::EndSpaceSteps()
+{
+    for (SpaceStepper& s : spaceStep_) s = {};
+    if (!spaceBrowsing_) return;
+    spaceBrowsing_ = false;
+    BrowseKeyUp(kSpaceKey);
+}
+
+double App::ZoomDetent(double cur, double next)
+{
+    constexpr double kDetentMs = 350;
+    const double now = NowMs();
+    if (cur == 1.0) return now - zoomDetentMs_ < kDetentMs ? 1.0 : next;
+    if ((cur < 1) != (next < 1) || next == 1.0) {
+        zoomDetentMs_ = now;
+        return 1.0;
+    }
+    return next;
+}
+
+// The OS repeats a held key some 30 times a second: a level a repeat would be 2^12 a second. Held past its first step
+// a zoom key zooms smoothly instead, from a doubling a second to three over the first 1.5 s (Fine zoom: a quarter of
+// that), the image's point at the anchor kept, until it is let go.
+void App::KeyZoomHold(int dir, bool fine)
+{
+    if (keyZoom_.vk == keyNow_ && keyZoom_.dir == dir) return;  // going: its repeats add nothing
+    keyZoom_.vk = keyNow_;
+    keyZoom_.dir = dir;
+    keyZoom_.fine = fine;
+    keyZoom_.startMs = keyZoom_.lastMs = NowMs();
+    keyZoom_.at = ZoomAnchor();
+    keyZoom_.setX = -1e300;  // the anchor's point taken at the first step
+    SetTimer(hwnd_, TIMER_KEYZOOM, 10, nullptr);
+    Log("zoom key held: zooming %s smoothly from %.4f", dir > 0 ? "in" : "out", view_.zoom);
+}
+
+void App::KeyZoomStep()
+{
+    if (!keyZoom_.vk) return;
+    const double now = NowMs(), dt = std::clamp((now - keyZoom_.lastMs) / 1000.0, 0.0, 0.05);
+    keyZoom_.lastMs = now;
+    if (!image_ || dt <= 0 || panning_ || selecting_ || toolDrag_) return;
+    const double held = (now - keyZoom_.startMs) / 1000.0;
+    const double rate = (keyZoom_.fine ? 0.25 : 1.0) * (1.0 + 2.0 * std::min(1.0, held / 1.5));  // doublings a second
+    const double ax = keyZoom_.at.x, ay = keyZoom_.at.y;
+    if (view_.originX != keyZoom_.setX || view_.originY != keyZoom_.setY || view_.zoom != keyZoom_.setZoom) {
+        keyZoom_.zoom = view_.zoom;
+        keyZoom_.ix = (ax - view_.originX) / view_.zoom;
+        keyZoom_.iy = (ay - view_.originY) / view_.zoom;
+    }
+    const double z = ZoomDetent(keyZoom_.zoom, std::clamp(keyZoom_.zoom * std::exp2(keyZoom_.dir * rate * dt), kMinZoom, kMaxZoom));
+    view_.zoom = z;
+    view_.originX = ax - keyZoom_.ix * z;
+    view_.originY = ay - keyZoom_.iy * z;
+    autoFit_ = false;
+    ClampView();
+    const double ix = (ax - view_.originX) / view_.zoom, iy = (ay - view_.originY) / view_.zoom;
+    if (std::fabs(ix - keyZoom_.ix) * view_.zoom > 1) keyZoom_.ix = ix;
+    if (std::fabs(iy - keyZoom_.iy) * view_.zoom > 1) keyZoom_.iy = iy;
+    keyZoom_.zoom = view_.zoom;
+    keyZoom_.setX = view_.originX;
+    keyZoom_.setY = view_.originY;
+    keyZoom_.setZoom = view_.zoom;
+    Invalidate();
+}
+
+void App::EndKeyZoom()
+{
+    if (!keyZoom_.vk) return;
+    keyZoom_.vk = 0;
+    if (hwnd_) KillTimer(hwnd_, TIMER_KEYZOOM);
+    Log("zoom key let go: zoom %.4f", view_.zoom);
+}
+
+void App::SpaceStep()
+{
+    if (!spaceMoving_) return;
+    const double now = NowMs();
+    const double dt = std::clamp((now - spaceStepMs_) / 1000.0, 0.0, 0.05);  // a stall (a slow frame) is not a jump
+    spaceStepMs_ = now;
+    // Nothing under a drag of the mouse (it has the view or the panel), nor during a save (as the wheel).
+    if (save_ || dt <= 0 || panning_ || selecting_ || toolDrag_ || measureDrag_ || barDrag_ >= 0 || tagDrag_ >= 0) return;
+    SpaceSteps(dt);
+    if (!image_) return;
+    const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], z = spaceAction_[kActZoom];
+    const double hue = spaceAction_[kActHue], sat = spaceAction_[kActSaturation];
+    const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color;
+    // The handle: the pan axes and the handle axes added up (a 3D mouse's push and its tilt, each of which brings a
+    // little of the other along, both move it the same way).
+    const double hx = x + spaceAction_[kActHandleX], hy = y + spaceAction_[kActHandleY];
+    const bool turning = color && (hue != 0 || sat != 0);
+    const bool editing = panel && (hx != 0 || hy != 0 || turning);
+    if (!editing) EndSpaceEdit();
+    if (editing && BeginSpaceEdit()) {
+        if (hx != 0 || hy != 0) {
+            // The handle as a drag moves it, kept in its control: the square (B X H), the colour circle (J).
+            const RECT sq = ToolControlRect();
+            const double half = (sq.right - sq.left) * 0.5, cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
+            const double speed = half / kSpaceHandleSec;
+            spaceHx_ += hx * speed * dt;
+            spaceHy_ += hy * speed * dt;
+            if (color) {
+                const double reach = WheelRadius(sq, DpiScale()), d = std::hypot(spaceHx_ - cx, spaceHy_ - cy);
+                if (d > reach) {
+                    spaceHx_ = cx + (spaceHx_ - cx) * reach / d;
+                    spaceHy_ = cy + (spaceHy_ - cy) * reach / d;
+                }
+            } else {
+                spaceHx_ = std::clamp(spaceHx_, cx - half, cx + half);
+                spaceHy_ = std::clamp(spaceHy_, cy - half, cy + half);
+            }
+            SetToolValue(spaceHx_, spaceHy_, false);  // R G B (J), the others as the edit began
+        }
+        if (color) {
+            // J: Hue turns the ring (positive clockwise, as the hue's angle goes; a 3D mouse's twist), Saturation
+            // widens the circle in it (a 3D mouse pushed down) or narrows it. Both as far as this edit has taken them,
+            // over whatever the handle set.
+            spaceHue_ += hue * kSpaceHueDeg * dt;
+            if (spaceHue_ > 180) spaceHue_ -= 360;
+            if (spaceHue_ < -180) spaceHue_ += 360;
+            spaceSat_ = std::clamp(spaceSat_ + sat * 100.0 / kSpaceHandleSec * dt, -100.0, 100.0);
+            if (FileAdjust* fa = AdjustOf(ShownPath())) {
+                Adjust* a = adjustIndex_ < 0 ? &fa->set.base
+                            : size_t(adjustIndex_) < fa->set.rois.size() ? &fa->set.rois[size_t(adjustIndex_)].adj : nullptr;
+                if (a) {
+                    a->hue = std::clamp(int(std::lround(spaceHue_)), -180, 180);
+                    a->saturation = int(std::lround(spaceSat_));
+                    Invalidate();
+                }
+            }
+        }
+    }
+    const double pan = panel ? 0.0 : 1.0;
+    if (z == 0 && (pan == 0 || (x == 0 && y == 0))) return;
+    // The view: its exact place taken anew when something else moved it since the last step.
+    const double mx = clientW_ * 0.5, my = clientH_ * 0.5;
+    if (view_.originX != spaceSetX_ || view_.originY != spaceSetY_ || view_.zoom != spaceSetZoom_) {
+        spaceZoom_ = view_.zoom;
+        spaceIx_ = (mx - view_.originX) / view_.zoom;
+        spaceIy_ = (my - view_.originY) / view_.zoom;
+    }
+    const double zoom = ZoomDetent(spaceZoom_, std::clamp(spaceZoom_ * std::exp2(z * kSpaceZoomLog2 * dt), kMinZoom, kMaxZoom));
+    const double px = kSpacePanPx * DpiScale() * dt * pan;
+    spaceIx_ += x * px / zoom;
+    spaceIy_ += y * px / zoom;
+    view_.zoom = zoom;
+    view_.originX = mx - spaceIx_ * zoom;
+    view_.originY = my - spaceIy_ * zoom;
+    autoFit_ = false;
+    ClampView();
+    // What ClampView did beyond its rounding (an edge reached, a small image centred) the place follows, so pushing
+    // on past an edge does not store up a way back.
+    const double ix = (mx - view_.originX) / view_.zoom, iy = (my - view_.originY) / view_.zoom;
+    if (std::fabs(ix - spaceIx_) * view_.zoom > 1) spaceIx_ = ix;
+    if (std::fabs(iy - spaceIy_) * view_.zoom > 1) spaceIy_ = iy;
+    spaceZoom_ = view_.zoom;
+    spaceSetX_ = view_.originX;
+    spaceSetY_ = view_.originY;
+    spaceSetZoom_ = view_.zoom;
+    Invalidate();
+}
+
 // The wheel is two keys, WheelUp and WheelDown, with the modifiers held, bound in deneb_keys.ini as any key is
 // (Zoom in, Fine zoom in, Previous image ... by default). The zooms get the delta as it comes, at the cursor; every
 // other command runs once a notch (120 of delta), so a touchpad's two-finger scroll steps through images as a wheel
@@ -8450,11 +8852,14 @@ void App::DoCommand(uint32_t id)
     case IDC_LAST: Navigate(int(files_.size()) - 1); break;
     case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
     case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
-    case IDC_ZOOM_IN: ZoomStep(+1, a.x, a.y); break;
-    case IDC_ZOOM_OUT: ZoomStep(-1, a.x, a.y); break;
-    // Fine zoom given a key: a Ctrl+wheel notch's.
-    case IDC_FINE_ZOOM_IN: WheelZoom(WHEEL_DELTA, true, a); break;
-    case IDC_FINE_ZOOM_OUT: WheelZoom(-WHEEL_DELTA, true, a); break;
+    // A zoom key: a step (Fine zoom: a Ctrl+wheel notch's); held, a smooth zoom (KeyZoomHold).
+    case IDC_ZOOM_IN: case IDC_ZOOM_OUT: case IDC_FINE_ZOOM_IN: case IDC_FINE_ZOOM_OUT: {
+        const bool in = id == IDC_ZOOM_IN || id == IDC_FINE_ZOOM_IN, fine = id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT;
+        if (keyRepeat_ && keyNow_) KeyZoomHold(in ? 1 : -1, fine);
+        else if (fine) WheelZoom(in ? WHEEL_DELTA : -WHEEL_DELTA, true, a);
+        else ZoomStep(in ? 1 : -1, a.x, a.y);
+        break;
+    }
     case IDC_PAN: StartKeyPan(); break;
     case IDC_POPUP_MENU: {  // at the pointer when it is over the window, else in the middle
         if (keyRepeat_) break;
@@ -9165,6 +9570,8 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
     cmds.push_back({IDM_REMEMBER_POS, L"Config", L"Remember window posi&tion", L""});
     cmds.push_back({IDM_RESIZE_ON_NEXT, L"Config", L"Resize window to image on &Next / Previous", L""});
+    cmds.push_back({IDM_INPUT_3D, L"Config", L"&3D mouse", L""});
+    cmds.push_back({IDM_INPUT_JOY, L"Config", L"&Joystick / gamepad", L""});
     cmds.push_back({IDM_SETTINGS, L"Config", L"&Settings ...", L""});
     cmds.push_back({IDM_RELOAD_CONFIG, L"Config", L"Rel&oad config", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
@@ -9260,6 +9667,8 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_REMEMBER_POS);
     item(configMenu_, IDM_RESIZE_ON_NEXT);
+    item(configMenu_, IDM_INPUT_3D);
+    item(configMenu_, IDM_INPUT_JOY);
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_CHOOSE_EDITOR);
     item(configMenu_, IDM_TOOL_BAR);
@@ -9417,6 +9826,8 @@ void App::SyncWindowMenu()
     CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_REMEMBER_POS, MF_BYCOMMAND | (settings_.rememberPosition ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(configMenu_, IDM_RESIZE_ON_NEXT, MF_BYCOMMAND | (settings_.resizeOnNext ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_INPUT_3D, MF_BYCOMMAND | (settings_.input[kInput3dMouse].on ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(configMenu_, IDM_INPUT_JOY, MF_BYCOMMAND | (settings_.input[kInputJoystick].on ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(viewMenu_, IDM_REDEVELOP, MF_BYCOMMAND | (ShowsEmbeddedRaw() ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(configMenu_, IDM_COLOR_MANAGEMENT, MF_BYCOMMAND | (settings_.colorManagement ? MF_CHECKED : MF_UNCHECKED));
@@ -9530,6 +9941,8 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_FIT_WINDOW) FitWindowToImage();
     else if (id == IDM_REMEMBER_POS) SetRememberPosition(!settings_.rememberPosition);
     else if (id == IDM_RESIZE_ON_NEXT) SetResizeOnNext(!settings_.resizeOnNext);
+    else if (id == IDM_INPUT_3D) SetControllerOn(kInput3dMouse, !settings_.input[kInput3dMouse].on);
+    else if (id == IDM_INPUT_JOY) SetControllerOn(kInputJoystick, !settings_.input[kInputJoystick].on);
     else if (id == IDM_ACTUAL) { const POINT a = ZoomAnchor(); ZoomAt(1.0, a.x, a.y); }
     else if (id == IDM_FULLSCREEN) ToggleFullscreen();
     else if (id == IDM_ROTATE_CW) Orient(6);  // EXIF orientations: a quarter clockwise, counter-clockwise, mirrored
@@ -9610,6 +10023,7 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     if (changed(L"status-panel")) showStatus_ = s.statusPanel;
     if (changed(L"background")) background_ = s.background;
     if (changed(L"wheel-zoom")) wheelStep_ = s.wheelStep;
+    if (!std::equal(s.input, s.input + kInputKinds, was.input)) RegisterControllers();  // on / off, the axes: from rest
     if (s.browseSort != uint32_t(browse_.sort) && changed(L"browse-sort")) {  // put in another order (another window's browse list): the folder too
         SortFiles(int(std::min(s.browseSort, 2u)));
         if (browse_.on) browse_.pos = browse_.view = index_;
@@ -9723,7 +10137,42 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return r;
     }
     if (SaveBlocks(msg, wp, lp)) return msg == WM_XBUTTONDOWN ? TRUE : 0;
+    if (spaceEdit_) {  // the 3D mouse moving a panel's handle: anything else the user does ends that step first
+        switch (msg) {
+        case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        case WM_XBUTTONDOWN: case WM_MOUSEWHEEL: case WM_COMMAND: case WM_SYSCOMMAND: case WM_INITMENU: case WM_DROPFILES:
+            EndSpaceEdit();
+            break;
+        }
+    }
     switch (msg) {
+    case WM_INPUT: {  // a game controller's report (the only raw input registered)
+        ControllerReport r;
+        if (controllers_.Parse(reinterpret_cast<HRAWINPUT>(lp), r)) OnControllerInput(r);
+        break;  // DefWindowProc frees the input
+    }
+    case WM_INPUT_DEVICE_CHANGE:
+        if (wp == GIDC_REMOVAL) {  // pulled out (perhaps held off its rest): it moves nothing any more
+            const HANDLE device = reinterpret_cast<HANDLE>(lp);
+            controllers_.Forget(device);
+            if (controllerAxes_.erase(device)) {  // the actions again from the devices left
+                UpdateControllerActions();
+                if (std::all_of(spaceAction_, spaceAction_ + kActCount, [](float v) { return v == 0; })) EndSpace();
+            }
+        }
+        return 0;
+    case WM_APP_SPACE: {
+        ControllerReport r;
+        r.kind = (uint64_t(wp) >> 48) & 1 ? kInputJoystick : kInput3dMouse;
+        r.device = reinterpret_cast<HANDLE>(uintptr_t(0xDE7E0) + r.kind);  // no real device has it
+        for (int i = 0; i < 3; ++i) {
+            r.axis[i] = std::clamp(int16_t(uint16_t(uint64_t(wp) >> (16 * i))) / Controllers::kFullScale, -1.0f, 1.0f);
+            r.axis[3 + i] = std::clamp(int16_t(uint16_t(uint64_t(lp) >> (16 * i))) / Controllers::kFullScale, -1.0f, 1.0f);
+        }
+        r.has = 0x3F;
+        OnControllerInput(r);
+        return 0;
+    }
     case WM_PAINT:
         if (!swapReady_) {
             GdiPaint();
@@ -9956,6 +10405,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             OnBrowseTimer(wp);
         } else if (wp == kTimerPageRow) {
             PageRowHide();
+        } else if (wp == TIMER_SPACE) {
+            SpaceStep();
+        } else if (wp == TIMER_KEYZOOM) {
+            KeyZoomStep();
         } else if (wp == TIMER_PROGRESS) {
             std::wstring text;
             double at = 0, upTo = 0;
@@ -10005,12 +10458,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_SYSKEYUP:
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
         if (keyPan_ && wp == keyPan_) EndKeyPan();  // Panning's key let go
+        if (keyZoom_.vk && wp == keyZoom_.vk) EndKeyZoom();  // a zoom key held let go
         if (browse_.held || browse_.keyDown) BrowseKeyUp(wp);
         if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
+        controllerAxes_.clear();  // the controllers' reports go to the window in front now: what they did is unknown
+        EndSpace();
         if (browse_.keyDown) BrowseKeyUp(browse_.keyDown);  // its key-up goes elsewhere
         EndKeyPan();  // so does Panning's
+        EndKeyZoom();  // and a zoom key's
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
         break;

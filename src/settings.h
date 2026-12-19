@@ -12,6 +12,74 @@ namespace deneb {
 
 enum class Background : uint32_t { Dark, Black, Gray, White };
 
+// Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
+// any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
+// its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
+// image's right part comes in), Pan Y down, Zoom in, Hue clockwise round J's ring, Saturation up. With B, X, H or J
+// open the pan axes move the panel's handle instead, and Handle X and Handle Y move it too (added to them: a 3D
+// mouse's tilt, which pushing the cap always brings with it); Hue and Saturation act while J is open, and Zoom stops
+// while its axis is one of those the open panel has. Browse and Frames step, as a key held down does: to the next
+// image (the folder's list up, as Down has it) and the next frame of an animation or page of a multi-page file, once
+// as the axis is pushed and on as it is held, the faster the further; not while a colour panel is open.
+enum class InputAxis : uint8_t { None, X, Y, Z, Rx, Ry, Rz, Slider, Dial, Wheel };
+constexpr uint32_t kInputAxes = 9;  // X .. Wheel (HID usages 0x30 .. 0x38)
+struct AxisBind {
+    InputAxis axis = InputAxis::None;
+    bool invert = false;
+    bool operator==(const AxisBind&) const = default;
+};
+enum InputAction : uint32_t {
+    kActPanX, kActPanY, kActZoom, kActHandleX, kActHandleY, kActHue, kActSaturation, kActBrowse, kActFrames, kActCount
+};
+enum InputKind : uint32_t { kInput3dMouse, kInputJoystick, kInputKinds };
+struct InputDevice {
+    bool on = true;
+    AxisBind act[kActCount];
+    uint32_t speed = 100;    // percent of the rates at full deflection, 10..400
+    uint32_t deadZone = 6;   // percent of full deflection that is still rest (a stick's or a cap's drift), 0..50
+    bool operator==(const InputDevice&) const = default;
+};
+// The 3D mouse: pushed right, away (toward the top), down: pan and zoom in. In a panel with a handle the pushes and the
+// tilts (right, forward) move the handle together, as each brings the other; in J the twist (clockwise) turns the hue
+// and pushing down raises the saturation (pulling up lowers it), the zoom left off. Tilted right the next image,
+// twisted clockwise (no colour panel open) the next frame. A joystick or gamepad (off until turned on): the left stick
+// pans, the triggers zoom (the right one in), the right stick turns the hue and, pushed up, raises the saturation;
+// with no colour panel open, across it browses, up the next frame.
+constexpr InputDevice DefaultInput(InputKind k)
+{
+    InputDevice d;
+    if (k == kInput3dMouse) {
+        d.act[kActPanX] = {InputAxis::X, false};
+        d.act[kActPanY] = {InputAxis::Y, false};
+        d.act[kActZoom] = {InputAxis::Z, false};
+        d.act[kActHandleX] = {InputAxis::Ry, false};
+        d.act[kActHandleY] = {InputAxis::Rx, false};
+        d.act[kActHue] = {InputAxis::Rz, true};
+        d.act[kActSaturation] = {InputAxis::Z, false};
+        d.act[kActBrowse] = {InputAxis::Ry, false};
+        d.act[kActFrames] = {InputAxis::Rz, true};
+    } else {
+        d.on = false;
+        d.deadZone = 15;
+        d.act[kActPanX] = {InputAxis::X, false};
+        d.act[kActPanY] = {InputAxis::Y, false};
+        d.act[kActZoom] = {InputAxis::Z, true};
+        d.act[kActHue] = {InputAxis::Rx, false};
+        d.act[kActSaturation] = {InputAxis::Ry, true};
+        d.act[kActBrowse] = {InputAxis::Rx, false};
+        d.act[kActFrames] = {InputAxis::Ry, true};
+    }
+    return d;
+}
+// The names in Deneb.ini: "x", "-rz" (reversed), "none"; and for people: "X", "Rz reversed", "None".
+std::wstring AxisBindIni(const AxisBind& b);
+bool ParseAxisBind(const std::wstring& text, AxisBind& out);
+const wchar_t* InputAxisName(InputAxis a);
+// The Deneb.ini key of a device's setting: "3d-mouse", "joystick" (on / off), or with the action's or the setting's
+// name after it ("3d-mouse-pan-x" .. "-handle-x", "-handle-y" .. "-frames", "-speed", "-dead-zone"). field: an action,
+// kActCount + 0 speed, + 1 dead zone, -1 on / off.
+std::wstring InputKey(InputKind k, int field);
+
 struct Settings {
     ZoomFilter filter = ZoomFilter::CatmullRom;
     bool grid = true;
@@ -49,6 +117,8 @@ struct Settings {
     // The folder's order, as the browse list was last put in it (Left / Right there): 0 name, 1 date (oldest first),
     // 2 size (largest first). Next / Previous go in it too.
     uint32_t browseSort = 0;
+    // The game controllers (Config > 3D mouse, Config > Joystick / gamepad, and their page in deneb_config).
+    InputDevice input[kInputKinds] = {DefaultInput(kInput3dMouse), DefaultInput(kInputJoystick)};
 
     void Load();                         // a missing file or key keeps the default
     void Save(const wchar_t* key) const;  // one key only: another Deneb window may have changed the others since

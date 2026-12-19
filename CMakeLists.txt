@@ -376,30 +376,32 @@ add_executable(Deneb WIN32
     src/browsethumbs.cpp
     src/browse.cpp
     src/pagerow.cpp
+    src/controller.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
 )
 target_include_directories(Deneb PRIVATE "${SHADER_OUT}")
-target_link_libraries(Deneb PRIVATE deneb_core d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32)
+target_link_libraries(Deneb PRIVATE deneb_core d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 hid)
 deneb_runtime(Deneb)
 target_link_options(Deneb PRIVATE /ENTRY:DenebEntry)  # src/cpucheck.cpp, then wWinMainCRTStartup
 # Start-up: only kernel32/user32/gdi32 load before wWinMain; the rest maps when first used
 # (d3d11/dxgi on the device thread, shell32/ole32 for dialogs and drag & drop, comctl32 for the delete question, ...).
-foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut32 windowscodecs shlwapi)
+foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut32 windowscodecs shlwapi hid)
     target_link_options(Deneb PRIVATE "/DELAYLOAD:${dll}.dll")
 endforeach()
 
 # ---------------------------------------------------------------- settings: deneb_config.exe
 # Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its Config > Settings starts it).
-# Not linked with deneb_core (every codec): only the files that read and write the settings as Deneb does are compiled in.
-add_executable(deneb_config WIN32 src/config/config.cpp src/settings.cpp src/keymap.cpp src/util.cpp res/config.rc)
+# Not linked with deneb_core (every codec): only the files that read and write the settings as Deneb does are compiled in,
+# and the game controllers' reader for their axes shown live.
+add_executable(deneb_config WIN32 src/config/config.cpp src/settings.cpp src/keymap.cpp src/util.cpp src/controller.cpp res/config.rc)
 target_include_directories(deneb_config PRIVATE src res)
 target_compile_definitions(deneb_config PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     DENEB_VERSION="${PROJECT_VERSION}")
 set_source_files_properties(res/config.rc PROPERTIES COMPILE_DEFINITIONS
     "DENEB_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0;DENEB_VERSION_STR=\"${PROJECT_VERSION}\"")
 target_compile_options(deneb_config PRIVATE /W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /O1 /GL /Zi)
-target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 shell32 d2d1 dwrite dwmapi)
+target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 shell32 d2d1 dwrite dwmapi hid)
 target_link_options(deneb_config PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO)
 
 # ---------------------------------------------------------------- Explorer thumbnail provider (COM in-proc server)
