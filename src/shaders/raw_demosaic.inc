@@ -1,5 +1,6 @@
 // The demosaic of a camera RAW's Bayer mosaic, written once and compiled twice: into image.hlsl (raw.hlsl,
-// DENEB_IMAGE_RAW) for the screen and into codec/raw.cpp for Image::Sample and DevelopRawImage. A pixel must be
+// DENEB_IMAGE_RAW) for the screen and into codec/raw.cpp for Image::Sample and DevelopRawImage (lens_cs.hlsl takes
+// RAW_SITE and RawMedian9 to do the same for a group of sites at once, without RAW_NAME). A pixel must be
 // the same in both (the status bar shows the pixel the GPU drew; a saved file has it), so this is float arithmetic
 // in one fixed order with no library calls: the HLSL side is `precise` where it is used.
 //
@@ -67,6 +68,52 @@ RAW_FUNC float RawMedian9(float a, float b, float c, float d, float e, float f, 
 }
 #endif
 
+#ifndef RAW_SITE
+// One site's own demosaic, in place (ro, go, bo: float variables): c is its colour and cx, for a green site, the
+// colour beside it along x; RAW_T(dx, dy) the site (dx, dy) from it, dx and dy in -2..2. A red or blue site takes
+// green from Hamilton - Adams along both axes, blended by the squared gradients, and its other colour from the four
+// diagonal sites of that colour; a green site takes red and blue from its neighbours along each axis. A macro, so
+// that the window demosaic below and a caller with its own taps (lens_cs.hlsl, each site once for a group of
+// sites) run the very same arithmetic.
+#define RAW_SITE(c, cx, ro, go, bo)                                                                                   \
+    if ((c) != 1) {                                                                                                   \
+        const float ctr = RAW_T(0, 0);                                                                                \
+        const float w = RAW_T(-1, 0), e = RAW_T(1, 0), n = RAW_T(0, -1), s = RAW_T(0, 1);                            \
+        const float ww = RAW_T(-2, 0), ee = RAW_T(2, 0), nn = RAW_T(0, -2), ss = RAW_T(0, 2);                        \
+        const float gh = (w + e) * 0.5f + (ctr + ctr - ww - ee) * 0.25f;                                              \
+        const float gv = (n + s) * 0.5f + (ctr + ctr - nn - ss) * 0.25f;                                              \
+        const float dh = RawAbs(w - e) + RawAbs(ww - ee);                                                             \
+        const float dv = RawAbs(n - s) + RawAbs(nn - ss);                                                             \
+        const float dh2 = dh * dh, dv2 = dv * dv;                                                                     \
+        const float g = dh2 + dv2 > 0.0f ? (dh2 * gv + dv2 * gh) / (dh2 + dv2) : (gh + gv) * 0.5f;                    \
+        /* Green at each diagonal site of the other colour: the mean of the four greens around it. */                \
+        const float nw = RAW_T(-1, -1), ne = RAW_T(1, -1), sw = RAW_T(-1, 1), se = RAW_T(1, 1);                      \
+        const float gnw = (n + w + RAW_T(-2, -1) + RAW_T(-1, -2)) * 0.25f;                                            \
+        const float gne = (n + e + RAW_T(2, -1) + RAW_T(1, -2)) * 0.25f;                                              \
+        const float gsw = (s + w + RAW_T(-2, 1) + RAW_T(-1, 2)) * 0.25f;                                              \
+        const float gse = (s + e + RAW_T(2, 1) + RAW_T(1, 2)) * 0.25f;                                                \
+        const float d1 = (nw - gnw + se - gse) * 0.5f; /* north-west to south-east */                                \
+        const float d2 = (ne - gne + sw - gsw) * 0.5f; /* north-east to south-west */                                \
+        const float k1 = RawAbs(nw - se) + RawAbs(gnw - gse);                                                         \
+        const float k2 = RawAbs(ne - sw) + RawAbs(gne - gsw);                                                         \
+        const float k12 = k1 + k2;                                                                                    \
+        const float other = g + (k12 > 0.0f ? (k2 * d1 + k1 * d2) / k12 : (d1 + d2) * 0.5f);                          \
+        ro = (c) == 0 ? ctr : other;                                                                                  \
+        go = g;                                                                                                       \
+        bo = (c) == 0 ? other : ctr;                                                                                  \
+    } else {                                                                                                          \
+        const float ctr = RAW_T(0, 0);                                                                                \
+        const float w = RAW_T(-1, 0), e = RAW_T(1, 0), n = RAW_T(0, -1), s = RAW_T(0, 1);                            \
+        const float ww = RAW_T(-2, 0), ee = RAW_T(2, 0), nn = RAW_T(0, -2), ss = RAW_T(0, 2);                        \
+        const float a = (w + e) * 0.5f + (ctr + ctr - ww - ee) * 0.25f;                                               \
+        const float b = (n + s) * 0.5f + (ctr + ctr - nn - ss) * 0.25f;                                               \
+        ro = (cx) == 0 ? a : b;                                                                                       \
+        go = ctr;                                                                                                     \
+        bo = (cx) == 0 ? b : a;                                                                                       \
+    }
+#endif
+
+#ifdef RAW_NAME
 RAW_FUNC void RAW_NAME(RAW_TAPS int centerColor, int colorX, RAW_OUT rgb)
 {
     // The 7x7 window: t[j][i] is the site (i - 3, j - 3) away, read once.
@@ -93,42 +140,12 @@ RAW_FUNC void RAW_NAME(RAW_TAPS int centerColor, int colorX, RAW_OUT rgb)
             c = ((sx + sy) & 1) != 0 ? 1 : 2 - centerColor;
             cx = sx == 0 ? 2 - centerColor : centerColor;
         }
-        float ro, go, bo;
-        if (c != 1) {
-            const float ctr = RAW_T(0, 0);
-            const float w = RAW_T(-1, 0), e = RAW_T(1, 0), n = RAW_T(0, -1), s = RAW_T(0, 1);
-            const float ww = RAW_T(-2, 0), ee = RAW_T(2, 0), nn = RAW_T(0, -2), ss = RAW_T(0, 2);
-            const float gh = (w + e) * 0.5f + (ctr + ctr - ww - ee) * 0.25f;
-            const float gv = (n + s) * 0.5f + (ctr + ctr - nn - ss) * 0.25f;
-            const float dh = RawAbs(w - e) + RawAbs(ww - ee);
-            const float dv = RawAbs(n - s) + RawAbs(nn - ss);
-            const float dh2 = dh * dh, dv2 = dv * dv;
-            const float g = dh2 + dv2 > 0.0f ? (dh2 * gv + dv2 * gh) / (dh2 + dv2) : (gh + gv) * 0.5f;
-            // Green at each diagonal site of the other colour: the mean of the four greens around it.
-            const float nw = RAW_T(-1, -1), ne = RAW_T(1, -1), sw = RAW_T(-1, 1), se = RAW_T(1, 1);
-            const float gnw = (n + w + RAW_T(-2, -1) + RAW_T(-1, -2)) * 0.25f;
-            const float gne = (n + e + RAW_T(2, -1) + RAW_T(1, -2)) * 0.25f;
-            const float gsw = (s + w + RAW_T(-2, 1) + RAW_T(-1, 2)) * 0.25f;
-            const float gse = (s + e + RAW_T(2, 1) + RAW_T(1, 2)) * 0.25f;
-            const float d1 = (nw - gnw + se - gse) * 0.5f;  // north-west to south-east
-            const float d2 = (ne - gne + sw - gsw) * 0.5f;  // north-east to south-west
-            const float k1 = RawAbs(nw - se) + RawAbs(gnw - gse);
-            const float k2 = RawAbs(ne - sw) + RawAbs(gne - gsw);
-            const float k12 = k1 + k2;
-            const float other = g + (k12 > 0.0f ? (k2 * d1 + k1 * d2) / k12 : (d1 + d2) * 0.5f);
-            ro = c == 0 ? ctr : other;
-            go = g;
-            bo = c == 0 ? other : ctr;
-        } else {
-            const float ctr = RAW_T(0, 0);
-            const float w = RAW_T(-1, 0), e = RAW_T(1, 0), n = RAW_T(0, -1), s = RAW_T(0, 1);
-            const float ww = RAW_T(-2, 0), ee = RAW_T(2, 0), nn = RAW_T(0, -2), ss = RAW_T(0, 2);
-            const float a = (w + e) * 0.5f + (ctr + ctr - ww - ee) * 0.25f;
-            const float b = (n + s) * 0.5f + (ctr + ctr - nn - ss) * 0.25f;
-            ro = cx == 0 ? a : b;
-            go = ctr;
-            bo = cx == 0 ? b : a;
+        if (i == 4) {  // the site itself: its own colours (the lines above give those of the sites around it)
+            c = centerColor;
+            cx = colorX;
         }
+        float ro, go, bo;
+        RAW_SITE(c, cx, ro, go, bo)
         rg[i] = ro - go;
         bg[i] = bo - go;
         if (i == 4) g0 = go;
@@ -138,3 +155,4 @@ RAW_FUNC void RAW_NAME(RAW_TAPS int centerColor, int colorX, RAW_OUT rgb)
     rgb.g = g0;
     rgb.b = g0 + RawMedian9(bg[0], bg[1], bg[2], bg[3], bg[4], bg[5], bg[6], bg[7], bg[8]);
 }
+#endif

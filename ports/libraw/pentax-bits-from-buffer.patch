@@ -1,0 +1,159 @@
+diff --git a/src/decoders/decoders_dcraw.cpp b/src/decoders/decoders_dcraw.cpp
+index 8d0cd62..ed9713a 100644
+--- a/src/decoders/decoders_dcraw.cpp
++++ b/src/decoders/decoders_dcraw.cpp
+@@ -804,6 +804,123 @@ void LibRaw::ljpeg_idct(struct jhead *jh)
+   FORC(64) jh->idct[c] = CLIP(((float *)work[2])[c] + 0.5);
+ }
+ 
++/* Deneb: pentax_load_raw's loop, for a file read from a buffer. getbithuff takes the file a byte at a time through
++   the stream (a virtual call for each) and is called twice for each pixel; this reads the same bits from the buffer
++   64 at a time, a code and the bits after it found in one 12-bit table where they fit in 12 bits, and puts them
++   through the same predictions, so it writes the pixels the loop writes, and leaves the stream and getbithuff's state
++   where the loop leaves them. Where the loop would report a data error (a value of more than tiff_bps bits, codes
++   running past the end of the file), or meets a table entry no Pentax file makes (the loop's table is not all
++   filled), it gives up: the loop then reads the file again from the start, and reports it as it does. */
++namespace
++{
++inline UINT64 pentax_fast_be64(const uchar *p)
++{
++  UINT64 v;
++  memcpy(&v, p, 8);
++#if defined(_MSC_VER)
++  return _byteswap_uint64(v);
++#else
++  return __builtin_bswap64(v);
++#endif
++}
++
++struct pentax_fast_end // where the loop's reading would have stopped
++{
++  INT64 fetched; // the bytes getbithuff took from the stream
++  INT64 used;    // the bits of them it used
++};
++
++// ljpeg_diff's difference from len bits v (len 0: none)
++inline int pentax_fast_diff(int len, unsigned v)
++{
++  int diff = int(v);
++  if (len > 0 && (diff & (1 << (len - 1))) == 0)
++    diff -= (1 << len) - 1;
++  return len > 0 ? diff : 0;
++}
++
++const int pentax_lut_long = 0xff; // a code and its bits that do not fit in 12 bits, or an entry to give up on
++
++template <class Cancel>
++bool pentax_fast_load(const uchar *data, INT64 avail, ushort *img, int cols, int rows, const ushort *huff, int bps,
++                      Cancel cancel, pentax_fast_end &end)
++{
++  std::vector<int> lut(4096);
++  for (unsigned i = 0; i < 4096; i++) // huff[1 + the next 12 bits]: length << 8 | the bits of the difference
++  {
++    const unsigned e = huff[1 + i];
++    const int cl = e >> 8, len = e & 0xff;
++    lut[i] = pentax_lut_long;
++    if (cl <= 12 && len <= 16 && cl + len <= 12)
++    {
++      const unsigned v = len ? (i >> (12 - cl - len)) & ((1u << len) - 1) : 0;
++      lut[i] = int(unsigned(pentax_fast_diff(len, v)) << 8) | (cl + len);
++    }
++  }
++  ushort vpred[2][2] = {{0, 0}, {0, 0}}, hpred[2] = {0, 0};
++  int last = 0;  // the bits the last pixel used
++  INT64 bp = 0;  // the next byte of data to load
++  UINT64 acc = 0; // the bits not yet used, from the top
++  int nb = 0;    // how many of acc's bits are loaded
++  for (int row = 0; row < rows; row++)
++  {
++    cancel();
++    ushort *out = img + INT64(row) * cols;
++    for (int col = 0; col < cols; col++)
++    {
++      if (bp + 8 <= avail) // 56 bits or more in acc: a pixel uses 28 at most
++      {
++        acc |= pentax_fast_be64(data + bp) >> nb;
++        const int take = (63 - nb) >> 3;
++        bp += take;
++        nb += take << 3;
++      }
++      else // past the end of the file the bits read 0, as getbithuff has them
++        for (; nb <= 56; nb += 8, bp++)
++          if (bp < avail)
++            acc |= UINT64(data[bp]) << (56 - nb);
++      int diff;
++      const int ent = lut[unsigned(acc >> 52)];
++      if ((ent & 0xff) != pentax_lut_long)
++      {
++        last = ent & 0xff;
++        diff = ent >> 8;
++      }
++      else
++      {
++        const unsigned e = huff[1 + unsigned(acc >> 52)];
++        const int cl = e >> 8, len = e & 0xff;
++        if (cl > 12 || len > 15) // (16: ljpeg_diff gives -32768 and reads no bits; no Pentax table has it)
++          return false;
++        const unsigned v = len ? unsigned((acc << cl) >> (64 - len)) : 0;
++        last = cl + len;
++        diff = pentax_fast_diff(len, v);
++      }
++      acc <<= last;
++      nb -= last;
++      ushort h;
++      if (col < 2)
++        h = hpred[col] = vpred[row & 1][col] += diff;
++      else
++        h = hpred[col & 1] += diff;
++      out[col] = h;
++      if (h >> bps)
++        return false; // the loop calls derror()
++    }
++    if (bp * 8 - nb > avail * 8)
++      return false; // the loop calls derror() (which throws: the stream is at its end)
++  }
++  // getbithuff takes bytes until it has the bits asked for: the last code's lookahead or its last bits
++  const INT64 used = bp * 8 - nb;
++  INT64 need = used;
++  if (rows > 0 && cols > 0 && used - last + 12 > need)
++    need = used - last + 12;
++  end.fetched = (need + 7) >> 3 < avail ? (need + 7) >> 3 : avail;
++  end.used = used;
++  return true;
++}
++} // namespace
++
+ void LibRaw::pentax_load_raw()
+ {
+   ushort bit[2][15], huff[4097];
+@@ -821,6 +938,30 @@ void LibRaw::pentax_load_raw()
+   huff[0] = 12;
+   fseek(ifp, data_offset, SEEK_SET);
+   getbits(-1);
++#ifndef LIBRAW_NOTHREADS
++  /* Deneb: the rows from the buffer the file is in, 64 bits at a time (see pentax_fast_load) */
++  LibRaw_buffer_datastream *mem = dynamic_cast<LibRaw_buffer_datastream *>(ifp);
++  const INT64 fsize = mem ? ifp->size() : 0;
++  if (mem && !zero_after_ff && raw_image && tiff_bps >= 1 && tiff_bps <= 16 && data_offset >= 0 && data_offset <= fsize)
++  {
++    pentax_fast_end end = {0, 0};
++    if (pentax_fast_load(mem->bytes() + data_offset, fsize - data_offset, raw_image, raw_width, raw_height, huff,
++                         tiff_bps, [this]() { checkCancel(); }, end))
++    { // the stream and getbithuff left as the loop leaves them
++      const uchar *lastb = mem->bytes() + data_offset + end.fetched;
++      unsigned bits = 0;
++      for (INT64 k = end.fetched < 4 ? end.fetched : 4; k > 0; k--)
++        bits = (bits << 8) | lastb[-k];
++      tls->getbits.bitbuf = bits;
++      tls->getbits.vbits = int(end.fetched * 8 - end.used);
++      tls->getbits.reset = 0;
++      fseek(ifp, data_offset + end.fetched, SEEK_SET);
++      return;
++    }
++    fseek(ifp, data_offset, SEEK_SET); // the loop, from the start
++    getbits(-1);
++  }
++#endif
+   for (row = 0; row < raw_height; row++)
+   {
+     checkCancel();

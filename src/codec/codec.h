@@ -142,9 +142,12 @@ bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string
 // An 8-bit JPEG reduced by 2, 4 or 8 in the decoder, as far as its long side stays at least thumbSize, its EXIF
 // orientation applied: a thumbnail's worth (false for 12-bit and lossless JPEGs: the full decode takes those).
 bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
-// An 8-bit colour JPEG at 1/8 in the decoder (each pixel an 8 x 8 block's mean), RGB, as stored (no orientation);
-// width and height: its full size.
-bool DecodeJpegEighth(const uint8_t* data, size_t size, Image& out, uint32_t& width, uint32_t& height, std::string& err);
+// An 8-bit colour JPEG reduced by scale (1, 2, 4 or 8) in the decoder (each pixel a scale x scale block's mean), RGB,
+// as stored (no orientation); width and height: its full size.
+bool DecodeJpegScaled(const uint8_t* data, size_t size, int scale, Image& out, uint32_t& width, uint32_t& height,
+                      std::string& err);
+// The size of an 8-bit lossy colour JPEG, from its headers (false: not one, or no JPEG).
+bool JpegColorSize(const uint8_t* data, size_t size, uint32_t& width, uint32_t& height);
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);

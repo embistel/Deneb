@@ -1,0 +1,369 @@
+diff --git a/internal/libraw_internal_funcs.h b/internal/libraw_internal_funcs.h
+index 7cb2aa7..5ac11f2 100644
+--- a/internal/libraw_internal_funcs.h
++++ b/internal/libraw_internal_funcs.h
+@@ -284,6 +284,7 @@ it under the terms of the one of two licenses as you choose:
+ 	void        sony_arw2_load_raw();
+ 	void        sony_arq_load_raw();
+ 	void        sony_ljpeg_load_raw();
++	int         deneb_sony_ljpeg_tiles(); // Deneb: its tiles on all threads (dng.cpp)
+ 	void        sony_ycbcr_load_raw();
+ 	void        samsung_load_raw();
+ 	void        samsung2_load_raw();
+diff --git a/src/decoders/decoders_dcraw.cpp b/src/decoders/decoders_dcraw.cpp
+index a791255..8d0cd62 100644
+--- a/src/decoders/decoders_dcraw.cpp
++++ b/src/decoders/decoders_dcraw.cpp
+@@ -1593,17 +1593,13 @@ void LibRaw::sony_arw_load_raw()
+ 
+ void LibRaw::sony_arw2_load_raw()
+ {
+-  uchar *data, *dp;
+-  ushort pix[16];
+-  int row, col, val, max, min, imax, imin, sh, bit, i;
+-
+-  data = (uchar *)calloc(raw_width + 1,1);
+-  try
+-  {
+-    for (row = 0; row < height; row++)
+-    {
+-      checkCancel();
+-      fread(data, 1, raw_width, ifp);
++  /* Deneb: a row is raw_width bytes of 16-pixel blocks that need nothing from other rows, so when the file is in a
++     buffer and holds every row, the rows are decoded on all threads at once, each from a copy with the zero byte
++     after it that the loop's buffer has (the last block's last read reaches one byte past the row). */
++  auto row_of = [this](int row, uchar *data) {
++    uchar *dp;
++    ushort pix[16];
++    int col, val, max, min, imax, imin, sh, bit, i;
+       for (dp = data, col = 0; col < raw_width - 30; dp += 16)
+       {
+         max = 0x7ff & (val = sget4(dp));
+@@ -1694,6 +1690,60 @@ void LibRaw::sony_arw2_load_raw()
+             RAW(row, col) = curve[pix[i] << 1];
+         col -= col & 1 ? 1 : 31;
+       }
++  };
++  LibRaw_buffer_datastream *mem = dynamic_cast<LibRaw_buffer_datastream *>(ifp);
++  if (mem && height > 0 && raw_width > 0)
++  {
++    const INT64 start = ftell(ifp);
++    if (start >= 0 && start + INT64(height) * raw_width <= ifp->size())
++    {
++      checkCancel();
++      const uchar *file = mem->bytes() + start;
++      const int rows = height, rw = raw_width;
++      int failed = 0;
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp parallel
++#endif
++      {
++        uchar *data = (uchar *)calloc(rw + 1, 1);
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp for schedule(static)
++#endif
++        for (int row = 0; row < rows; row++)
++          if (data)
++          {
++            memcpy(data, file + INT64(row) * rw, rw);
++            row_of(row, data);
++          }
++          else
++          {
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp atomic
++#endif
++            failed++;
++          }
++        free(data);
++      }
++      if (failed)
++        throw LIBRAW_EXCEPTION_ALLOC;
++      fseek(ifp, start + INT64(height) * raw_width, SEEK_SET);
++      if (imgdata.rawparams.specials & LIBRAW_RAWSPECIAL_SONYARW2_DELTATOVALUE)
++        maximum = 10000;
++      return;
++    }
++  }
++
++  uchar *data;
++  int row;
++
++  data = (uchar *)calloc(raw_width + 1,1);
++  try
++  {
++    for (row = 0; row < height; row++)
++    {
++      checkCancel();
++      fread(data, 1, raw_width, ifp);
++      row_of(row, data);
+     }
+   }
+   catch (...)
+diff --git a/src/decoders/decoders_libraw.cpp b/src/decoders/decoders_libraw.cpp
+index 85fbe95..1b93b0d 100644
+--- a/src/decoders/decoders_libraw.cpp
++++ b/src/decoders/decoders_libraw.cpp
+@@ -460,24 +460,10 @@ void LibRaw::panasonicC6_load_raw()
+   const unsigned pixelbase_compare = _12bit ? 0x800 : 0x2000;
+   const unsigned spix_compare = _12bit ? 0x3fff : 0xffff;
+   const unsigned pixel_mask = _12bit ? 0xfff : 0x3fff;
+-  std::vector<unsigned char> iobuf;
+-  try
+-  {
+-      iobuf.resize(rowbytes * rowstep);
+-  }
+-  catch (...)
+-  {
+-    throw LIBRAW_EXCEPTION_ALLOC;
+-  }
+-
+-  for (int row = 0; row < imgdata.sizes.raw_height - rowstep + 1;
+-       row += rowstep)
+-  {
+-    int rowstoread = MIN(rowstep, imgdata.sizes.raw_height - row);
+-    if (libraw_internal_data.internal_data.input->read(
+-            iobuf.data(), rowbytes, rowstoread) != rowstoread)
+-      throw LIBRAW_EXCEPTION_IO_EOF;
+-    pana_cs6_page_decoder page(iobuf.data(), rowbytes * rowstoread);
++  /* Deneb: each 16 rows are read as a whole, in 16-byte blocks that need nothing from other rows: when the file is in
++     a buffer and holds all the rows the loop reads, they are decoded on all threads at once, from the buffer. */
++  auto rows_of = [&](int row, int rowstoread, const unsigned char *buf) {
++    pana_cs6_page_decoder page(const_cast<unsigned char *>(buf), rowbytes * rowstoread);
+     for (int crow = 0, col = 0; crow < rowstoread; crow++, col = 0)
+     {
+       unsigned short *rowptr =
+@@ -531,6 +517,55 @@ void LibRaw::panasonicC6_load_raw()
+         }
+       }
+     }
++  };
++  const int steps = imgdata.sizes.raw_height >= rowstep ? (imgdata.sizes.raw_height - rowstep) / rowstep + 1 : 0;
++  LibRaw_buffer_datastream *mem = dynamic_cast<LibRaw_buffer_datastream *>(libraw_internal_data.internal_data.input);
++  if (mem && steps > 0 && rowbytes > 0)
++  {
++    const INT64 start = mem->tell(), stepbytes = INT64(rowbytes) * rowstep;
++    if (start >= 0 && start + steps * stepbytes <= mem->size())
++    {
++      const unsigned char *file = mem->bytes() + start;
++      int failed = 0;
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp parallel for schedule(static)
++#endif
++      for (int k = 0; k < steps; k++)
++        try
++        {
++          rows_of(k * rowstep, rowstep, file + k * stepbytes);
++        }
++        catch (...)
++        {
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp atomic
++#endif
++          failed++;
++        }
++      if (failed) // (read_page cannot run out within a step, nor a base be over 3: as the loop, it would throw)
++        throw LIBRAW_EXCEPTION_IO_CORRUPT;
++      mem->seek(start + steps * stepbytes, SEEK_SET);
++      return;
++    }
++  }
++  std::vector<unsigned char> iobuf;
++  try
++  {
++    iobuf.resize(rowbytes * rowstep);
++  }
++  catch (...)
++  {
++    throw LIBRAW_EXCEPTION_ALLOC;
++  }
++
++  for (int row = 0; row < imgdata.sizes.raw_height - rowstep + 1;
++       row += rowstep)
++  {
++    int rowstoread = MIN(rowstep, imgdata.sizes.raw_height - row);
++    if (libraw_internal_data.internal_data.input->read(
++            iobuf.data(), rowbytes, rowstoread) != rowstoread)
++      throw LIBRAW_EXCEPTION_IO_EOF;
++    rows_of(row, rowstoread, iobuf.data());
+   }
+ }
+ 
+diff --git a/src/decoders/decoders_libraw_dcrdefs.cpp b/src/decoders/decoders_libraw_dcrdefs.cpp
+index cafa68e..77e603a 100644
+--- a/src/decoders/decoders_libraw_dcrdefs.cpp
++++ b/src/decoders/decoders_libraw_dcrdefs.cpp
+@@ -85,6 +85,9 @@ void LibRaw::sony_ljpeg_load_raw()
+   INT64 save;
+   struct jhead jh;
+ 
++  if (deneb_sony_ljpeg_tiles()) // Deneb: the tiles on all threads (dng.cpp)
++    return;
++
+   while (trow < raw_height)
+   {
+     checkCancel();
+diff --git a/src/decoders/dng.cpp b/src/decoders/dng.cpp
+index 597231f..985fd3d 100644
+--- a/src/decoders/dng.cpp
++++ b/src/decoders/dng.cpp
+@@ -435,6 +435,159 @@ struct dng_tile_piece // a tile, or a restart interval of the one JPEG, once dec
+ };
+ } // namespace
+ 
++/* Deneb: the tiles of Sony's lossless ARW are separate JPEG streams, so they are decoded on all threads at once,
++   each by the functions above, which read what ljpeg_start and ljpeg_row read (Sony's tiles are not sRAW, so
++   ljpeg_row is ljpeg_row_unrolled). They write what sony_ljpeg_load_raw's loop writes, and the data errors it
++   would report are reported after, in its order. Returns 0, the stream untouched, where that loop must do it: a
++   file not read from a buffer, a tile ljpeg_start refuses (the loop stops there), a tile of other than four
++   components, or one that would reach into its neighbour's rectangle (then the order they are written in counts). */
++int LibRaw::deneb_sony_ljpeg_tiles()
++{
++  LibRaw_buffer_datastream *mem = dynamic_cast<LibRaw_buffer_datastream *>(ifp);
++  if (!mem || !raw_image || !tile_width || tile_length >= INT_MAX || !tile_length || raw_width < 2 || raw_height < 2)
++    return 0;
++  const INT64 start = ftell(ifp), fsize = ifp->size();
++  const uchar *file = mem->bytes();
++  const int dng11 = !dng_version || dng_version >= 0x1010000;
++  std::vector<dng_tile_spot> spots;
++  for (unsigned tr = 0, tc = 0; tr < raw_height;) // the loop's walk, reading the offsets only
++  {
++    if (spots.size() >= 0x100000)
++    {
++      fseek(ifp, start, SEEK_SET);
++      return 0;
++    }
++    checkCancel();
++    const INT64 at = ftell(ifp);
++    dng_tile_spot sp;
++    sp.offset = INT64(get4());
++    sp.trow = tr;
++    sp.tcol = tc;
++    spots.push_back(sp);
++    fseek(ifp, at + 4, SEEK_SET);
++    if ((tc += tile_width) >= raw_width)
++      tr += tile_length + (tc = 0);
++  }
++  const INT64 after = ftell(ifp); // where the loop leaves the stream
++  bool all = !spots.empty();
++  {
++    dng_tile_thread t;
++    for (size_t n = 0; all && n < spots.size(); n++)
++    {
++      dng_tile_head th;
++      dng_tile_stream s(file, fsize, spots[n].offset);
++      all = dng_tile_start(th, s, t, dng_version, false) && th.algo == 0xc3 && !th.sraw && th.clrs == 4 &&
++            2 * INT64(th.high) <= INT64(tile_length) && 2 * INT64(th.wide) <= INT64(tile_width);
++    }
++  }
++  if (!all)
++  {
++    fseek(ifp, start, SEEK_SET);
++    return 0;
++  }
++  struct tile_result
++  {
++    unsigned errors;
++    int err_eof;
++    INT64 err_pos;
++    unsigned bitbuf;
++    int vbits, reset;
++  };
++  std::vector<tile_result> res(spots.size());
++  const unsigned dver = dng_version, rw = raw_width, rh = raw_height;
++  ushort *raw = raw_image;
++  const int ntiles = int(spots.size());
++  int failed = 0;
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp parallel
++#endif
++  {
++    dng_tile_thread *tt = 0;
++    try
++    {
++      tt = new dng_tile_thread;
++    }
++    catch (...)
++    {
++      tt = 0;
++    }
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp for schedule(dynamic)
++#endif
++    for (int n = 0; n < ntiles; n++)
++    {
++      try
++      {
++        if (!tt)
++          throw LIBRAW_EXCEPTION_ALLOC;
++        dng_tile_thread &t = *tt;
++        if (t.tables.size() > 32)
++          t.tables.clear();
++        const dng_tile_spot &sp = spots[n];
++        dng_tile_head th;
++        dng_tile_stream s(file, fsize, sp.offset);
++        if (!dng_tile_start(th, s, t, dver, true)) // passed above
++          throw LIBRAW_EXCEPTION_IO_CORRUPT;
++        t.rows.assign(size_t(th.wide) * th.clrs * 8, 0); // ljpeg_start's calloc
++        for (unsigned row = 0, jrow = 0; jrow < unsigned(th.high) && sp.trow + row < rh - 1; jrow++, row += 2)
++        {
++          ushort(*rowp)[4] = (ushort(*)[4])dng_tile_row(int(jrow), th, s, &t.rows[0], dng11, 1);
++          ushort *r0 = raw + size_t(sp.trow + row) * rw, *r1 = r0 + rw;
++          for (unsigned col = 0, jcol = 0; jcol < unsigned(th.wide) && sp.tcol + col < rw - 1; jcol++, col += 2)
++          {
++            r0[sp.tcol + col] = rowp[jcol][0];
++            r0[sp.tcol + col + 1] = rowp[jcol][1];
++            r1[sp.tcol + col] = rowp[jcol][2];
++            r1[sp.tcol + col + 1] = rowp[jcol][3];
++          }
++        }
++        res[n].errors = s.errors;
++        res[n].err_eof = s.err_eof;
++        res[n].err_pos = s.err_pos;
++        res[n].bitbuf = s.bitbuf;
++        res[n].vbits = s.vbits;
++        res[n].reset = s.reset;
++      }
++      catch (...)
++      {
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp atomic
++#endif
++        failed++;
++      }
++    }
++    delete tt;
++  }
++  if (failed)
++    throw LIBRAW_EXCEPTION_ALLOC;
++  checkCancel();
++  zero_after_ff = 1; // as ljpeg_start leaves it
++  for (size_t n = 0; n < res.size(); n++) // derror(), for each call, in the order the loop makes them
++    if (res[n].errors)
++    {
++      LibRaw_abstract_datastream *input = libraw_internal_data.internal_data.input;
++      if (!data_error && input)
++      {
++        if (res[n].err_eof)
++        {
++          if (callbacks.data_cb)
++            (*callbacks.data_cb)(callbacks.datacb_data, input->fname(), -1);
++          throw LIBRAW_EXCEPTION_IO_EOF;
++        }
++        if (callbacks.data_cb)
++          (*callbacks.data_cb)(callbacks.datacb_data, input->fname(), res[n].err_pos);
++      }
++      data_error += res[n].errors;
++    }
++#ifndef LIBRAW_NOTHREADS
++  tls->getbits.bitbuf = res.back().bitbuf; // getbithuff's state as the last tile leaves it
++  tls->getbits.vbits = res.back().vbits;
++  tls->getbits.reset = res.back().reset;
++#endif
++  fseek(ifp, after, SEEK_SET);
++  return 1;
++}
++
+ void LibRaw::lossless_dng_load_raw()
+ {
+   unsigned trow = 0, tcol = 0, jwide, jrow, jcol, row, col, i, j;

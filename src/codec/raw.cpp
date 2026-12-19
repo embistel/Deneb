@@ -550,15 +550,17 @@ void NoteLens(const LensStep& lens, Image& out)
     out.details += std::string("lens corrected (") + lens.warp.source + ")";
 }
 
-// DecodeOptions::cameraColor: the camera's own picture (its embedded JPEG) at 1/8, decoded beside the unpack, and the
-// lens correction read for it alone when the lens option is off (the picture is corrected; the develop then is not).
+// DecodeOptions::cameraColor: the camera's own picture (an embedded JPEG; StartCameraPicture), reduced in the decoder
+// beside the unpack, and the lens correction read for it alone when the lens option is off (the picture is corrected;
+// the develop then is not).
 struct ColorStep {
-    Image eighth;                     // each pixel an 8 x 8 block of the camera's picture, RGB, as stored
+    Image blocks;                     // each pixel a block x block square of the camera's picture, RGB, as stored
     uint32_t width = 0, height = 0;   // the picture's full size
+    uint32_t block = 8;               // the reduction it was decoded at
     std::string err;
     LensWarp warp;
     bool wanted = false;              // DecodeOptions::cameraColor
-    std::future<bool> picture;        // DecodeJpegEighth (last: waited for before the rest goes)
+    std::future<bool> picture;        // DecodeJpegScaled (last: waited for before the rest goes)
 };
 
 // A matrix and a curve (rawcolor.h) fitted between a develop of w x h (the sensor's way up) and the camera's picture:
@@ -597,14 +599,15 @@ bool FitToCameraPicture(ColorStep& color, const libraw_data_t* r, const LensStep
         return false;
     }
     const double sx = cw / color.width, sy = ch / color.height;  // the RAW's pixels to the picture's
-    const uint32_t bw = std::min(color.width / 8, color.eighth.width), bh = std::min(color.height / 8, color.eighth.height);
+    const uint32_t k = color.block;
+    const uint32_t bw = std::min(color.width / k, color.blocks.width), bh = std::min(color.height / k, color.blocks.height);
     if (bw < 32 || bh < 32) return false;
     const LensWarp* warp = lens.done ? nullptr : !lens.warp.Empty() ? &lens.warp : !color.warp.Empty() ? &color.warp : nullptr;
 
     // The blocks: unclipped in the picture, and how much they differ from their neighbours (255: not one to compare).
     std::vector<uint8_t> tex(size_t(bw) * bh, 255);
-    const uint8_t* const base = color.eighth.Row(0);
-    const size_t stride = color.eighth.RowBytes();
+    const uint8_t* const base = color.blocks.Row(0);
+    const size_t stride = color.blocks.RowBytes();
     const size_t step = size_t(bw) * bh > 160000 ? 2 : 1;  // a large picture: every other block each way
     ParallelRange(bh - 2, 32, [&](size_t r0, size_t r1) {
         for (size_t y = r0 + 1; y < r1 + 1; ++y) {
@@ -667,15 +670,16 @@ bool FitToCameraPicture(ColorStep& color, const libraw_data_t* r, const LensStep
             const bool fit = i < fitBlocks.size();
             const uint32_t b = fit ? fitBlocks[i] : scoreBlocks[i - fitBlocks.size()];
             const uint32_t bx = b % bw, by = b / bw;
-            double mx = cl + (bx * 8.0 + 4.0) * sx, my = ct + (by * 8.0 + 4.0) * sy;
+            double mx = cl + (bx * double(k) + k / 2.0) * sx, my = ct + (by * double(k) + k / 2.0) * sy;
             if (warp) {
                 float fx, fy;
                 warp->Map(float(mx), float(my), fx, fy);
                 mx = fx;
                 my = fy;
             }
-            const int x0 = std::max(0, int(std::floor(mx - 4.0 * sx))), x1 = std::min(int(w), int(std::ceil(mx + 4.0 * sx)));
-            const int y0 = std::max(0, int(std::floor(my - 4.0 * sy))), y1 = std::min(int(h), int(std::ceil(my + 4.0 * sy)));
+            const double hx = k / 2.0 * sx, hy = k / 2.0 * sy;
+            const int x0 = std::max(0, int(std::floor(mx - hx))), x1 = std::min(int(w), int(std::ceil(mx + hx)));
+            const int y0 = std::max(0, int(std::floor(my - hy))), y1 = std::min(int(h), int(std::ceil(my + hy)));
             if (x1 - x0 < 2 || y1 - y0 < 2) continue;
             double rgb[3];
             if (!area(x0, x1, y0, y1, rgb)) continue;
@@ -699,8 +703,8 @@ bool FitToCameraPicture(ColorStep& color, const libraw_data_t* r, const LensStep
         return false;
     }
     Log("raw: camera colour: %zu areas fitted, %zu scored: dE76 median %.2f -> %.2f, 90th %.2f -> %.2f (waited %.1f ms for the "
-        "picture, sampled in %.1f ms, fitted in %.1f ms)", fit.fitted, fit.scored, fit.before, fit.after, fit.before90, fit.after90,
-        tPicture - t0, tSample - tPicture, NowMs() - tSample);
+        "picture, %ux%u at 1/%u; sampled in %.1f ms, fitted in %.1f ms)", fit.fitted, fit.scored, fit.before, fit.after,
+        fit.before90, fit.after90, tPicture - t0, color.width, color.height, k, tSample - tPicture, NowMs() - tSample);
     return true;
 }
 
@@ -1763,9 +1767,42 @@ void StartCameraPicture(const libraw_data_t* r, const uint8_t* data, size_t size
         ReadLens(r, data, size, lens);
         color.warp = std::move(lens.warp);
     }
-    const size_t length = t.tlength;
-    color.picture = std::async(std::launch::async, [&color, jpeg, length] {
-        return DecodeJpegEighth(jpeg, length, color.eighth, color.width, color.height, color.err);
+    // A smaller picture of the same shape beside it, at least kBlocks across, is read instead (Sony's 1616 x 1080
+    // preview): it is the same picture scaled, and a full-size one without restart markers is read one code after
+    // another, 1/8 or not (about 90 ms for a 50 MP Sony picture, longer than the rest of the develop). It is reduced
+    // as far as it keeps kBlocks across; the largest picture, when there is no smaller one, to 1/8 as before.
+    constexpr uint32_t kBlocks = 640;
+    const uint8_t* const whole = jpeg;
+    const size_t wholeLength = t.tlength;
+    size_t length = wholeLength;
+    int scale = 8;
+    uint32_t mw = 0, mh = 0;
+    if (JpegColorSize(jpeg, length, mw, mh) && mw && mh) {
+        const int n = std::min<int>(r->thumbs_list.thumbcount, LIBRAW_THUMBNAIL_MAXCOUNT);
+        uint32_t pw = 0;
+        for (int i = 0; i < n; ++i) {
+            const libraw_thumbnail_item_t& s = r->thumbs_list.thumblist[i];
+            if (i == best || s.tformat != LIBRAW_INTERNAL_THUMBNAIL_JPEG || s.toffset < 0 ||
+                uint64_t(s.toffset) + s.tlength > size || s.tlength < 1024)
+                continue;
+            const uint8_t* j = data + s.toffset;
+            uint32_t w = 0, h = 0;
+            if (j[0] != 0xFF || j[1] != 0xD8 || !JpegColorSize(j, s.tlength, w, h)) continue;
+            const double aspect = (double(w) / h) / (double(mw) / mh);
+            if (w < kBlocks || w >= mw || h >= mh || w <= pw || aspect < 0.995 || aspect > 1.005) continue;
+            jpeg = j;
+            length = s.tlength;
+            pw = w;
+        }
+        if (pw)
+            for (scale = 1; scale < 8 && pw / uint32_t(scale * 2) >= kBlocks;) scale *= 2;
+    }
+    color.block = uint32_t(scale);
+    color.picture = std::async(std::launch::async, [&color, jpeg, length, scale, whole, wholeLength] {
+        if (DecodeJpegScaled(jpeg, length, scale, color.blocks, color.width, color.height, color.err)) return true;
+        if (jpeg == whole) return false;
+        color.block = 8;  // the smaller one would not decode: the full-size one
+        return DecodeJpegScaled(whole, wholeLength, 8, color.blocks, color.width, color.height, color.err);
     });
 }
 

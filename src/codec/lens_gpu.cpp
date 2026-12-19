@@ -186,7 +186,8 @@ bool Dispatch(ID3D11DeviceContext* ctx, Pass pass, const Constants& c, uint32_t 
     std::memcpy(m.pData, &c, sizeof c);
     ctx->Unmap(g_shaders.constants.Get(), 0);
     ctx->CSSetShader(g_shaders.cs[pass].Get(), nullptr, 0);
-    ctx->Dispatch((w + 15) / 16, (ny + 15) / 16, 1);
+    if (pass == kDemosaic) ctx->Dispatch((w + 31) / 32, (ny + 7) / 8, 1);  // groups of 32 x 8 sites (lens_cs.hlsl)
+    else ctx->Dispatch((w + 15) / 16, (ny + 15) / 16, 1);
     return true;
 }
 

@@ -14,6 +14,13 @@ vcpkg_from_github(
         # Deneb: a compressed NEF's codes read from the file's buffer 64 bits at a time, not a byte at a time through
         # the stream (the same pixels and data errors; needs the buffer access dng-tiles-parallel.patch adds).
         nikon-bits-from-buffer.patch
+        # Deneb: the tiles of Sony's lossless ARW (separate JPEG streams, read by dng-tiles-parallel.patch's code), the
+        # rows of Sony's lossy ARW and the 16-row steps of Panasonic's C6 RW2 decoded on all threads at once (the same
+        # pixels and data errors as one by one).
+        sony-panasonic-parallel.patch
+        # Deneb: a PEF's codes read from the file's buffer 64 bits at a time, as nikon-bits-from-buffer.patch does
+        # for a NEF (the same pixels and data errors).
+        pentax-bits-from-buffer.patch
 )
 
 vcpkg_from_github(

@@ -1,6 +1,8 @@
 // A camera RAW's lens distortion corrected (codec/lens.h; lens_gpu.cpp runs these), a band of output rows at a time:
 //  CSDemosaic  the mosaic's rows the band reads (gUpload: the sensor's values, 16 bits each) demosaiced as the screen
-//              demosaics them (raw_demosaic.inc): linear RGB 0..65535, rounded, into gScratch
+//              demosaics them (raw_demosaic.inc): linear RGB 0..65535, rounded, into gScratch. A group of 32 x 8 sites
+//              reads the 38 x 14 under their windows once (gTile) and demosaics each of the 34 x 10 around them on
+//              its own once (gSite), where each site's 7x7 window demosaic does its eight neighbours' again
 //  CSRemosaic  each site of the band takes its own colour from gScratch, Catmull-Rom at the position the lens warp
 //              gives, made a sensor value again (RawNormalize turned round): gSites. The picture stays a mosaic, and
 //              everything after (the screen's demosaic, tiles, saving) is as for any other file
@@ -97,25 +99,75 @@ float LensTap(int2 p, int dx, int dy)
     return min(d > 0.0f ? n : 0.0f, 65535.0f);
 }
 
+// CSDemosaic's group: 32 x 8 sites (lens_gpu.cpp dispatches it so). gTile: the sites under their 7x7 windows, each
+// read and white-balanced once (LensTap); gSite: the group's sites and those around them, each demosaiced on its own
+// once (RAW_SITE: red - green, green, blue - green). The window demosaic (raw_demosaic.inc) then is the median of
+// nine of these, as there.
+#define LENS_GROUP_W 32
+#define LENS_GROUP_H 8
+#define LENS_SITE_W (LENS_GROUP_W + 2)
+#define LENS_SITE_H (LENS_GROUP_H + 2)
+#define LENS_TILE_W (LENS_GROUP_W + 6)
+#define LENS_TILE_H (LENS_GROUP_H + 6)
+groupshared float gTile[LENS_TILE_H][LENS_TILE_W];
+groupshared float3 gSite[LENS_SITE_H][LENS_SITE_W];
+
 #define RAW_FUNC
-#define RAW_OUT out float3
 #define RAW_REF(name) inout float name
-#define RAW_FOR [unroll] for
 float RawAbs(float x) { return abs(x); }
-#define RAW_TAPS int2 p,
-#define RAW_NAME LensDemosaic
-#define TAP(dx, dy) LensTap(p, dx, dy)
 #include "raw_demosaic.inc"
 
-[numthreads(16, 16, 1)]
-void CSDemosaic(uint3 id : SV_DispatchThreadID)
+// The site at (sx, sy) of gSite (gTile's (sx + 2, sy + 2)): colour c, cx along x for a green one.
+float3 LensSite(int sx, int sy, int c, int cx)
 {
-    const int x = int(id.x), row = int(id.y);
+#define RAW_T(dx, dy) gTile[sy + 2 + (dy)][sx + 2 + (dx)]
+    precise float ro, go, bo;
+    RAW_SITE(c, cx, ro, go, bo)
+#undef RAW_T
+    precise float3 v = float3(ro - go, go, bo - go);
+    return v;
+}
+
+[numthreads(16, 16, 1)]
+void CSDemosaic(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    const int x0 = int(group.x) * LENS_GROUP_W, row0 = int(group.y) * LENS_GROUP_H;  // rows from gSrcTop
+    for (uint i = index; i < uint(LENS_TILE_W * LENS_TILE_H); i += 256u) {
+        const int tx = int(i % uint(LENS_TILE_W)), ty = int(i / uint(LENS_TILE_W));
+        const int row = row0 + ty - 3;
+        // (rows no site of the band's reads stay out: they may be past the uploaded ones)
+        gTile[ty][tx] = row < gSrcRows + 3 ? LensTap(int2(x0 + tx - 3, gSrcTop + row), 0, 0) : 0.0f;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    // The green sites first and then the red and blue ones (half of each row each), so that the threads run together
+    // (a wave) mostly go the same way through RAW_SITE.
+    const uint half = uint(LENS_SITE_W * LENS_SITE_H) / 2u, perRow = uint(LENS_SITE_W) / 2u;
+    for (uint j = index; j < 2u * half; j += 256u) {
+        const bool green = j < half;
+        const uint k = green ? j : j - half;
+        const int sy = int(k / perRow);
+        const int y = gSrcTop + row0 + sy - 1;
+        const uint greenX = 1u ^ (gPattern & 1u) ^ (gPattern >> 1) ^ uint(y & 1);  // the column parity of a green site
+        const int sx = 2 * int(k % perRow) + int((green ? greenX : greenX ^ 1u) ^ 1u);  // (x0 - 1 is odd)
+        const int x = x0 - 1 + sx;
+        const uint phase = uint((y & 1) << 1) | uint(x & 1);
+        gSite[sy][sx] = LensSite(sx, sy, LensColorOf(phase), LensColorOf(phase ^ 1u));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const int sx = int(index % uint(LENS_GROUP_W)) + 1, sy = int(index / uint(LENS_GROUP_W)) + 1;
+    const int x = x0 + sx - 1, row = row0 + sy - 1;
     if (x >= gWidth || row >= gSrcRows) return;
-    const int2 p = int2(x, gSrcTop + row);
-    const uint phase = uint((p.y & 1) << 1) | uint(p.x & 1);
-    precise float3 lin = 0;
-    LensDemosaic(p, LensColorOf(phase), LensColorOf(phase ^ 1u), lin);
+    float rg[9], bg[9];
+    [unroll] for (int n = 0; n < 9; ++n) {
+        const float3 v = gSite[sy + n / 3 - 1][sx + n % 3 - 1];
+        rg[n] = v.x;
+        bg[n] = v.z;
+    }
+    const float g0 = gSite[sy][sx].y;
+    precise float3 lin;
+    lin.r = g0 + RawMedian9(rg[0], rg[1], rg[2], rg[3], rg[4], rg[5], rg[6], rg[7], rg[8]);
+    lin.g = g0;
+    lin.b = g0 + RawMedian9(bg[0], bg[1], bg[2], bg[3], bg[4], bg[5], bg[6], bg[7], bg[8]);
     const uint3 k = uint3(clamp(round(lin), 0.0f, 65535.0f));
     gScratch[uint(row) * uint(gWidth) + uint(x)] = uint2(k.r | (k.g << 16), k.b | 0xFFFF0000u);
 }

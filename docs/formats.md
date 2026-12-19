@@ -44,7 +44,12 @@ pixel shader applies them and demosaics into 16-bit sRGB in real time as it draw
 and through a half-resolution, already demosaiced mipmap below. So the time to open a file is the time to unpack it
 (a 24 MP DNG: about 0.2 s, where a full develop on the CPU took 4 to 5 s), and zooming, panning and adjusting a
 24 MP file are as immediate as on any other image. The filter is edge-directed with a colour-difference median
-stage, in the manner of AHD. The values shown under the cursor and in the pixel grid, and what saving, copying,
+stage, in the manner of AHD: a pixel's red and blue, less its green, are the median of its own estimate and those
+of the eight sites around it. Until 1.7.1 its own went in with red and blue the other way round; against seven
+cameras' own pictures mosaicked again and demosaiced, giving it its own colours lowered the mean CIE76 error in six by
+1–5% (the seventh, a 480 x 320 picture, came out 1% higher) and in strong colours (chroma over 40) by 4–13%, and
+left a little more false colour on flat grey (3–8%); in the two files compared, 7% and 19% of a develop's pixels
+changed by more than two levels of 8 bits. The values shown under the cursor and in the pixel grid, and what saving, copying,
 measuring and `deneb-cli` produce, come from the same filter run on the CPU, so they match what is on screen.
 A DNG whose sensor data is cut into tiles, each its own lossless JPEG (of the files tried: the Pixel 8 Pro's, the
 iPhone 12 Pro's, the Sigma fp's and the Adobe DNG Converter's), has its tiles unpacked at once on as many CPU
@@ -56,6 +61,18 @@ A compressed NEF (Nikon's lossless or lossy compression) can only be unpacked on
 on from the last; a third patch reads those codes from the file's buffer 64 bits at a time, where LibRaw takes them
 a byte at a time through its stream, with the same values. On the same PC the unpack of a 45 MP Z 7II file went from
 1.17 s to 0.27 s, and of a 24 MP Z 5 file from 0.62 s to 0.14 s (the best of five runs).
+Sony's lossless ARW keeps its sensor data in tiles, each its own lossless JPEG, which LibRaw unpacked one after
+another; a fourth patch unpacks them at once on all threads with the DNG patch's code, and unpacks on all threads the
+rows of Sony's lossy ARW and the 16-row steps of Panasonic's newer RW2 too (each stands on its own). A fifth reads a
+PEF's codes from the file's buffer 64 bits at a time, as the third does for a NEF. The values, and the data errors a
+damaged file reports, are LibRaw's own: checked on 170 copies cut short or with bytes changed. On a 32-thread laptop
+(i9-14900HX) the unpack (the best of five runs) of a 50 MP Sony A1 lossless file went from 0.73 s to 0.04 s, of a
+33 MP A7 IV lossless file from 0.44 s to 0.02 s, of an A1 lossy file from 0.16 s to 0.01 s, of a 47 MP Panasonic S1R
+file from 0.11 s to 0.01 s and of a 36 MP Pentax K-1 II file from 0.41 s to 0.10 s; `deneb-cli bench` decoded them
+(Develop RAW, lens correction on) in 0.10 s where 1.7.1 took 0.84 s, 0.07 s (0.52), 0.07 s (0.25), 0.07 s (0.18) and
+0.13 s (0.45), the Sony files reading the camera's smaller preview for the colour match and the lens correction taking
+about half the time it did (both below). Canon's CR3 is unpacked by LibRaw on four threads already (a colour plane each; the files tried hold one tile);
+Olympus's ORF and Canon's sRAW are still unpacked one code after another.
 Fujifilm's X-Trans files are demosaiced on the GPU, by Markesteijn's filter in one pass worked out as LibRaw works
 it out (the same values, but beside the lines where LibRaw's 512-pixel tiles meet): a 40 MP X-Trans file took
 1.4–1.6 s to open on a 32-thread PC with an RTX 3090, 3.7–4.6 s when LibRaw demosaiced it on those threads, its
@@ -85,7 +102,12 @@ shader still demosaics it as it draws; X-Trans pictures and those LibRaw develop
 on the GPU, on the Direct3D device of the X-Trans path (made once, after the window's own); an X-Trans picture is
 corrected in its develop there, its rows read from the GPU's memory as they are developed (not brought back and sent
 up again). On an RTX 3090, once the device was warm, it took 30–140 ms for 20–45 MP of Bayer data, and a 40 MP X-Trans
-develop took 130–171 ms with it where it took 84–120 ms without (the first Bayer file 100–130 ms). Without a GPU, or
+develop took 130–171 ms with it where it took 84–120 ms without (the first Bayer file 100–130 ms). The demosaic a
+Bayer file's correction starts with reads the sites under a group of 32 x 8 once and demosaics each site of the group
+once, where each pixel read its own 7x7 window and demosaiced its eight neighbours again (the same values): on an
+RTX 4060 Laptop GPU it went from 27–38 ms to 11 ms for 50 MP, and the whole correction from 55 to 29–30 ms for the
+47–50 MP Sony and Panasonic files and from 48 to 27 ms for a 45 MP Canon R5 file, most of what is left being the rows
+going to the GPU and back. Without a GPU, or
 with Config > GPU codec off, it is done on the CPU threads: on 32 threads 615 ms for a 26 MP Sony file, 304 ms for the
 40 MP X-Trans picture. Measured against the camera's JPEG of the same shot, a Sony a6700 file whose features lay 44 px
 from the JPEG's (root mean square; −11% at the corners) came to 1.2 px; the other Sony, Nikon Z and Fujifilm files
@@ -102,8 +124,11 @@ own picture, which the camera has corrected.
 A developed Bayer or X-Trans RAW takes its colour and tone from the camera's own picture (Config > Camera colour for
 RAW; on to start with). LibRaw's develop is neutral, the camera's colour matrix and a plain sRGB curve, so it is
 flatter and coloured otherwise than the JPEG the camera made of the same shot with its picture style and tone curve.
-Deneb decodes the largest JPEG in the file at 1/8 size, on another thread while the sensor data is unpacked, and sets
-the flatter half of its 8 x 8 blocks (none near black or white, none over a clipped sensor site; mapped through the
+Deneb decodes the largest JPEG in the file at 1/8 size, on another thread while the sensor data is unpacked (a
+smaller JPEG of the same shape beside it, at least 640 pixels across, in its place: Sony's 1616 x 1080 preview at 1/2,
+which was ready before the sensor data was unpacked in the files tried, where the full-size picture took about 90 ms,
+longer than the rest of the develop; the develop came out 0.3–0.8 CIE76 apart, median, and as close to the full-size picture), and sets
+the flatter half of its blocks (none near black or white, none over a clipped sensor site; mapped through the
 lens correction when that is off, as the camera's picture is corrected) against the same areas of the develop (a
 Bayer file's mosaic, an X-Trans file's demosaiced picture before its tone curve). A 3 x 3 matrix and one tone curve
 for the three channels are fitted on half of those blocks and checked on the other half, and they take the place of
