@@ -17,9 +17,9 @@ They are written into an image only when you save or copy it. Every key is liste
 
 The four icons at the lower right of the window are the colour panels: brightness / contrast (`B`), tone
 levels (`H`), R G B, hue and saturation (`J`) and curves (`C`). Point at an icon to see its name and key.
-At the top right are the measure tools and the point tags, and under them three buttons that turn the image: rotate
-(a click clockwise, a right-click counter-clockwise), flip horizontally and flip vertically, their icons turned and
-flipped as the image is.
+At the top right are the measure tools and the point tags, and under them two buttons that turn the image: rotate
+(a click clockwise, a right-click counter-clockwise) and flip (a click horizontally, a right-click vertically), their
+icons turned and flipped as the image is.
 
 - **Open** a panel by pressing its key, by clicking its icon, or from the menu's Adjust (the Menu key, or Alt+Space).
 - **Use** it by clicking or dragging inside it. The photo follows as you move. A press on the handle (the small

@@ -358,16 +358,17 @@ private:
     static constexpr int kToolCount = 4;      // Tone .. Curve: the adjust tools (Adjust menu)
     static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu, its first items)
     static constexpr int kIconCount = kToolCount + kMeasureCount + 1;  // icon i is Tool(i + 1); the last Tag
-    // Then the bar's buttons, which open no panel: rotate (a click clockwise, the right button counter-clockwise),
-    // flip horizontally, flip vertically. Their icons show how the image is turned (TurnLook).
-    static constexpr int kButtonCount = 3;
+    // Then the bar's buttons, which open no panel: rotate (a click clockwise, the right button counter-clockwise) and
+    // flip (a click horizontally, the right button vertically). Their icons show how the image is turned (TurnLook).
+    static constexpr int kButtonCount = 2;
     static constexpr int kBarCount = kIconCount + kButtonCount;
     void ToolButton(int b, bool right);
     // The image as shown (its file's tag, then the view's turn), as the turn buttons' icons draw it: turned by quarter
-    // quarters clockwise, then flipped across the screen's axes. Each key or button changes its own: R / Shift+R a
-    // quarter (a flip seen turned is the other one, so H and V change places), M H, Shift+M V. Kept while it is the
-    // file shown and the orientation it makes; else (another file, another way there) the plainest: the fewest flips,
-    // then the fewest quarters, H before V.
+    // quarters clockwise, then flipped across one of the screen's axes. Each key or button changes its own: R / Shift+R
+    // a quarter (a flip seen turned is the other one, so H and V change places), M H, Shift+M V (both flips are a half
+    // turn: the quarters take it, so the one flip icon shows the flip there is). Kept while it is the file shown and the
+    // orientation it makes; else (another file, another way there) the plainest: the fewest flips, then the fewest
+    // quarters, H before V.
     struct TurnLook {
         int quarter = 0;
         bool h = false, v = false;

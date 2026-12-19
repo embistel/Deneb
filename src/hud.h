@@ -91,14 +91,15 @@ public:
     // image, each with a faint dark glow round it (Glowing below).
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
     // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J). Icons 0..3 are the
-    // adjust tools (B H J C), 4..6 the measure tools (L K N), 7 the point tags (D), 8..10 the turn buttons.
-    static constexpr int kIcons = 11;
+    // adjust tools (B H J C), 4..6 the measure tools (L K N), 7 the point tags (D), 8 and 9 the turn buttons (rotate,
+    // flip).
+    static constexpr int kIcons = 10;
     struct ToolBarView {
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
         int active = -1, hot = -1;
         // The turn buttons' state, the image as shown (its file's tag, then the view): turned by quarter quarters
-        // clockwise, then flipped across the screen's axes.
+        // clockwise, then flipped across one of the screen's axes (never both: that is a half turn).
         int quarter = 0;
         bool flipH = false, flipV = false;
         std::wstring tip;

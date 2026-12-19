@@ -1675,9 +1675,9 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
         dc_->SetTransform(keep);
         break;
     }
-    case 9:     // flip horizontally: a solid triangle and its outline mirrored across an upright dashed line, the solid
-    case 10: {  // one at the left (flip vertically: lying, at the top); state on, flipped: on the other side
-        const bool down = i == 10;
+    case 9: {  // flip: a solid triangle and its outline mirrored across an upright dashed line, the solid one at the
+               // left; state 1, flipped horizontally: on the right; 2, flipped vertically: lying, the solid one below
+        const bool down = state == 2;
         const float side = state ? -1.0f : 1.0f;
         const auto at = [&](float u, float w) {
             u *= side;
@@ -1748,13 +1748,13 @@ void Hud::ToolBar(const ToolBarView& v)
                 dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + 1.0f, b.top + 1.0f, b.right - 1.0f, b.bottom - 1.0f), 6 * s, 6 * s),
                     brush_.Get(), W(1.5f * s));
             }
-            Icon(i, b, lit ? 1.0f : 0.92f, i == 8 ? v.quarter : i == 9 ? int(v.flipH) : i == 10 ? int(v.flipV) : 0);
+            Icon(i, b, lit ? 1.0f : 0.92f, i == 8 ? v.quarter : i == 9 ? (v.flipH ? 1 : v.flipV ? 2 : 0) : 0);
             dim_ = keep;
         }
         if (v.hot >= 0 && v.hot < kIcons && !v.tip.empty()) {  // the label, to the left of the icon
             const D2D1_RECT_F& b = v.icons[v.hot];
             const float right = v.bar.left - 6 * s, cy = (b.top + b.bottom) * 0.5f, h = 20 * s;
-            Text(v.tip, ui_.Get(), D2D1::RectF(right - 600 * s, cy - h * 0.5f, right, cy + h * 0.5f), DWRITE_TEXT_ALIGNMENT_TRAILING,
+            Text(v.tip, ui_.Get(), D2D1::RectF(std::min(0.0f, right - 600 * s), cy - h * 0.5f, right, cy + h * 0.5f), DWRITE_TEXT_ALIGNMENT_TRAILING,
                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, 1));
         }
     });

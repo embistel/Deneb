@@ -2095,11 +2095,12 @@ void App::SetOrientation(int o)
     Invalidate();
 }
 
-// The bar's turn buttons: rotate (clockwise; the right button counter-clockwise), flip horizontally, vertically.
+// The bar's turn buttons: rotate (clockwise; the right button counter-clockwise), flip (horizontally; the right button
+// vertically).
 void App::ToolButton(int b, bool right)
 {
     if (b == 0) Orient(right ? 8 : 6);
-    else if (!right) Orient(b == 1 ? 2 : 4);
+    else Orient(right ? 4 : 2);
 }
 
 namespace {
@@ -2148,6 +2149,10 @@ void App::Orient(int by)
         look.h = !look.h;
     } else if (by == 4) {
         look.v = !look.v;
+    }
+    if (look.h && look.v) {  // both flips: a half turn, for the flip icon has one flip to show
+        look.quarter = (look.quarter + 2) & 3;
+        look.h = look.v = false;
     }
     SetOrientation(ComposeOrientation(view_.orientation, by));
     turnLook_ = look;  // Look() keeps it when it is what is shown
@@ -7318,20 +7323,30 @@ void App::DrawToolBar()
     v.flipH = look.h;
     v.flipV = look.v;
     if (toolHot_ >= 0 && toolHot_ < kBarCount) {
-        // The label is the menu item's, with its key: "Brightness / Contrast   B". The rotate button's says how the
-        // image is turned now: by its file's tag, and by the view (not saved).
-        static const uint32_t kButtons[kButtonCount] = {IDM_ROTATE_CW, IDM_FLIP_H, IDM_FLIP_V};
+        // The label is the menu item's, with its key: "Brightness / Contrast   B". A turn button's then says what its
+        // right button does ("right click: flip vertical   Shift+M") and how the image is turned now: flipped, by its
+        // file's tag, and by the view (not saved).
+        static const uint32_t kButtons[kButtonCount][2] = {{IDM_ROTATE_CW, IDM_ROTATE_CCW}, {IDM_FLIP_H, IDM_FLIP_V}};
+        const auto label = [&](uint32_t id) {
+            std::wstring t;
+            for (const wchar_t c : keymap_.MenuText(id)) {
+                if (c == L'\t') t += L"   ";
+                else if (c != L'&') t += c;
+            }
+            return t;
+        };
         const uint32_t id = toolHot_ < kToolCount                  ? IDM_TOOL + 16 * uint32_t(toolHot_)
                             : toolHot_ < kToolCount + kMeasureCount ? IDM_MEASURE + 16 * uint32_t(toolHot_ - kToolCount)
                             : toolHot_ < kIconCount                 ? IDM_TAGS
-                                                                    : kButtons[toolHot_ - kIconCount];
-        for (const wchar_t c : keymap_.MenuText(id)) {
-            if (c == L'\t') v.tip += L"   ";
-            else if (c != L'&') v.tip += c;
-        }
+                                                                    : kButtons[toolHot_ - kIconCount][0];
+        v.tip = label(id);
         if (toolHot_ >= kIconCount) {
-            if (toolHot_ == kIconCount + 1 && look.h) v.tip += L"   \u00B7   flipped";
-            if (toolHot_ == kIconCount + 2 && look.v) v.tip += L"   \u00B7   flipped";
+            std::wstring right = label(kButtons[toolHot_ - kIconCount][1]);
+            if (!right.empty()) right[0] = wchar_t(towlower(right[0]));
+            v.tip += L"   \u00B7   right click: " + right;
+            // The flip the icon shows, unless the tag or the view's turn is that flip alone (said just after).
+            if (const int flip = look.h ? 2 : look.v ? 4 : 1; toolHot_ == kIconCount + 1 && flip != 1 && fileTurn != flip && view_.orientation != flip)
+                v.tip += L"   \u00B7   " + std::wstring(OrientationText(flip));
             if (fileTurn != 1) v.tip += L"   \u00B7   in its tag: " + std::wstring(OrientationText(fileTurn));
             if (view_.orientation != 1) v.tip += L"   \u00B7   not saved: " + std::wstring(OrientationText(view_.orientation));
         }
@@ -8685,7 +8700,7 @@ bool App::TakeShot()
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
-            static const wchar_t kLetters[] = L"bhjclkndrmv";  // the tools, then (--tool-hover) the turn's buttons
+            static const wchar_t kLetters[] = L"bhjclkndrm";  // the tools, then (--tool-hover) the turn's buttons
             wchar_t c = t.size() == 1 ? wchar_t(towlower(t[0])) : 0;
             if (c == L'u') c = L'j';  // J's other key
             if (c == L'x') c = L'h';  // H's
@@ -11448,7 +11463,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_) ToolRelease(false);
         measureDrag_ = false;
         return 0;
-    case WM_RBUTTONDBLCLK:  // a quick second right click on the rotate button: counter-clockwise once more
+    case WM_RBUTTONDBLCLK:  // a quick second right click on a turn button: counter-clockwise (flipped vertically) once more
         if (const int icon = ToolIconAt(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); icon >= kIconCount && !toolDrag_ && !measureDrag_) {
             ToolButton(icon - kIconCount, true);
             return 0;
