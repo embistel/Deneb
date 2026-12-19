@@ -69,6 +69,7 @@ struct ShotOptions {
     int profile[2] = {-1, 0};              // --profile C[,H]: with --tool l / k, the line through shown row (column) C, H either side
     int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
     bool noToolBar = false;                // --tool-bar off: as with Config > View adjust tools off (panels only)
+    int edges[3] = {-1, -1, -1};           // --tool-bar-edge / --file-slider / --frame-slider left|right|top|bottom: Config > Layout
     bool noTags = false;                   // --point-tags off: as with View > Show point tags off
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
@@ -305,7 +306,7 @@ private:
     bool ColorBarEnd(const D2D1_RECT_F& bar, int end, D2D1_RECT_F& tab) const;
     int ColorBarHit(int x, int y) const;
     bool ColorBarPress(int x, int y, bool right);
-    void ColorBarDrag(int y);
+    void ColorBarDrag(int x, int y);
     void ColorBarRelease();
     void SetStretchKind(bool stf);  // View > Colour map > Auto: STF or min..max, which A turns on
     void DrawColorBar();
@@ -392,7 +393,10 @@ private:
         float icon, gap, pad, section, margin;
     };
     BarLayout ToolBarLayout() const;
-    D2D1_RECT_F ToolBarRect() const;      // the icon bar's column at the right: its top part's top to its bottom part's bottom
+    D2D1_RECT_F ToolBarRect() const;      // the icon bar along its edge: its first part's start to its second part's end
+    // r kept clear of the icon bar where they meet: a rectangle along the bar's edge moves in from it, one across it
+    // is cut short of it (gap between).
+    D2D1_RECT_F ClearOfBar(D2D1_RECT_F r, float gap) const;
 
     D2D1_RECT_F ToolIconRect(int i) const;
     int ToolIconAt(int x, int y) const;   // the icon under (x, y): 0..kBarCount-1 (kIconCount.. the buttons), -1 none
@@ -531,6 +535,9 @@ private:
     void SetResizeOnNext(bool on);      // Config > Resize window to image on Next / Previous
     void SetColorManagement(bool on);
     void SetToolBar(bool on);
+    // Config > Layout: which (0 the icon bar, 1 the file slider, 2 the frame slider) to edge e; the sliders at the pointer.
+    void SetLayoutEdge(int which, Edge e);
+    void SetSliderHover(bool on);
     void SetPointTags(bool on);  // View > Show point tags
     // View > Colour map > Lock stretch (Shift+A): on, the window and midtones on screen are kept for the images after
     // this one.
@@ -645,9 +652,12 @@ private:
         bool moving = false;  // the last frame moved something: this one follows it at the display's pace
         int workers = THREAD_PRIORITY_ABOVE_NORMAL;  // the decoders' threads' priority set last (StepBrowse)
         float appear = 0, tagLift = 0;
+        float tagAlong = 0;      // the tag's offset along the axis: on the current file while the mouse moves the strip
+        bool fling = false;   // let go moving: the strip runs on (vel in files a ms), slowing down
     } browse_;
     ThumbCache thumbs_;
     std::vector<std::wstring> thumbList_;  // files_ as thumbs_ was last given them
+    uint64_t thumbGen_ = ~0ull;            // ... at filesGen_
     uint32_t thumbPx_ = 0;
     bool thumbsStarted_ = false;
     Keymap browseKeys_;                    // [Browse] of deneb_keys.ini: the list's own keys, before every other
@@ -682,14 +692,78 @@ private:
     void NoteColourEdit(const AdjustSet& before, const AdjustSet& after);
     void QuickColorApply();                // E: Quick colour apply's adjustment on the file on screen (one undo step)
     void ClearXmpColor();                  // the colour edit kept in the XMP of the file (and on screen) removed
-    // The list over the image: the thumbnails on an axis near the window's left edge, the current file's (larger)
-    // in the middle of the view, the others above and below it in the folder's order, the text column right of them.
+    // ------------------------------------------------------------------------------------------ the sliders (slider.cpp)
+    // The file slider (the browse list) and the frame slider (the row of pages or frames) each go along an edge of the
+    // window (Config > Layout): their thumbnails on an axis along it, the current one in the middle. With the pointer
+    // rested at a slider's edge it comes up (Config > Layout > Sliders at the pointer) and stays while the pointer is
+    // over it. Its thumbnails are dragged as a strip of film (let go moving, they run on and slow down), and a round
+    // scroll bar floats between them and the edge: its knob held, the whole folder (or animation) goes by under it.
+    // A slider's axis: along its edge (client x for Top and Bottom, y for Left and Right) from lo to hi, the middle at
+    // mid; the thumbnails' centres `cross` (the other coordinate), `in` the way into the window (+1 from the left or
+    // top edge, -1 from the right or bottom one), edgeAt the edge's own coordinate (Bottom: the status bar's top).
+    struct EdgeAxis {
+        Edge edge = Edge::Left;
+        float lo = 0, hi = 0, mid = 0, cross = 0, edgeAt = 0, in = 1;
+        bool Across() const { return deneb::Across(edge); }
+        float Along(float x, float y) const { return Across() ? x : y; }
+        float Over(float x, float y) const { return Across() ? y : x; }  // the other coordinate
+        D2D1_POINT_2F Point(float along, float over) const { return Across() ? D2D1::Point2F(along, over) : D2D1::Point2F(over, along); }
+        // The rectangle [a0, a1] along by [o0, o1] over (either order).
+        D2D1_RECT_F Rect(float a0, float a1, float o0, float o1) const;
+    };
+    static constexpr UINT_PTR kTimerEdgeHover = 41;  // the pointer rested at an edge: its slider comes up
+    static constexpr UINT_PTR kTimerEdgeLeave = 42;  // the pointer away from a slider it holds: the slider goes
+    static constexpr UINT_PTR kTimerPageThumbs = 43; // an animation's thumbnails missing: looked for again
+    enum class SliderKind { None, Files, Frames };
+    enum class SliderDrag { None, Press, Strip, Bar };
+    struct SliderState {
+        SliderKind waiting = SliderKind::None;  // the pointer rests at this one's edge (kTimerEdgeHover runs)
+        bool filesHeld = false, framesHeld = false;  // up for the pointer: they stay while it is over them
+        SliderKind kind = SliderKind::None;    // what the mouse holds (drag)
+        SliderDrag drag = SliderDrag::None;
+        float pressAlong = 0, grab = 0;        // where the press was along the axis; Bar: the knob's start to it
+        double pressView = 0;                  // the strip's place (in items) at the press
+        int pressItem = -1;                    // the item under the press (let go there unmoved: it is shown)
+        double moves[8][2]{};                  // (ms, place) of the last moves: how fast it was let go
+        int nMoves = 0;
+        int target = -1;                       // the item the strip (or the bar) last asked for
+        double askedAt = 0;                    // ... when (a frame or page shows a moment later)
+        SliderKind hotBar = SliderKind::None;  // the scroll bar under the pointer
+        bool hotKnob = false;
+        bool leaving = false;                  // kTimerEdgeLeave runs
+    } slider_;
+    EdgeAxis SliderAxis(Edge e, float inset) const;  // inset: the thumbnails' centres from the edge
+    float SliderBottom() const;                      // the sliders' bottom: the status bar's top
+    // The round scroll bar along the edge, outside the thumbnails: its track, and the knob for count items with the
+    // strip at view, the knob's length for `shown` of them.
+    struct SliderBarRects { D2D1_RECT_F track{}, knob{}; float lo = 0, span = 0, knobLen = 0; bool on = false; };
+    SliderBarRects SliderBar(const EdgeAxis& a, int count, double view, double shown) const;
+    SliderKind SliderAtEdge(int x, int y) const;     // the slider the pointer at (x, y) brings (None: not at an edge)
+    bool InSliderRoom(SliderKind k, int x, int y, float margin) const;  // over the slider (and its bar), margin round it
+    void SliderHover(int x, int y);                  // WM_MOUSEMOVE: the edges, and the sliders the pointer holds
+    void OnSliderTimer(UINT_PTR id);
+    void SliderLeft();                               // the pointer left the window
+    bool SliderPress(int x, int y, bool dbl);        // a left press on a slider: true when it took it
+    void SliderMove(int x, int y);
+    void SliderRelease(int x, int y);
+    void EndSliderDrag();                            // a drag let go of with no move (capture lost, layout changed)
+    void SliderGo(SliderKind k, int item, bool held);  // the strip (or bar) at item: shown (held: nothing decoded yet)
+    bool SliderUp(SliderKind k) const;
+    bool BarUnderSlider() const;
+    int SliderCount(SliderKind k) const;
+    double SliderView(SliderKind k) const;
+    void DrawSliderBar(SliderKind k, const EdgeAxis& a, int count, double view, double shown, float alpha);
+    // The browse list: the files' thumbnails along the file slider's edge, the current file's larger in the middle,
+    // the others either side in the folder's order; at the left or right edge the text (name, marks) beside each,
+    // at the top or bottom edge the current file's alone, past the tag.
     struct BrowseLayout {
-        D2D1_RECT_F box{};                 // the room it takes (the info panel starts right of it)
-        float cx = 0, cy = 0, half = 0;    // the thumbnails' axis, the middle, and half the view's height
+        EdgeAxis axis;
+        D2D1_RECT_F box{};                 // the room it takes (the info panel starts right of it at the left)
+        float cx = 0, cy = 0, half = 0;    // the middle thumbnail's centre, half the axis' length
         float cell = 0, cellMid = 0;       // a thumbnail's square, and the current file's
         float gap = 0, gapMid = 0;         // between two thumbnails, and round the middle one (the tag above it)
-        float textLeft = 0, textRight = 0;
+        float textLeft = 0, textRight = 0; // the text column (at the top or bottom: the current file's text block)
+        float textAt = 0;                  // top or bottom: where the current file's text starts (or ends) across
         double pos = 0;                    // where it is drawn, in files (index_ in the middle when still)
         int first = 0, last = -1;          // the files shown
     };
@@ -717,12 +791,19 @@ private:
         double frameAt = 0, period = 1000.0 / 60;
         bool moving = false;
         uint32_t framePx = 0, frameFocus = 0;  // what the player was last asked for (WantThumbs)
+        double thumbPoll = 0;    // an animation's thumbnails missing: looked for again at this time
+        bool fling = false;      // let go moving: the strip runs on (vel in items a ms), slowing down
+        int want = -1;           // the page or frame the slider asked for, until it is on screen (the strip waits there)
+        double wantAt = 0, frameDt = 0;
+        float tagAlong = 0;      // the tag's offset along the axis: on the current one while the mouse moves the strip
     } pageRow_;
     ThumbCache pageThumbs_;
     std::vector<std::wstring> pageThumbList_;  // the pages as pageThumbs_ was last given them
     uint32_t pageThumbPx_ = 0;
     bool pageThumbsStarted_ = false;
     struct PageRowLayout {
+        EdgeAxis axis;
+        D2D1_RECT_F box{};                   // the room it takes
         float cx = 0, cy = 0;                // the middle one's centre
         float cell = 0, cellMid = 0;         // a thumbnail's square, and the middle one's
         float gap = 0, gapMid = 0;           // between two, and either side of the middle one
@@ -797,6 +878,7 @@ private:
     Loader loader_;
 
     std::vector<std::wstring> files_;
+    uint64_t filesGen_ = 0;  // one more at each change to files_ (SyncThumbs)
     uint32_t scanSeq_ = 0;    // folder scans started
     std::wstring exifKey_;               // the file (and page) exifLines_ are of, or are being read for
     std::vector<ExifLine> exifLines_;
@@ -898,6 +980,7 @@ private:
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
     HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr, ramMenu_ = nullptr;
+    HMENU layoutMenu_ = nullptr, edgeMenus_[3] = {};  // Config > Layout, and its Icon bar, File slider, Frame slider
     uint32_t ramIniMB_ = 0;  // Config > Memory budget's last item: the size Deneb.ini gave that is none of the presets (0: none)
     uint64_t ramBudget_ = uint64_t(3) << 30;  // the memory budget in bytes (RamBudgetBytes), as the loader has it
     std::wstring readAheadFile_;              // RequestAround's log: the file whose pages it last read ahead, and how many

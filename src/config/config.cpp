@@ -214,6 +214,7 @@ bool LoadKeyList(std::wstring& err)
 enum Id : int {
     kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
     kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
+    kBarEdge, kFileEdge, kFrameEdge, kSliderHover,                                                  // (Layout)
     kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dSpeed,  // 3D mouse
     k3dDead, k3dDominant,                                                                                // & joystick
@@ -353,6 +354,29 @@ const Item kItems[kIdCount] = {
      L"Point tags are numbered marks with a short label on spots of a large image, kept in its XMP. The tag tool (D) "
      L"always shows them; this shows them the rest of the time too.",
      L"View › Show point tags · Shift+D", L"point-tags", kIdCount},
+    {kBarEdge, kView, Kind::Segments, 0xE9E9, L"Layout", L"Icon bar",
+     L"The edge of the window the tool icons go along. The colour map's bar takes the opposite edge.",
+     L"The icons of the adjust and measure tools and the turn buttons line up along this edge, and a tool's panel opens "
+     L"beside them. The colour map's bar (View › Colour map › Display colour map) goes to the opposite edge, and steps "
+     L"aside while a slider is up.",
+     L"Config › Layout › Icon bar", L"tool-bar-edge", kIdCount},
+    {kFileEdge, kView, Kind::Segments, 0xE8B9, L"Layout", L"File slider",
+     L"The edge the folder's thumbnails come along when you browse (Up / Down).",
+     L"Up and Down bring the folder's images in as thumbnails along this edge, the one on screen in the middle. With "
+     L"the pointer at that edge it comes too: drag the thumbnails, or the round scroll bar beside them to go through a "
+     L"long folder fast.",
+     L"Config › Layout › File slider", L"file-slider", kIdCount},
+    {kFrameEdge, kView, Kind::Segments, 0xE786, L"Layout", L"Frame slider",
+     L"The edge an animation's frames or a file's pages come along (Comma / Period).",
+     L"Stepping through the frames of an animation or the pages of a multi-page file brings them in as thumbnails along "
+     L"this edge. With the pointer at that edge it comes too, with a round scroll bar for long animations. On the same "
+     L"edge as the file slider, the pointer brings the frames of a file that has them, else the folder's files.",
+     L"Config › Layout › Frame slider", L"frame-slider", kIdCount},
+    {kSliderHover, kView, Kind::Toggle, 0xE962, L"Layout", L"Sliders at the pointer",
+     L"Bring a slider up when the pointer rests at its edge of the window.",
+     L"Rest the pointer at the file slider's or the frame slider's edge for a moment and it comes up; it goes again when "
+     L"the pointer leaves it. Off: only the keys bring them up.",
+     L"Config › Layout › Sliders at the pointer", L"slider-hover", kIdCount},
 
     {kRButton, kMouse, Kind::Segments, 0xE962, L"Mouse", L"Right button",
      L"What the right mouse button does on the image.",
@@ -695,6 +719,10 @@ int Get(Id id, const State& st)
     case kDebug: return s.debugInfo;
     case kToolBar: return s.toolBar;
     case kPointTags: return s.pointTags;
+    case kBarEdge: return int(s.toolBarEdge);
+    case kFileEdge: return int(s.fileSlider);
+    case kFrameEdge: return int(s.frameSlider);
+    case kSliderHover: return s.sliderHover;
     case kRButton: return st.rbutton == L"Menu";
     case kWheel: return int(std::lround(s.wheelStep * 1000));
     case kRememberPos: return s.rememberPosition;
@@ -745,6 +773,10 @@ void Set(Id id, State& st, int v)
     case kDebug: s.debugInfo = v != 0; break;
     case kToolBar: s.toolBar = v != 0; break;
     case kPointTags: s.pointTags = v != 0; break;
+    case kBarEdge: s.toolBarEdge = Edge(std::clamp(v, 0, 3)); break;
+    case kFileEdge: s.fileSlider = Edge(std::clamp(v, 0, 3)); break;
+    case kFrameEdge: s.frameSlider = Edge(std::clamp(v, 0, 3)); break;
+    case kSliderHover: s.sliderHover = v != 0; break;
     case kRButton: st.rbutton = v ? L"Menu" : L"ROI"; break;
     case kWheel: s.wheelStep = v == gCustomWheelKey ? gCustomWheel : v / 1000.0; break;
     case kRememberPos: s.rememberPosition = v != 0; break;
@@ -869,6 +901,8 @@ void BuildOptions()
         {int(ZoomFilter::Nearest), L"Nearest neighbour", L"No smoothing: every pixel as it is"},
     };
     gOpts[kRButton] = {{0, L"Select a region"}, {1, L"Open the menu"}};
+    for (const int id : {int(kBarEdge), int(kFileEdge), int(kFrameEdge)})
+        gOpts[id] = {{int(Edge::Left), L"Left"}, {int(Edge::Right), L"Right"}, {int(Edge::Top), L"Top"}, {int(Edge::Bottom), L"Bottom"}};
     static const wchar_t* const kAxisHint[2][kInputAxes] = {
         {L"push sideways", L"push forward / back", L"push down / pull up", L"tilt forward / back", L"tilt sideways", L"twist",
          L"", L"", L""},

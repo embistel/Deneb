@@ -97,6 +97,7 @@ public:
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
         int active = -1, hot = -1;
+        int edge = 1;  // the bar's edge (as Edge has it): its labels on the window's side of it
         // The turn buttons' state, the image as shown (its file's tag, then the view): turned by quarter quarters
         // clockwise, then flipped across the screen's axes.
         int quarter = 0;
@@ -264,7 +265,7 @@ public:
     struct BarEnd { std::wstring text; bool tab = false, lit = false; D2D1_RECT_F rect{}; };
     struct BarSpan { bool on = false; float top = 0, bottom = 0; bool topTick = false, bottomTick = false; };
     struct BarMark { bool on = false; float arrowY = 0, labelY = 0; float rgb[3] = {}; std::wstring label; };
-    void ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2]);
+    void ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2], int edge = 0);
     // The browse list (App's quick browsing): a panel at the window's left, a row an image (its thumbnail, its name
     // and marks), the highlighted row taller with what is known of the file beside its thumbnail. The header (the
     // sort, the place in the list) above, the keys below, a batch job's progress over them. App lays it out (the
@@ -275,6 +276,7 @@ public:
     struct BrowseItem {
         D2D1_RECT_F cell{};                  // the square the thumbnail is fitted in (its box hugs the picture)
         float textLeft = 0, textRight = 0;   // the name and the lines under it, centred on the cell's height
+        float textAt = 0;                    // at the top edge: the text's top; at the bottom: its bottom (centred)
         std::shared_ptr<const Thumb> thumb;  // null: not made yet
         bool failed = false, origin = false; // failed: none can be made; origin: the file the list opened on
         std::wstring name, marks;            // marks: the rating's stars and the colour edit, under the name
@@ -284,12 +286,27 @@ public:
     struct BrowseView {
         std::vector<BrowseItem> items;       // drawn in order: the current file last, over its neighbours
         std::wstring sort, place;            // the tag: the order ("Name"), and the place in the folder ("3 / 5")
-        D2D1_POINT_2F tag{};                 // the middle of its bottom edge
+        D2D1_POINT_2F tag{};                 // the middle of its bottom edge (tagBelow: of its top edge)
         float tagAlpha = 1, tagFlash = 0;    // tagFlash 1..0: the order just changed
+        int edge = 0;                        // the slider's edge (as Edge has it): the text's side, the origin's dot
+        bool tagBelow = false;               // the tag under the middle thumbnail (the top edge's)
     };
     void BrowseList(const BrowseView& v);
+    // A slider's round scroll bar (App::DrawSliderBar): a dark pill along the edge and in it a light one, the knob,
+    // for the share of the items the slider shows; while held, the place it stands for on a dark box beside it, on
+    // the window's side of labelAt (labelSide: the slider's edge, as Edge has it).
+    struct SliderBarView {
+        D2D1_RECT_F track{}, knob{};
+        float alpha = 1;
+        bool hot = false, held = false;
+        std::wstring label;
+        D2D1_POINT_2F labelAt{};
+        int labelSide = 0;
+    };
+    void SliderBar(const SliderBarView& v);
     // Panels anchored top left (the info panel) start this far right: the browse list's room.
     void SetLeftInset(float x) { leftInset_ = x; }
+    void SetTopInset(float y) { topInset_ = y; }  // the info panel and a toast below this (an icon bar or slider at the top)
     // HDR (FP16 scRGB) swap chain: colours are sRGB values meant for SDR white, so they are linearised and
     // scaled to the Windows SDR white level (whiteScale = SDR white / 80 cd/m2). 0 = SDR swap chain.
     void SetWhiteScale(float whiteScale) { whiteScale_ = whiteScale; }
@@ -331,10 +348,13 @@ private:
     float scale_ = 1.0f;
     float whiteScale_ = 0.0f;
     float dim_ = 1.0f;
-    float leftInset_ = 0.0f;
+    float leftInset_ = 0.0f, topInset_ = 0.0f;
     bool glow_ = false;
     // The browse list's thumbnails as bitmaps, under their Thumb's serial (made again for another white level).
     std::unordered_map<uint64_t, ComPtr<ID2D1Bitmap1>> thumbBitmaps_;
+    struct LineLayouts { ComPtr<IDWriteTextLayout> halo, ink; uint64_t used = 0; };
+    std::unordered_map<std::wstring, LineLayouts> lines_;  // BrowseList's lines, kept while they are drawn
+    uint64_t lineFrame_ = 0;
     float thumbWhite_ = -1.0f;
     ID2D1Bitmap1* ThumbBitmap(const Thumb& t);
     ComPtr<ID2D1Factory1> factory_;
@@ -359,6 +379,7 @@ private:
     // The stars of layout (text: what it lays out) in gold and gray, a little larger than the text, and a label's
     // dot in its colour. Before the layout is measured: the stars widen the line.
     void PaintStars(IDWriteTextLayout* layout, const std::wstring& text, float alpha = 1.0f);
+    void TintStars(const std::wstring& text, float alpha);
     // Where each star of a layout PaintStars did is, laid out at origin.
     void StarRects(IDWriteTextLayout* layout, const std::wstring& text, D2D1_POINT_2F origin, std::vector<D2D1_RECT_F>& out);
 };

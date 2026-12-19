@@ -12,6 +12,13 @@ namespace deneb {
 
 enum class Background : uint32_t { Dark, Black, Gray, White };
 
+// The window's edges, where the file slider (the browse list), the frame slider (the row of pages or frames) and the
+// icon bar go (Config > Layout). The colour map's bar takes the edge opposite the icon bar's.
+enum class Edge : uint32_t { Left, Right, Top, Bottom };
+constexpr Edge Opposite(Edge e) { return Edge(uint32_t(e) ^ 1u); }
+constexpr bool Across(Edge e) { return e == Edge::Top || e == Edge::Bottom; }  // along it runs across the window
+const wchar_t* EdgeName(Edge e);  // "left" .. as Deneb.ini has it
+
 // Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
@@ -97,6 +104,12 @@ struct Settings {
     bool lensCorrection = true;           // camera RAWs: the lens distortion corrected as the camera does (View > Lens correction)
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Config > View adjust tools)
+    // Config > Layout: the edge of the window each of them goes to (tool-bar-edge, file-slider, frame-slider). The
+    // colour map's bar goes to the edge opposite the icon bar's.
+    Edge toolBarEdge = Edge::Right;
+    Edge fileSlider = Edge::Left;
+    Edge frameSlider = Edge::Bottom;
+    bool sliderHover = true;              // the pointer held at a slider's edge brings it up (slider-hover)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)
     double levelsAutoClip = 0.1;          // the levels strip's Auto (H): percent of the samples beyond black and beyond

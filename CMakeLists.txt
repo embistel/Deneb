@@ -388,6 +388,7 @@ add_executable(Deneb WIN32
     src/browsethumbs.cpp
     src/browse.cpp
     src/pagerow.cpp
+    src/slider.cpp
     src/controller.cpp
     res/deneb.rc
     ${SHADER_HEADERS}

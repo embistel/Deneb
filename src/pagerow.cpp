@@ -77,7 +77,11 @@ void App::PageRowShow()
 void App::PageRowHide()
 {
     if (!pageRow_.on) return;
+    if (slider_.kind == SliderKind::Frames) EndSliderDrag();
     pageRow_.on = false;
+    pageRow_.fling = false;
+    pageRow_.want = -1;
+    slider_.framesHeld = false;
     if (hwnd_) KillTimer(hwnd_, kTimerPageRow);
     InvalidateOverlay();
 }
@@ -92,19 +96,26 @@ App::PageRowLayout App::LayOutPageRow() const
 {
     PageRowLayout l;
     const float s = DpiScale(), w = float(clientW_), h = float(clientH_);
-    const float bottom = h - (showStatus_ && !sizing_ ? hud_.StatusBarHeight() : 0.0f);
+    const Edge edge = settings_.frameSlider;
+    const bool across = Across(edge);
     l.cellMid = std::round(std::clamp(std::min(w, h) * 0.17f, 72 * s, 150 * s));
     l.cell = std::round(l.cellMid * 0.62f);
     l.gap = std::round(12 * s);
-    l.gapMid = std::round(20 * s);
-    l.cx = std::round(w * 0.5f);
-    l.cy = std::round(bottom - 18 * s - l.cellMid * 0.5f);
+    l.gapMid = std::round((across ? 20 : 34) * s);  // at the left or right the tag sits in it, over the middle one
+    // The thumbnails' axis 30 px in from the edge (the scroll bar between) and the middle one's half.
+    l.axis = SliderAxis(edge, std::round(30 * s + l.cellMid * 0.5f));
+    const EdgeAxis& a = l.axis;
+    const D2D1_POINT_2F c = a.Point(a.mid, a.cross);
+    l.cx = c.x;
+    l.cy = c.y;
     l.count = int(RowCount());
     l.pos = pageRow_.view;
     const float stepMid = l.cellMid * 0.5f + l.gapMid + l.cell * 0.5f, step = l.cell + l.gap;
-    const int span = int(std::ceil(std::max(0.0f, l.cx - stepMid) / step)) + 2;
+    const int span = int(std::ceil(std::max(0.0f, (a.hi - a.lo) * 0.5f - stepMid) / step)) + 2;
     l.first = std::max(0, int(std::floor(l.pos)) - span);
     l.last = std::min(l.count - 1, int(std::ceil(l.pos)) + span);
+    // The room: from the edge past the middle one (and its tag at the top or bottom).
+    l.box = a.Rect(a.lo, a.hi, a.edgeAt, a.cross + a.in * (l.cellMid * 0.5f + std::round((across ? 30 : 10) * s)));
     return l;
 }
 
@@ -116,15 +127,19 @@ D2D1_RECT_F App::PageRowCell(const PageRowLayout& l, int i, float* focus) const
     const float f = float(std::max(0.0, 1 - ad));
     const float size = l.cell + (l.cellMid - l.cell) * f;
     if (focus) *focus = f;
-    const float x = l.cx + off;
-    return D2D1::RectF(x - size * 0.5f, l.cy - size * 0.5f, x + size * 0.5f, l.cy + size * 0.5f);
+    const float along = l.axis.mid + off;
+    return l.axis.Rect(along - size * 0.5f, along + size * 0.5f, l.axis.cross - size * 0.5f, l.axis.cross + size * 0.5f);
 }
 
 int App::PageRowAt(int x, int y) const
 {
     if (!pageRow_.on || pageRow_.appear < 0.5f) return -1;
     const PageRowLayout l = LayOutPageRow();
-    for (int i = l.first; i <= l.last; ++i) {
+    // The one nearest the middle first: its square reaches over its neighbours'.
+    std::vector<std::pair<double, int>> order;
+    for (int i = l.first; i <= l.last; ++i) order.emplace_back(std::fabs(double(i) - l.pos), i);
+    std::sort(order.begin(), order.end());
+    for (const auto& [dist, i] : order) {
         const D2D1_RECT_F c = PageRowCell(l, i, nullptr);
         if (float(x) >= c.left && float(x) < c.right && float(y) >= c.top && float(y) < c.bottom) return i;
     }
@@ -196,6 +211,7 @@ void App::StepPageRow()
     pageRow_.frameAt = now;
     if (pageRow_.moving && gap > 2 && gap < 40) pageRow_.period += (gap - pageRow_.period) * 0.1;
     const double dt = pageRow_.moving ? std::clamp(gap, 0.0, 3 * pageRow_.period) : pageRow_.period;
+    pageRow_.frameDt = dt;
     bool moving = false;
     if (pageRow_.on && RowCount() < 2) pageRow_.on = false;  // another file, or its pages not known now
     // Coming in (120 ms) or going out (160 ms).
@@ -211,23 +227,50 @@ void App::StepPageRow()
         }
     }
     if (pageRow_.appear > 0) {
-        // To the one on screen on a critically damped spring, as the browse list goes (StepBrowse).
-        const double goal = RowCurrent();
+        const int count = int(RowCount());
         double& p = pageRow_.view;
         double& v = pageRow_.vel;
-        if (std::fabs(goal - p) > 8) p = goal - std::copysign(8.0, goal - p);
-        constexpr double w = 0.042;
-        const double d0 = p - goal, c = v + w * d0, e = std::exp(-w * dt);
-        p = goal + (d0 + c * dt) * e;
-        v = (v - w * c * dt) * e;
-        if (std::fabs(goal - p) < 0.002 && std::fabs(v) < 0.0004) {
-            p = goal;
-            v = 0;
-        } else {
+        // The frame or page the slider asked for, until it is on screen (a frame comes from the player a moment later;
+        // the strip waits there, not back at the one before).
+        if (pageRow_.want >= 0 && (uint32_t(pageRow_.want) == RowCurrent() || now - pageRow_.wantAt > 2500)) pageRow_.want = -1;
+        if (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Frames) {
+            // Held by the mouse (the strip, or the scroll bar's knob): where the pointer put it (SliderMove).
+        } else if (pageRow_.fling && count >= 2) {
+            // Let go moving: on, slowing down, as the browse list's (StepBrowse); each frame passed is asked for.
+            p += v * dt;
+            v *= std::exp(-dt / 330.0);
+            const bool end = p <= 0 || p >= count - 1;
+            p = std::clamp(p, 0.0, double(count - 1));
+            const int at = int(std::lround(p));
+            if (end || std::fabs(v) < 0.0025) {
+                pageRow_.fling = false;
+                v = 0;
+                SliderGo(SliderKind::Frames, at, false);
+            } else if (at != slider_.target) {
+                SliderGo(SliderKind::Frames, at, true);
+            }
             moving = true;
+        } else {
+            // To the one on screen on a critically damped spring, as the browse list goes (StepBrowse).
+            const double goal = pageRow_.want >= 0 ? pageRow_.want : RowCurrent();
+            if (std::fabs(goal - p) > 8) p = goal - std::copysign(8.0, goal - p);
+            constexpr double w = 0.042;
+            const double d0 = p - goal, c = v + w * d0, e = std::exp(-w * dt);
+            p = goal + (d0 + c * dt) * e;
+            v = (v - w * c * dt) * e;
+            if (std::fabs(goal - p) < 0.002 && std::fabs(v) < 0.0004) {
+                p = goal;
+                v = 0;
+            } else {
+                moving = true;
+            }
         }
-        // An animation's thumbnails come with no message: looked for again each frame until those shown are there.
-        if (RowFrames() && !PageRowThumbsReady()) moving = true;
+        // An animation's thumbnails come with no message: looked for again ten times a second until those shown are
+        // there (not every refresh: that drew the whole overlay for nothing, and took time from the decoder making them).
+        if (RowFrames() && hwnd_ && now >= pageRow_.thumbPoll && !PageRowThumbsReady()) {
+            pageRow_.thumbPoll = now + 100;
+            SetTimer(hwnd_, kTimerPageThumbs, 100, nullptr);  // (OnSliderTimer: the overlay drawn again)
+        }
     }
     pageRow_.moving = moving;
     if (moving) InvalidateOverlay();
@@ -239,7 +282,11 @@ void App::DrawPageRow()
     const PageRowLayout l = LayOutPageRow();
     if (l.count < 2) return;
     const float s = DpiScale(), appear = EaseOut(pageRow_.appear);
-    const float rise = (1 - appear) * 24 * s;  // coming up from below
+    const EdgeAxis& ax = l.axis;
+    const bool across = ax.Across();
+    const float rise = -ax.in * (1 - appear) * 24 * s;  // coming in from the edge
+    const float riseX = across ? 0.0f : rise, riseY = across ? rise : 0.0f;
+    const float half = std::max(1.0f, (ax.hi - ax.lo) * 0.5f);
     const bool frames = RowFrames();
     std::vector<std::pair<double, int>> order;  // farthest from the middle first: the current one over its neighbours
     for (int i = l.first; i <= l.last; ++i) order.emplace_back(std::fabs(double(i) - l.pos), i);
@@ -248,12 +295,11 @@ void App::DrawPageRow()
     for (const auto& [dist, i] : order) {
         float focus = 0;
         D2D1_RECT_F cell = PageRowCell(l, i, &focus);
-        // Fading out towards the window's sides.
-        const float off = std::fabs((cell.left + cell.right) * 0.5f - l.cx);
-        const float edge = 1 - Smooth((off / std::max(1.0f, l.cx) - 0.72f) / 0.28f);
+        // Fading out towards the axis' ends.
+        const float off = std::fabs(ax.Along((cell.left + cell.right) * 0.5f, (cell.top + cell.bottom) * 0.5f) - ax.mid);
+        const float edge = 1 - Smooth((off / half - 0.72f) / 0.28f);
         if (edge <= 0.01f) continue;
-        cell.top += rise;
-        cell.bottom += rise;
+        cell = D2D1::RectF(cell.left + riseX, cell.top + riseY, cell.right + riseX, cell.bottom + riseY);
         Hud::BrowseItem it;
         it.cell = cell;
         it.alpha = appear * edge;
@@ -268,18 +314,35 @@ void App::DrawPageRow()
         v.items.push_back(std::move(it));
     }
     // The tag over the middle picture: what they are, and the place among them.
-    const uint32_t current = RowCurrent();
+    const uint32_t current = pageRow_.want >= 0 ? uint32_t(pageRow_.want) : RowCurrent();
     const bool counted = !frames || player_.FrameCount() || (shown_ && shown_->image && shown_->image->frameCount);
     v.sort = frames ? L"Frame" : L"Page";
     v.place = std::to_wstring(current + 1) + (counted ? L" / " + std::to_wstring(l.count) : std::wstring());
-    float half = l.cellMid / 3;  // a 3:2 box while its thumbnail is not made
+    // Over the middle one (under it at the top edge). While the mouse holds or flings the strip it can stop between
+    // two: the tag rides on the current one then (eased along, so letting go does not make it jump).
+    const bool mouse = pageRow_.fling || (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Frames);
+    float size = l.cellMid, along = 0;
+    if (mouse && int(current) < l.count) {
+        const D2D1_RECT_F c = PageRowCell(l, int(current), nullptr);
+        along = ax.Along((c.left + c.right) * 0.5f, (c.top + c.bottom) * 0.5f) - ax.mid;
+        size = c.right - c.left;
+    }
+    pageRow_.tagAlong += (along - pageRow_.tagAlong) * float(1 - std::exp(-pageRow_.frameDt / 35.0));
+    if (std::fabs(along - pageRow_.tagAlong) < 0.5f) pageRow_.tagAlong = along;
+    else InvalidateOverlay();
+    float tagHalf = size / 3;  // a 3:2 box while its thumbnail is not made
     const std::shared_ptr<const Thumb> mid = frames ? player_.FrameThumb(current) : pageThumbs_.Get(PageSource(currentPath_, current));
     if (mid && mid->width && mid->height)
-        half = float(mid->height) * std::min(l.cellMid / float(mid->width), l.cellMid / float(mid->height)) * 0.5f;
-    half += 3 * s;  // its white box
-    v.tag = D2D1::Point2F(l.cx, std::round(l.cy - half + 1 * s + rise));
+        tagHalf = float(mid->height) * std::min(size / float(mid->width), size / float(mid->height)) * 0.5f;
+    tagHalf += 3 * s;  // its white box
+    v.edge = int(ax.edge);
+    v.tagBelow = ax.edge == Edge::Top;
+    const D2D1_POINT_2F at = ax.Point(ax.mid + pageRow_.tagAlong, ax.cross);
+    v.tag = v.tagBelow ? D2D1::Point2F(std::round(at.x + riseX), std::round(at.y + tagHalf - 1 * s + riseY))
+                       : D2D1::Point2F(std::round(at.x + riseX), std::round(at.y - tagHalf + 1 * s + riseY));
     v.tagAlpha = appear;
     hud_.BrowseList(v);
+    DrawSliderBar(SliderKind::Frames, ax, l.count, l.pos, (ax.hi - ax.lo) / double(l.cell + l.gap), appear);
 }
 
 } // namespace deneb
