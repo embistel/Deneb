@@ -8337,12 +8337,12 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                 details = RawNotes(details);  // the camera and exposure are in the EXIF below
             develop.swap(details);
         }
-        // Of the format's details, what a viewer asks about: lossless or not, animated, which page, CMYK, cut short.
-        // All of them (a FITS file's BITPIX, a JPH's levels, a TIFF's compression, ...) and a DICOM file's transfer
-        // syntax are on the debug part's Format line.
+        // Of the format's details, what a viewer asks about: lossless or not, animated, which page (an OpenEXR file's
+        // layer or channel), CMYK, cut short. All of them (a FITS file's BITPIX, a JPH's levels, a TIFF's compression,
+        // ...) and a DICOM file's transfer syntax are on the debug part's Format line.
         const auto asked = [](const std::wstring& d) {
-            for (const wchar_t* p : {L"lossless", L"lossy", L"near-lossless", L"mixed", L"animated", L"page ", L"plane ", L"CMYK",
-                                     L"truncated"})
+            for (const wchar_t* p : {L"lossless", L"lossy", L"near-lossless", L"mixed", L"animated", L"page ", L"plane ",
+                                     L"layer ", L"channel ", L"CMYK", L"truncated"})
                 if (d.rfind(p, 0) == 0) return true;
             return d.size() > 7 && d.compare(d.size() - 7, 7, L" frames") == 0;
         };

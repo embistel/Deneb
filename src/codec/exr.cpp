@@ -1,10 +1,11 @@
 // OpenEXR via tinyexr (RGBA float), as tinyexr's LoadEXRFromMemory makes it: R, G, B and A by name (alpha 1 without
-// A), a single-channel image's channel in all four. Deneb's tinyexr (ports/tinyexr) decodes an image's scanline blocks
-// or tiles on every thread, through tinyexr_run_workers, pointed here at the shared pool. A scanline image's rows come
-// straight here block by block (tinyexr_set_scanline_sink) and go into the RGBA picture as they come; a tiled image's
-// tiles are put together into it afterwards, the image's rows side by side. A scanline image of half samples goes
-// through the integrated GPU when it is up (codec/exrgpu.h): its rows' halves straight to the GPU, which makes the
-// RGBA floats.
+// A), a single-channel image's channel in all four. A file's layers (ViewLayer.Combined.R, diffuse.R, ...) and the
+// channels of none are its pages (ExrPages): the image itself first, or the render's; a page of one channel is made
+// gray straight away. Deneb's tinyexr (ports/tinyexr) decodes an image's scanline blocks or tiles on every thread,
+// through tinyexr_run_workers, pointed here at the shared pool. A scanline image's rows come straight here block by
+// block (tinyexr_set_scanline_sink) and go into the picture as they come; a tiled image's tiles are put together into
+// it afterwards, the image's rows side by side. A scanline image of half R, G and B goes through the integrated GPU
+// when it is up (codec/exrgpu.h): its rows' halves straight to the GPU, which makes the RGBA floats.
 #include "codec/codec.h"
 #include "codec/exrgpu.h"
 
@@ -43,11 +44,24 @@ struct ExrParts {
     }
 };
 
-// n RGBA pixels at o from samples from.. of the channels src[] (R G B A; A -1: 1.0), each sample's 32 bits (a float;
-// a UINT channel's bits, as tinyexr copies them).
-inline void PutPixels(uint32_t* o, unsigned char* const* images, const int src[4], size_t from, size_t n)
+// n pixels of oc samples at o from samples from.. of the channels src[] (R G B A; A -1: 1.0), each sample's 32 bits
+// (a float; a UINT channel's bits, as tinyexr copies them). oc 4: RGBA; a gray page's (R, G and B one channel): 1, its
+// channel, or 2, with its alpha.
+inline void PutPixels(uint32_t* o, unsigned char* const* images, const int src[4], uint32_t oc, size_t from, size_t n)
 {
     const uint32_t* r = reinterpret_cast<const uint32_t*>(images[src[0]]) + from;
+    if (oc == 1) {
+        std::memcpy(o, r, n * 4);
+        return;
+    }
+    if (oc == 2) {
+        const uint32_t* a = reinterpret_cast<const uint32_t*>(images[src[3]]) + from;
+        for (size_t i = 0; i < n; ++i) {
+            o[2 * i] = r[i];
+            o[2 * i + 1] = a[i];
+        }
+        return;
+    }
     const uint32_t* g = reinterpret_cast<const uint32_t*>(images[src[1]]) + from;
     const uint32_t* b = reinterpret_cast<const uint32_t*>(images[src[2]]) + from;
     if (src[3] >= 0) {
@@ -72,6 +86,7 @@ inline void PutPixels(uint32_t* o, unsigned char* const* images, const int src[4
 struct RowSink {
     Image* out = nullptr;
     int src[4] = {-1, -1, -1, -1};
+    uint32_t oc = 4;  // samples a pixel (PutPixels)
     size_t width = 0, height = 0;
     std::vector<uint8_t> done;  // rows written
 };
@@ -80,7 +95,7 @@ int SinkBegin(void* ctx, int w, int h)
 {
     RowSink& s = *static_cast<RowSink*>(ctx);
     try {
-        s.out->Allocate(uint32_t(w), uint32_t(h), 4, PixelType::F32, 32);
+        s.out->Allocate(uint32_t(w), uint32_t(h), s.oc, PixelType::F32, 32);
         s.done.assign(size_t(h), 0);
     } catch (const std::bad_alloc&) {
         return 0;
@@ -97,7 +112,7 @@ void SinkRows(void* ctx, unsigned char** images, int first, int rows)
     for (int r = 0; r < rows; ++r) {
         const size_t y = size_t(first) + size_t(r);
         if (first < 0 || y >= s.height) continue;
-        PutPixels(o + y * s.width * 4, images, s.src, size_t(r) * s.width, s.width);
+        PutPixels(o + y * s.width * s.oc, images, s.src, s.oc, size_t(r) * s.width, s.width);
         s.done[y] = 1;
     }
 }
@@ -150,11 +165,104 @@ uint32_t BlockLines(int compression)
     }
 }
 
+// A page of an OpenEXR file: the channels shown as R, G, B and A (A -1: alpha 1).
+struct ExrPage {
+    int src[4] = {-1, -1, -1, -1};
+    int rank = 0;      // which is shown first: the highest, the first of those
+    std::string name;  // for the info panel ("layer ViewLayer.Combined", "channel Depth.Z")
+};
+
+// The file's pages, the one shown first at the front. A channel's layer is its name up to the last dot (Blender's
+// ViewLayer.Combined.R, an AOV's diffuse.R; none for R), its part the rest. Each layer with R, G and B is a page in
+// colour (its A the alpha), one with X, Y and Z (a normal, a vector) shows them as R, G and B, one with Y (luminance)
+// in gray, and every channel left over is a page of its own, in gray: each channel is on a page. A part that comes
+// twice in a layer is its last channel, as tinyexr has it. The first page: the R, G, B without a layer (the image
+// itself, as before; the default view of a multi-view file), then Blender's composite (Composite.Combined), then a
+// layer named Combined (its view layer's render), then the first in colour, else the first. A file of one channel
+// is one page, that channel in all four as tinyexr's LoadEXRFromMemory makes it.
+std::vector<ExrPage> ExrPages(const EXRHeader& hd)
+{
+    std::vector<ExrPage> pages;
+    if (hd.num_channels == 1) {
+        pages.push_back({{0, 0, 0, 0}, 0, {}});
+        return pages;
+    }
+    struct Layer {
+        std::string key;   // the name up to and with the last dot: none for R, "." for .R (not R's layer)
+        std::string name;  // without that dot (the key, a lone ".", as it is)
+        std::vector<std::pair<std::string, int>> parts;  // part, channel
+        int Find(const char* part) const
+        {
+            int c = -1;
+            for (const auto& p : parts)
+                if (p.first == part) c = p.second;
+            return c;
+        }
+    };
+    std::vector<Layer> layers;
+    for (int c = 0; c < hd.num_channels; ++c) {
+        const std::string name = hd.channels[c].name;
+        const size_t dot = name.rfind('.');
+        const std::string key = dot == std::string::npos ? std::string() : name.substr(0, dot + 1);
+        const std::string part = dot == std::string::npos ? name : name.substr(dot + 1);
+        auto it = std::find_if(layers.begin(), layers.end(), [&](const Layer& l) { return l.key == key; });
+        if (it == layers.end())
+            it = layers.insert(layers.end(), Layer{key, key.size() > 1 ? key.substr(0, key.size() - 1) : key, {}});
+        it->parts.emplace_back(part, c);
+    }
+    const auto hasPart = [](const std::string& layer, const char* part) {
+        for (size_t at = 0; at <= layer.size();) {
+            size_t end = layer.find('.', at);
+            if (end == std::string::npos) end = layer.size();
+            if (layer.compare(at, end - at, part) == 0) return true;
+            at = end + 1;
+        }
+        return false;
+    };
+    for (const Layer& l : layers) {
+        std::vector<int> used;
+        const auto add = [&](int r, int g, int b, int a, int rank, const std::string& what) {
+            ExrPage p;
+            p.src[0] = r, p.src[1] = g, p.src[2] = b, p.src[3] = a;
+            p.rank = rank;
+            p.name = what;
+            pages.push_back(p);
+            for (int c : {r, g, b, a})
+                if (c >= 0) used.push_back(c);
+        };
+        const int a = l.Find("A");
+        const std::string layerName = "layer " + l.name;
+        if (l.Find("R") >= 0 && l.Find("G") >= 0 && l.Find("B") >= 0) {
+            const int rank = l.name.empty()                                                    ? 5
+                             : l.name.rfind("Composite.", 0) == 0 && hasPart(l.name, "Combined") ? 3
+                             : hasPart(l.name, "Combined")                                     ? 2
+                                                                                               : 1;
+            add(l.Find("R"), l.Find("G"), l.Find("B"), a, rank,
+                l.name.empty() ? (a >= 0 ? "layer RGBA" : "layer RGB") : layerName);
+        } else if (l.Find("X") >= 0 && l.Find("Y") >= 0 && l.Find("Z") >= 0) {
+            add(l.Find("X"), l.Find("Y"), l.Find("Z"), a, 0, l.name.empty() ? "layer XYZ" : layerName);
+        } else if (l.Find("Y") >= 0) {
+            const int y = l.Find("Y");
+            add(y, y, y, a, l.name.empty() ? 4 : 0, l.name.empty() ? "layer Y" : layerName);
+        }
+        for (const auto& p : l.parts)
+            if (std::find(used.begin(), used.end(), p.second) == used.end()) {
+                const int c = p.second;
+                add(c, c, c, -1, 0, std::string("channel ") + hd.channels[c].name);
+            }
+    }
+    const auto first = std::max_element(pages.begin(), pages.end(),
+                                        [](const ExrPage& x, const ExrPage& y) { return x.rank < y.rank; });
+    if (first != pages.end()) std::rotate(pages.begin(), first, first + 1);
+    return pages;
+}
+
 constexpr int kNoGpu = INT_MIN;
 
 // 1 decoded, 0 not (err), -1 not through the integrated GPU (why, when it was asked to and turned it down or failed):
 // to be decoded again without it. gpuWait: kNoGpu, or how long to wait for the GPU (exrgpu::Rows::Begin).
-int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err, int gpuWait, std::string& why)
+int DecodeExrOnce(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, int gpuWait,
+                  std::string& why)
 {
     // As LoadEXRFromMemory: the version, the header, HALF channels read as FLOAT (but for the GPU), the image.
     ExrParts x;
@@ -177,35 +285,52 @@ int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err
     if (ParseEXRHeaderFromMemory(&x.header, &version, data, size, &e) != TINYEXR_SUCCESS) return fail();
     EXRHeader& hd = x.header;
 
-    int idx[4] = {-1, -1, -1, -1};  // R G B A (the last channel of a name, as tinyexr has it)
-    bool sampled = true;            // every channel at every pixel
-    for (int c = 0; c < hd.num_channels; ++c) {
-        const char* name = hd.channels[c].name;
-        if (!std::strcmp(name, "R")) idx[0] = c;
-        else if (!std::strcmp(name, "G")) idx[1] = c;
-        else if (!std::strcmp(name, "B")) idx[2] = c;
-        else if (!std::strcmp(name, "A")) idx[3] = c;
+    bool sampled = true;  // every channel at every pixel
+    for (int c = 0; c < hd.num_channels; ++c)
         sampled &= hd.channels[c].x_sampling == 1 && hd.channels[c].y_sampling == 1;
+    const std::vector<ExrPage> pages = ExrPages(hd);
+    if (pages.empty()) {  // (a header without channels)
+        err = "EXR: R channel not found";
+        return 0;
     }
-    const bool gray = hd.num_channels == 1;
-    const bool rgb = idx[0] >= 0 && idx[1] >= 0 && idx[2] >= 0;
-    const int src[4] = {gray ? 0 : idx[0], gray ? 0 : idx[1], gray ? 0 : idx[2], gray ? 0 : idx[3]};
+    if (page >= pages.size()) {
+        err = "EXR: no such page";
+        return 0;
+    }
+    const ExrPage& pg = pages[page];
+    const int* const src = pg.src;
+    const bool single = hd.num_channels == 1;  // (the file's one channel in all four)
+    // A page in gray (one channel in R, G and B; a file of one channel, alpha that channel) is made gray straight away:
+    // its channel, with its alpha when it has one, as CollapseGrayRGB and DropOpaqueAlpha would leave the RGBA, without
+    // writing four samples a pixel and copying them twice. 46 MP on 32 threads: a file of one half channel 110 ms on the
+    // CPU and 96 through the iGPU (RGBA) before, 40 now; a depth page of a layered file 267 -> 161.
+    const bool grayPage = src[0] == src[1] && src[1] == src[2];
+    const uint32_t oc = grayPage ? (src[3] >= 0 ? 2 : 1) : 4;
+    // The page and what it shows, for the info panel: nothing to say of a file of one page of R, G, B (and A) or of
+    // one channel, as before.
+    const auto label = [&] {
+        out.page = page;
+        out.pageCount = pages.size() > 1 ? uint32_t(pages.size()) : 0;
+        if (pages.size() > 1 || (!single && pg.rank != 5))
+            out.details = pg.name;
+    };
 
-    // A scanline image whose picture can be made goes row by row into it (otherwise the image is loaded whole as
-    // before, and a decode error comes before a missing channel's, as in LoadEXRFromMemory).
+    // A scanline image goes row by row into the picture (otherwise the image is loaded whole and then put together).
     RowSink rows;
     rows.out = &out;
     std::copy(src, src + 4, rows.src);
+    rows.oc = oc;
     const EXRScanlineSink sink = {&rows, SinkBegin, SinkRows};
-    const bool sunk = !hd.tiled && sampled && (gray || rgb);
+    const bool sunk = !hd.tiled && sampled;
 
-    // Through the integrated GPU: such an image of half R, G, B (and A) or one half channel, its rows' halves.
+    // Through the integrated GPU: such an image of half R, G and B (and A), its rows' halves. Not a gray page: the GPU
+    // writes RGBA, and the CPU writes the gray picture faster (above).
     GpuSink gs;
     const EXRScanlineSink gpuSink = {&gs, GpuBegin, GpuRows};
     bool viaGpu = false;
     if (gpuWait != kNoGpu) {
-        gs.channels = gray ? 1 : idx[3] >= 0 ? 4 : 3;
-        bool half = sunk;
+        gs.channels = src[3] >= 0 ? 4 : 3;
+        bool half = sunk && !grayPage;
         for (int k = 0; k < gs.channels && half; ++k) {
             gs.src[k] = src[k];
             half = hd.pixel_types[src[k]] == TINYEXR_PIXELTYPE_HALF;
@@ -230,8 +355,11 @@ int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err
         if (!viaGpu) return -1;  // (not one it takes: nothing to say)
         gs.waitMs = gpuWait;
     } else {
-        for (int i = 0; i < hd.num_channels; ++i)
-            if (hd.pixel_types[i] == TINYEXR_PIXELTYPE_HALF) hd.requested_pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
+        // The page's half channels read as floats; the others' halves are left as they are (not shown: a layered
+        // file's other passes are not made floats for nothing).
+        for (int k = 0; k < 4; ++k)
+            if (src[k] >= 0 && hd.pixel_types[src[k]] == TINYEXR_PIXELTYPE_HALF)
+                hd.requested_pixel_types[src[k]] = TINYEXR_PIXELTYPE_FLOAT;
     }
 
     InitEXRImage(&x.image);
@@ -262,31 +390,28 @@ int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err
         const double t2 = NowMs();
         CollapseGrayRGB(out);
         if (LogEnabled())
-            Log("exr: %dx%d, %d channels, compression %d: decoded through the iGPU in %.1f ms, gray check %.1f", out.width,
-                out.height, hd.num_channels, hd.compression_type, t2 - t0, NowMs() - t2);
+            Log("exr: %dx%d, %d channels, compression %d, page %u/%zu (%s): decoded through the iGPU in %.1f ms, gray "
+                "check %.1f", out.width, out.height, hd.num_channels, hd.compression_type, page + 1, pages.size(),
+                pg.name.c_str(), t2 - t0, NowMs() - t2);
         out.color.primaries = ColorInfo::kBT709;
         out.color.transfer = ColorInfo::kLinear;
         out.format = "OpenEXR";
+        label();
         return 1;
     }
     const EXRImage& im = x.image;
 
-    if (!gray) {
-        static const char* const kMissing[3] = {"R channel not found", "G channel not found", "B channel not found"};
-        for (int k = 0; k < 3; ++k)
-            if (idx[k] < 0) { err = std::string("EXR: ") + kMissing[k]; return 0; }
-    }
     const size_t width = size_t(im.width), height = size_t(im.height);
-    if (!sunk) out.Allocate(uint32_t(im.width), uint32_t(im.height), 4, PixelType::F32, 32);
+    if (!sunk) out.Allocate(uint32_t(im.width), uint32_t(im.height), oc, PixelType::F32, 32);
     uint32_t* o = reinterpret_cast<uint32_t*>(out.pixels.data());
     if (sunk) {
         // Rows no block gave (a damaged file): as tinyexr's new planes left them, zeros (alpha 1 without A).
         for (size_t y = 0; y < height; ++y)
             if (!rows.done[y])
                 for (size_t i = 0; i < width; ++i) {
-                    uint32_t* p = o + (y * width + i) * 4;
-                    p[0] = p[1] = p[2] = 0;
-                    p[3] = src[3] >= 0 ? 0 : kOne;
+                    uint32_t* p = o + (y * width + i) * oc;
+                    std::fill(p, p + oc, 0u);
+                    if (oc == 4 && src[3] < 0) p[3] = kOne;
                 }
     } else if (hd.tiled) {
         // Each tile into its place (the image's edge cuts the last ones). The image's rows are put together side by
@@ -310,7 +435,8 @@ int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err
                         const int it = grid[ty * nx + tx];
                         if (it < 0) continue;  // no tile there: left as it is, as tinyexr leaves it
                         const size_t x0 = tx * tw;
-                        PutPixels(o + (y * width + x0) * 4, im.tiles[it].images, src, j * tw, std::min(tw, width - x0));
+                        PutPixels(o + (y * width + x0) * oc, im.tiles[it].images, src, oc, j * tw,
+                                  std::min(tw, width - x0));
                     }
                 }
             });
@@ -322,14 +448,14 @@ int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err
                     if (jj >= height) continue;
                     for (size_t i = 0; i < tw; ++i) {
                         const size_t ii = size_t(t.offset_x) * tw + i;
-                        if (ii < width) PutPixels(o + (ii + jj * width) * 4, t.images, src, i + j * tw, 1);
+                        if (ii < width) PutPixels(o + (ii + jj * width) * oc, t.images, src, oc, i + j * tw, 1);
                     }
                 }
             }
         }
     } else {
         ParallelRange(height, 16, [&](size_t y0, size_t y1) {
-            PutPixels(o + y0 * width * 4, im.images, src, y0 * width, (y1 - y0) * width);
+            PutPixels(o + y0 * width * oc, im.images, src, oc, y0 * width, (y1 - y0) * width);
         });
     }
     const double t2 = NowMs();
@@ -338,8 +464,9 @@ int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err
     const double t3 = NowMs();
     CollapseGrayRGB(out);
     if (LogEnabled())
-        Log("exr: %dx%d, %d channels, compression %d%s: decoded in %.1f ms%s, RGBA in %.1f ms, freed in %.1f, gray check %.1f",
-            im.width, im.height, hd.num_channels, hd.compression_type, hd.tiled ? ", tiled" : "", t1 - t0,
+        Log("exr: %dx%d, %d channels, compression %d%s, page %u/%zu (%s): decoded in %.1f ms%s, RGBA in %.1f ms, freed "
+            "in %.1f, gray check %.1f", im.width, im.height, hd.num_channels, hd.compression_type,
+            hd.tiled ? ", tiled" : "", page + 1, pages.size(), pg.name.c_str(), t1 - t0,
             sunk ? " (rows straight to RGBA)" : "", t2 - t1, t3 - t2, NowMs() - t3);
     // Scene-linear, BT.709 primaries (the chromaticities attribute is not read). Not Managed(): EXR files here are
     // often data (depth, sensor values), so the display stays the min..max / 0..1 window as before.
@@ -347,6 +474,7 @@ int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err
     out.color.transfer = ColorInfo::kLinear;
     out.format = "OpenEXR";
     out.decoder = "tinyexr";
+    label();
     return 1;
 }
 
@@ -366,11 +494,11 @@ bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err, c
         if (exrgpu::GetState() == exrgpu::State::Ready) {
             // the image on screen waits a moment for a neighbour's decode, a neighbour read ahead not at all
             const int waitMs = opt.exrPath == CpuGpu::ForceIgpu ? -1 : opt.gpuWait ? 100 : 0;
-            const int r = DecodeExrOnce(data, size, out, err, waitMs, why);
+            const int r = DecodeExrOnce(data, size, opt.page, out, err, waitMs, why);
             if (r >= 0) return r == 1;
         }
     }
-    const bool ok = DecodeExrOnce(data, size, out, err, kNoGpu, why) == 1;
+    const bool ok = DecodeExrOnce(data, size, opt.page, out, err, kNoGpu, why) == 1;
     if (ok && !why.empty()) out.decoderWhy = why;
     return ok;
 }

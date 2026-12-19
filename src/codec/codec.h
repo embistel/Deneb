@@ -16,7 +16,8 @@ struct DecodeOptions {
     CpuGpu j2kPath = CpuGpu::Auto;           // JPEG 2000: nvJPEG2000 vs OpenJPH/OpenJPEG
     const std::atomic<bool>* cancel = nullptr; // cooperative cancel (checked by long-running decoders)
     bool computeStats = true;
-    uint32_t page = 0;                         // multi-page TIFF or FITS: the page to decode (0-based); others: 0
+    uint32_t page = 0;                         // multi-page TIFF, FITS, an OpenEXR's layers ...: the page to decode
+                                               // (0-based); others: 0
     // A Bayer CFA frame (FITS): 0 debayered in the file's pattern, -1 kept raw (one channel), 1..4 debayered in
     // that pattern (BayerName) in place of the file's.
     int bayer = 0;
@@ -173,6 +174,8 @@ bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image&
 bool DecodeRawPreview(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err);
 bool DecodeRawThumbnail(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err);
 bool DecodeWebp(const uint8_t* data, size_t size, Image& out, std::string& err);
+// OpenEXR (codec/exr.cpp): page opt.page of the file, its layers and other channels as pages (sets out.page and
+// out.pageCount, and the layer in out.details).
 bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
 bool DecodeQoi(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePnm(const uint8_t* data, size_t size, Image& out, std::string& err);
