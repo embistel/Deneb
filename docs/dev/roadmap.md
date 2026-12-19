@@ -530,7 +530,7 @@ libyuv로 하는 그대로입니다: `I420ToARGBMatrixBilinear`의 업샘플링(
 7. **HTJ2K** (넣음, 아래 "HTJ2K의 iGPU 하이브리드"): 하드웨어 디코더는 없지만 웨이블릿과 색 변환을 iGPU에 넘기는 하이브리드가
    NVIDIA가 없는 PC의 HTJ2K를 OpenJPH 단독보다 1.6–7.8배 빠르게 풉니다.
 
-### 결과: 구현 (AVIF CPU 경로 + iGPU 경로, 2026-12-19, 1.7.0 다음)
+### 결과: 구현 (AVIF CPU 경로 + iGPU 경로, 2026-12-19, 1.7.1)
 
 **CPU 경로** (`src/codec/avif.cpp`): libavif가 디코드한 YUV를 이미지의 픽셀에 바로 변환합니다. 8비트 4:2:0, 알파 없음, libyuv에
 상수가 있는 행렬(BT.709, BT.601·BT.470BG·미지정, BT.2020 NCL; 전체·제한 범위)이면 libavif와 같은 `I420ToARGBMatrixFilter`(쌍선형)를
@@ -583,7 +583,7 @@ iGPU는 서로 같습니다). iGPU 경로도 받는 파일에서 모두 같았�
   스레드에서 놓고(7–15 ms), 다음 디코드가 새로 만듭니다(1.5 ms). 새 디코더의 첫 그림은 100 MP에서 약 10 ms 느립니다. 미리 만들고
   설정해 두어도 같았습니다. 이후 100 MP 12회의 사용량은 1083 MB(벤치가 쥔 이미지 두 장 768 MB 포함)로 일정했습니다.
 
-### 결과: HEIC (CPU 경로 + iGPU HEVC 경로, 2026-12-19, 1.7.0 다음)
+### 결과: HEIC (CPU 경로 + iGPU HEVC 경로, 2026-12-19, 1.7.1)
 
 **CPU 경로** (`src/codec/heif.cpp`, `src/codec/yuv420.cpp`): 알파와 clap이 없는 8비트 4:2:0이면 libheif에서 회전을 빼고
 (`ignore_transformations`) YCbCr 4:2:0으로 받아, AVIF에서 옮긴 `I420ToRgbaBands`(libyuv 쌍선형, 띠 경계 맞추기)로 변환한 뒤
@@ -641,7 +641,7 @@ irot·imir을 한 번에 돌립니다. 행렬은 colr의 nclx, 없으면 스트�
   `none`이면 처음부터 모두 libheif였습니다. 정보 패널의 디버그 부분에 `HEIC iGPU` 줄과 경로 이유가 나옵니다.
 - 재지 않은 것: 배터리, 다른 iGPU(특히 HEVC 확장이 없는 PC, AMD), 휴대폰·카메라의 실제 HEIC(내려받기 허락 필요), 10비트.
 
-## HTJ2K의 iGPU 하이브리드 (2026-12-19, 1.7.0 다음)
+## HTJ2K의 iGPU 하이브리드 (2026-12-19, 1.7.1)
 
 NVIDIA가 없는 PC의 HTJ2K는 OpenJPH가 혼자 풉니다. 타일이 하나면 한 스레드라 67 MP 회색이 189 ms, 96 MP RGB가 914 ms였습니다.
 블록 디코드는 블록마다 독립이라 모든 코어로 나누고, 웨이블릿과 색 변환은 iGPU가 맡습니다.

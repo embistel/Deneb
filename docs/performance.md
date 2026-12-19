@@ -236,7 +236,7 @@ JPEG XL, the decode alone (`deneb-cli bench` on the same laptop, on AC power, 32
 | 45 MP, lossy | 94.4 | 76.3 |
 | 100 MP, lossy | 190.8 | **145.4** |
 
-AVIF, after 1.7.0 (in development): the CPU path converts the colours straight into the image in bands at once, and the integrated GPU's hardware AV1 decoder (Windows' AV1 Video Extension) takes 8-bit 4:2:0 stills of 2 MP and up. The decode alone (`deneb-cli bench` on the same laptop, on AC power, best of 8; fewer threads with `--threads`):
+AVIF, Deneb 1.7.1: the CPU path converts the colours straight into the image in bands at once, and the integrated GPU's hardware AV1 decoder (Windows' AV1 Video Extension) takes 8-bit 4:2:0 stills of 2 MP and up. The decode alone (`deneb-cli bench` on the same laptop, on AC power, best of 8; fewer threads with `--threads`):
 
 | AVIF, 8-bit 4:2:0 | Deneb 1.7.0 | CPU, 32 threads | CPU, 4 threads | Integrated GPU |
 |---|---|---|---|---|
@@ -246,7 +246,7 @@ AVIF, after 1.7.0 (in development): the CPU path converts the colours straight i
 | 100 MP | 474 | **173.2** | 376.1 | 227.0 |
 | 144 MP | — | **214.6** | 480.4 | 296.5 |
 
-HEIC, after 1.7.0 (in development): the CPU path takes libheif's YCbCr and converts it in bands at once, as AVIF's does, and the integrated GPU's hardware HEVC decoder (Windows' HEVC Video Extension) takes 8-bit 4:2:0 images of 2 MP and up, one picture or a grid of them. The decode alone (`deneb-cli bench` on the same laptop, on AC power, best of 10; fewer threads with `--threads`). The grids were written by Windows' own HEIF encoder (512-pixel tiles, as an iPhone writes them); the last file is a single 12 MP picture (made with Windows' HEVC encoder):
+HEIC, Deneb 1.7.1: the CPU path takes libheif's YCbCr and converts it in bands at once, as AVIF's does, and the integrated GPU's hardware HEVC decoder (Windows' HEVC Video Extension) takes 8-bit 4:2:0 images of 2 MP and up, one picture or a grid of them. The decode alone (`deneb-cli bench` on the same laptop, on AC power, best of 10; fewer threads with `--threads`). The grids were written by Windows' own HEIF encoder (512-pixel tiles, as an iPhone writes them); the last file is a single 12 MP picture (made with Windows' HEVC encoder):
 
 | HEIC, 8-bit 4:2:0 | CPU, 32 threads | CPU, 8 threads | CPU, 4 threads | Integrated GPU |
 |---|---|---|---|---|
@@ -256,7 +256,7 @@ HEIC, after 1.7.0 (in development): the CPU path takes libheif's YCbCr and conve
 | 100 MP, 384 tiles | **206.4** | 454.6 | 806.2 | 219.8 |
 | 12 MP, one picture | 348.3 | 350.3 | 352.6 | **27.4** |
 
-HTJ2K, after 1.7.0 (in development): lossless HTJ2K of 1 or 3 components from 2 MP is shared with the integrated GPU where nvJPEG2000 is not up. OpenJPH decodes the code blocks on every thread straight into memory the GPU reads; the GPU inverts the wavelet and the colour transform as they come in. `deneb-cli bench` on the same laptop, on AC power, best of 8 (reading the file and Deneb's statistics included; the integrated GPU's buffers kept from the run before), fewer threads with `--threads`:
+HTJ2K, Deneb 1.7.1: lossless HTJ2K of 1 or 3 components from 2 MP is shared with the integrated GPU where nvJPEG2000 is not up. OpenJPH decodes the code blocks on every thread straight into memory the GPU reads; the GPU inverts the wavelet and the colour transform as they come in. `deneb-cli bench` on the same laptop, on AC power, best of 8 (reading the file and Deneb's statistics included; the integrated GPU's buffers kept from the run before), fewer threads with `--threads`:
 
 | HTJ2K, lossless | OpenJPH | nvJPEG2000 (RTX 4060) | With the integrated GPU | OpenJPH, 4 threads | With the integrated GPU, 4 threads |
 |---|---|---|---|---|---|

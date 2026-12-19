@@ -236,7 +236,7 @@ JPEG XL, 디코딩만(같은 노트북에서 `deneb-cli bench`, 전원 연결, 3
 | 45 MP, 손실 | 94.4 | 76.3 |
 | 100 MP, 손실 | 190.8 | **145.4** |
 
-AVIF, 1.7.0 다음(개발 중): CPU 경로는 색 변환을 띠로 나눠 동시에 이미지에 바로 하고, 내장 GPU의 하드웨어 AV1 디코더(Windows의 AV1 Video Extension)가 2 MP 이상의 8-bit 4:2:0 정지 이미지를 맡습니다. 디코딩만(같은 노트북에서 `deneb-cli bench`, 전원 연결, 8회 중 최솟값, 스레드 수는 `--threads`):
+AVIF, Deneb 1.7.1: CPU 경로는 색 변환을 띠로 나눠 동시에 이미지에 바로 하고, 내장 GPU의 하드웨어 AV1 디코더(Windows의 AV1 Video Extension)가 2 MP 이상의 8-bit 4:2:0 정지 이미지를 맡습니다. 디코딩만(같은 노트북에서 `deneb-cli bench`, 전원 연결, 8회 중 최솟값, 스레드 수는 `--threads`):
 
 | AVIF, 8-bit 4:2:0 | Deneb 1.7.0 | CPU, 32스레드 | CPU, 4스레드 | 내장 GPU |
 |---|---|---|---|---|
@@ -246,7 +246,7 @@ AVIF, 1.7.0 다음(개발 중): CPU 경로는 색 변환을 띠로 나눠 동시
 | 100 MP | 474 | **173.2** | 376.1 | 227.0 |
 | 144 MP | — | **214.6** | 480.4 | 296.5 |
 
-HEIC, 1.7.0 다음(개발 중): CPU 경로는 libheif에서 YCbCr로 받아 AVIF처럼 띠로 나눠 동시에 변환하고, 내장 GPU의 하드웨어 HEVC 디코더(Windows의 HEVC Video Extension)가 2 MP 이상의 8-bit 4:2:0 이미지(그림 한 장이나 그 격자)를 맡습니다. 디코딩만(같은 노트북에서 `deneb-cli bench`, 전원 연결, 10회 중 최솟값, 스레드 수는 `--threads`). 격자 파일은 Windows의 HEIF 인코더로 만들었고(iPhone처럼 512 px 타일), 마지막 파일은 12 MP 그림 한 장입니다(Windows의 HEVC 인코더로 만듦):
+HEIC, Deneb 1.7.1: CPU 경로는 libheif에서 YCbCr로 받아 AVIF처럼 띠로 나눠 동시에 변환하고, 내장 GPU의 하드웨어 HEVC 디코더(Windows의 HEVC Video Extension)가 2 MP 이상의 8-bit 4:2:0 이미지(그림 한 장이나 그 격자)를 맡습니다. 디코딩만(같은 노트북에서 `deneb-cli bench`, 전원 연결, 10회 중 최솟값, 스레드 수는 `--threads`). 격자 파일은 Windows의 HEIF 인코더로 만들었고(iPhone처럼 512 px 타일), 마지막 파일은 12 MP 그림 한 장입니다(Windows의 HEVC 인코더로 만듦):
 
 | HEIC, 8-bit 4:2:0 | CPU, 32스레드 | CPU, 8스레드 | CPU, 4스레드 | 내장 GPU |
 |---|---|---|---|---|
@@ -256,7 +256,7 @@ HEIC, 1.7.0 다음(개발 중): CPU 경로는 libheif에서 YCbCr로 받아 AVIF
 | 100 MP, 타일 384개 | **206.4** | 454.6 | 806.2 | 219.8 |
 | 12 MP, 그림 한 장 | 348.3 | 350.3 | 352.6 | **27.4** |
 
-HTJ2K, 1.7.0 다음(개발 중): 성분 1개나 3개인 2 MP 이상의 무손실 HTJ2K는 nvJPEG2000이 준비되지 않았을 때 내장 GPU와 나눠 풉니다. OpenJPH가 코드 블록을 모든 스레드로 풀어 GPU가 읽는 메모리에 바로 쓰고, GPU는 들어오는 대로 역 웨이블릿과 색 변환을 합니다. 같은 노트북에서 `deneb-cli bench`, 전원 연결, 8회 중 최솟값(파일 읽기와 Deneb의 통계 계산 포함, 내장 GPU의 버퍼는 앞 회의 것을 다시 씀), 스레드 수는 `--threads`:
+HTJ2K, Deneb 1.7.1: 성분 1개나 3개인 2 MP 이상의 무손실 HTJ2K는 nvJPEG2000이 준비되지 않았을 때 내장 GPU와 나눠 풉니다. OpenJPH가 코드 블록을 모든 스레드로 풀어 GPU가 읽는 메모리에 바로 쓰고, GPU는 들어오는 대로 역 웨이블릿과 색 변환을 합니다. 같은 노트북에서 `deneb-cli bench`, 전원 연결, 8회 중 최솟값(파일 읽기와 Deneb의 통계 계산 포함, 내장 GPU의 버퍼는 앞 회의 것을 다시 씀), 스레드 수는 `--threads`:
 
 | HTJ2K, 무손실 | OpenJPH | nvJPEG2000(RTX 4060) | 내장 GPU와 함께 | OpenJPH, 4스레드 | 내장 GPU와 함께, 4스레드 |
 |---|---|---|---|---|---|
