@@ -1,0 +1,400 @@
+diff --git a/src/postprocessing/mem_image.cpp b/src/postprocessing/mem_image.cpp
+index 8bfc055..dd260b9 100644
+--- a/src/postprocessing/mem_image.cpp
++++ b/src/postprocessing/mem_image.cpp
+@@ -229,6 +229,49 @@ int LibRaw::copy_mem_image(void *scan0, int stride, int bgr)
+   cstep = flip_index(0, 1) - soff;
+   rstep = flip_index(1, 0) - flip_index(0, S.width);
+ 
++#ifdef LIBRAW_USE_OPENMP
++  // Deneb: the rows on all threads; a row's first pixel is where the loop below would be at it
++  if (INT64(S.height) * S.width >= (1 << 18) && omp_get_max_threads() > 1 && (O.output_bps == 8 || O.output_bps == 16))
++  {
++    const int rows = S.height, w = S.width, ncol = P1.colors, b8 = O.output_bps == 8;
++    const INT64 s0 = soff, per = INT64(w) * cstep + rstep;
++    const ushort *cv = imgdata.color.curve;
++#pragma omp parallel for schedule(static)
++    for (int r = 0; r < rows; r++)
++    {
++      INT64 so = s0 + per * r;
++      uchar *p8 = ((uchar *)scan0) + INT64(r) * stride;
++      ushort *p16 = (ushort *)p8;
++      for (int x = 0; x < w; x++, so += cstep)
++      {
++        const ushort *px = imgdata.image[so];
++        if (bgr)
++        {
++          if (b8)
++            for (int k = ncol - 1; k >= 0; k--)
++              *p8++ = cv[px[k]] >> 8;
++          else
++            for (int k = ncol - 1; k >= 0; k--)
++              *p16++ = cv[px[k]];
++        }
++        else
++        {
++          if (b8)
++            for (int k = 0; k < ncol; k++)
++              *p8++ = cv[px[k]] >> 8;
++          else
++            for (int k = 0; k < ncol; k++)
++              *p16++ = cv[px[k]];
++        }
++      }
++    }
++    S.iheight = s_iheight;
++    S.iwidth = s_iwidth;
++    S.width = s_width;
++    S.height = s_hwight;
++    return 0;
++  }
++#endif
+   for (row = 0; row < S.height; row++, soff += rstep)
+   {
+     uchar *bufp = ((uchar *)scan0) + row * stride;
+diff --git a/src/postprocessing/postprocessing_utils.cpp b/src/postprocessing/postprocessing_utils.cpp
+index 9e1d527..66343cd 100644
+--- a/src/postprocessing/postprocessing_utils.cpp
++++ b/src/postprocessing/postprocessing_utils.cpp
+@@ -83,6 +83,77 @@ void LibRaw::convert_to_rgb_loop(float out_cam[3][4])
+   ushort *img;
+   memset(libraw_internal_data.output_data.histogram, 0,
+          sizeof(int) * LIBRAW_HISTOGRAM_SIZE * 4);
++#ifdef LIBRAW_USE_OPENMP
++  // Deneb: the rows on all threads, each counting into a histogram of its own, added up after (the same counts)
++  {
++    const int nt = omp_get_max_threads() < 256 ? omp_get_max_threads() : 256;
++    const int rows = S.height, w = S.width, ncol = imgdata.idata.colors;
++    const bool rawc = libraw_internal_data.internal_output_params.raw_color != 0;
++    int *hs = INT64(rows) * w >= (1 << 18) && nt > 1 && (rawc || ncol == 3 || ncol == 4)
++                  ? (int *)calloc(size_t(nt) * 4 * LIBRAW_HISTOGRAM_SIZE, sizeof(int))
++                  : 0;
++    if (hs)
++    {
++      float m[3][4];
++      memcpy(m, out_cam, sizeof m);
++#pragma omp parallel num_threads(nt)
++      {
++        int(*h)[LIBRAW_HISTOGRAM_SIZE] =
++            (int(*)[LIBRAW_HISTOGRAM_SIZE])(hs + size_t(omp_get_thread_num()) * 4 * LIBRAW_HISTOGRAM_SIZE);
++#pragma omp for schedule(static)
++        for (int r = 0; r < rows; r++)
++        {
++          ushort *p = imgdata.image[0] + INT64(r) * w * 4;
++          if (rawc)
++          {
++            for (int x = 0; x < w; x++, p += 4)
++              for (int k = 0; k < ncol; k++)
++                h[k][p[k] >> 3]++;
++          }
++          else if (ncol == 3)
++          {
++            for (int x = 0; x < w; x++, p += 4)
++            {
++              float o[3];
++              o[0] = m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2];
++              o[1] = m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2];
++              o[2] = m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2];
++              p[0] = CLIP((int)o[0]);
++              p[1] = CLIP((int)o[1]);
++              p[2] = CLIP((int)o[2]);
++              h[0][p[0] >> 3]++;
++              h[1][p[1] >> 3]++;
++              h[2][p[2] >> 3]++;
++            }
++          }
++          else
++          {
++            for (int x = 0; x < w; x++, p += 4)
++            {
++              float o[3];
++              o[0] = m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + m[0][3] * p[3];
++              o[1] = m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + m[1][3] * p[3];
++              o[2] = m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3] * p[3];
++              p[0] = CLIP((int)o[0]);
++              p[1] = CLIP((int)o[1]);
++              p[2] = CLIP((int)o[2]);
++              h[0][p[0] >> 3]++;
++              h[1][p[1] >> 3]++;
++              h[2][p[2] >> 3]++;
++              h[3][p[3] >> 3]++;
++            }
++          }
++        }
++      }
++      int *all = &libraw_internal_data.output_data.histogram[0][0];
++      for (int t = 0; t < nt; t++)
++        for (int i = 0; i < 4 * LIBRAW_HISTOGRAM_SIZE; i++)
++          all[i] += hs[size_t(t) * 4 * LIBRAW_HISTOGRAM_SIZE + i];
++      free(hs);
++      return;
++    }
++  }
++#endif
+   if (libraw_internal_data.internal_output_params.raw_color)
+   {
+     for (img = imgdata.image[0], row = 0; row < S.height; row++)
+@@ -144,6 +215,38 @@ void LibRaw::convert_to_rgb_loop(float out_cam[3][4])
+ void LibRaw::scale_colors_loop(float scale_mul[4])
+ {
+   unsigned size = S.iheight * S.iwidth;
++#ifdef LIBRAW_USE_OPENMP
++  // Deneb: the rows on all threads (each value on its own, as below)
++  if (size >= (1u << 18) && S.iwidth > 0 && omp_get_max_threads() > 1)
++  {
++    const int rows = S.iheight, w = S.iwidth;
++    const unsigned r4 = C.cblack[4], r5 = C.cblack[5];
++    const int mode = r4 && r5 ? 2 : (C.cblack[0] || C.cblack[1] || C.cblack[2] || C.cblack[3]) ? 1 : 0;
++    float sm[4];
++    memcpy(sm, scale_mul, sizeof sm);
++#pragma omp parallel for schedule(static)
++    for (int row = 0; row < rows; row++)
++    {
++      ushort(*px)[4] = imgdata.image + INT64(row) * w;
++      const unsigned *pr = mode == 2 ? &C.cblack[6 + row % r4 * r5] : 0;
++      for (int col = 0; col < w; col++)
++        for (unsigned c = 0; c < 4; c++)
++        {
++          int val = px[col][c];
++          if (mode)
++          {
++            if (!val) continue;
++            if (mode == 2)
++              val -= pr[col % r5];
++            val -= C.cblack[c];
++          }
++          val = int(val * sm[c]);
++          px[col][c] = CLIP(val);
++        }
++    }
++    return;
++  }
++#endif
+ 
+   if (C.cblack[4] && C.cblack[5])
+   {
+diff --git a/src/postprocessing/postprocessing_utils_dcrdefs.cpp b/src/postprocessing/postprocessing_utils_dcrdefs.cpp
+index 2c2ad33..32fc060 100644
+--- a/src/postprocessing/postprocessing_utils_dcrdefs.cpp
++++ b/src/postprocessing/postprocessing_utils_dcrdefs.cpp
+@@ -129,6 +129,69 @@ void LibRaw::scale_colors()
+     memset(dsum, 0, sizeof dsum);
+     bottom = MIN(greybox[1] + greybox[3], height);
+     right = MIN(greybox[0] + greybox[2], width);
++#ifdef LIBRAW_USE_OPENMP
++    // Deneb: the rows of blocks on all threads, each adding its blocks up on its own. The sums are of whole numbers
++    // (each below 2^53), so in doubles they come out the same in any order.
++    if (bottom > greybox[1] && right > greybox[0] &&
++        INT64(bottom - greybox[1]) * (right - greybox[0]) >= (1 << 18) && omp_get_max_threads() > 1)
++    {
++      const int nb = int((bottom - greybox[1] + 7) / 8);
++      const int nt = omp_get_max_threads() < 256 ? omp_get_max_threads() : 256;
++      const unsigned top0 = greybox[1], left0 = greybox[0];
++      double(*tsum)[8] = (double(*)[8])calloc(size_t(nt), sizeof(double[8]));
++      if (tsum)
++      {
++#pragma omp parallel num_threads(nt)
++        {
++          double ds[8] = {0, 0, 0, 0, 0, 0, 0, 0};
++#pragma omp for schedule(static)
++          for (int b = 0; b < nb; b++)
++          {
++            const unsigned brow = top0 + unsigned(b) * 8;
++            for (unsigned bcol = left0; bcol < right; bcol += 8)
++            {
++              unsigned s8[8] = {0, 0, 0, 0, 0, 0, 0, 0};
++              bool skip = false;
++              for (unsigned y2 = brow; y2 < brow + 8 && y2 < bottom && !skip; y2++)
++                for (unsigned x2 = bcol; x2 < bcol + 8 && x2 < right && !skip; x2++)
++                  for (unsigned cc = 0; cc < 4; cc++)
++                  {
++                    unsigned ch = cc;
++                    int v;
++                    if (filters)
++                    {
++                      ch = fcol(y2, x2);
++                      v = BAYER2(y2, x2);
++                    }
++                    else
++                      v = image[y2 * width + x2][cc];
++                    if (v > (int)maximum - 25)
++                    {
++                      skip = true;
++                      break;
++                    }
++                    if ((v -= cblack[ch]) < 0)
++                      v = 0;
++                    s8[ch] += v;
++                    s8[ch + 4]++;
++                    if (filters)
++                      break;
++                  }
++              if (!skip)
++                for (int k = 0; k < 8; k++)
++                  ds[k] += s8[k];
++            }
++          }
++          memcpy(tsum[omp_get_thread_num()], ds, sizeof ds);
++        }
++        for (int t = 0; t < nt; t++)
++          for (int k = 0; k < 8; k++)
++            dsum[k] += tsum[t][k];
++        free(tsum);
++        goto sums_done;
++      }
++    }
++#endif
+     for (row = greybox[1]; row < bottom; row += 8)
+       for (col = greybox[0]; col < right; col += 8)
+       {
+@@ -156,6 +219,9 @@ void LibRaw::scale_colors()
+         FORC(8) dsum[c] += sum[c];
+       skip_block:;
+       }
++#ifdef LIBRAW_USE_OPENMP
++  sums_done:
++#endif
+     FORC4 if (dsum[c]) pre_mul[c] = float(dsum[c + 4] / dsum[c]);
+   }
+   if (use_camera_wb && cam_mul[0] > 0.00001f)
+diff --git a/src/preprocessing/raw2image.cpp b/src/preprocessing/raw2image.cpp
+index e343762..4eec6e5 100644
+--- a/src/preprocessing/raw2image.cpp
++++ b/src/preprocessing/raw2image.cpp
+@@ -275,10 +275,15 @@ void LibRaw::copy_bayer(unsigned short cblack[4], unsigned short *dmaxp)
+ {
+   // Both cropped and uncropped
+   int maxHeight = MIN(int(S.height),int(S.raw_height)-int(S.top_margin));
++  // Deneb: at half size two rows go to one row of the image, and in an X-Trans mosaic a colour comes twice in some
++  // 2x2 squares: the two rows in one step, in order, so the value kept is the one a single thread keeps (it was
++  // whichever thread wrote last).
++  const int step = IO.shrink ? 2 : 1;
+ #if defined(LIBRAW_USE_OPENMP)
+-#pragma omp parallel for schedule(dynamic) default(none) shared(dmaxp) firstprivate(cblack, maxHeight)
++#pragma omp parallel for schedule(dynamic) default(none) shared(dmaxp) firstprivate(cblack, maxHeight, step)
+ #endif
+-  for (int row = 0; row < maxHeight ; row++)
++  for (int pair = 0; pair < (maxHeight + step - 1) / step; pair++)
++  for (int row = pair * step; row < pair * step + step && row < maxHeight; row++)
+   {
+     int col;
+     unsigned short ldmax = 0;
+@@ -505,6 +510,10 @@ int LibRaw::raw2image_ex(int do_subtract_black)
+       {
+           if (S.raw_pitch != S.width * 8u || S.height != S.raw_height)
+           {
++#ifdef LIBRAW_USE_OPENMP
++              // Deneb: the rows on all threads (each a copy of its own; the pages the copies first touch, too)
++#pragma omp parallel for schedule(static) if (INT64(copyheight) * copywidth >= (1 << 18))
++#endif
+               for (int row = 0; row < copyheight; row++)
+                   memmove(&imgdata.image[row * S.width],
+                       &imgdata.rawdata
+@@ -515,13 +524,29 @@ int LibRaw::raw2image_ex(int do_subtract_black)
+           else
+           {
+               // legacy is always 4channel and not shrinked!
++#ifdef LIBRAW_USE_OPENMP
++              // Deneb: in runs of rows on all threads
++              const INT64 all = INT64(S.width) * copyheight * sizeof(*imgdata.image);
++              const int nrun = int((all + (1 << 22) - 1) >> 22);
++#pragma omp parallel for schedule(static) if (nrun >= 2)
++              for (int k = 0; k < nrun; k++)
++              {
++                const INT64 at = INT64(k) << 22;
++                memmove((char *)imgdata.image + at, (const char *)imgdata.rawdata.color4_image + at,
++                        size_t(all - at < (1 << 22) ? all - at : (1 << 22)));
++              }
++#else
+               memmove(imgdata.image, imgdata.rawdata.color4_image,
+                   S.width*copyheight * sizeof(*imgdata.image));
++#endif
+           }
+       }
+       else if (imgdata.rawdata.color3_image)
+       {
+           unsigned char *c3image = (unsigned char *)imgdata.rawdata.color3_image;
++#ifdef LIBRAW_USE_OPENMP
++#pragma omp parallel for schedule(static) if (INT64(copyheight) * copywidth >= (1 << 18))
++#endif
+           for (int row = 0; row < copyheight; row++)
+         {
+           ushort(*srcrow)[3] =
+diff --git a/src/preprocessing/subtract_black.cpp b/src/preprocessing/subtract_black.cpp
+index 942430e..9c7c4d7 100644
+--- a/src/preprocessing/subtract_black.cpp
++++ b/src/preprocessing/subtract_black.cpp
+@@ -37,6 +37,40 @@ int LibRaw::subtract_black_internal()
+ 
+       int size = S.iheight * S.iwidth;
+       int dmax = 0;
++#ifdef LIBRAW_USE_OPENMP
++      // Deneb: the rows on all threads, each with its own largest value (the largest of them is the same)
++      if (size >= (1 << 18) && S.iwidth > 0 && omp_get_max_threads() > 1)
++      {
++        const int rows = S.iheight, w = S.iwidth;
++        const unsigned r4 = C.cblack[4], r5 = C.cblack[5];
++        const bool pattern = r4 && r5;
++        int tmax[256] = {0};
++#pragma omp parallel num_threads(omp_get_max_threads() < 256 ? omp_get_max_threads() : 256)
++        {
++          int m = 0;
++#pragma omp for schedule(static)
++          for (int row = 0; row < rows; row++)
++          {
++            ushort(*px)[4] = imgdata.image + INT64(row) * w;
++            const unsigned *pr = pattern ? &C.cblack[6 + row % r4 * r5] : 0;
++            for (int col = 0; col < w; col++)
++              for (int c = 0; c < 4; c++)
++              {
++                int val = px[col][c];
++                if (pattern)
++                  val -= pr[col % r5];
++                val -= cblk[c];
++                px[col][c] = CLIP(val);
++                if (m < val) m = val;
++              }
++          }
++          tmax[omp_get_thread_num()] = m;
++        }
++        for (int t = 0; t < 256; t++)
++          if (dmax < tmax[t]) dmax = tmax[t];
++      }
++      else
++#endif
+       if (C.cblack[4] && C.cblack[5])
+       {
+         for (unsigned q = 0; q < (unsigned)size; q++)
+@@ -77,6 +111,32 @@ int LibRaw::subtract_black_internal()
+       int idx;
+       ushort *p = (ushort *)imgdata.image;
+       int dmax = 0;
++#ifdef LIBRAW_USE_OPENMP
++      // Deneb: in runs on all threads, each with its own largest value
++      const INT64 all = INT64(S.iheight) * S.iwidth * 4;
++      const int nrun = int((all + (1 << 20) - 1) >> 20);
++      if (nrun >= 2 && omp_get_max_threads() > 1)
++      {
++        int tmax[256] = {0};
++#pragma omp parallel num_threads(omp_get_max_threads() < 256 ? omp_get_max_threads() : 256)
++        {
++          int m = 0;
++#pragma omp for schedule(static)
++          for (int k = 0; k < nrun; k++)
++          {
++            const ushort *q = p + (INT64(k) << 20);
++            const INT64 n = all - (INT64(k) << 20) < (1 << 20) ? all - (INT64(k) << 20) : (1 << 20);
++            for (INT64 i = 0; i < n; i++)
++              if (m < q[i])
++                m = q[i];
++          }
++          tmax[omp_get_thread_num()] = m;
++        }
++        for (int t = 0; t < 256; t++)
++          if (dmax < tmax[t]) dmax = tmax[t];
++      }
++      else
++#endif
+       for (idx = 0; idx < S.iheight * S.iwidth * 4; idx++)
+         if (dmax < p[idx])
+           dmax = p[idx];

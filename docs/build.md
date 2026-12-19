@@ -19,7 +19,15 @@ Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, 
 nvJPEG2000, JPEG 2000 and JPEG are decoded on the CPU only. LibRaw is built from the overlay port in `ports\libraw`:
 with OpenMP, the X-Trans demosaic's tiles reading a copy of the mosaic, the tiles (or restart intervals) of a
 lossless DNG and of Sony's lossless ARW decoded on all threads, the rows of Sony's lossy ARW and of Panasonic's C6
-RW2 too, and a compressed NEF's or PEF's codes read from the file's buffer 64 bits at a time (`*.patch` there).
+RW2 too, a compressed NEF's or PEF's codes read from the file's buffer 64 bits at a time, and the formats whose codes
+follow on one from the last (CR2, CRW, PEF, NEF, Sony's first ARW, ORF, Samsung's SRW 32772, Hasselblad's compressed
+3FR, each strip of Panasonic's C8 RW2, a lossless DNG that is one JPEG without restart markers) decoded on all threads
+at once, pieces read from guessed starts and joined where
+they meet the true decode (`internal/deneb_codes.h` in the patch; a lossy NEF's codes past its split placed by where its
+longest codes start), the rows of SRW, IIQ, DCR and Panasonic's older RW2 on all threads, RAF and
+CR3 read straight from the buffer, the tiles of floating point and lossy DNGs and of Sony's YCbCr ARW (M and S sizes)
+on all threads, and the steps of LibRaw's own development (the copy into its image, black level, white balance, colour
+conversion, the picture through the gamma curve) on all threads (`*.patch` there).
 tinyexr is built from `ports\tinyexr`: its threads on, run on Deneb's thread pool, ZIP blocks inflated by libdeflate,
 a scanline image's rows handed over as they are decoded, and an uncompressed block's halves checked against its data
 when they are read as halves (for the integrated GPU) as they are when read as floats. vcpkg runs only when the build folder is configured, so

@@ -71,8 +71,59 @@ damaged file reports, are LibRaw's own: checked on 170 copies cut short or with 
 file from 0.11 s to 0.01 s and of a 36 MP Pentax K-1 II file from 0.41 s to 0.10 s; `deneb-cli bench` decoded them
 (Develop RAW, lens correction on) in 0.10 s where 1.7.1 took 0.84 s, 0.07 s (0.52), 0.07 s (0.25), 0.07 s (0.18) and
 0.13 s (0.45), the Sony files reading the camera's smaller preview for the colour match and the lens correction taking
-about half the time it did (both below). Canon's CR3 is unpacked by LibRaw on four threads already (a colour plane each; the files tried hold one tile);
-Olympus's ORF and Canon's sRAW are still unpacked one code after another.
+about half the time it did (both below).
+A sixth patch unpacks the other compressed formats on all threads. Canon's CR2 (one lossless JPEG; its sRAW and mRAW
+hold YCbCr), a lossless DNG that is one JPEG without restart markers (the Ricoh GR III's), Canon's CRW, Pentax's PEF
+and Sony's first ARW (the A100's) can only be read one code after another: each
+thread reads a piece of the codes from a guessed start, the pieces are joined where they meet the codes read from the
+true start (a piece that does not meet them is read again), and the rows are worked out from the codes on all threads.
+Olympus's ORF has no break between rows either: one thread finds where each row starts, taking the codes from such
+pieces where they have fallen into step, while the other threads decode the rows it has found. The rows of Samsung's
+SRW, Phase One's IIQ and Kodak's DCR start at places known from the start, or found by a quick walk over the bits, and
+are decoded at once (a row that predicts from the rows above going only as far as they have); Panasonic's older RW2 a
+14-pixel block to a thread (each starts afresh and takes 128 bits); Fujifilm's compressed RAF and Canon's CR3 read
+their bits straight from the file's buffer, on a thread for each of their strips or colour planes. The values are
+LibRaw's own: the 37 files of `tools/fetch_rawset.py` (every compressed format LibRaw unpacks on the CPU that
+raw.pixls.us has a file of) give the same pixels, and 34 copies of each, cut short or with bytes changed, the same
+pixels and data errors, but for damaged CR3 and RAF copies that LibRaw itself reads differently from run to run (its
+threads) or from build to build (untouched LibRaw built with /O1 instead of /O2 reads them as the patched one does), and
+the error's place in the file, which a CR3 or RAF read from the buffer no longer moves (Deneb does not use it). On the
+same laptop the unpack of a 22 MP 5D Mark III CR2 went from 0.33 s to 0.015 s, of a 5DS R mRAW from 0.77 s to 0.06 s,
+of a 24 MP GR III DNG from 0.33 s to 0.02 s (`deneb-cli bench` 0.07 s, 1.7.2 0.36 s),
+of a 6 MP 10D CRW from 0.09 s to 0.015 s, of the K-1 II PEF from 0.10 s to 0.02 s, of a 20 MP OM-1 ORF from 0.44 s to
+0.04 s (E-M1 III: 0.35 s to 0.09 s), of an 80 MP IQ180 IIQ from 0.54 s to 0.03 s, of a 28 MP NX1 SRW from 0.23 s to
+0.03 s, of a 14 MP DCS Pro 14N DCR from 0.08 s to 0.01 s, of a 26 MP X-T3 RAF from 0.16 s to 0.08 s and of a 45 MP R5
+CR3 from 0.12 s to 0.08 s (C-RAW 0.13 s to 0.09 s).
+The same patch decodes on all threads the tiles of a floating point (deflate) DNG, whose values it then also makes
+integers on all threads, of a lossy DNG (JPEG tiles) and of Sony's YCbCr ARW (its M and S sizes: lossless JPEG of 4:2:0
+or 4:2:2), each Sony tile from a copy of its bytes followed by the bytes LibRaw's one buffer holds there at that tile
+(its bit reader may take them). Nikon's compressed NEF, Samsung's SRW of compression 32772 and Hasselblad's
+compressed 3FR go the way of PEF: the codes read in pieces on all threads, the NEF's rows from its first predictions
+and through its curve, the 3FR's two codes and two differences a pair of pixels read by a coder of their own (psv 11,
+which adds half the change two rows up, by blocks of columns). A lossy NEF that changes tables part way down has its
+codes below that row placed instead: there every code with its bits is as long as the others but the longest, which
+start with as many ones, so where those start is found on all threads and the true codes are stepped from one to the
+next. Each strip of Panasonic's C8 RW2 (GH6, S5 II, G9 II and later), which LibRaw decoded a thread to a strip, is read
+in pieces on all threads as well, its rows worked out from each row's first four values. These were tested on files
+that `tools/make_rawsynth.py` writes (LibRaw reads its Sony, NEF, SRW and 3FR files back to the pictures they were made
+from; its C8 files are random bits in a real RW2's frame, read as unpatched LibRaw reads them) and on the camera files
+of `tools/fetch_rawset.py` (a Z 8 lossless and a D850 lossy NEF, a Nikon 1 J5 and a D3400 NEF that change tables
+part way down, a G9 II C8 RW2, an A7 IV medium-size ARW and a CFV 3FR): the same pixels, and for 34 damaged copies of each the same pixels and data errors, also for floats that are NaN,
+infinite or negative, a JPEG tile larger than a tile or in gray, Sony tiles whose byte counts were cut short (LibRaw
+then reads past them), NEF and SRW values the loop reports and C8 strips that end just short of the 64 bits LibRaw
+reads at their last code. The unpack of an 8000x6000 floating point DNG went from 0.60 s to 0.06 s, of an
+8192x5464 lossy DNG from 0.23 s to 0.05 s, of a 6000x4000 Sony YCbCr ARW from 0.35 s to 0.03 s, of a 45 MP 14-bit
+lossless NEF from 0.14 s to 0.02 s (lossy 0.26 s to 0.03 s, with a split 0.13 s to 0.05 s), of a 20 MP SRW from
+0.30 s to 0.016 s, of a 51 MP 3FR from 0.55 s to 0.06 s (psv 11: 0.62 s to 0.10 s) and of a 47 MP C8 RW2 of five
+strips from 0.15 s to 0.05 s; `deneb-cli bench` took 0.11 s for the floating point DNG where 1.7.2 took 0.64 s, 0.05 s
+for the NEF (0.17; lossy 0.06 s, 0.28; with a split 0.08 s, 0.15), 0.05 s for the SRW (0.33), 0.10 s for the 3FR
+(0.58; psv 11 0.15 s, 0.64) and 0.18 s for the C8 file (0.26; most of the rest its development and lens correction on
+the GPU), and 0.20 s (0.70) and 0.13 s (0.71) for the lossy DNG and the Sony file, which LibRaw develops on the CPU
+(below). Of the camera files the unpack of the Z 8's went from 0.15 s to 0.02 s, the D850's from 0.12 s to 0.02 s, the
+J5's and the D3400's (21 and 24 MP, 12-bit, split at rows 1555 and 3832) from 0.06 s to 0.02 s and from 0.07 s to
+0.016 s, the G9 II's (25 MP) from 0.15 s to 0.03 s, the A7 IV's from 0.22 s to 0.03 s and the CFV's (17 MP) from 0.17 s
+to 0.02 s; `deneb-cli bench` took 0.10 s for the Z 8's where 1.7.2 took 0.21 s, 0.06 s (0.15), 0.06 s (0.08),
+0.06 s (0.10), 0.09 s (0.20), 0.13 s (0.42) and 0.06 s (0.21).
 Fujifilm's X-Trans files are demosaiced on the GPU, by Markesteijn's filter in one pass worked out as LibRaw works
 it out (the same values, but beside the lines where LibRaw's 512-pixel tiles meet): a 40 MP X-Trans file took
 1.4–1.6 s to open on a 32-thread PC with an RTX 3090, 3.7–4.6 s when LibRaw demosaiced it on those threads, its
@@ -81,7 +132,15 @@ monochrome or LinearRaw DNG: a phone's, or a converter's already demosaiced), Ca
 camera as YCbCr, smaller), Phase One's (a sensor calibrated per row and column), and X-Trans files without a
 Direct3D 11 GPU or with Config > GPU codec off (`deneb-cli --cpu`), are developed by LibRaw itself with AHD
 demosaicing (X-Trans: Markesteijn's, one pass), on as many CPU threads as `max-threads` allows. These and X-Trans
-files open as RGB (gray: monochrome), and `Ctrl+5` has no sites to show for them.
+files open as RGB (gray: monochrome), and `Ctrl+5` has no sites to show for them. LibRaw's own steps around the
+demosaic (the copy into its image, the black level, the white balance, the colour conversion and the 16-bit picture
+through the gamma curve) ran on one thread and took 4 to 11 times as long as the unpack; a seventh patch runs them on
+all threads, with the same values (each step works on each value alone; its sums are of whole numbers). On the same
+laptop `deneb-cli bench` took 0.16 s for a 5DS R mRAW where 1.7.2 took 1.06 s, 0.07 s for a 5D Mark III sRAW (0.40),
+0.20 s for an 8192x5464 lossy DNG (0.70), 0.13 s for a 6000x4000 Sony YCbCr ARW (0.71) and 0.77 s for an X-T3 RAF
+with `--cpu` (1.00). The patch also has LibRaw copy an X-Trans mosaic at half size (Deneb's quick picture) two rows a
+step, as one thread does: both rows go to one row of the image and some 2x2 squares hold a colour twice, so the value
+kept had been whichever thread wrote last, different from run to run.
 When the file also holds the camera's own picture at half its size or more (the full-size JPEG of Sony's ARW,
 Canon's CR2, Nikon's NEF or Pentax's PEF, a smaller one in Fujifilm's RAF or OM System's ORF; in many DNGs the one
 the camera or the converter made; not in the CR3 files tried), that picture is the file's second page:

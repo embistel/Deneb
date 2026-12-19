@@ -15,9 +15,16 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
 `DenebSetup-<버전>.exe`. 의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 +
 정적 CRT, libheif/libde265와 LibRaw만 DLL)로 자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000과 JPEG는 CPU로만 디코딩합니다.
-LibRaw는 `ports\libraw`의 오버레이 포트로 빌드합니다. OpenMP를 켜고, 패치 다섯 개(`*.patch`)를 붙입니다. X-Trans 디모자이크의
+LibRaw는 `ports\libraw`의 오버레이 포트로 빌드합니다. OpenMP를 켜고, 패치 일곱 개(`*.patch`)를 붙입니다. X-Trans 디모자이크의
 타일이 모자이크 사본을 읽게 하는 것, 무손실 DNG와 Sony 무손실 ARW의 타일(DNG는 restart 구간도)을 모든 스레드에서 푸는 것,
-Sony 손실 ARW와 Panasonic C6 RW2의 줄도 모든 스레드에서 푸는 것, 압축 NEF와 PEF의 코드를 파일 버퍼에서 64비트씩 읽는 것입니다.
+Sony 손실 ARW와 Panasonic C6 RW2의 줄도 모든 스레드에서 푸는 것, 압축 NEF와 PEF의 코드를 파일 버퍼에서 64비트씩 읽는 것,
+코드가 앞의 것에 이어지는 형식(CR2, CRW, PEF, NEF, Sony의 첫 ARW, ORF, 삼성 SRW 32772, 하셀블라드 압축 3FR, Panasonic C8
+RW2의 줄무늬 하나하나, restart 마커 없는 JPEG 하나로 된 무손실 DNG)을 추측한 시작점에서 읽은 조각을 참 디코드와 만나는 곳에서 이어 모든 스레드에서 푸는 것(패치 안의
+`internal/deneb_codes.h`; 분할 있는 손실 NEF의 분할 아래 코드는 가장 긴 코드가 시작하는 곳으로 자리를 정함),
+SRW·IIQ·DCR·Panasonic의 옛 RW2의 줄을 모든 스레드에서 푸는
+것, RAF와 CR3를 버퍼에서 바로 읽는 것, 부동소수점·손실 DNG와 Sony YCbCr ARW(M·S 크기)의 타일을 모든 스레드에서 푸는 것,
+LibRaw가 직접 하는 현상의 단계(이미지로 복사, 블랙 레벨, 화이트 밸런스, 색 변환, 감마 곡선을 거친 그림)를 모든 스레드에서
+하는 것입니다.
 tinyexr는 `ports\tinyexr`에서 빌드합니다. 스레드를 켜서 Deneb의 스레드 풀에서 돌리고, ZIP 블록은 libdeflate로 풀며, 스캔라인
 이미지는 줄을 푸는 대로 넘겨주고, 압축 없는 블록의 half 값을 half 그대로 읽을 때도(내장 GPU용) float로 읽을 때처럼
 블록 데이터의 길이를 확인합니다. vcpkg는

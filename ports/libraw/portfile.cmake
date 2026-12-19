@@ -21,6 +21,23 @@ vcpkg_from_github(
         # Deneb: a PEF's codes read from the file's buffer 64 bits at a time, as nikon-bits-from-buffer.patch does
         # for a NEF (the same pixels and data errors).
         pentax-bits-from-buffer.patch
+        # Deneb: the formats whose codes follow on one from the last (Canon's CR2 lossless JPEG, sRAW / mRAW and CRW,
+        # Pentax's PEF, Nikon's NEF, Sony's first ARW, Phase One's IIQ, Olympus's ORF, Samsung's SRW, Hasselblad's
+        # compressed 3FR, Kodak's DCR, a lossless DNG of one JPEG without restart markers) decoded on all threads at
+        # once: pieces of the codes read from guessed starts and joined where they meet the true decode
+        # (internal/deneb_codes.h), then the rows worked out on all threads (a lossy NEF's codes past its split, all
+        # one length but the longest, placed from where those start); Panasonic's C8 RW2 each strip so, its older RW2
+        # by its 14-pixel blocks; Fujifilm's compressed RAF and Canon's CR3 read straight from the buffer, a thread to
+        # each strip or plane; the tiles of floating point (deflate) and lossy DNGs and of Sony's YCbCr ARW (M / S
+        # size) on all threads (the same pixels and data errors as one by one: where the loop would report one, it
+        # does it all again).
+        compressed-raw-parallel.patch
+        # Deneb: the development of a picture LibRaw makes itself (the 3-colour ones: Canon's sRAW / mRAW, Sony's
+        # YCbCr ARW, lossy and linear DNGs; the rest Deneb develops on the GPU) on all threads: the copy into the
+        # image, the black level, the white balance (and its automatic sums), the colour conversion with its
+        # histogram, and the 16- or 8-bit picture through the gamma curve. The same values: every step works on each
+        # value alone, and the sums are of whole numbers.
+        develop-parallel.patch
 )
 
 vcpkg_from_github(

@@ -1,8 +1,8 @@
 {
   "name": "libraw",
   "version": "0.22.1",
-  "port-version": 4,
-  "description": "raw image decoder library (Deneb: the X-Trans demosaic's tiles read a copy of the mosaic, the same result on any number of threads; the tiles or restart intervals of a lossless DNG decoded on all threads; a compressed NEF's or PEF's codes read from the buffer 64 bits at a time; the tiles of Sony's lossless ARW, the rows of its lossy ARW and of Panasonic's C6 RW2 decoded on all threads)",
+  "port-version": 6,
+  "description": "raw image decoder library (Deneb: the X-Trans demosaic's tiles read a copy of the mosaic, the same result on any number of threads; the tiles or restart intervals of a lossless DNG decoded on all threads; a compressed NEF's or PEF's codes read from the buffer 64 bits at a time; the tiles of Sony's lossless ARW, the rows of its lossy ARW and of Panasonic's C6 RW2 decoded on all threads; the codes of Canon's CR2, sRAW and CRW, Pentax's PEF, Nikon's NEF, Sony's first ARW, Phase One's IIQ, Olympus's ORF, Samsung's SRW, Hasselblad's 3FR, Kodak's DCR, a lossless DNG of one JPEG and each strip of Panasonic's C8 RW2 decoded on all threads at once, Panasonic's older RW2 by its 14-pixel blocks, Fujifilm's compressed RAF and Canon's CR3 read straight from the buffer; the tiles of floating point and lossy DNGs and of Sony's YCbCr ARW decoded on all threads; the development of 3-colour pictures on all threads)",
   "homepage": "https://www.libraw.org",
   "license": "LGPL-2.1-only OR CDDL-1.0",
   "supports": "!uwp & !xbox",
