@@ -19,7 +19,8 @@ LibRaw는 `ports\libraw`의 오버레이 포트로 빌드합니다. OpenMP를 �
 타일이 모자이크 사본을 읽게 하는 것, 무손실 DNG와 Sony 무손실 ARW의 타일(DNG는 restart 구간도)을 모든 스레드에서 푸는 것,
 Sony 손실 ARW와 Panasonic C6 RW2의 줄도 모든 스레드에서 푸는 것, 압축 NEF와 PEF의 코드를 파일 버퍼에서 64비트씩 읽는 것입니다.
 tinyexr는 `ports\tinyexr`에서 빌드합니다. 스레드를 켜서 Deneb의 스레드 풀에서 돌리고, ZIP 블록은 libdeflate로 풀며, 스캔라인
-이미지는 줄을 푸는 대로 넘겨줍니다. vcpkg는
+이미지는 줄을 푸는 대로 넘겨주고, 압축 없는 블록의 half 값을 half 그대로 읽을 때도(내장 GPU용) float로 읽을 때처럼
+블록 데이터의 길이를 확인합니다. vcpkg는
 빌드 폴더를 구성할 때만 돌므로, 거기 파일을 고친 뒤에는 `build.cmd` 전에 `vcpkg.json`의 수정 시각을 바꿔 주세요(날짜만
 바꾸면 됩니다).
 

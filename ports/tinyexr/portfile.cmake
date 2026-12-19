@@ -19,6 +19,9 @@ vcpkg_from_github(
         # (tinyexr_set_scanline_sink), in place of whole channel planes it would then copy and free; a PIZ block's
         # big buffers kept by the worker too (zeroed for each block, as new ones were).
         scanline-sink.patch
+        # Deneb: an uncompressed block's halves read as halves (as Deneb reads them for the integrated GPU) are checked
+        # against the block's data as they are when read as floats: a short block was read past its end.
+        uncompressed-half-check.patch
 )
 
 vcpkg_cmake_configure(

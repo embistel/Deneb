@@ -16,7 +16,7 @@
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG | `.png` | libspng (16-bit, sBIT). 인터레이스가 아니고 샘플이 8·16비트(또는 8비트 팔레트, tRNS 색 키 없음)이며 줄 데이터가 256 KB 이상인 이미지는 이미지 데이터를 libdeflate로 한 번에 풀고, 모든 스레드가 줄의 필터를 되돌립니다(각 줄이 위 줄보다 한 블록 뒤에서 따라감). 46 MP RGB를 32스레드에서 0.14초(libspng 0.44초), 한 스레드에서 0.28초, 321 MP는 2.82초가 0.88초. 픽셀은 같음. APNG 프레임 합성은 자체 구현 |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩, 다중 페이지 파일의 모든 페이지) |
-| OpenEXR | `.exr` | tinyexr (Deneb 빌드: 이미지의 스캔라인 블록이나 타일을 모든 스레드가 풀고, ZIP 블록은 libdeflate로 inflate하며, 스캔라인 이미지는 줄이 나오는 대로 바로 그림에 넣음). 46 MP half RGB를 32스레드에서 ZIP 0.12초(1.7.1은 1.84초), PIZ 0.16초(2.06), 타일 ZIP 0.19초(2.13), RLE 0.18초(1.44), 무압축 0.19초(0.95). 한 스레드에서 ZIP 1.49초(2.04). 픽셀과 오류는 같음 |
+| OpenEXR | `.exr` | tinyexr (Deneb 빌드: 이미지의 스캔라인 블록이나 타일을 모든 스레드가 풀고, ZIP 블록은 libdeflate로 inflate하며, 스캔라인 이미지는 줄이 나오는 대로 바로 그림에 넣음). 46 MP half RGB를 32스레드에서 ZIP 0.12초(1.7.1은 1.84초), PIZ 0.16초(2.06), 타일 ZIP 0.19초(2.13), RLE 0.18초(1.44), 무압축 0.19초(0.95). 한 스레드에서 ZIP 1.49초(2.04). 픽셀과 오류는 같음. half R, G, B(와 A)나 half 채널 하나인 2 MP 이상 스캔라인 이미지는 내장 GPU(Intel, 통합 메모리)가 줄이 들어오는 대로 half를 float로 바꾸는 경로도 있음(tinyexr와 같은 float): 46 MP 무압축 186 → 95 ms, 4스레드의 ZIP 411 → 311 ms(스레드 20개 이상에서 ZIP·PIZ는 앞서 쓴 버퍼가 남아 있을 때만) |
 | QOI | `.qoi` | 자체 구현 |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | 자체 구현 (16-bit, float) |
 | BMP | `.bmp` `.dib` | 자체 구현 (그레이 팔레트는 그레이로) |

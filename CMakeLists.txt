@@ -221,6 +221,16 @@ add_custom_command(
     COMMENT "Compiling the HTJ2K iGPU compute shaders"
     VERBATIM)
 
+# OpenEXR's halves to RGBA floats on the iGPU (codec/exrgpu.cpp).
+set(EXRGPU_SHADER_HEADERS "${SHADER_OUT}/exr_half_cs.h")
+add_custom_command(
+    OUTPUT ${EXRGPU_SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSExrHalf /Vn g_CSExrHalf /Fh "${SHADER_OUT}/exr_half_cs.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/exr_half_cs.hlsl"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/exr_half_cs.hlsl"
+    COMMENT "Compiling the OpenEXR iGPU compute shader"
+    VERBATIM)
+
 # ---------------------------------------------------------------- core (codecs, shared by the viewer and the CLI)
 add_library(deneb_core STATIC
     src/util.cpp
@@ -250,6 +260,8 @@ add_library(deneb_core STATIC
     ${JXLGPU_SHADER_HEADERS}
     src/codec/j2kgpu.cpp
     ${J2KGPU_SHADER_HEADERS}
+    src/codec/exrgpu.cpp
+    ${EXRGPU_SHADER_HEADERS}
     src/codec/avif.cpp
     src/codec/yuv420.cpp
     src/codec/avifgpu.cpp

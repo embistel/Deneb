@@ -6,6 +6,7 @@
 #include "codec/codec.h"
 #include "codec/gpuload.h"
 #include "codec/igpu.h"
+#include "codec/exrgpu.h"
 #include "codec/j2kgpu.h"
 #include "codec/jxlgpu.h"
 #include "codec/avifgpu.h"
@@ -445,11 +446,13 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         avifgpu::StartInit();
         heifgpu::StartInit();
         j2kgpu::StartInit();
+        exrgpu::StartInit();
         igpu::WaitReady(30000);
         jxlgpu::WaitReady(30000);
         avifgpu::WaitReady(30000);
         heifgpu::WaitReady(30000);
         j2kgpu::WaitReady(30000);
+        exrgpu::WaitReady(30000);
     }
     // 1) Start decoding before anything else exists. (An X-Trans file's GPU develop waits for the window's device.)
     HoldXTransGpu();
@@ -755,7 +758,8 @@ void App::SizeSurface(int w, int h)
 
 // CUDA (nvJPEG2000, and nvJPEG on it) started for a folder with files a GPU decoder takes: JPEG 2000 or JPEG; the
 // integrated GPU's JPEG engine for one with JPEG files, its JPEG XL compute for one with JPEG XL files, its HTJ2K
-// wavelet for one with JPEG 2000 or DICOM files (whose frames may be HTJ2K) (Config > Integrated GPU on).
+// wavelet for one with JPEG 2000 or DICOM files (whose frames may be HTJ2K), its OpenEXR floats for one with OpenEXR
+// files (Config > Integrated GPU on).
 void App::WarmUpGpuDecode()
 {
     if (!settings_.gpuDecode) return;  // GPU decode off: CUDA never starts (no context, no GPU memory)
@@ -782,6 +786,9 @@ void App::WarmUpGpuDecode()
     bool heif = !currentPath_.empty() && IsHeifName(currentPath_);
     for (size_t i = 0; i < files_.size() && !heif; ++i) heif = IsHeifName(files_[i]);
     if (heif) heifgpu::StartInit();
+    bool exr = !currentPath_.empty() && IsExrName(currentPath_);
+    for (size_t i = 0; i < files_.size() && !exr; ++i) exr = IsExrName(files_[i]);
+    if (exr) exrgpu::StartInit();
 }
 
 void App::GdiPaint()
@@ -1002,6 +1009,7 @@ void App::OpenPath(const std::wstring& path)
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsJxlName(p)) jxlgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsAvifName(p)) avifgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsHeifName(p)) heifgpu::StartInit();
+    if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsExrName(p)) exrgpu::StartInit();
     StopAnimation();
     ResetPages();
     files_ = {p};
@@ -8547,6 +8555,10 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             debug += L"HEIC iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
                                       : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
                                                            : W(heifgpu::StatusText())) + L"\n";
+        } else if (!currentPath_.empty() && IsExrName(ShownFile())) {  // OpenEXR's floats on the integrated GPU
+            debug += L"EXR iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+                                                           : W(exrgpu::StatusText())) + L"\n";
         }
         if (image_) {
             if (lockApplied_)

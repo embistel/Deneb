@@ -2,12 +2,16 @@
 // A), a single-channel image's channel in all four. Deneb's tinyexr (ports/tinyexr) decodes an image's scanline blocks
 // or tiles on every thread, through tinyexr_run_workers, pointed here at the shared pool. A scanline image's rows come
 // straight here block by block (tinyexr_set_scanline_sink) and go into the RGBA picture as they come; a tiled image's
-// tiles are put together into it afterwards, the image's rows side by side.
+// tiles are put together into it afterwards, the image's rows side by side. A scanline image of half samples goes
+// through the integrated GPU when it is up (codec/exrgpu.h): its rows' halves straight to the GPU, which makes the
+// RGBA floats.
 #include "codec/codec.h"
+#include "codec/exrgpu.h"
 
 #include <tinyexr.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -98,17 +102,61 @@ void SinkRows(void* ctx, unsigned char** images, int first, int rows)
     }
 }
 
+// The same rows, their halves, through the integrated GPU (exrgpu::Rows), which is claimed as the rows begin.
+struct GpuSink {
+    exrgpu::Rows rows;
+    int src[4] = {-1, -1, -1, -1};
+    int channels = 0;
+    uint32_t blockLines = 1;
+    int waitMs = 0;
+    bool begun = false;
+    std::string why;  // why it was not
+};
+
+int GpuBegin(void* ctx, int w, int h)
+{
+    GpuSink& s = *static_cast<GpuSink*>(ctx);
+    if (w <= 0 || h <= 0) return 0;
+    std::string why;
+    const exrgpu::Result r = s.rows.Begin(uint32_t(w), uint32_t(h), s.channels, s.blockLines, s.waitMs, why);
+    if (r != exrgpu::Result::Done) {
+        s.why = r == exrgpu::Result::Failed ? "the iGPU's part failed: " + why : "the iGPU did not take it: " + why;
+        return 0;
+    }
+    s.begun = true;
+    return 1;
+}
+
+void GpuRows(void* ctx, unsigned char** images, int first, int rows)
+{
+    GpuSink& s = *static_cast<GpuSink*>(ctx);
+    const uint8_t* ch[4] = {};
+    for (int k = 0; k < s.channels; ++k) ch[k] = images[s.src[k]];
+    s.rows.Put(ch, first, rows);
+}
+
 struct SinkSet {
     explicit SinkSet(const EXRScanlineSink* sink) { tinyexr_set_scanline_sink(sink); }
     ~SinkSet() { tinyexr_set_scanline_sink(nullptr); }
 };
 
-} // namespace
-
-bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err)
+// Rows a scanline block of this compression holds (tinyexr's num_scanline_blocks).
+uint32_t BlockLines(int compression)
 {
-    (void)kExrHooked;
-    // As LoadEXRFromMemory: the version, the header, HALF channels read as FLOAT, the image.
+    switch (compression) {
+    case TINYEXR_COMPRESSIONTYPE_ZIP: case TINYEXR_COMPRESSIONTYPE_PXR24: case TINYEXR_COMPRESSIONTYPE_ZFP: return 16;
+    case TINYEXR_COMPRESSIONTYPE_PIZ: case TINYEXR_COMPRESSIONTYPE_B44: case TINYEXR_COMPRESSIONTYPE_B44A: return 32;
+    default: return 1;
+    }
+}
+
+constexpr int kNoGpu = INT_MIN;
+
+// 1 decoded, 0 not (err), -1 not through the integrated GPU (why, when it was asked to and turned it down or failed):
+// to be decoded again without it. gpuWait: kNoGpu, or how long to wait for the GPU (exrgpu::Rows::Begin).
+int DecodeExrOnce(const uint8_t* data, size_t size, Image& out, std::string& err, int gpuWait, std::string& why)
+{
+    // As LoadEXRFromMemory: the version, the header, HALF channels read as FLOAT (but for the GPU), the image.
     ExrParts x;
     EXRVersion version;
     InitEXRHeader(&x.header);
@@ -118,18 +166,16 @@ bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err)
         std::stringstream ss;
         ss << "Failed to parse EXR version. code(" << ret << ")";
         err = "EXR: " + ss.str();
-        return false;
+        return 0;
     }
     const char* e = nullptr;
     auto fail = [&] {
         err = std::string("EXR: ") + (e ? e : "decode failed");
         if (e) FreeEXRErrorMessage(e);
-        return false;
+        return 0;
     };
     if (ParseEXRHeaderFromMemory(&x.header, &version, data, size, &e) != TINYEXR_SUCCESS) return fail();
     EXRHeader& hd = x.header;
-    for (int i = 0; i < hd.num_channels; ++i)
-        if (hd.pixel_types[i] == TINYEXR_PIXELTYPE_HALF) hd.requested_pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
 
     int idx[4] = {-1, -1, -1, -1};  // R G B A (the last channel of a name, as tinyexr has it)
     bool sampled = true;            // every channel at every pixel
@@ -153,20 +199,82 @@ bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err)
     const EXRScanlineSink sink = {&rows, SinkBegin, SinkRows};
     const bool sunk = !hd.tiled && sampled && (gray || rgb);
 
+    // Through the integrated GPU: such an image of half R, G, B (and A) or one half channel, its rows' halves.
+    GpuSink gs;
+    const EXRScanlineSink gpuSink = {&gs, GpuBegin, GpuRows};
+    bool viaGpu = false;
+    if (gpuWait != kNoGpu) {
+        gs.channels = gray ? 1 : idx[3] >= 0 ? 4 : 3;
+        bool half = sunk;
+        for (int k = 0; k < gs.channels && half; ++k) {
+            gs.src[k] = src[k];
+            half = hd.pixel_types[src[k]] == TINYEXR_PIXELTYPE_HALF;
+        }
+        const int64_t w = int64_t(hd.data_window.max_x) - hd.data_window.min_x + 1;
+        const int64_t h = int64_t(hd.data_window.max_y) - hd.data_window.min_y + 1;
+        viaGpu = half && w > 0 && h > 0 && uint64_t(w) * uint64_t(h) >= exrgpu::kMinPixels &&
+                 uint64_t(w) * uint64_t(h) * 16 <= exrgpu::kMaxBytes;
+        gs.blockLines = BlockLines(hd.compression_type);
+        // A compressed image's blocks keep the CPU threads busy, and a new buffer for the pixels costs tens of ms
+        // before the GPU can write it (its memory cleared, 46 MP), where tinyexr alone has its threads clear theirs as
+        // they write: with many threads tinyexr alone is as fast or faster, unless a buffer is kept. 46 MP with a new
+        // buffer, the decode in the log: ZIP 98 ms against 116-119 on 16 threads, 98-102 against 92-94 on 24; PIZ 125
+        // against 139-149 on 24, 126-134 against 125-128 on 32 (i9-14900HX, Intel UHD, 2026-12-19). Forced (deneb-cli
+        // --igpu): the GPU all the same.
+        const unsigned busyFrom = gs.blockLines >= 32 ? 28 : gs.blockLines >= 16 ? 20 : 0;
+        if (viaGpu && busyFrom && gpuWait >= 0 && MaxThreads() >= busyFrom &&
+            !exrgpu::PixelsKept(uint64_t(w) * uint64_t(h) * 16)) {
+            if (LogEnabled()) Log("EXR: compression %d on %u threads, no buffer kept: tinyexr alone", hd.compression_type, MaxThreads());
+            viaGpu = false;
+        }
+        if (!viaGpu) return -1;  // (not one it takes: nothing to say)
+        gs.waitMs = gpuWait;
+    } else {
+        for (int i = 0; i < hd.num_channels; ++i)
+            if (hd.pixel_types[i] == TINYEXR_PIXELTYPE_HALF) hd.requested_pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
+    }
+
     InitEXRImage(&x.image);
     x.imageSet = true;
     const double t0 = NowMs();
     {
-        SinkSet set(sunk ? &sink : nullptr);
-        if (LoadEXRImageFromMemory(&x.image, &hd, data, size, &e) != TINYEXR_SUCCESS) return fail();
+        SinkSet set(viaGpu ? &gpuSink : sunk ? &sink : nullptr);
+        if (LoadEXRImageFromMemory(&x.image, &hd, data, size, &e) != TINYEXR_SUCCESS) {
+            if (viaGpu && !gs.begun) {  // the GPU did not take it, or its buffers failed (or the file failed before
+                if (e) FreeEXRErrorMessage(e);  // its rows began: tinyexr alone says so again): nothing decoded yet
+                why = gs.why;
+                if (!why.empty()) Log("EXR: %s, decoding with tinyexr alone", why.c_str());
+                return -1;
+            }
+            return fail();  // (the file's: as tinyexr alone)
+        }
     }
     const double t1 = NowMs();
+    if (viaGpu) {
+        std::string w;
+        if (gs.rows.Finish(out, w) != exrgpu::Result::Done) {
+            why = "the iGPU's part failed: " + w;
+            Log("EXR: %s, decoding again with tinyexr alone", why.c_str());
+            return -1;
+        }
+        FreeEXRImage(&x.image);
+        x.imageSet = false;
+        const double t2 = NowMs();
+        CollapseGrayRGB(out);
+        if (LogEnabled())
+            Log("exr: %dx%d, %d channels, compression %d: decoded through the iGPU in %.1f ms, gray check %.1f", out.width,
+                out.height, hd.num_channels, hd.compression_type, t2 - t0, NowMs() - t2);
+        out.color.primaries = ColorInfo::kBT709;
+        out.color.transfer = ColorInfo::kLinear;
+        out.format = "OpenEXR";
+        return 1;
+    }
     const EXRImage& im = x.image;
 
     if (!gray) {
         static const char* const kMissing[3] = {"R channel not found", "G channel not found", "B channel not found"};
         for (int k = 0; k < 3; ++k)
-            if (idx[k] < 0) { err = std::string("EXR: ") + kMissing[k]; return false; }
+            if (idx[k] < 0) { err = std::string("EXR: ") + kMissing[k]; return 0; }
     }
     const size_t width = size_t(im.width), height = size_t(im.height);
     if (!sunk) out.Allocate(uint32_t(im.width), uint32_t(im.height), 4, PixelType::F32, 32);
@@ -239,7 +347,32 @@ bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err)
     out.color.transfer = ColorInfo::kLinear;
     out.format = "OpenEXR";
     out.decoder = "tinyexr";
-    return true;
+    return 1;
+}
+
+} // namespace
+
+bool DecodeExr(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt)
+{
+    (void)kExrHooked;
+    std::string why;
+    if (opt.igpu && opt.exrPath != CpuGpu::ForceCpu) {
+        if (opt.exrPath == CpuGpu::ForceIgpu) {
+            exrgpu::StartInit();
+            exrgpu::WaitReady(30000);
+        } else if (opt.gpuWait && exrgpu::GetState() == exrgpu::State::Starting) {
+            exrgpu::WaitReady(300);  // the image on screen as the iGPU starts (after Deneb's first frame)
+        }
+        if (exrgpu::GetState() == exrgpu::State::Ready) {
+            // the image on screen waits a moment for a neighbour's decode, a neighbour read ahead not at all
+            const int waitMs = opt.exrPath == CpuGpu::ForceIgpu ? -1 : opt.gpuWait ? 100 : 0;
+            const int r = DecodeExrOnce(data, size, out, err, waitMs, why);
+            if (r >= 0) return r == 1;
+        }
+    }
+    const bool ok = DecodeExrOnce(data, size, out, err, kNoGpu, why) == 1;
+    if (ok && !why.empty()) out.decoderWhy = why;
+    return ok;
 }
 
 } // namespace deneb

@@ -1,0 +1,17 @@
+diff --git a/tinyexr.h b/tinyexr.h
+--- a/tinyexr.h
++++ b/tinyexr.h
+@@ -5718,6 +5718,13 @@ static bool DecodePixelData(/* out */ unsigned char **out_images,
+                   (size_t(height) - 1 - (size_t(y) + v)) * size_t(x_stride);
+             }
+ 
++            // Deneb: checked as HALF -> FLOAT checks it (a short block was read past its end)
++            if (reinterpret_cast<const unsigned char *>(line_ptr + width) >
++                (data_ptr + data_len)) {
++              // Insufficient data size
++              return false;
++            }
++
+             for (int u = 0; u < width; u++) {
+               tinyexr::FP16 hf;
+ 
