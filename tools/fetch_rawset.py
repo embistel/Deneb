@@ -1,9 +1,10 @@
-"""Downloads the compressed camera RAW set into samples/raw/: 29 files from raw.pixls.us, one or more for each of the
-compressed formats LibRaw unpacks on the CPU (CR3, C-RAW, CR2 with its mRAW and sRAW, Sony's lossless, lossy and first
-ARW, ORF, PEF, RW2 with and before C6, SRW in its three compressions, IIQ, 3FR, Kodak's DCR and KDC, CRW, RAF). Files
+"""Downloads the compressed camera RAW set into samples/raw/: 37 files from raw.pixls.us, one or more for each of the
+compressed formats LibRaw unpacks on the CPU (CR3, C-RAW, CR2 with its mRAW and sRAW, Sony's lossless, lossy, medium
+size and first ARW, ORF, PEF, RW2 with C8, C6 and before, NEF lossless, lossy and lossy with a split (its tables
+changed part way down), SRW in its three compressions, IIQ, 3FR, Kodak's DCR and KDC, CRW, RAF, lossless DNG). Files
 already there are kept, and a broken download resumes where it stopped.
 
-    python tools/fetch_rawset.py          all 29, about 990 MB
+    python tools/fetch_rawset.py          all 37, about 1.3 GB
     python tools/fetch_rawset.py --list   what it would fetch
 
 samples/ is not committed. raw.pixls.us publishes its files under CC0 (public domain). For local testing only.
@@ -24,7 +25,7 @@ FILES = [
     ("Canon/EOS R5", "Canon_EOS_R5_RAW_ISO_100_nocrop_nodual.CR3", "CR3 lossless, 45 MP"),
     ("Canon/EOS R5", "Canon_EOS_R5_CRAW_ISO_100_nocrop_nodual.CR3", "CR3 C-RAW (lossy), 45 MP"),
     ("Canon/EOS R6", "Canon_EOS_R6_RAW_ISO_100_nocrop_nodual.CR3", "CR3 lossless, 20 MP"),
-    ("Canon/EOS 5DS R", "_DSR2003.CR2", "CR2 (lossless JPEG), 50 MP"),
+    ("Canon/EOS 5DS R", "_DSR2003.CR2", "CR2 mRAW (lossless JPEG of YCbCr), 6480x4320 of the 50 MP"),
     ("Sony/ILCE-1", "A1_full_lossless_compressed.ARW", "ARW lossless (JPEG tiles), 50 MP"),
     ("Sony/ILCE-1", "A1_full_compressed.ARW", "ARW compressed (lossy), 50 MP"),
     ("Sony/ILCE-7M4", "ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW", "ARW lossless, 33 MP"),
@@ -51,6 +52,15 @@ FILES = [
     ("Canon/EOS 10D", "CRW_7673.CRW", "CRW, 6 MP"),
     ("Sony/DSLR-A100", "_DSC0258.ARW", "ARW version 1, 10 MP"),
     ("Fujifilm/X-T3", "AFXT2721.RAF", "RAF, 26 MP"),
+    # formats first tested on files that tools/make_rawsynth.py writes
+    ("Nikon/Z 8", "Nikon_Z8_raw_14_bit_lossless_compression.NEF", "NEF lossless, 45 MP"),
+    ("Nikon/D850", "Nikon-D850-14bit-compressed.NEF", "NEF lossy, 45 MP"),
+    ("Nikon/1 J5", "20151027-10431071-NIKON_1_J5.nef", "NEF lossy 12-bit with a split, 21 MP"),
+    ("Nikon/D3400", "DSC_0330_bad.NEF", "NEF lossy 12-bit with a split, 24 MP"),
+    ("Panasonic/DC-G9M2", "P1000019.RW2", "RW2 C8, 25 MP"),
+    ("Sony/ILCE-7M4", "ILCE-7M4_DSC06675_FullFrame-LossLess-Compressed-Medium.ARW", "ARW lossless medium size (YCbCr)"),
+    ("Hasselblad/CFV", "RAW_HASSELBLAD_CFV.3FR", "3FR, 16 MP"),
+    ("Ricoh/GR III", "R0000357.DNG", "DNG lossless, 24 MP"),
 ]
 
 
