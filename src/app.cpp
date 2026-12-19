@@ -477,11 +477,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Preferences before the first frame (the GDI frame already uses them). Automated shots keep the defaults.
     if (shot_.out.empty()) settings_.Load();
     else if (shot_.noTags) settings_.pointTags = false;
-    if (!shot_.out.empty()) {  // --tool-bar-edge, --file-slider, --frame-slider
-        if (shot_.edges[0] >= 0) settings_.toolBarEdge = Edge(shot_.edges[0]);
-        if (shot_.edges[1] >= 0) settings_.fileSlider = Edge(shot_.edges[1]);
-        if (shot_.edges[2] >= 0) settings_.frameSlider = Edge(shot_.edges[2]);
-    }
+    if (!shot_.out.empty())  // --tool-bar-edge, --file-slider, --frame-slider, an edge each as Config > Layout keeps them
+        for (int p = 0; p < 3; ++p)
+            if (shot_.edges[p] >= 0) settings_.PutEdge(p, Edge(shot_.edges[p]));
     // Now, not later: the image requested above splits its decode by it as soon as it is read (max-1, the default, is
     // already in force).
     if (settings_.maxThreads != -1) SetMaxThreads(settings_.maxThreads);
@@ -9974,16 +9972,24 @@ void App::SetToolBar(bool on)
 
 void App::SetLayoutEdge(int which, Edge e)
 {
-    Edge& at = which == 0 ? settings_.toolBarEdge : which == 1 ? settings_.fileSlider : settings_.frameSlider;
-    if (which < 0 || which > 2 || at == e) return;
-    at = e;
+    if (which < 0 || which > 2 || settings_.PartEdge(which) == e) return;
+    // An edge each: the part that had it takes the edge this one leaves.
+    const int other = settings_.PutEdge(which, e);
     toolHot_ = barHot_ = -1;
     browse_.hotRow = -1;
     EndSliderDrag();
     Remember(kLayoutKeys[which]);
+    if (other >= 0) Remember(kLayoutKeys[other]);
     static const wchar_t* const kEdgeWords[4] = {L"left", L"right", L"top", L"bottom"};
-    Toast(std::wstring(kLayoutParts[which]) + L" at the " + kEdgeWords[uint32_t(e)] +
-              (which == 0 ? L"  \u00B7  the colour map's bar at the " + std::wstring(kEdgeWords[uint32_t(Opposite(e))]) : L""), 1800);
+    std::wstring said = std::wstring(kLayoutParts[which]) + L" at the " + kEdgeWords[uint32_t(e)];
+    if (other >= 0) {
+        std::wstring part = kLayoutParts[other];
+        part[0] = wchar_t(std::towlower(part[0]));
+        said += L"  \u00B7  the " + part + L" moved to the " + kEdgeWords[uint32_t(settings_.PartEdge(other))];
+    }
+    if (which == 0 || other == 0)  // the icon bar moved: the colour map's bar too
+        said += L"  \u00B7  the colour map's bar at the " + std::wstring(kEdgeWords[uint32_t(Opposite(settings_.toolBarEdge))]);
+    Toast(said, 2200);
     Invalidate();
 }
 

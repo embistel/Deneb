@@ -522,6 +522,38 @@ uint32_t BackgroundColor(Background b)
 
 const wchar_t* EdgeName(Edge e) { return kEdgeNames[std::min(uint32_t(e), 3u)]; }
 
+int Settings::PutEdge(int part, Edge e)
+{
+    if (part < 0 || part > 2) return -1;
+    const Edge was = PartEdge(part);
+    if (was == e) return -1;
+    int other = -1;
+    for (int p = 0; p < 3; ++p)
+        if (p != part && PartEdge(p) == e) other = p;
+    PartEdge(part) = e;
+    if (other >= 0) PartEdge(other) = was;
+    return other;
+}
+
+unsigned Settings::SpreadEdges()
+{
+    static const Edge kDefault[3] = {Edge::Right, Edge::Left, Edge::Bottom};  // as the members start
+    unsigned moved = 0;
+    for (int p = 1; p < 3; ++p) {
+        const auto taken = [&](Edge e) {
+            for (int q = 0; q < p; ++q)
+                if (PartEdge(q) == e) return true;
+            return false;
+        };
+        if (!taken(PartEdge(p))) continue;
+        Edge e = kDefault[p];
+        for (uint32_t i = 0; taken(e) && i < 4; ++i) e = Edge(i);  // at most two taken: one of the four is free
+        PartEdge(p) = e;
+        moved |= 1u << p;
+    }
+    return moved;
+}
+
 std::wstring AxisBindIni(const AxisBind& b)
 {
     if (b.axis == InputAxis::None) return L"none";
@@ -633,6 +665,10 @@ void Settings::Load()
         input[kInput3dMouse].act[kActSaturation] = DefaultInput(kInput3dMouse).act[kActSaturation];
         Save(L"3d-mouse-saturation");
     }
+    // The icon bar and the sliders an edge each: a file edited by hand may give two of them one edge.
+    if (const unsigned moved = SpreadEdges())
+        for (int p = 0; p < 3; ++p)
+            if (moved & (1u << p)) Save(p == 0 ? L"tool-bar-edge" : p == 1 ? L"file-slider" : L"frame-slider");
     // A setting missing from the file (no file yet, or one written by an older version) is added with its default,
     // so every option can be found and edited there.
     for (size_t k = 0; k < std::size(kKeys); ++k)

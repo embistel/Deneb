@@ -117,7 +117,7 @@ Every setting under `[View]` in `Deneb.ini` (`on` / `off` can also be written `1
 | `confirm-delete` | `on`, `off` | Config > Ask before deleting |
 | `tool-bar` | `on`, `off` | Config > View adjust tools |
 | `point-tags` | `on`, `off` | View > Show point tags (Shift+D); the tag tool shows them either way |
-| `tool-bar-edge` | `left`, `right`, `top`, `bottom` | Config > Layout > Icon bar: the edge the tool icons go along (default `right`); the colour map's bar takes the opposite edge |
+| `tool-bar-edge` | `left`, `right`, `top`, `bottom` | Config > Layout > Icon bar: the edge the tool icons go along (default `right`); the colour map's bar takes the opposite edge. The icon bar and the two sliders have an edge each: picking the edge of another swaps the two, and two given one edge in the file are spread when it is read (the later one to its default edge, else a free one) |
 | `file-slider` | `left`, `right`, `top`, `bottom` | Config > Layout > File slider: the edge the browse list comes along (default `left`) |
 | `frame-slider` | `left`, `right`, `top`, `bottom` | Config > Layout > Frame slider: the edge the row of pages and frames comes along (default `bottom`) |
 | `slider-hover` | `on`, `off` | Config > Layout > Sliders at the pointer: the pointer resting at a slider's edge brings it up |
@@ -205,8 +205,8 @@ an animation, or pages playing; `P` or `/` plays them again.
 With the pointer at that edge the row comes up too (as the browse list does), and stays while the pointer is on it:
 a click or the wheel steps, a drag of the thumbnails runs through them (with a fling), and the round scroll bar along
 the edge goes through a long animation fast. Its frames are decoded in order, so a frame far ahead of those played
-so far takes as long as decoding up to it. When the file and frame sliders share an edge, the pointer brings the
-frames of a file that has them, else the folder's files.
+so far takes as long as decoding up to it. The icon bar and the two sliders keep an edge each: an edge one of
+the others has swaps them (Config > Layout and Settings > View > Layout alike).
 
 ### Customizing keys
 

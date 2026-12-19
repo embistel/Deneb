@@ -358,19 +358,20 @@ const Item kItems[kIdCount] = {
      L"The edge of the window the tool icons go along. The colour map's bar takes the opposite edge.",
      L"The icons of the adjust and measure tools and the turn buttons line up along this edge, and a tool's panel opens "
      L"beside them. The colour map's bar (View › Colour map › Display colour map) goes to the opposite edge, and steps "
-     L"aside while a slider is up.",
+     L"aside while a slider is up. The icon bar and the two sliders have an edge each: an edge one of the others has "
+     L"swaps them, that one taking the edge this one leaves.",
      L"Config › Layout › Icon bar", L"tool-bar-edge", kIdCount},
     {kFileEdge, kView, Kind::Segments, 0xE8B9, L"Layout", L"File slider",
      L"The edge the folder's thumbnails come along when you browse (Up / Down).",
      L"Up and Down bring the folder's images in as thumbnails along this edge, the one on screen in the middle. With "
      L"the pointer at that edge it comes too: drag the thumbnails, or the round scroll bar beside them to go through a "
-     L"long folder fast.",
+     L"long folder fast. An edge the icon bar or the frame slider has swaps them.",
      L"Config › Layout › File slider", L"file-slider", kIdCount},
     {kFrameEdge, kView, Kind::Segments, 0xE786, L"Layout", L"Frame slider",
      L"The edge an animation's frames or a file's pages come along (Comma / Period).",
      L"Stepping through the frames of an animation or the pages of a multi-page file brings them in as thumbnails along "
-     L"this edge. With the pointer at that edge it comes too, with a round scroll bar for long animations. On the same "
-     L"edge as the file slider, the pointer brings the frames of a file that has them, else the folder's files.",
+     L"this edge. With the pointer at that edge it comes too, with a round scroll bar for long animations. An edge the "
+     L"icon bar or the file slider has swaps them.",
      L"Config › Layout › Frame slider", L"frame-slider", kIdCount},
     {kSliderHover, kView, Kind::Toggle, 0xE962, L"Layout", L"Sliders at the pointer",
      L"Bring a slider up when the pointer rests at its edge of the window.",
@@ -1270,6 +1271,7 @@ struct Ui {
     int sel = -1;
     bool capturing = false;
     std::wstring keyNote;
+    std::wstring edgeNote;  // Layout: the part that gave its edge up ("Frame slider moved to the left")
     // the drop-down list
     int popId = -1, popHot = -1;
     std::vector<D2D1_RECT_F> popRows;
@@ -2222,8 +2224,15 @@ void PaintMain()
     const int n = Pending();
     const D2D1_RECT_F st = R(hx, ui.H - kFootH, ui.cancel.left - hx - 16, kFootH);
     if (n) {
-        Disc(hx + 4, Cy(st), 4, col::accent);
-        Label(std::to_wstring(n) + (n == 1 ? L" change" : L" changes") + L" not saved yet", Inset(st, 16, 0), 13, 600, col::text, kMiddle | kDots);
+        const std::wstring count = std::to_wstring(n) + (n == 1 ? L" change" : L" changes") + L" not saved yet";
+        if (ui.edgeNote.empty()) {
+            Disc(hx + 4, Cy(st), 4, col::accent);
+            Label(count, Inset(st, 16, 0), 13, 600, col::text, kMiddle | kDots);
+        } else {  // and under it the part that gave its edge up
+            Disc(hx + 4, Cy(st) - 10, 4, col::accent);
+            Label(count, R(st.left + 16, Cy(st) - 21, Wd(st) - 16, 22), 13, 600, col::text, kMiddle | kDots);
+            Label(ui.edgeNote, R(st.left + 16, Cy(st) + 1, Wd(st) - 16, 20), 12, 400, col::text2, kMiddle | kDots);
+        }
     } else if (ui.saved) {
         Glyph(0xE73E, hx + 7, Cy(st), 13, col::good);
         const std::wstring done = !ui.told ? L"Saved."
@@ -2278,7 +2287,17 @@ void ValueChanged()
 void SetValue(int id, int v)
 {
     if (Get(Id(id), g.now) == v) return;
-    Set(Id(id), g.now, v);
+    ui.edgeNote.clear();
+    if (id == kBarEdge || id == kFileEdge || id == kFrameEdge) {
+        // An edge each: the part that had it takes the edge this one leaves (Settings::PutEdge), said in the footer.
+        static const wchar_t* const kWords[4] = {L"left", L"right", L"top", L"bottom"};
+        const int other = g.now.s.PutEdge(id - kBarEdge, Edge(std::clamp(v, 0, 3)));
+        if (other >= 0)
+            ui.edgeNote = std::wstring(kItems[kBarEdge + other].title) + L" moved to the " +
+                          kWords[uint32_t(g.now.s.PartEdge(other))];
+    } else {
+        Set(Id(id), g.now, v);
+    }
     ValueChanged();
 }
 

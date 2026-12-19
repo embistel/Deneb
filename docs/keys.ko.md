@@ -117,7 +117,7 @@ Config에서 바꾼 설정은 같은 단축키로 바꾼 것까지 바로 `%APPD
 | `confirm-delete` | `on`, `off` | Config > Ask before deleting |
 | `tool-bar` | `on`, `off` | Config > View adjust tools |
 | `point-tags` | `on`, `off` | View > Show point tags(Shift+D). 태그 도구를 열면 설정과 관계없이 보임 |
-| `tool-bar-edge` | `left`, `right`, `top`, `bottom` | Config > Layout > Icon bar: 도구 아이콘이 놓이는 가장자리(기본 `right`). 색 지도 막대는 반대쪽 가장자리 |
+| `tool-bar-edge` | `left`, `right`, `top`, `bottom` | Config > Layout > Icon bar: 도구 아이콘이 놓이는 가장자리(기본 `right`). 색 지도 막대는 반대쪽 가장자리. 아이콘 바와 두 슬라이더는 가장자리를 하나씩 차지합니다. 다른 것이 쓰는 가장자리를 고르면 둘이 자리를 맞바꾸고, 파일에서 둘이 같은 가장자리로 적혀 있으면 읽을 때 뒤의 것이 기본 가장자리(차 있으면 빈 가장자리)로 갑니다 |
 | `file-slider` | `left`, `right`, `top`, `bottom` | Config > Layout > File slider: 탐색 목록이 나오는 가장자리(기본 `left`) |
 | `frame-slider` | `left`, `right`, `top`, `bottom` | Config > Layout > Frame slider: 페이지·프레임 썸네일 줄이 나오는 가장자리(기본 `bottom`) |
 | `slider-hover` | `on`, `off` | Config > Layout > Sliders at the pointer: 포인터를 슬라이더 쪽 가장자리에 대면 슬라이더가 나옴 |
@@ -206,8 +206,8 @@ Frame slider, 기본은 아래)에 페이지(프레임) 썸네일
 포인터를 그 가장자리에 대도 줄이 나오고(탐색 목록과 같음), 포인터가 그 위에 있는 동안 남습니다. 클릭이나 휠로
 넘기고, 썸네일을 끌면 따라 지나가며(놓으면 조금 더 미끄러짐), 가장자리를 따라 놓인 둥근 스크롤 바로 긴 애니메이션을
 빠르게 지나갑니다. 프레임은 순서대로 디코딩되므로 지금까지 재생한 곳보다 한참 뒤의 프레임은 거기까지 디코딩하는 만큼
-걸립니다. 파일 슬라이더와 프레임 슬라이더가 같은 가장자리에 있으면 포인터는 프레임이 있는 파일에서는 프레임을,
-아니면 폴더의 파일을 불러옵니다.
+걸립니다. 아이콘 바와 두 슬라이더는 가장자리를 하나씩 차지합니다. 다른 것이 쓰는 가장자리를 고르면 둘이 자리를 맞바꿉니다
+(Config > Layout과 설정 프로그램의 View > Layout 모두).
 
 ### 단축키 바꾸기
 
