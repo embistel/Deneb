@@ -9,6 +9,7 @@
 #include "codec/j2kgpu.h"
 #include "codec/jxlgpu.h"
 #include "codec/avifgpu.h"
+#include "codec/heifgpu.h"
 #include "codec/nvj2k.h"
 #include "codec/nvjpg.h"
 #include "codec/xtrans_gpu.h"
@@ -419,10 +420,12 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         igpu::StartInit(path);
         jxlgpu::StartInit();
         avifgpu::StartInit();
+        heifgpu::StartInit();
         j2kgpu::StartInit();
         igpu::WaitReady(30000);
         jxlgpu::WaitReady(30000);
         avifgpu::WaitReady(30000);
+        heifgpu::WaitReady(30000);
         j2kgpu::WaitReady(30000);
     }
     // 1) Start decoding before anything else exists. (An X-Trans file's GPU develop waits for the window's device.)
@@ -751,6 +754,9 @@ void App::WarmUpGpuDecode()
     bool avif = !currentPath_.empty() && IsAvifName(currentPath_);
     for (size_t i = 0; i < files_.size() && !avif; ++i) avif = IsAvifName(files_[i]);
     if (avif) avifgpu::StartInit();
+    bool heif = !currentPath_.empty() && IsHeifName(currentPath_);
+    for (size_t i = 0; i < files_.size() && !heif; ++i) heif = IsHeifName(files_[i]);
+    if (heif) heifgpu::StartInit();
 }
 
 void App::GdiPaint()
@@ -970,6 +976,7 @@ void App::OpenPath(const std::wstring& path)
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsDicomName(p)) j2kgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsJxlName(p)) jxlgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsAvifName(p)) avifgpu::StartInit();
+    if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsHeifName(p)) heifgpu::StartInit();
     StopAnimation();
     ResetPages();
     files_ = {p};
@@ -7819,6 +7826,10 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             debug += L"AVIF iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
                                       : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
                                                            : W(avifgpu::StatusText())) + L"\n";
+        } else if (!currentPath_.empty() && IsHeifName(ShownFile())) {  // HEIC's HEVC on the integrated GPU
+            debug += L"HEIC iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+                                                           : W(heifgpu::StatusText())) + L"\n";
         }
         if (image_) {
             if (lockApplied_)

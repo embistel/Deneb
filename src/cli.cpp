@@ -5,8 +5,8 @@
 //                                            DICOM file, "name#N")
 //   deneb-cli bench <file> [n] [--cpu|--gpu|--igpu] [--gap ms]   decode n times, print min/avg (--igpu: a JPEG on
 //                                            the integrated GPU's JPEG engine, a JPEG XL with its last steps on the
-//                                            integrated GPU, an AVIF on its AV1 decoder, an HTJ2K with its wavelet
-//                                            there; --gap: idle that long before each)
+//                                            integrated GPU, an AVIF on its AV1 decoder, a HEIC on its HEVC decoder,
+//                                            an HTJ2K with its wavelet there; --gap: idle that long before each)
 //   (every decode: --threads N: on N threads at most, as a smaller CPU would; --no-igpu: the integrated GPU not used,
 //   as with Config > Integrated GPU off; DENEB_IGPU_TEST=none
 //   in the environment: as on a PC without one, =fail: its decodes fail once set up, the CPU decodes again)
@@ -59,6 +59,7 @@
 #include "codec/j2kgpu.h"
 #include "codec/jxlgpu.h"
 #include "codec/avifgpu.h"
+#include "codec/heifgpu.h"
 #include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "thumbnail.h"
@@ -333,9 +334,9 @@ int wmain(int argc, wchar_t** argv)
         }
         if (!wcscmp(argv[i], L"--lens") && i + 1 < argc) opt.lensCorrection = _wcsicmp(argv[i + 1], L"off") != 0;
         if (!wcscmp(argv[i], L"--camera-color") && i + 1 < argc) opt.cameraColor = _wcsicmp(argv[i + 1], L"off") != 0;
-        if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = opt.jpegPath = opt.rawPath = opt.jxlPath = opt.avifPath = CpuGpu::ForceCpu;
+        if (!wcscmp(argv[i], L"--cpu")) opt.j2kPath = opt.jpegPath = opt.rawPath = opt.jxlPath = opt.avifPath = opt.heifPath = CpuGpu::ForceCpu;
         if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = opt.jpegPath = CpuGpu::ForceGpu;
-        if (!wcscmp(argv[i], L"--igpu")) opt.j2kPath = opt.jpegPath = opt.jxlPath = opt.avifPath = CpuGpu::ForceIgpu;
+        if (!wcscmp(argv[i], L"--igpu")) opt.j2kPath = opt.jpegPath = opt.jxlPath = opt.avifPath = opt.heifPath = CpuGpu::ForceIgpu;
         if (!wcscmp(argv[i], L"--no-igpu")) opt.igpu = false;  // as Config > Integrated GPU off
         if (!wcscmp(argv[i], L"--threads") && i + 1 < argc) SetMaxThreads(std::max(1, _wtoi(argv[i + 1])));  // a smaller CPU's
         if (!wcscmp(argv[i], L"--log")) EnableLog(true);
@@ -349,14 +350,17 @@ int wmain(int argc, wchar_t** argv)
         igpu::StartInit();
         jxlgpu::StartInit();
         avifgpu::StartInit();
+        heifgpu::StartInit();
         j2kgpu::StartInit();
         igpu::WaitReady(30000);
         jxlgpu::WaitReady(30000);
         avifgpu::WaitReady(30000);
+        heifgpu::WaitReady(30000);
         j2kgpu::WaitReady(30000);
         printf("iGPU: %s\n", igpu::StatusText().c_str());
         printf("iGPU JPEG XL: %s\n", jxlgpu::StatusText().c_str());
         printf("iGPU AVIF: %s\n", avifgpu::StatusText().c_str());
+        printf("iGPU HEIC: %s\n", heifgpu::StatusText().c_str());
         printf("iGPU HTJ2K: %s\n", j2kgpu::StatusText().c_str());
     }
     auto files = [&](int from) {

@@ -10,7 +10,7 @@
 | JPEG 2000 | `.jp2` `.j2k` `.jpc` `.jpx` `.jpf` | nvJPEG2000 / OpenJPEG |
 | JPEG XL | `.jxl` | libjxl (Deneb 빌드는 내장 GPU가 마지막 단계를 맡도록 패치한 것). 8~134 MP의 8-bit 컬러 정지 이미지는 내장 GPU(Intel, 통합 메모리)와 디코딩을 나눔: 재압축한 JPEG는 IDCT·색 변환을 맡아 원본 JPEG를 libjpeg-turbo로 푼 것과 같은 픽셀, sRGB 손실 이미지는 XYB → sRGB 변환을 맡아 libjxl과 거의 모두 1단계 이내(채도 높은 색의 어두운 채널은 드물게 5단계) |
 | AVIF | `.avif` `.avifs` | libavif + dav1d(색 변환은 띠로 나눠 동시에, libavif와 같은 픽셀). 알파와 필름 그레인이 없는 2 MP 이상, 한 변 16384 px 이하의 8-bit 4:2:0 정지 이미지는 내장 GPU의 하드웨어 AV1 디코더(Windows의 AV1 Video Extension)로도 풀며 픽셀은 같음 |
-| HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL) |
+| HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL). 알파와 잘라내기(clap)가 없는 8-bit 4:2:0 이미지는 YCbCr로 받아 libyuv로 띠를 나눠 동시에 변환(색차는 libavif처럼 보간). 그중 2 MP 이상, 한 변 16384 px 이하인 이미지(HEVC 그림 한 장이나 그 격자)는 내장 GPU의 하드웨어 HEVC 디코더(Windows의 HEVC Video Extension)로도 풀고 격자 맞추기와 회전도 거기서 하며 픽셀은 같음 |
 | WebP | `.webp` | libwebp |
 | JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩, 한 변 65535 px까지: libjpeg와 Windows는 65500까지). VRAM에 들어가는 8 MP 이상(프로그레시브는 1 MP 이상) 8-bit 사진은 nvJPEG(GPU), 단 재시작 마커가 있는 베이스라인 JPEG는 CPU가 더 빨라 제외. 내장 GPU(Intel, 통합 메모리)의 하드웨어 JPEG 엔진은 2 MP 이상, 한 변 16384 px 이하의 4:2:0·4:2:2·그레이 베이스라인 JPEG(재시작 마커 없는 것) |
 | JPEG-LS | `.jls` | CharLS |

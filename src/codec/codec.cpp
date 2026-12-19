@@ -112,6 +112,12 @@ bool IsJxlName(const std::wstring& name) { return ExtensionOf(ToLower(name)) == 
 
 bool IsAvifName(const std::wstring& name) { return ExtensionOf(ToLower(name)) == L"avif"; }
 
+bool IsHeifName(const std::wstring& name)
+{
+    const std::wstring ext = ExtensionOf(ToLower(name));
+    return ext == L"heic" || ext == L"heif" || ext == L"hif";
+}
+
 bool IsGpuDecodeName(const std::wstring& name)
 {
     if (IsJpeg2000Name(name)) return true;
@@ -266,7 +272,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         break;
     case FileFormat::WEBP: tryDecoder(DecodeWebp); tryDecoder(DecodeWic); break;
     case FileFormat::AVIF: ok = DecodeAvif(data, size, *img, e, opt); tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
-    case FileFormat::HEIF: tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
+    case FileFormat::HEIF: ok = DecodeHeif(data, size, *img, e, opt); tryDecoder(DecodeWic); break;
     case FileFormat::EXR: tryDecoder(DecodeExr); break;
     case FileFormat::QOI: tryDecoder(DecodeQoi); break;
     case FileFormat::PNM: tryDecoder(DecodePnm); tryDecoder(DecodeStb); break;

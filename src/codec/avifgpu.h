@@ -4,6 +4,7 @@
 // made into RGBA by a compute pass as libavif makes it through libyuv, the same pixels, into a buffer the image keeps
 // mapped (an integrated GPU shares the computer's memory: no pixel is copied). The CPU only hands the file over: it is
 // free for another file meanwhile.
+#include "codec/yuv420.h"
 #include "image.h"
 
 #include <cstdint>
@@ -30,9 +31,7 @@ inline constexpr uint32_t kMaxSide = 16384;
 
 // libyuv's fixed-point constants for the picture's matrix and range (YuvPixel's), as libavif picks them: the pixels
 // are made with these.
-struct Yuv {
-    int yg, yb, ub, ug, vg, vr;
-};
+using Yuv = YuvFixed;
 
 // Decodes the primary item of an AVIF that libavif parsed as one the GPU takes (avif.cpp: one 8-bit 4:2:0 AV1 picture
 // of width x height, without alpha, crop or a grid), its pixels made with k, into out as RGBA (orientation not applied,

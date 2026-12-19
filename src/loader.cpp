@@ -1,6 +1,7 @@
 #include "loader.h"
 
 #include "codec/avifgpu.h"
+#include "codec/heifgpu.h"
 #include "codec/gpuload.h"
 #include "codec/igpu.h"
 #include "codec/nvj2k.h"
@@ -705,6 +706,7 @@ void Loader::Worker()
         // neighbour's smaller file, read sooner, would otherwise take the engine first).
         igpu::ScreenClaim screenClaim(isCurrent && gpuDecode_ && igpu_ && IsGpuDecodeName(file) && !IsJpeg2000Name(file));
         avifgpu::ScreenClaim avifClaim(isCurrent && gpuDecode_ && igpu_ && IsAvifName(file));  // (the same for its AV1 decoder)
+        heifgpu::ScreenClaim heifClaim(isCurrent && gpuDecode_ && igpu_ && IsHeifName(file));  // (and its HEVC decoder)
         // A neighbour whose decoded pixels would take over a quarter of the cache budget is not prefetched: it would
         // double the memory of a huge image on screen (its file and pixels next to the current ones) and compete with
         // its upload. It decodes when it is shown. (A page: the file's estimate, or the largest of its pages decoded.)

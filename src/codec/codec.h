@@ -32,12 +32,14 @@ struct DecodeOptions {
     // Camera RAW developed on the GPU (a Bayer or X-Trans sensor's): its colour and tone fitted to the camera's own
     // picture (the embedded JPEG; codec/rawcolor.h) in place of LibRaw's neutral develop.
     bool cameraColor = true;
-    // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps, AVIF's AV1, HTJ2K's wavelet: codec/igpu.h,
-    // codec/jxlgpu.h, codec/avifgpu.h, codec/j2kgpu.h); off (Config > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL
-    // to libjxl alone, AVIF to libavif + dav1d, HTJ2K to nvJPEG2000 or OpenJPH alone.
+    // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps, AVIF's AV1, HEIC's HEVC, HTJ2K's wavelet:
+    // codec/igpu.h, codec/jxlgpu.h, codec/avifgpu.h, codec/heifgpu.h, codec/j2kgpu.h); off (Config > Integrated GPU):
+    // JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone, AVIF to libavif + dav1d, HEIC to libheif + libde265, HTJ2K to
+    // nvJPEG2000 or OpenJPH alone.
     bool igpu = true;
     CpuGpu jxlPath = CpuGpu::Auto;  // JPEG XL: libjxl with the iGPU's last steps (when up) vs libjxl alone (ForceCpu)
     CpuGpu avifPath = CpuGpu::Auto;  // AVIF: the iGPU's AV1 decoder (when up; ForceIgpu: only it) vs libavif + dav1d (ForceCpu)
+    CpuGpu heifPath = CpuGpu::Auto;  // HEIC: the iGPU's HEVC decoder (when up; ForceIgpu: only it) vs libheif + libde265 (ForceCpu)
     // A page of a multi-page file read in the background: a GPU decoder only when it is free now, else the next one or
     // the CPU, so the GPUs and the CPU take the pages side by side. JPEG's decoders do so for any read-ahead (gpuWait
     // false); this makes nvJPEG2000 do so too (else a read-ahead waits for it, as a large JPEG 2000 is slow on the CPU).
@@ -81,6 +83,8 @@ bool IsJpeg2000Name(const std::wstring& name);
 bool IsJxlName(const std::wstring& name);
 // .avif (the integrated GPU's AV1 decoder is started for a folder that holds them).
 bool IsAvifName(const std::wstring& name);
+// .heic, .heif, .hif (the integrated GPU's HEVC decoder is started for a folder that holds them).
+bool IsHeifName(const std::wstring& name);
 // True for the files a GPU decoder takes: JPEG 2000 and JPEG (CUDA is started for a folder that holds them).
 bool IsGpuDecodeName(const std::wstring& name);
 
@@ -156,7 +160,8 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, c
 // False for float images.
 bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
 bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
-bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
+bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err);  // (on the CPU)
 bool DecodeRaw(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err,
                const DecodeOptions& opt);
 bool DecodeRawPreview(const uint8_t* data, size_t size, const std::wstring& ext, Image& out, std::string& err);

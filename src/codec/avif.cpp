@@ -8,90 +8,36 @@
 #include "codec/anim.h"
 #include "codec/avifgpu.h"
 #include "codec/codec.h"
+#include "codec/yuv420.h"
 #include "util.h"
 
 #include <avif/avif.h>
-#include <libyuv/convert_argb.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstring>
-#include <vector>
 
 namespace deneb {
 
 namespace {
 
-// libyuv's constants libavif makes an 8-bit picture of this matrix and range into RGBA with (reformat_libyuv.c,
-// getLibYUVConstants: for RGBA, libyuv's ABGR with U and V swapped, so the Yvu set); null for the matrices it makes
-// RGB of on its own path (chroma-derived ones among them, which come to the same constants there). k: those
-// constants as numbers (libyuv's row_common.cc, YUVCONSTANTSBODY), for the GPU's pass.
+// libyuv's constants libavif makes an 8-bit picture of img's matrix and range into RGBA with (codec/yuv420.h); null
+// for the matrices it makes RGB of on its own path (chroma-derived ones among them, which come to the same constants
+// there). k: those constants as numbers, for the GPU's pass.
 const libyuv::YuvConstants* LibyuvConstants(const avifImage* img, avifgpu::Yuv* k = nullptr)
 {
-    const bool full = img->yuvRange == AVIF_RANGE_FULL;
-    switch (img->matrixCoefficients) {
-    case AVIF_MATRIX_COEFFICIENTS_BT709:
-        if (k) *k = full ? avifgpu::Yuv{16320, 32, 119, 12, 30, 101} : avifgpu::Yuv{18997, -1160, 128, 14, 34, 115};
-        return full ? &libyuv::kYvuF709Constants : &libyuv::kYvuH709Constants;
-    case AVIF_MATRIX_COEFFICIENTS_BT470BG:
-    case AVIF_MATRIX_COEFFICIENTS_BT601:
-    case AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED:
-        if (k) *k = full ? avifgpu::Yuv{16320, 32, 113, 22, 46, 90} : avifgpu::Yuv{18997, -1160, 128, 25, 52, 102};
-        return full ? &libyuv::kYvuJPEGConstants : &libyuv::kYvuI601Constants;
-    case AVIF_MATRIX_COEFFICIENTS_BT2020_NCL:
-        if (k) *k = full ? avifgpu::Yuv{16320, 32, 120, 11, 37, 94} : avifgpu::Yuv{19003, -1160, 128, 12, 42, 107};
-        return full ? &libyuv::kYvuV2020Constants : &libyuv::kYvu2020Constants;
-    default:
-        return nullptr;
-    }
-}
-
-// An 8-bit 4:2:0 picture without alpha into out's RGBA rows (out allocated for it) as libavif makes it: libyuv's
-// I420ToARGBMatrixFilter with bilinear chroma, here in bands side by side. False when libyuv failed.
-bool ConvertBands(const avifImage* img, const libyuv::YuvConstants* k, Image& out)
-{
-    const uint32_t w = img->width, h = img->height;
-    const size_t stride = out.RowBytes(), rowBytes = size_t(w) * 4;
-    auto convert = [&](uint32_t y0, uint32_t rows, uint8_t* dst, size_t dstStride) {
-        return libyuv::I420ToARGBMatrixFilter(
-                   img->yuvPlanes[AVIF_CHAN_Y] + size_t(y0) * img->yuvRowBytes[AVIF_CHAN_Y], int(img->yuvRowBytes[AVIF_CHAN_Y]),
-                   img->yuvPlanes[AVIF_CHAN_V] + size_t(y0 / 2) * img->yuvRowBytes[AVIF_CHAN_V], int(img->yuvRowBytes[AVIF_CHAN_V]),
-                   img->yuvPlanes[AVIF_CHAN_U] + size_t(y0 / 2) * img->yuvRowBytes[AVIF_CHAN_U], int(img->yuvRowBytes[AVIF_CHAN_U]),
-                   dst, int(dstStride), k, int(w), int(rows), libyuv::kFilterBilinear) == 0;
-    };
-    // Bands of an even number of rows (a band starts on a chroma row), two a thread so that a slower core takes fewer,
-    // of 32 rows at least.
-    const uint32_t bands = std::clamp<uint32_t>(2 * MaxThreads(), 1, std::max<uint32_t>(1, h / 32));
-    const uint32_t step = ((h + bands - 1) / bands + 1) & ~1u;
-    const uint32_t n = (h + step - 1) / step;
-    if (n <= 1) return convert(0, h, out.Row(0), stride);
-    std::atomic<bool> ok{true};
-    ParallelFor(n, [&](size_t i) {
-        const uint32_t y0 = uint32_t(i) * step;
-        if (!convert(y0, std::min(step, h - y0), out.Row(y0), stride)) ok = false;
-    });
-    // libyuv takes a band's first and last rows for the picture's edge rows, their chroma from the nearer chroma row
-    // alone: at each edge b between bands, rows b - 1 and b made again as the whole picture has them. Three rows from
-    // b - 2 (libyuv's first one an edge row again), the second and third kept.
-    ParallelFor(n - 1, [&](size_t i) {
-        const uint32_t b = uint32_t(i + 1) * step;  // (< h: even, at least 2)
-        try {
-            std::vector<uint8_t> rows(rowBytes * 3);
-            if (!convert(b - 2, 3, rows.data(), rowBytes)) { ok = false; return; }
-            std::memcpy(out.Row(b - 1), rows.data() + rowBytes, rowBytes);
-            std::memcpy(out.Row(b), rows.data() + 2 * rowBytes, rowBytes);
-        } catch (const std::bad_alloc&) {
-            ok = false;
-        }
-    });
-    return ok;
+    return deneb::LibyuvConstants(uint32_t(img->matrixCoefficients), img->yuvRange == AVIF_RANGE_FULL, k);
 }
 
 // img's pixels into out (allocated for them: RGBA, of img's depth), as libavif makes them.
 avifResult ToRgba(const avifImage* img, int threads, Image& out)
 {
     if (img->depth == 8 && img->yuvFormat == AVIF_PIXEL_FORMAT_YUV420 && !img->alphaPlane) {
-        if (const libyuv::YuvConstants* k = LibyuvConstants(img)) return ConvertBands(img, k, out) ? AVIF_RESULT_OK : AVIF_RESULT_REFORMAT_FAILED;
+        if (const libyuv::YuvConstants* k = LibyuvConstants(img))
+            return I420ToRgbaBands(img->yuvPlanes[AVIF_CHAN_Y], int(img->yuvRowBytes[AVIF_CHAN_Y]), img->yuvPlanes[AVIF_CHAN_U],
+                                   int(img->yuvRowBytes[AVIF_CHAN_U]), img->yuvPlanes[AVIF_CHAN_V], int(img->yuvRowBytes[AVIF_CHAN_V]),
+                                   img->width, img->height, k, out)
+                       ? AVIF_RESULT_OK
+                       : AVIF_RESULT_REFORMAT_FAILED;
     }
     avifRGBImage rgb;
     avifRGBImageSetDefaults(&rgb, img);
