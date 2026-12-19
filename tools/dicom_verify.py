@@ -33,6 +33,10 @@ LOSSY = {"1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51", "1.2.840.10008.1.2.
 CRASH = {3221225477, 3221225725, 3221226505, 3221225620}  # access violation, stack overflow, heap corruption, /0
 # what the reader refuses on purpose, for now (its message)
 NOT_YET = ("whole slide's tiles", "colour of 32 bits allocated")
+# Files whose header misstates how their JPEG is coded: the reference is pydicom's reading of the coding the markers
+# give. GDCM wrote YCbCr (component IDs 1,2,3) under RGB; the same pixel data is pydicom/SC_rgb_jpeg_lossy_gdcm.dcm
+# as YBR_FULL, and only YCbCr gives its colour bars.
+CODED_AS = {"pylibjpeg-data/JPEGBaseline/SC_rgb_jpeg_lossy_gdcm.dcm": "YBR_FULL"}
 
 
 def cli(*args):
@@ -104,6 +108,9 @@ def reference(ds, rec, i, cache):
         try:
             if rec["frames"] > 1:
                 ds.pixel_array_options(index=i)
+            if rec["file"] in CODED_AS:
+                ds.PhotometricInterpretation = CODED_AS[rec["file"]]
+                return np.asarray(ds.pixel_array), f"pydicom, read as {CODED_AS[rec['file']]}"
             return np.asarray(ds.pixel_array), "pydicom"
         except Exception as e:  # noqa: BLE001
             err = f"pydicom: {type(e).__name__}: {e}"

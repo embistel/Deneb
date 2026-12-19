@@ -1318,8 +1318,15 @@ bool DecodeDicom(const uint8_t* data, size_t size, uint32_t page, Image& out, st
         sub.page = 0;
         std::string e;
         if (ts->codec == Codec::Jpeg) {
-            if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(fp, fn, c, why, opt.gpuWait, JpegPathOf(opt));
-            if (!ok) ok = DecodeJpeg(fp, fn, c, e);
+            // RGB as the header says when the JPEG's markers say nothing (libjpeg and the GPUs would take YCbCr);
+            // when they do say, they are followed (GDCM writes YCbCr under RGB, with IDs 1,2,3).
+            if (L.kind == Kind::Rgb && L.spp == 3 && DecodeJpegUnmarkedRgb(fp, fn, c, e)) {
+                ok = true;
+                why = "an RGB-coded JPEG whose markers do not say so, as the header does";
+            }
+            if (!ok && e.empty() && opt.jpegPath != CpuGpu::ForceCpu)
+                ok = DecodeJpegGpu(fp, fn, c, why, opt.gpuWait, JpegPathOf(opt));
+            if (!ok && e.empty()) ok = DecodeJpeg(fp, fn, c, e);
             igpu::ScreenDecodeDone(igpu::Decoder::Cpu, 0, 0);  // (a frame's time not weighed: forgotten)
         } else if (ts->codec == Codec::JpegLs) {
             ok = DecodeJpegLS(fp, fn, c, e);

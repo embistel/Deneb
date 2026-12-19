@@ -87,6 +87,11 @@ bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Im
 // decodes): whole as soon as a reduced-resolution preview would be.
 bool Jpeg2000ForIgpu(const uint8_t* data, size_t size);
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
+// An 8-bit lossy JPEG of three components whose markers do not say how they are coded (no JFIF, no Adobe marker,
+// component IDs neither 1,2,3 nor 'R','G','B'), decoded as RGB where libjpeg would take it for YCbCr: for a DICOM
+// frame whose photometric interpretation says RGB (pydicom's SC_jpeg_no_color_transform). False with err empty
+// for any other JPEG (DecodeJpeg's then), with err set when the decode fails.
+bool DecodeJpegUnmarkedRgb(const uint8_t* data, size_t size, Image& out, std::string& err);
 // How many strips a JPEG without restart markers is decoded in is learned from its decodes, for each power state
 // (on battery or not, and the Windows power mode), when this is called (codec/jpegtune.cpp); otherwise a fixed rule
 // gives it. stored: what an earlier run learned on this computer (JpegStripTuning's text, "" none). The viewer and

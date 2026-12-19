@@ -605,6 +605,54 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
     return ok;
 }
 
+bool DecodeJpegUnmarkedRgb(const uint8_t* data, size_t size, Image& out, std::string& err)
+{
+    // (TurboJPEG keeps the colour space it read: only libjpeg's own interface lets it be set before the decode)
+    struct ErrMgr { jpeg_error_mgr pub; jmp_buf jb; char msg[JMSG_LENGTH_MAX]; };
+    ErrMgr jerr{};
+    jpeg_decompress_struct ci{};
+    ci.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = [](j_common_ptr c) {
+        ErrMgr* e = reinterpret_cast<ErrMgr*>(c->err);
+        c->err->format_message(c, e->msg);
+        longjmp(e->jb, 1);
+    };
+    jerr.pub.output_message = [](j_common_ptr) {};
+    std::vector<JSAMPROW> rows;
+    if (setjmp(jerr.jb)) {
+        jpeg_destroy_decompress(&ci);
+        err = std::string("JPEG: ") + jerr.msg;
+        return false;
+    }
+    jpeg_create_decompress(&ci);
+    jpeg_mem_src(&ci, data, static_cast<unsigned long>(size));
+    jpeg_read_header(&ci, TRUE);
+    // libjpeg's guess for these is YCbCr (for a lossless JPEG already RGB; 'R','G','B' IDs say RGB themselves).
+    const jpeg_component_info* k = ci.comp_info;
+    const bool unmarked = ci.num_components == 3 && !ci.saw_JFIF_marker && !ci.saw_Adobe_marker &&
+                          ci.jpeg_color_space == JCS_YCbCr && ci.data_precision == 8 &&
+                          !(k[0].component_id == 1 && k[1].component_id == 2 && k[2].component_id == 3);
+    if (!unmarked) {
+        jpeg_destroy_decompress(&ci);
+        return false;
+    }
+    ci.jpeg_color_space = JCS_RGB;
+    ci.out_color_space = JCS_EXT_RGBA;  // what DecodeJpeg's TJPF_RGBA gives: the 4th sample at its maximum
+    ci.dct_method = JDCT_ISLOW;
+    ci.do_fancy_upsampling = TRUE;
+    jpeg_start_decompress(&ci);
+    out.Allocate(ci.output_width, ci.output_height, 3, PixelType::U8, 8);
+    rows.resize(ci.output_height);
+    for (uint32_t y = 0; y < ci.output_height; ++y) rows[y] = out.Row(y);
+    while (ci.output_scanline < ci.output_height)
+        jpeg_read_scanlines(&ci, rows.data() + ci.output_scanline, ci.output_height - ci.output_scanline);
+    jpeg_destroy_decompress(&ci);
+    out.format = "JPEG";
+    out.decoder = "libjpeg-turbo";
+    out.details = "RGB-coded";
+    return true;
+}
+
 std::string JpegGpuWhyNot(const uint8_t* data, size_t size, bool memory)
 {
     // Where the GPU is faster, measured in the viewer (i9-14900HX, RTX 4060 Laptop): a baseline JPEG from 8 MP

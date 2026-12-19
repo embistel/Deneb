@@ -187,7 +187,9 @@ through the file's own window, its first Window Center / Width (or a VOI LUT's r
 `Window` tag); a file without one opens at full bit depth as any other image does (a float one over its min..max). `A`
 turns auto levels on and off, and the colour bar's ends (View > Colour map > Display colour map) set a window by hand,
 kept as the frames are paged through; while the levels are another window, the file's is the faint bracket beside the
-bar. The info panel lists the file's windows. MONOCHROME1, and a Presentation LUT Shape of INVERSE, are shown inverted. Colour is RGB: YBR_FULL and YBR_FULL_422 converted, a palette (a segmented one too) looked up. Read:
+bar. The info panel lists the file's windows. MONOCHROME1, and a Presentation LUT Shape of INVERSE, are shown inverted. Colour is RGB: YBR_FULL and YBR_FULL_422 converted, a palette (a segmented one too) looked up. A JPEG frame's
+colour follows its markers (JFIF, Adobe, component IDs 1,2,3 or `R`,`G`,`B`), so GDCM's YCbCr written under RGB
+shows right; one whose markers say nothing is RGB when the header says RGB, where libjpeg alone would take YCbCr. Read:
 Implicit and Explicit VR, little and big endian, Deflated, Encapsulated Uncompressed and Deflated Image Frame data,
 RLE (decoded by Deneb, its segments side by side), JPEG baseline, extended and lossless (libjpeg-turbo; nvJPEG where
 it takes a `.jpg`), JPEG-LS (CharLS), JPEG 2000 and HTJ2K (nvJPEG2000, OpenJPH, OpenJPEG) and JPEG XL (libjxl).

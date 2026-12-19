@@ -168,6 +168,9 @@ Bayer 프레임의 썸네일은 디베이어하지 않고 2×2씩 묶어 컬러�
 막대(View > Colour map > Display colour map)의 끝을 끌면 창을 손으로 맞추고 그 창은 프레임을 넘겨도 유지됩니다. 레벨이
 다른 창일 때는 파일의 창이 막대 옆의 흐린 괄호로 보입니다. 정보 패널에는 파일의 창들이 나옵니다. MONOCHROME1과 Presentation LUT Shape INVERSE는 반전해서 보여
 줍니다. 컬러는 RGB로 보여 줍니다: YBR_FULL·YBR_FULL_422는 변환하고 팔레트(분할 팔레트 포함)는 표를 찾아 바꿉니다.
+JPEG 프레임의 색은 그 마커(JFIF, Adobe, 성분 ID 1,2,3이나 `R`,`G`,`B`)를 따르므로, GDCM이 RGB라고 적고 YCbCr로 쓴
+프레임도 바르게 보입니다. 마커가 아무것도 말하지 않는 프레임은 헤더가 RGB라고 하면 RGB로 풉니다(libjpeg 혼자라면
+YCbCr로 봅니다).
 읽는 것: Implicit·Explicit VR, 리틀·빅 엔디언, Deflated, Encapsulated Uncompressed와 Deflated Image Frame, RLE(Deneb이
 세그먼트를 나란히 풂), JPEG baseline·extended·무손실(libjpeg-turbo, `.jpg`처럼 nvJPEG도), JPEG-LS(CharLS), JPEG 2000과
 HTJ2K(nvJPEG2000, OpenJPH, OpenJPEG), JPEG XL(libjxl). 멀티프레임 파일의 프레임은 다중 페이지 TIFF처럼 페이지입니다
