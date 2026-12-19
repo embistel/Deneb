@@ -149,6 +149,7 @@ void ParallelFor(size_t n, const std::function<void(size_t)>& fn);
 // Windows thread priority of the pool's workers (THREAD_PRIORITY_*; above normal by default, for the
 // viewer). The Explorer thumbnail provider lowers it so thumbnail work yields to the user's programs.
 void SetWorkerPriority(int priority);
+int WorkerPriority();
 // The calling thread's ParallelFor (and ParallelRange) runs on that thread alone, the pool left to the others: work
 // in the background that must not take the viewer's cores (the browse list's thumbnails).
 void SetThreadSerial(bool on);

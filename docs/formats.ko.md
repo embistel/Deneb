@@ -14,7 +14,7 @@
 | WebP | `.webp` | libwebp |
 | JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩, 한 변 65535 px까지: libjpeg와 Windows는 65500까지). VRAM에 들어가는 8 MP 이상(프로그레시브는 1 MP 이상) 8-bit 사진은 nvJPEG(GPU), 단 재시작 마커가 있는 베이스라인 JPEG는 CPU가 더 빨라 제외. 내장 GPU(Intel, 통합 메모리)의 하드웨어 JPEG 엔진은 2 MP 이상, 한 변 16384 px 이하의 4:2:0·4:2:2·그레이 베이스라인 JPEG(재시작 마커 없는 것) |
 | JPEG-LS | `.jls` | CharLS |
-| PNG / APNG | `.png` | libspng (16-bit, sBIT), APNG 프레임 합성은 자체 구현 |
+| PNG / APNG | `.png` | libspng (16-bit, sBIT). 인터레이스가 아니고 샘플이 8·16비트(또는 8비트 팔레트, tRNS 색 키 없음)이며 줄 데이터가 256 KB 이상인 이미지는 이미지 데이터를 libdeflate로 한 번에 풀고, 모든 스레드가 줄의 필터를 되돌립니다(각 줄이 위 줄보다 한 블록 뒤에서 따라감). 46 MP RGB를 32스레드에서 0.14초(libspng 0.44초), 한 스레드에서 0.28초, 321 MP는 2.82초가 0.88초. 픽셀은 같음. APNG 프레임 합성은 자체 구현 |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩, 다중 페이지 파일의 모든 페이지) |
 | OpenEXR | `.exr` | tinyexr |
 | QOI | `.qoi` | 자체 구현 |

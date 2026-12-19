@@ -200,7 +200,7 @@ bool Eligible(const Image& img, std::string& why)
     if (f.rfind("BMP", 0) == 0) {
         if (img.decoder != "Deneb" || img.details.find("8-bit gray") != 0) { why = "BMP is not 8-bit with an identity gray palette (" + img.details + ")"; return false; }
     } else if (f.rfind("PNG", 0) == 0) {
-        if (img.decoder != "libspng" || has("palette") || has("animated")) { why = "PNG palette/animated (" + img.details + ")"; return false; }
+        if ((img.decoder != "libspng" && img.decoder != "libdeflate") || has("palette") || has("animated")) { why = "PNG palette/animated (" + img.details + ")"; return false; }
     } else if (f.rfind("TIFF", 0) == 0) {
         if (img.decoder.rfind("libtiff", 0) != 0 || img.decoder == "libtiff (RGBA)" || has("page ") || has("min-is-white") || has("extra samples")) {
             why = "TIFF layout not converted losslessly (" + img.details + ", " + img.decoder + ")";

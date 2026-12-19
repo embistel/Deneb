@@ -393,6 +393,7 @@ unsigned PerformanceCores()
 }
 
 void SetWorkerPriority(int priority) { g_workerPriority = priority; }
+int WorkerPriority() { return g_workerPriority.load(std::memory_order_relaxed); }
 
 namespace {
 thread_local bool t_serial = false;

@@ -14,7 +14,7 @@
 | WebP | `.webp` | libwebp |
 | JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips; up to 65535 px a side, where libjpeg and Windows stop at 65500); nvJPEG (GPU) for 8-bit photos from 8 MP, progressive from 1 MP, that fit in video memory, except baseline ones with restart markers (faster on the CPU); the integrated GPU's hardware JPEG engine (Intel, unified memory) for baseline 4:2:0, 4:2:2 and gray ones from 2 MP up to 16384 px a side, without restart markers |
 | JPEG-LS | `.jls` | CharLS |
-| PNG / APNG | `.png` | libspng (16-bit, sBIT); APNG frames composited by Deneb |
+| PNG / APNG | `.png` | libspng (16-bit, sBIT); a non-interlaced image of 8 or 16 bits a sample (or 8-bit palette, without a tRNS colour key) from 256 KB of rows up has its image data inflated at once by libdeflate and its rows unfiltered on every thread, each row a block behind the one above (46 MP of RGB on 32 threads: 0.14 s where libspng took 0.44 s; on one thread 0.28 s; 321 MP: 0.88 s, was 2.82 s; the same pixels); APNG frames composited by Deneb |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel; every page of a multi-page file) |
 | OpenEXR | `.exr` | tinyexr |
 | QOI | `.qoi` | built in |
