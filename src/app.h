@@ -329,8 +329,9 @@ private:
     void DeleteCurrent();
     void RenameCurrent();
     // F7 / F8: the file on screen moved or copied to a folder, asked in a small dialog that lists the recent ones
-    // ([Recent folders] in Deneb.ini); Shift+F7 / Shift+F8 (ask false): to the last one, without asking. Another file
-    // of that name there is never replaced: the new one is "name (2).ext". A move goes on to the next image.
+    // ([Recent folders] in Deneb.ini) and, under the box, nine folder slots that keys 1 to 9 send it to ([Folder slots]);
+    // Shift+F7 / Shift+F8 (ask false): to the last one, without asking. Another file of that name there is never
+    // replaced: the new one is "name (2).ext". A move goes on to the next image.
     void SendCurrent(bool move, bool ask);
     // What follows a file leaving the folder (deleted, moved away): the next image comes up, toast says where it went.
     void DropCurrent(const std::wstring& path, const std::wstring& toast);

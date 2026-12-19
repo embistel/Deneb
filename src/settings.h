@@ -170,7 +170,23 @@ struct RecentFolders {
 };
 RecentFolders LoadRecentFolders();
 // The folder to the front of the list (the oldest one goes when it is full), and the last one moved or copied to.
+// It goes into a folder slot too, when it has none (below).
 void RememberFolder(const std::wstring& folder, bool move);
+
+// [Folder slots] in Deneb.ini: the folders the keys 1 to 9 send a file to in F7's and F8's dialog (1=..., 9=...).
+// A folder a file is moved or copied to takes the first empty slot, else the slot not pinned whose folder was used
+// longest ago, and then keeps its number for as long as it is there: a key does not change its folder from one file
+// to the next. A pinned slot (pinned=, their numbers) is never taken so; a folder put in a slot by hand is pinned.
+// With no section yet the recent folders fill the slots, newest first. Read from the file each time, as the folders.
+constexpr int kSlotCount = 9;
+struct FolderSlots {
+    std::wstring folder[kSlotCount];  // empty: none
+    bool pinned[kSlotCount] = {};
+};
+FolderSlots LoadFolderSlots();
+void SaveFolderSlots(const FolderSlots& slots);
+// folder into slot i (0..8), pinned or not; out of any other slot it was in.
+void PutInSlot(FolderSlots& slots, int i, const std::wstring& folder, bool pinned);
 
 // How Save resized as makes a width and a height of another aspect ratio than the image's (800,600 of a 3:2 photo):
 // that size, of the image's middle part cut to its ratio (Crop) or of the whole image squashed (Stretch); or the

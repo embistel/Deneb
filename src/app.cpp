@@ -369,6 +369,8 @@ const wchar_t* kHelp =
     L"Ctrl+O / drop file           open        F5  reload      Q  open in external editor\n"
     L"F2                           rename the file (never over another one)\n"
     L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
+    L"                             in its dialog: 1..9 to that slot's folder, Ctrl+1..9 the box's folder into the\n"
+    L"                             slot (pinned); click a pin to keep a folder in its slot\n"
     L"Shift+F7 / Shift+F8          move / copy it to the last folder, without asking\n"
     L"Delete                       move the file to the Recycle Bin\n"
     L"I / Tab                      info panel (the photo's EXIF too; click the GPS line: Google Maps) / status panel\n"
@@ -3980,12 +3982,21 @@ constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFo
 constexpr int kSizeNote = 1006, kSizeFitLabel = 1007, kSizeFitCrop = 1008, kSizeFitStretch = 1009, kSizeFitInside = 1010,
               kSizePreview = 1011;
 
+// Move to's slots (made in FolderProc, not in res/deneb.rc: Batch resize has the same dialog without them): the list
+// of the nine and the line under it.
+constexpr int kSlotList = 1012, kSlotNote = 1013;
+
 struct FolderAsk {
     bool move = true;
     std::wstring name, here;            // the file, and its folder (where Browse starts when the box is empty)
     std::vector<std::wstring> recent;   // the drop-down list, newest first
     std::wstring text;                  // in: the box's text; out: what was in it at OK
     HICON icons[2] = {};                // the dialog's own (move or copy) and the folder button's
+    FolderSlots slots;                  // keys 1 to 9 (a change made in the dialog is saved at once)
+    int slot = -1;                      // out: the slot the file went by (-1: the box)
+    bool typed = false;                 // something was typed in the box: 1 to 9 are its text from then on
+    HICON pins[2] = {};                 // a pinned slot's and one not pinned
+    int pinPx = 16;                     // their size
 };
 
 // A glyph of Windows' icon font (Segoe Fluent Icons, else Segoe MDL2 Assets on Windows 10) as an icon of px pixels
@@ -4141,6 +4152,34 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
         SetWindowPos(note, nullptr, x0, end + gapY, w - mx - x0, 2 * lineH, SWP_NOZORDER | SWP_NOACTIVATE);
         end += gapY + 2 * lineH;
     }
+    // Move to's slots: under the box, as wide as the row, all nine rows seen (its frame measured once it is placed);
+    // their line under them.
+    if (const HWND slots = GetDlgItem(dlg, kSlotList)) {
+        const int y = end + 2 * gapY, width = w - mx - x0;
+        SetWindowPos(slots, nullptr, x0, y, width, 10 * h, SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT row{}, outer{}, inner{};
+        ListView_GetItemRect(slots, 0, &row, LVIR_BOUNDS);
+        GetWindowRect(slots, &outer);
+        GetClientRect(slots, &inner);
+        const int listH = (outer.bottom - outer.top) - inner.bottom + kSlotCount * (row.bottom - row.top);
+        SetWindowPos(slots, nullptr, 0, 0, width, listH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        end = y + listH;
+        if (const HWND line = GetDlgItem(dlg, kSlotNote)) {
+            // As many lines as its words take at that width.
+            std::wstring text(size_t(GetWindowTextLengthW(line)) + 1, L'\0');
+            text.resize(size_t(GetWindowTextW(line, text.data(), int(text.size()))));
+            RECT need{0, 0, width, 0};
+            if (HDC dc = GetDC(line)) {
+                const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(line, WM_GETFONT, 0, 0)));
+                DrawTextW(dc, text.c_str(), int(text.size()), &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+                SelectObject(dc, was);
+                ReleaseDC(line, dc);
+            }
+            const int lineHeight = std::max(int(need.bottom), lineH);
+            SetWindowPos(line, nullptr, x0, end + gapY, width, lineHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+            end += gapY + lineHeight;
+        }
+    }
     // The window fits round it: as wide as it was, as high as the controls and the margins.
     RECT win{};
     GetWindowRect(dlg, &win);
@@ -4161,46 +4200,300 @@ bool IsFolder(const std::wstring& path)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// Browse: Windows' own folder picker, starting at the folder in the box (else the file's own).
-void BrowseFolder(HWND dlg, FolderAsk& ask)
+// Windows' own folder picker, starting at start (else at here). Empty: cancelled.
+std::wstring PickFolder(HWND owner, const wchar_t* title, std::wstring start, const std::wstring& here)
 {
-    const HWND combo = GetDlgItem(dlg, kFolderCombo);
     IFileOpenDialog* pick = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pick)))) return;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pick)))) return {};
     DWORD opts = 0;
     pick->GetOptions(&opts);
     pick->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    pick->SetTitle(ask.move ? L"Move to" : L"Copy to");
-    std::wstring start = ComboText(combo);
-    if (!IsFolder(start)) start = ask.here;
+    pick->SetTitle(title);
+    if (!IsFolder(start)) start = here;
     IShellItem* at = nullptr;
     if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&at)))) {
         pick->SetFolder(at);
         at->Release();
     }
-    if (SUCCEEDED(pick->Show(dlg))) {
+    std::wstring folder;
+    if (SUCCEEDED(pick->Show(owner))) {
         IShellItem* got = nullptr;
         if (SUCCEEDED(pick->GetResult(&got))) {
             wchar_t* p = nullptr;
             if (SUCCEEDED(got->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
-                SetWindowTextW(combo, p);
+                folder = p;
                 CoTaskMemFree(p);
-                SetFocus(GetDlgItem(dlg, IDOK));
             }
             got->Release();
         }
     }
     pick->Release();
+    return folder;
+}
+
+// Browse: Windows' own folder picker, starting at the folder in the box (else the file's own).
+void BrowseFolder(HWND dlg, FolderAsk& ask)
+{
+    const HWND combo = GetDlgItem(dlg, kFolderCombo);
+    const std::wstring folder = PickFolder(dlg, ask.move ? L"Move to" : L"Copy to", ComboText(combo), ask.here);
+    if (folder.empty()) return;
+    SetWindowTextW(combo, folder.c_str());
+    SetFocus(GetDlgItem(dlg, IDOK));
+}
+
+std::wstring ResolveFolder(std::wstring text, const std::wstring& here);
+
+// The slots in their list: the key, the folder (its middle cut out to fit: the drive and the last folder are seen;
+// whole in the row's tip), the pin drawn after (DrawSlot). The folder's column takes the width the other two leave.
+void ShowSlots(HWND dlg, const FolderAsk& ask)
+{
+    const HWND list = GetDlgItem(dlg, kSlotList);
+    if (!list) return;
+    RECT client{};
+    GetClientRect(list, &client);
+    const int width = std::max(40, int(client.right) - ListView_GetColumnWidth(list, 0) - ListView_GetColumnWidth(list, 2));
+    ListView_SetColumnWidth(list, 1, width);
+    const HDC dc = CreateCompatibleDC(nullptr);
+    const HGDIOBJ old = SelectObject(dc, HGDIOBJ(SendMessageW(list, WM_GETFONT, 0, 0)));
+    const int room = width - MulDiv(14, int(GetDpiForWindow(list)), 96);  // the cell's margins
+    for (int i = 0; i < kSlotCount; ++i) {
+        const std::wstring& folder = ask.slots.folder[i];
+        std::wstring text = folder.empty() ? std::wstring(L"(empty)") : folder;
+        if (!folder.empty()) {
+            text.resize(folder.size() + 8, L'\0');  // DT_MODIFYSTRING writes the ellipsis into the string
+            RECT r{0, 0, room, 100};
+            DrawTextW(dc, text.data(), int(folder.size()), &r, DT_PATH_ELLIPSIS | DT_MODIFYSTRING | DT_SINGLELINE | DT_NOPREFIX);
+            text.resize(wcslen(text.c_str()));
+        }
+        ListView_SetItemText(list, i, 1, text.data());
+    }
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    InvalidateRect(list, nullptr, FALSE);
+}
+
+void SelectSlot(HWND dlg, int i)
+{
+    const HWND list = GetDlgItem(dlg, kSlotList);
+    if (!list || i < 0 || i >= kSlotCount) return;
+    ListView_SetItemState(list, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    ListView_EnsureVisible(list, i, FALSE);
+}
+
+// A change of the slots: made to them as Deneb.ini has them now (another window may have changed them), saved at
+// once (a pin stays even when the dialog is cancelled), and shown; slot i selected.
+template <class Change>
+void ChangeSlots(HWND dlg, FolderAsk& ask, int i, Change change)
+{
+    FolderSlots slots = LoadFolderSlots();
+    change(slots);
+    SaveFolderSlots(slots);
+    ask.slots = slots;
+    ShowSlots(dlg, ask);
+    SelectSlot(dlg, i);
+}
+
+// Key i+1, or its slot double-clicked: the file goes to that slot's folder (asked to be made when it is gone, as one
+// typed). An empty slot only beeps.
+void SendBySlot(HWND dlg, FolderAsk& ask, int i)
+{
+    if (i < 0 || i >= kSlotCount) return;
+    if (ask.slots.folder[i].empty()) {
+        MessageBeep(MB_ICONWARNING);
+        SelectSlot(dlg, i);
+        return;
+    }
+    ask.slot = i;
+    ask.text = ask.slots.folder[i];
+    EndDialog(dlg, IDOK);
+}
+
+// Ctrl+1 to 9: the folder in the box into that slot, pinned (out of the slot it was in, if any).
+void BoxIntoSlot(HWND dlg, FolderAsk& ask, int i)
+{
+    const std::wstring folder = ResolveFolder(ComboText(GetDlgItem(dlg, kFolderCombo)), ask.here);
+    const DWORD attr = folder.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(folder.c_str());
+    if (folder.empty() || (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))) {
+        MessageBeep(MB_ICONWARNING);  // nothing there, or a file
+        return;
+    }
+    ChangeSlots(dlg, ask, i, [&](FolderSlots& s) { PutInSlot(s, i, folder, true); });
+}
+
+void ChooseForSlot(HWND dlg, FolderAsk& ask, int i)
+{
+    const std::wstring title = L"The folder of key " + std::to_wstring(i + 1);
+    const std::wstring start = ask.slots.folder[i].empty() ? ComboText(GetDlgItem(dlg, kFolderCombo)) : ask.slots.folder[i];
+    const std::wstring folder = PickFolder(dlg, title.c_str(), start, ask.here);
+    if (!folder.empty()) ChangeSlots(dlg, ask, i, [&](FolderSlots& s) { PutInSlot(s, i, folder, true); });
+}
+
+void TogglePin(HWND dlg, FolderAsk& ask, int i)
+{
+    ChangeSlots(dlg, ask, i, [&](FolderSlots& s) { s.pinned[i] = !s.pinned[i] && !s.folder[i].empty(); });
+}
+
+void EmptySlot(HWND dlg, FolderAsk& ask, int i)
+{
+    ChangeSlots(dlg, ask, i, [&](FolderSlots& s) { PutInSlot(s, i, L"", false); });
+}
+
+// A slot's menu (right-click, the menu key, Shift+F10) at `at` (screen).
+void SlotMenu(HWND dlg, FolderAsk& ask, int i, POINT at)
+{
+    enum : UINT { kSend = 1, kPin, kBox, kChoose, kEmpty };
+    const bool has = !ask.slots.folder[i].empty();
+    const std::wstring key = std::to_wstring(i + 1);
+    const HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED), kSend, ((ask.move ? L"&Move there\t" : L"&Copy there\t") + key).c_str());
+    AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED) | (ask.slots.pinned[i] ? MF_CHECKED : 0), kPin, L"&Pinned\tSpace");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kBox, (L"Put the folder in the &box here\tCtrl+" + key).c_str());
+    AppendMenuW(menu, MF_STRING, kChoose, L"C&hoose a folder ...");
+    AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED), kEmpty, L"&Empty the slot\tDelete");
+    if (has) SetMenuDefaultItem(menu, kSend, FALSE);
+    const UINT got = UINT(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, dlg, nullptr));
+    DestroyMenu(menu);
+    if (got == kSend) SendBySlot(dlg, ask, i);
+    else if (got == kPin) TogglePin(dlg, ask, i);
+    else if (got == kBox) BoxIntoSlot(dlg, ask, i);
+    else if (got == kChoose) ChooseForSlot(dlg, ask, i);
+    else if (got == kEmpty) EmptySlot(dlg, ask, i);
+}
+
+// The pin of a slot with a folder, in the last column: blue when pinned, gray when not (a click there toggles it).
+// An empty slot's row is gray.
+LRESULT DrawSlot(NMLVCUSTOMDRAW& cd, const FolderAsk& ask)
+{
+    const int i = int(cd.nmcd.dwItemSpec);
+    const bool has = i >= 0 && i < kSlotCount && !ask.slots.folder[i].empty();
+    switch (cd.nmcd.dwDrawStage) {
+    case CDDS_PREPAINT:
+        return CDRF_NOTIFYITEMDRAW;
+    case CDDS_ITEMPREPAINT:
+        if (!has) {
+            cd.clrText = GetSysColor(COLOR_GRAYTEXT);
+            return CDRF_NEWFONT;
+        }
+        return CDRF_NOTIFYPOSTPAINT;
+    case CDDS_ITEMPOSTPAINT: {
+        const HICON icon = has ? ask.pins[ask.slots.pinned[i] ? 0 : 1] : nullptr;
+        RECT r{};
+        if (icon && ListView_GetSubItemRect(cd.nmcd.hdr.hwndFrom, i, 2, LVIR_BOUNDS, &r))
+            DrawIconEx(cd.nmcd.hdc, r.left + (r.right - r.left - ask.pinPx) / 2, r.top + (r.bottom - r.top - ask.pinPx) / 2, icon,
+                       ask.pinPx, ask.pinPx, 0, nullptr, DI_NORMAL);
+        return CDRF_DODEFAULT;
+    }
+    }
+    return CDRF_DODEFAULT;
+}
+
+// The keys of the slots, in the box, the list and the buttons of Move to's dialog: 1 to 9 send the file to that
+// slot's folder (in the box only until something is typed there: from then on they are its text), Ctrl+1 to 9 put
+// the folder in the box into that slot. The list takes no other letters (it has no search by typing). id: kSlotKeysBox
+// for the box's edit.
+constexpr UINT_PTR kSlotKeysBox = 1, kSlotKeysOther = 2;
+LRESULT CALLBACK SlotKeysProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
+{
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, SlotKeysProc, id);
+    const HWND dlg = HWND(data);
+    FolderAsk* ask = reinterpret_cast<FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+    const bool box = id == kSlotKeysBox;
+    if (!ask) return DefSubclassProc(w, msg, wp, lp);
+    const auto digit = [](WPARAM c) { return c >= L'1' && c <= L'9'; };
+    switch (msg) {
+    case WM_GETDLGCODE:  // a button takes a digit for a mnemonic: it is to come here instead
+        if (lp && reinterpret_cast<const MSG*>(lp)->message == WM_CHAR && digit(reinterpret_cast<const MSG*>(lp)->wParam))
+            return DefSubclassProc(w, msg, wp, lp) | DLGC_WANTCHARS;
+        break;
+    case WM_KEYDOWN:
+        if (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && (digit(wp) || (wp >= VK_NUMPAD1 && wp <= VK_NUMPAD9))) {
+            BoxIntoSlot(dlg, *ask, digit(wp) ? int(wp - L'1') : int(wp - VK_NUMPAD1));
+            MSG m;
+            while (PeekMessageW(&m, w, WM_CHAR, WM_CHAR, PM_REMOVE)) {}  // the control character Ctrl+digit may make
+            return 0;
+        }
+        if (box && wp == VK_DELETE) ask->typed = true;
+        break;
+    case WM_CHAR:
+        if (digit(wp) && (!box || !ask->typed)) {
+            SendBySlot(dlg, *ask, int(wp - L'1'));
+            return 0;
+        }
+        if (!box) return 0;
+        if (wp >= 0x20 || wp == 0x08 || wp == 0x16 || wp == 0x18 || wp == 0x1A) ask->typed = true;  // a letter, Backspace, Ctrl+V, X, Z
+        break;
+    case WM_PASTE:
+    case WM_CUT:
+    case WM_CLEAR:
+    case WM_UNDO:
+        if (box) ask->typed = true;
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
+// Move to's slots, made under the box: the list (no header; a key, the folder, the pin), its line, and the keys.
+void MakeSlots(HWND dlg, FolderAsk& ask)
+{
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES};
+    InitCommonControlsEx(&icc);
+    const HINSTANCE inst = GetModuleHandleW(nullptr);
+    const LPARAM font = LPARAM(SendMessageW(dlg, WM_GETFONT, 0, 0));
+    const HWND list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"Folder slots",
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_NOCOLUMNHEADER, 0, 0, 0, 0, dlg,
+                                      HMENU(INT_PTR(kSlotList)), inst, nullptr);
+    if (!list) return;
+    SendMessageW(list, WM_SETFONT, WPARAM(font), FALSE);
+    // The light selection and the hover of Explorer's lists (uxtheme is loaded already: the dialog is themed).
+    using SetThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    if (const HMODULE ux = GetModuleHandleW(L"uxtheme.dll"))
+        if (const auto setTheme = reinterpret_cast<SetThemeFn>(GetProcAddress(ux, "SetWindowTheme"))) setTheme(list, L"Explorer", nullptr);
+    ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
+    const int dpi = int(GetDpiForWindow(dlg));
+    const int rowPx = MulDiv(22, dpi, 96);
+    // An image list of one pixel's width only makes the rows that high.
+    if (HIMAGELIST rows = ImageList_Create(1, rowPx, ILC_COLOR32, 1, 0)) ListView_SetImageList(list, rows, LVSIL_SMALL);
+    LVCOLUMNW c{LVCF_WIDTH};
+    c.cx = MulDiv(26, dpi, 96);
+    ListView_InsertColumn(list, 0, &c);
+    c.cx = 100;
+    ListView_InsertColumn(list, 1, &c);
+    c.cx = rowPx + MulDiv(6, dpi, 96);
+    ListView_InsertColumn(list, 2, &c);
+    for (int i = 0; i < kSlotCount; ++i) {
+        std::wstring key = std::to_wstring(i + 1);
+        LVITEMW item{LVIF_TEXT};
+        item.iItem = i;
+        item.pszText = key.data();
+        ListView_InsertItem(list, &item);
+    }
+    ask.pinPx = MulDiv(16, dpi, 96);
+    ask.pins[0] = GlyphIcon(L'\uE841', ask.pinPx, GetSysColor(COLOR_HOTLIGHT));  // pinned: filled, blue
+    ask.pins[1] = GlyphIcon(L'\uE718', ask.pinPx, GetSysColor(COLOR_GRAYTEXT));  // not: an outline, gray
+    CreateWindowExW(0, L"STATIC",
+                    L"1\u20139 send it to that slot's folder (Enter: to the box's), Ctrl+1\u20139 put the box's folder in that slot. "
+                    L"A pinned slot keeps its folder; the others take the folders used. Right-click a slot for more.",
+                    WS_CHILD | WS_VISIBLE | SS_NOPREFIX, 0, 0, 0, 0, dlg, HMENU(INT_PTR(kSlotNote)), inst, nullptr);
+    SendDlgItemMessageW(dlg, kSlotNote, WM_SETFONT, WPARAM(font), FALSE);
+    // The keys, wherever the focus is.
+    COMBOBOXINFO cbi{sizeof(cbi)};
+    if (GetComboBoxInfo(GetDlgItem(dlg, kFolderCombo), &cbi) && cbi.hwndItem) SetWindowSubclass(cbi.hwndItem, SlotKeysProc, kSlotKeysBox, DWORD_PTR(dlg));
+    for (const HWND other : {list, GetDlgItem(dlg, kFolderBrowse), GetDlgItem(dlg, IDOK)})
+        if (other) SetWindowSubclass(other, SlotKeysProc, kSlotKeysOther, DWORD_PTR(dlg));
 }
 
 // The Move to / Copy to dialog over the middle of the window: the folder in an editable box (the last one used, ready
-// for Enter), the recent ones in its list, Browse for another. lParam: the FolderAsk.
+// for Enter), the recent ones in its list, Browse for another; under them the nine slots, keys 1 to 9. lParam: the
+// FolderAsk.
 INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
-        const FolderAsk& ask = *reinterpret_cast<const FolderAsk*>(lp);
+        FolderAsk& ask = *reinterpret_cast<FolderAsk*>(lp);
+        MakeSlots(dlg, ask);
         SetWindowTextW(dlg, ask.move ? L"Move to" : L"Copy to");
         SetDlgItemTextW(dlg, kFolderLabel, ((ask.move ? L"Move " : L"Copy ") + ask.name + L" to:").c_str());
         SetDlgItemTextW(dlg, IDOK, ask.move ? L"&Move" : L"&Copy");
@@ -4224,7 +4517,8 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (widest > 0) SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(std::min(widest + pad, 1200)), 0);
         // Last: a combo box sets its height back from its font when it is moved or its list changes. Move: a folder
         // with an arrow; copy: two sheets.
-        LayOutAskDialog(dlg, ask.move ? L'\uE8DE' : L'\uE8C8', reinterpret_cast<FolderAsk*>(lp)->icons);
+        LayOutAskDialog(dlg, ask.move ? L'\uE8DE' : L'\uE8C8', ask.icons);
+        ShowSlots(dlg, ask);  // once the list has its width
         RECT owner{}, me{};
         GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
         GetWindowRect(dlg, &me);
@@ -4240,6 +4534,13 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             return TRUE;
         }
         if (LOWORD(wp) == IDOK) {
+            // Enter in the slots: the selected one's folder; else the box's.
+            const HWND list = GetDlgItem(dlg, kSlotList);
+            const int i = list && GetFocus() == list ? ListView_GetNextItem(list, -1, LVNI_SELECTED) : -1;
+            if (i >= 0) {
+                SendBySlot(dlg, ask, i);
+                return TRUE;
+            }
             ask.text = ComboText(GetDlgItem(dlg, kFolderCombo));
             EndDialog(dlg, IDOK);
             return TRUE;
@@ -4249,6 +4550,69 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             return TRUE;
         }
         break;
+    }
+    case WM_NOTIFY: {
+        const NMHDR& n = *reinterpret_cast<const NMHDR*>(lp);
+        if (n.idFrom != kSlotList) break;
+        FolderAsk& ask = *reinterpret_cast<FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        LRESULT result = 0;
+        if (n.code == NM_CUSTOMDRAW) {
+            result = DrawSlot(*reinterpret_cast<NMLVCUSTOMDRAW*>(lp), ask);
+        } else if (n.code == NM_CLICK || n.code == NM_DBLCLK) {
+            // A click on the pin toggles it; a double-click elsewhere sends the file there (an empty slot: asks its folder).
+            LVHITTESTINFO hit{reinterpret_cast<const NMITEMACTIVATE*>(lp)->ptAction};
+            ListView_SubItemHitTest(n.hwndFrom, &hit);
+            const int i = hit.iItem;
+            if (i >= 0 && i < kSlotCount) {
+                const bool has = !ask.slots.folder[i].empty();
+                if (n.code == NM_CLICK && hit.iSubItem == 2 && has) TogglePin(dlg, ask, i);
+                else if (n.code == NM_DBLCLK && hit.iSubItem != 2 && has) SendBySlot(dlg, ask, i);
+                else if (n.code == NM_DBLCLK && hit.iSubItem != 2) ChooseForSlot(dlg, ask, i);
+            }
+        } else if (n.code == LVN_KEYDOWN) {
+            const WORD key = reinterpret_cast<const NMLVKEYDOWN*>(lp)->wVKey;
+            const int i = ListView_GetNextItem(n.hwndFrom, -1, LVNI_SELECTED);
+            if (i >= 0 && key == VK_SPACE && !ask.slots.folder[i].empty()) TogglePin(dlg, ask, i);
+            else if (i >= 0 && key == VK_DELETE && !ask.slots.folder[i].empty()) EmptySlot(dlg, ask, i);
+        } else if (n.code == NM_SETFOCUS) {
+            // Into the list by Tab: a slot is selected, so Enter, Space and Delete have one to act on.
+            if (ListView_GetNextItem(n.hwndFrom, -1, LVNI_SELECTED) < 0) SelectSlot(dlg, 0);
+        } else if (n.code == LVN_GETINFOTIPW) {
+            NMLVGETINFOTIPW& tip = *reinterpret_cast<NMLVGETINFOTIPW*>(lp);
+            const int i = tip.iItem;
+            if (i >= 0 && i < kSlotCount && tip.pszText && tip.cchTextMax > 0) {
+                const std::wstring& f = ask.slots.folder[i];
+                const std::wstring text = f.empty() ? std::wstring(L"Empty: Ctrl+") + std::to_wstring(i + 1) + L" puts the folder in the box here"
+                                                    : f + (ask.slots.pinned[i] ? L"\nPinned: it keeps this key" : L"\nNot pinned: another folder used may take this key");
+                wcsncpy_s(tip.pszText, size_t(tip.cchTextMax), text.c_str(), _TRUNCATE);
+            }
+        }
+        SetWindowLongPtrW(dlg, DWLP_MSGRESULT, result);
+        return TRUE;
+    }
+    case WM_CONTEXTMENU: {
+        const HWND list = GetDlgItem(dlg, kSlotList);
+        if (!list || HWND(wp) != list) break;
+        FolderAsk& ask = *reinterpret_cast<FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        int i = -1;
+        if (lp == -1) {  // the menu key, Shift+F10: under the selected slot
+            i = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+            RECT r{};
+            if (i >= 0 && ListView_GetItemRect(list, i, &r, LVIR_LABEL)) {
+                at = {r.left, r.bottom};
+                ClientToScreen(list, &at);
+            }
+        } else {
+            LVHITTESTINFO hit{at};
+            ScreenToClient(list, &hit.pt);
+            i = ListView_HitTest(list, &hit);
+        }
+        if (i >= 0 && i < kSlotCount) {
+            SelectSlot(dlg, i);
+            SlotMenu(dlg, ask, i, at);
+        }
+        return TRUE;
     }
     }
     return FALSE;
@@ -4350,10 +4714,14 @@ void App::SendCurrent(bool move, bool ask)
         a.here = here;
         a.recent = recent.folders;
         a.text = last;
+        a.slots = LoadFolderSlots();
         const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), hwnd_, FolderProc, LPARAM(&a));
         for (HICON i : a.icons)
             if (i) DestroyIcon(i);
+        for (HICON i : a.pins)
+            if (i) DestroyIcon(i);
         if (answer != IDOK) return;
+        if (a.slot >= 0) Log("%s by key %d: %s", move ? "move" : "copy", a.slot + 1, WideToUtf8(a.text).c_str());
         folder = ResolveFolder(a.text, here);
         if (folder.empty()) return;
         const DWORD attr = GetFileAttributesW(folder.c_str());

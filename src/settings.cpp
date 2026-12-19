@@ -278,6 +278,7 @@ void UnicodeFor(const std::wstring& value)
 }
 
 const wchar_t* const kRecentSection = L"Recent folders";
+const wchar_t* const kSlotSection = L"Folder slots";
 const wchar_t* const kSizeSection = L"Resize";
 constexpr uint32_t kDefaultHistory = 10, kMaxHistory = 100;
 // The sizes Save resized as offers before any has been used: common screens, then scales, so the list shows that a
@@ -390,11 +391,106 @@ RecentFolders LoadRecentFolders()
     return r;
 }
 
+// stored: the section is in the file (else the slots are the recent folders).
+static FolderSlots ReadFolderSlots(bool& stored)
+{
+    FolderSlots s;
+    bool found = false;
+    for (const auto& [key, value] : IniSection(ReadIniText(Path()), kSlotSection)) {
+        found = true;
+        if (Is(key, L"pinned")) {
+            for (wchar_t c : value)
+                if (c >= L'1' && c < L'1' + kSlotCount) s.pinned[c - L'1'] = true;
+            continue;
+        }
+        wchar_t* end = nullptr;
+        const unsigned long n = wcstoul(key.c_str(), &end, 10);
+        if (end != key.c_str() && *end == 0 && n >= 1 && n <= static_cast<unsigned long>(kSlotCount)) s.folder[n - 1] = value;
+    }
+    if (!found) {  // none yet: the recent folders, newest first
+        uint32_t history = 0;
+        const std::vector<std::wstring> recent = NumberedList(kRecentSection, history);
+        for (size_t i = 0; i < recent.size() && i < size_t(kSlotCount); ++i) s.folder[i] = recent[i];
+    }
+    // A folder in two slots (the file edited by hand) stays in the first.
+    for (int i = 0; i < kSlotCount; ++i)
+        for (int j = 0; j < i && !s.folder[i].empty(); ++j)
+            if (_wcsicmp(s.folder[i].c_str(), s.folder[j].c_str()) == 0) s.folder[i].clear();
+    for (int i = 0; i < kSlotCount; ++i) s.pinned[i] = s.pinned[i] && !s.folder[i].empty();
+    stored = found;
+    return s;
+}
+
+FolderSlots LoadFolderSlots()
+{
+    bool stored = false;
+    return ReadFolderSlots(stored);
+}
+
+void SaveFolderSlots(const FolderSlots& s)
+{
+    std::wstring pinned;
+    for (int i = 0; i < kSlotCount; ++i)
+        if (s.pinned[i] && !s.folder[i].empty()) pinned += (pinned.empty() ? L"" : L",") + std::to_wstring(i + 1);
+    // The section as a whole (pinned= even when none is, so the section is there and the recent folders do not fill
+    // it again).
+    std::wstring section = L"pinned=" + pinned + L'\0';
+    for (int i = 0; i < kSlotCount; ++i)
+        if (!s.folder[i].empty()) section += std::to_wstring(i + 1) + L'=' + s.folder[i] + L'\0';
+    section += L'\0';
+    UnicodeFor(section);
+    WritePrivateProfileSectionW(kSlotSection, section.c_str(), Path().c_str());
+}
+
+void PutInSlot(FolderSlots& s, int i, const std::wstring& folder, bool pinned)
+{
+    if (i < 0 || i >= kSlotCount) return;
+    for (int j = 0; j < kSlotCount; ++j)
+        if (j != i && !folder.empty() && _wcsicmp(s.folder[j].c_str(), folder.c_str()) == 0) {
+            s.folder[j].clear();
+            s.pinned[j] = false;
+        }
+    s.folder[i] = folder;
+    s.pinned[i] = pinned && !folder.empty();
+}
+
 void RememberFolder(const std::wstring& folder, bool move)
 {
     const std::wstring& path = Path();
+    // The slots as they were shown (read before the recent folders change: with no section yet they come from those,
+    // and are written as they are now, so the numbers stay when the recent folders change order).
+    bool stored = false;
+    FolderSlots slots = ReadFolderSlots(stored);
     RecentFolders r = LoadRecentFolders();
     ToFront(r.folders, folder, r.history);
+    bool slotted = false;
+    for (int i = 0; i < kSlotCount; ++i) slotted = slotted || _wcsicmp(slots.folder[i].c_str(), folder.c_str()) == 0;
+    if (slotted && !stored) SaveFolderSlots(slots);
+    if (!slotted) {
+        // The first empty slot, else the one not pinned whose folder is furthest down the recent list (not in it at
+        // all: older still; of two such, the higher number).
+        int at = -1;
+        for (int i = 0; i < kSlotCount && at < 0; ++i)
+            if (slots.folder[i].empty()) at = i;
+        if (at < 0)
+            for (int i = 0, oldest = -1; i < kSlotCount; ++i) {
+                if (slots.pinned[i]) continue;
+                int rank = int(r.folders.size());
+                for (size_t k = 0; k < r.folders.size(); ++k)
+                    if (_wcsicmp(r.folders[k].c_str(), slots.folder[i].c_str()) == 0) {
+                        rank = int(k);
+                        break;
+                    }
+                if (rank >= oldest) {
+                    oldest = rank;
+                    at = i;
+                }
+            }
+        if (at >= 0) {  // (all nine pinned: none)
+            PutInSlot(slots, at, folder, false);
+            SaveFolderSlots(slots);
+        }
+    }
     (move ? r.move : r.copy) = folder;
     // The section as a whole, so a folder that fell off the end goes from the file too.
     std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"last-move=" + r.move + L'\0' + L"last-copy=" + r.copy + L'\0';
