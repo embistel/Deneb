@@ -38,6 +38,10 @@ struct DecodeOptions {
     bool igpu = true;
     CpuGpu jxlPath = CpuGpu::Auto;  // JPEG XL: libjxl with the iGPU's last steps (when up) vs libjxl alone (ForceCpu)
     CpuGpu avifPath = CpuGpu::Auto;  // AVIF: the iGPU's AV1 decoder (when up; ForceIgpu: only it) vs libavif + dav1d (ForceCpu)
+    // A page of a multi-page file read in the background: a GPU decoder only when it is free now, else the next one or
+    // the CPU, so the GPUs and the CPU take the pages side by side. JPEG's decoders do so for any read-ahead (gpuWait
+    // false); this makes nvJPEG2000 do so too (else a read-ahead waits for it, as a large JPEG 2000 is slow on the CPU).
+    bool gpuIfFree = false;
 };
 // The JPEG path opt asks for, Config > Integrated GPU off counted in (nvJPEG or the CPU).
 inline CpuGpu JpegPathOf(const DecodeOptions& opt)
@@ -121,6 +125,9 @@ bool DecodeJpegGpu(const uint8_t* data, size_t size, Image& out, std::string& er
 std::string JpegGpuWhyNot(const uint8_t* data, size_t size, bool memory = false);
 // Why a JPEG is not one for the integrated GPU's JPEG engine, from its headers; empty when it is.
 std::string JpegIgpuWhyNot(const uint8_t* data, size_t size);
+// For measuring (deneb-cli pages --no-gates): off, the GPUs take a JPEG of any size and with restart markers, where
+// the CPU is as fast; the kinds they cannot decode stay with the CPU. On by default.
+void SetJpegGpuGates(bool on);
 // A decoder name of a GPU JPEG decoder (nvJPEG, the iGPU's engine): pixels a level or so off libjpeg-turbo's.
 bool IsGpuJpegDecoder(const std::string& decoder);
 // Once CUDA is up: a small JPEG decoded on the GPU, so the first photo does not wait for nvJPEG's start.

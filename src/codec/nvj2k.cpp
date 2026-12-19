@@ -268,12 +268,14 @@ std::string StatusText()
     }
 }
 
-bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* abandon)
+bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* abandon, bool wait)
 {
 #ifdef DENEB_WITH_NVJPEG2K
     if (GetState() != State::Ready || !g_session) { err = "nvJPEG2000 not available"; return false; }
     auto abandoned = [&] { return abandon && abandon->load(); };
-    std::lock_guard lk(g_decodeMutex);
+    std::unique_lock lk(g_decodeMutex, std::defer_lock);
+    if (wait) lk.lock();
+    else if (!lk.try_lock()) { err = kBusy; return false; }
     if (abandoned()) return false;
     Session& s = *g_session;
     const double t0 = NowMs();
@@ -352,7 +354,7 @@ bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, cons
     Log("nvJPEG2000 decode %ux%u x%u %u-bit: gpu %.1f ms, host copy %.1f ms", w, h, nc, prec, tGpu - t0, NowMs() - tGpu);
     return true;
 #else
-    (void)data; (void)size; (void)out; (void)abandon;
+    (void)data; (void)size; (void)out; (void)abandon; (void)wait;
     err = "built without nvJPEG2000";
     return false;
 #endif

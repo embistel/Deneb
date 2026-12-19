@@ -30,8 +30,11 @@ struct StreamInfo {
 };
 
 // Decodes a JP2/JPH file or a raw codestream. `abandon` (optional) is checked between stages: when it
-// turns true the decode stops early and returns false with err empty.
-bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* abandon = nullptr);
+// turns true the decode stops early and returns false with err empty. wait false: while the GPU decodes another image,
+// returns false at once with err kBusy (a page read in the background: the CPU takes it).
+bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* abandon = nullptr,
+            bool wait = true);
+inline constexpr const char* kBusy = "the GPU was decoding another image";
 
 // ---- encoder: lossless HTJ2K .jph with Luciora's settings (reversible 5/3, 64x64 code blocks, RPCL, up to
 // 5 levels, 4096x4096 tiles). Only a session that is Ready ever encodes: this never starts CUDA itself.

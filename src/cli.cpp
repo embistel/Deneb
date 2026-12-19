@@ -10,6 +10,15 @@
 //   (every decode: --threads N: on N threads at most, as a smaller CPU would; --no-igpu: the integrated GPU not used,
 //   as with Config > Integrated GPU off; DENEB_IGPU_TEST=none
 //   in the environment: as on a PC without one, =fail: its decodes fail once set up, the CPU decodes again)
+//   deneb-cli pages <file> [--workers N] [--limit N] [--with-igpu] [--with-gpu] [--no-gates] [--free-gpu] [--first K] [--rounds R]
+//                                            every page of a multi-page file (a DICOM file's frames) decoded once, by
+//                                            decoders side by side, each taking the next page when free: N threads on
+//                                            the CPU (default 3, the viewer's loader; --limit: each decode on N threads
+//                                            at most, as a background page has half), a thread feeding the iGPU's JPEG
+//                                            engine, one feeding nvJPEG / nvJPEG2000 (--no-gates: JPEGs of any size, for
+//                                            measuring; --free-gpu: the CPU threads take a GPU decoder when it is free,
+//                                            as the viewer's background pages do); wall time and pages/s for each round,
+//                                            each decoder's share
 //   deneb-cli tune <file.jpg>... [--runs N] [--stored TEXT]  the JPEG strip count learned for this power state as the
 //                                            viewer learns it: the files decoded in turn N times (default 10), each
 //                                            decode's count and time, then what the viewer would keep in Deneb.ini
@@ -71,9 +80,11 @@
 #include <tinyexr.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace deneb;
@@ -309,7 +320,7 @@ int wmain(int argc, wchar_t** argv)
     DecodeOptions opt;
     bool allPages = false;
     // The options below that take a value: files() skips the value with the option (a new one goes in both places).
-    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads"};
+    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads", L"--workers", L"--limit", L"--rounds", L"--first"};
     auto valued = [](const wchar_t* a) { return std::any_of(std::begin(kValued), std::end(kValued), [a](const wchar_t* v) { return !wcscmp(a, v); }); };
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--pages")) allPages = true;
@@ -404,6 +415,132 @@ int wmain(int argc, wchar_t** argv)
         PrintInfo(fl[0], *last);
         printf("best %.1f ms (decode %.1f, inflate %.1f), avg %.1f ms, %.0f MPix/s\n", best, bestDecode, bestInflate, sum / n,
             double(last->width) * last->height / 1e6 / (best / 1000));
+    } else if (cmd == L"pages") {
+        // Every page of a multi-page file (a DICOM file's frames) decoded once by decoders working side by side, as
+        // the viewer reads a file's pages ahead: each takes the next page as soon as it is free.
+        const auto fl = files(2);
+        if (fl.empty()) return 2;
+        int workers = 3, rounds = 3;
+        unsigned limit = 0;
+        uint32_t first = 0;
+        bool withIgpu = false, withGpu = false, freeGpu = false;
+        for (int i = 2; i < argc; ++i) {
+            const bool more = i + 1 < argc;
+            if (!wcscmp(argv[i], L"--free-gpu")) freeGpu = true;
+            if (!wcscmp(argv[i], L"--workers") && more) workers = std::max(0, _wtoi(argv[i + 1]));
+            if (!wcscmp(argv[i], L"--limit") && more) limit = unsigned(std::max(0, _wtoi(argv[i + 1])));
+            if (!wcscmp(argv[i], L"--rounds") && more) rounds = std::max(1, _wtoi(argv[i + 1]));
+            if (!wcscmp(argv[i], L"--first") && more) first = uint32_t(std::max(0, _wtoi(argv[i + 1])));
+            if (!wcscmp(argv[i], L"--with-igpu")) withIgpu = true;
+            if (!wcscmp(argv[i], L"--with-gpu")) withGpu = true;
+            if (!wcscmp(argv[i], L"--no-gates")) SetJpegGpuGates(false);
+        }
+        Buffer data;
+        std::string err;
+        if (!ReadWholeFile(fl[0], data, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+        const std::wstring name = FileNameOf(fl[0]);
+        DecodeOptions base = opt;
+        base.computeStats = false;  // the decode alone
+        ImagePtr p0 = DecodeMemory(data.data(), data.size(), name, err, base);
+        if (!p0) { printf("FAIL %s\n", err.c_str()); return 1; }
+        uint32_t pages = std::max(p0->pageCount, 1u);
+        if (first) pages = std::min(pages, first);
+        if (withIgpu || freeGpu) {
+            igpu::StartInit();
+            igpu::WaitReady(30000);
+            printf("iGPU: %s\n", igpu::StatusText().c_str());
+        }
+        if (withGpu || freeGpu) {
+            nvj2k::StartInit();
+            nvj2k::WaitReady(30000);
+            printf("GPU: %s\n", nvj2k::StatusText().c_str());
+        }
+        struct Feed {
+            std::string name;
+            DecodeOptions opt;
+            unsigned limit;
+        };
+        std::vector<Feed> feeds;
+        DecodeOptions cpu = base;
+        if (freeGpu) {  // as the viewer's background pages: a free GPU decoder first, else the CPU
+            cpu.gpuWait = false;
+            cpu.gpuIfFree = true;
+        } else {
+            cpu.j2kPath = cpu.jpegPath = cpu.jxlPath = cpu.avifPath = CpuGpu::ForceCpu;
+        }
+        for (int w = 0; w < workers; ++w) feeds.push_back({freeGpu ? "Auto" : "CPU", cpu, limit});
+        if (withIgpu) {
+            DecodeOptions o = base;
+            o.jpegPath = CpuGpu::ForceIgpu;
+            o.j2kPath = CpuGpu::ForceCpu;
+            feeds.push_back({"iGPU", o, 0});
+        }
+        if (withGpu) {
+            DecodeOptions o = base;
+            o.jpegPath = o.j2kPath = CpuGpu::ForceGpu;
+            feeds.push_back({"GPU", o, 0});
+        }
+        if (feeds.empty()) return 2;
+        for (const Feed& f : feeds) {  // each decoder's first decode before the clock (a GPU's first is slow)
+            std::string e;
+            DecodeMemory(data.data(), data.size(), name, e, f.opt);
+        }
+        printf("%s: %u pages of %ux%u, %s, decoded %s\n", WideToUtf8(name).c_str(), pages, p0->width, p0->height,
+               p0->format.c_str(), p0->decoder.c_str());
+        struct Tally {
+            int pages = 0;
+            double ms = 0;
+            std::vector<std::pair<std::string, int>> by;  // decoder, pages
+        };
+        for (int r = 0; r < rounds; ++r) {
+            std::atomic<uint32_t> next{0};
+            std::vector<Tally> tally(feeds.size());
+            std::vector<std::thread> threads;
+            const double t0 = NowMs();
+            for (size_t k = 0; k < feeds.size(); ++k)
+                threads.emplace_back([&, k] {
+                    if (feeds[k].limit) SetThreadLimit(feeds[k].limit);
+                    Tally& t = tally[k];  // (this thread's alone)
+                    for (uint32_t p; (p = next.fetch_add(1)) < pages;) {
+                        DecodeOptions o = feeds[k].opt;
+                        o.page = p;
+                        std::string e;
+                        const double s = NowMs();
+                        ImagePtr img = DecodeMemory(data.data(), data.size(), name, e, o);
+                        t.ms += NowMs() - s;
+                        ++t.pages;
+                        const std::string d = img ? img->decoder : "FAIL " + e;
+                        auto it = std::find_if(t.by.begin(), t.by.end(), [&](const auto& b) { return b.first == d; });
+                        if (it == t.by.end()) t.by.emplace_back(d, 1);
+                        else ++it->second;
+                    }
+                });
+            for (auto& t : threads) t.join();
+            const double wall = NowMs() - t0;
+            printf("round %d: %.0f ms, %.1f pages/s, %.0f MPix/s\n", r + 1, wall, pages / (wall / 1000),
+                   double(p0->width) * p0->height * pages / 1e6 / (wall / 1000));
+            std::vector<std::string> names;
+            for (const Feed& f : feeds)
+                if (std::find(names.begin(), names.end(), f.name) == names.end()) names.push_back(f.name);
+            for (const std::string& n : names) {
+                Tally sum;
+                int count = 0;
+                for (size_t k = 0; k < feeds.size(); ++k) {
+                    if (feeds[k].name != n) continue;
+                    ++count;
+                    sum.pages += tally[k].pages;
+                    sum.ms += tally[k].ms;
+                    for (const auto& b : tally[k].by) {
+                        auto it = std::find_if(sum.by.begin(), sum.by.end(), [&](const auto& x) { return x.first == b.first; });
+                        if (it == sum.by.end()) sum.by.push_back(b);
+                        else it->second += b.second;
+                    }
+                }
+                printf("  %-4s x%d: %5d pages, %.2f ms each", n.c_str(), count, sum.pages, sum.pages ? sum.ms / sum.pages : 0.0);
+                for (const auto& b : sum.by) printf("  [%s %d]", b.first.c_str(), b.second);
+                printf("\n");
+            }
+        }
     } else if (cmd == L"tune") {
         // The JPEG strip count learned as the viewer learns it, over the files decoded in turn, --runs N rounds
         // (default 10), from --stored TEXT (what the viewer keeps in Deneb.ini) or from nothing.

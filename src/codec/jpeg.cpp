@@ -653,6 +653,15 @@ bool DecodeJpegUnmarkedRgb(const uint8_t* data, size_t size, Image& out, std::st
     return true;
 }
 
+namespace {
+std::atomic<bool> g_gpuGates{true};  // SetJpegGpuGates
+}
+
+void SetJpegGpuGates(bool on)
+{
+    g_gpuGates = on;
+}
+
 std::string JpegGpuWhyNot(const uint8_t* data, size_t size, bool memory)
 {
     // Where the GPU is faster, measured in the viewer (i9-14900HX, RTX 4060 Laptop): a baseline JPEG from 8 MP
@@ -674,9 +683,9 @@ std::string JpegGpuWhyNot(const uint8_t* data, size_t size, bool memory)
         const bool progressive = tj3Get(tj, TJPARAM_PROGRESSIVE) == 1;
         if (tj3Get(tj, TJPARAM_PRECISION) != 8 || tj3Get(tj, TJPARAM_LOSSLESS) == 1) why = "a 12-bit or lossless JPEG";
         else if (cs != TJCS_YCbCr && cs != TJCS_GRAY) why = "a CMYK or RGB-coded JPEG";
-        else if (px < (progressive ? kLeastProgressive : kLeastBaseline))
+        else if (g_gpuGates && px < (progressive ? kLeastProgressive : kLeastBaseline))
             why = progressive ? "under 1 MP, as fast on the CPU" : "under 8 MP, as fast on the CPU";
-        else if (!progressive && RestartThreads() >= 4 && RestartStripsFit(data, size))
+        else if (g_gpuGates && !progressive && RestartThreads() >= 4 && RestartStripsFit(data, size))
             why = "restart markers, faster in strips on the CPU";
         if (why.empty() && memory) {
             const uint64_t w = uint64_t(tj3Get(tj, TJPARAM_JPEGWIDTH)), h = uint64_t(tj3Get(tj, TJPARAM_JPEGHEIGHT));
@@ -717,8 +726,9 @@ std::string JpegIgpuWhyNot(const uint8_t* data, size_t size)
         else if (cs != TJCS_YCbCr && cs != TJCS_GRAY) why = "a CMYK or RGB-coded JPEG";
         else if (cs == TJCS_YCbCr && ss != TJSAMP_420 && ss != TJSAMP_422) why = "4:4:4 or other chroma the engine does not decode";
         else if (w > kMostSide || h > kMostSide) why = "over 16384 pixels across or high";
-        else if (uint64_t(w) * uint64_t(h) < kLeast) why = "under 2 MP, as fast on the CPU";
-        else if (RestartThreads() >= 4 && RestartStripsFit(data, size)) why = "restart markers, faster in strips on the CPU";
+        else if (g_gpuGates && uint64_t(w) * uint64_t(h) < kLeast) why = "under 2 MP, as fast on the CPU";
+        else if (g_gpuGates && RestartThreads() >= 4 && RestartStripsFit(data, size))
+            why = "restart markers, faster in strips on the CPU";
     }
     tj3Destroy(tj);
     return why;

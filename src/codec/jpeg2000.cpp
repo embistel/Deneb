@@ -655,9 +655,13 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
         }
         if (st == nvj2k::State::Ready) {
             std::string gerr;
-            if (nvj2k::Decode(data, size, out, gerr)) return finish(true);
-            Log("GPU decode failed (%s), using CPU", gerr.c_str());
-            why = "the GPU decoder failed: " + gerr;
+            if (nvj2k::Decode(data, size, out, gerr, nullptr, !opt.gpuIfFree)) return finish(true);
+            if (gerr == nvj2k::kBusy) {  // a page read in the background: the next decoder free takes it
+                why = gerr;
+            } else {
+                Log("GPU decode failed (%s), using CPU", gerr.c_str());
+                why = "the GPU decoder failed: " + gerr;
+            }
             if (igpuUp) {
                 const int r = viaIgpu(opt.gpuWait ? 100 : 0);
                 if (r != 0) return r > 0 && finish(true);

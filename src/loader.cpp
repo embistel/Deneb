@@ -727,10 +727,16 @@ void Loader::Worker()
             job->progress.Stage(L"Decoding", 0, 0.95);
             if (dicom) {  // its frames are JPEG 2000 or JPEG: routed as those files are (below)
                 const gpuload::Reading load = gpuload::Current();
-                // (a background frame on the CPU: on the GPU the frame on screen would queue behind it)
-                if (background || !gpuDecode_ || gpuload::PreferCpu(load)) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+                if (!gpuDecode_ || gpuload::PreferCpu(load)) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
                 opt.igpu = igpu_;
                 opt.gpuWait = isCurrent;
+                // A background frame to a GPU decoder that is free now, else the CPU: the GPU and the CPU take the
+                // frames side by side (i9-14900HX, RTX 4060 Laptop: the 101 background frames of a 1996x2457 JPEG 2000
+                // tomosynthesis in 2.2 s against 2.8 opened at launch, 1.7 against 2.5 with the GPU up). The frame on
+                // screen waits at most for the one frame a GPU is on (the iGPU's JPEG engine not even that: it is kept
+                // for it). The JPEG decoders' size rules keep small JPEG frames on the CPU, faster there; a small
+                // JPEG 2000 frame is no slower on nvJPEG2000 (64x64 3.3 ms against 3.6).
+                opt.gpuIfFree = background;
                 opt.wantWhy = gpuDecode_ && nvj2k::GetState() != nvj2k::State::Unavailable;
             }
             if (!map.data) err = "cannot open the file";

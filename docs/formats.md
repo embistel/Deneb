@@ -223,7 +223,12 @@ is decoded like a file of the folder: the next two pages the way you are going a
 and a later page maps the file and reads only its own part of it (a stack of several GB is never read whole for each
 page). Once the first page is on screen, the other pages are decoded too, at low priority, nearest first and the way
 you are going first: all of them when they fit Config > Memory budget, else as many around the page on screen as fit,
-following it. Paging through them then decodes nothing; the row of page thumbnails is made from them. On a 32-thread
+following it. A DICOM file's frames decoded so go to a GPU decoder free at that moment (nvJPEG2000; for a JPEG frame
+the iGPU's JPEG engine from 2 MP, nvJPEG from 8 MP), else to the CPU, so the GPU and the CPU work through them side by
+side: on an i9-14900HX laptop with an RTX 4060, the 101 frames of the tomosynthesis series below decoded in the
+background in 2.2 s against 2.8 to 2.9 on the CPU alone, opened at launch (the GPU still starting for the first ones),
+and in 1.7 s against 2.5 with the GPU already up (`deneb-cli pages`). Smaller frames stay with the CPU, faster for them.
+Paging through them then decodes nothing; the row of page thumbnails is made from them. On a 32-thread
 PC with an RTX 3090, the 104 frames of a 1996 × 2457 JPEG 2000 tomosynthesis series were all decoded 5.1 s after
 launch (5.9 s while being paged through), and in four runs of 40 steps 15 ms apart from 3 s on, every frame was
 ready. Zoom, ROI and channel stay when the next page has the same size; tone and colour adjustments are kept per page,
