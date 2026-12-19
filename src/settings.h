@@ -16,7 +16,10 @@ enum class Background : uint32_t { Dark, Black, Gray, White };
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
 // image's right part comes in), Pan Y down, Zoom in, Hue clockwise round the U panel's circle, Saturation up. With
-// B, X, H or J open the pan axes move the panel's handle instead; Hue and Saturation act while U is open.
+// B, X, H or J open the pan axes move the panel's handle instead; Hue and Saturation act while U is open. Browse and
+// Frames step, as a key held down does: to the next image (the folder's list up, as Down has it) and the next frame
+// of an animation or page of a multi-page file, once as the axis is pushed and on as it is held, the faster the
+// further; not while a colour panel is open.
 enum class InputAxis : uint8_t { None, X, Y, Z, Rx, Ry, Rz, Slider, Dial, Wheel };
 constexpr uint32_t kInputAxes = 9;  // X .. Wheel (HID usages 0x30 .. 0x38)
 struct AxisBind {
@@ -24,7 +27,7 @@ struct AxisBind {
     bool invert = false;
     bool operator==(const AxisBind&) const = default;
 };
-enum InputAction : uint32_t { kActPanX, kActPanY, kActZoom, kActHue, kActSaturation, kActCount };
+enum InputAction : uint32_t { kActPanX, kActPanY, kActZoom, kActHue, kActSaturation, kActBrowse, kActFrames, kActCount };
 enum InputKind : uint32_t { kInput3dMouse, kInputJoystick, kInputKinds };
 struct InputDevice {
     bool on = true;
@@ -34,8 +37,9 @@ struct InputDevice {
     bool operator==(const InputDevice&) const = default;
 };
 // The 3D mouse: pushed right, away (toward the top), down: pan and zoom in; twisted clockwise the hue, tilted forward
-// the saturation. A joystick or gamepad (off until turned on): the left stick pans, the triggers zoom (the right one
-// in), the right stick turns the hue and, pushed up, raises the saturation.
+// the saturation; tilted right the next image, twisted clockwise (no colour panel open) the next frame. A joystick or
+// gamepad (off until turned on): the left stick pans, the triggers zoom (the right one in), the right stick turns the
+// hue and, pushed up, raises the saturation; with no colour panel open, across it browses, up the next frame.
 constexpr InputDevice DefaultInput(InputKind k)
 {
     InputDevice d;
@@ -45,6 +49,8 @@ constexpr InputDevice DefaultInput(InputKind k)
         d.act[kActZoom] = {InputAxis::Z, false};
         d.act[kActHue] = {InputAxis::Rz, true};
         d.act[kActSaturation] = {InputAxis::Rx, false};
+        d.act[kActBrowse] = {InputAxis::Ry, false};
+        d.act[kActFrames] = {InputAxis::Rz, true};
     } else {
         d.on = false;
         d.deadZone = 15;
@@ -53,6 +59,8 @@ constexpr InputDevice DefaultInput(InputKind k)
         d.act[kActZoom] = {InputAxis::Z, true};
         d.act[kActHue] = {InputAxis::Rx, false};
         d.act[kActSaturation] = {InputAxis::Ry, true};
+        d.act[kActBrowse] = {InputAxis::Rx, false};
+        d.act[kActFrames] = {InputAxis::Ry, true};
     }
     return d;
 }
@@ -61,8 +69,8 @@ std::wstring AxisBindIni(const AxisBind& b);
 bool ParseAxisBind(const std::wstring& text, AxisBind& out);
 const wchar_t* InputAxisName(InputAxis a);
 // The Deneb.ini key of a device's setting: "3d-mouse", "joystick" (on / off), or with the action's or the setting's
-// name after it ("3d-mouse-pan-x" .. "-saturation", "-speed", "-dead-zone"). field: kActCount + 0 speed, + 1 dead
-// zone, -1 on / off.
+// name after it ("3d-mouse-pan-x" .. "-saturation", "-browse", "-frames", "-speed", "-dead-zone"). field: an action,
+// kActCount + 0 speed, + 1 dead zone, -1 on / off.
 std::wstring InputKey(InputKind k, int field);
 
 struct Settings {

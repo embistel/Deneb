@@ -21,11 +21,15 @@ const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-hue",
-                                L"3d-mouse-saturation", L"3d-mouse-speed", L"3d-mouse-dead-zone",
+                                L"3d-mouse-saturation", L"3d-mouse-browse", L"3d-mouse-frames", L"3d-mouse-speed",
+                                L"3d-mouse-dead-zone",
                                 L"joystick", L"joystick-pan-x", L"joystick-pan-y", L"joystick-zoom", L"joystick-hue",
-                                L"joystick-saturation", L"joystick-speed", L"joystick-dead-zone"};
+                                L"joystick-saturation", L"joystick-browse", L"joystick-frames", L"joystick-speed",
+                                L"joystick-dead-zone"};
 const wchar_t* const kInputNames[] = {L"3d-mouse", L"joystick"};  // InputKind
-const wchar_t* const kInputFields[] = {L"pan-x", L"pan-y", L"zoom", L"hue", L"saturation", L"speed", L"dead-zone"};
+const wchar_t* const kInputFields[] = {L"pan-x", L"pan-y", L"zoom", L"hue", L"saturation", L"browse", L"frames", L"speed",
+                                       L"dead-zone"};  // InputAction, then the speed and the dead zone
+static_assert(std::size(kInputFields) == kActCount + 2, "an action's key in Deneb.ini for each InputAction");
 const wchar_t* const kAxisIni[] = {L"none", L"x", L"y", L"z", L"rx", L"ry", L"rz", L"slider", L"dial", L"wheel"};  // InputAxis
 
 // Resolved once. %APPDATA% comes from the environment, not SHGetKnownFolderPath: shell32 is delay-loaded and stays

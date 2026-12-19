@@ -32,6 +32,7 @@ $env:TEMP = $OutDir; $env:TMP = $OutDir   # deneb.log goes here, not into the sh
 $env:APPDATA = Join-Path $OutDir "appdata"  # and Deneb.ini (its defaults: the 3D mouse on, joysticks off)
 $ini = Join-Path $env:APPDATA "Deneb\Deneb.ini"
 Remove-Item $ini -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force (Split-Path $ini) | Out-Null   # (Deneb makes it only when it writes a setting)
 Remove-Item (Join-Path $OutDir "deneb.log") -ErrorAction SilentlyContinue
 $p = Start-Process $Exe -ArgumentList "`"$Image`"", "--log", "--no-activate" -PassThru
 $h = [IntPtr]::Zero

@@ -521,7 +521,7 @@ private:
     // panel with a handle is open (B, X, H, J), the pan actions move its handle instead, as a drag would; with the hue
     // circle (U) Hue turns the hue round and Saturation sets the saturation. One undo step from the controls leaving
     // their rest to their return; Zoom still zooms. Other panels, the curves and the measure tools leave the view to
-    // them.
+    // them. Browse and Frames step as a key held down does (SpaceSteps), with no colour panel open.
     void RegisterControllers();               // Raw Input for the kinds turned on
     void OnControllerInput(const ControllerReport& r);  // a report: the device's axes now
     void UpdateControllerActions();           // spaceAction_ from every device's axes, through its kind's settings
@@ -531,6 +531,16 @@ private:
     bool SpacePanel() const;                 // the pan actions go to the open panel's handle
     bool BeginSpaceEdit();
     void EndSpaceEdit();                     // the handle's move ends: one undo step
+    void SpaceSteps(double dt);              // Browse and Frames: a step as the axis is pushed, then on at its rate
+    void SpaceBrowse(int dir, bool first);   // the folder's list a file on, as Down / Up held
+    bool SpaceFrame(int dir, bool first);    // a frame or a page on (false: the last one not shown yet, it waits)
+    void EndSpaceSteps();                    // the stepping axes at rest: a browse run's image opened as a key let go
+    // A continuous zoom from cur toward next (a controller, a zoom key held): passing 100% it stays there a moment.
+    double ZoomDetent(double cur, double next);
+    // A zoom key held: past its first step (the zoom levels') a smooth zoom at the anchor, faster the longer it is held.
+    void KeyZoomHold(int dir, bool fine);
+    void KeyZoomStep();
+    void EndKeyZoom();
 
     std::wstring StatusLeft() const;
     ShownChannel StatusChannel() const;  // the status bar's channel icon
@@ -595,7 +605,8 @@ private:
     bool BrowseKey(WPARAM vk);             // a key of [Browse] while the list is up (true: taken)
     void BrowseOpen();
     void BrowseClose(bool open);           // open: Enter (the highlighted image stays); else Esc (back to the origin)
-    void BrowseStep(int dir, bool repeat, int rows = 1);
+    // paced: the caller sets the pace (a controller's axis), no faster for being held long.
+    void BrowseStep(int dir, bool repeat, int rows = 1, bool paced = false);
     void BrowseGo(int target, bool held);  // the highlight to target (the file left: its colour edit kept first)
     void BrowseKeyUp(WPARAM vk);
     void OnBrowseTimer(UINT_PTR id);
@@ -863,6 +874,23 @@ private:
     std::wstring spaceEditKey_;     // the file it is of
     double spaceHx_ = 0, spaceHy_ = 0;  // the handle's exact place (client px)
     double spaceHue_ = 0, spaceSat_ = 0;  // U: the exact hue and saturation
+    // Browse [0] and Frames [1]: the way stepped (0: the axis at rest) and the steps owed (1: one is due).
+    struct SpaceStepper {
+        int dir = 0;
+        double owed = 0;
+        bool first = false;  // the step due is the push's first (the list's image decoded at once, an end toasted)
+    } spaceStep_[2];
+    bool spaceBrowsing_ = false;    // the list is moving under a controller: its run ends at rest (as a key let go)
+    double zoomDetentMs_ = -1e9;    // a continuous zoom reached 100% then (ZoomDetent)
+    struct KeyZoom {
+        WPARAM vk = 0;              // the key held (0: none)
+        int dir = 0;
+        bool fine = false;          // Fine zoom in / out's: a quarter of the rate
+        double startMs = 0, lastMs = 0;
+        POINT at{};                 // the anchor (the pointer, or the window's centre)
+        double ix = 0, iy = 0, zoom = 0;  // the image's point at the anchor and the exact zoom, as spaceIx_ ...
+        double setX = -1e300, setY = 0, setZoom = 0;
+    } keyZoom_;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it

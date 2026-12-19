@@ -215,8 +215,8 @@ enum Id : int {
     kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
     kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
     kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
-    k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHue, k3dSat, k3dSpeed, k3dDead,         // 3D mouse & joystick
-    kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHue, kJoySat, kJoySpeed, kJoyDead,
+    k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dSpeed, k3dDead,  // 3D mouse & joystick
+    kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoySpeed, kJoyDead,
     kColorMgmt, kProfile, kAutoLevels,                                           // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
     kConfirmDelete, kEditor, kQuality, kSaveXmp,                                 // Files & saving
@@ -380,7 +380,8 @@ const Item kItems[kIdCount] = {
      L"Deneb reads the device itself, with or without 3Dconnexion's driver, and only while its window is in "
      L"front. As it comes: pushed sideways or forward and back the view pans, pushed down it zooms in, pulled "
      L"up out; with the U panel open a twist turns the hue round and a tilt forward or back sets the "
-     L"saturation. One undo step for each move of the cap.",
+     L"saturation. One undo step for each move of the cap. With no colour panel open, a tilt sideways steps "
+     L"through the folder's images and a twist through an animation's frames or a file's pages.",
      L"Config › 3D mouse", L"3d-mouse", kIdCount},
     {k3dPanX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Pan left / right",
      L"The axis that pans the view sideways.",
@@ -414,11 +415,27 @@ const Item kItems[kIdCount] = {
      L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-saturation", k3dOn},
+    {k3dBrowse, kInput, Kind::Dropdown, 0xE8B9, L"3D mouse", L"Next / previous image",
+     L"The axis that steps through the folder's images.",
+     L"Positive goes to the next image. Pushed, it steps once, as a key does; held, it goes on, the faster the further "
+     L"it is pushed (about 2 to 20 images a second), through the folder's list as Down and Up do, and the image is "
+     L"opened when the axis is let go. Not while a colour panel (B, X, H, J, U) is open. Reversed turns it the other "
+     L"way; None leaves the action off. With the list open, push the device the positive way: the axis it moves is "
+     L"marked, and Enter takes it.",
+     nullptr, L"3d-mouse-browse", k3dOn},
+    {k3dFrames, kInput, Kind::Dropdown, 0xE786, L"3D mouse", L"Next / previous frame",
+     L"The axis that steps through an animation's frames or a multi-page file's pages.",
+     L"Positive goes to the next frame (a playing animation pauses) or page. Pushed, it steps once, as Period does; "
+     L"held, it goes on, the faster the further it is pushed (about 2 to 30 frames a second), each frame shown before "
+     L"the next. Not while a colour panel (B, X, H, J, U) is open. Reversed turns it the other way; None leaves the "
+     L"action off. With the list open, push the device the positive way: the axis it moves is marked, and Enter "
+     L"takes it.",
+     nullptr, L"3d-mouse-frames", k3dOn},
     {k3dSpeed, kInput, Kind::Slider, 0xEC4A, L"3D mouse", L"Speed",
      L"How fast every action goes at full deflection.",
-     L"100 % pans about 1600 pixels, zooms in two doublings and turns the hue half way round a second at full "
-     L"deflection. A light touch goes much slower: the speed grows with the square of how far an axis is "
-     L"pushed.",
+     L"100 % pans about 1600 pixels, zooms in two doublings, turns the hue half way round and steps 20 images or "
+     L"30 frames a second at full deflection. A light touch goes much slower: the speed grows with the square of "
+     L"how far an axis is pushed.",
      nullptr, L"3d-mouse-speed", k3dOn},
     {k3dDead, kInput, Kind::Slider, 0xE769, L"3D mouse", L"Dead zone",
      L"How far an axis may be off its centre and still be at rest.",
@@ -433,7 +450,8 @@ const Item kItems[kIdCount] = {
      L"comes: the left stick pans, the triggers zoom (the right one in), and with the U panel open the right "
      L"stick turns the hue and, pushed up, raises the saturation. Gamepads differ: an Xbox pad has its right "
      L"stick on Rx and Ry and the triggers on Z; others have the right stick on Z and Rz. Pick the axes that "
-     L"move what you want below.",
+     L"move what you want below. With no colour panel open, the right stick across steps through the folder's "
+     L"images and up and down through an animation's frames or a file's pages.",
      L"Config › Joystick / gamepad", L"joystick", kIdCount},
     {kJoyPanX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Pan left / right",
      L"The axis that pans the view sideways.",
@@ -467,11 +485,27 @@ const Item kItems[kIdCount] = {
      L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-saturation", kJoyOn},
+    {kJoyBrowse, kInput, Kind::Dropdown, 0xE8B9, L"Joystick / gamepad", L"Next / previous image",
+     L"The axis that steps through the folder's images.",
+     L"Positive goes to the next image. Pushed, it steps once, as a key does; held, it goes on, the faster the further "
+     L"it is pushed (about 2 to 20 images a second), through the folder's list as Down and Up do, and the image is "
+     L"opened when the axis is let go. Not while a colour panel (B, X, H, J, U) is open. Reversed turns it the other "
+     L"way; None leaves the action off. With the list open, push the device the positive way: the axis it moves is "
+     L"marked, and Enter takes it.",
+     nullptr, L"joystick-browse", kJoyOn},
+    {kJoyFrames, kInput, Kind::Dropdown, 0xE786, L"Joystick / gamepad", L"Next / previous frame",
+     L"The axis that steps through an animation's frames or a multi-page file's pages.",
+     L"Positive goes to the next frame (a playing animation pauses) or page. Pushed, it steps once, as Period does; "
+     L"held, it goes on, the faster the further it is pushed (about 2 to 30 frames a second), each frame shown before "
+     L"the next. Not while a colour panel (B, X, H, J, U) is open. Reversed turns it the other way; None leaves the "
+     L"action off. With the list open, push the device the positive way: the axis it moves is marked, and Enter "
+     L"takes it.",
+     nullptr, L"joystick-frames", kJoyOn},
     {kJoySpeed, kInput, Kind::Slider, 0xEC4A, L"Joystick / gamepad", L"Speed",
      L"How fast every action goes at full deflection.",
-     L"100 % pans about 1600 pixels, zooms in two doublings and turns the hue half way round a second at full "
-     L"deflection. A light touch goes much slower: the speed grows with the square of how far an axis is "
-     L"pushed.",
+     L"100 % pans about 1600 pixels, zooms in two doublings, turns the hue half way round and steps 20 images or "
+     L"30 frames a second at full deflection. A light touch goes much slower: the speed grows with the square of "
+     L"how far an axis is pushed.",
      nullptr, L"joystick-speed", kJoyOn},
     {kJoyDead, kInput, Kind::Slider, 0xE769, L"Joystick / gamepad", L"Dead zone",
      L"How far an axis may be off its centre and still be at rest.",
@@ -539,7 +573,8 @@ const Item kItems[kIdCount] = {
      L"Save as › Colour adjustment", L"save-as-xmp", kIdCount},
 };
 
-// The game controller settings: which kind an item is of, which action (k3dPanX .. k3dSat, kJoyPanX ..).
+// The game controller settings: which kind an item is of, which action (k3dPanX .. k3dFrames, kJoyPanX ..).
+static_assert(k3dFrames - k3dPanX + 1 == kActCount && kJoyFrames - kJoyPanX + 1 == kActCount, "an axis choice for each action");
 InputKind InputOf(Id id) { return id >= kJoyOn ? kInputJoystick : kInput3dMouse; }
 uint32_t ActOf(Id id) { return uint32_t(id - (id >= kJoyOn ? kJoyPanX : k3dPanX)); }
 bool IsAxisChoice(int id) { return id >= 0 && id < kIdCount && kItems[id].page == kInput && kItems[id].kind == Kind::Dropdown; }
@@ -605,8 +640,8 @@ int Get(Id id, const State& st)
     case kRememberPos: return s.rememberPosition;
     case kResizeOnNext: return s.resizeOnNext;
     case k3dOn: case kJoyOn: return s.input[InputOf(id)].on;
-    case k3dPanX: case k3dPanY: case k3dZoom: case k3dHue: case k3dSat:
-    case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHue: case kJoySat: {
+    case k3dPanX: case k3dPanY: case k3dZoom: case k3dHue: case k3dSat: case k3dBrowse: case k3dFrames:
+    case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHue: case kJoySat: case kJoyBrowse: case kJoyFrames: {
         const AxisBind& b = s.input[InputOf(id)].act[ActOf(id)];
         return int(b.axis) * 2 + (b.invert ? 1 : 0);
     }
@@ -652,8 +687,8 @@ void Set(Id id, State& st, int v)
     case kRememberPos: s.rememberPosition = v != 0; break;
     case kResizeOnNext: s.resizeOnNext = v != 0; break;
     case k3dOn: case kJoyOn: s.input[InputOf(id)].on = v != 0; break;
-    case k3dPanX: case k3dPanY: case k3dZoom: case k3dHue: case k3dSat:
-    case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHue: case kJoySat:
+    case k3dPanX: case k3dPanY: case k3dZoom: case k3dHue: case k3dSat: case k3dBrowse: case k3dFrames:
+    case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHue: case kJoySat: case kJoyBrowse: case kJoyFrames:
         s.input[InputOf(id)].act[ActOf(id)] = {InputAxis(std::clamp(v / 2, 0, int(kInputAxes))), v >= 2 && (v & 1)};
         break;
     case k3dSpeed: case kJoySpeed: s.input[InputOf(id)].speed = uint32_t(std::clamp(v, 10, 400)); break;
@@ -774,8 +809,8 @@ void BuildOptions()
         {L"stick across", L"stick up / down", L"triggers, or a second stick", L"right stick across", L"right stick up / down",
          L"twist, or a second stick", L"throttle", L"", L""},
     };
-    for (int id = k3dPanX; id <= kJoySat; ++id) {
-        if (id > k3dSat && id < kJoyPanX) continue;
+    for (int id = k3dPanX; id <= kJoyFrames; ++id) {
+        if (id > k3dFrames && id < kJoyPanX) continue;
         const int kind = InputOf(Id(id));
         gOpts[id].push_back({0, L"None"});
         for (uint32_t a = 1; a <= kInputAxes; ++a)
@@ -1264,7 +1299,7 @@ CardBox LayoutCard(int id, float x, float y, float cw)
     }
     if (MeterOf(id) >= 0) {  // the device's line, its axes under it
         c.subLabel = R(tx, base, x + cw - 20 - tx, 18);
-        c.sub = R(tx, base + 28, x + cw - 20 - tx, 46);
+        c.sub = R(tx, base + 28, x + cw - 20 - tx, 62);  // (two actions on one axis: a line each)
         base = c.sub.bottom + 16;
     }
     c.base = base;
@@ -1797,7 +1832,7 @@ void PaintMeter(const CardBox& c, int kind)
                         : L"  ·  move it to see its axes";
     }
     Label(line, c.subLabel, 12.5f, 400, L.device ? col::text2 : col::text3, kMiddle | kDots);
-    static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Hue", L"Saturation"};
+    static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Hue", L"Saturation", L"Browse", L"Frames"};
     const float gap = 14, w = (Wd(c.sub) - gap * float(kInputAxes - 1)) / float(kInputAxes);
     const float dead = float(dev.deadZone) / 100.f;
     for (uint32_t i = 0; i < kInputAxes; ++i) {
@@ -1818,12 +1853,12 @@ void PaintMeter(const CardBox& c, int kind)
         std::wstring does;
         for (int k = 0; k < kActCount; ++k)
             if (uint32_t(dev.act[k].axis) == i + 1) {
-                if (!does.empty()) does += L", ";
+                if (!does.empty()) does += L"\n";
                 does += kAct[k];
                 if (dev.act[k].invert) does += L" rev.";
             }
-        Label(does.empty() ? L"–" : does, R(cell.left - gap / 2, cell.top + 32, w + gap, 16), 11.5f, does.empty() ? 400 : 600,
-              does.empty() ? col::text3 : dev.on ? col::accent : col::text2, kCenter | kMiddle | kDots, a);
+        Label(does.empty() ? L"–" : does, R(cell.left - gap / 2, cell.top + 32, w + gap, 32), 11.5f, does.empty() ? 400 : 600,
+              does.empty() ? col::text3 : dev.on ? col::accent : col::text2, kCenter, a);
     }
 }
 
