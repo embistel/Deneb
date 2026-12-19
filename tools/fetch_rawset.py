@@ -1,8 +1,9 @@
-"""Downloads the compressed camera RAW set into samples/raw/: ten files from raw.pixls.us, one or two for each of the
-compressed formats LibRaw unpacks on the CPU (CR3, C-RAW, CR2, Sony's lossless and lossy ARW, ORF, PEF, RW2). Files
+"""Downloads the compressed camera RAW set into samples/raw/: 29 files from raw.pixls.us, one or more for each of the
+compressed formats LibRaw unpacks on the CPU (CR3, C-RAW, CR2 with its mRAW and sRAW, Sony's lossless, lossy and first
+ARW, ORF, PEF, RW2 with and before C6, SRW in its three compressions, IIQ, 3FR, Kodak's DCR and KDC, CRW, RAF). Files
 already there are kept, and a broken download resumes where it stopped.
 
-    python tools/fetch_rawset.py          all ten, about 434 MB
+    python tools/fetch_rawset.py          all 29, about 990 MB
     python tools/fetch_rawset.py --list   what it would fetch
 
 samples/ is not committed. raw.pixls.us publishes its files under CC0 (public domain). For local testing only.
@@ -30,6 +31,26 @@ FILES = [
     ("Olympus/E-M1MarkIII", "_3160531.ORF", "ORF, 20 MP"),
     ("Pentax/K-1 Mark II", "_K1I9780.PEF", "PEF, 36 MP"),
     ("Panasonic/DC-S1R", "P1000077.RW2", "RW2, 47 MP"),
+    # the other compressed formats LibRaw unpacks one code after another
+    ("Canon/EOS 5D Mark III", "5G4A9394.CR2", "CR2, 22 MP"),
+    ("Canon/EOS 5D Mark III", "5G4A9395.CR2", "CR2 mRAW (lossless JPEG of YCbCr)"),
+    ("Canon/EOS 5D Mark III", "5G4A9396.CR2", "CR2 sRAW (lossless JPEG of YCbCr)"),
+    ("OM System/OM-1", "OM_Systems_OM1_RAW_Image_20mpx_P1010025.ORF", "ORF, 20 MP"),
+    ("OM System/OM-1", "OM_Systems_OM1_RAW_image_HiRes_50mpx_P1010026.ORF", "ORF high res, 50 MP"),
+    ("Panasonic/DMC-GH4", "P1010607.RW2", "RW2 before C6, 16 MP"),
+    ("Samsung/NX300", "nx300.SRW", "SRW (32770), 20 MP"),
+    ("Samsung/NX100", "RAW_SAMSUNG_NX100.SRW", "SRW (32772), 15 MP"),
+    ("Samsung/NX1", "2016-07-23-142101_sam_9364.srw", "SRW (32773), 28 MP"),
+    ("Phase One/IQ180", "230214_9561.IIQ", "IIQ, 80 MP"),
+    ("Phase One/IQ180", "230214_9564.IIQ", "IIQ, 80 MP, smaller"),
+    ("Phase One/P45+", "CF125839.IIQ", "IIQ, 39 MP"),
+    ("Hasselblad/X1D", "B9999910.3FR", "3FR, 50 MP"),
+    ("Kodak/DCS Pro 14N", "D4C50031.DCR", "DCR, 14 MP"),
+    ("Kodak/DCS760C", "86L57188.DCR", "DCR, 6 MP"),
+    ("Kodak/EasyShare Z981", "100_1548.KDC", "KDC, 14 MP"),
+    ("Canon/EOS 10D", "CRW_7673.CRW", "CRW, 6 MP"),
+    ("Sony/DSLR-A100", "_DSC0258.ARW", "ARW version 1, 10 MP"),
+    ("Fujifilm/X-T3", "AFXT2721.RAF", "RAF, 26 MP"),
 ]
 
 
