@@ -7,6 +7,7 @@
 // written (settings.h, kConfigChanged), and each takes those at once. The keys' list and their defaults come from
 // Deneb.exe itself (--list-keys), so they are always that version's.
 //   deneb_config.exe [--keys | --page performance|view|mouse|input|colour|raw|files|keys]
+#include "controller.h"
 #include "keymap.h"
 #include "settings.h"
 #include "util.h"
@@ -385,28 +386,33 @@ const Item kItems[kIdCount] = {
      L"The axis that pans the view sideways.",
      L"Positive pans the view to the right: the image's right part comes in. With B, X, H or J open it moves "
      L"the panel's handle across instead. How far the axis is pushed is how fast it goes. Reversed turns it "
-     L"the other way; None leaves the action off.",
+     L"the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-pan-x", k3dOn},
     {k3dPanY, kInput, Kind::Dropdown, 0xE74B, L"3D mouse", L"Pan up / down",
      L"The axis that pans the view up and down.",
      L"Positive pans the view down: the image's lower part comes in. With B, X, H or J open it moves the "
      L"panel's handle up or down instead. How far the axis is pushed is how fast it goes. Reversed turns it "
-     L"the other way; None leaves the action off.",
+     L"the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-pan-y", k3dOn},
     {k3dZoom, kInput, Kind::Dropdown, 0xE71E, L"3D mouse", L"Zoom",
      L"The axis that zooms in and out, at the window's centre.",
      L"Positive zooms in. Zoom works with the colour panels open too. How far the axis is pushed is how fast "
-     L"it goes. Reversed turns it the other way; None leaves the action off.",
+     L"it goes. Reversed turns it the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-zoom", k3dOn},
     {k3dHue, kInput, Kind::Dropdown, 0xE790, L"3D mouse", L"Hue (U panel)",
      L"The axis that turns the hue round the U panel's circle.",
      L"Positive turns it clockwise. Only while the hue and saturation panel (U) is open. How far the axis is "
-     L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off.",
+     L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-hue", k3dOn},
     {k3dSat, kInput, Kind::Dropdown, 0xE706, L"3D mouse", L"Saturation (U panel)",
      L"The axis that makes colours more saturated or grayer.",
      L"Positive raises the saturation. Only while the hue and saturation panel (U) is open. How far the axis "
-     L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off.",
+     L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-saturation", k3dOn},
     {k3dSpeed, kInput, Kind::Slider, 0xEC4A, L"3D mouse", L"Speed",
      L"How fast every action goes at full deflection.",
@@ -418,7 +424,7 @@ const Item kItems[kIdCount] = {
      L"How far an axis may be off its centre and still be at rest.",
      L"A cap at rest never reads quite 0. Raise it if the view creeps with the cap let go; lower it for a "
      L"lighter touch. An axis far weaker than the strongest one is left out too, as pushing the cap always "
-     L"tilts it a little.",
+     L"tilts it a little. The axes under Use a 3D mouse show it shaded about their centres.",
      nullptr, L"3d-mouse-dead-zone", k3dOn},
 
     {kJoyOn, kInput, Kind::Toggle, 0xE7FC, L"Joystick / gamepad", L"Use a joystick or gamepad",
@@ -433,28 +439,33 @@ const Item kItems[kIdCount] = {
      L"The axis that pans the view sideways.",
      L"Positive pans the view to the right: the image's right part comes in. With B, X, H or J open it moves "
      L"the panel's handle across instead. How far the axis is pushed is how fast it goes. Reversed turns it "
-     L"the other way; None leaves the action off.",
+     L"the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-pan-x", kJoyOn},
     {kJoyPanY, kInput, Kind::Dropdown, 0xE74B, L"Joystick / gamepad", L"Pan up / down",
      L"The axis that pans the view up and down.",
      L"Positive pans the view down: the image's lower part comes in. With B, X, H or J open it moves the "
      L"panel's handle up or down instead. How far the axis is pushed is how fast it goes. Reversed turns it "
-     L"the other way; None leaves the action off.",
+     L"the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-pan-y", kJoyOn},
     {kJoyZoom, kInput, Kind::Dropdown, 0xE71E, L"Joystick / gamepad", L"Zoom",
      L"The axis that zooms in and out, at the window's centre.",
      L"Positive zooms in. Zoom works with the colour panels open too. How far the axis is pushed is how fast "
-     L"it goes. Reversed turns it the other way; None leaves the action off.",
+     L"it goes. Reversed turns it the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-zoom", kJoyOn},
     {kJoyHue, kInput, Kind::Dropdown, 0xE790, L"Joystick / gamepad", L"Hue (U panel)",
      L"The axis that turns the hue round the U panel's circle.",
      L"Positive turns it clockwise. Only while the hue and saturation panel (U) is open. How far the axis is "
-     L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off.",
+     L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-hue", kJoyOn},
     {kJoySat, kInput, Kind::Dropdown, 0xE706, L"Joystick / gamepad", L"Saturation (U panel)",
      L"The axis that makes colours more saturated or grayer.",
      L"Positive raises the saturation. Only while the hue and saturation panel (U) is open. How far the axis "
-     L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off.",
+     L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
+     L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-saturation", kJoyOn},
     {kJoySpeed, kInput, Kind::Slider, 0xEC4A, L"Joystick / gamepad", L"Speed",
      L"How fast every action goes at full deflection.",
@@ -465,7 +476,7 @@ const Item kItems[kIdCount] = {
     {kJoyDead, kInput, Kind::Slider, 0xE769, L"Joystick / gamepad", L"Dead zone",
      L"How far an axis may be off its centre and still be at rest.",
      L"A stick let go rests a little off its centre. Raise it if the view creeps with the sticks let go; lower "
-     L"it for a lighter touch.",
+     L"it for a lighter touch. The axes under Use a joystick or gamepad show it shaded about their centres.",
      nullptr, L"joystick-dead-zone", kJoyOn},
 
     {kColorMgmt, kColour, Kind::Toggle, 0xE790, L"Colour management", L"Colour management",
@@ -531,6 +542,25 @@ const Item kItems[kIdCount] = {
 // The game controller settings: which kind an item is of, which action (k3dPanX .. k3dSat, kJoyPanX ..).
 InputKind InputOf(Id id) { return id >= kJoyOn ? kInputJoystick : kInput3dMouse; }
 uint32_t ActOf(Id id) { return uint32_t(id - (id >= kJoyOn ? kJoyPanX : k3dPanX)); }
+bool IsAxisChoice(int id) { return id >= 0 && id < kIdCount && kItems[id].page == kInput && kItems[id].kind == Kind::Dropdown; }
+// The cards that show a kind's device live, its axes moving under the switch: the kind, or -1.
+int MeterOf(int id) { return id == k3dOn ? kInput3dMouse : id == kJoyOn ? kInputJoystick : -1; }
+
+// Each kind's device as it is now: the one that moved last, else the first plugged in. Read here whether Deneb uses
+// the kind or not (this window is in front, so no Deneb window takes the device meanwhile).
+struct Live {
+    HANDLE device = nullptr;
+    std::wstring name;
+    uint32_t axes = 0;  // the axes it has (bit i: InputAxis i + 1)
+    float axis[kInputAxes] = {};
+    int count = 0;      // of this kind plugged in
+    bool moved = false; // an axis past the dead zone since it was found
+};
+Controllers gControllers;
+Live gLive[kInputKinds];
+// A test's device (WM_APP + 15, as Deneb takes it): one for each kind, every axis of a 3D mouse.
+constexpr uintptr_t kTestDevice = 0xDE7E0;
+bool IsTestDevice(HANDLE h) { return uintptr_t(h) - kTestDevice < kInputKinds; }
 
 // A slider's range and step, and its value as shown.
 struct SliderRange {
@@ -1232,6 +1262,11 @@ CardBox LayoutCard(int id, float x, float y, float cw)
         }
         base = smid + 18 + 16;
     }
+    if (MeterOf(id) >= 0) {  // the device's line, its axes under it
+        c.subLabel = R(tx, base, x + cw - 20 - tx, 18);
+        c.sub = R(tx, base + 28, x + cw - 20 - tx, 46);
+        base = c.sub.bottom + 16;
+    }
     c.base = base;
     // Opened: what it is for, its default, where else it is.
     const float hw = cw - 58 - 34;
@@ -1745,6 +1780,53 @@ void PaintControl(const CardBox& c)
     if (Focused(zSub, id)) FocusRing(c.sub, 7);
 }
 
+// A kind's device and its axes, live: a bar each from its centre with the dead zone shaded about it, and under it the
+// actions the axis drives. Drawn whether the kind is on or off: what an axis does is seen before it is turned on.
+void PaintMeter(const CardBox& c, int kind)
+{
+    const Live& L = gLive[kind];
+    const InputDevice& dev = g.now.s.input[kind];
+    std::wstring line;
+    if (!L.device) {
+        line = kind == kInput3dMouse ? L"No 3D mouse found. Plug one in and its axes move here."
+                                     : L"No joystick or gamepad found. Plug one in and its axes move here.";
+    } else {
+        line = !L.name.empty() ? L.name : IsTestDevice(L.device) ? L"Test device" : kind == kInput3dMouse ? L"A 3D mouse" : L"A game controller";
+        if (L.count > 1) line += L" and " + std::to_wstring(L.count - 1) + L" more";
+        line += L.moved ? L"  ·  with an axis list open, push the device the way the action goes to mark its axis"
+                        : L"  ·  move it to see its axes";
+    }
+    Label(line, c.subLabel, 12.5f, 400, L.device ? col::text2 : col::text3, kMiddle | kDots);
+    static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Hue", L"Saturation"};
+    const float gap = 14, w = (Wd(c.sub) - gap * float(kInputAxes - 1)) / float(kInputAxes);
+    const float dead = float(dev.deadZone) / 100.f;
+    for (uint32_t i = 0; i < kInputAxes; ++i) {
+        const D2D1_RECT_F cell = R(c.sub.left + (w + gap) * float(i), c.sub.top, w, Ht(c.sub));
+        const bool has = L.device && ((L.axes >> i) & 1);
+        const float a = has ? 1.f : 0.35f, v = has ? std::clamp(L.axis[i], -1.f, 1.f) : 0.f;
+        const bool past = std::fabs(v) > dead;
+        Label(InputAxisName(InputAxis(i + 1)), R(cell.left, cell.top, w, 16), 12, 600, past ? col::text : col::text2, kCenter | kMiddle, a);
+        const D2D1_RECT_F bar = R(cell.left, cell.top + 20, w, 8);
+        const float mid = Cx(bar), half = Wd(bar) / 2;
+        FillRound(bar, 4, col::ctrlStroke, a);
+        if (dead > 0) FillR(R(mid - half * dead, bar.top, half * dead * 2, Ht(bar)), col::text3, a * 0.55f);
+        if (v != 0) {
+            const float x = mid + half * v;
+            FillRound(R(std::min(mid, x), bar.top, std::fabs(x - mid), Ht(bar)), 4, past ? col::accentFill : col::text3, a);
+        }
+        FillR(R(mid - 0.5f, bar.top - 2, 1, Ht(bar) + 4), col::text2, a);
+        std::wstring does;
+        for (int k = 0; k < kActCount; ++k)
+            if (uint32_t(dev.act[k].axis) == i + 1) {
+                if (!does.empty()) does += L", ";
+                does += kAct[k];
+                if (dev.act[k].invert) does += L" rev.";
+            }
+        Label(does.empty() ? L"–" : does, R(cell.left - gap / 2, cell.top + 32, w + gap, 16), 11.5f, does.empty() ? 400 : 600,
+              does.empty() ? col::text3 : dev.on ? col::accent : col::text2, kCenter | kMiddle | kDots, a);
+    }
+}
+
 void PaintCard(const CardBox& c)
 {
     const int id = c.id;
@@ -1760,6 +1842,7 @@ void PaintCard(const CardBox& c)
     Label(it.desc, c.desc, 12.5f, 400, col::text2, kWrap);
     if (!Empty(c.need)) Label(NeedText(id), c.need, 12, 400, col::warn, kWrap);
     PaintControl(c);
+    if (const int kind = MeterOf(id); kind >= 0) PaintMeter(c, kind);
     if (Hot(zChevron, id)) FillRound(c.chevron, 6, col::ctrlHover);
     Glyph(ui.open[id] ? 0xE70E : 0xE70D, Cx(c.chevron), Cy(c.chevron), 11, col::text2);
     if (Focused(zChevron, id)) FocusRing(c.chevron, 6);
@@ -2181,6 +2264,94 @@ void ChoosePopup(int i)
     const int id = ui.popId;
     ClosePopup();
     if (id >= 0 && i >= 0 && i < int(gOpts[id].size())) SetValue(id, gOpts[id][size_t(i)].value);
+}
+
+// ------------------------------------------------------------------------------------------------ the controllers, live
+void InvalidateCard(int id)
+{
+    const CardBox* c = KeysPage() ? nullptr : FindCard(id);
+    if (!c || c->card.bottom < ui.scroll || c->card.top > ui.scroll + ui.viewH) return;
+    const RECT r{LONG(std::floor(c->card.left * ui.s)) - 1, LONG(std::floor((c->card.top - ui.scroll) * ui.s)) - 1,
+                 LONG(std::ceil(c->card.right * ui.s)) + 1, LONG(std::ceil((c->card.bottom - ui.scroll) * ui.s)) + 1};
+    InvalidateRect(ui.view, &r, FALSE);
+}
+
+void InvalidateMeter(int kind) { InvalidateCard(kind == kInput3dMouse ? k3dOn : kJoyOn); }
+
+void ShowDevice(int kind, HANDLE device)
+{
+    Live& L = gLive[kind];
+    L.device = device;
+    L.name.clear();
+    L.axes = 0;
+    L.moved = false;
+    std::fill(std::begin(L.axis), std::end(L.axis), 0.f);
+    ControllerInfo info;
+    if (IsTestDevice(device)) L.axes = 0x3F;
+    else if (device && gControllers.Describe(device, info)) {
+        L.name = info.name;
+        L.axes = info.axes;
+    }
+}
+
+// Which controllers are plugged in: at the start, and when one comes or goes. A device shown that is still there stays.
+void FindControllers()
+{
+    int count[kInputKinds] = {};
+    HANDLE first[kInputKinds] = {};
+    bool still[kInputKinds] = {};
+    for (const HANDLE h : gControllers.Connected()) {
+        ControllerInfo info;
+        if (!gControllers.Describe(h, info)) continue;
+        if (!count[info.kind]++) first[info.kind] = h;
+        if (h == gLive[info.kind].device) still[info.kind] = true;
+    }
+    for (int k = 0; k < kInputKinds; ++k) {
+        gLive[k].count = count[k];
+        if (!still[k] && !IsTestDevice(gLive[k].device)) ShowDevice(k, first[k]);
+        InvalidateMeter(k);
+    }
+}
+
+// A report: its axes on the card, and with one of the kind's axis lists open, the axis pushed furthest marked in it
+// (pushed the negative way: the reversed one), for Enter to take.
+void OnController(const ControllerReport& r)
+{
+    Live& L = gLive[r.kind];
+    const float dead = float(g.now.s.input[r.kind].deadZone) / 100.f;
+    if (r.device != L.device) {  // another device of the kind: shown once it is moved (some send reports at rest too)
+        float most = 0;
+        for (uint32_t i = 0; i < kInputAxes; ++i)
+            if ((r.has >> i) & 1) most = std::max(most, std::fabs(r.axis[i]));
+        if (most <= std::max(dead, 0.25f)) return;
+        ShowDevice(r.kind, r.device);
+        if (IsTestDevice(r.device)) L.count = std::max(L.count, 1);
+    }
+    bool changed = false;
+    for (uint32_t i = 0; i < kInputAxes; ++i)
+        if ((r.has >> i) & 1) {
+            changed |= std::fabs(L.axis[i] - r.axis[i]) > 0.002f;
+            L.axis[i] = r.axis[i];
+            if (std::fabs(r.axis[i]) > dead && !L.moved) {
+                L.moved = true;
+                changed = true;
+            }
+        }
+    if (changed) InvalidateMeter(r.kind);
+    if (ui.popId < 0 || !IsAxisChoice(ui.popId) || InputOf(Id(ui.popId)) != r.kind) return;
+    int best = -1;
+    float bv = 0;
+    for (uint32_t i = 0; i < kInputAxes; ++i)
+        if (((L.axes >> i) & 1) && std::fabs(L.axis[i]) > std::fabs(bv)) {
+            best = int(i);
+            bv = L.axis[i];
+        }
+    if (best < 0 || std::fabs(bv) < 0.5f) return;
+    const int at = OptIndex(ui.popId, (best + 1) * 2 + (bv < 0 ? 1 : 0));
+    if (at >= 0 && at != ui.popHot) {
+        ui.popHot = at;
+        InvalidateRect(ui.pop, nullptr, FALSE);
+    }
 }
 
 void SelectPage(int p)
@@ -3054,8 +3225,36 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE) ClosePopup();
+        if (LOWORD(wp) == WA_INACTIVE) {
+            ClosePopup();
+            for (int k = 0; k < kInputKinds; ++k) {  // no reports come while another window is in front: none held
+                std::fill(std::begin(gLive[k].axis), std::end(gLive[k].axis), 0.f);
+                InvalidateMeter(k);
+            }
+        }
         break;
+    case WM_INPUT: {  // a game controller's report (the only raw input registered)
+        ControllerReport r;
+        if (gControllers.Parse(reinterpret_cast<HRAWINPUT>(lp), r)) OnController(r);
+        break;  // DefWindowProc frees the input
+    }
+    case WM_INPUT_DEVICE_CHANGE:
+        if (wp == GIDC_REMOVAL) gControllers.Forget(reinterpret_cast<HANDLE>(lp));
+        FindControllers();
+        return 0;
+    case WM_APP + 15: {  // a test's controller, as Deneb takes it: wParam X Y Z, lParam Rx Ry Rz (16 bits each, a 3D
+                         // mouse's counts), wParam's bit 48 a joystick
+        ControllerReport r;
+        r.kind = (uint64_t(wp) >> 48) & 1 ? kInputJoystick : kInput3dMouse;
+        r.device = reinterpret_cast<HANDLE>(kTestDevice + r.kind);
+        for (int i = 0; i < 3; ++i) {
+            r.axis[i] = std::clamp(int16_t(uint16_t(uint64_t(wp) >> (16 * i))) / Controllers::kFullScale, -1.0f, 1.0f);
+            r.axis[3 + i] = std::clamp(int16_t(uint16_t(uint64_t(lp) >> (16 * i))) / Controllers::kFullScale, -1.0f, 1.0f);
+        }
+        r.has = 0x3F;
+        OnController(r);
+        return 0;
+    }
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: return EditColours(wp, lp);
     case WM_COMMAND:
@@ -3248,6 +3447,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
     SetWindowPos(ui.main, nullptr, (mi.rcWork.left + mi.rcWork.right - ww) / 2, (mi.rcWork.top + mi.rcWork.bottom - wh) / 2, ww, wh,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     Relayout();
+    gControllers.Register(ui.main, true, true);  // both kinds, on or off in Deneb: their axes are shown either way
+    FindControllers();
     ui.focus = {zNav, ui.page};
     ShowWindow(ui.main, show);
     SetFocus(ui.main);

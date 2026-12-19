@@ -14,6 +14,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -26,6 +27,13 @@ struct ControllerReport {
     uint32_t has = 0;             // bit i: axis i was in the report (the others keep what the last report said)
 };
 
+// What a device is, for its line in the settings: its kind, the axes it has (bit i: axis i), the name it gives itself.
+struct ControllerInfo {
+    InputKind kind = kInput3dMouse;
+    uint32_t axes = 0;
+    std::wstring name;  // empty: it gives none
+};
+
 class Controllers {
 public:
     // Registers hwnd for the kinds turned on, and takes the others away (WM_INPUT_DEVICE_CHANGE comes too, so a
@@ -34,6 +42,10 @@ public:
     // A WM_INPUT's data: true when it is a report of a controller with axes (out filled with what it held).
     bool Parse(HRAWINPUT input, ControllerReport& out);
     void Forget(HANDLE device) { devices_.erase(device); }
+    // The controllers plugged in now, registered for or not.
+    std::vector<HANDLE> Connected();
+    // What a device is. False: no controller with axes.
+    bool Describe(HANDLE device, ControllerInfo& out);
     // A 3Dconnexion device's report by its fixed layout (the report ID first): report 1 the translation (13 bytes:
     // the rotation after it), 2 the rotation. For a device whose description gives no axes.
     static bool ParseFixed(const uint8_t* data, size_t size, ControllerReport& out);

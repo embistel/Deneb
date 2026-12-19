@@ -88,6 +88,45 @@ Controllers::Device& Controllers::Find(HANDLE device)
     return d;
 }
 
+std::vector<HANDLE> Controllers::Connected()
+{
+    std::vector<HANDLE> out;
+    UINT n = 0;
+    if (GetRawInputDeviceList(nullptr, &n, sizeof(RAWINPUTDEVICELIST)) != 0 || !n) return out;
+    std::vector<RAWINPUTDEVICELIST> list(n);
+    n = GetRawInputDeviceList(list.data(), &n, sizeof(RAWINPUTDEVICELIST));
+    if (n == UINT(-1)) return out;
+    for (UINT i = 0; i < n; ++i)
+        if (list[i].dwType == RIM_TYPEHID && Find(list[i].hDevice).ok) out.push_back(list[i].hDevice);
+    return out;
+}
+
+bool Controllers::Describe(HANDLE device, ControllerInfo& out)
+{
+    const Device& d = Find(device);
+    if (!d.ok) return false;
+    out.kind = d.kind;
+    out.axes = d.fixed ? 0x3Fu : 0u;
+    for (const Axis& a : d.axes) out.axes |= 1u << (a.usage - kUsageX);
+    out.name.clear();
+    UINT len = 0;
+    GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, nullptr, &len);
+    if (len) {
+        std::wstring path(len, L'\0');
+        if (GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, path.data(), &len) != UINT(-1)) {
+            // No access asked for: enough for its strings, and never refused for a device another program holds.
+            const HANDLE f = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f != INVALID_HANDLE_VALUE) {
+                wchar_t name[128] = {};
+                if (HidD_GetProductString(f, name, sizeof(name) - sizeof(wchar_t))) out.name = name;
+                CloseHandle(f);
+            }
+        }
+    }
+    while (!out.name.empty() && out.name.back() == L' ') out.name.pop_back();
+    return true;
+}
+
 bool Controllers::ParseFixed(const uint8_t* data, size_t size, ControllerReport& out)
 {
     if (size < 7) return false;
