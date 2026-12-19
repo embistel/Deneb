@@ -16,8 +16,9 @@ const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
+const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"auto-stretch", L"save-quality", L"save-as-xmp", L"vram-budget",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"slider-hover", L"point-tags", L"auto-stretch", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint", L"3d-mouse-dominant",
@@ -615,6 +616,40 @@ uint32_t BackgroundColor(Background b)
     }
 }
 
+const wchar_t* EdgeName(Edge e) { return kEdgeNames[std::min(uint32_t(e), 3u)]; }
+
+int Settings::PutEdge(int part, Edge e)
+{
+    if (part < 0 || part > 2) return -1;
+    const Edge was = PartEdge(part);
+    if (was == e) return -1;
+    int other = -1;
+    for (int p = 0; p < 3; ++p)
+        if (p != part && PartEdge(p) == e) other = p;
+    PartEdge(part) = e;
+    if (other >= 0) PartEdge(other) = was;
+    return other;
+}
+
+unsigned Settings::SpreadEdges()
+{
+    static const Edge kDefault[3] = {Edge::Right, Edge::Left, Edge::Bottom};  // as the members start
+    unsigned moved = 0;
+    for (int p = 1; p < 3; ++p) {
+        const auto taken = [&](Edge e) {
+            for (int q = 0; q < p; ++q)
+                if (PartEdge(q) == e) return true;
+            return false;
+        };
+        if (!taken(PartEdge(p))) continue;
+        Edge e = kDefault[p];
+        for (uint32_t i = 0; taken(e) && i < 4; ++i) e = Edge(i);  // at most two taken: one of the four is free
+        PartEdge(p) = e;
+        moved |= 1u << p;
+    }
+    return moved;
+}
+
 std::wstring AxisBindIni(const AxisBind& b)
 {
     if (b.axis == InputAxis::None) return L"none";
@@ -675,6 +710,10 @@ void Settings::Load()
         else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
+        else if (Is(key, L"tool-bar-edge")) { if (Lookup(kEdgeNames, value, i)) toolBarEdge = Edge(i); }
+        else if (Is(key, L"file-slider")) { if (Lookup(kEdgeNames, value, i)) fileSlider = Edge(i); }
+        else if (Is(key, L"frame-slider")) { if (Lookup(kEdgeNames, value, i)) frameSlider = Edge(i); }
+        else if (Is(key, L"slider-hover")) ParseBool(value, sliderHover);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"auto-stretch")) { if (Is(value, L"stf")) stretchStf = true; else if (Is(value, L"min-max")) stretchStf = false; }
         else if (Is(key, L"auto-levels")) oldAutoLevels = value;  // auto-stretch until 1.7.2: stretch | min-max
@@ -722,6 +761,10 @@ void Settings::Load()
         input[kInput3dMouse].act[kActSaturation] = DefaultInput(kInput3dMouse).act[kActSaturation];
         Save(L"3d-mouse-saturation");
     }
+    // The icon bar and the sliders an edge each: a file edited by hand may give two of them one edge.
+    if (const unsigned moved = SpreadEdges())
+        for (int p = 0; p < 3; ++p)
+            if (moved & (1u << p)) Save(p == 0 ? L"tool-bar-edge" : p == 1 ? L"file-slider" : L"frame-slider");
     // A setting missing from the file (no file yet, or one written by an older version) is added with its default,
     // so every option can be found and edited there.
     for (size_t k = 0; k < std::size(kKeys); ++k)
@@ -752,6 +795,10 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"color-management")) colorManagement = from.colorManagement;
     else if (Is(key, L"lens-correction")) lensCorrection = from.lensCorrection;
     else if (Is(key, L"tool-bar")) toolBar = from.toolBar;
+    else if (Is(key, L"tool-bar-edge")) toolBarEdge = from.toolBarEdge;
+    else if (Is(key, L"file-slider")) fileSlider = from.fileSlider;
+    else if (Is(key, L"frame-slider")) frameSlider = from.frameSlider;
+    else if (Is(key, L"slider-hover")) sliderHover = from.sliderHover;
     else if (Is(key, L"point-tags")) pointTags = from.pointTags;
     else if (Is(key, L"auto-stretch")) stretchStf = from.stretchStf;
     else if (Is(key, L"save-quality")) saveQuality = from.saveQuality;
@@ -803,6 +850,10 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"lens-correction")) v = lensCorrection ? L"on" : L"off";
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
+        else if (Is(k, L"tool-bar-edge")) v = EdgeName(toolBarEdge);
+        else if (Is(k, L"file-slider")) v = EdgeName(fileSlider);
+        else if (Is(k, L"frame-slider")) v = EdgeName(frameSlider);
+        else if (Is(k, L"slider-hover")) v = sliderHover ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
         else if (Is(k, L"auto-stretch")) v = stretchStf ? L"stf" : L"min-max";
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";

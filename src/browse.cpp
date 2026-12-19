@@ -260,6 +260,7 @@ void App::BrowseOpen()
     // (in the order it was last put in, kept in Deneb.ini: the folder's list already is)
     browse_.pos = browse_.view = index_;  // (it comes in where it is: no glide)
     browse_.vel = 0;
+    browse_.fling = false;
     browse_.frameAt = NowMs();
     browse_.bumpAt = browse_.sortAt = -1e9;
     browse_.tagLift = 0;
@@ -277,6 +278,9 @@ void App::BrowseClose(bool open)
     if (!browse_.on) return;
     BrowseCommit();
     browse_.on = false;
+    browse_.fling = false;
+    slider_.filesHeld = false;
+    if (slider_.kind == SliderKind::Files) EndSliderDrag();  // (only lets the mouse go: the list is down)
     browse_.held = browse_.autoConfirm = false;
     browse_.keyDown = 0;
     browse_.snapValid = false;
@@ -304,9 +308,10 @@ void App::BrowseStep(int dir, bool repeat, int rows, bool paced)
     if (!repeat) {
         browse_.pressedAt = NowMs();
     } else if (!paced) {
-        // Held: faster and faster, never more than a twentieth of the folder a step.
+        // Held: faster and faster (doubling every second and a half past 8, up to 64 a step: a folder of 100 000 files
+        // gone through in under a minute), never more than a twentieth of the folder a step.
         const double t = NowMs() - browse_.pressedAt;
-        const int speed = t < 700 ? 1 : t < 1600 ? 2 : t < 3000 ? 4 : 8;
+        const int speed = t < 700 ? 1 : t < 1600 ? 2 : t < 3000 ? 4 : t < 4500 ? 8 : t < 6000 ? 16 : t < 7500 ? 32 : 64;
         step *= std::min(speed, std::max(1, n / 20));
     }
     const int target = std::clamp(index_ + dir * step, 0, n - 1);
@@ -375,8 +380,10 @@ void App::OnBrowseTimer(UINT_PTR id)
         RequestAround();
         return;
     }
-    // (Not up after all: BrowseShown starts it again when it is.)
-    if (browse_.on && browse_.autoConfirm && !browse_.keyDown && BrowseImageUp()) BrowseClose(true);
+    // (Not up after all: BrowseShown starts it again when it is.) Not while the pointer holds the list: it goes when
+    // the pointer leaves it (OnSliderTimer).
+    const bool mouse = slider_.filesHeld || browse_.fling || (slider_.drag != SliderDrag::None && slider_.kind == SliderKind::Files);
+    if (browse_.on && browse_.autoConfirm && !browse_.keyDown && BrowseImageUp() && !mouse) BrowseClose(true);
 }
 
 void App::BrowseShown(const EntryPtr& e)
@@ -489,6 +496,7 @@ void App::SortFiles(int mode)
         return StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
     });
     for (size_t i = 0; i < keys.size(); ++i) files_[i] = std::move(keys[i].path);
+    ++filesGen_;
     if (!currentPath_.empty()) index_ = std::max(0, FindPath(files_, currentPath_));
     UpdateTitle();  // its place in the folder: [n/N]
 }
@@ -497,14 +505,14 @@ void App::SyncThumbs()
 {
     if (!thumbsStarted_) return;
     const uint32_t px = uint32_t(std::lround(128 * DpiScale()));  // the middle one's square
-    // The list up: every path compared; else what changes the folder's list (a file gone or come, a rename of the
-    // current one) is enough.
-    bool changed = px != thumbPx_ || files_.size() != thumbList_.size();
-    if (!changed && browse_.on) changed = files_ != thumbList_;
-    else if (!changed && index_ >= 0 && size_t(index_) < files_.size()) changed = files_[size_t(index_)] != thumbList_[size_t(index_)];
+    // Each change to the folder's list counts (filesGen_): no path compared a frame (a folder of 100 000 files took
+    // a millisecond of each one while the list was up). The cheap checks stay as a safety net.
+    bool changed = px != thumbPx_ || filesGen_ != thumbGen_ || files_.size() != thumbList_.size();
+    if (!changed && index_ >= 0 && size_t(index_) < files_.size()) changed = files_[size_t(index_)] != thumbList_[size_t(index_)];
     if (changed) {
         thumbList_ = files_;
         thumbPx_ = px;
+        thumbGen_ = filesGen_;
         thumbs_.SetList(files_, px);
     }
     if (browse_.on) {
@@ -666,23 +674,44 @@ void App::StepBrowse()
         if (moving) InvalidateOverlay();
         return;
     }
-    // To the current file on a critically damped spring, solved exactly for the frame: it sets off at once, keeps its
-    // speed through the next key's step (no lurch at each one, a held key runs smoothly) and settles with no long
-    // tail. From a long way off it covers only the last files of the way.
-    const double goal = std::clamp(index_, 0, int(files_.size()) - 1);
+    const int n = int(files_.size());
+    const double goal = std::clamp(index_, 0, n - 1);
     double& p = browse_.pos;
     double& v = browse_.vel;
-    p = std::clamp(p, -1.0, double(files_.size()));
-    if (std::fabs(goal - p) > 8) p = goal - std::copysign(8.0, goal - p);
-    constexpr double w = 0.042;  // a ms: 95 % of a step in 110 ms
-    const double d0 = p - goal, c = v + w * d0, e = std::exp(-w * dt);
-    p = goal + (d0 + c * dt) * e;
-    v = (v - w * c * dt) * e;
-    if (std::fabs(goal - p) < 0.002 && std::fabs(v) < 0.0004) {
-        p = goal;
-        v = 0;
-    } else {
+    if (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Files) {
+        // Held by the mouse (the strip, or the scroll bar's knob): where the pointer put it (SliderMove).
+    } else if (browse_.fling) {
+        // Let go moving: on at its speed, slowing down (a third of it gone each 130 ms), the file in the middle shown
+        // on the way as a held key shows it; at an end, or slow enough, it stops at the nearest file.
+        p += v * dt;
+        v *= std::exp(-dt / 330.0);
+        const bool end = p <= 0 || p >= n - 1;
+        p = std::clamp(p, 0.0, double(n - 1));
+        const int at = int(std::lround(p));
+        if (end || std::fabs(v) < 0.0025) {
+            browse_.fling = false;
+            v = 0;
+            SliderGo(SliderKind::Files, at, false);
+        } else if (at != index_) {
+            SliderGo(SliderKind::Files, at, true);
+        }
         moving = true;
+    } else {
+        // To the current file on a critically damped spring, solved exactly for the frame: it sets off at once, keeps
+        // its speed through the next key's step (no lurch at each one, a held key runs smoothly) and settles with no
+        // long tail. From a long way off it covers only the last files of the way.
+        p = std::clamp(p, -1.0, double(n));
+        if (std::fabs(goal - p) > 8) p = goal - std::copysign(8.0, goal - p);
+        constexpr double w = 0.042;  // a ms: 95 % of a step in 110 ms
+        const double d0 = p - goal, c = v + w * d0, e = std::exp(-w * dt);
+        p = goal + (d0 + c * dt) * e;
+        v = (v - w * c * dt) * e;
+        if (std::fabs(goal - p) < 0.002 && std::fabs(v) < 0.0004) {
+            p = goal;
+            v = 0;
+        } else {
+            moving = true;
+        }
     }
     // A bump at an end: out and back in 320 ms.
     double bump = 0;
@@ -700,18 +729,41 @@ void App::StepBrowse()
 App::BrowseLayout App::LayOutBrowse() const
 {
     BrowseLayout l;
-    const float s = DpiScale(), W = float(std::max(clientW_, 1)), H = float(std::max(clientH_, 1));
-    const float bottom = H - (showStatus_ && !sizing_ ? std::round(26.0f * s) : 0.0f);
+    const float s = DpiScale(), W = float(std::max(clientW_, 1));
+    const Edge edge = settings_.fileSlider;
+    const bool across = Across(edge);
     l.cell = std::round(64 * s);
     l.cellMid = std::round(128 * s);
     l.gap = std::round(18 * s);
-    l.gapMid = std::round(44 * s);
-    l.cx = std::round(28 * s + l.cellMid / 2);
-    l.half = bottom / 2;
-    l.cy = std::round(bottom / 2);
-    l.textLeft = l.cx + l.cellMid / 2 + std::round(18 * s);
-    l.textRight = std::max(l.textLeft, std::min(W - 8 * s, l.textLeft + std::clamp(W * 0.3f, 180 * s, 320 * s)));
-    l.box = D2D1::RectF(0, 0, l.textRight, bottom);
+    l.gapMid = std::round((across ? 24 : 44) * s);  // at the left or right the tag sits in it, over the middle one
+    // The thumbnails' axis 34 px in from the edge (the scroll bar between) and the middle one's half.
+    l.axis = SliderAxis(edge, std::round(34 * s + l.cellMid / 2));
+    const EdgeAxis& a = l.axis;
+    l.half = (a.hi - a.lo) / 2;
+    const D2D1_POINT_2F c = a.Point(a.mid, a.cross);
+    l.cx = c.x;
+    l.cy = c.y;
+    const float past = l.cellMid / 2 + std::round(18 * s);  // the middle one's far side, and a gap
+    float inner = 0;  // the room's inner end
+    if (!across) {  // a text column beside the thumbnails, on the window's side
+        const float width = std::clamp(W * 0.3f, 180 * s, 320 * s);
+        if (edge == Edge::Left) {
+            l.textLeft = l.cx + past;
+            l.textRight = std::max(l.textLeft, std::min(W - 8 * s, l.textLeft + width));
+            inner = l.textRight;
+        } else {
+            l.textRight = l.cx - past;
+            l.textLeft = std::min(l.textRight, std::max(8 * s, l.textRight - width));
+            inner = l.textLeft;
+        }
+    } else {  // the current file's text past the tag, a block centred on it (name, marks and three lines)
+        const float width = std::clamp(W * 0.5f, 240 * s, 560 * s);
+        l.textLeft = std::round(l.cx - width / 2);
+        l.textRight = l.textLeft + width;
+        l.textAt = a.cross + a.in * (l.cellMid / 2 + std::round(32 * s));
+        inner = l.textAt + a.in * std::round((23 + 18 * 4) * s);
+    }
+    l.box = a.Rect(a.lo, a.hi, a.edgeAt, inner);
     const int n = int(files_.size());
     if (n == 0) return l;
     l.pos = browse_.on || browse_.appear > 0 ? browse_.view : double(index_);
@@ -729,13 +781,16 @@ D2D1_RECT_F App::BrowseCell(const BrowseLayout& l, int i, float* focus, D2D1_REC
     const double off = a <= 1 ? a * nearest : nearest + (a - 1) * (l.cell + l.gap);
     const float f = 1 - Smooth(float(std::min(a, 1.0)));
     const float side = l.cell + (l.cellMid - l.cell) * f;
-    const float y = l.cy + float(d < 0 ? -off : off);
+    const EdgeAxis& ax = l.axis;
+    const float along = ax.mid + float(d < 0 ? -off : off);
     if (focus) *focus = f;
-    if (row) {
-        const float h = std::max(side / 2 + l.gap / 2, (l.cell + l.gap) / 2);
-        *row = D2D1::RectF(l.cx - l.cellMid / 2 - std::round(16 * DpiScale()), y - h, l.textRight, y + h);
+    if (row) {  // the square and its text (at the top or bottom: the square, the gaps either side)
+        const float h = std::max(side / 2 + l.gap / 2, (l.cell + l.gap) / 2), out = l.cellMid / 2 + std::round(16 * DpiScale());
+        const float inner = ax.Across() ? ax.cross + ax.in * (side / 2 + std::round(8 * DpiScale()))
+                                        : (ax.edge == Edge::Left ? l.textRight : l.textLeft);
+        *row = ax.Rect(along - h, along + h, ax.cross - ax.in * out, inner);
     }
-    return D2D1::RectF(l.cx - side / 2, y - side / 2, l.cx + side / 2, y + side / 2);
+    return ax.Rect(along - side / 2, along + side / 2, ax.cross - side / 2, ax.cross + side / 2);
 }
 
 bool App::InBrowseList(int x, int y) const { return BrowseRowAt(x, y) >= 0; }
@@ -744,11 +799,16 @@ int App::BrowseRowAt(int x, int y) const
 {
     if (!browse_.on || files_.empty()) return -1;
     const BrowseLayout l = LayOutBrowse();
-    if (y < l.box.top || y >= l.box.bottom) return -1;
-    for (int i = l.first; i <= l.last; ++i) {
+    if (x < l.box.left || x >= l.box.right || y < l.box.top || y >= l.box.bottom) return -1;
+    // The one nearest the middle first: at the top or bottom the middle one's square reaches over its neighbours'.
+    std::vector<std::pair<double, int>> order;
+    for (int i = l.first; i <= l.last; ++i) order.emplace_back(std::fabs(double(i) - l.pos), i);
+    std::sort(order.begin(), order.end());
+    for (const auto& [dist, i] : order) {
         D2D1_RECT_F r{};
         BrowseCell(l, i, nullptr, &r);
-        if (std::fabs((r.top + r.bottom) / 2 - l.cy) > l.half) continue;  // faded out at the view's edge
+        const float at = l.axis.Along((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        if (std::fabs(at - l.axis.mid) > l.half) continue;  // faded out at the view's edge
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
     }
     return -1;
@@ -775,37 +835,49 @@ void App::DrawBrowse()
     const int n = int(files_.size());
     const float s = DpiScale();
     const double now = NowMs();
-    // Coming in: from the left, fading in; a new order: the files come in again, a little.
+    // Coming in: from the edge, fading in; a new order: the files come in again, a little.
     const float appear = EaseOut(browse_.appear);
     const float sortIn = EaseOut(float((now - browse_.sortAt) / 180.0));
-    const float slide = -(1 - appear) * 32 * s - (1 - sortIn) * 18 * s;
+    const EdgeAxis& ax = l.axis;
+    const bool across = ax.Across();
+    const float slide = ax.in * (-(1 - appear) * 32 * s - (1 - sortIn) * 18 * s);  // toward the edge
+    const float slideX = across ? 0.0f : slide, slideY = across ? slide : 0.0f;
     Hud::BrowseView v;
+    v.edge = int(ax.edge);
+    v.tagBelow = ax.edge == Edge::Top;
     std::vector<std::pair<double, int>> order;  // farthest from the middle first: the current file over its neighbours
     for (int i = l.first; i <= l.last; ++i) order.emplace_back(std::fabs(double(i) - l.pos), i);
     std::sort(order.begin(), order.end(), std::greater<>());
     for (const auto& [dist, i] : order) {
         float focus = 0;
         D2D1_RECT_F cell = BrowseCell(l, i, &focus);
-        // Fading out towards the view's top and bottom.
-        const float edge = 1 - Smooth((std::fabs((cell.top + cell.bottom) / 2 - l.cy) / std::max(1.0f, l.half) - 0.62f) / 0.38f);
+        // Fading out towards the axis' ends.
+        const float along = ax.Along((cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2);
+        const float edge = 1 - Smooth((std::fabs(along - ax.mid) / std::max(1.0f, l.half) - 0.62f) / 0.38f);
         if (edge <= 0.01f) continue;
         if (i == browse_.hotRow && i != index_) {  // under the pointer: a little larger
             const float g = (cell.right - cell.left) * 0.05f;
             cell = D2D1::RectF(cell.left - g, cell.top - g, cell.right + g, cell.bottom + g);
         }
-        cell.left += slide;
-        cell.right += slide;
+        cell = D2D1::RectF(cell.left + slideX, cell.top + slideY, cell.right + slideX, cell.bottom + slideY);
         const std::wstring& path = files_[size_t(i)];
         Hud::BrowseItem it;
         it.cell = cell;
-        it.textLeft = l.textLeft + slide;
-        it.textRight = l.textRight + slide;
+        if (across) {  // the text past the tag, centred on the thumbnail (the current file's alone)
+            const float w = l.textRight - l.textLeft;
+            it.textLeft = std::round(along - w / 2);
+            it.textRight = it.textLeft + w;
+            it.textAt = l.textAt + slideY;
+        } else {
+            it.textLeft = l.textLeft + slideX;
+            it.textRight = l.textRight + slideX;
+        }
         it.alpha = appear * (0.3f + 0.7f * sortIn) * edge;
         it.focus = focus;
         it.origin = !_wcsicmp(path.c_str(), browse_.origin.c_str());
         it.thumb = thumbs_.Get(path);
         it.failed = !it.thumb && thumbs_.Failed(path);
-        it.name = FileNameOf(path);
+        it.name = across && focus < 0.02f ? std::wstring() : FileNameOf(path);
         // What is known of it: Deneb's copy of its XMP (with this session's changes) first, else what the cache read.
         ThumbFileInfo info;
         const bool haveInfo = thumbs_.Info(path, info);
@@ -820,6 +892,7 @@ void App::DrawBrowse()
         if (!label.empty()) it.marks += L"   ● " + label;  // the dot in the label's colour
         if (edited) it.marks += L"   colour edited";
         else if (kept) it.marks += L"   colour (XMP)";
+        if (across && focus < 0.02f) it.marks.clear();  // at the top or bottom the current file's text alone
         if (i == index_) {
             if (edited) it.lines.push_back(fa->set.Empty() ? L"Cleared, not kept yet" : ColourSummary(fa->set) + L"  (not kept yet)");
             else if (kept) it.lines.push_back(L"XMP: " + keptText);
@@ -839,19 +912,36 @@ void App::DrawBrowse()
     // The tag: the order and the place, just above the current file's picture (following its height).
     v.sort = kSortNames[std::clamp(browse_.sort, 0, 2)];
     v.place = std::to_wstring(std::clamp(index_, 0, n - 1) + 1) + L" / " + std::to_wstring(n);
-    float half = l.cellMid / 3;
+    // While the mouse holds or flings the strip it can stop between two files: the tag rides on the current one then
+    // (eased along, so letting go does not make it jump).
+    const bool mouse = browse_.fling || (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Files);
+    float size = l.cellMid, along = 0;
+    if (mouse && index_ >= 0 && index_ < n) {
+        const D2D1_RECT_F c = BrowseCell(l, index_, nullptr);
+        along = ax.Along((c.left + c.right) * 0.5f, (c.top + c.bottom) * 0.5f) - ax.mid;
+        size = c.right - c.left;
+    }
+    browse_.tagAlong += (along - browse_.tagAlong) * float(1 - std::exp(-browse_.frameDt / 35.0));
+    if (std::fabs(along - browse_.tagAlong) < 0.5f) browse_.tagAlong = along;
+    else InvalidateOverlay();
+    float half = size / 3;
     if (index_ >= 0 && index_ < n)
         if (const auto t = thumbs_.Get(files_[size_t(index_)]); t && t->width && t->height)
-            half = float(t->height) * std::min(l.cellMid / float(t->width), l.cellMid / float(t->height)) / 2;
+            half = float(t->height) * std::min(size / float(t->width), size / float(t->height)) / 2;
     half += 3 * s;  // its white box
     if (browse_.tagLift <= 0) browse_.tagLift = half;
     browse_.tagLift += (half - browse_.tagLift) * float(1 - std::exp(-browse_.frameDt / 35.0));
     if (std::fabs(half - browse_.tagLift) < 0.5f) browse_.tagLift = half;
     else InvalidateOverlay();
-    v.tag = D2D1::Point2F(std::round(l.cx + slide), std::round(l.cy - browse_.tagLift + 1 * s));  // close over its box
+    // Close over its box (under it at the top edge).
+    const D2D1_POINT_2F at = ax.Point(ax.mid + browse_.tagAlong, ax.cross);
+    v.tag = v.tagBelow ? D2D1::Point2F(std::round(at.x + slideX), std::round(at.y + slideY + browse_.tagLift - 1 * s))
+                       : D2D1::Point2F(std::round(at.x + slideX), std::round(at.y + slideY - browse_.tagLift + 1 * s));
     v.tagAlpha = appear;
     v.tagFlash = 1 - Smooth(float((now - browse_.sortAt) / 450.0));
     hud_.BrowseList(v);
+    // The round scroll bar between the thumbnails and the edge: a long folder at a glance, and fast by its knob.
+    DrawSliderBar(SliderKind::Files, ax, n, l.pos, 2 * l.half / double(l.cell + l.gap), appear);
 }
 
 // ---------------------------------------------------------------------------------------------- batch jobs

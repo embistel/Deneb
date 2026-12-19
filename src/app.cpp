@@ -133,6 +133,11 @@ constexpr UINT IDM_COPY_FILE = 0x1B30;        // File > Copy file (to the clipbo
 constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
 constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
 constexpr UINT IDM_AUTO_STRETCH = 0x1B60;     // View > Colour map > Auto stretch (A; it was [Instance] Levels)
+// Config > Layout > Icon bar, File slider, Frame slider: + 16 * Edge (Left .. Bottom); then Sliders at the pointer.
+constexpr UINT IDM_LAYOUT_EDGE[3] = {0x1D00, 0x1D40, 0x1D80};
+constexpr UINT IDM_SLIDER_HOVER = 0x1DC0;
+const wchar_t* const kLayoutParts[3] = {L"Icon bar", L"File slider", L"Frame slider"};
+const wchar_t* const kLayoutKeys[3] = {L"tool-bar-edge", L"file-slider", L"frame-slider"};
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -467,12 +472,16 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         // (both load large driver DLLs under the loader lock). It starts right after the first frame.
         currentPath_ = path;
         files_ = {path};
+        ++filesGen_;
         index_ = 0;
         loader_.Request({path});
     }
     // Preferences before the first frame (the GDI frame already uses them). Automated shots keep the defaults.
     if (shot_.out.empty()) settings_.Load();
     else if (shot_.noTags) settings_.pointTags = false;
+    if (!shot_.out.empty())  // --tool-bar-edge, --file-slider, --frame-slider, an edge each as Config > Layout keeps them
+        for (int p = 0; p < 3; ++p)
+            if (shot_.edges[p] >= 0) settings_.PutEdge(p, Edge(shot_.edges[p]));
     // Now, not later: the image requested above splits its decode by it as soon as it is read (max-1, the default, is
     // already in force).
     if (settings_.maxThreads != -1) SetMaxThreads(settings_.maxThreads);
@@ -1015,6 +1024,7 @@ void App::OpenPath(const std::wstring& path)
     StopAnimation();
     ResetPages();
     files_ = {p};
+    ++filesGen_;
     index_ = 0;
     navDir_ = 1;
     currentPath_ = p;
@@ -2201,30 +2211,38 @@ void App::SetColorMap(uint32_t m)
     Invalidate();
 }
 
-// View > Colour map > Display colour map: the colour map as a bar at the left edge, from the window's low end (bottom)
-// to its high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
+// View > Colour map > Display colour map: the colour map as a bar at the edge opposite the icon bar's (the left one
+// unless it moved: Config > Layout), from the window's low end (its bottom, or its left end along the top or bottom
+// edge) to its high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
 // (pixels at or above it are painted its colour), in its lower half the low one (at or below). Held, the mark then
 // follows the mouse one value a pixel, whatever the bar's scale, so a 16-bit mark is set to the unit. A right-click
 // clears a mark (on its arrow) or both. For the session, like the colour map; off clears the marks.
 namespace {
 int BarChannel(const ViewState& v) { return v.channelMode == 0 ? 0 : int(v.channelMode) - 1; }
 
+bool BarAcross(const D2D1_RECT_F& bar) { return bar.right - bar.left > bar.bottom - bar.top; }  // along the top or bottom
+
+// Where value is along the bar: its y (its x along the top or bottom edge).
 float BarY(const ViewState& v, const D2D1_RECT_F& bar, double value)
 {
     const int c = BarChannel(v);
     const double range = double(v.hi[c]) - v.lo[c];
     double f = range != 0 ? std::clamp((value - v.lo[c]) / range, 0.0, 1.0) : 0.0;
     if (c < 3) f = Mtf(v.mid[c], f);  // the bar is of what is shown: through the stretch
-    return float(bar.bottom - f * (bar.bottom - bar.top));
+    return BarAcross(bar) ? float(bar.left + f * (bar.right - bar.left)) : float(bar.bottom - f * (bar.bottom - bar.top));
 }
 
-double BarValue(const ViewState& v, const D2D1_RECT_F& bar, float y)
+double BarValue(const ViewState& v, const D2D1_RECT_F& bar, float at)
 {
     const int c = BarChannel(v);
-    double f = std::clamp(double(bar.bottom - y) / (bar.bottom - bar.top), 0.0, 1.0);
+    double f = BarAcross(bar) ? std::clamp(double(at - bar.left) / (bar.right - bar.left), 0.0, 1.0)
+                              : std::clamp(double(bar.bottom - at) / (bar.bottom - bar.top), 0.0, 1.0);
     if (c < 3) f = Mtf(1.0 - v.mid[c], f);  // the stretch's inverse
     return v.lo[c] + f * (double(v.hi[c]) - v.lo[c]);
 }
+
+// A point's place along the bar the way its values go up (a drag's measure): -y, or x along the top or bottom.
+int BarUp(const D2D1_RECT_F& bar, int x, int y) { return BarAcross(bar) ? x : -y; }
 } // namespace
 
 void App::SetColorBar(bool on)
@@ -2243,22 +2261,39 @@ void App::SetColorBar(bool on)
     Invalidate();
 }
 
-// The bar's place (client px): at the left edge, below the info panel if there is room, above the status panel,
-// at most 480 px high; its ends' values are written above and below it. False: not shown.
+// The bar's place (client px), at the edge opposite the icon bar's: at the left (right) edge below the info panel if
+// there is room, above the status panel, at most 480 px high, its ends' values above and below it; along the bottom
+// (top) edge at most 480 px wide, in the middle, its ends' values either side. Not while a slider is up (they take
+// the edges). False: not shown.
 bool App::ColorBarRect(D2D1_RECT_F& bar) const
 {
-    if (!colorBar_ || browse_.on || !GrayView() || clientW_ <= 0 || clientH_ <= 0) return false;  // (the list's place)
+    if (!colorBar_ || browse_.on || pageRow_.on || !GrayView() || clientW_ <= 0 || clientH_ <= 0) return false;
+    const Edge edge = Opposite(settings_.toolBarEdge);
     const float s = DpiScale(), label = std::round(22 * s), margin = std::round(10 * s), least = 64 * s;
-    const float bottom = std::round(float(clientH_) - margin - label - (showStatus_ ? hud_.StatusBarHeight() : 0.0f));
-    float top = margin + label;
-    if (infoBottom_ > 0 && bottom - (infoBottom_ + margin + label) >= least) top = std::round(infoBottom_ + margin + label);
-    if (bottom - top < least) return false;
-    const float h = std::min(bottom - top, std::round(480 * s));
-    bar.top = std::round(top + (bottom - top - h) / 2);
-    bar.bottom = bar.top + h;
-    bar.left = std::round(16 * s);
-    bar.right = bar.left + std::round(14 * s);
-    return true;
+    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f, thick = std::round(14 * s), off = std::round(16 * s);
+    if (!Across(edge)) {
+        const float bottom = std::round(float(clientH_) - margin - label - status);
+        float top = margin + label;
+        if (edge == Edge::Left && infoBottom_ > 0 && bottom - (infoBottom_ + margin + label) >= least)
+            top = std::round(infoBottom_ + margin + label);
+        if (bottom - top < least) return false;
+        const float h = std::min(bottom - top, std::round(480 * s));
+        bar.top = std::round(top + (bottom - top - h) / 2);
+        bar.bottom = bar.top + h;
+        bar.left = edge == Edge::Left ? off : float(clientW_) - off - thick;
+        bar.right = bar.left + thick;
+        return true;
+    }
+    const float room = std::round(96 * s), left = margin + room, right = float(clientW_) - margin - room;
+    if (right - left < least) return false;
+    const float w = std::min(right - left, std::round(480 * s));
+    bar.left = std::round((left + right - w) / 2);
+    bar.right = bar.left + w;
+    float top = off;
+    if (edge == Edge::Top && infoBottom_ > 0) top = std::round(infoBottom_ + margin);  // below the info panel
+    bar.top = edge == Edge::Top ? top : float(clientH_) - status - off - thick;
+    bar.bottom = bar.top + thick;
+    return bar.bottom <= float(clientH_) - status;
 }
 
 // The marks' arrows sit at their values; their labels move apart when they would cover each other, high above.
@@ -2266,11 +2301,12 @@ void App::ColorBarMarks(const D2D1_RECT_F& bar, float arrowY[2], float labelY[2]
 {
     arrowY[0] = labelY[0] = BarY(view_, bar, view_.clipLo);
     arrowY[1] = labelY[1] = BarY(view_, bar, view_.clipHi);
-    const float gap = 20 * DpiScale();
-    if (view_.clipLoOn && view_.clipHiOn && labelY[0] - labelY[1] < gap) {
+    // Up the bar (its values' way): -y, or +x along the top or bottom, where the labels sit side by side.
+    const float dir = BarAcross(bar) ? 1.0f : -1.0f, gap = (BarAcross(bar) ? 100 : 20) * DpiScale();
+    if (view_.clipLoOn && view_.clipHiOn && (labelY[1] - labelY[0]) * dir < gap) {
         const float mid = (arrowY[0] + arrowY[1]) / 2;
-        labelY[1] = mid - gap / 2;
-        labelY[0] = mid + gap / 2;
+        labelY[1] = mid + dir * gap / 2;
+        labelY[0] = mid - dir * gap / 2;
     }
 }
 
@@ -2281,8 +2317,22 @@ bool App::ColorBarEnd(const D2D1_RECT_F& bar, int end, D2D1_RECT_F& tab) const
     const float s = DpiScale(), h = std::round(17 * s);
     const int c = BarChannel(view_);
     const size_t chars = FormatSample(*image_, end ? view_.hi[c] : view_.lo[c]).size();
-    tab.left = bar.left - std::round(3 * s);
-    tab.right = std::round(bar.left + std::max(float(chars) * 7.2f * s + 5 * s, bar.right - bar.left + 3 * s));
+    if (BarAcross(bar)) {  // either side of it: the low end's left, the high end's right
+        const float width = std::round(float(chars) * 7.2f * s + 9 * s);
+        tab.top = std::round((bar.top + bar.bottom) / 2 - h / 2);
+        tab.bottom = tab.top + h;
+        tab.left = end ? bar.right + std::round(4 * s) : bar.left - std::round(4 * s) - width;
+        tab.right = tab.left + width;
+        return true;
+    }
+    const float width = std::max(float(chars) * 7.2f * s + 5 * s, bar.right - bar.left + 3 * s);
+    if (Opposite(settings_.toolBarEdge) == Edge::Right) {  // at the right edge: reaching left from it
+        tab.right = bar.right + std::round(3 * s);
+        tab.left = std::round(bar.right - width);
+    } else {
+        tab.left = bar.left - std::round(3 * s);
+        tab.right = std::round(bar.left + width);
+    }
     tab.top = end ? bar.top - std::round(3 * s) - h : bar.bottom + std::round(3 * s);
     tab.bottom = tab.top + h;
     return true;
@@ -2303,11 +2353,25 @@ int App::ColorBarHit(int x, int y) const
     float arrowY[2], labelY[2];
     ColorBarMarks(bar, arrowY, labelY);
     const bool on[2] = {view_.clipLoOn, view_.clipHiOn};
-    for (int i = 1; i >= 0; --i)
-        if (on[i] && fx >= bar.left - 4 * s && fx <= bar.right + 130 * s &&
-            (std::fabs(fy - labelY[i]) <= 10 * s || (fx <= bar.right + 12 * s && std::fabs(fy - arrowY[i]) <= 6 * s)))
-            return i;
-    if (fx >= bar.left - 6 * s && fx <= bar.right + 6 * s && fy >= bar.top && fy <= bar.bottom) return 2;
+    const Edge edge = Opposite(settings_.toolBarEdge);
+    for (int i = 1; i >= 0; --i) {
+        if (!on[i]) continue;
+        // A mark's arrow and its label sit on the window's side of the bar.
+        if (!BarAcross(bar)) {
+            const bool right = edge == Edge::Left;  // the side they sit on
+            const bool reach = right ? fx >= bar.left - 4 * s && fx <= bar.right + 130 * s : fx >= bar.left - 130 * s && fx <= bar.right + 4 * s;
+            const bool nearBar = right ? fx <= bar.right + 12 * s : fx >= bar.left - 12 * s;
+            if (reach && (std::fabs(fy - labelY[i]) <= 10 * s || (nearBar && std::fabs(fy - arrowY[i]) <= 6 * s))) return i;
+        } else {
+            const bool below = edge == Edge::Top;
+            const float d = below ? fy - bar.bottom : bar.top - fy;  // how far past the bar on that side
+            if ((std::fabs(fx - labelY[i]) <= 45 * s && d >= 8 * s && d <= 36 * s) || (std::fabs(fx - arrowY[i]) <= 6 * s && d >= -1 && d <= 12 * s))
+                return i;
+        }
+    }
+    if (BarAcross(bar) ? fy >= bar.top - 6 * s && fy <= bar.bottom + 6 * s && fx >= bar.left && fx <= bar.right
+                       : fx >= bar.left - 6 * s && fx <= bar.right + 6 * s && fy >= bar.top && fy <= bar.bottom)
+        return 2;
     return -1;
 }
 
@@ -2323,10 +2387,10 @@ bool App::ColorBarPress(int x, int y, bool right)
         const int c = BarChannel(view_);
         std::copy(view_.lo, view_.lo + 3, barEndLo_);
         std::copy(view_.hi, view_.hi + 3, barEndHi_);
-        barEndStep_ = (double(view_.hi[c]) - view_.lo[c]) / std::max(1.0f, bar.bottom - bar.top);
+        barEndStep_ = (double(view_.hi[c]) - view_.lo[c]) / std::max(1.0f, BarAcross(bar) ? bar.right - bar.left : bar.bottom - bar.top);
         barEndMoved_ = 0;
         barDrag_ = hit;
-        barDragY_ = y;
+        barDragY_ = BarUp(bar, x, y);
         SetCapture(hwnd_);
         Invalidate();
         return true;
@@ -2337,28 +2401,31 @@ bool App::ColorBarPress(int x, int y, bool right)
         return true;
     }
     int mark = hit;
+    D2D1_RECT_F bar{};
+    ColorBarRect(bar);
     if (hit == 2) {
-        D2D1_RECT_F bar;
-        ColorBarRect(bar);
-        mark = float(y) < (bar.top + bar.bottom) / 2 ? 1 : 0;
-        SetClipMark(mark, true, ClipMarkValue(BarValue(view_, bar, float(y))));
+        mark = BarAcross(bar) ? (float(x) > (bar.left + bar.right) / 2 ? 1 : 0) : (float(y) < (bar.top + bar.bottom) / 2 ? 1 : 0);
+        SetClipMark(mark, true, ClipMarkValue(BarValue(view_, bar, BarAcross(bar) ? float(x) : float(y))));
     }
     barDrag_ = mark;
-    barDragY_ = y;
+    barDragY_ = BarUp(bar, x, y);
     barDragValue_ = mark ? view_.clipHi : view_.clipLo;
     SetCapture(hwnd_);
     return true;
 }
 
 // The held mark follows the mouse: up a pixel, one more (a float image: a power of ten near a thousandth of the window).
-void App::ColorBarDrag(int y)
+void App::ColorBarDrag(int x, int y)
 {
     if (barDrag_ < 0 || !image_) return;
+    D2D1_RECT_F bar{};
+    if (!ColorBarRect(bar)) return;  // (gone under a slider)
+    y = -BarUp(bar, x, y);  // up the bar is a smaller y, as at the left edge
     if (barDrag_ >= 3) {
         // An end: up the bar, the way its values go (lo to hi, which an inverted image has the other way round), by
         // the window's width over the bar's height a pixel, as it was pressed; Shift: a tenth of that.
-        barEndMoved_ += double(barDragY_ - y) * barEndStep_ * (GetKeyState(VK_SHIFT) < 0 ? 0.1 : 1.0);
-        barDragY_ = y;
+        barEndMoved_ += double(-barDragY_ - y) * barEndStep_ * (GetKeyState(VK_SHIFT) < 0 ? 0.1 : 1.0);
+        barDragY_ = -y;
         const bool high = barDrag_ == 4, integer = image_->type != PixelType::F32;
         const double full = image_->NominalMax();
         const int c = BarChannel(view_);
@@ -2394,7 +2461,7 @@ void App::ColorBarDrag(int y)
         const double range = std::max(std::fabs(double(view_.hi[c]) - view_.lo[c]), 1e-12);
         step = std::pow(10.0, std::floor(std::log10(range / 1000)));
     }
-    SetClipMark(barDrag_, true, ClipMarkValue(barDragValue_ + double(barDragY_ - y) * step));
+    SetClipMark(barDrag_, true, ClipMarkValue(barDragValue_ + double(-barDragY_ - y) * step));
 }
 
 void App::ColorBarRelease()
@@ -2478,7 +2545,7 @@ void App::DrawColorBar()
             span.bottomTick = y0 < y1 ? in1 : in0;
         }
     }
-    hud_.ColorBar(bar, uint32_t(map), ends, span, marks);
+    hud_.ColorBar(bar, uint32_t(map), ends, span, marks, int(Opposite(settings_.toolBarEdge)));
 }
 
 // ---------------------------------------------------------------------------------------------- tools
@@ -3474,6 +3541,7 @@ void App::DropCurrent(const std::wstring& path, const std::wstring& toast)
     int at = FindPath(files_, path);
     if (at >= 0) files_.erase(files_.begin() + at);
     else at = std::max(index_, 0);
+    ++filesGen_;
     if (files_.empty()) {  // the folder list had not come yet, or that was the last image in the folder
         files_ = ListImages(DirectoryOf(path));
         at = 0;
@@ -3939,6 +4007,7 @@ void App::RenameCurrent()
     if (!_wcsicmp(savedOver_.c_str(), path.c_str())) savedOver_ = target;
     currentPath_ = target;
     if (const int at = FindPath(files_, path); at >= 0) files_[size_t(at)] = target;
+    ++filesGen_;
     deleteSeq_ = scanSeq_;  // a folder list read before now may still have the old name
     StartDirScan(target);   // and the new name may sort elsewhere in the folder
     if (player_.Active()) StartAnimation();  // its decoder goes on from the file under its new name
@@ -6096,15 +6165,17 @@ bool App::ToolBarShown() const
     return ToolsShown() && (shot_.out.empty() ? settings_.toolBar : !shot_.noToolBar);
 }
 
-// The bar: two parts at the right edge. At the top right the measure tools (and the tags), then a little apart the
-// turn buttons; at the lower right, over the status bar when it is shown, the adjust tools (never over the top part:
-// when the window is too short the icons get smaller, then the lower part goes down).
+// The bar: two parts along its edge (Config > Layout > Icon bar; the right one unless moved). At its start (the top,
+// or the left along the top or bottom edge) the measure tools (and the tags), then a little apart the turn buttons;
+// at its end (the lower right by default, over the status bar when it is shown) the adjust tools (never over the first
+// part: when the window is too small the icons get smaller, then the second part goes past the end).
 App::BarLayout App::ToolBarLayout() const
 {
     const float s = DpiScale();
     BarLayout b{std::round(36 * s), std::round(2 * s), std::round(4 * s), std::round(12 * s), std::round(10 * s)};
     const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
-    const float room = float(clientH_) - status - 2 * b.margin - 4 * b.pad - float(kBarCount - 2) * b.gap;
+    const float length = Across(settings_.toolBarEdge) ? float(clientW_) : float(clientH_) - status;
+    const float room = length - 2 * b.margin - 4 * b.pad - float(kBarCount - 2) * b.gap;
     const float want = float(kBarCount) * b.icon + 2 * b.section;
     if (room < want) {  // the icons and the gaps between the sections smaller together
         const float k = std::max(24.0f / 36.0f, room / want);
@@ -6118,31 +6189,61 @@ D2D1_RECT_F App::ToolBarRect() const
 {
     const BarLayout b = ToolBarLayout();
     const D2D1_RECT_F first = ToolIconRect(kToolCount), last = ToolIconRect(kToolCount - 1);
-    return D2D1::RectF(first.left - b.pad, first.top - b.pad, first.right + b.pad, last.bottom + b.pad);
+    return D2D1::RectF(std::min(first.left, last.left) - b.pad, std::min(first.top, last.top) - b.pad,
+                       std::max(first.right, last.right) + b.pad, std::max(first.bottom, last.bottom) + b.pad);
+}
+
+D2D1_RECT_F App::ClearOfBar(D2D1_RECT_F r, float gap) const
+{
+    if (!ToolBarShown()) return r;
+    const D2D1_RECT_F bar = ToolBarRect();
+    if (r.right <= bar.left || r.left >= bar.right || r.bottom <= bar.top || r.top >= bar.bottom) return r;
+    const bool wide = r.right - r.left >= r.bottom - r.top;
+    const auto shift = [&](float dx, float dy) { r = D2D1::RectF(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy); };
+    switch (settings_.toolBarEdge) {
+    case Edge::Right: if (wide) r.right = std::min(r.right, bar.left - gap); else shift(std::min(0.0f, bar.left - gap - r.right), 0); break;
+    case Edge::Left: if (wide) r.left = std::max(r.left, bar.right + gap); else shift(std::max(0.0f, bar.right + gap - r.left), 0); break;
+    case Edge::Bottom: if (!wide) r.bottom = std::min(r.bottom, bar.top - gap); else shift(0, std::min(0.0f, bar.top - gap - r.bottom)); break;
+    case Edge::Top: if (!wide) r.top = std::max(r.top, bar.bottom + gap); else shift(0, std::max(0.0f, bar.bottom + gap - r.top)); break;
+    }
+    return r;
 }
 
 D2D1_RECT_F App::ToolIconRect(int i) const
 {
     const BarLayout b = ToolBarLayout();
-    const float right = float(clientW_) - b.margin - b.pad, step = b.icon + b.gap;
-    const int upper = kBarCount - kToolCount;  // the top part's icons
-    float top = 0;
+    const Edge edge = settings_.toolBarEdge;
+    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f, step = b.icon + b.gap;
+    const float length = Across(edge) ? float(clientW_) : float(clientH_) - status;  // along the edge
+    const int upper = kBarCount - kToolCount;  // the first part's icons
+    float at = 0;  // the icon's start along the bar
     if (i >= kToolCount) {  // the measure tools, then the turn buttons
         const int slot = i >= kIconCount ? (kIconCount - kToolCount) + (i - kIconCount) : i - kToolCount;
-        top = b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
+        at = b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
     } else {  // the adjust tools
-        const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
-        const float upperBottom = b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
-        const float height = 2 * b.pad + float(kToolCount) * b.icon + float(kToolCount - 1) * b.gap;
-        const float lowerTop = std::max(upperBottom + b.section, std::floor(float(clientH_) - status - b.margin - height));
-        top = lowerTop + b.pad + float(i) * step;
+        const float upperEnd = b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
+        const float extent = 2 * b.pad + float(kToolCount) * b.icon + float(kToolCount - 1) * b.gap;
+        const float lowerStart = std::max(upperEnd + b.section, std::floor(length - b.margin - extent));
+        at = lowerStart + b.pad + float(i) * step;
     }
-    return D2D1::RectF(right - b.icon, top, right, top + b.icon);
+    const float off = b.margin + b.pad;  // the icons' outer side from the edge
+    switch (edge) {
+    case Edge::Left: return D2D1::RectF(off, at, off + b.icon, at + b.icon);
+    case Edge::Top: return D2D1::RectF(at, off, at + b.icon, off + b.icon);
+    case Edge::Bottom: {
+        const float bottom = float(clientH_) - status - off;
+        return D2D1::RectF(at, bottom - b.icon, at + b.icon, bottom);
+    }
+    default: {
+        const float right = float(clientW_) - off;
+        return D2D1::RectF(right - b.icon, at, right, at + b.icon);
+    }
+    }
 }
 
 int App::ToolIconAt(int x, int y) const
 {
-    if (!ToolBarShown()) return -1;
+    if (!ToolBarShown() || BarUnderSlider()) return -1;
     for (int i = 0; i < kBarCount; ++i) {
         const D2D1_RECT_F r = ToolIconRect(i);
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
@@ -6150,25 +6251,39 @@ int App::ToolIconAt(int x, int y) const
     return -1;
 }
 
-// The panel: left of the bar, beside its icon's part: an adjust tool's with its bottom level with the bar's, the
-// region statistics' and the tags' with its top level with the bar's top. A title row, then the control's square,
-// 40% of the window's shorter side (at most 360 px at 100%), smaller when the window has no room for it.
+// The panel: beside the bar on the window's side (left of it at the right edge), level with its icon's part: an
+// adjust tool's with its end level with the bar's end (its bottom at the right or left edge, its right end at the top
+// or bottom), the region statistics' and the tags' with its start level with the bar's start. A title row, then the
+// control's square, 40% of the window's shorter side (at most 360 px at 100%), smaller when the window has no room.
 D2D1_RECT_F App::ToolPanelRect() const
 {
     const float s = DpiScale(), m = std::round(10 * s), pad = std::round(10 * s), title = std::round(24 * s);
     const D2D1_RECT_F bar = ToolBarRect();
-    const float right = ToolBarShown() ? bar.left - std::round(6 * s) : bar.right;
-    const bool top = IsMeasure(tool_);
+    const bool shown = ToolBarShown(), top = IsMeasure(tool_);
+    const Edge edge = settings_.toolBarEdge;
+    const float w = float(clientW_), bottomEdge = float(clientH_) - (showStatus_ ? hud_.StatusBarHeight() : 0.0f);
     // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons, the levels'
     // Auto). Every adjust tool has the same square, the tone levels' strip too: its heights get the room.
-    const float foot = std::round(30 * s);
+    const float foot = std::round(30 * s), below = top ? pad : foot, gap = std::round(6 * s);
     float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
-    side = std::min(side, right - m - 2 * pad);
-    side = std::min(side, bar.bottom - m - title - (top ? pad : foot));
+    if (!Across(edge)) {
+        const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
+        side = std::min(side, (edge == Edge::Right ? inner - m : w - m - inner) - 2 * pad);
+        side = std::min(side, bar.bottom - m - title - below);
+        side = std::floor(std::max(side, 60.0f));
+        const float left = edge == Edge::Right ? inner - side - 2 * pad : inner;
+        if (top) return D2D1::RectF(left, bar.top, left + side + 2 * pad, bar.top + title + side + pad);
+        const float bottom = std::max(bar.bottom, m + title + side + foot);
+        return D2D1::RectF(left, bottom - title - side - foot, left + side + 2 * pad, bottom);
+    }
+    // Along the top or bottom: above (below) the bar, the measure tools' at its left end, the adjust tools' at its right.
+    const float inner = edge == Edge::Bottom ? (shown ? bar.top - gap : bar.bottom) : (shown ? bar.bottom + gap : bar.top);
+    side = std::min(side, (edge == Edge::Bottom ? inner - m : bottomEdge - m - inner) - title - below);
+    side = std::min(side, (top ? w - m - bar.left : bar.right - m) - 2 * pad);
     side = std::floor(std::max(side, 60.0f));
-    if (top) return D2D1::RectF(right - side - 2 * pad, bar.top, right, bar.top + title + side + pad);
-    const float bottom = std::max(bar.bottom, m + title + side + foot);
-    return D2D1::RectF(right - side - 2 * pad, bottom - title - side - foot, right, bottom);
+    const float width = side + 2 * pad, height = title + side + below;
+    const float left = top ? bar.left : std::max(m, bar.right - width);
+    return edge == Edge::Bottom ? D2D1::RectF(left, inner - height, left + width, inner) : D2D1::RectF(left, inner, left + width, inner + height);
 }
 
 // The foot's tabs hang from the square's bottom border (no gap), the reset tab at the left end, the R G B tabs,
@@ -7676,9 +7791,10 @@ void App::DrawLevels(const RECT& sq, const Hud::PanelFootView& foot, float title
 
 void App::DrawToolBar()
 {
-    if (!ToolBarShown()) return;
+    if (!ToolBarShown() || BarUnderSlider()) return;
     Hud::ToolBarView v;
     v.bar = ToolBarRect();
+    v.edge = int(settings_.toolBarEdge);
     for (int i = 0; i < kBarCount; ++i) {
         v.icons[i] = ToolIconRect(i);
         v.dim[i] = i < kIconCount ? !ToolUsable(Tool(i + 1), false) : !image_;
@@ -7892,15 +8008,15 @@ D2D1_RECT_F App::ProfileBand(bool vertical) const
     if (!vertical) {  // at the bottom (short of the bar), or at the top when the line is in the lower half
         const float thick = std::clamp(std::round(h * 0.24f), std::round(80 * s), std::round(220 * s));
         const bool top = line.set && at > (h - status) * 0.5;
-        D2D1_RECT_F r = top ? D2D1::RectF(m, m, w - m, m + thick) : D2D1::RectF(m, h - status - m - thick, w - m, h - status - m);
-        if (barShown && r.bottom > bar.top && r.top < bar.bottom) r.right = std::min(r.right, bar.left - gap);
-        return r;
+        const D2D1_RECT_F r = top ? D2D1::RectF(m, m, w - m, m + thick) : D2D1::RectF(m, h - status - m - thick, w - m, h - status - m);
+        return barShown ? ClearOfBar(r, gap) : r;
     }
-    // At the right (left of the bar), or at the left when the line is in the right half.
+    // At the right (left of the bar there), or at the left when the line is in the right half.
     const float thick = std::clamp(std::round(w * 0.22f), std::round(80 * s), std::round(240 * s));
     const bool left = line.set && at > w * 0.5;
-    const float right = barShown ? std::min(w - m, bar.left - gap) : w - m;
-    return left ? D2D1::RectF(m, m, m + thick, h - status - m) : D2D1::RectF(right - thick, m, right, h - status - m);
+    const D2D1_RECT_F r = left ? D2D1::RectF(m, m, m + thick, h - status - m) : D2D1::RectF(w - m - thick, m, w - m, h - status - m);
+    (void)bar;
+    return barShown ? ClearOfBar(r, gap) : r;
 }
 
 bool App::MeasurePress(int x, int y)
@@ -8151,10 +8267,7 @@ D2D1_RECT_F App::SpectrumRect(bool vertical, const D2D1_RECT_F& b, D2D1_SIZE_F t
         const float thick = b.bottom - b.top, left = std::max(std::round((b.left + b.right) * 0.5f), b.left + title.width + 4 * s + gap);
         const bool atBottom = (b.top + b.bottom) * 0.5f > h * 0.5f;
         r = atBottom ? D2D1::RectF(left, b.top - gap - thick, b.right, b.top - gap) : D2D1::RectF(left, b.bottom + gap, b.right, b.bottom + gap + thick);
-        if (ToolBarShown()) {
-            const D2D1_RECT_F bar = ToolBarRect();
-            if (r.bottom > bar.top && r.top < bar.bottom) r.right = std::min(r.right, bar.left - std::round(8 * s));
-        }
+        if (ToolBarShown()) r = ClearOfBar(r, std::round(8 * s));
         length = r.right - r.left;
     } else {  // left of the graph at the right (right of it at the left), under the title and statistics
         const float thick = b.right - b.left, top = std::max(std::round((b.top + b.bottom) * 0.5f), b.top + title.height + 2 * s + gap);
@@ -9274,7 +9387,18 @@ void App::Render()
     StepPageRow();
     SyncPageThumbs();
     if (hud_.Begin()) {
-        hud_.SetLeftInset(browse_.on ? LayOutBrowse().box.right : 0.0f);  // the info panel right of the browse list
+        // The info panel (and a toast) clear of what is at the left or top edge: the browse list, the frame slider, the
+        // icon bar.
+        float insetLeft = browse_.on && settings_.fileSlider == Edge::Left ? LayOutBrowse().box.right : 0.0f, insetTop = 0;
+        if (pageRow_.on && settings_.frameSlider == Edge::Left) insetLeft = std::max(insetLeft, LayOutPageRow().box.right);
+        if (browse_.on && settings_.fileSlider == Edge::Top) insetTop = LayOutBrowse().box.bottom;
+        if (pageRow_.on && settings_.frameSlider == Edge::Top) insetTop = std::max(insetTop, LayOutPageRow().box.bottom);
+        if (ToolBarShown() && !BarUnderSlider()) {
+            if (settings_.toolBarEdge == Edge::Left) insetLeft = std::max(insetLeft, ToolBarRect().right);
+            if (settings_.toolBarEdge == Edge::Top) insetTop = std::max(insetTop, ToolBarRect().bottom);
+        }
+        hud_.SetLeftInset(insetLeft);
+        hud_.SetTopInset(insetTop);
         // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
         if (tool_ != Tool::None && !IsMeasure(tool_) && ToolsShown() && adjustFile && image_) {
             const int current = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(adjustFile->set);
@@ -10229,6 +10353,37 @@ void App::SetToolBar(bool on)
     Invalidate();
 }
 
+void App::SetLayoutEdge(int which, Edge e)
+{
+    if (which < 0 || which > 2 || settings_.PartEdge(which) == e) return;
+    // An edge each: the part that had it takes the edge this one leaves.
+    const int other = settings_.PutEdge(which, e);
+    toolHot_ = barHot_ = -1;
+    browse_.hotRow = -1;
+    EndSliderDrag();
+    Remember(kLayoutKeys[which]);
+    if (other >= 0) Remember(kLayoutKeys[other]);
+    static const wchar_t* const kEdgeWords[4] = {L"left", L"right", L"top", L"bottom"};
+    std::wstring said = std::wstring(kLayoutParts[which]) + L" at the " + kEdgeWords[uint32_t(e)];
+    if (other >= 0) {
+        std::wstring part = kLayoutParts[other];
+        part[0] = wchar_t(std::towlower(part[0]));
+        said += L"  \u00B7  the " + part + L" moved to the " + kEdgeWords[uint32_t(settings_.PartEdge(other))];
+    }
+    if (which == 0 || other == 0)  // the icon bar moved: the colour map's bar too
+        said += L"  \u00B7  the colour map's bar at the " + std::wstring(kEdgeWords[uint32_t(Opposite(settings_.toolBarEdge))]);
+    Toast(said, 2200);
+    Invalidate();
+}
+
+void App::SetSliderHover(bool on)
+{
+    settings_.sliderHover = on;
+    Remember(L"slider-hover");
+    Toast(on ? L"Sliders at the pointer: rest it at a slider's edge" : L"Sliders at the pointer off: their keys bring them", 1800);
+    Invalidate();
+}
+
 void App::SetPointTags(bool on)
 {
     settings_.pointTags = on;
@@ -10709,6 +10864,11 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     // now, their keys with them.
     cmds.push_back({IDM_CHOOSE_EDITOR, L"Config", L"C&hoose external editor ...", L"", L"File", L"Choose external editor ..."});
     cmds.push_back({IDM_TOOL_BAR, L"Config", L"&View adjust tools", L"", L"Adjust", L"View adjust tools"});
+    static const wchar_t* const kEdgeItems[4] = {L"&Left", L"&Right", L"&Top", L"&Bottom"};
+    for (uint32_t p = 0; p < 3; ++p)
+        for (uint32_t e = 0; e < 4; ++e)
+            cmds.push_back({IDM_LAYOUT_EDGE[p] + 16 * e, L"Config/Layout/" + std::wstring(kLayoutParts[p]), kEdgeItems[e], L""});
+    cmds.push_back({IDM_SLIDER_HOVER, L"Config/Layout", L"Sliders at the &pointer (rest it at their edge)", L""});
     static const wchar_t* const kBayerItems_[kBayerItems] = {L"&From the file", L"RGGB", L"GRBG", L"GBRG", L"BGGR"};
     for (uint32_t i = 0; i < kBayerItems; ++i)
         cmds.push_back({IDM_BAYER + 16 * i, L"Config/Bayer pattern", kBayerItems_[i], L"", L"View/Bayer pattern", i ? kBayerItems_[i] : L"From the file"});
@@ -10825,6 +10985,16 @@ void App::BuildWindowMenu()
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     item(configMenu_, IDM_CHOOSE_EDITOR);
     item(configMenu_, IDM_TOOL_BAR);
+    layoutMenu_ = CreatePopupMenu();
+    static const wchar_t* const kLayoutMenuNames[3] = {L"&Icon bar", L"&File slider", L"F&rame slider"};
+    for (int p = 0; p < 3; ++p) {
+        edgeMenus_[p] = CreatePopupMenu();
+        for (uint32_t e = 0; e < 4; ++e) item(edgeMenus_[p], IDM_LAYOUT_EDGE[p] + 16 * e);
+        AppendMenuW(layoutMenu_, MF_POPUP, UINT_PTR(edgeMenus_[p]), kLayoutMenuNames[p]);
+    }
+    AppendMenuW(layoutMenu_, MF_SEPARATOR, 0, nullptr);
+    item(layoutMenu_, IDM_SLIDER_HOVER);
+    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(layoutMenu_), L"&Layout");
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
     AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(ramMenu_), L"Memory b&udget");
@@ -11007,6 +11177,12 @@ void App::SyncWindowMenu()
         EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
     }
     CheckMenuItem(configMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
+    {
+        const Edge edges[3] = {settings_.toolBarEdge, settings_.fileSlider, settings_.frameSlider};
+        for (int p = 0; p < 3; ++p)
+            CheckMenuRadioItem(edgeMenus_[p], IDM_LAYOUT_EDGE[p], IDM_LAYOUT_EDGE[p] + 16 * 3, IDM_LAYOUT_EDGE[p] + 16 * uint32_t(edges[p]), MF_BYCOMMAND);
+        CheckMenuItem(layoutMenu_, IDM_SLIDER_HOVER, MF_BYCOMMAND | (settings_.sliderHover ? MF_CHECKED : MF_UNCHECKED));
+    }
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(colorMapMenu_, IDM_AUTO_STRETCH, MF_BYCOMMAND | (StretchMode() != Stretching::Full ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(colorMapMenu_, IDM_STRETCH_STF, IDM_STRETCH_MINMAX, settings_.stretchStf ? IDM_STRETCH_STF : IDM_STRETCH_MINMAX, MF_BYCOMMAND);
@@ -11119,6 +11295,8 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_BATCH_QUICK) StartBatch(BatchKind::QuickColor);
     else if (id == IDM_BATCH_CANCEL) CancelBatch();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
+    else if (id >= IDM_LAYOUT_EDGE[0] && id < IDM_LAYOUT_EDGE[2] + 16 * 4) SetLayoutEdge(int(id - IDM_LAYOUT_EDGE[0]) / 64, Edge((id - IDM_LAYOUT_EDGE[0]) / 16 % 4));
+    else if (id == IDM_SLIDER_HOVER) SetSliderHover(!settings_.sliderHover);
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
     else if (id == IDM_AUTO_STRETCH) ToggleAutoStretch();
     else if (id == IDM_LOCK_STRETCH) SetStretchLock(!lock_.on);
@@ -11539,6 +11717,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 idx = 0;
             }
             files_ = std::move(list);
+            ++filesGen_;
             index_ = idx;
             if (browse_.sort) SortFiles(browse_.sort);  // the order the list was put in
             // The folder's thumbnails, made in the background from now on (the browse list shows them).
@@ -11565,7 +11744,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         } else if (wp == kTimerBrowseLoad || wp == kTimerBrowseConfirm) {
             OnBrowseTimer(wp);
         } else if (wp == kTimerPageRow) {
-            PageRowHide();
+            // Not while the pointer holds it (it goes as the pointer leaves it) or the strip is moving.
+            if (slider_.framesHeld || pageRow_.fling || (slider_.drag != SliderDrag::None && slider_.kind == SliderKind::Frames)) KillTimer(hwnd_, kTimerPageRow);
+            else PageRowHide();
+        } else if (wp == kTimerEdgeHover || wp == kTimerEdgeLeave || wp == kTimerPageThumbs) {
+            OnSliderTimer(wp);
         } else if (wp == TIMER_SPACE) {
             SpaceStep();
         } else if (wp == TIMER_KEYZOOM) {
@@ -11633,6 +11816,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         EndKeyZoom();  // and a zoom key's
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
+        EndSliderDrag();
         break;
     case WM_MOUSEWHEEL: {
         if (toolDrag_ || measureDrag_) return 0;
@@ -11653,6 +11837,21 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
+        if (InSliderRoom(SliderKind::Frames, p.x, p.y, 0)) {  // over the frame slider: a notch a page or frame
+            if (wheelChord_) {
+                wheelChord_ = 0;
+                wheelAccum_ = 0;
+            }
+            wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
+            while (std::abs(wheelAccum_) >= WHEEL_DELTA) {
+                const int dir = wheelAccum_ > 0 ? 1 : -1;
+                wheelAccum_ -= dir * WHEEL_DELTA;
+                pageRow_.fling = false;
+                const int from = pageRow_.want >= 0 ? pageRow_.want : int(RowCurrent());
+                SliderGo(SliderKind::Frames, std::clamp(from - dir, 0, int(RowCount()) - 1), false);
+            }
+            return 0;
+        }
         OnWheel(GET_WHEEL_DELTA_WPARAM(wp), GET_KEYSTATE_WPARAM(wp), p);
         return 0;
     }
@@ -11662,14 +11861,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_ || measureDrag_) return 0;  // the other button during a drag
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (browse_.on && InBrowseList(x, y)) {  // a row: the highlight goes there
-            if (const int row = BrowseRowAt(x, y); row >= 0 && msg == WM_LBUTTONDOWN) BrowseGo(row, false);
-            return 0;
-        }
-        if (const int at = PageRowAt(x, y); at >= 0) {  // a page (frame) of the row: shown
-            if (msg == WM_LBUTTONDOWN) PageRowGo(at);
-            return 0;
-        }
+        // A slider: its scroll bar, or its strip (a click on a thumbnail shows it, a drag moves the strip).
+        if (msg == WM_LBUTTONDOWN && SliderPress(x, y, false)) return 0;
+        if (browse_.on && InBrowseList(x, y)) return 0;  // (the right button: nothing there)
+        if (PageRowAt(x, y) >= 0) return 0;
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // an icon: its panel opens, or closes when it is open
             if (icon >= kIconCount) ToolButton(icon - kIconCount, msg == WM_RBUTTONDOWN);  // a button: it turns the image
             else if (msg == WM_LBUTTONDOWN) SetTool(Tool(icon + 1));
@@ -11721,14 +11916,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;  // --mouse: the shot's pointer stays where it was put
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         mouse_ = POINT{x, y};
-        if (tagDrag_ >= 0) {
+        if (slider_.drag != SliderDrag::None) {
+            SliderMove(x, y);
+        } else if (tagDrag_ >= 0) {
             TagMove(x, y);
         } else if (toolDrag_) {
             ToolMove(x, y, (wp & MK_SHIFT) != 0);
         } else if (measureDrag_) {
             MeasureMove(x, y);
         } else if (barDrag_ >= 0) {
-            ColorBarDrag(y);
+            ColorBarDrag(x, y);
         } else if (panning_) {
             if (tagClick_ && (std::abs(x - dragStart_.x) > 3 || std::abs(y - dragStart_.y) > 3)) tagClick_ = false;  // a pan
             ++panLog_.moves;
@@ -11754,8 +11951,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 roiY1_ = std::max(roiAy_, iy) + 1;
             }
         }
-        if (browse_.on) browse_.hotRow = !panning_ && !selecting_ ? BrowseRowAt(x, y) : -1;
-        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0) {
+        if (browse_.on) browse_.hotRow = !panning_ && !selecting_ && slider_.drag == SliderDrag::None ? BrowseRowAt(x, y) : -1;
+        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 && slider_.drag == SliderDrag::None) {
+            SliderHover(x, y);  // an edge's slider brought up, a slider the pointer holds kept
             toolHot_ = ToolIconAt(x, y);
             tagHot_ = toolHot_ < 0 ? TagAt(x, y) : -1;
             barHot_ = toolHot_ < 0 && tagHot_ < 0 ? ColorBarHit(x, y) : -1;
@@ -11767,7 +11965,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
         // delivered anyway, and at a gaming mouse's poll rate this call per move is the handler's expensive part.
-        if (!panning_ && !selecting_) {
+        if (!panning_ && !selecting_ && slider_.drag == SliderDrag::None) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
             TrackMouseEvent(&tme);
         }
@@ -11780,6 +11978,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         toolHot_ = -1;
         panelHot_ = -1;
         browse_.hotRow = -1;
+        SliderLeft();
         if (tagDrag_ < 0) tagHot_ = -1;
         barHot_ = -1;
         if (!toolDrag_) curveHot_ = -1;
@@ -11794,6 +11993,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             ReleaseCapture();
             const POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p, false);
+            return 0;
+        }
+        if (slider_.drag != SliderDrag::None) {
+            if (msg == WM_LBUTTONUP) SliderRelease(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             return 0;
         }
         if (tagDrag_ >= 0) {
@@ -11823,6 +12026,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_CAPTURECHANGED:
+        EndSliderDrag();
         if (tagDrag_ >= 0) TagRelease(false);
         panning_ = selecting_ = false;
         keyPan_ = 0;
@@ -11841,13 +12045,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDBLCLK: {
         if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (browse_.on && InBrowseList(x, y)) {  // two quick clicks on a row: that image opened (as Enter)
-            if (const int row = BrowseRowAt(x, y); row >= 0) {
-                BrowseGo(row, false);
-                BrowseClose(true);
-            }
-            return 0;
-        }
+        if (SliderPress(x, y, true)) return 0;  // two quick clicks on a file: opened (as Enter); on the bar: a press
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // a quick second click on an icon: the first one did it,
             if (icon >= kIconCount) ToolButton(icon - kIconCount, false);  // but a button's turns once more
             return 0;
@@ -11882,9 +12080,23 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             POINT p{};
             GetCursorPos(&p);
             ScreenToClient(hwnd_, &p);
-            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0;
+            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 &&
+                              slider_.drag == SliderDrag::None;
+            if (slider_.drag == SliderDrag::Strip) {  // the strip held: it goes along its edge
+                const Edge e = slider_.kind == SliderKind::Files ? settings_.fileSlider : settings_.frameSlider;
+                SetCursor(LoadCursorW(nullptr, Across(e) ? IDC_SIZEWE : IDC_SIZENS));
+                return TRUE;
+            }
+            if (slider_.drag != SliderDrag::None || (idle && slider_.hotBar != SliderKind::None)) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
             if (idle && browse_.on && InBrowseList(p.x, p.y)) {
                 SetCursor(LoadCursorW(nullptr, BrowseRowAt(p.x, p.y) >= 0 ? IDC_HAND : IDC_ARROW));
+                return TRUE;
+            }
+            if (idle && PageRowAt(p.x, p.y) >= 0) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }
             if (idle && (ToolIconAt(p.x, p.y) >= 0 || StarAt(p.x, p.y) > 0 || InfoLinkAt(p.x, p.y) >= 0 ||

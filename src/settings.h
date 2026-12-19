@@ -12,6 +12,13 @@ namespace deneb {
 
 enum class Background : uint32_t { Dark, Black, Gray, White };
 
+// The window's edges, where the file slider (the browse list), the frame slider (the row of pages or frames) and the
+// icon bar go (Config > Layout). The colour map's bar takes the edge opposite the icon bar's.
+enum class Edge : uint32_t { Left, Right, Top, Bottom };
+constexpr Edge Opposite(Edge e) { return Edge(uint32_t(e) ^ 1u); }
+constexpr bool Across(Edge e) { return e == Edge::Top || e == Edge::Bottom; }  // along it runs across the window
+const wchar_t* EdgeName(Edge e);  // "left" .. as Deneb.ini has it
+
 // Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
@@ -97,6 +104,13 @@ struct Settings {
     bool lensCorrection = true;           // camera RAWs: the lens distortion corrected as the camera does (View > Lens correction)
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Config > View adjust tools)
+    // Config > Layout: the edge of the window each of them goes to (tool-bar-edge, file-slider, frame-slider), an edge
+    // each (PutEdge, SpreadEdges). The colour map's bar goes to the edge opposite the icon bar's; it may share a
+    // slider's, and steps aside while that slider is up.
+    Edge toolBarEdge = Edge::Right;
+    Edge fileSlider = Edge::Left;
+    Edge frameSlider = Edge::Bottom;
+    bool sliderHover = true;              // the pointer held at a slider's edge brings it up (slider-hover)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)
     double levelsAutoClip = 0.1;          // the levels strip's Auto (H): percent of the samples beyond black and beyond
@@ -126,6 +140,14 @@ struct Settings {
     InputDevice input[kInputKinds] = {DefaultInput(kInput3dMouse), DefaultInput(kInputJoystick)};
 
     void Load();                         // a missing file or key keeps the default
+    // The parts of Config > Layout: 0 the icon bar, 1 the file slider, 2 the frame slider.
+    Edge& PartEdge(int part) { return part == 0 ? toolBarEdge : part == 1 ? fileSlider : frameSlider; }
+    // `part` to edge e; the part that had it takes the edge `part` leaves, so each keeps an edge of its own. Returns
+    // that part, or -1.
+    int PutEdge(int part, Edge e);
+    // Parts that share an edge (a file edited by hand): the later one goes to its default edge, else the first free
+    // one. Returns a bit (1 << part) for each part moved.
+    unsigned SpreadEdges();
     void Save(const wchar_t* key) const;  // one key only: another Deneb window may have changed the others since
     // One key's value taken from another Settings: an open window takes what deneb_config wrote and keeps its own
     // state for the rest. False: no value here by that name (display-profile is read from the file when used).

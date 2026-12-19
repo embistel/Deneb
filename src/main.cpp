@@ -268,6 +268,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--panel-hover") { shot.panelHover = next(); continue; }
         if (a == L"--tool-hover") { shot.toolHover = next(); continue; }
         if (a == L"--tool-bar") { shot.noToolBar = next() == L"off"; continue; }
+        if (a == L"--tool-bar-edge" || a == L"--file-slider" || a == L"--frame-slider") {
+            const std::wstring e = next();
+            const int at = a == L"--tool-bar-edge" ? 0 : a == L"--file-slider" ? 1 : 2;
+            shot.edges[at] = e == L"left" ? 0 : e == L"right" ? 1 : e == L"top" ? 2 : e == L"bottom" ? 3 : -1;
+            continue;
+        }
         if (a == L"--point-tags") { shot.noTags = next() == L"off"; continue; }
         if (a == L"--profile") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d", &shot.profile[0], &shot.profile[1]); continue; }
         if (a == L"--mouse") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d", &shot.mouse[0], &shot.mouse[1]); continue; }
