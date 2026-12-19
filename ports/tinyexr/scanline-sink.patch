@@ -1,0 +1,147 @@
+diff --git a/tinyexr.h b/tinyexr.h
+--- a/tinyexr.h
++++ b/tinyexr.h
+@@ -94,6 +94,19 @@
+ // of its own.
+ extern void (*tinyexr_run_workers)(int n, void (*worker)(void *ctx), void *ctx);
+ 
++// Deneb: a scanline image's rows handed over block by block as they are decoded, in place of the image's channel
++// planes (exr_image->images is then NULL). begin(ctx, width, height) is called once, before any block, on the thread
++// that loads the image (0 fails the load as a failed allocation would); rows(ctx, images, first_row, num_rows) from
++// the workers, images[c] holding num_rows rows of width samples of channel c in its requested pixel type, for the
++// image's rows from first_row on (blocks that cover the same rows, in a damaged file, come one by one in the order of
++// the file's table). For the calling thread's loads until it is set again; NULL for the planes.
++typedef struct TEXRScanlineSink {
++  void *ctx;
++  int (*begin)(void *ctx, int width, int height);
++  void (*rows)(void *ctx, unsigned char **images, int first_row, int num_rows);
++} EXRScanlineSink;
++extern void tinyexr_set_scanline_sink(const EXRScanlineSink *sink);
++
+ #if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || \
+     defined(__i386) || defined(__i486__) || defined(__i486) ||  \
+     defined(i386) || defined(__ia64__) || defined(__x86_64__)
+@@ -839,12 +852,32 @@
+ 
+ void (*tinyexr_run_workers)(int, void (*)(void *), void *) = NULL;  // Deneb
+ 
++static thread_local const EXRScanlineSink *tinyexr_scanline_sink = NULL;  // Deneb
++void tinyexr_set_scanline_sink(const EXRScanlineSink *sink) { tinyexr_scanline_sink = sink; }
++
+ namespace tinyexr {
+ 
+ // Deneb: the buffers a ZIP block is inflated into, kept by a worker while it decodes an image's blocks or tiles (made
+ // and dropped for each block, a big block's were fresh pages from the system each time), and its decompressor.
+ struct Scratch {
+   std::vector<unsigned char> inflated, block;
++  // A PIZ block's Huffman-decoded samples and code frequencies.
++  std::vector<unsigned short> piz;
++  std::vector<long long> freq;
++  // With a scanline sink: a block's rows of each channel, as rows 0 on.
++  std::vector<std::vector<unsigned char> > planes;
++  std::vector<unsigned char *> rows;
++  unsigned char **Rows(const EXRHeader *header, size_t width, size_t lines) {
++    const size_t n = static_cast<size_t>(header->num_channels);
++    planes.resize(n);
++    rows.resize(n);
++    for (size_t c = 0; c < n; c++) {
++      const size_t bytes = header->requested_pixel_types[c] == TINYEXR_PIXELTYPE_HALF ? 2 : 4;
++      if (planes[c].size() < width * lines * bytes) planes[c].resize(width * lines * bytes);
++      rows[c] = &planes[c].at(0);
++    }
++    return &rows.at(0);
++  }
+ #if defined(TINYEXR_USE_LIBDEFLATE) && (TINYEXR_USE_LIBDEFLATE == 1)
+   libdeflate_decompressor *decompressor;
+   Scratch() : decompressor(NULL) {}
+@@ -3198,7 +3231,10 @@
+   //}
+   // else
+   {
+-    std::vector<long long> freq(HUF_ENCSIZE);
++    // Deneb: the worker's buffer when there is one, zeros as a new one.
++    std::vector<long long> ownFreq;
++    std::vector<long long> &freq = t_scratch ? t_scratch->freq : ownFreq;
++    freq.assign(HUF_ENCSIZE, 0);
+     std::vector<HufDec> hdec(HUF_DECSIZE);
+ 
+     hufClearDecTable(&hdec.at(0));
+@@ -3503,7 +3539,10 @@
+     return false;
+   }
+ 
+-  std::vector<unsigned short> tmpBuffer(tmpBufSizeInBytes / sizeof(unsigned short));
++  // Deneb: the worker's buffer when there is one, zeros as a new one.
++  std::vector<unsigned short> ownBuffer;
++  std::vector<unsigned short> &tmpBuffer = t_scratch ? t_scratch->piz : ownBuffer;
++  tmpBuffer.assign(tmpBufSizeInBytes / sizeof(unsigned short), 0);
+   hufUncompress(reinterpret_cast<const char *>(ptr), length, &tmpBuffer);
+ 
+   //
+@@ -4932,8 +4971,11 @@
+     }
+ 
+     // Allocate original data size.
+-    std::vector<unsigned char> outBuf(static_cast<size_t>(
+-        static_cast<size_t>(width * num_lines) * pixel_data_size));
++    // Deneb: the worker's buffer when there is one, zeros as a new one.
++    std::vector<unsigned char> ownBuf;
++    std::vector<unsigned char> &outBuf = t_scratch ? t_scratch->block : ownBuf;
++    outBuf.assign(static_cast<size_t>(
++        static_cast<size_t>(width * num_lines) * pixel_data_size), 0);
+     size_t tmpBufLen = outBuf.size();
+ 
+     bool ret = tinyexr::DecompressPiz(
+@@ -6849,9 +6891,15 @@
+     }
+ 
+     bool alloc_success = false;
++    const EXRScanlineSink *sink = tinyexr_scanline_sink;  // Deneb: the rows to it, no planes
++    if (sink) {
++      exr_image->images = NULL;
++      alloc_success = sink->begin(sink->ctx, int(data_width), int(data_height)) != 0;
++    } else {
+     exr_image->images = tinyexr::AllocateImage(
+         num_channels, exr_header->channels, exr_header->requested_pixel_types,
+         int(data_width), int(data_height), &alloc_success);
++    }
+ 
+     if (!alloc_success) {
+       if (err) {
+@@ -6972,11 +7020,15 @@
+                   invalid_data = true;
+                 } else {
+                   // Line order is increasing because we read in line offset table order.
++                  // Deneb: with a sink, the block's rows go to the worker's planes as rows 0 on, then to the sink
++                  // at the rows they would have had (the block's index for an uncompressed block, as below).
++                  unsigned char **images = exr_image->images;
++                  if (sink) images = scratch.scratch.Rows(exr_header, size_t(data_width), size_t(num_scanline_blocks));
+                   if (!tinyexr::DecodePixelData(
+-                          exr_image->images, exr_header->requested_pixel_types,
++                          images, exr_header->requested_pixel_types,
+                           data_ptr, static_cast<size_t>(data_len),
+                           exr_header->compression_type, /* line_order*/ 0,
+-                          int(data_width), int(data_height), int(data_width), y, line_no,
++                          int(data_width), int(data_height), int(data_width), sink ? 0 : y, sink ? 0 : line_no,
+                           num_lines, static_cast<size_t>(pixel_data_size),
+                           static_cast<size_t>(
+                               exr_header->num_custom_attributes),
+@@ -6984,6 +7036,9 @@
+                           static_cast<size_t>(exr_header->num_channels),
+                           exr_header->channels, channel_offset_list)) {
+                     invalid_data = true;
++                  } else if (sink) {
++                    sink->rows(sink->ctx, images,
++                               exr_header->compression_type == TINYEXR_COMPRESSIONTYPE_NONE ? y : line_no, num_lines);
+                   }
+                 }
+               }
+@@ -7005,7 +7060,7 @@
+     }
+ 
+     // free alloced image.
+-    for (size_t c = 0; c < static_cast<size_t>(num_channels); c++) {
++    for (size_t c = 0; exr_image->images && c < static_cast<size_t>(num_channels); c++) {  // Deneb: none with a sink
+       if (exr_image->images[c]) {
+         free(exr_image->images[c]);
+         exr_image->images[c] = NULL;

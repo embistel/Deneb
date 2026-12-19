@@ -1,0 +1,204 @@
+diff --git a/tinyexr.h b/tinyexr.h
+index 7a3948d..347643f 100644
+--- a/tinyexr.h
++++ b/tinyexr.h
+@@ -89,6 +89,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ extern "C" {
+ #endif
+ 
++// Deneb: when set, runs worker(ctx) on at most n threads at once and returns when they have all returned (the image's
++// scanline blocks or tiles, to decode or to encode, are taken in turn by them); unset, tinyexr starts n std::threads
++// of its own.
++extern void (*tinyexr_run_workers)(int n, void (*worker)(void *ctx), void *ctx);
++
+ #if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || \
+     defined(__i386) || defined(__i486__) || defined(__i486) ||  \
+     defined(i386) || defined(__ia64__) || defined(__x86_64__)
+@@ -130,7 +135,7 @@ extern "C" {
+ #endif
+ 
+ #ifndef TINYEXR_USE_THREAD
+-#define TINYEXR_USE_THREAD (0)  // No threaded loading.
++#define TINYEXR_USE_THREAD (1)  // Deneb: threaded loading (through tinyexr_run_workers when it is set)
+ #else
+ // When using threading a reduced custom upperbound can be specified by setting TINYEXR_MAX_THREADS
+ #ifndef TINYEXR_MAX_THREADS // if not defined define it as 0 meaning upper limit is taken from hardware_concurrency()
+@@ -827,8 +832,24 @@ extern "C" unsigned char *stbi_zlib_compress(unsigned char *data, int data_len,
+   } \
+   } while(0)
+ 
++void (*tinyexr_run_workers)(int, void (*)(void *), void *) = NULL;  // Deneb
++
+ namespace tinyexr {
+ 
++#if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
++// Deneb: f on n workers, through tinyexr_run_workers when it is set (else n std::threads).
++template <typename F>
++static void RunWorkers(int n, F &f) {
++  if (tinyexr_run_workers) {
++    tinyexr_run_workers(n, [](void *c) { (*static_cast<F *>(c))(); }, &f);
++    return;
++  }
++  std::vector<std::thread> workers;
++  for (int t = 0; t < n; t++) workers.emplace_back([&f]() { f(); });
++  for (auto &t : workers) t.join();
++}
++#endif
++
+ #if __cplusplus > 199711L
+ // C++11
+ typedef uint64_t tinyexr_uint64;
+@@ -6437,7 +6458,6 @@ static int DecodeTiledLevel(EXRImage* exr_image, const EXRHeader* exr_header,
+     calloc(static_cast<size_t>(num_tiles), sizeof(EXRTile)));
+ 
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+-  std::vector<std::thread> workers;
+   std::atomic<int> tile_count(0);
+ 
+   int num_threads = std::max(1, int(std::thread::hardware_concurrency()));
+@@ -6447,8 +6467,7 @@ static int DecodeTiledLevel(EXRImage* exr_image, const EXRHeader* exr_header,
+   if (num_threads > int(num_tiles)) {
+     num_threads = int(num_tiles);
+   }
+-  for (int t = 0; t < num_threads; t++) {
+-    workers.emplace_back(std::thread([&]()
++  auto worker = [&]()
+       {
+         int tile_idx = 0;
+         while ((tile_idx = tile_count++) < num_tiles) {
+@@ -6545,12 +6564,8 @@ static int DecodeTiledLevel(EXRImage* exr_image, const EXRHeader* exr_header,
+ 
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+   }
+-        }));
+-    }  // num_thread loop
+-
+-    for (auto& t : workers) {
+-      t.join();
+-    }
++        };
++    tinyexr::RunWorkers(num_threads, worker);
+ 
+ #else
+   } // parallel for
+@@ -6801,7 +6816,6 @@ static int DecodeChunk(EXRImage *exr_image, const EXRHeader *exr_header,
+     }
+ 
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+-    std::vector<std::thread> workers;
+     std::atomic<int> y_count(0);
+ 
+     int num_threads = std::max(1, int(std::thread::hardware_concurrency()));
+@@ -6811,8 +6825,30 @@ static int DecodeChunk(EXRImage *exr_image, const EXRHeader *exr_header,
+     if (num_threads > int(num_blocks)) {
+       num_threads = int(num_blocks);
+     }
+-    for (int t = 0; t < num_threads; t++) {
+-      workers.emplace_back(std::thread([&]() {
++    // Deneb: blocks that claim the same rows (a damaged file) are decoded one by one, in the table's order, so the
++    // rows are the last such block's, as without threads (side by side, which block's rows stay would depend on
++    // which thread came last).
++    if (num_threads > 1) {
++      std::vector<unsigned char> claimed(static_cast<size_t>(data_height), 0);
++      for (size_t b = 0; b < num_blocks && num_threads > 1; b++) {
++        if (offsets[b] >= size || size - offsets[b] < sizeof(int)) continue;
++        int line_no;
++        memcpy(&line_no, head + offsets[b], sizeof(int));
++        tinyexr::swap4(&line_no);
++        const tinyexr_int64 first =
++            static_cast<tinyexr_int64>(line_no) - static_cast<tinyexr_int64>(exr_header->data_window.min_y);
++        if (first < 0 || first >= data_height) continue;
++        const tinyexr_int64 end = (std::min)(first + num_scanline_blocks, data_height);
++        for (tinyexr_int64 r = first; r < end; r++) {
++          if (claimed[static_cast<size_t>(r)]) {
++            num_threads = 1;
++            break;
++          }
++          claimed[static_cast<size_t>(r)] = 1;
++        }
++      }
++    }
++    auto worker = [&]() {
+         int y = 0;
+         while ((y = y_count++) < int(num_blocks)) {
+ 
+@@ -6906,12 +6942,8 @@ static int DecodeChunk(EXRImage *exr_image, const EXRHeader *exr_header,
+ 
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+         }
+-      }));
+-    }
+-
+-    for (auto &t : workers) {
+-      t.join();
+-    }
++      };
++    tinyexr::RunWorkers(num_threads, worker);
+ #else
+     }  // omp parallel
+ #endif
+@@ -8858,7 +8890,6 @@ static int EncodeTiledLevel(const EXRImage* level_image, const EXRHeader* exr_he
+ #endif
+ 
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+-  std::vector<std::thread> workers;
+   std::atomic<int> tile_count(0);
+ 
+   int num_threads = std::max(1, int(std::thread::hardware_concurrency()));
+@@ -8869,8 +8900,7 @@ static int EncodeTiledLevel(const EXRImage* level_image, const EXRHeader* exr_he
+     num_threads = int(num_tiles);
+   }
+ 
+-  for (int t = 0; t < num_threads; t++) {
+-    workers.emplace_back(std::thread([&]() {
++  auto worker = [&]() {
+       int i = 0;
+       while ((i = tile_count++) < num_tiles) {
+ 
+@@ -8934,12 +8964,8 @@ static int EncodeTiledLevel(const EXRImage* level_image, const EXRHeader* exr_he
+ 
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+   }
+-}));
+-    }
+-
+-    for (auto &t : workers) {
+-      t.join();
+-    }
++};
++    tinyexr::RunWorkers(num_threads, worker);
+ #else
+     }  // omp parallel
+ #endif
+@@ -9115,15 +9141,13 @@ static int EncodeChunk(const EXRImage* exr_image, const EXRHeader* exr_header,
+ 
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+     std::atomic<bool> invalid_data(false);
+-    std::vector<std::thread> workers;
+     std::atomic<int> block_count(0);
+ 
+     int num_threads = std::min(std::max(1, int(std::thread::hardware_concurrency())), num_blocks);
+ #if (TINYEXR_MAX_THREADS > 0)
+     num_threads = std::min(num_threads,TINYEXR_MAX_THREADS);
+ #endif
+-    for (int t = 0; t < num_threads; t++) {
+-      workers.emplace_back(std::thread([&]() {
++    auto worker = [&]() {
+         int i = 0;
+         while ((i = block_count++) < num_blocks) {
+ 
+@@ -9175,12 +9199,8 @@ static int EncodeChunk(const EXRImage* exr_image, const EXRHeader* exr_header,
+       swap4(reinterpret_cast<int*>(&data_list[i][4]));
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+         }
+-                                       }));
+-    }
+-
+-    for (auto &t : workers) {
+-      t.join();
+-    }
++                                       };
++    tinyexr::RunWorkers(num_threads, worker);
+ #else
+     }  // omp parallel
+ #endif

@@ -1,0 +1,20 @@
+{
+  "name": "tinyexr",
+  "version": "3.2.0",
+  "port-version": 1,
+  "description": "Library to load and save OpenEXR(.exr) images (Deneb: an image's scanline blocks or tiles decoded and encoded on all threads, through a hook to the caller's thread pool; ZIP blocks inflated with libdeflate; a scanline image's rows handed to the caller as they are decoded)",
+  "homepage": "https://github.com/syoyo/tinyexr",
+  "license": "BSD-3-Clause",
+  "dependencies": [
+    "libdeflate",
+    "miniz",
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ]
+}

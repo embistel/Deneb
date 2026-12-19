@@ -19,7 +19,9 @@ Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, 
 nvJPEG2000, JPEG 2000 and JPEG are decoded on the CPU only. LibRaw is built from the overlay port in `ports\libraw`:
 with OpenMP, the X-Trans demosaic's tiles reading a copy of the mosaic, the tiles (or restart intervals) of a
 lossless DNG and of Sony's lossless ARW decoded on all threads, the rows of Sony's lossy ARW and of Panasonic's C6
-RW2 too, and a compressed NEF's or PEF's codes read from the file's buffer 64 bits at a time (`*.patch` there). vcpkg runs only when the build folder is configured, so
+RW2 too, and a compressed NEF's or PEF's codes read from the file's buffer 64 bits at a time (`*.patch` there).
+tinyexr is built from `ports\tinyexr`: its threads on, run on Deneb's thread pool, ZIP blocks inflated by libdeflate,
+and a scanline image's rows handed over as they are decoded. vcpkg runs only when the build folder is configured, so
 after changing a file there, touch `vcpkg.json` (its date is enough) before `build.cmd`.
 
 Build through `build.cmd` rather than `cmake --build` straight from a console: it switches the console to UTF-8

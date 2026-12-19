@@ -16,7 +16,7 @@
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG | `.png` | libspng (16-bit, sBIT); a non-interlaced image of 8 or 16 bits a sample (or 8-bit palette, without a tRNS colour key) from 256 KB of rows up has its image data inflated at once by libdeflate and its rows unfiltered on every thread, each row a block behind the one above (46 MP of RGB on 32 threads: 0.14 s where libspng took 0.44 s; on one thread 0.28 s; 321 MP: 0.88 s, was 2.82 s; the same pixels); APNG frames composited by Deneb |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (compressed strips/tiles decoded in parallel; every page of a multi-page file) |
-| OpenEXR | `.exr` | tinyexr |
+| OpenEXR | `.exr` | tinyexr (Deneb's build: an image's scanline blocks or tiles decoded on every thread, ZIP blocks inflated by libdeflate, a scanline image's rows put straight into the picture as they come; 46 MP of half RGB on 32 threads: ZIP 0.12 s where 1.7.1 took 1.84 s, PIZ 0.16 s (2.06), tiled ZIP 0.19 s (2.13), RLE 0.18 s (1.44), uncompressed 0.19 s (0.95); on one thread ZIP 1.49 s (2.04); the same pixels and errors) |
 | QOI | `.qoi` | built in |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | built in (16-bit, float) |
 | BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |

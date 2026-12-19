@@ -1,0 +1,144 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -46,11 +46,16 @@
+   list(APPEND TINYEXR_EXT_LIBRARIES miniz::miniz)
+ endif()
+ 
++# Deneb: ZIP blocks inflated with libdeflate.
++find_package(libdeflate CONFIG REQUIRED)
++list(APPEND TINYEXR_EXT_LIBRARIES $<IF:$<TARGET_EXISTS:libdeflate::libdeflate_static>,libdeflate::libdeflate_static,libdeflate::libdeflate_shared>)
++
+ add_library(${BUILD_TARGET} ${TINYEXR_SOURCES} ${TINYEXR_DEP_SOURCES})
+ add_sanitizers(${BUILD_TARGET})
+ 
+ target_include_directories(${BUILD_TARGET} PRIVATE ${PROJECT_SOURCE_DIR})
+ target_link_libraries(${BUILD_TARGET} ${TINYEXR_EXT_LIBRARIES} ${CMAKE_DL_LIBS})
++target_compile_definitions(${BUILD_TARGET} PRIVATE TINYEXR_USE_LIBDEFLATE=1)
+ 
+ # Increase warning level for clang.
+ if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+diff --git a/Config.cmake.in b/Config.cmake.in
+--- a/Config.cmake.in
++++ b/Config.cmake.in
+@@ -2,5 +2,6 @@
+ 
+ include(CMakeFindDependencyMacro)
+ find_dependency(miniz CONFIG REQUIRED)
++find_dependency(libdeflate CONFIG REQUIRED)
+ 
+ include("${CMAKE_CURRENT_LIST_DIR}/@BUILD_TARGET@Targets.cmake")
+diff --git a/tinyexr.h b/tinyexr.h
+--- a/tinyexr.h
++++ b/tinyexr.h
+@@ -772,6 +772,11 @@
+ #include <omp.h>
+ #endif
+ 
++// Deneb: ZIP blocks inflated with libdeflate when the build sets TINYEXR_USE_LIBDEFLATE (miniz still writes them).
++#if defined(TINYEXR_USE_LIBDEFLATE) && (TINYEXR_USE_LIBDEFLATE == 1)
++#include <libdeflate.h>
++#endif
++
+ #if defined(TINYEXR_USE_MINIZ) && (TINYEXR_USE_MINIZ==1)
+ #include <miniz.h>
+ #else
+@@ -836,6 +841,26 @@
+ 
+ namespace tinyexr {
+ 
++// Deneb: the buffers a ZIP block is inflated into, kept by a worker while it decodes an image's blocks or tiles (made
++// and dropped for each block, a big block's were fresh pages from the system each time), and its decompressor.
++struct Scratch {
++  std::vector<unsigned char> inflated, block;
++#if defined(TINYEXR_USE_LIBDEFLATE) && (TINYEXR_USE_LIBDEFLATE == 1)
++  libdeflate_decompressor *decompressor;
++  Scratch() : decompressor(NULL) {}
++  ~Scratch() {
++    if (decompressor) libdeflate_free_decompressor(decompressor);
++  }
++#endif
++};
++static thread_local Scratch *t_scratch = NULL;
++struct ScratchScope {
++  Scratch scratch;
++  Scratch *previous;
++  ScratchScope() : previous(t_scratch) { t_scratch = &scratch; }
++  ~ScratchScope() { t_scratch = previous; }
++};
++
+ #if TINYEXR_HAS_CXX11 && (TINYEXR_USE_THREAD > 0)
+ // Deneb: f on n workers, through tinyexr_run_workers when it is set (else n std::threads).
+ template <typename F>
+@@ -1587,9 +1612,30 @@
+     memcpy(dst, src, src_size);
+     return true;
+   }
+-  std::vector<unsigned char> tmpBuf(*uncompressed_size);
+-
+-#if defined(TINYEXR_USE_MINIZ) && (TINYEXR_USE_MINIZ==1)
++  // Deneb: the worker's buffer when there is one (what is read of it is written first).
++  std::vector<unsigned char> ownBuf;
++  std::vector<unsigned char> &tmpBuf = t_scratch ? t_scratch->inflated : ownBuf;
++  if (tmpBuf.size() < *uncompressed_size) tmpBuf.resize(*uncompressed_size);
++
++#if defined(TINYEXR_USE_LIBDEFLATE) && (TINYEXR_USE_LIBDEFLATE == 1)
++  // As mz_uncompress: a whole zlib stream, its Adler-32 checked, at most *uncompressed_size bytes, how many in it.
++  libdeflate_decompressor *decompressor = t_scratch ? t_scratch->decompressor : NULL;
++  if (!decompressor) {
++    decompressor = libdeflate_alloc_decompressor();
++    if (!decompressor) {
++      return false;
++    }
++    if (t_scratch) t_scratch->decompressor = decompressor;
++  }
++  size_t inflated = 0;
++  const libdeflate_result ret =
++      libdeflate_zlib_decompress(decompressor, src, src_size, &tmpBuf.at(0), *uncompressed_size, &inflated);
++  if (!t_scratch) libdeflate_free_decompressor(decompressor);
++  if (ret != LIBDEFLATE_SUCCESS) {
++    return false;
++  }
++  *uncompressed_size = static_cast<unsigned long>(inflated);
++#elif defined(TINYEXR_USE_MINIZ) && (TINYEXR_USE_MINIZ==1)
+   int ret =
+       mz_uncompress(&tmpBuf.at(0), uncompressed_size, src, src_size);
+   if (MZ_OK != ret) {
+@@ -5024,9 +5070,10 @@
+   } else if (compression_type == TINYEXR_COMPRESSIONTYPE_ZIPS ||
+              compression_type == TINYEXR_COMPRESSIONTYPE_ZIP) {
+     // Allocate original data size.
+-    std::vector<unsigned char> outBuf(static_cast<size_t>(width) *
+-                                      static_cast<size_t>(num_lines) *
+-                                      pixel_data_size);
++    // Deneb: the worker's buffer when there is one; what the block leaves of it is zeros, as of a new buffer.
++    std::vector<unsigned char> ownBuf;
++    std::vector<unsigned char> &outBuf = t_scratch ? t_scratch->block : ownBuf;
++    outBuf.resize(static_cast<size_t>(width) * static_cast<size_t>(num_lines) * pixel_data_size);
+ 
+     unsigned long dstLen = static_cast<unsigned long>(outBuf.size());
+     TINYEXR_CHECK_AND_RETURN_C(dstLen > 0, false);
+@@ -5035,6 +5082,7 @@
+             static_cast<unsigned long>(data_len))) {
+       return false;
+     }
++    if (dstLen < outBuf.size()) memset(&outBuf.at(0) + dstLen, 0, outBuf.size() - dstLen);
+ 
+     // For ZIP_COMPRESSION:
+     //   pixel sample data for channel 0 for scanline 0
+@@ -6469,6 +6517,7 @@
+   }
+   auto worker = [&]()
+       {
++        tinyexr::ScratchScope scratch;  // Deneb
+         int tile_idx = 0;
+         while ((tile_idx = tile_count++) < num_tiles) {
+ 
+@@ -6849,6 +6898,7 @@
+       }
+     }
+     auto worker = [&]() {
++        tinyexr::ScratchScope scratch;  // Deneb
+         int y = 0;
+         while ((y = y_count++) < int(num_blocks)) {
+ 
