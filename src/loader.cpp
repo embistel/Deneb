@@ -220,6 +220,8 @@ void Loader::Request(const std::vector<std::wstring>& wanted, size_t nearEnd)
                 e = std::move(fresh);
             }
         }
+        bgNext_ = near_;
+        bgOneFile_ = false;
         if (near_ < wanted_.size()) {  // a file's pages in the background: when they are all decoded (pick's log)
             std::wstring file = SourceFile(wanted_[near_]);
             if (file != bgFile_) {
@@ -227,6 +229,10 @@ void Loader::Request(const std::vector<std::wstring>& wanted, size_t nearEnd)
                 bgStart_ = NowMs();
                 bgLogged_ = false;
             }
+            const std::wstring& f = bgFile_;
+            bgOneFile_ = std::all_of(wanted_.begin() + ptrdiff_t(near_), wanted_.end(), [&](const std::wstring& k) {
+                return k.size() >= f.size() && !k.compare(0, f.size(), f) && (k.size() == f.size() || k[f.size()] == L'|');
+            });
         }
         // A page gone back into the background gives its GPU textures up (the window keeps the one it shows): the video
         // memory holds the pages near the one on screen, not the whole file.
@@ -249,11 +255,20 @@ bool Loader::BackgroundFitsLocked(const CacheEntry& e) const
 {
     const auto it = pageBytes_.find(Key(SourceFile(e.path)));
     if (it == pageBytes_.end()) return true;  // (none decoded yet: the one on screen is, as a rule)
+    const uint64_t limit = budget_ / 10 * 9;
+    // The background being pages of one file: all of them as large as its largest decoded, and on the GPU too, beside
+    // the near entries, fit without adding them up one by one (a few thousand, for each page picked).
+    if (bgOneFile_) {
+        uint64_t nearBytes = 0;
+        for (size_t i = 0; i < near_ && i < wanted_.size(); ++i)
+            if (const auto x = entries_.find(wanted_[i]); x != entries_.end()) nearBytes += x->second->Bytes();
+        if (nearBytes + uint64_t(wanted_.size() - near_ + backgroundBusy_ + 1) * it->second * 2 <= limit) return true;
+    }
     // What is wanted: the rest goes first when the budget is exceeded (EvictLocked).
     uint64_t used = 0;
     for (const std::wstring& k : wanted_)
         if (const auto x = entries_.find(k); x != entries_.end()) used += x->second->Bytes();
-    return used + uint64_t(backgroundBusy_ + 1) * it->second <= budget_ / 10 * 9;
+    return used + uint64_t(backgroundBusy_ + 1) * it->second <= limit;
 }
 
 EntryPtr Loader::Get(const std::wstring& path)
@@ -479,6 +494,7 @@ void Loader::EvictLocked()
             entries_.erase(it);
         }
     }
+    evictTotal_ = total;
 }
 
 GpuImagePtr Loader::EnsureGpu(const EntryPtr& e, bool preview)
@@ -592,11 +608,15 @@ void Loader::Worker()
             // JPEG 2000 neighbour not while it waits for the GPU decoder (gpuHold_), but for a later page of a file once
             // the window's first frame is painted (a DICOM frame: the CPU takes it). A background one (a page past near_)
             // while fewer than a quarter of the threads decode those and it fits the budget. Or a near one decoded in the
-            // background, to go onto the GPU.
+            // background, to go onto the GPU. The background is looked through from past the last page taken (bgNext_),
+            // round to its start: its first pages are decoded, as a rule.
             auto pick = [&] {
                 const bool painted = painted_;
                 bool bgPending = false;  // a background page not decoded yet
-                for (size_t i = 0; i < wanted_.size(); ++i) {
+                const size_t n = wanted_.size(), bgCount = n > near_ ? n - near_ : 0;
+                if (bgNext_ < near_ || bgNext_ >= n) bgNext_ = near_;
+                for (size_t s = 0; s < n; ++s) {
+                    const size_t i = s < near_ ? s : near_ + (bgNext_ - near_ + (s - near_)) % bgCount;
                     auto it = entries_.find(wanted_[i]);
                     if (it == entries_.end() || it->second->inFlight) {
                         bgPending |= i >= near_;
@@ -619,6 +639,7 @@ void Loader::Worker()
                         job = it->second;
                         isCurrent = i == 0;
                         background = bg;
+                        if (bg) bgNext_ = i + 1;
                         return true;
                     }
                     if (!bg && e.image && !e.gpu && !e.uploadTried && !e.uploading && deviceReady_) {
@@ -899,7 +920,7 @@ void Loader::Worker()
                     job->gpu.reset();
                     job->stretch.reset();
                 }
-                EvictLocked();
+                if (!background || (evictTotal_ += job->Bytes()) > budget_) EvictLocked();
             }
             doneCv_.notify_all();
             cv_.notify_all();

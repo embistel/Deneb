@@ -9,7 +9,9 @@
 //   JPEG 2000, HTJ2K                                                      nvJPEG2000 / OpenJPH / OpenJPEG
 //   JPEG XL                                                               libjxl
 // A multi-frame file's frames are its pages: each is decoded on its own (one fragment or a few of the encapsulated
-// data, found through the Basic or Extended Offset Table, or by where each codestream starts).
+// data, found through the Basic or Extended Offset Table, or by where each codestream starts). Where the fragments
+// are is kept from one frame to the next (a frame is decoded from a fresh mapping of the file: finding them again
+// touched every page of the file each time).
 //
 // Values. The pixels are what the modality measured: the stored values (Bits Stored of them, signed when Pixel
 // Representation is 1, as pydicom reads them) through Rescale Slope / Intercept, so a CT's are Hounsfield units. They
@@ -38,6 +40,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -207,6 +211,16 @@ const Elem* FindIn(const std::vector<Elem>& v, uint32_t tag)
 }
 
 // ---------------------------------------------------------------------------------------------- the file
+// The encapsulated pixel data's items: the Basic Offset Table, then the fragments.
+struct Fragments {
+    std::vector<uint32_t> bot;                     // Basic Offset Table
+    std::vector<size_t> fragItem;                  // where each fragment's item starts
+    std::vector<std::pair<size_t, size_t>> frags;  // each fragment's bytes: offset, length
+    bool truncated = false;                        // the file ends before their delimiter
+    size_t size = 0, pixel = 0;                    // the file they are of: its dataset's size, where its pixel data is,
+    uint64_t sig = 0;                              // and a fingerprint of its dataset (KeptFragments)
+};
+
 struct File {
     Data s;                  // the dataset (after the file meta)
     Buffer inflated;         // a Deflated transfer syntax's dataset, inflated
@@ -216,9 +230,8 @@ struct File {
     std::vector<Elem> top;   // the dataset's elements before the pixel data
     bool hasPixel = false, encapsulated = false, truncated = false;
     Elem pixel;
-    std::vector<uint32_t> bot;             // Basic Offset Table
-    std::vector<size_t> fragItem;          // where each fragment's item starts
-    std::vector<std::pair<size_t, size_t>> frags;  // each fragment's bytes: offset, length
+    std::shared_ptr<const Fragments> fr;   // encapsulated pixel data's (ReadFragments)
+    bool kept = false;                     // fr is the one kept of a file like it: checked before it is used
     const Elem* Find(uint32_t tag) const { return FindIn(top, tag); }
 };
 
@@ -282,35 +295,90 @@ std::string Upper(std::string s)
     return s;
 }
 
+// A fingerprint of n bytes (a word at a time).
+uint64_t Fingerprint(const uint8_t* d, size_t n)
+{
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        std::memcpy(&w, d + i, 8);
+        h = (h ^ w) * 0x100000001B3ull;
+        h ^= h >> 29;
+    }
+    for (; i < n; ++i) h = (h ^ d[i]) * 0x100000001B3ull;
+    return h;
+}
+
+// The fragments of the multi-frame files read last. A file's frames are decoded one by one, each from a fresh mapping
+// of it, and walking all its items again for each frame touched every page of the file each time: the 3600 frames of
+// a 34 MB ultrasound loop took 2.7 ms a frame for that, against 0.1 to decode its JPEG. A file of the same size whose
+// dataset starts and ends (before the pixel data) with the same bytes and whose offset table is the same takes them
+// from here; the items a frame is read from are checked against the file first (FragmentsHold).
+constexpr size_t kKeptFiles = 4, kKeptFrom = 64;  // (fewer items are walked again in no time)
+std::mutex g_keptMutex;
+std::shared_ptr<const Fragments> g_kept[kKeptFiles];
+size_t g_keptNext = 0;
+
 // The encapsulated pixel data's items: the Basic Offset Table, then the fragments. A file cut short keeps the
 // fragments that are whole and what there is of the one it ends in (a decoder shows what it can of that frame).
-void ReadFragments(File& f)
+// keep: those of a file like it read before, when there are.
+void ReadFragments(File& f, bool keep = true)
 {
     const Data& s = f.s;
+    auto fr = std::make_shared<Fragments>();
+    f.fr = fr;
+    f.kept = false;
     size_t p = f.pixel.value;
     Elem it;
     if (!Header(s, p, it) || it.tag != kItem || it.len == kUndefined || it.len > s.n - it.value) {
-        f.truncated = true;
+        f.truncated = fr->truncated = true;
         return;
     }
-    for (uint32_t k = 0; k + 4 <= it.len; k += 4) f.bot.push_back(ReadLE32(s.d + it.value + k));
+    for (uint32_t k = 0; k + 4 <= it.len; k += 4) fr->bot.push_back(ReadLE32(s.d + it.value + k));
     p = it.value + it.len;
+    fr->size = s.n;
+    fr->pixel = f.pixel.value;
+    const size_t head = std::min<size_t>(fr->pixel, 64 << 10), tail = std::min<size_t>(fr->pixel - head, 4 << 10);
+    fr->sig = Fingerprint(s.d, head) * 31 + Fingerprint(s.d + fr->pixel - tail, tail);
+    const auto same = [&](const Fragments& k) {
+        return k.size == fr->size && k.pixel == fr->pixel && k.sig == fr->sig && k.bot == fr->bot;
+    };
+    if (keep) {
+        std::lock_guard lk(g_keptMutex);
+        for (const auto& k : g_kept)
+            if (k && same(*k)) {
+                f.fr = k;
+                f.kept = true;
+                f.truncated = k->truncated;
+                return;
+            }
+    }
     for (;;) {
         const size_t at = p;
-        if (!Header(s, p, it)) { f.truncated = true; return; }
-        if (it.tag == kSeqEnd) return;
-        if (it.tag != kItem || it.len == kUndefined) { f.truncated = true; return; }
+        if (!Header(s, p, it)) { fr->truncated = true; break; }
+        if (it.tag == kSeqEnd) break;
+        if (it.tag != kItem || it.len == kUndefined) { fr->truncated = true; break; }
         if (it.len > s.n - it.value) {  // the file ends in it: what there is of it (the start of a frame)
-            f.truncated = true;
+            fr->truncated = true;
             if (s.n > it.value) {
-                f.fragItem.push_back(at);
-                f.frags.push_back({it.value, s.n - it.value});
+                fr->fragItem.push_back(at);
+                fr->frags.push_back({it.value, s.n - it.value});
             }
-            return;
+            break;
         }
-        f.fragItem.push_back(at);
-        f.frags.push_back({it.value, it.len});
+        fr->fragItem.push_back(at);
+        fr->frags.push_back({it.value, it.len});
         p = it.value + it.len;
+    }
+    f.truncated = fr->truncated;
+    if (fr->frags.size() >= kKeptFrom) {
+        std::lock_guard lk(g_keptMutex);
+        size_t slot = g_keptNext;
+        for (size_t k = 0; k < kKeptFiles; ++k)
+            if (g_kept[k] && same(*g_kept[k])) slot = k;  // (one that did not hold: replaced)
+        if (slot == g_keptNext) g_keptNext = (g_keptNext + 1) % kKeptFiles;
+        g_kept[slot] = fr;
     }
 }
 
@@ -1005,7 +1073,8 @@ bool StartsCodestream(const uint8_t* p, size_t n, Codec c)
 bool FrameFragments(const File& f, uint32_t frames, uint32_t frame, Codec codec, size_t& first, size_t& last,
                     std::string& err)
 {
-    const size_t nf = f.frags.size();
+    const Fragments& g = *f.fr;
+    const size_t nf = g.frags.size();
     if (!nf) { err = "DICOM: no fragments in the pixel data"; return false; }
     if (frames == 1) { first = 0; last = nf; return true; }
     // Offsets (from the first fragment's item) of each frame: the Extended Offset Table, else the Basic one.
@@ -1017,14 +1086,14 @@ bool FrameFragments(const File& f, uint32_t frames, uint32_t frame, Codec codec,
             for (int k = 0; k < 8; ++k) v |= uint64_t(f.s.d[eot->value + i * 8 + size_t(k)]) << (8 * k);
             offs.push_back(v);
         }
-    } else if (f.bot.size() >= frames) {
-        offs.assign(f.bot.begin(), f.bot.begin() + frames);
+    } else if (g.bot.size() >= frames) {
+        offs.assign(g.bot.begin(), g.bot.begin() + frames);
     }
     if (!offs.empty()) {
-        const size_t base = f.fragItem[0];
+        const size_t base = g.fragItem[0];
         auto index = [&](uint64_t off) -> size_t {
             for (size_t k = 0; k < nf; ++k)
-                if (f.fragItem[k] - base == off) return k;
+                if (g.fragItem[k] - base == off) return k;
             return SIZE_MAX;
         };
         first = index(offs[frame]);
@@ -1035,7 +1104,7 @@ bool FrameFragments(const File& f, uint32_t frames, uint32_t frame, Codec codec,
     if (nf == frames) { first = frame; last = frame + 1; return true; }
     std::vector<size_t> starts;
     for (size_t k = 0; k < nf; ++k)
-        if (StartsCodestream(f.s.d + f.frags[k].first, f.frags[k].second, codec)) starts.push_back(k);
+        if (StartsCodestream(f.s.d + g.frags[k].first, g.frags[k].second, codec)) starts.push_back(k);
     if (!starts.empty() && starts[0] == 0 && frame < starts.size()) {
         first = starts[frame];
         last = frame + 1 < starts.size() ? starts[frame + 1] : nf;
@@ -1045,24 +1114,45 @@ bool FrameFragments(const File& f, uint32_t frames, uint32_t frame, Codec codec,
     return false;
 }
 
+// Whether the items of fragments [a, b) are in the file where its fragments (kept ones) say.
+bool FragmentsHold(const File& f, size_t a, size_t b)
+{
+    const Fragments& g = *f.fr;
+    for (size_t k = a; k < b; ++k) {
+        size_t p = g.fragItem[k];
+        Elem it;
+        if (!Header(f.s, p, it) || it.tag != kItem || it.value != g.frags[k].first) return false;
+        const bool cut = g.truncated && k + 1 == g.frags.size() && it.len > f.s.n - it.value;  // (the file ends in it)
+        if (it.len != g.frags[k].second && !cut) return false;
+    }
+    return true;
+}
+
 // The bytes of a frame: its fragment, or its fragments joined in tmp.
-bool FrameBytes(const File& f, uint32_t frames, uint32_t frame, Codec codec, Buffer& tmp, const uint8_t*& p, size_t& n,
+bool FrameBytes(File& f, uint32_t frames, uint32_t frame, Codec codec, Buffer& tmp, const uint8_t*& p, size_t& n,
                 std::string& err)
 {
     size_t a = 0, b = 0;
-    if (!FrameFragments(f, frames, frame, codec, a, b, err)) return false;
+    bool found = FrameFragments(f, frames, frame, codec, a, b, err);
+    if (f.kept && !(found && FragmentsHold(f, a, b))) {  // kept fragments this file does not match: its own
+        ReadFragments(f, false);
+        err.clear();
+        found = FrameFragments(f, frames, frame, codec, a, b, err);
+    }
+    if (!found) return false;
+    const Fragments& g = *f.fr;
     if (b - a == 1) {
-        p = f.s.d + f.frags[a].first;
-        n = f.frags[a].second;
+        p = f.s.d + g.frags[a].first;
+        n = g.frags[a].second;
         return true;
     }
     size_t total = 0;
-    for (size_t k = a; k < b; ++k) total += f.frags[k].second;
+    for (size_t k = a; k < b; ++k) total += g.frags[k].second;
     tmp.Resize(total);
     size_t o = 0;
     for (size_t k = a; k < b; ++k) {
-        std::memcpy(tmp.data() + o, f.s.d + f.frags[k].first, f.frags[k].second);
-        o += f.frags[k].second;
+        std::memcpy(tmp.data() + o, f.s.d + g.frags[k].first, g.frags[k].second);
+        o += g.frags[k].second;
     }
     p = tmp.data();
     n = total;

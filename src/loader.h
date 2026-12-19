@@ -152,6 +152,14 @@ private:
     std::wstring bgFile_;                  // the file read in the background, since when, and whether all of it is told
     double bgStart_ = 0;
     bool bgLogged_ = false;
+    bool bgOneFile_ = false;               // the background is pages of bgFile_ alone (BackgroundFitsLocked)
+    // Where pick goes on looking for a background page to decode: past the last one it took (from near_ after a
+    // Request), not from the first each time (thousands of pages: each pick went through all those decoded).
+    size_t bgNext_ = 0;
+    // The bytes EvictLocked left in the cache, and those of the background pages decoded since: while that is within
+    // the budget, a background page does not go through every entry to evict nothing (held the lock a few thousand
+    // times for a file of that many pages). The others' decodes and Request evict as before, counting afresh.
+    uint64_t evictTotal_ = 0;
     bool painted_ = false;                 // under m_: FirstFramePainted
     bool BackgroundFitsLocked(const CacheEntry& e) const;  // one more background page decoded stays within the budget
     std::atomic<bool> deviceReady_{false};
