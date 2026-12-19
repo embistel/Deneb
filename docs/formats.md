@@ -141,7 +141,7 @@ PNG, TIFF or JPH (Deneb does not write SVG, and `Ctrl+S` refuses to overwrite on
 FITS, the astronomers' format, opens with its physical values (BZERO + BSCALE x the stored value). A camera's
 16-bit file (BZERO 32768), and any other whose values are whole numbers from 0 to 65535, stays 16-bit; the rest is
 float, where a pixel set to BLANK is undefined (NaN): drawn black, read `nan` under the cursor, left out of the
-statistics and the histogram. FITS files open with auto levels on, the auto stretch (`A`, see [keys](keys.md)), which
+statistics and the histogram. FITS files open with the auto stretch on, the STF (`A`, see [keys](keys.md)), which
 brings the faint sky of a linear frame up to where it can be seen; `Shift+A` locks it, so the frames of a series are seen through one
 stretch and a cloudy or hazy one stands out (`F7` moves it aside).
 Every 2-D image of the file is a page: the image extensions of a multi-extension file (`SCI`, `ERR`, `DQ`, ...) and
@@ -185,8 +185,8 @@ When that turns every value the stored bits can hold into a whole number from 0 
 mammograms), the image stays 8- or 16-bit; otherwise (a CT's intercept of -1024, a signed MR) it is float. It opens
 through the file's own window, its first Window Center / Width (or a VOI LUT's range), as DICOM viewers show it (the
 `Window` tag); a file without one opens at full bit depth as any other image does (a float one over its min..max). `A`
-turns auto levels on and off, and the colour bar's ends (View > Colour map > Display colour map) set a window by hand,
-kept as the frames are paged through; while the levels are another window, the file's is the faint bracket beside the
+turns the auto stretch on and off, and the colour bar's ends (View > Colour map > Display colour map) set a window by hand,
+kept as the frames are paged through; while the stretch is another window, the file's is the faint bracket beside the
 bar. The info panel lists the file's windows. MONOCHROME1, and a Presentation LUT Shape of INVERSE, are shown inverted. Colour is RGB: YBR_FULL and YBR_FULL_422 converted, a palette (a segmented one too) looked up. A JPEG frame's
 colour follows its markers (JFIF, Adobe, component IDs 1,2,3 or `R`,`G`,`B`), so GDCM's YCbCr written under RGB
 shows right; one whose markers say nothing is RGB when the header says RGB, where libjpeg alone would take YCbCr. Read:

@@ -216,10 +216,10 @@ enum Id : int {
     kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
     kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dSpeed,  // 3D mouse
-    k3dDead,                                                                                             // & joystick
+    k3dDead, k3dDominant,                                                                                // & joystick
     kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoySpeed,
     kJoyDead,
-    kColorMgmt, kProfile, kAutoLevels,                                           // Colour
+    kColorMgmt, kProfile, kAutoStretch, kLevelsClip,                              // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
     kConfirmDelete, kEditor, kQuality, kSaveXmp,                                 // Files & saving
     kIdCount
@@ -241,7 +241,7 @@ const PageInfo kPages[kPageCount] = {
     {0xE7B3, L"View", L"What is shown on and around the image."},
     {0xE962, L"Mouse & window", L"How Deneb answers the mouse, and where its window opens."},
     {0xE7FC, L"3D mouse & joystick", L"Panning, zooming and the colour panels with a 3D mouse, a joystick or a gamepad."},
-    {0xE790, L"Colour", L"How colours are shown, and what auto levels fit."},
+    {0xE790, L"Colour", L"How colours are shown, how A stretches the values, and the tone levels' Auto."},
     {0xE722, L"Camera RAW", L"How raw files from cameras open."},
     {0xE8B7, L"Files & saving", L"Deleting, opening in another program, and saving."},
     {0xE765, L"Keys", L"Every shortcut Deneb has. Pick an action, then press the keys you want for it."},
@@ -381,23 +381,26 @@ const Item kItems[kIdCount] = {
      L"Pan, zoom and move the colour panels' handles with a 3D mouse (3Dconnexion SpaceMouse and its kin).",
      L"Deneb reads the device itself, with or without 3Dconnexion's driver, and only while its window is in "
      L"front. As it comes: pushed sideways or forward and back the view pans, pushed down it zooms in, pulled "
-     L"up out. With a panel's handle (B, X, H, J) the pushes and the tilts move the handle together, as one "
-     L"always brings a little of the other; in J a twist turns the hue round the ring and pushing down raises "
-     L"the saturation, pulling up lowers it (no zoom then). One undo step for each move of the cap. With no "
-     L"colour panel open, a tilt sideways steps through the folder's images and a twist through an "
+     L"up out. With B or J open the pushes and the tilts move the panel's handle together, as one always brings a "
+     L"little of the other; in J a twist turns the hue round the ring and pushing down raises the saturation, "
+     L"pulling it up lowers it (no zoom then). With the tone levels (H) open: pushed sideways the exposure (right: "
+     L"brighter), pulled up the midtones brighter (pushed down darker), twisted the midtone contrast, tilted "
+     L"sideways the shadows against the highlights, pushed away a deeper black point. One undo step for each move of "
+     L"the cap. Its left button puts the open panel's values back, its right one slows it to a quarter (again: full "
+     L"speed). With no colour panel open, a tilt sideways steps through the folder's images and a twist through an "
      L"animation's frames or a file's pages.",
      L"Config › 3D mouse", L"3d-mouse", kIdCount},
     {k3dPanX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Pan left / right",
      L"The axis that pans the view sideways.",
-     L"Positive pans the view to the right: the image's right part comes in. With B, X, H or J open it moves "
-     L"the panel's handle across instead. How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"Positive pans the view to the right: the image's right part comes in. With B or J open it moves the "
+     L"panel's handle across instead, with H the exposure (positive: brighter). How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-pan-x", k3dOn},
     {k3dPanY, kInput, Kind::Dropdown, 0xE74B, L"3D mouse", L"Pan up / down",
      L"The axis that pans the view up and down.",
-     L"Positive pans the view down: the image's lower part comes in. With B, X, H or J open it moves the "
-     L"panel's handle up or down instead. How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"Positive pans the view down: the image's lower part comes in. With B or J open it moves the panel's "
+     L"handle up or down instead, with H the black point (negative: deeper). How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-pan-y", k3dOn},
@@ -410,7 +413,8 @@ const Item kItems[kIdCount] = {
      nullptr, L"3d-mouse-zoom", k3dOn},
     {k3dHandleX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Handle left / right",
      L"A second axis that moves an open panel's handle across, with Pan left / right.",
-     L"With B, X, H or J open it moves the panel's handle across as Pan left / right does, the two added up; "
+     L"With B or J open it moves the panel's handle across as Pan left / right does, the two added up (with H "
+     L"open: the shadows up and the highlights down, as a seesaw); "
      L"the view does not pan with it. Positive moves it right. A 3D mouse's cap tilts a little whenever it is "
      L"pushed and moves a little whenever it is tilted: the tilt the same way as the push makes the two add up "
      L"instead of working against each other. How far the axis is pushed is how fast it goes. Reversed turns it "
@@ -419,7 +423,7 @@ const Item kItems[kIdCount] = {
      nullptr, L"3d-mouse-handle-x", k3dOn},
     {k3dHandleY, kInput, Kind::Dropdown, 0xE74B, L"3D mouse", L"Handle up / down",
      L"A second axis that moves an open panel's handle up or down, with Pan up / down.",
-     L"With B, X, H or J open it moves the panel's handle up or down as Pan up / down does, the two added up; "
+     L"With B or J open it moves the panel's handle up or down as Pan up / down does, the two added up (not with H); "
      L"the view does not pan with it. Positive moves it down. A 3D mouse's cap tilts a little whenever it is "
      L"pushed and moves a little whenever it is tilted: the tilt the same way as the push makes the two add up "
      L"instead of working against each other. How far the axis is pushed is how fast it goes. Reversed turns it "
@@ -428,13 +432,15 @@ const Item kItems[kIdCount] = {
      nullptr, L"3d-mouse-handle-y", k3dOn},
     {k3dHue, kInput, Kind::Dropdown, 0xE790, L"3D mouse", L"Hue (J panel)",
      L"The axis that turns the hue round the J panel's ring.",
-     L"Positive turns it clockwise. Only while the colour panel (J) is open. How far the axis is "
+     L"Positive turns it clockwise. Only while the colour panel (J) is open; with the tone levels (H) it sets the "
+     L"midtone contrast (positive: more). How far the axis is "
      L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-hue", k3dOn},
     {k3dSat, kInput, Kind::Dropdown, 0xE706, L"3D mouse", L"Saturation (J panel)",
      L"The axis that makes colours more saturated or grayer.",
-     L"Positive raises the saturation. Only while the colour panel (J) is open. How far the axis "
+     L"Positive raises the saturation. Only while the colour panel (J) is open; with the tone levels (H) it moves "
+     L"the midtones (positive: darker, the gamma's handle to the right). How far the axis "
      L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-saturation", k3dOn},
@@ -442,7 +448,7 @@ const Item kItems[kIdCount] = {
      L"The axis that steps through the folder's images.",
      L"Positive goes to the next image. Pushed, it steps once, as a key does; held, it goes on, the faster the further "
      L"it is pushed (about 2 to 20 images a second), through the folder's list as Down and Up do, and the image is "
-     L"opened when the axis is let go. Not while a colour panel (B, X, H, J) is open. Reversed turns it the other "
+     L"opened when the axis is let go. Not while a colour panel (B, H, J) is open. Reversed turns it the other "
      L"way; None leaves the action off. With the list open, push the device the positive way: the axis it moves is "
      L"marked, and Enter takes it.",
      nullptr, L"3d-mouse-browse", k3dOn},
@@ -450,7 +456,7 @@ const Item kItems[kIdCount] = {
      L"The axis that steps through an animation's frames or a multi-page file's pages.",
      L"Positive goes to the next frame (a playing animation pauses) or page. Pushed, it steps once, as Period does; "
      L"held, it goes on, the faster the further it is pushed (about 2 to 30 frames a second), each frame shown before "
-     L"the next. Not while a colour panel (B, X, H, J) is open. Reversed turns it the other way; None leaves the "
+     L"the next. Not while a colour panel (B, H, J) is open. Reversed turns it the other way; None leaves the "
      L"action off. With the list open, push the device the positive way: the axis it moves is marked, and Enter "
      L"takes it.",
      nullptr, L"3d-mouse-frames", k3dOn},
@@ -463,9 +469,14 @@ const Item kItems[kIdCount] = {
     {k3dDead, kInput, Kind::Slider, 0xE769, L"3D mouse", L"Dead zone",
      L"How far an axis may be off its centre and still be at rest.",
      L"A cap at rest never reads quite 0. Raise it if the view creeps with the cap let go; lower it for a "
-     L"lighter touch. An axis far weaker than the strongest one is left out too, as pushing the cap always "
-     L"tilts it a little. The axes under Use a 3D mouse show it shaded about their centres.",
+     L"lighter touch. The axes under Use a 3D mouse show it shaded about their centres.",
      nullptr, L"3d-mouse-dead-zone", k3dOn},
+    {k3dDominant, kInput, Kind::Toggle, 0xE71C, L"3D mouse", L"Strongest axes only",
+     L"Leave out an axis far weaker than the strongest one: what a hand brings along unmeant.",
+     L"Pushing the cap always tilts it a little, and twisting it pushes it. On, an axis far weaker than the strongest "
+     L"is left out, and with the tone levels (H) open only the two strongest axes move anything. Off, every axis past "
+     L"the dead zone acts, for a steady hand that wants several values at once.",
+     nullptr, L"3d-mouse-dominant", k3dOn},
 
     {kJoyOn, kInput, Kind::Toggle, 0xE7FC, L"Joystick / gamepad", L"Use a joystick or gamepad",
      L"Pan, zoom and move the colour panels' handles with a joystick or a gamepad.",
@@ -478,15 +489,15 @@ const Item kItems[kIdCount] = {
      L"Config › Joystick / gamepad", L"joystick", kIdCount},
     {kJoyPanX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Pan left / right",
      L"The axis that pans the view sideways.",
-     L"Positive pans the view to the right: the image's right part comes in. With B, X, H or J open it moves "
-     L"the panel's handle across instead. How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"Positive pans the view to the right: the image's right part comes in. With B or J open it moves the "
+     L"panel's handle across instead, with H the exposure (positive: brighter). How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-pan-x", kJoyOn},
     {kJoyPanY, kInput, Kind::Dropdown, 0xE74B, L"Joystick / gamepad", L"Pan up / down",
      L"The axis that pans the view up and down.",
-     L"Positive pans the view down: the image's lower part comes in. With B, X, H or J open it moves the "
-     L"panel's handle up or down instead. How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"Positive pans the view down: the image's lower part comes in. With B or J open it moves the panel's "
+     L"handle up or down instead, with H the black point (negative: deeper). How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-pan-y", kJoyOn},
@@ -499,27 +510,30 @@ const Item kItems[kIdCount] = {
      nullptr, L"joystick-zoom", kJoyOn},
     {kJoyHandleX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Handle left / right",
      L"A second axis that moves an open panel's handle across, with Pan left / right.",
-     L"With B, X, H or J open it moves the panel's handle across as Pan left / right does, the two added up; "
+     L"With B or J open it moves the panel's handle across as Pan left / right does, the two added up (with H "
+     L"open: the shadows up and the highlights down, as a seesaw); "
      L"the view does not pan with it. Positive moves it right. How far the axis is pushed is how fast it goes. "
      L"Reversed turns it the other way; None leaves the action off. With the list open, push the device the "
      L"positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-handle-x", kJoyOn},
     {kJoyHandleY, kInput, Kind::Dropdown, 0xE74B, L"Joystick / gamepad", L"Handle up / down",
      L"A second axis that moves an open panel's handle up or down, with Pan up / down.",
-     L"With B, X, H or J open it moves the panel's handle up or down as Pan up / down does, the two added up; "
+     L"With B or J open it moves the panel's handle up or down as Pan up / down does, the two added up (not with H); "
      L"the view does not pan with it. Positive moves it down. How far the axis is pushed is how fast it goes. "
      L"Reversed turns it the other way; None leaves the action off. With the list open, push the device the "
      L"positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-handle-y", kJoyOn},
     {kJoyHue, kInput, Kind::Dropdown, 0xE790, L"Joystick / gamepad", L"Hue (J panel)",
      L"The axis that turns the hue round the J panel's ring.",
-     L"Positive turns it clockwise. Only while the colour panel (J) is open. How far the axis is "
+     L"Positive turns it clockwise. Only while the colour panel (J) is open; with the tone levels (H) it sets the "
+     L"midtone contrast (positive: more). How far the axis is "
      L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-hue", kJoyOn},
     {kJoySat, kInput, Kind::Dropdown, 0xE706, L"Joystick / gamepad", L"Saturation (J panel)",
      L"The axis that makes colours more saturated or grayer.",
-     L"Positive raises the saturation. Only while the colour panel (J) is open. How far the axis "
+     L"Positive raises the saturation. Only while the colour panel (J) is open; with the tone levels (H) it moves "
+     L"the midtones (positive: darker, the gamma's handle to the right). How far the axis "
      L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-saturation", kJoyOn},
@@ -527,7 +541,7 @@ const Item kItems[kIdCount] = {
      L"The axis that steps through the folder's images.",
      L"Positive goes to the next image. Pushed, it steps once, as a key does; held, it goes on, the faster the further "
      L"it is pushed (about 2 to 20 images a second), through the folder's list as Down and Up do, and the image is "
-     L"opened when the axis is let go. Not while a colour panel (B, X, H, J) is open. Reversed turns it the other "
+     L"opened when the axis is let go. Not while a colour panel (B, H, J) is open. Reversed turns it the other "
      L"way; None leaves the action off. With the list open, push the device the positive way: the axis it moves is "
      L"marked, and Enter takes it.",
      nullptr, L"joystick-browse", kJoyOn},
@@ -535,7 +549,7 @@ const Item kItems[kIdCount] = {
      L"The axis that steps through an animation's frames or a multi-page file's pages.",
      L"Positive goes to the next frame (a playing animation pauses) or page. Pushed, it steps once, as Period does; "
      L"held, it goes on, the faster the further it is pushed (about 2 to 30 frames a second), each frame shown before "
-     L"the next. Not while a colour panel (B, X, H, J) is open. Reversed turns it the other way; None leaves the "
+     L"the next. Not while a colour panel (B, H, J) is open. Reversed turns it the other way; None leaves the "
      L"action off. With the list open, push the device the positive way: the axis it moves is marked, and Enter "
      L"takes it.",
      nullptr, L"joystick-frames", kJoyOn},
@@ -562,12 +576,20 @@ const Item kItems[kIdCount] = {
      L"Leave it empty to use the profile Windows has for the monitor the window is on. Pick an .icc or .icm file only "
      L"when that one is wrong or missing, for example a calibration profile Windows does not know about.",
      nullptr, L"display-profile", kColorMgmt},
-    {kAutoLevels, kColour, Kind::Segments, 0xE9D2, L"Levels", L"Auto levels (A)",
-     L"What A fits the image's levels to.",
-     L"Auto stretch shows linear data, an astronomical image above all, as astronomy programs' screen stretch does: the "
-     L"background dark, the faint detail lifted. Min .. max spreads the darkest to the brightest value over black to "
-     L"white. A turns auto levels on and off while viewing.",
-     L"View › Auto levels · A", L"auto-levels", kIdCount},
+    {kAutoStretch, kColour, Kind::Segments, 0xE9D2, L"Colour map", L"Auto stretch (A)",
+     L"How A spreads the image's values over the screen, gray or a colour map.",
+     L"STF, the screen transfer function of astronomy programs, shows linear data, an astronomical image above all, "
+     L"with the background dark and the faint detail lifted. Min .. max spreads the darkest to the lightest value over "
+     L"black to white. A turns the stretch on and off while viewing; it only changes how the image is shown, never the "
+     L"file.",
+     L"View › Colour map › Auto · A", L"auto-stretch", kIdCount},
+    {kLevelsClip, kColour, Kind::Segments, 0xE9D2, L"Tone levels", L"Auto button (H)",
+     L"How much of the image the tone levels' Auto lets go to black, and as much to white.",
+     L"Auto puts the black point where this share of the samples (of the selection when there is one) is darker, and "
+     L"the white point where as much is lighter. 0.1 % keeps nearly every tone; 0.5 % gives more contrast. A "
+     L"right-click on Auto steps through them. This is an adjustment, kept with the file; A's auto stretch above only "
+     L"changes how the image is shown.",
+     L"Tone levels › Auto · right-click", L"levels-auto-clip", kIdCount},
 
     {kRawDevelop, kRaw, Kind::Toggle, 0xE91B, L"Developing", L"Develop RAW files",
      L"Develop the sensor data. Off: show the camera's own preview picture, much faster.",
@@ -687,7 +709,9 @@ int Get(Id id, const State& st)
     case k3dSpeed: case kJoySpeed: return int(s.input[InputOf(id)].speed);
     case k3dDead: case kJoyDead: return int(s.input[InputOf(id)].deadZone);
     case kColorMgmt: return s.colorManagement;
-    case kAutoLevels: return s.autoStretch;
+    case kAutoStretch: return s.stretchStf;
+    case kLevelsClip: return int(std::lround(s.levelsAutoClip * 100));
+    case k3dDominant: return s.spaceDominant;
     case kRawDevelop: return s.rawDevelop;
     case kCameraColor: return s.cameraColor;
     case kLens: return s.lensCorrection;
@@ -734,7 +758,9 @@ void Set(Id id, State& st, int v)
     case k3dSpeed: case kJoySpeed: s.input[InputOf(id)].speed = uint32_t(std::clamp(v, 10, 400)); break;
     case k3dDead: case kJoyDead: s.input[InputOf(id)].deadZone = uint32_t(std::clamp(v, 0, 50)); break;
     case kColorMgmt: s.colorManagement = v != 0; break;
-    case kAutoLevels: s.autoStretch = v != 0; break;
+    case kAutoStretch: s.stretchStf = v != 0; break;
+    case kLevelsClip: s.levelsAutoClip = std::clamp(v, 1, 500) / 100.0; break;
+    case k3dDominant: s.spaceDominant = v != 0; break;
     case kRawDevelop: s.rawDevelop = v != 0; break;
     case kCameraColor: s.cameraColor = v != 0; break;
     case kLens: s.lensCorrection = v != 0; break;
@@ -874,7 +900,13 @@ void BuildOptions()
         swprintf(text, std::size(text), L"×%.4g per notch", gCustomWheel);
         gOpts[kWheel].push_back({wk, text, L"As Deneb.ini has it"});
     }
-    gOpts[kAutoLevels] = {{1, L"Auto stretch"}, {0, L"Min .. max"}};
+    gOpts[kAutoStretch] = {{1, L"STF"}, {0, L"Min .. max"}};
+    gOpts[kLevelsClip] = {{10, L"0.1 %"}, {20, L"0.2 %"}, {50, L"0.5 %"}};
+    if (const int clip = Get(kLevelsClip, g.was); OptIndex(kLevelsClip, clip) < 0) {  // another share typed into Deneb.ini
+        wchar_t text[32];
+        swprintf(text, std::size(text), L"%g %%", clip / 100.0);
+        gOpts[kLevelsClip].push_back({clip, text, L"As Deneb.ini has it"});
+    }
     // As Deneb's Config > Memory budget: Auto, the sizes up to four fifths of this PC's memory, the file's own size.
     const uint64_t physical = PhysicalMemoryBytes();
     gOpts[kRam].push_back({0, L"Auto (" + MemorySizeText(RamBudgetBytes(0, physical)) + L")", L"Two fifths of this PC's memory (default)"});

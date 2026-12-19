@@ -8,7 +8,7 @@
 namespace deneb {
 
 namespace {
-constexpr USHORT kPageGeneric = 0x01;
+constexpr USHORT kPageGeneric = 0x01, kPageButton = 0x09;
 constexpr USHORT kUsageJoystick = 0x04, kUsageGamepad = 0x05, kUsageMultiAxis = 0x08;  // multi-axis: the 3D mice
 constexpr USHORT kUsageX = 0x30, kUsageWheel = 0x38;  // X Y Z Rx Ry Rz Slider Dial Wheel: InputAxis' order
 
@@ -82,6 +82,7 @@ Controllers::Device& Controllers::Find(HANDLE device)
             }
         }
     }
+    if (!d.preparsed.empty()) d.buttons = HidP_MaxUsageListLength(HidP_Input, kPageButton, PHIDP_PREPARSED_DATA(d.preparsed.data()));
     d.caps = d.kind == kInput3dMouse && (info.hid.dwVendorId == 0x256F || info.hid.dwVendorId == 0x046D);
     d.fixed = d.axes.empty() && d.caps;
     d.ok = !d.axes.empty() || d.fixed;
@@ -129,6 +130,12 @@ bool Controllers::Describe(HANDLE device, ControllerInfo& out)
 
 bool Controllers::ParseFixed(const uint8_t* data, size_t size, ControllerReport& out)
 {
+    if (size >= 2 && data[0] == 3) {  // the buttons
+        out.buttons = 0;
+        for (size_t i = 1; i < std::min<size_t>(size, 5); ++i) out.buttons |= uint32_t(data[i]) << (8 * (i - 1));
+        out.hasButtons = true;
+        return true;
+    }
     if (size < 7) return false;
     int first;
     if (data[0] == 1) first = 0;       // the translation; 13 bytes: the rotation after it
@@ -180,6 +187,18 @@ bool Controllers::Parse(HRAWINPUT input, ControllerReport& out)
             out.axis[i] = float(std::clamp(t, -1.0, 1.0));
             out.has |= 1u << i;
             any = true;
+        }
+        if (d.buttons) {  // a report without them (another report ID) leaves them as they were
+            usages_.resize(d.buttons);
+            ULONG n = d.buttons;
+            if (HidP_GetUsages(HidP_Input, kPageButton, 0, PUSAGE(usages_.data()), &n, pp, PCHAR(const_cast<BYTE*>(report)), ULONG(each)) ==
+                HIDP_STATUS_SUCCESS) {
+                out.buttons = 0;
+                for (ULONG k = 0; k < n; ++k)
+                    if (usages_[k] >= 1 && usages_[k] <= 32) out.buttons |= 1u << (usages_[k] - 1);
+                out.hasButtons = true;
+                any = true;
+            }
         }
     }
     return any;

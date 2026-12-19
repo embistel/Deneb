@@ -18,6 +18,7 @@
 #include <appmodel.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -172,12 +173,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--zoom") { shot.zoom = _wtof(next().c_str()); continue; }
         if (a == L"--at") { std::wstring v = next(); swscanf(v.c_str(), L"%lf,%lf", &shot.cx, &shot.cy); continue; }
         if (a == L"--channel") { shot.channel = uint32_t(_wtoi(next().c_str())); continue; }
-        if (a == L"--auto-levels") { shot.autoLevels = true; continue; }
-        if (a == L"--levels") {
+        // --stretch full|minmax|stf: the display stretch (App::Stretching). Until 1.7.2 it was --levels
+        // full|auto|stretch, and --auto-levels min..max: those still do.
+        if (a == L"--stretch" || a == L"--levels") {
             const std::wstring m = next();
-            shot.levels = m == L"full" ? 0 : m == L"auto" ? 1 : m == L"stretch" ? 2 : -1;
+            shot.stretch = m == L"full" ? 0 : m == L"minmax" || m == L"auto" ? 1 : m == L"stf" || m == L"stretch" ? 2 : -1;
             continue;
         }
+        if (a == L"--auto-levels") { shot.stretch = 1; continue; }
         if (a == L"--bayer") {
             const std::wstring m = next();
             static const wchar_t* const kNames[] = {L"file", L"rggb", L"grbg", L"gbrg", L"bggr"};
@@ -206,20 +209,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
         if (a == L"--crop") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.crop[0], &shot.crop[1], &shot.crop[2], &shot.crop[3]); continue; }
         // The adjustment (of the --roi selection when there is one): --adjust B,C (B,C,S,T: saturation and temperature
-        // as earlier versions had them), --light HI,SH, --rgb R,G,B, --hue HUE,SAT, --color S,T (saturation, temperature),
-        // --exposure EX,GA (the X square's values).
-        if (a == L"--adjust" || a == L"--light" || a == L"--rgb" || a == L"--hue" || a == L"--color" || a == L"--exposure") {
+        // as earlier versions had them), --tone-levels BP,SH,R,MC,WP,HL (the levels strip: BP, WP in 1/10000, R in 1/1000,
+        // the rest -100..100), --rgb R,G,B, --hue HUE,SAT, --color S,T (saturation, temperature); --light HI,SH and
+        // --exposure EX,GA, the H and X squares of 1.7, are made levels.
+        if (a == L"--adjust" || a == L"--light" || a == L"--rgb" || a == L"--hue" || a == L"--color" || a == L"--exposure" ||
+            a == L"--tone-levels") {
             const std::wstring v = next();
-            int x[4] = {};
-            const int n = swscanf(v.c_str(), L"%d,%d,%d,%d", &x[0], &x[1], &x[2], &x[3]);
+            int x[6] = {};
+            const int n = swscanf(v.c_str(), L"%d,%d,%d,%d,%d,%d", &x[0], &x[1], &x[2], &x[3], &x[4], &x[5]);
             Adjust& j = shot.adjust;
             if (a == L"--adjust" && n >= 2) {
                 j.brightness = x[0]; j.contrast = x[1];
                 if (n >= 4) { j.saturation = x[2]; SetTemperature(j, x[3]); }
+            } else if (a == L"--tone-levels" && n == 6) {
+                j.white = std::clamp(x[4], kLevelsGap, kLevelsMaxWhite);
+                j.black = std::clamp(x[0], 0, j.white - kLevelsGap);
+                j.shadow = x[1]; j.mid = std::clamp(x[2], kMidMin, kMidMax); j.midContrast = x[3]; j.highlight = x[5];
             } else if (a == L"--exposure" && n == 2) {
-                j.exposure = x[0]; j.gamma = x[1];
+                LevelsFromExposure(j, x[0], x[1]);
             } else if (a == L"--light" && n == 2) {
-                j.highlights = x[0]; j.shadows = x[1];
+                LevelsFromLight(j, x[0], x[1]);
             } else if (a == L"--rgb" && n == 3) {
                 j.red = x[0]; j.green = x[1]; j.blue = x[2];
             } else if (a == L"--hue" && n == 2) {

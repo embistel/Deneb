@@ -84,16 +84,7 @@ bool SameColour(const AdjustSet& a0, const AdjustSet& b0)
 }
 
 // [Quick colour] of Deneb.ini as ParseAdjust and ParseCurve read it.
-std::wstring AdjustIni(const Adjust& a)
-{
-    wchar_t buf[128];
-    swprintf(buf, std::size(buf), L"%d,%d,%d,%d,%d,%d,%d,%d,%d", a.brightness, a.contrast, a.highlights, a.shadows, a.red, a.green, a.blue,
-             a.hue, a.saturation);
-    std::wstring s = buf;
-    // Exposure and gamma after them, only when set: nine values stay readable by 1.6.0 and earlier.
-    if (a.HasExposure()) s += L"," + std::to_wstring(a.exposure) + L"," + std::to_wstring(a.gamma);
-    return s;
-}
+std::wstring AdjustIni(const Adjust& a) { return AdjustCsv(a); }
 
 std::wstring CurveIni(const Curve& c)
 {

@@ -52,7 +52,8 @@ constexpr UINT WM_APP_XMP_SIDECAR = WM_APP + 12;  // a sidecar newer than a file
 constexpr UINT WM_APP_DEVICE_LOST = WM_APP + 13;  // Present found the device lost (App::OnDeviceLost)
 constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings (App::TakeConfigChanges)
 // A game controller's report made up (checks without the device): wParam X, Y and Z, lParam Rx, Ry and Rz, as a 3D
-// mouse's counts (about +-350 full deflection), 16 bits each from the lowest; wParam's bit 48: of a joystick.
+// mouse's counts (about +-350 full deflection), 16 bits each from the lowest; wParam's bit 48: of a joystick; lParam's
+// bits 48..55 the buttons held, bit 56: the report has them (else it has no axes).
 constexpr UINT WM_APP_SPACE = WM_APP + 15;
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
@@ -60,6 +61,7 @@ constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (
 constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is under way, for its bar (App::DrawProgress)
 constexpr UINT_PTR TIMER_SPACE = 7;     // the 3D mouse's cap off its rest: the motion between its reports (App::SpaceStep)
 constexpr UINT_PTR TIMER_KEYZOOM = 8;   // a zoom key held: its smooth zoom (App::KeyZoomStep)
+constexpr UINT_PTR TIMER_LEVELS = 9;    // the levels strip's exposure readout and first-time hint fading (App::LevelsTick)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = kViewerWindowClass;  // (settings.h: deneb_config finds the open windows by it)
 const wchar_t* kSurfaceClassName = L"DenebSurface";
@@ -114,20 +116,22 @@ constexpr uint32_t kLabelItems = 6;
 const wchar_t* const kLabelNames[kLabelItems] = {L"", L"Red", L"Yellow", L"Green", L"Blue", L"Purple"};
 constexpr UINT IDM_TAGS = 0x17A0;              // Measure > Point tags
 constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
-constexpr UINT IDM_LOCK_LEVELS = 0x17C0;       // View > Lock levels
+constexpr UINT IDM_LOCK_STRETCH = 0x17C0;      // View > Colour map > Lock stretch (it was View > Lock levels)
 // 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
 constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
 constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Config > Remember window position
 constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Config > Resize window to image on Next / Previous
 constexpr UINT IDM_REDEVELOP = 0x1A50;        // View > Redevelop RAW (the camera RAW on screen developed)
-constexpr UINT IDM_AUTO_STRETCH = 0x1A60, IDM_AUTO_MINMAX = 0x1A70;  // View > Auto levels > Stretch, Min..max (A's auto)
+// View > Colour map > Auto: STF, Auto: min..max (A's auto stretch; they were View > Auto levels > Stretch, Min..max).
+constexpr UINT IDM_STRETCH_STF = 0x1A60, IDM_STRETCH_MINMAX = 0x1A70;
 constexpr UINT IDM_RAM_BUDGET = 0x1A80;  // + 16 * i: Config > Memory budget > Auto, kRamSizesGB..., then a size Deneb.ini gave
 constexpr UINT IDM_RELOAD_CONFIG = 0x1B10;    // Config > Reload config (Deneb.ini, deneb_keys.ini read again)
 constexpr UINT IDM_SETTINGS = 0x1B20;         // Config > Settings (deneb_config.exe)
 constexpr UINT IDM_COPY_FILE = 0x1B30;        // File > Copy file (to the clipboard, as Explorer's Ctrl+C)
 constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
 constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
+constexpr UINT IDM_AUTO_STRETCH = 0x1B60;     // View > Colour map > Auto stretch (A; it was [Instance] Levels)
 constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
@@ -158,7 +162,7 @@ enum : uint32_t {
     IDC_NEXT = 0x2001, IDC_PREV, IDC_FIRST, IDC_LAST, IDC_SCROLL_UP, IDC_SCROLL_DOWN, IDC_ZOOM_IN, IDC_ZOOM_OUT,
     IDC_ZOOM_200, IDC_ZOOM_400, IDC_ZOOM_800, IDC_ZOOM_1600, IDC_ZOOM_3200, IDC_ZOOM_6400, IDC_ZOOM_12800,  // consecutive
     IDC_CH_COMPOSITE, IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA,  // consecutive
-    IDC_LEVELS, IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
+    IDC_PAUSE, IDC_FRAME_NEXT, IDC_FRAME_PREV, IDC_COPY, IDC_COPY_PATH, IDC_CROP, IDC_UNDO, IDC_REDO,
     IDC_CLOSE, IDC_SELECT_ALL, IDC_DELETE, IDC_CANCEL,
     IDC_FRAME_FIRST, IDC_FRAME_LAST, IDC_PAGE_NEXT, IDC_PAGE_PREV, IDC_OPEN_EXTERNAL, IDC_TAG_NEXT, IDC_TAG_PREV,
     IDC_BAYER_NEXT, IDC_BROWSE_PREV, IDC_BROWSE_NEXT, IDC_CH_CFA, IDC_CH_SITES,
@@ -195,7 +199,6 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_CH_GREEN, L"Channel green", L"^2", L"!2"}, {IDC_CH_BLUE, L"Channel blue", L"^3", L"!3"},
     {IDC_CH_ALPHA, L"Channel alpha", L"^4", L"!4"}, {IDC_CH_CFA, L"Channel CFA (Bayer sites in colour)", L"^5", L"", L"Channel CFA (camera RAW)"},
     {IDC_CH_SITES, L"Channel Bayer sites in grey", L"^6"},
-    {IDC_LEVELS, L"Levels", L"A", L"L"},  // L is the horizontal profile's now
     {IDC_PAUSE, L"Pause animation", L"P, Slash", L"P"},  // Slash was the help's (1.6.1)
     // Frames of an animation, or pages of a multi-page file. New keys are items of their own: an item already in a
     // user's deneb_keys.ini keeps the keys written there, so a key added to its defaults would never reach them.
@@ -301,9 +304,10 @@ const wchar_t* kHelp =
     L"                             shown by an icon at the status bar's left\n"
     L"Ctrl+5 / Ctrl+6              CFA: a Bayer frame's sites (camera RAW, FITS with BAYERPAT), from 100% up,\n"
     L"                             each in its filter's colour / in grey (a RAW's before white balance)\n"
-    L"A                            auto levels on / off (off: full bit depth; DICOM: its window); auto is\n"
-    L"                             the auto stretch or min..max (View > Auto levels); a tag says which\n"
-    L"Shift+A                      lock levels: the next images through this window / stretch\n"
+    L"A                            auto stretch on / off: the values over the screen, gray or a colour map\n"
+    L"                             (off: full bit depth; DICOM: its window); auto is the STF or min..max\n"
+    L"                             (View > Colour map); a tag says which. Shown only, never saved\n"
+    L"Shift+A                      lock stretch: the next images through this one\n"
     L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
     L"Shift+L                      lens correction of camera RAWs on / off: the distortion straightened as\n"
     L"                             the camera straightens its JPEG (Sony, Fujifilm, Nikon Z, Panasonic,\n"
@@ -311,7 +315,7 @@ const wchar_t* kHelp =
     L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
     L"                             or below; drag 1 a pixel; right-click clears\n"
     L"                             (Alt+Space > View > Colour map > Display colour map)\n"
-    L"Colour bar end drag          the window by hand (Manual): the value under or over the bar, up or\n"
+    L"Colour bar end drag          the stretch by hand (Manual): the value under or over the bar, up or\n"
     L"                             down; Shift finer. Kept for the next images; A goes back to auto\n"
     L"P or /                       play / pause: animation, multi-page TIFF\n"
     L". / ,   Ctrl+PgDn / PgUp     next / previous frame or page\n"
@@ -326,17 +330,23 @@ const wchar_t* kHelp =
     L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH, JPEG, WebP; JPEG: lossless crop)\n"
     L"Ctrl+Shift+R                 save resized as: 800,600 (another ratio: crop / stretch / fit inside),\n"
     L"                             800 the long side, 800, or ,600 one side, 50% a scale\n"
-    L"B / X / H / J / C            adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
-    L"                             B brightness / contrast    X exposure (EV) / gamma\n"
-    L"                             H highlights / shadows     C curves\n"
+    L"B / H / J / C                adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
+    L"                             B brightness / contrast    H (or X) tone levels\n"
+    L"                             C curves\n"
     L"                             J (or U) R G B, hue and saturation in one colour circle.\n"
     L"                             The same key, the icon or Esc closes it\n"
     L"Panel click / drag           the value under the pointer; right-click: this panel to 0\n"
     L"                             (of the ROI when one is selected; Esc while dragging: undo it)\n"
+    L"Tone levels (H)              black handle: black point / shadows; mid: gamma / midtone\n"
+    L"                             contrast; white: white point (the exposure) / highlights.\n"
+    L"                             Drag elsewhere across, or the wheel over it: the exposure;\n"
+    L"                             double-click or right-click a handle: it back, elsewhere all;\n"
+    L"                             middle-click a handle: type its values; Auto: black and white\n"
+    L"                             at 0.1% of the samples (right-click Auto: 0.2%, 0.5%)\n"
     L"Colour circle (J)            inside: the R G B point; drag the ring round: hue;\n"
     L"                             drag the circle inside it in or out: saturation;\n"
     L"                             right-click on one of them: that one to 0\n"
-    L"Shift + panel drag           one axis: B X H across or up, J's point along a spoke\n"
+    L"Shift + panel drag           one axis: B and H across or up, J's point along a spoke\n"
     L"L / K                        profile along a row / column (icons above the adjust ones):\n"
     L"                             click puts the line, drag up-down (K: sideways) widens it to 1023;\n"
     L"                             the pointer reads the value; min max mean sd of the band\n"
@@ -1309,7 +1319,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         fitted = autoFit_ || !sameShown;
         if (fitted) AutoFit(false);
         ClampView();
-        ResetLevels();
+        FitStretch();
     } else {
         image_.reset();
         gpu_.reset();
@@ -1891,10 +1901,10 @@ void App::WheelZoom(int delta, bool fineRate, POINT p)
             fine ? (fineCtrl_ ? "fine/fine-rate" : "fine") : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
 }
 
-void App::ResetLevels()
+void App::FitStretch()
 {
     // The images read ahead are measured for it.
-    loader_.SetAutoStretch(astroLevelsAuto_ && settings_.autoStretch, levelsAuto_ && settings_.autoStretch);
+    loader_.SetAutoStretch(astroStretchOn_ && settings_.stretchStf, stretchOn_ && settings_.stretchStf);
     if (!image_) return;
     Image& img = *image_;
     const float nominal = float(img.NominalMax());
@@ -1911,10 +1921,10 @@ void App::ResetLevels()
         lockApplied_ = true;
         return;
     }
-    const int mode = ShownLevelsMode();
+    const Stretching mode = ShownStretch();
     for (float& m : view_.mid) m = 0.5f;
-    if (mode == 2) {
-        // Auto stretch: the window from just below the sky background to the top, and the midtones balance that
+    if (mode == Stretching::Stf) {
+        // The STF: the window from just below the sky background to the top, and the midtones balance that
         // brings the background to a quarter of full brightness (stretch.h). Linked: R, G and B alike.
         if (stretchOf_.lock() != image_) {
             // Measured when it was read ahead (Loader::MeasureStretchAhead), or now; then kept with it for the next
@@ -1950,13 +1960,13 @@ void App::ResetLevels()
             for (int c = 0; c < 3; ++c) std::swap(view_.lo[c], view_.hi[c]);
         return;
     }
-    bool useAuto = mode == 1;
+    bool useAuto = mode == Stretching::MinMax;
     // A DICOM file with a window of its own (Window Center / Width, or a VOI LUT's range) opens through it, as a
     // DICOM viewer shows it, in place of its full bit depth (one among its values: Image::UsesFileWindow).
-    const bool fileWindow = mode == 0 && img.UsesFileWindow();
-    // PQ / HLG / BT.2020: full bit depth = the whole signal range through the colour transform; auto levels shows
-    // the raw signal min..max instead (no transform), like any other image.
-    view_.colorManage = mode == 0;
+    const bool fileWindow = mode == Stretching::Full && img.UsesFileWindow();
+    // PQ / HLG / BT.2020: full bit depth = the whole signal range through the colour transform; an auto stretch
+    // shows the raw signal min..max instead (no transform), like any other image.
+    view_.colorManage = mode == Stretching::Full;
     if (img.type == PixelType::F32 && !useAuto && !fileWindow && !img.color.Managed()) {
         // Float data outside [0,1] (raw sensor values, depth, ...) is shown min..max.
         for (uint32_t c = 0; c < std::min(img.channels, 3u); ++c)
@@ -1985,19 +1995,19 @@ void App::ResetLevels()
     if (img.NominalMax() != clipScale_) view_.clipHiOn = view_.clipLoOn = false;
 }
 
-std::wstring App::LevelsModeText() const
+std::wstring App::StretchText() const
 {
-    const int shown = ShownLevelsMode();
+    const Stretching shown = ShownStretch();
     std::wstring t;
     if (lockApplied_ && lock_.byHand && image_) {
         return L"by hand (" + FormatSample(*image_, std::min(view_.lo[0], view_.hi[0])) + L".." +
                FormatSample(*image_, std::max(view_.lo[0], view_.hi[0])) + (image_->inverted ? L"), inverted" : L")");
     }
-    if (shown == 0 && image_ && image_->UsesFileWindow()) t = L"the file's window (" + Utf8ToWide(image_->windowText) + L")";
-    else if (shown == 0) t = LevelsMode() == 2 ? L"full bit depth (the log helix, in place of the auto stretch)" : L"full bit depth";
-    else if (shown == 1) t = L"auto (min..max)";
-    else t = HelixShown() ? L"auto stretch (the log helix in its place: full bit depth)"
-           : stretchFlat_ ? L"auto stretch (no spread to stretch: min..max)" : L"auto stretch";
+    if (shown == Stretching::Full && image_ && image_->UsesFileWindow()) t = L"the file's window (" + Utf8ToWide(image_->windowText) + L")";
+    else if (shown == Stretching::Full)
+        t = StretchMode() == Stretching::Stf ? L"full bit depth (the log helix, in place of the STF)" : L"full bit depth";
+    else if (shown == Stretching::MinMax) t = L"auto, min..max";
+    else t = stretchFlat_ ? L"auto, STF (no spread to stretch: min..max)" : L"auto, STF";
     if (image_ && image_->inverted) t += L", inverted";
     return t;
 }
@@ -2155,11 +2165,11 @@ bool App::HelixShown() const
     return view_.colorMap == uint32_t(ColorMap::LogHelix) && GrayView();
 }
 
-int App::ShownLevelsMode() const
+App::Stretching App::ShownStretch() const
 {
-    const int mode = LevelsMode();
+    const Stretching mode = StretchMode();
     // A camera RAW's mosaic is not stretched: LibRaw's brightness curve is already in what it shows.
-    return mode == 2 && (HelixShown() || (image_ && image_->IsRawBayer())) ? 0 : mode;
+    return mode == Stretching::Stf && (HelixShown() || (image_ && image_->IsRawBayer())) ? Stretching::Full : mode;
 }
 
 void App::SetColorMap(uint32_t m)
@@ -2167,11 +2177,11 @@ void App::SetColorMap(uint32_t m)
     if (m >= kColorMapCount) return;
     const bool helixWas = HelixShown();
     view_.colorMap = m;
-    if (HelixShown() != helixWas && LevelsMode() == 2) ResetLevels();  // the stretch, or full bit depth for the helix
+    if (HelixShown() != helixWas && StretchMode() == Stretching::Stf) FitStretch();  // the stretch, or full bit depth for the helix
     Log("colour map -> %s", WideToUtf8(ColorMapLabel(ColorMap(m))).c_str());
     std::wstring t = std::wstring(L"Colour map: ") + ColorMapLabel(ColorMap(m));
     if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: Ctrl+1..4)";
-    else if (HelixShown() && LevelsMode() == 2) t += L"  (in place of the auto stretch: full bit depth)";
+    else if (HelixShown() && StretchMode() == Stretching::Stf) t += L"  (in place of the STF: full bit depth)";
     Toast(t, 1100);
     Invalidate();
 }
@@ -2357,7 +2367,7 @@ void App::ColorBarDrag(int y)
             ends[k] = nv;
         }
         if (changed) {
-            CaptureLevelsLock();  // kept for the images after this one, as Lock levels keeps it
+            CaptureStretchLock();  // kept for the images after this one, as Lock stretch keeps it
             lock_.byHand = true;
         }
         Invalidate();
@@ -2561,7 +2571,7 @@ void App::CropToSelection()
     cropWasLast_ = true;
     autoFit_ = true;
     AutoFit(true);
-    ResetLevels();
+    FitStretch();
     UpdateTitle();
     Toast(L"Cropped to " + std::to_wstring(crop->width) + L"×" + std::to_wstring(crop->height) + L"  (Ctrl+Z undo, Ctrl+S save, Ctrl+Shift+S save as)");
     Invalidate();
@@ -2579,7 +2589,7 @@ void App::UndoCrop()
     cropWasLast_ = false;
     autoFit_ = true;
     AutoFit(false);
-    ResetLevels();
+    FitStretch();
     UpdateTitle();
     Invalidate();
 }
@@ -3526,6 +3536,7 @@ struct TagAsk {
     std::wstring label;
     POINT at;    // the tag (screen px)
     int number;  // the tag's, for the caption
+    std::wstring caption = {};  // another caption (the levels' values: App::LevelsAsk)
 };
 
 INT_PTR CALLBACK TagLabelProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
@@ -3534,7 +3545,7 @@ INT_PTR CALLBACK TagLabelProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
         const TagAsk& a = *reinterpret_cast<const TagAsk*>(lp);
-        SetWindowTextW(dlg, (L"Point tag " + std::to_wstring(a.number) + L": label").c_str());
+        SetWindowTextW(dlg, (a.caption.empty() ? L"Point tag " + std::to_wstring(a.number) + L": label" : a.caption).c_str());
         const HWND edit = GetDlgItem(dlg, kRenameEdit);
         SendMessageW(edit, EM_LIMITTEXT, 200, 0);
         SetWindowTextW(edit, a.label.c_str());
@@ -5767,7 +5778,8 @@ D2D1_RECT_F App::ToolPanelRect() const
     const D2D1_RECT_F bar = ToolBarRect();
     const float right = ToolBarShown() ? bar.left - std::round(6 * s) : bar.right;
     const bool top = IsMeasure(tool_);
-    // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons).
+    // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons, the levels'
+    // Auto). Every adjust tool has the same square, the tone levels' strip too: its heights get the room.
     const float foot = std::round(30 * s);
     float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
     side = std::min(side, right - m - 2 * pad);
@@ -5795,6 +5807,14 @@ D2D1_RECT_F App::PanelChannelRect(int c) const
     return D2D1::RectF(left, reset.top, left + w, reset.top + h);
 }
 
+D2D1_RECT_F App::PanelAutoRect() const
+{
+    const float s = DpiScale(), h = std::round(24 * s), w = std::round(48 * s);
+    const D2D1_RECT_F reset = PanelResetRect();
+    const float left = reset.right + std::round(8 * s);
+    return D2D1::RectF(left, reset.top, left + w, reset.top + h);
+}
+
 int App::PanelButtonAt(int x, int y) const
 {
     if (!ToolsShown() || int(tool_) < 1 || int(tool_) > int(kToolCount) || !image_) return -1;
@@ -5802,6 +5822,7 @@ int App::PanelButtonAt(int x, int y) const
     if (tool_ == Tool::Curve && view_.channelMode == 4) return -1;
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
     if (in(PanelResetRect())) return 3;
+    if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
     if (tool_ == Tool::Curve && image_ && image_->srcChannels >= 3)
         for (int c = 0; c < 3; ++c)
             if (in(PanelChannelRect(c))) return c;
@@ -5813,6 +5834,7 @@ RECT App::ToolControlRect() const
     const float s = DpiScale(), pad = std::round(10 * s), title = std::round(24 * s);
     const D2D1_RECT_F p = ToolPanelRect();
     const LONG left = LONG(p.left + pad), top = LONG(p.top + title), side = LONG(p.right - pad) - left;
+    if (tool_ == Tool::Levels) return RECT{left, top, left + side, LONG(p.bottom - std::round(30 * s))};  // the strip
     return RECT{left, top, left + side, top + side};
 }
 
@@ -5848,6 +5870,14 @@ void App::SetTool(Tool t)
     curveHot_ = curveDrag_ = -1;
     panelHot_ = -1;
     colorHot_ = colorPart_ = ColorPart::None;
+    levelsHot_ = levelsPart_ = -1;
+    levelsWheel_ = 0;
+    if (t == Tool::Levels && settings_.levelsHint && shot_.out.empty() && ToolsShown()) {  // the first time: which way they go
+        levelsHintUntil_ = NowMs() + 6000;
+        settings_.levelsHint = false;
+        Remember(L"levels-hint");
+        StartLevelsTimer();
+    }
     if (LogEnabled() && t != Tool::None && ToolsShown()) {
         const RECT sq = ToolControlRect();
         Log("tool %d open: control %ld,%ld %ldx%ld, wheel radius %.1f", int(t), sq.left, sq.top, sq.right - sq.left, sq.bottom - sq.top,
@@ -6025,14 +6055,6 @@ bool App::HandlePoint(const Adjust& a, double& hx, double& hy) const
         hx = cx + a.contrast / 100.0 * half;
         hy = cy - a.brightness / 100.0 * half;
         return true;
-    case Tool::Exposure:
-        hx = cx + a.exposure / 100.0 * half;
-        hy = cy - a.gamma / 100.0 * half;
-        return true;
-    case Tool::Light:
-        hx = cx + a.highlights / 100.0 * half;
-        hy = cy - a.shadows / 100.0 * half;
-        return true;
     case Tool::Color: {
         double px, py;
         CirclePoint(a, px, py);
@@ -6054,20 +6076,15 @@ void App::SetToolValue(double x, double y, bool lock)
     // Shift: where the press found the handle is the anchor; the point keeps to one axis through it.
     double ax = 0, ay = 0;
     if (lock && !HandlePoint(adjustStart_, ax, ay)) lock = false;
-    // B, X and H: across (the value along the bottom ruler) or up (the left one), whichever the point went further.
+    // B: across (the value along the bottom ruler) or up (the left one), whichever the point went further.
     const bool across = std::fabs(x - ax) >= std::fabs(y - ay);
     switch (tool_) {
     case Tool::Tone:  // right: more contrast, up: brighter
         if (!lock || across) a.contrast = axis((x - cx) / half);
         if (!lock || !across) a.brightness = axis((cy - y) / half);
-        break;
-    case Tool::Exposure:  // right: more exposure, up: a higher gamma (brighter midtones)
-        if (!lock || across) a.exposure = axis((x - cx) / half);
-        if (!lock || !across) a.gamma = axis((cy - y) / half);
-        break;
-    case Tool::Light:  // right: lighter highlights, up: lighter shadows
-        if (!lock || across) a.highlights = axis((x - cx) / half);
-        if (!lock || !across) a.shadows = axis((cy - y) / half);
+        // The contrast turns about the image's median as the levels leave it, taken as it starts from 0.
+        if (a.contrast == 0) a.pivot = 0;
+        else if (a.pivot == 0) a.pivot = ContrastPivot();
         break;
     case Tool::Color: {
         const double px = (x - cx) / wheel, py = (cy - y) / wheel;
@@ -6128,9 +6145,8 @@ void App::SetToolValue(double x, double y, bool lock)
 void App::ClearToolValues(Tool t, Adjust& a)
 {
     switch (t) {
-    case Tool::Tone: a.brightness = a.contrast = 0; break;
-    case Tool::Exposure: a.exposure = a.gamma = 0; break;
-    case Tool::Light: a.highlights = a.shadows = 0; break;
+    case Tool::Tone: a.brightness = a.contrast = a.pivot = 0; break;
+    case Tool::Levels: a.ClearLevels(); break;
     case Tool::Color: a.red = a.green = a.blue = a.hue = a.saturation = 0; break;
     default: break;
     }
@@ -6161,6 +6177,24 @@ bool App::PanelPress(int x, int y, bool right)
         ResetTool();
         return true;
     }
+    if (b == 4) {  // Auto; right-click: how much of the samples it leaves beyond black and white
+        if (!right) {
+            AutoLevelsTool();
+            return true;
+        }
+        static const double kClips[] = {0.1, 0.2, 0.5};
+        double next = kClips[0];
+        for (const double c : kClips)
+            if (c > settings_.levelsAutoClip + 1e-9) {
+                next = c;
+                break;
+            }
+        settings_.levelsAutoClip = next;
+        Remember(L"levels-auto-clip");
+        Toast(L"Auto levels: " + std::wstring(next == 0.1 ? L"0.1" : next == 0.2 ? L"0.2" : L"0.5") + L"% of the samples beyond black and white",
+              1800);
+        return true;
+    }
     if (right) return true;
     if (view_.channelMode >= 1 && view_.channelMode <= 3) {
         Toast(L"One channel is shown alone: the buttons pick channels in the colour view (Ctrl+`)", 2200);
@@ -6187,6 +6221,7 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
     }
     if (PanelPress(x, y, right)) return true;
     if (!ToolUsable(tool_, true)) return true;
+    if (tool_ == Tool::Levels) return LevelsPress(x, y, right);
     const RECT sq = ToolControlRect();
     const bool inSquare = x >= sq.left && x < sq.right && y >= sq.top && y < sq.bottom;
     if (tool_ == Tool::Curve) {
@@ -6240,6 +6275,7 @@ void App::ToolMove(int x, int y, bool shift)
 {
     if (!toolDrag_) return;
     if (tool_ == Tool::Curve) CurveMove(x, y);
+    else if (tool_ == Tool::Levels) LevelsMove(x, y, shift);
     else SetToolValue(x + grabX_, y + grabY_, shift);
 }
 
@@ -6251,6 +6287,8 @@ void App::ToolRelease(bool cancel)
     toolDrag_ = false;
     curveDrag_ = -1;
     colorPart_ = ColorPart::None;
+    levelsPart_ = -1;
+    levelsLock_ = 0;
     if (held && GetCapture() == hwnd_) ReleaseCapture();
     const auto it = adjusts_.find(AdjustKey(ShownPath()));
     if (it == adjusts_.end()) {
@@ -6634,6 +6672,627 @@ void App::DrawCurveOverlay(const RECT& square, const Hud::PanelFootView& foot)
     hud_.CurveOverlay(square, cv);
 }
 
+// ---------------------------------------------------------------------------------------------- levels strip
+// Where the strip puts its values (client px): across, a value of the image (1.0 its white) from left to one, and
+// past it (an image with headroom) on a log2 scale up to right at the headroom's top; up, a handle's height from
+// bottom (-100) through mid (0) to top (+100). The markers' row under it all.
+struct LevelsAxes {
+    double left = 0, right = 0, one = 0, top = 0, bottom = 0, mid = 0, markerTop = 0, markerBottom = 0, head = 1;
+    double X(double v) const
+    {
+        if (!(v > 0)) return left;
+        if (v <= 1.0 || head <= 1.0) return left + (one - left) * std::min(v, 1.0);
+        return one + (right - one) * std::min(1.0, std::log2(v) / std::log2(head));
+    }
+    double V(double x) const
+    {
+        if (x <= one || head <= 1.0) return (x - left) / (one - left);
+        return std::exp2(std::min(1.0, (x - one) / (right - one)) * std::log2(head));
+    }
+    double Y(double h) const { return mid - h / 100.0 * (mid - top); }
+    int H(double y) const { return std::clamp(int(std::lround((mid - y) / (mid - top) * 100.0)), -100, 100); }
+};
+
+namespace {
+constexpr double kLvZone = 0.12;    // the strip's part past 1.0 (an image with headroom)
+constexpr double kLvReach = 22;     // px at 100%: a press this near a handle takes it
+constexpr double kLvLock = 6;       // px at 100%: Shift's axis is the way the pointer went this far
+constexpr double kLvDetent = 6;     // px at 100%: the white point holds at 1.0 this near it
+constexpr double kLvEvMs = 1200;    // the exposure's readout after a wheel notch
+constexpr int kLvBins = 1024, kLvHeadBins = 128;  // the samples counted: 0..1, then the headroom on a log2 scale
+
+int LevelsBin(float v, double head)
+{
+    if (!(v > 0)) return 0;
+    if (v < 1.0f || head <= 1.0) return std::min(int(v * kLvBins), kLvBins - 1);
+    return kLvBins + std::min(kLvHeadBins - 1, int(std::log2(double(v)) / std::log2(head) * kLvHeadBins));
+}
+
+void LevelsBinRange(int b, double head, double& v0, double& v1)
+{
+    if (b < kLvBins) {
+        v0 = double(b) / kLvBins;
+        v1 = double(b + 1) / kLvBins;
+        return;
+    }
+    const double k = std::log2(std::max(head, 1.0)) / kLvHeadBins;
+    v0 = std::exp2(double(b - kLvBins) * k);
+    v1 = std::exp2(double(b - kLvBins + 1) * k);
+}
+
+// n spread over the columns [x0, x1) (column i: [i, i + 1)) by how much of each it covers.
+void Spread(std::vector<double>& cols, double x0, double x1, double n)
+{
+    if (cols.empty()) return;
+    const double last = double(cols.size()) - 1e-6;
+    double lo = std::clamp(std::min(x0, x1), 0.0, last), hi = std::clamp(std::max(x0, x1), 0.0, last);
+    if (hi - lo < 1e-9) {
+        cols[size_t(lo)] += n;
+        return;
+    }
+    for (size_t i = size_t(lo); i <= size_t(hi); ++i) cols[i] += n * (std::min(hi, i + 1.0) - std::max(lo, double(i))) / (hi - lo);
+}
+
+// The columns smoothed a little (1 2 3 2 1) as the curves' histogram is, as heights 0..1 of their tallest between
+// from and to (the ends, where the clipped values pile up, left out of that).
+std::vector<double> Heights(const std::vector<double>& cols, size_t from, size_t to)
+{
+    std::vector<double> h(cols.size());
+    for (size_t i = 0; i < cols.size(); ++i) {
+        static const double kW[5] = {1, 2, 3, 2, 1};
+        double sum = 0, weight = 0;
+        for (int k = -2; k <= 2; ++k) {
+            const ptrdiff_t j = ptrdiff_t(i) + k;
+            if (j < 0 || size_t(j) >= cols.size()) continue;
+            sum += kW[k + 2] * cols[size_t(j)];
+            weight += kW[k + 2];
+        }
+        h[i] = sum / weight;
+    }
+    double most = 0;
+    for (size_t i = from; i < std::min(to, h.size()); ++i) most = std::max(most, h[i]);
+    if (most <= 0)
+        for (const double v : h) most = std::max(most, v);
+    if (most > 0)
+        for (double& v : h) v = std::min(1.0, v / most);
+    return h;
+}
+
+// a's black and white: a0's scaled about 0 so that the white point is wp (1.0 its white), kept in reach (white up to
+// top, or where a0 has it already; black and white kLevelsGap apart). The mid, a place between them, follows.
+void Expose(Adjust& a, const Adjust& a0, double wp, int top)
+{
+    const double w0 = std::max(a0.white, 1), b0 = a0.black;
+    const double lo = std::max(double(kLevelsGap), w0 > b0 ? w0 * kLevelsGap / (w0 - b0) : double(kLevelsGap));
+    const double hi = std::max(double(top), w0);
+    const double w = std::clamp(wp * kLevelsUnit, lo, std::max(lo, hi));
+    a.white = int(std::lround(w));
+    a.black = std::clamp(int(std::lround(b0 * w / w0)), 0, std::max(0, a.white - kLevelsGap));
+}
+
+std::wstring EvText(double ev)
+{
+    wchar_t b[32];
+    swprintf(b, std::size(b), L"%+.2f EV", std::fabs(ev) < 0.005 ? 0.0 : ev);
+    return b;
+}
+}  // namespace
+
+LevelsAxes App::LevelsGeometry() const
+{
+    const RECT sq = ToolControlRect();
+    const double s = DpiScale();
+    // Edge to edge, as B's square: 0 and the heights' -100 on the frame's left and bottom edges, 1.0 (or the
+    // headroom's end) and +100 on its right and top ones; the markers on the bottom ruler, over the histograms.
+    LevelsAxes ax;
+    ax.head = image_ ? AdjustHeadroom(*image_) : 1.0;
+    ax.left = sq.left + 1;
+    ax.right = sq.right - 1;
+    ax.markerBottom = sq.bottom - 2;
+    ax.markerTop = ax.markerBottom - std::round(15 * s);  // the handles' marks on the bottom ruler, B's length
+    ax.bottom = sq.bottom - 1;
+    ax.top = sq.top + 1;
+    ax.mid = std::floor((ax.top + ax.bottom) * 0.5) + 0.5;
+    ax.one = ax.head > 1.0 ? std::round(ax.left + (ax.right - ax.left) * (1.0 - kLvZone)) : ax.right;
+    return ax;
+}
+
+int App::LevelsTop() const
+{
+    const double head = image_ ? AdjustHeadroom(*image_) : 1.0;
+    return std::clamp(int(std::lround(head * kLevelsUnit)), kLevelsUnit, kLevelsMaxWhite);
+}
+
+bool App::LevelsHandlePoint(const Adjust& a, int part, double& hx, double& hy) const
+{
+    const LevelsAxes ax = LevelsGeometry();
+    const double bp = a.black / double(kLevelsUnit), wp = a.white / double(kLevelsUnit);
+    switch (part) {
+    case kLvBlack: hx = ax.X(bp); hy = ax.Y(a.shadow); return true;
+    case kLvMid: hx = ax.X(bp + std::clamp(a.mid, kMidMin, kMidMax) / 1000.0 * (wp - bp)); hy = ax.Y(a.midContrast); return true;
+    case kLvWhite: hx = ax.X(wp); hy = ax.Y(a.highlight); return true;
+    default: return false;
+    }
+}
+
+int App::LevelsHandleAt(int x, int y) const
+{
+    if (tool_ != Tool::Levels || !ToolsShown() || !image_) return -1;
+    const LevelsAxes ax = LevelsGeometry();
+    const Adjust a = ShownAdjust();
+    const double s = DpiScale();
+    const bool row = y >= ax.markerTop - 3 * s && y <= ax.markerBottom + 4 * s;  // the marks' (the bottom ruler)
+    int best = -1;
+    double bestD = kLvReach * s;
+    for (const int p : {kLvMid, kLvBlack, kLvWhite}) {  // the mid first: drawn over the others, it wins a tie
+        double hx = 0, hy = 0;
+        LevelsHandlePoint(a, p, hx, hy);
+        double d = std::hypot(hx - x, hy - y);
+        if (row && std::fabs(hx - x) <= 9 * s) d = std::min(d, std::fabs(hx - x));
+        if (d < bestD) {
+            bestD = d;
+            best = p;
+        }
+    }
+    return best;
+}
+
+void App::StoreTarget(const Adjust& a)
+{
+    FileAdjust* fa = AdjustOf(ShownPath());
+    if (!fa) return;
+    if (adjustIndex_ < 0) fa->set.base = a;
+    else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
+    Invalidate();
+}
+
+bool App::LevelsPress(int x, int y, bool right)
+{
+    const RECT sq = ToolControlRect();
+    const int part = LevelsHandleAt(x, y);
+    if (part < 0 && (x < sq.left || x >= sq.right || y < sq.top || y >= sq.bottom)) return true;  // the title row
+    levelsHintUntil_ = 0;
+    if (right) {  // a handle's values back, elsewhere all of them
+        LevelsReset(part);
+        return true;
+    }
+    if (!BeginToolEdit()) return true;
+    levelsPart_ = part >= 0 ? part : kLvExposure;
+    levelsLock_ = 0;
+    levelsPressX_ = x;
+    levelsPressY_ = y;
+    toolDrag_ = true;
+    SetCapture(hwnd_);
+    Invalidate();
+    return true;
+}
+
+void App::LevelsMove(int x, int y, bool shift)
+{
+    if (levelsPart_ < 0) return;
+    double dx = x - levelsPressX_, dy = y - levelsPressY_;
+    if (!shift) levelsLock_ = 0;
+    else if (levelsLock_ == 0 && std::hypot(dx, dy) >= kLvLock * DpiScale()) levelsLock_ = std::fabs(dx) >= std::fabs(dy) ? 1 : 2;
+    if (shift && levelsLock_ == 0) dx = dy = 0;  // which way: not clear yet
+    if (levelsLock_ == 1) dy = 0;
+    if (levelsLock_ == 2) dx = 0;
+    Adjust a = adjustStart_;
+    LevelsDrag(a, levelsPart_, dx, dy);
+    StoreTarget(a);
+}
+
+// A handle follows the pointer from where the press found it (a value not moved stays as it was); the mid keeps
+// its place between black and white as a part of the way. Elsewhere across: the white point follows the pointer,
+// black with it (Expose); right darker, left brighter. The white point holds at 1.0 a little (an image with headroom).
+void App::LevelsDrag(Adjust& a, int part, double dx, double dy) const
+{
+    const LevelsAxes ax = LevelsGeometry();
+    const double s = DpiScale(), unit = kLevelsUnit;
+    const Adjust& a0 = adjustStart_;
+    const int top = LevelsTop();
+    const auto at = [&](double v) { return int(std::lround(v * unit)); };
+    double hx = 0, hy = 0;
+    if (part != kLvExposure) LevelsHandlePoint(a0, part, hx, hy);
+    switch (part) {
+    case kLvBlack:
+        if (dx != 0) a.black = std::clamp(at(ax.V(hx + dx)), 0, std::max(0, a0.white - kLevelsGap));
+        if (dy != 0) a.shadow = ax.H(hy + dy);
+        break;
+    case kLvMid:
+        if (dx != 0) {
+            const double bp = a0.black / unit, wp = a0.white / unit;
+            a.mid = std::clamp(int(std::lround((ax.V(hx + dx) - bp) / std::max(wp - bp, 1e-6) * 1000.0)), kMidMin, kMidMax);
+        }
+        if (dy != 0) a.midContrast = ax.H(hy + dy);
+        break;
+    case kLvWhite:
+        if (dx != 0) {
+            const double x = hx + dx;
+            const int w = ax.head > 1.0 && std::fabs(x - ax.one) <= kLvDetent * s ? kLevelsUnit : at(ax.V(x));
+            a.white = std::clamp(w, a0.black + kLevelsGap, std::max(top, a0.black + kLevelsGap));
+        }
+        if (dy != 0) a.highlight = ax.H(hy + dy);
+        break;
+    default: {  // the exposure
+        if (dx == 0) break;
+        const double wp0 = a0.white / unit, ref = std::min(wp0, top / unit);  // (one past the strip's end: from its end)
+        double wp = wp0 * std::max(ax.V(ax.X(ref) + dx), 1e-6) / ref;
+        if (ax.head > 1.0 && std::fabs(ax.X(wp) - ax.one) <= kLvDetent * s) wp = 1.0;
+        Expose(a, a0, wp, top);
+        break;
+    }
+    }
+}
+
+void App::LevelsReset(int part)
+{
+    if (!BeginToolEdit()) return;
+    Adjust a = adjustStart_;
+    switch (part) {
+    case kLvBlack: a.black = a.shadow = 0; break;
+    case kLvMid: a.mid = 500; a.midContrast = 0; break;
+    case kLvWhite: a.white = kLevelsUnit; a.highlight = 0; break;
+    default: a.ClearLevels(); break;
+    }
+    a.black = std::clamp(a.black, 0, std::max(0, a.white - kLevelsGap));
+    StoreTarget(a);
+    ToolRelease(false);
+}
+
+// A notch a third of an EV, onto the thirds (from +0.5 EV up a notch is +0.67); up brighter. One undo step a notch.
+bool App::LevelsWheel(int delta, POINT p)
+{
+    if (tool_ != Tool::Levels || !ToolsShown() || !image_ || !ToolUsable(tool_, false)) return false;
+    const RECT sq = ToolControlRect();
+    if (p.x < sq.left || p.x >= sq.right || p.y < sq.top || p.y >= sq.bottom) return false;
+    levelsWheel_ += delta;
+    const int notches = levelsWheel_ / WHEEL_DELTA;
+    if (!notches) return true;
+    levelsWheel_ -= notches * WHEEL_DELTA;
+    if (!BeginToolEdit()) return true;
+    const bool linear = image_->color.IsLinear();
+    const double thirds = LevelsEv(adjustStart_.white, linear) * 3.0;
+    const double ev = (notches > 0 ? std::floor(thirds + 0.02) + notches : std::ceil(thirds - 0.02) + notches) / 3.0;
+    Adjust a = adjustStart_;
+    Expose(a, adjustStart_, std::exp2(-ev / (linear ? 1.0 : 2.2)), LevelsTop());
+    StoreTarget(a);
+    ToolRelease(false);
+    levelsHintUntil_ = 0;
+    levelsEvUntil_ = NowMs() + kLvEvMs;
+    StartLevelsTimer();
+    return true;
+}
+
+bool App::LevelsDoubleClick(int x, int y)
+{
+    if (tool_ != Tool::Levels || !InToolPanel(x, y) || PanelButtonAt(x, y) >= 0 || !ToolUsable(tool_, false)) return false;
+    const RECT sq = ToolControlRect();
+    const int part = LevelsHandleAt(x, y);
+    if (part < 0 && (x < sq.left || x >= sq.right || y < sq.top || y >= sq.bottom)) return true;
+    LevelsReset(part);
+    return true;
+}
+
+// The middle button on a handle: its two values in a box by it ("0.02, 15"; the white point also as "+1EV"), a
+// missing second one kept.
+bool App::LevelsAsk(int x, int y)
+{
+    if (tool_ != Tool::Levels || !InToolPanel(x, y)) return false;
+    const int part = LevelsHandleAt(x, y);
+    if (part < 0 || !ToolUsable(tool_, false)) return true;
+    const Adjust a = ShownAdjust();
+    double hx = 0, hy = 0;
+    LevelsHandlePoint(a, part, hx, hy);
+    POINT at{LONG(hx), LONG(hy)};
+    ClientToScreen(hwnd_, &at);
+    TagAsk ask{L"", at, 0};
+    wchar_t gamma[32];
+    swprintf(gamma, std::size(gamma), L"%.2f", LevelsGamma(a.mid));
+    switch (part) {
+    case kLvBlack:
+        ask.caption = L"Black point, shadows (-100..100)";
+        ask.label = PointText(a.black) + L", " + std::to_wstring(a.shadow);
+        break;
+    case kLvMid:
+        ask.caption = L"Gamma, midtone contrast (-100..100)";
+        ask.label = gamma + (L", " + std::to_wstring(a.midContrast));
+        break;
+    default:
+        ask.caption = L"White point (or EV, as +1EV), highlights (-100..100)";
+        ask.label = PointText(a.white) + L", " + std::to_wstring(a.highlight);
+        break;
+    }
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, TagLabelProc, LPARAM(&ask)) != IDOK) return true;
+    std::wstring text = ask.label;
+    for (wchar_t& c : text)
+        if (c == L';' || c == L'\t') c = L',';
+    size_t cut = text.find(L',');
+    if (cut == std::wstring::npos) {  // "0.02 15": a space between them
+        const size_t first = text.find_first_not_of(L' ');
+        cut = first == std::wstring::npos ? std::wstring::npos : text.find(L' ', first);
+    }
+    const std::wstring one = cut == std::wstring::npos ? text : text.substr(0, cut), two = cut == std::wstring::npos ? L"" : text.substr(cut + 1);
+    const auto number = [](const std::wstring& t, double& v, bool& ev) {
+        const wchar_t* p = t.c_str();
+        while (*p == L' ') ++p;
+        if (!*p) return false;
+        wchar_t* end = nullptr;
+        v = wcstod(p, &end);
+        if (end == p) return false;
+        while (*end == L' ') ++end;
+        ev = _wcsnicmp(end, L"ev", 2) == 0;
+        if (ev) end += 2;
+        while (*end == L' ') ++end;
+        return *end == 0 && std::isfinite(v);
+    };
+    double v1 = 0, v2 = 0;
+    bool ev1 = false, ev2 = false;
+    const bool has1 = number(one, v1, ev1), has2 = number(two, v2, ev2);
+    if ((!has1 && !one.empty() && one.find_first_not_of(L' ') != std::wstring::npos) || (!has2 && two.find_first_not_of(L' ') != std::wstring::npos) ||
+        (ev1 && part != kLvWhite) || ev2 || (!has1 && !has2)) {
+        Toast(L"Two numbers, as \"" + PointText(a.white) + L", 0\" (the white point may be an EV, as \"+1EV\")", 2400);
+        return true;
+    }
+    if (!BeginToolEdit()) return true;
+    Adjust n = adjustStart_;
+    const int height = std::clamp(int(std::lround(v2)), -100, 100);
+    const auto point = [](double v) { return int(std::lround(std::clamp(v, 0.0, 10.0) * kLevelsUnit)); };
+    switch (part) {
+    case kLvBlack:
+        if (has1) n.black = std::clamp(point(v1), 0, std::max(0, n.white - kLevelsGap));
+        if (has2) n.shadow = height;
+        break;
+    case kLvMid:
+        if (has1 && v1 > 0) n.mid = MidOfGamma(v1);
+        if (has2) n.midContrast = height;
+        break;
+    default:
+        if (has1) {
+            const int w = ev1 ? WhiteOfEv(v1, image_->color.IsLinear()) : point(v1);
+            n.white = std::clamp(w, n.black + kLevelsGap, std::max(LevelsTop(), n.black + kLevelsGap));
+        }
+        if (has2) n.highlight = height;
+        break;
+    }
+    StoreTarget(n);
+    ToolRelease(false);
+    return true;
+}
+
+// The Auto button: black and white where the darkest and lightest levelsAutoClip of the samples (of the selection,
+// else of the image) are, as the levels take them (after the curves); the mid's place, the heights stay.
+void App::AutoLevelsTool()
+{
+    if (!image_ || !ToolUsable(tool_, true)) return;
+    UpdateLevelsSamples();
+    const Curve* curves = ShownCurves();
+    const ToneSamples* samples = &levelsSamples_;
+    ToneSamples curved;
+    if (HasCurves(curves)) {
+        const ToneMap tm(Adjust{}, curves, image_->srcChannels >= 3);
+        curved = levelsSamples_;
+        for (uint32_t c = 0; c < curved.planes; ++c)
+            for (float& v : curved.v[c]) v = float(tm.Curved(c, v));
+        samples = &curved;
+    }
+    int black = 0, white = kLevelsUnit;
+    if (!AutoLevels(*samples, settings_.levelsAutoClip / 100.0, black, white)) {
+        Toast(L"Auto levels: the image is all but flat", 1500);
+        return;
+    }
+    if (!BeginToolEdit()) return;
+    Adjust a = adjustStart_;
+    a.white = std::clamp(white, kLevelsGap, std::max(LevelsTop(), kLevelsGap));
+    a.black = std::clamp(black, 0, a.white - kLevelsGap);
+    const bool same = a == adjustStart_;
+    StoreTarget(a);
+    ToolRelease(false);
+    wchar_t clip[16];
+    swprintf(clip, std::size(clip), L"%g", settings_.levelsAutoClip);
+    Toast(same ? L"Auto levels: no change"
+               : L"Auto levels: " + PointText(a.black) + L" .. " + PointText(a.white) + L" (" + clip + L"% beyond each)",
+          1600);
+}
+
+void App::UpdateLevelsSamples()
+{
+    if (!image_) return;
+    int want[4] = {-1, -1, -1, -1};
+    if (hasRoi_) {
+        want[0] = std::clamp(roiX0_, 0, int(image_->width));
+        want[1] = std::clamp(roiY0_, 0, int(image_->height));
+        want[2] = std::clamp(roiX1_, 0, int(image_->width));
+        want[3] = std::clamp(roiY1_, 0, int(image_->height));
+    }
+    if (levelsSamplesOf_.lock() == image_ && std::equal(want, want + 4, levelsSamplesRect_)) return;
+    std::copy(want, want + 4, levelsSamplesRect_);
+    levelsSamplesOf_ = image_;
+    levelsSamples_ = ToneSamples{};
+    for (std::vector<uint32_t>& b : levelsBins_) b.clear();
+    const int* r = want[0] >= 0 ? want : nullptr;
+    if (r && (r[2] <= r[0] || r[3] <= r[1])) return;
+    const double t0 = NowMs();
+    SampleTones(*image_, r, levelsSamples_);
+    levelsBinsHead_ = AdjustHeadroom(*image_);
+    for (uint32_t c = 0; c < levelsSamples_.planes; ++c) {
+        levelsBins_[c].assign(size_t(kLvBins + kLvHeadBins), 0u);
+        for (const float v : levelsSamples_.v[c]) ++levelsBins_[c][size_t(LevelsBin(v, levelsBinsHead_))];
+    }
+    Log("levels samples%s: %zu x %u, the largest %.4g, headroom %.3g: %.2f ms", r ? " (selection)" : "", levelsSamples_.v[0].size(),
+        levelsSamples_.planes, levelsSamples_.most, levelsBinsHead_, NowMs() - t0);
+}
+
+// The median of what the levels make of the target's samples (all planes together): from the counts, each bin's
+// middle through the levels into 1024 bins of the output.
+int App::ContrastPivot()
+{
+    UpdateLevelsSamples();
+    if (levelsBins_[0].empty()) return 0;
+    const ToneMap tm(adjustStart_, curveStart_, image_->srcChannels >= 3);
+    std::vector<double> out(1024, 0.0);
+    double total = 0;
+    for (uint32_t c = 0; c < levelsSamples_.planes; ++c)
+        for (int b = 0; b < int(levelsBins_[c].size()); ++b) {
+            const uint32_t n = levelsBins_[c][size_t(b)];
+            if (!n) continue;
+            double v0, v1;
+            LevelsBinRange(b, levelsBinsHead_, v0, v1);
+            const double o = tm.Leveled(c, 0.5 * (v0 + v1));
+            out[size_t(std::clamp(int(o * 1024.0), 0, 1023))] += n;
+            total += n;
+        }
+    double seen = 0;
+    for (int i = 0; i < 1024; ++i) {
+        seen += out[size_t(i)];
+        if (seen >= total * 0.5) {
+            const int pivot = std::clamp(int(std::lround((i + 0.5) / 1024.0 * kLevelsUnit)), 1, kLevelsUnit - 1);
+            Log("contrast pivot: the median %.4f", pivot / double(kLevelsUnit));
+            return pivot;
+        }
+    }
+    return 0;
+}
+
+bool App::LevelsEvShown() const
+{
+    if (tool_ != Tool::Levels) return false;
+    if (toolDrag_ && (levelsPart_ == kLvWhite || levelsPart_ == kLvExposure)) return true;
+    if (spaceEdit_) return true;
+    return NowMs() < levelsEvUntil_;
+}
+
+void App::StartLevelsTimer()
+{
+    if (levelsTimer_ || !hwnd_) return;
+    levelsTimer_ = SetTimer(hwnd_, TIMER_LEVELS, 50, nullptr) != 0;
+}
+
+void App::LevelsTick()
+{
+    const double now = NowMs();
+    if (now >= levelsEvUntil_ && now >= levelsHintUntil_) {
+        KillTimer(hwnd_, TIMER_LEVELS);
+        levelsTimer_ = false;
+    }
+    if (tool_ == Tool::Levels) InvalidateOverlay();
+}
+
+void App::DrawLevels(const RECT& sq, const Hud::PanelFootView& foot, float titleEnd)
+{
+    const LevelsAxes ax = LevelsGeometry();
+    const double s = DpiScale();
+    const Adjust a = ShownAdjust();
+    const bool linear = image_->color.IsLinear();
+    Hud::LevelsView v;
+    v.frame = D2D1::RectF(float(sq.left), float(sq.top), float(sq.right), float(sq.bottom));
+    v.left = float(ax.left);
+    v.one = float(ax.one);
+    v.right = float(ax.right);
+    v.top = float(ax.top);
+    v.mid = float(ax.mid);
+    v.bottom = float(ax.bottom);
+    v.markerTop = float(ax.markerTop);
+    for (int p = 0; p < 3; ++p) {
+        double hx = 0, hy = 0;
+        LevelsHandlePoint(a, p, hx, hy);
+        v.handle[p] = D2D1::Point2F(float(hx), float(hy));
+    }
+    v.hot = levelsHot_;
+    v.active = toolDrag_ ? levelsPart_ : -1;
+    // The headroom's ticks: a whole EV each (as the readout counts them), a label where there is room for one.
+    if (ax.head > 1.0) {
+        const double k = linear ? 1.0 : 2.2;
+        double labelled = ax.one;
+        for (int n = 1; n < 64; ++n) {
+            const double value = std::exp2(n / k);
+            if (value > ax.head * 1.0001) break;
+            const double x = ax.X(value);
+            const bool room = x - labelled >= 22 * s;
+            v.ticks.push_back({float(x), room ? (n == 1 ? std::wstring(L"\u22121EV") : L"\u2212" + std::to_wstring(n)) : std::wstring()});
+            if (room) labelled = x;
+        }
+    }
+    // The histograms: the samples as the handles take them (through the curves), and as they come out (the levels,
+    // then brightness / contrast) with what ends up at black or at white.
+    if (!levelsBins_[0].empty()) {
+        const ToneMap tm(a, ShownCurves(), image_->srcChannels >= 3);
+        const size_t cols = size_t(std::max(2.0, ax.right - ax.left + 1));
+        std::vector<double> in(cols, 0.0), out(cols, 0.0);
+        double high = 0, low = 0, total = 0;
+        // Clipped: what comes out at black or white itself (a dark value kept above 0 is not: linear data, an
+        // astronomical image's sky, sits a hair above it with its detail).
+        const double edge = 1e-6;
+        // An integer image's samples a code apart (8-bit: a 255th, four bins): each spread over its code's width, its
+        // bin's middle put on the code (bins and codes do not line up), so that the codes tile the line and a stretch
+        // shows a smooth outline rather than a comb.
+        const double codes = image_->type == PixelType::F32 ? 0.0 : std::max(1.0, AdjustMax(*image_)), code = codes > 0 ? 1.0 / codes : 0.0;
+        for (uint32_t c = 0; c < levelsSamples_.planes; ++c)
+            for (int b = 0; b < int(levelsBins_[c].size()); ++b) {
+                const uint32_t n = levelsBins_[c][size_t(b)];
+                if (!n) continue;
+                double v0, v1;
+                LevelsBinRange(b, levelsBinsHead_, v0, v1);
+                if (v1 - v0 < code) {
+                    const double m = std::round(0.5 * (v0 + v1) * codes) * code;
+                    v0 = std::max(0.0, m - 0.5 * code);
+                    v1 = std::min(1.0, m + 0.5 * code);
+                }
+                total += n;
+                Spread(in, ax.X(tm.Curved(c, v0)) - ax.left, ax.X(tm.Curved(c, v1)) - ax.left, n);
+                const double o0 = tm.Out(c, v0), o1 = tm.Out(c, v1), om = tm.Out(c, 0.5 * (v0 + v1));
+                if (om >= 1.0 - edge) high += n;
+                else if (om <= edge) low += n;
+                Spread(out, ax.X(std::clamp(o0, 0.0, 1.0)) - ax.left, ax.X(std::clamp(o1, 0.0, 1.0)) - ax.left, n);
+            }
+        const size_t oneCol = size_t(std::max(0.0, ax.one - ax.left));
+        const std::vector<double> hin = Heights(in, 2, cols - 2), hout = Heights(out, 2, oneCol > 2 ? oneCol - 1 : cols);
+        const double span = (ax.bottom - ax.top) * 0.86;
+        for (size_t i = 0; i < cols; ++i) {
+            const float x = float(ax.left + double(i) + 0.5);
+            v.input.push_back(D2D1::Point2F(x, float(ax.bottom - hin[i] * span)));
+            if (i <= oneCol) v.output.push_back(D2D1::Point2F(x, float(ax.bottom - hout[i] * span)));
+        }
+        // The clipped parts: shown from 0.05% of the samples, the bar's height its square root (a quarter: full).
+        const auto clip = [&](double part, float& bar, std::wstring& text) {
+            if (total <= 0 || part / total < 0.0005) return;
+            const double f = part / total;
+            bar = float(std::min(1.0, std::sqrt(f / 0.25)));
+            wchar_t b[24];
+            swprintf(b, std::size(b), f >= 0.1 ? L"%.0f%%" : f >= 0.01 ? L"%.1f%%" : L"%.2f%%", f * 100.0);
+            text = b;
+        };
+        clip(high, v.clipHigh, v.clipHighText);
+        clip(low, v.clipLow, v.clipLowText);
+    }
+    // The tone curve the handles make: each column's value (past 1.0, the headroom's) to what the levels make of it,
+    // 0 at the bottom and 1.0 at the top (the curves, B and the colour are not in it: it is the levels' alone).
+    for (double x = ax.left; x <= ax.right + 0.01; x += 1.0) {
+        const double out = LevelsValue(ax.V(x), a);
+        v.curve.push_back(D2D1::Point2F(float(x), float(ax.bottom - out * (ax.bottom - ax.top))));
+    }
+    // Each handle's values, as B shows its two: where it stands (the black and white points, the mid as its gamma)
+    // and its height.
+    wchar_t gamma[32];
+    swprintf(gamma, std::size(gamma), L"\u03B3%.2f", LevelsGamma(a.mid));
+    v.xText[0] = PointText(a.black);
+    v.xText[1] = gamma;
+    v.xText[2] = PointText(a.white);
+    v.yText[0] = L"Sh" + SignedText(a.shadow);
+    v.yText[1] = L"Mc" + SignedText(a.midContrast);
+    v.yText[2] = L"Hi" + SignedText(a.highlight);
+    // What they apply, in the title's row: the gamma and the exposure (the white point's, in EV), each lit while it
+    // is set.
+    v.gammaText = gamma;  // as the mid's value: "γ1.25"
+    v.evText = EvText(LevelsEv(a.white, linear));
+    v.gammaLit = toolDrag_ && levelsPart_ == kLvMid;
+    v.evLit = LevelsEvShown();
+    const D2D1_RECT_F panel = ToolPanelRect();
+    v.readout = D2D1::RectF(titleEnd + std::round(8 * float(s)), panel.top, panel.right - std::round(10 * float(s)), panel.top + std::round(24 * float(s)));
+    if (const double left = levelsHintUntil_ - NowMs(); left > 0) v.hint = float(std::clamp(left / 1000.0, 0.0, 1.0) * 0.9);
+    v.foot = &foot;
+    hud_.LevelsStrip(v);
+}
+
 void App::DrawToolBar()
 {
     if (!ToolBarShown()) return;
@@ -6678,8 +7337,7 @@ void App::DrawToolPanel()
     if (IsProfile(tool_)) { DrawProfile(); return; }
     if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
     if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
-    static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Exposure \u00B7 Gamma", L"Highlights \u00B7 Shadows",
-                                                      L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
+    static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Tone levels", L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
     std::wstring title = kTitle[int(tool_) - 1];
     if (tool_ == Tool::Curve && image_->srcChannels >= 3) {
         static const wchar_t* const kChannel[3] = {L"Red", L"Green", L"Blue"};
@@ -6694,7 +7352,7 @@ void App::DrawToolPanel()
     }
     if (hasRoi_) title += L" \u00B7 ROI";
     const bool usable = ToolUsable(tool_, false);  // a gray image under J: the panel, dimmed
-    hud_.ToolPanel(ToolPanelRect(), title);
+    const float titleEnd = hud_.ToolPanel(ToolPanelRect(), title);
     const RECT sq = ToolControlRect();
     const Adjust a = ShownAdjust();
     double hx = 0, hy = 0;
@@ -6706,8 +7364,7 @@ void App::DrawToolPanel()
     f.resetHot = panelHot_ == 3;
     switch (tool_) {
     case Tool::Tone: f.resetActive = a.HasTone(); break;
-    case Tool::Exposure: f.resetActive = a.HasExposure(); break;
-    case Tool::Light: f.resetActive = a.HasLight(); break;
+    case Tool::Levels: f.resetActive = a.HasLevels(); break;
     case Tool::Color: f.resetActive = a.HasColor(); break;
     case Tool::Curve: f.resetActive = HasCurves(ShownCurves()); break;
     default: break;
@@ -6717,11 +7374,13 @@ void App::DrawToolPanel()
     for (int c = 0; c < 3; ++c) f.cell[c] = PanelChannelRect(c);
     f.mask = CurveMask();
     f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : -1;
+    f.autoTab = tool_ == Tool::Levels;
+    f.autoCell = PanelAutoRect();
+    f.autoHot = panelHot_ == 4;
     hud_.SetDim(usable ? 1.0f : 0.35f);
     switch (tool_) {
     case Tool::Tone: hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B"); break;
-    case Tool::Exposure: hud_.AdjustOverlay(sq, a.exposure, a.gamma, L"EV", L"\u03B3", ExposureText, GammaText); break;
-    case Tool::Light: hud_.AdjustOverlay(sq, a.highlights, a.shadows, L"Hi", L"Sh"); break;
+    case Tool::Levels: DrawLevels(sq, f, titleEnd); break;
     case Tool::Color: {
         Hud::ColorWheelView w;
         w.r = a.red;
@@ -6738,7 +7397,7 @@ void App::DrawToolPanel()
     case Tool::Curve: DrawCurveOverlay(sq, f); break;
     default: break;
     }
-    if (tool_ != Tool::Curve) hud_.PanelFoot(f);
+    if (tool_ != Tool::Curve && tool_ != Tool::Levels) hud_.PanelFoot(f);
     hud_.SetDim(1.0f);
 }
 
@@ -7390,7 +8049,7 @@ const Image* App::GdiAdjustedImage()
     if (!image_ || !fa || fa->set.Empty()) return image_.get();
     if (gdiAdjustedFor_.lock() != image_ || !(gdiAdjustedSet_ == fa->set)) {
         gdiOriented_.reset();  // made from the copy before
-        gdiAdjusted_ = CropImage(*image_, 0, 0, image_->width, image_->height);
+        gdiAdjusted_ = CropForAdjust(*image_, 0, 0, image_->width, image_->height);
         if (gdiAdjusted_) {
             gdiAdjusted_->isPreview = image_->isPreview;
             gdiAdjusted_->scale = image_->scale;  // a preview stays one (it is drawn at view_.zoom * scale)
@@ -7498,8 +8157,8 @@ std::wstring App::StatusRight() const
     }
     s += AdjustSummary();
     if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"\u00D7" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
-    // The levels' mode is a badge (StatusTags); a float image as it opens is shown over its range, written here.
-    if (!lockApplied_ && ShownLevelsMode() == 0 && image_ && image_->type == PixelType::F32 && !image_->UsesFileWindow()) {
+    // The stretch is a badge (StatusTags); a float image as it opens is shown over its range, written here.
+    if (!lockApplied_ && ShownStretch() == Stretching::Full && image_ && image_->type == PixelType::F32 && !image_->UsesFileWindow()) {
         wchar_t buf[64];
         swprintf(buf, 64, L"[%.4g..%.4g] ", std::min(view_.lo[0], view_.hi[0]), std::max(view_.lo[0], view_.hi[0]));
         s += buf;
@@ -7511,22 +8170,22 @@ std::wstring App::StatusRight() const
     return s;
 }
 
-// What the levels do to the image on screen besides its adjustments (which the XMP can keep): none when it is shown
-// at its full bit depth, as stored (a float image over its range); a DICOM file's own window (Window); auto (min..max)
-// or the auto stretch (A); a window set on the colour bar's ends (Manual) or held by Lock levels (Shift+A); drawn
-// inverted (DICOM MONOCHROME1, INVERSE).
+// The display stretch of the image on screen, which only the screen has (the adjustments are the file's): none when
+// it is shown at its full bit depth, as stored (a float image over its range); a DICOM file's own window (Window);
+// the auto stretch (A), the STF (Stretch) or min..max (Min..max); one set on the colour bar's ends (Manual) or held by
+// Lock stretch (Shift+A); drawn inverted (DICOM MONOCHROME1, INVERSE).
 std::vector<std::wstring> App::StatusTags() const
 {
     std::vector<std::wstring> t;
     if (!image_) return t;
-    const int shown = ShownLevelsMode();
+    const Stretching shown = ShownStretch();
     if (lockApplied_) {
-        if (lock_.stretch) t.push_back(L"Stretch");
+        if (lock_.stf) t.push_back(L"Stretch");
         t.push_back(lock_.byHand ? L"Manual" : L"Lock");
-    } else if (shown == 2 && !stretchFlat_) {
+    } else if (shown == Stretching::Stf && !stretchFlat_) {
         t.push_back(L"Stretch");
-    } else if (shown != 0) {
-        t.push_back(L"Auto");
+    } else if (shown == Stretching::MinMax) {
+        t.push_back(L"Min..max");
     } else if (image_->UsesFileWindow()) {
         t.push_back(L"Window");
     }
@@ -7729,7 +8388,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             const OutputInfo& out = renderer_.Output();
             const ColorTransform ct = MakeColorTransform(img, out);
             if (!view_.colorManage)
-                swprintf(buf, 512, L"Tone map  off: auto levels show the raw signal (L: colour-managed view)\n");
+                swprintf(buf, 512, L"Tone map  off: the auto stretch shows the raw signal (L: colour-managed view)\n");
             else if (ct.toneMap)
                 swprintf(buf, 512, L"Tone map  content peak %.0f cd/m² -> %.0f cd/m² %s (BT.2390 EETF on maxRGB)\n", ct.srcPeak,
                     ct.dstPeak, out.hdr ? L"display peak" : L"= SDR white");
@@ -7891,13 +8550,13 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         }
         if (image_) {
             if (lockApplied_)
-                swprintf(buf, 512, L"Levels    window %.6g .. %.6g, midtones %.5g   locked (View > Lock levels)\n",
+                swprintf(buf, 512, L"Stretch   window %.6g .. %.6g, midtones %.5g   locked (View > Colour map > Lock stretch)\n",
                     view_.lo[0], view_.hi[0], view_.mid[0]);
-            else if (ShownLevelsMode() == 2 && !stretchFlat_)
-                swprintf(buf, 512, L"Levels    window %.6g .. %.6g, midtones %.5g   auto stretch (median %.6g, MADN %.4g, %.1f ms)\n",
+            else if (ShownStretch() == Stretching::Stf && !stretchFlat_)
+                swprintf(buf, 512, L"Stretch   window %.6g .. %.6g, midtones %.5g   auto, STF (median %.6g, MADN %.4g, %.1f ms)\n",
                     view_.lo[0], view_.hi[0], view_.mid[0], stretchStats_.median[0], stretchStats_.madn[0], stretchStats_.ms);
             else
-                swprintf(buf, 512, L"Levels    window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], LevelsModeText().c_str());
+                swprintf(buf, 512, L"Stretch   window %.6g .. %.6g   %s\n", view_.lo[0], view_.hi[0], StretchText().c_str());
             debug += buf;
         }
         swprintf(buf, 512, L"Cache     %zu images, %.0f MB\n", const_cast<Loader&>(loader_).CachedCount(), const_cast<Loader&>(loader_).CachedBytes() / 1048576.0);
@@ -7941,10 +8600,9 @@ bool App::TakeShot()
         view_.channelMode = shot_.channel >= 5 ? 0 : shot_.channel;  // 5 / 6: Bayer sites (Ctrl+5 / Ctrl+6)
         view_.cfa = shot_.channel == 5 ? 1 : shot_.channel == 6 ? 2 : 0;
         // (for this run: a shot writes nothing to Deneb.ini)
-        if (shot_.levels >= 0) levelsAuto_ = astroLevelsAuto_ = shot_.levels > 0;
-        else if (shot_.autoLevels) levelsAuto_ = astroLevelsAuto_ = true;
-        if (shot_.levels > 0 || shot_.autoLevels) settings_.autoStretch = shot_.levels == 2;
-        ResetLevels();
+        if (shot_.stretch >= 0) stretchOn_ = astroStretchOn_ = shot_.stretch != int(Stretching::Full);
+        if (shot_.stretch > 0) settings_.stretchStf = shot_.stretch == int(Stretching::Stf);
+        FitStretch();
         colorBar_ = shot_.colorBar;
         if (shot_.clipHighOn) SetClipMark(1, true, ClipMarkValue(shot_.clipHigh));
         if (shot_.clipLowOn) SetClipMark(0, true, ClipMarkValue(shot_.clipLow));
@@ -8015,8 +8673,10 @@ bool App::TakeShot()
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
-            static const wchar_t kLetters[] = L"bxhjclkndrmv";  // the tools, then (--tool-hover) the turn's buttons
-            const wchar_t c = t.size() == 1 ? (towlower(t[0]) == L'u' ? L'j' : towlower(t[0])) : 0;  // U: J's other key
+            static const wchar_t kLetters[] = L"bhjclkndrmv";  // the tools, then (--tool-hover) the turn's buttons
+            wchar_t c = t.size() == 1 ? wchar_t(towlower(t[0])) : 0;
+            if (c == L'u') c = L'j';  // J's other key
+            if (c == L'x') c = L'h';  // H's
             const wchar_t* p = c ? wcschr(kLetters, c) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
@@ -8033,7 +8693,10 @@ bool App::TakeShot()
         }
         if (!shot_.panelHover.empty()) {
             const std::wstring& h = shot_.panelHover;
-            panelHot_ = h == L"reset" ? 3 : h == L"r" ? 0 : h == L"g" ? 1 : h == L"b" ? 2 : -1;
+            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"r" ? 0 : h == L"g" ? 1 : h == L"b" ? 2 : -1;
+            levelsHot_ = h == L"black" ? kLvBlack : h == L"mid" ? kLvMid : h == L"white" ? kLvWhite : -1;  // H's handles
+            if (h == L"ev") levelsEvUntil_ = 1e300;                                                     // ... the EV
+            if (h == L"hint") levelsHintUntil_ = 1e300;                                                 // ... the arrows
             colorHot_ = h == L"hue" ? ColorPart::Hue : h == L"sat" ? ColorPart::Saturation : ColorPart::None;  // J's ring, its circle
         }
         if (shot_.profile[0] >= 0 && IsProfile(tool_)) {  // --profile C,H: the line L or K would put there
@@ -8209,6 +8872,7 @@ void App::Render()
     }
     if (frameStart) frameImage = NowMs();
     UpdateCurveHistogram();  // (the GPU's, before Direct2D draws)
+    if (tool_ == Tool::Levels && ToolsShown()) UpdateLevelsSamples();
     UpdateMeasure();
     StepBrowse();  // (before SyncThumbs: what it shows)
     SyncThumbs();
@@ -8448,6 +9112,23 @@ void App::SetControllerOn(InputKind k, bool on)
 void App::OnControllerInput(const ControllerReport& r)
 {
     if (!settings_.input[r.kind].on) return;
+    // A 3D mouse's buttons: the left one puts the open adjust panel's values back (one undo step), the right one
+    // slows it to a quarter or back.
+    if (r.kind == kInput3dMouse && r.hasButtons) {
+        const uint32_t pressed = r.buttons & ~spaceButtons_;
+        spaceButtons_ = r.buttons;
+        if ((pressed & 1u) && int(tool_) >= 1 && int(tool_) <= kToolCount && ToolsShown() && image_ && ToolUsable(tool_, true)) {
+            EndSpaceEdit();
+            ResetTool();
+            Toast(L"3D mouse: the panel's values back", 1200);
+        }
+        if (pressed & 2u) {
+            spaceFine_ = !spaceFine_;
+            UpdateControllerActions();
+            Toast(spaceFine_ ? L"3D mouse: fine (a quarter of the speed)" : L"3D mouse: full speed", 1400);
+        }
+        if (!r.has) return;
+    }
     ControllerAxes& d = controllerAxes_[r.device];
     d.kind = r.kind;
     for (uint32_t i = 0; i < kInputAxes; ++i)
@@ -8482,7 +9163,7 @@ void App::OnControllerInput(const ControllerReport& r)
 void App::UpdateControllerActions()
 {
     std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
-    const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color;
+    const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color, levels = panel && tool_ == Tool::Levels;
     for (const auto& [device, d] : controllerAxes_) {
         const InputDevice& set = settings_.input[d.kind];
         if (!set.on) continue;
@@ -8494,13 +9175,28 @@ void App::UpdateControllerActions()
             a[i] = m <= dead ? 0.0 : std::copysign((m - dead) / (1.0 - dead), d.axis[i]);
             if (i < 6) strongest = std::max(strongest, std::fabs(a[i]));
         }
-        if (d.kind == kInput3dMouse)
+        if (d.kind == kInput3dMouse && settings_.spaceDominant) {
             for (uint32_t i = 0; i < 6; ++i)
                 if (std::fabs(a[i]) < kSpaceDominant * strongest) a[i] = 0;
+            if (levels) {  // the strip's five values: the two strongest axes at most (a hand means one or two at a time)
+                uint32_t first = 0, second = 1;
+                if (std::fabs(a[second]) > std::fabs(a[first])) std::swap(first, second);
+                for (uint32_t i = 2; i < 6; ++i)
+                    if (std::fabs(a[i]) > std::fabs(a[first])) {
+                        second = first;
+                        first = i;
+                    } else if (std::fabs(a[i]) > std::fabs(a[second])) {
+                        second = i;
+                    }
+                for (uint32_t i = 0; i < 6; ++i)
+                    if (i != first && i != second) a[i] = 0;
+            }
+        }
+        const double fine = d.kind == kInput3dMouse && spaceFine_ ? 0.25 : 1.0;
         uint32_t taken = 0;  // the axes the open panel has (bit i: axis i + 1)
         if (panel)
             for (const uint32_t act : {kActPanX, kActPanY, kActHandleX, kActHandleY, kActHue, kActSaturation})
-                if ((act != kActHue && act != kActSaturation) || color) taken |= 1u << uint32_t(set.act[act].axis);
+                if ((act != kActHue && act != kActSaturation) || color || levels) taken |= 1u << uint32_t(set.act[act].axis);
         for (uint32_t act = 0; act < kActCount; ++act) {
             const AxisBind& b = set.act[act];
             if (b.axis == InputAxis::None || uint32_t(b.axis) > kInputAxes) continue;
@@ -8509,7 +9205,7 @@ void App::UpdateControllerActions()
             const bool steps = act == kActBrowse || act == kActFrames;
             if (steps && d.kind == kInput3dMouse && i < 6 && std::fabs(a[i]) < kSpaceStepDominant * strongest) continue;
             const double v = (b.invert ? -1.0 : 1.0) * a[i];
-            spaceAction_[act] += float(v * std::fabs(v) * set.speed / 100.0);
+            spaceAction_[act] += float(v * std::fabs(v) * set.speed / 100.0 * fine);
         }
     }
 }
@@ -8518,7 +9214,7 @@ bool App::SpacePanel() const
 {
     if (!ToolsShown() || !image_) return false;
     switch (tool_) {
-    case Tool::Tone: case Tool::Exposure: case Tool::Light: return true;
+    case Tool::Tone: case Tool::Levels: return true;
     case Tool::Color: return image_->srcChannels >= 3;
     default: return false;
     }
@@ -8535,6 +9231,10 @@ bool App::BeginSpaceEdit()
     spaceEditKey_ = AdjustKey(ShownPath());
     spaceHue_ = adjustStart_.hue;
     spaceSat_ = adjustStart_.saturation;
+    const Adjust& a = adjustStart_;
+    const double lv[6] = {double(a.black), double(a.shadow), double(a.mid), double(a.midContrast), double(std::max(a.white, 1)), double(a.highlight)};
+    std::copy(lv, lv + 6, spaceLv_);
+    std::fill(spaceLvHold_, spaceLvHold_ + 6, 0.0);
     if (!HandlePoint(adjustStart_, spaceHx_, spaceHy_)) {
         const RECT sq = ToolControlRect();
         spaceHx_ = (sq.left + sq.right) * 0.5;
@@ -8725,14 +9425,16 @@ void App::SpaceStep()
     if (!image_) return;
     const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], z = spaceAction_[kActZoom];
     const double hue = spaceAction_[kActHue], sat = spaceAction_[kActSaturation];
-    const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color;
+    const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color, levels = panel && tool_ == Tool::Levels;
     // The handle: the pan axes and the handle axes added up (a 3D mouse's push and its tilt, each of which brings a
-    // little of the other along, both move it the same way).
+    // little of the other along, both move it the same way). The levels strip has its own way (SpaceLevels).
     const double hx = x + spaceAction_[kActHandleX], hy = y + spaceAction_[kActHandleY];
-    const bool turning = color && (hue != 0 || sat != 0);
-    const bool editing = panel && (hx != 0 || hy != 0 || turning);
+    const bool turning = (color || levels) && (hue != 0 || sat != 0);
+    const bool editing = panel && (levels ? x != 0 || y != 0 || spaceAction_[kActHandleX] != 0 || turning : hx != 0 || hy != 0 || turning);
     if (!editing) EndSpaceEdit();
-    if (editing && BeginSpaceEdit()) {
+    if (editing && levels) {
+        if (BeginSpaceEdit()) SpaceLevels(dt);
+    } else if (editing && BeginSpaceEdit()) {
         if (hx != 0 || hy != 0) {
             // The handle as a drag moves it, kept in its control: the square (B X H), the colour circle (J).
             const RECT sq = ToolControlRect();
@@ -8799,6 +9501,57 @@ void App::SpaceStep()
     spaceSetY_ = view_.originY;
     spaceSetZoom_ = view_.zoom;
     Invalidate();
+}
+
+// H under the cap. The rates at full deflection: a second and a half of EV a second, the black point 0.3 of white,
+// the mid's place half the strip, the heights as a handle goes (centre to edge in kSpaceHandleSec). A value that goes
+// through its default holds there kSpaceDetentMs before it goes on.
+void App::SpaceLevels(double dt)
+{
+    constexpr double kEvRate = 1.5, kBlackRate = 0.3, kMidRate = 0.5, kSpaceDetentMs = 250;
+    const double now = NowMs();
+    const double height = 100.0 / kSpaceHandleSec;
+    const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], lift = spaceAction_[kActSaturation];
+    const double twist = spaceAction_[kActHue], tilt = spaceAction_[kActHandleX];
+    const auto move = [&](int i, double delta, double def, double lo, double hi) {
+        if (delta == 0 || now < spaceLvHold_[i]) return;
+        const double old = spaceLv_[i];
+        double v = std::clamp(old + delta, lo, std::max(lo, hi));
+        if ((old - def) * (v - def) < 0 || (v == def && old != def)) {
+            v = def;
+            spaceLvHold_[i] = now + kSpaceDetentMs;
+        }
+        spaceLv_[i] = v;
+    };
+    const bool linear = image_->color.IsLinear();
+    const double k = linear ? 1.0 : 2.2, unit = kLevelsUnit;
+    const int top = std::max(LevelsTop(), adjustStart_.white);
+    // Pushed right: brighter (the histogram goes right, the white point left), black with it (Expose's way).
+    if (x != 0 && now >= spaceLvHold_[4]) {
+        const double w0 = spaceLv_[4], ev0 = k * std::log2(unit / w0);
+        double ev = std::clamp(ev0 + x * kEvRate * dt, k * std::log2(unit / top), k * std::log2(unit / (2.0 * kLevelsGap)));
+        if (ev0 * ev < 0 || (ev == 0 && ev0 != 0)) {
+            ev = 0;
+            spaceLvHold_[4] = now + kSpaceDetentMs;
+        }
+        const double w = unit * std::exp2(-ev / k);
+        spaceLv_[0] *= w / w0;
+        spaceLv_[4] = w;
+    }
+    move(0, -y * kBlackRate * unit * dt, 0, 0, spaceLv_[4] - kLevelsGap);  // pushed away (y < 0): deeper
+    move(2, lift * kMidRate * 1000.0 * dt, 500, kMidMin, kMidMax);         // pulled up (< 0): the mid left, brighter
+    move(3, twist * height * dt, 0, -100, 100);                             // clockwise: more contrast
+    move(1, tilt * height * dt, 0, -100, 100);                              // tilted right: shadows up,
+    move(5, -tilt * height * dt, 0, -100, 100);                             // highlights down
+    spaceLv_[0] = std::clamp(spaceLv_[0], 0.0, std::max(0.0, spaceLv_[4] - kLevelsGap));
+    Adjust a = adjustStart_;
+    a.white = std::clamp(int(std::lround(spaceLv_[4])), kLevelsGap, top);
+    a.black = std::clamp(int(std::lround(spaceLv_[0])), 0, std::max(0, a.white - kLevelsGap));
+    a.shadow = int(std::lround(spaceLv_[1]));
+    a.mid = int(std::lround(spaceLv_[2]));
+    a.midContrast = int(std::lround(spaceLv_[3]));
+    a.highlight = int(std::lround(spaceLv_[5]));
+    StoreTarget(a);
 }
 
 // The wheel is two keys, WheelUp and WheelDown, with the modifiers held, bound in deneb_keys.ini as any key is
@@ -8873,20 +9626,6 @@ void App::DoCommand(uint32_t id)
     case IDC_BAYER_NEXT:
         SetBayer((bayerPattern_ + 1) % int(kBayerItems));
         break;
-    case IDC_LEVELS: {
-        // Auto levels on and off. A window set by hand (the colour bar's ends) goes back to auto; one set by hand on
-        // another kind of image is dropped too. Locked (Shift+A), the new state is fitted to this image and becomes
-        // what is locked.
-        const bool byHand = lock_.on && lock_.byHand, locked = lock_.on && !lock_.byHand;
-        lock_.on = lock_.byHand = false;
-        bool& on = LevelsAuto();
-        on = byHand && lockApplied_ ? true : !on;
-        ResetLevels();
-        if (locked) CaptureLevelsLock();
-        Toast(L"Levels: " + LevelsModeText() + (locked ? L", locked" : L""), 1100);
-        Invalidate();
-        break;
-    }
     case IDC_PAUSE: TogglePlay(); break;
     // (the row of pages first: it comes in from the one on screen, and glides on with the step)
     case IDC_FRAME_NEXT: case IDC_PAGE_NEXT: PageRowShow(); StepPageOrFrame(+1); break;
@@ -8924,7 +9663,7 @@ void App::DoCommand(uint32_t id)
         const bool helixWas = HelixShown();
         view_.channelMode = sites ? 0 : id - IDC_CH_COMPOSITE;
         view_.cfa = id == IDC_CH_CFA ? 1 : id == IDC_CH_SITES ? 2 : 0;
-        if (HelixShown() != helixWas && LevelsMode() == 2) ResetLevels();  // one channel alone under the log helix
+        if (HelixShown() != helixWas && StretchMode() == Stretching::Stf) FitStretch();  // one channel alone under the log helix
         if (view_.cfa && view_.zoom < 0.999) Toast(L"CFA: the sites show from 100% up", 1500);
         Invalidate();
         break;
@@ -9109,7 +9848,7 @@ void App::SetPointTags(bool on)
 }
 
 // The window and midtones on screen become the lock (lockApplied_: this image is drawn with them, as it is).
-void App::CaptureLevelsLock()
+void App::CaptureStretchLock()
 {
     if (!image_) return;
     lock_.on = true;
@@ -9120,7 +9859,7 @@ void App::CaptureLevelsLock()
     lock_.type = image_->type;
     lock_.nominal = image_->NominalMax();
     lock_.gray = image_->isGray;
-    lock_.stretch = view_.Stretched() || (ShownLevelsMode() == 2 && !stretchFlat_);
+    lock_.stf = view_.Stretched() || (ShownStretch() == Stretching::Stf && !stretchFlat_);
     lock_.byHand = false;
     lock_.inverted = image_->inverted;
     lockApplied_ = true;
@@ -9170,29 +9909,44 @@ void App::SetLensCorrection(bool on)
     Invalidate();
 }
 
-// View > Auto levels: what A's auto levels are, kept in Deneb.ini (auto-levels). An image shown in auto is fitted again.
-void App::SetAutoLevelsKind(bool stretch)
+// A: the auto stretch on and off. One set by hand (the colour bar's ends) goes back to auto; one set by hand on
+// another kind of image is dropped too. Locked (Shift+A), the new state is fitted to this image and becomes what is
+// locked.
+void App::ToggleAutoStretch()
 {
-    if (settings_.autoStretch == stretch) return;
-    settings_.autoStretch = stretch;
-    Remember(L"auto-levels");
-    if (!lockApplied_) ResetLevels();
-    else loader_.SetAutoStretch(astroLevelsAuto_ && stretch, levelsAuto_ && stretch);
-    Toast(stretch ? L"Auto levels (A): the auto stretch" : L"Auto levels (A): min..max", 1300);
+    const bool byHand = lock_.on && lock_.byHand, locked = lock_.on && !lock_.byHand;
+    lock_.on = lock_.byHand = false;
+    bool& on = StretchOn();
+    on = byHand && lockApplied_ ? true : !on;
+    FitStretch();
+    if (locked) CaptureStretchLock();
+    Toast(L"Stretch: " + StretchText() + (locked ? L", locked" : L""), 1100);
     Invalidate();
 }
 
-void App::SetLevelsLock(bool on)
+// View > Colour map > Auto: which auto stretch A turns on, kept in Deneb.ini (auto-stretch). An image shown in it is
+// fitted again.
+void App::SetStretchKind(bool stf)
+{
+    if (settings_.stretchStf == stf) return;
+    settings_.stretchStf = stf;
+    Remember(L"auto-stretch");
+    if (!lockApplied_) FitStretch();
+    else loader_.SetAutoStretch(astroStretchOn_ && stf, stretchOn_ && stf);
+    Toast(stf ? L"Auto stretch (A): STF, the screen transfer of astronomy programs" : L"Auto stretch (A): min..max", 1300);
+    Invalidate();
+}
+
+void App::SetStretchLock(bool on)
 {
     if (on) {
         if (!image_) return;
-        CaptureLevelsLock();
-        Toast(std::wstring(L"Levels locked: the next images are shown through this ") + (lock_.stretch ? L"stretch" : L"window") +
-            L" (Shift+A unlocks)", 1800);
+        CaptureStretchLock();
+        Toast(L"Stretch locked: the next images are shown through this one (Shift+A unlocks)", 1800);
     } else {
         lock_.on = lock_.byHand = false;
-        ResetLevels();
-        Toast(L"Levels unlocked: each image fitted again", 1300);
+        FitStretch();
+        Toast(L"Stretch unlocked: each image fitted again", 1300);
     }
     Invalidate();
 }
@@ -9476,7 +10230,6 @@ std::vector<KeyCommand> App::WindowKeyCommands()
 {
     // Every item is a command whose keys deneb_keys.ini names ([section] item=keys); the menu shows the first one.
     static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background", kColorMapSec[] = L"View/Colour map";
-    static const wchar_t kAutoLevelsSec[] = L"View/Auto levels";
     std::vector<KeyCommand> cmds;
     // Open, Reload and Save were keys of [Instance] before the File menu: their keys move here.
     cmds.push_back({IDM_OPEN, L"File", L"&Load ...", L"^O", L"Instance", L"Open"});
@@ -9521,7 +10274,6 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_INFO, L"View", L"&Info panel", L"I", L"Config", L"Info panel"});
     cmds.push_back({IDM_STATUS, L"View", L"&Status panel", L"Tab", L"Config", L"Status panel"});
     cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"+D"});
-    cmds.push_back({IDM_LOCK_LEVELS, L"View", L"&Lock levels", L"+A"});
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     cmds.push_back({IDM_REDEVELOP, L"View", L"Re&develop RAW", L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
@@ -9530,17 +10282,20 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     for (uint32_t i = 0; i < kColorMapCount; ++i)
         if (i < 3) cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L"", L"View", kColorMapWas[i]});
         else cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L""});
+    // The display stretch, how the values meet the colour map, was View > Auto levels and Lock levels, and A
+    // [Instance] Levels (until 1.7.2): their keys move here. (L was A's own before the horizontal profile took it.)
+    cmds.push_back({IDM_AUTO_STRETCH, kColorMapSec, L"&Auto stretch", L"A", L"Instance", L"Levels", L"L"});
+    cmds.push_back({IDM_STRETCH_STF, kColorMapSec, L"Auto: &STF (astronomy)", L"", L"View/Auto levels", L"Stretch"});
+    cmds.push_back({IDM_STRETCH_MINMAX, kColorMapSec, L"Auto: m&in..max", L"", L"View/Auto levels", L"Min..max"});
+    cmds.push_back({IDM_LOCK_STRETCH, kColorMapSec, L"&Lock stretch", L"+A", L"View", L"Lock levels"});
     cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
-    cmds.push_back({IDM_AUTO_STRETCH, kAutoLevelsSec, L"&Stretch", L""});
-    cmds.push_back({IDM_AUTO_MINMAX, kAutoLevelsSec, L"&Min..max", L""});
-    static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"E&xposure / Gamma", L"&Highlights / Shadows",
-                                                          L"&RGB / Hue / Saturation", L"&Curves"};
-    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"X", L"H", L"J, U", L"C"};
+    static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"&Tone levels", L"&RGB / Hue / Saturation", L"&Curves"};
+    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H, X", L"J, U", L"C"};
     // RGB balance (J) and Hue / Saturation (U) were two panels until 1.7.2: one now, with the keys of both (LoadKeys
-    // moves the second's to the first).
+    // moves the second's to the first). Highlights / Shadows (H) and Exposure / Gamma (X) the same, as the tone levels.
+    static const wchar_t* const kToolWas[kToolCount] = {L"", L"Highlights / Shadows", L"RGB balance", L""};
     for (uint32_t i = 0; i < kToolCount; ++i)
-        cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i], Tool(i + 1) == Tool::Color ? L"Adjust" : L"",
-                        Tool(i + 1) == Tool::Color ? L"RGB balance" : L""});
+        cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i], *kToolWas[i] ? L"Adjust" : L"", kToolWas[i]});
     // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
@@ -9616,6 +10371,9 @@ void App::LoadKeys()
     // 1.7.2: RGB balance and Hue / Saturation one panel, its item what RGB balance's was (WindowKeyCommands): the keys
     // of Hue / Saturation go with them.
     Keymap::Merge(L"Adjust", L"Hue / Saturation", L"RGB balance");
+    // Highlights / Shadows (H) and Exposure / Gamma (X) were two squares until 1.7.2: one strip now, the tone levels,
+    // with the keys of both (its item was the first's).
+    Keymap::Merge(L"Adjust", L"Exposure / Gamma", L"Highlights / Shadows");
     keymap_.Load(WindowKeyCommands());
     LoadBrowseKeys();
     // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
@@ -9727,17 +10485,18 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_INFO);
     item(viewMenu_, IDM_STATUS);
     colorMapMenu_ = CreatePopupMenu();
+    // The colour maps, the stretch that takes the values over them and their bar (where the stretch is set by hand).
     for (uint32_t i = 0; i < kColorMapCount; ++i) item(colorMapMenu_, ColorMapId(i));
+    AppendMenuW(colorMapMenu_, MF_SEPARATOR, 0, nullptr);
+    item(colorMapMenu_, IDM_AUTO_STRETCH);
+    item(colorMapMenu_, IDM_STRETCH_STF);
+    item(colorMapMenu_, IDM_STRETCH_MINMAX);
+    item(colorMapMenu_, IDM_LOCK_STRETCH);
     AppendMenuW(colorMapMenu_, MF_SEPARATOR, 0, nullptr);
     item(colorMapMenu_, IDM_COLOR_BAR);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(colorMapMenu_), L"Colour &map");
-    autoLevelsMenu_ = CreatePopupMenu();
-    item(autoLevelsMenu_, IDM_AUTO_STRETCH);
-    item(autoLevelsMenu_, IDM_AUTO_MINMAX);
-    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(autoLevelsMenu_), L"&Auto levels");
     item(viewMenu_, IDM_SHOW_TAGS);
-    item(viewMenu_, IDM_LOCK_LEVELS);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     item(viewMenu_, IDM_LENS);
     item(viewMenu_, IDM_REDEVELOP);
@@ -9854,8 +10613,9 @@ void App::SyncWindowMenu()
     }
     CheckMenuItem(configMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(viewMenu_, IDM_LOCK_LEVELS, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuRadioItem(autoLevelsMenu_, IDM_AUTO_STRETCH, IDM_AUTO_MINMAX, settings_.autoStretch ? IDM_AUTO_STRETCH : IDM_AUTO_MINMAX, MF_BYCOMMAND);
+    CheckMenuItem(colorMapMenu_, IDM_AUTO_STRETCH, MF_BYCOMMAND | (StretchMode() != Stretching::Full ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(colorMapMenu_, IDM_STRETCH_STF, IDM_STRETCH_MINMAX, settings_.stretchStf ? IDM_STRETCH_STF : IDM_STRETCH_MINMAX, MF_BYCOMMAND);
+    CheckMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_LENS, MF_BYCOMMAND | (settings_.lensCorrection ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(bayerMenu_, IDM_BAYER, IDM_BAYER + 16 * (kBayerItems - 1), IDM_BAYER + 16 * uint32_t(bayerPattern_), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kMeasureCount; ++i)
@@ -9965,8 +10725,9 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_BATCH_CANCEL) CancelBatch();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
-    else if (id == IDM_LOCK_LEVELS) SetLevelsLock(!lock_.on);
-    else if (id == IDM_AUTO_STRETCH || id == IDM_AUTO_MINMAX) SetAutoLevelsKind(id == IDM_AUTO_STRETCH);
+    else if (id == IDM_AUTO_STRETCH) ToggleAutoStretch();
+    else if (id == IDM_LOCK_STRETCH) SetStretchLock(!lock_.on);
+    else if (id == IDM_STRETCH_STF || id == IDM_STRETCH_MINMAX) SetStretchKind(id == IDM_STRETCH_STF);
     else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(int(id - IDM_BAYER) / 16);
     else if (id == IDM_LENS) SetLensCorrection(!settings_.lensCorrection);
     else if (id == IDM_REDEVELOP) RedevelopRaw();
@@ -10051,9 +10812,9 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
             ramIniMB_ = s.ramBudgetMB;
         }
     }
-    if (s.autoStretch != was.autoStretch) {  // as View > Auto levels does
-        if (!lockApplied_) ResetLevels();
-        else loader_.SetAutoStretch(astroLevelsAuto_ && s.autoStretch, levelsAuto_ && s.autoStretch);
+    if (s.stretchStf != was.stretchStf) {  // as View > Colour map > Auto does
+        if (!lockApplied_) FitStretch();
+        else loader_.SetAutoStretch(astroStretchOn_ && s.stretchStf, stretchOn_ && s.stretchStf);
     }
     loader_.SetGpuDecode(s.gpuDecode);
     loader_.SetIgpu(s.igpu);
@@ -10170,6 +10931,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             r.axis[3 + i] = std::clamp(int16_t(uint16_t(uint64_t(lp) >> (16 * i))) / Controllers::kFullScale, -1.0f, 1.0f);
         }
         r.has = 0x3F;
+        if ((uint64_t(lp) >> 56) & 1) {  // the buttons, and no axes
+            r.has = 0;
+            r.hasButtons = true;
+            r.buttons = uint32_t(uint64_t(lp) >> 48) & 0xFFu;
+        }
         OnControllerInput(r);
         return 0;
     }
@@ -10409,6 +11175,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             SpaceStep();
         } else if (wp == TIMER_KEYZOOM) {
             KeyZoomStep();
+        } else if (wp == TIMER_LEVELS) {
+            LevelsTick();
         } else if (wp == TIMER_PROGRESS) {
             std::wstring text;
             double at = 0, upTo = 0;
@@ -10475,6 +11243,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_ || measureDrag_) return 0;
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
+        if (LevelsWheel(GET_WHEEL_DELTA_WPARAM(wp), p)) return 0;  // over the levels strip: the exposure
         if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
         if (browse_.on && InBrowseList(p.x, p.y)) {  // over the list: a notch a file, whatever the wheel's keys
             if (wheelChord_) {  // OnWheel's count is another one
@@ -10599,6 +11368,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             if (tool_ == Tool::Curve && panelHot_ < 0 && InToolPanel(x, y)) UpdateCurveHot(x, y);
             else curveHot_ = -1;
             colorHot_ = panelHot_ < 0 ? ColorPartAt(x, y) : ColorPart::None;
+            levelsHot_ = panelHot_ < 0 ? LevelsHandleAt(x, y) : -1;
         }
         // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
         // delivered anyway, and at a gaming mouse's poll rate this call per move is the handler's expensive part.
@@ -10619,6 +11389,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         barHot_ = -1;
         if (!toolDrag_) curveHot_ = -1;
         if (!toolDrag_) colorHot_ = ColorPart::None;
+        if (!toolDrag_) levelsHot_ = -1;
         Invalidate();
         return 0;
     case WM_LBUTTONUP:
@@ -10686,6 +11457,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             if (icon >= kIconCount) ToolButton(icon - kIconCount, false);  // but a button's turns once more
             return 0;
         }
+        if (LevelsDoubleClick(x, y)) return 0;  // on the levels strip: a handle's values back, elsewhere all of them
         if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
         if (!(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: a quick second click puts the line too
@@ -10700,6 +11472,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_MBUTTONDOWN: {
         if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (LevelsAsk(x, y)) return 0;  // a handle of the levels strip: its values typed
         if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, x, y);
         else { autoFit_ = true; AutoFit(false); Invalidate(); }
         return 0;
@@ -10741,6 +11514,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 if (!toolDrag_ && PanelButtonAt(p.x, p.y) >= 0) c = IDC_HAND;
                 else if (tool_ == Tool::Curve) c = curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : inSquare ? IDC_CROSS : IDC_ARROW;
                 else if (tool_ == Tool::Color && (toolDrag_ ? colorPart_ : ColorPartAt(p.x, p.y)) >= ColorPart::Hue) c = IDC_HAND;  // the ring, the circle
+                else if (tool_ == Tool::Levels)  // a handle moves every way, the strip elsewhere the exposure across
+                    c = (toolDrag_ ? levelsPart_ != kLvExposure : LevelsHandleAt(p.x, p.y) >= 0) ? IDC_SIZEALL
+                        : toolDrag_ || inSquare                                                  ? IDC_SIZEWE
+                                                                                                  : IDC_ARROW;
                 else if (toolDrag_ || inSquare) c = IDC_CROSS;
                 SetCursor(LoadCursorW(nullptr, c));
                 return TRUE;

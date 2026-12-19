@@ -476,6 +476,17 @@ void ImageToOriented(int o, double w, double h, double x, double y, double& dx, 
     dy = b.swap ? ux : uy;
 }
 
+ImagePtr CropForAdjust(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    ImagePtr out = CropImage(src, x, y, w, h);
+    if (out && src.statsValid) {
+        std::copy(std::begin(src.minV), std::end(src.minV), std::begin(out->minV));
+        std::copy(std::begin(src.maxV), std::end(src.maxV), std::begin(out->maxV));
+        out->statsValid = true;
+    }
+    return out;
+}
+
 ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     auto out = std::make_shared<Image>();

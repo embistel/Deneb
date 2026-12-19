@@ -81,18 +81,18 @@ public:
     // fro (seconds: any clock, in seconds).
     void ProgressBar(const std::wstring& text, double at, double upTo, bool known, double seconds, float bottom);
     void Selection(float x0, float y0, float x1, float y1, const std::wstring& label);
-    // The square of B (brightness / contrast) and H (highlights / shadows): a thin white square (App::ToolControlRect).
-    // Its bottom edge is the X ruler (xTag: C or Hi), its left edge the Y ruler (yTag: B or Sh), 0 at the centre and
-    // 100 at an edge: white hairlines and ticks in the HUD's font, the values at the point they make. xText / yText,
-    // when given, write an axis' values (its ruler's numbers and the value) in its own units, as X's EV and gamma.
+    // The square of B (brightness / contrast): a thin white square (App::ToolControlRect). Its bottom edge is the X
+    // ruler (xTag: C), its left edge the Y ruler (yTag: B), 0 at the centre and 100 at an edge: white hairlines and
+    // ticks in the HUD's font, the values at the point they make. xText / yText, when given, write an axis' values
+    // (its ruler's numbers and the value) in its own units.
     void AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_t* xTag, const wchar_t* yTag,
                        std::wstring (*xText)(int) = nullptr, std::wstring (*yText)(int) = nullptr);
     // The adjust UI (the icon bar, the panels, the regions) has no backdrop: white lines and text straight on the
     // image, each with a faint dark glow round it (Glowing below).
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
-    // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J). Icons 0..4 are the
-    // adjust tools (B X H J C), 5..7 the measure tools (L K N), 8 the point tags (D), 9..11 the turn buttons.
-    static constexpr int kIcons = 12;
+    // with its label (tip) to its left; dim: a tool the image cannot take (a gray image: J). Icons 0..3 are the
+    // adjust tools (B H J C), 4..6 the measure tools (L K N), 7 the point tags (D), 8..10 the turn buttons.
+    static constexpr int kIcons = 11;
     struct ToolBarView {
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
@@ -105,7 +105,7 @@ public:
     };
     void ToolBar(const ToolBarView& v);
     // The open tool's panel: its title in the top row (the control is drawn by the calls below).
-    void ToolPanel(const D2D1_RECT_F& box, const std::wstring& title);
+    float ToolPanel(const D2D1_RECT_F& box, const std::wstring& title);  // where the title ends (client px)
     // A point tag at (x, y) (client px): a small solid triangle pointing down at the spot and its number and label
     // above it, nothing round them but a faint dark halo (at the window's top: the text below, the triangle pointing
     // up). The text stays in the window and out of avoid (the tag panel); the triangle stays on the spot.
@@ -135,6 +135,39 @@ public:
         int hot = 0;
     };
     void ColorWheel(const RECT& square, const ColorWheelView& v);
+    struct PanelFootView;  // below
+    // H: the levels strip, in the square of B and as B's is (App::DrawLevels works out where everything is, in
+    // client px). Its frame; the values across from left (0, the frame's left edge) to one (1.0), and past it to right
+    // the image's headroom (a shaded zone, its EV ticks); the three handles' heights up from bottom (-100, the frame's
+    // bottom) to top (+100), 0 the dashed line at mid. Rulers as B's: 0..1 along the bottom, the heights up the left
+    // side. Under it all, edge to edge, the histograms: the samples as the handles take them (input, a faint line) and
+    // as the image comes out (output, filled). Over them curve, the tone curve the handles make: each value across to
+    // what the levels make of it, up from bottom (0) to top (1.0), as the curves' square (C) draws its curve. The
+    // handles: 0 the black point, a [; 1 the mid, a gray disc; 2 the
+    // white point, a ]. Each with its mark on the bottom ruler (from markerTop down, as B's cursor's), a dashed guide
+    // down towards it and its values: xText in a row over the bottom ruler's numbers, yText (its height) inside the
+    // bracket (the mid's: over it); hot: the one under the pointer, active: the one dragged (3: the exposure, all
+    // three). The clipped part at each end, a bar up from the bottom as tall as it is (0..1 of the plot; red the
+    // whites, blue the blacks), its text at the top; hint: the arrows round the handles (their alpha, 0 none). In
+    // readout (the title's row, right of the title) what the levels apply: gammaText and evText (the exposure), each
+    // lit while it is set.
+    struct LevelsView {
+        D2D1_RECT_F frame{};
+        float left = 0, one = 0, right = 0, top = 0, mid = 0, bottom = 0, markerTop = 0;
+        std::vector<std::pair<float, std::wstring>> ticks;  // the headroom's: x, its label (empty: a tick alone)
+        std::vector<D2D1_POINT_2F> input, output, curve;
+        D2D1_POINT_2F handle[3]{};
+        int hot = -1, active = -1;
+        float clipLow = 0, clipHigh = 0;
+        std::wstring clipLowText, clipHighText;
+        std::wstring xText[3], yText[3];
+        D2D1_RECT_F readout{};
+        std::wstring gammaText, evText;
+        bool gammaLit = false, evLit = false;
+        float hint = 0;
+        const PanelFootView* foot = nullptr;  // drawn with the frame, as CurveView's
+    };
+    void LevelsStrip(const LevelsView& v);
     // Everything drawn after this at alpha x dim (1: as it is).
     void SetDim(float dim) { dim_ = dim; }
     // An adjusted region: thin outline and a tag with its values. current: the one being adjusted.
@@ -144,7 +177,6 @@ public:
     // draw, bit 0 gray / R, bit 1 G, bit 2 B), each scaled to its own tallest bin between the ends: a feel for
     // where the values lie. Then the diagonal, the curve in rgb through its points (hot: the one under the cursor
     // or dragged, filled), the title at the top left and value at the bottom right.
-    struct PanelFootView;
     struct CurveView {
         const uint32_t* bins = nullptr;
         uint32_t planes = 1;
@@ -167,8 +199,8 @@ public:
     void CurveOverlay(const RECT& square, const CurveView& v);
     // The foot of an adjust tool's panel, tabs hanging from its square's frame: at the left the reset tab (every
     // value of the tool back to 0; white, as the frame), and for the curves the R G B tabs joined in a row after it
-    // (their sides the frame's white line; on: picked, filled with its colour). framed false: the square has no
-    // frame (the colour circle), so the reset tab is not joined to one.
+    // (their sides the frame's white line; on: picked, filled with its colour), for the levels the Auto tab. framed
+    // false: the square has no frame (the colour circle), so the reset tab is not joined to one.
     struct PanelFootView {
         D2D1_RECT_F reset{};
         bool resetHot = false, resetActive = false;  // active: there is something to reset
@@ -177,6 +209,8 @@ public:
         D2D1_RECT_F cell[3]{};
         uint32_t mask = 7;
         int hot = -1;  // the cell under the cursor
+        bool autoTab = false, autoHot = false;
+        D2D1_RECT_F autoCell{};
     };
     void PanelFoot(const PanelFootView& v);
     // L, K: the profile's graph in its band (straight on the image, as the adjust UI), the line it is of on the image,
@@ -284,8 +318,8 @@ private:
               DWRITE_PARAGRAPH_ALIGNMENT paragraph, const D2D1_COLOR_F& colour);
     void Handle(float x, float y);       // the handle of a control: a white ring
     void FootShapes(const PanelFootView& v);  // PanelFoot's drawing, for the pass Glowing is in
-    // The icon of tool i (0 B .. 5 C, 6 .. 9 the measure tools and the tags) or button (10 rotate, 11 and 12 flip) in its
-    // square; state: the rotate button's quarters, a flip button's flip.
+    // The icon of tool i (0 B, 1 H, 2 J, 3 C, 4 .. 7 the measure tools and the tags) or button (8 rotate, 9 and 10
+    // flip) in its square; state: the rotate button's quarters, a flip button's flip.
     void Icon(int i, const D2D1_RECT_F& box, float alpha, int state = 0);
     // The small icon of a panel section's rule (one of the kRule letters) in its square: a camera, a picture, a map
     // pin, a sparkle (FITS), a heartbeat (DICOM), a tag (XMP), a gear (debug); or a line's (kIcon): a page (the file),

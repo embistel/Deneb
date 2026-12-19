@@ -496,17 +496,13 @@ void WriteCameraRaw(pugi::xml_node rdf, const AdjustSet& set)
         }
     }
     const bool curves = !identity[0] || !identity[1] || !identity[2];
-    const int ev = set.base.exposure, sat = set.base.saturation;
-    if (!curves && !ev && !sat) return;  // the hue alone: nothing Camera Raw has
+    const int sat = set.base.saturation;
+    if (!curves && !sat) return;  // the hue alone: nothing Camera Raw has
     pugi::xml_node d = FirstDesc(rdf);
     const std::string p = PrefixFor(d, kNsCrs, "crs") + ":", r = RdfPrefix(rdf);
     const auto attr = [&](const char* name, const std::string& v) { d.append_attribute((p + name).c_str()) = v.c_str(); };
     char b[32];
     attr("ProcessVersion", "11.0");
-    if (ev) {
-        std::snprintf(b, sizeof(b), "%+.2f", ExposureEv(ev));
-        attr("Exposure2012", b);
-    }
     if (sat) {
         std::snprintf(b, sizeof(b), "%+d", sat);
         attr("Saturation", b);
@@ -574,19 +570,31 @@ std::string CurvePoints(const Curve& c)
     for (const CurvePoint& p : c.points) s += (s.empty() ? "" : ";") + Number(p.x, 4) + "," + Number(p.y, 4);
     return s;
 }
+// Deneb's adjustment fields: written when not their default, a missing one is its default. scale 1: an integer as
+// it is; else a decimal, the value over scale (the levels' places: "0.85" for 8500 of kLevelsUnit).
 struct AdjustField {
     const char* name;
     int Adjust::*member;
-    int lo, hi;
+    int lo, hi, def, scale;
 };
 constexpr AdjustField kAdjustFields[] = {
-    {"Brightness", &Adjust::brightness, -100, 100}, {"Contrast", &Adjust::contrast, -100, 100},
-    {"Highlights", &Adjust::highlights, -100, 100}, {"Shadows", &Adjust::shadows, -100, 100},
-    {"Red", &Adjust::red, -100, 100},               {"Green", &Adjust::green, -100, 100},
-    {"Blue", &Adjust::blue, -100, 100},             {"Hue", &Adjust::hue, -180, 180},
-    {"Saturation", &Adjust::saturation, -100, 100}, {"Exposure", &Adjust::exposure, -100, 100},
-    {"Gamma", &Adjust::gamma, -100, 100},
+    {"Brightness", &Adjust::brightness, -100, 100, 0, 1},
+    {"Contrast", &Adjust::contrast, -100, 100, 0, 1},
+    {"ContrastPivot", &Adjust::pivot, 0, kLevelsUnit - 1, 0, kLevelsUnit},
+    {"ToneBlackPoint", &Adjust::black, 0, kLevelsMaxWhite - kLevelsGap, 0, kLevelsUnit},
+    {"ToneBlackShadow", &Adjust::shadow, -100, 100, 0, 1},
+    {"ToneMidRatio", &Adjust::mid, kMidMin, kMidMax, 500, 1000},
+    {"ToneMidContrast", &Adjust::midContrast, -100, 100, 0, 1},
+    {"ToneWhitePoint", &Adjust::white, kLevelsGap, kLevelsMaxWhite, kLevelsUnit, kLevelsUnit},
+    {"ToneWhiteHighlight", &Adjust::highlight, -100, 100, 0, 1},
+    {"Red", &Adjust::red, -100, 100, 0, 1},
+    {"Green", &Adjust::green, -100, 100, 0, 1},
+    {"Blue", &Adjust::blue, -100, 100, 0, 1},
+    {"Hue", &Adjust::hue, -180, 180, 0, 1},
+    {"Saturation", &Adjust::saturation, -100, 100, 0, 1},
 };
+// Fields of 1.7 and earlier: read and made levels (LevelsFromLight, LevelsFromExposure), taken out when written.
+constexpr const char* kOldAdjustFields[] = {"Highlights", "Shadows", "Exposure", "Gamma"};
 constexpr const char* kCurveNames[kCurveCount] = {"Curve", "CurveRed", "CurveGreen", "CurveBlue"};
 
 struct StringWriter final : pugi::xml_writer {
@@ -856,7 +864,16 @@ bool Xmp::Adjustment(AdjustSet& out) const
     pugi::xml_node rdf = FindRdf(*doc_);
     if (!rdf) return false;
     for (const AdjustField& f : kAdjustFields)
-        if (const std::string v = Get1(rdf, kNsDeneb, f.name); !v.empty()) out.base.*f.member = std::clamp(std::atoi(v.c_str()), f.lo, f.hi);
+        if (const std::string v = Get1(rdf, kNsDeneb, f.name); !v.empty())
+            out.base.*f.member = std::clamp(f.scale == 1 ? std::atoi(v.c_str()) : int(std::lround(std::atof(v.c_str()) * f.scale)), f.lo, f.hi);
+    out.base.black = std::min(out.base.black, out.base.white - kLevelsGap);
+    int old[4] = {};
+    for (int i = 0; i < 4; ++i)
+        if (const std::string v = Get1(rdf, kNsDeneb, kOldAdjustFields[i]); !v.empty()) old[i] = std::clamp(std::atoi(v.c_str()), -100, 100);
+    if (!out.base.HasLevels()) {  // an earlier version's light, exposure and gamma (none beside levels of this one)
+        LevelsFromLight(out.base, old[0], old[1]);
+        LevelsFromExposure(out.base, old[2], old[3]);
+    }
     for (uint32_t c = 0; c < kCurveCount; ++c)
         if (const std::string v = Get1(rdf, kNsDeneb, kCurveNames[c]); !v.empty()) {
             Curve curve;
@@ -870,9 +887,10 @@ void Xmp::SetAdjustment(const AdjustSet& set)
     pugi::xml_node rdf = FindRdf(*doc_);
     for (const AdjustField& f : kAdjustFields) {
         const int v = set.base.*f.member;
-        if (v) SetSimple(rdf, kNsDeneb, "deneb", f.name, std::to_string(v));
+        if (v != f.def) SetSimple(rdf, kNsDeneb, "deneb", f.name, f.scale == 1 ? std::to_string(v) : Number(double(v) / f.scale, 4));
         else RemoveProp(rdf, kNsDeneb, f.name);
     }
+    for (const char* name : kOldAdjustFields) RemoveProp(rdf, kNsDeneb, name);
     for (uint32_t c = 0; c < kCurveCount; ++c) {
         if (!set.curves[c].Empty() && !set.curves[c].IsIdentity()) SetSimple(rdf, kNsDeneb, "deneb", kCurveNames[c], CurvePoints(set.curves[c]));
         else RemoveProp(rdf, kNsDeneb, kCurveNames[c]);

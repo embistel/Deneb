@@ -98,7 +98,12 @@ struct Settings {
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Config > View adjust tools)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
-    bool autoStretch = true;              // what A's auto levels are: the auto stretch, else min..max (View > Auto levels)
+    bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)
+    double levelsAutoClip = 0.1;          // the levels strip's Auto (H): percent of the samples beyond black and beyond
+                                          // white, 0.01..5 (a right-click on Auto: 0.1, 0.2, 0.5)
+    bool levelsHint = true;               // the levels strip shows which way its handles go the next time it opens (once)
+    bool spaceDominant = true;            // 3D mouse: only its strongest axes count (the others are the hand's cross-talk);
+                                          // the levels strip takes the two strongest of them at most
     uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)
     bool saveAsXmp = true;                // Save as keeps a colour adjustment in the new file's XMP, not in its pixels
     bool rememberPosition = false;        // the window opens where the last one was closed (Config > Remember window position)

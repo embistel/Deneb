@@ -34,9 +34,11 @@
 //   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h [--orient N]  lossless JPEG crop as Save writes it (region
 //                                            as shown, EXIF orientation applied; --orient: the view turned as N on top,
 //                                            written into the orientation tag); prints the region kept
-//   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--highlights H] [--shadows S] [--red R]
+//   deneb-cli adjust <file> <out> [--brightness B] [--contrast C] [--pivot P] [--red R]
 //                                            [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T]
-//                                            [--exposure EX] [--gamma GA] (X's values: EX / 20 EV, gamma 2^(GA / 50))
+//                                            [--black BP] [--shadow SH] [--mid R] [--mid-contrast MC] [--white WP]
+//                                            [--highlight HL] (the levels: BP, WP, P in 1/10000, R in 1/1000)
+//                                            [--highlights H] [--shadows S] [--exposure EX] [--gamma GA] (1.7's H and X)
 //                                            [--curve x,y;...] [--curve-r|-g|-b x,y;...] [--roi x0,y0,x1,y1:B,C[,...]]...
 //                                            [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... [--auto] [--roi-auto x0,y0,x1,y1]...
 //                                            [--crop x,y,w,h]
@@ -794,9 +796,11 @@ int wmain(int argc, wchar_t** argv)
         if (!WriteWholeFile(fl[1], p.data(), p.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
         PrintInfo(fl[0], *img);
     } else if (cmd == L"adjust" && argc >= 4) {
-        // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--highlights H] [--shadows S] [--red R]
+        // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--pivot P (1/10000)] [--red R]
         //   [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T (as --red T --green 2T/15 --blue -T)]
-        //   [--exposure EX] [--gamma GA] (-100..100 each, as the X square: EX / 20 EV, gamma 2^(GA / 50))
+        //   [--black BP] [--white WP] (1/10000 of white) [--mid R] (1/1000, 80..920) [--shadow SH] [--mid-contrast MC]
+        //   [--highlight HL] (-100..100): the levels; [--highlights H] [--shadows S] [--exposure EX] [--gamma GA]: the
+        //   H and X squares of 1.7 (-100..100 each, EX / 20 EV, gamma 2^(GA / 50)), made levels
         //   [--curve x,y;x,y;...] [--curve-r|-g|-b x,y;...]
         //   [--roi x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT]]... (B,C,S,T: saturation, temperature as before)
         //   [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... (a region's curve; with the
@@ -815,18 +819,26 @@ int wmain(int argc, wchar_t** argv)
         AdjustSet set;
         int crop[4] = {0, 0, -1, -1};
         bool forceCpu = false;
+        int oldLight[2] = {}, oldExposure[2] = {};  // 1.7's highlights, shadows; exposure, gamma
         for (int i = 4; i < argc; ++i) {
             if (!wcscmp(argv[i], L"--brightness") && i + 1 < argc) set.base.brightness = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--contrast") && i + 1 < argc) set.base.contrast = _wtoi(argv[++i]);
-            else if (!wcscmp(argv[i], L"--highlights") && i + 1 < argc) set.base.highlights = _wtoi(argv[++i]);
-            else if (!wcscmp(argv[i], L"--shadows") && i + 1 < argc) set.base.shadows = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--pivot") && i + 1 < argc) set.base.pivot = std::clamp(_wtoi(argv[++i]), 0, kLevelsUnit - 1);
+            else if (!wcscmp(argv[i], L"--black") && i + 1 < argc) set.base.black = std::clamp(_wtoi(argv[++i]), 0, kLevelsMaxWhite);
+            else if (!wcscmp(argv[i], L"--white") && i + 1 < argc) set.base.white = std::clamp(_wtoi(argv[++i]), kLevelsGap, kLevelsMaxWhite);
+            else if (!wcscmp(argv[i], L"--mid") && i + 1 < argc) set.base.mid = std::clamp(_wtoi(argv[++i]), kMidMin, kMidMax);
+            else if (!wcscmp(argv[i], L"--shadow") && i + 1 < argc) set.base.shadow = std::clamp(_wtoi(argv[++i]), -100, 100);
+            else if (!wcscmp(argv[i], L"--mid-contrast") && i + 1 < argc) set.base.midContrast = std::clamp(_wtoi(argv[++i]), -100, 100);
+            else if (!wcscmp(argv[i], L"--highlight") && i + 1 < argc) set.base.highlight = std::clamp(_wtoi(argv[++i]), -100, 100);
+            else if (!wcscmp(argv[i], L"--highlights") && i + 1 < argc) oldLight[0] = _wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--shadows") && i + 1 < argc) oldLight[1] = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--red") && i + 1 < argc) set.base.red = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--green") && i + 1 < argc) set.base.green = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--blue") && i + 1 < argc) set.base.blue = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--hue") && i + 1 < argc) set.base.hue = _wtoi(argv[++i]);
             else if (!wcscmp(argv[i], L"--saturation") && i + 1 < argc) set.base.saturation = _wtoi(argv[++i]);
-            else if (!wcscmp(argv[i], L"--exposure") && i + 1 < argc) set.base.exposure = std::clamp(_wtoi(argv[++i]), -100, 100);
-            else if (!wcscmp(argv[i], L"--gamma") && i + 1 < argc) set.base.gamma = std::clamp(_wtoi(argv[++i]), -100, 100);
+            else if (!wcscmp(argv[i], L"--exposure") && i + 1 < argc) oldExposure[0] = std::clamp(_wtoi(argv[++i]), -100, 100);
+            else if (!wcscmp(argv[i], L"--gamma") && i + 1 < argc) oldExposure[1] = std::clamp(_wtoi(argv[++i]), -100, 100);
             else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) SetTemperature(set.base, _wtoi(argv[++i]));
             else if ((!wcscmp(argv[i], L"--curve") || !wcscmp(argv[i], L"--curve-r") || !wcscmp(argv[i], L"--curve-g") ||
                       !wcscmp(argv[i], L"--curve-b")) && i + 1 < argc) {
@@ -836,7 +848,7 @@ int wmain(int argc, wchar_t** argv)
             }
             else if (!wcscmp(argv[i], L"--roi") && i + 1 < argc) {
                 RoiAdjust r;
-                if (!ParseRoiAdjust(argv[++i], img->width, img->height, r)) { printf("FAIL --roi x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT]\n"); return 2; }
+                if (!ParseRoiAdjust(argv[++i], img->width, img->height, r)) { printf("FAIL --roi x0,y0,x1,y1:B,C[,R,G,B,HUE,SAT[,PIVOT,BLACK,SHADOW,MID,MC,WHITE,HL]]\n"); return 2; }
                 set.rois.push_back(r);
             } else if (!wcscmp(argv[i], L"--roi-curve") && i + 1 < argc) {
                 RoiAdjust r;
@@ -892,6 +904,9 @@ int wmain(int argc, wchar_t** argv)
                 forceCpu = true;
             }
         }
+        LevelsFromLight(set.base, oldLight[0], oldLight[1]);
+        LevelsFromExposure(set.base, oldExposure[0], oldExposure[1]);
+        set.base.black = std::min(set.base.black, set.base.white - kLevelsGap);
         if (set.Empty()) { printf("FAIL nothing to adjust\n"); return 2; }
         const std::wstring out = argv[3], ext = ExtensionOf(out);
         const uint32_t x = crop[2] > 0 ? uint32_t(crop[0]) : 0, y = crop[2] > 0 ? uint32_t(crop[1]) : 0;
@@ -910,7 +925,7 @@ int wmain(int argc, wchar_t** argv)
         }
         if (!ok) {  // --cpu, or no Direct3D 11 device
             if (!forceCpu) printf("(no GPU path: %s) ", derr.empty() ? err.c_str() : derr.c_str());
-            baked.image = CropImage(*img, x, y, w, h);
+            baked.image = CropForAdjust(*img, x, y, w, h);
             ApplyAdjust(*baked.image, set, int(x), int(y), img->width, img->height);
             ok = true;
         }
@@ -1051,10 +1066,11 @@ int wmain(int argc, wchar_t** argv)
         AdjustSet adjust;
         bool setAdjust = false;
         struct { const wchar_t* name; int Adjust::*m; } fields[] = {
-            {L"brightness", &Adjust::brightness}, {L"contrast", &Adjust::contrast}, {L"highlights", &Adjust::highlights},
-            {L"shadows", &Adjust::shadows}, {L"red", &Adjust::red}, {L"green", &Adjust::green}, {L"blue", &Adjust::blue},
-            {L"hue", &Adjust::hue}, {L"saturation", &Adjust::saturation}, {L"exposure", &Adjust::exposure},
-            {L"gamma", &Adjust::gamma}};
+            {L"brightness", &Adjust::brightness}, {L"contrast", &Adjust::contrast}, {L"pivot", &Adjust::pivot},
+            {L"black", &Adjust::black}, {L"shadow", &Adjust::shadow}, {L"mid", &Adjust::mid},
+            {L"mid-contrast", &Adjust::midContrast}, {L"white", &Adjust::white}, {L"highlight", &Adjust::highlight},
+            {L"red", &Adjust::red}, {L"green", &Adjust::green}, {L"blue", &Adjust::blue},
+            {L"hue", &Adjust::hue}, {L"saturation", &Adjust::saturation}};
         const wchar_t* curves[kCurveCount] = {L"curve", L"curve-red", L"curve-green", L"curve-blue"};
         for (int i = 2; i < argc; ++i) {
             std::wstring a = argv[i];
@@ -1124,8 +1140,9 @@ int wmain(int argc, wchar_t** argv)
             AdjustSet set;
             if (x.Adjustment(set)) {
                 printf("  Adjust   ");
+                const Adjust none;
                 for (const auto& f : fields)
-                    if (set.base.*f.m) printf(" %ls=%d", f.name, set.base.*f.m);
+                    if (set.base.*f.m != none.*f.m) printf(" %ls=%d", f.name, set.base.*f.m);
                 for (uint32_t c = 0; c < kCurveCount; ++c)
                     if (!set.curves[c].Empty()) {
                         printf(" %ls=", curves[c]);

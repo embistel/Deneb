@@ -26,7 +26,7 @@ bool BakeAdjust(Renderer* renderer, GpuImage* gpu, const Image& src, const Adjus
         out.onGpu = true;
     } else {  // no GPU copy of the image (software display), no compute shader, buffers too large, ...
         Log("adjustments baked in on the CPU (%s)", err.c_str());
-        out.image = CropImage(src, x, y, w, h);
+        out.image = CropForAdjust(src, x, y, w, h);
         ApplyAdjust(*out.image, set, cropX + int(x), cropY + int(y), uncroppedWidth, uncroppedHeight);
     }
     out.ms = NowMs() - t0;

@@ -80,7 +80,7 @@ public:
     // The window's first frame is painted: a multi-page file's next pages no longer wait for the GPU decoder (gpuHold_).
     void FirstFramePainted();
     // Which images get their auto stretch statistics measured ahead: those of astronomy files (FITS) and those of
-    // the others, as the levels mode of each is the auto stretch (App::LevelsMode). Images decoded from now on.
+    // the others, as the display stretch of each is the STF (App::StretchMode). Images decoded from now on.
     void SetAutoStretch(bool astro, bool others) { stretchAstro_ = astro; stretchOthers_ = others; }
     // The statistics measured ahead for e's image (null: none yet), and the window's own, kept for the next time.
     std::shared_ptr<const StretchStats> Stretch(const EntryPtr& e);

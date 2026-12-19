@@ -79,9 +79,12 @@ public:
     // Deneb's whole-image adjustment kept here (tone, light, colour, curves); false when there is none.
     bool Adjustment(AdjustSet& out) const;
     // An empty set: removed. Also written as Camera Raw settings (crs:, what Lightroom and Camera Raw apply, and
-    // darktable's Lightroom import takes): the exposure as Exposure2012, the saturation as Saturation, and every step
-    // that acts on each channel alone (the curves, the gamma, tone, light, the R G B balance) as one point curve per
-    // channel (ToneCurvePV2012, and its Red / Green / Blue when the channels differ). The hue turn has no place there.
+    // darktable's Lightroom import takes): the saturation as Saturation, and every step that acts on each channel
+    // alone (the curves, the levels with their exposure, the tone, the R G B balance) as one point curve per channel
+    // (ToneCurvePV2012, and its Red / Green / Blue when the channels differ). The hue turn has no place there.
+    // Deneb's own fields: Brightness, Contrast, ContrastPivot, the levels' three handles (ToneBlackPoint /
+    // ToneBlackShadow, ToneMidRatio / ToneMidContrast, ToneWhitePoint / ToneWhiteHighlight), Red Green Blue, Hue,
+    // Saturation; Highlights, Shadows, Exposure and Gamma of 1.7 and earlier are read as levels.
     // Never over develop settings another program wrote: they are left as they are, and these are not written.
     void SetAdjustment(const AdjustSet& set);
     // The Camera Raw settings are Deneb's own (written with the adjustment, unchanged since).

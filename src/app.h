@@ -37,8 +37,8 @@ struct ShotOptions {
     double zoom = 0;           // 0 = fit
     double cx = -1, cy = -1;   // image point to centre (default: image centre)
     uint32_t channel = 0;
-    bool autoLevels = false, info = false, help = false, copy = false;
-    int levels = -1;           // --levels full|auto|stretch: the levels mode of every file (-1: as they open)
+    bool info = false, help = false, copy = false;
+    int stretch = -1;          // --stretch full|minmax|stf: the stretch of every file (App::Stretching; -1: as they open)
     int bayer = -2;            // --bayer off|file|RGGB|GRBG|GBRG|BGGR: DecodeOptions::bayer (-2: not given)
     bool debugInfo = false;    // --debug-info: the info panel with its debug section (Deneb.ini debug_info=1)
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
@@ -96,6 +96,8 @@ struct ShotOptions {
     // profile, as a monitor with it shows the image. --color-management on|off: Config > Colour management.
     std::wstring displayProfile, colorManagement;
 };
+
+struct LevelsAxes;  // app.cpp: where the levels strip puts its values (App::LevelsGeometry)
 
 class App {
 public:
@@ -178,21 +180,28 @@ private:
     void ClampView();
     void ZoomAt(double newZoom, double cx, double cy);
     void ZoomStep(int dir, double cx, double cy);
-    void ResetLevels();
-    // What the levels mode in effect shows the image through, as the A key's toast says it.
-    std::wstring LevelsModeText() const;
-    // A's auto levels of the image shown, on or off: astronomy files have their own, on as they open, the rest theirs,
-    // off (full bit depth). What auto is, the auto stretch or min..max, is View > Auto levels (settings_.autoStretch).
-    bool& LevelsAuto() { return image_ && AstroImage(*image_) ? astroLevelsAuto_ : levelsAuto_; }
-    // The levels mode that makes: 0 full bit depth, 1 auto (min..max), 2 auto stretch.
-    int LevelsMode() const
+    // The display stretch: how the image's values meet the screen, gray or through a false colour (View > Colour map),
+    // the window (view_.lo, hi) and midtones balance (view_.mid) the shader takes them through. It is never the
+    // image's: nothing of it is saved with the file, as the adjustments are (the tone levels, H, are one of those).
+    // Full: the full bit depth (a DICOM file: its own window); MinMax: the smallest to the largest value; Stf: the
+    // screen transfer function of astronomy programs (stretch.h), the sky background dark and the faint detail lifted.
+    enum class Stretching { Full, MinMax, Stf };
+    // The window and midtones fitted to the image shown, as the stretch in effect has them (or the lock's).
+    void FitStretch();
+    // The stretch in effect, as the A key's toast says it.
+    std::wstring StretchText() const;
+    // A, the auto stretch of the image shown, on or off: astronomy files have their own, on as they open, the rest
+    // theirs, off (full bit depth). Which auto stretch, the STF or min..max, is View > Colour map (settings_.stretchStf).
+    bool& StretchOn() { return image_ && AstroImage(*image_) ? astroStretchOn_ : stretchOn_; }
+    void ToggleAutoStretch();  // A
+    Stretching StretchMode() const
     {
-        const bool on = image_ && AstroImage(*image_) ? astroLevelsAuto_ : levelsAuto_;
-        return !on ? 0 : settings_.autoStretch ? 2 : 1;
+        const bool on = image_ && AstroImage(*image_) ? astroStretchOn_ : stretchOn_;
+        return !on ? Stretching::Full : settings_.stretchStf ? Stretching::Stf : Stretching::MinMax;
     }
-    // The levels mode in effect: under the log helix (a gray view), which is a stretch of its own, the auto stretch
-    // gives way to full bit depth.
-    int ShownLevelsMode() const;
+    // The stretch in effect: under the log helix (a gray view), which is a stretch of its own, and of a camera RAW's
+    // mosaic, the STF gives way to full bit depth.
+    Stretching ShownStretch() const;
     bool ScreenToImage(int sx, int sy, int& ix, int& iy) const;
     // The image as shown (view_.orientation applied): its size, and points of the window <-> points of the image
     // (continuous: (0, 0) is the corner of pixel (0, 0)). Image coordinates are the file's whatever the orientation.
@@ -298,7 +307,7 @@ private:
     bool ColorBarPress(int x, int y, bool right);
     void ColorBarDrag(int y);
     void ColorBarRelease();
-    void SetAutoLevelsKind(bool stretch);  // View > Auto levels: what A's auto is
+    void SetStretchKind(bool stf);  // View > Colour map > Auto: STF or min..max, which A turns on
     void DrawColorBar();
     void SetClipMark(int i, bool on, double value);
     double ClipMarkValue(double v) const;
@@ -337,16 +346,16 @@ private:
 
     // Adjustments: kept per file for this session, drawn by the image shader and baked in when the file is saved.
     // Each tool is a panel (the icon bar on the right, its key, or Alt+Space > Adjust opens and closes it; another
-    // takes its place): Tone (B) brightness / contrast, Exposure (X) exposure / gamma and Light (H) highlights /
-    // shadows on a square, Color (J, U) the R G B balance, hue and saturation in one circle, Curve (C) the curves. A press
-    // in the panel and its drag set the values where the cursor is (one undo step); elsewhere the mouse does what it
-    // always does.
+    // takes its place): Tone (B) brightness / contrast on a square, Levels (H, X) the tone levels on a strip (three
+    // handles: black, mid, white), Color (J, U) the R G B balance, hue and saturation in one circle, Curve (C) the
+    // curves. A press in the panel and its drag set the values where the cursor is (one undo step); elsewhere the mouse
+    // does what it always does.
     // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
     // ProfileH (L) and ProfileV (K) the profile along the shown row (column) a press puts the line on, its band
     // widened by dragging across; Stats (N) the statistics and histogram of the selection, else of the image.
     // Tag (D), last in that section, the point tags of the file (XMP): a click on the image puts one there.
-    enum class Tool { None, Tone, Exposure, Light, Color, Curve, ProfileH, ProfileV, Stats, Tag };
-    static constexpr int kToolCount = 5;      // Tone .. Curve: the adjust tools (Adjust menu)
+    enum class Tool { None, Tone, Levels, Color, Curve, ProfileH, ProfileV, Stats, Tag };
+    static constexpr int kToolCount = 4;      // Tone .. Curve: the adjust tools (Adjust menu)
     static constexpr int kMeasureCount = 3;   // ProfileH .. Stats: the measure tools (Measure menu, its first items)
     static constexpr int kIconCount = kToolCount + kMeasureCount + 1;  // icon i is Tool(i + 1); the last Tag
     // Then the bar's buttons, which open no panel: rotate (a click clockwise, the right button counter-clockwise),
@@ -436,9 +445,11 @@ private:
     void CurvePress(int x, int y, bool right);
     void CurveMove(int x, int y);
     // The foot of an adjust tool's panel, just under its square: the reset icon at the left (every value of the tool
-    // back to 0) and, for the curves, the R G B buttons next to it. PanelButtonAt: 0..2 a channel, 3 the reset, -1 none.
+    // back to 0) and, for the curves, the R G B buttons next to it, for the levels the Auto button. PanelButtonAt:
+    // 0..2 a channel, 3 the reset, 4 Auto, -1 none.
     D2D1_RECT_F PanelResetRect() const;
     D2D1_RECT_F PanelChannelRect(int c) const;
+    D2D1_RECT_F PanelAutoRect() const;
     int PanelButtonAt(int x, int y) const;
     bool PanelPress(int x, int y, bool right);  // true: it was on a button
     static void ClearToolValues(Tool t, Adjust& a);  // the tool's Adjust values back to 0
@@ -446,6 +457,35 @@ private:
     void DrawToolBar();
     void DrawToolPanel();
     void DrawCurveOverlay(const RECT& square, const Hud::PanelFootView& foot);  // foot: drawn with the square
+    // Levels (H, X): the strip, B's square (ToolControlRect) edge to edge, the values across it from 0 to 1.0 at the
+    // right (past it, when the image has values there, its headroom: a zone of its own, log2), the handles' heights up
+    // it (-100..100, 0 in the middle). Three handles of two values each: black (black point, shadows), mid (its place from black to white,
+    // the gamma; the midtone contrast), white (white point, the exposure; highlights). A drag of a handle sets its
+    // two values (Shift: after a few px only along the way it went further); elsewhere in the strip a drag across is
+    // the exposure (black and white scaled about 0, left brighter), the wheel over it too, in thirds of an EV. A double
+    // click or a right-click on a handle puts its two values back, elsewhere all six; the middle button on a handle
+    // asks for its two values. Auto (the foot) puts black and white at the darkest and lightest levelsAutoClip of the
+    // samples (a right-click on it: 0.1, 0.2 or 0.5%).
+    enum LevelsPart { kLvBlack, kLvMid, kLvWhite, kLvExposure };
+    LevelsAxes LevelsGeometry() const;   // where the values are in the strip (client px)
+    int LevelsHandleAt(int x, int y) const;  // the handle within reach of (x, y) or of its marker, -1 none
+    bool LevelsHandlePoint(const Adjust& a, int part, double& hx, double& hy) const;
+    int LevelsTop() const;                // the white point's furthest (kLevelsUnit units): 1.0, or the headroom's top
+    bool LevelsPress(int x, int y, bool right);  // true: taken
+    void LevelsMove(int x, int y, bool shift);
+    void LevelsDrag(Adjust& a, int part, double dx, double dy) const;  // the press's values, the part moved by dx, dy
+    void LevelsReset(int part);           // a handle's two values back (-1: all six), one undo step
+    bool LevelsWheel(int delta, POINT p); // over the strip (true: taken): the exposure a third of an EV a notch
+    bool LevelsDoubleClick(int x, int y);
+    bool LevelsAsk(int x, int y);         // the middle button: a handle's values in a box (true: taken)
+    void AutoLevelsTool();                // the Auto button
+    void StoreTarget(const Adjust& a);    // a as the values of the press's target (the region or the image)
+    void UpdateLevelsSamples();           // levelsSamples_ of what the panel adjusts, when that changed
+    int ContrastPivot();                  // the median the B pad's contrast turns about (the levels done), 1/10000
+    void DrawLevels(const RECT& strip, const Hud::PanelFootView& foot, float titleEnd);  // titleEnd: the panel title's right end
+    bool LevelsEvShown() const;           // the exposure's readout is lit: set now, or a moment ago
+    void StartLevelsTimer();
+    void LevelsTick();                    // TIMER_LEVELS: the readout and the hint fade
     // Measure tools. What they read: the channel shown alone, else every colour channel (gray: the one).
     MeasureChannels MeasuredChannels() const;
     std::wstring StatsTable(const SampleStats* stats, const MeasureChannels& ch) const;
@@ -492,8 +532,9 @@ private:
     void SetColorManagement(bool on);
     void SetToolBar(bool on);
     void SetPointTags(bool on);  // View > Show point tags
-    // View > Lock levels (Shift+A): on, the window and stretch on screen are kept for the images after this one.
-    void SetLevelsLock(bool on);
+    // View > Colour map > Lock stretch (Shift+A): on, the window and midtones on screen are kept for the images after
+    // this one.
+    void SetStretchLock(bool on);
     // Config > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
     // grey frame given one is shown as its sites (Ctrl+5).
     void SetBayer(int pattern);
@@ -501,7 +542,7 @@ private:
     void RedevelopRaw();  // View > Redevelop RAW: the camera RAW on screen developed from the sensor's values
     bool ShowsEmbeddedRaw() const;  // a camera RAW on screen as its embedded picture (Develop RAW off): not developed
     int BayerOption() const { return bayerOn_ ? bayerPattern_ : -1; }
-    void CaptureLevelsLock();
+    void CaptureStretchLock();
     void Remember(const wchar_t* key);
     void BuildWindowMenu();
     static std::vector<KeyCommand> WindowKeyCommands();  // the window menu's items and [Instance]'s, default keys
@@ -542,6 +583,10 @@ private:
     bool SpacePanel() const;                 // the pan actions go to the open panel's handle
     bool BeginSpaceEdit();
     void EndSpaceEdit();                     // the handle's move ends: one undo step
+    // H: the cap moves the strip's values as a stick in the hand: pushed across the exposure (right brighter), pushed
+    // away the black point deeper, lifted the midtones brighter (the mid's place), twisted clockwise more midtone
+    // contrast, tilted right the shadows up and the highlights down (a seesaw). Each holds a moment at its default.
+    void SpaceLevels(double dt);
     void SpaceSteps(double dt);              // Browse and Frames: a step as the axis is pushed, then on at its rate
     void SpaceBrowse(int dir, bool first);   // the folder's list a file on, as Down / Up held
     bool SpaceFrame(int dir, bool first);    // a frame or a page on (false: the last one not shown yet, it waits)
@@ -820,23 +865,23 @@ private:
     // sized to it as it is shown (its preview first), until its full image is up.
     bool sizeOnShow_ = false;
     std::map<std::wstring, int> orients_;  // files shown turned / flipped (lowercase path -> orientation), this session
-    bool levelsAuto_ = false;      // A: auto levels (View > Auto levels: the auto stretch, stretch.h, or min..max), else full bit depth
-    bool astroLevelsAuto_ = true;  // the same, of astronomy files (FITS)
+    bool stretchOn_ = false;      // A: the auto stretch (the STF or min..max), else full bit depth
+    bool astroStretchOn_ = true;  // the same, of astronomy files (FITS)
     // The auto stretch's statistics, of the image they were measured on (measured when it is first stretched).
     std::weak_ptr<Image> stretchOf_;
     StretchStats stretchStats_;
     bool stretchFlat_ = false;  // the image shown in auto stretch had no spread: shown min..max instead
-    // View > Lock levels: the window and midtones of the image it was set on (native values), used for every image
+    // View > Colour map > Lock stretch: the window and midtones of the image it was set on (native values), used for every image
     // after it of the same kind (pixel type and full scale) instead of fitting each. A series of frames is then seen
     // through one stretch: a frame with cloud, haze or a brighter sky shows as such (with F7, a culling tool).
-    struct LevelsLock {
+    struct StretchLock {
         bool on = false;
         float lo[4] = {}, hi[4] = {}, mid[3] = {0.5f, 0.5f, 0.5f};
         bool colorManage = false;
         PixelType type = PixelType::U8;
         double nominal = 0;
         bool gray = false;
-        bool stretch = false;  // set in the auto stretch (for the status bar)
+        bool stf = false;      // set in the STF (for the status bar)
         bool byHand = false;   // the window set by dragging the colour bar's ends (Manual): A goes back to auto
         bool inverted = false; // of an inverted image (lo above hi): an image the other way has it turned round
     } lock_;
@@ -859,7 +904,7 @@ private:
     size_t readAheadMost_ = 0;
     bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
     HMENU batchMenu_ = nullptr;
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, autoLevelsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu: File .. Batch, the window menu's own submenus
     HMENU mouseMenu_ = nullptr;  // a right click's (RButton=Menu): File .. Measure
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
@@ -885,6 +930,12 @@ private:
     std::wstring spaceEditKey_;     // the file it is of
     double spaceHx_ = 0, spaceHy_ = 0;  // the handle's exact place (client px)
     double spaceHue_ = 0, spaceSat_ = 0;  // J: the exact hue and saturation
+    // H: the exact levels (white and black in kLevelsUnit, the mid in thousandths, the heights -100..100) and, for each
+    // of the five the cap moves, until when it holds at its default after going through it (the detent).
+    double spaceLv_[6] = {};        // black, shadow, mid, midContrast, white, highlight (spaceLvHold_: the white's is the EV's)
+    double spaceLvHold_[6] = {};
+    bool spaceFine_ = false;        // the 3D mouse's right button: its rates at a quarter
+    uint32_t spaceButtons_ = 0;     // its buttons as last reported
     // Browse [0] and Frames [1]: the way stepped (0: the axis at rest) and the steps owed (1: one is due).
     struct SpaceStepper {
         int dir = 0;
@@ -995,6 +1046,19 @@ private:
     D2D1_RECT_F TagRowRect(int row) const;        // a row of the panel's list (row 0: the first shown)
     int TagRowFirst() const;                      // the tag of the first row (the selected one stays in view)
     int TagRowAt(int x, int y) const;             // the tag of the row under (x, y), -1 none
+    int levelsPart_ = -1;           // H: what the press took (LevelsPart), -1 none
+    int levelsHot_ = -1;            // ... the handle under the pointer, -1 none
+    int levelsLock_ = 0;            // ... Shift: 0 not decided yet, 1 across, 2 up
+    double levelsPressX_ = 0, levelsPressY_ = 0;
+    double levelsEvUntil_ = 0;      // the exposure's readout shows until then (NowMs)
+    double levelsHintUntil_ = 0;    // the arrows round the handles (the first time the panel opens)
+    bool levelsTimer_ = false;      // TIMER_LEVELS is on
+    int levelsWheel_ = 0;           // ... wheel delta short of a notch (a touchpad's)
+    ToneSamples levelsSamples_;     // the strip's samples: of the selection, else of the image
+    std::vector<uint32_t> levelsBins_[3];  // ... counted plane by plane (LevelsBin), and the headroom they were of
+    double levelsBinsHead_ = 1;
+    std::weak_ptr<Image> levelsSamplesOf_;
+    int levelsSamplesRect_[4] = {-1, -1, -1, -1};
     int curveHot_ = -1;             // a point is under the cursor (0), -1 none
     float curveHotX_ = -1, curveHotY_ = -1;  // ... where it is (curve units)
     int curveDragAt_[kCurveCount] = {-1, -1, -1, -1};  // the point of each curve being dragged (the picked channels', or the master's)

@@ -1,7 +1,7 @@
-// Curves, exposure / gamma, tone (brightness / contrast), light (highlights / shadows) and colour (R G B balance,
-// hue / saturation):
+// Curves, levels (black, mid and white with shadows, midtone contrast and highlights), tone (brightness / contrast)
+// and colour (R G B balance, hue / saturation):
 // the adjustment itself, its GPU constants and the CPU AVX2 version of the baked result (pixel by pixel when there
-// are curves).
+// are curves or levels).
 #include "adjust.h"
 #include "simd.h"
 #include "util.h"
@@ -25,14 +25,14 @@ namespace deneb {
 AdjustParams::AdjustParams(const Adjust& a)
     : gain(1.0f + float(std::clamp(a.contrast, -100, 100)) / 100.0f),
       b(float(std::clamp(a.brightness, -100, 100)) / 200.0f),
-      hasLight(a.HasLight()),
       hasColor(a.HasColor())
 {
-    // Light: up to twice as far the way a photo usually wants it (shadows up, highlights down); the curve stays
-    // monotone for sk in -1..3 and hk in -3..1.
-    const int s = std::clamp(a.shadows, -100, 100), h = std::clamp(a.highlights, -100, 100);
-    sk = float(s > 0 ? 2 * s : s) / 100.0f;
-    hk = float(h < 0 ? 2 * h : h) / 100.0f;
+    // The contrast turns about its pivot p: (v - p) gain + p = (v - 0.5) gain + 0.5 + (p - 0.5)(1 - gain), the last
+    // term in b (none without a pivot: the bits of earlier versions).
+    if (a.pivot > 0) {
+        const float p = float(std::clamp(a.pivot, 1, kLevelsUnit - 1)) / float(kLevelsUnit);
+        b = b + (p - 0.5f) * (1.0f - gain);
+    }
     MakeColorMatrix(a, m);
 }
 
@@ -126,70 +126,187 @@ double Curve::At(double x) const { return Pchip(*this).At(x); }
 
 bool AdjustSet::NeedsCurveTable() const
 {
-    if (HasCurve() || base.HasExposure()) return true;
+    if (HasCurve() || base.HasLevels()) return true;
     for (const RoiAdjust& r : rois)
-        if (HasCurves(r.curves) || r.adj.HasExposure()) return true;
+        if (HasCurves(r.curves) || r.adj.HasLevels()) return true;
     return false;
 }
 
-double GammaOf(int v) { return std::exp2(v / 50.0); }
-
-double ExposeValue(double v, const Adjust& a)
+double LevelsValue(double x, const Adjust& a)
 {
-    if (a.exposure != 0) {
-        const double lin = v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
-        const double e = lin * std::exp2(ExposureEv(a.exposure));
-        v = e <= 0.0031308 ? e * 12.92 : 1.055 * std::pow(e, 1.0 / 2.4) - 0.055;
+    const int black = std::clamp(a.black, 0, kLevelsMaxWhite - kLevelsGap);
+    const int white = std::clamp(a.white, black + kLevelsGap / 4, kLevelsMaxWhite);
+    const double bp = black / double(kLevelsUnit), wp = white / double(kLevelsUnit);
+    double v = std::clamp((x - bp) / (wp - bp), 0.0, 1.0);  // 1. black and white (and with them the exposure)
+    if (a.mid != 500) {                                       // 2. the gamma: the mid handle's place comes out at 0.5
+        const double r = std::clamp(a.mid, kMidMin, kMidMax) / 1000.0;
+        v = std::pow(v, std::log(0.5) / std::log(r));
     }
-    if (a.gamma != 0 && v > 0) v = std::pow(v, 1.0 / GammaOf(a.gamma));
+    if (a.midContrast != 0) {  // 3. an S curve about the middle, black and white where they are
+        const double k = std::exp2(std::clamp(a.midContrast, -100, 100) / 100.0 * 1.5);
+        v = v < 0.5 ? 0.5 * std::pow(2.0 * v, k) : 1.0 - 0.5 * std::pow(2.0 * (1.0 - v), k);
+    }
+    if (a.shadow != 0 || a.highlight != 0) {  // 4. a bump at a quarter (shadows) and at three quarters (highlights)
+        const double sh = std::clamp(a.shadow, -100, 100) / 100.0, hl = std::clamp(a.highlight, -100, 100) / 100.0;
+        const double w = 1.0 - v, top = 0.10546875;  // x (1 - x)^3 at x = 1/4
+        const double ws = v * w * w * w / top, wh = v * v * v * w / top;
+        v = std::clamp(v + 0.3 * sh * ws + 0.3 * hl * wh, 0.0, 1.0);
+    }
     return v;
 }
 
-void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Adjust& exposure, bool rgb)
+double LevelsGamma(int mid) { return std::log(std::clamp(mid, kMidMin, kMidMax) / 1000.0) / std::log(0.5); }
+
+int MidOfGamma(double gamma)
+{
+    return std::clamp(int(std::lround(1000.0 * std::pow(0.5, std::clamp(gamma, 0.05, 20.0)))), kMidMin, kMidMax);
+}
+
+double LevelsEv(int white, bool linear)
+{
+    return (linear ? 1.0 : 2.2) * std::log2(double(kLevelsUnit) / std::max(white, 1));
+}
+
+int WhiteOfEv(double ev, bool linear)
+{
+    return std::clamp(int(std::lround(kLevelsUnit * std::exp2(-ev / (linear ? 1.0 : 2.2)))), kLevelsGap, kLevelsMaxWhite);
+}
+
+// The X square's exposure (EV a 20th of the value, through linear light) as the white point; its gamma (2 to the 50th
+// of the value, v^(1/gamma)) as the mid handle's place: r = 0.5^gamma comes out at 0.5.
+void LevelsFromExposure(Adjust& a, int exposure, int gamma)
+{
+    if (exposure) a.white = WhiteOfEv(std::clamp(exposure, -100, 100) / 20.0, false);
+    if (gamma) a.mid = MidOfGamma(std::exp2(std::clamp(gamma, -100, 100) / 50.0));
+}
+
+// The H square's light at its strongest: (2 S / 100) u w^2 for shadows up (S / 100 down), its top at a third, 4/27 of
+// it; (H / 100) u^2 w for highlights up (2 H / 100 down). The levels' bumps top at 0.3 of their value: the same tops.
+void LevelsFromLight(Adjust& a, int highlights, int shadows)
+{
+    const double k = 100.0 * (4.0 / 27.0) / 0.3;
+    const int s = std::clamp(shadows, -100, 100), h = std::clamp(highlights, -100, 100);
+    if (s) a.shadow = std::clamp(int(std::lround(k * (s > 0 ? 2.0 * s : double(s)) / 100.0)), -100, 100);
+    if (h) a.highlight = std::clamp(int(std::lround(k * (h < 0 ? 2.0 * h : double(h)) / 100.0)), -100, 100);
+}
+
+double AdjustHeadroom(const Image& img)
+{
+    if (img.type != PixelType::F32 || !img.statsValid || img.IsRawBayer()) return 1.0;
+    const uint32_t colorCh = std::min(img.isGray ? 1u : 3u, img.channels);
+    float mx = 0;
+    for (uint32_t c = 0; c < colorCh; ++c) mx = std::max(mx, img.maxV[c]);
+    const double h = double(mx) / AdjustMax(img);
+    if (!std::isfinite(h) || h <= 1.001) return 1.0;  // (a float file's white rounded a hair over 1 is none)
+    return std::min(h, kLevelsMaxWhite / double(kLevelsUnit));
+}
+
+double CurveDomain(const AdjustSet& set, const Image& img)
+{
+    bool levels = set.base.HasLevels();
+    for (const RoiAdjust& r : set.rois) levels = levels || r.adj.HasLevels();
+    return levels ? AdjustHeadroom(img) : 1.0;
+}
+
+namespace {
+// A curve past 1 (a float image's headroom): its end's height and the excess, as CurveAt carries a value past the
+// table's domain.
+inline double Past(const Pchip& p, double x) { return x <= 1.0 ? p.At(x) : p.At(1.0) + (x - 1.0); }
+}  // namespace
+
+void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Adjust& levels, bool rgb, double domain)
 {
     const Pchip master(curves[kCurveMaster]), red(curves[kCurveRed]), green(curves[kCurveGreen]), blue(curves[kCurveBlue]);
     const Pchip* channel[3] = {&red, &green, &blue};
-    const bool expose = exposure.HasExposure();
-    const auto out = [&](double v) { return float(expose ? ExposeValue(v, exposure) : v); };
+    const bool lv = levels.HasLevels();
+    const auto out = [&](double v) { return float(lv ? LevelsValue(v, levels) : v); };
     for (uint32_t i = 0; i <= kCurveSteps; ++i) {
-        const double x = double(i) / kCurveSteps;
-        const double m = master.At(x);
+        const double x = domain == 1.0 ? double(i) / kCurveSteps : double(i) * domain / kCurveSteps;
+        const double m = Past(master, x);
         block[i][0] = out(m);
-        for (uint32_t c = 1; c < kCurveCount; ++c) block[i][c] = rgb ? out(master.At(channel[c - 1]->At(x))) : out(m);
+        for (uint32_t c = 1; c < kCurveCount; ++c) block[i][c] = rgb ? out(Past(master, Past(*channel[c - 1], x))) : out(m);
     }
+}
+
+struct ToneMap::Impl {
+    Adjust levels, tone;
+    bool rgb = false;
+    std::unique_ptr<Pchip> master, channel[3];
+    std::vector<double> table[3];  // master over channel at x = i / kTable, 0..1
+    static constexpr uint32_t kTable = 4096;
+    AdjustParams p;
+};
+
+ToneMap::ToneMap(const Adjust& a, const Curve* curves, bool rgb) : impl_(std::make_unique<Impl>())
+{
+    Impl& m = *impl_;
+    m.levels = a;
+    m.tone = a;
+    m.tone.hue = m.tone.saturation = m.tone.red = m.tone.green = m.tone.blue = 0;
+    m.p = AdjustParams(m.tone);
+    m.rgb = rgb;
+    static const Curve kNone[kCurveCount];
+    if (!curves) curves = kNone;
+    m.master = std::make_unique<Pchip>(curves[kCurveMaster]);
+    for (uint32_t c = 0; c < 3; ++c) m.channel[c] = std::make_unique<Pchip>(rgb ? curves[kCurveRed + c] : Curve{});
+    for (uint32_t c = 0; c < 3; ++c) {
+        m.table[c].resize(Impl::kTable + 1);
+        for (uint32_t i = 0; i <= Impl::kTable; ++i) m.table[c][i] = m.master->At(m.channel[c]->At(double(i) / Impl::kTable));
+    }
+}
+
+ToneMap::~ToneMap() = default;
+
+double ToneMap::Curved(uint32_t c, double x) const
+{
+    const Impl& m = *impl_;
+    c = std::min(c, 2u);
+    if (!(x >= 0.0)) return 0.0;
+    if (x > 1.0) return Past(*m.master, Past(*m.channel[c], x));
+    const double f = x * Impl::kTable;
+    const uint32_t i = std::min(uint32_t(f), Impl::kTable - 1);
+    const double t = f - i;
+    return m.table[c][i] + (m.table[c][i + 1] - m.table[c][i]) * t;
+}
+
+double ToneMap::Leveled(uint32_t c, double x) const
+{
+    const double v = Curved(c, x);
+    return impl_->levels.HasLevels() ? LevelsValue(v, impl_->levels) : v;
+}
+
+double ToneMap::Out(uint32_t c, double x) const
+{
+    const AdjustParams& p = impl_->p;
+    return (Leveled(c, x) - 0.5) * p.gain + 0.5 + p.b;
 }
 
 void ChannelTones(const AdjustSet& set, uint32_t steps, std::vector<double> out[3])
 {
-    Adjust gammaOnly, tone = set.base, gains;
-    gammaOnly.gamma = set.base.gamma;
-    tone.exposure = tone.gamma = tone.hue = tone.saturation = tone.red = tone.green = tone.blue = 0;
+    Adjust gains;
     gains.red = set.base.red;
     gains.green = set.base.green;
     gains.blue = set.base.blue;
-    const AdjustParams p(tone);
     float m[9];
     MakeColorMatrix(gains, m);  // with no hue or saturation: the gains alone, on its diagonal
-    const Pchip master(set.curves[kCurveMaster]), red(set.curves[kCurveRed]), green(set.curves[kCurveGreen]), blue(set.curves[kCurveBlue]);
-    const Pchip* channel[3] = {&red, &green, &blue};
+    const ToneMap tone(set.base, set.curves, true);
     for (uint32_t c = 0; c < 3; ++c) {
         out[c].resize(size_t(steps) + 1);
-        for (uint32_t i = 0; i <= steps; ++i) {
-            const double v = ExposeValue(master.At(channel[c]->At(double(i) / steps)), gammaOnly);
-            out[c][i] = double(AdjustValue(float(v), p, 1.0f, 1.0f, false)) * m[c * 4];
-        }
+        for (uint32_t i = 0; i <= steps; ++i) out[c][i] = tone.Out(c, double(i) / steps) * m[c * 4];
     }
 }
 
-float CurveAt(float v, const CurveBlock& block, uint32_t c)
+float CurveAt(float v, const CurveBlock& block, uint32_t c, float domain, float invDomain)
 {
-    const float u = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;  // NaN -> 0, as clamp() in the shader
+    const float s = v * invDomain;
+    const float u = s > 0.0f ? (s < 1.0f ? s : 1.0f) : 0.0f;  // NaN -> 0, as clamp() in the shader
     const float f = u * float(kCurveSteps);
     const uint32_t i = std::min(uint32_t(f), kCurveSteps - 1);
     const float fr = f - float(i);
     const float a = block[i][c], b = block[i + 1][c];
     const float y = a + (b - a) * fr;
-    return y + (v - u);
+    const float o = v - u * domain;
+    return y + o;
 }
 
 bool ParseCurve(const std::wstring& text, Curve& out)
@@ -262,6 +379,61 @@ void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768])
             }
         }
     }
+}
+
+void SampleTones(const Image& img, const int* rect, ToneSamples& out)
+{
+    out = ToneSamples{};
+    const uint32_t x0 = rect ? uint32_t(std::clamp(rect[0], 0, int(img.width))) : 0, y0 = rect ? uint32_t(std::clamp(rect[1], 0, int(img.height))) : 0;
+    const uint32_t x1 = rect ? uint32_t(std::clamp(rect[2], 0, int(img.width))) : img.width, y1 = rect ? uint32_t(std::clamp(rect[3], 0, int(img.height))) : img.height;
+    if (x1 <= x0 || y1 <= y0 || img.pixels.empty()) return;
+    const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / 262144.0))));
+    const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
+    const float inv = float(1.0 / AdjustMax(img));
+    const bool raw = img.IsRawBayer();  // one sample a pixel: the demosaiced pixel's channels
+    const size_t count = size_t((x1 - x0 + step - 1) / step) * ((y1 - y0 + step - 1) / step);
+    out.planes = planes;
+    for (uint32_t c = 0; c < planes; ++c) out.v[c].reserve(count);
+    float most = 0;
+    for (uint32_t y = y0; y < y1; y += step) {
+        const uint8_t* row = img.Row(y);
+        for (uint32_t x = x0; x < x1; x += step) {
+            uint16_t rgb[3];
+            if (raw) DemosaicRawPixel(img, x, y, rgb);
+            for (uint32_t c = 0; c < planes; ++c) {
+                float s;
+                if (raw) s = float(rgb[c]);
+                else {
+                    const size_t i = size_t(x) * ch + c;
+                    s = img.type == PixelType::U8    ? float(row[i])
+                        : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
+                                                    : reinterpret_cast<const float*>(row)[i];
+                }
+                const float v = std::isfinite(s) ? s * inv : 0.0f;
+                most = std::max(most, v);
+                out.v[c].push_back(v);
+            }
+        }
+    }
+    out.most = most;
+}
+
+bool AutoLevels(const ToneSamples& s, double clip, int& black, int& white)
+{
+    if (s.Empty()) return false;
+    std::vector<float> all;
+    for (uint32_t c = 0; c < s.planes; ++c) all.insert(all.end(), s.v[c].begin(), s.v[c].end());
+    const size_t n = all.size();
+    if (n < 16) return false;
+    const size_t k0 = std::min(n - 1, size_t(double(n) * std::clamp(clip, 0.0, 0.2))), k1 = n - 1 - k0;
+    std::nth_element(all.begin(), all.begin() + ptrdiff_t(k0), all.end());
+    const double lo = std::max(0.0f, all[k0]);
+    std::nth_element(all.begin(), all.begin() + ptrdiff_t(k1), all.end());
+    const double hi = all[k1];
+    if (!(hi - lo >= 1.0 / 4096)) return false;  // all but flat: nothing to stretch
+    white = std::clamp(int(std::lround(hi * kLevelsUnit)), kLevelsGap, kLevelsMaxWhite);
+    black = std::clamp(int(std::lround(lo * kLevelsUnit)), 0, white - kLevelsGap);
+    return true;
 }
 
 bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount])
@@ -419,47 +591,31 @@ bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount])
     return true;
 }
 
-namespace {
-// Light (step 2) of one sample: Light() in adjust.hlsl.
-inline float Light(float c, float sk, float hk)
-{
-    const float u = std::clamp(c, 0.0f, 1.0f), w = 1.0f - u;
-    const float s = ((sk * u) * w) * w, h = ((hk * u) * u) * w;
-    return c + (s + h);
-}
-}  // namespace
-
 float AdjustValue(float sample, const AdjustParams& p, float invNominal, float nominal, bool integer, const CurveBlock* curve,
-                  uint32_t column)
+                  uint32_t column, float domain, float invDomain)
 {
     float v = sample * invNominal;
-    if (curve) v = CurveAt(v, *curve, column);
+    if (curve) v = CurveAt(v, *curve, column, domain, invDomain);
     float out = (v - 0.5f) * p.gain + 0.5f + p.b;
-    if (p.hasLight) out = Light(out, p.sk, p.hk);
     if (integer) out = std::floor(std::clamp(out, 0.0f, 1.0f) * nominal + 0.5f);
     else out = out * nominal;  // a float image's own scale (AdjustMax); 1 for most
     return out;
 }
 
 void AdjustRgb(float& r, float& g, float& b, const AdjustParams& p, float invNominal, float nominal, bool integer,
-               const CurveBlock* curve)
+               const CurveBlock* curve, float domain, float invDomain)
 {
     r = r * invNominal;
     g = g * invNominal;
     b = b * invNominal;
     if (curve) {
-        r = CurveAt(r, *curve, 1);
-        g = CurveAt(g, *curve, 2);
-        b = CurveAt(b, *curve, 3);
+        r = CurveAt(r, *curve, 1, domain, invDomain);
+        g = CurveAt(g, *curve, 2, domain, invDomain);
+        b = CurveAt(b, *curve, 3, domain, invDomain);
     }
     r = (r - 0.5f) * p.gain + 0.5f + p.b;
     g = (g - 0.5f) * p.gain + 0.5f + p.b;
     b = (b - 0.5f) * p.gain + 0.5f + p.b;
-    if (p.hasLight) {
-        r = Light(r, p.sk, p.hk);
-        g = Light(g, p.sk, p.hk);
-        b = Light(b, p.sk, p.hk);
-    }
     if (p.hasColor) {
         const float* m = p.m;
         const float r2 = (m[0] * r + m[1] * g) + m[2] * b;
@@ -521,34 +677,31 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
         const AdjustParams p(a);
         tone[0] = p.gain;
         tone[1] = p.b;
-        tone[2] = p.hasLight ? p.sk : 0.0f;
-        tone[3] = p.hasLight ? p.hk : 0.0f;
+        tone[2] = tone[3] = 0.0f;
         const bool hc = rgb && p.hasColor;
         for (int r = 0; r < 3; ++r)
             for (int k = 0; k < 3; ++k) color[r][k] = hc ? p.m[r * 3 + k] : (r == k ? 1.0f : 0.0f);
-        color[0][3] = p.hasLight ? 1.0f : 0.0f;
+        color[0][3] = 0.0f;
         color[1][3] = hc ? 1.0f : 0.0f;
     };
     put(set.base, c.baseTone, c.baseColor);
-    // Curve blocks: the image's first, then each visible region's with curves or exposure / gamma of its own; the
-    // same curves, exposure and gamma as an earlier block share it (a region starts as a copy of the image's).
+    // Curve blocks: the image's first, then each visible region's with curves or levels of its own; the same curves
+    // and levels as an earlier block share it (a region starts as a copy of the image's).
     struct Block {
         const Curve* curves;
-        Adjust exposure;  // its exposure and gamma alone
+        Adjust levels;  // its levels (the rest unused)
     };
     Block blocks[kCurveBlocks];
     uint32_t used = 0;
+    bool levels = false;
     const auto block = [&](const Curve* curves, const Adjust& a) -> float {
-        if (!HasCurves(curves) && !a.HasExposure()) return 0.0f;
+        if (!HasCurves(curves) && !a.HasLevels()) return 0.0f;
+        levels = levels || a.HasLevels();
         for (uint32_t b = 0; b < used; ++b)
-            if (std::equal(curves, curves + kCurveCount, blocks[b].curves) && blocks[b].exposure.exposure == a.exposure &&
-                blocks[b].exposure.gamma == a.gamma)
-                return float(b + 1);
+            if (std::equal(curves, curves + kCurveCount, blocks[b].curves) && blocks[b].levels.SameLevels(a)) return float(b + 1);
         Block& n = blocks[used++];
         n.curves = curves;
-        n.exposure = Adjust{};
-        n.exposure.exposure = a.exposure;
-        n.exposure.gamma = a.gamma;
+        n.levels = a;
         return float(used);
     };
     c.curve = block(set.curves, set.base);
@@ -563,9 +716,13 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
         c.color[i][2][3] = block(r.curves, r.adj);
     }
     c.curveBlocks = float(used);
+    // Levels on an image with values past 1 (headroom): the blocks reach that far, so its white point can be there.
+    const double domain = levels ? AdjustHeadroom(img) : 1.0;
+    c.curveDomain = float(domain);
+    c.invCurveDomain = float(1.0 / domain);
     if (table) {
         table->blocks = used;
-        for (uint32_t b = 0; b < used; ++b) FillCurveBlock(table->v[b], blocks[b].curves, blocks[b].exposure, rgb);
+        for (uint32_t b = 0; b < used; ++b) FillCurveBlock(table->v[b], blocks[b].curves, blocks[b].levels, rgb, double(c.curveDomain));
     }
     c.Active() = 1.0f;
     return sizeof(AdjustConstants);
@@ -600,27 +757,20 @@ bool AdjustHistory::Redo(AdjustSet& set)
 namespace {
 
 struct VecParams {
-    __m256 invNominal, gain, b, sk, hk, nominal;
+    __m256 invNominal, gain, b, nominal;
     __m256 m[9];
-    bool hasLight;
     bool hasColor;
     bool integer;
 };
 
-// Tone and light of eight samples: AdjustValue() step for step (before quantising), so a vector and a loop give
-// the same bits.
+// The tone of eight samples: AdjustValue() step for step (before quantising), so a vector and a loop give the same
+// bits.
 inline __m256 ToneLight8(__m256 v, const VecParams& p)
 {
     const __m256 vHalf = _mm256_set1_ps(0.5f);
     v = _mm256_mul_ps(v, p.invNominal);
     v = _mm256_mul_ps(_mm256_sub_ps(v, vHalf), p.gain);
     v = _mm256_add_ps(_mm256_add_ps(v, vHalf), p.b);
-    if (p.hasLight) {
-        const __m256 u = simd::Clamp(v, _mm256_setzero_ps(), _mm256_set1_ps(1.0f)), w = _mm256_sub_ps(_mm256_set1_ps(1.0f), u);
-        const __m256 s = _mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(p.sk, u), w), w);
-        const __m256 h = _mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(p.hk, u), u), w);
-        v = _mm256_add_ps(v, _mm256_add_ps(s, h));
-    }
     return v;
 }
 
@@ -635,7 +785,7 @@ inline __m256 Adjust8(__m256 v, const VecParams& p)
     return v;
 }
 
-// Eight RGB pixels through tone, light and colour: AdjustRgb() step for step.
+// Eight RGB pixels through tone and colour: AdjustRgb() step for step.
 inline void AdjustRgb8(__m256& r, __m256& g, __m256& b, const VecParams& p)
 {
     const __m256 vHalf = _mm256_set1_ps(0.5f);
@@ -718,7 +868,7 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
             _mm256_storeu_ps(d + size_t(x) * 2, _mm256_blend_ps(Adjust8(src, v), src, 0b10101010));
         }
     } else if constexpr (std::is_same_v<T, float>) {
-        // RGBA float: without colour (tone and light go a sample at a time), two pixels per vector directly; with
+        // RGBA float: without colour (the tone goes a sample at a time), two pixels per vector directly; with
         // colour, transpose eight pixels into R/G/B/A planes so the colour matrix runs 8-wide and alpha stays untouched.
         if (!v.hasColor) {
             for (; x + 2 <= count; x += 2) {
@@ -823,21 +973,22 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
     }
 }
 
-// count pixels from d with curves: pixel by pixel through the scalar functions (a table lookup per sample does not
-// vectorise without gathers; this is the reference, the GPU bakes it when there is one).
+// count pixels from d with curves or levels: pixel by pixel through the scalar functions (a table lookup per sample
+// does not vectorise without gathers; this is the reference, the GPU bakes it when there is one).
 template <typename T, uint32_t Ch>
-void CurveSpan(T* d, uint32_t count, const AdjustParams& p, const CurveBlock& curve, float invNominal, float nominal, bool integer)
+void CurveSpan(T* d, uint32_t count, const AdjustParams& p, const CurveBlock& curve, float invNominal, float nominal, bool integer,
+               float domain, float invDomain)
 {
     for (uint32_t x = 0; x < count; ++x) {
         T* px = d + size_t(x) * Ch;
         if constexpr (Ch >= 3) {
             float r = float(px[0]), g = float(px[1]), b = float(px[2]);
-            AdjustRgb(r, g, b, p, invNominal, nominal, integer, &curve);
+            AdjustRgb(r, g, b, p, invNominal, nominal, integer, &curve, domain, invDomain);
             px[0] = T(r);
             px[1] = T(g);
             px[2] = T(b);
         } else {
-            px[0] = T(AdjustValue(float(px[0]), p, invNominal, nominal, integer, &curve, 0));
+            px[0] = T(AdjustValue(float(px[0]), p, invNominal, nominal, integer, &curve, 0, domain, invDomain));
         }
     }
 }
@@ -855,11 +1006,8 @@ AdjustParams ParamsOf(const float tone[4], const float color[3][4])
     AdjustParams p;
     p.gain = tone[0];
     p.b = tone[1];
-    p.sk = tone[2];
-    p.hk = tone[3];
     for (int r = 0; r < 3; ++r)
         for (int k = 0; k < 3; ++k) p.m[r * 3 + k] = color[r][k];
-    p.hasLight = color[0][3] != 0.0f;
     p.hasColor = color[1][3] != 0.0f;
     return p;
 }
@@ -901,7 +1049,7 @@ uint32_t SpansOfRow(const AdjustConstants& c, uint32_t y, uint32_t width, Span* 
 
 template <typename T>
 void AdjustSpans(uint8_t* row, const Span* spans, uint32_t n, uint32_t ch, float invNominal, float nominal, bool integer,
-                 const CurveTable& table)
+                 const CurveTable& table, float domain, float invDomain)
 {
     for (uint32_t s = 0; s < n; ++s) {
         const AdjustParams& p = spans[s].p;
@@ -910,15 +1058,14 @@ void AdjustSpans(uint8_t* row, const Span* spans, uint32_t n, uint32_t ch, float
             T* d = reinterpret_cast<T*>(row) + size_t(spans[s].x0) * ch;
             const uint32_t count = spans[s].x1 - spans[s].x0;
             switch (ch) {
-            case 1: CurveSpan<T, 1>(d, count, p, curve, invNominal, nominal, integer); break;
-            case 2: CurveSpan<T, 2>(d, count, p, curve, invNominal, nominal, integer); break;
-            default: CurveSpan<T, 4>(d, count, p, curve, invNominal, nominal, integer); break;
+            case 1: CurveSpan<T, 1>(d, count, p, curve, invNominal, nominal, integer, domain, invDomain); break;
+            case 2: CurveSpan<T, 2>(d, count, p, curve, invNominal, nominal, integer, domain, invDomain); break;
+            default: CurveSpan<T, 4>(d, count, p, curve, invNominal, nominal, integer, domain, invDomain); break;
             }
             continue;
         }
-        VecParams v{_mm256_set1_ps(invNominal), _mm256_set1_ps(p.gain), _mm256_set1_ps(p.b), _mm256_set1_ps(p.sk),
-                    _mm256_set1_ps(p.hk),       _mm256_set1_ps(nominal), {},                  p.hasLight,
-                    p.hasColor,                 integer};
+        VecParams v{_mm256_set1_ps(invNominal), _mm256_set1_ps(p.gain), _mm256_set1_ps(p.b), _mm256_set1_ps(nominal), {},
+                    p.hasColor, integer};
         for (int k = 0; k < 9; ++k) v.m[k] = _mm256_set1_ps(p.m[k]);
         T* d = reinterpret_cast<T*>(row) + size_t(spans[s].x0) * ch;
         const uint32_t count = spans[s].x1 - spans[s].x0;
@@ -956,9 +1103,9 @@ void ApplyAdjust(Image& img, const AdjustSet& set, int cropX, int cropY, uint32_
             const uint32_t n = SpansOfRow(c, uint32_t(y), w, spans);
             uint8_t* row = img.Row(uint32_t(y));
             switch (img.type) {
-            case PixelType::U8: AdjustSpans<uint8_t>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve); break;
-            case PixelType::U16: AdjustSpans<uint16_t>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve); break;
-            case PixelType::F32: AdjustSpans<float>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve); break;
+            case PixelType::U8: AdjustSpans<uint8_t>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve, c.curveDomain, c.invCurveDomain); break;
+            case PixelType::U16: AdjustSpans<uint16_t>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve, c.curveDomain, c.invCurveDomain); break;
+            case PixelType::F32: AdjustSpans<float>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve, c.curveDomain, c.invCurveDomain); break;
             }
         }
     });
@@ -970,52 +1117,12 @@ std::wstring SignedText(int v)
     return (v > 0 ? L"+" : v < 0 ? L"-" : L"") + std::to_wstring(std::abs(v));
 }
 
-std::wstring AdjustText(const Adjust& a)
-{
-    std::wstring s;
-    const auto add = [&](const std::wstring& part) { s += (s.empty() ? L"" : L" ") + part; };
-    if (a.HasTone() || a.IsIdentity()) add(L"B" + SignedText(a.brightness) + L" C" + SignedText(a.contrast));
-    if (a.HasExposure()) add(L"EV" + ExposureText(a.exposure) + L" \u03B3" + GammaText(a.gamma));
-    if (a.HasLight()) add(L"Hi" + SignedText(a.highlights) + L" Sh" + SignedText(a.shadows));
-    if (a.red || a.green || a.blue) add(L"RGB " + SignedText(a.red) + L" " + SignedText(a.green) + L" " + SignedText(a.blue));
-    if (a.hue || a.saturation) add(L"Hue" + SignedText(a.hue) + L" Sat" + SignedText(a.saturation));
-    return s;
-}
-
-bool ParseAdjust(const std::wstring& text, Adjust& out)
-{
-    int v[11] = {};
-    wchar_t end = 0;
-    const int n = swscanf(text.c_str(), L"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%c", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7],
-                          &v[8], &v[9], &v[10], &end);
-    if (n != 2 && n != 4 && n != 9 && n != 11) return false;
-    const auto c = [](int x, int lim = 100) { return std::clamp(x, -lim, lim); };
-    out = Adjust{};
-    out.brightness = c(v[0]);
-    out.contrast = c(v[1]);
-    if (n == 4) {  // B,C,S,T as earlier versions wrote them: saturation, colour temperature
-        out.saturation = c(v[2]);
-        SetTemperature(out, c(v[3]));
-        return true;
-    }
-    out.highlights = c(v[2]);
-    out.shadows = c(v[3]);
-    out.red = c(v[4]);
-    out.green = c(v[5]);
-    out.blue = c(v[6]);
-    out.hue = c(v[7], 180);
-    out.saturation = c(v[8]);
-    out.exposure = c(v[9]);
-    out.gamma = c(v[10]);
-    return true;
-}
-
 namespace {
 // v with two decimals, its trailing zeros (and point) dropped: "1.25", "0.5", "4", "0"; with sign, "+1.25", "-0.5".
-std::wstring Decimal(double v, bool sign)
+std::wstring Decimal(double v, bool sign, int places = 2)
 {
     wchar_t buf[32];
-    swprintf(buf, std::size(buf), sign ? L"%+.2f" : L"%.2f", v);
+    swprintf(buf, std::size(buf), sign ? L"%+.*f" : L"%.*f", places, v);
     std::wstring s = buf;
     while (!s.empty() && s.back() == L'0') s.pop_back();
     if (!s.empty() && s.back() == L'.') s.pop_back();
@@ -1024,8 +1131,94 @@ std::wstring Decimal(double v, bool sign)
 }
 }  // namespace
 
-std::wstring ExposureText(int v) { return Decimal(ExposureEv(v), true); }
-std::wstring GammaText(int v) { return Decimal(GammaOf(v), false); }
+std::wstring PointText(int v) { return Decimal(v / double(kLevelsUnit), false, 4); }
+
+std::wstring LevelsText(const Adjust& a)
+{
+    std::wstring s;  // the black and white points when they are moved, then what else is
+    const auto add = [&](const std::wstring& part) { s += (s.empty() ? L"" : L" ") + part; };
+    if (a.black != 0 || a.white != kLevelsUnit) add(L"Lv " + PointText(a.black) + L"-" + PointText(a.white));
+    if (a.mid != 500) add(L"\u03B3" + Decimal(LevelsGamma(a.mid), false));
+    if (a.shadow) add(L"Sh" + SignedText(a.shadow));
+    if (a.midContrast) add(L"Mc" + SignedText(a.midContrast));
+    if (a.highlight) add(L"Hi" + SignedText(a.highlight));
+    return s;
+}
+
+std::wstring AdjustText(const Adjust& a)
+{
+    std::wstring s;
+    const auto add = [&](const std::wstring& part) { s += (s.empty() ? L"" : L" ") + part; };
+    if (a.HasTone() || a.IsIdentity()) add(L"B" + SignedText(a.brightness) + L" C" + SignedText(a.contrast));
+    if (a.HasLevels()) add(LevelsText(a));
+    if (a.red || a.green || a.blue) add(L"RGB " + SignedText(a.red) + L" " + SignedText(a.green) + L" " + SignedText(a.blue));
+    if (a.hue || a.saturation) add(L"Hue" + SignedText(a.hue) + L" Sat" + SignedText(a.saturation));
+    return s;
+}
+
+std::wstring AdjustCsv(const Adjust& a)
+{
+    std::wstring s = std::to_wstring(a.brightness) + L"," + std::to_wstring(a.contrast);
+    for (const int v : {a.red, a.green, a.blue, a.hue, a.saturation}) s += L"," + std::to_wstring(v);
+    if (a.HasLevels() || a.pivot)
+        for (const int v : {a.pivot, a.black, a.shadow, a.mid, a.midContrast, a.white, a.highlight}) s += L"," + std::to_wstring(v);
+    return s;
+}
+
+bool ParseAdjust(const std::wstring& text, Adjust& out)
+{
+    // Integers apart by commas (spaces round them allowed), nothing else.
+    std::vector<int> v;
+    const wchar_t* p = text.c_str();
+    for (;;) {
+        while (*p == L' ') ++p;
+        wchar_t* end = nullptr;
+        const long x = wcstol(p, &end, 10);
+        if (end == p) return false;
+        v.push_back(int(std::clamp(x, -1000000L, 1000000L)));
+        p = end;
+        while (*p == L' ') ++p;
+        if (!*p) break;
+        if (*p++ != L',') return false;
+    }
+    const size_t n = v.size();
+    if (n != 2 && n != 4 && n != 7 && n != 9 && n != 11 && n != 14) return false;
+    const auto c = [](int x, int lim = 100) { return std::clamp(x, -lim, lim); };
+    out = Adjust{};
+    out.brightness = c(v[0]);
+    out.contrast = c(v[1]);
+    if (n == 2) return true;
+    if (n == 4) {  // B,C,S,T as earlier versions wrote them: saturation, colour temperature
+        out.saturation = c(v[2]);
+        SetTemperature(out, c(v[3]));
+        return true;
+    }
+    if (n == 9 || n == 11) {  // B,C,HI,SH,R,G,B,HUE,SAT[,EX,GA]: 1.7 and earlier, their light and exposure as levels
+        out.red = c(v[4]);
+        out.green = c(v[5]);
+        out.blue = c(v[6]);
+        out.hue = c(v[7], 180);
+        out.saturation = c(v[8]);
+        LevelsFromLight(out, v[2], v[3]);
+        if (n == 11) LevelsFromExposure(out, v[9], v[10]);
+        return true;
+    }
+    out.red = c(v[2]);
+    out.green = c(v[3]);
+    out.blue = c(v[4]);
+    out.hue = c(v[5], 180);
+    out.saturation = c(v[6]);
+    if (n == 14) {
+        out.pivot = std::clamp(v[7], 0, kLevelsUnit - 1);
+        out.white = std::clamp(v[12], kLevelsGap, kLevelsMaxWhite);
+        out.black = std::clamp(v[8], 0, out.white - kLevelsGap);
+        out.shadow = c(v[9]);
+        out.mid = std::clamp(v[10], kMidMin, kMidMax);
+        out.midContrast = c(v[11]);
+        out.highlight = c(v[13]);
+    }
+    return true;
+}
 
 std::wstring CurveText(const Curve curves[kCurveCount])
 {

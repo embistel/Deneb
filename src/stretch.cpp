@@ -194,7 +194,7 @@ Stretch AutoStretch(const Image& img, const StretchStats& s, bool linked)
 {
     Stretch out;
     const uint32_t nch = std::max(1u, s.channels);
-    // No spread to stretch from: smallest..largest, linearly (as auto levels).
+    // No spread to stretch from: smallest..largest, linearly (as min..max).
     const auto linear = [&]() {
         float lo = img.minV[0], hi = img.maxV[0];
         for (uint32_t c = 1; c < nch; ++c) {

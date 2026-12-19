@@ -38,7 +38,7 @@ S_CURVE = "0,0;0.25,0.19;0.75,0.82;1,1"
 STEPS = {
     "guide-bar": ("tertre.jpg", ["--tool", "none", "--tool-hover", "b"], 0),
     "guide-b": ("tertre.jpg", ["--tool", "b", "--adjust", "18,14"], 0.5),
-    "guide-h": ("sugarloaf.jpg", ["--tool", "h", "--light", "-30,45"], 0.5),
+    "guide-h": ("sugarloaf.jpg", ["--tool", "h", "--tone-levels", "0,45,500,0,10000,-30"], 0.5),  # shadows +45, highlights -30
     "guide-j": ("bourtzi.jpg", ["--tool", "j", "--rgb", rgb(0.12, 0.2)], 0.5),
     "guide-u": ("bourtzi.jpg", ["--tool", "j", "--panel-hover", "sat", "--hue", "0,30"], 0.5),  # J's inner circle, lit
     "guide-c": ("sugarloaf.jpg", ["--tool", "c", "--curve", S_CURVE], 0.5),

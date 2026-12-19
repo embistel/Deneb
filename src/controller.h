@@ -25,6 +25,8 @@ struct ControllerReport {
     InputKind kind = kInput3dMouse;
     float axis[kInputAxes] = {};  // X Y Z Rx Ry Rz Slider Dial Wheel (InputAxis - 1), -1..1
     uint32_t has = 0;             // bit i: axis i was in the report (the others keep what the last report said)
+    uint32_t buttons = 0;         // bit i: button i + 1 held (a 3D mouse's two: 0 the left, 1 the right)
+    bool hasButtons = false;      // the report had the buttons (else they are as the last one that had them said)
 };
 
 // What a device is, for its line in the settings: its kind, the axes it has (bit i: axis i), the name it gives itself.
@@ -47,7 +49,7 @@ public:
     // What a device is. False: no controller with axes.
     bool Describe(HANDLE device, ControllerInfo& out);
     // A 3Dconnexion device's report by its fixed layout (the report ID first): report 1 the translation (13 bytes:
-    // the rotation after it), 2 the rotation. For a device whose description gives no axes.
+    // the rotation after it), 2 the rotation, 3 the buttons (a bit each). For a device whose description gives no axes.
     static bool ParseFixed(const uint8_t* data, size_t size, ControllerReport& out);
     static constexpr float kFullScale = 350.0f;  // a 3D mouse's counts at full deflection
 private:
@@ -63,10 +65,12 @@ private:
         bool caps = false;   // a 3Dconnexion device: full deflection is kFullScale, whatever range it declares
         std::vector<uint8_t> preparsed;
         std::vector<Axis> axes;
+        ULONG buttons = 0;  // the most buttons a report can have held (HID's button page), 0 none
     };
     Device& Find(HANDLE device);
     std::unordered_map<HANDLE, Device> devices_;
     std::vector<uint8_t> buffer_;
+    std::vector<USHORT> usages_;  // the buttons held, as HidP_GetUsages lists them
 };
 
 } // namespace deneb

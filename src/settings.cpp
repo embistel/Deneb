@@ -17,9 +17,10 @@ const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"}
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"auto-levels", L"save-quality", L"save-as-xmp", L"vram-budget",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"point-tags", L"auto-stretch", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
+                                L"levels-auto-clip", L"levels-hint", L"3d-mouse-dominant",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
                                 L"3d-mouse-handle-y", L"3d-mouse-hue", L"3d-mouse-saturation", L"3d-mouse-browse",
                                 L"3d-mouse-frames", L"3d-mouse-speed", L"3d-mouse-dead-zone",
@@ -94,6 +95,16 @@ void ParseWheelStep(const std::wstring& v, double& out)
     wchar_t* end = nullptr;
     const double f = wcstod(s, &end);
     if (end != s && *end == 0 && f >= 1.01 && f <= 4) out = f;
+}
+
+// The levels' Auto clip, a percent 0.01..5 ("0.1", "0.1%"); anything else keeps the old value.
+void ParseClip(const std::wstring& v, double& out)
+{
+    std::wstring t = v;
+    while (!t.empty() && (t.back() == L'%' || t.back() == L' ')) t.pop_back();
+    wchar_t* end = nullptr;
+    const double p = wcstod(t.c_str(), &end);
+    if (end != t.c_str() && *end == 0 && p >= 0.01 && p <= 5) out = p;
 }
 
 // Megabytes of video memory one image may keep, 16..65536 ("128", "128 MB"); anything else keeps the old value.
@@ -544,6 +555,7 @@ void Settings::Load()
     const DWORD n = GetPrivateProfileSectionW(kSection, buf, DWORD(std::size(buf)), Path().c_str());
     bool seen[std::size(kKeys)] = {};
     bool threadsUpgrade = false;
+    std::wstring oldAutoLevels;
     for (const wchar_t* p = buf; p < buf + n && *p; p += wcslen(p) + 1) {
         const wchar_t* eq = wcschr(p, L'=');
         if (!eq) continue;
@@ -568,7 +580,8 @@ void Settings::Load()
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
-        else if (Is(key, L"auto-levels")) { if (Is(value, L"stretch")) autoStretch = true; else if (Is(value, L"min-max")) autoStretch = false; }
+        else if (Is(key, L"auto-stretch")) { if (Is(value, L"stf")) stretchStf = true; else if (Is(value, L"min-max")) stretchStf = false; }
+        else if (Is(key, L"auto-levels")) oldAutoLevels = value;  // auto-stretch until 1.7.2: stretch | min-max
         else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
         else if (Is(key, L"save-as-xmp")) ParseBool(value, saveAsXmp);
         else if (Is(key, L"remember-position")) ParseBool(value, rememberPosition);
@@ -580,6 +593,9 @@ void Settings::Load()
         else if (Is(key, L"gpu-busy")) ParseBusy(value, gpuBusyPercent);
         else if (Is(key, L"browse-sort")) { if (Lookup(kSortNames, value, i)) browseSort = i; }
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
+        else if (Is(key, L"levels-auto-clip")) ParseClip(value, levelsAutoClip);
+        else if (Is(key, L"levels-hint")) ParseBool(value, levelsHint);
+        else if (Is(key, L"3d-mouse-dominant")) ParseBool(value, spaceDominant);
         else if (int f; InputField(key, i, f)) {
             InputDevice& d = input[i];
             if (f < 0) ParseBool(value, d.on);
@@ -589,6 +605,15 @@ void Settings::Load()
         }
     }
     if (threadsUpgrade) Save(L"max-threads");  // once: "auto" as max-1, so the file shows the form to edit
+    // A's auto stretch was its auto levels until 1.7.2 (auto-levels=stretch | min-max): the line becomes auto-stretch.
+    if (!oldAutoLevels.empty()) {
+        for (size_t k = 0; k < std::size(kKeys); ++k)
+            if (Is(kKeys[k], L"auto-stretch") && !seen[k]) {
+                if (Is(oldAutoLevels, L"stretch")) stretchStf = true;
+                else if (Is(oldAutoLevels, L"min-max")) stretchStf = false;
+            }
+        WritePrivateProfileStringW(kSection, L"auto-levels", nullptr, Path().c_str());
+    }
     // A file from before the handle axes (when hue and saturation had a panel of their own, U) has the 3D mouse's
     // saturation on its tilt forward, which now moves J's handle: one that still holds that first default takes the
     // new one (the push down) once.
@@ -632,7 +657,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"lens-correction")) lensCorrection = from.lensCorrection;
     else if (Is(key, L"tool-bar")) toolBar = from.toolBar;
     else if (Is(key, L"point-tags")) pointTags = from.pointTags;
-    else if (Is(key, L"auto-levels")) autoStretch = from.autoStretch;
+    else if (Is(key, L"auto-stretch")) stretchStf = from.stretchStf;
     else if (Is(key, L"save-quality")) saveQuality = from.saveQuality;
     else if (Is(key, L"save-as-xmp")) saveAsXmp = from.saveAsXmp;
     else if (Is(key, L"remember-position")) rememberPosition = from.rememberPosition;
@@ -648,6 +673,9 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"debug_info")) debugInfo = from.debugInfo;
     else if (Is(key, L"gpu-busy")) gpuBusyPercent = from.gpuBusyPercent;
     else if (Is(key, L"browse-sort")) browseSort = from.browseSort;
+    else if (Is(key, L"levels-auto-clip")) levelsAutoClip = from.levelsAutoClip;
+    else if (Is(key, L"levels-hint")) levelsHint = from.levelsHint;
+    else if (Is(key, L"3d-mouse-dominant")) spaceDominant = from.spaceDominant;
     else if (InputField(key, k, f)) {
         if (f < 0) input[k].on = from.input[k].on;
         else if (f < int(kActCount)) input[k].act[f] = from.input[k].act[f];
@@ -680,12 +708,14 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
-        else if (Is(k, L"auto-levels")) v = autoStretch ? L"stretch" : L"min-max";
+        else if (Is(k, L"auto-stretch")) v = stretchStf ? L"stf" : L"min-max";
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
         else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
         else if (Is(k, L"browse-sort")) v = kSortNames[std::min(browseSort, 2u)];
+        else if (Is(k, L"levels-hint")) v = levelsHint ? L"on" : L"off";
+        else if (Is(k, L"3d-mouse-dominant")) v = spaceDominant ? L"on" : L"off";
         wchar_t step[32];
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);
@@ -712,6 +742,10 @@ void Settings::Save(const wchar_t* key) const
             if (maxThreads > 0) swprintf(step, std::size(step), L"%d", maxThreads);
             else if (maxThreads < 0) swprintf(step, std::size(step), L"max-%d", -maxThreads);
             v = maxThreads ? step : L"max";
+        }
+        if (Is(k, L"levels-auto-clip")) {
+            swprintf(step, std::size(step), L"%g%%", levelsAutoClip);
+            v = step;
         }
         if (Is(k, L"wheel-zoom")) {
             if (wheelStep > 0) swprintf(step, std::size(step), L"%.4g", wheelStep);

@@ -15,8 +15,8 @@ They are written into an image only when you save or copy it. Every key is liste
 
 ![The icons at the right edge, the pointer on the brightness / contrast icon](images/guide-bar.webp)
 
-The five icons at the lower right of the window are the colour panels: brightness / contrast (`B`), exposure /
-gamma (`X`), highlights / shadows (`H`), R G B, hue and saturation (`J`) and curves (`C`). Point at an icon to see its name and key.
+The four icons at the lower right of the window are the colour panels: brightness / contrast (`B`), tone
+levels (`H`), R G B, hue and saturation (`J`) and curves (`C`). Point at an icon to see its name and key.
 At the top right are the measure tools and the point tags, and under them three buttons that turn the image: rotate
 (a click clockwise, a right-click counter-clockwise), flip horizontally and flip vertically, their icons turned and
 flipped as the image is.
@@ -28,7 +28,8 @@ flipped as the image is.
 - **One thing at a time**: hold Shift while dragging (each panel below says what it keeps). Pressing or letting go
   of Shift during the drag switches at once.
 - **Reset** it with a right-click inside it, which puts that panel back to 0 (in `J` only what a press there would
-  take; in `C` a right-click removes the point under the pointer instead).
+  take, in `H` a handle's two values when on one; in `C` a right-click removes the point under the pointer
+  instead).
 - **Close** it with the same key, the same icon or `Esc`. Pressing another panel's key opens that panel instead.
 
 Each panel keeps its own values. Config > View adjust tools hides the icon bar; the keys and the menu still open
@@ -39,36 +40,58 @@ the panels, where the bar was.
 ![A night street, brighter and with more contrast: B+18 C+14](images/guide-b.webp)
 
 A square. Up makes the photo brighter and down makes it darker. Right adds contrast and left takes it away. The
-centre is 0, and each value goes from −100 to +100.
+centre is 0, and each value goes from −100 to +100. The contrast turns about the photo's middle tone (after the
+tone levels), so its overall brightness stays.
 
 Here a night street is lifted a little (`B+18`), with a little more contrast (`C+14`) so it does not go flat.
 Hold Shift while dragging to change only one of the two: the handle keeps to the row or the column it started on,
 whichever way the pointer has gone further.
 
-## 3. Exposure and gamma (`X`)
+## 3. Tone levels (`H`)
 
-The same kind of square, for a photo that came out too dark or too light as a whole, as a camera RAW often does.
-Right adds exposure and left takes it away, in EV (stops) from −5 to +5: it is worked out in linear light, so +1 EV
-doubles the light, as one stop more on the camera would. Up raises the gamma, which brightens the midtones while
-black and white stay where they are, and down lowers it; the gamma goes from 0.25 to 4, 1 at the centre. The panel
-writes the values in those units (`EV+1.25`, `γ1.41`). Shift keeps to a row or a column as in `B`.
+![The sea less bright and the shaded hill opened up: shadows +45, highlights −30](images/guide-h.webp)
 
-Exposure and gamma come after the curves and before brightness / contrast, so the curves' histogram (`C`) and auto
-colour (`T`) still see the file's own values. Less exposure does not bring back what a RAW's brightness curve has
-already taken to white: those tones are white in what is decoded.
+A square as large as `B`'s, with the photo's histogram behind it edge to edge, for its tones as a whole: where black and white are, how bright the
+midtones are, and the light and the dark tones apart. It has three handles:
 
-## 4. Highlights and shadows (`H`)
+- **Black** (`[`, left) and **white** (`]`, right): across, the black point and the white point. Tones darker than the black
+  point become black, tones lighter than the white point white. Up lifts the shadows (black) or the highlights
+  (white), down deepens them, and black and white stay where they are.
+- **Mid** (between them): across, the gamma: left brightens the midtones, right darkens them. Up gives the midtones
+  more contrast (an S-curve), down less. It keeps its place between black and white when they move.
 
-![The sea less bright and the shaded hill opened up: Hi−30 Sh+45](images/guide-h.webp)
+Up is always brighter or more contrast, and the dashed line is 0. As on `B`'s square, rulers run along the bottom
+(0 to 1) and up the left side (−100 to +100), and each handle shows its values: where it is across (the mid as its
+gamma) in a row over the bottom ruler, with a mark on the ruler, and its height inside the bracket (`[ Sh+20`,
+`Hi−15 ]`; the mid's `Mc` over it). Right of the title, what the levels apply: the gamma and the exposure in EV.
+The bold line is the tone curve the three handles make, drawn as `C` draws its curve (each tone across, what it
+becomes up the square): it starts at the black point, ends at the white point, rises at the dark end as the black
+handle goes up and bends at the bright end with the white one. The faint line is the histogram as the handles take
+it, the filled one as it comes out, so you see what each move does to it (`B` shows there too). A red bar at the right and a blue one at the left grow with how much ends up
+white or black, with the share at the top.
 
-The same kind of square, for the light and the dark tones apart. Right lifts the highlights and left darkens them. Up
-lifts the shadows and down deepens them. Black and white stay where they are. Each value goes from −100 to +100,
-and Shift keeps to a row or a column as in `B`.
+- **Exposure**: drag where there is no handle. Black and white move together (left brightens), and the EV right of
+  the title changes with them. The wheel over the strip steps it by a third of an EV.
+- **Auto**: puts black and white where 0.1 % of the photo is darker and lighter (0.2 % or 0.5 % in Config > Colour,
+  or a right-click on Auto).
+- **Exact values**: press the middle button on a handle and type its two values, as `0.02, 15` (the white point also
+  as an EV, `+0.5EV`).
+- **Back to 0**: double-click a handle for its two values, or an empty part of the strip for all of them.
 
-Here the glare on the sea is turned down (`Hi−30`), and the hill in the shade is opened up (`Sh+45`). That is the usual
-fix for a photo taken against the light.
+Shift keeps a handle (or the exposure) across or up, whichever way the pointer goes first. An HDR or linear float
+image whose values go past 1.0 gets a shaded zone past 1.0, with a tick for each EV, so its white point can go
+there.
 
-## 5. R G B, hue and saturation (`J`)
+Here the glare on the sea is turned down (highlights −30) and the hill in the shade is opened up (shadows +45). That
+is the usual fix for a photo taken against the light. Tone levels come after the curves and before brightness /
+contrast, so the curves' histogram (`C`) and auto colour (`T`) still see the file's own values. Less exposure does
+not bring back what a RAW's brightness curve has already taken to white: those tones are white in what is decoded.
+
+Tone levels are an adjustment, kept with the file like the others. `A`'s auto stretch (View > Colour map) is not:
+it only spreads the values over the screen, gray or a colour map, the way an astronomical frame is looked at, and
+comes after every adjustment (see [keys](keys.md)).
+
+## 4. R G B, hue and saturation (`J`)
 
 ![A sunny harbour made warmer: R+20 G0 B−20](images/guide-j.webp)
 
@@ -95,7 +118,7 @@ the centre (red–cyan, green–magenta or blue–yellow), so one channel gains 
 Here the circle is dragged out (`Sat+30`): the sea and the sky get deeper and the hue stays the same. `J` works on
 colour images only: on a gray image use `B`, `H` and `C`.
 
-## 6. Curves (`C`)
+## 5. Curves (`C`)
 
 ![An S-curve over the histogram: darker shadows, brighter highlights](images/guide-c.webp)
 
@@ -109,7 +132,7 @@ A gentle S, as here, darkens the shadows and brightens the highlights: the midto
 channel's curve, show that channel alone with `Ctrl+1`, `Ctrl+2` or `Ctrl+3`. ``Ctrl+` `` (or `Ctrl+0`) brings the colour
 view back.
 
-## 7. Auto colour (`T`), then fine-tune
+## 6. Auto colour (`T`), then fine-tune
 
 ![A photo with a blue cast, corrected by auto colour](images/guide-t.webp)
 
@@ -133,7 +156,7 @@ Open `C` after `T` to see what it did:
 Drag any curve to refine the result. `T` replaces the curves it adjusts, and `Ctrl+Z` brings the old ones back. `B`,
 `H` and `J` still apply on top of the curves.
 
-## 8. Only one part of the photo
+## 7. Only one part of the photo
 
 ![The face alone made warmer inside a selection](images/guide-roi.webp)
 
@@ -147,7 +170,7 @@ where two overlap, the one made later wins. To change a region later, select abo
 centre inside the region: the panels go on from that region's values, and the region takes the new selection's
 outline. `T` and the histogram under `C` use the selection too.
 
-## 9. Undo, start again, keep the result
+## 8. Undo, start again, keep the result
 
 - **Undo**: each press in a panel is one step. `Ctrl+Z` undoes it and `Ctrl+Y` redoes it. `Esc` while you are still
   dragging takes that drag back.
@@ -165,8 +188,8 @@ outline. `T` and the histogram under `C` use the selection too.
 - **Your image editor** (`Q`) gets the file as it is on disk, without the adjustments not saved yet.
 - **Many files at once**: `deneb-cli adjust` takes the same values on the command line ([Building](build.md)).
 
-The panels can be used in any order. The photo always goes through them in this order: curves, then brightness /
-contrast, then highlights / shadows, and last RGB balance, hue and saturation.
+The panels can be used in any order. The photo always goes through them in this order: curves, then tone levels,
+then brightness / contrast, and last RGB balance, hue and saturation.
 
 ---
 
