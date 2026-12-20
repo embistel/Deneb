@@ -5,15 +5,20 @@
 // keymap.cpp are compiled in, with their rules). Only what was changed is written, a key at a time, as Deneb writes
 // them: other Deneb windows may write theirs meanwhile. Apply and OK then tell the open Deneb windows which keys were
 // written (settings.h, kConfigChanged), and each takes those at once. The keys' list and their defaults come from
-// Deneb.exe itself (--list-keys), so they are always that version's.
-//   deneb_config.exe [--keys | --page performance|view|mouse|input|colour|raw|files|keys]
+// Deneb.exe itself (--list-keys), so they are always that version's. The File types page links the types Deneb opens to
+// the Deneb.exe beside it, in the registry for this user (shell.cpp, as Deneb.exe --register does), on Apply and OK.
+//   deneb_config.exe [--keys | --page performance|view|mouse|input|colour|raw|files|types|keys]
+#include "codec/extensions.h"
 #include "controller.h"
 #include "keymap.h"
 #include "settings.h"
+#include "shell.h"
+#include "thumb/thumbreg.h"
 #include "util.h"
 
 #include <windows.h>
 #include <windowsx.h>
+#include <appmodel.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <d2d1.h>
@@ -21,6 +26,7 @@
 #include <dwrite.h>
 #include <imm.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <array>
@@ -53,10 +59,21 @@ struct State {
     std::wstring editor, profile;   // Deneb.ini [External] editor, [View] display-profile, as written there
 };
 
+// A file type of the File types page: Deneb's or not (linked: in its Open with list and under Deneb in Default apps).
+struct TypeItem {
+    std::wstring ext;     // without its dot
+    int group = 0;        // in kExtensionGroups; .gz the one after them
+    bool was = false, now = false;  // linked in Windows, as ticked here
+    TypeState st;         // as Windows has it
+};
+
 struct Model {
     State was, now, def;  // in the files, as edited here, and the defaults
     std::vector<KeyItem> keys;
     std::wstring keysError;  // why there is no list
+    std::vector<TypeItem> types;
+    bool typesRead = false;  // their state read from the registry (the first time the page is shown)
+    std::wstring typesNote;  // what the last Apply could not change
 } g;
 
 std::wstring Trim(const std::wstring& s)
@@ -229,7 +246,7 @@ enum Id : int {
 // How a setting is set: Threads is a slider of threads and how it is kept; GpuBusy an on / off with a slider under it.
 enum class Kind : uint8_t { Toggle, Segments, Dropdown, Slider, Stepper, Swatches, Path, Threads, GpuBusy };
 
-enum Page : int { kPerformance, kView, kMouse, kInput, kColour, kRaw, kFiles, kKeys, kPageCount, kSearch = kPageCount };
+enum Page : int { kPerformance, kView, kMouse, kInput, kColour, kRaw, kFiles, kTypes, kKeys, kPageCount, kSearch = kPageCount };
 
 struct PageInfo {
     wchar_t icon;  // Segoe Fluent Icons / Segoe MDL2 Assets
@@ -245,6 +262,7 @@ const PageInfo kPages[kPageCount] = {
     {0xE790, L"Colour", L"How colours are shown, how A stretches the values, and the tone levels' Auto."},
     {0xE722, L"Camera RAW", L"How raw files from cameras open."},
     {0xE8B7, L"Files & saving", L"Deleting, opening in another program, and saving."},
+    {0xE7AC, L"File types", L"Which files open in Deneb when you double-click them."},
     {0xE765, L"Keys", L"Every shortcut Deneb has. Pick an action, then press the keys you want for it."},
 };
 
@@ -822,6 +840,7 @@ int Pending()
     int n = 0;
     for (int id = 0; id < kIdCount; ++id) n += Changed(id);
     for (const KeyItem& k : g.keys) n += KeyChanged(k);
+    for (const TypeItem& t : g.types) n += t.now != t.was;
     return n;
 }
 
@@ -1028,6 +1047,94 @@ int TellDeneb(const std::vector<std::wstring>& written, HWND from)
     return told.n;
 }
 
+// ------------------------------------------------------------------------------------------------ file types
+// Running from the Microsoft Store package: Windows lists Deneb for its types from the package's manifest, and the
+// package's registry writes go to a hive of its own, so nothing is linked from here.
+bool IsPackaged()
+{
+    UINT32 n = 0;
+    return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
+}
+
+const bool gPackaged = IsPackaged();
+
+std::wstring DenebExe() { return ExeDir() + L"\\Deneb.exe"; }
+
+bool HaveDeneb() { return GetFileAttributesW(DenebExe().c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+// Types are ticked here and linked on Apply; not in the Store package, nor without a Deneb.exe beside this program.
+bool CanTick()
+{
+    static const bool can = !gPackaged && HaveDeneb();
+    return can;
+}
+
+constexpr int kTypeGroupCount = int(std::size(kExtensionGroups)) + 1;  // and .gz
+
+const wchar_t* TypeGroupName(int group) { return group < kTypeGroupCount - 1 ? kExtensionGroups[group].name : L"Compressed"; }
+
+// The list, in kExtensions' order and groups, .gz last (Luciora's frames are .bmp.gz); nothing read yet.
+void BuildTypes()
+{
+    int group = 0, left = kExtensionGroups[0].count;
+    for (const wchar_t* const* e = kExtensions; *e; ++e) {
+        while (left == 0 && group + 1 < kTypeGroupCount - 1) left = kExtensionGroups[++group].count;
+        g.types.push_back({*e, group});
+        --left;
+    }
+    g.types.push_back({L"gz", kTypeGroupCount - 1});
+}
+
+// Each type's state as Windows has it now. all: what is ticked follows it, changes not applied included (after Apply);
+// otherwise only the types not changed here follow it (back from Windows' Default apps).
+void ReadTypes(bool all)
+{
+    for (TypeItem& t : g.types) {
+        t.st = QueryType(t.ext);
+        if (gPackaged) t.st.deneb = t.st.deneb || t.st.app == L"Deneb";  // the package's own ProgID
+        const bool linked = gPackaged ? t.st.deneb : t.st.linked || t.st.deneb;
+        if (all || t.now == t.was) t.now = linked;
+        t.was = linked;
+    }
+    g.typesRead = true;
+}
+
+// Apply and OK: the types ticked linked to the Deneb.exe beside this program, those unticked taken off it.
+void ApplyTypes()
+{
+    std::vector<std::wstring> link, unlink;
+    for (const TypeItem& t : g.types)
+        if (t.now != t.was) (t.now ? link : unlink).push_back(t.ext);
+    if (link.empty() && unlink.empty()) return;
+    g.typesNote = LinkTypes(DenebExe(), link, unlink) ? L"" : L"Windows did not take every change; the types are shown as they are now.";
+    RefreshThumbnailProvider();  // Explorer's thumbnails for the types Deneb now opens (where DenebThumb is set up)
+    ReadTypes(true);
+}
+
+int TypesOpenedByDeneb()
+{
+    int n = 0;
+    for (const TypeItem& t : g.types) n += t.st.deneb;
+    return n;
+}
+
+// The types that are Deneb's but open in another app on a double-click, or where Windows asks which app.
+std::vector<int> TypesElsewhere()
+{
+    std::vector<int> out;
+    for (size_t i = 0; i < g.types.size(); ++i)
+        if (const TypeItem& t = g.types[i]; (gPackaged || t.was) && !t.st.deneb) out.push_back(int(i));
+    return out;
+}
+
+// A type's app is a link to Windows' Default apps, where the user can give the type to Deneb: where Deneb is listed for
+// it there.
+bool ChoosableApp(int i)
+{
+    const TypeItem& t = g.types[size_t(i)];
+    return !t.st.deneb && (gPackaged || (t.was && t.now));
+}
+
 // ------------------------------------------------------------------------------------------------ colours, drawing
 namespace col {
 constexpr uint32_t side = 0x111219;        // the sidebar and the title bar
@@ -1207,8 +1314,11 @@ enum Zone : uint8_t {
     zNone,
     // the main window: the sidebar, the header, the key editor, the footer
     zNav, zSearchEdit, zKeyFindEdit, zKeysResetAll, zFolderLink, zKeyChipX, zKeyCapture, zKeyDefault, zKeyClear, zCancel, zApply, zOk,
+    zTypesAll, zTypesNone,
     // the view under the header (zones from zCard on)
     zCard, zControl, zSub, zChevron, zClear, zPathEdit, zResetLink, zSearchKeysLink, zScroll, zKeyList, zKeyRow,
+    // the File types page: Default apps, a group's Select all / Clear, a type, its app (a link), the types (a focus stop)
+    zTypeWin, zTypeGroup, zTypeChip, zTypeApp, zTypeGrid, zSearchTypesLink,
 };
 
 struct Hit {
@@ -1236,6 +1346,12 @@ struct KeyGroup {
     std::vector<int> items;  // indices in g.keys
     float headY = 0;
     D2D1_RECT_F card{};
+};
+
+// A group of the File types page: its heading, its Select all / Clear link, the card its types are on.
+struct TypeGroupBox {
+    int group = 0, first = 0, count = 0;  // its types: g.types[first, first + count)
+    D2D1_RECT_F head{}, link{}, card{};
 };
 
 constexpr float kSideW = 248, kHeadH = 108, kFootH = 68, kEditorH = 172, kRowH = 38;
@@ -1272,6 +1388,14 @@ struct Ui {
     bool capturing = false;
     std::wstring keyNote;
     std::wstring edgeNote;  // Layout: the part that gave its edge up ("Frame slider moved to the left")
+    // file types
+    D2D1_RECT_F typesAll{}, typesNone{};               // the header's Select all / Clear all
+    D2D1_RECT_F typeCard{}, typeTitle{}, typeDesc{}, typeNote{}, typeWin{};  // the card on top, its Default apps button
+    std::vector<TypeGroupBox> typeGroups;
+    std::vector<D2D1_RECT_F> typeChips, typeApps;      // each type's, and its app's name under it
+    int typeCur = -1;                                  // the type the keyboard is on
+    D2D1_RECT_F typesLink{};                           // a search's link to the page
+    std::wstring typesQuery;                           // what that link is for: an extension, or "*"
     // the drop-down list
     int popId = -1, popHot = -1;
     std::vector<D2D1_RECT_F> popRows;
@@ -1284,6 +1408,7 @@ struct Ui {
 } ui;
 
 bool KeysPage() { return ui.page == kKeys; }
+bool TypesPage() { return ui.page == kTypes; }
 bool Searching() { return ui.page == kSearch; }
 
 HWND PathEdit(int id) { return ui.pathEdit[id == kEditor ? 1 : 0]; }
@@ -1448,11 +1573,34 @@ std::vector<int> VisibleIds()
     return out;
 }
 
+// A search for a file type offers the File types page: for an extension Deneb opens ("jpg", ".jpg"), returned, or for
+// the words of file associations ("*"); empty for anything else.
+std::wstring TypesQuery()
+{
+    const std::vector<std::wstring> words = Words(WindowText(ui.search));
+    if (words.empty()) return {};
+    if (words.size() == 1) {
+        const std::wstring w = words[0][0] == L'.' ? words[0].substr(1) : words[0];
+        for (const TypeItem& t : g.types)
+            if (t.ext == w) return w;
+    }
+    for (const std::wstring& w : words)
+        if (w.size() < 3) return {};  // not while the first letters are typed
+    return HasAll(L"file types associate associations link unlink open with double-click default apps extensions register", words) ? L"*"
+                                                                                                                                 : L"";
+}
+
+std::wstring TypesLinkText()
+{
+    return ui.typesQuery == L"*" ? L"Which files open in Deneb? See File types" : L"Open ." + ui.typesQuery + L" files in Deneb: see File types";
+}
+
 void LayoutCards()
 {
     ui.cards.clear();
     ui.heads.clear();
-    ui.keysLink = {};
+    ui.keysLink = ui.typesLink = {};
+    ui.typesQuery.clear();
     const float x = 32, cw = std::min(ui.viewW - 64, 940.f);
     float y = 4;
     int lastPage = -1;
@@ -1476,8 +1624,145 @@ void LayoutCards()
         if (ui.cards.empty()) y = 96;
         ui.keysLink = R(x + 2, y + 24, Measure(L"Looking for a shortcut? Search the keys for it", 13, 600).width + 4, 22);
         y = ui.keysLink.bottom;
+        ui.typesQuery = TypesQuery();
+        if (!ui.typesQuery.empty()) {
+            ui.typesLink = R(x + 2, y + 10, Measure(TypesLinkText(), 13, 600).width + 4, 22);
+            y = ui.typesLink.bottom;
+        }
     }
     ui.contentH = y + 28;
+}
+
+// ------------------------------------------------------------------------------------------------ the File types page
+std::wstring TypesTitle()
+{
+    return L"Deneb opens " + std::to_wstring(TypesOpenedByDeneb()) + L" of " + std::to_wstring(g.types.size()) + L" file types";
+}
+
+std::wstring TypesDesc()
+{
+    if (gPackaged)
+        return L"This copy of Deneb is a Microsoft Store package: Windows lists it for every type here, and you choose the app each "
+               L"type opens in, in Windows' Default apps. Under each type is the app a double-click opens it in; click it to go "
+               L"there.";
+    if (!HaveDeneb()) return L"Deneb.exe is not beside this program, so no type can be given to it from here.";
+    return L"A ticked type is Deneb's: Deneb is in its Open with list and in Windows' Default apps, and opens it on a double-click "
+           L"unless another app was chosen for it in Windows, or several apps want it and Windows asks. Only you can choose there: "
+           L"click the app under a type, or Default apps, and pick Deneb for the type. Ticks are written on Apply.";
+}
+
+// In amber under that: the types that need the user in Windows, what the last Apply could not do, and another Deneb.exe
+// the types open in now.
+std::wstring TypesNote()
+{
+    std::wstring s = g.typesNote;
+    const std::vector<int> away = TypesElsewhere();
+    if (!away.empty()) {
+        std::wstring list;
+        // On a line of its own. No line may break before a '.' after a space (Unicode line breaking), so a zero-width
+        // space between the types lets a narrow window wrap the list; a no-break space keeps the dots on the last type.
+        for (size_t k = 0; k < away.size() && k < 10; ++k) list += (k == 0 ? L"\n." : L" \u200B.") + g.types[size_t(away[k])].ext;
+        list += away.size() > 10 ? L"\u00A0…" : L"";
+        const std::wstring n = std::to_wstring(away.size());
+        s += (s.empty() ? L"" : L" ") + n + (gPackaged ? L"" : L" ticked") + (away.size() == 1 ? L" type opens" : L" types open") +
+             L" in another app, or Windows asks which:" + list;
+    }
+    if (CanTick()) {
+        const std::wstring reg = RegisteredExe();
+        if (!reg.empty() && _wcsicmp(reg.c_str(), DenebExe().c_str()) != 0)
+            s += (s.empty() ? L"" : L"\n") + std::wstring(L"Deneb's types open ") + reg + L" now; once a type is added here, they all open " +
+                 DenebExe() + L".";
+    }
+    return s;
+}
+
+// What is written under a type: the app a double-click opens it in, or what Apply does with it.
+std::wstring AppText(int i)
+{
+    const TypeItem& t = g.types[size_t(i)];
+    if (t.now != t.was) return t.now ? L"Apply: add" : L"Apply: remove";
+    if (t.st.deneb) return L"Deneb";
+    if (t.st.asks) return L"Windows asks";
+    return t.st.app.empty() ? L"Another app" : t.st.app;
+}
+
+int TickedIn(const TypeGroupBox& b)
+{
+    int n = 0;
+    for (int k = 0; k < b.count; ++k) n += g.types[size_t(b.first + k)].now;
+    return n;
+}
+
+std::wstring GroupLinkText(const TypeGroupBox& b) { return !CanTick() ? L"" : TickedIn(b) == b.count ? L"Clear" : L"Select all"; }
+
+std::wstring GroupCountText(const TypeGroupBox& b)
+{
+    return CanTick() ? std::to_wstring(TickedIn(b)) + L" of " + std::to_wstring(b.count) : std::to_wstring(b.count);
+}
+
+struct TypeTexts {
+    std::wstring title, desc, note;
+} gTypeTexts;  // the card's, as laid out
+
+void LayoutTypes()
+{
+    if (!g.typesRead) ReadTypes(true);
+    ui.cards.clear();
+    ui.heads.clear();
+    ui.keysLink = ui.typesLink = {};
+    ui.typeGroups.clear();
+    ui.typeChips.assign(g.types.size(), {});
+    ui.typeApps.assign(g.types.size(), {});
+    const float x = 32, cw = std::min(ui.viewW - 64, 940.f);
+    float y = 4;
+    // The card on top: how many types open in Deneb, Windows' rule, the Default apps button.
+    gTypeTexts = {TypesTitle(), TypesDesc(), TypesNote()};
+    const float tx = x + 58, btnW = 132, tw = std::max(170.f, cw - 58 - btnW - 44);
+    const D2D1_SIZE_F ts = Measure(gTypeTexts.title, 14.5f, 600, tw, true), ds = Measure(gTypeTexts.desc, 12.5f, 400, tw, true);
+    float ty = y + 18;
+    ui.typeTitle = R(tx, ty, tw, ts.height);
+    ty += ts.height + 4;
+    ui.typeDesc = R(tx, ty, tw, ds.height);
+    ty += ds.height;
+    ui.typeNote = {};
+    if (!gTypeTexts.note.empty()) {
+        const float nh = Measure(gTypeTexts.note, 12, 400, tw, true).height;
+        ui.typeNote = R(tx, ty + 8, tw, nh);
+        ty += 8 + nh;
+    }
+    ui.typeCard = R(x, y, cw, std::max(76.f, ty + 18 - y));
+    ui.typeWin = R(x + cw - 20 - btnW, y + 18, btnW, 34);
+    y = ui.typeCard.bottom + 26;
+    // A heading and a card of types for each group, the types in rows.
+    const float pad = 12, gap = 8, chipH = 48;
+    const int cols = std::max(1, int((cw - 2 * pad + gap) / (112 + gap)));
+    const float chipW = (cw - 2 * pad - gap * float(cols - 1)) / float(cols);
+    for (size_t i = 0; i < g.types.size();) {
+        TypeGroupBox b;
+        b.group = g.types[i].group;
+        b.first = int(i);
+        while (i < g.types.size() && g.types[i].group == b.group) ++i;
+        b.count = int(i) - b.first;
+        b.head = R(x + 2, y, cw - 4, 22);
+        if (const std::wstring link = GroupLinkText(b); !link.empty()) {
+            const float lw = Measure(link, 12.5f, 600).width + 4;
+            b.link = R(x + cw - 6 - lw, y, lw, 22);
+        }
+        y += 32;
+        const int rows = (b.count + cols - 1) / cols;
+        b.card = R(x, y, cw, 2 * pad + chipH * float(rows) + gap * float(rows - 1));
+        for (int k = 0; k < b.count; ++k) {
+            const D2D1_RECT_F c = R(x + pad + float(k % cols) * (chipW + gap), y + pad + float(k / cols) * (chipH + gap), chipW, chipH);
+            const size_t t = size_t(b.first + k);
+            ui.typeChips[t] = c;
+            const float ax = CanTick() ? c.left + 36 : c.left + 12;
+            ui.typeApps[t] = R(ax, c.top + 27, std::min(c.right - 8 - ax, Measure(AppText(int(t)), 11.5f, 400).width + 2), 16);
+        }
+        y = b.card.bottom + 22;
+        ui.typeGroups.push_back(b);
+    }
+    ui.contentH = y + 6;
+    if (ui.typeCur >= int(g.types.size())) ui.typeCur = -1;
 }
 
 // The key list's rows: the items whose name, menu or keys have every word of the Find box, under their menu.
@@ -1569,6 +1854,8 @@ void LayoutMain()
     ui.cancel = R(ui.apply.left - 10 - 104, ui.ok.top, 104, 34);
     ui.keyFindBox = R(x1 - 300, 28, 300, 36);
     ui.resetAll = R(ui.keyFindBox.left - 12 - 150, 28, 150, 36);
+    ui.typesNone = TypesPage() && CanTick() ? R(x1 - 112, 28, 112, 36) : D2D1_RECT_F{};
+    ui.typesAll = TypesPage() && CanTick() ? R(ui.typesNone.left - 10 - 112, 28, 112, 36) : D2D1_RECT_F{};
     ui.editor = KeysPage() ? R(kSideW, ui.H - kFootH - kEditorH, ui.W - kSideW, kEditorH) : D2D1_RECT_F{};
     LayoutEditor();
     ui.viewW = ui.W - kSideW;
@@ -1578,6 +1865,7 @@ void LayoutMain()
 void LayoutView()
 {
     if (KeysPage()) LayoutKeys();
+    else if (TypesPage()) LayoutTypes();
     else LayoutCards();
     ui.scrollTo = std::clamp(ui.scrollTo, 0.f, MaxScroll());
     ui.scroll = std::clamp(ui.scroll, 0.f, MaxScroll());
@@ -2053,12 +2341,79 @@ void PaintKeys()
     }
 }
 
+// A type: its tick, its extension, and under it the app a double-click opens it in (a link to choose another, in
+// amber, where that is not Deneb).
+void PaintTypeChip(int i)
+{
+    const TypeItem& t = g.types[size_t(i)];
+    const D2D1_RECT_F& r = ui.typeChips[size_t(i)];
+    const bool hot = CanTick() && (Hot(zTypeChip, i) || Hot(zTypeApp, i));
+    if (t.now && CanTick()) {
+        FillRound(r, 6, hot ? Mix(col::accentSoft, col::accent, 0.08f) : col::accentSoft);
+        StrokeRound(r, 6, Mix(col::accentSoft, col::accent, 0.45f));
+    } else {
+        FillRound(r, 6, hot ? col::ctrlHover : col::ctrl);
+        StrokeRound(r, 6, col::ctrlStroke);
+    }
+    float tx = r.left + 12;
+    if (CanTick()) {
+        const D2D1_RECT_F box = R(r.left + 12, r.top + 10, 16, 16);
+        if (t.now) {
+            FillRound(box, 3, col::accentFill);
+            Glyph(0xE73E, Cx(box), Cy(box), 10, col::white);
+        } else {
+            StrokeRound(box, 3, hot ? col::text2 : col::text3, 1.2f);
+        }
+        tx = r.left + 36;
+    }
+    Label(L"." + t.ext, R(tx, r.top + 6, r.right - 14 - tx, 22), 13.5f, 600, t.now || !CanTick() ? col::text : col::text2, kDots);
+    uint32_t c = col::text3;
+    if (t.now != t.was) c = col::accent;
+    else if (t.st.deneb) c = col::good;
+    else if (ChoosableApp(i)) c = Hot(zTypeApp, i) ? col::text : col::warn;
+    Label(AppText(i), ui.typeApps[size_t(i)], 11.5f, 400, c, kDots);
+    if (t.now != t.was) Disc(r.right - 9, r.top + 9, 3, col::accent);
+    if (Focused(zTypeGrid) && ui.typeCur == i) FocusRing(r, 6);
+}
+
+void PaintTypes()
+{
+    const float top = ui.scroll, bottom = ui.scroll + ui.viewH;
+    if (const D2D1_RECT_F& c = ui.typeCard; c.bottom >= top) {
+        FillRound(c, 8, col::card);
+        StrokeRound(c, 8, col::stroke);
+        Glyph(0xE7AC, c.left + 29, ui.typeTitle.top + 11, 18, col::text2);
+        Label(gTypeTexts.title, ui.typeTitle, 14.5f, 600, col::text, kWrap);
+        Label(gTypeTexts.desc, ui.typeDesc, 12.5f, 400, col::text2, kWrap);
+        if (!Empty(ui.typeNote)) Label(gTypeTexts.note, ui.typeNote, 12, 400, col::warn, kWrap);
+        PaintButton(ui.typeWin, L"Default apps", Hot(zTypeWin), false);
+        if (Focused(zTypeWin)) FocusRing(ui.typeWin, 6);
+    }
+    for (size_t gi = 0; gi < ui.typeGroups.size(); ++gi) {
+        const TypeGroupBox& b = ui.typeGroups[gi];
+        if (b.card.bottom < top || b.head.top > bottom) continue;
+        const std::wstring name = TypeGroupName(b.group);
+        const float nw = Measure(name, 13, 600).width;
+        Label(name, b.head, 13, 600, col::text, kMiddle);
+        Label(GroupCountText(b), R(b.head.left + nw + 10, b.head.top, 120, Ht(b.head)), 12, 400, col::text3, kMiddle);
+        if (!Empty(b.link)) Label(GroupLinkText(b), b.link, 12.5f, 600, Hot(zTypeGroup, int(gi)) ? col::text : col::accent, kMiddle);
+        FillRound(b.card, 8, col::card);
+        StrokeRound(b.card, 8, col::stroke);
+        for (int k = 0; k < b.count; ++k) {
+            const D2D1_RECT_F& r = ui.typeChips[size_t(b.first + k)];
+            if (r.bottom >= top && r.top <= bottom) PaintTypeChip(b.first + k);
+        }
+    }
+}
+
 void PaintView()
 {
     FillR(R(0, 0, ui.viewW, ui.viewH), col::bg);
     gRT->SetTransform(D2D1::Matrix3x2F::Translation(0, -ui.scroll));
     if (KeysPage()) {
         PaintKeys();
+    } else if (TypesPage()) {
+        PaintTypes();
     } else {
         for (const Heading& h : ui.heads) {
             float hx = h.r.left;
@@ -2076,9 +2431,16 @@ void PaintView()
                 Label(L"No setting matches “" + Trim(WindowText(ui.search)) + L"”.", R(32, 62, ui.viewW - 64, 24), 14, 400, col::text2, kCenter);
                 ui.keysLink.left = (ui.viewW - Wd(ui.keysLink)) / 2;
                 ui.keysLink.right = ui.keysLink.left + Wd(ui.keysLink);
+                const float tw = Wd(ui.typesLink);
+                ui.typesLink.left = (ui.viewW - tw) / 2;
+                ui.typesLink.right = ui.typesLink.left + tw;
             }
             Label(L"Looking for a shortcut? Search the keys for it", ui.keysLink, 13, 600, Hot(zSearchKeysLink) ? col::text : col::accent, kMiddle);
             if (Focused(zSearchKeysLink)) FocusRing(ui.keysLink, 4);
+            if (!ui.typesQuery.empty()) {
+                Label(TypesLinkText(), ui.typesLink, 13, 600, Hot(zSearchTypesLink) ? col::text : col::accent, kMiddle);
+                if (Focused(zSearchTypesLink)) FocusRing(ui.typesLink, 4);
+            }
         }
     }
     gRT->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -2194,7 +2556,7 @@ void PaintMain()
     Label(L"Open the settings folder", ui.folderLink, 12.5f, 600, Hot(zFolderLink) ? col::text : col::accent, kMiddle);
     Label(L"Deneb " DENEB_VERSION, R(24, ui.H - 32, kSideW - 48, 18), 11.5f, 400, col::text3);
     // The header.
-    const float hx = kSideW + 32, titleW = (KeysPage() ? ui.resetAll.left : ui.W - 32) - hx - 16;
+    const float hx = kSideW + 32, titleW = (KeysPage() ? ui.resetAll.left : !Empty(ui.typesAll) ? ui.typesAll.left : ui.W - 32) - hx - 16;
     std::wstring title, subtitle;
     if (Searching()) {
         title = L"Search";
@@ -2217,6 +2579,12 @@ void PaintMain()
         PaintButton(ui.resetAll, L"Reset all keys", can && Hot(zKeysResetAll), false, can ? 1.f : 0.4f);
         if (Focused(zKeysResetAll)) FocusRing(ui.resetAll, 6);
         PaintEditor();
+    }
+    if (!Empty(ui.typesAll)) {
+        PaintButton(ui.typesAll, L"Select all", Hot(zTypesAll), false);
+        PaintButton(ui.typesNone, L"Clear all", Hot(zTypesNone), false);
+        if (Focused(zTypesAll)) FocusRing(ui.typesAll, 6);
+        if (Focused(zTypesNone)) FocusRing(ui.typesNone, 6);
     }
     // The footer.
     FillR(R(kSideW, ui.H - kFootH, ui.W - kSideW, kFootH), col::bg);
@@ -2554,6 +2922,115 @@ void SearchKeys()
     SetFocus(ui.keyFind);
 }
 
+// ------------------------------------------------------------------------------------------------ the file types
+void TypesChanged()
+{
+    ui.saved = false;
+    LayoutView();
+    InvalidateAll();
+}
+
+void SelectType(int i)
+{
+    if (g.types.empty() || ui.typeChips.size() != g.types.size()) return;
+    ui.typeCur = std::clamp(i, 0, int(g.types.size()) - 1);
+    const D2D1_RECT_F& r = ui.typeChips[size_t(ui.typeCur)];
+    EnsureVisible(r.top, r.bottom);
+    InvalidateRect(ui.view, nullptr, FALSE);
+}
+
+// The keyboard a row up or down: the type above or below, the nearest across.
+void TypeRow(int dir)
+{
+    if (ui.typeCur < 0 || ui.typeChips.size() != g.types.size()) {
+        SelectType(0);
+        return;
+    }
+    const D2D1_RECT_F& c = ui.typeChips[size_t(ui.typeCur)];
+    int best = -1;
+    float bestDy = 0, bestDx = 0;
+    for (size_t i = 0; i < ui.typeChips.size(); ++i) {
+        const D2D1_RECT_F& r = ui.typeChips[i];
+        if (dir > 0 ? r.top <= c.top + 1 : r.top >= c.top - 1) continue;
+        const float dy = std::fabs(r.top - c.top), dx = std::fabs(Cx(r) - Cx(c));
+        if (best < 0 || dy < bestDy - 1 || (dy < bestDy + 1 && dx < bestDx)) {
+            best = int(i);
+            bestDy = dy;
+            bestDx = dx;
+        }
+    }
+    if (best >= 0) SelectType(best);
+}
+
+void ToggleType(int i)
+{
+    if (!CanTick() || i < 0 || size_t(i) >= g.types.size()) return;
+    g.types[size_t(i)].now = !g.types[size_t(i)].now;
+    ui.typeCur = i;
+    TypesChanged();
+}
+
+void TickAll(bool on)
+{
+    if (!CanTick()) return;
+    for (TypeItem& t : g.types) t.now = on;
+    TypesChanged();
+}
+
+// A group's link: every type of it ticked, or all of them cleared once they are.
+void TickGroup(int gi)
+{
+    if (!CanTick() || gi < 0 || size_t(gi) >= ui.typeGroups.size()) return;
+    const TypeGroupBox b = ui.typeGroups[size_t(gi)];
+    const bool on = TickedIn(b) < b.count;
+    for (int k = 0; k < b.count; ++k) g.types[size_t(b.first + k)].now = on;
+    TypesChanged();
+}
+
+// The types as Windows has them now (back from its Default apps or its choice of app), those changed here kept.
+void RefreshTypes()
+{
+    if (!TypesPage() || !g.typesRead) return;
+    ReadTypes(false);
+    LayoutView();
+    InvalidateAll();
+}
+
+// Deneb's own page of Windows' Default apps (Windows 11), each type it is listed for there with its app, where the user
+// gives a type to Deneb (Windows 10 and 11 keep that in Settings: the shell's "Open with" box, asked for it by a
+// program, only says so). Windows that does not know the page opens Default apps. RefreshTypes reads the types again
+// when this window is back in front.
+void OpenDefaultApps()
+{
+    std::wstring uri = L"ms-settings:defaultapps?registeredAppUser=Deneb";
+    if (gPackaged) {
+        wchar_t aumid[APPLICATION_USER_MODEL_ID_MAX_LENGTH];
+        UINT32 n = UINT32(std::size(aumid));
+        uri = GetCurrentApplicationUserModelId(&n, aumid) == ERROR_SUCCESS ? L"ms-settings:defaultapps?registeredAUMID=" + std::wstring(aumid)
+                                                                           : L"ms-settings:defaultapps";
+    }
+    ShellExecuteW(ui.main, nullptr, uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void FocusStop(const Hit& h);
+
+// A search's link: the page, on the type searched for.
+void OpenTypesFromSearch()
+{
+    const std::wstring q = ui.typesQuery;
+    SelectPage(kTypes);
+    for (size_t i = 0; i < g.types.size(); ++i)
+        if (g.types[i].ext == q) {
+            ui.typeCur = int(i);
+            ui.cues = true;
+            FocusStop({zTypeGrid});
+            // Its group from the heading down, the type still in sight in a group taller than the view.
+            for (const TypeGroupBox& b : ui.typeGroups)
+                if (int(i) >= b.first && int(i) < b.first + b.count) ScrollTo(b.head.top - 12);
+            if (i < ui.typeChips.size()) EnsureVisible(ui.typeChips[i].top, ui.typeChips[i].bottom);
+        }
+}
+
 // ------------------------------------------------------------------------------------------------ the keys
 void KeysChanged()
 {
@@ -2689,10 +3166,18 @@ unsigned Mods()
 }
 
 // ------------------------------------------------------------------------------------------------ OK, Apply, Cancel
+// The settings written and the open Deneb windows told (how many took them), the file types linked; Apply, OK.
+int SaveAll(HWND from)
+{
+    const int told = TellDeneb(SaveModel(), from);
+    ApplyTypes();
+    return told;
+}
+
 void Apply()
 {
     if (!Pending()) return;
-    ui.told = TellDeneb(SaveModel(), ui.main);
+    ui.told = SaveAll(ui.main);
     ui.saved = true;
     LayoutView();
     Relayout();
@@ -2719,6 +3204,13 @@ std::vector<Hit> Stops()
             if (g.keys[size_t(ui.sel)].now != g.keys[size_t(ui.sel)].def) s.push_back({zKeyDefault});
             if (!g.keys[size_t(ui.sel)].now.empty()) s.push_back({zKeyClear});
         }
+    } else if (TypesPage()) {
+        if (CanTick()) {
+            s.push_back({zTypesAll});
+            s.push_back({zTypesNone});
+        }
+        s.push_back({zTypeWin});
+        if (CanTick() && !g.types.empty()) s.push_back({zTypeGrid});
     } else {
         for (const CardBox& c : ui.cards) {
             const Item& it = kItems[c.id];
@@ -2730,6 +3222,7 @@ std::vector<Hit> Stops()
             s.push_back({zChevron, c.id});
         }
         if (Searching()) s.push_back({zSearchKeysLink});
+        if (Searching() && !ui.typesQuery.empty()) s.push_back({zSearchTypesLink});
     }
     s.push_back({zCancel});
     if (Pending()) s.push_back({zApply});
@@ -2758,6 +3251,9 @@ void FocusStop(const Hit& h)
     if (h.z == zKeyList && ui.sel < 0) KeyStep(1);
     if (h.z == zKeyList && ui.sel >= 0) EnsureKeyVisible(ui.sel);
     if (h.z == zSearchKeysLink) EnsureVisible(ui.keysLink.top, ui.keysLink.bottom);
+    if (h.z == zSearchTypesLink) EnsureVisible(ui.typesLink.top, ui.typesLink.bottom);
+    if (h.z == zTypeWin) EnsureVisible(ui.typeCard.top, ui.typeWin.bottom);
+    if (h.z == zTypeGrid) SelectType(ui.typeCur < 0 ? 0 : ui.typeCur);
     SetFocus(want);
     if (want != ui.main) SendMessageW(want, EM_SETSEL, 0, -1);
     InvalidateAll();
@@ -2924,6 +3420,16 @@ bool OnKey(UINT vk, bool alt)
         else break;
         done = true;
         break;
+    case zTypeGrid: {
+        const int n = int(g.types.size());
+        if (vk == VK_LEFT || vk == VK_RIGHT) SelectType(ui.typeCur + (vk == VK_RIGHT ? 1 : -1));
+        else if (vk == VK_UP || vk == VK_DOWN) TypeRow(vk == VK_DOWN ? 1 : -1);
+        else if (vk == VK_HOME || vk == VK_END) SelectType(vk == VK_HOME ? 0 : n - 1);
+        else if (act) ToggleType(ui.typeCur);
+        else break;
+        done = true;
+        break;
+    }
     default:
         if (!act) break;
         done = true;
@@ -2932,10 +3438,14 @@ bool OnKey(UINT vk, bool alt)
         case zKeyDefault: SetChords(g.keys[size_t(ui.sel)].def); break;
         case zKeyClear: SetChords({}); break;
         case zSearchKeysLink: SearchKeys(); break;
+        case zSearchTypesLink: OpenTypesFromSearch(); break;
+        case zTypesAll: TickAll(true); break;
+        case zTypesNone: TickAll(false); break;
+        case zTypeWin: OpenDefaultApps(); break;
         case zCancel: DestroyWindow(ui.main); break;
         case zApply: Apply(); break;
         case zOk:
-            TellDeneb(SaveModel(), ui.main);
+            SaveAll(ui.main);
             DestroyWindow(ui.main);
             break;
         default: done = false; break;
@@ -2958,6 +3468,8 @@ Hit HitMain(float x, float y)
     if (In(ui.apply, x, y) && Pending()) return {zApply};
     if (In(ui.ok, x, y)) return {zOk};
     if (In(ui.searchBox, x, y)) return {zSearchEdit};
+    if (In(ui.typesAll, x, y)) return {zTypesAll};
+    if (In(ui.typesNone, x, y)) return {zTypesNone};
     if (KeysPage()) {
         if (In(ui.keyFindBox, x, y)) return {zKeyFindEdit};
         if (In(ui.resetAll, x, y) && !g.keys.empty()) return {zKeysResetAll};
@@ -2985,7 +3497,19 @@ Hit HitView(float x, float y)
             }
         return {};
     }
+    if (TypesPage()) {
+        if (In(ui.typeWin, x, cy)) return {zTypeWin};
+        for (size_t gi = 0; gi < ui.typeGroups.size(); ++gi)
+            if (In(ui.typeGroups[gi].link, x, cy)) return {zTypeGroup, int(gi)};
+        for (size_t i = 0; i < ui.typeChips.size(); ++i) {
+            if (!In(ui.typeChips[i], x, cy)) continue;
+            if (ChoosableApp(int(i)) && In(ui.typeApps[i], x, cy)) return {zTypeApp, int(i)};
+            return CanTick() ? Hit{zTypeChip, int(i)} : Hit{};
+        }
+        return {};
+    }
     if (Searching() && In(ui.keysLink, x, cy)) return {zSearchKeysLink};
+    if (Searching() && !ui.typesQuery.empty() && In(ui.typesLink, x, cy)) return {zSearchTypesLink};
     for (const CardBox& c : ui.cards) {
         if (!In(c.card, x, cy)) continue;
         const int id = c.id;
@@ -3040,7 +3564,9 @@ Hit FocusOf(const Hit& h)
     switch (h.z) {
     case zNav: case zControl: case zSub: case zChevron: return {h.z, h.a};
     case zKeyRow: return {zKeyList};
+    case zTypeChip: case zTypeApp: return {zTypeGrid};
     case zKeysResetAll: case zKeyCapture: case zKeyDefault: case zKeyClear: case zCancel: case zApply: case zOk: case zSearchKeysLink:
+    case zSearchTypesLink: case zTypesAll: case zTypesNone: case zTypeWin:
         return {h.z};
     default: return {};
     }
@@ -3068,6 +3594,14 @@ void ClickView(const Hit& h)
     case zPathEdit: SetFocus(PathEdit(h.a)); break;
     case zResetLink: ResetToDefault(h.a); break;
     case zSearchKeysLink: SearchKeys(); break;
+    case zSearchTypesLink: OpenTypesFromSearch(); break;
+    case zTypeWin: OpenDefaultApps(); break;
+    case zTypeGroup: TickGroup(h.a); break;
+    case zTypeChip: ToggleType(h.a); break;
+    case zTypeApp:
+        ui.typeCur = h.a;
+        OpenDefaultApps();
+        break;
     default: break;
     }
 }
@@ -3080,9 +3614,11 @@ void ClickMain(const Hit& h)
     case zCancel: DestroyWindow(ui.main); break;
     case zApply: Apply(); break;
     case zOk:
-        TellDeneb(SaveModel(), ui.main);
+        SaveAll(ui.main);
         DestroyWindow(ui.main);
         break;
+    case zTypesAll: TickAll(true); break;
+    case zTypesNone: TickAll(false); break;
     case zKeysResetAll: ResetAllKeys(); break;
     case zKeyChipX: RemoveChord(h.b); break;
     case zKeyCapture: StartCapture(); break;
@@ -3349,7 +3885,8 @@ LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (Wheel(wp, lp)) return 0;
         break;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && (ui.hoverV.z == zSearchKeysLink || ui.hoverV.z == zResetLink)) {
+        if (LOWORD(lp) == HTCLIENT && (ui.hoverV.z == zSearchKeysLink || ui.hoverV.z == zResetLink || ui.hoverV.z == zSearchTypesLink ||
+                                       ui.hoverV.z == zTypeGroup || ui.hoverV.z == zTypeApp)) {
             SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return TRUE;
         }
@@ -3375,7 +3912,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_GETMINMAXINFO: {
         MINMAXINFO* m = reinterpret_cast<MINMAXINFO*>(lp);
         const float s = float(GetDpiForWindow(h)) / 96.f;
-        m->ptMinTrackSize = {LONG(900 * s), LONG(600 * s)};
+        m->ptMinTrackSize = {LONG(900 * s), LONG(640 * s)};  // every page in the list above the note and the folder link
         return 0;
     }
     case WM_DPICHANGED: {
@@ -3392,6 +3929,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 std::fill(std::begin(gLive[k].axis), std::end(gLive[k].axis), 0.f);
                 InvalidateMeter(k);
             }
+        } else {
+            RefreshTypes();  // back from Windows' Default apps, perhaps
         }
         break;
     case WM_INPUT: {  // a game controller's report (the only raw input registered)
@@ -3503,7 +4042,7 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             const std::wstring text = L"Save " + std::to_wstring(n) + (n == 1 ? L" change" : L" changes") + L" to Deneb's settings before closing?";
             const int a = MessageBoxW(h, text.c_str(), L"Deneb settings", MB_YESNOCANCEL | MB_ICONQUESTION);
             if (a == IDCANCEL) return 0;
-            if (a == IDYES) TellDeneb(SaveModel(), h);
+            if (a == IDYES) SaveAll(h);
         }
         DestroyWindow(h);
         return 0;
@@ -3516,7 +4055,8 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 
 int PageFromArg(const wchar_t* a)
 {
-    static const wchar_t* const names[] = {L"performance", L"view", L"mouse", L"input", L"colour", L"raw", L"files", L"keys"};
+    static const wchar_t* const names[] = {L"performance", L"view", L"mouse", L"input", L"colour", L"raw", L"files", L"types", L"keys"};
+    static_assert(std::size(names) == kPageCount);
     for (int p = 0; p < kPageCount; ++p)
         if (!_wcsicmp(a, names[p])) return p;
     if (!_wcsicmp(a, L"color")) return kColour;
@@ -3542,8 +4082,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
                                                                          D2D1_LINE_JOIN_ROUND, 10, D2D1_DASH_STYLE_DASH);
     gD2D->CreateStrokeStyle(dash, nullptr, 0, &gDash);
     gEditBrush = CreateSolidBrush(Gdi(col::ctrl));
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // the shell's association queries, its choice of app
 
     LoadModel();
+    BuildTypes();
     BuildOptions();
     BuildKeyGroups();
     for (int id = 0; id < kIdCount; ++id) ui.knob[id] = KnobTarget(id);

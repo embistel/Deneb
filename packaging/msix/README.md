@@ -11,7 +11,7 @@ The package is unsigned: the Microsoft Store signs MSIX submissions itself, so n
 
 The file types come from the source, so they cannot drift from the viewer:
 
-- `kExtensions` in `src/codec/codec.cpp` sets the types Deneb opens.
+- `kExtensions` in `src/codec/extensions.h` sets the types Deneb opens.
 - `src/thumb/thumbreg.cpp` sets which of those get the Explorer thumbnail handler (`DenebThumb.dll`, declared as a COM surrogate server).
 - `.gz` is declared on its own, with a thumbnail handler.
 

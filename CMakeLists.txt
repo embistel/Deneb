@@ -406,15 +406,17 @@ endforeach()
 # ---------------------------------------------------------------- settings: deneb_config.exe
 # Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its Config > Settings starts it).
 # Not linked with deneb_core (every codec): only the files that read and write the settings as Deneb does are compiled in,
-# and the game controllers' reader for their axes shown live.
-add_executable(deneb_config WIN32 src/config/config.cpp src/settings.cpp src/keymap.cpp src/util.cpp src/controller.cpp res/config.rc)
+# the game controllers' reader for their axes shown live, and the file associations (File types) with the thumbnails'
+# refresh that follows them.
+add_executable(deneb_config WIN32 src/config/config.cpp src/settings.cpp src/keymap.cpp src/util.cpp src/controller.cpp
+    src/shell.cpp src/thumb/thumbreg.cpp res/config.rc)
 target_include_directories(deneb_config PRIVATE src res)
 target_compile_definitions(deneb_config PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     DENEB_VERSION="${PROJECT_VERSION}")
 set_source_files_properties(res/config.rc PROPERTIES COMPILE_DEFINITIONS
     "DENEB_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0;DENEB_VERSION_STR=\"${PROJECT_VERSION}\"")
 target_compile_options(deneb_config PRIVATE /W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /O1 /GL /Zi)
-target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 shell32 d2d1 dwrite dwmapi hid)
+target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 shell32 shlwapi ole32 d2d1 dwrite dwmapi hid)
 target_link_options(deneb_config PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO)
 
 # ---------------------------------------------------------------- Explorer thumbnail provider (COM in-proc server)
@@ -522,7 +524,7 @@ if(DENEB_MAKEAPPX AND DENEB_MAKEPRI)
         DEPENDS Deneb DenebThumb deneb_config "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
                 "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msix.cmake"
                 "${CMAKE_CURRENT_SOURCE_DIR}/packaging/msix/AppxManifest.xml.in"
-                "${CMAKE_CURRENT_SOURCE_DIR}/src/codec/codec.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/codec/extensions.h"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/thumb/thumbreg.cpp"
                 ${DENEB_MSIX_ASSETS}
         COMMENT "Packing ${DENEB_MSIX}"

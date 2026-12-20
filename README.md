@@ -130,6 +130,11 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
   over a default another app already owns; for those, right-click a file → Open with → Choose another app → Deneb → Always,
   or in Windows' Default apps → Set defaults by app → Deneb → Manage, which lists every type Deneb opens. When camera RAW
   files (`.cr2`, `.nef`, `.arw`, `.dng`, …) open in another app, the installer offers to open Default apps at the end.
+- To change later which types are Deneb's: Config > Settings ... > *File types* has a tick for every type Deneb opens,
+  in groups, with the app a double-click opens it in now. Apply links a ticked type as the installer does, and takes
+  Deneb off an unticked one, giving back the default it had before; a later install or `--register` leaves it off.
+  A type another app was chosen for, or that Windows asks about, only you can give to Deneb: the page's
+  *Default apps* button opens Deneb's page in Windows' Default apps.
 - An upgrade ends Explorer's thumbnail host if it still holds the previous `DenebThumb.dll` (it keeps a DLL it loaded
   for as long as it runs), so new thumbnails come from the new version; Explorer starts another host by itself.
 - `.gz`: you can choose to have double-clicking a `.gz` open Deneb when no other program owns `.gz` (for `*.bmp.gz`
