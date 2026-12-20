@@ -113,6 +113,11 @@ struct ViewState {
     // window. Below 100% the colour image (sites sampled there alias). Of any other image: nothing.
     uint32_t cfa = 0;
     uint32_t colorMap = 0;            // false colour of a gray image or one channel: ColorMap (colormap.h), 0 none
+    // Each map's variation (colormap.h MapShape), -1..1, 0 as it is: the colour bar dragged with the right button.
+    float mapShape[4] = {0, 0, 0, 0};
+    float MapShapeNow() const { return colorMap < 4 ? mapShape[colorMap] : 0.0f; }
+    // A gray view drawn through the colour map's code: false colour, or Gray with its gamma varied.
+    bool MapDrawn() const { return colorMap != 0 || MapShapeNow() != 0; }
     // Clipping warning (the marks on View > Colour map > Display colour map's bar), of what the colour map applies to:
     // a pixel at or above clipHi / at or below clipLo (native units) is painted ClipColor (colormap.h).
     bool clipHiOn = false, clipLoOn = false;

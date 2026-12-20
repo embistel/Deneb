@@ -24,13 +24,13 @@ const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status
                                 L"levels-auto-clip", L"levels-hint", L"3d-mouse-dominant",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
                                 L"3d-mouse-handle-y", L"3d-mouse-hue", L"3d-mouse-saturation", L"3d-mouse-browse",
-                                L"3d-mouse-frames", L"3d-mouse-speed", L"3d-mouse-dead-zone",
+                                L"3d-mouse-frames", L"3d-mouse-colormap", L"3d-mouse-speed", L"3d-mouse-dead-zone",
                                 L"joystick", L"joystick-pan-x", L"joystick-pan-y", L"joystick-zoom", L"joystick-handle-x",
                                 L"joystick-handle-y", L"joystick-hue", L"joystick-saturation", L"joystick-browse",
-                                L"joystick-frames", L"joystick-speed", L"joystick-dead-zone"};
+                                L"joystick-frames", L"joystick-colormap", L"joystick-speed", L"joystick-dead-zone"};
 const wchar_t* const kInputNames[] = {L"3d-mouse", L"joystick"};  // InputKind
 const wchar_t* const kInputFields[] = {L"pan-x", L"pan-y", L"zoom", L"handle-x", L"handle-y", L"hue", L"saturation", L"browse",
-                                       L"frames", L"speed", L"dead-zone"};  // InputAction, then the speed and the dead zone
+                                       L"frames", L"colormap", L"speed", L"dead-zone"};  // InputAction, then the speed and the dead zone
 static_assert(std::size(kInputFields) == kActCount + 2, "an action's key in Deneb.ini for each InputAction");
 const wchar_t* const kAxisIni[] = {L"none", L"x", L"y", L"z", L"rx", L"ry", L"rz", L"slider", L"dial", L"wheel"};  // InputAxis
 
@@ -761,6 +761,12 @@ void Settings::Load()
     if (!seenKey(L"3d-mouse-handle-x") && input[kInput3dMouse].act[kActSaturation] == AxisBind{InputAxis::Rx, false}) {
         input[kInput3dMouse].act[kActSaturation] = DefaultInput(kInput3dMouse).act[kActSaturation];
         Save(L"3d-mouse-saturation");
+    }
+    // A file from before the colour map's axis has the 3D mouse's frames on its twist, which the colour map now has:
+    // one that still holds that first default takes the new one (the tilt forward) once.
+    if (!seenKey(L"3d-mouse-colormap") && input[kInput3dMouse].act[kActFrames] == AxisBind{InputAxis::Rz, true}) {
+        input[kInput3dMouse].act[kActFrames] = DefaultInput(kInput3dMouse).act[kActFrames];
+        Save(L"3d-mouse-frames");
     }
     // The icon bar and the sliders an edge each: a file edited by hand may give two of them one edge.
     if (const unsigned moved = SpreadEdges())

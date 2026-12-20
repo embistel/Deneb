@@ -70,8 +70,9 @@ struct alignas(16) Constants {
     float clipHiColor[4];
     float backColor[4];    // flag 23: the window's background colour, sRGB
     float mid[4];          // midtones balance of R, G, B after the window (0.5: linear)
+    float mapShape[4];     // the colour map's variation: exponent, hue spread, helix turns, Viridis's middle hue
 };
-static_assert(sizeof(Constants) == 320, "constant buffer layout must match image.hlsl");
+static_assert(sizeof(Constants) == 336, "constant buffer layout must match image.hlsl");
 
 // b0 of adjust_cs.hlsl (b1 is the same AdjustConstants the image shader draws with).
 struct alignas(16) ApplyConstants {
@@ -1241,6 +1242,14 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         ClipColor(map, false, c.clipLoColor);
         ClipColor(map, true, c.clipHiColor);
     }
+    {
+        // The colour map's variation (1s as it is; never of RGB: the shader uses it for a gray view alone).
+        const MapShape shape = MapShapeOf(v.colorMap < kColorMapCount ? ColorMap(v.colorMap) : ColorMap::Gray, v.MapShapeNow());
+        c.mapShape[0] = shape.exponent;
+        c.mapShape[1] = shape.spread;
+        c.mapShape[2] = shape.turns;
+        c.mapShape[3] = shape.hueMiddle;
+    }
     c.filter = v.filter == ZoomFilter::Linear ? 1u : v.filter == ZoomFilter::Lanczos ? 3u : 2u;
     const bool mitchell = v.filter == ZoomFilter::Mitchell;  // B = C = 1/3; Catmull-Rom: B = 0, C = 1/2
     c.cubicB = mitchell ? 1.0f / 3 : 0.0f;
@@ -1255,7 +1264,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     // Colour management: the image's colours into the monitor's (flag 24), of a picture shown as one (not a channel
     // alone, nor the false colour of a gray image), on the SDR swap chain (an HDR one is Windows' to convert). An
     // HDR / BT.2020 image's table starts from BT.2020 (colorprofile.h): with its transform (not the raw signal, L).
-    const bool falseColor = v.colorMap != 0 && (img.srcChannels <= 2 || v.channelMode != 0);
+    const bool falseColor = v.MapDrawn() && (img.srcChannels <= 2 || v.channelMode != 0);
     const bool convert = colorSrv_[0] && !output_.hdr && v.channelMode == 0 && !falseColor && (v.colorManage || !img.color.Managed());
     // PQ / HLG / BT.2020: tone-mapped / gamut-converted in the shader. Everything else keeps transfer 0 (as stored).
     const ColorTransform ct = v.colorManage ? MakeColorTransform(img, output_, convert) : ColorTransform{};

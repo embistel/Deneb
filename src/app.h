@@ -89,6 +89,7 @@ struct ShotOptions {
     bool pageRow = false;      // --page-row: the row of pages (or frames) up, its thumbnails made
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno|helix: View > Colour map
+    float mapShape = 0;        // --colormap-shape S: that map varied, -1..1 (as the bar dragged with the right button)
     bool colorBar = false;     // --color-bar: View > Colour map > Display colour map
     bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
     double clipHigh = 0, clipLow = 0;
@@ -316,6 +317,9 @@ private:
     bool ColorBarPress(int x, int y, bool right);
     void ColorBarDrag(int x, int y);
     void ColorBarRelease();
+    // The colour map's variation (colormap.h MapShape), each map its own for the session: the bar dragged sideways
+    // with the right button; two quick right clicks on it put it back.
+    void SetMapShape(float shape, bool toast);
     void SetStretchKind(bool stf);  // View > Colour map > Auto: STF or min..max, which A turns on
     void DrawColorBar();
     void SetClipMark(int i, bool on, double value);
@@ -614,6 +618,7 @@ private:
     // away the black point deeper, lifted the midtones brighter (the mid's place), twisted clockwise more midtone
     // contrast, tilted right the shadows up and the highlights down (a seesaw). Each holds a moment at its default.
     void SpaceLevels(double dt);
+    void SpaceColorMap(double dt);           // the colour map's variation, as the bar dragged with the right button
     void SpaceSteps(double dt);              // Browse and Frames: a step as the axis is pushed, then on at its rate
     void SpaceBrowse(int dir, bool first);   // the folder's list a file on, as Down / Up held
     bool SpaceFrame(int dir, bool first);    // a frame or a page on (false: the last one not shown yet, it waits)
@@ -1038,6 +1043,8 @@ private:
     double spaceLv_[6] = {};        // black, shadow, mid, midContrast, white, highlight (spaceLvHold_: the white's is the EV's)
     double spaceLvHold_[6] = {};
     bool spaceFine_ = false;        // the 3D mouse's right button: its rates at a quarter
+    double spaceMapHold_ = 0;       // the colour map's variation held as it is until then (it went through 0)
+    bool spaceMapMoved_ = false;    // ... moved since the cap was last at rest (logged then)
     uint32_t spaceButtons_ = 0;     // its buttons as last reported
     // Browse [0] and Frames [1]: the way stepped (0: the axis at rest) and the steps owed (1: one is due).
     struct SpaceStepper {
@@ -1062,6 +1069,12 @@ private:
     int barDrag_ = -1;        // what the left button holds on the bar: 0 / 1 the low / high mark, 3 / 4 its low / high end; -1 none
     int barHot_ = -1;         // what the mouse is over there (ColorBarHit), for an end's tab to light up
     int barDragY_ = 0;        // where the press was, and the mark's value then: it moves one value a pixel from there
+    // The right button on the bar (barDrag_ 5): sideways, the map's variation (view_.mapShape); let go where it was
+    // pressed, a right-click (the marks cleared, as before). Where it was pressed (what of the bar), the x it was last
+    // at, the variation then.
+    int barShapeHit_ = -1, barShapeX_ = 0;
+    float barShapeFrom_ = 0;
+    bool barShapeMoved_ = false;
     double barDragValue_ = 0;
     // An end held: the window as it was pressed (R, G, B), its value a pixel then (signed: lo to hi, up the bar), and
     // how far the mouse has moved it (Shift: a tenth a pixel, as it moves).

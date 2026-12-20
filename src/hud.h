@@ -266,7 +266,9 @@ public:
     struct BarEnd { std::wstring text; bool tab = false, lit = false; D2D1_RECT_F rect{}; };
     struct BarSpan { bool on = false; float top = 0, bottom = 0; bool topTick = false, bottomTick = false; };
     struct BarMark { bool on = false; float arrowY = 0, labelY = 0; float rgb[3] = {}; std::wstring label; };
-    void ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2], int edge = 0);
+    // shape: the map's variation (colormap.h MapShape), drawn as the image has it.
+    void ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2], int edge = 0,
+                  float shape = 0);
     // The browse list (App's quick browsing): a panel at the window's left, a row an image (its thumbnail, its name
     // and marks), the highlighted row taller with what is known of the file beside its thumbnail. The header (the
     // sort, the place in the list) above, the keys below, a batch job's progress over them. App lays it out (the

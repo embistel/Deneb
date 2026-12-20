@@ -233,9 +233,9 @@ enum Id : int {
     kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
     kBarEdge, kFileEdge, kFrameEdge, kSliderHover,                                                  // (Layout)
     kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
-    k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dSpeed,  // 3D mouse
+    k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
     k3dDead, k3dDominant,                                                                                // & joystick
-    kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoySpeed,
+    kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoyMap, kJoySpeed,
     kJoyDead,
     kColorMgmt, kProfile, kAutoStretch, kLevelsClip, kFitsColor,                  // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
@@ -503,6 +503,14 @@ const Item kItems[kIdCount] = {
      L"action off. With the list open, push the device the positive way: the axis it moves is marked, and Enter "
      L"takes it.",
      nullptr, L"3d-mouse-frames", k3dOn},
+    {k3dMap, kInput, Kind::Dropdown, 0xE771, L"3D mouse", L"Colour map variation",
+     L"The axis that varies the colour map a gray image is shown with, as the colour bar dragged with the right button.",
+     L"Positive goes as the bar dragged to the right: Gray and Inferno lighter (a gamma), Viridis's hues further apart, "
+     L"the Log helix turning faster. It stops a moment where the map is as it is. Only on a gray image or a channel "
+     L"shown alone, and not while a colour panel (B, H, J) is open. How far the axis is pushed is how fast it goes. "
+     L"Reversed turns it the other way; None leaves the action off. With the list open, push the device the positive "
+     L"way: the axis it moves is marked, and Enter takes it.",
+     nullptr, L"3d-mouse-colormap", k3dOn},
     {k3dSpeed, kInput, Kind::Slider, 0xEC4A, L"3D mouse", L"Speed",
      L"How fast every action goes at full deflection.",
      L"100 % pans about 1600 pixels, zooms in two doublings, turns the hue half way round and steps 20 images or "
@@ -596,6 +604,14 @@ const Item kItems[kIdCount] = {
      L"action off. With the list open, push the device the positive way: the axis it moves is marked, and Enter "
      L"takes it.",
      nullptr, L"joystick-frames", kJoyOn},
+    {kJoyMap, kInput, Kind::Dropdown, 0xE771, L"Joystick / gamepad", L"Colour map variation",
+     L"The axis that varies the colour map a gray image is shown with, as the colour bar dragged with the right button.",
+     L"Positive goes as the bar dragged to the right: Gray and Inferno lighter (a gamma), Viridis's hues further apart, "
+     L"the Log helix turning faster. It stops a moment where the map is as it is. Only on a gray image or a channel "
+     L"shown alone, and not while a colour panel (B, H, J) is open. How far the axis is pushed is how fast it goes. "
+     L"Reversed turns it the other way; None leaves the action off. With the list open, push the device the positive "
+     L"way: the axis it moves is marked, and Enter takes it.",
+     nullptr, L"joystick-colormap", kJoyOn},
     {kJoySpeed, kInput, Kind::Slider, 0xEC4A, L"Joystick / gamepad", L"Speed",
      L"How fast every action goes at full deflection.",
      L"100 % pans about 1600 pixels, zooms in two doublings, turns the hue half way round and steps 20 images or "
@@ -684,8 +700,8 @@ const Item kItems[kIdCount] = {
      L"Save as › Colour adjustment", L"save-as-xmp", kIdCount},
 };
 
-// The game controller settings: which kind an item is of, which action (k3dPanX .. k3dFrames, kJoyPanX ..).
-static_assert(k3dFrames - k3dPanX + 1 == kActCount && kJoyFrames - kJoyPanX + 1 == kActCount, "an axis choice for each action");
+// The game controller settings: which kind an item is of, which action (k3dPanX .. k3dMap, kJoyPanX ..).
+static_assert(k3dMap - k3dPanX + 1 == kActCount && kJoyMap - kJoyPanX + 1 == kActCount, "an axis choice for each action");
 InputKind InputOf(Id id) { return id >= kJoyOn ? kInputJoystick : kInput3dMouse; }
 uint32_t ActOf(Id id) { return uint32_t(id - (id >= kJoyOn ? kJoyPanX : k3dPanX)); }
 bool IsAxisChoice(int id) { return id >= 0 && id < kIdCount && kItems[id].page == kInput && kItems[id].kind == Kind::Dropdown; }
@@ -756,8 +772,8 @@ int Get(Id id, const State& st)
     case kResizeOnNext: return s.resizeOnNext;
     case k3dOn: case kJoyOn: return s.input[InputOf(id)].on;
     case k3dPanX: case k3dPanY: case k3dZoom: case k3dHandleX: case k3dHandleY: case k3dHue: case k3dSat: case k3dBrowse:
-    case k3dFrames: case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHandleX: case kJoyHandleY: case kJoyHue:
-    case kJoySat: case kJoyBrowse: case kJoyFrames: {
+    case k3dFrames: case k3dMap: case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHandleX: case kJoyHandleY:
+    case kJoyHue: case kJoySat: case kJoyBrowse: case kJoyFrames: case kJoyMap: {
         const AxisBind& b = s.input[InputOf(id)].act[ActOf(id)];
         return int(b.axis) * 2 + (b.invert ? 1 : 0);
     }
@@ -811,8 +827,8 @@ void Set(Id id, State& st, int v)
     case kResizeOnNext: s.resizeOnNext = v != 0; break;
     case k3dOn: case kJoyOn: s.input[InputOf(id)].on = v != 0; break;
     case k3dPanX: case k3dPanY: case k3dZoom: case k3dHandleX: case k3dHandleY: case k3dHue: case k3dSat: case k3dBrowse:
-    case k3dFrames: case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHandleX: case kJoyHandleY: case kJoyHue:
-    case kJoySat: case kJoyBrowse: case kJoyFrames:
+    case k3dFrames: case k3dMap: case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHandleX: case kJoyHandleY:
+    case kJoyHue: case kJoySat: case kJoyBrowse: case kJoyFrames: case kJoyMap:
         s.input[InputOf(id)].act[ActOf(id)] = {InputAxis(std::clamp(v / 2, 0, int(kInputAxes))), v >= 2 && (v & 1)};
         break;
     case k3dSpeed: case kJoySpeed: s.input[InputOf(id)].speed = uint32_t(std::clamp(v, 10, 400)); break;
@@ -939,8 +955,8 @@ void BuildOptions()
         {L"stick across", L"stick up / down", L"triggers, or a second stick", L"right stick across", L"right stick up / down",
          L"twist, or a second stick", L"throttle", L"", L""},
     };
-    for (int id = k3dPanX; id <= kJoyFrames; ++id) {
-        if (id > k3dFrames && id < kJoyPanX) continue;
+    for (int id = k3dPanX; id <= kJoyMap; ++id) {
+        if (id > k3dMap && id < kJoyPanX) continue;
         const int kind = InputOf(Id(id));
         gOpts[id].push_back({0, L"None"});
         for (uint32_t a = 1; a <= kInputAxes; ++a)
@@ -2239,7 +2255,7 @@ void PaintMeter(const CardBox& c, int kind)
     }
     Label(line, c.subLabel, 12.5f, 400, L.device ? col::text2 : col::text3, kMiddle | kDots);
     static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Handle ↔", L"Handle ↕", L"Hue", L"Saturation",
-                                                   L"Browse", L"Frames"};
+                                                   L"Browse", L"Frames", L"Colour map"};
     const float gap = 14, w = (Wd(c.sub) - gap * float(kInputAxes - 1)) / float(kInputAxes);
     const float dead = float(dev.deadZone) / 100.f;
     for (uint32_t i = 0; i < kInputAxes; ++i) {

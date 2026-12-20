@@ -260,6 +260,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             continue;
         }
         if (a == L"--color-bar") { shot.colorBar = true; continue; }
+        if (a == L"--colormap-shape") { shot.mapShape = float(_wtof(next().c_str())); continue; }
         if (a == L"--curve") { shot.curves[0] = next(); continue; }
         if (a == L"--curve-r") { shot.curves[1] = next(); continue; }
         if (a == L"--curve-g") { shot.curves[2] = next(); continue; }

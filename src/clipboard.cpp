@@ -177,7 +177,7 @@ struct ClipMarks {
 // a time: only with a map, a mark or a stretch on.
 template <typename T, uint32_t Ch>
 void RenderMappedRow(const T* src, uint32_t width, uint8_t* dst, const float lo[4], const float inv[4],
-    float alphaMax, int channelMode, bool alpha, ColorMap map, const ClipMarks& clip, const float mid[3])
+    float alphaMax, int channelMode, bool alpha, ColorMap map, float shape, const ClipMarks& clip, const float mid[3])
 {
     for (uint32_t x = 0; x < width; ++x) {
         const T* p = src + size_t(x) * Ch;
@@ -193,8 +193,8 @@ void RenderMappedRow(const T* src, uint32_t width, uint8_t* dst, const float lo[
         for (int c = 0; c < 3; ++c)
             if (mid[c] != 0.5f) n[c] = float(Mtf(mid[c], n[c]));
         float out[3];
-        if (channelMode == 0 && map == ColorMap::Gray) std::copy(n, n + 3, out);  // RGB keeps its colours
-        else ColorMapRgb(map, channelMode == 0 ? n[0] : n[channelMode - 1], out);
+        if (channelMode == 0 && map == ColorMap::Gray && shape == 0) std::copy(n, n + 3, out);  // RGB keeps its colours
+        else ColorMapRgb(map, channelMode == 0 ? n[0] : n[channelMode - 1], out, shape);
         if (channelMode == 0 && alpha)
             for (int c = 0; c < 3; ++c) out[c] = out[c] * n[3] + (1.0f - n[3]);
         if (clip.hiOn && own >= clip.hi) std::copy(clip.hiColor, clip.hiColor + 3, out);
@@ -206,14 +206,14 @@ void RenderMappedRow(const T* src, uint32_t width, uint8_t* dst, const float lo[
 
 template <typename T>
 void DispatchDisplayRow(const Image& img, const uint8_t* row, uint8_t* dst, const float lo[4], const float inv[4],
-    float alphaMax, int channelMode, bool alpha, ColorMap map, const ClipMarks& clip, const float mid[3])
+    float alphaMax, int channelMode, bool alpha, ColorMap map, float shape, const ClipMarks& clip, const float mid[3])
 {
     const T* src = reinterpret_cast<const T*>(row);
-    if (map != ColorMap::Gray || clip.hiOn || clip.loOn || mid[0] != 0.5f || mid[1] != 0.5f || mid[2] != 0.5f) {
+    if (map != ColorMap::Gray || shape != 0 || clip.hiOn || clip.loOn || mid[0] != 0.5f || mid[1] != 0.5f || mid[2] != 0.5f) {
         switch (img.channels) {
-        case 1: RenderMappedRow<T, 1>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, clip, mid); break;
-        case 2: RenderMappedRow<T, 2>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, clip, mid); break;
-        default: RenderMappedRow<T, 4>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, clip, mid); break;
+        case 1: RenderMappedRow<T, 1>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid); break;
+        case 2: RenderMappedRow<T, 2>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid); break;
+        default: RenderMappedRow<T, 4>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid); break;
         }
         return;
     }
@@ -241,6 +241,7 @@ void RenderDisplay8(const Image& img, const ViewState& v, std::vector<uint8_t>& 
     const bool gray = img.srcChannels <= 2 || v.channelMode != 0;
     const ColorMap shown = v.colorMap < kColorMapCount ? ColorMap(v.colorMap) : ColorMap::Gray;
     const ColorMap map = gray ? shown : ColorMap::Gray;
+    const float shape = gray ? v.MapShapeNow() : 0.0f;  // its variation (Gray's gamma too), of a gray view alone
     ClipMarks clip;
     if (gray) {
         clip.hiOn = v.clipHiOn;
@@ -256,9 +257,9 @@ void RenderDisplay8(const Image& img, const ViewState& v, std::vector<uint8_t>& 
             const uint8_t* row = img.Row(uint32_t(y));
             uint8_t* dst = rgb.data() + y * dstRowBytes;
             switch (img.type) {
-            case PixelType::U8:  DispatchDisplayRow<uint8_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, clip, v.mid); break;
-            case PixelType::U16: DispatchDisplayRow<uint16_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, clip, v.mid); break;
-            case PixelType::F32: DispatchDisplayRow<float>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, clip, v.mid); break;
+            case PixelType::U8:  DispatchDisplayRow<uint8_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid); break;
+            case PixelType::U16: DispatchDisplayRow<uint16_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid); break;
+            case PixelType::F32: DispatchDisplayRow<float>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid); break;
             }
         }
     });

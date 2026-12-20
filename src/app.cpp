@@ -2240,6 +2240,7 @@ void App::SetColorMap(uint32_t m)
     if (HelixShown() != helixWas && StretchMode() == Stretching::Stf) FitStretch();  // the stretch, or full bit depth for the helix
     Log("colour map -> %s", WideToUtf8(ColorMapLabel(ColorMap(m))).c_str());
     std::wstring t = std::wstring(L"Colour map: ") + ColorMapLabel(ColorMap(m));
+    if (view_.MapShapeNow() != 0) t += L", " + MapShapeText(ColorMap(m), view_.MapShapeNow());  // as varied on its bar
     if (m != 0 && image_ && !ColorMapped()) t += L"  (gray images, or one channel: Ctrl+1..4)";
     else if (HelixShown() && StretchMode() == Stretching::Stf) t += L"  (in place of the STF: full bit depth)";
     Toast(t, 1100);
@@ -2251,7 +2252,8 @@ void App::SetColorMap(uint32_t m)
 // edge) to its high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
 // (pixels at or above it are painted its colour), in its lower half the low one (at or below). Held, the mark then
 // follows the mouse one value a pixel, whatever the bar's scale, so a 16-bit mark is set to the unit. A right-click
-// clears a mark (on its arrow) or both. For the session, like the colour map; off clears the marks.
+// clears a mark (on its arrow) or both; the right button dragged sideways varies the map (SetMapShape). For the
+// session, like the colour map; off clears the marks.
 namespace {
 int BarChannel(const ViewState& v) { return v.channelMode == 0 ? 0 : int(v.channelMode) - 1; }
 
@@ -2415,8 +2417,17 @@ bool App::ColorBarPress(int x, int y, bool right)
 {
     const int hit = ColorBarHit(x, y);
     if (hit < 0) return false;
-    if (hit >= 3) {  // an end: the left button holds it (the right does nothing there: the marks stay)
-        if (right || !image_) return true;
+    if (right) {  // sideways, the map's variation; let go where it was pressed, a right-click (ColorBarRelease)
+        barDrag_ = 5;
+        barShapeHit_ = hit;
+        barShapeX_ = x;
+        barShapeFrom_ = view_.MapShapeNow();
+        barShapeMoved_ = false;
+        SetCapture(hwnd_);
+        return true;
+    }
+    if (hit >= 3) {  // an end: the left button holds it
+        if (!image_) return true;
         D2D1_RECT_F bar;
         ColorBarRect(bar);
         const int c = BarChannel(view_);
@@ -2428,11 +2439,6 @@ bool App::ColorBarPress(int x, int y, bool right)
         barDragY_ = BarUp(bar, x, y);
         SetCapture(hwnd_);
         Invalidate();
-        return true;
-    }
-    if (right) {
-        if (hit != 1) SetClipMark(0, false, 0);
-        if (hit != 0) SetClipMark(1, false, 0);
         return true;
     }
     int mark = hit;
@@ -2453,6 +2459,19 @@ bool App::ColorBarPress(int x, int y, bool right)
 void App::ColorBarDrag(int x, int y)
 {
     if (barDrag_ < 0 || !image_) return;
+    if (barDrag_ == 5) {
+        // The right button: to the right, the map further from itself (Gray and Inferno lighter, Viridis's hues
+        // further apart, the helix turning faster), half its way in 200 pixels; Shift: a tenth of that.
+        const float s = DpiScale();
+        if (!barShapeMoved_ && std::abs(x - barShapeX_) < 4 * s) return;  // not yet a drag: a right-click
+        barShapeMoved_ = true;
+        const float rate = (GetKeyState(VK_SHIFT) < 0 ? 0.1f : 1.0f) / (200.0f * s);
+        barShapeFrom_ = std::clamp(barShapeFrom_ + float(x - barShapeX_) * rate, -1.0f, 1.0f);
+        barShapeX_ = x;
+        // A few pixels about the map as it is: that (the value dragged on keeps its place, so it goes on through).
+        SetMapShape(std::fabs(barShapeFrom_) < 0.02f ? 0.0f : barShapeFrom_, true);
+        return;
+    }
     D2D1_RECT_F bar{};
     if (!ColorBarRect(bar)) return;  // (gone under a slider)
     y = -BarUp(bar, x, y);  // up the bar is a smaller y, as at the left edge
@@ -2504,6 +2523,19 @@ void App::ColorBarRelease()
     if (barDrag_ < 0) return;
     const int i = barDrag_;
     barDrag_ = -1;
+    if (i == 5) {
+        if (GetCapture() == hwnd_) ReleaseCapture();
+        if (barShapeMoved_) {
+            const ColorMap m = view_.colorMap < kColorMapCount ? ColorMap(view_.colorMap) : ColorMap::Gray;
+            Log("colour map %s varied: %.3f (%s)", WideToUtf8(ColorMapLabel(m)).c_str(), view_.MapShapeNow(),
+                WideToUtf8(MapShapeText(m, view_.MapShapeNow())).c_str());
+        } else if (barShapeHit_ < 3) {  // a right-click: a mark cleared (on its arrow), or both
+            if (barShapeHit_ != 1) SetClipMark(0, false, 0);
+            if (barShapeHit_ != 0) SetClipMark(1, false, 0);
+        }
+        Invalidate();
+        return;
+    }
     if (i >= 3) {
         const int c = BarChannel(view_);
         if (view_.lo[c] != barEndLo_[c] || view_.hi[c] != barEndHi_[c])
@@ -2538,6 +2570,19 @@ void App::SetClipMark(int i, bool on, double value)
     if (barDrag_ < 0) {  // a drag is logged where it ends
         if (on) Log("clip %s -> %.10g", i ? "high" : "low", value);
         else Log("clip %s cleared", i ? "high" : "low");
+    }
+    Invalidate();
+}
+
+void App::SetMapShape(float shape, bool toast)
+{
+    const uint32_t m = view_.colorMap < kColorMapCount ? view_.colorMap : 0;
+    shape = std::clamp(shape, -1.0f, 1.0f);
+    view_.mapShape[m] = shape;
+    if (toast) {
+        std::wstring t = std::wstring(ColorMapLabel(ColorMap(m))) + L": " + MapShapeText(ColorMap(m), shape);
+        if (shape != 0 && barDrag_ == 5) t += L"  \u00B7  two right clicks: as it is";
+        Toast(t, 1500);
     }
     Invalidate();
 }
@@ -2580,7 +2625,7 @@ void App::DrawColorBar()
             span.bottomTick = y0 < y1 ? in1 : in0;
         }
     }
-    hud_.ColorBar(bar, uint32_t(map), ends, span, marks, int(Opposite(settings_.toolBarEdge)));
+    hud_.ColorBar(bar, uint32_t(map), ends, span, marks, int(Opposite(settings_.toolBarEdge)), view_.MapShapeNow());
 }
 
 // ---------------------------------------------------------------------------------------------- tools
@@ -9192,6 +9237,7 @@ bool App::TakeShot()
         applied = true;
         if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
         if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
+        if (shot_.mapShape != 0) view_.mapShape[view_.colorMap & 3u] = std::clamp(shot_.mapShape, -1.0f, 1.0f);
         view_.channelMode = shot_.channel >= 5 ? 0 : shot_.channel;  // 5 / 6: Bayer sites (Ctrl+5 / Ctrl+6)
         view_.cfa = shot_.channel == 5 ? 1 : shot_.channel == 6 ? 2 : 0;
         // (for this run: a shot writes nothing to Deneb.ini)
@@ -9689,6 +9735,8 @@ constexpr double kSpacePanPx = 1600;      // px a second at full deflection (at 
 constexpr double kSpaceZoomLog2 = 2.0;    // doublings a second at full deflection
 constexpr double kSpaceHandleSec = 0.6;   // a panel's handle from its centre to the edge at full deflection
 constexpr double kSpaceHueDeg = 180;      // J: degrees of hue a second at full deflection
+constexpr double kSpaceMapRate = 0.75;    // the colour map's variation (-1..1) a second at full deflection
+constexpr double kSpaceMapDetentMs = 350; // ... held as it is when it goes through 0
 // Browse and Frames step: the action's value (dead zone gone, squared, times the speed) a step takes, and below which
 // the axis is at rest again; the steps a second just past it and at full deflection (Browse, Frames). On a 3D mouse
 // the axis must be about the strongest too: a push sideways tilts the cap a little, and should not leave the image.
@@ -9752,10 +9800,11 @@ void App::OnControllerInput(const ControllerReport& r)
         // none), at the timer's own pace.
         SetTimer(hwnd_, TIMER_SPACE, 10, nullptr);
         if (LogEnabled())
-            Log("%s: moving (pan %+.2f %+.2f, zoom %+.2f, handle %+.2f %+.2f, hue %+.2f, saturation %+.2f, browse %+.2f, frames %+.2f)%s",
+            Log("%s: moving (pan %+.2f %+.2f, zoom %+.2f, handle %+.2f %+.2f, hue %+.2f, saturation %+.2f, browse %+.2f, frames %+.2f, "
+                "colour map %+.2f)%s",
                 r.kind == kInput3dMouse ? "3D mouse" : "joystick", spaceAction_[kActPanX], spaceAction_[kActPanY], spaceAction_[kActZoom],
                 spaceAction_[kActHandleX], spaceAction_[kActHandleY], spaceAction_[kActHue], spaceAction_[kActSaturation],
-                spaceAction_[kActBrowse], spaceAction_[kActFrames],
+                spaceAction_[kActBrowse], spaceAction_[kActFrames], spaceAction_[kActColorMap],
                 SpacePanel() ? ", the panel's handle" : "");
         return;
     }
@@ -9869,6 +9918,12 @@ void App::EndSpace()
     if (spaceMoving_ && LogEnabled())
         Log("controllers: at rest, zoom %.4f, the window's centre on (%.1f, %.1f)", view_.zoom, (clientW_ * 0.5 - view_.originX) / view_.zoom,
             (clientH_ * 0.5 - view_.originY) / view_.zoom);
+    if (spaceMapMoved_) {
+        spaceMapMoved_ = false;
+        const ColorMap m = view_.colorMap < kColorMapCount ? ColorMap(view_.colorMap) : ColorMap::Gray;
+        Log("colour map %s varied: %.3f (%s)", WideToUtf8(ColorMapLabel(m)).c_str(), view_.MapShapeNow(),
+            WideToUtf8(MapShapeText(m, view_.MapShapeNow())).c_str());
+    }
     spaceMoving_ = false;
     spaceRefused_ = false;
     std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
@@ -10032,6 +10087,7 @@ void App::SpaceStep()
     const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], z = spaceAction_[kActZoom];
     const double hue = spaceAction_[kActHue], sat = spaceAction_[kActSaturation];
     const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color, levels = panel && tool_ == Tool::Levels;
+    if (!panel && spaceAction_[kActColorMap] != 0 && GrayView()) SpaceColorMap(dt);
     // The handle: the pan axes and the handle axes added up (a 3D mouse's push and its tilt, each of which brings a
     // little of the other along, both move it the same way). The levels strip has its own way (SpaceLevels).
     const double hx = x + spaceAction_[kActHandleX], hy = y + spaceAction_[kActHandleY];
@@ -10107,6 +10163,24 @@ void App::SpaceStep()
     spaceSetY_ = view_.originY;
     spaceSetZoom_ = view_.zoom;
     Invalidate();
+}
+
+// The colour map varied (SetMapShape), as the bar dragged with the right button: positive to the right (Gray and
+// Inferno lighter, Viridis's hues further apart, the helix faster), the whole way (-1 to 1) in under three seconds at
+// full deflection. Through 0, the map as it is, it holds a moment, so it can be found again.
+void App::SpaceColorMap(double dt)
+{
+    const double now = NowMs();
+    if (now < spaceMapHold_) return;
+    const float old = view_.MapShapeNow();
+    float s = std::clamp(old + float(spaceAction_[kActColorMap] * kSpaceMapRate * dt), -1.0f, 1.0f);
+    if (s == old) return;
+    if (old * s < 0 || (s == 0 && old != 0)) {
+        s = 0;
+        spaceMapHold_ = now + kSpaceMapDetentMs;
+    }
+    spaceMapMoved_ = true;
+    SetMapShape(s, true);
 }
 
 // H under the cap. The rates at full deflection: a second and a half of EV a second, the black point 0.3 of white,
@@ -12145,6 +12219,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_RBUTTONDBLCLK:  // a quick second right click on a turn button: counter-clockwise (flipped vertically) once more
         if (const int icon = ToolIconAt(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); icon >= kIconCount && !toolDrag_ && !measureDrag_) {
             ToolButton(icon - kIconCount, true);
+            return 0;
+        }
+        if (barDrag_ < 0 && ColorBarHit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)) >= 0) {  // on the colour bar: the map as it is
+            if (view_.MapShapeNow() != 0) Log("colour map variation reset");
+            SetMapShape(0, true);
             return 0;
         }
         if (rButtonMenu_) return Handle(WM_RBUTTONDOWN, wp, lp);  // RButton=Menu: a quick second right click is a click

@@ -560,7 +560,8 @@ void Hud::PanelIcon(wchar_t icon, const D2D1_RECT_F& box)
 
 // The colour map's bar at edge (0 left, 1 right, 2 top, 3 bottom): up it from the low end (its bottom, or its left
 // end along the top or bottom). The file's window runs along its outer side; the marks point at it from the inner one.
-void Hud::ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2], int edge)
+void Hud::ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], const BarSpan& span, const BarMark marks[2], int edge,
+                   float shape)
 {
     const float s = scale_, w = bar.right - bar.left, h = bar.bottom - bar.top;
     if (w <= 0 || h <= 0) return;
@@ -572,14 +573,14 @@ void Hud::ColorBar(const D2D1_RECT_F& bar, uint32_t map, const BarEnd ends[2], c
     if (across) {
         for (float x = bar.left; x < bar.right; x += 1.0f) {
             float rgb[3];
-            ColorMapRgb(m, (x - bar.left + 0.5f) / w, rgb);
+            ColorMapRgb(m, (x - bar.left + 0.5f) / w, rgb, shape);
             SetBrush(D2D1::ColorF(rgb[0], rgb[1], rgb[2], 1.0f));
             dc_->FillRectangle(D2D1::RectF(x, bar.top, std::min(x + 1.0f, bar.right), bar.bottom), brush_.Get());
         }
     } else {
         for (float y = bar.top; y < bar.bottom; y += 1.0f) {
             float rgb[3];
-            ColorMapRgb(m, (bar.bottom - y - 0.5f) / h, rgb);
+            ColorMapRgb(m, (bar.bottom - y - 0.5f) / h, rgb, shape);
             SetBrush(D2D1::ColorF(rgb[0], rgb[1], rgb[2], 1.0f));
             dc_->FillRectangle(D2D1::RectF(bar.left, y, bar.right, std::min(y + 1.0f, bar.bottom)), brush_.Get());
         }

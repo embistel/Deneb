@@ -79,6 +79,10 @@ cbuffer CB : register(b0)
     float4 gClipHiColor;
     float4 gBackColor;     // flag 23: the window's background colour (sRGB)
     float4 gMid;           // midtones balance of R, G, B after the window (auto stretch): 0.5 linear
+    // The colour map's variation (colormap.h MapShape), 1 each as the map is: x the exponent of Gray's value and of
+    // where along Inferno a value falls, y Viridis's hue spread about its middle hue w (OKLCH radians), z the Log
+    // helix's turns a doubling.
+    float4 gMapShape;
 };
 
 Texture2D<float4> gTex    : register(t0);
@@ -393,14 +397,21 @@ static const float3 kColorMaps[512] = {
 #include "colormap_table.inc"
 };
 uint ColorMapOf() { return (gFlags >> 19) & 3; }
-// Map 3, the log helix (colormap.h): the hue once round for every doubling of the value (from 1/65535 of the window),
-// the lightness rising a little, OKLCH L 0.44 .. 0.74, C 0.14 or toward the gray of the same lightness until sRGB
-// has it. Computed, not a table: each of the 65536 steps of a 16-bit window is its own.
-float3 LogHelix(float v)
+// sRGB-encoded -> OKLab (L, a, b).
+float3 SrgbToOklab(float3 c)
 {
-    float oct = log2(1 + saturate(v) * 65535);
-    float L = 0.44 + 0.30 * oct / 16, h = 6.2831853 * oct;
-    float a = 0.14 * cos(h), b = 0.14 * sin(h);
+    float3 lin = SrgbToLinear(c);
+    float3 lms = float3(dot(lin, float3(0.4122214708, 0.5363325363, 0.0514459929)),
+                        dot(lin, float3(0.2119034982, 0.6806995451, 0.1073969566)),
+                        dot(lin, float3(0.0883024619, 0.2817188376, 0.6299787005)));
+    lms = sign(lms) * pow(abs(lms), 1.0 / 3.0);
+    return float3(dot(lms, float3(0.2104542553, 0.7936177850, -0.0040720468)),
+                  dot(lms, float3(1.9779984951, -2.4285922050, 0.4505937099)),
+                  dot(lms, float3(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+// OKLab -> sRGB-encoded, toward the gray of the same lightness until sRGB has it.
+float3 OklabToSrgb(float L, float a, float b)
+{
     float3 lms = float3(L + 0.3963377774 * a + 0.2158037573 * b, L - 0.1055613458 * a - 0.0638541728 * b,
                         L - 0.0894841775 * a - 1.2914855480 * b);
     lms = lms * lms * lms;
@@ -413,16 +424,38 @@ float3 LogHelix(float v)
     float k = min(1, min(room.x, min(room.y, room.z)));
     return LinearToSrgb(saturate(g + k * d));
 }
+// Map 3, the log helix (colormap.h): the hue once round for every doubling of the value (from 1/65535 of the window;
+// gMapShape.z turns), the lightness rising a little, OKLCH L 0.44 .. 0.74, C 0.14 or toward the gray of the same
+// lightness until sRGB has it. Computed, not a table: each of the 65536 steps of a 16-bit window is its own.
+float3 LogHelix(float v)
+{
+    float oct = log2(1 + saturate(v) * 65535);
+    float L = 0.44 + 0.30 * oct / 16, h = 6.2831853 * oct * gMapShape.z;
+    return OklabToSrgb(L, 0.14 * cos(h), 0.14 * sin(h));
+}
+// A gray value of a gray view (0..1, after the window) on map, varied by gMapShape (map 0: gray, with its gamma).
 float3 ColorMap(uint map, float v)
 {
     float3 c;
+    v = saturate(v);
     [branch] if (map == 3) {
         c = LogHelix(v);
+    } else if (map == 0) {
+        float g = pow(v, gMapShape.x);
+        c = float3(g, g, g);
     } else {
-        float x = saturate(v) * 255.0;
+        if (gMapShape.x != 1) v = pow(v, gMapShape.x);  // Inferno: its colours moved along
+        float x = v * 255.0;
         uint i = min((uint)x, 254u);
         uint base = (map - 1) * 256;
         c = lerp(kColorMaps[base + i], kColorMaps[base + i + 1], x - i);
+        [branch] if (gMapShape.y != 1) {  // Viridis: each colour's hue spread from the middle one
+            float3 lab = SrgbToOklab(c);
+            float h = atan2(lab.z, lab.y);
+            if (h < 0) h += 6.2831853;
+            float ch = length(lab.yz), to = gMapShape.w + (h - gMapShape.w) * gMapShape.y;
+            c = OklabToSrgb(lab.x, ch * cos(to), ch * sin(to));
+        }
     }
     return c;
 }
@@ -541,7 +574,8 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
     if (gChannelMode == 0) {
         col = n.rgb;
         if (gSrcChannels == 2 || gSrcChannels == 4) alpha = n.a;
-        if (map != 0 && gSrcChannels <= 2) col = ToOut(ColorMap(map, n.r));  // the windowed signal, not tone-mapped
+        // the windowed signal, not tone-mapped (Gray too once its gamma is varied)
+        if ((map != 0 || gMapShape.x != 1) && gSrcChannels <= 2) col = ToOut(ColorMap(map, n.r));
         else {
             if (gTransfer != 0) col = ManagedColor((t.rgb - gLo.rgb) * gInvRange.rgb);
             else col = ToOut(col);
@@ -550,7 +584,7 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
     } else {
         uint c = gChannelMode - 1;
         float v = c == 0 ? n.r : c == 1 ? n.g : c == 2 ? n.b : n.a;
-        col = ToOut(map != 0 ? ColorMap(map, v) : float3(v, v, v));
+        col = ToOut(map != 0 || gMapShape.x != 1 ? ColorMap(map, v) : float3(v, v, v));
     }
     if ((gFlags & 8) && alpha < 1) {
         uint2 q = (uint2)(pos.xy / 8);
