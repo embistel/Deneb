@@ -3,6 +3,7 @@
 // little below the sky background (median - 2.8 x MADN, a robust noise measure) and ends at the top of the range,
 // and a midtones balance brings the background up to a quarter of full brightness. The data are not changed: the
 // window and the midtones balance are display settings (ViewState::lo, hi, mid).
+#include "adjust.h"
 #include "image.h"
 
 #include <cmath>
@@ -55,5 +56,16 @@ struct Stretch {
     float lo[3] = {}, hi[3] = {}, mid[3] = {0.5f, 0.5f, 0.5f};
 };
 Stretch AutoStretch(const Image& img, const StretchStats& s, bool linked);
+
+// Linear colour data (a FITS file's RGB, a debayered frame): a colour picture is not stretched (the stretch is a gray
+// view's), so its auto colour (T), and how it opens, is the STF of each colour (unlinked) as its R, G and B curves
+// (adjust.h: input and output 0..1 of the image's white, AdjustMax). Each starts at its colour's window's low end (the
+// sky background, each colour's own, comes out grey) and follows the midtones transfer function through points
+// spaced by doubling from an eighth of its balance, which the steep start needs; at most 12, at least 0.0002 apart (as
+// the XMP keeps them, four places). The tone levels (H), after the curves, then work on values spread out.
+bool LinearColorImage(const Image& img);
+// img: what s was measured from (the whole picture, or a region cut from it); white: the whole picture's AdjustMax,
+// the curves' 1. False when there is nothing to stretch (not three colours, no spread): out is left empty.
+bool StfCurves(const Image& img, const StretchStats& s, double white, Curve out[3]);
 
 } // namespace deneb

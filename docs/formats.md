@@ -226,8 +226,9 @@ FITS, the astronomers' format, opens with its physical values (BZERO + BSCALE x 
 16-bit file (BZERO 32768), and any other whose values are whole numbers from 0 to 65535, stays 16-bit; the rest is
 float, where a pixel set to BLANK is undefined (NaN): drawn black, read `nan` under the cursor, left out of the
 statistics and the histogram. FITS files open with the auto stretch on, the STF (`A`, see [keys](keys.md)), which
-brings the faint sky of a linear frame up to where it can be seen; `Shift+A` locks it, so the frames of a series are seen through one
-stretch and a cloudy or hazy one stands out (`F7` moves it aside).
+brings the faint sky of a linear gray frame up to where it can be seen (a colour picture is not stretched: it opens
+with its auto colour, see below); `Shift+A` locks it, so the frames of a series are seen through one stretch and a cloudy or hazy one stands
+out (`F7` moves it aside).
 Every 2-D image of the file is a page: the image extensions of a multi-extension file (`SCI`, `ERR`, `DQ`, ...) and
 each plane of a cube; three planes (NAXIS3 = 3) are one RGB picture. The info panel (`I`) gives BITPIX, the scaling,
 the HDU with its EXTNAME and the row order, a `Bayer` line (the pattern, where it came from, debayered or not), and
@@ -238,8 +239,16 @@ solution (WCS: projection, arcseconds per pixel, reference point), when it was t
 DD/MM/YY form too), site, stack (NCOMBINE), focuser, observer and software. The header of the page's HDU comes first,
 then the primary one; a `.fits.gz` is read from the start of what it holds. Rows are drawn as the FITS convention has them, the first row at the
 bottom (as DS9 and Siril show them), unless the header says `ROWORDER = 'TOP-DOWN'`, as NINA, SharpCap and other
-capture programs write. A colour camera's raw frame (BAYERPAT) is debayered (bilinear) and shown in colour, each
-channel stretched on its own so the sky comes out grey rather than as green as the sensor saw it. The pattern is
+capture programs write. A colour camera's raw frame (BAYERPAT) is debayered (bilinear) and shown in colour. The
+colour picture, as a three-plane one, is not stretched: it opens with its auto colour (`T`), an adjustment of R, G
+and B curves that takes each colour through its own STF (window and midtones curve from that colour's statistics), so
+the sky comes out grey rather than as green as the sensor saw it and the faint detail is lifted. The status bar shows
+`Adj Curve (R G B)`; `Ctrl+Z` takes it off (the picture as stored, linear), the tone levels (`H`) and the curves (`C`)
+go on from it, and nothing is written to the file or its XMP unless you save or edit further. Adjust > Auto colour on
+open (or Settings > Colour, `fits-auto-color` in `Deneb.ini`) turns it off; `T` then gives the same by hand, also of a
+selected region by that region's own statistics. To see a series through one adjustment, as `Shift+A` does for gray
+frames, press `T` on one frame (its auto colour becomes the quick colour) and `E` (Quick colour apply) on the next. One channel alone (Ctrl+1..3) and the sites (Ctrl+5,
+Ctrl+6) are stretched, each colour by its own statistics. The pattern is
 placed at the top left of the rows in top-down order and moved by XBAYROFF / YBAYROFF (the rule under which all of
 Han Kleijn's reference frames come out right). A
 file whose greens are on the other diagonal than its BAYERPAT says (written bottom-up without ROWORDER) is read a
@@ -261,7 +270,8 @@ file byte for byte as it was, and `EXTEND = F` becomes `T`. The rating and an ad
 `name.fits.xmp` sidecar, as do the tags of a `.fits.gz`, of a read-only file and of one whose REGION table is
 someone else's (other shapes than points, or not the last HDU), which is left as it is. Tags a sidecar held before go
 into the file at the next change. Its Explorer thumbnails (`.fit`, `.fits`, `.fts`, `.fz`, `.fits.gz`)
-are drawn in the auto stretch too, as the file opens; a Bayer frame's is binned 2x2 into colour rather than debayered.
+are drawn as the file opens: a gray frame in the auto stretch; a colour picture with its auto colour, each colour's
+STF; a Bayer frame binned 2x2 into colour rather than debayered.
 
 DICOM, the files of medical imaging, opens with the values the modality measured: the stored values (Bits Stored of
 them, signed when Pixel Representation says so) through Rescale Slope / Intercept, so a CT's are Hounsfield units.

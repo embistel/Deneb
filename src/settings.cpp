@@ -18,7 +18,7 @@ const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeF
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"slider-hover", L"point-tags", L"auto-stretch", L"save-quality", L"save-as-xmp", L"vram-budget",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint", L"3d-mouse-dominant",
@@ -716,6 +716,7 @@ void Settings::Load()
         else if (Is(key, L"slider-hover")) ParseBool(value, sliderHover);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"auto-stretch")) { if (Is(value, L"stf")) stretchStf = true; else if (Is(value, L"min-max")) stretchStf = false; }
+        else if (Is(key, L"fits-auto-color")) ParseBool(value, fitsAutoColor);
         else if (Is(key, L"auto-levels")) oldAutoLevels = value;  // auto-stretch until 1.7.2: stretch | min-max
         else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
         else if (Is(key, L"save-as-xmp")) ParseBool(value, saveAsXmp);
@@ -801,6 +802,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"slider-hover")) sliderHover = from.sliderHover;
     else if (Is(key, L"point-tags")) pointTags = from.pointTags;
     else if (Is(key, L"auto-stretch")) stretchStf = from.stretchStf;
+    else if (Is(key, L"fits-auto-color")) fitsAutoColor = from.fitsAutoColor;
     else if (Is(key, L"save-quality")) saveQuality = from.saveQuality;
     else if (Is(key, L"save-as-xmp")) saveAsXmp = from.saveAsXmp;
     else if (Is(key, L"remember-position")) rememberPosition = from.rememberPosition;
@@ -856,6 +858,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"slider-hover")) v = sliderHover ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
         else if (Is(k, L"auto-stretch")) v = stretchStf ? L"stf" : L"min-max";
+        else if (Is(k, L"fits-auto-color")) v = fitsAutoColor ? L"on" : L"off";
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
         else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";

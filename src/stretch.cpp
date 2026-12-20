@@ -242,4 +242,36 @@ Stretch AutoStretch(const Image& img, const StretchStats& s, bool linked)
     return out;
 }
 
+bool LinearColorImage(const Image& img)
+{
+    return AstroImage(img) && !img.IsRawBayer() && StretchChannels(img) == 3;
+}
+
+bool StfCurves(const Image& img, const StretchStats& s, double white, Curve out[3])
+{
+    for (int c = 0; c < 3; ++c) out[c].points.clear();
+    if (!s.valid || s.channels != 3) return false;
+    const Stretch st = AutoStretch(img, s, false);
+    if (!st.stretched || !(white > 0)) return false;
+    constexpr double kGap = 0.0002;
+    for (int c = 0; c < 3; ++c) {
+        const double lo = st.lo[c] / white, hi = st.hi[c] / white, m = st.mid[c];
+        const double at[] = {0, m / 8, m / 4, m / 2, m, 2 * m, 4 * m, 8 * m, 16 * m, 32 * m, 64 * m, 1};
+        std::vector<CurvePoint>& pts = out[c].points;
+        for (double x : at) {
+            x = std::min(x, 1.0);
+            const double u = lo + (hi - lo) * x;
+            if (u < 0 || u > 1) continue;  // (float data below 0: left of the first point, its height)
+            const CurvePoint p{float(u), float(Mtf(m, x))};
+            if (pts.empty() || u >= double(pts.back().x) + kGap) pts.push_back(p);
+            else if (x >= 1) pts.back() = p;  // the window's top, in place of a point just below it
+        }
+        if (pts.size() < 2) {
+            for (int k = 0; k < 3; ++k) out[k].points.clear();
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace deneb

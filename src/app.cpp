@@ -133,6 +133,10 @@ constexpr UINT IDM_COPY_FILE = 0x1B30;        // File > Copy file (to the clipbo
 constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
 constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
 constexpr UINT IDM_AUTO_STRETCH = 0x1B60;     // View > Colour map > Auto stretch (A; it was [Instance] Levels)
+constexpr UINT IDM_FITS_AUTO_COLOR = 0x1B70;  // Adjust > Auto colour on open (colour FITS; fits-auto-color)
+// A or Shift+A on a colour picture, which the stretch leaves (App::ShownStretch).
+const wchar_t* const kStretchGrayOnly =
+    L"Auto stretch: gray images, one channel alone (Ctrl+1..4), Bayer sites (Ctrl+5, 6). A colour image's tone: levels (H), curves (C)";
 // Config > Layout > Icon bar, File slider, Frame slider: + 16 * Edge (Left .. Bottom); then Sliders at the pointer.
 constexpr UINT IDM_LAYOUT_EDGE[3] = {0x1D00, 0x1D40, 0x1D80};
 constexpr UINT IDM_SLIDER_HOVER = 0x1DC0;
@@ -504,6 +508,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.rawDevelop.empty()) settings_.rawDevelop = shot_.rawDevelop != L"off" && shot_.rawDevelop != L"0";
     if (!shot_.lens.empty()) settings_.lensCorrection = shot_.lens != L"off" && shot_.lens != L"0";
     if (!shot_.cameraColor.empty()) settings_.cameraColor = shot_.cameraColor != L"off" && shot_.cameraColor != L"0";
+    if (!shot_.fitsAutoColor.empty()) settings_.fitsAutoColor = shot_.fitsAutoColor != L"off" && shot_.fitsAutoColor != L"0";
     loader_.SetRawDevelop(settings_.rawDevelop);
     loader_.SetGpuDecode(settings_.gpuDecode);  // CUDA is not up yet: every decode so far is on the CPU anyway
     loader_.SetIgpu(settings_.igpu);
@@ -1340,6 +1345,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         if (fitted) AutoFit(false);
         ClampView();
         FitStretch();
+        if (!preview) AutoColorOnOpen(savedOverThis);
     } else {
         image_.reset();
         gpu_.reset();
@@ -1921,17 +1927,39 @@ void App::WheelZoom(int delta, bool fineRate, POINT p)
             fine ? (fineCtrl_ ? "fine/fine-rate" : "fine") : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
 }
 
+void App::MeasureShownStretch()
+{
+    if (!image_ || stretchOf_.lock() == image_) return;
+    // Measured when it was read ahead (Loader::MeasureStretchAhead), or now; then kept with it for the next time it
+    // is shown.
+    const bool cached = shown_ && !shownIsPreview_ && shown_->image == image_;
+    const std::shared_ptr<const StretchStats> ahead = cached ? loader_.Stretch(shown_) : nullptr;
+    if (ahead) {
+        stretchStats_ = *ahead;
+    } else {
+        stretchStats_ = MeasureStretch(*image_);
+        if (cached) loader_.KeepStretch(shown_, image_, stretchStats_);
+    }
+    stretchOf_ = image_;
+    if (LogEnabled())
+        Log("stretch: median %.6g, MADN %.6g of %.6g..%.6g, %s %.1f ms%s", stretchStats_.median[0], stretchStats_.madn[0],
+            stretchStats_.base0, stretchStats_.base1, ahead ? "measured ahead in" : "measured now in", stretchStats_.ms,
+            stretchStats_.gpu ? " on the GPU" : " on the CPU");
+}
+
 void App::FitStretch()
 {
-    // The images read ahead are measured for it.
+    // The images read ahead are measured for it (and a colour FITS picture for its auto colour).
     loader_.SetAutoStretch(astroStretchOn_ && settings_.stretchStf, stretchOn_ && settings_.stretchStf);
+    loader_.SetFitsAutoColor(settings_.fitsAutoColor);
     if (!image_) return;
     Image& img = *image_;
     const float nominal = float(img.NominalMax());
     ComputeStats(img);
     lockApplied_ = false;
     stretchFlat_ = false;
-    if (lock_.on && img.type == lock_.type && img.NominalMax() == lock_.nominal && img.isGray == lock_.gray) {
+    // (A lock is a stretch: a gray view's alone, as ShownStretch has it.)
+    if (lock_.on && StretchView() && img.type == lock_.type && img.NominalMax() == lock_.nominal && img.isGray == lock_.gray) {
         std::copy(lock_.lo, lock_.lo + 4, view_.lo);
         std::copy(lock_.hi, lock_.hi + 4, view_.hi);
         std::copy(lock_.mid, lock_.mid + 3, view_.mid);
@@ -1945,27 +1973,12 @@ void App::FitStretch()
     for (float& m : view_.mid) m = 0.5f;
     if (mode == Stretching::Stf) {
         // The STF: the window from just below the sky background to the top, and the midtones balance that
-        // brings the background to a quarter of full brightness (stretch.h). Linked: R, G and B alike.
-        if (stretchOf_.lock() != image_) {
-            // Measured when it was read ahead (Loader::MeasureStretchAhead), or now; then kept with it for the next
-            // time it is shown.
-            const bool cached = shown_ && !shownIsPreview_ && shown_->image == image_;
-            const std::shared_ptr<const StretchStats> ahead = cached ? loader_.Stretch(shown_) : nullptr;
-            if (ahead) {
-                stretchStats_ = *ahead;
-            } else {
-                stretchStats_ = MeasureStretch(img);
-                if (cached) loader_.KeepStretch(shown_, image_, stretchStats_);
-            }
-            stretchOf_ = image_;
-            if (LogEnabled())
-                Log("stretch: median %.6g, MADN %.6g of %.6g..%.6g, %s %.1f ms%s", stretchStats_.median[0], stretchStats_.madn[0],
-                    stretchStats_.base0, stretchStats_.base1, ahead ? "measured ahead in" : "measured now in", stretchStats_.ms,
-                    stretchStats_.gpu ? " on the GPU" : " on the CPU");
-        }
-        // Linked (one stretch for R, G and B), but unlinked for a debayered frame: its sky is green-cast as the
-        // sensor saw it, and each channel fitted on its own makes it grey.
-        const Stretch st = AutoStretch(img, stretchStats_, !img.debayered);
+        // brings the background to a quarter of full brightness (stretch.h).
+        MeasureShownStretch();
+        // A gray view's alone and a Bayer frame's sites (ShownStretch): a gray image's one channel, or one channel of a
+        // colour image shown by itself, fitted to that channel's own statistics (unlinked; a frame's sites each by their
+        // colour's, so its sky comes out grey and not as green as the sensor saw it).
+        const Stretch st = AutoStretch(img, stretchStats_, false);
         view_.colorManage = false;
         for (int c = 0; c < 3; ++c) {
             view_.lo[c] = st.lo[c];
@@ -2009,6 +2022,17 @@ void App::FitStretch()
     // Inverted (MONOCHROME1): the window turned round, its low end white (the views take lo above hi).
     if (img.inverted) std::swap(lo, hi);
     for (int c = 0; c < 3; ++c) { view_.lo[c] = lo; view_.hi[c] = hi; }
+    // Min..max of one channel of a colour image shown by itself (or a Bayer frame's sites): that channel's own, as the
+    // STF fits it.
+    if (mode == Stretching::MinMax && !img.isGray && img.srcChannels >= 3) {
+        for (int c = 0; c < 3; ++c) {
+            float l = img.minV[c], h = img.maxV[c];
+            if (h <= l) h = l + (img.type == PixelType::F32 ? 1e-6f : 1.0f);
+            if (img.inverted) std::swap(l, h);
+            view_.lo[c] = l;
+            view_.hi[c] = h;
+        }
+    }
     view_.lo[3] = 0;
     view_.hi[3] = nominal;
     // The clipping marks are values of the depth they were put on: an image of another depth goes without them.
@@ -2024,6 +2048,8 @@ std::wstring App::StretchText() const
                FormatSample(*image_, std::max(view_.lo[0], view_.hi[0])) + (image_->inverted ? L"), inverted" : L")");
     }
     if (shown == Stretching::Full && image_ && image_->UsesFileWindow()) t = L"the file's window (" + Utf8ToWide(image_->windowText) + L")";
+    else if (shown == Stretching::Full && image_ && !StretchView())
+        t = L"full bit depth (a colour image: the stretch is for gray images, one channel alone and Bayer sites)";
     else if (shown == Stretching::Full)
         t = StretchMode() == Stretching::Stf ? L"full bit depth (the log helix, in place of the STF)" : L"full bit depth";
     else if (shown == Stretching::MinMax) t = L"auto, min..max";
@@ -2180,6 +2206,11 @@ bool App::GrayView() const
     return image_ && (image_->srcChannels <= 2 || view_.channelMode != 0);
 }
 
+bool App::StretchView() const
+{
+    return GrayView() || (image_ && view_.cfa != 0 && image_->BayerSites());
+}
+
 bool App::ColorMapped() const
 {
     return view_.colorMap != 0 && GrayView();
@@ -2193,6 +2224,10 @@ bool App::HelixShown() const
 App::Stretching App::ShownStretch() const
 {
     const Stretching mode = StretchMode();
+    // The stretch is the colour map's: a gray view's alone (a gray image, or one channel shown by itself), and a Bayer
+    // frame's sites (StretchView). A colour picture is shown at its full bit depth; its tone is the tone levels' (H)
+    // and the curves' (C).
+    if (!StretchView()) return Stretching::Full;
     // A camera RAW's mosaic is not stretched: LibRaw's brightness curve is already in what it shows.
     return mode == Stretching::Stf && (HelixShown() || (image_ && image_->IsRawBayer())) ? Stretching::Full : mode;
 }
@@ -6902,9 +6937,18 @@ void App::AutoColor()
     }
     const double t0 = NowMs();
     Curve curves[kCurveCount];
-    AutoCurves(*image_, r, curves);
+    const bool linear = LinearColorImage(*image_);
+    if (!linear) {
+        AutoCurves(*image_, r, curves);
+    } else if (!StfAutoCurves(r, curves)) {
+        set = before;
+        if (set.Empty() && !fa.history.CanUndo() && !fa.history.CanRedo()) adjusts_.erase(key);
+        Toast(L"Auto colour: no spread of values to work from", 1200);
+        return;
+    }
     Curve* dst = target >= 0 ? set.rois[size_t(target)].curves : set.curves;
-    const std::wstring what = std::wstring(image_->srcChannels >= 3 ? L"Auto colour" : L"Auto contrast") + (target >= 0 ? L" \u00B7 ROI" : L"");
+    const std::wstring what = std::wstring(linear ? L"Auto colour (STF of each colour)" : image_->srcChannels >= 3 ? L"Auto colour" : L"Auto contrast") +
+                              (target >= 0 ? L" \u00B7 ROI" : L"");
     const bool same = std::equal(curves, curves + kCurveCount, dst);
     if (LogEnabled()) {
         std::string pts;
@@ -6913,12 +6957,16 @@ void App::AutoColor()
             for (const CurvePoint& p : c.points) pts += Format("%s%.4f,%.4f", &p == c.points.data() ? "" : " ", p.x, p.y);
             pts += "]";
         }
-        Log("auto colour of the %s: %.1f ms%s:%s", target >= 0 ? "region" : "image", NowMs() - t0, same ? ", no change" : "", pts.c_str());
+        Log("auto colour of the %s%s: %.1f ms%s:%s", target >= 0 ? "region" : "image", linear ? " (linear: each colour's STF)" : "",
+            NowMs() - t0, same ? ", no change" : "", pts.c_str());
     }
     if (same) {  // as it is already (a region made for it goes again)
         set = before;
         if (set.Empty() && !fa.history.CanUndo() && !fa.history.CanRedo()) adjusts_.erase(key);
-        Toast(what + L": no change", 1200);
+        // T's result is the quick colour (E) all the same: a colour FITS frame opened with it (AutoColorOnOpen) gives
+        // it to the next frames so, to see a series through one adjustment.
+        if (!set.Empty()) NoteColourEdit(AdjustSet{}, set);
+        Toast(what + (linear ? L": no change  \u00B7  E gives it to other frames" : L": no change"), linear ? 1800 : 1200);
         return;
     }
     std::copy(curves, curves + kCurveCount, dst);
@@ -6926,6 +6974,45 @@ void App::AutoColor()
     cropWasLast_ = false;
     NoteColourEdit(before, set);
     Toast(what, 1200);
+    Invalidate();
+}
+
+bool App::StfAutoCurves(const int* rect, Curve curves[kCurveCount])
+{
+    for (uint32_t c = 0; c < kCurveCount; ++c) curves[c].points.clear();
+    if (!image_) return false;
+    const double white = AdjustMax(*image_);  // the curves' 1, also for a region's
+    if (!rect) {
+        MeasureShownStretch();
+        return StfCurves(*image_, stretchStats_, white, curves + 1);
+    }
+    const ImagePtr part = CropImage(*image_, uint32_t(rect[0]), uint32_t(rect[1]), uint32_t(rect[2] - rect[0]), uint32_t(rect[3] - rect[1]));
+    return part && StfCurves(*part, MeasureStretch(*part), white, curves + 1);
+}
+
+void App::AutoColorOnOpen(bool savedOver)
+{
+    if (!settings_.fitsAutoColor || !image_ || ShownPath().empty() || !LinearColorImage(*image_)) return;
+    const std::wstring key = AdjustKey(ShownPath());
+    if (!autoColored_.emplace(key, true).second || savedOver || adjusts_.count(key)) return;
+    const double t0 = NowMs();
+    Curve curves[kCurveCount];
+    if (!StfAutoCurves(nullptr, curves)) return;
+    FileAdjust& fa = adjusts_[key];
+    const AdjustSet before = fa.set;
+    std::copy(curves, curves + kCurveCount, fa.set.curves);
+    fa.history.Record(before, fa.set);
+    Log("  auto colour on open (each colour's STF as its curve): %.1f ms", NowMs() - t0);
+}
+
+void App::SetFitsAutoColor(bool on)
+{
+    settings_.fitsAutoColor = on;
+    Remember(L"fits-auto-color");
+    loader_.SetFitsAutoColor(on);
+    if (on && !Preview()) AutoColorOnOpen(false);  // the colour FITS on screen too, unless it has an adjustment
+    Toast(on ? L"Auto colour on open: a colour FITS opens with T's colour (Ctrl+Z takes it off)"
+             : L"Auto colour on open: off, a colour FITS opens as stored (linear)", 1800);
     Invalidate();
 }
 
@@ -8667,7 +8754,7 @@ std::wstring App::StatusRight() const
         swprintf(buf, 64, L"[%.4g..%.4g] ", std::min(view_.lo[0], view_.hi[0]), std::max(view_.lo[0], view_.hi[0]));
         s += buf;
     }
-    if (lock_.on && !lockApplied_ && image_) s += lock_.byHand ? L"[manual: another kind of image] " : L"[lock: another kind of image] ";
+    if (lock_.on && !lockApplied_ && image_ && StretchView()) s += lock_.byHand ? L"[manual: another kind of image] " : L"[lock: another kind of image] ";
     wchar_t z[32];
     swprintf(z, 32, view_.zoom >= 1 ? L"%.0f%%" : L"%.1f%%", view_.zoom * 100);
     s += z;
@@ -10179,10 +10266,12 @@ void App::DoCommand(uint32_t id)
             Toast(L"CFA: only a Bayer frame (a camera RAW Deneb demosaics, a FITS frame with a Bayer pattern)", 1800);
             break;
         }
-        const bool helixWas = HelixShown();
+        const bool stretchWas = StretchView(), helixWas = HelixShown();
         view_.channelMode = sites ? 0 : id - IDC_CH_COMPOSITE;
         view_.cfa = id == IDC_CH_CFA ? 1 : id == IDC_CH_SITES ? 2 : 0;
-        if (HelixShown() != helixWas && StretchMode() == Stretching::Stf) FitStretch();  // one channel alone under the log helix
+        // The stretch (and a lock) is a gray view's: fitted again as one channel of a colour image comes alone or its
+        // colours come back, and as the log helix (full bit depth in place of the STF) comes or goes.
+        if (StretchView() != stretchWas || HelixShown() != helixWas) FitStretch();
         if (view_.cfa && view_.zoom < 0.999) Toast(L"CFA: the sites show from 100% up", 1500);
         Invalidate();
         break;
@@ -10464,6 +10553,10 @@ void App::SetLensCorrection(bool on)
 // locked.
 void App::ToggleAutoStretch()
 {
+    if (image_ && !StretchView()) {  // (ShownStretch: a colour picture is not stretched)
+        Toast(kStretchGrayOnly, 2200);
+        return;
+    }
     const bool byHand = lock_.on && lock_.byHand, locked = lock_.on && !lock_.byHand;
     lock_.on = lock_.byHand = false;
     bool& on = StretchOn();
@@ -10491,6 +10584,10 @@ void App::SetStretchLock(bool on)
 {
     if (on) {
         if (!image_) return;
+        if (!StretchView()) {
+            Toast(kStretchGrayOnly, 2200);
+            return;
+        }
         CaptureStretchLock();
         Toast(L"Stretch locked: the next images are shown through this one (Shift+A unlocks)", 1800);
     } else {
@@ -10848,6 +10945,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
         cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i], *kToolWas[i] ? L"Adjust" : L"", kToolWas[i]});
     // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
+    cmds.push_back({IDM_FITS_AUTO_COLOR, L"Adjust", L"Auto colour on &open (colour FITS)", L""});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
     cmds.push_back({IDM_QUICK_COLOR, L"Adjust", L"&Quick colour apply", L"E"});
     cmds.push_back({IDM_CLEAR_XMP_COLOR, L"Adjust", L"Clear colour &edit in the XMP", L""});
@@ -11069,6 +11167,7 @@ void App::BuildWindowMenu()
     for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_AUTO_COLOR);
+    item(adjustMenu_, IDM_FITS_AUTO_COLOR);
     item(adjustMenu_, IDM_CLEAR_ADJUST);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_QUICK_COLOR);
@@ -11187,6 +11286,13 @@ void App::SyncWindowMenu()
     CheckMenuItem(colorMapMenu_, IDM_AUTO_STRETCH, MF_BYCOMMAND | (StretchMode() != Stretching::Full ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(colorMapMenu_, IDM_STRETCH_STF, IDM_STRETCH_MINMAX, settings_.stretchStf ? IDM_STRETCH_STF : IDM_STRETCH_MINMAX, MF_BYCOMMAND);
     CheckMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(adjustMenu_, IDM_FITS_AUTO_COLOR, MF_BYCOMMAND | (settings_.fitsAutoColor ? MF_CHECKED : MF_UNCHECKED));
+    {
+        // A colour picture is not stretched (ShownStretch): A dimmed, Shift+A too but to unlock.
+        const bool colour = image_ && !StretchView();
+        EnableMenuItem(colorMapMenu_, IDM_AUTO_STRETCH, MF_BYCOMMAND | (colour ? MF_GRAYED : MF_ENABLED));
+        EnableMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (colour && !lock_.on ? MF_GRAYED : MF_ENABLED));
+    }
     CheckMenuItem(viewMenu_, IDM_LENS, MF_BYCOMMAND | (settings_.lensCorrection ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(bayerMenu_, IDM_BAYER, IDM_BAYER + 16 * (kBayerItems - 1), IDM_BAYER + 16 * uint32_t(bayerPattern_), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kMeasureCount; ++i)
@@ -11300,6 +11406,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
     else if (id == IDM_AUTO_STRETCH) ToggleAutoStretch();
     else if (id == IDM_LOCK_STRETCH) SetStretchLock(!lock_.on);
+    else if (id == IDM_FITS_AUTO_COLOR) SetFitsAutoColor(!settings_.fitsAutoColor);
     else if (id == IDM_STRETCH_STF || id == IDM_STRETCH_MINMAX) SetStretchKind(id == IDM_STRETCH_STF);
     else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(int(id - IDM_BAYER) / 16);
     else if (id == IDM_LENS) SetLensCorrection(!settings_.lensCorrection);

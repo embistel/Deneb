@@ -52,6 +52,7 @@ struct ShotOptions {
     std::wstring rawDevelop;   // --raw-develop on|off: Config > Develop RAW for this run
     std::wstring lens;         // --lens on|off: View > Lens correction for this run
     std::wstring cameraColor;  // --camera-color on|off: Config > Camera colour for RAW for this run
+    std::wstring fitsAutoColor;  // --fits-auto-color on|off: Adjust > Auto colour on open (colour FITS) for this run
     uint32_t vramBudgetMB = 0; // --vram-budget MB: Deneb.ini vram-budget for this run (0: the setting)
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
@@ -189,6 +190,8 @@ private:
     enum class Stretching { Full, MinMax, Stf };
     // The window and midtones fitted to the image shown, as the stretch in effect has them (or the lock's).
     void FitStretch();
+    // stretchStats_ of the image shown: measured ahead by the loader, or now (once for each image).
+    void MeasureShownStretch();
     // The stretch in effect, as the A key's toast says it.
     std::wstring StretchText() const;
     // A, the auto stretch of the image shown, on or off: astronomy files have their own, on as they open, the rest
@@ -200,8 +203,10 @@ private:
         const bool on = image_ && AstroImage(*image_) ? astroStretchOn_ : stretchOn_;
         return !on ? Stretching::Full : settings_.stretchStf ? Stretching::Stf : Stretching::MinMax;
     }
-    // The stretch in effect: under the log helix (a gray view), which is a stretch of its own, and of a camera RAW's
-    // mosaic, the STF gives way to full bit depth.
+    // The stretch in effect: a gray view's alone (a gray image, or one channel shown by itself), as the colour map is,
+    // and a Bayer frame's sites (StretchView); a colour picture is shown at its full bit depth, its tone the tone
+    // levels' (H) and the curves' (C), and A does nothing there. Under the log helix, which is a stretch of its own,
+    // and of a camera RAW's mosaic, the STF gives way to full bit depth.
     Stretching ShownStretch() const;
     bool ScreenToImage(int sx, int sy, int& ix, int& iy) const;
     // The image as shown (view_.orientation applied): its size, and points of the window <-> points of the image
@@ -295,6 +300,9 @@ private:
     void UndoCrop();
     void SetColorMap(uint32_t m);
     bool GrayView() const;     // a gray image, or one channel shown alone: what a colour map and the bar are for
+    // What the stretch (A, Shift+A, the colour bar's ends) is for: a gray view, or a Bayer frame shown as its sites
+    // (Ctrl+5, Ctrl+6: one value a site). Not a colour picture (ShownStretch).
+    bool StretchView() const;
     bool ColorMapped() const;  // a colour map on, over what is on screen
     bool HelixShown() const;   // the log helix on, over what is on screen
     // View > Colour map > Display colour map: the bar, and its marks (the clipping warning; 0 low, 1 high).
@@ -512,8 +520,18 @@ private:
     void RedoAdjust();
     void ClearAdjust();
     // Auto colour (T): AutoCurves() of the selection's region (TargetRegion) or of the image, from their own pixels,
-    // in place of their curves; one undo step. Nothing to change: a toast says so and nothing is recorded.
+    // in place of their curves; one undo step. Nothing to change: a toast says so and nothing is recorded. Linear
+    // colour (a colour FITS picture: LinearColorImage), whose tone the stretch leaves: each colour's STF as its curve
+    // (StfAutoCurves).
     void AutoColor();
+    // T's curves of linear colour: StfCurves of the image shown (rect null) or of that rectangle of it, from its own
+    // statistics; the master curve left as it is (empty). False: nothing to stretch.
+    bool StfAutoCurves(const int* rect, Curve curves[kCurveCount]);
+    // A colour FITS picture opens with T's curves (fits-auto-color), as a gray one opens in the STF: once a file in a
+    // run, never over an adjustment it has (its XMP's, one of this run) or over what was just saved into it. One undo
+    // step; not kept in its XMP, nor the quick colour (E), until it is edited.
+    void AutoColorOnOpen(bool savedOver);
+    void SetFitsAutoColor(bool on);  // Adjust > Auto colour on open
     void OpenExternal();                 // Q: the file in the [External] editor of Deneb.ini (none: one is asked for)
     bool ChooseExternalEditor();         // the program Q opens files in, picked and kept in Deneb.ini
     const Image* GdiImage();  // image_ for the CPU (GDI) display, its adjustment baked in, turned as shown
@@ -1092,6 +1110,7 @@ private:
     double navStartMs_ = 0;
 
     std::map<std::wstring, FileAdjust> adjusts_;  // files with an adjustment or a history of one
+    std::map<std::wstring, bool> autoColored_;     // colour FITS given their auto colour as they opened (AdjustKey)
     Tool tool_ = Tool::None;        // the panel open
     bool toolDrag_ = false;         // the left button holds the panel's control
     int toolHot_ = -1;              // the icon under the cursor, -1 none

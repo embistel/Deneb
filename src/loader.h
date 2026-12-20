@@ -82,6 +82,8 @@ public:
     // Which images get their auto stretch statistics measured ahead: those of astronomy files (FITS) and those of
     // the others, as the display stretch of each is the STF (App::StretchMode). Images decoded from now on.
     void SetAutoStretch(bool astro, bool others) { stretchAstro_ = astro; stretchOthers_ = others; }
+    // ... and a colour FITS picture's, for the auto colour it opens with (App::AutoColorOnOpen).
+    void SetFitsAutoColor(bool on) { stretchColor_ = on; }
     // The statistics measured ahead for e's image (null: none yet), and the window's own, kept for the next time.
     std::shared_ptr<const StretchStats> Stretch(const EntryPtr& e);
     void KeepStretch(const EntryPtr& e, const ImagePtr& of, const StretchStats& s);
@@ -165,7 +167,7 @@ private:
     std::atomic<bool> deviceReady_{false};
     std::atomic<bool> gpuDecode_{true};
     std::atomic<bool> igpu_{true};
-    std::atomic<bool> stretchAstro_{true}, stretchOthers_{false};
+    std::atomic<bool> stretchAstro_{true}, stretchOthers_{false}, stretchColor_{true};
     bool checkStretch_ = false;  // DENEB_STRETCH_CHECK=1: the GPU's statistics checked against the CPU's (logged)
     int bayer_ = 0;     // under m_
     bool lens_ = true;  // under m_

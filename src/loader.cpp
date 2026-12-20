@@ -554,8 +554,12 @@ void Loader::MeasureStretchAhead(const EntryPtr& e)
         gpu = e->gpu;
     }
     // Only an image whose min / max the decoder found (ComputeStats): MeasureStretch then only reads it, as the window
-    // may meanwhile (any other is measured when it is shown).
-    if (!img->statsValid || img->IsRawBayer() || !(AstroImage(*img) ? stretchAstro_.load() : stretchOthers_.load())) return;
+    // may meanwhile (any other is measured when it is shown). A colour picture is stretched only with one channel shown
+    // by itself (App::ShownStretch): measured then; a colour FITS picture now, for the auto colour it opens with.
+    const bool colour = stretchColor_.load() && LinearColorImage(*img);
+    if (!img->statsValid || img->IsRawBayer() ||
+        (!colour && (StretchChannels(*img) != 1 || !(AstroImage(*img) ? stretchAstro_.load() : stretchOthers_.load()))))
+        return;
     const std::string name = WideToUtf8(FileNameOf(e->path));
     StretchStats s;
     bool counted = false;

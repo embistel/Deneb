@@ -113,6 +113,8 @@ struct Settings {
     bool sliderHover = true;              // the pointer held at a slider's edge brings it up (slider-hover)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)
+    bool fitsAutoColor = true;            // a colour FITS picture opens with its auto colour (T: StfCurves), as a gray one
+                                          // opens in the STF (fits-auto-color)
     double levelsAutoClip = 0.1;          // the levels strip's Auto (H): percent of the samples beyond black and beyond
                                           // white, 0.01..5 (a right-click on Auto: 0.1, 0.2, 0.5)
     bool levelsHint = true;               // the levels strip shows which way its handles go the next time it opens (once)

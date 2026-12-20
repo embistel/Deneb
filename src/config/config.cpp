@@ -237,7 +237,7 @@ enum Id : int {
     k3dDead, k3dDominant,                                                                                // & joystick
     kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoySpeed,
     kJoyDead,
-    kColorMgmt, kProfile, kAutoStretch, kLevelsClip,                              // Colour
+    kColorMgmt, kProfile, kAutoStretch, kLevelsClip, kFitsColor,                  // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
     kConfirmDelete, kEditor, kQuality, kSaveXmp,                                 // Files & saving
     kIdCount
@@ -259,7 +259,7 @@ const PageInfo kPages[kPageCount] = {
     {0xE7B3, L"View", L"What is shown on and around the image."},
     {0xE962, L"Mouse & window", L"How Deneb answers the mouse, and where its window opens."},
     {0xE7FC, L"3D mouse & joystick", L"Panning, zooming and the colour panels with a 3D mouse, a joystick or a gamepad."},
-    {0xE790, L"Colour", L"How colours are shown, how A stretches the values, and the tone levels' Auto."},
+    {0xE790, L"Colour", L"How colours are shown, how A stretches the values, the tone levels' Auto, and how a colour FITS opens."},
     {0xE722, L"Camera RAW", L"How raw files from cameras open."},
     {0xE8B7, L"Files & saving", L"Deleting, opening in another program, and saving."},
     {0xE7AC, L"File types", L"Which files open in Deneb when you double-click them."},
@@ -633,6 +633,14 @@ const Item kItems[kIdCount] = {
      L"right-click on Auto steps through them. This is an adjustment, kept with the file; A's auto stretch above only "
      L"changes how the image is shown.",
      L"Tone levels › Auto · right-click", L"levels-auto-clip", kIdCount},
+    {kFitsColor, kColour, Kind::Toggle, 0xE9D2, L"Colour FITS", L"Open with auto colour (T)",
+     L"Open a colour FITS picture with its auto colour, as a gray one opens stretched.",
+     L"A colour FITS picture (a debayered frame, or red, green and blue planes) holds linear values: as stored it is "
+     L"dark, its sky often green. On, it opens with what T gives it: each colour's curve takes its own sky background "
+     L"to the same gray and lifts the faint detail. It is an adjustment, not a stretch: Ctrl+Z takes it off, the tone "
+     L"levels (H) and curves (C) go on from it, and the file stays as it is unless you save it. Off: it opens as "
+     L"stored, and T gives the same.",
+     L"Adjust › Auto colour on open", L"fits-auto-color", kIdCount},
 
     {kRawDevelop, kRaw, Kind::Toggle, 0xE91B, L"Developing", L"Develop RAW files",
      L"Develop the sensor data. Off: show the camera's own preview picture, much faster.",
@@ -758,6 +766,7 @@ int Get(Id id, const State& st)
     case kColorMgmt: return s.colorManagement;
     case kAutoStretch: return s.stretchStf;
     case kLevelsClip: return int(std::lround(s.levelsAutoClip * 100));
+    case kFitsColor: return s.fitsAutoColor;
     case k3dDominant: return s.spaceDominant;
     case kRawDevelop: return s.rawDevelop;
     case kCameraColor: return s.cameraColor;
@@ -811,6 +820,7 @@ void Set(Id id, State& st, int v)
     case kColorMgmt: s.colorManagement = v != 0; break;
     case kAutoStretch: s.stretchStf = v != 0; break;
     case kLevelsClip: s.levelsAutoClip = std::clamp(v, 1, 500) / 100.0; break;
+    case kFitsColor: s.fitsAutoColor = v != 0; break;
     case k3dDominant: s.spaceDominant = v != 0; break;
     case kRawDevelop: s.rawDevelop = v != 0; break;
     case kCameraColor: s.cameraColor = v != 0; break;

@@ -88,7 +88,7 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
         opt.bayer = -1;
         ImagePtr img = DecodeMemory(data, size, nameHint, err, opt);
         if (img && !img->cfa.empty() && BayerBin(*img, img->cfa)) {
-            img->debayered = true;  // its colours made: the stretch is fitted to each (as the viewer does)
+            img->debayered = true;  // its colours made: each fitted by its own statistics (as the viewer opens it)
             img->details += ", binned 2x2 for the thumbnail";
         }
         return img;
@@ -140,13 +140,15 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
     if (img.inverted) std::swap(lo, hi);
     const float range = hi - lo;
     const float inv = 255.0f / (std::fabs(range) > 1e-20f ? range : 1e-20f);
-    // Astronomy data in the auto stretch, as the viewer opens it: the window and the midtones balance of each colour.
-    // The pixels are averaged first, then stretched (the mean of the light, as the viewer's reduced levels show it).
+    // Astronomy data as the viewer opens it: a gray frame in the auto stretch, a colour picture (three planes, a Bayer
+    // frame binned into colour) with its auto colour (App::AutoColorOnOpen: each colour's STF as its curve, the same
+    // window and midtones balance). The pixels are averaged first, then stretched (the mean of the light, as the
+    // viewer's reduced levels show it).
     const bool astro = AstroImage(img);
     Stretch st;
     float stInv[3] = {0, 0, 0};
     if (astro) {
-        st = AutoStretch(img, MeasureStretch(img), !img.debayered);
+        st = AutoStretch(img, MeasureStretch(img), false);
         for (int c = 0; c < 3; ++c) stInv[c] = 1.0f / std::max(1e-20f, st.hi[c] - st.lo[c]);
     }
     const float alphaInv = 255.0f / float(img.NominalMax());

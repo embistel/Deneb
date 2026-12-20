@@ -89,7 +89,8 @@ not bring back what a RAW's brightness curve has already taken to white: those t
 
 Tone levels are an adjustment, kept with the file like the others. `A`'s auto stretch (View > Colour map) is not:
 it only spreads the values over the screen, gray or a colour map, the way an astronomical frame is looked at, and
-comes after every adjustment (see [keys](keys.md)).
+comes after every adjustment (see [keys](keys.md)). Like the colour map, it is for a gray image or one channel shown
+alone; a colour picture is never stretched, and its tone is the tone levels' and the curves'.
 
 ## 4. R G B, hue and saturation (`J`)
 
@@ -145,6 +146,13 @@ For this step a copy of the photo was given a blue cast, as a camera's white bal
 
 A sunset or a forest keeps its colours, because only nearly neutral tones are pulled to gray. On a gray image, `T` is
 auto contrast.
+
+A colour FITS picture (a debayered frame, or three planes) holds linear values: dark, its sky often green, its few
+bright stars far above everything else. There `T` works another way. It takes each colour through its own STF, the
+window and midtones curve an astronomy program shows linear data with, fitted to that colour's statistics. It writes
+these as the red, green and blue curves, so each colour's sky background comes out the same gray and the faint detail
+is lifted. Such a picture opens with this already, as a gray frame opens stretched (Adjust > Auto colour on open);
+`Ctrl+Z` shows it as stored. `H` then sets the black point and the contrast on the spread-out values.
 
 ![The curves auto colour wrote, open in C](images/guide-t-curves.webp)
 
