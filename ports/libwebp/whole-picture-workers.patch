@@ -1,0 +1,1094 @@
+diff --git a/src/dec/frame_dec.c b/src/dec/frame_dec.c
+index 8780772..dbcdf26 100644
+--- a/src/dec/frame_dec.c
++++ b/src/dec/frame_dec.c
+@@ -812,3 +812,599 @@ int VP8InitFrame(VP8Decoder* const dec, VP8Io* const io) {
+ }
+ 
+ //------------------------------------------------------------------------------
++
++//------------------------------------------------------------------------------
++// Deneb: the whole picture on the workers of webp_run_workers.
++//
++// The partition-0 modes and the tokens are read row after row, each by one
++// worker at a time (the modes ahead); a row is reconstructed, and then loop-
++// filtered, by one worker as soon as the row above is two macroblocks ahead
++// of it (a macroblock takes samples from the left, above and above right, and
++// the filter of one changes samples of those left and above), into planes of
++// the whole picture; and the rows are converted to the output's RGB once the
++// filter has finished the row below. The functions of the row-by-row decode,
++// with the same order wherever a sample depends on another: the same pixels.
++// Any worker takes whatever is ready, the readers first, so the picture is
++// decoded however many of the workers run, and whenever they start.
++
++#include "src/dec/whole_dec.h"
++
++#if defined(WEBP_WHOLE_DECODE)
++
++#define WHOLE_RING 8       // rows of parsed macroblocks kept for reconstruction
++#define WHOLE_MODES 64      // rows of modes read ahead of the tokens
++#define WHOLE_WORKERS 6   // more only spin (and slow the reader down)
++#define WHOLE_MIN_MBS 1024  // a quarter of a megapixel
++
++// A macroblock's modes, packed for the tokens' reader.
++typedef struct {
++  uint8_t is_i4x4, uvmode, skip, segment;
++  uint8_t imodes[16];
++} VP8WholeModes;
++
++typedef struct {
++  VP8Decoder* dec;
++  VP8Decoder modes;          // the partition-0 reader: its own bit reader,
++                             // left modes and row pointer
++  VP8Io* io;
++  WebPDecBuffer* out;
++  WebPUpsampleLinePairFunc upsample;
++  int alpha_at;              // the alpha byte of a pixel, -1: none written
++  int mb_w, mb_h, width, height;
++  uint8_t* y;                // the planes, unfiltered then filtered
++  uint8_t* u;
++  uint8_t* v;
++  int y_stride, uv_stride;
++  VP8MBData* ring;           // WHOLE_RING rows of mb_w
++  VP8MBData* mode_row;       // the modes' reader's row
++  VP8WholeModes* modes_ring; // WHOLE_MODES rows of mb_w
++  VP8FInfo* f_info;          // mb_w * mb_h
++  uint8_t* yuv_b;            // a block cache (YUV_SIZE) per worker
++  WAtomic* r_prog;           // per row: macroblocks reconstructed
++  WAtomic* f_prog;           // per row: macroblocks filtered
++  WAtomic m_held, t_held, a_held;
++  WAtomic m_done, t_done;    // rows of modes / of tokens read
++  WAtomic m_end, t_end;      // that reader has stopped: all rows, or an error
++  WAtomic r_next, f_next, c_next, c_done;
++  WAtomic a_done;
++  WAtomic abort;
++  WAtomic ids;
++  WEvent event;              // what idle workers sleep on
++  int m_err, t_err, a_err;   // the first row that failed (mb_h: none)
++  int workers;
++  void* mem;
++} VP8Whole;
++
++// Until *p >= v; 0 when the decode was abandoned.
++static int WaitAtLeast(VP8Whole* const w, const WAtomic* const p, long v) {
++  int n = 0;
++  while (ALoad(p) < v) {
++    if (ALoad(&w->abort)) return 0;
++    WPause(&n);
++  }
++  return 1;
++}
++
++static void ReadModes(VP8Whole* const w) {
++  VP8Decoder* const m = &w->modes;
++  for (;;) {
++    const int r = (int)ALoad(&w->m_done);
++    if (r >= w->mb_h) {
++      AStore(&w->m_end, 1);
++      WSignal(&w->event);
++      return;
++    }
++    if (ALoad(&w->abort)) return;
++    if (r >= WHOLE_MODES && ALoad(&w->t_done) <= r - WHOLE_MODES) {
++      return;  // its row of the modes is still to be read by the tokens'
++    }
++    m->mb_data = w->mode_row;
++    memset(m->intra_l, B_DC_PRED, sizeof(m->intra_l));
++    if (!VP8ParseIntraModeRow(&m->br, m)) {
++      w->m_err = r;
++      AStore(&w->m_end, 1);
++      WSignal(&w->event);
++      return;
++    }
++    {
++      VP8WholeModes* const dst = w->modes_ring + (r % WHOLE_MODES) * w->mb_w;
++      int x;
++      for (x = 0; x < w->mb_w; ++x) {
++        const VP8MBData* const b = w->mode_row + x;
++        dst[x].is_i4x4 = b->is_i4x4;
++        dst[x].uvmode = b->uvmode;
++        dst[x].skip = b->skip;
++        dst[x].segment = b->segment;
++        memcpy(dst[x].imodes, b->imodes, sizeof(dst[x].imodes));
++      }
++    }
++    AStore(&w->m_done, r + 1);
++    WSignal(&w->event);
++  }
++}
++
++static void ReadTokens(VP8Whole* const w) {
++  VP8Decoder* const dec = w->dec;
++  for (;;) {
++    const int r = (int)ALoad(&w->t_done);
++    VP8BitReader* token_br;
++    if (r >= w->mb_h) {
++      AStore(&w->t_end, 1);
++      WSignal(&w->event);
++      return;
++    }
++    if (ALoad(&w->abort)) return;
++    if (r >= ALoad(&w->m_done)) {
++      if (ALoad(&w->m_end) && r >= ALoad(&w->m_done)) {
++        // the modes failed at this row: so does the decode
++        AStore(&w->t_end, 1);
++        AStore(&w->abort, 1);
++        WSignal(&w->event);
++      }
++      return;
++    }
++    if (r >= WHOLE_RING && ALoad(&w->r_prog[r - WHOLE_RING]) < w->mb_w) {
++      return;  // its row of the ring is still being reconstructed
++    }
++    token_br = &dec->parts[r & dec->num_parts_minus_one];
++    dec->mb_data = w->ring + (r % WHOLE_RING) * w->mb_w;
++    dec->f_info = w->f_info + (size_t)r * w->mb_w;
++    dec->mb_y = r;
++    for (; dec->mb_x < dec->mb_w; ++dec->mb_x) {
++      VP8MBData* const block = dec->mb_data + dec->mb_x;
++      const VP8WholeModes* const m =
++          w->modes_ring + (r % WHOLE_MODES) * w->mb_w + dec->mb_x;
++      block->is_i4x4 = m->is_i4x4;
++      block->uvmode = m->uvmode;
++      block->skip = m->skip;
++      block->segment = m->segment;
++      memcpy(block->imodes, m->imodes, sizeof(block->imodes));
++      if (!VP8DecodeMB(dec, token_br)) {
++        w->t_err = r;
++        AStore(&w->t_end, 1);
++        AStore(&w->abort, 1);
++        WSignal(&w->event);
++        return;
++      }
++    }
++    VP8InitScanline(dec);
++    AStore(&w->t_done, r + 1);
++    WSignal(&w->event);
++    if (ALoad(&w->a_done) && w->a_err <= r) {
++      // the alpha failed at a row read without error: so does the decode
++      AStore(&w->t_end, 1);
++      AStore(&w->abort, 1);
++      WSignal(&w->event);
++      return;
++    }
++  }
++}
++
++// The alpha rows as FinishRow() asks for them, in order.
++static void DecodeAlpha(VP8Whole* const w) {
++  VP8Decoder* const dec = w->dec;
++  VP8Io* const io = w->io;
++  const int extra = kFilterExtraRows[dec->filter_type];
++  int r;
++  for (r = 0; r < w->mb_h; ++r) {
++    int y_start = r * 16, y_end = (r + 1) * 16;
++    if (r > 0) y_start -= extra;
++    if (r < w->mb_h - 1) y_end -= extra;
++    if (y_end > io->crop_bottom) y_end = io->crop_bottom;
++    if (y_start < y_end &&
++        VP8DecompressAlphaRows(dec, io, y_start, y_end - y_start) == NULL) {
++      w->a_err = r;
++      break;
++    }
++  }
++  AStore(&w->a_done, 1);
++  WSignal(&w->event);
++}
++
++// ReconstructRow() into the planes, macroblock by macroblock behind the row
++// above (its top samples, yuv_t, are shared: macroblock x of this row reads
++// those of x and x + 1, left there by the row above, and writes those of x).
++static void ReconstructWhole(VP8Whole* const w, int mb_y, uint8_t* const yuv_b) {
++  const VP8Decoder* const dec = w->dec;
++  const VP8MBData* const row = w->ring + (mb_y % WHOLE_RING) * w->mb_w;
++  WAtomic* const above = (mb_y > 0) ? &w->r_prog[mb_y - 1] : NULL;
++  int j;
++  int mb_x;
++  uint8_t* const y_dst = yuv_b + Y_OFF;
++  uint8_t* const u_dst = yuv_b + U_OFF;
++  uint8_t* const v_dst = yuv_b + V_OFF;
++
++  for (j = 0; j < 16; ++j) {
++    y_dst[j * BPS - 1] = 129;
++  }
++  for (j = 0; j < 8; ++j) {
++    u_dst[j * BPS - 1] = 129;
++    v_dst[j * BPS - 1] = 129;
++  }
++  if (mb_y > 0) {
++    y_dst[-1 - BPS] = u_dst[-1 - BPS] = v_dst[-1 - BPS] = 129;
++  } else {
++    memset(y_dst - BPS - 1, 127, 16 + 4 + 1);
++    memset(u_dst - BPS - 1, 127, 8 + 1);
++    memset(v_dst - BPS - 1, 127, 8 + 1);
++  }
++
++  for (mb_x = 0; mb_x < dec->mb_w; ++mb_x) {
++    const VP8MBData* const block = row + mb_x;
++    if (above != NULL &&
++        !WaitAtLeast(w, above, (mb_x + 2 < dec->mb_w) ? mb_x + 2 : dec->mb_w)) {
++      return;
++    }
++    if (mb_x > 0) {
++      for (j = -1; j < 16; ++j) {
++        Copy32b(&y_dst[j * BPS - 4], &y_dst[j * BPS + 12]);
++      }
++      for (j = -1; j < 8; ++j) {
++        Copy32b(&u_dst[j * BPS - 4], &u_dst[j * BPS + 4]);
++        Copy32b(&v_dst[j * BPS - 4], &v_dst[j * BPS + 4]);
++      }
++    }
++    {
++      VP8TopSamples* const top_yuv = dec->yuv_t + mb_x;
++      const int16_t* const coeffs = block->coeffs;
++      uint32_t bits = block->non_zero_y;
++      int n;
++
++      if (mb_y > 0) {
++        memcpy(y_dst - BPS, top_yuv[0].y, 16);
++        memcpy(u_dst - BPS, top_yuv[0].u, 8);
++        memcpy(v_dst - BPS, top_yuv[0].v, 8);
++      }
++      if (block->is_i4x4) {
++        uint32_t* const top_right = (uint32_t*)(y_dst - BPS + 16);
++        if (mb_y > 0) {
++          if (mb_x >= dec->mb_w - 1) {
++            memset(top_right, top_yuv[0].y[15], sizeof(*top_right));
++          } else {
++            memcpy(top_right, top_yuv[1].y, sizeof(*top_right));
++          }
++        }
++        top_right[BPS] = top_right[2 * BPS] = top_right[3 * BPS] = top_right[0];
++        for (n = 0; n < 16; ++n, bits <<= 2) {
++          uint8_t* const dst = y_dst + kScan[n];
++          VP8PredLuma4[block->imodes[n]](dst);
++          DoTransform(bits, coeffs + n * 16, dst);
++        }
++      } else {
++        const int pred_func = CheckMode(mb_x, mb_y, block->imodes[0]);
++        VP8PredLuma16[pred_func](y_dst);
++        if (bits != 0) {
++          for (n = 0; n < 16; ++n, bits <<= 2) {
++            DoTransform(bits, coeffs + n * 16, y_dst + kScan[n]);
++          }
++        }
++      }
++      {
++        const uint32_t bits_uv = block->non_zero_uv;
++        const int pred_func = CheckMode(mb_x, mb_y, block->uvmode);
++        VP8PredChroma8[pred_func](u_dst);
++        VP8PredChroma8[pred_func](v_dst);
++        DoUVTransform(bits_uv >> 0, coeffs + 16 * 16, u_dst);
++        DoUVTransform(bits_uv >> 8, coeffs + 20 * 16, v_dst);
++      }
++      if (mb_y < dec->mb_h - 1) {
++        memcpy(top_yuv[0].y, y_dst + 15 * BPS, 16);
++        memcpy(top_yuv[0].u, u_dst +  7 * BPS,  8);
++        memcpy(top_yuv[0].v, v_dst +  7 * BPS,  8);
++      }
++    }
++    {
++      uint8_t* const y_out = w->y + (size_t)mb_y * 16 * w->y_stride + mb_x * 16;
++      uint8_t* const u_out = w->u + (size_t)mb_y * 8 * w->uv_stride + mb_x * 8;
++      uint8_t* const v_out = w->v + (size_t)mb_y * 8 * w->uv_stride + mb_x * 8;
++      for (j = 0; j < 16; ++j) {
++        memcpy(y_out + j * w->y_stride, y_dst + j * BPS, 16);
++      }
++      for (j = 0; j < 8; ++j) {
++        memcpy(u_out + j * w->uv_stride, u_dst + j * BPS, 8);
++        memcpy(v_out + j * w->uv_stride, v_dst + j * BPS, 8);
++      }
++    }
++    AStore(&w->r_prog[mb_y], mb_x + 1);
++    if (mb_x + 1 == w->mb_w) WSignal(&w->event);
++  }
++}
++
++// DoFilter() on the planes, macroblock by macroblock behind the row above
++// (the filter of macroblock x changes the bottom of x above, which that of
++// x + 1 above changed before it).
++static void FilterWhole(VP8Whole* const w, int mb_y) {
++  const VP8Decoder* const dec = w->dec;
++  const VP8FInfo* const row = w->f_info + (size_t)mb_y * w->mb_w;
++  WAtomic* const above = (mb_y > 0) ? &w->f_prog[mb_y - 1] : NULL;
++  const int y_bps = w->y_stride, uv_bps = w->uv_stride;
++  int mb_x;
++  if (dec->filter_type == 0) {
++    AStore(&w->f_prog[mb_y], w->mb_w);
++    WSignal(&w->event);
++    return;
++  }
++  for (mb_x = 0; mb_x < w->mb_w; ++mb_x) {
++    const VP8FInfo* const f_info = row + mb_x;
++    const int ilevel = f_info->f_ilevel;
++    const int limit = f_info->f_limit;
++    uint8_t* const y_dst = w->y + (size_t)mb_y * 16 * y_bps + mb_x * 16;
++    if (above != NULL &&
++        !WaitAtLeast(w, above, (mb_x + 2 < w->mb_w) ? mb_x + 2 : w->mb_w)) {
++      return;
++    }
++    if (limit != 0) {
++      if (dec->filter_type == 1) {
++        if (mb_x > 0) VP8SimpleHFilter16(y_dst, y_bps, limit + 4);
++        if (f_info->f_inner) VP8SimpleHFilter16i(y_dst, y_bps, limit);
++        if (mb_y > 0) VP8SimpleVFilter16(y_dst, y_bps, limit + 4);
++        if (f_info->f_inner) VP8SimpleVFilter16i(y_dst, y_bps, limit);
++      } else {
++        uint8_t* const u_dst = w->u + (size_t)mb_y * 8 * uv_bps + mb_x * 8;
++        uint8_t* const v_dst = w->v + (size_t)mb_y * 8 * uv_bps + mb_x * 8;
++        const int hev_thresh = f_info->hev_thresh;
++        if (mb_x > 0) {
++          VP8HFilter16(y_dst, y_bps, limit + 4, ilevel, hev_thresh);
++          VP8HFilter8(u_dst, v_dst, uv_bps, limit + 4, ilevel, hev_thresh);
++        }
++        if (f_info->f_inner) {
++          VP8HFilter16i(y_dst, y_bps, limit, ilevel, hev_thresh);
++          VP8HFilter8i(u_dst, v_dst, uv_bps, limit, ilevel, hev_thresh);
++        }
++        if (mb_y > 0) {
++          VP8VFilter16(y_dst, y_bps, limit + 4, ilevel, hev_thresh);
++          VP8VFilter8(u_dst, v_dst, uv_bps, limit + 4, ilevel, hev_thresh);
++        }
++        if (f_info->f_inner) {
++          VP8VFilter16i(y_dst, y_bps, limit, ilevel, hev_thresh);
++          VP8VFilter8i(u_dst, v_dst, uv_bps, limit, ilevel, hev_thresh);
++        }
++      }
++    }
++    AStore(&w->f_prog[mb_y], mb_x + 1);
++    if (mb_x + 1 == w->mb_w) WSignal(&w->event);
++  }
++}
++
++// EmitFancyRGB() for the pairs of rows (2k - 1, 2k) with 2k in the 16 rows of
++// macroblock row mb_y (the first row alone; with an even height the last row
++// alone, after the last pair), then the alpha of those rows (EmitAlphaRGB()).
++static void ConvertWhole(VP8Whole* const w, int mb_y) {
++  const WebPRGBABuffer* const buf = &w->out->u.RGBA;
++  const int width = w->width, height = w->height;
++  const int k0 = 8 * mb_y;
++  const int k1 = (mb_y == w->mb_h - 1) ? height / 2 + 1 : k0 + 8;
++  int k, first = -1, last = -1;
++#define Y_ROW(j) (w->y + (size_t)(j) * w->y_stride)
++#define U_ROW(j) (w->u + (size_t)(j) * w->uv_stride)
++#define V_ROW(j) (w->v + (size_t)(j) * w->uv_stride)
++#define OUT_ROW(j) (buf->rgba + (ptrdiff_t)(j) * buf->stride)
++  for (k = k0; k < k1; ++k) {
++    const int y2 = 2 * k;
++    if (y2 == 0) {
++      w->upsample(Y_ROW(0), NULL, U_ROW(0), V_ROW(0), U_ROW(0), V_ROW(0),
++                  OUT_ROW(0), NULL, width);
++      first = last = 0;
++    } else if (y2 <= height - 1) {
++      w->upsample(Y_ROW(y2 - 1), Y_ROW(y2), U_ROW(k - 1), V_ROW(k - 1),
++                  U_ROW(k), V_ROW(k), OUT_ROW(y2 - 1), OUT_ROW(y2), width);
++      if (first < 0) first = y2 - 1;
++      last = y2;
++    } else if (y2 == height) {
++      w->upsample(Y_ROW(height - 1), NULL, U_ROW(k - 1), V_ROW(k - 1),
++                  U_ROW(k - 1), V_ROW(k - 1), OUT_ROW(height - 1), NULL,
++                  width);
++      if (first < 0) first = height - 1;
++      last = height - 1;
++    }
++  }
++  if (w->alpha_at >= 0 && first >= 0 && w->a_err == w->mb_h) {
++    WebPDispatchAlpha(w->dec->alpha_plane + (size_t)first * width, width,
++                      width, last - first + 1, OUT_ROW(first) + w->alpha_at,
++                      buf->stride);
++  }
++#undef Y_ROW
++#undef U_ROW
++#undef V_ROW
++#undef OUT_ROW
++}
++
++static void WholeWorker(void* arg) {
++  VP8Whole* const w = (VP8Whole*)arg;
++  const long id = AAdd(&w->ids, 1);
++  const int mb_w = w->mb_w, mb_h = w->mb_h;
++  const int alpha = (w->dec->alpha_data != NULL);
++  uint8_t* yuv_b;
++  int idle = 0;
++  if (id >= w->workers) return;
++  yuv_b = w->yuv_b + (size_t)id * YUV_SIZE;
++  for (;;) {
++    const long seen = WEpoch(&w->event);
++    long r;
++    if (ALoad(&w->abort) || ALoad(&w->c_done) >= mb_h) break;
++    // The readers first: the tokens are the slowest step and one after another.
++    r = ALoad(&w->t_done);
++    if (!ALoad(&w->t_end) && ALoad(&w->t_held) == 0 &&
++        r < ALoad(&w->m_done) + ALoad(&w->m_end) &&
++        (r < WHOLE_RING || ALoad(&w->r_prog[r - WHOLE_RING]) >= mb_w) &&
++        ACas(&w->t_held, 0, 1)) {
++      ReadTokens(w);
++      AStore(&w->t_held, 0);
++      idle = 0;
++      continue;
++    }
++    if (!ALoad(&w->m_end) && ALoad(&w->m_held) == 0) {
++      const long m = ALoad(&w->m_done);
++      if ((m < WHOLE_MODES || ALoad(&w->t_done) > m - WHOLE_MODES) &&
++          ACas(&w->m_held, 0, 1)) {
++        ReadModes(w);
++        AStore(&w->m_held, 0);
++        idle = 0;
++        continue;
++      }
++    }
++    if (alpha && ALoad(&w->a_held) == 0 && ACas(&w->a_held, 0, 1)) {
++      DecodeAlpha(w);
++      idle = 0;
++      continue;
++    }
++    r = ALoad(&w->r_next);
++    if (r < mb_h && r < ALoad(&w->t_done) && ACas(&w->r_next, r, r + 1)) {
++      ReconstructWhole(w, (int)r, yuv_b);
++      idle = 0;
++      continue;
++    }
++    r = ALoad(&w->f_next);
++    if (r < mb_h && ALoad(&w->r_prog[r]) >= mb_w &&
++        ACas(&w->f_next, r, r + 1)) {
++      FilterWhole(w, (int)r);
++      idle = 0;
++      continue;
++    }
++    r = ALoad(&w->c_next);
++    if (r < mb_h &&
++        ALoad(&w->f_prog[(r + 1 < mb_h) ? r + 1 : r]) >= mb_w &&
++        (!alpha || ALoad(&w->a_done)) && ACas(&w->c_next, r, r + 1)) {
++      ConvertWhole(w, (int)r);
++      AAdd(&w->c_done, 1);
++      WSignal(&w->event);
++      idle = 0;
++      continue;
++    }
++    WIdle(&w->event, seen, &idle);
++  }
++  // The alpha is finished whatever happens: its status may be the decode's.
++  if (alpha && ALoad(&w->a_held) == 0 && ACas(&w->a_held, 0, 1)) {
++    DecodeAlpha(w);
++  }
++}
++
++int VP8DecodeWhole(VP8Decoder* const dec, VP8Io* const io) {
++  VP8Whole w;
++  WebPDecBuffer* const out = dec->whole_out;
++  WEBP_CSP_MODE mode;
++  const int mb_w = dec->mb_w, mb_h = dec->mb_h;
++  size_t plane_size, ring_size, finfo_size, prog_size, top_size, info_size;
++  uint64_t total;
++  uint8_t* mem;
++
++  if (!dec->whole || out == NULL || webp_run_workers == NULL) return -1;
++  mode = out->colorspace;
++  if (!(mode == MODE_RGB || mode == MODE_RGBA || mode == MODE_BGR ||
++        mode == MODE_BGRA || mode == MODE_ARGB)) {
++    return -1;
++  }
++  if (!io->fancy_upsampling || io->use_scaling || io->crop_left != 0 ||
++      io->crop_top != 0 || io->crop_right != io->width ||
++      io->crop_bottom != io->height || dec->dither || dec->alpha_dithering) {
++    return -1;
++  }
++  if ((uint64_t)mb_w * mb_h < WHOLE_MIN_MBS || mb_h < 4 || dec->br_mb_y != mb_h ||
++      dec->tl_mb_x != 0 || dec->tl_mb_y != 0 || dec->br_mb_x != mb_w ||
++      out->width != io->width || out->height != io->height ||
++      webp_run_workers(WHOLE_WORKERS, NULL, NULL) < 2) {
++    return -1;  // (on one worker the row loop is faster)
++  }
++
++  memset(&w, 0, sizeof(w));
++  w.dec = dec;
++  w.io = io;
++  w.out = out;
++  w.mb_w = mb_w;
++  w.mb_h = mb_h;
++  w.width = io->width;
++  w.height = io->height;
++  w.y_stride = 16 * mb_w;
++  w.uv_stride = 8 * mb_w;
++  w.workers = WHOLE_WORKERS;
++  w.m_err = w.t_err = w.a_err = mb_h;
++  w.upsample = WebPUpsamplers[mode];
++  w.alpha_at = !WebPIsAlphaMode(mode) || dec->alpha_data == NULL ? -1
++             : (mode == MODE_ARGB) ? 0 : 3;
++
++  plane_size = (size_t)w.y_stride * 16 * mb_h + 2 * (size_t)w.uv_stride * 8 * mb_h;
++  ring_size = sizeof(VP8MBData) * (WHOLE_RING + 1) * mb_w
++            + sizeof(VP8WholeModes) * WHOLE_MODES * mb_w + WEBP_ALIGN_CST;
++  finfo_size = sizeof(VP8FInfo) * (size_t)mb_w * mb_h;
++  prog_size = sizeof(WAtomic) * 2 * (size_t)mb_h;
++  top_size = sizeof(VP8TopSamples) * mb_w;
++  info_size = sizeof(VP8MB) * (mb_w + 1);
++  total = (uint64_t)plane_size + ring_size + finfo_size + prog_size + top_size
++        + info_size + 4 * (uint64_t)mb_w + (uint64_t)YUV_SIZE * w.workers
++        + 8 * WEBP_ALIGN_CST;
++  if (!CheckSizeOverflow(total)) return -1;
++  w.mem = WebPSafeMalloc(total, 1);
++  if (w.mem == NULL) return -1;
++  mem = (uint8_t*)WEBP_ALIGN(w.mem);
++  w.yuv_b = mem;
++  mem += (size_t)YUV_SIZE * w.workers;
++  mem = (uint8_t*)WEBP_ALIGN(mem);
++  w.ring = (VP8MBData*)mem;
++  w.mode_row = w.ring + WHOLE_RING * mb_w;
++  w.modes_ring = (VP8WholeModes*)WEBP_ALIGN(w.mode_row + mb_w);
++  mem += ring_size;
++  mem = (uint8_t*)WEBP_ALIGN(mem);
++  w.r_prog = (WAtomic*)mem;
++  w.f_prog = w.r_prog + mb_h;
++  memset(mem, 0, prog_size);
++  mem += prog_size;
++  mem = (uint8_t*)WEBP_ALIGN(mem);
++  w.f_info = (VP8FInfo*)mem;
++  mem += finfo_size;
++  dec->yuv_t = (VP8TopSamples*)mem;
++  mem += top_size;
++  dec->mb_info = (VP8MB*)mem + 1;
++  memset(mem, 0, info_size);
++  mem += info_size;
++  dec->intra_t = mem;
++  memset(mem, B_DC_PRED, 4 * mb_w);
++  mem += 4 * mb_w;
++  mem = (uint8_t*)WEBP_ALIGN(mem);
++  w.y = mem;
++  w.u = w.y + (size_t)w.y_stride * 16 * mb_h;
++  w.v = w.u + (size_t)w.uv_stride * 8 * mb_h;
++
++  VP8InitScanline(dec);
++  VP8DspInit();
++  dec->mt_method = 0;
++  dec->cache_id = 0;
++  w.modes = *dec;  // shares intra_t, which only the modes' reader uses
++
++  webp_run_workers(WHOLE_WORKERS, WholeWorker, &w);
++
++  {
++    // As the row loop would have stopped: the alpha of a row is decoded
++    // after the row's modes and tokens were read.
++    const int parse_err = (w.m_err <= w.t_err) ? w.m_err : w.t_err;
++    int ok = 1;
++    if (w.a_err < parse_err) {
++      ok = VP8SetError(dec, VP8_STATUS_BITSTREAM_ERROR,
++                       "Could not decode alpha data.");
++    } else if (parse_err < mb_h) {
++      dec->status = VP8_STATUS_OK;  // an alpha row the loop would not reach
++      dec->error_msg = "OK";
++      ok = (w.m_err <= w.t_err)
++         ? VP8SetError(dec, VP8_STATUS_NOT_ENOUGH_DATA,
++                       "Premature end-of-partition0 encountered.")
++         : VP8SetError(dec, VP8_STATUS_NOT_ENOUGH_DATA,
++                       "Premature end-of-file encountered.");
++    }
++    dec->yuv_t = NULL;
++    dec->mb_info = NULL;
++    dec->intra_t = NULL;
++    dec->mb_data = NULL;
++    dec->f_info = NULL;
++    WebPSafeFree(w.mem);
++    return ok;
++  }
++}
++
++#else   // no WEBP_WHOLE_DECODE
++
++int VP8DecodeWhole(VP8Decoder* const dec, VP8Io* const io) {
++  (void)dec;
++  (void)io;
++  return -1;
++}
++
++#endif
+diff --git a/src/dec/vp8_dec.c b/src/dec/vp8_dec.c
+index b1df3a0..cf533b4 100644
+--- a/src/dec/vp8_dec.c
++++ b/src/dec/vp8_dec.c
+@@ -704,11 +704,16 @@ int VP8Decode(VP8Decoder* const dec, VP8Io* const io) {
+   // Finish setting up the decoding parameter. Will call io->setup().
+   ok = (VP8EnterCritical(dec, io) == VP8_STATUS_OK);
+   if (ok) {   // good to go.
+-    // Will allocate memory and prepare everything.
+-    if (ok) ok = VP8InitFrame(dec, io);
++    const int whole = VP8DecodeWhole(dec, io);  // Deneb: on several workers
++    if (whole >= 0) {
++      ok = whole;
++    } else {
++      // Will allocate memory and prepare everything.
++      if (ok) ok = VP8InitFrame(dec, io);
+ 
+-    // Main decoding loop
+-    if (ok) ok = ParseFrame(dec, io);
++      // Main decoding loop
++      if (ok) ok = ParseFrame(dec, io);
++    }
+ 
+     // Exit.
+     ok &= VP8ExitCritical(dec, io);
+diff --git a/src/dec/vp8i_dec.h b/src/dec/vp8i_dec.h
+index 6d4c092..d046854 100644
+--- a/src/dec/vp8i_dec.h
++++ b/src/dec/vp8i_dec.h
+@@ -268,6 +268,11 @@ struct VP8Decoder {
+   uint8_t* alpha_plane;      // output. Persistent, contains the whole data.
+   const uint8_t* alpha_prev_line;  // last decoded alpha row (or NULL)
+   int alpha_dithering;       // derived from decoding options (0=off, 100=full)
++
++  // Deneb: a still decode into 'whole_out' (set by DecodeInto()), which
++  // VP8DecodeWhole() may run on several workers.
++  int whole;
++  WebPDecBuffer* whole_out;
+ };
+ 
+ //------------------------------------------------------------------------------
+@@ -296,6 +301,10 @@ VP8StatusCode VP8EnterCritical(VP8Decoder* const dec, VP8Io* const io);
+ // Must always be called in pair with VP8EnterCritical().
+ // Returns false in case of error.
+ WEBP_NODISCARD int VP8ExitCritical(VP8Decoder* const dec, VP8Io* const io);
++// Deneb: after VP8EnterCritical(), the whole picture on the workers of
++// webp_run_workers, in place of VP8InitFrame() and the row loop. Returns -1
++// when it does not take the picture, else what the row loop would.
++int VP8DecodeWhole(VP8Decoder* const dec, VP8Io* const io);
+ // Return the multi-threading method to use (0=off), depending
+ // on options and bitstream size. Only for lossy decoding.
+ int VP8GetThreadMethod(const WebPDecoderOptions* const options,
+diff --git a/src/dec/vp8l_dec.c b/src/dec/vp8l_dec.c
+index cf8cd82..03519a9 100644
+--- a/src/dec/vp8l_dec.c
++++ b/src/dec/vp8l_dec.c
+@@ -1715,6 +1715,263 @@ int VP8LDecodeHeader(VP8LDecoder* const dec, VP8Io* const io) {
+   return 0;
+ }
+ 
++//------------------------------------------------------------------------------
++// Deneb: the whole picture on the workers of webp_run_workers.
++//
++// One worker reads the entropy-coded pixels as the row loop does and tells
++// which rows it has finished; the rows are transformed in the bands of
++// NUM_ARGB_CACHE_ROWS rows the row loop transforms, by the other workers: the
++// transforms the predictor follows, and those after it with the conversion to
++// the output, by any worker on any band; the predictor, which takes the row
++// above, band after band by one worker at a time. The same functions on the
++// same rows: the same pixels. Any worker takes whatever is ready, so the
++// picture is decoded however many of the workers run, and whenever they start.
++
++#include "src/dec/whole_dec.h"
++
++#if defined(WEBP_WHOLE_DECODE)
++
++#define LL_BAND NUM_ARGB_CACHE_ROWS
++#define LL_RING 16            // bands of rows in flight
++#define LL_WORKERS 6
++#define LL_BACKLOG 4          // bands waiting per busy helper before another
++                              // joins: helpers that are not needed keep the
++                              // reader's core alone at its highest clock
++#define LL_MIN_PIXELS (1 << 18)
++
++typedef struct {
++  VP8LDecoder* dec;
++  int width, height;          // of the picture (io's)
++  int nbands;
++  int pred;                   // the predictor's transform, -1: none
++  int first_lo;               // the transforms before the predictor: down to
++  int last_hi;                // after it: below
++  uint32_t* ring;             // LL_RING bands, each a row above and LL_BAND
++  uint32_t* pred_top;         // the predictor's last row
++  WAtomic* state;             // per band: 1 first transforms, 2 predictor,
++                              // 3 out
++  int dec_ok;
++  WAtomic pad0[16];
++  WAtomic rows;               // the rows the reader has finished
++  WAtomic pad1[15];
++  WAtomic dec_held, dec_end;
++  WEvent event;               // what idle helpers sleep on
++  WEvent standby;             // and those not needed while the reader reads
++  WAtomic first_next;         // the next band to take for each stage
++  WAtomic pred_held, pred_next;
++  WAtomic last_next;
++  WAtomic done;               // bands out
++  WAtomic busy;               // helpers at work
++} LLWhole;
++
++static void LLPublish(VP8LDecoder* const dec, int row) {
++  LLWhole* const w = (LLWhole*)dec->whole_ctx;
++  const long busy = ALoad(&w->busy);
++  AStore(&w->rows, row);
++  WSignal(&w->event);
++  if (row / LL_BAND - ALoad(&w->done) > LL_BACKLOG * (busy > 0 ? busy : 1)) {
++    WSignal(&w->standby);  // the helpers fall behind: one more
++  }
++}
++
++static WEBP_INLINE uint32_t* LLSlot(const LLWhole* const w, int b) {
++  return w->ring + ((size_t)(b % LL_RING) * (LL_BAND + 1) + 1) * w->width;
++}
++
++static WEBP_INLINE int LLBandEnd(const LLWhole* const w, int b) {
++  const int end = (b + 1) * LL_BAND;
++  return (end < w->height) ? end : w->height;
++}
++
++// Applies the transforms hi-1 down to lo to the rows of band b at 'in'; where
++// the rows are then.
++static const uint32_t* LLApply(const LLWhole* const w, int b, int hi, int lo,
++                               const uint32_t* in) {
++  uint32_t* const out = LLSlot(w, b);
++  int n = hi;
++  while (n-- > lo) {
++    VP8LInverseTransform(&w->dec->transforms[n], b * LL_BAND, LLBandEnd(w, b),
++                         in, out);
++    in = out;
++  }
++  return in;
++}
++
++static WEBP_INLINE const uint32_t* LLPixels(const LLWhole* const w, int b) {
++  return w->dec->pixels + (size_t)w->dec->width * b * LL_BAND;
++}
++
++static void LLFirst(const LLWhole* const w, int b) {
++  LLApply(w, b, w->dec->next_transform, w->first_lo, LLPixels(w, b));
++}
++
++static void LLPredict(const LLWhole* const w, int b) {
++  uint32_t* const out = LLSlot(w, b);
++  const uint32_t* const in =
++      (w->dec->next_transform > w->first_lo) ? out : LLPixels(w, b);
++  const int rows = LLBandEnd(w, b) - b * LL_BAND;
++  if (b > 0) memcpy(out - w->width, w->pred_top, w->width * sizeof(*out));
++  LLApply(w, b, w->pred + 1, w->pred, in);
++  memcpy(w->pred_top, out + (size_t)(rows - 1) * w->width,
++         w->width * sizeof(*out));
++}
++
++static void LLLast(const LLWhole* const w, int b) {
++  const VP8LDecoder* const dec = w->dec;
++  const WebPRGBABuffer* const buf = &dec->output->u.RGBA;
++  const int y0 = b * LL_BAND;
++  const uint32_t* in =
++      (w->pred >= 0 || dec->next_transform > w->first_lo) ? LLSlot(w, b)
++                                                          : LLPixels(w, b);
++  in = LLApply(w, b, w->last_hi, 0, in);
++  EmitRows(dec->output->colorspace, (const uint8_t*)in,
++           w->width * (int)sizeof(*in), w->width, LLBandEnd(w, b) - y0,
++           buf->rgba + (ptrdiff_t)y0 * buf->stride, buf->stride);
++}
++
++static void LLWorker(void* const ctx) {
++  LLWhole* const w = (LLWhole*)ctx;
++  VP8LDecoder* const dec = w->dec;
++  const long ready = (w->pred >= 0) ? 2 : 1;  // for the last transforms
++  int idle = 0;
++  for (;;) {
++    const long seen = WEpoch(&w->event);
++    const long seen_standby = WEpoch(&w->standby);
++    long b;
++    if (ALoad(&w->dec_held) == 0 && ACas(&w->dec_held, 0, 1)) {
++      w->dec_ok = DecodeImageData(dec, dec->pixels, dec->width, dec->height,
++                                  w->height, LLPublish);
++      AStore(&w->dec_end, 1);
++      WSignal(&w->event);
++      WSignal(&w->standby);
++      idle = 0;
++      continue;
++    }
++    if (!ALoad(&w->dec_end)) {
++      // while the reader reads: one helper, more only when it falls behind
++      const long helpers = ALoad(&w->busy);
++      if (helpers > 0 &&
++          ALoad(&w->rows) / LL_BAND - ALoad(&w->done) <=
++              (long)LL_BACKLOG * helpers) {
++        WIdle(&w->standby, seen_standby, &idle);
++        continue;
++      }
++    }
++    AAdd(&w->busy, 1);
++    if (w->pred >= 0 && ALoad(&w->pred_held) == 0) {
++      b = ALoad(&w->pred_next);
++      if (b < w->nbands && ALoad(&w->state[b]) >= 1 &&
++          ACas(&w->pred_held, 0, 1)) {
++        while ((b = ALoad(&w->pred_next)) < w->nbands &&
++               ALoad(&w->state[b]) >= 1) {
++          LLPredict(w, (int)b);
++          AStore(&w->state[b], 2);
++          AStore(&w->pred_next, b + 1);
++          WSignal(&w->event);
++        }
++        AStore(&w->pred_held, 0);
++        AAdd(&w->busy, -1);
++        WSignal(&w->event);
++        idle = 0;
++        continue;
++      }
++    }
++    b = ALoad(&w->last_next);
++    if (b < w->nbands && ALoad(&w->state[b]) >= ready &&
++        ACas(&w->last_next, b, b + 1)) {
++      LLLast(w, (int)b);
++      AStore(&w->state[b], 3);
++      AAdd(&w->done, 1);
++      AAdd(&w->busy, -1);
++      WSignal(&w->event);
++      idle = 0;
++      continue;
++    }
++    b = ALoad(&w->first_next);
++    if (b < w->nbands && ALoad(&w->rows) >= LLBandEnd(w, (int)b) &&
++        (b < LL_RING || ALoad(&w->state[b - LL_RING]) == 3) &&
++        ACas(&w->first_next, b, b + 1)) {
++      LLFirst(w, (int)b);
++      AStore(&w->state[b], 1);
++      AAdd(&w->busy, -1);
++      WSignal(&w->event);
++      idle = 0;
++      continue;
++    }
++    AAdd(&w->busy, -1);
++    if (ALoad(&w->dec_end)) {
++      // the bands the rows the reader finished cover: all of them, or as
++      // many as the row loop would have output before the error
++      const long rows = ALoad(&w->rows);
++      const long bands = (rows >= w->height) ? w->nbands : rows / LL_BAND;
++      if (ALoad(&w->done) >= bands) {
++        WSignal(&w->event);  // the others see it too
++        return;
++      }
++    }
++    WIdle(&w->event, seen, &idle);
++  }
++}
++
++// 1: decoded, 0: an error, -1: not taken (the row loop decodes it).
++static int DecodeWhole(VP8LDecoder* const dec) {
++  VP8Io* const io = dec->io;
++  const WebPDecBuffer* const output = dec->output;
++  LLWhole w;
++  size_t ring_px;
++  uint8_t* mem;
++  int n;
++  if (!dec->whole || webp_run_workers == NULL || dec->incremental ||
++      dec->last_pixel != 0 || dec->last_row != 0 || io->use_scaling ||
++      !WebPIsRGBMode(output->colorspace) ||
++      (uint64_t)io->width * io->height < LL_MIN_PIXELS ||
++      io->crop_left != 0 || io->crop_right != io->width ||
++      io->crop_top != 0 || io->crop_bottom != io->height ||
++      dec->height != io->height || output->width != io->width ||
++      output->height != io->height ||
++      webp_run_workers(LL_WORKERS, NULL, NULL) < 2) {
++    return -1;  // (on one worker the row loop is faster)
++  }
++  memset(&w, 0, sizeof(w));
++  w.dec = dec;
++  w.width = io->width;
++  w.height = io->height;
++  w.nbands = (w.height + LL_BAND - 1) / LL_BAND;
++  w.pred = -1;
++  for (n = 0; n < dec->next_transform; ++n) {
++    if (dec->transforms[n].type == PREDICTOR_TRANSFORM) w.pred = n;
++  }
++  w.first_lo = (w.pred >= 0) ? w.pred + 1 : 0;
++  w.last_hi = (w.pred >= 0) ? w.pred : 0;
++  ring_px = (size_t)LL_RING * (LL_BAND + 1) * w.width + w.width;
++  mem = (uint8_t*)WebPSafeMalloc(1ULL, ring_px * sizeof(uint32_t) +
++                                       w.nbands * sizeof(WAtomic));
++  if (mem == NULL) return -1;
++  w.ring = (uint32_t*)mem;
++  w.pred_top = w.ring + ring_px - w.width;
++  w.state = (WAtomic*)(w.ring + ring_px);
++  memset((void*)w.state, 0, w.nbands * sizeof(WAtomic));
++  dec->whole_ctx = &w;
++  webp_run_workers(LL_WORKERS, LLWorker, &w);
++  dec->whole_ctx = NULL;
++  WebPSafeFree(mem);
++  if (!w.dec_ok) return 0;
++  dec->last_row = w.height;
++  dec->last_out_row = w.height;
++  return 1;
++}
++
++#else   // no WEBP_WHOLE_DECODE
++
++static int DecodeWhole(VP8LDecoder* const dec) {
++  (void)dec;
++  return -1;
++}
++
++#endif
++
++//------------------------------------------------------------------------------
++
+ int VP8LDecodeImage(VP8LDecoder* const dec) {
+   VP8Io* io = NULL;
+   WebPDecParams* params = NULL;
+@@ -1773,9 +2030,14 @@ int VP8LDecodeImage(VP8LDecoder* const dec) {
+   }
+ 
+   // Decode.
+-  if (!DecodeImageData(dec, dec->pixels, dec->width, dec->height,
+-                       io->crop_bottom, ProcessRows)) {
+-    goto Err;
++  {
++    const int whole = DecodeWhole(dec);  // Deneb: on several workers
++    if (whole == 0) goto Err;
++    if (whole < 0 && !DecodeImageData(dec, dec->pixels, dec->width,
++                                      dec->height, io->crop_bottom,
++                                      ProcessRows)) {
++      goto Err;
++    }
+   }
+ 
+   params->last_y = dec->last_out_row;
+diff --git a/src/dec/vp8li_dec.h b/src/dec/vp8li_dec.h
+index 4e2eadb..139a124 100644
+--- a/src/dec/vp8li_dec.h
++++ b/src/dec/vp8li_dec.h
+@@ -94,6 +94,9 @@ struct VP8LDecoder {
+ 
+   uint8_t*         rescaler_memory;  // Working memory for rescaling work.
+   WebPRescaler*    rescaler;         // Common rescaler for all channels.
++
++  int              whole;         // Deneb: the whole picture is decoded at once
++  void*            whole_ctx;     // Deneb: the workers' state
+ };
+ 
+ //------------------------------------------------------------------------------
+diff --git a/src/dec/webp_dec.c b/src/dec/webp_dec.c
+index 5e7c23f..e9b9632 100644
+--- a/src/dec/webp_dec.c
++++ b/src/dec/webp_dec.c
+@@ -482,6 +482,8 @@ WEBP_NODISCARD static VP8StatusCode DecodeInto(const uint8_t* const data,
+     }
+     dec->alpha_data = headers.alpha_data;
+     dec->alpha_data_size = headers.alpha_data_size;
++    dec->whole = 1;  // Deneb: VP8DecodeWhole() may take it
++    dec->whole_out = params->output;
+ 
+     // Decode bitstream header, update io->width/io->height.
+     if (!VP8GetHeaders(dec, &io)) {
+@@ -506,6 +508,7 @@ WEBP_NODISCARD static VP8StatusCode DecodeInto(const uint8_t* const data,
+     if (dec == NULL) {
+       return VP8_STATUS_OUT_OF_MEMORY;
+     }
++    dec->whole = 1;  // Deneb: may be decoded on workers
+     if (!VP8LDecodeHeader(dec, &io)) {
+       status = dec->status;   // An error occurred. Grab error status.
+     } else {
+@@ -819,6 +822,8 @@ VP8StatusCode WebPGetFeaturesInternal(const uint8_t* data, size_t data_size,
+   return GetFeatures(data, data_size, features);
+ }
+ 
++int (*webp_run_workers)(int, void (*)(void*), void*) = NULL;  // Deneb
++
+ VP8StatusCode WebPDecode(const uint8_t* data, size_t data_size,
+                          WebPDecoderConfig* config) {
+   WebPDecParams params;
+diff --git a/src/dec/whole_dec.h b/src/dec/whole_dec.h
+new file mode 100644
+index 0000000..66c03aa
+--- /dev/null
++++ b/src/dec/whole_dec.h
+@@ -0,0 +1,80 @@
++// Deneb: what the decoders that run on the workers of webp_run_workers share.
++
++#ifndef WEBP_DEC_WHOLE_DEC_H_
++#define WEBP_DEC_WHOLE_DEC_H_
++
++#include "src/webp/types.h"
++
++#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
++#define WEBP_WHOLE_DECODE 1
++#include <intrin.h>
++
++__declspec(dllimport) int __stdcall SwitchToThread(void);
++__declspec(dllimport) int __stdcall WaitOnAddress(volatile void* address,
++                                                  void* compare, size_t size,
++                                                  unsigned long ms);
++__declspec(dllimport) void __stdcall WakeByAddressAll(void* address);
++#pragma comment(lib, "synchronization.lib")
++
++typedef volatile long WAtomic;
++// x86: loads acquire and stores release; only the compiler must keep order.
++static WEBP_INLINE long ALoad(const WAtomic* const p) {
++  const long v = *p;
++  _ReadWriteBarrier();
++  return v;
++}
++static WEBP_INLINE void AStore(WAtomic* const p, long v) {
++  _ReadWriteBarrier();
++  *p = v;
++}
++static WEBP_INLINE int ACas(WAtomic* const p, long from, long to) {
++  return _InterlockedCompareExchange(p, to, from) == from;
++}
++static WEBP_INLINE long AAdd(WAtomic* const p, long v) {
++  return _InterlockedExchangeAdd(p, v);
++}
++
++// A worker with nothing ready: spins a while, then gives way to others.
++static WEBP_INLINE void WPause(int* const n) {
++  if (++*n < 4096) {
++    _mm_pause();
++  } else {
++    SwitchToThread();
++    *n = 3072;
++  }
++}
++
++// What idle workers sleep on: every change that may give them work signals.
++typedef struct {
++  WAtomic epoch;
++  WAtomic sleepers;
++} WEvent;
++
++static WEBP_INLINE long WEpoch(WEvent* const e) { return ALoad(&e->epoch); }
++
++static WEBP_INLINE void WSignal(WEvent* const e) {
++  AAdd(&e->epoch, 1);  // a full barrier: the change is seen first
++  if (ALoad(&e->sleepers) != 0) WakeByAddressAll((void*)&e->epoch);
++}
++
++// A worker that found nothing to do since the epoch 'seen': spins a little,
++// then sleeps until the next signal.
++static WEBP_INLINE void WIdle(WEvent* const e, long seen, int* const n) {
++  if (ALoad(&e->epoch) != seen) {
++    *n = 0;
++    return;
++  }
++  if (++*n < 256) {
++    _mm_pause();
++    return;
++  }
++  AAdd(&e->sleepers, 1);
++  if (ALoad(&e->epoch) == seen) {
++    WaitOnAddress(&e->epoch, &seen, sizeof(seen), 0xFFFFFFFFu);
++  }
++  AAdd(&e->sleepers, -1);
++  *n = 0;
++}
++#endif
++
++#endif  // WEBP_DEC_WHOLE_DEC_H_
+diff --git a/src/webp/decode.h b/src/webp/decode.h
+index 1f0d0c2..ee727b0 100644
+--- a/src/webp/decode.h
++++ b/src/webp/decode.h
+@@ -508,6 +508,17 @@ WEBP_NODISCARD WEBP_EXTERN WebPIDecoder* WebPIDecode(
+ WEBP_EXTERN VP8StatusCode WebPDecode(const uint8_t* data, size_t data_size,
+                                      WebPDecoderConfig* config);
+ 
++// Deneb: when set, WebPDecode() and the WebPDecode*() helpers decode a
++// picture of a quarter of a megapixel or more, lossy or lossless, to RGB(A)
++// on workers it runs: it calls worker(ctx) up to n times, on threads at once,
++// the caller one of them, and returns when every call has. A call may begin
++// late, after others have returned. With worker NULL it runs nothing and
++// returns how many calls it would make at once (at most n): below 2 the
++// picture is decoded row after row as without it. The same pixels and status
++// as without it.
++WEBP_EXTERN int (*webp_run_workers)(int n, void (*worker)(void* ctx),
++                                    void* ctx);
++
+ #ifdef __cplusplus
+ }    // extern "C"
+ #endif

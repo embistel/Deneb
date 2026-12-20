@@ -1,9 +1,13 @@
-// WebP via libwebp: stills, frame 1 of an animation (still path), and playback (frames decoded in parallel).
+// WebP via libwebp: stills, frame 1 of an animation (still path), and playback (frames decoded in parallel). Deneb's
+// libwebp (ports/libwebp) decodes a picture of a quarter of a megapixel or more on the shared pool, through
+// webp_run_workers: a lossy one's bitstream read row after row while others reconstruct, filter and convert the rows
+// read (a wavefront), a lossless one's pixels read while others transform and convert the rows read; the same pixels.
 #include "codec/anim.h"
 #include "codec/codec.h"
 
 #include <webp/decode.h>
 #include <webp/demux.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -14,6 +18,27 @@
 #include <vector>
 
 namespace deneb {
+
+namespace {
+
+// libwebp's workers: on the pool, within the calling thread's share of it. The calling thread takes part at the pool's
+// priority meanwhile: it may be the one reading the bitstream, which the others wait for. Asked first (worker NULL) how
+// many there would be: on one (a thread that runs serially, a limit of one) libwebp decodes row after row as before.
+int RunWebpWorkers(int n, void (*worker)(void*), void* ctx)
+{
+    const size_t workers = ThreadSerial() ? 1 : std::min<size_t>(size_t(std::max(n, 1)), MaxThreads());
+    if (!worker) return int(workers);
+    const HANDLE self = GetCurrentThread();
+    const int priority = GetThreadPriority(self), poolPriority = WorkerPriority();
+    const bool raise = workers > 1 && !ThreadSerial() && priority != THREAD_PRIORITY_ERROR_RETURN && priority != poolPriority &&
+                       SetThreadPriority(self, poolPriority);
+    ParallelFor(workers, [&](size_t) { worker(ctx); });
+    if (raise) SetThreadPriority(self, priority);
+    return int(workers);
+}
+const bool kWebpHooked = (webp_run_workers = RunWebpWorkers, true);
+
+}
 
 bool DecodeWebp(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
@@ -310,7 +335,9 @@ private:
             cfg.output.u.RGBA.rgba = sl.px.data();
             cfg.output.u.RGBA.stride = f.w * 4;
             cfg.output.u.RGBA.size = sl.px.size();
-            cfg.options.use_threads = batch_ == 1;  // libwebp's own filter thread, when frames are not decoded side by side
+            // libwebp's own filter thread, when frames are not decoded side by side (a frame of a quarter of a megapixel
+            // or more goes on the pool instead, through webp_run_workers)
+            cfg.options.use_threads = batch_ == 1;
             sl.ok = WebPDecode(f.bytes, f.size, &cfg) == VP8_STATUS_OK;
             WebPFreeDecBuffer(&cfg.output);
         };

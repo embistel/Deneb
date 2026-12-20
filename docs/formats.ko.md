@@ -11,7 +11,7 @@
 | JPEG XL | `.jxl` | libjxl (Deneb 빌드는 내장 GPU가 마지막 단계를 맡도록 패치한 것). 8~134 MP의 8-bit 컬러 정지 이미지는 내장 GPU(Intel, 통합 메모리)와 디코딩을 나눔: 재압축한 JPEG는 IDCT·색 변환을 맡아 원본 JPEG를 libjpeg-turbo로 푼 것과 같은 픽셀, sRGB 손실 이미지는 XYB → sRGB 변환을 맡아 libjxl과 거의 모두 1단계 이내(채도 높은 색의 어두운 채널은 드물게 5단계) |
 | AVIF | `.avif` `.avifs` | libavif + dav1d(색 변환은 띠로 나눠 동시에, libavif와 같은 픽셀). 알파와 필름 그레인이 없는 2 MP 이상, 한 변 16384 px 이하의 8-bit 4:2:0 정지 이미지는 내장 GPU의 하드웨어 AV1 디코더(Windows의 AV1 Video Extension)로도 풀며 픽셀은 같음 |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL). 알파와 잘라내기(clap)가 없는 8-bit 4:2:0 이미지는 YCbCr로 받아 libyuv로 띠를 나눠 동시에 변환(색차는 libavif처럼 보간). 그중 2 MP 이상, 한 변 16384 px 이하인 이미지(HEVC 그림 한 장이나 그 격자)는 내장 GPU의 하드웨어 HEVC 디코더(Windows의 HEVC Video Extension)로도 풀고 격자 맞추기와 회전도 거기서 하며 픽셀은 같음 |
-| WebP | `.webp` | libwebp |
+| WebP | `.webp` | libwebp (Deneb의 빌드: 4분의 1 메가픽셀 이상인 그림을 여러 스레드로 디코딩. 손실은 비트스트림을 줄마다 읽는 동안 다른 스레드가 읽은 줄을 복원·루프 필터·변환하고 줄마다 위 줄을 조금 뒤따름, 무손실은 픽셀을 읽는 동안 다른 스레드가 16줄 띠로 변환. 46 MP를 32스레드로: 손실 0.15초(1.7.2는 0.47초), 무손실 0.37초(0.61), 4스레드로 0.15초와 0.38초, 1스레드는 전과 같음. 애니메이션의 큰 프레임도. 픽셀과 오류는 같음) |
 | JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩, 한 변 65535 px까지: libjpeg와 Windows는 65500까지). VRAM에 들어가는 8 MP 이상(프로그레시브는 1 MP 이상) 8-bit 사진은 nvJPEG(GPU), 단 재시작 마커가 있는 베이스라인 JPEG는 CPU가 더 빨라 제외. 내장 GPU(Intel, 통합 메모리)의 하드웨어 JPEG 엔진은 2 MP 이상, 한 변 16384 px 이하의 4:2:0·4:2:2·그레이 베이스라인 JPEG(재시작 마커 없는 것) |
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG | `.png` | libspng (16-bit, sBIT). 인터레이스가 아니고 샘플이 8·16비트(또는 8비트 팔레트, tRNS 색 키 없음)이며 줄 데이터가 256 KB 이상인 이미지는 이미지 데이터를 libdeflate로 한 번에 풀고, 모든 스레드가 줄의 필터를 되돌립니다(각 줄이 위 줄보다 한 블록 뒤에서 따라감). 46 MP RGB를 32스레드에서 0.14초(libspng 0.44초), 한 스레드에서 0.28초, 321 MP는 2.82초가 0.88초. 픽셀은 같음. APNG 프레임 합성은 자체 구현 |

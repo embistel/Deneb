@@ -30,7 +30,11 @@ on all threads, and the steps of LibRaw's own development (the copy into its ima
 conversion, the picture through the gamma curve) on all threads (`*.patch` there).
 tinyexr is built from `ports\tinyexr`: its threads on, run on Deneb's thread pool, ZIP blocks inflated by libdeflate,
 a scanline image's rows handed over as they are decoded, and an uncompressed block's halves checked against its data
-when they are read as halves (for the integrated GPU) as they are when read as floats. vcpkg runs only when the build folder is configured, so
+when they are read as halves (for the integrated GPU) as they are when read as floats.
+libwebp is built from `ports\libwebp`: a picture of a quarter of a megapixel or more is decoded on Deneb's thread pool
+(`webp_run_workers`), a lossy one's bitstream read row after row while other threads reconstruct, loop-filter and
+convert the rows read, a lossless one's pixels read while others transform and convert them
+(`whole-picture-workers.patch`). vcpkg runs only when the build folder is configured, so
 after changing a file there, touch `vcpkg.json` (its date is enough) before `build.cmd`.
 
 Build through `build.cmd` rather than `cmake --build` straight from a console: it switches the console to UTF-8
