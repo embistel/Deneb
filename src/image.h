@@ -28,8 +28,14 @@ struct ColorInfo {
     uint8_t matrix = kUnspecified;  // YCbCr matrix of the coded data (decoders already output RGB)
     bool fullRange = true;
     float peakNits = 0;             // signalled peak: MaxCLL, mastering display or JPEG XL intensity target (0 = none)
+    // Linear transfer only: cd/m² of sample 1.0 when the samples are light to be shown (scRGB: kScRgbNits, as JPEG XR
+    // float and Special K's linear JPEG XL captures store it). 0: linear data, shown through its window (EXR).
+    float linearNits = 0;
+    static constexpr float kScRgbNits = 80.0f;
 
-    bool IsHdr() const { return transfer == kPQ || transfer == kHLG; }
+    // Linear light with a known scale (scRGB): drawn as HDR, as PQ / HLG are.
+    bool IsLinearLight() const { return transfer == kLinear && linearNits > 0; }
+    bool IsHdr() const { return transfer == kPQ || transfer == kHLG || IsLinearLight(); }
     // Primaries and transfer both given (CICP, as PNG cICP writes it): samples are fractions of the full range.
     bool Tagged() const { return primaries != 0 && primaries != kUnspecified && transfer != 0 && transfer != kUnspecified; }
     bool IsLinear() const { return transfer == kLinear; }
@@ -220,6 +226,9 @@ void ComputeStats(Image& img);
 // Images with a colour tag (CICP primaries and transfer, or PQ/HLG/linear/BT.2020) keep their bit depth (it defines
 // the signal scale).
 void RefineBitDepth(Image& img);
+// Whether a colour sample (alpha left out) of a U16 or F32 image is v or more (false for U8), from the image's
+// stats (ComputeStats, made here when not yet made: the same pass an open makes after the decode).
+bool AnyColorAtLeast(Image& img, double v);
 // The sample value the adjustments (curves, brightness / contrast, highlights / shadows) take as full white:
 // NominalMax, but for float data that reaches 2 or more and no colour tag reads (raw sensor values, ADU, ...) the
 // 2^n - 1 that holds its top, as an integer image of n bits would have it (1.0 there would leave every sample above

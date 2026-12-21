@@ -86,9 +86,51 @@ void DispatchManagedRow(const Image& img, const uint8_t* row, const int32_t* xs,
     }
 }
 
+// A linear float row (scRGB): eight pixels at a time through ColorTables' tone curve and encode, sampled at xs.
+template <uint32_t Ch>
+void RenderLinearRow(const float* row, const int32_t* xs, int width, uint32_t* dst, uint32_t background, bool gray,
+    const ColorTables& tables)
+{
+    int x = 0;
+    const __m256i kNeg1 = _mm256_set1_epi32(-1), kZero = _mm256_setzero_si256(), kCh = _mm256_set1_epi32(int(Ch));
+    const __m256i vBg = _mm256_set1_epi32(int(background));
+    const uint32_t c1 = gray ? 0 : 1, c2 = gray ? 0 : 2;
+    for (; x + 8 <= width; x += 8) {
+        const __m256i sx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xs + x));
+        const __m256i valid = _mm256_cmpgt_epi32(sx, kNeg1);
+        if (_mm256_testz_si256(valid, valid)) {
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), vBg);
+            continue;
+        }
+        const __m256i i = _mm256_mullo_epi32(_mm256_max_epi32(sx, kZero), kCh);
+        const __m256 r = _mm256_i32gather_ps(row, i, 4);
+        const __m256 g = gray ? r : _mm256_i32gather_ps(row + c1, i, 4);
+        const __m256 b = gray ? r : _mm256_i32gather_ps(row + c2, i, 4);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), _mm256_blendv_epi8(vBg, tables.MapLinear8(r, g, b), valid));
+    }
+    for (; x < width; ++x) {
+        const int32_t sx = xs[x];
+        if (sx < 0) { dst[x] = background; continue; }
+        const size_t i = size_t(sx) * Ch;
+        dst[x] = tables.MapLinear(row[i], row[i + c1], row[i + c2]);
+    }
+}
+
+void DispatchLinearRow(const Image& img, const uint8_t* row, const int32_t* xs, int width, uint32_t* dst,
+    uint32_t background, bool gray, const ColorTables& tables)
+{
+    const float* f = reinterpret_cast<const float*>(row);
+    switch (img.channels) {
+    case 1: RenderLinearRow<1>(f, xs, width, dst, background, gray, tables); break;
+    case 2: RenderLinearRow<2>(f, xs, width, dst, background, gray, tables); break;
+    case 3: RenderLinearRow<3>(f, xs, width, dst, background, gray, tables); break;
+    default: RenderLinearRow<4>(f, xs, width, dst, background, gray, tables); break;
+    }
+}
+
 // PQ / HLG / BT.2020 images: the shader's colour transform on the CPU (SDR output). Integer images go through
-// ColorTables (tabulated transfer, tone curve and encode, AVX2 for non-HLG), float images through the exact
-// per-pixel function.
+// ColorTables (tabulated transfer, tone curve and encode, AVX2 for non-HLG), linear float images (scRGB) through its
+// tone curve and encode (AVX2), other float images through the exact per-pixel function.
 void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<int32_t>& xs, const std::vector<int32_t>& ys,
     int width, uint32_t background, std::vector<uint32_t>& out, bool wide)
 {
@@ -104,8 +146,11 @@ void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<i
             maxCode = uint32_t(m);
         }
         tables = std::make_unique<ColorTables>(ct, v.lo, v.hi, maxCode);
+    } else if (ct.transfer == SignalTransfer::Linear) {
+        tables = std::make_unique<ColorTables>(ct, v.lo, v.hi, 0);  // (no decode table: the samples are light)
     }
-    const bool vecTables = tables && tables->VectorMap() && (ch == 1 || ch == 2 || ch == 4);
+    const bool linearFloat = tables && img.type == PixelType::F32;
+    const bool vecTables = tables && !linearFloat && tables->VectorMap() && (ch == 1 || ch == 2 || ch == 4);
     float inv[3];
     for (int c = 0; c < 3; ++c) {
         const float r = v.hi[c] - v.lo[c];
@@ -119,6 +164,10 @@ void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<i
             uint32_t* dst = out.data() + y * size_t(width);
             if (sy < 0) { FillRow(dst, width, background); continue; }
             const uint8_t* row = img.Row(uint32_t(sy));
+            if (linearFloat) {
+                DispatchLinearRow(img, row, xsPtr, width, dst, background, gray, *tables);
+                continue;
+            }
             if (vecTables) {
                 const bool safe = SafeWordGather(img, uint32_t(sy));
                 if (img.type == PixelType::U8)

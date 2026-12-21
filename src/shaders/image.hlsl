@@ -385,7 +385,7 @@ float3 ManagedColor(float3 s)
         float3 e = HlgInverseOetf(s);
         float ys = dot(e, float3(gCsc0.w, gCsc1.w, gCsc2.w));
         nits = e * (gRefWhite * pow(max(ys, 1e-6), gHlgGamma - 1));
-    } else if (gTransfer == 2) nits = max(s, 0) * gRefWhite;
+    } else if (gTransfer == 2) nits = s * gRefWhite;  // (negative: outside the primaries, clipped after the matrix)
     else nits = SrgbToLinear(saturate(s)) * gRefWhite;
     float3 rgb = max(float3(dot(gCsc0.xyz, nits), dot(gCsc1.xyz, nits), dot(gCsc2.xyz, nits)), 0);
     if (gToneMap) {

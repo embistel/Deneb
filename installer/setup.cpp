@@ -405,7 +405,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         const std::wstring main = L"Install Deneb " + pl.version;
         const std::wstring content =
             L"Fast GPU image viewer for Luciora: JPH (HTJ2K), JP2/J2K, JPEG XL, AVIF, HEIC, WebP, JPEG, PNG, TIFF, "
-            L"EXR, QOI, JPEG-LS, camera RAW, .gz and more. Adds Explorer thumbnails for .jph, .jp2, .jxl, .exr, .qoi, "
+            L"EXR, QOI, JPEG-LS, camera RAW, .gz and more. Adds Explorer thumbnails for .jph, .jp2, .jxl, .avif, .heic, .exr, .qoi, "
             L".bmp.gz, camera RAW (.cr2 .nef .arw .dng ...), ...\n\n"
             L"Installs for the current user into\n" + dir + L"\n(no administrator rights needed).";
         TASKDIALOG_BUTTON buttons[] = {

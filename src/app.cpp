@@ -8860,8 +8860,10 @@ std::wstring App::StatusRight() const
     }
     s += AdjustSummary();
     if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"\u00D7" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
-    // The stretch is a badge (StatusTags); a float image as it opens is shown over its range, written here.
-    if (!lockApplied_ && ShownStretch() == Stretching::Full && image_ && image_->type == PixelType::F32 && !image_->UsesFileWindow()) {
+    // The stretch is a badge (StatusTags); a float image as it opens is shown over its range, written here (not an HDR
+    // one drawn through its colour transform: its samples are light, not a window of them).
+    if (!lockApplied_ && ShownStretch() == Stretching::Full && image_ && image_->type == PixelType::F32 && !image_->UsesFileWindow() &&
+        !(image_->color.Managed() && view_.colorManage)) {
         wchar_t buf[64];
         swprintf(buf, 64, L"[%.4g..%.4g] ", std::min(view_.lo[0], view_.hi[0]), std::max(view_.lo[0], view_.hi[0]));
         s += buf;

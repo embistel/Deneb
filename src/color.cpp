@@ -132,7 +132,9 @@ ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out, bool 
 
     const float sdrWhite = out.hdr ? std::max(out.sdrWhiteNits, 1.0f) : kSdrReferenceWhite;
     t.scRgb = out.hdr;
-    t.refWhite = t.transfer == SignalTransfer::HLG ? kHlgNominalPeak : sdrWhite;
+    // Linear light with a scale of its own (scRGB: 1.0 = 80 cd/m²) is absolute, as PQ is: the same on SDR and HDR
+    // output, and the same picture as the scene's PQ capture.
+    t.refWhite = t.transfer == SignalTransfer::HLG ? kHlgNominalPeak : c.IsLinearLight() ? c.linearNits : sdrWhite;
     t.dstPeak = out.hdr ? std::max(out.peakNits, sdrWhite) : kSdrReferenceWhite;
     t.outScale = out.hdr ? 1.0f / kScRgbUnit : 1.0f / t.dstPeak;
     t.uiScale = out.hdr ? sdrWhite / kScRgbUnit : 1.0f;
@@ -156,7 +158,9 @@ ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out, bool 
     case SignalTransfer::HLG:
         t.srcPeak = t.refWhite * std::pow(HlgInverseOetf(std::min(maxSignal, 1.0f)), t.hlgGamma);
         break;
-    case SignalTransfer::Linear: t.srcPeak = std::max(maxSignal, 0.0f) * t.refWhite; break;
+    case SignalTransfer::Linear:
+        t.srcPeak = haveStats || c.peakNits <= 0 ? std::max(maxSignal, 0.0f) * t.refWhite : c.peakNits;
+        break;
     default: t.srcPeak = t.refWhite; break;
     }
     t.srcPeak = std::max(t.srcPeak, 1.0f);
@@ -181,8 +185,8 @@ void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3
         for (int i = 0; i < 3; ++i) nits[i] = e[i] * s;
         break;
     }
-    case SignalTransfer::Linear:
-        for (int i = 0; i < 3; ++i) nits[i] = std::max(in[i], 0.0f) * t.refWhite;
+    case SignalTransfer::Linear:  // (negative samples are colours outside the primaries: clipped after the matrix)
+        for (int i = 0; i < 3; ++i) nits[i] = in[i] * t.refWhite;
         break;
     default:
         for (int i = 0; i < 3; ++i) nits[i] = SrgbToLinear(std::clamp(in[i], 0.0f, 1.0f)) * t.refWhite;
@@ -208,7 +212,7 @@ float DecodeSignal(const ColorTransform& t, float s)
     switch (t.transfer) {
     case SignalTransfer::PQ: return PqToNits(s);
     case SignalTransfer::HLG: return HlgInverseOetf(s);
-    case SignalTransfer::Linear: return std::max(s, 0.0f) * t.refWhite;
+    case SignalTransfer::Linear: return s * t.refWhite;
     default: return SrgbToLinear(std::clamp(s, 0.0f, 1.0f)) * t.refWhite;
     }
 }
@@ -220,9 +224,16 @@ ColorTables::ColorTables(const ColorTransform& t, const float lo[3], const float
         int same = -1;
         for (int k = 0; k < c; ++k)
             if (lo[k] == lo[c] && hi[k] == hi[c]) same = k;
-        if (same >= 0) { dec_[c] = dec_[same]; continue; }
+        if (same >= 0) {
+            dec_[c] = dec_[same];
+            linLo_[c] = linLo_[same];
+            linScale_[c] = linScale_[same];
+            continue;
+        }
         decode_[c].resize(size_t(maxCode) + 1);
         const float range = hi[c] - lo[c], inv = std::fabs(range) > 1e-20f ? 1.0f / range : 1e20f, l = lo[c];
+        linLo_[c] = l;
+        linScale_[c] = inv * t_.refWhite;
         float* d = decode_[c].data();
         ParallelRange(decode_[c].size(), 4096, [&](size_t b, size_t e) {
             for (size_t i = b; i < e; ++i) d[i] = DecodeSignal(t_, (float(i) - l) * inv);
@@ -259,6 +270,20 @@ uint32_t ColorTables::MapBGRA(uint32_t r, uint32_t g, uint32_t b) const
         const float s = t_.refWhite * std::pow(std::max(ys, 1e-6f), t_.hlgGamma - 1.0f);
         for (float& v : nits) v *= s;
     }
+    return MapNits(nits);
+}
+
+uint32_t ColorTables::MapLinear(float r, float g, float b) const
+{
+    const float in[3] = {r, g, b};
+    float nits[3];
+    // NaN black, infinities held to a finite level (the matrix must not make NaN of them, the encode's index stay in range)
+    for (int i = 0; i < 3; ++i) nits[i] = in[i] == in[i] ? std::clamp((in[i] - linLo_[i]) * linScale_[i], -1e9f, 1e9f) : 0.0f;
+    return MapNits(nits);
+}
+
+uint32_t ColorTables::MapNits(const float nits[3]) const
+{
     float rgb[3];
     for (int i = 0; i < 3; ++i) rgb[i] = std::max(t_.csc[i][0] * nits[0] + t_.csc[i][1] * nits[1] + t_.csc[i][2] * nits[2], 0.0f);
     float scale = t_.outScale;
@@ -283,7 +308,23 @@ __m256i ColorTables::MapBGRA8(__m256i r, __m256i g, __m256i b) const
     const __m256 n0 = _mm256_i32gather_ps(dec_[0], _mm256_min_epu32(r, vMax), 4);
     const __m256 n1 = _mm256_i32gather_ps(dec_[1], _mm256_min_epu32(g, vMax), 4);
     const __m256 n2 = _mm256_i32gather_ps(dec_[2], _mm256_min_epu32(b, vMax), 4);
+    return MapNits8(n0, n1, n2);
+}
 
+__m256i ColorTables::MapLinear8(__m256 r, __m256 g, __m256 b) const
+{
+    // (sample - lo) * scale, as MapLinear: NaN made 0, infinities held to +-1e9 cd/m²
+    const __m256 vLo = _mm256_set1_ps(-1e9f), vHi = _mm256_set1_ps(1e9f);
+    auto nits = [&](__m256 v, float lo, float scale) {
+        __m256 n = _mm256_mul_ps(_mm256_sub_ps(v, _mm256_set1_ps(lo)), _mm256_set1_ps(scale));
+        n = _mm256_and_ps(n, _mm256_cmp_ps(n, n, _CMP_ORD_Q));
+        return _mm256_min_ps(_mm256_max_ps(n, vLo), vHi);
+    };
+    return MapNits8(nits(r, linLo_[0], linScale_[0]), nits(g, linLo_[1], linScale_[1]), nits(b, linLo_[2], linScale_[2]));
+}
+
+__m256i ColorTables::MapNits8(__m256 n0, __m256 n1, __m256 n2) const
+{
     const __m256 vZero = _mm256_setzero_ps(), vOne = _mm256_set1_ps(1.0f);
     // std::max(x, 0.0f) = (x < 0) ? 0 : x -> max_ps(0, x) keeps x when x is NaN, matching the scalar code.
     auto mat = [&](int row) {
@@ -323,6 +364,37 @@ __m256i ColorTables::MapBGRA8(__m256i r, __m256i g, __m256i b) const
 }
 #pragma float_control(pop)
 
+bool IccCicpTag(const uint8_t* icc, size_t size, ColorInfo& c, size_t* need)
+{
+    auto be32 = [&](size_t at) { return uint32_t(icc[at]) << 24 | uint32_t(icc[at + 1]) << 16 | uint32_t(icc[at + 2]) << 8 | icc[at + 3]; };
+    size_t want = 132;  // the header and the tag count
+    if (size >= want) {
+        if (std::memcmp(icc + 36, "acsp", 4) != 0) return false;
+        const uint32_t count = be32(128);
+        if (count > 1024) return false;
+        want = 132 + size_t(count) * 12;
+        if (size >= want) {
+            for (uint32_t i = 0; i < count; ++i) {
+                const size_t e = 132 + size_t(i) * 12;
+                if (std::memcmp(icc + e, "cicp", 4) != 0) continue;
+                const size_t off = be32(e + 4);
+                if (be32(e + 8) < 12 || off > (size_t(1) << 26)) return false;
+                want = off + 12;
+                if (size < want) break;
+                if (std::memcmp(icc + off, "cicp", 4) != 0) return false;  // the tag's type
+                c.primaries = icc[off + 8];
+                c.transfer = icc[off + 9];
+                c.matrix = icc[off + 10];
+                c.fullRange = icc[off + 11] != 0;
+                return true;
+            }
+            if (size >= want) return false;  // no cicp tag
+        }
+    }
+    if (need) *need = want;
+    return false;
+}
+
 std::string ColorDescription(const ColorInfo& c)
 {
     if (c.primaries == ColorInfo::kUnspecified && c.transfer == ColorInfo::kUnspecified) return "unspecified (shown as stored)";
@@ -331,6 +403,7 @@ std::string ColorDescription(const ColorInfo& c)
     std::string s = p ? p : c.primaries == ColorInfo::kUnspecified ? "primaries unspecified" : Format("primaries %u", c.primaries);
     s += ", ";
     s += t ? t : c.transfer == ColorInfo::kUnspecified ? "transfer unspecified" : Format("transfer %u", c.transfer);
+    if (c.IsLinearLight()) s += Format(" (%s1.0 = %.0f cd/m\xC2\xB2)", c.linearNits == ColorInfo::kScRgbNits ? "scRGB, " : "", c.linearNits);
     if (c.peakNits > 0) s += Format(", signalled peak %.0f cd/m\xC2\xB2", c.peakNits);
     return s;
 }
@@ -339,6 +412,7 @@ std::string ColorShortName(const ColorInfo& c)
 {
     if (c.transfer == ColorInfo::kPQ) return "HDR PQ";
     if (c.transfer == ColorInfo::kHLG) return "HDR HLG";
+    if (c.IsLinearLight()) return c.linearNits == ColorInfo::kScRgbNits ? "HDR scRGB" : "HDR linear";
     if (c.primaries == ColorInfo::kBT2020) return "BT.2020";
     return {};
 }

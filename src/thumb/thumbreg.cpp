@@ -21,18 +21,22 @@ const wchar_t* kExtensions[] = {
     L"jph", L"jhc", L"j2c", L"j2k", L"jpc", L"jp2", L"jpx", L"jpf", L"jxl", L"qoi", L"exr", L"hdr", L"pic", L"pfm",
     L"pgm", L"ppm", L"pbm", L"pnm", L"pam", L"jls", L"tga", L"psd", L"svg", L"svgz", L"fit", L"fits", L"fts", L"fz", L"gz",
     L"dcm", L"dicom",
+    // Windows' own handler for these needs a codec from the Store (AV1 / HEVC Video Extension), often not installed
+    L"avif", L"avifs", L"heic", L"heif", L"hif",
     L"dng", L"cr2", L"cr3", L"crw", L"nef", L"nrw", L"arw", L"srf", L"sr2",
     L"orf", L"ori", L"rw2", L"rwl", L"raf", L"pef", L"ptx", L"srw",
     L"iiq", L"cap", L"3fr", L"fff", L"mrw", L"mdc", L"x3f",
     L"mef", L"mos", L"erf", L"dcr", L"kdc", L"k25", L"sti", L"bay", L"ari",
 };
-// JPEG: Deneb takes these over from the handler Explorer has for them (Windows' own), recorded as their delegate
-// (kDelegateKey), and passes each file on to it: Deneb makes a JPEG's thumbnail only when the delegate cannot, as for
-// 65501..65535 px a side (libjpeg's limit, Windows' with it), 12-bit or lossless JPEG.
-const wchar_t* kWrapped[] = {L"jpg", L"jpeg", L"jpe", L"jfif"};
+// JPEG, PNG, JPEG XR: Deneb takes these over from the handler Explorer has for them (Windows' own), recorded as their
+// delegate (kDelegateKey), and passes each file on to it: Deneb makes the thumbnail only when the delegate cannot, as
+// for 65501..65535 px a side (libjpeg's limit, Windows' with it), 12-bit or lossless JPEG, or when the file is HDR
+// (a PQ / HLG PNG, a float JPEG XR: Windows shows their raw signal), tone-mapped.
+const wchar_t* kWrapped[] = {L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"jxr", L"wdp", L"hdp"};
 const wchar_t* kDelegateKey = L"Software\\Deneb\\ThumbnailDelegate";
-// Deneb made these in 1.5.15 (to draw a badge in): Windows' own again, the badge now an overlay.
-const wchar_t* kRetired[] = {L"png", L"webp", L"tif", L"tiff"};
+// Deneb made these in 1.5.15 (to draw a badge in): Windows' own again, the badge now an overlay. (PNG came back as
+// a wrapped type.)
+const wchar_t* kRetired[] = {L"webp", L"tif", L"tiff"};
 // The badge's icon overlays: their class and their name among Explorer's overlay identifiers.
 struct OverlayReg {
     const wchar_t* clsid;
@@ -133,7 +137,7 @@ void RemoveExtension(const std::wstring& ext)
         DeleteValue(HKEY_CURRENT_USER, key, L"PerceivedType");
 }
 
-// Takes a JPEG extension over (kWrapped): Deneb's registration of it taken off first (1.5.15's, or an earlier one of
+// Takes a JPEG, PNG or JPEG XR extension over (kWrapped): Deneb's registration of it taken off first (1.5.15's, or an earlier one of
 // this kind), the handler Explorer then resolves is recorded as the delegate, and Deneb's handler goes in at the
 // extension's own key. Kept when a handler above that key (the default app's ProgID) would still win.
 Outcome WrapExtension(const std::wstring& ext)

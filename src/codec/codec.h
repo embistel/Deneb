@@ -184,6 +184,13 @@ bool DecodeStb(const uint8_t* data, size_t size, Image& out, std::string& err);
 // GIF frame 1 (composited like the following frames will be); sets animated/frameCount.
 bool DecodeGif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeWic(const uint8_t* data, size_t size, Image& out, std::string& err);
+// Whether a file is HDR by its header alone (head: its first bytes), for the thumbnails Deneb makes instead of
+// Windows: a PNG whose cICP (else its iCCP profile's cicp tag) says PQ or HLG; a JPEG XR in a float, half or
+// fixed-point format (scRGB). need: the bytes the answer wants when they go past head (a large chunk before a PNG's
+// image data), else 0. Other formats: false.
+bool HdrHeader(const uint8_t* head, size_t size, size_t& need);
+bool PngHdrHeader(const uint8_t* head, size_t size, size_t& need);
+bool JxrScRgbHeader(const uint8_t* head, size_t size, size_t& need);
 // An SVG, drawn once on the CPU (lunasvg) at a size picked here, since it has no pixels of its own:
 //   fit == 0 (the viewer)   scaled up to fill a 3840 x 2160 box; a larger document keeps its own size, up to
 //                           8192 pixels a side
@@ -224,6 +231,8 @@ bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int
 // The first `want` bytes (or fewer: all there are) of what a gzip stream holds, for reading a header; false when
 // nothing could be inflated.
 bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out);
+// The same for a zlib stream (PNG's iCCP).
+bool ZlibPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out);
 // One gzip, zlib or raw deflate stream (told apart by its first bytes) into out, at most cap bytes; n: the bytes it
 // held. False when it is damaged or holds more than cap. Small pieces (a FITS tile): no threads of its own.
 bool InflateInto(const uint8_t* data, size_t size, uint8_t* out, size_t cap, size_t& n);

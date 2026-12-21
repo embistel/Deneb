@@ -246,6 +246,27 @@ bool JxlXmp(const uint8_t* data, size_t size, std::string& xmp)
 }
 
 namespace {
+// Colour of the pixels libjxl will output (for lossy XYB files not necessarily the original space), at
+// JXL_DEC_COLOR_ENCODING. ICC-only files have no encoded profile and stay unspecified (shown as stored).
+void ReadColorEncoding(JxlDecoder* dec, const JxlBasicInfo& info, ColorInfo& color)
+{
+    JxlColorEncoding ce{};
+    if (JxlDecoderGetColorAsEncodedProfile(dec, JXL_COLOR_PROFILE_TARGET_DATA, &ce) != JXL_DEC_SUCCESS ||
+        ce.color_space == JXL_COLOR_SPACE_XYB || ce.color_space == JXL_COLOR_SPACE_UNKNOWN)
+        return;
+    // JxlPrimaries / JxlTransferFunction use CICP numbers; P3 with a D65 white is Display P3.
+    if (ce.color_space == JXL_COLOR_SPACE_GRAY) color.primaries = ColorInfo::kBT709;
+    else if (ce.primaries == JXL_PRIMARIES_SRGB || ce.primaries == JXL_PRIMARIES_2100) color.primaries = uint8_t(ce.primaries);
+    else if (ce.primaries == JXL_PRIMARIES_P3)
+        color.primaries = ce.white_point == JXL_WHITE_POINT_DCI ? ColorInfo::kDciP3 : ColorInfo::kDisplayP3;
+    if (ce.transfer_function != JXL_TRANSFER_FUNCTION_GAMMA && uint32_t(ce.transfer_function) <= 255)
+        color.transfer = uint8_t(ce.transfer_function);
+    else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_GAMMA && std::fabs(ce.gamma - 1.0 / 2.2) < 0.01)
+        color.transfer = 4;  // gamma 2.2
+    color.matrix = 0;        // RGB
+    if (info.intensity_target > 0 && color.IsHdr()) color.peakNits = info.intensity_target;
+}
+
 // One still image (the first frame), with the GPU's hybrid when gpu is given and active: then the decoder keeps the
 // orientation (the frame as stored is what the GPU gets) and it is applied here, and a recompressed JPEG's
 // coefficients go to the GPU when it takes them.
@@ -282,23 +303,7 @@ bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& er
             fmt.endianness = JXL_NATIVE_ENDIAN;
             fmt.align = 0;
         } else if (st == JXL_DEC_COLOR_ENCODING) {
-            // Colour of the pixels libjxl will output (for lossy XYB files not necessarily the original space).
-            // ICC-only files have no encoded profile and stay unspecified (shown as stored).
-            JxlColorEncoding ce{};
-            if (JxlDecoderGetColorAsEncodedProfile(dec, JXL_COLOR_PROFILE_TARGET_DATA, &ce) == JXL_DEC_SUCCESS &&
-                ce.color_space != JXL_COLOR_SPACE_XYB && ce.color_space != JXL_COLOR_SPACE_UNKNOWN) {
-                // JxlPrimaries / JxlTransferFunction use CICP numbers; P3 with a D65 white is Display P3.
-                if (ce.color_space == JXL_COLOR_SPACE_GRAY) out.color.primaries = ColorInfo::kBT709;
-                else if (ce.primaries == JXL_PRIMARIES_SRGB || ce.primaries == JXL_PRIMARIES_2100) out.color.primaries = uint8_t(ce.primaries);
-                else if (ce.primaries == JXL_PRIMARIES_P3)
-                    out.color.primaries = ce.white_point == JXL_WHITE_POINT_DCI ? ColorInfo::kDciP3 : ColorInfo::kDisplayP3;
-                if (ce.transfer_function != JXL_TRANSFER_FUNCTION_GAMMA && uint32_t(ce.transfer_function) <= 255)
-                    out.color.transfer = uint8_t(ce.transfer_function);
-                else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_GAMMA && std::fabs(ce.gamma - 1.0 / 2.2) < 0.01)
-                    out.color.transfer = 4;  // gamma 2.2
-                out.color.matrix = 0;        // RGB
-                if (info.intensity_target > 0 && out.color.IsHdr()) out.color.peakNits = info.intensity_target;
-            }
+            ReadColorEncoding(dec, info, out.color);
         } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
             size_t need = 0;
             if (JxlDecoderImageOutBufferSize(dec, &fmt, &need) != JXL_DEC_SUCCESS || need != out.TotalBytes()) {
@@ -330,6 +335,15 @@ bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& er
         if (!gpu->Finish(out, err)) return false;
         if (info.orientation > JXL_ORIENT_IDENTITY && info.orientation <= JXL_ORIENT_ROTATE_90_CCW)
             ApplyOrientation(out, int(info.orientation));
+    }
+    // Float linear BT.709 samples well past SDR white (2.0: past what a lossy file's overshoot of 1.0 reaches) are scRGB,
+    // as Special K's HDR captures store them: 1.0 = 80 cd/m², the same picture as the scene's JPEG XR, PQ PNG and
+    // AVIF. (Their intensity target is the encoder's default, 255, which says nothing of the scale.) A float image
+    // within SDR white keeps 1.0 = white, drawn through its profile as before.
+    if (out.type == PixelType::F32 && out.color.IsLinear() && out.color.primaries == ColorInfo::kBT709 && !info.have_animation &&
+        AnyColorAtLeast(out, 2.0)) {
+        out.color.linearNits = ColorInfo::kScRgbNits;
+        out.color.peakNits = 0;
     }
     out.format = "JPEG XL";
     if (out.decoder != jxlgpu::kDecoderName) out.decoder = "libjxl";
@@ -624,7 +638,8 @@ bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Im
     CallerPriorityRunner runner{decoder.runner, GetCurrentThreadId(),
         priority == THREAD_PRIORITY_ERROR_RETURN ? THREAD_PRIORITY_NORMAL : priority};
     // FRAME_PROGRESSION: libjxl pauses once the 1/8-resolution DC of a lossy (VarDCT) frame is decoded.
-    if (!dec || !decoder.runner || JxlDecoderSubscribeEvents(dec,JXL_DEC_BASIC_INFO | JXL_DEC_FRAME_PROGRESSION | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+    if (!dec || !decoder.runner ||
+        JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FRAME_PROGRESSION | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
         JxlDecoderSetParallelRunner(dec, RunAtCallerPriority, &runner) != JXL_DEC_SUCCESS ||
         JxlDecoderSetProgressiveDetail(dec, kDC) != JXL_DEC_SUCCESS) {
         err = "JPEG XL: decoder setup failed";
@@ -637,6 +652,7 @@ bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Im
     JxlBasicInfo info{};
     JxlPixelFormat fmt{};
     ThumbSink sink;
+    ColorInfo color;  // (a PQ / HLG thumbnail is tone-mapped as the viewer draws it)
     bool dcEnough = false, fromDc = false, haveImage = false;
     for (;;) {
         const JxlDecoderStatus st = JxlDecoderProcessInput(dec);
@@ -661,6 +677,8 @@ bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Im
             // least the thumbnail size. Against a full decode that is ~38 dB and ~6% softer at 1.3x, and 5-25%
             // faster (a 12 MP photo at 256 px qualifies). Animations decode their first frame in full.
             dcEnough = !info.have_animation && std::max(info.xsize, info.ysize) / 8 >= uint64_t(thumbSize);
+        } else if (st == JXL_DEC_COLOR_ENCODING) {
+            ReadColorEncoding(dec, info, color);
         } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
             if (JxlDecoderSetImageOutCallback(dec, &fmt, SinkCallback, &sink) != JXL_DEC_SUCCESS) {
                 err = "JPEG XL: output setup failed";
@@ -701,9 +719,11 @@ bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Im
             else out.pixels.data()[i * out.channels + c] = uint8_t(v);
         }
     }
+    out.color = color;
     DropOpaqueAlpha(out);
-    if (sink.trackMax) {
-        // As RefineBitDepth does for a full decode: 12-bit data in a 16-bit image is shown at 12 bits.
+    if (sink.trackMax && !out.color.Managed()) {
+        // As RefineBitDepth does for a full decode: 12-bit data in a 16-bit image is shown at 12 bits (not a PQ / HLG
+        // or BT.2020 picture: its signal is on the full 16-bit scale).
         uint32_t bits = 16;
         while (bits > 10 && sink.maxColor.load() < (1u << (bits - 1))) --bits;
         out.bitDepth = bits;

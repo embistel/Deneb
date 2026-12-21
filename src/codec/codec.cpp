@@ -309,6 +309,14 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
 }
 }  // namespace
 
+bool HdrHeader(const uint8_t* head, size_t size, size_t& need)
+{
+    need = 0;
+    if (size >= 8 && head[0] == 0x89 && head[1] == 'P') return PngHdrHeader(head, size, need);
+    if (size >= 4 && head[0] == 'I' && head[1] == 'I' && head[2] == 0xBC) return JxrScRgbHeader(head, size, need);
+    return false;
+}
+
 bool IsJpeg2000Data(const uint8_t* data, size_t size)
 {
     FileFormat f = DetectFormat(data, size, L"");

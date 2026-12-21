@@ -5,6 +5,7 @@
 // libspng reads the chunks before the image data either way, and decodes every other image and any whose data does
 // not come out whole (a damaged or short stream, a filter type it does not know) as before.
 #include "codec/codec.h"
+#include "color.h"
 
 #include <libdeflate.h>
 #include <spng.h>
@@ -364,7 +365,60 @@ bool DecodePngRows(const uint8_t* data, size_t size, const PngRows& f, uint8_t* 
     return true;
 }
 
+// sBIT's significant bits as the 16-bit image's depth: only when its samples are still on that scale (a 12-bit
+// camera's values as they are, 0..4095). The PNG standard has them scaled to the full 16 bits, sBIT saying how many
+// of the bits mean something (Special K's 11-bit HDR captures): then a sample is past 2^bits - 1 (the image's
+// maximum, from the stats an open makes anyway) and the depth stays 16 — the full range is white, not 2^bits - 1.
+bool SbitFits(Image& img, uint32_t bits)
+{
+    return bits >= 1 && bits < 16 && !AnyColorAtLeast(img, double(1u << bits));
+}
+
+// The CICP colour of iCCP's profile, from its cicp tag (a profile made for PQ or HLG, as libjxl writes one), inflating
+// no more of the profile than the header, the tag table and that tag.
+bool IccpCicp(const uint8_t* body, uint32_t len, ColorInfo& c)
+{
+    uint32_t name = 0;
+    while (name < len && name < 80 && body[name]) ++name;
+    if (name + 2 >= len || body[name + 1] != 0) return false;  // keyword, null, compression method 0 (zlib)
+    const uint8_t* z = body + name + 2;
+    const size_t zn = len - name - 2;
+    std::vector<uint8_t> icc;
+    size_t need = 132;
+    for (int pass = 0; pass < 3; ++pass) {
+        if (!ZlibPrefix(z, zn, need, icc)) return false;
+        size_t more = need;
+        if (IccCicpTag(icc.data(), icc.size(), c, &more)) return true;
+        if (more <= icc.size()) return false;  // no tag, or the profile ends before it
+        need = more;
+    }
+    return false;
+}
+
 } // namespace
+
+bool PngHdrHeader(const uint8_t* head, size_t size, size_t& need)
+{
+    // As DecodePng reads them: cICP decides; without one, iCCP's cicp tag when it says PQ or HLG.
+    need = 0;
+    static const uint8_t kSignature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    if (size < 8 || std::memcmp(head, kSignature, 8) != 0) return false;
+    bool iccpHdr = false;
+    for (size_t p = 8;;) {
+        if (p + 8 > size) { need = p + 8; return false; }
+        const uint32_t len = ReadBE32(head + p);
+        const uint8_t* type = head + p + 4;
+        if (!std::memcmp(type, "IDAT", 4)) return iccpHdr;
+        const bool cicp = !std::memcmp(type, "cICP", 4), iccp = !std::memcmp(type, "iCCP", 4);
+        if ((cicp || iccp) && len > size - p - 8) { need = p + 12 + size_t(len); return false; }
+        if (cicp) return len == 4 && (head[p + 9] == ColorInfo::kPQ || head[p + 9] == ColorInfo::kHLG);
+        if (iccp) {
+            ColorInfo tag;
+            iccpHdr = IccpCicp(head + p + 8, len, tag) && tag.IsHdr();
+        }
+        p += size_t(len) + 12;
+    }
+}
 
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
@@ -431,7 +485,7 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
             r = spng_decode_image(ctx, out.pixels.data(), out.TotalBytes(), SPNG_FMT_PNG, 0);
             if (r) { err = std::string("PNG: ") + spng_strerror(r); return false; }
         }
-        if (hasSbit && sbit.grayscale_bits >= 1 && sbit.grayscale_bits <= 16) bits = sbit.grayscale_bits;
+        if (hasSbit && SbitFits(out, sbit.grayscale_bits)) bits = sbit.grayscale_bits;
         out.bitDepth = bits;
     } else if ((grayType && !hasTrns) || grayPalette) {
         const bool alpha = ihdr.color_type == SPNG_COLOR_TYPE_GRAYSCALE_ALPHA;
@@ -481,17 +535,25 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
             r = spng_decode_image(ctx, out.pixels.data(), out.TotalBytes(), wide ? SPNG_FMT_RGBA16 : SPNG_FMT_RGBA8, SPNG_DECODE_TRNS);
             if (r) { err = std::string("PNG: ") + spng_strerror(r); return false; }
         }
-        if (wide && hasSbit && sbit.red_bits >= 1 && sbit.red_bits <= 16) out.bitDepth = std::max({sbit.red_bits, sbit.green_bits, sbit.blue_bits}) ;
+        if (wide && hasSbit) {
+            const uint32_t sb = std::max({sbit.red_bits, sbit.green_bits, sbit.blue_bits});
+            if (SbitFits(out, sb)) out.bitDepth = sb;
+        }
         if (ihdr.color_type == SPNG_COLOR_TYPE_INDEXED) out.details = "palette";
         if (grayType) CollapseGrayRGB(out);
     }
     if (!fast && !slow.empty() && LogEnabled()) Log("png: %ux%u decoded by libspng: %s", ihdr.width, ihdr.height, slow.c_str());
     // Chunks before the image data (libspng 0.7 does not expose these):
     //  acTL  animated PNG: only the default image was decoded; say so (callers that must not lose data check it)
-    //  cICP  CICP colour (PQ/HLG/BT.2020), cLLi / mDCv  content light level / mastering display peak
+    //  cICP  CICP colour (PQ/HLG/BT.2020); without one, the cicp tag of iCCP's profile when it says PQ or HLG (an SDR
+    //        profile is drawn as a profile: colorprofile.h)
+    //  cLLI / mDCV  content light level / mastering display peak (PNG 3rd edition; cLLi / mDCv as its drafts named them)
     //  eXIf  its orientation tag, followed as a JPEG's is (a still image: an animation's frames are not turned)
     float masteringPeak = 0;
     int orientation = 1;
+    bool haveCicp = false;
+    const uint8_t* iccp = nullptr;
+    uint32_t iccpLen = 0;
     for (size_t p = 8; p + 8 <= size;) {
         const uint32_t len = ReadBE32(data + p);
         const uint8_t* type = data + p + 4;
@@ -507,15 +569,28 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
             out.color.transfer = body[1];
             out.color.matrix = body[2];
             out.color.fullRange = body[3] != 0;
-        } else if (!std::memcmp(type, "cLLi", 4) && len == 8 && ReadBE32(body)) {
+            haveCicp = true;
+        } else if (!std::memcmp(type, "iCCP", 4)) {
+            iccp = body;
+            iccpLen = len;
+        } else if ((!std::memcmp(type, "cLLI", 4) || !std::memcmp(type, "cLLi", 4)) && len == 8 && ReadBE32(body)) {
             out.color.peakNits = ReadBE32(body) / 10000.0f;
-        } else if (!std::memcmp(type, "mDCv", 4) && len == 24) {
+        } else if ((!std::memcmp(type, "mDCV", 4) || !std::memcmp(type, "mDCv", 4)) && len == 24) {
             masteringPeak = ReadBE32(body + 16) / 10000.0f;
         } else if (!std::memcmp(type, "eXIf", 4)) {
             Buffer exif;
             if (TakeExif(body, len, exif)) orientation = ExifTiffOrientation(exif.data(), exif.size());
         }
         p += size_t(len) + 12;
+    }
+    if (!haveCicp && iccp) {
+        ColorInfo tag;
+        if (IccpCicp(iccp, iccpLen, tag) && tag.IsHdr()) {
+            out.color.primaries = tag.primaries;
+            out.color.transfer = tag.transfer;
+            out.color.matrix = tag.matrix;
+            out.color.fullRange = tag.fullRange;
+        }
     }
     if (out.color.peakNits <= 0 && masteringPeak > 0) out.color.peakNits = masteringPeak;
     if (orientation != 1 && !out.animated) {

@@ -193,6 +193,18 @@ void RefineBitDepth(Image& img)
     img.bitDepth = bits;
 }
 
+bool AnyColorAtLeast(Image& img, double v)
+{
+    if (img.pixels.empty() || img.type == PixelType::U8) return false;
+    // The image's stats, which an open makes right after the decode anyway (DecodeFile then finds them made): the
+    // question costs no pass of its own. (CollapseGrayRGB and DropOpaqueAlpha drop them when they change the layout.)
+    ComputeStats(img);
+    const uint32_t cc = std::min(img.srcChannels <= 2 ? 1u : 3u, img.channels);
+    for (uint32_t c = 0; c < cc; ++c)
+        if (double(img.maxV[c]) >= v) return true;
+    return false;
+}
+
 double AdjustMax(const Image& img)
 {
     if (img.type != PixelType::F32) return img.NominalMax();

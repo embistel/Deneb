@@ -14,7 +14,7 @@
 | WebP | `.webp` | libwebp (Deneb의 빌드: 4분의 1 메가픽셀 이상인 그림을 여러 스레드로 디코딩. 손실은 비트스트림을 줄마다 읽는 동안 다른 스레드가 읽은 줄을 복원·루프 필터·변환하고 줄마다 위 줄을 조금 뒤따름, 무손실은 픽셀을 읽는 동안 다른 스레드가 16줄 띠로 변환. 46 MP를 32스레드로: 손실 0.15초(1.7.2는 0.47초), 무손실 0.37초(0.61), 4스레드로 0.15초와 0.38초, 1스레드는 전과 같음. 애니메이션의 큰 프레임도. 픽셀과 오류는 같음) |
 | JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jpe` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩, 한 변 65535 px까지: libjpeg와 Windows는 65500까지). VRAM에 들어가는 8 MP 이상(프로그레시브는 1 MP 이상) 8-bit 사진은 nvJPEG(GPU), 단 재시작 마커가 있는 베이스라인 JPEG는 CPU가 더 빨라 제외. 내장 GPU(Intel, 통합 메모리)의 하드웨어 JPEG 엔진은 2 MP 이상, 한 변 16384 px 이하의 4:2:0·4:2:2·그레이 베이스라인 JPEG(재시작 마커 없는 것). CMYK(와 YCCK)는 네 잉크 그대로 유지([CMYK](#cmyk) 참고) |
 | JPEG-LS | `.jls` | CharLS |
-| PNG / APNG | `.png` `.apng` | libspng (16-bit, sBIT). 인터레이스가 아니고 샘플이 8·16비트(또는 8비트 팔레트, tRNS 색 키 없음)이며 줄 데이터가 256 KB 이상인 이미지는 이미지 데이터를 libdeflate로 한 번에 풀고, 모든 스레드가 줄의 필터를 되돌립니다(각 줄이 위 줄보다 한 블록 뒤에서 따라감). 46 MP RGB를 32스레드에서 0.14초(libspng 0.44초), 한 스레드에서 0.28초, 321 MP는 2.82초가 0.88초. 픽셀은 같음. APNG 프레임 합성은 자체 구현 |
+| PNG / APNG | `.png` `.apng` | libspng (16-bit, sBIT: 표본이 그 비트 안에 들면 비트 깊이로 쓰고, HDR 캡처처럼 16비트로 늘려 저장됐으면 16-bit로 읽음). 인터레이스가 아니고 샘플이 8·16비트(또는 8비트 팔레트, tRNS 색 키 없음)이며 줄 데이터가 256 KB 이상인 이미지는 이미지 데이터를 libdeflate로 한 번에 풀고, 모든 스레드가 줄의 필터를 되돌립니다(각 줄이 위 줄보다 한 블록 뒤에서 따라감). 46 MP RGB를 32스레드에서 0.14초(libspng 0.44초), 한 스레드에서 0.28초, 321 MP는 2.82초가 0.88초. 픽셀은 같음. APNG 프레임 합성은 자체 구현 |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩, 무압축은 파일 안의 행을 그 자리에서 병렬로 읽음, 다중 페이지 파일의 모든 페이지). 8/16-bit CMYK는 네 잉크 그대로 유지([CMYK](#cmyk) 참고) |
 | OpenEXR | `.exr` | tinyexr (Deneb 빌드: 이미지의 스캔라인 블록이나 타일을 모든 스레드가 풀고, ZIP 블록은 libdeflate로 inflate하며, 스캔라인 이미지는 줄이 나오는 대로 바로 그림에 넣음). 46 MP half RGB를 32스레드에서 ZIP 0.12초(1.7.1은 1.84초), PIZ 0.16초(2.06), 타일 ZIP 0.19초(2.13), RLE 0.18초(1.44), 무압축 0.19초(0.95). 한 스레드에서 ZIP 1.49초(2.04). 픽셀과 오류는 같음. half R, G, B(와 A)인 2 MP 이상 스캔라인 이미지는 내장 GPU(Intel, 통합 메모리)가 줄이 들어오는 대로 half를 float로 바꾸는 경로도 있음(tinyexr와 같은 float): 46 MP 무압축 186 → 95 ms, 4스레드의 ZIP 411 → 311 ms(스레드 20개 이상에서 ZIP·PIZ는 앞서 쓴 버퍼가 남아 있을 때만). 파일의 레이어는 페이지입니다(아래): Blender의 뷰 레이어와 합성(`ViewLayer.Combined.R` …), 렌더러의 AOV(`diffuse.R` …), 두 번째 뷰(`right.R` …). 첫 페이지는 이미지 자체의 R, G, B나 렌더(`Composite.Combined`, 다음으로 `Combined`)입니다. X, Y, Z 레이어(노멀, 벡터)는 R, G, B로, Y 레이어는 회색으로 보이고, 남는 채널은 하나씩 회색 페이지가 됩니다(깊이 `Z`). 1.7.2까지는 R, G, B가 있거나 채널이 하나인 파일만 열렸습니다. 채널이 하나인 파일과 회색 페이지는 RGBA를 거치지 않고 바로 회색으로 만듭니다: 46 MP half 채널 하나가 40 ms(1.7.2는 110, iGPU로 96), 46 MP 레이어 파일의 깊이 페이지가 161 ms |
 | QOI | `.qoi` | 자체 구현 |
@@ -26,7 +26,7 @@
 | DICOM | `.dcm` `.dicom` | 자체 구현 (비압축·deflate·RLE 픽셀 데이터, 프레임마다 한 페이지). 압축 프레임은 위의 디코더로: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU, 열 때 한 번 픽셀로 그림, 텍스트는 설치된 글꼴) |
 | 카메라 RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | 카메라가 넣은 내장 사진(Config > Develop RAW 꺼짐, 기본값). 현상할 때: LibRaw(DLL)은 언팩만, 베이어 RAW는 Deneb 셰이더가 실시간 디모자이크(16-bit sRGB, 카메라 WB, 내장 프리뷰 우선 표시, 다른 센서는 LibRaw 현상, WIC 대체) |
-| JPEG XR, DDS, ICO 등 | `.jxr` `.wdp` `.hdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
+| JPEG XR, DDS, ICO 등 | `.jxr` `.wdp` `.hdp` `.dds` `.ico` `.cur` | Windows Imaging Component (JPEG XR float·half·고정소수점은 scRGB, HDR로 표시) |
 | gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
 
 포맷은 확장자가 아니라 파일 시그니처로 판별합니다(시그니처가 없는 SVG는 루트 요소로).
