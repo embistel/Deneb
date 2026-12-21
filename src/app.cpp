@@ -64,6 +64,7 @@ constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is unde
 constexpr UINT_PTR TIMER_SPACE = 7;     // the 3D mouse's cap off its rest: the motion between its reports (App::SpaceStep)
 constexpr UINT_PTR TIMER_KEYZOOM = 8;   // a zoom key held: its smooth zoom (App::KeyZoomStep)
 constexpr UINT_PTR TIMER_KEYMOVE = 10;  // a pan key held (Shift+W A S D): the view moving (App::KeyMoveStep)
+constexpr UINT_PTR TIMER_BUTTON = 11;   // a controller's button held: its key's repeats (App::ButtonRepeat)
 constexpr UINT_PTR TIMER_LEVELS = 9;    // the levels strip's exposure readout and first-time hint fading (App::LevelsTick)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = kViewerWindowClass;  // (settings.h: deneb_config finds the open windows by it)
@@ -183,6 +184,8 @@ enum : uint32_t {
     IDC_POPUP_MENU,  // the menu of File .. Batch at the pointer (the Menu key; File .. Measure a right click's, RButton=Menu)
     IDC_COPY_VIEW,   // the image as the window shows it, to the clipboard (Ctrl+Shift+C)
     IDC_PAN_LEFT, IDC_PAN_RIGHT, IDC_PAN_UP, IDC_PAN_DOWN,  // held: the view moves that way (Shift+A D W S); consecutive
+    IDC_RESET_PANEL,      // the open adjust panel's values back, as its reset icon (a 3D mouse's left button)
+    IDC_CONTROLLER_FINE,  // the 3D mouse's and the joystick's rates at a quarter, or back (its right button)
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 // wasName: its name in an earlier version (the keys written under it move to this one).
@@ -203,6 +206,8 @@ const InstanceKey kInstanceKeys[] = {
     // point tags had Shift+A and Shift+D until then: they are on Ctrl+Shift now.
     {IDC_PAN_UP, L"Pan up", L"+W"}, {IDC_PAN_LEFT, L"Pan left", L"+A"},
     {IDC_PAN_DOWN, L"Pan down", L"+S"}, {IDC_PAN_RIGHT, L"Pan right", L"+D"},
+    // A controller's buttons are keys (3DButton1 .., PadButton1 ..): a 3D mouse's two do what they did before they were.
+    {IDC_RESET_PANEL, L"Reset the open panel", L"3DButton1"}, {IDC_CONTROLLER_FINE, L"Controllers: fine speed", L"3DButton2"},
     // From the wheel the zooms are the wheel's (at the cursor, the step of Config > Wheel zoom, a touchpad smoothly);
     // from a key, a step of the zoom levels.
     {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus, WheelUp"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus, WheelDown"},
@@ -306,9 +311,9 @@ const wchar_t* kHelp =
     L"Middle click                 100% / back to fit\n"
     L"Left drag / Space held       pan (Space: as the mouse moves)\n"
     L"Shift+W A S D held           pan up / left / down / right, faster the longer; two at once: diagonally\n"
-    L"3D mouse, joystick           pan / zoom; with B X H J open: their handle; with U: hue, saturation;\n"
-    L"                             tilted / right stick across: next image; twisted / stick up: next frame\n"
-    L"                             (Config > 3D mouse, Joystick / gamepad; the axes: Config > Settings)\n"
+    L"3D mouse, joystick           pan / zoom; with B H J open the panel's alone (J: twist hue, push saturation)\n"
+    L"                             their axes and buttons are given with the keys (Config > Keys): a 3D mouse's\n"
+    L"                             left button puts the open panel's values back, its right one: fine speed\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
     L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
     L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it, Batch left out)\n"
@@ -9759,6 +9764,37 @@ void App::OnKey(WPARAM vk)
     if (const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods())) RunCommand(id);
 }
 
+// A key pressed or repeating, or a controller's button as one (ButtonDown): its command. A repeat of what acts once a
+// press is dropped (a panel's key, a label, Delete ...).
+void App::PressKey(WPARAM vk, bool repeat)
+{
+    if (repeat) {
+        // A pan key held: its repeats add nothing (nor, Shift let go first, run the letter's own command).
+        if (keyMove_.on && std::find(std::begin(keyMove_.vk), std::end(keyMove_.vk), vk) != std::end(keyMove_.vk)) return;
+        if (vk == VK_DELETE) return;  // held down: one file per press, never a whole folder
+        const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
+        if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return;  // a panel's key held: one toggle a press
+        if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return;
+        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return;
+        if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return;  // a label toggles: once a press
+        if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_COPY_FILE) return;
+    }
+    keyRepeat_ = repeat;
+    keyNow_ = vk;
+    OnKey(vk);
+    keyNow_ = 0;
+    keyRepeat_ = false;
+}
+
+// A key let go, or a controller's button: what it held ends (Panning, a smooth zoom, a pan key's way, a browse run).
+void App::ReleaseKey(WPARAM vk)
+{
+    if (keyPan_ && vk == keyPan_) EndKeyPan();
+    if (keyZoom_.vk && vk == keyZoom_.vk) EndKeyZoom();
+    if (keyMove_.on) KeyMoveUp(vk);
+    if (browse_.held || browse_.keyDown) BrowseKeyUp(vk);
+}
+
 void App::RunCommand(uint32_t id)
 {
     if (id == IDM_FILTER) SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest);  // its key toggles
@@ -9844,24 +9880,20 @@ void App::SetControllerOn(InputKind k, bool on)
 void App::OnControllerInput(const ControllerReport& r)
 {
     if (!settings_.input[r.kind].on) return;
-    // A 3D mouse's buttons: the left one puts the open adjust panel's values back (one undo step), the right one
-    // slows it to a quarter or back.
-    if (r.kind == kInput3dMouse && r.hasButtons) {
-        const uint32_t pressed = r.buttons & ~spaceButtons_;
-        spaceButtons_ = r.buttons;
-        if ((pressed & 1u) && int(tool_) >= 1 && int(tool_) <= kToolCount && ToolsShown() && image_ && ToolUsable(tool_, true)) {
-            EndSpaceEdit();
-            ResetTool();
-            Toast(L"3D mouse: the panel's values back", 1200);
-        }
-        if (pressed & 2u) {
-            spaceFine_ = !spaceFine_;
-            UpdateControllerActions();
-            Toast(spaceFine_ ? L"3D mouse: fine (a quarter of the speed)" : L"3D mouse: full speed", 1400);
-        }
-        if (!r.has) return;
+    // The buttons are keys (3DButton1 .., PadButton1 .., in deneb_keys.ini): pressed, their command; held, its repeats
+    // as a key held down has them; let go, what a key let go ends (a pan, a smooth zoom, a browse run).
+    if (r.hasButtons) {
+        uint32_t& was = controllerAxes_[r.device].buttons;
+        const uint32_t pressed = r.buttons & ~was, released = was & ~r.buttons;
+        was = r.buttons;
+        const WPARAM base = r.kind == kInput3dMouse ? Keymap::Button3d : Keymap::ButtonPad;
+        for (uint32_t i = 0; i < Keymap::kButtons; ++i)
+            if ((released >> i) & 1) ButtonUp(base + i);
+        for (uint32_t i = 0; i < Keymap::kButtons; ++i)
+            if ((pressed >> i) & 1) ButtonDown(base + i);
+        if (!r.has || !settings_.input[r.kind].on) return;  // (a command may have turned the kind off)
     }
-    ControllerAxes& d = controllerAxes_[r.device];
+    ControllerAxes& d = controllerAxes_[r.device];  // (again: a command may have cleared them)
     d.kind = r.kind;
     for (uint32_t i = 0; i < kInputAxes; ++i)
         if (r.has & (1u << i)) d.axis[i] = r.axis[i];
@@ -9906,7 +9938,7 @@ void App::UpdateControllerActions()
         const InputDevice& set = settings_.input[d.kind];
         if (!set.on) continue;
         const double dead = std::min(set.deadZone, 90u) / 100.0;
-        const double fine = d.kind == kInput3dMouse && spaceFine_ ? 0.25 : 1.0;
+        const double fine = spaceFine_ ? 0.25 : 1.0;
         double lin[kActCount] = {}, out[kActCount] = {};  // each action's value as the axis is, and squared
         for (uint32_t act = 0; act < kActCount; ++act) {
             const AxisBind& b = set.act[act];
@@ -10166,7 +10198,7 @@ void App::KeyMoveStep()
     if (!keyMove_.on) return;
     bool held = false;
     for (WPARAM& vk : keyMove_.vk) {
-        if (vk && GetKeyState(int(vk)) >= 0) vk = 0;  // let go without its key-up coming here
+        if (vk && vk <= 0xFF && GetKeyState(int(vk)) >= 0) vk = 0;  // a key let go without its key-up coming here
         held = held || vk != 0;
     }
     if (!held) {
@@ -10218,6 +10250,39 @@ void App::EndKeyMove()
     keyMove_.on = false;
     if (hwnd_) KillTimer(hwnd_, TIMER_KEYMOVE);
     Log("pan keys let go");
+}
+
+// A controller's button pressed: its key's command (PressKey), and held past kButtonDelayMs, its repeats as a key
+// held down sends them, from TIMER_BUTTON; the last one pressed repeats, as the keyboard has it.
+constexpr double kButtonDelayMs = 500;
+
+void App::ButtonDown(WPARAM vk)
+{
+    if (toolDrag_) return;  // as a key: a drag in a panel has the input
+    buttonHeld_ = vk;
+    buttonDownMs_ = NowMs();
+    SetTimer(hwnd_, TIMER_BUTTON, 33, nullptr);
+    PressKey(vk, false);
+}
+
+void App::ButtonUp(WPARAM vk)
+{
+    if (buttonHeld_ == vk) EndButtonRepeat();
+    ReleaseKey(vk);
+}
+
+void App::ButtonRepeat()
+{
+    if (!buttonHeld_ || GetForegroundWindow() != hwnd_) return EndButtonRepeat();  // (a dialog it opened has the input)
+    if (NowMs() - buttonDownMs_ < kButtonDelayMs || toolDrag_) return;
+    PressKey(buttonHeld_, true);
+}
+
+void App::EndButtonRepeat()
+{
+    if (!buttonHeld_) return;
+    buttonHeld_ = 0;
+    if (hwnd_) KillTimer(hwnd_, TIMER_BUTTON);
 }
 
 void App::SpaceStep()
@@ -10454,6 +10519,19 @@ void App::DoCommand(uint32_t id)
     case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
     case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
     case IDC_PAN_LEFT: case IDC_PAN_RIGHT: case IDC_PAN_UP: case IDC_PAN_DOWN: KeyMoveHold(int(id - IDC_PAN_LEFT)); break;
+    case IDC_RESET_PANEL:  // once a press
+        if (!keyRepeat_ && int(tool_) >= 1 && int(tool_) <= kToolCount && ToolsShown() && image_ && ToolUsable(tool_, true)) {
+            EndSpaceEdit();
+            ResetTool();
+            Toast(L"The panel's values back", 1200);
+        }
+        break;
+    case IDC_CONTROLLER_FINE:
+        if (keyRepeat_) break;
+        spaceFine_ = !spaceFine_;
+        UpdateControllerActions();
+        Toast(spaceFine_ ? L"3D mouse, joystick: fine (a quarter of the speed)" : L"3D mouse, joystick: full speed", 1400);
+        break;
     // A zoom key: a step (Fine zoom: a Ctrl+wheel notch's); held, a smooth zoom (KeyZoomHold).
     case IDC_ZOOM_IN: case IDC_ZOOM_OUT: case IDC_FINE_ZOOM_IN: case IDC_FINE_ZOOM_OUT: {
         const bool in = id == IDC_ZOOM_IN || id == IDC_FINE_ZOOM_IN, fine = id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT;
@@ -12105,6 +12183,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             KeyZoomStep();
         } else if (wp == TIMER_KEYMOVE) {
             KeyMoveStep();
+        } else if (wp == TIMER_BUTTON) {
+            ButtonRepeat();
         } else if (wp == TIMER_LEVELS) {
             LevelsTick();
         } else if (wp == TIMER_PROGRESS) {
@@ -12134,22 +12214,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             else if (wp == VK_SHIFT && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, true);  // the axis lock, at once
             return 0;
         }
-        keyRepeat_ = (lp & 0x40000000) != 0;
-        if (keyRepeat_) {
-            // A pan key held: its repeats add nothing (nor, Shift let go first, run the letter's own command).
-            if (keyMove_.on && std::find(std::begin(keyMove_.vk), std::end(keyMove_.vk), wp) != std::end(keyMove_.vk)) return 0;
-            if (wp == VK_DELETE) return 0;  // held down: one file per press, never a whole folder
-            const uint32_t id = keymap_.Find(uint32_t(wp), KeyMods());
-            if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return 0;  // a panel's key held: one toggle a press
-            if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return 0;
-            if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return 0;
-            if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return 0;  // a label toggles: once a press
-            if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_COPY_FILE) return 0;
-        }
-        keyNow_ = wp;
-        OnKey(wp);
-        keyNow_ = 0;
-        keyRepeat_ = false;
+        PressKey(wp, (lp & 0x40000000) != 0);
         return 0;
     case WM_SYSCHAR:  // the character of an Alt key Deneb ran (Alt+C, Alt+1): not a menu's letter, so no beep
         if (sysKeyRan_) return 0;
@@ -12157,10 +12222,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYUP:
     case WM_SYSKEYUP:
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
-        if (keyPan_ && wp == keyPan_) EndKeyPan();  // Panning's key let go
-        if (keyZoom_.vk && wp == keyZoom_.vk) EndKeyZoom();  // a zoom key held let go
-        if (keyMove_.on) KeyMoveUp(wp);  // a pan key let go: its way stops
-        if (browse_.held || browse_.keyDown) BrowseKeyUp(wp);
+        ReleaseKey(wp);
         if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
@@ -12170,6 +12232,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         EndKeyPan();  // so does Panning's
         EndKeyZoom();  // and a zoom key's
         EndKeyMove();  // and the pan keys'
+        EndButtonRepeat();  // and a controller's button's
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
         EndSliderDrag();

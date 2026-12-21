@@ -354,6 +354,8 @@ private:
     void Toast(const std::wstring& text, double ms = 1800);
     static unsigned KeyMods();  // Ctrl/Shift/Alt held, as Keymap flags
     void OnKey(WPARAM vk);
+    void PressKey(WPARAM vk, bool repeat);  // a key (or a controller's button as one) pressed or repeating: its command
+    void ReleaseKey(WPARAM vk);             // ... let go: what it held ends
     void DoCommand(uint32_t id);  // a key that is not in a menu
     void RunCommand(uint32_t id);  // what a key or a wheel notch bound to it does (deneb_keys.ini)
     void OnWheel(int delta, WPARAM keys, POINT p);  // WheelUp / WheelDown with the modifiers held: their command
@@ -639,6 +641,11 @@ private:
     void KeyMoveStep();
     void KeyMoveUp(WPARAM vk);  // a key let go: its way stops
     void EndKeyMove();
+    // A controller's button: a key (Keymap::Button3d .., ButtonPad ..), repeating while it is held.
+    void ButtonDown(WPARAM vk);
+    void ButtonUp(WPARAM vk);
+    void ButtonRepeat();
+    void EndButtonRepeat();
 
     std::wstring StatusLeft() const;
     ShownChannel StatusChannel() const;  // the status bar's channel icon
@@ -1036,6 +1043,7 @@ private:
     struct ControllerAxes {
         InputKind kind = kInput3dMouse;
         float axis[kInputAxes] = {};  // as last reported (-1..1)
+        uint32_t buttons = 0;         // its buttons held (bit i: button i + 1), as last reported
     };
     std::unordered_map<HANDLE, ControllerAxes> controllerAxes_;  // a device each
     float spaceAction_[kActCount] = {};  // what the actions do now (dead zone, response curve, speed): + right, down, in, ...
@@ -1052,10 +1060,11 @@ private:
     // of the five the cap moves, until when it holds at its default after going through it (the detent).
     double spaceLv_[6] = {};        // black, shadow, mid, midContrast, white, highlight (spaceLvHold_: the white's is the EV's)
     double spaceLvHold_[6] = {};
-    bool spaceFine_ = false;        // the 3D mouse's right button: its rates at a quarter
+    bool spaceFine_ = false;        // Controllers: fine speed (a 3D mouse's right button): their rates at a quarter
     double spaceMapHold_ = 0;       // the colour map's variation held as it is until then (it went through 0)
     bool spaceMapMoved_ = false;    // ... moved since the cap was last at rest (logged then)
-    uint32_t spaceButtons_ = 0;     // its buttons as last reported
+    WPARAM buttonHeld_ = 0;         // the controller's button last pressed, while it is held (its key repeats)
+    double buttonDownMs_ = 0;
     // Browse [0] and Frames [1]: the way stepped (0: the axis at rest) and the steps owed (1: one is due).
     struct SpaceStepper {
         int dir = 0;

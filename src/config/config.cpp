@@ -35,6 +35,7 @@
 #include <cwctype>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifndef DENEB_VERSION
@@ -50,6 +51,11 @@ using Chord = std::pair<uint32_t, unsigned>;  // (vk, Keymap::Ctrl | Shift | Alt
 struct KeyItem {
     std::wstring section, name, defaults;  // as Deneb.exe --list-keys gives them
     std::vector<Chord> was, now, def;      // in the file (its defaults while it has no line), as edited here, the defaults
+    // The 3D mouse's and the joystick's axes (kAxisWays): the action (kActPanX ..) this row is a way of, -1 none, and
+    // which way: +1 its positive one (right, down, in, next, clockwise, up), -1 the other. Keyless: an axis's alone (a
+    // row of its own; Deneb has no command for it), no key or button.
+    int act = -1, sign = 0;
+    bool keyless = false;
 };
 
 // Everything a page sets: Deneb.ini's settings, and the three values written as text.
@@ -144,10 +150,33 @@ std::wstring IniText(const std::vector<Chord>& chords)
     return s;
 }
 
+// A chord's parts as its keycaps show them: the modifiers, then the key (a controller's button by its device).
+std::vector<std::wstring> KeyParts(const Chord& c)
+{
+    std::vector<std::wstring> p;
+    if (c.second & Keymap::Ctrl) p.push_back(L"Ctrl");
+    if (c.second & Keymap::Shift) p.push_back(L"Shift");
+    if (c.second & Keymap::Alt) p.push_back(L"Alt");
+    if (Keymap::IsButton(c.first)) {
+        const bool pad = c.first >= Keymap::ButtonPad;
+        p.push_back((pad ? L"Pad button " : L"3D button ") + std::to_wstring(c.first - (pad ? Keymap::ButtonPad : Keymap::Button3d) + 1));
+    } else {
+        p.push_back(Keymap::ChordText(c.first, 0));
+    }
+    return p;
+}
+
+std::wstring ChordName(const Chord& c)
+{
+    std::wstring s;
+    for (const std::wstring& p : KeyParts(c)) s += (s.empty() ? L"" : L"+") + p;
+    return s;
+}
+
 std::wstring ShownText(const std::vector<Chord>& chords)
 {
     std::wstring s;
-    for (const Chord& c : chords) s += (s.empty() ? L"" : L", ") + Keymap::ChordText(c.first, c.second);
+    for (const Chord& c : chords) s += (s.empty() ? L"" : L", ") + ChordName(c);
     return s;
 }
 
@@ -160,6 +189,7 @@ std::wstring SectionTitle(const std::wstring& s)
     if (s == L"Instance") return L"Keys in no menu";
     if (s == L"Menu") return L"Window menu";
     if (s == L"Browse") return L"Browse list (Up / Down opens it)";
+    if (s == L"Controllers") return L"3D mouse & joystick axes";
     std::wstring t;
     for (wchar_t c : s) t += c == L'/' ? std::wstring(L" › ") : std::wstring(1, c);
     return t;
@@ -227,6 +257,112 @@ bool LoadKeyList(std::wstring& err)
     return !g.keys.empty();
 }
 
+// The 3D mouse's and the joystick's axes are given with the keys: each action of settings.h (kActPanX ..) a row a way.
+// Those Deneb has keys for are those keys' rows (Pan left: Shift+A, and the push that pans left); the others are rows
+// of their own (3D mouse & joystick axes), an axis's alone. An action takes one axis of each device, which does both
+// its ways: the row of the other way shows it too.
+struct AxisWay {
+    uint32_t act;
+    int sign;
+    const wchar_t* name;  // the [Instance] key's row, or its own
+    bool keyless;
+};
+const AxisWay kAxisWays[] = {
+    {kActPanX, -1, L"Pan left", false}, {kActPanX, +1, L"Pan right", false},
+    {kActPanY, -1, L"Pan up", false}, {kActPanY, +1, L"Pan down", false},
+    {kActZoom, +1, L"Zoom in", false}, {kActZoom, -1, L"Zoom out", false},
+    {kActBrowse, -1, L"Browse: previous image", false}, {kActBrowse, +1, L"Browse: next image", false},
+    {kActFrames, -1, L"Previous frame", false}, {kActFrames, +1, L"Next frame", false},
+    {kActHandleX, -1, L"Second pan left", true}, {kActHandleX, +1, L"Second pan right", true},
+    {kActHandleY, -1, L"Second pan up", true}, {kActHandleY, +1, L"Second pan down", true},
+    {kActHue, +1, L"Hue clockwise", true}, {kActHue, -1, L"Hue counter-clockwise", true},
+    {kActSaturation, +1, L"Saturation up", true}, {kActSaturation, -1, L"Saturation down", true},
+    {kActColorMap, -1, L"Colour map: vary left", true}, {kActColorMap, +1, L"Colour map: vary right", true},
+};
+// What an action's axis does, under the key editor (settings.h has it at length).
+const wchar_t* const kActAbout[kActCount] = {
+    L"Pans the view. With B or J open it moves the panel's handle; with H the end of the strip opposite the push comes in.",
+    L"Pans the view. With B or J open it moves the panel's handle; with H the shadows and highlights go up or down together.",
+    L"Zooms at the window's centre. Not while B, H or J is open.",
+    L"Added to Pan (a 3D mouse's tilt, which a push brings along): pans the view. With B or J open the handle, with H the mid handle.",
+    L"Added to Pan (a 3D mouse's tilt): pans the view. With B or J open the handle, with H the midtone contrast.",
+    L"With J open the hue round the ring; with H the curve turned (clockwise: the shadows up, the highlights down).",
+    L"With J open the saturation; with H up brings both ends of the strip in about the mid handle, down takes them out.",
+    L"The folder's list, as Down / Up held, faster the further. Not while B, H or J is open.",
+    L"An animation's frames or a file's pages, faster the further. Not while B, H or J is open.",
+    L"The colour map a gray view is drawn with, as the colour bar dragged with the right button. Not while B, H or J is open.",
+};
+
+// Each action's ways on their rows: the keys' rows Deneb listed, the others added after them.
+void AttachAxisRows()
+{
+    for (const AxisWay& w : kAxisWays) {
+        auto it = std::find_if(g.keys.begin(), g.keys.end(), [&](const KeyItem& k) { return !w.keyless && k.section == L"Instance" && k.name == w.name; });
+        if (it == g.keys.end()) {  // its own row (or a Deneb.exe from before its keys)
+            KeyItem k;
+            k.section = L"Controllers";
+            k.name = w.name;
+            k.keyless = true;
+            g.keys.push_back(std::move(k));
+            it = g.keys.end() - 1;
+        }
+        it->act = int(w.act);
+        it->sign = w.sign;
+    }
+}
+
+// A way of an axis as the hand moves it (controller.h has a 3D mouse's signs; a gamepad's sticks are down positive).
+std::wstring AxisWayText(int kind, InputAxis a, bool positive)
+{
+    static const wchar_t* const kNames[kInputKinds][kInputAxes][2] = {
+        {{L"Push left", L"Push right"}, {L"Push forward", L"Pull back"}, {L"Pull up", L"Push down"},
+         {L"Tilt back", L"Tilt forward"}, {L"Tilt right", L"Tilt left"}, {L"Twist clockwise", L"Twist counter-clockwise"},
+         {L"Slider −", L"Slider +"}, {L"Dial −", L"Dial +"}, {L"Wheel −", L"Wheel +"}},
+        {{L"Stick left", L"Stick right"}, {L"Stick up", L"Stick down"}, {L"Z −", L"Z +"},
+         {L"Right stick left", L"Right stick right"}, {L"Right stick up", L"Right stick down"}, {L"Rz −", L"Rz +"},
+         {L"Slider −", L"Slider +"}, {L"Dial −", L"Dial +"}, {L"Wheel −", L"Wheel +"}},
+    };
+    if (a == InputAxis::None || uint32_t(a) > kInputAxes) return L"";
+    return kNames[kind][uint32_t(a) - 1][positive ? 1 : 0];
+}
+
+const wchar_t* DeviceName(int kind) { return kind == kInput3dMouse ? L"3D mouse" : L"Joystick"; }
+
+// The axes on a row: each device's that its action takes, as the hand moves it this row's way.
+struct AxisChip {
+    int kind;
+    std::wstring text;
+};
+std::vector<AxisChip> AxisChips(const KeyItem& k)
+{
+    std::vector<AxisChip> out;
+    if (k.act < 0) return out;
+    for (int kind = 0; kind < kInputKinds; ++kind) {
+        const AxisBind& b = g.now.s.input[kind].act[size_t(k.act)];
+        if (b.axis != InputAxis::None && uint32_t(b.axis) <= kInputAxes)
+            out.push_back({kind, AxisWayText(kind, b.axis, (b.invert ? -k.sign : k.sign) > 0)});
+    }
+    return out;
+}
+
+// The row of an action's way (-1: none).
+int RowOf(int act, int sign)
+{
+    for (size_t i = 0; i < g.keys.size(); ++i)
+        if (g.keys[i].act == act && g.keys[i].sign == sign) return int(i);
+    return -1;
+}
+
+bool AxesDefault(const KeyItem& k)
+{
+    if (k.act < 0) return true;
+    for (int kind = 0; kind < kInputKinds; ++kind)
+        if (!(g.now.s.input[kind].act[size_t(k.act)] == g.def.s.input[kind].act[size_t(k.act)])) return false;
+    return true;
+}
+bool RowDefault(const KeyItem& k) { return k.now == k.def && AxesDefault(k); }
+bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); }
+
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
     kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
@@ -258,12 +394,12 @@ const PageInfo kPages[kPageCount] = {
     {0xEC4A, L"Performance", L"How much of this PC Deneb may use to open and show images fast."},
     {0xE7B3, L"View", L"What is shown on and around the image."},
     {0xE962, L"Mouse & window", L"How Deneb answers the mouse, and where its window opens."},
-    {0xE7FC, L"3D mouse & joystick", L"Panning, zooming and the colour panels with a 3D mouse, a joystick or a gamepad."},
+    {0xE7FC, L"3D mouse & joystick", L"A 3D mouse, a joystick or a gamepad: on or off, how fast and how lightly. What their axes and buttons do: Keys."},
     {0xE790, L"Colour", L"How colours are shown, how A stretches the values, the tone levels' Auto, and how a colour FITS opens."},
     {0xE722, L"Camera RAW", L"How raw files from cameras open."},
     {0xE8B7, L"Files & saving", L"Deleting, opening in another program, and saving."},
     {0xE7AC, L"File types", L"Which files open in Deneb when you double-click them."},
-    {0xE765, L"Keys", L"Every shortcut Deneb has. Pick an action, then press the keys you want for it."},
+    {0xE765, L"Keys", L"Every action, with its keys and the 3D mouse's and joystick's axes and buttons. Pick one, then press or move what you want for it."},
 };
 
 struct Item {
@@ -434,7 +570,9 @@ const Item kItems[kIdCount] = {
      L"darker midtones, forward: more midtone contrast), twisted clockwise the curve turns clockwise (shadows up, "
      L"highlights down). Every axis acts at once. One undo step for each "
      L"move of the cap. Its left button puts the open panel's values back, its right one slows it to a quarter "
-     L"(again: full speed).",
+     L"(again: full speed). Which axis and which button does what is given on the Keys page, with the keys: pick an "
+     L"action there (Pan left, Zoom in, Hue clockwise …), click Add an input, and push, tilt or twist the cap that "
+     L"way, or press a button (3D button 1, 2 …).",
      L"Config › 3D mouse", L"3d-mouse", kIdCount},
     {k3dPanX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Pan left / right",
      L"The axis that pans the view sideways.",
@@ -531,9 +669,10 @@ const Item kItems[kIdCount] = {
      L"Any joystick or gamepad Windows sees as a game controller, while Deneb's window is in front. As it "
      L"comes: the left stick pans, the triggers zoom (the right one in), and with J open the right "
      L"stick turns the hue and, pushed up, raises the saturation. Gamepads differ: an Xbox pad has its right "
-     L"stick on Rx and Ry and the triggers on Z; others have the right stick on Z and Rz. Pick the axes that "
-     L"move what you want below. With no colour panel open, the right stick across steps through the folder's "
-     L"images and up and down through an animation's frames or a file's pages.",
+     L"stick on Rx and Ry and the triggers on Z; others have the right stick on Z and Rz. With no colour panel "
+     L"open, the right stick across steps through the folder's images and up and down through an animation's "
+     L"frames or a file's pages. Which axis and which button does what is given on the Keys page, with the keys: "
+     L"pick an action there, click Add an input, and move the stick that way, or press a button (Pad button 1 …).",
      L"Config › Joystick / gamepad", L"joystick", kIdCount},
     {kJoyPanX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Pan left / right",
      L"The axis that pans the view sideways.",
@@ -1009,6 +1148,7 @@ void LoadModel()
     g.was.rbutton = _wcsnicmp(rb.c_str(), L"Menu", 4) == 0 ? L"Menu" : L"ROI";
     g.now = g.was;
     if (!LoadKeyList(g.keysError)) g.keys.clear();
+    else AttachAxisRows();
 }
 
 // Every changed value written, a key at a time (Apply and OK). Returns the keys written, as Deneb is told them:
@@ -1399,6 +1539,7 @@ struct Ui {
     D2D1_RECT_F searchBox{}, nav[kPageCount]{}, folderLink{}, keyFindBox{}, resetAll{}, cancel{}, apply{}, ok{}, editor{}, capture{},
         keyDefault{}, keyClear{};
     std::vector<D2D1_RECT_F> chips, chipX;
+    std::vector<int> chipKind;  // each chip's: -1 a key, else the device kind of an axis
     // input
     Hit hoverM, hoverV, press, focus, drag;
     bool cues = false;         // focus marks drawn: the keyboard was used
@@ -1407,6 +1548,10 @@ struct Ui {
     // keys
     int sel = -1;
     bool capturing = false;
+    // While capturing: each kind's axes when it began (an axis is taken as it goes half way from there), and whether
+    // the next push may be taken (after one is, the axes come back first).
+    float capRest[kInputKinds][kInputAxes] = {};
+    bool capArmed[kInputKinds] = {};
     std::wstring keyNote;
     std::wstring edgeNote;  // Layout: the part that gave its edge up ("Frame slider moved to the left")
     // file types
@@ -1581,6 +1726,7 @@ std::vector<int> VisibleIds()
     std::vector<int> out;
     const std::vector<std::wstring> words = Words(WindowText(ui.search));
     for (int id = 0; id < kIdCount; ++id) {
+        if (IsAxisChoice(id)) continue;  // given on the Keys page, with the keys
         const Item& it = kItems[id];
         if (!Searching()) {
             if (it.page == ui.page) out.push_back(id);
@@ -1793,7 +1939,9 @@ void BuildKeyGroups()
     const std::vector<std::wstring> words = Words(ui.keyQuery);
     for (size_t i = 0; i < g.keys.size(); ++i) {
         const KeyItem& k = g.keys[i];
-        if (!HasAll(SectionTitle(k.section) + L" " + k.name + L" " + ShownText(k.now) + L" " + IniText(k.now), words)) continue;
+        std::wstring hay = SectionTitle(k.section) + L" " + k.name + L" " + ShownText(k.now) + L" " + IniText(k.now);
+        for (const AxisChip& a : AxisChips(k)) hay += std::wstring(L" ") + DeviceName(a.kind) + L" " + a.text;
+        if (!HasAll(hay, words)) continue;
         const std::wstring title = SectionTitle(k.section);
         auto gr = std::find_if(ui.groups.begin(), ui.groups.end(), [&](const KeyGroup& x) { return x.title == title; });
         if (gr == ui.groups.end()) {
@@ -1819,16 +1967,6 @@ void LayoutKeys()
 
 float MaxScroll() { return std::max(0.f, ui.contentH - ui.viewH); }
 
-std::vector<std::wstring> KeyParts(const Chord& c)
-{
-    std::vector<std::wstring> p;
-    if (c.second & Keymap::Ctrl) p.push_back(L"Ctrl");
-    if (c.second & Keymap::Shift) p.push_back(L"Shift");
-    if (c.second & Keymap::Alt) p.push_back(L"Alt");
-    p.push_back(Keymap::ChordText(c.first, 0));
-    return p;
-}
-
 float KeycapWidth(const std::wstring& s) { return std::max(26.f, Measure(s, 12, 600).width + 16); }
 
 float ChordWidth(const Chord& c)
@@ -1839,10 +1977,17 @@ float ChordWidth(const Chord& c)
     return w;
 }
 
+// An axis on a row: its device (3D, Pad), then the way the hand moves it.
+float AxisChipWidth(const AxisChip& c)
+{
+    return Measure(c.kind == kInput3dMouse ? L"3D" : L"Pad", 10.5f, 700).width + Measure(c.text, 12, 600).width + 26;
+}
+
 void LayoutEditor()
 {
     ui.chips.clear();
     ui.chipX.clear();
+    ui.chipKind.clear();
     ui.capture = ui.keyDefault = ui.keyClear = {};
     if (!KeysPage() || ui.sel < 0) return;
     const D2D1_RECT_F& e = ui.editor;
@@ -1851,13 +1996,17 @@ void LayoutEditor()
     ui.keyDefault = R(ui.keyClear.left - 10 - 150, e.top + 20, 150, 32);
     float x = x0;
     const float y = e.top + 72;
-    for (const Chord& c : g.keys[size_t(ui.sel)].now) {
-        const float w = ChordWidth(c) + 22 + 30;
+    const KeyItem& k = g.keys[size_t(ui.sel)];
+    auto chip = [&](float w, int kind) {
+        w += 22 + 30;
         ui.chips.push_back(R(x, y, w, 40));
         ui.chipX.push_back(R(x + w - 34, y + 6, 28, 28));
+        ui.chipKind.push_back(kind);
         x += w + 10;
-    }
-    ui.capture = R(x, y, 260, 40);
+    };
+    for (const Chord& c : k.now) chip(ChordWidth(c), -1);
+    for (const AxisChip& a : AxisChips(k)) chip(AxisChipWidth(a), a.kind);
+    ui.capture = R(x, y, std::clamp(x1 - x, 200.f, 360.f), 40);
 }
 
 void LayoutMain()
@@ -2141,6 +2290,18 @@ float DrawChord(const Chord& c, float x, float cy, float a = 1, bool warn = fals
     return x - x0;
 }
 
+float DrawAxisChip(const AxisChip& c, float x, float cy, float a = 1)
+{
+    const wchar_t* dev = c.kind == kInput3dMouse ? L"3D" : L"Pad";
+    const float w = AxisChipWidth(c), dw = Measure(dev, 10.5f, 700).width;
+    const D2D1_RECT_F r = R(x, cy - 12, w, 24);
+    FillRound(r, 12, col::accentSoft, a);
+    StrokeRound(r, 12, col::accent, 1, a * 0.55f);
+    Label(dev, R(x + 10, r.top, dw + 2, 24), 10.5f, 700, col::accent, kMiddle, a);
+    Label(c.text, R(x + 16 + dw, r.top, w - dw - 22, 24), 12, 600, col::text, kMiddle, a);
+    return w;
+}
+
 // A key this item has that goes to another one above it (in the same keymap): this one never gets it.
 bool Shadowed(int item, const Chord& c)
 {
@@ -2346,17 +2507,26 @@ void PaintKeys()
             } else if (Hot(zKeyRow, item)) {
                 FillRound(Inset(row, 4, 3), 6, col::cardHover);
             }
-            if (k.now != k.def) Disc(row.left + 18, mid, 3.5f, col::accent);
+            if (!RowDefault(k)) Disc(row.left + 18, mid, 3.5f, col::accent);
             Label(k.name, R(row.left + 30, row.top, colX - row.left - 44, kRowH), 13.5f, sel ? 600 : 400, col::text, kMiddle | kDots);
             float x = colX;
-            if (k.now.empty()) Label(L"No key", R(x, row.top, 120, kRowH), 12.5f, 400, col::text3, kMiddle);
+            if (RowEmpty(k)) Label(k.keyless ? L"No axis" : L"No key", R(x, row.top, 120, kRowH), 12.5f, 400, col::text3, kMiddle);
+            bool full = false;
             for (const Chord& c : k.now) {
                 if (x + ChordWidth(c) > row.right - 16) {
-                    Label(L"…", R(x, row.top, 20, kRowH), 13, 400, col::text3, kMiddle);
+                    full = true;
                     break;
                 }
                 x += DrawChord(c, x, mid, 1, Shadowed(item, c)) + 14;
             }
+            for (const AxisChip& a : AxisChips(k)) {
+                if (full || x + AxisChipWidth(a) > row.right - 16) {
+                    full = true;
+                    break;
+                }
+                x += DrawAxisChip(a, x, mid) + 10;
+            }
+            if (full) Label(L"…", R(x, row.top, 20, kRowH), 13, 400, col::text3, kMiddle);
             if (sel && Focused(zKeyList)) FocusRing(Inset(row, 4, 3), 6);
         }
     }
@@ -2498,17 +2668,19 @@ void PaintEditor()
     const KeyItem& k = g.keys[size_t(ui.sel)];
     Label(k.name, R(x0, e.top + 18, ui.keyDefault.left - x0 - 16, 26), 17, 600, col::text, kDots | kMiddle);
     Label(SectionTitle(k.section), R(x0, e.top + 44, ui.keyDefault.left - x0 - 16, 18), 12.5f, 400, col::text2, kDots);
-    const bool canDefault = k.now != k.def, canClear = !k.now.empty();
+    const bool canDefault = !RowDefault(k), canClear = !RowEmpty(k);
     PaintButton(ui.keyDefault, L"Reset to default", canDefault && Hot(zKeyDefault), false, canDefault ? 1.f : 0.4f);
     PaintButton(ui.keyClear, L"Remove all", canClear && Hot(zKeyClear), false, canClear ? 1.f : 0.4f);
     if (Focused(zKeyDefault)) FocusRing(ui.keyDefault, 6);
     if (Focused(zKeyClear)) FocusRing(ui.keyClear, 6);
     gRT->PushAxisAlignedClip(R(x0 - 4, e.top + 60, x1 - x0 + 8, 70), D2D1_ANTIALIAS_MODE_ALIASED);
-    for (size_t i = 0; i < ui.chips.size() && i < k.now.size(); ++i) {
+    const std::vector<AxisChip> axes = AxisChips(k);
+    for (size_t i = 0; i < ui.chips.size() && i < k.now.size() + axes.size(); ++i) {
         const D2D1_RECT_F& c = ui.chips[i];
         FillRound(c, 8, col::ctrl);
         StrokeRound(c, 8, col::ctrlStroke);
-        DrawChord(k.now[i], c.left + 11, Cy(c), 1, Shadowed(ui.sel, k.now[i]));
+        if (i < k.now.size()) DrawChord(k.now[i], c.left + 11, Cy(c), 1, Shadowed(ui.sel, k.now[i]));
+        else DrawAxisChip(axes[i - k.now.size()], c.left + 11, Cy(c));
         if (Hot(zKeyChipX, ui.sel, int(i))) FillRound(ui.chipX[i], 5, col::ctrlHover);
         Glyph(0xE711, Cx(ui.chipX[i]), Cy(ui.chipX[i]), 10, col::text2);
     }
@@ -2517,12 +2689,14 @@ void PaintEditor()
         FillRound(cap, 8, col::accentSoft);
         StrokeRound(cap, 8, col::accent, 1.5f);
         Glyph(0xE765, cap.left + 22, Cy(cap), 14, col::accent);
-        Label(L"Press a key or turn the wheel…", R(cap.left + 42, cap.top, Wd(cap) - 50, Ht(cap)), 13, 600, col::accent, kMiddle | kDots);
+        const wchar_t* prompt = k.keyless ? L"Push, tilt or twist the cap, or move a stick…"
+                                : k.act >= 0 ? L"Press a key or a button, or move an axis…" : L"Press a key or a button, or turn the wheel…";
+        Label(prompt, R(cap.left + 42, cap.top, Wd(cap) - 50, Ht(cap)), 13, 600, col::accent, kMiddle | kDots);
     } else {
         FillRound(cap, 8, Hot(zKeyCapture) ? col::ctrlHover : col::panel);
         StrokeRound(cap, 8, col::text3, 1.2f, 1, gDash);
         Glyph(0xE710, cap.left + 22, Cy(cap), 12, col::text2);
-        Label(L"Add a key", R(cap.left + 42, cap.top, Wd(cap) - 50, Ht(cap)), 13, 600, col::text, kMiddle);
+        Label(k.keyless ? L"Add an axis" : L"Add an input", R(cap.left + 42, cap.top, Wd(cap) - 50, Ht(cap)), 13, 600, col::text, kMiddle);
     }
     gRT->PopAxisAlignedClip();
     if (Focused(zKeyCapture)) FocusRing(cap, 8);
@@ -2532,7 +2706,7 @@ void PaintEditor()
         for (size_t j = 0; j < g.keys.size(); ++j) {
             const KeyItem& o = g.keys[j];
             if (int(j) == ui.sel || !SameScope(k, o) || std::find(o.now.begin(), o.now.end(), c) == o.now.end()) continue;
-            clash += Keymap::ChordText(c.first, c.second) + (int(j) < ui.sel ? L" goes to " : L" is also on ") + ItemTitle(o) +
+            clash += ChordName(c) + (int(j) < ui.sel ? L" goes to " : L" is also on ") + ItemTitle(o) +
                      (int(j) < ui.sel ? L" (above), not here. " : L", which leaves it to this one. ");
         }
     const D2D1_RECT_F note = R(x0 + 24, e.top + 124, x1 - x0 - 24, 40);
@@ -2543,8 +2717,12 @@ void PaintEditor()
         Glyph(0xE946, x0 + 8, note.top + 9, 13, col::text2);
         Label(ui.keyNote, note, 12.5f, 400, col::text2, kWrap);
     } else {
-        Label(L"Click “Add a key”, then press it, with Ctrl, Shift or Alt if you like. A key another action had moves here.", note, 12.5f, 400,
-              col::text3, kWrap);
+        const std::wstring hint =
+            k.act >= 0 ? std::wstring(kActAbout[k.act]) + (k.keyless ? L" “Add an axis”: push, tilt or twist the 3D mouse, or move a stick, this row's way."
+                                                                    : L" “Add an input”: a key, a button, or an axis moved this row's way.")
+                       : L"Click “Add an input”, then press a key (with Ctrl, Shift or Alt if you like) or a 3D mouse's or a joystick's button. "
+                         L"A key another action had moves here.";
+        Label(hint, note, 12.5f, 400, col::text3, kWrap);
     }
 }
 
@@ -2597,7 +2775,7 @@ void PaintMain()
         if (kf) FillRound(R(ui.keyFindBox.left + 3, ui.keyFindBox.bottom - 2.5f, Wd(ui.keyFindBox) - 6, 2), 1, col::accent);
         Glyph(0xE721, ui.keyFindBox.left + 19, Cy(ui.keyFindBox), 13, col::text3);
         const bool can = !g.keys.empty();
-        PaintButton(ui.resetAll, L"Reset all keys", can && Hot(zKeysResetAll), false, can ? 1.f : 0.4f);
+        PaintButton(ui.resetAll, L"Reset all", can && Hot(zKeysResetAll), false, can ? 1.f : 0.4f);
         if (Focused(zKeysResetAll)) FocusRing(ui.resetAll, 6);
         PaintEditor();
     }
@@ -2863,10 +3041,49 @@ void FindControllers()
     }
 }
 
-// A report: its axes on the card, and with one of the kind's axis lists open, the axis pushed furthest marked in it
-// (pushed the negative way: the reversed one), for Enter to take.
+void AddChord(uint32_t vk, unsigned mods);
+void AddAxis(int kind, int axis, bool positive);
+unsigned Mods();
+
+std::unordered_map<HANDLE, uint32_t> gButtons;  // each device's buttons held, as last reported
+
+// Capturing an input on the Keys page, an axis of the kind moved: the one gone furthest from where it was when the
+// capture began, once it is half way, taken the way it went; then the axes come back before another is taken.
+void CaptureAxis(int kind)
+{
+    const Live& L = gLive[kind];
+    int best = -1;
+    float bd = 0;
+    for (uint32_t i = 0; i < kInputAxes; ++i) {
+        const float d = L.axis[i] - ui.capRest[kind][i];
+        if ((!L.axes || ((L.axes >> i) & 1)) && std::fabs(d) > std::fabs(bd)) {
+            best = int(i);
+            bd = d;
+        }
+    }
+    if (!ui.capArmed[kind]) {
+        if (std::fabs(bd) < 0.2f) ui.capArmed[kind] = true;
+        return;
+    }
+    if (best < 0 || std::fabs(bd) < 0.5f) return;
+    ui.capArmed[kind] = false;
+    AddAxis(kind, best, bd > 0);
+}
+
+// A report: its axes on the card; capturing an input on the Keys page, a button pressed or an axis pushed is taken.
 void OnController(const ControllerReport& r)
 {
+    if (r.hasButtons) {
+        uint32_t& was = gButtons[r.device];
+        const uint32_t pressed = r.buttons & ~was;
+        was = r.buttons;
+        if (pressed && ui.capturing && ui.sel >= 0 && KeysPage()) {
+            uint32_t i = 0;
+            while (!((pressed >> i) & 1)) ++i;
+            AddChord((r.kind == kInput3dMouse ? Keymap::Button3d : Keymap::ButtonPad) + i, Mods());
+        }
+        if (!r.has) return;
+    }
     Live& L = gLive[r.kind];
     const float dead = float(g.now.s.input[r.kind].deadZone) / 100.f;
     if (r.device != L.device) {  // another device of the kind: shown once it is moved (some send reports at rest too)
@@ -2888,20 +3105,7 @@ void OnController(const ControllerReport& r)
             }
         }
     if (changed) InvalidateMeter(r.kind);
-    if (ui.popId < 0 || !IsAxisChoice(ui.popId) || InputOf(Id(ui.popId)) != r.kind) return;
-    int best = -1;
-    float bv = 0;
-    for (uint32_t i = 0; i < kInputAxes; ++i)
-        if (((L.axes >> i) & 1) && std::fabs(L.axis[i]) > std::fabs(bv)) {
-            best = int(i);
-            bv = L.axis[i];
-        }
-    if (best < 0 || std::fabs(bv) < 0.5f) return;
-    const int at = OptIndex(ui.popId, (best + 1) * 2 + (bv < 0 ? 1 : 0));
-    if (at >= 0 && at != ui.popHot) {
-        ui.popHot = at;
-        InvalidateRect(ui.pop, nullptr, FALSE);
-    }
+    if (ui.capturing && ui.sel >= 0 && KeysPage()) CaptureAxis(r.kind);
 }
 
 void SelectPage(int p)
@@ -3121,7 +3325,7 @@ void SetChords(std::vector<Chord> chords)
             const auto at = std::find(o.now.begin(), o.now.end(), c);
             if (int(j) == ui.sel || !SameScope(k, o) || at == o.now.end()) continue;
             o.now.erase(at);
-            note += Keymap::ChordText(c.first, c.second) + L" taken from " + ItemTitle(o) + L". ";
+            note += ChordName(c) + L" taken from " + ItemTitle(o) + L". ";
         }
     }
     k.now = std::move(chords);
@@ -3132,6 +3336,11 @@ void SetChords(std::vector<Chord> chords)
 void AddChord(uint32_t vk, unsigned mods)
 {
     if (ui.sel < 0) return;
+    if (g.keys[size_t(ui.sel)].keyless) {
+        ui.keyNote = L"This one is an axis's alone: push, tilt or twist the 3D mouse, or move a stick, the way it goes. ";
+        InvalidateAll();
+        return;
+    }
     if (Keymap::ChordIni(vk, mods).empty()) {
         ui.keyNote = L"Deneb has no name for that key, so it cannot be given. ";
         InvalidateAll();
@@ -3139,7 +3348,7 @@ void AddChord(uint32_t vk, unsigned mods)
     }
     std::vector<Chord> chords = g.keys[size_t(ui.sel)].now;
     if (std::find(chords.begin(), chords.end(), Chord{vk, mods}) != chords.end()) {
-        ui.keyNote = Keymap::ChordText(vk, mods) + L" is this action's already. ";
+        ui.keyNote = ChordName({vk, mods}) + L" is this action's already. ";
         InvalidateAll();
         return;
     }
@@ -3147,20 +3356,94 @@ void AddChord(uint32_t vk, unsigned mods)
     SetChords(std::move(chords));
 }
 
-void RemoveChord(int i)
+// The other way's row of the action of row k: an axis does both (its name, or empty).
+std::wstring OtherWay(const KeyItem& k)
+{
+    const int o = k.act < 0 ? -1 : RowOf(k.act, -k.sign);
+    return o < 0 ? std::wstring() : g.keys[size_t(o)].name;
+}
+
+// An axis moved this row's way (capturing): the row's action takes it, for the device's kind. Other actions that have
+// the axis keep it (Zoom and Saturation share the push down: the one rests while the other's panel is open).
+void AddAxis(int kind, int axis, bool positive)
 {
     if (ui.sel < 0) return;
-    std::vector<Chord> chords = g.keys[size_t(ui.sel)].now;
-    if (i < 0) i = int(chords.size()) - 1;  // the last one
-    if (i < 0 || i >= int(chords.size())) return;
+    const KeyItem& k = g.keys[size_t(ui.sel)];
+    if (k.act < 0) {
+        ui.keyNote = L"An axis pans, zooms, browses, steps frames or works a panel: give it to one of those rows (Pan left, Zoom in, "
+                     L"Hue clockwise …). ";
+        InvalidateAll();
+        return;
+    }
+    const AxisBind b{InputAxis(axis + 1), positive != (k.sign > 0)};
+    AxisBind& cur = g.now.s.input[kind].act[size_t(k.act)];
+    const std::wstring way = std::wstring(DeviceName(kind)) + L" " + AxisWayText(kind, b.axis, positive);
+    if (cur == b) {
+        ui.keyNote = way + L" is this action's already. ";
+        InvalidateAll();
+        return;
+    }
+    std::wstring note;
+    if (cur.axis != InputAxis::None) note += AxisWayText(kind, cur.axis, (cur.invert ? -k.sign : k.sign) > 0) + L" gave way to it: an action takes one axis of each device. ";
+    cur = b;
+    if (const std::wstring o = OtherWay(k); !o.empty()) note += o + L" has " + AxisWayText(kind, b.axis, !positive) + L". ";
+    for (uint32_t act = 0; act < kActCount; ++act) {
+        const AxisBind& ob = g.now.s.input[kind].act[act];
+        if (int(act) == k.act || ob.axis != b.axis) continue;
+        const int row = RowOf(int(act), (ob.invert ? -1 : 1) * (positive ? 1 : -1));
+        if (row >= 0) note += way + L" is " + g.keys[size_t(row)].name + L" too. ";
+    }
+    ui.keyNote = note;
+    KeysChanged();
+}
+
+// A chip of the editor off: a key, or an axis (both ways of its action).
+void RemoveChip(int i)
+{
+    if (ui.sel < 0) return;
+    const KeyItem& k = g.keys[size_t(ui.sel)];
+    const int n = int(ui.chipKind.size());
+    if (i < 0) i = n - 1;  // the last one
+    if (i < 0 || i >= n) return;
+    if (const int kind = ui.chipKind[size_t(i)]; kind >= 0) {
+        if (k.act < 0) return;
+        g.now.s.input[kind].act[size_t(k.act)] = {};
+        const std::wstring o = OtherWay(k);
+        ui.keyNote = std::wstring(DeviceName(kind)) + L": no axis" + (o.empty() ? L"" : L" here nor on " + o) + L". ";
+        KeysChanged();
+        return;
+    }
+    std::vector<Chord> chords = k.now;
+    if (i >= int(chords.size())) return;
     chords.erase(chords.begin() + i);
     SetChords(std::move(chords));
+}
+
+// Reset to default / Remove all: the row's keys, and its action's axes (the other way's row with them).
+void ResetRow()
+{
+    if (ui.sel < 0) return;
+    const KeyItem& k = g.keys[size_t(ui.sel)];
+    if (k.act >= 0)
+        for (int kind = 0; kind < kInputKinds; ++kind) g.now.s.input[kind].act[size_t(k.act)] = g.def.s.input[kind].act[size_t(k.act)];
+    SetChords(k.def);
+}
+
+void ClearRow()
+{
+    if (ui.sel < 0) return;
+    const KeyItem& k = g.keys[size_t(ui.sel)];
+    if (k.act >= 0)
+        for (int kind = 0; kind < kInputKinds; ++kind) g.now.s.input[kind].act[size_t(k.act)] = {};
+    SetChords({});
 }
 
 void ResetAllKeys()
 {
     for (KeyItem& k : g.keys) k.now = k.def;
-    ui.keyNote = L"Every action has its default keys again. ";
+    for (int kind = 0; kind < kInputKinds; ++kind)
+        std::copy(std::begin(g.def.s.input[kind].act), std::end(g.def.s.input[kind].act), std::begin(g.now.s.input[kind].act));
+    ui.keyNote = L"Every action has its default keys and axes again. ";
     KeysChanged();
 }
 
@@ -3168,6 +3451,10 @@ void StartCapture()
 {
     if (ui.sel < 0) return;
     ui.capturing = true;
+    for (int kind = 0; kind < kInputKinds; ++kind) {
+        std::copy(std::begin(gLive[kind].axis), std::end(gLive[kind].axis), std::begin(ui.capRest[kind]));
+        ui.capArmed[kind] = true;
+    }
     ui.focus = {zKeyCapture};
     SetFocus(ui.main);
     InvalidateRect(ui.main, nullptr, FALSE);
@@ -3222,8 +3509,8 @@ std::vector<Hit> Stops()
         if (!ui.groups.empty()) s.push_back({zKeyList});
         if (ui.sel >= 0) {
             s.push_back({zKeyCapture});
-            if (g.keys[size_t(ui.sel)].now != g.keys[size_t(ui.sel)].def) s.push_back({zKeyDefault});
-            if (!g.keys[size_t(ui.sel)].now.empty()) s.push_back({zKeyClear});
+            if (!RowDefault(g.keys[size_t(ui.sel)])) s.push_back({zKeyDefault});
+            if (!RowEmpty(g.keys[size_t(ui.sel)])) s.push_back({zKeyClear});
         }
     } else if (TypesPage()) {
         if (CanTick()) {
@@ -3437,7 +3724,7 @@ bool OnKey(UINT vk, bool alt)
         break;
     case zKeyCapture:
         if (act) StartCapture();
-        else if (vk == VK_DELETE || vk == VK_BACK) RemoveChord(-1);
+        else if (vk == VK_DELETE || vk == VK_BACK) RemoveChip(-1);
         else break;
         done = true;
         break;
@@ -3456,8 +3743,8 @@ bool OnKey(UINT vk, bool alt)
         done = true;
         switch (f.z) {
         case zKeysResetAll: ResetAllKeys(); break;
-        case zKeyDefault: SetChords(g.keys[size_t(ui.sel)].def); break;
-        case zKeyClear: SetChords({}); break;
+        case zKeyDefault: ResetRow(); break;
+        case zKeyClear: ClearRow(); break;
         case zSearchKeysLink: SearchKeys(); break;
         case zSearchTypesLink: OpenTypesFromSearch(); break;
         case zTypesAll: TickAll(true); break;
@@ -3499,8 +3786,8 @@ Hit HitMain(float x, float y)
             for (size_t i = 0; i < ui.chipX.size(); ++i)
                 if (In(ui.chipX[i], x, y)) return {zKeyChipX, ui.sel, int(i)};
             if (In(ui.capture, x, y)) return {zKeyCapture};
-            if (In(ui.keyDefault, x, y) && k.now != k.def) return {zKeyDefault};
-            if (In(ui.keyClear, x, y) && !k.now.empty()) return {zKeyClear};
+            if (In(ui.keyDefault, x, y) && !RowDefault(k)) return {zKeyDefault};
+            if (In(ui.keyClear, x, y) && !RowEmpty(k)) return {zKeyClear};
         }
     }
     return {};
@@ -3641,10 +3928,10 @@ void ClickMain(const Hit& h)
     case zTypesAll: TickAll(true); break;
     case zTypesNone: TickAll(false); break;
     case zKeysResetAll: ResetAllKeys(); break;
-    case zKeyChipX: RemoveChord(h.b); break;
+    case zKeyChipX: RemoveChip(h.b); break;
     case zKeyCapture: StartCapture(); break;
-    case zKeyDefault: SetChords(g.keys[size_t(ui.sel)].def); break;
-    case zKeyClear: SetChords({}); break;
+    case zKeyDefault: ResetRow(); break;
+    case zKeyClear: ClearRow(); break;
     case zSearchEdit: SetFocus(ui.search); break;
     case zKeyFindEdit: SetFocus(ui.keyFind); break;
     default: break;
@@ -3960,7 +4247,10 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         break;  // DefWindowProc frees the input
     }
     case WM_INPUT_DEVICE_CHANGE:
-        if (wp == GIDC_REMOVAL) gControllers.Forget(reinterpret_cast<HANDLE>(lp));
+        if (wp == GIDC_REMOVAL) {
+            gControllers.Forget(reinterpret_cast<HANDLE>(lp));
+            gButtons.erase(reinterpret_cast<HANDLE>(lp));
+        }
         FindControllers();
         return 0;
     case WM_APP + 15: {  // a test's controller, as Deneb takes it: wParam X Y Z, lParam Rx Ry Rz (16 bits each, a 3D
