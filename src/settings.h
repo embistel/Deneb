@@ -62,7 +62,7 @@ constexpr InputDevice DefaultInput(InputKind k)
         d.act[kActPanX] = {InputAxis::X, false};
         d.act[kActPanY] = {InputAxis::Y, false};
         d.act[kActZoom] = {InputAxis::Z, false};
-        d.act[kActHandleX] = {InputAxis::Ry, false};
+        d.act[kActHandleX] = {InputAxis::Ry, true};  // Ry is positive tilted left: reversed, the tilt right pans right
         d.act[kActHandleY] = {InputAxis::Rx, false};
     } else {
         d.on = false;

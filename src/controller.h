@@ -7,8 +7,9 @@
 // about its centre.
 //
 // A 3D mouse's axes as 3Dconnexion's devices give them: X right, Y pulled toward the user, Z pushed down; about Rx
-// positive tilted forward (the cap's top away from the user), about Rz positive twisted counter-clockwise seen from
-// above. A gamepad's: the left stick X Y (down positive), the right stick Rx Ry, the two triggers on Z.
+// positive tilted forward (the cap's top away from the user), about Ry positive tilted left (the top to the left: the
+// way a push right tilts it is negative, checked on a SpaceMouse), about Rz positive twisted counter-clockwise seen
+// from above. A gamepad's: the left stick X Y (down positive), the right stick Rx Ry, the two triggers on Z.
 #include "settings.h"
 
 #include <windows.h>
