@@ -371,7 +371,7 @@ const Item kItems[kIdCount] = {
      L"Show the tags marked on an image while the tag tool is closed.",
      L"Point tags are numbered marks with a short label on spots of a large image, kept in its XMP. The tag tool (D) "
      L"always shows them; this shows them the rest of the time too.",
-     L"View › Show point tags · Shift+D", L"point-tags", kIdCount},
+     L"View › Show point tags · Ctrl+Shift+D", L"point-tags", kIdCount},
     {kBarEdge, kView, Kind::Segments, 0xE9E9, L"Layout", L"Icon bar",
      L"The edge of the window the tool icons go along. The colour map's bar takes the opposite edge.",
      L"The icons of the adjust and measure tools and the turn buttons line up along this edge, and a tool's panel opens "

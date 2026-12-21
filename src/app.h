@@ -301,7 +301,7 @@ private:
     void UndoCrop();
     void SetColorMap(uint32_t m);
     bool GrayView() const;     // a gray image, or one channel shown alone: what a colour map and the bar are for
-    // What the stretch (A, Shift+A, the colour bar's ends) is for: a gray view, or a Bayer frame shown as its sites
+    // What the stretch (A, Ctrl+Shift+A, the colour bar's ends) is for: a gray view, or a Bayer frame shown as its sites
     // (Ctrl+5, Ctrl+6: one value a site). Not a colour picture (ShownStretch).
     bool StretchView() const;
     bool ColorMapped() const;  // a colour map on, over what is on screen
@@ -566,7 +566,7 @@ private:
     void SetLayoutEdge(int which, Edge e);
     void SetSliderHover(bool on);
     void SetPointTags(bool on);  // View > Show point tags
-    // View > Colour map > Lock stretch (Shift+A): on, the window and midtones on screen are kept for the images after
+    // View > Colour map > Lock stretch (Ctrl+Shift+A): on, the window and midtones on screen are kept for the images after
     // this one.
     void SetStretchLock(bool on);
     // Config > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
@@ -633,6 +633,12 @@ private:
     void KeyZoomHold(int dir, bool fine);
     void KeyZoomStep();
     void EndKeyZoom();
+    // Shift+W A S D (Pan up / left / down / right) held: the view moves that way, the keys held at once together,
+    // faster the longer, until they are let go.
+    void KeyMoveHold(int dir);  // dir: 0 left, 1 right, 2 up, 3 down
+    void KeyMoveStep();
+    void KeyMoveUp(WPARAM vk);  // a key let go: its way stops
+    void EndKeyMove();
 
     std::wstring StatusLeft() const;
     ShownChannel StatusChannel() const;  // the status bar's channel icon
@@ -1067,6 +1073,13 @@ private:
         double ix = 0, iy = 0, zoom = 0;  // the image's point at the anchor and the exact zoom, as spaceIx_ ...
         double setX = -1e300, setY = 0, setZoom = 0;
     } keyZoom_;
+    struct KeyMove {
+        bool on = false;            // moving (its timer running)
+        WPARAM vk[4] = {};          // the keys held for left, right, up, down (0: none)
+        double startMs = 0, lastMs = 0;
+        double ix = 0, iy = 0;      // the image's point at the window's centre, exact, as spaceIx_ ...
+        double setX = -1e300, setY = 0, setZoom = 0;
+    } keyMove_;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it

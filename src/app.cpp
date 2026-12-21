@@ -63,6 +63,7 @@ constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (
 constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is under way, for its bar (App::DrawProgress)
 constexpr UINT_PTR TIMER_SPACE = 7;     // the 3D mouse's cap off its rest: the motion between its reports (App::SpaceStep)
 constexpr UINT_PTR TIMER_KEYZOOM = 8;   // a zoom key held: its smooth zoom (App::KeyZoomStep)
+constexpr UINT_PTR TIMER_KEYMOVE = 10;  // a pan key held (Shift+W A S D): the view moving (App::KeyMoveStep)
 constexpr UINT_PTR TIMER_LEVELS = 9;    // the levels strip's exposure readout and first-time hint fading (App::LevelsTick)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = kViewerWindowClass;  // (settings.h: deneb_config finds the open windows by it)
@@ -135,7 +136,7 @@ constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
 constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
 constexpr UINT IDM_AUTO_STRETCH = 0x1B60;     // View > Colour map > Auto stretch (A; it was [Instance] Levels)
 constexpr UINT IDM_FITS_AUTO_COLOR = 0x1B70;  // Adjust > Auto colour on open (colour FITS; fits-auto-color)
-// A or Shift+A on a colour picture, which the stretch leaves (App::ShownStretch).
+// A or Ctrl+Shift+A on a colour picture, which the stretch leaves (App::ShownStretch).
 const wchar_t* const kStretchGrayOnly =
     L"Auto stretch: gray images, one channel alone (Ctrl+1..4), Bayer sites (Ctrl+5, 6). A colour image's tone: levels (H), curves (C)";
 // Config > Layout > Icon bar, File slider, Frame slider: + 16 * Edge (Left .. Bottom); then Sliders at the pointer.
@@ -181,6 +182,7 @@ enum : uint32_t {
     IDC_PAN,         // held: the mouse pans the image as a left drag does (Space)
     IDC_POPUP_MENU,  // the menu of File .. Batch at the pointer (the Menu key; File .. Measure a right click's, RButton=Menu)
     IDC_COPY_VIEW,   // the image as the window shows it, to the clipboard (Ctrl+Shift+C)
+    IDC_PAN_LEFT, IDC_PAN_RIGHT, IDC_PAN_UP, IDC_PAN_DOWN,  // held: the view moves that way (Shift+A D W S); consecutive
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 // wasName: its name in an earlier version (the keys written under it move to this one).
@@ -197,6 +199,10 @@ const InstanceKey kInstanceKeys[] = {
     // Up / Down browse the folder (the list at the left): scrolling takes Shift with them.
     {IDC_BROWSE_PREV, L"Browse: previous image", L"Up"}, {IDC_BROWSE_NEXT, L"Browse: next image", L"Down"},
     {IDC_SCROLL_UP, L"Scroll up", L"+Up", L"Up"}, {IDC_SCROLL_DOWN, L"Scroll down", L"+Down", L"Down"},
+    // Shift+W A S D move the view as a game's keys do; held, faster the longer (KeyMoveHold). Lock stretch and Show
+    // point tags had Shift+A and Shift+D until then: they are on Ctrl+Shift now.
+    {IDC_PAN_UP, L"Pan up", L"+W"}, {IDC_PAN_LEFT, L"Pan left", L"+A"},
+    {IDC_PAN_DOWN, L"Pan down", L"+S"}, {IDC_PAN_RIGHT, L"Pan right", L"+D"},
     // From the wheel the zooms are the wheel's (at the cursor, the step of Config > Wheel zoom, a touchpad smoothly);
     // from a key, a step of the zoom levels.
     {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus, WheelUp"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus, WheelDown"},
@@ -299,6 +305,7 @@ const wchar_t* kHelp =
     L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
     L"Middle click                 100% / back to fit\n"
     L"Left drag / Space held       pan (Space: as the mouse moves)\n"
+    L"Shift+W A S D held           pan up / left / down / right, faster the longer; two at once: diagonally\n"
     L"3D mouse, joystick           pan / zoom; with B X H J open: their handle; with U: hue, saturation;\n"
     L"                             tilted / right stick across: next image; twisted / stick up: next frame\n"
     L"                             (Config > 3D mouse, Joystick / gamepad; the axes: Config > Settings)\n"
@@ -318,7 +325,7 @@ const wchar_t* kHelp =
     L"A                            auto stretch on / off: the values over the screen, gray or a colour map\n"
     L"                             (off: full bit depth; DICOM: its window); auto is the STF or min..max\n"
     L"                             (View > Colour map); a tag says which. Shown only, never saved\n"
-    L"Shift+A                      lock stretch: the next images through this one\n"
+    L"Ctrl+Shift+A                 lock stretch: the next images through this one\n"
     L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
     L"Shift+L                      lens correction of camera RAWs on / off: the distortion straightened as\n"
     L"                             the camera straightens its JPEG (Sony, Fujifilm, Nikon Z, Panasonic,\n"
@@ -374,7 +381,7 @@ const wchar_t* kHelp =
     L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
     L"                             Delete removes it, double-click: its label; the list jumps to one (XMP)\n"
     L"F3 / Shift+F3                next / previous point tag (centred, at 100% or more)\n"
-    L"Shift+D                      show / hide the point tags (D shows them anyway)\n"
+    L"Ctrl+Shift+D                 show / hide the point tags (D shows them anyway)\n"
     L"Alt+Space > Batch            the folder: convert, XMP colour into pixels, resize, quick colour\n"
     L"Ctrl+O / drop file           open        F5  reload      Q  open in external editor\n"
     L"F2                           rename the file (never over another one)\n"
@@ -8876,7 +8883,7 @@ std::wstring App::StatusRight() const
 // The display stretch of the image on screen, which only the screen has (the adjustments are the file's): none when
 // it is shown at its full bit depth, as stored (a float image over its range); a DICOM file's own window (Window);
 // the auto stretch (A), the STF (Stretch) or min..max (Min..max); one set on the colour bar's ends (Manual) or held by
-// Lock stretch (Shift+A); drawn inverted (DICOM MONOCHROME1, INVERSE).
+// Lock stretch (Ctrl+Shift+A); drawn inverted (DICOM MONOCHROME1, INVERSE).
 std::vector<std::wstring> App::StatusTags() const
 {
     std::vector<std::wstring> t;
@@ -10129,6 +10136,90 @@ void App::EndKeyZoom()
     Log("zoom key let go: zoom %.4f", view_.zoom);
 }
 
+// Shift+W A S D held: the view moves, the ways held at once added up (a diagonal no faster than a straight push),
+// from kKeyMoveSlowPx a second to kKeyMoveFastPx over kKeyMoveRampSec, eased in: a tap nudges it, a hold crosses a
+// large image. As the 3D mouse's push: Pan right brings in the image's right part, Pan up its top.
+constexpr double kKeyMoveSlowPx = 400, kKeyMoveFastPx = 2400, kKeyMoveRampSec = 1.5;  // at 100% DPI
+
+void App::KeyMoveHold(int dir)
+{
+    if (dir < 0 || dir > 3) return;
+    if (!keyNow_) {  // from the wheel or a mouse button: a step, as Scroll up / down
+        const int dx = dir == 0 ? -1 : dir == 1 ? 1 : 0, dy = dir == 2 ? -1 : dir == 3 ? 1 : 0;
+        view_.originX -= dx * clientW_ * 0.15;
+        view_.originY -= dy * clientH_ * 0.15;
+        ClampView();
+        Invalidate();
+        return;
+    }
+    keyMove_.vk[dir] = keyNow_;
+    if (keyMove_.on) return;  // another way joins at the speed reached
+    keyMove_.on = true;
+    keyMove_.startMs = keyMove_.lastMs = NowMs();
+    keyMove_.setX = -1e300;  // the centre's point taken at the first step
+    SetTimer(hwnd_, TIMER_KEYMOVE, 10, nullptr);
+    Log("pan key held: the view moving");
+}
+
+void App::KeyMoveStep()
+{
+    if (!keyMove_.on) return;
+    bool held = false;
+    for (WPARAM& vk : keyMove_.vk) {
+        if (vk && GetKeyState(int(vk)) >= 0) vk = 0;  // let go without its key-up coming here
+        held = held || vk != 0;
+    }
+    if (!held) {
+        EndKeyMove();
+        return;
+    }
+    const double now = NowMs(), dt = std::clamp((now - keyMove_.lastMs) / 1000.0, 0.0, 0.05);
+    keyMove_.lastMs = now;
+    if (!image_ || save_ || dt <= 0 || panning_ || selecting_ || toolDrag_) return;
+    const double dx = (keyMove_.vk[1] ? 1 : 0) - (keyMove_.vk[0] ? 1 : 0), dy = (keyMove_.vk[3] ? 1 : 0) - (keyMove_.vk[2] ? 1 : 0);
+    if (dx == 0 && dy == 0) return;  // two opposite ways: they cancel
+    const double ramp = std::min(1.0, (now - keyMove_.startMs) / 1000.0 / kKeyMoveRampSec);
+    const double px = (kKeyMoveSlowPx + (kKeyMoveFastPx - kKeyMoveSlowPx) * ramp * ramp) * DpiScale() * dt / std::hypot(dx, dy);
+    // The view's exact place, taken anew when something else moved it since the last step (as SpaceStep).
+    const double mx = clientW_ * 0.5, my = clientH_ * 0.5;
+    if (view_.originX != keyMove_.setX || view_.originY != keyMove_.setY || view_.zoom != keyMove_.setZoom) {
+        keyMove_.ix = (mx - view_.originX) / view_.zoom;
+        keyMove_.iy = (my - view_.originY) / view_.zoom;
+    }
+    keyMove_.ix += dx * px / view_.zoom;
+    keyMove_.iy += dy * px / view_.zoom;
+    view_.originX = mx - keyMove_.ix * view_.zoom;
+    view_.originY = my - keyMove_.iy * view_.zoom;
+    ClampView();
+    // An edge reached: the place follows, so holding on past it does not store up a way back.
+    const double ix = (mx - view_.originX) / view_.zoom, iy = (my - view_.originY) / view_.zoom;
+    if (std::fabs(ix - keyMove_.ix) * view_.zoom > 1) keyMove_.ix = ix;
+    if (std::fabs(iy - keyMove_.iy) * view_.zoom > 1) keyMove_.iy = iy;
+    keyMove_.setX = view_.originX;
+    keyMove_.setY = view_.originY;
+    keyMove_.setZoom = view_.zoom;
+    Invalidate();
+}
+
+void App::KeyMoveUp(WPARAM vk)
+{
+    bool held = false;
+    for (WPARAM& v : keyMove_.vk) {
+        if (v == vk) v = 0;
+        held = held || v != 0;
+    }
+    if (!held) EndKeyMove();
+}
+
+void App::EndKeyMove()
+{
+    for (WPARAM& v : keyMove_.vk) v = 0;
+    if (!keyMove_.on) return;
+    keyMove_.on = false;
+    if (hwnd_) KillTimer(hwnd_, TIMER_KEYMOVE);
+    Log("pan keys let go");
+}
+
 void App::SpaceStep()
 {
     if (!spaceMoving_) return;
@@ -10362,6 +10453,7 @@ void App::DoCommand(uint32_t id)
     case IDC_LAST: Navigate(int(files_.size()) - 1); break;
     case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
     case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
+    case IDC_PAN_LEFT: case IDC_PAN_RIGHT: case IDC_PAN_UP: case IDC_PAN_DOWN: KeyMoveHold(int(id - IDC_PAN_LEFT)); break;
     // A zoom key: a step (Fine zoom: a Ctrl+wheel notch's); held, a smooth zoom (KeyZoomHold).
     case IDC_ZOOM_IN: case IDC_ZOOM_OUT: case IDC_FINE_ZOOM_IN: case IDC_FINE_ZOOM_OUT: {
         const bool in = id == IDC_ZOOM_IN || id == IDC_FINE_ZOOM_IN, fine = id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT;
@@ -10700,7 +10792,7 @@ void App::SetLensCorrection(bool on)
 }
 
 // A: the auto stretch on and off. One set by hand (the colour bar's ends) goes back to auto; one set by hand on
-// another kind of image is dropped too. Locked (Shift+A), the new state is fitted to this image and becomes what is
+// another kind of image is dropped too. Locked (Ctrl+Shift+A), the new state is fitted to this image and becomes what is
 // locked.
 void App::ToggleAutoStretch()
 {
@@ -10740,7 +10832,7 @@ void App::SetStretchLock(bool on)
             return;
         }
         CaptureStretchLock();
-        Toast(L"Stretch locked: the next images are shown through this one (Shift+A unlocks)", 1800);
+        Toast(L"Stretch locked: the next images are shown through this one (Ctrl+Shift+A unlocks)", 1800);
     } else {
         lock_.on = lock_.byHand = false;
         FitStretch();
@@ -11071,7 +11163,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_VALUES, L"View", L"Pi&xel values", L"V", L"Config", L"Pixel values"});
     cmds.push_back({IDM_INFO, L"View", L"&Info panel", L"I", L"Config", L"Info panel"});
     cmds.push_back({IDM_STATUS, L"View", L"&Status panel", L"Tab", L"Config", L"Status panel"});
-    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"+D"});
+    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     cmds.push_back({IDM_REDEVELOP, L"View", L"Re&develop RAW", L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
@@ -11085,7 +11177,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_AUTO_STRETCH, kColorMapSec, L"&Auto stretch", L"A", L"Instance", L"Levels", L"L"});
     cmds.push_back({IDM_STRETCH_STF, kColorMapSec, L"Auto: &STF (astronomy)", L"", L"View/Auto levels", L"Stretch"});
     cmds.push_back({IDM_STRETCH_MINMAX, kColorMapSec, L"Auto: m&in..max", L"", L"View/Auto levels", L"Min..max"});
-    cmds.push_back({IDM_LOCK_STRETCH, kColorMapSec, L"&Lock stretch", L"+A", L"View", L"Lock levels"});
+    cmds.push_back({IDM_LOCK_STRETCH, kColorMapSec, L"&Lock stretch", L"^+A", L"View", L"Lock levels", L"+A"});  // Shift+A: Pan left's
     cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
     static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"&Tone levels", L"&RGB / Hue / Saturation", L"&Curves"};
     static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H, X", L"J, U", L"C"};
@@ -11439,7 +11531,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(adjustMenu_, IDM_FITS_AUTO_COLOR, MF_BYCOMMAND | (settings_.fitsAutoColor ? MF_CHECKED : MF_UNCHECKED));
     {
-        // A colour picture is not stretched (ShownStretch): A dimmed, Shift+A too but to unlock.
+        // A colour picture is not stretched (ShownStretch): A dimmed, Ctrl+Shift+A too but to unlock.
         const bool colour = image_ && !StretchView();
         EnableMenuItem(colorMapMenu_, IDM_AUTO_STRETCH, MF_BYCOMMAND | (colour ? MF_GRAYED : MF_ENABLED));
         EnableMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (colour && !lock_.on ? MF_GRAYED : MF_ENABLED));
@@ -12011,6 +12103,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             SpaceStep();
         } else if (wp == TIMER_KEYZOOM) {
             KeyZoomStep();
+        } else if (wp == TIMER_KEYMOVE) {
+            KeyMoveStep();
         } else if (wp == TIMER_LEVELS) {
             LevelsTick();
         } else if (wp == TIMER_PROGRESS) {
@@ -12042,6 +12136,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         keyRepeat_ = (lp & 0x40000000) != 0;
         if (keyRepeat_) {
+            // A pan key held: its repeats add nothing (nor, Shift let go first, run the letter's own command).
+            if (keyMove_.on && std::find(std::begin(keyMove_.vk), std::end(keyMove_.vk), wp) != std::end(keyMove_.vk)) return 0;
             if (wp == VK_DELETE) return 0;  // held down: one file per press, never a whole folder
             const uint32_t id = keymap_.Find(uint32_t(wp), KeyMods());
             if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return 0;  // a panel's key held: one toggle a press
@@ -12063,6 +12159,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
         if (keyPan_ && wp == keyPan_) EndKeyPan();  // Panning's key let go
         if (keyZoom_.vk && wp == keyZoom_.vk) EndKeyZoom();  // a zoom key held let go
+        if (keyMove_.on) KeyMoveUp(wp);  // a pan key let go: its way stops
         if (browse_.held || browse_.keyDown) BrowseKeyUp(wp);
         if (msg == WM_SYSKEYUP) break;
         return 0;
@@ -12072,6 +12169,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (browse_.keyDown) BrowseKeyUp(browse_.keyDown);  // its key-up goes elsewhere
         EndKeyPan();  // so does Panning's
         EndKeyZoom();  // and a zoom key's
+        EndKeyMove();  // and the pan keys'
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
         EndSliderDrag();
