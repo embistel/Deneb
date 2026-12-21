@@ -602,6 +602,7 @@ void Loader::Worker()
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     for (;;) {
         SetThreadLimit(0);  // (a background job's, below)
+        SetThreadBackground(false);  // (a neighbour's, below)
         EntryPtr job;
         bool isCurrent = false, background = false, upload = false;
         uint64_t pageBytes = 0;  // a page of this file decoded before: its bytes (0: none)
@@ -650,6 +651,7 @@ void Loader::Worker()
                     if (!bg && e.image && !e.gpu && !e.uploadTried && !e.uploading && deviceReady_) {
                         job = it->second;
                         upload = true;
+                        isCurrent = i == 0;
                         return true;
                     }
                 }
@@ -676,6 +678,7 @@ void Loader::Worker()
         }
         if (upload) {  // a page decoded in the background (or before the GPU device) has come near: onto the GPU
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            SetThreadBackground(!isCurrent);  // a neighbour's pyramid on the background pool (below)
             EnsureGpu(job, false);
             MeasureStretchAhead(job);  // (its auto stretch, on the GPU now)
             {
@@ -704,6 +707,11 @@ void Loader::Worker()
                                               : background ? THREAD_PRIORITY_LOWEST
                                                            : THREAD_PRIORITY_BELOW_NORMAL);
         if (background) SetThreadLimit(std::max(1u, MaxThreads() / 2));
+        // Their ParallelFor work on the background pool, below normal priority too: the image on screen's decode,
+        // pyramid and upload take the cores from it. (On the one pool, a neighbour's decode had every pool thread until
+        // it was done, and the pyramid of the image on screen was left to its own thread.) Codecs' own thread pools
+        // (OpenJPEG, dav1d ...) still run at normal priority.
+        SetThreadBackground(!isCurrent);
         uint32_t page = 0;
         const std::wstring file = SourceFile(job->path, &page), name = FileNameOf(file);
         // The image on screen, a JPEG: the iGPU's JPEG engine kept for it while its file is read and decoded (a

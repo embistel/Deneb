@@ -182,7 +182,9 @@ unsigned HardwareThreads();
 unsigned PerformanceCores();
 // Most threads Deneb computes on at once: the max-threads setting, by default every hardware thread but one, so
 // other programs keep a core (at least 1, at most HardwareThreads()). The shared pool (with the thread that calls
-// ParallelFor), the JPEG strips and the codecs' own thread pools stay within it.
+// ParallelFor), the JPEG strips and the codecs' own thread pools stay within it. The background pool
+// (SetThreadBackground: the loader's read-ahead) is another of that size, below normal priority: with both busy, more
+// threads run, its own giving way to the other pool and to other programs.
 unsigned MaxThreads();
 // n > 0: that many threads ("N"); n <= 0: every hardware thread but -n ("max", "max-N"); -1 is the default. The pool
 // follows at once; codecs from their next decode.
@@ -190,6 +192,9 @@ void SetMaxThreads(int n);
 // The calling thread's own limit below that (0: none): MaxThreads() on it gives at most n, so the codecs it runs take a
 // share of the cores (the loader's background read-ahead); with 1 they run on that thread alone, at its priority.
 void SetThreadLimit(unsigned n);
+// The calling thread's ParallelFor work is background work (the loader's read-ahead): done on a pool of its own, whose
+// threads run below normal priority, so the work of the image on screen takes the cores from it at once.
+void SetThreadBackground(bool on);
 // The calling thread's ParallelFor runs on it alone (SetThreadSerial, or a limit of 1).
 bool ThreadSerial();
 // The calling thread has a limit of its own or runs serially: its timings are not those of the whole pool.
