@@ -28,7 +28,22 @@ namespace {
 bool HeifDllPresent()
 {
     static const bool s_ok = [] {
-        HMODULE m = LoadLibraryExW(L"heif.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        // Next to our own binary first, as RawDllPresent does: DenebThumb.dll runs inside dllhost.exe, whose own folder
+        // (System32) has no heif.dll. Loaded by its path, its libde265.dll is found beside it too.
+        HMODULE m = nullptr, self = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&HeifDllPresent), &self) && self) {
+            wchar_t path[MAX_PATH * 4];
+            const DWORD n = GetModuleFileNameW(self, path, DWORD(std::size(path)));
+            std::wstring dll(path, n > 0 && n < std::size(path) ? n : 0);
+            const size_t sep = dll.find_last_of(L"\\/");
+            if (sep != std::wstring::npos) {
+                dll.resize(sep + 1);
+                dll += L"heif.dll";
+                m = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            }
+        }
+        if (!m) m = LoadLibraryExW(L"heif.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (m) heif_init(nullptr);
         return m != nullptr;
     }();

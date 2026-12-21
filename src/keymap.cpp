@@ -56,6 +56,13 @@ bool ParseKeyName(const std::wstring& t, uint32_t& vk)
         if (*end == 0 && n >= 1 && n <= 24) { vk = VK_F1 + uint32_t(n) - 1; return true; }
     }
     if (t.size() == 7 && !_wcsnicmp(t.c_str(), L"Numpad", 6) && t[6] >= L'0' && t[6] <= L'9') { vk = VK_NUMPAD0 + uint32_t(t[6] - L'0'); return true; }
+    static const struct { const wchar_t* prefix; uint32_t base; } kButtonNames[] = {{L"3DButton", Keymap::Button3d}, {L"PadButton", Keymap::ButtonPad}};
+    for (const auto& b : kButtonNames) {
+        const size_t n = wcslen(b.prefix);
+        if (t.size() <= n || _wcsnicmp(t.c_str(), b.prefix, n) != 0) continue;
+        const long i = wcstol(t.c_str() + n, &end, 10);
+        if (*end == 0 && i >= 1 && i <= long(Keymap::kButtons)) { vk = b.base + uint32_t(i) - 1; return true; }
+    }
     for (const Named& n : kNames)
         if (Is(t, n.name)) { vk = n.vk; return true; }
     return false;
@@ -66,6 +73,8 @@ std::wstring KeyName(uint32_t vk)
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return std::wstring(1, wchar_t(vk));
     if (vk >= VK_F1 && vk <= VK_F24) return L"F" + std::to_wstring(vk - VK_F1 + 1);
     if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return L"Numpad" + std::to_wstring(vk - VK_NUMPAD0);
+    if (vk >= Keymap::Button3d && vk < Keymap::Button3d + Keymap::kButtons) return L"3DButton" + std::to_wstring(vk - Keymap::Button3d + 1);
+    if (vk >= Keymap::ButtonPad && vk < Keymap::ButtonPad + Keymap::kButtons) return L"PadButton" + std::to_wstring(vk - Keymap::ButtonPad + 1);
     for (const Named& n : kNames)
         if (n.vk == vk) return n.name;
     return L"?";
@@ -121,6 +130,7 @@ const char kHeader[] =
     ";   item name = key, key ...      e.g.  Full screen=F11, Enter      (empty: no key)\r\n"
     "; Keys: A-Z 0-9 F1-F24 Numpad0-9 Tab Enter Space Esc Delete Backspace Insert Home End PageUp PageDown\r\n"
     ";       Left Right Up Down Plus Minus Comma Period Slash Menu, and the mouse wheel: WheelUp WheelDown\r\n"
+    ";       A 3D mouse's buttons: 3DButton1 .. 3DButton32; a joystick's or gamepad's: PadButton1 .. PadButton32\r\n"
     "; In front: ^ Ctrl, + Shift, ! Alt  (^c  ^+c  !Enter).\r\n"
     "; A key given to two items goes to the first one in this file. Items missing here are added at launch.\r\n"
     "; [Mouse] RButton=ROI: a right drag on the image selects; RButton=Menu: a right click opens the menu instead.\r\n"

@@ -595,7 +595,8 @@ constexpr AdjustField kAdjustFields[] = {
 };
 // Fields of 1.7 and earlier: read and made levels (LevelsFromLight, LevelsFromExposure), taken out when written.
 constexpr const char* kOldAdjustFields[] = {"Highlights", "Shadows", "Exposure", "Gamma"};
-constexpr const char* kCurveNames[kCurveCount] = {"Curve", "CurveRed", "CurveGreen", "CurveBlue"};
+// (CurveBlack: a CMYK picture's K)
+constexpr const char* kCurveNames[kCurveCount] = {"Curve", "CurveRed", "CurveGreen", "CurveBlue", "CurveBlack"};
 
 struct StringWriter final : pugi::xml_writer {
     std::string s;
@@ -882,7 +883,7 @@ bool Xmp::Adjustment(AdjustSet& out) const
     return !out.Empty();
 }
 
-void Xmp::SetAdjustment(const AdjustSet& set)
+void Xmp::SetAdjustment(const AdjustSet& set, bool cameraRaw)
 {
     pugi::xml_node rdf = FindRdf(*doc_);
     for (const AdjustField& f : kAdjustFields) {
@@ -895,7 +896,7 @@ void Xmp::SetAdjustment(const AdjustSet& set)
         if (!set.curves[c].Empty() && !set.curves[c].IsIdentity()) SetSimple(rdf, kNsDeneb, "deneb", kCurveNames[c], CurvePoints(set.curves[c]));
         else RemoveProp(rdf, kNsDeneb, kCurveNames[c]);
     }
-    AdjustSet whole = set;
+    AdjustSet whole = cameraRaw ? set : AdjustSet{};
     whole.rois.clear();  // the XMP keeps the whole image's
     WriteCameraRaw(rdf, whole);
 }

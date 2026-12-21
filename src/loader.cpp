@@ -334,6 +334,7 @@ bool LensMatters(const ImagePtr& img)
     return true;
 }
 // Images the camera colour option changes: camera RAWs developed on the GPU (those LibRaw develops keep its colour).
+bool GainMapMatters(const ImagePtr& img) { return img && img->gainMap; }
 bool ColorMatters(const ImagePtr& img) { return img && (img->decoder == "LibRaw (GPU Bayer)" || img->decoder == "LibRaw (GPU X-Trans)"); }
 // A camera RAW shown as the camera's embedded picture (Config > Develop RAW off): decoded again once it is to be
 // developed. A developed one is kept when the option goes off.
@@ -439,6 +440,18 @@ void Loader::SetCameraColor(bool on)
         if (on == cameraColor_) return;
         cameraColor_ = on;
         DropLocked(ColorMatters);
+    }
+    cv_.notify_all();
+}
+
+void Loader::SetGainMapOutput(float headroom, float whiteNits)
+{
+    {
+        std::lock_guard lk(m_);
+        if (headroom == hdrHeadroom_ && whiteNits == hdrWhite_) return;
+        hdrHeadroom_ = headroom;
+        hdrWhite_ = whiteNits;
+        DropLocked(GainMapMatters);
     }
     cv_.notify_all();
 }
@@ -616,6 +629,7 @@ void Loader::Worker()
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     for (;;) {
         SetThreadLimit(0);  // (a background job's, below)
+        SetThreadBackground(false);  // (a neighbour's, below)
         EntryPtr job;
         bool isCurrent = false, background = false, upload = false;
         uint64_t pageBytes = 0;  // a page of this file decoded before: its bytes (0: none)
@@ -665,6 +679,7 @@ void Loader::Worker()
                     if (!bg && e.image && !e.gpu && !e.uploadTried && !e.uploading && deviceReady_) {
                         job = it->second;
                         upload = true;
+                        isCurrent = i == 0;
                         return true;
                     }
                 }
@@ -691,6 +706,7 @@ void Loader::Worker()
         }
         if (upload) {  // a page decoded in the background (or before the GPU device) has come near: onto the GPU
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            SetThreadBackground(!isCurrent);  // a neighbour's pyramid on the background pool (below)
             EnsureGpu(job, false);
             MeasureStretchAhead(job);  // (its auto stretch, on the GPU now)
             {
@@ -709,6 +725,8 @@ void Loader::Worker()
             bands = bands_;
             job->lens = lens_;
             job->cameraColor = cameraColor_;
+            job->hdrHeadroom = hdrHeadroom_;
+            job->hdrWhite = hdrWhite_;
             job->rawDevelop = WantsDevelopLocked(*job);
             job->progress.Stage(L"Reading", 0, 0.15);
             budget = budget_;
@@ -720,6 +738,11 @@ void Loader::Worker()
                                               : background ? THREAD_PRIORITY_LOWEST
                                                            : THREAD_PRIORITY_BELOW_NORMAL);
         if (background) SetThreadLimit(std::max(1u, MaxThreads() / 2));
+        // Their ParallelFor work on the background pool, below normal priority too: the image on screen's decode,
+        // pyramid and upload take the cores from it. (On the one pool, a neighbour's decode had every pool thread until
+        // it was done, and the pyramid of the image on screen was left to its own thread.) Codecs' own thread pools
+        // (OpenJPEG, dav1d ...) still run at normal priority.
+        SetThreadBackground(!isCurrent);
         uint32_t page = 0;
         const std::wstring file = SourceFile(job->path, &page), name = FileNameOf(file);
         // The image on screen, a JPEG: the iGPU's JPEG engine kept for it while its file is read and decoded (a
@@ -759,6 +782,8 @@ void Loader::Worker()
         opt.lensCorrection = job->lens;
         opt.cameraColor = job->cameraColor;
         opt.sourcePath = file;  // (a map's sidecars)
+        opt.hdrHeadroom = job->hdrHeadroom;
+        opt.hdrWhiteNits = job->hdrWhite;
         std::string err;
         const double t0 = NowMs();
         ImagePtr img;
@@ -883,7 +908,8 @@ void Loader::Worker()
             // decoded with a Bayer, lens or camera colour option no longer in force, or the embedded picture of a RAW
             // now to be developed (or Redevelop RAW given while it decoded)
             stale = (job->gen != gen_ && (BayerMatters(img) || BandsMatter(img))) || (job->lens != lens_ && LensMatters(img)) ||
-                    (job->cameraColor != cameraColor_ && ColorMatters(img)) || (EmbeddedRaw(img) && WantsDevelopLocked(*job));
+                    (job->cameraColor != cameraColor_ && ColorMatters(img)) || (EmbeddedRaw(img) && WantsDevelopLocked(*job)) ||
+                    ((job->hdrHeadroom != hdrHeadroom_ || job->hdrWhite != hdrWhite_) && GainMapMatters(img));
             if (stale) {
                 job->done = false;  // to be decoded again
                 job->inFlight = false;
@@ -938,6 +964,7 @@ void Loader::Worker()
                 if ((job->gen != gen_ && BayerMatters(job->image)) ||
                     (job->lens != lens_ && LensMatters(job->image)) ||
                     (job->cameraColor != cameraColor_ && ColorMatters(job->image)) ||
+                    ((job->hdrHeadroom != hdrHeadroom_ || job->hdrWhite != hdrWhite_) && GainMapMatters(job->image)) ||
                     (EmbeddedRaw(job->image) && WantsDevelopLocked(*job))) {  // an option changed while it uploaded
                     job->done = false;
                     job->image.reset();

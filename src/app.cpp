@@ -2,6 +2,7 @@
 
 #include "appshared.h"
 #include "clipboard.h"
+#include "cmyk.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
 #include "codec/gpuload.h"
@@ -63,6 +64,8 @@ constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (
 constexpr UINT_PTR TIMER_PROGRESS = 3;  // frames while a save or a load is under way, for its bar (App::DrawProgress)
 constexpr UINT_PTR TIMER_SPACE = 7;     // the 3D mouse's cap off its rest: the motion between its reports (App::SpaceStep)
 constexpr UINT_PTR TIMER_KEYZOOM = 8;   // a zoom key held: its smooth zoom (App::KeyZoomStep)
+constexpr UINT_PTR TIMER_KEYMOVE = 10;  // a pan key held (Shift+W A S D): the view moving (App::KeyMoveStep)
+constexpr UINT_PTR TIMER_BUTTON = 11;   // a controller's button held: its key's repeats (App::ButtonRepeat)
 constexpr UINT_PTR TIMER_LEVELS = 9;    // the levels strip's exposure readout and first-time hint fading (App::LevelsTick)
 constexpr UINT kPageMs = 100;        // each page is shown at least this long while they play
 const wchar_t* kClassName = kViewerWindowClass;  // (settings.h: deneb_config finds the open windows by it)
@@ -135,7 +138,7 @@ constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
 constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
 constexpr UINT IDM_AUTO_STRETCH = 0x1B60;     // View > Colour map > Auto stretch (A; it was [Instance] Levels)
 constexpr UINT IDM_FITS_AUTO_COLOR = 0x1B70;  // Adjust > Auto colour on open (colour FITS; fits-auto-color)
-// A or Shift+A on a colour picture, which the stretch leaves (App::ShownStretch).
+// A or Ctrl+Shift+A on a colour picture, which the stretch leaves (App::ShownStretch).
 const wchar_t* const kStretchGrayOnly =
     L"Auto stretch: gray images, one channel alone (Ctrl+1..4), Bayer sites (Ctrl+5, 6). A colour image's tone: levels (H), curves (C)";
 // Config > Layout > Icon bar, File slider, Frame slider: + 16 * Edge (Left .. Bottom); then Sliders at the pointer.
@@ -181,6 +184,9 @@ enum : uint32_t {
     IDC_PAN,         // held: the mouse pans the image as a left drag does (Space)
     IDC_POPUP_MENU,  // the menu of File .. Batch at the pointer (the Menu key; File .. Measure a right click's, RButton=Menu)
     IDC_COPY_VIEW,   // the image as the window shows it, to the clipboard (Ctrl+Shift+C)
+    IDC_PAN_LEFT, IDC_PAN_RIGHT, IDC_PAN_UP, IDC_PAN_DOWN,  // held: the view moves that way (Shift+A D W S); consecutive
+    IDC_RESET_PANEL,      // the open adjust panel's values back, as its reset icon (a 3D mouse's left button)
+    IDC_CONTROLLER_FINE,  // the 3D mouse's and the joystick's rates at a quarter, or back (its right button)
     IDC_BAND_NEXT,   // a multi-band TIFF's next band (Ctrl+B)
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
@@ -198,6 +204,12 @@ const InstanceKey kInstanceKeys[] = {
     // Up / Down browse the folder (the list at the left): scrolling takes Shift with them.
     {IDC_BROWSE_PREV, L"Browse: previous image", L"Up"}, {IDC_BROWSE_NEXT, L"Browse: next image", L"Down"},
     {IDC_SCROLL_UP, L"Scroll up", L"+Up", L"Up"}, {IDC_SCROLL_DOWN, L"Scroll down", L"+Down", L"Down"},
+    // Shift+W A S D move the view as a game's keys do; held, faster the longer (KeyMoveHold). Lock stretch and Show
+    // point tags had Shift+A and Shift+D until then: they are on Ctrl+Shift now.
+    {IDC_PAN_UP, L"Pan up", L"+W"}, {IDC_PAN_LEFT, L"Pan left", L"+A"},
+    {IDC_PAN_DOWN, L"Pan down", L"+S"}, {IDC_PAN_RIGHT, L"Pan right", L"+D"},
+    // A controller's buttons are keys (3DButton1 .., PadButton1 ..): a 3D mouse's two do what they did before they were.
+    {IDC_RESET_PANEL, L"Reset the open panel", L"3DButton1"}, {IDC_CONTROLLER_FINE, L"Controllers: fine speed", L"3DButton2"},
     // From the wheel the zooms are the wheel's (at the cursor, the step of Config > Wheel zoom, a touchpad smoothly);
     // from a key, a step of the zoom levels.
     {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus, WheelUp"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus, WheelDown"},
@@ -301,9 +313,10 @@ const wchar_t* kHelp =
     L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
     L"Middle click                 100% / back to fit\n"
     L"Left drag / Space held       pan (Space: as the mouse moves)\n"
-    L"3D mouse, joystick           pan / zoom; with B X H J open: their handle; with U: hue, saturation;\n"
-    L"                             tilted / right stick across: next image; twisted / stick up: next frame\n"
-    L"                             (Config > 3D mouse, Joystick / gamepad; the axes: Config > Settings)\n"
+    L"Shift+W A S D held           pan up / left / down / right, faster the longer; two at once: diagonally\n"
+    L"3D mouse, joystick           pan / zoom; with B H J open the panel's alone (J: twist hue, push saturation)\n"
+    L"                             their axes and buttons are given with the keys (Config > Keys): a 3D mouse's\n"
+    L"                             left button puts the open panel's values back, its right one: fine speed\n"
     L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
     L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
     L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it, Batch left out)\n"
@@ -320,7 +333,7 @@ const wchar_t* kHelp =
     L"A                            auto stretch on / off: the values over the screen, gray or a colour map\n"
     L"                             (off: full bit depth; DICOM: its window); auto is the STF or min..max\n"
     L"                             (View > Colour map); a tag says which. Shown only, never saved\n"
-    L"Shift+A                      lock stretch: the next images through this one\n"
+    L"Ctrl+Shift+A                 lock stretch: the next images through this one\n"
     L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
     L"Shift+L                      lens correction of camera RAWs on / off: the distortion straightened as\n"
     L"                             the camera straightens its JPEG (Sony, Fujifilm, Nikon Z, Panasonic,\n"
@@ -376,7 +389,7 @@ const wchar_t* kHelp =
     L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
     L"                             Delete removes it, double-click: its label; the list jumps to one (XMP)\n"
     L"F3 / Shift+F3                next / previous point tag (centred, at 100% or more)\n"
-    L"Shift+D                      show / hide the point tags (D shows them anyway)\n"
+    L"Ctrl+Shift+D                 show / hide the point tags (D shows them anyway)\n"
     L"Alt+Space > Batch            the folder: convert, XMP colour into pixels, resize, quick colour\n"
     L"Ctrl+O / drop file           open        F5  reload      Q  open in external editor\n"
     L"F2                           rename the file (never over another one)\n"
@@ -441,6 +454,7 @@ const wchar_t* OrientationShort(int o)
 std::wstring TypeText(const Image& img)
 {
     std::wstring s = img.srcChannels == 1 ? L"Gray" : img.srcChannels == 2 ? L"Gray+A" : img.srcChannels == 3 ? L"RGB" : L"RGBA";
+    if (img.IsCmyk()) s = L"CMYK";
     if (!img.cfa.empty() && !img.debayered) s = L"Bayer";
     if (img.type == PixelType::F32) s += L" float";
     else s += L" " + std::to_wstring(img.bitDepth) + L"-bit";
@@ -524,6 +538,11 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     loader_.SetBands(bands_);
     loader_.SetLens(settings_.lensCorrection);
     loader_.SetCameraColor(settings_.cameraColor);
+    // --hdr-display: the display is HDR from the start, so a gain map's first decode is the HDR rendition already.
+    if (shot_.hdrPeak > 0) {
+        renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
+        loader_.SetGainMapOutput(renderer_.DisplayHeadroom(), renderer_.DisplaySdrWhiteNits());
+    }
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
@@ -564,6 +583,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
         SetWindowPos(hwnd_, nullptr, 40, 40, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    // Config > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
+    // fitted, so it is fitted to the screen.
+    if (settings_.openFullScreen && shot_.out.empty()) ToggleFullscreen();
     if (first) ShowEntry(first, !first->done);
     UpdateTitle();
     Log("window placed at %.1f ms", MsSinceProcessStart());
@@ -1176,10 +1198,13 @@ void App::TakeXmp(const std::wstring& source, const Image& img)
         if (!shot_.out.empty()) TakeSidecarNow(fx, file);  // a screenshot is one frame: now
         else xmpLater_.push_back({file, img.xmp});
     }
-    // An adjustment kept in the XMP is applied, as if it had just been made (the XMP is of the first page).
-    if (page == 0 && !fx.kept.Empty() && !AdjustOf(source)) {
-        adjusts_[ToLower(source)].set = fx.kept;
-        Log("  XMP adjustment applied: %s", WideToUtf8(AdjustText(fx.kept.base)).c_str());
+    // An adjustment kept in the XMP is applied, as if it had just been made (the XMP is of the first page). A K curve
+    // (the batch's quick colour puts one into any file's XMP) is of CMYK pictures only.
+    AdjustSet kept = fx.kept;
+    if (!img.IsCmyk()) kept.curves[kCurveK] = Curve{};
+    if (page == 0 && !kept.Empty() && !AdjustOf(source)) {
+        adjusts_[ToLower(source)].set = kept;
+        Log("  XMP adjustment applied: %s", WideToUtf8(AdjustText(kept.base)).c_str());
     }
 }
 
@@ -1343,7 +1368,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
                                (OrientationSwaps(prevOrient) ? prev->FullWidth() : prev->FullHeight()) == DisplayHeight();
         if (!sameSize) {
             hasRoi_ = false;
-            if (view_.channelMode > image_->srcChannels && !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4)))
+            if (view_.channelMode > image_->srcChannels &&
+                !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4 || image_->IsCmyk())))
                 view_.channelMode = 0;
         }
         fitted = autoFit_ || !sameShown;
@@ -1368,6 +1394,14 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         if (img && fitted) SizeWindowToNext();
         if (!preview) sizeOnShow_ = false;
     }
+}
+
+int App::StepTarget(int dir, bool repeat)
+{
+    const int n = int(files_.size()), t = index_ + dir;
+    if (!settings_.loopFolder || repeat || n < 2 || index_ < 0 || (t >= 0 && t < n)) return t;
+    Toast(dir > 0 ? L"Round to the first image" : L"Round to the last image", 900);
+    return (t + n) % n;
 }
 
 void App::Navigate(int target, bool request)
@@ -1417,12 +1451,14 @@ void App::RequestAround()
         page(int(page_) - pageDir_);
     }
     const int n = int(files_.size());
-    for (int k = 1; k <= 3; ++k) {
-        int i = index_ + navDir_ * k;
-        if (i >= 0 && i < n) want.push_back(files_[size_t(i)]);
-    }
-    int back = index_ - navDir_;
-    if (back >= 0 && back < n) want.push_back(files_[size_t(back)]);
+    // With Config > Loop through the folder the ones round the end too, so going round is as quick as going on.
+    const auto readAhead = [&](int i) {
+        if (settings_.loopFolder && n > 1) i = (i % n + n) % n;
+        if (i < 0 || i >= n || i == index_) return;
+        if (std::find(want.begin(), want.end(), files_[size_t(i)]) == want.end()) want.push_back(files_[size_t(i)]);
+    };
+    for (int k = 1; k <= 3; ++k) readAhead(index_ + navDir_ * k);
+    readAhead(index_ - navDir_);
     const size_t nearEnd = want.size();
     // The file's other pages in the background, as many as fit nine tenths of the memory budget beside the near ones
     // (counted as decoded and on the GPU): nearest first, the way they are going first (round to the first while they
@@ -1846,15 +1882,73 @@ void App::ZoomAt(double z, double cx, double cy)
     Invalidate();
 }
 
-void App::ZoomStep(int dir, double cx, double cy)
+double App::LadderZoom(double z, int dir) const
 {
-    double z = view_.zoom;
     if (dir > 0) {
-        for (double l : kLadder) if (l > z * 1.0001) { z = l; break; }
+        for (double l : kLadder) if (l > z * 1.0001) return l;
     } else {
-        for (int i = int(std::size(kLadder)) - 1; i >= 0; --i) if (kLadder[i] < z * 0.9999) { z = kLadder[i]; break; }
+        for (int i = int(std::size(kLadder)) - 1; i >= 0; --i) if (kLadder[i] < z * 0.9999) return kLadder[i];
     }
-    ZoomAt(z, cx, cy);
+    return z;
+}
+
+void App::ZoomStep(int dir, double cx, double cy) { ZoomAt(LadderZoom(view_.zoom, dir), cx, cy); }
+
+// A wheel notch glides to its zoom in kZoomGlideMs, eased out (most of the way in the first frames, so it answers at
+// once): some five frames at 60 Hz, more on a faster display, where a jump of a whole level was one.
+constexpr double kZoomGlideMs = 75;
+
+void App::GlideZoom(double z, POINT p)
+{
+    if (!image_) return;
+    ZoomGlide& g = zoomGlide_;
+    g.to = std::clamp(z, kMinZoom, kMaxZoom);
+    g.from = view_.zoom;
+    g.image = image_.get();
+    g.at = p;
+    g.ix = (p.x - view_.originX) / view_.zoom;
+    g.iy = (p.y - view_.originY) / view_.zoom;
+    g.startMs = NowMs();
+    g.setX = view_.originX;
+    g.setY = view_.originY;
+    g.setZoom = view_.zoom;
+    g.frames = 0;
+    g.on = g.to != g.from;
+    autoFit_ = false;
+    Invalidate();
+}
+
+void App::ZoomGlideStep()
+{
+    ZoomGlide& g = zoomGlide_;
+    if (!g.on) return;
+    // Something else moved the view meanwhile (a drag, a key, a fit, another image): it has the view now.
+    if (!image_ || image_.get() != g.image || view_.zoom != g.setZoom || view_.originX != g.setX || view_.originY != g.setY) {
+        g.on = false;
+        return;
+    }
+    const double t = std::min(1.0, (NowMs() - g.startMs) / kZoomGlideMs), e = 1 - (1 - t) * (1 - t);
+    const double z = t >= 1 ? g.to : g.from * std::pow(g.to / g.from, e);  // evenly in scale, as the levels go
+    view_.zoom = z;
+    view_.originX = g.at.x - g.ix * z;
+    view_.originY = g.at.y - g.iy * z;
+    ClampView();
+    g.setX = view_.originX;
+    g.setY = view_.originY;
+    g.setZoom = view_.zoom;
+    ++g.frames;
+    if (t >= 1) {
+        g.on = false;
+        Log("wheel zoom glided to %.4f: %d frames, %.0f ms", view_.zoom, g.frames, NowMs() - g.startMs);
+    } else Invalidate();  // the next frame (this one, from Render, shows this step)
+}
+
+void App::EndZoomGlide()
+{
+    if (!zoomGlide_.on) return;
+    zoomGlide_.startMs = NowMs() - kZoomGlideMs;  // its last step
+    ZoomGlideStep();
+    Invalidate();
 }
 
 POINT App::ZoomAnchor() const
@@ -1868,7 +1962,7 @@ POINT App::ZoomAnchor() const
 // for the gesture, so the origin rounding at >= 100% cannot make the image creep away from the cursor over dozens
 // of small steps. fineRate: Fine zoom in / out (Ctrl+wheel by default, so a pinch, which arrives as
 // Ctrl+wheel, too).
-void App::WheelZoom(int delta, bool fineRate, POINT p)
+void App::WheelZoom(int delta, bool fineRate, POINT p, bool glide)
 {
     const double before = view_.zoom, now = NowMs();
     const bool newGesture = now - fineLastMs_ > kFineGestureMs;
@@ -1876,15 +1970,23 @@ void App::WheelZoom(int delta, bool fineRate, POINT p)
     if (fine) fineLastMs_ = now;
     const double step = wheelStep_;  // 0: the zoom levels
     if (!fine) {
+        // The notches from the zoom a glide is headed for: a quick spin adds them all up.
+        double z = zoomGlide_.on ? zoomGlide_.to : view_.zoom;
         for (int n = std::abs(delta) / WHEEL_DELTA, dir = delta > 0 ? 1 : -1; n > 0; --n) {
-            if (fineRate) ZoomAt(view_.zoom * (dir > 0 ? 1.1 : 1 / 1.1), p.x, p.y);
+            if (fineRate) z *= dir > 0 ? 1.1 : 1 / 1.1;
             else if (step > 0) {
                 // A factor per notch; a step across 100% lands on 100%, as the levels do.
-                const double cur = view_.zoom, z = cur * (dir > 0 ? step : 1 / step);
-                ZoomAt((cur < 1) != (z < 1) && cur != 1.0 ? 1.0 : z, p.x, p.y);
-            } else ZoomStep(dir, p.x, p.y);
+                const double next = z * (dir > 0 ? step : 1 / step);
+                z = (z < 1) != (next < 1) && z != 1.0 ? 1.0 : next;
+            } else z = LadderZoom(z, dir);
+        }
+        if (glide) GlideZoom(z, p);
+        else {
+            EndZoomGlide();
+            ZoomAt(z, p.x, p.y);
         }
     } else if (image_) {
+        EndZoomGlide();  // (a touchpad goes on from where the notches were headed)
         // Ctrl holds for the rest of the gesture: if a pinch's Ctrl flag goes missing on some messages, the rate
         // still does not alternate between the two.
         fineCtrl_ = (fineCtrl_ && !newGesture) || fineRate;
@@ -1929,7 +2031,8 @@ void App::WheelZoom(int delta, bool fineRate, POINT p)
     }
     if (LogEnabled() && image_)
         Log("wheel %+d%s %s: zoom %.4f -> %.4f, image point under the cursor (%.2f, %.2f)", delta, fineRate ? " fine-rate" : "",
-            fine ? (fineCtrl_ ? "fine/fine-rate" : "fine") : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
+            fine ? (fineCtrl_ ? "fine/fine-rate" : "fine") : zoomGlide_.on ? "notch, gliding" : "notch", before,
+            zoomGlide_.on ? zoomGlide_.to : view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
 }
 
 void App::MeasureShownStretch()
@@ -1976,6 +2079,25 @@ void App::FitStretch()
     }
     const Stretching mode = ShownStretch();
     for (float& m : view_.mid) m = 0.5f;
+    if (img.IsCmyk()) {
+        // Inks: the window is on the light they leave of the paper (image.hlsl), nominal - ink. Full: all of it; an
+        // auto stretch: min..max of that light, of the ink shown alone, or the widest of the three colours (K's window
+        // is the colours' mean: one window for the three takes it too).
+        view_.colorManage = true;
+        float lo = 0, hi = nominal;
+        if (mode != Stretching::Full) {
+            const uint32_t first = view_.channelMode ? view_.channelMode - 1 : 0, last = view_.channelMode ? first : 2;
+            lo = nominal, hi = 0;
+            for (uint32_t c = first; c <= std::min(last, 3u); ++c) {
+                lo = std::min(lo, nominal - img.maxV[c]);
+                hi = std::max(hi, nominal - img.minV[c]);
+            }
+            if (hi <= lo) hi = lo + 1;
+        }
+        for (int c = 0; c < 4; ++c) { view_.lo[c] = c < 3 ? lo : 0; view_.hi[c] = c < 3 ? hi : nominal; }
+        if (img.NominalMax() != clipScale_) view_.clipHiOn = view_.clipLoOn = false;
+        return;
+    }
     if (mode == Stretching::Stf) {
         // The STF: the window from just below the sky background to the top, and the midtones balance that
         // brings the background to a quarter of full brightness (stretch.h).
@@ -2800,7 +2922,7 @@ void App::KeepAdjustInXmp()
     const FileAdjust* fa = AdjustOf(ShownPath());
     const AdjustSet set = XmpForm(fa ? fa->set : AdjustSet{});
     FileXmp& fx = XmpFor(file);
-    fx.xmp.SetAdjustment(set);
+    fx.xmp.SetAdjustment(set, !image_->IsCmyk());
     fx.Refresh();
     StoreXmp(file);
     if (browse_.on && browse_.snapValid && !_wcsicmp(browse_.snapPath.c_str(), ShownPath().c_str()))
@@ -2853,6 +2975,47 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
     // JPEG XL whose last steps the iGPU took (a recompressed JPEG's pixels as libjpeg-turbo's of the original, a lossy
     // image's within a level or two of libjxl's): written out as libjxl alone decodes the file.
     const ImagePtr full = original_ ? original_ : image_;
+    // A gain map's HDR rendition on screen (an HDR monitor): what is written is the file's own picture, the SDR base
+    // it was made of, as on an SDR monitor (and from Batch). The screen keeps the rendition.
+    if (raw && full && full->sdrBase && (raw == image_ || hasRoi_)) {
+        ImagePtr base = full->sdrBase;
+        if (IsGpuJpegDecoder(base->decoder)) {
+            // Its base from nvJPEG: written as libjpeg-turbo decodes the file, as on an SDR monitor (below).
+            const std::wstring file = ShownFile();
+            std::string err;
+            Buffer data;
+            ImagePtr cpu;
+            if (ReadWholeFile(file, data, err)) {
+                DecodeOptions opt;  // (no headroom: the SDR picture)
+                opt.jpegPath = CpuGpu::ForceCpu;
+                cpu = DecodeMemory(data.data(), data.size(), FileNameOf(file), err, opt);
+            }
+            if (cpu && cpu->width == base->width && cpu->height == base->height && cpu->type == base->type && cpu->channels == base->channels &&
+                cpu->decoder.rfind("libjpeg-turbo", 0) == 0) {
+                cpu->decoderWhy = "decoded again on the CPU for a save, to write libjpeg-turbo's pixels";
+                base = cpu;
+            } else {
+                Log("save: %s not decoded again on the CPU (%s): the pixels of %s written", WideToUtf8(FileNameOf(file)).c_str(),
+                    cpu ? "the file is not what was shown" : err.c_str(), base->decoder.c_str());
+            }
+        }
+        if (original_) base = CropImage(*base, uint32_t(cropX_), uint32_t(cropY_), image_->width, image_->height);
+        if (raw != image_) base = CropImage(*base, uint32_t(roiX0_), uint32_t(roiY0_), uint32_t(roiX1_ - roiX0_), uint32_t(roiY1_ - roiY0_));
+        if (base == full->sdrBase) base = CropImage(*base, 0, 0, base->width, base->height);  // (the shared base stays as it is)
+        // What the loader read with it, as raw has it.
+        base->xmp = raw->xmp;
+        base->xmpRead = raw->xmpRead;
+        base->xmpSidecar = raw->xmpSidecar;
+        base->xmpSidecarLater = raw->xmpSidecarLater;
+        base->icc.Resize(raw->icc.size());
+        if (!raw->icc.empty()) std::memcpy(base->icc.data(), raw->icc.data(), raw->icc.size());
+        base->exifSpace = raw->exifSpace;
+        base->readMs = raw->readMs;
+        base->fileBytes = raw->fileBytes;
+        base->orientation = raw->orientation;
+        base->details = raw->details;
+        return base;
+    }
     const bool jxl = full && full->decoder == jxlgpu::kDecoderName;
     if (!raw || !full || !(jxl || IsGpuJpegDecoder(full->decoder)) || (raw != image_ && !hasRoi_)) return raw;
     const double t0 = NowMs();
@@ -3015,10 +3178,11 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     const bool adjustInXmp = opt.adjustInXmp && AdjustInXmpPossible();
     const bool adjusted = HasAdjustment() && !adjustInXmp, resized = size.Any();
     const AdjustSet keptSet = adjustInXmp ? XmpForm(AdjustOf(ShownPath())->set) : AdjustSet{};
-    auto withAdjust = [adjustInXmp, keptSet](std::shared_ptr<const Xmp> x) -> std::shared_ptr<const Xmp> {
+    const bool cameraRaw = !image_->IsCmyk();
+    auto withAdjust = [adjustInXmp, keptSet, cameraRaw](std::shared_ptr<const Xmp> x) -> std::shared_ptr<const Xmp> {
         if (!adjustInXmp) return x;
         auto out = x ? std::make_shared<Xmp>(*x) : std::make_shared<Xmp>();
-        out->SetAdjustment(keptSet);
+        out->SetAdjustment(keptSet, cameraRaw);
         return out;
     };
     const std::wstring keptNote = adjustInXmp ? L"  \u00B7  the adjustment kept in its XMP" : L"";
@@ -6076,8 +6240,9 @@ void App::Save()
     if (turned) add(OrientationText(view_.orientation));
     if (adjusted) {
         const FileAdjust* fa = AdjustOf(ShownPath());
-        std::wstring what = fa && !fa->set.base.IsIdentity() ? AdjustText(fa->set.base) : std::wstring();
-        if (fa && fa->set.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fa->set.curves);
+        const bool cmyk = image_->IsCmyk();
+        std::wstring what = fa && !fa->set.base.IsIdentity() ? AdjustText(fa->set.base, cmyk) : std::wstring();
+        if (fa && fa->set.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fa->set.curves, cmyk);
         add(what.empty() ? std::wstring(L"Tone / colour adjusted") : L"Adjusted: " + what);
     }
     if (!changes.empty()) changes[0] = wchar_t(towupper(changes[0]));
@@ -6172,8 +6337,9 @@ void App::ToggleFullscreen()
         if (GetWindowPlacement(hwnd_, &placement_) && GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) {
             // WS_SYSMENU keeps the window menu (Alt+Space) in full screen; without a caption it draws nothing.
             SetWindowLongW(hwnd_, GWL_STYLE, LONG((style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_SYSMENU));
+            // (A window not shown yet, opening full screen, is not activated: Run shows it first.)
             SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED | (IsWindowVisible(hwnd_) ? 0 : SWP_NOACTIVATE));
             fullscreen_ = true;
         }
     } else {
@@ -6222,10 +6388,11 @@ std::wstring App::AdjustSummary() const  // status panel: "Adj B+12 C-5 \u00B7 2
 {
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa || fa->set.Empty()) return {};
-    std::wstring s = fa->set.base.IsIdentity() ? std::wstring(L"Adj ") : L"Adj " + AdjustText(fa->set.base);
+    const bool cmyk = image_ && image_->IsCmyk();
+    std::wstring s = fa->set.base.IsIdentity() ? std::wstring(L"Adj ") : L"Adj " + AdjustText(fa->set.base, cmyk);
     bool more = !fa->set.base.IsIdentity();
     if (fa->set.HasCurve()) {
-        s += (more ? L" \u00B7 " : L"") + CurveText(fa->set.curves);
+        s += (more ? L" \u00B7 " : L"") + CurveText(fa->set.curves, cmyk);
         more = true;
     }
     if (!fa->set.rois.empty()) {
@@ -6400,13 +6567,13 @@ int App::PanelButtonAt(int x, int y) const
 {
     if (!ToolsShown() || int(tool_) < 1 || int(tool_) > int(kToolCount) || !image_) return -1;
     if (tool_ == Tool::Color && image_->srcChannels < 3) return -1;  // not usable (ToolUsable)
-    if (tool_ == Tool::Curve && view_.channelMode == 4) return -1;
+    if (tool_ == Tool::Curve && view_.channelMode == 4 && !image_->IsCmyk()) return -1;  // alpha
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
     if (in(PanelResetRect())) return 3;
     if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
-    if (tool_ == Tool::Curve && image_ && image_->srcChannels >= 3)
-        for (int c = 0; c < 3; ++c)
-            if (in(PanelChannelRect(c))) return c;
+    if (tool_ == Tool::Curve)
+        for (int c = 0; c < int(CurveChannels()); ++c)
+            if (in(PanelChannelRect(c))) return c < 3 ? c : 5;
     return -1;
 }
 
@@ -6433,7 +6600,7 @@ bool App::ToolUsable(Tool t, bool toast)
         if (toast) Toast(L"R G B, hue and saturation: of RGB images only", 1500);
         return false;
     }
-    if (t == Tool::Curve && view_.channelMode == 4) {
+    if (t == Tool::Curve && view_.channelMode == 4 && !image_->IsCmyk()) {  // (a CMYK picture's fourth is K)
         if (toast) Toast(L"Curves: not of the alpha channel (Ctrl+`: colour)", 1800);
         return false;
     }
@@ -6777,16 +6944,18 @@ bool App::PanelPress(int x, int y, bool right)
         return true;
     }
     if (right) return true;
-    if (view_.channelMode >= 1 && view_.channelMode <= 3) {
+    if ((view_.channelMode >= 1 && view_.channelMode <= 3) || (view_.channelMode == 4 && image_->IsCmyk())) {
         Toast(L"One channel is shown alone: the buttons pick channels in the colour view (Ctrl+`)", 2200);
         return true;
     }
-    const uint32_t picked = curveMask_ ^ (1u << b);
+    const uint32_t all = CurveAll(), bit = b == 5 ? 8u : 1u << b;
+    const uint32_t picked = (CurveMask() ^ bit) & all;  // from what is picked now (an RGB picture's three of the four)
     if (picked == 0) {
         Toast(L"At least one channel stays picked", 1400);
         return true;
     }
-    curveMask_ = picked;
+    // A CMYK picture's K kept as it was when an RGB picture changes the mask, and the other way round.
+    curveMask_ = (curveMask_ & ~all) | picked;
     curveHot_ = -1;
     Invalidate();
     return true;
@@ -6909,22 +7078,29 @@ void App::ToolRelease(bool cancel)
     Invalidate();
 }
 
+uint32_t App::CurveAll() const { return image_ && image_->IsCmyk() ? 15u : 7u; }
+
+uint32_t App::CurveChannels() const { return !image_ || image_->srcChannels < 3 ? 0u : image_->IsCmyk() ? 4u : 3u; }
+
 uint32_t App::CurveMask() const
 {
     if (!image_ || image_->srcChannels < 3) return 7;
+    const uint32_t all = CurveAll();
     if (view_.channelMode >= 1 && view_.channelMode <= 3) return 1u << (view_.channelMode - 1);
-    return (curveMask_ & 7u) ? (curveMask_ & 7u) : 7u;
+    if (view_.channelMode == 4 && all == 15) return 8;  // K shown alone
+    return (curveMask_ & all) ? (curveMask_ & all) : all;
 }
 
-int App::CurvesOf(Curve* all, uint32_t mask, Curve* out[3]) const
+int App::CurvesOf(Curve* all, uint32_t mask, Curve* out[4]) const
 {
-    if (mask == 7) {
+    if (mask == CurveAll()) {
         out[0] = &all[kCurveMaster];
         return 1;
     }
     int n = 0;
     for (uint32_t c = 0; c < 3; ++c)
         if (mask >> c & 1u) out[n++] = &all[kCurveRed + c];
+    if (mask & 8u) out[n++] = &all[kCurveK];
     return n;
 }
 
@@ -6969,6 +7145,10 @@ void App::AutoColor()
     if (toolDrag_ || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty() ||
         !BrowseEditable())
         return;
+    if (image_->IsCmyk()) {  // its samples are taken as R G B light
+        Toast(L"Auto colour: not for CMYK inks", 1200);
+        return;
+    }
     const std::wstring key = AdjustKey(ShownPath());
     FileAdjust& fa = adjusts_[key];
     AdjustSet& set = fa.set;
@@ -7084,7 +7264,7 @@ constexpr float kCurveGap = 1.0f / 128;
 // The nearest point of the curves being edited (the master's, or the picked channels') within reach of (x, y).
 bool App::CurveHit(int x, int y, float& px, float& py) const
 {
-    Curve* edited[3];
+    Curve* edited[4];
     const int n = CurvesOf(const_cast<Curve*>(ShownCurves()), CurveMask(), edited);
     const RECT sq = ToolControlRect();
     static const CurvePoint kEnds[2] = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
@@ -7132,7 +7312,7 @@ void App::CurvePress(int x, int y, bool right)
 {
     Curve* all = TargetCurves();
     if (!all) return;
-    Curve* edited[3];
+    Curve* edited[4];
     const int n = CurvesOf(all, CurveMask(), edited);
     float u, v;
     const bool inside = CurveAt(x, y, u, v);
@@ -7208,7 +7388,7 @@ void App::CurveMove(int x, int y)
         Invalidate();  // the value under the cursor follows it
         return;
     }
-    Curve* edited[3];
+    Curve* edited[4];
     const int n = CurvesOf(all, CurveMask(), edited);
     float u, v;
     CurveAt(x, y, u, v);
@@ -7241,28 +7421,32 @@ void App::DrawCurveOverlay(const RECT& square, const Hud::PanelFootView& foot)
 {
     const Curve* curves = ShownCurves();
     const bool rgb = image_->srcChannels >= 3;
-    const uint32_t mask = CurveMask();
-    const bool pinned = rgb && view_.channelMode >= 1 && view_.channelMode <= 3;  // one channel shown alone
-    Curve* edited[3];
+    const uint32_t mask = CurveMask(), all = CurveAll(), channels = CurveChannels();
+    const bool cmyk = image_->IsCmyk();
+    // one channel shown alone (a CMYK picture's K too)
+    const bool pinned = rgb && ((view_.channelMode >= 1 && view_.channelMode <= 3) || (cmyk && view_.channelMode == 4));
+    Curve* edited[4];
     CurvesOf(const_cast<Curve*>(curves), mask, edited);
     const Curve& curve = *edited[0];  // the first curve being edited: the one the value shows
     Hud::CurveView cv;
     cv.bins = curveBins_;
-    cv.planes = !rgb ? 1u : pinned ? mask : 7u;
+    cv.planes = !rgb ? 1u : pinned ? mask : all;
     cv.mask = mask;
-    cv.sub = rgb && mask != 7;
-    cv.hover = panelHot_ >= 0 && panelHot_ < 3 ? 1u << panelHot_ : 0u;
+    cv.sub = rgb && mask != all;
+    cv.cmyk = cmyk;
+    cv.hover = panelHot_ >= 0 && panelHot_ < 3 ? 1u << panelHot_ : panelHot_ == 5 ? 8u : 0u;
     cv.curve = pinned ? nullptr : &curves[kCurveMaster];
+    const auto curveOf = [&](uint32_t c) -> const Curve& { return curves[c < 3 ? kCurveRed + c : kCurveK]; };
     if (rgb)
-        for (uint32_t c = 0; c < 3; ++c)
-            if (!pinned || (mask >> c & 1u)) cv.channels[c] = &curves[kCurveRed + c];
+        for (uint32_t c = 0; c < channels; ++c)
+            if (!pinned || (mask >> c & 1u)) cv.channels[c] = &curveOf(c);
     // The composite view over channel curves (auto colour leaves its colour part there): the master works on what
     // they give, so the histogram is of that, each bin spread over the codes its range goes to.
-    uint32_t through[768];
-    if (rgb && mask == 7) {
+    uint32_t through[kHistogramBins];
+    if (rgb && mask == all) {
         bool any = false;
-        for (uint32_t c = 0; c < 3; ++c) {
-            const Curve& k = curves[kCurveRed + c];
+        for (uint32_t c = 0; c < channels; ++c) {
+            const Curve& k = curveOf(c);
             const uint32_t* in = curveBins_ + c * 256;
             uint32_t* out = through + c * 256;
             if (k.Empty()) {
@@ -7982,16 +8166,18 @@ void App::DrawToolPanel()
     if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
     if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Tone levels", L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
-    std::wstring title = kTitle[int(tool_) - 1];
+    // CMYK: C M Y where R G B are (the light each ink leaves: red up is cyan down; K goes with the tone, not the colour)
+    const bool cmyk = image_->IsCmyk();
+    std::wstring title = tool_ == Tool::Color && cmyk ? L"CMY \u00B7 Hue \u00B7 Saturation" : kTitle[int(tool_) - 1];
     if (tool_ == Tool::Curve && image_->srcChannels >= 3) {
-        static const wchar_t* const kChannel[3] = {L"Red", L"Green", L"Blue"};
+        static const wchar_t* const kChannel[2][4] = {{L"Red", L"Green", L"Blue", L""}, {L"Cyan", L"Magenta", L"Yellow", L"Black"}};
         const uint32_t mask = CurveMask();
-        if (mask == 7) {
-            title += L" \u00B7 RGB";
+        if (mask == CurveAll()) {
+            title += cmyk ? L" \u00B7 CMYK" : L" \u00B7 RGB";
         } else {
             title += L" \u00B7 ";
-            for (uint32_t c = 0, n = 0; c < 3; ++c)
-                if (mask >> c & 1u) title += (n++ ? L" + " : L"") + std::wstring(kChannel[c]);
+            for (uint32_t c = 0, n = 0; c < CurveChannels(); ++c)
+                if (mask >> c & 1u) title += (n++ ? L" + " : L"") + std::wstring(kChannel[cmyk][c]);
         }
     }
     if (hasRoi_) title += L" \u00B7 ROI";
@@ -8015,9 +8201,11 @@ void App::DrawToolPanel()
     }
     f.framed = tool_ != Tool::Color;  // the circle has no frame
     f.channels = tool_ == Tool::Curve && image_->srcChannels >= 3;
-    for (int c = 0; c < 3; ++c) f.cell[c] = PanelChannelRect(c);
+    f.cmyk = cmyk;
+    f.count = cmyk ? 4 : 3;
+    for (int c = 0; c < f.count; ++c) f.cell[c] = PanelChannelRect(c);
     f.mask = CurveMask();
-    f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : -1;
+    f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : panelHot_ == 5 ? 3 : -1;
     f.autoTab = tool_ == Tool::Levels;
     f.autoCell = PanelAutoRect();
     f.autoHot = panelHot_ == 4;
@@ -8035,6 +8223,7 @@ void App::DrawToolPanel()
         w.hx = float(hx);
         w.hy = float(hy);
         w.hot = int(toolDrag_ ? colorPart_ : colorHot_);
+        w.cmyk = cmyk;
         hud_.ColorWheel(sq, w);
         break;
     }
@@ -8049,12 +8238,18 @@ void App::DrawToolPanel()
 namespace {
 const wchar_t* ChannelName(const Image& img, uint32_t index)
 {
+    if (img.IsCmyk()) return index == 0 ? L"C" : index == 1 ? L"M" : index == 2 ? L"Y" : L"K";
     if (img.srcChannels >= 3) return index == 0 ? L"R" : index == 1 ? L"G" : index == 2 ? L"B" : L"A";
     return index == 0 ? L"" : L"A";
 }
 
 D2D1_COLOR_F ChannelInk(const Image& img, uint32_t index)
 {
+    if (img.IsCmyk()) {  // cyan, magenta, yellow; K the plain white of the others
+        static const D2D1_COLOR_F kInk[3] = {D2D1::ColorF(0.3f, 0.85f, 1.0f, 1.0f), D2D1::ColorF(1.0f, 0.4f, 0.85f, 1.0f),
+                                             D2D1::ColorF(1.0f, 0.9f, 0.3f, 1.0f)};
+        return index < 3 ? kInk[index] : D2D1::ColorF(1, 1, 1, 1);
+    }
     if (img.srcChannels < 3 || index > 2) return D2D1::ColorF(1, 1, 1, 1);
     static const D2D1_COLOR_F kInk[3] = {D2D1::ColorF(1.0f, 0.45f, 0.45f, 1.0f), D2D1::ColorF(0.45f, 1.0f, 0.45f, 1.0f),
                                          D2D1::ColorF(0.55f, 0.7f, 1.0f, 1.0f)};
@@ -8085,7 +8280,10 @@ MeasureChannels App::MeasuredChannels() const
     if (!image_) return ch;
     const Image& img = *image_;
     const uint32_t mode = view_.channelMode;
-    if (mode == 4 && (img.srcChannels == 2 || img.srcChannels == 4)) {
+    if (img.IsCmyk()) {  // the four inks, or the one shown alone
+        ch.count = mode >= 1 && mode <= 4 ? 1 : 4;
+        for (uint32_t c = 0; c < ch.count; ++c) ch.index[c] = ch.count == 1 ? mode - 1 : c;
+    } else if (mode == 4 && (img.srcChannels == 2 || img.srcChannels == 4)) {
         ch.count = 1;
         ch.index[0] = img.srcChannels == 2 ? 1 : 3;
     } else if (img.srcChannels >= 3 && mode >= 1 && mode <= 3) {
@@ -8772,8 +8970,9 @@ ShownChannel App::StatusChannel() const
     if (!image_) return ShownChannel::None;
     // Ctrl+5 / Ctrl+6 at any zoom: the mode is on (below 100% the picture and the readout are the colour view's).
     if (view_.channelMode == 0 && view_.cfa && image_->BayerSites()) return view_.cfa == 2 ? ShownChannel::Sites : ShownChannel::Cfa;
-    if (view_.channelMode != 0) return ShownChannel(int(ShownChannel::R) + int(std::min(view_.channelMode, 4u)) - 1);
-    return image_->srcChannels >= 3 ? ShownChannel::Colour : ShownChannel::None;
+    const int first = int(image_->IsCmyk() ? ShownChannel::C : ShownChannel::R);
+    if (view_.channelMode != 0) return ShownChannel(first + int(std::min(view_.channelMode, 4u)) - 1);
+    return image_->IsCmyk() ? ShownChannel::Cmyk : image_->srcChannels >= 3 ? ShownChannel::Colour : ShownChannel::None;
 }
 
 std::wstring App::StatusRight() const
@@ -8816,6 +9015,13 @@ std::wstring App::StatusRight() const
                     s += L" = " + u;
             }
             if (img.srcChannels == 2) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1));
+        } else if (img.IsCmyk()) {  // each ink in percent (the file's own number after it at 16 bits)
+            for (uint32_t c = 0; c < 4; ++c) {
+                const double v = img.Sample(uint32_t(ix), uint32_t(iy), c);
+                wchar_t buf[48];
+                swprintf(buf, 48, img.type == PixelType::U8 ? L"%ls%lc %.0f%%" : L"%ls%lc %.1f%%", c ? L"  " : L"", L"CMYK"[c], CmykPercent(img, v));
+                s += buf;
+            }
         } else {
             s += L"R " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 0)) + L"  G " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1)) +
                  L"  B " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 2));
@@ -8827,8 +9033,10 @@ std::wstring App::StatusRight() const
     }
     s += AdjustSummary();
     if (hasRoi_) s += L"ROI " + std::to_wstring(roiX1_ - roiX0_) + L"\u00D7" + std::to_wstring(roiY1_ - roiY0_) + L"   ";
-    // The stretch is a badge (StatusTags); a float image as it opens is shown over its range, written here.
-    if (!lockApplied_ && ShownStretch() == Stretching::Full && image_ && image_->type == PixelType::F32 && !image_->UsesFileWindow()) {
+    // The stretch is a badge (StatusTags); a float image as it opens is shown over its range, written here (not an HDR
+    // one drawn through its colour transform: its samples are light, not a window of them).
+    if (!lockApplied_ && ShownStretch() == Stretching::Full && image_ && image_->type == PixelType::F32 && !image_->UsesFileWindow() &&
+        !(image_->color.Managed() && view_.colorManage)) {
         wchar_t buf[64];
         swprintf(buf, 64, L"[%.4g..%.4g] ", std::min(view_.lo[0], view_.hi[0]), std::max(view_.lo[0], view_.hi[0]));
         s += buf;
@@ -8843,7 +9051,7 @@ std::wstring App::StatusRight() const
 // The display stretch of the image on screen, which only the screen has (the adjustments are the file's): none when
 // it is shown at its full bit depth, as stored (a float image over its range); a DICOM file's own window (Window);
 // the auto stretch (A), the STF (Stretch) or min..max (Min..max); one set on the colour bar's ends (Manual) or held by
-// Lock stretch (Shift+A); drawn inverted (DICOM MONOCHROME1, INVERSE).
+// Lock stretch (Ctrl+Shift+A); drawn inverted (DICOM MONOCHROME1, INVERSE).
 std::vector<std::wstring> App::StatusTags() const
 {
     std::vector<std::wstring> t;
@@ -9004,7 +9212,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         // ...) and a DICOM file's transfer syntax are on the debug part's Format line.
         const auto asked = [](const std::wstring& d) {
             for (const wchar_t* p : {L"lossless", L"lossy", L"near-lossless", L"mixed", L"animated", L"page ", L"plane ",
-                                     L"layer ", L"channel ", L"CMYK", L"truncated"})
+                                     L"layer ", L"channel ", L"CMYK (", L"truncated"})
                 if (d.rfind(p, 0) == 0) return true;
             return d.size() > 7 && d.compare(d.size() - 7, 7, L" frames") == 0;
         };
@@ -9026,7 +9234,9 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         // and float or linear data shown through its window, have none.
         const bool data = img.format.rfind("FITS", 0) == 0 || img.format.rfind("DICOM", 0) == 0 || img.type == PixelType::F32 ||
                           img.color.IsLinear();
-        if (img.color.Managed()) {
+        if (img.IsCmyk()) {  // the inks' profile (its own, or the one assumed), shown through it in sRGB
+            s += under + CmykDescription(img) + L"\n";
+        } else if (img.color.Managed()) {
             ColorInfo shown = img.color;
             shown.peakNits = 0;
             s += under + W(ColorDescription(shown)) + L"\n";
@@ -9102,19 +9312,20 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         debug += buf;
         if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && !fa->set.Empty()) {
             const AdjustSet& set = fa->set;
-            s += L"Adjust    " + (set.base.IsIdentity() ? std::wstring(L"image unchanged") : L"image " + AdjustText(set.base)) +
+            const bool cmyk = img.IsCmyk();
+            s += L"Adjust    " + (set.base.IsIdentity() ? std::wstring(L"image unchanged") : L"image " + AdjustText(set.base, cmyk)) +
                  L"   (B + mouse, Ctrl+Z undo, Ctrl+R clear)\n";
             if (set.HasCurve()) {
-                static const wchar_t* const kName[kCurveCount] = {L"master", L"R", L"G", L"B"};
-                std::wstring line = L"          " + CurveText(set.curves) + L"  ";
+                static const wchar_t* const kName[2][kCurveCount] = {{L"master", L"R", L"G", L"B", L"K"}, {L"master", L"C", L"M", L"Y", L"K"}};
+                std::wstring line = L"          " + CurveText(set.curves, cmyk) + L"  ";
                 for (uint32_t c = 0; c < kCurveCount; ++c)
-                    if (!set.curves[c].Empty()) line += L"  " + std::wstring(kName[c]) + L" " + std::to_wstring(set.curves[c].points.size()) + L" points";
+                    if (!set.curves[c].Empty()) line += L"  " + std::wstring(kName[cmyk][c]) + L" " + std::to_wstring(set.curves[c].points.size()) + L" points";
                 s += line + L"   (C + drag)\n";
             }
             for (size_t i = 0; i < set.rois.size(); ++i) {
                 const int x0 = int(std::floor(set.rois[i].x0 * SourceWidth() + 0.5)), y0 = int(std::floor(set.rois[i].y0 * SourceHeight() + 0.5));
                 const int x1 = int(std::floor(set.rois[i].x1 * SourceWidth() + 0.5)), y1 = int(std::floor(set.rois[i].y1 * SourceHeight() + 0.5));
-                swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, RoiAdjustText(set.rois[i]).c_str());
+                swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, RoiAdjustText(set.rois[i], cmyk).c_str());
                 s += buf;
             }
         }
@@ -9191,8 +9402,9 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                                          (names.empty() ? L"" : L"  (" + names + L")"));
             }
             if (!fx->kept.Empty()) {
-                std::wstring what = fx->kept.base.IsIdentity() ? std::wstring() : AdjustText(fx->kept.base);
-                if (fx->kept.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fx->kept.curves);
+                const bool cmyk = image_ && image_->IsCmyk();
+                std::wstring what = fx->kept.base.IsIdentity() ? std::wstring() : AdjustText(fx->kept.base, cmyk);
+                if (fx->kept.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fx->kept.curves, cmyk);
                 xmp += line(L"Kept", what + L"   (in XMP, the pixels unchanged)");
             }
             if (fx->sidecar && !fx->sidecarName.empty()) xmp += line(L"Sidecar", fx->sidecarName);
@@ -9262,6 +9474,7 @@ bool App::TakeShot()
 {
     // Waits for the full-resolution image, applies the requested view once, captures, exits.
     if (!image_ || image_->IsPreview() || !shown_ || !shown_->done || shown_->path != CurrentSource()) return false;
+    if (image_->gainMap && image_->gainMapHeadroom != GainMapHeadroom()) return false;  // (its decode for this display)
     if (shot_.page > 1 && page_ + 1 != shot_.page) {
         // --page: that page first (how many there are is known once the first one is on screen)
         if (shot_.page <= pageCount_) {
@@ -9305,7 +9518,7 @@ bool App::TakeShot()
             const double w = SourceWidth(), h = SourceHeight();
             return RoiAdjust{float((cropX_ + x0) / w), float((cropY_ + y0) / h), float((cropX_ + x1) / w), float((cropY_ + y1) / h), a};
         };
-        if (!shot_.curves[0].empty() || !shot_.curves[1].empty() || !shot_.curves[2].empty() || !shot_.curves[3].empty()) {
+        if (std::any_of(std::begin(shot_.curves), std::end(shot_.curves), [](const std::wstring& c) { return !c.empty(); })) {
             FileAdjust& fa = adjusts_[AdjustKey(ShownPath())];
             for (uint32_t c = 0; c < kCurveCount; ++c)
                 if (!shot_.curves[c].empty() && !ParseCurve(shot_.curves[c], fa.set.curves[c]))
@@ -9334,7 +9547,7 @@ bool App::TakeShot()
                 RoiAdjust r;
                 uint32_t c = 0;
                 if (!ParseRoiCurve(spec, image_->width, image_->height, r, c)) {
-                    Log("shot: cannot read region curve \"%s\" (x0,y0,x1,y1:m|r|g|b:x,y;...)", WideToUtf8(spec).c_str());
+                    Log("shot: cannot read region curve \"%s\" (x0,y0,x1,y1:m|r|g|b|k:x,y;...)", WideToUtf8(spec).c_str());
                     continue;
                 }
                 const auto px = [&](float n, uint32_t size) { return int(n * size + 0.5f); };
@@ -9363,18 +9576,21 @@ bool App::TakeShot()
         };
         if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = Tool(t + 1);
         toolHot_ = tool(shot_.toolHover);
-        if (!shot_.curveMask.empty()) {
+        if (!shot_.curveMask.empty()) {  // r g b, or a CMYK picture's c m y k
             curveMask_ = 0;
-            static const wchar_t kRgb[] = L"rgb";
+            static const wchar_t kRgb[] = L"rgb", kCmyk[] = L"cmyk";
             for (const wchar_t ch : shot_.curveMask) {
                 const wchar_t* at = wcschr(kRgb, towlower(ch));
                 if (at && *at) curveMask_ |= 1u << (at - kRgb);
+                const wchar_t* ink = wcschr(kCmyk, towlower(ch));
+                if (ink && *ink) curveMask_ |= 1u << (ink - kCmyk);
             }
-            if (!curveMask_) curveMask_ = 7;
+            if (!curveMask_) curveMask_ = 15;
         }
         if (!shot_.panelHover.empty()) {
             const std::wstring& h = shot_.panelHover;
-            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"r" ? 0 : h == L"g" ? 1 : h == L"b" ? 2 : -1;
+            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
+                        : h == L"b" || h == L"y" ? 2 : h == L"k" ? 5 : -1;
             levelsHot_ = h == L"black" ? kLvBlack : h == L"mid" ? kLvMid : h == L"white" ? kLvWhite : -1;  // H's handles
             if (h == L"ev") levelsEvUntil_ = 1e300;                                                     // ... the EV
             if (h == L"hint") levelsHintUntil_ = 1e300;                                                 // ... the arrows
@@ -9452,9 +9668,24 @@ bool App::TakeShot()
 void App::UpdateOutput()
 {
     const bool hdrImage = image_ && image_->color.IsHdr() && view_.colorManage;
-    if (hdrImage && !displayQueried_) {
+    // An image with a gain map: the monitor is read as for HDR images, and the image decoded again as its HDR
+    // rendition when the monitor is HDR (as its base again when it no longer is).
+    const bool gainMap = image_ && image_->gainMap;
+    if ((hdrImage || gainMap) && !displayQueried_) {
         renderer_.QueryDisplay();
         displayQueried_ = true;
+    }
+    if (gainMap) {
+        const float headroom = GainMapHeadroom();
+        loader_.SetGainMapOutput(headroom, headroom > 0 ? renderer_.DisplaySdrWhiteNits() : 0.0f);
+        const std::wstring source = CurrentSource();
+        if (image_->gainMapHeadroom != headroom && !currentPath_.empty() && (gainMapAsked_ != source || gainMapAskedFor_ != headroom)) {
+            gainMapAsked_ = source;  // (once: until it is back, image_ is still the other decode)
+            gainMapAskedFor_ = headroom;
+            Log("gain map: %ls decoded again for a headroom of %.2f stops", FileNameOf(source).c_str(), headroom);
+            shown_.reset();
+            loader_.Request({source});
+        }
     }
     renderer_.SetHdrOutput(hdrImage);
     UpdateColorConversion();
@@ -9482,6 +9713,7 @@ void App::Render()
     // Whatever asked for a frame gets this one: nothing of it waits for another WM_PAINT.
     framePending_ = false;
     ValidateRect(hwnd_, nullptr);
+    ZoomGlideStep();  // a wheel notch's zoom on its way: a step a frame (and the next frame asked for)
     // --log: where a slow frame spent its time, from when it was asked for
     const double frameAsked = !LogEnabled() ? 0 : frameAsked_ ? frameAsked_ : NowMs();
     frameAsked_ = 0;
@@ -9580,7 +9812,7 @@ void App::Render()
                 if (!RoiPixelRect(adjustFile->set.rois[i], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, p)) continue;
                 float r[4];
                 ImageRectToWindow(p[0], p[1], p[2], p[3], r);
-                hud_.AdjustRegion(r[0], r[1], r[2], r[3], RoiAdjustText(adjustFile->set.rois[i]), int(i) == current);
+                hud_.AdjustRegion(r[0], r[1], r[2], r[3], RoiAdjustText(adjustFile->set.rois[i], image_->IsCmyk()), int(i) == current);
             }
         }
         if (hasRoi_ && image_) {
@@ -9718,6 +9950,37 @@ void App::OnKey(WPARAM vk)
     if (const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods())) RunCommand(id);
 }
 
+// A key pressed or repeating, or a controller's button as one (ButtonDown): its command. A repeat of what acts once a
+// press is dropped (a panel's key, a label, Delete ...).
+void App::PressKey(WPARAM vk, bool repeat)
+{
+    if (repeat) {
+        // A pan key held: its repeats add nothing (nor, Shift let go first, run the letter's own command).
+        if (keyMove_.on && std::find(std::begin(keyMove_.vk), std::end(keyMove_.vk), vk) != std::end(keyMove_.vk)) return;
+        if (vk == VK_DELETE) return;  // held down: one file per press, never a whole folder
+        const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
+        if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return;  // a panel's key held: one toggle a press
+        if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return;
+        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return;
+        if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return;  // a label toggles: once a press
+        if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_COPY_FILE) return;
+    }
+    keyRepeat_ = repeat;
+    keyNow_ = vk;
+    OnKey(vk);
+    keyNow_ = 0;
+    keyRepeat_ = false;
+}
+
+// A key let go, or a controller's button: what it held ends (Panning, a smooth zoom, a pan key's way, a browse run).
+void App::ReleaseKey(WPARAM vk)
+{
+    if (keyPan_ && vk == keyPan_) EndKeyPan();
+    if (keyZoom_.vk && vk == keyZoom_.vk) EndKeyZoom();
+    if (keyMove_.on) KeyMoveUp(vk);
+    if (browse_.held || browse_.keyDown) BrowseKeyUp(vk);
+}
+
 void App::RunCommand(uint32_t id)
 {
     if (id == IDM_FILTER) SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest);  // its key toggles
@@ -9770,7 +10033,6 @@ void App::LogPan()
 
 // ---------------------------------------------------------------------------------------------- game controllers
 namespace {
-constexpr double kSpaceDominant = 0.3;    // 3D mouse: an axis below this part of the strongest one is cross-talk: dropped
 constexpr double kSpacePanPx = 1600;      // px a second at full deflection (at 100% DPI)
 constexpr double kSpaceZoomLog2 = 2.0;    // doublings a second at full deflection
 constexpr double kSpaceHandleSec = 0.6;   // a panel's handle from its centre to the edge at full deflection
@@ -9778,11 +10040,9 @@ constexpr double kSpaceHueDeg = 180;      // J: degrees of hue a second at full 
 constexpr double kSpaceMapRate = 0.75;    // the colour map's variation (-1..1) a second at full deflection
 constexpr double kSpaceMapDetentMs = 350; // ... held as it is when it goes through 0
 // Browse and Frames step: the action's value (dead zone gone, squared, times the speed) a step takes, and below which
-// the axis is at rest again; the steps a second just past it and at full deflection (Browse, Frames). On a 3D mouse
-// the axis must be about the strongest too: a push sideways tilts the cap a little, and should not leave the image.
+// the axis is at rest again; the steps a second just past it and at full deflection (Browse, Frames).
 constexpr double kSpaceStepOn = 0.05, kSpaceStepOff = 0.02;
 constexpr double kSpaceStepSlow = 2, kSpaceStepFast[2] = {20, 30};
-constexpr double kSpaceStepDominant = 0.75;
 constexpr WPARAM kSpaceKey = 0x10000;     // the controllers, as a key held down for the folder's list (no key has it)
 }  // namespace
 
@@ -9806,24 +10066,20 @@ void App::SetControllerOn(InputKind k, bool on)
 void App::OnControllerInput(const ControllerReport& r)
 {
     if (!settings_.input[r.kind].on) return;
-    // A 3D mouse's buttons: the left one puts the open adjust panel's values back (one undo step), the right one
-    // slows it to a quarter or back.
-    if (r.kind == kInput3dMouse && r.hasButtons) {
-        const uint32_t pressed = r.buttons & ~spaceButtons_;
-        spaceButtons_ = r.buttons;
-        if ((pressed & 1u) && int(tool_) >= 1 && int(tool_) <= kToolCount && ToolsShown() && image_ && ToolUsable(tool_, true)) {
-            EndSpaceEdit();
-            ResetTool();
-            Toast(L"3D mouse: the panel's values back", 1200);
-        }
-        if (pressed & 2u) {
-            spaceFine_ = !spaceFine_;
-            UpdateControllerActions();
-            Toast(spaceFine_ ? L"3D mouse: fine (a quarter of the speed)" : L"3D mouse: full speed", 1400);
-        }
-        if (!r.has) return;
+    // The buttons are keys (3DButton1 .., PadButton1 .., in deneb_keys.ini): pressed, their command; held, its repeats
+    // as a key held down has them; let go, what a key let go ends (a pan, a smooth zoom, a browse run).
+    if (r.hasButtons) {
+        uint32_t& was = controllerAxes_[r.device].buttons;
+        const uint32_t pressed = r.buttons & ~was, released = was & ~r.buttons;
+        was = r.buttons;
+        const WPARAM base = r.kind == kInput3dMouse ? Keymap::Button3d : Keymap::ButtonPad;
+        for (uint32_t i = 0; i < Keymap::kButtons; ++i)
+            if ((released >> i) & 1) ButtonUp(base + i);
+        for (uint32_t i = 0; i < Keymap::kButtons; ++i)
+            if ((pressed >> i) & 1) ButtonDown(base + i);
+        if (!r.has || !settings_.input[r.kind].on) return;  // (a command may have turned the kind off)
     }
-    ControllerAxes& d = controllerAxes_[r.device];
+    ControllerAxes& d = controllerAxes_[r.device];  // (again: a command may have cleared them)
     d.kind = r.kind;
     for (uint32_t i = 0; i < kInputAxes; ++i)
         if (r.has & (1u << i)) d.axis[i] = r.axis[i];
@@ -9851,57 +10107,41 @@ void App::OnControllerInput(const ControllerReport& r)
     SpaceStep();
 }
 
-// Each axis past its kind's dead zone from 0 to 1 (a 3D mouse's far weaker axes dropped: pushing the cap sideways
-// always tilts it a little too, tilting it pushes it), squared (fine at a light touch, fast at full deflection),
-// reversed where its action has it so, times the kind's speed; the devices add up. Zoom is left out on an axis the
-// open panel moves something with (its handle; J's hue and saturation): a 3D mouse's push down is J's saturation.
+// Each axis past its kind's dead zone from 0 to 1, squared (fine at a light touch, fast at full deflection), reversed
+// where its action has it so, times the kind's speed; the devices add up. Every axis acts at once, as a 3D mouse is
+// meant to be used (six at a time): none is left out for being weaker than another. With B, H or J open the controls
+// are the panel's alone: what moves the view or what is on screen (zoom, browse, frames, the colour map) is left out.
+// The pan and handle actions are one move in the plane (the view's pan, B's or J's handle): the curve takes their
+// squares for how fast but the axes as they are for which way, so a slanted push goes the way it is pushed (squaring
+// each would turn it toward its stronger axis). Not in H, where they are values of their own (the exposure, the
+// black point, the tilt's seesaw).
 void App::UpdateControllerActions()
 {
     std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
-    const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color, levels = panel && tool_ == Tool::Levels;
+    const bool panel = SpacePanel(), levels = panel && tool_ == Tool::Levels;
+    constexpr uint32_t kPlane[4] = {kActPanX, kActHandleX, kActPanY, kActHandleY};  // across, then up and down
     for (const auto& [device, d] : controllerAxes_) {
         const InputDevice& set = settings_.input[d.kind];
         if (!set.on) continue;
         const double dead = std::min(set.deadZone, 90u) / 100.0;
-        double a[kInputAxes];
-        double strongest = 0;
-        for (uint32_t i = 0; i < kInputAxes; ++i) {
-            const double m = std::fabs(d.axis[i]);
-            a[i] = m <= dead ? 0.0 : std::copysign((m - dead) / (1.0 - dead), d.axis[i]);
-            if (i < 6) strongest = std::max(strongest, std::fabs(a[i]));
-        }
-        if (d.kind == kInput3dMouse && settings_.spaceDominant) {
-            for (uint32_t i = 0; i < 6; ++i)
-                if (std::fabs(a[i]) < kSpaceDominant * strongest) a[i] = 0;
-            if (levels) {  // the strip's five values: the two strongest axes at most (a hand means one or two at a time)
-                uint32_t first = 0, second = 1;
-                if (std::fabs(a[second]) > std::fabs(a[first])) std::swap(first, second);
-                for (uint32_t i = 2; i < 6; ++i)
-                    if (std::fabs(a[i]) > std::fabs(a[first])) {
-                        second = first;
-                        first = i;
-                    } else if (std::fabs(a[i]) > std::fabs(a[second])) {
-                        second = i;
-                    }
-                for (uint32_t i = 0; i < 6; ++i)
-                    if (i != first && i != second) a[i] = 0;
-            }
-        }
-        const double fine = d.kind == kInput3dMouse && spaceFine_ ? 0.25 : 1.0;
-        uint32_t taken = 0;  // the axes the open panel has (bit i: axis i + 1)
-        if (panel)
-            for (const uint32_t act : {kActPanX, kActPanY, kActHandleX, kActHandleY, kActHue, kActSaturation})
-                if ((act != kActHue && act != kActSaturation) || color || levels) taken |= 1u << uint32_t(set.act[act].axis);
+        const double fine = spaceFine_ ? 0.25 : 1.0;
+        double lin[kActCount] = {}, out[kActCount] = {};  // each action's value as the axis is, and squared
         for (uint32_t act = 0; act < kActCount; ++act) {
             const AxisBind& b = set.act[act];
             if (b.axis == InputAxis::None || uint32_t(b.axis) > kInputAxes) continue;
-            if (act == kActZoom && (taken >> uint32_t(b.axis) & 1u)) continue;
-            const uint32_t i = uint32_t(b.axis) - 1;
-            const bool steps = act == kActBrowse || act == kActFrames;
-            if (steps && d.kind == kInput3dMouse && i < 6 && std::fabs(a[i]) < kSpaceStepDominant * strongest) continue;
-            const double v = (b.invert ? -1.0 : 1.0) * a[i];
-            spaceAction_[act] += float(v * std::fabs(v) * set.speed / 100.0 * fine);
+            if (panel && (act == kActZoom || act == kActBrowse || act == kActFrames || act == kActColorMap)) continue;
+            const float v = d.axis[uint32_t(b.axis) - 1];
+            const double m = std::fabs(v), a = m <= dead ? 0.0 : std::copysign((m - dead) / (1.0 - dead), v);
+            lin[act] = (b.invert ? -1.0 : 1.0) * a;
+            out[act] = lin[act] * std::fabs(lin[act]);
         }
+        if (!levels) {  // the plane's move: as fast as the squares make it, the way the axes go
+            const double way = std::hypot(lin[kActPanX] + lin[kActHandleX], lin[kActPanY] + lin[kActHandleY]);
+            const double fast = std::hypot(out[kActPanX] + out[kActHandleX], out[kActPanY] + out[kActHandleY]);
+            if (way > 0)
+                for (const uint32_t act : kPlane) out[act] = lin[act] * fast / way;
+        }
+        for (uint32_t act = 0; act < kActCount; ++act) spaceAction_[act] += float(out[act] * set.speed / 100.0 * fine);
     }
 }
 
@@ -10114,6 +10354,123 @@ void App::EndKeyZoom()
     Log("zoom key let go: zoom %.4f", view_.zoom);
 }
 
+// Shift+W A S D held: the view moves, the ways held at once added up (a diagonal no faster than a straight push),
+// from kKeyMoveSlowPx a second to kKeyMoveFastPx over kKeyMoveRampSec, eased in: a tap nudges it, a hold crosses a
+// large image. As the 3D mouse's push: Pan right brings in the image's right part, Pan up its top.
+constexpr double kKeyMoveSlowPx = 400, kKeyMoveFastPx = 2400, kKeyMoveRampSec = 1.5;  // at 100% DPI
+
+void App::KeyMoveHold(int dir)
+{
+    if (dir < 0 || dir > 3) return;
+    if (!keyNow_) {  // from the wheel or a mouse button: a step, as Scroll up / down
+        const int dx = dir == 0 ? -1 : dir == 1 ? 1 : 0, dy = dir == 2 ? -1 : dir == 3 ? 1 : 0;
+        view_.originX -= dx * clientW_ * 0.15;
+        view_.originY -= dy * clientH_ * 0.15;
+        ClampView();
+        Invalidate();
+        return;
+    }
+    keyMove_.vk[dir] = keyNow_;
+    if (keyMove_.on) return;  // another way joins at the speed reached
+    keyMove_.on = true;
+    keyMove_.startMs = keyMove_.lastMs = NowMs();
+    keyMove_.setX = -1e300;  // the centre's point taken at the first step
+    SetTimer(hwnd_, TIMER_KEYMOVE, 10, nullptr);
+    Log("pan key held: the view moving");
+}
+
+void App::KeyMoveStep()
+{
+    if (!keyMove_.on) return;
+    bool held = false;
+    for (WPARAM& vk : keyMove_.vk) {
+        if (vk && vk <= 0xFF && GetKeyState(int(vk)) >= 0) vk = 0;  // a key let go without its key-up coming here
+        held = held || vk != 0;
+    }
+    if (!held) {
+        EndKeyMove();
+        return;
+    }
+    const double now = NowMs(), dt = std::clamp((now - keyMove_.lastMs) / 1000.0, 0.0, 0.05);
+    keyMove_.lastMs = now;
+    if (!image_ || save_ || dt <= 0 || panning_ || selecting_ || toolDrag_) return;
+    const double dx = (keyMove_.vk[1] ? 1 : 0) - (keyMove_.vk[0] ? 1 : 0), dy = (keyMove_.vk[3] ? 1 : 0) - (keyMove_.vk[2] ? 1 : 0);
+    if (dx == 0 && dy == 0) return;  // two opposite ways: they cancel
+    const double ramp = std::min(1.0, (now - keyMove_.startMs) / 1000.0 / kKeyMoveRampSec);
+    const double px = (kKeyMoveSlowPx + (kKeyMoveFastPx - kKeyMoveSlowPx) * ramp * ramp) * DpiScale() * dt / std::hypot(dx, dy);
+    // The view's exact place, taken anew when something else moved it since the last step (as SpaceStep).
+    const double mx = clientW_ * 0.5, my = clientH_ * 0.5;
+    if (view_.originX != keyMove_.setX || view_.originY != keyMove_.setY || view_.zoom != keyMove_.setZoom) {
+        keyMove_.ix = (mx - view_.originX) / view_.zoom;
+        keyMove_.iy = (my - view_.originY) / view_.zoom;
+    }
+    keyMove_.ix += dx * px / view_.zoom;
+    keyMove_.iy += dy * px / view_.zoom;
+    view_.originX = mx - keyMove_.ix * view_.zoom;
+    view_.originY = my - keyMove_.iy * view_.zoom;
+    ClampView();
+    // An edge reached: the place follows, so holding on past it does not store up a way back.
+    const double ix = (mx - view_.originX) / view_.zoom, iy = (my - view_.originY) / view_.zoom;
+    if (std::fabs(ix - keyMove_.ix) * view_.zoom > 1) keyMove_.ix = ix;
+    if (std::fabs(iy - keyMove_.iy) * view_.zoom > 1) keyMove_.iy = iy;
+    keyMove_.setX = view_.originX;
+    keyMove_.setY = view_.originY;
+    keyMove_.setZoom = view_.zoom;
+    Invalidate();
+}
+
+void App::KeyMoveUp(WPARAM vk)
+{
+    bool held = false;
+    for (WPARAM& v : keyMove_.vk) {
+        if (v == vk) v = 0;
+        held = held || v != 0;
+    }
+    if (!held) EndKeyMove();
+}
+
+void App::EndKeyMove()
+{
+    for (WPARAM& v : keyMove_.vk) v = 0;
+    if (!keyMove_.on) return;
+    keyMove_.on = false;
+    if (hwnd_) KillTimer(hwnd_, TIMER_KEYMOVE);
+    Log("pan keys let go");
+}
+
+// A controller's button pressed: its key's command (PressKey), and held past kButtonDelayMs, its repeats as a key
+// held down sends them, from TIMER_BUTTON; the last one pressed repeats, as the keyboard has it.
+constexpr double kButtonDelayMs = 500;
+
+void App::ButtonDown(WPARAM vk)
+{
+    if (toolDrag_) return;  // as a key: a drag in a panel has the input
+    buttonHeld_ = vk;
+    buttonDownMs_ = NowMs();
+    SetTimer(hwnd_, TIMER_BUTTON, 33, nullptr);
+    PressKey(vk, false);
+}
+
+void App::ButtonUp(WPARAM vk)
+{
+    if (buttonHeld_ == vk) EndButtonRepeat();
+    ReleaseKey(vk);
+}
+
+void App::ButtonRepeat()
+{
+    if (!buttonHeld_ || GetForegroundWindow() != hwnd_) return EndButtonRepeat();  // (a dialog it opened has the input)
+    if (NowMs() - buttonDownMs_ < kButtonDelayMs || toolDrag_) return;
+    PressKey(buttonHeld_, true);
+}
+
+void App::EndButtonRepeat()
+{
+    if (!buttonHeld_) return;
+    buttonHeld_ = 0;
+    if (hwnd_) KillTimer(hwnd_, TIMER_BUTTON);
+}
+
 void App::SpaceStep()
 {
     if (!spaceMoving_) return;
@@ -10128,11 +10485,13 @@ void App::SpaceStep()
     const double hue = spaceAction_[kActHue], sat = spaceAction_[kActSaturation];
     const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color, levels = panel && tool_ == Tool::Levels;
     if (!panel && spaceAction_[kActColorMap] != 0 && GrayView()) SpaceColorMap(dt);
-    // The handle: the pan axes and the handle axes added up (a 3D mouse's push and its tilt, each of which brings a
-    // little of the other along, both move it the same way). The levels strip has its own way (SpaceLevels).
+    // The pan axes and the handle axes added up (a 3D mouse's push and its tilt, each of which brings a little of the
+    // other along, both go the same way): they pan the view, or with a panel open move its handle. The levels strip
+    // has its own way (SpaceLevels).
     const double hx = x + spaceAction_[kActHandleX], hy = y + spaceAction_[kActHandleY];
     const bool turning = (color || levels) && (hue != 0 || sat != 0);
-    const bool editing = panel && (levels ? x != 0 || y != 0 || spaceAction_[kActHandleX] != 0 || turning : hx != 0 || hy != 0 || turning);
+    const bool editing = panel && (levels ? x != 0 || y != 0 || spaceAction_[kActHandleX] != 0 || spaceAction_[kActHandleY] != 0 || turning
+                                          : hx != 0 || hy != 0 || turning);
     if (!editing) EndSpaceEdit();
     if (editing && levels) {
         if (BeginSpaceEdit()) SpaceLevels(dt);
@@ -10175,8 +10534,7 @@ void App::SpaceStep()
             }
         }
     }
-    const double pan = panel ? 0.0 : 1.0;
-    if (z == 0 && (pan == 0 || (x == 0 && y == 0))) return;
+    if (panel || (z == 0 && hx == 0 && hy == 0)) return;  // with B, H or J open the view stays (the cap is the panel's)
     // The view: its exact place taken anew when something else moved it since the last step.
     const double mx = clientW_ * 0.5, my = clientH_ * 0.5;
     if (view_.originX != spaceSetX_ || view_.originY != spaceSetY_ || view_.zoom != spaceSetZoom_) {
@@ -10185,9 +10543,9 @@ void App::SpaceStep()
         spaceIy_ = (my - view_.originY) / view_.zoom;
     }
     const double zoom = ZoomDetent(spaceZoom_, std::clamp(spaceZoom_ * std::exp2(z * kSpaceZoomLog2 * dt), kMinZoom, kMaxZoom));
-    const double px = kSpacePanPx * DpiScale() * dt * pan;
-    spaceIx_ += x * px / zoom;
-    spaceIy_ += y * px / zoom;
+    const double px = kSpacePanPx * DpiScale() * dt;
+    spaceIx_ += hx * px / zoom;
+    spaceIy_ += hy * px / zoom;
     view_.zoom = zoom;
     view_.originX = mx - spaceIx_ * zoom;
     view_.originY = my - spaceIy_ * zoom;
@@ -10223,16 +10581,23 @@ void App::SpaceColorMap(double dt)
     SetMapShape(s, true);
 }
 
-// H under the cap. The rates at full deflection: a second and a half of EV a second, the black point 0.3 of white,
-// the mid's place half the strip, the heights as a handle goes (centre to edge in kSpaceHandleSec). A value that goes
-// through its default holds there kSpaceDetentMs before it goes on.
+// H under the cap, its handles as a hand would move them, every axis at once:
+// - pushed sideways the end opposite the push comes in: pushed right the black point comes right; pushed back left
+//   it goes out again to 0, holds there a moment, and then the white point comes left (and the other way round);
+// - pushed down both ends come in about the mid handle (pulled up they go out), so the mid keeps its place;
+// - pushed away the shadows and the highlights go up together, the whole curve brighter (pulled back, down);
+// - tilted, the mid handle goes the way of the tilt: right darker midtones (the gamma), forward more midtone contrast;
+// - twisted clockwise the curve turns clockwise about its middle: the shadows up, the highlights down.
+// The rates at full deflection: an end 0.3 of white a second, the ends' span halved or doubled in a second, the mid's
+// place half the strip, the heights as a handle goes (centre to edge in kSpaceHandleSec). A value that goes through
+// its default holds there kSpaceDetentMs before it goes on.
 void App::SpaceLevels(double dt)
 {
-    constexpr double kEvRate = 1.5, kBlackRate = 0.3, kMidRate = 0.5, kSpaceDetentMs = 250;
+    constexpr double kEndRate = 0.3, kSpanRate = 1.0, kMidRate = 0.5, kSpaceDetentMs = 250;
     const double now = NowMs();
-    const double height = 100.0 / kSpaceHandleSec;
-    const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], lift = spaceAction_[kActSaturation];
-    const double twist = spaceAction_[kActHue], tilt = spaceAction_[kActHandleX];
+    const double height = 100.0 / kSpaceHandleSec, unit = kLevelsUnit, gap = kLevelsGap;
+    const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], press = spaceAction_[kActSaturation];
+    const double tiltX = spaceAction_[kActHandleX], tiltY = spaceAction_[kActHandleY], twist = spaceAction_[kActHue];
     const auto move = [&](int i, double delta, double def, double lo, double hi) {
         if (delta == 0 || now < spaceLvHold_[i]) return;
         const double old = spaceLv_[i];
@@ -10243,30 +10608,44 @@ void App::SpaceLevels(double dt)
         }
         spaceLv_[i] = v;
     };
-    const bool linear = image_->color.IsLinear();
-    const double k = linear ? 1.0 : 2.2, unit = kLevelsUnit;
     const int top = std::max(LevelsTop(), adjustStart_.white);
-    // Pushed right: brighter (the histogram goes right, the white point left), black with it (Expose's way).
-    if (x != 0 && now >= spaceLvHold_[4]) {
-        const double w0 = spaceLv_[4], ev0 = k * std::log2(unit / w0);
-        double ev = std::clamp(ev0 + x * kEvRate * dt, k * std::log2(unit / top), k * std::log2(unit / (2.0 * kLevelsGap)));
-        if (ev0 * ev < 0 || (ev == 0 && ev0 != 0)) {
-            ev = 0;
-            spaceLvHold_[4] = now + kSpaceDetentMs;
+    double &black = spaceLv_[0], &white = spaceLv_[4];
+    // Sideways: the end the push leaves behind comes in; pushed back, the end that came in goes out first, to its
+    // default (black 0, white 1), where it holds before the other end starts (spaceLvHold_[0]: the switch).
+    if (x != 0 && now >= spaceLvHold_[0]) {
+        const double d = x * kEndRate * unit * dt;
+        if (d > 0 && white < unit) {
+            white = std::min(unit, white + d);
+            if (white == unit) spaceLvHold_[0] = now + kSpaceDetentMs;
+        } else if (d > 0) {
+            black = std::min(black + d, white - gap);
+        } else if (black > 0) {
+            black = std::max(0.0, black + d);
+            if (black == 0) spaceLvHold_[0] = now + kSpaceDetentMs;
+        } else {
+            white = std::max(white + d, black + gap);
         }
-        const double w = unit * std::exp2(-ev / k);
-        spaceLv_[0] *= w / w0;
-        spaceLv_[4] = w;
     }
-    move(0, -y * kBlackRate * unit * dt, 0, 0, spaceLv_[4] - kLevelsGap);  // pushed away (y < 0): deeper
-    move(2, lift * kMidRate * 1000.0 * dt, 500, kMidMin, kMidMax);         // pulled up (< 0): the mid left, brighter
-    move(3, twist * height * dt, 0, -100, 100);                             // clockwise: more contrast
-    move(1, tilt * height * dt, 0, -100, 100);                              // tilted right: shadows up,
-    move(5, -tilt * height * dt, 0, -100, 100);                             // highlights down
-    spaceLv_[0] = std::clamp(spaceLv_[0], 0.0, std::max(0.0, spaceLv_[4] - kLevelsGap));
+    // Down: both ends in about the mid handle's place (its share of the span stays, so it does not move).
+    if (press != 0) {
+        const double r = std::clamp(spaceLv_[2], double(kMidMin), double(kMidMax)) / 1000.0;
+        const double m = black + (white - black) * r, f = std::exp2(-press * kSpanRate * dt);
+        double b = m - (m - black) * f, w = m + (white - m) * f;
+        if (w - b < gap) {
+            b = m - gap * r;
+            w = m + gap * (1.0 - r);
+        }
+        black = std::max(0.0, b);
+        white = std::min(double(top), w);
+    }
+    move(1, (-y + twist) * height * dt, 0, -100, 100);                // away (y < 0) or clockwise: the shadows up
+    move(5, (-y - twist) * height * dt, 0, -100, 100);                // away: the highlights up; clockwise: down
+    move(2, tiltX * kMidRate * 1000.0 * dt, 500, kMidMin, kMidMax);   // tilted right: the mid right, darker
+    move(3, -tiltY * height * dt, 0, -100, 100);                      // tilted forward (< 0): more contrast
+    black = std::clamp(black, 0.0, std::max(0.0, white - gap));
     Adjust a = adjustStart_;
-    a.white = std::clamp(int(std::lround(spaceLv_[4])), kLevelsGap, top);
-    a.black = std::clamp(int(std::lround(spaceLv_[0])), 0, std::max(0, a.white - kLevelsGap));
+    a.white = std::clamp(int(std::lround(white)), kLevelsGap, top);
+    a.black = std::clamp(int(std::lround(black)), 0, std::max(0, a.white - kLevelsGap));
     a.shadow = int(std::lround(spaceLv_[1]));
     a.mid = int(std::lround(spaceLv_[2]));
     a.midContrast = int(std::lround(spaceLv_[3]));
@@ -10298,7 +10677,7 @@ void App::OnWheel(int delta, WPARAM keys, POINT p)
     if (id == IDC_ZOOM_IN || id == IDC_ZOOM_OUT || id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT) {
         wheelAccum_ = 0;
         const bool in = id == IDC_ZOOM_IN || id == IDC_FINE_ZOOM_IN;
-        WheelZoom(in ? std::abs(delta) : -std::abs(delta), id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT, p);
+        WheelZoom(in ? std::abs(delta) : -std::abs(delta), id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT, p, true);
         return;
     }
     // (keyRepeat_ false, keyNow_ 0: a tap, so a step of the browse list opens its image 0.5 s after it is up)
@@ -10319,12 +10698,26 @@ void App::DoCommand(uint32_t id)
     switch (id) {
     case IDC_BROWSE_PREV: BrowseStep(-1, keyRepeat_); break;
     case IDC_BROWSE_NEXT: BrowseStep(+1, keyRepeat_); break;
-    case IDC_NEXT: Navigate(index_ + 1); break;
-    case IDC_PREV: Navigate(index_ - 1); break;
+    case IDC_NEXT: Navigate(StepTarget(1, keyRepeat_)); break;
+    case IDC_PREV: Navigate(StepTarget(-1, keyRepeat_)); break;
     case IDC_FIRST: Navigate(0); break;
     case IDC_LAST: Navigate(int(files_.size()) - 1); break;
     case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
     case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
+    case IDC_PAN_LEFT: case IDC_PAN_RIGHT: case IDC_PAN_UP: case IDC_PAN_DOWN: KeyMoveHold(int(id - IDC_PAN_LEFT)); break;
+    case IDC_RESET_PANEL:  // once a press
+        if (!keyRepeat_ && int(tool_) >= 1 && int(tool_) <= kToolCount && ToolsShown() && image_ && ToolUsable(tool_, true)) {
+            EndSpaceEdit();
+            ResetTool();
+            Toast(L"The panel's values back", 1200);
+        }
+        break;
+    case IDC_CONTROLLER_FINE:
+        if (keyRepeat_) break;
+        spaceFine_ = !spaceFine_;
+        UpdateControllerActions();
+        Toast(spaceFine_ ? L"3D mouse, joystick: fine (a quarter of the speed)" : L"3D mouse, joystick: full speed", 1400);
+        break;
     // A zoom key: a step (Fine zoom: a Ctrl+wheel notch's); held, a smooth zoom (KeyZoomHold).
     case IDC_ZOOM_IN: case IDC_ZOOM_OUT: case IDC_FINE_ZOOM_IN: case IDC_FINE_ZOOM_OUT: {
         const bool in = id == IDC_ZOOM_IN || id == IDC_FINE_ZOOM_IN, fine = id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT;
@@ -10700,7 +11093,7 @@ void App::SetLensCorrection(bool on)
 }
 
 // A: the auto stretch on and off. One set by hand (the colour bar's ends) goes back to auto; one set by hand on
-// another kind of image is dropped too. Locked (Shift+A), the new state is fitted to this image and becomes what is
+// another kind of image is dropped too. Locked (Ctrl+Shift+A), the new state is fitted to this image and becomes what is
 // locked.
 void App::ToggleAutoStretch()
 {
@@ -10740,7 +11133,7 @@ void App::SetStretchLock(bool on)
             return;
         }
         CaptureStretchLock();
-        Toast(L"Stretch locked: the next images are shown through this one (Shift+A unlocks)", 1800);
+        Toast(L"Stretch locked: the next images are shown through this one (Ctrl+Shift+A unlocks)", 1800);
     } else {
         lock_.on = lock_.byHand = false;
         FitStretch();
@@ -11071,7 +11464,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_VALUES, L"View", L"Pi&xel values", L"V", L"Config", L"Pixel values"});
     cmds.push_back({IDM_INFO, L"View", L"&Info panel", L"I", L"Config", L"Info panel"});
     cmds.push_back({IDM_STATUS, L"View", L"&Status panel", L"Tab", L"Config", L"Status panel"});
-    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"+D"});
+    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     cmds.push_back({IDM_REDEVELOP, L"View", L"Re&develop RAW", L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
@@ -11085,7 +11478,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_AUTO_STRETCH, kColorMapSec, L"&Auto stretch", L"A", L"Instance", L"Levels", L"L"});
     cmds.push_back({IDM_STRETCH_STF, kColorMapSec, L"Auto: &STF (astronomy)", L"", L"View/Auto levels", L"Stretch"});
     cmds.push_back({IDM_STRETCH_MINMAX, kColorMapSec, L"Auto: m&in..max", L"", L"View/Auto levels", L"Min..max"});
-    cmds.push_back({IDM_LOCK_STRETCH, kColorMapSec, L"&Lock stretch", L"+A", L"View", L"Lock levels"});
+    cmds.push_back({IDM_LOCK_STRETCH, kColorMapSec, L"&Lock stretch", L"^+A", L"View", L"Lock levels", L"+A"});  // Shift+A: Pan left's
     cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
     static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"&Tone levels", L"&RGB / Hue / Saturation", L"&Curves"};
     static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H, X", L"J, U", L"C"};
@@ -11439,7 +11832,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(adjustMenu_, IDM_FITS_AUTO_COLOR, MF_BYCOMMAND | (settings_.fitsAutoColor ? MF_CHECKED : MF_UNCHECKED));
     {
-        // A colour picture is not stretched (ShownStretch): A dimmed, Shift+A too but to unlock.
+        // A colour picture is not stretched (ShownStretch): A dimmed, Ctrl+Shift+A too but to unlock.
         const bool colour = image_ && !StretchView();
         EnableMenuItem(colorMapMenu_, IDM_AUTO_STRETCH, MF_BYCOMMAND | (colour ? MF_GRAYED : MF_ENABLED));
         EnableMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (colour && !lock_.on ? MF_GRAYED : MF_ENABLED));
@@ -12011,6 +12404,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             SpaceStep();
         } else if (wp == TIMER_KEYZOOM) {
             KeyZoomStep();
+        } else if (wp == TIMER_KEYMOVE) {
+            KeyMoveStep();
+        } else if (wp == TIMER_BUTTON) {
+            ButtonRepeat();
         } else if (wp == TIMER_LEVELS) {
             LevelsTick();
         } else if (wp == TIMER_PROGRESS) {
@@ -12040,20 +12437,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             else if (wp == VK_SHIFT && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, true);  // the axis lock, at once
             return 0;
         }
-        keyRepeat_ = (lp & 0x40000000) != 0;
-        if (keyRepeat_) {
-            if (wp == VK_DELETE) return 0;  // held down: one file per press, never a whole folder
-            const uint32_t id = keymap_.Find(uint32_t(wp), KeyMods());
-            if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return 0;  // a panel's key held: one toggle a press
-            if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return 0;
-            if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return 0;
-            if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return 0;  // a label toggles: once a press
-            if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_COPY_FILE) return 0;
-        }
-        keyNow_ = wp;
-        OnKey(wp);
-        keyNow_ = 0;
-        keyRepeat_ = false;
+        PressKey(wp, (lp & 0x40000000) != 0);
         return 0;
     case WM_SYSCHAR:  // the character of an Alt key Deneb ran (Alt+C, Alt+1): not a menu's letter, so no beep
         if (sysKeyRan_) return 0;
@@ -12061,9 +12445,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYUP:
     case WM_SYSKEYUP:
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
-        if (keyPan_ && wp == keyPan_) EndKeyPan();  // Panning's key let go
-        if (keyZoom_.vk && wp == keyZoom_.vk) EndKeyZoom();  // a zoom key held let go
-        if (browse_.held || browse_.keyDown) BrowseKeyUp(wp);
+        ReleaseKey(wp);
         if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
@@ -12072,6 +12454,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (browse_.keyDown) BrowseKeyUp(browse_.keyDown);  // its key-up goes elsewhere
         EndKeyPan();  // so does Panning's
         EndKeyZoom();  // and a zoom key's
+        EndKeyMove();  // and the pan keys'
+        EndButtonRepeat();  // and a controller's button's
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
         EndSliderDrag();
@@ -12336,7 +12720,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_XBUTTONDOWN:
         if (toolDrag_ || measureDrag_) return 0;
         if (browse_.on) BrowseStep(GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1, false);
-        else Navigate(index_ + (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1));
+        else Navigate(StepTarget(GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1, false));
         return TRUE;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {

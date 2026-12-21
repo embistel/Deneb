@@ -11,7 +11,7 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
 endif()
 
-project(Deneb VERSION 1.7.6 LANGUAGES C CXX)
+project(Deneb VERSION 1.7.8 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -237,6 +237,7 @@ add_library(deneb_core STATIC
     src/image.cpp
     src/color.cpp
     src/colorprofile.cpp
+    src/cmyk.cpp
     src/adjust.cpp
     src/measure.cpp
     src/geo.cpp
@@ -291,6 +292,7 @@ add_library(deneb_core STATIC
     src/codec/wic.cpp
     src/codec/encode.cpp
     src/codec/meta.cpp
+    src/codec/gainmap.cpp
     src/codec/exif.cpp
     src/codec/georef.cpp
     src/xmp.cpp
@@ -500,11 +502,11 @@ add_custom_target(installer ALL DEPENDS "${DENEB_SETUP}")
 
 # ---------------------------------------------------------------- Microsoft Store package: Deneb-<version>-x64.msix
 # Not part of the default build: "build.cmd msix" or "cmake --build build\release --target msix".
-# Unsigned (the Store signs it). The identity must match Partner Center > Product identity; until the name is
-# reserved these are placeholders. See packaging/msix/README.md.
-set(DENEB_MSIX_NAME "Deneb.Dev" CACHE STRING "MSIX Package/Identity/Name (Partner Center > Product identity)")
-set(DENEB_MSIX_PUBLISHER "CN=DenebDev" CACHE STRING "MSIX Package/Identity/Publisher (Partner Center > Product identity)")
-set(DENEB_MSIX_PUBLISHER_NAME "embistel" CACHE STRING "MSIX Package/Properties/PublisherDisplayName (Partner Center)")
+# Unsigned (the Store signs it). The identity is the one Partner Center > Product identity gives the reserved
+# name Deneb (Store ID 9NQHWDGNBTGL, package family Luciora.Deneb_5qaxatkbgnvby). See packaging/msix/README.md.
+set(DENEB_MSIX_NAME "Luciora.Deneb" CACHE STRING "MSIX Package/Identity/Name (Partner Center > Product identity)")
+set(DENEB_MSIX_PUBLISHER "CN=218A62DC-082E-4329-97EE-29DC9F313E00" CACHE STRING "MSIX Package/Identity/Publisher (Partner Center > Product identity)")
+set(DENEB_MSIX_PUBLISHER_NAME "Luciora" CACHE STRING "MSIX Package/Properties/PublisherDisplayName (Partner Center)")
 # Write virtualization off makes launches through the package ~190 ms faster; it needs the restricted capability
 # unvirtualizedResources, which the Store must approve. OFF if a submission is rejected for it.
 option(DENEB_MSIX_UNVIRTUALIZED "MSIX: disable registry/file-system write virtualization (unvirtualizedResources)" ON)

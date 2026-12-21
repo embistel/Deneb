@@ -243,11 +243,19 @@ unsigned AllThreads()
     return unsigned(std::max(1, n > 0 ? std::min(n, hw) : hw + n));
 }
 
+// SetThreadBackground's; on a pool thread, its pool's kind (a ParallelFor inside an item is of the same kind)
+thread_local bool t_background = false;
+
 // Worker threads beside the thread that calls ParallelFor, which works too: AllThreads() in all, at most 32.
-// Workers above that number (after SetMaxThreads lowered it) stay parked and take no work.
+// Workers above that number (after SetMaxThreads lowered it) stay parked and take no work. Two pools: background work
+// (SetThreadBackground: the loader's read-ahead) has threads of its own, below normal priority, so Windows takes the
+// cores from it at once for the other pool's work, whose threads run above it. (With one pool, a neighbour's decode
+// had every thread until it was done, its codec's workers each a long item, and the pyramid of the 2.6 GP image on
+// screen was left to its own thread: 2.8 s against 0.15.) Made when first used: the background one after the image
+// on screen is decoded.
 class Pool {
 public:
-    Pool() { Retune(); }
+    explicit Pool(bool background) : background_(background) { Retune(); }
     ~Pool()
     {
         { std::lock_guard lk(m_); stop_ = true; }
@@ -276,6 +284,10 @@ private:
     void Run(size_t index)
     {
         int applied = THREAD_PRIORITY_NORMAL;
+        if (background_) {
+            t_background = true;
+            if (SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)) applied = THREAD_PRIORITY_BELOW_NORMAL;
+        }
         for (;;) {
             std::function<void()> f;
             {
@@ -289,11 +301,14 @@ private:
                 f = std::move(q_.front());
                 q_.pop_front();
             }
-            const int priority = g_workerPriority.load(std::memory_order_relaxed);
-            if (priority != applied && SetThreadPriority(GetCurrentThread(), priority)) applied = priority;
+            if (!background_) {
+                const int priority = g_workerPriority.load(std::memory_order_relaxed);
+                if (priority != applied && SetThreadPriority(GetCurrentThread(), priority)) applied = priority;
+            }
             f();
         }
     }
+    const bool background_;
     std::vector<std::thread> threads_;
     std::deque<std::function<void()>> q_;
     std::mutex m_;
@@ -303,13 +318,22 @@ private:
 };
 // Intentionally never destroyed: joining worker threads from a static destructor can deadlock when this
 // code runs inside a DLL (the Explorer thumbnail provider) at unload time.
-std::atomic<Pool*> g_pool{nullptr};
-Pool& GetPool()
+std::atomic<Pool*> g_pool{nullptr}, g_backgroundPool{nullptr};
+Pool& GetPool(bool background)
 {
+    if (background) {
+        static Pool* s_pool = [] {
+            Pool* p = new Pool(true);
+            g_backgroundPool = p;
+            p->Retune();  // a SetMaxThreads that came while it was being made and found no pool yet
+            return p;
+        }();
+        return *s_pool;
+    }
     static Pool* s_pool = [] {
-        Pool* p = new Pool;
+        Pool* p = new Pool(false);
         g_pool = p;
-        p->Retune();  // a SetMaxThreads that came while it was being made and found no pool yet
+        p->Retune();
         return p;
     }();
     return *s_pool;
@@ -332,6 +356,7 @@ void SetMaxThreads(int n)
 {
     g_maxThreads = n;
     if (Pool* p = g_pool.load()) p->Retune();  // not made here: the first ParallelFor makes it
+    if (Pool* p = g_backgroundPool.load()) p->Retune();
 }
 
 unsigned HardwareThreads()
@@ -401,6 +426,8 @@ thread_local bool t_serial = false;
 
 void SetThreadSerial(bool on) { t_serial = on; }
 
+void SetThreadBackground(bool on) { t_background = on; }
+
 bool ThreadSerial() { return t_serial || t_limit == 1; }
 
 bool ThreadLimited() { return t_serial || t_limit != 0; }
@@ -454,7 +481,7 @@ void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
         for (size_t i = 0; i < n; ++i) fn(i);
         return;
     }
-    Pool& pool = GetPool();
+    Pool& pool = GetPool(t_background);
     struct Shared {
         std::atomic<size_t> next{0};
         std::atomic<size_t> done{0};

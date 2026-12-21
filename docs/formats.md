@@ -12,21 +12,21 @@
 | AVIF | `.avif` `.avifs` | libavif + dav1d (the colour conversion in bands at once, the pixels libavif gives); still 8-bit 4:2:0 images of 2 MP to 16384 px a side without alpha or film grain also on the integrated GPU's hardware AV1 decoder (Windows' AV1 Video Extension), with the same pixels |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL); an 8-bit 4:2:0 image without alpha or crop is taken as YCbCr and converted in bands at once with libyuv (chroma interpolated, as libavif does). Such images of 2 MP to 16384 px a side, one HEVC picture or a grid of them, also on the integrated GPU's hardware HEVC decoder (Windows' HEVC Video Extension), put together and turned there, with the same pixels |
 | WebP | `.webp` | libwebp (Deneb's build: a picture of a quarter of a megapixel or more decoded on several threads, a lossy one's bitstream read row after row while the other threads reconstruct, loop-filter and convert the rows read, each row a little behind the one above, a lossless one's pixels read while the others transform and convert them in bands of 16 rows; 46 MP on 32 threads: lossy 0.15 s where 1.7.2 took 0.47 s, lossless 0.37 s (0.61), on 4 threads 0.15 s and 0.38 s, on one thread as before; an animation's large frames too; the same pixels and errors) |
-| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips; up to 65535 px a side, where libjpeg and Windows stop at 65500); nvJPEG (GPU) for 8-bit photos from 8 MP, progressive from 1 MP, that fit in video memory, except baseline ones with restart markers (faster on the CPU); the integrated GPU's hardware JPEG engine (Intel, unified memory) for baseline 4:2:0, 4:2:2 and gray ones from 2 MP up to 16384 px a side, without restart markers |
+| JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jpe` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips; up to 65535 px a side, where libjpeg and Windows stop at 65500); nvJPEG (GPU) for 8-bit photos from 8 MP, progressive from 1 MP, that fit in video memory, except baseline ones with restart markers (faster on the CPU); the integrated GPU's hardware JPEG engine (Intel, unified memory) for baseline 4:2:0, 4:2:2 and gray ones from 2 MP up to 16384 px a side, without restart markers; CMYK (and YCCK) kept as their four inks (see [CMYK](#cmyk)) |
 | JPEG-LS | `.jls` | CharLS |
-| PNG / APNG | `.png` | libspng (16-bit, sBIT); a non-interlaced image of 8 or 16 bits a sample (or 8-bit palette, without a tRNS colour key) from 256 KB of rows up has its image data inflated at once by libdeflate and its rows unfiltered on every thread, each row a block behind the one above (46 MP of RGB on 32 threads: 0.14 s where libspng took 0.44 s; on one thread 0.28 s; 321 MP: 0.88 s, was 2.82 s; the same pixels); APNG frames composited by Deneb |
-| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (strips/tiles decoded in parallel, uncompressed ones read straight from the file; every page of a multi-page file; integer samples of 8 to 64 bits, 16/24/32/64-bit floats, complex samples as their amplitude; LERC, and JPEG XL / JPEG 2000 tiles through Deneb's own decoders). GeoTIFF / Cloud Optimized GeoTIFF: overviews and masks are not pages (a page too large for the memory opens from its largest overview that fits), a mask makes pixels transparent, GDAL_NODATA makes samples undefined (NaN; an RGB picture's pixels transparent), extra bands (NIR, SAR VH ...) are not taken for alpha |
+| PNG / APNG | `.png` `.apng` | libspng (16-bit, sBIT: kept as the bit depth when the samples fit in it; scaled to 16 bits, as an HDR capture's are, they are read as 16-bit); a non-interlaced image of 8 or 16 bits a sample (or 8-bit palette, without a tRNS colour key) from 256 KB of rows up has its image data inflated at once by libdeflate and its rows unfiltered on every thread, each row a block behind the one above (46 MP of RGB on 32 threads: 0.14 s where libspng took 0.44 s; on one thread 0.28 s; 321 MP: 0.88 s, was 2.82 s; the same pixels); APNG frames composited by Deneb |
+| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (strips/tiles decoded in parallel, uncompressed ones read straight from the file; every page of a multi-page file; integer samples of 8 to 64 bits, 16/24/32/64-bit floats, complex samples as their amplitude; LERC, and JPEG XL / JPEG 2000 tiles through Deneb's own decoders). GeoTIFF / Cloud Optimized GeoTIFF: overviews and masks are not pages (a page too large for the memory opens from its largest overview that fits), a mask makes pixels transparent, GDAL_NODATA makes samples undefined (NaN; an RGB picture's pixels transparent), extra bands (NIR, SAR VH ...) are not taken for alpha; 8/16-bit CMYK kept as its four inks (see [CMYK](#cmyk)) |
 | OpenEXR | `.exr` | tinyexr (Deneb's build: an image's scanline blocks or tiles decoded on every thread, ZIP blocks inflated by libdeflate, a scanline image's rows put straight into the picture as they come; 46 MP of half RGB on 32 threads: ZIP 0.12 s where 1.7.1 took 1.84 s, PIZ 0.16 s (2.06), tiled ZIP 0.19 s (2.13), RLE 0.18 s (1.44), uncompressed 0.19 s (0.95); on one thread ZIP 1.49 s (2.04); the same pixels and errors). A scanline image of half R, G, B (and A), from 2 MP, also with the integrated GPU (Intel, unified memory) turning the halves into floats as the rows come in, with tinyexr's floats: 46 MP uncompressed 186 → 95 ms, ZIP on 4 threads 411 → 311 ms (on 20 threads or more ZIP and PIZ only when a buffer is kept from an earlier decode). A file's layers are its pages (below): Blender's view layers and composite (`ViewLayer.Combined.R` …), a renderer's AOVs (`diffuse.R` …), a second view (`right.R` …); the image's own R, G, B or the render (`Composite.Combined`, then a `Combined`) first. A layer of X, Y, Z (a normal, a vector) shows them as R, G, B, one of Y in gray, and every channel left over is a page of its own in gray (a depth `Z`). Until 1.7.2 only a file with R, G and B or with one channel opened. A file of one channel and a gray page are made gray straight away, without writing RGBA first: 46 MP of one half channel 40 ms where 1.7.2 took 110 (96 through the iGPU), a depth page of a 46 MP layered file 161 ms |
-| QOI | `.qoi` | built in |
+| QOI | `.qoi` | built in (a file whose header says its channels are linear, colorspace 1, is shown as linear light) |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | built in (16-bit, float) |
 | BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |
 | GIF | `.gif` | built in |
-| TGA, PSD, HDR | | stb_image |
+| TGA, PSD, HDR | `.tga` `.psd` `.hdr` `.pic` | stb_image (a PSD's ICC profile, image resource 1039, is used) |
 | FITS | `.fit` `.fits` `.fts` `.fz` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered, tile-compressed images: RICE_1, GZIP_1, GZIP_2) |
 | DICOM | `.dcm` `.dicom` | built in (uncompressed, deflated and RLE pixel data; every frame a page); compressed frames through the decoders above: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
 | Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | The camera's embedded picture (Config > Develop RAW off, the default); developed: LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
-| JPEG XR, DDS, ICO, … | `.jxr` `.wdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
+| JPEG XR, DDS, ICO, … | `.jxr` `.wdp` `.hdp` `.dds` `.ico` `.cur` | Windows Imaging Component (JPEG XR float, half and fixed-point: scRGB, shown as HDR) |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
 Formats are detected from the file signature, not the extension (SVG, which has none, from its root element).
@@ -227,7 +227,7 @@ FITS, the astronomers' format, opens with its physical values (BZERO + BSCALE x 
 float, where a pixel set to BLANK is undefined (NaN): drawn black, read `nan` under the cursor, left out of the
 statistics and the histogram. FITS files open with the auto stretch on, the STF (`A`, see [keys](keys.md)), which
 brings the faint sky of a linear gray frame up to where it can be seen (a colour picture is not stretched: it opens
-with its auto colour, see below); `Shift+A` locks it, so the frames of a series are seen through one stretch and a cloudy or hazy one stands
+with its auto colour, see below); `Ctrl+Shift+A` locks it, so the frames of a series are seen through one stretch and a cloudy or hazy one stands
 out (`F7` moves it aside).
 Every 2-D image of the file is a page: the image extensions of a multi-extension file (`SCI`, `ERR`, `DQ`, ...) and
 each plane of a cube; three planes (NAXIS3 = 3) are one RGB picture. The info panel (`I`) gives BITPIX, the scaling,
@@ -246,7 +246,7 @@ the sky comes out grey rather than as green as the sensor saw it and the faint d
 `Adj Curve (R G B)`; `Ctrl+Z` takes it off (the picture as stored, linear), the tone levels (`H`) and the curves (`C`)
 go on from it, and nothing is written to the file or its XMP unless you save or edit further. Adjust > Auto colour on
 open (or Settings > Colour, `fits-auto-color` in `Deneb.ini`) turns it off; `T` then gives the same by hand, also of a
-selected region by that region's own statistics. To see a series through one adjustment, as `Shift+A` does for gray
+selected region by that region's own statistics. To see a series through one adjustment, as `Ctrl+Shift+A` does for gray
 frames, press `T` on one frame (its auto colour becomes the quick colour) and `E` (Quick colour apply) on the next. One channel alone (Ctrl+1..3) and the sites (Ctrl+5,
 Ctrl+6) are stretched, each colour by its own statistics. The pattern is
 placed at the top left of the rows in top-down order and moved by XBAYROFF / YBAYROFF (the rule under which all of
@@ -354,3 +354,57 @@ ready. Zoom, ROI and channel stay when the next page has the same size; tone and
 except a DICOM file's frames, one series: they share one, so it stays as they are paged through.
 Save writes the page on screen (`name_p3.png`); saving over the multi-page file itself is refused, because only that
 page would be left. Ctrl+Home / Ctrl+End also go to the first / last frame of an animation.
+
+### CMYK
+
+A CMYK JPEG (Adobe's inverted samples, YCCK included) or an 8/16-bit CMYK TIFF (contiguous or planar) is kept as its
+four inks: nothing is converted as it opens. It is drawn through its embedded ICC profile (lcms2, relative colorimetric
+with black point compensation, made into a table of 17 steps an ink in 11 to 19 ms the first time and kept for the next
+files of that profile) or, with none, through Windows' own SWOP profile (RSWOP.icm, "assumed" in the info panel).
+Against lcms2 converting every pixel the colours came within ΔE 0.9 (median 0.0; 16-bit: median 0.2, at most 0.6),
+where the plain formula of earlier versions was a median 28.5 off. The channels are C, M, Y and K, each shown alone as
+the light it leaves, in gray; the status bar and the digits read ink percentages.
+Adjustments work on the light each ink leaves of the paper, so brightening takes ink off. The curve panel has C M Y K
+tabs: all four on is the master curve, one or more picks those inks' own curves, and with K shown alone (`Ctrl+4`) the
+curve is K's. The colour balance (J, read as C M Y: red up is cyan down) and hue / saturation act on C, M and Y; K goes
+with its own curve, the master curve, the levels and the tone, never with the colour. Auto colour (T) is not for CMYK.
+A K curve is kept in the XMP (`deneb:CurveBlack`) and by Quick colour; a picture that is not CMYK ignores it.
+Saving as TIFF or JPEG keeps the inks and their profile; PNG, WebP and JPH get the RGB the screen shows, as do Copy and
+the thumbnails.
+
+### Colour without a profile, and gain maps
+
+Files that say what their colours are without an ICC profile are drawn by what they say, through the same colour
+management as a profile (lcms2 makes one for them): a PNG's `gAMA` and `cHRM` chunks when it has no `sRGB`, `iCCP` or
+`cICP` chunk (a gamma near 2.2 with sRGB's primaries, as almost every PNG with `gAMA` has, stays as it was), and a QOI
+file marked linear. A PSD's ICC profile is used as other formats' are. Measured on test files against the values they
+stand for (mean error in 8-bit levels, before → after): PNG `gAMA` 1.0 23.6 → 0.1, `gAMA` 1/1.8 6.5 → 0.1, `cHRM`
+Adobe RGB 2.5 → 0.05, gray `gAMA` 1.0 at 8 and 16 bits exact; QOI linear 23.6 → 0.1; PSD Display P3 1.8 → 0.0, Adobe RGB
+16-bit 2.5 → 0.02. First paint of a 4000 × 3000 PNG stayed within the noise of the build before (medians of 7 launches,
+320–325 ms against 323–335).
+
+An OpenEXR file that leaves out `pixelAspectRatio`, `screenWindowCenter` or `screenWindowWidth` (ffmpeg's EXR encoder
+writes none of them) opens with OpenEXR's defaults for them, as OpenEXR itself reads it; until now it did not open.
+
+On a monitor with Windows HDR on, colours outside BT.709 (a BT.2020 PQ or HLG file's saturated ones) stay as wide as the
+file has them: scRGB below 0, which Windows shows, clipped only outside BT.2020. Until now they were clipped to BT.709
+first. On a BT.2020 PQ test pattern the saturated patches came within 1 cd/m² of their values, on an HLG one within
+1 % (3 cd/m² at 400); SDR output is unchanged (the same bytes).
+
+**Gain maps.** A JPEG with a gain map (Google's UltraHDR and Adobe's gain map JPEG: the map found through the MPF index
+or the GContainer directory, its values in `hdrgm` XMP or an ISO 21496-1 segment) and an AVIF with one (its `tmap`
+item, through libavif) open as their SDR picture, as before; the info panel says "gain map". On a monitor with Windows
+HDR on, the image is decoded again as its HDR rendition once the SDR picture is on screen: that picture made linear
+(through its ICC profile when it has one, else its CICP), times the map, as far as the monitor's headroom (its peak over
+its SDR white) reaches, with the picture's white at the monitor's SDR white. On an SDR monitor, or with colour
+management off, the SDR picture is shown; moving the window there brings it back. Save, Copy (`Ctrl+C`), Batch and the
+thumbnails always take the SDR picture (a JPEG saved as a copy of the file keeps its map). Images over 64 MP keep the SDR picture
+(the rendition takes 16 bytes a pixel).
+Checked on files made for it (none from a camera or phone was at hand), on simulated HDR output (`--hdr-display`, a
+full headroom and a headroom of 1.15 stops): AVIF renditions within 0.12 % (99th percentile) of libavif's own
+`avifImageApplyGainMap` and within 0.1 % of the ISO 21496-1 formula; with a map of a quarter the size, scaled bilinearly at pixel
+centres, within 0.1 % of the formula and 3.7 % of libavif, whose scaling differs near the map's edges. The UltraHDR
+JPEGs (MPF with `hdrgm` XMP, MPF with ISO 21496-1, GContainer alone, values written per channel as an `rdf:Seq`, an EXIF turn, a Display P3
+profile) came within 0.2 % of the formula. Those JPEGs were written here, so they check Deneb against this reading of
+the specifications, not against a phone's files. Saving one while its rendition is shown wrote the SDR picture
+(identical pixels).

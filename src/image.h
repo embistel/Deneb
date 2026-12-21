@@ -28,8 +28,14 @@ struct ColorInfo {
     uint8_t matrix = kUnspecified;  // YCbCr matrix of the coded data (decoders already output RGB)
     bool fullRange = true;
     float peakNits = 0;             // signalled peak: MaxCLL, mastering display or JPEG XL intensity target (0 = none)
+    // Linear transfer only: cd/m² of sample 1.0 when the samples are light to be shown (scRGB: kScRgbNits, as JPEG XR
+    // float and Special K's linear JPEG XL captures store it). 0: linear data, shown through its window (EXR).
+    float linearNits = 0;
+    static constexpr float kScRgbNits = 80.0f;
 
-    bool IsHdr() const { return transfer == kPQ || transfer == kHLG; }
+    // Linear light with a known scale (scRGB): drawn as HDR, as PQ / HLG are.
+    bool IsLinearLight() const { return transfer == kLinear && linearNits > 0; }
+    bool IsHdr() const { return transfer == kPQ || transfer == kHLG || IsLinearLight(); }
     // Primaries and transfer both given (CICP, as PNG cICP writes it): samples are fractions of the full range.
     bool Tagged() const { return primaries != 0 && primaries != kUnspecified && transfer != 0 && transfer != kUnspecified; }
     bool IsLinear() const { return transfer == kLinear; }
@@ -71,6 +77,7 @@ struct RawBayer {
 };
 
 struct GeoRef;  // geo.h
+class CmykTable;  // cmyk.h
 
 struct Image {
     uint32_t width = 0, height = 0;
@@ -81,9 +88,14 @@ struct Image {
     bool isGray = false;        // single luminance channel (possibly + alpha)
     ColorInfo color;
     std::shared_ptr<RawBayer> raw;  // set: pixels are the U16 Bayer mosaic, developed where they are drawn
+    // Set: the pixels are CMYK inks (cmyk.h), C, M, Y, K in the four samples (0 no ink), drawn through this table;
+    // channels 4 and srcChannels 3 (it looks like RGB, opaque). Consumers that read pixels as RGB check IsCmyk() and
+    // call CmykToRgbImage().
+    std::shared_ptr<const CmykTable> cmyk;
     Buffer pixels;
 
     bool IsRawBayer() const { return raw != nullptr; }
+    bool IsCmyk() const { return cmyk != nullptr; }
 
     // Progressive preview: a reduced-resolution or embedded preview shown while the full image is decoding.
     bool isPreview = false;             // true for a preview (even at 1:1, e.g. embedded JPEG in a RAW)
@@ -105,6 +117,12 @@ struct Image {
     uint64_t fileBytes = 0;
     bool animated = false;      // more frames follow (only frame 1 is decoded here; see codec/anim.h)
     uint32_t frameCount = 0;    // frames in the animation, 0 when not known from the header
+    // A gain map in its file (codec/gainmap.h: UltraHDR / Adobe JPEG, AVIF): 0 none; 1 there, and these are the file's
+    // own SDR picture (the base); 2 these are the HDR rendition made with it for an HDR display, linear light, and
+    // sdrBase is the base, which Save and Copy write. gainMapHeadroom: DecodeOptions::hdrHeadroom it was decoded for.
+    uint8_t gainMap = 0;
+    float gainMapHeadroom = 0;
+    std::shared_ptr<Image> sdrBase;
     // The orientation tag of its file (EXIF-style 1..8: JPEG, PNG and WebP's EXIF, TIFF's own tag), already applied
     // to the pixels: 1 when it has none (or the decoder turns the pixels by other means, as HEIF does).
     int orientation = 1;
@@ -221,6 +239,9 @@ void ComputeStats(Image& img);
 // Images with a colour tag (CICP primaries and transfer, or PQ/HLG/linear/BT.2020) keep their bit depth (it defines
 // the signal scale).
 void RefineBitDepth(Image& img);
+// Whether a colour sample (alpha left out) of a U16 or F32 image is v or more (false for U8), from the image's
+// stats (ComputeStats, made here when not yet made: the same pass an open makes after the decode).
+bool AnyColorAtLeast(Image& img, double v);
 // The sample value the adjustments (curves, brightness / contrast, highlights / shadows) take as full white:
 // NominalMax, but for float data that reaches 2 or more and no colour tag reads (raw sensor values, ADU, ...) the
 // 2^n - 1 that holds its top, as an integer image of n bits would have it (1.0 there would leave every sample above

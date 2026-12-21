@@ -52,6 +52,11 @@ struct DecodeOptions {
     // A multi-band TIFF page's bands shown (PackBands): 0 the file's own way (its RGB, else band 1 grey, else the bands
     // GDAL's metadata names red, green and blue as a natural colour picture); one band, grey; three, as R, G, B.
     uint32_t bands = 0;
+    // An HDR display's headroom (log2 of its peak over its SDR white) and that white in cd/m²: above 0, a file with a
+    // gain map (codec/gainmap.h) is decoded as its HDR rendition for that display, linear light with 1.0 at that white.
+    // 0 (an SDR display, thumbnails, Save, Batch): the file's own SDR picture.
+    float hdrHeadroom = 0;
+    float hdrWhiteNits = 0;
 };
 // Bands (1-based) packed for DecodeOptions::bands and Image::bandPick: b1 | b2 << 8 | b3 << 16 (b2, b3 0: one band).
 inline uint32_t PackBands(uint32_t b1, uint32_t b2 = 0, uint32_t b3 = 0) { return (b1 & 0xFF) | (b2 & 0xFF) << 8 | (b3 & 0xFF) << 16; }
@@ -208,6 +213,13 @@ bool DecodeStb(const uint8_t* data, size_t size, Image& out, std::string& err);
 // GIF frame 1 (composited like the following frames will be); sets animated/frameCount.
 bool DecodeGif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeWic(const uint8_t* data, size_t size, Image& out, std::string& err);
+// Whether a file is HDR by its header alone (head: its first bytes), for the thumbnails Deneb makes instead of
+// Windows: a PNG whose cICP (else its iCCP profile's cicp tag) says PQ or HLG; a JPEG XR in a float, half or
+// fixed-point format (scRGB). need: the bytes the answer wants when they go past head (a large chunk before a PNG's
+// image data), else 0. Other formats: false.
+bool HdrHeader(const uint8_t* head, size_t size, size_t& need);
+bool PngHdrHeader(const uint8_t* head, size_t size, size_t& need);
+bool JxrScRgbHeader(const uint8_t* head, size_t size, size_t& need);
 // An SVG, drawn once on the CPU (lunasvg) at a size picked here, since it has no pixels of its own:
 //   fit == 0 (the viewer)   scaled up to fill a 3840 x 2160 box; a larger document keeps its own size, up to
 //                           8192 pixels a side
@@ -248,6 +260,8 @@ bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int
 // The first `want` bytes (or fewer: all there are) of what a gzip stream holds, for reading a header; false when
 // nothing could be inflated.
 bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out);
+// The same for a zlib stream (PNG's iCCP).
+bool ZlibPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out);
 // One gzip, zlib or raw deflate stream (told apart by its first bytes) into out, at most cap bytes; n: the bytes it
 // held. False when it is damaged or holds more than cap. Small pieces (a FITS tile): no threads of its own.
 bool InflateInto(const uint8_t* data, size_t size, uint8_t* out, size_t cap, size_t& n);
@@ -358,6 +372,10 @@ bool JxlXmp(const uint8_t* data, size_t size, std::string& xmp);   // codec/jxl.
 // again at the end of the file (the pixels stay where they are).
 bool TiffWriteXmp(const std::wstring& path, const std::string& packet, std::string& err);  // codec/tiff.cpp
 void RawSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/raw.cpp
+// An ICC profile (lcms) for colours a file describes without one: RGB from its white point and primaries (CIE xy:
+// white x, y, then red, green and blue x, y) or gray (prim null) from the white, with a power curve of gamma
+// (signal = linear^(1/gamma)). A PNG's gAMA / cHRM, a QOI's linear flag. Empty when lcms makes none.
+Buffer MakeGammaIcc(const double white[2], const double* prim, double gamma, const char* description);  // codec/meta.cpp
 
 // ---- encoders (codec/encode.cpp)
 // PNG with cICP when the image has CICP colour (primaries and transfer given; HDR and other tagged images with

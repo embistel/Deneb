@@ -1,8 +1,8 @@
 {
   "name": "tinyexr",
   "version": "3.2.0",
-  "port-version": 2,
-  "description": "Library to load and save OpenEXR(.exr) images (Deneb: an image's scanline blocks or tiles decoded and encoded on all threads, through a hook to the caller's thread pool; ZIP blocks inflated with libdeflate; a scanline image's rows handed to the caller as they are decoded; an uncompressed block's halves checked against its data)",
+  "port-version": 3,
+  "description": "Library to load and save OpenEXR(.exr) images (Deneb: an image's scanline blocks or tiles decoded and encoded on all threads, through a hook to the caller's thread pool; ZIP blocks inflated with libdeflate; a scanline image's rows handed to the caller as they are decoded; an uncompressed block's halves checked against its data; OpenEXR's defaults for the placing attributes a file leaves out)",
   "homepage": "https://github.com/syoyo/tinyexr",
   "license": "BSD-3-Clause",
   "dependencies": [

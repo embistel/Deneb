@@ -23,7 +23,8 @@ inline float SaturationRadius(float wheel, int sat) { return wheel * (0.5f + 0.4
 
 // The channel the view shows, as the status bar's first item (Hud::StatusBar): none (a gray image in colour), the
 // colour view, one channel alone, a camera RAW's mosaic as its sites (CFA).
-enum class ShownChannel { None, Colour, R, G, B, A, Cfa, Sites };  // Cfa: Ctrl+5, Sites: Ctrl+6 (grey)
+// Cfa: Ctrl+5, Sites: Ctrl+6 (grey); Cmyk .. K: a CMYK image's colour view and its inks alone (Ctrl+1 .. Ctrl+4)
+enum class ShownChannel { None, Colour, R, G, B, A, Cfa, Sites, Cmyk, C, M, Y, K };
 
 // Where the view is in a file of several pages or frames (a multi-page TIFF, a RAW and the camera's picture, an
 // animation; a stack of slices later), as a bar after the channel icon (Hud::StatusBar). count 0: not counted yet
@@ -135,6 +136,7 @@ public:
         int r = 0, g = 0, b = 0, hue = 0, sat = 0;
         float hx = 0, hy = 0;
         int hot = 0;
+        bool cmyk = false;  // a CMYK picture: the amounts read as inks, "C-10 M+5 Y+5" (red up is cyan down)
     };
     void ColorWheel(const RECT& square, const ColorWheelView& v);
     struct PanelFootView;  // below
@@ -183,7 +185,7 @@ public:
         const uint32_t* bins = nullptr;
         uint32_t planes = 1;
         const Curve* curve = nullptr;  // null or empty: the diagonal
-        const Curve* channels[3] = {};  // the composite view: the R, G and B curves under it, thin (null or empty: none)
+        const Curve* channels[4] = {};  // the composite view: the R, G and B (C, M, Y, K) curves under it, thin (null or empty: none)
         float rgb[3] = {1, 1, 1};
         int hot = -1;
         std::wstring title, value;
@@ -193,6 +195,7 @@ public:
         // (bit mask, 0 none) is drawn lit, its histogram filled.
         uint32_t mask = 7, hover = 0;
         bool sub = false;
+        bool cmyk = false;  // the channels are C M Y (the light of each ink), drawn in their inks' colours
         float hotX = -1, hotY = -1;  // the point under the cursor or dragged (curve units), x < 0: none
         // The panel's foot, drawn with the square (its frame, then the foot, then the points on top: the point at
         // 0,0 sits on the corner the reset tab hangs from). Null: none.
@@ -208,8 +211,10 @@ public:
         bool resetHot = false, resetActive = false;  // active: there is something to reset
         bool framed = true;
         bool channels = false;
-        D2D1_RECT_F cell[3]{};
-        uint32_t mask = 7;
+        bool cmyk = false;  // the tabs C M Y K (each the light its ink leaves), not R G B
+        int count = 3;      // tabs: 3, a CMYK picture's 4
+        D2D1_RECT_F cell[4]{};
+        uint32_t mask = 7;  // bit c: tab c is on
         int hot = -1;  // the cell under the cursor
         bool autoTab = false, autoHot = false;
         D2D1_RECT_F autoCell{};

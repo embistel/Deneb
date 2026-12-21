@@ -5,7 +5,8 @@
 //     Fit to window=F             "Menu" for the items of the window menu itself
 //     Full screen=F11, Enter      item name = keys, comma separated; ^ Ctrl, + Shift, ! Alt in front (^+F5); empty = no key
 //     [Instance]                  the keys that are in no menu; the mouse wheel is two keys too, WheelUp and
-//     Zoom in=Plus, WheelUp       WheelDown (+WheelDown: Shift and the wheel down)
+//     Zoom in=Plus, WheelUp       WheelDown (+WheelDown: Shift and the wheel down), and a controller's buttons:
+//                                 a 3D mouse's 3DButton1 .., a joystick's or gamepad's PadButton1 .. (HID 1 .. 32)
 //     [Mouse]                     what the right button does on the image: ROI (a right drag selects) or Menu
 //     RButton=ROI                 (a right click opens the menu of File .. Measure)
 // Items missing from the file are added with their default keys at launch.
@@ -31,8 +32,11 @@ struct KeyCommand {
 class Keymap {
 public:
     enum : unsigned { Ctrl = 1, Shift = 2, Alt = 4 };
-    // The wheel as two keys ("WheelUp", "WheelDown"), above every virtual-key code a WM_KEYDOWN can carry.
-    enum : uint32_t { WheelUp = 0x101, WheelDown = 0x102 };
+    // The wheel as two keys ("WheelUp", "WheelDown"), above every virtual-key code a WM_KEYDOWN can carry; so are a
+    // controller's buttons, a key each: a 3D mouse's "3DButton1" .. "3DButton32" and a joystick's or gamepad's
+    // "PadButton1" .. (HID buttons 1 .. 32), with the modifiers held on the keyboard as a key has them.
+    enum : uint32_t { WheelUp = 0x101, WheelDown = 0x102, Button3d = 0x110, ButtonPad = 0x130, kButtons = 32 };
+    static bool IsButton(uint32_t vk) { return vk >= Button3d && vk < ButtonPad + kButtons; }
 
     void Load(std::vector<KeyCommand> commands);       // reads the .ini, creating it or adding what is missing
     // Deletes an item an earlier version wrote that no longer exists (call before Load): its keys are free again.

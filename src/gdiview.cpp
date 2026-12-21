@@ -1,10 +1,12 @@
 #include "gdiview.h"
 
+#include "cmyk.h"
 #include "simd.h"
 #include "stretch.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 namespace deneb {
@@ -84,9 +86,51 @@ void DispatchManagedRow(const Image& img, const uint8_t* row, const int32_t* xs,
     }
 }
 
+// A linear float row (scRGB): eight pixels at a time through ColorTables' tone curve and encode, sampled at xs.
+template <uint32_t Ch>
+void RenderLinearRow(const float* row, const int32_t* xs, int width, uint32_t* dst, uint32_t background, bool gray,
+    const ColorTables& tables)
+{
+    int x = 0;
+    const __m256i kNeg1 = _mm256_set1_epi32(-1), kZero = _mm256_setzero_si256(), kCh = _mm256_set1_epi32(int(Ch));
+    const __m256i vBg = _mm256_set1_epi32(int(background));
+    const uint32_t c1 = gray ? 0 : 1, c2 = gray ? 0 : 2;
+    for (; x + 8 <= width; x += 8) {
+        const __m256i sx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xs + x));
+        const __m256i valid = _mm256_cmpgt_epi32(sx, kNeg1);
+        if (_mm256_testz_si256(valid, valid)) {
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), vBg);
+            continue;
+        }
+        const __m256i i = _mm256_mullo_epi32(_mm256_max_epi32(sx, kZero), kCh);
+        const __m256 r = _mm256_i32gather_ps(row, i, 4);
+        const __m256 g = gray ? r : _mm256_i32gather_ps(row + c1, i, 4);
+        const __m256 b = gray ? r : _mm256_i32gather_ps(row + c2, i, 4);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), _mm256_blendv_epi8(vBg, tables.MapLinear8(r, g, b), valid));
+    }
+    for (; x < width; ++x) {
+        const int32_t sx = xs[x];
+        if (sx < 0) { dst[x] = background; continue; }
+        const size_t i = size_t(sx) * Ch;
+        dst[x] = tables.MapLinear(row[i], row[i + c1], row[i + c2]);
+    }
+}
+
+void DispatchLinearRow(const Image& img, const uint8_t* row, const int32_t* xs, int width, uint32_t* dst,
+    uint32_t background, bool gray, const ColorTables& tables)
+{
+    const float* f = reinterpret_cast<const float*>(row);
+    switch (img.channels) {
+    case 1: RenderLinearRow<1>(f, xs, width, dst, background, gray, tables); break;
+    case 2: RenderLinearRow<2>(f, xs, width, dst, background, gray, tables); break;
+    case 3: RenderLinearRow<3>(f, xs, width, dst, background, gray, tables); break;
+    default: RenderLinearRow<4>(f, xs, width, dst, background, gray, tables); break;
+    }
+}
+
 // PQ / HLG / BT.2020 images: the shader's colour transform on the CPU (SDR output). Integer images go through
-// ColorTables (tabulated transfer, tone curve and encode, AVX2 for non-HLG), float images through the exact
-// per-pixel function.
+// ColorTables (tabulated transfer, tone curve and encode, AVX2 for non-HLG), linear float images (scRGB) through its
+// tone curve and encode (AVX2), other float images through the exact per-pixel function.
 void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<int32_t>& xs, const std::vector<int32_t>& ys,
     int width, uint32_t background, std::vector<uint32_t>& out, bool wide)
 {
@@ -102,8 +146,11 @@ void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<i
             maxCode = uint32_t(m);
         }
         tables = std::make_unique<ColorTables>(ct, v.lo, v.hi, maxCode);
+    } else if (ct.transfer == SignalTransfer::Linear) {
+        tables = std::make_unique<ColorTables>(ct, v.lo, v.hi, 0);  // (no decode table: the samples are light)
     }
-    const bool vecTables = tables && tables->VectorMap() && (ch == 1 || ch == 2 || ch == 4);
+    const bool linearFloat = tables && img.type == PixelType::F32;
+    const bool vecTables = tables && !linearFloat && tables->VectorMap() && (ch == 1 || ch == 2 || ch == 4);
     float inv[3];
     for (int c = 0; c < 3; ++c) {
         const float r = v.hi[c] - v.lo[c];
@@ -117,6 +164,10 @@ void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<i
             uint32_t* dst = out.data() + y * size_t(width);
             if (sy < 0) { FillRow(dst, width, background); continue; }
             const uint8_t* row = img.Row(uint32_t(sy));
+            if (linearFloat) {
+                DispatchLinearRow(img, row, xsPtr, width, dst, background, gray, *tables);
+                continue;
+            }
             if (vecTables) {
                 const bool safe = SafeWordGather(img, uint32_t(sy));
                 if (img.type == PixelType::U8)
@@ -347,6 +398,74 @@ void RenderRawBGRA(const Image& img, const ViewState& v, const std::vector<int32
     });
 }
 
+// CMYK inks (cmyk.h), as image.hlsl draws them: the window (and midtones balance) on the light each ink leaves of
+// the paper, K's the three colours' mean, then the image's table; a channel alone as that light in gray. A pixel
+// like the one before it (flat areas) is not looked up again.
+void RenderCmykBGRA(const Image& img, const ViewState& v, const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, int width,
+                    int height, uint32_t background, std::vector<uint32_t>& out)
+{
+    const float top = float(img.NominalMax());
+    float lo[4], inv[4];
+    double mid[4];
+    for (int c = 0; c < 4; ++c) {
+        const float l = c < 3 ? v.lo[c] : (v.lo[0] + v.lo[1] + v.lo[2]) / 3, h = c < 3 ? v.hi[c] : (v.hi[0] + v.hi[1] + v.hi[2]) / 3;
+        lo[c] = l;
+        inv[c] = std::fabs(h - l) > 1e-20f ? 1.0f / (h - l) : 1e20f;
+        mid[c] = c < 3 ? v.mid[c] : (v.mid[0] + v.mid[1] + v.mid[2]) / 3;
+    }
+    const bool stretched = mid[0] != 0.5 || mid[1] != 0.5 || mid[2] != 0.5;
+    const uint32_t channel = v.channelMode == 0 ? 4u : std::min<uint32_t>(v.channelMode - 1, 3u);  // 4: the colour
+    const CmykTable& table = *img.cmyk;
+    const bool wide = img.type == PixelType::U16;
+    const int32_t* xsPtr = xs.data();
+    ParallelRange(size_t(height), 16, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            const int32_t sy = ys[y];
+            uint32_t* dst = out.data() + y * size_t(width);
+            if (sy < 0) { FillRow(dst, width, background); continue; }
+            const uint8_t* row = img.Row(uint32_t(sy));
+            uint64_t last = ~uint64_t(0);
+            uint32_t lastOut = background;
+            for (int x = 0; x < width; ++x) {
+                const int32_t sx = xsPtr[x];
+                if (sx < 0) { dst[x] = background; continue; }
+                uint64_t key = 0;
+                float s[4];
+                if (wide) {
+                    const uint16_t* p = reinterpret_cast<const uint16_t*>(row) + size_t(sx) * 4;
+                    std::memcpy(&key, p, 8);
+                    for (int c = 0; c < 4; ++c) s[c] = p[c];
+                } else {
+                    const uint8_t* p = row + size_t(sx) * 4;
+                    uint32_t k32;
+                    std::memcpy(&k32, p, 4);
+                    key = k32;
+                    for (int c = 0; c < 4; ++c) s[c] = p[c];
+                }
+                if (key == last) { dst[x] = lastOut; continue; }
+                float light[4];
+                for (int c = 0; c < 4; ++c) {
+                    light[c] = std::clamp(((top - s[c]) - lo[c]) * inv[c], 0.0f, 1.0f);
+                    if (stretched) light[c] = float(Mtf(mid[c], light[c]));
+                }
+                uint32_t o;
+                if (channel < 4) {
+                    const uint32_t g = uint32_t(light[channel] * 255.0f + 0.5f);
+                    o = 0xFF000000u | g << 16 | g << 8 | g;
+                } else {
+                    const float ink[4] = {1 - light[0], 1 - light[1], 1 - light[2], 1 - light[3]};
+                    float rgb[3];
+                    table.Apply(ink, rgb);
+                    const auto to8 = [](float f) { return uint32_t(std::clamp(f, 0.0f, 1.0f) * 255.0f + 0.5f); };
+                    o = 0xFF000000u | to8(rgb[0]) << 16 | to8(rgb[1]) << 8 | to8(rgb[2]);
+                }
+                dst[x] = lastOut = o;
+                last = key;
+            }
+        }
+    });
+}
+
 }  // namespace
 
 namespace {
@@ -398,6 +517,10 @@ void RenderPicture(const Image& img, const ViewState& v, int width, int height, 
     }
     if (img.IsRawBayer()) {  // one sample a pixel, three of colour: demosaiced as it is drawn
         RenderRawBGRA(img, v, xs, ys, width, height, background, out);
+        return;
+    }
+    if (img.IsCmyk() && img.channels == 4 && img.type != PixelType::F32) {  // inks, through their table
+        RenderCmykBGRA(img, v, xs, ys, width, height, background, out);
         return;
     }
     float inv[4];

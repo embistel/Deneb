@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "cmyk.h"
 
 #include "adjust_cs.h"
 #include "colormap.h"
@@ -945,10 +946,11 @@ TextLayout Renderer::ComputeTextLayout(const Image& img, uint32_t channelMode, d
     TextLayout t;
     const bool composite = channelMode == 0 && img.srcChannels >= 3;
     if (cfa) t.mode = img.type == PixelType::F32 ? 7 : 6;
+    else if (composite && img.IsCmyk()) t.mode = 8;  // the four inks in percent
     else if (composite) t.mode = img.type == PixelType::F32 ? 5 : (img.type == PixelType::U8 || img.bitDepth <= 8) ? 3 : 4;
     else t.mode = img.type == PixelType::F32 ? 2 : (img.type == PixelType::U8 || img.bitDepth <= 8) ? 0 : 1;
-    const uint32_t rows = t.mode == 0 || t.mode >= 6 ? 1 : t.mode <= 2 ? 2 : 3;
-    const uint32_t cols = t.mode <= 3 ? 3 : 5;
+    const uint32_t rows = t.mode == 8 ? 4 : t.mode == 0 || t.mode >= 6 ? 1 : t.mode <= 2 ? 2 : 3;
+    const uint32_t cols = t.mode <= 3 || t.mode == 8 ? 3 : 5;
     const double cell = zoom;
     const double byWidth = cell * 0.70 / (cols * glyphAspect_);  // ~15% margin each side between cells
     const double byHeight = cell * 0.80 / (rows * 1.08);
@@ -1052,6 +1054,29 @@ void Renderer::SetColorConversion(const std::shared_ptr<const ColorConversion>& 
         Log("colour table: no textures, drawn as stored");
         for (auto& srv : colorSrv_) srv.Reset();
     }
+}
+
+ID3D11ShaderResourceView* Renderer::CmykSrv(const std::shared_ptr<const CmykTable>& table)
+{
+    if (!table || !device_) return nullptr;
+    if (table == cmykTable_) return cmykSrv_.Get();
+    cmykTable_ = table;
+    cmykSrv_.Reset();
+    constexpr UINT n = CmykTable::kNodes;
+    D3D11_TEXTURE3D_DESC td{};
+    td.Width = td.Height = n;
+    td.Depth = n * n;  // Y + n K
+    td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;  // read with Load, interpolated in the shader
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{table->Texels().data(), n * 16, n * n * 16};
+    ComPtr<ID3D11Texture3D> tex;
+    if (FAILED(device_->CreateTexture3D(&td, &init, &tex)) || FAILED(device_->CreateShaderResourceView(tex.Get(), nullptr, &cmykSrv_))) {
+        Log("CMYK table: no texture");
+        cmykSrv_.Reset();
+    }
+    return cmykSrv_.Get();
 }
 
 void Renderer::BeginFrame(float r, float g, float b)
@@ -1286,6 +1311,16 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         ID3D11ShaderResourceView* color[3] = {colorSrv_[0].Get(), colorSrv_[1].Get(), colorSrv_[2].Get()};
         context_->PSSetShaderResources(11, 3, color);
     }
+    // CMYK: the inks through their table (flag 30, t15); the window is on their light, K's the three colours' mean.
+    ID3D11ShaderResourceView* cmykSrv = img.IsCmyk() ? CmykSrv(img.cmyk) : nullptr;
+    if (cmykSrv) {
+        c.flags |= 1u << 30;
+        const float lo = (v.lo[0] + v.lo[1] + v.lo[2]) / 3, hi = (v.hi[0] + v.hi[1] + v.hi[2]) / 3;
+        c.lo[3] = lo;
+        c.invRange[3] = std::fabs(hi - lo) > 1e-20f ? 1.0f / (hi - lo) : 1e20f;
+        c.mid[3] = (c.mid[0] + c.mid[1] + c.mid[2]) / 3;
+        context_->PSSetShaderResources(15, 1, &cmykSrv);
+    }
     const uint32_t baseFlags = c.flags;
     const size_t cols = grid.cols, rows = grid.rows, count = cols * rows;
 
@@ -1343,6 +1378,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     context_->PSSetShaderResources(0, 10, none);
     if (convert) context_->PSSetShaderResources(11, 3, none);
     if (rawBound) context_->PSSetShaderResources(14, 1, none);
+    if (cmykSrv) context_->PSSetShaderResources(15, 1, none);
 }
 
 // A streamed image: the level whose scale leaves the zoom in (0.5, 1] (as the reduced levels of a whole image do),
@@ -1773,6 +1809,7 @@ bool Renderer::Histogram(GpuImage& gpu, const Image& img, const int* rect, uint3
     std::fill(bins, bins + 768, 0u);
     err.clear();
     if (featureLevel_ < D3D_FEATURE_LEVEL_11_0 || !device_) { err = "no compute shaders"; return false; }
+    if (img.IsCmyk()) { err = "CMYK: the light of the inks, counted on the CPU"; return false; }  // SampleHistogram
     if (!histCs_) {
         if (FAILED(device_->CreateComputeShader(g_CSHist, sizeof(g_CSHist), nullptr, &histCs_))) { err = "histogram shader failed"; return false; }
         D3D11_BUFFER_DESC bd{};
@@ -2051,6 +2088,8 @@ bool Renderer::ApplyAdjust(GpuImage& gpu, const Image& img, const AdjustConstant
     err.clear();
     // A Bayer mosaic has no RGB pixels to read on the GPU: BakeAdjust develops them on the CPU and adjusts there.
     if (img.IsRawBayer()) { err = "a Bayer mosaic is developed on the CPU"; return false; }
+    // CMYK inks: four planes, adjusted as their light (adjust.cpp ApplyAdjust); the compute shader writes three.
+    if (img.IsCmyk()) { err = "CMYK inks are adjusted on the CPU"; return false; }
     if (!EnsureCompute() || !adjustCb_) { err = "no compute shader"; return false; }
     ID3D11ShaderResourceView* curveSrv = nullptr;
     if (adjust.curveBlocks != 0.0f && (!curve || !(curveSrv = CurveSrv(*curve)))) { err = "no curve table on the GPU"; return false; }

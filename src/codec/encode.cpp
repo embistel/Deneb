@@ -2,8 +2,10 @@
 // JPEG (libjpeg-turbo) and WebP (libwebp).
 // PNG, TIFF and JPH keep the native precision (8/16-bit; float is saved as TIFF float); JPEG and WebP are 8-bit.
 // PNG carries the image's CICP colour (cICP) and the source file's ICC profile and EXIF; TIFF its ICC profile; JPEG
-// and WebP its ICC profile and EXIF (see SourceMeta in codec.h).
+// and WebP its ICC profile and EXIF (see SourceMeta in codec.h). CMYK (cmyk.h) stays CMYK in TIFF and JPEG; PNG, WebP
+// and JPH get the sRGB it is shown as.
 #include "codec/codec.h"
+#include "cmyk.h"
 #include "util.h"
 
 #include <cstdio>  // jpeglib.h needs FILE
@@ -27,17 +29,22 @@
 namespace deneb {
 
 // A camera RAW's mosaic (one sample a pixel) is developed before it is written: the developed image carries the
-// colour tag, format and source times of the mosaic.
+// colour tag, format and source times of the mosaic. CMYK inks (cmyk.h) go to a format that has no CMYK (PNG, WebP,
+// JPH) as the sRGB they are shown as (their profile is not written with them: they are sRGB now).
 static bool DevelopIfRaw(const Image& img, ImagePtr& developed)
 {
+    if (img.IsCmyk()) {
+        developed = CmykToRgbImage(img);
+        return developed != nullptr;
+    }
     if (!img.IsRawBayer()) return true;
     developed = DevelopRawImage(img);
     return developed != nullptr;
 }
 
 namespace {
-// Interleaved copy without the RGB padding channel: returns channels written.
-uint32_t PackedChannels(const Image& img) { return img.srcChannels == 3 ? 3 : img.channels; }
+// Interleaved copy without the RGB padding channel: returns channels written (CMYK: its four inks).
+uint32_t PackedChannels(const Image& img) { return img.srcChannels == 3 && !img.IsCmyk() ? 3 : img.channels; }
 
 template <typename T>
 void PackRow(const Image& img, uint32_t y, T* dst)
@@ -127,7 +134,7 @@ std::string Lossy8Refusal(const Image& img, const char* format)
 
 bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
 {
-    if (img.IsRawBayer()) {
+    if (img.IsRawBayer() || img.IsCmyk()) {
         ImagePtr developed;
         if (!DevelopIfRaw(img, developed)) { err = "PNG encode: the RAW could not be developed"; return false; }
         return EncodePng(*developed, out, err, meta, progress);
@@ -256,12 +263,15 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
     TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, uint16_t(oc));
     TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, bps);
     TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, uint16_t(img.type == PixelType::F32 ? SAMPLEFORMAT_IEEEFP : SAMPLEFORMAT_UINT));
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, uint16_t(oc >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK));
+    // CMYK: its four inks as they are (cmyk.h; 0 no ink), with their profile
+    const bool cmyk = img.IsCmyk();
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, uint16_t(cmyk ? PHOTOMETRIC_SEPARATED : oc >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK));
+    if (cmyk) TIFFSetField(tif, TIFFTAG_INKSET, uint16_t(INKSET_CMYK));
     TIFFSetField(tif, TIFFTAG_PLANARCONFIG, uint16_t(PLANARCONFIG_CONTIG));
     TIFFSetField(tif, TIFFTAG_COMPRESSION, uint16_t(COMPRESSION_ADOBE_DEFLATE));
     TIFFSetField(tif, TIFFTAG_PREDICTOR, uint16_t(img.type == PixelType::F32 ? 3 : 2));
     TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tif, 0));
-    if (oc == 2 || oc == 4) {
+    if (!cmyk && (oc == 2 || oc == 4)) {
         uint16_t extra = EXTRASAMPLE_UNASSALPHA;
         TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, uint16_t(1), &extra);
     }
@@ -298,8 +308,11 @@ bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, co
         err = Format("JPEG is at most 65535 px a side, and this is %u x %u (save as PNG, TIFF or JPH)", img.width, img.height);
         return false;
     }
+    // CMYK stays CMYK (cmyk.h): its inks at 8 bits, stored inverted as Adobe writes them (the Adobe marker says so),
+    // with their profile.
+    const bool cmyk = img.IsCmyk();
     const bool gray = img.srcChannels <= 2;
-    const uint32_t oc = gray ? 1 : 3;
+    const uint32_t oc = cmyk ? 4 : gray ? 1 : 3;
     Buffer exif;
     SavedExif(meta, img, exif);
     const size_t iccBytes = FittingIcc(meta, img);
@@ -336,21 +349,34 @@ bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, co
     ci.image_width = img.width;
     ci.image_height = img.height;
     ci.input_components = int(oc);
-    ci.in_color_space = gray ? JCS_GRAYSCALE : JCS_RGB;
-    jpeg_set_defaults(&ci);
+    ci.in_color_space = cmyk ? JCS_CMYK : gray ? JCS_GRAYSCALE : JCS_RGB;
+    jpeg_set_defaults(&ci);  // (CMYK: kept as CMYK, every ink at full resolution, the Adobe marker on)
     jpeg_set_quality(&ci, std::clamp(quality, 1, 100), TRUE);
-    if (!gray && quality >= 90) ci.comp_info[0].h_samp_factor = ci.comp_info[0].v_samp_factor = 1;  // 4:4:4
+    if (!gray && !cmyk && quality >= 90) ci.comp_info[0].h_samp_factor = ci.comp_info[0].v_samp_factor = 1;  // 4:4:4
     // Optimised Huffman tables take a second pass over the whole image's coefficients, kept in memory: only up to
     // 64 MP (some 5 % smaller). Restart markers on every row of blocks, so Deneb decodes the file on every core.
     ci.optimize_coding = uint64_t(img.width) * img.height <= (uint64_t(64) << 20) ? TRUE : FALSE;
     ci.restart_in_rows = 1;
-    ci.write_JFIF_header = marker.empty() ? TRUE : FALSE;  // an Exif file starts with its APP1
+    // An Exif file starts with its APP1; a CMYK one has no JFIF (it is not YCbCr or gray), only Adobe's marker
+    ci.write_JFIF_header = !cmyk && marker.empty() ? TRUE : FALSE;
     jpeg_start_compress(&ci, TRUE);
     if (!marker.empty()) jpeg_write_marker(&ci, JPEG_APP0 + 1, marker.data(), unsigned(marker.size()));
     if (iccBytes) jpeg_write_icc_profile(&ci, meta->icc.data(), unsigned(iccBytes));
     if (progress) progress->SetTotal(img.height);
     for (uint32_t y = 0; y < img.height; ++y) {
-        Row8(img, y, oc, row.data());
+        if (cmyk) {
+            const size_t n = size_t(img.width) * 4;
+            if (img.type == PixelType::U8) {
+                const uint8_t* s = img.Row(y);
+                for (size_t i = 0; i < n; ++i) row[i] = uint8_t(255 - s[i]);
+            } else {
+                const uint16_t* s = reinterpret_cast<const uint16_t*>(img.Row(y));
+                const uint32_t top = uint32_t(img.NominalMax());
+                for (size_t i = 0; i < n; ++i) row[i] = uint8_t(255 - (std::min<uint32_t>(s[i], top) * 255u + top / 2) / top);
+            }
+        } else {
+            Row8(img, y, oc, row.data());
+        }
         JSAMPROW rows[1] = {row.data()};
         jpeg_write_scanlines(&ci, rows, 1);
         if (progress) {
@@ -373,7 +399,7 @@ bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, co
 
 bool EncodeWebp(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
 {
-    if (img.IsRawBayer()) {
+    if (img.IsRawBayer() || img.IsCmyk()) {
         ImagePtr developed;
         if (!DevelopIfRaw(img, developed)) { err = "WebP: the RAW could not be developed"; return false; }
         return EncodeWebp(*developed, quality, lossless, out, err, meta, progress);
@@ -478,7 +504,7 @@ bool EncodeWebp(const Image& img, int quality, bool lossless, Buffer& out, std::
 
 bool EncodeJph(const Image& img, Buffer& out, std::string& err, Progress* progress)
 {
-    if (img.IsRawBayer()) {
+    if (img.IsRawBayer() || img.IsCmyk()) {
         ImagePtr developed;
         if (!DevelopIfRaw(img, developed)) { err = "JPH export: the RAW could not be developed"; return false; }
         return EncodeJph(*developed, out, err, progress);

@@ -1,5 +1,7 @@
 #include "thumbnail.h"
 
+#include "cmyk.h"
+#include "color.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
 #include "stretch.h"
@@ -122,6 +124,13 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
     const double scale = std::min(1.0, std::min(double(thumbSize) / img.width, double(thumbSize) / img.height));
     w = std::max(1u, uint32_t(std::lround(img.width * scale)));
     h = std::max(1u, uint32_t(std::lround(img.height * scale)));
+    if (img.IsCmyk()) {  // CMYK inks (cmyk.h): reduced as inks, then the sRGB they are shown as
+        const ImagePtr small = scale < 1.0 ? ResizeImage(img, w, h) : nullptr;
+        if (const ImagePtr rgb = CmykToRgbImage(small ? *small : img)) {
+            MakeThumbnailBGRA(*rgb, thumbSize, bgra, w, h, hasAlpha);
+            return;
+        }
+    }
     hasAlpha = img.srcChannels == 2 || img.srcChannels == 4;
     bgra.assign(size_t(w) * h, 0);
 
@@ -150,6 +159,16 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
     if (astro) {
         st = AutoStretch(img, MeasureStretch(img), false);
         for (int c = 0; c < 3; ++c) stInv[c] = 1.0f / std::max(1e-20f, st.hi[c] - st.lo[c]);
+    }
+    // An HDR or BT.2020 picture (PQ, HLG, scRGB) as the viewer draws it on an SDR monitor: tone-mapped (BT.2390) into
+    // sRGB from its signal, 0..NominalMax (float: 0..1), the averaged pixel's.
+    const bool managed = !astro && !img.UsesFileWindow() && img.color.Managed();
+    ColorTransform ct;
+    float sigInv = 1.0f;
+    if (managed) {
+        if (!img.statsValid) ComputeStats(img);  // (the tone curve's source peak: the brightest sample)
+        ct = MakeColorTransform(img, OutputInfo{});
+        sigInv = img.type == PixelType::F32 ? 1.0f : 1.0f / float(img.NominalMax());
     }
     const float alphaInv = 255.0f / float(img.NominalMax());
     const RawBayer* raw = img.raw.get();
@@ -180,7 +199,17 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
                     if (astro) return float(255.0 * Mtf(st.mid[c], std::clamp((s - st.lo[c]) * stInv[c], 0.0f, 1.0f)));
                     return std::clamp((s - lo) * inv, 0.0f, 255.0f);
                 };
-                if (ch <= 2) { r = g = b = map(v[0], 0); if (ch == 2) a = std::clamp(v[1] * alphaInv, 0.0f, 255.0f); }
+                if (managed) {
+                    const float s[3] = {v[0] * sigInv, (ch <= 2 ? v[0] : v[1]) * sigInv, (ch <= 2 ? v[0] : v[2]) * sigInv};
+                    float o[3];
+                    ApplyColorTransform(ct, s, o);
+                    auto q = [](float f) { return f == f ? std::clamp(f * 255.0f, 0.0f, 255.0f) : 0.0f; };  // (NaN: black)
+                    r = q(o[0]);
+                    g = q(o[1]);
+                    b = q(o[2]);
+                    if (ch == 2) a = std::clamp(v[1] * alphaInv, 0.0f, 255.0f);
+                    else if (ch >= 4 && img.srcChannels == 4) a = std::clamp(v[3] * alphaInv, 0.0f, 255.0f);
+                } else if (ch <= 2) { r = g = b = map(v[0], 0); if (ch == 2) a = std::clamp(v[1] * alphaInv, 0.0f, 255.0f); }
                 else { r = map(v[0], 0); g = map(v[1], 1); b = map(v[2], 2); if (img.srcChannels == 4) a = std::clamp(v[3] * alphaInv, 0.0f, 255.0f); }
                 const float pa = a / 255.0f;  // premultiply
                 bgra[y * w + x] = (uint32_t(a + 0.5f) << 24) | (uint32_t(r * pa + 0.5f) << 16) | (uint32_t(g * pa + 0.5f) << 8) | uint32_t(b * pa + 0.5f);

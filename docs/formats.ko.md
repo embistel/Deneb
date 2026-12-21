@@ -12,21 +12,21 @@
 | AVIF | `.avif` `.avifs` | libavif + dav1d(색 변환은 띠로 나눠 동시에, libavif와 같은 픽셀). 알파와 필름 그레인이 없는 2 MP 이상, 한 변 16384 px 이하의 8-bit 4:2:0 정지 이미지는 내장 GPU의 하드웨어 AV1 디코더(Windows의 AV1 Video Extension)로도 풀며 픽셀은 같음 |
 | HEIC / HEIF | `.heic` `.heif` `.hif` | libheif + libde265 (DLL). 알파와 잘라내기(clap)가 없는 8-bit 4:2:0 이미지는 YCbCr로 받아 libyuv로 띠를 나눠 동시에 변환(색차는 libavif처럼 보간). 그중 2 MP 이상, 한 변 16384 px 이하인 이미지(HEVC 그림 한 장이나 그 격자)는 내장 GPU의 하드웨어 HEVC 디코더(Windows의 HEVC Video Extension)로도 풀고 격자 맞추기와 회전도 거기서 하며 픽셀은 같음 |
 | WebP | `.webp` | libwebp (Deneb의 빌드: 4분의 1 메가픽셀 이상인 그림을 여러 스레드로 디코딩. 손실은 비트스트림을 줄마다 읽는 동안 다른 스레드가 읽은 줄을 복원·루프 필터·변환하고 줄마다 위 줄을 조금 뒤따름, 무손실은 픽셀을 읽는 동안 다른 스레드가 16줄 띠로 변환. 46 MP를 32스레드로: 손실 0.15초(1.7.2는 0.47초), 무손실 0.37초(0.61), 4스레드로 0.15초와 0.38초, 1스레드는 전과 같음. 애니메이션의 큰 프레임도. 픽셀과 오류는 같음) |
-| JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩, 한 변 65535 px까지: libjpeg와 Windows는 65500까지). VRAM에 들어가는 8 MP 이상(프로그레시브는 1 MP 이상) 8-bit 사진은 nvJPEG(GPU), 단 재시작 마커가 있는 베이스라인 JPEG는 CPU가 더 빨라 제외. 내장 GPU(Intel, 통합 메모리)의 하드웨어 JPEG 엔진은 2 MP 이상, 한 변 16384 px 이하의 4:2:0·4:2:2·그레이 베이스라인 JPEG(재시작 마커 없는 것) |
+| JPEG (8/12-bit, 무손실) | `.jpg` `.jpeg` `.jpe` `.jfif` | libjpeg-turbo (EXIF 회전 적용, 큰 파일은 병렬 분할 디코딩, 한 변 65535 px까지: libjpeg와 Windows는 65500까지). VRAM에 들어가는 8 MP 이상(프로그레시브는 1 MP 이상) 8-bit 사진은 nvJPEG(GPU), 단 재시작 마커가 있는 베이스라인 JPEG는 CPU가 더 빨라 제외. 내장 GPU(Intel, 통합 메모리)의 하드웨어 JPEG 엔진은 2 MP 이상, 한 변 16384 px 이하의 4:2:0·4:2:2·그레이 베이스라인 JPEG(재시작 마커 없는 것). CMYK(와 YCCK)는 네 잉크 그대로 유지([CMYK](#cmyk) 참고) |
 | JPEG-LS | `.jls` | CharLS |
-| PNG / APNG | `.png` | libspng (16-bit, sBIT). 인터레이스가 아니고 샘플이 8·16비트(또는 8비트 팔레트, tRNS 색 키 없음)이며 줄 데이터가 256 KB 이상인 이미지는 이미지 데이터를 libdeflate로 한 번에 풀고, 모든 스레드가 줄의 필터를 되돌립니다(각 줄이 위 줄보다 한 블록 뒤에서 따라감). 46 MP RGB를 32스레드에서 0.14초(libspng 0.44초), 한 스레드에서 0.28초, 321 MP는 2.82초가 0.88초. 픽셀은 같음. APNG 프레임 합성은 자체 구현 |
-| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (스트립/타일 병렬 디코딩, 비압축은 파일에서 바로 읽음; 다중 페이지 파일의 모든 페이지; 8~64비트 정수, 16/24/32/64비트 float, 복소수는 진폭으로; LERC, JPEG XL·JPEG 2000 타일은 Deneb의 디코더로). GeoTIFF / Cloud Optimized GeoTIFF: 오버뷰와 마스크는 페이지가 아님(메모리에 너무 큰 페이지는 들어가는 가장 큰 오버뷰로 열림), 마스크는 투명, GDAL_NODATA는 정의되지 않은 값(NaN, RGB는 투명 픽셀), 추가 밴드(NIR, SAR VH 등)를 알파로 보지 않음 |
+| PNG / APNG | `.png` `.apng` | libspng (16-bit, sBIT: 표본이 그 비트 안에 들면 비트 깊이로 쓰고, HDR 캡처처럼 16비트로 늘려 저장됐으면 16-bit로 읽음). 인터레이스가 아니고 샘플이 8·16비트(또는 8비트 팔레트, tRNS 색 키 없음)이며 줄 데이터가 256 KB 이상인 이미지는 이미지 데이터를 libdeflate로 한 번에 풀고, 모든 스레드가 줄의 필터를 되돌립니다(각 줄이 위 줄보다 한 블록 뒤에서 따라감). 46 MP RGB를 32스레드에서 0.14초(libspng 0.44초), 한 스레드에서 0.28초, 321 MP는 2.82초가 0.88초. 픽셀은 같음. APNG 프레임 합성은 자체 구현 |
+| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (스트립/타일 병렬 디코딩, 비압축은 파일에서 바로 읽음; 다중 페이지 파일의 모든 페이지; 8~64비트 정수, 16/24/32/64비트 float, 복소수는 진폭으로; LERC, JPEG XL·JPEG 2000 타일은 Deneb의 디코더로). GeoTIFF / Cloud Optimized GeoTIFF: 오버뷰와 마스크는 페이지가 아님(메모리에 너무 큰 페이지는 들어가는 가장 큰 오버뷰로 열림), 마스크는 투명, GDAL_NODATA는 정의되지 않은 값(NaN, RGB는 투명 픽셀), 추가 밴드(NIR, SAR VH 등)를 알파로 보지 않음. 8/16-bit CMYK는 네 잉크 그대로 유지([CMYK](#cmyk) 참고) |
 | OpenEXR | `.exr` | tinyexr (Deneb 빌드: 이미지의 스캔라인 블록이나 타일을 모든 스레드가 풀고, ZIP 블록은 libdeflate로 inflate하며, 스캔라인 이미지는 줄이 나오는 대로 바로 그림에 넣음). 46 MP half RGB를 32스레드에서 ZIP 0.12초(1.7.1은 1.84초), PIZ 0.16초(2.06), 타일 ZIP 0.19초(2.13), RLE 0.18초(1.44), 무압축 0.19초(0.95). 한 스레드에서 ZIP 1.49초(2.04). 픽셀과 오류는 같음. half R, G, B(와 A)인 2 MP 이상 스캔라인 이미지는 내장 GPU(Intel, 통합 메모리)가 줄이 들어오는 대로 half를 float로 바꾸는 경로도 있음(tinyexr와 같은 float): 46 MP 무압축 186 → 95 ms, 4스레드의 ZIP 411 → 311 ms(스레드 20개 이상에서 ZIP·PIZ는 앞서 쓴 버퍼가 남아 있을 때만). 파일의 레이어는 페이지입니다(아래): Blender의 뷰 레이어와 합성(`ViewLayer.Combined.R` …), 렌더러의 AOV(`diffuse.R` …), 두 번째 뷰(`right.R` …). 첫 페이지는 이미지 자체의 R, G, B나 렌더(`Composite.Combined`, 다음으로 `Combined`)입니다. X, Y, Z 레이어(노멀, 벡터)는 R, G, B로, Y 레이어는 회색으로 보이고, 남는 채널은 하나씩 회색 페이지가 됩니다(깊이 `Z`). 1.7.2까지는 R, G, B가 있거나 채널이 하나인 파일만 열렸습니다. 채널이 하나인 파일과 회색 페이지는 RGBA를 거치지 않고 바로 회색으로 만듭니다: 46 MP half 채널 하나가 40 ms(1.7.2는 110, iGPU로 96), 46 MP 레이어 파일의 깊이 페이지가 161 ms |
-| QOI | `.qoi` | 자체 구현 |
+| QOI | `.qoi` | 자체 구현 (헤더가 채널이 선형이라고 하는 파일, colorspace 1은 선형 빛으로 표시) |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | 자체 구현 (16-bit, float) |
 | BMP | `.bmp` `.dib` | 자체 구현 (그레이 팔레트는 그레이로) |
 | GIF | `.gif` | 자체 구현 |
-| TGA, PSD, HDR | | stb_image |
+| TGA, PSD, HDR | `.tga` `.psd` `.hdr` `.pic` | stb_image (PSD의 ICC 프로필, 이미지 리소스 1039를 사용) |
 | FITS | `.fit` `.fits` `.fts` `.fz` | 자체 구현 (8/16-bit, float, BZERO / BSCALE / BLANK, 이미지 HDU와 큐브 평면마다 한 페이지, 타일 압축 이미지: RICE_1, GZIP_1, GZIP_2) |
 | DICOM | `.dcm` `.dicom` | 자체 구현 (비압축·deflate·RLE 픽셀 데이터, 프레임마다 한 페이지). 압축 프레임은 위의 디코더로: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU, 열 때 한 번 픽셀로 그림, 텍스트는 설치된 글꼴) |
 | 카메라 RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | 카메라가 넣은 내장 사진(Config > Develop RAW 꺼짐, 기본값). 현상할 때: LibRaw(DLL)은 언팩만, 베이어 RAW는 Deneb 셰이더가 실시간 디모자이크(16-bit sRGB, 카메라 WB, 내장 프리뷰 우선 표시, 다른 센서는 LibRaw 현상, WIC 대체) |
-| JPEG XR, DDS, ICO 등 | `.jxr` `.wdp` `.dds` `.ico` `.cur` | Windows Imaging Component |
+| JPEG XR, DDS, ICO 등 | `.jxr` `.wdp` `.hdp` `.dds` `.ico` `.cur` | Windows Imaging Component (JPEG XR float·half·고정소수점은 scRGB, HDR로 표시) |
 | gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
 
 포맷은 확장자가 아니라 파일 시그니처로 판별합니다(시그니처가 없는 SVG는 루트 요소로).
@@ -197,7 +197,7 @@ SVG에는 픽셀이 없으므로 열 때 한 번 그립니다. 3840 x 2160 상�
 사이의 정수인 파일은 16-bit 그대로, 나머지는 float으로 열고, float에서 BLANK로 지정된 픽셀은 값이 없는 픽셀(NaN)로
 검게 그립니다. 커서를 올리면 `nan`으로 읽히고 통계와 히스토그램에서는 빠집니다. FITS 파일은 자동 스트레치가 켜진
 채 STF(`A`, [단축키](keys.ko.md) 참고)로 열려서, 선형 흑백 프레임의 어두운 하늘이 보이는 밝기까지 올라옵니다(컬러
-이미지는 스트레치하지 않고 자동 컬러로 열림, 아래 참고). `Shift+A`로 고정하면
+이미지는 스트레치하지 않고 자동 컬러로 열림, 아래 참고). `Ctrl+Shift+A`로 고정하면
 연속 프레임을 한 스트레치로 보게 되어 구름이나 연무가 낀 프레임이 드러납니다(`F7`로 옮겨 둠). 파일의 2차원 이미지마다 한 페이지입니다. 다중 확장 파일의 이미지 확장(`SCI`, `ERR`,
 `DQ` 등)과 큐브의 각 평면이 페이지가 되고, 평면이 셋(NAXIS3 = 3)이면 RGB 한 장입니다. 정보 패널(`I`)에 BITPIX,
 스케일링, HDU와 EXTNAME, 행 순서, `Bayer` 줄(패턴, 어디서 왔는지, 디베이어 여부)이 나오고, 가로줄 아래에는 EXIF
@@ -213,7 +213,7 @@ NINA, SharpCap 같은 촬영 프로그램처럼 헤더에 `ROWORDER = 'TOP-DOWN'
 올라옵니다. 상태 표시줄에 `Adj Curve (R G B)`가 보이고, `Ctrl+Z`로 걷어 내면 저장된 선형 그대로입니다. 톤 레벨(`H`)과
 커브(`C`)는 그 위에서 이어서 쓰며, 저장하거나 더 고치지 않으면 파일과 XMP에는 아무것도 쓰지 않습니다. Adjust > Auto
 colour on open(또는 Settings > Colour, `Deneb.ini`의 `fits-auto-color`)으로 끌 수 있고, 그때는 `T`가 같은 결과를 손으로
-주며 영역을 고르면 그 영역의 통계로 맞춥니다. 흑백 프레임의 `Shift+A`처럼 연속 프레임을 한 보정으로 보려면 한
+주며 영역을 고르면 그 영역의 통계로 맞춥니다. 흑백 프레임의 `Ctrl+Shift+A`처럼 연속 프레임을 한 보정으로 보려면 한
 프레임에서 `T`를 눌러 그 자동 컬러를 빠른 색으로 삼고, 다음 프레임들에서 `E`(Quick colour apply)를 누릅니다. 채널 하나만 볼 때(Ctrl+1..3)와 사이트를 볼 때(Ctrl+5, Ctrl+6)는 색마다
 자기 통계로 스트레치합니다. 패턴은 행을 top-down 순서로 놓았을 때의 맨 왼쪽 위에
 놓고 XBAYROFF / YBAYROFF만큼 옮깁니다(Han Kleijn의 기준 프레임이 모두 맞게 나오는 규칙). 녹색이 BAYERPAT과 다른 대각선에 있는 파일(ROWORDER
@@ -313,3 +313,52 @@ Config > Memory budget에 다 들어가면 전부, 아니면 화면의 페이지
 DICOM 파일의 프레임은 한 시리즈라서 보정 하나를 함께 쓰므로, 프레임을 넘겨도 보정이 그대로 유지됩니다.
 저장하면 화면의 페이지가 저장되고(`name_p3.png`), 다중 페이지 파일 자체에 덮어쓰기는 그 페이지만 남게 되므로
 거부됩니다. Ctrl+Home / Ctrl+End는 애니메이션의 첫 / 마지막 프레임으로도 이동합니다.
+
+### CMYK
+
+CMYK JPEG(Adobe의 반전된 샘플, YCCK 포함)와 8/16-bit CMYK TIFF(연속·평면)는 네 잉크 그대로 유지되며, 열 때 아무것도
+변환하지 않습니다. 화면에는 파일에 든 ICC 프로필을 거쳐(lcms2, 상대 색도 + 흑점 보정, 잉크마다 17단계 표로 처음
+11~19 ms에 만들고 같은 프로필의 다음 파일에 다시 씀), 프로필이 없으면 Windows의 SWOP 프로필(RSWOP.icm, 정보 패널에
+"assumed")을 거쳐 그립니다. 모든 픽셀을 lcms2로 변환한 것과 비교해 ΔE 0.9 이내(중앙값 0.0, 16-bit는 중앙값 0.2, 최대
+0.6)였고, 이전 버전의 단순 공식은 중앙값 28.5만큼 어긋났습니다. 채널은 C, M, Y, K이고 하나만 보면 그 잉크가 남기는
+빛을 회색으로 보여 주며, 상태 표시줄과 픽셀 숫자는 잉크 %로 읽습니다.
+보정은 각 잉크가 종이에 남기는 빛에 적용되므로 밝게 하면 잉크가 줄어듭니다. 커브 패널에는 C M Y K 탭이 있어, 넷을 다
+켜면 마스터 커브, 하나 이상 고르면 그 잉크들만의 커브이고, K를 따로 보면(`Ctrl+4`) K의 커브를 편집합니다. 색 균형(J,
+C M Y로 표시: 빨강을 올리면 시안이 내려감), 색상·채도는 C, M, Y에 적용되고, K는 자기 커브·마스터 커브·레벨·톤을 따르되
+색 보정은 받지 않습니다. 자동 색(T)은 CMYK에 쓰지 않습니다. K 커브는 XMP(`deneb:CurveBlack`)와 빠른 색에 남고, CMYK가
+아닌 그림은 K 커브를 무시합니다. TIFF나 JPEG로 저장하면 잉크와 프로필이 그대로 남고,
+PNG·WebP·JPH는 화면에 보이는 RGB로 저장됩니다. 복사와 썸네일도 마찬가지입니다.
+
+### 프로필 없는 색 정보와 게인맵
+
+ICC 프로필 없이 색을 밝히는 파일은 밝힌 대로, 프로필과 같은 색 관리로 그립니다(lcms2가 프로필을 만들어 줌). `sRGB`·
+`iCCP`·`cICP` 청크가 없는 PNG의 `gAMA`·`cHRM` 청크(감마가 2.2 근처이고 sRGB 원색이면, `gAMA`가 있는 PNG 대부분이 그렇듯
+예전 그대로 둠)와 선형이라고 표시된 QOI 파일입니다. PSD의 ICC 프로필도 다른 포맷처럼 씁니다. 시험 파일을 그 값이
+뜻하는 색과 비교해 잰 평균 오차(8-bit 단계, 전 → 후): PNG `gAMA` 1.0 23.6 → 0.1, `gAMA` 1/1.8 6.5 → 0.1, `cHRM` Adobe
+RGB 2.5 → 0.05, 그레이 `gAMA` 1.0은 8·16비트 모두 일치. QOI 선형 23.6 → 0.1. PSD Display P3 1.8 → 0.0, Adobe RGB
+16-bit 2.5 → 0.02. 4000 × 3000 PNG의 첫 화면은 이전 빌드와 잡음 범위 안이었습니다(7회 실행 중앙값 320~325 ms 대
+323~335 ms).
+
+`pixelAspectRatio`·`screenWindowCenter`·`screenWindowWidth`가 빠진 OpenEXR 파일(ffmpeg의 EXR 인코더는 이를 쓰지 않음)은
+OpenEXR 자신이 읽듯이 그 기본값으로 엽니다. 이전에는 열리지 않았습니다.
+
+Windows HDR이 켜진 모니터에서는 BT.709 밖의 색(BT.2020 PQ·HLG 파일의 채도 높은 색)이 파일 그대로 넓게 남습니다.
+scRGB의 0 아래 값으로, Windows가 보여 주며, BT.2020 밖에서만 잘립니다. 이전에는 먼저 BT.709로 잘랐습니다. BT.2020 PQ
+시험 패턴에서 채도 높은 패치가 제 값과 1 cd/m² 안으로, HLG 패턴에서는 1 % 안(400에서 3 cd/m²)으로 맞았고, SDR 출력은
+바뀌지 않았습니다(같은 바이트).
+
+**게인맵.** 게인맵이 든 JPEG(Google의 UltraHDR과 Adobe의 게인맵 JPEG: 맵은 MPF 색인이나 GContainer 목록으로 찾고,
+값은 `hdrgm` XMP나 ISO 21496-1 세그먼트에서 읽음)와 AVIF(`tmap` 항목, libavif로 읽음)는 예전처럼 SDR 그림으로 열리고,
+정보 패널에 "gain map"이라고 나옵니다. Windows HDR이 켜진 모니터에서는 SDR 그림이 화면에 나온 뒤 HDR 렌디션으로 다시
+디코딩합니다. 그 그림을 선형으로 바꾸고(ICC 프로필이 있으면 그것으로, 없으면 CICP로) 맵을 곱하되, 모니터의 여유
+(최대 밝기 ÷ SDR 흰색)만큼만 적용하며, 그림의 흰색은 모니터의 SDR 흰색에 맞춥니다. SDR 모니터나 색 관리가 꺼진
+상태에서는 SDR 그림을 보여 주고, 창을 그쪽으로 옮기면 SDR 그림으로 돌아갑니다. 저장·복사(`Ctrl+C`)·일괄 처리·썸네일은 언제나
+SDR 그림을 씁니다(파일 사본으로 저장한 JPEG는 맵을 그대로 가짐). 64 MP를 넘는 이미지는 SDR 그림을 그대로 둡니다
+(렌디션은 픽셀당 16바이트).
+이를 위해 만든 파일로(카메라나 휴대폰 파일은 없었음) HDR 출력을 흉내 내어(`--hdr-display`, 최대 여유와 1.15 스톱)
+확인했습니다. AVIF 렌디션은 libavif 자신의 `avifImageApplyGainMap`과 0.12 % 안, ISO 21496-1 수식과 0.1 % 안(99번째
+백분위)이었습니다. 맵이 4분의 1 크기일 때는 픽셀 중심에서 쌍선형으로 늘려 수식과 0.1 %, libavif와는 3.7 % 안이었는데,
+libavif의 크기 조정이 맵 가장자리 근처에서 다르기 때문입니다. UltraHDR JPEG(MPF와 `hdrgm` XMP, MPF와 ISO 21496-1,
+GContainer만, 채널별로 `rdf:Seq`에 적은 값, EXIF 회전, Display P3 프로필)는 수식과 0.2 % 안이었습니다. 이 JPEG는 여기서 만든 것이라,
+휴대폰 파일이 아니라 사양을 이렇게 읽은 것과 Deneb를 맞춰 본 것입니다. 렌디션을 보는 중에 저장하면 SDR 그림(같은
+픽셀)이 저장되었습니다.

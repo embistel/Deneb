@@ -166,6 +166,26 @@ bool Gunzip(const uint8_t* data, size_t size, Buffer& out, std::string& err, int
     return GunzipSequential(data, size, out, err, 0, members);
 }
 
+namespace {
+// The first `want` bytes of a deflate stream (windowBits: negative raw, positive with the zlib wrapper).
+bool InflatePrefixWith(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out, int windowBits)
+{
+    out.assign(want, 0);
+    z_stream z{};
+    if (inflateInit2(&z, windowBits) != Z_OK) return false;
+    z.next_in = const_cast<uint8_t*>(data);
+    z.avail_in = uInt(std::min<size_t>(size, 0x40000000));
+    z.next_out = out.data();
+    z.avail_out = uInt(want);
+    int r = Z_OK;
+    while (z.avail_out > 0 && r == Z_OK) r = inflate(&z, Z_NO_FLUSH);
+    const size_t got = want - z.avail_out;
+    inflateEnd(&z);
+    out.resize(got);
+    return got > 0;
+}
+} // namespace
+
 bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out)
 {
     // The gzip member's header (RFC 1952) is read here and its deflate stream inflated raw: Deneb's zlib is built
@@ -185,19 +205,13 @@ bool GunzipPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uin
         }
     if (flags & 2) p += 2;  // FHCRC
     if (p >= size) return false;
-    out.assign(want, 0);
-    z_stream z{};
-    if (inflateInit2(&z, -MAX_WBITS) != Z_OK) return false;
-    z.next_in = const_cast<uint8_t*>(data + p);
-    z.avail_in = uInt(std::min<size_t>(size - p, 0x40000000));
-    z.next_out = out.data();
-    z.avail_out = uInt(want);
-    int r = Z_OK;
-    while (z.avail_out > 0 && r == Z_OK) r = inflate(&z, Z_NO_FLUSH);
-    const size_t got = want - z.avail_out;
-    inflateEnd(&z);
-    out.resize(got);
-    return got > 0;
+    return InflatePrefixWith(data + p, size - p, want, out, -MAX_WBITS);
+}
+
+bool ZlibPrefix(const uint8_t* data, size_t size, size_t want, std::vector<uint8_t>& out)
+{
+    out.clear();
+    return size >= 2 && InflatePrefixWith(data, size, want, out, MAX_WBITS);
 }
 
 bool InflateInto(const uint8_t* data, size_t size, uint8_t* out, size_t cap, size_t& n)

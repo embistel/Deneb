@@ -86,7 +86,9 @@ public:
     // ToneBlackShadow, ToneMidRatio / ToneMidContrast, ToneWhitePoint / ToneWhiteHighlight), Red Green Blue, Hue,
     // Saturation; Highlights, Shadows, Exposure and Gamma of 1.7 and earlier are read as levels.
     // Never over develop settings another program wrote: they are left as they are, and these are not written.
-    void SetAdjustment(const AdjustSet& set);
+    // cameraRaw false (a CMYK picture: its curves and balance are of the inks' light, not R G B): Deneb's own fields
+    // alone, and Camera Raw settings Deneb wrote before are taken out.
+    void SetAdjustment(const AdjustSet& set, bool cameraRaw = true);
     // The Camera Raw settings are Deneb's own (written with the adjustment, unchanged since).
     bool DenebCameraRaw() const;
     // Deneb's own fields (rating, label, the adjustment with its Camera Raw settings, the point tags) as from has

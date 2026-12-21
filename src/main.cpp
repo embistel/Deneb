@@ -271,6 +271,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--curve-r") { shot.curves[1] = next(); continue; }
         if (a == L"--curve-g") { shot.curves[2] = next(); continue; }
         if (a == L"--curve-b") { shot.curves[3] = next(); continue; }
+        if (a == L"--curve-k") { shot.curves[4] = next(); continue; }  // a CMYK picture's K
         if (a == L"--tool") { shot.tool = next(); continue; }
         if (a == L"--curve-mask") { shot.curveMask = next(); continue; }
         if (a == L"--panel-hover") { shot.panelHover = next(); continue; }

@@ -102,9 +102,15 @@ struct Curve {
     bool operator==(const Curve&) const = default;
 };
 // The curves of the image or of a region: [0] the master curve (all of RGB, or the gray image), [1..3] red, green,
-// blue (RGB images; a channel's own curve comes first, the master after it).
-enum : uint32_t { kCurveMaster = 0, kCurveRed, kCurveGreen, kCurveBlue, kCurveCount };
-inline bool HasCurves(const Curve c[kCurveCount]) { return !c[0].Empty() || !c[1].Empty() || !c[2].Empty() || !c[3].Empty(); }
+// blue (RGB images; a channel's own curve comes first, the master after it). A CMYK picture's are of the light its
+// inks leave (cmyk.h): [1..3] C, M, Y, and [4] K's own (CMYK only: other pictures leave it out, even when the quick
+// colour or an XMP brings one).
+enum : uint32_t { kCurveMaster = 0, kCurveRed, kCurveGreen, kCurveBlue, kCurveK, kCurveCount };
+// withK false: K's curve does not count (a picture that is not CMYK).
+inline bool HasCurves(const Curve c[kCurveCount], bool withK = true)
+{
+    return !c[0].Empty() || !c[1].Empty() || !c[2].Empty() || !c[3].Empty() || (withK && !c[kCurveK].Empty());
+}
 
 // One adjusted region, normalised to the uncropped image (0..1, half-open): it stays right through a crop, an
 // undo crop and the preview -> full resolution switch. Inside it, its own adjustment and curves stand instead of
@@ -134,7 +140,8 @@ struct AdjustSet {
 // region that has its own (AdjustConstants says which block where). In a block, entry i is input i / kCurveSteps
 // times the domain (exact in float32 when the domain is 1, as it is but for an image with headroom under levels):
 // x the gray image's (master) curve, y z w those of R G B (each channel's curve, then the master; a gray image has
-// the master in all four), each then through the levels (LevelsValue) of the adjustment the block is of. Past 1 a
+// the master in all four; a CMYK picture's x is K's: K's own curve, then the master), each then through the levels
+// (LevelsValue) of the adjustment the block is of. Past 1 a
 // curve goes on at its end's height plus the excess. Between entries the output is interpolated linearly, as
 // CurveAt() does it.
 constexpr uint32_t kCurveSteps = 1024;
@@ -144,7 +151,8 @@ struct CurveTable {
     uint32_t blocks = 0;  // in use, from the first
     CurveBlock v[kCurveBlocks];
 };
-void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Adjust& levels, bool rgb, double domain = 1.0);
+void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Adjust& levels, bool rgb, double domain = 1.0,
+                    bool cmyk = false);
 // The domain of the blocks of set on img: AdjustHeadroom when the image or a region has levels, else 1.
 double CurveDomain(const AdjustSet& set, const Image& img);
 // v (sample / nominal) through column c of a block of that domain: t = clamp(v * invDomain, 0, 1), f = t *
@@ -176,13 +184,15 @@ private:
 
 // "x,y;x,y;...": a curve's points, 0..1, in any order (ends included). False when malformed.
 bool ParseCurve(const std::wstring& text, Curve& out);
-// "x0,y0,x1,y1:m|r|g|b:x,y;x,y;...": a curve of a pixel rectangle of a w x h image (m: the master curve). The
+// "x0,y0,x1,y1:m|r|g|b|k:x,y;x,y;...": a curve of a pixel rectangle of a w x h image (m: the master curve; k: K's). The
 // region (rectangle and identity adjustment) in out, the curve in out.curves[channel]. False when malformed.
 bool ParseRoiCurve(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out, uint32_t& channel);
 
 // The histogram under the curve on the CPU (no GPU): what Renderer::Histogram gives, from the same sparse grid.
-// rect: x0, y0, x1, y1 (pixels of img, half-open) to count only those, null for all of img.
-void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768]);
+// rect: x0, y0, x1, y1 (pixels of img, half-open) to count only those, null for all of img. 256 bins a plane: gray
+// one, RGB three, CMYK four (the light C, M, Y and K leave; the GPU does not count those).
+constexpr uint32_t kHistogramBins = 1024;
+void SampleHistogram(const Image& img, const int* rect, uint32_t bins[kHistogramBins]);
 // The samples of the levels strip, from the same sparse grid: each colour sample's value over the image's white
 // (0..1, past 1 in its headroom; not finite: 0), plane by plane (planes 3 for RGB, 1 gray). For its histograms, its
 // percentiles (the Auto button) and the median the contrast turns about.
@@ -304,12 +314,13 @@ void ApplyAdjust(Image& img, const AdjustSet& set, int cropX = 0, int cropY = 0,
 
 std::wstring SignedText(int v);                // "+12", "-5", "0"
 // What is set, by tool: "B+12 C-5", "Lv 0.02-0.85 γ1.32 Sh+15 Mc+20 Hi-10", "RGB +10 -5 -5", "Hue+30 Sat-10" (one
-// space apart; none: "B0 C0").
-std::wstring AdjustText(const Adjust& a);
+// space apart; none: "B0 C0"). cmyk: the balance as the inks it gives, "CMY -10 +5 +5" (red up is cyan down).
+std::wstring AdjustText(const Adjust& a, bool cmyk = false);
 std::wstring LevelsText(const Adjust& a);  // the levels' part: "Lv 0.02-0.85 γ1.32 Sh+15 Mc+20 Hi-10"
 std::wstring PointText(int v);             // a black or white point: "0.02", "1", "1.375" (at most 4 places)
-std::wstring CurveText(const Curve curves[kCurveCount]);  // "Curve", "Curve (R B)": the curves there are (channels in brackets), "" none
-std::wstring RoiAdjustText(const RoiAdjust& r);           // "B+12 C-5", "Curve", "B+12 C-5 Curve (R)"
+// "Curve", "Curve (R B)": the curves there are (channels in brackets; cmyk: C M Y), "" none
+std::wstring CurveText(const Curve curves[kCurveCount], bool cmyk = false);
+std::wstring RoiAdjustText(const RoiAdjust& r, bool cmyk = false);  // "B+12 C-5", "Curve", "B+12 C-5 Curve (R)"
 // Values of the tools in order, comma separated: "B,C,R,G,B,HUE,SAT" or, with levels or a contrast pivot,
 // "B,C,R,G,B,HUE,SAT,PIVOT,BLACK,SHADOW,MID,MC,WHITE,HL" (AdjustIni writes them so). Earlier versions' forms are taken
 // and their light, exposure and gamma made levels: "B,C", "B,C,HI,SH,R,G,B,HUE,SAT", "B,C,HI,SH,R,G,B,HUE,SAT,EX,GA"

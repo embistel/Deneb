@@ -20,8 +20,8 @@ const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // 
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
-                                L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
-                                L"levels-auto-clip", L"levels-hint", L"3d-mouse-dominant",
+                                L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
+                                L"levels-auto-clip", L"levels-hint",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
                                 L"3d-mouse-handle-y", L"3d-mouse-hue", L"3d-mouse-saturation", L"3d-mouse-browse",
                                 L"3d-mouse-frames", L"3d-mouse-colormap", L"3d-mouse-speed", L"3d-mouse-dead-zone",
@@ -531,7 +531,8 @@ void RememberSize(const std::wstring& size, ResizeFit fit)
 
 namespace {
 const wchar_t* const kQuickSection = L"Quick colour";
-const wchar_t* const kQuickCurveKeys[4] = {L"curve", L"curve-r", L"curve-g", L"curve-b"};
+const wchar_t* const kQuickCurveKeys[] = {L"curve", L"curve-r", L"curve-g", L"curve-b", L"curve-k"};
+static_assert(std::size(kQuickCurveKeys) == sizeof(QuickColorText::curves) / sizeof(QuickColorText::curves[0]));
 }
 
 QuickColorText LoadQuickColor()
@@ -539,7 +540,7 @@ QuickColorText LoadQuickColor()
     QuickColorText q;
     wchar_t buf[2048];
     if (GetPrivateProfileStringW(kQuickSection, L"adjust", L"", buf, DWORD(std::size(buf)), Path().c_str())) q.adjust = Trim(buf);
-    for (int i = 0; i < 4; ++i)
+    for (size_t i = 0; i < std::size(q.curves); ++i)
         if (GetPrivateProfileStringW(kQuickSection, kQuickCurveKeys[i], L"", buf, DWORD(std::size(buf)), Path().c_str())) q.curves[i] = Trim(buf);
     return q;
 }
@@ -548,7 +549,7 @@ void SaveQuickColor(const QuickColorText& q)
 {
     // The section as a whole: a curve the new one has not goes from the file. ASCII only, as the rest of the file.
     std::wstring section = L"adjust=" + q.adjust + L'\0';
-    for (int i = 0; i < 4; ++i)
+    for (size_t i = 0; i < std::size(q.curves); ++i)
         if (!q.curves[i].empty()) section += std::wstring(kQuickCurveKeys[i]) + L'=' + q.curves[i] + L'\0';
     section += L'\0';
     CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
@@ -687,6 +688,7 @@ void Settings::Load()
     bool seen[std::size(kKeys)] = {};
     bool threadsUpgrade = false;
     std::wstring oldAutoLevels;
+    bool oldDominant = false;
     for (const wchar_t* p = buf; p < buf + n && *p; p += wcslen(p) + 1) {
         const wchar_t* eq = wcschr(p, L'=');
         if (!eq) continue;
@@ -723,6 +725,8 @@ void Settings::Load()
         else if (Is(key, L"remember-position")) ParseBool(value, rememberPosition);
         else if (Is(key, L"window-position")) ParsePoint(value, windowPosSet, windowX, windowY);
         else if (Is(key, L"resize-window-on-next")) ParseBool(value, resizeOnNext);
+        else if (Is(key, L"open-full-screen")) ParseBool(value, openFullScreen);
+        else if (Is(key, L"loop-folder")) ParseBool(value, loopFolder);
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
         else if (Is(key, L"ram-budget")) ParseRamBudget(value, ramBudgetMB);
         else if (Is(key, L"max-threads")) threadsUpgrade = ParseThreads(value, maxThreads);
@@ -731,7 +735,7 @@ void Settings::Load()
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
         else if (Is(key, L"levels-auto-clip")) ParseClip(value, levelsAutoClip);
         else if (Is(key, L"levels-hint")) ParseBool(value, levelsHint);
-        else if (Is(key, L"3d-mouse-dominant")) ParseBool(value, spaceDominant);
+        else if (Is(key, L"3d-mouse-dominant")) oldDominant = true;  // "Strongest axes only" until 1.7.6: gone
         else if (int f; InputField(key, i, f)) {
             InputDevice& d = input[i];
             if (f < 0) ParseBool(value, d.on);
@@ -741,6 +745,8 @@ void Settings::Load()
         }
     }
     if (threadsUpgrade) Save(L"max-threads");  // once: "auto" as max-1, so the file shows the form to edit
+    // The 3D mouse's "Strongest axes only" (every axis acts at once now): its line goes.
+    if (oldDominant) WritePrivateProfileStringW(kSection, L"3d-mouse-dominant", nullptr, Path().c_str());
     // A's auto stretch was its auto levels until 1.7.2 (auto-levels=stretch | min-max): the line becomes auto-stretch.
     if (!oldAutoLevels.empty()) {
         for (size_t k = 0; k < std::size(kKeys); ++k)
@@ -751,8 +757,8 @@ void Settings::Load()
         WritePrivateProfileStringW(kSection, L"auto-levels", nullptr, Path().c_str());
     }
     // A file from before the handle axes (when hue and saturation had a panel of their own, U) has the 3D mouse's
-    // saturation on its tilt forward, which now moves J's handle: one that still holds that first default takes the
-    // new one (the push down) once.
+    // saturation on its tilt forward, which now pans: one that still holds that first default takes today's (the push
+    // down) once.
     const auto seenKey = [&](const wchar_t* name) {
         for (size_t k = 0; k < std::size(kKeys); ++k)
             if (Is(name, kKeys[k])) return seen[k];
@@ -762,8 +768,8 @@ void Settings::Load()
         input[kInput3dMouse].act[kActSaturation] = DefaultInput(kInput3dMouse).act[kActSaturation];
         Save(L"3d-mouse-saturation");
     }
-    // A file from before the colour map's axis has the 3D mouse's frames on its twist, which the colour map now has:
-    // one that still holds that first default takes the new one (the tilt forward) once.
+    // A file from before the colour map's axis has the 3D mouse's frames on its twist: one that still holds that first
+    // default takes today's (none) once.
     if (!seenKey(L"3d-mouse-colormap") && input[kInput3dMouse].act[kActFrames] == AxisBind{InputAxis::Rz, true}) {
         input[kInput3dMouse].act[kActFrames] = DefaultInput(kInput3dMouse).act[kActFrames];
         Save(L"3d-mouse-frames");
@@ -818,6 +824,8 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
         windowY = from.windowY;
     }
     else if (Is(key, L"resize-window-on-next")) resizeOnNext = from.resizeOnNext;
+    else if (Is(key, L"open-full-screen")) openFullScreen = from.openFullScreen;
+    else if (Is(key, L"loop-folder")) loopFolder = from.loopFolder;
     else if (Is(key, L"vram-budget")) vramBudgetMB = from.vramBudgetMB;
     else if (Is(key, L"ram-budget")) ramBudgetMB = from.ramBudgetMB;
     else if (Is(key, L"max-threads")) maxThreads = from.maxThreads;
@@ -826,7 +834,6 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"browse-sort")) browseSort = from.browseSort;
     else if (Is(key, L"levels-auto-clip")) levelsAutoClip = from.levelsAutoClip;
     else if (Is(key, L"levels-hint")) levelsHint = from.levelsHint;
-    else if (Is(key, L"3d-mouse-dominant")) spaceDominant = from.spaceDominant;
     else if (InputField(key, k, f)) {
         if (f < 0) input[k].on = from.input[k].on;
         else if (f < int(kActCount)) input[k].act[f] = from.input[k].act[f];
@@ -868,10 +875,11 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
         else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
+        else if (Is(k, L"open-full-screen")) v = openFullScreen ? L"on" : L"off";
+        else if (Is(k, L"loop-folder")) v = loopFolder ? L"on" : L"off";
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
         else if (Is(k, L"browse-sort")) v = kSortNames[std::min(browseSort, 2u)];
         else if (Is(k, L"levels-hint")) v = levelsHint ? L"on" : L"off";
-        else if (Is(k, L"3d-mouse-dominant")) v = spaceDominant ? L"on" : L"off";
         wchar_t step[32];
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);

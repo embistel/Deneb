@@ -1,22 +1,26 @@
 // TIFF / BigTIFF via libtiff from memory. Integer samples of 8 to 64 bits (odd depths unpacked), 16/24/32/64-bit
 // floats, complex samples (their amplitude), gray/RGB with any number of extra bands, a 16-bit palette; strips or
 // tiles, contiguous or planar. Compressed strips/tiles decode in parallel (one TIFF handle per thread), uncompressed
-// ones are read straight from the file's bytes on every thread. Anything else (CMYK, YCbCr subsampling, 1-4 bits,
-// an 8-bit palette) falls back to libtiff's RGBA path.
+// ones are read straight from the file's bytes on every thread. CMYK of four 8- or 16-bit inks is read the same way
+// and kept as inks (cmyk.h). Anything else (CMYK with extra samples or a mask, YCbCr subsampling, 1-4 bits, an 8-bit
+// palette) falls back to libtiff's RGBA path.
 //
 // What GeoTIFF writers put round the picture: the reduced-resolution IFDs and masks of a page are not pages (an
 // overview is read in its place when the page is too large; a mask becomes its alpha), GDAL_NODATA marks undefined
 // samples (NaN, or transparent pixels of an RGB picture), and tiles a sparse file leaves out are undefined.
 #include "codec/codec.h"
+#include "cmyk.h"
 #include "util.h"
 
 #include <windows.h>
+#include <immintrin.h>
 #include <tiffio.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <unordered_set>
@@ -100,6 +104,73 @@ float Float24ToFloat(uint32_t v)
     else if (e == 127) f = m ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
     else f = std::ldexp(1.0f + float(m) / 65536.0f, int(e) - 63);
     return (v & 0x800000u) ? -f : f;
+}
+
+// RGB made RGBA, opaque: sixteen 8-bit pixels (eight 16-bit ones) a step by byte shuffles, reading only the n
+// pixels given. swap: 16-bit samples stored big-endian.
+void RgbToRgba8(const uint8_t* s, uint8_t* d, size_t n)
+{
+    const __m128i pick = _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1);
+    const __m128i opaque = _mm_set1_epi32(int(0xFF000000u));
+    size_t x = 0;
+    for (; x + 16 <= n; x += 16, s += 48, d += 64) {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + 16));
+        const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + 32));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d), _mm_or_si128(_mm_shuffle_epi8(a, pick), opaque));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 16), _mm_or_si128(_mm_shuffle_epi8(_mm_alignr_epi8(b, a, 12), pick), opaque));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 32), _mm_or_si128(_mm_shuffle_epi8(_mm_alignr_epi8(c, b, 8), pick), opaque));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 48), _mm_or_si128(_mm_shuffle_epi8(_mm_srli_si128(c, 4), pick), opaque));
+    }
+    for (; x < n; ++x, s += 3, d += 4) {
+        d[0] = s[0];
+        d[1] = s[1];
+        d[2] = s[2];
+        d[3] = 255;
+    }
+}
+
+void RgbToRgba16(const uint8_t* s, uint16_t* out, size_t n, bool swap)
+{
+    uint8_t* d = reinterpret_cast<uint8_t*>(out);
+    const __m128i pick = swap ? _mm_setr_epi8(1, 0, 3, 2, 5, 4, -1, -1, 7, 6, 9, 8, 11, 10, -1, -1)
+                              : _mm_setr_epi8(0, 1, 2, 3, 4, 5, -1, -1, 6, 7, 8, 9, 10, 11, -1, -1);
+    const __m128i opaque = _mm_set1_epi64x(int64_t(0xFFFF000000000000ull));
+    size_t x = 0;
+    for (; x + 8 <= n; x += 8, s += 48, d += 64) {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + 16));
+        const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + 32));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d), _mm_or_si128(_mm_shuffle_epi8(a, pick), opaque));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 16), _mm_or_si128(_mm_shuffle_epi8(_mm_alignr_epi8(b, a, 12), pick), opaque));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 32), _mm_or_si128(_mm_shuffle_epi8(_mm_alignr_epi8(c, b, 8), pick), opaque));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 48), _mm_or_si128(_mm_shuffle_epi8(_mm_srli_si128(c, 4), pick), opaque));
+    }
+    for (; x < n; ++x, s += 6, d += 8) {
+        uint16_t v[4];
+        std::memcpy(v, s, 6);
+        for (int c = 0; c < 3; ++c)
+            if (swap) v[c] = _byteswap_ushort(v[c]);
+        v[3] = 65535;
+        std::memcpy(d, v, 8);
+    }
+}
+
+void Copy16(const uint8_t* s, uint16_t* d, size_t n, bool swap)
+{
+    if (!swap) {
+        std::memcpy(d, s, n * 2);
+        return;
+    }
+    const __m128i pick = _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8)
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + i), _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s + 2 * i)), pick));
+    for (; i < n; ++i) {
+        uint16_t v;
+        std::memcpy(&v, s + 2 * i, 2);
+        d[i] = _byteswap_ushort(v);
+    }
 }
 
 void SetTiffHandlers()
@@ -377,8 +448,9 @@ struct Plan {
     bool alphaSample = false;  // the first extra sample is alpha (ExtraSamples 1 or 2)
     bool complex = false;
     Src src = Src::U8;
-    uint32_t colorCh = 1;   // colour samples used: 1 or 3
-    uint32_t band[3] = {0, 1, 2};  // the sample (band, 0-based) of each colour channel
+    bool cmyk = false;      // four inks, kept as inks
+    uint32_t colorCh = 1;   // colour samples used: 1 or 3 (4: inks)
+    uint32_t band[4] = {0, 1, 2, 3};  // the sample (band, 0-based) of each colour channel
     uint32_t picked = 0;    // the bands asked for and taken (DecodeOptions::bands), 0: the file's own way
     bool multiBand = false; // bands the file's own way leaves out (NIR, a stack's others): bands can be picked
     PixelType type = PixelType::U8;
@@ -438,12 +510,16 @@ bool MakePlan(TIFF* tif, bool nodataGiven, double nd, Plan& p, std::string& err,
     default: known = false;
     }
     p.palette16 = p.photo == PHOTOMETRIC_PALETTE && p.bps == 16 && sf == SAMPLEFORMAT_UINT;
+    uint16_t inkset = INKSET_CMYK;
+    TIFFGetFieldDefaulted(tif, TIFFTAG_INKSET, &inkset);
+    p.cmyk = p.photo == PHOTOMETRIC_SEPARATED && inkset == INKSET_CMYK && p.spp == 4 && (p.bps == 8 || p.bps == 16) &&
+             sf == SAMPLEFORMAT_UINT;
     p.direct = known && p.spp >= 1 && p.bps >= 8 &&
-               (p.photo == PHOTOMETRIC_MINISBLACK || p.photo == PHOTOMETRIC_MINISWHITE || p.photo == PHOTOMETRIC_RGB || p.palette16);
+               (p.cmyk || p.photo == PHOTOMETRIC_MINISBLACK || p.photo == PHOTOMETRIC_MINISWHITE || p.photo == PHOTOMETRIC_RGB || p.palette16);
     if (!p.direct) return true;
     p.rgb = p.photo == PHOTOMETRIC_RGB && p.spp >= 3;
-    p.colorCh = p.rgb || p.palette16 ? 3 : 1;
-    const uint32_t fileColor = p.rgb ? 3 : 1;
+    p.colorCh = p.cmyk ? 4 : p.rgb || p.palette16 ? 3 : 1;
+    const uint32_t fileColor = p.cmyk ? 4 : p.rgb ? 3 : 1;
     // Alpha only where the file says so: GeoTIFF's extra samples are bands (NIR, SAR VH, ...), ExtraSamples 0.
     uint16_t extra = 0;
     uint16_t* types = nullptr;
@@ -467,7 +543,7 @@ bool MakePlan(TIFF* tif, bool nodataGiven, double nd, Plan& p, std::string& err,
             p.colorCh = 1;
         }
     }
-    p.nodata = nodataGiven && !std::isnan(nd) && !p.complex && !p.palette16 && InRange(p.src, nd);
+    p.nodata = nodataGiven && !std::isnan(nd) && !p.complex && !p.palette16 && !p.cmyk && InRange(p.src, nd);
     p.nd = nd;
     // U8 / U16 kept as they are (and odd depths up to 16 bits as U16); the rest, and a gray page with undefined
     // samples (as FITS BLANK), as float with NaN. An RGB page's undefined pixels become transparent instead.
@@ -758,12 +834,15 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     const bool maskRead = level.mask >= 0 && ReadMask(data, size, uint32_t(level.mask), w, ht, mask, anyMasked);
     const bool hasMask = maskRead && anyMasked;
     if (maskRead && !anyMasked) mask.Clear();
+    if (p.cmyk && hasMask) p.cmyk = p.direct = false;  // (four inks leave no sample for an alpha)
     uint32_t bandsShown = 0;
 
     if (p.direct) {
         const bool alphaOut = p.alphaSample || hasMask || (p.nodata && p.rgb);
-        out.Allocate(w, ht, p.colorCh + (alphaOut ? 1 : 0), p.type, p.bitDepth);
-        const uint32_t oc = out.channels, alphaCh = alphaOut ? p.colorCh : UINT32_MAX;
+        out.Allocate(w, ht, p.cmyk ? 3 : p.colorCh + (alphaOut ? 1 : 0), p.type, p.bitDepth);  // (inks: looking like RGB)
+        const uint32_t oc = out.channels;
+        const bool pad = !alphaOut && p.colorCh == 3;  // RGB kept as RGBA: the fourth sample is left opaque
+        const uint32_t alphaCh = alphaOut || pad ? p.colorCh : UINT32_MAX;
         const size_t ob = BytesPerSample(p.type), pixelBytes = out.PixelBytes();
         const bool tiled = TIFFIsTiled(tif) != 0;
         uint32_t tw = w, th = 0;
@@ -788,7 +867,12 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         uint16_t* cmap[3] = {};
         if (p.palette16 && !TIFFGetField(tif, TIFFTAG_COLORMAP, &cmap[0], &cmap[1], &cmap[2])) { err = "TIFF: palette without a colour map"; return false; }
         bandsShown = (p.palette16 ? 1 : p.colorCh) + (p.alphaSample ? 1 : 0);
-        const uint32_t fileColor = p.rgb ? 3 : 1;
+        // 8- or 16-bit samples as they are, each of the pixel's kept in its place (or RGB made RGBA): whole rows.
+        bool wholePixels = !separate && !p.palette16 && !p.bits && !p.nodata && !hasMask && p.photo != PHOTOMETRIC_MINISWHITE &&
+                           ((p.type == PixelType::U8 && p.src == Src::U8) || (p.type == PixelType::U16 && p.src == Src::U16)) &&
+                           p.spp == p.colorCh + (p.alphaSample ? 1u : 0u);
+        for (uint32_t d = 0; d < p.colorCh; ++d) wholePixels = wholePixels && p.band[d] == d;
+        const uint32_t fileColor = p.cmyk ? 4 : p.rgb ? 3 : 1;
         const uint32_t alphaSampleIndex = fileColor;  // (the first extra sample)
         const bool swapped = TIFFIsByteSwapped(tif) != 0;
         // The rows [r0, r1) of chunk c, from buf (its rows rowBytes apart; null: a chunk the file leaves out).
@@ -809,7 +893,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
                     if (!separate || plane == p.band[d]) { dst[nMap] = d; srcS[nMap++] = separate ? 0 : p.band[d]; }
                 if (p.alphaSample && (!separate || plane == alphaSampleIndex)) { dst[nMap] = alphaCh; srcS[nMap++] = separate ? 0 : alphaSampleIndex; }
             }
-            const bool fillAlpha = alphaOut && !p.alphaSample && (!separate || plane == (p.palette16 ? 0 : p.band[0]));
+            const bool fillAlpha = (alphaOut || pad) && !p.alphaSample && (!separate || plane == (p.palette16 ? 0 : p.band[0]));
             if (!nMap && !fillAlpha) return;
             Convert k;
             k.swap = fileBytes && swapped && !p.bits;
@@ -826,6 +910,14 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
                     if (sb == 4) UnpackBits(src, p.bps, p.sf == SAMPLEFORMAT_INT, size_t(cw) * spc, reinterpret_cast<uint32_t*>(unpacked.data()));
                     else UnpackBits(src, p.bps, p.sf == SAMPLEFORMAT_INT, size_t(cw) * spc, unpacked.data());
                     src = reinterpret_cast<const uint8_t*>(unpacked.data());
+                }
+                if (src && wholePixels) {
+                    if (p.type == PixelType::U8) {
+                        if (pad) RgbToRgba8(src, row, cw);
+                        else std::memcpy(row, src, size_t(cw) * oc);
+                    } else if (pad) RgbToRgba16(src, reinterpret_cast<uint16_t*>(row), cw, k.swap);
+                    else Copy16(src, reinterpret_cast<uint16_t*>(row), size_t(cw) * oc, k.swap);
+                    continue;
                 }
                 for (uint32_t m = 0; m < nMap; ++m) {
                     uint8_t* d = row + size_t(dst[m]) * ob;
@@ -1011,7 +1103,13 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
                 }
             });
         }
-        out.decoder = parallel ? "libtiff (parallel)" : "libtiff";
+        out.decoder = done ? "libtiff (in place)" : parallel ? "libtiff (parallel)" : "libtiff";
+        if (p.cmyk) {
+            uint32_t count = 0;
+            void* icc = nullptr;
+            if (!TIFFGetField(tif, TIFFTAG_ICCPROFILE, &count, &icc) || !icc) count = 0;
+            out.cmyk = CmykTable::For(static_cast<const uint8_t*>(icc), count);
+        }
     } else {
         // Generic path: libtiff converts to 8-bit RGBA (handles palette, CMYK, YCbCr, 1/2/4-bit, ...).
         out.Allocate(w, ht, 4, PixelType::U8, 8);
@@ -1054,6 +1152,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     if (!levelNote.empty()) add(levelNote);
     else if (!pages.empty() && !pages[page].overviews.empty()) add(Format("%zu overviews", pages[page].overviews.size()));
     if (p.photo == PHOTOMETRIC_MINISWHITE) add("min-is-white");
+    if (p.cmyk) add("CMYK");
     if (p.complex) add("complex (amplitude)");
     if (p.direct && p.bits) add(Format("%u-bit samples", p.bps));
     if (p.palette16) add("16-bit palette");

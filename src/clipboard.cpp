@@ -1,5 +1,6 @@
 #include "clipboard.h"
 
+#include "cmyk.h"
 #include "codec/codec.h"
 #include "colormap.h"
 #include "simd.h"
@@ -322,6 +323,10 @@ bool CopyToClipboard(HWND hwnd, const Image& img, const ViewState& v, std::strin
     if (img.IsRawBayer()) {
         developed = DevelopRawImage(img);
         if (!developed) { err = "the RAW could not be developed"; return false; }
+        shown = developed.get();
+    } else if (img.IsCmyk()) {  // CMYK inks: the sRGB they are shown as (cmyk.h)
+        developed = CmykToRgbImage(img);
+        if (!developed) { err = "the CMYK colours could not be converted"; return false; }
         shown = developed.get();
     }
     std::vector<uint8_t> rgb;

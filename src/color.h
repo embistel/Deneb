@@ -1,7 +1,8 @@
 #pragma once
 // Display transform for HDR / BT.2020 images, shared by the pixel shader (as constants) and the CPU paths (first
 // GDI frame). Signal -> linear light (cd/m²) -> BT.709 primaries -> BT.2390 EETF on maxRGB -> output, where the
-// output is either sRGB-encoded SDR (white = kSdrReferenceWhite) or linear scRGB for an HDR swap chain.
+// output is either sRGB-encoded SDR (white = kSdrReferenceWhite; clipped to BT.709) or linear scRGB for an HDR swap
+// chain (colours outside BT.709 kept as negative values, as Windows shows them; clipped only outside BT.2020).
 // Images whose ColorInfo is not Managed() never get here: they are drawn as stored, exactly as before.
 #include "image.h"
 #include "simd.h"
@@ -13,7 +14,7 @@ namespace deneb {
 
 constexpr float kSdrReferenceWhite = 203.0f;  // cd/m²: BT.2408 HDR reference white, shown as SDR white
 constexpr float kHlgNominalPeak = 1000.0f;    // cd/m²: HLG rendered for a 1000 cd/m² display (system gamma 1.2)
-constexpr float kScRgbUnit = 80.0f;           // cd/m² of scRGB 1.0
+constexpr float kScRgbUnit = ColorInfo::kScRgbNits;  // cd/m² of scRGB 1.0
 
 // Where the frame goes: an SDR swap chain (default) or an FP16 scRGB one on an HDR display.
 struct OutputInfo {
@@ -61,10 +62,19 @@ public:
     // Eight pixels at once (AVX2); available for everything except HLG, whose OOTF calls pow() per pixel.
     bool VectorMap() const { return t_.transfer != SignalTransfer::HLG; }
     __m256i MapBGRA8(__m256i r, __m256i g, __m256i b) const;
+    // Float samples of a linear image (scRGB): the window's lo..hi to cd/m² as the transform scales them (no decode
+    // table; maxCode may be 0), then the same tone curve and encode. NaN is black.
+    bool LinearFloat() const { return t_.transfer == SignalTransfer::Linear; }
+    uint32_t MapLinear(float r, float g, float b) const;
+    __m256i MapLinear8(__m256 r, __m256 g, __m256 b) const;
 private:
+    // From cd/m² per channel (after the transfer decode, and HLG's OOTF): the matrix, tone curve and encode.
+    uint32_t MapNits(const float nits[3]) const;
+    __m256i MapNits8(__m256 n0, __m256 n1, __m256 n2) const;
     static constexpr int kTone = 2048, kEnc = 4096;
     ColorTransform t_;
     uint32_t maxCode_;
+    float linLo_[3] = {}, linScale_[3] = {};  // MapLinear: cd/m² = (sample - lo) * scale
     std::vector<float> decode_[3];
     const float* dec_[3] = {};
     float knee_ = 0, toneInv_ = 0;
@@ -77,6 +87,12 @@ float PqToNits(float e);
 float NitsToPq(float nits);
 float SrgbToLinear(float v);
 float LinearToSrgb(float v);
+
+// The CICP code points of an ICC profile's cicp tag (ICC.1:2022, v4.4: a profile made for a CICP encoding, as libjxl
+// writes for PQ and HLG) into c's primaries, transfer, matrix and range. icc may be the start of a profile only: when
+// the tag (or the table saying where it is) lies past its end, false with *need the bytes that would hold it (else
+// *need is left as it was).
+bool IccCicpTag(const uint8_t* icc, size_t size, ColorInfo& c, size_t* need = nullptr);
 
 // "BT.2020, PQ (ST 2084)" / "unspecified" for the info panel; "HDR PQ" style short name for the status bar.
 std::string ColorDescription(const ColorInfo& c);

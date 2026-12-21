@@ -94,7 +94,7 @@ struct ShotOptions {
     bool colorBar = false;     // --color-bar: View > Colour map > Display colour map
     bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
     double clipHigh = 0, clipLow = 0;
-    std::wstring curves[4];    // --curve / --curve-r / --curve-g / --curve-b x,y;x,y;...: the file's curves
+    std::wstring curves[kCurveCount];  // --curve / --curve-r / --curve-g / --curve-b / --curve-k x,y;x,y;...: the file's curves
     bool autoColor = false;    // --auto-color: as T (with --roi: of that region)
     // Colour management in a shot: converted to sRGB (the file a shot is), or with --display-profile to that ICC
     // profile, as a monitor with it shows the image. --color-management on|off: Config > Colour management.
@@ -148,6 +148,9 @@ private:
     void ShowEntry(const EntryPtr& e, bool preview = false);
     bool Preview() const { return image_ && image_->IsPreview(); }
     void Navigate(int target, bool request = true);  // request false: what is cached shows, nothing is decoded yet
+    // Next (dir 1) or Previous (-1): the index, round the folder's end with Config > Loop through the folder (not for a
+    // held key's repeat, so a key held stops at the end).
+    int StepTarget(int dir, bool repeat);
     void RequestAround();
     void UpdateTitle();
 
@@ -223,7 +226,14 @@ private:
     void SetOrientation(int o);
     int OrientationOf(const std::wstring& source) const;  // as remembered for the file (any page of it): 1 if none
     POINT ZoomAnchor() const;
-    void WheelZoom(int delta, bool fineRate, POINT p);  // fineRate: x1.1 a notch (Fine zoom in / out) whatever the step
+    // fineRate: x1.1 a notch (Fine zoom in / out) whatever the step; glide: whole notches glide there (GlideZoom).
+    void WheelZoom(int delta, bool fineRate, POINT p, bool glide = false);
+    double LadderZoom(double z, int dir) const;  // the zoom level next to z, in (dir > 0) or out; z at the ladder's end
+    // A wheel notch's zoom shown on its way: from the zoom as it is to z over kZoomGlideMs, the image's point at p kept
+    // there, a step each frame (Render); another notch meanwhile goes on from where this one is headed.
+    void GlideZoom(double z, POINT p);
+    void ZoomGlideStep();
+    void EndZoomGlide();  // at once where it was headed
 
     // tools
     ImagePtr SelectionImage() const;
@@ -302,7 +312,7 @@ private:
     void UndoCrop();
     void SetColorMap(uint32_t m);
     bool GrayView() const;     // a gray image, or one channel shown alone: what a colour map and the bar are for
-    // What the stretch (A, Shift+A, the colour bar's ends) is for: a gray view, or a Bayer frame shown as its sites
+    // What the stretch (A, Ctrl+Shift+A, the colour bar's ends) is for: a gray view, or a Bayer frame shown as its sites
     // (Ctrl+5, Ctrl+6: one value a site). Not a colour picture (ShownStretch).
     bool StretchView() const;
     bool ColorMapped() const;  // a colour map on, over what is on screen
@@ -355,6 +365,8 @@ private:
     void Toast(const std::wstring& text, double ms = 1800);
     static unsigned KeyMods();  // Ctrl/Shift/Alt held, as Keymap flags
     void OnKey(WPARAM vk);
+    void PressKey(WPARAM vk, bool repeat);  // a key (or a controller's button as one) pressed or repeating: its command
+    void ReleaseKey(WPARAM vk);             // ... let go: what it held ends
     void DoCommand(uint32_t id);  // a key that is not in a menu
     void RunCommand(uint32_t id);  // what a key or a wheel notch bound to it does (deneb_keys.ini)
     void OnWheel(int delta, WPARAM keys, POINT p);  // WheelUp / WheelDown with the modifiers held: their command
@@ -450,11 +462,14 @@ private:
     // Curves (C): the histogram under the curve; a left drag adds a point (or takes the one under the cursor) and
     // moves it, a right-click takes a point away (an end goes back to its corner). The master curve in the
     // composite view, a channel's own when that channel is shown alone.
-    // The channels the curve panel edits (bit 0 R, 1 G, 2 B): all three (the master curve) unless the R G B buttons
-    // under the square pick fewer, or one channel is shown alone (that one). A gray image: all (its master).
+    // The channels the curve panel edits (bit 0 R, 1 G, 2 B; a CMYK picture's C, M, Y and 3 K): all of them (the
+    // master curve, CurveAll) unless the buttons under the square pick fewer, or one channel is shown alone (that
+    // one). A gray image: all (its master).
     uint32_t CurveMask() const;
+    uint32_t CurveAll() const;       // the mask of all the channels: 7, a CMYK picture's 15
+    uint32_t CurveChannels() const;  // the buttons under the square: 3 (R G B), 4 (C M Y K), 0 (gray)
     // The curves of the target a mask edits (the master, or those of the picked channels); n of them.
-    int CurvesOf(Curve* all, uint32_t mask, Curve* out[3]) const;
+    int CurvesOf(Curve* all, uint32_t mask, Curve* out[4]) const;
     void UpdateCurveHistogram();          // curveBins_ of what the curve panel adjusts, when that changed
     Curve* TargetCurves();                // the curves a drag edits (kCurveCount): the region's or the image's
     bool CurveAt(int x, int y, float& u, float& v) const;  // client px -> curve units (0..1 inside the square)
@@ -464,8 +479,8 @@ private:
     void CurvePress(int x, int y, bool right);
     void CurveMove(int x, int y);
     // The foot of an adjust tool's panel, just under its square: the reset icon at the left (every value of the tool
-    // back to 0) and, for the curves, the R G B buttons next to it, for the levels the Auto button. PanelButtonAt:
-    // 0..2 a channel, 3 the reset, 4 Auto, -1 none.
+    // back to 0) and, for the curves, the R G B (C M Y K) buttons next to it, for the levels the Auto button.
+    // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, -1 none.
     D2D1_RECT_F PanelResetRect() const;
     D2D1_RECT_F PanelChannelRect(int c) const;
     D2D1_RECT_F PanelAutoRect() const;
@@ -564,7 +579,7 @@ private:
     void SetLayoutEdge(int which, Edge e);
     void SetSliderHover(bool on);
     void SetPointTags(bool on);  // View > Show point tags
-    // View > Colour map > Lock stretch (Shift+A): on, the window and midtones on screen are kept for the images after
+    // View > Colour map > Lock stretch (Ctrl+Shift+A): on, the window and midtones on screen are kept for the images after
     // this one.
     void SetStretchLock(bool on);
     // Config > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
@@ -605,11 +620,11 @@ private:
     // actions as Settings::input has them (Config, deneb_config's page). An axis is a rate control: how far it is
     // pushed is how fast things go, for as long as it is held. On the view, the pan actions pan (the way the axis goes
     // the view goes: Pan X positive, the image's right part comes in) and Zoom zooms at the window's centre. While a
-    // panel with a handle is open (B, X, H, J), the pan actions and the handle actions (a 3D mouse's tilt) move its
-    // handle instead, added up, as a drag would; in J's colour circle Hue turns the ring round and Saturation widens or
-    // narrows the circle in it. One undo step from the controls leaving their rest to their return; Zoom still zooms,
-    // but on an axis the panel has. Other panels, the curves and the measure tools leave the view to them. Browse and
-    // Frames step as a key held down does (SpaceSteps), with no colour panel open.
+    // panel with a handle is open (B, H, J) the controls are the panel's alone: the pan actions and the handle actions
+    // (a 3D mouse's tilt) move its handle instead, added up, as a drag would; in J's colour circle Hue turns the ring
+    // round and Saturation widens or narrows the circle in it; the view neither pans nor zooms, nothing steps. One undo
+    // step from the controls leaving their rest to their return. Other panels, the curves and the measure tools leave
+    // the view to them. Browse and Frames step as a key held down does (SpaceSteps), with no colour panel open.
     void RegisterControllers();               // Raw Input for the kinds turned on
     void OnControllerInput(const ControllerReport& r);  // a report: the device's axes now
     void UpdateControllerActions();           // spaceAction_ from every device's axes, through its kind's settings
@@ -619,9 +634,10 @@ private:
     bool SpacePanel() const;                 // the pan actions go to the open panel's handle
     bool BeginSpaceEdit();
     void EndSpaceEdit();                     // the handle's move ends: one undo step
-    // H: the cap moves the strip's values as a stick in the hand: pushed across the exposure (right brighter), pushed
-    // away the black point deeper, lifted the midtones brighter (the mid's place), twisted clockwise more midtone
-    // contrast, tilted right the shadows up and the highlights down (a seesaw). Each holds a moment at its default.
+    // H: the cap moves the strip's handles as a hand would, all at once: pushed sideways the end opposite the push in
+    // (pushed back, out again and then the other end in), pushed down both ends in about the mid handle, pushed away
+    // the shadows and highlights up together, tilted the mid handle (right: the gamma darker, forward: more midtone
+    // contrast), twisted clockwise the curve turned clockwise (shadows up, highlights down). Each holds at its default.
     void SpaceLevels(double dt);
     void SpaceColorMap(double dt);           // the colour map's variation, as the bar dragged with the right button
     void SpaceSteps(double dt);              // Browse and Frames: a step as the axis is pushed, then on at its rate
@@ -634,6 +650,17 @@ private:
     void KeyZoomHold(int dir, bool fine);
     void KeyZoomStep();
     void EndKeyZoom();
+    // Shift+W A S D (Pan up / left / down / right) held: the view moves that way, the keys held at once together,
+    // faster the longer, until they are let go.
+    void KeyMoveHold(int dir);  // dir: 0 left, 1 right, 2 up, 3 down
+    void KeyMoveStep();
+    void KeyMoveUp(WPARAM vk);  // a key let go: its way stops
+    void EndKeyMove();
+    // A controller's button: a key (Keymap::Button3d .., ButtonPad ..), repeating while it is held.
+    void ButtonDown(WPARAM vk);
+    void ButtonUp(WPARAM vk);
+    void ButtonRepeat();
+    void EndButtonRepeat();
 
     std::wstring StatusLeft() const;
     ShownChannel StatusChannel() const;  // the status bar's channel icon
@@ -1034,6 +1061,7 @@ private:
     struct ControllerAxes {
         InputKind kind = kInput3dMouse;
         float axis[kInputAxes] = {};  // as last reported (-1..1)
+        uint32_t buttons = 0;         // its buttons held (bit i: button i + 1), as last reported
     };
     std::unordered_map<HANDLE, ControllerAxes> controllerAxes_;  // a device each
     float spaceAction_[kActCount] = {};  // what the actions do now (dead zone, response curve, speed): + right, down, in, ...
@@ -1050,10 +1078,11 @@ private:
     // of the five the cap moves, until when it holds at its default after going through it (the detent).
     double spaceLv_[6] = {};        // black, shadow, mid, midContrast, white, highlight (spaceLvHold_: the white's is the EV's)
     double spaceLvHold_[6] = {};
-    bool spaceFine_ = false;        // the 3D mouse's right button: its rates at a quarter
+    bool spaceFine_ = false;        // Controllers: fine speed (a 3D mouse's right button): their rates at a quarter
     double spaceMapHold_ = 0;       // the colour map's variation held as it is until then (it went through 0)
     bool spaceMapMoved_ = false;    // ... moved since the cap was last at rest (logged then)
-    uint32_t spaceButtons_ = 0;     // its buttons as last reported
+    WPARAM buttonHeld_ = 0;         // the controller's button last pressed, while it is held (its key repeats)
+    double buttonDownMs_ = 0;
     // Browse [0] and Frames [1]: the way stepped (0: the axis at rest) and the steps owed (1: one is due).
     struct SpaceStepper {
         int dir = 0;
@@ -1071,6 +1100,13 @@ private:
         double ix = 0, iy = 0, zoom = 0;  // the image's point at the anchor and the exact zoom, as spaceIx_ ...
         double setX = -1e300, setY = 0, setZoom = 0;
     } keyZoom_;
+    struct KeyMove {
+        bool on = false;            // moving (its timer running)
+        WPARAM vk[4] = {};          // the keys held for left, right, up, down (0: none)
+        double startMs = 0, lastMs = 0;
+        double ix = 0, iy = 0;      // the image's point at the window's centre, exact, as spaceIx_ ...
+        double setX = -1e300, setY = 0, setZoom = 0;
+    } keyMove_;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
@@ -1127,6 +1163,15 @@ private:
     POINT fineCursor_{-1, -1};
     double fineIx_ = 0, fineIy_ = 0;      // image point a fine zoom keeps under the cursor
     double fineDetent_ = 0;               // wheel units spent at 100%
+    struct ZoomGlide {
+        bool on = false;
+        const Image* image = nullptr;     // the image it began on (another one ends it)
+        double from = 1, to = 1, startMs = 0;
+        int frames = 0;                   // steps drawn (--log)
+        POINT at{};                       // the pointer: the image's point (ix, iy) stays under it
+        double ix = 0, iy = 0;
+        double setX = 0, setY = 0, setZoom = 0;  // the view as the last step left it (else something else moved it)
+    } zoomGlide_;
     bool fineCtrl_ = false;               // the gesture zooms at the fine rate (x1.1 per 120)
     double navStartMs_ = 0;
 
@@ -1186,12 +1231,13 @@ private:
     int levelsSamplesRect_[4] = {-1, -1, -1, -1};
     int curveHot_ = -1;             // a point is under the cursor (0), -1 none
     float curveHotX_ = -1, curveHotY_ = -1;  // ... where it is (curve units)
-    int curveDragAt_[kCurveCount] = {-1, -1, -1, -1};  // the point of each curve being dragged (the picked channels', or the master's)
-    uint32_t curveMask_ = 7;        // the channels the R G B buttons pick (bit 0 R, 1 G, 2 B); all by default
+    int curveDragAt_[kCurveCount] = {-1, -1, -1, -1, -1};  // the point of each curve being dragged (the picked channels', or the master's)
+    // The channels the R G B (C M Y K) buttons pick: bit 0 R / C, 1 G / M, 2 B / Y, 3 K (CMYK only); all by default.
+    uint32_t curveMask_ = 15;
     int panelHot_ = -1;             // the button of the panel's foot under the cursor (PanelButtonAt)
     float curveGrabU_ = 0, curveGrabV_ = 0;  // the dragged point's offset from the cursor (curve units)
     Curve curveStart_[kCurveCount];  // the target's curves when the press began
-    uint32_t curveBins_[768] = {};  // histogram under the curve: gray or R, G, B
+    uint32_t curveBins_[kHistogramBins] = {};  // histogram under the curve: gray, R G B, or C M Y K
     std::weak_ptr<Image> curveBinsOf_;  // ... of this image
     int curveBinsRect_[4] = {-1, -1, -1, -1};  // ... and this part of it (-1: all)
     std::unique_ptr<CurveTable> curveTable_;  // the curves of the file on screen as the shaders take them
@@ -1240,6 +1286,10 @@ private:
     std::wstring restartOn_;          // OnDeviceLost: Deneb starts again once this run has ended, on this file
     bool restart_ = false;
     bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR images only)
+    // The headroom a gain map is applied for (codec/gainmap.h): the monitor's when it is HDR and colours are managed, else 0.
+    float GainMapHeadroom() const { return view_.colorManage ? renderer_.DisplayHeadroom() : 0.0f; }
+    std::wstring gainMapAsked_;  // the image decoded again for gainMapAskedFor_ (UpdateOutput)
+    float gainMapAskedFor_ = -1;
     HMONITOR monitor_ = nullptr;
     // Colour management (colorprofile.h): the monitor as it is for it (read for the first frame, and again when the
     // window goes to another monitor, the displays change or Deneb comes back to the front), the profile of the

@@ -5,12 +5,81 @@
 #include "util.h"
 
 #include <windows.h>
+#include <lcms2.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace deneb {
 
+Buffer MakeGammaIcc(const double white[2], const double* prim, double gamma, const char* description)
+{
+    Buffer out;
+    cmsToneCurve* curve = cmsBuildGamma(nullptr, gamma);
+    if (!curve) return out;
+    const cmsCIExyY wp{white[0], white[1], 1.0};
+    cmsHPROFILE h = nullptr;
+    if (prim) {
+        const cmsCIExyYTRIPLE p{{prim[0], prim[1], 1.0}, {prim[2], prim[3], 1.0}, {prim[4], prim[5], 1.0}};
+        cmsToneCurve* curves[3] = {curve, curve, curve};
+        h = cmsCreateRGBProfile(&wp, &p, curves);
+    } else {
+        h = cmsCreateGrayProfile(&wp, curve);
+    }
+    cmsFreeToneCurve(curve);
+    if (!h) return out;
+    if (cmsMLU* mlu = cmsMLUalloc(nullptr, 1)) {
+        cmsMLUsetASCII(mlu, "en", "US", description);
+        cmsWriteTag(h, cmsSigProfileDescriptionTag, mlu);
+        cmsMLUfree(mlu);
+    }
+    cmsUInt32Number n = 0;
+    if (cmsSaveProfileToMem(h, nullptr, &n) && n) {
+        out.Resize(n);
+        if (!cmsSaveProfileToMem(h, out.data(), &n)) out.Clear();
+    }
+    cmsCloseProfile(h);
+    return out;
+}
+
 namespace {
+// PSD: the ICC profile among the image resources (ID 1039), and the EXIF (1058), between the header and the layers.
+void PsdSourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
+{
+    if (n < 30 || std::memcmp(d, "8BPS", 4)) return;
+    size_t p = 26;
+    p += 4 + size_t(ReadBE32(d + p));  // colour mode data
+    if (p + 4 > n) return;
+    const size_t end = std::min(n, p + 4 + size_t(ReadBE32(d + p)));
+    p += 4;
+    while (p + 12 <= end && !std::memcmp(d + p, "8BIM", 4)) {
+        const uint16_t id = ReadBE16(d + p + 4);
+        size_t q = p + 6;
+        q += (size_t(d[q]) + 2) & ~size_t(1);  // the name: a Pascal string, padded to an even length
+        if (q + 4 > end) return;
+        const size_t len = ReadBE32(d + q);
+        q += 4;
+        if (len > end - q) return;
+        if (id == 1039 && meta.icc.empty()) {
+            meta.icc.Resize(len);
+            std::memcpy(meta.icc.data(), d + q, len);
+        } else if (id == 1058 && meta.exif.empty()) {
+            TakeExif(d + q, len, meta.exif);
+        }
+        p = q + len + (len & 1);
+    }
+}
+
+// QOI: its header's colorspace byte 1 says every channel is linear (0: sRGB). Informative by the specification, so
+// what the samples mean: linear light in sRGB's primaries, which a profile of gamma 1 says to colour management.
+void QoiSourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
+{
+    if (n < 14 || std::memcmp(d, "qoif", 4) || d[13] != 1) return;
+    static const double kD65[2] = {0.3127, 0.3290};
+    static const double k709[6] = {0.64, 0.33, 0.30, 0.60, 0.15, 0.06};
+    meta.icc = MakeGammaIcc(kD65, k709, 1.0, "Linear sRGB (QOI colorspace 1)");
+}
+
 bool IsTiffHeader(const uint8_t* p, size_t n)
 {
     return n >= 8 && ((p[0] == 'I' && p[1] == 'I' && p[2] == 42 && p[3] == 0) || (p[0] == 'M' && p[1] == 'M' && p[2] == 0 && p[3] == 42));
@@ -99,6 +168,8 @@ void ReadSourceMeta(const uint8_t* data, size_t size, const std::wstring& name, 
     case FileFormat::JXL: JxlSourceMeta(data, size, meta); break;
     case FileFormat::J2KBox: Jp2SourceMeta(data, size, meta); break;
     case FileFormat::RAW: RawSourceMeta(data, size, meta); break;
+    case FileFormat::PSD: PsdSourceMeta(data, size, meta); break;
+    case FileFormat::QOI: QoiSourceMeta(data, size, meta); break;
     default: break;  // .gz / .zst (never inflated for this) and formats without these
     }
 }
@@ -120,7 +191,7 @@ bool IccFits(const Buffer& icc, const Image& img)
     if (n < 132 || ReadBE32(p) < 132 || ReadBE32(p) > n || std::memcmp(p + 36, "acsp", 4)) return false;
     if (!std::memcmp(p + 12, "link", 4) || !std::memcmp(p + 12, "abst", 4) || !std::memcmp(p + 12, "nmcl", 4)) return false;
     const bool gray = img.srcChannels <= 2;
-    return !std::memcmp(p + 16, gray ? "GRAY" : "RGB ", 4);
+    return !std::memcmp(p + 16, img.IsCmyk() ? "CMYK" : gray ? "GRAY" : "RGB ", 4);
 }
 
 } // namespace deneb

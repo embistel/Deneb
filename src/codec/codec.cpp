@@ -1,4 +1,5 @@
 #include "codec/codec.h"
+#include "codec/gainmap.h"
 #include "codec/extensions.h"
 #include "codec/igpu.h"
 
@@ -300,6 +301,8 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         err = e.empty() ? std::string("unsupported or corrupt image (") + FormatName(f) + ")" : e;
         return nullptr;
     }
+    // A gain map (UltraHDR / Adobe JPEG, AVIF): noted, and on an HDR display the HDR rendition made of it.
+    if (f == FileFormat::JPEG || f == FileFormat::AVIF) ApplyGainMap(data, size, f, *img, opt);
     DropOpaqueAlpha(*img);
     if (f != FileFormat::GZIP && f != FileFormat::ZSTD) AttachGeoRef(data, size, f == FileFormat::TIFF, opt.page, opt.sourcePath, *img);
     img->decodeMs = NowMs() - t0;
@@ -311,6 +314,14 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     return img;
 }
 }  // namespace
+
+bool HdrHeader(const uint8_t* head, size_t size, size_t& need)
+{
+    need = 0;
+    if (size >= 8 && head[0] == 0x89 && head[1] == 'P') return PngHdrHeader(head, size, need);
+    if (size >= 4 && head[0] == 'I' && head[1] == 'I' && head[2] == 0xBC) return JxrScRgbHeader(head, size, need);
+    return false;
+}
 
 bool IsJpeg2000Data(const uint8_t* data, size_t size)
 {

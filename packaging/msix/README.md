@@ -17,18 +17,20 @@ The file types come from the source, so they cannot drift from the viewer:
 
 ## Package identity
 
-The manifest's identity must match what Partner Center assigns when the app name is reserved (*Product identity* page). Until then the build uses placeholders:
+The manifest's identity must match Partner Center's *Product identity* page for the reserved name, or the upload is refused. The name **Deneb** is reserved (Store ID `9NQHWDGNBTGL`, <https://apps.microsoft.com/detail/9NQHWDGNBTGL>), and `CMakeLists.txt` carries its values as the defaults:
 
-| CMake cache variable | Placeholder | Partner Center field |
+| CMake cache variable | Value | Partner Center field |
 |---|---|---|
-| `DENEB_MSIX_NAME` | `Deneb.Dev` | Package/Identity/Name |
-| `DENEB_MSIX_PUBLISHER` | `CN=DenebDev` | Package/Identity/Publisher |
-| `DENEB_MSIX_PUBLISHER_NAME` | `embistel` | Package/Properties/PublisherDisplayName |
+| `DENEB_MSIX_NAME` | `Luciora.Deneb` | Package/Identity/Name |
+| `DENEB_MSIX_PUBLISHER` | `CN=218A62DC-082E-4329-97EE-29DC9F313E00` | Package/Identity/Publisher |
+| `DENEB_MSIX_PUBLISHER_NAME` | `Luciora` | Package/Properties/PublisherDisplayName |
 
-Set the real values once, from a Developer PowerShell for VS 2022 in the repo root:
+The package family name follows from these: `Luciora.Deneb_5qaxatkbgnvby`. Its last part is computed from the Publisher value: the first 8 bytes of SHA-256 over the UTF-16LE string, in Crockford base32. That makes it a check on a Publisher value copied by hand.
+
+A build folder configured before these defaults keeps its old cache values. Set them there once, from a Developer PowerShell for VS 2022 in the repo root:
 
 ```powershell
-cmake -B build\release -DDENEB_MSIX_NAME=<Name> "-DDENEB_MSIX_PUBLISHER=CN=<...>" -DDENEB_MSIX_PUBLISHER_NAME=<Display name>
+cmake -B build\release -DDENEB_MSIX_NAME=Luciora.Deneb "-DDENEB_MSIX_PUBLISHER=CN=218A62DC-082E-4329-97EE-29DC9F313E00" -DDENEB_MSIX_PUBLISHER_NAME=Luciora
 ```
 
 Then run `build.cmd msix`. The package version is the project version plus `.0`, because the Store requires the fourth part to be 0.
@@ -59,7 +61,7 @@ Each option changes a system setting, so choose one on purpose:
 Remove the test package afterwards:
 
 ```powershell
-Get-AppxPackage Deneb.Dev | Remove-AppxPackage
+Get-AppxPackage Luciora.Deneb | Remove-AppxPackage
 ```
 
 **Things to check:**
@@ -106,7 +108,8 @@ Get-AppxPackage Deneb.Dev | Remove-AppxPackage
 2. **Upload:** upload the `.msix` in Partner Center.
 3. **Restricted capabilities:** each needs a reason in Partner Center.
    - **`runFullTrust`**, for example: *"Deneb is a Win32 desktop image viewer (Direct3D 11). It runs as a full-trust desktop app and provides an Explorer thumbnail handler for image formats Windows cannot preview."*
-   - **`unvirtualizedResources`**, for example: *"Deneb's whole purpose is opening images instantly. Package write virtualization adds about 190 ms to every launch from a double-click; disabling it brings a packaged launch close to the unpackaged one (measured 450 → 235 ms). Deneb writes no settings; the only file it writes outside user-chosen save locations is an optional debug log in %TEMP%."*
+   - **`unvirtualizedResources`**, for example: *"Deneb's main purpose is to show an image the moment it is opened. In our measurement, package write virtualization added about 190 ms to every launch from a double-click (450 ms vs 255 ms until the window appears, 2 MP JPEG); with it disabled, a packaged launch comes close to the unpackaged one. Deneb's own writes are small and in the user's profile: its settings, Deneb.ini and deneb_keys.ini in %APPDATA%\Deneb (the same place the installer and portable versions use, so settings carry over between them), and a debug log in %TEMP% only when started with --log. The packaged app writes no registry values: its file types and thumbnail handler are declared in the manifest. Images are saved only where the user chooses."*
+   - What this costs: with the capability, removing the package leaves `%APPDATA%\Deneb` (the two small settings files) in place, as the uninstaller of the unpackaged version does too.
 4. **Store listing:**
    - Screenshots: `docs/images` has them.
    - Description.

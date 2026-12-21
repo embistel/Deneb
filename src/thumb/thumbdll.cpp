@@ -1,13 +1,15 @@
 // DenebThumb.dll - Explorer thumbnail provider (IThumbnailProvider) for formats Windows cannot preview:
 // JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR, FITS and image files inside .gz.
-// And JPEG, which Windows previews: each file goes to Windows' handler first (ThumbnailDelegate), and Deneb makes the
-// thumbnail only when it fails (65501..65535 px a side, 12-bit, lossless).
+// And JPEG, PNG and JPEG XR, which Windows previews: each file goes to Windows' handler first (ThumbnailDelegate), and
+// Deneb makes the thumbnail only when it fails (a JPEG of 65501..65535 px a side, 12-bit, lossless) or when the file
+// is HDR (a PQ / HLG PNG, a float JPEG XR: HdrHeader), which Windows shows as its raw signal.
 // Explorer runs it in its isolated thumbnail host (dllhost.exe), fed through IInitializeWithStream.
 // Also Explorer's badge, two icon overlays (IShellIconOverlayIdentifier, badge.h): the info sign on a file with
 // EXIF, with a "+" when its XMP has point tags. Those run inside Explorer itself, on any image file it shows; it
 // finds them in HKLM only ("Deneb.exe --explorer-badge on", thumbreg.h).
 // Registered per user by "Deneb.exe --register-thumbnails" (or regsvr32 DenebThumb.dll).
 #include "thumbnail.h"
+#include "codec/codec.h"
 #include "thumb/badge.h"
 #include "thumb/thumbreg.h"
 #include "util.h"
@@ -114,10 +116,47 @@ public:
         } else if (FAILED(stream_->Stat(&st, STATFLAG_NONAME))) {
             return E_FAIL;
         }
-        // A JPEG: Windows' thumbnail, as without Deneb, unless Windows cannot make one.
-        if (const std::wstring delegate = ThumbnailDelegate(ExtensionOf(name)); !delegate.empty())
-            if (SUCCEEDED(DelegateThumbnail(delegate, stream_, cx, phbmp, alpha))) return S_OK;
+        // JPEG, PNG, JPEG XR: Windows' thumbnail, as without Deneb, unless Windows cannot make one, or (PNG, JPEG XR)
+        // the file is HDR, which Windows shows as its raw signal: then Deneb's, tone-mapped, and Windows' if that fails.
         const uint64_t size = st.cbSize.QuadPart;
+        const std::wstring ext = ExtensionOf(name), delegate = ThumbnailDelegate(ext);
+        const bool hdr = !delegate.empty() && (ext == L"png" || ext == L"jxr" || ext == L"wdp" || ext == L"hdp") && HdrStream(size);
+        if (!delegate.empty() && !hdr && SUCCEEDED(DelegateThumbnail(delegate, stream_, cx, phbmp, alpha))) return S_OK;
+        const HRESULT hr = OwnThumbnail(name, size, cx, phbmp, alpha);
+        if (FAILED(hr) && hdr && SUCCEEDED(DelegateThumbnail(delegate, stream_, cx, phbmp, alpha))) return S_OK;
+        return hr;
+    }
+
+private:
+    // Whether the file's header says HDR (HdrHeader): its first 64 KB, more when a chunk before a PNG's image data
+    // goes past them (up to 4 MB).
+    bool HdrStream(uint64_t size) noexcept
+    try {
+        std::vector<uint8_t> head;
+        size_t want = size_t(std::min<uint64_t>(size, 64u << 10));
+        for (int pass = 0; pass < 2 && want > head.size(); ++pass) {
+            const size_t have = head.size();
+            head.resize(want);
+            LARGE_INTEGER at{};
+            at.QuadPart = LONGLONG(have);
+            ULONG got = 0;
+            if (FAILED(stream_->Seek(at, STREAM_SEEK_SET, nullptr)) ||
+                FAILED(stream_->Read(head.data() + have, ULONG(want - have), &got)))
+                return false;
+            head.resize(have + got);
+            size_t need = 0;
+            if (HdrHeader(head.data(), head.size(), need)) return true;
+            if (need <= head.size() || need > (4u << 20) || need > size) return false;
+            want = need;
+        }
+        return false;
+    } catch (...) {
+        return false;
+    }
+
+    // Deneb's own thumbnail: the whole file read, decoded for the size and drawn (MakeThumbnailBGRA).
+    HRESULT OwnThumbnail(const std::wstring& name, uint64_t size, UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* alpha)
+    {
         if (size == 0 || size > (uint64_t(2) << 30)) return E_FAIL;
         try {
             Buffer data(static_cast<size_t>(size));  // not zero-filled first: the read writes every byte

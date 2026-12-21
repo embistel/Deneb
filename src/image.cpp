@@ -37,6 +37,7 @@ void Image::Shape(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, uint32_t 
     bitDepth = bits;
     isGray = srcCh <= 2;
     raw.reset();
+    cmyk.reset();
     statsValid = false;
 }
 
@@ -54,6 +55,7 @@ void Image::AllocateRawBayer(uint32_t w, uint32_t h, std::shared_ptr<RawBayer> b
     color.transfer = ColorInfo::kSrgb;
     color.fullRange = true;
     raw = std::move(bayer);
+    cmyk.reset();
     pixels.Resize(CheckedBytes(w, h, PixelBytes()));
     statsValid = false;
 }
@@ -178,7 +180,8 @@ void ComputeStats(Image& img)
 
 void RefineBitDepth(Image& img)
 {
-    if (img.IsRawBayer() || img.type != PixelType::U16 || img.bitDepth < 16) return;
+    // (CMYK: an ink's full range is full ink, whatever the picture uses of it)
+    if (img.IsRawBayer() || img.IsCmyk() || img.type != PixelType::U16 || img.bitDepth < 16) return;
     // A colour tag (sRGB, Display P3, PQ, ...) reads samples on the full 16-bit scale.
     if (img.color.Tagged() || img.color.Managed() || img.color.IsLinear()) return;
     ComputeStats(img);
@@ -188,6 +191,18 @@ void RefineBitDepth(Image& img)
     uint32_t bits = 16;
     while (bits > 10 && mx < float(1u << (bits - 1))) --bits;
     img.bitDepth = bits;
+}
+
+bool AnyColorAtLeast(Image& img, double v)
+{
+    if (img.pixels.empty() || img.type == PixelType::U8) return false;
+    // The image's stats, which an open makes right after the decode anyway (DecodeFile then finds them made): the
+    // question costs no pass of its own. (CollapseGrayRGB and DropOpaqueAlpha drop them when they change the layout.)
+    ComputeStats(img);
+    const uint32_t cc = std::min(img.srcChannels <= 2 ? 1u : 3u, img.channels);
+    for (uint32_t c = 0; c < cc; ++c)
+        if (double(img.maxV[c]) >= v) return true;
+    return false;
 }
 
 double AdjustMax(const Image& img)
@@ -220,7 +235,7 @@ double AdjustMax(const Image& img)
 
 bool CollapseGrayRGB(Image& img)
 {
-    if (img.IsRawBayer() || img.channels != 4 || img.srcChannels < 3) return false;
+    if (img.IsRawBayer() || img.IsCmyk() || img.channels != 4 || img.srcChannels < 3) return false;
     const size_t bps = BytesPerSample(img.type);
     const size_t n = size_t(img.width) * img.height;
     const uint8_t* p = img.pixels.data();
@@ -411,6 +426,7 @@ ImagePtr OrientedImage(const Image& src, int o)
         out->isGray = src.isGray;
         out->pixels.Resize(out->TotalBytes());
     }
+    out->cmyk = src.cmyk;
     out->color = src.color;
     out->format = src.format;
     out->details = src.details;
@@ -502,6 +518,7 @@ ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_
         out->isGray = src.isGray;
         out->pixels.Resize(out->TotalBytes());
     }
+    out->cmyk = src.cmyk;
     out->color = src.color;
     out->alphaOnBackground = src.alphaOnBackground;
     out->format = src.format;
@@ -624,7 +641,7 @@ bool ResizeT(const Image& src, Image& out, Progress* progress)
     Taps tx, ty;
     tx.Make(src.width, out.width);
     ty.Make(src.height, out.height);
-    const uint32_t pc = src.srcChannels == 3 ? 3 : src.channels;  // RGB: not its padding channel
+    const uint32_t pc = src.srcChannels == 3 && !src.IsCmyk() ? 3 : src.channels;  // RGB: not its padding channel (CMYK: K)
     const int ac = src.srcChannels == 2 || src.srcChannels == 4 ? int(src.srcChannels) - 1 : -1;
     const float alphaScale = float(1.0 / src.NominalMax());
     const size_t rowFloats = size_t(out.width) * pc;
@@ -674,6 +691,7 @@ ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progres
     out->Allocate(w, h, src.srcChannels, src.type, src.bitDepth);
     out->channels = src.channels;
     out->isGray = src.isGray;
+    out->cmyk = src.cmyk;
     out->color = src.color;
     out->alphaOnBackground = src.alphaOnBackground;
     out->pixels.Resize(out->TotalBytes());

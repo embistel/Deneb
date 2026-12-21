@@ -19,7 +19,8 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
 
 // Area-averaged downscale to fit thumbSize, mapped to 8-bit (full bit depth; float min..max); astronomy data (FITS)
 // in the auto stretch, as the viewer opens it (stretch.h: its statistics measured here, its min / max filled when
-// they are not). An image whose min / max are known (statsValid) is only read: one shared with other threads (the
+// they are not); an HDR or BT.2020 picture (PQ, HLG, scRGB) tone-mapped into sRGB, as the viewer draws it on an SDR
+// monitor. An image whose min / max are known (statsValid) is only read: one shared with other threads (the
 // loader's) must have them. Output: premultiplied BGRA, top-down.
 void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bgra, uint32_t& w, uint32_t& h,
     bool& hasAlpha);

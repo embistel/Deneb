@@ -7,6 +7,7 @@
 // The strips are front-loaded to balance that skipped work. Output is identical to a one-pass decode.
 // Progressive JPEGs get a quick preview from their first (DC) scans while the full decode runs.
 #include "codec/codec.h"
+#include "cmyk.h"
 #include "codec/igpu.h"
 #include "codec/jpegtune.h"
 #include "codec/nvj2k.h"
@@ -542,13 +543,13 @@ bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, I
             const int r = tj3Decompress8(tj, data, size, out.pixels.data(), int(out.RowBytes()), pf);
             if (r == 0 || tj3GetErrorCode(tj) == TJERR_WARNING) {
                 ok = true;
-                if (cmyk) {  // Adobe CMYK JPEGs are stored inverted
-                    uint8_t* p = out.pixels.data();
-                    for (size_t i = 0, n = size_t(sw) * sh; i < n; ++i) {
-                        uint8_t* q = p + i * 4;
-                        const unsigned k = q[3];
-                        q[0] = uint8_t(q[0] * k / 255); q[1] = uint8_t(q[1] * k / 255); q[2] = uint8_t(q[2] * k / 255); q[3] = 255;
-                    }
+                if (cmyk) {  // a thumbnail is RGB: the inks (stored inverted, as Adobe writes them) through the file's profile
+                    InvertCmykSamples(out);
+                    SourceMeta meta;
+                    ReadSourceMeta(data, size, L"cmyk.jpg", meta);
+                    out.cmyk = CmykTable::For(meta.icc.data(), meta.icc.size());
+                    if (const auto rgb = CmykToRgbImage(out)) out.pixels = std::move(rgb->pixels);
+                    out.cmyk.reset();
                 }
                 out.format = "JPEG";
                 out.decoder = "libjpeg-turbo";
@@ -596,19 +597,15 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
         else r = tj3Decompress16(tj, data, size, reinterpret_cast<unsigned short*>(out.pixels.data()), pitch, pf);
         if (r == 0 || (!strips && tj3GetErrorCode(tj) == TJERR_WARNING)) {
             ok = true;
-            if (cmyk && type == PixelType::U8) {  // Adobe CMYK JPEGs are stored inverted
-                uint8_t* p = out.pixels.data();
-                ParallelRange(size_t(w) * h, 1 << 16, [&](size_t b, size_t e) {
-                    for (size_t i = b; i < e; ++i) {
-                        uint8_t* q = p + i * 4;
-                        const unsigned k = q[3];
-                        q[0] = uint8_t(q[0] * k / 255); q[1] = uint8_t(q[1] * k / 255); q[2] = uint8_t(q[2] * k / 255); q[3] = 255;
-                    }
-                });
+            if (cmyk) {  // kept as inks (cmyk.h): stored inverted, as Adobe writes them; drawn through the file's profile
+                InvertCmykSamples(out);
+                SourceMeta meta;
+                ReadSourceMeta(data, size, L"cmyk.jpg", meta);
+                out.cmyk = CmykTable::For(meta.icc.data(), meta.icc.size());
             }
             out.format = lossless ? "JPEG (lossless)" : prec > 8 ? "JPEG (12-bit)" : "JPEG";
             out.decoder = "libjpeg-turbo";
-            if (cmyk) out.details = "CMYK";
+            if (cmyk) out.details = cs == TJCS_YCCK ? "CMYK (YCCK)" : "CMYK";
             out.orientation = ExifOrientation(data, size);
             ApplyOrientation(out, out.orientation);
         } else if (!strips) {

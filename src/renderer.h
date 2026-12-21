@@ -162,6 +162,9 @@ public:
     void QueryDisplay();
     void ForceHdrDisplay(float peakNits, float sdrWhiteNits);  // testing on SDR monitors (--hdr-display)
     bool DisplayIsHdr() const { return display_.hdr; }
+    // The display's headroom for a gain map (codec/gainmap.h): log2 of its peak over its SDR white; 0 for an SDR one.
+    float DisplayHeadroom() const { return display_.hdr && display_.peakNits > display_.sdrWhiteNits ? std::log2(display_.peakNits / display_.sdrWhiteNits) : 0.0f; }
+    float DisplaySdrWhiteNits() const { return display_.sdrWhiteNits; }
     bool SetHdrOutput(bool on);
     // Colour management (colorprofile.h): the table the image shader converts the image's colours to the monitor's
     // with, after the display window, on the SDR swap chain (null: drawn as stored). Main thread only.
@@ -342,6 +345,10 @@ private:
     ComPtr<ID3D11ShaderResourceView> glyphSrv_;
     std::shared_ptr<const ColorConversion> colorConv_;  // SetColorConversion
     ComPtr<ID3D11ShaderResourceView> colorSrv_[3];      // its table (t11, 3D), curves in (t12) and out (t13)
+    // A CMYK image's inks -> sRGB (t15, image.hlsl CmykColor): the table last drawn with, made when it changes.
+    ID3D11ShaderResourceView* CmykSrv(const std::shared_ptr<const CmykTable>& table);
+    std::shared_ptr<const CmykTable> cmykTable_;
+    ComPtr<ID3D11ShaderResourceView> cmykSrv_;
     float glyphBox_[4] = {0, 0, 1, 1};
     float glyphAspect_ = 0.6f;
     float glyphBoxPx_ = 64.0f;
