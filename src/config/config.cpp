@@ -421,14 +421,16 @@ const Item kItems[kIdCount] = {
      L"Config › Resize window to image on Next / Previous", L"resize-window-on-next", kIdCount},
 
     {k3dOn, kInput, Kind::Toggle, 0xE962, L"3D mouse", L"Use a 3D mouse",
-     L"Pan and zoom with a 3D mouse (3Dconnexion SpaceMouse and its kin).",
+     L"Pan, zoom and work the B, H and J panels with a 3D mouse (3Dconnexion SpaceMouse and its kin).",
      L"Deneb reads the device itself, with or without 3Dconnexion's driver, and only while its window is in "
-     L"front. As it comes it pans and zooms, nothing else: pushed or tilted sideways or forward and back the view "
+     L"front. As it comes, over the view it pans and zooms: pushed or tilted sideways or forward and back the view "
      L"pans (the push and the tilt added up, as one always brings a little of the other), pushed down it zooms in, "
-     L"pulled up out. The other actions below are off until given an axis. While B, H or J is open the cap moves that "
-     L"panel alone, the view neither pans nor zooms: with B or J the pushes and the tilts move its handle; with the "
-     L"tone levels (H), pushed sideways the exposure (right: brighter), "
-     L"pushed away a deeper black point, tilted sideways the shadows against the highlights. One undo step for each "
+     L"pulled up out; browsing, frames and the colour map are off until given an axis. While B, H or J is open the cap "
+     L"moves that panel alone, the view neither pans nor zooms: with B or J the pushes and the tilts move its handle, "
+     L"and in J pushing down raises the saturation (pulling up lowers it) and a twist clockwise turns the hue round "
+     L"the ring; with the tone levels (H), pushed sideways the exposure (right: brighter), pushed away a deeper black "
+     L"point, tilted sideways the shadows against the highlights, pulled up the midtones brighter (pushed down "
+     L"darker), twisted clockwise more midtone contrast. Every axis acts at once. One undo step for each "
      L"move of the cap. Its left button puts the open panel's values back, its right one slows it to a quarter "
      L"(again: full speed).",
      L"Config › 3D mouse", L"3d-mouse", kIdCount},

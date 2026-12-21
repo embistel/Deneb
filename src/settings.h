@@ -50,9 +50,11 @@ struct InputDevice {
     uint32_t deadZone = 6;   // percent of full deflection that is still rest (a stick's or a cap's drift), 0..50
     bool operator==(const InputDevice&) const = default;
 };
-// The 3D mouse pans and zooms, nothing else: pushed or tilted right, away (toward the top), pan that way (the push and
-// its tilt added up, as each brings a little of the other); pushed down, zoom in. The other actions are left off
-// (Config gives them an axis). A joystick or gamepad (off until turned on): the left stick pans, the triggers zoom
+// The 3D mouse pans and zooms: pushed or tilted right, away (toward the top), pan that way (the push and its tilt added
+// up, as each brings a little of the other); pushed down, zoom in. With J open (the view stays) the same pushes and
+// tilts move its handle, pushed down raises the saturation and twisted clockwise turns the hue (in H the midtones and
+// their contrast). Browse, frames and the colour map are left off (Config gives them an axis), so nothing steps or
+// changes under a cap moved over the view. A joystick or gamepad (off until turned on): the left stick pans, the triggers zoom
 // (the right one in), the right stick turns the hue and, pushed up, raises the saturation; with no colour panel open,
 // across it browses, up the next frame.
 constexpr InputDevice DefaultInput(InputKind k)
@@ -64,6 +66,8 @@ constexpr InputDevice DefaultInput(InputKind k)
         d.act[kActZoom] = {InputAxis::Z, false};
         d.act[kActHandleX] = {InputAxis::Ry, true};  // Ry is positive tilted left: reversed, the tilt right pans right
         d.act[kActHandleY] = {InputAxis::Rx, false};
+        d.act[kActHue] = {InputAxis::Rz, true};          // Rz is positive counter-clockwise: reversed, clockwise turns it on
+        d.act[kActSaturation] = {InputAxis::Z, false};   // pushed down, more saturated (Zoom rests while J is open)
     } else {
         d.on = false;
         d.deadZone = 15;

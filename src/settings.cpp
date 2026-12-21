@@ -755,7 +755,8 @@ void Settings::Load()
         WritePrivateProfileStringW(kSection, L"auto-levels", nullptr, Path().c_str());
     }
     // A file from before the handle axes (when hue and saturation had a panel of their own, U) has the 3D mouse's
-    // saturation on its tilt forward, which now pans: one that still holds that first default takes today's (none) once.
+    // saturation on its tilt forward, which now pans: one that still holds that first default takes today's (the push
+    // down) once.
     const auto seenKey = [&](const wchar_t* name) {
         for (size_t k = 0; k < std::size(kKeys); ++k)
             if (Is(name, kKeys[k])) return seen[k];
