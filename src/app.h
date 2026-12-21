@@ -147,6 +147,9 @@ private:
     void ShowEntry(const EntryPtr& e, bool preview = false);
     bool Preview() const { return image_ && image_->IsPreview(); }
     void Navigate(int target, bool request = true);  // request false: what is cached shows, nothing is decoded yet
+    // Next (dir 1) or Previous (-1): the index, round the folder's end with Config > Loop through the folder (not for a
+    // held key's repeat, so a key held stops at the end).
+    int StepTarget(int dir, bool repeat);
     void RequestAround();
     void UpdateTitle();
 
@@ -222,7 +225,14 @@ private:
     void SetOrientation(int o);
     int OrientationOf(const std::wstring& source) const;  // as remembered for the file (any page of it): 1 if none
     POINT ZoomAnchor() const;
-    void WheelZoom(int delta, bool fineRate, POINT p);  // fineRate: x1.1 a notch (Fine zoom in / out) whatever the step
+    // fineRate: x1.1 a notch (Fine zoom in / out) whatever the step; glide: whole notches glide there (GlideZoom).
+    void WheelZoom(int delta, bool fineRate, POINT p, bool glide = false);
+    double LadderZoom(double z, int dir) const;  // the zoom level next to z, in (dir > 0) or out; z at the ladder's end
+    // A wheel notch's zoom shown on its way: from the zoom as it is to z over kZoomGlideMs, the image's point at p kept
+    // there, a step each frame (Render); another notch meanwhile goes on from where this one is headed.
+    void GlideZoom(double z, POINT p);
+    void ZoomGlideStep();
+    void EndZoomGlide();  // at once where it was headed
 
     // tools
     ImagePtr SelectionImage() const;
@@ -1145,6 +1155,15 @@ private:
     POINT fineCursor_{-1, -1};
     double fineIx_ = 0, fineIy_ = 0;      // image point a fine zoom keeps under the cursor
     double fineDetent_ = 0;               // wheel units spent at 100%
+    struct ZoomGlide {
+        bool on = false;
+        const Image* image = nullptr;     // the image it began on (another one ends it)
+        double from = 1, to = 1, startMs = 0;
+        int frames = 0;                   // steps drawn (--log)
+        POINT at{};                       // the pointer: the image's point (ix, iy) stays under it
+        double ix = 0, iy = 0;
+        double setX = 0, setY = 0, setZoom = 0;  // the view as the last step left it (else something else moved it)
+    } zoomGlide_;
     bool fineCtrl_ = false;               // the gesture zooms at the fine rate (x1.1 per 120)
     double navStartMs_ = 0;
 

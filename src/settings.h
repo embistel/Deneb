@@ -127,6 +127,8 @@ struct Settings {
     bool windowPosSet = false;            // windowX, windowY: that window's top-left corner (screen px), written as it closes
     int windowX = 0, windowY = 0;
     bool resizeOnNext = false;            // Next / Previous size the window to the image (Config > Resize window to image on Next / Previous)
+    bool openFullScreen = false;          // a new window opens full screen, as F11 makes it (Config > Open in full screen)
+    bool loopFolder = false;              // Next / Previous go round at the folder's ends, last to first (Config > Loop through the folder)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (not in the menu)
     uint32_t ramBudgetMB = 0;             // memory decoded images may keep (Config > Memory budget): the images read ahead,
                                           // an animation's frames, a multi-page file's pages; 0 auto (RamBudgetBytes)

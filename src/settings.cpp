@@ -20,7 +20,7 @@ const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // 
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
-                                L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
+                                L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
                                 L"3d-mouse-handle-y", L"3d-mouse-hue", L"3d-mouse-saturation", L"3d-mouse-browse",
@@ -725,6 +725,8 @@ void Settings::Load()
         else if (Is(key, L"remember-position")) ParseBool(value, rememberPosition);
         else if (Is(key, L"window-position")) ParsePoint(value, windowPosSet, windowX, windowY);
         else if (Is(key, L"resize-window-on-next")) ParseBool(value, resizeOnNext);
+        else if (Is(key, L"open-full-screen")) ParseBool(value, openFullScreen);
+        else if (Is(key, L"loop-folder")) ParseBool(value, loopFolder);
         else if (Is(key, L"vram-budget")) ParseMegabytes(value, vramBudgetMB);
         else if (Is(key, L"ram-budget")) ParseRamBudget(value, ramBudgetMB);
         else if (Is(key, L"max-threads")) threadsUpgrade = ParseThreads(value, maxThreads);
@@ -822,6 +824,8 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
         windowY = from.windowY;
     }
     else if (Is(key, L"resize-window-on-next")) resizeOnNext = from.resizeOnNext;
+    else if (Is(key, L"open-full-screen")) openFullScreen = from.openFullScreen;
+    else if (Is(key, L"loop-folder")) loopFolder = from.loopFolder;
     else if (Is(key, L"vram-budget")) vramBudgetMB = from.vramBudgetMB;
     else if (Is(key, L"ram-budget")) ramBudgetMB = from.ramBudgetMB;
     else if (Is(key, L"max-threads")) maxThreads = from.maxThreads;
@@ -871,6 +875,8 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
         else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
+        else if (Is(k, L"open-full-screen")) v = openFullScreen ? L"on" : L"off";
+        else if (Is(k, L"loop-folder")) v = loopFolder ? L"on" : L"off";
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
         else if (Is(k, L"browse-sort")) v = kSortNames[std::min(browseSort, 2u)];
         else if (Is(k, L"levels-hint")) v = levelsHint ? L"on" : L"off";

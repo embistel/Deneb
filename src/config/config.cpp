@@ -383,7 +383,7 @@ enum Id : int {
     kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
     kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
     kBarEdge, kFileEdge, kFrameEdge, kSliderHover,                                                  // (Layout)
-    kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
+    kRButton, kWheel, kRememberPos, kResizeOnNext, kFullScreen, kLoopFolder,     // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
     k3dDead,                                                                                             // & joystick
     kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoyMap, kJoySpeed,
@@ -570,6 +570,17 @@ const Item kItems[kIdCount] = {
      L"Each image Next, Previous, First or Last goes to sizes the window as opening a file does: 100 %, or smaller to fit "
      L"the screen. Not while the window is maximized or full screen. Shift+F does it once, for the image on screen.",
      L"Config › Resize window to image on Next / Previous", L"resize-window-on-next", kIdCount},
+    {kFullScreen, kMouse, Kind::Toggle, 0xE740, L"Window", L"Open in full screen",
+     L"Open each new window full screen, as F11 makes it.",
+     L"A new Deneb window covers the monitor it opens on, with no frame or title bar. F11 or Enter brings the window "
+     L"back, the size the image gave it; Esc leaves full screen too.",
+     nullptr, L"open-full-screen", kIdCount},
+    {kLoopFolder, kMouse, Kind::Toggle, 0xE8EE, L"Folder", L"Loop through the folder",
+     L"Next after the last image goes to the first; Previous before the first, to the last.",
+     L"Next and Previous (the arrow keys, the wheel when it steps images, the mouse's back and forward buttons) go "
+     L"round at the folder's ends, and say so. A key held down still stops at the end. Off: they stop at the first "
+     L"and the last image. Home and End go straight to them either way.",
+     nullptr, L"loop-folder", kIdCount},
 
     {k3dOn, kInput, Kind::Toggle, 0xE962, L"3D mouse", L"Use a 3D mouse",
      L"Pan, zoom and work the B, H and J panels with a 3D mouse (3Dconnexion SpaceMouse and its kin).",
@@ -921,6 +932,8 @@ int Get(Id id, const State& st)
     case kWheel: return int(std::lround(s.wheelStep * 1000));
     case kRememberPos: return s.rememberPosition;
     case kResizeOnNext: return s.resizeOnNext;
+    case kFullScreen: return s.openFullScreen;
+    case kLoopFolder: return s.loopFolder;
     case k3dOn: case kJoyOn: return s.input[InputOf(id)].on;
     case k3dPanX: case k3dPanY: case k3dZoom: case k3dHandleX: case k3dHandleY: case k3dHue: case k3dSat: case k3dBrowse:
     case k3dFrames: case k3dMap: case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHandleX: case kJoyHandleY:
@@ -975,6 +988,8 @@ void Set(Id id, State& st, int v)
     case kWheel: s.wheelStep = v == gCustomWheelKey ? gCustomWheel : v / 1000.0; break;
     case kRememberPos: s.rememberPosition = v != 0; break;
     case kResizeOnNext: s.resizeOnNext = v != 0; break;
+    case kFullScreen: s.openFullScreen = v != 0; break;
+    case kLoopFolder: s.loopFolder = v != 0; break;
     case k3dOn: case kJoyOn: s.input[InputOf(id)].on = v != 0; break;
     case k3dPanX: case k3dPanY: case k3dZoom: case k3dHandleX: case k3dHandleY: case k3dHue: case k3dSat: case k3dBrowse:
     case k3dFrames: case k3dMap: case kJoyPanX: case kJoyPanY: case kJoyZoom: case kJoyHandleX: case kJoyHandleY:
@@ -4044,11 +4059,45 @@ LRESULT EditColours(WPARAM wp, LPARAM lp)
 // ------------------------------------------------------------------------------------------------ the windows
 const wchar_t kMainClass[] = L"DenebConfig", kViewClass[] = L"DenebConfigView", kPopClass[] = L"DenebConfigList";
 
+// Ctrl+Backspace / Ctrl+Delete in a box: the word before / after the caret off, as in a browser (Windows' own edit
+// box types a DEL character, a box, for Ctrl+Backspace): the spaces next to the caret with it, a word being a run of
+// letters and digits or of other marks (a path's "\" and "." each stop it). A selection: just that.
+void DeleteWord(HWND h, bool back)
+{
+    DWORD a = 0, b = 0;
+    SendMessageW(h, EM_GETSEL, WPARAM(&a), LPARAM(&b));
+    if (a == b) {
+        const int len = GetWindowTextLengthW(h);
+        std::wstring t(size_t(len) + 1, L'\0');
+        t.resize(size_t(GetWindowTextW(h, t.data(), len + 1)));
+        const auto word = [](wchar_t c) { return std::iswalnum(c) || c == L'_'; };
+        size_t i = std::min<size_t>(a, t.size());
+        if (back) {
+            while (i > 0 && std::iswspace(t[i - 1])) --i;
+            if (i > 0)
+                for (const bool w = word(t[i - 1]); i > 0 && !std::iswspace(t[i - 1]) && word(t[i - 1]) == w;) --i;
+            a = DWORD(i);
+        } else {
+            if (i < t.size())
+                for (const bool w = word(t[i]); i < t.size() && !std::iswspace(t[i]) && word(t[i]) == w;) ++i;
+            while (i < t.size() && std::iswspace(t[i])) ++i;
+            b = DWORD(i);
+        }
+        if (a == b) return;
+        SendMessageW(h, EM_SETSEL, a, b);
+    }
+    SendMessageW(h, EM_REPLACESEL, TRUE, LPARAM(L""));  // (undoable; EN_CHANGE as typing gives)
+}
+
 LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
 {
     switch (msg) {
     case WM_KEYDOWN: {
         const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (ctrl && GetKeyState(VK_MENU) >= 0 && (wp == VK_BACK || wp == VK_DELETE)) {
+            DeleteWord(h, wp == VK_BACK);
+            return 0;
+        }
         if (wp == VK_TAB || (ctrl && (wp == 'F' || wp == 'S'))) {
             OnKey(UINT(wp), false);
             return 0;
@@ -4071,7 +4120,8 @@ LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWOR
         break;
     }
     case WM_CHAR:
-        if (wp == L'\t' || wp == L'\r' || wp == L'\n' || wp == 27 || wp == 6 || wp == 19) return 0;  // no beep (Ctrl+F, Ctrl+S too)
+        // No beep (Ctrl+F, Ctrl+S too); no DEL character for Ctrl+Backspace (DeleteWord has done it).
+        if (wp == L'\t' || wp == L'\r' || wp == L'\n' || wp == 27 || wp == 6 || wp == 19 || wp == 0x7F) return 0;
         break;
     case WM_SETFOCUS:
         ui.focus = EditStop(h);

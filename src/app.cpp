@@ -578,6 +578,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
         SetWindowPos(hwnd_, nullptr, 40, 40, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    // Config > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
+    // fitted, so it is fitted to the screen.
+    if (settings_.openFullScreen && shot_.out.empty()) ToggleFullscreen();
     if (first) ShowEntry(first, !first->done);
     UpdateTitle();
     Log("window placed at %.1f ms", MsSinceProcessStart());
@@ -1388,6 +1391,14 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     }
 }
 
+int App::StepTarget(int dir, bool repeat)
+{
+    const int n = int(files_.size()), t = index_ + dir;
+    if (!settings_.loopFolder || repeat || n < 2 || index_ < 0 || (t >= 0 && t < n)) return t;
+    Toast(dir > 0 ? L"Round to the first image" : L"Round to the last image", 900);
+    return (t + n) % n;
+}
+
 void App::Navigate(int target, bool request)
 {
     if (files_.empty()) return;
@@ -1435,12 +1446,14 @@ void App::RequestAround()
         page(int(page_) - pageDir_);
     }
     const int n = int(files_.size());
-    for (int k = 1; k <= 3; ++k) {
-        int i = index_ + navDir_ * k;
-        if (i >= 0 && i < n) want.push_back(files_[size_t(i)]);
-    }
-    int back = index_ - navDir_;
-    if (back >= 0 && back < n) want.push_back(files_[size_t(back)]);
+    // With Config > Loop through the folder the ones round the end too, so going round is as quick as going on.
+    const auto readAhead = [&](int i) {
+        if (settings_.loopFolder && n > 1) i = (i % n + n) % n;
+        if (i < 0 || i >= n || i == index_) return;
+        if (std::find(want.begin(), want.end(), files_[size_t(i)]) == want.end()) want.push_back(files_[size_t(i)]);
+    };
+    for (int k = 1; k <= 3; ++k) readAhead(index_ + navDir_ * k);
+    readAhead(index_ - navDir_);
     const size_t nearEnd = want.size();
     // The file's other pages in the background, as many as fit nine tenths of the memory budget beside the near ones
     // (counted as decoded and on the GPU): nearest first, the way they are going first (round to the first while they
@@ -1864,15 +1877,73 @@ void App::ZoomAt(double z, double cx, double cy)
     Invalidate();
 }
 
-void App::ZoomStep(int dir, double cx, double cy)
+double App::LadderZoom(double z, int dir) const
 {
-    double z = view_.zoom;
     if (dir > 0) {
-        for (double l : kLadder) if (l > z * 1.0001) { z = l; break; }
+        for (double l : kLadder) if (l > z * 1.0001) return l;
     } else {
-        for (int i = int(std::size(kLadder)) - 1; i >= 0; --i) if (kLadder[i] < z * 0.9999) { z = kLadder[i]; break; }
+        for (int i = int(std::size(kLadder)) - 1; i >= 0; --i) if (kLadder[i] < z * 0.9999) return kLadder[i];
     }
-    ZoomAt(z, cx, cy);
+    return z;
+}
+
+void App::ZoomStep(int dir, double cx, double cy) { ZoomAt(LadderZoom(view_.zoom, dir), cx, cy); }
+
+// A wheel notch glides to its zoom in kZoomGlideMs, eased out (most of the way in the first frames, so it answers at
+// once): some five frames at 60 Hz, more on a faster display, where a jump of a whole level was one.
+constexpr double kZoomGlideMs = 75;
+
+void App::GlideZoom(double z, POINT p)
+{
+    if (!image_) return;
+    ZoomGlide& g = zoomGlide_;
+    g.to = std::clamp(z, kMinZoom, kMaxZoom);
+    g.from = view_.zoom;
+    g.image = image_.get();
+    g.at = p;
+    g.ix = (p.x - view_.originX) / view_.zoom;
+    g.iy = (p.y - view_.originY) / view_.zoom;
+    g.startMs = NowMs();
+    g.setX = view_.originX;
+    g.setY = view_.originY;
+    g.setZoom = view_.zoom;
+    g.frames = 0;
+    g.on = g.to != g.from;
+    autoFit_ = false;
+    Invalidate();
+}
+
+void App::ZoomGlideStep()
+{
+    ZoomGlide& g = zoomGlide_;
+    if (!g.on) return;
+    // Something else moved the view meanwhile (a drag, a key, a fit, another image): it has the view now.
+    if (!image_ || image_.get() != g.image || view_.zoom != g.setZoom || view_.originX != g.setX || view_.originY != g.setY) {
+        g.on = false;
+        return;
+    }
+    const double t = std::min(1.0, (NowMs() - g.startMs) / kZoomGlideMs), e = 1 - (1 - t) * (1 - t);
+    const double z = t >= 1 ? g.to : g.from * std::pow(g.to / g.from, e);  // evenly in scale, as the levels go
+    view_.zoom = z;
+    view_.originX = g.at.x - g.ix * z;
+    view_.originY = g.at.y - g.iy * z;
+    ClampView();
+    g.setX = view_.originX;
+    g.setY = view_.originY;
+    g.setZoom = view_.zoom;
+    ++g.frames;
+    if (t >= 1) {
+        g.on = false;
+        Log("wheel zoom glided to %.4f: %d frames, %.0f ms", view_.zoom, g.frames, NowMs() - g.startMs);
+    } else Invalidate();  // the next frame (this one, from Render, shows this step)
+}
+
+void App::EndZoomGlide()
+{
+    if (!zoomGlide_.on) return;
+    zoomGlide_.startMs = NowMs() - kZoomGlideMs;  // its last step
+    ZoomGlideStep();
+    Invalidate();
 }
 
 POINT App::ZoomAnchor() const
@@ -1886,7 +1957,7 @@ POINT App::ZoomAnchor() const
 // for the gesture, so the origin rounding at >= 100% cannot make the image creep away from the cursor over dozens
 // of small steps. fineRate: Fine zoom in / out (Ctrl+wheel by default, so a pinch, which arrives as
 // Ctrl+wheel, too).
-void App::WheelZoom(int delta, bool fineRate, POINT p)
+void App::WheelZoom(int delta, bool fineRate, POINT p, bool glide)
 {
     const double before = view_.zoom, now = NowMs();
     const bool newGesture = now - fineLastMs_ > kFineGestureMs;
@@ -1894,15 +1965,23 @@ void App::WheelZoom(int delta, bool fineRate, POINT p)
     if (fine) fineLastMs_ = now;
     const double step = wheelStep_;  // 0: the zoom levels
     if (!fine) {
+        // The notches from the zoom a glide is headed for: a quick spin adds them all up.
+        double z = zoomGlide_.on ? zoomGlide_.to : view_.zoom;
         for (int n = std::abs(delta) / WHEEL_DELTA, dir = delta > 0 ? 1 : -1; n > 0; --n) {
-            if (fineRate) ZoomAt(view_.zoom * (dir > 0 ? 1.1 : 1 / 1.1), p.x, p.y);
+            if (fineRate) z *= dir > 0 ? 1.1 : 1 / 1.1;
             else if (step > 0) {
                 // A factor per notch; a step across 100% lands on 100%, as the levels do.
-                const double cur = view_.zoom, z = cur * (dir > 0 ? step : 1 / step);
-                ZoomAt((cur < 1) != (z < 1) && cur != 1.0 ? 1.0 : z, p.x, p.y);
-            } else ZoomStep(dir, p.x, p.y);
+                const double next = z * (dir > 0 ? step : 1 / step);
+                z = (z < 1) != (next < 1) && z != 1.0 ? 1.0 : next;
+            } else z = LadderZoom(z, dir);
+        }
+        if (glide) GlideZoom(z, p);
+        else {
+            EndZoomGlide();
+            ZoomAt(z, p.x, p.y);
         }
     } else if (image_) {
+        EndZoomGlide();  // (a touchpad goes on from where the notches were headed)
         // Ctrl holds for the rest of the gesture: if a pinch's Ctrl flag goes missing on some messages, the rate
         // still does not alternate between the two.
         fineCtrl_ = (fineCtrl_ && !newGesture) || fineRate;
@@ -1947,7 +2026,8 @@ void App::WheelZoom(int delta, bool fineRate, POINT p)
     }
     if (LogEnabled() && image_)
         Log("wheel %+d%s %s: zoom %.4f -> %.4f, image point under the cursor (%.2f, %.2f)", delta, fineRate ? " fine-rate" : "",
-            fine ? (fineCtrl_ ? "fine/fine-rate" : "fine") : "notch", before, view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
+            fine ? (fineCtrl_ ? "fine/fine-rate" : "fine") : zoomGlide_.on ? "notch, gliding" : "notch", before,
+            zoomGlide_.on ? zoomGlide_.to : view_.zoom, (p.x - view_.originX) / view_.zoom, (p.y - view_.originY) / view_.zoom);
 }
 
 void App::MeasureShownStretch()
@@ -6252,8 +6332,9 @@ void App::ToggleFullscreen()
         if (GetWindowPlacement(hwnd_, &placement_) && GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) {
             // WS_SYSMENU keeps the window menu (Alt+Space) in full screen; without a caption it draws nothing.
             SetWindowLongW(hwnd_, GWL_STYLE, LONG((style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_SYSMENU));
+            // (A window not shown yet, opening full screen, is not activated: Run shows it first.)
             SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED | (IsWindowVisible(hwnd_) ? 0 : SWP_NOACTIVATE));
             fullscreen_ = true;
         }
     } else {
@@ -9592,6 +9673,7 @@ void App::Render()
     // Whatever asked for a frame gets this one: nothing of it waits for another WM_PAINT.
     framePending_ = false;
     ValidateRect(hwnd_, nullptr);
+    ZoomGlideStep();  // a wheel notch's zoom on its way: a step a frame (and the next frame asked for)
     // --log: where a slow frame spent its time, from when it was asked for
     const double frameAsked = !LogEnabled() ? 0 : frameAsked_ ? frameAsked_ : NowMs();
     frameAsked_ = 0;
@@ -10555,7 +10637,7 @@ void App::OnWheel(int delta, WPARAM keys, POINT p)
     if (id == IDC_ZOOM_IN || id == IDC_ZOOM_OUT || id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT) {
         wheelAccum_ = 0;
         const bool in = id == IDC_ZOOM_IN || id == IDC_FINE_ZOOM_IN;
-        WheelZoom(in ? std::abs(delta) : -std::abs(delta), id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT, p);
+        WheelZoom(in ? std::abs(delta) : -std::abs(delta), id == IDC_FINE_ZOOM_IN || id == IDC_FINE_ZOOM_OUT, p, true);
         return;
     }
     // (keyRepeat_ false, keyNow_ 0: a tap, so a step of the browse list opens its image 0.5 s after it is up)
@@ -10576,8 +10658,8 @@ void App::DoCommand(uint32_t id)
     switch (id) {
     case IDC_BROWSE_PREV: BrowseStep(-1, keyRepeat_); break;
     case IDC_BROWSE_NEXT: BrowseStep(+1, keyRepeat_); break;
-    case IDC_NEXT: Navigate(index_ + 1); break;
-    case IDC_PREV: Navigate(index_ - 1); break;
+    case IDC_NEXT: Navigate(StepTarget(1, keyRepeat_)); break;
+    case IDC_PREV: Navigate(StepTarget(-1, keyRepeat_)); break;
     case IDC_FIRST: Navigate(0); break;
     case IDC_LAST: Navigate(int(files_.size()) - 1); break;
     case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
@@ -12561,7 +12643,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_XBUTTONDOWN:
         if (toolDrag_ || measureDrag_) return 0;
         if (browse_.on) BrowseStep(GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1, false);
-        else Navigate(index_ + (GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1));
+        else Navigate(StepTarget(GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? 1 : -1, false));
         return TRUE;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) {
