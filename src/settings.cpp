@@ -21,7 +21,7 @@ const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
-                                L"levels-auto-clip", L"levels-hint", L"3d-mouse-dominant",
+                                L"levels-auto-clip", L"levels-hint",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
                                 L"3d-mouse-handle-y", L"3d-mouse-hue", L"3d-mouse-saturation", L"3d-mouse-browse",
                                 L"3d-mouse-frames", L"3d-mouse-colormap", L"3d-mouse-speed", L"3d-mouse-dead-zone",
@@ -688,6 +688,7 @@ void Settings::Load()
     bool seen[std::size(kKeys)] = {};
     bool threadsUpgrade = false;
     std::wstring oldAutoLevels;
+    bool oldDominant = false;
     for (const wchar_t* p = buf; p < buf + n && *p; p += wcslen(p) + 1) {
         const wchar_t* eq = wcschr(p, L'=');
         if (!eq) continue;
@@ -732,7 +733,7 @@ void Settings::Load()
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
         else if (Is(key, L"levels-auto-clip")) ParseClip(value, levelsAutoClip);
         else if (Is(key, L"levels-hint")) ParseBool(value, levelsHint);
-        else if (Is(key, L"3d-mouse-dominant")) ParseBool(value, spaceDominant);
+        else if (Is(key, L"3d-mouse-dominant")) oldDominant = true;  // "Strongest axes only" until 1.7.6: gone
         else if (int f; InputField(key, i, f)) {
             InputDevice& d = input[i];
             if (f < 0) ParseBool(value, d.on);
@@ -742,6 +743,8 @@ void Settings::Load()
         }
     }
     if (threadsUpgrade) Save(L"max-threads");  // once: "auto" as max-1, so the file shows the form to edit
+    // The 3D mouse's "Strongest axes only" (every axis acts at once now): its line goes.
+    if (oldDominant) WritePrivateProfileStringW(kSection, L"3d-mouse-dominant", nullptr, Path().c_str());
     // A's auto stretch was its auto levels until 1.7.2 (auto-levels=stretch | min-max): the line becomes auto-stretch.
     if (!oldAutoLevels.empty()) {
         for (size_t k = 0; k < std::size(kKeys); ++k)
@@ -826,7 +829,6 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"browse-sort")) browseSort = from.browseSort;
     else if (Is(key, L"levels-auto-clip")) levelsAutoClip = from.levelsAutoClip;
     else if (Is(key, L"levels-hint")) levelsHint = from.levelsHint;
-    else if (Is(key, L"3d-mouse-dominant")) spaceDominant = from.spaceDominant;
     else if (InputField(key, k, f)) {
         if (f < 0) input[k].on = from.input[k].on;
         else if (f < int(kActCount)) input[k].act[f] = from.input[k].act[f];
@@ -871,7 +873,6 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
         else if (Is(k, L"browse-sort")) v = kSortNames[std::min(browseSort, 2u)];
         else if (Is(k, L"levels-hint")) v = levelsHint ? L"on" : L"off";
-        else if (Is(k, L"3d-mouse-dominant")) v = spaceDominant ? L"on" : L"off";
         wchar_t step[32];
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);

@@ -234,7 +234,7 @@ enum Id : int {
     kBarEdge, kFileEdge, kFrameEdge, kSliderHover,                                                  // (Layout)
     kRButton, kWheel, kRememberPos, kResizeOnNext,                               // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
-    k3dDead, k3dDominant,                                                                                // & joystick
+    k3dDead,                                                                                             // & joystick
     kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoyMap, kJoySpeed,
     kJoyDead,
     kColorMgmt, kProfile, kAutoStretch, kLevelsClip, kFitsColor,                  // Colour
@@ -521,12 +521,6 @@ const Item kItems[kIdCount] = {
      L"A cap at rest never reads quite 0. Raise it if the view creeps with the cap let go; lower it for a "
      L"lighter touch. The axes under Use a 3D mouse show it shaded about their centres.",
      nullptr, L"3d-mouse-dead-zone", k3dOn},
-    {k3dDominant, kInput, Kind::Toggle, 0xE71C, L"3D mouse", L"Strongest axes only",
-     L"Leave out an axis far weaker than the strongest one: what a hand brings along unmeant.",
-     L"Pushing the cap always tilts it a little, and twisting it pushes it. On, an axis far weaker than the strongest "
-     L"is left out, and with the tone levels (H) open only the two strongest axes move anything. Off, every axis past "
-     L"the dead zone acts, for a steady hand that wants several values at once.",
-     nullptr, L"3d-mouse-dominant", k3dOn},
 
     {kJoyOn, kInput, Kind::Toggle, 0xE7FC, L"Joystick / gamepad", L"Use a joystick or gamepad",
      L"Pan, zoom and move the colour panels' handles with a joystick or a gamepad.",
@@ -782,7 +776,6 @@ int Get(Id id, const State& st)
     case kAutoStretch: return s.stretchStf;
     case kLevelsClip: return int(std::lround(s.levelsAutoClip * 100));
     case kFitsColor: return s.fitsAutoColor;
-    case k3dDominant: return s.spaceDominant;
     case kRawDevelop: return s.rawDevelop;
     case kCameraColor: return s.cameraColor;
     case kLens: return s.lensCorrection;
@@ -836,7 +829,6 @@ void Set(Id id, State& st, int v)
     case kAutoStretch: s.stretchStf = v != 0; break;
     case kLevelsClip: s.levelsAutoClip = std::clamp(v, 1, 500) / 100.0; break;
     case kFitsColor: s.fitsAutoColor = v != 0; break;
-    case k3dDominant: s.spaceDominant = v != 0; break;
     case kRawDevelop: s.rawDevelop = v != 0; break;
     case kCameraColor: s.cameraColor = v != 0; break;
     case kLens: s.lensCorrection = v != 0; break;

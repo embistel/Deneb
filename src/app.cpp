@@ -9804,7 +9804,6 @@ void App::LogPan()
 
 // ---------------------------------------------------------------------------------------------- game controllers
 namespace {
-constexpr double kSpaceDominant = 0.3;    // 3D mouse: an axis below this part of the strongest one is cross-talk: dropped
 constexpr double kSpacePanPx = 1600;      // px a second at full deflection (at 100% DPI)
 constexpr double kSpaceZoomLog2 = 2.0;    // doublings a second at full deflection
 constexpr double kSpaceHandleSec = 0.6;   // a panel's handle from its centre to the edge at full deflection
@@ -9812,11 +9811,9 @@ constexpr double kSpaceHueDeg = 180;      // J: degrees of hue a second at full 
 constexpr double kSpaceMapRate = 0.75;    // the colour map's variation (-1..1) a second at full deflection
 constexpr double kSpaceMapDetentMs = 350; // ... held as it is when it goes through 0
 // Browse and Frames step: the action's value (dead zone gone, squared, times the speed) a step takes, and below which
-// the axis is at rest again; the steps a second just past it and at full deflection (Browse, Frames). On a 3D mouse
-// the axis must be about the strongest too: a push sideways tilts the cap a little, and should not leave the image.
+// the axis is at rest again; the steps a second just past it and at full deflection (Browse, Frames).
 constexpr double kSpaceStepOn = 0.05, kSpaceStepOff = 0.02;
 constexpr double kSpaceStepSlow = 2, kSpaceStepFast[2] = {20, 30};
-constexpr double kSpaceStepDominant = 0.75;
 constexpr WPARAM kSpaceKey = 0x10000;     // the controllers, as a key held down for the folder's list (no key has it)
 }  // namespace
 
@@ -9885,53 +9882,41 @@ void App::OnControllerInput(const ControllerReport& r)
     SpaceStep();
 }
 
-// Each axis past its kind's dead zone from 0 to 1 (a 3D mouse's far weaker axes dropped: pushing the cap sideways
-// always tilts it a little too, tilting it pushes it), squared (fine at a light touch, fast at full deflection),
-// reversed where its action has it so, times the kind's speed; the devices add up. With B, H or J open the controls
+// Each axis past its kind's dead zone from 0 to 1, squared (fine at a light touch, fast at full deflection), reversed
+// where its action has it so, times the kind's speed; the devices add up. Every axis acts at once, as a 3D mouse is
+// meant to be used (six at a time): none is left out for being weaker than another. With B, H or J open the controls
 // are the panel's alone: what moves the view or what is on screen (zoom, browse, frames, the colour map) is left out.
+// The pan and handle actions are one move in the plane (the view's pan, B's or J's handle): the curve takes their
+// squares for how fast but the axes as they are for which way, so a slanted push goes the way it is pushed (squaring
+// each would turn it toward its stronger axis). Not in H, where they are values of their own (the exposure, the
+// black point, the tilt's seesaw).
 void App::UpdateControllerActions()
 {
     std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
     const bool panel = SpacePanel(), levels = panel && tool_ == Tool::Levels;
+    constexpr uint32_t kPlane[4] = {kActPanX, kActHandleX, kActPanY, kActHandleY};  // across, then up and down
     for (const auto& [device, d] : controllerAxes_) {
         const InputDevice& set = settings_.input[d.kind];
         if (!set.on) continue;
         const double dead = std::min(set.deadZone, 90u) / 100.0;
-        double a[kInputAxes];
-        double strongest = 0;
-        for (uint32_t i = 0; i < kInputAxes; ++i) {
-            const double m = std::fabs(d.axis[i]);
-            a[i] = m <= dead ? 0.0 : std::copysign((m - dead) / (1.0 - dead), d.axis[i]);
-            if (i < 6) strongest = std::max(strongest, std::fabs(a[i]));
-        }
-        if (d.kind == kInput3dMouse && settings_.spaceDominant) {
-            for (uint32_t i = 0; i < 6; ++i)
-                if (std::fabs(a[i]) < kSpaceDominant * strongest) a[i] = 0;
-            if (levels) {  // the strip's five values: the two strongest axes at most (a hand means one or two at a time)
-                uint32_t first = 0, second = 1;
-                if (std::fabs(a[second]) > std::fabs(a[first])) std::swap(first, second);
-                for (uint32_t i = 2; i < 6; ++i)
-                    if (std::fabs(a[i]) > std::fabs(a[first])) {
-                        second = first;
-                        first = i;
-                    } else if (std::fabs(a[i]) > std::fabs(a[second])) {
-                        second = i;
-                    }
-                for (uint32_t i = 0; i < 6; ++i)
-                    if (i != first && i != second) a[i] = 0;
-            }
-        }
         const double fine = d.kind == kInput3dMouse && spaceFine_ ? 0.25 : 1.0;
+        double lin[kActCount] = {}, out[kActCount] = {};  // each action's value as the axis is, and squared
         for (uint32_t act = 0; act < kActCount; ++act) {
             const AxisBind& b = set.act[act];
             if (b.axis == InputAxis::None || uint32_t(b.axis) > kInputAxes) continue;
             if (panel && (act == kActZoom || act == kActBrowse || act == kActFrames || act == kActColorMap)) continue;
-            const uint32_t i = uint32_t(b.axis) - 1;
-            const bool steps = act == kActBrowse || act == kActFrames;
-            if (steps && d.kind == kInput3dMouse && i < 6 && std::fabs(a[i]) < kSpaceStepDominant * strongest) continue;
-            const double v = (b.invert ? -1.0 : 1.0) * a[i];
-            spaceAction_[act] += float(v * std::fabs(v) * set.speed / 100.0 * fine);
+            const float v = d.axis[uint32_t(b.axis) - 1];
+            const double m = std::fabs(v), a = m <= dead ? 0.0 : std::copysign((m - dead) / (1.0 - dead), v);
+            lin[act] = (b.invert ? -1.0 : 1.0) * a;
+            out[act] = lin[act] * std::fabs(lin[act]);
         }
+        if (!levels) {  // the plane's move: as fast as the squares make it, the way the axes go
+            const double way = std::hypot(lin[kActPanX] + lin[kActHandleX], lin[kActPanY] + lin[kActHandleY]);
+            const double fast = std::hypot(out[kActPanX] + out[kActHandleX], out[kActPanY] + out[kActHandleY]);
+            if (way > 0)
+                for (const uint32_t act : kPlane) out[act] = lin[act] * fast / way;
+        }
+        for (uint32_t act = 0; act < kActCount; ++act) spaceAction_[act] += float(out[act] * set.speed / 100.0 * fine);
     }
 }
 
