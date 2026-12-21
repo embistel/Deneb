@@ -1,4 +1,4 @@
-// stb_image fallback: TGA, PSD, HDR, PIC, RLE BMP, and a safety net for PNG/JPEG/GIF.
+// stb_image fallback: TGA, RGB PSD (gray and CMYK: psd.cpp), HDR, PIC, RLE BMP, and a safety net for PNG/JPEG/GIF.
 #include "codec/codec.h"
 
 #define STB_IMAGE_IMPLEMENTATION

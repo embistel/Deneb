@@ -34,7 +34,10 @@ when they are read as halves (for the integrated GPU) as they are when read as f
 libwebp is built from `ports\libwebp`: a picture of a quarter of a megapixel or more is decoded on Deneb's thread pool
 (`webp_run_workers`), a lossy one's bitstream read row after row while other threads reconstruct, loop-filter and
 convert the rows read, a lossless one's pixels read while others transform and convert them
-(`whole-picture-workers.patch`). vcpkg runs only when the build folder is configured, so
+(`whole-picture-workers.patch`).
+DirectXTex is built from `ports\directxtex` without OpenMP (`BC_USE_OPENMP=OFF`): it would run only the BC6H / BC7
+compression Deneb does not use, and `Deneb.exe` and `DenebThumb.dll` would load vcomp140.dll at start.
+vcpkg runs only when the build folder is configured, so
 after changing a file there, touch `vcpkg.json` (its date is enough) before `build.cmd`.
 
 Build through `build.cmd` rather than `cmake --build` straight from a console: it switches the console to UTF-8

@@ -21,12 +21,14 @@
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | built in (16-bit, float) |
 | BMP | `.bmp` `.dib` | built in (gray palettes stay gray) |
 | GIF | `.gif` | built in |
-| TGA, PSD, HDR | `.tga` `.psd` `.hdr` `.pic` | stb_image (a PSD's ICC profile, image resource 1039, is used) |
+| PSD | `.psd` | RGB: stb_image. Gray (a duotone as its gray) and CMYK, 8/16-bit, raw or RLE: built in, the rows on every thread, CMYK kept as its four inks (see [CMYK](#cmyk)). The ICC profile among the image resources (ID 1039) is used (see [PSD and DDS](#psd-and-dds)) |
+| TGA, HDR | `.tga` `.hdr` `.pic` | stb_image |
 | FITS | `.fit` `.fits` `.fts` `.fz` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered, tile-compressed images: RICE_1, GZIP_1, GZIP_2) |
 | DICOM | `.dcm` `.dicom` | built in (uncompressed, deflated and RLE pixel data; every frame a page); compressed frames through the decoders above: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
 | Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | The camera's embedded picture (Config > Develop RAW off, the default); developed: LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
-| JPEG XR, DDS, ICO, … | `.jxr` `.wdp` `.hdp` `.dds` `.ico` `.cur` | Windows Imaging Component (JPEG XR float, half and fixed-point: scRGB, shown as HDR) |
+| DDS | `.dds` | DirectXTex: legacy bit masks and FourCCs, DX10 headers, BC1 to BC7, 8/16-bit, packed and float formats; the top level of the first face, array item or slice, its blocks or pixels converted in bands on every thread. Half and float colour (BC6H too) is scRGB, shown as HDR. Windows Imaging Component for a file DirectXTex does not read (see [PSD and DDS](#psd-and-dds)) |
+| JPEG XR, ICO, … | `.jxr` `.wdp` `.hdp` `.ico` `.cur` | Windows Imaging Component (JPEG XR float, half and fixed-point: scRGB, shown as HDR) |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
 Formats are detected from the file signature, not the extension (SVG, which has none, from its root element).
@@ -334,8 +336,8 @@ page would be left. Ctrl+Home / Ctrl+End also go to the first / last frame of an
 
 ### CMYK
 
-A CMYK JPEG (Adobe's inverted samples, YCCK included) or an 8/16-bit CMYK TIFF (contiguous or planar) is kept as its
-four inks: nothing is converted as it opens. It is drawn through its embedded ICC profile (lcms2, relative colorimetric
+A CMYK JPEG (Adobe's inverted samples, YCCK included), an 8/16-bit CMYK TIFF (contiguous or planar) or an 8/16-bit
+CMYK PSD is kept as its four inks: nothing is converted as it opens. It is drawn through its embedded ICC profile (lcms2, relative colorimetric
 with black point compensation, made into a table of 17 steps an ink in 11 to 19 ms the first time and kept for the next
 files of that profile) or, with none, through Windows' own SWOP profile (RSWOP.icm, "assumed" in the info panel).
 Against lcms2 converting every pixel the colours came within ΔE 0.9 (median 0.0; 16-bit: median 0.2, at most 0.6),
@@ -348,6 +350,38 @@ with its own curve, the master curve, the levels and the tone, never with the co
 A K curve is kept in the XMP (`deneb:CurveBlack`) and by Quick colour; a picture that is not CMYK ignores it.
 Saving as TIFF or JPEG keeps the inks and their profile; PNG, WebP and JPH get the RGB the screen shows, as do Copy and
 the thumbnails.
+
+### PSD and DDS
+
+A PSD in gray or CMYK now opens; until 1.7.7 only RGB ones did (stb_image reads no other). Gray (a duotone as its gray,
+as Adobe's specification allows) and CMYK of 8 or 16 bits a sample, raw or RLE, are read by Deneb itself, the rows on
+every thread; RGB stays with stb_image. A gray picture keeps its transparency when the file marks its first extra
+channel as that (a negative layer count); other extra channels (masks, spot colours) are not shown, which the info panel
+says. CMYK is kept as its four inks and drawn through the CMYK profile among the image resources, else Windows' SWOP
+profile ([CMYK](#cmyk)); a gray profile there is used as any file's is. Measured on test files made for it: the samples
+of all 13 (8 and 16 bits, raw and RLE, 257 × 131, an extra channel, transparency) equal the values written; gray through
+a gamma 2.2 profile within 1 level of lcms2 (mean 0.07); CMYK a mean 0.16 levels from lcms2 converting every pixel, at
+most 6, and drawn the same, byte for byte, as a CMYK TIFF of the same inks and profile. A file whose own CMYK profile
+differs from Windows' showed that profile's name and colours, as a TIFF with it does. 192 MP of RLE gray decoded in
+38 ms on 32 threads (150 on one), 64 MP of RLE CMYK in 67 ms (621). Still not opened: PSB, 32-bit, bitmap, indexed,
+Lab and multichannel files, and a merged image stored with ZIP.
+
+A DDS is read by DirectXTex (Microsoft's texture library) and only when it cannot by Windows Imaging Component, which
+until 1.7.7 opened BC1 to BC3 but none of the 18 uncompressed and BC6H / BC7 test files below (RGBA 8-bit with legacy
+bit masks, DX10 `R8G8B8A8_UNORM_SRGB`, `R16G16B16A16_FLOAT` among them), nor BC4, BC5, signed BC6H or BC7 sRGB. Stored
+values are kept as they are (an `_SRGB` format's are sRGB, as an untagged picture's). Half and float formats of three or
+four channels, and BC6H, are scRGB (BT.709, linear, 1.0 = 80 cd/m²), as Direct3D's FP16 swap chains and JPEG XR captures
+have it, so they are drawn as HDR: on an SDR monitor 1.0 shows as 168 of 255, at SDR white 203 cd/m². One float channel
+(`R16_FLOAT`, `R32_FLOAT`) is data, shown through its window. Measured on test files: bit-mask layouts (RGBA, BGRA and
+BGRX 32-bit, RGB 24-bit, luminance, luminance and alpha), DX10 RGBA and BGRA 8-bit sRGB, RGBA 16-bit, half and float
+gave the values written exactly, 5:6:5 within one level of bit replication; BC7 and BC6H (unsigned and signed) on random
+blocks, every mode among them, the same bits as the GPU's own decode (Direct3D 11); BC4 and BC5 within one level of
+Pillow's; BC2 and BC3 the same as Windows Imaging Component's, BC1 within one level (0.17 % of the samples). Half float
+through simulated HDR output (`--hdr-display 10000,203`) came within 0.1 % of its values. A cube map shows its first
+face (+X), a texture with mips its top level. 8192 × 8192 decoded on 32 threads (4): BC7 0.19 s (0.73), BC6H 0.63 s
+(1.74), half float 0.22 s (0.18), BGRA 8-bit 0.27 s (0.27). Premultiplied alpha (`DXT2`, `DXT4`, or the DX10 header's
+alpha mode) is shown as stored, which the info panel says. Deneb.exe grew by 203 KB; the first paint of a 20 MB PNG
+stayed as it was (medians of 7 launches, 328.8 ms against 328.0).
 
 ### Colour without a profile, and gain maps
 

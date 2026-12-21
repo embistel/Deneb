@@ -258,8 +258,10 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     case FileFormat::QOI: tryDecoder(DecodeQoi); break;
     case FileFormat::PNM: tryDecoder(DecodePnm); tryDecoder(DecodeStb); break;
     case FileFormat::GIF: tryDecoder(DecodeGif); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
-    case FileFormat::PSD: case FileFormat::HDR: case FileFormat::TGA:
+    case FileFormat::PSD: tryDecoder(DecodePsd); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::HDR: case FileFormat::TGA:
         tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
+    case FileFormat::DDS: tryDecoder(DecodeDds); tryDecoder(DecodeWic); break;
     case FileFormat::SVG: ok = DecodeSvg(data, size, 0, *img, e, opt.cancel); break;
     case FileFormat::FITS: ok = DecodeFits(data, size, opt.page, opt.bayer, *img, e); break;
     case FileFormat::DICOM: ok = DecodeDicom(data, size, opt.page, *img, e, opt); break;
