@@ -10148,7 +10148,8 @@ void App::SpaceStep()
     // has its own way (SpaceLevels).
     const double hx = x + spaceAction_[kActHandleX], hy = y + spaceAction_[kActHandleY];
     const bool turning = (color || levels) && (hue != 0 || sat != 0);
-    const bool editing = panel && (levels ? x != 0 || y != 0 || spaceAction_[kActHandleX] != 0 || turning : hx != 0 || hy != 0 || turning);
+    const bool editing = panel && (levels ? x != 0 || y != 0 || spaceAction_[kActHandleX] != 0 || spaceAction_[kActHandleY] != 0 || turning
+                                          : hx != 0 || hy != 0 || turning);
     if (!editing) EndSpaceEdit();
     if (editing && levels) {
         if (BeginSpaceEdit()) SpaceLevels(dt);
@@ -10238,16 +10239,23 @@ void App::SpaceColorMap(double dt)
     SetMapShape(s, true);
 }
 
-// H under the cap. The rates at full deflection: a second and a half of EV a second, the black point 0.3 of white,
-// the mid's place half the strip, the heights as a handle goes (centre to edge in kSpaceHandleSec). A value that goes
-// through its default holds there kSpaceDetentMs before it goes on.
+// H under the cap, its handles as a hand would move them, every axis at once:
+// - pushed sideways the end opposite the push comes in: pushed right the black point comes right; pushed back left
+//   it goes out again to 0, holds there a moment, and then the white point comes left (and the other way round);
+// - pushed down both ends come in about the mid handle (pulled up they go out), so the mid keeps its place;
+// - pushed away the shadows and the highlights go up together, the whole curve brighter (pulled back, down);
+// - tilted, the mid handle goes the way of the tilt: right darker midtones (the gamma), forward more midtone contrast;
+// - twisted clockwise the curve turns clockwise about its middle: the shadows up, the highlights down.
+// The rates at full deflection: an end 0.3 of white a second, the ends' span halved or doubled in a second, the mid's
+// place half the strip, the heights as a handle goes (centre to edge in kSpaceHandleSec). A value that goes through
+// its default holds there kSpaceDetentMs before it goes on.
 void App::SpaceLevels(double dt)
 {
-    constexpr double kEvRate = 1.5, kBlackRate = 0.3, kMidRate = 0.5, kSpaceDetentMs = 250;
+    constexpr double kEndRate = 0.3, kSpanRate = 1.0, kMidRate = 0.5, kSpaceDetentMs = 250;
     const double now = NowMs();
-    const double height = 100.0 / kSpaceHandleSec;
-    const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], lift = spaceAction_[kActSaturation];
-    const double twist = spaceAction_[kActHue], tilt = spaceAction_[kActHandleX];
+    const double height = 100.0 / kSpaceHandleSec, unit = kLevelsUnit, gap = kLevelsGap;
+    const double x = spaceAction_[kActPanX], y = spaceAction_[kActPanY], press = spaceAction_[kActSaturation];
+    const double tiltX = spaceAction_[kActHandleX], tiltY = spaceAction_[kActHandleY], twist = spaceAction_[kActHue];
     const auto move = [&](int i, double delta, double def, double lo, double hi) {
         if (delta == 0 || now < spaceLvHold_[i]) return;
         const double old = spaceLv_[i];
@@ -10258,30 +10266,44 @@ void App::SpaceLevels(double dt)
         }
         spaceLv_[i] = v;
     };
-    const bool linear = image_->color.IsLinear();
-    const double k = linear ? 1.0 : 2.2, unit = kLevelsUnit;
     const int top = std::max(LevelsTop(), adjustStart_.white);
-    // Pushed right: brighter (the histogram goes right, the white point left), black with it (Expose's way).
-    if (x != 0 && now >= spaceLvHold_[4]) {
-        const double w0 = spaceLv_[4], ev0 = k * std::log2(unit / w0);
-        double ev = std::clamp(ev0 + x * kEvRate * dt, k * std::log2(unit / top), k * std::log2(unit / (2.0 * kLevelsGap)));
-        if (ev0 * ev < 0 || (ev == 0 && ev0 != 0)) {
-            ev = 0;
-            spaceLvHold_[4] = now + kSpaceDetentMs;
+    double &black = spaceLv_[0], &white = spaceLv_[4];
+    // Sideways: the end the push leaves behind comes in; pushed back, the end that came in goes out first, to its
+    // default (black 0, white 1), where it holds before the other end starts (spaceLvHold_[0]: the switch).
+    if (x != 0 && now >= spaceLvHold_[0]) {
+        const double d = x * kEndRate * unit * dt;
+        if (d > 0 && white < unit) {
+            white = std::min(unit, white + d);
+            if (white == unit) spaceLvHold_[0] = now + kSpaceDetentMs;
+        } else if (d > 0) {
+            black = std::min(black + d, white - gap);
+        } else if (black > 0) {
+            black = std::max(0.0, black + d);
+            if (black == 0) spaceLvHold_[0] = now + kSpaceDetentMs;
+        } else {
+            white = std::max(white + d, black + gap);
         }
-        const double w = unit * std::exp2(-ev / k);
-        spaceLv_[0] *= w / w0;
-        spaceLv_[4] = w;
     }
-    move(0, -y * kBlackRate * unit * dt, 0, 0, spaceLv_[4] - kLevelsGap);  // pushed away (y < 0): deeper
-    move(2, lift * kMidRate * 1000.0 * dt, 500, kMidMin, kMidMax);         // pulled up (< 0): the mid left, brighter
-    move(3, twist * height * dt, 0, -100, 100);                             // clockwise: more contrast
-    move(1, tilt * height * dt, 0, -100, 100);                              // tilted right: shadows up,
-    move(5, -tilt * height * dt, 0, -100, 100);                             // highlights down
-    spaceLv_[0] = std::clamp(spaceLv_[0], 0.0, std::max(0.0, spaceLv_[4] - kLevelsGap));
+    // Down: both ends in about the mid handle's place (its share of the span stays, so it does not move).
+    if (press != 0) {
+        const double r = std::clamp(spaceLv_[2], double(kMidMin), double(kMidMax)) / 1000.0;
+        const double m = black + (white - black) * r, f = std::exp2(-press * kSpanRate * dt);
+        double b = m - (m - black) * f, w = m + (white - m) * f;
+        if (w - b < gap) {
+            b = m - gap * r;
+            w = m + gap * (1.0 - r);
+        }
+        black = std::max(0.0, b);
+        white = std::min(double(top), w);
+    }
+    move(1, (-y + twist) * height * dt, 0, -100, 100);                // away (y < 0) or clockwise: the shadows up
+    move(5, (-y - twist) * height * dt, 0, -100, 100);                // away: the highlights up; clockwise: down
+    move(2, tiltX * kMidRate * 1000.0 * dt, 500, kMidMin, kMidMax);   // tilted right: the mid right, darker
+    move(3, -tiltY * height * dt, 0, -100, 100);                      // tilted forward (< 0): more contrast
+    black = std::clamp(black, 0.0, std::max(0.0, white - gap));
     Adjust a = adjustStart_;
-    a.white = std::clamp(int(std::lround(spaceLv_[4])), kLevelsGap, top);
-    a.black = std::clamp(int(std::lround(spaceLv_[0])), 0, std::max(0, a.white - kLevelsGap));
+    a.white = std::clamp(int(std::lround(white)), kLevelsGap, top);
+    a.black = std::clamp(int(std::lround(black)), 0, std::max(0, a.white - kLevelsGap));
     a.shadow = int(std::lround(spaceLv_[1]));
     a.mid = int(std::lround(spaceLv_[2]));
     a.midContrast = int(std::lround(spaceLv_[3]));

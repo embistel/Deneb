@@ -617,9 +617,10 @@ private:
     bool SpacePanel() const;                 // the pan actions go to the open panel's handle
     bool BeginSpaceEdit();
     void EndSpaceEdit();                     // the handle's move ends: one undo step
-    // H: the cap moves the strip's values as a stick in the hand: pushed across the exposure (right brighter), pushed
-    // away the black point deeper, lifted the midtones brighter (the mid's place), twisted clockwise more midtone
-    // contrast, tilted right the shadows up and the highlights down (a seesaw). Each holds a moment at its default.
+    // H: the cap moves the strip's handles as a hand would, all at once: pushed sideways the end opposite the push in
+    // (pushed back, out again and then the other end in), pushed down both ends in about the mid handle, pushed away
+    // the shadows and highlights up together, tilted the mid handle (right: the gamma darker, forward: more midtone
+    // contrast), twisted clockwise the curve turned clockwise (shadows up, highlights down). Each holds at its default.
     void SpaceLevels(double dt);
     void SpaceColorMap(double dt);           // the colour map's variation, as the bar dragged with the right button
     void SpaceSteps(double dt);              // Browse and Frames: a step as the axis is pushed, then on at its rate

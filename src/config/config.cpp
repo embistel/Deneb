@@ -428,23 +428,25 @@ const Item kItems[kIdCount] = {
      L"pulled up out; browsing, frames and the colour map are off until given an axis. While B, H or J is open the cap "
      L"moves that panel alone, the view neither pans nor zooms: with B or J the pushes and the tilts move its handle, "
      L"and in J pushing down raises the saturation (pulling up lowers it) and a twist clockwise turns the hue round "
-     L"the ring; with the tone levels (H), pushed sideways the exposure (right: brighter), pushed away a deeper black "
-     L"point, tilted sideways the shadows against the highlights, pulled up the midtones brighter (pushed down "
-     L"darker), twisted clockwise more midtone contrast. Every axis acts at once. One undo step for each "
+     L"the ring; with the tone levels (H), pushed sideways the end opposite the push comes in (pushed back, it goes "
+     L"out again, then the other end comes in), pushed down both ends come in about the mid handle (pulled up, out), "
+     L"pushed away the shadows and highlights go up together, tilted the mid handle goes the way of the tilt (right: "
+     L"darker midtones, forward: more midtone contrast), twisted clockwise the curve turns clockwise (shadows up, "
+     L"highlights down). Every axis acts at once. One undo step for each "
      L"move of the cap. Its left button puts the open panel's values back, its right one slows it to a quarter "
      L"(again: full speed).",
      L"Config › 3D mouse", L"3d-mouse", kIdCount},
     {k3dPanX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Pan left / right",
      L"The axis that pans the view sideways.",
      L"Positive pans the view to the right: the image's right part comes in. With B or J open it moves the "
-     L"panel's handle across instead, with H the exposure (positive: brighter). How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"panel's handle across instead, with H the end opposite the push comes in (positive: the black point right). How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-pan-x", k3dOn},
     {k3dPanY, kInput, Kind::Dropdown, 0xE74B, L"3D mouse", L"Pan up / down",
      L"The axis that pans the view up and down.",
      L"Positive pans the view down: the image's lower part comes in. With B or J open it moves the panel's "
-     L"handle up or down instead, with H the black point (negative: deeper). How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"handle up or down instead, with H the shadows and highlights together (negative: up). How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-pan-y", k3dOn},
@@ -458,7 +460,7 @@ const Item kItems[kIdCount] = {
     {k3dHandleX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Tilt left / right",
      L"A second axis added to Pan left / right: the cap's tilt sideways.",
      L"It pans the view as Pan left / right does, the two added up; with B or J open it moves the panel's handle "
-     L"across with it (with H open: the shadows up and the highlights down, as a seesaw). Positive goes right. "
+     L"across with it (with H open: the mid handle across, positive darker midtones). Positive goes right. "
      L"A 3D mouse's cap tilts a little whenever it is "
      L"pushed and moves a little whenever it is tilted: the tilt the same way as the push makes the two add up "
      L"instead of working against each other. How far the axis is pushed is how fast it goes. Reversed turns it "
@@ -468,7 +470,7 @@ const Item kItems[kIdCount] = {
     {k3dHandleY, kInput, Kind::Dropdown, 0xE74B, L"3D mouse", L"Tilt up / down",
      L"A second axis added to Pan up / down: the cap's tilt forward and back.",
      L"It pans the view as Pan up / down does, the two added up; with B or J open it moves the panel's handle up or "
-     L"down with it (not with H). Positive goes down. A 3D mouse's cap tilts a little whenever it is "
+     L"down with it (with H open: the midtone contrast, negative more). Positive goes down. A 3D mouse's cap tilts a little whenever it is "
      L"pushed and moves a little whenever it is tilted: the tilt the same way as the push makes the two add up "
      L"instead of working against each other. How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With the list open, push the device the positive way: the "
@@ -476,15 +478,15 @@ const Item kItems[kIdCount] = {
      nullptr, L"3d-mouse-handle-y", k3dOn},
     {k3dHue, kInput, Kind::Dropdown, 0xE790, L"3D mouse", L"Hue (J panel)",
      L"The axis that turns the hue round the J panel's ring.",
-     L"Positive turns it clockwise. Only while the colour panel (J) is open; with the tone levels (H) it sets the "
-     L"midtone contrast (positive: more). How far the axis is "
+     L"Positive turns it clockwise. Only while the colour panel (J) is open; with the tone levels (H) it turns the "
+     L"curve (positive: clockwise, the shadows up and the highlights down). How far the axis is "
      L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-hue", k3dOn},
     {k3dSat, kInput, Kind::Dropdown, 0xE706, L"3D mouse", L"Saturation (J panel)",
      L"The axis that makes colours more saturated or grayer.",
-     L"Positive raises the saturation. Only while the colour panel (J) is open; with the tone levels (H) it moves "
-     L"the midtones (positive: darker, the gamma's handle to the right). How far the axis "
+     L"Positive raises the saturation. Only while the colour panel (J) is open; with the tone levels (H) it draws "
+     L"both ends in about the mid handle (negative: out). How far the axis "
      L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-saturation", k3dOn},
@@ -536,14 +538,14 @@ const Item kItems[kIdCount] = {
     {kJoyPanX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Pan left / right",
      L"The axis that pans the view sideways.",
      L"Positive pans the view to the right: the image's right part comes in. With B or J open it moves the "
-     L"panel's handle across instead, with H the exposure (positive: brighter). How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"panel's handle across instead, with H the end opposite the push comes in (positive: the black point right). How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-pan-x", kJoyOn},
     {kJoyPanY, kInput, Kind::Dropdown, 0xE74B, L"Joystick / gamepad", L"Pan up / down",
      L"The axis that pans the view up and down.",
      L"Positive pans the view down: the image's lower part comes in. With B or J open it moves the panel's "
-     L"handle up or down instead, with H the black point (negative: deeper). How far the axis is pushed is how fast it goes. Reversed turns it "
+     L"handle up or down instead, with H the shadows and highlights together (negative: up). How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-pan-y", kJoyOn},
@@ -557,7 +559,7 @@ const Item kItems[kIdCount] = {
     {kJoyHandleX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Pan left / right, second axis",
      L"A second axis added to Pan left / right.",
      L"It pans the view as Pan left / right does, the two added up; with B or J open it moves the panel's handle "
-     L"across with it (with H open: the shadows up and the highlights down, as a seesaw). Positive goes right. "
+     L"across with it (with H open: the mid handle across, positive darker midtones). Positive goes right. "
      L"How far the axis is pushed is how fast it goes. "
      L"Reversed turns it the other way; None leaves the action off. With the list open, push the device the "
      L"positive way: the axis it moves is marked, and Enter takes it.",
@@ -565,21 +567,21 @@ const Item kItems[kIdCount] = {
     {kJoyHandleY, kInput, Kind::Dropdown, 0xE74B, L"Joystick / gamepad", L"Pan up / down, second axis",
      L"A second axis added to Pan up / down.",
      L"It pans the view as Pan up / down does, the two added up; with B or J open it moves the panel's handle up or "
-     L"down with it (not with H). Positive goes down. How far the axis is pushed is how fast it goes. "
+     L"down with it (with H open: the midtone contrast, negative more). Positive goes down. How far the axis is pushed is how fast it goes. "
      L"Reversed turns it the other way; None leaves the action off. With the list open, push the device the "
      L"positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-handle-y", kJoyOn},
     {kJoyHue, kInput, Kind::Dropdown, 0xE790, L"Joystick / gamepad", L"Hue (J panel)",
      L"The axis that turns the hue round the J panel's ring.",
-     L"Positive turns it clockwise. Only while the colour panel (J) is open; with the tone levels (H) it sets the "
-     L"midtone contrast (positive: more). How far the axis is "
+     L"Positive turns it clockwise. Only while the colour panel (J) is open; with the tone levels (H) it turns the "
+     L"curve (positive: clockwise, the shadows up and the highlights down). How far the axis is "
      L"pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-hue", kJoyOn},
     {kJoySat, kInput, Kind::Dropdown, 0xE706, L"Joystick / gamepad", L"Saturation (J panel)",
      L"The axis that makes colours more saturated or grayer.",
-     L"Positive raises the saturation. Only while the colour panel (J) is open; with the tone levels (H) it moves "
-     L"the midtones (positive: darker, the gamma's handle to the right). How far the axis "
+     L"Positive raises the saturation. Only while the colour panel (J) is open; with the tone levels (H) it draws "
+     L"both ends in about the mid handle (negative: out). How far the axis "
      L"is pushed is how fast it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-saturation", kJoyOn},
