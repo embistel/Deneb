@@ -1,0 +1,28 @@
+diff --git a/tinyexr.h b/tinyexr.h
+index 398fdf1..42962b2 100644
+--- a/tinyexr.h
++++ b/tinyexr.h
+@@ -6267,6 +6267,23 @@ static int ParseEXRHeader(HeaderInfo *info, bool *empty_header,
+     }
+   }
+ 
++  // Deneb: the attributes that only place the picture (pixelAspectRatio, screenWindowCenter, screenWindowWidth)
++  // take OpenEXR's defaults when a writer leaves them out (ffmpeg's EXR encoder does), as OpenEXR itself reads
++  // such a file: 1, (0, 0) and 1.
++  if (!has_pixel_aspect_ratio) {
++    info->pixel_aspect_ratio = 1.0f;
++    has_pixel_aspect_ratio = true;
++  }
++  if (!has_screen_window_center) {
++    info->screen_window_center[0] = 0.0f;
++    info->screen_window_center[1] = 0.0f;
++    has_screen_window_center = true;
++  }
++  if (!has_screen_window_width) {
++    info->screen_window_width = 1.0f;
++    has_screen_window_width = true;
++  }
++
+   // Check if required attributes exist
+   {
+     std::stringstream ss_err;

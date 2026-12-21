@@ -22,6 +22,9 @@ vcpkg_from_github(
         # Deneb: an uncompressed block's halves read as halves (as Deneb reads them for the integrated GPU) are checked
         # against the block's data as they are when read as floats: a short block was read past its end.
         uncompressed-half-check.patch
+        # Deneb: pixelAspectRatio, screenWindowCenter and screenWindowWidth take OpenEXR's defaults (1, (0, 0), 1)
+        # when a file leaves them out, as OpenEXR reads it: ffmpeg's EXR encoder writes none of the first.
+        default-header-attributes.patch
 )
 
 vcpkg_cmake_configure(

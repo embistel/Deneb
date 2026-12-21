@@ -521,6 +521,11 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     loader_.SetBayer(BayerOption());
     loader_.SetLens(settings_.lensCorrection);
     loader_.SetCameraColor(settings_.cameraColor);
+    // --hdr-display: the display is HDR from the start, so a gain map's first decode is the HDR rendition already.
+    if (shot_.hdrPeak > 0) {
+        renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
+        loader_.SetGainMapOutput(renderer_.DisplayHeadroom(), renderer_.DisplaySdrWhiteNits());
+    }
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
@@ -2873,6 +2878,47 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
     // JPEG XL whose last steps the iGPU took (a recompressed JPEG's pixels as libjpeg-turbo's of the original, a lossy
     // image's within a level or two of libjxl's): written out as libjxl alone decodes the file.
     const ImagePtr full = original_ ? original_ : image_;
+    // A gain map's HDR rendition on screen (an HDR monitor): what is written is the file's own picture, the SDR base
+    // it was made of, as on an SDR monitor (and from Batch). The screen keeps the rendition.
+    if (raw && full && full->sdrBase && (raw == image_ || hasRoi_)) {
+        ImagePtr base = full->sdrBase;
+        if (IsGpuJpegDecoder(base->decoder)) {
+            // Its base from nvJPEG: written as libjpeg-turbo decodes the file, as on an SDR monitor (below).
+            const std::wstring file = ShownFile();
+            std::string err;
+            Buffer data;
+            ImagePtr cpu;
+            if (ReadWholeFile(file, data, err)) {
+                DecodeOptions opt;  // (no headroom: the SDR picture)
+                opt.jpegPath = CpuGpu::ForceCpu;
+                cpu = DecodeMemory(data.data(), data.size(), FileNameOf(file), err, opt);
+            }
+            if (cpu && cpu->width == base->width && cpu->height == base->height && cpu->type == base->type && cpu->channels == base->channels &&
+                cpu->decoder.rfind("libjpeg-turbo", 0) == 0) {
+                cpu->decoderWhy = "decoded again on the CPU for a save, to write libjpeg-turbo's pixels";
+                base = cpu;
+            } else {
+                Log("save: %s not decoded again on the CPU (%s): the pixels of %s written", WideToUtf8(FileNameOf(file)).c_str(),
+                    cpu ? "the file is not what was shown" : err.c_str(), base->decoder.c_str());
+            }
+        }
+        if (original_) base = CropImage(*base, uint32_t(cropX_), uint32_t(cropY_), image_->width, image_->height);
+        if (raw != image_) base = CropImage(*base, uint32_t(roiX0_), uint32_t(roiY0_), uint32_t(roiX1_ - roiX0_), uint32_t(roiY1_ - roiY0_));
+        if (base == full->sdrBase) base = CropImage(*base, 0, 0, base->width, base->height);  // (the shared base stays as it is)
+        // What the loader read with it, as raw has it.
+        base->xmp = raw->xmp;
+        base->xmpRead = raw->xmpRead;
+        base->xmpSidecar = raw->xmpSidecar;
+        base->xmpSidecarLater = raw->xmpSidecarLater;
+        base->icc.Resize(raw->icc.size());
+        if (!raw->icc.empty()) std::memcpy(base->icc.data(), raw->icc.data(), raw->icc.size());
+        base->exifSpace = raw->exifSpace;
+        base->readMs = raw->readMs;
+        base->fileBytes = raw->fileBytes;
+        base->orientation = raw->orientation;
+        base->details = raw->details;
+        return base;
+    }
     const bool jxl = full && full->decoder == jxlgpu::kDecoderName;
     if (!raw || !full || !(jxl || IsGpuJpegDecoder(full->decoder)) || (raw != image_ && !hasRoi_)) return raw;
     const double t0 = NowMs();
@@ -9295,6 +9341,7 @@ bool App::TakeShot()
 {
     // Waits for the full-resolution image, applies the requested view once, captures, exits.
     if (!image_ || image_->IsPreview() || !shown_ || !shown_->done || shown_->path != CurrentSource()) return false;
+    if (image_->gainMap && image_->gainMapHeadroom != GainMapHeadroom()) return false;  // (its decode for this display)
     if (shot_.page > 1 && page_ + 1 != shot_.page) {
         // --page: that page first (how many there are is known once the first one is on screen)
         if (shot_.page <= pageCount_) {
@@ -9488,9 +9535,24 @@ bool App::TakeShot()
 void App::UpdateOutput()
 {
     const bool hdrImage = image_ && image_->color.IsHdr() && view_.colorManage;
-    if (hdrImage && !displayQueried_) {
+    // An image with a gain map: the monitor is read as for HDR images, and the image decoded again as its HDR
+    // rendition when the monitor is HDR (as its base again when it no longer is).
+    const bool gainMap = image_ && image_->gainMap;
+    if ((hdrImage || gainMap) && !displayQueried_) {
         renderer_.QueryDisplay();
         displayQueried_ = true;
+    }
+    if (gainMap) {
+        const float headroom = GainMapHeadroom();
+        loader_.SetGainMapOutput(headroom, headroom > 0 ? renderer_.DisplaySdrWhiteNits() : 0.0f);
+        const std::wstring source = CurrentSource();
+        if (image_->gainMapHeadroom != headroom && !currentPath_.empty() && (gainMapAsked_ != source || gainMapAskedFor_ != headroom)) {
+            gainMapAsked_ = source;  // (once: until it is back, image_ is still the other decode)
+            gainMapAskedFor_ = headroom;
+            Log("gain map: %ls decoded again for a headroom of %.2f stops", FileNameOf(source).c_str(), headroom);
+            shown_.reset();
+            loader_.Request({source});
+        }
     }
     renderer_.SetHdrOutput(hdrImage);
     UpdateColorConversion();

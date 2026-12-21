@@ -46,6 +46,11 @@ struct DecodeOptions {
     // false); this makes nvJPEG2000 do so too (else a read-ahead waits for it, as a large JPEG 2000 is slow on the CPU).
     bool gpuIfFree = false;
     CpuGpu exrPath = CpuGpu::Auto;  // OpenEXR: tinyexr with the iGPU's floats (when up; ForceIgpu: waits for it) vs alone (ForceCpu)
+    // An HDR display's headroom (log2 of its peak over its SDR white) and that white in cd/m²: above 0, a file with a
+    // gain map (codec/gainmap.h) is decoded as its HDR rendition for that display, linear light with 1.0 at that white.
+    // 0 (an SDR display, thumbnails, Save, Batch): the file's own SDR picture.
+    float hdrHeadroom = 0;
+    float hdrWhiteNits = 0;
 };
 // The JPEG path opt asks for, Config > Integrated GPU off counted in (nvJPEG or the CPU).
 inline CpuGpu JpegPathOf(const DecodeOptions& opt)
@@ -331,6 +336,10 @@ bool JxlXmp(const uint8_t* data, size_t size, std::string& xmp);   // codec/jxl.
 // again at the end of the file (the pixels stay where they are).
 bool TiffWriteXmp(const std::wstring& path, const std::string& packet, std::string& err);  // codec/tiff.cpp
 void RawSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/raw.cpp
+// An ICC profile (lcms) for colours a file describes without one: RGB from its white point and primaries (CIE xy:
+// white x, y, then red, green and blue x, y) or gray (prim null) from the white, with a power curve of gamma
+// (signal = linear^(1/gamma)). A PNG's gAMA / cHRM, a QOI's linear flag. Empty when lcms makes none.
+Buffer MakeGammaIcc(const double white[2], const double* prim, double gamma, const char* description);  // codec/meta.cpp
 
 // ---- encoders (codec/encode.cpp)
 // PNG with cICP when the image has CICP colour (primaries and transfer given; HDR and other tagged images with

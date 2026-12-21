@@ -1,4 +1,5 @@
 #include "codec/codec.h"
+#include "codec/gainmap.h"
 #include "codec/extensions.h"
 #include "codec/igpu.h"
 
@@ -298,6 +299,8 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         err = e.empty() ? std::string("unsupported or corrupt image (") + FormatName(f) + ")" : e;
         return nullptr;
     }
+    // A gain map (UltraHDR / Adobe JPEG, AVIF): noted, and on an HDR display the HDR rendition made of it.
+    if (f == FileFormat::JPEG || f == FileFormat::AVIF) ApplyGainMap(data, size, f, *img, opt);
     DropOpaqueAlpha(*img);
     img->decodeMs = NowMs() - t0;
     if (img->format.empty()) img->format = FormatName(f);

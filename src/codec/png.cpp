@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <immintrin.h>
 #include <memory>
@@ -616,6 +617,48 @@ void PngSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
     if (!spng_get_iccp(ctx, &iccp) && iccp.profile && iccp.profile_len) {
         meta.icc.Resize(iccp.profile_len);
         std::memcpy(meta.icc.data(), iccp.profile, iccp.profile_len);
+    } else {
+        // No profile: gAMA and cHRM say what the colours are, when neither an sRGB nor a cICP chunk does (the
+        // order of the PNG specification). A gamma near 2.2 with sRGB's primaries (or none) is sRGB and stays as
+        // stored, as almost every PNG with a gAMA chunk is; another (1.0: linear, 1.8) or other primaries are made a
+        // profile for colour management.
+        uint8_t srgbIntent = 0;
+        uint32_t gama = 0;
+        spng_chrm_int chrm{};
+        bool cicp = false;
+        for (size_t p = 8; p + 8 <= size;) {  // (libspng 0.7 does not expose cICP)
+            const uint32_t len = ReadBE32(data + p);
+            if (!std::memcmp(data + p + 4, "IDAT", 4) || len > size - p - 8) break;
+            if (!std::memcmp(data + p + 4, "cICP", 4)) cicp = true;
+            p += size_t(len) + 12;
+        }
+        if (!cicp && spng_get_srgb(ctx, &srgbIntent) && !spng_get_gama_int(ctx, &gama) && gama > 0) {
+            const double g = 100000.0 / gama;  // decoding exponent: gAMA 45455 is 2.2
+            double white[2] = {0.3127, 0.3290}, prim[6] = {0.64, 0.33, 0.30, 0.60, 0.15, 0.06};
+            bool srgbPrim = true;
+            if (!spng_get_chrm_int(ctx, &chrm)) {
+                const uint32_t v[8] = {chrm.white_point_x, chrm.white_point_y, chrm.red_x, chrm.red_y, chrm.green_x,
+                                       chrm.green_y, chrm.blue_x, chrm.blue_y};
+                double xy[8];
+                for (int i = 0; i < 8; ++i) xy[i] = v[i] / 100000.0;
+                const double ref[8] = {0.3127, 0.3290, 0.64, 0.33, 0.30, 0.60, 0.15, 0.06};
+                bool sane = xy[1] > 0 && xy[3] > 0 && xy[5] > 0 && xy[7] > 0;
+                for (int i = 0; i < 8; ++i) srgbPrim = srgbPrim && std::fabs(xy[i] - ref[i]) < 0.01;
+                if (sane && !srgbPrim) {
+                    white[0] = xy[0];
+                    white[1] = xy[1];
+                    std::memcpy(prim, xy + 2, sizeof(prim));
+                } else {
+                    srgbPrim = true;
+                }
+            }
+            const bool gray = ihdr.color_type == SPNG_COLOR_TYPE_GRAYSCALE || ihdr.color_type == SPNG_COLOR_TYPE_GRAYSCALE_ALPHA;
+            if ((g < 2.1 || g > 2.3 || (!srgbPrim && !gray)) && g > 0.2 && g < 5.0) {
+                const std::string desc = gray ? Format("Gray, gamma %.2f (PNG gAMA)", g)
+                                              : Format(srgbPrim ? "sRGB primaries, gamma %.2f (PNG gAMA)" : "PNG cHRM primaries, gamma %.2f", g);
+                meta.icc = MakeGammaIcc(white, gray ? nullptr : prim, g, desc.c_str());
+            }
+        }
     }
     spng_exif exif{};
     if (!spng_get_exif(ctx, &exif) && exif.data && exif.length)

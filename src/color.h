@@ -1,7 +1,8 @@
 #pragma once
 // Display transform for HDR / BT.2020 images, shared by the pixel shader (as constants) and the CPU paths (first
 // GDI frame). Signal -> linear light (cd/m²) -> BT.709 primaries -> BT.2390 EETF on maxRGB -> output, where the
-// output is either sRGB-encoded SDR (white = kSdrReferenceWhite) or linear scRGB for an HDR swap chain.
+// output is either sRGB-encoded SDR (white = kSdrReferenceWhite; clipped to BT.709) or linear scRGB for an HDR swap
+// chain (colours outside BT.709 kept as negative values, as Windows shows them; clipped only outside BT.2020).
 // Images whose ColorInfo is not Managed() never get here: they are drawn as stored, exactly as before.
 #include "image.h"
 #include "simd.h"

@@ -291,6 +291,7 @@ add_library(deneb_core STATIC
     src/codec/wic.cpp
     src/codec/encode.cpp
     src/codec/meta.cpp
+    src/codec/gainmap.cpp
     src/codec/exif.cpp
     src/xmp.cpp
     src/thumbnail.cpp

@@ -17,11 +17,11 @@
 | PNG / APNG | `.png` `.apng` | libspng (16-bit, sBIT: 표본이 그 비트 안에 들면 비트 깊이로 쓰고, HDR 캡처처럼 16비트로 늘려 저장됐으면 16-bit로 읽음). 인터레이스가 아니고 샘플이 8·16비트(또는 8비트 팔레트, tRNS 색 키 없음)이며 줄 데이터가 256 KB 이상인 이미지는 이미지 데이터를 libdeflate로 한 번에 풀고, 모든 스레드가 줄의 필터를 되돌립니다(각 줄이 위 줄보다 한 블록 뒤에서 따라감). 46 MP RGB를 32스레드에서 0.14초(libspng 0.44초), 한 스레드에서 0.28초, 321 MP는 2.82초가 0.88초. 픽셀은 같음. APNG 프레임 합성은 자체 구현 |
 | TIFF / BigTIFF | `.tif` `.tiff` | libtiff (압축 스트립/타일 병렬 디코딩, 무압축은 파일 안의 행을 그 자리에서 병렬로 읽음, 다중 페이지 파일의 모든 페이지). 8/16-bit CMYK는 네 잉크 그대로 유지([CMYK](#cmyk) 참고) |
 | OpenEXR | `.exr` | tinyexr (Deneb 빌드: 이미지의 스캔라인 블록이나 타일을 모든 스레드가 풀고, ZIP 블록은 libdeflate로 inflate하며, 스캔라인 이미지는 줄이 나오는 대로 바로 그림에 넣음). 46 MP half RGB를 32스레드에서 ZIP 0.12초(1.7.1은 1.84초), PIZ 0.16초(2.06), 타일 ZIP 0.19초(2.13), RLE 0.18초(1.44), 무압축 0.19초(0.95). 한 스레드에서 ZIP 1.49초(2.04). 픽셀과 오류는 같음. half R, G, B(와 A)인 2 MP 이상 스캔라인 이미지는 내장 GPU(Intel, 통합 메모리)가 줄이 들어오는 대로 half를 float로 바꾸는 경로도 있음(tinyexr와 같은 float): 46 MP 무압축 186 → 95 ms, 4스레드의 ZIP 411 → 311 ms(스레드 20개 이상에서 ZIP·PIZ는 앞서 쓴 버퍼가 남아 있을 때만). 파일의 레이어는 페이지입니다(아래): Blender의 뷰 레이어와 합성(`ViewLayer.Combined.R` …), 렌더러의 AOV(`diffuse.R` …), 두 번째 뷰(`right.R` …). 첫 페이지는 이미지 자체의 R, G, B나 렌더(`Composite.Combined`, 다음으로 `Combined`)입니다. X, Y, Z 레이어(노멀, 벡터)는 R, G, B로, Y 레이어는 회색으로 보이고, 남는 채널은 하나씩 회색 페이지가 됩니다(깊이 `Z`). 1.7.2까지는 R, G, B가 있거나 채널이 하나인 파일만 열렸습니다. 채널이 하나인 파일과 회색 페이지는 RGBA를 거치지 않고 바로 회색으로 만듭니다: 46 MP half 채널 하나가 40 ms(1.7.2는 110, iGPU로 96), 46 MP 레이어 파일의 깊이 페이지가 161 ms |
-| QOI | `.qoi` | 자체 구현 |
+| QOI | `.qoi` | 자체 구현 (헤더가 채널이 선형이라고 하는 파일, colorspace 1은 선형 빛으로 표시) |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | 자체 구현 (16-bit, float) |
 | BMP | `.bmp` `.dib` | 자체 구현 (그레이 팔레트는 그레이로) |
 | GIF | `.gif` | 자체 구현 |
-| TGA, PSD, HDR | `.tga` `.psd` `.hdr` `.pic` | stb_image |
+| TGA, PSD, HDR | `.tga` `.psd` `.hdr` `.pic` | stb_image (PSD의 ICC 프로필, 이미지 리소스 1039를 사용) |
 | FITS | `.fit` `.fits` `.fts` `.fz` | 자체 구현 (8/16-bit, float, BZERO / BSCALE / BLANK, 이미지 HDU와 큐브 평면마다 한 페이지, 타일 압축 이미지: RICE_1, GZIP_1, GZIP_2) |
 | DICOM | `.dcm` `.dicom` | 자체 구현 (비압축·deflate·RLE 픽셀 데이터, 프레임마다 한 페이지). 압축 프레임은 위의 디코더로: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU, 열 때 한 번 픽셀로 그림, 텍스트는 설치된 글꼴) |
@@ -309,3 +309,37 @@ C M Y로 표시: 빨강을 올리면 시안이 내려감), 색상·채도는 C, 
 색 보정은 받지 않습니다. 자동 색(T)은 CMYK에 쓰지 않습니다. K 커브는 XMP(`deneb:CurveBlack`)와 빠른 색에 남고, CMYK가
 아닌 그림은 K 커브를 무시합니다. TIFF나 JPEG로 저장하면 잉크와 프로필이 그대로 남고,
 PNG·WebP·JPH는 화면에 보이는 RGB로 저장됩니다. 복사와 썸네일도 마찬가지입니다.
+
+### 프로필 없는 색 정보와 게인맵
+
+ICC 프로필 없이 색을 밝히는 파일은 밝힌 대로, 프로필과 같은 색 관리로 그립니다(lcms2가 프로필을 만들어 줌). `sRGB`·
+`iCCP`·`cICP` 청크가 없는 PNG의 `gAMA`·`cHRM` 청크(감마가 2.2 근처이고 sRGB 원색이면, `gAMA`가 있는 PNG 대부분이 그렇듯
+예전 그대로 둠)와 선형이라고 표시된 QOI 파일입니다. PSD의 ICC 프로필도 다른 포맷처럼 씁니다. 시험 파일을 그 값이
+뜻하는 색과 비교해 잰 평균 오차(8-bit 단계, 전 → 후): PNG `gAMA` 1.0 23.6 → 0.1, `gAMA` 1/1.8 6.5 → 0.1, `cHRM` Adobe
+RGB 2.5 → 0.05, 그레이 `gAMA` 1.0은 8·16비트 모두 일치. QOI 선형 23.6 → 0.1. PSD Display P3 1.8 → 0.0, Adobe RGB
+16-bit 2.5 → 0.02. 4000 × 3000 PNG의 첫 화면은 이전 빌드와 잡음 범위 안이었습니다(7회 실행 중앙값 320~325 ms 대
+323~335 ms).
+
+`pixelAspectRatio`·`screenWindowCenter`·`screenWindowWidth`가 빠진 OpenEXR 파일(ffmpeg의 EXR 인코더는 이를 쓰지 않음)은
+OpenEXR 자신이 읽듯이 그 기본값으로 엽니다. 이전에는 열리지 않았습니다.
+
+Windows HDR이 켜진 모니터에서는 BT.709 밖의 색(BT.2020 PQ·HLG 파일의 채도 높은 색)이 파일 그대로 넓게 남습니다.
+scRGB의 0 아래 값으로, Windows가 보여 주며, BT.2020 밖에서만 잘립니다. 이전에는 먼저 BT.709로 잘랐습니다. BT.2020 PQ
+시험 패턴에서 채도 높은 패치가 제 값과 1 cd/m² 안으로, HLG 패턴에서는 1 % 안(400에서 3 cd/m²)으로 맞았고, SDR 출력은
+바뀌지 않았습니다(같은 바이트).
+
+**게인맵.** 게인맵이 든 JPEG(Google의 UltraHDR과 Adobe의 게인맵 JPEG: 맵은 MPF 색인이나 GContainer 목록으로 찾고,
+값은 `hdrgm` XMP나 ISO 21496-1 세그먼트에서 읽음)와 AVIF(`tmap` 항목, libavif로 읽음)는 예전처럼 SDR 그림으로 열리고,
+정보 패널에 "gain map"이라고 나옵니다. Windows HDR이 켜진 모니터에서는 SDR 그림이 화면에 나온 뒤 HDR 렌디션으로 다시
+디코딩합니다. 그 그림을 선형으로 바꾸고(ICC 프로필이 있으면 그것으로, 없으면 CICP로) 맵을 곱하되, 모니터의 여유
+(최대 밝기 ÷ SDR 흰색)만큼만 적용하며, 그림의 흰색은 모니터의 SDR 흰색에 맞춥니다. SDR 모니터나 색 관리가 꺼진
+상태에서는 SDR 그림을 보여 주고, 창을 그쪽으로 옮기면 SDR 그림으로 돌아갑니다. 저장·복사(`Ctrl+C`)·일괄 처리·썸네일은 언제나
+SDR 그림을 씁니다(파일 사본으로 저장한 JPEG는 맵을 그대로 가짐). 64 MP를 넘는 이미지는 SDR 그림을 그대로 둡니다
+(렌디션은 픽셀당 16바이트).
+이를 위해 만든 파일로(카메라나 휴대폰 파일은 없었음) HDR 출력을 흉내 내어(`--hdr-display`, 최대 여유와 1.15 스톱)
+확인했습니다. AVIF 렌디션은 libavif 자신의 `avifImageApplyGainMap`과 0.12 % 안, ISO 21496-1 수식과 0.1 % 안(99번째
+백분위)이었습니다. 맵이 4분의 1 크기일 때는 픽셀 중심에서 쌍선형으로 늘려 수식과 0.1 %, libavif와는 3.7 % 안이었는데,
+libavif의 크기 조정이 맵 가장자리 근처에서 다르기 때문입니다. UltraHDR JPEG(MPF와 `hdrgm` XMP, MPF와 ISO 21496-1,
+GContainer만, 채널별로 `rdf:Seq`에 적은 값, EXIF 회전, Display P3 프로필)는 수식과 0.2 % 안이었습니다. 이 JPEG는 여기서 만든 것이라,
+휴대폰 파일이 아니라 사양을 이렇게 읽은 것과 Deneb를 맞춰 본 것입니다. 렌디션을 보는 중에 저장하면 SDR 그림(같은
+픽셀)이 저장되었습니다.

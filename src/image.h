@@ -116,6 +116,12 @@ struct Image {
     uint64_t fileBytes = 0;
     bool animated = false;      // more frames follow (only frame 1 is decoded here; see codec/anim.h)
     uint32_t frameCount = 0;    // frames in the animation, 0 when not known from the header
+    // A gain map in its file (codec/gainmap.h: UltraHDR / Adobe JPEG, AVIF): 0 none; 1 there, and these are the file's
+    // own SDR picture (the base); 2 these are the HDR rendition made with it for an HDR display, linear light, and
+    // sdrBase is the base, which Save and Copy write. gainMapHeadroom: DecodeOptions::hdrHeadroom it was decoded for.
+    uint8_t gainMap = 0;
+    float gainMapHeadroom = 0;
+    std::shared_ptr<Image> sdrBase;
     // The orientation tag of its file (EXIF-style 1..8: JPEG, PNG and WebP's EXIF, TIFF's own tag), already applied
     // to the pixels: 1 when it has none (or the decoder turns the pixels by other means, as HEIF does).
     int orientation = 1;

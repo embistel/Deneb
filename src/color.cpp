@@ -193,7 +193,16 @@ void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3
         break;
     }
     float rgb[3];
-    for (int i = 0; i < 3; ++i) rgb[i] = std::max(t.csc[i][0] * nits[0] + t.csc[i][1] * nits[1] + t.csc[i][2] * nits[2], 0.0f);
+    for (int i = 0; i < 3; ++i) rgb[i] = t.csc[i][0] * nits[0] + t.csc[i][1] * nits[1] + t.csc[i][2] * nits[2];
+    if (t.scRgb) {
+        // scRGB: negative BT.709 values are colours an HDR display shows; clipped to BT.2020 only (as the shader)
+        float w[3];
+        for (int i = 0; i < 3; ++i)
+            w[i] = std::max(k709To2020[i][0] * rgb[0] + k709To2020[i][1] * rgb[1] + k709To2020[i][2] * rgb[2], 0.0f);
+        for (int i = 0; i < 3; ++i) rgb[i] = kFrom2020[i][0] * w[0] + kFrom2020[i][1] * w[1] + kFrom2020[i][2] * w[2];
+    } else {
+        for (float& v : rgb) v = std::max(v, 0.0f);
+    }
     if (t.toneMap) {
         const float m = std::max({rgb[0], rgb[1], rgb[2]});
         if (m > 0) {

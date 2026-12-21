@@ -8,6 +8,7 @@
 #include "codec/anim.h"
 #include "codec/avifgpu.h"
 #include "codec/codec.h"
+#include "codec/gainmap.h"
 #include "codec/yuv420.h"
 #include "util.h"
 
@@ -197,6 +198,7 @@ void Describe(const avifDecoder* dec, const avifImage* img, Image& out)
     out.format = "AVIF";
     out.details = Format("%u-bit %s", img->depth, gray ? "YUV400" : img->yuvFormat == AVIF_PIXEL_FORMAT_YUV444 ? "YUV444"
                                                      : img->yuvFormat == AVIF_PIXEL_FORMAT_YUV422 ? "YUV422" : "YUV420");
+    if (img->gainMap && dec->imageCount == 1) out.gainMap = 1;  // (a tmap item: applied after, codec/gainmap.h)
     if (dec->imageCount > 1) {
         out.animated = true;
         out.frameCount = uint32_t(dec->imageCount);
@@ -204,6 +206,54 @@ void Describe(const avifDecoder* dec, const avifImage* img, Image& out)
     }
 }
 } // namespace
+
+bool AvifGainMap(const uint8_t* data, size_t size, Image& map, GainMapMeta& meta, std::string& err)
+{
+    avifDecoder* dec = avifDecoderCreate();
+    if (!dec) { err = "out of memory"; return false; }
+    struct Guard { avifDecoder* d; ~Guard() { avifDecoderDestroy(d); } } guard{dec};
+    dec->maxThreads = int(MaxThreads());
+    dec->strictFlags = AVIF_STRICT_DISABLED;
+    dec->ignoreExif = AVIF_TRUE;
+    dec->ignoreXMP = AVIF_TRUE;
+    dec->imageContentToDecode = AVIF_IMAGE_CONTENT_GAIN_MAP;  // the map alone: the base is decoded already
+    avifResult r = avifDecoderSetIOMemory(dec, data, size);
+    if (r == AVIF_RESULT_OK) r = avifDecoderParse(dec);
+    if (r == AVIF_RESULT_OK && !dec->image->gainMap) r = AVIF_RESULT_NO_CONTENT;
+    if (r == AVIF_RESULT_OK) r = avifDecoderNextImage(dec);
+    if (r != AVIF_RESULT_OK) { err = avifResultToString(r); return false; }
+    const avifGainMap* gm = dec->image->gainMap;
+    const avifImage* g = gm->image;
+    if (!g || !g->yuvPlanes[AVIF_CHAN_Y]) { err = "no gain map pixels"; return false; }
+    // RGB of its YUV as libavif's avifImageApplyGainMap makes it (a gray map: the same value in all three).
+    avifRGBImage rgb;
+    avifRGBImageSetDefaults(&rgb, g);
+    rgb.format = AVIF_RGB_FORMAT_RGBA;
+    rgb.depth = g->depth;
+    rgb.maxThreads = dec->maxThreads;
+    map.Allocate(g->width, g->height, 3, g->depth > 8 ? PixelType::U16 : PixelType::U8, g->depth);
+    rgb.pixels = map.pixels.data();
+    rgb.rowBytes = uint32_t(map.RowBytes());
+    r = avifImageYUVToRGB(g, &rgb);
+    if (r != AVIF_RESULT_OK) { err = avifResultToString(r); return false; }
+    map.isGray = g->yuvFormat == AVIF_PIXEL_FORMAT_YUV400;
+    ApplyAvifTransforms(dec->image, map);  // turned and mirrored as the base is
+    auto frac = [](avifSignedFraction f) { return f.d ? float(double(f.n) / f.d) : 0.0f; };
+    auto ufrac = [](avifUnsignedFraction f) { return f.d ? float(double(f.n) / f.d) : 0.0f; };
+    for (int c = 0; c < 3; ++c) {
+        meta.gainMin[c] = frac(gm->gainMapMin[c]);
+        meta.gainMax[c] = frac(gm->gainMapMax[c]);
+        meta.gamma[c] = ufrac(gm->gainMapGamma[c]);
+        meta.baseOffset[c] = frac(gm->baseOffset[c]);
+        meta.altOffset[c] = frac(gm->alternateOffset[c]);
+    }
+    meta.baseHeadroom = ufrac(gm->baseHdrHeadroom);
+    meta.altHeadroom = ufrac(gm->alternateHdrHeadroom);
+    meta.useBaseColorSpace = gm->useBaseColorSpace != 0;
+    meta.altPrimaries = uint8_t(std::min<uint32_t>(gm->altColorPrimaries, 255));
+    meta.from = "tmap item";
+    return true;
+}
 
 bool DecodeAvif(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt)
 {

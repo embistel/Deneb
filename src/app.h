@@ -1236,6 +1236,10 @@ private:
     std::wstring restartOn_;          // OnDeviceLost: Deneb starts again once this run has ended, on this file
     bool restart_ = false;
     bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR images only)
+    // The headroom a gain map is applied for (codec/gainmap.h): the monitor's when it is HDR and colours are managed, else 0.
+    float GainMapHeadroom() const { return view_.colorManage ? renderer_.DisplayHeadroom() : 0.0f; }
+    std::wstring gainMapAsked_;  // the image decoded again for gainMapAskedFor_ (UpdateOutput)
+    float gainMapAskedFor_ = -1;
     HMONITOR monitor_ = nullptr;
     // Colour management (colorprofile.h): the monitor as it is for it (read for the first frame, and again when the
     // window goes to another monitor, the displays change or Deneb comes back to the front), the profile of the

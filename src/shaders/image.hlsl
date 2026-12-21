@@ -376,6 +376,11 @@ float Eetf(float nits)
     }
     return PqToNits(e * gSrcPeakPq).x;
 }
+// BT.709 <-> BT.2020 (linear, D65), rows: scRGB output keeps the colours BT.709 cannot hold, clipped to BT.2020.
+static const float3x3 k709To2020 = {0.6274039, 0.3292830, 0.0433131, 0.0690973, 0.9195404, 0.0113623,
+                                    0.0163914, 0.0880133, 0.8955953};
+static const float3x3 k2020To709 = {1.6604910, -0.5876411, -0.0728499, -0.1245505, 1.1328999, -0.0083494,
+                                    -0.0181508, -0.1005789, 1.1187297};
 // Windowed signal (0..1, linear may exceed 1) -> output colour.
 float3 ManagedColor(float3 s)
 {
@@ -387,7 +392,10 @@ float3 ManagedColor(float3 s)
         nits = e * (gRefWhite * pow(max(ys, 1e-6), gHlgGamma - 1));
     } else if (gTransfer == 2) nits = s * gRefWhite;  // (negative: outside the primaries, clipped after the matrix)
     else nits = SrgbToLinear(saturate(s)) * gRefWhite;
-    float3 rgb = max(float3(dot(gCsc0.xyz, nits), dot(gCsc1.xyz, nits), dot(gCsc2.xyz, nits)), 0);
+    float3 rgb = float3(dot(gCsc0.xyz, nits), dot(gCsc1.xyz, nits), dot(gCsc2.xyz, nits));
+    // SDR: clipped to the output's primaries. scRGB: negative BT.709 values are the wider colours, which Windows
+    // shows on an HDR display; only what lies outside BT.2020 too is clipped (a float file's stray negatives).
+    rgb = gOutput == 1 ? mul(k2020To709, max(mul(k709To2020, rgb), 0)) : max(rgb, 0);
     if (gToneMap) {
         float m = max(rgb.r, max(rgb.g, rgb.b));
         if (m > 0) rgb *= Eetf(m) / m;
