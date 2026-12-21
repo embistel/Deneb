@@ -461,7 +461,7 @@ std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, boo
     // A TIFF file is the structure itself (its tags in the page's directory); JPEG XL keeps EXIF in a box, which may
     // be Brotli-compressed (Save does not carry it, so ReadSourceMeta leaves it).
     if (format == FileFormat::TIFF) {
-        std::vector<ExifLine> lines = DescribeExif(f.data, f.size, page);
+        std::vector<ExifLine> lines = DescribeExif(f.data, f.size, TiffPageDirectory(f.data, f.size, page));
         found = !lines.empty();
         return lines;
     }

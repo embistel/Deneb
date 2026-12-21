@@ -14,7 +14,7 @@
     "libjpeg-turbo",
     { "name": "libraw", "features": [ "dng-lossy", "openmp" ] },
     "libspng",
-    { "name": "tiff", "features": [ "jpeg", "lzma", "zip", "zstd", "webp", "libdeflate" ] },
+    { "name": "tiff", "features": [ "jpeg", "lzma", "zip", "zstd", "webp", "libdeflate", "lerc" ] },
     "charls",
     "tinyexr",
     "stb",

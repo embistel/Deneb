@@ -155,11 +155,26 @@ bool JpegColorSize(const uint8_t* data, size_t size, uint32_t& width, uint32_t& 
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
-// One page (IFD) of a multi-page TIFF, 0-based; sets out.page and out.pageCount. maxPixels > 0: a page of more
-// pixels is not decoded (err says so).
+// One page of a multi-page TIFF, 0-based; sets out.page and out.pageCount. A page is an IFD that is neither a
+// reduced-resolution image nor a transparency mask (NewSubfileType bits 0 and 2): those belong to the page before
+// them, as GDAL and Cloud Optimized GeoTIFFs write them (an overview of it, its mask: drawn as its alpha). A page of
+// more pixels than maxPixels (> 0), or of more memory than a quarter of the computer's, is read from its largest
+// overview that fits, if it has one (out.details says so); with none, maxPixels refuses it (err says so).
 bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels = 0);
+// The IFD (libtiff's directory number) of a page, as DecodeTiffPage counts pages.
+uint32_t TiffPageDirectory(const uint8_t* data, size_t size, uint32_t page);
+// Whether WIC may read a TIFF libtiff could not: false when its compression, sample format or depth is one WIC does
+// not know either (LERC, ZSTD, WebP, JPEG XL, complex or 64-bit samples ...), where WIC returns wrong pixels with no
+// error instead of failing.
+bool TiffWicMayHelp(const uint8_t* data, size_t size);
 // libjxl's working memory is recycled between JPEG XL decodes and thumbnails (BlockCache in jxl.cpp).
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err);  // libjxl alone
+// A TIFF strip or tile compressed as JPEG XL (GDAL's 50002, DNG 1.7's 52546), w x h at most: its samples as stored
+// (no colour conversion), channels per pixel interleaved (colour channels, then the extra ones), bytesPerSample each
+// (1, 2: integer or half, 4: float) in native order, into out, rows rowBytes apart. threads: libjxl's own threads
+// (for a file of few strips; else one thread, the strips decoded side by side).
+bool DecodeJxlSamples(const uint8_t* data, size_t size, uint32_t w, uint32_t h, uint32_t channels, uint32_t bytesPerSample,
+                      bool isFloat, uint8_t* out, size_t rowBytes, bool threads, std::string& err);
 // With the integrated GPU's last steps when opt allows them (igpu, jxlPath) and the image is one it takes.
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
 // Thumbnail-sized decode (longest side thumbSize, sampled like MakeThumbnailBGRA) without a full-size

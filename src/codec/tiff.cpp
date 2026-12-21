@@ -1,6 +1,12 @@
-// TIFF / BigTIFF via libtiff from memory. 8/16/32-bit integer and float samples, gray/RGB(A), strips or
-// tiles, contiguous or planar. Compressed strips/tiles decode in parallel (one TIFF handle per thread).
-// Anything else (CMYK, YCbCr subsampling, 1-bit, palette) falls back to libtiff's RGBA path.
+// TIFF / BigTIFF via libtiff from memory. Integer samples of 8 to 64 bits (odd depths unpacked), 16/24/32/64-bit
+// floats, complex samples (their amplitude), gray/RGB with any number of extra bands, a 16-bit palette; strips or
+// tiles, contiguous or planar. Compressed strips/tiles decode in parallel (one TIFF handle per thread), uncompressed
+// ones are read straight from the file's bytes on every thread. Anything else (CMYK, YCbCr subsampling, 1-4 bits,
+// an 8-bit palette) falls back to libtiff's RGBA path.
+//
+// What GeoTIFF writers put round the picture: the reduced-resolution IFDs and masks of a page are not pages (an
+// overview is read in its place when the page is too large; a mask becomes its alpha), GDAL_NODATA marks undefined
+// samples (NaN, or transparent pixels of an RGB picture), and tiles a sparse file leaves out are undefined.
 #include "codec/codec.h"
 #include "util.h"
 
@@ -9,6 +15,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <mutex>
+#include <unordered_set>
 #include <vector>
 
 namespace deneb {
@@ -80,6 +91,17 @@ float HalfToFloat(uint16_t h)
     return v;
 }
 
+// GDAL's 24-bit float: 1 sign bit, 7 exponent bits (bias 63), 16 mantissa bits.
+float Float24ToFloat(uint32_t v)
+{
+    const uint32_t e = (v >> 16) & 0x7Fu, m = v & 0xFFFFu;
+    float f;
+    if (e == 0) f = std::ldexp(float(m), -62 - 16);
+    else if (e == 127) f = m ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+    else f = std::ldexp(1.0f + float(m) / 65536.0f, int(e) - 63);
+    return (v & 0x800000u) ? -f : f;
+}
+
 void SetTiffHandlers()
 {
     static const bool s_init = [] {
@@ -89,6 +111,499 @@ void SetTiffHandlers()
     }();
     (void)s_init;
 }
+
+// ---- the IFD chain, read from the bytes (classic and BigTIFF, either byte order): which IFD is what.
+struct Ifd {
+    uint32_t dir = 0;      // libtiff's directory number
+    uint32_t nst = 0;      // NewSubfileType
+    uint32_t oldType = 0;  // SubfileType (the old tag): 2 = reduced resolution
+    uint32_t w = 0, h = 0;
+    std::string nodata;    // GDAL_NODATA (tag 42113), as written
+    bool Reduced() const { return (nst & 1u) || oldType == 2; }
+    bool Mask() const { return (nst & 4u) != 0; }
+};
+
+std::vector<Ifd> ScanIfds(const uint8_t* d, size_t n)
+{
+    std::vector<Ifd> out;
+    if (n < 16 || !((d[0] == 'I' && d[1] == 'I') || (d[0] == 'M' && d[1] == 'M'))) return out;
+    const bool le = d[0] == 'I';
+    const auto u16 = [&](uint64_t at) -> uint64_t {
+        if (at > n - 2) return 0;
+        return le ? uint64_t(d[at]) | uint64_t(d[at + 1]) << 8 : uint64_t(d[at]) << 8 | d[at + 1];
+    };
+    const auto u32 = [&](uint64_t at) -> uint64_t {
+        if (at > n - 4) return 0;
+        return le ? u16(at) | u16(at + 2) << 16 : u16(at) << 16 | u16(at + 2);
+    };
+    const auto u64 = [&](uint64_t at) -> uint64_t {
+        if (at > n - 8) return 0;
+        return le ? u32(at) | u32(at + 4) << 32 : u32(at) << 32 | u32(at + 4);
+    };
+    const uint64_t version = u16(2);
+    const bool big = version == 43;
+    if (version != 42 && !big) return out;
+    uint64_t at = big ? u64(8) : u32(4);
+    std::unordered_set<uint64_t> seen;
+    while (at >= 8 && at < n && out.size() < 65536 && seen.insert(at).second) {
+        const uint64_t count = big ? u64(at) : u16(at);
+        const uint64_t first = at + (big ? 8 : 2), esz = big ? 20 : 12;
+        if (first > n || count > (n - first) / esz) break;  // (libtiff gives up on it too)
+        Ifd f;
+        f.dir = uint32_t(out.size());
+        for (uint64_t i = 0; i < count; ++i) {
+            const uint64_t e = first + i * esz, value = e + (big ? 12 : 8);
+            const uint64_t tag = u16(e), type = u16(e + 2), cnt = big ? u64(e + 4) : u32(e + 4);
+            // SHORT, LONG or LONG8, one of them: in the entry, left-justified
+            const uint64_t scalar = type == 3 ? u16(value) : type == 4 ? u32(value) : type == 16 ? u64(value) : 0;
+            if (tag == 254) f.nst = uint32_t(scalar);
+            else if (tag == 255) f.oldType = uint32_t(scalar);
+            else if (tag == 256) f.w = uint32_t(scalar);
+            else if (tag == 257) f.h = uint32_t(scalar);
+            else if (tag == 42113 && type == 2 && cnt > 0 && cnt < 256) {
+                const uint64_t p = cnt <= (big ? 8u : 4u) ? value : big ? u64(value) : u32(value);
+                if (p < n && cnt <= n - p) f.nodata.assign(reinterpret_cast<const char*>(d + p), strnlen(reinterpret_cast<const char*>(d + p), size_t(cnt)));
+            }
+        }
+        out.push_back(std::move(f));
+        const uint64_t next = first + count * esz;
+        at = big ? u64(next) : u32(next);
+    }
+    return out;
+}
+
+// A page and what belongs to it: its overviews (largest first, as written) and the masks of each.
+struct Level {
+    uint32_t dir = 0, w = 0, h = 0;
+    int32_t mask = -1;  // the IFD of its transparency mask
+};
+struct Page {
+    Level full;
+    std::vector<Level> overviews;
+    std::string nodata;
+};
+
+std::vector<Page> PagesOf(const std::vector<Ifd>& ifds)
+{
+    std::vector<Page> pages;
+    const bool anyPage = std::any_of(ifds.begin(), ifds.end(), [](const Ifd& f) { return !f.Reduced() && !f.Mask(); });
+    for (const Ifd& f : ifds) {
+        if (!anyPage || (!f.Reduced() && !f.Mask())) {
+            Page p;
+            p.full = {f.dir, f.w, f.h};
+            p.nodata = f.nodata;
+            pages.push_back(std::move(p));
+            continue;
+        }
+        if (pages.empty()) continue;  // a reduced image or a mask before any page: of nothing shown
+        Page& p = pages.back();
+        if (!f.Mask()) {
+            if (uint64_t(f.w) * f.h < uint64_t(p.full.w) * p.full.h) p.overviews.push_back({f.dir, f.w, f.h});
+        } else if (!f.Reduced() && f.w == p.full.w && f.h == p.full.h && p.full.mask < 0) {
+            p.full.mask = int32_t(f.dir);
+        } else {
+            for (Level& l : p.overviews)
+                if (l.w == f.w && l.h == f.h && l.mask < 0) { l.mask = int32_t(f.dir); break; }
+        }
+    }
+    return pages;
+}
+
+// A quarter of the computer's memory (at least 2 GB): a page whose pixels would take more is read from an overview.
+uint64_t MemoryBudget()
+{
+    static const uint64_t s_budget = [] {
+        MEMORYSTATUSEX ms{sizeof(ms)};
+        const uint64_t total = GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : (uint64_t(8) << 30);
+        return std::max<uint64_t>(total / 4, uint64_t(2) << 30);
+    }();
+    return s_budget;
+}
+
+// GDAL_NODATA's text as a number ("nan", "-inf", "-3.4028234663852886e+38", MSVC's "-1.#INF" ...).
+bool ParseNodata(const std::string& s, double& v)
+{
+    if (s.empty()) return false;
+    if (s.find("#INF") != std::string::npos) {
+        v = s[0] == '-' ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
+        return true;
+    }
+    char* end = nullptr;
+    v = std::strtod(s.c_str(), &end);
+    return end != s.c_str();
+}
+
+// ---- samples: what a sample is in the file, read as a number
+enum class Src : uint8_t { U8, I8, U16, I16, U32, I32, U64, I64, F16, F24, F32, F64, CI16, CI32, CF32, CF64 };
+
+size_t SrcBytes(Src s)
+{
+    switch (s) {
+    case Src::U8: case Src::I8: return 1;
+    case Src::U16: case Src::I16: case Src::F16: return 2;
+    case Src::F24: return 3;
+    case Src::U32: case Src::I32: case Src::F32: case Src::CI16: return 4;
+    case Src::U64: case Src::I64: case Src::F64: case Src::CI32: case Src::CF32: return 8;
+    case Src::CF64: return 16;
+    }
+    return 1;
+}
+
+template <typename T>
+T LoadSwapped(const uint8_t* p, bool swap)
+{
+    uint8_t b[sizeof(T)];
+    std::memcpy(b, p, sizeof(T));
+    if (swap) std::reverse(b, b + sizeof(T));
+    T v;
+    std::memcpy(&v, b, sizeof(T));
+    return v;
+}
+
+uint32_t Load24(const uint8_t* p, bool swap)
+{
+    return swap ? uint32_t(p[2]) | uint32_t(p[1]) << 8 | uint32_t(p[0]) << 16 : uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16;
+}
+
+// The sample at p: its own type for integers and floats, the amplitude (double) of a complex one.
+template <Src S>
+auto Read(const uint8_t* p, bool swap)
+{
+    if constexpr (S == Src::U8) return p[0];
+    else if constexpr (S == Src::I8) return int8_t(p[0]);
+    else if constexpr (S == Src::U16) return LoadSwapped<uint16_t>(p, swap);
+    else if constexpr (S == Src::I16) return LoadSwapped<int16_t>(p, swap);
+    else if constexpr (S == Src::U32) return LoadSwapped<uint32_t>(p, swap);
+    else if constexpr (S == Src::I32) return LoadSwapped<int32_t>(p, swap);
+    else if constexpr (S == Src::U64) return LoadSwapped<uint64_t>(p, swap);
+    else if constexpr (S == Src::I64) return LoadSwapped<int64_t>(p, swap);
+    else if constexpr (S == Src::F16) return HalfToFloat(LoadSwapped<uint16_t>(p, swap));
+    else if constexpr (S == Src::F24) return Float24ToFloat(Load24(p, swap));
+    else if constexpr (S == Src::F32) return LoadSwapped<float>(p, swap);
+    else if constexpr (S == Src::F64) return LoadSwapped<double>(p, swap);
+    else if constexpr (S == Src::CI16) return std::hypot(double(LoadSwapped<int16_t>(p, swap)), double(LoadSwapped<int16_t>(p + 2, swap)));
+    else if constexpr (S == Src::CI32) return std::hypot(double(LoadSwapped<int32_t>(p, swap)), double(LoadSwapped<int32_t>(p + 4, swap)));
+    else if constexpr (S == Src::CF32) return std::hypot(double(LoadSwapped<float>(p, swap)), double(LoadSwapped<float>(p + 4, swap)));
+    else return std::hypot(LoadSwapped<double>(p, swap), LoadSwapped<double>(p + 8, swap));
+}
+
+struct Convert {
+    bool swap = false;
+    bool nodata = false;   // compare with nd (F32 output)
+    double nd = 0;
+    bool invert = false;   // MinIsWhite (integer output)
+    uint32_t invertMax = 0;
+    float scale = 1.0f;    // float output: times this (an integer alpha sample to 0..1)
+};
+
+// n samples src (stride ss bytes) to dst (stride ds elements) as O: uint8_t, uint16_t or float.
+template <Src S, typename O>
+void Run(const uint8_t* src, size_t ss, O* dst, size_t ds, uint32_t n, const Convert& k)
+{
+    constexpr bool kComplex = S == Src::CI16 || S == Src::CI32 || S == Src::CF32 || S == Src::CF64;
+    for (uint32_t i = 0; i < n; ++i, src += ss, dst += ds) {
+        const auto v = Read<S>(src, k.swap);
+        if constexpr (std::is_same_v<O, float>) {
+            float f = float(v) * k.scale;
+            if constexpr (!kComplex) {
+                using V = std::remove_cv_t<decltype(v)>;
+                if (k.nodata && (std::is_floating_point_v<V> ? double(V(k.nd)) == double(v) : double(v) == k.nd))
+                    f = std::numeric_limits<float>::quiet_NaN();
+            }
+            *dst = f;
+        } else {
+            const O o = O(v);
+            *dst = k.invert ? O(k.invertMax - o) : o;
+        }
+    }
+}
+
+template <typename O>
+void RunAny(Src s, const uint8_t* src, size_t ss, O* dst, size_t ds, uint32_t n, const Convert& k)
+{
+    switch (s) {
+#define DENEB_SRC(x) case Src::x: Run<Src::x, O>(src, ss, dst, ds, n, k); break;
+    DENEB_SRC(U8) DENEB_SRC(I8) DENEB_SRC(U16) DENEB_SRC(I16) DENEB_SRC(U32)
+    DENEB_SRC(I32) DENEB_SRC(U64) DENEB_SRC(I64) DENEB_SRC(F16) DENEB_SRC(F24) DENEB_SRC(F32) DENEB_SRC(F64)
+    DENEB_SRC(CI16) DENEB_SRC(CI32) DENEB_SRC(CF32) DENEB_SRC(CF64)
+#undef DENEB_SRC
+    }
+}
+
+// The values a source type holds (integers only; floats hold any).
+bool InRange(Src s, double v)
+{
+    if (v != std::floor(v)) return s == Src::F16 || s == Src::F24 || s == Src::F32 || s == Src::F64;
+    switch (s) {
+    case Src::U8: return v >= 0 && v <= 255;
+    case Src::I8: return v >= -128 && v <= 127;
+    case Src::U16: return v >= 0 && v <= 65535;
+    case Src::I16: return v >= -32768 && v <= 32767;
+    case Src::U32: return v >= 0 && v <= 4294967295.0;
+    case Src::I32: return v >= -2147483648.0 && v <= 2147483647.0;
+    case Src::U64: return v >= 0;
+    default: return true;
+    }
+}
+
+// Unpacks n samples of bps bits (a big-endian bit stream, as TIFF packs odd depths) from the start of a row.
+template <typename T>
+void UnpackBits(const uint8_t* p, uint32_t bps, bool sign, size_t n, T* out)
+{
+    uint64_t pos = 0;
+    for (size_t i = 0; i < n; ++i) {
+        uint64_t v = 0;
+        for (uint32_t got = 0; got < bps;) {
+            const uint64_t byte = pos >> 3;
+            const uint32_t off = uint32_t(pos & 7), take = std::min<uint32_t>(8 - off, bps - got);
+            v = (v << take) | ((p[byte] >> (8 - off - take)) & ((1u << take) - 1));
+            pos += take;
+            got += take;
+        }
+        if (sign && bps < 64 && (v >> (bps - 1)) & 1) v |= ~uint64_t(0) << bps;
+        out[i] = T(v);
+    }
+}
+
+// The fields of one IFD and how its samples become Deneb's.
+struct Plan {
+    uint32_t w = 0, h = 0;
+    uint16_t spp = 1, bps = 1, sf = SAMPLEFORMAT_UINT, photo = PHOTOMETRIC_MINISBLACK, planar = PLANARCONFIG_CONTIG,
+             comp = COMPRESSION_NONE, fill = FILLORDER_MSB2LSB;
+    bool direct = false;    // read here (else libtiff's RGBA path)
+    bool rgb = false;
+    bool palette16 = false; // a 16-bit palette: indexes to RGB
+    bool bits = false;      // an odd depth, unpacked first
+    bool alphaSample = false;  // the first extra sample is alpha (ExtraSamples 1 or 2)
+    bool complex = false;
+    Src src = Src::U8;
+    uint32_t colorCh = 1;   // colour samples used: 1 or 3
+    PixelType type = PixelType::U8;
+    uint32_t bitDepth = 8;
+    bool nodata = false;    // samples equal to nd are undefined
+    double nd = 0;
+};
+
+bool MakePlan(TIFF* tif, bool nodataGiven, double nd, Plan& p, std::string& err)
+{
+    TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &p.w);
+    TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &p.h);
+    TIFFGetFieldDefaulted(tif, TIFFTAG_SAMPLESPERPIXEL, &p.spp);
+    TIFFGetFieldDefaulted(tif, TIFFTAG_BITSPERSAMPLE, &p.bps);
+    TIFFGetFieldDefaulted(tif, TIFFTAG_SAMPLEFORMAT, &p.sf);
+    TIFFGetFieldDefaulted(tif, TIFFTAG_PLANARCONFIG, &p.planar);
+    TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &p.comp);
+    TIFFGetFieldDefaulted(tif, TIFFTAG_FILLORDER, &p.fill);
+    if (!TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &p.photo)) p.photo = p.spp >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK;
+    if (!p.w || !p.h) { err = "TIFF: no image size"; return false; }
+    if (p.photo == PHOTOMETRIC_YCBCR && p.comp == COMPRESSION_JPEG) {
+        TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
+        p.photo = PHOTOMETRIC_RGB;
+    }
+    const uint16_t sf = p.sf == SAMPLEFORMAT_VOID ? SAMPLEFORMAT_UINT : p.sf;
+    bool known = true;
+    switch (sf) {
+    case SAMPLEFORMAT_UINT:
+    case SAMPLEFORMAT_INT: {
+        const bool s = sf == SAMPLEFORMAT_INT;
+        switch (p.bps) {
+        case 8: p.src = s ? Src::I8 : Src::U8; break;
+        case 16: p.src = s ? Src::I16 : Src::U16; break;
+        case 32: p.src = s ? Src::I32 : Src::U32; break;
+        case 64: p.src = s ? Src::I64 : Src::U64; break;
+        default:  // other depths above 8 bits (24 too, as GDAL writes it): a bit stream, unpacked to 32 or 64 bits first
+            known = p.bps > 8 && p.bps < 64;
+            p.bits = true;
+            p.src = p.bps <= 32 ? (s ? Src::I32 : Src::U32) : (s ? Src::I64 : Src::U64);
+        }
+        break;
+    }
+    case SAMPLEFORMAT_IEEEFP:
+        p.src = p.bps == 16 ? Src::F16 : p.bps == 24 ? Src::F24 : p.bps == 32 ? Src::F32 : Src::F64;
+        known = p.bps == 16 || p.bps == 24 || p.bps == 32 || p.bps == 64;
+        break;
+    case SAMPLEFORMAT_COMPLEXINT:
+        p.src = p.bps == 32 ? Src::CI16 : Src::CI32;
+        known = p.bps == 32 || p.bps == 64;
+        p.complex = true;
+        break;
+    case SAMPLEFORMAT_COMPLEXIEEEFP:
+        p.src = p.bps == 64 ? Src::CF32 : Src::CF64;
+        known = p.bps == 64 || p.bps == 128;
+        p.complex = true;
+        break;
+    default: known = false;
+    }
+    p.palette16 = p.photo == PHOTOMETRIC_PALETTE && p.bps == 16 && sf == SAMPLEFORMAT_UINT;
+    p.direct = known && p.spp >= 1 && p.bps >= 8 &&
+               (p.photo == PHOTOMETRIC_MINISBLACK || p.photo == PHOTOMETRIC_MINISWHITE || p.photo == PHOTOMETRIC_RGB || p.palette16);
+    if (!p.direct) return true;
+    p.rgb = p.photo == PHOTOMETRIC_RGB && p.spp >= 3;
+    p.colorCh = p.rgb || p.palette16 ? 3 : 1;
+    const uint32_t fileColor = p.rgb ? 3 : 1;
+    // Alpha only where the file says so: GeoTIFF's extra samples are bands (NIR, SAR VH, ...), ExtraSamples 0.
+    uint16_t extra = 0;
+    uint16_t* types = nullptr;
+    if (p.spp > fileColor && TIFFGetField(tif, TIFFTAG_EXTRASAMPLES, &extra, &types) && extra && types)
+        p.alphaSample = types[0] == EXTRASAMPLE_ASSOCALPHA || types[0] == EXTRASAMPLE_UNASSALPHA;
+    p.nodata = nodataGiven && !std::isnan(nd) && !p.complex && !p.palette16 && InRange(p.src, nd);
+    p.nd = nd;
+    // U8 / U16 kept as they are (and odd depths up to 16 bits as U16); the rest, and a gray page with undefined
+    // samples (as FITS BLANK), as float with NaN. An RGB page's undefined pixels become transparent instead.
+    const bool small = !p.complex && (p.src == Src::U8 || p.src == Src::U16 || (p.bits && p.bps <= 16 && sf == SAMPLEFORMAT_UINT));
+    const bool toFloat = !small || (p.nodata && !p.rgb && !p.palette16);
+    p.type = toFloat ? PixelType::F32 : p.src == Src::U8 ? PixelType::U8 : PixelType::U16;
+    p.bitDepth = toFloat ? 32 : p.src == Src::U8 ? 8 : p.bits ? p.bps : 16;
+    return true;
+}
+
+// The pixels of a mask IFD (1 or 8 bits) as 0 or 255, w x h; false when it is not one. Its strips / tiles are
+// decoded side by side when there are many (one TIFF handle per thread). anyMasked: a pixel is 0 (a mask that
+// leaves every pixel visible, as GDAL writes for a picture with no hole, need not be drawn).
+bool ReadMask(const uint8_t* data, size_t size, uint32_t dir, uint32_t w, uint32_t h, Buffer& m, bool& anyMasked)
+{
+    Handle hm(data, size);
+    TIFF* t = hm.tif;
+    if (!t || !TIFFSetDirectory(t, tdir_t(dir))) return false;
+    uint32_t mw = 0, mh = 0;
+    uint16_t spp = 1, bps = 1, photo = PHOTOMETRIC_MINISBLACK;
+    TIFFGetField(t, TIFFTAG_IMAGEWIDTH, &mw);
+    TIFFGetField(t, TIFFTAG_IMAGELENGTH, &mh);
+    TIFFGetFieldDefaulted(t, TIFFTAG_SAMPLESPERPIXEL, &spp);
+    TIFFGetFieldDefaulted(t, TIFFTAG_BITSPERSAMPLE, &bps);
+    TIFFGetField(t, TIFFTAG_PHOTOMETRIC, &photo);
+    if (mw != w || mh != h || spp != 1 || (bps != 1 && bps != 8)) return false;
+    const bool tiled = TIFFIsTiled(t) != 0;
+    uint32_t tw = w, th = 0;
+    if (tiled) {
+        TIFFGetField(t, TIFFTAG_TILEWIDTH, &tw);
+        TIFFGetField(t, TIFFTAG_TILELENGTH, &th);
+    } else {
+        TIFFGetFieldDefaulted(t, TIFFTAG_ROWSPERSTRIP, &th);
+        th = std::min(th, h);
+    }
+    if (!tw || !th) return false;
+    const tmsize_t chunkBytes = tiled ? TIFFTileSize(t) : TIFFStripSize(t);
+    const size_t rowBytes = (size_t(tw) * bps + 7) / 8;
+    if (chunkBytes <= 0 || size_t(chunkBytes) < rowBytes) return false;
+    m.Resize(size_t(w) * h);
+    const uint32_t chunks = tiled ? TIFFNumberOfTiles(t) : TIFFNumberOfStrips(t), across = tiled ? (w + tw - 1) / tw : 1;
+    const bool invert = photo == PHOTOMETRIC_MINISWHITE;
+    std::vector<uint64_t> counts(chunks);
+    for (uint32_t c = 0; c < chunks; ++c) counts[c] = TIFFGetStrileByteCount(t, c);
+    std::atomic<bool> masked{false};
+    // chunk c from buf (r bytes; null: left out of a sparse file, masked) into m
+    const auto store = [&](uint32_t c, const uint8_t* buf, size_t r) {
+        const uint32_t x0 = tiled ? (c % across) * tw : 0, y0 = tiled ? (c / across) * th : c * th;
+        const uint32_t cw = std::min(tw, w > x0 ? w - x0 : 0), ch = std::min(th, h > y0 ? h - y0 : 0);
+        uint8_t all = 255;
+        for (uint32_t yy = 0; yy < ch; ++yy) {
+            uint8_t* d = m.data() + size_t(y0 + yy) * w + x0;
+            if (!buf || size_t(yy + 1) * rowBytes > r) { std::memset(d, 0, cw); all = 0; continue; }
+            const uint8_t* s = buf + size_t(yy) * rowBytes;
+            if (bps == 8)
+                for (uint32_t x = 0; x < cw; ++x) all &= d[x] = ((s[x] >= 128) != invert) ? 255 : 0;
+            else
+                for (uint32_t x = 0; x < cw; ++x) all &= d[x] = ((((s[x >> 3] >> (7 - (x & 7))) & 1) != 0) != invert) ? 255 : 0;
+        }
+        if (cw && ch && !all) masked = true;
+    };
+    std::atomic<uint32_t> next{0};
+    std::atomic<bool> failed{false};
+    const auto work = [&](TIFF* tt) {
+        Buffer buf{size_t(chunkBytes)};
+        uint32_t c;
+        while ((c = next.fetch_add(1)) < chunks && !failed) {
+            if (!counts[c]) { store(c, nullptr, 0); continue; }
+            const tmsize_t r = tiled ? TIFFReadEncodedTile(tt, c, buf.data(), chunkBytes) : TIFFReadEncodedStrip(tt, c, buf.data(), chunkBytes);
+            if (r < 0) { failed = true; return; }
+            store(c, buf.data(), size_t(r));
+        }
+    };
+    if (chunks >= 8 && uint64_t(w) * h >= (uint64_t(1) << 20)) {
+        ParallelFor(std::min<size_t>(MaxThreads(), chunks), [&](size_t) {
+            Handle local(data, size);
+            if (!local.tif || !TIFFSetDirectory(local.tif, tdir_t(dir))) { failed = true; return; }
+            work(local.tif);
+        });
+    } else work(t);
+    anyMasked = masked;
+    return !failed;
+}
+
+// alpha = alpha * mask (the mask 0..255), over the image's alpha channel (its last).
+void ApplyMask(Image& img, const Buffer& m)
+{
+    const uint32_t a = img.channels - 1, oc = img.channels;
+    ParallelRange(img.height, 64, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            const uint8_t* mr = m.data() + y * img.width;
+            uint8_t* row = img.Row(uint32_t(y));
+            for (uint32_t x = 0; x < img.width; ++x) {
+                const uint32_t mv = mr[x];
+                if (mv == 255) continue;
+                const size_t i = size_t(x) * oc + a;
+                if (img.type == PixelType::U8) row[i] = uint8_t(row[i] * mv / 255);
+                else if (img.type == PixelType::U16) reinterpret_cast<uint16_t*>(row)[i] = uint16_t(reinterpret_cast<uint16_t*>(row)[i] * mv / 255);
+                else reinterpret_cast<float*>(row)[i] *= float(mv) / 255.0f;
+            }
+        }
+    });
+}
+
+std::vector<Page> PagesOfData(const uint8_t* data, size_t size) { return PagesOf(ScanIfds(data, size)); }
+
+// A strip or tile compressed as JPEG 2000 (34712), w x h at most, by Deneb's own JPEG 2000 path on the CPU: its
+// samples (channels per pixel, of 8 or 16 bits) into out, rows rowBytes apart.
+bool DecodeJ2kSamples(const uint8_t* d, size_t n, uint32_t w, uint32_t h, uint32_t channels, uint32_t bps, uint8_t* out,
+                      size_t rowBytes, std::string& err)
+{
+    Image img;
+    DecodeOptions opt;
+    opt.j2kPath = CpuGpu::ForceCpu;
+    opt.igpu = false;
+    opt.computeStats = false;
+    if (!DecodeJpeg2000(d, n, img, err, opt)) return false;
+    const PixelType want = bps == 8 ? PixelType::U8 : PixelType::U16;
+    if (img.width > w || img.height > h || (bps != 8 && bps != 16) || img.type != want || img.IsRawBayer()) {
+        err = "TIFF: a JPEG 2000 strip/tile unlike the image";
+        return false;
+    }
+    const uint32_t take = std::min(channels, img.srcChannels ? img.srcChannels : img.channels);
+    const size_t b = bps / 8;
+    for (uint32_t y = 0; y < img.height; ++y) {
+        const uint8_t* s = img.Row(y);
+        uint8_t* o = out + size_t(y) * rowBytes;
+        for (uint32_t x = 0; x < img.width; ++x)
+            std::memcpy(o + size_t(x) * channels * b, s + size_t(x) * img.PixelBytes(), take * b);
+    }
+    return true;
+}
+}
+
+uint32_t TiffPageDirectory(const uint8_t* data, size_t size, uint32_t page)
+{
+    const std::vector<Page> pages = PagesOfData(data, size);
+    return page < pages.size() ? pages[page].full.dir : page;
+}
+
+bool TiffWicMayHelp(const uint8_t* data, size_t size)
+{
+    SetTiffHandlers();
+    t_tiffError.clear();
+    Handle h(data, size);
+    if (!h.tif) return true;  // (WIC may read a header libtiff cannot)
+    uint16_t comp = COMPRESSION_NONE, sf = SAMPLEFORMAT_UINT, bps = 1;
+    TIFFGetFieldDefaulted(h.tif, TIFFTAG_COMPRESSION, &comp);
+    TIFFGetFieldDefaulted(h.tif, TIFFTAG_SAMPLEFORMAT, &sf);
+    TIFFGetFieldDefaulted(h.tif, TIFFTAG_BITSPERSAMPLE, &bps);
+    // WIC's TIFF codec: none, CCITT, LZW, old and new JPEG, Deflate, PackBits; integers and floats up to 32 bits
+    static const uint16_t kWic[] = {COMPRESSION_NONE, COMPRESSION_CCITTRLE, COMPRESSION_CCITTFAX3, COMPRESSION_CCITTFAX4,
+                                    COMPRESSION_LZW, COMPRESSION_OJPEG, COMPRESSION_JPEG, COMPRESSION_ADOBE_DEFLATE,
+                                    COMPRESSION_DEFLATE, COMPRESSION_PACKBITS};
+    const bool codec = std::find(std::begin(kWic), std::end(kWic), comp) != std::end(kWic);
+    const bool samples = (sf == SAMPLEFORMAT_UINT || sf == SAMPLEFORMAT_INT || sf == SAMPLEFORMAT_IEEEFP || sf == SAMPLEFORMAT_VOID) && bps <= 32;
+    return codec && samples;
 }
 
 void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta, uint32_t page)
@@ -98,7 +613,8 @@ void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta, uint32_t
     t_tiffError.clear();
     Handle h(data, size);
     if (!h.tif) return;
-    if (page > 0 && !TIFFSetDirectory(h.tif, tdir_t(page))) return;
+    const uint32_t dir = TiffPageDirectory(data, size, page);
+    if (dir > 0 && !TIFFSetDirectory(h.tif, tdir_t(dir))) return;
     uint32_t count = 0;
     void* icc = nullptr;
     if (TIFFGetField(h.tif, TIFFTAG_ICCPROFILE, &count, &icc) && icc && count) {
@@ -159,47 +675,74 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     Handle h(data, size);
     if (!h.tif) { err = t_tiffError.empty() ? "TIFF: cannot open" : t_tiffError; return false; }
     TIFF* tif = h.tif;
-    // Every IFD in the chain is a page (reduced-resolution images too, as other viewers list them). The first page
-    // is read exactly as a single-page file; a later one is switched to before any of its fields is read.
-    const int pages = TIFFNumberOfDirectories(tif);
-    if (page > 0 && (int64_t(page) >= pages || !TIFFSetDirectory(tif, tdir_t(page)))) {
-        err = t_tiffError.empty() ? Format("TIFF: no page %u (the file has %d)", page + 1, pages) : t_tiffError;
+    // The pages: every IFD but the overviews and masks of another (a file whose chain cannot be walked here: every
+    // IFD libtiff finds). The first page is read exactly as a single-page file; a later one is switched to before
+    // any of its fields is read.
+    const std::vector<Page> pages = PagesOfData(data, size);
+    const uint32_t pageCount = pages.empty() ? uint32_t(TIFFNumberOfDirectories(tif)) : uint32_t(pages.size());
+    if (page >= std::max(pageCount, 1u)) {
+        err = Format("TIFF: no page %u (the file has %u)", page + 1, pageCount);
         return false;
     }
-    uint32_t w = 0, ht = 0;
-    uint16_t spp = 1, bps = 1, sf = SAMPLEFORMAT_UINT, photo = PHOTOMETRIC_MINISBLACK, planar = PLANARCONFIG_CONTIG, comp = COMPRESSION_NONE;
-    TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &w);
-    TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &ht);
-    TIFFGetFieldDefaulted(tif, TIFFTAG_SAMPLESPERPIXEL, &spp);
-    TIFFGetFieldDefaulted(tif, TIFFTAG_BITSPERSAMPLE, &bps);
-    TIFFGetFieldDefaulted(tif, TIFFTAG_SAMPLEFORMAT, &sf);
-    TIFFGetFieldDefaulted(tif, TIFFTAG_PLANARCONFIG, &planar);
-    TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &comp);
-    if (!TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photo)) photo = spp >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK;
-    if (!w || !ht) { err = "TIFF: no image size"; return false; }
-    if (maxPixels && uint64_t(w) * ht > maxPixels) { err = Format("TIFF: page %u is %ux%u, too large here", page + 1, w, ht); return false; }
-    // The orientation tag (as EXIF's, which copies it): the pixels are read as stored, then turned (libtiff's RGBA
-    // reader would flip them, but not turn them a quarter).
+    Level level{page, 0, 0, -1};
+    double nd = 0;
+    bool ndGiven = false;
+    if (!pages.empty()) {
+        level = pages[page].full;
+        ndGiven = ParseNodata(pages[page].nodata, nd);
+    }
+    if (level.dir > 0 && !TIFFSetDirectory(tif, tdir_t(level.dir))) {
+        err = t_tiffError.empty() ? Format("TIFF: no page %u (the file has %u)", page + 1, pageCount) : t_tiffError;
+        return false;
+    }
+    Plan p;
+    if (!MakePlan(tif, ndGiven, nd, p, err)) return false;
+    // The orientation tag (as EXIF's, which copies it), the page's (an overview may not repeat it): the pixels are
+    // read as stored, then turned (libtiff's RGBA reader would flip them, but not turn them a quarter).
     uint16_t orient = ORIENTATION_TOPLEFT;
     TIFFGetFieldDefaulted(tif, TIFFTAG_ORIENTATION, &orient);
     if (orient < 1 || orient > 8) orient = ORIENTATION_TOPLEFT;
-
-    if (photo == PHOTOMETRIC_YCBCR && comp == COMPRESSION_JPEG) {
-        TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
-        photo = PHOTOMETRIC_RGB;
+    // Too large for the memory (or for maxPixels): its largest overview that fits.
+    std::string levelNote;
+    {
+        const auto bytesOf = [](const Plan& q) {
+            const uint64_t ch = q.direct ? (q.colorCh == 3 ? 4 : q.colorCh + (q.alphaSample ? 1 : 0)) : 4;
+            return uint64_t(q.w) * q.h * ch * (q.direct ? BytesPerSample(q.type) : 1);
+        };
+        const auto fits = [&](uint64_t px, uint64_t bytes) { return maxPixels ? px <= maxPixels : bytes <= MemoryBudget(); };
+        const uint64_t fullPx = uint64_t(p.w) * p.h;
+        if (!fits(fullPx, bytesOf(p)) && !pages.empty()) {
+            const uint64_t perPixel = std::max<uint64_t>(1, bytesOf(p) / std::max<uint64_t>(fullPx, 1));
+            for (const Level& l : pages[page].overviews) {
+                const uint64_t px = uint64_t(l.w) * l.h;
+                if (!fits(px, px * perPixel)) continue;
+                if (!TIFFSetDirectory(tif, tdir_t(l.dir))) break;
+                Plan q;
+                if (!MakePlan(tif, ndGiven, nd, q, err)) return false;
+                levelNote = Format("overview %ux%u of %ux%u", q.w, q.h, p.w, p.h);
+                p = q;
+                level = l;
+                break;
+            }
+        }
+        if (levelNote.empty() && maxPixels && fullPx > maxPixels) {
+            err = Format("TIFF: page %u is %ux%u, too large here", page + 1, p.w, p.h);
+            return false;
+        }
     }
-    const bool direct = (bps == 8 || bps == 16 || bps == 32) &&
-                        (photo == PHOTOMETRIC_MINISBLACK || photo == PHOTOMETRIC_MINISWHITE || photo == PHOTOMETRIC_RGB) &&
-                        spp >= 1 && spp <= 8 && (sf == SAMPLEFORMAT_UINT || sf == SAMPLEFORMAT_INT || sf == SAMPLEFORMAT_IEEEFP) &&
-                        !(bps == 8 && sf == SAMPLEFORMAT_IEEEFP);
-    if (direct) {
-        const bool rgb = photo == PHOTOMETRIC_RGB && spp >= 3;
-        const uint32_t colorCh = rgb ? 3 : 1;
-        const uint32_t useCh = std::min<uint32_t>(spp, colorCh + 1);  // color + optional alpha (extra sample)
-        const bool toFloat = sf == SAMPLEFORMAT_IEEEFP || sf == SAMPLEFORMAT_INT || bps == 32;
-        const PixelType type = toFloat ? PixelType::F32 : bps == 16 ? PixelType::U16 : PixelType::U8;
-        out.Allocate(w, ht, useCh, type, toFloat ? 32 : bps);
-        const size_t sb = bps / 8;
+    const uint32_t w = p.w, ht = p.h;
+    Buffer mask;
+    bool anyMasked = false;
+    const bool maskRead = level.mask >= 0 && ReadMask(data, size, uint32_t(level.mask), w, ht, mask, anyMasked);
+    const bool hasMask = maskRead && anyMasked;
+    if (maskRead && !anyMasked) mask.Clear();
+    uint32_t bandsShown = 0;
+
+    if (p.direct) {
+        const bool alphaOut = p.alphaSample || hasMask || (p.nodata && p.rgb);
+        out.Allocate(w, ht, p.colorCh + (alphaOut ? 1 : 0), p.type, p.bitDepth);
+        const uint32_t oc = out.channels, alphaCh = alphaOut ? p.colorCh : UINT32_MAX;
+        const size_t ob = BytesPerSample(p.type), pixelBytes = out.PixelBytes();
         const bool tiled = TIFFIsTiled(tif) != 0;
         uint32_t tw = w, th = 0;
         if (tiled) {
@@ -210,124 +753,292 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             th = std::min(th, ht);
         }
         if (!tw || !th) { err = "TIFF: bad strip/tile size"; return false; }
+        const bool separate = p.planar == PLANARCONFIG_SEPARATE && p.spp > 1;
         const uint32_t nChunks = tiled ? TIFFNumberOfTiles(tif) : TIFFNumberOfStrips(tif);
         const uint32_t tilesAcross = tiled ? (w + tw - 1) / tw : 1;
-        const uint32_t chunksPerPlane = planar == PLANARCONFIG_SEPARATE ? nChunks / spp : nChunks;
-        const uint32_t samplesPerChunkPixel = planar == PLANARCONFIG_SEPARATE ? 1 : spp;
-        const tmsize_t chunkBytes = tiled ? TIFFTileSize(tif) : TIFFStripSize(tif);
-        const bool invert = photo == PHOTOMETRIC_MINISWHITE;
-        const uint32_t oc = out.channels;
-        std::atomic<bool> failed{false};
-
-        auto storeChunk = [&](uint32_t chunk, const uint8_t* buf) {
-            const uint32_t plane = planar == PLANARCONFIG_SEPARATE ? chunk / chunksPerPlane : 0;
-            const uint32_t idx = chunk % chunksPerPlane;
-            const uint32_t x0 = tiled ? (idx % tilesAcross) * tw : 0;
-            const uint32_t y0 = tiled ? (idx / tilesAcross) * th : idx * th;
-            const uint32_t cw = std::min(tw, w > x0 ? w - x0 : 0), chh = std::min(th, ht > y0 ? ht - y0 : 0);
-            for (uint32_t yy = 0; yy < chh; ++yy) {
-                const uint8_t* src = buf + size_t(yy) * tw * samplesPerChunkPixel * sb;
-                uint8_t* row = out.Row(y0 + yy);
-                for (uint32_t xx = 0; xx < cw; ++xx) {
-                    for (uint32_t s = 0; s < samplesPerChunkPixel; ++s) {
-                        const uint32_t c = planar == PLANARCONFIG_SEPARATE ? plane : s;
-                        if (c >= useCh) continue;
-                        const uint8_t* sp = src + (size_t(xx) * samplesPerChunkPixel + s) * sb;
-                        const size_t di = size_t(x0 + xx) * oc + c;
-                        if (type == PixelType::U8) {
-                            uint8_t v = *sp;
-                            row[di] = invert && c < colorCh ? uint8_t(255 - v) : v;
-                        } else if (type == PixelType::U16) {
-                            uint16_t v;
-                            std::memcpy(&v, sp, 2);
-                            reinterpret_cast<uint16_t*>(row)[di] = invert && c < colorCh ? uint16_t(65535 - v) : v;
-                        } else {
-                            float v = 0;
-                            if (sf == SAMPLEFORMAT_IEEEFP) {
-                                if (bps == 32) std::memcpy(&v, sp, 4);
-                                else if (bps == 16) {
-                                    uint16_t hv;
-                                    std::memcpy(&hv, sp, 2);
-                                    v = HalfToFloat(hv);
-                                }
-                            } else if (sf == SAMPLEFORMAT_INT) {
-                                if (bps == 8) v = float(*reinterpret_cast<const int8_t*>(sp));
-                                else if (bps == 16) { int16_t iv; std::memcpy(&iv, sp, 2); v = float(iv); }
-                                else { int32_t iv; std::memcpy(&iv, sp, 4); v = float(iv); }
-                            } else {
-                                uint32_t uv; std::memcpy(&uv, sp, 4); v = float(uv);
-                            }
-                            reinterpret_cast<float*>(row)[di] = v;
+        const uint32_t chunksPerPlane = separate ? std::max(1u, nChunks / p.spp) : nChunks;
+        const uint32_t spc = separate ? 1 : p.spp;  // samples per pixel within a chunk
+        const size_t rowBytes = (uint64_t(tw) * spc * p.bps + 7) / 8;
+        const tmsize_t libChunk = tiled ? TIFFTileSize(tif) : TIFFStripSize(tif);
+        if (libChunk <= 0) { err = t_tiffError.empty() ? "TIFF: bad strip/tile size" : t_tiffError; return false; }
+        const size_t chunkBytes = std::max<size_t>(size_t(libChunk), rowBytes * th);
+        const size_t sb = p.bits ? (p.bps <= 32 ? 4 : 8) : SrcBytes(p.src);  // bytes of a sample as read
+        uint16_t* cmap[3] = {};
+        if (p.palette16 && !TIFFGetField(tif, TIFFTAG_COLORMAP, &cmap[0], &cmap[1], &cmap[2])) { err = "TIFF: palette without a colour map"; return false; }
+        bandsShown = (p.palette16 ? 1 : p.colorCh) + (p.alphaSample ? 1 : 0);
+        const uint32_t fileColor = p.rgb ? 3 : 1;
+        const uint32_t alphaSampleIndex = fileColor;  // (the first extra sample)
+        const bool swapped = TIFFIsByteSwapped(tif) != 0;
+        // The rows [r0, r1) of chunk c, from buf (its rows rowBytes apart; null: a chunk the file leaves out).
+        // fileBytes: straight from the file, in its byte order.
+        const auto storeRows = [&](uint32_t c, const uint8_t* buf, uint32_t r0, uint32_t r1, bool fileBytes) {
+            const uint32_t plane = separate ? c / chunksPerPlane : 0, idx = c % chunksPerPlane;
+            const uint32_t x0 = tiled ? (idx % tilesAcross) * tw : 0, y0 = tiled ? (idx / tilesAcross) * th : idx * th;
+            if (x0 >= w || y0 >= ht) return;
+            const uint32_t cw = std::min(tw, w - x0), chh = std::min(th, ht - y0);
+            r1 = std::min(r1, chh);
+            // destination channel d <- chunk sample s
+            uint32_t dst[5], srcS[5], nMap = 0;
+            if (p.palette16) {
+                if (!separate || plane == 0) { dst[nMap] = 0; srcS[nMap++] = 0; }
+                if (p.alphaSample && (separate ? plane == 1 : true)) { dst[nMap] = alphaCh; srcS[nMap++] = separate ? 0 : 1; }
+            } else {
+                for (uint32_t d = 0; d < p.colorCh; ++d)
+                    if (!separate || plane == d) { dst[nMap] = d; srcS[nMap++] = separate ? 0 : d; }
+                if (p.alphaSample && (!separate || plane == alphaSampleIndex)) { dst[nMap] = alphaCh; srcS[nMap++] = separate ? 0 : alphaSampleIndex; }
+            }
+            const bool fillAlpha = alphaOut && !p.alphaSample && (!separate || plane == 0);
+            if (!nMap && !fillAlpha) return;
+            Convert k;
+            k.swap = fileBytes && swapped && !p.bits;
+            k.nodata = p.nodata && p.type == PixelType::F32;
+            k.nd = p.nd;
+            k.invert = p.photo == PHOTOMETRIC_MINISWHITE && p.type != PixelType::F32;
+            k.invertMax = p.type == PixelType::U8 ? 255u : (1u << p.bitDepth) - 1u;
+            thread_local std::vector<uint64_t> unpacked;
+            for (uint32_t yy = r0; yy < r1; ++yy) {
+                uint8_t* row = out.Row(y0 + yy) + size_t(x0) * pixelBytes;
+                const uint8_t* src = buf ? buf + size_t(yy) * rowBytes : nullptr;
+                if (src && p.bits) {  // odd depths: to 32 / 64-bit samples first
+                    unpacked.resize(size_t(cw) * spc);
+                    if (sb == 4) UnpackBits(src, p.bps, p.sf == SAMPLEFORMAT_INT, size_t(cw) * spc, reinterpret_cast<uint32_t*>(unpacked.data()));
+                    else UnpackBits(src, p.bps, p.sf == SAMPLEFORMAT_INT, size_t(cw) * spc, unpacked.data());
+                    src = reinterpret_cast<const uint8_t*>(unpacked.data());
+                }
+                for (uint32_t m = 0; m < nMap; ++m) {
+                    uint8_t* d = row + size_t(dst[m]) * ob;
+                    if (!src) {  // left out of the file: the nodata value (NaN in float; then transparent), else 0, as GDAL
+                        const bool undefined = p.nodata && dst[m] != alphaCh;
+                        const float f = undefined ? std::numeric_limits<float>::quiet_NaN() : 0.0f;
+                        const uint16_t u = undefined ? uint16_t(p.nd) : 0;
+                        for (uint32_t x = 0; x < cw; ++x) {
+                            uint8_t* q = d + size_t(x) * pixelBytes;
+                            if (p.type == PixelType::F32) std::memcpy(q, &f, 4);
+                            else if (p.type == PixelType::U16) std::memcpy(q, &u, 2);
+                            else *q = uint8_t(u);
+                        }
+                        continue;
+                    }
+                    const uint8_t* s = src + size_t(srcS[m]) * sb;
+                    const size_t ss = size_t(spc) * sb;
+                    if (p.palette16 && dst[m] == 0) {
+                        uint16_t* o = reinterpret_cast<uint16_t*>(d);
+                        for (uint32_t x = 0; x < cw; ++x, s += ss, o += oc) {
+                            const uint16_t i = Read<Src::U16>(s, k.swap);
+                            o[0] = cmap[0][i];
+                            o[1] = cmap[1][i];
+                            o[2] = cmap[2][i];
+                        }
+                        continue;
+                    }
+                    Convert ka = k;
+                    if (dst[m] == alphaCh) {  // alpha: as stored, but 0..1 in a float picture (from 8 to 16 bits; a wider
+                        ka.nodata = ka.invert = false;  // integer's, of no known scale, as stored: opaque from 1)
+                        if (p.sf != SAMPLEFORMAT_IEEEFP && !p.complex && p.bps <= 16)
+                            ka.scale = float(1.0 / double((uint64_t(1) << (p.sf == SAMPLEFORMAT_INT ? p.bps - 1 : p.bps)) - 1));
+                    }
+                    if (p.type == PixelType::U8) RunAny(p.src, s, ss, d, oc, cw, ka);
+                    else if (p.type == PixelType::U16) RunAny(p.src, s, ss, reinterpret_cast<uint16_t*>(d), oc, cw, ka);
+                    else RunAny(p.src, s, ss, reinterpret_cast<float*>(d), oc, cw, ka);
+                }
+                if (fillAlpha) {  // opaque, but where the mask hides a pixel or a sparse file leaves out a nodata one
+                    uint8_t* d = row + size_t(alphaCh) * ob;
+                    const bool on = buf || !p.nodata;
+                    const uint8_t* mr = hasMask ? mask.data() + size_t(y0 + yy) * w + x0 : nullptr;
+                    if (p.type == PixelType::U8) {
+                        for (uint32_t x = 0; x < cw; ++x, d += pixelBytes) *d = on ? (mr ? mr[x] : 255) : 0;
+                    } else if (p.type == PixelType::U16) {
+                        for (uint32_t x = 0; x < cw; ++x, d += pixelBytes) {
+                            const uint16_t v = on && (!mr || mr[x]) ? 65535 : 0;
+                            std::memcpy(d, &v, 2);
+                        }
+                    } else {
+                        for (uint32_t x = 0; x < cw; ++x, d += pixelBytes) {
+                            const float v = on && (!mr || mr[x]) ? 1.0f : 0.0f;
+                            std::memcpy(d, &v, 4);
                         }
                     }
                 }
             }
         };
 
-        const bool parallel = comp != COMPRESSION_NONE && nChunks >= 8 && size_t(w) * ht >= (size_t(1) << 20);
-        if (parallel) {
-            const size_t workers = std::min<size_t>(MaxThreads(), nChunks);
-            std::atomic<uint32_t> next{0};
-            ParallelFor(workers, [&](size_t) {
-                Handle local(data, size);
-                if (!local.tif || (page > 0 && !TIFFSetDirectory(local.tif, tdir_t(page)))) { failed = true; return; }
-                if (photo == PHOTOMETRIC_RGB && comp == COMPRESSION_JPEG) TIFFSetField(local.tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
-                Buffer buf{size_t(chunkBytes)};
-                uint32_t c;
-                while ((c = next.fetch_add(1)) < nChunks && !failed) {
-                    tmsize_t r = tiled ? TIFFReadEncodedTile(local.tif, c, buf.data(), chunkBytes)
-                                       : TIFFReadEncodedStrip(local.tif, c, buf.data(), chunkBytes);
-                    if (r < 0) { failed = true; return; }
-                    storeChunk(c, buf.data());
-                }
-            });
-        } else {
-            Buffer buf{size_t(chunkBytes)};
-            for (uint32_t c = 0; c < nChunks && !failed; ++c) {
-                tmsize_t r = tiled ? TIFFReadEncodedTile(tif, c, buf.data(), chunkBytes) : TIFFReadEncodedStrip(tif, c, buf.data(), chunkBytes);
-                if (r < 0) failed = true;
-                else storeChunk(c, buf.data());
+        // Planar files: only the planes shown are read (a 13-band Sentinel-2 stack's first).
+        const auto planeUsed = [&](uint32_t c) {
+            if (!separate) return true;
+            const uint32_t plane = c / chunksPerPlane;
+            return plane < (p.palette16 ? 1 : p.colorCh) || (p.alphaSample && plane == alphaSampleIndex);
+        };
+        // Where each chunk is, read once (libtiff may load the arrays lazily, which is not for several threads).
+        std::vector<uint64_t> offsets(nChunks), counts(nChunks);
+        for (uint32_t c = 0; c < nChunks; ++c) {
+            offsets[c] = TIFFGetStrileOffset(tif, c);
+            counts[c] = TIFFGetStrileByteCount(tif, c);
+        }
+        const auto rowsOf = [&](uint32_t c) {
+            const uint32_t idx = c % chunksPerPlane, y0 = tiled ? (idx / tilesAcross) * th : idx * th;
+            return y0 < ht ? std::min(th, ht - y0) : 0u;
+        };
+        // Uncompressed: the rows straight from the file's bytes (when they are all there), on every thread.
+        const bool fromFile = p.comp == COMPRESSION_NONE && p.fill == FILLORDER_MSB2LSB;
+        const auto inFile = [&](uint32_t c) {
+            const uint64_t need = uint64_t(rowBytes) * rowsOf(c);
+            return counts[c] && offsets[c] < size && need <= size - offsets[c] && counts[c] >= need;
+        };
+        const bool large = uint64_t(w) * ht >= (uint64_t(1) << 20);
+        std::atomic<bool> failed{false};
+        bool parallel = false, done = false;
+        if (fromFile) {
+            // work items of at most 64 rows, so one strip of the whole picture is shared too
+            struct Item { uint32_t c, r0, r1; };
+            std::vector<Item> items;
+            bool allThere = true;
+            for (uint32_t c = 0; c < nChunks; ++c) {
+                if (!planeUsed(c)) continue;
+                if (counts[c] && !inFile(c)) { allThere = false; break; }
+                const uint32_t rows = rowsOf(c);
+                for (uint32_t r = 0; r < rows; r += 64) items.push_back({c, r, std::min(rows, r + 64)});
+            }
+            if (allThere) {
+                parallel = large && items.size() > 1;
+                const auto doItem = [&](const Item& it) {
+                    storeRows(it.c, counts[it.c] ? data + offsets[it.c] : nullptr, it.r0, it.r1, true);
+                };
+                if (parallel) {
+                    ChunkQueue q(items.size(), std::max<size_t>(1, items.size() / (MaxThreads() * 8)));
+                    ParallelFor(std::min<size_t>(MaxThreads(), items.size()), [&](size_t) {
+                        size_t b, e;
+                        while (q.Take(b, e))
+                            for (size_t i = b; i < e; ++i) doItem(items[i]);
+                    });
+                } else for (const Item& it : items) doItem(it);
+                done = true;
             }
         }
-        if (failed) { err = t_tiffError.empty() ? "TIFF: read error" : t_tiffError; return false; }
-        // Pad RGB to opaque RGBA.
-        if (useCh == 3) {
-            for (uint32_t y = 0; y < ht; ++y) {
-                uint8_t* row = out.Row(y);
-                for (uint32_t x = 0; x < w; ++x) {
-                    if (type == PixelType::U8) row[size_t(x) * 4 + 3] = 255;
-                    else if (type == PixelType::U16) reinterpret_cast<uint16_t*>(row)[size_t(x) * 4 + 3] = 65535;
-                    else reinterpret_cast<float*>(row)[size_t(x) * 4 + 3] = 1.0f;
+        std::mutex errMutex;
+        std::string chunkErr;  // (a decoder's own, from any thread)
+        if (!done) {
+            // JPEG XL and JPEG 2000 strips / tiles, which libtiff has no codec for: decoded here, from the file's bytes
+            const bool ownJxl = p.comp == 50002 || p.comp == 52546, ownJ2k = p.comp == 34712;
+            parallel = p.comp != COMPRESSION_NONE && !ownJ2k && nChunks >= 8 && large;
+            const auto readChunk = [&](TIFF* t, uint32_t c, Buffer& buf) {
+                if (!planeUsed(c)) return true;
+                if (!counts[c]) { storeRows(c, nullptr, 0, th, false); return true; }  // (a sparse file's)
+                if (ownJxl || ownJ2k) {
+                    std::string e;
+                    bool ok = offsets[c] < size && counts[c] <= size - offsets[c];
+                    if (!ok) e = "TIFF: strip/tile past the end of the file";
+                    else if (ownJxl)
+                        ok = DecodeJxlSamples(data + offsets[c], size_t(counts[c]), tw, th, spc, uint32_t(p.bps / 8),
+                                              p.sf == SAMPLEFORMAT_IEEEFP, buf.data(), rowBytes, !parallel && large, e);
+                    else ok = DecodeJ2kSamples(data + offsets[c], size_t(counts[c]), tw, th, spc, p.bps, buf.data(), rowBytes, e);
+                    if (!ok) {
+                        std::lock_guard lk(errMutex);
+                        if (chunkErr.empty()) chunkErr = e;
+                        return false;
+                    }
+                    storeRows(c, buf.data(), 0, th, false);
+                    return true;
                 }
+                const tmsize_t r = tiled ? TIFFReadEncodedTile(t, c, buf.data(), tmsize_t(chunkBytes))
+                                         : TIFFReadEncodedStrip(t, c, buf.data(), tmsize_t(chunkBytes));
+                if (r < 0) return false;
+                storeRows(c, buf.data(), 0, th, false);
+                return true;
+            };
+            if (parallel) {
+                const size_t workers = std::min<size_t>(MaxThreads(), nChunks);
+                std::atomic<uint32_t> next{0};
+                const uint32_t dir = level.dir;
+                ParallelFor(workers, [&](size_t) {
+                    Handle local(data, size);
+                    if (!local.tif || (dir > 0 && !TIFFSetDirectory(local.tif, tdir_t(dir)))) { failed = true; return; }
+                    if (p.rgb && p.comp == COMPRESSION_JPEG) TIFFSetField(local.tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
+                    Buffer buf{chunkBytes};
+                    uint32_t c;
+                    while ((c = next.fetch_add(1)) < nChunks && !failed)
+                        if (!readChunk(local.tif, c, buf)) { failed = true; return; }
+                });
+            } else {
+                Buffer buf{chunkBytes};
+                for (uint32_t c = 0; c < nChunks && !failed; ++c)
+                    if (!readChunk(tif, c, buf)) failed = true;
             }
+        }
+        if (failed) { err = !chunkErr.empty() ? chunkErr : t_tiffError.empty() ? "TIFF: read error" : t_tiffError; return false; }
+        // An RGB page's undefined pixels (every colour sample the nodata value; NaN once in float): transparent.
+        if (p.nodata && p.rgb) {
+            const double v = p.nd;
+            ParallelRange(ht, 64, [&](size_t y0, size_t y1) {
+                for (size_t y = y0; y < y1; ++y) {
+                    uint8_t* row = out.Row(uint32_t(y));
+                    for (uint32_t x = 0; x < w; ++x) {
+                        uint8_t* px = row + size_t(x) * pixelBytes;
+                        if (p.type == PixelType::U8) {
+                            if (px[0] == v && px[1] == v && px[2] == v) px[3] = 0;
+                        } else if (p.type == PixelType::U16) {
+                            uint16_t* q = reinterpret_cast<uint16_t*>(px);
+                            if (q[0] == v && q[1] == v && q[2] == v) q[3] = 0;
+                        } else {
+                            float* q = reinterpret_cast<float*>(px);
+                            if (std::isnan(q[0]) && std::isnan(q[1]) && std::isnan(q[2])) q[3] = 0;
+                        }
+                    }
+                }
+            });
         }
         out.decoder = parallel ? "libtiff (parallel)" : "libtiff";
     } else {
         // Generic path: libtiff converts to 8-bit RGBA (handles palette, CMYK, YCbCr, 1/2/4-bit, ...).
         out.Allocate(w, ht, 4, PixelType::U8, 8);
-        if (!TIFFReadRGBAImageOriented(tif, w, ht, reinterpret_cast<uint32_t*>(out.pixels.data()), orient, 0)) {
+        uint16_t stored = ORIENTATION_TOPLEFT;  // (this IFD's own: the rows as they are, turned below)
+        TIFFGetFieldDefaulted(tif, TIFFTAG_ORIENTATION, &stored);
+        if (!TIFFReadRGBAImageOriented(tif, w, ht, reinterpret_cast<uint32_t*>(out.pixels.data()), stored, 0)) {
             err = t_tiffError.empty() ? "TIFF: unsupported layout" : t_tiffError;
             return false;
         }
         uint16_t extra = 0;
         uint16_t* extraTypes = nullptr;
         TIFFGetField(tif, TIFFTAG_EXTRASAMPLES, &extra, &extraTypes);
-        out.srcChannels = extra ? 4 : 3;
-        if (photo == PHOTOMETRIC_PALETTE || photo == PHOTOMETRIC_MINISBLACK || photo == PHOTOMETRIC_MINISWHITE) CollapseGrayRGB(out);
+        const bool alpha = extra && extraTypes && (extraTypes[0] == EXTRASAMPLE_ASSOCALPHA || extraTypes[0] == EXTRASAMPLE_UNASSALPHA);
+        out.srcChannels = alpha || hasMask ? 4 : 3;
+        if (extra && !alpha) {  // an unspecified extra sample, which libtiff takes as alpha: opaque
+            for (uint32_t y = 0; y < ht; ++y) {
+                uint8_t* row = out.Row(y);
+                for (uint32_t x = 0; x < w; ++x) row[size_t(x) * 4 + 3] = 255;
+            }
+        }
+        if (!hasMask && (p.photo == PHOTOMETRIC_PALETTE || p.photo == PHOTOMETRIC_MINISBLACK || p.photo == PHOTOMETRIC_MINISWHITE ||
+                         p.photo == PHOTOMETRIC_LOGL)) CollapseGrayRGB(out);
         out.decoder = "libtiff (RGBA)";
     }
+    if (hasMask && (!p.direct || p.alphaSample)) ApplyMask(out, mask);  // (else written with the samples)
     if (orient != ORIENTATION_TOPLEFT) {
         ApplyOrientation(out, orient);
         out.orientation = orient;
     }
+    const uint16_t comp = p.comp;
     static const char* kComp[] = {"", "none", "CCITT RLE", "CCITT G3", "CCITT G4", "LZW", "OJPEG", "JPEG"};
-    std::string cname = comp < 8 ? kComp[comp] : comp == COMPRESSION_ADOBE_DEFLATE || comp == COMPRESSION_DEFLATE ? "deflate"
+    std::string details = comp < 8 ? kComp[comp] : comp == COMPRESSION_ADOBE_DEFLATE || comp == COMPRESSION_DEFLATE ? "deflate"
                                                : comp == COMPRESSION_ZSTD ? "zstd" : comp == COMPRESSION_LZMA ? "lzma"
-                                               : comp == COMPRESSION_WEBP ? "webp" : comp == COMPRESSION_PACKBITS ? "packbits" : Format("compression %u", comp);
+                                               : comp == COMPRESSION_WEBP ? "webp" : comp == COMPRESSION_PACKBITS ? "packbits"
+                                               : comp == COMPRESSION_LERC ? "LERC" : comp == 50001 ? "WebP"
+                                               : comp == 50002 || comp == 52546 ? "JPEG XL" : comp == 34712 ? "JPEG 2000"
+                                               : Format("compression %u", comp);
+    const auto add = [&](const std::string& s) { details += (details.empty() ? "" : ", ") + s; };
+    if (pageCount > 1) add(Format("page %u/%u", page + 1, pageCount));
+    if (!levelNote.empty()) add(levelNote);
+    else if (!pages.empty() && !pages[page].overviews.empty()) add(Format("%zu overviews", pages[page].overviews.size()));
+    if (p.photo == PHOTOMETRIC_MINISWHITE) add("min-is-white");
+    if (p.complex) add("complex (amplitude)");
+    if (p.direct && p.bits) add(Format("%u-bit samples", p.bps));
+    if (p.palette16) add("16-bit palette");
+    if (p.direct && p.spp > bandsShown) add(Format("%u bands", p.spp));
+    if (hasMask) add("mask");
+    else if (maskRead) add("mask (all visible)");
+    if (p.nodata) add(Format("nodata %g", p.nd));
     out.page = page;
-    out.pageCount = pages > 1 ? uint32_t(pages) : 0;
-    out.details = cname + (pages > 1 ? Format(", page %u/%d", page + 1, pages) : std::string()) +
-                  (photo == PHOTOMETRIC_MINISWHITE ? ", min-is-white" : "") + (spp > 1 && photo != PHOTOMETRIC_RGB ? ", extra samples" : "");
+    out.pageCount = pageCount > 1 ? pageCount : 0;
+    out.details = details;
     out.format = "TIFF";
     return true;
 }

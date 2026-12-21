@@ -368,6 +368,78 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err)
     return DecodeJxlWith(data, size, out, err, nullptr);
 }
 
+bool DecodeJxlSamples(const uint8_t* data, size_t size, uint32_t w, uint32_t h, uint32_t channels, uint32_t bytesPerSample,
+                      bool isFloat, uint8_t* out, size_t rowBytes, bool threads, std::string& err)
+{
+    // The colour channels as the main image (no colour conversion asked for: the stored values), every extra
+    // channel (alpha or another band) in a buffer of its own; then interleaved as the TIFF holds them.
+    JxlDecoder* dec = JxlDecoderCreate(nullptr);
+    void* runner = threads ? JxlThreadParallelRunnerCreate(nullptr, MaxThreads()) : nullptr;
+    struct Guard {
+        JxlDecoder* d;
+        void* r;
+        ~Guard() { JxlDecoderDestroy(d); if (r) JxlThreadParallelRunnerDestroy(r); }
+    } guard{dec, runner};
+    if (!dec || (threads && !runner) || JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
+        JxlDecoderSetKeepOrientation(dec, JXL_TRUE) != JXL_DEC_SUCCESS ||
+        (runner && JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS)) {
+        err = "JPEG XL: decoder setup failed";
+        return false;
+    }
+    if (bytesPerSample != 1 && bytesPerSample != 2 && bytesPerSample != 4) { err = "JPEG XL: unsupported sample size"; return false; }
+    JxlPixelFormat fmt{};
+    fmt.data_type = bytesPerSample == 1 ? JXL_TYPE_UINT8 : bytesPerSample == 2 ? (isFloat ? JXL_TYPE_FLOAT16 : JXL_TYPE_UINT16) : JXL_TYPE_FLOAT;
+    fmt.endianness = JXL_NATIVE_ENDIAN;
+    JxlPixelFormat one = fmt;
+    one.num_channels = 1;
+    JxlDecoderSetInput(dec, data, size);
+    JxlDecoderCloseInput(dec);
+    JxlBasicInfo info{};
+    std::vector<uint8_t> colour;
+    std::vector<std::vector<uint8_t>> extra;
+    for (;;) {
+        const JxlDecoderStatus st = JxlDecoderProcessInput(dec);
+        if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) { err = "JPEG XL: corrupt or truncated strip/tile"; return false; }
+        if (st == JXL_DEC_BASIC_INFO) {
+            JxlDecoderGetBasicInfo(dec, &info);
+            if (info.xsize > w || info.ysize > h || !info.xsize || !info.ysize) { err = "JPEG XL: strip/tile of another size"; return false; }
+            fmt.num_channels = info.num_color_channels;
+            const size_t px = size_t(info.xsize) * info.ysize * bytesPerSample;
+            colour.resize(px * fmt.num_channels);
+            extra.assign(std::min<uint32_t>(info.num_extra_channels, channels > fmt.num_channels ? channels - fmt.num_channels : 0), {});
+            for (auto& e : extra) e.resize(px);
+        } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
+            if (JxlDecoderSetImageOutBuffer(dec, &fmt, colour.data(), colour.size()) != JXL_DEC_SUCCESS) { err = "JPEG XL: unexpected buffer size"; return false; }
+            for (size_t i = 0; i < extra.size(); ++i)
+                if (JxlDecoderSetExtraChannelBuffer(dec, &one, extra[i].data(), extra[i].size(), uint32_t(i)) != JXL_DEC_SUCCESS) {
+                    err = "JPEG XL: unexpected extra channel";
+                    return false;
+                }
+            if (!isFloat) {
+                JxlBitDepth bd{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};
+                JxlDecoderSetImageOutBitDepth(dec, &bd);
+            }
+        } else if (st == JXL_DEC_FULL_IMAGE) {
+            break;
+        } else if (st == JXL_DEC_SUCCESS) {
+            err = "JPEG XL: no image";
+            return false;
+        }
+    }
+    const uint32_t nc = fmt.num_channels, b = bytesPerSample;
+    for (uint32_t y = 0; y < info.ysize; ++y) {
+        uint8_t* row = out + size_t(y) * rowBytes;
+        const uint8_t* m = colour.data() + size_t(y) * info.xsize * nc * b;
+        for (uint32_t x = 0; x < info.xsize; ++x) {
+            uint8_t* px = row + size_t(x) * channels * b;
+            std::memcpy(px, m + size_t(x) * nc * b, size_t(std::min(nc, channels)) * b);
+            for (size_t i = 0; i < extra.size(); ++i)
+                std::memcpy(px + (nc + i) * b, extra[i].data() + (size_t(y) * info.xsize + x) * b, b);
+        }
+    }
+    return true;
+}
+
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt)
 {
     if (opt.igpu && opt.jxlPath != CpuGpu::ForceCpu && opt.jxlPath != CpuGpu::ForceGpu) {
