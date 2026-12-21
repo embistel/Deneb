@@ -70,6 +70,8 @@ struct RawBayer {
     }
 };
 
+struct GeoRef;  // geo.h
+
 struct Image {
     uint32_t width = 0, height = 0;
     uint32_t channels = 0;      // stored channels per pixel: 1, 2 or 4 (RGB is stored as RGBA; raw Bayer is 1)
@@ -149,6 +151,12 @@ struct Image {
         const float c = 0.5f * (windowLo + windowHi);
         return c >= minV[0] && c <= maxV[0];
     }
+    // A map's place on the earth (geo.h): its CRS and the transform of these pixels (as decoded, at full resolution:
+    // a TIFF page's orientation, a south-up map turned north up, an overview's scale all counted in); null: none.
+    std::shared_ptr<const GeoRef> geo;
+    // A multi-band TIFF page (GeoTIFF's NIR, a Sentinel-2 stack ...): its bands, and those shown (DecodeOptions::bands
+    // as applied; 0: the file's own way). bandCount 0: not one whose bands can be picked.
+    uint32_t bandCount = 0, bandPick = 0;
     // Shown inverted, its smallest value white (DICOM MONOCHROME1, or a Presentation LUT Shape of INVERSE): the
     // levels' window is turned round (lo above hi), in every levels mode.
     bool inverted = false;

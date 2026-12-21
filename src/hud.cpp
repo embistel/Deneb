@@ -520,6 +520,14 @@ void Hud::PanelIcon(wchar_t icon, const D2D1_RECT_F& box)
         dc_->FillEllipse(D2D1::Ellipse(c, 0.2f * h, 0.2f * h), brush_.Get());
         break;
     }
+    case kRuleMap: {  // a globe: its outline, a meridian's ellipse, the equator and two parallels (a map's place on the earth)
+        dc_->DrawEllipse(D2D1::Ellipse(at(0, 0), 0.92f * h, 0.92f * h), brush_.Get(), stroke);
+        dc_->DrawEllipse(D2D1::Ellipse(at(0, 0), 0.4f * h, 0.92f * h), brush_.Get(), stroke);
+        dc_->DrawLine(at(-0.92f, 0), at(0.92f, 0), brush_.Get(), stroke);
+        dc_->DrawLine(at(-0.78f, -0.48f), at(0.78f, -0.48f), brush_.Get(), stroke * 0.8f);
+        dc_->DrawLine(at(-0.78f, 0.48f), at(0.78f, 0.48f), brush_.Get(), stroke * 0.8f);
+        break;
+    }
     case kRuleObservation:  // a four-pointed sparkle (a star in a FITS frame)
         if (const auto star = path({at(0, -1), at(0.2f, -0.2f), at(1, 0), at(0.2f, 0.2f), at(0, 1), at(-0.2f, 0.2f), at(-1, 0), at(-0.2f, -0.2f)}, true))
             dc_->FillGeometry(star.Get(), brush_.Get());

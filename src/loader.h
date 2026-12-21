@@ -90,6 +90,8 @@ public:
     // Config > Bayer pattern, --bayer (DecodeOptions::bayer): FITS images decoded with another value are dropped, and
     // decoded again when they are wanted (one decoding now is dropped when it ends).
     void SetBayer(int bayer);
+    // Ctrl+B (DecodeOptions::bands): multi-band TIFF pages decoded with other bands are dropped, as for SetBayer.
+    void SetBands(uint32_t bands);
     // View > Lens correction (DecodeOptions::lensCorrection): camera RAWs decoded with the other value are dropped, as
     // for SetBayer.
     void SetLens(bool on);
@@ -170,6 +172,7 @@ private:
     std::atomic<bool> stretchAstro_{true}, stretchOthers_{false}, stretchColor_{true};
     bool checkStretch_ = false;  // DENEB_STRETCH_CHECK=1: the GPU's statistics checked against the CPU's (logged)
     int bayer_ = 0;     // under m_
+    uint32_t bands_ = 0;  // under m_
     bool lens_ = true;  // under m_
     bool cameraColor_ = true;  // under m_
     void DropLocked(bool (*matters)(const ImagePtr&));  // what an option changes: dropped, to be decoded again

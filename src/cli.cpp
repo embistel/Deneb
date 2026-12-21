@@ -33,6 +33,8 @@
 //   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
 //                                            input's ICC profile and EXIF as Save writes them; JPEG at quality 90)
 //   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
+//   deneb-cli geo [--json] [--decode] [--page n] <file>...  where each map's pixels are on the earth (the info
+//                                                panel's lines; --decode: as the viewer decodes it, Image::geo)
 //   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h [--orient N]  lossless JPEG crop as Save writes it (region
 //                                            as shown, EXIF orientation applied; --orient: the view turned as N on top,
 //                                            written into the orientation tag); prints the region kept
@@ -67,6 +69,7 @@
 #include "codec/heifgpu.h"
 #include "codec/nvj2k.h"
 #include "dirlist.h"
+#include "geo.h"
 #include "thumbnail.h"
 #include "thumb/badge.h"
 #include "thumb/thumbreg.h"
@@ -1047,6 +1050,133 @@ int wmain(int argc, wchar_t** argv)
             const bool icc = m.icc.size() >= 20;
             printf("%ls\ticc=%zu%s%.4s\texif=%zu\t%.2f ms\n", FileNameOf(argv[i]).c_str(), m.icc.size(), icc ? " " : "",
                    icc ? reinterpret_cast<const char*>(m.icc.data() + 16) : "", m.exif.size(), ms);
+        }
+        return 0;
+    } else if (cmd == L"geo" && argc >= 3) {
+        // Where each file's pixels are on the earth (geo.h, codec/georef.cpp): the info panel's lines; --json: what
+        // tools/georef_check.py compares with GDAL and PROJ (the CRS, the transform, and for a grid of pixel corners
+        // their map coordinates, longitude and latitude on the CRS's datum, the projection back, WGS 84's).
+        // --page n: a TIFF's page. Sidecars are read as the viewer reads them. --decode: the file decoded as the viewer
+        // decodes it, and its Image::geo described (on the picture shown: a south-up map turned, an overview's scale).
+        bool json = false, decode = false;
+        uint32_t page = 0;
+        for (int i = 2; i < argc; ++i) {
+            const std::wstring a = argv[i];
+            if (a == L"--json") { json = true; continue; }
+            if (a == L"--decode") { decode = true; continue; }
+            if (a == L"--page" && i + 1 < argc) { page = uint32_t(_wtoi(argv[++i])); continue; }
+            MappedFile f(a);
+            if (!f.data) {
+                printf(json ? "{\"file\": \"%s\", \"error\": \"cannot open\"}\n" : "%s\tcannot open\n", WideToUtf8(FileNameOf(a)).c_str());
+                continue;
+            }
+            const FileFormat fmt = DetectFormat(f.data, f.size, ExtensionOf(a));
+            if (decode) {
+                std::string err;
+                DecodeOptions opt;
+                opt.page = page;
+                opt.sourcePath = a;
+                const double t0 = NowMs();
+                ImagePtr img = DecodeMemory(f.data, f.size, FileNameOf(a), err, opt);
+                const double ms = NowMs() - t0;
+                if (!img) {
+                    printf("%s\t%s\n", WideToUtf8(FileNameOf(a)).c_str(), err.c_str());
+                    continue;
+                }
+                printf("%s\t%ux%u%s\t%.1f ms\n", WideToUtf8(FileNameOf(a)).c_str(), img->width, img->height,
+                       img->geo ? (img->geo->Located() ? "\tlocated" : "\tgeo") : "\tnone", ms);
+                if (img->geo) {
+                    const GeoRef& g = *img->geo;
+                    for (const ExifLine& l : DescribeGeo(g)) printf("  %-12s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
+                    printf("  gt          %.10g %.10g %.10g %.10g %.10g %.10g on %ux%u, turned %d\n", g.gt[0], g.gt[1], g.gt[2],
+                           g.gt[3], g.gt[4], g.gt[5], g.width, g.height, g.turned);
+                }
+                continue;
+            }
+            uint32_t w = 0, h = 0;
+            if (fmt != FileFormat::TIFF) {  // the stored size, for a world file's transform
+                std::string err;
+                DecodeOptions opt;
+                opt.computeStats = false;
+                if (ImagePtr img = DecodeMemory(f.data, f.size, FileNameOf(a), err, opt)) {
+                    const bool swaps = OrientationSwaps(img->orientation);
+                    w = swaps ? img->height : img->width;
+                    h = swaps ? img->width : img->height;
+                }
+            }
+            const double t0 = NowMs();
+            GeoRef g;
+            const bool found = ReadGeoRef(f.data, f.size, fmt == FileFormat::TIFF, page, a, w, h, g);
+            if (found) g.Prepare();
+            const double ms = NowMs() - t0;
+            if (!json) {
+                printf("%s\t%s\t%.2f ms\n", WideToUtf8(FileNameOf(a)).c_str(), found ? (g.Located() ? "located" : "geo") : "none", ms);
+                if (found)
+                    for (const ExifLine& l : DescribeGeo(g)) printf("  %-12s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
+                continue;
+            }
+            const auto str = [](const std::wstring& ws) {
+                std::string o = "\"";
+                for (const char c : WideToUtf8(ws)) {
+                    if (c == '"' || c == '\\') o += '\\', o += c;
+                    else if (uint8_t(c) < 0x20) o += Format("\\u%04x", c);
+                    else o += c;
+                }
+                return o + "\"";
+            };
+            const Crs& c = g.crs;
+            static const char* kKinds[] = {"none", "geographic", "projected", "geocentric", "other"};
+            std::string o = "{\"file\": " + str(FileNameOf(a)) + Format(", \"found\": %s", found ? "true" : "false");
+            if (found) {
+                o += Format(", \"located\": %s, \"kind\": \"%s\", \"epsg\": %u, \"name\": ", g.Located() ? "true" : "false",
+                            kKinds[int(c.kind)], c.epsg) + str(c.name);
+                o += Format(", \"geog\": %u, \"datum\": %u, \"a\": %.17g, \"invf\": %.17g, \"pm\": %.17g, \"angular\": %.17g",
+                            c.geogEpsg, c.datumEpsg, c.a, c.invf, c.pm, c.angularUnit);
+                o += Format(", \"method\": %u, \"methodName\": ", c.method) + str(c.methodName) + Format(", \"unit\": %.17g, \"params\": {", c.linearUnit);
+                for (size_t k = 0; k < c.params.size(); ++k) o += Format("%s\"%u\": %.17g", k ? ", " : "", c.params[k].first, c.params[k].second);
+                o += Format("}, \"towgs84\": %s, \"wgs84\": %s, \"helmert\": [", c.toWgs84 ? "true" : "false", c.wgs84 ? "true" : "false");
+                for (int k = 0; k < 7; ++k) o += Format("%s%.17g", k ? ", " : "", c.helmert[k]);
+                o += Format("], \"vert\": %u, \"transform\": %s, \"gt\": [", c.vertEpsg, g.hasTransform ? "true" : "false");
+                for (int k = 0; k < 6; ++k) o += Format("%s%.17g", k ? ", " : "", g.gt[k]);
+                o += Format("], \"pixelIsPoint\": %s, \"gcps\": %zu, \"rpc\": %s, \"width\": %u, \"height\": %u, \"source\": ",
+                            g.pixelIsPoint ? "true" : "false", g.gcps.size(), g.rpc ? "true" : "false", g.width, g.height) + str(g.source);
+                o += ", \"gcpList\": [";
+                for (size_t k = 0; k < g.gcps.size(); ++k)
+                    o += Format("%s[%.17g, %.17g, %.17g, %.17g, %.17g]", k ? ", " : "", g.gcps[k].px, g.gcps[k].py, g.gcps[k].x,
+                                g.gcps[k].y, g.gcps[k].z);
+                o += "]";
+                o += ", \"warning\": " + str(Utf8ToWide(g.warning)) + ", \"bands\": [";
+                for (size_t k = 0; k < g.bands.size(); ++k)
+                    o += (k ? ", " : "") + str(g.bands[k].name) + "";
+                o += "], \"points\": [";
+                if (g.hasTransform) {
+                    bool firstPoint = true;
+                    for (int j = 0; j <= 4; ++j)
+                        for (int k = 0; k <= 4; ++k) {
+                            const double px = g.width * k / 4.0, py = g.height * j / 4.0;
+                            double x, y, lon = NAN, lat = NAN, x2 = NAN, y2 = NAN, wlon = NAN, wlat = NAN;
+                            g.PixelToMap(px, py, x, y);
+                            if (g.Located() && g.proj->Inverse(x, y, lon, lat)) {
+                                if (!g.proj->Forward(lon, lat, x2, y2)) x2 = y2 = NAN;
+                                if (!g.proj->ToWgs84(lon, lat, wlon, wlat)) wlon = wlat = NAN;
+                            }
+                            const auto num = [](double v) { return std::isfinite(v) ? Format("%.17g", v) : std::string("null"); };
+                            o += std::string(firstPoint ? "" : ", ") + "[" + num(px) + ", " + num(py) + ", " + num(x) + ", " + num(y) + ", " + num(lon) +
+                                 ", " + num(lat) + ", " + num(x2) + ", " + num(y2) + ", " + num(wlon) + ", " + num(wlat) + "]";
+                            firstPoint = false;
+                        }
+                }
+                o += "]";
+                if (g.Located()) {  // the geodesic across the picture's diagonal and the area it covers
+                    double x0, y0, x1, y1, lon0, lat0, lon1, lat1;
+                    g.PixelToMap(0, 0, x0, y0);
+                    g.PixelToMap(g.width, g.height, x1, y1);
+                    if (g.proj->Inverse(x0, y0, lon0, lat0) && g.proj->Inverse(x1, y1, lon1, lat1))
+                        o += Format(", \"diagonal\": %.17g", g.proj->Distance(lon0, lat0, lon1, lat1));
+                }
+            }
+            o += Format(", \"ms\": %.3f}", ms);
+            printf("%s\n", o.c_str());
         }
         return 0;
     } else if (cmd == L"exif" && argc >= 3) {

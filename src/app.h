@@ -40,6 +40,7 @@ struct ShotOptions {
     bool info = false, help = false, copy = false;
     int stretch = -1;          // --stretch full|minmax|stf: the stretch of every file (App::Stretching; -1: as they open)
     int bayer = -2;            // --bayer off|file|RGGB|GRBG|GBRG|BGGR: DecodeOptions::bayer (-2: not given)
+    uint32_t bands = 0;        // --bands b | r,g,b: a multi-band TIFF's band(s) shown (DecodeOptions::bands, PackBands)
     bool debugInfo = false;    // --debug-info: the info panel with its debug section (Deneb.ini debug_info=1)
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
@@ -569,6 +570,10 @@ private:
     // Config > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
     // grey frame given one is shown as its sites (Ctrl+5).
     void SetBayer(int pattern);
+    // Ctrl+B: a multi-band TIFF's next band shown grey (the file's own way after the last), for every such file.
+    void NextBand();
+    void SetBands(uint32_t bands);
+    uint32_t bands_ = 0;  // DecodeOptions::bands asked for (Ctrl+B, --bands)
     void SetLensCorrection(bool on);
     void RedevelopRaw();  // View > Redevelop RAW: the camera RAW on screen developed from the sensor's values
     bool ShowsEmbeddedRaw() const;  // a camera RAW on screen as its embedded picture (Develop RAW off): not developed
@@ -908,6 +913,9 @@ private:
     std::wstring exifKey_;               // the file (and page) exifLines_ are of, or are being read for
     std::vector<ExifLine> exifLines_;
     bool exifFound_ = false, exifReady_ = false;  // the file has EXIF; exifLines_ have been read
+    // A map's lines (DescribeGeo of Image::geo), for the info panel: made once for the georeference they are of.
+    mutable std::shared_ptr<const GeoRef> geoLinesOf_;
+    mutable std::vector<ExifLine> geoLines_;
     // XMP (xmp.h) of the files shown, by the file's path in lower case: as the loader read it with the image, with
     // Deneb's changes since (written in the background, xmpWriter_).
     struct FileXmp {

@@ -222,7 +222,29 @@ def run_one(cli, path, timeout, max_mp, tmp):
                 dt = dtype_of(info["type"])
                 got = np.fromfile(raw, dtype=dt).reshape(info["h"], info["w"], -1)
                 lossy = bool(re.search(r"jpeg|webp|lerc|ojpeg", info["details"] + str(path.name), re.I))
+                # bands Deneb picked (a natural colour picture from the band names, "bands 5, 3, 2 of 8 as RGB"):
+                # compared with those of GDAL's
+                picked = re.search(r"bands (\d+), (\d+), (\d+) of \d+ as RGB", info["details"])
+                if picked and ref.ndim == 3:
+                    idx = [int(b) - 1 for b in picked.groups()]
+                    ref = ref[..., idx]
+                    kind = ",".join(kind.split(",")[i] if i < len(kind.split(",")) else "undefined" for i in idx)
+                # a map stored south up (or east left) is shown north up (decision 6): GDAL's rows turned the same way
+                turned = re.search(r"flipped north up|mirrored east right|turned north up", info["details"])
+                if turned and ref.ndim == 3:
+                    if turned.group(0) != "mirrored east right":
+                        ref = ref[::-1]
+                        if undefined and undefined.get("mask") is not None:
+                            undefined["mask"] = undefined["mask"][::-1]
+                    if turned.group(0) != "flipped north up":
+                        ref = ref[:, ::-1]
+                        if undefined and undefined.get("mask") is not None:
+                            undefined["mask"] = undefined["mask"][:, ::-1]
                 r["check"] = compare(ref, got, lossy, kind, bits_of(path), undefined)
+                if turned:
+                    r["check"] += f"; {turned.group(0)}"
+                if picked:
+                    r["check"] += f"; bands {', '.join(picked.groups())}"
             else:
                 r["check"] = f"- ({kind})"
         except Exception as e:  # noqa: BLE001

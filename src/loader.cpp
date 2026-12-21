@@ -323,6 +323,8 @@ void Loader::Evict(const std::wstring& path)
 namespace {
 // Images the Bayer option changes: FITS (a frame of it may be a Bayer one).
 bool BayerMatters(const ImagePtr& img) { return img && img->format.rfind("FITS", 0) == 0; }
+// Images the bands option changes: multi-band TIFF pages.
+bool BandsMatter(const ImagePtr& img) { return img && img->bandCount > 1; }
 // Images the lens option changes: camera RAWs developed from the sensor's values (not their embedded pictures).
 bool LensMatters(const ImagePtr& img)
 {
@@ -392,6 +394,18 @@ void Loader::SetBayer(int bayer)
             e.done = false;  // still uploading: dropped when that ends (Worker)
             ++it;
         }
+    }
+    cv_.notify_all();
+}
+
+void Loader::SetBands(uint32_t bands)
+{
+    {
+        std::lock_guard lk(m_);
+        if (bands == bands_) return;
+        bands_ = bands;
+        ++gen_;
+        DropLocked(BandsMatter);
     }
     cv_.notify_all();
 }
@@ -607,6 +621,7 @@ void Loader::Worker()
         uint64_t pageBytes = 0;  // a page of this file decoded before: its bytes (0: none)
         uint64_t budget = 0;
         int bayer = 0;
+        uint32_t bands = 0;
         {
             std::unique_lock lk(m_);
             // The first wanted entry not yet decoded; a deferred one only when it is the image on screen, a JPEG or
@@ -691,6 +706,7 @@ void Loader::Worker()
             job->started = NowMs();
             job->gen = gen_;
             bayer = bayer_;
+            bands = bands_;
             job->lens = lens_;
             job->cameraColor = cameraColor_;
             job->rawDevelop = WantsDevelopLocked(*job);
@@ -739,8 +755,10 @@ void Loader::Worker()
         opt.cancel = &job->cancel;
         opt.page = page;
         opt.bayer = bayer;
+        opt.bands = bands;
         opt.lensCorrection = job->lens;
         opt.cameraColor = job->cameraColor;
+        opt.sourcePath = file;  // (a map's sidecars)
         std::string err;
         const double t0 = NowMs();
         ImagePtr img;
@@ -864,7 +882,7 @@ void Loader::Worker()
             std::lock_guard lk(m_);
             // decoded with a Bayer, lens or camera colour option no longer in force, or the embedded picture of a RAW
             // now to be developed (or Redevelop RAW given while it decoded)
-            stale = (job->gen != gen_ && BayerMatters(img)) || (job->lens != lens_ && LensMatters(img)) ||
+            stale = (job->gen != gen_ && (BayerMatters(img) || BandsMatter(img))) || (job->lens != lens_ && LensMatters(img)) ||
                     (job->cameraColor != cameraColor_ && ColorMatters(img)) || (EmbeddedRaw(img) && WantsDevelopLocked(*job));
             if (stale) {
                 job->done = false;  // to be decoded again

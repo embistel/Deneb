@@ -17,6 +17,7 @@
 #include "colormap.h"
 #include "dirlist.h"
 #include "gdiview.h"
+#include "geo.h"
 #include "keymap.h"
 #include "thumb/thumbreg.h"
 
@@ -180,6 +181,7 @@ enum : uint32_t {
     IDC_PAN,         // held: the mouse pans the image as a left drag does (Space)
     IDC_POPUP_MENU,  // the menu of File .. Batch at the pointer (the Menu key; File .. Measure a right click's, RButton=Menu)
     IDC_COPY_VIEW,   // the image as the window shows it, to the clipboard (Ctrl+Shift+C)
+    IDC_BAND_NEXT,   // a multi-band TIFF's next band (Ctrl+B)
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 // wasName: its name in an earlier version (the keys written under it move to this one).
@@ -221,6 +223,7 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_CROP, L"Crop to selection", L"^X"}, {IDC_UNDO, L"Undo", L"^Z"}, {IDC_REDO, L"Redo", L"^Y"},
     {IDC_TAG_NEXT, L"Next point tag", L"F3"}, {IDC_TAG_PREV, L"Previous point tag", L"+F3"},
     {IDC_BAYER_NEXT, L"Next Bayer pattern", L"^+B"},
+    {IDC_BAND_NEXT, L"Next band (multi-band TIFF)", L"^B"},
     {IDC_CLOSE, L"Close window", L"^W"}, {IDC_SELECT_ALL, L"Select all", L"^A"},
     {IDC_DELETE, L"Delete file", L"Delete"},
     {IDC_CANCEL, L"Cancel: clear selection, leave full screen, quit", L"Esc"},
@@ -517,6 +520,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         bayerPattern_ = std::max(shot_.bayer, 0);
     }
     loader_.SetBayer(BayerOption());
+    if (shot_.bands) bands_ = shot_.bands;
+    loader_.SetBands(bands_);
     loader_.SetLens(settings_.lensCorrection);
     loader_.SetCameraColor(settings_.cameraColor);
     // Before any upload: those wait for the device, which is made after this.
@@ -8285,6 +8290,15 @@ void App::DrawProfile()
     v.title += std::wstring(L" · ") + (acrossIsY ? L"y " : L"x ") + std::to_wstring(c0);
     if (c1 > c0) v.title += L"–" + std::to_wstring(c1) + L" (" + std::to_wstring(rows) + L")";
     v.title += L" · " + std::to_wstring(n) + L" px";
+    // A map: the line's length on the ground (the band's centre, from the first position measured to the last's end)
+    if (img.geo && img.geo->Located()) {
+        const double across = (p.bandFrom + p.bandTo) * 0.5;
+        double ax, ay, bx, by;
+        const double w = img.width, h = img.height;
+        OrientedToImage(view_.orientation, w, h, vertical ? across : p.from, vertical ? p.from : across, ax, ay);
+        OrientedToImage(view_.orientation, w, h, vertical ? across : p.to, vertical ? p.to : across, bx, by);
+        if (const double m = img.geo->GroundLength(ax, ay, bx, by); std::isfinite(m)) v.title += L" · " + FormatMetres(m);
+    }
     v.table = StatsTable(p.stats, ch);
     const bool inSpectrum = DrawSpectrum(v);
 
@@ -8555,7 +8569,12 @@ void App::DrawRegionStats()
     // Under the histogram the values of its ends, then the size of the region and the table.
     const std::wstring size = std::to_wstring(regionKey_[2] - regionKey_[0]) + L" × " + std::to_wstring(regionKey_[3] - regionKey_[1]) +
                               L" = " + Grouped(uint64_t(regionKey_[2] - regionKey_[0]) * uint64_t(regionKey_[3] - regionKey_[1])) + L" px";
-    v.table = size + L"\n" + StatsTable(r.stats, ch);
+    // A map: the rectangle's area on the ground
+    std::wstring ground;
+    if (img.geo && img.geo->Located())
+        if (const double m2 = img.geo->GroundArea(regionKey_[0], regionKey_[1], regionKey_[2], regionKey_[3]); std::isfinite(m2))
+            ground = L" · " + FormatArea(m2);
+    v.table = size + ground + L"\n" + StatsTable(r.stats, ch);
     const float textTop = float(sq.bottom) - float(ch.count + 2) * lineH;
     v.text = D2D1::RectF(float(sq.left), textTop, float(sq.right), float(sq.bottom));
     v.hist = D2D1::RectF(float(sq.left), float(sq.top), float(sq.right), std::max(float(sq.top) + 20 * s, textTop - gap - lineH));
@@ -8761,6 +8780,14 @@ std::wstring App::StatusRight() const
 {
     std::wstring s;
     int ix, iy;
+    // A map: the longitude and latitude under the pointer, whatever pointer-value says (with it on, its map coordinates
+    // too), to the digit of about a pixel's size.
+    if (image_ && image_->geo && image_->geo->Located() && !image_->IsPreview() && mouse_.x >= 0) {
+        double px, py;
+        WindowToImage(mouse_.x + 0.5, mouse_.y + 0.5, px, py);
+        if (px >= 0 && py >= 0 && px < double(image_->width) && py < double(image_->height))
+            if (const std::wstring place = FormatPlace(*image_->geo, px, py, settings_.pointerValue); !place.empty()) s += place + L"   ";
+    }
     // The point and value under the pointer: only with pointer-value on (Deneb.ini, deneb_config's View page).
     if (settings_.pointerValue && image_ && ScreenToImage(mouse_.x, mouse_.y, ix, iy)) {
         const Image& img = *image_;
@@ -8780,7 +8807,14 @@ std::wstring App::StatusRight() const
             const char f = img.cfa[phase];
             s += std::wstring(1, wchar_t(f)) + L" site " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), f == 'R' ? 0 : f == 'G' ? 1 : 2));
         } else if (img.srcChannels <= 2) {
-            s += FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 0));
+            const double v = img.Sample(uint32_t(ix), uint32_t(iy), 0);
+            s += FormatSample(img, v);
+            // a map's band in its unit (GDAL's scale and offset: "= 293.15 K")
+            if (img.geo) {
+                const bool one = img.bandPick && !(img.bandPick >> 8 & 0xFF);  // (a band picked: its own unit)
+                if (const std::wstring u = FormatBandValue(*img.geo, one ? (img.bandPick & 0xFF) - 1 : 0, v); !u.empty())
+                    s += L" = " + u;
+            }
             if (img.srcChannels == 2) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1));
         } else {
             s += L"R " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 0)) + L"  G " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1)) +
@@ -9109,16 +9143,22 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         if (!v.empty() && v.back() == L'…') v.pop_back();
         return !v.empty() && xmpCaption.compare(0, v.size(), v) == 0;
     };
-    if (image_ && exifReady_) {
+    // A map's place on the earth (Image::geo): its own section after the photo's place, there before the EXIF is read
+    if (image_ && image_->geo != geoLinesOf_) {
+        geoLinesOf_ = image_->geo;
+        geoLines_ = geoLinesOf_ ? DescribeGeo(*geoLinesOf_) : std::vector<ExifLine>();
+    }
+    if (image_ && (exifReady_ || !geoLines_.empty())) {
         using G = ExifLine::Group;
         static const struct {
             G group;
             wchar_t icon;
         } kGroups[] = {{G::Camera, Hud::kRuleCamera}, {G::Image, Hud::kRuleImage}, {G::Place, Hud::kRulePlace},
-                       {G::Observation, Hud::kRuleObservation}, {G::Medical, Hud::kRuleMedical}};
+                       {G::Map, Hud::kRuleMap}, {G::Observation, Hud::kRuleObservation}, {G::Medical, Hud::kRuleMedical}};
         for (const auto& g : kGroups) {
+            if (g.group != G::Map && !exifReady_) continue;
             std::wstring text;
-            for (const ExifLine& l : exifLines_) {
+            for (const ExifLine& l : g.group == G::Map ? geoLines_ : exifLines_) {
                 if (l.group != g.group || sameCaption(l)) continue;
                 text += line(l.label, l.value, links && !l.link.empty());
                 if (links && !l.link.empty()) links->push_back(l.link);
@@ -10306,6 +10346,7 @@ void App::DoCommand(uint32_t id)
     case IDC_BAYER_NEXT:
         SetBayer((bayerPattern_ + 1) % int(kBayerItems));
         break;
+    case IDC_BAND_NEXT: NextBand(); break;
     case IDC_PAUSE: TogglePlay(); break;
     // (the row of pages first: it comes in from the one on screen, and glides on with the step)
     case IDC_FRAME_NEXT: case IDC_PAGE_NEXT: PageRowShow(); StepPageOrFrame(+1); break;
@@ -10576,6 +10617,42 @@ void App::CaptureStretchLock()
     lock_.byHand = false;
     lock_.inverted = image_->inverted;
     lockApplied_ = true;
+}
+
+void App::NextBand()
+{
+    if (!image_ || image_->bandCount < 2) {
+        Toast(L"Bands: not a multi-band TIFF", 1500);
+        return;
+    }
+    // the file's own way, then band 1, 2 ... n, then the file's own way again
+    const uint32_t pick = image_->bandPick, n = image_->bandCount;
+    const bool single = pick && !(pick >> 8 & 0xFF);
+    const uint32_t next = single ? (pick & 0xFF) + 1 : 1;
+    SetBands(next > n ? 0 : PackBands(next));
+}
+
+void App::SetBands(uint32_t bands)
+{
+    bands_ = bands;
+    loader_.SetBands(bands);
+    Log("bands %u,%u,%u", bands & 0xFF, bands >> 8 & 0xFF, bands >> 16 & 0xFF);
+    std::wstring what = L"Bands: the file's own";
+    if (const uint32_t b1 = bands & 0xFF; b1) {
+        const uint32_t b2 = bands >> 8 & 0xFF, b3 = bands >> 16 & 0xFF;
+        what = b2 ? L"Bands " + std::to_wstring(b1) + L", " + std::to_wstring(b2) + L", " + std::to_wstring(b3) + L" as RGB"
+                  : L"Band " + std::to_wstring(b1);
+        if (image_ && image_->bandCount) what += L" of " + std::to_wstring(image_->bandCount);
+        if (!b2 && image_ && image_->geo && b1 <= image_->geo->bands.size() && !image_->geo->bands[b1 - 1].name.empty())
+            what += L"  \u00B7  " + image_->geo->bands[b1 - 1].name;
+    }
+    // On screen: decoded again (the loader dropped it), shown when it is ready.
+    if (image_ && image_->bandCount > 1 && !currentPath_.empty()) {
+        shown_.reset();
+        loader_.Request({CurrentSource()});
+    }
+    Toast(what, 1500);
+    Invalidate();
 }
 
 void App::SetBayer(int pattern)

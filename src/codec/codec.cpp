@@ -247,7 +247,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     case FileFormat::JPEGLS: tryDecoder(DecodeJpegLS); break;
     case FileFormat::BMP: tryDecoder(DecodeBmp); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::TIFF:
-        ok = DecodeTiffPage(data, size, opt.page, *img, e, opt.maxPixels);
+        ok = DecodeTiffPage(data, size, opt.page, *img, e, opt.maxPixels, opt.bands ? opt.bands : NaturalColorBands(data, size, opt.page, opt.sourcePath));
         // (not for a later page: WIC would show the first; nor where WIC knows no more than libtiff: it would
         // return wrong pixels for a LERC or JPEG XL tile, complex samples ..., and no error)
         if (!ok && !opt.page && TiffWicMayHelp(data, size)) tryDecoder(DecodeWic);
@@ -301,6 +301,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         return nullptr;
     }
     DropOpaqueAlpha(*img);
+    if (f != FileFormat::GZIP && f != FileFormat::ZSTD) AttachGeoRef(data, size, f == FileFormat::TIFF, opt.page, opt.sourcePath, *img);
     img->decodeMs = NowMs() - t0;
     if (img->format.empty()) img->format = FormatName(f);
     if (opt.computeStats) {

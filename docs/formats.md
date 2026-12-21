@@ -298,6 +298,29 @@ video (MPEG-2, H.264, HEVC), 32-bit colour, overlays and the Modality LUT Sequen
 and SIGMOID as LINEAR. A file without the 128-byte preamble opens when its name ends in `.dcm` or `.dicom`. Its
 Explorer thumbnails are drawn as it opens (through its window, else full bit depth), inverted where the file is.
 
+A map (GeoTIFF, or any picture with a world file) is placed on the Earth as GDAL places it: the GeoTIFF keys
+(EPSG codes and user-defined projections, ModelTiepoint / PixelScale / ModelTransformation, PixelIsPoint, GCPs), the
+`.aux.xml` beside it (GDAL's PAM: its CRS, transform, GCPs and band metadata; ESRI's GeodataXform), and a world file
+(`.tfw`, `.tifw`, `.wld`, `.jgw`, `.pgw` ...) with a `.prj`, in GDAL's order: `.aux.xml`, then the file's own keys,
+then the world file. The projections are computed by Deneb (no PROJ): the EPSG table of PROJ 9.8's database is built
+in (5649 projected and 690 geographic CRSs, deprecated codes included), and Transverse Mercator, UTM, Lambert
+conformal (1SP, 2SP, Belgium, Michigan), Albers, equidistant conic, Mercator (A, B, Popular Visualisation), polar and
+oblique stereographic, Oblique Mercator (Hotine A / B), Cassini, polyconic, Lambert azimuthal equal area, cylindrical
+equal area, azimuthal equidistant, equirectangular, Equal Earth, sinusoidal, Miller, Robinson, Van der Grinten and
+orthographic give the longitude and latitude PROJ gives to a fraction of a millimetre (392 files of the test set, `tools/georef_check.py`);
+a datum other than WGS 84's is shifted by its Helmert. The status bar gives the latitude and longitude under the
+pointer, and with Pixel value on its map coordinates too (`E 324015  N 4158985 m`); a band of physical values (GDAL's
+scale, offset and unit) gives the value and the quantity (`8560 = 0.756`). The info panel's map section (the globe)
+gives the CRS, projection, datum, pixel size, extent, the four corners and the centre (a link to the map), the area,
+the bands and where it all came from. A map stored south up (rows from south to north) is shown north up, as GDAL's
+transform would place it, and so is its thumbnail. The measure tools give lengths and areas on the ground: the
+profile's line in metres or kilometres along the ellipsoid, the region's rectangle in m², ha or km². A multi-band page
+(a Sentinel-2 or Landsat stack, RGB + NIR, SAR VV / VH) opens as the file says, else in natural colour when GDAL's
+metadata marks three bands red, green and blue (by colour interpretation or name), else band 1 in grey; `Ctrl+B`
+steps through its bands one at a time in grey, and `--bands 4,3,2` composes any three. Not placed: a geocentric
+CRS, gnomonic and Laborde projections on the ellipsoid, Krovak, the New Zealand Map Grid, and ERDAS `.aux` files (not
+`.aux.xml`).
+
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
 prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first
 loop fits the memory budget (Config > Memory budget less what the files around it take; on Auto a quarter of the free

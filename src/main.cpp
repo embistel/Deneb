@@ -190,6 +190,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             continue;
         }
         if (a == L"--info") { shot.info = true; continue; }
+        if (a == L"--bands") {
+            unsigned b[3] = {};
+            swscanf(next().c_str(), L"%u,%u,%u", &b[0], &b[1], &b[2]);
+            shot.bands = (b[0] & 0xFF) | (b[1] & 0xFF) << 8 | (b[2] & 0xFF) << 16;
+            continue;
+        }
         if (a == L"--debug-info") { shot.info = shot.debugInfo = true; continue; }  // the panel with its debug section
         if (a == L"--help-overlay") { shot.help = true; continue; }
         if (a == L"--copy") { shot.copy = true; continue; }

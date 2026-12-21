@@ -239,6 +239,7 @@ add_library(deneb_core STATIC
     src/colorprofile.cpp
     src/adjust.cpp
     src/measure.cpp
+    src/geo.cpp
     src/stretch.cpp
     src/dirlist.cpp
     src/codec/codec.cpp
@@ -291,6 +292,7 @@ add_library(deneb_core STATIC
     src/codec/encode.cpp
     src/codec/meta.cpp
     src/codec/exif.cpp
+    src/codec/georef.cpp
     src/xmp.cpp
     src/thumbnail.cpp
     src/thumb/thumbreg.cpp

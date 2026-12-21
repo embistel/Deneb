@@ -46,7 +46,15 @@ struct DecodeOptions {
     // false); this makes nvJPEG2000 do so too (else a read-ahead waits for it, as a large JPEG 2000 is slow on the CPU).
     bool gpuIfFree = false;
     CpuGpu exrPath = CpuGpu::Auto;  // OpenEXR: tinyexr with the iGPU's floats (when up; ForceIgpu: waits for it) vs alone (ForceCpu)
+    // The file's path, for what lies next to it: a map's .aux.xml, world file (.tfw, .jgw ...) and .prj (Image::geo).
+    // Empty (thumbnails): a TIFF's own GeoTIFF keys alone.
+    std::wstring sourcePath;
+    // A multi-band TIFF page's bands shown (PackBands): 0 the file's own way (its RGB, else band 1 grey, else the bands
+    // GDAL's metadata names red, green and blue as a natural colour picture); one band, grey; three, as R, G, B.
+    uint32_t bands = 0;
 };
+// Bands (1-based) packed for DecodeOptions::bands and Image::bandPick: b1 | b2 << 8 | b3 << 16 (b2, b3 0: one band).
+inline uint32_t PackBands(uint32_t b1, uint32_t b2 = 0, uint32_t b3 = 0) { return (b1 & 0xFF) | (b2 & 0xFF) << 8 | (b3 & 0xFF) << 16; }
 // The JPEG path opt asks for, Config > Integrated GPU off counted in (nvJPEG or the CPU).
 inline CpuGpu JpegPathOf(const DecodeOptions& opt)
 {
@@ -160,7 +168,8 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
 // them, as GDAL and Cloud Optimized GeoTIFFs write them (an overview of it, its mask: drawn as its alpha). A page of
 // more pixels than maxPixels (> 0), or of more memory than a quarter of the computer's, is read from its largest
 // overview that fits, if it has one (out.details says so); with none, maxPixels refuses it (err says so).
-bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels = 0);
+bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels = 0,
+                    uint32_t bands = 0);  // bands: DecodeOptions::bands
 // The IFD (libtiff's directory number) of a page, as DecodeTiffPage counts pages.
 uint32_t TiffPageDirectory(const uint8_t* data, size_t size, uint32_t page);
 // Whether WIC may read a TIFF libtiff could not: false when its compression, sample format or depth is one WIC does
@@ -278,8 +287,8 @@ Image::ExifSpace ExifColorSpace(const uint8_t* tiff, size_t n);
 struct ExifLine {
     // The info panel's groups, each under a rule with its icon: the camera and how it shot (camera, lens, exposure,
     // mode), the image (when, orientation, what wrote it, whose), the place (GPS), a FITS file's observation, a DICOM
-    // file's picture.
-    enum class Group : uint8_t { Camera, Image, Place, Observation, Medical };
+    // file's picture, a map's place on the earth.
+    enum class Group : uint8_t { Camera, Image, Place, Observation, Medical, Map };
     std::wstring label, value;  // "Camera", "Canon EOS R5"
     Group group = Group::Image;
     std::wstring link;  // a web address a click on the value opens (GPS: the place on Google Maps); empty: none
@@ -292,6 +301,18 @@ std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page 
 // a camera RAW's own (the TIFF structure most RAWs are, a CR3's CMT boxes; else what LibRaw gives of its preview).
 // found: the file has EXIF at all (lines may still be empty). Reads only the file's headers, as ReadSourceMeta.
 std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, bool& found);
+// Where a map is on the earth (Image::geo, geo.h), for the same section: its CRS, projection and datum, the size of a
+// pixel, its corners' and centre's longitude and latitude (a click on the centre opens the map), the area it covers,
+// its bands' names and units, where it was read from. codec/georef.cpp.
+std::vector<ExifLine> DescribeGeo(const GeoRef& g);
+// Image::geo of a decoded picture: ReadGeoRef on its file (a TIFF page's keys, the sidecars next to path), on the
+// picture as decoded (its orientation and a TIFF overview's scale counted in); a map stored south up (or east to west)
+// turned north up in its pixels, as GDAL-based viewers show it (GeoRef::turned says so). codec/georef.cpp.
+void AttachGeoRef(const uint8_t* data, size_t size, bool tiff, uint32_t page, const std::wstring& path, Image& img);
+// A TIFF page whose GDAL metadata (its own, or the .aux.xml beside path) makes three of its bands red, green and blue,
+// by their colour interpretation or else their names: those bands (PackBands), the natural colour picture it opens
+// as; else 0 (the decoder ignores it for a page stored as RGB in that order). codec/georef.cpp.
+uint32_t NaturalColorBands(const uint8_t* data, size_t size, uint32_t page, const std::wstring& path);
 // What a FITS header says of the observation, for the same section: object, frame type, exposure (gain, offset or
 // ISO), filter, camera, sensor (temperature, pixel size, binning), telescope (focal length, f-ratio), pointing, plate
 // solution (WCS: projection, sky per pixel), date taken, site, stack, focuser, observer, software; a line each (only

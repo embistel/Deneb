@@ -57,7 +57,7 @@ public:
     // after it, as that rule with the section's icon at its left end.
     static constexpr wchar_t kPanelRule = L'\x1E';
     static constexpr wchar_t kRuleCamera = L'c', kRuleImage = L'i', kRulePlace = L'p', kRuleObservation = L'o',
-                             kRuleMedical = L'm', kRuleTags = L't', kRuleDebug = L'g';
+                             kRuleMedical = L'm', kRuleTags = L't', kRuleDebug = L'g', kRuleMap = L'e';
     // kPanelLink in a line (in the place of a space): the rest of the line is a link, drawn in a link's blue and
     // underlined; Links() are where those of the last panel were drawn, in order.
     static constexpr wchar_t kPanelLink = L'\x1D';
