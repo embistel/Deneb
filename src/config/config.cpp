@@ -425,8 +425,9 @@ const Item kItems[kIdCount] = {
      L"Deneb reads the device itself, with or without 3Dconnexion's driver, and only while its window is in "
      L"front. As it comes it pans and zooms, nothing else: pushed or tilted sideways or forward and back the view "
      L"pans (the push and the tilt added up, as one always brings a little of the other), pushed down it zooms in, "
-     L"pulled up out. The other actions below are off until given an axis. With B or J open the pushes and the tilts "
-     L"move the panel's handle instead; with the tone levels (H) open, pushed sideways the exposure (right: brighter), "
+     L"pulled up out. The other actions below are off until given an axis. While B, H or J is open the cap moves that "
+     L"panel alone, the view neither pans nor zooms: with B or J the pushes and the tilts move its handle; with the "
+     L"tone levels (H), pushed sideways the exposure (right: brighter), "
      L"pushed away a deeper black point, tilted sideways the shadows against the highlights. One undo step for each "
      L"move of the cap. Its left button puts the open panel's values back, its right one slows it to a quarter "
      L"(again: full speed).",
@@ -447,8 +448,8 @@ const Item kItems[kIdCount] = {
      nullptr, L"3d-mouse-pan-y", k3dOn},
     {k3dZoom, kInput, Kind::Dropdown, 0xE71E, L"3D mouse", L"Zoom",
      L"The axis that zooms in and out, at the window's centre.",
-     L"Positive zooms in. Zoom works with the colour panels open too, but for an axis the open panel moves "
-     L"something with (its handle; in J the hue or the saturation). How far the axis is pushed is how fast "
+     L"Positive zooms in. Not while the brightness, levels or colour panel (B, H, J) is open: the controls are "
+     L"the panel's alone then. How far the axis is pushed is how fast "
      L"it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-zoom", k3dOn},
@@ -552,8 +553,8 @@ const Item kItems[kIdCount] = {
      nullptr, L"joystick-pan-y", kJoyOn},
     {kJoyZoom, kInput, Kind::Dropdown, 0xE71E, L"Joystick / gamepad", L"Zoom",
      L"The axis that zooms in and out, at the window's centre.",
-     L"Positive zooms in. Zoom works with the colour panels open too, but for an axis the open panel moves "
-     L"something with (its handle; in J the hue or the saturation). How far the axis is pushed is how fast "
+     L"Positive zooms in. Not while the brightness, levels or colour panel (B, H, J) is open: the controls are "
+     L"the panel's alone then. How far the axis is pushed is how fast "
      L"it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-zoom", kJoyOn},

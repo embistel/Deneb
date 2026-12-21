@@ -603,11 +603,11 @@ private:
     // actions as Settings::input has them (Config, deneb_config's page). An axis is a rate control: how far it is
     // pushed is how fast things go, for as long as it is held. On the view, the pan actions pan (the way the axis goes
     // the view goes: Pan X positive, the image's right part comes in) and Zoom zooms at the window's centre. While a
-    // panel with a handle is open (B, X, H, J), the pan actions and the handle actions (a 3D mouse's tilt) move its
-    // handle instead, added up, as a drag would; in J's colour circle Hue turns the ring round and Saturation widens or
-    // narrows the circle in it. One undo step from the controls leaving their rest to their return; Zoom still zooms,
-    // but on an axis the panel has. Other panels, the curves and the measure tools leave the view to them. Browse and
-    // Frames step as a key held down does (SpaceSteps), with no colour panel open.
+    // panel with a handle is open (B, H, J) the controls are the panel's alone: the pan actions and the handle actions
+    // (a 3D mouse's tilt) move its handle instead, added up, as a drag would; in J's colour circle Hue turns the ring
+    // round and Saturation widens or narrows the circle in it; the view neither pans nor zooms, nothing steps. One undo
+    // step from the controls leaving their rest to their return. Other panels, the curves and the measure tools leave
+    // the view to them. Browse and Frames step as a key held down does (SpaceSteps), with no colour panel open.
     void RegisterControllers();               // Raw Input for the kinds turned on
     void OnControllerInput(const ControllerReport& r);  // a report: the device's axes now
     void UpdateControllerActions();           // spaceAction_ from every device's axes, through its kind's settings

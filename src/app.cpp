@@ -9887,12 +9887,12 @@ void App::OnControllerInput(const ControllerReport& r)
 
 // Each axis past its kind's dead zone from 0 to 1 (a 3D mouse's far weaker axes dropped: pushing the cap sideways
 // always tilts it a little too, tilting it pushes it), squared (fine at a light touch, fast at full deflection),
-// reversed where its action has it so, times the kind's speed; the devices add up. Zoom is left out on an axis the
-// open panel moves something with (its handle; J's hue and saturation): a 3D mouse's push down is J's saturation.
+// reversed where its action has it so, times the kind's speed; the devices add up. With B, H or J open the controls
+// are the panel's alone: what moves the view or what is on screen (zoom, browse, frames, the colour map) is left out.
 void App::UpdateControllerActions()
 {
     std::fill(spaceAction_, spaceAction_ + kActCount, 0.0f);
-    const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color, levels = panel && tool_ == Tool::Levels;
+    const bool panel = SpacePanel(), levels = panel && tool_ == Tool::Levels;
     for (const auto& [device, d] : controllerAxes_) {
         const InputDevice& set = settings_.input[d.kind];
         if (!set.on) continue;
@@ -9922,14 +9922,10 @@ void App::UpdateControllerActions()
             }
         }
         const double fine = d.kind == kInput3dMouse && spaceFine_ ? 0.25 : 1.0;
-        uint32_t taken = 0;  // the axes the open panel has (bit i: axis i + 1)
-        if (panel)
-            for (const uint32_t act : {kActPanX, kActPanY, kActHandleX, kActHandleY, kActHue, kActSaturation})
-                if ((act != kActHue && act != kActSaturation) || color || levels) taken |= 1u << uint32_t(set.act[act].axis);
         for (uint32_t act = 0; act < kActCount; ++act) {
             const AxisBind& b = set.act[act];
             if (b.axis == InputAxis::None || uint32_t(b.axis) > kInputAxes) continue;
-            if (act == kActZoom && (taken >> uint32_t(b.axis) & 1u)) continue;
+            if (panel && (act == kActZoom || act == kActBrowse || act == kActFrames || act == kActColorMap)) continue;
             const uint32_t i = uint32_t(b.axis) - 1;
             const bool steps = act == kActBrowse || act == kActFrames;
             if (steps && d.kind == kInput3dMouse && i < 6 && std::fabs(a[i]) < kSpaceStepDominant * strongest) continue;
@@ -10210,8 +10206,7 @@ void App::SpaceStep()
             }
         }
     }
-    const double pan = panel ? 0.0 : 1.0;
-    if (z == 0 && (pan == 0 || (hx == 0 && hy == 0))) return;
+    if (panel || (z == 0 && hx == 0 && hy == 0)) return;  // with B, H or J open the view stays (the cap is the panel's)
     // The view: its exact place taken anew when something else moved it since the last step.
     const double mx = clientW_ * 0.5, my = clientH_ * 0.5;
     if (view_.originX != spaceSetX_ || view_.originY != spaceSetY_ || view_.zoom != spaceSetZoom_) {
@@ -10220,7 +10215,7 @@ void App::SpaceStep()
         spaceIy_ = (my - view_.originY) / view_.zoom;
     }
     const double zoom = ZoomDetent(spaceZoom_, std::clamp(spaceZoom_ * std::exp2(z * kSpaceZoomLog2 * dt), kMinZoom, kMaxZoom));
-    const double px = kSpacePanPx * DpiScale() * dt * pan;
+    const double px = kSpacePanPx * DpiScale() * dt;
     spaceIx_ += hx * px / zoom;
     spaceIy_ += hy * px / zoom;
     view_.zoom = zoom;
