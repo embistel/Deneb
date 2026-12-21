@@ -22,10 +22,11 @@ const wchar_t* EdgeName(Edge e);  // "left" .. as Deneb.ini has it
 // Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
-// image's right part comes in), Pan Y down, Zoom in, Hue clockwise round J's ring, Saturation up. With B, X, H or J
-// open the pan axes move the panel's handle instead, and Handle X and Handle Y move it too (added to them: a 3D
-// mouse's tilt, which pushing the cap always brings with it); Hue and Saturation act while J is open, and Zoom stops
-// while its axis is one of those the open panel has. Browse and Frames step, as a key held down does: to the next
+// image's right part comes in), Pan Y down, Zoom in, Hue clockwise round J's ring, Saturation up. Handle X and
+// Handle Y are second pan axes, added to Pan X and Pan Y (a 3D mouse's tilt, which pushing the cap always brings with
+// it; Config's Keys page gives them on the Pan rows, after the push): they pan the view with them, or with B, H or J open move the panel's handle as the pan axes then do (the
+// Deneb.ini keys keep the name they had when only the handle took them); Hue and Saturation act while J is open. With
+// B, H or J open the controls are the panel's alone: Zoom, Browse, Frames and Colour map rest. Browse and Frames step, as a key held down does: to the next
 // image (the folder's list up, as Down has it) and the next frame of an animation or page of a multi-page file, once
 // as the axis is pushed and on as it is held, the faster the further; not while a colour panel is open. Colour map
 // varies the map a gray view (or a channel alone) is drawn with, as the colour bar dragged with the right button
@@ -49,13 +50,13 @@ struct InputDevice {
     uint32_t deadZone = 6;   // percent of full deflection that is still rest (a stick's or a cap's drift), 0..50
     bool operator==(const InputDevice&) const = default;
 };
-// The 3D mouse: pushed right, away (toward the top), down: pan and zoom in. In a panel with a handle the pushes and the
-// tilts (right, forward) move the handle together, as each brings the other; in J the twist (clockwise) turns the hue
-// and pushing down raises the saturation (pulling up lowers it), the zoom left off. With no colour panel open: tilted
-// right the next image, tilted forward the next frame, twisted clockwise the colour map further from itself (Gray
-// lighter, Viridis's hues wider, the helix faster). A joystick or gamepad (off until turned on): the left stick
-// pans, the triggers zoom (the right one in), the right stick turns the hue and, pushed up, raises the saturation;
-// with no colour panel open, across it browses, up the next frame.
+// The 3D mouse pans and zooms: pushed or tilted right, away (toward the top), pan that way (the push and its tilt added
+// up, as each brings a little of the other); pushed down, zoom in. With J open (the view stays) the same pushes and
+// tilts move its handle, pushed down raises the saturation and twisted clockwise turns the hue (in H the midtones and
+// their contrast). Browse, frames and the colour map are left off (Config gives them an axis), so nothing steps or
+// changes under a cap moved over the view. A joystick or gamepad (off until turned on): the left stick pans, the triggers zoom
+// (the right one in), the right stick turns the hue and, pushed up, raises the saturation; with no colour panel open,
+// across it browses, up the next frame.
 constexpr InputDevice DefaultInput(InputKind k)
 {
     InputDevice d;
@@ -63,13 +64,10 @@ constexpr InputDevice DefaultInput(InputKind k)
         d.act[kActPanX] = {InputAxis::X, false};
         d.act[kActPanY] = {InputAxis::Y, false};
         d.act[kActZoom] = {InputAxis::Z, false};
-        d.act[kActHandleX] = {InputAxis::Ry, false};
+        d.act[kActHandleX] = {InputAxis::Ry, true};  // Ry is positive tilted left: reversed, the tilt right pans right
         d.act[kActHandleY] = {InputAxis::Rx, false};
-        d.act[kActHue] = {InputAxis::Rz, true};
-        d.act[kActSaturation] = {InputAxis::Z, false};
-        d.act[kActBrowse] = {InputAxis::Ry, false};
-        d.act[kActFrames] = {InputAxis::Rx, true};
-        d.act[kActColorMap] = {InputAxis::Rz, true};
+        d.act[kActHue] = {InputAxis::Rz, true};          // Rz is positive counter-clockwise: reversed, clockwise turns it on
+        d.act[kActSaturation] = {InputAxis::Z, false};   // pushed down, more saturated (Zoom rests while J is open)
     } else {
         d.on = false;
         d.deadZone = 15;
@@ -123,8 +121,6 @@ struct Settings {
     double levelsAutoClip = 0.1;          // the levels strip's Auto (H): percent of the samples beyond black and beyond
                                           // white, 0.01..5 (a right-click on Auto: 0.1, 0.2, 0.5)
     bool levelsHint = true;               // the levels strip shows which way its handles go the next time it opens (once)
-    bool spaceDominant = true;            // 3D mouse: only its strongest axes count (the others are the hand's cross-talk);
-                                          // the levels strip takes the two strongest of them at most
     uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)
     bool saveAsXmp = true;                // Save as keeps a colour adjustment in the new file's XMP, not in its pixels
     bool rememberPosition = false;        // the window opens where the last one was closed (Config > Remember window position)

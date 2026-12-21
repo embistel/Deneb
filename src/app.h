@@ -301,7 +301,7 @@ private:
     void UndoCrop();
     void SetColorMap(uint32_t m);
     bool GrayView() const;     // a gray image, or one channel shown alone: what a colour map and the bar are for
-    // What the stretch (A, Shift+A, the colour bar's ends) is for: a gray view, or a Bayer frame shown as its sites
+    // What the stretch (A, Ctrl+Shift+A, the colour bar's ends) is for: a gray view, or a Bayer frame shown as its sites
     // (Ctrl+5, Ctrl+6: one value a site). Not a colour picture (ShownStretch).
     bool StretchView() const;
     bool ColorMapped() const;  // a colour map on, over what is on screen
@@ -354,6 +354,8 @@ private:
     void Toast(const std::wstring& text, double ms = 1800);
     static unsigned KeyMods();  // Ctrl/Shift/Alt held, as Keymap flags
     void OnKey(WPARAM vk);
+    void PressKey(WPARAM vk, bool repeat);  // a key (or a controller's button as one) pressed or repeating: its command
+    void ReleaseKey(WPARAM vk);             // ... let go: what it held ends
     void DoCommand(uint32_t id);  // a key that is not in a menu
     void RunCommand(uint32_t id);  // what a key or a wheel notch bound to it does (deneb_keys.ini)
     void OnWheel(int delta, WPARAM keys, POINT p);  // WheelUp / WheelDown with the modifiers held: their command
@@ -566,7 +568,7 @@ private:
     void SetLayoutEdge(int which, Edge e);
     void SetSliderHover(bool on);
     void SetPointTags(bool on);  // View > Show point tags
-    // View > Colour map > Lock stretch (Shift+A): on, the window and midtones on screen are kept for the images after
+    // View > Colour map > Lock stretch (Ctrl+Shift+A): on, the window and midtones on screen are kept for the images after
     // this one.
     void SetStretchLock(bool on);
     // Config > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
@@ -603,11 +605,11 @@ private:
     // actions as Settings::input has them (Config, deneb_config's page). An axis is a rate control: how far it is
     // pushed is how fast things go, for as long as it is held. On the view, the pan actions pan (the way the axis goes
     // the view goes: Pan X positive, the image's right part comes in) and Zoom zooms at the window's centre. While a
-    // panel with a handle is open (B, X, H, J), the pan actions and the handle actions (a 3D mouse's tilt) move its
-    // handle instead, added up, as a drag would; in J's colour circle Hue turns the ring round and Saturation widens or
-    // narrows the circle in it. One undo step from the controls leaving their rest to their return; Zoom still zooms,
-    // but on an axis the panel has. Other panels, the curves and the measure tools leave the view to them. Browse and
-    // Frames step as a key held down does (SpaceSteps), with no colour panel open.
+    // panel with a handle is open (B, H, J) the controls are the panel's alone: the pan actions and the handle actions
+    // (a 3D mouse's tilt) move its handle instead, added up, as a drag would; in J's colour circle Hue turns the ring
+    // round and Saturation widens or narrows the circle in it; the view neither pans nor zooms, nothing steps. One undo
+    // step from the controls leaving their rest to their return. Other panels, the curves and the measure tools leave
+    // the view to them. Browse and Frames step as a key held down does (SpaceSteps), with no colour panel open.
     void RegisterControllers();               // Raw Input for the kinds turned on
     void OnControllerInput(const ControllerReport& r);  // a report: the device's axes now
     void UpdateControllerActions();           // spaceAction_ from every device's axes, through its kind's settings
@@ -617,9 +619,10 @@ private:
     bool SpacePanel() const;                 // the pan actions go to the open panel's handle
     bool BeginSpaceEdit();
     void EndSpaceEdit();                     // the handle's move ends: one undo step
-    // H: the cap moves the strip's values as a stick in the hand: pushed across the exposure (right brighter), pushed
-    // away the black point deeper, lifted the midtones brighter (the mid's place), twisted clockwise more midtone
-    // contrast, tilted right the shadows up and the highlights down (a seesaw). Each holds a moment at its default.
+    // H: the cap moves the strip's handles as a hand would, all at once: pushed sideways the end opposite the push in
+    // (pushed back, out again and then the other end in), pushed down both ends in about the mid handle, pushed away
+    // the shadows and highlights up together, tilted the mid handle (right: the gamma darker, forward: more midtone
+    // contrast), twisted clockwise the curve turned clockwise (shadows up, highlights down). Each holds at its default.
     void SpaceLevels(double dt);
     void SpaceColorMap(double dt);           // the colour map's variation, as the bar dragged with the right button
     void SpaceSteps(double dt);              // Browse and Frames: a step as the axis is pushed, then on at its rate
@@ -632,6 +635,17 @@ private:
     void KeyZoomHold(int dir, bool fine);
     void KeyZoomStep();
     void EndKeyZoom();
+    // Shift+W A S D (Pan up / left / down / right) held: the view moves that way, the keys held at once together,
+    // faster the longer, until they are let go.
+    void KeyMoveHold(int dir);  // dir: 0 left, 1 right, 2 up, 3 down
+    void KeyMoveStep();
+    void KeyMoveUp(WPARAM vk);  // a key let go: its way stops
+    void EndKeyMove();
+    // A controller's button: a key (Keymap::Button3d .., ButtonPad ..), repeating while it is held.
+    void ButtonDown(WPARAM vk);
+    void ButtonUp(WPARAM vk);
+    void ButtonRepeat();
+    void EndButtonRepeat();
 
     std::wstring StatusLeft() const;
     ShownChannel StatusChannel() const;  // the status bar's channel icon
@@ -1029,6 +1043,7 @@ private:
     struct ControllerAxes {
         InputKind kind = kInput3dMouse;
         float axis[kInputAxes] = {};  // as last reported (-1..1)
+        uint32_t buttons = 0;         // its buttons held (bit i: button i + 1), as last reported
     };
     std::unordered_map<HANDLE, ControllerAxes> controllerAxes_;  // a device each
     float spaceAction_[kActCount] = {};  // what the actions do now (dead zone, response curve, speed): + right, down, in, ...
@@ -1045,10 +1060,11 @@ private:
     // of the five the cap moves, until when it holds at its default after going through it (the detent).
     double spaceLv_[6] = {};        // black, shadow, mid, midContrast, white, highlight (spaceLvHold_: the white's is the EV's)
     double spaceLvHold_[6] = {};
-    bool spaceFine_ = false;        // the 3D mouse's right button: its rates at a quarter
+    bool spaceFine_ = false;        // Controllers: fine speed (a 3D mouse's right button): their rates at a quarter
     double spaceMapHold_ = 0;       // the colour map's variation held as it is until then (it went through 0)
     bool spaceMapMoved_ = false;    // ... moved since the cap was last at rest (logged then)
-    uint32_t spaceButtons_ = 0;     // its buttons as last reported
+    WPARAM buttonHeld_ = 0;         // the controller's button last pressed, while it is held (its key repeats)
+    double buttonDownMs_ = 0;
     // Browse [0] and Frames [1]: the way stepped (0: the axis at rest) and the steps owed (1: one is due).
     struct SpaceStepper {
         int dir = 0;
@@ -1066,6 +1082,13 @@ private:
         double ix = 0, iy = 0, zoom = 0;  // the image's point at the anchor and the exact zoom, as spaceIx_ ...
         double setX = -1e300, setY = 0, setZoom = 0;
     } keyZoom_;
+    struct KeyMove {
+        bool on = false;            // moving (its timer running)
+        WPARAM vk[4] = {};          // the keys held for left, right, up, down (0: none)
+        double startMs = 0, lastMs = 0;
+        double ix = 0, iy = 0;      // the image's point at the window's centre, exact, as spaceIx_ ...
+        double setX = -1e300, setY = 0, setZoom = 0;
+    } keyMove_;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
