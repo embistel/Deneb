@@ -55,6 +55,9 @@ struct KeyItem {
     // which way: +1 its positive one (right, down, in, next, clockwise, up), -1 the other. Keyless: an axis's alone (a
     // row of its own; Deneb has no command for it), no key or button.
     int act = -1, sign = 0;
+    // A pan's second axis (settings.h's Handle X / Y: a 3D mouse's tilt, added to its push): on the pan's row, after
+    // the first; -1 none.
+    int act2 = -1;
     bool keyless = false;
 };
 
@@ -260,32 +263,34 @@ bool LoadKeyList(std::wstring& err)
 // The 3D mouse's and the joystick's axes are given with the keys: each action of settings.h (kActPanX ..) a row a way.
 // Those Deneb has keys for are those keys' rows (Pan left: Shift+A, and the push that pans left); the others are rows
 // of their own (3D mouse & joystick axes), an axis's alone. An action takes one axis of each device, which does both
-// its ways: the row of the other way shows it too.
+// its ways: the row of the other way shows it too. A pan takes two, added up: its own and its second (a 3D mouse's
+// push and its tilt), which H tells apart.
 struct AxisWay {
     uint32_t act;
     int sign;
     const wchar_t* name;  // the [Instance] key's row, or its own
     bool keyless;
+    int act2 = -1;        // a pan's second axis
 };
 const AxisWay kAxisWays[] = {
-    {kActPanX, -1, L"Pan left", false}, {kActPanX, +1, L"Pan right", false},
-    {kActPanY, -1, L"Pan up", false}, {kActPanY, +1, L"Pan down", false},
+    {kActPanX, -1, L"Pan left", false, kActHandleX}, {kActPanX, +1, L"Pan right", false, kActHandleX},
+    {kActPanY, -1, L"Pan up", false, kActHandleY}, {kActPanY, +1, L"Pan down", false, kActHandleY},
     {kActZoom, +1, L"Zoom in", false}, {kActZoom, -1, L"Zoom out", false},
     {kActBrowse, -1, L"Browse: previous image", false}, {kActBrowse, +1, L"Browse: next image", false},
     {kActFrames, -1, L"Previous frame", false}, {kActFrames, +1, L"Next frame", false},
-    {kActHandleX, -1, L"Second pan left", true}, {kActHandleX, +1, L"Second pan right", true},
-    {kActHandleY, -1, L"Second pan up", true}, {kActHandleY, +1, L"Second pan down", true},
     {kActHue, +1, L"Hue clockwise", true}, {kActHue, -1, L"Hue counter-clockwise", true},
     {kActSaturation, +1, L"Saturation up", true}, {kActSaturation, -1, L"Saturation down", true},
     {kActColorMap, -1, L"Colour map: vary left", true}, {kActColorMap, +1, L"Colour map: vary right", true},
 };
 // What an action's axis does, under the key editor (settings.h has it at length).
 const wchar_t* const kActAbout[kActCount] = {
-    L"Pans the view. With B or J open it moves the panel's handle; with H the end of the strip opposite the push comes in.",
-    L"Pans the view. With B or J open it moves the panel's handle; with H the shadows and highlights go up or down together.",
+    L"Pans the view: two axes of each device, added up (a 3D mouse's push and its tilt, which a push brings along). With B or J "
+    L"open they move the panel's handle; with H the first brings in the end of the strip opposite the push, the second the mid handle.",
+    L"Pans the view: two axes of each device, added up (a 3D mouse's push and its tilt). With B or J open they move the panel's "
+    L"handle; with H the first takes the shadows and highlights up or down together, the second the midtone contrast.",
     L"Zooms at the window's centre. Not while B, H or J is open.",
-    L"Added to Pan (a 3D mouse's tilt, which a push brings along): pans the view. With B or J open the handle, with H the mid handle.",
-    L"Added to Pan (a 3D mouse's tilt): pans the view. With B or J open the handle, with H the midtone contrast.",
+    L"",  // (a pan's second axis: on the pan's row)
+    L"",
     L"With J open the hue round the ring; with H the curve turned (clockwise: the shadows up, the highlights down).",
     L"With J open the saturation; with H up brings both ends of the strip in about the mid handle, down takes them out.",
     L"The folder's list, as Down / Up held, faster the further. Not while B, H or J is open.",
@@ -308,7 +313,17 @@ void AttachAxisRows()
         }
         it->act = int(w.act);
         it->sign = w.sign;
+        it->act2 = w.act2;
     }
+}
+
+// The actions a row's axes go to: its own, and a pan's second after it.
+std::vector<int> RowActs(const KeyItem& k)
+{
+    std::vector<int> v;
+    if (k.act >= 0) v.push_back(k.act);
+    if (k.act2 >= 0) v.push_back(k.act2);
+    return v;
 }
 
 // A way of an axis as the hand moves it (controller.h has a 3D mouse's signs; a gamepad's sticks are down positive).
@@ -328,36 +343,36 @@ std::wstring AxisWayText(int kind, InputAxis a, bool positive)
 
 const wchar_t* DeviceName(int kind) { return kind == kInput3dMouse ? L"3D mouse" : L"Joystick"; }
 
-// The axes on a row: each device's that its action takes, as the hand moves it this row's way.
+// The axes on a row: each device's that its actions take (a pan's two), as the hand moves it this row's way.
 struct AxisChip {
-    int kind;
+    int kind, act;
     std::wstring text;
 };
 std::vector<AxisChip> AxisChips(const KeyItem& k)
 {
     std::vector<AxisChip> out;
-    if (k.act < 0) return out;
-    for (int kind = 0; kind < kInputKinds; ++kind) {
-        const AxisBind& b = g.now.s.input[kind].act[size_t(k.act)];
-        if (b.axis != InputAxis::None && uint32_t(b.axis) <= kInputAxes)
-            out.push_back({kind, AxisWayText(kind, b.axis, (b.invert ? -k.sign : k.sign) > 0)});
-    }
+    for (int kind = 0; kind < kInputKinds; ++kind)
+        for (const int act : RowActs(k)) {
+            const AxisBind& b = g.now.s.input[kind].act[size_t(act)];
+            if (b.axis != InputAxis::None && uint32_t(b.axis) <= kInputAxes)
+                out.push_back({kind, act, AxisWayText(kind, b.axis, (b.invert ? -k.sign : k.sign) > 0)});
+        }
     return out;
 }
 
-// The row of an action's way (-1: none).
+// The row of an action's way, a pan's second axis on the pan's (-1: none).
 int RowOf(int act, int sign)
 {
     for (size_t i = 0; i < g.keys.size(); ++i)
-        if (g.keys[i].act == act && g.keys[i].sign == sign) return int(i);
+        if ((g.keys[i].act == act || g.keys[i].act2 == act) && g.keys[i].sign == sign) return int(i);
     return -1;
 }
 
 bool AxesDefault(const KeyItem& k)
 {
-    if (k.act < 0) return true;
     for (int kind = 0; kind < kInputKinds; ++kind)
-        if (!(g.now.s.input[kind].act[size_t(k.act)] == g.def.s.input[kind].act[size_t(k.act)])) return false;
+        for (const int act : RowActs(k))
+            if (!(g.now.s.input[kind].act[size_t(act)] == g.def.s.input[kind].act[size_t(act)])) return false;
     return true;
 }
 bool RowDefault(const KeyItem& k) { return k.now == k.def && AxesDefault(k); }
@@ -1539,7 +1554,7 @@ struct Ui {
     D2D1_RECT_F searchBox{}, nav[kPageCount]{}, folderLink{}, keyFindBox{}, resetAll{}, cancel{}, apply{}, ok{}, editor{}, capture{},
         keyDefault{}, keyClear{};
     std::vector<D2D1_RECT_F> chips, chipX;
-    std::vector<int> chipKind;  // each chip's: -1 a key, else the device kind of an axis
+    std::vector<int> chipKind, chipAct;  // each chip's: -1 a key, else the device kind of an axis and its action
     // input
     Hit hoverM, hoverV, press, focus, drag;
     bool cues = false;         // focus marks drawn: the keyboard was used
@@ -1988,6 +2003,7 @@ void LayoutEditor()
     ui.chips.clear();
     ui.chipX.clear();
     ui.chipKind.clear();
+    ui.chipAct.clear();
     ui.capture = ui.keyDefault = ui.keyClear = {};
     if (!KeysPage() || ui.sel < 0) return;
     const D2D1_RECT_F& e = ui.editor;
@@ -1997,15 +2013,16 @@ void LayoutEditor()
     float x = x0;
     const float y = e.top + 72;
     const KeyItem& k = g.keys[size_t(ui.sel)];
-    auto chip = [&](float w, int kind) {
+    auto chip = [&](float w, int kind, int act) {
         w += 22 + 30;
         ui.chips.push_back(R(x, y, w, 40));
         ui.chipX.push_back(R(x + w - 34, y + 6, 28, 28));
         ui.chipKind.push_back(kind);
+        ui.chipAct.push_back(act);
         x += w + 10;
     };
-    for (const Chord& c : k.now) chip(ChordWidth(c), -1);
-    for (const AxisChip& a : AxisChips(k)) chip(AxisChipWidth(a), a.kind);
+    for (const Chord& c : k.now) chip(ChordWidth(c), -1, -1);
+    for (const AxisChip& a : AxisChips(k)) chip(AxisChipWidth(a), a.kind, a.act);
     ui.capture = R(x, y, std::clamp(x1 - x, 200.f, 360.f), 40);
 }
 
@@ -2406,11 +2423,10 @@ void PaintMeter(const CardBox& c, int kind)
     } else {
         line = !L.name.empty() ? L.name : IsTestDevice(L.device) ? L"Test device" : kind == kInput3dMouse ? L"A 3D mouse" : L"A game controller";
         if (L.count > 1) line += L" and " + std::to_wstring(L.count - 1) + L" more";
-        line += L.moved ? L"  ·  with an axis list open, push the device the way the action goes to mark its axis"
-                        : L"  ·  move it to see its axes";
+        line += L"  ·  what its axes and buttons do is set on the Keys page";
     }
     Label(line, c.subLabel, 12.5f, 400, L.device ? col::text2 : col::text3, kMiddle | kDots);
-    static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Pan ↔ 2nd", L"Pan ↕ 2nd", L"Hue", L"Saturation",
+    static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Pan ↔", L"Pan ↕", L"Hue", L"Saturation",
                                                    L"Browse", L"Frames", L"Colour map"};
     const float gap = 14, w = (Wd(c.sub) - gap * float(kInputAxes - 1)) / float(kInputAxes);
     const float dead = float(dev.deadZone) / 100.f;
@@ -3363,8 +3379,9 @@ std::wstring OtherWay(const KeyItem& k)
     return o < 0 ? std::wstring() : g.keys[size_t(o)].name;
 }
 
-// An axis moved this row's way (capturing): the row's action takes it, for the device's kind. Other actions that have
-// the axis keep it (Zoom and Saturation share the push down: the one rests while the other's panel is open).
+// An axis moved this row's way (capturing): the row's action takes it, for the device's kind. A pan takes two: the axis
+// goes where it is already (turned this way), else to the first free one, else in place of the second. Other actions
+// that have the axis keep it (Zoom and Saturation share the push down: the one rests while the other's panel is open).
 void AddAxis(int kind, int axis, bool positive)
 {
     if (ui.sel < 0) return;
@@ -3375,21 +3392,32 @@ void AddAxis(int kind, int axis, bool positive)
         InvalidateAll();
         return;
     }
+    const std::vector<int> acts = RowActs(k);
+    AxisBind* const set = g.now.s.input[kind].act;
     const AxisBind b{InputAxis(axis + 1), positive != (k.sign > 0)};
-    AxisBind& cur = g.now.s.input[kind].act[size_t(k.act)];
     const std::wstring way = std::wstring(DeviceName(kind)) + L" " + AxisWayText(kind, b.axis, positive);
-    if (cur == b) {
+    if (std::any_of(acts.begin(), acts.end(), [&](int a) { return set[a] == b; })) {
         ui.keyNote = way + L" is this action's already. ";
         InvalidateAll();
         return;
     }
+    int slot = -1;
+    for (const int a : acts)
+        if (slot < 0 && set[a].axis == b.axis) slot = a;
+    for (const int a : acts)
+        if (slot < 0 && set[a].axis == InputAxis::None) slot = a;
+    const bool full = slot < 0;
+    if (full) slot = acts.back();
+    AxisBind& cur = set[slot];
     std::wstring note;
-    if (cur.axis != InputAxis::None) note += AxisWayText(kind, cur.axis, (cur.invert ? -k.sign : k.sign) > 0) + L" gave way to it: an action takes one axis of each device. ";
+    if (cur.axis != InputAxis::None)
+        note += AxisWayText(kind, cur.axis, (cur.invert ? -k.sign : k.sign) > 0) + L" gave way to it" +
+                (!full ? L". " : acts.size() > 1 ? L": a pan takes two axes of each device. " : L": an action takes one axis of each device. ");
     cur = b;
     if (const std::wstring o = OtherWay(k); !o.empty()) note += o + L" has " + AxisWayText(kind, b.axis, !positive) + L". ";
     for (uint32_t act = 0; act < kActCount; ++act) {
         const AxisBind& ob = g.now.s.input[kind].act[act];
-        if (int(act) == k.act || ob.axis != b.axis) continue;
+        if (std::find(acts.begin(), acts.end(), int(act)) != acts.end() || ob.axis != b.axis) continue;
         const int row = RowOf(int(act), (ob.invert ? -1 : 1) * (positive ? 1 : -1));
         if (row >= 0) note += way + L" is " + g.keys[size_t(row)].name + L" too. ";
     }
@@ -3405,11 +3433,13 @@ void RemoveChip(int i)
     const int n = int(ui.chipKind.size());
     if (i < 0) i = n - 1;  // the last one
     if (i < 0 || i >= n) return;
-    if (const int kind = ui.chipKind[size_t(i)]; kind >= 0) {
-        if (k.act < 0) return;
-        g.now.s.input[kind].act[size_t(k.act)] = {};
+    if (const int kind = ui.chipKind[size_t(i)], act = ui.chipAct[size_t(i)]; kind >= 0) {
+        if (act < 0) return;
+        AxisBind& b = g.now.s.input[kind].act[size_t(act)];
+        const std::wstring way = AxisWayText(kind, b.axis, (b.invert ? -k.sign : k.sign) > 0);
+        b = {};
         const std::wstring o = OtherWay(k);
-        ui.keyNote = std::wstring(DeviceName(kind)) + L": no axis" + (o.empty() ? L"" : L" here nor on " + o) + L". ";
+        ui.keyNote = std::wstring(DeviceName(kind)) + L" " + way + L" off" + (o.empty() ? L"" : L", here and on " + o) + L". ";
         KeysChanged();
         return;
     }
@@ -3424,8 +3454,8 @@ void ResetRow()
 {
     if (ui.sel < 0) return;
     const KeyItem& k = g.keys[size_t(ui.sel)];
-    if (k.act >= 0)
-        for (int kind = 0; kind < kInputKinds; ++kind) g.now.s.input[kind].act[size_t(k.act)] = g.def.s.input[kind].act[size_t(k.act)];
+    for (const int act : RowActs(k))
+        for (int kind = 0; kind < kInputKinds; ++kind) g.now.s.input[kind].act[size_t(act)] = g.def.s.input[kind].act[size_t(act)];
     SetChords(k.def);
 }
 
@@ -3433,8 +3463,8 @@ void ClearRow()
 {
     if (ui.sel < 0) return;
     const KeyItem& k = g.keys[size_t(ui.sel)];
-    if (k.act >= 0)
-        for (int kind = 0; kind < kInputKinds; ++kind) g.now.s.input[kind].act[size_t(k.act)] = {};
+    for (const int act : RowActs(k))
+        for (int kind = 0; kind < kInputKinds; ++kind) g.now.s.input[kind].act[size_t(act)] = {};
     SetChords({});
 }
 

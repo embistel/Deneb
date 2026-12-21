@@ -24,7 +24,7 @@ const wchar_t* EdgeName(Edge e);  // "left" .. as Deneb.ini has it
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
 // image's right part comes in), Pan Y down, Zoom in, Hue clockwise round J's ring, Saturation up. Handle X and
 // Handle Y are second pan axes, added to Pan X and Pan Y (a 3D mouse's tilt, which pushing the cap always brings with
-// it): they pan the view with them, or with B, H or J open move the panel's handle as the pan axes then do (the
+// it; Config's Keys page gives them on the Pan rows, after the push): they pan the view with them, or with B, H or J open move the panel's handle as the pan axes then do (the
 // Deneb.ini keys keep the name they had when only the handle took them); Hue and Saturation act while J is open. With
 // B, H or J open the controls are the panel's alone: Zoom, Browse, Frames and Colour map rest. Browse and Frames step, as a key held down does: to the next
 // image (the folder's list up, as Down has it) and the next frame of an animation or page of a multi-page file, once
