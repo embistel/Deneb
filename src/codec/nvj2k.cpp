@@ -1,5 +1,6 @@
 #include "codec/nvj2k.h"
 
+#include "cmyk.h"
 #include "codec/codec.h"
 #include "codec/gpuload.h"
 
@@ -374,6 +375,10 @@ bool EncodeJph(const Image& img, Buffer& out, std::string& err, JphEncodeOptions
     if (img.IsRawBayer()) {  // a camera RAW's mosaic: its developed pixels (one demosaiced RGB pixel a sensor site)
         const ImagePtr developed = DevelopRawImage(img);
         return developed ? EncodeJph(*developed, out, err, opt) : (err = "the RAW could not be developed", false);
+    }
+    if (img.IsCmyk()) {  // CMYK inks: the sRGB they are shown as (cmyk.h), as OpenJPH's EncodeJph has them
+        const ImagePtr rgb = CmykToRgbImage(img);
+        return rgb ? EncodeJph(*rgb, out, err, opt) : (err = "the CMYK colours could not be converted", false);
     }
     const uint32_t nc = img.srcChannels == 3 ? 3 : img.srcChannels == 1 ? 1 : img.channels;
     const uint32_t prec = img.type == PixelType::U8 ? 8 : img.bitDepth;

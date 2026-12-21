@@ -183,7 +183,7 @@ float Hud::ChannelIcon(ShownChannel c, float x, float midY)
         }
         return side;
     }
-    static const wchar_t* const kText[] = {L"", L"RGB", L"R", L"G", L"B", L"A"};
+    static const wchar_t* const kText[] = {L"", L"RGB", L"R", L"G", L"B", L"A", L"", L"", L"CMYK", L"C", L"M", L"Y", L"K"};
     const std::wstring text = kText[int(c)];
     const float tw = std::round(std::max(side, TextSize(text, badge_.Get()).width + 6.0f * scale_));
     const D2D1_RECT_F box = D2D1::RectF(x, top, x + tw, top + side);
@@ -967,9 +967,9 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
     // The histogram: one line per plane, its tallest bin between the ends (black and white are often piled up)
     // near the top; a bin above that is cut off there. The bins between the ends are smoothed a little (1 2 3 2 1):
     // the comb of a stretched 8-bit image, or of a ramp, says nothing about where the values lie.
-    std::vector<D2D1_POINT_2F> hist[3];
+    std::vector<D2D1_POINT_2F> hist[4];
     if (v.bins) {
-        for (uint32_t p = 0; p < 3; ++p) {
+        for (uint32_t p = 0; p < 4; ++p) {
             if (!(v.planes & (1u << p))) continue;
             const uint32_t* raw = v.bins + p * 256;
             double h[256];
@@ -995,8 +995,8 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
     }
     // The channel curves (auto colour leaves its colour part there), and the curve.
     const int columns = std::max(2, int(span) + 1);
-    std::vector<D2D1_POINT_2F> channel[3], pts;
-    for (uint32_t c = 0; c < 3; ++c) {
+    std::vector<D2D1_POINT_2F> channel[4], pts;
+    for (uint32_t c = 0; c < 4; ++c) {
         const Curve* k = v.channels[c];
         if (!k || k->Empty()) continue;
         channel[c].reserve(size_t(columns));
@@ -1026,17 +1026,22 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
         dc_->DrawRectangle(D2D1::RectF(l + 1.0f, t + 1.0f, r - 1.0f, b - 1.0f), brush_.Get(), W(2.0f));
 
         // A channel's colours: strong when it is picked (or the whole of RGB is), pale (grayed, faint) when it is not.
-        static const D2D1_COLOR_F kPlane[3] = {D2D1::ColorF(1.0f, 0.28f, 0.28f, 0.95f), D2D1::ColorF(0.3f, 1.0f, 0.3f, 0.95f),
-                                               D2D1::ColorF(0.4f, 0.58f, 1.0f, 0.95f)};
-        static const D2D1_COLOR_F kLine[3] = {D2D1::ColorF(1.0f, 0.3f, 0.3f, 0.95f), D2D1::ColorF(0.3f, 1.0f, 0.3f, 0.95f),
-                                              D2D1::ColorF(0.42f, 0.6f, 1.0f, 0.95f)};
+        // (the fourth: a CMYK picture's K, light gray on the dark square; RGB has none)
+        static const D2D1_COLOR_F kRgbPlane[4] = {D2D1::ColorF(1.0f, 0.28f, 0.28f, 0.95f), D2D1::ColorF(0.3f, 1.0f, 0.3f, 0.95f),
+                                                  D2D1::ColorF(0.4f, 0.58f, 1.0f, 0.95f), D2D1::ColorF(0.8f, 0.8f, 0.8f, 0.95f)};
+        static const D2D1_COLOR_F kRgbLine[4] = {D2D1::ColorF(1.0f, 0.3f, 0.3f, 0.95f), D2D1::ColorF(0.3f, 1.0f, 0.3f, 0.95f),
+                                                 D2D1::ColorF(0.42f, 0.6f, 1.0f, 0.95f), D2D1::ColorF(0.8f, 0.8f, 0.8f, 0.95f)};
+        static const D2D1_COLOR_F kInk[4] = {D2D1::ColorF(0.2f, 0.85f, 1.0f, 0.95f), D2D1::ColorF(1.0f, 0.35f, 0.85f, 0.95f),
+                                             D2D1::ColorF(1.0f, 0.92f, 0.25f, 0.95f), D2D1::ColorF(0.8f, 0.8f, 0.8f, 0.95f)};
+        const D2D1_COLOR_F* kPlane = v.cmyk ? kInk : kRgbPlane;
+        const D2D1_COLOR_F* kLine = v.cmyk ? kInk : kRgbLine;
         const auto pale = [](const D2D1_COLOR_F& c) {
             const float g = 0.62f, k = 0.78f;  // toward gray, and fainter
             return D2D1::ColorF(c.r + (g - c.r) * k, c.g + (g - c.g) * k, c.b + (g - c.b) * k, 0.5f);
         };
         const auto picked = [&](uint32_t c) { return (v.mask >> c & 1u) != 0; };
         const auto lit = [&](uint32_t c) { return (v.hover >> c & 1u) != 0; };
-        for (uint32_t p = 0; p < 3; ++p) {
+        for (uint32_t p = 0; p < 4; ++p) {
             if (hist[p].empty()) continue;
             if (lit(p)) {  // the hovered channel: the area under its histogram filled, its line thicker
                 ComPtr<ID2D1PathGeometry> area;
@@ -1056,7 +1061,7 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
             Pen(v.planes == 1 ? D2D1::ColorF(1, 1, 1, 0.85f) : strong ? kPlane[p] : pale(kPlane[p]), 0.7f);
             stroke(hist[p], (lit(p) ? 2.4f : strong ? 1.5f : 1.0f) * s);
         }
-        for (uint32_t c = 0; c < 3; ++c) {
+        for (uint32_t c = 0; c < 4; ++c) {
             if (channel[c].empty()) continue;
             const bool strong = !v.sub || picked(c);
             Pen(strong ? kLine[c] : pale(kLine[c]));
@@ -1091,7 +1096,7 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
                 uint32_t channels;
             };
             std::vector<Marker> markers;
-            for (uint32_t c = 0; c < 3; ++c) {
+            for (uint32_t c = 0; c < 4; ++c) {
                 if (!picked(c)) continue;
                 const Curve* k = v.channels[c];
                 const std::vector<CurvePoint>& points = k && !k->Empty() ? k->points : kEnds;
@@ -1108,7 +1113,13 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
             }
             for (const Marker& m : markers) {
                 const auto mix = [&](uint32_t bit) { return 0.25f + 0.75f * ((m.channels & bit) != 0 ? 1.0f : 0.0f); };
-                const D2D1_COLOR_F mixed(mix(1), mix(2), mix(4), 1.0f);
+                // CMY: the inks' colours (C cyan, C + M blue, ...), all three white as RGB's; K's alone light gray,
+                // K's with others theirs
+                const uint32_t cmy = m.channels & 7u;
+                const auto ink = [&](uint32_t bit) { return cmy == 7 || (cmy & bit) == 0 ? 1.0f : 0.25f; };
+                const D2D1_COLOR_F mixed = !v.cmyk ? D2D1::ColorF(mix(1), mix(2), mix(4), 1.0f)
+                                           : cmy == 0 ? D2D1::ColorF(0.8f, 0.8f, 0.8f, 1.0f)
+                                                      : D2D1::ColorF(ink(1), ink(2), ink(4), 1.0f);
                 const D2D1_RECT_F box = D2D1::RectF(X(m.at.x) - half, Y(m.at.y) - half, X(m.at.x) + half, Y(m.at.y) + half);
                 if (!glow_) {
                     SetBrush(isHot(m.at) ? mixed : D2D1::ColorF(0, 0, 0, 0.55f));
@@ -1191,26 +1202,29 @@ void Hud::FootShapes(const PanelFootView& v)
     }
     if (!v.channels) return;
     // The R G B tabs: one row, their sides and bottom the frame's line, each filled: on, with its channel's colour;
-    // off, dark with the letter gray. The one under the cursor lighter.
-    static const wchar_t* const kLetter[3] = {L"R", L"G", L"B"};
-    static const D2D1_COLOR_F kChannel[3] = {D2D1::ColorF(0.9f, 0.22f, 0.22f), D2D1::ColorF(0.2f, 0.72f, 0.27f), D2D1::ColorF(0.3f, 0.47f, 0.95f)};
+    // off, dark with the letter gray. The one under the cursor lighter. A CMYK picture's: C M Y and K (gray).
+    static const wchar_t* const kLetter[2][4] = {{L"R", L"G", L"B", L""}, {L"C", L"M", L"Y", L"K"}};
+    static const D2D1_COLOR_F kChannel[2][4] = {
+        {D2D1::ColorF(0.9f, 0.22f, 0.22f), D2D1::ColorF(0.2f, 0.72f, 0.27f), D2D1::ColorF(0.3f, 0.47f, 0.95f), D2D1::ColorF(0.5f, 0.5f, 0.5f)},
+        {D2D1::ColorF(0.0f, 0.6f, 0.8f), D2D1::ColorF(0.82f, 0.12f, 0.55f), D2D1::ColorF(0.78f, 0.68f, 0.0f), D2D1::ColorF(0.5f, 0.5f, 0.5f)}};
+    const int count = std::clamp(v.count, 1, 4);
     if (!glow_)
-        for (int c = 0; c < 3; ++c) {
+        for (int c = 0; c < count; ++c) {
             const bool on = (v.mask >> c & 1u) != 0, hot = v.hot == c;
-            const D2D1_COLOR_F k = kChannel[c];
+            const D2D1_COLOR_F k = kChannel[v.cmyk][c];
             SetBrush(on ? D2D1::ColorF(k.r, k.g, k.b, hot ? 1.0f : 0.82f)
                         : hot ? D2D1::ColorF(0.4f, 0.4f, 0.4f, 0.85f) : D2D1::ColorF(0.1f, 0.1f, 0.1f, 0.78f));
             dc_->FillRectangle(v.cell[c], brush_.Get());
         }
-    const float top = v.cell[0].top, bottom = v.cell[0].bottom, left = v.cell[0].left, right = v.cell[2].right;
+    const float top = v.cell[0].top, bottom = v.cell[0].bottom, left = v.cell[0].left, right = v.cell[count - 1].right;
     Pen(white);
     Polyline({D2D1::Point2F(left + 1, top), D2D1::Point2F(left + 1, bottom - 1), D2D1::Point2F(right - 1, bottom - 1),
               D2D1::Point2F(right - 1, top)},
              frame);
-    for (int c = 1; c < 3; ++c) Line(D2D1::Point2F(v.cell[c].left, top), D2D1::Point2F(v.cell[c].left, bottom - 1), frame);
-    for (int c = 0; c < 3; ++c) {
+    for (int c = 1; c < count; ++c) Line(D2D1::Point2F(v.cell[c].left, top), D2D1::Point2F(v.cell[c].left, bottom - 1), frame);
+    for (int c = 0; c < count; ++c) {
         const bool on = (v.mask >> c & 1u) != 0, hot = v.hot == c;
-        Text(kLetter[c], mono_.Get(), v.cell[c], DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        Text(kLetter[v.cmyk][c], mono_.Get(), v.cell[c], DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
              on || hot ? white : D2D1::ColorF(0.72f, 0.72f, 0.72f, 0.85f));
     }
 }
@@ -1934,7 +1948,8 @@ void Hud::ColorWheel(const RECT& square, const ColorWheelView& v)
     const int amount[3] = {v.r, v.g, v.b};
     const bool ringHot = v.hot == 2, satHot = v.hot == 3;
     const float box = 16 * s, ring = (ringHot ? 7.0f : 4.0f) * s, level = SaturationRadius(rad, v.sat), zero = SaturationRadius(rad, 0);
-    const std::wstring rgbText = L"R" + SignedText(v.r) + L" G" + SignedText(v.g) + L" B" + SignedText(v.b);
+    const std::wstring rgbText = v.cmyk ? L"C" + SignedText(-v.r) + L" M" + SignedText(-v.g) + L" Y" + SignedText(-v.b)
+                                        : L"R" + SignedText(v.r) + L" G" + SignedText(v.g) + L" B" + SignedText(v.b);
     const std::wstring hueText = L"Hue" + SignedText(v.hue) + L"\u00B0", satText = L"Sat" + SignedText(v.sat);
     const float l = float(square.left), t = float(square.top), r = float(square.right), b = float(square.bottom);
     Glowing([&] {

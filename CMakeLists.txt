@@ -237,6 +237,7 @@ add_library(deneb_core STATIC
     src/image.cpp
     src/color.cpp
     src/colorprofile.cpp
+    src/cmyk.cpp
     src/adjust.cpp
     src/measure.cpp
     src/stretch.cpp

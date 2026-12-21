@@ -44,9 +44,11 @@ cbuffer CB : register(b0)
                            // RAW's (RawSite), without it a frame debayered on the CPU (FrameSite), whose pattern is
                            // bits 28..29 (the phase of its red, as gRawPattern);
                            // bit 27 (with 26): those sites in grey (Ctrl+6), all through one window (the CPU's)
+                           // bit 30: CMYK inks (cmyk.h) in the four channels, drawn through gCmykTable (CmykColor)
     float4 gGlyphBox;      // glyph box inside an atlas cell: offset.xy, size.zw (normalised to the cell)
     uint   gTextMode;      // 0 int3, 1 split int, 2 split float, 3 rgb8, 4 rgb wide int, 5 rgb float,
-                           // 6 / 7 a Bayer site (Ctrl+5 / Ctrl+6): its one value, wide int / float, in its filter's colour
+                           // 6 / 7 a Bayer site (Ctrl+5 / Ctrl+6): its one value, wide int / float, in its filter's colour,
+                           // 8 CMYK: four rows, each ink in percent (0 / 1 of a CMYK channel alone: its ink in percent)
     float  gTextHeight;    // glyph height (px)
     float  gGlyphAspect;   // glyph width / height
     float  gGlyphLod;      // atlas mip level for gTextHeight
@@ -104,6 +106,8 @@ Texture2D<float4> gNb7 : register(t9);
 Texture3D<float4> gColorTable   : register(t11);
 Texture1D<float4> gColorShape   : register(t12);
 Texture1D<float4> gColorUnshape : register(t13);
+// Flag 30: CMYK inks -> sRGB (cmyk.h CmykTable), 17 nodes each way: C across, M down, Y + 17 K in depth.
+Texture3D<float4> gCmykTable    : register(t15);
 SamplerState gPoint  : register(s0);
 SamplerState gLinear : register(s1);
 
@@ -500,6 +504,36 @@ float3 DisplayColor(float3 c)
     return ColorCurve(gColorUnshape, sqrt(saturate(v)));
 }
 
+// CMYK (flag 30): inks (0 none .. 1 full) -> sRGB-encoded, as CmykTable::Apply: tetrahedral in C, M, Y within the
+// two K slices about the ink's K, linear between them.
+float3 CmykColor(float4 ink)
+{
+    float4 x = saturate(ink) * 16.0;
+    int4 i = min(int4(x), 15);
+    float4 f = x - float4(i);
+    int3 da, db;
+    float3 w;
+    if (f.x >= f.y) {
+        if (f.y >= f.z)      { da = int3(1, 0, 0); db = int3(1, 1, 0); w = f.xyz; }
+        else if (f.x >= f.z) { da = int3(1, 0, 0); db = int3(1, 0, 1); w = f.xzy; }
+        else                 { da = int3(0, 0, 1); db = int3(1, 0, 1); w = f.zxy; }
+    } else {
+        if (f.x >= f.z)      { da = int3(0, 1, 0); db = int3(1, 1, 0); w = f.yxz; }
+        else if (f.y >= f.z) { da = int3(0, 1, 0); db = int3(0, 1, 1); w = f.yzx; }
+        else                 { da = int3(0, 0, 1); db = int3(0, 1, 1); w = f.zyx; }
+    }
+    float3 s[2];
+    [unroll] for (int k = 0; k < 2; ++k) {
+        int3 p = int3(i.x, i.y, (i.w + k) * 17 + i.z);
+        float3 c0 = gCmykTable.Load(int4(p, 0)).rgb;
+        float3 a = gCmykTable.Load(int4(p + da, 0)).rgb;
+        float3 b = gCmykTable.Load(int4(p + db, 0)).rgb;
+        float3 c1 = gCmykTable.Load(int4(p + 1, 0)).rgb;
+        s[k] = c0 + w.x * (a - c0) + w.y * (b - a) + w.z * (c1 - b);
+    }
+    return s[0] + f.w * (s[1] - s[0]);
+}
+
 // Display-encoded (sRGB) UI colour -> output space, and back (for contrast decisions). Identity on SDR.
 float3 ToOut(float3 enc) { return gOutput == 1 ? SrgbToLinear(enc) * gUiScale : enc; }
 float3 ToEnc(float3 col) { return gOutput == 1 ? LinearToSrgb(saturate(col / gUiScale)) : col; }
@@ -525,7 +559,10 @@ float4 PSMain(VSOut input) : SV_Target
 #endif
     [branch] if ((gFlags & (3u << 25)) == (1u << 26)) t = FrameSite(t, cell, raw);  // a debayered frame's sites
     float4 probe = raw;
-    [branch] if (gAdjActive) t.rgb = AdjustColor(gAdjInteger ? round(t.rgb) : t.rgb, float2(cell) + gTileRect.xy);
+    [branch] if (gAdjActive) {
+        [branch] if (gFlags & (1u << 30)) t = AdjustInks(gAdjInteger ? round(t) : t, float2(cell) + gTileRect.xy);  // CMYK
+        else t.rgb = AdjustColor(gAdjInteger ? round(t.rgb) : t.rgb, float2(cell) + gTileRect.xy);
+    }
 #else
     float4 raw = 0, t;  // raw: the pixel's own value, for the digits (>= 800%, level 0), also over a smooth image
     // The clipping warning tests the pixel's own value from 100% up (a smooth kernel overshoots at an edge, and the
@@ -551,7 +588,10 @@ float4 PSMain(VSOut input) : SV_Target
     [branch] if ((gFlags & (3u << 25)) == (1u << 26)) t = FrameSite(t, cell, raw);
     float4 probe = clipOwn ? raw : t;  // before brightness / contrast: the file's values
 #ifdef DENEB_IMAGE_ADJUST_FREE
-    [branch] if (gAdjActive) t.rgb = AdjustColorFreely(gAdjInteger ? round(t.rgb) : t.rgb, local + gTileRect.xy);
+    [branch] if (gAdjActive) {
+        [branch] if (gFlags & (1u << 30)) t = AdjustInksFreely(gAdjInteger ? round(t) : t, local + gTileRect.xy);  // CMYK
+        else t.rgb = AdjustColorFreely(gAdjInteger ? round(t.rgb) : t.rgb, local + gTileRect.xy);
+    }
 #endif
 #endif
     return Shade(t, raw, probe, local, input.pos.xy);
@@ -564,15 +604,25 @@ float4 PSMain(VSOut input) : SV_Target
 // is rotated or flipped: gAnchorScreen is a pixel corner, so the cell position is the fraction of the offset from it.
 float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
 {
-    float4 n = saturate((t - gLo) * gInvRange);
-    // Auto stretch: the midtones transfer function, (m - 1) x / ((2m - 1) x - m), in the shader itself and not as a
-    // curve table, as a balance of 0.002 rises steeply from 0 and a table would band a dark sky.
-    [branch] if (any(gMid.rgb != 0.5)) n.rgb = (gMid.rgb - 1) * n.rgb / ((2 * gMid.rgb - 1) * n.rgb - gMid.rgb);
+    const bool cmyk = (gFlags & (1u << 30)) != 0;
+    float4 n;
+    [branch] if (cmyk) {
+        // CMYK: the window (and the midtones balance) on what each ink leaves of the paper's light, as on RGB's light,
+        // K's from the CPU (the three colours' mean); n is then that light, 1 - the ink drawn.
+        n = saturate(((gAlphaMax - t) - gLo) * gInvRange);
+        [branch] if (any(gMid != 0.5)) n = (gMid - 1) * n / ((2 * gMid - 1) * n - gMid);
+        probe = gAlphaMax - probe;  // the clipping warning of one ink alone: at no ink (white) / full ink (black)
+    } else {
+        n = saturate((t - gLo) * gInvRange);
+        // Auto stretch: the midtones transfer function, (m - 1) x / ((2m - 1) x - m), in the shader itself and not as a
+        // curve table, as a balance of 0.002 rises steeply from 0 and a table would band a dark sky.
+        [branch] if (any(gMid.rgb != 0.5)) n.rgb = (gMid.rgb - 1) * n.rgb / ((2 * gMid.rgb - 1) * n.rgb - gMid.rgb);
+    }
     float3 col;
     float alpha = 1;
     uint map = ColorMapOf();  // false colour: of a gray image, or of one channel shown alone (never of RGB)
     if (gChannelMode == 0) {
-        col = n.rgb;
+        col = cmyk ? CmykColor(1 - n) : n.rgb;
         if (gSrcChannels == 2 || gSrcChannels == 4) alpha = n.a;
         // the windowed signal, not tone-mapped (Gray too once its gamma is varied)
         if ((map != 0 || gMapShape.x != 1) && gSrcChannels <= 2) col = ToOut(ColorMap(map, n.r));
@@ -612,8 +662,8 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
     }
 
     if (gFlags & 2) {
-        uint rows = gTextMode == 0 || gTextMode >= 6 ? 1 : gTextMode <= 2 ? 2 : 3;
-        uint cols = gTextMode <= 3 ? 3 : 5;
+        uint rows = gTextMode == 8 ? 4 : gTextMode == 0 || gTextMode >= 6 ? 1 : gTextMode <= 2 ? 2 : 3;
+        uint cols = gTextMode <= 3 || gTextMode == 8 ? 3 : 5;
         float h = gTextHeight, cw = h * gGlyphAspect, lh = h * 1.08;
         float2 block = float2(cols * cw, rows * lh - (lh - h));
         float2 p = f - (cellPx - block) * 0.5;
@@ -624,10 +674,20 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
             if (g.y < 1.0 && row < rows && ci < cols) {
                 uint channel = gChannelMode == 0 ? 0 : gChannelMode - 1;
                 float value = channel == 0 ? raw.r : channel == 1 ? raw.g : channel == 2 ? raw.b : raw.a;
+                // CMYK: an ink in percent (split, 16-bit: the percent's hundredths as mode 1 has a value's)
+                if (cmyk) value *= (gTextMode == 1 ? 10000.0 : 100.0) / gAlphaMax;
                 uint glyph = GLYPH_SPACE;
                 float dim = 1.0;
                 float3 tc = TextColorFor(ToEnc(col));
-                if (gTextMode == 0) {
+                if (gTextMode == 8) {
+                    // Each ink on its row, in its colour (K gray)
+                    float v = row == 0 ? raw.r : row == 1 ? raw.g : row == 2 ? raw.b : raw.a;
+                    IntGlyph((uint)(max(v * 100.0 / gAlphaMax, 0) + 0.5), ci, 3, glyph, dim);
+                    float3 tint = row == 0 ? float3(0.2, 0.85, 1) : row == 1 ? float3(1, 0.3, 0.85) : row == 2 ? float3(1, 0.9, 0.2)
+                                                                                                         : float3(0.7, 0.7, 0.7);
+                    float lum = dot(ToEnc(col), float3(0.299, 0.587, 0.114));
+                    tc = lum > 0.55 ? tint * 0.45 : lerp(tint, float3(1, 1, 1), 0.25);
+                } else if (gTextMode == 0) {
                     IntGlyph((uint)(max(value, 0) + 0.5), ci, 3, glyph, dim);
                 } else if (gTextMode == 1) {
                     uint v = (uint)(max(value, 0) + 0.5);

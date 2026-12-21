@@ -2,6 +2,7 @@
 
 #include "appshared.h"
 #include "clipboard.h"
+#include "cmyk.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
 #include "codec/gpuload.h"
@@ -438,6 +439,7 @@ const wchar_t* OrientationShort(int o)
 std::wstring TypeText(const Image& img)
 {
     std::wstring s = img.srcChannels == 1 ? L"Gray" : img.srcChannels == 2 ? L"Gray+A" : img.srcChannels == 3 ? L"RGB" : L"RGBA";
+    if (img.IsCmyk()) s = L"CMYK";
     if (!img.cfa.empty() && !img.debayered) s = L"Bayer";
     if (img.type == PixelType::F32) s += L" float";
     else s += L" " + std::to_wstring(img.bitDepth) + L"-bit";
@@ -1171,10 +1173,13 @@ void App::TakeXmp(const std::wstring& source, const Image& img)
         if (!shot_.out.empty()) TakeSidecarNow(fx, file);  // a screenshot is one frame: now
         else xmpLater_.push_back({file, img.xmp});
     }
-    // An adjustment kept in the XMP is applied, as if it had just been made (the XMP is of the first page).
-    if (page == 0 && !fx.kept.Empty() && !AdjustOf(source)) {
-        adjusts_[ToLower(source)].set = fx.kept;
-        Log("  XMP adjustment applied: %s", WideToUtf8(AdjustText(fx.kept.base)).c_str());
+    // An adjustment kept in the XMP is applied, as if it had just been made (the XMP is of the first page). A K curve
+    // (the batch's quick colour puts one into any file's XMP) is of CMYK pictures only.
+    AdjustSet kept = fx.kept;
+    if (!img.IsCmyk()) kept.curves[kCurveK] = Curve{};
+    if (page == 0 && !kept.Empty() && !AdjustOf(source)) {
+        adjusts_[ToLower(source)].set = kept;
+        Log("  XMP adjustment applied: %s", WideToUtf8(AdjustText(kept.base)).c_str());
     }
 }
 
@@ -1338,7 +1343,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
                                (OrientationSwaps(prevOrient) ? prev->FullWidth() : prev->FullHeight()) == DisplayHeight();
         if (!sameSize) {
             hasRoi_ = false;
-            if (view_.channelMode > image_->srcChannels && !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4)))
+            if (view_.channelMode > image_->srcChannels &&
+                !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4 || image_->IsCmyk())))
                 view_.channelMode = 0;
         }
         fitted = autoFit_ || !sameShown;
@@ -1971,6 +1977,25 @@ void App::FitStretch()
     }
     const Stretching mode = ShownStretch();
     for (float& m : view_.mid) m = 0.5f;
+    if (img.IsCmyk()) {
+        // Inks: the window is on the light they leave of the paper (image.hlsl), nominal - ink. Full: all of it; an
+        // auto stretch: min..max of that light, of the ink shown alone, or the widest of the three colours (K's window
+        // is the colours' mean: one window for the three takes it too).
+        view_.colorManage = true;
+        float lo = 0, hi = nominal;
+        if (mode != Stretching::Full) {
+            const uint32_t first = view_.channelMode ? view_.channelMode - 1 : 0, last = view_.channelMode ? first : 2;
+            lo = nominal, hi = 0;
+            for (uint32_t c = first; c <= std::min(last, 3u); ++c) {
+                lo = std::min(lo, nominal - img.maxV[c]);
+                hi = std::max(hi, nominal - img.minV[c]);
+            }
+            if (hi <= lo) hi = lo + 1;
+        }
+        for (int c = 0; c < 4; ++c) { view_.lo[c] = c < 3 ? lo : 0; view_.hi[c] = c < 3 ? hi : nominal; }
+        if (img.NominalMax() != clipScale_) view_.clipHiOn = view_.clipLoOn = false;
+        return;
+    }
     if (mode == Stretching::Stf) {
         // The STF: the window from just below the sky background to the top, and the midtones balance that
         // brings the background to a quarter of full brightness (stretch.h).
@@ -2795,7 +2820,7 @@ void App::KeepAdjustInXmp()
     const FileAdjust* fa = AdjustOf(ShownPath());
     const AdjustSet set = XmpForm(fa ? fa->set : AdjustSet{});
     FileXmp& fx = XmpFor(file);
-    fx.xmp.SetAdjustment(set);
+    fx.xmp.SetAdjustment(set, !image_->IsCmyk());
     fx.Refresh();
     StoreXmp(file);
     if (browse_.on && browse_.snapValid && !_wcsicmp(browse_.snapPath.c_str(), ShownPath().c_str()))
@@ -3010,10 +3035,11 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     const bool adjustInXmp = opt.adjustInXmp && AdjustInXmpPossible();
     const bool adjusted = HasAdjustment() && !adjustInXmp, resized = size.Any();
     const AdjustSet keptSet = adjustInXmp ? XmpForm(AdjustOf(ShownPath())->set) : AdjustSet{};
-    auto withAdjust = [adjustInXmp, keptSet](std::shared_ptr<const Xmp> x) -> std::shared_ptr<const Xmp> {
+    const bool cameraRaw = !image_->IsCmyk();
+    auto withAdjust = [adjustInXmp, keptSet, cameraRaw](std::shared_ptr<const Xmp> x) -> std::shared_ptr<const Xmp> {
         if (!adjustInXmp) return x;
         auto out = x ? std::make_shared<Xmp>(*x) : std::make_shared<Xmp>();
-        out->SetAdjustment(keptSet);
+        out->SetAdjustment(keptSet, cameraRaw);
         return out;
     };
     const std::wstring keptNote = adjustInXmp ? L"  \u00B7  the adjustment kept in its XMP" : L"";
@@ -6071,8 +6097,9 @@ void App::Save()
     if (turned) add(OrientationText(view_.orientation));
     if (adjusted) {
         const FileAdjust* fa = AdjustOf(ShownPath());
-        std::wstring what = fa && !fa->set.base.IsIdentity() ? AdjustText(fa->set.base) : std::wstring();
-        if (fa && fa->set.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fa->set.curves);
+        const bool cmyk = image_->IsCmyk();
+        std::wstring what = fa && !fa->set.base.IsIdentity() ? AdjustText(fa->set.base, cmyk) : std::wstring();
+        if (fa && fa->set.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fa->set.curves, cmyk);
         add(what.empty() ? std::wstring(L"Tone / colour adjusted") : L"Adjusted: " + what);
     }
     if (!changes.empty()) changes[0] = wchar_t(towupper(changes[0]));
@@ -6217,10 +6244,11 @@ std::wstring App::AdjustSummary() const  // status panel: "Adj B+12 C-5 \u00B7 2
 {
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa || fa->set.Empty()) return {};
-    std::wstring s = fa->set.base.IsIdentity() ? std::wstring(L"Adj ") : L"Adj " + AdjustText(fa->set.base);
+    const bool cmyk = image_ && image_->IsCmyk();
+    std::wstring s = fa->set.base.IsIdentity() ? std::wstring(L"Adj ") : L"Adj " + AdjustText(fa->set.base, cmyk);
     bool more = !fa->set.base.IsIdentity();
     if (fa->set.HasCurve()) {
-        s += (more ? L" \u00B7 " : L"") + CurveText(fa->set.curves);
+        s += (more ? L" \u00B7 " : L"") + CurveText(fa->set.curves, cmyk);
         more = true;
     }
     if (!fa->set.rois.empty()) {
@@ -6395,13 +6423,13 @@ int App::PanelButtonAt(int x, int y) const
 {
     if (!ToolsShown() || int(tool_) < 1 || int(tool_) > int(kToolCount) || !image_) return -1;
     if (tool_ == Tool::Color && image_->srcChannels < 3) return -1;  // not usable (ToolUsable)
-    if (tool_ == Tool::Curve && view_.channelMode == 4) return -1;
+    if (tool_ == Tool::Curve && view_.channelMode == 4 && !image_->IsCmyk()) return -1;  // alpha
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
     if (in(PanelResetRect())) return 3;
     if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
-    if (tool_ == Tool::Curve && image_ && image_->srcChannels >= 3)
-        for (int c = 0; c < 3; ++c)
-            if (in(PanelChannelRect(c))) return c;
+    if (tool_ == Tool::Curve)
+        for (int c = 0; c < int(CurveChannels()); ++c)
+            if (in(PanelChannelRect(c))) return c < 3 ? c : 5;
     return -1;
 }
 
@@ -6428,7 +6456,7 @@ bool App::ToolUsable(Tool t, bool toast)
         if (toast) Toast(L"R G B, hue and saturation: of RGB images only", 1500);
         return false;
     }
-    if (t == Tool::Curve && view_.channelMode == 4) {
+    if (t == Tool::Curve && view_.channelMode == 4 && !image_->IsCmyk()) {  // (a CMYK picture's fourth is K)
         if (toast) Toast(L"Curves: not of the alpha channel (Ctrl+`: colour)", 1800);
         return false;
     }
@@ -6772,16 +6800,18 @@ bool App::PanelPress(int x, int y, bool right)
         return true;
     }
     if (right) return true;
-    if (view_.channelMode >= 1 && view_.channelMode <= 3) {
+    if ((view_.channelMode >= 1 && view_.channelMode <= 3) || (view_.channelMode == 4 && image_->IsCmyk())) {
         Toast(L"One channel is shown alone: the buttons pick channels in the colour view (Ctrl+`)", 2200);
         return true;
     }
-    const uint32_t picked = curveMask_ ^ (1u << b);
+    const uint32_t all = CurveAll(), bit = b == 5 ? 8u : 1u << b;
+    const uint32_t picked = (CurveMask() ^ bit) & all;  // from what is picked now (an RGB picture's three of the four)
     if (picked == 0) {
         Toast(L"At least one channel stays picked", 1400);
         return true;
     }
-    curveMask_ = picked;
+    // A CMYK picture's K kept as it was when an RGB picture changes the mask, and the other way round.
+    curveMask_ = (curveMask_ & ~all) | picked;
     curveHot_ = -1;
     Invalidate();
     return true;
@@ -6904,22 +6934,29 @@ void App::ToolRelease(bool cancel)
     Invalidate();
 }
 
+uint32_t App::CurveAll() const { return image_ && image_->IsCmyk() ? 15u : 7u; }
+
+uint32_t App::CurveChannels() const { return !image_ || image_->srcChannels < 3 ? 0u : image_->IsCmyk() ? 4u : 3u; }
+
 uint32_t App::CurveMask() const
 {
     if (!image_ || image_->srcChannels < 3) return 7;
+    const uint32_t all = CurveAll();
     if (view_.channelMode >= 1 && view_.channelMode <= 3) return 1u << (view_.channelMode - 1);
-    return (curveMask_ & 7u) ? (curveMask_ & 7u) : 7u;
+    if (view_.channelMode == 4 && all == 15) return 8;  // K shown alone
+    return (curveMask_ & all) ? (curveMask_ & all) : all;
 }
 
-int App::CurvesOf(Curve* all, uint32_t mask, Curve* out[3]) const
+int App::CurvesOf(Curve* all, uint32_t mask, Curve* out[4]) const
 {
-    if (mask == 7) {
+    if (mask == CurveAll()) {
         out[0] = &all[kCurveMaster];
         return 1;
     }
     int n = 0;
     for (uint32_t c = 0; c < 3; ++c)
         if (mask >> c & 1u) out[n++] = &all[kCurveRed + c];
+    if (mask & 8u) out[n++] = &all[kCurveK];
     return n;
 }
 
@@ -6964,6 +7001,10 @@ void App::AutoColor()
     if (toolDrag_ || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty() ||
         !BrowseEditable())
         return;
+    if (image_->IsCmyk()) {  // its samples are taken as R G B light
+        Toast(L"Auto colour: not for CMYK inks", 1200);
+        return;
+    }
     const std::wstring key = AdjustKey(ShownPath());
     FileAdjust& fa = adjusts_[key];
     AdjustSet& set = fa.set;
@@ -7079,7 +7120,7 @@ constexpr float kCurveGap = 1.0f / 128;
 // The nearest point of the curves being edited (the master's, or the picked channels') within reach of (x, y).
 bool App::CurveHit(int x, int y, float& px, float& py) const
 {
-    Curve* edited[3];
+    Curve* edited[4];
     const int n = CurvesOf(const_cast<Curve*>(ShownCurves()), CurveMask(), edited);
     const RECT sq = ToolControlRect();
     static const CurvePoint kEnds[2] = {{0, 0}, {1, 1}};  // a curve not made yet: its ends
@@ -7127,7 +7168,7 @@ void App::CurvePress(int x, int y, bool right)
 {
     Curve* all = TargetCurves();
     if (!all) return;
-    Curve* edited[3];
+    Curve* edited[4];
     const int n = CurvesOf(all, CurveMask(), edited);
     float u, v;
     const bool inside = CurveAt(x, y, u, v);
@@ -7203,7 +7244,7 @@ void App::CurveMove(int x, int y)
         Invalidate();  // the value under the cursor follows it
         return;
     }
-    Curve* edited[3];
+    Curve* edited[4];
     const int n = CurvesOf(all, CurveMask(), edited);
     float u, v;
     CurveAt(x, y, u, v);
@@ -7236,28 +7277,32 @@ void App::DrawCurveOverlay(const RECT& square, const Hud::PanelFootView& foot)
 {
     const Curve* curves = ShownCurves();
     const bool rgb = image_->srcChannels >= 3;
-    const uint32_t mask = CurveMask();
-    const bool pinned = rgb && view_.channelMode >= 1 && view_.channelMode <= 3;  // one channel shown alone
-    Curve* edited[3];
+    const uint32_t mask = CurveMask(), all = CurveAll(), channels = CurveChannels();
+    const bool cmyk = image_->IsCmyk();
+    // one channel shown alone (a CMYK picture's K too)
+    const bool pinned = rgb && ((view_.channelMode >= 1 && view_.channelMode <= 3) || (cmyk && view_.channelMode == 4));
+    Curve* edited[4];
     CurvesOf(const_cast<Curve*>(curves), mask, edited);
     const Curve& curve = *edited[0];  // the first curve being edited: the one the value shows
     Hud::CurveView cv;
     cv.bins = curveBins_;
-    cv.planes = !rgb ? 1u : pinned ? mask : 7u;
+    cv.planes = !rgb ? 1u : pinned ? mask : all;
     cv.mask = mask;
-    cv.sub = rgb && mask != 7;
-    cv.hover = panelHot_ >= 0 && panelHot_ < 3 ? 1u << panelHot_ : 0u;
+    cv.sub = rgb && mask != all;
+    cv.cmyk = cmyk;
+    cv.hover = panelHot_ >= 0 && panelHot_ < 3 ? 1u << panelHot_ : panelHot_ == 5 ? 8u : 0u;
     cv.curve = pinned ? nullptr : &curves[kCurveMaster];
+    const auto curveOf = [&](uint32_t c) -> const Curve& { return curves[c < 3 ? kCurveRed + c : kCurveK]; };
     if (rgb)
-        for (uint32_t c = 0; c < 3; ++c)
-            if (!pinned || (mask >> c & 1u)) cv.channels[c] = &curves[kCurveRed + c];
+        for (uint32_t c = 0; c < channels; ++c)
+            if (!pinned || (mask >> c & 1u)) cv.channels[c] = &curveOf(c);
     // The composite view over channel curves (auto colour leaves its colour part there): the master works on what
     // they give, so the histogram is of that, each bin spread over the codes its range goes to.
-    uint32_t through[768];
-    if (rgb && mask == 7) {
+    uint32_t through[kHistogramBins];
+    if (rgb && mask == all) {
         bool any = false;
-        for (uint32_t c = 0; c < 3; ++c) {
-            const Curve& k = curves[kCurveRed + c];
+        for (uint32_t c = 0; c < channels; ++c) {
+            const Curve& k = curveOf(c);
             const uint32_t* in = curveBins_ + c * 256;
             uint32_t* out = through + c * 256;
             if (k.Empty()) {
@@ -7977,16 +8022,18 @@ void App::DrawToolPanel()
     if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
     if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Tone levels", L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
-    std::wstring title = kTitle[int(tool_) - 1];
+    // CMYK: C M Y where R G B are (the light each ink leaves: red up is cyan down; K goes with the tone, not the colour)
+    const bool cmyk = image_->IsCmyk();
+    std::wstring title = tool_ == Tool::Color && cmyk ? L"CMY \u00B7 Hue \u00B7 Saturation" : kTitle[int(tool_) - 1];
     if (tool_ == Tool::Curve && image_->srcChannels >= 3) {
-        static const wchar_t* const kChannel[3] = {L"Red", L"Green", L"Blue"};
+        static const wchar_t* const kChannel[2][4] = {{L"Red", L"Green", L"Blue", L""}, {L"Cyan", L"Magenta", L"Yellow", L"Black"}};
         const uint32_t mask = CurveMask();
-        if (mask == 7) {
-            title += L" \u00B7 RGB";
+        if (mask == CurveAll()) {
+            title += cmyk ? L" \u00B7 CMYK" : L" \u00B7 RGB";
         } else {
             title += L" \u00B7 ";
-            for (uint32_t c = 0, n = 0; c < 3; ++c)
-                if (mask >> c & 1u) title += (n++ ? L" + " : L"") + std::wstring(kChannel[c]);
+            for (uint32_t c = 0, n = 0; c < CurveChannels(); ++c)
+                if (mask >> c & 1u) title += (n++ ? L" + " : L"") + std::wstring(kChannel[cmyk][c]);
         }
     }
     if (hasRoi_) title += L" \u00B7 ROI";
@@ -8010,9 +8057,11 @@ void App::DrawToolPanel()
     }
     f.framed = tool_ != Tool::Color;  // the circle has no frame
     f.channels = tool_ == Tool::Curve && image_->srcChannels >= 3;
-    for (int c = 0; c < 3; ++c) f.cell[c] = PanelChannelRect(c);
+    f.cmyk = cmyk;
+    f.count = cmyk ? 4 : 3;
+    for (int c = 0; c < f.count; ++c) f.cell[c] = PanelChannelRect(c);
     f.mask = CurveMask();
-    f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : -1;
+    f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : panelHot_ == 5 ? 3 : -1;
     f.autoTab = tool_ == Tool::Levels;
     f.autoCell = PanelAutoRect();
     f.autoHot = panelHot_ == 4;
@@ -8030,6 +8079,7 @@ void App::DrawToolPanel()
         w.hx = float(hx);
         w.hy = float(hy);
         w.hot = int(toolDrag_ ? colorPart_ : colorHot_);
+        w.cmyk = cmyk;
         hud_.ColorWheel(sq, w);
         break;
     }
@@ -8044,12 +8094,18 @@ void App::DrawToolPanel()
 namespace {
 const wchar_t* ChannelName(const Image& img, uint32_t index)
 {
+    if (img.IsCmyk()) return index == 0 ? L"C" : index == 1 ? L"M" : index == 2 ? L"Y" : L"K";
     if (img.srcChannels >= 3) return index == 0 ? L"R" : index == 1 ? L"G" : index == 2 ? L"B" : L"A";
     return index == 0 ? L"" : L"A";
 }
 
 D2D1_COLOR_F ChannelInk(const Image& img, uint32_t index)
 {
+    if (img.IsCmyk()) {  // cyan, magenta, yellow; K the plain white of the others
+        static const D2D1_COLOR_F kInk[3] = {D2D1::ColorF(0.3f, 0.85f, 1.0f, 1.0f), D2D1::ColorF(1.0f, 0.4f, 0.85f, 1.0f),
+                                             D2D1::ColorF(1.0f, 0.9f, 0.3f, 1.0f)};
+        return index < 3 ? kInk[index] : D2D1::ColorF(1, 1, 1, 1);
+    }
     if (img.srcChannels < 3 || index > 2) return D2D1::ColorF(1, 1, 1, 1);
     static const D2D1_COLOR_F kInk[3] = {D2D1::ColorF(1.0f, 0.45f, 0.45f, 1.0f), D2D1::ColorF(0.45f, 1.0f, 0.45f, 1.0f),
                                          D2D1::ColorF(0.55f, 0.7f, 1.0f, 1.0f)};
@@ -8080,7 +8136,10 @@ MeasureChannels App::MeasuredChannels() const
     if (!image_) return ch;
     const Image& img = *image_;
     const uint32_t mode = view_.channelMode;
-    if (mode == 4 && (img.srcChannels == 2 || img.srcChannels == 4)) {
+    if (img.IsCmyk()) {  // the four inks, or the one shown alone
+        ch.count = mode >= 1 && mode <= 4 ? 1 : 4;
+        for (uint32_t c = 0; c < ch.count; ++c) ch.index[c] = ch.count == 1 ? mode - 1 : c;
+    } else if (mode == 4 && (img.srcChannels == 2 || img.srcChannels == 4)) {
         ch.count = 1;
         ch.index[0] = img.srcChannels == 2 ? 1 : 3;
     } else if (img.srcChannels >= 3 && mode >= 1 && mode <= 3) {
@@ -8753,8 +8812,9 @@ ShownChannel App::StatusChannel() const
     if (!image_) return ShownChannel::None;
     // Ctrl+5 / Ctrl+6 at any zoom: the mode is on (below 100% the picture and the readout are the colour view's).
     if (view_.channelMode == 0 && view_.cfa && image_->BayerSites()) return view_.cfa == 2 ? ShownChannel::Sites : ShownChannel::Cfa;
-    if (view_.channelMode != 0) return ShownChannel(int(ShownChannel::R) + int(std::min(view_.channelMode, 4u)) - 1);
-    return image_->srcChannels >= 3 ? ShownChannel::Colour : ShownChannel::None;
+    const int first = int(image_->IsCmyk() ? ShownChannel::C : ShownChannel::R);
+    if (view_.channelMode != 0) return ShownChannel(first + int(std::min(view_.channelMode, 4u)) - 1);
+    return image_->IsCmyk() ? ShownChannel::Cmyk : image_->srcChannels >= 3 ? ShownChannel::Colour : ShownChannel::None;
 }
 
 std::wstring App::StatusRight() const
@@ -8782,6 +8842,13 @@ std::wstring App::StatusRight() const
         } else if (img.srcChannels <= 2) {
             s += FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 0));
             if (img.srcChannels == 2) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1));
+        } else if (img.IsCmyk()) {  // each ink in percent (the file's own number after it at 16 bits)
+            for (uint32_t c = 0; c < 4; ++c) {
+                const double v = img.Sample(uint32_t(ix), uint32_t(iy), c);
+                wchar_t buf[48];
+                swprintf(buf, 48, img.type == PixelType::U8 ? L"%ls%lc %.0f%%" : L"%ls%lc %.1f%%", c ? L"  " : L"", L"CMYK"[c], CmykPercent(img, v));
+                s += buf;
+            }
         } else {
             s += L"R " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 0)) + L"  G " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1)) +
                  L"  B " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 2));
@@ -8970,7 +9037,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         // ...) and a DICOM file's transfer syntax are on the debug part's Format line.
         const auto asked = [](const std::wstring& d) {
             for (const wchar_t* p : {L"lossless", L"lossy", L"near-lossless", L"mixed", L"animated", L"page ", L"plane ",
-                                     L"layer ", L"channel ", L"CMYK", L"truncated"})
+                                     L"layer ", L"channel ", L"CMYK (", L"truncated"})
                 if (d.rfind(p, 0) == 0) return true;
             return d.size() > 7 && d.compare(d.size() - 7, 7, L" frames") == 0;
         };
@@ -8992,7 +9059,9 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         // and float or linear data shown through its window, have none.
         const bool data = img.format.rfind("FITS", 0) == 0 || img.format.rfind("DICOM", 0) == 0 || img.type == PixelType::F32 ||
                           img.color.IsLinear();
-        if (img.color.Managed()) {
+        if (img.IsCmyk()) {  // the inks' profile (its own, or the one assumed), shown through it in sRGB
+            s += under + CmykDescription(img) + L"\n";
+        } else if (img.color.Managed()) {
             ColorInfo shown = img.color;
             shown.peakNits = 0;
             s += under + W(ColorDescription(shown)) + L"\n";
@@ -9068,19 +9137,20 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         debug += buf;
         if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && !fa->set.Empty()) {
             const AdjustSet& set = fa->set;
-            s += L"Adjust    " + (set.base.IsIdentity() ? std::wstring(L"image unchanged") : L"image " + AdjustText(set.base)) +
+            const bool cmyk = img.IsCmyk();
+            s += L"Adjust    " + (set.base.IsIdentity() ? std::wstring(L"image unchanged") : L"image " + AdjustText(set.base, cmyk)) +
                  L"   (B + mouse, Ctrl+Z undo, Ctrl+R clear)\n";
             if (set.HasCurve()) {
-                static const wchar_t* const kName[kCurveCount] = {L"master", L"R", L"G", L"B"};
-                std::wstring line = L"          " + CurveText(set.curves) + L"  ";
+                static const wchar_t* const kName[2][kCurveCount] = {{L"master", L"R", L"G", L"B", L"K"}, {L"master", L"C", L"M", L"Y", L"K"}};
+                std::wstring line = L"          " + CurveText(set.curves, cmyk) + L"  ";
                 for (uint32_t c = 0; c < kCurveCount; ++c)
-                    if (!set.curves[c].Empty()) line += L"  " + std::wstring(kName[c]) + L" " + std::to_wstring(set.curves[c].points.size()) + L" points";
+                    if (!set.curves[c].Empty()) line += L"  " + std::wstring(kName[cmyk][c]) + L" " + std::to_wstring(set.curves[c].points.size()) + L" points";
                 s += line + L"   (C + drag)\n";
             }
             for (size_t i = 0; i < set.rois.size(); ++i) {
                 const int x0 = int(std::floor(set.rois[i].x0 * SourceWidth() + 0.5)), y0 = int(std::floor(set.rois[i].y0 * SourceHeight() + 0.5));
                 const int x1 = int(std::floor(set.rois[i].x1 * SourceWidth() + 0.5)), y1 = int(std::floor(set.rois[i].y1 * SourceHeight() + 0.5));
-                swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, RoiAdjustText(set.rois[i]).c_str());
+                swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, RoiAdjustText(set.rois[i], cmyk).c_str());
                 s += buf;
             }
         }
@@ -9151,8 +9221,9 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                                          (names.empty() ? L"" : L"  (" + names + L")"));
             }
             if (!fx->kept.Empty()) {
-                std::wstring what = fx->kept.base.IsIdentity() ? std::wstring() : AdjustText(fx->kept.base);
-                if (fx->kept.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fx->kept.curves);
+                const bool cmyk = image_ && image_->IsCmyk();
+                std::wstring what = fx->kept.base.IsIdentity() ? std::wstring() : AdjustText(fx->kept.base, cmyk);
+                if (fx->kept.HasCurve()) what += (what.empty() ? L"" : L"  ") + CurveText(fx->kept.curves, cmyk);
                 xmp += line(L"Kept", what + L"   (in XMP, the pixels unchanged)");
             }
             if (fx->sidecar && !fx->sidecarName.empty()) xmp += line(L"Sidecar", fx->sidecarName);
@@ -9265,7 +9336,7 @@ bool App::TakeShot()
             const double w = SourceWidth(), h = SourceHeight();
             return RoiAdjust{float((cropX_ + x0) / w), float((cropY_ + y0) / h), float((cropX_ + x1) / w), float((cropY_ + y1) / h), a};
         };
-        if (!shot_.curves[0].empty() || !shot_.curves[1].empty() || !shot_.curves[2].empty() || !shot_.curves[3].empty()) {
+        if (std::any_of(std::begin(shot_.curves), std::end(shot_.curves), [](const std::wstring& c) { return !c.empty(); })) {
             FileAdjust& fa = adjusts_[AdjustKey(ShownPath())];
             for (uint32_t c = 0; c < kCurveCount; ++c)
                 if (!shot_.curves[c].empty() && !ParseCurve(shot_.curves[c], fa.set.curves[c]))
@@ -9294,7 +9365,7 @@ bool App::TakeShot()
                 RoiAdjust r;
                 uint32_t c = 0;
                 if (!ParseRoiCurve(spec, image_->width, image_->height, r, c)) {
-                    Log("shot: cannot read region curve \"%s\" (x0,y0,x1,y1:m|r|g|b:x,y;...)", WideToUtf8(spec).c_str());
+                    Log("shot: cannot read region curve \"%s\" (x0,y0,x1,y1:m|r|g|b|k:x,y;...)", WideToUtf8(spec).c_str());
                     continue;
                 }
                 const auto px = [&](float n, uint32_t size) { return int(n * size + 0.5f); };
@@ -9323,18 +9394,21 @@ bool App::TakeShot()
         };
         if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = Tool(t + 1);
         toolHot_ = tool(shot_.toolHover);
-        if (!shot_.curveMask.empty()) {
+        if (!shot_.curveMask.empty()) {  // r g b, or a CMYK picture's c m y k
             curveMask_ = 0;
-            static const wchar_t kRgb[] = L"rgb";
+            static const wchar_t kRgb[] = L"rgb", kCmyk[] = L"cmyk";
             for (const wchar_t ch : shot_.curveMask) {
                 const wchar_t* at = wcschr(kRgb, towlower(ch));
                 if (at && *at) curveMask_ |= 1u << (at - kRgb);
+                const wchar_t* ink = wcschr(kCmyk, towlower(ch));
+                if (ink && *ink) curveMask_ |= 1u << (ink - kCmyk);
             }
-            if (!curveMask_) curveMask_ = 7;
+            if (!curveMask_) curveMask_ = 15;
         }
         if (!shot_.panelHover.empty()) {
             const std::wstring& h = shot_.panelHover;
-            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"r" ? 0 : h == L"g" ? 1 : h == L"b" ? 2 : -1;
+            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
+                        : h == L"b" || h == L"y" ? 2 : h == L"k" ? 5 : -1;
             levelsHot_ = h == L"black" ? kLvBlack : h == L"mid" ? kLvMid : h == L"white" ? kLvWhite : -1;  // H's handles
             if (h == L"ev") levelsEvUntil_ = 1e300;                                                     // ... the EV
             if (h == L"hint") levelsHintUntil_ = 1e300;                                                 // ... the arrows
@@ -9540,7 +9614,7 @@ void App::Render()
                 if (!RoiPixelRect(adjustFile->set.rois[i], *image_, SourceWidth(), SourceHeight(), cropX_, cropY_, p)) continue;
                 float r[4];
                 ImageRectToWindow(p[0], p[1], p[2], p[3], r);
-                hud_.AdjustRegion(r[0], r[1], r[2], r[3], RoiAdjustText(adjustFile->set.rois[i]), int(i) == current);
+                hud_.AdjustRegion(r[0], r[1], r[2], r[3], RoiAdjustText(adjustFile->set.rois[i], image_->IsCmyk()), int(i) == current);
             }
         }
         if (hasRoi_ && image_) {

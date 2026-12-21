@@ -1,5 +1,6 @@
 #include "thumbnail.h"
 
+#include "cmyk.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
 #include "stretch.h"
@@ -122,6 +123,13 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
     const double scale = std::min(1.0, std::min(double(thumbSize) / img.width, double(thumbSize) / img.height));
     w = std::max(1u, uint32_t(std::lround(img.width * scale)));
     h = std::max(1u, uint32_t(std::lround(img.height * scale)));
+    if (img.IsCmyk()) {  // CMYK inks (cmyk.h): reduced as inks, then the sRGB they are shown as
+        const ImagePtr small = scale < 1.0 ? ResizeImage(img, w, h) : nullptr;
+        if (const ImagePtr rgb = CmykToRgbImage(small ? *small : img)) {
+            MakeThumbnailBGRA(*rgb, thumbSize, bgra, w, h, hasAlpha);
+            return;
+        }
+    }
     hasAlpha = img.srcChannels == 2 || img.srcChannels == 4;
     bgra.assign(size_t(w) * h, 0);
 

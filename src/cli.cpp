@@ -41,8 +41,8 @@
 //                                            [--black BP] [--shadow SH] [--mid R] [--mid-contrast MC] [--white WP]
 //                                            [--highlight HL] (the levels: BP, WP, P in 1/10000, R in 1/1000)
 //                                            [--highlights H] [--shadows S] [--exposure EX] [--gamma GA] (1.7's H and X)
-//                                            [--curve x,y;...] [--curve-r|-g|-b x,y;...] [--roi x0,y0,x1,y1:B,C[,...]]...
-//                                            [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... [--auto] [--roi-auto x0,y0,x1,y1]...
+//                                            [--curve x,y;...] [--curve-r|-g|-b|-k x,y;...] [--roi x0,y0,x1,y1:B,C[,...]]...
+//                                            [--roi-curve x0,y0,x1,y1:m|r|g|b|k:x,y;...]... [--auto] [--roi-auto x0,y0,x1,y1]...
 //                                            [--crop x,y,w,h]
 //                                            [--cpu|--gpu]  adjustments baked in (CPU reference vs compute shader)
 //   deneb-cli thumb <file> <out.png> [size] [--runs N]  thumbnail via Deneb's code path (N runs: timings)
@@ -57,6 +57,7 @@
 #include "codec/anim.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
+#include "cmyk.h"
 #include "color.h"
 #include "colorprofile.h"
 #include "codec/igpu.h"
@@ -104,7 +105,7 @@ std::vector<uint8_t> Packed(const Image& img)
         const ImagePtr developed = DevelopRawImage(img);
         return developed ? Packed(*developed) : std::vector<uint8_t>();
     }
-    const uint32_t oc = img.srcChannels == 3 ? 3 : img.channels;
+    const uint32_t oc = img.srcChannels == 3 && !img.IsCmyk() ? 3 : img.channels;  // (CMYK: the four inks)
     const size_t bps = BytesPerSample(img.type);
     std::vector<uint8_t> out(size_t(img.width) * img.height * oc * bps);
     for (uint32_t y = 0; y < img.height; ++y) {
@@ -264,6 +265,8 @@ void PrintInfo(const std::wstring& path, const Image& img)
         const ColorTransform t = MakeColorTransform(img, OutputInfo{});
         printf("\t%s: content peak %.0f cd/m2%s", ColorShortName(c).c_str(), t.srcPeak, t.toneMap ? ", tone-mapped" : "");
     }
+    if (img.IsCmyk())
+        printf("\tCMYK %s (%s, table %.0f ms)", WideToUtf8(img.cmyk->name).c_str(), WideToUtf8(img.cmyk->from).c_str(), img.cmyk->buildMs);
     if (img.HasFileWindow()) printf("\twindow=%g..%g (%s)", img.windowLo, img.windowHi, img.windowText.c_str());
     if (img.inverted) printf("\tinverted");
     if (img.pageCount > 1) printf("\tpage %u of %u", img.page + 1, img.pageCount);
@@ -394,7 +397,7 @@ int wmain(int argc, wchar_t** argv)
                 const std::wstring name = page ? f + L"#" + std::to_wstring(page + 1) : f;
                 if (!img) { printf("FAIL\t%s\t%s\n", WideToUtf8(FileNameOf(name)).c_str(), err.c_str()); ++failures; break; }
                 if (allPages && page == 0) pages = std::max(img->pageCount, 1u);
-                if (cmd == L"hash") printf("%s\t%s\t%ux%ux%u\t%s\n", Sha256(Packed(*img)).c_str(), WideToUtf8(FileNameOf(name)).c_str(), img->width, img->height, img->srcChannels == 3 ? 3 : img->channels, TypeName(img->type));
+                if (cmd == L"hash") printf("%s\t%s\t%ux%ux%u\t%s\n", Sha256(Packed(*img)).c_str(), WideToUtf8(FileNameOf(name)).c_str(), img->width, img->height, img->srcChannels == 3 && !img->IsCmyk() ? 3 : img->channels, TypeName(img->type));
                 else PrintInfo(name, *img);
             }
         }
@@ -801,7 +804,11 @@ int wmain(int argc, wchar_t** argv)
         std::string err;
         ImagePtr img = DecodeFile(fl[0], err, opt);
         if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
-        auto p = Packed(*img);
+        // --rgb: a CMYK image's colours (through its profile, as the viewer draws them) instead of its inks
+        bool rgb = false;
+        for (int i = 2; i < argc; ++i) rgb = rgb || !wcscmp(argv[i], L"--rgb");
+        const ImagePtr shown = rgb && img->IsCmyk() ? CmykToRgbImage(*img) : img;
+        auto p = Packed(*shown);
         if (!WriteWholeFile(fl[1], p.data(), p.size(), err)) { printf("FAIL %s\n", err.c_str()); return 1; }
         PrintInfo(fl[0], *img);
     } else if (cmd == L"adjust" && argc >= 4) {
@@ -810,9 +817,9 @@ int wmain(int argc, wchar_t** argv)
         //   [--black BP] [--white WP] (1/10000 of white) [--mid R] (1/1000, 80..920) [--shadow SH] [--mid-contrast MC]
         //   [--highlight HL] (-100..100): the levels; [--highlights H] [--shadows S] [--exposure EX] [--gamma GA]: the
         //   H and X squares of 1.7 (-100..100 each, EX / 20 EV, gamma 2^(GA / 50)), made levels
-        //   [--curve x,y;x,y;...] [--curve-r|-g|-b x,y;...]
+        //   [--curve x,y;x,y;...] [--curve-r|-g|-b x,y;...] [--curve-k x,y;...] (a CMYK picture's K)
         //   [--roi x0,y0,x1,y1:B,C[,HI,SH,R,G,B,HUE,SAT]]... (B,C,S,T: saturation, temperature as before)
-        //   [--roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...]... (a region's curve; with the
+        //   [--roi-curve x0,y0,x1,y1:m|r|g|b|k:x,y;...]... (a region's curve; with the
         //   rectangle of an earlier --roi or --roi-curve, of that region) [--auto] [--roi-auto x0,y0,x1,y1]... (auto colour,
         //   as T: of the image or that region, printed) [--crop x,y,w,h] [--cpu | --gpu]: curves / tone / colour balance baked in,
         //   written as PNG, TIFF or JPH. --cpu is the reference; --gpu (the default) is the compute shader working
@@ -850,9 +857,9 @@ int wmain(int argc, wchar_t** argv)
             else if (!wcscmp(argv[i], L"--gamma") && i + 1 < argc) oldExposure[1] = std::clamp(_wtoi(argv[++i]), -100, 100);
             else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) SetTemperature(set.base, _wtoi(argv[++i]));
             else if ((!wcscmp(argv[i], L"--curve") || !wcscmp(argv[i], L"--curve-r") || !wcscmp(argv[i], L"--curve-g") ||
-                      !wcscmp(argv[i], L"--curve-b")) && i + 1 < argc) {
+                      !wcscmp(argv[i], L"--curve-b") || !wcscmp(argv[i], L"--curve-k")) && i + 1 < argc) {
                 const uint32_t c = !wcscmp(argv[i], L"--curve") ? kCurveMaster : !wcscmp(argv[i], L"--curve-r") ? kCurveRed
-                                   : !wcscmp(argv[i], L"--curve-g") ? kCurveGreen : kCurveBlue;
+                                   : !wcscmp(argv[i], L"--curve-g") ? kCurveGreen : !wcscmp(argv[i], L"--curve-b") ? kCurveBlue : kCurveK;
                 if (!ParseCurve(argv[++i], set.curves[c])) { printf("FAIL --curve x,y;x,y;... (0..1, 2 to 16 points)\n"); return 2; }
             }
             else if (!wcscmp(argv[i], L"--roi") && i + 1 < argc) {
@@ -862,7 +869,7 @@ int wmain(int argc, wchar_t** argv)
             } else if (!wcscmp(argv[i], L"--roi-curve") && i + 1 < argc) {
                 RoiAdjust r;
                 uint32_t c = 0;
-                if (!ParseRoiCurve(argv[++i], img->width, img->height, r, c)) { printf("FAIL --roi-curve x0,y0,x1,y1:m|r|g|b:x,y;...\n"); return 2; }
+                if (!ParseRoiCurve(argv[++i], img->width, img->height, r, c)) { printf("FAIL --roi-curve x0,y0,x1,y1:m|r|g|b|k:x,y;...\n"); return 2; }
                 auto same = std::find_if(set.rois.rbegin(), set.rois.rend(), [&](const RoiAdjust& o) {
                     return o.x0 == r.x0 && o.y0 == r.y0 && o.x1 == r.x1 && o.y1 == r.y1;
                 });
@@ -1067,7 +1074,7 @@ int wmain(int argc, wchar_t** argv)
         // adjustment; --packet prints it all. Options that change it write it back: --rating=N (0 none, -1
         // rejected), --label=NAME (Red, Yellow, Green, Blue, Purple; empty: none), --tag=x,y[,label] (normalised;
         // repeated), --clear-tags, --brightness=N ... --saturation=N, --curve=x,y;x,y (also --curve-red / -green /
-        // -blue), --clear-adjust. The sidecars there are listed, the newest (the one read) first.
+        // -blue / -black, a CMYK picture's K), --clear-adjust. The sidecars there are listed, the newest (the one read) first.
         bool write = false, packet = false, clearTags = false, clearAdjust = false, setLabel = false;
         int rating = INT32_MIN;
         std::wstring label;
@@ -1080,7 +1087,7 @@ int wmain(int argc, wchar_t** argv)
             {L"mid-contrast", &Adjust::midContrast}, {L"white", &Adjust::white}, {L"highlight", &Adjust::highlight},
             {L"red", &Adjust::red}, {L"green", &Adjust::green}, {L"blue", &Adjust::blue},
             {L"hue", &Adjust::hue}, {L"saturation", &Adjust::saturation}};
-        const wchar_t* curves[kCurveCount] = {L"curve", L"curve-red", L"curve-green", L"curve-blue"};
+        const wchar_t* curves[kCurveCount] = {L"curve", L"curve-red", L"curve-green", L"curve-blue", L"curve-black"};
         for (int i = 2; i < argc; ++i) {
             std::wstring a = argv[i];
             if (a.rfind(L"--", 0) != 0) continue;

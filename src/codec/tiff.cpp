@@ -1,8 +1,10 @@
 // TIFF / BigTIFF via libtiff from memory. 8/16/32-bit integer and float samples, gray/RGB(A), strips or
 // tiles, contiguous or planar. Compressed strips/tiles decode in parallel (one TIFF handle per thread);
 // uncompressed rows are read where they are in the file, in parallel too.
-// Anything else (CMYK, YCbCr subsampling, 1-bit, palette) falls back to libtiff's RGBA path.
+// CMYK of four 8- or 16-bit inks is read the same way and kept as inks (cmyk.h). Anything else (CMYK with extra
+// samples, YCbCr subsampling, 1-bit, palette) falls back to libtiff's RGBA path.
 #include "codec/codec.h"
+#include "cmyk.h"
 #include "util.h"
 
 #include <windows.h>
@@ -260,17 +262,22 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
         photo = PHOTOMETRIC_RGB;
     }
-    const bool direct = (bps == 8 || bps == 16 || bps == 32) &&
+    // Four inks, 8- or 16-bit (no extra samples): kept as inks (cmyk.h), drawn through the file's profile.
+    uint16_t inkset = INKSET_CMYK;
+    TIFFGetFieldDefaulted(tif, TIFFTAG_INKSET, &inkset);
+    const bool cmyk = photo == PHOTOMETRIC_SEPARATED && inkset == INKSET_CMYK && spp == 4 && (bps == 8 || bps == 16) &&
+                      sf == SAMPLEFORMAT_UINT;
+    const bool direct = cmyk || ((bps == 8 || bps == 16 || bps == 32) &&
                         (photo == PHOTOMETRIC_MINISBLACK || photo == PHOTOMETRIC_MINISWHITE || photo == PHOTOMETRIC_RGB) &&
                         spp >= 1 && spp <= 8 && (sf == SAMPLEFORMAT_UINT || sf == SAMPLEFORMAT_INT || sf == SAMPLEFORMAT_IEEEFP) &&
-                        !(bps == 8 && sf == SAMPLEFORMAT_IEEEFP);
+                        !(bps == 8 && sf == SAMPLEFORMAT_IEEEFP));
     if (direct) {
         const bool rgb = photo == PHOTOMETRIC_RGB && spp >= 3;
-        const uint32_t colorCh = rgb ? 3 : 1;
-        const uint32_t useCh = std::min<uint32_t>(spp, colorCh + 1);  // color + optional alpha (extra sample)
+        const uint32_t colorCh = cmyk ? 4 : rgb ? 3 : 1;
+        const uint32_t useCh = cmyk ? 4 : std::min<uint32_t>(spp, colorCh + 1);  // color + optional alpha (extra sample)
         const bool toFloat = sf == SAMPLEFORMAT_IEEEFP || sf == SAMPLEFORMAT_INT || bps == 32;
         const PixelType type = toFloat ? PixelType::F32 : bps == 16 ? PixelType::U16 : PixelType::U8;
-        out.Allocate(w, ht, useCh, type, toFloat ? 32 : bps);
+        out.Allocate(w, ht, cmyk ? 3 : useCh, type, toFloat ? 32 : bps);  // (CMYK: four samples, looking like RGB)
         const size_t sb = bps / 8;
         const bool tiled = TIFFIsTiled(tif) != 0;
         uint32_t tw = w, th = 0;
@@ -450,6 +457,12 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             });
         }
         out.decoder = inPlace ? "libtiff (in place)" : parallel ? "libtiff (parallel)" : "libtiff";
+        if (cmyk) {
+            uint32_t count = 0;
+            void* icc = nullptr;
+            if (!TIFFGetField(tif, TIFFTAG_ICCPROFILE, &count, &icc) || !icc) count = 0;
+            out.cmyk = CmykTable::For(static_cast<const uint8_t*>(icc), count);
+        }
     } else {
         // Generic path: libtiff converts to 8-bit RGBA (handles palette, CMYK, YCbCr, 1/2/4-bit, ...).
         out.Allocate(w, ht, 4, PixelType::U8, 8);
@@ -475,7 +488,8 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     out.page = page;
     out.pageCount = pages > 1 ? uint32_t(pages) : 0;
     out.details = cname + (pages > 1 ? Format(", page %u/%d", page + 1, pages) : std::string()) +
-                  (photo == PHOTOMETRIC_MINISWHITE ? ", min-is-white" : "") + (spp > 1 && photo != PHOTOMETRIC_RGB ? ", extra samples" : "");
+                  (photo == PHOTOMETRIC_MINISWHITE ? ", min-is-white" : "") + (cmyk ? ", CMYK" : "") +
+                  (spp > 1 && photo != PHOTOMETRIC_RGB && !cmyk ? ", extra samples" : "");
     out.format = "TIFF";
     return true;
 }

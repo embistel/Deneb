@@ -214,17 +214,18 @@ namespace {
 inline double Past(const Pchip& p, double x) { return x <= 1.0 ? p.At(x) : p.At(1.0) + (x - 1.0); }
 }  // namespace
 
-void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Adjust& levels, bool rgb, double domain)
+void FillCurveBlock(CurveBlock& block, const Curve curves[kCurveCount], const Adjust& levels, bool rgb, double domain, bool cmyk)
 {
     const Pchip master(curves[kCurveMaster]), red(curves[kCurveRed]), green(curves[kCurveGreen]), blue(curves[kCurveBlue]);
+    const Pchip k(cmyk ? curves[kCurveK] : Curve{});
     const Pchip* channel[3] = {&red, &green, &blue};
-    const bool lv = levels.HasLevels();
+    const bool lv = levels.HasLevels(), hasK = cmyk && !curves[kCurveK].Empty();
     const auto out = [&](double v) { return float(lv ? LevelsValue(v, levels) : v); };
     for (uint32_t i = 0; i <= kCurveSteps; ++i) {
         const double x = domain == 1.0 ? double(i) / kCurveSteps : double(i) * domain / kCurveSteps;
         const double m = Past(master, x);
-        block[i][0] = out(m);
-        for (uint32_t c = 1; c < kCurveCount; ++c) block[i][c] = rgb ? out(Past(master, Past(*channel[c - 1], x))) : out(m);
+        block[i][0] = hasK ? out(Past(master, Past(k, x))) : out(m);
+        for (uint32_t c = 1; c < 4; ++c) block[i][c] = rgb ? out(Past(master, Past(*channel[c - 1], x))) : out(m);
     }
 }
 
@@ -337,7 +338,7 @@ bool ParseRoiCurve(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& 
     wchar_t ch = 0;
     if (swscanf(text.c_str(), L"%d,%d,%d,%d:%lc:%n", &x0, &y0, &x1, &y1, &ch, &used) != 5 || !used) return false;
     if (!w || !h || x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 || uint32_t(x1) > w || uint32_t(y1) > h) return false;
-    const wchar_t* const names = L"mrgb";
+    const wchar_t* const names = L"mrgbk";  // k: a CMYK picture's K
     const wchar_t* at = wcschr(names, towlower(ch));
     if (!ch || !at) return false;
     channel = uint32_t(at - names);
@@ -349,15 +350,18 @@ bool ParseRoiCurve(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& 
     return ParseCurve(text.substr(size_t(used)), out.curves[channel]);
 }
 
-void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768])
+void SampleHistogram(const Image& img, const int* rect, uint32_t bins[kHistogramBins])
 {
-    std::fill(bins, bins + 768, 0u);
+    std::fill(bins, bins + kHistogramBins, 0u);
     const uint32_t x0 = rect ? uint32_t(std::clamp(rect[0], 0, int(img.width))) : 0, y0 = rect ? uint32_t(std::clamp(rect[1], 0, int(img.height))) : 0;
     const uint32_t x1 = rect ? uint32_t(std::clamp(rect[2], 0, int(img.width))) : img.width, y1 = rect ? uint32_t(std::clamp(rect[3], 0, int(img.height))) : img.height;
     if (x1 <= x0 || y1 <= y0) return;
     const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / 262144.0))));
-    const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
-    const float inv = float(1.0 / AdjustMax(img));
+    // CMYK: the light each of C, M, Y, K leaves (top - ink), what its curve takes (ApplyAdjust), K's the fourth plane.
+    const bool cmyk = img.IsCmyk() && img.channels == 4;
+    const uint32_t planes = cmyk ? 4u : img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
+    const double top = AdjustMax(img);
+    const float inv = float(1.0 / top);
     // A camera RAW's mosaic has one sample a pixel: its samples are those of the demosaiced pixel, as drawn.
     const bool raw = img.IsRawBayer();
     for (uint32_t y = y0; y < y1; y += step) {
@@ -373,6 +377,7 @@ void SampleHistogram(const Image& img, const int* rect, uint32_t bins[768])
                     s = img.type == PixelType::U8    ? float(row[i])
                         : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
                                                     : reinterpret_cast<const float*>(row)[i];
+                    if (cmyk) s = float(top) - s;
                 }
                 const float v = s * inv * 256.0f;
                 ++bins[c * 256 + (v > 0.0f ? std::min(uint32_t(v), 255u) : 0u)];
@@ -389,8 +394,12 @@ void SampleTones(const Image& img, const int* rect, ToneSamples& out)
     if (x1 <= x0 || y1 <= y0 || img.pixels.empty()) return;
     const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / 262144.0))));
     const uint32_t planes = img.srcChannels >= 3 ? 3u : 1u, ch = img.channels;
-    const float inv = float(1.0 / AdjustMax(img));
+    const double top = AdjustMax(img);
+    const float inv = float(1.0 / top);
     const bool raw = img.IsRawBayer();  // one sample a pixel: the demosaiced pixel's channels
+    // CMYK: the light each of C, M, Y leaves with K's over it ((top - ink) (top - K) / top): the levels act on all four
+    // inks, and a page of K alone has its tones there.
+    const bool cmyk = img.IsCmyk() && ch == 4;
     const size_t count = size_t((x1 - x0 + step - 1) / step) * ((y1 - y0 + step - 1) / step);
     out.planes = planes;
     for (uint32_t c = 0; c < planes; ++c) out.v[c].reserve(count);
@@ -400,14 +409,18 @@ void SampleTones(const Image& img, const int* rect, ToneSamples& out)
         for (uint32_t x = x0; x < x1; x += step) {
             uint16_t rgb[3];
             if (raw) DemosaicRawPixel(img, x, y, rgb);
+            const auto at = [&](size_t i) {
+                return img.type == PixelType::U8    ? float(row[i])
+                       : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
+                                                   : reinterpret_cast<const float*>(row)[i];
+            };
+            const float kLight = cmyk ? float(top) - at(size_t(x) * ch + 3) : 0.0f;
             for (uint32_t c = 0; c < planes; ++c) {
                 float s;
                 if (raw) s = float(rgb[c]);
                 else {
-                    const size_t i = size_t(x) * ch + c;
-                    s = img.type == PixelType::U8    ? float(row[i])
-                        : img.type == PixelType::U16 ? float(reinterpret_cast<const uint16_t*>(row)[i])
-                                                    : reinterpret_cast<const float*>(row)[i];
+                    s = at(size_t(x) * ch + c);
+                    if (cmyk) s = (float(top) - s) * kLight * inv;
                 }
                 const float v = std::isfinite(s) ? s * inv : 0.0f;
                 most = std::max(most, v);
@@ -439,6 +452,7 @@ bool AutoLevels(const ToneSamples& s, double clip, int& black, int& white)
 bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount])
 {
     for (uint32_t c = 0; c < kCurveCount; ++c) out[c].points.clear();
+    if (img.IsCmyk()) return false;  // inks, not R G B light
     const uint32_t x0 = rect ? uint32_t(std::clamp(rect[0], 0, int(img.width))) : 0, y0 = rect ? uint32_t(std::clamp(rect[1], 0, int(img.height))) : 0;
     const uint32_t x1 = rect ? uint32_t(std::clamp(rect[2], 0, int(img.width))) : img.width, y1 = rect ? uint32_t(std::clamp(rect[3], 0, int(img.height))) : img.height;
     if (x1 <= x0 || y1 <= y0) return false;
@@ -669,6 +683,7 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
     c = AdjustConstants{};
     if (set.Empty() || !img.width || !img.height || !uncroppedWidth || !uncroppedHeight) return 0;
     const bool rgb = img.srcChannels >= 3;  // colour applies to RGB images only (keeps screen = saved 1-ch file)
+    const bool cmyk = img.IsCmyk();         // K's own curve is of CMYK only
     c.nominal = float(AdjustMax(img));
     c.invNominal = 1.0f / c.nominal;
     c.integer = img.type == PixelType::F32 ? 0u : 1u;
@@ -695,7 +710,7 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
     uint32_t used = 0;
     bool levels = false;
     const auto block = [&](const Curve* curves, const Adjust& a) -> float {
-        if (!HasCurves(curves) && !a.HasLevels()) return 0.0f;
+        if (!HasCurves(curves, cmyk) && !a.HasLevels()) return 0.0f;
         levels = levels || a.HasLevels();
         for (uint32_t b = 0; b < used; ++b)
             if (std::equal(curves, curves + kCurveCount, blocks[b].curves) && blocks[b].levels.SameLevels(a)) return float(b + 1);
@@ -722,7 +737,8 @@ size_t FillAdjustConstants(AdjustConstants& c, const AdjustSet& set, const Image
     c.invCurveDomain = float(1.0 / domain);
     if (table) {
         table->blocks = used;
-        for (uint32_t b = 0; b < used; ++b) FillCurveBlock(table->v[b], blocks[b].curves, blocks[b].levels, rgb, double(c.curveDomain));
+        for (uint32_t b = 0; b < used; ++b)
+            FillCurveBlock(table->v[b], blocks[b].curves, blocks[b].levels, rgb, double(c.curveDomain), cmyk);
     }
     c.Active() = 1.0f;
     return sizeof(AdjustConstants);
@@ -1077,6 +1093,29 @@ void AdjustSpans(uint8_t* row, const Span* spans, uint32_t n, uint32_t ch, float
     }
 }
 
+// CMYK (cmyk.h): a row's inks as the light they leave of the paper, top - ink, and back (exact in integers). Between
+// the two, C M Y go through the spans as R G B and K (where RGBA has its alpha) through AdjustKSpans: adjust.hlsl
+// AdjustInks, sample for sample.
+template <typename T>
+void FlipInks(uint8_t* row, uint32_t width, uint32_t top)
+{
+    T* p = reinterpret_cast<T*>(row);
+    for (size_t i = 0, n = size_t(width) * 4; i < n; ++i) p[i] = T(top - std::min<uint32_t>(p[i], top));
+}
+
+// K's light: a gray value through the master curve and levels (column 0 of the block), the tone, no colour.
+template <typename T>
+void AdjustKSpans(uint8_t* row, const Span* spans, uint32_t n, float invNominal, float nominal, const CurveTable& table, float domain,
+                  float invDomain)
+{
+    for (uint32_t s = 0; s < n; ++s) {
+        const CurveBlock* curve = spans[s].block ? &table.v[spans[s].block - 1] : nullptr;
+        T* d = reinterpret_cast<T*>(row) + size_t(spans[s].x0) * 4 + 3;
+        for (uint32_t x = spans[s].x0; x < spans[s].x1; ++x, d += 4)
+            *d = T(AdjustValue(float(*d), spans[s].p, invNominal, nominal, true, curve, 0, domain, invDomain));
+    }
+}
+
 }  // namespace
 
 void ApplyAdjust(Image& img, const AdjustSet& set, int cropX, int cropY, uint32_t uncroppedWidth, uint32_t uncroppedHeight)
@@ -1096,16 +1135,31 @@ void ApplyAdjust(Image& img, const AdjustSet& set, int cropX, int cropY, uint32_
     const CurveTable& curve = *table;
     const uint32_t w = img.width, h = img.height, ch = img.channels;
     const bool integer = img.type != PixelType::F32;
+    const bool cmyk = img.IsCmyk() && ch == 4 && integer;  // inks: adjusted as their light (FlipInks)
+    const uint32_t top = uint32_t(c.nominal);
     // Rows in parallel; in each, the samples under one adjustment are handled in one go, eight pixels at a time.
     ParallelRange(h, 32, [&](size_t begin, size_t end) {
         Span spans[2 * kMaxRoiAdjust + 1];
         for (size_t y = begin; y < end; ++y) {
             const uint32_t n = SpansOfRow(c, uint32_t(y), w, spans);
             uint8_t* row = img.Row(uint32_t(y));
+            if (cmyk) {
+                if (img.type == PixelType::U8) FlipInks<uint8_t>(row, w, top);
+                else FlipInks<uint16_t>(row, w, top);
+            }
             switch (img.type) {
             case PixelType::U8: AdjustSpans<uint8_t>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve, c.curveDomain, c.invCurveDomain); break;
             case PixelType::U16: AdjustSpans<uint16_t>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve, c.curveDomain, c.invCurveDomain); break;
             case PixelType::F32: AdjustSpans<float>(row, spans, n, ch, c.invNominal, c.nominal, integer, curve, c.curveDomain, c.invCurveDomain); break;
+            }
+            if (cmyk) {
+                if (img.type == PixelType::U8) {
+                    AdjustKSpans<uint8_t>(row, spans, n, c.invNominal, c.nominal, curve, c.curveDomain, c.invCurveDomain);
+                    FlipInks<uint8_t>(row, w, top);
+                } else {
+                    AdjustKSpans<uint16_t>(row, spans, n, c.invNominal, c.nominal, curve, c.curveDomain, c.invCurveDomain);
+                    FlipInks<uint16_t>(row, w, top);
+                }
             }
         }
     });
@@ -1145,13 +1199,14 @@ std::wstring LevelsText(const Adjust& a)
     return s;
 }
 
-std::wstring AdjustText(const Adjust& a)
+std::wstring AdjustText(const Adjust& a, bool cmyk)
 {
     std::wstring s;
     const auto add = [&](const std::wstring& part) { s += (s.empty() ? L"" : L" ") + part; };
     if (a.HasTone() || a.IsIdentity()) add(L"B" + SignedText(a.brightness) + L" C" + SignedText(a.contrast));
     if (a.HasLevels()) add(LevelsText(a));
-    if (a.red || a.green || a.blue) add(L"RGB " + SignedText(a.red) + L" " + SignedText(a.green) + L" " + SignedText(a.blue));
+    if ((a.red || a.green || a.blue) && cmyk) add(L"CMY " + SignedText(-a.red) + L" " + SignedText(-a.green) + L" " + SignedText(-a.blue));
+    else if (a.red || a.green || a.blue) add(L"RGB " + SignedText(a.red) + L" " + SignedText(a.green) + L" " + SignedText(a.blue));
     if (a.hue || a.saturation) add(L"Hue" + SignedText(a.hue) + L" Sat" + SignedText(a.saturation));
     return s;
 }
@@ -1220,21 +1275,21 @@ bool ParseAdjust(const std::wstring& text, Adjust& out)
     return true;
 }
 
-std::wstring CurveText(const Curve curves[kCurveCount])
+std::wstring CurveText(const Curve curves[kCurveCount], bool cmyk)
 {
     if (!HasCurves(curves)) return {};
-    static const wchar_t* const names[kCurveCount] = {L"", L"R", L"G", L"B"};
+    static const wchar_t* const names[2][kCurveCount] = {{L"", L"R", L"G", L"B", L"K"}, {L"", L"C", L"M", L"Y", L"K"}};
     std::wstring channels;
     for (uint32_t c = kCurveRed; c < kCurveCount; ++c)
-        if (!curves[c].Empty()) channels += (channels.empty() ? L"" : L" ") + std::wstring(names[c]);
+        if (!curves[c].Empty()) channels += (channels.empty() ? L"" : L" ") + std::wstring(names[cmyk][c]);
     return channels.empty() ? std::wstring(L"Curve") : L"Curve (" + channels + L")";
 }
 
-std::wstring RoiAdjustText(const RoiAdjust& r)
+std::wstring RoiAdjustText(const RoiAdjust& r, bool cmyk)
 {
-    const std::wstring curve = CurveText(r.curves);
+    const std::wstring curve = CurveText(r.curves, cmyk);
     if (r.adj.IsIdentity() && !curve.empty()) return curve;
-    return curve.empty() ? AdjustText(r.adj) : AdjustText(r.adj) + L" " + curve;
+    return curve.empty() ? AdjustText(r.adj, cmyk) : AdjustText(r.adj, cmyk) + L" " + curve;
 }
 
 bool ParseRoiAdjust(const std::wstring& text, uint32_t w, uint32_t h, RoiAdjust& out)

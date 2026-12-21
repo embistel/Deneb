@@ -26,6 +26,9 @@ enum : uint32_t { kBrowseOpen = 1, kBrowseBack, kBrowseSortNext, kBrowseSortPrev
 
 const wchar_t* const kSortNames[3] = {L"Name", L"Date", L"Size"};  // (A–Z, oldest first, largest first)
 
+// The quick colour's curves in Deneb.ini, one a curve of AdjustSet.
+static_assert(sizeof(QuickColorText::curves) / sizeof(QuickColorText::curves[0]) == kCurveCount);
+
 float Smooth(float t)  // 0..1, gently at both ends
 {
     t = std::clamp(t, 0.0f, 1.0f);
@@ -587,8 +590,8 @@ void App::NoteColourEdit(const AdjustSet& before, const AdjustSet& after)
 
 void App::QuickColorApply()
 {
-    const AdjustSet q = QuickColor();
-    if (q.Empty()) {
+    const AdjustSet& quick = QuickColor();
+    if (quick.Empty()) {
         Toast(L"No quick colour yet: adjust the colour of an image first (B, H, J, U, C, T)", 2600);
         return;
     }
@@ -598,6 +601,12 @@ void App::QuickColorApply()
         return;
     }
     if (!BrowseEditable()) return;
+    AdjustSet q = quick;
+    if (!image_->IsCmyk()) q.curves[kCurveK] = Curve{};  // K's curve is of CMYK pictures only
+    if (q.Empty()) {
+        Toast(L"Quick colour is a K curve: of CMYK pictures only", 1600);
+        return;
+    }
     const std::wstring key = AdjustKey(ShownPath());
     FileAdjust& fa = adjusts_[key];
     if (SameColour(fa.set, q)) {
@@ -1261,6 +1270,7 @@ void App::OnBatch()
                 FileAdjust& now = adjusts_[key];
                 const AdjustSet before = now.set;
                 now.set = XmpFor(f).kept;
+                if (!image_->IsCmyk()) now.set.curves[kCurveK] = Curve{};  // (as TakeXmp: K's curve is of CMYK only)
                 if (!(before == now.set)) now.history.Record(before, now.set);
             } else {
                 adjusts_.erase(key);  // the new one is applied when it is shown

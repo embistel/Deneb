@@ -142,6 +142,18 @@ float3 AdjustColor(float3 rgb, float2 pos)
     return float3(r, g, b);
 }
 
+// CMYK inks (image.hlsl flag 30; cmyk.h): adjusted as the light they leave of the paper, nominal - ink, so a value
+// brightened is less ink. C, M, Y as R, G, B (their curves, the colour balance and hue / saturation: red up is cyan
+// down); K as a gray value (the master curve and levels, the tone; no colour). ApplyAdjust in adjust.cpp does the same.
+float4 AdjustInks(float4 ink, float2 pos)
+{
+    precise float4 light = gAdjNominal - ink;
+    light.rgb = AdjustColor(light.rgb, pos);
+    light.a = AdjustValue(light.a, AdjustAt(pos));
+    precise float4 back = gAdjNominal - light;
+    return back;
+}
+
 // The same formula compiled freely (fused multiply-adds allowed): for pixels that came out of the resampling
 // filter. They are there for the eye only, so a last-bit difference does not matter; and `precise` covers every
 // value a precise one is computed from, which would cost that filter a quarter of its speed.
@@ -155,4 +167,28 @@ float3 AdjustColorFreely(float3 rgb, float2 pos)
     if (gAdjInteger) c = floor(clamp(c, 0.0, 1.0) * gAdjNominal + 0.5);
     else c *= gAdjNominal;
     return c;
+}
+
+// K's light as AdjustValue takes it, compiled freely as well: AdjustValue's `precise` would reach back through the
+// sample into the resampling filter (of every adjusted file, the branch being taken as the pixel is drawn).
+float AdjustValueFreely(float sample, Adj a)
+{
+    float v = sample * gAdjInvNominal;
+    [branch] if (a.block != 0) {
+        const uint o0 = (a.block - 1u) * (CURVE_STEPS + 1u);
+        const float u = saturate(v * gAdjCurve.w), f = u * CURVE_STEPS;
+        const uint i = min(uint(f), CURVE_STEPS - 1u);
+        const float lo = gAdjCurveTable[o0 + i].x, hi = gAdjCurveTable[o0 + i + 1].x;
+        v = lo + (hi - lo) * (f - float(i)) + (v - u * gAdjCurve.z);
+    }
+    const float y = (v - 0.5) * a.tone.x + 0.5 + a.tone.y;
+    return gAdjInteger ? floor(clamp(y, 0.0, 1.0) * gAdjNominal + 0.5) : y * gAdjNominal;
+}
+
+float4 AdjustInksFreely(float4 ink, float2 pos)
+{
+    float4 light = gAdjNominal - ink;
+    light.rgb = AdjustColorFreely(light.rgb, pos);
+    light.a = AdjustValueFreely(light.a, AdjustAt(pos));
+    return gAdjNominal - light;
 }

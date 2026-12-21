@@ -70,6 +70,8 @@ struct RawBayer {
     }
 };
 
+class CmykTable;  // cmyk.h
+
 struct Image {
     uint32_t width = 0, height = 0;
     uint32_t channels = 0;      // stored channels per pixel: 1, 2 or 4 (RGB is stored as RGBA; raw Bayer is 1)
@@ -79,9 +81,14 @@ struct Image {
     bool isGray = false;        // single luminance channel (possibly + alpha)
     ColorInfo color;
     std::shared_ptr<RawBayer> raw;  // set: pixels are the U16 Bayer mosaic, developed where they are drawn
+    // Set: the pixels are CMYK inks (cmyk.h), C, M, Y, K in the four samples (0 no ink), drawn through this table;
+    // channels 4 and srcChannels 3 (it looks like RGB, opaque). Consumers that read pixels as RGB check IsCmyk() and
+    // call CmykToRgbImage().
+    std::shared_ptr<const CmykTable> cmyk;
     Buffer pixels;
 
     bool IsRawBayer() const { return raw != nullptr; }
+    bool IsCmyk() const { return cmyk != nullptr; }
 
     // Progressive preview: a reduced-resolution or embedded preview shown while the full image is decoding.
     bool isPreview = false;             // true for a preview (even at 1:1, e.g. embedded JPEG in a RAW)

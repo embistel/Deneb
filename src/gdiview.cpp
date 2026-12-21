@@ -1,10 +1,12 @@
 #include "gdiview.h"
 
+#include "cmyk.h"
 #include "simd.h"
 #include "stretch.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 namespace deneb {
@@ -347,6 +349,74 @@ void RenderRawBGRA(const Image& img, const ViewState& v, const std::vector<int32
     });
 }
 
+// CMYK inks (cmyk.h), as image.hlsl draws them: the window (and midtones balance) on the light each ink leaves of
+// the paper, K's the three colours' mean, then the image's table; a channel alone as that light in gray. A pixel
+// like the one before it (flat areas) is not looked up again.
+void RenderCmykBGRA(const Image& img, const ViewState& v, const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, int width,
+                    int height, uint32_t background, std::vector<uint32_t>& out)
+{
+    const float top = float(img.NominalMax());
+    float lo[4], inv[4];
+    double mid[4];
+    for (int c = 0; c < 4; ++c) {
+        const float l = c < 3 ? v.lo[c] : (v.lo[0] + v.lo[1] + v.lo[2]) / 3, h = c < 3 ? v.hi[c] : (v.hi[0] + v.hi[1] + v.hi[2]) / 3;
+        lo[c] = l;
+        inv[c] = std::fabs(h - l) > 1e-20f ? 1.0f / (h - l) : 1e20f;
+        mid[c] = c < 3 ? v.mid[c] : (v.mid[0] + v.mid[1] + v.mid[2]) / 3;
+    }
+    const bool stretched = mid[0] != 0.5 || mid[1] != 0.5 || mid[2] != 0.5;
+    const uint32_t channel = v.channelMode == 0 ? 4u : std::min<uint32_t>(v.channelMode - 1, 3u);  // 4: the colour
+    const CmykTable& table = *img.cmyk;
+    const bool wide = img.type == PixelType::U16;
+    const int32_t* xsPtr = xs.data();
+    ParallelRange(size_t(height), 16, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            const int32_t sy = ys[y];
+            uint32_t* dst = out.data() + y * size_t(width);
+            if (sy < 0) { FillRow(dst, width, background); continue; }
+            const uint8_t* row = img.Row(uint32_t(sy));
+            uint64_t last = ~uint64_t(0);
+            uint32_t lastOut = background;
+            for (int x = 0; x < width; ++x) {
+                const int32_t sx = xsPtr[x];
+                if (sx < 0) { dst[x] = background; continue; }
+                uint64_t key = 0;
+                float s[4];
+                if (wide) {
+                    const uint16_t* p = reinterpret_cast<const uint16_t*>(row) + size_t(sx) * 4;
+                    std::memcpy(&key, p, 8);
+                    for (int c = 0; c < 4; ++c) s[c] = p[c];
+                } else {
+                    const uint8_t* p = row + size_t(sx) * 4;
+                    uint32_t k32;
+                    std::memcpy(&k32, p, 4);
+                    key = k32;
+                    for (int c = 0; c < 4; ++c) s[c] = p[c];
+                }
+                if (key == last) { dst[x] = lastOut; continue; }
+                float light[4];
+                for (int c = 0; c < 4; ++c) {
+                    light[c] = std::clamp(((top - s[c]) - lo[c]) * inv[c], 0.0f, 1.0f);
+                    if (stretched) light[c] = float(Mtf(mid[c], light[c]));
+                }
+                uint32_t o;
+                if (channel < 4) {
+                    const uint32_t g = uint32_t(light[channel] * 255.0f + 0.5f);
+                    o = 0xFF000000u | g << 16 | g << 8 | g;
+                } else {
+                    const float ink[4] = {1 - light[0], 1 - light[1], 1 - light[2], 1 - light[3]};
+                    float rgb[3];
+                    table.Apply(ink, rgb);
+                    const auto to8 = [](float f) { return uint32_t(std::clamp(f, 0.0f, 1.0f) * 255.0f + 0.5f); };
+                    o = 0xFF000000u | to8(rgb[0]) << 16 | to8(rgb[1]) << 8 | to8(rgb[2]);
+                }
+                dst[x] = lastOut = o;
+                last = key;
+            }
+        }
+    });
+}
+
 }  // namespace
 
 namespace {
@@ -398,6 +468,10 @@ void RenderPicture(const Image& img, const ViewState& v, int width, int height, 
     }
     if (img.IsRawBayer()) {  // one sample a pixel, three of colour: demosaiced as it is drawn
         RenderRawBGRA(img, v, xs, ys, width, height, background, out);
+        return;
+    }
+    if (img.IsCmyk() && img.channels == 4 && img.type != PixelType::F32) {  // inks, through their table
+        RenderCmykBGRA(img, v, xs, ys, width, height, background, out);
         return;
     }
     float inv[4];

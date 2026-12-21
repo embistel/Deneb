@@ -236,12 +236,17 @@ void RememberSize(const std::wstring& size, ResizeFit fit);
 
 // [Quick colour] in Deneb.ini: the colour adjustment of the whole image last saved (kept in a file's XMP, or put into
 // its pixels), which Quick colour apply (E) and the batch put on other files. adjust: the tools' values as
-// ParseAdjust takes them ("B,C,HI,SH,R,G,B,HUE,SAT"); curve, curve-r, curve-g, curve-b: the curves as ParseCurve takes
-// them ("x,y;x,y;..."). Empty: none.
+// ParseAdjust takes them ("B,C,HI,SH,R,G,B,HUE,SAT"); curve, curve-r, curve-g, curve-b, curve-k (a CMYK picture's K):
+// the curves as ParseCurve takes them ("x,y;x,y;..."), in the order of kCurveCount. Empty: none.
 struct QuickColorText {
     std::wstring adjust;
-    std::wstring curves[4];
-    bool Empty() const { return adjust.empty() && curves[0].empty() && curves[1].empty() && curves[2].empty() && curves[3].empty(); }
+    std::wstring curves[5];
+    bool Empty() const
+    {
+        for (const std::wstring& c : curves)
+            if (!c.empty()) return false;
+        return adjust.empty();
+    }
 };
 QuickColorText LoadQuickColor();
 void SaveQuickColor(const QuickColorText& q);

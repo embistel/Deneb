@@ -93,7 +93,7 @@ struct ShotOptions {
     bool colorBar = false;     // --color-bar: View > Colour map > Display colour map
     bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
     double clipHigh = 0, clipLow = 0;
-    std::wstring curves[4];    // --curve / --curve-r / --curve-g / --curve-b x,y;x,y;...: the file's curves
+    std::wstring curves[kCurveCount];  // --curve / --curve-r / --curve-g / --curve-b / --curve-k x,y;x,y;...: the file's curves
     bool autoColor = false;    // --auto-color: as T (with --roi: of that region)
     // Colour management in a shot: converted to sRGB (the file a shot is), or with --display-profile to that ICC
     // profile, as a monitor with it shows the image. --color-management on|off: Config > Colour management.
@@ -449,11 +449,14 @@ private:
     // Curves (C): the histogram under the curve; a left drag adds a point (or takes the one under the cursor) and
     // moves it, a right-click takes a point away (an end goes back to its corner). The master curve in the
     // composite view, a channel's own when that channel is shown alone.
-    // The channels the curve panel edits (bit 0 R, 1 G, 2 B): all three (the master curve) unless the R G B buttons
-    // under the square pick fewer, or one channel is shown alone (that one). A gray image: all (its master).
+    // The channels the curve panel edits (bit 0 R, 1 G, 2 B; a CMYK picture's C, M, Y and 3 K): all of them (the
+    // master curve, CurveAll) unless the buttons under the square pick fewer, or one channel is shown alone (that
+    // one). A gray image: all (its master).
     uint32_t CurveMask() const;
+    uint32_t CurveAll() const;       // the mask of all the channels: 7, a CMYK picture's 15
+    uint32_t CurveChannels() const;  // the buttons under the square: 3 (R G B), 4 (C M Y K), 0 (gray)
     // The curves of the target a mask edits (the master, or those of the picked channels); n of them.
-    int CurvesOf(Curve* all, uint32_t mask, Curve* out[3]) const;
+    int CurvesOf(Curve* all, uint32_t mask, Curve* out[4]) const;
     void UpdateCurveHistogram();          // curveBins_ of what the curve panel adjusts, when that changed
     Curve* TargetCurves();                // the curves a drag edits (kCurveCount): the region's or the image's
     bool CurveAt(int x, int y, float& u, float& v) const;  // client px -> curve units (0..1 inside the square)
@@ -463,8 +466,8 @@ private:
     void CurvePress(int x, int y, bool right);
     void CurveMove(int x, int y);
     // The foot of an adjust tool's panel, just under its square: the reset icon at the left (every value of the tool
-    // back to 0) and, for the curves, the R G B buttons next to it, for the levels the Auto button. PanelButtonAt:
-    // 0..2 a channel, 3 the reset, 4 Auto, -1 none.
+    // back to 0) and, for the curves, the R G B (C M Y K) buttons next to it, for the levels the Auto button.
+    // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, -1 none.
     D2D1_RECT_F PanelResetRect() const;
     D2D1_RECT_F PanelChannelRect(int c) const;
     D2D1_RECT_F PanelAutoRect() const;
@@ -1178,12 +1181,13 @@ private:
     int levelsSamplesRect_[4] = {-1, -1, -1, -1};
     int curveHot_ = -1;             // a point is under the cursor (0), -1 none
     float curveHotX_ = -1, curveHotY_ = -1;  // ... where it is (curve units)
-    int curveDragAt_[kCurveCount] = {-1, -1, -1, -1};  // the point of each curve being dragged (the picked channels', or the master's)
-    uint32_t curveMask_ = 7;        // the channels the R G B buttons pick (bit 0 R, 1 G, 2 B); all by default
+    int curveDragAt_[kCurveCount] = {-1, -1, -1, -1, -1};  // the point of each curve being dragged (the picked channels', or the master's)
+    // The channels the R G B (C M Y K) buttons pick: bit 0 R / C, 1 G / M, 2 B / Y, 3 K (CMYK only); all by default.
+    uint32_t curveMask_ = 15;
     int panelHot_ = -1;             // the button of the panel's foot under the cursor (PanelButtonAt)
     float curveGrabU_ = 0, curveGrabV_ = 0;  // the dragged point's offset from the cursor (curve units)
     Curve curveStart_[kCurveCount];  // the target's curves when the press began
-    uint32_t curveBins_[768] = {};  // histogram under the curve: gray or R, G, B
+    uint32_t curveBins_[kHistogramBins] = {};  // histogram under the curve: gray, R G B, or C M Y K
     std::weak_ptr<Image> curveBinsOf_;  // ... of this image
     int curveBinsRect_[4] = {-1, -1, -1, -1};  // ... and this part of it (-1: all)
     std::unique_ptr<CurveTable> curveTable_;  // the curves of the file on screen as the shaders take them

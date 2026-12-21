@@ -120,7 +120,7 @@ bool IccFits(const Buffer& icc, const Image& img)
     if (n < 132 || ReadBE32(p) < 132 || ReadBE32(p) > n || std::memcmp(p + 36, "acsp", 4)) return false;
     if (!std::memcmp(p + 12, "link", 4) || !std::memcmp(p + 12, "abst", 4) || !std::memcmp(p + 12, "nmcl", 4)) return false;
     const bool gray = img.srcChannels <= 2;
-    return !std::memcmp(p + 16, gray ? "GRAY" : "RGB ", 4);
+    return !std::memcmp(p + 16, img.IsCmyk() ? "CMYK" : gray ? "GRAY" : "RGB ", 4);
 }
 
 } // namespace deneb
