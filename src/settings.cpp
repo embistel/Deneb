@@ -752,8 +752,7 @@ void Settings::Load()
         WritePrivateProfileStringW(kSection, L"auto-levels", nullptr, Path().c_str());
     }
     // A file from before the handle axes (when hue and saturation had a panel of their own, U) has the 3D mouse's
-    // saturation on its tilt forward, which now moves J's handle: one that still holds that first default takes the
-    // new one (the push down) once.
+    // saturation on its tilt forward, which now pans: one that still holds that first default takes today's (none) once.
     const auto seenKey = [&](const wchar_t* name) {
         for (size_t k = 0; k < std::size(kKeys); ++k)
             if (Is(name, kKeys[k])) return seen[k];
@@ -763,8 +762,8 @@ void Settings::Load()
         input[kInput3dMouse].act[kActSaturation] = DefaultInput(kInput3dMouse).act[kActSaturation];
         Save(L"3d-mouse-saturation");
     }
-    // A file from before the colour map's axis has the 3D mouse's frames on its twist, which the colour map now has:
-    // one that still holds that first default takes the new one (the tilt forward) once.
+    // A file from before the colour map's axis has the 3D mouse's frames on its twist: one that still holds that first
+    // default takes today's (none) once.
     if (!seenKey(L"3d-mouse-colormap") && input[kInput3dMouse].act[kActFrames] == AxisBind{InputAxis::Rz, true}) {
         input[kInput3dMouse].act[kActFrames] = DefaultInput(kInput3dMouse).act[kActFrames];
         Save(L"3d-mouse-frames");

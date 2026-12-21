@@ -421,17 +421,15 @@ const Item kItems[kIdCount] = {
      L"Config › Resize window to image on Next / Previous", L"resize-window-on-next", kIdCount},
 
     {k3dOn, kInput, Kind::Toggle, 0xE962, L"3D mouse", L"Use a 3D mouse",
-     L"Pan, zoom and move the colour panels' handles with a 3D mouse (3Dconnexion SpaceMouse and its kin).",
+     L"Pan and zoom with a 3D mouse (3Dconnexion SpaceMouse and its kin).",
      L"Deneb reads the device itself, with or without 3Dconnexion's driver, and only while its window is in "
-     L"front. As it comes: pushed sideways or forward and back the view pans, pushed down it zooms in, pulled "
-     L"up out. With B or J open the pushes and the tilts move the panel's handle together, as one always brings a "
-     L"little of the other; in J a twist turns the hue round the ring and pushing down raises the saturation, "
-     L"pulling it up lowers it (no zoom then). With the tone levels (H) open: pushed sideways the exposure (right: "
-     L"brighter), pulled up the midtones brighter (pushed down darker), twisted the midtone contrast, tilted "
-     L"sideways the shadows against the highlights, pushed away a deeper black point. One undo step for each move of "
-     L"the cap. Its left button puts the open panel's values back, its right one slows it to a quarter (again: full "
-     L"speed). With no colour panel open, a tilt sideways steps through the folder's images and a twist through an "
-     L"animation's frames or a file's pages.",
+     L"front. As it comes it pans and zooms, nothing else: pushed or tilted sideways or forward and back the view "
+     L"pans (the push and the tilt added up, as one always brings a little of the other), pushed down it zooms in, "
+     L"pulled up out. The other actions below are off until given an axis. With B or J open the pushes and the tilts "
+     L"move the panel's handle instead; with the tone levels (H) open, pushed sideways the exposure (right: brighter), "
+     L"pushed away a deeper black point, tilted sideways the shadows against the highlights. One undo step for each "
+     L"move of the cap. Its left button puts the open panel's values back, its right one slows it to a quarter "
+     L"(again: full speed).",
      L"Config › 3D mouse", L"3d-mouse", kIdCount},
     {k3dPanX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Pan left / right",
      L"The axis that pans the view sideways.",
@@ -454,20 +452,20 @@ const Item kItems[kIdCount] = {
      L"it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-zoom", k3dOn},
-    {k3dHandleX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Handle left / right",
-     L"A second axis that moves an open panel's handle across, with Pan left / right.",
-     L"With B or J open it moves the panel's handle across as Pan left / right does, the two added up (with H "
-     L"open: the shadows up and the highlights down, as a seesaw); "
-     L"the view does not pan with it. Positive moves it right. A 3D mouse's cap tilts a little whenever it is "
+    {k3dHandleX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Tilt left / right",
+     L"A second axis added to Pan left / right: the cap's tilt sideways.",
+     L"It pans the view as Pan left / right does, the two added up; with B or J open it moves the panel's handle "
+     L"across with it (with H open: the shadows up and the highlights down, as a seesaw). Positive goes right. "
+     L"A 3D mouse's cap tilts a little whenever it is "
      L"pushed and moves a little whenever it is tilted: the tilt the same way as the push makes the two add up "
      L"instead of working against each other. How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With the list open, push the device the positive way: the "
      L"axis it moves is marked, and Enter takes it.",
      nullptr, L"3d-mouse-handle-x", k3dOn},
-    {k3dHandleY, kInput, Kind::Dropdown, 0xE74B, L"3D mouse", L"Handle up / down",
-     L"A second axis that moves an open panel's handle up or down, with Pan up / down.",
-     L"With B or J open it moves the panel's handle up or down as Pan up / down does, the two added up (not with H); "
-     L"the view does not pan with it. Positive moves it down. A 3D mouse's cap tilts a little whenever it is "
+    {k3dHandleY, kInput, Kind::Dropdown, 0xE74B, L"3D mouse", L"Tilt up / down",
+     L"A second axis added to Pan up / down: the cap's tilt forward and back.",
+     L"It pans the view as Pan up / down does, the two added up; with B or J open it moves the panel's handle up or "
+     L"down with it (not with H). Positive goes down. A 3D mouse's cap tilts a little whenever it is "
      L"pushed and moves a little whenever it is tilted: the tilt the same way as the push makes the two add up "
      L"instead of working against each other. How far the axis is pushed is how fast it goes. Reversed turns it "
      L"the other way; None leaves the action off. With the list open, push the device the positive way: the "
@@ -559,18 +557,18 @@ const Item kItems[kIdCount] = {
      L"it goes. Reversed turns it the other way; None leaves the action off. With "
      L"the list open, push the device the positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-zoom", kJoyOn},
-    {kJoyHandleX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Handle left / right",
-     L"A second axis that moves an open panel's handle across, with Pan left / right.",
-     L"With B or J open it moves the panel's handle across as Pan left / right does, the two added up (with H "
-     L"open: the shadows up and the highlights down, as a seesaw); "
-     L"the view does not pan with it. Positive moves it right. How far the axis is pushed is how fast it goes. "
+    {kJoyHandleX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Pan left / right, second axis",
+     L"A second axis added to Pan left / right.",
+     L"It pans the view as Pan left / right does, the two added up; with B or J open it moves the panel's handle "
+     L"across with it (with H open: the shadows up and the highlights down, as a seesaw). Positive goes right. "
+     L"How far the axis is pushed is how fast it goes. "
      L"Reversed turns it the other way; None leaves the action off. With the list open, push the device the "
      L"positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-handle-x", kJoyOn},
-    {kJoyHandleY, kInput, Kind::Dropdown, 0xE74B, L"Joystick / gamepad", L"Handle up / down",
-     L"A second axis that moves an open panel's handle up or down, with Pan up / down.",
-     L"With B or J open it moves the panel's handle up or down as Pan up / down does, the two added up (not with H); "
-     L"the view does not pan with it. Positive moves it down. How far the axis is pushed is how fast it goes. "
+    {kJoyHandleY, kInput, Kind::Dropdown, 0xE74B, L"Joystick / gamepad", L"Pan up / down, second axis",
+     L"A second axis added to Pan up / down.",
+     L"It pans the view as Pan up / down does, the two added up; with B or J open it moves the panel's handle up or "
+     L"down with it (not with H). Positive goes down. How far the axis is pushed is how fast it goes. "
      L"Reversed turns it the other way; None leaves the action off. With the list open, push the device the "
      L"positive way: the axis it moves is marked, and Enter takes it.",
      nullptr, L"joystick-handle-y", kJoyOn},
@@ -2254,7 +2252,7 @@ void PaintMeter(const CardBox& c, int kind)
                         : L"  ·  move it to see its axes";
     }
     Label(line, c.subLabel, 12.5f, 400, L.device ? col::text2 : col::text3, kMiddle | kDots);
-    static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Handle ↔", L"Handle ↕", L"Hue", L"Saturation",
+    static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Pan ↔ 2nd", L"Pan ↕ 2nd", L"Hue", L"Saturation",
                                                    L"Browse", L"Frames", L"Colour map"};
     const float gap = 14, w = (Wd(c.sub) - gap * float(kInputAxes - 1)) / float(kInputAxes);
     const float dead = float(dev.deadZone) / 100.f;

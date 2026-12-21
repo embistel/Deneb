@@ -10162,8 +10162,9 @@ void App::SpaceStep()
     const double hue = spaceAction_[kActHue], sat = spaceAction_[kActSaturation];
     const bool panel = SpacePanel(), color = panel && tool_ == Tool::Color, levels = panel && tool_ == Tool::Levels;
     if (!panel && spaceAction_[kActColorMap] != 0 && GrayView()) SpaceColorMap(dt);
-    // The handle: the pan axes and the handle axes added up (a 3D mouse's push and its tilt, each of which brings a
-    // little of the other along, both move it the same way). The levels strip has its own way (SpaceLevels).
+    // The pan axes and the handle axes added up (a 3D mouse's push and its tilt, each of which brings a little of the
+    // other along, both go the same way): they pan the view, or with a panel open move its handle. The levels strip
+    // has its own way (SpaceLevels).
     const double hx = x + spaceAction_[kActHandleX], hy = y + spaceAction_[kActHandleY];
     const bool turning = (color || levels) && (hue != 0 || sat != 0);
     const bool editing = panel && (levels ? x != 0 || y != 0 || spaceAction_[kActHandleX] != 0 || turning : hx != 0 || hy != 0 || turning);
@@ -10210,7 +10211,7 @@ void App::SpaceStep()
         }
     }
     const double pan = panel ? 0.0 : 1.0;
-    if (z == 0 && (pan == 0 || (x == 0 && y == 0))) return;
+    if (z == 0 && (pan == 0 || (hx == 0 && hy == 0))) return;
     // The view: its exact place taken anew when something else moved it since the last step.
     const double mx = clientW_ * 0.5, my = clientH_ * 0.5;
     if (view_.originX != spaceSetX_ || view_.originY != spaceSetY_ || view_.zoom != spaceSetZoom_) {
@@ -10220,8 +10221,8 @@ void App::SpaceStep()
     }
     const double zoom = ZoomDetent(spaceZoom_, std::clamp(spaceZoom_ * std::exp2(z * kSpaceZoomLog2 * dt), kMinZoom, kMaxZoom));
     const double px = kSpacePanPx * DpiScale() * dt * pan;
-    spaceIx_ += x * px / zoom;
-    spaceIy_ += y * px / zoom;
+    spaceIx_ += hx * px / zoom;
+    spaceIy_ += hy * px / zoom;
     view_.zoom = zoom;
     view_.originX = mx - spaceIx_ * zoom;
     view_.originY = my - spaceIy_ * zoom;
