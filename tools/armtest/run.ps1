@@ -30,7 +30,11 @@ function Where-Crashed([int]$id, [datetime]$since) {
         $all = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; StartTime = $since } -ErrorAction SilentlyContinue)
         foreach ($x in $all) {
             $v = @($x.Properties | ForEach-Object { "$($_.Value)" })
-            if ($v.Count -gt 8 -and [Convert]::ToInt64(($v[8] -replace '^0x', ''), 16) -eq $id) { return " in $($v[3]) $($v[4])+0x$($v[7] -replace '^0+', '')" }
+            # (the process and the offset: hexadecimal text, or numbers on a newer Windows)
+            if ($v.Count -gt 8 -and $v[8] -in "$id", ('{0:x}' -f $id), ('0x{0:x}' -f $id)) {
+                $at = if ($x.Properties[7].Value -is [string]) { $v[7] -replace '^(0x)?0*', '' } else { '{0:x}' -f $x.Properties[7].Value }
+                return " in $($v[3]) $($v[4])+0x$at"
+            }
         }
         Start-Sleep -Milliseconds 500
     }
@@ -166,7 +170,10 @@ foreach ($e in $entries) {
         $lines = $g.out -split "`r?`n"
         if ($say) { $lines | Where-Object { $_ -match '^iGPU' } | ForEach-Object { Say "      $_" }; $say = $false }
         if ($g.code -ne '0') {
-            if ($way -eq '--igpu' -and $g.code -eq '1') { Say "      $($e.file) $way`: $($lines[-1])" } else { Bad "$($e.file) $way`: exit $($g.code) $($lines[-1])" }
+            # (Windows' renderer for ARM64, 10.0.26100, crashes itself on the colour HTJ2K shader, its largest: it zeroes its
+            # own stack. Only a crash inside it is let pass, and only where it was asked for: Deneb does not use it.)
+            if ($env:DENEB_IGPU_TEST -eq 'warp' -and $g.code -match ' in d3d10warp\.dll ') { Say "      $($e.file) $way`: Windows' renderer crashed: $($g.code)" }
+            elseif ($way -eq '--igpu' -and $g.code -eq '1') { Say "      $($e.file) $way`: $($lines[-1])" } else { Bad "$($e.file) $way`: exit $($g.code) $($lines[-1])" }
             continue
         }
         $info = $lines[-1] -split "`t"
