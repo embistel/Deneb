@@ -46,12 +46,17 @@ $test = Join-Path $bin 'deneb-simdtest.exe'
 $entries = [IO.File]::ReadAllText((Join-Path $kit 'expected\samples.json')) | ConvertFrom-Json
 
 # How far two files of pixels are apart: @{same; text; most; share of the samples}
-function Apart([string]$a, [string]$b, [string]$type) {
+# How far apart two dumps are: the largest difference, and the share of the samples more than $step apart.
+function Apart([string]$a, [string]$b, [string]$type, [int]$step = 0) {
     $size = if ($type -match '16') { '2' } elseif ($type -match '32') { '4' } else { '1' }
-    $r = Run $test @('raw', $a, $b, $size)
+    $r = Run $test @('raw', $a, $b, $size, "$step")
     $most = if ($r.out -match 'at most (\S+)') { [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) } else { [double]::PositiveInfinity }
-    $share = if ($r.out -match '^(\d+) of (\d+) samples') { [double]$Matches[1] / [Math]::Max(1, [double]$Matches[2]) } else { 1.0 }
-    return @{ same = ($r.code -eq '0'); text = $r.out; most = $most; share = $share }
+    $over = 1.0
+    if ($r.out -match '^(\d+) of (\d+) samples') {
+        $all = [Math]::Max(1, [double]$Matches[2]); $over = [double]$Matches[1] / $all
+        if ($r.out -match ', (\d+) by more than') { $over = [double]$Matches[1] / $all }
+    }
+    return @{ text = $r.out; most = $most; over = $over }
 }
 
 Title "This PC ($Build programs)"
@@ -76,7 +81,12 @@ else {
 }
 
 Title 'Files on the CPU against x64'
+# The x64 program here, emulated: for the times, and for how far a file is off. It needs AVX2, which not every version of
+# Windows on ARM64 emulates: it then ends at once, or asks for a processor that has it.
 $emulated = Join-Path $kit 'x64\deneb-cli.exe'
+$x = Run $emulated @('hash', (Join-Path $samples $entries[0].file), '--cpu', '--no-igpu') 60
+$emulates = $x.code -eq '0'
+Say "      the x64 program here: $(if ($emulates) { 'runs' } else { "does not run ($($x.code))" })"
 $right = 0
 foreach ($e in $entries) {
     $f = Join-Path $samples $e.file
@@ -88,21 +98,48 @@ foreach ($e in $entries) {
     }
     if ($r.code -eq '0' -and $p[0] -eq $e.sha256) { $right++; continue }
     if ($r.code -ne '0') { Bad "$($e.file) ($($e.from)): exit $($r.code) $($r.out)"; continue }
-    # Different pixels: by how much, against the x64 program here.
-    $a = Join-Path $work 'here.raw'; $b = Join-Path $work 'x64.raw'
+    # Different pixels: by how much, against x64's own where they are in expected\, or the x64 program's here.
+    $a = Join-Path $work 'here.raw'; $b = Join-Path $kit "expected\$($e.file).raw"
     $null = Run $cli @('dump', $f, $a, '--cpu', '--no-igpu') 600
-    $x = Run $emulated @('dump', $f, $b, '--cpu', '--no-igpu') 900
-    if ($x.code -ne '0') { Bad "$($e.file) ($($e.from)): other pixels than x64 (by how much: the x64 program ended with $($x.code))"; continue }
+    if (-not (Test-Path $b)) {
+        if (-not $emulates) { Bad "$($e.file) ($($e.from)): other pixels than x64, and no way here to say by how much"; continue }
+        $b = Join-Path $work 'x64.raw'
+        $null = Run $emulated @('dump', $f, $b, '--cpu', '--no-igpu') 900
+    }
     $d = Apart $a $b $e.type
-    if ($d.most -le $e.tolerance -or $d.share -le $e.few) { $right++; Say "      $($e.file) ($($e.from)): near enough: $($d.text)" }
+    if ($d.most -le $e.tolerance) { $right++; Say "      $($e.file) ($($e.from)): near enough: $($d.text)" }
     else { Bad "$($e.file) ($($e.from)): $($d.text)" }
 }
 if ($right -eq $entries.Count) { Good "$right files" } else { Say "      $right of $($entries.Count) files right" }
 
+Title 'The same file ten times, on every thread'
+# ARM64 may show one thread's writes to another in another order than x64: what a missing barrier breaks, it breaks now and
+# then, in a few pixels. So any difference between two decodes is wrong, however small.
+$steady = 0
+$largest = @($entries | Where-Object { -not $_.error } | Group-Object { [IO.Path]::GetExtension($_.file) } | ForEach-Object { $_.Group | Sort-Object mb -Descending | Select-Object -First 1 })
+foreach ($e in $largest) {
+    $r = Run $cli (@('hash') + @((Join-Path $samples $e.file)) * 10 + @('--cpu', '--no-igpu')) 900
+    $kinds = @($r.out -split "`r?`n" | ForEach-Object { ($_ -split "`t")[0] } | Group-Object)
+    if ($r.code -eq '0' -and $kinds.Count -eq 1 -and $kinds[0].Count -eq 10) { $steady++ } else { Bad "$($e.file) ($($e.from)): exit $($r.code), $($kinds.Count) different results: $(($kinds | ForEach-Object { $_.Count }) -join ' + ')" }
+}
+if ($steady -eq $largest.Count) { Good "$steady files the same every time" } else { Say "      $steady of $($largest.Count) files the same every time" }
+
 Title 'Files on the GPU against the CPU'
-# What the viewer itself would do (--igpu-auto), and where that is not the CPU, its pixels against the CPU's. A lossy JPEG
-# from a driver's engine may be a few steps away; what x64 PCs show is in the report of the same script there.
-$say = $true
+# What the viewer itself would do (--igpu-auto) and the integrated GPU asked for (--igpu), the pixels against the CPU's.
+# How far apart they may be is what each path says of itself in src/codec: AV1, HEVC, HTJ2K and OpenEXR none; lossy JPEG
+# XL 2 levels; a driver's JPEG engine has an IDCT of its own (Intel's 3 levels: 8 here for one not known yet). Camera RAW
+# with its lens corrected on the GPU is up to 400 of 65535 off at edges on x64 too (expected\x64-report.txt): 1200 here. An
+# X-Trans file is developed on the GPU, its colours matched to the camera's picture, which the CPU's way does not do: held
+# against the x64 PC's GPU instead. Where two directions are as good as each other a GPU's rounding picks one, and a pixel
+# is far off: of camera RAW, one sample in a thousand may be.
+function Allowed([string]$file, [string]$decoder) {
+    if ($decoder -match 'LibRaw') { return 1200 }
+    if ($decoder -notmatch 'GPU|engine') { return 0 }
+    if ($file -match 'jpe?g$|tif$') { return 8 }
+    if ($file -match 'jxl$') { return 2 }
+    return 0
+}
+$onGpu = 0; $say = $true
 $types = '.jpg', '.jpeg', '.jxl', '.avif', '.heic', '.heif', '.jph', '.j2k', '.jp2', '.exr', '.dng', '.nef', '.cr2', '.cr3', '.arw', '.raf', '.rw2', '.orf'
 foreach ($e in $entries) {
     if ($e.error -or $types -notcontains [IO.Path]::GetExtension($e.file)) { continue }
@@ -117,11 +154,18 @@ foreach ($e in $entries) {
             continue
         }
         $info = $lines[-1] -split "`t"
-        $c = Run $cli @('dump', $f, $b, '--cpu', '--no-igpu') 600
-        $d = Apart $a $b $info[3]
-        Say ("      {0} {1}: {2}; {3}" -f $e.file, $way, $info[6], $d.text)
+        $theirs = Join-Path $kit "expected\$($e.file).gpu.raw"
+        if (Test-Path $theirs) { $b = $theirs } else { $null = Run $cli @('dump', $f, $b, '--cpu', '--no-igpu') 600 }
+        $most = Allowed $e.file $info[6]
+        $d = Apart $a $b $info[3] $most
+        $line = "{0} {1}: {2}; {3}{4}" -f $e.file, $way, $info[6], $d.text, $(if (Test-Path $theirs) { ' (x64 GPU)' })
+        # ("GPU Bayer" says how the window will draw it; here only its lens is corrected on the GPU, if it is: not the CPU's pixels)
+        if ($info[6] -match 'GPU|engine' -and ($info[6] -notmatch 'GPU Bayer' -or $d.most -gt 0)) { $onGpu++ }
+        if ($d.most -le $most -or ($info[6] -match 'LibRaw' -and $d.over -le 1e-3)) { Say "      $line" } else { Bad "$line ($most allowed)" }
     }
 }
+
+Say "      $onGpu decodes went to the GPU"
 
 Title 'The window through Direct3D and through GDI'
 $deneb = Join-Path $bin 'Deneb.exe'
@@ -139,6 +183,7 @@ if (-not $Quick) {
     foreach ($e in ($entries | Where-Object { -not $_.error } | Sort-Object mb -Descending | Group-Object { [IO.Path]::GetExtension($_.file) } | ForEach-Object { $_.Group[0] } | Sort-Object file)) {
         $f = Join-Path $samples $e.file
         $times = foreach ($w in @(@($cli, '--cpu', '--no-igpu'), @($cli, '--igpu-auto'), @($emulated, '--cpu', '--no-igpu'))) {
+            if ($w[0] -eq $emulated -and -not $emulates) { '-'; continue }
             $r = Run $w[0] (@('bench', $f, '5') + $w[1..($w.Count - 1)]) 300
             if ($r.out -match 'best ([\d.]+) ms') { $Matches[1] } else { "($($r.code))" }
         }
@@ -158,7 +203,9 @@ if (-not $Quick) {
 }
 
 Title 'Result'
-if ($script:bad) { Say "$($script:bad) BAD: see above" 'Red' } else { Good 'everything as on x64' }
+if ($script:bad) { Say "$($script:bad) BAD: see above" 'Red' }
+elseif ($onGpu) { Good 'everything as on x64, the GPU within its limits; the window''s pictures are for the eye' }
+else { Good 'everything as on x64 on the CPU; no file went to the GPU, so its paths are not tested' }
 Remove-Item -Recurse -Force $work
 $zip = Join-Path $kit 'report.zip'
 if (Test-Path $zip) { Remove-Item $zip }

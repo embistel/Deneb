@@ -1,0 +1,18 @@
+diff --git a/src/demosaic/ahd_demosaic.cpp b/src/demosaic/ahd_demosaic.cpp
+index ae87b28..0734b79 100644
+--- a/src/demosaic/ahd_demosaic.cpp
++++ b/src/demosaic/ahd_demosaic.cpp
+@@ -42,8 +42,13 @@ void LibRaw::cielab(ushort rgb[3], short lab[3])
+       for (i = 0; i < 0x10000; i++)
+       {
+         r = i / 65535.0f;
++#if defined(_M_ARM64) // Deneb: x64's table. powf's last bit is another one here in 49 entries; pow's, rounded, in 1
++        cbrt[i] = i == 21289 ? 0x1.5ff694p-1f
++            : r > 0.008856f ? float(pow(double(r), double(1.f / 3.0f))) : 7.787f * r + 16.f / 116.0f;
++#else
+         cbrt[i] =
+             r > 0.008856f ? pow(r, 1.f / 3.0f) : 7.787f * r + 16.f / 116.0f;
++#endif
+       }
+     for (i = 0; i < 3; i++)
+       for (j = 0; j < colors; j++)

@@ -1,5 +1,6 @@
 #include "codec/xtrans_gpu.h"
 
+#include "arch.h"
 #include "codec/lens_gpu.h"
 #include "image.h"
 #include "util.h"
@@ -97,7 +98,12 @@ const float* CbrtTable()
         for (int i = 0; i < 65536; ++i) {
             const float r = float(i) / 65535.0f;
             if (r > 0.008856f) {
+#if DENEB_NEON
+                // x64's table (as ports/libraw/arm64-cbrt.patch): powf's last bit is another one here in 49 entries
+                t[size_t(i)] = i == 21289 ? 0x1.5ff694p-1f : float(std::pow(double(r), double(1.f / 3.0f)));
+#else
                 t[size_t(i)] = powf(r, 1.f / 3.0f);
+#endif
             } else {
                 volatile float a = 7.787f * r;
                 t[size_t(i)] = a + 16.f / 116.0f;

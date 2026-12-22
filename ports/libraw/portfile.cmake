@@ -1,7 +1,8 @@
-# Deneb, on ARM64 alone: a wait for another thread that spins pauses there too.
+# Deneb, on ARM64 alone: a wait for another thread that spins pauses there too; the cube roots the demosaics compare
+# colours by as on x64 (src/codec/xtrans_gpu.cpp's table is made the same way).
 set(DENEB_ARM64_PATCHES)
 if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
-    list(APPEND DENEB_ARM64_PATCHES arm64-pause.patch)
+    list(APPEND DENEB_ARM64_PATCHES arm64-pause.patch arm64-cbrt.patch)
 endif()
 
 vcpkg_from_github(

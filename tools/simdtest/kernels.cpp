@@ -3,7 +3,8 @@
 //   deneb-simdtest write <out.bin>       every case's pixels; "write <out.bin> 3 16" the third of 16 parts, for a slow
 //                                        emulator (the parts' files one after the other are the whole file's cases)
 //   deneb-simdtest compare <a> <b>       the cases that differ: how many samples, and by how much at most
-//   deneb-simdtest raw <a> <b> 1|2|4     the same of two files of pixels (deneb-cli dump): 8-bit, 16-bit or float samples
+//   deneb-simdtest raw <a> <b> 1|2|4 [<step>]   the same of two files of pixels (deneb-cli dump): 8-bit, 16-bit or float
+//                                        samples; and how many are more than <step> apart
 // What goes in is random but the same everywhere: every code, NaN and values out of range among the floats, widths that
 // leave a rest after the vectors, windows, zooms and channels as the viewer uses them. A colour managed view goes through
 // tables made with the C runtime's pow, whose last bit is not the same in the two runtimes: a step of 1 in 255 there is
@@ -222,9 +223,9 @@ bool Read(const char* path, std::map<std::string, Case>& out)
     return !out.empty();
 }
 
-struct Difference { size_t samples = 0, count = 0; double most = 0; };
+struct Difference { size_t samples = 0, count = 0, over = 0; double most = 0; };
 
-Difference Differ(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t sample)
+Difference Differ(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t sample, double step = 0)
 {
     Difference d;
     d.count = a.size() / sample;
@@ -243,11 +244,12 @@ Difference Differ(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, 
         ++d.samples;
         const double by = std::abs(x - y);
         d.most = std::isnan(by) ? INFINITY : std::max(d.most, by);
+        d.over += !(by <= step);
     }
     return d;
 }
 
-int CompareRaw(const char* pathA, const char* pathB, uint32_t sample)
+int CompareRaw(const char* pathA, const char* pathB, uint32_t sample, double step)
 {
     std::vector<uint8_t> v[2];
     const char* path[2] = {pathA, pathB};
@@ -262,8 +264,10 @@ int CompareRaw(const char* pathA, const char* pathB, uint32_t sample)
         if (got != v[k].size()) { fprintf(stderr, "cannot read %s\n", path[k]); return 2; }
     }
     if (v[0].size() != v[1].size()) { printf("%zu and %zu bytes\n", v[0].size(), v[1].size()); return 1; }
-    const Difference d = Differ(v[0], v[1], sample);
-    printf("%zu of %zu samples differ, at most %.9g\n", d.samples, d.count, d.most);
+    const Difference d = Differ(v[0], v[1], sample, step);
+    printf("%zu of %zu samples differ, at most %.9g", d.samples, d.count, d.most);
+    if (step > 0) printf(", %zu by more than %.9g", d.over, step);
+    printf("\n");
     return d.samples ? 1 : 0;
 }
 
@@ -295,8 +299,9 @@ int Compare(const char* pathA, const char* pathB)
 int main(int argc, char** argv)
 {
     if (argc == 4 && !strcmp(argv[1], "compare")) return Compare(argv[2], argv[3]);
-    if (argc == 5 && !strcmp(argv[1], "raw")) return CompareRaw(argv[2], argv[3], argv[4][0] == '4' ? 4 : argv[4][0] == '2' ? 2 : 1);
-    if ((argc != 3 && argc != 5) || strcmp(argv[1], "write")) { fprintf(stderr, "deneb-simdtest write <out.bin> [<part> <parts>] | compare <a> <b> | raw <a> <b> 1|2|4\n"); return 2; }
+    if ((argc == 5 || argc == 6) && !strcmp(argv[1], "raw"))
+        return CompareRaw(argv[2], argv[3], argv[4][0] == '4' ? 4 : argv[4][0] == '2' ? 2 : 1, argc == 6 ? atof(argv[5]) : 0);
+    if ((argc != 3 && argc != 5) || strcmp(argv[1], "write")) { fprintf(stderr, "deneb-simdtest write <out.bin> [<part> <parts>] | compare <a> <b> | raw <a> <b> 1|2|4 [<step>]\n"); return 2; }
     Writer w{fopen(argv[2], "wb")};
     if (!w.f) { fprintf(stderr, "cannot write %s\n", argv[2]); return 2; }
     if (argc == 5) w.parts = std::max(1, atoi(argv[4])), w.part = atoi(argv[3]) - 1;
