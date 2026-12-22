@@ -11,6 +11,7 @@
 // overview is read in its place when a smaller picture will do; a mask becomes its alpha), GDAL_NODATA marks undefined
 // samples (NaN, or transparent pixels of an RGB picture), and tiles a sparse file leaves out are undefined.
 // A page too large for the memory is read a part at a time (codec/tifftiles.cpp): Image::tiles.
+#include "codec/bandmath.h"
 #include "codec/codec.h"
 #include "codec/igpu.h"
 #include "codec/nvj2k.h"
@@ -279,6 +280,25 @@ auto Read(const uint8_t* p, bool swap)
     else return std::hypot(LoadSwapped<double>(p, swap), LoadSwapped<double>(p + 8, swap));
 }
 
+// A complex sample's two parts.
+template <Src S>
+void ReadParts(const uint8_t* p, bool swap, double& re, double& im)
+{
+    if constexpr (S == Src::CI16) re = LoadSwapped<int16_t>(p, swap), im = LoadSwapped<int16_t>(p + 2, swap);
+    else if constexpr (S == Src::CI32) re = LoadSwapped<int32_t>(p, swap), im = LoadSwapped<int32_t>(p + 4, swap);
+    else if constexpr (S == Src::CF32) re = LoadSwapped<float>(p, swap), im = LoadSwapped<float>(p + 4, swap);
+    else re = LoadSwapped<double>(p, swap), im = LoadSwapped<double>(p + 8, swap);
+}
+
+// What a complex sample is shown as besides its amplitude. No signal at all (0 + 0i, a radar scene's margins) has no
+// phase and no dB: undefined.
+double OfComplex(BandOp op, double re, double im)
+{
+    if (op == BandOp::Intensity) return re * re + im * im;
+    if (re == 0 && im == 0) return std::numeric_limits<double>::quiet_NaN();
+    return op == BandOp::Phase ? std::atan2(im, re) : 10.0 * std::log10(re * re + im * im);
+}
+
 struct Convert {
     bool swap = false;
     bool nodata = false;   // compare with nd (F32 output)
@@ -286,6 +306,7 @@ struct Convert {
     bool invert = false;   // MinIsWhite (integer output)
     uint32_t invertMax = 0;
     float scale = 1.0f;    // float output: times this (an integer alpha sample to 0..1)
+    BandOp op = BandOp::Pick;  // complex samples: Db, Phase, Intensity, else the amplitude
 };
 
 // n samples src (stride ss bytes) to dst (stride ds elements) as O: uint8_t, uint16_t or float.
@@ -293,6 +314,16 @@ template <Src S, typename O>
 void Run(const uint8_t* src, size_t ss, O* dst, size_t ds, uint32_t n, const Convert& k)
 {
     constexpr bool kComplex = S == Src::CI16 || S == Src::CI32 || S == Src::CF32 || S == Src::CF64;
+    if constexpr (kComplex) {
+        if (k.op != BandOp::Pick) {
+            for (uint32_t i = 0; i < n; ++i, src += ss, dst += ds) {
+                double re, im;
+                ReadParts<S>(src, k.swap, re, im);
+                *dst = O(OfComplex(k.op, re, im));
+            }
+            return;
+        }
+    }
     for (uint32_t i = 0; i < n; ++i, src += ss, dst += ds) {
         const auto v = Read<S>(src, k.swap);
         if constexpr (std::is_same_v<O, float>) {
@@ -375,6 +406,8 @@ struct Plan {
     uint32_t colorCh = 1;   // colour samples used: 1 or 3 (4: inks)
     uint32_t band[4] = {0, 1, 2, 3};  // the sample (band, 0-based) of each colour channel
     uint32_t picked = 0;    // the bands asked for and taken (DecodeOptions::bands), 0: the file's own way
+    BandOp op = BandOp::Pick;  // of complex samples
+    std::shared_ptr<const BandFormula> formula;  // band maths: one channel of it
     bool multiBand = false; // bands the file's own way leaves out (NIR, a stack's others): bands can be picked
     PixelType type = PixelType::U8;
     uint32_t bitDepth = 8;
@@ -454,7 +487,34 @@ bool MakePlan(TIFF* tif, bool nodataGiven, double nd, Plan& p, std::string& err,
         p.alphaSample = types[0] == EXTRASAMPLE_ASSOCALPHA || types[0] == EXTRASAMPLE_UNASSALPHA;
     // Bands asked for (each in the page): one shown grey, or three as R, G, B; no alpha then. Only a page with bands
     // its own way leaves out: an RGB(A) photo is shown as it is whatever was picked for a multi-band one.
-    p.multiBand = !p.palette16 && !p.complex && p.spp > fileColor + (p.alphaSample ? 1u : 0u);
+    p.multiBand = !p.palette16 && p.spp > fileColor + (p.alphaSample ? 1u : 0u);
+    const BandOp op = BandOpOf(bands);
+    if (op == BandOp::Index && p.photo == PHOTOMETRIC_RGB && p.spp >= 4 && !p.alphaSample && p.multiBand) {
+        // An index whose bands no name tells (TiffBandsFor): a fourth band beside RGB is the near infrared.
+        const BandIndexInfo& i = IndexInfo(BandIndex((bands & 0xFF) - 1));
+        const auto bandOf = [](BandRole r) { return r == BandRole::Red ? 1 : r == BandRole::Green ? 2 : r == BandRole::Blue ? 3 : r == BandRole::Nir ? 4 : 0; };
+        std::string e;
+        if (const int a = bandOf(i.a), b = bandOf(i.b); a && b) bands = IndexPick(BandIndex((bands & 0xFF) - 1), uint32_t(a), uint32_t(b));
+    }
+    if (const auto f = BandFormulaOf(bands); f && !p.cmyk && !p.palette16 &&
+                                             std::all_of(f->Bands().begin(), f->Bands().end(), [&](uint32_t b) { return b < p.spp; })) {
+        p.formula = f;
+        p.picked = bands;
+        p.alphaSample = p.rgb = false;
+        p.colorCh = 1;
+        p.band[0] = f->Bands()[0];
+    }
+    if (p.complex && (op == BandOp::Db || op == BandOp::Phase || op == BandOp::Intensity)) {
+        const uint32_t b = std::max(1u, bands & 0xFF);
+        if (b <= p.spp) {
+            p.op = op;
+            p.picked = PackOp(op, p.spp > 1 ? b : 0);
+            p.alphaSample = p.rgb = false;
+            p.colorCh = 1;
+            p.band[0] = b - 1;
+        }
+    }
+    if (op != BandOp::Pick) bands = 0;
     const uint32_t b1 = bands & 0xFF, b2 = bands >> 8 & 0xFF, b3 = bands >> 16 & 0xFF;
     const bool same = p.rgb && b1 == 1 && b2 == 2 && b3 == 3;  // (its own RGB already)
     if (bands && p.multiBand && !same && b1 && b1 <= p.spp && (!b2 || (b2 <= p.spp && b3 && b3 <= p.spp))) {
@@ -475,10 +535,20 @@ bool MakePlan(TIFF* tif, bool nodataGiven, double nd, Plan& p, std::string& err,
     // U8 / U16 kept as they are (and odd depths up to 16 bits as U16); the rest, and a gray page with undefined
     // samples (as FITS BLANK), as float with NaN. An RGB page's undefined pixels become transparent instead.
     const bool small = !p.complex && (p.src == Src::U8 || p.src == Src::U16 || (p.bits && p.bps <= 16 && sf == SAMPLEFORMAT_UINT));
-    const bool toFloat = !small || (p.nodata && !p.rgb && !p.palette16);
+    const bool toFloat = !small || p.formula || (p.nodata && !p.rgb && !p.palette16);
     p.type = toFloat ? PixelType::F32 : p.src == Src::U8 ? PixelType::U8 : PixelType::U16;
     p.bitDepth = toFloat ? 32 : p.src == Src::U8 ? 8 : p.bits ? p.bps : 16;
     return true;
+}
+
+// Which bands there are and are shown, for the picture's reader.
+void SayBands(const Plan& p, Image& out)
+{
+    if (!p.direct) return;
+    out.bandPick = p.picked;
+    out.bandCount = p.multiBand ? p.spp : 0;
+    out.mathBands = p.cmyk || p.palette16 ? 0 : p.spp;
+    out.complexSamples = p.complex;
 }
 
 // New memory's pages made on every thread, each a run of its own, before tiles are written into it. A tile's row is less
@@ -1033,7 +1103,8 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     uint32_t fullW = 0, fullH = 0;  // (an overview's: the page's size)
     {
         const auto bytesOf = [](const Plan& q) {
-            const uint64_t ch = q.direct ? (q.colorCh == 3 ? 4 : q.colorCh + (q.alphaSample ? 1 : 0)) : 4;
+            uint64_t ch = q.direct ? (q.colorCh == 3 ? 4 : q.colorCh + (q.alphaSample ? 1 : 0)) : 4;
+            if (q.formula && q.planar == PLANARCONFIG_SEPARATE) ch += q.formula->Bands().size();  // (its bands beside it)
             return uint64_t(q.w) * q.h * ch * (q.direct ? BytesPerSample(q.type) : 1);
         };
         const uint64_t budget = opt && opt->memoryBudget ? opt->memoryBudget : MemoryBudget();
@@ -1048,7 +1119,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         if (!take && !fits(fullPx, bytesOf(p)) && !pages.empty()) {
             if (!maxPixels && opt && !part && !opt->sourcePath.empty()) {
                 std::string why;
-                if (std::shared_ptr<TileReader> tiles = OpenTiffTiles(opt->sourcePath, data, size, page, bands, why)) {
+                if (std::shared_ptr<TileReader> tiles = OpenTiffTiles(opt->sourcePath, data, size, page, p.picked, why)) {
                     // (its overview: up to 512 MB, or as much as the page may take)
                     uint32_t shift = 0;
                     if (ImagePtr base = tiles->Base(std::min<uint64_t>(budget, kMostBase), shift, err, cancel, opt->progress)) {
@@ -1063,6 +1134,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
                         if (pageCount > 1) out.details += Format(", page %u/%u", page + 1, pageCount);
                         out.details += Format(", 1/%llu of %ux%u in memory, tiles from the file", (unsigned long long)(uint64_t(1) << shift), p.w, p.h);
                         out.tiles = std::move(tiles);
+                        SayBands(p, out);
                         return true;
                     }
                     if (cancel && *cancel) { err = "cancelled"; return false; }
@@ -1158,6 +1230,9 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         const uint32_t fileColor = p.cmyk ? 4 : p.rgb ? 3 : 1;
         const uint32_t alphaSampleIndex = fileColor;  // (the first extra sample)
         const bool swapped = TIFFIsByteSwapped(tif) != 0;
+        std::vector<Buffer> planes;  // band maths over planes kept apart: each of its bands whole, w x ht floats
+        if (p.formula && separate)
+            for (size_t i = 0; i < p.formula->Bands().size(); ++i) planes.emplace_back(size_t(w) * ht * sizeof(float));
         // The rows [r0, r1) of chunk c, from buf (its rows rowBytes apart; null: a chunk the file leaves out).
         // fileBytes: straight from the file, in its byte order. rgba: an RGB chunk with a fourth byte a pixel, as the
         // iGPU gives it.
@@ -1178,14 +1253,17 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
                 if (p.alphaSample && (!separate || plane == alphaSampleIndex)) { dst[nMap] = alphaCh; srcS[nMap++] = separate ? 0 : alphaSampleIndex; }
             }
             const bool fillAlpha = (alphaOut || pad) && !p.alphaSample && (!separate || plane == (p.palette16 ? 0 : p.band[0]));
-            if (!nMap && !fillAlpha) return;
+            if (p.formula) nMap = 0;
+            if (!nMap && !fillAlpha && !p.formula) return;
             Convert k;
+            k.op = p.op;
             k.swap = fileBytes && swapped && !p.bits;
             k.nodata = p.nodata && p.type == PixelType::F32;
             k.nd = p.nd;
             k.invert = p.photo == PHOTOMETRIC_MINISWHITE && p.type != PixelType::F32;
             k.invertMax = p.type == PixelType::U8 ? 255u : (1u << p.bitDepth) - 1u;
             thread_local std::vector<uint64_t> unpacked;
+            thread_local std::vector<float> values;  // band maths: a row of each of its bands, then of the result
             for (uint32_t yy = r0; yy < r1; ++yy) {
                 uint8_t* row = out.Row(y0 + yy) + size_t(x0) * pixelBytes;
                 const uint8_t* src = buf ? buf + size_t(yy) * (rgba ? size_t(tw) * 4 : rowBytes) : nullptr;
@@ -1205,6 +1283,29 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
                     if (sb == 4) UnpackBits(src, p.bps, p.sf == SAMPLEFORMAT_INT, size_t(cw) * spc, reinterpret_cast<uint32_t*>(unpacked.data()));
                     else UnpackBits(src, p.bps, p.sf == SAMPLEFORMAT_INT, size_t(cw) * spc, unpacked.data());
                     src = reinterpret_cast<const uint8_t*>(unpacked.data());
+                }
+                if (p.formula) {
+                    const std::vector<uint32_t>& use = p.formula->Bands();
+                    const float absent = p.nodata ? std::numeric_limits<float>::quiet_NaN() : 0.0f;
+                    const auto rowOf = [&](size_t i, float* d) {
+                        if (src) RunAny(p.src, src + (separate ? 0 : size_t(use[i]) * sb), size_t(spc) * sb, d, 1, cw, k);
+                        else std::fill_n(d, cw, absent);
+                    };
+                    if (separate) {
+                        for (size_t i = 0; i < use.size(); ++i)
+                            if (plane == use[i]) rowOf(i, reinterpret_cast<float*>(planes[i].data()) + size_t(y0 + yy) * w + x0);
+                    } else {
+                        values.resize(size_t(cw) * (use.size() + 1));
+                        const float* in[256];
+                        for (size_t i = 0; i < use.size(); ++i) {
+                            rowOf(i, values.data() + i * cw);
+                            in[i] = values.data() + i * cw;
+                        }
+                        float* const res = values.data() + use.size() * cw;
+                        p.formula->Run(in, cw, res);
+                        float* d = reinterpret_cast<float*>(row);
+                        for (uint32_t x = 0; x < cw; ++x, d += oc) *d = res[x];
+                    }
                 }
                 if (src && maskedRgb) {
                     if (p.type == PixelType::U8) RgbToRgba8(src, row, cw);
@@ -1282,6 +1383,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             if (!separate) return true;
             const uint32_t plane = c / chunksPerPlane;
             if (p.palette16) return plane < 1 || (p.alphaSample && plane == alphaSampleIndex);
+            if (p.formula) return std::find(p.formula->Bands().begin(), p.formula->Bands().end(), plane) != p.formula->Bands().end();
             for (uint32_t d = 0; d < p.colorCh; ++d)
                 if (plane == p.band[d]) return true;
             return p.alphaSample && plane == alphaSampleIndex;
@@ -1337,7 +1439,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         std::string chunkErr;  // (a decoder's own, from any thread)
         std::atomic<uint32_t> byNvjpeg{0}, byIgpu{0}, byNvj2k{0};  // strips / tiles each GPU decoded
         Progress* const progress = opt ? opt->progress : nullptr;
-        if (progress && !done) progress->SetTotal(separate ? uint64_t(chunksPerPlane) * (p.colorCh + (p.alphaSample ? 1 : 0)) : nChunks);
+        if (progress && !done) progress->SetTotal(separate ? uint64_t(chunksPerPlane) * (p.formula ? p.formula->Bands().size() : p.colorCh + (p.alphaSample ? 1 : 0)) : nChunks);
         if (!done) {
             // JPEG XL and JPEG 2000 strips / tiles, which libtiff has no codec for: decoded here, from the file's bytes
             const bool ownJxl = p.comp == 50002 || p.comp == 52546, ownJ2k = p.comp == 34712;
@@ -1583,6 +1685,19 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         }
         if (cancel && *cancel) { err = "cancelled"; return false; }
         if (failed) { err = !chunkErr.empty() ? chunkErr : t_tiffError.empty() ? "TIFF: read error" : t_tiffError; return false; }
+        if (!planes.empty()) {
+            ParallelRange(ht, 64, [&](size_t y0, size_t y1) {
+                std::vector<float> res(w);
+                const float* in[256];
+                for (size_t y = y0; y < y1; ++y) {
+                    for (size_t i = 0; i < planes.size(); ++i) in[i] = reinterpret_cast<const float*>(planes[i].data()) + y * w;
+                    p.formula->Run(in, w, res.data());
+                    float* d = reinterpret_cast<float*>(out.Row(uint32_t(y)));
+                    for (uint32_t x = 0; x < w; ++x, d += oc) *d = res[x];
+                }
+            });
+            planes.clear();
+        }
         // An RGB page's undefined pixels (every colour sample the nodata value; NaN once in float): transparent.
         if (p.nodata && p.rgb) {
             const double v = p.nd;
@@ -1668,18 +1783,17 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
     else if (!pages.empty() && !pages[page].overviews.empty()) add(Format("%zu overviews", pages[page].overviews.size()));
     if (p.photo == PHOTOMETRIC_MINISWHITE) add("min-is-white");
     if (p.cmyk) add("CMYK");
-    if (p.complex) add("complex (amplitude)");
+    if (p.complex) add(p.op == BandOp::Db ? "complex (dB)" : p.op == BandOp::Phase ? "complex (phase, radians)" :
+                       p.op == BandOp::Intensity ? "complex (intensity)" : "complex (amplitude)");
     if (p.direct && p.bits) add(Format("%u-bit samples", p.bps));
     if (p.palette16) add("16-bit palette");
-    if (p.picked) {
-        const uint32_t b2 = p.picked >> 8 & 0xFF;
+    if (p.formula) add(BandPickText(p.picked) + (p.spp > 1 ? Format(" (%u bands)", p.spp) : std::string()));
+    else if (p.picked && (p.op == BandOp::Pick || p.spp > 1)) {
+        const uint32_t b2 = p.op == BandOp::Pick ? p.picked >> 8 & 0xFF : 0;
         add(b2 ? Format("bands %u, %u, %u of %u as RGB", p.band[0] + 1, p.band[1] + 1, p.band[2] + 1, p.spp)
                : Format("band %u of %u", p.band[0] + 1, p.spp));
     } else if (p.direct && p.spp > bandsShown) add(Format("%u bands", p.spp));
-    if (p.direct && p.multiBand) {
-        out.bandCount = p.spp;
-        out.bandPick = p.picked;
-    }
+    SayBands(p, out);
     if (hasMask) add("mask");
     else if (maskRead) add("mask (all visible)");
     if (p.nodata) add(Format("nodata %g", p.nd));

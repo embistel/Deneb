@@ -119,10 +119,13 @@ struct ViewState {
     uint32_t cfa = 0;
     uint32_t colorMap = 0;            // false colour of a gray image or one channel: ColorMap (colormap.h), 0 none
     // Each map's variation (colormap.h MapShape), -1..1, 0 as it is: the colour bar dragged with the right button.
-    float mapShape[4] = {0, 0, 0, 0};
-    float MapShapeNow() const { return colorMap < 4 ? mapShape[colorMap] : 0.0f; }
-    // A gray view drawn through the colour map's code: false colour, or Gray with its gamma varied.
-    bool MapDrawn() const { return colorMap != 0 || MapShapeNow() != 0; }
+    float mapShape[5] = {0, 0, 0, 0, 0};
+    float MapShapeNow() const { return colorMap < 5 ? mapShape[colorMap] : 0.0f; }
+    // Shaded relief of a gray view (relief.h), and how many times higher than they are the heights are drawn (0: Auto).
+    bool relief = false;
+    float reliefFactor = 0;
+    // A gray view drawn through the colour map's code: false colour, or Gray with its gamma varied; or the relief.
+    bool MapDrawn() const { return colorMap != 0 || MapShapeNow() != 0 || relief; }
     // Clipping warning (the marks on View > Colour map > Display colour map's bar), of what the colour map applies to:
     // a pixel at or above clipHi / at or below clipLo (native units) is painted ClipColor (colormap.h).
     bool clipHiOn = false, clipLoOn = false;
@@ -320,6 +323,10 @@ private:
     ComPtr<ID3D11PixelShader> psAdjustFree_, psAdjustExact_;
     // Real-time GPU Bayer demosaic variants (raw.hlsl, made lazily when a Bayer RAW is first drawn).
     ComPtr<ID3D11PixelShader> psRaw_, psRawAdjustFree_, psRawAdjustExact_, downRawPs_;
+    // Shaded relief and the terrain map (relief.hlsl): without an adjustment, with one while filtered, while not. Made
+    // when either is first switched on, as their constants (b3).
+    ComPtr<ID3D11PixelShader> psRelief_[3];
+    ComPtr<ID3D11Buffer> reliefCb_;
     ComPtr<ID3D11VertexShader> downVs_;  // 2x2 box reduction into a tile's first reduced level
     ComPtr<ID3D11PixelShader> downPs_;
     ComPtr<ID3D11Buffer> cb_;

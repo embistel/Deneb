@@ -12,6 +12,8 @@
 //    ways this file is compiled: see PSMain
 //  - a camera RAW's Bayer mosaic demosaiced per pixel (raw.hlsl, flag 25), in the variants compiled with
 //    DENEB_IMAGE_RAW: the same three again, for those images only
+//  - shaded relief and the terrain map (relief.hlsl, flags 5 and 31), in the variants compiled with
+//    DENEB_IMAGE_RELIEF: the same three once more, for a gray image drawn with either
 
 #if defined(DENEB_IMAGE_ADJUST_EXACT) || defined(DENEB_IMAGE_ADJUST_FREE)
 #include "adjust.hlsl"
@@ -299,6 +301,10 @@ float4 PixelValue(int2 cell)
     return v;
 }
 
+#ifdef DENEB_IMAGE_RELIEF
+#include "relief.hlsl"  // shaded relief, the terrain map
+#endif
+
 uint Digit(uint v, uint place) // place: 0 = units
 {
     [unroll] for (uint i = 0; i < 5; ++i) if (i < place) v /= 10;
@@ -408,7 +414,11 @@ float3 ManagedColor(float3 s)
 static const float3 kColorMaps[512] = {
 #include "colormap_table.inc"
 };
+#ifdef DENEB_IMAGE_RELIEF
+uint ColorMapOf() { return (gFlags & 0x80000000u) ? 4 : (gFlags >> 19) & 3; }
+#else
 uint ColorMapOf() { return (gFlags >> 19) & 3; }
+#endif
 // sRGB-encoded -> OKLab (L, a, b).
 float3 SrgbToOklab(float3 c)
 {
@@ -450,6 +460,9 @@ float3 ColorMap(uint map, float v)
 {
     float3 c;
     v = saturate(v);
+#ifdef DENEB_IMAGE_RELIEF
+    [branch] if (map == 4) return Terrain(v);
+#endif
     [branch] if (map == 3) {
         c = LogHelix(v);
     } else if (map == 0) {
@@ -590,6 +603,9 @@ float4 PSMain(VSOut input) : SV_Target
 #endif
     if (gFlags & 4) {
         t = Native(Resample(local));
+#ifdef DENEB_IMAGE_RELIEF
+        if (!Has(t.r)) t = Native(NearestTexel(local));  // (the filter spreads a missing value over its width)
+#endif
         if ((gFlags & 2) || clipOwn) raw = PixelValue(cell);
     } else t = raw = PixelValue(cell);
     // A debayered frame's sites (never resampled: the CPU leaves flag 4 off).
@@ -602,8 +618,29 @@ float4 PSMain(VSOut input) : SV_Target
     }
 #endif
 #endif
+#ifdef DENEB_IMAGE_RELIEF
+    gReliefLight = 1;
+    [branch] if (gReliefOn) gReliefLight = ReliefLight(local, (gFlags & 4) != 0);
+    if (!Has(HeightOf(NearestTexel(local)))) gReliefLight = -1;
+#endif
     return Shade(t, raw, probe, local, input.pos.xy);
 }
+
+#ifdef DENEB_IMAGE_RELIEF
+#define MAP_DRAWN (map != 0 || gMapShape.x != 1 || gReliefOn || gReliefLight < 0)
+// A gray view's colour: black where it has no value; the relief alone in gray, or the map's colour under its light.
+float3 MapColor(uint map, float v)
+{
+    if (gReliefLight < 0) return float3(0, 0, 0);
+    if (!gReliefOn) return ColorMap(map, v);
+    float g = pow(gReliefLight, gMapShape.x);
+    [branch] if (map == 0) return float3(g, g, g);
+    return ReliefColor(ColorMap(map, v), gReliefLight);
+}
+#else
+#define MAP_DRAWN (map != 0 || gMapShape.x != 1)
+#define MapColor ColorMap
+#endif
 
 // A screen pixel from its value on: window / levels, colour, channels, alpha, grid, pixel values.
 // raw: the pixel's own value (the digits show it whatever became of t); probe: the value the clipping warning
@@ -633,7 +670,7 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
         col = cmyk ? CmykColor(1 - n) : n.rgb;
         if (gSrcChannels == 2 || gSrcChannels == 4) alpha = n.a;
         // the windowed signal, not tone-mapped (Gray too once its gamma is varied)
-        if ((map != 0 || gMapShape.x != 1) && gSrcChannels <= 2) col = ToOut(ColorMap(map, n.r));
+        if (MAP_DRAWN && gSrcChannels <= 2) col = ToOut(MapColor(map, n.r));
         else {
             if (gTransfer != 0) col = ManagedColor((t.rgb - gLo.rgb) * gInvRange.rgb);
             else col = ToOut(col);
@@ -642,7 +679,7 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
     } else {
         uint c = gChannelMode - 1;
         float v = c == 0 ? n.r : c == 1 ? n.g : c == 2 ? n.b : n.a;
-        col = ToOut(map != 0 || gMapShape.x != 1 ? ColorMap(map, v) : float3(v, v, v));
+        col = ToOut(MAP_DRAWN ? MapColor(map, v) : float3(v, v, v));
     }
     if ((gFlags & 8) && alpha < 1) {
         uint2 q = (uint2)(pos.xy / 8);

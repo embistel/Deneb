@@ -284,6 +284,8 @@ const wchar_t* const kSizeSection = L"Resize";
 constexpr uint32_t kDefaultHistory = 10, kMaxHistory = 100;
 // The sizes Save resized as offers before any has been used: common screens, then scales, so the list shows that a
 // size may be a percentage too.
+const wchar_t* const kFormulaSection = L"Band maths";
+const wchar_t* const kPresetFormulas[] = {L"(b4-b1)/(b4+b1)", L"b1/b2", L"10*log10(b1)", L"sqrt(b1^2+b2^2)", L"b1*3.28084"};
 const wchar_t* const kPresetSizes[] = {L"800,600", L"1024,768", L"1280,720", L"1920,1080", L"3840,2160", L"75%", L"50%", L"25%"};
 
 // A list kept as numbered keys of a section (1=..., 2=...), in their order, without repeats (case ignored), at
@@ -527,6 +529,27 @@ void RememberSize(const std::wstring& size, ResizeFit fit)
     section += L'\0';
     CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
     WritePrivateProfileSectionW(kSizeSection, section.c_str(), Path().c_str());
+}
+
+std::vector<std::wstring> LoadFormulas()
+{
+    uint32_t history = 0;
+    std::vector<std::wstring> list = NumberedList(kFormulaSection, history);
+    if (list.empty()) list.assign(std::begin(kPresetFormulas), std::end(kPresetFormulas));
+    return list;
+}
+
+void RememberFormula(const std::wstring& formula)
+{
+    uint32_t history = 0;
+    std::vector<std::wstring> list = NumberedList(kFormulaSection, history);
+    if (list.empty()) list.assign(std::begin(kPresetFormulas), std::end(kPresetFormulas));
+    ToFront(list, formula, history);
+    std::wstring section = L"history=" + std::to_wstring(history) + L'\0';  // (ASCII: the parser takes nothing else)
+    for (size_t i = 0; i < list.size(); ++i) section += std::to_wstring(i + 1) + L'=' + list[i] + L'\0';
+    section += L'\0';
+    CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
+    WritePrivateProfileSectionW(kFormulaSection, section.c_str(), Path().c_str());
 }
 
 namespace {

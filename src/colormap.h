@@ -10,6 +10,9 @@
 // little. The lightness rises a little with the value. OKLCH: L 0.44 .. 0.74 over the 16 doublings, C 0.14, less
 // where sRGB has no such colour (toward the gray of the same lightness). No table: every step of 16 bits is its own.
 //
+// Terrain: heights as an atlas has them, from green lowlands over sand and brown to white (shaders/terrain_table.inc);
+// made for shaded relief over it (relief.h).
+//
 // Each map can be varied within its own idea, to see the data better without changing to another map (the bar
 // dragged sideways with the right button: MapShape). Gray: a gamma. Viridis, a walk through the hues: how far it
 // walks, its first and last hue moved apart or together about its middle one (each colour keeps its lightness, so
@@ -20,13 +23,14 @@
 
 namespace deneb {
 
-enum class ColorMap : uint32_t { Gray, Viridis, Inferno, LogHelix };  // ViewState::colorMap; the shader's flag bits 19..20
-constexpr uint32_t kColorMapCount = 4;
+// ViewState::colorMap; the shader's flag bits 19..20, but Terrain: bit 31, of the shader made for it (relief.hlsl).
+enum class ColorMap : uint32_t { Gray, Viridis, Inferno, LogHelix, Terrain };
+constexpr uint32_t kColorMapCount = 5;
 
-const wchar_t* ColorMapLabel(ColorMap m);  // "Gray", "Viridis", "Inferno", "Log helix"
+const wchar_t* ColorMapLabel(ColorMap m);  // "Gray", "Viridis", "Inferno", "Log helix", "Terrain"
 
 // A map's variation, shape -1..1 (0: the map as it is; ViewState::mapShape, one for each map), as the shader takes it
-// (image.hlsl gMapShape): only the one of m differs from 1. Gray and Inferno: v^exponent, the gamma 4^shape (lighter
+// (image.hlsl gMapShape): only the one of m differs from 1. Gray, Inferno and Terrain: v^exponent, the gamma 4^shape (lighter
 // to the right); Viridis: its hues' distances from the middle one times spread, 1 + shape (to 1.6 on the right,
 // one hue at the left end); Log helix: turns of the hue a doubling, 4^shape.
 struct MapShape {
@@ -43,7 +47,7 @@ std::wstring MapShapeText(ColorMap m, float shape);
 void ColorMapRgb(ColorMap m, float v, float rgb[3], float shape = 0);
 // Clipping warning (the marks on View > Colour map > Display colour map's bar): the sRGB colour a pixel at or above the
 // high mark (high) or at or below the low mark is painted on m, a colour the map itself does not have: red / blue on
-// Gray, red / white on Viridis (it starts blue-purple), green / blue on Inferno (it has red and orange), white / black
+// Gray and Terrain, red / white on Viridis (it starts blue-purple), green / blue on Inferno (it has red and orange), white / black
 // on the log helix (every hue, but neither dark nor light).
 void ClipColor(ColorMap m, bool high, float rgb[3]);
 

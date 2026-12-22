@@ -68,6 +68,7 @@ struct Crs {
     std::wstring vertName;
     double vertUnit = 1;
     std::wstring vertUnitName;
+    std::string wkt;                // as a sidecar's WKT gave it (empty: from GeoKeys, or an EPSG code)
 
     double Param(uint16_t code, double fallback = 0) const;
     bool HasParam(uint16_t code) const;
@@ -123,6 +124,13 @@ private:
     std::unique_ptr<Impl> p_;
 };
 
+// A TIFF's GeoKeys as they are in the file: written again with its pixels (EncodeTiff).
+struct GeoKeyTags {
+    std::vector<uint16_t> directory;  // 34735
+    std::vector<double> doubles;      // 34736
+    std::string ascii;                // 34737
+};
+
 // Where a picture is on the earth: its CRS and how its pixels map onto map coordinates.
 struct GeoRef {
     Crs crs;
@@ -154,6 +162,7 @@ struct GeoRef {
         bool scaled = false;
     };
     std::vector<Band> bands;
+    std::shared_ptr<const GeoKeyTags> keys;  // the GeoKeys its CRS came from; null: from a sidecar
 
     // proj from crs, once crs is complete.
     void Prepare();
@@ -172,6 +181,10 @@ struct GeoRef {
     // This transform for the same pixels turned by an EXIF orientation (1..8, as Image::orientation applies it to
     // pixels of w x h), then scaled to pixels of outW x outH (a reduced copy: a TIFF overview, a preview).
     GeoRef Turned(int orientation, uint32_t w, uint32_t h, uint32_t outW, uint32_t outH) const;
+    // This transform for the w x h of its pixels from (x, y).
+    GeoRef Cropped(uint32_t x, uint32_t y, uint32_t w, uint32_t h) const;
+    // The same place for samples that are no longer the bands' values (adjusted): without their scale, offset and unit.
+    GeoRef WithoutUnits() const;
 };
 
 // Reading it from files (codec/georef.cpp).
@@ -187,6 +200,16 @@ bool ReadGeoRef(const uint8_t* data, size_t size, bool tiff, uint32_t page, cons
                 uint32_t height, GeoRef& out);
 // A CRS from WKT (1 or 2, OGC's or ESRI's) or "EPSG:n"; a CRS EPSG defines (its AUTHORITY / ID) from the table.
 bool CrsFromWkt(const std::string& wkt, Crs& out);
+
+// What a TIFF of w x h pixels at this place has in its tags (EncodeTiff): the file's own GeoKeys, or ones made of its CRS
+// (its EPSG code, else its WKT in the citation, as ESRI writes it and GDAL reads it), and the transform of these pixels.
+struct GeoTiffTags {
+    GeoKeyTags keys;
+    std::vector<double> scale, tie, matrix;  // 33550, 33922, 34264
+    std::string metadata;                    // 42112: GDAL's metadata of the bands
+};
+// bands: the file's band (0-based) of each sample written.
+GeoTiffTags MakeGeoTiffTags(const GeoRef& g, const std::vector<uint32_t>& bands);
 
 // Text for the info panel and the status bar.
 // 37.613506°N  (digits after the point)

@@ -2,6 +2,7 @@
 
 #include "codec/codec.h"
 #include "codec/nvj2k.h"
+#include "geo.h"
 #include "util.h"
 
 namespace deneb {
@@ -29,6 +30,9 @@ bool BakeAdjust(Renderer* renderer, GpuImage* gpu, const Image& src, const Adjus
         out.image = CropForAdjust(src, x, y, w, h);
         ApplyAdjust(*out.image, set, cropX + int(x), cropY + int(y), uncroppedWidth, uncroppedHeight);
     }
+    // (its samples are no longer the bands' values: no units)
+    out.geo = src.geo && !src.IsPreview() ? std::make_shared<const GeoRef>(src.geo->Cropped(x, y, w, h).WithoutUnits()) : nullptr;
+    if (out.image) out.image->geo = out.geo;
     out.ms = NowMs() - t0;
     return true;
 }
@@ -45,6 +49,8 @@ ImagePtr BakedHostImage(Renderer* renderer, BakedImage& baked, const Image& like
     img->details = like.details;
     img->bayerInfo = like.bayerInfo;
     img->decoder = like.decoder;
+    img->geo = baked.geo;
+    img->bandPick = like.bandPick;
     baked.image = std::move(img);
     return baked.image;
 }

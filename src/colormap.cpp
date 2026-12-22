@@ -12,6 +12,10 @@ const float kColorMaps[512][3] = {
 #include "shaders/colormap_table.inc"
 };
 
+const float kTerrain[9][3] = {
+#include "shaders/terrain_table.inc"
+};
+
 float LinearToSrgb(float v)
 {
     return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
@@ -111,6 +115,7 @@ const wchar_t* ColorMapLabel(ColorMap m)
     case ColorMap::Viridis: return L"Viridis";
     case ColorMap::Inferno: return L"Inferno";
     case ColorMap::LogHelix: return L"Log helix";
+    case ColorMap::Terrain: return L"Terrain";
     default: return L"Gray";
     }
 }
@@ -122,6 +127,7 @@ MapShape MapShapeOf(ColorMap m, float shape)
     if (shape == 0) return p;
     switch (m) {
     case ColorMap::Gray:
+    case ColorMap::Terrain:
     case ColorMap::Inferno: p.exponent = std::exp2(-2.0f * shape); break;  // the gamma, 4^shape: v^(1/gamma)
     case ColorMap::Viridis:
         p.spread = 1.0f + shape * (shape > 0 ? 0.6f : 1.0f);
@@ -157,7 +163,13 @@ void ColorMapRgb(ColorMap m, float v, float rgb[3], float shape)
         LogHelixRgb(v, p.turns, rgb);
         return;
     }
-    if (p.exponent != 1) v = std::pow(v, p.exponent);  // Inferno: its colours moved along
+    if (p.exponent != 1) v = std::pow(v, p.exponent);  // Inferno, Terrain: their colours moved along
+    if (m == ColorMap::Terrain) {
+        const float x = v * 8.0f;
+        const uint32_t i = std::min(uint32_t(x), 7u);
+        for (int c = 0; c < 3; ++c) rgb[c] = kTerrain[i][c] + (kTerrain[i + 1][c] - kTerrain[i][c]) * (x - float(i));
+        return;
+    }
     TableRgb(m, v, rgb);
     if (p.spread != 1) {  // Viridis: each colour's hue spread from the middle one, its lightness and chroma kept
         float lab[3];
@@ -169,8 +181,8 @@ void ColorMapRgb(ColorMap m, float v, float rgb[3], float shape)
 
 void ClipColor(ColorMap m, bool high, float rgb[3])
 {
-    static const float kHigh[kColorMapCount][3] = {{1, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 1}};
-    static const float kLow[kColorMapCount][3] = {{0, 0.35f, 1}, {1, 1, 1}, {0, 0.35f, 1}, {0, 0, 0}};
+    static const float kHigh[kColorMapCount][3] = {{1, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 1}, {1, 0, 0}};
+    static const float kLow[kColorMapCount][3] = {{0, 0.35f, 1}, {1, 1, 1}, {0, 0.35f, 1}, {0, 0, 0}, {0, 0.35f, 1}};
     const uint32_t i = uint32_t(m) < kColorMapCount ? uint32_t(m) : 0;
     for (int c = 0; c < 3; ++c) rgb[c] = high ? kHigh[i][c] : kLow[i][c];
 }

@@ -3,6 +3,7 @@
 #include "cmyk.h"
 #include "codec/codec.h"
 #include "colormap.h"
+#include "relief.h"
 #include "simd.h"
 #include "stretch.h"
 
@@ -174,11 +175,12 @@ struct ClipMarks {
 
 // False colour (View > Colour map) of a gray image or of one channel: the gray value after the window through the
 // map, as the shader does it, then over white where it is transparent; a pixel past a clipping mark is its colour
-// instead. An auto stretch (mid: the midtones balance of R, G, B) after the window, of gray and RGB alike. A pixel at
+// instead. light: the row's shaded relief (relief.h), null: none. An auto stretch (mid: the midtones balance of R, G, B) after the window, of gray and RGB alike. A pixel at
 // a time: only with a map, a mark or a stretch on.
 template <typename T, uint32_t Ch>
 void RenderMappedRow(const T* src, uint32_t width, uint8_t* dst, const float lo[4], const float inv[4],
-    float alphaMax, int channelMode, bool alpha, ColorMap map, float shape, const ClipMarks& clip, const float mid[3])
+    float alphaMax, int channelMode, bool alpha, ColorMap map, float shape, const ClipMarks& clip, const float mid[3],
+    const ReliefConstants* relief, const float* light)
 {
     for (uint32_t x = 0; x < width; ++x) {
         const T* p = src + size_t(x) * Ch;
@@ -194,8 +196,11 @@ void RenderMappedRow(const T* src, uint32_t width, uint8_t* dst, const float lo[
         for (int c = 0; c < 3; ++c)
             if (mid[c] != 0.5f) n[c] = float(Mtf(mid[c], n[c]));
         float out[3];
-        if (channelMode == 0 && map == ColorMap::Gray && shape == 0) std::copy(n, n + 3, out);  // RGB keeps its colours
+        if (light && light[x] < 0) out[0] = out[1] = out[2] = 0;  // no value there
+        else if (light && relief->on && map == ColorMap::Gray) ColorMapRgb(map, light[x], out, shape);  // the relief alone
+        else if (channelMode == 0 && map == ColorMap::Gray && shape == 0) std::copy(n, n + 3, out);  // RGB keeps its colours
         else ColorMapRgb(map, channelMode == 0 ? n[0] : n[channelMode - 1], out, shape);
+        if (light && light[x] >= 0 && relief->on && map != ColorMap::Gray) ReliefColor(*relief, light[x], out);
         if (channelMode == 0 && alpha)
             for (int c = 0; c < 3; ++c) out[c] = out[c] * n[3] + (1.0f - n[3]);
         if (clip.hiOn && own >= clip.hi) std::copy(clip.hiColor, clip.hiColor + 3, out);
@@ -207,14 +212,15 @@ void RenderMappedRow(const T* src, uint32_t width, uint8_t* dst, const float lo[
 
 template <typename T>
 void DispatchDisplayRow(const Image& img, const uint8_t* row, uint8_t* dst, const float lo[4], const float inv[4],
-    float alphaMax, int channelMode, bool alpha, ColorMap map, float shape, const ClipMarks& clip, const float mid[3])
+    float alphaMax, int channelMode, bool alpha, ColorMap map, float shape, const ClipMarks& clip, const float mid[3],
+    const ReliefConstants* relief, const float* light)
 {
     const T* src = reinterpret_cast<const T*>(row);
-    if (map != ColorMap::Gray || shape != 0 || clip.hiOn || clip.loOn || mid[0] != 0.5f || mid[1] != 0.5f || mid[2] != 0.5f) {
+    if (light || map != ColorMap::Gray || shape != 0 || clip.hiOn || clip.loOn || mid[0] != 0.5f || mid[1] != 0.5f || mid[2] != 0.5f) {
         switch (img.channels) {
-        case 1: RenderMappedRow<T, 1>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid); break;
-        case 2: RenderMappedRow<T, 2>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid); break;
-        default: RenderMappedRow<T, 4>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid); break;
+        case 1: RenderMappedRow<T, 1>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid, relief, light); break;
+        case 2: RenderMappedRow<T, 2>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid, relief, light); break;
+        default: RenderMappedRow<T, 4>(src, img.width, dst, lo, inv, alphaMax, channelMode, alpha, map, shape, clip, mid, relief, light); break;
         }
         return;
     }
@@ -253,14 +259,24 @@ void RenderDisplay8(const Image& img, const ViewState& v, std::vector<uint8_t>& 
         ClipColor(shown, false, clip.loColor);
     }
     const size_t dstRowBytes = size_t(img.width) * 3;
+    const bool heights = (v.relief || shown == ColorMap::Terrain) && (img.srcChannels <= 2 ? v.channelMode <= 1 : v.channelMode != 0);
+    ReliefConstants relief{};
+    if (heights) {  // (as at 100%, whatever the zoom is: these are the image's own pixels)
+        ViewState own = v;
+        own.zoom = std::max(1.0, v.zoom);
+        relief = MakeReliefConstants(img, own, 1);
+    }
     ParallelRange(img.height, 16, [&](size_t y0, size_t y1) {
+        std::vector<float> lit(heights ? img.width : 0);
+        const float* light = heights ? lit.data() : nullptr;
         for (size_t y = y0; y < y1; ++y) {
+            if (heights) ReliefRow(img, relief, uint32_t(y), lit.data());
             const uint8_t* row = img.Row(uint32_t(y));
             uint8_t* dst = rgb.data() + y * dstRowBytes;
             switch (img.type) {
-            case PixelType::U8:  DispatchDisplayRow<uint8_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid); break;
-            case PixelType::U16: DispatchDisplayRow<uint16_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid); break;
-            case PixelType::F32: DispatchDisplayRow<float>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid); break;
+            case PixelType::U8:  DispatchDisplayRow<uint8_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid, &relief, light); break;
+            case PixelType::U16: DispatchDisplayRow<uint16_t>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid, &relief, light); break;
+            case PixelType::F32: DispatchDisplayRow<float>(img, row, dst, v.lo, inv, alphaMax, v.channelMode, alpha, map, shape, clip, v.mid, &relief, light); break;
             }
         }
     });

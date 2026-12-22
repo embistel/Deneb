@@ -1,4 +1,5 @@
 #include "image.h"
+#include "geo.h"
 
 #include <algorithm>
 #include <atomic>
@@ -410,6 +411,7 @@ void ApplyOrientation(Image& img, int o)
     img.pixels = std::move(out);
     if (o >= 5) std::swap(img.width, img.height);
     if (img.IsRawBayer()) img.raw = std::make_shared<RawBayer>(OrientRawBayer(*img.raw, o, oldW, oldH));
+    if (img.geo && !img.IsPreview()) img.geo = std::make_shared<const GeoRef>(img.geo->Turned(o, oldW, oldH, img.width, img.height));
 }
 
 ImagePtr OrientedImage(const Image& src, int o)
@@ -439,6 +441,8 @@ ImagePtr OrientedImage(const Image& src, int o)
     out->statsValid = src.statsValid;
     std::memcpy(out->minV, src.minV, sizeof(src.minV));
     std::memcpy(out->maxV, src.maxV, sizeof(src.maxV));
+    if (src.geo && !src.IsPreview()) out->geo = std::make_shared<const GeoRef>(src.geo->Turned(o, src.width, src.height, out->width, out->height));
+    out->bandPick = src.bandPick;
     if (src.pixels.empty()) return out;
     if (o == 1) std::memcpy(out->pixels.data(), src.pixels.data(), src.TotalBytes());
     else OrientPixels(src, o, out->pixels.data());
@@ -524,6 +528,8 @@ ImagePtr CropImage(const Image& src, uint32_t x, uint32_t y, uint32_t w, uint32_
     out->format = src.format;
     out->decoder = src.decoder;
     out->details = Format("crop %ux%u at (%u, %u)", w, h, x, y);
+    if (src.geo && !src.IsPreview()) out->geo = std::make_shared<const GeoRef>(src.geo->Cropped(x, y, w, h));
+    out->bandPick = src.bandPick;
     // A Bayer frame's pattern from the crop's top left: moved by an odd column or row.
     if (src.cfa.size() == 4)
         for (uint32_t i = 0; i < 4; ++i) out->cfa += src.cfa[(((i >> 1) + y) & 1) * 2 + (((i & 1) + x) & 1)];
@@ -792,6 +798,8 @@ ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progres
     out->pixels.Resize(out->TotalBytes());
     out->format = src.format;
     out->details = Format("resized %ux%u to %ux%u", src.width, src.height, w, h);
+    if (src.geo && !src.IsPreview()) out->geo = std::make_shared<const GeoRef>(src.geo->Turned(1, src.width, src.height, w, h));
+    out->bandPick = src.bandPick;
     bool done = false;
     switch (src.type) {
     case PixelType::U8: done = ResizeT<uint8_t>(src, *out, progress); break;

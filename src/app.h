@@ -40,7 +40,7 @@ struct ShotOptions {
     bool info = false, help = false, copy = false;
     int stretch = -1;          // --stretch full|minmax|stf: the stretch of every file (App::Stretching; -1: as they open)
     int bayer = -2;            // --bayer off|file|RGGB|GRBG|GBRG|BGGR: DecodeOptions::bayer (-2: not given)
-    uint32_t bands = 0;        // --bands b | r,g,b: a multi-band TIFF's band(s) shown (DecodeOptions::bands, PackBands)
+    uint32_t bands = 0;        // --bands b | r,g,b | ndvi .. | "(b4-b1)/(b4+b1)" | db, phase, intensity (DecodeOptions::bands)
     bool debugInfo = false;    // --debug-info: the info panel with its debug section (Deneb.ini debug_info=1)
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
@@ -89,7 +89,8 @@ struct ShotOptions {
     uint32_t page = 0;         // --page N: page N (1-based) of a multi-page file
     bool pageRow = false;      // --page-row: the row of pages (or frames) up, its thumbnails made
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
-    int colorMap = -1;         // --colormap gray|viridis|inferno|helix: View > Colour map
+    int colorMap = -1;         // --colormap gray|viridis|inferno|helix|terrain: View > Colour map
+    float relief = -1;         // --relief auto|N: View > Colour map > Shaded relief, the heights N times higher (0: Auto)
     float mapShape = 0;        // --colormap-shape S: that map varied, -1..1 (as the bar dragged with the right button)
     bool colorBar = false;     // --color-bar: View > Colour map > Display colour map
     bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
@@ -318,6 +319,8 @@ private:
     void CropToSelection();
     void UndoCrop();
     void SetColorMap(uint32_t m);
+    void SetRelief(bool on, float factor);  // View > Colour map > Shaded relief, Relief height (0: Auto)
+    std::wstring ReliefText() const;        // "Auto, x1.3"
     bool GrayView() const;     // a gray image, or one channel shown alone: what a colour map and the bar are for
     // What the stretch (A, Ctrl+Shift+A, the colour bar's ends) is for: a gray view, or a Bayer frame shown as its sites
     // (Ctrl+5, Ctrl+6: one value a site). Not a colour picture (ShownStretch).
@@ -594,8 +597,13 @@ private:
     void SetBayer(int pattern);
     // Ctrl+B: a multi-band TIFF's next band shown grey (the file's own way after the last), for every such file.
     void NextBand();
+    // View > Bands: a band, an index, band maths, a complex picture's phase ... (codec/bandmath.h), for the session.
     void SetBands(uint32_t bands);
+    void AskBandMaths();
+    bool BandsLeftOut() const;  // the file on screen has more than what is shown of it: bands, complex samples
+    void SayBands(const Image& img);  // what of what was asked for this picture shows, once it is here
     uint32_t bands_ = 0;  // DecodeOptions::bands asked for (Ctrl+B, --bands)
+    bool bandsAsked_ = false;  // just asked for: SayBands for the picture that comes
     void SetLensCorrection(bool on);
     void RedevelopRaw();  // View > Redevelop RAW: the camera RAW on screen developed from the sensor's values
     bool ShowsEmbeddedRaw() const;  // a camera RAW on screen as its embedded picture (Develop RAW off): not developed
@@ -1057,7 +1065,7 @@ private:
     size_t readAheadMost_ = 0;
     bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
     HMENU batchMenu_ = nullptr;
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu: File .. Batch, the window menu's own submenus
     HMENU mouseMenu_ = nullptr;  // a right click's (RButton=Menu): File .. Measure
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)

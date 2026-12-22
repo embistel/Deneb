@@ -1803,6 +1803,28 @@ GeoRef GeoRef::Turned(int orientation, uint32_t w, uint32_t h, uint32_t outW, ui
     return r;
 }
 
+GeoRef GeoRef::Cropped(uint32_t x, uint32_t y, uint32_t w, uint32_t h) const
+{
+    GeoRef r = *this;
+    PixelToMap(x, y, r.gt[0], r.gt[3]);
+    r.width = w;
+    r.height = h;
+    for (Gcp& g : r.gcps) g.px -= x, g.py -= y;
+    return r;
+}
+
+GeoRef GeoRef::WithoutUnits() const
+{
+    GeoRef r = *this;
+    for (Band& b : r.bands) {
+        b.scale = 1;
+        b.offset = 0;
+        b.scaled = false;
+        b.unit.clear();
+    }
+    return r;
+}
+
 // ---------------------------------------------------------------------------------------------- text
 std::wstring FormatLat(double lat, int digits)
 {

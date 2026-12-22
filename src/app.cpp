@@ -3,6 +3,7 @@
 #include "appshared.h"
 #include "clipboard.h"
 #include "cmyk.h"
+#include "codec/bandmath.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
 #include "codec/gpuload.h"
@@ -20,6 +21,7 @@
 #include "gdiview.h"
 #include "geo.h"
 #include "keymap.h"
+#include "relief.h"
 #include "thumb/thumbreg.h"
 
 #include <commctrl.h>
@@ -156,8 +158,16 @@ constexpr UINT IDM_COLORMAP_MORE = 0x1930;     // + 16 * (ColorMap - 3): View > 
 // Batch > ... (the folder's images, browse.cpp), Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
 constexpr UINT IDM_BATCH_CONVERT = 0x1940, IDM_BATCH_BAKE = 0x1950, IDM_BATCH_RESIZE = 0x1960, IDM_BATCH_QUICK = 0x1970,
                IDM_BATCH_CANCEL = 0x1980, IDM_QUICK_COLOR = 0x1990, IDM_CLEAR_XMP_COLOR = 0x19A0;
+constexpr UINT IDM_COLORMAP_TERRAIN = 0x1E00;   // View > Colour map > Terrain
+// View > Bands: the file's own, + 16 * BandIndex, a formula typed; + 16 * i: a complex picture's amplitude, dB, phase, intensity.
+constexpr UINT IDM_BANDS_OWN = 0x1E10, IDM_BAND_INDEX = 0x1E20, IDM_BAND_MATHS = 0x1E70, IDM_COMPLEX = 0x1E80;
+constexpr uint32_t kComplexCount = 4;
+constexpr BandOp kComplexOps[kComplexCount] = {BandOp::Pick, BandOp::Db, BandOp::Phase, BandOp::Intensity};
+constexpr UINT IDM_RELIEF = 0x1EC0, IDM_RELIEF_HEIGHT = 0x1ED0;  // View > Colour map > Shaded relief; + 16 * i: Relief height
+constexpr uint32_t kReliefHeights = 5;
+constexpr float kReliefFactors[kReliefHeights] = {0, 1, 2, 5, 10};
 // The menu item of colour map m, and the colour map of a menu item (-1: none).
-constexpr UINT ColorMapId(uint32_t m) { return m < 3 ? IDM_COLORMAP + 16 * m : IDM_COLORMAP_MORE + 16 * (m - 3); }
+constexpr UINT ColorMapId(uint32_t m) { return m < 3 ? IDM_COLORMAP + 16 * m : m == 3 ? IDM_COLORMAP_MORE : IDM_COLORMAP_TERRAIN; }
 int ColorMapOfId(UINT id)
 {
     for (uint32_t m = 0; m < kColorMapCount; ++m)
@@ -1386,6 +1396,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         ClampView();
         FitStretch();
         if (!preview) AutoColorOnOpen(savedOverThis);
+        if (!preview && bandsAsked_) SayBands(*img);
     } else {
         image_.reset();
         gpu_.reset();
@@ -2384,6 +2395,32 @@ void App::SetColorMap(uint32_t m)
     Invalidate();
 }
 
+// View > Colour map > Shaded relief (Alt+R): a gray image's values as heights, lit from the upper left (relief.h). For the
+// session, as the colour map; its shader is made with the first frame that has it.
+std::wstring App::ReliefText() const
+{
+    wchar_t t[48];
+    if (view_.reliefFactor > 0) swprintf(t, 48, L"\u00D7%g", view_.reliefFactor);
+    else if (!image_) return L"auto";
+    else {
+        const ReliefGround g = ReliefGroundOf(*image_, view_);
+        if (!g.located) return L"auto";
+        swprintf(t, 48, L"auto \u00D7%.1f", ReliefExaggeration(g, 0, view_.zoom));
+    }
+    return t;
+}
+
+void App::SetRelief(bool on, float factor)
+{
+    view_.relief = on;
+    view_.reliefFactor = factor;
+    Log("shaded relief %s, height %g", on ? "on" : "off", factor);
+    std::wstring t = on ? L"Shaded relief: heights " + ReliefText() : std::wstring(L"Shaded relief: off");
+    if (on && image_ && !GrayView()) t += L"  (gray images, or one channel: Ctrl+1..4)";
+    Toast(t, 1500);
+    Invalidate();
+}
+
 // View > Colour map > Display colour map: the colour map as a bar at the edge opposite the icon bar's (the left one
 // unless it moved: Config > Layout), from the window's low end (its bottom, or its left end along the top or bottom
 // edge) to its high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
@@ -2819,6 +2856,8 @@ ImagePtr App::SelectionImage()
         part->format = image_->format;
         part->decoder = image_->decoder;
         part->details = Format("crop %ux%u at (%d, %d)", w, h, rect[0], rect[1]);
+        if (image_->geo) part->geo = std::make_shared<const GeoRef>(image_->geo->Cropped(uint32_t(rect[0]), uint32_t(rect[1]), w, h));
+        part->bandPick = image_->bandPick;
         tilePart_ = part;
         tilePartOf_ = image_;
         std::copy(rect, rect + 4, tilePartRect_);
@@ -3322,8 +3361,10 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     // then the view's turn), then its XMP written (the adjustment kept in it). Nothing encoded again. Saved over
     // itself, so: only the tag and the XMP change.
     auto kindOf = [](const std::wstring& e) { return IsJpegName(e) ? std::wstring(L"jpg") : e == L"tiff" ? std::wstring(L"tif") : e; };
+    // Not of bands asked for (Ctrl+B, View > Bands): what is shown is written then, the band or the index alone.
     const std::wstring source = ShownFile();
-    if ((!job.over || turnTag) && !adjusted && !resized && (orient == 1 || turnTag) && !original_ && !hasRoi_ && !MultiPage() &&
+    const bool bandsPicked = BandOpOf(image_->bandPick) != BandOp::Pick || (bands_ && image_->bandPick == bands_);
+    if ((job.over ? turnTag : !bandsPicked) && !adjusted && !resized && (orient == 1 || turnTag) && !original_ && !hasRoi_ && !MultiPage() &&
         ShownPage() == 0 && !image_->animated && !player_.Active() && !source.empty() && !ext.empty() &&
         kindOf(ext) == kindOf(ExtensionOf(source))) {
         const int tag = turnTag ? ComposeOrientation(image_->orientation, orient) : 0;
@@ -3355,6 +3396,10 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             return true;
         };
         return true;
+    }
+    if (job.over && BandsLeftOut()) {
+        err = "saving over this file would keep only what is shown of its bands: save it under another name";
+        return false;
     }
 
     if (jpeg) {
@@ -6307,6 +6352,7 @@ void App::Save()
     std::wstring why;
     if (MultiPage()) why = L"saving over this file would keep only this page";
     else if (player_.Active() || image_->animated) why = L"saving over this animation would keep only this frame";  // an APNG
+    else if (BandsLeftOut()) why = L"saving over this file would keep only what is shown of its bands";
     else if (reencode && src.format != "JPEG") why = L"this " + W(src.format) + L" would become an 8-bit lossy JPEG";
     else if (!jpeg && !webp && !png && !tif && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
     const bool asItIs = !original_ && (!adjusted || xmpPossible) && (!turned || tagPossible);  // every pixel can stay
@@ -9028,6 +9074,7 @@ std::wstring App::StatusLeft() const
         s += AnimText();
         if (view_.orientation != 1) s += L"   " + std::wstring(OrientationShort(view_.orientation));
         if (ColorMapped()) s += L"   " + std::wstring(ColorMapLabel(ColorMap(view_.colorMap)));
+        if (view_.relief && GrayView()) s += L"   Relief " + ReliefText();
         s += L"   " + W(image_->format);
         if (image_->color.Managed()) {
             s += L"   " + W(ColorShortName(image_->color));
@@ -9113,10 +9160,15 @@ std::wstring App::StatusRight() const
             s += FormatSample(img, v);
             // a map's band in its unit (GDAL's scale and offset: "= 293.15 K")
             if (image_->geo) {
-                const uint32_t pick = image_->bandPick;
-                const bool one = pick && !(pick >> 8 & 0xFF);  // (a band picked: its own unit)
-                if (const std::wstring u = FormatBandValue(*image_->geo, one ? (pick & 0xFF) - 1 : 0, v); !u.empty())
+                const uint32_t band = image_->BandOf(0);  // (a band picked: its own unit)
+                if (const std::wstring u = band == UINT32_MAX ? std::wstring() : FormatBandValue(*image_->geo, band, v); !u.empty())
                     s += L" = " + u;
+            }
+            if (const BandOp op = BandOpOf(image_->bandPick); op == BandOp::Db) s += L" dB";
+            else if (op == BandOp::Phase) {
+                wchar_t t[32];
+                swprintf(t, 32, L" rad = %.1f\u00B0", v * 57.29577951);
+                s += t;
             }
             if (img.srcChannels == 2) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1));
         } else if (img.IsCmyk()) {  // each ink in percent (the file's own number after it at 16 bits)
@@ -9594,7 +9646,11 @@ bool App::TakeShot()
         applied = true;
         if (shot_.orient >= 1 && shot_.orient <= 8) SetOrientation(shot_.orient);
         if (shot_.colorMap >= 0 && uint32_t(shot_.colorMap) < kColorMapCount) view_.colorMap = uint32_t(shot_.colorMap);
-        if (shot_.mapShape != 0) view_.mapShape[view_.colorMap & 3u] = std::clamp(shot_.mapShape, -1.0f, 1.0f);
+        if (shot_.mapShape != 0) view_.mapShape[std::min(view_.colorMap, kColorMapCount - 1)] = std::clamp(shot_.mapShape, -1.0f, 1.0f);
+        if (shot_.relief >= 0) {
+            view_.relief = true;
+            view_.reliefFactor = shot_.relief;
+        }
         view_.channelMode = shot_.channel >= 5 ? 0 : shot_.channel;  // 5 / 6: Bayer sites (Ctrl+5 / Ctrl+6)
         view_.cfa = shot_.channel == 5 ? 1 : shot_.channel == 6 ? 2 : 0;
         // (for this run: a shot writes nothing to Deneb.ini)
@@ -11118,12 +11174,22 @@ void App::CaptureStretchLock()
 
 void App::NextBand()
 {
+    const BandOp op = image_ ? BandOpOf(image_->bandPick) : BandOp::Pick;
+    if (op == BandOp::Formula) {  // band maths: back from it
+        SetBands(0);
+        return;
+    }
     if (!image_ || image_->bandCount < 2) {
         Toast(L"Bands: not a multi-band TIFF", 1500);
         return;
     }
     // the file's own way, then band 1, 2 ... n, then the file's own way again
     const uint32_t pick = image_->bandPick, n = image_->bandCount;
+    if (op != BandOp::Pick) {  // a complex picture's phase, dB ...: of the next band
+        const uint32_t b = std::max(1u, pick & 0xFF) + 1;
+        SetBands(PackOp(op, b > n ? 1 : b));
+        return;
+    }
     const bool single = pick && !(pick >> 8 & 0xFF);
     const uint32_t next = single ? (pick & 0xFF) + 1 : 1;
     SetBands(next > n ? 0 : PackBands(next));
@@ -11131,8 +11197,25 @@ void App::NextBand()
 
 void App::SetBands(uint32_t bands)
 {
+    const BandOp op = BandOpOf(bands);
+    const bool complexOp = op == BandOp::Db || op == BandOp::Phase || op == BandOp::Intensity;
+    if (op != BandOp::Pick && !(image_ && (complexOp ? image_->complexSamples : image_->mathBands > 0))) {
+        Toast(complexOp ? L"dB, phase, intensity: a TIFF of complex samples only" : L"Band maths: not a TIFF of bands", 2000);
+        return;
+    }
     bands_ = bands;
     loader_.SetBands(bands);
+    if (op != BandOp::Pick || (image_ && BandOpOf(image_->bandPick) != BandOp::Pick)) {
+        Log("bands %s", op == BandOp::Pick ? "the file's own" : BandPickText(bands).c_str());
+        bandsAsked_ = op != BandOp::Pick;  // (what became of it: SayBands)
+        if (!currentPath_.empty()) {
+            shown_.reset();
+            loader_.Request({CurrentSource()});
+        }
+        if (!bandsAsked_) Toast(image_->complexSamples ? L"Complex samples: amplitude" : L"Bands: the file's own", 1500);
+        Invalidate();
+        return;
+    }
     Log("bands %u,%u,%u", bands & 0xFF, bands >> 8 & 0xFF, bands >> 16 & 0xFF);
     std::wstring what = L"Bands: the file's own";
     if (const uint32_t b1 = bands & 0xFF; b1) {
@@ -11150,6 +11233,50 @@ void App::SetBands(uint32_t bands)
     }
     Toast(what, 1500);
     Invalidate();
+}
+
+bool App::BandsLeftOut() const
+{
+    const Image* i = original_ ? original_.get() : image_.get();
+    return i && (BandOpOf(i->bandPick) != BandOp::Pick || i->complexSamples || i->bandCount > i->srcChannels);
+}
+
+void App::SayBands(const Image& img)
+{
+    bandsAsked_ = false;
+    const BandOp op = BandOpOf(bands_), got = BandOpOf(img.bandPick);
+    if (got != BandOp::Pick) {
+        std::wstring t = Utf8ToWide(BandPickText(img.bandPick));
+        if (op == BandOp::Index) t += L"  \u00B7  " + Utf8ToWide(IndexInfo(BandIndex((bands_ & 0xFF) - 1)).what);
+        if (got == BandOp::Db || got == BandOp::Phase || got == BandOp::Intensity) t = L"Complex samples: " + t;
+        Toast(t, 2500);
+        return;
+    }
+    if (op == BandOp::Index) {
+        const BandIndexInfo& i = IndexInfo(BandIndex((bands_ & 0xFF) - 1));
+        Toast(Utf8ToWide(Format("%s: this file does not say which bands are %s and %s  \xC2\xB7  Band maths (Alt+B) takes a formula", i.name,
+                                RoleName(i.a), RoleName(i.b))), 4000);
+    } else if (const auto f = BandFormulaOf(bands_)) {
+        const uint32_t most = *std::max_element(f->Bands().begin(), f->Bands().end()) + 1;
+        Toast(Utf8ToWide(Format("%s: there is no band %u here, the file has %u", f->Text().c_str(), most, img.mathBands)), 3000);
+    }
+}
+
+// View > Bands > Band maths (Alt+B): a formula of the bands b1, b2 ...
+void App::AskBandMaths()
+{
+    if (!image_ || !image_->mathBands) {
+        Toast(L"Band maths: not a TIFF of bands", 1500);
+        return;
+    }
+    std::wstring text;
+    if (const auto f = BandFormulaOf(image_->bandPick)) text = Utf8ToWide(f->Text());
+    if (!AskFormula(hwnd_, image_->mathBands, text)) return;
+    std::string err;
+    const uint32_t pick = BandFormulaPick(WideToUtf8(text), err);
+    if (!pick) return;  // (the dialog took it: it can be read)
+    RememberFormula(Utf8ToWide(BandFormulaOf(pick)->Text()));
+    SetBands(pick);
 }
 
 void App::SetBayer(int pattern)
@@ -11456,7 +11583,7 @@ std::wstring App::ColorText() const
     s += L"Display   " + target + L"\n";
     // What is done, as the shader does it (Renderer::DrawTiles).
     const Image& img = *image_;
-    const bool falseColor = view_.colorMap != 0 && (img.srcChannels <= 2 || view_.channelMode != 0);
+    const bool falseColor = (view_.colorMap != 0 || view_.relief) && (img.srcChannels <= 2 || view_.channelMode != 0);
     const std::wstring windows = L"Windows (" + d.mode + L")";
     std::wstring what;
     if (renderer_.Output().hdr) what = L"Windows (HDR output)";
@@ -11572,11 +11699,22 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     cmds.push_back({IDM_REDEVELOP, L"View", L"Re&develop RAW", L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
-    static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno", L"&Log helix"};
+    static const wchar_t* const kColorMapItems[kColorMapCount] = {L"&Gray", L"&Viridis", L"&Inferno", L"&Log helix", L"&Terrain"};
     static const wchar_t* const kColorMapWas[3] = {L"Colour map: Gray", L"Colour map: Viridis", L"Colour map: Inferno"};
     for (uint32_t i = 0; i < kColorMapCount; ++i)
         if (i < 3) cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L"", L"View", kColorMapWas[i]});
         else cmds.push_back({ColorMapId(i), kColorMapSec, kColorMapItems[i], L""});
+    cmds.push_back({IDM_RELIEF, kColorMapSec, L"Shaded &relief", L"!R"});
+    static const wchar_t* const kReliefItems[kReliefHeights] = {L"&Auto", L"&1\u00D7 (as they are)", L"&2\u00D7", L"&5\u00D7", L"1&0\u00D7"};
+    for (uint32_t i = 0; i < kReliefHeights; ++i) cmds.push_back({IDM_RELIEF_HEIGHT + 16 * i, L"View/Relief height", kReliefItems[i], L""});
+    cmds.push_back({IDM_BANDS_OWN, L"View/Bands", L"The file's &own bands", L""});
+    for (uint32_t i = 0; i < kBandIndexCount; ++i) {
+        static const wchar_t* const kKeys[kBandIndexCount] = {L"&NDVI", L"ND&WI", L"ND&MI", L"MNDW&I", L"N&BR"};
+        cmds.push_back({IDM_BAND_INDEX + 16 * i, L"View/Bands", std::wstring(kKeys[i]) + L" (" + Utf8ToWide(IndexInfo(BandIndex(i)).what) + L")", L""});
+    }
+    cmds.push_back({IDM_BAND_MATHS, L"View/Bands", L"Band ma&ths ...", L"!B"});
+    static const wchar_t* const kComplexItems[kComplexCount] = {L"Complex: &amplitude", L"Complex: &dB", L"Complex: &phase", L"Complex: int&ensity"};
+    for (uint32_t i = 0; i < kComplexCount; ++i) cmds.push_back({IDM_COMPLEX + 16 * i, L"View/Bands", kComplexItems[i], L""});
     // The display stretch, how the values meet the colour map, was View > Auto levels and Lock levels, and A
     // [Instance] Levels (until 1.7.2): their keys move here. (L was A's own before the horizontal profile took it.)
     cmds.push_back({IDM_AUTO_STRETCH, kColorMapSec, L"&Auto stretch", L"A", L"Instance", L"Levels", L"L"});
@@ -11799,6 +11937,11 @@ void App::BuildWindowMenu()
     // The colour maps, the stretch that takes the values over them and their bar (where the stretch is set by hand).
     for (uint32_t i = 0; i < kColorMapCount; ++i) item(colorMapMenu_, ColorMapId(i));
     AppendMenuW(colorMapMenu_, MF_SEPARATOR, 0, nullptr);
+    reliefMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kReliefHeights; ++i) item(reliefMenu_, IDM_RELIEF_HEIGHT + 16 * i);
+    item(colorMapMenu_, IDM_RELIEF);
+    AppendMenuW(colorMapMenu_, MF_POPUP, UINT_PTR(reliefMenu_), L"Relief &height");
+    AppendMenuW(colorMapMenu_, MF_SEPARATOR, 0, nullptr);
     item(colorMapMenu_, IDM_AUTO_STRETCH);
     item(colorMapMenu_, IDM_STRETCH_STF);
     item(colorMapMenu_, IDM_STRETCH_MINMAX);
@@ -11807,6 +11950,14 @@ void App::BuildWindowMenu()
     item(colorMapMenu_, IDM_COLOR_BAR);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(colorMapMenu_), L"Colour &map");
+    bandsMenu_ = CreatePopupMenu();
+    item(bandsMenu_, IDM_BANDS_OWN);
+    AppendMenuW(bandsMenu_, MF_SEPARATOR, 0, nullptr);
+    for (uint32_t i = 0; i < kBandIndexCount; ++i) item(bandsMenu_, IDM_BAND_INDEX + 16 * i);
+    item(bandsMenu_, IDM_BAND_MATHS);
+    AppendMenuW(bandsMenu_, MF_SEPARATOR, 0, nullptr);
+    for (uint32_t i = 0; i < kComplexCount; ++i) item(bandsMenu_, IDM_COMPLEX + 16 * i);
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(bandsMenu_), L"&Bands (GeoTIFF)");
     item(viewMenu_, IDM_SHOW_TAGS);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     item(viewMenu_, IDM_LENS);
@@ -11917,6 +12068,25 @@ void App::SyncWindowMenu()
     for (uint32_t i = 0; i < kColorMapCount; ++i)  // their ids are not one run: one at a time
         if (i == view_.colorMap) CheckMenuRadioItem(colorMapMenu_, ColorMapId(i), ColorMapId(i), ColorMapId(i), MF_BYCOMMAND);
         else CheckMenuItem(colorMapMenu_, ColorMapId(i), MF_BYCOMMAND | MF_UNCHECKED);
+    CheckMenuItem(colorMapMenu_, IDM_RELIEF, MF_BYCOMMAND | (view_.relief ? MF_CHECKED : MF_UNCHECKED));
+    EnableMenuItem(colorMapMenu_, IDM_RELIEF, MF_BYCOMMAND | (image_ && !GrayView() && !view_.relief ? MF_GRAYED : MF_ENABLED));
+    for (uint32_t i = 0; i < kReliefHeights; ++i)
+        if (view_.reliefFactor == kReliefFactors[i])
+            CheckMenuRadioItem(reliefMenu_, IDM_RELIEF_HEIGHT, IDM_RELIEF_HEIGHT + 16 * (kReliefHeights - 1), IDM_RELIEF_HEIGHT + 16 * i, MF_BYCOMMAND);
+    {
+        const uint32_t pick = image_ ? image_->bandPick : 0;
+        const auto f = BandFormulaOf(pick);
+        const bool math = image_ && image_->mathBands > 0, cplx = image_ && image_->complexSamples;
+        const auto say = [&](UINT id, bool on, bool can) {
+            CheckMenuItem(bandsMenu_, id, MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
+            EnableMenuItem(bandsMenu_, id, MF_BYCOMMAND | (can ? MF_ENABLED : MF_GRAYED));
+        };
+        say(IDM_BANDS_OWN, math && !pick, math);
+        for (uint32_t i = 0; i < kBandIndexCount; ++i)
+            say(IDM_BAND_INDEX + 16 * i, f && f->Name() == IndexInfo(BandIndex(i)).name, image_ && image_->bandCount > 1 && !cplx);
+        say(IDM_BAND_MATHS, f && f->Name().empty(), math);
+        for (uint32_t i = 0; i < kComplexCount; ++i) say(IDM_COMPLEX + 16 * i, cplx && !f && BandOpOf(pick) == kComplexOps[i], cplx);
+    }
     CheckMenuItem(colorMapMenu_, IDM_COLOR_BAR, MF_BYCOMMAND | (colorBar_ ? MF_CHECKED : MF_UNCHECKED));
     for (uint32_t i = 0; i < kToolCount; ++i) {
         const UINT id = IDM_TOOL + 16 * i;
@@ -12036,6 +12206,12 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_FLIP_V) Orient(4);
     else if (ColorMapOfId(id) >= 0) SetColorMap(uint32_t(ColorMapOfId(id)));
     else if (id == IDM_COLOR_BAR) SetColorBar(!colorBar_);
+    else if (id == IDM_RELIEF) SetRelief(!view_.relief, view_.reliefFactor);
+    else if (id >= IDM_RELIEF_HEIGHT && id < IDM_RELIEF_HEIGHT + 16 * kReliefHeights) SetRelief(true, kReliefFactors[(id - IDM_RELIEF_HEIGHT) / 16]);
+    else if (id == IDM_BANDS_OWN) SetBands(0);
+    else if (id >= IDM_BAND_INDEX && id < IDM_BAND_INDEX + 16 * kBandIndexCount) SetBands(PackOp(BandOp::Index, (id - IDM_BAND_INDEX) / 16 + 1));
+    else if (id == IDM_BAND_MATHS) AskBandMaths();
+    else if (id >= IDM_COMPLEX && id < IDM_COMPLEX + 16 * kComplexCount) SetBands(PackOp(kComplexOps[(id - IDM_COMPLEX) / 16]));
     else if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) SetTool(Tool((id - IDM_TOOL) / 16 + 1));
     else if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) SetTool(Tool(int(Tool::ProfileH) + int(id - IDM_MEASURE) / 16));
     else if (id == IDM_TAGS) SetTool(Tool::Tag);
@@ -12071,7 +12247,7 @@ void App::RefreshMenuText()
 {
     // An item's text changed where it is (its check and grey state stay); the menu key's and a right click's menus
     // share these submenus.
-    const HMENU menus[] = {filterMenu_, backgroundMenu_, bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, fileMenu_, viewMenu_,
+    const HMENU menus[] = {filterMenu_, backgroundMenu_, bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
                            adjustMenu_, measureMenu_, batchMenu_, configMenu_, GetSystemMenu(hwnd_, FALSE)};
     for (const KeyCommand& c : WindowKeyCommands()) {
         std::wstring text = keymap_.MenuText(c.id);
@@ -12924,26 +13100,27 @@ bool BatchSizeOf(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fi
 
 namespace {
 
-struct BatchSizeAsk {
-    std::wstring what;
-    std::vector<std::wstring> sizes;  // the drop-down list, newest first
+struct TextAsk {
+    std::wstring title, label, ok;
+    std::vector<std::wstring> list;   // the drop-down list, newest first
     std::wstring text;                // in: the box's text; out: what was in it at OK
+    std::function<std::wstring(const std::wstring&)> wrong;  // why the text will not do (said in place of the label), or empty
     HICON icons[2] = {};
 };
 
-// Move to's dialog (res/deneb.rc) without its folder button: the size in an editable box, the recent ones listed.
-INT_PTR CALLBACK BatchSizeProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+// Move to's dialog (res/deneb.rc) without its folder button: the text in an editable box, the recent ones listed.
+INT_PTR CALLBACK TextAskProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
-        BatchSizeAsk& ask = *reinterpret_cast<BatchSizeAsk*>(lp);
-        SetWindowTextW(dlg, L"Batch resize");
-        SetDlgItemTextW(dlg, kFolderLabel, (L"Resize " + ask.what + L" to  (800,600 · 800 · 800, · ,600 · 50%):").c_str());
-        SetDlgItemTextW(dlg, IDOK, L"&Resize");
+        TextAsk& ask = *reinterpret_cast<TextAsk*>(lp);
+        SetWindowTextW(dlg, ask.title.c_str());
+        SetDlgItemTextW(dlg, kFolderLabel, ask.label.c_str());
+        SetDlgItemTextW(dlg, IDOK, ask.ok.c_str());
         if (const HWND browse = GetDlgItem(dlg, kFolderBrowse)) DestroyWindow(browse);
         const HWND combo = GetDlgItem(dlg, kFolderCombo);
-        for (const std::wstring& t : ask.sizes) SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(t.c_str()));
+        for (const std::wstring& t : ask.list) SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(t.c_str()));
         SetWindowTextW(combo, ask.text.c_str());
         SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
         LayOutAskDialog(dlg, L'', ask.icons);  // arrows out to the corners
@@ -12956,9 +13133,14 @@ INT_PTR CALLBACK BatchSizeProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         return FALSE;
     }
     case WM_COMMAND: {
-        BatchSizeAsk& ask = *reinterpret_cast<BatchSizeAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        TextAsk& ask = *reinterpret_cast<TextAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
         if (LOWORD(wp) == IDOK) {
             ask.text = ComboText(GetDlgItem(dlg, kFolderCombo));
+            if (const std::wstring why = ask.wrong ? ask.wrong(ask.text) : std::wstring(); !why.empty()) {
+                SetDlgItemTextW(dlg, kFolderLabel, why.c_str());
+                SetFocus(GetDlgItem(dlg, kFolderCombo));
+                return TRUE;
+            }
             EndDialog(dlg, IDOK);
             return TRUE;
         }
@@ -12972,20 +13154,47 @@ INT_PTR CALLBACK BatchSizeProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
-}  // namespace
-
-bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text)
+bool AskText(HWND owner, TextAsk& ask, std::wstring& text)
 {
-    BatchSizeAsk ask;
-    ask.what = what;
-    ask.sizes = LoadRecentSizes().sizes;
-    ask.text = ask.sizes.empty() ? std::wstring() : ask.sizes.front();
-    const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), owner, BatchSizeProc, LPARAM(&ask));
+    const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), owner, TextAskProc, LPARAM(&ask));
     for (HICON i : ask.icons)
         if (i) DestroyIcon(i);
     if (answer != IDOK) return false;
     text = ask.text;
     return true;
+}
+
+}  // namespace
+
+bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text)
+{
+    TextAsk ask;
+    ask.title = L"Batch resize";
+    ask.label = L"Resize " + what + L" to  (800,600 · 800 · 800, · ,600 · 50%):";
+    ask.ok = L"&Resize";
+    ask.list = LoadRecentSizes().sizes;
+    ask.text = ask.list.empty() ? std::wstring() : ask.list.front();
+    return AskText(owner, ask, text);
+}
+
+bool AskFormula(HWND owner, uint32_t bands, std::wstring& text)
+{
+    TextAsk ask;
+    ask.title = L"Band maths";
+    ask.label = L"Of the bands " + std::wstring(bands > 1 ? L"b1 to b" + std::to_wstring(bands) : L"b1 (the only one)") +
+                L", with + \u2212 * / ^ ( ), sqrt, abs, ln, log10, exp, min(a, b), max(a, b):";
+    ask.ok = L"&Show";
+    ask.list = LoadFormulas();
+    ask.text = text.empty() ? ask.list.front() : text;
+    ask.wrong = [bands](const std::wstring& t) {
+        std::string err;
+        const auto f = BandFormula::Parse(WideToUtf8(t), err);
+        if (f)
+            for (const uint32_t b : f->Bands())
+                if (b >= bands) err = Format("there is no band %u: the file has %u", b + 1, bands);
+        return Utf8ToWide(err);
+    };
+    return AskText(owner, ask, text);
 }
 
 } // namespace deneb

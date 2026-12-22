@@ -13,7 +13,11 @@
 #include "image_raw_adjexact_ps.h"
 #include "image_raw_adjfree_ps.h"
 #include "image_raw_ps.h"
+#include "image_relief_adjexact_ps.h"
+#include "image_relief_adjfree_ps.h"
+#include "image_relief_ps.h"
 #include "image_vs.h"
+#include "relief.h"
 #include "stats_count_cs.h"
 #include "stats_sum_cs.h"
 
@@ -1113,6 +1117,36 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         if (!want) device_->CreatePixelShader(code, resample ? sizeof(g_PSImageAdjustFree) : sizeof(g_PSImageAdjustExact), nullptr, &want);
         if (want) psStd = want.Get();
     }
+    // Shaded relief, the terrain map: of a gray view, by shaders of their own.
+    const bool heights = (v.relief || v.colorMap == uint32_t(ColorMap::Terrain)) && !img.IsRawBayer() && !frameSites &&
+                         (img.srcChannels <= 2 ? v.channelMode <= 1 : v.channelMode != 0 && !img.IsCmyk());
+    bool reliefBound = false;
+    if (heights) {
+        const int k = !adjust ? 0 : resample ? 1 : 2;
+        static const struct { const BYTE* code; size_t size; } kCode[3] = {{g_PSImageRelief, sizeof(g_PSImageRelief)},
+            {g_PSImageReliefAdjustFree, sizeof(g_PSImageReliefAdjustFree)}, {g_PSImageReliefAdjustExact, sizeof(g_PSImageReliefAdjustExact)}};
+        const double t0 = NowMs();
+        const bool make = !psRelief_[k];
+        if (make) device_->CreatePixelShader(kCode[k].code, kCode[k].size, nullptr, &psRelief_[k]);
+        if (!reliefCb_) {
+            D3D11_BUFFER_DESC bd{};
+            bd.ByteWidth = sizeof(ReliefConstants);
+            bd.Usage = D3D11_USAGE_DYNAMIC;
+            bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            device_->CreateBuffer(&bd, nullptr, &reliefCb_);
+        }
+        if (make) Log("relief shader %d made in %.1f ms", k, NowMs() - t0);
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (psRelief_[k] && reliefCb_ && SUCCEEDED(context_->Map(reliefCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            const ReliefConstants r = MakeReliefConstants(img, v, double(img.FullWidth()) / (grid.extentW > 0 ? grid.extentW : grid.width));
+            std::memcpy(m.pData, &r, sizeof(r));
+            context_->Unmap(reliefCb_.Get(), 0);
+            context_->PSSetConstantBuffers(3, 1, reliefCb_.GetAddressOf());
+            psStd = psRelief_[k].Get();
+            reliefBound = true;
+        }
+    }
     ID3D11PixelShader* psRaw = nullptr;
     bool rawBound = false;
     if (rawLevel && img.IsRawBayer() && rawToneSrv) {
@@ -1182,6 +1216,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     }
     c.flags = (v.grid && v.zoom >= 8.0 ? 1u : 0u) | (showValues ? 2u : 0u) | (resample ? 4u : 0u) | 8u | OrientationBits(orient) << 16 |
               (v.colorMap & 3u) << 19 | (greySites ? 1u << 27 : 0u);
+    if (reliefBound && v.colorMap == uint32_t(ColorMap::Terrain)) c.flags |= 1u << 31;
     if (frameSites) c.flags |= 1u << 26 | uint32_t(img.cfa.find('R') & 3) << 28;
     if (img.alphaOnBackground) {  // a drawing: on the window's background, as on a page
         c.flags |= 1u << 23;
@@ -1281,7 +1316,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         // tile edge (zoomed out below 50% a seam is under a screen pixel). Bayer tiles carry their own 3-px halo,
         // so they need no neighbour SRVs.
         ID3D11ShaderResourceView* srvs[10] = {tileLevel > 0 ? t.mipSrv.Get() : t.srv.Get(), glyphSrv_.Get()};
-        const bool across = !tileRaw && resample && tileLevel == 0 && count > 1;
+        const bool across = !tileRaw && (resample || reliefBound) && tileLevel == 0 && count > 1;
         uint32_t bound = 0;
         if (across) {
             const ptrdiff_t row = ptrdiff_t(i / cols), col = ptrdiff_t(i % cols);

@@ -10,6 +10,7 @@
 // The Microsoft Store (MSIX) build declares its file types and thumbnails in AppxManifest.xml instead, so the
 // register commands only explain that there (registry writes from a package go to its private hive).
 #include "app.h"
+#include "codec/bandmath.h"
 #include "shell.h"
 #include "thumb/thumbreg.h"
 #include "util.h"
@@ -191,9 +192,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         }
         if (a == L"--info") { shot.info = true; continue; }
         if (a == L"--bands") {
-            unsigned b[3] = {};
-            swscanf(next().c_str(), L"%u,%u,%u", &b[0], &b[1], &b[2]);
-            shot.bands = (b[0] & 0xFF) | (b[1] & 0xFF) << 8 | (b[2] & 0xFF) << 16;
+            std::string e;
+            ParseBandPick(WideToUtf8(next()), shot.bands, e);
             continue;
         }
         if (a == L"--debug-info") { shot.info = shot.debugInfo = true; continue; }  // the panel with its debug section
@@ -262,9 +262,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--orient") { shot.orient = _wtoi(next().c_str()); continue; }
         if (a == L"--colormap") {
             const std::wstring m = next();
-            shot.colorMap = m == L"viridis" ? 1 : m == L"inferno" ? 2 : m == L"helix" ? 3 : m == L"gray" ? 0 : _wtoi(m.c_str());
+            shot.colorMap = m == L"viridis" ? 1 : m == L"inferno" ? 2 : m == L"helix" ? 3 : m == L"terrain" ? 4 : m == L"gray" ? 0 : _wtoi(m.c_str());
             continue;
         }
+        if (a == L"--relief") { shot.relief = std::max(0.0f, float(_wtof(next().c_str()))); continue; }  // (auto: 0)
         if (a == L"--color-bar") { shot.colorBar = true; continue; }
         if (a == L"--colormap-shape") { shot.mapShape = float(_wtof(next().c_str())); continue; }
         if (a == L"--curve") { shot.curves[0] = next(); continue; }

@@ -26,6 +26,8 @@ bool BatchSizeOf(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fi
                  std::wstring& why);
 // The size of Batch > Resize, asked as Move to asks a folder (the recent sizes listed). false: cancelled.
 bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text);
+// A formula of a file's bands (View > Bands > Band maths): text in, the one shown; false: cancelled.
+bool AskFormula(HWND owner, uint32_t bands, std::wstring& text);
 // The types Batch > Convert writes: (as Save as numbers them) PNG, TIFF, JPH, JPEG, WebP.
 enum : unsigned { kBatchPng = 1, kBatchTiff, kBatchJph, kBatchJpeg, kBatchWebp };
 

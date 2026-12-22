@@ -1,6 +1,7 @@
 // Where a map is on the earth, as its file says (geo.h): a TIFF page's GeoTIFF keys (read here from the directory's
 // bytes, as libgeotiff and GDAL read them), GDAL's .aux.xml, a world file and its .prj; the WKT those hold; and the
 // info panel's lines for it.
+#include "codec/bandmath.h"
 #include "codec/codec.h"
 #include "geo.h"
 #include "util.h"
@@ -12,7 +13,9 @@
 #include <cwctype>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <map>
+#include <set>
 #include <string_view>
 
 namespace deneb {
@@ -964,6 +967,7 @@ bool CrsFromWkt(const std::string& text, Crs& out)
     if (!ParseNode(s, at, top)) return false;
     Crs crs;
     if (!CrsFromNode(top, crs)) return false;
+    crs.wkt = std::move(s);
     out = std::move(crs);
     return true;
 }
@@ -996,7 +1000,14 @@ bool ReadTiffGeoRef(const uint8_t* data, size_t size, uint32_t page, GeoRef& out
         k.ascii = t.Text(34737);
     }
     g.source = L"GeoTIFF keys";
-    if (!k.keys.empty()) CrsFromKeys(k, g);
+    if (!k.keys.empty()) {
+        CrsFromKeys(k, g);
+        auto keys = std::make_shared<GeoKeyTags>();
+        for (const double v : dir) keys->directory.push_back(uint16_t(v));
+        keys->doubles = k.dbl;
+        keys->ascii = k.ascii;
+        g.keys = std::move(keys);
+    }
     g.pixelIsPoint = k.Short(GTRasterType) == 2;
     // the transform: ModelTransformation, else one tiepoint and the pixel scale, else ground control points
     if (matrix.size() == 16) {
@@ -1206,6 +1217,161 @@ bool ReadWorld(const std::wstring& path, GeoRef& g)
 
 }  // namespace
 
+GeoTiffTags MakeGeoTiffTags(const GeoRef& g, const std::vector<uint32_t>& bands)
+{
+    GeoTiffTags t;
+    bool point = false;
+    if (g.keys) {
+        t.keys = *g.keys;
+        // (PixelIsPoint kept, or said, as the transform below is written)
+        for (size_t i = 4; i + 3 < t.keys.directory.size(); i += 4)
+            if (t.keys.directory[i] == GTRasterType) t.keys.directory[i + 3] = g.pixelIsPoint ? 2 : 1, point = g.pixelIsPoint;
+    } else {
+        const Crs& c = g.crs;
+        const bool projected = c.kind == Crs::Kind::Projected, geographic = c.kind == Crs::Kind::Geographic;
+        std::vector<uint16_t> k;
+        const auto add = [&](uint16_t key, uint16_t loc, uint16_t count, uint16_t value) { k.insert(k.end(), {key, loc, count, value}); };
+        const auto text = [&](uint16_t key, const std::string& s) {
+            add(key, 34737, uint16_t(s.size() + 1), uint16_t(t.keys.ascii.size()));
+            t.keys.ascii += s + "|";
+        };
+        if ((projected || geographic) && c.epsg && c.epsg < 32767) {
+            add(GTModelType, 0, 1, projected ? 1 : 2);
+            add(GTRasterType, 0, 1, 1);
+            add(projected ? ProjectedCSType : GeographicType, 0, 1, uint16_t(c.epsg));
+            if (c.vertEpsg && c.vertEpsg < 32767) add(VerticalCSType, 0, 1, uint16_t(c.vertEpsg));
+        } else if (!c.wkt.empty() && c.wkt.size() < 60000) {  // (as GDAL writes its ESRI_PE flavour)
+            add(GTModelType, 0, 1, 32767);
+            add(GTRasterType, 0, 1, 1);
+            text(GTCitation, c.name.empty() ? "unknown" : WideToUtf8(c.name).substr(0, 1000));
+            text(PCSCitation, "ESRI PE String = " + c.wkt);
+        }
+        if (!k.empty()) {
+            t.keys.directory = {1, 1, 0, uint16_t(k.size() / 4)};
+            t.keys.directory.insert(t.keys.directory.end(), k.begin(), k.end());
+        }
+    }
+    const double half = point ? 0.5 : 0;
+    if (g.hasTransform) {
+        const double x = g.gt[0] + half * (g.gt[1] + g.gt[2]), y = g.gt[3] + half * (g.gt[4] + g.gt[5]);
+        if (g.gt[2] == 0 && g.gt[4] == 0 && g.gt[1] > 0 && g.gt[5] < 0) {
+            t.scale = {g.gt[1], -g.gt[5], 0};
+            t.tie = {0, 0, 0, x, y, 0};
+        } else {
+            t.matrix = {g.gt[1], g.gt[2], 0, x, g.gt[4], g.gt[5], 0, y, 0, 0, 0, 0, 0, 0, 0, 1};
+        }
+    } else {
+        for (const GeoRef::Gcp& p : g.gcps) t.tie.insert(t.tie.end(), {p.px - half, p.py - half, 0, p.x, p.y, p.z});
+    }
+    // the bands' names, scales, offsets and units
+    const auto escaped = [](const std::string& s) {
+        std::string o;
+        for (const char c : s) {
+            if (c == '&') o += "&amp;";
+            else if (c == '<') o += "&lt;";
+            else if (c == '>') o += "&gt;";
+            else if (c == '"') o += "&quot;";
+            else o += c;
+        }
+        return o;
+    };
+    std::string items;
+    for (size_t i = 0; i < bands.size(); ++i) {
+        if (bands[i] >= g.bands.size()) continue;
+        const GeoRef::Band& b = g.bands[bands[i]];
+        const auto item = [&](const char* name, const char* role, const std::string& value) {
+            items += Format("  <Item name=\"%s\" sample=\"%zu\" role=\"%s\">", name, i, role) + escaped(value) + "</Item>\n";
+        };
+        if (!b.name.empty()) item("DESCRIPTION", "description", WideToUtf8(b.name));
+        if (b.scaled) {
+            item("OFFSET", "offset", Format("%.17g", b.offset));
+            item("SCALE", "scale", Format("%.17g", b.scale));
+        }
+        if (!b.unit.empty()) item("UNITTYPE", "unittype", WideToUtf8(b.unit));
+    }
+    if (!items.empty()) t.metadata = "<GDALMetadata>\n" + items + "</GDALMetadata>\n";
+    return t;
+}
+
+namespace {
+// The band (1-based, 0 none) that is each BandRole: by GDAL's colour interpretation, else by the band's name (words, or
+// Sentinel-2's B02 .. B12), else by the file's (a Landsat scene's, whose bands are numbered otherwise each generation).
+void RolesOf(const GeoRef& g, const std::wstring& path, uint32_t role[kBandRoles])
+{
+    std::fill_n(role, kBandRoles, 0u);
+    const auto put = [&](BandRole r, size_t band) { if (!role[uint32_t(r)] && band < 255) role[uint32_t(r)] = uint32_t(band) + 1; };
+    std::vector<std::vector<std::string>> words(g.bands.size());  // of its name, lower case
+    std::set<std::string> codes;                                  // b2, b8a ...
+    const auto codeOf = [](const std::string& w) {  // "b02", "band2" -> "b2"
+        size_t i = w.rfind("band", 0) == 0 ? 4 : w.rfind("b", 0) == 0 ? 1 : 0;
+        if (!i || i >= w.size()) return std::string();
+        while (i < w.size() && w[i] == '0') ++i;
+        const std::string n = w.substr(i);
+        const bool ok = !n.empty() && n.size() <= 3 && std::isdigit(uint8_t(n[0])) &&
+                        std::all_of(n.begin(), n.end(), [&](const char& c) { return std::isdigit(uint8_t(c)) || (c == 'a' && &c == &n.back()); });
+        return ok ? "b" + n : std::string();
+    };
+    for (size_t i = 0; i < g.bands.size(); ++i) {
+        std::string w;
+        for (const char c : Lower(WideToUtf8(g.bands[i].name)) + " ") {
+            if (std::isalnum(uint8_t(c))) { w += c; continue; }
+            if (w.empty()) continue;
+            words[i].push_back(w);
+            if (const std::string code = codeOf(w); !code.empty()) codes.insert(code);
+            w.clear();
+        }
+    }
+    for (size_t i = 0; i < g.bands.size(); ++i) {
+        const std::string& c = g.bands[i].color;
+        if (c == "blue") put(BandRole::Blue, i);
+        else if (c == "green") put(BandRole::Green, i);
+        else if (c == "red") put(BandRole::Red, i);
+        else if (c == "nir") put(BandRole::Nir, i);
+        else if (c == "swir") put(role[uint32_t(BandRole::Swir1)] ? BandRole::Swir2 : BandRole::Swir1, i);
+    }
+    for (size_t i = 0; i < g.bands.size(); ++i) {
+        const auto has = [&](const char* w) { return std::find(words[i].begin(), words[i].end(), w) != words[i].end(); };
+        const bool edge = has("edge") || has("rededge");
+        if (has("nir") || has("nir08") || has("nearinfrared") || has("infrared") && has("near")) put(BandRole::Nir, i);
+        else if (has("swir1") || has("swir16") || has("swir") && (has("1") || has("16"))) put(BandRole::Swir1, i);
+        else if (has("swir2") || has("swir22") || has("swir") && (has("2") || has("22"))) put(BandRole::Swir2, i);
+        else if (has("red") && !edge) put(BandRole::Red, i);
+        else if (has("green")) put(BandRole::Green, i);
+        else if (has("blue")) put(BandRole::Blue, i);
+    }
+    // Numbered bands: blue, green, red, near infrared, shortwave 1 and 2 of ...
+    static const char* const kSentinel2[kBandRoles] = {"b2", "b3", "b4", "b8", "b11", "b12"};
+    static const char* const kLandsat8[kBandRoles] = {"b2", "b3", "b4", "b5", "b6", "b7"};
+    static const char* const kLandsat4[kBandRoles] = {"b1", "b2", "b3", "b4", "b5", "b7"};
+    const std::string file = Lower(WideToUtf8(FileNameOf(path)));
+    const auto named = [&](std::initializer_list<const char*> of) { return std::any_of(of.begin(), of.end(), [&](const char* s) { return file.find(s) != std::string::npos; }); };
+    const char* const* codeFor = named({"lc08", "lc09", "lc8", "lo08"}) ? kLandsat8 : named({"le07", "lt05", "lt04", "le7", "lt5"}) ? kLandsat4
+                               : codes.count("b8a") || (codes.count("b8") && codes.count("b12")) || named({"s2a", "s2b", "s2c", "sentinel2", "sentinel-2"}) ? kSentinel2 : nullptr;
+    if (!codeFor) return;
+    for (uint32_t r = 0; r < kBandRoles; ++r)
+        for (size_t i = 0; i < words.size(); ++i)
+            for (const std::string& w : words[i])
+                if (codeOf(w) == codeFor[r]) put(BandRole(r), i);
+}
+}  // namespace
+
+uint32_t TiffBandsFor(const uint8_t* data, size_t size, uint32_t page, const std::wstring& path, uint32_t bands)
+{
+    if (!bands) return NaturalColorBands(data, size, page, path);
+    if (BandOpOf(bands) != BandOp::Index) return bands;
+    const uint32_t i = (bands & 0xFFFFFF) - 1;
+    if (i >= kBandIndexCount) return 0;
+    GeoRef g;
+    ReadGeoRef(data, size, true, page, path, 0, 0, g);
+    uint32_t role[kBandRoles];
+    RolesOf(g, path, role);
+    const BandIndexInfo& info = IndexInfo(BandIndex(i));
+    const uint32_t a = role[uint32_t(info.a)], b = role[uint32_t(info.b)];
+    if (a && b) return IndexPick(BandIndex(i), a, b);
+    const uint32_t natural = NaturalColorBands(data, size, page, path);
+    return natural ? natural : bands;
+}
+
 uint32_t NaturalColorBands(const uint8_t* data, size_t size, uint32_t page, const std::wstring& path)
 {
     GeoRef g;
@@ -1297,6 +1463,7 @@ bool ReadGeoRef(const uint8_t* data, size_t size, bool tiff, uint32_t page, cons
         g.crs = c->crs;
         g.citation = c->citation;
         g.warning = c->warning;
+        g.keys = c->keys;
         if (c != t && !c->source.empty()) g.source += (g.source.empty() ? L"" : L", CRS from ") + c->source;
     }
     if (g.source.empty()) g.source = hasPam ? pam.source : internal.source;

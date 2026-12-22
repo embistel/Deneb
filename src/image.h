@@ -203,6 +203,15 @@ struct Image {
     // A multi-band TIFF page (GeoTIFF's NIR, a Sentinel-2 stack ...): its bands, and those shown (DecodeOptions::bands
     // as applied; 0: the file's own way). bandCount 0: not one whose bands can be picked.
     uint32_t bandCount = 0, bandPick = 0;
+    uint32_t mathBands = 0;       // the bands band maths can use (a TIFF page's, one of one band too); 0: not for it
+    bool complexSamples = false;  // a TIFF page of complex samples (shown: bandPick's BandOp, else their amplitude)
+    // The file's band (0-based) whose values channel c holds; UINT32_MAX: no band's (band maths, a phase).
+    uint32_t BandOf(uint32_t c) const
+    {
+        if (bandPick >> 24) return UINT32_MAX;
+        const uint32_t b = bandPick >> 8 * c & 0xFF;
+        return b ? b - 1 : c;
+    }
     // Shown inverted, its smallest value white (DICOM MONOCHROME1, or a Presentation LUT Shape of INVERSE): the
     // levels' window is turned round (lo above hi), in every levels mode.
     bool inverted = false;
