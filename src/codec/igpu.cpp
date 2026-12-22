@@ -884,7 +884,7 @@ const std::string& TestMode()
         wchar_t v[16] = {};
         if (!GetEnvironmentVariableW(L"DENEB_IGPU_TEST", v, 16)) return std::string();
         const std::string s = WideToUtf8(v);
-        if (s != "none" && s != "fail") return std::string();
+        if (s != "none" && s != "fail" && s != "warp") return std::string();
         Log("iGPU: DENEB_IGPU_TEST=%s", s.c_str());
         return s;
     }();
@@ -913,7 +913,10 @@ bool CreateUmaDevice(UINT flags, UmaDevice& out, std::string& err)
         ComPtr<IDXGIAdapter1> a;
         if (factory->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&a)) == DXGI_ERROR_NOT_FOUND) break;
         DXGI_ADAPTER_DESC1 d{};
-        if (!a || FAILED(a->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+        if (!a || FAILED(a->GetDesc1(&d))) continue;
+        // (Windows' own renderer is the CPU; where it is the only display adapter it does not call itself software)
+        const bool software = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (d.VendorId == 0x1414 && d.DeviceId == 0x8C);
+        if (software != (TestMode() == "warp")) continue;
         const std::string name = WideToUtf8(d.Description);
         ComPtr<ID3D11Device> dev;
         ComPtr<ID3D11DeviceContext> ctx;

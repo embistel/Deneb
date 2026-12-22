@@ -24,7 +24,8 @@ struct UmaDevice {
 bool CreateUmaDevice(UINT flags, UmaDevice& out, std::string& err);
 
 // DENEB_IGPU_TEST, to try what Deneb does without the integrated GPU: "none" (no GPU qualifies, as on a PC without
-// one) or "fail" (every decode on it fails once set up: the file is decoded again without it). Else empty.
+// one) or "fail" (every decode on it fails once set up: the file is decoded again without it). "warp": Windows' own
+// renderer in its place, to run the GPU's paths on a PC that has no such GPU. Else empty.
 const std::string& TestMode();
 
 } // namespace deneb::igpu

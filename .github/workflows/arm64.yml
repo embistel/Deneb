@@ -57,6 +57,8 @@ jobs:
             build/${{ matrix.out }}/*.exe
             build/${{ matrix.out }}/*.dll
       - uses: actions/upload-artifact@v4
+        with: { name: "symbols-${{ matrix.arch }}", path: "build/${{ matrix.out }}/*.pdb" }
+      - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: logs-${{ matrix.arch }}
@@ -86,8 +88,32 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: Deneb-ARM64-test, path: kit }
-      - shell: pwsh
+      - name: Keep a dump of what crashes
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Force $k | Out-Null
+          New-Item -ItemType Directory -Force dumps | Out-Null
+          Set-ItemProperty $k DumpFolder "$pwd\dumps" -Type ExpandString
+          Set-ItemProperty $k DumpType 2 -Type DWord
+          Set-ItemProperty $k DumpCount 4 -Type DWord
+      - name: The test
+        shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File kit\run.ps1
+      # Again with Windows' own renderer as the integrated GPU: its paths' shaders and the code around them, on ARM64.
+      - name: The GPU's paths on Windows' renderer
+        if: always()
+        shell: pwsh
+        run: |
+          Move-Item kit\report report
+          $env:DENEB_IGPU_TEST = 'warp'
+          powershell -NoProfile -ExecutionPolicy Bypass -File kit\run.ps1 -Quick
+          $code = $LASTEXITCODE
+          Move-Item kit\report report-warp
+          exit $code
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: report, path: kit/report }
+        with: { name: report, path: "report*" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: dumps, path: dumps, if-no-files-found: ignore }

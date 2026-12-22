@@ -24,6 +24,19 @@ function Title([string]$text) { Say ''; Say "== $text" 'Cyan' }
 function Good([string]$text) { Say "ok    $text" 'Green' }
 function Bad([string]$text) { $script:bad++; Say "BAD   $text" 'Red' }
 
+# Where a program crashed, from Windows' event log: " in d3d11.dll+0x1234" (Windows writes it a moment later).
+function Where-Crashed([int]$id, [datetime]$since) {
+    for ($i = 0; $i -lt 10; $i++) {
+        $all = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; StartTime = $since } -ErrorAction SilentlyContinue)
+        foreach ($x in $all) {
+            $v = @($x.Properties | ForEach-Object { "$($_.Value)" })
+            if ($v.Count -gt 8 -and [Convert]::ToInt64(($v[8] -replace '^0x', ''), 16) -eq $id) { return " in $($v[3]) $($v[4])+0x$($v[7] -replace '^0+', '')" }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return ''
+}
+
 # A program's exit code and output; one that hangs is stopped (code 'timeout').
 function Run([string]$exe, [string[]]$arguments, [int]$seconds = 180) {
     $i = New-Object System.Diagnostics.ProcessStartInfo
@@ -40,6 +53,7 @@ function Run([string]$exe, [string[]]$arguments, [int]$seconds = 180) {
     $r.ms = $clock.ElapsedMilliseconds
     $r.out = ($o.Result + $e.Result).Trim()
     $r.code = if ($p.ExitCode -lt 0) { '0x{0:X8}' -f $p.ExitCode } else { "$($p.ExitCode)" }  # (a crash: an exception's code)
+    if ($p.ExitCode -lt 0) { $r.code += Where-Crashed $p.Id $p.StartTime }
     return $r
 }
 
@@ -156,6 +170,8 @@ foreach ($e in $entries) {
             continue
         }
         $info = $lines[-1] -split "`t"
+        # (asked for the GPU alone, Deneb's decoder said no; Windows' own, which knows some of the types too, opened it then)
+        if ($way -eq '--igpu' -and $info[6] -eq 'Windows Imaging Component') { Say "      $($e.file) $way`: not on this GPU"; continue }
         $theirs = Join-Path $kit "expected\$($e.file).gpu.raw"
         if (Test-Path $theirs) { $b = $theirs } else { $null = Run $cli @('dump', $f, $b, '--cpu', '--no-igpu') 600 }
         $most = Allowed $e.file $info[6]
