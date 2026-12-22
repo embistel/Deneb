@@ -588,7 +588,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
 
     // 3) Size the window to the first image (bounded wait), show it with the image already drawn (GDI).
     EntryPtr first = path.empty() ? nullptr : loader_.WaitFor(path, 1500, true);
-    const EntryState firstNow = loader_.State(first);
+    EntryState firstNow = loader_.State(first);
     const Image* firstImg = firstNow.image ? firstNow.image.get() : firstNow.preview.get();
     Log("first image ready at %.1f ms", MsSinceProcessStart());
     PlaceInitialWindow(firstImg);
@@ -601,6 +601,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // fitted, so it is fitted to the screen.
     if (settings_.openFullScreen && shot_.out.empty()) ToggleFullscreen();
     if (first) ShowEntry(first, !firstNow.done);
+    // Not held through the message loop below: the loader could drop the first image, and its memory would stay taken.
+    first.reset();
+    firstNow = {};
     UpdateTitle();
     Log("window placed at %.1f ms", MsSinceProcessStart());
     // No open animation: DWM would otherwise fade the window in over ~150 ms although the image is
@@ -1347,7 +1350,8 @@ void App::OnLoaded()
 
 bool App::ShownFailed(std::string& why) const
 {
-    if (!shown_ || !shown_->done || shown_->path != CurrentSource()) return false;
+    // (an image on screen that is no preview: nothing failed, and no frame waits for the loader's lock to know it)
+    if (!shown_ || (image_ && !shownIsPreview_) || !shown_->done || shown_->path != CurrentSource()) return false;
     EntryState now = loader_.State(shown_);
     if (!now.done || now.image) return false;
     why = std::move(now.error);

@@ -1,8 +1,9 @@
 ﻿Deneb on a Windows on ARM64 PC: the test
 
 1. Copy this whole folder to the PC (a USB stick will do). Windows 11 on ARM64; nothing else needs to be installed.
-2. Start run.cmd. It took 14 minutes on a 32-core x64 PC, and will take longer on a smaller one. It opens Deneb's window three times near the end. "run.cmd -Quick" leaves the
-   times and those windows out. Windows may warn about programs it does not know: they are not signed.
+2. Start run.cmd. It took 14 minutes on a 32-core x64 PC, and will take longer on a smaller one. Deneb's window opens three
+   times near the end; "run.cmd -Quick" leaves the times and those windows out. Windows may warn about programs it does
+   not know: they are not signed.
 3. Send back report.zip.
 
 report\report.txt says "ok" or "BAD" for each part:
