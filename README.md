@@ -22,6 +22,12 @@ A 1.3-gigapixel JPEG takes **1.0 s**, where the other viewers take 7.3 s or more
 
 <sub>Data citation: Comstock, C., Gatsonis, C., Newstead, G., Snyder, B., Gareen, I., Bergin, J., Rahbar, H., Sung, J., Jacobs, C., Harvey, J., Nicholson, M., Ward, R., Holt, J., Prather, A., Miller, K., Schnall, M., Kuhl, C. (2023). Abbreviated Breast MRI and Digital Tomosynthesis Mammography in Screening Women With Dense Breasts (EA1141) (Version 2) [dataset]. The Cancer Imaging Archive. https://doi.org/10.7937/2bas-hr33</sub>
 
+![Two whole-slide images of lymph node sections: the first opened from an empty window, zoomed smoothly from the whole slide to the red blood cells in a vessel at 100% and dragged, then the second one chosen in the list of thumbnails on the left and looked over the same way, the size and zoom in the status bar](docs/images/wsi.webp)
+
+*Two whole-slide images (WSI) of lymph node sections, 135168×75264 (10.2 gigapixels, a 1.8 GB TIFF) and 77824×53760 pixels, recorded in real time: only the tiles in view are read from the file, so each shows in about 0.2 s and takes about 1.1 GB of memory, where the first took 43 GB decoded whole (dual Xeon E5-2698 v3, RTX 3090, the files in the disk cache). Images: CAMELYON16, Computational Pathology Group, Radboud University Medical Center (CC0 1.0).*
+
+<sub>Data citation: Litjens, G., Bandi, P., Ehteshami Bejnordi, B., Geessink, O., Balkenhol, M., Bult, P., Halilovic, A., Hermsen, M., van de Loo, R., Vogels, R., Manson, Q. F., Stathonikos, N., Baidoshvili, A., van Diest, P., Wauters, C., van Dijk, M., van der Laak, J. (2018). 1399 H&E-stained sentinel lymph node sections of breast cancer patients: the CAMELYON dataset. GigaScience, 7(6), giy065. https://doi.org/10.1093/gigascience/giy065</sub>
+
 - Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
 - A processor with AVX2: Intel's 4th-generation Core (Haswell, 2013) and later, AMD's Excavator (2015) and Ryzen (some Pentium, Celeron and Atom processors lack it; Deneb and its installer say so and stop)
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
@@ -81,7 +87,7 @@ Every result, memory, the Xeon tables, DICOM series and how they were measured: 
 
 - **Instant first frame**: decoding starts with the process, and the first frame is drawn with GDI while Direct3D and CUDA start up in the background.
 - **Parallel JPEG decoding**: a large JPEG is decoded in strips on every core; the 1.3-gigapixel Carina Nebula mosaic in 1.2 s instead of 15 s. On an NVIDIA GPU, photos go through nvJPEG: 24 MP in 50 ms instead of 65, a progressive one in 113 ms instead of 273.
-- **Huge images in tiles**: only the tiles on screen go to the GPU; 83 MB of video memory for a 1.3-gigapixel image instead of 5 GB.
+- **Huge images in tiles**: only the tiles on screen go to the GPU; 83 MB of video memory for a 1.3-gigapixel image instead of 5 GB. Of a TIFF over 2 GB with overviews (whole-slide images, large GeoTIFF maps), only the tiles in view are read from the file, too.
 - **HTJ2K / JPEG 2000 on the GPU**: nvJPEG2000 (16384×4096 in about 40 ms), or tile-parallel OpenJPH on the CPU; both bit-exact.
 - **Pixel values**: zoom in and the pixel grid and each pixel's value (8 to 16 bits, R/G/B) are drawn by the shader; 12/16-bit samples are kept as they are.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL and PNG, and scRGB JPEG XR and JPEG XL (HDR game captures), tone-mapped on an SDR monitor, at full brightness with Windows HDR on.
@@ -153,4 +159,4 @@ Deneb's source code is under the [MIT License](LICENSE); the license covers Dene
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
 and LibRaw (LGPL-2.1/CDDL-1.0) ship as separate, replaceable DLLs, and the nvJPEG2000 and nvJPEG runtimes (`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`) are
-redistributed unmodified under NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide), NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`) and a breast tomosynthesis series of the NCI Imaging Data Commons (`dicom.webp`: collection ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`).
+redistributed unmodified under NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide), NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`) and a breast tomosynthesis series of the NCI Imaging Data Commons (`dicom.webp`: collection ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`). `wsi.webp` is a recording of Deneb's window with two slides of the CAMELYON16 data set (Computational Pathology Group, Radboud University Medical Center; CC0 1.0, [DOI 10.1093/gigascience/giy065](https://doi.org/10.1093/gigascience/giy065)).

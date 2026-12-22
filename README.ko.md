@@ -22,6 +22,12 @@
 
 <sub>데이터 인용: Comstock, C., Gatsonis, C., Newstead, G., Snyder, B., Gareen, I., Bergin, J., Rahbar, H., Sung, J., Jacobs, C., Harvey, J., Nicholson, M., Ward, R., Holt, J., Prather, A., Miller, K., Schnall, M., Kuhl, C. (2023). Abbreviated Breast MRI and Digital Tomosynthesis Mammography in Screening Women With Dense Breasts (EA1141) (Version 2) [dataset]. The Cancer Imaging Archive. https://doi.org/10.7937/2bas-hr33</sub>
 
+![림프절 절편의 전체 슬라이드 이미지 두 장: 빈 창에서 첫 장을 열어 슬라이드 전체에서 혈관 속 적혈구까지 100%로 부드럽게 확대하고 끌어 본 뒤, 왼쪽 썸네일 목록에서 둘째 장으로 넘어가 같은 방법으로 살펴봄. 상태 표시줄에 크기와 배율이 보임](docs/images/wsi.webp)
+
+*림프절 절편의 전체 슬라이드 이미지(WSI) 두 장(135168×75264, 102억 화소, 1.8 GB TIFF와 77824×53760)을 실시간으로 녹화했습니다. 화면에 보이는 타일만 파일에서 읽으므로 각각 약 0.2초에 나타나고 메모리는 약 1.1 GB를 씁니다. 첫 장을 통째로 디코딩했을 때는 43 GB였습니다(Xeon E5-2698 v3 2개, RTX 3090, 파일은 디스크 캐시에 있음). 이미지: CAMELYON16, Radboud University Medical Center의 Computational Pathology Group (CC0 1.0).*
+
+<sub>데이터 인용: Litjens, G., Bandi, P., Ehteshami Bejnordi, B., Geessink, O., Balkenhol, M., Bult, P., Halilovic, A., Hermsen, M., van de Loo, R., Vogels, R., Manson, Q. F., Stathonikos, N., Baidoshvili, A., van Diest, P., Wauters, C., van Dijk, M., van der Laak, J. (2018). 1399 H&E-stained sentinel lymph node sections of breast cancer patients: the CAMELYON dataset. GigaScience, 7(6), giy065. https://doi.org/10.1093/gigascience/giy065</sub>
+
 - Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
 - AVX2 지원 프로세서: 인텔 4세대 Core(Haswell, 2013) 이후, AMD Excavator(2015)·Ryzen(일부 펜티엄·셀러론·아톰에는 없음. 이 경우 Deneb와 설치 프로그램이 안내 후 중단)
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
@@ -81,7 +87,7 @@
 
 - **즉시 뜨는 첫 화면**: 프로세스가 시작되자마자 디코딩하고, Direct3D와 CUDA가 뒤에서 준비되는 동안 첫 프레임을 GDI로 그립니다.
 - **병렬 JPEG 디코딩**: 큰 JPEG을 모든 코어에서 띠 단위로 나눠 디코딩합니다. 13억 화소 카리나 성운 모자이크가 15초 → 1.2초. NVIDIA GPU에서는 사진을 nvJPEG로 디코딩합니다: 24 MP 65 → 50 ms, 프로그레시브 273 → 113 ms.
-- **초대형 이미지 타일 스트리밍**: 화면에 보이는 타일만 GPU에 올립니다. 13억 화소 이미지에 VRAM 5 GB 대신 83 MB.
+- **초대형 이미지 타일 스트리밍**: 화면에 보이는 타일만 GPU에 올립니다. 13억 화소 이미지에 VRAM 5 GB 대신 83 MB. 오버뷰가 있고 2 GB를 넘는 TIFF(병리 전체 슬라이드, 대형 GeoTIFF 지도)는 파일에서도 보이는 타일만 읽습니다.
 - **GPU HTJ2K / JPEG 2000**: nvJPEG2000(16384×4096을 약 40 ms), GPU가 없으면 타일 병렬 OpenJPH. 둘 다 비트 단위로 같은 결과.
 - **픽셀 값**: 확대하면 픽셀 격자와 픽셀마다의 값(8–16-bit, R/G/B)을 셰이더가 그립니다. 12/16-bit 값은 그대로 유지합니다.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL, PNG와 scRGB JPEG XR·JPEG XL(HDR 게임 캡처)을 SDR 모니터에서는 톤 매핑하고, Windows HDR을 켜면 모니터 최대 밝기로 보여 줍니다.
@@ -153,4 +159,4 @@ Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)와
 LibRaw(LGPL-2.1/CDDL-1.0)는 교체 가능한 별도 DLL로 배포되고, nvJPEG2000·nvJPEG 런타임(`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
-`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기), NASA 로만 우주망원경의 카리나 성운 모자이크(`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`), NCI Imaging Data Commons의 유방 단층 합성 시리즈(`dicom.webp`: 컬렉션 ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`)로 렌더링했습니다.
+`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기), NASA 로만 우주망원경의 카리나 성운 모자이크(`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`), NCI Imaging Data Commons의 유방 단층 합성 시리즈(`dicom.webp`: 컬렉션 ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`)로 렌더링했습니다. `wsi.webp`는 CAMELYON16 데이터셋(Radboud University Medical Center의 Computational Pathology Group, CC0 1.0, [DOI 10.1093/gigascience/giy065](https://doi.org/10.1093/gigascience/giy065))의 슬라이드 두 장을 연 Deneb 창을 녹화한 것입니다.
