@@ -396,6 +396,27 @@ void Loader::DevelopRaw(const std::wstring& path)
     cv_.notify_all();
 }
 
+bool Loader::WantsWholeLocked(const CacheEntry& e) const
+{
+    return std::find(wholeKeys_.begin(), wholeKeys_.end(), Key(e.path)) != wholeKeys_.end();
+}
+
+void Loader::DecodeWhole(const std::wstring& path)
+{
+    {
+        std::lock_guard lk(m_);
+        const std::wstring k = Key(path);
+        if (std::find(wholeKeys_.begin(), wholeKeys_.end(), k) != wholeKeys_.end()) return;  // under way
+        wholeKeys_.push_back(k);
+        auto it = entries_.find(k);
+        if (it != entries_.end()) {
+            if (!it->second->inFlight) entries_.erase(it);
+            else it->second->done = false;  // still going onto the GPU: decoded again when that ends (Worker)
+        }
+    }
+    cv_.notify_all();
+}
+
 void Loader::SetBayer(int bayer)
 {
     {
@@ -651,6 +672,7 @@ void Loader::Worker()
         uint64_t budget = 0;
         int bayer = 0;
         uint32_t bands = 0;
+        bool whole = false;
         {
             std::unique_lock lk(m_);
             // The first wanted entry not yet decoded; a deferred one only when it is the image on screen, a JPEG or
@@ -743,6 +765,7 @@ void Loader::Worker()
             job->hdrHeadroom = hdrHeadroom_;
             job->hdrWhite = hdrWhite_;
             job->rawDevelop = WantsDevelopLocked(*job);
+            whole = WantsWholeLocked(*job);
             job->progress.Stage(L"Reading", 0, 0.15);
             budget = budget_;
         }
@@ -797,6 +820,7 @@ void Loader::Worker()
         opt.lensCorrection = job->lens;
         opt.cameraColor = job->cameraColor;
         opt.sourcePath = file;  // (a map's sidecars)
+        opt.tilesWhenLarge = !whole;
         opt.hdrHeadroom = job->hdrHeadroom;
         opt.hdrWhiteNits = job->hdrWhite;
         opt.progress = &job->progress;
@@ -841,7 +865,7 @@ void Loader::Worker()
             if (!map.data) err = "cannot open the file";
             else {
                 const double readMs = NowMs() - t0;
-                if (!dicom && isCurrent && !job->preview && WantsTiffPreview(map.data, map.size, page, 2048)) {
+                if (!dicom && isCurrent && !whole && !job->preview && WantsTiffPreview(map.data, map.size, page, 2048)) {
                     std::string perr;
                     if (ImagePtr pv = DecodePreview(map.data, map.size, name, 2048, perr, opt)) {
                         TakeXmp(*pv, map.data, map.size, file, name);
@@ -902,7 +926,7 @@ void Loader::Worker()
             // A RAW being developed has its embedded picture first wherever it is in the list: moved to while it
             // develops, it shows that picture until the develop is ready.
             if (!img && (isCurrent || (rawPreview && job->rawDevelop)) && !job->preview &&
-                (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()) || (isTiff && WantsTiffPreview(data.data(), data.size(), 0, 2048)))) {
+                (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()) || (isTiff && !whole && WantsTiffPreview(data.data(), data.size(), 0, 2048)))) {
                 std::string perr;
                 ImagePtr pv = DecodePreview(data.data(), data.size(), name, 2048, perr, opt);
                 if (pv) {
@@ -941,7 +965,9 @@ void Loader::Worker()
             // now to be developed (or Redevelop RAW given while it decoded)
             stale = (job->gen != gen_ && (BayerMatters(img) || BandsMatter(img))) || (job->lens != lens_ && LensMatters(img)) ||
                     (job->cameraColor != cameraColor_ && ColorMatters(img)) || (EmbeddedRaw(img) && WantsDevelopLocked(*job)) ||
-                    ((job->hdrHeadroom != hdrHeadroom_ || job->hdrWhite != hdrWhite_) && GainMapMatters(img));
+                    ((job->hdrHeadroom != hdrHeadroom_ || job->hdrWhite != hdrWhite_) && GainMapMatters(img)) ||
+                    (img && img->tiles && !whole && WantsWholeLocked(*job));
+            if (whole && !stale) std::erase(wholeKeys_, Key(job->path));  // (once: shown again later, it opens in tiles)
             if (stale) {
                 job->done = false;  // to be decoded again
                 job->inFlight = false;
@@ -997,7 +1023,8 @@ void Loader::Worker()
                     (job->lens != lens_ && LensMatters(job->image)) ||
                     (job->cameraColor != cameraColor_ && ColorMatters(job->image)) ||
                     ((job->hdrHeadroom != hdrHeadroom_ || job->hdrWhite != hdrWhite_) && GainMapMatters(job->image)) ||
-                    (EmbeddedRaw(job->image) && WantsDevelopLocked(*job))) {  // an option changed while it uploaded
+                    (EmbeddedRaw(job->image) && WantsDevelopLocked(*job)) ||
+                    (job->image && job->image->tiles && WantsWholeLocked(*job))) {  // an option changed while it uploaded
                     job->done = false;
                     job->image.reset();
                     job->gpu.reset();

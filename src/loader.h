@@ -105,6 +105,9 @@ public:
     // View > Redevelop RAW: the camera RAW at path developed from the sensor's values (until the program ends), whatever
     // Config > Develop RAW says; what is cached of it is dropped, to be decoded again when it is wanted.
     void DevelopRaw(const std::wstring& path);
+    // An image read in tiles though it fits in the memory (DecodeOptions::tilesWhenLarge) decoded whole, once, for what works
+    // on all its pixels: as DevelopRaw.
+    void DecodeWhole(const std::wstring& path);
 
     // Replaces the wanted set (priority order). Entries outside it may be evicted when over budget. The first `nearEnd`
     // are read as they always are (decoded, put on the GPU); the rest is the background (a multi-page file's other
@@ -184,6 +187,8 @@ private:
     bool rawDevelop_ = false;  // under m_
     std::vector<std::wstring> developKeys_;  // under m_: the RAWs Redevelop RAW was given (keys)
     bool WantsDevelopLocked(const CacheEntry& e) const;  // Develop RAW on, or Redevelop RAW given for it
+    std::vector<std::wstring> wholeKeys_;    // under m_: the images DecodeWhole was given, until they are decoded (keys)
+    bool WantsWholeLocked(const CacheEntry& e) const;
     uint32_t gen_ = 0;  // under m_: one more each time the Bayer option changes
     std::mutex deviceMutex_;
     std::condition_variable deviceCv_;

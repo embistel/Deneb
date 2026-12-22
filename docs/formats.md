@@ -324,16 +324,22 @@ CRS, gnomonic and Laborde projections on the ellipsoid, Krovak, the New Zealand 
 ### Very large TIFF
 
 A TIFF is read through a file mapping (on a fixed drive), not copied into memory first. A page of 64 MP or more with
-overviews shows the one that fits the screen at once, then the page itself. A page whose pixels would take more than a
-quarter of the computer's memory (at least 2 GB) is read in tiles: one of its overviews (up to 512 MB) stays in memory,
-and the strips or tiles under the window are read from the file as you zoom and pan, the overview shown until they are
-there. The status bar says `(read in tiles)`. A 100000 × 100000 GeoTIFF opens in about 40 ms. Without overviews a smaller
-picture is made of all the pixels as the file opens, with a progress bar. On such a picture the view, the pointer's value
-and coordinates, point tags, brightness, colour, levels and curves work as on any other; Save as, Copy and Crop take a
-selection, read from the file at full resolution (the whole would not fit). What is measured from every pixel (profiles,
-region statistics) is for a cropped part. Automatic windows, levels and histograms are of the picture in memory. Batch
-leaves such a file out and says so. Read as an overview only, as before: old-style JPEG, and compressed strips or tiles of
-more than 64 MP each.
+overviews shows the one that fits the screen at once, then the page itself. A page with overviews whose pixels would take
+more than 2 GB, and any page whose pixels would take more than a quarter of the computer's memory (at least 2 GB), is read
+in tiles: one of its overviews (up to 512 MB) stays in memory, and the strips or tiles under the window are read from the
+file as you zoom and pan, the overview shown until they are there. The status bar says `(read in tiles)`. A 100000 × 100000
+GeoTIFF opens in about 40 ms; a whole-slide image of 135168 × 75264 shows its first picture in about 0.2 s and takes
+1.1 GB of memory, where decoded whole it took 15 s and 43 GB. Without overviews a smaller picture is made of all the
+pixels as the file opens, with a progress bar. On such a picture the view, the pointer's value and coordinates, point tags,
+brightness, colour, levels and curves work as on any other; Save as, Copy and Crop take a selection, read from the file at
+full resolution. What needs every pixel (profiles, region statistics, saving or copying the whole) has the picture decoded
+whole first, once, when it does fit in the memory, and is for a cropped part when it does not. Automatic windows, levels
+and histograms are of the picture in memory. Batch leaves out a file too large for the memory and says so. Read as an
+overview only, as before: old-style JPEG, and compressed strips or tiles of more than 64 MP each.
+
+Overviews are found in three forms: the reduced images GDAL and others write, those a slide scanner pads up to whole tiles
+(the padding is not shown), and pages that are the first one halved again and again without a tag saying so (they stay
+pages too).
 
 Thumbnails (Explorer's, the browse list's, the page row's) are made of the smallest overview that will do, so that of a
 36000 × 36000 map takes 4 ms.

@@ -91,6 +91,8 @@ std::vector<TiffIfd> ScanTiffIfds(const TiffReadAt& read, uint64_t size)
             else if (tag == 255) f.oldType = uint32_t(scalar);
             else if (tag == 256) f.w = uint32_t(scalar);
             else if (tag == 257) f.h = uint32_t(scalar);
+            else if (tag == 322) f.tw = uint32_t(scalar);
+            else if (tag == 323) f.th = uint32_t(scalar);
             else if (tag == 42113 && type == 2 && cnt > 0 && cnt < 256) {
                 char text[256] = {};
                 bool ok = true;
@@ -107,6 +109,53 @@ std::vector<TiffIfd> ScanTiffIfds(const TiffReadAt& read, uint64_t size)
     }
     return out;
 }
+
+namespace {
+// An overview that is not of its page's shape, but is once what fills its last tiles is left out: the page halved a number
+// of times (one more than the overview before it, at least), rounded up to whole tiles. Of large pages in tiles of the same
+// size alone: a small file's reduced picture of one tile could be anything.
+void FindPadding(TiffPage& p, const std::vector<TiffIfd>& ifds)
+{
+    if (uint64_t(p.full.w) * p.full.h < (uint64_t(64) << 20)) return;
+    uint32_t above = 0;
+    for (TiffLevel& l : p.overviews) {
+        if (TiffLevelFits(p, l)) {
+            above = uint32_t(std::max(0l, std::lround(std::log2(double(p.full.w) / l.w))));
+            continue;
+        }
+        const uint32_t tw = ifds[l.dir].tw, th = ifds[l.dir].th;
+        if (!tw || !th || tw != ifds[p.full.dir].tw || th != ifds[p.full.dir].th || l.mask >= 0 || l.w % tw || l.h % th) continue;
+        for (uint32_t k = above + 1; k < 24; ++k) {
+            const uint32_t w = ((p.full.w - 1) >> k) + 1, h = ((p.full.h - 1) >> k) + 1;
+            if (l.w < w || l.w - w >= tw || l.h < h || l.h - h >= th) continue;
+            l.padW = l.w;
+            l.padH = l.h;
+            l.w = w;
+            l.h = h;
+            above = k;
+            break;
+        }
+    }
+}
+// Pages after a large one that are it halved, and halved again (three times or more, in tiles of the same size), though no tag
+// says so: its overviews too. They stay pages: the file has them as such.
+void FindUntoldOverviews(std::vector<TiffPage>& pages, const std::vector<TiffIfd>& ifds)
+{
+    for (size_t i = 0; i < pages.size(); ++i) {
+        TiffPage& p = pages[i];
+        if (!p.overviews.empty() || uint64_t(p.full.w) * p.full.h < (uint64_t(64) << 20) || !ifds[p.full.dir].tw) continue;
+        size_t n = 0;
+        for (; i + n + 1 < pages.size() && n < 23; ++n) {
+            const TiffLevel& l = pages[i + n + 1].full;
+            const uint32_t w = ((p.full.w - 1) >> (n + 1)) + 1, h = ((p.full.h - 1) >> (n + 1)) + 1;
+            if (l.w > w || l.w + 1 < w || l.h > h || l.h + 1 < h || ifds[l.dir].tw != ifds[p.full.dir].tw || ifds[l.dir].th != ifds[p.full.dir].th) break;
+        }
+        if (n < 3) continue;
+        for (size_t k = 1; k <= n; ++k) p.overviews.push_back(pages[i + k].full);
+        i += n;
+    }
+}
+}  // namespace
 
 std::vector<TiffPage> TiffPagesOf(const std::vector<TiffIfd>& ifds)
 {
@@ -131,6 +180,8 @@ std::vector<TiffPage> TiffPagesOf(const std::vector<TiffIfd>& ifds)
                 if (l.w == f.w && l.h == f.h && l.mask < 0) { l.mask = int32_t(f.dir); break; }
         }
     }
+    for (TiffPage& p : pages) FindPadding(p, ifds);
+    FindUntoldOverviews(pages, ifds);
     return pages;
 }
 
@@ -299,7 +350,7 @@ bool TiffParts::CanCut(const TiffLevel& l, std::string& why)
         const Dir* d = Load(uint32_t(dir), why);
         if (!d) return false;
         if (!d->w || !d->h || !d->tw || !d->th || !d->offsets || !d->spp || !d->bps) { why = "a directory without its sizes or offsets"; return false; }
-        if (d->w != l.w || d->h != l.h) { why = "a mask of another size"; return false; }
+        if (d->w != l.DirW() || d->h != l.DirH()) { why = "a mask of another size"; return false; }
         if (d->comp == 6) { why = "old-style JPEG"; return false; }
         if (!d->counts && !d->Window()) { why = "no byte counts"; return false; }
         if (!d->Window() && uint64_t(d->tw) * d->th > kMostChunk) { why = "strips or tiles too large to decode for each part"; return false; }

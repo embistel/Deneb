@@ -211,6 +211,9 @@ uint64_t MemoryBudget()
 }
 
 constexpr uint64_t kMostBase = uint64_t(512) << 20;  // most bytes of the picture kept in memory of a page read in tiles
+// Most bytes of a page with overviews decoded whole just to be looked at (DecodeOptions::tilesWhenLarge), however much memory
+// there is: some half a second's work.
+uint64_t MostWhole() { return std::min(MemoryBudget(), uint64_t(2) << 30); }
 
 // GDAL_NODATA's text as a number ("nan", "-inf", "-3.4028234663852886e+38", MSVC's "-1.#INF" ...).
 bool ParseNodata(const std::string& s, double& v)
@@ -879,6 +882,8 @@ bool TiffThumbIsCheap(const uint8_t* data, size_t size, uint32_t page, uint32_t 
     return uint64_t(l->w) * l->h <= 100'000'000;
 }
 
+uint64_t TiffMemoryBudget() { return MemoryBudget(); }
+
 uint64_t TiffDecodedBytes(const std::function<bool(uint64_t at, void* dst, size_t n)>& read, uint64_t size)
 {
     std::string err;
@@ -896,10 +901,10 @@ uint64_t TiffDecodedBytes(const std::function<bool(uint64_t at, void* dst, size_
     const TiffPage& p = whole.Pages()[0];
     if (!p.nodata.empty() && !rgb && s.photo != 3) sample = 4;  // (floats, where the samples without data are NaN)
     const uint64_t bytes = px * (rgb ? 4 : 1) * sample;
-    if (bytes <= MemoryBudget() || !whole.CanCut(p.full, why)) return bytes;
+    if (bytes <= MostWhole() || !whole.CanCut(p.full, why)) return bytes;
     uint64_t base = 0;
     for (const TiffLevel& l : p.overviews)
-        if (const uint64_t b = uint64_t(l.w) * l.h * (rgb ? 4 : 1) * sample; b <= kMostBase) base = std::max(base, b);
+        if (const uint64_t b = uint64_t(l.w) * l.h * (rgb ? 4 : 1) * sample; b <= kMostBase && TiffLevelFits(p, l)) base = std::max(base, b);
     return base ? base : bytes;  // (without one it is made of all the pixels: as much work as decoding them)
 }
 
@@ -1045,13 +1050,16 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             if (take && !fits(uint64_t(take->w) * take->h, uint64_t(take->w) * take->h * perPixel)) take = nullptr;
         }
         const bool reduced = take != nullptr;
-        if (!take && !fits(fullPx, bytesOf(p)) && !pages.empty()) {
+        const bool tooLarge = !fits(fullPx, bytesOf(p));
+        const bool byChoice = !tooLarge && opt && opt->tilesWhenLarge && !maxPixels && bytesOf(p) > MostWhole() && !pages.empty() &&
+                              !pages[page].overviews.empty();
+        if (!take && (tooLarge || byChoice) && !pages.empty()) {
             if (!maxPixels && opt && !part && !opt->sourcePath.empty()) {
                 std::string why;
                 if (std::shared_ptr<TileReader> tiles = OpenTiffTiles(opt->sourcePath, data, size, page, bands, why)) {
                     // (its overview: up to 512 MB, or as much as the page may take)
                     uint32_t shift = 0;
-                    if (ImagePtr base = tiles->Base(std::min<uint64_t>(budget, kMostBase), shift, err, cancel, opt->progress)) {
+                    if (ImagePtr base = tiles->Base(std::min<uint64_t>(budget, kMostBase), byChoice, shift, err, cancel, opt->progress)) {
                         out = std::move(*base);
                         out.fullWidth = tiles->Width();
                         out.fullHeight = tiles->Height();
@@ -1072,6 +1080,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
                 Log("TIFF: %ux%u not in tiles: %s", p.w, p.h, why.c_str());
             }
             for (const Level& l : pages[page].overviews) {
+                if (!tooLarge) break;
                 const uint64_t px = uint64_t(l.w) * l.h;
                 if (fits(px, px * perPixel)) { take = &l; break; }
             }
@@ -1079,10 +1088,15 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         if (take && TIFFSetDirectory(tif, tdir_t(take->dir))) {
             Plan q;
             if (!MakePlan(tif, ndGiven, nd, q, err, bands)) return false;
-            levelNote = Format("overview %ux%u of %ux%u", q.w, q.h, p.w, p.h);
-            if (reduced) fullW = p.w, fullH = p.h;
-            p = q;
-            level = *take;
+            if (reduced && take->padW && !q.direct) {  // (what pads it can be left out only there: the page itself then)
+                if (!TIFFSetDirectory(tif, tdir_t(level.dir))) { err = t_tiffError; return false; }
+            } else {
+                if (take->padW && q.direct) q.w = take->w, q.h = take->h;  // (its last tiles read as any cut by the edge are)
+                levelNote = Format("overview %ux%u of %ux%u", q.w, q.h, p.w, p.h);
+                if (reduced) fullW = p.w, fullH = p.h;
+                p = q;
+                level = *take;
+            }
         }
         if (levelNote.empty() && maxPixels && fullPx > maxPixels) {
             err = Format("TIFF: page %u is %ux%u, too large here", page + 1, p.w, p.h);

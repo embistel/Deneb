@@ -93,8 +93,9 @@ public:
     // Whether a part of it costs as much as its rows whole (compressed strips): parts side by side are best read as one.
     virtual bool RowsWhole(uint32_t shift) const = 0;
     // The whole picture, reduced as little as mostBytes of memory allows (2^shift times): from one of the file's own reduced
-    // copies, or made from all of its pixels where it has none that will do.
-    virtual std::shared_ptr<Image> Base(uint64_t mostBytes, uint32_t& shift, std::string& err, const std::atomic<bool>* cancel, Progress* progress) = 0;
+    // copies, or made from all of its pixels where it has none that will do (fromCopy: null then).
+    virtual std::shared_ptr<Image> Base(uint64_t mostBytes, bool fromCopy, uint32_t& shift, std::string& err, const std::atomic<bool>* cancel,
+                                        Progress* progress) = 0;
     // The Image's own pixels turned (EXIF-style 1..8) after they were read, and what its samples are in the end (its
     // channels, its type). Before other threads have it.
     virtual void Turn(int orientation) = 0;

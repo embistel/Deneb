@@ -1468,6 +1468,12 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     }
 
     if (gpu.fetch) gpu.fetch->Want(asked);
+    if (!fromFile || missing.empty()) {
+        if (awaitedSince_ && fromFile) Log("tiles from the file: all on screen after %.0f ms (level %d)", NowMs() - awaitedSince_, want);
+        awaitedSince_ = 0;
+    } else if (!awaitedSince_) {
+        awaitedSince_ = NowMs();
+    }
     // While the file is read: the level in memory under the window, where nothing finer is drawn yet (a tile or a few).
     if (fromFile && !missing.empty() && haveSource) {
         StreamLevel& bl = gpu.levels[gpu.baseShift];

@@ -381,6 +381,7 @@ private:
     std::atomic<uint64_t> streamBudget_{uint64_t(128) << 20};
     uint64_t frame_ = 0;
     bool streamPending_ = false, streamAwaited_ = false;
+    double awaitedSince_ = 0;  // when a frame first lacked tiles still in the image's file (0: none lacks any); for the log
     std::function<void()> tilesRead_;
     std::weak_ptr<GpuImage> lastStreamed_;  // the streamed image last drawn: the only one that keeps on-demand tiles
     Buffer streamScratch_;                  // a level-1 tile, reduced from the image on the CPU

@@ -1393,7 +1393,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     animIndex_ = 0;
     animPaused_ = false;
     if (!preview && img && img->animated && displayReady_) StartAnimation();
-    if (swapReady_ && !preview && img && img->format == "TIFF" && img->details.rfind("JPEG", 0) == 0) WarmUpGpuDecode();
+    if (swapReady_ && !preview && img && !img->tiles && img->format == "TIFF" && img->details.rfind("JPEG", 0) == 0) WarmUpGpuDecode();
     if (!preview && img) pageCount_ = img->pageCount;  // a page that cannot be read keeps the count (the others can)
     if (pagePlaying_) SetTimer(hwnd_, TIMER_PAGE, kPageMs, nullptr);  // the next page once this one has been up a while
     UpdateTitle();
@@ -2775,12 +2775,32 @@ void App::RectInMemory(const int full[4], int out[4]) const
     out[3] = std::min(int(std::ceil(full[3] / s)), int(image_->height));
 }
 
+bool App::WholeFits() const
+{
+    return image_ && uint64_t(image_->FullWidth()) * image_->FullHeight() * image_->PixelBytes() <= TiffMemoryBudget();
+}
+
+bool App::NeedWhole()
+{
+    if (!image_ || !image_->tiles || !WholeFits()) return false;
+    if (shown_) {  // (else asked for already)
+        loader_.DecodeWhole(CurrentSource());
+        shown_.reset();
+        loader_.Request({CurrentSource()});
+    }
+    wchar_t text[128];
+    swprintf(text, std::size(text), L"This needs every pixel: decoding the whole image (%.1f GB)",
+             double(image_->FullWidth()) * image_->FullHeight() * image_->PixelBytes() / (1 << 30));
+    Toast(text, 2500);
+    return true;
+}
+
 ImagePtr App::SelectionImage()
 {
     if (!image_ || Decoding()) return nullptr;
     if (image_->tiles) {
         if (!hasRoi_) {
-            Toast(L"Too large for the memory to take whole: select a part first (right-drag)", 3000);
+            if (!NeedWhole()) Toast(L"Too large for the memory to take whole: select a part first (right-drag)", 3000);
             return nullptr;
         }
         const int rect[4] = {std::max(roiX0_, 0), std::max(roiY0_, 0), std::min(roiX1_, int(image_->FullWidth())), std::min(roiY1_, int(image_->FullHeight()))};
@@ -6272,7 +6292,10 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 void App::Save()
 {
     if (save_ || !image_ || Decoding()) return;
-    if (image_->tiles) { SaveAs(); return; }  // (never whole: a part of it, under another name)
+    if (image_->tiles) {  // (one that does not fit in the memory is never whole: a part of it, under another name)
+        if (!NeedWhole()) SaveAs();
+        return;
+    }
     const bool adjusted = HasAdjustment(), turned = view_.orientation != 1;
     const bool keepable = XmpKeepable();
     const Image& src = original_ ? *original_ : *image_;
@@ -6674,10 +6697,11 @@ bool App::InToolPanel(int x, int y) const
 
 bool App::ToolUsable(Tool t, bool toast)
 {
-    if (image_ && image_->tiles && IsMeasure(t) && t != Tool::Tag) {
+    if (image_ && image_->tiles && IsMeasure(t) && t != Tool::Tag && !WholeFits()) {
         if (toast) Toast(L"Measured from every pixel, and this image is too large for the memory: crop a part of it first (right-drag, Crop)", 3500);
         return false;
     }
+    if (toast && IsMeasure(t) && t != Tool::Tag) NeedWhole();  // (the tool is there meanwhile, and measures once it is)
     if (!image_ || IsMeasure(t)) return true;
     if (t == Tool::Color && image_->srcChannels < 3) {
         if (toast) Toast(L"R G B, hue and saturation: of RGB images only", 1500);
@@ -9589,6 +9613,9 @@ bool App::TakeShot()
         shot_.page = 0;
     }
     static bool applied = false;
+    // (what reads every pixel: once they are there)
+    if (!applied && image_->tiles && (shot_.profile[0] >= 0 || (!shot_.saveAs.empty() && shot_.roi[0] < 0 && shot_.crop[2] <= 0)) && NeedWhole())
+        return false;
     if (!applied) {
         if ((!shot_.saveAs.empty() || shot_.tool == L"c") && !gpu_) return false;  // baked / histogram on the GPU: wait for its copy
         applied = true;

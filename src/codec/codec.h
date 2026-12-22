@@ -67,6 +67,9 @@ struct DecodeOptions {
     // Most bytes a TIFF page's pixels may take in memory (0: a quarter of the computer's). A larger one is read in tiles as
     // they are shown (Image::tiles: sourcePath must be its file), else from an overview.
     uint64_t memoryBudget = 0;
+    // A TIFF page of more than 2 GB with an overview read in tiles even where it would fit in the memory (the viewer: what
+    // is looked at of so large a picture is a small part of it; sourcePath as above).
+    bool tilesWhenLarge = false;
     Progress* progress = nullptr;  // a TIFF's strips / tiles counted in it, as done of the stage the caller started
     // A TIFF that is a part of a larger one (codec/tifftiles.cpp): decoded to the channels its tags call for whatever its
     // pixels are (a mask with nothing hidden still an alpha, a picture without colours still RGB), the same for every part.
@@ -202,7 +205,9 @@ bool WantsTiffPreview(const uint8_t* data, size_t size, uint32_t page, uint32_t 
 // Whether a thumbnail of side pixels needs only a small part of the file: an overview of the page that large, or a page of
 // few pixels itself.
 bool TiffThumbIsCheap(const uint8_t* data, size_t size, uint32_t page, uint32_t side);
-// The bytes the first page's pixels take decoded, from its directory (read through read, a file of size bytes); 0: not a TIFF.
+// The most memory a page's pixels are decoded into (a quarter of the computer's, at least 2 GB).
+uint64_t TiffMemoryBudget();
+// The bytes the first page's pixels take in the viewer, from its directory (read through read, a file of size bytes); 0: not a TIFF.
 uint64_t TiffDecodedBytes(const std::function<bool(uint64_t at, void* dst, size_t n)>& read, uint64_t size);
 // Whether a file is one DecodeFile and the viewer map rather than read: a TIFF, of which an overview or a page is often all
 // that is wanted, on a drive of this computer (a page that cannot be read from a network's or a stick is a fault, not an error).

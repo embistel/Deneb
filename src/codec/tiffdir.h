@@ -24,6 +24,7 @@ struct TiffIfd {
     uint32_t nst = 0;      // NewSubfileType
     uint32_t oldType = 0;  // SubfileType (the old tag): 2 = reduced resolution
     uint32_t w = 0, h = 0;
+    uint32_t tw = 0, th = 0;  // its tiles' size (0: strips)
     std::string nodata;    // GDAL_NODATA (tag 42113), as written
     bool Reduced() const { return (nst & 1u) || oldType == 2; }
     bool Mask() const { return (nst & 4u) != 0; }
@@ -33,6 +34,11 @@ struct TiffIfd {
 struct TiffLevel {
     uint32_t dir = 0, w = 0, h = 0;
     int32_t mask = -1;  // the IFD of its transparency mask
+    // An overview made larger with nothing in it, up to whole tiles (slide scanners write them so): its directory's size,
+    // of which w x h is the page's picture. 0: as large as that.
+    uint32_t padW = 0, padH = 0;
+    uint32_t DirW() const { return padW ? padW : w; }
+    uint32_t DirH() const { return padH ? padH : h; }
 };
 struct TiffPage {
     TiffLevel full;

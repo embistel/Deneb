@@ -242,6 +242,10 @@ private:
     // (Of a picture too large for the memory the selection is read from the file; the whole of it, or a selection too large
     // too, is null, and a toast says so.)
     ImagePtr SelectionImage();
+    // For what works on every pixel: of a picture read in tiles that does fit in the memory, starts decoding it whole (a toast
+    // says so) and is true; it takes this one's place, the view kept. False for any other.
+    bool NeedWhole();
+    bool WholeFits() const;
     // Pixels of image_ (of the picture in memory, Image::tiles) under a rectangle of the full image's.
     void RectInMemory(const int full[4], int out[4]) const;
     // Save / Copy output with brightness / contrast baked in (the selection or the image), on the GPU.

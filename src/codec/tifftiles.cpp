@@ -64,7 +64,8 @@ public:
     std::shared_ptr<Image> Read(uint32_t shift, uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::string& err, const std::atomic<bool>* cancel,
                                 Progress* progress) override;
     bool RowsWhole(uint32_t shift) const override { return NativeFor(shift).grid.rowsWhole; }
-    std::shared_ptr<Image> Base(uint64_t mostBytes, uint32_t& shift, std::string& err, const std::atomic<bool>* cancel, Progress* progress) override;
+    std::shared_ptr<Image> Base(uint64_t mostBytes, bool fromCopy, uint32_t& shift, std::string& err, const std::atomic<bool>* cancel,
+                                Progress* progress) override;
     void Turn(int orientation) override { orient_ = ComposeOrientation(orient_, orientation); }
     void SetFormat(const Image& of) override
     {
@@ -330,7 +331,8 @@ std::shared_ptr<Image> TiffTiles::Read(uint32_t shift, uint32_t x, uint32_t y, u
     return nullptr;
 }
 
-std::shared_ptr<Image> TiffTiles::Base(uint64_t mostBytes, uint32_t& shift, std::string& err, const std::atomic<bool>* cancel, Progress* progress)
+std::shared_ptr<Image> TiffTiles::Base(uint64_t mostBytes, bool fromCopy, uint32_t& shift, std::string& err, const std::atomic<bool>* cancel,
+                                       Progress* progress)
 {
     // The bytes of a pixel: a small part's (its corner's strip or tile).
     uint64_t perPixel = 0;
@@ -350,6 +352,7 @@ std::shared_ptr<Image> TiffTiles::Base(uint64_t mostBytes, uint32_t& shift, std:
             if (n.shift <= finer + 5) s = n.shift;
             break;
         }
+    if (fromCopy && (!s || NativeFor(s).shift != s)) { err = "no overview that will do"; return nullptr; }
     shift = s;
     const uint32_t bw = Halved(w_, s), bh = Halved(h_, s);
     if (progress) progress->SetTotal(uint64_t(bw) * bh);
