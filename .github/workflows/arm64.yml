@@ -1,0 +1,93 @@
+# Deneb for Windows on ARM64: both builds on an x64 runner (as build.cmd does on a developer's PC), then
+# tools/armtest's test on a real ARM64 one. The runner has no GPU: the Direct3D paths run on Windows' own renderer or
+# stay off, and the times say little. The programs and the report are the run's artifacts.
+name: ARM64
+
+on:
+  push:
+    branches: [arm64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, args: "", out: release, vars: vcvars64.bat }
+          - { arch: arm64, args: arm64, out: release-arm64, vars: vcvarsamd64_arm64.bat }
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: vcpkg at the manifest's baseline
+        shell: pwsh
+        run: |
+          git clone --quiet https://github.com/microsoft/vcpkg C:\v
+          git -C C:\v checkout --quiet (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
+          C:\v\bootstrap-vcpkg.bat -disableMetrics
+          New-Item -ItemType Directory -Force C:\vcache | Out-Null
+          "VCPKG_ROOT=C:\v" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_BINARY_CACHE=C:\vcache" >> $env:GITHUB_ENV
+      - uses: actions/cache@v4
+        with:
+          path: C:\vcache
+          key: vcpkg-${{ matrix.arch }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'ports/**', 'triplets/**') }}
+          restore-keys: vcpkg-${{ matrix.arch }}-
+      - name: Build
+        shell: cmd
+        run: call build.cmd ${{ matrix.args }}
+      - name: Build the SIMD tests
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\${{ matrix.vars }}"
+          set VCPKG_ROOT=C:\v
+          cmake --build build\${{ matrix.out }} --target deneb-simdops deneb-simdtest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deneb-${{ matrix.arch }}
+          path: |
+            build/${{ matrix.out }}/*.exe
+            build/${{ matrix.out }}/*.dll
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ matrix.arch }}
+          path: C:\v\buildtrees\**\*.log
+
+  kit:
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: deneb-x64, path: build/release }
+      - uses: actions/download-artifact@v4
+        with: { name: deneb-arm64, path: build/release-arm64 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install numpy pillow
+      - run: python tools/armtest/make_samples.py samples --cli build/release/deneb-cli.exe
+      - run: python tools/armtest/make_kit.py
+      - uses: actions/upload-artifact@v4
+        with: { name: Deneb-ARM64-test, path: build/armtest/Deneb-ARM64-test }
+
+  test:
+    needs: kit
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: Deneb-ARM64-test, path: kit }
+      - shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File kit\run.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: report, path: kit/report }

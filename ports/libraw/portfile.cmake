@@ -1,3 +1,9 @@
+# Deneb, on ARM64 alone: a wait for another thread that spins pauses there too.
+set(DENEB_ARM64_PATCHES)
+if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    list(APPEND DENEB_ARM64_PATCHES arm64-pause.patch)
+endif()
+
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO LibRaw/LibRaw
@@ -38,6 +44,7 @@ vcpkg_from_github(
         # histogram, and the 16- or 8-bit picture through the gamma curve. The same values: every step works on each
         # value alone, and the sums are of whole numbers.
         develop-parallel.patch
+        ${DENEB_ARM64_PATCHES}
 )
 
 vcpkg_from_github(

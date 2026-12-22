@@ -1,6 +1,7 @@
 # Microsoft Store package (MSIX)
 
-`build.cmd msix` builds `build\release\Deneb-<version>-x64.msix` next to the installer and portable zip.
+`build.cmd msix` builds `build\release\Deneb-<version>-x64.msix` next to the installer and portable zip
+(`build.cmd arm64 msix`: `build\release-arm64\Deneb-<version>-arm64.msix`).
 The package is unsigned: the Microsoft Store signs MSIX submissions itself, so no code-signing certificate is needed.
 
 | File | What it is |

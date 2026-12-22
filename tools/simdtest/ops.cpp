@@ -1,6 +1,6 @@
 // Every intrinsic src/avx2neon.h stands in for, over random and awkward values: one line per intrinsic with a hash of
-// its results. Built and run once for x86-64 (the real AVX2) and once for ARM64 (the NEON), the two outputs must be
-// the same (run.sh). NaNs are hashed as one value: their payload and sign are not kept (see avx2neon.h).
+// its results. Built and run once for x64 (the real AVX2) and once for ARM64 (the NEON), the two outputs must be
+// the same (README.md). NaNs are hashed as one value: their payload and sign are not kept (see avx2neon.h).
 #include "../../src/arch.h"
 
 #include <cstdint>

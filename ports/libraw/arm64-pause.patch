@@ -1,0 +1,22 @@
+diff --git a/internal/deneb_codes.h b/internal/deneb_codes.h
+index 2ef60fa..ae0d67f 100644
+--- a/internal/deneb_codes.h
++++ b/internal/deneb_codes.h
+@@ -35,6 +35,8 @@
+ #include <thread>
+ #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+ #include <immintrin.h>
++#elif defined(_M_ARM64)
++#include <intrin.h>
+ #endif
+ 
+ namespace deneb_codes
+@@ -57,6 +59,8 @@ inline void spin(int &n)
+     n++;
+ #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+     _mm_pause();
++#elif defined(_M_ARM64)
++    __isb(_ARM64_BARRIER_SY); // (about as long as x64's pause; a yield is no wait at all on most cores)
+ #endif
+   }
+   else

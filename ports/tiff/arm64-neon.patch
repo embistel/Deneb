@@ -1,0 +1,49 @@
+diff --git a/libtiff/tif_lzw.c b/libtiff/tif_lzw.c
+index d9f56a4..d1dbaf7 100644
+--- a/libtiff/tif_lzw.c
++++ b/libtiff/tif_lzw.c
+@@ -328,7 +328,7 @@ static int LZWPreDecode(TIFF *tif, uint16_t s)
+ #if WORDS_BIGENDIAN
+ #define GetNextData(nextdata, bp) memcpy(&nextdata, bp, sizeof(nextdata))
+ #elif SIZEOF_WORDTYPE == 8
+-#if defined(_M_X64)
++#if defined(_M_X64) || defined(_M_ARM64)
+ #define GetNextData(nextdata, bp) nextdata = _byteswap_uint64(*(uint64_t *)(bp))
+ #elif defined(__GNUC__)
+ #define GetNextData(nextdata, bp)                                              \
+diff --git a/libtiff/tif_predict.c b/libtiff/tif_predict.c
+index 18b90c2..343dd70 100644
+--- a/libtiff/tif_predict.c
++++ b/libtiff/tif_predict.c
+@@ -32,6 +32,8 @@
+ 
+ #if defined(__x86_64__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+ #include <emmintrin.h>
++#elif defined(_M_ARM64)
++#include <arm_neon.h>
+ #endif
+ 
+ #define PredictorState(tif) ((TIFFPredictorState *)(tif)->tif_data)
+@@ -594,7 +596,21 @@ static int fpAcc(TIFF *tif, uint8_t *cp0, tmsize_t cc)
+     cp = (uint8_t *)cp0;
+     count = 0;
+ 
+-#if defined(__x86_64__) || (defined(_M_X64) && !defined(_M_ARM64EC))
++#if defined(_M_ARM64)
++    if (bps == 4)
++    {
++        /* Deneb: the case below, by NEON's interleaving store */
++        for (; count + 15 < wc; count += 16)
++        {
++            uint8x16x4_t v;
++            v.val[0] = vld1q_u8(tmp + count + 3 * wc);
++            v.val[1] = vld1q_u8(tmp + count + 2 * wc);
++            v.val[2] = vld1q_u8(tmp + count + 1 * wc);
++            v.val[3] = vld1q_u8(tmp + count + 0 * wc);
++            vst4q_u8(cp + 4 * count, v);
++        }
++    }
++#elif defined(__x86_64__) || (defined(_M_X64) && !defined(_M_ARM64EC))
+     if (bps == 4)
+     {
+         /* Optimization of general case */

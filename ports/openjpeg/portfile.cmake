@@ -1,6 +1,12 @@
 # Deneb's OpenJPEG: the vcpkg port of 2.5.4 with one difference, on ARM64 alone.
 # Its SSE2 paths (wavelets, colour transforms, dequantisation), those of the x64 build, are compiled as NEON through
 # sse2neon (ports/x86-on-neon): it has none of its own.
+#   arm64-round.patch   a float made an integer rounds as on x64 (a half to the even neighbour), so a lossy picture's
+#                       pixels are the x64 build's.
+set(DENEB_ARM64_PATCHES)
+if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    list(APPEND DENEB_ARM64_PATCHES arm64-round.patch)
+endif()
 
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
@@ -11,6 +17,7 @@ vcpkg_from_github(
     PATCHES
         pkgconfig.diff
         third-party.diff
+        ${DENEB_ARM64_PATCHES}
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" BUILD_STATIC_LIBS)

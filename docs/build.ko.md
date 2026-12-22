@@ -40,6 +40,29 @@ DirectXTex는 `ports\directxtex`에서 OpenMP 없이(`BC_USE_OPENMP=OFF`) 빌드
 영어가 아닌 Visual Studio도 include 안내 문구를 빌드 폴더를 만들 때와 같은 코드 페이지로 출력하고, 헤더를 고치면 그 헤더를
 쓰는 소스가 모두 다시 컴파일됩니다. 이 방식 이전에 만든 빌드 폴더는 한 번 다시 구성되고 모든 소스가 한 번 다시 컴파일됩니다.
 
+## ARM64용 Windows
+
+```powershell
+.\build.cmd arm64        # x64 PC에서 실행. "arm64 clean", "arm64 msix"도 위와 같음
+```
+
+같은 파일들을 ARM64용으로 `build\release-arm64\`에 만듭니다(`DenebSetup-<버전>-arm64.exe`). 라이브러리는 따로
+`build\vcpkg_installed_arm64`에 둡니다. Visual Studio에 *MSVC v143 - VS 2022 C++ ARM64/ARM64EC 빌드 도구*와 *Windows용
+C++ Clang 컴파일러*가 더 필요합니다. Deneb 자체는 Visual C++로, NEON 코드를 Visual C++가 못 만들거나(libyuv, dav1d, Highway,
+libjxl) Clang이 더 잘 만드는 코덱은 clang-cl로 컴파일하며(`triplets/arm64-windows-deneb.cmake`), `ports\`의
+`arm64-*.patch`가 라이브러리가 ARM64에서 빼놓은 부분을 켭니다. 설치 파일을 묶는 프로그램은 빌드하는 PC에서 돌므로 먼저
+만듭니다(`build\host`).
+
+- **SIMD**: 커널은 AVX2 내장 함수로 한 번만 씁니다. `src/avx2neon.h`가 그것을 비트까지 같은 결과의 NEON으로 바꾸고, NEON이 자기
+  방식으로 더 잘하는 커널(픽셀을 채널로 나누고 합치기, PNG 필터, 표 조회)은 `#if DENEB_NEON` 아래에 따로 있습니다. 곱셈과
+  덧셈을 한 번에 반올림하는 명령은 쓰지 않아 픽셀이 x64 빌드와 같습니다. [tools/simdtest](../tools/simdtest/README.md)가 둘을
+  비교합니다.
+- **GPU**: 화면 표시, 보정, 카메라 RAW, 내장 GPU 경로는 모두 Direct3D 11이고, 퀄컴 Adreno 드라이버가 직접 지원합니다. 다른
+  백엔드는 없습니다. 내장 GPU 경로에는 버퍼를 CPU에 매핑할 수 있는 통합 메모리가, JPEG 엔진에는 YUY2를 내는 하드웨어 디코더가
+  필요합니다. `deneb-cli gpucaps`가 PC에 무엇이 있는지 출력합니다. CUDA(nvJPEG, nvJPEG2000)는 x64 전용입니다.
+- **시험**: `python tools/armtest/make_kit.py`가 ARM64 PC에서 시험할 것을 폴더 하나에 모읍니다. 복사해서 `run.cmd`를 실행하면
+  커널과 파일들의 픽셀을 x64 빌드와 비교하고, 내장 GPU 경로를 시험하고, 시간을 재서 보고서로 묶습니다.
+
 ## 도구
 
 | 도구 | 용도 |

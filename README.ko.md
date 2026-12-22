@@ -28,8 +28,8 @@
 
 <sub>데이터 인용: Litjens, G., Bandi, P., Ehteshami Bejnordi, B., Geessink, O., Balkenhol, M., Bult, P., Halilovic, A., Hermsen, M., van de Loo, R., Vogels, R., Manson, Q. F., Stathonikos, N., Baidoshvili, A., van Diest, P., Wauters, C., van Dijk, M., van der Laak, J. (2018). 1399 H&E-stained sentinel lymph node sections of breast cancer patients: the CAMELYON dataset. GigaScience, 7(6), giy065. https://doi.org/10.1093/gigascience/giy065</sub>
 
-- Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
-- AVX2 지원 프로세서: 인텔 4세대 Core(Haswell, 2013) 이후, AMD Excavator(2015)·Ryzen(일부 펜티엄·셀러론·아톰에는 없음. 이 경우 Deneb와 설치 프로그램이 안내 후 중단)
+- Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL. ARM64용 Windows 11(스냅드래곤)은 소스에서 빌드하며 SIMD 코드는 NEON([빌드](docs/build.ko.md#arm64용-windows), 실제 PC에서는 아직 시험하지 못함)
+- x64는 AVX2 지원 프로세서: 인텔 4세대 Core(Haswell, 2013) 이후, AMD Excavator(2015)·Ryzen(일부 펜티엄·셀러론·아톰에는 없음. 이 경우 Deneb와 설치 프로그램이 안내 후 중단)
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
 - JPEG는 GPU가 더 빠른 경우(재시작 마커 없는 8 MP 이상 사진, 프로그레시브는 1 MP 이상) NVIDIA nvJPEG GPU 디코딩, 그 밖에는 CPU 병렬 분할 디코딩

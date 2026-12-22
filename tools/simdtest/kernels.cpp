@@ -1,17 +1,22 @@
 // The SIMD kernels of src/ over made-up pictures, their pixels written to a file: built for x64 (AVX2) and for ARM64
 // (NEON), the two files must be the same.
-//   deneb-simdtest write <out.bin>       every case's pixels (a minute under an emulator)
+//   deneb-simdtest write <out.bin>       every case's pixels; "write <out.bin> 3 16" the third of 16 parts, for a slow
+//                                        emulator (the parts' files one after the other are the whole file's cases)
 //   deneb-simdtest compare <a> <b>       the cases that differ: how many samples, and by how much at most
+//   deneb-simdtest raw <a> <b> 1|2|4     the same of two files of pixels (deneb-cli dump): 8-bit, 16-bit or float samples
 // What goes in is random but the same everywhere: every code, NaN and values out of range among the floats, widths that
-// leave a rest after the vectors, windows, zooms and channels as the viewer uses them. Results that go through the C
-// runtime's pow and exp in a table (curves, PQ) may differ in a float's last bit between the two runtimes: compare says so.
+// leave a rest after the vectors, windows, zooms and channels as the viewer uses them. A colour managed view goes through
+// tables made with the C runtime's pow, whose last bit is not the same in the two runtimes: a step of 1 in 255 there is
+// listed, and taken as the same.
 #include "adjust.h"
 #include "clipboard.h"
 #include "gdiview.h"
 #include "image.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -68,7 +73,9 @@ Image Make(uint32_t w, uint32_t h, uint32_t srcCh, PixelType t, bool awkward = f
 
 struct Writer {
     FILE* f;
-    int cases = 0;
+    int part = 0, parts = 1;
+    int cases = 0, turn = 0;
+    bool Mine() { return turn++ % parts == part; }  // whether the next case is this part's
     void Put(const std::string& name, const void* p, size_t bytes, uint32_t sample)
     {
         const uint64_t n = bytes;
@@ -92,7 +99,7 @@ void Views(Writer& w)
             for (double zoom : {0.21, 0.5, 0.83, 1.0, 1.7, 5.3})
                 for (uint32_t mode : {0u, 1u, 3u, 4u})
                     for (int win = 0; win < 3; ++win) {
-                        if (mode > ch || (win && mode == 3)) continue;
+                        if (mode > ch || (win && mode == 3) || !w.Mine()) continue;
                         ViewState v;
                         v.originX = -17.3;
                         v.originY = 5.6;
@@ -123,6 +130,7 @@ void Views(Writer& w)
         {"PQ", 9, 16, 0}, {"HLG", 9, 18, 0}, {"scRGB", 1, 8, 80}, {"BT.2020 SDR", 9, 1, 0}, {"P3 PQ", 12, 16, 0}};
     for (const auto& c : colours)
         for (PixelType t : {PixelType::U16, PixelType::F32}) {
+            if (!w.Mine()) continue;
             Image img = Make(613, 211, 4, t);
             img.color.primaries = c.primaries;
             img.color.transfer = c.transfer;
@@ -136,6 +144,7 @@ void Views(Writer& w)
                 w.Put(Format("view %s %s zoom %.1f", c.name, TypeName(t), zoom), out.data(), out.size() * 4, 1);
             }
         }
+    if (!w.Mine()) return;
     const Image img = Make(1021, 37, 3, PixelType::U8);
     std::vector<uint8_t> rgb, bits(size_t(1024) * 3 * 37);
     ViewState v;
@@ -148,6 +157,7 @@ void Reductions(Writer& w)
 {
     for (PixelType t : kTypes)
         for (uint32_t ch : {1u, 2u, 4u}) {
+            if (!w.Mine()) continue;
             const Image img = Make(1231, 243, ch, t);
             const size_t px = ch * BytesPerSample(t), pitch = 1231 * px;
             for (uint32_t f : {2u, 4u}) {
@@ -159,8 +169,8 @@ void Reductions(Writer& w)
                 w.Put(Format("shrink %s x%u by %u", TypeName(t), ch, f), out.data(), out.size(), uint32_t(BytesPerSample(t)));
             }
             if (ch == 2) continue;
-            const ImagePtr small = ResizeImage(img, 517, 101);
-            w.Put(Format("resize %s x%u", TypeName(t), ch), small->pixels.data(), small->pixels.size(), uint32_t(BytesPerSample(t)));
+            const ImagePtr little = ResizeImage(img, 517, 101);
+            w.Put(Format("resize %s x%u", TypeName(t), ch), little->pixels.data(), little->pixels.size(), uint32_t(BytesPerSample(t)));
         }
 }
 
@@ -185,6 +195,7 @@ void Adjustments(Writer& w)
     for (const auto& s : sets)
         for (PixelType t : kTypes)
             for (uint32_t ch : {1u, 2u, 3u, 4u}) {
+                if (!w.Mine()) continue;
                 Image img = Make(331, 57, ch, t, true);
                 ApplyAdjust(img, s.set);
                 w.Put(Format("adjust %s %s x%u", s.name, TypeName(t), ch), img.pixels.data(), img.pixels.size(), uint32_t(BytesPerSample(t)));
@@ -211,41 +222,71 @@ bool Read(const char* path, std::map<std::string, Case>& out)
     return !out.empty();
 }
 
+struct Difference { size_t samples = 0, count = 0; double most = 0; };
+
+Difference Differ(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t sample)
+{
+    Difference d;
+    d.count = a.size() / sample;
+    for (size_t i = 0; i < d.count; ++i) {
+        double x, y;
+        if (sample == 1) x = a[i], y = b[i];
+        else if (sample == 2) { uint16_t u, v; std::memcpy(&u, &a[i * 2], 2); std::memcpy(&v, &b[i * 2], 2); x = u, y = v; }
+        else {
+            float u, v;
+            std::memcpy(&u, &a[i * 4], 4);
+            std::memcpy(&v, &b[i * 4], 4);
+            if (std::isnan(u) && std::isnan(v)) continue;
+            x = u, y = v;
+        }
+        if (x == y) continue;  // (-0 for 0 too)
+        ++d.samples;
+        const double by = std::abs(x - y);
+        d.most = std::isnan(by) ? INFINITY : std::max(d.most, by);
+    }
+    return d;
+}
+
+int CompareRaw(const char* pathA, const char* pathB, uint32_t sample)
+{
+    std::vector<uint8_t> v[2];
+    const char* path[2] = {pathA, pathB};
+    for (int k = 0; k < 2; ++k) {
+        FILE* f = fopen(path[k], "rb");
+        if (!f) { fprintf(stderr, "cannot open %s\n", path[k]); return 2; }
+        _fseeki64(f, 0, SEEK_END);
+        v[k].resize(size_t(_ftelli64(f)));
+        _fseeki64(f, 0, SEEK_SET);
+        const size_t got = fread(v[k].data(), 1, v[k].size(), f);
+        fclose(f);
+        if (got != v[k].size()) { fprintf(stderr, "cannot read %s\n", path[k]); return 2; }
+    }
+    if (v[0].size() != v[1].size()) { printf("%zu and %zu bytes\n", v[0].size(), v[1].size()); return 1; }
+    const Difference d = Differ(v[0], v[1], sample);
+    printf("%zu of %zu samples differ, at most %.9g\n", d.samples, d.count, d.most);
+    return d.samples ? 1 : 0;
+}
+
 int Compare(const char* pathA, const char* pathB)
 {
     std::map<std::string, Case> a, b;
     if (!Read(pathA, a) || !Read(pathB, b)) return 2;
-    int same = 0, differ = 0;
+    int same = 0, close = 0, differ = 0;
     for (const auto& [name, ca] : a) {
         const auto it = b.find(name);
         if (it == b.end() || it->second.data.size() != ca.data.size()) { printf("%s: not in both\n", name.c_str()); ++differ; continue; }
         const Case& cb = it->second;
         if (ca.data == cb.data) { ++same; continue; }
-        size_t n = 0, count = ca.data.size() / ca.sample;
-        double most = 0;
-        for (size_t i = 0; i < count; ++i) {
-            double x, y;
-            if (ca.sample == 1) x = ca.data[i], y = cb.data[i];
-            else if (ca.sample == 2) { uint16_t u, v; std::memcpy(&u, &ca.data[i * 2], 2); std::memcpy(&v, &cb.data[i * 2], 2); x = u, y = v; }
-            else {
-                float u, v;
-                std::memcpy(&u, &ca.data[i * 4], 4);
-                std::memcpy(&v, &cb.data[i * 4], 4);
-                if ((std::isnan(u) && std::isnan(v)) || u == v) continue;
-                x = u, y = v;
-            }
-            if (x == y) continue;
-            ++n;
-            const double d = std::abs(x - y);
-            most = std::isnan(d) ? INFINITY : std::max(most, d);
-        }
-        if (!n) { ++same; continue; }  // (a NaN's bits, or -0 for 0)
-        ++differ;
-        printf("%s: %zu of %zu samples, at most %.9g\n", name.c_str(), n, count, most);
+        const Difference d = Differ(ca.data, cb.data, ca.sample);
+        if (!d.samples) { ++same; continue; }  // (a NaN's bits, or -0 for 0)
+        const bool pow = d.most <= 1 && ca.sample == 1 && (name.find("PQ") != std::string::npos || name.find("HLG") != std::string::npos ||
+                                                           name.find("scRGB") != std::string::npos || name.find("BT.2020") != std::string::npos);
+        ++(pow ? close : differ);
+        printf("%s: %zu of %zu samples, at most %.9g\n", name.c_str(), d.samples, d.count, d.most);
     }
     for (const auto& [name, cb] : b)
         if (!a.count(name)) { printf("%s: not in both\n", name.c_str()); ++differ; }
-    printf("%d cases the same, %d not\n", same, differ);
+    printf("%d cases the same, %d within the tables' last bit, %d not\n", same, close, differ);
     return differ ? 1 : 0;
 }
 
@@ -254,9 +295,11 @@ int Compare(const char* pathA, const char* pathB)
 int main(int argc, char** argv)
 {
     if (argc == 4 && !strcmp(argv[1], "compare")) return Compare(argv[2], argv[3]);
-    if (argc != 3 || strcmp(argv[1], "write")) { fprintf(stderr, "deneb-simdtest write <out.bin> | compare <a> <b>\n"); return 2; }
+    if (argc == 5 && !strcmp(argv[1], "raw")) return CompareRaw(argv[2], argv[3], argv[4][0] == '4' ? 4 : argv[4][0] == '2' ? 2 : 1);
+    if ((argc != 3 && argc != 5) || strcmp(argv[1], "write")) { fprintf(stderr, "deneb-simdtest write <out.bin> [<part> <parts>] | compare <a> <b> | raw <a> <b> 1|2|4\n"); return 2; }
     Writer w{fopen(argv[2], "wb")};
     if (!w.f) { fprintf(stderr, "cannot write %s\n", argv[2]); return 2; }
+    if (argc == 5) w.parts = std::max(1, atoi(argv[4])), w.part = atoi(argv[3]) - 1;
     Views(w);
     Reductions(w);
     Adjustments(w);

@@ -45,6 +45,31 @@ while it runs (and back after), so a Visual Studio in another language than Engl
 same code page CMake used for the build folder, and editing a header rebuilds every source that includes it. A
 build folder made before that is configured again once, and every source compiled once more.
 
+## Windows on ARM64
+
+```powershell
+.\build.cmd arm64        # on an x64 PC; "arm64 clean" and "arm64 msix" as above
+```
+
+builds the same files for ARM64 into `build\release-arm64\` (`DenebSetup-<version>-arm64.exe`), libraries in a folder of
+their own (`build\vcpkg_installed_arm64`). Visual Studio needs two more parts: *MSVC v143 - VS 2022 C++ ARM64/ARM64EC
+build tools* and *C++ Clang Compiler for Windows*. Deneb itself is compiled by Visual C++; the codecs whose NEON code
+Visual C++ does not build (libyuv, dav1d, Highway and libjxl) or that Clang does better by, by clang-cl
+(`triplets/arm64-windows-deneb.cmake`), and the `arm64-*.patch` files under `ports\` turn on what a library leaves out
+there. The installer's packing program runs on the PC that builds and is built first (`build\host`).
+
+- **SIMD**: the kernels are written once, in AVX2 intrinsics; `src/avx2neon.h` gives those as NEON with the same
+  results to the bit, and the kernels NEON does better its own way (pixels taken apart and put together, PNG's filters,
+  table look-ups) have a second form under `#if DENEB_NEON`. No product and sum are fused, so the pixels are the x64
+  build's. [tools/simdtest](../tools/simdtest/README.md) compares the two.
+- **GPU**: drawing, the adjustments, camera RAW and the integrated GPU's paths are Direct3D 11, which Qualcomm's Adreno
+  driver has itself; there is no other backend. The integrated GPU's paths ask for unified memory whose buffers map, its
+  JPEG engine for a hardware decoder whose output is YUY2. `deneb-cli gpucaps` prints what a PC has. CUDA (nvJPEG,
+  nvJPEG2000) is x64 alone.
+- **Testing**: `python tools/armtest/make_kit.py` puts everything a test on an ARM64 PC needs into one folder: copy it
+  there and start `run.cmd`. It compares the kernels and a set of files with the x64 build's pixels, tries the
+  integrated GPU's paths, takes times, and packs a report.
+
 ## Tools
 
 | Tool | Purpose |

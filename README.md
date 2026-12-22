@@ -28,8 +28,8 @@ A 1.3-gigapixel JPEG takes **1.0 s**, where the other viewers take 7.3 s or more
 
 <sub>Data citation: Litjens, G., Bandi, P., Ehteshami Bejnordi, B., Geessink, O., Balkenhol, M., Bult, P., Halilovic, A., Hermsen, M., van de Loo, R., Vogels, R., Manson, Q. F., Stathonikos, N., Baidoshvili, A., van Diest, P., Wauters, C., van Dijk, M., van der Laak, J. (2018). 1399 H&E-stained sentinel lymph node sections of breast cancer patients: the CAMELYON dataset. GigaScience, 7(6), giy065. https://doi.org/10.1093/gigascience/giy065</sub>
 
-- Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs
-- A processor with AVX2: Intel's 4th-generation Core (Haswell, 2013) and later, AMD's Excavator (2015) and Ryzen (some Pentium, Celeron and Atom processors lack it; Deneb and its installer say so and stop)
+- Windows 10/11 x64, a single executable (codecs statically linked) plus a few delay-loaded DLLs; Windows 11 on ARM64 (Snapdragon) from the source, its SIMD code as NEON ([building](docs/build.md#windows-on-arm64); not tried on such a PC yet)
+- On x64 a processor with AVX2: Intel's 4th-generation Core (Haswell, 2013) and later, AMD's Excavator (2015) and Ryzen (some Pentium, Celeron and Atom processors lack it; Deneb and its installer say so and stop)
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
 - GPU JPEG decoding with NVIDIA nvJPEG where the GPU is faster (photos from 8 MP without restart markers, progressive from 1 MP); parallel strips on the CPU otherwise
