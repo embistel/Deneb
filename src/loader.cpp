@@ -808,6 +808,9 @@ void Loader::Worker()
                 // JPEG 2000 frame is no slower on nvJPEG2000 (64x64 3.3 ms against 3.6).
                 opt.gpuIfFree = background;
                 opt.wantWhy = gpuDecode_ && nvj2k::GetState() != nvj2k::State::Unavailable;
+            } else {  // a TIFF's JPEG or JPEG 2000 tiles: the GPUs share them as they do the first page's (below)
+                if (background || !gpuDecode_ || gpuload::PreferCpu(gpuload::Current())) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+                opt.igpu = igpu_;
             }
             if (!map.data) err = "cannot open the file";
             else {

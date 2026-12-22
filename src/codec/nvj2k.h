@@ -34,6 +34,24 @@ struct StreamInfo {
 // returns false at once with err kBusy (a page read in the background: the CPU takes it).
 bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* abandon = nullptr,
             bool wait = true);
+// A TIFF's JPEG 2000 tiles, one at a time on each of several lanes (a decode state, a CUDA stream and buffers each), side
+// by side on the GPU. One file at a time has them: TileLanes locks them all (Ok() false when they are in use). Decode is
+// called by one thread a lane.
+inline constexpr int kTileLanes = 12;
+class TileLanes {
+public:
+    TileLanes();
+    ~TileLanes();
+    TileLanes(const TileLanes&) = delete;
+    TileLanes& operator=(const TileLanes&) = delete;
+    bool Ok() const { return ok_; }
+    // A codestream (or JP2 file) of w x h, channels unsigned components of 8 or 9 to 16 bits (bytes a sample 1 or 2):
+    // its pixels interleaved, rows packed, there until the lane's next. Null: not one it decodes, or a failure (err).
+    const uint8_t* Decode(int lane, const uint8_t* data, size_t size, uint32_t w, uint32_t h, uint32_t channels, uint32_t bytes,
+                          std::string& err);
+private:
+    bool ok_ = false;
+};
 inline constexpr const char* kBusy = "the GPU was decoding another image";
 
 // ---- encoder: lossless HTJ2K .jph with Luciora's settings (reversible 5/3, 64x64 code blocks, RPCL, up to

@@ -813,9 +813,16 @@ void App::WarmUpGpuDecode()
             gpu = true;
             jpeg = !IsJpeg2000Name(files_[i]);
         }
+    // A TIFF whose strips / tiles are JPEG or JPEG 2000: the GPUs share them with the CPU (codec/tiff.cpp). Known once it
+    // is open, so the next ones have them (ShowEntry).
+    const bool tiffJpeg = image_ && image_->format == "TIFF" && image_->details.rfind("JPEG", 0) == 0 && image_->details.rfind("JPEG XL", 0) != 0;
+    if (tiffJpeg) {
+        gpu = true;
+        jpeg = jpeg || image_->details.rfind("JPEG 2000", 0) != 0;
+    }
     if (gpu) nvj2k::StartInit();
     if (!settings_.igpu) return;
-    if (jpeg) igpu::StartInit(!currentPath_.empty() && !IsJpeg2000Name(currentPath_) ? currentPath_ : std::wstring());
+    if (jpeg) igpu::StartInit(!currentPath_.empty() && !IsJpeg2000Name(currentPath_) && !tiffJpeg ? currentPath_ : std::wstring());
     auto j2kName = [](const std::wstring& f) { return IsJpeg2000Name(f) || IsDicomName(f); };
     bool j2k = (!currentPath_.empty() && j2kName(currentPath_)) || (image_ && image_->format.rfind("DICOM", 0) == 0);  // (a DICOM file often has no extension)
     for (size_t i = 0; i < files_.size() && !j2k; ++i) j2k = j2kName(files_[i]);
@@ -1384,6 +1391,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     animIndex_ = 0;
     animPaused_ = false;
     if (!preview && img && img->animated && displayReady_) StartAnimation();
+    if (swapReady_ && !preview && img && img->format == "TIFF" && img->details.rfind("JPEG", 0) == 0) WarmUpGpuDecode();
     if (!preview && img) pageCount_ = img->pageCount;  // a page that cannot be read keeps the count (the others can)
     if (pagePlaying_) SetTimer(hwnd_, TIMER_PAGE, kPageMs, nullptr);  // the next page once this one has been up a while
     UpdateTitle();
@@ -3026,10 +3034,13 @@ ImagePtr App::PixelsForOutput(const ImagePtr& raw)
     if (ReadWholeFile(file, data, err)) {
         DecodeOptions opt;
         opt.j2kPath = opt.jpegPath = opt.jxlPath = CpuGpu::ForceCpu;
+        opt.page = full->page;  // (a TIFF of JPEG tiles: this page, its bands)
+        opt.bands = full->bandPick;
+        opt.sourcePath = file;
         cpu = DecodeMemory(data.data(), data.size(), FileNameOf(file), err, opt);
     }
     if (cpu && (cpu->width != full->width || cpu->height != full->height || cpu->channels != full->channels ||
-                cpu->type != full->type || (jxl ? cpu->decoder != "libjxl" : cpu->decoder.rfind("libjpeg-turbo", 0) != 0))) {
+                cpu->type != full->type || (jxl ? cpu->decoder != "libjxl" : cpu->decoder.rfind(full->format == "TIFF" ? "libtiff" : "libjpeg-turbo", 0) != 0))) {
         err = "the file is not what was shown (changed since?)";
         cpu.reset();
     }

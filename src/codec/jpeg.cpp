@@ -747,7 +747,10 @@ std::string JpegIgpuWhyNot(const uint8_t* data, size_t size)
     return why;
 }
 
-bool IsGpuJpegDecoder(const std::string& decoder) { return decoder == "nvJPEG (GPU)" || decoder == igpu::kDecoderName; }
+bool IsGpuJpegDecoder(const std::string& decoder)
+{
+    return decoder == "nvJPEG (GPU)" || decoder == igpu::kDecoderName || decoder.rfind("libtiff + ", 0) == 0;  // (a TIFF's JPEG tiles)
+}
 
 bool DecodeJpegGpu(const uint8_t* data, size_t size, Image& out, std::string& err, bool wait, CpuGpu path)
 {

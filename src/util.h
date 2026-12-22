@@ -192,6 +192,7 @@ void SetMaxThreads(int n);
 // The calling thread's own limit below that (0: none): MaxThreads() on it gives at most n, so the codecs it runs take a
 // share of the cores (the loader's background read-ahead); with 1 they run on that thread alone, at its priority.
 void SetThreadLimit(unsigned n);
+unsigned ThreadLimit();  // the calling thread's own (0: none), to put back after setting another
 // The calling thread's ParallelFor work is background work (the loader's read-ahead): done on a pool of its own, whose
 // threads run below normal priority, so the work of the image on screen takes the cores from it at once.
 void SetThreadBackground(bool on);

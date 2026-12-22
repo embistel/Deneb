@@ -2,13 +2,18 @@
 // floats, complex samples (their amplitude), gray/RGB with any number of extra bands, a 16-bit palette; strips or
 // tiles, contiguous or planar. Compressed strips/tiles decode in parallel (one TIFF handle per thread), uncompressed
 // ones are read straight from the file's bytes on every thread. CMYK of four 8- or 16-bit inks is read the same way
-// and kept as inks (cmyk.h). Anything else (CMYK with extra samples or a mask, YCbCr subsampling, 1-4 bits, an 8-bit
-// palette) falls back to libtiff's RGBA path.
+// and kept as inks (cmyk.h). An 8-bit palette and samples of 1 to 4 bits are looked up in a table, in parallel too.
+// Anything else (CMYK with extra samples or a mask, YCbCr subsampling ...) falls back to libtiff's RGBA path.
+// JPEG strips/tiles are shared with nvJPEG and the integrated GPU's JPEG engine while the CPU's threads would need longer
+// for what is left than the GPU for a batch; JPEG 2000 ones with nvJPEG2000 in the same way.
 //
 // What GeoTIFF writers put round the picture: the reduced-resolution IFDs and masks of a page are not pages (an
 // overview is read in its place when the page is too large; a mask becomes its alpha), GDAL_NODATA marks undefined
 // samples (NaN, or transparent pixels of an RGB picture), and tiles a sparse file leaves out are undefined.
 #include "codec/codec.h"
+#include "codec/igpu.h"
+#include "codec/nvj2k.h"
+#include "codec/nvjpg.h"
 #include "cmyk.h"
 #include "util.h"
 
@@ -22,7 +27,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -444,9 +451,11 @@ struct Plan {
     bool direct = false;    // read here (else libtiff's RGBA path)
     bool rgb = false;
     bool palette16 = false; // a 16-bit palette: indexes to RGB
+    bool table = false;     // not direct, but one sample of 1, 2, 4 or 8 bits a pixel: a palette or a gray scale looked up
     bool bits = false;      // an odd depth, unpacked first
     bool alphaSample = false;  // the first extra sample is alpha (ExtraSamples 1 or 2)
     bool complex = false;
+    bool jpegYcc = false;   // JPEG strips / tiles of YCbCr, read as RGB
     Src src = Src::U8;
     bool cmyk = false;      // four inks, kept as inks
     uint32_t colorCh = 1;   // colour samples used: 1 or 3 (4: inks)
@@ -469,11 +478,13 @@ bool MakePlan(TIFF* tif, bool nodataGiven, double nd, Plan& p, std::string& err,
     TIFFGetFieldDefaulted(tif, TIFFTAG_PLANARCONFIG, &p.planar);
     TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &p.comp);
     TIFFGetFieldDefaulted(tif, TIFFTAG_FILLORDER, &p.fill);
-    if (!TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &p.photo)) p.photo = p.spp >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK;
+    const bool photoGiven = TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &p.photo) != 0;
+    if (!photoGiven) p.photo = p.spp >= 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK;
     if (!p.w || !p.h) { err = "TIFF: no image size"; return false; }
     if (p.photo == PHOTOMETRIC_YCBCR && p.comp == COMPRESSION_JPEG) {
         TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
         p.photo = PHOTOMETRIC_RGB;
+        p.jpegYcc = true;
     }
     const uint16_t sf = p.sf == SAMPLEFORMAT_VOID ? SAMPLEFORMAT_UINT : p.sf;
     bool known = true;
@@ -516,6 +527,8 @@ bool MakePlan(TIFF* tif, bool nodataGiven, double nd, Plan& p, std::string& err,
              sf == SAMPLEFORMAT_UINT;
     p.direct = known && p.spp >= 1 && p.bps >= 8 &&
                (p.cmyk || p.photo == PHOTOMETRIC_MINISBLACK || p.photo == PHOTOMETRIC_MINISWHITE || p.photo == PHOTOMETRIC_RGB || p.palette16);
+    p.table = !p.direct && photoGiven && p.spp == 1 && sf == SAMPLEFORMAT_UINT && (p.bps == 1 || p.bps == 2 || p.bps == 4 || p.bps == 8) &&
+              (p.photo == PHOTOMETRIC_PALETTE || p.photo == PHOTOMETRIC_MINISBLACK || p.photo == PHOTOMETRIC_MINISWHITE);
     if (!p.direct) return true;
     p.rgb = p.photo == PHOTOMETRIC_RGB && p.spp >= 3;
     p.colorCh = p.cmyk ? 4 : p.rgb || p.palette16 ? 3 : 1;
@@ -554,6 +567,17 @@ bool MakePlan(TIFF* tif, bool nodataGiven, double nd, Plan& p, std::string& err,
     return true;
 }
 
+// New memory's pages made on every thread, each a run of its own, before tiles are written into it. A tile's row is less
+// than a page, so tiles side by side share each one, and their threads all asking for the same new page wait for one
+// another: 303 MB of a mask in 512x512 tiles took 32 threads 170 ms (8 of them 75); with the pages made first, 21.
+void TouchPages(uint8_t* p, size_t n)
+{
+    if (n < (size_t(4) << 20)) return;
+    ParallelRange(n, size_t(1) << 20, [&](size_t b, size_t e) {
+        for (size_t i = b; i < e; i += 4096) *const_cast<volatile uint8_t*>(p + i) = 0;
+    });
+}
+
 // The pixels of a mask IFD (1 or 8 bits) as 0 or 255, w x h; false when it is not one. Its strips / tiles are
 // decoded side by side when there are many (one TIFF handle per thread). anyMasked: a pixel is 0 (a mask that
 // leaves every pixel visible, as GDAL writes for a picture with no hole, need not be drawn).
@@ -584,10 +608,20 @@ bool ReadMask(const uint8_t* data, size_t size, uint32_t dir, uint32_t w, uint32
     const size_t rowBytes = (size_t(tw) * bps + 7) / 8;
     if (chunkBytes <= 0 || size_t(chunkBytes) < rowBytes) return false;
     m.Resize(size_t(w) * h);
+    if (tiled && tw < w) TouchPages(m.data(), m.size());
     const uint32_t chunks = tiled ? TIFFNumberOfTiles(t) : TIFFNumberOfStrips(t), across = tiled ? (w + tw - 1) / tw : 1;
     const bool invert = photo == PHOTOMETRIC_MINISWHITE;
     std::vector<uint64_t> counts(chunks);
     for (uint32_t c = 0; c < chunks; ++c) counts[c] = TIFFGetStrileByteCount(t, c);
+    // a byte of eight 1-bit samples as eight of 0 or 255 (the first in the top bit)
+    static const std::vector<uint64_t> kEight = [] {
+        std::vector<uint64_t> t(256);
+        for (uint32_t v = 0; v < 256; ++v)
+            for (uint32_t b = 0; b < 8; ++b)
+                if (v >> (7 - b) & 1) t[v] |= uint64_t(255) << (8 * b);
+        return t;
+    }();
+    const uint8_t flip = invert ? 255 : 0;
     std::atomic<bool> masked{false};
     // chunk c from buf (r bytes; null: left out of a sparse file, masked) into m
     const auto store = [&](uint32_t c, const uint8_t* buf, size_t r) {
@@ -600,8 +634,15 @@ bool ReadMask(const uint8_t* data, size_t size, uint32_t dir, uint32_t w, uint32
             const uint8_t* s = buf + size_t(yy) * rowBytes;
             if (bps == 8)
                 for (uint32_t x = 0; x < cw; ++x) all &= d[x] = ((s[x] >= 128) != invert) ? 255 : 0;
-            else
-                for (uint32_t x = 0; x < cw; ++x) all &= d[x] = ((((s[x >> 3] >> (7 - (x & 7))) & 1) != 0) != invert) ? 255 : 0;
+            else {
+                uint32_t x = 0;
+                for (; x + 8 <= cw; x += 8) {
+                    const uint8_t v = uint8_t(s[x >> 3] ^ flip);
+                    all &= v == 255 ? 255 : 0;
+                    std::memcpy(d + x, &kEight[v], 8);
+                }
+                for (; x < cw; ++x) all &= d[x] = ((((s[x >> 3] >> (7 - (x & 7))) & 1) != 0) != invert) ? 255 : 0;
+            }
         }
         if (cw && ch && !all) masked = true;
     };
@@ -648,6 +689,128 @@ void ApplyMask(Image& img, const Buffer& m)
     });
 }
 
+// A page of one sample of 1 to 8 bits a pixel (Plan::table), looked up as libtiff's RGBA reader does it, but its strips /
+// tiles on every thread: RGBA, or gray when every colour of the table is (unless a mask needs the alpha). False: not
+// read whole (a damaged strip, a palette missing): libtiff's reader then shows what there is.
+bool DecodeTable(const uint8_t* data, size_t size, TIFF* tif, uint32_t dir, const Plan& p, bool hasMask, Image& out)
+{
+    const uint32_t w = p.w, h = p.h, levels = 1u << p.bps, perByte = 8 / p.bps;
+    uint32_t color[256];
+    bool gray = true;
+    if (p.photo == PHOTOMETRIC_PALETTE) {
+        uint16_t *r = nullptr, *g = nullptr, *b = nullptr;
+        if (!TIFFGetField(tif, TIFFTAG_COLORMAP, &r, &g, &b) || !r || !g || !b) return false;
+        uint32_t shift = 0;  // (a map of values below 256 throughout: an old writer's 8-bit one)
+        for (uint32_t i = 0; i < levels; ++i)
+            if (r[i] >= 256 || g[i] >= 256 || b[i] >= 256) shift = 8;
+        for (uint32_t i = 0; i < levels; ++i) {
+            const uint32_t cr = r[i] >> shift, cg = g[i] >> shift, cb = b[i] >> shift;
+            color[i] = cr | cg << 8 | cb << 16 | 0xFF000000u;
+            gray = gray && cr == cg && cg == cb;
+        }
+    } else {
+        for (uint32_t i = 0; i < levels; ++i) {
+            const uint32_t v = (p.photo == PHOTOMETRIC_MINISWHITE ? levels - 1 - i : i) * 255 / (levels - 1);
+            color[i] = v * 0x010101u | 0xFF000000u;
+        }
+    }
+    gray = gray && !hasMask;
+    const bool tiled = TIFFIsTiled(tif) != 0;
+    uint32_t tw = w, th = 0;
+    if (tiled) {
+        TIFFGetField(tif, TIFFTAG_TILEWIDTH, &tw);
+        TIFFGetField(tif, TIFFTAG_TILELENGTH, &th);
+    } else {
+        TIFFGetFieldDefaulted(tif, TIFFTAG_ROWSPERSTRIP, &th);
+        th = std::min(th, h);
+    }
+    if (!tw || !th) return false;
+    const size_t rowBytes = (size_t(tw) * p.bps + 7) / 8;
+    const tmsize_t chunkBytes = tiled ? TIFFTileSize(tif) : TIFFStripSize(tif);
+    if (chunkBytes <= 0 || size_t(chunkBytes) < rowBytes * th) return false;
+    const uint32_t across = tiled ? (w + tw - 1) / tw : 1, chunks = tiled ? TIFFNumberOfTiles(tif) : TIFFNumberOfStrips(tif);
+    if (chunks < uint64_t(across) * ((h + th - 1) / th)) return false;
+    std::vector<uint64_t> offsets(chunks), counts(chunks);
+    for (uint32_t c = 0; c < chunks; ++c) {
+        offsets[c] = TIFFGetStrileOffset(tif, c);
+        counts[c] = TIFFGetStrileByteCount(tif, c);
+    }
+    out.Allocate(w, h, gray ? 1 : 4, PixelType::U8, 8);
+    if (tiled && tw < w) TouchPages(out.pixels.data(), out.pixels.size());
+    // rows [r0, r1) of chunk c from buf (null: left out of a sparse file: index 0)
+    const auto store = [&](uint32_t c, const uint8_t* buf, uint32_t r0, uint32_t r1) {
+        const uint32_t x0 = tiled ? (c % across) * tw : 0, y0 = (tiled ? c / across : c) * th;
+        if (x0 >= w || y0 >= h) return;
+        const uint32_t cw = std::min(tw, w - x0);
+        r1 = std::min(r1, h - y0);
+        const uint32_t bps = p.bps, mask = levels - 1;
+        for (uint32_t yy = r0; yy < r1; ++yy) {
+            const uint8_t* s = buf ? buf + size_t(yy) * rowBytes : nullptr;
+            uint8_t* row = out.Row(y0 + yy) + size_t(x0) * (gray ? 1 : 4);
+            const auto run = [&](auto* o, auto of) {
+                if (!s) for (uint32_t x = 0; x < cw; ++x) o[x] = of(0);
+                else if (bps == 8) for (uint32_t x = 0; x < cw; ++x) o[x] = of(s[x]);
+                else for (uint32_t x = 0; x < cw; ++x) o[x] = of(s[x / perByte] >> (8 - bps * (x % perByte + 1)) & mask);
+            };
+            if (gray) run(row, [&](uint32_t i) { return uint8_t(color[i]); });
+            else run(reinterpret_cast<uint32_t*>(row), [&](uint32_t i) { return color[i]; });
+        }
+    };
+    const auto rowsOf = [&](uint32_t c) {
+        const uint32_t y0 = (tiled ? c / across : c) * th;
+        return y0 < h ? std::min(th, h - y0) : 0u;
+    };
+    const bool large = uint64_t(w) * h >= (uint64_t(1) << 20);
+    if (p.comp == COMPRESSION_NONE && p.fill == FILLORDER_MSB2LSB) {  // straight from the file's bytes
+        struct Item { uint32_t c, r0, r1; };
+        std::vector<Item> items;
+        for (uint32_t c = 0; c < chunks; ++c) {
+            const uint32_t rows = rowsOf(c);
+            const uint64_t need = uint64_t(rowBytes) * rows;
+            if (counts[c] && (offsets[c] >= size || need > size - offsets[c] || counts[c] < need)) return false;
+            for (uint32_t r = 0; r < rows; r += 64) items.push_back({c, r, std::min(rows, r + 64)});
+        }
+        const auto run = [&](size_t b, size_t e) {
+            for (size_t i = b; i < e; ++i) store(items[i].c, counts[items[i].c] ? data + offsets[items[i].c] : nullptr, items[i].r0, items[i].r1);
+        };
+        if (large) ParallelRange(items.size(), 1, run);
+        else run(0, items.size());
+        out.decoder = "libtiff (in place)";
+    } else {
+        std::atomic<uint32_t> next{0};
+        std::atomic<bool> failed{false};
+        // (short strips by the handful: neighbours' rows share memory pages)
+        const uint32_t step = std::max(1u, std::min(64 / std::max(th, 1u), chunks / (MaxThreads() * 8)));
+        const auto work = [&](TIFF* t) {
+            Buffer buf{size_t(chunkBytes)};
+            uint32_t b;
+            while ((b = next.fetch_add(step)) < chunks && !failed)
+                for (uint32_t c = b; c < std::min(chunks, b + step); ++c) {
+                    if (!counts[c]) { store(c, nullptr, 0, th); continue; }
+                    const tmsize_t r = tiled ? TIFFReadEncodedTile(t, c, buf.data(), chunkBytes) : TIFFReadEncodedStrip(t, c, buf.data(), chunkBytes);
+                    if (r < 0 || size_t(r) < rowBytes * rowsOf(c)) { failed = true; return; }
+                    store(c, buf.data(), 0, th);
+                }
+        };
+        const bool parallel = large && chunks > 1;
+        if (parallel) {
+            ParallelFor(std::min<size_t>(MaxThreads(), chunks), [&](size_t) {
+                Handle local(data, size);
+                if (!local.tif || (dir > 0 && !TIFFSetDirectory(local.tif, tdir_t(dir)))) { failed = true; return; }
+                work(local.tif);
+            });
+        } else work(tif);
+        if (failed) return false;
+        out.decoder = parallel ? "libtiff (parallel)" : "libtiff";
+    }
+    if (gray) out.isGray = true;
+    else {
+        out.srcChannels = hasMask ? 4 : 3;
+        if (!hasMask) CollapseGrayRGB(out);
+    }
+    return true;
+}
+
 std::vector<Page> PagesOfData(const uint8_t* data, size_t size) { return PagesOf(ScanIfds(data, size)); }
 
 // A strip or tile compressed as JPEG 2000 (34712), w x h at most, by Deneb's own JPEG 2000 path on the CPU: its
@@ -676,6 +839,101 @@ bool DecodeJ2kSamples(const uint8_t* d, size_t n, uint32_t w, uint32_t h, uint32
     }
     return true;
 }
+}
+
+namespace {
+// The strips / tiles still to decode, shared by the CPU's threads, which take them from the front, and the GPUs' lanes,
+// which take batches from the back.
+class Share {
+public:
+    explicit Share(uint32_t n) : v_(uint64_t(n)) {}
+    bool Front(uint32_t step, uint32_t& b, uint32_t& e)
+    {
+        uint64_t v = v_.load();
+        for (;;) {
+            const uint32_t lo = uint32_t(v >> 32), hi = uint32_t(v);
+            if (lo >= hi) return false;
+            b = lo;
+            e = std::min(hi, lo + step);
+            if (v_.compare_exchange_weak(v, uint64_t(e) << 32 | hi)) return true;
+        }
+    }
+    // Those taken from the front so far, and those left.
+    uint32_t Taken() const { return uint32_t(v_.load() >> 32); }
+    uint32_t Left() const { const uint64_t v = v_.load(); return uint32_t(v) - std::min(uint32_t(v), uint32_t(v >> 32)); }
+    // n at once, while keep more than that are left.
+    bool Back(uint32_t n, uint32_t keep, uint32_t& b, uint32_t& e)
+    {
+        uint64_t v = v_.load();
+        for (;;) {
+            const uint32_t lo = uint32_t(v >> 32), hi = uint32_t(v);
+            if (hi - lo < n + keep) return false;
+            b = hi - n;
+            e = hi;
+            if (v_.compare_exchange_weak(v, uint64_t(lo) << 32 | b)) return true;
+        }
+    }
+private:
+    std::atomic<uint64_t> v_;  // front << 32 | back
+};
+
+// A JPEG strip / tile as a GPU decoder sees it: a baseline JPEG of w x h, gray or YCbCr by its component numbers.
+struct JpegKind {
+    uint32_t w = 0, h = 0, nc = 0, hs = 0, vs = 0;
+    bool operator==(const JpegKind& o) const { return w == o.w && h == o.h && nc == o.nc && hs == o.hs && vs == o.vs; }
+};
+
+// The strip / tile d with the file's JPEGTables (t: their bytes without SOI and EOI) put in: a whole JPEG, in out. False:
+// one for the CPU (progressive, 12 bits, RGB, damaged at an end ...).
+bool WholeJpeg(const uint8_t* d, size_t n, const uint8_t* t, size_t tn, std::vector<uint8_t>& out, JpegKind& k)
+{
+    while (n > 4 && d[n - 1] == 0) --n;  // (padding)
+    if (n < 8 || d[0] != 0xFF || d[1] != 0xD8 || d[n - 2] != 0xFF || d[n - 1] != 0xD9) return false;
+    bool frame = false;
+    for (size_t p = 2; p + 4 <= n;) {
+        if (d[p] != 0xFF) return false;
+        const uint8_t m = d[p + 1];
+        if (m == 0xFF) { ++p; continue; }
+        const size_t len = size_t(d[p + 2]) << 8 | d[p + 3];
+        if (len < 2 || p + 2 + len > n) return false;
+        const uint8_t* s = d + p + 4;
+        if (m == 0xC0) {
+            if (len < 8 || s[0] != 8) return false;
+            k.h = uint32_t(s[1]) << 8 | s[2];
+            k.w = uint32_t(s[3]) << 8 | s[4];
+            k.nc = s[5];
+            if ((k.nc != 1 && k.nc != 3) || len < 8 + 3 * size_t(k.nc)) return false;
+            k.hs = k.nc == 1 ? 1 : s[7] >> 4;
+            k.vs = k.nc == 1 ? 1 : s[7] & 15;
+            if (k.nc == 3 && (s[6] != 1 || s[9] != 2 || s[12] != 3 || s[10] != 0x11 || s[13] != 0x11)) return false;
+            frame = true;
+        } else if ((m >= 0xC1 && m <= 0xCF && m != 0xC4 && m != 0xC8) || m == 0xD9) {
+            return false;
+        } else if (m == 0xEE && len >= 14 && !std::memcmp(s, "Adobe", 5) && s[11] != 1) {
+            return false;
+        } else if (m == 0xDA) {
+            if (!frame || s[0] != k.nc) return false;  // (one scan of every component)
+            out.resize(n + tn);
+            std::memcpy(out.data(), d, 2);
+            if (tn) std::memcpy(out.data() + 2, t, tn);
+            std::memcpy(out.data() + 2 + tn, d + 2, n - 2);
+            return true;
+        }
+        p += 2 + len;
+    }
+    return false;
+}
+
+// Threads beside the pool's, one a GPU lane (each mostly waits for its GPU): joined at the end whatever happens.
+struct LaneThreads {
+    std::vector<std::thread> threads;
+    ~LaneThreads() { Join(); }
+    void Join()
+    {
+        for (std::thread& t : threads) t.join();
+        threads.clear();
+    }
+};
 }
 
 uint32_t TiffPageDirectory(const uint8_t* data, size_t size, uint32_t page)
@@ -766,7 +1024,7 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err)
 }
 
 bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels,
-                    uint32_t bands)
+                    uint32_t bands, const DecodeOptions* opt)
 {
     SetTiffHandlers();
     t_tiffError.clear();
@@ -829,11 +1087,13 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         }
     }
     const uint32_t w = p.w, ht = p.h;
+    const double tMask = NowMs();
     Buffer mask;
     bool anyMasked = false;
     const bool maskRead = level.mask >= 0 && ReadMask(data, size, uint32_t(level.mask), w, ht, mask, anyMasked);
     const bool hasMask = maskRead && anyMasked;
     if (maskRead && !anyMasked) mask.Clear();
+    const double tPixels = NowMs();
     if (p.cmyk && hasMask) p.cmyk = p.direct = false;  // (four inks leave no sample for an alpha)
     uint32_t bandsShown = 0;
 
@@ -854,6 +1114,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             th = std::min(th, ht);
         }
         if (!tw || !th) { err = "TIFF: bad strip/tile size"; return false; }
+        if (tiled && tw < w) TouchPages(out.pixels.data(), out.pixels.size());
         const bool separate = p.planar == PLANARCONFIG_SEPARATE && p.spp > 1;
         const uint32_t nChunks = tiled ? TIFFNumberOfTiles(tif) : TIFFNumberOfStrips(tif);
         const uint32_t tilesAcross = tiled ? (w + tw - 1) / tw : 1;
@@ -872,12 +1133,32 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
                            ((p.type == PixelType::U8 && p.src == Src::U8) || (p.type == PixelType::U16 && p.src == Src::U16)) &&
                            p.spp == p.colorCh + (p.alphaSample ? 1u : 0u);
         for (uint32_t d = 0; d < p.colorCh; ++d) wholePixels = wholePixels && p.band[d] == d;
+        // The same but for a mask's alpha: RGB made RGBA, then the mask's row put over it where it hides something.
+        bool maskedRgb = hasMask && p.colorCh == 3 && p.spp == 3 && !p.alphaSample && !separate && !p.palette16 && !p.bits && !p.nodata &&
+                         ((p.type == PixelType::U8 && p.src == Src::U8) || (p.type == PixelType::U16 && p.src == Src::U16));
+        for (uint32_t d = 0; d < 3; ++d) maskedRgb = maskedRgb && p.band[d] == d;
+        const auto maskRow = [&](uint8_t* row, uint32_t x0, uint32_t y, uint32_t cw) {
+            const uint8_t* mr = mask.data() + size_t(y) * w + x0;
+            uint32_t x = 0;
+            const auto put = [&](uint32_t i) {
+                if (p.type == PixelType::U8) row[size_t(i) * 4 + 3] = mr[i];
+                else reinterpret_cast<uint16_t*>(row)[size_t(i) * 4 + 3] = mr[i] ? 65535 : 0;
+            };
+            for (; x + 8 <= cw; x += 8) {
+                uint64_t v;
+                std::memcpy(&v, mr + x, 8);
+                if (v != ~uint64_t(0))
+                    for (uint32_t i = x; i < x + 8; ++i) put(i);
+            }
+            for (; x < cw; ++x) put(x);
+        };
         const uint32_t fileColor = p.cmyk ? 4 : p.rgb ? 3 : 1;
         const uint32_t alphaSampleIndex = fileColor;  // (the first extra sample)
         const bool swapped = TIFFIsByteSwapped(tif) != 0;
         // The rows [r0, r1) of chunk c, from buf (its rows rowBytes apart; null: a chunk the file leaves out).
-        // fileBytes: straight from the file, in its byte order.
-        const auto storeRows = [&](uint32_t c, const uint8_t* buf, uint32_t r0, uint32_t r1, bool fileBytes) {
+        // fileBytes: straight from the file, in its byte order. rgba: an RGB chunk with a fourth byte a pixel, as the
+        // iGPU gives it.
+        const auto storeRows = [&](uint32_t c, const uint8_t* buf, uint32_t r0, uint32_t r1, bool fileBytes, bool rgba = false) {
             const uint32_t plane = separate ? c / chunksPerPlane : 0, idx = c % chunksPerPlane;
             const uint32_t x0 = tiled ? (idx % tilesAcross) * tw : 0, y0 = tiled ? (idx / tilesAcross) * th : idx * th;
             if (x0 >= w || y0 >= ht) return;
@@ -904,12 +1185,29 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             thread_local std::vector<uint64_t> unpacked;
             for (uint32_t yy = r0; yy < r1; ++yy) {
                 uint8_t* row = out.Row(y0 + yy) + size_t(x0) * pixelBytes;
-                const uint8_t* src = buf ? buf + size_t(yy) * rowBytes : nullptr;
+                const uint8_t* src = buf ? buf + size_t(yy) * (rgba ? size_t(tw) * 4 : rowBytes) : nullptr;
+                if (rgba) {
+                    if ((wholePixels && pad) || maskedRgb) {
+                        std::memcpy(row, src, size_t(cw) * 4);
+                        if (maskedRgb) maskRow(row, x0, y0 + yy, cw);
+                        continue;
+                    }
+                    unpacked.resize((size_t(cw) * 3 + 7) / 8);
+                    uint8_t* q = reinterpret_cast<uint8_t*>(unpacked.data());
+                    for (uint32_t x = 0; x < cw; ++x, q += 3) std::memcpy(q, src + size_t(x) * 4, 3);
+                    src = reinterpret_cast<const uint8_t*>(unpacked.data());
+                }
                 if (src && p.bits) {  // odd depths: to 32 / 64-bit samples first
                     unpacked.resize(size_t(cw) * spc);
                     if (sb == 4) UnpackBits(src, p.bps, p.sf == SAMPLEFORMAT_INT, size_t(cw) * spc, reinterpret_cast<uint32_t*>(unpacked.data()));
                     else UnpackBits(src, p.bps, p.sf == SAMPLEFORMAT_INT, size_t(cw) * spc, unpacked.data());
                     src = reinterpret_cast<const uint8_t*>(unpacked.data());
+                }
+                if (src && maskedRgb) {
+                    if (p.type == PixelType::U8) RgbToRgba8(src, row, cw);
+                    else RgbToRgba16(src, reinterpret_cast<uint16_t*>(row), cw, k.swap);
+                    maskRow(row, x0, y0 + yy, cw);
+                    continue;
                 }
                 if (src && wholePixels) {
                     if (p.type == PixelType::U8) {
@@ -1033,10 +1331,11 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         }
         std::mutex errMutex;
         std::string chunkErr;  // (a decoder's own, from any thread)
+        std::atomic<uint32_t> byNvjpeg{0}, byIgpu{0}, byNvj2k{0};  // strips / tiles each GPU decoded
         if (!done) {
             // JPEG XL and JPEG 2000 strips / tiles, which libtiff has no codec for: decoded here, from the file's bytes
             const bool ownJxl = p.comp == 50002 || p.comp == 52546, ownJ2k = p.comp == 34712;
-            parallel = p.comp != COMPRESSION_NONE && !ownJ2k && nChunks >= 8 && large;
+            parallel = p.comp != COMPRESSION_NONE && nChunks >= 8 && large;
             const auto readChunk = [&](TIFF* t, uint32_t c, Buffer& buf) {
                 if (!planeUsed(c)) return true;
                 if (!counts[c]) { storeRows(c, nullptr, 0, th, false); return true; }  // (a sparse file's)
@@ -1064,17 +1363,208 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             };
             if (parallel) {
                 const size_t workers = std::min<size_t>(MaxThreads(), nChunks);
-                std::atomic<uint32_t> next{0};
+                const unsigned j2kThreads = std::max(1u, unsigned(MaxThreads() / workers));
                 const uint32_t dir = level.dir;
+                std::vector<uint32_t> order;  // the chunks to read
+                order.reserve(nChunks);
+                for (uint32_t c = 0; c < nChunks; ++c)
+                    if (planeUsed(c)) order.push_back(c);
+                Share share{uint32_t(order.size())};
+                // short strips by the handful: neighbours' rows share memory pages
+                const uint32_t step = std::max(1u, std::min(64 / std::max(th, 1u), uint32_t(order.size() / (workers * 8))));
+                const auto openLocal = [&](Handle& local) {
+                    if (!local.tif || (dir > 0 && !TIFFSetDirectory(local.tif, tdir_t(dir)))) { failed = true; return false; }
+                    if (p.jpegYcc) TIFFSetField(local.tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
+                    return true;
+                };
+                const uint64_t chunkPx = uint64_t(tw) * th;
+                const uint8_t* tables = nullptr;
+                uint32_t tablesN = 0;
+                JpegKind kind;  // the first tile's: the others are like it, or the CPU's
+                const auto inside = [&](uint32_t c) { return counts[c] && offsets[c] < size && counts[c] <= size - offsets[c]; };
+                const CpuGpu jpegPath = opt ? JpegPathOf(*opt) : CpuGpu::ForceCpu, j2kPath = opt ? opt->j2kPath : CpuGpu::ForceCpu;
+                bool jpegGpu = false;
+                if (p.comp == COMPRESSION_JPEG && p.bps == 8 && jpegPath != CpuGpu::ForceCpu && (p.jpegYcc ? spc == 3 : spc == 1)) {
+                    void* t = nullptr;
+                    if (TIFFGetField(tif, TIFFTAG_JPEGTABLES, &tablesN, &t) && t && tablesN >= 4) {
+                        tables = static_cast<const uint8_t*>(t);
+                        const bool whole = tables[0] == 0xFF && tables[1] == 0xD8 && tables[tablesN - 2] == 0xFF && tables[tablesN - 1] == 0xD9;
+                        jpegGpu = whole;
+                        tables += 2;
+                        tablesN -= 4;
+                    } else {
+                        tablesN = 0;
+                        jpegGpu = true;
+                    }
+                    std::vector<uint8_t> first;
+                    size_t i = 0;
+                    while (i < order.size() && !inside(order[i])) ++i;
+                    jpegGpu = jpegGpu && i < order.size() &&
+                              WholeJpeg(data + offsets[order[i]], size_t(counts[order[i]]), tables, tablesN, first, kind) &&
+                              kind.w == tw && kind.h == th && kind.nc == spc;
+                }
+                // A lane's loop: batches of n tiles made whole JPEGs, a slot the GPU cannot have filled with another's.
+                // It takes one only while the CPU, at the rate it has gone so far (until that is known: 90 MP/s a
+                // thread, an i9-14900HX's), needs longer for the tiles left than the lane for the batch (as its last
+                // ones took, in this file or one before): nobody waits for a GPU at the end, and a CPU of many cores
+                // mostly does without them. Forced (deneb-cli --gpu, --igpu): the first batch whatever it takes.
+                const double tStart = NowMs();
+                const auto cpuMs = [&](uint32_t tiles, double kpxPerMs = 90) {
+                    const uint32_t taken = share.Taken();
+                    const double ms = NowMs() - tStart;
+                    const double perMs = taken > workers * 2 && ms > 1 ? (taken - double(workers)) / ms : kpxPerMs * 1e3 * double(workers) / double(chunkPx);
+                    return tiles / perMs;
+                };
+                const auto jpegLane = [&](uint32_t n, bool forced, std::atomic<float>& msPerMp, auto&& decode, auto&& cpu, bool rgba, std::atomic<uint32_t>& by) {
+                    std::vector<std::vector<uint8_t>> whole(n);
+                    std::vector<const uint8_t*> ptr(n);
+                    std::vector<size_t> len(n);
+                    std::vector<bool> ok(n);
+                    uint32_t b, e;
+                    for (;;) {
+                        const uint32_t left = share.Left();
+                        const double mp = double(chunkPx) * n / 1e6;
+                        if (failed || left < n || (!forced && cpuMs(left - n) < msPerMp * mp * 1.5) || !share.Back(n, 0, b, e)) return;
+                        forced = false;
+                        const double tBatch = NowMs();
+                        uint32_t good = n;
+                        for (uint32_t i = 0; i < n; ++i) {
+                            const uint32_t c = order[b + i];
+                            JpegKind k;
+                            ok[i] = inside(c) && WholeJpeg(data + offsets[c], size_t(counts[c]), tables, tablesN, whole[i], k) && k == kind;
+                            if (ok[i]) good = i;
+                        }
+                        const uint8_t* px = nullptr;
+                        if (good < n) {
+                            for (uint32_t i = 0; i < n; ++i) {
+                                const auto& j = whole[ok[i] ? i : good];
+                                ptr[i] = j.data();
+                                len[i] = j.size();
+                            }
+                            std::string e2;
+                            px = decode(ptr.data(), len.data(), n, e2);
+                            if (!px) Log("TIFF: %u JPEG tiles left to the CPU (%s)", n, e2.c_str());
+                        }
+                        for (uint32_t i = 0; i < n && !failed; ++i) {
+                            if (px && ok[i]) {
+                                storeRows(order[b + i], px + size_t(i) * chunkPx * (rgba ? 4 : spc), 0, th, false, rgba);
+                                ++by;
+                            } else cpu(order[b + i]);
+                        }
+                        if (good < n && !px) return;  // (a GPU that failed once is left alone)
+                        msPerMp = float((msPerMp + (NowMs() - tBatch) / mp) / 2);
+                    }
+                };
+                // ms a million pixels in a batch (measured: RTX 4060 Laptop, woken from idle, 128 tiles of 512x512 in 90 ms;
+                // UHD Graphics, 8 of them in 20), then learned.
+                static std::atomic<float> s_nvjpegMs{2.7f}, s_igpuMs{9.5f};
+                const auto batchOf = [&](uint64_t px) { return uint32_t(std::clamp<uint64_t>(px / chunkPx, 1, 256)); };
+                const bool v2 = kind.hs == 2 && kind.vs == 2, engineKind = kind.nc == 1 || v2 || (kind.hs == 2 && kind.vs == 1);
+                std::unique_ptr<nvj2k::TileLanes> j2k;
+                // The GPUs take tiles too, each on threads of its own: the time of one decoder alone is about the same
+                // on the CPU, nvJPEG and the iGPU's engine, so they share the picture. A tile a GPU does not decode is
+                // read by its lane as the CPU's threads read them.
+                LaneThreads lanes;  // (after all its threads use: joined first)
+                const auto addLane = [&](auto body) {
+                    lanes.threads.emplace_back([&, body] {
+                        // (above the pool's threads, which take every core: it mostly waits, and its GPU for it)
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                        try {
+                            std::unique_ptr<Handle> local;  // for the tiles a GPU leaves
+                            Buffer buf;
+                            body([&](uint32_t c) {
+                                if (!local) {
+                                    local = std::make_unique<Handle>(data, size);
+                                    if (!openLocal(*local)) return;
+                                    buf.Resize(chunkBytes);
+                                    SetThreadLimit(1);
+                                }
+                                if (!failed && !readChunk(local->tif, c, buf)) failed = true;
+                            });
+                        } catch (const std::exception&) {  // (std::bad_alloc)
+                            failed = true;
+                        }
+                    });
+                };
+                if (jpegGpu && jpegPath != CpuGpu::ForceIgpu) {
+                    if (jpegPath == CpuGpu::ForceGpu && opt->jpegPath == CpuGpu::ForceGpu) {
+                        nvj2k::StartInit();
+                        nvj2k::WaitReady(30000);
+                    }
+                    // (a batch takes 20 ms and little more for each tile: 32 of 512x512 go at 0.4 GP/s, 128 at 1)
+                    const uint32_t n = std::min(128u, batchOf(32 << 20));
+                    if (nvj2k::GetState() == nvj2k::State::Ready && order.size() >= n)
+                        for (int k = 0; k < nvjpg::kTileLanes; ++k)
+                            addLane([&, k, n](auto&& cpu) {
+                                nvjpg::TileLane lane(k, tw, th, spc == 1, n);
+                                if (!lane.Ok()) { Log("TIFF: no nvJPEG lane (%s)", lane.Why().c_str()); return; }
+                                jpegLane(n, jpegPath == CpuGpu::ForceGpu && opt->jpegPath == CpuGpu::ForceGpu, s_nvjpegMs, [&](auto d, auto s, uint32_t, std::string& e) { return lane.Decode(d, s, e); },
+                                         cpu, false, byNvjpeg);
+                            });
+                }
+                if (jpegGpu && engineKind && jpegPath != CpuGpu::ForceGpu) {
+                    if (jpegPath == CpuGpu::ForceIgpu) {
+                        igpu::StartInit();
+                        igpu::WaitReady(30000);
+                    }
+                    const uint32_t n = std::min(8u, batchOf(16 << 20));  // (frame by frame: 1.6 ms one of 512x512)
+                    if (igpu::GetState() == igpu::State::Ready && order.size() >= n)
+                        addLane([&, n](auto&& cpu) {
+                            igpu::Tiles tiles(tw, th, spc == 1, v2);
+                            if (!tiles.Ok()) return;
+                            jpegLane(n, jpegPath == CpuGpu::ForceIgpu, s_igpuMs, [&](auto d, auto s, uint32_t count, std::string& e) { return tiles.Decode(d, s, count, e); }, cpu,
+                                     spc == 3, byIgpu);
+                        });
+                }
+                if (ownJ2k && (p.bps == 8 || p.bps == 16) && j2kPath != CpuGpu::ForceCpu && j2kPath != CpuGpu::ForceIgpu) {
+                    if (j2kPath == CpuGpu::ForceGpu) {
+                        nvj2k::StartInit();
+                        nvj2k::WaitReady(30000);
+                    }
+                    if (order.size() >= 16) j2k = std::make_unique<nvj2k::TileLanes>();
+                    if (j2k && j2k->Ok())
+                        for (int k = 0; k < nvj2k::kTileLanes; ++k)
+                            addLane([&, k](auto&& cpu) {
+                                // (as jpegLane's rule: not the last tiles, which the CPU has sooner; a thread of an
+                                // i9-14900HX decodes 4.7 MP/s, RTX 4060 Laptop a 512x512 tile in 50 ms a lane)
+                                static std::atomic<float> s_msPerMp{190.0f};
+                                const double mp = double(chunkPx) / 1e6;
+                                uint32_t b, e, bad = 0;
+                                while (!failed && bad < 2 && (j2kPath == CpuGpu::ForceGpu || cpuMs(share.Left(), 4.7) > s_msPerMp * mp) &&
+                                       share.Back(1, 0, b, e)) {
+                                    const double tTile = NowMs();
+                                    const uint32_t c = order[b];
+                                    std::string e2;
+                                    const uint8_t* px = inside(c) ? j2k->Decode(k, data + offsets[c], size_t(counts[c]), tw, th, spc, p.bps / 8, e2) : nullptr;
+                                    if (px) {
+                                        storeRows(c, px, 0, th, false);
+                                        ++byNvj2k;
+                                        s_msPerMp = float(s_msPerMp * 0.75 + (NowMs() - tTile) / mp * 0.25);
+                                    } else {
+                                        if (counts[c]) ++bad;  // (not one for it: the CPU has the rest)
+                                        cpu(c);
+                                    }
+                                }
+                            });
+                }
                 ParallelFor(workers, [&](size_t) {
                     Handle local(data, size);
-                    if (!local.tif || (dir > 0 && !TIFFSetDirectory(local.tif, tdir_t(dir)))) { failed = true; return; }
-                    if (p.rgb && p.comp == COMPRESSION_JPEG) TIFFSetField(local.tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
+                    if (!openLocal(local)) return;
+                    // A JPEG 2000 tile's own threads: this worker's share of them (one, but for a few large tiles).
+                    struct Limit {
+                        unsigned before = ThreadLimit();
+                        ~Limit() { SetThreadLimit(before); }
+                    } limit;
+                    if (ownJ2k) SetThreadLimit(j2kThreads);
                     Buffer buf{chunkBytes};
-                    uint32_t c;
-                    while ((c = next.fetch_add(1)) < nChunks && !failed)
-                        if (!readChunk(local.tif, c, buf)) { failed = true; return; }
+                    uint32_t b, e;
+                    while (!failed && share.Front(step, b, e))
+                        for (uint32_t i = b; i < e; ++i)
+                            if (!readChunk(local.tif, order[i], buf)) { failed = true; return; }
                 });
+                const double tCpu = NowMs();
+                lanes.Join();
+                if (byNvjpeg || byIgpu || byNvj2k) Log("TIFF: the GPUs' last tiles %.1f ms after the CPU's", NowMs() - tCpu);
             } else {
                 Buffer buf{chunkBytes};
                 for (uint32_t c = 0; c < nChunks && !failed; ++c)
@@ -1104,13 +1594,21 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             });
         }
         out.decoder = done ? "libtiff (in place)" : parallel ? "libtiff (parallel)" : "libtiff";
+        if (byNvjpeg || byIgpu)  // (IsGpuJpegDecoder: a level or so from libjpeg-turbo's pixels)
+            out.decoder = std::string("libtiff + ") + (byNvjpeg && byIgpu ? "nvJPEG + iGPU" : byNvjpeg ? "nvJPEG" : "JPEG engine (iGPU)");
+        if (byNvj2k) out.decoder = "OpenJPEG + nvJPEG2000";
+        if (byNvjpeg || byIgpu || byNvj2k)
+            Log("TIFF: of %u strips / tiles nvJPEG decoded %u, the iGPU's engine %u, nvJPEG2000 %u", nChunks, byNvjpeg.load(), byIgpu.load(), byNvj2k.load());
         if (p.cmyk) {
             uint32_t count = 0;
             void* icc = nullptr;
             if (!TIFFGetField(tif, TIFFTAG_ICCPROFILE, &count, &icc) || !icc) count = 0;
             out.cmyk = CmykTable::For(static_cast<const uint8_t*>(icc), count);
         }
+    } else if (p.table && DecodeTable(data, size, tif, level.dir, p, hasMask, out)) {
+        // (a palette, or a gray scale of 1 to 4 bits)
     } else {
+        t_tiffError.clear();  // (DecodeTable's)
         // Generic path: libtiff converts to 8-bit RGBA (handles palette, CMYK, YCbCr, 1/2/4-bit, ...).
         out.Allocate(w, ht, 4, PixelType::U8, 8);
         uint16_t stored = ORIENTATION_TOPLEFT;  // (this IFD's own: the rows as they are, turned below)
@@ -1139,6 +1637,7 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         ApplyOrientation(out, orient);
         out.orientation = orient;
     }
+    if (LogEnabled()) Log("TIFF: %ux%u, mask %.1f ms, pixels %.1f ms", w, ht, tPixels - tMask, NowMs() - tPixels);
     const uint16_t comp = p.comp;
     static const char* kComp[] = {"", "none", "CCITT RLE", "CCITT G3", "CCITT G4", "LZW", "OJPEG", "JPEG"};
     std::string details = comp < 8 ? kComp[comp] : comp == COMPRESSION_ADOBE_DEFLATE || comp == COMPRESSION_DEFLATE ? "deflate"

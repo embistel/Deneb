@@ -167,6 +167,20 @@ public:
             cv_.wait_for(lk, std::chrono::microseconds(int64_t(left * 1000) + 1));
         }
     }
+    // An input request (when wanted; output false) or an output, whichever there is first; S_OK or as Take.
+    HRESULT TakeEither(bool input, bool& output, double deadline)
+    {
+        std::unique_lock lk(m_);
+        for (;;) {
+            if (FAILED(error_)) return error_;
+            if (input && need_ > 0) { --need_; output = false; return S_OK; }
+            if (have_ > 0) { --have_; output = true; return S_OK; }
+            if (stopped_) return MF_E_SHUTDOWN;
+            const double left = deadline - NowMs();
+            if (left <= 0) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            cv_.wait_for(lk, std::chrono::microseconds(int64_t(left * 1000) + 1));
+        }
+    }
     // Set up again (a new size): the requests of before are void; it asks again.
     void Reset()
     {
@@ -201,6 +215,9 @@ struct Engine {
     UINT w = 0, h = 0;                 // the size it is set up for (0: none)
     ComPtr<IMFMediaBuffer> input;      // the file's bytes for it, kept for the next file
     DWORD inputMax = 0;
+    ComPtr<ID3D11Buffer> tiles;        // Tiles: a batch's pixels, mapped between calls
+    UINT tilesBytes = 0;
+    bool tilesMapped = false;
     ComPtr<ID3D11Texture2D> bindable;  // when the decoder's texture is not one a shader reads: a copy of it
 };
 
@@ -624,6 +641,138 @@ bool DecodeLocked(const uint8_t* data, size_t size, Image& out, std::string& err
     return true;
 }
 
+// Tiles::Decode, under g_decodeM. Up to all of the batch on its way through the decoder at once: each frame's shader pass
+// is queued as it comes out, and the CPU waits once, for the batch's pixels.
+const uint8_t* DecodeTiles(const uint8_t* const* data, const size_t* sizes, uint32_t count, UINT w, UINT h, bool gray, bool v2,
+                           std::string& err)
+{
+    Engine& e = g_e;
+    ID3D11DeviceContext* c = e.context.Get();
+    if (TestMode() == "fail") { err = "a failure made for a test (DENEB_IGPU_TEST=fail)"; return nullptr; }
+    const UINT rowBytes = w * (gray ? 1 : 4), tileBytes = rowBytes * h, all = tileBytes * count;
+    HRESULT hr = S_OK;
+    if (e.tilesMapped) c->Unmap(e.tiles.Get(), 0);
+    e.tilesMapped = false;
+    if (e.tilesBytes < all) {
+        e.tiles.Reset();
+        e.tilesBytes = 0;
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = all;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        if (FAILED(hr = e.device->CreateBuffer(&bd, nullptr, &e.tiles))) { err = HrText("CreateBuffer", hr); return nullptr; }
+        e.tilesBytes = all;
+    }
+    if (!e.mft && !CreateDecoder(err)) return nullptr;
+    if (!Configure(w, h, err)) return nullptr;
+    const double deadline = NowMs() + 1000;  // (a batch takes 20 ms)
+    const auto failed = [&](const char* what, HRESULT r) {
+        err = r == HRESULT_FROM_WIN32(ERROR_TIMEOUT) ? Format("the JPEG engine did not answer (%s)", what) : HrText(what, r);
+        DropDecoder();  // (in a state not known)
+        return nullptr;
+    };
+    const UINT pairs = (w + 1) / 2;
+    uint32_t sent = 0, got = 0;
+    ComPtr<IMFSample> waiting;  // the next input, made
+    while (got < count) {
+        bool output = false;
+        if (FAILED(hr = e.pump->TakeEither(sent < count, output, deadline))) return failed("a tile", hr);
+        if (!output) {
+            if (!waiting) {
+                ComPtr<IMFMediaBuffer> mb;
+                BYTE* p = nullptr;
+                if (FAILED(hr = g_mf.CreateMemoryBuffer(DWORD(sizes[sent]), &mb)) || FAILED(hr = mb->Lock(&p, nullptr, nullptr)))
+                    return failed("MFCreateMemoryBuffer", hr);
+                std::memcpy(p, data[sent], sizes[sent]);
+                mb->Unlock();
+                mb->SetCurrentLength(DWORD(sizes[sent]));
+                if (FAILED(hr = g_mf.CreateSample(&waiting)) || FAILED(hr = waiting->AddBuffer(mb.Get()))) return failed("MFCreateSample", hr);
+                waiting->SetSampleTime(LONGLONG(sent) * 333333);
+                waiting->SetSampleDuration(333333);
+            }
+            hr = e.mft->ProcessInput(0, waiting.Get(), 0);
+            if (hr == MF_E_NOTACCEPTING) continue;  // (a request from before it was set up again)
+            if (FAILED(hr)) return failed("ProcessInput", hr);
+            waiting.Reset();
+            ++sent;
+            continue;
+        }
+        MFT_OUTPUT_DATA_BUFFER ob{};
+        DWORD status = 0;
+        hr = e.mft->ProcessOutput(0, 1, &ob, &status);
+        if (ob.pEvents) ob.pEvents->Release();
+        ComPtr<IMFSample> decoded;
+        decoded.Attach(ob.pSample);
+        if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+            ComPtr<IMFMediaType> ot;
+            if (FAILED(hr = e.mft->GetOutputAvailableType(0, 0, &ot)) || FAILED(hr = e.mft->SetOutputType(0, ot.Get(), 0)))
+                return failed("SetOutputType", hr);
+            e.bindable.Reset();
+            continue;
+        }
+        if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) continue;
+        if (FAILED(hr) || !decoded) return failed("ProcessOutput", FAILED(hr) ? hr : E_POINTER);
+        // The frames come in the order they went in. (Not by their sample times: after a new size the first two outputs
+        // both had the first input's, and every tile landed one place off.) One left out would be missed at the end.
+        const uint32_t tile = got;
+        ComPtr<IMFMediaBuffer> mb;
+        ComPtr<IMFDXGIBuffer> dx;
+        ComPtr<ID3D11Texture2D> tex;
+        UINT sub = 0;
+        if (FAILED(hr = decoded->GetBufferByIndex(0, &mb)) || FAILED(hr = mb.As(&dx)) || FAILED(hr = dx->GetResource(IID_PPV_ARGS(&tex))))
+            return failed("the decoded texture", hr);
+        dx->GetSubresourceIndex(&sub);
+        D3D11_TEXTURE2D_DESC td{};
+        tex->GetDesc(&td);
+        if (td.Width < w || td.Height < h || !(td.BindFlags & D3D11_BIND_SHADER_RESOURCE)) return failed("the decoded texture", E_UNEXPECTED);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_R8G8B8A8_UINT;
+        if (td.ArraySize > 1) {
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            sd.Texture2DArray.MipLevels = 1;
+            sd.Texture2DArray.FirstArraySlice = sub;
+            sd.Texture2DArray.ArraySize = 1;
+        } else {
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sd.Texture2D.MipLevels = 1;
+        }
+        ComPtr<ID3D11ShaderResourceView> srv;
+        ComPtr<ID3D11UnorderedAccessView> uav;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+        ud.Format = DXGI_FORMAT_R32_TYPELESS;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.FirstElement = tile * (tileBytes / 4);
+        ud.Buffer.NumElements = tileBytes / 4;
+        ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        if (FAILED(hr = e.device->CreateShaderResourceView(tex.Get(), &sd, &srv)) ||
+            FAILED(hr = e.device->CreateUnorderedAccessView(e.tiles.Get(), &ud, &uav)))
+            return failed("a tile's views", hr);
+        const UINT words = tileBytes / 4, across = std::min<UINT>((words + 63) / 64, 32768);
+        Constants k{w, h, pairs, rowBytes, v2 ? 1u : 0u, (h + 1) / 2, 0, across * 64, tileBytes, {}};
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(hr = c->Map(e.constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return failed("Map", hr);
+        std::memcpy(m.pData, &k, sizeof k);
+        c->Unmap(e.constants.Get(), 0);
+        c->CSSetShader(gray ? e.gray.Get() : e.rgba.Get(), nullptr, 0);
+        c->CSSetConstantBuffers(0, 1, e.constants.GetAddressOf());
+        c->CSSetShaderResources(0, 1, srv.GetAddressOf());
+        c->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
+        if (gray) c->Dispatch(across, (words + across * 64 - 1) / (across * 64), 1);
+        else c->Dispatch((pairs + 63) / 64, (h + 3) / 4, 1);
+        ID3D11UnorderedAccessView* noUav = nullptr;
+        ID3D11ShaderResourceView* noSrv = nullptr;
+        c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
+        c->CSSetShaderResources(0, 1, &noSrv);
+        ++got;
+    }
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(hr = c->Map(e.tiles.Get(), 0, D3D11_MAP_READ, 0, &m)) || !m.pData) return failed("Map", hr);
+    e.tilesMapped = true;
+    return static_cast<const uint8_t*>(m.pData);
+}
+
 // One decode before the first one asked for, which would take long: of file, the photo the viewer opened with, when
 // the engine takes it (the decoder then set up for the size of its neighbours, mostly the same), else of a 256x256
 // JPEG made here.
@@ -870,6 +1019,46 @@ bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, int 
     g_failedInRow = 0;
     ++g_decodes;
     return true;
+}
+
+Tiles::Tiles(uint32_t w, uint32_t h, bool gray, bool v2) : w_(w), h_(h), gray_(gray), v2_(v2)
+{
+    // (whole groups of four bytes, and a raw view's 16-byte start, for each tile)
+    if (g_state.load() != State::Ready || g_screen.load() > 0 || !w || !h || w > 16384 || h > 16384 || (w & 15) || (h & 1)) return;
+    ok_ = g_decodeM.try_lock();
+}
+
+Tiles::~Tiles()
+{
+    if (!ok_) return;
+    Engine& e = g_e;
+    if (e.tilesMapped) e.context->Unmap(e.tiles.Get(), 0);
+    e.tilesMapped = false;
+    const bool lost = !e.mft;
+    g_decodeM.unlock();
+    if (lost) {
+        std::thread([] {
+            std::lock_guard relock(g_decodeM);
+            std::string e2;
+            if (!g_e.mft && !CreateDecoder(e2)) Log("iGPU JPEG: decoder not made again (%s)", e2.c_str());
+        }).detach();
+    }
+}
+
+const uint8_t* Tiles::Decode(const uint8_t* const* data, const size_t* sizes, uint32_t count, std::string& err)
+{
+    if (!ok_ || !count) { err = "the iGPU's JPEG engine is not available"; return nullptr; }
+    if (uint64_t(w_) * h_ * (gray_ ? 1 : 4) * count > (uint64_t(1) << 28)) { err = "too many tiles at once"; return nullptr; }
+    const uint8_t* px = DecodeTiles(data, sizes, count, w_, h_, gray_, v2_, err);
+    if (!px) {
+        ++g_failed;
+        Log("iGPU JPEG: tiles not decoded (%s)", err.c_str());
+        if (++g_failedInRow >= 3) Settle(State::Unavailable, "three decodes in a row failed (" + err + ")");
+        return nullptr;
+    }
+    g_failedInRow = 0;
+    g_decodes += int(count);
+    return px;
 }
 
 Decoder ForScreen(bool nvjpeg, std::string* reason)

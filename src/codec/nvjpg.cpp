@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #ifdef DENEB_WITH_NVJPEG
 #include <cuda_runtime_api.h>
@@ -42,6 +43,32 @@ struct Session {
 };
 std::timed_mutex g_mutex;  // one decode at a time: one state, one set of buffers
 Session g_s;
+
+// A TIFF's tiles (TileLane): kept from file to file, but for more memory than kKeepBytes.
+struct Lane {
+    std::mutex busy;
+    cudaStream_t cs = nullptr;
+    cudaEvent_t landed = nullptr;
+    nvjpegJpegState_t state = nullptr;
+    void* dev = nullptr;
+    void* pin = nullptr;
+    size_t cap = 0;
+    int batch = 0, format = -1;  // what the state is initialised for
+    uint64_t need = 0;
+};
+Lane g_lanes[kTileLanes];
+
+void DropLane(Lane& l)
+{
+    if (l.state) nvjpegJpegStateDestroy(l.state);
+    if (l.dev) cudaFree(l.dev);
+    if (l.pin) cudaFreeHost(l.pin);
+    l.state = nullptr;
+    l.dev = l.pin = nullptr;
+    l.cap = 0;
+    l.batch = 0;
+    l.need = 0;
+}
 
 constexpr size_t kStageBytes = size_t(16) << 20;   // a band of rows to host memory while the CPU spreads the last one
 constexpr size_t kKeepBytes = size_t(768) << 20;   // a decode that took more GPU memory than this gives it back after
@@ -182,6 +209,93 @@ std::string MemoryWhyNot(uint64_t width, uint64_t height, uint64_t samples, unsi
     (void)width; (void)height; (void)samples; (void)components;
 #endif
     return why;
+}
+
+TileLane::TileLane(int index, uint32_t w, uint32_t h, bool gray, uint32_t count) : index_(index), w_(w), h_(h), count_(count), gray_(gray)
+{
+#ifdef DENEB_WITH_NVJPEG
+    if (index < 0 || index >= kTileLanes || nvj2k::GetState() != nvj2k::State::Ready) { why_ = "CUDA is not up"; return; }
+    Lane& l = g_lanes[index];
+    if (!l.busy.try_lock()) { why_ = "the GPU was decoding another image"; return; }
+    const auto fail = [&](const std::string& why) {
+        DropLane(l);
+        l.busy.unlock();
+        why_ = why;
+    };
+    {   // nvJPEG's handle, made with the first decode's session (its warm-up holds the lock for a moment)
+        std::unique_lock lk(g_mutex, std::defer_lock);
+        if (!lk.try_lock_for(std::chrono::milliseconds(40)) || !Open(g_s)) { fail("nvJPEG is busy or unavailable"); return; }
+    }
+    const size_t bytes = size_t(w) * h * (gray ? 1 : 3) * count;
+    const uint64_t need = NeedBytes(w, uint64_t(h) * count, uint64_t(w) * h * count * (gray ? 1 : 3), gray ? 1 : 3);
+    std::string why;
+    if (need > l.need && !Fits(w, uint64_t(h) * count, need - l.need, why)) { fail(why); return; }
+    if (!l.cs && (cudaStreamCreateWithFlags(&l.cs, cudaStreamNonBlocking) != cudaSuccess ||
+                  cudaEventCreateWithFlags(&l.landed, cudaEventDisableTiming | cudaEventBlockingSync) != cudaSuccess))
+        { fail("no CUDA stream"); return; }
+    if (l.cap < bytes) {
+        if (l.dev) cudaFree(l.dev);
+        if (l.pin) cudaFreeHost(l.pin);
+        l.dev = l.pin = nullptr;
+        l.cap = 0;
+        if (cudaMalloc(&l.dev, bytes) != cudaSuccess || cudaHostAlloc(&l.pin, bytes, cudaHostAllocDefault) != cudaSuccess)
+            { fail("out of GPU memory"); return; }
+        l.cap = bytes;
+    }
+    if (!l.state && nvjpegJpegStateCreate(g_s.handle, &l.state) != NVJPEG_STATUS_SUCCESS) { fail("nvJPEG could not start"); return; }
+    const int format = gray ? NVJPEG_OUTPUT_Y : NVJPEG_OUTPUT_RGBI;
+    if (l.batch != int(count) || l.format != format) {
+        if (nvjpegDecodeBatchedInitialize(g_s.handle, l.state, int(count), 1, nvjpegOutputFormat_t(format)) != NVJPEG_STATUS_SUCCESS)
+            { fail("nvJPEG refused the batch"); return; }
+        l.batch = int(count);
+        l.format = format;
+    }
+    l.need = std::max(l.need, need);
+    ok_ = true;
+#else
+    why_ = "built without nvJPEG";
+#endif
+}
+
+TileLane::~TileLane()
+{
+#ifdef DENEB_WITH_NVJPEG
+    if (!ok_) return;
+    Lane& l = g_lanes[index_];
+    if (l.need > kKeepBytes) DropLane(l);
+    l.busy.unlock();
+#endif
+}
+
+const uint8_t* TileLane::Decode(const uint8_t* const* data, const size_t* sizes, std::string& err)
+{
+#ifdef DENEB_WITH_NVJPEG
+    if (!ok_) { err = why_; return nullptr; }
+    Lane& l = g_lanes[index_];
+    if (!l.state) { err = "nvJPEG failed before"; return nullptr; }
+    const size_t pitch = size_t(w_) * (gray_ ? 1 : 3), bytes = pitch * h_;
+    std::vector<nvjpegImage_t> img(count_);
+    for (uint32_t i = 0; i < count_; ++i) {
+        img[i] = {};
+        img[i].channel[0] = static_cast<unsigned char*>(l.dev) + bytes * i;
+        img[i].pitch[0] = pitch;
+    }
+    const double t0 = NowMs();
+    const nvjpegStatus_t st = nvjpegDecodeBatched(g_s.handle, l.state, data, sizes, img.data(), l.cs);
+    if (st != NVJPEG_STATUS_SUCCESS || cudaMemcpyAsync(l.pin, l.dev, bytes * count_, cudaMemcpyDeviceToHost, l.cs) != cudaSuccess ||
+        cudaEventRecord(l.landed, l.cs) != cudaSuccess || cudaEventSynchronize(l.landed) != cudaSuccess) {
+        err = Format("nvJPEG failed on a batch of tiles (status %d)", int(st));
+        cudaStreamSynchronize(l.cs);
+        DropLane(l);  // a fresh state for the next file
+        return nullptr;
+    }
+    gpuload::AddOwnGpuMs((NowMs() - t0) / kTileLanes);  // not counted as other programs' load (the lanes overlap)
+    return static_cast<const uint8_t*>(l.pin);
+#else
+    (void)data; (void)sizes;
+    err = why_;
+    return nullptr;
+#endif
 }
 
 bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, bool wait)

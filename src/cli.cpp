@@ -10,7 +10,7 @@
 //                                            --gap: idle that long before each)
 //   (every decode: --threads N: on N threads at most, as a smaller CPU would; --no-igpu: the integrated GPU not used,
 //   as with Config > Integrated GPU off; --igpu-auto: its decoders up, each file given to it or not as the viewer
-//   would after its first frame; DENEB_IGPU_TEST=none
+//   would after its first frame; --gpu-auto: CUDA up too; DENEB_IGPU_TEST=none
 //   in the environment: as on a PC without one, =fail: its decodes fail once set up, the CPU decodes again)
 //   deneb-cli pages <file> [--workers N] [--limit N] [--with-igpu] [--with-gpu] [--no-gates] [--free-gpu] [--first K] [--rounds R]
 //                                            every page of a multi-page file (a DICOM file's frames) decoded once, by
@@ -331,7 +331,7 @@ int wmain(int argc, wchar_t** argv)
     const std::wstring cmd = argv[1];
     DecodeOptions opt;
     bool allPages = false;
-    bool igpuAuto = false;
+    bool igpuAuto = false, cudaAuto = false;
     // The options below that take a value: files() skips the value with the option (a new one goes in both places).
     static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads", L"--workers", L"--limit", L"--rounds", L"--first"};
     auto valued = [](const wchar_t* a) { return std::any_of(std::begin(kValued), std::end(kValued), [a](const wchar_t* v) { return !wcscmp(a, v); }); };
@@ -352,11 +352,12 @@ int wmain(int argc, wchar_t** argv)
             opt.j2kPath = opt.jpegPath = opt.jxlPath = opt.avifPath = opt.heifPath = opt.exrPath = CpuGpu::ForceIgpu;
         if (!wcscmp(argv[i], L"--no-igpu")) opt.igpu = false;  // as Config > Integrated GPU off
         if (!wcscmp(argv[i], L"--igpu-auto")) igpuAuto = true;
+        if (!wcscmp(argv[i], L"--gpu-auto")) igpuAuto = cudaAuto = true;  // (CUDA too)
         if (!wcscmp(argv[i], L"--threads") && i + 1 < argc) SetMaxThreads(std::max(1, _wtoi(argv[i + 1])));  // a smaller CPU's
         if (!wcscmp(argv[i], L"--log")) EnableLog(true);
     }
     // --gpu: CUDA up before the first decode (the viewer starts it after its first frame), for every command.
-    if (opt.j2kPath == CpuGpu::ForceGpu && cmd != L"bench") {
+    if (cudaAuto || (opt.j2kPath == CpuGpu::ForceGpu && cmd != L"bench")) {
         nvj2k::StartInit();
         nvj2k::WaitReady(30000);
     }

@@ -351,6 +351,7 @@ unsigned MaxThreads()
 }
 
 void SetThreadLimit(unsigned n) { t_limit = n; }
+unsigned ThreadLimit() { return t_limit; }
 
 void SetMaxThreads(int n)
 {

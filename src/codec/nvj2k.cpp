@@ -61,6 +61,20 @@ struct Session {
 Session* g_session = nullptr;  // intentionally never freed (CUDA teardown at exit is slow and fragile)
 std::mutex g_decodeMutex;      // one CUDA user at a time: decodes and encodes alike
 
+struct TileLane {
+    cudaStream_t stream = nullptr;
+    cudaEvent_t landed = nullptr;
+    nvjpeg2kDecodeState_t state = nullptr;
+    nvjpeg2kDecodeParams_t params = nullptr;
+    nvjpeg2kStream_t js = nullptr;
+    void* dev = nullptr;
+    size_t devCap = 0;
+    void* pin = nullptr;
+    size_t pinCap = 0;
+};
+TileLane g_lanes[kTileLanes];
+std::mutex g_lanesMutex;
+
 void InitThread()
 {
     const double t0 = NowMs();
@@ -267,6 +281,73 @@ std::string StatusText()
     case State::Initializing: return "GPU decoder starting";
     default: return g_status;
     }
+}
+
+TileLanes::TileLanes()
+{
+#ifdef DENEB_WITH_NVJPEG2K
+    if (GetState() != State::Ready || !g_session || !g_lanesMutex.try_lock()) return;
+    ok_ = true;
+#endif
+}
+
+TileLanes::~TileLanes()
+{
+#ifdef DENEB_WITH_NVJPEG2K
+    if (ok_) g_lanesMutex.unlock();
+#endif
+}
+
+const uint8_t* TileLanes::Decode(int lane, const uint8_t* data, size_t size, uint32_t w, uint32_t h, uint32_t channels,
+                                 uint32_t bytes, std::string& err)
+{
+#ifdef DENEB_WITH_NVJPEG2K
+    if (!ok_ || lane < 0 || lane >= kTileLanes) { err = "no nvJPEG2000 lane"; return nullptr; }
+    TileLane& l = g_lanes[lane];
+    const nvjpeg2kHandle_t handle = g_session->handle;
+    if (!l.js && (cudaStreamCreateWithFlags(&l.stream, cudaStreamNonBlocking) != cudaSuccess ||
+                  cudaEventCreateWithFlags(&l.landed, cudaEventDisableTiming | cudaEventBlockingSync) != cudaSuccess ||
+                  nvjpeg2kDecodeStateCreate(handle, &l.state) != NVJPEG2K_STATUS_SUCCESS ||
+                  nvjpeg2kDecodeParamsCreate(&l.params) != NVJPEG2K_STATUS_SUCCESS ||
+                  nvjpeg2kStreamCreate(&l.js) != NVJPEG2K_STATUS_SUCCESS)) {
+        l = TileLane{};
+        err = "nvJPEG2000: no lane";
+        return nullptr;
+    }
+    const double t0 = NowMs();
+    if (nvjpeg2kStreamParse(handle, data, size, 0, 0, l.js) != NVJPEG2K_STATUS_SUCCESS) { err = "nvJPEG2000: parse failed"; return nullptr; }
+    nvjpeg2kImageInfo_t ii{};
+    nvjpeg2kStreamGetImageInfo(l.js, &ii);
+    if (ii.num_components != channels || channels < 1 || channels > 4) { err = "nvJPEG2000: another component count"; return nullptr; }
+    for (uint32_t c = 0; c < channels; ++c) {
+        nvjpeg2kImageComponentInfo_t ci{};
+        nvjpeg2kStreamGetImageComponentInfo(l.js, &ci, c);
+        if (ci.sgn || ci.component_width != w || ci.component_height != h || ci.precision > 16 || (ci.precision > 8) != (bytes == 2)) {
+            err = "nvJPEG2000: a tile for the CPU";
+            return nullptr;
+        }
+    }
+    const size_t pitch = size_t(w) * channels * bytes, total = pitch * h;
+    if (!Reserve(l.dev, l.devCap, total, false) || !Reserve(l.pin, l.pinCap, total, true)) { err = "nvJPEG2000: out of GPU memory"; return nullptr; }
+    nvjpeg2kDecodeParamsSetRGBOutput(l.params, channels >= 3 ? 1 : 0);
+    nvjpeg2kDecodeParamsSetOutputFormat(l.params, NVJPEG2K_FORMAT_INTERLEAVED);
+    void* planes[4] = {l.dev, nullptr, nullptr, nullptr};
+    size_t pitches[4] = {pitch, 0, 0, 0};
+    nvjpeg2kImage_t img{planes, pitches, bytes == 2 ? NVJPEG2K_UINT16 : NVJPEG2K_UINT8, channels};
+    if (nvjpeg2kDecodeImage(handle, l.state, l.js, l.params, &img, l.stream) != NVJPEG2K_STATUS_SUCCESS ||
+        cudaMemcpyAsync(l.pin, l.dev, total, cudaMemcpyDeviceToHost, l.stream) != cudaSuccess ||
+        cudaEventRecord(l.landed, l.stream) != cudaSuccess || cudaEventSynchronize(l.landed) != cudaSuccess) {
+        cudaStreamSynchronize(l.stream);
+        err = "nvJPEG2000: a tile's decode failed";
+        return nullptr;
+    }
+    gpuload::AddOwnGpuMs((NowMs() - t0) / kTileLanes);  // not counted as other programs' load (the lanes overlap)
+    return static_cast<const uint8_t*>(l.pin);
+#else
+    (void)lane; (void)data; (void)size; (void)w; (void)h; (void)channels; (void)bytes;
+    err = "built without nvJPEG2000";
+    return nullptr;
+#endif
 }
 
 bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* abandon, bool wait)

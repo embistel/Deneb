@@ -248,7 +248,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     case FileFormat::JPEGLS: tryDecoder(DecodeJpegLS); break;
     case FileFormat::BMP: tryDecoder(DecodeBmp); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
     case FileFormat::TIFF:
-        ok = DecodeTiffPage(data, size, opt.page, *img, e, opt.maxPixels, opt.bands ? opt.bands : NaturalColorBands(data, size, opt.page, opt.sourcePath));
+        ok = DecodeTiffPage(data, size, opt.page, *img, e, opt.maxPixels, opt.bands ? opt.bands : NaturalColorBands(data, size, opt.page, opt.sourcePath), &opt);
         // (not for a later page: WIC would show the first; nor where WIC knows no more than libtiff: it would
         // return wrong pixels for a LERC or JPEG XL tile, complex samples ..., and no error)
         if (!ok && !opt.page && TiffWicMayHelp(data, size)) tryDecoder(DecodeWic);

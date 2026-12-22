@@ -25,6 +25,22 @@ std::string StatusText();
 // file (-1: as long as it takes). False, with err, when it does not decode it now: not ready, busy, out of the GPU's
 // memory budget, or a failure (the engine is then made again, on another thread).
 bool Decode(const uint8_t* data, size_t size, Image& out, std::string& err, int waitMs);
+// Many small JPEGs of one size and kind, a TIFF's tiles, one after another through the engine without waiting for each. Has
+// the engine from its making to its end (Ok() false when it is in use or not ready), on the thread that made it.
+class Tiles {
+public:
+    Tiles(uint32_t w, uint32_t h, bool gray, bool v2);  // v2: 4:2:0 (else 4:2:2)
+    ~Tiles();
+    Tiles(const Tiles&) = delete;
+    Tiles& operator=(const Tiles&) = delete;
+    bool Ok() const { return ok_; }
+    // count whole JPEGs: their pixels one after another, rows packed (gray, or RGBA), there until the next call. Null:
+    // not decoded (err).
+    const uint8_t* Decode(const uint8_t* const* data, const size_t* sizes, uint32_t count, std::string& err);
+private:
+    uint32_t w_, h_;
+    bool gray_, v2_, ok_ = false;
+};
 inline constexpr const char* kDecoderName = "JPEG engine (iGPU)";
 
 // The image on screen, a JPEG, from the moment its decode is asked for (its file still being read) until it is done:

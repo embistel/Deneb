@@ -173,8 +173,9 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
 // them, as GDAL and Cloud Optimized GeoTIFFs write them (an overview of it, its mask: drawn as its alpha). A page of
 // more pixels than maxPixels (> 0), or of more memory than a quarter of the computer's, is read from its largest
 // overview that fits, if it has one (out.details says so); with none, maxPixels refuses it (err says so).
+// opt: which GPU decoders may share its JPEG or JPEG 2000 tiles with the CPU (jpegPath, j2kPath, igpu; null: none).
 bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels = 0,
-                    uint32_t bands = 0);  // bands: DecodeOptions::bands
+                    uint32_t bands = 0, const DecodeOptions* opt = nullptr);  // bands: DecodeOptions::bands
 // The IFD (libtiff's directory number) of a page, as DecodeTiffPage counts pages.
 uint32_t TiffPageDirectory(const uint8_t* data, size_t size, uint32_t page);
 // Whether WIC may read a TIFF libtiff could not: false when its compression, sample format or depth is one WIC does
