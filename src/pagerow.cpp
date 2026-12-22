@@ -38,7 +38,8 @@ uint32_t App::RowCount() const
     if (!image_ || Decoding()) return 0;
     if (RowFrames()) {
         uint32_t count = player_.FrameCount();
-        if (!count && shown_ && shown_->image) count = shown_->image->frameCount;
+        if (!count)
+            if (const ImagePtr still = loader_.ImageOf(shown_)) count = still->frameCount;
         return count ? count : animIndex_ + 1;  // not counted yet: the frames up to the one on screen
     }
     return MultiPage() ? pageCount_ : 0;
@@ -315,7 +316,8 @@ void App::DrawPageRow()
     }
     // The tag over the middle picture: what they are, and the place among them.
     const uint32_t current = pageRow_.want >= 0 ? uint32_t(pageRow_.want) : RowCurrent();
-    const bool counted = !frames || player_.FrameCount() || (shown_ && shown_->image && shown_->image->frameCount);
+    const ImagePtr still = loader_.ImageOf(shown_);
+    const bool counted = !frames || player_.FrameCount() || (still && still->frameCount);
     v.sort = frames ? L"Frame" : L"Page";
     v.place = std::to_wstring(current + 1) + (counted ? L" / " + std::to_wstring(l.count) : std::wstring());
     // Over the middle one (under it at the top edge). While the mouse holds or flings the strip it can stop between

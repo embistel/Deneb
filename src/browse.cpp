@@ -406,7 +406,8 @@ void App::BrowseShown(const EntryPtr& e)
         browse_.snapValid = true;
         uint32_t page = 0;
         SourceFile(e->path, &page);
-        browse_.snapXmp = e->image && page == 0 && e->image->pageCount <= 1 && !e->image->animated;
+        const ImagePtr img = loader_.ImageOf(e);
+        browse_.snapXmp = img && page == 0 && img->pageCount <= 1 && !img->animated;
     }
     if (browse_.autoConfirm && !browse_.keyDown) SetTimer(hwnd_, kTimerBrowseConfirm, 500, nullptr);
 }

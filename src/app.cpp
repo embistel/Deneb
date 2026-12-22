@@ -588,7 +588,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
 
     // 3) Size the window to the first image (bounded wait), show it with the image already drawn (GDI).
     EntryPtr first = path.empty() ? nullptr : loader_.WaitFor(path, 1500, true);
-    const Image* firstImg = first ? (first->image ? first->image.get() : first->preview.get()) : nullptr;
+    const EntryState firstNow = loader_.State(first);
+    const Image* firstImg = firstNow.image ? firstNow.image.get() : firstNow.preview.get();
     Log("first image ready at %.1f ms", MsSinceProcessStart());
     PlaceInitialWindow(firstImg);
     if (!shot_.out.empty()) {
@@ -599,7 +600,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Config > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
     // fitted, so it is fitted to the screen.
     if (settings_.openFullScreen && shot_.out.empty()) ToggleFullscreen();
-    if (first) ShowEntry(first, !first->done);
+    if (first) ShowEntry(first, !firstNow.done);
     UpdateTitle();
     Log("window placed at %.1f ms", MsSinceProcessStart());
     // No open animation: DWM would otherwise fade the window in over ~150 ms although the image is
@@ -722,7 +723,7 @@ void App::OnDeviceReady(bool ok)
     DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &noTransitions, sizeof(noTransitions));
     // Animations start only now, never before the first frame is up: frame 1 is on screen meanwhile.
     displayReady_ = true;
-    const bool animated = shown_ && !shownIsPreview_ && shown_->image && image_ == shown_->image && image_->animated;
+    const bool animated = image_ && image_->animated && !shownIsPreview_ && image_ == loader_.ImageOf(shown_);
     if (!ok) {
         loader_.EndGpuHold();  // CUDA starts with the GPU display: not now
         Toast(L"Direct3D unavailable - software display (" + W(deviceError_) + L")", 4000);
@@ -881,8 +882,8 @@ void App::GdiPaint()
         bi.bmiHeader.biCompression = BI_RGB;
         SetDIBitsToDevice(dc, 0, 0, UINT(w), UINT(h), 0, 0, 0, UINT(h), gdiBuffer_.data(), &bi, DIB_RGB_COLORS);
         std::wstring msg;
-        if (shown_ && shown_->path == CurrentSource() && shown_->done && !shown_->image)
-            msg = L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error);
+        std::string why;
+        if (ShownFailed(why)) msg = L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(why);
         else if (!image_ && !currentPath_.empty()) msg = L"Loading " + FileNameOf(currentPath_) + L"\u2026";
         if (!msg.empty()) GdiMessage(dc, msg, msg.rfind(L"Cannot open", 0) == 0, w, h, bg);
     }
@@ -1329,24 +1330,36 @@ void App::OnLoaded()
     if (currentPath_.empty()) return;
     if (pageThumbsStarted_) pageThumbs_.Retry();  // the page row's thumbnails of pages the loader was reading
     EntryPtr e = loader_.GetShowable(CurrentSource());
-    if (e && e->done && !e->uploading) {
+    const EntryState now = loader_.State(e);
+    if (now.done && !now.uploading) {
         if (e != shown_ || shownIsPreview_) {
             if (navStartMs_ > 0) Log("  [%d] shown %.0f ms after the key (decode miss)", index_ + 1, NowMs() - navStartMs_);
             ShowEntry(e);
             RequestAround();
         }
-    } else if (e && e->preview && (e != shown_ || !shownIsPreview_)) {
+    } else if (now.preview && (e != shown_ || !shownIsPreview_)) {
         // Show the preview unless the user is zoomed in on a same-size image (it would look blocky).
-        const bool sameSize = image_ && image_->FullWidth() == e->preview->FullWidth() && image_->FullHeight() == e->preview->FullHeight();
-        if (!image_ || autoFit_ || !sameSize || view_.zoom * e->preview->scale <= 1.5) ShowEntry(e, true);
+        const bool sameSize = image_ && image_->FullWidth() == now.preview->FullWidth() && image_->FullHeight() == now.preview->FullHeight();
+        if (!image_ || autoFit_ || !sameSize || view_.zoom * now.preview->scale <= 1.5) ShowEntry(e, true);
     }
     Invalidate();
 }
 
+bool App::ShownFailed(std::string& why) const
+{
+    if (!shown_ || !shown_->done || shown_->path != CurrentSource()) return false;
+    EntryState now = loader_.State(shown_);
+    if (!now.done || now.image) return false;
+    why = std::move(now.error);
+    return true;
+}
+
 void App::ShowEntry(const EntryPtr& e, bool preview)
 {
-    if (!shot_.out.empty() && !preview && e->done && !e->image && e->path == CurrentSource())
-        ShotFailed(L"cannot open " + currentPath_ + L": " + Utf8ToWide(e->error.empty() ? "decode failed" : e->error));
+    const EntryState now = loader_.State(e);
+    if (preview && !now.preview && now.image) preview = false;  // the image came meanwhile, and took the preview's place
+    if (!shot_.out.empty() && !preview && now.done && !now.image && e->path == CurrentSource())
+        ShotFailed(L"cannot open " + currentPath_ + L": " + Utf8ToWide(now.error.empty() ? "decode failed" : now.error));
     StopAnimation();
     if (!shown_ || _wcsicmp(SourceFile(shown_->path).c_str(), SourceFile(e->path).c_str()) != 0) {
         if (tagDrag_ >= 0) TagRelease(true);
@@ -1367,8 +1380,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         orients_.erase(ToLower(savedOver_));
         savedOver_.clear();
     }
-    const ImagePtr img = preview ? e->preview : e->image;
-    const GpuImagePtr gpu = preview ? e->previewGpu : e->gpu;  // may still be uploading: Render() asks for it
+    const ImagePtr img = preview ? now.preview : now.image;
+    const GpuImagePtr gpu = preview ? now.previewGpu : now.gpu;  // may still be uploading: Render() asks for it
     if (img) TakeXmp(e->path, *img);
     const int prevOrient = view_.orientation;
     view_.orientation = savedOverThis ? 1 : OrientationOf(e->path);
@@ -1547,7 +1560,8 @@ void App::UpdateTitle()
 void App::StartAnimation()
 {
     StopAnimation();
-    if (!shown_ || shownIsPreview_ || !shown_->image || !shown_->image->animated || original_ || (!shot_.out.empty() && !shot_.pageRow))
+    const ImagePtr still = shownIsPreview_ ? nullptr : loader_.ImageOf(shown_);
+    if (!still || !still->animated || original_ || (!shot_.out.empty() && !shot_.pageRow))
         return;  // (a shot: a still, but for --page-row: the frames' row)
     ++animToken_;
     animIndex_ = 0;
@@ -1558,7 +1572,7 @@ void App::StartAnimation()
     pageRow_.framePx = pageRow_.frameFocus = 0;  // a new player has no thumbnails asked of it
     // Its frame cache: Config > Memory budget less what the loader keeps (auto: the player's own figure).
     const uint64_t cacheBudget = settings_.ramBudgetMB ? std::max<uint64_t>(1, ramBudget_ - std::min(ramBudget_, loader_.CachedBytes())) : 0;
-    player_.Start(ShownFile(), *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_, cacheBudget);
+    player_.Start(ShownFile(), *still, hwnd_, WM_APP_ANIM_FRAME, animToken_, cacheBudget);
 }
 
 void App::StopAnimation()
@@ -1663,7 +1677,7 @@ void App::ShowAnimFrame(AnimFrame& f)
         if (autoFit_) AutoFit(false);
         ClampView();
     }
-    if (prev && !(shown_ && prev == shown_->image)) player_.Recycle(std::move(prev));
+    if (prev && prev != loader_.ImageOf(shown_)) player_.Recycle(std::move(prev));
     if (swapReady_) Render();
     else Invalidate();
 }
@@ -1729,7 +1743,8 @@ StatusStrip App::StatusPages() const
     if (image_->animated) {
         if (player_.Active() && player_.Ended()) return s;  // a single frame after all, or it cannot be played
         uint32_t count = player_.Active() ? player_.FrameCount() : 0;
-        if (!count && shown_ && shown_->image) count = shown_->image->frameCount;
+        if (!count)
+            if (const ImagePtr still = loader_.ImageOf(shown_)) count = still->frameCount;
         s.show = true;
         s.index = animIndex_;
         s.count = count;
@@ -2075,7 +2090,7 @@ void App::MeasureShownStretch()
     if (!image_ || stretchOf_.lock() == image_) return;
     // Measured when it was read ahead (Loader::MeasureStretchAhead), or now; then kept with it for the next time it
     // is shown.
-    const bool cached = shown_ && !shownIsPreview_ && shown_->image == image_;
+    const bool cached = shown_ && !shownIsPreview_ && loader_.ImageOf(shown_) == image_;
     const std::shared_ptr<const StretchStats> ahead = cached ? loader_.Stretch(shown_) : nullptr;
     if (ahead) {
         stretchStats_ = *ahead;
@@ -9496,7 +9511,8 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         else if (gpu_)
             gpuLine += L"   " + megabytes(double(gpu_->bytes + gpu_->mipBytes.load(std::memory_order_relaxed)));
         if (img.animated) {
-            const uint32_t count = player_.Active() && player_.FrameCount() ? player_.FrameCount() : shown_ && shown_->image ? shown_->image->frameCount : 0;
+            const ImagePtr still = loader_.ImageOf(shown_);
+            const uint32_t count = player_.Active() && player_.FrameCount() ? player_.FrameCount() : still ? still->frameCount : 0;
             const uint32_t loops = player_.Active() ? player_.Loops() : 0;
             std::wstring frames = count ? std::to_wstring(count) : L"?";
             swprintf(buf, 512, L"Animation frame %u/%s   %.0f ms   file loops: %s   %s\n", animIndex_ + 1, frames.c_str(), animDelay_,
@@ -10032,11 +10048,12 @@ void App::Render()
             hud_.Selection(x0, y0, x1, y1, label);
         }
         DrawTags();
+        std::string why;
         if (currentPath_.empty()) {
             hud_.CenterMessage(L"Drop an image here or press Ctrl+O\nF1 for help", false);
-        } else if (shown_ && shown_->path == CurrentSource() && shown_->done && !shown_->image) {
+        } else if (ShownFailed(why)) {
             // (done: a progressive JPEG's preview is shown while its full decode, still under way, has no image yet)
-            hud_.CenterMessage(L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(shown_->error), true);
+            hud_.CenterMessage(L"Cannot open " + FileNameOf(currentPath_) + L"\n" + W(why), true);
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }

@@ -25,6 +25,9 @@ std::wstring PageSource(const std::wstring& path, uint32_t page);
 // The file of a source, and (page != null) its page.
 std::wstring SourceFile(const std::wstring& source, uint32_t* page = nullptr);
 
+// What the workers write into one after it was handed out (its preview is shown while the image is decoded: image, gpu,
+// error, the previews dropped) is under the loader's lock: the window reads it through Loader::State and ImageOf. (Read
+// without it, done could be seen set before the image is, on ARM64, and a pointer copied while it changes on any CPU.)
 struct CacheEntry {
     std::wstring path;         // the source: a file, or "file|N" for one of its later pages
     ImagePtr image;
@@ -32,7 +35,7 @@ struct CacheEntry {
     ImagePtr preview;          // reduced-resolution image shown until `image` is ready
     GpuImagePtr previewGpu;
     std::string error;
-    bool done = false;
+    std::atomic<bool> done{false};
     bool inFlight = false;
     bool deferred = false;     // too large to prefetch: decoded only once it is the image on screen
     std::atomic<bool> cancel{false};
@@ -60,6 +63,14 @@ struct CacheEntry {
     }
 };
 using EntryPtr = std::shared_ptr<CacheEntry>;
+
+// An entry as it is at one moment (Loader::State).
+struct EntryState {
+    ImagePtr image, preview;
+    GpuImagePtr gpu, previewGpu;
+    std::string error;
+    bool done = false, uploading = false;
+};
 
 class Loader {
 public:
@@ -124,6 +135,9 @@ public:
     EntryPtr WaitFor(const std::wstring& path, double timeoutMs, bool previewIsEnough = false);
     // Entry that has either the finished image or a preview.
     EntryPtr GetShowable(const std::wstring& path);
+    // What e holds now, taken together, and its finished image alone (e null: nothing).
+    EntryState State(const EntryPtr& e) const;
+    ImagePtr ImageOf(const EntryPtr& e) const;
     // GPU textures for an entry's image (or preview), uploading now if nobody has yet. Thread-safe.
     GpuImagePtr EnsureGpu(const EntryPtr& e, bool preview);
     bool DeviceReady() const { return deviceReady_; }
@@ -152,7 +166,7 @@ private:
     HWND notify_ = nullptr;
     UINT message_ = 0;
     std::vector<std::thread> threads_;
-    std::mutex m_;
+    mutable std::mutex m_;
     std::condition_variable cv_, doneCv_;
     std::map<std::wstring, EntryPtr> entries_;
     std::vector<std::wstring> wanted_;     // keys, priority order

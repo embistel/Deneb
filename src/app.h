@@ -147,6 +147,7 @@ private:
     void RequestExif();
     void OnLoaded();
     void ShowEntry(const EntryPtr& e, bool preview = false);
+    bool ShownFailed(std::string& why) const;  // the image wanted could not be decoded
     bool Preview() const { return image_ && image_->IsPreview(); }
     // A preview shown while the image itself is decoded: nothing can be done with it yet. (A picture too large for the memory,
     // Image::tiles, stays a preview: its parts are read from the file, and what needs every pixel is not for it.)

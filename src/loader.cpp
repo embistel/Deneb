@@ -328,6 +328,20 @@ EntryPtr Loader::GetShowable(const std::wstring& path)
     return it != entries_.end() && ((it->second->done && !it->second->uploading) || it->second->preview) ? it->second : nullptr;
 }
 
+EntryState Loader::State(const EntryPtr& e) const
+{
+    if (!e) return {};
+    std::lock_guard lk(m_);
+    return {e->image, e->preview, e->gpu, e->previewGpu, e->error, e->done, e->uploading};
+}
+
+ImagePtr Loader::ImageOf(const EntryPtr& e) const
+{
+    if (!e) return nullptr;
+    std::lock_guard lk(m_);
+    return e->image;
+}
+
 void Loader::Evict(const std::wstring& path)
 {
     std::lock_guard lk(m_);
