@@ -235,6 +235,7 @@ add_custom_command(
 add_library(deneb_core STATIC
     src/util.cpp
     src/image.cpp
+    src/tilefetch.cpp
     src/color.cpp
     src/colorprofile.cpp
     src/cmyk.cpp
@@ -257,6 +258,8 @@ add_library(deneb_core STATIC
     src/codec/orient.cpp
     src/codec/png.cpp
     src/codec/tiff.cpp
+    src/codec/tiffdir.cpp
+    src/codec/tifftiles.cpp
     src/codec/jxl.cpp
     src/codec/jxlgpu.cpp
     ${JXLGPU_SHADER_HEADERS}

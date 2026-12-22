@@ -19,8 +19,8 @@ namespace {
 // What EstimateDecodedBytes says of a file that is not prefetched whatever the budget: it is decoded when shown.
 const uint64_t kDecodedWhenShown = ~uint64_t(0);
 
-// Decoded size of a JPEG, PNG, FITS or DICOM from its size fields in the first 256 KB of the file, without reading the
-// rest; 0 when the format is another or the header does not fit in that much. kDecodedWhenShown for an SVG that
+// Decoded size of a JPEG, PNG, FITS, DICOM or TIFF from its size fields in the first 256 KB of the file (a TIFF's wherever
+// they are), without reading the rest; 0 when the format is another or the header does not fit in that much. kDecodedWhenShown for an SVG that
 // fills those 256 KB.
 uint64_t EstimateDecodedBytes(const std::wstring& path)
 {
@@ -38,6 +38,21 @@ uint64_t EstimateDecodedBytes(const std::wstring& path)
         return uint64_t(ReadBE32(d + 16)) * ReadBE32(d + 20) * (d[24] == 16 ? 8 : 4);
     if (const uint64_t fits = FitsDecodedBytes(d, n)) return fits;
     if (const uint64_t dicom = DicomDecodedBytes(d, n)) return dicom;
+    if (n >= 16 && ((d[0] == 'I' && d[1] == 'I') || (d[0] == 'M' && d[1] == 'M')) && DetectFormat(d, n, ExtensionOf(path)) == FileFormat::TIFF) {
+        // (its directory may be anywhere in the file)
+        std::unique_ptr<void, decltype(&CloseHandle)> f(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                                    nullptr, OPEN_EXISTING, 0, nullptr), &CloseHandle);
+        LARGE_INTEGER size{};
+        if (f.get() == INVALID_HANDLE_VALUE) { f.release(); return 0; }
+        if (!GetFileSizeEx(f.get(), &size)) return 0;
+        return TiffDecodedBytes([&](uint64_t at, void* dst, size_t want) {
+            OVERLAPPED ov{};
+            ov.Offset = DWORD(at);
+            ov.OffsetHigh = DWORD(at >> 32);
+            DWORD read = 0;
+            return ReadFile(f.get(), dst, DWORD(want), &read, &ov) && read == want;
+        }, uint64_t(size.QuadPart));
+    }
     if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) {
         // An SVG costs by the number of its elements, whatever its size in pixels, and its drawing cannot be
         // cancelled: one of 256 KB or more takes from a good part of a second to many seconds (and, with layers,
@@ -784,10 +799,21 @@ void Loader::Worker()
         opt.sourcePath = file;  // (a map's sidecars)
         opt.hdrHeadroom = job->hdrHeadroom;
         opt.hdrWhiteNits = job->hdrWhite;
+        opt.progress = &job->progress;
+        // A picture to show until the whole image is there.
+        const auto showPreview = [&](const ImagePtr& pv, double since) {
+            Log("preview %s: 1/%.2g %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->scale, pv->width, pv->height, NowMs() - since);
+            {
+                std::lock_guard lk(m_);
+                job->preview = pv;
+            }
+            doneCv_.notify_all();
+            if (notify_) PostMessageW(notify_, message_, 0, 0);
+        };
         std::string err;
         const double t0 = NowMs();
         ImagePtr img;
-        Buffer data;
+        FileBytes data;
         const bool dicom = IsDicomName(name);
         if (page > 0 || dicom) {
             // A later page of a multi-page file: mapped, so a stack of many pages is never read whole for each one
@@ -815,6 +841,14 @@ void Loader::Worker()
             if (!map.data) err = "cannot open the file";
             else {
                 const double readMs = NowMs() - t0;
+                if (!dicom && isCurrent && !job->preview && WantsTiffPreview(map.data, map.size, page, 2048)) {
+                    std::string perr;
+                    if (ImagePtr pv = DecodePreview(map.data, map.size, name, 2048, perr, opt)) {
+                        TakeXmp(*pv, map.data, map.size, file, name);
+                        TakeIcc(*pv, map.data, map.size, name, page);
+                        showPreview(pv, t0);
+                    }
+                }
                 img = DecodeMemory(map.data, map.size, name, err, opt);
                 if (img) {
                     img->readMs = readMs;
@@ -823,9 +857,9 @@ void Loader::Worker()
                     TakeIcc(*img, map.data, map.size, name, page);
                 }
             }
-        } else if (ReadWholeFile(file, data, err, &job->progress)) {
+        } else if (data.Open(file, err, &job->progress)) {
             const double readMs = NowMs() - t0;
-            job->progress.Stage(L"Decoding", 0.15, 0.95);  // (the decoders do not say how far they are)
+            job->progress.Stage(L"Decoding", data.Mapped() ? 0 : 0.15, 0.95);  // (the decoders do not say how far they are, but TIFF's)
             // The XMP comes with the image (rating, point tags, an adjustment kept there): from the bytes read.
             Image xmpOf;
             TakeXmp(xmpOf, data.data(), data.size(), file, name);
@@ -851,6 +885,7 @@ void Loader::Worker()
             const bool j2kPreview = isJ2k && (cpuRoute || nvj2k::GetState() != nvj2k::State::Ready) &&
                                     !(!cpuRoute && igpu_ && Jpeg2000ForIgpu(data.data(), data.size()));
             const bool rawPreview = IsRawData(data.data(), data.size(), name);
+            const bool isTiff = DetectFormat(data.data(), data.size(), ExtensionOf(name)) == FileFormat::TIFF;
             // Config > Develop RAW off: the camera's own embedded picture is the image (no development, neighbours too).
             // A RAW without a usable one (none, or a small icon) is developed as before.
             if (rawPreview && !job->rawDevelop) {
@@ -867,22 +902,16 @@ void Loader::Worker()
             // A RAW being developed has its embedded picture first wherever it is in the list: moved to while it
             // develops, it shows that picture until the develop is ready.
             if (!img && (isCurrent || (rawPreview && job->rawDevelop)) && !job->preview &&
-                (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()))) {
+                (j2kPreview || rawPreview || WantsJpegPreview(data.data(), data.size()) || (isTiff && WantsTiffPreview(data.data(), data.size(), 0, 2048)))) {
                 std::string perr;
-                ImagePtr pv = DecodePreview(data.data(), data.size(), name, 2048, perr);
+                ImagePtr pv = DecodePreview(data.data(), data.size(), name, 2048, perr, opt);
                 if (pv) {
                     pv->xmp = xmpOf.xmp;
                     pv->xmpRead = true;
                     pv->xmpSidecar = xmpOf.xmpSidecar;
                     pv->xmpSidecarLater = xmpOf.xmpSidecarLater;
                     CopyIcc(*pv, xmpOf);
-                    Log("preview %s: 1/%.2g %ux%u in %.1f ms", WideToUtf8(FileNameOf(job->path)).c_str(), pv->scale, pv->width, pv->height, NowMs() - t0);
-                    {
-                        std::lock_guard lk(m_);
-                        job->preview = pv;
-                    }
-                    doneCv_.notify_all();
-                    if (notify_) PostMessageW(notify_, message_, 0, 0);
+                    showPreview(pv, t0);
                 }
             }
             if (!img) img = DecodeMemory(data.data(), data.size(), name, err, opt);

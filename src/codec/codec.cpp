@@ -3,7 +3,10 @@
 #include "codec/extensions.h"
 #include "codec/igpu.h"
 
+#include <windows.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <exception>
 #include <new>
@@ -251,7 +254,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         ok = DecodeTiffPage(data, size, opt.page, *img, e, opt.maxPixels, opt.bands ? opt.bands : NaturalColorBands(data, size, opt.page, opt.sourcePath), &opt);
         // (not for a later page: WIC would show the first; nor where WIC knows no more than libtiff: it would
         // return wrong pixels for a LERC or JPEG XL tile, complex samples ..., and no error)
-        if (!ok && !opt.page && TiffWicMayHelp(data, size)) tryDecoder(DecodeWic);
+        if (!ok && !opt.page && !(opt.cancel && *opt.cancel) && TiffWicMayHelp(data, size)) tryDecoder(DecodeWic);
         break;
     case FileFormat::WEBP: tryDecoder(DecodeWebp); tryDecoder(DecodeWic); break;
     case FileFormat::AVIF: ok = DecodeAvif(data, size, *img, e, opt); tryDecoder(DecodeHeif); tryDecoder(DecodeWic); break;
@@ -311,6 +314,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         ComputeStats(*img);
         RefineBitDepth(*img);
     }
+    if (img->tiles) img->tiles->SetFormat(*img);  // (its parts to come out as it has)
     return img;
 }
 }  // namespace
@@ -335,7 +339,8 @@ bool IsRawData(const uint8_t* data, size_t size, const std::wstring& nameHint)
 }
 
 namespace {
-ImagePtr DecodePreviewUnguarded(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err)
+ImagePtr DecodePreviewUnguarded(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err,
+                                const DecodeOptions& whole)
 {
     const std::wstring ext = ExtensionOf(nameHint);
     FileFormat f = DetectFormat(data, size, ext);
@@ -348,6 +353,14 @@ ImagePtr DecodePreviewUnguarded(const uint8_t* data, size_t size, const std::wst
         img->format = f == FileFormat::J2KBox ? "JPEG 2000 family" : "JPEG 2000 codestream";
     } else if (f == FileFormat::RAW) {
         if (!DecodeRawPreview(data, size, ext, *img, err)) return nullptr;
+    } else if (f == FileFormat::TIFF) {  // an overview of the page
+        DecodeOptions opt = whole;
+        opt.fitSide = maxDim;
+        opt.progress = nullptr;
+        img = DecodeMemoryUnguarded(data, size, nameHint, err, opt);
+        if (!img || img->scale <= 1.0 || img->tiles) return nullptr;
+        img->isPreview = true;
+        return img;
     } else {
         return nullptr;
     }
@@ -378,16 +391,48 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
     return Guarded(err, [&] { return DecodeMemoryUnguarded(data, size, nameHint, err, opt); });
 }
 
-ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err)
+ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err,
+                       const DecodeOptions& opt)
 {
-    return Guarded(err, [&] { return DecodePreviewUnguarded(data, size, nameHint, maxDim, err); });
+    return Guarded(err, [&] { return DecodePreviewUnguarded(data, size, nameHint, maxDim, err, opt); });
+}
+
+namespace {
+std::atomic<bool> g_mapToDecode{true};
+}
+void SetMapToDecode(bool on) { g_mapToDecode = on; }
+
+bool MapsToDecode(const std::wstring& path)
+{
+    if (!g_mapToDecode) return false;
+    wchar_t full[MAX_PATH * 4], root[MAX_PATH * 4];
+    if (!GetFullPathNameW(path.c_str(), DWORD(std::size(full)), full, nullptr) ||
+        !GetVolumePathNameW(full, root, DWORD(std::size(root))) || GetDriveTypeW(root) != DRIVE_FIXED) return false;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    uint8_t head[4096];
+    DWORD got = 0;
+    const BOOL ok = ReadFile(h, head, sizeof(head), &got, nullptr);
+    CloseHandle(h);
+    return ok && got >= 16 && DetectFormat(head, got, ExtensionOf(path)) == FileFormat::TIFF;
+}
+
+bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progress)
+{
+    Clear();
+    if (MapsToDecode(path)) {
+        map_ = std::make_unique<MappedFile>(path);
+        if (map_->data) return true;
+        map_.reset();  // (no address space for it, say: read)
+    }
+    return ReadWholeFile(path, read_, err, progress);
 }
 
 ImagePtr DecodeFile(const std::wstring& path, std::string& err, const DecodeOptions& opt)
 {
     const double t0 = NowMs();
-    Buffer file;
-    if (!ReadWholeFile(path, file, err)) return nullptr;
+    FileBytes file;
+    if (!file.Open(path, err)) return nullptr;
     const double readMs = NowMs() - t0;
     ImagePtr img = DecodeMemory(file.data(), file.size(), FileNameOf(path), err, opt);
     if (img) {

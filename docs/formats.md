@@ -15,7 +15,7 @@
 | JPEG (8/12-bit, lossless) | `.jpg` `.jpeg` `.jpe` `.jfif` | libjpeg-turbo (EXIF orientation applied, large files decoded in parallel strips; up to 65535 px a side, where libjpeg and Windows stop at 65500); nvJPEG (GPU) for 8-bit photos from 8 MP, progressive from 1 MP, that fit in video memory, except baseline ones with restart markers (faster on the CPU); the integrated GPU's hardware JPEG engine (Intel, unified memory) for baseline 4:2:0, 4:2:2 and gray ones from 2 MP up to 16384 px a side, without restart markers; CMYK (and YCCK) kept as their four inks (see [CMYK](#cmyk)) |
 | JPEG-LS | `.jls` | CharLS |
 | PNG / APNG | `.png` `.apng` | libspng (16-bit, sBIT: kept as the bit depth when the samples fit in it; scaled to 16 bits, as an HDR capture's are, they are read as 16-bit); a non-interlaced image of 8 or 16 bits a sample (or 8-bit palette, without a tRNS colour key) from 256 KB of rows up has its image data inflated at once by libdeflate and its rows unfiltered on every thread, each row a block behind the one above (46 MP of RGB on 32 threads: 0.14 s where libspng took 0.44 s; on one thread 0.28 s; 321 MP: 0.88 s, was 2.82 s; the same pixels); APNG frames composited by Deneb |
-| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (strips/tiles decoded in parallel, uncompressed ones read straight from the file; JPEG tiles shared with nvJPEG and the integrated GPU's JPEG engine where that is faster, JPEG 2000 tiles with nvJPEG2000; every page of a multi-page file; integer samples of 8 to 64 bits, 16/24/32/64-bit floats, complex samples as their amplitude; LERC, and JPEG XL / JPEG 2000 tiles through Deneb's own decoders). GeoTIFF / Cloud Optimized GeoTIFF: overviews and masks are not pages (a page too large for the memory opens from its largest overview that fits), a mask makes pixels transparent, GDAL_NODATA makes samples undefined (NaN; an RGB picture's pixels transparent), extra bands (NIR, SAR VH ...) are not taken for alpha; 8/16-bit CMYK kept as its four inks (see [CMYK](#cmyk)) |
+| TIFF / BigTIFF | `.tif` `.tiff` | libtiff (strips/tiles decoded in parallel, uncompressed ones read straight from the file; JPEG tiles shared with nvJPEG and the integrated GPU's JPEG engine where that is faster, JPEG 2000 tiles with nvJPEG2000; every page of a multi-page file; integer samples of 8 to 64 bits, 16/24/32/64-bit floats, complex samples as their amplitude; LERC, and JPEG XL / JPEG 2000 tiles through Deneb's own decoders). GeoTIFF / Cloud Optimized GeoTIFF: overviews and masks are not pages (a large page shows its overview first; one too large for the memory is [read in tiles](#very-large-tiff)), a mask makes pixels transparent, GDAL_NODATA makes samples undefined (NaN; an RGB picture's pixels transparent), extra bands (NIR, SAR VH ...) are not taken for alpha; 8/16-bit CMYK kept as its four inks (see [CMYK](#cmyk)) |
 | OpenEXR | `.exr` | tinyexr (Deneb's build: an image's scanline blocks or tiles decoded on every thread, ZIP blocks inflated by libdeflate, a scanline image's rows put straight into the picture as they come; 46 MP of half RGB on 32 threads: ZIP 0.12 s where 1.7.1 took 1.84 s, PIZ 0.16 s (2.06), tiled ZIP 0.19 s (2.13), RLE 0.18 s (1.44), uncompressed 0.19 s (0.95); on one thread ZIP 1.49 s (2.04); the same pixels and errors). A scanline image of half R, G, B (and A), from 2 MP, also with the integrated GPU (Intel, unified memory) turning the halves into floats as the rows come in, with tinyexr's floats: 46 MP uncompressed 186 → 95 ms, ZIP on 4 threads 411 → 311 ms (on 20 threads or more ZIP and PIZ only when a buffer is kept from an earlier decode). A file's layers are its pages (below): Blender's view layers and composite (`ViewLayer.Combined.R` …), a renderer's AOVs (`diffuse.R` …), a second view (`right.R` …); the image's own R, G, B or the render (`Composite.Combined`, then a `Combined`) first. A layer of X, Y, Z (a normal, a vector) shows them as R, G, B, one of Y in gray, and every channel left over is a page of its own in gray (a depth `Z`). Until 1.7.2 only a file with R, G and B or with one channel opened. A file of one channel and a gray page are made gray straight away, without writing RGBA first: 46 MP of one half channel 40 ms where 1.7.2 took 110 (96 through the iGPU), a depth page of a 46 MP layered file 161 ms |
 | QOI | `.qoi` | built in (a file whose header says its channels are linear, colorspace 1, is shown as linear light) |
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | built in (16-bit, float) |
@@ -320,6 +320,23 @@ metadata marks three bands red, green and blue (by colour interpretation or name
 steps through its bands one at a time in grey, and `--bands 4,3,2` composes any three. Not placed: a geocentric
 CRS, gnomonic and Laborde projections on the ellipsoid, Krovak, the New Zealand Map Grid, and ERDAS `.aux` files (not
 `.aux.xml`).
+
+### Very large TIFF
+
+A TIFF is read through a file mapping (on a fixed drive), not copied into memory first. A page of 64 MP or more with
+overviews shows the one that fits the screen at once, then the page itself. A page whose pixels would take more than a
+quarter of the computer's memory (at least 2 GB) is read in tiles: one of its overviews (up to 512 MB) stays in memory,
+and the strips or tiles under the window are read from the file as you zoom and pan, the overview shown until they are
+there. The status bar says `(read in tiles)`. A 100000 × 100000 GeoTIFF opens in about 40 ms. Without overviews a smaller
+picture is made of all the pixels as the file opens, with a progress bar. On such a picture the view, the pointer's value
+and coordinates, point tags, brightness, colour, levels and curves work as on any other; Save as, Copy and Crop take a
+selection, read from the file at full resolution (the whole would not fit). What is measured from every pixel (profiles,
+region statistics) is for a cropped part. Automatic windows, levels and histograms are of the picture in memory. Batch
+leaves such a file out and says so. Read as an overview only, as before: old-style JPEG, and compressed strips or tiles of
+more than 64 MP each.
+
+Thumbnails (Explorer's, the browse list's, the page row's) are made of the smallest overview that will do, so that of a
+36000 × 36000 map takes 4 ms.
 
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
 prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first

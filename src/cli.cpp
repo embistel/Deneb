@@ -32,6 +32,10 @@
 //   (every decode: --lens off: a camera RAW without its lens distortion corrected)
 //   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
 //                                            input's ICC profile and EXIF as Save writes them; JPEG at quality 90)
+//   deneb-cli tiles <file>...                parts of each TIFF page (and of its reduced levels) read as the viewer reads
+//                                            one too large for the memory, against the whole page decoded
+//   (info: --budget MB: a page of more bytes than that opened as one too large; --fit N: from the smallest overview of N
+//   pixels or more; bench --cold: the file out of Windows' cache each time, --read: read whole, not mapped)
 //   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
 //   deneb-cli geo [--json] [--decode] [--page n] <file>...  where each map's pixels are on the earth (the info
 //                                                panel's lines; --decode: as the viewer decodes it, Image::geo)
@@ -333,10 +337,12 @@ int wmain(int argc, wchar_t** argv)
     bool allPages = false;
     bool igpuAuto = false, cudaAuto = false;
     // The options below that take a value: files() skips the value with the option (a new one goes in both places).
-    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads", L"--workers", L"--limit", L"--rounds", L"--first"};
+    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads", L"--workers", L"--limit", L"--rounds", L"--first", L"--budget", L"--fit"};
     auto valued = [](const wchar_t* a) { return std::any_of(std::begin(kValued), std::end(kValued), [a](const wchar_t* v) { return !wcscmp(a, v); }); };
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--pages")) allPages = true;
+        if (!wcscmp(argv[i], L"--budget") && i + 1 < argc) opt.memoryBudget = uint64_t(std::max(1, _wtoi(argv[i + 1]))) << 20;  // MB of a TIFF page
+        if (!wcscmp(argv[i], L"--fit") && i + 1 < argc) opt.fitSide = uint32_t(std::max(1, _wtoi(argv[i + 1])));  // a TIFF's overview will do
         if (!wcscmp(argv[i], L"--page") && i + 1 < argc) opt.page = uint32_t(std::max(1, _wtoi(argv[i + 1])) - 1);
         if (!wcscmp(argv[i], L"--bayer") && i + 1 < argc) {
             const std::string b = BayerParse(WideToUtf8(argv[i + 1]));
@@ -405,6 +411,73 @@ int wmain(int argc, wchar_t** argv)
                 else PrintInfo(name, *img);
             }
         }
+    } else if (cmd == L"tiles") {
+        // A TIFF page read in parts (Image::tiles) against the whole of it, pixel for pixel: a grid of parts and some
+        // anywhere, at full size and at each reduced level.
+        for (const auto& f : files(2)) {
+            uint32_t pages = 1;
+            for (uint32_t page = 0; page < pages; ++page) {
+                const std::string name = WideToUtf8(FileNameOf(f)) + (page ? "#" + std::to_string(page + 1) : "");
+                std::string err;
+                Buffer data;
+                if (!ReadWholeFile(f, data, err)) { printf("FAIL\t%s\t%s\n", name.c_str(), err.c_str()); ++failures; break; }
+                DecodeOptions po = opt;
+                po.page = page;
+                po.jpegPath = po.j2kPath = CpuGpu::ForceCpu;
+                po.igpu = false;
+                po.memoryBudget = ~uint64_t(0);
+                ImagePtr img = DecodeMemory(data.data(), data.size(), FileNameOf(f), err, po);
+                if (!img || img->format != "TIFF") { printf("NONE\t%s\t%s\n", name.c_str(), img ? img->format.c_str() : err.c_str()); break; }
+                pages = std::max(img->pageCount, 1u);
+                const uint32_t bands = po.bands ? po.bands : NaturalColorBands(data.data(), data.size(), page, L"");
+                std::string why;
+                std::shared_ptr<TileReader> t = OpenTiffTiles(f, data.data(), data.size(), page, bands, why);
+                if (!t) { printf("SKIP\t%s\t%s\n", name.c_str(), why.c_str()); continue; }
+                if (img->geo && img->geo->turned) t->Turn(img->geo->turned == 1 ? 4 : img->geo->turned == 2 ? 2 : 3);
+                t->SetFormat(*img);
+                if (t->Width() != img->width || t->Height() != img->height) { printf("DIFF\t%s\tsize %ux%u, %ux%u in parts\n", name.c_str(), img->width, img->height, t->Width(), t->Height()); ++failures; continue; }
+                const auto differs = [&](const Image& whole, const Image& part, uint32_t x, uint32_t y) {
+                    if (part.channels != whole.channels || part.type != whole.type || part.srcChannels != whole.srcChannels) return true;
+                    for (uint32_t r = 0; r < part.height; ++r) {
+                        const uint8_t *a = whole.Row(y + r) + size_t(x) * whole.PixelBytes(), *b = part.Row(r);
+                        if (!std::memcmp(a, b, part.RowBytes())) continue;
+                        if (part.type != PixelType::F32) return true;
+                        const float *fa = reinterpret_cast<const float*>(a), *fb = reinterpret_cast<const float*>(b);
+                        for (size_t i = 0; i < size_t(part.width) * part.channels; ++i)
+                            if (fa[i] != fb[i] && !(std::isnan(fa[i]) && std::isnan(fb[i]))) return true;
+                    }
+                    return false;
+                };
+                uint32_t parts = 0, wrong = 0, levels = 0;
+                std::string first;
+                uint32_t seed = 12345;
+                const auto random = [&](uint32_t below) { seed = seed * 1664525u + 1013904223u; return below ? (seed >> 8) % below : 0u; };
+                double ms = 0;
+                for (uint32_t s = 0; s < 6 && (s == 0 || (std::max(t->Width(), t->Height()) >> s) >= 64); ++s, ++levels) {
+                    const uint32_t lw = uint32_t((uint64_t(t->Width()) + (uint64_t(1) << s) - 1) >> s), lh = uint32_t((uint64_t(t->Height()) + (uint64_t(1) << s) - 1) >> s);
+                    ImagePtr whole = s ? t->Read(s, 0, 0, lw, lh, err) : img;
+                    if (!whole) { ++wrong; if (first.empty()) first = Format("level %u: %s", s, err.c_str()); continue; }
+                    const auto check = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+                        ++parts;
+                        const double t0 = NowMs();
+                        ImagePtr p = t->Read(s, x, y, w, h, err);
+                        ms += NowMs() - t0;
+                        if (p && p->width == w && p->height == h && !differs(*whole, *p, x, y)) return;
+                        ++wrong;
+                        if (first.empty()) first = Format("level %u at %u,%u %ux%u: %s", s, x, y, w, h, p ? Format("other pixels (%uch %uch)", whole->channels, p->channels).c_str() : err.c_str());
+                    };
+                    const uint32_t step = std::max(1024u, std::max(lw, lh) / 6);
+                    for (uint32_t y = 0; y < lh; y += step)
+                        for (uint32_t x = 0; x < lw; x += step) check(x, y, std::min(step, lw - x), std::min(step, lh - y));
+                    for (int i = 0; i < 6; ++i) {
+                        const uint32_t x = random(lw), y = random(lh);
+                        check(x, y, 1 + random(std::min(lw - x, 700u)), 1 + random(std::min(lh - y, 700u)));
+                    }
+                }
+                printf("%s\t%s\t%ux%u, %u levels, %u parts, %.1f ms a part%s%s\n", wrong ? "DIFF" : "OK", name.c_str(), img->width, img->height, levels, parts, ms / std::max(parts, 1u), first.empty() ? "" : "\t", first.c_str());
+                if (wrong) ++failures;
+            }
+        }
     } else if (cmd == L"bench") {
         auto fl = files(2);
         if (fl.empty()) return 2;
@@ -413,6 +486,11 @@ int wmain(int argc, wchar_t** argv)
         int gap = 0;
         for (int i = 2; i + 1 < argc; ++i)
             if (!wcscmp(argv[i], L"--gap")) gap = std::max(0, _wtoi(argv[i + 1]));
+        bool cold = false;  // each run from the drive: the file dropped from Windows' cache first
+        for (int i = 2; i < argc; ++i) {
+            if (!wcscmp(argv[i], L"--cold")) cold = true;
+            if (!wcscmp(argv[i], L"--read")) SetMapToDecode(false);  // a TIFF read whole, not mapped
+        }
         if (opt.j2kPath == CpuGpu::ForceGpu) {
             nvj2k::StartInit();
             nvj2k::WaitReady(30000);
@@ -423,6 +501,10 @@ int wmain(int argc, wchar_t** argv)
         for (int i = 0; i < n; ++i) {
             std::string err;
             if (gap) Sleep(DWORD(gap));
+            if (cold) {  // (opened without buffering, with no other handle on it: its cached pages go)
+                HANDLE h = CreateFileW(fl[0].c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
+                if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+            }
             const double t0 = NowMs();
             ImagePtr img = DecodeFile(fl[0], err, opt);
             const double t = NowMs() - t0;
@@ -660,9 +742,9 @@ int wmain(int argc, wchar_t** argv)
             // --runs N: N thumbnails in one process, like the thumbnail host making a folder's thumbnails.
             for (int run = 0; run < runs; ++run) {
                 const double r0 = NowMs();
-                Buffer file;
+                FileBytes file;
                 std::string err;
-                if (!ReadWholeFile(argv[2], file, err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+                if (!file.Open(argv[2], err)) { printf("FAIL %s\n", err.c_str()); return 1; }
                 const double r1 = NowMs();
                 ImagePtr img = DecodeForThumbnail(file.data(), file.size(), size, err, argv[2]);
                 if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }

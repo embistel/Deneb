@@ -680,6 +680,101 @@ bool ResizeT(const Image& src, Image& out, Progress* progress)
 
 }  // namespace
 
+namespace {
+// ---- streaming: box reduction of a block of pixels on the CPU (the reduced levels of a streamed image)
+// Output pixel (x, y) is the mean of the input pixels of the F x F block at (x F, y F); at the right and bottom
+// edge the block holds fewer (sizes are rounded up), so every input pixel counts. Integers are rounded. Floats: NaN (an
+// undefined pixel: nodata, a FITS BLANK) is left out, and only a block of nothing else is NaN.
+inline float MeanOfDefined(const uint8_t* in0, size_t srcPitch, size_t first, uint32_t ch, uint32_t rows, uint32_t cols)
+{
+    float sum = 0;
+    uint32_t n = 0;
+    for (uint32_t r = 0; r < rows; ++r) {
+        const float* in = reinterpret_cast<const float*>(in0 + size_t(r) * srcPitch) + first;
+        for (uint32_t i = 0; i < cols; ++i)
+            if (const float v = in[size_t(i) * ch]; !std::isnan(v)) sum += v, ++n;
+    }
+    return n ? sum / float(n) : std::numeric_limits<float>::quiet_NaN();
+}
+template <typename T, uint32_t CH, uint32_t F>
+void ReduceRows(const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh, uint8_t* dst, size_t dstPitch, uint32_t dw,
+                uint32_t y0, uint32_t y1)
+{
+    using Acc = std::conditional_t<std::is_same_v<T, float>, float, uint32_t>;
+    const uint32_t fullCols = sw / F;  // output columns whose block is whole
+    for (uint32_t y = y0; y < y1; ++y) {
+        const uint32_t sy0 = y * F, rowsIn = std::min(sh - sy0, F);
+        T* out = reinterpret_cast<T*>(dst + size_t(y) * dstPitch);
+        const uint8_t* in0 = src + size_t(sy0) * srcPitch;
+        uint32_t x = 0;
+        if (rowsIn == F) {
+            for (; x < fullCols; ++x) {
+                Acc sum[CH] = {};
+                for (uint32_t r = 0; r < F; ++r) {
+                    const T* in = reinterpret_cast<const T*>(in0 + size_t(r) * srcPitch) + size_t(x) * F * CH;
+                    for (uint32_t i = 0; i < F; ++i)
+                        for (uint32_t c = 0; c < CH; ++c) sum[c] += in[i * CH + c];
+                }
+                for (uint32_t c = 0; c < CH; ++c) {
+                    if constexpr (std::is_same_v<T, float>)
+                        out[size_t(x) * CH + c] = std::isnan(sum[c]) ? MeanOfDefined(in0, srcPitch, size_t(x) * F * CH + c, CH, F, F)
+                                                                     : sum[c] * (1.0f / float(F * F));
+                    else out[size_t(x) * CH + c] = T((sum[c] + F * F / 2) / (F * F));
+                }
+            }
+        }
+        for (; x < dw; ++x) {  // edge blocks
+            const uint32_t sx0 = x * F, colsIn = std::min(sw - sx0, F);
+            Acc sum[CH] = {};
+            for (uint32_t r = 0; r < rowsIn; ++r) {
+                const T* in = reinterpret_cast<const T*>(in0 + size_t(r) * srcPitch) + size_t(sx0) * CH;
+                for (uint32_t i = 0; i < colsIn; ++i)
+                    for (uint32_t c = 0; c < CH; ++c) sum[c] += in[i * CH + c];
+            }
+            const uint32_t n = rowsIn * colsIn;
+            for (uint32_t c = 0; c < CH; ++c) {
+                if constexpr (std::is_same_v<T, float>)
+                    out[size_t(x) * CH + c] = std::isnan(sum[c]) ? MeanOfDefined(in0, srcPitch, size_t(sx0) * CH + c, CH, rowsIn, colsIn)
+                                                                 : sum[c] / float(n);
+                else out[size_t(x) * CH + c] = T((sum[c] + n / 2) / n);
+            }
+        }
+    }
+}
+
+template <typename T, uint32_t CH>
+void ReduceRowsBy(uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh, uint8_t* dst, size_t dstPitch,
+                  uint32_t dw, uint32_t y0, uint32_t y1)
+{
+    if (f == 4) ReduceRows<T, CH, 4>(src, srcPitch, sw, sh, dst, dstPitch, dw, y0, y1);
+    else ReduceRows<T, CH, 2>(src, srcPitch, sw, sh, dst, dstPitch, dw, y0, y1);
+}
+}
+
+void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh,
+                 uint8_t* dst, size_t dstPitch, bool parallel)
+{
+    const uint32_t dw = (sw + f - 1) / f, dh = (sh + f - 1) / f;
+    const auto rows = [&](size_t a, size_t b) {
+        const uint32_t y0 = uint32_t(a), y1 = uint32_t(b);
+        const auto run = [&](auto tag, auto chTag) {
+            using T = decltype(tag);
+            constexpr uint32_t C = decltype(chTag)::value;
+            ReduceRowsBy<T, C>(f, src, srcPitch, sw, sh, dst, dstPitch, dw, y0, y1);
+        };
+        const auto byChannels = [&](auto tag) {
+            if (ch == 1) run(tag, std::integral_constant<uint32_t, 1>{});
+            else if (ch == 2) run(tag, std::integral_constant<uint32_t, 2>{});
+            else run(tag, std::integral_constant<uint32_t, 4>{});
+        };
+        if (type == PixelType::U8) byChannels(uint8_t{});
+        else if (type == PixelType::U16) byChannels(uint16_t{});
+        else byChannels(float{});
+    };
+    if (parallel) ParallelRange(dh, 16, rows);
+    else rows(0, dh);
+}
+
 ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progress)
 {
     if (!w || !h || !src.width || !src.height) return nullptr;

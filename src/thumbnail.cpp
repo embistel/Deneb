@@ -4,6 +4,7 @@
 #include "color.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
+#include "codec/tiffdir.h"
 #include "stretch.h"
 #include "util.h"
 
@@ -50,6 +51,7 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
     if (page > 0) {  // a later page (the page row): decoded whole, so not one of gigapixels (up to 24 are asked at once)
         opt.page = page;
         opt.maxPixels = 100'000'000;
+        opt.fitSide = TiffThumbSide(thumbSize);  // (an overview of it, when it has one)
         return DecodeMemory(data, size, nameHint, err, opt);
     }
     const FileFormat f = DetectFormat(data, size, ExtensionOf(nameHint));
@@ -115,7 +117,29 @@ ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize
         }
         return nullptr;
     }
+    if (f == FileFormat::TIFF) {
+        // An overview (TiffThumbSide), when it has one: a map of gigapixels in a few ms. Without one the
+        // page whole, up to a gigapixel.
+        opt.fitSide = TiffThumbSide(thumbSize);
+        opt.maxPixels = 1'000'000'000;
+    }
     return DecodeMemory(data, size, nameHint, err, opt);
+}
+
+ImagePtr DecodeTiffForThumbnail(const std::function<bool(uint64_t at, void* dst, size_t n)>& read, uint64_t size, uint32_t thumbSize,
+                                std::string& err, const std::wstring& name)
+{
+    TiffParts parts;
+    if (!parts.Open(read, size, err, true)) return nullptr;
+    const TiffPage& page = parts.Pages()[0];
+    const TiffLevel* l = TiffLevelFor(page, TiffThumbSide(thumbSize));
+    if (!l) { err = "TIFF: no overview"; return nullptr; }
+    if (!parts.CanCut(*l, err)) return nullptr;
+    uint32_t x = 0, y = 0, w = l->w, h = l->h;
+    Buffer tiff;
+    if (uint64_t(w) * h > 100'000'000) { err = "TIFF: no small overview"; return nullptr; }
+    if (!parts.Cut(page, *l, x, y, w, h, tiff, err, true)) return nullptr;
+    return DecodeForThumbnail(tiff.data(), tiff.size(), thumbSize, err, name);
 }
 
 void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bgra, uint32_t& w, uint32_t& h,

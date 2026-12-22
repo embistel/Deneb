@@ -656,12 +656,15 @@ bool RoiPixelRect(const RoiAdjust& r, const Image& img, uint32_t uncroppedWidth,
     if (!img.width || !img.height || !uncroppedWidth || !uncroppedHeight) return false;
     // Normalised (of the uncropped file) -> pixels of img, where the pixel centres lie, rounded half up. A crop
     // is at the file's own scale; a reduced preview shows the same part of it, smaller.
-    const double s = img.scale > 1.0 ? 1.0 / img.scale : 1.0;
+    // (One whose full picture is read in tiles, Image::tiles: pixels of that, as the renderer draws it.)
+    const bool tiled = img.tiles != nullptr;
+    const double s = img.scale > 1.0 && !tiled ? 1.0 / img.scale : 1.0;
+    const double w = tiled ? img.FullWidth() : img.width, h = tiled ? img.FullHeight() : img.height;
     const double cx = cropX * s, cy = cropY * s;
-    out[0] = int(std::clamp(std::floor(r.x0 * uncroppedWidth * s + 0.5) - cx, 0.0, double(img.width)));
-    out[1] = int(std::clamp(std::floor(r.y0 * uncroppedHeight * s + 0.5) - cy, 0.0, double(img.height)));
-    out[2] = int(std::clamp(std::floor(r.x1 * uncroppedWidth * s + 0.5) - cx, 0.0, double(img.width)));
-    out[3] = int(std::clamp(std::floor(r.y1 * uncroppedHeight * s + 0.5) - cy, 0.0, double(img.height)));
+    out[0] = int(std::clamp(std::floor(r.x0 * uncroppedWidth * s + 0.5) - cx, 0.0, w));
+    out[1] = int(std::clamp(std::floor(r.y0 * uncroppedHeight * s + 0.5) - cy, 0.0, h));
+    out[2] = int(std::clamp(std::floor(r.x1 * uncroppedWidth * s + 0.5) - cx, 0.0, w));
+    out[3] = int(std::clamp(std::floor(r.y1 * uncroppedHeight * s + 0.5) - cy, 0.0, h));
     return out[2] > out[0] && out[3] > out[1];
 }
 

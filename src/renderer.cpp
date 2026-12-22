@@ -106,82 +106,6 @@ DXGI_FORMAT TextureFormat(PixelType t, uint32_t ch)
     return DXGI_FORMAT_UNKNOWN;
 }
 
-// ---- streaming: box reduction of a block of pixels on the CPU (the reduced levels of a streamed image)
-// Output pixel (x, y) is the mean of the input pixels of the F x F block at (x F, y F); at the right and bottom
-// edge the block holds fewer (sizes are rounded up), so every input pixel counts. Integers are rounded.
-template <typename T, uint32_t CH, uint32_t F>
-void ReduceRows(const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh, uint8_t* dst, size_t dstPitch, uint32_t dw,
-                uint32_t y0, uint32_t y1)
-{
-    using Acc = std::conditional_t<std::is_same_v<T, float>, float, uint32_t>;
-    const uint32_t fullCols = sw / F;  // output columns whose block is whole
-    for (uint32_t y = y0; y < y1; ++y) {
-        const uint32_t sy0 = y * F, rowsIn = std::min(sh - sy0, F);
-        T* out = reinterpret_cast<T*>(dst + size_t(y) * dstPitch);
-        const uint8_t* in0 = src + size_t(sy0) * srcPitch;
-        uint32_t x = 0;
-        if (rowsIn == F) {
-            for (; x < fullCols; ++x) {
-                Acc sum[CH] = {};
-                for (uint32_t r = 0; r < F; ++r) {
-                    const T* in = reinterpret_cast<const T*>(in0 + size_t(r) * srcPitch) + size_t(x) * F * CH;
-                    for (uint32_t i = 0; i < F; ++i)
-                        for (uint32_t c = 0; c < CH; ++c) sum[c] += in[i * CH + c];
-                }
-                for (uint32_t c = 0; c < CH; ++c) {
-                    if constexpr (std::is_same_v<T, float>) out[size_t(x) * CH + c] = sum[c] * (1.0f / float(F * F));
-                    else out[size_t(x) * CH + c] = T((sum[c] + F * F / 2) / (F * F));
-                }
-            }
-        }
-        for (; x < dw; ++x) {  // edge blocks
-            const uint32_t sx0 = x * F, colsIn = std::min(sw - sx0, F);
-            Acc sum[CH] = {};
-            for (uint32_t r = 0; r < rowsIn; ++r) {
-                const T* in = reinterpret_cast<const T*>(in0 + size_t(r) * srcPitch) + size_t(sx0) * CH;
-                for (uint32_t i = 0; i < colsIn; ++i)
-                    for (uint32_t c = 0; c < CH; ++c) sum[c] += in[i * CH + c];
-            }
-            const uint32_t n = rowsIn * colsIn;
-            for (uint32_t c = 0; c < CH; ++c) {
-                if constexpr (std::is_same_v<T, float>) out[size_t(x) * CH + c] = sum[c] / float(n);
-                else out[size_t(x) * CH + c] = T((sum[c] + n / 2) / n);
-            }
-        }
-    }
-}
-
-template <typename T, uint32_t CH>
-void ReduceRowsBy(uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh, uint8_t* dst, size_t dstPitch,
-                  uint32_t dw, uint32_t y0, uint32_t y1)
-{
-    if (f == 4) ReduceRows<T, CH, 4>(src, srcPitch, sw, sh, dst, dstPitch, dw, y0, y1);
-    else ReduceRows<T, CH, 2>(src, srcPitch, sw, sh, dst, dstPitch, dw, y0, y1);
-}
-
-// Reduces the sw x sh block at src by f (2 or 4) into dst (ceil(sw / f) x ceil(sh / f)), rows split across threads.
-void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh,
-                 uint8_t* dst, size_t dstPitch)
-{
-    const uint32_t dw = (sw + f - 1) / f, dh = (sh + f - 1) / f;
-    ParallelRange(dh, 16, [&](size_t a, size_t b) {
-        const uint32_t y0 = uint32_t(a), y1 = uint32_t(b);
-        const auto run = [&](auto tag, auto chTag) {
-            using T = decltype(tag);
-            constexpr uint32_t C = decltype(chTag)::value;
-            ReduceRowsBy<T, C>(f, src, srcPitch, sw, sh, dst, dstPitch, dw, y0, y1);
-        };
-        const auto byChannels = [&](auto tag) {
-            if (ch == 1) run(tag, std::integral_constant<uint32_t, 1>{});
-            else if (ch == 2) run(tag, std::integral_constant<uint32_t, 2>{});
-            else run(tag, std::integral_constant<uint32_t, 4>{});
-        };
-        if (type == PixelType::U8) byChannels(uint8_t{});
-        else if (type == PixelType::U16) byChannels(uint16_t{});
-        else byChannels(float{});
-    });
-}
-
 bool MakeTileTexture(ID3D11Device* device, DXGI_FORMAT fmt, const void* data, UINT pitch, uint32_t texW, uint32_t texH, GpuTile& t,
                      HRESULT& hr, bool dynamic = false)
 {
@@ -485,6 +409,7 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) c
     const bool bayer = img.IsRawBayer();
     const uint64_t whole = uint64_t(img.TotalBytes());
     const uint64_t mipsEst = bayer ? whole * 4 / 3 : whole / 3;
+    if (img.tiles) return UploadStreamed(img, err);  // (more of it in its file)
     if (!dynamic && !img.IsPreview() && whole + mipsEst > streamBudget_.load(std::memory_order_relaxed)) {
         GpuImagePtr s = UploadStreamed(img, err);
         if (s || !err.empty()) return s;
@@ -543,6 +468,8 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) c
 // Levels 0 and 1 are read from the image itself when their tiles are needed (level 1 reduced / quad-demosaiced on
 // the fly); levels 2+ are kept here on the CPU. The coarse levels that fit in a quarter of the budget (from level 2
 // on) are uploaded now and always kept: the whole image can be drawn from them at once.
+// A picture too large for the memory (Image::tiles): the pyramid is the full picture's, img its level baseShift (which
+// takes the place of level 0 in the above), and the finer levels come from its file while they are drawn (TileFetcher).
 GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
 {
     const double t0 = NowMs();
@@ -550,12 +477,15 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
     const size_t pb = img.PixelBytes();
     const uint32_t tileSize = (bayer || pb >= 8) ? 512 : 1024;
     auto gpu = std::make_shared<GpuImage>();
-    gpu->width = img.width;
-    gpu->height = img.height;
+    const uint32_t base = img.tiles ? uint32_t(std::lround(std::log2(img.scale))) : 0;
+    gpu->width = img.FullWidth();
+    gpu->height = img.FullHeight();
     gpu->channels = img.channels;
     gpu->type = img.type;
     gpu->tileSize = tileSize;
     gpu->streamed = true;
+    gpu->baseShift = base;
+    if (img.tiles) gpu->fetch = std::make_shared<TileFetcher>(img.tiles, tileSize, tilesRead_);
     gpu->rawBayer = bayer;
     if (bayer) {
         HRESULT hr = S_OK;
@@ -565,7 +495,7 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
         }
         gpu->pinnedBytes += 65536u * sizeof(uint16_t);
     }
-    for (uint32_t shift = 0, w = img.width, h = img.height;; ++shift, w = (w + 1) / 2, h = (h + 1) / 2) {
+    for (uint32_t shift = 0, w = gpu->width, h = gpu->height;; ++shift, w = (w + 1) / 2, h = (h + 1) / 2) {
         StreamLevel l;
         l.shift = shift;
         l.width = w;
@@ -582,18 +512,19 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
                 t.h = std::min(tileSize, h - t.y);
             }
         gpu->levels.push_back(std::move(l));
-        if (std::max(w, h) <= 256 || shift >= 30) break;
+        if (shift >= base && (std::max(w, h) <= 256 || shift >= 30)) break;
     }
-    if (gpu->levels.size() < 3) return nullptr;  // small enough to upload whole after all
+    if (!img.tiles && gpu->levels.size() < 3) return nullptr;  // small enough to upload whole after all
+    if (gpu->levels[base].width != img.width || gpu->levels[base].height != img.height) { err = "the picture in memory is not a level of the whole"; return nullptr; }
     const uint64_t pinCap = std::max<uint64_t>(streamBudget_.load(std::memory_order_relaxed) / 4, uint64_t(4) << 20);
     size_t firstPinned = gpu->levels.size() - 1;
-    while (firstPinned > 2 &&
+    while (firstPinned > (img.tiles ? base : 2) &&
            uint64_t(gpu->levels[firstPinned - 1].width) * gpu->levels[firstPinned - 1].height *
                    StreamLevelBytesPerPixel(*gpu, gpu->levels[firstPinned - 1].shift) <=
                pinCap)
         --firstPinned;
     uint64_t cpuBytes = 0;
-    for (size_t i = 2; i < gpu->levels.size(); ++i) {
+    for (size_t i = base + 2; i < gpu->levels.size(); ++i) {
         StreamLevel& l = gpu->levels[i];
         auto px = std::make_shared<Image>();
         px->Allocate(l.width, l.height, img.srcChannels, img.type, img.bitDepth);
@@ -609,8 +540,8 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
                     const uint32_t srcH = std::min(img.height - srcY, y1Rows * 2u);
                     std::vector<uint16_t> strip(size_t(l1w) * y1Rows * 4u);
                     DevelopRawQuads(img, 0, srcY, img.width, srcH, strip.data(), size_t(l1w) * 4u);
-                    ReduceRows<uint16_t, 4, 2>(reinterpret_cast<const uint8_t*>(strip.data()), size_t(l1w) * 8u, l1w, y1Rows,
-                                               px->Row(uint32_t(r0)), px->RowBytes(), l.width, 0, uint32_t(r1 - r0));
+                    ReduceBlock(PixelType::U16, 4, 2, reinterpret_cast<const uint8_t*>(strip.data()), size_t(l1w) * 8u, l1w, y1Rows,
+                                px->Row(uint32_t(r0)), px->RowBytes(), false);
                 });
             } else {
                 const Image& from = *gpu->levels[i - 1].pixels;
@@ -619,8 +550,8 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
             }
         } else {
             if (px->channels != img.channels) { err = "pyramid level format mismatch"; return nullptr; }
-            const Image& from = i == 2 ? img : *gpu->levels[i - 1].pixels;
-            ReduceBlock(img.type, img.channels, i == 2 ? 4 : 2, from.pixels.data(), from.RowBytes(), from.width, from.height,
+            const Image& from = i == base + 2 ? img : *gpu->levels[i - 1].pixels;
+            ReduceBlock(img.type, img.channels, i == base + 2 ? 4 : 2, from.pixels.data(), from.RowBytes(), from.width, from.height,
                         px->pixels.data(), px->RowBytes());
         }
         cpuBytes += px->TotalBytes();
@@ -630,12 +561,10 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
     for (size_t i = firstPinned; i < gpu->levels.size(); ++i) {
         StreamLevel& l = gpu->levels[i];
         l.pinned = true;
-        const DXGI_FORMAT fmt = StreamLevelFormat(*gpu, l.shift);
-        const size_t lpb = StreamLevelBytesPerPixel(*gpu, l.shift);
+        Buffer scratch;
         for (GpuTile& t : l.tiles) {
-            HRESULT hr = S_OK;
-            if (!MakeTileTexture(device_.Get(), fmt, l.pixels->Row(t.y) + size_t(t.x) * lpb, UINT(l.pixels->RowBytes()), t.w, t.h, t, hr)) {
-                err = Format("GPU texture upload failed (0x%08lX)", hr);
+            if (!MakeStreamTile(*gpu, l, t, &img, scratch)) {
+                err = "GPU texture upload failed";
                 return nullptr;
             }
             gpu->pinnedBytes += StreamTileVramBytes(*gpu, l.shift, t.w, t.h);
@@ -647,10 +576,10 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
     const UINT vw = viewW_, vh = viewH_;
     int fitLevel = -1;
     if (vw && vh) {
-        const double fit = std::min({double(vw) / img.width, double(vh) / img.height, 1.0});
+        const double fit = std::min({double(vw) / gpu->width, double(vh) / gpu->height, 1.0});
         const int l = fit >= 1.0 ? 0 : int(std::floor(std::log2(1.0 / fit)));
         const uint64_t budget = streamBudget_.load(std::memory_order_relaxed);
-        if (l >= 0 && size_t(l) < firstPinned) {
+        if (l >= int(base) && size_t(l) < firstPinned) {
             const size_t lpb = StreamLevelBytesPerPixel(*gpu, gpu->levels[size_t(l)].shift);
             if (gpu->pinnedBytes + uint64_t(gpu->levels[size_t(l)].width) * gpu->levels[size_t(l)].height * lpb <= budget) {
                 Buffer scratch;
@@ -665,7 +594,7 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
     }
     gpu->bytes = gpu->pinnedBytes + cpuBytes;
     Log("streamed %ux%u: %zu levels of %u px tiles, levels %zu+ kept on the GPU (%.1f MB in %.1f ms), CPU pyramid %.1f MB in "
-        "%.1f ms, fit level %d for %ux%u (%.1f MB in %.1f ms), budget %.0f MB", img.width, img.height, gpu->levels.size(), tileSize,
+        "%.1f ms, fit level %d for %ux%u (%.1f MB in %.1f ms), budget %.0f MB", gpu->width, gpu->height, gpu->levels.size(), tileSize,
         firstPinned, gpu->pinnedBytes / 1048576.0, tPinned - tPyramid, cpuBytes / 1048576.0, tPyramid - t0, fitLevel, vw, vh,
         gpu->residentBytes / 1048576.0, NowMs() - tPinned, streamBudget_.load() / 1048576.0);
     return gpu;
@@ -688,9 +617,9 @@ bool Renderer::MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile
     if (l.pixels) {
         data = l.pixels->Row(t.y) + size_t(t.x) * pb;
         pitch = UINT(l.pixels->RowBytes());
-    } else if (!src) {
+    } else if (!src || l.shift < gpu.baseShift) {
         return false;
-    } else if (l.shift == 0) {
+    } else if (l.shift == gpu.baseShift) {
         data = src->Row(t.y) + size_t(t.x) * pb;
         pitch = UINT(src->RowBytes());
     } else if (gpu.rawBayer) {  // level 1 of a Bayer RAW: 2x2-quad demosaic into RGBA16
@@ -701,7 +630,7 @@ bool Renderer::MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile
         scratch.Resize(size_t(pitch) * t.h);
         DevelopRawQuads(*src, sx, sy, sw, sh, reinterpret_cast<uint16_t*>(scratch.data()), size_t(t.w) * 4);
         data = scratch.data();
-    } else {  // level 1: the 2x2 boxes of the image under the tile
+    } else {  // the level after the image's own: the 2x2 boxes of the image under the tile
         const uint32_t sx = t.x * 2, sy = t.y * 2;
         const uint32_t sw = std::min(src->width - sx, t.w * 2), sh = std::min(src->height - sy, t.h * 2);
         pitch = UINT(size_t(t.w) * pb);
@@ -734,6 +663,7 @@ void Renderer::ReleaseStreamTiles(GpuImage& gpu)
         }
     }
     gpu.residentBytes = 0;
+    if (gpu.fetch) gpu.fetch->Clear();
 }
 
 uint64_t Renderer::VideoMemoryUsage() const
@@ -1104,7 +1034,7 @@ void Renderer::BeginFrame(float r, float g, float b)
 void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve)
 {
     ++frame_;
-    streamPending_ = false;
+    streamPending_ = streamAwaited_ = false;
     // Curves: their blocks in t10, beside the tiles (t0..t9). Without them (the buffer could not be made) the image
     // is drawn without curves rather than through an empty table.
     AdjustConstants noCurve;
@@ -1386,12 +1316,15 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
 // kernel reads) are uploaded, nearest the centre first, for up to kStreamUploadMs a frame. Until all of them are
 // there, the levels around it that are on the GPU are drawn first (the pinned one is complete): a coarser picture,
 // never a hole. Tiles nothing drew this frame are dropped, least recently used first, beyond the budget.
+// A level finer than the picture in memory (GpuImage::baseShift) comes from the file: its tiles are asked for, and drawn once
+// they have been read (streamAwaited_), the finest level in memory meanwhile.
 void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust)
 {
     lastStreamed_ = gpu.weak_from_this();
     // Levels 0 and 1 are read from the image the GpuImage was made from: without it, level 2 is the finest.
-    const bool haveSource = img.width == gpu.width && img.height == gpu.height && img.channels == gpu.channels && img.type == gpu.type &&
-                            img.pixels.data() && !img.IsPreview();
+    const StreamLevel& own = gpu.levels[std::min(size_t(gpu.baseShift), gpu.levels.size() - 1)];
+    const bool haveSource = img.width == own.width && img.height == own.height && img.channels == gpu.channels && img.type == gpu.type &&
+                            img.pixels.data() && (gpu.fetch ? img.tiles != nullptr : !img.IsPreview());
     const Image* src = haveSource ? &img : nullptr;
     const int last = int(gpu.levels.size()) - 1;
     int pinned = last;
@@ -1434,6 +1367,29 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     std::vector<size_t> missing;
     uint64_t keepBudget = streamBudget_.load(std::memory_order_relaxed);  // at least the pinned level + screen + ring
     const bool any = visible(wl, 5.0, need);
+    const bool fromFile = gpu.fetch && wl.shift < gpu.baseShift;
+    std::vector<TileFetcher::Key> asked;
+    // Puts tile i of the wanted level on the GPU. 1: done, 0: being read from the file, -1: it cannot be.
+    const auto put = [&](size_t i) {
+        if (!fromFile) return UploadStreamTile(gpu, wl, i, src) ? 1 : -1;
+        const TileFetcher::Key key{wl.shift, uint32_t(i % wl.cols), uint32_t(i / wl.cols)};
+        bool lost = false;
+        const ImagePtr px = gpu.fetch->Get(key, &lost);
+        if (!px) {
+            if (!lost) asked.push_back(key);
+            return lost ? -1 : 0;
+        }
+        GpuTile& t = wl.tiles[i];
+        HRESULT hr = S_OK;
+        if (px->width != t.w || px->height != t.h || px->channels != gpu.channels || px->type != gpu.type ||
+            !MakeTileTexture(device_.Get(), StreamLevelFormat(gpu, wl.shift), px->pixels.data(), UINT(px->RowBytes()), t.w, t.h, t, hr)) {
+            Log("tile %u,%u of level %u not on the GPU (%ux%u, 0x%08lX)", key.col, key.row, key.shift, px->width, px->height, hr);
+            return -1;
+        }
+        gpu.residentBytes += StreamTileVramBytes(gpu, wl.shift, t.w, t.h);
+        return 1;
+    };
+    if (gpu.fetch) gpu.fetch->Told();
     if (any && !wl.pinned) {
         double cx, cy;
         windowToLevel(wl.shift, width_ * 0.5, height_ * 0.5, cx, cy);
@@ -1449,14 +1405,21 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         std::sort(order.begin(), order.end());
         const double t0 = NowMs();
         size_t uploaded = 0;
-        bool failed = false;
+        bool failed = false, more = false;
         for (const auto& [d, i] : order) {
             // After a failure (out of video memory): draw what there is, try again on the next frame something asks for.
-            if (failed || (uploaded && NowMs() - t0 > kStreamUploadMs)) { missing.push_back(i); continue; }
-            if (UploadStreamTile(gpu, wl, i, src)) ++uploaded;
-            else { failed = true; missing.push_back(i); }
+            if (failed || (uploaded && NowMs() - t0 > kStreamUploadMs)) {
+                missing.push_back(i);
+                more = true;
+                continue;
+            }
+            const int r = put(i);
+            if (r > 0) { ++uploaded; continue; }
+            missing.push_back(i);
+            if (r < 0 && !fromFile) failed = true;  // (one that cannot be read leaves the others)
         }
-        if (!missing.empty() && !failed) streamPending_ = true;
+        if (more && !failed) streamPending_ = true;
+        streamAwaited_ = !asked.empty();
         if (uploaded && LogEnabled())
             Log("stream level %d: %zu tiles in %.1f ms, %zu to go, on the GPU %.1f MB (+ coarse %.1f MB), process %.1f MB", want,
                 uploaded, NowMs() - t0, missing.size(), gpu.residentBytes / 1048576.0, gpu.pinnedBytes / 1048576.0,
@@ -1468,7 +1431,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         // budget: it is the most that is kept beyond screen + ring, and what is not drawn this frame goes first.
         const Range ring{need.c0 ? need.c0 - 1 : 0, std::min(wl.cols, need.c1 + 1), need.r0 ? need.r0 - 1 : 0, std::min(wl.rows, need.r1 + 1)};
         markUsed(wl, ring);
-        if (missing.empty()) {
+        if (missing.empty() || fromFile) {
             const uint64_t tileBytes = StreamTileVramBytes(gpu, wl.shift, gpu.tileSize, gpu.tileSize);
             // Beyond screen + ring, one more row and column are kept (the ones a pan has just left): without them a
             // drag back and forth over a tile edge dropped a column of tiles and sent it again at every crossing
@@ -1488,13 +1451,34 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
             size_t done = 0;
             for (const auto& [d, i] : ringOrder) {
                 if (done == kRingPerFrame) { streamPending_ = true; break; }
-                if (!UploadStreamTile(gpu, wl, i, src)) break;
+                const int r = missing.empty() ? put(i) : 0;
+                if (!r) {  // (from the file: asked for after those on screen, and taken when they are all there)
+                    if (!missing.empty()) asked.push_back({wl.shift, uint32_t(i % wl.cols), uint32_t(i / wl.cols)});
+                    continue;
+                }
+                if (r < 0 && fromFile) continue;
+                if (r < 0) break;
                 wl.tiles[i].lastUse = frame_;
                 ++done;
             }
             if (done && LogEnabled())
                 Log("stream ring: %zu tiles, %zu to go, on the GPU %.1f MB (+ coarse %.1f MB, keep %.1f MB)", done, ringOrder.size() - done,
                     gpu.residentBytes / 1048576.0, gpu.pinnedBytes / 1048576.0, keepBudget / 1048576.0);
+        }
+    }
+
+    if (gpu.fetch) gpu.fetch->Want(asked);
+    // While the file is read: the level in memory under the window, where nothing finer is drawn yet (a tile or a few).
+    if (fromFile && !missing.empty() && haveSource) {
+        StreamLevel& bl = gpu.levels[gpu.baseShift];
+        Range r;
+        if (!bl.pinned && visible(bl, 0.0, r)) {
+            const double t0 = NowMs();
+            for (uint32_t y = r.r0; y < r.r1; ++y)
+                for (uint32_t x = r.c0; x < r.c1; ++x) {
+                    const size_t i = size_t(y) * bl.cols + x;
+                    if (!bl.tiles[i].srv && NowMs() - t0 < kStreamUploadMs) UploadStreamTile(gpu, bl, i, src);
+                }
         }
     }
 
@@ -1646,7 +1630,7 @@ bool Renderer::RenderView(GpuImage& gpu, const Image& img, const ViewState& view
     const std::shared_ptr<const ColorConversion> windowConv = colorConv_;
     ComPtr<ID3D11ShaderResourceView> windowSrv[std::size(colorSrv_)];
     for (size_t i = 0; i < std::size(colorSrv_); ++i) windowSrv[i] = std::move(colorSrv_[i]);
-    const bool pending = streamPending_;
+    const bool pending = streamPending_, awaited = streamAwaited_;
     output_.hdr = false;
     colorConv_.reset();
     if (conv) SetColorConversion(conv);
@@ -1657,13 +1641,14 @@ bool Renderer::RenderView(GpuImage& gpu, const Image& img, const ViewState& view
     const D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
     context_->RSSetViewports(1, &vp);
     DrawImage(gpu, img, view, adjust, curve);
-    partial = streamPending_;
+    partial = streamPending_ || streamAwaited_;
     drawRtv_ = nullptr;
     context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     output_ = output;
     colorConv_ = windowConv;
     for (size_t i = 0; i < std::size(colorSrv_); ++i) colorSrv_[i] = std::move(windowSrv[i]);
     streamPending_ = pending;
+    streamAwaited_ = awaited;
     const D3D11_BOX box{x, y, 0, x + w, y + h, 1};
     context_->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, target.Get(), 0, &box);
     D3D11_MAPPED_SUBRESOURCE m;

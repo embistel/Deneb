@@ -5,6 +5,7 @@
 #include "colorprofile.h"
 #include "codec/nvj2k.h"
 #include "image.h"
+#include "tilefetch.h"
 
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
@@ -67,6 +68,10 @@ struct GpuImage : std::enable_shared_from_this<GpuImage> {
     std::vector<StreamLevel> levels;    // streamed: level 0 (full resolution) first
     uint64_t pinnedBytes = 0;           // streamed: video memory of the pinned levels
     std::atomic<uint64_t> residentBytes{0};  // streamed: video memory of the tiles uploaded on demand (UI thread)
+    // A picture too large for the memory (Image::tiles): its Image is level baseShift of the pyramid, the finer ones are read
+    // from its file as they are drawn. 0 and null: the Image is level 0.
+    uint32_t baseShift = 0;
+    std::shared_ptr<TileFetcher> fetch;
 };
 using GpuImagePtr = std::shared_ptr<GpuImage>;
 
@@ -181,6 +186,10 @@ public:
     uint64_t StreamBudget() const { return streamBudget_; }
     // True after DrawImage when tiles the view needs were still missing (drawn from a coarser level): draw again.
     bool StreamPending() const { return streamPending_; }
+    // True after DrawImage when some of them are being read from the image's file (Image::tiles): draw again when
+    // OnTilesRead's function is called (any thread; set before the first upload).
+    bool StreamAwaited() const { return streamAwaited_; }
+    void OnTilesRead(std::function<void()> f) { tilesRead_ = std::move(f); }
     // This process's use of the adapter's local (dedicated) video memory, in bytes (0 when unknown).
     uint64_t VideoMemoryUsage() const;
     // Main thread only: replaces the pixels of a dynamic GpuImage with an image of the same size and format.
@@ -287,7 +296,7 @@ private:
     // The pyramid of a streamed image and its pinned levels; null with err empty when img is not worth streaming.
     GpuImagePtr UploadStreamed(const Image& img, std::string& err) const;
     // Makes the texture of tile t of level l of a streamed image (any thread); src: the image the GpuImage was made
-    // from (levels 0 and 1 are read from it), scratch: room for a level-1 tile. False when it failed (logged).
+    // from (its own level and the next are read from it), scratch: room for a tile of that one. False when it failed (logged).
     bool MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile& t, const Image* src, Buffer& scratch) const;
     // The same on the UI thread, counted in the image's resident bytes.
     bool UploadStreamTile(GpuImage& gpu, StreamLevel& l, size_t index, const Image* src);
@@ -371,7 +380,8 @@ private:
     // Streaming.
     std::atomic<uint64_t> streamBudget_{uint64_t(128) << 20};
     uint64_t frame_ = 0;
-    bool streamPending_ = false;
+    bool streamPending_ = false, streamAwaited_ = false;
+    std::function<void()> tilesRead_;
     std::weak_ptr<GpuImage> lastStreamed_;  // the streamed image last drawn: the only one that keeps on-demand tiles
     Buffer streamScratch_;                  // a level-1 tile, reduced from the image on the CPU
 };

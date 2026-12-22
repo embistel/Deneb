@@ -2,8 +2,11 @@
 // Format detection + decoder dispatch. Every decoder works on an in-memory buffer (Unicode paths are
 // opened by us, never by the libraries).
 #include "image.h"
+#include "util.h"
 
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -57,6 +60,17 @@ struct DecodeOptions {
     // 0 (an SDR display, thumbnails, Save, Batch): the file's own SDR picture.
     float hdrHeadroom = 0;
     float hdrWhiteNits = 0;
+    // > 0: a TIFF page made smaller is enough: its smallest overview whose long side is at least this is decoded in its
+    // place (Image::scale then says how much smaller), the page itself when it has none (thumbnails, the first picture of
+    // a large one).
+    uint32_t fitSide = 0;
+    // Most bytes a TIFF page's pixels may take in memory (0: a quarter of the computer's). A larger one is read in tiles as
+    // they are shown (Image::tiles: sourcePath must be its file), else from an overview.
+    uint64_t memoryBudget = 0;
+    Progress* progress = nullptr;  // a TIFF's strips / tiles counted in it, as done of the stage the caller started
+    // A TIFF that is a part of a larger one (codec/tifftiles.cpp): decoded to the channels its tags call for whatever its
+    // pixels are (a mask with nothing hidden still an alpha, a picture without colours still RGB), the same for every part.
+    bool part = false;
 };
 // Bands (1-based) packed for DecodeOptions::bands and Image::bandPick: b1 | b2 << 8 | b3 << 16 (b2, b3 0: one band).
 inline uint32_t PackBands(uint32_t b1, uint32_t b2 = 0, uint32_t b3 = 0) { return (b1 & 0xFF) | (b2 & 0xFF) << 8 | (b3 & 0xFF) << 16; }
@@ -82,7 +96,9 @@ ImagePtr DecodeMemory(const uint8_t* data, size_t size, const std::wstring& name
 
 // Fast reduced-resolution or embedded preview for formats that support it cheaply
 // (JPEG 2000 family, progressive JPEG, camera RAW). Returns nullptr when not applicable.
-ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err);
+// opt: what the whole image is decoded with (a TIFF's page, bands and sidecars).
+ImagePtr DecodePreview(const uint8_t* data, size_t size, const std::wstring& nameHint, uint32_t maxDim, std::string& err,
+                       const DecodeOptions& opt = {});
 bool IsJpeg2000Data(const uint8_t* data, size_t size);
 bool IsRawData(const uint8_t* data, size_t size, const std::wstring& nameHint);
 
@@ -168,6 +184,11 @@ bool JpegColorSize(const uint8_t* data, size_t size, uint32_t& width, uint32_t& 
 bool DecodeJpegLS(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
+// A TIFF page too large for the memory, its parts read from the file at path as they are asked for (Image::tiles): null,
+// with why, when that cannot be done (another file by now, old-style JPEG, compressed strips as large as the picture ...).
+// bands: as DecodeOptions::bands. Reads nothing but the directories yet.
+std::shared_ptr<TileReader> OpenTiffTiles(const std::wstring& path, const uint8_t* data, size_t size, uint32_t page, uint32_t bands,
+                                          std::string& why);  // codec/tifftiles.cpp
 // One page of a multi-page TIFF, 0-based; sets out.page and out.pageCount. A page is an IFD that is neither a
 // reduced-resolution image nor a transparency mask (NewSubfileType bits 0 and 2): those belong to the page before
 // them, as GDAL and Cloud Optimized GeoTIFFs write them (an overview of it, its mask: drawn as its alpha). A page of
@@ -176,6 +197,29 @@ bool DecodeTiff(const uint8_t* data, size_t size, Image& out, std::string& err);
 // opt: which GPU decoders may share its JPEG or JPEG 2000 tiles with the CPU (jpegPath, j2kPath, igpu; null: none).
 bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out, std::string& err, uint64_t maxPixels = 0,
                     uint32_t bands = 0, const DecodeOptions* opt = nullptr);  // bands: DecodeOptions::bands
+// Whether an overview of a TIFF page is worth showing first: the page is large and one of at least side pixels far smaller.
+bool WantsTiffPreview(const uint8_t* data, size_t size, uint32_t page, uint32_t side);
+// Whether a thumbnail of side pixels needs only a small part of the file: an overview of the page that large, or a page of
+// few pixels itself.
+bool TiffThumbIsCheap(const uint8_t* data, size_t size, uint32_t page, uint32_t side);
+// The bytes the first page's pixels take decoded, from its directory (read through read, a file of size bytes); 0: not a TIFF.
+uint64_t TiffDecodedBytes(const std::function<bool(uint64_t at, void* dst, size_t n)>& read, uint64_t size);
+// Whether a file is one DecodeFile and the viewer map rather than read: a TIFF, of which an overview or a page is often all
+// that is wanted, on a drive of this computer (a page that cannot be read from a network's or a stick is a fault, not an error).
+bool MapsToDecode(const std::wstring& path);
+void SetMapToDecode(bool on);  // (deneb-cli bench --read: off, to compare)
+// The bytes of a file to be decoded: mapped (MapsToDecode), else read whole.
+class FileBytes {
+public:
+    bool Open(const std::wstring& path, std::string& err, Progress* progress = nullptr);
+    const uint8_t* data() const { return map_ ? map_->data : read_.data(); }
+    size_t size() const { return map_ ? map_->size : read_.size(); }
+    bool Mapped() const { return map_ != nullptr; }
+    void Clear() { map_.reset(); read_.Clear(); }
+private:
+    std::unique_ptr<MappedFile> map_;
+    Buffer read_;
+};
 // The IFD (libtiff's directory number) of a page, as DecodeTiffPage counts pages.
 uint32_t TiffPageDirectory(const uint8_t* data, size_t size, uint32_t page);
 // Whether WIC may read a TIFF libtiff could not: false when its compression, sample format or depth is one WIC does

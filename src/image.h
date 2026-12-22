@@ -3,6 +3,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -76,6 +77,30 @@ struct RawBayer {
     }
 };
 
+// The pixels of an image too large for the memory, read from its file a part at a time (codec/tifftiles.cpp). The Image it
+// belongs to holds the picture made smaller (Image::scale, a power of two); parts are of the picture at full size, or
+// reduced 2^shift times (sizes rounded up), turned as the Image is and with samples as its own. Any thread.
+struct Image;
+class TileReader {
+public:
+    virtual ~TileReader() = default;
+    // At full size, as shown.
+    virtual uint32_t Width() const = 0;
+    virtual uint32_t Height() const = 0;
+    // Pixels (x, y, w, h) of the picture reduced 2^shift times; null: err (a cancel too).
+    virtual std::shared_ptr<Image> Read(uint32_t shift, uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::string& err,
+                                        const std::atomic<bool>* cancel = nullptr, Progress* progress = nullptr) = 0;
+    // Whether a part of it costs as much as its rows whole (compressed strips): parts side by side are best read as one.
+    virtual bool RowsWhole(uint32_t shift) const = 0;
+    // The whole picture, reduced as little as mostBytes of memory allows (2^shift times): from one of the file's own reduced
+    // copies, or made from all of its pixels where it has none that will do.
+    virtual std::shared_ptr<Image> Base(uint64_t mostBytes, uint32_t& shift, std::string& err, const std::atomic<bool>* cancel, Progress* progress) = 0;
+    // The Image's own pixels turned (EXIF-style 1..8) after they were read, and what its samples are in the end (its
+    // channels, its type). Before other threads have it.
+    virtual void Turn(int orientation) = 0;
+    virtual void SetFormat(const Image& of) = 0;
+};
+
 struct GeoRef;  // geo.h
 class CmykTable;  // cmyk.h
 
@@ -102,6 +127,9 @@ struct Image {
     double scale = 1.0;                 // 1 = full resolution, fullWidth / width for a reduced preview
     uint32_t fullWidth = 0, fullHeight = 0;
     bool IsPreview() const { return isPreview || scale > 1.0; }
+    // Set: these pixels are all there will be in memory of a picture too large for it, and tiles has the rest (IsPreview
+    // too, so whatever needs every pixel at hand leaves it alone; what works on a part asks tiles for it).
+    std::shared_ptr<TileReader> tiles;
     uint32_t FullWidth() const { return IsPreview() && fullWidth ? fullWidth : width; }
     uint32_t FullHeight() const { return IsPreview() && fullHeight ? fullHeight : height; }
 
@@ -278,5 +306,10 @@ ImagePtr CropForAdjust(const Image& src, uint32_t x, uint32_t y, uint32_t w, uin
 // (every pixel under an output pixel counts). Colour is weighted by alpha, so what is transparent does not bleed.
 // On every core; progress: the stage the caller started (bands of rows done); null when it was cancelled.
 ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progress = nullptr);
+// Reduces the sw x sh block at src (ch channels of type) by f (2 or 4) into dst (ceil(sw / f) x ceil(sh / f)): the mean of
+// each f x f block, fewer pixels at the right and bottom edges, undefined ones (NaN) left out; rows split across threads
+// (parallel).
+void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh,
+                 uint8_t* dst, size_t dstPitch, bool parallel = true);
 
 } // namespace deneb

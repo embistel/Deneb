@@ -183,7 +183,12 @@ ImagePtr DecodeForBatch(const std::wstring& path, bool gpuRaw, bool lens, bool c
     // An X-Trans RAW developed where the viewer develops it (the GPU unless the GPU codec is off): what Save writes.
     if (!gpuRaw) opt.rawPath = CpuGpu::ForceCpu;
     opt.computeStats = false;
-    return DecodeFile(path, err, opt);
+    ImagePtr img = DecodeFile(path, err, opt);
+    if (img && img->tiles) {  // (what is in memory of it is the picture made smaller)
+        err = "too large for the memory to write whole: open it and save a part";
+        return nullptr;
+    }
+    return img;
 }
 
 bool MoveToRecycleBin(const std::wstring& path)
@@ -434,7 +439,7 @@ void App::BrowseCommit()
 bool App::BrowseEditable()
 {
     if (!browse_.on || !image_ || currentPath_.empty()) return true;
-    if (!Preview() && _wcsicmp(SourceFile(ShownPath()).c_str(), currentPath_.c_str()) == 0) return true;
+    if (!Decoding() && _wcsicmp(SourceFile(ShownPath()).c_str(), currentPath_.c_str()) == 0) return true;
     Toast(L"Not yet: " + FileNameOf(currentPath_) + L" is still being read", 1200);
     return false;
 }
@@ -596,7 +601,7 @@ void App::QuickColorApply()
         return;
     }
     if (toolDrag_ || currentPath_.empty()) return;
-    if (!image_ || Preview() || !savedOver_.empty()) {
+    if (!image_ || Decoding() || !savedOver_.empty()) {
         Toast(L"Not yet: " + FileNameOf(currentPath_) + L" is still being read", 1200);
         return;
     }
@@ -908,7 +913,7 @@ void App::DrawBrowse()
             if (haveInfo) it.lines.push_back(DateText(info.written));
             std::wstring what = haveInfo ? BytesText(info.bytes) : std::wstring();
             const auto add = [&what](const std::wstring& t) { what += (what.empty() ? L"" : L" · ") + t; };
-            if (image_ && !Preview() && _wcsicmp(SourceFile(ShownPath()).c_str(), path.c_str()) == 0) {
+            if (image_ && !Decoding() && _wcsicmp(SourceFile(ShownPath()).c_str(), path.c_str()) == 0) {
                 add(std::to_wstring(SourceWidth()) + L"×" + std::to_wstring(SourceHeight()));
                 add(Utf8ToWide(image_->format));
             } else if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {

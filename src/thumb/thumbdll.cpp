@@ -154,11 +154,52 @@ private:
         return false;
     }
 
+    // The image drawn at the thumbnail's size, as Explorer wants it.
+    static HRESULT ToBitmap(Image& img, UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* alpha)
+    {
+        std::vector<uint32_t> px;
+        uint32_t w = 0, h = 0;
+        bool hasAlpha = false;
+        MakeThumbnailBGRA(img, cx, px, w, h, hasAlpha);
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = LONG(w);
+        bi.bmiHeader.biHeight = -LONG(h);
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!bmp || !bits) return E_OUTOFMEMORY;
+        std::memcpy(bits, px.data(), px.size() * 4);
+        *phbmp = bmp;
+        *alpha = hasAlpha ? WTSAT_ARGB : WTSAT_RGB;
+        return S_OK;
+    }
+
     // Deneb's own thumbnail: the whole file read, decoded for the size and drawn (MakeThumbnailBGRA).
     HRESULT OwnThumbnail(const std::wstring& name, uint64_t size, UINT cx, HBITMAP* phbmp, WTS_ALPHATYPE* alpha)
     {
-        if (size == 0 || size > (uint64_t(2) << 30)) return E_FAIL;
+        if (size == 0) return E_FAIL;
         try {
+            std::string err;
+            ImagePtr img;
+            if (size >= (uint64_t(8) << 20) && (ExtensionOf(name) == L"tif" || ExtensionOf(name) == L"tiff")) {
+                // An overview of a large TIFF, of any size: only its part of the file read.
+                img = DecodeTiffForThumbnail([this](uint64_t at, void* dst, size_t n) {
+                    LARGE_INTEGER to{};
+                    to.QuadPart = LONGLONG(at);
+                    if (FAILED(stream_->Seek(to, STREAM_SEEK_SET, nullptr))) return false;
+                    for (size_t done = 0; done < n;) {
+                        ULONG got = 0;
+                        if (FAILED(stream_->Read(static_cast<uint8_t*>(dst) + done, ULONG(std::min<size_t>(n - done, 64u << 20)), &got)) || !got) return false;
+                        done += got;
+                    }
+                    return true;
+                }, size, cx, err, name);
+                if (img) return ToBitmap(*img, cx, phbmp, alpha);
+            }
+            if (size > (uint64_t(2) << 30)) return E_FAIL;
             Buffer data(static_cast<size_t>(size));  // not zero-filled first: the read writes every byte
             LARGE_INTEGER zero{};
             stream_->Seek(zero, STREAM_SEEK_SET, nullptr);
@@ -170,28 +211,9 @@ private:
                 done += got;
             }
             if (done != data.size()) return E_FAIL;
-            std::string err;
-            ImagePtr img = DecodeForThumbnail(data.data(), data.size(), cx, err, name);
+            img = DecodeForThumbnail(data.data(), data.size(), cx, err, name);
             data.Clear();
-            if (!img) return E_FAIL;
-            std::vector<uint32_t> px;
-            uint32_t w = 0, h = 0;
-            bool hasAlpha = false;
-            MakeThumbnailBGRA(*img, cx, px, w, h, hasAlpha);
-            BITMAPINFO bi{};
-            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bi.bmiHeader.biWidth = LONG(w);
-            bi.bmiHeader.biHeight = -LONG(h);
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 32;
-            bi.bmiHeader.biCompression = BI_RGB;
-            void* bits = nullptr;
-            HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-            if (!bmp || !bits) return E_OUTOFMEMORY;
-            std::memcpy(bits, px.data(), px.size() * 4);
-            *phbmp = bmp;
-            *alpha = hasAlpha ? WTSAT_ARGB : WTSAT_RGB;
-            return S_OK;
+            return img ? ToBitmap(*img, cx, phbmp, alpha) : E_FAIL;
         } catch (const std::bad_alloc&) {
             return E_OUTOFMEMORY;
         } catch (...) {

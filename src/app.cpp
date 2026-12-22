@@ -58,6 +58,7 @@ constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings
 // mouse's counts (about +-350 full deflection), 16 bits each from the lowest; wParam's bit 48: of a joystick; lParam's
 // bits 48..55 the buttons held, bit 56: the report has them (else it has no axes).
 constexpr UINT WM_APP_SPACE = WM_APP + 15;
+constexpr UINT WM_APP_TILES = WM_APP + 16;        // tiles of a picture too large for the memory have been read (TileFetcher)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
 constexpr UINT_PTR TIMER_PAGE = 2;   // the pages of a multi-page file playing (P)
@@ -487,6 +488,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // The JPEG strip counts this computer has learned (codec.h), for the first image's decode too. Not in automated
     // shots, which keep the fixed rule.
     if (shot_.out.empty()) EnableJpegStripTuning(LoadJpegStripTuning());
+    renderer_.OnTilesRead([this] { if (hwnd_) PostMessageW(hwnd_, WM_APP_TILES, 0, 0); });
     loader_.Start(&renderer_, nullptr, WM_APP_LOADED, 3);
     if (!path.empty()) {
         // CUDA is NOT initialised here: it serialises with D3D11 device creation inside the driver
@@ -1703,7 +1705,7 @@ void App::StepFrame(int dir)
 
 std::wstring App::AnimText() const
 {
-    if (!image_ || !image_->animated || image_->IsPreview()) return {};
+    if (!image_ || !image_->animated || Decoding()) return {};
     if (player_.Active() && player_.Ended()) return {};  // a single frame after all, or it cannot be played
     return animPaused_ ? L"   (paused)" : std::wstring();  // the frame is on the status bar's strip (StatusPages)
 }
@@ -1711,7 +1713,7 @@ std::wstring App::AnimText() const
 StatusStrip App::StatusPages() const
 {
     StatusStrip s;
-    if (!image_ || image_->IsPreview()) return s;
+    if (!image_ || Decoding()) return s;
     if (image_->animated) {
         if (player_.Active() && player_.Ended()) return s;  // a single frame after all, or it cannot be played
         uint32_t count = player_.Active() ? player_.FrameCount() : 0;
@@ -2195,12 +2197,12 @@ std::wstring App::StretchText() const
 
 bool App::ScreenToImage(int sx, int sy, int& ix, int& iy) const
 {
-    if (!image_ || image_->IsPreview()) return false;
+    if (!image_ || Decoding()) return false;
     double x, y;
     WindowToImage(sx + 0.5, sy + 0.5, x, y);
     ix = int(std::floor(x));
     iy = int(std::floor(y));
-    return ix >= 0 && iy >= 0 && ix < int(image_->width) && iy < int(image_->height);
+    return ix >= 0 && iy >= 0 && ix < int(image_->FullWidth()) && iy < int(image_->FullHeight());
 }
 
 uint32_t App::DisplayWidth() const
@@ -2764,9 +2766,64 @@ void App::DrawColorBar()
 }
 
 // ---------------------------------------------------------------------------------------------- tools
-ImagePtr App::SelectionImage() const
+void App::RectInMemory(const int full[4], int out[4]) const
 {
-    if (!image_ || image_->IsPreview()) return nullptr;
+    const double s = image_->tiles ? image_->scale : 1.0;
+    out[0] = std::min(int(std::floor(full[0] / s)), int(image_->width));
+    out[1] = std::min(int(std::floor(full[1] / s)), int(image_->height));
+    out[2] = std::min(int(std::ceil(full[2] / s)), int(image_->width));
+    out[3] = std::min(int(std::ceil(full[3] / s)), int(image_->height));
+}
+
+ImagePtr App::SelectionImage()
+{
+    if (!image_ || Decoding()) return nullptr;
+    if (image_->tiles) {
+        if (!hasRoi_) {
+            Toast(L"Too large for the memory to take whole: select a part first (right-drag)", 3000);
+            return nullptr;
+        }
+        const int rect[4] = {std::max(roiX0_, 0), std::max(roiY0_, 0), std::min(roiX1_, int(image_->FullWidth())), std::min(roiY1_, int(image_->FullHeight()))};
+        if (rect[2] <= rect[0] || rect[3] <= rect[1]) return nullptr;
+        if (ImagePtr had = tilePart_.lock(); had && tilePartOf_.lock() == image_ && std::equal(rect, rect + 4, tilePartRect_)) return had;
+        const uint32_t w = uint32_t(rect[2] - rect[0]), h = uint32_t(rect[3] - rect[1]);
+        // Half of the memory free now: what is done with it (turned, adjusted, encoded) takes as much again.
+        MEMORYSTATUSEX ms{sizeof(ms)};
+        const uint64_t bytes = uint64_t(w) * h * image_->PixelBytes(), most = GlobalMemoryStatusEx(&ms) ? ms.ullAvailPhys / 2 : uint64_t(2) << 30;
+        if (bytes > most) {
+            wchar_t text[160];
+            swprintf(text, std::size(text), L"%u\u00D7%u is too large for the memory (%.1f GB, %.1f GB free): select a smaller part", w, h,
+                     double(bytes) / (1 << 30), double(ms.ullAvailPhys) / (1 << 30));
+            Toast(text, 3500);
+            return nullptr;
+        }
+        const HCURSOR cursor = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        const double t0 = NowMs();
+        std::string err;
+        ImagePtr part = image_->tiles->Read(0, uint32_t(rect[0]), uint32_t(rect[1]), w, h, err);
+        SetCursor(cursor);
+        Log("selection %ux%u at (%d, %d) read from the file: %s, %.1f ms", w, h, rect[0], rect[1], part ? "done" : err.c_str(), NowMs() - t0);
+        if (!part) {
+            Toast(L"The selection cannot be read: " + W(err), 3500);
+            return nullptr;
+        }
+        // The bits its samples use were found from the picture in memory, whose peaks are lower: enough of them for this part.
+        if (part->type == PixelType::U16 && part->bitDepth < 16 && !part->IsCmyk()) {
+            ComputeStats(*part);
+            float most = 0;
+            for (uint32_t c = 0; c < std::min(part->isGray ? 1u : 3u, part->channels); ++c) most = std::max(most, part->maxV[c]);
+            while (part->bitDepth < 16 && most >= float(1u << part->bitDepth)) ++part->bitDepth;
+        }
+        part->color = image_->color;  // (what CropImage takes along)
+        part->alphaOnBackground = image_->alphaOnBackground;
+        part->format = image_->format;
+        part->decoder = image_->decoder;
+        part->details = Format("crop %ux%u at (%d, %d)", w, h, rect[0], rect[1]);
+        tilePart_ = part;
+        tilePartOf_ = image_;
+        std::copy(rect, rect + 4, tilePartRect_);
+        return part;
+    }
     if (!hasRoi_) return image_;
     return CropImage(*image_, uint32_t(roiX0_), uint32_t(roiY0_), uint32_t(roiX1_ - roiX0_), uint32_t(roiY1_ - roiY0_));
 }
@@ -2850,6 +2907,7 @@ void App::CropToSelection()
 {
     if (!image_ || !hasRoi_) { Toast(L"Select a region first (right-drag)"); return; }
     ImagePtr crop = SelectionImage();
+    if (!crop) return;
     std::string err;
     GpuImagePtr gpu = renderer_.Upload(*crop, err);
     if (!gpu) { Toast(L"Crop failed: " + W(err)); return; }
@@ -2958,6 +3016,14 @@ bool App::BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa) return false;
     const uint32_t x = hasRoi_ ? uint32_t(std::max(0, roiX0_)) : 0, y = hasRoi_ ? uint32_t(std::max(0, roiY0_)) : 0;
+    if (image_->tiles) {  // raw is all of it there is; adjusted as on screen, in the bits the picture shown has
+        const uint32_t bits = raw->bitDepth;
+        raw->bitDepth = image_->bitDepth;
+        const bool ok = BakeAdjust(nullptr, nullptr, *raw, fa->set, cropX_ + int(x), cropY_ + int(y), SourceWidth(), SourceHeight(), 0, 0,
+                                   raw->width, raw->height, baked, err);
+        raw->bitDepth = bits;
+        return ok;
+    }
     return BakeAdjust(swapReady_ ? &renderer_ : nullptr, swapReady_ ? gpu_.get() : nullptr, *image_, fa->set, cropX_, cropY_, SourceWidth(),
                        SourceHeight(), x, y, raw->width, raw->height, baked, err);
 }
@@ -3178,6 +3244,7 @@ ImagePtr Resized(ImagePtr img, uint32_t w, uint32_t h, uint32_t cx, uint32_t cy,
 bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& given, SaveJob& job, std::string& err, OutputSize size,
                         const SaveOptions& opt)
 {
+    if (!given) { err = "the pixels cannot be read"; return false; }
     ImagePtr raw = given;  // libjpeg-turbo's pixels in place of nvJPEG's, below, when pixels are written
     if (MultiPage() && _wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
         err = Format("this file has %u pages, and saving over it would keep only this one: save it under another name", pageCount_);
@@ -6204,13 +6271,14 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 // the dialog says; a WebP is always encoded again, losslessly when it was lossless.
 void App::Save()
 {
-    if (save_ || !SelectionImage()) return;
+    if (save_ || !image_ || Decoding()) return;
+    if (image_->tiles) { SaveAs(); return; }  // (never whole: a part of it, under another name)
     const bool adjusted = HasAdjustment(), turned = view_.orientation != 1;
     const bool keepable = XmpKeepable();
     const Image& src = original_ ? *original_ : *image_;
     SaveOverAsk a;
     a.name = FileNameOf(currentPath_);
-    a.size = std::to_wstring(src.width) + L" \u00D7 " + std::to_wstring(src.height) + L" px";
+    a.size = std::to_wstring(src.FullWidth()) + L" \u00D7 " + std::to_wstring(src.FullHeight()) + L" px";
     a.folder = DirectoryOf(currentPath_);
     // The file's XMP, and a sidecar beside it (another program's) too; else the sidecar.
     const bool inside = XmpInsideFile(currentPath_), beside = HasXmpSidecar(currentPath_);
@@ -6606,6 +6674,10 @@ bool App::InToolPanel(int x, int y) const
 
 bool App::ToolUsable(Tool t, bool toast)
 {
+    if (image_ && image_->tiles && IsMeasure(t) && t != Tool::Tag) {
+        if (toast) Toast(L"Measured from every pixel, and this image is too large for the memory: crop a part of it first (right-drag, Crop)", 3500);
+        return false;
+    }
     if (!image_ || IsMeasure(t)) return true;
     if (t == Tool::Color && image_->srcChannels < 3) {
         if (toast) Toast(L"R G B, hue and saturation: of RGB images only", 1500);
@@ -6710,7 +6782,7 @@ const Curve* App::ShownCurves() const
 
 bool App::BeginToolEdit()
 {
-    if (!image_ || Preview() || ShownPath().empty() || !savedOver_.empty() || !BrowseEditable()) return false;
+    if (!image_ || Decoding() || ShownPath().empty() || !savedOver_.empty() || !BrowseEditable()) return false;
     const std::wstring key = AdjustKey(ShownPath());
     FileAdjust& fa = adjusts_[key];
     const AdjustSet before = fa.set;
@@ -7122,10 +7194,10 @@ void App::UpdateCurveHistogram()
     if (tool_ != Tool::Curve || !image_ || !ToolsShown()) return;
     int want[4] = {-1, -1, -1, -1};
     if (hasRoi_) {
-        want[0] = std::clamp(roiX0_, 0, int(image_->width));
-        want[1] = std::clamp(roiY0_, 0, int(image_->height));
-        want[2] = std::clamp(roiX1_, 0, int(image_->width));
-        want[3] = std::clamp(roiY1_, 0, int(image_->height));
+        want[0] = std::clamp(roiX0_, 0, int(image_->FullWidth()));
+        want[1] = std::clamp(roiY0_, 0, int(image_->FullHeight()));
+        want[2] = std::clamp(roiX1_, 0, int(image_->FullWidth()));
+        want[3] = std::clamp(roiY1_, 0, int(image_->FullHeight()));
     }
     if (curveBinsOf_.lock() == image_ && std::equal(want, want + 4, curveBinsRect_)) return;
     std::copy(want, want + 4, curveBinsRect_);
@@ -7139,7 +7211,9 @@ void App::UpdateCurveHistogram()
         Log("curve histogram on the GPU%s: %.2f ms", r ? " (selection)" : "", NowMs() - t0);
         return;
     }
-    SampleHistogram(*image_, r, curveBins_);
+    int own[4];
+    if (r) RectInMemory(r, own);
+    SampleHistogram(*image_, r ? own : nullptr, curveBins_);
     Log("curve histogram on the CPU%s (%s): %.2f ms", r ? " (selection)" : "", err.c_str(), NowMs() - t0);
 }
 
@@ -7153,7 +7227,7 @@ Curve* App::TargetCurves()
 
 void App::AutoColor()
 {
-    if (toolDrag_ || !image_ || Preview() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty() ||
+    if (toolDrag_ || !image_ || Decoding() || panning_ || selecting_ || barDrag_ >= 0 || ShownPath().empty() || !savedOver_.empty() ||
         !BrowseEditable())
         return;
     if (image_->IsCmyk()) {  // its samples are taken as R G B light
@@ -7174,6 +7248,7 @@ void App::AutoColor()
             set = before;
             return;
         }
+        RectInMemory(rect, rect);
         r = rect;
     }
     const double t0 = NowMs();
@@ -7251,7 +7326,7 @@ void App::SetFitsAutoColor(bool on)
     settings_.fitsAutoColor = on;
     Remember(L"fits-auto-color");
     loader_.SetFitsAutoColor(on);
-    if (on && !Preview()) AutoColorOnOpen(false);  // the colour FITS on screen too, unless it has an adjustment
+    if (on && !Decoding()) AutoColorOnOpen(false);  // the colour FITS on screen too, unless it has an adjustment
     Toast(on ? L"Auto colour on open: a colour FITS opens with T's colour (Ctrl+Z takes it off)"
              : L"Auto colour on open: off, a colour FITS opens as stored (linear)", 1800);
     Invalidate();
@@ -7927,10 +8002,8 @@ void App::UpdateLevelsSamples()
     if (!image_) return;
     int want[4] = {-1, -1, -1, -1};
     if (hasRoi_) {
-        want[0] = std::clamp(roiX0_, 0, int(image_->width));
-        want[1] = std::clamp(roiY0_, 0, int(image_->height));
-        want[2] = std::clamp(roiX1_, 0, int(image_->width));
-        want[3] = std::clamp(roiY1_, 0, int(image_->height));
+        const int roi[4] = {std::max(roiX0_, 0), std::max(roiY0_, 0), std::max(roiX1_, 0), std::max(roiY1_, 0)};
+        RectInMemory(roi, want);
     }
     if (levelsSamplesOf_.lock() == image_ && std::equal(want, want + 4, levelsSamplesRect_)) return;
     std::copy(want, want + 4, levelsSamplesRect_);
@@ -8939,7 +9012,9 @@ std::wstring App::StatusLeft() const
     if (shown_ && shown_->path != CurrentSource()) s += L"   (loading…)";
     if (image_) {
         s += L"   " + std::to_wstring(image_->FullWidth()) + L"×" + std::to_wstring(image_->FullHeight()) + L"  " + TypeText(*image_);
-        if (image_->IsPreview()) {
+        if (image_->tiles) {
+            s += L"   (read in tiles)";  // (how much of it is in memory: the info panel's details)
+        } else if (image_->IsPreview()) {
             if (image_->scale > 1.01) {
                 wchar_t pbuf[64];
                 const double rounded = std::round(image_->scale);
@@ -8990,20 +9065,37 @@ std::wstring App::StatusRight() const
 {
     std::wstring s;
     int ix, iy;
+    valueAwaited_ = false;
     // A map: the longitude and latitude under the pointer, whatever pointer-value says (with it on, its map coordinates
     // too), to the digit of about a pixel's size.
-    if (image_ && image_->geo && image_->geo->Located() && !image_->IsPreview() && mouse_.x >= 0) {
+    if (image_ && image_->geo && image_->geo->Located() && !Decoding() && mouse_.x >= 0) {
         double px, py;
         WindowToImage(mouse_.x + 0.5, mouse_.y + 0.5, px, py);
-        if (px >= 0 && py >= 0 && px < double(image_->width) && py < double(image_->height))
+        if (px >= 0 && py >= 0 && px < double(image_->FullWidth()) && py < double(image_->FullHeight()))
             if (const std::wstring place = FormatPlace(*image_->geo, px, py, settings_.pointerValue); !place.empty()) s += place + L"   ";
     }
     // The point and value under the pointer: only with pointer-value on (Deneb.ini, deneb_config's View page).
     if (settings_.pointerValue && image_ && ScreenToImage(mouse_.x, mouse_.y, ix, iy)) {
-        const Image& img = *image_;
         s += L"(" + std::to_wstring(ix) + L", " + std::to_wstring(iy) + L")  ";
+        // Of a picture too large for the memory: from the file's tile there, asked for when it is not at hand.
+        ImagePtr tile;
+        bool lost = false;
+        if (image_->tiles && gpu_ && gpu_->fetch) {
+            const uint32_t side = gpu_->fetch->TileSize();
+            const TileFetcher::Key key{0, uint32_t(ix) / side, uint32_t(iy) / side};
+            tile = gpu_->fetch->Get(key, &lost);
+            if (!tile && !lost) {
+                gpu_->fetch->Probe(&key);
+                valueAwaited_ = true;
+            }
+            ix %= int(side);
+            iy %= int(side);
+        }
+        const Image& img = tile ? *tile : *image_;
         const uint32_t phase = uint32_t((iy & 1) << 1 | (ix & 1));
-        if (CfaShown() && img.IsRawBayer()) {
+        if (image_->tiles && !tile) {
+            s += valueAwaited_ ? L"\u2026" : L"-";
+        } else if (CfaShown() && img.IsRawBayer()) {
             // A camera RAW shown as its sites (Ctrl+5): that site's own value, as the demosaic gets it (black
             // subtracted, white balanced, 0..65535: the cell digits' number), then the sensor's value in the file.
             // Ctrl+6: before the white balance (raw.hlsl RawUnbalanced, the same float steps).
@@ -9020,9 +9112,10 @@ std::wstring App::StatusRight() const
             const double v = img.Sample(uint32_t(ix), uint32_t(iy), 0);
             s += FormatSample(img, v);
             // a map's band in its unit (GDAL's scale and offset: "= 293.15 K")
-            if (img.geo) {
-                const bool one = img.bandPick && !(img.bandPick >> 8 & 0xFF);  // (a band picked: its own unit)
-                if (const std::wstring u = FormatBandValue(*img.geo, one ? (img.bandPick & 0xFF) - 1 : 0, v); !u.empty())
+            if (image_->geo) {
+                const uint32_t pick = image_->bandPick;
+                const bool one = pick && !(pick >> 8 & 0xFF);  // (a band picked: its own unit)
+                if (const std::wstring u = FormatBandValue(*image_->geo, one ? (pick & 0xFF) - 1 : 0, v); !u.empty())
                     s += L" = " + u;
             }
             if (img.srcChannels == 2) s += L"  A " + FormatSample(img, img.Sample(uint32_t(ix), uint32_t(iy), 1));
@@ -9236,7 +9329,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             at = end + 2;
         }
         const std::wstring format = img.format.rfind("DICOM (", 0) == 0 ? L"DICOM" : W(img.format);
-        swprintf(buf, 512, L"%u × %u · %s · ", img.width, img.height, TypeText(img).c_str());
+        swprintf(buf, 512, L"%u × %u · %s · ", img.FullWidth(), img.FullHeight(), TypeText(img).c_str());
         s += under + buf + format + (shown.empty() ? L"" : L" · " + shown) + L"\n";
         if (shown != details || format != W(img.format))
             debug += L"Format    " + W(img.format) + (details.empty() ? L"" : L"  -  " + details) + L"\n";
@@ -9484,7 +9577,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
 bool App::TakeShot()
 {
     // Waits for the full-resolution image, applies the requested view once, captures, exits.
-    if (!image_ || image_->IsPreview() || !shown_ || !shown_->done || shown_->path != CurrentSource()) return false;
+    if (!image_ || Decoding() || !shown_ || !shown_->done || shown_->path != CurrentSource()) return false;
     if (image_->gainMap && image_->gainMapHeadroom != GainMapHeadroom()) return false;  // (its decode for this display)
     if (shot_.page > 1 && page_ + 1 != shot_.page) {
         // --page: that page first (how many there are is known once the first one is on screen)
@@ -9545,10 +9638,10 @@ bool App::TakeShot()
             }
             for (const std::wstring& spec : shot_.roiAdjusts) {
                 RoiAdjust r;
-                if (ParseRoiAdjust(spec, image_->width, image_->height, r)) {
+                if (ParseRoiAdjust(spec, image_->FullWidth(), image_->FullHeight(), r)) {
                     const auto px = [&](float n, uint32_t size) { return int(n * size + 0.5f); };
-                    fa.set.rois.push_back(region(px(r.x0, image_->width), px(r.y0, image_->height),
-                                                px(r.x1, image_->width), px(r.y1, image_->height), r.adj));
+                    fa.set.rois.push_back(region(px(r.x0, image_->FullWidth()), px(r.y0, image_->FullHeight()),
+                                                px(r.x1, image_->FullWidth()), px(r.y1, image_->FullHeight()), r.adj));
                 }
             }
         }
@@ -9557,12 +9650,12 @@ bool App::TakeShot()
             for (const std::wstring& spec : shot_.roiCurves) {
                 RoiAdjust r;
                 uint32_t c = 0;
-                if (!ParseRoiCurve(spec, image_->width, image_->height, r, c)) {
+                if (!ParseRoiCurve(spec, image_->FullWidth(), image_->FullHeight(), r, c)) {
                     Log("shot: cannot read region curve \"%s\" (x0,y0,x1,y1:m|r|g|b|k:x,y;...)", WideToUtf8(spec).c_str());
                     continue;
                 }
                 const auto px = [&](float n, uint32_t size) { return int(n * size + 0.5f); };
-                RoiAdjust g = region(px(r.x0, image_->width), px(r.y0, image_->height), px(r.x1, image_->width), px(r.y1, image_->height), Adjust{});
+                RoiAdjust g = region(px(r.x0, image_->FullWidth()), px(r.y0, image_->FullHeight()), px(r.x1, image_->FullWidth()), px(r.y1, image_->FullHeight()), Adjust{});
                 auto same = std::find_if(fa.set.rois.rbegin(), fa.set.rois.rend(), [&](const RoiAdjust& o) {
                     return o.x0 == g.x0 && o.y0 == g.y0 && o.x1 == g.x1 && o.y1 == g.y1;
                 });
@@ -9614,7 +9707,7 @@ bool App::TakeShot()
             line.half = std::clamp(shot_.profile[1], 0, kMaxProfileHalf);
         }
         OutputSize size;  // --resize: as Save resized as makes it of the selection (or the image) as shown
-        if (const ImagePtr sel = SelectionImage(); sel && !shot_.resize.empty()) {
+        if (const ImagePtr sel = shot_.resize.empty() ? nullptr : SelectionImage()) {
             uint32_t w = sel->width, h = sel->height;
             if (OrientationSwaps(view_.orientation)) std::swap(w, h);
             const ResizeFit fit = shot_.resizeFit == L"stretch" ? ResizeFit::Stretch : shot_.resizeFit == L"inside" ? ResizeFit::Inside : ResizeFit::Crop;
@@ -9635,7 +9728,7 @@ bool App::TakeShot()
             Log("shot save %s: %s%s", WideToUtf8(shot_.saveAs).c_str(), ok ? "saved" : err.c_str(), WideToUtf8(note).c_str());
         }
         if (shot_.zoom > 0) {
-            const double cx = shot_.cx >= 0 ? shot_.cx : image_->width * 0.5, cy = shot_.cy >= 0 ? shot_.cy : image_->height * 0.5;
+            const double cx = shot_.cx >= 0 ? shot_.cx : image_->FullWidth() * 0.5, cy = shot_.cy >= 0 ? shot_.cy : image_->FullHeight() * 0.5;
             view_.zoom = shot_.zoom;
             view_.originX = view_.originY = 0;
             double sx, sy;
@@ -9869,7 +9962,7 @@ void App::Render()
         hud_.End();
     }
     if (frameStart) frameOverlay = NowMs();
-    if (shooting && gpu_ && !renderer_.StreamPending()) {
+    if (shooting && gpu_ && !renderer_.StreamPending() && !renderer_.StreamAwaited() && !valueAwaited_) {
         if (shot_.copy) CopySelection();
         std::vector<uint8_t> rgb;
         UINT w = 0, h = 0;
@@ -10773,7 +10866,7 @@ void App::DoCommand(uint32_t id)
     case IDC_REDO: RedoAdjust(); break;
     case IDC_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
     case IDC_SELECT_ALL:
-        if (image_ && !Preview()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->width); roiY1_ = int(image_->height); Invalidate(); }
+        if (image_ && !Decoding()) { hasRoi_ = true; roiX0_ = roiY0_ = 0; roiX1_ = int(image_->FullWidth()); roiY1_ = int(image_->FullHeight()); Invalidate(); }
         break;
     case IDC_CH_COMPOSITE: case IDC_CH_RED: case IDC_CH_GREEN: case IDC_CH_BLUE: case IDC_CH_ALPHA: case IDC_CH_CFA:
     case IDC_CH_SITES: {
@@ -10781,7 +10874,7 @@ void App::DoCommand(uint32_t id)
         // image.hlsl FrameSite); kept for the next Bayer frame until another channel is picked. An image that has
         // no mosaic shows its colours.
         const bool sites = id == IDC_CH_CFA || id == IDC_CH_SITES;
-        if (sites && image_ && !image_->BayerSites() && !image_->IsPreview()) {
+        if (sites && image_ && !image_->BayerSites() && !Decoding()) {
             Toast(L"CFA: only a Bayer frame (a camera RAW Deneb demosaics, a FITS frame with a Bayer pattern)", 1800);
             break;
         }
@@ -11854,7 +11947,7 @@ void App::SyncWindowMenu()
         CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(tool_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(measureMenu_, IDM_TAGS, MF_BYCOMMAND | (tool_ == Tool::Tag ? MF_CHECKED : MF_UNCHECKED));
     // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
-    const bool saveable = image_ && !image_->IsPreview();
+    const bool saveable = image_ && !Decoding();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_RENAME, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     // Move / Copy to the last folder: its name in the item ("Move to the last folder: _reject").
@@ -12187,6 +12280,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             EndPaint(hwnd_, &ps);
             Paint();
         }
+        return 0;
+    case WM_APP_TILES:
+        Invalidate();
         return 0;
     case WM_APP_DEVICE:
         OnDeviceReady(wp != 0);
@@ -12547,17 +12643,17 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT) || (tool_ == Tool::Stats && ToolsShown());
         dragStart_ = POINT{x, y};
         SetCapture(hwnd_);
-        if (select && image_ && !Preview()) {
+        if (select && image_ && !Decoding()) {
             int ix, iy;
             ScreenToImage(x, y, ix, iy);
-            roiAx_ = std::clamp(ix, 0, int(image_->width) - 1);
-            roiAy_ = std::clamp(iy, 0, int(image_->height) - 1);
+            roiAx_ = std::clamp(ix, 0, int(image_->FullWidth()) - 1);
+            roiAy_ = std::clamp(iy, 0, int(image_->FullHeight()) - 1);
             selecting_ = true;
             hasRoi_ = false;
         } else {
             panning_ = true;
             // D: a click on the image (no drag) puts a tag there; a drag pans, as ever.
-            tagClick_ = msg == WM_LBUTTONDOWN && tool_ == Tool::Tag && ToolsShown() && !Preview() &&
+            tagClick_ = msg == WM_LBUTTONDOWN && tool_ == Tool::Tag && ToolsShown() && !Decoding() &&
                         WindowToTag(x + 0.5, y + 0.5, tagClickX_, tagClickY_);
             if (LogEnabled()) { panLog_ = {}; panLog_.start = panLog_.last = NowMs(); }
             dragOriginX_ = view_.originX;
@@ -12594,8 +12690,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         } else if (selecting_ && image_) {
             int ix, iy;
             ScreenToImage(x, y, ix, iy);
-            ix = std::clamp(ix, 0, int(image_->width) - 1);
-            iy = std::clamp(iy, 0, int(image_->height) - 1);
+            ix = std::clamp(ix, 0, int(image_->FullWidth()) - 1);
+            iy = std::clamp(iy, 0, int(image_->FullHeight()) - 1);
             if (std::abs(x - dragStart_.x) > 2 || std::abs(y - dragStart_.y) > 2) {
                 hasRoi_ = true;
                 roiX0_ = std::min(roiAx_, ix);

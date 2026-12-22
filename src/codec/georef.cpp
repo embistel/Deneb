@@ -1249,6 +1249,7 @@ void AttachGeoRef(const uint8_t* data, size_t size, bool tiff, uint32_t page, co
     if (shown.hasTransform && shown.gt[2] == 0 && shown.gt[4] == 0 && (shown.gt[5] > 0 || shown.gt[1] < 0)) {
         const int extra = ComposeOrientation(shown.gt[5] > 0 ? 4 : 1, shown.gt[1] < 0 ? 2 : 1);
         ApplyOrientation(img, extra);
+        if (img.tiles) img.tiles->Turn(extra);
         shown = shown.Turned(extra, fw, fh, fw, fh);
         shown.turned = (extra == 4 || extra == 3 ? 1 : 0) | (extra == 2 || extra == 3 ? 2 : 0);
         const char* what = extra == 4 ? "flipped north up" : extra == 2 ? "mirrored east right" : "turned north up";

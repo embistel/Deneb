@@ -147,6 +147,9 @@ private:
     void OnLoaded();
     void ShowEntry(const EntryPtr& e, bool preview = false);
     bool Preview() const { return image_ && image_->IsPreview(); }
+    // A preview shown while the image itself is decoded: nothing can be done with it yet. (A picture too large for the memory,
+    // Image::tiles, stays a preview: its parts are read from the file, and what needs every pixel is not for it.)
+    bool Decoding() const { return Preview() && !image_->tiles; }
     void Navigate(int target, bool request = true);  // request false: what is cached shows, nothing is decoded yet
     // Next (dir 1) or Previous (-1): the index, round the folder's end with Config > Loop through the folder (not for a
     // held key's repeat, so a key held stops at the end).
@@ -236,7 +239,11 @@ private:
     void EndZoomGlide();  // at once where it was headed
 
     // tools
-    ImagePtr SelectionImage() const;
+    // (Of a picture too large for the memory the selection is read from the file; the whole of it, or a selection too large
+    // too, is null, and a toast says so.)
+    ImagePtr SelectionImage();
+    // Pixels of image_ (of the picture in memory, Image::tiles) under a rectangle of the full image's.
+    void RectInMemory(const int full[4], int out[4]) const;
     // Save / Copy output with brightness / contrast baked in (the selection or the image), on the GPU.
     bool HasAdjustment() const;
     bool BakeForOutput(const ImagePtr& raw, BakedImage& baked, std::string& err);
@@ -411,8 +418,8 @@ private:
     FileAdjust* AdjustOf(const std::wstring& path);
     std::wstring AdjustKey(const std::wstring& source) const;  // adjusts_'s key of a source (a DICOM file's frames: the file's)
     std::wstring ShownPath() const { return shown_ ? shown_->path : CurrentSource(); }  // the source on screen
-    uint32_t SourceWidth() const { return original_ ? original_->width : image_ ? image_->FullWidth() : 0; }  // uncropped file
-    uint32_t SourceHeight() const { return original_ ? original_->height : image_ ? image_->FullHeight() : 0; }
+    uint32_t SourceWidth() const { return original_ ? original_->FullWidth() : image_ ? image_->FullWidth() : 0; }  // uncropped file
+    uint32_t SourceHeight() const { return original_ ? original_->FullHeight() : image_ ? image_->FullHeight() : 0; }
     bool ToolsShown() const;    // the panels and the regions' outlines can be drawn
     bool ToolBarShown() const;  // and the icons too (Config > View adjust tools)
     // The bar's sizes (client px): its icons 36 px at 100%, smaller (down to 24) when the window is too short for them.
@@ -994,6 +1001,9 @@ private:
     std::wstring currentPath_;
     EntryPtr shown_;
     bool shownIsPreview_ = false;
+    std::weak_ptr<Image> tilePart_, tilePartOf_;  // the selection read last from the file (SelectionImage), and of which image
+    int tilePartRect_[4] = {};
+    mutable bool valueAwaited_ = false;           // the value under the pointer is being read from the file (StatusRight)
     ImagePtr image_;          // displayed image (may be a crop)
     GpuImagePtr gpu_;
     ImagePtr original_;       // before crop

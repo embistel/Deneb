@@ -1,6 +1,7 @@
 #include "browsethumbs.h"
 
 #include "adjust.h"
+#include "codec/codec.h"
 #include "thumbnail.h"
 #include "util.h"
 #include "xmp.h"
@@ -146,7 +147,8 @@ bool DenebThumb(const std::wstring& source, uint32_t px, Thumb& out)
     MappedFile f(path);
     // A later page is a part of its file: not the whole file's size (a stack of pages over 1 GiB), only its own
     // pixels count (DecodeForThumbnail).
-    if (!f.data || !f.size || (!page && f.size > kLargestDecode)) return false;
+    // Nor is a TIFF read whole when an overview will do.
+    if (!f.data || !f.size || (!page && f.size > kLargestDecode && !TiffThumbIsCheap(f.data, f.size, 0, TiffThumbSide(px)))) return false;
     std::string err;
     try {
         ImagePtr img = DecodeForThumbnail(f.data, f.size, px, err, path, page);

@@ -35,7 +35,7 @@ bool App::RowFrames() const
 
 uint32_t App::RowCount() const
 {
-    if (!image_ || image_->IsPreview()) return 0;
+    if (!image_ || Decoding()) return 0;
     if (RowFrames()) {
         uint32_t count = player_.FrameCount();
         if (!count && shown_ && shown_->image) count = shown_->image->frameCount;
