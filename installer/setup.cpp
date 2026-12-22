@@ -1,23 +1,23 @@
 // DenebSetup.exe - per-user installer / uninstaller (no administrator rights; only the Explorer badge, which it
 // offers after an interactive install, asks for them: Deneb.exe --explorer-badge).
-// The files to install are appended to this executable as a zstd-compressed payload (see pack.cpp).
+// The files to install are this executable's resource "PAYLOAD", zstd-compressed (see pack.cpp).
 //
 //   DenebSetup.exe                 interactive install
 //   DenebSetup.exe /S              silent install (with file associations)
 //   DenebSetup.exe /S /noassoc     silent install without file associations
 //   DenebSetup.exe /S /nogz        silent install, but leave the .gz double-click alone
 //   DenebSetup.exe /uninstall [/S] remove Deneb
-// The install folder keeps this program without its payload as Uninstall.exe, which "Apps & features" runs; started
+// This program without its payload is one of those files: Uninstall.exe, which "Apps & features" runs; started
 // there with no arguments it asks to remove Deneb.
 #include <windows.h>
 #include <commctrl.h>
 #include <knownfolders.h>
 #include <objbase.h>
+#include <restartmanager.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shlwapi.h>
-#include <tlhelp32.h>
 #include <zstd.h>
 
 #include <cstdint>
@@ -30,7 +30,6 @@
 namespace {
 const wchar_t* kTitle = L"Deneb Setup";
 const wchar_t* kUninstallKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Deneb";
-const char kMagic[8] = {'D', 'E', 'N', 'E', 'B', 'P', 'K', '1'};
 const wchar_t* kUninstaller = L"Uninstall.exe";
 
 struct Payload {
@@ -41,7 +40,6 @@ struct Payload {
     };
     std::vector<File> files;
     std::vector<uint8_t> data;
-    std::vector<uint8_t> stub;  // this program without the payload: the uninstaller
 };
 
 std::wstring Widen(const std::string& s)
@@ -98,29 +96,15 @@ std::wstring DesktopLink() { return KnownFolder(FOLDERID_Desktop) + L"\\Deneb.ln
 
 bool ReadPayload(Payload& pl, std::wstring& err)
 {
-    HANDLE h = CreateFileW(SelfPath().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { err = L"cannot read the installer file"; return false; }
-    LARGE_INTEGER size{};
-    GetFileSizeEx(h, &size);
-    std::vector<uint8_t> all(size_t(size.QuadPart));
-    DWORD got = 0;
-    size_t done = 0;
-    while (done < all.size() && ReadFile(h, all.data() + done, DWORD(std::min<size_t>(all.size() - done, 1u << 30)), &got, nullptr) && got)
-        done += got;
-    CloseHandle(h);
-    if (done != all.size() || all.size() < 24 || std::memcmp(all.data() + all.size() - 24, kMagic, 8) != 0) {
-        err = L"this installer has no payload (build it with deneb-pack)";
-        return false;
-    }
-    uint64_t off, len;
-    std::memcpy(&off, all.data() + all.size() - 16, 8);
-    std::memcpy(&len, all.data() + all.size() - 8, 8);
-    if (off + len > all.size() - 24) { err = L"corrupt payload"; return false; }
-    pl.stub.assign(all.begin(), all.begin() + ptrdiff_t(off));  // deneb-pack writes the payload right after the stub
-    const unsigned long long raw = ZSTD_getFrameContentSize(all.data() + off, size_t(len));
+    HRSRC res = FindResourceW(nullptr, L"PAYLOAD", RT_RCDATA);
+    HGLOBAL loaded = res ? LoadResource(nullptr, res) : nullptr;
+    const void* packed = loaded ? LockResource(loaded) : nullptr;
+    const size_t len = packed ? SizeofResource(nullptr, res) : 0;
+    if (!len) { err = L"this installer has no payload (build it with deneb-pack)"; return false; }
+    const unsigned long long raw = ZSTD_getFrameContentSize(packed, len);
     if (raw == ZSTD_CONTENTSIZE_ERROR || raw == ZSTD_CONTENTSIZE_UNKNOWN) { err = L"corrupt payload"; return false; }
     pl.data.resize(size_t(raw));
-    if (ZSTD_isError(ZSTD_decompress(pl.data.data(), pl.data.size(), all.data() + off, size_t(len)))) { err = L"corrupt payload"; return false; }
+    if (ZSTD_isError(ZSTD_decompress(pl.data.data(), pl.data.size(), packed, len))) { err = L"corrupt payload"; return false; }
     // Layout: u16 versionLen, version, u32 count, then per file: u16 nameLen, name (UTF-8), u64 size, bytes.
     size_t p = 0;
     auto need = [&](size_t n) { return p + n <= pl.data.size(); };
@@ -159,30 +143,48 @@ void RemoveFile(const std::wstring& path)
 // Explorer's thumbnail host (dllhost.exe) keeps the DenebThumb.dll it loaded for as long as it runs, days on end: an
 // upgrade only renames that file aside (RemoveFile), and the host goes on making thumbnails with the old code (a new
 // format's files then get Windows' own thumbnail, or none). Ended here, Explorer starts another on its next
-// thumbnail, with the new DLL. Only a dllhost.exe that has DenebThumb.dll of this folder loaded is ended; a
-// thumbnail it was making is asked for again.
+// thumbnail, with the new DLL. Asked of Windows' Restart Manager, which knows the programs that hold a file: of those
+// holding DenebThumb.dll (or one renamed aside), only a dllhost.exe is ended, and Explorer, which may have it for the
+// badge, never; a thumbnail it was making is asked for again.
 void EndThumbnailHosts(const std::wstring& dir)
 {
-    const std::wstring prefix = dir + L"\\";
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    PROCESSENTRY32W pe{sizeof(pe)};
-    for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
-        if (_wcsicmp(pe.szExeFile, L"dllhost.exe") != 0) continue;
-        HANDLE mods = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pe.th32ProcessID);
-        if (mods == INVALID_HANDLE_VALUE) continue;
-        bool ours = false;
-        MODULEENTRY32W me{sizeof(me)};
-        for (BOOL m = Module32FirstW(mods, &me); m && !ours; m = Module32NextW(mods, &me))
-            ours = _wcsicmp(me.szModule, L"DenebThumb.dll") == 0 && _wcsnicmp(me.szExePath, prefix.c_str(), prefix.size()) == 0;
-        CloseHandle(mods);
-        if (!ours) continue;
-        if (HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID)) {
-            if (TerminateProcess(p, 0)) WaitForSingleObject(p, 5000);
+    std::vector<std::wstring> files;
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW((dir + L"\\DenebThumb.dll*").c_str(), &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    do files.push_back(dir + L"\\" + fd.cFileName);
+    while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+    std::vector<LPCWSTR> names;
+    for (const auto& f : files) names.push_back(f.c_str());
+
+    DWORD session = 0;
+    wchar_t key[CCH_RM_SESSION_KEY + 1] = {};
+    if (RmStartSession(&session, 0, key) != ERROR_SUCCESS) return;
+    wchar_t windows[MAX_PATH] = {};
+    GetWindowsDirectoryW(windows, MAX_PATH);
+    bool ours = false, safe = RmRegisterResources(session, UINT(names.size()), names.data(), 0, nullptr, 0, nullptr) == ERROR_SUCCESS &&
+        RmAddFilter(session, (std::wstring(windows) + L"\\explorer.exe").c_str(), nullptr, nullptr, RmNoShutdown) == ERROR_SUCCESS;
+    std::vector<RM_PROCESS_INFO> held(16);
+    UINT need = 0, count = UINT(held.size());
+    DWORD reasons = 0, got = safe ? RmGetList(session, &need, &count, held.data(), &reasons) : ERROR_CANCELLED;
+    if (got == ERROR_MORE_DATA) {
+        held.resize(size_t(need) + 8);
+        count = UINT(held.size());
+        got = RmGetList(session, &need, &count, held.data(), &reasons);
+    }
+    for (UINT i = 0; got == ERROR_SUCCESS && i < count; ++i) {
+        wchar_t path[MAX_PATH * 4] = {};
+        DWORD n = DWORD(std::size(path));
+        if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, held[i].Process.dwProcessId)) {
+            QueryFullProcessImageNameW(p, 0, path, &n);
             CloseHandle(p);
         }
+        if (_wcsicmp(PathFindFileNameW(path), L"dllhost.exe") == 0) ours = true;
+        else if (RmAddFilter(session, nullptr, &held[i].Process, nullptr, RmNoShutdown) != ERROR_SUCCESS) safe = false;
     }
-    CloseHandle(snap);
+    if (ours && safe) RmShutdown(session, RmForceShutdown, nullptr);
+    RmEndSession(session);
 }
 
 // Camera RAW extensions whose default app is another program's (Windows lets only the user change that), as
@@ -281,10 +283,8 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
         total += f.size;
     }
     EndThumbnailHosts(dir);  // one that loaded the old DLL again meanwhile
-    // The uninstaller: this program without its payload. Before 1.4.0 a whole copy of the installer stayed here as
-    // DenebSetup.exe, which looked like a leftover of the installation.
+    // Before 1.4.0 a whole copy of the installer stayed here as DenebSetup.exe, which looked like a leftover.
     const std::wstring uninstaller = dir + L"\\" + kUninstaller;
-    if (!WriteFileReplacing(uninstaller, pl.stub.data(), pl.stub.size(), err)) return false;
     RemoveFile(dir + L"\\DenebSetup.exe");
     const std::wstring exe = dir + L"\\Deneb.exe";
     MakeShortcut(StartMenuLink(), exe, dir);

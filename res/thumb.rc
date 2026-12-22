@@ -2,3 +2,38 @@
 // Their order is the index GetOverlayInfo gives: 0 the info sign (EXIF), 1 with a "+" (point tags).
 101 ICON "overlay_info.ico"
 102 ICON "overlay_info_plus.ico"
+
+// What the DLL is, for its Properties and for virus scanners. The version comes from CMakeLists.txt, as config.rc's.
+#include <winres.h>
+
+#ifndef DENEB_VERSION_RC
+#define DENEB_VERSION_RC 0,0,0,0
+#define DENEB_VERSION_STR "0.0.0"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION DENEB_VERSION_RC
+ PRODUCTVERSION DENEB_VERSION_RC
+ FILEFLAGSMASK 0x3fL
+ FILEOS 0x40004L
+ FILETYPE 0x2L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Luciora"
+            VALUE "FileDescription", "Deneb thumbnails for Explorer"
+            VALUE "FileVersion", DENEB_VERSION_STR
+            VALUE "InternalName", "DenebThumb"
+            VALUE "LegalCopyright", "Copyright (c) 2026 embistel. MIT License."
+            VALUE "OriginalFilename", "DenebThumb.dll"
+            VALUE "ProductName", "Deneb"
+            VALUE "ProductVersion", DENEB_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

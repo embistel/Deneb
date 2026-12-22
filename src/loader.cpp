@@ -65,7 +65,7 @@ uint64_t EstimateDecodedBytes(const std::wstring& path)
         if (m == 0xFF) { ++p; continue; }  // fill byte
         if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) { p += 2; continue; }
         if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)  // SOFn: P, Y, X
-            return uint64_t(ReadBE16(d + p + 5)) * ReadBE16(d + p + 7) * 4;
+            return JpegWholeBytes(d, n);
         if (m == 0xDA || m == 0xD9) return 0;
         p += 2 + size_t(ReadBE16(d + p + 2));
     }
@@ -271,7 +271,7 @@ bool Loader::BackgroundFitsLocked(const CacheEntry& e) const
 {
     const auto it = pageBytes_.find(Key(SourceFile(e.path)));
     if (it == pageBytes_.end()) return true;  // (none decoded yet: the one on screen is, as a rule)
-    const uint64_t limit = budget_ / 10 * 9;
+    const uint64_t limit = BudgetNow(evictTotal_) / 10 * 9;
     // The background being pages of one file: all of them as large as its largest decoded, and on the GPU too, beside
     // the near entries, fit without adding them up one by one (a few thousand, for each page picked).
     if (bgOneFile_) {
@@ -532,13 +532,20 @@ size_t Loader::CachedCount()
     return n;
 }
 
+uint64_t Loader::BudgetNow(uint64_t cached) const
+{
+    // On a computer with little memory left, as much as leaves the same again free.
+    return std::min(budget_, std::max((FreeMemory() + cached) / 2, uint64_t(256) << 20));
+}
+
 void Loader::EvictLocked()
 {
     uint64_t total = 0;
     for (auto& [k, e] : entries_) total += e->Bytes();
+    const uint64_t budget = BudgetNow(total);
     // Unwanted finished entries go first (oldest map order is arbitrary but fine); then the least
     // important wanted ones, never the current image (wanted_[0]).
-    for (auto it = entries_.begin(); it != entries_.end() && total > budget_;) {
+    for (auto it = entries_.begin(); it != entries_.end() && total > budget;) {
         auto& e = it->second;
         if (!e->inFlight && !wantedSet_.count(it->first)) {
             total -= e->Bytes();
@@ -554,7 +561,7 @@ void Loader::EvictLocked()
         else
             ++it;
     }
-    for (size_t i = wanted_.size(); i-- > 1 && total > budget_;) {
+    for (size_t i = wanted_.size(); i-- > 1 && total > budget;) {
         auto it = entries_.find(wanted_[i]);
         if (it != entries_.end() && it->second->done && !it->second->inFlight) {
             total -= it->second->Bytes();
@@ -770,7 +777,9 @@ void Loader::Worker()
             job->rawDevelop = WantsDevelopLocked(*job);
             whole = WantsWholeLocked(*job);
             job->progress.Stage(L"Reading", 0, 0.15);
-            budget = budget_;
+            uint64_t cached = 0;
+            for (const auto& [k, e] : entries_) cached += e->Bytes();
+            budget = BudgetNow(cached);
         }
         // Prefetch decodes run below normal priority so they never steal time from the image on screen; the background
         // ones lower still, below the near ones, and on half the threads at most (the codecs' own pools run at normal
@@ -824,6 +833,7 @@ void Loader::Worker()
         opt.cameraColor = job->cameraColor;
         opt.sourcePath = file;  // (a map's sidecars)
         opt.tilesWhenLarge = !whole;
+        opt.jpegTiles = true;
         opt.hdrHeadroom = job->hdrHeadroom;
         opt.hdrWhiteNits = job->hdrWhite;
         opt.progress = &job->progress;
@@ -1033,7 +1043,7 @@ void Loader::Worker()
                     job->gpu.reset();
                     job->stretch.reset();
                 }
-                if (!background || (evictTotal_ += job->Bytes()) > budget_) EvictLocked();
+                if (!background || (evictTotal_ += job->Bytes()) > BudgetNow(evictTotal_)) EvictLocked();
             }
             doneCv_.notify_all();
             cv_.notify_all();

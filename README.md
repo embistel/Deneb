@@ -87,7 +87,7 @@ Every result, memory, the Xeon tables, DICOM series and how they were measured: 
 
 - **Instant first frame**: decoding starts with the process, and the first frame is drawn with GDI while Direct3D and CUDA start up in the background.
 - **Parallel JPEG decoding**: a large JPEG is decoded in strips on every core; the 1.3-gigapixel Carina Nebula mosaic in 1.2 s instead of 15 s. On an NVIDIA GPU, photos go through nvJPEG: 24 MP in 50 ms instead of 65, a progressive one in 113 ms instead of 273.
-- **Huge images in tiles**: only the tiles on screen go to the GPU; 83 MB of video memory for a 1.3-gigapixel image instead of 5 GB. Of a TIFF over 2 GB with overviews (whole-slide images, large GeoTIFF maps), only the tiles in view are read from the file, too.
+- **Huge images in tiles**: only the tiles on screen go to the GPU; 83 MB of video memory for a 1.3-gigapixel image instead of 5 GB. Of a TIFF over 2 GB with overviews (whole-slide images, large GeoTIFF maps), only the tiles in view are read from the file, too; so are those of a JPEG or TIFF too large for the memory that is free.
 - **HTJ2K / JPEG 2000 on the GPU**: nvJPEG2000 (16384×4096 in about 40 ms), or tile-parallel OpenJPH on the CPU; both bit-exact.
 - **Pixel values**: zoom in and the pixel grid and each pixel's value (8 to 16 bits, R/G/B) are drawn by the shader; 12/16-bit samples are kept as they are.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL and PNG, and scRGB JPEG XR and JPEG XL (HDR game captures), tone-mapped on an SDR monitor, at full brightness with Windows HDR on.
@@ -148,7 +148,10 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
 - Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs. JPEG, PNG and JPEG XR are the exception: Deneb's handler passes each file to Windows' own and makes the thumbnail only when Windows cannot, or when the file is HDR (a PQ / HLG PNG, a float JPEG XR), which Windows shows as its raw signal.
 - Uninstall: Settings → Apps → Deneb image viewer, or `Uninstall.exe` in the install folder (`%LOCALAPPDATA%\Programs\Deneb`). It is the installer without the files it installs; up to 1.3.1 a full copy named `DenebSetup.exe` stayed there instead, and installing 1.4.0 or later removes it.
 - Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone).
-- The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway".
+- The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway". Windows knows an unsigned
+  program only by its file, so each new version starts without a reputation, and Defender or Smart App Control may stop
+  one that is just out. Check that the file's SHA-256 (`Get-FileHash DenebSetup-<version>.exe`) is the one shown on the
+  release page, and please [open an issue](https://github.com/embistel/Deneb/issues) with the name of the detection.
 
 Portable use: put `Deneb.exe` and the DLLs in one folder; `Deneb.exe --register` / `--unregister` (associations),
 `--register-thumbnails` / `--unregister-thumbnails` (Explorer thumbnails).

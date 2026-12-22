@@ -37,7 +37,7 @@
 //   (every decode: --bands B | R,G,B | ndvi, ndwi, ndmi, mndwi, nbr | "(b4-b1)/(b4+b1)" | db, phase, intensity: what of a
 //   multi-band or complex TIFF is read)
 //   deneb-cli tiles <file>...                parts of each TIFF page (and of its reduced levels) read as the viewer reads
-//                                            one too large for the memory, against the whole page decoded
+//                                            one too large for the memory, against the whole page decoded; JPEGs too
 //   (info: --budget MB: a page of more bytes than that opened as one too large; --fit N: from the smallest overview of N
 //   pixels or more; bench --cold: the file out of Windows' cache each time, --read: read whole, not mapped)
 //   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
@@ -436,11 +436,12 @@ int wmain(int argc, wchar_t** argv)
                 po.igpu = false;
                 po.memoryBudget = ~uint64_t(0);
                 ImagePtr img = DecodeMemory(data.data(), data.size(), FileNameOf(f), err, po);
-                if (!img || img->format != "TIFF") { printf("NONE\t%s\t%s\n", name.c_str(), img ? img->format.c_str() : err.c_str()); break; }
+                const bool jpeg = img && img->format == "JPEG";
+                if (!img || (img->format != "TIFF" && !jpeg)) { printf("NONE\t%s\t%s\n", name.c_str(), img ? img->format.c_str() : err.c_str()); break; }
                 pages = std::max(img->pageCount, 1u);
-                const uint32_t bands = TiffBandsFor(data.data(), data.size(), page, L"", po.bands);
+                const uint32_t bands = jpeg ? 0 : TiffBandsFor(data.data(), data.size(), page, L"", po.bands);
                 std::string why;
-                std::shared_ptr<TileReader> t = OpenTiffTiles(f, data.data(), data.size(), page, bands, why);
+                std::shared_ptr<TileReader> t = jpeg ? OpenJpegTiles(f, data.data(), data.size(), why) : OpenTiffTiles(f, data.data(), data.size(), page, bands, why);
                 if (!t) { printf("SKIP\t%s\t%s\n", name.c_str(), why.c_str()); continue; }
                 if (img->geo && img->geo->turned) t->Turn(img->geo->turned == 1 ? 4 : img->geo->turned == 2 ? 2 : 3);
                 t->SetFormat(*img);

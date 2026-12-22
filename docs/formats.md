@@ -348,8 +348,8 @@ not saved over, only under another name. Rational polynomial coefficients (RPC) 
 
 A TIFF is read through a file mapping (on a fixed drive), not copied into memory first. A page of 64 MP or more with
 overviews shows the one that fits the screen at once, then the page itself. A page with overviews whose pixels would take
-more than 2 GB, and any page whose pixels would take more than a quarter of the computer's memory (at least 2 GB), is read
-in tiles: one of its overviews (up to 512 MB) stays in memory, and the strips or tiles under the window are read from the
+more than 2 GB, and any page whose pixels would take more than a quarter of the computer's memory (at least 2 GB) or more
+than half of the memory that is free, is read in tiles: one of its overviews (up to 512 MB) stays in memory, and the strips or tiles under the window are read from the
 file as you zoom and pan, the overview shown until they are there. The status bar says `(read in tiles)`. A 100000 × 100000
 GeoTIFF opens in about 40 ms; a whole-slide image of 135168 × 75264 shows its first picture in about 0.2 s and takes
 1.1 GB of memory, where decoded whole it took 15 s and 43 GB. Without overviews a smaller picture is made of all the
@@ -366,6 +366,19 @@ pages too).
 
 Thumbnails (Explorer's, the browse list's, the page row's) are made of the smallest overview that will do, so that of a
 36000 × 36000 map takes 4 ms.
+
+### Large JPEG with little memory
+
+A JPEG whose pixels would take more than half of the memory that is free (a progressive one: with its coefficients, two
+bytes a sample more) is read in tiles as well. As the file opens it is gone through once, on all threads: that gives the
+picture at 1/8, which stays in memory, and the places in the file from which the parts are decoded as you zoom and pan. Of a
+progressive JPEG the first scans give the picture at 1/8, and the places are found in the background; a part asked for before
+that shows once they are there. The pixels are those of the whole decode, and what works on a large TIFF in tiles works
+here, the lossless crop too (of a progressive JPEG only when its coefficients fit in the free memory). Measured with Deneb
+held to 2 GB: a 24000 × 21000 JPEG (158 MB), which 1.7.9 could not open so, shows its first picture in 0.5 s and takes
+0.6 GB; one of 52968 × 65500 (671 MB) 1.2 s and at most 0.9 GB. Decoded whole as before: a JPEG with enough free memory for
+it, and those that cannot be read this way (12-bit, lossless, arithmetic coding, a file cut short). With little free memory
+fewer neighbouring files are decoded ahead, too.
 
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
 prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first

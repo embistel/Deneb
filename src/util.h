@@ -186,6 +186,8 @@ unsigned PerformanceCores();
 // (SetThreadBackground: the loader's read-ahead) is another of that size, below normal priority: with both busy, more
 // threads run, its own giving way to the other pool and to other programs.
 unsigned MaxThreads();
+// The memory free now: what this process could take without others being written to the page file (nor past what Windows lets it).
+uint64_t FreeMemory();
 // n > 0: that many threads ("N"); n <= 0: every hardware thread but -n ("max", "max-N"); -1 is the default. The pool
 // follows at once; codecs from their next decode.
 void SetMaxThreads(int n);

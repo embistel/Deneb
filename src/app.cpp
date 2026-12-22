@@ -264,9 +264,10 @@ constexpr uint32_t kWheelCount = uint32_t(std::size(kWheelSteps));
 // Deneb.ini gave that is none of them.
 constexpr uint32_t kRamItems = 2 + uint32_t(std::size(kRamSizesGB));
 
-const double kLadder[] = {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
+// The zoom levels. Below 1/64 only an image too large to be seen whole there goes (App::LowestLevel).
+const double kLadder[] = {1.0 / 256, 1.0 / 192, 1.0 / 128, 1.0 / 96, 1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
                           2.0 / 3, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256};
-constexpr double kMinZoom = 1.0 / 256, kMaxZoom = 256;
+constexpr double kMinZoom = 1.0 / 256, kMaxZoom = 256, kLowestLevel = 1.0 / 64;
 // Wheel deltas that are not whole notches (120) come from precision touchpads (two-finger scroll; a pinch arrives
 // as Ctrl+wheel) and high-resolution wheels: they zoom continuously, in proportion to the delta.
 constexpr double kFineLog2PerDelta = 1.0 / 240;                   // plain: x sqrt(2) per 120, the ladder's mean step
@@ -1869,13 +1870,23 @@ void App::AutoFit(bool allowUpscale)
     if (!image_) return;
     fitUpscale_ = allowUpscale;
     const double vw = clientW_, vh = clientH_, iw = DisplayWidth(), ih = DisplayHeight();
-    double z = std::min(vw / iw, vh / ih);
+    double z = FitZoom();
     if (!allowUpscale) z = std::min(z, 1.0);
-    view_.zoom = std::clamp(z, kMinZoom, kMaxZoom);
+    view_.zoom = std::min(z, kMaxZoom);
     view_.originX = (vw - iw * view_.zoom) * 0.5;
     view_.originY = (vh - ih * view_.zoom) * 0.5;
     ClampView();
 }
+
+// The zoom at which the whole image just fits the window.
+double App::FitZoom() const
+{
+    return std::min(std::max(clientW_, 1) / double(DisplayWidth()), std::max(clientH_, 1) / double(DisplayHeight()));
+}
+
+// How far out the view goes: the whole of the image can always be seen.
+double App::MinZoom() const { return std::min(kMinZoom, FitZoom()); }
+double App::LowestLevel() const { return std::min(kLowestLevel, FitZoom()); }
 
 void App::ClampView()
 {
@@ -1893,7 +1904,7 @@ void App::ClampView()
 void App::ZoomAt(double z, double cx, double cy)
 {
     if (!image_) return;
-    z = std::clamp(z, kMinZoom, kMaxZoom);
+    z = std::clamp(z, MinZoom(), kMaxZoom);
     const double ix = (cx - view_.originX) / view_.zoom, iy = (cy - view_.originY) / view_.zoom;
     view_.zoom = z;
     view_.originX = cx - ix * z;
@@ -1908,7 +1919,10 @@ double App::LadderZoom(double z, int dir) const
     if (dir > 0) {
         for (double l : kLadder) if (l > z * 1.0001) return l;
     } else {
-        for (int i = int(std::size(kLadder)) - 1; i >= 0; --i) if (kLadder[i] < z * 0.9999) return kLadder[i];
+        const double lowest = image_ ? LowestLevel() : kLowestLevel;  // the last step out ends there
+        if (z <= lowest * 1.0001) return z;
+        for (int i = int(std::size(kLadder)) - 1; i >= 0; --i) if (kLadder[i] < z * 0.9999) return std::max(kLadder[i], lowest);
+        return lowest;
     }
     return z;
 }
@@ -1923,7 +1937,7 @@ void App::GlideZoom(double z, POINT p)
 {
     if (!image_) return;
     ZoomGlide& g = zoomGlide_;
-    g.to = std::clamp(z, kMinZoom, kMaxZoom);
+    g.to = std::clamp(z, MinZoom(), kMaxZoom);
     g.from = view_.zoom;
     g.image = image_.get();
     g.at = p;
@@ -2038,9 +2052,9 @@ void App::WheelZoom(int delta, bool fineRate, POINT p, bool glide)
                 fineDetent_ = 0;
             }
         }
-        // Same limits as notches: the ladder's ends (a zoom-out never jumps in when fit is below 1/64); Ctrl and a
-        // factor: all.
-        z = fineCtrl_ || step > 0 ? std::clamp(z, kMinZoom, kMaxZoom) : std::clamp(z, std::min(cur, kLadder[0]), kLadder[std::size(kLadder) - 1]);
+        // Same limits as notches: the levels' ends (a zoom-out never jumps in when the view is further out already);
+        // Ctrl and a factor: all.
+        z = std::clamp(z, fineCtrl_ || step > 0 ? MinZoom() : std::min(cur, LowestLevel()), kMaxZoom);
         if (z != cur) {
             view_.zoom = z;
             view_.originX = p.x - fineIx_ * z;
@@ -2814,7 +2828,10 @@ void App::RectInMemory(const int full[4], int out[4]) const
 
 bool App::WholeFits() const
 {
-    return image_ && uint64_t(image_->FullWidth()) * image_->FullHeight() * image_->PixelBytes() <= TiffMemoryBudget();
+    if (!image_) return false;
+    uint64_t bytes = uint64_t(image_->FullWidth()) * image_->FullHeight() * image_->PixelBytes();
+    if (image_->tiles) bytes = std::max(bytes, image_->tiles->WholeBytes());
+    return bytes <= TiffMemoryBudget() && bytes <= FreeMemory() / 4 * 3;
 }
 
 bool App::NeedWhole()
@@ -3764,7 +3781,11 @@ bool App::JpegCropPossible() const
     // DecodeJpeg's own image, or a GPU decoder's (nearly the same pixels, EXIF orientation applied the same way; stb /
     // WIC fallbacks may treat it otherwise), lossy: it has DCT blocks. The crop is cut from the file, not the pixels.
     const Image* src = original_ ? original_.get() : image_.get();
-    return src && !src->IsPreview() && (src->decoder.rfind("libjpeg-turbo", 0) == 0 || IsGpuJpegDecoder(src->decoder)) &&
+    if (src && src->tiles) {  // (from the file, too: of a progressive one with all of its coefficients in memory)
+        const uint64_t need = src->tiles->WholeBytes();
+        if (need > uint64_t(src->FullWidth()) * src->FullHeight() * src->PixelBytes() && need > FreeMemory() / 4 * 3) return false;
+    }
+    return src && (!src->IsPreview() || src->tiles) && (src->decoder.rfind("libjpeg-turbo", 0) == 0 || IsGpuJpegDecoder(src->decoder)) &&
            src->format.rfind("JPEG", 0) == 0 && src->format.find("lossless") == std::string::npos;
 }
 
@@ -10517,7 +10538,7 @@ void App::KeyZoomStep()
         keyZoom_.ix = (ax - view_.originX) / view_.zoom;
         keyZoom_.iy = (ay - view_.originY) / view_.zoom;
     }
-    const double z = ZoomDetent(keyZoom_.zoom, std::clamp(keyZoom_.zoom * std::exp2(keyZoom_.dir * rate * dt), kMinZoom, kMaxZoom));
+    const double z = ZoomDetent(keyZoom_.zoom, std::clamp(keyZoom_.zoom * std::exp2(keyZoom_.dir * rate * dt), MinZoom(), kMaxZoom));
     view_.zoom = z;
     view_.originX = ax - keyZoom_.ix * z;
     view_.originY = ay - keyZoom_.iy * z;
@@ -10729,7 +10750,7 @@ void App::SpaceStep()
         spaceIx_ = (mx - view_.originX) / view_.zoom;
         spaceIy_ = (my - view_.originY) / view_.zoom;
     }
-    const double zoom = ZoomDetent(spaceZoom_, std::clamp(spaceZoom_ * std::exp2(z * kSpaceZoomLog2 * dt), kMinZoom, kMaxZoom));
+    const double zoom = ZoomDetent(spaceZoom_, std::clamp(spaceZoom_ * std::exp2(z * kSpaceZoomLog2 * dt), MinZoom(), kMaxZoom));
     const double px = kSpacePanPx * DpiScale() * dt;
     spaceIx_ += hx * px / zoom;
     spaceIy_ += hy * px / zoom;

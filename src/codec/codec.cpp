@@ -209,6 +209,13 @@ const char* FormatName(FileFormat f)
     }
 }
 
+bool JpegWantsTiles(const uint8_t* data, size_t size, const DecodeOptions& opt)
+{
+    if (!opt.jpegTiles || !opt.tilesWhenLarge || opt.sourcePath.empty()) return false;
+    const uint64_t need = JpegWholeBytes(data, size);
+    return need >= (uint64_t(64) << 20) && need > FreeMemory() / 2;
+}
+
 namespace {
 ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstring& nameHint, std::string& err,
     const DecodeOptions& opt)
@@ -237,10 +244,32 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         // Sent to the CPU by the caller: only what the file itself says (the caller adds its own reason).
         std::string why;
         igpu::ScreenDecodeDone(igpu::Decoder::Cpu, 0, 0);  // (none from before on this thread)
-        if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait, JpegPathOf(opt));
-        else if (opt.wantWhy) why = JpegGpuWhyNot(data, size);
-        const double tCpu = NowMs();
-        tryDecoder(DecodeJpeg);
+        // One that would take most of the memory free now: a small picture of it, and tiles from the file.
+        const auto inTiles = [&] {
+            std::string no;
+            const bool did = DecodeJpegInTiles(data, size, opt, *img, no);
+            if (!did) Log("JPEG not in tiles: %s", no.c_str());
+            return did;
+        };
+        const bool tiles = JpegWantsTiles(data, size, opt);
+        if (tiles && (ok = inTiles())) break;
+        if (tiles && opt.cancel && *opt.cancel) { e = "cancelled"; break; }
+        // (or one that turns out not to fit)
+        const uint64_t need = opt.jpegTiles && !tiles && !opt.sourcePath.empty() ? JpegWholeBytes(data, size) : 0;
+        const bool large = need >= (uint64_t(256) << 20);
+        double tCpu = NowMs();
+        try {
+            if (large) Buffer(size_t(need));  // asked for before anything is done: there may not be that much
+            if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait, JpegPathOf(opt));
+            else if (opt.wantWhy) why = JpegGpuWhyNot(data, size);
+            tCpu = NowMs();
+            tryDecoder(DecodeJpeg);
+        } catch (const std::bad_alloc&) {
+            if (!large) throw;
+            *img = Image();
+            e = "not enough memory for its pixels";
+        }
+        if (!ok && large && !(opt.cancel && *opt.cancel) && (ok = inTiles())) break;
         // The image on screen decoded by the CPU, when it is one the iGPU's engine takes: its time weighed against the GPUs'.
         const bool cpu = ok && img->decoder.rfind("libjpeg-turbo", 0) == 0;
         igpu::ScreenDecodeDone(igpu::Decoder::Cpu, cpu ? NowMs() - tCpu : 0, double(img->width) * img->height / 1e6);
@@ -305,7 +334,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         return nullptr;
     }
     // A gain map (UltraHDR / Adobe JPEG, AVIF): noted, and on an HDR display the HDR rendition made of it.
-    if (f == FileFormat::JPEG || f == FileFormat::AVIF) ApplyGainMap(data, size, f, *img, opt);
+    if ((f == FileFormat::JPEG || f == FileFormat::AVIF) && !img->tiles) ApplyGainMap(data, size, f, *img, opt);
     DropOpaqueAlpha(*img);
     if (f != FileFormat::GZIP && f != FileFormat::ZSTD) AttachGeoRef(data, size, f == FileFormat::TIFF, opt.page, opt.sourcePath, *img);
     img->decodeMs = NowMs() - t0;
@@ -347,6 +376,7 @@ ImagePtr DecodePreviewUnguarded(const uint8_t* data, size_t size, const std::wst
     auto img = std::make_shared<Image>();
     const double t0 = NowMs();
     if (f == FileFormat::JPEG) {
+        if (JpegWantsTiles(data, size, whole)) return nullptr;  // (its first picture is there as soon)
         if (!WantsJpegPreview(data, size) || !DecodeJpegPreview(data, size, *img, err)) return nullptr;
     } else if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) {
         if (!DecodeJpeg2000Preview(data, size, maxDim, *img, err)) return nullptr;

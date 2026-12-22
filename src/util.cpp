@@ -1,6 +1,7 @@
 #include "util.h"
 
 #include <windows.h>
+#include <psapi.h>
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -56,6 +57,23 @@ MappedFile::~MappedFile()
     if (data) UnmapViewOfFile(data);
     if (map_) CloseHandle(map_);
     if (file_) CloseHandle(file_);
+}
+
+uint64_t FreeMemory()
+{
+    // DENEB_FREE_MB: as on a computer that had that much free when Deneb started (to try what is done with little memory).
+    static const uint64_t s_set = [] {
+        wchar_t mb[32] = {};
+        const DWORD n = GetEnvironmentVariableW(L"DENEB_FREE_MB", mb, 32);
+        return n && n < 32 ? uint64_t(std::wcstoull(mb, nullptr, 10)) << 20 : uint64_t(0);
+    }();
+    if (s_set) {
+        PROCESS_MEMORY_COUNTERS_EX pm{sizeof(pm)};
+        K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof(pm));
+        return s_set - std::min<uint64_t>(s_set, pm.PrivateUsage);
+    }
+    MEMORYSTATUSEX ms{sizeof(ms)};
+    return GlobalMemoryStatusEx(&ms) ? std::min(ms.ullAvailPhys, ms.ullAvailPageFile) : uint64_t(2) << 30;
 }
 
 bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress)

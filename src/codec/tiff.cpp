@@ -1112,7 +1112,9 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
             if (q.formula && q.planar == PLANARCONFIG_SEPARATE) ch += q.formula->Bands().size();  // (its bands beside it)
             return uint64_t(q.w) * q.h * ch * (q.direct ? BytesPerSample(q.type) : 1);
         };
-        const uint64_t budget = opt && opt->memoryBudget ? opt->memoryBudget : MemoryBudget();
+        uint64_t budget = opt && opt->memoryBudget ? opt->memoryBudget : MemoryBudget();
+        // (to be looked at: no more than half of what is free now, as a JPEG)
+        if (opt && opt->tilesWhenLarge && !opt->memoryBudget) budget = std::min(budget, std::max(FreeMemory() / 2, uint64_t(64) << 20));
         const auto fits = [&](uint64_t px, uint64_t bytes) { return maxPixels ? px <= maxPixels : bytes <= budget; };
         const uint64_t fullPx = uint64_t(p.w) * p.h, perPixel = std::max<uint64_t>(1, bytesOf(p) / std::max<uint64_t>(fullPx, 1));
         const Level* take = nullptr;

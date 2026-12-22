@@ -87,7 +87,7 @@
 
 - **즉시 뜨는 첫 화면**: 프로세스가 시작되자마자 디코딩하고, Direct3D와 CUDA가 뒤에서 준비되는 동안 첫 프레임을 GDI로 그립니다.
 - **병렬 JPEG 디코딩**: 큰 JPEG을 모든 코어에서 띠 단위로 나눠 디코딩합니다. 13억 화소 카리나 성운 모자이크가 15초 → 1.2초. NVIDIA GPU에서는 사진을 nvJPEG로 디코딩합니다: 24 MP 65 → 50 ms, 프로그레시브 273 → 113 ms.
-- **초대형 이미지 타일 스트리밍**: 화면에 보이는 타일만 GPU에 올립니다. 13억 화소 이미지에 VRAM 5 GB 대신 83 MB. 오버뷰가 있고 2 GB를 넘는 TIFF(병리 전체 슬라이드, 대형 GeoTIFF 지도)는 파일에서도 보이는 타일만 읽습니다.
+- **초대형 이미지 타일 스트리밍**: 화면에 보이는 타일만 GPU에 올립니다. 13억 화소 이미지에 VRAM 5 GB 대신 83 MB. 오버뷰가 있고 2 GB를 넘는 TIFF(병리 전체 슬라이드, 대형 GeoTIFF 지도)는 파일에서도 보이는 타일만 읽습니다. 비어 있는 메모리에 비해 큰 JPEG과 TIFF도 그렇게 읽습니다.
 - **GPU HTJ2K / JPEG 2000**: nvJPEG2000(16384×4096을 약 40 ms), GPU가 없으면 타일 병렬 OpenJPH. 둘 다 비트 단위로 같은 결과.
 - **픽셀 값**: 확대하면 픽셀 격자와 픽셀마다의 값(8–16-bit, R/G/B)을 셰이더가 그립니다. 12/16-bit 값은 그대로 유지합니다.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL, PNG와 scRGB JPEG XR·JPEG XL(HDR 게임 캡처)을 SDR 모니터에서는 톤 매핑하고, Windows HDR을 켜면 모니터 최대 밝기로 보여 줍니다.
@@ -148,7 +148,10 @@ Deneb 안에서는 `F1`을 누르면 모든 키가 나옵니다.
 - 탐색기 썸네일은 두 설치 방식 모두에서 등록됩니다. 다른 프로그램(또는 Windows)의 썸네일 처리기가 이미 있는 형식은 그대로 두고, 그 형식의 기본 앱을 Deneb으로 정한 경우에만 Deneb 썸네일을 씁니다(나중에 기본 앱을 바꿔도 다음 실행 때 반영). JPEG·PNG·JPEG XR은 예외로, Deneb의 처리기가 파일을 Windows 처리기에 먼저 넘기고 Windows가 만들지 못할 때나 HDR 파일(PQ·HLG PNG, float JPEG XR: Windows는 원래 신호를 그대로 보여 줌)일 때만 직접 만듭니다.
 - 제거: 설정 → 앱 → Deneb image viewer, 또는 설치 폴더(`%LOCALAPPDATA%\Programs\Deneb`)의 `Uninstall.exe`. 설치 파일에서 설치할 파일들을 뺀 제거 전용 프로그램입니다. 1.3.1까지는 설치 파일 전체가 `DenebSetup.exe`라는 이름으로 남았는데, 1.4.0 이상을 설치하면 지워집니다.
 - 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 연결 없이, `/nogz` `.gz` 더블클릭은 그대로 두기)
-- 서명되지 않은 실행 파일이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요.
+- 서명되지 않은 실행 파일이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요. Windows는 서명 없는 프로그램을
+  파일 자체로만 알아보므로 새 버전마다 평판이 없는 상태로 시작하고, 갓 나온 버전은 Defender나 Smart App Control이 막을 수
+  있습니다. 파일의 SHA-256(`Get-FileHash DenebSetup-<버전>.exe`)이 릴리스 페이지에 나온 값과 같은지 확인하고, 탐지 이름을
+  적어 [이슈](https://github.com/embistel/Deneb/issues)로 알려 주세요.
 
 설치 없이 쓰려면 `Deneb.exe`와 DLL들을 한 폴더에 두고 `Deneb.exe --register` / `--unregister`(연결),
 `--register-thumbnails` / `--unregister-thumbnails`(탐색기 썸네일)를 실행하면 됩니다.

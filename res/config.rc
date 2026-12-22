@@ -26,6 +26,7 @@ BEGIN
             VALUE "FileDescription", "Deneb settings"
             VALUE "FileVersion", DENEB_VERSION_STR
             VALUE "InternalName", "deneb_config"
+            VALUE "LegalCopyright", "Copyright (c) 2026 embistel. MIT License."
             VALUE "OriginalFilename", "deneb_config.exe"
             VALUE "ProductName", "Deneb"
             VALUE "ProductVersion", DENEB_VERSION_STR

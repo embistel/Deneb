@@ -758,7 +758,7 @@ void ReduceRowsBy(uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, 
 }
 
 void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh,
-                 uint8_t* dst, size_t dstPitch)
+                 uint8_t* dst, size_t dstPitch, bool parallel)
 {
     const uint32_t dw = (sw + f - 1) / f, dh = (sh + f - 1) / f;
     const auto rows = [&](size_t a, size_t b) {
@@ -777,7 +777,8 @@ void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, si
         else if (type == PixelType::U16) byChannels(uint16_t{});
         else byChannels(float{});
     };
-    ParallelRange(dh, 16, rows);
+    if (parallel) ParallelRange(dh, 16, rows);
+    else rows(0, dh);
 }
 
 namespace {

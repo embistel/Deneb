@@ -145,6 +145,7 @@ private:
     // it), else on the CPU.
     void MeasureStretchAhead(const EntryPtr& e);
     void EvictLocked();
+    uint64_t BudgetNow(uint64_t cached) const;  // budget_, or less where little memory is free (cached: what the entries hold)
     static std::wstring Key(const std::wstring& path);
 
     Renderer* renderer_ = nullptr;

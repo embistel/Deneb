@@ -71,6 +71,9 @@ struct DecodeOptions {
     // A TIFF page of more than 2 GB with an overview read in tiles even where it would fit in the memory (the viewer: what
     // is looked at of so large a picture is a small part of it; sourcePath as above).
     bool tilesWhenLarge = false;
+    // A JPEG that would take most of the memory that is free now read in tiles (codec/jpegtiles.cpp; the viewer; sourcePath as
+    // above). With tilesWhenLarge off (all of it is wanted) only one that turns out not to fit.
+    bool jpegTiles = false;
     Progress* progress = nullptr;  // a TIFF's strips / tiles counted in it, as done of the stage the caller started
     // A TIFF that is a part of a larger one (codec/tifftiles.cpp): decoded to the channels its tags call for whatever its
     // pixels are (a mask with nothing hidden still an alpha, a picture without colours still RGB), the same for every part.
@@ -179,6 +182,20 @@ bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string
 // An 8-bit JPEG reduced by 2, 4 or 8 in the decoder, as far as its long side stays at least thumbSize, its EXIF
 // orientation applied: a thumbnail's worth (false for 12-bit and lossless JPEGs: the full decode takes those).
 bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
+int JpegOrientation(const uint8_t* data, size_t size);  // the EXIF orientation (1 when absent)
+// The memory the whole decode of a JPEG takes, from its header: its pixels, and a progressive one's coefficients (0: no JPEG).
+uint64_t JpegWholeBytes(const uint8_t* data, size_t size);
+// The picture at 1/8 of a progressive JPEG from the scans that give its DC (codec/jpegtiles.cpp): no memory for all of its
+// coefficients, as libjpeg takes. False for others.
+bool DecodeJpegDc(const uint8_t* data, size_t size, Image& out, std::string& why);
+// Whether a JPEG is one to be read in tiles as opt has it, with the memory that is free now.
+bool JpegWantsTiles(const uint8_t* data, size_t size, const DecodeOptions& opt);
+// A JPEG at opt.sourcePath (data: all of it) of which only a picture at 1/8 is put in memory, its parts read from the file as
+// they are asked for (Image::tiles). False, with why, for one that cannot be read so (12-bit, lossless, arithmetic coding,
+// several scans that are not progressive, broken data ...).
+bool DecodeJpegInTiles(const uint8_t* data, size_t size, const DecodeOptions& opt, Image& out, std::string& why);  // codec/jpegtiles.cpp
+std::shared_ptr<TileReader> OpenJpegTiles(const std::wstring& path, const uint8_t* data, size_t size, std::string& why,
+                                          const std::atomic<bool>* cancel = nullptr, Progress* progress = nullptr);
 // An 8-bit colour JPEG reduced by scale (1, 2, 4 or 8) in the decoder (each pixel a scale x scale block's mean), RGB,
 // as stored (no orientation); width and height: its full size.
 bool DecodeJpegScaled(const uint8_t* data, size_t size, int scale, Image& out, uint32_t& width, uint32_t& height,

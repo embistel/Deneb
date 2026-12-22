@@ -15,6 +15,9 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Luciora"
+            VALUE "InternalName", "DenebSetup"
+            VALUE "LegalCopyright", "Copyright (c) 2026 embistel. MIT License."
+            VALUE "OriginalFilename", "DenebSetup.exe"
             VALUE "FileDescription", "Deneb image viewer setup"
             VALUE "FileVersion", "1.7.10"
             VALUE "ProductName", "Deneb"

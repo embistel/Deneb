@@ -188,6 +188,9 @@ private:
 
     // view
     void AutoFit(bool allowUpscale);
+    double FitZoom() const;
+    double MinZoom() const;      // the furthest out of all
+    double LowestLevel() const;  // ... and of the zoom levels
     void ClampView();
     void ZoomAt(double newZoom, double cx, double cy);
     void ZoomStep(int dir, double cx, double cy);
@@ -232,7 +235,7 @@ private:
     POINT ZoomAnchor() const;
     // fineRate: x1.1 a notch (Fine zoom in / out) whatever the step; glide: whole notches glide there (GlideZoom).
     void WheelZoom(int delta, bool fineRate, POINT p, bool glide = false);
-    double LadderZoom(double z, int dir) const;  // the zoom level next to z, in (dir > 0) or out; z at the ladder's end
+    double LadderZoom(double z, int dir) const;  // the zoom level next to z, in (dir > 0) or out; z at the levels' end
     // A wheel notch's zoom shown on its way: from the zoom as it is to z over kZoomGlideMs, the image's point at p kept
     // there, a step each frame (Render); another notch meanwhile goes on from where this one is headed.
     void GlideZoom(double z, POINT p);

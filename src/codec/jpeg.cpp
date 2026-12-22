@@ -399,6 +399,8 @@ bool DecodeStrips8(const uint8_t* data, size_t size, int w, int h, int mcuH, dou
 }
 }
 
+int JpegOrientation(const uint8_t* d, size_t n) { return ExifOrientation(d, n); }
+
 bool WantsJpegPreview(const uint8_t* d, size_t n)
 {
     // Progressive (SOF2) and at least 4 MP: the one-pass decode takes long enough to be worth a preview.
@@ -418,6 +420,8 @@ bool WantsJpegPreview(const uint8_t* d, size_t n)
 
 bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err)
 {
+    if (std::string no; DecodeJpegDc(data, size, out, no)) return true;
+    // (libjpeg gives something of a file cut short in it, too)
     struct ErrMgr { jpeg_error_mgr pub; jmp_buf jb; };
     ErrMgr jerr{};
     jpeg_decompress_struct ci{};
@@ -522,6 +526,11 @@ bool DecodeJpegScaled(const uint8_t* data, size_t size, int scale, Image& out, u
 
 bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err)
 {
+    // A large progressive one from its DC: libjpeg would take memory for all of its coefficients first.
+    if (std::string no; WantsJpegPreview(data, size) && DecodeJpegDc(data, size, out, no)) {
+        if (std::max(out.width, out.height) >= thumbSize) { out.scale = 1; out.fullWidth = out.fullHeight = 0; return true; }
+        out = Image();
+    }
     tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
     if (!tj) { err = "TurboJPEG init failed"; return false; }
     bool ok = false;

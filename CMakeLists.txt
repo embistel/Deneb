@@ -267,6 +267,7 @@ add_library(deneb_core STATIC
     src/codec/jpeg.cpp
     src/codec/jpegtune.cpp
     src/codec/jpegcrop.cpp
+    src/codec/jpegtiles.cpp
     src/codec/orient.cpp
     src/codec/png.cpp
     src/codec/tiff.cpp
@@ -435,7 +436,7 @@ add_executable(deneb_config WIN32 src/config/config.cpp src/settings.cpp src/key
 target_include_directories(deneb_config PRIVATE src res)
 target_compile_definitions(deneb_config PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     DENEB_VERSION="${PROJECT_VERSION}")
-set_source_files_properties(res/config.rc PROPERTIES COMPILE_DEFINITIONS
+set_source_files_properties(res/config.rc res/thumb.rc PROPERTIES COMPILE_DEFINITIONS
     "DENEB_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0;DENEB_VERSION_STR=\"${PROJECT_VERSION}\"")
 target_compile_options(deneb_config PRIVATE /W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /O1 /GL /Zi)
 target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 shell32 shlwapi ole32 d2d1 dwrite dwmapi hid)
@@ -466,18 +467,23 @@ if(DENEB_WITH_NVJPEG2K)
 endif()
 
 # ---------------------------------------------------------------- installer: DenebSetup-<version>.exe
-# A small per-user setup stub + a zstd payload appended by deneb-pack (no external installer tools needed).
+# A small per-user setup stub + a zstd payload deneb-pack adds as its resource (no external installer tools needed).
 add_executable(DenebSetupStub WIN32 installer/setup.cpp installer/setup.rc)
 target_compile_definitions(DenebSetupStub PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(DenebSetupStub PRIVATE /W3 /utf-8 /EHsc /O1)
 target_link_libraries(DenebSetupStub PRIVATE
     $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
-    comctl32 shell32 shlwapi ole32 advapi32 uuid)
+    comctl32 shell32 shlwapi ole32 advapi32 uuid rstrtmgr)
 target_link_options(DenebSetupStub PRIVATE /MANIFEST:NO)
 
 add_executable(deneb-pack installer/pack.cpp)
 target_compile_options(deneb-pack PRIVATE /utf-8 /EHsc)
-target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>)
+target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared> imagehlp)
+
+# The checksum in the header of everything that ships (an empty one is one more thing scanners count against a program).
+foreach(_t Deneb DenebThumb deneb_config DenebSetupStub)
+    target_link_options(${_t} PRIVATE /RELEASE)
+endforeach()
 
 set(DENEB_NOTICES "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES.txt")
 # Made again when a port comes or goes (vcpkg installs at configure time, so the glob sees every copyright file).
@@ -508,6 +514,7 @@ if(DENEB_WITH_NVJPEG)
     list(APPEND DENEB_RUNTIME_FILES "${DENEB_NVJPEG_DLL}=${DENEB_NVJPEG_DLL_NAME}")
 endif()
 set(DENEB_PAYLOAD ${DENEB_RUNTIME_FILES}
+    "$<TARGET_FILE:DenebSetupStub>=Uninstall.exe"  # the setup program without a payload
     "${CMAKE_CURRENT_SOURCE_DIR}/README.md=README.md"
     "${CMAKE_CURRENT_SOURCE_DIR}/README.ko.md=README.ko.md")
 add_custom_command(OUTPUT "${DENEB_SETUP}"

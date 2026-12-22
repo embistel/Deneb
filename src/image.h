@@ -100,6 +100,8 @@ public:
     // channels, its type). Before other threads have it.
     virtual void Turn(int orientation) = 0;
     virtual void SetFormat(const Image& of) = 0;
+    // The memory a decode of all of it takes, where that is more than its pixels (0: no more).
+    virtual uint64_t WholeBytes() const { return 0; }
 };
 
 struct GeoRef;  // geo.h
@@ -317,9 +319,10 @@ ImagePtr CropForAdjust(const Image& src, uint32_t x, uint32_t y, uint32_t w, uin
 // On every core; progress: the stage the caller started (bands of rows done); null when it was cancelled.
 ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progress = nullptr);
 // Reduces the sw x sh block at src (ch channels of type) by f (2 or 4) into dst (ceil(sw / f) x ceil(sh / f)): the mean of
-// each f x f block, fewer pixels at the right and bottom edges, undefined ones (NaN) left out; rows split across threads.
+// each f x f block, fewer pixels at the right and bottom edges, undefined ones (NaN) left out; rows split across threads
+// (parallel).
 void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh,
-                 uint8_t* dst, size_t dstPitch);
+                 uint8_t* dst, size_t dstPitch, bool parallel = true);
 // Part of the sw x sh image at src reduced by f (2 or 4) for zooming out: dw x dh pixels from (x0, y0) of the reduced
 // image, each filtered (Catmull-Rom widened f times) from the pixels around its f x f block, beyond the part too, so
 // parts made one by one meet without a seam. Unlike ReduceBlock's mean it leaves no moire of fine regular detail (a
