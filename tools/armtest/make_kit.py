@@ -73,6 +73,9 @@ def main():
         for f in [*map(src.joinpath, PROGRAMS), src / "Deneb.exe", src / "deneb_config.exe", src / "DenebThumb.dll", *src.glob("*.dll")]:
             if f.exists() and not f.name.startswith("nv"):  # (NVIDIA's: no such GPU there)
                 shutil.copy2(f, kit / name / f.name)
+    for f in (ROOT / "LICENSE", a.arm64 / "THIRD_PARTY_NOTICES.txt"):  # they go wherever the programs go
+        if f.exists():
+            shutil.copy2(f, kit / (f.stem + ".txt"))
     for f in a.arm64.glob("DenebSetup-*-arm64.exe"):
         shutil.copy2(f, kit / f.name)
     for f in ("run.cmd", "run.ps1", "README.txt"):

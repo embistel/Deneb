@@ -4,7 +4,8 @@
 2. Start run.cmd. It took 14 minutes on a 32-core x64 PC, and will take longer on a smaller one. Deneb's window opens three
    times near the end; "run.cmd -Quick" leaves the times and those windows out. Windows may warn about programs it does
    not know: they are not signed.
-3. Send back report.zip.
+3. Send back report.zip (a GitHub issue takes it as an attachment). It holds the PC's CPU, GPU, driver and screens, the test's
+   results, and pictures of Deneb's own window with the samples; look through it first if you like.
 
 report\report.txt says "ok" or "BAD" for each part:
   SIMD             every NEON stand-in for an AVX2 intrinsic, and Deneb's kernels, against x64's results

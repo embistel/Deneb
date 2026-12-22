@@ -17,7 +17,9 @@ $env:APPDATA = Join-Path $work 'settings'  # Deneb.exe keeps its settings here w
 New-Item -ItemType Directory $env:APPDATA | Out-Null
 $script:bad = 0
 
-function Say([string]$text, [string]$colour = 'Gray') { Write-Host $text -ForegroundColor $colour; Add-Content -Path $log -Value $text -Encoding UTF8 }
+# The report is sent to others: paths in it do not name the user.
+function Plain([string]$text) { return $text.Replace($kit, '.').Replace($env:USERPROFILE, '~') }
+function Say([string]$text, [string]$colour = 'Gray') { $text = Plain $text; Write-Host $text -ForegroundColor $colour; Add-Content -Path $log -Value $text -Encoding UTF8 }
 function Title([string]$text) { Say ''; Say "== $text" 'Cyan' }
 function Good([string]$text) { Say "ok    $text" 'Green' }
 function Bad([string]$text) { $script:bad++; Say "BAD   $text" 'Red' }
@@ -197,7 +199,7 @@ if (-not $Quick) {
         $p = Start-Process $deneb -ArgumentList '--log', ('"' + (Join-Path $samples $first.file) + '"') -PassThru
         Start-Sleep -Seconds 4
         if ($p.HasExited) { Bad "Deneb.exe ended by itself: exit $($p.ExitCode)" } else { $null = $p.CloseMainWindow(); if (-not $p.WaitForExit(5000)) { $p.Kill(); Bad 'Deneb.exe did not close' } }
-        if (Test-Path $trace) { Copy-Item $trace (Join-Path $report "startup-$i.log") } else { Bad 'no deneb.log' }
+        if (Test-Path $trace) { Plain (Get-Content $trace -Raw -Encoding UTF8) | Set-Content (Join-Path $report "startup-$i.log") -Encoding UTF8 } else { Bad 'no deneb.log' }
     }
     Say "      the steps are in report\startup-*.log"
 }
