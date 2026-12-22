@@ -264,7 +264,7 @@ float4 Resample(float2 local)  // tile-local image position -> filtered texture 
     return sum / wsum;
 }
 
-// First reduced level of a tile (half size, 2x2 box); GenerateMips makes the rest.
+// The next reduced level of a tile, half the size of the one bound (EnsureMips).
 float4 VSFull(uint id : SV_VertexID) : SV_Position
 {
     float2 p = float2((id << 1) & 2, id & 2);  // one triangle covering the target
@@ -273,11 +273,34 @@ float4 VSFull(uint id : SV_VertexID) : SV_Position
 
 float4 PSDown(float4 pos : SV_Position) : SV_Target
 {
+    // Catmull-Rom widened to the half size: 8 taps an axis (ShrinkBlock in image.cpp is the same on the CPU). A mean of
+    // 2x2 texels alone lets fine regular detail through, a printed picture's dots above all, folded into a coarse
+    // pattern that no zoom filter can take out again (moire). The taps go in pairs of one sign, each pair one bilinear
+    // fetch between its two texels: 16 fetches for the 64 taps. Beyond the edge the sampler repeats the last texel.
+    static const float kOffset[4] = {-2.75, -0.5 - 0.11328125 / 0.546875, 0.5 + 0.11328125 / 0.546875, 2.75};
+    static const float kWeight[4] = {-0.046875, 0.546875, 0.546875, -0.046875};
     uint w, h;
     gTex.GetDimensions(w, h);
-    int2 m = int2(w, h) - 1, p = (int2)pos.xy * 2;
-    return 0.25 * (gTex.Load(int3(min(p, m), 0)) + gTex.Load(int3(min(p + int2(1, 0), m), 0)) +
-                   gTex.Load(int3(min(p + int2(0, 1), m), 0)) + gTex.Load(int3(min(p + 1, m), 0)));
+    const float2 mid = floor(pos.xy) * 2 + 1, texel = 1 / float2(w, h);  // the corner the output pixel's 2x2 texels share
+    float4 sum = 0;
+    [unroll] for (int y = 0; y < 4; ++y)
+        [unroll] for (int x = 0; x < 4; ++x)
+            sum += kWeight[y] * kWeight[x] * gTex.SampleLevel(gLinear, (mid + float2(kOffset[x], kOffset[y])) * texel, 0);
+    // An undefined pixel (NaN) of a float image under the kernel: the mean of the 2x2 defined ones, so it does not
+    // spread (tested by its bits: isnan is optimised away).
+    [branch] if (any((asuint(sum) & 0x7FFFFFFF) > 0x7F800000)) {
+        const int2 last = int2(w, h) - 1;
+        float4 n = 0;
+        sum = 0;
+        [unroll] for (int i = 0; i < 4; ++i) {
+            const float4 t = gTex.Load(int3(min((int2)mid - int2(i & 1, i >> 1), last), 0));
+            const bool4 has = (asuint(t) & 0x7FFFFFFF) <= 0x7F800000;
+            sum += has ? t : 0;
+            n += has ? 1 : 0;
+        }
+        sum = n > 0 ? sum / max(n, 1) : asfloat(0x7FC00000);
+    }
+    return sum;
 }
 
 float4 Native(float4 t)

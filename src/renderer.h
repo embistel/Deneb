@@ -31,12 +31,16 @@ struct GpuTile {
     // Reduced levels for zooming out below 50%, built lazily: level 0 of mipTex is half the tile's size.
     ComPtr<ID3D11Texture2D> mipTex;
     ComPtr<ID3D11ShaderResourceView> mipSrv;
-    ComPtr<ID3D11RenderTargetView> mipRtv;
+    struct MipView {  // one level alone: drawn from the one before it, then read for the next
+        ComPtr<ID3D11ShaderResourceView> srv;
+        ComPtr<ID3D11RenderTargetView> rtv;
+    };
+    std::vector<MipView> mipViews;
     uint32_t mipLevels = 0;
     uint64_t lastUse = 0;    // streamed images: the frame that last needed it (least recently used goes first)
 };
 
-// One level of a streamed image's pyramid: the image reduced 2^shift times (2x2 box per step, sizes rounded up),
+// One level of a streamed image's pyramid: the image reduced 2^shift times (ShrinkBlock, sizes rounded up),
 // cut into tiles of GpuImage::tileSize. A tile is on the GPU only while its srv is set.
 struct StreamLevel {
     uint32_t shift = 0;
@@ -327,7 +331,7 @@ private:
     // when either is first switched on, as their constants (b3).
     ComPtr<ID3D11PixelShader> psRelief_[3];
     ComPtr<ID3D11Buffer> reliefCb_;
-    ComPtr<ID3D11VertexShader> downVs_;  // 2x2 box reduction into a tile's first reduced level
+    ComPtr<ID3D11VertexShader> downVs_;  // draws a tile's reduced levels (EnsureMips)
     ComPtr<ID3D11PixelShader> downPs_;
     ComPtr<ID3D11Buffer> cb_;
     ComPtr<ID3D11Buffer> adjustCb_;  // b1: brightness / contrast (image.hlsl, adjust_cs.hlsl); written whenever used

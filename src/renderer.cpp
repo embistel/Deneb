@@ -537,26 +537,26 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
                 // Build 1/4-scale RGBA16 directly from Bayer 2x2 quads in parallel row strips (small temp scratch).
                 const uint32_t l1w = gpu->levels[1].width;
                 const uint32_t l1h = gpu->levels[1].height;
-                ParallelRange(l.height, 8, [&](size_t r0, size_t r1) {
-                    const uint32_t y1Start = uint32_t(r0) * 2u;
-                    const uint32_t y1Rows = std::min(l1h - y1Start, uint32_t(r1 - r0) * 2u);
+                ParallelRange(l.height, 16, [&](size_t r0, size_t r1) {
+                    const uint32_t y1Start = std::max(uint32_t(r0) * 2u, 4u) - 4u;  // with the rows the filter reads above and below
+                    const uint32_t y1Rows = std::min(l1h, uint32_t(r1) * 2u + 4u) - y1Start;
                     const uint32_t srcY = y1Start * 2u;
                     const uint32_t srcH = std::min(img.height - srcY, y1Rows * 2u);
                     std::vector<uint16_t> strip(size_t(l1w) * y1Rows * 4u);
                     DevelopRawQuads(img, 0, srcY, img.width, srcH, strip.data(), size_t(l1w) * 4u);
-                    ReduceBlock(PixelType::U16, 4, 2, reinterpret_cast<const uint8_t*>(strip.data()), size_t(l1w) * 8u, l1w, y1Rows,
-                                px->Row(uint32_t(r0)), px->RowBytes(), false);
+                    ShrinkBlock(PixelType::U16, 4, 2, reinterpret_cast<const uint8_t*>(strip.data()), size_t(l1w) * 8u, l1w, y1Rows, 0,
+                                uint32_t(r0) - y1Start / 2u, l.width, uint32_t(r1 - r0), px->Row(uint32_t(r0)), px->RowBytes(), false);
                 });
             } else {
                 const Image& from = *gpu->levels[i - 1].pixels;
-                ReduceBlock(PixelType::U16, 4, 2, from.pixels.data(), from.RowBytes(), from.width, from.height, px->pixels.data(),
-                            px->RowBytes());
+                ShrinkBlock(PixelType::U16, 4, 2, from.pixels.data(), from.RowBytes(), from.width, from.height, 0, 0, l.width, l.height,
+                            px->pixels.data(), px->RowBytes());
             }
         } else {
             if (px->channels != img.channels) { err = "pyramid level format mismatch"; return nullptr; }
             const Image& from = i == base + 2 ? img : *gpu->levels[i - 1].pixels;
-            ReduceBlock(img.type, img.channels, i == base + 2 ? 4 : 2, from.pixels.data(), from.RowBytes(), from.width, from.height,
-                        px->pixels.data(), px->RowBytes());
+            ShrinkBlock(img.type, img.channels, i == base + 2 ? 4 : 2, from.pixels.data(), from.RowBytes(), from.width, from.height, 0, 0,
+                        l.width, l.height, px->pixels.data(), px->RowBytes());
         }
         cpuBytes += px->TotalBytes();
         l.pixels = std::move(px);
@@ -634,12 +634,10 @@ bool Renderer::MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile
         scratch.Resize(size_t(pitch) * t.h);
         DevelopRawQuads(*src, sx, sy, sw, sh, reinterpret_cast<uint16_t*>(scratch.data()), size_t(t.w) * 4);
         data = scratch.data();
-    } else {  // the level after the image's own: the 2x2 boxes of the image under the tile
-        const uint32_t sx = t.x * 2, sy = t.y * 2;
-        const uint32_t sw = std::min(src->width - sx, t.w * 2), sh = std::min(src->height - sy, t.h * 2);
+    } else {  // the level after the image's own: the image under and around the tile, reduced
         pitch = UINT(size_t(t.w) * pb);
         scratch.Resize(size_t(pitch) * t.h);
-        ReduceBlock(gpu.type, gpu.channels, 2, src->Row(sy) + size_t(sx) * pb, src->RowBytes(), sw, sh, scratch.data(), pitch);
+        ShrinkBlock(gpu.type, gpu.channels, 2, src->pixels.data(), src->RowBytes(), src->width, src->height, t.x, t.y, t.w, t.h, scratch.data(), pitch);
         data = scratch.data();
     }
     if (!MakeTileTexture(device_.Get(), StreamLevelFormat(gpu, l.shift), data, pitch, t.w, t.h, t, hr)) {
@@ -717,9 +715,9 @@ bool Renderer::BindRawState(const RawBayer& bayer, ID3D11ShaderResourceView* ton
     return true;
 }
 
-// Reduced levels for zooming out below 50%. Level 0 of mipTex is half the tile (a 2x2 box of the original, drawn
-// here — or 2x2 Bayer quad demosaic into RGBA16 for camera RAWs), the rest come from GenerateMips. Leaves the main
-// render target and viewport bound.
+// Reduced levels for zooming out below 50%, each drawn here from the one before it (PSDown; the first of a camera RAW:
+// its 2x2 Bayer quads demosaiced into RGBA16). Not GenerateMips: its 2x2 mean leaves moire. Leaves the main render
+// target and viewport bound.
 void Renderer::EnsureMips(GpuImage& gpu, const RawBayer* raw)
 {
     if (gpu.mipsBuilt) return;
@@ -736,8 +734,9 @@ void Renderer::EnsureMips(GpuImage& gpu, const RawBayer* raw)
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->IASetInputLayout(nullptr);
     context_->VSSetShader(downVs_.Get(), nullptr, 0);
-    context_->PSSetShader(bayer ? downRawPs_.Get() : downPs_.Get(), nullptr, 0);
     context_->RSSetState(raster_.Get());
+    ID3D11SamplerState* samplers[2] = {pointSampler_.Get(), linearSampler_.Get()};
+    context_->PSSetSamplers(0, 2, samplers);
     if (bayer && !BindRawState(*raw, gpu.rawToneSrv.Get())) {
         gpu.mipsBuilt = false;
         return;
@@ -755,24 +754,33 @@ void Renderer::EnsureMips(GpuImage& gpu, const RawBayer* raw)
             d.SampleDesc.Count = 1;
             d.Usage = D3D11_USAGE_DEFAULT;
             d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-            d.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-            if (FAILED(device_->CreateTexture2D(&d, nullptr, &t.mipTex)) ||
-                FAILED(device_->CreateShaderResourceView(t.mipTex.Get(), nullptr, &t.mipSrv)) ||
-                FAILED(device_->CreateRenderTargetView(t.mipTex.Get(), nullptr, &t.mipRtv))) {
+            bool ok = SUCCEEDED(device_->CreateTexture2D(&d, nullptr, &t.mipTex)) &&
+                      SUCCEEDED(device_->CreateShaderResourceView(t.mipTex.Get(), nullptr, &t.mipSrv));
+            if (ok) t.mipTex->GetDesc(&d);
+            t.mipViews.resize(ok ? d.MipLevels : 0);
+            for (UINT l = 0; ok && l < d.MipLevels; ++l) {
+                const CD3D11_SHADER_RESOURCE_VIEW_DESC sd(D3D11_SRV_DIMENSION_TEXTURE2D, fmt, l, 1);
+                const CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2D, fmt, l);
+                ok = SUCCEEDED(device_->CreateShaderResourceView(t.mipTex.Get(), &sd, &t.mipViews[l].srv)) &&
+                     SUCCEEDED(device_->CreateRenderTargetView(t.mipTex.Get(), &rd, &t.mipViews[l].rtv));
+            }
+            if (!ok) {
                 t.mipTex.Reset();
                 t.mipSrv.Reset();
-                t.mipRtv.Reset();
+                t.mipViews.clear();
                 continue;
             }
-            t.mipTex->GetDesc(&d);
             t.mipLevels = d.MipLevels;
             gpu.mipBytes += uint64_t(w1) * h1 * pb * 4 / 3;
         }
-        const D3D11_VIEWPORT vp{0, 0, float(w1), float(h1), 0, 1};
-        context_->RSSetViewports(1, &vp);
-        context_->OMSetRenderTargets(1, t.mipRtv.GetAddressOf(), nullptr);
-        context_->PSSetShaderResources(0, 1, t.srv.GetAddressOf());
-        context_->Draw(3, 0);
+        for (uint32_t l = 0; l < t.mipLevels; ++l) {
+            const D3D11_VIEWPORT vp{0, 0, float(std::max(1u, w1 >> l)), float(std::max(1u, h1 >> l)), 0, 1};
+            context_->RSSetViewports(1, &vp);
+            context_->PSSetShader(bayer && l == 0 ? downRawPs_.Get() : downPs_.Get(), nullptr, 0);
+            context_->OMSetRenderTargets(1, t.mipViews[l].rtv.GetAddressOf(), nullptr);  // (before the level it held is read)
+            context_->PSSetShaderResources(0, 1, l ? t.mipViews[l - 1].srv.GetAddressOf() : t.srv.GetAddressOf());
+            context_->Draw(3, 0);
+        }
     }
     ID3D11ShaderResourceView* none = nullptr;
     context_->PSSetShaderResources(0, 1, &none);
@@ -780,8 +788,6 @@ void Renderer::EnsureMips(GpuImage& gpu, const RawBayer* raw)
     context_->OMSetRenderTargets(1, drawRtv_ ? &drawRtv_ : rtv_.GetAddressOf(), nullptr);
     const D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
     context_->RSSetViewports(1, &vp);
-    for (GpuTile& t : gpu.tiles)
-        if (t.mipSrv) context_->GenerateMips(t.mipSrv.Get());
 }
 
 void Renderer::EnsureGlyphAtlas()

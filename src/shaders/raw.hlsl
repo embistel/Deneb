@@ -160,7 +160,7 @@ float4 RawDevelopFiltered(float2 local)
 
 // First reduced level of a Bayer tile (half size), drawn by EnsureMips: each pixel is one 2x2 quad of the mosaic,
 // each colour the mean of the sites of that colour in the quad (the halo supplies the mirrored edge site on an
-// odd-sized tile so every quad has 1 R, 2 G and 1 B), developed as a demosaiced pixel is. GenerateMips makes the rest.
+// odd-sized tile so every quad has 1 R, 2 G and 1 B), developed as a demosaiced pixel is. PSDown makes the rest.
 float4 PSDownRaw(float4 pos : SV_Position) : SV_Target
 {
     const int2 p = (int2)pos.xy * 2;

@@ -687,7 +687,7 @@ bool ResizeT(const Image& src, Image& out, Progress* progress)
 }  // namespace
 
 namespace {
-// ---- streaming: box reduction of a block of pixels on the CPU (the reduced levels of a streamed image)
+// ---- box reduction of a block of pixels on the CPU (parts of a very large TIFF read from the file)
 // Output pixel (x, y) is the mean of the input pixels of the F x F block at (x F, y F); at the right and bottom
 // edge the block holds fewer (sizes are rounded up), so every input pixel counts. Integers are rounded. Floats: NaN (an
 // undefined pixel: nodata, a FITS BLANK) is left out, and only a block of nothing else is NaN.
@@ -758,7 +758,7 @@ void ReduceRowsBy(uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, 
 }
 
 void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh,
-                 uint8_t* dst, size_t dstPitch, bool parallel)
+                 uint8_t* dst, size_t dstPitch)
 {
     const uint32_t dw = (sw + f - 1) / f, dh = (sh + f - 1) / f;
     const auto rows = [&](size_t a, size_t b) {
@@ -767,6 +767,176 @@ void ReduceBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, si
             using T = decltype(tag);
             constexpr uint32_t C = decltype(chTag)::value;
             ReduceRowsBy<T, C>(f, src, srcPitch, sw, sh, dst, dstPitch, dw, y0, y1);
+        };
+        const auto byChannels = [&](auto tag) {
+            if (ch == 1) run(tag, std::integral_constant<uint32_t, 1>{});
+            else if (ch == 2) run(tag, std::integral_constant<uint32_t, 2>{});
+            else run(tag, std::integral_constant<uint32_t, 4>{});
+        };
+        if (type == PixelType::U8) byChannels(uint8_t{});
+        else if (type == PixelType::U16) byChannels(uint16_t{});
+        else byChannels(float{});
+    };
+    ParallelRange(dh, 16, rows);
+}
+
+namespace {
+// ---- streaming: an image reduced by F (2 or 4) for zooming out: the kernel of the default zoom filter, Catmull-Rom, widened F times
+// (4 F taps an axis). A mean of F x F pixels alone lets fine regular detail through, a printed picture's dots above all,
+// folded into a coarse pattern no zoom filter can take out again (moire). Rows first, then columns, in strips narrow
+// enough for the rows under the kernel to stay in the L2 cache. 8-bit samples in 16-bit integers, the others in floats.
+constexpr uint32_t kShrinkStrip = 256;  // output pixels
+
+// One side of the symmetric kernel, nearest tap first: 2 F weights, both sides together 1.
+template <uint32_t F>
+struct ShrinkKernel {
+    static constexpr uint32_t kSide = 2 * F;
+    float weight[kSide];
+    int16_t code[kSide];  // the same in 1/16384
+    ShrinkKernel()
+    {
+        double sum = 0, w[kSide];
+        for (uint32_t k = 0; k < kSide; ++k) {
+            const double x = (k + 0.5) / F;
+            w[k] = x < 1 ? (1.5 * x - 2.5) * x * x + 1 : ((-0.5 * x + 2.5) * x - 4) * x + 2;
+            sum += w[k];
+        }
+        int left = 8192;
+        for (uint32_t k = 0; k < kSide; ++k) {
+            weight[k] = float(w[k] / (2 * sum));
+            code[k] = int16_t(std::lround(w[k] / (2 * sum) * 16384));
+            left -= code[k];
+        }
+        code[0] = int16_t(code[0] + left);  // exactly one half: a flat area keeps its value
+    }
+};
+
+// out[i] = sum over k of w[k] (a[k][i] + b[k][i]), 8-bit pictures. Down the columns 8-bit samples make 16-bit ones in 1/32
+// (within [-2048, 10240] whatever the overshoot, so two of them add up in 16 bits), along the rows those make 8-bit ones.
+template <uint32_t SIDE, typename In, typename Out>
+void ShrinkSum(const In* const* a, const In* const* b, const int16_t* w, size_t n, Out* out)
+{
+    constexpr bool down = std::is_same_v<In, uint8_t>;
+    constexpr int kShift = down ? 9 : 19;
+    const __m256i round = _mm256_set1_epi32(1 << (kShift - 1));
+    const auto load = [](const In* p) {
+        if constexpr (down) return _mm256_cvtepu8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
+        else return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    };
+    size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        __m256i lo = round, hi = round;
+        for (uint32_t k = 0; k < SIDE; k += 2) {
+            const __m256i p = _mm256_add_epi16(load(a[k] + i), load(b[k] + i));
+            const __m256i q = _mm256_add_epi16(load(a[k + 1] + i), load(b[k + 1] + i));
+            const __m256i c = _mm256_set1_epi32(int(uint32_t(uint16_t(w[k])) | uint32_t(uint16_t(w[k + 1])) << 16));
+            lo = _mm256_add_epi32(lo, _mm256_madd_epi16(_mm256_unpacklo_epi16(p, q), c));
+            hi = _mm256_add_epi32(hi, _mm256_madd_epi16(_mm256_unpackhi_epi16(p, q), c));
+        }
+        const __m256i v = _mm256_packs_epi32(_mm256_srai_epi32(lo, kShift), _mm256_srai_epi32(hi, kShift));
+        if constexpr (down) _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i), v);
+        else _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), _mm_packus_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1)));
+    }
+    for (; i < n; ++i) {
+        int s = 1 << (kShift - 1);
+        for (uint32_t k = 0; k < SIDE; ++k) s += w[k] * (int(a[k][i]) + int(b[k][i]));
+        s >>= kShift;
+        out[i] = Out(down ? s : std::clamp(s, 0, 255));
+    }
+}
+// The same of 16-bit and float samples, floats between the two passes.
+template <uint32_t SIDE, typename In, typename Out>
+void ShrinkSum(const In* const* a, const In* const* b, const float* w, size_t n, Out* out)
+{
+    const auto load = [](const In* p) {
+        if constexpr (std::is_same_v<In, uint16_t>) return _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))));
+        else return _mm256_loadu_ps(p);
+    };
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        __m256 s = _mm256_mul_ps(_mm256_set1_ps(w[0]), _mm256_add_ps(load(a[0] + i), load(b[0] + i)));
+        for (uint32_t k = 1; k < SIDE; ++k) s = _mm256_add_ps(s, _mm256_mul_ps(_mm256_set1_ps(w[k]), _mm256_add_ps(load(a[k] + i), load(b[k] + i))));
+        if constexpr (std::is_same_v<Out, uint16_t>) {
+            const __m256i v = _mm256_cvtps_epi32(s);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), _mm_packus_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1)));
+        } else {
+            _mm256_storeu_ps(out + i, s);
+        }
+    }
+    for (; i < n; ++i) {
+        float s = w[0] * (float(a[0][i]) + float(b[0][i]));
+        for (uint32_t k = 1; k < SIDE; ++k) s = s + w[k] * (float(a[k][i]) + float(b[k][i]));
+        if constexpr (std::is_same_v<Out, uint16_t>) out[i] = uint16_t(std::clamp(int(std::lrint(s)), 0, 65535));
+        else out[i] = s;
+    }
+}
+
+template <typename T, uint32_t CH, uint32_t F>
+void ShrinkRows(const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh, uint32_t x0, uint32_t dw, uint8_t* dst, size_t dstPitch, uint32_t y0,
+                uint32_t rowFrom, uint32_t rowTo)
+{
+    static const ShrinkKernel<F> kernel;
+    constexpr uint32_t kSide = ShrinkKernel<F>::kSide, kReach = kSide / F;  // kReach: the kernel's reach in output pixels
+    constexpr bool codes = std::is_same_v<T, uint8_t>;
+    using Mid = std::conditional_t<codes, int16_t, float>;
+    struct Px { Mid c[CH]; };
+    const auto weights = [&] { if constexpr (codes) return kernel.code; else return kernel.weight; }();
+    // One row of the strip, reduced down the columns, with kReach F source pixels on either side; and its pixels dealt
+    // out to F rows by their place in the block, so the kernel's taps along the row are rows as well.
+    std::vector<Px> across(size_t(kShrinkStrip + 2 * kReach) * F), dealt(across.size());
+    const T* up[kSide];
+    const T* down[kSide];
+    const Mid* left[kSide];
+    const Mid* right[kSide];
+    for (uint32_t sx = 0; sx < dw; sx += kShrinkStrip) {
+        const uint32_t n = std::min(kShrinkStrip, dw - sx), per = n + 2 * kReach;
+        const int64_t first = (int64_t(x0) + sx - kReach) * F;  // the source column of across[0]
+        const int64_t c0 = std::clamp<int64_t>(first, 0, sw - 1), c1 = std::clamp<int64_t>(first + int64_t(per) * F, c0 + 1, sw);
+        for (uint32_t k = 0; k < kSide; ++k) {
+            const auto at = [&](int o) {  // tap o pixels from the first of the block: which of the F rows, and where in it
+                const int block = o >= 0 ? o / int(F) : -((int(F) - 1 - o) / int(F));
+                return dealt[size_t(o - block * int(F)) * per + size_t(int(kReach) + block)].c;
+            };
+            left[k] = at(int(F / 2) - 1 - int(k));
+            right[k] = at(int(F / 2) + int(k));
+        }
+        for (uint32_t y = rowFrom; y < rowTo; ++y) {
+            const int64_t mid = (int64_t(y0) + y) * F + F / 2;  // the first row under the kernel's middle
+            for (uint32_t k = 0; k < kSide; ++k) {
+                const auto row = [&](int64_t r) { return reinterpret_cast<const T*>(src + size_t(std::clamp<int64_t>(r, 0, int64_t(sh) - 1)) * srcPitch) + size_t(c0) * CH; };
+                up[k] = row(mid - 1 - k);
+                down[k] = row(mid + k);
+            }
+            ShrinkSum<kSide>(up, down, weights, size_t(c1 - c0) * CH, across[size_t(c0 - first)].c);
+            std::fill(across.begin(), across.begin() + (c0 - first), across[size_t(c0 - first)]);  // beyond the image: its edge
+            std::fill(across.begin() + (c1 - first), across.begin() + size_t(per) * F, across[size_t(c1 - first) - 1]);
+            for (uint32_t x = 0; x < per; ++x)
+                for (uint32_t f = 0; f < F; ++f) dealt[size_t(f) * per + x] = across[size_t(x) * F + f];
+            T* out = reinterpret_cast<T*>(dst + size_t(y) * dstPitch) + size_t(sx) * CH;
+            ShrinkSum<kSide>(left, right, weights, size_t(n) * CH, out);
+            if constexpr (std::is_same_v<T, float>) {
+                // An undefined pixel (NaN) under the kernel: the mean of the block's defined ones, so it does not spread.
+                for (size_t i = 0; i < size_t(n) * CH; ++i) {
+                    if (!std::isnan(out[i])) continue;
+                    const uint32_t bx = std::min((x0 + sx + uint32_t(i / CH)) * F, sw - 1), by = std::min((y0 + y) * F, sh - 1);
+                    out[i] = MeanOfDefined(src + size_t(by) * srcPitch, srcPitch, size_t(bx) * CH + i % CH, CH, std::min(F, sh - by), std::min(F, sw - bx));
+                }
+            }
+        }
+    }
+}
+}
+
+void ShrinkBlock(PixelType type, uint32_t ch, uint32_t f, const uint8_t* src, size_t srcPitch, uint32_t sw, uint32_t sh, uint32_t x0,
+                 uint32_t y0, uint32_t dw, uint32_t dh, uint8_t* dst, size_t dstPitch, bool parallel)
+{
+    if (!sw || !sh || !dw || !dh) return;
+    const auto rows = [&](size_t a, size_t b) {
+        const auto run = [&](auto tag, auto chTag) {
+            using T = decltype(tag);
+            constexpr uint32_t C = decltype(chTag)::value;
+            if (f == 4) ShrinkRows<T, C, 4>(src, srcPitch, sw, sh, x0, dw, dst, dstPitch, y0, uint32_t(a), uint32_t(b));
+            else ShrinkRows<T, C, 2>(src, srcPitch, sw, sh, x0, dw, dst, dstPitch, y0, uint32_t(a), uint32_t(b));
         };
         const auto byChannels = [&](auto tag) {
             if (ch == 1) run(tag, std::integral_constant<uint32_t, 1>{});
