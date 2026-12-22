@@ -22,6 +22,7 @@
     "pugixml",
     "libdeflate",
     "lcms",
+    { "name": "directxtex", "default-features": false },
     "zstd",
     "zlib"
   ]

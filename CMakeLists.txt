@@ -48,6 +48,7 @@ find_package(libdeflate CONFIG REQUIRED)
 find_package(zstd CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(lcms2 CONFIG REQUIRED)
+find_package(directxtex CONFIG REQUIRED)  # DDS (codec/dds.cpp): its reader and block decoders, no Direct3D
 
 # ---------------------------------------------------------------- nvJPEG2000 (optional GPU HTJ2K/J2K decode)
 set(DENEB_NVJPEG2K_ROOT "$ENV{DENEB_NVJPEG2K_ROOT}" CACHE PATH "nvJPEG2000 SDK root (CUDA 13 build)")
@@ -301,6 +302,8 @@ add_library(deneb_core STATIC
     src/codec/fits.cpp
     src/codec/dicom.cpp
     src/codec/misc.cpp
+    src/codec/psd.cpp
+    src/codec/dds.cpp
     src/codec/stb.cpp
     src/codec/svg.cpp
     src/codec/gif.cpp
@@ -341,6 +344,7 @@ target_link_libraries(deneb_core PUBLIC
     $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
     ZLIB::ZLIB
     lcms2::lcms2
+    Microsoft::DirectXTex
     windowscodecs shlwapi shell32 ole32 uuid bcrypt delayimp user32 gdi32
 )
 if(DENEB_WITH_NVJPEG2K)

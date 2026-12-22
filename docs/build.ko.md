@@ -30,7 +30,9 @@ tinyexr는 `ports\tinyexr`에서 빌드합니다. 스레드를 켜서 Deneb의 �
 블록 데이터의 길이를 확인합니다.
 libwebp는 `ports\libwebp`에서 빌드합니다. 4분의 1 메가픽셀 이상인 그림을 Deneb의 스레드 풀에서 디코딩합니다
 (`webp_run_workers`): 손실은 비트스트림을 줄마다 읽는 동안 다른 스레드가 읽은 줄을 복원·루프 필터·변환하고, 무손실은 픽셀을
-읽는 동안 다른 스레드가 변환합니다(`whole-picture-workers.patch`). vcpkg는
+읽는 동안 다른 스레드가 변환합니다(`whole-picture-workers.patch`).
+DirectXTex는 `ports\directxtex`에서 OpenMP 없이(`BC_USE_OPENMP=OFF`) 빌드합니다. OpenMP는 Deneb가 쓰지 않는 BC6H / BC7
+압축에만 쓰이고, 켜면 `Deneb.exe`와 `DenebThumb.dll`이 시작할 때 vcomp140.dll을 불러옵니다. vcpkg는
 빌드 폴더를 구성할 때만 돌므로, 거기 파일을 고친 뒤에는 `build.cmd` 전에 `vcpkg.json`의 수정 시각을 바꿔 주세요(날짜만
 바꾸면 됩니다).
 

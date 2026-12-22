@@ -21,12 +21,14 @@
 | PNM / PAM / PFM | `.pgm` `.ppm` `.pbm` `.pnm` `.pam` `.pfm` | 자체 구현 (16-bit, float) |
 | BMP | `.bmp` `.dib` | 자체 구현 (그레이 팔레트는 그레이로) |
 | GIF | `.gif` | 자체 구현 |
-| TGA, PSD, HDR | `.tga` `.psd` `.hdr` `.pic` | stb_image (PSD의 ICC 프로필, 이미지 리소스 1039를 사용) |
+| PSD | `.psd` | RGB: stb_image. 그레이(듀오톤은 그 그레이로)와 CMYK, 8/16-bit, 비압축 또는 RLE: 자체 구현, 행을 모든 스레드에서 읽고 CMYK는 네 잉크 그대로 유지([CMYK](#cmyk) 참고). 이미지 리소스의 ICC 프로필(ID 1039)을 사용([PSD와 DDS](#psd와-dds) 참고) |
+| TGA, HDR | `.tga` `.hdr` `.pic` | stb_image |
 | FITS | `.fit` `.fits` `.fts` `.fz` | 자체 구현 (8/16-bit, float, BZERO / BSCALE / BLANK, 이미지 HDU와 큐브 평면마다 한 페이지, 타일 압축 이미지: RICE_1, GZIP_1, GZIP_2) |
 | DICOM | `.dcm` `.dicom` | 자체 구현 (비압축·deflate·RLE 픽셀 데이터, 프레임마다 한 페이지). 압축 프레임은 위의 디코더로: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU, 열 때 한 번 픽셀로 그림, 텍스트는 설치된 글꼴) |
 | 카메라 RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | 카메라가 넣은 내장 사진(Config > Develop RAW 꺼짐, 기본값). 현상할 때: LibRaw(DLL)은 언팩만, 베이어 RAW는 Deneb 셰이더가 실시간 디모자이크(16-bit sRGB, 카메라 WB, 내장 프리뷰 우선 표시, 다른 센서는 LibRaw 현상, WIC 대체) |
-| JPEG XR, DDS, ICO 등 | `.jxr` `.wdp` `.hdp` `.dds` `.ico` `.cur` | Windows Imaging Component (JPEG XR float·half·고정소수점은 scRGB, HDR로 표시) |
+| DDS | `.dds` | DirectXTex: 예전 비트 마스크와 FourCC, DX10 헤더, BC1~BC7, 8/16-bit, 묶음(packed)·float 포맷. 첫 면·배열 항목·슬라이스의 최상위 레벨을 열고, 블록이나 픽셀은 띠로 나눠 모든 스레드에서 변환. half·float 색(BC6H 포함)은 scRGB, HDR로 표시. DirectXTex가 읽지 못하는 파일은 Windows Imaging Component([PSD와 DDS](#psd와-dds) 참고) |
+| JPEG XR, ICO 등 | `.jxr` `.wdp` `.hdp` `.ico` `.cur` | Windows Imaging Component (JPEG XR float·half·고정소수점은 scRGB, HDR로 표시) |
 | gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
 
 포맷은 확장자가 아니라 파일 시그니처로 판별합니다(시그니처가 없는 SVG는 루트 요소로).
@@ -365,7 +367,7 @@ DICOM 파일의 프레임은 한 시리즈라서 보정 하나를 함께 쓰므�
 
 ### CMYK
 
-CMYK JPEG(Adobe의 반전된 샘플, YCCK 포함)와 8/16-bit CMYK TIFF(연속·평면)는 네 잉크 그대로 유지되며, 열 때 아무것도
+CMYK JPEG(Adobe의 반전된 샘플, YCCK 포함), 8/16-bit CMYK TIFF(연속·평면), 8/16-bit CMYK PSD는 네 잉크 그대로 유지되며, 열 때 아무것도
 변환하지 않습니다. 화면에는 파일에 든 ICC 프로필을 거쳐(lcms2, 상대 색도 + 흑점 보정, 잉크마다 17단계 표로 처음
 11~19 ms에 만들고 같은 프로필의 다음 파일에 다시 씀), 프로필이 없으면 Windows의 SWOP 프로필(RSWOP.icm, 정보 패널에
 "assumed")을 거쳐 그립니다. 모든 픽셀을 lcms2로 변환한 것과 비교해 ΔE 0.9 이내(중앙값 0.0, 16-bit는 중앙값 0.2, 최대
@@ -377,6 +379,37 @@ C M Y로 표시: 빨강을 올리면 시안이 내려감), 색상·채도는 C, 
 색 보정은 받지 않습니다. 자동 색(T)은 CMYK에 쓰지 않습니다. K 커브는 XMP(`deneb:CurveBlack`)와 빠른 색에 남고, CMYK가
 아닌 그림은 K 커브를 무시합니다. TIFF나 JPEG로 저장하면 잉크와 프로필이 그대로 남고,
 PNG·WebP·JPH는 화면에 보이는 RGB로 저장됩니다. 복사와 썸네일도 마찬가지입니다.
+
+### PSD와 DDS
+
+이제 그레이와 CMYK PSD도 열립니다. 1.7.11까지는 RGB PSD만 열렸습니다(stb_image가 다른 것은 읽지 않음). 샘플당 8이나
+16비트, 비압축이나 RLE인 그레이(듀오톤은 Adobe 명세가 허용하는 대로 그 그레이로)와 CMYK는 Deneb가 직접 읽고 행을 모든
+스레드에서 처리합니다. RGB는 그대로 stb_image가 읽습니다. 그레이 그림은 파일이 첫 추가 채널을 투명도로 표시하면(레이어
+수가 음수) 투명도를 유지하고, 그 밖의 추가 채널(마스크, 별색)은 보여 주지 않으며 정보 패널이 그렇다고 알려 줍니다.
+CMYK는 네 잉크 그대로 두고 이미지 리소스의 CMYK 프로필, 없으면 Windows의 SWOP 프로필로 그립니다([CMYK](#cmyk)). 그레이
+프로필은 다른 파일의 프로필처럼 씁니다. 이를 위해 만든 시험 파일에서 잰 결과: 13개 모두(8·16비트, 비압축·RLE,
+257 × 131, 추가 채널, 투명도) 샘플이 써 넣은 값과 같았고, 감마 2.2 프로필을 거친 그레이는 lcms2와 1단계 이내(평균
+0.07), CMYK는 모든 픽셀을 lcms2로 변환한 것과 평균 0.16단계, 최대 6단계 차이였으며, 같은 잉크와 프로필의 CMYK TIFF와
+바이트 단위로 같게 그려졌습니다. 자기 CMYK 프로필이 Windows의 것과 다른 파일은 그 프로필의 이름과 색으로 보였습니다(그
+프로필을 넣은 TIFF처럼). 192 MP RLE 그레이를 32스레드에서 38 ms(1스레드 150), 64 MP RLE CMYK를 67 ms(621)에
+디코딩했습니다. 아직 열리지 않는 것: PSB, 32비트, 비트맵, 인덱스, Lab, 멀티채널 파일과 합쳐진 이미지가 ZIP으로 저장된
+파일.
+
+DDS는 DirectXTex(Microsoft의 텍스처 라이브러리)가 읽고, 그것이 읽지 못할 때만 Windows Imaging Component가 읽습니다.
+1.7.11까지 WIC는 BC1~BC3는 열었지만 아래의 비압축·BC6H·BC7 시험 파일 18개(예전 비트 마스크로 된 RGBA 8-bit, DX10
+`R8G8B8A8_UNORM_SRGB`, `R16G16B16A16_FLOAT` 포함)는 하나도 열지 못했고, BC4, BC5, 부호 있는 BC6H, BC7 sRGB도 열지
+못했습니다. 저장된 값은 그대로 둡니다(`_SRGB` 포맷의 값은 태그 없는 그림처럼 sRGB). 채널이 셋이나 넷인 half·float 포맷과
+BC6H는 Direct3D의 FP16 스왑 체인과 JPEG XR 캡처처럼 scRGB(BT.709, 선형, 1.0 = 80 cd/m²)이므로 HDR로 그립니다. SDR
+모니터에서 SDR 흰색 203 cd/m²일 때 1.0은 255 중 168로 보입니다. float 채널 하나(`R16_FLOAT`, `R32_FLOAT`)는 데이터로
+보고 창(window)을 거쳐 보여 줍니다. 시험 파일에서 잰 결과: 비트 마스크 배치(RGBA·BGRA·BGRX 32-bit, RGB 24-bit, 휘도,
+휘도+알파), DX10 RGBA·BGRA 8-bit sRGB, RGBA 16-bit, half, float는 써 넣은 값과 정확히 같았고, 5:6:5는 비트 복제와 1단계
+이내였습니다. 무작위 블록(모든 모드 포함)의 BC7과 BC6H(부호 없음·부호 있음)는 GPU 자체 디코딩(Direct3D 11)과 비트까지
+같았고, BC4와 BC5는 Pillow와 1단계 이내, BC2와 BC3는 Windows Imaging Component와 같았으며 BC1은 1단계 이내(샘플의 0.17
+%)였습니다. half float를 모의 HDR 출력(`--hdr-display 10000,203`)으로 그린 것은 값과 0.1 % 이내였습니다. 큐브 맵은 첫
+면(+X), 밉이 있는 텍스처는 최상위 레벨을 보여 줍니다. 8192 × 8192를 32스레드(4스레드)에서 디코딩: BC7 0.19초(0.73), BC6H
+0.63초(1.74), half float 0.22초(0.18), BGRA 8-bit 0.27초(0.27). 미리 곱한 알파(`DXT2`, `DXT4`, 또는 DX10 헤더의 알파
+모드)는 저장된 그대로 보여 주고 정보 패널이 그렇다고 알려 줍니다. Deneb.exe는 203 KB 커졌고, 20 MB PNG의 첫 화면은
+그대로였습니다(7번 실행의 중앙값 328.8 ms, 이전 328.0).
 
 ### 프로필 없는 색 정보와 게인맵
 

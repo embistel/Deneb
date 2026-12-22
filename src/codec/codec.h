@@ -278,6 +278,10 @@ bool DecodeQoi(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodePnm(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeBmp(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeStb(const uint8_t* data, size_t size, Image& out, std::string& err);
+// PSD in gray (a duotone as its gray) or CMYK, 8 or 16 bits (codec/psd.cpp). RGB is stb_image's: false, with no error.
+bool DecodePsd(const uint8_t* data, size_t size, Image& out, std::string& err);
+// DDS through DirectXTex (codec/dds.cpp): every format it reads, BC1 to BC7, legacy masks, float (scRGB).
+bool DecodeDds(const uint8_t* data, size_t size, Image& out, std::string& err);
 // GIF frame 1 (composited like the following frames will be); sets animated/frameCount.
 bool DecodeGif(const uint8_t* data, size_t size, Image& out, std::string& err);
 bool DecodeWic(const uint8_t* data, size_t size, Image& out, std::string& err);

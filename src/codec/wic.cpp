@@ -1,5 +1,5 @@
-// Windows Imaging Component fallback: JPEG XR, DDS, ICO/CUR, camera RAW (with the Raw Image Extension),
-// HEIF/AVIF through Store codecs, and anything else a WIC codec is installed for.
+// Windows Imaging Component fallback: JPEG XR, DDS (after DirectXTex), ICO/CUR, camera RAW (with the Raw Image
+// Extension), HEIF/AVIF through Store codecs, and anything else a WIC codec is installed for.
 #include "codec/codec.h"
 
 #include <windows.h>
@@ -127,7 +127,8 @@ bool DecodeWic(const uint8_t* data, size_t size, Image& out, std::string& err)
                : container == GUID_ContainerFormatAdng ? "DNG" : "WIC image";
     out.decoder = "Windows Imaging Component";
     // JPEG XR's float, half and fixed-point formats are scRGB (WIC: BT.709 primaries, gamma 1.0, 1.0 = 80 cd/m²), as
-    // HDR captures (Special K, Windows) store them: drawn as HDR. A DDS's float texture stays data (its window).
+    // HDR captures (Special K, Windows) store them: drawn as HDR. (A DDS comes here only when DirectXTex did not read
+    // it, dds.cpp, which tags its float formats the same way.)
     if (isFloat && container == GUID_ContainerFormatWmp) {
         out.color.primaries = ColorInfo::kBT709;
         out.color.transfer = ColorInfo::kLinear;
