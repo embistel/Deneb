@@ -24,6 +24,10 @@ SKIP = {".md", ".txt", ".json", ".csv", ".py", ".c", ".cpp", ".h", ".cmd", ".htm
         ".rst", ".exe", ".dll", ".chm", ".lic"}
 # Lossy JPEG XL alone: libjxl's own NEON and AVX2 code approximate a few functions each in its way.
 OFF_BY_ONE = {".jxl"}
+# Camera RAW: LibRaw's demosaic compares colours through a table made with powf, whose last bit is not the same in the x64
+# and the ARM64 C runtime (49 of its 65536 cube roots), and now and then a pixel goes the other way.
+FEW = {".3fr", ".arw", ".cr2", ".cr3", ".crw", ".dcr", ".dng", ".erf", ".iiq", ".kdc", ".mdc", ".mos", ".mrw", ".nef", ".nrw",
+       ".orf", ".ori", ".pef", ".raf", ".rw2", ".rwl", ".sr2", ".srf", ".srw"}
 
 
 def pick(root: Path, cap: int):
@@ -97,7 +101,8 @@ def main():
         line = out.strip().split("\t")
         entry = {"file": name, "from": p.relative_to(a.samples).as_posix() if p.is_relative_to(a.samples) else p.name, "mb": round(p.stat().st_size / MB, 2)}
         if code == 0 and len(line) == 4:
-            entry.update(sha256=line[0], size=line[2], type=line[3], tolerance=1 if p.suffix.lower() in OFF_BY_ONE else 0)
+            entry.update(sha256=line[0], size=line[2], type=line[3], tolerance=1 if p.suffix.lower() in OFF_BY_ONE else 0,
+                         few=1e-5 if p.suffix.lower() in FEW else 0)
         else:
             entry["error"] = line[-1]
             if p.stat().st_size > MB:  # a refusal needs no large file

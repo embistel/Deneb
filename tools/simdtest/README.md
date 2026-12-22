@@ -19,7 +19,9 @@ cmake --build build\release-arm64 --target deneb-simdops deneb-simdtest   # in i
 Run each on its own processor and compare: the hashes of `deneb-simdops` line by line, the files of
 `deneb-simdtest write <file>` with `deneb-simdtest compare <x64 file> <ARM64 file>` (either build reads both).
 `tools/armtest` does it on an ARM64 PC, with every other check. Without such a PC the ARM64 programs run on Linux
-under Wine for ARM64 and `qemu-aarch64`: slow, but the pixels are the processor's.
+under Wine for ARM64 and `qemu-aarch64`: slow, but the pixels are the processor's. Wine 9 needs `QEMU_CPU=cortex-a76`
+(its stack walk loops on signed return addresses), `WINEDLLOVERRIDES=vcomp140=n` (Microsoft's OpenMP, the one shipped,
+in place of its own) and the programs in a folder of its C drive.
 
 After a change to a kernel or to `avx2neon.h` both are worth a run. An intrinsic the header does not have yet does not
 compile on ARM64: add it there, and a line for it in `ops.cpp`.

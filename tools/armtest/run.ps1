@@ -45,12 +45,13 @@ $cli = Join-Path $bin 'deneb-cli.exe'
 $test = Join-Path $bin 'deneb-simdtest.exe'
 $entries = [IO.File]::ReadAllText((Join-Path $kit 'expected\samples.json')) | ConvertFrom-Json
 
-# How far two files of pixels are apart: @{same; text; most}
+# How far two files of pixels are apart: @{same; text; most; share of the samples}
 function Apart([string]$a, [string]$b, [string]$type) {
     $size = if ($type -match '16') { '2' } elseif ($type -match '32') { '4' } else { '1' }
     $r = Run $test @('raw', $a, $b, $size)
     $most = if ($r.out -match 'at most (\S+)') { [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) } else { [double]::PositiveInfinity }
-    return @{ same = ($r.code -eq '0'); text = $r.out; most = $most }
+    $share = if ($r.out -match '^(\d+) of (\d+) samples') { [double]$Matches[1] / [Math]::Max(1, [double]$Matches[2]) } else { 1.0 }
+    return @{ same = ($r.code -eq '0'); text = $r.out; most = $most; share = $share }
 }
 
 Title "This PC ($Build programs)"
@@ -93,7 +94,7 @@ foreach ($e in $entries) {
     $x = Run $emulated @('dump', $f, $b, '--cpu', '--no-igpu') 900
     if ($x.code -ne '0') { Bad "$($e.file) ($($e.from)): other pixels than x64 (by how much: the x64 program ended with $($x.code))"; continue }
     $d = Apart $a $b $e.type
-    if ($d.most -le $e.tolerance) { $right++; Say "      $($e.file) ($($e.from)): within $($e.tolerance): $($d.text)" }
+    if ($d.most -le $e.tolerance -or $d.share -le $e.few) { $right++; Say "      $($e.file) ($($e.from)): near enough: $($d.text)" }
     else { Bad "$($e.file) ($($e.from)): $($d.text)" }
 }
 if ($right -eq $entries.Count) { Good "$right files" } else { Say "      $right of $($entries.Count) files right" }
