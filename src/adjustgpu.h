@@ -14,6 +14,7 @@ struct BakedImage {
     ImagePtr image;         // host pixels, read back on demand
     bool onGpu = false;
     double ms = 0;          // applying it
+    std::shared_ptr<const GeoRef> geo;  // the rectangle's place on the earth (Image::geo)
 };
 
 // Rectangle (x, y, w, h) of src with set baked in. src is a crop of the uncropped file at (cropX, cropY): 0 0

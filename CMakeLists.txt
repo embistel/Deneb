@@ -119,6 +119,18 @@ add_custom_command(
     DEPENDS "${SHADER_SRC}" ${SHADER_INCLUDES}
     COMMENT "Compiling HLSL shaders"
     VERBATIM)
+# The image shader's three again for shaded relief and the terrain map (relief.hlsl), of the pictures drawn with either
+# alone: made when one is first switched on, so no other frame, the first one least of all, has their code.
+set(RELIEF_SHADER_HEADERS "${SHADER_OUT}/image_relief_ps.h" "${SHADER_OUT}/image_relief_adjfree_ps.h" "${SHADER_OUT}/image_relief_adjexact_ps.h")
+add_custom_command(
+    OUTPUT ${RELIEF_SHADER_HEADERS}
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_RELIEF /T ps_5_0 /E PSMain /Vn g_PSImageRelief /Fh "${SHADER_OUT}/image_relief_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_RELIEF /D DENEB_IMAGE_ADJUST_FREE /T ps_5_0 /E PSMain /Vn g_PSImageReliefAdjustFree /Fh "${SHADER_OUT}/image_relief_adjfree_ps.h" "${SHADER_SRC}"
+    COMMAND "${FXC}" /nologo /O3 /D DENEB_IMAGE_RELIEF /D DENEB_IMAGE_ADJUST_EXACT /T ps_5_0 /E PSMain /Vn g_PSImageReliefAdjustExact /Fh "${SHADER_OUT}/image_relief_adjexact_ps.h" "${SHADER_SRC}"
+    DEPENDS "${SHADER_SRC}" ${SHADER_INCLUDES} "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/relief.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/terrain_table.inc"
+    COMMENT "Compiling HLSL shaders (relief)"
+    VERBATIM)
 # The X-Trans develop's compute passes (codec/xtrans_gpu.cpp), one header each, for the core: the CLI develops with
 # them too.
 set(XTRANS_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/xtrans_cs.hlsl")
@@ -258,6 +270,7 @@ add_library(deneb_core STATIC
     src/codec/orient.cpp
     src/codec/png.cpp
     src/codec/tiff.cpp
+    src/codec/bandmath.cpp
     src/codec/tiffdir.cpp
     src/codec/tifftiles.cpp
     src/codec/jxl.cpp
@@ -388,6 +401,7 @@ add_executable(Deneb WIN32
     src/player.cpp
     src/clipboard.cpp
     src/colormap.cpp
+    src/relief.cpp
     src/shell.cpp
     src/gdiview.cpp
     src/settings.cpp
@@ -399,6 +413,7 @@ add_executable(Deneb WIN32
     src/controller.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
+    ${RELIEF_SHADER_HEADERS}
 )
 target_include_directories(Deneb PRIVATE "${SHADER_OUT}")
 target_link_libraries(Deneb PRIVATE deneb_core d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 hid)
@@ -435,7 +450,8 @@ target_link_options(DenebThumb PRIVATE /ENTRY:DenebDllEntry)  # src/cpucheck.cpp
 
 # ---------------------------------------------------------------- command line (tests, benchmarks)
 # The GPU side of brightness / contrast (renderer.cpp, adjustgpu.cpp) is tested here too: `deneb-cli adjust`.
-add_executable(deneb-cli src/cli.cpp src/renderer.cpp src/adjustgpu.cpp src/colormap.cpp src/thumb/badge.cpp ${SHADER_HEADERS})
+add_executable(deneb-cli src/cli.cpp src/renderer.cpp src/adjustgpu.cpp src/colormap.cpp src/relief.cpp src/thumb/badge.cpp ${SHADER_HEADERS}
+    ${RELIEF_SHADER_HEADERS})
 target_include_directories(deneb-cli PRIVATE "${SHADER_OUT}")
 target_link_libraries(deneb-cli PRIVATE deneb_core ole32 shell32 gdi32 d3d11 dxgi)
 target_link_options(deneb-cli PRIVATE /MANIFEST:NO)

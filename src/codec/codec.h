@@ -53,7 +53,8 @@ struct DecodeOptions {
     // Empty (thumbnails): a TIFF's own GeoTIFF keys alone.
     std::wstring sourcePath;
     // A multi-band TIFF page's bands shown (PackBands): 0 the file's own way (its RGB, else band 1 grey, else the bands
-    // GDAL's metadata names red, green and blue as a natural colour picture); one band, grey; three, as R, G, B.
+    // GDAL's metadata names red, green and blue as a natural colour picture); one band, grey; three, as R, G, B. Or
+    // band maths, an index (NDVI ...), a complex page's phase, dB or intensity (bandmath.h: ParseBandPick).
     uint32_t bands = 0;
     // An HDR display's headroom (log2 of its peak over its SDR white) and that white in cd/m²: above 0, a file with a
     // gain map (codec/gainmap.h) is decoded as its HDR rendition for that display, linear light with 1.0 at that white.
@@ -377,6 +378,10 @@ void AttachGeoRef(const uint8_t* data, size_t size, bool tiff, uint32_t page, co
 // by their colour interpretation or else their names: those bands (PackBands), the natural colour picture it opens
 // as; else 0 (the decoder ignores it for a page stored as RGB in that order). codec/georef.cpp.
 uint32_t NaturalColorBands(const uint8_t* data, size_t size, uint32_t page, const std::wstring& path);
+// DecodeOptions::bands made one for this page: 0 the natural colour picture, an index (bandmath.h) the formula of the
+// bands that the metadata, their names (Sentinel-2's) or a Landsat file's name say are its two; one they do not tell
+// is left as it is where no band is named (the decoder takes a fourth band beside RGB for the near infrared).
+uint32_t TiffBandsFor(const uint8_t* data, size_t size, uint32_t page, const std::wstring& path, uint32_t bands);
 // What a FITS header says of the observation, for the same section: object, frame type, exposure (gain, offset or
 // ISO), filter, camera, sensor (temperature, pixel size, binning), telescope (focal length, f-ratio), pointing, plate
 // solution (WCS: projection, sky per pixel), date taken, site, stack, focuser, observer, software; a line each (only

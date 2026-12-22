@@ -340,6 +340,8 @@ namespace {
 bool BayerMatters(const ImagePtr& img) { return img && img->format.rfind("FITS", 0) == 0; }
 // Images the bands option changes: multi-band TIFF pages.
 bool BandsMatter(const ImagePtr& img) { return img && img->bandCount > 1; }
+// ... and band maths, or the way complex samples are shown: any TIFF page either is for.
+bool MathMatters(const ImagePtr& img) { return img && (img->bandCount > 1 || img->mathBands || img->complexSamples); }
 // Images the lens option changes: camera RAWs developed from the sensor's values (not their embedded pictures).
 bool LensMatters(const ImagePtr& img)
 {
@@ -440,9 +442,10 @@ void Loader::SetBands(uint32_t bands)
     {
         std::lock_guard lk(m_);
         if (bands == bands_) return;
+        const bool math = (bands_ | bands) >> 24 != 0;
         bands_ = bands;
         ++gen_;
-        DropLocked(BandsMatter);
+        DropLocked(math ? MathMatters : BandsMatter);
     }
     cv_.notify_all();
 }

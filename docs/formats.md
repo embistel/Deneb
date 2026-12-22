@@ -321,6 +321,29 @@ steps through its bands one at a time in grey, and `--bands 4,3,2` composes any 
 CRS, gnomonic and Laborde projections on the ellipsoid, Krovak, the New Zealand Map Grid, and ERDAS `.aux` files (not
 `.aux.xml`).
 
+**Band maths** (View > Bands). NDVI, NDWI, NDMI, MNDWI and NBR are computed from the file's own values where it says
+which bands they need: GDAL's colour interpretation, band names, Sentinel-2's band codes, Landsat's file names, and an
+RGB file with one more unnamed band, taken as near infrared (NAIP). Where it does not, a message says which bands are
+not known, and Band maths (`Alt+B`) takes any formula: `(b4-b1)/(b4+b1)`, with `+ - * / ^`, `sqrt`, `abs`, `ln`, `log10`,
+`exp`, `min`, `max`. The result is a float image like any other: its values under the pointer, colour maps, the auto
+stretch, nodata left out. Formulas typed are kept in Deneb.ini. A TIFF of **complex samples** (SAR single look complex,
+interferograms) opens as its amplitude, and View > Bands shows it in dB (20 log10 of the amplitude), as its phase
+(-π..π) or its intensity.
+
+**Elevation** (View > Colour map). *Shaded relief* (`Alt+R`) lights a gray image's values as heights from the upper left
+of the screen, 45° high, with the slopes `gdaldem hillshade` takes (Horn's), in the units of the ground: degrees are
+turned into metres at each row's latitude, a projection's metres into those on the ground, feet into metres. Alone it is
+gray; over a colour map it darkens and lightens the map's colours, and the *Terrain* map (green lowlands, sand, brown,
+white) is made for it. *Relief height* draws the heights 1, 2, 5 or 10 times higher, or Auto: a little more the more
+ground a screen pixel covers, since slopes flatten as the picture gets smaller. Copy has the relief too; Save keeps the
+values. The shader for it is made when it is first switched on, so no other picture, and no first frame, waits for it.
+
+**Saving** a map as TIFF keeps its place: a crop, a turn, a resize or a picked band is written with the CRS and a
+transform (ModelPixelScale / Tiepoint, or ModelTransformation when turned) that puts each pixel where it was, with
+PixelIsPoint, nodata, and the names, scales and units of the bands written. A file of more than 3.9 GB becomes a BigTIFF. What
+is shown is what is written: a band or an index picked goes in alone, and a file with more bands than are shown is
+not saved over, only under another name. Rational polynomial coefficients (RPC) are not carried.
+
 ### Very large TIFF
 
 A TIFF is read through a file mapping (on a fixed drive), not copied into memory first. A page of 64 MP or more with

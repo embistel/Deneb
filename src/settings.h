@@ -231,6 +231,9 @@ struct RecentSizes {
 RecentSizes LoadRecentSizes();
 // The size to the front of the list (when it is full the oldest one goes, a preset too), and the option chosen.
 void RememberSize(const std::wstring& size, ResizeFit fit);
+// [Band maths] in Deneb.ini: the formulas typed (View > Bands > Band maths), newest first; with none yet, some to start from.
+std::vector<std::wstring> LoadFormulas();
+void RememberFormula(const std::wstring& formula);
 
 // [Quick colour] in Deneb.ini: the colour adjustment of the whole image last saved (kept in a file's XMP, or put into
 // its pixels), which Quick colour apply (E) and the batch put on other files. adjust: the tools' values as

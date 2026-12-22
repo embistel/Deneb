@@ -183,6 +183,7 @@ ImagePtr DecodeForBatch(const std::wstring& path, bool gpuRaw, bool lens, bool c
     // An X-Trans RAW developed where the viewer develops it (the GPU unless the GPU codec is off): what Save writes.
     if (!gpuRaw) opt.rawPath = CpuGpu::ForceCpu;
     opt.computeStats = false;
+    opt.sourcePath = path;  // (a map's sidecars; and a TIFF too large opens in tiles, refused below, not as an overview)
     ImagePtr img = DecodeFile(path, err, opt);
     if (img && img->tiles) {  // (what is in memory of it is the picture made smaller)
         err = "too large for the memory to write whole: open it and save a part";

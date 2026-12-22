@@ -6,6 +6,7 @@
 // and JPH get the sRGB it is shown as.
 #include "codec/codec.h"
 #include "cmyk.h"
+#include "geo.h"
 #include "util.h"
 
 #include <cstdio>  // jpeglib.h needs FILE
@@ -21,6 +22,8 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <csetjmp>
 #include <cstdlib>
 #include <cstring>
@@ -247,6 +250,55 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
     return true;
 }
 
+namespace {
+// GeoTIFF's tags and GDAL's, which libtiff does not know.
+void AddGeoFields(TIFF* tif)
+{
+    static const TIFFFieldInfo kFields[] = {
+        {33550, -1, -1, TIFF_DOUBLE, FIELD_CUSTOM, 1, 1, const_cast<char*>("ModelPixelScale")},
+        {33922, -1, -1, TIFF_DOUBLE, FIELD_CUSTOM, 1, 1, const_cast<char*>("ModelTiepoint")},
+        {34264, -1, -1, TIFF_DOUBLE, FIELD_CUSTOM, 1, 1, const_cast<char*>("ModelTransformation")},
+        {34735, -1, -1, TIFF_SHORT, FIELD_CUSTOM, 1, 1, const_cast<char*>("GeoKeyDirectory")},
+        {34736, -1, -1, TIFF_DOUBLE, FIELD_CUSTOM, 1, 1, const_cast<char*>("GeoDoubleParams")},
+        {34737, -1, -1, TIFF_ASCII, FIELD_CUSTOM, 1, 1, const_cast<char*>("GeoAsciiParams")},
+        {42112, -1, -1, TIFF_ASCII, FIELD_CUSTOM, 1, 0, const_cast<char*>("GDALMetadata")},
+        {42113, -1, -1, TIFF_ASCII, FIELD_CUSTOM, 1, 0, const_cast<char*>("GDALNoData")},
+    };
+    TIFFMergeFieldInfo(tif, kFields, uint32_t(std::size(kFields)));
+}
+
+// A map's place on the earth, of the pixels written (Image::geo follows them through a crop, a turn and a resize).
+void SetGeoTags(TIFF* tif, const Image& img)
+{
+    std::vector<uint32_t> bands;
+    for (uint32_t c = 0; c < (img.srcChannels >= 3 ? 3u : 1u); ++c) bands.push_back(img.BandOf(c));
+    const GeoTiffTags t = MakeGeoTiffTags(*img.geo, bands);
+    const auto numbers = [&](uint32_t tag, const auto& v) {
+        if (!v.empty() && v.size() <= 65535) TIFFSetField(tif, tag, uint16_t(v.size()), v.data());
+    };
+    numbers(33550, t.scale);
+    numbers(33922, t.tie);
+    numbers(34264, t.matrix);
+    numbers(34735, t.keys.directory);
+    numbers(34736, t.keys.doubles);
+    if (!t.keys.ascii.empty() && t.keys.ascii.size() < 65535)  // (with its count: some files have NULs in it)
+        TIFFSetField(tif, 34737, uint16_t(t.keys.ascii.size() + 1), t.keys.ascii.c_str());
+    if (!t.metadata.empty()) TIFFSetField(tif, 42112, t.metadata.c_str());
+    if (img.type == PixelType::F32) {  // undefined samples (a gray map's nodata is NaN here) said to be that
+        std::atomic<bool> any{false};
+        const size_t n = size_t(img.width) * img.channels;
+        ParallelRange(img.height, 16, [&](size_t y0, size_t y1) {
+            for (size_t y = y0; y < y1 && !any; ++y) {
+                const float* p = reinterpret_cast<const float*>(img.Row(uint32_t(y)));
+                for (size_t i = 0; i < n; ++i)
+                    if (std::isnan(p[i])) { any = true; break; }
+            }
+        });
+        if (any) TIFFSetField(tif, 42113, "nan");
+    }
+}
+}  // namespace
+
 bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta, Progress* progress)
 {
     if (img.IsRawBayer()) {
@@ -254,8 +306,11 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
         if (!DevelopIfRaw(img, developed)) { err = "TIFF: the RAW could not be developed"; return false; }
         return EncodeTiff(*developed, path, err, meta, progress);
     }
-    TIFF* tif = TIFFOpenW(path.c_str(), "w");
+    // (a BigTIFF where the offsets of a classic one, 4 GB, might not do)
+    const bool big = uint64_t(img.width) * img.height * PackedChannels(img) * BytesPerSample(img.type) > uint64_t(3900) << 20;
+    TIFF* tif = TIFFOpenW(path.c_str(), big ? "w8" : "w");
     if (!tif) { err = "TIFF: cannot create file"; return false; }
+    if (img.geo) AddGeoFields(tif);
     const uint32_t oc = PackedChannels(img);
     const uint16_t bps = uint16_t(BytesPerSample(img.type) * 8);
     TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, img.width);
@@ -278,6 +333,7 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
     if (const size_t n = FittingIcc(meta, img)) TIFFSetField(tif, TIFFTAG_ICCPROFILE, uint32_t(n), meta->icc.data());
     if (meta && !meta->xmp.empty()) TIFFSetField(tif, TIFFTAG_XMLPACKET, uint32_t(meta->xmp.size()), meta->xmp.data());
     if (meta && meta->orientation > 1 && meta->orientation <= 8) TIFFSetField(tif, TIFFTAG_ORIENTATION, uint16_t(meta->orientation));
+    if (img.geo) SetGeoTags(tif, img);
     std::vector<uint8_t> row(size_t(img.width) * oc * (bps / 8));
     bool ok = true, cancelled = false;
     if (progress) progress->SetTotal(img.height);

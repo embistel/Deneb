@@ -32,6 +32,10 @@
 //   (every decode: --lens off: a camera RAW without its lens distortion corrected)
 //   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
 //                                            input's ICC profile and EXIF as Save writes them; JPEG at quality 90)
+//                                            [--crop x,y,w,h] [--turn N] [--size W,H]  that part, turned as EXIF orientation
+//                                            N, resized: a map's TIFF keeps its place
+//   (every decode: --bands B | R,G,B | ndvi, ndwi, ndmi, mndwi, nbr | "(b4-b1)/(b4+b1)" | db, phase, intensity: what of a
+//   multi-band or complex TIFF is read)
 //   deneb-cli tiles <file>...                parts of each TIFF page (and of its reduced levels) read as the viewer reads
 //                                            one too large for the memory, against the whole page decoded
 //   (info: --budget MB: a page of more bytes than that opened as one too large; --fit N: from the smallest overview of N
@@ -62,6 +66,7 @@
 #include "adjustgpu.h"
 #include "codec/anim.h"
 #include "codec/bayer.h"
+#include "codec/bandmath.h"
 #include "codec/codec.h"
 #include "cmyk.h"
 #include "color.h"
@@ -337,11 +342,15 @@ int wmain(int argc, wchar_t** argv)
     bool allPages = false;
     bool igpuAuto = false, cudaAuto = false;
     // The options below that take a value: files() skips the value with the option (a new one goes in both places).
-    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads", L"--workers", L"--limit", L"--rounds", L"--first", L"--budget", L"--fit"};
+    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads", L"--workers", L"--limit", L"--rounds", L"--first", L"--budget", L"--fit", L"--bands"};
     auto valued = [](const wchar_t* a) { return std::any_of(std::begin(kValued), std::end(kValued), [a](const wchar_t* v) { return !wcscmp(a, v); }); };
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--pages")) allPages = true;
         if (!wcscmp(argv[i], L"--budget") && i + 1 < argc) opt.memoryBudget = uint64_t(std::max(1, _wtoi(argv[i + 1]))) << 20;  // MB of a TIFF page
+        if (!wcscmp(argv[i], L"--bands") && i + 1 < argc) {  // 4, 5,3,2, ndvi, phase, "(b4-b1)/(b4+b1)" ...
+            std::string e;
+            if (!ParseBandPick(WideToUtf8(argv[i + 1]), opt.bands, e)) { fprintf(stderr, "--bands: %s\n", e.c_str()); return 1; }
+        }
         if (!wcscmp(argv[i], L"--fit") && i + 1 < argc) opt.fitSide = uint32_t(std::max(1, _wtoi(argv[i + 1])));  // a TIFF's overview will do
         if (!wcscmp(argv[i], L"--page") && i + 1 < argc) opt.page = uint32_t(std::max(1, _wtoi(argv[i + 1])) - 1);
         if (!wcscmp(argv[i], L"--bayer") && i + 1 < argc) {
@@ -429,7 +438,7 @@ int wmain(int argc, wchar_t** argv)
                 ImagePtr img = DecodeMemory(data.data(), data.size(), FileNameOf(f), err, po);
                 if (!img || img->format != "TIFF") { printf("NONE\t%s\t%s\n", name.c_str(), img ? img->format.c_str() : err.c_str()); break; }
                 pages = std::max(img->pageCount, 1u);
-                const uint32_t bands = po.bands ? po.bands : NaturalColorBands(data.data(), data.size(), page, L"");
+                const uint32_t bands = TiffBandsFor(data.data(), data.size(), page, L"", po.bands);
                 std::string why;
                 std::shared_ptr<TileReader> t = OpenTiffTiles(f, data.data(), data.size(), page, bands, why);
                 if (!t) { printf("SKIP\t%s\t%s\n", name.c_str(), why.c_str()); continue; }
@@ -1384,6 +1393,7 @@ int wmain(int argc, wchar_t** argv)
         return failures ? 1 : 0;
     } else if (cmd == L"encode" && argc >= 4) {
         std::string err;
+        opt.sourcePath = argv[2];  // (a map's sidecars)
         ImagePtr img = DecodeFile(argv[2], err, opt);
         if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
         std::wstring out = argv[3], ext = ExtensionOf(out);
@@ -1395,6 +1405,14 @@ int wmain(int argc, wchar_t** argv)
             if (!wcsncmp(argv[i], L"--effort=", 9)) effort = _wtoi(argv[i] + 9);
             if (!wcsncmp(argv[i], L"--faster_decoding=", 18)) decodingSpeed = _wtoi(argv[i] + 18);
             if (!wcsncmp(argv[i], L"--repeat=", 9)) repeat = std::max(1, _wtoi(argv[i] + 9));
+        }
+        // --crop x,y,w,h, --turn o (an EXIF orientation), --size w,h: the pixels cut, turned and resized first, as Save does
+        for (int i = 4; i + 1 < argc; ++i) {
+            uint32_t v[4] = {};
+            if (!wcscmp(argv[i], L"--crop") && swscanf(argv[i + 1], L"%u,%u,%u,%u", &v[0], &v[1], &v[2], &v[3]) == 4) img = CropImage(*img, v[0], v[1], v[2], v[3]);
+            if (!wcscmp(argv[i], L"--turn")) img = OrientedImage(*img, _wtoi(argv[i + 1]));
+            if (!wcscmp(argv[i], L"--size") && swscanf(argv[i + 1], L"%u,%u", &v[0], &v[1]) == 2) img = ResizeImage(*img, v[0], v[1]);
+            if (!img || !img->width || !img->height) { printf("FAIL nothing left of the image\n"); return 2; }
         }
         bool ok = true;
         double best = 1e30;
