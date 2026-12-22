@@ -1,4 +1,5 @@
 #include "image.h"
+#include "arch.h"
 #include "geo.h"
 
 #include <algorithm>
@@ -819,12 +820,28 @@ void ShrinkSum(const In* const* a, const In* const* b, const int16_t* w, size_t 
 {
     constexpr bool down = std::is_same_v<In, uint8_t>;
     constexpr int kShift = down ? 9 : 19;
+    size_t i = 0;
+#if DENEB_NEON  // NEON multiplies and adds a tap at a time: no words interleaved for a pair of them
+    const int32x4_t round = vdupq_n_s32(1 << (kShift - 1));
+    for (; i + 8 <= n; i += 8) {
+        int32x4_t lo = round, hi = round;
+        for (uint32_t k = 0; k < SIDE; ++k) {
+            int16x8_t p;
+            if constexpr (down) p = vreinterpretq_s16_u16(vaddl_u8(vld1_u8(a[k] + i), vld1_u8(b[k] + i)));
+            else p = vaddq_s16(vld1q_s16(a[k] + i), vld1q_s16(b[k] + i));
+            lo = vmlal_n_s16(lo, vget_low_s16(p), w[k]);
+            hi = vmlal_high_n_s16(hi, p, w[k]);
+        }
+        const int16x8_t v = vcombine_s16(vqmovn_s32(vshrq_n_s32(lo, kShift)), vqmovn_s32(vshrq_n_s32(hi, kShift)));
+        if constexpr (down) vst1q_s16(out + i, v);
+        else vst1_u8(out + i, vqmovun_s16(v));
+    }
+#else
     const __m256i round = _mm256_set1_epi32(1 << (kShift - 1));
     const auto load = [](const In* p) {
         if constexpr (down) return _mm256_cvtepu8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
         else return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
     };
-    size_t i = 0;
     for (; i + 16 <= n; i += 16) {
         __m256i lo = round, hi = round;
         for (uint32_t k = 0; k < SIDE; k += 2) {
@@ -838,6 +855,7 @@ void ShrinkSum(const In* const* a, const In* const* b, const int16_t* w, size_t 
         if constexpr (down) _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i), v);
         else _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), _mm_packus_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1)));
     }
+#endif
     for (; i < n; ++i) {
         int s = 1 << (kShift - 1);
         for (uint32_t k = 0; k < SIDE; ++k) s += w[k] * (int(a[k][i]) + int(b[k][i]));

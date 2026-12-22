@@ -3,9 +3,14 @@
 // BMI2 and LZCNT, which every CPU with AVX2 has, and AVX switched on by Windows (XGETBV: the YMM registers are saved
 // on a thread switch). For sources compiled WITHOUT AVX2 only (src/cpucheck.cpp, the installer): static, so that no
 // copy of it compiled for AVX2 is ever merged with theirs.
+// On ARM64 there is nothing to look for (NEON is part of it): the installer's question is answered yes.
 #include <intrin.h>
 
 namespace deneb {
+
+#if defined(_M_ARM64)
+static bool CpuHasAvx2() { return true; }
+#else
 
 static bool CpuHasAvx2()
 {
@@ -23,6 +28,7 @@ static bool CpuHasAvx2()
     const bool lzcnt = (r[2] >> 5) & 1;
     return avx2 && bmi1 && bmi2 && lzcnt;
 }
+#endif
 
 static const wchar_t kNeedsAvx2[] =
     L"Deneb needs a processor with AVX2, and this PC's processor does not have it.\n\n"

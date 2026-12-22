@@ -23,6 +23,25 @@ namespace {
 template <typename T, uint32_t Ch>
 inline void LoadFloats8(const T* px, __m256 (&f)[4])
 {
+#if DENEB_NEON  // (NEON's own loads take the channels apart; the forms below give the same)
+    if constexpr (std::is_same_v<T, uint8_t> && Ch == 2) {
+        const uint8x8x2_t s = vld2_u8(px);
+        for (int c = 0; c < 2; ++c) f[c] = _mm256_cvtepi32_ps(simd::Widen(vmovl_u8(s.val[c])));
+        return;
+    } else if constexpr (std::is_same_v<T, uint16_t> && Ch == 4) {
+        const uint16x8x4_t s = vld4q_u16(px);
+        for (int c = 0; c < 4; ++c) f[c] = _mm256_cvtepi32_ps(simd::Widen(s.val[c]));
+        return;
+    } else if constexpr (std::is_same_v<T, float> && Ch == 2) {
+        const float32x4x2_t lo = vld2q_f32(px), hi = vld2q_f32(px + 8);
+        for (int c = 0; c < 2; ++c) f[c] = {lo.val[c], hi.val[c]};
+        return;
+    } else if constexpr (std::is_same_v<T, float> && Ch == 4) {
+        const float32x4x4_t lo = vld4q_f32(px), hi = vld4q_f32(px + 16);
+        for (int c = 0; c < 4; ++c) f[c] = {lo.val[c], hi.val[c]};
+        return;
+    } else
+#endif
     if constexpr (std::is_same_v<T, uint8_t> && Ch == 1) {
         f[0] = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(px))));
     } else if constexpr (std::is_same_v<T, uint8_t> && Ch == 2) {
@@ -82,6 +101,12 @@ inline void LoadFloats8(const T* px, __m256 (&f)[4])
 // Packs eight RGB pixels from 32-bit lanes (low bytes) into strictly 24 output bytes.
 inline void StoreRgb24x8(uint8_t* dst, __m256i r, __m256i g, __m256i b)
 {
+#if DENEB_NEON
+    const auto low = [](__m256i v) { return vmovn_u16(vcombine_u16(vmovn_u32(v.lo), vmovn_u32(v.hi))); };
+    uint8x8x3_t rgb;
+    rgb.val[0] = low(r), rgb.val[1] = low(g), rgb.val[2] = low(b);
+    vst3_u8(dst, rgb);
+#else
     const __m256i kFF = _mm256_set1_epi32(0xFF);
     const __m256i kPack24 = _mm256_setr_epi8(
         0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1,
@@ -94,6 +119,7 @@ inline void StoreRgb24x8(uint8_t* dst, __m256i r, __m256i g, __m256i b)
     const __m128i hi = _mm256_extracti128_si256(packed, 1);
     _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm_or_si128(lo, _mm_slli_si128(hi, 12)));
     _mm_storel_epi64(reinterpret_cast<__m128i*>(dst + 16), _mm_srli_si128(hi, 4));
+#endif
 }
 
 #pragma float_control(precise, on, push)
@@ -289,6 +315,7 @@ void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bit
     const size_t dstPitch = (srcPitch + 3) & ~size_t(3);
     const size_t pad = dstPitch - srcPitch;
     // 16 RGB pixels = 48 bytes -> three 16-byte chunks with R and B swapped in place.
+#if !DENEB_NEON
     const __m128i mA0 = _mm_setr_epi8(2, 1, 0, 5, 4, 3, 8, 7, 6, 11, 10, 9, 14, 13, 12, -1);
     const __m128i mB0 = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1);
     const __m128i mA1 = _mm_setr_epi8(-1, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
@@ -296,6 +323,7 @@ void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bit
     const __m128i mC1 = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, -1);
     const __m128i mB2 = _mm_setr_epi8(14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     const __m128i mC2 = _mm_setr_epi8(-1, 3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10, 15, 14, 13);
+#endif
 
     ParallelRange(height, 16, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y) {
@@ -305,6 +333,13 @@ void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bit
             for (; x + 16 <= width; x += 16) {
                 const uint8_t* sp = s + size_t(x) * 3;
                 uint8_t* dp = d + size_t(x) * 3;
+#if DENEB_NEON
+                uint8x16x3_t p = vld3q_u8(sp);
+                const uint8x16_t red = p.val[0];
+                p.val[0] = p.val[2];
+                p.val[2] = red;
+                vst3q_u8(dp, p);
+#else
                 const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp));
                 const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp + 16));
                 const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp + 32));
@@ -315,6 +350,7 @@ void FillDib24(const uint8_t* rgb, uint32_t width, uint32_t height, uint8_t* bit
                 _mm_storeu_si128(reinterpret_cast<__m128i*>(dp), o0);
                 _mm_storeu_si128(reinterpret_cast<__m128i*>(dp + 16), o1);
                 _mm_storeu_si128(reinterpret_cast<__m128i*>(dp + 32), o2);
+#endif
             }
             for (; x < width; ++x) {
                 d[size_t(x) * 3] = s[size_t(x) * 3 + 2];

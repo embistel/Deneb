@@ -11,6 +11,7 @@
 // overview is read in its place when a smaller picture will do; a mask becomes its alpha), GDAL_NODATA marks undefined
 // samples (NaN, or transparent pixels of an RGB picture), and tiles a sparse file leaves out are undefined.
 // A page too large for the memory is read a part at a time (codec/tifftiles.cpp): Image::tiles.
+#include "arch.h"
 #include "codec/bandmath.h"
 #include "codec/codec.h"
 #include "codec/igpu.h"
@@ -21,7 +22,6 @@
 #include "util.h"
 
 #include <windows.h>
-#include <immintrin.h>
 #include <tiffio.h>
 
 #include <algorithm>
@@ -119,9 +119,18 @@ float Float24ToFloat(uint32_t v)
 // pixels given. swap: 16-bit samples stored big-endian.
 void RgbToRgba8(const uint8_t* s, uint8_t* d, size_t n)
 {
+    size_t x = 0;
+#if DENEB_NEON
+    uint8x16x4_t to;
+    to.val[3] = vdupq_n_u8(255);
+    for (; x + 16 <= n; x += 16, s += 48, d += 64) {
+        const uint8x16x3_t rgb = vld3q_u8(s);
+        to.val[0] = rgb.val[0], to.val[1] = rgb.val[1], to.val[2] = rgb.val[2];
+        vst4q_u8(d, to);
+    }
+#else
     const __m128i pick = _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1);
     const __m128i opaque = _mm_set1_epi32(int(0xFF000000u));
-    size_t x = 0;
     for (; x + 16 <= n; x += 16, s += 48, d += 64) {
         const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
         const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + 16));
@@ -131,6 +140,7 @@ void RgbToRgba8(const uint8_t* s, uint8_t* d, size_t n)
         _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 32), _mm_or_si128(_mm_shuffle_epi8(_mm_alignr_epi8(c, b, 8), pick), opaque));
         _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 48), _mm_or_si128(_mm_shuffle_epi8(_mm_srli_si128(c, 4), pick), opaque));
     }
+#endif
     for (; x < n; ++x, s += 3, d += 4) {
         d[0] = s[0];
         d[1] = s[1];
@@ -142,10 +152,19 @@ void RgbToRgba8(const uint8_t* s, uint8_t* d, size_t n)
 void RgbToRgba16(const uint8_t* s, uint16_t* out, size_t n, bool swap)
 {
     uint8_t* d = reinterpret_cast<uint8_t*>(out);
+    size_t x = 0;
+#if DENEB_NEON
+    uint16x8x4_t px;
+    px.val[3] = vdupq_n_u16(65535);
+    for (; x + 8 <= n; x += 8, s += 48, d += 64) {
+        const uint16x8x3_t rgb = vld3q_u16(reinterpret_cast<const uint16_t*>(s));
+        for (int c = 0; c < 3; ++c) px.val[c] = swap ? vreinterpretq_u16_u8(vrev16q_u8(vreinterpretq_u8_u16(rgb.val[c]))) : rgb.val[c];
+        vst4q_u16(reinterpret_cast<uint16_t*>(d), px);
+    }
+#else
     const __m128i pick = swap ? _mm_setr_epi8(1, 0, 3, 2, 5, 4, -1, -1, 7, 6, 9, 8, 11, 10, -1, -1)
                               : _mm_setr_epi8(0, 1, 2, 3, 4, 5, -1, -1, 6, 7, 8, 9, 10, 11, -1, -1);
     const __m128i opaque = _mm_set1_epi64x(int64_t(0xFFFF000000000000ull));
-    size_t x = 0;
     for (; x + 8 <= n; x += 8, s += 48, d += 64) {
         const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s));
         const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + 16));
@@ -155,6 +174,7 @@ void RgbToRgba16(const uint8_t* s, uint16_t* out, size_t n, bool swap)
         _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 32), _mm_or_si128(_mm_shuffle_epi8(_mm_alignr_epi8(c, b, 8), pick), opaque));
         _mm_storeu_si128(reinterpret_cast<__m128i*>(d + 48), _mm_or_si128(_mm_shuffle_epi8(_mm_srli_si128(c, 4), pick), opaque));
     }
+#endif
     for (; x < n; ++x, s += 6, d += 8) {
         uint16_t v[4];
         std::memcpy(v, s, 6);

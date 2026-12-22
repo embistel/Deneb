@@ -12,6 +12,10 @@
     {
       "name": "vcpkg-cmake-config",
       "host": true
+    },
+    {
+      "name": "x86-on-neon",
+      "platform": "arm64"
     }
   ],
   "features": {

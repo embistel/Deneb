@@ -1,7 +1,21 @@
 cmake_minimum_required(VERSION 3.25)
 
 # vcpkg (manifest mode): static libs + static CRT, release only. See triplets/x64-windows-deneb.cmake.
+# Windows on ARM64 (build.cmd arm64): the same with triplets/arm64-windows-deneb.cmake, by Visual Studio's ARM64 compiler,
+# whose command prompt tells it here. Its libraries have a folder of their own: vcpkg removes what the one it is given has
+# of another triplet.
+if("$ENV{VSCMD_ARG_TGT_ARCH}" STREQUAL "arm64")
+    set(VCPKG_TARGET_TRIPLET "arm64-windows-deneb" CACHE STRING "")
+endif()
 set(VCPKG_TARGET_TRIPLET "x64-windows-deneb" CACHE STRING "")
+if(VCPKG_TARGET_TRIPLET MATCHES "^arm64-")
+    set(DENEB_ARM64 ON)
+    set(DENEB_ARCH arm64)
+    set(VCPKG_INSTALLED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/vcpkg_installed_arm64" CACHE STRING "")
+else()
+    set(DENEB_ARM64 OFF)
+    set(DENEB_ARCH x64)
+endif()
 set(VCPKG_HOST_TRIPLET "x64-windows" CACHE STRING "")
 set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/triplets" CACHE STRING "")
 # ports/lunasvg replaces vcpkg's lunasvg (an <image> in an SVG opens no file; no system font scan). It is named in
@@ -18,6 +32,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # vcpkg libs are /MT release
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+if(DENEB_ARM64 AND NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64" OR NOT DENEB_ARM64 AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+    message(FATAL_ERROR "The compiler is for ${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}, the libraries for ${VCPKG_TARGET_TRIPLET}: a build folder is for one of the two")
+endif()
+# What the SIMD code is compiled for: AVX2, or NEON, which is part of ARM64 (src/arch.h).
+if(NOT DENEB_ARM64)
+    set(DENEB_ARCH_OPTION /arch:AVX2)
 endif()
 
 # ---------------------------------------------------------------- codecs
@@ -51,6 +72,8 @@ find_package(lcms2 CONFIG REQUIRED)
 find_package(directxtex CONFIG REQUIRED)  # DDS (codec/dds.cpp): its reader and block decoders, no Direct3D
 
 # ---------------------------------------------------------------- nvJPEG2000 (optional GPU HTJ2K/J2K decode)
+# (x64 alone: both SDKs looked for here are the x64 ones)
+if(NOT DENEB_ARM64)
 set(DENEB_NVJPEG2K_ROOT "$ENV{DENEB_NVJPEG2K_ROOT}" CACHE PATH "nvJPEG2000 SDK root (CUDA 13 build)")
 if(NOT DENEB_NVJPEG2K_ROOT AND DEFINED ENV{LUCIORA_NVJPEG2K_ROOT})
     set(DENEB_NVJPEG2K_ROOT "$ENV{LUCIORA_NVJPEG2K_ROOT}" CACHE PATH "" FORCE)
@@ -67,6 +90,7 @@ if(CUDAToolkit_FOUND AND NVJPEG2K_INCLUDE_DIR AND NVJPEG2K_LIBRARY)
 else()
     set(DENEB_WITH_NVJPEG2K OFF)
     message(STATUS "Deneb: nvJPEG2000 not found - JPEG 2000 decodes on the CPU only")
+endif()
 endif()
 # nvJPEG (CUDA Toolkit, GPU JPEG decode) runs on the CUDA session nvJPEG2000 starts: only with it.
 set(DENEB_WITH_NVJPEG OFF)
@@ -323,7 +347,7 @@ target_include_directories(deneb_core PUBLIC src ${Stb_INCLUDE_DIR})
 target_include_directories(deneb_core PRIVATE "${SHADER_OUT}")
 target_compile_definitions(deneb_core PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     DENEB_VERSION="${PROJECT_VERSION}")
-target_compile_options(deneb_core PUBLIC /W3 /utf-8 /EHsc /MP /permissive- /Zc:__cplusplus /arch:AVX2 /Zi /O2 /Ob3 /GL)
+target_compile_options(deneb_core PUBLIC /W3 /utf-8 /EHsc /MP /permissive- /Zc:__cplusplus ${DENEB_ARCH_OPTION} /Zi /O2 /Ob3 /GL)
 target_link_libraries(deneb_core PUBLIC
     openjph
     openjp2
@@ -359,8 +383,8 @@ endif()
 
 # LibRaw is built with OpenMP (vcpkg.json): Visual C++'s OpenMP runtime goes beside raw_r.dll.
 get_filename_component(DENEB_MSVC_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)  # VC/Tools/MSVC/<version>/bin/Hostx64/x64
-file(GLOB DENEB_VCOMP_DIRS "$ENV{VCToolsRedistDir}x64/Microsoft.VC*.OpenMP"
-     "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/x64/Microsoft.VC*.OpenMP")
+file(GLOB DENEB_VCOMP_DIRS "$ENV{VCToolsRedistDir}${DENEB_ARCH}/Microsoft.VC*.OpenMP"
+     "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/${DENEB_ARCH}/Microsoft.VC*.OpenMP")
 find_file(DENEB_VCOMP_DLL vcomp140.dll PATHS ${DENEB_VCOMP_DIRS} NO_DEFAULT_PATH REQUIRED)
 
 # Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), LibRaw (LGPL/CDDL, delay-loaded) and
@@ -392,11 +416,15 @@ endfunction()
 # first, before the C runtime starts (/ENTRY), and on a CPU without AVX2 says so (Deneb.exe) or refuses to load
 # (DenebThumb.dll) instead of an illegal instruction exception. No /GS either (the cookie is set up later), no /GL.
 # (cl warns D9025 that /arch:SSE2 overrides /arch:AVX2: the source's options come after the target's.)
-set_source_files_properties(src/cpucheck.cpp PROPERTIES COMPILE_OPTIONS "/arch:SSE2;/GS-;/GL-")
+# Not on ARM64: every such CPU has the NEON its code is compiled for, and the C runtime's own entry points are used.
+if(NOT DENEB_ARM64)
+    set(DENEB_CPUCHECK src/cpucheck.cpp)
+    set_source_files_properties(src/cpucheck.cpp PROPERTIES COMPILE_OPTIONS "/arch:SSE2;/GS-;/GL-")
+endif()
 
 # ---------------------------------------------------------------- viewer
 add_executable(Deneb WIN32
-    src/cpucheck.cpp
+    ${DENEB_CPUCHECK}
     src/main.cpp
     src/app.cpp
     src/renderer.cpp
@@ -423,7 +451,9 @@ add_executable(Deneb WIN32
 target_include_directories(Deneb PRIVATE "${SHADER_OUT}")
 target_link_libraries(Deneb PRIVATE deneb_core d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 hid)
 deneb_runtime(Deneb)
-target_link_options(Deneb PRIVATE /ENTRY:DenebEntry)  # src/cpucheck.cpp, then wWinMainCRTStartup
+if(DENEB_CPUCHECK)
+    target_link_options(Deneb PRIVATE /ENTRY:DenebEntry)  # src/cpucheck.cpp, then wWinMainCRTStartup
+endif()
 # Start-up: only kernel32/user32/gdi32 load before wWinMain; the rest maps when first used
 # (d3d11/dxgi on the device thread, shell32/ole32 for dialogs and drag & drop, comctl32 for the delete question, ...).
 foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut32 windowscodecs shlwapi hid)
@@ -447,20 +477,32 @@ target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 
 target_link_options(deneb_config PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO)
 
 # ---------------------------------------------------------------- Explorer thumbnail provider (COM in-proc server)
-add_library(DenebThumb SHARED src/cpucheck.cpp src/thumb/thumbdll.cpp src/thumb/badge.cpp src/thumb/thumbdll.def res/thumb.rc)
+add_library(DenebThumb SHARED ${DENEB_CPUCHECK} src/thumb/thumbdll.cpp src/thumb/badge.cpp src/thumb/thumbdll.def res/thumb.rc)
 target_link_libraries(DenebThumb PRIVATE deneb_core ole32 shell32 gdi32)
 deneb_runtime(DenebThumb)
 target_compile_definitions(DenebThumb PRIVATE DENEB_CPUCHECK_DLL)
-target_link_options(DenebThumb PRIVATE /ENTRY:DenebDllEntry)  # src/cpucheck.cpp, then _DllMainCRTStartup
+if(DENEB_CPUCHECK)
+    target_link_options(DenebThumb PRIVATE /ENTRY:DenebDllEntry)  # src/cpucheck.cpp, then _DllMainCRTStartup
+endif()
 
 # ---------------------------------------------------------------- command line (tests, benchmarks)
 # The GPU side of brightness / contrast (renderer.cpp, adjustgpu.cpp) is tested here too: `deneb-cli adjust`.
-add_executable(deneb-cli src/cli.cpp src/renderer.cpp src/adjustgpu.cpp src/colormap.cpp src/relief.cpp src/thumb/badge.cpp ${SHADER_HEADERS}
+add_executable(deneb-cli src/cli.cpp src/gpucaps.cpp src/renderer.cpp src/adjustgpu.cpp src/colormap.cpp src/relief.cpp src/thumb/badge.cpp ${SHADER_HEADERS}
     ${RELIEF_SHADER_HEADERS})
 target_include_directories(deneb-cli PRIVATE "${SHADER_OUT}")
 target_link_libraries(deneb-cli PRIVATE deneb_core ole32 shell32 gdi32 d3d11 dxgi)
 target_link_options(deneb-cli PRIVATE /MANIFEST:NO)
 deneb_runtime(deneb-cli)
+
+# ---------------------------------------------------------------- the SIMD code on x64 against ARM64 (tools/simdtest/README.md)
+# Built when named: ops prints a hash for each intrinsic src/avx2neon.h has, kernels writes the pixels src/'s kernels make.
+add_executable(deneb-simdops EXCLUDE_FROM_ALL tools/simdtest/ops.cpp)
+target_compile_options(deneb-simdops PRIVATE /utf-8 /EHsc ${DENEB_ARCH_OPTION} /O2)
+add_executable(deneb-simdtest EXCLUDE_FROM_ALL tools/simdtest/kernels.cpp src/gdiview.cpp src/clipboard.cpp src/colormap.cpp src/relief.cpp)
+target_include_directories(deneb-simdtest PRIVATE "${SHADER_OUT}")
+target_link_libraries(deneb-simdtest PRIVATE deneb_core ole32 shell32 gdi32 user32)
+target_link_options(deneb-simdtest PRIVATE /MANIFEST:NO)
+deneb_runtime(deneb-simdtest)
 
 # ---------------------------------------------------------------- nvJPEG2000 encoder tool (Luciora-identical .jph test files)
 if(DENEB_WITH_NVJPEG2K)
@@ -480,9 +522,15 @@ target_link_libraries(DenebSetupStub PRIVATE
     comctl32 shell32 shlwapi ole32 advapi32 uuid rstrtmgr)
 target_link_options(DenebSetupStub PRIVATE /MANIFEST:NO)
 
-add_executable(deneb-pack installer/pack.cpp)
-target_compile_options(deneb-pack PRIVATE /utf-8 /EHsc)
-target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared> imagehlp)
+if(DENEB_ARM64)  # it runs in the build: the one build.cmd made for this PC first (installer/host)
+    find_program(DENEB_HOST_PACK deneb-pack HINTS "${CMAKE_CURRENT_SOURCE_DIR}/build/host" NO_DEFAULT_PATH REQUIRED)
+    add_executable(deneb-pack IMPORTED)
+    set_target_properties(deneb-pack PROPERTIES IMPORTED_LOCATION "${DENEB_HOST_PACK}")
+else()
+    add_executable(deneb-pack installer/pack.cpp)
+    target_compile_options(deneb-pack PRIVATE /utf-8 /EHsc)
+    target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared> imagehlp)
+endif()
 
 # The checksum in the header of everything that ships (an empty one is one more thing scanners count against a program).
 foreach(_t Deneb DenebThumb deneb_config DenebSetupStub)
@@ -499,6 +547,9 @@ add_custom_command(OUTPUT "${DENEB_NOTICES}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/notices.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json" ${DENEB_COPYRIGHTS}
     VERBATIM)
 set(DENEB_SETUP "${CMAKE_BINARY_DIR}/DenebSetup-${PROJECT_VERSION}.exe")
+if(DENEB_ARM64)
+    set(DENEB_SETUP "${CMAKE_BINARY_DIR}/DenebSetup-${PROJECT_VERSION}-arm64.exe")
+endif()
 set(DENEB_BIN "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
 # What the viewer needs at run time (installer and Store package); the installer adds the READMEs.
 set(DENEB_RUNTIME_FILES
@@ -530,7 +581,7 @@ add_custom_command(OUTPUT "${DENEB_SETUP}"
     VERBATIM)
 add_custom_target(installer ALL DEPENDS "${DENEB_SETUP}")
 
-# ---------------------------------------------------------------- Microsoft Store package: Deneb-<version>-x64.msix
+# ---------------------------------------------------------------- Microsoft Store package: Deneb-<version>-x64.msix (-arm64)
 # Not part of the default build: "build.cmd msix" or "cmake --build build\release --target msix".
 # Unsigned (the Store signs it). The identity is the one Partner Center > Product identity gives the reserved
 # name Deneb (Store ID 9NQHWDGNBTGL, package family Luciora.Deneb_5qaxatkbgnvby). See packaging/msix/README.md.
@@ -546,11 +597,11 @@ list(SORT _sdk_bins COMPARE NATURAL ORDER DESCENDING)
 find_program(DENEB_MAKEAPPX makeappx HINTS "$ENV{WindowsSdkVerBinPath}x64" ${_sdk_bins})
 find_program(DENEB_MAKEPRI makepri HINTS "$ENV{WindowsSdkVerBinPath}x64" ${_sdk_bins})
 if(DENEB_MAKEAPPX AND DENEB_MAKEPRI)
-    set(DENEB_MSIX "${CMAKE_BINARY_DIR}/Deneb-${PROJECT_VERSION}-x64.msix")
+    set(DENEB_MSIX "${CMAKE_BINARY_DIR}/Deneb-${PROJECT_VERSION}-${DENEB_ARCH}.msix")
     file(GLOB DENEB_MSIX_ASSETS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/msix/Assets/*.png")
     add_custom_command(OUTPUT "${DENEB_MSIX}"
         COMMAND ${CMAKE_COMMAND} "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}" "-DLAYOUT=${CMAKE_BINARY_DIR}/msix"
-                "-DOUT=${DENEB_MSIX}" "-DVERSION=${PROJECT_VERSION}" "-DNAME=${DENEB_MSIX_NAME}"
+                "-DOUT=${DENEB_MSIX}" "-DVERSION=${PROJECT_VERSION}" "-DARCH=${DENEB_ARCH}" "-DNAME=${DENEB_MSIX_NAME}"
                 "-DPUBLISHER=${DENEB_MSIX_PUBLISHER}" "-DPUBLISHER_NAME=${DENEB_MSIX_PUBLISHER_NAME}"
                 "-DMAKEAPPX=${DENEB_MAKEAPPX}" "-DMAKEPRI=${DENEB_MAKEPRI}" "-DFILES=${DENEB_RUNTIME_FILES}"
                 "-DUNVIRTUALIZED=${DENEB_MSIX_UNVIRTUALIZED}"
@@ -580,7 +631,7 @@ endif()
 # Not part of the default build ("cmake --build build\release --target deneb-svgbench"). Test set: tools/make_svgset.py.
 add_executable(deneb-svgbench EXCLUDE_FROM_ALL tools/svgbench.cpp)
 target_compile_definitions(deneb-svgbench PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-target_compile_options(deneb-svgbench PRIVATE /W3 /utf-8 /EHsc /arch:AVX2 /O2 /Ob3 /GL)
+target_compile_options(deneb-svgbench PRIVATE /W3 /utf-8 /EHsc ${DENEB_ARCH_OPTION} /O2 /Ob3 /GL)
 target_link_libraries(deneb-svgbench PRIVATE lunasvg::lunasvg)
 target_link_options(deneb-svgbench PRIVATE /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO)
 

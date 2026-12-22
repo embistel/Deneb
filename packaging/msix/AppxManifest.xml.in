@@ -11,7 +11,7 @@
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   IgnorableNamespaces="uap rescap desktop2 com desktop6">
 
-  <Identity Name="@MSIX_NAME@" Publisher="@MSIX_PUBLISHER@" Version="@MSIX_VERSION@" ProcessorArchitecture="x64"/>
+  <Identity Name="@MSIX_NAME@" Publisher="@MSIX_PUBLISHER@" Version="@MSIX_VERSION@" ProcessorArchitecture="@MSIX_ARCH@"/>
 
   <Properties>
     <DisplayName>Deneb</DisplayName>

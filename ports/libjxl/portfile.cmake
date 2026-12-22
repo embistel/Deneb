@@ -3,6 +3,12 @@
 #                            coefficients, or a lossy frame as its X, Y, B planes, into memory the caller gives
 #                            (src/codec/jxlgpu.cpp: buffers the integrated GPU reads in place), band by band. Without
 #                            hooks set on the calling thread nothing changes.
+#   arm64-neon.patch         (ARM64 alone) the hooks' half floats with NEON, not F16C.
+set(DENEB_ARM64_PATCHES)
+if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    list(APPEND DENEB_ARM64_PATCHES arm64-neon.patch)
+endif()
+
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO libjxl/libjxl
@@ -15,6 +21,7 @@ vcpkg_from_github(
         msvc-remove-libm.patch
         disambiguate-pow-calls.patch
         deneb-igpu-hooks.patch
+        ${DENEB_ARM64_PATCHES}
 )
 
 vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS

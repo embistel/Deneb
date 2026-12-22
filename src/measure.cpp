@@ -1,6 +1,6 @@
 #include "measure.h"
 
-#include <intrin.h>
+#include "arch.h"
 
 #include <algorithm>
 #include <cmath>
@@ -72,7 +72,7 @@ struct Sums {
 double ExactSpread(uint64_t n, uint64_t s2, uint64_t s1)
 {
     uint64_t ah = 0, bh = 0;
-    const uint64_t al = _umul128(n, s2, &ah), bl = _umul128(s1, s1, &bh);
+    const uint64_t al = Multiply128(n, s2, &ah), bl = Multiply128(s1, s1, &bh);
     const uint64_t lo = al - bl, hi = ah - bh - (al < bl ? 1 : 0);
     return std::ldexp(double(hi), 64) + double(lo);
 }

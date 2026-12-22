@@ -1,0 +1,12 @@
+# deneb-pack for the PC that builds, when Deneb is built for another processor (build.cmd arm64): it runs in the build.
+cmake_minimum_required(VERSION 3.25)
+set(VCPKG_TARGET_TRIPLET "x64-windows-deneb" CACHE STRING "")
+set(VCPKG_HOST_TRIPLET "x64-windows" CACHE STRING "")
+set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/../../triplets" CACHE STRING "")
+project(DenebHost LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+find_package(zstd CONFIG REQUIRED)
+add_executable(deneb-pack ../pack.cpp)
+target_compile_options(deneb-pack PRIVATE /utf-8 /EHsc)
+target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared> imagehlp)

@@ -1,3 +1,9 @@
+# Deneb, ARM64 alone: whole-picture-workers.patch's atomics with the barriers a weakly ordered CPU needs.
+set(DENEB_ARM64_PATCHES)
+if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    list(APPEND DENEB_ARM64_PATCHES arm64-neon.patch)
+endif()
+
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO webmproject/libwebp
@@ -14,7 +20,13 @@ vcpkg_from_github(
         # while other workers reconstruct, loop-filter and convert the rows read (wavefronts, into whole planes); a
         # lossless picture's pixels read while others transform and convert them in bands. The same pixels and status.
         whole-picture-workers.patch
+        ${DENEB_ARM64_PATCHES}
 )
+
+# clang-cl for 64-bit ARM has NEON always on and refuses the 32-bit option cpu.cmake gives it for the _neon.c files.
+if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    vcpkg_replace_string("${SOURCE_PATH}/cmake/cpu.cmake" "-mdspr2;-mfpu=neon;-mmsa" "-mdspr2;;-mmsa")
+endif()
 
 vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS
     FEATURES

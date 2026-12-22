@@ -1,5 +1,5 @@
 # Builds the Microsoft Store package (MSIX) from the release binaries. Run by the "msix" target:
-#   cmake -DSRC=<repo> -DLAYOUT=<staging dir> -DOUT=<package.msix> -DVERSION=1.7.11
+#   cmake -DSRC=<repo> -DLAYOUT=<staging dir> -DOUT=<package.msix> -DVERSION=1.7.11 -DARCH=<x64|arm64>
 #         -DNAME=<identity name> -DPUBLISHER=<CN=...> -DPUBLISHER_NAME=<display name>
 #         -DMAKEAPPX=<makeappx.exe> -DMAKEPRI=<makepri.exe> "-DFILES=<source>=<name in package>;..."
 #         [-DUNVIRTUALIZED=ON] -P msix.cmake
@@ -7,7 +7,7 @@
 #   Add-AppxPackage -Register <layout>\AppxManifest.xml
 cmake_minimum_required(VERSION 3.20)
 
-foreach(v SRC LAYOUT OUT VERSION NAME PUBLISHER PUBLISHER_NAME MAKEAPPX MAKEPRI FILES)
+foreach(v SRC LAYOUT OUT VERSION ARCH NAME PUBLISHER PUBLISHER_NAME MAKEAPPX MAKEPRI FILES)
     if(NOT DEFINED ${v} OR "${${v}}" STREQUAL "")
         message(FATAL_ERROR "msix.cmake: -D${v}= is required")
     endif()
@@ -77,6 +77,7 @@ string(REGEX REPLACE "\n$" "" FILE_TYPES "${FILE_TYPES}")
 set(MSIX_NAME "${NAME}")
 set(MSIX_PUBLISHER "${PUBLISHER}")
 set(MSIX_PUBLISHER_NAME "${PUBLISHER_NAME}")
+set(MSIX_ARCH "${ARCH}")
 set(MSIX_VERSION "${VERSION}.0")  # the Store requires the fourth part to be 0
 # Write virtualization off: launches through the package take ~100 ms more than an unpackaged start instead of
 # ~290 ms (packaging/msix/README.md). Costs the restricted capability unvirtualizedResources (Store approval).

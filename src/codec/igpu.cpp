@@ -285,8 +285,13 @@ bool CreateDecoder(std::string& err)
     HRESULT hr = g_mf.TEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, &in,
                               nullptr, &acts, &count);
     if (FAILED(hr)) { err = HrText("MFTEnumEx", hr); return false; }
+    // The vendor as a device's name has it: four hexadecimal digits, or on ARM64 four letters. (Qualcomm's GPU is an ACPI
+    // device: Direct3D gives its vendor id as the bytes of "QCOM", 0x4D4F4351.)
     wchar_t vendor[16];
-    swprintf(vendor, 16, L"VEN_%04X", e.vendor);
+    if (e.vendor > 0xFFFF)
+        swprintf(vendor, 16, L"VEN_%c%c%c%c", wchar_t(e.vendor & 255), wchar_t(e.vendor >> 8 & 255), wchar_t(e.vendor >> 16 & 255),
+                 wchar_t(e.vendor >> 24));
+    else swprintf(vendor, 16, L"VEN_%04X", e.vendor);
     ComPtr<IMFTransform> mft;
     std::string name;
     for (UINT32 i = 0; i < count; ++i) {
@@ -295,8 +300,8 @@ bool CreateDecoder(std::string& err)
         bool ours = SUCCEEDED(acts[i]->GetAllocatedString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, &v, &len)) &&
                     _wcsicmp(v, vendor) == 0;
         CoTaskMemFree(v);
-        UINT64 luid = 0;  // (an MFT for each adapter says which: one of another GPU of the same vendor is not ours)
-        if (ours && SUCCEEDED(acts[i]->GetUINT64(MFT_ENUM_ADAPTER_LUID, &luid)))
+        UINT64 luid = 0;  // (an MFT for each adapter says which: that decides, whatever it calls its vendor)
+        if (SUCCEEDED(acts[i]->GetUINT64(MFT_ENUM_ADAPTER_LUID, &luid)))
             ours = luid == ((uint64_t(uint32_t(e.luid.HighPart)) << 32) | e.luid.LowPart);
         if (ours && !mft && SUCCEEDED(acts[i]->ActivateObject(IID_PPV_ARGS(&mft)))) {
             WCHAR* n = nullptr;
@@ -378,7 +383,33 @@ bool CreateEngine(std::string& err)
     return CreateDecoder(err);
 }
 
-// The decoder set up for frames of w x h: its input type MJPEG of that size, its output the first it offers (YUY2).
+// The decoder's output as YUY2, the one the shaders read: the first Intel's offers. One without it (NV12 alone would
+// halve the colour of a 4:2:2 file) is not used.
+HRESULT SetOutput(std::string& err)
+{
+    Engine& e = g_e;
+    std::string offered;
+    for (DWORD i = 0;; ++i) {
+        ComPtr<IMFMediaType> t;
+        HRESULT hr = e.mft->GetOutputAvailableType(0, i, &t);
+        if (hr == MF_E_NO_MORE_TYPES) break;
+        GUID g{};
+        if (SUCCEEDED(hr)) hr = t->GetGUID(MF_MT_SUBTYPE, &g);
+        if (SUCCEEDED(hr) && g == MFVideoFormat_YUY2) hr = e.mft->SetOutputType(0, t.Get(), 0);
+        else if (SUCCEEDED(hr)) {
+            const char c[4] = {char(g.Data1), char(g.Data1 >> 8), char(g.Data1 >> 16), char(g.Data1 >> 24)};
+            const bool letters = std::all_of(c, c + 4, [](char x) { return x > 32 && x < 127; });
+            offered += (offered.empty() ? "" : ", ") + (letters ? std::string(c, 4) : Format("%lu", g.Data1));
+            continue;
+        }
+        if (FAILED(hr)) err = HrText("SetOutputType", hr);
+        return hr;
+    }
+    err = "the JPEG decoder's output is not YUY2 (" + (offered.empty() ? std::string("none offered") : offered) + ")";
+    return MF_E_INVALIDMEDIATYPE;
+}
+
+// The decoder set up for frames of w x h: its input type MJPEG of that size, its output YUY2.
 bool Configure(UINT w, UINT h, std::string& err)
 {
     Engine& e = g_e;
@@ -391,7 +422,7 @@ bool Configure(UINT w, UINT h, std::string& err)
     e.w = e.h = 0;
     e.bindable.Reset();
     e.pump->Reset();
-    ComPtr<IMFMediaType> it, ot;
+    ComPtr<IMFMediaType> it;
     HRESULT hr = g_mf.CreateMediaType(&it);
     if (FAILED(hr)) { err = HrText("MFCreateMediaType", hr); return false; }
     it->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -400,10 +431,7 @@ bool Configure(UINT w, UINT h, std::string& err)
     MFSetAttributeRatio(it.Get(), MF_MT_FRAME_RATE, 30, 1);
     it->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     if (FAILED(hr = e.mft->SetInputType(0, it.Get(), 0))) { err = HrText("SetInputType", hr); return false; }
-    if (FAILED(hr = e.mft->GetOutputAvailableType(0, 0, &ot)) || FAILED(hr = e.mft->SetOutputType(0, ot.Get(), 0))) {
-        err = HrText("SetOutputType", hr);
-        return false;
-    }
+    if (FAILED(SetOutput(err))) return false;
     if (FAILED(hr = e.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)) ||
         FAILED(hr = e.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0))) {
         err = HrText("MFT_MESSAGE_NOTIFY_START_OF_STREAM", hr);
@@ -515,9 +543,7 @@ bool DecodeLocked(const uint8_t* data, size_t size, Image& out, std::string& err
         hr = e.mft->ProcessOutput(0, 1, &ob, &status);
         if (ob.pEvents) ob.pEvents->Release();
         if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {  // a new output type (its textures for a new size): taken, and the
-            ComPtr<IMFMediaType> ot;               // output comes with the next event
-            if (FAILED(hr = e.mft->GetOutputAvailableType(0, 0, &ot)) || FAILED(hr = e.mft->SetOutputType(0, ot.Get(), 0)))
-                return failed("SetOutputType", hr);
+            if (std::string why; FAILED(hr = SetOutput(why))) return failed("SetOutputType", hr);  // output comes with the next event
             e.bindable.Reset();
             if (ob.pSample) ob.pSample->Release();
             continue;

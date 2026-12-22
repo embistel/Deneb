@@ -1,0 +1,44 @@
+diff --git a/lib/jxl/render_pipeline/stage_xyb.cc b/lib/jxl/render_pipeline/stage_xyb.cc
+index 861789a..e0bfd52 100644
+--- a/lib/jxl/render_pipeline/stage_xyb.cc
++++ b/lib/jxl/render_pipeline/stage_xyb.cc
+@@ -8,7 +8,11 @@
+ #include "lib/jxl/base/common.h"
+ #include "lib/jxl/base/sanitizers.h"
+ #include "lib/jxl/deneb_hooks.h"
++#if defined(__aarch64__) || defined(_M_ARM64)
++#include <arm_neon.h>
++#else
+ #include <immintrin.h>
++#endif
+ #include <cstring>
+ 
+ #undef HWY_TARGET_INCLUDE
+@@ -170,6 +174,19 @@ class DenebXybStage : public RenderPipelineStage {
+       }
+       uint16_t* out = static_cast<uint16_t*>(plane) + stride_ * row + xpos;
+       size_t i = 0;
++#if defined(__aarch64__) || defined(_M_ARM64)
++      // (rounded to the nearest, ties to even, as the CPU is set: as below)
++      for (; i + 8 <= n; i += 8) {
++        vst1q_u16(out + i,
++                  vreinterpretq_u16_f16(vcombine_f16(
++                      vcvt_f16_f32(vld1q_f32(in + i)),
++                      vcvt_f16_f32(vld1q_f32(in + i + 4)))));
++      }
++      for (; i < n; i++) {
++        out[i] = vget_lane_u16(
++            vreinterpret_u16_f16(vcvt_f16_f32(vdupq_n_f32(in[i]))), 0);
++      }
++#else
+       for (; i + 8 <= n; i += 8) {
+         _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i),
+                          _mm256_cvtps_ph(_mm256_loadu_ps(in + i),
+@@ -179,6 +196,7 @@ class DenebXybStage : public RenderPipelineStage {
+         out[i] = static_cast<uint16_t>(_mm_cvtsi128_si32(
+             _mm_cvtps_ph(_mm_set_ss(in[i]), _MM_FROUND_TO_NEAREST_INT)));
+       }
++#endif
+     }
+     if (written_) written_(user_, ypos, n);
+     return true;

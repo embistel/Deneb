@@ -852,16 +852,26 @@ inline __m128i Narrow8(__m256 v);
 template <>
 inline __m128i Narrow8<uint8_t>(__m256 v)
 {
+#if DENEB_NEON
+    const __m256i x = _mm256_cvttps_epi32(v);  // (0..255, or 0x80000000 of a NaN: 0 either way)
+    return {vcombine_u8(vmovn_u16(vcombine_u16(vmovn_u32(x.lo), vmovn_u32(x.hi))), vdup_n_u8(0))};
+#else
     const __m256i i = _mm256_cvttps_epi32(v);
     __m256i x = _mm256_packs_epi32(i, i);
     x = _mm256_packus_epi16(x, x);  // per 128-bit half: its four samples' bytes, four times over
     return _mm_unpacklo_epi32(_mm256_castsi256_si128(x), _mm256_extracti128_si256(x, 1));  // samples 0..3 and 4..7
+#endif
 }
 template <>
 inline __m128i Narrow8<uint16_t>(__m256 v)
 {
+#if DENEB_NEON
+    const __m256i x = _mm256_cvttps_epi32(v);
+    return {vreinterpretq_u8_u16(vcombine_u16(vmovn_u32(x.lo), vmovn_u32(x.hi)))};
+#else
     const __m256i x = _mm256_packus_epi32(_mm256_cvttps_epi32(v), _mm256_cvttps_epi32(v));  // per half: its four samples, twice
     return _mm_unpacklo_epi64(_mm256_castsi256_si128(x), _mm256_extracti128_si256(x, 1));
+#endif
 }
 
 template <typename T>
@@ -897,6 +907,15 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
         } else {
             for (; x + 8 <= count; x += 8) {
                 float* px = d + size_t(x) * 4;
+#if DENEB_NEON
+                float32x4x4_t lo = vld4q_f32(px), hi = vld4q_f32(px + 16);
+                __m256 r{lo.val[0], hi.val[0]}, g{lo.val[1], hi.val[1]}, b{lo.val[2], hi.val[2]};
+                AdjustRgb8(r, g, b, v);
+                lo.val[0] = r.lo, lo.val[1] = g.lo, lo.val[2] = b.lo;
+                hi.val[0] = r.hi, hi.val[1] = g.hi, hi.val[2] = b.hi;
+                vst4q_f32(px, lo);
+                vst4q_f32(px + 16, hi);
+#else
                 const __m256 v0 = _mm256_loadu_ps(px), v1 = _mm256_loadu_ps(px + 8);
                 const __m256 v2 = _mm256_loadu_ps(px + 16), v3 = _mm256_loadu_ps(px + 24);
                 const __m256 p0 = _mm256_permute2f128_ps(v0, v2, 0x20), p1 = _mm256_permute2f128_ps(v0, v2, 0x31);
@@ -915,17 +934,26 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
                 _mm256_storeu_ps(px + 8, _mm256_permute2f128_ps(u2, u3, 0x20));
                 _mm256_storeu_ps(px + 16, _mm256_permute2f128_ps(u0, u1, 0x31));
                 _mm256_storeu_ps(px + 24, _mm256_permute2f128_ps(u2, u3, 0x31));
+#endif
             }
         }
     } else if constexpr (std::is_same_v<T, uint8_t> && Ch == 2) {
+#if !DENEB_NEON
         const __m128i kEven = _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, -1, -1, -1, -1, -1, -1, -1, -1);
         const __m128i kGrayAtEven = _mm_setr_epi8(0, -1, 1, -1, 2, -1, 3, -1, 4, -1, 5, -1, 6, -1, 7, -1);
         const __m128i kAlphaAtOdd = _mm_setr_epi8(-1, 1, -1, 3, -1, 5, -1, 7, -1, 9, -1, 11, -1, 13, -1, 15);
+#endif
         for (; x + 8 <= count; x += 8) {
             uint8_t* px = d + size_t(x) * 2;
+#if DENEB_NEON
+            uint8x8x2_t two = vld2_u8(px);
+            two.val[0] = vget_low_u8(Narrow8<uint8_t>(Adjust8(_mm256_cvtepi32_ps(simd::Widen(vmovl_u8(two.val[0]))), v)).v);
+            vst2_u8(px, two);
+#else
             const __m128i src = _mm_loadu_si128((const __m128i*)px);
             const __m128i gray = Narrow8<uint8_t>(Adjust8(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_shuffle_epi8(src, kEven))), v));
             _mm_storeu_si128((__m128i*)px, _mm_or_si128(_mm_shuffle_epi8(gray, kGrayAtEven), _mm_shuffle_epi8(src, kAlphaAtOdd)));
+#endif
         }
     } else if constexpr (std::is_same_v<T, uint16_t> && Ch == 2) {
         const __m256i kLow = _mm256_set1_epi32(0xFFFF), kHigh = _mm256_set1_epi32(int(0xFFFF0000u));
@@ -939,6 +967,7 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
     } else if constexpr (std::is_same_v<T, uint8_t>) {
         // RGBA: one pixel per 32-bit lane, R in the low byte.
         const __m256i kFF = _mm256_set1_epi32(0xFF), kAlpha = _mm256_set1_epi32(int(0xFF000000u));
+        (void)kAlpha;
         for (; x + 8 <= count; x += 8) {
             uint8_t* px = d + size_t(x) * 4;
             const __m256i src = _mm256_loadu_si256((const __m256i*)px);
@@ -947,14 +976,36 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
             __m256 fb = _mm256_cvtepi32_ps(_mm256_and_si256(_mm256_srli_epi32(src, 16), kFF));
             AdjustRgb8(fr, fg, fb, v);
             const __m256i r = _mm256_cvttps_epi32(fr), g = _mm256_cvttps_epi32(fg), b = _mm256_cvttps_epi32(fb);
+#if DENEB_NEON
+            const auto four = [](uint32x4_t r4, uint32x4_t g4, uint32x4_t b4, uint32x4_t was) {  // each over the bits above the last
+                return vbslq_u32(vdupq_n_u32(0xFF000000u), was, vsliq_n_u32(vsliq_n_u32(r4, g4, 8), b4, 16));
+            };
+            _mm256_storeu_si256((__m256i*)px, {four(r.lo, g.lo, b.lo, src.lo), four(r.hi, g.hi, b.hi, src.hi)});
+#else
             _mm256_storeu_si256((__m256i*)px,
                 _mm256_or_si256(_mm256_and_si256(src, kAlpha),
                                 _mm256_or_si256(_mm256_slli_epi32(_mm256_and_si256(g, kFF), 8),
                                                 _mm256_or_si256(_mm256_and_si256(r, kFF), _mm256_slli_epi32(_mm256_and_si256(b, kFF), 16)))));
+#endif
         }
     } else {
         // RGBA, 16-bit: two words per 32-bit lane and two lanes per pixel. R, G, B and A of eight pixels are
         // brought together, adjusted, and laid back out.
+#if DENEB_NEON
+        for (; x + 8 <= count; x += 8) {
+            uint16_t* px = d + size_t(x) * 4;
+            uint16x8x4_t s = vld4q_u16(px);
+            __m256 fr = _mm256_cvtepi32_ps(simd::Widen(s.val[0])), fg = _mm256_cvtepi32_ps(simd::Widen(s.val[1]));
+            __m256 fb = _mm256_cvtepi32_ps(simd::Widen(s.val[2]));
+            AdjustRgb8(fr, fg, fb, v);
+            const auto low = [](__m256 f) {  // each result's low 16 bits
+                const __m256i i = _mm256_cvttps_epi32(f);
+                return vcombine_u16(vmovn_u32(i.lo), vmovn_u32(i.hi));
+            };
+            s.val[0] = low(fr), s.val[1] = low(fg), s.val[2] = low(fb);
+            vst4q_u16(px, s);
+        }
+#else
         const __m256i kLow = _mm256_set1_epi32(0xFFFF);
         auto even = [](__m256i x) { return _mm256_permute4x64_epi64(_mm256_shuffle_epi32(x, 0x88), 0x08); };
         auto odd = [](__m256i x) { return _mm256_permute4x64_epi64(_mm256_shuffle_epi32(x, 0xDD), 0x08); };
@@ -977,6 +1028,7 @@ void AdjustSpan(T* d, uint32_t count, const VecParams& v, const AdjustParams& p,
             _mm256_storeu_si256((__m256i*)px, _mm256_permute2x128_si256(lo, hi, 0x20));
             _mm256_storeu_si256((__m256i*)(px + 16), _mm256_permute2x128_si256(lo, hi, 0x31));
         }
+#endif
     }
     for (; x < count; ++x) {
         T* px = d + size_t(x) * Ch;

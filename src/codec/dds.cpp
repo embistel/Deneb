@@ -7,13 +7,13 @@
 // shown through its window.
 #include "codec/codec.h"
 
-#include <DirectXTex.h>
+#include "arch.h"
 
-#include <immintrin.h>
-#include <intrin.h>
+#include <DirectXTex.h>
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstring>
 
 namespace deneb {
@@ -81,7 +81,7 @@ std::string LegacyName(const DirectX::DDSMetaData& pf)
     enum : uint32_t { kAlphaPixels = 0x1, kAlpha = 0x2, kFourCC = 0x4, kPal8 = 0x20, kRgb = 0x40, kYuv = 0x200,
                       kLuminance = 0x20000, kBumpDuDv = 0x80000 };
     if (pf.flags & kFourCC) return {};
-    auto bits = [](uint32_t m) { return unsigned(__popcnt(m)); };
+    auto bits = [](uint32_t m) { return unsigned(std::popcount(m)); };
     const bool a = (pf.flags & kAlphaPixels) && pf.ABitMask;
     const unsigned n = pf.RGBBitCount;
     if (pf.flags & kLuminance) return a ? Format("luminance + alpha %u-bit", n) : Format("luminance %u-bit", n);
@@ -118,7 +118,7 @@ bool BytesAsTheyAre(const DirectX::DDSMetaData& pf)
     }
 }
 
-// Half floats to floats (F16C, every AVX2 processor has it): IEEE, infinities and NaNs kept.
+// Half floats to floats (F16C, every AVX2 processor has it; NEON's own on ARM64): IEEE, infinities and NaNs kept.
 void HalfToFloat(const uint8_t* s, float* o, size_t n)
 {
     size_t i = 0;

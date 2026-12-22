@@ -24,6 +24,7 @@
 //   deneb-cli tune <file.jpg>... [--runs N] [--stored TEXT]  the JPEG strip count learned for this power state as the
 //                                            viewer learns it: the files decoded in turn N times (default 10), each
 //                                            decode's count and time, then what the viewer would keep in Deneb.ini
+//   deneb-cli gpucaps                        the CPU, the GPUs with what the GPU paths ask of them, the hardware decoders
 //   deneb-cli selftest <dir>                 decode every supported file in a folder (and check the orientation
 //                                            arithmetic the rotated / flipped view and Save rely on)
 //   deneb-cli dump <file> <out.raw> [--page N]  write packed native pixels (N: a page of a multi-page TIFF or
@@ -80,6 +81,7 @@
 #include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "geo.h"
+#include "gpucaps.h"
 #include "thumbnail.h"
 #include "thumb/badge.h"
 #include "thumb/thumbreg.h"
@@ -333,8 +335,9 @@ int CheckOrientations()
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 2 && !wcscmp(argv[1], L"gpucaps")) return PrintGpuCaps();
     if (argc < 3) {
-        fprintf(stderr, "usage: deneb-cli info|hash|bench|selftest|dump|encode ...\n");
+        fprintf(stderr, "usage: deneb-cli info|hash|bench|selftest|gpucaps|dump|encode ...\n");
         return 2;
     }
     const std::wstring cmd = argv[1];

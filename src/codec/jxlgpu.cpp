@@ -18,12 +18,11 @@
 // is left alone until Deneb starts again.
 #include "codec/jxlgpu.h"
 
+#include "arch.h"
 #include "codec/igpu_device.h"
 #include "util.h"
 
 #include <windows.h>
-#include <immintrin.h>
-#include <intrin.h>
 
 #include <jxl/deneb_hooks.h>
 
@@ -114,10 +113,14 @@ void Settle(State s, const std::string& status)
 
 bool HasF16c()
 {
+#if DENEB_NEON
+    return true;  // (half floats are part of every 64-bit ARM processor)
+#else
     int r[4];
     __cpuid(r, 1);
     const bool osxsave = r[2] & (1 << 27), avx = r[2] & (1 << 28), f16c = r[2] & (1 << 29);
     return osxsave && avx && f16c && (_xgetbv(0) & 6) == 6;
+#endif
 }
 
 // ---- buffers
@@ -711,7 +714,9 @@ struct Hybrid::Run {
                 cb.rowStart = bp->top;
                 cb.rows = bp->rows;
                 cb.bytes = UINT(bytes);
-                cb.ditherMask = 3;  // as libjxl's AVX2 path (LoadDup128: the table's first 4 columns repeat)
+                // as libjxl on this processor (LoadDup128): its 8 lanes on AVX2 repeat the table's first 4 columns, NEON's
+                // 4 take all 8 columns by turns
+                cb.ditherMask = DENEB_NEON ? 7 : 3;
                 cb.planeRow0 = bp->top;
                 for (int i = 0; i < 3; ++i) {
                     cb.cbrtBias[i] = opsin.biases_cbrt[i];

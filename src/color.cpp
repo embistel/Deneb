@@ -355,8 +355,21 @@ __m256i ColorTables::MapNits8(__m256 n0, __m256 n1, __m256 n2) const
                                            _mm256_set1_ps(float(kTone - 1)));
             const __m256i idx = _mm256_min_epi32(_mm256_cvttps_epi32(x), _mm256_set1_epi32(kTone - 2));
             const __m256 f = _mm256_sub_ps(x, _mm256_cvtepi32_ps(idx));
+#if DENEB_NEON
+            const simd::Pixels8 at(idx);
+            __m256 t0, t1;
+            const auto four = [&](int k, float32x4_t& a, float32x4_t& b) {  // tone[i] and tone[i + 1] in one load
+                const float32x4_t p = vcombine_f32(vld1_f32(tone_.data() + at.Low(k)), vld1_f32(tone_.data() + at.High(k)));
+                const float32x4_t q = vcombine_f32(vld1_f32(tone_.data() + at.Low(k + 1)), vld1_f32(tone_.data() + at.High(k + 1)));
+                a = vuzp1q_f32(p, q);
+                b = vuzp2q_f32(p, q);
+            };
+            four(0, t0.lo, t1.lo);
+            four(2, t0.hi, t1.hi);
+#else
             const __m256 t0 = _mm256_i32gather_ps(tone_.data(), idx, 4);
             const __m256 t1 = _mm256_i32gather_ps(tone_.data() + 1, idx, 4);
+#endif
             const __m256 ratio = _mm256_add_ps(t0, _mm256_mul_ps(_mm256_sub_ps(t1, t0), f));
             scale = _mm256_blendv_ps(scale, _mm256_mul_ps(scale, ratio), above);
         }

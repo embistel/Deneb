@@ -5,6 +5,13 @@
 #                        inverts the wavelet and colour transforms). And mem_infile hands a code block's bytes out in
 #                        place instead of copying them (the block decoders only read them): parsing a file in memory
 #                        copies nothing, for OpenJPH's own decode too.
+#   arm64-neon.patch     (ARM64 alone) OpenJPH has no NEON code: its SSE, SSE2 and SSSE3 kernels (block decoder, wavelet
+#                        and colour transforms) are compiled as NEON through sse2neon and used.
+set(DENEB_ARM64_PATCHES)
+if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    list(APPEND DENEB_ARM64_PATCHES arm64-neon.patch)
+endif()
+
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO aous72/OpenJPH
@@ -15,6 +22,7 @@ vcpkg_from_github(
         xsi-strerror_r.patch
         fix-pkgconfig-library-name.patch
         deneb-export.patch
+        ${DENEB_ARM64_PATCHES}
 )
 
 vcpkg_check_features(
@@ -22,6 +30,12 @@ vcpkg_check_features(
     FEATURES
         tools OJPH_BUILD_EXECUTABLES
 )
+
+# (arm64-neon.patch: Intel's intrinsic headers found as ports/x86-on-neon has them)
+if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    string(APPEND VCPKG_C_FLAGS " -I${CURRENT_INSTALLED_DIR}/include/x86-on-neon")
+    string(APPEND VCPKG_CXX_FLAGS " -I${CURRENT_INSTALLED_DIR}/include/x86-on-neon")
+endif()
 
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"

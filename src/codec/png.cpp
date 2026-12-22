@@ -5,6 +5,7 @@
 // libspng reads the chunks before the image data either way, and decodes every other image and any whose data does
 // not come out whole (a damaged or short stream, a filter type it does not know) as before.
 #include "codec/codec.h"
+#include "arch.h"
 #include "color.h"
 
 #include <libdeflate.h>
@@ -15,7 +16,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
-#include <immintrin.h>
 #include <memory>
 
 namespace deneb {
@@ -43,6 +43,61 @@ struct PngRows {
 
 constexpr size_t kPngFastMinBytes = size_t(256) << 10;  // smaller images: libspng (a few rows in flight, no big buffer)
 
+#if DENEB_NEON
+// A pixel of B bytes (at most 8), and back. The load reads 4 or 8 bytes, past the pixel: the lanes beyond it are never
+// stored (the buffers have 8 bytes to spare at their end).
+template <size_t B>
+inline uint8x8_t LoadPixel(const uint8_t* p)
+{
+    if constexpr (B <= 4) {
+        uint32_t v;
+        std::memcpy(&v, p, 4);
+        return vcreate_u8(v);
+    } else {
+        return vld1_u8(p);
+    }
+}
+
+template <size_t B>
+inline void StorePixel(uint8_t* p, uint8x8_t v)
+{
+    const uint64_t r = vget_lane_u64(vreinterpret_u64_u8(v), 0);
+    std::memcpy(p, &r, B);
+}
+
+// Sub, Average and Paeth a pixel at a time, its bytes side by side: each pixel waits on the one to its left, so the
+// bytes of a pixel are what can go at once. NEON has the sums of bytes the filters are made of (an average rounded
+// down, a difference's size), so little is widened. x0 and x1 fall between pixels.
+template <size_t B>
+void UnfilterPixels(uint8_t type, uint8_t* cur, const uint8_t* up, size_t x0, size_t x1)
+{
+    uint8x8_t a = vdup_n_u8(0), c = a;  // left, upper left (0 left of the first pixel)
+    if (x0 >= B) {
+        a = LoadPixel<B>(cur + x0 - B);
+        c = LoadPixel<B>(up + x0 - B);
+    }
+    if (type == 1) {
+        for (size_t i = x0; i < x1; i += B) {
+            a = vadd_u8(LoadPixel<B>(cur + i), a);
+            StorePixel<B>(cur + i, a);
+        }
+    } else if (type == 3) {
+        for (size_t i = x0; i < x1; i += B) {
+            a = vadd_u8(LoadPixel<B>(cur + i), vhadd_u8(a, LoadPixel<B>(up + i)));
+            StorePixel<B>(cur + i, a);
+        }
+    } else {
+        for (size_t i = x0; i < x1; i += B) {
+            const uint8x8_t b = LoadPixel<B>(up + i);
+            const uint16x8_t pa = vabdl_u8(b, c), pb = vabdl_u8(a, c), pc = vabdq_u16(vaddl_u8(a, b), vshll_n_u8(c, 1));
+            const uint8x8_t left = vmovn_u16(vandq_u16(vcleq_u16(pa, pb), vcleq_u16(pa, pc))), above = vmovn_u16(vcleq_u16(pb, pc));
+            a = vadd_u8(LoadPixel<B>(cur + i), vbsl_u8(left, a, vbsl_u8(above, b, c)));
+            StorePixel<B>(cur + i, a);
+            c = b;
+        }
+    }
+}
+#else
 // A pixel of B bytes (at most 8) as 16-bit lanes, and back. The load reads 4 or 8 bytes, past the pixel: the lanes
 // beyond it are never stored (the buffers have 8 bytes to spare at their end).
 template <size_t B>
@@ -101,6 +156,8 @@ void UnfilterPixels(uint8_t type, uint8_t* cur, const uint8_t* up, size_t x0, si
         }
     }
 }
+
+#endif
 
 // Bytes x0 to x1 of a row unfiltered in place (B: bytes a pixel; up: the row above, already unfiltered).
 template <size_t B>
@@ -164,11 +221,25 @@ void ConvertSpan(const PngRows& f, const uint8_t* s, uint8_t* d, size_t p0, size
         const size_t n = (p1 - p0) * f.bpp / 2;
         const uint8_t* q = s + p0 * f.bpp;
         uint16_t* o = reinterpret_cast<uint16_t*>(d + p0 * f.outBpp);
-        for (size_t i = 0; i < n; ++i) o[i] = uint16_t((q[2 * i] << 8) | q[2 * i + 1]);
+        size_t i = 0;
+#if DENEB_NEON
+        for (; i + 8 <= n; i += 8) vst1q_u16(o + i, vreinterpretq_u16_u8(vrev16q_u8(vld1q_u8(q + 2 * i))));
+#endif
+        for (; i < n; ++i) o[i] = uint16_t((q[2 * i] << 8) | q[2 * i + 1]);
         return;
     }
-    case PngConv::Rgb8:
-        for (size_t p = p0; p < p1; ++p) {
+    case PngConv::Rgb8: {
+        size_t p = p0;
+#if DENEB_NEON
+        uint8x16x4_t to;
+        to.val[3] = vdupq_n_u8(255);
+        for (; p + 16 <= p1; p += 16) {
+            const uint8x16x3_t rgb = vld3q_u8(s + p * 3);
+            to.val[0] = rgb.val[0], to.val[1] = rgb.val[1], to.val[2] = rgb.val[2];
+            vst4q_u8(d + p * 4, to);
+        }
+#endif
+        for (; p < p1; ++p) {
             const uint8_t* q = s + p * 3;
             uint8_t* o = d + p * 4;
             o[0] = q[0];
@@ -177,8 +248,19 @@ void ConvertSpan(const PngRows& f, const uint8_t* s, uint8_t* d, size_t p0, size
             o[3] = 255;
         }
         return;
-    case PngConv::Rgb16:
-        for (size_t p = p0; p < p1; ++p) {
+    }
+    case PngConv::Rgb16: {
+        size_t p = p0;
+#if DENEB_NEON
+        uint16x8x4_t to;
+        to.val[3] = vdupq_n_u16(65535);
+        for (; p + 8 <= p1; p += 8) {
+            const uint16x8x3_t rgb = vld3q_u16(reinterpret_cast<const uint16_t*>(s + p * 6));
+            for (int c = 0; c < 3; ++c) to.val[c] = vreinterpretq_u16_u8(vrev16q_u8(vreinterpretq_u8_u16(rgb.val[c])));
+            vst4q_u16(reinterpret_cast<uint16_t*>(d + p * 8), to);
+        }
+#endif
+        for (; p < p1; ++p) {
             const uint8_t* q = s + p * 6;
             uint16_t* o = reinterpret_cast<uint16_t*>(d + p * 8);
             o[0] = uint16_t((q[0] << 8) | q[1]);
@@ -187,6 +269,7 @@ void ConvertSpan(const PngRows& f, const uint8_t* s, uint8_t* d, size_t p0, size
             o[3] = 65535;
         }
         return;
+    }
     case PngConv::Palette:
         for (size_t p = p0; p < p1; ++p) std::memcpy(d + p * 4, f.palette[s[p]], 4);
         return;

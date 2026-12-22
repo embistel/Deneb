@@ -102,6 +102,16 @@ void RenderLinearRow(const float* row, const int32_t* xs, int width, uint32_t* d
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), vBg);
             continue;
         }
+#if DENEB_NEON
+        if constexpr (Ch == 4) {
+            if (!gray) {
+                __m256 r, g, b;
+                simd::GatherRgb(row, _mm256_max_epi32(sx, kZero), r, g, b);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + x), _mm256_blendv_epi8(vBg, tables.MapLinear8(r, g, b), valid));
+                continue;
+            }
+        }
+#endif
         const __m256i i = _mm256_mullo_epi32(_mm256_max_epi32(sx, kZero), kCh);
         const __m256 r = _mm256_i32gather_ps(row, i, 4);
         const __m256 g = gray ? r : _mm256_i32gather_ps(row + c1, i, 4);
@@ -248,10 +258,14 @@ void RenderRow(const uint8_t* row, const int32_t* xs, int width, uint32_t* dst, 
                 __m256 f0, f1, f2;
                 if constexpr (std::is_same_v<T, float>) {
                     const float* p = reinterpret_cast<const float*>(row);
+#if DENEB_NEON
+                    simd::GatherRgb(p, s, f0, f1, f2);
+#else
                     const __m256i i = _mm256_slli_epi32(s, 2);
                     f0 = _mm256_i32gather_ps(p, i, 4);
                     f1 = _mm256_i32gather_ps(p + 1, i, 4);
                     f2 = _mm256_i32gather_ps(p + 2, i, 4);
+#endif
                 } else {
                     const simd::Codes8<T, Ch> c = simd::GatherCodes<T, Ch>(row, s);
                     f0 = _mm256_cvtepi32_ps(c.c[0]);

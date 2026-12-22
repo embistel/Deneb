@@ -24,10 +24,11 @@
 //   it. The viewer keeps the settled counts in Deneb.ini for the next run, with a tag of the CPU they were learned on.
 #include "codec/jpegtune.h"
 
+#include "arch.h"
 #include "codec/codec.h"
 #include "util.h"
 
-#include <intrin.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <atomic>
@@ -129,6 +130,12 @@ void Weigh(State& s, const std::string& name)
 std::string CpuTag()
 {
     char brand[49] = {};
+#if DENEB_NEON
+    // (no CPUID: the name Windows shows)
+    DWORD size = sizeof(brand) - 1;
+    RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString", RRF_RT_REG_SZ, nullptr,
+                 brand, &size);
+#else
     int r[4];
     __cpuid(r, int(0x80000000));
     if (unsigned(r[0]) >= 0x80000004u)
@@ -136,6 +143,7 @@ std::string CpuTag()
             __cpuid(r, int(0x80000002u + i));
             std::memcpy(brand + 16 * i, r, 16);
         }
+#endif
     uint32_t h = 2166136261u;
     for (const char* p = brand; *p; ++p) h = (h ^ uint8_t(*p)) * 16777619u;
     h = (h ^ HardwareThreads()) * 16777619u;

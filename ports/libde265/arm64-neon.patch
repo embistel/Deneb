@@ -1,0 +1,70 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bf54bd7..23e7597 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -127,6 +127,11 @@ if(ENABLE_SIMD)
+     int main(){return 0;}"
+     HAVE_ARM64)
+ 
++  # Deneb: on 64-bit ARM the SSE4.1 kernels of the x86 folder as NEON, by sse2neon (the port's include folder)
++  if(HAVE_ARM64)
++    set(HAVE_SSE4_1 TRUE)
++  endif()
++
+   if(HAVE_ARM32)
+     enable_language(ASM)
+     check_c_compiler_flag(-mfpu=neon HAVE_NEON)
+diff --git a/libde265/CMakeLists.txt b/libde265/CMakeLists.txt
+index c22f48a..b2c4209 100644
+--- a/libde265/CMakeLists.txt
++++ b/libde265/CMakeLists.txt
+@@ -104,6 +104,10 @@ if (ENABLE_ENCODER)
+   list(APPEND libde265_public_headers en265.h)
+ endif()
+ 
++if(HAVE_ARM64)
++  add_subdirectory (x86)
++endif()
++
+ if(HAVE_X86)
+   if(SUPPORTS_SSE4_1 OR (SUPPORTS_SSE2 AND SUPPORTS_SSSE3))
+     add_subdirectory (x86)
+diff --git a/libde265/x86/CMakeLists.txt b/libde265/x86/CMakeLists.txt
+index 547fcce..e36dfe5 100644
+--- a/libde265/x86/CMakeLists.txt
++++ b/libde265/x86/CMakeLists.txt
+@@ -21,7 +21,7 @@ add_library(x86_sse OBJECT ${x86_sse_sources})
+ 
+ set(sse_flags "")
+ 
+-if(NOT MSVC)
++if(NOT MSVC AND NOT HAVE_ARM64)
+   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+     set(sse_flags "${sse_flags} -msse4.1")
+   else(CMAKE_SIZEOF_VOID_P EQUAL 8)
+diff --git a/libde265/x86/sse.cc b/libde265/x86/sse.cc
+index 735fd53..3f5f645 100644
+--- a/libde265/x86/sse.cc
++++ b/libde265/x86/sse.cc
+@@ -39,7 +39,7 @@
+ #include "x86/transform-avx512.h"
+ #endif
+ 
+-#if defined(__GNUC__) && !defined(__EMSCRIPTEN__)
++#if defined(__GNUC__) && !defined(__EMSCRIPTEN__) && !defined(__aarch64__)
+ #include <cpuid.h>
+ #endif
+ 
+@@ -47,7 +47,11 @@ void init_acceleration_functions_sse(struct acceleration_functions* accel)
+ {
+   uint32_t ecx=0,edx=0;
+ 
+-#ifdef _MSC_VER
++#if defined(_M_ARM64) || defined(__aarch64__)
++  // Deneb: the kernels are NEON here (sse2neon), and every such CPU has it
++  edx = 1u<<25;
++  ecx = 1u<<19;
++#elif defined(_MSC_VER)
+   uint32_t regs[4];
+   int a = 1;
+ 

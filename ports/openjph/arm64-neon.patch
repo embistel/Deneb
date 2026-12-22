@@ -1,0 +1,207 @@
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index d85fc23..017d72f 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -112,7 +112,8 @@ else()
+     endif()
+ 
+     if (("${OJPH_TARGET_ARCH}" MATCHES "OJPH_ARCH_ARM") OR MULTI_GEN_ARM64)
+-
++      # Deneb: the SSE, SSE2 and SSSE3 kernels as NEON, by sse2neon (64-bit ARM; the include folder is the port's)
++      list(APPEND SOURCES ${CODESTREAM_SSE} ${CODESTREAM_SSE2} ${CODING_SSSE3} ${TRANSFORM_SSE} ${TRANSFORM_SSE2})
+     endif()
+ 
+     if (("${OJPH_TARGET_ARCH}" MATCHES "OJPH_ARCH_PPC64")
+diff --git a/src/core/codestream/ojph_codeblock_fun.cpp b/src/core/codestream/ojph_codeblock_fun.cpp
+index 27a5623..1e74f09 100644
+--- a/src/core/codestream/ojph_codeblock_fun.cpp
++++ b/src/core/codestream/ojph_codeblock_fun.cpp
+@@ -261,6 +261,24 @@ namespace ojph {
+ 
+     #elif defined(OJPH_ARCH_ARM)
+ 
++      // Deneb: the 128-bit SSE kernels as NEON (sse2neon)
++      if (get_cpu_ext_level() >= ARM_CPU_EXT_LEVEL_ASIMD) {
++        mem_clear = sse_mem_clear;
++        decode_cb32 = ojph_decode_codeblock_ssse3;
++        find_max_val32 = sse2_find_max_val32;
++        find_max_val64 = sse2_find_max_val64;
++        if (reversible) {
++          tx_to_cb32 = sse2_rev_tx_to_cb32;
++          tx_from_cb32 = sse2_rev_tx_from_cb32;
++          tx_to_cb64 = sse2_rev_tx_to_cb64;
++          tx_from_cb64 = sse2_rev_tx_from_cb64;
++        }
++        else {
++          tx_to_cb32 = sse2_irv_tx_to_cb32;
++          tx_from_cb32 = sse2_irv_tx_from_cb32;
++        }
++      }
++
+     #elif defined(OJPH_ARCH_PPC64LE)
+ 
+       // 128-bit VSX kernels; see ojph_simd_vsx.h.
+diff --git a/src/core/codestream/ojph_codestream_sse.cpp b/src/core/codestream/ojph_codestream_sse.cpp
+index f1ea5b9..d2a0452 100644
+--- a/src/core/codestream/ojph_codestream_sse.cpp
++++ b/src/core/codestream/ojph_codestream_sse.cpp
+@@ -36,7 +36,7 @@
+ //***************************************************************************/
+ 
+ #include "ojph_arch.h"
+-#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64)
++#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_ARM)
+ 
+ #include <immintrin.h>
+ #include "ojph_defs.h"
+diff --git a/src/core/codestream/ojph_codestream_sse2.cpp b/src/core/codestream/ojph_codestream_sse2.cpp
+index f60a9aa..11c5832 100644
+--- a/src/core/codestream/ojph_codestream_sse2.cpp
++++ b/src/core/codestream/ojph_codestream_sse2.cpp
+@@ -36,7 +36,7 @@
+ //***************************************************************************/
+ 
+ #include "ojph_arch.h"
+-#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64)
++#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_ARM)
+ 
+ #include <climits>
+ #include <immintrin.h>
+diff --git a/src/core/codestream/ojph_deneb.cpp b/src/core/codestream/ojph_deneb.cpp
+index 1659ea0..d3d2a88 100644
+--- a/src/core/codestream/ojph_deneb.cpp
++++ b/src/core/codestream/ojph_deneb.cpp
+@@ -18,7 +18,7 @@
+ #include "ojph_codeblock_fun.h"
+ #include "ojph_params_local.h"
+ #include "../transform/ojph_transform.h"
+-#if defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_I386)
++#if defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_ARM)
+ #include <emmintrin.h>
+ #endif
+ 
+@@ -226,7 +226,7 @@ namespace ojph {
+       }
+       // sign and magnitude to two's complement, as tx_from_cb32 (reversible) does, 8 at a time (a row of scratch
+       // is whole groups of 16: stride), a row at a time through row[] into dst
+-#if !defined(OJPH_ARCH_X86_64) && !defined(OJPH_ARCH_I386)
++#if !defined(OJPH_ARCH_X86_64) && !defined(OJPH_ARCH_I386) && !defined(OJPH_ARCH_ARM)
+       for (ui32 y = 0; y < b.h; ++y)
+       {
+         const ui32* sp = scratch + (size_t)y * stride;
+diff --git a/src/core/coding/ojph_block_decoder_ssse3.cpp b/src/core/coding/ojph_block_decoder_ssse3.cpp
+index 2a98bd7..0c1ef21 100644
+--- a/src/core/coding/ojph_block_decoder_ssse3.cpp
++++ b/src/core/coding/ojph_block_decoder_ssse3.cpp
+@@ -41,7 +41,7 @@
+  */
+ 
+ #include "ojph_arch.h"
+-#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64)
++#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_ARM)
+ 
+ #include <string>
+ #include <iostream>
+diff --git a/src/core/transform/ojph_colour.cpp b/src/core/transform/ojph_colour.cpp
+index 6e9d970..a58b02c 100644
+--- a/src/core/transform/ojph_colour.cpp
++++ b/src/core/transform/ojph_colour.cpp
+@@ -177,6 +177,23 @@ namespace ojph {
+ 
+     #elif defined(OJPH_ARCH_ARM)
+ 
++        // Deneb: the 128-bit SSE kernels as NEON (sse2neon)
++        if (get_cpu_ext_level() >= ARM_CPU_EXT_LEVEL_ASIMD)
++        {
++          ict_forward = sse_ict_forward;
++          ict_backward = sse_ict_backward;
++          rev_convert = sse2_rev_convert;
++          rev_convert_nlt_type3 = sse2_rev_convert_nlt_type3;
++          irv_convert_to_integer = sse2_irv_convert_to_integer;
++          irv_convert_to_float = sse2_irv_convert_to_float;
++          irv_convert_to_integer_nlt_type3 =
++            sse2_irv_convert_to_integer_nlt_type3;
++          irv_convert_to_float_nlt_type3 =
++            sse2_irv_convert_to_float_nlt_type3;
++          rct_forward = sse2_rct_forward;
++          rct_backward = sse2_rct_backward;
++        }
++
+     #elif defined(OJPH_ARCH_PPC64LE)
+ 
+         if (get_cpu_ext_level() >= PPC_CPU_EXT_LEVEL_ARCH_3_00)
+diff --git a/src/core/transform/ojph_colour_sse.cpp b/src/core/transform/ojph_colour_sse.cpp
+index 344f498..38bdb8b 100644
+--- a/src/core/transform/ojph_colour_sse.cpp
++++ b/src/core/transform/ojph_colour_sse.cpp
+@@ -36,7 +36,7 @@
+ //***************************************************************************/
+ 
+ #include "ojph_arch.h"
+-#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64)
++#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_ARM)
+ 
+ #include <cmath>
+ 
+diff --git a/src/core/transform/ojph_colour_sse2.cpp b/src/core/transform/ojph_colour_sse2.cpp
+index 2bfb08c..4b87925 100644
+--- a/src/core/transform/ojph_colour_sse2.cpp
++++ b/src/core/transform/ojph_colour_sse2.cpp
+@@ -36,7 +36,7 @@
+ //***************************************************************************/
+ 
+ #include "ojph_arch.h"
+-#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64)
++#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_ARM)
+ 
+ #include <climits>
+ #include <cmath>
+diff --git a/src/core/transform/ojph_transform.cpp b/src/core/transform/ojph_transform.cpp
+index e587b13..19acff6 100644
+--- a/src/core/transform/ojph_transform.cpp
++++ b/src/core/transform/ojph_transform.cpp
+@@ -168,6 +168,18 @@ namespace ojph {
+     
+     #elif defined(OJPH_ARCH_ARM)
+ 
++        // Deneb: the 128-bit SSE kernels as NEON (sse2neon)
++        if (get_cpu_ext_level() >= ARM_CPU_EXT_LEVEL_ASIMD)
++        {
++          irv_vert_step             = sse_irv_vert_step;
++          irv_vert_times_K          = sse_irv_vert_times_K;
++          irv_horz_ana              = sse_irv_horz_ana;
++          irv_horz_syn              = sse_irv_horz_syn;
++          rev_vert_step             = sse2_rev_vert_step;
++          rev_horz_ana              = sse2_rev_horz_ana;
++          rev_horz_syn              = sse2_rev_horz_syn;
++        }
++
+     #elif defined(OJPH_ARCH_PPC64LE)
+ 
+         if (get_cpu_ext_level() >= PPC_CPU_EXT_LEVEL_ARCH_3_00)
+diff --git a/src/core/transform/ojph_transform_sse.cpp b/src/core/transform/ojph_transform_sse.cpp
+index aaa8c32..a99e16a 100644
+--- a/src/core/transform/ojph_transform_sse.cpp
++++ b/src/core/transform/ojph_transform_sse.cpp
+@@ -36,7 +36,7 @@
+ //***************************************************************************/
+ 
+ #include "ojph_arch.h"
+-#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64)
++#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_ARM)
+ 
+ #include <cstdio>
+ #include <xmmintrin.h>
+diff --git a/src/core/transform/ojph_transform_sse2.cpp b/src/core/transform/ojph_transform_sse2.cpp
+index d2dadfe..1b43080 100644
+--- a/src/core/transform/ojph_transform_sse2.cpp
++++ b/src/core/transform/ojph_transform_sse2.cpp
+@@ -36,7 +36,7 @@
+ //***************************************************************************/
+ 
+ #include "ojph_arch.h"
+-#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64)
++#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_ARM)
+ 
+ #include <climits>
+ #include <cstdio>

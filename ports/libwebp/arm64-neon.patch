@@ -1,0 +1,75 @@
+diff --git a/src/dec/whole_dec.h b/src/dec/whole_dec.h
+index 66c03aa..71036c1 100644
+--- a/src/dec/whole_dec.h
++++ b/src/dec/whole_dec.h
+@@ -5,7 +5,8 @@
+ 
+ #include "src/webp/types.h"
+ 
+-#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
++#if defined(_MSC_VER) && \
++    (defined(_M_X64) || defined(_M_IX86) || defined(_M_ARM64))
+ #define WEBP_WHOLE_DECODE 1
+ #include <intrin.h>
+ 
+@@ -17,6 +18,36 @@ __declspec(dllimport) void __stdcall WakeByAddressAll(void* address);
+ #pragma comment(lib, "synchronization.lib")
+ 
+ typedef volatile long WAtomic;
++#if defined(_M_ARM64)
++// ARM64 orders nothing by itself: a load acquires and a store releases by a
++// barrier, and an exchange is a full barrier on both sides (Clang's leaves a
++// later load free to go before its store, which WSignal and WIdle rely on not
++// happening: each writes one of epoch and sleepers, then reads the other).
++static WEBP_INLINE long ALoad(const WAtomic* const p) {
++  const long v = (long)__iso_volatile_load32((const volatile int*)p);
++  __dmb(_ARM64_BARRIER_ISHLD);
++  return v;
++}
++static WEBP_INLINE void AStore(WAtomic* const p, long v) {
++  __dmb(_ARM64_BARRIER_ISH);
++  __iso_volatile_store32((volatile int*)p, (int)v);
++}
++static WEBP_INLINE int ACas(WAtomic* const p, long from, long to) {
++  long was;
++  __dmb(_ARM64_BARRIER_ISH);
++  was = _InterlockedCompareExchange(p, to, from);
++  __dmb(_ARM64_BARRIER_ISH);
++  return was == from;
++}
++static WEBP_INLINE long AAdd(WAtomic* const p, long v) {
++  long was;
++  __dmb(_ARM64_BARRIER_ISH);
++  was = _InterlockedExchangeAdd(p, v);
++  __dmb(_ARM64_BARRIER_ISH);
++  return was;
++}
++#define WEBP_WHOLE_PAUSE() __isb(_ARM64_BARRIER_SY)
++#else
+ // x86: loads acquire and stores release; only the compiler must keep order.
+ static WEBP_INLINE long ALoad(const WAtomic* const p) {
+   const long v = *p;
+@@ -33,11 +64,13 @@ static WEBP_INLINE int ACas(WAtomic* const p, long from, long to) {
+ static WEBP_INLINE long AAdd(WAtomic* const p, long v) {
+   return _InterlockedExchangeAdd(p, v);
+ }
++#define WEBP_WHOLE_PAUSE() _mm_pause()
++#endif  // _M_ARM64
+ 
+ // A worker with nothing ready: spins a while, then gives way to others.
+ static WEBP_INLINE void WPause(int* const n) {
+   if (++*n < 4096) {
+-    _mm_pause();
++    WEBP_WHOLE_PAUSE();
+   } else {
+     SwitchToThread();
+     *n = 3072;
+@@ -65,7 +98,7 @@ static WEBP_INLINE void WIdle(WEvent* const e, long seen, int* const n) {
+     return;
+   }
+   if (++*n < 256) {
+-    _mm_pause();
++    WEBP_WHOLE_PAUSE();
+     return;
+   }
+   AAdd(&e->sleepers, 1);

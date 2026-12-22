@@ -1,0 +1,8 @@
+{
+  "name": "x86-on-neon",
+  "version": "1.0.0",
+  "description": "Deneb: the SSE intrinsic headers (xmmintrin.h to immintrin.h) for ARM64, over sse2neon",
+  "license": "MIT",
+  "supports": "arm64",
+  "dependencies": [ "sse2neon" ]
+}

@@ -1,0 +1,32 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 799cabd..e92eeec 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -91,7 +91,7 @@ if(LOONGARCH64MATCH GREATER "-1")
+   set(LOONGARCH64 1)
+ endif()
+ 
+-if(NOT MSVC)
++if(NOT MSVC OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")  # Deneb: clang-cl builds them too
+   string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" arch_lowercase)
+ 
+   if(arch_lowercase MATCHES "^arm" AND NOT arch_lowercase STREQUAL "arm64")
+@@ -116,6 +116,10 @@ if(NOT MSVC)
+     target_compile_options(${ly_lib_name}_neon64 PRIVATE -march=armv8.2-a+dotprod+i8mm)
+     list(APPEND ly_lib_parts $<TARGET_OBJECTS:${ly_lib_name}_neon64>)
+ 
++    # Deneb: without the SVE and SME kernels on Windows (no PC to test them on; the NEON ones give the same pixels).
++    if(WIN32)
++      add_definitions(-DLIBYUV_DISABLE_SVE -DLIBYUV_DISABLE_SME)
++    else()
+     # Enable AArch64 SVE kernels.
+     add_library(${ly_lib_name}_sve OBJECT
+       ${ly_src_dir}/row_sve.cc)
+@@ -146,6 +150,7 @@ int main(void) { return 0; }
+     else()
+       add_definitions(-DLIBYUV_DISABLE_SME)
+     endif()
++    endif()
+   endif()
+ endif()
+ 

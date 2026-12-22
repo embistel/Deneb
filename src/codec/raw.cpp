@@ -11,6 +11,7 @@
 // core (DemosaicRawPixel, DevelopRawImage, DevelopRawQuads) so CPU and GPU pixels match.
 //
 // Every LibRaw call goes through its C API so /DELAYLOAD:raw_r.dll and the /MT static CRT boundary stay clean.
+#include "arch.h"
 #include "codec/codec.h"
 #include "codec/lens.h"
 #include "codec/rawcolor.h"
@@ -19,7 +20,6 @@
 #include "util.h"
 
 #include <windows.h>
-#include <immintrin.h>
 #include <libraw/libraw.h>
 
 #include <algorithm>
