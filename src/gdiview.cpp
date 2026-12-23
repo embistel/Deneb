@@ -132,9 +132,11 @@ void DispatchLinearRow(const Image& img, const uint8_t* row, const int32_t* xs, 
 // ColorTables (tabulated transfer, tone curve and encode, AVX2 for non-HLG), linear float images (scRGB) through its
 // tone curve and encode (AVX2), other float images through the exact per-pixel function.
 void RenderManagedBGRA(const Image& img, const ViewState& v, const std::vector<int32_t>& xs, const std::vector<int32_t>& ys,
-    int width, uint32_t background, std::vector<uint32_t>& out, bool wide)
+    int width, uint32_t background, std::vector<uint32_t>& out, bool wide, bool hdrMonitor)
 {
-    const ColorTransform ct = MakeColorTransform(img, OutputInfo{}, wide);
+    OutputInfo output;
+    output.hdrMonitor = hdrMonitor;
+    const ColorTransform ct = MakeColorTransform(img, output, wide);
     const uint32_t ch = img.channels;
     const bool gray = img.srcChannels <= 2;
     std::unique_ptr<ColorTables> tables;
@@ -470,11 +472,11 @@ void RenderCmykBGRA(const Image& img, const ViewState& v, const std::vector<int3
 
 namespace {
 void RenderPicture(const Image& img, const ViewState& v, int width, int height, uint32_t background, std::vector<uint32_t>& out,
-                   const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, bool wide);
+                   const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, bool wide, bool hdrMonitor);
 }
 
 void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height, uint32_t background, std::vector<uint32_t>& out,
-                    const ColorConversion* conv)
+                    const ColorConversion* conv, bool hdrMonitor)
 {
     if (width <= 0 || height <= 0) { out.clear(); return; }
     const size_t total = size_t(width) * size_t(height);
@@ -495,7 +497,7 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
     // table starts from BT.2020: its transform goes there (not the raw signal, L).
     const bool falseColor = v.colorMap != 0 && img.srcChannels <= 2;
     const bool convert = conv && v.channelMode == 0 && !falseColor && (v.colorManage || !img.color.Managed());
-    RenderPicture(img, v, width, height, background, out, xs, ys, convert);
+    RenderPicture(img, v, width, height, background, out, xs, ys, convert, hdrMonitor);
     if (!convert) return;
     int x0 = 0, x1 = width;
     while (x0 < width && xs[size_t(x0)] < 0) ++x0;
@@ -509,10 +511,10 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
 
 namespace {
 void RenderPicture(const Image& img, const ViewState& v, int width, int height, uint32_t background, std::vector<uint32_t>& out,
-                   const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, bool wide)
+                   const std::vector<int32_t>& xs, const std::vector<int32_t>& ys, bool wide, bool hdrMonitor)
 {
     if (v.colorManage && v.channelMode == 0 && img.color.Managed()) {
-        RenderManagedBGRA(img, v, xs, ys, width, background, out, wide);
+        RenderManagedBGRA(img, v, xs, ys, width, background, out, wide, hdrMonitor);
         return;
     }
     if (img.IsRawBayer()) {  // one sample a pixel, three of colour: demosaiced as it is drawn

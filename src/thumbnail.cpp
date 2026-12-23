@@ -184,13 +184,14 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
         st = AutoStretch(img, MeasureStretch(img), false);
         for (int c = 0; c < 3; ++c) stInv[c] = 1.0f / std::max(1e-20f, st.hi[c] - st.lo[c]);
     }
-    // An HDR or BT.2020 picture (PQ, HLG, scRGB) as the viewer draws it on an SDR monitor: tone-mapped (BT.2390) into
+    // An HDR or BT.2020 picture (PQ, HLG, scRGB) as the viewer draws it on an SDR monitor: tone-mapped (color.h) into
     // sRGB from its signal, 0..NominalMax (float: 0..1), the averaged pixel's.
     const bool managed = !astro && !img.UsesFileWindow() && img.color.Managed();
     ColorTransform ct;
     float sigInv = 1.0f;
     if (managed) {
-        if (!img.statsValid) ComputeStats(img);  // (the tone curve's source peak: the brightest sample)
+        if (!img.statsValid) ComputeStats(img);
+        ComputeLightPeak(img);  // (the tone curve's source peak; an image that has it is only read)
         ct = MakeColorTransform(img, OutputInfo{});
         sigInv = img.type == PixelType::F32 ? 1.0f : 1.0f / float(img.NominalMax());
     }

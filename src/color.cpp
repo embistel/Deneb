@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 namespace deneb {
 
@@ -62,6 +63,20 @@ float Eetf(const ColorTransform& t, float nits)
         e2 = (2 * x3 - 3 * x2 + 1) * ks + (x3 - 2 * x2 + x) * (1 - ks) + (-2 * x3 + 3 * x2) * maxLum;
     }
     return PqToNits(e2 * t.srcPeakPq);
+}
+
+// The SDR curve (color.h) on a luminance in cd/m²: what to multiply the colour by, for an output of 1 = kScRgbUnit.
+float SdrToneRatio(const ColorTransform& t, float lum)
+{
+    lum = std::max(lum, 1e-4f);
+    const float i = NitsToPq(lum), c = t.srcPeakPq, d = t.dstPeakPq;
+    return PqToNits(std::pow(i, 1.18f) * (1 + d / (c * c) * i) / (1 + i / d)) / lum;
+}
+
+// Luminance (cd/m²) of light in the source's primaries.
+float Luminance(const ColorTransform& t, const float nits[3])
+{
+    return t.csc[0][3] * nits[0] + t.csc[1][3] * nits[1] + t.csc[2][3] * nits[2];
 }
 
 const char* PrimariesName(uint8_t p)
@@ -131,6 +146,7 @@ ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out, bool 
     }
 
     const float sdrWhite = out.hdr ? std::max(out.sdrWhiteNits, 1.0f) : kSdrReferenceWhite;
+    const bool sdrCurve = !out.hdr && !out.hdrMonitor;
     t.scRgb = out.hdr;
     // Linear light with a scale of its own (scRGB: 1.0 = 80 cd/m²) is absolute, as PQ is: the same on SDR and HDR
     // output, and the same picture as the scene's PQ capture.
@@ -163,11 +179,55 @@ ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out, bool 
         break;
     default: t.srcPeak = t.refWhite; break;
     }
+    if (sdrCurve && c.IsHdr()) {
+        // The SDR curve's midtones follow the peak, so not a signalled one of the container's 10000 cd/m².
+        if (!haveStats) t.srcPeak = std::min(t.srcPeak, 1000.0f);
+        else if (img.lightPeak > 0) t.srcPeak = img.lightPeak;
+    }
     t.srcPeak = std::max(t.srcPeak, 1.0f);
-    t.toneMap = t.srcPeak > t.dstPeak * 1.001f;
+    if (t.srcPeak > t.dstPeak * 1.001f) t.toneMap = sdrCurve ? ToneCurve::Sdr : ToneCurve::Eetf;
     t.srcPeakPq = NitsToPq(t.srcPeak);
     t.dstPeakPq = NitsToPq(t.dstPeak);
+    if (t.toneMap == ToneCurve::Sdr) {
+        t.dstPeakPq = NitsToPq(1.5f * kScRgbUnit);
+        t.outScale = 1.0f / kScRgbUnit;
+    }
     return t;
+}
+
+void ComputeLightPeak(Image& img)
+{
+    const ColorInfo& c = img.color;
+    if (img.lightPeak > 0 || !img.statsValid || !c.IsHdr() || img.animated || img.pixels.empty() || img.IsRawBayer()) return;
+    const ColorTransform t = MakeColorTransform(img, OutputInfo{});
+    // PQ and HLG by a table: a code of 4096 is within 0.3 % of the light.
+    std::vector<float> decode;
+    if (t.transfer != SignalTransfer::Linear) {
+        decode.resize(4096);
+        for (int i = 0; i < 4096; ++i) decode[i] = DecodeSignal(t, float(i) / 4095.0f);
+    }
+    const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(img.width) * img.height / 65536.0))));
+    const uint32_t rows = (img.height + step - 1) / step, cols = (img.width + step - 1) / step;
+    const uint32_t c1 = img.srcChannels <= 2 ? 0 : 1, c2 = img.srcChannels <= 2 ? 0 : 2;
+    const float inv = 1.0f / float(img.NominalMax());
+    std::vector<float> light(size_t(rows) * cols, 0.0f);
+    ParallelRange(rows, 16, [&](size_t r0, size_t r1) {
+        for (size_t r = r0; r < r1; ++r) {
+            const uint32_t y = uint32_t(r) * step;
+            uint32_t x = uint32_t(r * 3 % step);  // (each row from another column: no pattern of the picture's is followed)
+            for (uint32_t i = 0; x < img.width; x += step, ++i) {
+                float n[3] = {float(img.Sample(x, y, 0)) * inv, float(img.Sample(x, y, c1)) * inv, float(img.Sample(x, y, c2)) * inv};
+                for (float& v : n)
+                    v = !std::isfinite(v) ? 0.0f : decode.empty() ? v * t.refWhite : decode[int(std::clamp(v, 0.0f, 1.0f) * 4095.0f + 0.5f)];
+                float l = std::max(Luminance(t, n), 0.0f);
+                if (t.transfer == SignalTransfer::HLG) l = t.refWhite * std::pow(l, t.hlgGamma);
+                light[r * cols + i] = l;
+            }
+        }
+    });
+    const size_t top = light.size() * 6 / 10000;  // how many lie above it
+    std::nth_element(light.begin(), light.begin() + top, light.end(), std::greater<float>());
+    img.lightPeak = std::max(light[top], 1.0f);
 }
 
 void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3])
@@ -194,6 +254,10 @@ void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3
     }
     float rgb[3];
     for (int i = 0; i < 3; ++i) rgb[i] = t.csc[i][0] * nits[0] + t.csc[i][1] * nits[1] + t.csc[i][2] * nits[2];
+    if (t.toneMap == ToneCurve::Sdr) {
+        const float k = SdrToneRatio(t, Luminance(t, nits));
+        for (float& v : rgb) v *= k;
+    }
     if (t.scRgb) {
         // scRGB: negative BT.709 values are colours an HDR display shows; clipped to BT.2020 only (as the shader)
         float w[3];
@@ -203,7 +267,7 @@ void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3
     } else {
         for (float& v : rgb) v = std::max(v, 0.0f);
     }
-    if (t.toneMap) {
+    if (t.toneMap == ToneCurve::Eetf) {
         const float m = std::max({rgb[0], rgb[1], rgb[2]});
         if (m > 0) {
             const float k = Eetf(t, m) / m;
@@ -249,8 +313,16 @@ ColorTables::ColorTables(const ColorTransform& t, const float lo[3], const float
         });
         dec_[c] = d;
     }
-    // Tone curve ratio above the knee (below it the EETF is the identity), sampled in a square-root domain.
-    if (t_.toneMap) {
+    // Tone curve ratio above the knee (below it the EETF is the identity), sampled in a square-root domain. The SDR curve,
+    // of the luminance, has none: it starts at black.
+    if (t_.toneMap == ToneCurve::Sdr) {
+        toneInv_ = 1.0f / (t_.srcPeak * 2.0f);
+        tone_.resize(kTone);
+        for (int i = 0; i < kTone; ++i) {
+            const float u = float(i) / (kTone - 1);
+            tone_[i] = SdrToneRatio(t_, u * u / toneInv_);
+        }
+    } else if (t_.toneMap == ToneCurve::Eetf) {
         const float maxLum = t_.dstPeakPq / t_.srcPeakPq;
         knee_ = PqToNits(std::max(1.5f * maxLum - 0.5f, 0.0f) * t_.srcPeakPq);
         const float top = t_.srcPeak * 2.0f;  // BT.2020 -> BT.709 can push a channel past the source peak
@@ -296,9 +368,10 @@ uint32_t ColorTables::MapNits(const float nits[3]) const
     float rgb[3];
     for (int i = 0; i < 3; ++i) rgb[i] = std::max(t_.csc[i][0] * nits[0] + t_.csc[i][1] * nits[1] + t_.csc[i][2] * nits[2], 0.0f);
     float scale = t_.outScale;
-    if (t_.toneMap) {
-        const float m = std::max({rgb[0], rgb[1], rgb[2]});
-        if (m > knee_) {
+    if (t_.toneMap != ToneCurve::None) {
+        const bool sdr = t_.toneMap == ToneCurve::Sdr;
+        const float m = sdr ? std::max(Luminance(t_, nits), 0.0f) : std::max({rgb[0], rgb[1], rgb[2]});
+        if (sdr || m > knee_) {
             const float x = std::min(std::sqrt((m - knee_) * toneInv_), 1.0f) * (kTone - 1);
             const int i = std::min(int(x), kTone - 2);
             const float f = x - float(i);
@@ -345,10 +418,17 @@ __m256i ColorTables::MapNits8(__m256 n0, __m256 n1, __m256 n2) const
     const __m256 rgb0 = mat(0), rgb1 = mat(1), rgb2 = mat(2);
 
     __m256 scale = _mm256_set1_ps(t_.outScale);
-    if (t_.toneMap) {
-        const __m256 m = _mm256_max_ps(rgb2, _mm256_max_ps(rgb1, rgb0));
+    if (t_.toneMap != ToneCurve::None) {
+        const bool sdr = t_.toneMap == ToneCurve::Sdr;
+        __m256 m;
+        if (sdr) {
+            const __m256 l0 = _mm256_mul_ps(_mm256_set1_ps(t_.csc[0][3]), n0), l1 = _mm256_mul_ps(_mm256_set1_ps(t_.csc[1][3]), n1);
+            m = _mm256_max_ps(vZero, _mm256_add_ps(_mm256_add_ps(l0, l1), _mm256_mul_ps(_mm256_set1_ps(t_.csc[2][3]), n2)));
+        } else {
+            m = _mm256_max_ps(rgb2, _mm256_max_ps(rgb1, rgb0));
+        }
         const __m256 vKnee = _mm256_set1_ps(knee_);
-        const __m256 above = _mm256_cmp_ps(m, vKnee, _CMP_GT_OQ);
+        const __m256 above = _mm256_cmp_ps(m, sdr ? _mm256_set1_ps(-1.0f) : vKnee, _CMP_GT_OQ);  // (SDR: every pixel)
         if (!_mm256_testz_ps(above, above)) {
             const __m256 dm = _mm256_blendv_ps(vZero, _mm256_sub_ps(m, vKnee), above);
             const __m256 x = _mm256_mul_ps(_mm256_min_ps(vOne, _mm256_sqrt_ps(_mm256_mul_ps(dm, _mm256_set1_ps(toneInv_)))),

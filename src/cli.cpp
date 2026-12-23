@@ -275,7 +275,7 @@ void PrintInfo(const std::wstring& path, const Image& img)
     printf("\tcicp=%u/%u/%u%s\t%s", c.primaries, c.transfer, c.matrix, c.fullRange ? "" : " limited", ColorDescription(c).c_str());
     if (c.Managed()) {
         const ColorTransform t = MakeColorTransform(img, OutputInfo{});
-        printf("\t%s: content peak %.0f cd/m2%s", ColorShortName(c).c_str(), t.srcPeak, t.toneMap ? ", tone-mapped" : "");
+        printf("\t%s: content peak %.0f cd/m2%s", ColorShortName(c).c_str(), t.srcPeak, t.toneMap != ToneCurve::None ? ", tone-mapped" : "");
     }
     if (img.IsCmyk())
         printf("\tCMYK %s (%s, table %.0f ms)", WideToUtf8(img.cmyk->name).c_str(), WideToUtf8(img.cmyk->from).c_str(), img.cmyk->buildMs);

@@ -869,7 +869,7 @@ void App::GdiPaint()
                 UpdateColorConversion();
                 conv = colorConv_.get();
             }
-            RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_, conv);
+            RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_, conv, image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
         }
         else gdiBuffer_.assign(size_t(w) * h, bg);
         BITMAPINFO bi{};
@@ -2099,6 +2099,7 @@ void App::FitStretch()
     Image& img = *image_;
     const float nominal = float(img.NominalMax());
     ComputeStats(img);
+    ComputeLightPeak(img);
     lockApplied_ = false;
     stretchFlat_ = false;
     // (A lock is a stretch: a gray view's alone, as ShownStretch has it.)
@@ -9470,9 +9471,12 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             const ColorTransform ct = MakeColorTransform(img, out);
             if (!view_.colorManage)
                 swprintf(buf, 512, L"Tone map  off: the auto stretch shows the raw signal (L: colour-managed view)\n");
-            else if (ct.toneMap)
-                swprintf(buf, 512, L"Tone map  content peak %.0f cd/m² -> %.0f cd/m² %s (BT.2390 EETF on maxRGB)\n", ct.srcPeak,
-                    ct.dstPeak, out.hdr ? L"display peak" : L"= SDR white");
+            else if (ct.toneMap == ToneCurve::Eetf)
+                swprintf(buf, 512, L"Tone map  content peak %.0f cd/m² -> %.0f cd/m² display peak (BT.2390 EETF on maxRGB)\n", ct.srcPeak,
+                    ct.dstPeak);
+            else if (ct.toneMap == ToneCurve::Sdr)
+                swprintf(buf, 512, L"Tone map  content peak %.0f cd/m² (99.94 %% of the pixels) -> SDR white (SKIV's curve on luminance)\n",
+                    ct.srcPeak);
             else
                 swprintf(buf, 512, L"Tone map  none: content peak %.0f cd/m² fits %.0f cd/m²\n", ct.srcPeak, ct.dstPeak);
             debug += buf;
@@ -10073,7 +10077,7 @@ void App::Render()
         if (shot_.gdi) {
             // The CPU (first-frame) renderer instead of the GPU frame: image only, no overlay.
             const double t0 = NowMs();
-            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_, colorConv_.get());
+            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_, colorConv_.get(), image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
             Log("gdi frame %dx%d: %.1f ms", clientW_, clientH_, NowMs() - t0);
             w = UINT(clientW_);
             h = UINT(clientH_);

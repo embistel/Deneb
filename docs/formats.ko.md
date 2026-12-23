@@ -400,7 +400,8 @@ DDS는 DirectXTex(Microsoft의 텍스처 라이브러리)가 읽고, 그것이 �
 `R8G8B8A8_UNORM_SRGB`, `R16G16B16A16_FLOAT` 포함)는 하나도 열지 못했고, BC4, BC5, 부호 있는 BC6H, BC7 sRGB도 열지
 못했습니다. 저장된 값은 그대로 둡니다(`_SRGB` 포맷의 값은 태그 없는 그림처럼 sRGB). 채널이 셋이나 넷인 half·float 포맷과
 BC6H는 Direct3D의 FP16 스왑 체인과 JPEG XR 캡처처럼 scRGB(BT.709, 선형, 1.0 = 80 cd/m²)이므로 HDR로 그립니다. SDR
-모니터에서 SDR 흰색 203 cd/m²일 때 1.0은 255 중 168로 보입니다. float 채널 하나(`R16_FLOAT`, `R32_FLOAT`)는 데이터로
+모니터에서 1.0은 203 cd/m²(SDR 흰색)를 넘지 않는 그림이면 255 중 168로 보이고, 더 밝은 그림이면 톤 매핑되어 더 어둡게
+보입니다([동작 원리](howto.ko.md)). float 채널 하나(`R16_FLOAT`, `R32_FLOAT`)는 데이터로
 보고 창(window)을 거쳐 보여 줍니다. 시험 파일에서 잰 결과: 비트 마스크 배치(RGBA·BGRA·BGRX 32-bit, RGB 24-bit, 휘도,
 휘도+알파), DX10 RGBA·BGRA 8-bit sRGB, RGBA 16-bit, half, float는 써 넣은 값과 정확히 같았고, 5:6:5는 비트 복제와 1단계
 이내였습니다. 무작위 블록(모든 모드 포함)의 BC7과 BC6H(부호 없음·부호 있음)는 GPU 자체 디코딩(Direct3D 11)과 비트까지

@@ -2,6 +2,7 @@
 #include "codec/gainmap.h"
 #include "codec/extensions.h"
 #include "codec/igpu.h"
+#include "color.h"
 
 #include <windows.h>
 
@@ -344,6 +345,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     if (opt.computeStats) {
         ComputeStats(*img);
         RefineBitDepth(*img);
+        ComputeLightPeak(*img);
     }
     if (img->tiles) img->tiles->SetFormat(*img);  // (its parts to come out as it has)
     return img;

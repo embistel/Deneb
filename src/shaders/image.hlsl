@@ -66,9 +66,9 @@ cbuffer CB : register(b0)
     uint   gOutput;        // 0 sRGB-encoded SDR swap chain, 1 linear scRGB (FP16 HDR swap chain)
     float  gRefWhite;      // cd/m2 of signal 1.0 (SDR, linear) or the HLG nominal peak
     float  gOutScale;      // cd/m2 -> output units
-    float  gSrcPeakPq;     // tone curve (BT.2390 EETF): source and target peaks as PQ codes
+    float  gSrcPeakPq;     // tone curve: source and target peaks as PQ codes
     float  gDstPeakPq;
-    uint   gToneMap;
+    uint   gToneMap;       // 0 none, 1 BT.2390 EETF on maxRGB (HDR output), 2 the SDR curve on luminance (color.h)
     float  gHlgGamma;
     float  gUiScale;       // scRGB value of SDR white (grid, digits, checkerboard on an HDR swap chain)
     float  gCubicB;        // Mitchell-Netravali family: Catmull-Rom B = 0, C = 1/2; Mitchell B = C = 1/3
@@ -405,6 +405,13 @@ float Eetf(float nits)
     }
     return PqToNits(e * gSrcPeakPq).x;
 }
+// The SDR curve (color.h) on a luminance (cd/m2): what to multiply the colour by.
+float SdrToneRatio(float lum)
+{
+    lum = max(lum, 1e-4);
+    float i = NitsToPq(lum);
+    return PqToNits(pow(i, 1.18) * (1 + gDstPeakPq / (gSrcPeakPq * gSrcPeakPq) * i) / (1 + i / gDstPeakPq)).x / lum;
+}
 // BT.709 <-> BT.2020 (linear, D65), rows: scRGB output keeps the colours BT.709 cannot hold, clipped to BT.2020.
 static const float3x3 k709To2020 = {0.6274039, 0.3292830, 0.0433131, 0.0690973, 0.9195404, 0.0113623,
                                     0.0163914, 0.0880133, 0.8955953};
@@ -425,7 +432,8 @@ float3 ManagedColor(float3 s)
     // SDR: clipped to the output's primaries. scRGB: negative BT.709 values are the wider colours, which Windows
     // shows on an HDR display; only what lies outside BT.2020 too is clipped (a float file's stray negatives).
     rgb = gOutput == 1 ? mul(k2020To709, max(mul(k709To2020, rgb), 0)) : max(rgb, 0);
-    if (gToneMap) {
+    if (gToneMap == 2) rgb *= SdrToneRatio(dot(nits, float3(gCsc0.w, gCsc1.w, gCsc2.w)));
+    else if (gToneMap) {
         float m = max(rgb.r, max(rgb.g, rgb.b));
         if (m > 0) rgb *= Eetf(m) / m;
     }

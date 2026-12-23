@@ -174,6 +174,9 @@ public:
     void QueryDisplay();
     void ForceHdrDisplay(float peakNits, float sdrWhiteNits);  // testing on SDR monitors (--hdr-display)
     bool DisplayIsHdr() const { return display_.hdr; }
+    // The same before the display was read, for the first frame of an HDR image: asked of Windows' display
+    // configuration for the monitor under window, without DXGI (0.2 ms).
+    bool MonitorIsHdr(HWND window) const;
     // The display's headroom for a gain map (codec/gainmap.h): log2 of its peak over its SDR white; 0 for an SDR one.
     float DisplayHeadroom() const { return display_.hdr && display_.peakNits > display_.sdrWhiteNits ? std::log2(display_.peakNits / display_.sdrWhiteNits) : 0.0f; }
     float DisplaySdrWhiteNits() const { return display_.sdrWhiteNits; }

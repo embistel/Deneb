@@ -453,7 +453,8 @@ until 1.7.11 opened BC1 to BC3 but none of the 18 uncompressed and BC6H / BC7 te
 bit masks, DX10 `R8G8B8A8_UNORM_SRGB`, `R16G16B16A16_FLOAT` among them), nor BC4, BC5, signed BC6H or BC7 sRGB. Stored
 values are kept as they are (an `_SRGB` format's are sRGB, as an untagged picture's). Half and float formats of three or
 four channels, and BC6H, are scRGB (BT.709, linear, 1.0 = 80 cd/m²), as Direct3D's FP16 swap chains and JPEG XR captures
-have it, so they are drawn as HDR: on an SDR monitor 1.0 shows as 168 of 255, at SDR white 203 cd/m². One float channel
+have it, so they are drawn as HDR: on an SDR monitor 1.0 shows as 168 of 255 in a picture
+that stays under 203 cd/m² (SDR white), and darker in a brighter one, which is tone-mapped ([How it works](howto.md)). One float channel
 (`R16_FLOAT`, `R32_FLOAT`) is data, shown through its window. Measured on test files: bit-mask layouts (RGBA, BGRA and
 BGRX 32-bit, RGB 24-bit, luminance, luminance and alpha), DX10 RGBA and BGRA 8-bit sRGB, RGBA 16-bit, half and float
 gave the values written exactly, 5:6:5 within one level of bit replication; BC7 and BC6H (unsigned and signed) on random

@@ -224,14 +224,15 @@ bool D3dDebug()
     return on;
 }
 
-// Windows "SDR content brightness" of the display whose GDI name is gdiName, in cd/m² (80 when unknown).
-float SdrWhiteNits(const wchar_t* gdiName)
+// What type says of the display whose GDI name is gdiName, into info (a DISPLAYCONFIG_ struct); false when unknown.
+template <class Info>
+bool DisplayDetail(const wchar_t* gdiName, DISPLAYCONFIG_DEVICE_INFO_TYPE type, Info& info)
 {
     UINT32 np = 0, nm = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return 80.0f;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return false;
     std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
     std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) return 80.0f;
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS) return false;
     for (UINT32 i = 0; i < np; ++i) {
         DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
         src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
@@ -239,14 +240,21 @@ float SdrWhiteNits(const wchar_t* gdiName)
         src.header.adapterId = paths[i].sourceInfo.adapterId;
         src.header.id = paths[i].sourceInfo.id;
         if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS || wcscmp(src.viewGdiDeviceName, gdiName) != 0) continue;
-        DISPLAYCONFIG_SDR_WHITE_LEVEL wl{};
-        wl.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
-        wl.header.size = sizeof(wl);
-        wl.header.adapterId = paths[i].targetInfo.adapterId;
-        wl.header.id = paths[i].targetInfo.id;
-        if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel) return wl.SDRWhiteLevel / 1000.0f * 80.0f;
+        info = {};
+        info.header.type = type;
+        info.header.size = sizeof(info);
+        info.header.adapterId = paths[i].targetInfo.adapterId;
+        info.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&info.header) == ERROR_SUCCESS) return true;
     }
-    return 80.0f;
+    return false;
+}
+
+// Windows "SDR content brightness" of the display whose GDI name is gdiName, in cd/m² (80 when unknown).
+float SdrWhiteNits(const wchar_t* gdiName)
+{
+    DISPLAYCONFIG_SDR_WHITE_LEVEL wl;
+    return DisplayDetail(gdiName, DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, wl) && wl.SDRWhiteLevel ? wl.SDRWhiteLevel / 1000.0f * 80.0f : 80.0f;
 }
 }
 
@@ -926,6 +934,17 @@ void Renderer::QueryDisplay()
     display_ = d;
 }
 
+bool Renderer::MonitorIsHdr(HWND window) const
+{
+    if (displayForced_ || display_.monitor) return display_.hdr;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO ac;
+    // (wideColorEnforced: an SDR monitor with Windows' automatic colour management on)
+    return GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi) &&
+           DisplayDetail(mi.szDevice, DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, ac) && ac.advancedColorEnabled && !ac.wideColorEnforced;
+}
+
 void Renderer::ForceHdrDisplay(float peakNits, float sdrWhiteNits)
 {
     displayForced_ = true;
@@ -1271,7 +1290,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     c.outScale = ct.outScale;
     c.srcPeakPq = ct.srcPeakPq;
     c.dstPeakPq = ct.dstPeakPq;
-    c.toneMap = ct.toneMap ? 1u : 0u;
+    c.toneMap = uint32_t(ct.toneMap);
     c.hlgGamma = ct.hlgGamma;
     c.uiScale = output_.hdr ? output_.sdrWhiteNits / kScRgbUnit : 1.0f;
     c.tileStride = float(grid.tileSize);
