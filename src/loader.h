@@ -40,6 +40,7 @@ struct CacheEntry {
     // the window's next frame would wait for the upload (hundreds of ms for a gigapixel image) and stall what moves.
     std::atomic<bool> uploading{false};
     std::mutex uploadMutex;
+    std::atomic<bool> windowWaits{false};  // for that one: the window is about to draw it (EnsureGpu)
     bool uploadTried = false;  // under the loader's lock: its image went (or is going) onto the GPU once, gpu or not
     bool bgJob = false;        // under the loader's lock: a background decode of it is under way
     Progress progress;         // while it is decoded: reading, decoding, uploading (LoadProgress)
@@ -124,8 +125,9 @@ public:
     EntryPtr WaitFor(const std::wstring& path, double timeoutMs, bool previewIsEnough = false);
     // Entry that has either the finished image or a preview.
     EntryPtr GetShowable(const std::wstring& path);
-    // GPU textures for an entry's image (or preview), uploading now if nobody has yet. Thread-safe.
-    GpuImagePtr EnsureGpu(const EntryPtr& e, bool preview);
+    // GPU textures for an entry's image (or preview), uploading now if nobody has yet. Thread-safe. ahead: a worker's, for
+    // an image the window does not wait for (UploadAhead).
+    GpuImagePtr EnsureGpu(const EntryPtr& e, bool preview, bool ahead = false);
     bool DeviceReady() const { return deviceReady_; }
     // Drops a cached entry (reload).
     void Evict(const std::wstring& path);

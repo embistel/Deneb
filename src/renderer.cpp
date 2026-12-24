@@ -413,7 +413,7 @@ void Renderer::Resize(UINT w, UINT h)
     if (onAfterResize) onAfterResize();
 }
 
-GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) const
+GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic, const UploadAhead* ahead) const
 {
     if (!device_) { err = "no GPU device"; return nullptr; }
     // Whole, with the reduced levels zooming out below 50% adds (a third more, or 4/3 for a 1-ch Bayer RAW whose
@@ -421,9 +421,9 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) c
     const bool bayer = img.IsRawBayer();
     const uint64_t whole = uint64_t(img.TotalBytes());
     const uint64_t mipsEst = bayer ? whole * 4 / 3 : whole / 3;
-    if (img.tiles) return UploadStreamed(img, err);  // (more of it in its file)
+    if (img.tiles) return UploadStreamed(img, err, ahead);  // (more of it in its file)
     if (!dynamic && !img.IsPreview() && whole + mipsEst > streamBudget_.load(std::memory_order_relaxed)) {
-        GpuImagePtr s = UploadStreamed(img, err);
+        GpuImagePtr s = UploadStreamed(img, err, ahead);
         if (s || !err.empty()) return s;
     }
     auto gpu = std::make_shared<GpuImage>();
@@ -482,7 +482,7 @@ GpuImagePtr Renderer::Upload(const Image& img, std::string& err, bool dynamic) c
 // on) are uploaded now and always kept: the whole image can be drawn from them at once.
 // A picture too large for the memory (Image::tiles): the pyramid is the full picture's, img its level baseShift (which
 // takes the place of level 0 in the above), and the finer levels come from its file while they are drawn (TileFetcher).
-GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
+GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err, const UploadAhead* ahead) const
 {
     const double t0 = NowMs();
     const bool bayer = img.IsRawBayer();
@@ -583,33 +583,51 @@ GpuImagePtr Renderer::UploadStreamed(const Image& img, std::string& err) const
         }
     }
     // The level fit-to-window needs in the window as it is now, when the budget has room for all of it: here too, so
-    // an image decoded ahead while browsing is sharp from its first frame. It is the first to go when tiles must.
+    // an image decoded ahead while browsing is sharp from its first frame. It is the first to go when tiles must. One
+    // that is not on screen yet gets it beyond the budget too (UploadAhead), until it is.
     const double tPinned = NowMs();
     const UINT vw = viewW_, vh = viewH_;
-    int fitLevel = -1;
-    if (vw && vh) {
-        const double fit = std::min({double(vw) / gpu->width, double(vh) / gpu->height, 1.0});
-        const int l = fit >= 1.0 ? 0 : int(std::floor(std::log2(1.0 / fit)));
-        const uint64_t budget = streamBudget_.load(std::memory_order_relaxed);
-        if (l >= int(base) && size_t(l) < firstPinned) {
-            const size_t lpb = StreamLevelBytesPerPixel(*gpu, gpu->levels[size_t(l)].shift);
-            if (gpu->pinnedBytes + uint64_t(gpu->levels[size_t(l)].width) * gpu->levels[size_t(l)].height * lpb <= budget) {
-                Buffer scratch;
-                StreamLevel& fl = gpu->levels[size_t(l)];
-                for (GpuTile& t : fl.tiles) {
-                    if (!MakeStreamTile(*gpu, fl, t, &img, scratch)) break;
-                    gpu->residentBytes += StreamTileVramBytes(*gpu, fl.shift, t.w, t.h);
-                }
-                fitLevel = l;
+    const uint64_t budget = streamBudget_.load(std::memory_order_relaxed);
+    gpu->fitMost = std::max(budget, ahead ? std::min(ahead->most, VideoMemoryBudget() / 16) : 0);
+    const bool within = FitLevel(*gpu, budget) >= 0;
+    const int fitLevel = within || (ahead && ahead->still) ? FitLevel(*gpu, gpu->fitMost) : -1;
+    if (fitLevel >= 0) {
+        Buffer scratch;
+        StreamLevel& fl = gpu->levels[size_t(fitLevel)];
+        // Beyond the budget the image on screen goes first (at launch its own tiles are still coming in). A second at the
+        // most: a window that is covered draws nothing.
+        double waited = 0;
+        const auto goOn = [&] {
+            while (ahead->still()) {
+                if (streamSettled_ || waited > 1000) return true;
+                const double t = NowMs();
+                Sleep(5);
+                waited += NowMs() - t;
             }
+            return false;
+        };
+        for (GpuTile& t : fl.tiles) {
+            if ((!within && !goOn()) || !MakeStreamTile(*gpu, fl, t, &img, scratch)) break;
+            gpu->residentBytes += StreamTileVramBytes(*gpu, fl.shift, t.w, t.h);
         }
     }
     gpu->bytes = gpu->pinnedBytes + cpuBytes;
     Log("streamed %ux%u: %zu levels of %u px tiles, levels %zu+ kept on the GPU (%.1f MB in %.1f ms), CPU pyramid %.1f MB in "
         "%.1f ms, fit level %d for %ux%u (%.1f MB in %.1f ms), budget %.0f MB", gpu->width, gpu->height, gpu->levels.size(), tileSize,
         firstPinned, gpu->pinnedBytes / 1048576.0, tPinned - tPyramid, cpuBytes / 1048576.0, tPyramid - t0, fitLevel, vw, vh,
-        gpu->residentBytes / 1048576.0, NowMs() - tPinned, streamBudget_.load() / 1048576.0);
+        gpu->residentBytes / 1048576.0, NowMs() - tPinned, budget / 1048576.0);
     return gpu;
+}
+
+int Renderer::FitLevel(const GpuImage& gpu, uint64_t most) const
+{
+    const UINT vw = viewW_, vh = viewH_;
+    if (!vw || !vh || gpu.levels.empty()) return -1;
+    const double fit = std::min({double(vw) / gpu.width, double(vh) / gpu.height, 1.0});
+    const size_t l = fit >= 1.0 ? 0 : size_t(std::floor(std::log2(1.0 / fit)));
+    if (l < gpu.baseShift || l >= gpu.levels.size() || gpu.levels[l].pinned) return -1;
+    const uint64_t bytes = uint64_t(gpu.levels[l].width) * gpu.levels[l].height * StreamLevelBytesPerPixel(gpu, gpu.levels[l].shift);
+    return gpu.pinnedBytes + bytes <= most ? int(l) : -1;
 }
 
 bool Renderer::MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile& t, const Image* src, Buffer& scratch) const
@@ -663,20 +681,43 @@ bool Renderer::UploadStreamTile(GpuImage& gpu, StreamLevel& l, size_t index, con
     return true;
 }
 
-void Renderer::ReleaseStreamTiles(GpuImage& gpu)
+void Renderer::ReleaseStreamTiles(GpuImage& gpu, int keep)
 {
+    uint64_t kept = 0;
     for (StreamLevel& l : gpu.levels) {
         if (l.pinned) continue;
         for (GpuTile& t : l.tiles) {
+            if (int(l.shift) == keep) {
+                if (t.srv) kept += StreamTileVramBytes(gpu, l.shift, t.w, t.h);
+                continue;
+            }
             t.srv.Reset();
             t.tex.Reset();
         }
     }
-    gpu.residentBytes = 0;
+    gpu.residentBytes = kept;
     if (gpu.fetch) gpu.fetch->Clear();
 }
 
-uint64_t Renderer::VideoMemoryUsage() const
+void Renderer::TrimStreamed(std::vector<GpuImagePtr> images)
+{
+    const GpuImagePtr shown = lastStreamed_.lock();
+    std::erase_if(images, [&](const GpuImagePtr& g) { return !g || !g->streamed || !g->residentBytes || g == shown; });
+    uint64_t total = 0;
+    for (const GpuImagePtr& g : images) total += g->residentBytes;
+    if (!total) return;
+    const uint64_t most = std::max(VideoMemoryBudget() / 4, streamBudget_.load(std::memory_order_relaxed));
+    if (total <= most) return;
+    std::sort(images.begin(), images.end(), [](const GpuImagePtr& a, const GpuImagePtr& b) { return a->lastDrawn < b->lastDrawn; });
+    for (const GpuImagePtr& g : images) {
+        if (total <= most) break;
+        total -= g->residentBytes;
+        ReleaseStreamTiles(*g);
+    }
+    Log("stream: images left behind keep %.0f MB of tiles (of at most %.0f)", total / 1048576.0, most / 1048576.0);
+}
+
+DXGI_QUERY_VIDEO_MEMORY_INFO Renderer::VideoMemory() const
 {
     ComPtr<IDXGIDevice> dxgiDevice;
     ComPtr<IDXGIAdapter> adapter;
@@ -684,8 +725,8 @@ uint64_t Renderer::VideoMemoryUsage() const
     DXGI_QUERY_VIDEO_MEMORY_INFO info{};
     if (!device_ || FAILED(device_.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(&adapter)) || FAILED(adapter.As(&adapter3)) ||
         FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
-        return 0;
-    return info.CurrentUsage;
+        return {};
+    return info;
 }
 
 bool Renderer::UpdateImage(GpuImage& gpu, const Image& img)
@@ -913,6 +954,7 @@ void Renderer::QueryDisplay()
     // A fresh factory: an old one keeps the output state it saw when created (HDR toggled since).
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
+    displayFactory_ = factory;
     const HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
     DisplayInfo d;
     d.monitor = mon;
@@ -1079,15 +1121,18 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
             adjust = &noCurve;
         }
     }
-    // Only the streamed image on screen keeps tiles beyond its pinned levels.
+    // Only the streamed image on screen keeps tiles beyond its pinned levels; the one before it those that show it whole
+    // (a step back is as quick as a step on: TrimStreamed).
     if (const GpuImagePtr last = lastStreamed_.lock(); last && last.get() != &gpu) {
-        ReleaseStreamTiles(*last);
+        ReleaseStreamTiles(*last, FitLevel(*last, last->fitMost));
         lastStreamed_.reset();
     }
     if (gpu.streamed) {
         DrawStreamed(gpu, img, view, adjust);
+        streamSettled_ = !streamPending_ && !streamAwaited_;
         return;
     }
+    streamSettled_ = true;
     // A preview (reduced resolution or embedded) is drawn with its pixels scaled up; no grid/values on it.
     ViewState v = view;
     if (img.IsPreview()) {
@@ -1381,6 +1426,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
 void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust)
 {
     lastStreamed_ = gpu.weak_from_this();
+    gpu.lastDrawn = frame_;
     // Levels 0 and 1 are read from the image the GpuImage was made from: without it, level 2 is the finest.
     const StreamLevel& own = gpu.levels[std::min(size_t(gpu.baseShift), gpu.levels.size() - 1)];
     const bool haveSource = img.width == own.width && img.height == own.height && img.channels == gpu.channels && img.type == gpu.type &&
