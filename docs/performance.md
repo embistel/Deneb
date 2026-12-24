@@ -86,7 +86,6 @@ Time from launch to the image being visible on screen (median of 5, ms, lower is
 | Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless | 148 MP lossless map |
 |---|---|---|---|---|---|---|---|
 | **Deneb 1.7.13** | **174** | **265** | **405** | **542** | **310** | **762** | **1109** |
-| Deneb 1.7.13 (opened as from Explorer) | 483 | 604 | 709 | 885 | 616 | 1049 | 1443 |
 | Glide (Speed Boost) | 606 | 747 | 979 | 1526 | 1008 | 2481 | 2854 |
 | QuickView 6.59 | 1274 | 1237 | 1755 | 1934 | 1282 | 2745 ¹ | 2613 |
 | nomacs 3.22.5 | 1218 | 1383 | 1546 | 2093 | 1651 | 3712 | 4755 |
@@ -102,9 +101,9 @@ Time from launch to the image being visible on screen (median of 5, ms, lower is
 
 - **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless ones are a 20 MP and a 100 MP photo and a drawn city map of 14000×10570 (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
 - **Time**: `tools/viewbench.py`, as for JPEG, on a 30 Hz monitor (±33 ms), the files already in Windows' file cache. Glide with Speed Boost and ImageGlass ran in two sessions of their own right after the others, each beside Deneb, which came within -2% to +6% of the table values. Deneb showed every file first, 2.4–3.3× sooner than the next fastest viewer of the same session.
-- **Photonaut 1.0.1** is a Microsoft Store app, so it can only be opened through its file type, as Explorer does on a double-click. That adds to a launch: Deneb opened the same way took 0.29–0.34 s longer (the second row), and compared like that it was 3.4–6.0× sooner than Photonaut. Most of Photonaut's time is its own start: every file up to 100 MP lossy and 20 MP lossless took 2.8–3.0 s, the two larger lossless ones 5.3 and 6.5 s. With Photonaut already running, another photo in its window, these were 1.6–3.0 s, 5.1 s and 6.6 s. It ran as installed: the free viewer, no catalogue. Its site presents it for Windows 11; the package also installs on Windows 10, which this PC runs.
+- **Photonaut 1.0.1** is a Microsoft Store app, so it can only be opened through its file type, as Explorer does on a double-click. That adds to a launch: Deneb opened the same way took 0.29–0.34 s longer (483 ms for the 2 MP file, 1443 ms for the map), and compared like that it was 3.4–6.0× sooner than Photonaut. Most of Photonaut's time is its own start: every file up to 100 MP lossy and 20 MP lossless took 2.8–3.0 s, the two larger lossless ones 5.3 and 6.5 s. With Photonaut already running, another photo in its window, these were 1.6–3.0 s, 5.1 s and 6.6 s. It ran as installed: the free viewer, no catalogue. Its site presents it for Windows 11; the package also installs on Windows 10, which this PC runs.
+- **Photonaut and this PC's 32 cores**: Photonaut kept about 16 cores busy while it decoded, also where there were more, so this PC makes it look slower than one with 16 cores or fewer would. With every program limited to 32, 16 and 8 cores, decoding the 148 MP map took Photonaut about 4.1, 3.8 and 6.8 s (estimated from its CPU use), Deneb 1.7.11 1.9, 3.6 and 6.9 s, and Deneb 1.7.13 0.8, 1.5 and 3.0 s.
 - **What counted as visible**: the screen at that moment was kept for every run and checked. QuickView was still showing a coarse picture of the 100 MP lossless file in all 5 runs, so its full picture came later than the table says. ImageGlass stretches Explorer's thumbnail over its window while it decodes; it was measured with that preview (`EnableImagePreview`) off, so its times are for the whole image. One run of Glide with Speed Boost was repeated, a window of Glide's own having covered the middle of the photo.
-- **Deneb 1.6.1** had taken 184, 288, 442, 642, 510 and 1513 ms for the first six files on this PC (15 December 2026). 1.7.13 decodes JPEG XL faster, lossless files above all ([Formats](formats.md)).
 
 <details>
 <summary>Memory with the 100 MP files open (MB)</summary>
@@ -120,6 +119,24 @@ Time from launch to the image being visible on screen (median of 5, ms, lower is
 `tools/viewmem.py`, median of 3: peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled about 11 s after launch; GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters. Glide was measured from a fresh start. Deneb keeps the full-resolution image in RAM for pixel-value inspection and sends an image this large to the GPU in tiles within a video memory budget (see *Huge images* in [How it works](howto.md)).
 
 </details>
+
+### Deneb 1.7.13 against 1.7.11 (JPEG XL)
+
+1.7.13 decodes JPEG XL faster: it has a loop of its own for lossless images inside libjxl, which is now compiled by Clang ([Formats](formats.md)). Both versions on the same files and the same PC, in one session (24 December 2026, ms, lower is better):
+
+| Image | On screen, 1.7.11 | On screen, 1.7.13 | Change | Decode alone, 1.7.11 | Decode alone, 1.7.13 | Change |
+|---|---|---|---|---|---|---|
+| 148 MP map, lossless | 2141 | **1085** | -49% | 1931 | **923** | -52% |
+| 100 MP, lossless | 1498 | **755** | -50% | 1317 | **590** | -55% |
+| 20 MP, lossless | 484 | **307** | -37% | 314 | **163** | -48% |
+| 100 MP, lossy | 639 | **539** | -16% | 394 | **290** | -26% |
+| 45 MP, lossy | 430 | **405** | -6% | 180 | **140** | -22% |
+| 20 MP, lossy | 275 | **253** | -8% | 102 | **79** | -22% |
+| 2 MP, lossy | 180 | **168** | -6% | 32 | **27** | -16% |
+
+- **On screen**: from launch to the image being visible, median of 9 runs after a first one that was not counted, the versions by turns; both as released (the portable packages), ±33 ms. It includes the program's start, which did not change, so small files gain little: the differences of the lossy files up to 45 MP are smaller than one step of this 30 Hz monitor.
+- **Decode alone**: `deneb-cli bench`, file reading included, best of 20 runs in two rounds.
+- The pixels are the same in both versions. Lossless files made with the encoder's fastest setting or its faster-decoding options gain little.
 
 ### Earlier, on the Core i9 laptop (JPEG XL)
 
