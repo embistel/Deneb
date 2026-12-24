@@ -1162,7 +1162,7 @@ private:
         ViewState view;
         AdjustConstants adjust;
         uint64_t curves;  // a hash of the curve table in use, 0 none
-        float white;
+        float white, peak;
         uint32_t bg;
         int w, h;
         bool hasAdjust, hdr;

@@ -9892,14 +9892,15 @@ bool App::TakeShot()
 }
 
 // HDR images on an HDR monitor get an FP16 scRGB swap chain; everything else (and every SDR monitor) stays on the
-// BGRA8 one. The monitor is only queried while an HDR image is on screen.
+// BGRA8 one. The monitor is only queried while an HDR image is on screen, and again when its state has changed since (its
+// peak follows the brightness on a laptop: a curve made for a higher peak clips, for a lower one stays dim).
 void App::UpdateOutput()
 {
     const bool hdrImage = image_ && image_->color.IsHdr() && view_.colorManage;
     // An image with a gain map: the monitor is read as for HDR images, and the image decoded again as its HDR
     // rendition when the monitor is HDR (as its base again when it no longer is).
     const bool gainMap = image_ && image_->gainMap;
-    if ((hdrImage || gainMap) && !displayQueried_) {
+    if ((hdrImage || gainMap) && (!displayQueried_ || !renderer_.DisplayCurrent())) {
         renderer_.QueryDisplay();
         displayQueried_ = true;
     }
@@ -9994,6 +9995,7 @@ void App::Render()
         }
         key.hdr = renderer_.Output().hdr;
         key.white = renderer_.Output().sdrWhiteNits;
+        key.peak = renderer_.Output().peakNits;
         key.bg = bg;
         key.w = clientW_;
         key.h = clientH_;
@@ -12607,6 +12609,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             const std::wstring wasPath = displayColor_.path, wasMode = displayColor_.mode;
             ReadDisplayColor();
             if (displayColor_.key != was || displayColor_.path != wasPath || displayColor_.mode != wasMode) Invalidate();
+        }
+        // The SDR white of an HDR display is a slider there too, which DXGI does not tell of: read again for an HDR image.
+        if (wp && displayQueried_) {
+            displayQueried_ = false;
+            if (image_ && (image_->color.IsHdr() || image_->gainMap)) Invalidate();
         }
         break;
     case WM_DISPLAYCHANGE:  // also sent when Windows HDR is switched on or off

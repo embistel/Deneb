@@ -8,7 +8,7 @@
 #include "tilefetch.h"
 
 #include <d3d11_4.h>
-#include <dxgi1_2.h>
+#include <dxgi1_4.h>
 #include <windows.h>
 #include <wrl/client.h>
 
@@ -72,12 +72,20 @@ struct GpuImage : std::enable_shared_from_this<GpuImage> {
     std::vector<StreamLevel> levels;    // streamed: level 0 (full resolution) first
     uint64_t pinnedBytes = 0;           // streamed: video memory of the pinned levels
     std::atomic<uint64_t> residentBytes{0};  // streamed: video memory of the tiles uploaded on demand (UI thread)
+    uint64_t fitMost = 0;               // streamed: the level fit-to-window needs is uploaded ahead and kept up to this
+    uint64_t lastDrawn = 0;             // streamed: the frame that last drew it (UI thread)
     // A picture too large for the memory (Image::tiles): its Image is level baseShift of the pyramid, the finer ones are read
     // from its file as they are drawn. 0 and null: the Image is level 0.
     uint32_t baseShift = 0;
     std::shared_ptr<TileFetcher> fetch;
 };
 using GpuImagePtr = std::shared_ptr<GpuImage>;
+
+// An upload of an image that is not on screen yet (Renderer::Upload).
+struct UploadAhead {
+    uint64_t most = 0;            // bytes the tiles of one image may take beyond the stream budget (0: none)
+    std::function<bool()> still;  // false once it is on screen: what is there is shown, the rest comes while it is drawn (null: it is)
+};
 
 // Samples of a rectangle of an image on the GPU, planar (one buffer per channel: gray, gray + alpha, RGB,
 // RGBA), rows padded to 4 bytes: the layout nvJPEG2000 encodes straight from device memory. Written by
@@ -172,6 +180,9 @@ public:
     // so SDR sessions never pay for it. SetHdrOutput switches the swap chain between BGRA8 (SDR) and FP16 scRGB
     // (DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709); it stays SDR unless the display is HDR.
     void QueryDisplay();
+    // Whether the outputs are still as QueryDisplay read them (IDXGIFactory1::IsCurrent; a laptop's peak follows its
+    // brightness). True before the first.
+    bool DisplayCurrent() const { return displayForced_ || !displayFactory_ || displayFactory_->IsCurrent(); }
     void ForceHdrDisplay(float peakNits, float sdrWhiteNits);  // testing on SDR monitors (--hdr-display)
     bool DisplayIsHdr() const { return display_.hdr; }
     // The display's headroom for a gain map (codec/gainmap.h): log2 of its peak over its SDR white; 0 for an SDR one.
@@ -185,7 +196,10 @@ public:
     // Thread-safe (uses only the free-threaded device). dynamic: textures UpdateImage can overwrite later.
     // An image whose textures (with their reduced levels) would take more than the stream budget is streamed: only
     // the coarse levels of a pyramid are uploaded here, the rest while it is drawn (see GpuImage).
-    GpuImagePtr Upload(const Image& img, std::string& err, bool dynamic = false) const;
+    // The level fit-to-window needs is uploaded too while the budget has room for it, and for a neighbour of the image on
+    // screen (ahead) also where it is more: all of it is on screen once that one is shown, so it takes no more then, and
+    // stepping to it shows no tiles coming in. Up to ahead->most and a sixteenth of the video memory.
+    GpuImagePtr Upload(const Image& img, std::string& err, bool dynamic = false, const UploadAhead* ahead = nullptr) const;
 
     // Video memory one image may keep (Deneb.ini vram-budget, MB): larger images are streamed in tiles. The tiles
     // on screen are always kept, so an image drawn at full resolution on a large monitor can use a little more.
@@ -197,8 +211,12 @@ public:
     // OnTilesRead's function is called (any thread; set before the first upload).
     bool StreamAwaited() const { return streamAwaited_; }
     void OnTilesRead(std::function<void()> f) { tilesRead_ = std::move(f); }
-    // This process's use of the adapter's local (dedicated) video memory, in bytes (0 when unknown).
-    uint64_t VideoMemoryUsage() const;
+    // This process's use of the adapter's local (dedicated) video memory, in bytes (0 when unknown); what Windows lets it use.
+    uint64_t VideoMemoryUsage() const { return VideoMemory().CurrentUsage; }
+    uint64_t VideoMemoryBudget() const { return VideoMemory().Budget; }
+    // Main thread only: streamed images kept beside the one on screen and its neighbours. Their tiles are let go, those
+    // drawn longest ago first, where they take more than a quarter of the video memory together.
+    void TrimStreamed(std::vector<GpuImagePtr> images);
     // Main thread only: replaces the pixels of a dynamic GpuImage with an image of the same size and format.
     bool UpdateImage(GpuImage& gpu, const Image& img);
 
@@ -301,13 +319,16 @@ private:
                    bool rawLevel, ID3D11ShaderResourceView* rawToneSrv, bool gpuIsRaw);
     void DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
     // The pyramid of a streamed image and its pinned levels; null with err empty when img is not worth streaming.
-    GpuImagePtr UploadStreamed(const Image& img, std::string& err) const;
+    GpuImagePtr UploadStreamed(const Image& img, std::string& err, const UploadAhead* ahead) const;
     // Makes the texture of tile t of level l of a streamed image (any thread); src: the image the GpuImage was made
     // from (its own level and the next are read from it), scratch: room for a tile of that one. False when it failed (logged).
     bool MakeStreamTile(const GpuImage& gpu, const StreamLevel& l, GpuTile& t, const Image* src, Buffer& scratch) const;
     // The same on the UI thread, counted in the image's resident bytes.
     bool UploadStreamTile(GpuImage& gpu, StreamLevel& l, size_t index, const Image* src);
-    void ReleaseStreamTiles(GpuImage& gpu);  // every tile uploaded on demand (pinned levels stay)
+    void ReleaseStreamTiles(GpuImage& gpu, int keep = -1);  // every tile uploaded on demand but level keep's (pinned levels stay)
+    // The level fit-to-window needs in the window as it is now: -1 when it is a pinned one, is not in memory or takes more than most.
+    int FitLevel(const GpuImage& gpu, uint64_t most) const;
+    DXGI_QUERY_VIDEO_MEMORY_INFO VideoMemory() const;
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
@@ -387,14 +408,16 @@ private:
         HMONITOR monitor = nullptr;
     } display_;
     bool displayForced_ = false;
+    ComPtr<IDXGIFactory1> displayFactory_;  // the one display_ was read with
     DXGI_FORMAT backFormat_ = DXGI_FORMAT_B8G8R8A8_UNORM;
     // Streaming.
     std::atomic<uint64_t> streamBudget_{uint64_t(128) << 20};
     uint64_t frame_ = 0;
     bool streamPending_ = false, streamAwaited_ = false;
+    std::atomic<bool> streamSettled_{false};  // the image on screen is drawn with all its tiles: the uploads ahead wait for it
     double awaitedSince_ = 0;  // when a frame first lacked tiles still in the image's file (0: none lacks any); for the log
     std::function<void()> tilesRead_;
-    std::weak_ptr<GpuImage> lastStreamed_;  // the streamed image last drawn: the only one that keeps on-demand tiles
+    std::weak_ptr<GpuImage> lastStreamed_;  // the streamed image last drawn: the others keep no tiles but those of FitLevel
     Buffer streamScratch_;                  // a level-1 tile, reduced from the image on the CPU
 };
 

@@ -208,6 +208,7 @@ void Loader::SetDeviceReady()
 
 void Loader::Request(const std::vector<std::wstring>& wanted, size_t nearEnd)
 {
+    std::vector<GpuImagePtr> left;  // on the GPU, no longer near the image on screen
     {
         std::lock_guard lk(m_);
         wanted_.clear();
@@ -263,9 +264,13 @@ void Loader::Request(const std::vector<std::wstring>& wanted, size_t nearEnd)
         }
         // Cancel decodes nobody wants any more (only cooperative decoders react).
         for (auto& [k, e] : entries_)
-            if (e->inFlight && !wantedSet_.count(k)) e->cancel = true;
+            if (!wantedSet_.count(k)) {
+                if (e->inFlight) e->cancel = true;
+                else if (e->gpu && !e->uploading) left.push_back(e->gpu);
+            }
         EvictLocked();
     }
+    if (!left.empty()) renderer_->TrimStreamed(std::move(left));
     cv_.notify_all();
 }
 
@@ -588,10 +593,12 @@ void Loader::EvictLocked()
     evictTotal_ = total;
 }
 
-GpuImagePtr Loader::EnsureGpu(const EntryPtr& e, bool preview)
+GpuImagePtr Loader::EnsureGpu(const EntryPtr& e, bool preview, bool ahead)
 {
     if (!e || !deviceReady_) return nullptr;
+    if (!ahead) e->windowWaits = true;   // (a worker's upload of it, waiting for the image on screen, ends at once)
     std::lock_guard ul(e->uploadMutex);  // one upload per entry, whoever asks first
+    if (!ahead) e->windowWaits = false;
     ImagePtr img;
     {
         std::lock_guard lk(m_);
@@ -600,8 +607,20 @@ GpuImagePtr Loader::EnsureGpu(const EntryPtr& e, bool preview)
     }
     if (!img) return nullptr;
     std::string err;
+    // A neighbour's upload goes on past the video memory budget while it is one (UploadAhead): a sixteenth of the memory
+    // budget, which counts what is on the GPU too, so that five of them do not push each other out.
+    UploadAhead beyond;
+    {
+        std::lock_guard lk(m_);
+        beyond.most = BudgetNow(evictTotal_) / 16;
+    }
+    if (ahead)
+        beyond.still = [&, k = Key(e->path)] {
+            std::lock_guard lk(m_);
+            return !e->windowWaits && !stop_ && !wanted_.empty() && wanted_[0] != k && wantedSet_.count(k) != 0;
+        };
     const double t0 = NowMs();
-    GpuImagePtr g = renderer_->Upload(*img, err);
+    GpuImagePtr g = renderer_->Upload(*img, err, false, &beyond);
     if (!preview) img->uploadMs = NowMs() - t0;
     Log("upload %s%s: %.1f ms %s", WideToUtf8(FileNameOf(e->path)).c_str(), preview ? " (preview)" : "", NowMs() - t0, err.c_str());
     std::lock_guard lk(m_);
@@ -771,7 +790,7 @@ void Loader::Worker()
         if (upload) {  // a page decoded in the background (or before the GPU device) has come near: onto the GPU
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             SetThreadBackground(!isCurrent);  // a neighbour's pyramid on the background pool (below)
-            EnsureGpu(job, false);
+            EnsureGpu(job, false, true);
             MeasureStretchAhead(job);  // (its auto stretch, on the GPU now)
             {
                 std::lock_guard lk(m_);
@@ -1031,7 +1050,7 @@ void Loader::Worker()
             // Not before the GPU device is there: the worker goes on decoding meanwhile (the window shows the image
             // without one), and a worker puts it on the GPU once it is (pick's uploads), its stretch with it.
             if (!background && deviceReady_) {
-                EnsureGpu(job, false);
+                EnsureGpu(job, false, true);
                 {
                     std::lock_guard lk(m_);
                     job->uploadTried = true;
