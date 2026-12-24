@@ -1,0 +1,1448 @@
+diff --git a/lib/jxl/base/bits.h b/lib/jxl/base/bits.h
+index a79fdc2..461890a 100644
+--- a/lib/jxl/base/bits.h
++++ b/lib/jxl/base/bits.h
+@@ -8,6 +8,7 @@
+ 
+ // Specialized instructions for processing register-sized bit arrays.
+ 
++#include "lib/jxl/base/arch_macros.h"
+ #include "lib/jxl/base/compiler_specific.h"
+ #include "lib/jxl/base/status.h"
+ 
+diff --git a/lib/jxl/dec_ans.h b/lib/jxl/dec_ans.h
+index 4e437ff..a3ccbe8 100644
+--- a/lib/jxl/dec_ans.h
++++ b/lib/jxl/dec_ans.h
+@@ -446,6 +446,8 @@ class ANSSymbolReader {
+   }
+ 
+  private:
++  friend struct MaFastReader;  // (Deneb: modular/encoding/dec_ma_fast.cc)
++
+   ANSSymbolReader(const ANSCode* code, BitReader* JXL_RESTRICT br,
+                   size_t distance_multiplier,
+                   AlignedMemory&& lz77_window_storage);
+diff --git a/lib/jxl/dec_bit_reader.h b/lib/jxl/dec_bit_reader.h
+index f7f53c1..3ba6b46 100644
+--- a/lib/jxl/dec_bit_reader.h
++++ b/lib/jxl/dec_bit_reader.h
+@@ -250,6 +250,8 @@ class BitReader {
+   }
+ 
+  private:
++  friend struct MaFastReader;  // (Deneb: modular/encoding/dec_ma_fast.cc)
++
+   // Separate function avoids inlining this relatively cold code into callers.
+   JXL_NOINLINE void BoundsCheckedRefill() {
+     const uint8_t* end = end_minus_8_ + 8;
+diff --git a/lib/jxl/modular/encoding/context_predict.h b/lib/jxl/modular/encoding/context_predict.h
+index 0a71bec..f0da4b3 100644
+--- a/lib/jxl/modular/encoding/context_predict.h
++++ b/lib/jxl/modular/encoding/context_predict.h
+@@ -69,7 +69,9 @@ struct Header : public Fields {
+ struct State {
+   pixel_type_w prediction[kNumPredictors] = {};
+   pixel_type_w pred = 0;  // *before* removing the added bits.
+-  std::vector<uint32_t> pred_errors[kNumPredictors];
++  // One after another for each pixel (Deneb: so that they load at once), after
++  // those of one more pixel that is not used here.
++  std::vector<uint32_t> pred_errors;
+   std::vector<int32_t> error;
+   const Header &header;
+ 
+@@ -93,10 +95,9 @@ struct State {
+   State(const Header &header, size_t xsize, size_t ysize) : header(header) {
+     // Extra margin to avoid out-of-bounds writes.
+     // All have space for two rows of data.
+-    for (auto &pred_error : pred_errors) {
+-      pred_error.resize((xsize + 2) * 2);
+-    }
+-    error.resize((xsize + 2) * 2);
++    pred_errors.resize((1 + (xsize + 2) * 2) * kNumPredictors);
++    // (Deneb: dec_ma_fast.cc reads eight errors at once.)
++    error.resize((xsize + 2) * 2 + 8);
+   }
+ 
+   // Approximates 4+(maxweight<<24)/(x+1), avoiding division
+@@ -145,8 +146,9 @@ struct State {
+     for (size_t i = 0; i < kNumPredictors; i++) {
+       // pred_errors[pos_N] also contains the error of pixel W.
+       // pred_errors[pos_NW] also contains the error of pixel WW.
+-      weights[i] = pred_errors[i][pos_N] + pred_errors[i][pos_NE] +
+-                   pred_errors[i][pos_NW];
++      weights[i] = pred_errors[(1 + pos_N) * kNumPredictors + i] +
++                   pred_errors[(1 + pos_NE) * kNumPredictors + i] +
++                   pred_errors[(1 + pos_NW) * kNumPredictors + i];
+       weights[i] = ErrorWeight(weights[i], header.w[i]);
+     }
+ 
+@@ -202,10 +204,10 @@ struct State {
+       pixel_type_w err =
+           (std::abs(prediction[i] - val) + kPredictionRound) >> kPredExtraBits;
+       // For predicting in the next row.
+-      pred_errors[i][cur_row + x] = err;
++      pred_errors[(1 + cur_row + x) * kNumPredictors + i] = err;
+       // Add the error on this pixel to the error on the NE pixel. This has the
+       // effect of adding the error on this pixel to the E and EE pixels.
+-      pred_errors[i][prev_row + x + 1] += err;
++      pred_errors[(1 + prev_row + x + 1) * kNumPredictors + i] += err;
+     }
+   }
+ };
+diff --git a/lib/jxl/modular/encoding/dec_ma_fast.cc b/lib/jxl/modular/encoding/dec_ma_fast.cc
+new file mode 100644
+index 0000000..a5bd55f
+--- /dev/null
++++ b/lib/jxl/modular/encoding/dec_ma_fast.cc
+@@ -0,0 +1,1235 @@
++// Copyright (c) the JPEG XL Project Authors. All rights reserved.
++//
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++#include "lib/jxl/modular/encoding/dec_ma_fast.h"
++
++#include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <utility>
++#include <vector>
++
++#include "lib/jxl/base/bits.h"
++#include "lib/jxl/base/byte_order.h"
++#include "lib/jxl/base/compiler_specific.h"
++#include "lib/jxl/pack_signed.h"
++
++#undef HWY_TARGET_INCLUDE
++#define HWY_TARGET_INCLUDE "lib/jxl/modular/encoding/dec_ma_fast.cc"
++#include <hwy/foreach_target.h>
++#include <hwy/highway.h>
++
++#ifndef LIB_JXL_MODULAR_ENCODING_DEC_MA_FAST_ONCE_
++#define LIB_JXL_MODULAR_ENCODING_DEC_MA_FAST_ONCE_
++namespace jxl {
++
++// The state of the entropy decoder and its bit reader, in local variables
++// while a row is decoded.
++struct MaFastReader {
++  MaFastReader(ANSSymbolReader* reader, BitReader* br)
++      : reader_(reader), br_(br) {
++    Load();
++  }
++  static bool Usable(const ANSSymbolReader& reader) {
++    return !reader.use_prefix_code_ && reader.lz77_window_ == nullptr;
++  }
++  static const AliasTable::Entry* Table(const ANSSymbolReader& reader,
++                                        size_t ctx) {
++    return reader.alias_tables_ + (ctx << reader.log_alpha_size_);
++  }
++  static const HybridUintConfig& Config(const ANSSymbolReader& reader,
++                                        size_t ctx) {
++    return reader.configs[ctx];
++  }
++  JXL_INLINE void Load() {
++    state = reader_->state_;
++    log_entry_size = reader_->log_entry_size_;
++    entry_size_minus_1 = reader_->entry_size_minus_1_;
++    buf = br_->buf_;
++    bits_in_buf = br_->bits_in_buf_;
++    next_byte = br_->next_byte_;
++    end_minus_8 = br_->end_minus_8_;
++  }
++  JXL_INLINE void Store() const {
++    reader_->state_ = state;
++    br_->buf_ = buf;
++    br_->bits_in_buf_ = bits_in_buf;
++    br_->next_byte_ = next_byte;
++  }
++  // As BitReader::Refill.
++  JXL_INLINE void Refill() {
++    if (JXL_UNLIKELY(next_byte > end_minus_8)) {
++      br_->buf_ = buf;
++      br_->bits_in_buf_ = bits_in_buf;
++      br_->next_byte_ = next_byte;
++      br_->BoundsCheckedRefill();
++      buf = br_->buf_;
++      bits_in_buf = br_->bits_in_buf_;
++      next_byte = br_->next_byte_;
++    } else {
++      buf |= LoadLE64(next_byte) << bits_in_buf;
++      next_byte += (63 - bits_in_buf) >> 3;
++      bits_in_buf |= 56;
++    }
++  }
++  JXL_INLINE uint64_t PeekBits(size_t n) const {
++    return buf & ((uint64_t{1} << n) - 1);
++  }
++  JXL_INLINE void Consume(size_t n) {
++    bits_in_buf -= n;
++    buf >>= n;
++  }
++  // As ANSSymbolReader::ReadSymbolANSWithoutRefill.
++  JXL_INLINE size_t Symbol(const AliasTable::Entry* JXL_RESTRICT table) {
++    const uint32_t res = state & (ANS_TAB_SIZE - 1u);
++    const AliasTable::Symbol symbol =
++        AliasTable::Lookup(table, res, log_entry_size, entry_size_minus_1);
++    const uint32_t s = static_cast<uint32_t>(
++        symbol.freq * (state >> ANS_LOG_TAB_SIZE) + symbol.offset);
++    const uint32_t refilled = (s << 16u) | static_cast<uint32_t>(buf & 0xFFFF);
++    const bool normalize = s < (1u << 16u);
++    state = normalize ? refilled : s;
++    Consume(normalize ? 16 : 0);
++    return symbol.value;
++  }
++
++  uint32_t state;
++  size_t log_entry_size;
++  size_t entry_size_minus_1;
++  uint64_t buf;
++  size_t bits_in_buf;
++  const uint8_t* next_byte;
++  const uint8_t* end_minus_8;
++
++ private:
++  ANSSymbolReader* reader_;
++  BitReader* br_;
++};
++
++namespace ma_fast {
++
++// A leaf of the tree with all that is needed to read its symbol.
++struct Leaf {
++  const AliasTable::Entry* table;
++  const uint64_t* tokens;  // see TokenTable
++  int32_t weighted;        // -1: the weighted predictor, else 0
++  uint16_t predictor;
++  uint16_t split_token;
++  int32_t multiplier;
++  int32_t offset;
++};
++
++// Values and prediction errors up to which 16-bit (kNarrow) and 32-bit
++// products are exact; rows with larger ones take the plain loop.
++template <bool kNarrow>
++struct Limits {
++  static constexpr int32_t kValue = kNarrow ? 511 : 1 << 18;
++  static constexpr int32_t kError = kNarrow ? 4095 : 1 << 21;
++};
++
++// How the leaf of a pixel is found.
++enum class Search {
++  // The tree uses the error of the weighted predictor alone.
++  kError,
++  // One (or two) words of masks. Property 11 depends on the row above alone and
++  // chooses a block: the tree without the decisions on that property. Every
++  // other property has a row of masks in the block for each interval between
++  // its thresholds; the rows of the pixel's properties ANDed leave one bit.
++  kBlocks,
++  kBlocks2,
++  // No blocks, and two steps: the first finds one of up to 64 subtrees (word 0
++  // of the rows), the second its leaf (word 1 + subtree).
++  kSteps,
++};
++
++struct Tables {
++  static constexpr size_t kProps = kNumNonrefProperties;
++  static constexpr size_t kBlockProp = 11;
++  // Of a property: value -> offset of its row (or block) in `masks`.
++  struct Rows {
++    const uint16_t* row = nullptr;
++    int64_t lo = 0;    // value of the first entry
++    int64_t last = 0;  // index of the last one, which larger values share
++  };
++  // Of properties 2 and 3 (y, x) and, for wide rows, of the others. The last
++  // is of property 11 again: the block's first leaf.
++  std::array<Rows, kProps + 1> clamped;
++  // For narrow rows: an entry for every value there can be, 0 in the middle.
++  std::array<const uint16_t*, kProps + 1> direct;
++  static constexpr int32_t kDirect = 2048;  // -kDirect..kDirect - 1
++  static constexpr int32_t kDirectError = 4096;
++
++  Search search = Search::kSteps;
++  std::vector<uint16_t> clamped_rows, direct_rows;
++  std::vector<uint64_t> masks;
++  std::vector<uint32_t> first_leaf;  // of each subtree or block
++  std::vector<Leaf> leaves;
++  std::vector<std::pair<HybridUintConfig, std::vector<uint64_t>>> tokens;
++  std::array<std::vector<int32_t>, kProps> split;
++  // Offset of the row of a property's lowest values, and from row to row.
++  std::array<size_t, kProps> first_row{};
++  std::array<size_t, kProps> stride{};
++  bool simple = true;  // the gradient and the weighted predictor, as they are
++  uint32_t used = 0;   // properties, a bit each
++  bool tried_clamped = false;
++  bool has_clamped = false;
++
++  const std::vector<int32_t>& SplitOf(size_t p) const {
++    return split[p == kProps ? kBlockProp : p];
++  }
++  bool Has(size_t p) const {
++    return p < kProps ? !split[p].empty()
++                      : (search == Search::kBlocks ||
++                         search == Search::kBlocks2) &&
++                            !split[kBlockProp].empty();
++  }
++  uint16_t Offset(size_t p, size_t interval) const {
++    return static_cast<uint16_t>(p == kProps
++                                     ? first_leaf[interval]
++                                     : first_row[p] + interval * stride[p]);
++  }
++};
++
++struct Node {
++  int32_t prop;  // -1: leaf
++  int32_t split;
++  uint32_t gt, le;  // children: value > split, value <= split
++  uint32_t leaves;
++  uint32_t flat;  // leaf: its index in the flat tree
++};
++
++inline uint32_t AddNode(const FlatTree& tree, uint32_t pos,
++                        std::vector<Node>* nodes) {
++  const FlatDecisionNode& f = tree[pos];
++  const uint32_t at = nodes->size();
++  if (f.property0 < 0) {
++    nodes->push_back({-1, 0, 0, 0, 1, pos});
++    return at;
++  }
++  nodes->push_back({f.property0, f.splitval0, 0, 0, 0, 0});
++  uint32_t side[2];
++  for (uint32_t i = 0; i < 2; ++i) {
++    if (f.properties[i] == 0) {  // a leaf, stored twice
++      side[i] = AddNode(tree, f.childID + 2 * i, nodes);
++      continue;
++    }
++    side[i] = nodes->size();
++    nodes->push_back({f.properties[i], f.splitvals[i], 0, 0, 0, 0});
++    const uint32_t gt = AddNode(tree, f.childID + 2 * i, nodes);
++    const uint32_t le = AddNode(tree, f.childID + 2 * i + 1, nodes);
++    Node& n = (*nodes)[side[i]];
++    n.gt = gt;
++    n.le = le;
++    n.leaves = (*nodes)[gt].leaves + (*nodes)[le].leaves;
++  }
++  Node& n = (*nodes)[at];
++  n.gt = side[0];
++  n.le = side[1];
++  n.leaves = (*nodes)[side[0]].leaves + (*nodes)[side[1]].leaves;
++  return at;
++}
++
++// Thresholds beyond this are the same as this one: no property reaches it.
++constexpr int32_t kMaxThreshold = 1 << 30;
++
++// How a token's value is read: number of extra bits (bits 0-7), their shift
++// (8-15) and what is added to them (32-63).
++// As ANSSymbolReader::ReadHybridUintConfig, for all tokens.
++inline std::vector<uint64_t> TokenTable(const HybridUintConfig& config) {
++  std::vector<uint64_t> table(ANS_MAX_ALPHABET_SIZE);
++  const uint32_t in_token = config.msb_in_token + config.lsb_in_token;
++  for (uint32_t token = 0; token < table.size(); ++token) {
++    if (token < config.split_token) {
++      table[token] = uint64_t{token} << 32;
++      continue;
++    }
++    const uint32_t nbits = (config.split_exponent - in_token +
++                            ((token - config.split_token) >> in_token)) &
++                           31u;
++    const uint64_t low = token & ((1u << config.lsb_in_token) - 1);
++    const uint64_t high = (1u << config.msb_in_token) |
++                          ((token >> config.lsb_in_token) &
++                           ((1u << config.msb_in_token) - 1));
++    const uint64_t base = ((high << nbits) << config.lsb_in_token) | low;
++    table[token] = (base << 32) | (config.lsb_in_token << 8) | nbits;
++  }
++  return table;
++}
++
++inline const uint64_t* Tokens(const HybridUintConfig& config, Tables* t) {
++  for (const auto& known : t->tokens) {
++    if (known.first.split_exponent == config.split_exponent &&
++        known.first.msb_in_token == config.msb_in_token &&
++        known.first.lsb_in_token == config.lsb_in_token) {
++      return known.second.data();
++    }
++  }
++  t->tokens.emplace_back(config, TokenTable(config));
++  return t->tokens.back().second.data();
++}
++
++inline int32_t ClampThreshold(int32_t v) {
++  return std::min(std::max(v, -kMaxThreshold), kMaxThreshold);
++}
++
++// The rows of properties `from`..`to` - 1 by value, the last values shared.
++inline bool FillClamped(Tables* t, size_t from, size_t to, size_t most,
++                        std::vector<uint16_t>* rows) {
++  size_t num = 1;
++  for (size_t p = from; p < to; ++p) {
++    if (!t->Has(p)) continue;
++    const auto& s = t->SplitOf(p);
++    num += static_cast<size_t>(int64_t{s.back()} - int64_t{s.front()} + 2);
++    if (num > most) return false;
++  }
++  rows->resize(num);
++  (*rows)[0] = 0;
++  size_t at = 1;
++  for (size_t p = from; p < to; ++p) {
++    auto& c = t->clamped[p];
++    const auto& s = t->SplitOf(p);
++    c.row = rows->data();
++    if (!t->Has(p)) continue;
++    c.row += at;
++    c.lo = s.front();
++    c.last = int64_t{s.back()} - s.front() + 1;
++    (*rows)[at++] = t->Offset(p, 0);
++    for (size_t i = 0; i < s.size(); ++i) {
++      const size_t n =
++          i + 1 < s.size() ? static_cast<size_t>(s[i + 1] - s[i]) : 1;
++      std::fill_n(rows->begin() + at, n, t->Offset(p, i + 1));
++      at += n;
++    }
++  }
++  return true;
++}
++
++inline void FillDirect(Tables* t) {
++  constexpr size_t kError = 2 * Tables::kDirectError;
++  constexpr size_t kOther = 2 * Tables::kDirect;
++  size_t num = kError;  // zeros: the row of a property that is not used
++  for (size_t p = 4; p <= Tables::kProps; ++p) {
++    if (t->Has(p)) num += p == kWPProp ? kError : kOther;
++  }
++  t->direct_rows.assign(num, 0);
++  size_t at = kError;
++  for (size_t p = 4; p <= Tables::kProps; ++p) {
++    const int32_t half =
++        p == kWPProp ? Tables::kDirectError : Tables::kDirect;
++    const auto& s = t->SplitOf(p);
++    t->direct[p] = t->direct_rows.data() + kError / 2;
++    if (!t->Has(p)) continue;
++    uint16_t* mid = t->direct_rows.data() + at + half;
++    t->direct[p] = mid;
++    int32_t v = -half;
++    for (size_t i = 0; i <= s.size(); ++i) {
++      // values up to and including the threshold
++      const int32_t end =
++          i < s.size() ? std::min(std::max(s[i], -half - 1), half - 1) + 1
++                       : half;
++      if (end > v) std::fill(mid + v, mid + end, t->Offset(p, i));
++      v = std::max(v, end);
++    }
++    at += 2 * half;
++  }
++}
++
++// Makes `masks`, `leaves` and what belongs to them out of the tree.
++class Builder {
++ public:
++  Builder(const FlatTree& tree, const ANSSymbolReader& reader, size_t pixels,
++          Tables* t)
++      : tree_(tree), reader_(reader), pixels_(pixels), t_(*t) {}
++
++  bool Run() {
++    if (tree_.size() > 4096 || tree_.size() * 4 > pixels_) return false;
++    nodes_.reserve(tree_.size() * 3);
++    AddNode(tree_, 0, &nodes_);
++    for (const Node& n : nodes_) {
++      if (n.prop < 0) {
++        const FlatDecisionNode& f = tree_[n.flat];
++        t_.simple &= f.multiplier == 1 && f.predictor_offset == 0 &&
++                     (f.predictor == Predictor::Gradient ||
++                      f.predictor == Predictor::Weighted);
++        continue;
++      }
++      if (static_cast<size_t>(n.prop) < kNumStaticProperties ||
++          static_cast<size_t>(n.prop) >= Tables::kProps) {
++        return false;
++      }
++      t_.split[n.prop].push_back(ClampThreshold(n.split));
++      t_.used |= 1u << n.prop;
++    }
++    for (auto& s : t_.split) {
++      std::sort(s.begin(), s.end());
++      s.erase(std::unique(s.begin(), s.end()), s.end());
++    }
++    is_root_.resize(nodes_.size());
++    return Blocks() || Steps();
++  }
++
++ private:
++  // The interval of property 11 in the block that is being made, or -1.
++  int64_t interval_ = -1;
++
++  size_t IndexOf(const Node& n) const {
++    const auto& s = t_.split[n.prop];
++    return std::lower_bound(s.begin(), s.end(), ClampThreshold(n.split)) -
++           s.begin();
++  }
++  // Follows the decisions that the block has taken.
++  uint32_t Decided(uint32_t at) const {
++    while (interval_ >= 0 && nodes_[at].prop == Tables::kBlockProp) {
++      const Node& n = nodes_[at];
++      at = interval_ > static_cast<int64_t>(IndexOf(n)) ? n.gt : n.le;
++    }
++    return at;
++  }
++  uint32_t CountLeaves(uint32_t at) const {
++    const Node& n = nodes_[Decided(at)];
++    return n.prop < 0 ? 1 : CountLeaves(n.gt) + CountLeaves(n.le);
++  }
++
++  // Bits from..to - 1, as far as they are in the word.
++  static uint64_t Bits(uint32_t from, uint32_t to, uint32_t word) {
++    const auto below = [&](uint32_t i) {
++      const uint32_t first = word * 64;
++      return i <= first        ? uint64_t{0}
++             : i >= first + 64 ? ~uint64_t{0}
++                               : (uint64_t{1} << (i - first)) - 1;
++    };
++    return below(to) & ~below(from);
++  }
++
++  // Clears, in the rows of the node's property from `base` on, the bits of the
++  // side that is not taken: a..m - 1 is that of larger values, m..b - 1 the
++  // other.
++  void Clear(const Node& n, uint64_t* base, uint32_t a, uint32_t m,
++             uint32_t b) {
++    const size_t index = IndexOf(n);
++    const size_t intervals = t_.split[n.prop].size() + 1;
++    const size_t stride = t_.stride[n.prop];
++    for (uint32_t word = a / 64; word * 64 < b; ++word) {
++      const uint64_t gt = ~Bits(a, m, word);
++      const uint64_t le = ~Bits(m, b, word);
++      uint64_t* w = base + t_.first_row[n.prop] + word;
++      for (size_t r = 0; r < intervals; ++r, w += stride) {
++        *w &= r > index ? le : gt;
++      }
++    }
++  }
++  // Numbers the leaves (or the roots of subtrees) below `at` from `first` on;
++  // returns the next number.
++  uint32_t Walk(uint32_t at, uint64_t* base, bool top, uint32_t first) {
++    at = Decided(at);
++    const Node& n = nodes_[at];
++    if (n.prop < 0 || (top && is_root_[at])) {
++      order_.push_back(at);
++      return first + 1;
++    }
++    const uint32_t m = Walk(n.gt, base, top, first);
++    const uint32_t b = Walk(n.le, base, top, m);
++    Clear(n, base, first, m, b);
++    return b;
++  }
++  void AddLeaves(uint32_t root, uint64_t* base) {
++    order_.clear();
++    Walk(root, base, false, 0);
++    t_.first_leaf.push_back(static_cast<uint32_t>(t_.leaves.size()));
++    for (uint32_t i : order_) {
++      const FlatDecisionNode& f = tree_[nodes_[i].flat];
++      const HybridUintConfig& config = MaFastReader::Config(reader_, f.childID);
++      Leaf leaf;
++      leaf.table = MaFastReader::Table(reader_, f.childID);
++      leaf.tokens = Tokens(config, &t_);
++      leaf.weighted = f.predictor == Predictor::Weighted ? -1 : 0;
++      leaf.predictor = static_cast<uint16_t>(f.predictor);
++      // (Alphabets are far smaller than 16 bits.)
++      leaf.split_token = static_cast<uint16_t>(
++          std::min<uint32_t>(config.split_token, 0xFFFF));
++      if (static_cast<size_t>(f.predictor) >= kNumModularPredictors) {
++        leaf.predictor = 0;  // as PredictOne
++      }
++      leaf.multiplier = f.multiplier;
++      leaf.offset = f.predictor_offset;
++      t_.leaves.push_back(leaf);
++    }
++  }
++
++  bool Blocks() {
++    // The properties of the default effort; trees with others go to Steps().
++    constexpr uint32_t kProps = (1u << 9) | (1u << 10) | (1u << 11) |
++                                (1u << 12) | (1u << kWPProp);
++    if (!t_.simple || (t_.used & ~kProps) != 0) return false;
++    const size_t num_blocks = t_.split[Tables::kBlockProp].size() + 1;
++    if (num_blocks * nodes_.size() > 4 * pixels_) return false;
++    std::vector<uint32_t> counts;
++    uint32_t most = 0;
++    size_t all = 0;
++    for (size_t b = 0; b < num_blocks; ++b) {
++      interval_ = b;
++      const uint32_t count = CountLeaves(0);
++      counts.push_back(count);
++      most = std::max(most, count);
++      all += count;
++    }
++    const size_t words = most <= 64 ? 1 : 2;
++    size_t rows = 1;  // row 0: a property that the tree does not use
++    for (size_t p = 0; p < Tables::kProps; ++p) {
++      if (t_.split[p].empty() || p == Tables::kBlockProp) continue;
++      t_.first_row[p] = rows * words;
++      t_.stride[p] = words;
++      rows += t_.split[p].size() + 1;
++    }
++    const size_t block_size = rows * words;
++    t_.stride[Tables::kBlockProp] = block_size;
++    if (most > 128 || num_blocks * block_size > 12288 ||
++        num_blocks * block_size > pixels_ / 4 || all > 65535) {
++      interval_ = -1;
++      return false;
++    }
++    t_.search = t_.used == 0 || t_.used == (1u << kWPProp) ? Search::kError
++                : words == 1                               ? Search::kBlocks
++                                                           : Search::kBlocks2;
++    t_.masks.resize(num_blocks * block_size);
++    t_.leaves.reserve(all);
++    for (size_t b = 0; b < num_blocks; ++b) {
++      interval_ = b;
++      uint64_t* base = t_.masks.data() + b * block_size;
++      for (size_t i = 0; i < block_size; ++i) {
++        base[i] = Bits(0, counts[b], i % words);
++      }
++      AddLeaves(0, base);
++    }
++    interval_ = -1;
++    return true;
++  }
++
++  bool Steps() {
++    // The subtrees of the second step: the largest is split until all fit.
++    std::vector<uint32_t> roots{0};
++    while (true) {
++      size_t big = 0;
++      for (size_t i = 1; i < roots.size(); ++i) {
++        if (nodes_[roots[i]].leaves > nodes_[roots[big]].leaves) big = i;
++      }
++      const Node& n = nodes_[roots[big]];
++      if (n.leaves <= 64) break;
++      if (roots.size() == 64) return false;
++      roots[big] = n.gt;
++      roots.push_back(n.le);
++    }
++    for (uint32_t r : roots) is_root_[r] = 1;
++    const size_t row_size = 1 + roots.size();
++    size_t rows = 1;  // row 0: a property that the tree does not use
++    for (size_t p = 0; p < Tables::kProps; ++p) {
++      if (t_.split[p].empty()) continue;
++      t_.first_row[p] = rows * row_size;
++      t_.stride[p] = row_size;
++      rows += t_.split[p].size() + 1;
++    }
++    if (rows * row_size > std::min<size_t>(1 << 16, pixels_)) return false;
++    t_.search = Search::kSteps;
++    t_.masks.assign(rows * row_size, ~uint64_t{0});
++    Walk(0, t_.masks.data(), true, 0);
++    const std::vector<uint32_t> subtrees = order_;
++    for (size_t i = 0; i < subtrees.size(); ++i) {
++      AddLeaves(subtrees[i], t_.masks.data() + 1 + i);
++    }
++    return true;
++  }
++
++  const FlatTree& tree_;
++  const ANSSymbolReader& reader_;
++  const size_t pixels_;
++  Tables& t_;
++  std::vector<Node> nodes_;
++  std::vector<uint8_t> is_root_;
++  std::vector<uint32_t> order_;
++};
++
++// The weights of the sub-predictors for small sums of errors: kSums for each of
++// the four, those of the second and the fourth in the high half of 64 bits (for
++// two at a time).
++struct Weights {
++  static constexpr size_t kSums = 1024;
++  struct Of {
++    std::once_flag once;
++    uint32_t weight[kSums];
++  };
++  static std::vector<uint64_t> For(const weighted::Header& header) {
++    static Of all[16];  // by the weight in the header
++    std::vector<uint64_t> weights(4 * kSums);
++    for (size_t i = 0; i < 4; ++i) {
++      const uint32_t w = header.w[i];
++      Of& of = all[w & 15];
++      std::call_once(of.once, [&]() {
++        const weighted::State state(header, 0, 0);
++        for (size_t k = 0; k < kSums; ++k) {
++          of.weight[k] = state.ErrorWeight(k, w);
++        }
++      });
++      for (size_t k = 0; k < kSums; ++k) {
++        weights[i * kSums + k] = uint64_t{of.weight[k]} << (i & 1 ? 32 : 0);
++      }
++    }
++    return weights;
++  }
++};
++
++// What a pixel needs of the two rows above, computed beforehand.
++struct Known {
++  // Of the four sub-predictors: the part to take as is, and that in 1/32.
++  int32_t base[4];
++  int32_t scaled[4];
++  int32_t top_max;   // of N and NE, times 8
++  int32_t top_min;
++  int32_t signs;     // the errors of N and NW, XORed
++  int32_t gradient;  // N - NW
++  // The largest error of N, NW and NE, the first of equal ones.
++  int32_t error;
++  int32_t abs_error;
++  int32_t top_error;  // of N
++  int32_t top_left;   // NW
++  // Search::kBlocks: offsets in the masks.
++  uint32_t row_error;  // of the row of `error`, from the block's start on
++  uint32_t row12;
++  uint32_t block;
++  uint32_t first_leaf;
++};
++static_assert(sizeof(Known) == 20 * 4, "Known");
++
++struct Args {
++  const Tables* tables;
++  const weighted::Header* header;
++  const uint32_t* divlookup;
++  Known* known;
++  const uint64_t* weights;  // kSums for each sub-predictor
++  const pixel_type* top;     // the row above
++  const pixel_type* toptop;  // and the one above it
++  pixel_type* row;
++  const int32_t* top_error;
++  int32_t* error;
++  uint32_t* top_pred_errors;  // four for each pixel, and one pixel before
++  uint32_t* pred_errors;
++  int64_t y;
++  size_t xsize;
++};
++
++// The offsets of a property's rows in the masks, by its value.
++template <bool kNarrow>
++class Offsets {
++ public:
++  Offsets(const Tables& t, size_t p)
++      : direct_(t.direct[p]), clamped_(t.clamped[p]) {}
++  JXL_INLINE uint32_t operator()(int64_t v) const {
++    if (kNarrow) return direct_[v];
++    v = std::min(std::max<int64_t>(v - clamped_.lo, 0), clamped_.last);
++    return clamped_.row[v];
++  }
++
++ private:
++  const uint16_t* JXL_RESTRICT direct_;
++  Tables::Rows clamped_;
++};
++
++}  // namespace ma_fast
++}  // namespace jxl
++#endif  // LIB_JXL_MODULAR_ENCODING_DEC_MA_FAST_ONCE_
++
++HWY_BEFORE_NAMESPACE();
++namespace jxl {
++namespace HWY_NAMESPACE {
++namespace {
++
++namespace hn = hwy::HWY_NAMESPACE;
++
++using D32 = hn::FixedTag<int32_t, 4>;
++using DU32 = hn::FixedTag<uint32_t, 4>;
++using DU64 = hn::FixedTag<uint64_t, 2>;
++using D16 = hn::FixedTag<int16_t, 8>;
++using V32 = hn::Vec<D32>;
++using ma_fast::Offsets;
++
++// Four values of each of 4 (or 8) pixels, one vector for each value, to `to`
++// and every sizeof(Known) from there.
++template <class D, class V = hn::Vec<D>>
++JXL_INLINE HWY_ATTR void StorePixels(D d, V v0, V v1, V v2, V v3, int32_t* to) {
++  const hn::Repartition<uint64_t, D> dw;
++  const D32 d4;
++  constexpr size_t kStep = sizeof(ma_fast::Known) / sizeof(int32_t);
++  const auto a0 = hn::BitCast(dw, hn::InterleaveLower(d, v0, v1));
++  const auto a1 = hn::BitCast(dw, hn::InterleaveUpper(d, v0, v1));
++  const auto b0 = hn::BitCast(dw, hn::InterleaveLower(d, v2, v3));
++  const auto b1 = hn::BitCast(dw, hn::InterleaveUpper(d, v2, v3));
++  const V p0 = hn::BitCast(d, hn::InterleaveLower(dw, a0, b0));
++  const V p1 = hn::BitCast(d, hn::InterleaveUpper(dw, a0, b0));
++  const V p2 = hn::BitCast(d, hn::InterleaveLower(dw, a1, b1));
++  const V p3 = hn::BitCast(d, hn::InterleaveUpper(dw, a1, b1));
++  hn::StoreU(hn::ExtractBlock<0>(p0), d4, to);
++  hn::StoreU(hn::ExtractBlock<0>(p1), d4, to + kStep);
++  hn::StoreU(hn::ExtractBlock<0>(p2), d4, to + 2 * kStep);
++  hn::StoreU(hn::ExtractBlock<0>(p3), d4, to + 3 * kStep);
++  if constexpr (hn::MaxLanes(D()) == 8) {
++    hn::StoreU(hn::ExtractBlock<1>(p0), d4, to + 4 * kStep);
++    hn::StoreU(hn::ExtractBlock<1>(p1), d4, to + 5 * kStep);
++    hn::StoreU(hn::ExtractBlock<1>(p2), d4, to + 6 * kStep);
++    hn::StoreU(hn::ExtractBlock<1>(p3), d4, to + 7 * kStep);
++  }
++}
++
++// Fills `known` for the pixels of one vector, but for the offsets.
++template <class D, class V = hn::Vec<D>>
++JXL_INLINE HWY_ATTR void PreparePixels(D d, const weighted::Header& h, V n,
++                                       V nw, V ne, V nn, V te_n, V te_nw,
++                                       V te_ne, ma_fast::Known* known) {
++  int32_t* to = reinterpret_cast<int32_t*>(known);
++  const V zero = hn::Zero(d);
++  const V n8 = hn::ShiftLeft<3>(n);
++  StorePixels(d, hn::ShiftLeft<3>(hn::Sub(ne, n)), n8, zero, n8, to);
++  const V scaled3 = hn::Add(
++      hn::Add(hn::Add(hn::Mul(te_nw, hn::Set(d, h.p3Ca)),
++                      hn::Mul(te_n, hn::Set(d, h.p3Cb))),
++              hn::Mul(te_ne, hn::Set(d, h.p3Cc))),
++      hn::Add(hn::Mul(hn::Sub(nn, n), hn::Set(d, h.p3Cd * 8)),
++              hn::Mul(nw, hn::Set(d, h.p3Ce * 8))));
++  StorePixels(d, zero, hn::Mul(hn::Add(te_n, te_ne), hn::Set(d, h.p1C)),
++              hn::Mul(hn::Add(te_n, te_nw), hn::Set(d, h.p2C)), scaled3,
++              to + 4);
++  StorePixels(d, hn::ShiftLeft<3>(hn::Max(n, ne)),
++              hn::ShiftLeft<3>(hn::Min(n, ne)), hn::Xor(te_n, te_nw),
++              hn::Sub(n, nw), to + 8);
++  V error = te_n;
++  V abs_error = hn::Abs(te_n);
++  const V abs_nw = hn::Abs(te_nw);
++  error = hn::IfThenElse(hn::Gt(abs_nw, abs_error), te_nw, error);
++  abs_error = hn::Max(abs_error, abs_nw);
++  const V abs_ne = hn::Abs(te_ne);
++  error = hn::IfThenElse(hn::Gt(abs_ne, abs_error), te_ne, error);
++  abs_error = hn::Max(abs_error, abs_ne);
++  StorePixels(d, error, abs_error, te_n, nw, to + 12);
++}
++
++// Fills a.known for all pixels but the last.
++template <bool kNarrow>
++void PrepareRow(const ma_fast::Args& a) {
++  const ma_fast::Tables& t = *a.tables;
++  ma_fast::Known* JXL_RESTRICT known = a.known;
++
++  // The first pixel: there is nothing to the left of N.
++  {
++    const D32 d;
++    PreparePixels(d, *a.header, hn::Set(d, a.top[0]), hn::Set(d, a.top[0]),
++                  hn::Set(d, a.top[1]), hn::Set(d, a.toptop[0]),
++                  hn::Set(d, a.top_error[0]), hn::Set(d, a.top_error[0]),
++                  hn::Set(d, a.top_error[1]), known);
++    const DU32 du;
++    hn::StoreU(hn::LoadU(du, a.top_pred_errors), du, a.top_pred_errors - 4);
++  }
++  const size_t end = a.xsize - 1;
++  const hn::CappedTag<int32_t, 8> d;
++  for (size_t x = 1; x < end; x += hn::Lanes(d)) {
++    PreparePixels(d, *a.header, hn::LoadU(d, a.top + x),
++                  hn::LoadU(d, a.top + x - 1), hn::LoadU(d, a.top + x + 1),
++                  hn::LoadU(d, a.toptop + x), hn::LoadU(d, a.top_error + x),
++                  hn::LoadU(d, a.top_error + x - 1),
++                  hn::LoadU(d, a.top_error + x + 1), known + x);
++  }
++
++  // The offsets that depend on the row above alone.
++  if (t.search == ma_fast::Search::kSteps) return;
++  const auto by_error = Offsets<kNarrow>(t, kWPProp);
++  if (t.search == ma_fast::Search::kError) {
++    for (size_t x = 0; x < end; ++x) {
++      known[x].row_error = by_error(known[x].error);
++    }
++    return;
++  }
++  const auto by_12 = Offsets<kNarrow>(t, 12);
++  const auto by_block = Offsets<kNarrow>(t, ma_fast::Tables::kBlockProp);
++  const auto by_leaf = Offsets<kNarrow>(t, ma_fast::Tables::kProps);
++  const pixel_type* JXL_RESTRICT top = a.top;
++  for (size_t x = 0; x < end; ++x) {
++    ma_fast::Known& k = known[x];
++    const int64_t gradient = k.gradient;
++    k.row_error = by_error(k.error);
++    k.row12 = by_12(int64_t{top[x]} - top[x + 1]);
++    k.block = by_block(-gradient);
++    k.first_leaf = by_leaf(-gradient);
++  }
++}
++
++// Decodes the pixels of a row but for the last, or until a value or an error is
++// out of the limits. Returns the next x.
++template <bool kNarrow, ma_fast::Search kSearch>
++size_t DecodeRow(const ma_fast::Args& a, MaFastReader& shared) {
++  using Limits = ma_fast::Limits<kNarrow>;
++  using ma_fast::Search;
++  using ma_fast::Weights;
++  constexpr bool kSteps = kSearch == Search::kSteps;
++  PrepareRow<kNarrow>(a);
++  MaFastReader rd = shared;
++  const D32 d;
++  const DU32 du;
++  const DU64 du64;
++  const D16 d16;
++  const ma_fast::Tables& t = *a.tables;
++  const uint64_t* JXL_RESTRICT masks = t.masks.data();
++  const ma_fast::Leaf* JXL_RESTRICT leaves = t.leaves.data();
++  const weighted::Header& h = *a.header;
++  const uint64_t* JXL_RESTRICT weight_of = a.weights;
++  const auto error_weight = [&](uint64_t sum, uint32_t w) -> uint64_t {
++    int shift =
++        58 - static_cast<int>(hwy::Num0BitsAboveMS1Bit_Nonzero64(sum + 1));
++    if (shift < 0) shift = 0;
++    return 4 + ((w * a.divlookup[sum >> shift]) >> shift);
++  };
++  // For the average, by the sum of the weights: rounding and division.
++  HWY_ALIGN int32_t rounding[32 + 4] = {};
++  HWY_ALIGN int32_t division[32 + 4] = {};
++  for (int32_t i = 1; i < 32; ++i) {
++    rounding[i] = (i >> 1) - 1;
++    division[i] = static_cast<int32_t>(a.divlookup[i - 1]);
++  }
++  // Products with the last error and the left pixel (times 8), in turns.
++  HWY_ALIGN const int16_t in_turns[8] = {
++      0, 0, static_cast<int16_t>(h.p1C), 0, static_cast<int16_t>(h.p2C), 0, 0,
++      static_cast<int16_t>(-h.p3Ce)};
++  const auto by_error_left = hn::Load(d16, in_turns);
++  HWY_ALIGN const int32_t by_error_lanes[4] = {0, h.p1C, h.p2C, 0};
++  HWY_ALIGN const int32_t by_left_lanes[4] = {0, 0, 0, h.p3Ce};
++  const auto error_factors = hn::Load(d, by_error_lanes);
++  const auto left_factors = hn::Load(d, by_left_lanes);
++  HWY_ALIGN const int32_t left_lanes[4] = {-1, 0, -1, 0};
++  const auto takes_left = hn::Load(d, left_lanes);
++  const auto three = hn::Set(d, 3);
++  const auto zero = hn::Zero(d);
++
++  const pixel_type* JXL_RESTRICT top = a.top;
++  const uint32_t* JXL_RESTRICT top_pred_errors = a.top_pred_errors;
++  const Offsets<kNarrow> by_9(t, 9);
++  const Offsets<kNarrow> by_10(t, 10);
++  const Offsets<kNarrow> by_error(t, kWPProp);
++  pixel_type* JXL_RESTRICT row = a.row;
++  int32_t* JXL_RESTRICT row_error = a.error;
++  uint32_t* JXL_RESTRICT row_pred_errors = a.pred_errors;
++
++  // At the start of a row, the pixels to the left are the one above.
++  int64_t W = top[0];
++  int64_t WW = W;             // (Search::kSteps alone)
++  int64_t last_gradient = 0;  // (the same)
++  int64_t error = 0;
++  // In all lanes: the left pixel and its error.
++  V32 left = hn::Set(d, top[0]);
++  V32 left8 = hn::ShiftLeft<3>(left);
++  V32 left_error = zero;
++  // Errors of the sub-predictors at the last two pixels, not yet added to the
++  // row above.
++  V32 errW = zero;
++  V32 errWW = zero;
++
++  const size_t end = a.xsize - 1;
++  const ma_fast::Known* JXL_RESTRICT k = a.known;
++  size_t x = 0;
++  for (; x < end; ++x, ++k) {
++    // The property of the weighted predictor is the largest error around, the
++    // left one first among equal ones.
++    if (JXL_UNLIKELY(static_cast<uint64_t>(error + Limits::kError) >
++                     2u * Limits::kError)) {
++      break;
++    }
++    const bool other_error = std::abs(static_cast<int32_t>(error)) <
++                             k->abs_error;
++
++    // Weights: from the errors of the sub-predictors around the pixel.
++    const uint32_t* JXL_RESTRICT pe = top_pred_errors + 4 * x;
++    const auto sums = hn::BitCast(
++        du64,
++        hn::Add(hn::Add(hn::Add(hn::BitCast(du, hn::Add(errW, errWW)),
++                                hn::LoadU(du, pe)),
++                        hn::LoadU(du, pe + 4)),
++                hn::LoadU(du, pe - 4)));
++    const uint64_t s01 = hn::GetLane(sums);
++    const uint64_t s23 = hn::ExtractLane(sums, 1);
++    constexpr uint64_t kLarge =
++        ~((uint64_t{Weights::kSums - 1} << 32) | (Weights::kSums - 1));
++    uint64_t w01, w23;
++    if (JXL_LIKELY(((s01 | s23) & kLarge) == 0)) {
++      w01 = weight_of[static_cast<uint32_t>(s01)] |
++            weight_of[Weights::kSums + (s01 >> 32)];
++      w23 = weight_of[2 * Weights::kSums + static_cast<uint32_t>(s23)] |
++            weight_of[3 * Weights::kSums + (s23 >> 32)];
++    } else {
++      w01 = error_weight(static_cast<uint32_t>(s01), h.w[0]) |
++            (error_weight(s01 >> 32, h.w[1]) << 32);
++      w23 = error_weight(static_cast<uint32_t>(s23), h.w[2]) |
++            (error_weight(s23 >> 32, h.w[3]) << 32);
++    }
++    // Scaled so that their sum is in 16..31. (None is above 2^28.)
++    const uint64_t pairs = w01 + w23;
++    const uint32_t shift =
++        27 - static_cast<uint32_t>(hwy::Num0BitsAboveMS1Bit_Nonzero32(
++                 static_cast<uint32_t>(pairs + (pairs >> 32))));
++    constexpr uint64_t kFiveBits = (uint64_t{31} << 32) | 31;
++    w01 = (w01 >> shift) & kFiveBits;
++    w23 = (w23 >> shift) & kFiveBits;
++    const uint64_t scaled_pairs = w01 + w23;
++    const size_t weight_sum =
++        static_cast<uint32_t>(scaled_pairs + (scaled_pairs >> 32));
++
++    // The four sub-predictors.
++    V32 scaled;
++    if (kNarrow) {
++      const auto in_pairs = hn::OddEven(
++          hn::BitCast(d16, hn::ShiftLeft<16>(left8)),
++          hn::BitCast(d16, left_error));
++      scaled = hn::WidenMulPairwiseAdd(d, in_pairs, by_error_left);
++    } else {
++      scaled = hn::Sub(hn::Mul(left_error, error_factors),
++                       hn::Mul(left8, left_factors));
++    }
++    const auto predictions = hn::Sub(
++        hn::Add(hn::And(left8, takes_left), hn::LoadU(d, k->base)),
++        hn::ShiftRight<5>(hn::Add(scaled, hn::LoadU(d, k->scaled))));
++
++    // Their weighted average.
++    const auto weights = hn::BitCast(
++        d, hn::InterleaveLower(du64, hn::Set(du64, w01), hn::Set(du64, w23)));
++    V32 sum;
++    if (kNarrow) {
++      sum = hn::WidenMulPairwiseAdd(d, hn::BitCast(d16, predictions),
++                                    hn::BitCast(d16, weights));
++    } else {
++      sum = hn::Mul(predictions, weights);
++    }
++    sum = hn::Add(sum, hn::Shuffle1032(sum));
++    sum = hn::Add(sum, hn::Shuffle2301(sum));
++    sum = hn::Add(sum, hn::LoadU(d, rounding + weight_sum));
++    // (Of the lanes below, only the first is used.)
++    V32 pred = hn::BitCast(
++        d, hn::ShiftRight<24>(hn::BitCast(
++               du64, hn::MulEven(sum, hn::LoadU(d, division + weight_sum)))));
++    const auto clamped = hn::Max(
++        hn::Min(left8, hn::LoadU(d, &k->top_min)),
++        hn::Min(hn::Max(left8, hn::LoadU(d, &k->top_max)), pred));
++    const auto differ = hn::Gt(
++        hn::Or(hn::Xor(left_error, hn::LoadU(d, &k->top_error)),
++               hn::LoadU(d, &k->signs)),
++        zero);
++    pred = hn::IfThenElse(differ, pred, clamped);
++    const auto weighted_guess =
++        hn::ShiftRight<weighted::kPredExtraBits>(hn::Add(pred, three));
++
++    // The leaf.
++    const ma_fast::Leaf* JXL_RESTRICT leaf;
++    if (kSteps) {
++      const int64_t wp_property = other_error ? k->error : error;
++      const int64_t N = top[x];
++      const int64_t NE = top[x + 1];
++      const int64_t NW = k->top_left;
++      const int64_t NN = a.toptop[x];
++      const uint64_t* rows[] = {
++          masks + Offsets<false>(t, 2)(a.y),
++          masks + Offsets<false>(t, 3)(x),
++          masks + Offsets<kNarrow>(t, 4)(std::abs(N)),
++          masks + Offsets<kNarrow>(t, 5)(std::abs(W)),
++          masks + Offsets<kNarrow>(t, 6)(N),
++          masks + Offsets<kNarrow>(t, 7)(W),
++          masks + Offsets<kNarrow>(t, 8)(W - last_gradient),
++          masks + Offsets<kNarrow>(t, 9)(W + N - NW),
++          masks + Offsets<kNarrow>(t, 10)(W - NW),
++          masks + Offsets<kNarrow>(t, 11)(NW - N),
++          masks + Offsets<kNarrow>(t, 12)(N - NE),
++          masks + Offsets<kNarrow>(t, 13)(N - NN),
++          masks + Offsets<kNarrow>(t, 14)(W - WW),
++          masks + by_error(wp_property)};
++      const auto bit = [&](size_t word) {
++        uint64_t m = ~uint64_t{0};
++        for (const uint64_t* r : rows) m &= r[word];
++        return hwy::Num0BitsBelowLS1Bit_Nonzero64(m);
++      };
++      const size_t subtree = bit(0);
++      leaf = leaves + t.first_leaf[subtree] + bit(1 + subtree);
++    } else {
++      size_t row15 = by_error(error);
++      row15 = other_error ? k->row_error : row15;
++      if (kSearch == Search::kError) {
++        leaf = leaves + hwy::Num0BitsBelowLS1Bit_Nonzero64(masks[row15]);
++      } else {
++        const uint64_t* JXL_RESTRICT block = masks + k->block;
++        const size_t row9 = by_9(W + k->gradient);
++        const size_t row10 = by_10(W - k->top_left);
++        const size_t row12 = k->row12;
++        const uint64_t m =
++            (block[row9] & block[row10]) & (block[row12] & block[row15]);
++        size_t bit;
++        if (kSearch == Search::kBlocks) {
++          bit = hwy::Num0BitsBelowLS1Bit_Nonzero64(m);
++        } else {
++          const uint64_t m1 = (block[row9 + 1] & block[row10 + 1]) &
++                              (block[row12 + 1] & block[row15 + 1]);
++          // (One bit is left in the two.)
++          bit = m != 0 ? 0 : 64;
++          bit += hwy::Num0BitsBelowLS1Bit_Nonzero64(m | m1);
++        }
++        leaf = leaves + k->first_leaf + bit;
++      }
++    }
++
++    // The guess of the leaf's predictor.
++    const auto topv = hn::LoadU(d, top + x);
++    const auto clamped_gradient =
++        hn::Max(hn::Min(left, topv),
++                hn::Min(hn::Max(left, topv),
++                        hn::Add(left, hn::LoadU(d, &k->gradient))));
++    int64_t guess;
++    if (kSteps) {
++      const int64_t N = top[x];
++      const int64_t NE = top[x + 1];
++      const int64_t NW = k->top_left;
++      const int64_t NN = a.toptop[x];
++      const int64_t NEE = top[std::min(x + 2, end)];
++      const int64_t guesses[kNumModularPredictors] = {
++          0,
++          W,
++          N,
++          (W + N) / 2,
++          Select(W, N, NW),
++          hn::GetLane(clamped_gradient),
++          hn::GetLane(weighted_guess),
++          NE,
++          NW,
++          WW,
++          (W + NW) / 2,
++          (NW + N) / 2,
++          (N + NE) / 2,
++          (6 * N - 2 * NN + 7 * W + WW + NEE + 3 * NE + 8) / 16};
++      guess = guesses[leaf->predictor];
++    } else {
++      const auto takes_weighted =
++          hn::MaskFromVec(hn::LoadU(d, &leaf->weighted));
++      guess = hn::GetLane(
++          hn::IfThenElse(takes_weighted, weighted_guess, clamped_gradient));
++    }
++
++    // The residual.
++    rd.Refill();
++    const size_t symbol = rd.Symbol(leaf->table);
++    uint32_t v = static_cast<uint32_t>(symbol);
++    if (symbol >= leaf->split_token) {
++      const uint64_t token = leaf->tokens[symbol];
++      const size_t nbits = token & 0xFF;
++      v = static_cast<uint32_t>(
++          (rd.PeekBits(nbits) << ((token >> 8) & 0xFF)) + (token >> 32));
++      rd.Consume(nbits);
++    }
++    int64_t residual = UnpackSigned(v);
++    if (kSteps) residual = residual * leaf->multiplier + leaf->offset;
++    const pixel_type value = static_cast<pixel_type>(residual + guess);
++    row[x] = value;
++
++    // What the next pixels and the next row need of it.
++    error = int64_t{hn::GetLane(pred)} - int64_t{value} * 8;
++    row_error[x] = static_cast<int32_t>(error);
++    errWW = errW;
++    if (JXL_UNLIKELY(static_cast<uint32_t>(value) +
++                         static_cast<uint32_t>(Limits::kValue) >
++                     2u * Limits::kValue)) {
++      // The plain way, and for the rest of the row: products with this value
++      // may not fit.
++      HWY_ALIGN int32_t p[4];
++      hn::Store(predictions, d, p);
++      for (int32_t& lane : p) {
++        const int64_t diff = lane - int64_t{value} * 8;
++        lane = static_cast<int32_t>(
++            (std::abs(diff) + weighted::kPredictionRound) >>
++            weighted::kPredExtraBits);
++      }
++      errW = hn::Load(d, p);
++      hn::StoreU(hn::BitCast(du, errW), du, row_pred_errors + 4 * x);
++      ++x;
++      break;
++    }
++    left = hn::Set(d, value);
++    left8 = hn::ShiftLeft<3>(left);
++    left_error = hn::Broadcast<0>(hn::Sub(pred, left8));
++    errW = hn::ShiftRight<weighted::kPredExtraBits>(
++        hn::Add(hn::Abs(hn::Sub(predictions, left8)), three));
++    hn::StoreU(hn::BitCast(du, errW), du, row_pred_errors + 4 * x);
++    if (kSteps) {
++      last_gradient = W + k->gradient;
++      WW = x == 0 ? value : W;
++    }
++    W = value;
++  }
++
++  // As weighted::State::UpdateErrors would have left the row above.
++  uint32_t* pe = a.top_pred_errors + 4 * x;
++  hn::StoreU(hn::Add(hn::LoadU(du, pe), hn::BitCast(du, errW)), du, pe);
++  hn::StoreU(hn::Add(hn::LoadU(du, pe - 4), hn::BitCast(du, errWW)), du,
++             pe - 4);
++  shared = rd;
++  return x;
++}
++
++// Whether the values and errors of a row are within the limits.
++template <bool kNarrow>
++bool RowWithin(const pixel_type* JXL_RESTRICT row,
++               const int32_t* JXL_RESTRICT error, size_t xsize) {
++  using Limits = ma_fast::Limits<kNarrow>;
++  uint32_t bad = 0;
++  for (size_t x = 0; x < xsize; ++x) {
++    bad |= static_cast<uint32_t>(static_cast<uint32_t>(row[x]) +
++                                     static_cast<uint32_t>(Limits::kValue) >
++                                 2u * Limits::kValue);
++    bad |= static_cast<uint32_t>(static_cast<uint32_t>(error[x]) +
++                                     static_cast<uint32_t>(Limits::kError) >
++                                 2u * Limits::kError);
++  }
++  return bad == 0;
++}
++
++using RowFunction = size_t (*)(const ma_fast::Args&, MaFastReader&);
++
++template <bool kNarrow>
++RowFunction ChooseRow(ma_fast::Search search) {
++  using ma_fast::Search;
++  switch (search) {
++    case Search::kError:
++      return DecodeRow<kNarrow, Search::kError>;
++    case Search::kBlocks:
++      return DecodeRow<kNarrow, Search::kBlocks>;
++    case Search::kBlocks2:
++      return DecodeRow<kNarrow, Search::kBlocks2>;
++    default:
++      return DecodeRow<kNarrow, Search::kSteps>;
++  }
++}
++
++void DecodeChannel(BitReader* br, ANSSymbolReader* reader, const FlatTree& tree,
++                   const std::array<pixel_type, kNumStaticProperties>&
++                       static_props,
++                   const weighted::Header& wp_header, ma_fast::Tables& tables,
++                   const Channel& references, Channel* channel) {
++  using ma_fast::Tables;
++  const size_t xsize = channel->w;
++  const intptr_t onerow = channel->plane.PixelsPerRow();
++  const MATreeLookup tree_lookup(tree);
++  Properties properties(kNumNonrefProperties);
++  weighted::State wp_state(wp_header, xsize, channel->h);
++  const RowFunction narrow_row = ChooseRow<true>(tables.search);
++  const RowFunction wide_row = ChooseRow<false>(tables.search);
++  std::vector<ma_fast::Known> known(xsize + 16);
++  std::vector<uint64_t> weights = ma_fast::Weights::For(wp_header);
++  ma_fast::Args args;
++  args.tables = &tables;
++  args.header = &wp_header;
++  args.divlookup = wp_state.divlookup;
++  args.known = known.data();
++  args.weights = weights.data();
++  args.xsize = xsize;
++  // Of the last two rows: whether all is within the limits.
++  std::array<bool, 2> narrow{};
++  std::array<bool, 2> wide{};
++  for (size_t y = 0; y < channel->h; y++) {
++    pixel_type* JXL_RESTRICT p = channel->Row(y);
++    InitPropsRow(&properties, static_props, y);
++    const auto plain = [&](size_t x) {
++      for (; x < xsize; x++) {
++        const PredictionResult res =
++            PredictTreeWP(&properties, xsize, p + x, onerow, x, y, tree_lookup,
++                          references, &wp_state);
++        const uint64_t v =
++            reader->ReadHybridUintClustered</*uses_lz77=*/false>(res.context,
++                                                                 br);
++        p[x] = static_cast<pixel_type>(UnpackSigned(v) * res.multiplier +
++                                       res.guess);
++        wp_state.UpdateErrors(p[x], x, y, xsize);
++      }
++    };
++    const size_t cur_row = y & 1 ? 0 : (xsize + 2);
++    const size_t prev_row = y & 1 ? (xsize + 2) : 0;
++    const bool rows_narrow = narrow[0] && narrow[1];
++    bool fast_row = y > 1 && (rows_narrow || (wide[0] && wide[1]));
++    if (fast_row && rows_narrow && tables.direct_rows.empty()) {
++      FillDirect(&tables);
++    }
++    if (fast_row && !rows_narrow) {
++      if (!tables.tried_clamped) {
++        tables.tried_clamped = true;
++        tables.has_clamped = FillClamped(
++            &tables, 4, Tables::kProps + 1,
++            std::min<size_t>(1 << 19, 8 * xsize * channel->h),
++            &tables.clamped_rows);
++      }
++      fast_row = tables.has_clamped;
++    }
++    if (fast_row) {
++      args.top = p - onerow;
++      args.toptop = p - 2 * onerow;
++      args.row = p;
++      args.top_error = wp_state.error.data() + prev_row;
++      args.error = wp_state.error.data() + cur_row;
++      args.top_pred_errors = wp_state.pred_errors.data() + 4 * (1 + prev_row);
++      args.pred_errors = wp_state.pred_errors.data() + 4 * (1 + cur_row);
++      args.y = y;
++      MaFastReader fast(reader, br);
++      const size_t x = (rows_narrow ? narrow_row : wide_row)(args, fast);
++      fast.Store();
++      // (property 8 takes it from the pixel before)
++      properties[kGradientProp] =
++          x < 2 ? args.top[0]
++                : static_cast<pixel_type>(int64_t{p[x - 2]} + args.top[x - 1] -
++                                          args.top[x - 2]);
++      plain(x);
++    } else {
++      plain(0);
++    }
++    const int32_t* error = wp_state.error.data() + cur_row;
++    narrow[y & 1] = RowWithin<true>(p, error, xsize);
++    wide[y & 1] = narrow[y & 1] || RowWithin<false>(p, error, xsize);
++  }
++}
++
++}  // namespace
++// NOLINTNEXTLINE(google-readability-namespace-comments)
++}  // namespace HWY_NAMESPACE
++}  // namespace jxl
++HWY_AFTER_NAMESPACE();
++
++#if HWY_ONCE
++namespace jxl {
++
++HWY_EXPORT(DecodeChannel);
++
++bool DecodeMaChannelFast(BitReader* br, ANSSymbolReader* reader,
++                         const FlatTree& tree,
++                         const std::array<pixel_type, kNumStaticProperties>&
++                             static_props,
++                         size_t num_props, const weighted::Header& wp_header,
++                         const Channel& references, Channel* channel) {
++  if (num_props != kNumNonrefProperties || channel->w <= 8 || channel->h <= 4 ||
++      !MaFastReader::Usable(*reader)) {
++    return false;
++  }
++  ma_fast::Tables tables;
++  std::vector<uint16_t> coordinates;
++  if (channel->w * channel->h < 1024 ||
++      !ma_fast::Builder(tree, *reader, channel->w * channel->h, &tables)
++           .Run() ||
++      !ma_fast::FillClamped(&tables, 2, 4, 1 << 16, &coordinates)) {
++    return false;
++  }
++  HWY_DYNAMIC_DISPATCH(DecodeChannel)
++  (br, reader, tree, static_props, wp_header, tables, references, channel);
++  return true;
++}
++
++}  // namespace jxl
++#endif  // HWY_ONCE
+diff --git a/lib/jxl/modular/encoding/dec_ma_fast.h b/lib/jxl/modular/encoding/dec_ma_fast.h
+new file mode 100644
+index 0000000..bdadc10
+--- /dev/null
++++ b/lib/jxl/modular/encoding/dec_ma_fast.h
+@@ -0,0 +1,39 @@
++// Copyright (c) the JPEG XL Project Authors. All rights reserved.
++//
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++// Deneb: the pixel loop of a lossless (modular) channel whose tree uses the
++// weighted predictor, without unpredictable branches: the tree is looked up
++// with bit masks and the four sub-predictors are computed at once. The result
++// is the same to the bit as that of the plain loops in encoding.cc.
++
++#ifndef LIB_JXL_MODULAR_ENCODING_DEC_MA_FAST_H_
++#define LIB_JXL_MODULAR_ENCODING_DEC_MA_FAST_H_
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++
++#include "lib/jxl/dec_ans.h"
++#include "lib/jxl/dec_bit_reader.h"
++#include "lib/jxl/modular/encoding/context_predict.h"
++#include "lib/jxl/modular/modular_image.h"
++
++namespace jxl {
++
++// Decodes the whole channel and returns true, or returns false with nothing
++// read or written: the plain loops have to do it. `tree` is the filtered tree
++// with clustered contexts; it must use the weighted predictor or its property,
++// and no property of another channel (`references` has no columns then). The
++// reader must not use LZ77.
++bool DecodeMaChannelFast(BitReader* br, ANSSymbolReader* reader,
++                         const FlatTree& tree,
++                         const std::array<pixel_type, kNumStaticProperties>&
++                             static_props,
++                         size_t num_props, const weighted::Header& wp_header,
++                         const Channel& references, Channel* channel);
++
++}  // namespace jxl
++
++#endif  // LIB_JXL_MODULAR_ENCODING_DEC_MA_FAST_H_
+diff --git a/lib/jxl/modular/encoding/encoding.cc b/lib/jxl/modular/encoding/encoding.cc
+index b2e4a00..6445c71 100644
+--- a/lib/jxl/modular/encoding/encoding.cc
++++ b/lib/jxl/modular/encoding/encoding.cc
+@@ -24,6 +24,7 @@
+ #include "lib/jxl/frame_dimensions.h"
+ #include "lib/jxl/image_ops.h"
+ #include "lib/jxl/modular/encoding/context_predict.h"
++#include "lib/jxl/modular/encoding/dec_ma_fast.h"
+ #include "lib/jxl/modular/options.h"
+ #include "lib/jxl/pack_signed.h"
+ 
+@@ -282,6 +283,17 @@ Status DecodeModularChannelMAANS(BitReader *br, ANSSymbolReader *reader,
+     }
+   }
+ 
++  // Deneb: the same loops as below without unpredictable branches.
++  if (!uses_lz77 && tree_has_wp_prop_or_pred &&
++      num_props == kNumNonrefProperties) {
++    JXL_ASSIGN_OR_RETURN(Channel references,
++                         Channel::Create(memory_manager, 0, channel.w));
++    if (DecodeMaChannelFast(br, reader, tree, static_props, num_props,
++                            wp_header, references, &channel)) {
++      return true;
++    }
++  }
++
+   // Check if this tree is a WP-only tree with a small enough property value
+   // range.
+   if (is_wp_only) {
+diff --git a/lib/jxl/render_pipeline/stage_xyb.cc b/lib/jxl/render_pipeline/stage_xyb.cc
+index 861789a..8df07c4 100644
+--- a/lib/jxl/render_pipeline/stage_xyb.cc
++++ b/lib/jxl/render_pipeline/stage_xyb.cc
+@@ -122,6 +122,14 @@ std::unique_ptr<RenderPipelineStage> GetXYBStage(
+   return HWY_DYNAMIC_DISPATCH(GetXYBStage)(output_encoding_info);
+ }
+ 
++// Clang takes the F16C intrinsics below in a function for such CPUs alone
++// (Visual C++ anywhere).
++#if defined(__clang__) && defined(__x86_64__)
++#define DENEB_F16C __attribute__((target("avx,f16c")))
++#else
++#define DENEB_F16C
++#endif
++
+ namespace {
+ class DenebXybStage : public RenderPipelineStage {
+  public:
+@@ -144,6 +152,7 @@ class DenebXybStage : public RenderPipelineStage {
+     }
+   }
+ 
++  DENEB_F16C
+   Status ProcessRow(const RowInfo& input_rows, const RowInfo& output_rows,
+                     size_t xextra, size_t xsize, size_t xpos, size_t ypos,
+                     size_t thread_id) const final {
+diff --git a/lib/jxl_lists.cmake b/lib/jxl_lists.cmake
+index ff0d780..5777ff6 100644
+--- a/lib/jxl_lists.cmake
++++ b/lib/jxl_lists.cmake
+@@ -218,6 +218,8 @@ set(JPEGXL_INTERNAL_DEC_SOURCES
+   jxl/modular/encoding/context_predict.h
+   jxl/modular/encoding/dec_ma.cc
+   jxl/modular/encoding/dec_ma.h
++  jxl/modular/encoding/dec_ma_fast.cc
++  jxl/modular/encoding/dec_ma_fast.h
+   jxl/modular/encoding/encoding.cc
+   jxl/modular/encoding/encoding.h
+   jxl/modular/encoding/ma_common.h

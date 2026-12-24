@@ -37,6 +37,11 @@ convert the rows read, a lossless one's pixels read while others transform and c
 (`whole-picture-workers.patch`).
 DirectXTex is built from `ports\directxtex` without OpenMP (`BC_USE_OPENMP=OFF`): it would run only the BC6H / BC7
 compression Deneb does not use, and `Deneb.exe` and `DenebThumb.dll` would load vcomp140.dll at start.
+libjxl is built from `ports\libjxl` with two patches of Deneb's: frames handed to the integrated GPU
+(`deneb-igpu-hooks.patch`) and a faster loop for lossless images (`deneb-fast-modular.patch`). It is compiled by Visual
+Studio's clang-cl if the part *C++ Clang Compiler for Windows* is installed: the same pixels, a lossy image in about 0.6 of
+the time. Without that part Visual C++ compiles it and the build says so. After installing the part, change the port's
+`port-version`, or vcpkg takes the library it has.
 vcpkg runs only when the build folder is configured, so
 after changing a file there, touch `vcpkg.json` (its date is enough) before `build.cmd`.
 
