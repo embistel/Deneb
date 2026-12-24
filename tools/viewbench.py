@@ -48,11 +48,12 @@ VIEWERS = {
                                 os.path.join(V, "faststone", "FSViewer80", "FSViewer.exe")), kill=["FSViewer.exe"], key="next"),
     "XnViewMP": dict(exe=os.path.join(V, "xnviewmp", "XnViewMP", "xnviewmp.exe"), kill=["xnviewmp.exe"], key="next"),
     # ImageGlass stretches its cached gallery thumbnail over the window while it decodes (EnableImagePreview, on by
-    # default). Once a file had been opened, that preview came up in about 0.2 s and its blurred marker passed for the
-    # image, so its thumbnail cache is emptied before each run: every run times the full image, as on a first open.
+    # default), and that preview's blurred marker passes for the image. Emptying its thumbnail cache is not enough: it
+    # also takes Explorer's thumbnails. So the preview is switched off in this copy: every run times the full image.
     "ImageGlass": dict(exe=os.path.join(V, "imageglass", "ImageGlass_10.0.6.906_win-x64", "ImageGlass.exe"),
                        kill=["ImageGlass.exe"], key="right",
-                       clear=[os.path.join(V, "imageglass", "ImageGlass_10.0.6.906_win-x64", "_cache", "_thumbnails")]),
+                       clear=[os.path.join(V, "imageglass", "ImageGlass_10.0.6.906_win-x64", "_cache", "_thumbnails")],
+                       config=("igconfig.json", "EnableImagePreview", False)),
     "qView": dict(exe=os.path.join(V, "qview", "qView", "qView.exe"), kill=["qView.exe"], key="right"),
     "nomacs": dict(exe=os.path.join(V, "nomacs", "nomacs-3.22.5", "nomacs.exe"), kill=["nomacs.exe"], key="right"),
     "Imagine": dict(exe=first(os.path.join(V, "imagine", "Imagine64.exe"), os.path.join(LOCAL, "Imagine", "Imagine64.exe")),
@@ -61,6 +62,13 @@ VIEWERS = {
                                 os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "IrfanView", "i_view64.exe")),
                       kill=["i_view64.exe"], key="next"),
     "QuickView": dict(exe=os.path.join(V, "quickview", "QuickView.exe"), kill=["QuickView.exe"], key="right"),
+    # Photonaut comes from the Microsoft Store only (9N345GH8FMC4). Opened through its file-type class, as Explorer does on a
+    # double-click. The class name is the one its package registered (HKCU\Software\Classes\.jxl\OpenWithProgids).
+    "Photonaut": dict(progid="AppX12kyegzxjm80yx6ynxf2q1xq4mevfghg", kill=["Photonaut.exe"], key="right"),
+    # The same while Photonaut is already running with another photo in its window.
+    "Photonaut-open": dict(progid="AppX12kyegzxjm80yx6ynxf2q1xq4mevfghg", kill=[], key="right", running="Photonaut.exe"),
+    # Deneb started the way Photonaut has to be, through its file-type class: what the shell adds to a launch.
+    "Deneb-class": dict(progid="Deneb.Image", kill=["Deneb.exe"], key="next"),
     # Glide treats being terminated while it decodes (it prefetches the rest of the folder) as a crash: such
     # files get quarantined and it falls back to a "safe start". So it is never killed: its window is closed
     # (WM_CLOSE) after each run. Cold start: Speed Boost off, the process exits on close.
@@ -98,7 +106,7 @@ def harness_args(viewer, path, color="magenta", extra=()):
         args += ["--cmd", f'{base} "{path}"' if v.get("quote", True) else f"{base} {path}"]
     if v["kill"]:
         args += ["--kill", ",".join(v["kill"])]
-    if v.get("keep"):
+    if v.get("keep") or v.get("running"):
         args += ["--keep"]
     return args + list(extra)
 
@@ -117,6 +125,7 @@ def run(args, timeout=90):
 
 STANDBY_WARMUP = 10.0  # seconds a freshly started resident gets before the first timed run
 WM_CLOSE = 0x0010
+UNMARKED = os.path.join(BENCH, "photos", "src", "tertre.jpg")  # what a viewer that is already running shows: no marker
 
 
 def procs(image):
@@ -180,13 +189,32 @@ def glide_speed_boost(exe, on):
         json.dump(d, fh, indent=2)
 
 
+def end_running(image):
+    for p in procs(image):
+        p.kill()
+    time.sleep(0.5)
+
+
 def prepare(name):
     v = VIEWERS[name]
+    if v.get("running"):
+        end_running(v["running"])
+        run(harness_args(name, UNMARKED, extra=["--timeout", "5000"]))  # there is no marker to see: this is the wait
+        return
     image = os.path.basename(v.get("exe", ""))
     for d in v.get("clear", []):  # caches that would let a run show something other than the image sooner
         for e in os.scandir(d) if os.path.isdir(d) else []:
             if e.is_file():
                 os.remove(e.path)
+    if "config" in v:  # a setting in the viewer's own JSON file, beside its program
+        name_, key, value = v["config"]
+        path = os.path.join(os.path.dirname(v["exe"]), name_)
+        with open(path, encoding="utf-8-sig") as fh:
+            d = json.load(fh)
+        if d.get(key) != value:
+            d[key] = value
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(d, fh, indent=2, ensure_ascii=False)
     if "speed_boost" in v:
         glide_speed_boost(v["exe"], v["speed_boost"])
     if v.get("keep") and not v.get("standby") and procs(image):
@@ -198,7 +226,9 @@ def prepare(name):
 
 def finish(name):
     v = VIEWERS[name]
-    if v.get("standby"):
+    if v.get("running"):
+        end_running(v["running"])
+    elif v.get("standby"):
         close_windows(v["standby"], wait_exit=False)  # back to standby
     elif v.get("keep"):
         close_windows(os.path.basename(v["exe"]), wait_exit=True)

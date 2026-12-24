@@ -81,7 +81,49 @@ The same test on a dual Xeon E5-2698 v3 workstation (2 × 16 cores, 32 threads) 
 
 ## Compared with other viewers (JPEG XL)
 
-Time from launch to the image being visible on screen, on the laptop above (median of 5, ms, lower is better). HoneyView, Imagine (the edition used, not Imagine Full), IrfanView without its plugins and Windows Photo Viewer did not open these files and are left out.
+Time from launch to the image being visible on screen (median of 5, ms, lower is better), 24 December 2026, on the [Xeon workstation](#performance-measured): 2 × Xeon E5-2698 v3, RTX 3090, Windows 10. Photonaut is new here. HoneyView 5.53 and FastStone 8.0 did not open these files and are left out. The laptop's results, with Deneb 1.6.10 and without Photonaut, are [below](#earlier-on-the-core-i9-laptop-jpeg-xl).
+
+| Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless | 148 MP lossless map |
+|---|---|---|---|---|---|---|---|
+| **Deneb 1.7.13** | **174** | **265** | **405** | **542** | **310** | **762** | **1109** |
+| Deneb 1.7.13 (opened as from Explorer) | 483 | 604 | 709 | 885 | 616 | 1049 | 1443 |
+| Glide (Speed Boost) | 606 | 747 | 979 | 1526 | 1008 | 2481 | 2854 |
+| QuickView 6.59 | 1274 | 1237 | 1755 | 1934 | 1282 | 2745 ¹ | 2613 |
+| nomacs 3.22.5 | 1218 | 1383 | 1546 | 2093 | 1651 | 3712 | 4755 |
+| Glide 5.2.9 | 2033 | 2046 | 1955 | 2213 | 2030 | 2935 | 3647 |
+| JPEGView 1.3.46 | 503 | 912 | 1342 | 2411 | 1076 | 3127 | 4301 |
+| XnView MP 1.12.3 | 1243 | 1410 | 1810 | 2476 | 1607 | 3028 | 4270 |
+| qView 7.1 | 1157 | 1375 | 1628 | 2801 | 1808 | 4264 | 5774 |
+| Photonaut 1.0.1 | 2876 | 2977 | 2775 | 2981 | 2782 | 5275 | 6549 |
+| Photonaut (already running) | 1625 | 1853 | 2283 | 3044 | 2301 | 5088 | 6550 |
+| ImageGlass 10.0.6 | 1539 | 2552 | 3815 | 6824 | 2895 | 7941 | 10376 |
+
+¹ Until a coarse picture shows; the full one follows (below).
+
+- **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless ones are a 20 MP and a 100 MP photo and a drawn city map of 14000×10570 (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
+- **Time**: `tools/viewbench.py`, as for JPEG, on a 30 Hz monitor (±33 ms), the files already in Windows' file cache. Glide with Speed Boost and ImageGlass ran in two sessions of their own right after the others, each beside Deneb, which came within -2% to +6% of the table values. Deneb showed every file first, 2.4–3.3× sooner than the next fastest viewer of the same session.
+- **Photonaut 1.0.1** is a Microsoft Store app, so it can only be opened through its file type, as Explorer does on a double-click. That adds to a launch: Deneb opened the same way took 0.29–0.34 s longer (the second row), and compared like that it was 3.4–6.0× sooner than Photonaut. Most of Photonaut's time is its own start: every file up to 100 MP lossy and 20 MP lossless took 2.8–3.0 s, the two larger lossless ones 5.3 and 6.5 s. With Photonaut already running, another photo in its window, these were 1.6–3.0 s, 5.1 s and 6.6 s. It ran as installed: the free viewer, no catalogue. Its site presents it for Windows 11; the package also installs on Windows 10, which this PC runs.
+- **What counted as visible**: the screen at that moment was kept for every run and checked. QuickView was still showing a coarse picture of the 100 MP lossless file in all 5 runs, so its full picture came later than the table says. ImageGlass stretches Explorer's thumbnail over its window while it decodes; it was measured with that preview (`EnableImagePreview`) off, so its times are for the whole image. One run of Glide with Speed Boost was repeated, a window of Glide's own having covered the middle of the photo.
+- **Deneb 1.6.1** had taken 184, 288, 442, 642, 510 and 1513 ms for the first six files on this PC (15 December 2026). 1.7.13 decodes JPEG XL faster, lossless files above all ([Formats](formats.md)).
+
+<details>
+<summary>Memory with the 100 MP files open (MB)</summary>
+
+| Viewer | Lossy: peak RAM | Lossy: RAM once shown | Lossy: GPU | Lossless: peak RAM | Lossless: RAM once shown | Lossless: GPU |
+|---|---|---|---|---|---|---|
+| **Deneb 1.7.13** | 890 | 549 | 86 | 1665 | 557 | 86 |
+| Photonaut 1.0.1 | 936 | 561 | 576 | 1748 | 670 | 576 |
+| QuickView 6.59 | 1133 | 538 | 452 | 2103 | 615 | 273 |
+| qView 7.1 | 3019 | 843 | – | 4146 | 944 | – |
+| Glide 5.2.9 | 1776 | 595 | 66 | 1942 | 575 | 66 |
+
+`tools/viewmem.py`, median of 3: peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled about 11 s after launch; GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters. Glide was measured from a fresh start. Deneb keeps the full-resolution image in RAM for pixel-value inspection and sends an image this large to the GPU in tiles within a video memory budget (see *Huge images* in [How it works](howto.md)).
+
+</details>
+
+### Earlier, on the Core i9 laptop (JPEG XL)
+
+The same photos on the laptop of the JPEG comparison, 18 December 2026, Deneb 1.6.10 (median of 5, ms). Photonaut was not measured there. HoneyView, Imagine (the edition used, not Imagine Full), IrfanView without its plugins and Windows Photo Viewer did not open these files and are left out.
 
 | Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless |
 |---|---|---|---|---|---|---|
@@ -96,40 +138,9 @@ Time from launch to the image being visible on screen, on the laptop above (medi
 | FastStone 8.5 | 403 | 563 | 681 | 956 | 888 | 2457 |
 | ImageGlass 10.0.6 | 315 | 695 | 1204 | 2294 | 950 | 3509 |
 
-- **Test files**: 2/20/45/100 MP JXL made from the same CC0 photos as the JPEG set. The 100 MP image (12288×8192) is four photos joined at native resolution. Lossy files use libjxl distance 1.0 at the default effort (the same as cjxl's defaults); the lossless set is a 20 MP and a 100 MP file (`tools/make_jxlset.py`). Each file sits in its own folder, so no viewer can prefetch a neighbour during the measurement.
-- **Time**: measured as for JPEG, on the same day, 5 runs per viewer and file in one session. Deneb 1.6.10 decodes JPEG XL with libjxl on the CPU. It showed every file first, 1.3–1.9× sooner than the next fastest viewer.
+- **Time**: the same test files, measured as for JPEG, on the same day, 5 runs per viewer and file in one session. Deneb 1.6.10 decodes JPEG XL with libjxl on the CPU. It showed every file first, 1.3–1.9× sooner than the next fastest viewer.
 - **ImageGlass** shows its gallery thumbnail, stretched over the window, while it decodes (its image preview, on by default). In the first measurement that preview came up after 0.2 s once a file had been opened before, and it was taken for the image in 1 to 3 of the 5 runs of every file. So ImageGlass was measured again on 19 December 2026 with its thumbnail cache emptied before each run: its times above are for the whole image, as on a first open, and the screen of every run was checked at the moment it counted. Deneb 1.6.11, measured beside it in that session, came within +3% to +14% of the table values.
 - **The integrated GPU**: a development build with it (the code released in 1.6.11 and 1.7.0), measured beside 1.6.10 in another session, came within -9% to +10% of it on every file (60 to 826 ms): the first file after launch is decoded by libjxl alone, and the integrated GPU takes part from the next one (see [How it works](howto.md)).
-
-### Earlier, on a Xeon workstation (JPEG XL)
-
-<details>
-<summary>2 × Xeon E5-2698 v3 / RTX 3090, Deneb 1.6.1, with memory (ms, MB)</summary>
-
-All of them decode JPEG XL on the CPU with libjxl (Glide 5.2.9 uses libjxl 0.13).
-
-| Viewer | 2 MP | 20 MP | 45 MP | 100 MP | 20 MP lossless | 100 MP lossless |
-|---|---|---|---|---|---|---|
-| **Deneb 1.6.1** | **184** | **288** | **442** | **642** | **510** | **1513** |
-| Glide (Speed Boost) | 598 | 712 | 942 | 1577 | 885 | 2338 |
-| QuickView 6.59 | 1215 | 1286 | 1527 | 1922 | 1320 | 3500 |
-| qView 7.1 | 1388 | 1687 | 1919 | 2553 | 2037 | 5204 |
-| Glide 5.2.9 | 2436 | 2438 | 2169 | 2283 | 2241 | 3110 |
-
-Memory with the 100 MP file open (MB):
-
-| Viewer | Lossy: peak RAM | Lossy: RAM once shown | Lossy: GPU | Lossless: peak RAM | Lossless: RAM once shown | Lossless: GPU |
-|---|---|---|---|---|---|---|
-| **Deneb 1.6.1** | 854 | 547 | 86 | 1665 | 550 | 86 |
-| QuickView 6.59 | 1132 | 508 | 207 | 2102 | 588 | 161 |
-| qView 7.1 | 3006 | 830 | – | 4132 | 931 | – |
-| Glide 5.2.9 | 1774 | 593 | 67 | 1945 | 581 | 67 |
-
-- **Time**: measured with `tools/viewbench`, as for JPEG. qView and QuickView ran 5 times each in two sessions, each with Deneb; Glide ran 5 times in two more sessions (fresh start, Speed Boost), also with Deneb, which came within -10% to +21% of Deneb 1.2.0's values there. Comparing values from the same session, Deneb was 1.7–12× faster than a freshly started Glide and 1.5–2.8× faster than Glide with Speed Boost. Deneb 1.6.1 ran 9 times in a later session (15 December 2026); QuickView, measured again 3 times there, came within 0% to +18% of the table values. Deneb 1.2.0, in the table until then, had taken 174, 284, 430, 666, 545 and 1766 ms.
-- **Memory** (`tools/viewmem.py`, median of 3): peak RAM is the process's peak committed memory (private bytes); RAM once shown is sampled after the image is up (8–12 s after launch); GPU is dedicated GPU memory from the Windows performance counters. qView draws with the CPU and had no GPU memory counters. Glide was measured from a fresh start.
-- QuickView and qView take 1.2–1.4 s even at 2 MP, and Glide 2.4 s, mostly program start-up. Deneb keeps the full-resolution image in RAM for pixel-value inspection; since 1.4.0 an image this large goes to the GPU in tiles within a video memory budget (see *Huge images* in [How it works](howto.md)), where Deneb 1.2.0 held all of it (414 MB).
-
-</details>
 
 ## Compared with other viewers (1.3-gigapixel JPEG)
 
@@ -211,7 +222,7 @@ Frames not ready (shown when decoded) when stepped through with `.`, 40 steps fr
 
 ## Integrated GPU (1.6.11 and later)
 
-The viewer comparisons above ran Deneb from before the integrated GPU work: 1.6.10 on the laptop, 1.6.1 on the Xeon (whose CPUs have no integrated GPU). Since 1.6.11 an integrated GPU that shares the PC's memory (Intel UHD Graphics on the laptop) decodes too: its hardware JPEG engine takes baseline JPEGs, and it takes the last steps of JPEG XL images of 8 to 134 MP while the CPU decodes the rest ([Formats](formats.md)). It starts once the first image is on screen.
+The viewer comparisons on the laptop above ran Deneb 1.6.10, from before the integrated GPU work; the Xeon's CPUs have no integrated GPU. Since 1.6.11 an integrated GPU that shares the PC's memory (Intel UHD Graphics on the laptop) decodes too: its hardware JPEG engine takes baseline JPEGs, and it takes the last steps of JPEG XL images of 8 to 134 MP while the CPU decodes the rest ([Formats](formats.md)). It starts once the first image is on screen.
 
 JPEG, the decode alone (`deneb-cli bench` on the i9-14900HX laptop, on AC power in the Best performance power mode, median of 5 after a first run; back to back / each after 1.5 s of rest):
 
@@ -294,7 +305,7 @@ OpenEXR, Deneb 1.7.2: a scanline image of half R, G, B (and A) or of one half ch
 
 Measured on two PCs:
 
-- **Xeon / RTX 3090**: 2 × Xeon E5-2698 v3 (2 × 16 cores, 32 threads, 2014), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz. The viewer comparisons up to 17 December 2026 were measured on it (on-screen JPEG times with Deneb 1.6.1).
+- **Xeon / RTX 3090**: 2 × Xeon E5-2698 v3 (2 × 16 cores, 32 threads, 2014), RTX 3090, Windows 10, 3840×2160 monitor at 30 Hz. The viewer comparisons up to 17 December 2026 were measured on it (on-screen JPEG times with Deneb 1.6.1), and the JPEG XL one of 24 December 2026 (Deneb 1.7.13).
 - **i9-14900HX / RTX 4060**: Core i9-14900HX (8 P + 16 E cores, 32 threads, 2024), RTX 4060 Laptop GPU (the 3200×2000 60 Hz panel is driven by the Intel iGPU), 96 GB, Windows 11, on AC power with the Balanced power plan. Deneb 1.4.2 built from this repository, measured in December 2026; the viewer comparisons above (Deneb 1.6.10) on 18 December 2026.
 
 – means the file was not measured on that PC: the Luciora frames of 1204×32843 are only on the Xeon; the 16384×4096 inspection frame is a real frame only on the i9-14900HX / RTX 4060 PC.
@@ -318,16 +329,16 @@ JPEG open to **image actually on screen** (`tools/viewbench.py`: screen capture 
 | 8256×5504 (45 MP) | 313 ms | 126 ms | |
 | 8256×5504 (45 MP) progressive | 409 ms | 122 ms | 1/8 preview; full resolution about 0.9 s later on the Xeon |
 
-JPEG XL, measured the same way:
+JPEG XL, measured the same way (Xeon: Deneb 1.7.13, 5 runs per file):
 
 | File | Xeon / RTX 3090 | i9-14900HX / RTX 4060 |
 |---|---|---|
 | 2 MP | 174 ms | 63 ms |
-| 20 MP | 284 ms | 117 ms |
-| 45 MP | 430 ms | 202 ms |
-| 100 MP | 666 ms | 371 ms |
-| 20 MP lossless | 545 ms | 307 ms |
-| 100 MP lossless | 1766 ms | 1241 ms |
+| 20 MP | 265 ms | 117 ms |
+| 45 MP | 405 ms | 202 ms |
+| 100 MP | 542 ms | 371 ms |
+| 20 MP lossless | 310 ms | 307 ms |
+| 100 MP lossless | 762 ms | 1241 ms |
 
 Decoding only (warm, `deneb-cli bench`, best run):
 

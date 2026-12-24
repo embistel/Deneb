@@ -1587,6 +1587,10 @@ i9-14900HX(32스레드), RTX 4060 Laptop, UHD Graphics. `deneb-cli bench`의 디
 - **다시 재야 할 것**: 8~134 MP 손실 이미지를 내장 GPU와 나누는 경로는 CPU만 쓸 때보다 빠르다는 전제입니다(노트북, 100 MP 191 →
   145 ms). CPU 쪽이 빨라졌으므로 노트북에서 `deneb-cli bench --igpu`와 `--no-igpu`로 비교해야 합니다. 이 PC에는 내장 GPU가 없습니다.
 - 시험 도구: `build/jxlfast/`(파일 생성 `je.cpp`, 비교와 프로파일 `jb.cpp`).
+- **다른 뷰어와 비교**: 이 PC에서 1.7.13을 Photonaut 1.0.1(Microsoft Store) 등 8종과 다시 쟀습니다(`docs/performance.ko.md`). Deneb가 일곱
+  파일 모두 가장 먼저 보였고, 탐색기 방식으로 똑같이 열어도 Photonaut보다 3.4~6.0배 빨랐습니다. 노트북에서는 재지 않았습니다.
+  - ImageGlass는 탐색기의 썸네일을 먼저 늘려 보여 줘서, 썸네일 캐시를 비워도 미리보기를 잰 값이 나왔습니다. `viewbench.py`가 이제
+    그 미리보기를 끕니다. 뷰어를 잴 때는 `--snap-dir`로 판정 순간의 화면을 남겨 확인해야 합니다.
 
 ## 설치 파일을 백신이 막는다는 보고 (2026-12-22)
 

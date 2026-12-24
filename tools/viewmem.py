@@ -30,6 +30,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JXL = os.path.join(ROOT, "build", "bench", "photos", "jxl")
 V = os.path.join(ROOT, "build", "bench", "viewers")
 VIEWERS = {n: v["exe"] for n, v in viewbench.VIEWERS.items() if "exe" in v and not v.get("speed_boost")}
+VIEWERS["Photonaut"] = "Photonaut.exe"  # a Store app: opened through its file-type class (viewbench), found by its pid
 VIEWERS["PhotoViewer"] = None  # rundll32 with Windows Photo Viewer (viewbench.VIEWERS["PhotoViewer"]["cmd"])
 MB = 1024 * 1024
 # Viewers closed with WM_CLOSE instead of being killed (Glide quarantines files when terminated mid-decode).
@@ -94,15 +95,19 @@ def main():
                     if v in GRACEFUL:
                         viewbench.glide_speed_boost(exe, False)  # cold start, exits on close
                         viewbench.close_windows(os.path.basename(exe), wait_exit=True)
-                    if exe:
+                    t0 = time.time()
+                    if "progid" in viewbench.VIEWERS[v]:
                         kill_all(exe)
-                        proc = subprocess.Popen([exe, path])
+                        pid = viewbench.run(viewbench.harness_args(v, path, extra=["--keep", "--timeout", "20000"]))["pid"]
+                    elif exe:
+                        kill_all(exe)
+                        pid = subprocess.Popen([exe, path]).pid
                     else:  # Windows Photo Viewer takes the rest of the command line as the path: no quotes
-                        proc = subprocess.Popen(viewbench.VIEWERS[v]["cmd"] + " " + path)
-                    p = psutil.Process(proc.pid)
-                    time.sleep(waits.get(v, a.wait))
+                        pid = subprocess.Popen(viewbench.VIEWERS[v]["cmd"] + " " + path).pid
+                    p = psutil.Process(pid)
+                    time.sleep(max(0, waits.get(v, a.wait) - (time.time() - t0)))
                     mi = p.memory_info()
-                    gd, gs = gpu_mem(proc.pid)
+                    gd, gs = gpu_mem(pid)
                     mi2 = p.memory_info()
                     row = [r, v, f, max(mi.peak_pagefile, mi2.peak_pagefile) / MB, max(mi.peak_wset, mi2.peak_wset) / MB,
                            mi.private / MB, mi.wset / MB, gd, gs]
