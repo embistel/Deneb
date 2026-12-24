@@ -3,6 +3,7 @@
 // (codec/j2kgpu.h) when it is up; OpenJPH for HT codestreams on the CPU; OpenJPEG otherwise.
 #include "codec/codec.h"
 #include "codec/j2kgpu.h"
+#include "codec/j2kstream.h"
 #include "codec/nvj2k.h"
 
 #include <openjph/ojph_codestream.h>
@@ -21,24 +22,8 @@
 namespace deneb {
 
 namespace {
-struct J2kInfo {
-    const uint8_t* cs = nullptr;
-    size_t csSize = 0;
-    bool isBox = false;
-    char brand[5] = {0};
-    bool ht = false;
-    uint32_t width = 0, height = 0, nc = 0;
-    uint32_t xsiz = 0, ysiz = 0, xo = 0, yo = 0;  // reference grid (SIZ)
-    uint32_t prec[16] = {}, dx[16] = {}, dy[16] = {};
-    bool sgnd[16] = {};
-    uint32_t tileW = 0, tileH = 0, tilesX = 1, tilesY = 1;
-    int enumcs = 0;
-    bool palette = false;
-    bool reversible = false;
-    int levels = 0;
-};
-
-bool ParseCodestream(const uint8_t* d, size_t n, J2kInfo& info, std::string& err)
+// sizOnly: no further than the SIZ marker.
+bool ParseCodestream(const uint8_t* d, size_t n, J2kInfo& info, std::string& err, bool sizOnly = false)
 {
     if (n < 4 || d[0] != 0xFF || d[1] != 0x4F) { err = "JPEG 2000: missing SOC marker"; return false; }
     size_t p = 2;
@@ -76,6 +61,7 @@ bool ParseCodestream(const uint8_t* d, size_t n, J2kInfo& info, std::string& err
                 info.dx[c] = s[37 + 3 * c];
                 info.dy[c] = s[38 + 3 * c];
             }
+            if (sizOnly) return true;
         } else if (m == 0x50) {  // CAP: Part 15 capabilities
             info.ht = true;
         } else if (m == 0x52 && len >= 12) {  // COD
@@ -130,7 +116,7 @@ bool ParseBoxes(const uint8_t* d, size_t n, J2kInfo& info, std::string& err)
     return true;
 }
 
-PixelType ChooseType(uint32_t prec, bool sgnd) { return sgnd || prec > 16 ? PixelType::F32 : prec > 8 ? PixelType::U16 : PixelType::U8; }
+PixelType ChooseType(uint32_t prec, bool sgnd) { return J2kPixelType(prec, sgnd); }
 
 // ---------------------------------------------------------------- OpenJPH (HT, CPU)
 // Decodes one codestream into `out` at (ox, oy). `out` is already allocated (type/channels from SIZ).
@@ -203,22 +189,6 @@ bool OjphDecodeInto(const uint8_t* data, size_t size, Image& out, uint32_t ox, u
     return OjphDecodeInto(in, out, ox, oy, cancel, err, skipLevels);
 }
 
-// Splits a multi-tile codestream into one standalone codestream per tile so tiles decode in parallel.
-// Each tile keeps its absolute reference-grid position (image offset = tile origin), so code-block and
-// precinct partitions and the wavelet parity are unchanged: the result is bit-identical.
-// Nothing is copied: a tile is a list of segments, small rewritten headers in `owned` and tile-part
-// bodies referenced in place in the original codestream.
-struct TileStream {
-    struct Seg {
-        bool owned;
-        size_t off, n;
-    };
-    std::vector<uint8_t> owned;
-    std::vector<Seg> segs;
-    uint32_t x0 = 0, y0 = 0;    // tile origin relative to the image origin
-    uint32_t ax0 = 0, ay0 = 0;  // tile origin in the reference grid
-};
-
 // OpenJPH input over a TileStream's segments.
 class SegmentInfile final : public ojph::infile_base {
 public:
@@ -281,6 +251,8 @@ private:
     std::vector<size_t> len_, start_;
     size_t total_ = 0, pos_ = 0;
 };
+
+}  // namespace
 
 bool SplitTiles(const uint8_t* d, size_t n, std::vector<TileStream>& tiles)
 {
@@ -356,6 +328,7 @@ bool SplitTiles(const uint8_t* d, size_t n, std::vector<TileStream>& tiles)
     return true;
 }
 
+namespace {
 bool DecodeOpenJph(const J2kInfo& info, Image& out, std::string& err, const std::atomic<bool>* cancel)
 {
     const uint32_t nc = info.nc;
@@ -545,14 +518,6 @@ bool IgpuCandidate(const J2kInfo& info)
            rowBytes * info.height <= j2kgpu::kMaxBytes;
 }
 
-std::string Describe(const J2kInfo& info)
-{
-    std::string s = info.reversible ? "lossless" : "lossy";
-    if (info.levels) s += Format(", %d levels", info.levels);
-    if (info.tilesX * info.tilesY > 1) s += Format(", %ux%u tiles", info.tilesX, info.tilesY);
-    return s;
-}
-
 struct Race {
     std::mutex m;
     std::condition_variable cv;
@@ -564,9 +529,26 @@ struct Race {
 };
 }
 
-bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt)
+PixelType J2kPixelType(uint32_t prec, bool sgnd) { return sgnd || prec > 16 ? PixelType::F32 : prec > 8 ? PixelType::U16 : PixelType::U8; }
+
+std::string J2kDescribe(const J2kInfo& info)
 {
-    J2kInfo info;
+    std::string s = info.reversible ? "lossless" : "lossy";
+    if (info.levels) s += Format(", %d levels", info.levels);
+    if (info.tilesX * info.tilesY > 1) s += Format(", %ux%u tiles", info.tilesX, info.tilesY);
+    return s;
+}
+
+std::string J2kFormatName(const J2kInfo& info)
+{
+    if (!info.isBox) return info.ht ? "HTJ2K (codestream)" : "JPEG 2000 (codestream)";
+    if (!std::memcmp(info.brand, "jph ", 4)) return "HTJ2K (JPH)";
+    if (!std::memcmp(info.brand, "jpx ", 4)) return info.ht ? "HTJ2K (JPX)" : "JPEG 2000 (JPX)";
+    return info.ht ? "HTJ2K (JP2)" : "JPEG 2000 (JP2)";
+}
+
+bool ParseJ2k(const uint8_t* data, size_t size, J2kInfo& info, std::string& err, bool sizOnly)
+{
     info.isBox = size >= 12 && ReadBE32(data) == 12 && !std::memcmp(data + 4, "jP  ", 4);
     if (info.isBox) {
         if (!ParseBoxes(data, size, info, err)) return false;
@@ -574,20 +556,19 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
         info.cs = data;
         info.csSize = size;
     }
-    if (!ParseCodestream(info.cs, info.csSize, info, err)) return false;
+    return ParseCodestream(info.cs, info.csSize, info, err, sizOnly);
+}
 
-    std::string fmt;
-    if (info.isBox) {
-        if (!std::memcmp(info.brand, "jph ", 4)) fmt = "HTJ2K (JPH)";
-        else if (!std::memcmp(info.brand, "jpx ", 4)) fmt = info.ht ? "HTJ2K (JPX)" : "JPEG 2000 (JPX)";
-        else fmt = info.ht ? "HTJ2K (JP2)" : "JPEG 2000 (JP2)";
-    } else {
-        fmt = info.ht ? "HTJ2K (codestream)" : "JPEG 2000 (codestream)";
-    }
+bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt)
+{
+    J2kInfo info;
+    if (!ParseJ2k(data, size, info, err)) return false;
+
+    const std::string fmt = J2kFormatName(info);
     auto finish = [&](bool ok) {
         if (ok) {
             out.format = fmt;
-            std::string d = Describe(info);
+            std::string d = J2kDescribe(info);
             out.details = out.details.empty() ? d : d + ", " + out.details;
             if (info.enumcs == 17 || out.srcChannels <= 2) out.isGray = out.srcChannels <= 2;
         }
@@ -719,18 +700,6 @@ bool DecodeJpeg2000(const uint8_t* data, size_t size, Image& out, std::string& e
 
 
 namespace {
-bool ParseJ2k(const uint8_t* data, size_t size, J2kInfo& info, std::string& err)
-{
-    info.isBox = size >= 12 && ReadBE32(data) == 12 && !std::memcmp(data + 4, "jP  ", 4);
-    if (info.isBox) {
-        if (!ParseBoxes(data, size, info, err)) return false;
-    } else {
-        info.cs = data;
-        info.csSize = size;
-    }
-    return ParseCodestream(info.cs, info.csSize, info, err);
-}
-
 uint32_t CeilDiv(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 }
 

@@ -439,12 +439,14 @@ int wmain(int argc, wchar_t** argv)
                 po.igpu = false;
                 po.memoryBudget = ~uint64_t(0);
                 ImagePtr img = DecodeMemory(data.data(), data.size(), FileNameOf(f), err, po);
-                const bool jpeg = img && img->format == "JPEG";
-                if (!img || (img->format != "TIFF" && !jpeg)) { printf("NONE\t%s\t%s\n", name.c_str(), img ? img->format.c_str() : err.c_str()); break; }
+                const bool jpeg = img && img->format == "JPEG", j2k = img && IsJpeg2000Data(data.data(), data.size());
+                if (!img || (img->format != "TIFF" && !jpeg && !j2k)) { printf("NONE\t%s\t%s\n", name.c_str(), img ? img->format.c_str() : err.c_str()); break; }
                 pages = std::max(img->pageCount, 1u);
-                const uint32_t bands = jpeg ? 0 : TiffBandsFor(data.data(), data.size(), page, L"", po.bands);
+                const uint32_t bands = jpeg || j2k ? 0 : TiffBandsFor(data.data(), data.size(), page, L"", po.bands);
                 std::string why;
-                std::shared_ptr<TileReader> t = jpeg ? OpenJpegTiles(f, data.data(), data.size(), why) : OpenTiffTiles(f, data.data(), data.size(), page, bands, why);
+                std::shared_ptr<TileReader> t = jpeg ? OpenJpegTiles(f, data.data(), data.size(), why)
+                                              : j2k ? OpenJpeg2000Tiles(f, data.data(), data.size(), why)
+                                                    : OpenTiffTiles(f, data.data(), data.size(), page, bands, why);
                 if (!t) { printf("SKIP\t%s\t%s\n", name.c_str(), why.c_str()); continue; }
                 if (img->geo && img->geo->turned) t->Turn(img->geo->turned == 1 ? 4 : img->geo->turned == 2 ? 2 : 3);
                 t->SetFormat(*img);
@@ -469,6 +471,17 @@ int wmain(int argc, wchar_t** argv)
                 for (uint32_t s = 0; s < 6 && (s == 0 || (std::max(t->Width(), t->Height()) >> s) >= 64); ++s, ++levels) {
                     const uint32_t lw = uint32_t((uint64_t(t->Width()) + (uint64_t(1) << s) - 1) >> s), lh = uint32_t((uint64_t(t->Height()) + (uint64_t(1) << s) - 1) >> s);
                     ImagePtr whole = s ? t->Read(s, 0, 0, lw, lh, err) : img;
+                    // (a JPEG 2000's resolution against the same of the library's own reduced decode)
+                    if (auto half = std::make_shared<Image>(); s && j2k && whole && DecodeJpeg2000Preview(data.data(), data.size(), std::max(lw, lh), *half, err) &&
+                                                                half->scale == double(1u << s)) {
+                        ++parts;
+                        DropOpaqueAlpha(*half);
+                        if (half->width == lw && half->height == lh && half->channels == whole->channels) half->srcChannels = whole->srcChannels;
+                        if (half->width != lw || half->height != lh || differs(*half, *whole, 0, 0)) {
+                            ++wrong;
+                            if (first.empty()) first = Format("level %u: other pixels than the library's", s);
+                        }
+                    }
                     if (!whole) { ++wrong; if (first.empty()) first = Format("level %u: %s", s, err.c_str()); continue; }
                     const auto check = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
                         ++parts;

@@ -87,7 +87,7 @@ Every result, memory, the Xeon tables, DICOM series and how they were measured: 
 
 - **Instant first frame**: decoding starts with the process, and the first frame is drawn with GDI while Direct3D and CUDA start up in the background.
 - **Parallel JPEG decoding**: a large JPEG is decoded in strips on every core; the 1.3-gigapixel Carina Nebula mosaic in 1.2 s instead of 15 s. On an NVIDIA GPU, photos go through nvJPEG: 24 MP in 50 ms instead of 65, a progressive one in 113 ms instead of 273.
-- **Huge images in tiles**: only the tiles on screen go to the GPU; 83 MB of video memory for a 1.3-gigapixel image instead of 5 GB. Of a TIFF over 2 GB with overviews (whole-slide images, large GeoTIFF maps), only the tiles in view are read from the file, too; so are those of a JPEG or TIFF too large for the memory that is free.
+- **Huge images in tiles**: only the tiles on screen go to the GPU; 83 MB of video memory for a 1.3-gigapixel image instead of 5 GB. Of a TIFF over 2 GB with overviews (whole-slide images, large GeoTIFF maps), only the tiles in view are read from the file, too; so are those of a JPEG, HTJ2K or TIFF too large for the memory that is free, or for the memory budget.
 - **HTJ2K / JPEG 2000 on the GPU**: nvJPEG2000 (16384×4096 in about 40 ms), or tile-parallel OpenJPH on the CPU; both bit-exact.
 - **Pixel values**: zoom in and the pixel grid and each pixel's value (8 to 16 bits, R/G/B) are drawn by the shader; 12/16-bit samples are kept as they are.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL and PNG, and scRGB JPEG XR and JPEG XL (HDR game captures), tone-mapped on an SDR monitor, at full brightness with Windows HDR on.

@@ -71,9 +71,13 @@ struct DecodeOptions {
     // A TIFF page of more than 2 GB with an overview read in tiles even where it would fit in the memory (the viewer: what
     // is looked at of so large a picture is a small part of it; sourcePath as above).
     bool tilesWhenLarge = false;
-    // A JPEG that would take most of the memory that is free now read in tiles (codec/jpegtiles.cpp; the viewer; sourcePath as
-    // above). With tilesWhenLarge off (all of it is wanted) only one that turns out not to fit.
-    bool jpegTiles = false;
+    // A JPEG or an HTJ2K file that would take most of the memory that is free now read in tiles (codec/jpegtiles.cpp,
+    // j2ktiles.cpp; the viewer; sourcePath as above). With tilesWhenLarge off (all of it is wanted) only one that turns out not
+    // to fit.
+    bool tilesFromFile = false;
+    // With tilesWhenLarge: the memory budget (Config > Memory budget, in bytes; null: none). A picture of more is read in tiles
+    // too, where its format and its file allow it, however much memory is free. (BudgetFor)
+    const std::atomic<uint64_t>* viewBudget = nullptr;
     Progress* progress = nullptr;  // a TIFF's strips / tiles counted in it, as done of the stage the caller started
     // A TIFF that is a part of a larger one (codec/tifftiles.cpp): decoded to the channels its tags call for whatever its
     // pixels are (a mask with nothing hidden still an alpha, a picture without colours still RGB), the same for every part.
@@ -188,14 +192,27 @@ uint64_t JpegWholeBytes(const uint8_t* data, size_t size);
 // The picture at 1/8 of a progressive JPEG from the scans that give its DC (codec/jpegtiles.cpp): no memory for all of its
 // coefficients, as libjpeg takes. False for others.
 bool DecodeJpegDc(const uint8_t* data, size_t size, Image& out, std::string& why);
-// Whether a JPEG is one to be read in tiles as opt has it, with the memory that is free now.
-bool JpegWantsTiles(const uint8_t* data, size_t size, const DecodeOptions& opt);
+// Whether a JPEG or an HTJ2K file whose pixels take need bytes is one to be read in tiles as opt has it: more than its budget, or
+// than half of the memory that is free now.
+bool WantsTiles(uint64_t need, const DecodeOptions& opt);
+// The budget a picture of need bytes is held to (~0: none). The viewer asks for its first image before it has read its settings,
+// and budget is 0 until then: a picture that is more than the smallest budget there is waits for them.
+uint64_t BudgetFor(uint64_t need, const std::atomic<uint64_t>* budget);
 // A JPEG at opt.sourcePath (data: all of it) of which only a picture at 1/8 is put in memory, its parts read from the file as
 // they are asked for (Image::tiles). False, with why, for one that cannot be read so (12-bit, lossless, arithmetic coding,
 // several scans that are not progressive, broken data ...).
 bool DecodeJpegInTiles(const uint8_t* data, size_t size, const DecodeOptions& opt, Image& out, std::string& why);  // codec/jpegtiles.cpp
 std::shared_ptr<TileReader> OpenJpegTiles(const std::wstring& path, const uint8_t* data, size_t size, std::string& why,
                                           const std::atomic<bool>* cancel = nullptr, Progress* progress = nullptr);
+// The same for an HTJ2K file (codec/j2ktiles.cpp), with one of the codestream's own resolutions in memory: 1/8, or a smaller one
+// where that would be more than the memory allows. Jpeg2000WholeBytes: the memory its pixels take, from the first few KB of the
+// file (0: no JPEG 2000). Jpeg2000HasParts: whether its headers allow it (not a JPEG 2000 without HT, a palette, subsampled or
+// signed components ...).
+uint64_t Jpeg2000WholeBytes(const uint8_t* data, size_t size);
+bool Jpeg2000HasParts(const uint8_t* data, size_t size, std::string& why);
+bool DecodeJpeg2000InTiles(const uint8_t* data, size_t size, const DecodeOptions& opt, Image& out, std::string& why);
+std::shared_ptr<TileReader> OpenJpeg2000Tiles(const std::wstring& path, const uint8_t* data, size_t size, std::string& why,
+                                              const std::atomic<bool>* cancel = nullptr);
 // An 8-bit colour JPEG reduced by scale (1, 2, 4 or 8) in the decoder (each pixel a scale x scale block's mean), RGB,
 // as stored (no orientation); width and height: its full size.
 bool DecodeJpegScaled(const uint8_t* data, size_t size, int scale, Image& out, uint32_t& width, uint32_t& height,
@@ -228,13 +245,14 @@ uint64_t TiffMemoryBudget();
 // The bytes the first page's pixels take in the viewer, from its directory (read through read, a file of size bytes); 0: not a TIFF.
 uint64_t TiffDecodedBytes(const std::function<bool(uint64_t at, void* dst, size_t n)>& read, uint64_t size);
 // Whether a file is one DecodeFile and the viewer map rather than read: a TIFF, of which an overview or a page is often all
-// that is wanted, on a drive of this computer (a page that cannot be read from a network's or a stick is a fault, not an error).
-bool MapsToDecode(const std::wstring& path);
+// that is wanted, or a JPEG 2000 too large to be decoded whole (DecodeOptions::tilesFromFile; budget: its viewBudget), on a drive
+// of this computer (a page that cannot be read from a network's or a stick is a fault, not an error).
+bool MapsToDecode(const std::wstring& path, const std::atomic<uint64_t>* budget = nullptr);
 void SetMapToDecode(bool on);  // (deneb-cli bench --read: off, to compare)
 // The bytes of a file to be decoded: mapped (MapsToDecode), else read whole.
 class FileBytes {
 public:
-    bool Open(const std::wstring& path, std::string& err, Progress* progress = nullptr);
+    bool Open(const std::wstring& path, std::string& err, Progress* progress = nullptr, const std::atomic<uint64_t>* budget = nullptr);
     const uint8_t* data() const { return map_ ? map_->data : read_.data(); }
     size_t size() const { return map_ ? map_->size : read_.size(); }
     bool Mapped() const { return map_ != nullptr; }
@@ -259,6 +277,7 @@ bool DecodeJxlSamples(const uint8_t* data, size_t size, uint32_t w, uint32_t h, 
                       bool isFloat, uint8_t* out, size_t rowBytes, bool threads, std::string& err);
 // With the integrated GPU's last steps when opt allows them (igpu, jxlPath) and the image is one it takes.
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt);
+uint64_t JxlWholeBytes(const uint8_t* head, size_t size);  // the memory its pixels take, from the start of the file (0: no JPEG XL)
 // Thumbnail-sized decode (longest side thumbSize, sampled like MakeThumbnailBGRA) without a full-size
 // buffer; lossy images stop after the 1/8-resolution DC when that is at least the thumbnail size.
 // False for float images.

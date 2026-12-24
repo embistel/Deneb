@@ -1144,15 +1144,16 @@ bool DecodeTiffPage(const uint8_t* data, size_t size, uint32_t page, Image& out,
         }
         const bool reduced = take != nullptr;
         const bool tooLarge = !fits(fullPx, bytesOf(p));
+        const bool overBudget = !tooLarge && opt && opt->tilesWhenLarge && !maxPixels && bytesOf(p) > BudgetFor(bytesOf(p), opt->viewBudget);
         const bool byChoice = !tooLarge && opt && opt->tilesWhenLarge && !maxPixels && bytesOf(p) > MostWhole() && !pages.empty() &&
                               !pages[page].overviews.empty();
-        if (!take && (tooLarge || byChoice) && !pages.empty()) {
+        if (!take && (tooLarge || overBudget || byChoice) && !pages.empty()) {
             if (!maxPixels && opt && !part && !opt->sourcePath.empty()) {
                 std::string why;
                 if (std::shared_ptr<TileReader> tiles = OpenTiffTiles(opt->sourcePath, data, size, page, p.picked, why)) {
                     // (its overview: up to 512 MB, or as much as the page may take)
                     uint32_t shift = 0;
-                    if (ImagePtr base = tiles->Base(std::min<uint64_t>(budget, kMostBase), byChoice, shift, err, cancel, opt->progress)) {
+                    if (ImagePtr base = tiles->Base(std::min<uint64_t>(overBudget ? BudgetFor(bytesOf(p), opt->viewBudget) : budget, kMostBase), byChoice && !overBudget, shift, err, cancel, opt->progress)) {
                         out = std::move(*base);
                         out.fullWidth = tiles->Width();
                         out.fullHeight = tiles->Height();
