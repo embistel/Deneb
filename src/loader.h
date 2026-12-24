@@ -67,7 +67,7 @@ public:
     void Start(Renderer* renderer, HWND notify, UINT message, int workers);
     void SetNotifyWindow(HWND hwnd) { notify_ = hwnd; }
     void SetDeviceReady();
-    void SetBudget(uint64_t bytes) { budget_ = bytes; }
+    void SetBudget(uint64_t bytes) { budget_ = bytes; budget_.notify_all(); }
     // Config > GPU codec. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
     void SetGpuDecode(bool on);
     // Config > Integrated GPU (with the GPU codec on). Off: the integrated GPU decodes nothing (its JPEG engine, JPEG
@@ -197,7 +197,7 @@ private:
     // Under m_: JPEG 2000 neighbours read ahead wait for the GPU decoder (Start), which gpuHoldThread_ watches.
     bool gpuHold_ = false;
     std::thread gpuHoldThread_;
-    uint64_t budget_ = uint64_t(3) << 30;
+    std::atomic<uint64_t> budget_{0};  // (0: not set yet, the first image being asked for before the settings are read)
 };
 
 } // namespace deneb

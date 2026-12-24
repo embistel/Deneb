@@ -151,10 +151,18 @@ BlockCache& JxlMemory()
 struct RecycledDecoder {
     JxlDecoder* dec = nullptr;
     void* runner = nullptr;
+    std::atomic<bool> noMemory{false};  // the system had no more to give (libjxl says JXL_DEC_ERROR, as of a broken file)
     RecycledDecoder()
     {
         JxlMemory().BeginDecode();
-        dec = JxlDecoderCreate(&JxlMemory().manager);
+        const JxlMemoryManager manager{this,
+            [](void* self, size_t size) {
+                void* p = JxlMemory().manager.alloc(JxlMemory().manager.opaque, size);
+                if (!p) static_cast<RecycledDecoder*>(self)->noMemory = true;
+                return p;
+            },
+            [](void*, void* p) { JxlMemory().manager.free(JxlMemory().manager.opaque, p); }};
+        dec = JxlDecoderCreate(&manager);
         runner = JxlThreadParallelRunnerCreate(nullptr, MaxThreads());
     }
     ~RecycledDecoder()
@@ -163,9 +171,25 @@ struct RecycledDecoder {
         JxlThreadParallelRunnerDestroy(runner);
         JxlMemory().ScheduleTrim();
     }
+    // Why a decode stopped.
+    const char* Error() const { return noMemory ? "not enough memory for its pixels" : "JPEG XL: corrupt or truncated file"; }
     RecycledDecoder(const RecycledDecoder&) = delete;
     RecycledDecoder& operator=(const RecycledDecoder&) = delete;
 };
+}
+
+uint64_t JxlWholeBytes(const uint8_t* head, size_t size)
+{
+    const JxlSignature sig = JxlSignatureCheck(head, size);
+    if (sig != JXL_SIG_CODESTREAM && sig != JXL_SIG_CONTAINER) return 0;
+    JxlDecoder* dec = JxlDecoderCreate(nullptr);
+    if (!dec) return 0;
+    struct Guard { JxlDecoder* d; ~Guard() { JxlDecoderDestroy(d); } } guard{dec};
+    JxlBasicInfo info{};
+    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO) != JXL_DEC_SUCCESS || JxlDecoderSetInput(dec, head, size) != JXL_DEC_SUCCESS ||
+        JxlDecoderProcessInput(dec) != JXL_DEC_BASIC_INFO || JxlDecoderGetBasicInfo(dec, &info) != JXL_DEC_SUCCESS) return 0;
+    const uint32_t ch = info.num_color_channels + (info.alpha_bits > 0 ? 1 : 0);  // (as DecodeJxl stores them)
+    return uint64_t(info.xsize) * info.ysize * (ch == 3 ? 4 : ch) * (info.exponent_bits_per_sample > 0 ? 4 : info.bits_per_sample <= 8 ? 1 : 2);
 }
 
 void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
@@ -290,7 +314,7 @@ bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& er
     bool haveImage = false;
     for (;;) {
         JxlDecoderStatus st = JxlDecoderProcessInput(dec);
-        if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) { err = "JPEG XL: corrupt or truncated file"; return false; }
+        if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) { err = decoder.Error(); return false; }
         if (st == JXL_DEC_BASIC_INFO) {
             JxlDecoderGetBasicInfo(dec, &info);
             const bool alpha = info.alpha_bits > 0;
@@ -728,7 +752,7 @@ bool DecodeJxlThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Im
     bool dcEnough = false, fromDc = false, haveImage = false;
     for (;;) {
         const JxlDecoderStatus st = JxlDecoderProcessInput(dec);
-        if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) { err = "JPEG XL: corrupt or truncated file"; return false; }
+        if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) { err = decoder.Error(); return false; }
         if (st == JXL_DEC_BASIC_INFO) {
             JxlDecoderGetBasicInfo(dec, &info);
             if (info.exponent_bits_per_sample > 0) { err = "JPEG XL: float image"; return false; }  // min/max window needs all pixels

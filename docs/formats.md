@@ -369,7 +369,7 @@ pages too).
 Thumbnails (Explorer's, the browse list's, the page row's) are made of the smallest overview that will do, so that of a
 36000 × 36000 map takes 4 ms.
 
-### Large JPEG with little memory
+### Large JPEG and HTJ2K with little memory
 
 A JPEG whose pixels would take more than half of the memory that is free (a progressive one: with its coefficients, two
 bytes a sample more) is read in tiles as well. As the file opens it is gone through once, on all threads: that gives the
@@ -381,6 +381,16 @@ held to 2 GB: a 24000 × 21000 JPEG (158 MB), which 1.7.9 could not open so, sho
 0.6 GB; one of 52968 × 65500 (671 MB) 1.2 s and at most 0.9 GB. Decoded whole as before: a JPEG with enough free memory for
 it, and those that cannot be read this way (12-bit, lossless, arithmetic coding, a file cut short). With little free memory
 fewer neighbouring files are decoded ahead, too.
+
+An HTJ2K file (`.jph`, `.jhc`, `.j2c`) is read in tiles on the same terms. As it opens, its headers give the place of every
+code block, and one of the smaller resolutions it holds anyway, 1/8, stays in memory; a part is then made of the code blocks
+under it alone, so a file that is one huge tile is read in parts as well as one of many. The pixels are those of the whole
+decode. Measured with Deneb held to 2 GB: a 24000 × 21000 RGB file (758 MB, lossless), which 1.7.11 could not open so, shows
+its first picture in about 0.4 s and takes 0.6 GB. Decoded whole as before: JPEG 2000 that is not HTJ2K, and HTJ2K with
+subsampled or signed components, a palette, or more than 16 bits.
+
+The memory budget (Config > Memory budget) is a limit here too: a TIFF, JPEG or HTJ2K file whose pixels alone would take more
+than it is read in tiles, however much memory is free.
 
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
 prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first

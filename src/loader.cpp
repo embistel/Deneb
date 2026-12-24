@@ -19,9 +19,9 @@ namespace {
 // What EstimateDecodedBytes says of a file that is not prefetched whatever the budget: it is decoded when shown.
 const uint64_t kDecodedWhenShown = ~uint64_t(0);
 
-// Decoded size of a JPEG, PNG, FITS, DICOM or TIFF from its size fields in the first 256 KB of the file (a TIFF's wherever
-// they are), without reading the rest; 0 when the format is another or the header does not fit in that much. kDecodedWhenShown for an SVG that
-// fills those 256 KB.
+// Decoded size of a JPEG, PNG, JPEG 2000, JPEG XL, FITS, DICOM or TIFF from its size fields in the first 256 KB of the file (a
+// TIFF's wherever they are), without reading the rest; 0 when the format is another or the header does not fit in that much.
+// kDecodedWhenShown for an SVG that fills those 256 KB.
 uint64_t EstimateDecodedBytes(const std::wstring& path)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -38,6 +38,8 @@ uint64_t EstimateDecodedBytes(const std::wstring& path)
         return uint64_t(ReadBE32(d + 16)) * ReadBE32(d + 20) * (d[24] == 16 ? 8 : 4);
     if (const uint64_t fits = FitsDecodedBytes(d, n)) return fits;
     if (const uint64_t dicom = DicomDecodedBytes(d, n)) return dicom;
+    if (IsJpeg2000Data(d, n)) return Jpeg2000WholeBytes(d, n);
+    if (const uint64_t jxl = JxlWholeBytes(d, n)) return jxl;
     if (n >= 16 && ((d[0] == 'I' && d[1] == 'I') || (d[0] == 'M' && d[1] == 'M')) && DetectFormat(d, n, ExtensionOf(path)) == FileFormat::TIFF) {
         // (its directory may be anywhere in the file)
         std::unique_ptr<void, decltype(&CloseHandle)> f(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -535,7 +537,8 @@ size_t Loader::CachedCount()
 uint64_t Loader::BudgetNow(uint64_t cached) const
 {
     // On a computer with little memory left, as much as leaves the same again free.
-    return std::min(budget_, std::max((FreeMemory() + cached) / 2, uint64_t(256) << 20));
+    const uint64_t set = budget_;
+    return std::min(set ? set : uint64_t(3) << 30, std::max((FreeMemory() + cached) / 2, uint64_t(256) << 20));
 }
 
 void Loader::EvictLocked()
@@ -833,7 +836,8 @@ void Loader::Worker()
         opt.cameraColor = job->cameraColor;
         opt.sourcePath = file;  // (a map's sidecars)
         opt.tilesWhenLarge = !whole;
-        opt.jpegTiles = true;
+        opt.tilesFromFile = true;
+        opt.viewBudget = &budget_;
         opt.hdrHeadroom = job->hdrHeadroom;
         opt.hdrWhiteNits = job->hdrWhite;
         opt.progress = &job->progress;
@@ -894,7 +898,7 @@ void Loader::Worker()
                     TakeIcc(*img, map.data, map.size, name, page);
                 }
             }
-        } else if (data.Open(file, err, &job->progress)) {
+        } else if (data.Open(file, err, &job->progress, &budget_)) {
             const double readMs = NowMs() - t0;
             job->progress.Stage(L"Decoding", data.Mapped() ? 0 : 0.15, 0.95);  // (the decoders do not say how far they are, but TIFF's)
             // The XMP comes with the image (rating, point tags, an adjustment kept there): from the bytes read.

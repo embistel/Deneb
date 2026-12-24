@@ -260,6 +260,7 @@ add_library(deneb_core STATIC
     src/codec/codec.cpp
     src/codec/decompress.cpp
     src/codec/jpeg2000.cpp
+    src/codec/j2ktiles.cpp
     src/codec/nvj2k.cpp
     src/codec/nvjpg.cpp
     src/codec/igpu.cpp

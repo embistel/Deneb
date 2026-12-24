@@ -210,11 +210,24 @@ const char* FormatName(FileFormat f)
     }
 }
 
-bool JpegWantsTiles(const uint8_t* data, size_t size, const DecodeOptions& opt)
+namespace {
+// Whether a picture of need bytes is too large to be decoded whole just to be looked at.
+bool TooLargeWhole(uint64_t need, const std::atomic<uint64_t>* budget)
 {
-    if (!opt.jpegTiles || !opt.tilesWhenLarge || opt.sourcePath.empty()) return false;
-    const uint64_t need = JpegWholeBytes(data, size);
-    return need >= (uint64_t(64) << 20) && need > FreeMemory() / 2;
+    return need > std::max(FreeMemory() / 2, uint64_t(64) << 20) || need > BudgetFor(need, budget);
+}
+}  // namespace
+
+uint64_t BudgetFor(uint64_t need, const std::atomic<uint64_t>* budget)
+{
+    if (!budget || need <= (uint64_t(512) << 20)) return ~uint64_t(0);  // (512 MB: ParseRamBudget's least)
+    budget->wait(0);
+    return *budget;
+}
+
+bool WantsTiles(uint64_t need, const DecodeOptions& opt)
+{
+    return opt.tilesFromFile && opt.tilesWhenLarge && !opt.sourcePath.empty() && TooLargeWhole(need, opt.viewBudget);
 }
 
 namespace {
@@ -233,10 +246,36 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         ok = fn(data, size, *img, e2);
         if (!ok && e.empty()) e = e2;
     };
+    // A picture of need bytes (0: not known) whose parts can be read from its file: one that would take most of the memory
+    // free now, or more than the budget, as a small picture of it and tiles from the file (parts); else whole, and in tiles
+    // when it turns out not to fit. True when nothing is left to do: it is in tiles, or cancelled.
+    const auto wholeOrTiles = [&](uint64_t need, bool (*parts)(const uint8_t*, size_t, const DecodeOptions&, Image&, std::string&), const auto& whole) {
+        const auto cancelled = [&] { return opt.cancel && *opt.cancel; };
+        const auto inTiles = [&] {
+            std::string no;
+            ok = parts(data, size, opt, *img, no);
+            if (!ok) Log("%s not in tiles: %s", FormatName(f), no.c_str());
+            return ok;
+        };
+        const bool tiles = WantsTiles(need, opt);
+        if (tiles && inTiles()) return true;
+        if (tiles && cancelled()) { e = "cancelled"; return true; }
+        const bool large = !tiles && opt.tilesFromFile && !opt.sourcePath.empty() && need >= (uint64_t(256) << 20);
+        try {
+            if (large) Buffer(size_t(need));  // asked for before anything is done: there may not be that much
+            whole();
+        } catch (const std::bad_alloc&) {
+            if (!large) throw;
+            *img = Image();
+            e = "not enough memory for its pixels";
+        }
+        return !ok && large && !cancelled() && inTiles();
+    };
     switch (f) {
     case FileFormat::J2KBox:
     case FileFormat::J2KStream:
-        ok = DecodeJpeg2000(data, size, *img, e, opt);
+        wholeOrTiles(opt.tilesFromFile ? Jpeg2000WholeBytes(data, size) : 0, DecodeJpeg2000InTiles,
+                     [&] { ok = DecodeJpeg2000(data, size, *img, e, opt); });
         break;
     case FileFormat::JXL: ok = DecodeJxl(data, size, *img, e, opt); break;
     case FileFormat::PNG: tryDecoder(DecodePng); tryDecoder(DecodeStb); tryDecoder(DecodeWic); break;
@@ -245,32 +284,13 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         // Sent to the CPU by the caller: only what the file itself says (the caller adds its own reason).
         std::string why;
         igpu::ScreenDecodeDone(igpu::Decoder::Cpu, 0, 0);  // (none from before on this thread)
-        // One that would take most of the memory free now: a small picture of it, and tiles from the file.
-        const auto inTiles = [&] {
-            std::string no;
-            const bool did = DecodeJpegInTiles(data, size, opt, *img, no);
-            if (!did) Log("JPEG not in tiles: %s", no.c_str());
-            return did;
-        };
-        const bool tiles = JpegWantsTiles(data, size, opt);
-        if (tiles && (ok = inTiles())) break;
-        if (tiles && opt.cancel && *opt.cancel) { e = "cancelled"; break; }
-        // (or one that turns out not to fit)
-        const uint64_t need = opt.jpegTiles && !tiles && !opt.sourcePath.empty() ? JpegWholeBytes(data, size) : 0;
-        const bool large = need >= (uint64_t(256) << 20);
         double tCpu = NowMs();
-        try {
-            if (large) Buffer(size_t(need));  // asked for before anything is done: there may not be that much
-            if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait, JpegPathOf(opt));
-            else if (opt.wantWhy) why = JpegGpuWhyNot(data, size);
-            tCpu = NowMs();
-            tryDecoder(DecodeJpeg);
-        } catch (const std::bad_alloc&) {
-            if (!large) throw;
-            *img = Image();
-            e = "not enough memory for its pixels";
-        }
-        if (!ok && large && !(opt.cancel && *opt.cancel) && (ok = inTiles())) break;
+        if (wholeOrTiles(opt.tilesFromFile ? JpegWholeBytes(data, size) : 0, DecodeJpegInTiles, [&] {
+                if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait, JpegPathOf(opt));
+                else if (opt.wantWhy) why = JpegGpuWhyNot(data, size);
+                tCpu = NowMs();
+                tryDecoder(DecodeJpeg);
+            })) break;
         // The image on screen decoded by the CPU, when it is one the iGPU's engine takes: its time weighed against the GPUs'.
         const bool cpu = ok && img->decoder.rfind("libjpeg-turbo", 0) == 0;
         igpu::ScreenDecodeDone(igpu::Decoder::Cpu, cpu ? NowMs() - tCpu : 0, double(img->width) * img->height / 1e6);
@@ -380,9 +400,10 @@ ImagePtr DecodePreviewUnguarded(const uint8_t* data, size_t size, const std::wst
     auto img = std::make_shared<Image>();
     const double t0 = NowMs();
     if (f == FileFormat::JPEG) {
-        if (JpegWantsTiles(data, size, whole)) return nullptr;  // (its first picture is there as soon)
+        if (whole.tilesFromFile && WantsTiles(JpegWholeBytes(data, size), whole)) return nullptr;  // (its first picture is there as soon)
         if (!WantsJpegPreview(data, size) || !DecodeJpegPreview(data, size, *img, err)) return nullptr;
     } else if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) {
+        if (std::string no; whole.tilesFromFile && WantsTiles(Jpeg2000WholeBytes(data, size), whole) && Jpeg2000HasParts(data, size, no)) return nullptr;
         if (!DecodeJpeg2000Preview(data, size, maxDim, *img, err)) return nullptr;
         img->format = f == FileFormat::J2KBox ? "JPEG 2000 family" : "JPEG 2000 codestream";
     } else if (f == FileFormat::RAW) {
@@ -436,7 +457,7 @@ std::atomic<bool> g_mapToDecode{true};
 }
 void SetMapToDecode(bool on) { g_mapToDecode = on; }
 
-bool MapsToDecode(const std::wstring& path)
+bool MapsToDecode(const std::wstring& path, const std::atomic<uint64_t>* budget)
 {
     if (!g_mapToDecode) return false;
     wchar_t full[MAX_PATH * 4], root[MAX_PATH * 4];
@@ -448,13 +469,16 @@ bool MapsToDecode(const std::wstring& path)
     DWORD got = 0;
     const BOOL ok = ReadFile(h, head, sizeof(head), &got, nullptr);
     CloseHandle(h);
-    return ok && got >= 16 && DetectFormat(head, got, ExtensionOf(path)) == FileFormat::TIFF;
+    if (!ok || got < 16) return false;
+    const FileFormat f = DetectFormat(head, got, ExtensionOf(path));
+    if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) return TooLargeWhole(Jpeg2000WholeBytes(head, got), budget);
+    return f == FileFormat::TIFF;
 }
 
-bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progress)
+bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progress, const std::atomic<uint64_t>* budget)
 {
     Clear();
-    if (MapsToDecode(path)) {
+    if (MapsToDecode(path, budget)) {
         map_ = std::make_unique<MappedFile>(path);
         if (map_->data) return true;
         map_.reset();  // (no address space for it, say: read)
