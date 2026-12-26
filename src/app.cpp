@@ -97,13 +97,12 @@ constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
 constexpr UINT IDM_RAW_DEVELOP = 0x1170;
-constexpr UINT IDM_CAMERA_COLOR = 0x1180;  // Config > Camera colour for RAW
+constexpr UINT IDM_CAMERA_COLOR = 0x1180;  // Settings > Camera colour
 constexpr UINT IDM_STATUS = 0x1140;
 constexpr UINT IDM_CONFIRM_DELETE = 0x1150;
 constexpr UINT IDM_EXPLORER_BADGE = 0x1160;
 constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
-constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
 constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
 constexpr UINT IDM_ROTATE_CW = 0x1550, IDM_ROTATE_CCW = 0x1560, IDM_FLIP_H = 0x1570, IDM_FLIP_V = 0x1580;
 constexpr UINT IDM_OPEN = 0x1590, IDM_RELOAD = 0x15A0, IDM_SAVE = 0x15B0, IDM_SAVE_AS = 0x15C0;
@@ -128,32 +127,31 @@ constexpr UINT IDM_LOCK_STRETCH = 0x17C0;      // View > Colour map > Lock stret
 // 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
 constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
 constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
-constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Config > Remember window position
-constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Config > Resize window to image on Next / Previous
+constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Settings > Remember window position
+constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Settings > Fit the window on Next / Previous
 constexpr UINT IDM_REDEVELOP = 0x1A50;        // View > Redevelop RAW (the camera RAW on screen developed)
 // View > Colour map > Auto: STF, Auto: min..max (A's auto stretch; they were View > Auto levels > Stretch, Min..max).
 constexpr UINT IDM_STRETCH_STF = 0x1A60, IDM_STRETCH_MINMAX = 0x1A70;
-constexpr UINT IDM_RAM_BUDGET = 0x1A80;  // + 16 * i: Config > Memory budget > Auto, kRamSizesGB..., then a size Deneb.ini gave
-constexpr UINT IDM_RELOAD_CONFIG = 0x1B10;    // Config > Reload config (Deneb.ini, deneb_keys.ini read again)
-constexpr UINT IDM_SETTINGS = 0x1B20;         // Config > Settings (deneb_config.exe)
+constexpr UINT IDM_RELOAD_CONFIG = 0x1B10;    // Reload config (Deneb.ini, deneb_keys.ini read again): for a key, in no menu
+constexpr UINT IDM_SETTINGS = 0x1B20;         // Settings ... (deneb_config.exe)
 constexpr UINT IDM_COPY_FILE = 0x1B30;        // File > Copy file (to the clipboard, as Explorer's Ctrl+C)
-constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
-constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
+constexpr UINT IDM_INPUT_3D = 0x1B40;         // Settings > 3D mouse (on / off)
+constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Settings > Joystick / gamepad (on / off)
 constexpr UINT IDM_AUTO_STRETCH = 0x1B60;     // View > Colour map > Auto stretch (A; it was [Instance] Levels)
-constexpr UINT IDM_FITS_AUTO_COLOR = 0x1B70;  // Adjust > Auto colour on open (colour FITS; fits-auto-color)
+constexpr UINT IDM_FITS_AUTO_COLOR = 0x1B70;  // Settings > Open with auto colour (colour FITS; fits-auto-color)
 // A or Ctrl+Shift+A on a colour picture, which the stretch leaves (App::ShownStretch).
 const wchar_t* const kStretchGrayOnly =
     L"Auto stretch: gray images, one channel alone (Ctrl+1..4), Bayer sites (Ctrl+5, 6). A colour image's tone: levels (H), curves (C)";
-// Config > Layout > Icon bar, File slider, Frame slider: + 16 * Edge (Left .. Bottom); then Sliders at the pointer.
+// Settings > Layout > Icon bar, File slider, Frame slider: + 16 * Edge (Left .. Bottom); then Sliders at the pointer.
 constexpr UINT IDM_LAYOUT_EDGE[3] = {0x1D00, 0x1D40, 0x1D80};
 constexpr UINT IDM_SLIDER_HOVER = 0x1DC0;
 const wchar_t* const kLayoutParts[3] = {L"Icon bar", L"File slider", L"Frame slider"};
 const wchar_t* const kLayoutKeys[3] = {L"tool-bar-edge", L"file-slider", L"frame-slider"};
-constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
+constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: View > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
-constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Config > Colour management
-constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // Config > Choose external editor
+constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Settings > Colour management
+constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // Settings > External editor
 constexpr UINT IDM_COLORMAP_MORE = 0x1930;     // + 16 * (ColorMap - 3): View > Colour map > Log helix
 // Batch > ... (the folder's images, browse.cpp), Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
 constexpr UINT IDM_BATCH_CONVERT = 0x1940, IDM_BATCH_BAKE = 0x1950, IDM_BATCH_RESIZE = 0x1960, IDM_BATCH_QUICK = 0x1970,
@@ -221,7 +219,7 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_PAN_DOWN, L"Pan down", L"+S"}, {IDC_PAN_RIGHT, L"Pan right", L"+D"},
     // A controller's buttons are keys (3DButton1 .., PadButton1 ..): a 3D mouse's two do what they did before they were.
     {IDC_RESET_PANEL, L"Reset the open panel", L"3DButton1"}, {IDC_CONTROLLER_FINE, L"Controllers: fine speed", L"3DButton2"},
-    // From the wheel the zooms are the wheel's (at the cursor, the step of Config > Wheel zoom, a touchpad smoothly);
+    // From the wheel the zooms are the wheel's (at the cursor, the step of Settings > Wheel zoom, a touchpad smoothly);
     // from a key, a step of the zoom levels.
     {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus, WheelUp"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus, WheelDown"},
     {IDC_FINE_ZOOM_IN, L"Fine zoom in", L"^WheelUp"}, {IDC_FINE_ZOOM_OUT, L"Fine zoom out", L"^WheelDown"},
@@ -255,14 +253,6 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_POPUP_MENU, L"PopupMenu", L"Menu"},
 };
 constexpr uint32_t kFilterCount = 5, kBackgroundCount = 4;
-// Wheel zoom per notch (Config > Wheel zoom; Deneb.ini wheel-zoom = levels or a factor). 0 = the zoom levels.
-constexpr double kWheelSteps[] = {2.0, 0, 1.25, 1.1};
-const wchar_t* const kWheelLabels[] = {L"Coarse: \u00D72 per notch", L"Levels: 100, 150, 200, 300% \u2026 (default)",
-                                       L"Smooth: \u00D71.25 per notch", L"Fine: \u00D71.1 per notch"};
-constexpr uint32_t kWheelCount = uint32_t(std::size(kWheelSteps));
-// Config > Memory budget: Auto, then kRamSizesGB (those up to four fifths of the computer's memory), then a size
-// Deneb.ini gave that is none of them.
-constexpr uint32_t kRamItems = 2 + uint32_t(std::size(kRamSizesGB));
 
 // The zoom levels. Below 1/64 only an image too large to be seen whole there goes (App::LowestLevel).
 const double kLadder[] = {1.0 / 256, 1.0 / 192, 1.0 / 128, 1.0 / 96, 1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
@@ -305,116 +295,6 @@ std::wstring Stars(int rating)
     for (int i = 1; i <= 5; ++i) s += i <= rating ? Hud::kStarOn : Hud::kStarOff;
     return s;
 }
-
-const wchar_t* kHelp =
-    L"Deneb  -  keyboard & mouse\n"
-    L"\n"
-    L"PageDown / Right             next image (prefetched)\n"
-    L"PageUp / Left / Backspace    previous image\n"
-    L"Home / End                   first / last image\n"
-    L"Up / Down                    browse list: the folder's thumbnails over the image, the current one in\n"
-    L"                             the middle, on screen once it is read; Enter opens it, Esc goes back;\n"
-    L"                             Left / Right sort (name, date, size); held: faster; where it stops, opened\n"
-    L"                             0.5 s after its image is up (any other key first: the list stays);\n"
-    L"                             rating, Delete, F7 / F8, Alt+C, colour edits act on the highlighted file\n"
-    L"                             (a colour edit goes into its XMP as the highlight moves on)\n"
-    L"R (in the browse list)       clear the colour edit kept in the file's XMP\n"
-    L"E                            quick colour apply: the whole-image colour edit last made\n"
-    L"Wheel                        zoom at cursor (step: Alt+Space > Config)\n"
-    L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
-    L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
-    L"Middle click                 100% / back to fit\n"
-    L"Left drag / Space held       pan (Space: as the mouse moves)\n"
-    L"Shift+W A S D held           pan up / left / down / right, faster the longer; two at once: diagonally\n"
-    L"3D mouse, joystick           pan / zoom; with B H J open the panel's alone (J: twist hue, push saturation)\n"
-    L"                             their axes and buttons are given with the keys (Config > Keys): a 3D mouse's\n"
-    L"                             left button puts the open panel's values back, its right one: fine speed\n"
-    L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
-    L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
-    L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it, Batch left out)\n"
-    L"F / 0                        fit to window / reset zoom (as opened)\n"
-    L"Shift+F                      window to the image as shown (Config: on Next / Previous too)\n"
-    L"1 .. 8                       100% 200% 400% ... 12800%\n"
-    L"+ / -                        zoom in / out (held: smoothly, faster the longer)\n"
-    L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
-    L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
-    L"Ctrl+` Ctrl+1..4             channel: colour (Ctrl+0 too) / R / G / B / A (one alone: gray),\n"
-    L"                             shown by an icon at the status bar's left\n"
-    L"Ctrl+5 / Ctrl+6              CFA: a Bayer frame's sites (camera RAW, FITS with BAYERPAT), from 100% up,\n"
-    L"                             each in its filter's colour / in grey (a RAW's before white balance)\n"
-    L"A                            auto stretch on / off: the values over the screen, gray or a colour map\n"
-    L"                             (off: full bit depth; DICOM: its window); auto is the STF or min..max\n"
-    L"                             (View > Colour map); a tag says which. Shown only, never saved\n"
-    L"Ctrl+Shift+A                 lock stretch: the next images through this one\n"
-    L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
-    L"Shift+L                      lens correction of camera RAWs on / off: the distortion straightened as\n"
-    L"                             the camera straightens its JPEG (Sony, Fujifilm, Nikon Z, Panasonic,\n"
-    L"                             Leica, Canon CR3, DNG); for developed RAWs (Config > Develop RAW)\n"
-    L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
-    L"                             or below; drag 1 a pixel; right-click clears\n"
-    L"                             (Alt+Space > View > Colour map > Display colour map)\n"
-    L"Colour bar end drag          the stretch by hand (Manual): the value under or over the bar, up or\n"
-    L"                             down; Shift finer. Kept for the next images; A goes back to auto\n"
-    L"P or /                       play / pause: animation, multi-page TIFF\n"
-    L". / ,   Ctrl+PgDn / PgUp     next / previous frame or page\n"
-    L"Ctrl+Home / Ctrl+End         first / last frame or page\n"
-    L"G / V                        pixel grid / pixel values\n"
-    L"S                            zoom filter: smooth / nearest neighbour\n"
-    L"                             (zoomed in: only with the grid off)\n"
-    L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
-    L"Ctrl+Shift+C                 copy the view: the part of the image on screen, as shown\n"
-    L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
-    L"Ctrl+S                       save crop, adjustments, rotation over the file (asks)\n"
-    L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH, JPEG, WebP; JPEG: lossless crop)\n"
-    L"Ctrl+Shift+R                 save resized as: 800,600 (another ratio: crop / stretch / fit inside),\n"
-    L"                             800 the long side, 800, or ,600 one side, 50% a scale\n"
-    L"B / H / J / C                adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
-    L"                             B brightness / contrast    H (or X) tone levels\n"
-    L"                             C curves\n"
-    L"                             J (or U) R G B, hue and saturation in one colour circle.\n"
-    L"                             The same key, the icon or Esc closes it\n"
-    L"Panel click / drag           the value under the pointer; right-click: this panel to 0\n"
-    L"                             (of the ROI when one is selected; Esc while dragging: undo it)\n"
-    L"Tone levels (H)              black handle: black point / shadows; mid: gamma / midtone\n"
-    L"                             contrast; white: white point (the exposure) / highlights.\n"
-    L"                             Drag elsewhere across, or the wheel over it: the exposure;\n"
-    L"                             double-click or right-click a handle: it back, elsewhere all;\n"
-    L"                             middle-click a handle: type its values; Auto: black and white\n"
-    L"                             at 0.1% of the samples (right-click Auto: 0.2%, 0.5%)\n"
-    L"Colour circle (J)            inside: the R G B point; drag the ring round: hue;\n"
-    L"                             drag the circle inside it in or out: saturation;\n"
-    L"                             right-click on one of them: that one to 0\n"
-    L"Shift + panel drag           one axis: B and H across or up, J's point along a spoke\n"
-    L"L / K                        profile along a row / column (icons above the adjust ones):\n"
-    L"                             click puts the line, drag up-down (K: sideways) widens it to 1023;\n"
-    L"                             the pointer reads the value; min max mean sd of the band\n"
-    L"N                            region statistics + histogram of the ROI (else the image);\n"
-    L"                             left drag draws the ROI while it is open\n"
-    L"Curves panel drag            add or move a point; right-click removes one\n"
-    L"                             (a channel shown alone: its own curve)\n"
-    L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
-    L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
-    L"Ctrl+Alt+C / Ctrl+E          copy file path / show the file in Explorer\n"
-    L"Alt+C                        copy the file itself, as Explorer's Ctrl+C (paste: a folder, a mail, a chat)\n"
-    L"Alt+1..5 / Alt+0             rate the file (XMP) / no rating; or click a star in the info panel (I)\n"
-    L"Alt+6..9                     colour label red, yellow, green, blue (XMP); the same again: none\n"
-    L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
-    L"                             Delete removes it, double-click: its label; the list jumps to one (XMP)\n"
-    L"F3 / Shift+F3                next / previous point tag (centred, at 100% or more)\n"
-    L"Ctrl+Shift+D                 show / hide the point tags (D shows them anyway)\n"
-    L"Alt+Space > Batch            the folder: convert, XMP colour into pixels, resize, quick colour\n"
-    L"Ctrl+O / drop file           open        F5  reload      Q  open in external editor\n"
-    L"F2                           rename the file (never over another one)\n"
-    L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
-    L"                             in its dialog: 1..9 to that slot's folder, Ctrl+1..9 the box's folder into the\n"
-    L"                             slot (pinned); click a pin to keep a folder in its slot\n"
-    L"Shift+F7 / Shift+F8          move / copy it to the last folder, without asking\n"
-    L"Delete                       move the file to the Recycle Bin\n"
-    L"I / Tab                      info panel (the photo's EXIF too; click the GPS line: Google Maps) / status panel\n"
-    L"F11 / Enter / double-click   full screen\n"
-    L"Esc                          close panel > clear ROI > stop a batch > exit full screen > quit\n"
-    L"Alt+Space, title-bar icon    window menu: the same, and Config, help, About\n"
-    L"F1                           this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
 
@@ -513,13 +393,13 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Preferences before the first frame (the GDI frame already uses them). Automated shots keep the defaults.
     if (shot_.out.empty()) settings_.Load();
     else if (shot_.noTags) settings_.pointTags = false;
-    if (!shot_.out.empty())  // --tool-bar-edge, --file-slider, --frame-slider, an edge each as Config > Layout keeps them
+    if (!shot_.out.empty())  // --tool-bar-edge, --file-slider, --frame-slider, an edge each as Settings > Layout keeps them
         for (int p = 0; p < 3; ++p)
             if (shot_.edges[p] >= 0) settings_.PutEdge(p, Edge(shot_.edges[p]));
     // Now, not later: the image requested above splits its decode by it as soon as it is read (max-1, the default, is
     // already in force).
     if (settings_.maxThreads != -1) SetMaxThreads(settings_.maxThreads);
-    ramBudget_ = RamBudgetBytes(settings_.ramBudgetMB, PhysicalMemoryBytes());  // (Config > Memory budget)
+    ramBudget_ = RamBudgetBytes(settings_.ramBudgetMB, PhysicalMemoryBytes());  // (Settings > Memory for decoded images)
     loader_.SetBudget(ramBudget_);
     gpuload::SetBusyPercent(int(settings_.gpuBusyPercent));
     view_.filter = settings_.filter;
@@ -596,7 +476,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
         SetWindowPos(hwnd_, nullptr, 40, 40, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    // Config > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
+    // Settings > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
     // fitted, so it is fitted to the screen.
     if (settings_.openFullScreen && shot_.out.empty()) ToggleFullscreen();
     if (first) ShowEntry(first, !first->done);
@@ -815,7 +695,7 @@ void App::SizeSurface(int w, int h)
 // CUDA (nvJPEG2000, and nvJPEG on it) started for a folder with files a GPU decoder takes: JPEG 2000 or JPEG; the
 // integrated GPU's JPEG engine for one with JPEG files, its JPEG XL compute for one with JPEG XL files, its HTJ2K
 // wavelet for one with JPEG 2000 or DICOM files (whose frames may be HTJ2K), its OpenEXR floats for one with OpenEXR
-// files (Config > Integrated GPU on).
+// files (Settings > Integrated GPU on).
 void App::WarmUpGpuDecode()
 {
     if (!settings_.gpuDecode) return;  // GPU decode off: CUDA never starts (no context, no GPU memory)
@@ -950,7 +830,7 @@ RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SI
     return RECT{x, y, x + ww, y + wh};
 }
 
-// The window sized to the first image (OpeningZoom), in the middle of the monitor the pointer is on; with Config >
+// The window sized to the first image (OpeningZoom), in the middle of the monitor the pointer is on; with Settings >
 // Remember window position, its top-left corner where the last window closed, while that monitor is still there (the
 // probe starts there and goes a little in: a window's rect starts in its invisible resize border, off a left edge).
 void App::PlaceInitialWindow(const Image* img)
@@ -1014,7 +894,7 @@ void App::FitWindowToImage()
     SizeWindowToImage(zoom);
 }
 
-// Config > Resize window to image on Next / Previous: the window as a file opens in (OpeningZoom), the view fitted to
+// Settings > Fit the window on Next / Previous: the window as a file opens in (OpeningZoom), the view fitted to
 // it. Not with the browse list up, in full screen, maximized or minimized.
 void App::SizeWindowToNext()
 {
@@ -1033,7 +913,7 @@ void KeepJpegStripTuning()
 }
 }
 
-// Config > Remember window position: the window's top-left corner as it is in a window (maximized, minimized or in
+// Settings > Remember window position: the window's top-left corner as it is in a window (maximized, minimized or in
 // full screen: as it was before), into Deneb.ini as it closes.
 void App::SaveWindowPosition()
 {
@@ -1435,7 +1315,7 @@ void App::Navigate(int target, bool request)
         return;
     }
     if (target == index_ && shown_) return;
-    sizeOnShow_ = settings_.resizeOnNext;  // Config > Resize window to image on Next / Previous (ShowEntry)
+    sizeOnShow_ = settings_.resizeOnNext;  // Settings > Fit the window on Next / Previous (ShowEntry)
     StopAnimation();
     ResetPages();
     navDir_ = target >= index_ ? 1 : -1;
@@ -1473,7 +1353,7 @@ void App::RequestAround()
         page(int(page_) - pageDir_);
     }
     const int n = int(files_.size());
-    // With Config > Loop through the folder the ones round the end too, so going round is as quick as going on.
+    // With Settings > Loop through the folder the ones round the end too, so going round is as quick as going on.
     const auto readAhead = [&](int i) {
         if (settings_.loopFolder && n > 1) i = (i % n + n) % n;
         if (i < 0 || i >= n || i == index_) return;
@@ -1556,7 +1436,7 @@ void App::StartAnimation()
     animWaiting_ = animStep_ = false;
     animShownMs_ = NowMs();
     pageRow_.framePx = pageRow_.frameFocus = 0;  // a new player has no thumbnails asked of it
-    // Its frame cache: Config > Memory budget less what the loader keeps (auto: the player's own figure).
+    // Its frame cache: Settings > Memory for decoded images less what the loader keeps (auto: the player's own figure).
     const uint64_t cacheBudget = settings_.ramBudgetMB ? std::max<uint64_t>(1, ramBudget_ - std::min(ramBudget_, loader_.CachedBytes())) : 0;
     player_.Start(ShownFile(), *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_, cacheBudget);
 }
@@ -2437,7 +2317,7 @@ void App::SetRelief(bool on, float factor)
 }
 
 // View > Colour map > Display colour map: the colour map as a bar at the edge opposite the icon bar's (the left one
-// unless it moved: Config > Layout), from the window's low end (its bottom, or its left end along the top or bottom
+// unless it moved: Settings > Layout), from the window's low end (its bottom, or its left end along the top or bottom
 // edge) to its high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
 // (pixels at or above it are painted its colour), in its lower half the low one (at or below). Held, the mark then
 // follows the mouse one value a pixel, whatever the bar's scale, so a 16-bit mark is set to the unit. A right-click
@@ -2480,9 +2360,9 @@ void App::SetColorBar(bool on)
         view_.clipHiOn = view_.clipLoOn = false;
     }
     Log("colour map bar %s", on ? "on" : "off");
-    // Short enough for a small window; F1 has the rest (drag, right-click).
+    // Short enough for a small window; Settings' Keys & help page has the rest (drag, right-click).
     const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (Ctrl+1..4)"
-                                                                       : L"Colour bar: click it for a clipping warning (F1)";
+                                                                       : L"Colour bar: click it for a clipping warning";
     Toast(t, on ? 2000 : 900);
     Invalidate();
 }
@@ -3738,6 +3618,281 @@ int App::ProgressNow(std::wstring& text, double& at, double& upTo, bool& known)
     if (!loader_.LoadProgress(want, at, upTo, known, label, ms) || ms < 300) return 1;
     text = L"Loading " + FileNameOf(currentPath_) + L"  \u00B7  " + stage(label);
     return 2;
+}
+
+// ---------------------------------------------------------------------------------------------- the quick help (F1)
+namespace {
+
+bool IsModifier(WPARAM vk) { return vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU; }
+
+// A key as its cap has it, short.
+std::wstring CapName(uint32_t vk)
+{
+    switch (vk) {
+    case VK_LEFT: return L"\u2190";
+    case VK_RIGHT: return L"\u2192";
+    case VK_UP: return L"\u2191";
+    case VK_DOWN: return L"\u2193";
+    case VK_PRIOR: return L"PgUp";
+    case VK_NEXT: return L"PgDn";
+    case VK_DELETE: return L"Del";
+    case VK_INSERT: return L"Ins";
+    case VK_ADD: return L"Num +";
+    case VK_SUBTRACT: return L"Num \u2212";
+    case VK_MULTIPLY: return L"Num *";
+    case VK_DIVIDE: return L"Num /";
+    case Keymap::WheelUp: return L"Wheel \u2191";
+    case Keymap::WheelDown: return L"Wheel \u2193";
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return L"Num " + std::to_wstring(vk - VK_NUMPAD0);
+    if (vk >= VK_OEM_1 && vk <= VK_OEM_102)  // the punctuation, as the keyboard in use has it
+        if (const UINT c = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0x7FFF; c > L' ') return std::wstring(1, wchar_t(c));
+    return Keymap::ChordText(vk, 0);
+}
+
+std::wstring CapName(const Keymap::Chord& c)
+{
+    const std::wstring name = CapName(c.vk), chord = Keymap::ChordText(VK_SPACE, c.mods);
+    return chord.substr(0, chord.size() - Keymap::ChordText(VK_SPACE, 0).size()) + name;
+}
+
+// What a command does in the few letters a key cap has room for; one that is not here (any can be given a key): the
+// name its menu gives it.
+struct ShortName { uint32_t id; const wchar_t* text; };
+const ShortName kShortNames[] = {
+    {IDC_NEXT, L"Next image"}, {IDC_PREV, L"Previous image"}, {IDC_FIRST, L"First image"}, {IDC_LAST, L"Last image"},
+    {IDC_BROWSE_PREV, L"Browse list"}, {IDC_BROWSE_NEXT, L"Browse list"}, {IDC_RESET_PANEL, L"Reset the panel"},
+    {IDC_CONTROLLER_FINE, L"Fine speed"}, {IDC_ZOOM_200, L"200%"}, {IDC_ZOOM_400, L"400%"}, {IDC_ZOOM_800, L"800%"},
+    {IDC_ZOOM_1600, L"1600%"}, {IDC_ZOOM_3200, L"3200%"}, {IDC_ZOOM_6400, L"6400%"}, {IDC_ZOOM_12800, L"12800%"},
+    {IDC_CH_COMPOSITE, L"All channels"}, {IDC_CH_RED, L"Red alone"}, {IDC_CH_GREEN, L"Green alone"}, {IDC_CH_BLUE, L"Blue alone"},
+    {IDC_CH_ALPHA, L"Alpha alone"}, {IDC_CH_CFA, L"Bayer sites"}, {IDC_CH_SITES, L"Bayer, in gray"}, {IDC_PAUSE, L"Play or pause"},
+    {IDC_FRAME_PREV, L"Previous frame"}, {IDC_PAGE_PREV, L"Previous page"}, {IDC_CROP, L"Crop"}, {IDC_TAG_NEXT, L"Next tag"},
+    {IDC_TAG_PREV, L"Previous tag"}, {IDC_BAYER_NEXT, L"Bayer pattern"}, {IDC_BAND_NEXT, L"Next band"}, {IDC_CANCEL, L"Close, quit"},
+    {IDC_PAN, L"Hold: the mouse pans"}, {IDC_POPUP_MENU, L"Menu"},
+    {IDM_OPEN, L"Open"}, {IDM_RENAME, L"Rename"}, {IDM_MOVE_TO, L"Move to"}, {IDM_COPY_TO, L"Copy to"}, {IDM_MOVE_LAST, L"Move to last"},
+    {IDM_COPY_LAST, L"Copy to last"}, {IDM_COPY_FILE, L"Copy the file"}, {IDM_OPEN_EXTERNAL, L"External editor"}, {IDM_SAVE_AS, L"Save as"},
+    {IDM_SAVE_RESIZED, L"Save resized"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"}, {IDM_ROTATE_CCW, L"Rotate left"},
+    {IDM_FLIP_H, L"Flip left-right"}, {IDM_FLIP_V, L"Flip up-down"}, {IDM_SHOW_TAGS, L"Show tags"}, {IDM_LENS, L"Lens correction"},
+    {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
+    {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"},
+    {IDM_MEASURE, L"Row profile"}, {IDM_MEASURE + 16, L"Column profile"}, {IDM_MEASURE + 32, L"Region statistics"}, {IDM_HELP, L"This help"},
+    {IDM_FILTER, L"Smooth or pixels"}, {IDM_SETTINGS, L"Settings"},
+    {IDM_LABEL + 16, L"Red label"}, {IDM_LABEL + 32, L"Yellow label"}, {IDM_LABEL + 48, L"Green label"}, {IDM_LABEL + 64, L"Blue label"},
+    {IDM_LABEL + 80, L"Purple label"},
+};
+
+std::wstring ShortNameOf(const Keymap& keys, uint32_t id)
+{
+    if (!id) return {};
+    for (const ShortName& n : kShortNames)
+        if (n.id == id) return n.text;
+    std::wstring s = keys.Name(id);  // without its dots, and what it says in brackets
+    if (s.size() > 4 && s.compare(s.size() - 4, 4, L" ...") == 0) s.resize(s.size() - 4);
+    return s.substr(0, std::max<size_t>(1, s.find(L" (")));
+}
+
+} // namespace
+
+std::vector<std::wstring> HelpKeys(const Keymap& keys, std::initializer_list<uint32_t> ids, size_t each)
+{
+    std::vector<std::wstring> caps;
+    if (ids.size() < 3) {
+        for (const uint32_t id : ids) {
+            const std::vector<Keymap::Chord> all = keys.Keys(id);
+            for (size_t i = 0; i < all.size() && i < each; ++i) caps.push_back(CapName(all[i]));
+        }
+        return caps;
+    }
+    // Several of a kind: on one cap when they are alike ("Alt+1 … 5", "Shift+W A S D"), else the first and the last.
+    std::vector<Keymap::Chord> first;
+    for (const uint32_t id : ids)
+        if (const std::vector<Keymap::Chord> all = keys.Keys(id); !all.empty()) first.push_back(all[0]);
+    if (first.empty()) return caps;
+    bool alike = first.size() == ids.size(), run = alike;
+    for (size_t i = 1; i < first.size(); ++i) {
+        alike &= first[i].mods == first[0].mods && first[i].vk < 0x100;
+        run &= first[i].vk == first[i - 1].vk + 1;
+    }
+    if (!alike) {
+        caps.push_back(CapName(first.front()));
+        if (first.size() > 1) caps.push_back(CapName(first.back()));
+        return caps;
+    }
+    std::wstring s = CapName(first[0]);
+    if (run) s += L" \u2026 " + CapName(first.back().vk);
+    else
+        for (size_t i = 1; i < first.size(); ++i) s += L" " + CapName(first[i].vk);
+    caps.push_back(std::move(s));
+    return caps;
+}
+
+// A row of the help; one whose commands have no key is left out.
+void HelpAdd(Hud::HelpGroup& g, std::vector<std::wstring> caps, const wchar_t* text)
+{
+    if (!caps.empty()) g.rows.push_back({std::move(caps), text});
+}
+
+std::vector<std::wstring> App::BrowseListKeys() { return HelpKeys(keymap_, {IDC_BROWSE_PREV, IDC_BROWSE_NEXT}); }
+
+// F1's page: 1 what each key and the mouse do as things are (no panel, no list open), with Ctrl, Shift or Alt held what
+// they do with it; 2 the folder and its files; 3 brightness and colour. Every key is read from the keymap.
+void App::DrawHelp()
+{
+    Hud::HelpView v;
+    v.page = helpPage_;
+    v.bottom = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    v.edge = int(settings_.fileSlider);
+    const auto keys = [&](std::initializer_list<uint32_t> ids, size_t each = 1) { return HelpKeys(keymap_, ids, each); };
+    const auto first = [&](uint32_t id) {
+        const std::vector<std::wstring> k = keys({id});
+        return k.empty() ? std::wstring() : k[0];
+    };
+    v.nextKey = first(IDM_HELP);
+    v.closeKey = first(IDC_CANCEL);
+    const std::wstring select = rButtonMenu_ ? L"Shift+drag" : L"Right drag";
+
+    if (helpPage_ == 1) {
+        const unsigned mods = GetFocus() == hwnd_ ? KeyMods() : 0;
+        const auto label = [&](uint32_t vk) { return ShortNameOf(keymap_, keymap_.Find(vk, mods)); };
+        const auto key = [&](uint32_t vk, float x, float y, float w = 1, const wchar_t* name = nullptr) {
+            Hud::HelpKey k;
+            k.x = x; k.y = y > 0 ? y + 0.07f : 0; k.w = w; k.h = y > 0 ? 1.0f : 0.89f;
+            k.name = name ? name : CapName(vk);
+            k.modifier = IsModifier(vk);
+            k.held = (vk == VK_CONTROL && (mods & Keymap::Ctrl)) || (vk == VK_SHIFT && (mods & Keymap::Shift)) ||
+                     (vk == VK_MENU && (mods & Keymap::Alt));
+            if (!k.modifier) k.label = label(vk);
+            if (mods == Keymap::Alt && k.label.empty()) k.label = vk == VK_SPACE ? L"Window menu" : vk == VK_F4 ? L"Close" : L"";  // Windows' own
+            v.keys.push_back(std::move(k));
+        };
+        // A row of keys by their places (scan codes), so each letter is where the keyboard in use has it.
+        const auto row = [&](std::initializer_list<UINT> scans, float x, float y) {
+            for (const UINT s : scans) key(MapVirtualKeyW(s, MAPVK_VSC_TO_VK), x, y), x += 1;
+        };
+        key(VK_ESCAPE, 0, 0);
+        for (uint32_t i = 0; i < 12; ++i) key(VK_F1 + i, 2.0f + float(i) + 0.5f * float(i / 4), 0);
+        row({0x29, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}, 0, 1);
+        key(VK_BACK, 13, 1, 2);
+        key(VK_TAB, 0, 2, 1.5f);
+        row({0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B}, 1.5f, 2);
+        key(VK_OEM_5, 13.5f, 2, 1.5f);
+        key(VK_CAPITAL, 0, 3, 1.75f, L"Caps");
+        row({0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28}, 1.75f, 3);
+        key(VK_RETURN, 12.75f, 3, 2.25f);
+        key(VK_SHIFT, 0, 4, 2.25f, L"Shift");
+        row({0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35}, 2.25f, 4);
+        key(VK_SHIFT, 12.25f, 4, 2.75f, L"Shift");
+        key(VK_CONTROL, 0, 5, 1.25f, L"Ctrl");
+        key(VK_LWIN, 1.25f, 5, 1.25f, L"Win");
+        key(VK_MENU, 2.5f, 5, 1.25f, L"Alt");
+        key(VK_SPACE, 3.75f, 5, 6.25f);
+        key(VK_MENU, 10, 5, 1.25f, L"Alt");
+        key(VK_RWIN, 11.25f, 5, 1.25f, L"Win");
+        key(VK_APPS, 12.5f, 5, 1.25f);
+        key(VK_CONTROL, 13.75f, 5, 1.25f, L"Ctrl");
+        const uint32_t block[2][3] = {{VK_INSERT, VK_HOME, VK_PRIOR}, {VK_DELETE, VK_END, VK_NEXT}};
+        for (uint32_t r = 0; r < 2; ++r)
+            for (uint32_t c = 0; c < 3; ++c) key(block[r][c], 15.25f + float(c), 1.0f + float(r));
+        key(VK_UP, 16.25f, 4);
+        key(VK_LEFT, 15.25f, 5);
+        key(VK_DOWN, 16.25f, 5);
+        key(VK_RIGHT, 17.25f, 5);
+
+        const bool shift = (mods & Keymap::Shift) != 0;
+        const uint32_t up = keymap_.Find(Keymap::WheelUp, mods), down = keymap_.Find(Keymap::WheelDown, mods);
+        std::wstring wheel = up == IDC_ZOOM_IN && down == IDC_ZOOM_OUT ? L"Zoom"
+                             : up == IDC_FINE_ZOOM_IN && down == IDC_FINE_ZOOM_OUT ? L"Fine zoom"
+                             : up == IDC_PREV && down == IDC_NEXT ? L"Previous, next image"
+                             : up == IDC_NEXT && down == IDC_PREV ? L"Next, previous image" : L"";
+        if (wheel.empty() && (up || down))
+            wheel = (up ? L"\u2191 " + ShortNameOf(keymap_, up) : L"") + (up && down ? L"   " : L"") + (down ? L"\u2193 " + ShortNameOf(keymap_, down) : L"");
+        v.mouse[Hud::kMouseLeft] = {{L"Left drag"}, shift ? L"Select a region" : L"Pan"};
+        v.mouse[Hud::kMouseDouble] = {{L"Double-click"}, L"Full screen"};
+        v.mouse[Hud::kMouseSide] = {{L"Side buttons"}, L"Previous, next image"};
+        v.mouse[Hud::kMouseWheel] = {{L"Wheel"}, wheel};
+        v.mouse[Hud::kMouseMiddle] = {{L"Middle click"}, L"100%, or fit to window"};
+        if (rButtonMenu_) v.mouse[Hud::kMouseRight] = {{L"Right click"}, L"Menu"};
+        else v.mouse[Hud::kMouseRight] = {{L"Right drag"}, L"Select a region"};
+
+        Hud::HelpGroup g{L"Hold Ctrl, Shift or Alt for more"};
+        // First the keys that are not on the drawn keyboard, when no key on it does the same.
+        const auto extra = [&](uint32_t vk) {
+            const uint32_t id = keymap_.Find(vk, mods);
+            if (!id) return;
+            for (const Keymap::Chord& c : keymap_.Keys(id))
+                if (c.mods == mods && c.vk != vk && c.vk < 0x100 && !(c.vk >= VK_NUMPAD0 && c.vk <= VK_DIVIDE) && !(c.vk >= VK_F13 && c.vk <= VK_F24)) return;
+            if (g.rows.size() < 3) g.rows.push_back({{CapName({vk, mods})}, ShortNameOf(keymap_, id)});
+        };
+        for (uint32_t vk = VK_NUMPAD0; vk <= VK_DIVIDE; ++vk) extra(vk);
+        for (uint32_t vk = VK_F13; vk <= VK_F24; ++vk) extra(vk);
+        for (const auto& d : controllerAxes_)  // a controller that is there (it has moved): its buttons
+            for (uint32_t i = 0; i < Keymap::kButtons; ++i) extra((d.second.kind == kInput3dMouse ? Keymap::Button3d : Keymap::ButtonPad) + i);
+        HelpAdd(g, keys({IDM_OPEN}), L"Open a file");
+        HelpAdd(g, keys({IDM_SAVE, IDM_SAVE_AS}), L"Save, save as");
+        HelpAdd(g, keys({IDC_COPY, IDC_COPY_VIEW}), L"Copy, copy the view");
+        HelpAdd(g, keys({IDC_SELECT_ALL, IDC_CROP}), L"Select all, crop");
+        HelpAdd(g, keys({IDC_UNDO, IDC_REDO}), L"Undo, redo");
+        HelpAdd(g, keys({IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA}), L"One channel alone");
+        HelpAdd(g, {L"Alt+Space"}, L"Menu, and settings");
+        HelpAdd(g, keys({IDC_PAN_UP, IDC_PAN_LEFT, IDC_PAN_DOWN, IDC_PAN_RIGHT}), L"Pan");
+        v.groups.push_back(std::move(g));
+    } else if (helpPage_ == 2) {
+        v.intro = L"The browse list: the folder's images over the one on screen, the highlighted one larger. Stop on one, and it opens "
+                  L"after half a second.";
+        Hud::HelpGroup images{L"Image by image"}, rating{L"Rating and label"}, file{L"The file"};
+        HelpAdd(images, keys({IDC_NEXT}, 2), L"Next image");
+        HelpAdd(images, keys({IDC_PREV}, 2), L"Previous image");
+        HelpAdd(images, keys({IDC_FIRST, IDC_LAST}), L"First, last image");
+        HelpAdd(images, keys({IDC_FRAME_PREV, IDC_FRAME_NEXT}), L"Previous, next page or frame");
+        HelpAdd(images, keys({IDC_PAUSE}), L"Play or pause them");
+        HelpAdd(rating, keys({IDM_RATING, IDM_RATING + 16, IDM_RATING + 32, IDM_RATING + 48, IDM_RATING + 64, IDM_RATING + 80}), L"Stars, 0 for none");
+        HelpAdd(rating, keys({IDM_LABEL + 16, IDM_LABEL + 32, IDM_LABEL + 48, IDM_LABEL + 64}), L"Red, yellow, green, blue label");
+        file.rows.push_back({{L"Drop"}, L"Open a file dropped on the window"});
+        HelpAdd(file, keys({IDM_OPEN}), L"Open");
+        HelpAdd(file, keys({IDM_RELOAD}), L"Read it again");
+        HelpAdd(file, keys({IDM_RENAME}), L"Rename");
+        HelpAdd(file, keys({IDM_MOVE_TO, IDM_COPY_TO}), L"Move, copy to a folder");
+        HelpAdd(file, keys({IDM_MOVE_LAST, IDM_COPY_LAST}), L"The same, to the last folder");
+        HelpAdd(file, keys({IDC_DELETE}), L"Delete, to the Recycle Bin");
+        HelpAdd(file, keys({IDM_COPY_FILE}), L"Copy the file, to paste it in a folder or a mail");
+        HelpAdd(file, keys({IDC_COPY_PATH}), L"Copy its path");
+        HelpAdd(file, keys({IDM_SHOW_IN_EXPLORER}), L"Show in Explorer");
+        HelpAdd(file, keys({IDM_OPEN_EXTERNAL}), L"Open in the external editor");
+        HelpAdd(file, keys({IDM_SAVE}), L"Save crop, turn and colours into it");
+        HelpAdd(file, keys({IDM_SAVE_AS}), L"Save as another file");
+        HelpAdd(file, keys({IDM_SAVE_RESIZED}), L"Save in another size");
+        rating.column = 1;
+        file.column = 2;
+        v.groups = {std::move(images), BrowseHelp(), std::move(rating), std::move(file)};
+    } else {
+        v.tools[0] = {first(IDM_TOOL), L"Brightness / Contrast", L"One point in a square: contrast across, brightness up and down."};
+        v.tools[1] = {first(IDM_TOOL + 16), L"Tone levels",
+                      L"Three handles. Across: black, gamma, white. Up and down: shadows, midtones, highlights. Beside them, or the wheel: "
+                      L"the exposure."};
+        v.tools[2] = {first(IDM_TOOL + 32), L"Colour circle",
+                      L"The point: red, green and blue. The ring: the hue. The circle inside, in or out: the saturation."};
+        v.tools[3] = {first(IDM_TOOL + 48), L"Curves", L"Drag to add or move a point, right-click one to take it out."};
+        Hud::HelpGroup panel{L"In an open panel"}, image{L"With one key"}, scope{L"What it changes"};
+        panel.rows = {{{L"Click", L"Drag"}, L"Set the value under the pointer"},
+                      {{L"Shift+drag"}, L"Keep to one direction"},
+                      {{L"Right-click"}, L"Back to 0"}};
+        if (v.closeKey == L"Esc") {
+            panel.rows.push_back({{L"Esc"}, L"Take the drag back; after it, close the panel"});
+        } else {
+            panel.rows.push_back({{L"Esc"}, L"Take the drag back"});
+            HelpAdd(panel, {v.closeKey}, L"Close the panel");
+        }
+        HelpAdd(image, keys({IDM_AUTO_COLOR}), L"Auto colour: no cast, the tones spread out");
+        HelpAdd(image, keys({IDM_QUICK_COLOR}), L"Your last colour edit, on this image too");
+        HelpAdd(image, keys({IDC_UNDO, IDC_REDO}), L"Undo, redo");
+        HelpAdd(image, keys({IDM_CLEAR_ADJUST}), L"Clear every adjustment");
+        scope.rows.push_back({{select}, L"Do this first to adjust that region alone"});
+        HelpAdd(scope, keys({IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE}), L"One channel shown: the curve is for it alone");
+        HelpAdd(scope, keys({IDM_SAVE}), L"Save into the file. Until then it stays as it is");
+        HelpAdd(scope, keys({IDM_SAVE_AS}), L"Save as another file");
+        v.groups = {std::move(panel), std::move(image), std::move(scope)};
+    }
+    hud_.Help(v);
 }
 
 void App::DrawProgress()
@@ -6581,13 +6736,13 @@ bool App::ToolsShown() const
     return shot_.out.empty() || !shot_.tool.empty() || !shot_.toolHover.empty();
 }
 
-// Hidden (Config > View adjust tools off), a panel a key or the menu opens still shows, where the bar was.
+// Hidden (Settings > Adjust tool icons off), a panel a key or the menu opens still shows, where the bar was.
 bool App::ToolBarShown() const
 {
     return ToolsShown() && (shot_.out.empty() ? settings_.toolBar : !shot_.noToolBar);
 }
 
-// The bar: two parts along its edge (Config > Layout > Icon bar; the right one unless moved). At its start (the top,
+// The bar: two parts along its edge (Settings > Layout > Icon bar; the right one unless moved). At its start (the top,
 // or the left along the top or bottom edge) the measure tools (and the tags), then a little apart the turn buttons;
 // at its end (the lower right by default, over the status bar when it is shown) the adjust tools (never over the first
 // part: when the window is too small the icons get smaller, then the second part goes past the end).
@@ -9621,28 +9776,28 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             const bool j2k = IsJpeg2000Name(ShownFile());
             const std::wstring gpu = j2k ? L"J2K GPU   " : L"JPEG GPU  ", load = j2k ? L"J2K load  " : L"JPEG load ";
             if (!settings_.gpuDecode) {
-                debug += gpu + L"off (Config > GPU codec)\n";
+                debug += gpu + L"off (Settings > GPU codec)\n";
             } else {
                 debug += gpu + W(j2k ? nvj2k::StatusText() : nvjpg::StatusText()) + L"\n";
-                if (!j2k) debug += L"JPEG iGPU " + (settings_.igpu ? W(igpu::StatusText()) : std::wstring(L"off (Config > Integrated GPU)")) + L"\n";
-                else debug += L"J2K iGPU  " + (settings_.igpu ? W(j2kgpu::StatusText()) : std::wstring(L"off (Config > Integrated GPU)")) + L"\n";
+                if (!j2k) debug += L"JPEG iGPU " + (settings_.igpu ? W(igpu::StatusText()) : std::wstring(L"off (Settings > Integrated GPU)")) + L"\n";
+                else debug += L"J2K iGPU  " + (settings_.igpu ? W(j2kgpu::StatusText()) : std::wstring(L"off (Settings > Integrated GPU)")) + L"\n";
                 if (const std::string l = gpuload::StatusText(); !l.empty()) debug += load + W(l) + L"\n";
             }
         } else if (!currentPath_.empty() && IsJxlName(ShownFile())) {  // JPEG XL's last steps on the integrated GPU
-            debug += L"JXL iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
-                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+            debug += L"JXL iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Settings > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Settings > Integrated GPU)")
                                                            : W(jxlgpu::StatusText())) + L"\n";
         } else if (!currentPath_.empty() && IsAvifName(ShownFile())) {  // AVIF's AV1 on the integrated GPU
-            debug += L"AVIF iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
-                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+            debug += L"AVIF iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Settings > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Settings > Integrated GPU)")
                                                            : W(avifgpu::StatusText())) + L"\n";
         } else if (!currentPath_.empty() && IsHeifName(ShownFile())) {  // HEIC's HEVC on the integrated GPU
-            debug += L"HEIC iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
-                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+            debug += L"HEIC iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Settings > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Settings > Integrated GPU)")
                                                            : W(heifgpu::StatusText())) + L"\n";
         } else if (!currentPath_.empty() && IsExrName(ShownFile())) {  // OpenEXR's floats on the integrated GPU
-            debug += L"EXR iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
-                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+            debug += L"EXR iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Settings > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Settings > Integrated GPU)")
                                                            : W(exrgpu::StatusText())) + L"\n";
         }
         if (image_) {
@@ -9713,7 +9868,7 @@ bool App::TakeShot()
         if (shot_.clipHighOn) SetClipMark(1, true, ClipMarkValue(shot_.clipHigh));
         if (shot_.clipLowOn) SetClipMark(0, true, ClipMarkValue(shot_.clipLow));
         showInfo_ = shot_.info;
-        showHelp_ = shot_.help;
+        helpPage_ = std::clamp(shot_.help, 0, 3);
         if (shot_.crop[2] > 0) {  // as right-drag + C: what follows speaks of the crop
             hasRoi_ = true;
             roiX0_ = shot_.crop[0]; roiY0_ = shot_.crop[1];
@@ -10065,7 +10220,8 @@ void App::Render()
         DrawToolBar();  // after the panel: an icon's label lies over it
         DrawBrowse();  // the browse list over the image (and a batch job's bar)
         DrawPageRow();
-        if (showHelp_) hud_.Panel(kHelp, 2, true);
+        if (helpPage_) DrawHelp();
+        else hud_.HelpClosed();
         DrawProgress();
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
@@ -10177,6 +10333,7 @@ void App::PressKey(WPARAM vk, bool repeat)
         if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return;
         if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return;
         if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return;  // a label toggles: once a press
+        if (id == IDM_HELP || id == IDM_SETTINGS) return;  // a page, or one window, a press
         if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_COPY_FILE) return;
     }
     keyRepeat_ = repeat;
@@ -11007,8 +11164,8 @@ void App::DoCommand(uint32_t id)
     case IDC_TAG_PREV: StepTag(-1); break;
     case IDC_CANCEL:
         if (tagDrag_ >= 0) TagRelease(true);
+        else if (helpPage_) helpPage_ = 0;
         else if (pageRow_.on) PageRowHide();
-        else if (showHelp_) showHelp_ = false;
         else if (tool_ == Tool::Tag && tagSel_ >= 0) tagSel_ = -1;
         else if (tool_ != Tool::None) SetTool(Tool::None);
         else if (hasRoi_) hasRoi_ = false;
@@ -11070,27 +11227,6 @@ void App::SetBackground(Background b)
     Remember(L"background");
     Toast(std::wstring(L"Background: ") + BackgroundLabel(b), 900);
     Invalidate();
-}
-
-void App::SetWheelStep(double step)
-{
-    wheelStep_ = step;
-    Remember(L"wheel-zoom");
-    std::wstring label;
-    for (uint32_t i = 0; i < kWheelCount; ++i)
-        if (kWheelSteps[i] == step) label = kWheelLabels[i];
-    Toast(L"Wheel zoom: " + label, 1100);
-}
-
-void App::SetRamBudget(uint32_t mb)
-{
-    settings_.ramBudgetMB = mb;
-    Remember(L"ram-budget");
-    const uint64_t bytes = RamBudgetBytes(mb, PhysicalMemoryBytes());
-    ramBudget_ = bytes;
-    loader_.SetBudget(bytes);
-    RequestAround();  // as much read ahead as now fits (an animation playing keeps its frames until it is opened again)
-    Toast(L"Memory budget: " + (mb ? MemorySizeText(bytes) : L"auto (" + MemorySizeText(bytes) + L")"), 1100);
 }
 
 void App::SetGpuDecode(bool on)
@@ -11705,6 +11841,7 @@ void App::Remember(const wchar_t* key)
 std::vector<KeyCommand> App::WindowKeyCommands()
 {
     // Every item is a command whose keys deneb_keys.ini names ([section] item=keys); the menu shows the first one.
+    // [Config] and its parts are the settings a key can be given; they are changed in deneb_config, no menu has them.
     static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background", kColorMapSec[] = L"View/Colour map";
     std::vector<KeyCommand> cmds;
     // Open, Reload and Save were keys of [Instance] before the File menu: their keys move here.
@@ -11798,8 +11935,8 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_BATCH_RESIZE, L"Batch", L"&Resize the folder's images ...", L""});
     cmds.push_back({IDM_BATCH_QUICK, L"Batch", L"&Quick colour apply to the folder ...", L""});
     cmds.push_back({IDM_BATCH_CANCEL, L"Batch", L"C&ancel the batch job", L""});
-    // Choose external editor (File), View adjust tools (Adjust) and the Bayer pattern (View) are set once and left: Config's
-    // now, their keys with them.
+    // Choose external editor (File), View adjust tools (Adjust) and the Bayer pattern (View) went to [Config], their keys
+    // with them, while a menu of that name had them. The Bayer pattern is in View again; its lines stay there.
     cmds.push_back({IDM_CHOOSE_EDITOR, L"Config", L"C&hoose external editor ...", L"", L"File", L"Choose external editor ..."});
     cmds.push_back({IDM_TOOL_BAR, L"Config", L"&View adjust tools", L"", L"Adjust", L"View adjust tools"});
     static const wchar_t* const kEdgeItems[4] = {L"&Left", L"&Right", L"&Top", L"&Bottom"};
@@ -11820,7 +11957,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_RESIZE_ON_NEXT, L"Config", L"Resize window to image on &Next / Previous", L""});
     cmds.push_back({IDM_INPUT_3D, L"Config", L"&3D mouse", L""});
     cmds.push_back({IDM_INPUT_JOY, L"Config", L"&Joystick / gamepad", L""});
-    cmds.push_back({IDM_SETTINGS, L"Config", L"&Settings ...", L""});
+    cmds.push_back({IDM_SETTINGS, L"Config", L"Se&ttings ...", L""});
     cmds.push_back({IDM_RELOAD_CONFIG, L"Config", L"Rel&oad config", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
         cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
@@ -11828,7 +11965,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
         cmds.push_back({IDM_BACKGROUND + 16 * i, kBackgroundSec, L"&" + std::wstring(BackgroundLabel(Background(i))), L""});
     // H no longer opens the help (F1 does), nor / (play / pause, 1.6.1): a file still holding the old defaults gives
     // them up.
-    cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1", {}, {}, L"F1, H, Slash|F1, Slash"});
+    cmds.push_back({IDM_HELP, L"Menu", L"&Help", L"F1", L"Menu", L"Help: all keys", L"F1, H, Slash|F1, Slash"});
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
     for (const InstanceKey& k : kInstanceKeys)
         cmds.push_back({k.id, L"Instance", k.name, k.keys, *k.wasName ? L"Instance" : L"", k.wasName, k.was});
@@ -11876,74 +12013,10 @@ void App::LoadKeys()
 void App::BuildWindowMenu()
 {
     HMENU sys = GetSystemMenu(hwnd_, FALSE);
-    if (!sys || configMenu_) return;
+    if (!sys || fileMenu_) return;
     LoadKeys();
     auto item = [&](HMENU menu, UINT id) { AppendMenuW(menu, MF_STRING, id, keymap_.MenuText(id).c_str()); };
 
-    filterMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kFilterCount; ++i) item(filterMenu_, IDM_FILTER + 16 * i);
-    wheelMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kWheelCount; ++i)
-        AppendMenuW(wheelMenu_, MF_STRING, IDM_WHEEL + 16 * i, (L"&" + std::wstring(kWheelLabels[i])).c_str());
-    backgroundMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kBackgroundCount; ++i) item(backgroundMenu_, IDM_BACKGROUND + 16 * i);
-    bayerMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kBayerItems; ++i) {
-        if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
-        item(bayerMenu_, IDM_BAYER + 16 * i);
-    }
-    ramMenu_ = CreatePopupMenu();
-    {
-        const uint64_t physical = PhysicalMemoryBytes();
-        AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET, (L"&Auto (" + MemorySizeText(RamBudgetBytes(0, physical)) + L")").c_str());
-        bool listed = settings_.ramBudgetMB == 0;
-        for (uint32_t i = 0; i < std::size(kRamSizesGB); ++i) {
-            if (physical && (uint64_t(kRamSizesGB[i]) << 30) > physical / 5 * 4) break;
-            AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET + 16 * (1 + i), (L"&" + std::to_wstring(kRamSizesGB[i]) + L" GB").c_str());
-            listed = listed || settings_.ramBudgetMB == kRamSizesGB[i] * 1024;
-        }
-        if (!listed) {  // Deneb.ini's own size
-            ramIniMB_ = settings_.ramBudgetMB;
-            AppendMenuW(ramMenu_, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET + 16 * (kRamItems - 1),
-                        (MemorySizeText(uint64_t(ramIniMB_) << 20) + L" (Deneb.ini)").c_str());
-        }
-    }
-    // What is set once and left: the window menu's alone (the right-click menu has the rest).
-    configMenu_ = CreatePopupMenu();
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom &filter");
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(wheelMenu_), L"&Wheel zoom");
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
-    item(configMenu_, IDM_COLOR_MANAGEMENT);
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    item(configMenu_, IDM_REMEMBER_POS);
-    item(configMenu_, IDM_RESIZE_ON_NEXT);
-    item(configMenu_, IDM_INPUT_3D);
-    item(configMenu_, IDM_INPUT_JOY);
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    item(configMenu_, IDM_CHOOSE_EDITOR);
-    item(configMenu_, IDM_TOOL_BAR);
-    layoutMenu_ = CreatePopupMenu();
-    static const wchar_t* const kLayoutMenuNames[3] = {L"&Icon bar", L"&File slider", L"F&rame slider"};
-    for (int p = 0; p < 3; ++p) {
-        edgeMenus_[p] = CreatePopupMenu();
-        for (uint32_t e = 0; e < 4; ++e) item(edgeMenus_[p], IDM_LAYOUT_EDGE[p] + 16 * e);
-        AppendMenuW(layoutMenu_, MF_POPUP, UINT_PTR(edgeMenus_[p]), kLayoutMenuNames[p]);
-    }
-    AppendMenuW(layoutMenu_, MF_SEPARATOR, 0, nullptr);
-    item(layoutMenu_, IDM_SLIDER_HOVER);
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(layoutMenu_), L"&Layout");
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(ramMenu_), L"Memory b&udget");
-    item(configMenu_, IDM_GPU_DECODE);
-    item(configMenu_, IDM_RAW_DEVELOP);
-    item(configMenu_, IDM_CAMERA_COLOR);
-    item(configMenu_, IDM_CONFIRM_DELETE);
-    item(configMenu_, IDM_EXPLORER_BADGE);
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    item(configMenu_, IDM_SETTINGS);
-    item(configMenu_, IDM_RELOAD_CONFIG);
     fileMenu_ = CreatePopupMenu();
     item(fileMenu_, IDM_OPEN);
     item(fileMenu_, IDM_RELOAD);
@@ -12012,6 +12085,12 @@ void App::BuildWindowMenu()
     AppendMenuW(bandsMenu_, MF_SEPARATOR, 0, nullptr);
     for (uint32_t i = 0; i < kComplexCount; ++i) item(bandsMenu_, IDM_COMPLEX + 16 * i);
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(bandsMenu_), L"&Bands (GeoTIFF)");
+    bayerMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kBayerItems; ++i) {
+        if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
+        item(bayerMenu_, IDM_BAYER + 16 * i);
+    }
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern (FITS)");
     item(viewMenu_, IDM_SHOW_TAGS);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     item(viewMenu_, IDM_LENS);
@@ -12020,7 +12099,6 @@ void App::BuildWindowMenu()
     for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_AUTO_COLOR);
-    item(adjustMenu_, IDM_FITS_AUTO_COLOR);
     item(adjustMenu_, IDM_CLEAR_ADJUST);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_QUICK_COLOR);
@@ -12030,7 +12108,6 @@ void App::BuildWindowMenu()
     AppendMenuW(measureMenu_, MF_SEPARATOR, 0, nullptr);
     item(measureMenu_, IDM_TAGS);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
-    // C&onfig: C is Close's, and Alt+Space, C must go on closing the window at once.
     AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");  // A is About's
@@ -12043,11 +12120,11 @@ void App::BuildWindowMenu()
     AppendMenuW(batchMenu_, MF_SEPARATOR, 0, nullptr);
     item(batchMenu_, IDM_BATCH_CANCEL);
     AppendMenuW(sys, MF_POPUP, UINT_PTR(batchMenu_), L"&Batch");
-    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"C&onfig");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
+    item(sys, IDM_SETTINGS);  // T: S is Size's. What is set once and left is there, not in a menu
     item(sys, IDM_HELP);
     item(sys, IDM_ABOUT);
-    // The Menu key's menu: the same submenus as the window menu's, all but Config, help, About. A right click's
+    // The Menu key's menu: the same submenus as the window menu's, all but Settings, help, About. A right click's
     // (RButton=Menu) leaves Batch out too.
     popupMenu_ = CreatePopupMenu();
     mouseMenu_ = CreatePopupMenu();
@@ -12075,38 +12152,17 @@ void App::ShowPopupMenu(POINT p, bool batch)
 
 void App::SyncWindowMenu()
 {
-    if (!configMenu_) return;
+    if (!fileMenu_) return;
     for (UINT id : {IDM_BATCH_CONVERT, IDM_BATCH_BAKE, IDM_BATCH_RESIZE, IDM_BATCH_QUICK})
         EnableMenuItem(batchMenu_, id, MF_BYCOMMAND | (batch_ || files_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(batchMenu_, IDM_BATCH_CANCEL, MF_BYCOMMAND | (batch_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(adjustMenu_, IDM_QUICK_COLOR, MF_BYCOMMAND | (QuickColor().Empty() ? MF_GRAYED : MF_ENABLED));
-    CheckMenuRadioItem(filterMenu_, IDM_FILTER, IDM_FILTER + 16 * (kFilterCount - 1), IDM_FILTER + 16 * uint32_t(view_.filter), MF_BYCOMMAND);
-    // A factor typed into Deneb.ini that is not one of the presets: nothing checked.
-    for (uint32_t i = 0; i < kWheelCount; ++i) CheckMenuItem(wheelMenu_, IDM_WHEEL + 16 * i, MF_BYCOMMAND | MF_UNCHECKED);
-    for (uint32_t i = 0; i < kWheelCount; ++i)
-        if (kWheelSteps[i] == wheelStep_)
-            CheckMenuRadioItem(wheelMenu_, IDM_WHEEL, IDM_WHEEL + 16 * (kWheelCount - 1), IDM_WHEEL + 16 * i, MF_BYCOMMAND);
-    for (uint32_t i = 0; i < kRamItems; ++i) {
-        const uint32_t mb = i == 0 ? 0 : i == kRamItems - 1 ? ramIniMB_ : kRamSizesGB[i - 1] * 1024;
-        CheckMenuItem(ramMenu_, IDM_RAM_BUDGET + 16 * i, MF_BYCOMMAND | (mb == settings_.ramBudgetMB && (i != kRamItems - 1 || mb) ? MF_CHECKED : MF_UNCHECKED));
-    }
     CheckMenuItem(viewMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
-        IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
-    CheckMenuItem(configMenu_, IDM_RAW_DEVELOP, MF_BYCOMMAND | (settings_.rawDevelop ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_CAMERA_COLOR, MF_BYCOMMAND | (settings_.cameraColor ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_REMEMBER_POS, MF_BYCOMMAND | (settings_.rememberPosition ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_RESIZE_ON_NEXT, MF_BYCOMMAND | (settings_.resizeOnNext ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_INPUT_3D, MF_BYCOMMAND | (settings_.input[kInput3dMouse].on ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_INPUT_JOY, MF_BYCOMMAND | (settings_.input[kInputJoystick].on ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(viewMenu_, IDM_REDEVELOP, MF_BYCOMMAND | (ShowsEmbeddedRaw() ? MF_ENABLED : MF_GRAYED));
-    CheckMenuItem(configMenu_, IDM_COLOR_MANAGEMENT, MF_BYCOMMAND | (settings_.colorManagement ? MF_CHECKED : MF_UNCHECKED));
     {  // Open in external editor: the program's name in the item, "..." while none is set (it is asked for then)
         std::wstring name = EditorName(ExternalEditor()), text = keymap_.MenuText(IDM_OPEN_EXTERNAL);
         for (size_t at = 0; (at = name.find(L'&', at)) != std::wstring::npos; at += 2) name.insert(at, 1, L'&');
@@ -12115,10 +12171,6 @@ void App::SyncWindowMenu()
         ModifyMenuW(fileMenu_, IDM_OPEN_EXTERNAL, MF_BYCOMMAND | MF_STRING | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED),
                     IDM_OPEN_EXTERNAL, text.c_str());
     }
-    CheckMenuItem(configMenu_, IDM_EXPLORER_BADGE, MF_BYCOMMAND | (ExplorerBadgeOn() ? MF_CHECKED : MF_UNCHECKED));
-    // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
-    const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
-    EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
     for (uint32_t i = 0; i < kColorMapCount; ++i)  // their ids are not one run: one at a time
         if (i == view_.colorMap) CheckMenuRadioItem(colorMapMenu_, ColorMapId(i), ColorMapId(i), ColorMapId(i), MF_BYCOMMAND);
         else CheckMenuItem(colorMapMenu_, ColorMapId(i), MF_BYCOMMAND | MF_UNCHECKED);
@@ -12147,18 +12199,10 @@ void App::SyncWindowMenu()
         CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 ? MF_CHECKED : MF_UNCHECKED));
         EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
     }
-    CheckMenuItem(configMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
-    {
-        const Edge edges[3] = {settings_.toolBarEdge, settings_.fileSlider, settings_.frameSlider};
-        for (int p = 0; p < 3; ++p)
-            CheckMenuRadioItem(edgeMenus_[p], IDM_LAYOUT_EDGE[p], IDM_LAYOUT_EDGE[p] + 16 * 3, IDM_LAYOUT_EDGE[p] + 16 * uint32_t(edges[p]), MF_BYCOMMAND);
-        CheckMenuItem(layoutMenu_, IDM_SLIDER_HOVER, MF_BYCOMMAND | (settings_.sliderHover ? MF_CHECKED : MF_UNCHECKED));
-    }
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(colorMapMenu_, IDM_AUTO_STRETCH, MF_BYCOMMAND | (StretchMode() != Stretching::Full ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(colorMapMenu_, IDM_STRETCH_STF, IDM_STRETCH_MINMAX, settings_.stretchStf ? IDM_STRETCH_STF : IDM_STRETCH_MINMAX, MF_BYCOMMAND);
     CheckMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(adjustMenu_, IDM_FITS_AUTO_COLOR, MF_BYCOMMAND | (settings_.fitsAutoColor ? MF_CHECKED : MF_UNCHECKED));
     {
         // A colour picture is not stretched (ShownStretch): A dimmed, Ctrl+Shift+A too but to unlock.
         const bool colour = image_ && !StretchView();
@@ -12229,11 +12273,6 @@ bool App::OnWindowMenu(UINT id)
         ShellExecuteW(hwnd_, L"open", exe.c_str(), ExplorerBadgeOn() ? L"--explorer-badge off" : L"--explorer-badge on", nullptr, SW_SHOWNORMAL);
     }
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
-    else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
-    else if (id >= IDM_RAM_BUDGET && id < IDM_RAM_BUDGET + 16 * kRamItems) {
-        const uint32_t i = (id - IDM_RAM_BUDGET) / 16;
-        SetRamBudget(i == 0 ? 0 : i == kRamItems - 1 ? ramIniMB_ : kRamSizesGB[i - 1] * 1024);
-    }
     else if (id == IDM_OPEN) OpenDialog();
     else if (id == IDM_RELOAD) Reload();
     else if (id == IDM_RENAME) RenameCurrent();
@@ -12289,7 +12328,11 @@ bool App::OnWindowMenu(UINT id)
     else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(int(id - IDM_BAYER) / 16);
     else if (id == IDM_LENS) SetLensCorrection(!settings_.lensCorrection);
     else if (id == IDM_REDEVELOP) RedevelopRaw();
-    else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
+    else if (id == IDM_HELP) {  // the next page, and after the last none
+        if (displayReady_ && !swapReady_) OpenSettings(L"--page keys");  // no Direct3D, no overlay: that page has it all
+        else helpPage_ = (helpPage_ + 1) % 4;
+        Invalidate();
+    }
     else if (id == IDM_ABOUT) ShowAbout();
     else if (id == IDM_SETTINGS) OpenSettings();
     else if (id == IDM_RELOAD_CONFIG) ReloadConfig();
@@ -12301,8 +12344,8 @@ void App::RefreshMenuText()
 {
     // An item's text changed where it is (its check and grey state stay); the menu key's and a right click's menus
     // share these submenus.
-    const HMENU menus[] = {filterMenu_, backgroundMenu_, bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
-                           adjustMenu_, measureMenu_, batchMenu_, configMenu_, GetSystemMenu(hwnd_, FALSE)};
+    const HMENU menus[] = {bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
+                           adjustMenu_, measureMenu_, batchMenu_, GetSystemMenu(hwnd_, FALSE)};
     for (const KeyCommand& c : WindowKeyCommands()) {
         std::wstring text = keymap_.MenuText(c.id);
         MENUITEMINFOW mi{sizeof(mi)};
@@ -12315,7 +12358,7 @@ void App::RefreshMenuText()
 
 void App::ReloadConfig(const std::vector<std::wstring>* only)
 {
-    if (!shot_.out.empty() || !configMenu_) return;  // a shot never reads Deneb.ini
+    if (!shot_.out.empty() || !fileMenu_) return;  // a shot never reads Deneb.ini
     const Settings was = settings_;
     Settings file;  // from the defaults: a key taken out of the file is its default again
     file.Load();
@@ -12351,28 +12394,17 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     }
     if (changed(L"vram-budget")) renderer_.SetStreamBudget(uint64_t(s.vramBudgetMB) << 20);
     if (s.ramBudgetMB != was.ramBudgetMB) {
-        const uint64_t physical = PhysicalMemoryBytes();
-        ramBudget_ = RamBudgetBytes(s.ramBudgetMB, physical);
+        ramBudget_ = RamBudgetBytes(s.ramBudgetMB, PhysicalMemoryBytes());
         loader_.SetBudget(ramBudget_);
         RequestAround();
-        // A size none of Config > Memory budget's items has (written by hand) gets its last item, as at the start.
-        bool listed = s.ramBudgetMB == 0 || s.ramBudgetMB == ramIniMB_;
-        for (uint32_t gb : kRamSizesGB)
-            listed = listed || (s.ramBudgetMB == gb * 1024 && (!physical || (uint64_t(gb) << 30) <= physical / 5 * 4));
-        if (!listed && ramMenu_) {
-            const std::wstring text = MemorySizeText(uint64_t(s.ramBudgetMB) << 20) + L" (Deneb.ini)";
-            const UINT id = IDM_RAM_BUDGET + 16 * (kRamItems - 1);
-            if (!ramIniMB_) {
-                AppendMenuW(ramMenu_, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(ramMenu_, MF_STRING, id, text.c_str());
-            }
-            else ModifyMenuW(ramMenu_, id, MF_BYCOMMAND | MF_STRING, id, text.c_str());
-            ramIniMB_ = s.ramBudgetMB;
-        }
     }
     if (s.stretchStf != was.stretchStf) {  // as View > Colour map > Auto does
         if (!lockApplied_) FitStretch();
         else loader_.SetAutoStretch(astroStretchOn_ && s.stretchStf, stretchOn_ && s.stretchStf);
+    }
+    if (s.fitsAutoColor != was.fitsAutoColor) {  // as SetFitsAutoColor
+        loader_.SetFitsAutoColor(s.fitsAutoColor);
+        if (s.fitsAutoColor && !Decoding()) AutoColorOnOpen(false);
     }
     loader_.SetGpuDecode(s.gpuDecode);
     loader_.SetIgpu(s.igpu);
@@ -12410,7 +12442,7 @@ void App::TakeConfigChanges()
     ReloadConfig(&keys);
 }
 
-void App::OpenSettings()
+void App::OpenSettings(const wchar_t* args)
 {
     wchar_t buf[MAX_PATH * 4];
     const std::wstring dir = DirectoryOf(std::wstring(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)))));
@@ -12419,7 +12451,7 @@ void App::OpenSettings()
         Toast(L"Settings: deneb_config.exe is not next to Deneb.exe", 2000);
         return;
     }
-    if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", exe.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL)) <= 32)
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", exe.c_str(), args, dir.c_str(), SW_SHOWNORMAL)) <= 32)
         Toast(L"Settings: deneb_config.exe could not be started", 2000);
 }
 
@@ -12677,7 +12709,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             CancelBatch();
             return 0;
         }
-        SaveWindowPosition();  // Config > Remember window position
+        SaveWindowPosition();  // Settings > Remember window position
         KeepJpegStripTuning();
         break;
     case WM_ENDSESSION:
@@ -12772,6 +12804,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
+        if (helpPage_ == 1 && IsModifier(wp) && !(lp & 0x40000000)) InvalidateOverlay();  // its keyboard: the keys with it
         if (msg == WM_SYSKEYDOWN) sysKeyRan_ = keymap_.Find(uint32_t(wp), KeyMods()) != 0;
         if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN && !sysKeyRan_) break;
         if (toolDrag_) {  // a drag in a panel: Esc puts the image back as it was before the press
@@ -12788,6 +12821,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_SYSKEYUP:
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
         ReleaseKey(wp);
+        if (helpPage_ == 1 && IsModifier(wp)) {
+            InvalidateOverlay();
+            if (wp == VK_MENU) return 0;  // Alt was held to look: Windows would turn to the window's menu
+        }
         if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
@@ -12801,6 +12838,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
         EndSliderDrag();
+        if (helpPage_ == 1) InvalidateOverlay();  // (a key held goes up elsewhere)
         break;
     case WM_MOUSEWHEEL: {
         if (toolDrag_ || measureDrag_) return 0;

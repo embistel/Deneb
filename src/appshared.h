@@ -1,11 +1,14 @@
 #pragma once
 // What app.cpp shares with browse.cpp: helpers of its own, defined there.
 #include "adjust.h"
+#include "hud.h"
+#include "keymap.h"
 #include "settings.h"
 
 #include <windows.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -28,6 +31,10 @@ bool BatchSizeOf(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fi
 bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text);
 // A formula of a file's bands (View > Bands > Band maths): text in, the one shown; false: cancelled.
 bool AskFormula(HWND owner, uint32_t bands, std::wstring& text);
+// The quick help (App::DrawHelp): the caps of the first keys (each: how many) of commands, three or more alike on one
+// cap; and a row of it, left out when there is no key.
+std::vector<std::wstring> HelpKeys(const Keymap& keys, std::initializer_list<uint32_t> ids, size_t each = 1);
+void HelpAdd(Hud::HelpGroup& g, std::vector<std::wstring> caps, const wchar_t* text);
 // The types Batch > Convert writes: (as Save as numbers them) PNG, TIFF, JPH, JPEG, WebP.
 enum : unsigned { kBatchPng = 1, kBatchTiff, kBatchJph, kBatchJpeg, kBatchWebp };
 

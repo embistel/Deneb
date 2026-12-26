@@ -38,7 +38,7 @@ struct DecodeOptions {
     bool cameraColor = true;
     // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps, AVIF's AV1, HEIC's HEVC, HTJ2K's wavelet,
     // OpenEXR's halves to floats: codec/igpu.h, codec/jxlgpu.h, codec/avifgpu.h, codec/heifgpu.h, codec/j2kgpu.h,
-    // codec/exrgpu.h); off (Config > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone, AVIF to
+    // codec/exrgpu.h); off (Settings > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone, AVIF to
     // libavif + dav1d, HEIC to libheif + libde265, HTJ2K to nvJPEG2000 or OpenJPH alone, OpenEXR to tinyexr alone.
     bool igpu = true;
     CpuGpu jxlPath = CpuGpu::Auto;  // JPEG XL: libjxl with the iGPU's last steps (when up) vs libjxl alone (ForceCpu)
@@ -75,7 +75,7 @@ struct DecodeOptions {
     // j2ktiles.cpp; the viewer; sourcePath as above). With tilesWhenLarge off (all of it is wanted) only one that turns out not
     // to fit.
     bool tilesFromFile = false;
-    // With tilesWhenLarge: the memory budget (Config > Memory budget, in bytes; null: none). A picture of more is read in tiles
+    // With tilesWhenLarge: the memory budget (Settings > Memory for decoded images, in bytes; null: none). A picture of more is read in tiles
     // too, where its format and its file allow it, however much memory is free. (BudgetFor)
     const std::atomic<uint64_t>* viewBudget = nullptr;
     Progress* progress = nullptr;  // a TIFF's strips / tiles counted in it, as done of the stage the caller started
@@ -85,7 +85,7 @@ struct DecodeOptions {
 };
 // Bands (1-based) packed for DecodeOptions::bands and Image::bandPick: b1 | b2 << 8 | b3 << 16 (b2, b3 0: one band).
 inline uint32_t PackBands(uint32_t b1, uint32_t b2 = 0, uint32_t b3 = 0) { return (b1 & 0xFF) | (b2 & 0xFF) << 8 | (b3 & 0xFF) << 16; }
-// The JPEG path opt asks for, Config > Integrated GPU off counted in (nvJPEG or the CPU).
+// The JPEG path opt asks for, Settings > Integrated GPU off counted in (nvJPEG or the CPU).
 inline CpuGpu JpegPathOf(const DecodeOptions& opt)
 {
     return !opt.igpu && opt.jpegPath == CpuGpu::Auto ? CpuGpu::ForceGpu : opt.jpegPath;

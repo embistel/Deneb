@@ -411,7 +411,7 @@ std::string BayerFrame(const Hdu& h, const std::string& rows, int bayer, Image& 
     if (pat.empty()) {
         if (!h.bayer.empty()) return "BAYERPAT '" + h.bayer + "' (not a pattern Deneb knows)";
         // No BAYERPAT: a frame whose greens show (one diagonal alike, the other not) is said to look like one.
-        return BayerGreens(img) ? "no BAYERPAT, but looks like a Bayer frame (Config > Bayer pattern, Ctrl+Shift+B)" : "";
+        return BayerGreens(img) ? "no BAYERPAT, but looks like a Bayer frame (View > Bayer pattern, Ctrl+Shift+B)" : "";
     }
     std::string why = !picked.empty() ? (filePat.empty() ? " (picked; no BAYERPAT)" : " (picked; BAYERPAT " + filePat + ")")
                                       : " (BAYERPAT)";

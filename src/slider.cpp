@@ -1,5 +1,5 @@
 // The sliders at the window's edges: the file slider (the browse list, browse.cpp) and the frame slider (the row of
-// pages or frames, pagerow.cpp), each along the edge Config > Layout gives it. What they share is here: their axis on
+// pages or frames, pagerow.cpp), each along the edge Settings > Layout gives it. What they share is here: their axis on
 // the edge, the pointer resting at an edge to bring one up (and leaving it to send it away), the strip of thumbnails
 // dragged and flung, and the round scroll bar that floats between the thumbnails and the edge.
 #include "app.h"

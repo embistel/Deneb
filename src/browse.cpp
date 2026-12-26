@@ -223,6 +223,25 @@ std::vector<KeyCommand> App::BrowseKeyCommands()
 
 void App::LoadBrowseKeys() { browseKeys_.Load(BrowseKeyCommands()); }
 
+// The browse list's part of the quick help (App::DrawHelp): what brings it up is the window's keys, the rest its own.
+Hud::HelpGroup App::BrowseHelp()
+{
+    static const wchar_t* const kEdges[4] = {L"left", L"right", L"top", L"bottom"};
+    const auto keys = [&](std::initializer_list<uint32_t> ids) { return HelpKeys(browseKeys_, ids); };
+    Hud::HelpGroup g{L"The browse list"};
+    g.column = 1;
+    HelpAdd(g, BrowseListKeys(), L"Bring it up and go through it; held, faster and faster");
+    if (settings_.sliderHover)
+        g.rows.push_back({{L"Pointer"}, std::wstring(L"Rest it at the window's ") + kEdges[uint32_t(settings_.fileSlider) & 3] + L" edge: the list comes up"});
+    g.rows.push_back({{L"Wheel", L"Drag"}, L"Move through it, over the thumbnails"});
+    HelpAdd(g, keys({kBrowsePageUp, kBrowsePageDown}), L"A page back, a page on");
+    HelpAdd(g, keys({kBrowseSortPrev, kBrowseSortNext}), L"Sort by name, date or size");
+    HelpAdd(g, keys({kBrowseOpen}), L"Open the highlighted one (or double-click it)");
+    HelpAdd(g, keys({kBrowseBack}), L"Back to the image you came from");
+    g.rows.push_back({{}, L"The file's keys, stars and labels then act on the highlighted one."});
+    return g;
+}
+
 bool App::BrowseKey(WPARAM vk)
 {
     const uint32_t id = browseKeys_.Find(uint32_t(vk), KeyMods());
@@ -237,8 +256,8 @@ bool App::BrowseKey(WPARAM vk)
         return true;
     case kBrowseBack:
         if (keyRepeat_) return true;
-        // A panel, the help, a selection: Esc closes those first (Cancel), the list after.
-        if (showHelp_ || tool_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
+        // The help, a panel, a selection: Esc closes those first (Cancel), the list after.
+        if (helpPage_ || tool_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
         BrowseClose(false);
         return true;
     case kBrowseSortNext:

@@ -403,6 +403,7 @@ add_executable(Deneb WIN32
     src/renderer.cpp
     src/adjustgpu.cpp
     src/hud.cpp
+    src/hudhelp.cpp
     src/loader.cpp
     src/player.cpp
     src/clipboard.cpp
@@ -432,7 +433,7 @@ foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut
 endforeach()
 
 # ---------------------------------------------------------------- settings: deneb_config.exe
-# Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its Config > Settings starts it).
+# Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its menu's Settings ... starts it).
 # Not linked with deneb_core (every codec): only the files that read and write the settings as Deneb does are compiled in,
 # the game controllers' reader for their axes shown live, and the file associations (File types) with the thumbnails'
 # refresh that follows them.

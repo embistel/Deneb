@@ -13,7 +13,7 @@ namespace deneb {
 enum class Background : uint32_t { Dark, Black, Gray, White };
 
 // The window's edges, where the file slider (the browse list), the frame slider (the row of pages or frames) and the
-// icon bar go (Config > Layout). The colour map's bar takes the edge opposite the icon bar's.
+// icon bar go (Settings > Layout). The colour map's bar takes the edge opposite the icon bar's.
 enum class Edge : uint32_t { Left, Right, Top, Bottom };
 constexpr Edge Opposite(Edge e) { return Edge(uint32_t(e) ^ 1u); }
 constexpr bool Across(Edge e) { return e == Edge::Top || e == Edge::Bottom; }  // along it runs across the window
@@ -24,7 +24,7 @@ const wchar_t* EdgeName(Edge e);  // "left" .. as Deneb.ini has it
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
 // image's right part comes in), Pan Y down, Zoom in, Hue clockwise round J's ring, Saturation up. Handle X and
 // Handle Y are second pan axes, added to Pan X and Pan Y (a 3D mouse's tilt, which pushing the cap always brings with
-// it; Config's Keys page gives them on the Pan rows, after the push): they pan the view with them, or with B, H or J open move the panel's handle as the pan axes then do (the
+// it; Settings' Keys & help page gives them on the Pan rows, after the push): they pan the view with them, or with B, H or J open move the panel's handle as the pan axes then do (the
 // Deneb.ini keys keep the name they had when only the handle took them); Hue and Saturation act while J is open. With
 // B, H or J open the controls are the panel's alone: Zoom, Browse, Frames and Colour map rest. Browse and Frames step, as a key held down does: to the next
 // image (the folder's list up, as Down has it) and the next frame of an animation or page of a multi-page file, once
@@ -106,8 +106,8 @@ struct Settings {
     bool colorManagement = true;          // images converted from their colour profile to the monitor's (colorprofile.h)
     bool lensCorrection = true;           // camera RAWs: the lens distortion corrected as the camera does (View > Lens correction)
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
-    bool toolBar = true;                  // the adjust tools' icons at the lower right (Config > View adjust tools)
-    // Config > Layout: the edge of the window each of them goes to (tool-bar-edge, file-slider, frame-slider), an edge
+    bool toolBar = true;                  // the adjust tools' icons at the lower right (Settings > Adjust tool icons)
+    // Settings > Layout: the edge of the window each of them goes to (tool-bar-edge, file-slider, frame-slider), an edge
     // each (PutEdge, SpreadEdges). The colour map's bar goes to the edge opposite the icon bar's; it may share a
     // slider's, and steps aside while that slider is up.
     Edge toolBarEdge = Edge::Right;
@@ -123,14 +123,14 @@ struct Settings {
     bool levelsHint = true;               // the levels strip shows which way its handles go the next time it opens (once)
     uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)
     bool saveAsXmp = true;                // Save as keeps a colour adjustment in the new file's XMP, not in its pixels
-    bool rememberPosition = false;        // the window opens where the last one was closed (Config > Remember window position)
+    bool rememberPosition = false;        // the window opens where the last one was closed (Settings > Remember window position)
     bool windowPosSet = false;            // windowX, windowY: that window's top-left corner (screen px), written as it closes
     int windowX = 0, windowY = 0;
-    bool resizeOnNext = false;            // Next / Previous size the window to the image (Config > Resize window to image on Next / Previous)
-    bool openFullScreen = false;          // a new window opens full screen, as F11 makes it (Config > Open in full screen)
-    bool loopFolder = false;              // Next / Previous go round at the folder's ends, last to first (Config > Loop through the folder)
+    bool resizeOnNext = false;            // Next / Previous size the window to the image (Settings > Fit the window on Next / Previous)
+    bool openFullScreen = false;          // a new window opens full screen, as F11 makes it (Settings > Open in full screen)
+    bool loopFolder = false;              // Next / Previous go round at the folder's ends, last to first (Settings > Loop through the folder)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (not in the menu)
-    uint32_t ramBudgetMB = 0;             // memory decoded images may keep (Config > Memory budget): the images read ahead,
+    uint32_t ramBudgetMB = 0;             // memory decoded images may keep (Settings > Memory for decoded images): the images read ahead,
                                           // an animation's frames, a multi-page file's pages; 0 auto (RamBudgetBytes)
     int32_t maxThreads = -1;              // CPU threads Deneb computes on at once (not in the menu): N > 0 that many ("N"),
                                           // N <= 0 every hardware thread but -N ("max", "max-N"); the default max-1
@@ -141,11 +141,11 @@ struct Settings {
     // The folder's order, as the browse list was last put in it (Left / Right there): 0 name, 1 date (oldest first),
     // 2 size (largest first). Next / Previous go in it too.
     uint32_t browseSort = 0;
-    // The game controllers (Config > 3D mouse, Config > Joystick / gamepad, and their page in deneb_config).
+    // The game controllers (Settings > 3D mouse, Settings > Joystick / gamepad, and their page in deneb_config).
     InputDevice input[kInputKinds] = {DefaultInput(kInput3dMouse), DefaultInput(kInputJoystick)};
 
     void Load();                         // a missing file or key keeps the default
-    // The parts of Config > Layout: 0 the icon bar, 1 the file slider, 2 the frame slider.
+    // The parts of Settings > Layout: 0 the icon bar, 1 the file slider, 2 the frame slider.
     Edge& PartEdge(int part) { return part == 0 ? toolBarEdge : part == 1 ? fileSlider : frameSlider; }
     // `part` to edge e; the part that had it takes the edge `part` leaves, so each keeps an edge of its own. Returns
     // that part, or -1.
@@ -262,7 +262,7 @@ void SaveJpegStripTuning(const std::string& text);
 // set is that, at most four fifths of it. physical: the computer's memory (0: unknown, then auto is 3 GB).
 uint64_t RamBudgetBytes(uint32_t ramBudgetMB, uint64_t physical);
 uint64_t PhysicalMemoryBytes();  // GlobalMemoryStatusEx's total (0 if it fails)
-// The sizes offered for it (Config > Memory budget, deneb_config's Performance page): those up to four fifths of the
+// The sizes offered for it (Settings > Memory for decoded images, deneb_config's Performance page): those up to four fifths of the
 // computer's memory.
 inline constexpr uint32_t kRamSizesGB[] = {2, 4, 8, 16, 32, 64, 128};
 std::wstring MemorySizeText(uint64_t bytes);  // "16 GB", "1.5 GB", "800 MB"

@@ -9,7 +9,7 @@
 //                                            an HTJ2K with its wavelet there, an OpenEXR's halves made floats there;
 //                                            --gap: idle that long before each)
 //   (every decode: --threads N: on N threads at most, as a smaller CPU would; --no-igpu: the integrated GPU not used,
-//   as with Config > Integrated GPU off; --igpu-auto: its decoders up, each file given to it or not as the viewer
+//   as with Settings > Integrated GPU off; --igpu-auto: its decoders up, each file given to it or not as the viewer
 //   would after its first frame; --gpu-auto: CUDA up too; DENEB_IGPU_TEST=none
 //   in the environment: as on a PC without one, =fail: its decodes fail once set up, the CPU decodes again)
 //   deneb-cli pages <file> [--workers N] [--limit N] [--with-igpu] [--with-gpu] [--no-gates] [--free-gpu] [--first K] [--rounds R]
@@ -365,7 +365,7 @@ int wmain(int argc, wchar_t** argv)
         if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = opt.jpegPath = CpuGpu::ForceGpu;
         if (!wcscmp(argv[i], L"--igpu"))
             opt.j2kPath = opt.jpegPath = opt.jxlPath = opt.avifPath = opt.heifPath = opt.exrPath = CpuGpu::ForceIgpu;
-        if (!wcscmp(argv[i], L"--no-igpu")) opt.igpu = false;  // as Config > Integrated GPU off
+        if (!wcscmp(argv[i], L"--no-igpu")) opt.igpu = false;  // as Settings > Integrated GPU off
         if (!wcscmp(argv[i], L"--igpu-auto")) igpuAuto = true;
         if (!wcscmp(argv[i], L"--gpu-auto")) igpuAuto = cudaAuto = true;  // (CUDA too)
         if (!wcscmp(argv[i], L"--threads") && i + 1 < argc) SetMaxThreads(std::max(1, _wtoi(argv[i + 1])));  // a smaller CPU's
