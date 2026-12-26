@@ -18,7 +18,7 @@ const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeF
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint",
@@ -177,6 +177,15 @@ void ParseQuality(const std::wstring& v, uint32_t& out)
     wchar_t* end = nullptr;
     const unsigned long n = wcstoul(v.c_str(), &end, 10);
     if (end != v.c_str() && *end == 0 && n >= 1 && n <= 100) out = uint32_t(n);
+}
+
+// The thumbnails' spacing, percent, 60..200 (a % after it or not); anything else keeps the old value.
+void ParseSpacing(const std::wstring& v, uint32_t& out)
+{
+    wchar_t* end = nullptr;
+    const unsigned long n = wcstoul(v.c_str(), &end, 10);
+    const std::wstring rest = Trim(end);
+    if (end != v.c_str() && (rest.empty() || rest == L"%") && n >= 60 && n <= 200) out = uint32_t(n);
 }
 
 void ParseBool(const std::wstring& v, bool& out)
@@ -738,6 +747,7 @@ void Settings::Load()
         else if (Is(key, L"tool-bar-edge")) { if (Lookup(kEdgeNames, value, i)) toolBarEdge = Edge(i); }
         else if (Is(key, L"file-slider")) { if (Lookup(kEdgeNames, value, i)) fileSlider = Edge(i); }
         else if (Is(key, L"frame-slider")) { if (Lookup(kEdgeNames, value, i)) frameSlider = Edge(i); }
+        else if (Is(key, L"thumbnail-spacing")) ParseSpacing(value, thumbSpacing);
         else if (Is(key, L"slider-hover")) ParseBool(value, sliderHover);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"auto-stretch")) { if (Is(value, L"stf")) stretchStf = true; else if (Is(value, L"min-max")) stretchStf = false; }
@@ -834,6 +844,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"tool-bar-edge")) toolBarEdge = from.toolBarEdge;
     else if (Is(key, L"file-slider")) fileSlider = from.fileSlider;
     else if (Is(key, L"frame-slider")) frameSlider = from.frameSlider;
+    else if (Is(key, L"thumbnail-spacing")) thumbSpacing = from.thumbSpacing;
     else if (Is(key, L"slider-hover")) sliderHover = from.sliderHover;
     else if (Is(key, L"point-tags")) pointTags = from.pointTags;
     else if (Is(key, L"auto-stretch")) stretchStf = from.stretchStf;
@@ -907,6 +918,10 @@ void Settings::Save(const wchar_t* key) const
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);
             v = windowPosSet ? step : L"";
+        }
+        if (Is(k, L"thumbnail-spacing")) {
+            swprintf(step, std::size(step), L"%u", thumbSpacing);
+            v = step;
         }
         if (Is(k, L"save-quality")) {
             swprintf(step, std::size(step), L"%u", saveQuality);

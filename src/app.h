@@ -24,6 +24,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct ITaskbarList3;
@@ -377,7 +379,7 @@ private:
     // ([Recent folders] in Deneb.ini) and, under the box, nine folder slots that keys 1 to 9 send it to ([Folder slots]);
     // Shift+F7 / Shift+F8 (ask false): to the last one, without asking. Another file of that name there is never
     // replaced: the new one is "name (2).ext". A move goes on to the next image.
-    void SendCurrent(bool move, bool ask);
+    void SendCurrent(bool move, bool ask, bool convert = false);
     // What follows a file leaving the folder (deleted, moved away): the next image comes up, toast says where it went.
     void DropCurrent(const std::wstring& path, const std::wstring& toast);
     // What Deneb keeps for a file under its path (its adjustments, its turn) goes on under another one.
@@ -637,6 +639,8 @@ private:
     void ShowPopupMenu(POINT p, bool batch = true);
     void StartKeyPan();           // Panning (Space) pressed: the mouse pans until its key is let go
     void EndKeyPan();
+    void StartNoAdjust();         // Without colour adjustments (`) pressed: the image is drawn so until its key is let go
+    void EndNoAdjust();
     void LogPan();                // --log: the pan that ends (panLog_)
     void ShowAbout();
 
@@ -736,6 +740,21 @@ private:
         float tagAlong = 0;      // the tag's offset along the axis: on the current file while the mouse moves the strip
         bool fling = false;   // let go moving: the strip runs on (vel in files a ms), slowing down
     } browse_;
+    // Files picked in the list (Space; Shift+Space all up to the highlighted one; Ctrl+A; Ctrl+click, Shift+click): F7 /
+    // F8 and Shift+F7 / Shift+F8, Delete, Copy file to the clipboard and the Batch menu then work on them all, not on
+    // the highlighted one or the folder. While any are picked the list stays up (nothing opens by itself); closing it
+    // lets go of them, so no key ever works on files that are not seen to be picked.
+    std::unordered_set<std::wstring> picked_;  // their paths, in lower case
+    std::wstring pickFrom_;                    // the one last picked alone: where a range starts
+    bool Picked() const { return browse_.on && !picked_.empty(); }
+    std::vector<std::wstring> PickedFiles() const;  // in the list's order
+    void PickToggle(int i);
+    void PickUpTo(int i);
+    void PickAll();                        // (all of them picked already: none)
+    void PickAllListed();                  // ... those files_ has; the rest too when the folder is still being read (pickAll_)
+    bool pickAll_ = false;                 // all picked while the folder was read: what its list brings is picked too
+    void PickNone();
+    void PrunePicked();                    // the folder's list changed: those no longer in it are let go of
     ThumbCache thumbs_;
     std::vector<std::wstring> thumbList_;  // files_ as thumbs_ was last given them
     uint64_t thumbGen_ = ~0ull;            // ... at filesGen_
@@ -805,6 +824,7 @@ private:
         float pressAlong = 0, grab = 0;        // where the press was along the axis; Bar: the knob's start to it
         double pressView = 0;                  // the strip's place (in items) at the press
         int pressItem = -1;                    // the item under the press (let go there unmoved: it is shown)
+        WPARAM pressKeys = 0;                  // MK_CONTROL, MK_SHIFT held at the press
         double moves[8][2]{};                  // (ms, place) of the last moves: how fast it was let go
         int nMoves = 0;
         int target = -1;                       // the item the strip (or the bar) last asked for
@@ -814,6 +834,10 @@ private:
         bool leaving = false;                  // kTimerEdgeLeave runs
     } slider_;
     EdgeAxis SliderAxis(Edge e, float inset) const;  // inset: the thumbnails' centres from the edge
+    // Settings > Layout > Thumbnail spacing: a strip's gaps as Deneb comes with them, widened or narrowed by it. Returns
+    // how long along the strip a thumbnail's square is: shorter than `cell` when they stand closer than the squares.
+    float SpaceStrip(float cell, bool across, float& gap, float& gapMid) const;
+    D2D1_RECT_F SliderClip(const EdgeAxis& a) const;  // the window between the axis' ends: the thumbnails are cut there
     float SliderBottom() const;                      // the sliders' bottom: the status bar's top
     // The round scroll bar along the edge, outside the thumbnails: its track, and the knob for count items with the
     // strip at view, the knob's length for `shown` of them.
@@ -824,7 +848,7 @@ private:
     void SliderHover(int x, int y);                  // WM_MOUSEMOVE: the edges, and the sliders the pointer holds
     void OnSliderTimer(UINT_PTR id);
     void SliderLeft();                               // the pointer left the window
-    bool SliderPress(int x, int y, bool dbl);        // a left press on a slider: true when it took it
+    bool SliderPress(int x, int y, bool dbl, WPARAM keys);  // a left press on a slider (keys: MK_*): true when it took it
     void SliderMove(int x, int y);
     void SliderRelease(int x, int y);
     void EndSliderDrag();                            // a drag let go of with no move (capture lost, layout changed)
@@ -842,6 +866,7 @@ private:
         D2D1_RECT_F box{};                 // the room it takes (the info panel starts right of it at the left)
         float cx = 0, cy = 0, half = 0;    // the middle thumbnail's centre, half the axis' length
         float cell = 0, cellMid = 0;       // a thumbnail's square, and the current file's
+        float cellAlong = 0;               // the square's length along the strip (SpaceStrip)
         float gap = 0, gapMid = 0;         // between two thumbnails, and round the middle one (the tag above it)
         float textLeft = 0, textRight = 0; // the text column (at the top or bottom: the current file's text block)
         float textAt = 0;                  // top or bottom: where the current file's text starts (or ends) across
@@ -887,6 +912,7 @@ private:
         D2D1_RECT_F box{};                   // the room it takes
         float cx = 0, cy = 0;                // the middle one's centre
         float cell = 0, cellMid = 0;         // a thumbnail's square, and the middle one's
+        float cellAlong = 0;                 // the square's length along the strip (SpaceStrip)
         float gap = 0, gapMid = 0;           // between two, and either side of the middle one
         double pos = 0;                      // where it is drawn (the one on screen in the middle when still)
         int count = 0, first = 0, last = -1; // the pages or frames, and those laid out
@@ -906,29 +932,44 @@ private:
     bool PageRowThumbsReady();             // those shown have their thumbnails (or none can be made)
     void StepPageRow();
     void DrawPageRow();
-    // Batch jobs on the folder's images (Alt+Space > Batch), on a thread of their own; a bar above the status bar
-    // says how far they are. Esc (the list closed) or Batch > Cancel stops one after the file it is on.
-    enum class BatchKind { Convert, Bake, Resize, QuickColor };
+    // Batch jobs, on the files picked in the browse list or (Alt+Space > Batch, none picked) on the folder's images, on a
+    // thread of their own. The list is up meanwhile and its highlight goes along with the job, as if a key moved it
+    // from file to file (BatchFollow); what became of each file is marked on its thumbnail, a bar above the status bar
+    // says how far the job is. Everything else is locked (BatchBlocks). Esc stops the job, at the file it is on, which is
+    // then read and shown; those not done yet stay picked. files_ stays as it is until the job is over.
+    enum class BatchKind { Convert, Bake, Resize, QuickColor, Move, Copy, Delete };
+    enum class BatchMark : uint8_t { None, Done, Skipped, Failed };
     struct Batch {
         BatchKind kind = BatchKind::Convert;
         std::wstring title;                 // "Converting to PNG"
         std::vector<std::wstring> files;
+        std::vector<int> rows;              // ... and where each is in files_
         std::thread thread;
         std::atomic<bool> cancel{false}, finished{false};
-        std::atomic<size_t> done{0};
+        std::atomic<size_t> at{0}, done{0};  // the file it is on; how many it is done with
+        std::atomic<double> part{0};        // how far a copy of that file is (0..1)
         std::mutex m;
-        std::wstring now;                   // the file it is on
+        std::vector<std::pair<size_t, BatchMark>> results;    // what became of files (taken by OnBatch)
+        std::unordered_map<std::wstring, BatchMark> marks;    // the same by path in lower case, the window's
+        ImagePtr picture;                   // the file it is on as decoded, made small (taken by OnBatch)
+        size_t pictureOf = 0;
+        AdjustSet pictureSet;               // the colour edit kept in that file's XMP
+        uint32_t pictureSide = 1600;
         std::vector<std::wstring> changed;  // files whose pixels or XMP changed (taken by OnBatch)
         std::vector<std::wstring> made;     // files written anew
-        std::vector<std::pair<std::wstring, std::wstring>> gone;  // originals to the Recycle Bin, and what they became
+        std::vector<std::pair<std::wstring, std::wstring>> gone;  // files no longer there, and what they became (empty: nothing)
         HWND notify = nullptr;
         std::atomic<bool> posted{false};    // a message is on its way to the window
         size_t ok = 0, skipped = 0, failed = 0;
         std::wstring firstError;
         // the job's choices
         UINT type = 0;                      // Convert: kTypePng ..
-        bool recycle = false;               // Convert: the originals to the Recycle Bin
+        bool move = false;                  // Convert: the originals to the Recycle Bin, each once its new file is whole
         int quality = 90;
+        bool lossless = false;              // Convert: WebP's
+        std::wstring folder;                // Move, Copy, Convert: where to
+        bool beside = false;                // Convert: that is their own folder
+        bool Leaves() const { return kind == BatchKind::Move || kind == BatchKind::Delete || (kind == BatchKind::Convert && move && !beside); }  // the files go from the list
         std::wstring size;                  // Resize: as typed
         ResizeFit fit = ResizeFit::Crop;
         AdjustSet set;                      // QuickColor's
@@ -938,11 +979,20 @@ private:
     };
     std::unique_ptr<Batch> batch_;
     bool closeAfterBatch_ = false;
-    void StartBatch(BatchKind kind);
+    bool batchRescan_ = false;              // the folder was read again during the job: once more when it is over
+    UINT batchType_ = 0;                    // the type Convert was last asked for in this window (0: not yet)
+    void StartBatch(BatchKind kind);        // asks, then starts it
+    void StartFileJob(BatchKind kind, const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files, UINT type = 0,
+                      bool move = false, bool lossless = false);
+    void LaunchBatch(std::unique_ptr<Batch> b);
     void RunBatch(Batch& b);                // on the batch's thread
     void OnBatch();
+    void BatchOver();
+    void BatchFollow();                     // the highlight to the file the job is on
     void CancelBatch();
-    bool BatchBusy() const { return batch_ != nullptr; }
+    bool BatchBlocks(UINT msg, WPARAM wp, LPARAM lp);  // a key or the mouse during a job (true: taken)
+    void DropFiles(const std::vector<std::wstring>& gone, const std::wstring& toast);  // DropCurrent, for many
+    void DeletePicked();
 
     HWND hwnd_ = nullptr;
     // The swap chain's window: a child that fills the client area, made with the swap chain (never for GDI frames).
@@ -961,6 +1011,7 @@ private:
     std::vector<std::wstring> files_;
     uint64_t filesGen_ = 0;  // one more at each change to files_ (SyncThumbs)
     uint32_t scanSeq_ = 0;    // folder scans started
+    uint32_t listSeq_ = 0;    // ... and the newest whose list is in (less than scanSeq_: one is still to come)
     std::wstring exifKey_;               // the file (and page) exifLines_ are of, or are being read for
     std::vector<ExifLine> exifLines_;
     bool exifFound_ = false, exifReady_ = false;  // the file has EXIF; exifLines_ have been read
@@ -1079,6 +1130,7 @@ private:
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
     bool rMenuPress_ = false;    // the right button went down on the image for the menu: it opens as it is let go
     WPARAM keyPan_ = 0;          // the key of Panning held (0: none): the mouse pans while it is down
+    WPARAM keyNoAdjust_ = 0;     // the key of Without colour adjustments held (0: none): DrawAdjust leaves them out
     // 3D mouse: the axes as they act (dead zone, the weaker axes dropped, the response curve; X right, Y down, Z in),
     // when they last came and when the motion was last applied (ms). spaceIx_ / spaceIy_ / spaceZoom_: the view's
     // exact place, the shown image's point at the window's centre and the zoom (ClampView rounds the origin from

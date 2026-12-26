@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -18,6 +19,12 @@ AdjustSet XmpAdjustForm(const AdjustSet& set);   // as an XMP keeps it: curves t
 std::wstring RatingStars(int rating);             // five stars (the HUD draws them gold); rejected in words
 // name in folder, or "stem (2).ext" ... when that is taken: never over another file. Empty when none is free.
 std::wstring FreeFileName(const std::wstring& folder, const std::wstring& name);
+// from copied to to through a temporary file that takes the name once it is whole. go(bytes done, of) says whether to go
+// on (false: err "cancelled", nothing left of it).
+using CopyGoOn = std::function<bool(uint64_t done, uint64_t total)>;
+bool CopyFileWhole(const std::wstring& from, const std::wstring& to, const CopyGoOn& go, std::string& err);
+// The same, or moved (on one drive a rename, at once; else copied, then deleted here), its name.ext.xmp with it.
+bool SendFileTo(const std::wstring& from, const std::wstring& to, bool move, const CopyGoOn& go, std::string& err);
 // What a size typed as Save resized as takes it ("800,600", "800", "800," / ",600", "50%") makes of an image of
 // w x h: false (why) when it is no size.
 struct BatchSize {

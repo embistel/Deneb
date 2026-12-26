@@ -178,8 +178,9 @@ where two overlap, the one made later wins. To change a region later, select abo
 centre inside the region: the panels go on from that region's values, and the region takes the new selection's
 outline. `T` and the histogram under `C` use the selection too.
 
-## 8. Undo, start again, keep the result
+## 8. Compare, undo, start again, keep the result
 
+- **Compare**: hold `` ` `` (the key left of `1`) to see the photo without its adjustments. Let go, and they are back.
 - **Undo**: each press in a panel is one step. `Ctrl+Z` undoes it and `Ctrl+Y` redoes it. `Esc` while you are still
   dragging takes that drag back.
 - **Start again**: `Ctrl+R` (Adjust > Clear all colour adjustments) clears every adjustment of the photo, its curves and regions

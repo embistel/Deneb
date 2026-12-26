@@ -287,6 +287,7 @@ public:
         float textAt = 0;                    // at the top edge: the text's top; at the bottom: its bottom (centred)
         std::shared_ptr<const Thumb> thumb;  // null: not made yet
         bool failed = false, origin = false; // failed: none can be made; origin: the file the list opened on
+        enum class Mark : uint8_t { None, Picked, Done, Skipped, Failed } mark = Mark::None;  // its frame's colour and its corner
         std::wstring name, marks;            // marks: the rating's stars and the colour edit, under the name
         std::vector<std::wstring> lines;     // the current file's more, under its marks
         float alpha = 1, focus = 0;          // focus 1: the current file (a wider box, its name larger)
@@ -298,6 +299,7 @@ public:
         float tagAlpha = 1, tagFlash = 0;    // tagFlash 1..0: the order just changed
         int edge = 0;                        // the slider's edge (as Edge has it): the text's side, the origin's dot
         bool tagBelow = false;               // the tag under the middle thumbnail (the top edge's)
+        D2D1_RECT_F clip{};                  // where the thumbnails are drawn: those at its ends are cut there
     };
     void BrowseList(const BrowseView& v);
     // A slider's round scroll bar (App::DrawSliderBar): a dark pill along the edge and in it a light one, the knob,

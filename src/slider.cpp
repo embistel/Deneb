@@ -60,6 +60,20 @@ App::EdgeAxis App::SliderAxis(Edge e, float inset) const
     return a;
 }
 
+float App::SpaceStrip(float cell, bool across, float& gap, float& gapMid) const
+{
+    const float s = DpiScale(), was = gap;
+    gap = std::round((cell + gap) * float(settings_.thumbSpacing) / 100.0f) - cell;
+    // The gap round the middle one goes with it, down to the tag's room at the left or right (it sits in that gap).
+    gapMid = std::max(gapMid + gap - was, std::round((across ? 8 : 28) * s));
+    return std::min(cell, cell + gap - std::round(4 * s));  // (their white boxes, and a line of the image between)
+}
+
+D2D1_RECT_F App::SliderClip(const EdgeAxis& a) const
+{
+    return a.Rect(a.lo, a.hi, 0, a.Across() ? float(clientH_) : float(clientW_));
+}
+
 App::SliderBarRects App::SliderBar(const EdgeAxis& a, int count, double view, double shown) const
 {
     SliderBarRects b;
@@ -139,6 +153,7 @@ bool App::InSliderRoom(SliderKind k, int x, int y, float margin) const
 
 void App::SliderHover(int x, int y)
 {
+    if (batch_) return;  // (the list goes with the job)
     // The pointer at an edge: its slider comes up once it has rested there a moment.
     const SliderKind at = SliderAtEdge(x, y);
     if (at != SliderKind::None && !SliderUp(at)) {
@@ -212,6 +227,7 @@ void App::OnSliderTimer(UINT_PTR id)
         if (pageRow_.appear > 0) InvalidateOverlay();
         return;
     }
+    if (batch_) return;
     POINT p{};
     GetCursorPos(&p);
     ScreenToClient(hwnd_, &p);
@@ -244,7 +260,7 @@ void App::OnSliderTimer(UINT_PTR id)
     if (slider_.filesHeld && (!inWindow || !InSliderRoom(SliderKind::Files, p.x, p.y, margin))) {
         slider_.filesHeld = false;
         browse_.fling = false;
-        if (browse_.on) BrowseClose(true);  // (the file on screen stays, as Enter leaves it)
+        if (browse_.on && picked_.empty()) BrowseClose(true);  // (the file on screen stays, as Enter leaves it)
     }
     if (slider_.framesHeld && (!inWindow || !InSliderRoom(SliderKind::Frames, p.x, p.y, margin))) {
         slider_.framesHeld = false;
@@ -253,7 +269,7 @@ void App::OnSliderTimer(UINT_PTR id)
     }
 }
 
-bool App::SliderPress(int x, int y, bool dbl)
+bool App::SliderPress(int x, int y, bool dbl, WPARAM keys)
 {
     const float s = DpiScale();
     for (const SliderKind k : {SliderKind::Files, SliderKind::Frames}) {
@@ -282,7 +298,8 @@ bool App::SliderPress(int x, int y, bool dbl)
         if (!Inside(files ? bl.box : pl.box, float(x), float(y))) continue;
         // The strip: held, it follows the pointer; let go where it was, the thumbnail there is shown.
         const int item = files ? BrowseRowAt(x, y) : PageRowAt(x, y);
-        if (dbl) {  // two quick clicks on a file: opened (as Enter); on a frame: as one
+        const bool picks = files && (keys & (MK_CONTROL | MK_SHIFT));  // (each click counts)
+        if (dbl && !picks) {  // two quick clicks on a file: opened (as Enter); on a frame: as one
             if (files && item >= 0) {
                 BrowseGo(item, false);
                 BrowseClose(true);
@@ -297,6 +314,7 @@ bool App::SliderPress(int x, int y, bool dbl)
         slider_.pressAlong = along;
         slider_.pressView = view;
         slider_.pressItem = item;
+        slider_.pressKeys = keys & (MK_CONTROL | MK_SHIFT);
         slider_.nMoves = 0;
         slider_.target = -1;
         (files ? browse_.fling : pageRow_.fling) = false;
@@ -377,6 +395,11 @@ void App::SliderRelease(int x, int y)
     if (d == SliderDrag::None || !SliderUp(k)) return;
     const bool files = k == SliderKind::Files;
     const int count = SliderCount(k);
+    if (d == SliderDrag::Press && files && slider_.pressItem >= 0 && slider_.pressKeys) {
+        if (slider_.pressKeys & MK_SHIFT) PickUpTo(slider_.pressItem);  // Shift+click: all up to it, Ctrl+click: it alone
+        else PickToggle(slider_.pressItem);
+        return;
+    }
     if (d == SliderDrag::Press) {  // a click: the thumbnail under it shown
         if (slider_.pressItem >= 0) SliderGo(k, slider_.pressItem, false);
         return;

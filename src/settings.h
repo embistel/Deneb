@@ -113,6 +113,8 @@ struct Settings {
     Edge toolBarEdge = Edge::Right;
     Edge fileSlider = Edge::Left;
     Edge frameSlider = Edge::Bottom;
+    uint32_t thumbSpacing = 100;          // how far apart both sliders' thumbnails stand, percent of Deneb's own distance, 60..200
+                                          // (thumbnail-spacing)
     bool sliderHover = true;              // the pointer held at a slider's edge brings it up (slider-hover)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)

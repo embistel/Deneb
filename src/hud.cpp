@@ -2405,31 +2405,38 @@ void Hud::BrowseList(const BrowseView& v)
         dc_->DrawTextLayout(D2D1::Point2F(box.left, box.top), ink.Get(), brush_.Get());
         dc_->PopAxisAlignedClip();
     };
+    // The picture in its cell: the thumbnail fitted in it; a 3:2 box while it is not made.
+    const auto picture = [](const BrowseItem& it) {
+        const D2D1_RECT_F& c = it.cell;
+        const float cw = c.right - c.left, ch = c.bottom - c.top;
+        const bool made = it.thumb && it.thumb->width && it.thumb->height;
+        const float tw = made ? float(it.thumb->width) : 3.0f, th = made ? float(it.thumb->height) : 2.0f;
+        const float k = std::min(cw / tw, ch / th), pw = tw * k, ph = made ? th * k : std::round(th * k);
+        const float px = c.left + (cw - pw) * 0.5f, py = c.top + (ch - ph) * 0.5f;
+        return D2D1::RectF(px, py, px + pw, py + ph);
+    };
+    dc_->PushAxisAlignedClip(v.clip, D2D1_ANTIALIAS_MODE_ALIASED);
+    // The dark glows first, under every picture (thumbnails close together stand in one another's): rounded layers round
+    // the white box, darker towards it.
+    for (const BrowseItem& it : v.items) {
+        const float a = std::clamp(it.alpha, 0.0f, 1.0f), f = std::clamp(it.focus, 0.0f, 1.0f);
+        if (a <= 0.01f) continue;
+        const D2D1_RECT_F pic = picture(it);
+        const float fw = (1.5f + 1.5f * f) * s, step = (1.8f + 1.0f * f) * s;
+        SetBrush(D2D1::ColorF(0, 0, 0, 0.075f * a));
+        for (int k = 7; k >= 1; --k) {
+            const float g = step * float(k), o = fw + g;
+            dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pic.left - o, pic.top - o, pic.right + o, pic.bottom + o), g, g),
+                                      brush_.Get());
+        }
+    }
     for (const BrowseItem& it : v.items) {
         const float a = std::clamp(it.alpha, 0.0f, 1.0f), f = std::clamp(it.focus, 0.0f, 1.0f);
         if (a <= 0.01f) continue;
         const D2D1_RECT_F& c = it.cell;
-        const float cw = c.right - c.left, ch = c.bottom - c.top;
-        // The picture: the thumbnail fitted in the cell; a 3:2 box while it is not made.
-        float pw = cw, ph = std::round(ch * 2.0f / 3.0f);
-        if (it.thumb && it.thumb->width && it.thumb->height) {
-            const float k = std::min(cw / float(it.thumb->width), ch / float(it.thumb->height));
-            pw = float(it.thumb->width) * k;
-            ph = float(it.thumb->height) * k;
-        }
-        const float px = c.left + (cw - pw) * 0.5f, py = c.top + (ch - ph) * 0.5f;
-        const D2D1_RECT_F pic = D2D1::RectF(px, py, px + pw, py + ph);
+        const D2D1_RECT_F pic = picture(it);
         const float fw = (1.5f + 1.5f * f) * s;  // the white box round it
         const D2D1_RECT_F box = D2D1::RectF(pic.left - fw, pic.top - fw, pic.right + fw, pic.bottom + fw);
-        // The dark glow: rounded layers round the box, darker towards it.
-        const int layers = 7;
-        const float step = (1.8f + 1.0f * f) * s;
-        SetBrush(D2D1::ColorF(0, 0, 0, 0.075f * a));
-        for (int k = layers; k >= 1; --k) {
-            const float g = step * float(k);
-            dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left - g, box.top - g, box.right + g, box.bottom + g), g, g),
-                                      brush_.Get());
-        }
         ID2D1Bitmap1* bmp = it.thumb ? ThumbBitmap(*it.thumb) : nullptr;
         if (bmp) {
             dc_->DrawBitmap(bmp, &pic, a * dim_, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
@@ -2443,9 +2450,45 @@ void Hud::BrowseList(const BrowseView& v)
                 dc_->DrawText(L"?", 1, big_.Get(), pic, brush_.Get());
             }
         }
-        SetBrush(D2D1::ColorF(1, 1, 1, 0.97f * a));
+        // Picked (blue), or what a batch job made of it: the frame, and the picture's top-left corner with a black sign in it,
+        // in one colour.
+        using Mark = BrowseItem::Mark;
+        const D2D1_COLOR_F tint = it.mark == Mark::Picked    ? D2D1::ColorF(0.33f, 0.64f, 1.0f, a)
+                                  : it.mark == Mark::Done    ? D2D1::ColorF(0.27f, 0.78f, 0.44f, a)
+                                  : it.mark == Mark::Failed  ? D2D1::ColorF(0.98f, 0.38f, 0.35f, a)
+                                  : it.mark == Mark::Skipped ? D2D1::ColorF(0.66f, 0.69f, 0.74f, a) : D2D1::ColorF(1, 1, 1, 0.97f * a);
+        SetBrush(tint);
         dc_->DrawRectangle(D2D1::RectF(pic.left - fw * 0.5f, pic.top - fw * 0.5f, pic.right + fw * 0.5f, pic.bottom + fw * 0.5f),
                            brush_.Get(), fw);
+        if (it.mark != Mark::None) {
+            const float leg = std::min({(21.0f + 11.0f * f) * s, pic.right - pic.left, pic.bottom - pic.top});
+            const D2D1_POINT_2F right = D2D1::Point2F(pic.left + leg, pic.top), down = D2D1::Point2F(pic.left, pic.top + leg);
+            ComPtr<ID2D1PathGeometry> corner;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(factory_->CreatePathGeometry(&corner)) && SUCCEEDED(corner->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(pic.left, pic.top), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLine(right);
+                sink->AddLine(down);
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                if (SUCCEEDED(sink->Close())) dc_->FillGeometry(corner.Get(), brush_.Get());
+            }
+            SetBrush(D2D1::ColorF(0, 0, 0, 0.35f * a));  // its edge, on a picture of the same colour
+            dc_->DrawLine(right, down, brush_.Get(), 1.0f * s);
+            const float cx = pic.left + leg * 0.31f, cy = pic.top + leg * 0.31f, u = leg * 0.2f, w = leg * 0.085f;
+            const auto stroke = [&](float x0, float y0, float x1, float y1) {
+                dc_->DrawLine(D2D1::Point2F(cx + x0 * u, cy + y0 * u), D2D1::Point2F(cx + x1 * u, cy + y1 * u), brush_.Get(), w);
+            };
+            SetBrush(D2D1::ColorF(0, 0, 0, a));
+            if (it.mark == Mark::Skipped) {  // left alone: a dash
+                stroke(-0.9f, 0, 0.9f, 0);
+            } else if (it.mark == Mark::Failed) {  // an exclamation mark
+                stroke(0, -1.1f, 0, 0.3f);
+                stroke(0, 0.68f, 0, 1.1f);
+            } else {  // a tick
+                stroke(-1.0f, 0.02f, -0.28f, 0.74f);
+                stroke(-0.42f, 0.74f, 1.0f, -0.74f);
+            }
+        }
         if (it.origin) {  // where Esc goes back to: a gold dot beside the box, on the edge's side
             const float mx = (c.left + c.right) * 0.5f, my = (c.top + c.bottom) * 0.5f;
             const D2D1_POINT_2F at = v.edge == 1 ? D2D1::Point2F(box.right + 10 * s, my)
@@ -2478,6 +2521,7 @@ void Hud::BrowseList(const BrowseView& v)
             y += lh * f;
         }
     }
+    dc_->PopAxisAlignedClip();
     // The tag just over the middle thumbnail, white words in a dark glow: the order, and dimmer, the place in the
     // folder. When the order changed the word comes in larger and its glow lights up, settling as tagFlash runs out.
     if (!v.sort.empty() && v.tagAlpha > 0.01f) {
@@ -2493,7 +2537,9 @@ void Hud::BrowseList(const BrowseView& v)
             return SUCCEEDED(layout->GetMetrics(&m)) ? m.widthIncludingTrailingWhitespace : 0.0f;
         };
         const float ws = width(v.sort, sortSize, true), wp = width(v.place, placeSize, false);
-        const float h = std::round(22 * s * (1 + 0.14f * fl)), left = std::round(v.tag.x - (ws + gap + wp) * 0.5f);
+        // Over the middle of it, but inside the window, clear of the scroll bar (a large folder's numbers are long).
+        const float w = ws + gap + wp, in = 20 * s, most = std::max(in, float(renderer_->Width()) - in - w);
+        const float h = std::round(22 * s * (1 + 0.14f * fl)), left = std::round(std::clamp(v.tag.x - w * 0.5f, in, most));
         const float top = v.tagBelow ? v.tag.y : v.tag.y - h;
         const D2D1_COLOR_F glow = D2D1::ColorF(0.16f * fl, 0.45f * fl, 0.80f * fl, 0.42f + 0.33f * fl);
         align = DWRITE_TEXT_ALIGNMENT_LEADING;

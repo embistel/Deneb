@@ -409,7 +409,7 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 enum Id : int {
     kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
     kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
-    kBarEdge, kFileEdge, kFrameEdge, kSliderHover,                                                  // (Layout)
+    kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover,                                   // (Layout)
     kRButton, kWheel, kRememberPos, kResizeOnNext, kFullScreen, kLoopFolder,     // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
     k3dDead,                                                                                             // & joystick
@@ -597,6 +597,12 @@ const Item kItems[kIdCount] = {
      L"Stepping through frames or pages brings them in as thumbnails, with a round scroll bar for long animations.\nAn "
      L"edge each:| pick the edge the icon bar or the file slider has, and the two swap.",
      nullptr, L"frame-slider", kIdCount},
+    {kThumbSpacing, kView, Kind::Slider, 0xE784, L"Layout", L"Thumbnail spacing",
+     L"How far apart the thumbnails of both sliders stand.",
+     L"Less:| more of the folder at once. The thumbnails close up until they nearly touch, and below about 90 % those "
+     L"as long as their place get smaller too.\nMore:| each one with more room round it.\n100 %| is as Deneb comes. A "
+     L"slider that is up follows as soon as you apply.",
+     nullptr, L"thumbnail-spacing", kIdCount},
     {kSliderHover, kView, Kind::Toggle, 0xE962, L"Layout", L"Sliders at the pointer",
      L"Bring a slider up when the pointer rests at its edge of the window.",
      L"On:| rest the pointer at a slider's edge for a moment and it comes up; it goes again when the pointer leaves "
@@ -940,12 +946,13 @@ SliderRange RangeOf(int id)
     switch (id) {
     case k3dSpeed: case kJoySpeed: return {10, 400, 10};
     case k3dDead: case kJoyDead: return {0, 50, 1};
+    case kThumbSpacing: return {60, 200, 5};
     default: return {1, 100, 1};
     }
 }
 std::wstring SliderText(int id, int v)
 {
-    const bool percent = id == k3dSpeed || id == kJoySpeed || id == k3dDead || id == kJoyDead;
+    const bool percent = id == k3dSpeed || id == kJoySpeed || id == k3dDead || id == kJoyDead || id == kThumbSpacing;
     return std::to_wstring(v) + (percent ? L" %" : L"");
 }
 
@@ -972,6 +979,7 @@ int Get(Id id, const State& st)
     case kBarEdge: return int(s.toolBarEdge);
     case kFileEdge: return int(s.fileSlider);
     case kFrameEdge: return int(s.frameSlider);
+    case kThumbSpacing: return int(s.thumbSpacing);
     case kSliderHover: return s.sliderHover;
     case kRButton: return st.rbutton == L"Menu";
     case kWheel: return int(std::lround(s.wheelStep * 1000));
@@ -1029,6 +1037,7 @@ void Set(Id id, State& st, int v)
     case kBarEdge: s.toolBarEdge = Edge(std::clamp(v, 0, 3)); break;
     case kFileEdge: s.fileSlider = Edge(std::clamp(v, 0, 3)); break;
     case kFrameEdge: s.frameSlider = Edge(std::clamp(v, 0, 3)); break;
+    case kThumbSpacing: s.thumbSpacing = uint32_t(std::clamp(v, 60, 200)); break;
     case kSliderHover: s.sliderHover = v != 0; break;
     case kRButton: st.rbutton = v ? L"Menu" : L"ROI"; break;
     case kWheel: s.wheelStep = v == gCustomWheelKey ? gCustomWheel : v / 1000.0; break;
