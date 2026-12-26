@@ -2415,7 +2415,43 @@ void Hud::BrowseList(const BrowseView& v)
         const float px = c.left + (cw - pw) * 0.5f, py = c.top + (ch - ph) * 0.5f;
         return D2D1::RectF(px, py, px + pw, py + ph);
     };
-    dc_->PushAxisAlignedClip(v.clip, D2D1_ANTIALIAS_MODE_ALIASED);
+    // Towards the strip's two ends the thumbnails (their glow and text too) fade away, not cut off by the window's edge:
+    // all of them on a layer, only as large as they need, with a gradient as its mask.
+    const bool across = v.edge >= 2;
+    const float len = across ? v.clip.right - v.clip.left : v.clip.bottom - v.clip.top, fade = std::min(120 * s, len * 0.2f);
+    if (!ends_ || endsLen_ != len || endsFade_ != fade) {
+        ends_.Reset();
+        const float t = len > 0 ? fade / len : 0;
+        const D2D1_GRADIENT_STOP stops[] = {{0, {0, 0, 0, 0}},          {t * 0.35f, {0, 0, 0, 0.5f}},     {t * 0.7f, {0, 0, 0, 0.88f}},
+                                            {t, {0, 0, 0, 1}},          {1 - t, {0, 0, 0, 1}},            {1 - t * 0.7f, {0, 0, 0, 0.88f}},
+                                            {1 - t * 0.35f, {0, 0, 0, 0.5f}}, {1, {0, 0, 0, 0}}};
+        ComPtr<ID2D1GradientStopCollection> ramp;
+        if (fade >= 1 && SUCCEEDED(dc_->CreateGradientStopCollection(stops, UINT32(std::size(stops)), &ramp)))
+            dc_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({}, {}), ramp.Get(), &ends_);
+        endsLen_ = len;
+        endsFade_ = fade;
+    }
+    const bool layer = ends_ && !v.items.empty();
+    if (layer) {
+        const float out = 24 * s;  // the glow round a thumbnail, the origin's dot
+        D2D1_RECT_F room = D2D1::RectF(v.clip.right, v.clip.bottom, v.clip.left, v.clip.top);
+        for (const BrowseItem& it : v.items) {
+            const bool text = it.textRight > it.textLeft;
+            room.left = std::min(room.left, (text ? std::min(it.cell.left, it.textLeft) : it.cell.left) - out);
+            room.right = std::max(room.right, (text ? std::max(it.cell.right, it.textRight) : it.cell.right) + out);
+            room.top = std::min(room.top, it.cell.top - out);
+            room.bottom = std::max(room.bottom, it.cell.bottom + out);
+            if (text && v.edge == 2) room.bottom = std::max(room.bottom, it.textAt + 120 * s);  // (its lines past the thumbnail)
+            if (text && v.edge == 3) room.top = std::min(room.top, it.textAt - 120 * s);
+        }
+        room = D2D1::RectF(std::max(room.left, v.clip.left), std::max(room.top, v.clip.top), std::min(room.right, v.clip.right),
+                           std::min(room.bottom, v.clip.bottom));
+        ends_->SetStartPoint(D2D1::Point2F(v.clip.left, v.clip.top));
+        ends_->SetEndPoint(across ? D2D1::Point2F(v.clip.right, v.clip.top) : D2D1::Point2F(v.clip.left, v.clip.bottom));
+        dc_->PushLayer(D2D1::LayerParameters1(room, nullptr, D2D1_ANTIALIAS_MODE_ALIASED, D2D1::IdentityMatrix(), 1, ends_.Get()), nullptr);
+    } else {
+        dc_->PushAxisAlignedClip(v.clip, D2D1_ANTIALIAS_MODE_ALIASED);
+    }
     // The dark glows first, under every picture (thumbnails close together stand in one another's): rounded layers round
     // the white box, darker towards it.
     for (const BrowseItem& it : v.items) {
@@ -2521,7 +2557,8 @@ void Hud::BrowseList(const BrowseView& v)
             y += lh * f;
         }
     }
-    dc_->PopAxisAlignedClip();
+    if (layer) dc_->PopLayer();
+    else dc_->PopAxisAlignedClip();
     // The tag just over the middle thumbnail, white words in a dark glow: the order, and dimmer, the place in the
     // folder. When the order changed the word comes in larger and its glow lights up, settling as tagFlash runs out.
     if (!v.sort.empty() && v.tagAlpha > 0.01f) {

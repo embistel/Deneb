@@ -299,7 +299,7 @@ public:
         float tagAlpha = 1, tagFlash = 0;    // tagFlash 1..0: the order just changed
         int edge = 0;                        // the slider's edge (as Edge has it): the text's side, the origin's dot
         bool tagBelow = false;               // the tag under the middle thumbnail (the top edge's)
-        D2D1_RECT_F clip{};                  // where the thumbnails are drawn: those at its ends are cut there
+        D2D1_RECT_F clip{};                  // where the thumbnails are drawn: towards its ends along the edge they fade away
     };
     void BrowseList(const BrowseView& v);
     // A slider's round scroll bar (App::DrawSliderBar): a dark pill along the edge and in it a light one, the knob,
@@ -432,6 +432,8 @@ private:
     ComPtr<IDWriteInlineObject> ellipsis_;
     ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
     ComPtr<ID2D1SolidColorBrush> link_;  // made with the first link drawn
+    ComPtr<ID2D1LinearGradientBrush> ends_;  // BrowseList's: clear at a strip's two ends (made for a strip endsLen_ long)
+    float endsLen_ = 0, endsFade_ = 0;
     ComPtr<ID2D1StrokeStyle> dash_;
     ComPtr<ID2D1StrokeStyle> round_;  // round caps and joins: an outline drawn as with a pen
     std::vector<D2D1_RECT_F> stars_, links_;
