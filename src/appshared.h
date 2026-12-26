@@ -42,7 +42,8 @@ bool AskFormula(HWND owner, uint32_t bands, std::wstring& text);
 // cap; and a row of it, left out when there is no key.
 std::vector<std::wstring> HelpKeys(const Keymap& keys, std::initializer_list<uint32_t> ids, size_t each = 1);
 void HelpAdd(Hud::HelpGroup& g, std::vector<std::wstring> caps, const wchar_t* text);
-// The types Batch > Convert writes: (as Save as numbers them) PNG, TIFF, JPH, JPEG, WebP.
-enum : unsigned { kBatchPng = 1, kBatchTiff, kBatchJph, kBatchJpeg, kBatchWebp };
+// The types Copy to and Move to convert to with their Format box: (as Save as numbers them) PNG, TIFF, JPH, JPEG, WebP,
+// JPEG XL, BMP.
+enum : unsigned { kBatchPng = 1, kBatchTiff, kBatchJph, kBatchJpeg, kBatchWebp, kBatchJxl, kBatchBmp };
 
 } // namespace deneb

@@ -30,8 +30,10 @@
 //                                            FITS, a frame of a DICOM file, 1-based)
 //   (info / hash / dump: --bayer off|RGGB|GRBG|GBRG|BGGR: a Bayer FITS frame raw, or debayered in that pattern)
 //   (every decode: --lens off: a camera RAW without its lens distortion corrected)
-//   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
-//                                            input's ICC profile and EXIF as Save writes them; JPEG at quality 90)
+//   deneb-cli encode <file> <out.png|.tif|.jph|.jpg|.jxl|.bmp>  re-encode (round-trip tests; PNG / TIFF / JPEG / JPEG XL
+//                                            carry the input's ICC profile, EXIF and XMP as Save writes them, a .bmp its
+//                                            XMP beside it; JPEG at quality 90, a .jxl lossless or, with --lossy, at
+//                                            quality 90, a .bmp 8-bit)
 //                                            [--crop x,y,w,h] [--turn N] [--size W,H]  that part, turned as EXIF orientation
 //                                            N, resized: a map's TIFF keeps its place
 //   (every decode: --bands B | R,G,B | ndvi, ndwi, ndmi, mndwi, nbr | "(b4-b1)/(b4+b1)" | db, phase, intensity: what of a
@@ -1065,6 +1067,8 @@ int wmain(int argc, wchar_t** argv)
             ReadSourceMeta(argv[2], meta);
             if (!result) ok = false;
             else if (ext == L"tif" || ext == L"tiff") ok = EncodeTiff(*result, out, err, &meta);
+            else if (ext == L"jxl") ok = EncodeJxl(*result, 90, true, data, err, &meta) && WriteWholeFile(out, data.data(), data.size(), err);
+            else if (ext == L"bmp") ok = EncodeBmp(*result, data, err) && WriteWholeFile(out, data.data(), data.size(), err);
             else ok = EncodePng(*result, data, err, &meta) && WriteWholeFile(out, data.data(), data.size(), err);
         }
         if (ok) printf("OK adjust on the %s %.1f ms, write %.1f ms%s%s\n", baked.onGpu ? "GPU" : "CPU", applyMs, NowMs() - t1,
@@ -1411,7 +1415,7 @@ int wmain(int argc, wchar_t** argv)
         ImagePtr img = DecodeFile(argv[2], err, opt);
         if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
         std::wstring out = argv[3], ext = ExtensionOf(out);
-        // --lossy (JXL), --effort=N and --faster_decoding=N (JXL lossless/lossy), --repeat=N (best of N encodes).
+        // --lossy (JXL), --effort=N and --faster_decoding=N (JXL lossless/lossy, the test encoder's), --repeat=N (best of N encodes).
         bool lossy = false;
         int effort = 0, decodingSpeed = 0, repeat = 1;
         for (int i = 4; i < argc; ++i) {
@@ -1433,6 +1437,11 @@ int wmain(int argc, wchar_t** argv)
         SourceMeta meta;  // PNG / TIFF / JPEG as Save writes them: the input's ICC profile and EXIF
         ReadSourceMeta(argv[2], meta);
         AddExifSpaceIcc(meta, argv[2]);
+        // (and its XMP, as Save writes it: a TIFF's and a JPEG XL's from meta, a PNG's and a JPEG's put in after the
+        // encoding, a BMP's beside the file)
+        Xmp xmpIn;
+        const bool hasXmp = xmpIn.Parse(ReadXmpPacket(argv[2]));
+        if (hasXmp) meta.xmp = xmpIn.Serialize(kXmpPadding);
         if (ext == L"tif" || ext == L"tiff") {
             const double t0 = NowMs();
             ok = EncodeTiff(*img, out, err, &meta);
@@ -1441,7 +1450,10 @@ int wmain(int argc, wchar_t** argv)
             Buffer b;
             for (int r = 0; r < repeat && ok; ++r) {
                 const double t0 = NowMs();  // the encoder call only: not the input decode or the file write
-                ok = ext == L"jxl" ? TestEncodeJxl(*img, b, lossy, effort, decodingSpeed, err)
+                // (a .jxl as Save writes it: lossless, or lossy at quality 90 with --lossy; an effort or a decoding speed asked for: the test encoder's)
+                ok = ext == L"jxl" ? (effort || decodingSpeed ? TestEncodeJxl(*img, b, lossy, effort, decodingSpeed, err)
+                                                             : EncodeJxl(*img, 90, !lossy, b, err, &meta))
+                   : ext == L"bmp" ? EncodeBmp(*img, b, err)
                    : ext == L"jls" ? TestEncodeJls(*img, b, err)
                    : ext == L"exr" ? TestEncodeExr(*img, b, err)
                    : ext == L"jph" ? EncodeJph(*img, b, err)
@@ -1450,7 +1462,12 @@ int wmain(int argc, wchar_t** argv)
                 best = std::min(best, NowMs() - t0);
             }
             if (ok && ext == L"jph") AddJphExif(b, meta, img->width, img->height);
+            if (ok && hasXmp && (ext == L"png" || ext == L"jpg" || ext == L"jpeg") && !EmbedXmp(b, &xmpIn, err)) ok = false;
             if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);
+            if (ok && hasXmp && ext == L"bmp") {  // beside it (name.bmp.xmp), as Save writes a BMP's
+                std::string e;
+                if (!WriteXmp(out, xmpIn, e, XmpWrite::Replace)) ok = false, err = e;
+            }
         }
         if (ok) printf("OK encode %.1f ms\n", best);
         else printf("FAIL %s\n", err.c_str());

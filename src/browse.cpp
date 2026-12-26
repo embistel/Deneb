@@ -23,7 +23,7 @@ namespace {
 
 // [Browse] of deneb_keys.ini: the list's own keys (a keymap of their own, read before the window's).
 enum : uint32_t { kBrowseOpen = 1, kBrowseBack, kBrowseSortNext, kBrowseSortPrev, kBrowsePageUp, kBrowsePageDown, kBrowseHome,
-                  kBrowseEnd, kBrowseClear, kBrowsePick, kBrowsePickUpTo, kBrowsePickAll };
+                  kBrowseEnd, kBrowseClear, kBrowsePick, kBrowsePickUpTo, kBrowsePickAll, kBrowsePickNone };
 
 const wchar_t* const kSortNames[3] = {L"Name", L"Date", L"Size"};  // (A–Z, oldest first, largest first)
 
@@ -111,6 +111,8 @@ unsigned TypeOfExt(const std::wstring& ext)
     if (ext == L"tif" || ext == L"tiff") return kBatchTiff;
     if (ext == L"jph") return kBatchJph;
     if (ext == L"webp") return kBatchWebp;
+    if (ext == L"jxl") return kBatchJxl;
+    if (ext == L"bmp") return kBatchBmp;
     return 0;
 }
 
@@ -121,6 +123,8 @@ const wchar_t* ExtOfType(unsigned type)
     case kBatchJph: return L"jph";
     case kBatchJpeg: return L"jpg";
     case kBatchWebp: return L"webp";
+    case kBatchJxl: return L"jxl";
+    case kBatchBmp: return L"bmp";
     default: return L"png";
     }
 }
@@ -132,16 +136,21 @@ const wchar_t* TypeName(unsigned type)
     case kBatchJph: return L"JPH";
     case kBatchJpeg: return L"JPEG";
     case kBatchWebp: return L"WebP";
+    case kBatchJxl: return L"JPEG XL";
+    case kBatchBmp: return L"BMP";
     default: return L"PNG";
     }
 }
 
 bool LosslessWebpImage(const Image& img) { return img.format == "WebP" && img.details.rfind("lossless", 0) == 0; }
+bool LosslessJxlImage(const Image& img) { return img.format == "JPEG XL" && img.details.rfind("lossless", 0) == 0; }
+// A file written over in its own type stays lossless when it was (WebP's, JPEG XL's).
+bool LosslessOwn(unsigned type, const Image& img) { return type == kBatchWebp ? LosslessWebpImage(img) : type == kBatchJxl && LosslessJxlImage(img); }
 
 enum class Outcome { Done, Skipped, Failed, Stopped };  // Stopped: by Esc, the file as it was
 
-// img written as path in type (through a temporary file), with meta (ICC, EXIF) and xmp (null: none) inside it, or
-// beside it for a .jph. lossless: WebP's. stop: set while it is encoded, nothing is written.
+// img written as path in type (through a temporary file), with meta (ICC, EXIF), and xmp (null: none) inside it, or
+// beside it for a .jph or a .bmp. lossless: WebP's and JPEG XL's. stop: set while it is encoded, nothing is written.
 bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int quality, bool lossless, SourceMeta& meta, const Xmp* xmp,
                 std::string& err, const std::atomic<bool>& stop)
 {
@@ -154,14 +163,13 @@ bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int q
         stamped = std::make_unique<Xmp>(*xmp);
         stamped->Touch();
     }
-    if (type == kBatchTiff) {
-        if (stamped) meta.xmp = stamped->Serialize(kXmpPadding);
+    if (stamped && (type == kBatchTiff || type == kBatchJxl)) meta.xmp = stamped->Serialize(kXmpPadding);  // a TIFF's tag 700, a JPEG XL's box
+    if (type == kBatchTiff)
         return WriteFileSafely(path, err, [&](const std::wstring& tmp) {
             if (!EncodeTiff(img, tmp, err, &meta)) return false;
             if (stop) err = "cancelled";
             return !stop;
         });
-    }
     Buffer data;
     if (type == kBatchJph) {
         std::string via;
@@ -178,8 +186,17 @@ bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int q
     bool ok = false;
     if (type == kBatchJpeg) ok = EncodeJpeg(img, quality, data, err, &meta);
     else if (type == kBatchWebp) ok = EncodeWebp(img, quality, lossless, data, err, &meta);
+    else if (type == kBatchJxl) ok = EncodeJxl(img, quality, lossless, data, err, &meta);  // (its XMP is in, from meta)
+    else if (type == kBatchBmp) ok = EncodeBmp(img, data, err);
     else ok = EncodePng(img, data, err, &meta);
-    return ok && (!stamped || EmbedXmp(data, stamped.get(), err)) && put(data);
+    // (JPEG XL has its XMP as a box, from meta; a BMP's goes beside it, below)
+    if (!ok || (stamped && type != kBatchJxl && type != kBatchBmp && !EmbedXmp(data, stamped.get(), err))) return false;
+    if (!put(data)) return false;
+    if (type == kBatchBmp && stamped) {  // what a BMP cannot hold, beside it (name.bmp.xmp), as a .jph's
+        std::string e;
+        WriteXmp(path, *stamped, e, XmpWrite::Replace);
+    }
+    return true;
 }
 
 ImagePtr DecodeForBatch(const std::wstring& path, bool gpuRaw, bool lens, bool cameraColor, std::string& err, const std::atomic<bool>& stop)
@@ -274,6 +291,7 @@ std::vector<KeyCommand> App::BrowseKeyCommands()
         {kBrowsePick, L"Browse", L"Select", L"Space"},
         {kBrowsePickUpTo, L"Browse", L"Select up to here", L"+Space"},
         {kBrowsePickAll, L"Browse", L"Select all images", L"^A"},
+        {kBrowsePickNone, L"Browse", L"Clear the selection", L"^D"},
     };
 }
 
@@ -293,6 +311,7 @@ Hud::HelpGroup App::BrowseHelp()
     HelpAdd(g, keys({kBrowsePageUp, kBrowsePageDown}), L"A page back, a page on");
     HelpAdd(g, keys({kBrowseSortPrev, kBrowseSortNext}), L"Sort by name, date or size");
     HelpAdd(g, keys({kBrowsePick, kBrowsePickAll}), L"Select images, or all: move, copy, convert them together");
+    HelpAdd(g, keys({kBrowsePickNone}), L"Clear the selection (a selection stays while the list is closed)");
     HelpAdd(g, keys({kBrowseOpen}), L"Open the highlighted one (or double-click it)");
     HelpAdd(g, keys({kBrowseBack}), L"Back to the image you came from");
     g.rows.push_back({{}, L"The file's keys act on those selected, else on the highlighted one; stars and labels on that one."});
@@ -307,16 +326,23 @@ bool App::BrowseKey(WPARAM vk)
         const BrowseLayout l = LayOutBrowse();
         return std::max(1, int(l.half / std::max(1.0f, l.cell + l.gap)));
     };
+    // A key of the selection is not one to keep the list up (OnKey lets go of the auto-open before this): picked or not,
+    // the list goes as without a selection. The count starts again here: 500 ms from the key's release (BrowseKeyUp), or
+    // from the image coming up.
+    const auto pickKey = [&] {
+        browse_.autoConfirm = true;
+        browse_.keyDown = keyNow_;
+    };
     switch (id) {
     case kBrowseOpen:
         if (!keyRepeat_) BrowseClose(true);
         return true;
     case kBrowseBack:
         if (keyRepeat_) return true;
-        // The help, a panel, a selection: Esc closes those first (Cancel), the list after.
+        // The help, a panel, a selection: Esc closes those first (Cancel), the list after. The images picked are the
+        // folder's, as its list is: they stay (Clear the selection lets go of them).
         if (helpPage_ || tool_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
-        if (!picked_.empty()) PickNone();  // (then the images picked, then the list)
-        else BrowseClose(false);
+        BrowseClose(false);
         return true;
     case kBrowseSortNext:
     case kBrowseSortPrev:
@@ -330,13 +356,28 @@ bool App::BrowseKey(WPARAM vk)
         if (!keyRepeat_) ClearXmpColor();
         return true;
     case kBrowsePick:
-        if (!keyRepeat_) PickToggle(index_);
+        if (!keyRepeat_) {
+            PickToggle(index_);
+            pickKey();
+        }
         return true;
     case kBrowsePickUpTo:
-        if (!keyRepeat_) PickUpTo(index_);
+        if (!keyRepeat_) {
+            PickUpTo(index_);
+            pickKey();
+        }
         return true;
     case kBrowsePickAll:
-        if (!keyRepeat_) PickAll();
+        if (!keyRepeat_) {
+            PickAll();
+            pickKey();
+        }
+        return true;
+    case kBrowsePickNone:
+        if (!keyRepeat_) {
+            PickNone();
+            pickKey();
+        }
         return true;
     }
     return false;
@@ -439,7 +480,7 @@ void App::BrowseClose(bool open)
     browse_.fling = false;
     slider_.filesHeld = false;
     if (slider_.kind == SliderKind::Files) EndSliderDrag();  // (only lets the mouse go: the list is down)
-    PickNone();
+    // (The images picked stay: the folder's, as its list is. Another folder opened lets go of them, OpenPath.)
     browse_.held = browse_.autoConfirm = false;
     browse_.keyDown = 0;
     browse_.snapValid = false;
@@ -539,7 +580,7 @@ void App::OnBrowseTimer(UINT_PTR id)
         RequestAround();
         return;
     }
-    if (batch_ || !picked_.empty()) return;  // the list stays up with a job, and with images picked
+    if (batch_) return;  // the list stays up with a job (picked or not: as without a selection, it goes 500 ms after the image)
     // (Not up after all: BrowseShown starts it again when it is.) Not while the pointer holds the list: it goes when
     // the pointer leaves it (OnSliderTimer).
     const bool mouse = slider_.filesHeld || browse_.fling || (slider_.drag != SliderDrag::None && slider_.kind == SliderKind::Files);
@@ -1117,10 +1158,6 @@ void App::StartBatch(BatchKind kind)
         Toast(L"A file is being saved: try again when it is done", 1800);
         return;
     }
-    if (kind == BatchKind::Convert) {  // Copy to, with a format
-        SendCurrent(false, true, true);
-        return;
-    }
     if (browse_.on) BrowseCommit();
     auto b = std::make_unique<Batch>();
     b->kind = kind;
@@ -1140,8 +1177,8 @@ void App::StartBatch(BatchKind kind)
     case BatchKind::Bake: {
         const TASKDIALOG_BUTTON buttons[] = {{IDOK, L"Put them into the pixels"}};
         content = L"The colour edits kept in the XMP of the " + count + L" of " + folder +
-                  L" go into their pixels, and out of their XMP. The files are written over: JPEG and lossy WebP encoded again at "
-                  L"quality " + std::to_wstring(b->quality) + L", PNG, TIFF, JPH and lossless WebP stay lossless. Files without "
+                  L" go into their pixels, and out of their XMP. The files are written over: JPEG, lossy WebP and lossy JPEG XL encoded again at "
+                  L"quality " + std::to_wstring(b->quality) + L", PNG, TIFF, JPH, lossless WebP and lossless JPEG XL stay lossless. Files without "
                   L"one, of other types, of several pages or frames are left alone.";
         tc.pszWindowTitle = L"Batch: XMP colour into the pixels";
         tc.pszMainInstruction = L"Put the XMP colour edits into the pixels?";
@@ -1356,8 +1393,12 @@ void App::RunBatch(Batch& b)
                 }
                 const ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err, b.cancel);
                 if (!img) break;
-                const bool lossy = type == kBatchJpeg || type == kBatchWebp;
-                if (lossy && (img->type == PixelType::F32 || img->color.IsHdr())) { out = Outcome::Skipped; break; }
+                const bool lossy = type == kBatchJpeg || type == kBatchWebp;  // 8-bit: what they cannot hold is left alone (BMP's too)
+                const bool bmp = type == kBatchBmp;
+                if (((lossy || bmp) && (img->type == PixelType::F32 || img->color.IsHdr())) || (type == kBatchJxl && img->type == PixelType::F32)) {
+                    out = Outcome::Skipped;
+                    break;
+                }
                 // Of several pages or frames the first is written: its original stays then. (A RAW's second is the camera's JPEG.)
                 if (b.move && (img->pageCount > 1 || img->animated) && !IsRawFileName(path)) { out = Outcome::Skipped; break; }
                 Xmp xmp;
@@ -1392,7 +1433,7 @@ void App::RunBatch(Batch& b)
                 const ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err, b.cancel);
                 if (!img) break;
                 if (img->pageCount > 1 || img->animated) { out = Outcome::Skipped; break; }
-                const bool lossless = type == kBatchWebp && LosslessWebpImage(*img);
+                const bool lossless = LosslessOwn(type, *img);
                 show(i, *img, nullptr);
                 ApplyAdjust(*img, set);
                 SourceMeta meta;
@@ -1423,9 +1464,11 @@ void App::RunBatch(Batch& b)
                 ImagePtr sized = part ? ResizeImage(*part, size.width, size.height) : nullptr;
                 if (!sized) { err = "could not resize"; break; }
                 unsigned type = TypeOfExt(ext);
-                if (!type || ((type == kBatchJpeg || type == kBatchWebp) && (sized->type == PixelType::F32 || sized->color.IsHdr())))
+                // Not written by Deneb, or what it cannot hold of this image: PNG instead (as a JPEG XL is not for float).
+                if (!type || ((type == kBatchJpeg || type == kBatchWebp || type == kBatchBmp) && (sized->type == PixelType::F32 || sized->color.IsHdr())) ||
+                    (type == kBatchJxl && sized->type == PixelType::F32))
                     type = kBatchPng;
-                const bool lossless = type == kBatchWebp && LosslessWebpImage(*img);
+                const bool lossless = LosslessOwn(type, *img);
                 SourceMeta meta;
                 ReadSourceMeta(path, meta);
                 AddExifSpaceIcc(meta, path);
@@ -1596,8 +1639,9 @@ void App::BatchOver()
     if (b.failed) summary += L", " + std::to_wstring(b.failed) + L" failed (" + b.firstError + L")";
     if (left) summary += L", " + std::to_wstring(left) + L" not done";
     Log("batch over: %s", WideToUtf8(summary).c_str());
-    // From here on as if a key had brought the highlight there and been let go: its image, once up, is opened.
-    browse_.autoConfirm = picked_.empty();
+    // From here on as if a key had brought the highlight there and been let go: its image, once up, is opened and the
+    // list goes, picked or not.
+    browse_.autoConfirm = true;
     browse_.keyDown = 0;
     if ((b.kind == BatchKind::Move || b.kind == BatchKind::Copy || (b.kind == BatchKind::Convert && !b.beside)) && b.ok)
         RememberFolder(b.folder, b.kind == BatchKind::Move || b.move);

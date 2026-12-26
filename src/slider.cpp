@@ -260,7 +260,9 @@ void App::OnSliderTimer(UINT_PTR id)
     if (slider_.filesHeld && (!inWindow || !InSliderRoom(SliderKind::Files, p.x, p.y, margin))) {
         slider_.filesHeld = false;
         browse_.fling = false;
-        if (browse_.on && picked_.empty()) BrowseClose(true);  // (the file on screen stays, as Enter leaves it)
+        // (The file on screen stays, as Enter leaves it, and the images picked stay picked: it is the pointer's list
+        // that goes, not the folder's selection.)
+        if (browse_.on) BrowseClose(true);
     }
     if (slider_.framesHeld && (!inWindow || !InSliderRoom(SliderKind::Frames, p.x, p.y, margin))) {
         slider_.framesHeld = false;

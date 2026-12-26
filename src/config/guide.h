@@ -83,11 +83,14 @@ const GuideRow kGuide[] = {
      L"Rest at the slider's edge"},
 
     {kTopList, L"Browse", L"Open the highlighted image", nullptr, nullptr, L"Double-click"},
-    {kTopList, L"Browse", L"Back to the image the list opened on", nullptr, L"With images selected it takes the selection off first."},
+    {kTopList, L"Browse", L"Back to the image the list opened on", nullptr, L"The images selected stay selected."},
     {kTopList, L"Browse", L"Select", L"Select an image, or take it off",
-     L"The list stays open. Move, copy, delete, Copy the file, Show in Explorer and the Batch menu then work on all selected images.", L"Ctrl+click"},
+     L"Move, copy, delete, Copy the file, Show in Explorer and the Batch menu then work on all selected images while the list is up. "
+     L"The list goes as it does without a selection. The selection is the folder's: it stays while the list is closed and is shown again when the list comes back.",
+     L"Ctrl+click"},
     {kTopList, L"Browse", L"Select up to here", nullptr, L"All from the image selected last to this one.", L"Shift+click"},
     {kTopList, L"Browse", L"Select all images", nullptr, L"Again takes them all off."},
+    {kTopList, L"Browse", L"Clear the selection", nullptr, L"All of it, at once. Another folder opened clears it too."},
     {kTopList, L"Browse", L"Next sort order", nullptr,
      L"By name, by date (oldest first) or by size (largest first). Remembered, and Next and Previous image follow it too."},
     {kTopList, L"Browse", L"Previous sort order", nullptr, nullptr},
@@ -296,13 +299,11 @@ const GuideRow kGuide[] = {
 
     {kTopSave, L"File", L"Save", nullptr, L"The crop, the turn and the colour adjustments into the open file. Asks first."},
     {kTopSave, L"File", L"Save as ...", L"Save as",
-     L"The region or the image under another name, as PNG, TIFF, JPH, JPEG or WebP. A JPEG that is only cropped loses nothing."},
+     L"The region or the image under another name, as PNG, TIFF, JPH, JPEG, WebP, JPEG XL or BMP. A JPEG that is only cropped loses nothing."},
     {kTopSave, L"File", L"Save resized as ...", L"Save resized as",
      L"Type 800,600 for a width and a height, 800 for the long side, 800, or ,600 for one side, or 50% for a scale. When the shape "
      L"changes, the dialog has crop, stretch and fit inside."},
 
-    {kTopBatch, L"Batch", L"Convert the folder's images ...", L"Convert the images",
-     L"Copy to with a format chosen: new files beside the originals, or in another folder."},
     {kTopBatch, L"Batch", L"Resize the folder's images ...", L"Resize the images", L"Each as a new file beside its original."},
     {kTopBatch, L"Batch", L"Quick colour apply to the folder ...", L"Quick colour on every image",
      L"The colour edit you made last, into every file's XMP. The pixels stay."},

@@ -893,10 +893,10 @@ const Item kItems[kIdCount] = {
      L"It gets the file as it is on disk: a crop or adjustment not saved yet is not in it.\nEmpty:| Deneb asks for the "
      L"program the first time.",
      L"File › Open in external editor", L"editor", kIdCount, L"File\tOpen in external editor"},
-    {kQuality, kFiles, Kind::Slider, 0xE734, L"Saving", L"JPEG and WebP quality",
-     L"The quality Save and Save as write JPEG and WebP files at.",
+    {kQuality, kFiles, Kind::Slider, 0xE734, L"Saving", L"JPEG, WebP and JPEG XL quality",
+     L"The quality Save and Save as write JPEG, WebP and lossy JPEG XL files at.",
      L"90:| looks the same as the original for nearly every photo.\n75 to 85:| saves space, with little to see.\n95 to "
-     L"100:| for archiving.\nPNG, TIFF and JPH| have no quality: they keep every value. Save as can change it for one "
+     L"100:| for archiving.\nPNG, TIFF, JPH and BMP| have no quality: they keep every value (a BMP 8-bit). Save as can change it for one "
      L"file.",
      L"Save as › Quality", L"save-quality", kIdCount},
     {kSaveXmp, kFiles, Kind::Toggle, 0xE8A5, L"Saving", L"Keep colour edits in XMP",

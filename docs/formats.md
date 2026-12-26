@@ -149,8 +149,9 @@ the camera or the converter made; not in the CR3 files tried), that picture is t
 the title reads `page 1/2` and the status bar's bar of pages has two blocks, `Ctrl+PageDown` shows it (as the camera made it: its picture style, lens
 corrections and crop), `Ctrl+PageUp` the RAW again. It is decoded when it is
 asked for, not read ahead. A smaller preview is no page: it stands in while the RAW opens, and makes the thumbnails. Explorer thumbnails extract the embedded thumbnail directly and
-fall back to a fast half-size 8-bit develop only when a file carries none. Saving writes PNG, TIFF or JPH (`Ctrl+S`
-never overwrites a RAW) and carries the RAW's own EXIF (see [Metadata on save](howto.md)).
+fall back to a fast half-size 8-bit develop only when a file carries none. Saving writes PNG, TIFF, JPH, JPEG,
+WebP, JPEG XL or BMP (`Ctrl+S` never overwrites a RAW) and carries the RAW's own EXIF (see
+[Metadata on save](howto.md)).
 
 A camera RAW has its lens's distortion corrected as it opens (View > Lens correction, `Shift+L`; on to start with), by
 the correction the camera wrote into the file to straighten its own JPEG: Sony's (`0x7037`), Fujifilm's (`0xF00B` in
@@ -222,7 +223,7 @@ file or a URL is left out. What an SVG costs goes with the number of its element
 icon or a simple chart opens in tens of milliseconds and its thumbnail takes a few, a plot with thousands of marks
 takes from a few tenths of a second to seconds, and a drawing cannot be cancelled half way. So an SVG of 256 KB or
 more is not prefetched (it is drawn when it is shown), and one over 8 MB gets no Explorer thumbnail. Saving goes to
-PNG, TIFF or JPH (Deneb does not write SVG, and `Ctrl+S` refuses to overwrite one).
+PNG, TIFF, JPH, JPEG, WebP, JPEG XL or BMP (Deneb does not write SVG, and `Ctrl+S` refuses to overwrite one).
 
 FITS, the astronomers' format, opens with its physical values (BZERO + BSCALE x the stored value). A camera's
 16-bit file (BZERO 32768), and any other whose values are whole numbers from 0 to 65535, stays 16-bit; the rest is

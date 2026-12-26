@@ -1,9 +1,9 @@
 // Encoders used by Save / Copy: PNG (libspng), TIFF (libtiff), lossless HTJ2K .jph (OpenJPH), and the lossy ones,
-// JPEG (libjpeg-turbo) and WebP (libwebp).
-// PNG, TIFF and JPH keep the native precision (8/16-bit; float is saved as TIFF float); JPEG and WebP are 8-bit.
-// PNG carries the image's CICP colour (cICP) and the source file's ICC profile and EXIF; TIFF, JPEG and WebP its ICC
-// profile and EXIF (see SourceMeta in codec.h). CMYK (cmyk.h) stays CMYK in TIFF and JPEG; PNG, WebP
-// and JPH get the sRGB it is shown as.
+// JPEG (libjpeg-turbo) and WebP (libwebp); JPEG XL (libjxl), lossless or at a quality, and BMP.
+// PNG, TIFF and JPH keep the native precision (8/16-bit; float is saved as TIFF float); JPEG, WebP and BMP are 8-bit,
+// JPEG XL 8/16-bit. PNG carries the image's CICP colour (cICP) and the source file's ICC profile and EXIF; TIFF, JPEG,
+// WebP and JPEG XL its ICC profile and EXIF (see SourceMeta in codec.h); BMP none of them. CMYK (cmyk.h) stays CMYK in
+// TIFF and JPEG; PNG, WebP, JPEG XL, BMP and JPH get the sRGB it is shown as.
 #include "codec/codec.h"
 #include "cmyk.h"
 #include "geo.h"
@@ -11,6 +11,10 @@
 
 #include <cstdio>  // jpeglib.h needs FILE
 #include <jpeglib.h>
+#include <jxl/codestream_header.h>
+#include <jxl/color_encoding.h>
+#include <jxl/encode.h>
+#include <jxl/thread_parallel_runner.h>
 #include <openjph/ojph_codestream.h>
 #include <openjph/ojph_file.h>
 #include <openjph/ojph_mem.h>
@@ -632,6 +636,293 @@ void WrapJphBoxes(Buffer& out, uint32_t width, uint32_t height, uint32_t compone
     put32(15); type("colr"); *p++ = 1; *p++ = 0; *p++ = 0; put32(components >= 3 ? 16 : 17);
     put32(uint32_t(bytes + 8)); type("jp2c");
     std::memcpy(p, codestream, bytes);
+}
+
+namespace {
+// libjxl's threads behind a parallel runner of Deneb's: a cancel stops the encoding at the next step libjxl spreads
+// over them (that step's init fails, which ends the encode with an error).
+struct JxlPool {
+    void* pool = nullptr;  // JxlThreadParallelRunnerCreate
+    Progress* progress = nullptr;
+};
+struct JxlRun {
+    JxlPool* pool = nullptr;
+    void* opaque = nullptr;  // libjxl's own
+    JxlParallelRunInit init = nullptr;
+    JxlParallelRunFunction func = nullptr;
+};
+JxlParallelRetCode PoolInit(void* opaque, size_t num_threads)
+{
+    const JxlRun& r = *static_cast<JxlRun*>(opaque);
+    if (r.pool->progress && r.pool->progress->Cancelled()) return JXL_PARALLEL_RET_RUNNER_ERROR;
+    return r.init(r.opaque, num_threads);
+}
+void PoolFunc(void* opaque, uint32_t value, size_t thread_id)
+{
+    const JxlRun& r = *static_cast<JxlRun*>(opaque);
+    r.func(r.opaque, value, thread_id);
+}
+JxlParallelRetCode RunOnPool(void* runner_opaque, void* jpegxl_opaque, JxlParallelRunInit init, JxlParallelRunFunction func,
+                             uint32_t start_range, uint32_t end_range)
+{
+    JxlRun run{static_cast<JxlPool*>(runner_opaque), jpegxl_opaque, init, func};
+    return JxlThreadParallelRunner(run.pool->pool, &run, PoolInit, PoolFunc, start_range, end_range);
+}
+
+// Row y of img as libjxl takes a frame: the colours (1 or 3), then the alpha when it has one. The row's largest
+// sample is returned (it says whether the image's bit depth is one its samples keep to).
+template <typename T>
+uint32_t PackJxlRow(const Image& img, uint32_t y, uint32_t colors, uint32_t oc, T* dst)
+{
+    const T* s = reinterpret_cast<const T*>(img.Row(y));
+    const uint32_t ic = img.channels, last = img.srcChannels - 1;
+    T peak = 0;
+    for (uint32_t x = 0; x < img.width; ++x, s += ic, dst += oc) {
+        for (uint32_t c = 0; c < colors; ++c) {
+            dst[c] = s[c];
+            peak = std::max(peak, s[c]);
+        }
+        if (oc > colors) {
+            dst[colors] = s[last];
+            peak = std::max(peak, s[last]);
+        }
+    }
+    return uint32_t(peak);
+}
+}  // namespace
+
+bool EncodeJxl(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
+{
+    if (img.IsRawBayer() || img.IsCmyk()) {
+        ImagePtr developed;
+        if (!DevelopIfRaw(img, developed)) { err = "JPEG XL: the RAW could not be developed"; return false; }
+        return EncodeJxl(*developed, quality, lossless, out, err, meta, progress);
+    }
+    if (img.type == PixelType::F32) { err = "JPEG XL cannot store float samples (save as TIFF)"; return false; }
+    const bool alpha = img.srcChannels == 2 || img.srcChannels == 4, gray = img.srcChannels <= 2;
+    const uint32_t colors = gray ? 1 : 3, oc = colors + (alpha ? 1 : 0);
+    // At the precision of their type, as JPH declares them: 10..16-bit samples in their 16-bit container make a JXL
+    // of that many bits, written as they are (libjxl's FROM_CODESTREAM: 4095 is white in a 12-bit file), on every core.
+    // (A PNG's sBIT can say 12 of samples already scaled to 16 bits: the largest sample tells, and they are 16.)
+    const uint32_t bits = img.type == PixelType::U8 ? 8 : std::clamp<uint32_t>(img.bitDepth, 9, 16);
+    const size_t bps = BytesPerSample(img.type), rowBytes = size_t(img.width) * oc * bps;
+    std::vector<uint8_t> px(rowBytes * img.height);
+    std::atomic<uint32_t> peak{0};  // the largest sample of the image
+    const auto raise = [&peak](uint32_t m) {
+        uint32_t p = peak.load(std::memory_order_relaxed);
+        while (m > p && !peak.compare_exchange_weak(p, m, std::memory_order_relaxed)) {}
+    };
+    ParallelRange(img.height, 64, [&](size_t y0, size_t y1) {
+        uint32_t m = 0;
+        for (size_t y = y0; y < y1; ++y) {
+            uint8_t* row = px.data() + y * rowBytes;
+            if (img.type == PixelType::U8) m = std::max(m, PackJxlRow(img, uint32_t(y), colors, oc, row));
+            else m = std::max(m, PackJxlRow(img, uint32_t(y), colors, oc, reinterpret_cast<uint16_t*>(row)));
+        }
+        raise(m);
+    });
+    const uint32_t depth = bits < 16 && peak.load(std::memory_order_relaxed) > (1u << bits) - 1 ? 16 : bits;
+    JxlEncoder* enc = JxlEncoderCreate(nullptr);
+    if (!enc) { err = "JPEG XL encode: out of memory"; return false; }
+    JxlPool pool;
+    pool.progress = progress;
+    pool.pool = JxlThreadParallelRunnerCreate(nullptr, MaxThreads());
+    struct Guard {
+        JxlEncoder* enc;
+        void* pool;
+        ~Guard() {
+            JxlEncoderDestroy(enc);
+            if (pool) JxlThreadParallelRunnerDestroy(pool);
+        }
+    } guard{enc, pool.pool};
+    const auto fail = [&](const char* what) {
+        err = Format("JPEG XL encode: %s (libjxl error %d)", what, int(JxlEncoderGetError(enc)));
+        return false;
+    };
+    if (!pool.pool) { err = "JPEG XL encode: no thread pool"; return false; }
+    if (JxlEncoderSetParallelRunner(enc, RunOnPool, &pool) != JXL_ENC_SUCCESS) return fail("the thread pool");
+    JxlBasicInfo info;
+    JxlEncoderInitBasicInfo(&info);
+    info.xsize = img.width;
+    info.ysize = img.height;
+    info.bits_per_sample = depth;
+    info.exponent_bits_per_sample = 0;
+    info.num_color_channels = colors;
+    info.num_extra_channels = alpha ? 1 : 0;
+    info.uses_original_profile = lossless ? JXL_TRUE : JXL_FALSE;  // lossy: libjxl's XYB
+    // The turn kept in the orientation tag (the pixels not turned), as a TIFF's or a PNG's tag keeps it.
+    info.orientation = meta && meta->orientation >= 1 && meta->orientation <= 8 ? JxlOrientation(meta->orientation) : JXL_ORIENT_IDENTITY;
+    if (alpha) {
+        info.alpha_bits = depth;
+        info.alpha_exponent_bits = 0;
+        info.alpha_premultiplied = JXL_FALSE;
+    }
+    if (img.color.peakNits > 0 && img.color.IsHdr()) info.intensity_target = img.color.peakNits;
+    if (JxlEncoderSetBasicInfo(enc, &info) != JXL_ENC_SUCCESS) return fail("the image's header");
+    const int level = JxlEncoderGetRequiredCodestreamLevel(enc);  // (a huge image needs level 10)
+    if (level < 0) { err = Format("JPEG XL cannot hold an image this large (%u x %u): save as TIFF", img.width, img.height); return false; }
+    if (level > 5 && JxlEncoderSetCodestreamLevel(enc, level) != JXL_ENC_SUCCESS) return fail("the codestream level");
+    if (alpha) {
+        JxlExtraChannelInfo ci;
+        JxlEncoderInitExtraChannelInfo(JXL_CHANNEL_ALPHA, &ci);
+        ci.bits_per_sample = depth;
+        ci.exponent_bits_per_sample = 0;
+        if (JxlEncoderSetExtraChannelInfo(enc, 0, &ci) != JXL_ENC_SUCCESS) return fail("the alpha channel");
+    }
+    // The source's ICC profile, EXIF and XMP (libspng, libwebp's mux and libtiff have the same of SourceMeta). The
+    // ICC profile and the boxes need the container format around the codestream.
+    Buffer exif;
+    SavedExif(meta, img, exif);
+    const size_t iccBytes = FittingIcc(meta, img);
+    const char* const xmp = meta && !meta->xmp.empty() ? meta->xmp.c_str() : nullptr;
+    const bool boxes = !exif.empty() || xmp;
+    if ((iccBytes || boxes) && JxlEncoderUseContainer(enc, JXL_TRUE) != JXL_ENC_SUCCESS) return fail("the container");
+    if (iccBytes) {
+        if (JxlEncoderSetICCProfile(enc, meta->icc.data(), iccBytes) != JXL_ENC_SUCCESS) return fail("the ICC profile");
+    } else {
+        // No profile: the image's CICP colour where it has one (BT.2020, Display P3, PQ, HLG, linear ...), else sRGB.
+        JxlColorEncoding ce;
+        JxlColorEncodingSetToSRGB(&ce, gray ? JXL_TRUE : JXL_FALSE);
+        const ColorInfo& c = img.color;
+        if (c.Tagged()) {
+            switch (c.primaries) {
+            case ColorInfo::kBT709: ce.primaries = JXL_PRIMARIES_SRGB; break;
+            case ColorInfo::kBT2020: ce.primaries = JXL_PRIMARIES_2100; break;
+            case ColorInfo::kDciP3: ce.primaries = JXL_PRIMARIES_P3, ce.white_point = JXL_WHITE_POINT_DCI; break;
+            case ColorInfo::kDisplayP3: ce.primaries = JXL_PRIMARIES_P3; break;
+            default: break;
+            }
+            switch (c.transfer) {
+            case 1: ce.transfer_function = JXL_TRANSFER_FUNCTION_709; break;
+            case ColorInfo::kLinear: ce.transfer_function = JXL_TRANSFER_FUNCTION_LINEAR; break;
+            case ColorInfo::kSrgb: ce.transfer_function = JXL_TRANSFER_FUNCTION_SRGB; break;
+            case ColorInfo::kPQ: ce.transfer_function = JXL_TRANSFER_FUNCTION_PQ; break;
+            case ColorInfo::kHLG: ce.transfer_function = JXL_TRANSFER_FUNCTION_HLG; break;
+            case 4:
+            case 5: ce.transfer_function = JXL_TRANSFER_FUNCTION_GAMMA, ce.gamma = 1.0f / c.transfer; break;
+            default: break;
+            }
+        }
+        if (JxlEncoderSetColorEncoding(enc, &ce) != JXL_ENC_SUCCESS) return fail("the colour");
+    }
+    if (boxes && JxlEncoderUseBoxes(enc) != JXL_ENC_SUCCESS) return fail("the metadata");
+    if (!exif.empty()) {  // the Exif box: 4 bytes, the offset to the TIFF structure (0), then the structure
+        std::vector<uint8_t> box(exif.size() + 4, 0);
+        std::memcpy(box.data() + 4, exif.data(), exif.size());
+        if (JxlEncoderAddBox(enc, "Exif", box.data(), box.size(), JXL_TRUE) != JXL_ENC_SUCCESS) return fail("the EXIF");
+    }
+    if (xmp && JxlEncoderAddBox(enc, "xml ", reinterpret_cast<const uint8_t*>(xmp), std::strlen(xmp), JXL_TRUE) != JXL_ENC_SUCCESS)
+        return fail("the XMP");
+    JxlEncoderFrameSettings* fs = JxlEncoderFrameSettingsCreate(enc, nullptr);
+    if (!fs) return fail("the frame");
+    if (lossless) {
+        if (JxlEncoderSetFrameLossless(fs, JXL_TRUE) != JXL_ENC_SUCCESS) return fail("lossless");
+        // At effort 3 (libjxl's scale, 1 quickest .. 9 slowest): a photo within a few per cent of the file its default
+        // 7 makes, in a fortieth of the time (1 MP: 46 ms against 1.8 s, 2 % larger), as quick as PNG. Lossy keeps the
+        // default, quick enough (95 ms a MP).
+        if (JxlEncoderFrameSettingsSetOption(fs, JXL_ENC_FRAME_SETTING_EFFORT, 3) != JXL_ENC_SUCCESS) return fail("the effort");
+    } else if (JxlEncoderSetFrameDistance(fs, JxlEncoderDistanceFromQuality(float(std::clamp(quality, 1, 100)))) != JXL_ENC_SUCCESS) {
+        return fail("the quality");
+    }
+    const JxlBitDepth bd{JXL_BIT_DEPTH_FROM_CODESTREAM, 0, 0};  // the samples as they are
+    JxlEncoderSetFrameBitDepth(fs, &bd);
+    const JxlPixelFormat pf{oc, img.type == PixelType::U8 ? JXL_TYPE_UINT8 : JXL_TYPE_UINT16, JXL_NATIVE_ENDIAN, 0};
+    if (JxlEncoderAddImageFrame(fs, &pf, px.data(), px.size()) != JXL_ENC_SUCCESS) return fail("the pixels");
+    JxlEncoderCloseInput(enc);
+    // As much output as there is so far each time (how much there will be is not known).
+    std::vector<uint8_t> buf(1 << 20);
+    size_t used = 0;
+    JxlEncoderStatus st = JXL_ENC_NEED_MORE_OUTPUT;
+    while (st == JXL_ENC_NEED_MORE_OUTPUT) {
+        uint8_t* next = buf.data() + used;
+        size_t avail = buf.size() - used;
+        st = JxlEncoderProcessOutput(enc, &next, &avail);
+        used = size_t(next - buf.data());
+        if (st == JXL_ENC_NEED_MORE_OUTPUT) buf.resize(buf.size() * 2);
+    }
+    if (progress && progress->Cancelled()) { err = "cancelled"; return false; }
+    if (st != JXL_ENC_SUCCESS) return fail("encoding");
+    out.Resize(used);
+    if (used) std::memcpy(out.data(), buf.data(), used);
+    return true;
+}
+
+bool EncodeBmp(const Image& img, Buffer& out, std::string& err, Progress* /*progress*/)
+{
+    if (img.IsRawBayer() || img.IsCmyk()) {
+        ImagePtr developed;
+        if (!DevelopIfRaw(img, developed)) { err = "BMP: the RAW could not be developed"; return false; }
+        return EncodeBmp(*developed, out, err);
+    }
+    if (err = Lossy8Refusal(img, "BMP"); !err.empty()) return false;
+    // Gray alone: 8 bits and a palette of 256 greys. Else 24 bits (BGR), 32 with an alpha (BGRA: a V5 header, whose
+    // masks say where the alpha is).
+    const uint32_t outCh = img.srcChannels == 1 ? 1 : img.srcChannels == 3 ? 3 : 4;
+    const uint32_t bpp = outCh * 8, dib = bpp == 32 ? 124 : 40;  // BITMAPV5HEADER, BITMAPINFOHEADER
+    const size_t offset = 14 + dib + (bpp == 8 ? 256 * 4 : 0);
+    const size_t rowBytes = (size_t(img.width) * bpp + 31) / 32 * 4, imageBytes = rowBytes * img.height;
+    if (offset + imageBytes > 0xFFFFFFFFull) {
+        err = Format("BMP is at most 4 GB, and this is %u x %u at %u bits (save as PNG, TIFF, JPH or JPEG XL)", img.width, img.height, bpp);
+        return false;
+    }
+    out.Resize(offset + imageBytes);
+    uint8_t* p = out.data();
+    const auto put16 = [&](uint32_t v) { *p++ = uint8_t(v); *p++ = uint8_t(v >> 8); };
+    const auto put32 = [&](uint32_t v) { put16(v & 0xFFFF); put16(v >> 16); };
+    // BITMAPFILEHEADER.
+    *p++ = 'B';
+    *p++ = 'M';
+    put32(uint32_t(out.size()));
+    put32(0);
+    put32(uint32_t(offset));
+    // The DIB header: the image its bottom row first (a positive height), uncompressed, no resolution given.
+    put32(dib);
+    put32(img.width);
+    put32(img.height);
+    put16(1);
+    put16(bpp);
+    put32(bpp == 32 ? 3 : 0);  // BI_BITFIELDS (the masks are this header's own), BI_RGB
+    put32(uint32_t(imageBytes));
+    put32(0);
+    put32(0);
+    put32(bpp == 8 ? 256 : 0);
+    put32(0);
+    if (bpp == 32) {
+        put32(0x00FF0000);
+        put32(0x0000FF00);
+        put32(0x000000FF);
+        put32(0xFF000000);     // B, G, R, A: where each is in a pixel's DWORD
+        put32(0x57696E20);     // LCS_WINDOWS_COLOR_SPACE: sRGB, whose primaries follow
+        const uint32_t xyz[9] = {20972, 10813, 983, 9830, 19661, 3277, 4915, 1966, 25887};
+        for (uint32_t v : xyz) put32(v);
+        put32(0);
+        put32(0);
+        put32(0);              // the gammas: that colour space has none of its own here
+        put32(4);              // LCS_GM_IMAGES
+        put32(0);
+        put32(0);              // no profile: none embedded
+        put32(0);
+    }
+    if (bpp == 8)
+        for (uint32_t i = 0; i < 256; ++i) {  // an RGBQUAD: blue, green, red, reserved: the grey i
+            *p++ = uint8_t(i);
+            *p++ = uint8_t(i);
+            *p++ = uint8_t(i);
+            *p++ = 0;
+        }
+    // The rows bottom-up, each padded to 4 bytes (the padding zero), as BGR(A): the RGB(A) rows Row8 makes turned.
+    uint8_t* const bits = out.data() + offset;
+    const size_t used = size_t(img.width) * outCh;
+    ParallelRange(img.height, 64, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            uint8_t* row = bits + size_t(img.height - 1 - y) * rowBytes;
+            Row8(img, uint32_t(y), outCh, row);
+            if (outCh >= 3)
+                for (size_t x = 0; x < used; x += outCh) std::swap(row[x], row[x + 2]);
+            std::memset(row + used, 0, rowBytes - used);
+        }
+    });
+    return true;
 }
 
 } // namespace deneb

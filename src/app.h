@@ -379,7 +379,7 @@ private:
     // ([Recent folders] in Deneb.ini) and, under the box, nine folder slots that keys 1 to 9 send it to ([Folder slots]);
     // Shift+F7 / Shift+F8 (ask false): to the last one, without asking. Another file of that name there is never
     // replaced: the new one is "name (2).ext". A move goes on to the next image.
-    void SendCurrent(bool move, bool ask, bool convert = false);
+    void SendCurrent(bool move, bool ask);
     // What follows a file leaving the folder (deleted, moved away): the next image comes up, toast says where it went.
     void DropCurrent(const std::wstring& path, const std::wstring& toast);
     // What Deneb keeps for a file under its path (its adjustments, its turn) goes on under another one.
@@ -718,9 +718,10 @@ private:
         std::wstring origin;        // the file on screen when the list opened (Esc goes back to it)
         int sort = 0;               // files_' order: 0 name, 1 date (oldest first), 2 size (largest first)
         bool held = false;          // the key repeats: moves go without decoding until it is let go
-        WPARAM keyDown = 0;         // the key that moved the highlight, not let go yet (no auto-open until it is)
+        WPARAM keyDown = 0;         // the key that moved the highlight or picked, not let go yet (no auto-open until it is)
         double pressedAt = 0;       // the key's first press (how fast a held key goes)
-        bool autoConfirm = false;   // the highlight moved: its image, once up 500 ms with the key let go, is opened
+        bool autoConfirm = false;   // the highlight moved, or a key of the selection was pressed: its image, once up 500 ms
+                                    // with the key let go, is opened and the list goes
         // The highlighted file's colour adjustment as it was when its image came up: a change of it is written to
         // its XMP when the highlight leaves it (snapXmp: the file can keep one: one page, still).
         std::wstring snapPath;
@@ -742,8 +743,11 @@ private:
     } browse_;
     // Files picked in the list (Space; Shift+Space all up to the highlighted one; Ctrl+A; Ctrl+click, Shift+click): F7 /
     // F8 and Shift+F7 / Shift+F8, Delete, Copy file to the clipboard and the Batch menu then work on them all, not on
-    // the highlighted one or the folder. While any are picked the list stays up (nothing opens by itself); closing it
-    // lets go of them, so no key ever works on files that are not seen to be picked.
+    // the highlighted one or the folder. The list goes as it does without them: 500 ms after the highlighted image is
+    // up, the selection's keys counting from their release. They are the folder's, as its list is: closing it (Enter,
+    // Esc) keeps them, and it shows them again when it comes back; another folder opened lets go of them (OpenPath), as
+    // does Ctrl+D (PickNone). A key works on them only while the list is up and they are seen to be picked (Picked),
+    // never on files not seen to be.
     std::unordered_set<std::wstring> picked_;  // their paths, in lower case
     std::wstring pickFrom_;                    // the one last picked alone: where a range starts
     bool Picked() const { return browse_.on && !picked_.empty(); }
@@ -980,7 +984,6 @@ private:
     std::unique_ptr<Batch> batch_;
     bool closeAfterBatch_ = false;
     bool batchRescan_ = false;              // the folder was read again during the job: once more when it is over
-    UINT batchType_ = 0;                    // the type Convert was last asked for in this window (0: not yet)
     void StartBatch(BatchKind kind);        // asks, then starts it
     void StartFileJob(BatchKind kind, const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files, UINT type = 0,
                       bool move = false, bool lossless = false);

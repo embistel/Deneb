@@ -154,7 +154,7 @@ constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Settings > Colour management
 constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // Settings > External editor
 constexpr UINT IDM_COLORMAP_MORE = 0x1930;     // + 16 * (ColorMap - 3): View > Colour map > Log helix
 // Batch > ... (the folder's images, browse.cpp), Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
-constexpr UINT IDM_BATCH_CONVERT = 0x1940, IDM_BATCH_BAKE = 0x1950, IDM_BATCH_RESIZE = 0x1960, IDM_BATCH_QUICK = 0x1970,
+constexpr UINT IDM_BATCH_BAKE = 0x1950, IDM_BATCH_RESIZE = 0x1960, IDM_BATCH_QUICK = 0x1970,
                IDM_BATCH_CANCEL = 0x1980, IDM_QUICK_COLOR = 0x1990, IDM_CLEAR_XMP_COLOR = 0x19A0;
 constexpr UINT IDM_COLORMAP_TERRAIN = 0x1E00;   // View > Colour map > Terrain
 // View > Bands: the file's own, + 16 * BandIndex, a formula typed; + 16 * i: a complex picture's amplitude, dB, phase, intensity.
@@ -175,12 +175,14 @@ int ColorMapOfId(UINT id)
 
 // The types of Save as, in its list (IFileDialog's type index, from 1). The lossless JPEG crop comes last: it is left
 // out when it cannot be made. 0: no type chosen (Save, a shot): the name's extension says.
-enum : UINT { kTypePng = 1, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJpegCrop };
-const wchar_t* const kTypeNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP"};
-static_assert(kTypePng == UINT(kBatchPng) && kTypeJpeg == UINT(kBatchJpeg) && kTypeWebp == UINT(kBatchWebp));  // (Batch's own names of them)
+enum : UINT { kTypePng = 1, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJxl, kTypeBmp, kTypeJpegCrop };
+const wchar_t* const kTypeNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP", L"JPEG XL", L"BMP"};
+static_assert(kTypePng == UINT(kBatchPng) && kTypeJpeg == UINT(kBatchJpeg) && kTypeWebp == UINT(kBatchWebp) &&
+              kTypeJxl == UINT(kBatchJxl) && kTypeBmp == UINT(kBatchBmp));  // (Batch's own names of them)
 bool IsJpegName(const std::wstring& ext) { return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif"; }
 // A WebP file compressed losslessly: saved over, it stays lossless.
 bool LosslessWebp(const Image& img) { return img.format == "WebP" && img.details.rfind("lossless", 0) == 0; }
+bool LosslessJxl(const Image& img) { return img.format == "JPEG XL" && img.details.rfind("lossless", 0) == 0; }
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -959,6 +961,8 @@ void App::OpenPath(const std::wstring& path)
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsExrName(p)) exrgpu::StartInit();
     StopAnimation();
     ResetPages();
+    // Images picked in the browse list are the folder's: another folder opened lets go of them (the same folder: kept).
+    if (!picked_.empty() && _wcsicmp(DirectoryOf(p).c_str(), DirectoryOf(currentPath_).c_str()) != 0) PickNone();
     files_ = {p};
     ++filesGen_;
     index_ = 0;
@@ -3240,15 +3244,21 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         kind = kTypeJph;
     } else if (ext == L"webp") {
         kind = kTypeWebp;
+    } else if (ext == L"jxl") {
+        kind = kTypeJxl;
+    } else if (ext == L"bmp") {
+        kind = kTypeBmp;
     } else if (kind == kTypeJpegCrop) {
         kind = kTypeJpeg;  // a name of its own (.jfi): the crop is for .jpg names only
     }
     const bool jpeg = kind == kTypeJpegCrop;
     if (!jpeg) raw = PixelsForOutput(raw);  // a lossless crop cuts the file's own blocks: no pixels to write
-    const bool tiff = kind == kTypeTiff, jph = kind == kTypeJph, lossy = kind == kTypeJpeg || kind == kTypeWebp;
-    // A turn kept in the orientation tag (JPH has none): the pixels go in not turned, and the tag says how to show
-    // them, as it would have on screen. (A JPEG's own blocks always keep it there.)
-    const bool turnTag = opt.turnInTag && orient != 1 && !jph;
+    const bool tiff = kind == kTypeTiff, jph = kind == kTypeJph;
+    // lossy: the 8-bit ones, which what they cannot hold is refused as (JPEG, WebP, BMP).
+    const bool lossy = kind == kTypeJpeg || kind == kTypeWebp || kind == kTypeBmp;
+    // A turn kept in the orientation tag (JPH, BMP and JPEG XL have none written: see Save): the pixels go in not
+    // turned, and the tag says how to show them, as it would have on screen. (A JPEG's own blocks always keep it there.)
+    const bool turnTag = opt.turnInTag && orient != 1 && !jph && kind != kTypeBmp && kind != kTypeJxl;
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
     job.path = path;
     job.name = FileNameOf(path);
@@ -3414,25 +3424,29 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         return true;
     }
 
-    // PNG, TIFF, JPEG, WebP: with the file's ICC profile and EXIF (read from its headers on the save's thread, before
-    // the file is replaced); PNG with the image's CICP colour too. JPEG and WebP are 8-bit: what they cannot hold is
-    // refused here, before anything is done.
+    // PNG, TIFF, JPEG, WebP, JPEG XL, BMP: with the file's ICC profile and EXIF (read from its headers on the save's
+    // thread, before the file is replaced); PNG with the image's CICP colour too, JPEG XL its colour when it has no
+    // profile. JPEG, WebP and BMP are 8-bit: what they cannot hold is refused here, before anything is done (as a
+    // float image is for JPEG XL and BMP).
     if (lossy && (raw->type == PixelType::F32 || raw->color.IsHdr())) {
-        const char* format = kind == kTypeJpeg ? "JPEG" : "WebP";
+        const char* format = kind == kTypeJpeg ? "JPEG" : kind == kTypeBmp ? "BMP" : "WebP";
         err = raw->type == PixelType::F32 ? Format("%s cannot store float samples: save as TIFF", format)
                                           : Format("8-bit %s cannot hold an HDR image: save as PNG, which keeps it", format);
         return false;
     }
+    if (kind == kTypeJxl && raw->type == PixelType::F32) { err = "JPEG XL cannot store float samples: save as TIFF"; return false; }
     const ImagePtr host = adjusted ? AdjustedImage(raw, err) : raw;
     if (!host) return false;
     const std::wstring file = ShownFile();
     const uint32_t page = ShownPage();
     const int quality = int(settings_.saveQuality);
-    // Lossless WebP: chosen in Save as; saved over, a lossless WebP stays so (at its own size).
+    // Lossless WebP, lossless JPEG XL: chosen in Save as; saved over, a lossless one stays so (at its own size).
     const bool webpLossless = kind == kTypeWebp && (opt.lossless || (job.over && !resized && LosslessWebp(original_ ? *original_ : *image_)));
+    const bool jxlLossless = kind == kTypeJxl && (opt.lossless || (job.over && !resized && LosslessJxl(original_ ? *original_ : *image_)));
     std::wstring how;
     if (kind == kTypeJpeg) how = L"  \u00B7  JPEG quality " + std::to_wstring(quality);
     else if (kind == kTypeWebp) how = webpLossless ? L"  \u00B7  lossless WebP" : L"  \u00B7  WebP quality " + std::to_wstring(quality);
+    else if (kind == kTypeJxl) how = jxlLossless ? L"  \u00B7  lossless JPEG XL" : L"  \u00B7  JPEG XL quality " + std::to_wstring(quality);
     if (lossy && raw->type == PixelType::U16) how += L", 8-bit";
     if (kind == kTypeJpeg && (raw->srcChannels == 2 || raw->srcChannels == 4)) how += L", transparency on white";
     // Turned by the tag: the pixels not turned, so the size and the part cut (of the image as shown) are turned back.
@@ -3474,11 +3488,20 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             progress.Stage(L"Encoding", from, 0.93);
             if (kind == kTypeJpeg) ok = EncodeJpeg(*img, quality, data, err, &meta, &progress);
             else if (kind == kTypeWebp) ok = EncodeWebp(*img, quality, webpLossless, data, err, &meta, &progress);
+            else if (kind == kTypeJxl) ok = EncodeJxl(*img, quality, jxlLossless, data, err, &meta, &progress);
+            else if (kind == kTypeBmp) ok = EncodeBmp(*img, data, err);
             else ok = EncodePng(*img, data, err, &meta, &progress);
-            ok = ok && EmbedXmp(data, xmpOut.get(), err) && WriteSafely(path, data, 0.93, progress, err);
+            // (JPEG XL has its XMP as a box, from meta; a BMP can hold none: its XMP goes beside it, as a JPH's)
+            ok = ok && ((kind == kTypeJxl || kind == kTypeBmp) || EmbedXmp(data, xmpOut.get(), err)) && WriteSafely(path, data, 0.93, progress, err);
         }
         if (!ok) return false;
-        note = how;
+        std::wstring xmpNote;
+        if (kind == kTypeBmp && (xmpOut || HasXmpSidecar(path))) {
+            // XMP beside it (name.bmp.xmp): written, or (when it had one) left with nothing the pixels make untrue.
+            std::string e;
+            if (!WriteXmp(path, xmpOut ? *xmpOut : Xmp(), e, XmpWrite::Replace)) xmpNote = L"  \u00B7  its XMP not written: " + W(e);
+        }
+        note = how + xmpNote;
         if (adjusted) note += L"  \u00B7  adjustments applied";
         note += keptNote + resizedTo + turned;
         return true;
@@ -4711,8 +4734,9 @@ std::vector<uint32_t> QualityChoices(uint32_t now)
     return q;
 }
 
-// The quality list of a type: JPEG the presets; WebP Lossless, then the presets; PNG, TIFF and JPH one item that
-// says what they are, the box greyed (UpdateSave, ShowFormat). An item's data: its quality, 0 for lossless.
+// The quality list of a type: JPEG the presets; WebP and JPEG XL Lossless, then the presets; PNG, TIFF and JPH one item
+// that says what they are, BMP one that says it is 8-bit, the box greyed (UpdateSave, ShowFormat). An item's data: its
+// quality, 0 for lossless.
 void FillQualities(HWND box, UINT type, const std::vector<uint32_t>& qualities, uint32_t quality, bool lossless)
 {
     SendMessageW(box, CB_RESETCONTENT, 0, 0);
@@ -4721,12 +4745,13 @@ void FillQualities(HWND box, UINT type, const std::vector<uint32_t>& qualities, 
         SendMessageW(box, CB_SETITEMDATA, WPARAM(at), LPARAM(data));
         if (chosen) SendMessageW(box, CB_SETCURSEL, WPARAM(at), 0);
     };
-    if (type != kTypeJpeg && type != kTypeWebp) {
-        add(L"Lossless", 0, true);
+    const bool either = type == kTypeWebp || type == kTypeJxl;  // lossless, or at a quality
+    if (type != kTypeJpeg && !either) {
+        add(type == kTypeBmp ? L"8-bit" : L"Lossless", 0, true);
         return;
     }
-    lossless = lossless && type == kTypeWebp;
-    if (type == kTypeWebp) add(L"Lossless", 0, lossless);
+    lossless = lossless && either;
+    if (either) add(L"Lossless", 0, lossless);
     for (uint32_t q : qualities) add(std::to_wstring(q) + (q == 90 ? L" (default)" : L""), q, !lossless && q == quality);
 }
 
@@ -4743,7 +4768,6 @@ struct FolderAsk {
     uint32_t quality = 90;              // in and out: JPEG's and WebP's
     bool lossless = false;              // in and out: WebP lossless
     bool many = false;                  // more than one file
-    bool convert = false;               // asked for a conversion: no "As it is" among the formats
     HICON pins[2] = {};                 // a pinned slot's and one not pinned
     int pinPx = 16;                     // their size
 };
@@ -5215,7 +5239,7 @@ LRESULT CALLBACK SlotKeysProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR i
 void ShowFormat(HWND dlg, const FolderAsk& ask)
 {
     const HWND box = GetDlgItem(dlg, kFormatQuality);
-    const bool lossy = ask.type == kTypeJpeg || ask.type == kTypeWebp;
+    const bool lossy = ask.type == kTypeJpeg || ask.type == kTypeWebp || ask.type == kTypeJxl;  // encoded at a quality
     FillQualities(box, ask.type, QualityChoices(ask.quality), ask.quality, ask.lossless);
     if (!ask.type) SendMessageW(box, CB_RESETCONTENT, 0, 0);
     EnableWindow(box, lossy);
@@ -5225,10 +5249,11 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
         text = ask.many ? L"The files as they are." : L"The file as it is.";
     } else {
         text = (ask.many ? L"Converted: each is written as a new " : L"Converted: it is written as a new ") + std::wstring(kTypeNames[ask.type]) +
-               L" file, with its EXIF, ICC profile and XMP.\n";
+               (ask.type == kTypeBmp ? L" file, 8-bit, without its ICC profile, EXIF or XMP.\n" : L" file, with its EXIF, ICC profile and XMP.\n");
         const std::wstring original = ask.many ? L"The originals " : L"The original ";
         text += original + (ask.move ? (ask.many ? L"go to the Recycle Bin." : L"goes to the Recycle Bin.") : (ask.many ? L"stay." : L"stays."));
-        if (lossy) text += L" HDR and float images are left alone.";
+        if (ask.type == kTypeJxl) text += L" Float images are left alone.";
+        else if (lossy) text += L" HDR and float images are left alone.";
     }
     SetDlgItemTextW(dlg, kFormatNote, text.c_str());
 }
@@ -5248,8 +5273,7 @@ void MakeFormats(HWND dlg, const FolderAsk& ask)
     make(L"STATIC", L"&Quality:", 0, kFormatQualityLabel);
     make(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kFormatQuality);
     make(L"STATIC", L"", SS_NOPREFIX, kFormatNote);
-    for (const UINT t : {0u, UINT(kTypeJpeg), UINT(kTypePng), UINT(kTypeTiff), UINT(kTypeJph), UINT(kTypeWebp)}) {
-        if (!t && ask.convert) continue;
+    for (const UINT t : {0u, UINT(kTypeJpeg), UINT(kTypePng), UINT(kTypeTiff), UINT(kTypeJph), UINT(kTypeWebp), UINT(kTypeJxl), UINT(kTypeBmp)}) {
         const LRESULT at = SendMessageW(format, CB_ADDSTRING, 0, LPARAM(t ? kTypeNames[t] : L"As it is"));
         SendMessageW(format, CB_SETITEMDATA, WPARAM(at), LPARAM(t));
         if (t == ask.type) SendMessageW(format, CB_SETCURSEL, WPARAM(at), 0);
@@ -5319,7 +5343,7 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         FolderAsk& ask = *reinterpret_cast<FolderAsk*>(lp);
         MakeFormats(dlg, ask);
         MakeSlots(dlg, ask);
-        SetWindowTextW(dlg, ask.convert ? L"Convert: copy to" : ask.move ? L"Move to" : L"Copy to");
+        SetWindowTextW(dlg, ask.move ? L"Move to" : L"Copy to");
         SetDlgItemTextW(dlg, kFolderLabel, ((ask.move ? L"Move " : L"Copy ") + ask.name + L" to:").c_str());
         SetDlgItemTextW(dlg, IDOK, ask.move ? L"&Move" : L"&Copy");
         const HWND combo = GetDlgItem(dlg, kFolderCombo);
@@ -5565,17 +5589,14 @@ bool SendFileTo(const std::wstring& from, const std::wstring& to, bool move, con
     return true;
 }
 
-void App::SendCurrent(bool move, bool ask, bool convert)
+void App::SendCurrent(bool move, bool ask)
 {
     if (currentPath_.empty() || save_) return;
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));  // Browse, the box's completion
-    // The images picked in the browse list, all of them; none picked: the one on screen, or to convert the folder's.
-    const bool folders = convert && !Picked();
-    std::vector<std::wstring> picked = Picked() ? PickedFiles() : folders ? files_ : std::vector<std::wstring>{};
+    // The images picked in the browse list, all of them; none picked: the one on screen.
+    std::vector<std::wstring> picked = Picked() ? PickedFiles() : std::vector<std::wstring>{};
     const std::wstring path = picked.size() == 1 ? picked[0] : currentPath_, here = DirectoryOf(path);
-    const std::wstring name = picked.size() <= 1 ? FileNameOf(path)
-                              : folders         ? L"the folder's " + std::to_wstring(picked.size()) + L" images"
-                                                : std::to_wstring(picked.size()) + L" selected images";
+    const std::wstring name = picked.size() <= 1 ? FileNameOf(path) : std::to_wstring(picked.size()) + L" selected images";
     const RecentFolders recent = LoadRecentFolders();
     std::wstring last = move ? recent.move : recent.copy;
     if (last.empty() && !recent.folders.empty()) last = recent.folders.front();
@@ -5591,20 +5612,10 @@ void App::SendCurrent(bool move, bool ask, bool convert)
         a.name = name;
         a.here = here;
         a.recent = recent.folders;
-        a.text = convert ? here : last;  // (beside the originals, unless another is chosen)
+        a.text = last;
         a.slots = LoadFolderSlots();
         a.many = picked.size() > 1;
-        a.convert = convert;
-        if (convert) {  // (that folder first in the list too)
-            std::erase_if(a.recent, [&](const std::wstring& f) { return SameFolder(f, here); });
-            a.recent.insert(a.recent.begin(), here);
-        }
         a.quality = settings_.saveQuality;
-        // Always as they are at first; to convert: the format asked for last, the first time JPEG where there are camera
-        // RAWs, else PNG.
-        if (convert)
-            a.type = batchType_ ? batchType_
-                     : std::any_of(picked.begin(), picked.end(), [](const std::wstring& f) { return IsRawFileName(f); }) ? UINT(kTypeJpeg) : UINT(kTypePng);
         const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), hwnd_, FolderProc, LPARAM(&a));
         for (HICON i : a.icons)
             if (i) DestroyIcon(i);
@@ -5613,9 +5624,8 @@ void App::SendCurrent(bool move, bool ask, bool convert)
         if (answer != IDOK) return;
         if (a.slot >= 0) Log("%s by key %d: %s", move ? "move" : "copy", a.slot + 1, WideToUtf8(a.text).c_str());
         type = a.type;
-        lossless = a.lossless && type == kTypeWebp;
-        if (type) batchType_ = type;
-        if ((type == kTypeJpeg || type == kTypeWebp) && a.quality != settings_.saveQuality) {
+        lossless = a.lossless && (type == kTypeWebp || type == kTypeJxl);
+        if ((type == kTypeJpeg || type == kTypeWebp || type == kTypeJxl) && a.quality != settings_.saveQuality) {
             settings_.saveQuality = a.quality;
             if (shot_.out.empty()) settings_.Save(L"save-quality");
         }
@@ -6074,6 +6084,8 @@ UINT TypeOfExtension(const std::wstring& ext)
     if (ext == L"tif" || ext == L"tiff") return kTypeTiff;
     if (ext == L"jph") return kTypeJph;
     if (ext == L"webp") return kTypeWebp;
+    if (ext == L"jxl") return kTypeJxl;
+    if (ext == L"bmp") return kTypeBmp;
     return 0;
 }
 
@@ -6084,6 +6096,8 @@ const wchar_t* ExtensionOfType(UINT type)
     case kTypeJph: return L"jph";
     case kTypeJpeg: return L"jpg";
     case kTypeWebp: return L"webp";
+    case kTypeJxl: return L"jxl";
+    case kTypeBmp: return L"bmp";
     default: return L"png";
     }
 }
@@ -6252,16 +6266,17 @@ void SetName(HWND dlg, SaveAsk& ask, const std::wstring& name, bool select)
 void UpdateSave(HWND dlg, SaveAsk& ask)
 {
     const UINT type = ChosenType(dlg);
-    const bool tagType = type != kTypeJph;
+    const bool tagType = type != kTypeJph && type != kTypeBmp && type != kTypeJxl;  // (JPH and BMP have no tag; a JPEG XL's pixels are turned)
     const bool inTag = ask.turn && tagType && ask.inTag;
     if (ask.turn) {
-        // JPH has no tag: its pixels are turned, and the choice made stays for the other types.
+        // JPH and BMP have no tag, a JPEG XL's pixels are turned: the choice made stays for the other types.
         EnableWindow(GetDlgItem(dlg, kSaveInTag), tagType);
         CheckRadioButton(dlg, kSaveInTag, kSaveTurnPixels, inTag ? kSaveInTag : kSaveTurnPixels);
         const bool jpegType = type == kTypeJpeg || type == kTypeJpegCrop;
         const std::wstring tagged = type == kTypePng ? L"PNG" : type == kTypeTiff ? L"TIFF" : L"WebP";
         SetDlgItemTextW(dlg, kSaveTurnNote,
-                        (!tagType   ? std::wstring(L"JPH has no orientation tag: the pixels are turned.")
+                        (!tagType   ? std::wstring(type == kTypeJxl ? L"Deneb turns the pixels of a JPEG XL: its orientation tag is left as it is."
+                                                                                     : std::wstring(type == kTypeBmp ? L"BMP" : L"JPH") + L" has no orientation tag: the pixels are turned.")
                          : !inTag   ? std::wstring(L"The pixels turned: every program shows them so.")
                          : jpegType ? std::wstring(L"The pixels stay as they are, the EXIF orientation tag turns the image: "
                                                    L"Deneb and other programs follow it.")
@@ -6285,7 +6300,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
     }
     const bool copy = !ask.resize && pixelsAsTheyAre && ask.copyType && type == ask.copyType;
     const bool blocks = !copy && !ask.resize && pixelsAsTheyAre && ask.jpegBlocks && type == kTypeJpeg;
-    const bool lossy = (type == kTypeJpeg || type == kTypeWebp) && !copy && !blocks;
+    const bool lossy = (type == kTypeJpeg || type == kTypeWebp || type == kTypeJxl) && !copy && !blocks;  // the quality's box
     EnableWindow(GetDlgItem(dlg, kSaveQualityLabel), lossy);
     EnableWindow(GetDlgItem(dlg, kSaveQuality), lossy);
     std::wstring why;
@@ -6294,7 +6309,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
     if (name.empty()) {
         text = why;
     } else {
-        static const wchar_t* const kNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP"};
+        static const wchar_t* const kNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP", L"JPEG XL", L"BMP"};
         if (copy) {
             text = inTag ? L"The file's pixels as they are, turned by its orientation tag: nothing encoded again"
                          : L"A copy of the file: nothing encoded again";
@@ -6306,7 +6321,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
             const uint32_t q = at < 0 ? ask.quality : uint32_t(SendMessageW(box, CB_GETITEMDATA, WPARAM(at), 0));
             text = std::wstring(kNames[type]) + (q ? L" at quality " + std::to_wstring(q) : std::wstring(L", lossless"));
         } else {
-            text = std::wstring(kNames[type]) + L", lossless";
+            text = std::wstring(kNames[type]) + (type == kTypeBmp ? L", 8-bit" : L", lossless");
         }
         if (inTag && !copy && !blocks) text += L", turned by its orientation tag";
         const std::wstring path = ask.folder + L"\\" + name;
@@ -6559,10 +6574,10 @@ void App::SaveAs(bool resize)
     static const wchar_t* const kTurned[9] = {L"", L"", L"_fh", L"_r180", L"_fv", L"_r90fh", L"_r90", L"_r270fh", L"_r270"};
     stem += kTurned[view_.orientation >= 1 && view_.orientation <= 8 ? view_.orientation : 1];
     a.name = stem;
-    // The types: the file's own when Deneb writes it, else PNG (TIFF for a float image, which JPEG and WebP cannot hold).
+    // The types: the file's own when Deneb writes it, else PNG (TIFF for a float image, which JPEG, WebP, JPEG XL and BMP cannot hold).
     const bool isFloat = img->type == PixelType::F32;
-    for (UINT t : {kTypePng, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp})
-        if (!isFloat || (t != kTypeJpeg && t != kTypeWebp)) a.types.push_back(t);
+    for (UINT t : {kTypePng, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJxl, kTypeBmp})
+        if (!isFloat || (t != kTypeJpeg && t != kTypeWebp && t != kTypeJxl && t != kTypeBmp)) a.types.push_back(t);
     const std::wstring file = ShownFile();
     const UINT own = TypeOfExtension(ExtensionOf(file));
     a.type = own && std::find(a.types.begin(), a.types.end(), own) != a.types.end() ? own : isFloat ? kTypeTiff : kTypePng;
@@ -6575,7 +6590,7 @@ void App::SaveAs(bool resize)
     }
     a.quality = settings_.saveQuality;
     a.qualities = QualityChoices(a.quality);
-    a.lossless = LosslessWebp(original_ ? *original_ : *image_);  // a lossless WebP stays so, unless asked
+    a.lossless = LosslessWebp(original_ ? *original_ : *image_) || LosslessJxl(original_ ? *original_ : *image_);  // a lossless WebP or JPEG XL stays so, unless asked
     a.adjust = HasAdjustment();
     a.xmpPossible = AdjustInXmpPossible();
     a.inXmp = settings_.saveAsXmp;
@@ -6594,7 +6609,7 @@ void App::SaveAs(bool resize)
     if (answer != IDOK) return;
     const bool remember = shot_.out.empty();
     if (resize && remember) RememberSize(a.size.text, a.size.fit);
-    if ((a.type == kTypeJpeg || a.type == kTypeWebp) && a.quality != settings_.saveQuality) {
+    if ((a.type == kTypeJpeg || a.type == kTypeWebp || a.type == kTypeJxl) && a.quality != settings_.saveQuality) {
         settings_.saveQuality = a.quality;
         if (remember) settings_.Save(L"save-quality");
     }
@@ -6606,8 +6621,8 @@ void App::SaveAs(bool resize)
     const OutputSize size = resize ? OutputSize{r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH} : OutputSize{};
     SaveOptions opt;
     opt.adjustInXmp = a.inXmp;
-    opt.lossless = a.type == kTypeWebp && a.lossless;
-    opt.turnInTag = a.turn && a.inTag && a.type != kTypeJph;
+    opt.lossless = (a.type == kTypeWebp || a.type == kTypeJxl) && a.lossless;
+    opt.turnInTag = a.turn && a.inTag && a.type != kTypeJph && a.type != kTypeBmp && a.type != kTypeJxl;
     // A JPEG name as type 0: its own blocks when they can be, else encoded again (PrepareOutput).
     StartSave(a.folder + L"\\" + a.name, a.type == kTypeJpeg ? 0 : a.type, img, size, opt);
 }
@@ -6782,11 +6797,11 @@ void App::Save()
     }
     if (hasRoi_ || (!original_ && !adjusted && !turned)) { SaveAs(); return; }
     const std::wstring ext = ExtensionOf(currentPath_);
-    const bool jpeg = IsJpegName(ext), webp = ext == L"webp", tif = ext == L"tif" || ext == L"tiff", png = ext == L"png";
+    const bool jpeg = IsJpegName(ext), webp = ext == L"webp", tif = ext == L"tif" || ext == L"tiff", png = ext == L"png", jxl = ext == L"jxl";
     const bool still = !MultiPage() && !player_.Active() && !image_->animated;
     // What leaves the pixels as they are: the adjustment in the XMP, the turn in the orientation tag.
     const bool xmpPossible = adjusted && XmpCanHold(true);
-    const bool tagPossible = turned && still && (jpeg || png || webp || tif);
+    const bool tagPossible = turned && still && (jpeg || png || webp || tif);  // (not a JPEG XL's: its pixels are turned, as a JPH's)
     // Into the pixels, a JPEG is encoded again but when only its blocks are cut.
     const bool reencode = jpeg && (adjusted || turned || !JpegCropPossible());
     std::wstring why;
@@ -6794,7 +6809,7 @@ void App::Save()
     else if (player_.Active() || image_->animated) why = L"saving over this animation would keep only this frame";  // an APNG
     else if (BandsLeftOut()) why = L"saving over this file would keep only what is shown of its bands";
     else if (reencode && src.format != "JPEG") why = L"this " + W(src.format) + L" would become an 8-bit lossy JPEG";
-    else if (!jpeg && !webp && !png && !tif && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
+    else if (!jpeg && !webp && !png && !tif && !jxl && ext != L"jph" && ext != L"bmp") why = L"Deneb does not write ." + ext + L" files";
     const bool asItIs = !original_ && (!adjusted || xmpPossible) && (!turned || tagPossible);  // every pixel can stay
     if (!why.empty() && !asItIs) { Toast(L"Save as: " + why, 3500); SaveAs(); return; }
 
@@ -6815,22 +6830,26 @@ void App::Save()
     std::wstring how;
     if (jpeg) how = L", encoded again as JPEG at quality " + quality;
     else if (webp) how = LosslessWebp(src) ? L", encoded again as lossless WebP" : L", encoded again as WebP at quality " + quality;
+    else if (jxl) how = LosslessJxl(src) ? L", encoded again as lossless JPEG XL" : L", encoded again as JPEG XL at quality " + quality;
     const std::wstring cannot = L"Not into the pixels of this file: " + why + L". Save as writes a new file.";
     a.question = L"Save the changes into this file?";
     a.detail = changes;
     if (original_) a.detail += L"\nThe crop goes into the pixels: what is cut off cannot be brought back.";
     a.cropped = original_ != nullptr;
-    // The turn: the tag (EXIF's in a JPEG, PNG or WebP; a TIFF's own, which EXIF copies), or the pixels.
+    // The turn: the tag (EXIF's in a JPEG, PNG or WebP; a TIFF's own, which EXIF copies), or the pixels (every other
+    // type's: JPH, BMP, JPEG XL).
     a.turn = turned;
     a.tagPossible = tagPossible;
     a.turnPixelsPossible = why.empty();
-    const std::wstring typeName = jpeg ? L"JPEG" : png ? L"PNG" : webp ? L"WebP" : tif ? L"TIFF" : ext == L"jph" ? L"JPH" : L"." + ext;
-    a.tagNote = !tagPossible ? L"A " + typeName + L" file has no orientation tag: the pixels are turned."
+    const std::wstring typeName = jpeg ? L"JPEG" : png ? L"PNG" : webp ? L"WebP" : tif ? L"TIFF" : ext == L"jph" ? L"JPH" : jxl ? L"JPEG XL"
+                               : ext == L"bmp" ? L"BMP" : L"." + ext;
+    a.tagNote = !tagPossible && jxl ? L"Deneb turns the pixels of a JPEG XL file: its orientation tag is left as it is."
+                : !tagPossible         ? L"A " + typeName + L" file has no orientation tag: the pixels are turned."
                 : jpeg       ? L"The pixels stay as they are: only the EXIF orientation tag changes, which Deneb and other "
                                L"programs follow."
                              : L"The pixels stay as they are: only the orientation tag changes. Deneb follows it; some "
                                L"programs do not read it in a " + typeName + L".";
-    a.turnPixelsNote = a.turnPixelsPossible ? L"The pixels turned" + how + (jpeg || (webp && !LosslessWebp(src))
+    a.turnPixelsNote = a.turnPixelsPossible ? L"The pixels turned" + how + (jpeg || (webp && !LosslessWebp(src)) || (jxl && !LosslessJxl(src))
                                                                                ? L": the original cannot be brought back."
                                                                                : L": nothing is lost, it can be turned back.")
                                             : cannot;
@@ -10563,7 +10582,7 @@ void App::OnKey(WPARAM vk)
 {
     if (browse_.on && vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU) {
         if (browse_.autoConfirm && !keyRepeat_) {  // another key before the auto-open: the list stays up (unless
-            browse_.autoConfirm = false;           // the key moves the highlight on: BrowseGo)
+            browse_.autoConfirm = false;           // the key moves the highlight on: BrowseGo, or picks: BrowseKey)
             browse_.keyDown = 0;
             KillTimer(hwnd_, kTimerBrowseConfirm);
         }
@@ -12204,7 +12223,6 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     static const wchar_t* const kMeasureKeys[kMeasureCount] = {L"L", L"K", L"N"};
     for (uint32_t i = 0; i < kMeasureCount; ++i) cmds.push_back({IDM_MEASURE + 16 * i, L"Measure", kMeasureItems[i], kMeasureKeys[i]});
     cmds.push_back({IDM_TAGS, L"Measure", L"Point &tags", L"D"});
-    cmds.push_back({IDM_BATCH_CONVERT, L"Batch", L"&Convert the folder's images ...", L"F9"});
     cmds.push_back({IDM_BATCH_BAKE, L"Batch", L"Put XMP colour edits into the &pixels ...", L""});
     cmds.push_back({IDM_BATCH_RESIZE, L"Batch", L"&Resize the folder's images ...", L""});
     cmds.push_back({IDM_BATCH_QUICK, L"Batch", L"&Quick colour apply to the folder ...", L""});
@@ -12278,9 +12296,8 @@ void App::LoadKeys()
     // Highlights / Shadows (H) and Exposure / Gamma (X) were two squares until 1.7.2: one strip now, the tone levels,
     // with the keys of both (its item was the first's).
     Keymap::Merge(L"Adjust", L"Exposure / Gamma", L"Highlights / Shadows");
-    // 1.7.15: images are picked in the browse list and converted from there: F9, beside F7 and F8 (a file from before has
-    // the item without a key; after that the line is the user's).
-    if (!Keymap::Has(L"Browse", L"Select")) Keymap::AddKeys(L"Batch", L"Convert the folder's images ...", L"F9");
+    // Batch > Convert (F9) until 1.7.15: Copy to and Move to convert with their Format box, the images picked in the browse list.
+    Keymap::Drop(L"Batch", L"Convert the folder's images ...");
     keymap_.Load(WindowKeyCommands());
     LoadBrowseKeys();
     // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
@@ -12390,7 +12407,6 @@ void App::BuildWindowMenu()
     AppendMenuW(sys, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");  // A is About's
     AppendMenuW(sys, MF_POPUP, UINT_PTR(measureMenu_), L"M&easure");  // M is Move's
     batchMenu_ = CreatePopupMenu();
-    item(batchMenu_, IDM_BATCH_CONVERT);
     item(batchMenu_, IDM_BATCH_BAKE);
     item(batchMenu_, IDM_BATCH_RESIZE);
     item(batchMenu_, IDM_BATCH_QUICK);
@@ -12433,7 +12449,7 @@ void App::SyncWindowMenu()
     if (!fileMenu_) return;
     // What they work on: the images picked in the browse list, or none picked: the folder.
     const std::wstring picked = Picked() ? L"the " + std::to_wstring(picked_.size()) + L" selected images" : std::wstring();
-    for (UINT id : {IDM_BATCH_CONVERT, IDM_BATCH_RESIZE, IDM_BATCH_QUICK}) {
+    for (UINT id : {IDM_BATCH_RESIZE, IDM_BATCH_QUICK}) {
         std::wstring text = keymap_.MenuText(id);
         for (const wchar_t* folder : {L"the folder's images", L"the folder"})
             if (const size_t at = text.find(folder); at != std::wstring::npos && !picked.empty()) {
@@ -12445,7 +12461,7 @@ void App::SyncWindowMenu()
         mi.dwTypeData = text.data();
         SetMenuItemInfoW(batchMenu_, id, FALSE, &mi);
     }
-    for (UINT id : {IDM_BATCH_CONVERT, IDM_BATCH_BAKE, IDM_BATCH_RESIZE, IDM_BATCH_QUICK})
+    for (UINT id : {IDM_BATCH_BAKE, IDM_BATCH_RESIZE, IDM_BATCH_QUICK})
         EnableMenuItem(batchMenu_, id, MF_BYCOMMAND | (batch_ || files_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(batchMenu_, IDM_BATCH_CANCEL, MF_BYCOMMAND | (batch_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(adjustMenu_, IDM_QUICK_COLOR, MF_BYCOMMAND | (QuickColor().Empty() ? MF_GRAYED : MF_ENABLED));
@@ -12604,7 +12620,6 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
     else if (id == IDM_QUICK_COLOR) QuickColorApply();
     else if (id == IDM_CLEAR_XMP_COLOR) ClearXmpColor();
-    else if (id == IDM_BATCH_CONVERT) StartBatch(BatchKind::Convert);
     else if (id == IDM_BATCH_BAKE) StartBatch(BatchKind::Bake);
     else if (id == IDM_BATCH_RESIZE) StartBatch(BatchKind::Resize);
     else if (id == IDM_BATCH_QUICK) StartBatch(BatchKind::QuickColor);
@@ -13047,7 +13062,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             browse_.pos += index_ - was;  // the browse list stays on the image it is on (files came before it, or went)
             browse_.view += index_ - was;
             PrunePicked();
-            if (pickAll_ && browse_.on) PickAllListed();  // (Ctrl+A before the list was here)
+            if (pickAll_) PickAllListed();  // (Ctrl+A before the list was here; the list down meanwhile: kept too)
             // The folder's thumbnails, made in the background from now on (the browse list shows them).
             if (!thumbsStarted_ && shot_.out.empty()) {
                 thumbs_.Start(hwnd_, kMsgThumbs);

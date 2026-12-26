@@ -510,6 +510,16 @@ bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, co
 // and EXIF (ICCP and EXIF chunks). At most 16383 px a side, as the format allows.
 bool EncodeWebp(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta = nullptr,
                 Progress* progress = nullptr);
+// JPEG XL (libjxl): lossy at quality 1..100 (the distance libjxl maps it to: 90 is 1.0), or lossless; 8/16-bit gray,
+// gray + alpha, RGB and RGBA as such. Its colour: meta's ICC profile when given and it fits the image, else the image's
+// CICP colour, else sRGB; meta's EXIF and XMP as boxes, and the orientation tag. Float images are refused (TIFF keeps
+// them). The bar does not move within the encoding; a cancel stops it at libjxl's next step.
+bool EncodeJxl(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta = nullptr,
+               Progress* progress = nullptr);
+// BMP, uncompressed: gray alone as 8 bits with a palette of greys, RGB as 24-bit BGR, with an alpha 32-bit BGRA (a V5
+// header with the channel masks: Windows reads the alpha, other programs show it without). 8-bit as JPEG, which
+// 10..16-bit samples are scaled to; float and HDR images are refused. No ICC profile, EXIF or XMP.
+bool EncodeBmp(const Image& img, Buffer& out, std::string& err, Progress* progress = nullptr);
 // A .jph file around a raw J2K codestream: signature, ftyp 'jph ', jp2h (ihdr + colr), jp2c. Every Deneb .jph
 // writer (OpenJPH and nvJPEG2000 alike) wraps its codestream here.
 void WrapJphBoxes(Buffer& out, uint32_t width, uint32_t height, uint32_t components, uint32_t precision,
