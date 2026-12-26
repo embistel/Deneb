@@ -13171,11 +13171,13 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 wheelChord_ = 0;
                 wheelAccum_ = 0;
             }
+            const bool rolling = NowMs() - browse_.wheelAt < 400;  // (as a key held: it stops at the folder's end)
+            browse_.wheelAt = NowMs();
             wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
             while (std::abs(wheelAccum_) >= WHEEL_DELTA) {
                 const int dir = wheelAccum_ > 0 ? 1 : -1;
                 wheelAccum_ -= dir * WHEEL_DELTA;
-                BrowseStep(-dir, false);
+                BrowseStep(-dir, false, 1, false, !rolling);
             }
             return 0;
         }

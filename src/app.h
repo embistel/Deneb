@@ -720,6 +720,7 @@ private:
         bool held = false;          // the key repeats: moves go without decoding until it is let go
         WPARAM keyDown = 0;         // the key that moved the highlight or picked, not let go yet (no auto-open until it is)
         double pressedAt = 0;       // the key's first press (how fast a held key goes)
+        double wheelAt = -1e9;      // the wheel's last notch over the list (rolling, it stops at the folder's ends)
         bool autoConfirm = false;   // the highlight moved, or a key of the selection was pressed: its image, once up 500 ms
                                     // with the key let go, is opened and the list goes
         // The highlighted file's colour adjustment as it was when its image came up: a change of it is written to
@@ -775,8 +776,9 @@ private:
     bool BrowseKey(WPARAM vk);             // a key of [Browse] while the list is up (true: taken)
     void BrowseOpen();
     void BrowseClose(bool open);           // open: Enter (the highlighted image stays); else Esc (back to the origin)
-    // paced: the caller sets the pace (a controller's axis), no faster for being held long.
-    void BrowseStep(int dir, bool repeat, int rows = 1, bool paced = false);
+    // paced: the caller sets the pace (a controller's axis), no faster for being held long. A step of one file goes round
+    // the folder's end as Next does (StepTarget); loop false: not this one.
+    void BrowseStep(int dir, bool repeat, int rows = 1, bool paced = false, bool loop = true);
     void BrowseGo(int target, bool held);  // the highlight to target (the file left: its colour edit kept first)
     void BrowseKeyUp(WPARAM vk);
     void OnBrowseTimer(UINT_PTR id);
