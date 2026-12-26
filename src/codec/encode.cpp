@@ -1,8 +1,8 @@
 // Encoders used by Save / Copy: PNG (libspng), TIFF (libtiff), lossless HTJ2K .jph (OpenJPH), and the lossy ones,
 // JPEG (libjpeg-turbo) and WebP (libwebp).
 // PNG, TIFF and JPH keep the native precision (8/16-bit; float is saved as TIFF float); JPEG and WebP are 8-bit.
-// PNG carries the image's CICP colour (cICP) and the source file's ICC profile and EXIF; TIFF its ICC profile; JPEG
-// and WebP its ICC profile and EXIF (see SourceMeta in codec.h). CMYK (cmyk.h) stays CMYK in TIFF and JPEG; PNG, WebP
+// PNG carries the image's CICP colour (cICP) and the source file's ICC profile and EXIF; TIFF, JPEG and WebP its ICC
+// profile and EXIF (see SourceMeta in codec.h). CMYK (cmyk.h) stays CMYK in TIFF and JPEG; PNG, WebP
 // and JPH get the sRGB it is shown as.
 #include "codec/codec.h"
 #include "cmyk.h"
@@ -349,7 +349,10 @@ bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, co
     }
     TIFFClose(tif);
     if (!ok) err = cancelled ? "cancelled" : "TIFF: write failed";
-    return ok;
+    if (!ok || !meta || meta->exif.empty()) return ok;
+    Buffer exif;
+    SavedExif(meta, img, exif);
+    return exif.empty() || AddTiffExif(path, exif, err);
 }
 
 bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, const SourceMeta* meta, Progress* progress)
@@ -373,7 +376,7 @@ bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, co
     SavedExif(meta, img, exif);
     const size_t iccBytes = FittingIcc(meta, img);
     std::vector<uint8_t> marker;  // APP1: "Exif\0\0" and the TIFF structure, when it fits a segment
-    if (!exif.empty() && exif.size() + 6 <= 65533) {
+    if (!exif.empty() && FitExif(exif, 65533 - 6)) {
         marker.assign({'E', 'x', 'i', 'f', 0, 0});
         marker.insert(marker.end(), exif.data(), exif.data() + exif.size());
     }

@@ -368,9 +368,10 @@ struct SourceMeta {
     // The orientation tag written (EXIF-style 1..8): the pixels are to be shown turned so. ReadSourceMeta leaves it;
     // the EXIF carried gets it (PatchExifForSave set it to 1), or an EXIF of it alone; a TIFF its own tag.
     int orientation = 1;
+    bool wantExif = true;  // in: false when only the profile is asked for (opening an image), where the EXIF takes a look of its own
 };
-// ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL or JPEG 2000 file (EXIF from JPEG, PNG, WebP, AVIF
-// and HEIF only), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
+// ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL, JPEG 2000, PSD or camera RAW file (a RAW's EXIF only: it
+// is developed in sRGB), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
 // page: the page of a multi-page TIFF whose profile is read.
 void ReadSourceMeta(const std::wstring& path, SourceMeta& meta, uint32_t page = 0);
 // The same of a file in memory (name: its name, for the formats told by their extension).
@@ -382,6 +383,19 @@ bool IccFits(const Buffer& icc, const Image& img);
 // The EXIF of a re-encoded image of w x h pixels: orientation 1 (the pixels are written as Deneb shows them), the
 // thumbnail of the whole image unlinked, PixelXDimension / PixelYDimension set to w x h. Cleared when not EXIF.
 void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h);
+// ---- EXIF made or placed anew (codec/exif.cpp): the makernote goes along where its offsets can be made right (Nikon,
+// Fujifilm, Olympus, Pentax, Apple, Canon, Sony, Panasonic), else it is left out rather than broken.
+// A camera RAW's own EXIF as a block (sRGB as its colour space, which it is developed in); false: it has none (RAF, RW2).
+bool RawOwnExif(const uint8_t* data, size_t size, Buffer& exif);
+// The EXIF of a RAW's preview made that of the developed RAW: sRGB, and not said to be dcraw's.
+void RawDevelopedExif(Buffer& exif);
+// The EXIF of a TIFF or BigTIFF file's directory as a block; false: none of a photo's (or a scanner's) tags.
+bool TiffOwnExif(const uint8_t* data, size_t size, uint32_t directory, Buffer& exif);
+// exif made to take at most `most` bytes (a JPEG segment's 64 KB): the thumbnail goes, then the makernote, then the
+// longest values. False when it cannot.
+bool FitExif(Buffer& exif, size_t most);
+// exif into the TIFF or BigTIFF file just written at path: its directory again at the end, with the tags.
+bool AddTiffExif(const std::wstring& path, const Buffer& exif, std::string& err);
 // The TIFF structure of an EXIF block as a container holds it (bare, after "Exif\0\0", or after a 4-byte offset as
 // in HEIF / AVIF) into exif; false when it is not one.
 bool TakeExif(const uint8_t* p, size_t n, Buffer& exif);
@@ -483,6 +497,9 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
 bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta = nullptr,
                 Progress* progress = nullptr);
 bool EncodeJph(const Image& img, Buffer& out, std::string& err, Progress* progress = nullptr);  // lossless HTJ2K (OpenJPH)
+// meta's EXIF for an image of w x h into the JPH file in jph, behind the codestream: a uuid box, as ExifTool and Exiv2
+// read and write EXIF in JPEG 2000 files.
+void AddJphExif(Buffer& jph, const SourceMeta& meta, uint32_t w, uint32_t h);
 // Lossy JPEG (libjpeg-turbo) at quality 1..100: 8-bit gray or YCbCr, its colour at full resolution (4:4:4) from
 // quality 90 up and halved both ways (4:2:0) below, Huffman tables optimised. 10..16-bit samples are scaled to 8
 // bits; transparency is laid over white (JPEG has none). With meta's ICC profile and EXIF, as PNG. Float and HDR

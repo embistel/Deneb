@@ -103,7 +103,10 @@ void WebpSourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
     }
 }
 
-// JPEG 2000 (JP2 / JPH boxes): a Colour Specification box with an ICC profile (METH 2 restricted, 3 any) in jp2h.
+constexpr uint8_t kJ2kExifUuid[16] = {'J', 'p', 'g', 'T', 'i', 'f', 'f', 'E', 'x', 'i', 'f', '-', '>', 'J', 'P', '2'};
+
+// JPEG 2000 (JP2 / JPH boxes): a Colour Specification box with an ICC profile (METH 2 restricted, 3 any) in jp2h, and
+// the EXIF in a uuid box, before the codestream or (as Deneb writes it) behind it.
 void Jp2SourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
 {
     auto walk = [&](auto&& self, size_t q, size_t end, int depth) -> void {
@@ -121,9 +124,13 @@ void Jp2SourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
             const uint8_t* type = d + q + 4;
             if (!std::memcmp(type, "jp2h", 4) && depth == 0) {
                 self(self, q + hdr, q + size_t(len), 1);
+                if (!meta.wantExif) return;
+            }
+            if (!std::memcmp(type, "jp2c", 4) && !meta.wantExif) return;  // the codestream: the header boxes are all before it
+            if (!std::memcmp(type, "uuid", 4) && depth == 0 && meta.wantExif && len - hdr > 16 && !std::memcmp(d + q + hdr, kJ2kExifUuid, 16)) {
+                TakeExif(d + q + hdr + 16, size_t(len) - hdr - 16, meta.exif);
                 return;
             }
-            if (!std::memcmp(type, "jp2c", 4)) return;  // the codestream: the header boxes are all before it
             if (!std::memcmp(type, "colr", 4) && depth == 1 && len - hdr > 3 && (d[q + hdr] == 2 || d[q + hdr] == 3)) {
                 const size_t bytes = size_t(len - hdr - 3);
                 meta.icc.Resize(bytes);
@@ -135,6 +142,25 @@ void Jp2SourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
     };
     walk(walk, 0, n, 0);
 }
+}
+
+void AddJphExif(Buffer& jph, const SourceMeta& meta, uint32_t w, uint32_t h)
+{
+    if (meta.exif.empty()) return;
+    Buffer exif(meta.exif.size());
+    std::memcpy(exif.data(), meta.exif.data(), exif.size());
+    PatchExifForSave(exif, w, h);
+    if (exif.empty()) return;
+    const size_t was = jph.size(), box = 8 + 16 + exif.size();
+    Buffer out(was + box);
+    uint8_t* p = out.data();
+    std::memcpy(p, jph.data(), was);
+    p += was;
+    for (int i = 0; i < 4; ++i) p[i] = uint8_t(box >> (24 - 8 * i));
+    std::memcpy(p + 4, "uuid", 4);
+    std::memcpy(p + 8, kJ2kExifUuid, 16);
+    std::memcpy(p + 24, exif.data(), exif.size());
+    jph = std::move(out);
 }
 
 bool TakeExif(const uint8_t* p, size_t n, Buffer& exif)

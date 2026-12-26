@@ -150,7 +150,7 @@ the title reads `page 1/2` and the status bar's bar of pages has two blocks, `Ct
 corrections and crop), `Ctrl+PageUp` the RAW again. It is decoded when it is
 asked for, not read ahead. A smaller preview is no page: it stands in while the RAW opens, and makes the thumbnails. Explorer thumbnails extract the embedded thumbnail directly and
 fall back to a fast half-size 8-bit develop only when a file carries none. Saving writes PNG, TIFF or JPH (`Ctrl+S`
-never overwrites a RAW) and carries the camera EXIF into PNG.
+never overwrites a RAW) and carries the RAW's own EXIF (see [Metadata on save](howto.md)).
 
 A camera RAW has its lens's distortion corrected as it opens (View > Lens correction, `Shift+L`; on to start with), by
 the correction the camera wrote into the file to straighten its own JPEG: Sony's (`0x7037`), Fujifilm's (`0xF00B` in

@@ -195,8 +195,8 @@ uint64_t JxlWholeBytes(const uint8_t* head, size_t size)
 void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
 {
     // The ICC profile of the pixels libjxl outputs (TARGET_DATA, as DecodeJxl takes them: for a lossy XYB file
-    // not necessarily the original space), from the header alone. EXIF (an optionally Brotli-compressed box) is
-    // not read.
+    // not necessarily the original space), from the header alone; the EXIF from its box.
+    if (meta.wantExif) JxlExif(data, size, meta.exif);
     JxlDecoder* dec = JxlDecoderCreate(nullptr);
     if (!dec) return;
     struct Guard { JxlDecoder* d; ~Guard() { JxlDecoderDestroy(d); } } guard{dec};

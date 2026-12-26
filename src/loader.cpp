@@ -87,6 +87,7 @@ void TakeXmp(Image& img, const uint8_t* data, size_t size, const std::wstring& f
 void TakeIcc(Image& img, const uint8_t* data, size_t size, const std::wstring& name, uint32_t page)
 {
     SourceMeta meta;
+    meta.wantExif = false;  // (a JPEG's comes all the same, for its colour space)
     ReadSourceMeta(data, size, name, meta, page);
     img.icc = std::move(meta.icc);
     // A JPEG with no profile: the colour space a camera's EXIF names (Adobe RGB, as DCF marks it). Not a camera RAW's:

@@ -1449,6 +1449,7 @@ int wmain(int argc, wchar_t** argv)
                    : EncodePng(*img, b, err, &meta);
                 best = std::min(best, NowMs() - t0);
             }
+            if (ok && ext == L"jph") AddJphExif(b, meta, img->width, img->height);
             if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);
         }
         if (ok) printf("OK encode %.1f ms\n", best);
