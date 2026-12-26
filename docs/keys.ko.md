@@ -150,7 +150,7 @@
 | `remember-position` | `off`, `on` | Settings > Mouse & window > Remember window position: 마지막으로 닫은 창의 왼쪽 위 모서리 자리에서 엽니다(최대화나 전체 화면이었으면 그 전 자리). 그 모니터가 연결돼 있을 때만이고, 없으면 포인터가 있는 모니터 가운데에서 엽니다. 창 크기는 지금처럼 이미지에 맞춥니다 |
 | `window-position` | 비움, 또는 `x,y`(화면 픽셀) | `remember-position`이 켜져 있으면 창을 닫을 때 Deneb가 적음 |
 | `open-full-screen` | `off`, `on` | Settings > Mouse & window > Open in full screen: 새 창을 그 창이 열리는 모니터에서 전체 화면으로 엽니다(F11과 같음). F11이나 Enter를 누르면 이미지에 맞춘 창으로 돌아갑니다 |
-| `loop-folder` | `off`, `on` | Settings > Mouse & window > Loop through the folder: 마지막 이미지에서 다음은 첫 이미지로, 첫 이미지에서 이전은 마지막 이미지로 가며 토스트로 알려 줍니다(화살표 키(썸네일 목록에서도), 이미지를 넘기는 휠, 마우스의 뒤로·앞으로 버튼). 키를 누르고 있거나 썸네일 목록 위에서 휠을 계속 굴리면 끝에서 멈춥니다. 끝 너머의 이미지도 미리 읽어 둡니다 |
+| `loop-folder` | `off`, `on` | Settings > Mouse & window > Loop through the folder: 마지막 이미지에서 다음은 첫 이미지로, 첫 이미지에서 이전은 마지막 이미지로 가며 토스트로 알려 줍니다(화살표 키(썸네일 목록에서도), 이미지를 넘기는 휠, 마우스의 뒤로·앞으로 버튼). 키를 누르고 있으면 계속 돕니다. 썸네일 목록에서 페이지 단위로 넘기는 키는 끝에서 멈춥니다. 끝 너머의 이미지도 미리 읽어 둡니다 |
 | `resize-window-on-next` | `off`, `on` | Settings > Mouse & window > Fit the window on Next / Previous: 다음·이전·처음·마지막 이미지로 갈 때마다 파일을 열 때처럼 창 크기를 맞춤(100%, 화면의 90%를 넘으면 그 안에 들도록 줄임, 최소 520 × 360). 창의 가운데는 그대로입니다. 탐색 목록이 떠 있을 때, 최대화·전체 화면일 때, 같은 크기 이미지라서 확대 배율을 그대로 둘 때는 하지 않음 |
 | `ram-budget` | `auto`, 또는 `N GB` / `N MB`(512 MB부터 컴퓨터 메모리의 5분의 4까지) | Settings > Performance > Memory for decoded images: 디코딩한 이미지가 쓸 수 있는 메모리. 화면 앞뒤의 파일, 여러 페이지·DICOM 파일의 모든 페이지, 애니메이션 프레임을 함께 셉니다(아래) |
 | `vram-budget` | `128`, 또는 16–65536(MB) | Settings > Performance |

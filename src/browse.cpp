@@ -498,7 +498,7 @@ void App::BrowseClose(bool open)
     Invalidate();
 }
 
-void App::BrowseStep(int dir, bool repeat, int rows, bool paced, bool loop)
+void App::BrowseStep(int dir, bool repeat, int rows, bool paced)
 {
     if (files_.empty() || currentPath_.empty()) return;
     if (!browse_.on) BrowseOpen();
@@ -515,13 +515,7 @@ void App::BrowseStep(int dir, bool repeat, int rows, bool paced, bool loop)
         step *= std::min(speed, std::max(1, n / 20));
     }
     int target = index_ + dir * step;
-    if (loop && rows <= 1 && !repeat) {
-        if (const int next = StepTarget(dir, false); next != target) {
-            browse_.pos = dir > 0 ? -1 : n;  // round the end: it comes in the way they are going
-            browse_.fling = false;
-            target = next;
-        }
-    }
+    if (rows <= 1 && index_ == (dir > 0 ? n - 1 : 0)) target = StepTarget(dir, repeat);  // round the end
     target = std::clamp(target, 0, n - 1);
     if (target == index_) {  // an end: the list bumps against it
         const double now = NowMs();

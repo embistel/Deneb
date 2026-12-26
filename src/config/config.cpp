@@ -640,8 +640,7 @@ const Item kItems[kIdCount] = {
      nullptr, L"open-full-screen", kIdCount},
     {kLoopFolder, kMouse, Kind::Toggle, 0xE8EE, L"Folder", L"Loop through the folder",
      L"Next after the last image goes to the first; Previous before the first, to the last.",
-     L"On:| Next and Previous go round at the folder's ends, in the browse list too, and say so. A key held down still "
-     L"stops there.\nOff:| "
+     L"On:| Next and Previous go round at the folder's ends, in the browse list too. A key held down keeps going round.\nOff:| "
      L"they stop at the first and the last image.",
      nullptr, L"loop-folder", kIdCount},
 

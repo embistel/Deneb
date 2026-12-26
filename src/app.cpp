@@ -1309,8 +1309,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
 int App::StepTarget(int dir, bool repeat)
 {
     const int n = int(files_.size()), t = index_ + dir;
-    if (!settings_.loopFolder || repeat || n < 2 || index_ < 0 || (t >= 0 && t < n)) return t;
-    Toast(dir > 0 ? L"Round to the first image" : L"Round to the last image", 900);
+    if (!settings_.loopFolder || n < 2 || index_ < 0 || (t >= 0 && t < n)) return t;
+    if (!repeat) Toast(dir > 0 ? L"Round to the first image" : L"Round to the last image", 900);
     return (t + n) % n;
 }
 
@@ -13171,13 +13171,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 wheelChord_ = 0;
                 wheelAccum_ = 0;
             }
-            const bool rolling = NowMs() - browse_.wheelAt < 400;  // (as a key held: it stops at the folder's end)
-            browse_.wheelAt = NowMs();
             wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
             while (std::abs(wheelAccum_) >= WHEEL_DELTA) {
                 const int dir = wheelAccum_ > 0 ? 1 : -1;
                 wheelAccum_ -= dir * WHEEL_DELTA;
-                BrowseStep(-dir, false, 1, false, !rolling);
+                BrowseStep(-dir, false);
             }
             return 0;
         }

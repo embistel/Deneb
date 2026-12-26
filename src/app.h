@@ -155,8 +155,8 @@ private:
     // Image::tiles, stays a preview: its parts are read from the file, and what needs every pixel is not for it.)
     bool Decoding() const { return Preview() && !image_->tiles; }
     void Navigate(int target, bool request = true);  // request false: what is cached shows, nothing is decoded yet
-    // Next (dir 1) or Previous (-1): the index, round the folder's end with Settings > Loop through the folder (not for a
-    // held key's repeat, so a key held stops at the end).
+    // Next (dir 1) or Previous (-1): the index, round the folder's end with Settings > Loop through the folder (a held
+    // key's repeat too, which says nothing of it).
     int StepTarget(int dir, bool repeat);
     void RequestAround();
     void UpdateTitle();
@@ -720,7 +720,6 @@ private:
         bool held = false;          // the key repeats: moves go without decoding until it is let go
         WPARAM keyDown = 0;         // the key that moved the highlight or picked, not let go yet (no auto-open until it is)
         double pressedAt = 0;       // the key's first press (how fast a held key goes)
-        double wheelAt = -1e9;      // the wheel's last notch over the list (rolling, it stops at the folder's ends)
         bool autoConfirm = false;   // the highlight moved, or a key of the selection was pressed: its image, once up 500 ms
                                     // with the key let go, is opened and the list goes
         // The highlighted file's colour adjustment as it was when its image came up: a change of it is written to
@@ -776,9 +775,10 @@ private:
     bool BrowseKey(WPARAM vk);             // a key of [Browse] while the list is up (true: taken)
     void BrowseOpen();
     void BrowseClose(bool open);           // open: Enter (the highlighted image stays); else Esc (back to the origin)
-    // paced: the caller sets the pace (a controller's axis), no faster for being held long. A step of one file goes round
-    // the folder's end as Next does (StepTarget); loop false: not this one.
-    void BrowseStep(int dir, bool repeat, int rows = 1, bool paced = false, bool loop = true);
+    // paced: the caller sets the pace (a controller's axis), no faster for being held long. File by file (not a page) it
+    // goes round the folder's ends as Next does (StepTarget), held too: to the end first, then to the other one, the
+    // strip running back there as the frames' does (StepPageRow).
+    void BrowseStep(int dir, bool repeat, int rows = 1, bool paced = false);
     void BrowseGo(int target, bool held);  // the highlight to target (the file left: its colour edit kept first)
     void BrowseKeyUp(WPARAM vk);
     void OnBrowseTimer(UINT_PTR id);
