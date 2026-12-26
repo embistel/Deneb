@@ -312,6 +312,46 @@ public:
         int labelSide = 0;
     };
     void SliderBar(const SliderBarView& v);
+    // The quick help (F1): a black box in the middle of the window, white and gray alone, the same size on each of its
+    // three pages: 1 the keyboard and the mouse with what their keys do now, 2 going through a folder and its files, 3
+    // brightness and colour. App gives the text and the keys (App::DrawHelp); this lays it out and draws it
+    // (hudhelp.cpp). In a window too small for the drawings (some 1000 px at 100%) the same is listed in columns.
+    struct HelpKey {               // a key of page 1's keyboard
+        float x = 0, y = 0, w = 1, h = 1;  // in key widths, from the keyboard's top left
+        std::wstring name, label;  // on the cap; what it does (empty: nothing, the key drawn faint)
+        bool modifier = false, held = false;  // Ctrl, Shift, Alt: held, drawn white
+        bool operator==(const HelpKey&) const = default;
+    };
+    struct HelpRow {
+        std::vector<std::wstring> keys;  // a cap each
+        std::wstring text;
+        bool operator==(const HelpRow&) const = default;
+    };
+    struct HelpGroup {
+        std::wstring title;
+        std::vector<HelpRow> rows;
+        int column = 0;            // page 2: under the drawing, in the middle, at the right
+        bool operator==(const HelpGroup&) const = default;
+    };
+    struct HelpTool {              // page 3: a panel's key, its name, how it works
+        std::wstring key, title, text;
+        bool operator==(const HelpTool&) const = default;
+    };
+    enum HelpMouse : int { kMouseLeft, kMouseDouble, kMouseSide, kMouseWheel, kMouseMiddle, kMouseRight, kHelpMouse };
+    struct HelpView {
+        int page = 1;
+        std::wstring nextKey, closeKey;       // F1, Esc
+        std::vector<HelpKey> keys;            // page 1
+        HelpRow mouse[kHelpMouse];            // page 1: the gesture as its one key, what it does
+        std::wstring intro;                   // page 2: under its drawing
+        HelpTool tools[4];                    // page 3: B H J C
+        std::vector<HelpGroup> groups;        // page 1: the often used; 3: a column each
+        int edge = 0;                         // page 2's drawing: the browse list's edge (as Edge has it)
+        float bottom = 0;                     // the status bar's height
+        bool operator==(const HelpView&) const = default;
+    };
+    void Help(const HelpView& v);
+    void HelpClosed() { helpBitmap_.Reset(); }  // (its picture let go)
     // Panels anchored top left (the info panel) start this far right: the browse list's room.
     void SetLeftInset(float x) { leftInset_ = x; }
     void SetTopInset(float y) { topInset_ = y; }  // the info panel and a toast below this (an icon bar or slider at the top)
@@ -373,6 +413,16 @@ private:
     ComPtr<IDWriteTextFormat> ui_, mono_, big_;
     ComPtr<IDWriteTextFormat> uiTrim_;  // ui_, a line too long for its box ending in "..."
     ComPtr<IDWriteTextFormat> badge_;   // the status bar's channel icon: small, bold
+    enum HelpFont : int { kHfHead, kHfCap, kHfLabel, kHfText, kHfSmall, kHelpFonts };
+    ComPtr<IDWriteTextFormat> helpFonts_[kHelpFonts];  // Help's, made at its first page for its size there
+    float helpSize_ = 0.0f;
+    // The page as it was drawn last: drawn again only when something in it, the window's size or the white level changes.
+    ComPtr<ID2D1Bitmap1> helpBitmap_;
+    HelpView helpShown_;
+    D2D1_POINT_2F helpAt_{};
+    float helpFor_[4] = {};  // the window's width and height, scale_, whiteScale_
+    void DrawHelpPage(const HelpView& v);  // into helpBitmap_, its place helpAt_
+    struct HelpCanvas;  // hudhelp.cpp
     float monoCell_ = 0.0f;             // the width of one of mono_'s cells (0: not measured at this scale yet)
     float ChannelIcon(ShownChannel c, float x, float midY);  // drawn at x, centred on midY; its width
     float PageStrip(const StatusStrip& s, float x, float midY, float maxWidth);  // the same, for the pages or frames

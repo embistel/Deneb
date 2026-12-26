@@ -26,14 +26,14 @@
 | FITS | `.fit` `.fits` `.fts` `.fz` | built in (8/16-bit and float, BZERO / BSCALE / BLANK, every image HDU and cube plane a page, Bayer frames debayered, tile-compressed images: RICE_1, GZIP_1, GZIP_2) |
 | DICOM | `.dcm` `.dicom` | built in (uncompressed, deflated and RLE pixel data; every frame a page); compressed frames through the decoders above: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU; drawn to pixels once, text in the installed fonts) |
-| Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | The camera's embedded picture (Config > Develop RAW off, the default); developed: LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
+| Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | The camera's embedded picture (Settings > Camera RAW > Develop RAW files off, the default); developed: LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
 | DDS | `.dds` | DirectXTex: legacy bit masks and FourCCs, DX10 headers, BC1 to BC7, 8/16-bit, packed and float formats; the top level of the first face, array item or slice, its blocks or pixels converted in bands on every thread. Half and float colour (BC6H too) is scRGB, shown as HDR. Windows Imaging Component for a file DirectXTex does not read (see [PSD and DDS](#psd-and-dds)) |
 | JPEG XR, ICO, … | `.jxr` `.wdp` `.hdp` `.ico` `.cur` | Windows Imaging Component (JPEG XR float, half and fixed-point: scRGB, shown as HDR) |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
 Formats are detected from the file signature, not the extension (SVG, which has none, from its root element).
 
-Camera RAW files open through LibRaw (`raw_r.dll`, delay-loaded). With Config > Develop RAW off (the default) a file
+Camera RAW files open through LibRaw (`raw_r.dll`, delay-loaded). With Settings > Camera RAW > Develop RAW files off (the default) a file
 opens as the picture the camera embedded in it (JPEG, JPEG XL or bitmap, its longer side 320 px or more and matching the image's
 aspect ratio), as the camera rendered it, and its sensor data is not unpacked at all; a file without one is developed
 as below. With Develop RAW on, Deneb displays that picture immediately while the sensor data is unpacked (a RAW read
@@ -132,7 +132,7 @@ it out (the same values, but beside the lines where LibRaw's 512-pixel tiles mee
 embedded preview shown meanwhile. Files with another sensor layout (Fujifilm's SuperCCD, Foveon, a 4-colour CFA,
 monochrome or LinearRaw DNG: a phone's, or a converter's already demosaiced), Canon's sRAW / mRAW (stored by the
 camera as YCbCr, smaller), Phase One's (a sensor calibrated per row and column), and X-Trans files without a
-Direct3D 11 GPU or with Config > GPU codec off (`deneb-cli --cpu`), are developed by LibRaw itself with AHD
+Direct3D 11 GPU or with Settings > Performance > GPU codec off (`deneb-cli --cpu`), are developed by LibRaw itself with AHD
 demosaicing (X-Trans: Markesteijn's, one pass), on as many CPU threads as `max-threads` allows. These and X-Trans
 files open as RGB (gray: monochrome), and `Ctrl+5` has no sites to show for them. LibRaw's own steps around the
 demosaic (the copy into its image, the black level, the white balance, the colour conversion and the 16-bit picture
@@ -169,7 +169,7 @@ once, where each pixel read its own 7x7 window and demosaiced its eight neighbou
 RTX 4060 Laptop GPU it went from 27–38 ms to 11 ms for 50 MP, and the whole correction from 55 to 29–30 ms for the
 47–50 MP Sony and Panasonic files and from 48 to 27 ms for a 45 MP Canon R5 file, most of what is left being the rows
 going to the GPU and back. Without a GPU, or
-with Config > GPU codec off, it is done on the CPU threads: on 32 threads 615 ms for a 26 MP Sony file, 304 ms for the
+with Settings > Performance > GPU codec off, it is done on the CPU threads: on 32 threads 615 ms for a 26 MP Sony file, 304 ms for the
 40 MP X-Trans picture. Measured against the camera's JPEG of the same shot, a Sony a6700 file whose features lay 44 px
 from the JPEG's (root mean square; −11% at the corners) came to 1.2 px; the other Sony, Nikon Z and Fujifilm files
 tried came within a pixel of it out to 60% of the way to the corners, and 1–18 px from it in the far corners. Of
@@ -179,11 +179,11 @@ within 0.7 px of it at every distance from the centre and the other two within 1
 Mark III, an R5 in its 1.6 crop; uncorrected 0.4–82 px off, median, and up to 477 px in the far corners), four came within 0.3–1.3 px
 of it (median) and the G7 X Mark III within 2.7 px. Files of other makes (OM System) and Canon's CR2 open uncorrected,
 as before; vignetting and colour fringes (lateral chromatic aberration) are not
-corrected. This is for RAWs that are developed: with Config > Develop RAW off (the default) a RAW shows the camera's
+corrected. This is for RAWs that are developed: with Settings > Camera RAW > Develop RAW files off (the default) a RAW shows the camera's
 own picture, which the camera has corrected.
 
-A developed Bayer or X-Trans RAW takes its colour and tone from the camera's own picture (Config > Camera colour for
-RAW; on to start with). LibRaw's develop is neutral, the camera's colour matrix and a plain sRGB curve, so it is
+A developed Bayer or X-Trans RAW takes its colour and tone from the camera's own picture (Settings > Camera RAW > Camera
+colour; on to start with). LibRaw's develop is neutral, the camera's colour matrix and a plain sRGB curve, so it is
 flatter and coloured otherwise than the JPEG the camera made of the same shot with its picture style and tone curve.
 Deneb decodes the largest JPEG in the file at 1/8 size, on another thread while the sensor data is unpacked (a
 smaller JPEG of the same shape beside it, at least 640 pixels across, in its place: Sony's 1616 x 1080 preview at 1/2,
@@ -205,13 +205,13 @@ ZV-E10 from 15.4 to 0.8, a Nikon Z 7II from 3.0 to 1.0, a Nikon Z 50 from 12.1 t
 of nine cameras went from 5.3–13.0 to 0.6–2.3 (an X-T5 from 9.4 to 1.3, an X100VI from 9.2 to 1.5, an X-T1 from 13.0
 to 0.6). A file whose picture is black and white (a monochrome picture style), has another aspect ratio, is too small
 to compare or comes no closer is developed in LibRaw's colour, and the log (`--log`) says why. The RAWs LibRaw
-develops itself (X-Trans files too, with Config > GPU codec off) keep LibRaw's colour. A camera set to Adobe RGB
+develops itself (X-Trans files too, with Settings > Performance > GPU codec off) keep LibRaw's colour. A camera set to Adobe RGB
 embeds its picture in Adobe RGB, whose numbers are then taken as sRGB.
 
 An SVG has no pixels of its own, so Deneb draws it once when it is opened: scaled up to fill a 3840 x 2160 box, or
 at its own size when that is larger (up to 8192 px a side). The info panel (`I`) gives the document's size and
 the scale it was drawn at (`1000 x 522 at 3.84x`). Zooming in magnifies those pixels; the document is not drawn again.
-Where the drawing is transparent the background colour (Config > Background) shows, as a page would, not the
+Where the drawing is transparent the background colour (Settings > View > Background) shows, as a page would, not the
 checkerboard that stands for the transparency of a picture; a saved PNG keeps the transparency.
 Shapes, gradients, patterns, clip paths, masks, markers, `<use>`, CSS in `<style>` and embedded (`data:`) images
 are drawn; filters, animation and scripts are not. Text uses the installed fonts the document names (found through
@@ -384,7 +384,7 @@ fewer neighbouring files are decoded ahead, too.
 
 Animated GIF, APNG, WebP, JPEG XL and AVIF play. Frame 1 opens exactly like a still image (same decode, same
 prefetch, same thumbnail); once it is on screen, a background thread decodes the following frames. When the first
-loop fits the memory budget (Config > Memory budget less what the files around it take; on Auto a quarter of the free
+loop fits the memory budget (Settings > Performance > Memory for decoded images less what the files around it take; on Auto a quarter of the free
 physical memory, at most 1.5 GB), every frame is kept and later loops play without decoding (1080p, 60 frames: about
 475 MB; 4K, 30 frames: about 950 MB; freed as soon as you move to another file). Longer animations are decoded a few
 frames ahead on every loop. Animated WebP frames are decoded several at a time. When the frames are not all kept, a
@@ -400,7 +400,7 @@ of the pages' thumbnails along the bottom of the window, Ctrl+Home / Ctrl+End to
 is decoded like a file of the folder: the next two pages the way you are going and the one before are decoded ahead,
 and a later page maps the file and reads only its own part of it (a stack of several GB is never read whole for each
 page). Once the first page is on screen, the other pages are decoded too, at low priority, nearest first and the way
-you are going first: all of them when they fit Config > Memory budget, else as many around the page on screen as fit,
+you are going first: all of them when they fit Settings > Performance > Memory for decoded images, else as many around the page on screen as fit,
 following it. A DICOM file's frames decoded so go to a GPU decoder free at that moment (nvJPEG2000; for a JPEG frame
 the iGPU's JPEG engine from 2 MP, nvJPEG from 8 MP), else to the CPU, so the GPU and the CPU work through them side by
 side: on an i9-14900HX laptop with an RTX 4060, the 101 frames of the tomosynthesis series below decoded in the

@@ -33,7 +33,7 @@ A 1.3-gigapixel JPEG takes **1.0 s**, where the other viewers take 7.3 s or more
 - Direct3D 11 display with a pixel shader; Direct2D/DirectWrite overlay
 - GPU HTJ2K/JPEG 2000 decoding with NVIDIA nvJPEG2000; tile-parallel CPU decoding (OpenJPH) when no GPU is available
 - GPU JPEG decoding with NVIDIA nvJPEG where the GPU is faster (photos from 8 MP without restart markers, progressive from 1 MP); parallel strips on the CPU otherwise
-- Adjust panels on an icon bar at the lower right (Config > View adjust tools hides it; the keys and the menu still open them), click-and-drag: brightness / contrast (`B`), tone levels (`H`: black, mid and white handles over the histogram as it comes out, the exposure by a drag or the wheel, Auto, an HDR image's headroom), R G B balance, hue and saturation on one colour circle (`J`: a point inside for R G B, the ring turned for the hue, the circle in it widened for the saturation), curves over a GPU histogram (`C`) and auto colour (`T`), computed on the GPU and kept apart from the pixels until saved; AVX2 + multi-threaded CPU fallbacks when no GPU is used. Shift while dragging keeps a panel to one axis
+- Adjust panels on an icon bar at the lower right (Settings > View > Adjust tool icons hides it; the keys and the menu still open them), click-and-drag: brightness / contrast (`B`), tone levels (`H`: black, mid and white handles over the histogram as it comes out, the exposure by a drag or the wheel, Auto, an HDR image's headroom), R G B balance, hue and saturation on one colour circle (`J`: a point inside for R G B, the ring turned for the hue, the circle in it widened for the saturation), curves over a GPU histogram (`C`) and auto colour (`T`), computed on the GPU and kept apart from the pixels until saved; AVX2 + multi-threaded CPU fallbacks when no GPU is used. Shift while dragging keeps a panel to one axis
 - Measure icons at the top right: a line profile along a row (`L`) or a column (`K`) with a band as wide as you drag, and region statistics with an exact histogram (`N`), min, max, mean and sd computed on all CPU cores
 - Colour management: each image's ICC profile (or CICP colour, or the Adobe RGB a camera JPEG's EXIF names, else sRGB) shown in the monitor's colours, through lcms2 on the GPU; an sRGB photo is not oversaturated on a wide-gamut monitor
 - `Q` (File > Open in external editor) opens the image in your editor (Photoshop, GIMP …), chosen once
@@ -99,8 +99,8 @@ Every result, memory, the Xeon tables, DICOM series and how they were measured: 
 - **Rotate and flip**: the view turns instantly at any size, pixel values stay upright; from the keys or buttons at the top right, whose icons turn and flip as the image does. Saved in the file's orientation tag (JPEG, PNG, WebP, TIFF: the pixels as they are, a JPEG not encoded again) or into the pixels, as you choose.
 - **Colour maps**: viridis or inferno over a gray image (8 to 16-bit, float) or one channel, in the shader, with 12/16-bit steps kept apart; the log helix shows a linear 16-bit sky frame without a stretch, its stars another hue than the sky wherever the sky lies. For an elevation model (DEM) there are terrain colours and a shaded relief, for satellite images band formulas such as NDVI. A colour bar at the left edge sets a clipping warning with a click, to the unit by dragging.
 - **Explorer thumbnails** for `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz`, …, for AVIF and HEIC without Windows' Store codecs, and for the JPEGs Windows cannot preview (over 65,500 px a side, 12-bit, lossless); HDR ones tone-mapped
-- **Explorer badge** on image files, in every view (small icons and Details too): the info sign (a black **i** on a white disc) for a photo's EXIF, with a white **+** beside it when its XMP has point tags. The installer offers it (Windows asks for administrator rights once); Config > Explorer badge turns it on or off.
-- **Your own keys and settings**: every shortcut and setting can be changed in Config > Settings ... (`deneb_config.exe`, beside Deneb) or in `deneb_keys.ini` / `Deneb.ini`; OK and Apply there change the open Deneb windows at once; a file edited by hand is taken when a window starts or with Config > Reload config.
+- **Explorer badge** on image files, in every view (small icons and Details too): the info sign (a black **i** on a white disc) for a photo's EXIF, with a white **+** beside it when its XMP has point tags. The installer offers it (Windows asks for administrator rights once); Settings > Files & saving > Explorer badge turns it on or off.
+- **Your own keys and settings**: every shortcut and setting can be changed in Settings ... of the window menu (Alt+Space; `deneb_config.exe`, beside Deneb) or in `deneb_keys.ini` / `Deneb.ini`; OK and Apply there change the open Deneb windows at once; a file edited by hand is taken when a window starts.
 
 How each of them works: [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md).
 
@@ -124,7 +124,7 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 | [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels, DICOM) and measured timings |
 | [Building](https://github.com/embistel/Deneb/blob/main/docs/build.md) | Building from source, tools, source layout |
 
-In Deneb, `F1` shows every key.
+In Deneb, `F1` shows the quick help over the image, a page a press: the keys and the mouse as they are now, the files, brightness and colour. Everything else, and changing the keys, is on the *Keys & help* page of Settings (Alt+Space, `T`).
 
 ## Installing
 
@@ -136,7 +136,7 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
   over a default another app already owns; for those, right-click a file → Open with → Choose another app → Deneb → Always,
   or in Windows' Default apps → Set defaults by app → Deneb → Manage, which lists every type Deneb opens. When camera RAW
   files (`.cr2`, `.nef`, `.arw`, `.dng`, …) open in another app, the installer offers to open Default apps at the end.
-- To change later which types are Deneb's: Config > Settings ... > *File types* has a tick for every type Deneb opens,
+- To change later which types are Deneb's: Settings ... > *File types* has a tick for every type Deneb opens,
   in groups, with the app a double-click opens it in now. Apply links a ticked type as the installer does, and takes
   Deneb off an unticked one, giving back the default it had before; a later install or `--register` leaves it off.
   A type another app was chosen for, or that Windows asks about, only you can give to Deneb: the page's

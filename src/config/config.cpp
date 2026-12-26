@@ -1,13 +1,16 @@
-// deneb_config.exe - Deneb's settings: Deneb.ini and deneb_keys.ini in a window of their own. Pages on the left, a
-// card for each setting on the right with a line on what it does; a card opens for more (what it is for, where Deneb
-// has it too, its line in Deneb.ini, its default). Drawn with Direct2D in Deneb's dark colours; the boxes that take
+// deneb_config.exe - Deneb's settings and its help: Deneb.ini and deneb_keys.ini in a window of their own. Pages on the
+// left, a card for each setting on the right with a line on what it does; a card opens for more (what each choice does,
+// its key, its default, where Deneb has it too). The Keys & help page (F1 here; in Deneb the quick help) has everything Deneb
+// does by topic (guide.h), with its keys, and gives an action other keys. Drawn with Direct2D in Deneb's dark colours; the boxes that take
 // text are edit controls. It lives next to Deneb.exe and finds the files where Deneb does (settings.cpp and
 // keymap.cpp are compiled in, with their rules). Only what was changed is written, a key at a time, as Deneb writes
 // them: other Deneb windows may write theirs meanwhile. Apply and OK then tell the open Deneb windows which keys were
 // written (settings.h, kConfigChanged), and each takes those at once. The keys' list and their defaults come from
 // Deneb.exe itself (--list-keys), so they are always that version's. The File types page links the types Deneb opens to
 // the Deneb.exe beside it, in the registry for this user (shell.cpp, as Deneb.exe --register does), on Apply and OK.
+// One window for each copy of Deneb: started again, it brings the open one to the front, on the page asked for.
 //   deneb_config.exe [--keys | --page performance|view|mouse|input|colour|raw|files|types|keys]
+//   deneb_config.exe --check-guide   Deneb's actions with no line in guide.h, and lines with no action; their number
 #include "codec/extensions.h"
 #include "controller.h"
 #include "keymap.h"
@@ -36,6 +39,7 @@
 #include <iterator>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #ifndef DENEB_VERSION
@@ -59,6 +63,8 @@ struct KeyItem {
     // the first; -1 none.
     int act2 = -1;
     bool keyless = false;
+    int guide = -1;      // its row of kGuide (guide.h); -1: none, listed under its menu
+    bool fixed = false;  // what the mouse does, from guide.h: no keys, nothing to change (after Deneb's items)
 };
 
 // Everything a page sets: Deneb.ini's settings, and the three values written as text.
@@ -66,6 +72,7 @@ struct State {
     Settings s;
     std::wstring rbutton = L"ROI";  // deneb_keys.ini [Mouse] RButton: ROI or Menu
     std::wstring editor, profile;   // Deneb.ini [External] editor, [View] display-profile, as written there
+    bool badge = false;             // the Explorer badge, as the registry has it (ExplorerBadgeOn)
 };
 
 // A file type of the File types page: Deneb's or not (linked: in its Open with list and under Deneb in Default apps).
@@ -153,6 +160,24 @@ std::wstring IniText(const std::vector<Chord>& chords)
     return s;
 }
 
+// A key as its keycap shows it, where that reads better than its name in the file.
+std::wstring KeyFace(uint32_t vk)
+{
+    static const struct {
+        uint32_t vk;
+        const wchar_t* face;
+    } kFaces[] = {
+        {VK_LEFT, L"←"}, {VK_RIGHT, L"→"}, {VK_UP, L"↑"}, {VK_DOWN, L"↓"}, {VK_PRIOR, L"Page Up"}, {VK_NEXT, L"Page Down"},
+        {Keymap::WheelUp, L"Wheel up"}, {Keymap::WheelDown, L"Wheel down"}, {VK_APPS, L"Menu key"},
+        {VK_OEM_PLUS, L"+"}, {VK_OEM_MINUS, L"−"}, {VK_ADD, L"Numpad +"}, {VK_SUBTRACT, L"Numpad −"}, {VK_MULTIPLY, L"Numpad *"},
+        {VK_DIVIDE, L"Numpad /"}, {VK_OEM_2, L"/"}, {VK_OEM_5, L"\\"}, {VK_OEM_4, L"["}, {VK_OEM_6, L"]"},
+    };
+    for (const auto& f : kFaces)
+        if (f.vk == vk) return f.face;
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return L"Numpad " + std::to_wstring(vk - VK_NUMPAD0);
+    return Keymap::ChordText(vk, 0);
+}
+
 // A chord's parts as its keycaps show them: the modifiers, then the key (a controller's button by its device).
 std::vector<std::wstring> KeyParts(const Chord& c)
 {
@@ -164,7 +189,7 @@ std::vector<std::wstring> KeyParts(const Chord& c)
         const bool pad = c.first >= Keymap::ButtonPad;
         p.push_back((pad ? L"Pad button " : L"3D button ") + std::to_wstring(c.first - (pad ? Keymap::ButtonPad : Keymap::Button3d) + 1));
     } else {
-        p.push_back(Keymap::ChordText(c.first, 0));
+        p.push_back(KeyFace(c.first));
     }
     return p;
 }
@@ -189,16 +214,14 @@ bool SameScope(const KeyItem& a, const KeyItem& b) { return (a.section == L"Brow
 
 std::wstring SectionTitle(const std::wstring& s)
 {
-    if (s == L"Instance") return L"Keys in no menu";
+    if (s == L"Instance") return L"In no menu";
     if (s == L"Menu") return L"Window menu";
-    if (s == L"Browse") return L"Browse list (Up / Down opens it)";
-    if (s == L"Controllers") return L"3D mouse & joystick axes";
+    if (s == L"Browse") return L"Browse list";
+    if (s == L"Controllers") return L"3D mouse and joystick axes";
     std::wstring t;
     for (wchar_t c : s) t += c == L'/' ? std::wstring(L" › ") : std::wstring(1, c);
     return t;
 }
-
-std::wstring ItemTitle(const KeyItem& k) { return SectionTitle(k.section) + L" › " + k.name; }
 
 // Deneb.exe --list-keys: section, item and default keys, a line each.
 bool LoadKeyList(std::wstring& err)
@@ -284,18 +307,22 @@ const AxisWay kAxisWays[] = {
 };
 // What an action's axis does, under the key editor (settings.h has it at length).
 const wchar_t* const kActAbout[kActCount] = {
-    L"Pans the view: two axes of each device, added up (a 3D mouse's push and its tilt, which a push brings along). With B or J "
-    L"open they move the panel's handle; with H the first brings in the end of the strip opposite the push, the second the mid handle.",
-    L"Pans the view: two axes of each device, added up (a 3D mouse's push and its tilt). With B or J open they move the panel's "
-    L"handle; with H the first takes the shadows and highlights up or down together, the second the midtone contrast.",
-    L"Zooms at the window's centre. Not while B, H or J is open.",
+    L"Pans the view: two axes of each device, added up, such as a 3D mouse's push and its tilt. With Brightness / Contrast or the "
+    L"colour circle open they move its handle; with the tone levels open the first brings in the end opposite the push, the second "
+    L"moves the middle handle.",
+    L"Pans the view: two axes of each device, added up, such as a 3D mouse's push and its tilt. With Brightness / Contrast or the "
+    L"colour circle open they move its handle; with the tone levels open the first takes the shadows and highlights up or down "
+    L"together, the second the midtone contrast.",
+    L"Zooms at the window's centre. Not while a colour panel is open.",
     L"",  // (a pan's second axis: on the pan's row)
     L"",
-    L"With J open the hue round the ring; with H the curve turned (clockwise: the shadows up, the highlights down).",
-    L"With J open the saturation; with H up brings both ends of the strip in about the mid handle, down takes them out.",
-    L"The folder's list, as Down / Up held, faster the further. Not while B, H or J is open.",
-    L"An animation's frames or a file's pages, faster the further. Not while B, H or J is open.",
-    L"The colour map a gray view is drawn with, as the colour bar dragged with the right button. Not while B, H or J is open.",
+    L"With the colour circle open the hue, round the ring; with the tone levels the curve turned (clockwise: the shadows up, the "
+    L"highlights down).",
+    L"With the colour circle open the saturation; with the tone levels, up brings both ends in about the middle handle, down takes them "
+    L"out.",
+    L"Through the folder's list, as the key held, faster the further. Not while a colour panel is open.",
+    L"An animation's frames or a file's pages, faster the further. Not while a colour panel is open.",
+    L"The colour map a gray view is drawn with, as the colour bar dragged with the right button. Not while a colour panel is open.",
 };
 
 // Each action's ways on their rows: the keys' rows Deneb listed, the others added after them.
@@ -390,9 +417,43 @@ enum Id : int {
     kJoyDead,
     kColorMgmt, kProfile, kAutoStretch, kLevelsClip, kFitsColor,                  // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
-    kConfirmDelete, kEditor, kQuality, kSaveXmp,                                 // Files & saving
+    kConfirmDelete, kEditor, kQuality, kSaveXmp, kBadge,                         // Files & saving
     kIdCount
 };
+
+#include "guide.h"
+
+constexpr int kGuideCount = int(std::size(kGuide));
+int gGuideItem[kGuideCount];  // each row's item in g.keys (-1: this Deneb.exe has no such action)
+
+// An action as the page and the notes have it: guide.h's title, else its name in the menu.
+std::wstring RowTitle(const KeyItem& k) { return k.guide >= 0 && kGuide[k.guide].title ? kGuide[k.guide].title : k.name; }
+const wchar_t* RowAbout(const KeyItem& k) { return k.guide >= 0 ? kGuide[k.guide].about : nullptr; }
+const wchar_t* RowHands(const KeyItem& k) { return k.guide >= 0 ? kGuide[k.guide].hands : nullptr; }
+std::wstring Quoted(const KeyItem& k) { return L"“" + RowTitle(k) + L"”"; }
+
+// guide.h's rows given to Deneb's items by their names; its rows of what the mouse does added after those, as items
+// without keys.
+void AttachGuide()
+{
+    for (int r = 0; r < kGuideCount; ++r) {
+        const GuideRow& w = kGuide[r];
+        gGuideItem[r] = -1;
+        if (!w.section) {
+            KeyItem k;
+            k.name = w.title;
+            k.guide = r;
+            k.fixed = true;
+            gGuideItem[r] = int(g.keys.size());
+            g.keys.push_back(std::move(k));
+            continue;
+        }
+        const auto it = std::find_if(g.keys.begin(), g.keys.end(), [&](const KeyItem& k) { return k.guide < 0 && k.section == w.section && k.name == w.name; });
+        if (it == g.keys.end()) continue;
+        it->guide = r;
+        gGuideItem[r] = int(it - g.keys.begin());
+    }
+}
 
 // How a setting is set: Threads is a slider of threads and how it is kept; GpuBusy an on / off with a slider under it.
 enum class Kind : uint8_t { Toggle, Segments, Dropdown, Slider, Stepper, Swatches, Path, Threads, GpuBusy };
@@ -409,12 +470,12 @@ const PageInfo kPages[kPageCount] = {
     {0xEC4A, L"Performance", L"How much of this PC Deneb may use to open and show images fast."},
     {0xE7B3, L"View", L"What is shown on and around the image."},
     {0xE962, L"Mouse & window", L"How Deneb answers the mouse, and where its window opens."},
-    {0xE7FC, L"3D mouse & joystick", L"A 3D mouse, a joystick or a gamepad: on or off, how fast and how lightly. What their axes and buttons do: Keys."},
-    {0xE790, L"Colour", L"How colours are shown, how A stretches the values, the tone levels' Auto, and how a colour FITS opens."},
+    {0xE7FC, L"3D mouse & joystick", L"On or off, how fast and how lightly. What their axes and buttons do is on the Keys & help page."},
+    {0xE790, L"Colour", L"How colours are shown, how gray images are stretched, and how a colour FITS opens."},
     {0xE722, L"Camera RAW", L"How raw files from cameras open."},
     {0xE8B7, L"Files & saving", L"Deleting, opening in another program, and saving."},
     {0xE7AC, L"File types", L"Which files open in Deneb when you double-click them."},
-    {0xE765, L"Keys", L"Every action, with its keys and the 3D mouse's and joystick's axes and buttons. Pick one, then press or move what you want for it."},
+    {0xE765, L"Keys & help", L"Everything Deneb does, with its keys. Click an action to change them."},
 };
 
 struct Item {
@@ -425,181 +486,167 @@ struct Item {
     const wchar_t* group;  // the heading over it on its page
     const wchar_t* title;
     const wchar_t* desc;   // the line under the title
-    const wchar_t* help;   // more, when the card is opened
-    const wchar_t* where;  // where Deneb has it too: menu and key (nullptr: only here)
+    const wchar_t* help;   // more, when the card is opened: a paragraph a line, the part of one before a '|' bold
+    const wchar_t* where;  // the menu Deneb has it in too (nullptr: none)
     const wchar_t* ini;    // its key in Deneb.ini
     Id needs;              // works while this one is on (kIdCount: always)
+    const wchar_t* cmd = nullptr;  // the action that sets it: section, tab, name of deneb_keys.ini (nullptr: none)
 };
 
 // In the order of Id.
 const Item kItems[kIdCount] = {
     {kThreads, kPerformance, Kind::Threads, 0xE950, L"Processor", L"CPU threads",
-     L"How many threads Deneb decodes and processes images on at once.",
-     L"More threads open a large image sooner. Leaving one free keeps the mouse, music and other programs smooth while "
-     L"Deneb works flat out; with 4 threads or fewer, using every one is a little faster. “Leave N free” follows the PC "
-     L"Deneb runs on, which suits a portable Deneb carried between PCs; “Exactly N” stays the same everywhere.",
+     L"How many threads Deneb opens and processes images on at once.",
+     L"More threads open a large image sooner.\nLeave N free:| follows the PC Deneb runs on, right for a portable "
+     L"Deneb carried between PCs. One left free keeps the mouse, music and other programs smooth while Deneb "
+     L"works.\nExactly N:| stays the same on every PC.\nWith 4 threads or fewer,| using all of them is a little faster.",
      nullptr, L"max-threads", kIdCount},
     {kGpu, kPerformance, Kind::Toggle, 0xE964, L"Graphics card", L"GPU codec",
-     L"Decode JPEG 2000, JPEG and JPEG XL on the graphics card and the integrated GPU.",
-     L"With an NVIDIA GPU, JPEG 2000 / HTJ2K and JPEG files are decoded by nvJPEG2000 and nvJPEG: for large images many "
-     L"times faster than the CPU, with the same pixels. The integrated GPU helps too, as the next setting says. On a PC "
-     L"with neither this changes nothing, the CPU decodes them. Off: the CPU decodes everything.",
-     L"Config › GPU codec", L"gpu-decode", kIdCount},
+     L"Decode JPEG 2000, JPEG and JPEG XL on this PC's graphics card and integrated GPU.",
+     L"On:| an NVIDIA card decodes JPEG 2000 and JPEG, for large images many times faster than the CPU and with the "
+     L"same pixels. An integrated GPU helps too, as the next setting says.\nOff:| the CPU decodes everything.\nOn a PC "
+     L"with neither| this changes nothing.",
+     nullptr, L"gpu-decode", kIdCount, L"Config\tGPU codec (JPEG 2000 decode + save)"},
     {kIgpu, kPerformance, Kind::Toggle, 0xE7F8, L"Graphics card", L"Integrated GPU",
      L"Let the integrated GPU decode JPEG and finish large JPEG XL images.",
-     L"Where the integrated GPU shares the PC's memory (Intel UHD Graphics and the like), its hardware JPEG engine decodes "
-     L"photos, and it takes the last steps of JPEG XL images of 8 megapixels and more while the CPU decodes the rest: a "
-     L"JPEG recompressed into JPEG XL comes out as libjpeg-turbo decodes the original JPEG, a lossy one within a level or "
-     L"two of libjxl's. Its pixels stay in the memory the image keeps, never copied. Saving and copying decode the file "
-     L"again on the CPU, so what is written out is the same either way. Off: nvJPEG or the CPU decodes JPEG, libjxl "
-     L"alone JPEG XL. On a PC without such a GPU this changes nothing.",
+     L"On:| the integrated GPU (Intel UHD Graphics and the like) decodes photos with its JPEG engine, and takes the "
+     L"last steps of JPEG XL images of 8 megapixels and more. A lossy JPEG XL may then differ from the CPU's by a "
+     L"level or two on screen.\nOff:| nvJPEG or the CPU decodes JPEG, the CPU alone JPEG XL.\nWhat you save or copy| "
+     L"is the same either way: it is decoded on the CPU.\nOn a PC without such a GPU| this changes nothing.",
      nullptr, L"igpu", kGpu},
     {kGpuBusy, kPerformance, Kind::GpuBusy, 0xE9D9, L"Graphics card", L"Make way for busy GPU work",
      L"Decode on the CPU while another program (an AI job, a game) keeps the GPU busy.",
-     L"Before decoding on the GPU, Deneb looks at how busy it is. When other programs keep it at this level or more, and "
-     L"the CPU is less busy than the GPU, the image is decoded on the CPU instead, so neither job slows the other down. "
-     L"Off: always on the GPU.",
+     L"On:| when other programs keep the GPU at this level or more, and the CPU is less busy than the GPU, the image "
+     L"is decoded on the CPU, so neither job slows the other down.\nOff:| always on the GPU.",
      nullptr, L"gpu-busy", kGpu},
     {kVram, kPerformance, Kind::Stepper, 0xE8B3, L"Graphics card", L"Video memory per image",
-     L"An image larger than this is streamed to the GPU in tiles.",
-     L"The video memory one image may take on the graphics card. A larger image is kept there as a small overview and the "
-     L"1024 × 1024 tiles on screen, loaded as you pan and zoom. 128 MB holds a 24-megapixel 8-bit image whole. More "
-     L"streams less on a card with memory to spare; less leaves it to other programs.",
+     L"An image larger than this goes to the graphics card in tiles.",
+     L"A larger image is kept there as a small overview and the tiles on screen, loaded as you pan and zoom. 128 MB "
+     L"holds a 24-megapixel 8-bit image whole.\nMore:| fewer images go in tiles, on a card with memory to "
+     L"spare.\nLess:| leaves the memory to other programs.",
      nullptr, L"vram-budget", kIdCount},
     {kRam, kPerformance, Kind::Dropdown, 0xF156, L"Memory", L"Memory for decoded images",
      L"Room for the images read ahead, a file's pages and an animation's frames.",
-     L"Deneb decodes the files next to the one on screen ahead of time, so they open at once, and keeps the pages of a "
-     L"multi-page TIFF, FITS or DICOM file and the frames of an animation. Auto is two fifths of this PC's memory, from "
-     L"1 to 12 GB. More helps long DICOM series and 4K animations; less leaves memory to other programs, and pages are "
-     L"then decoded again when they come back.",
-     L"Config › Memory budget", L"ram-budget", kIdCount},
+     L"The files next to the one on screen are decoded ahead of time, so they open at once.\nAuto:| two fifths of this "
+     L"PC's memory, from 1 to 12 GB.\nMore:| helps long DICOM series and 4K animations.\nLess:| leaves memory to other "
+     L"programs; pages are then decoded again when they come back.",
+     nullptr, L"ram-budget", kIdCount},
 
     {kBackground, kView, Kind::Swatches, 0xE793, L"Around the image", L"Background",
      L"The colour around the image and behind its transparent parts.",
-     L"Dark is easy on the eyes and lets most photos stand out; black suits astronomy and night scenes; gray is neutral "
-     L"for judging colour and tone; white shows dark logos and line art.",
-     L"Config › Background", L"background", kIdCount},
+     L"Dark:| easy on the eyes, and most photos stand out on it.\nBlack:| for astronomy and night scenes.\nGray:| "
+     L"neutral, for judging colour and tone.\nWhite:| shows dark logos and line art.",
+     nullptr, L"background", kIdCount},
     {kFilter, kView, Kind::Dropdown, 0xE71C, L"Around the image", L"Zoom filter",
      L"How the image is smoothed when it is shown smaller than 100 %.",
-     L"Shown smaller, each screen pixel stands for several image pixels, and the filter decides how they are blended. "
-     L"With the pixel grid off it smooths zooming in as well. Press S while viewing to switch to nearest neighbour and back.",
-     L"Config › Zoom filter · S", L"filter", kIdCount},
+     L"Catmull-Rom:| sharp and clean, the default.\nMitchell:| softer, with fewer halos.\nLanczos:| the sharpest; hard "
+     L"edges may ring.\nLinear:| soft and simple.\nNearest neighbour:| no smoothing, every pixel as it is. The key "
+     L"goes to it and back.\nWith the pixel grid off| the filter smooths zooming in as well.",
+     nullptr, L"filter", kIdCount, L"Config/Zoom filter\tNearest neighbour"},
     {kGrid, kView, Kind::Toggle, 0xE80A, L"Zoomed in", L"Pixel grid",
      L"Outline each pixel from 800 % up.",
-     L"Lines between the pixels when zoomed in to 800 % or more, so single pixels can be told apart and counted. Off: "
-     L"zooming in past 100 % is smooth, with the zoom filter, instead of showing hard pixels.",
-     L"View › Pixel grid · G", L"grid", kIdCount},
+     L"On:| lines between the pixels from 800 % up, so that they can be told apart and counted.\nOff:| zooming in past "
+     L"100 % is smooth, with the zoom filter, instead of showing hard pixels.",
+     L"View › Pixel grid", L"grid", kIdCount, L"View\tPixel grid"},
     {kValues, kView, Kind::Toggle, 0xE8EF, L"Zoomed in", L"Pixel values",
      L"Write each pixel's value on it from 800 % up.",
-     L"Zoomed in to 800 % or more, each pixel shows its value: R, G and B of a colour image, the gray value of a gray "
-     L"one, in the file's own bit depth.",
-     L"View › Pixel values · V", L"values", kIdCount},
+     L"R, G and B of a colour image, or the one value of a gray one, in the file's own bit depth.",
+     L"View › Pixel values", L"values", kIdCount, L"View\tPixel values"},
     {kStatus, kView, Kind::Toggle, 0xE8A1, L"Panels", L"Status panel",
-     L"The bar at the bottom: the file, its size and format, the zoom and what the levels do.",
-     L"Tab shows and hides it while viewing; this is how every Deneb window has it, the open ones too.",
-     L"View › Status panel · Tab", L"status-panel", kIdCount},
+     L"The bar at the bottom: the file, its size and format, the zoom and what the stretch does.",
+     L"The key shows and hides it while you view. This is how every Deneb window has it, the open ones too.",
+     L"View › Status panel", L"status-panel", kIdCount, L"View\tStatus panel"},
     {kPointer, kView, Kind::Toggle, 0xEF3C, L"Panels", L"Value under the pointer",
      L"Show the pointer's image coordinates and the pixel's value in the status panel.",
-     L"As the pointer moves over the image, the right end of the status panel follows it: the pixel's coordinates (x, y) "
-     L"and its value, R, G and B (and A) of a colour image or the gray value, in the file's own bit depth. Off keeps the "
-     L"panel still while the mouse moves; zoomed in, Pixel values still write each pixel's value on it.",
+     L"On:| the right end of the status panel follows the pointer: the pixel's coordinates (x, y) and its value, in "
+     L"the file's own bit depth.\nOff:| the panel keeps still while the mouse moves. Zoomed in, Pixel values still "
+     L"writes each value on its pixel.",
      nullptr, L"pointer-value", kStatus},
     {kInfo, kView, Kind::Toggle, 0xE946, L"Panels", L"Info panel",
-     L"The file's details and EXIF, open from the start.",
-     L"The panel lists the file, its size and format, then the camera, exposure, lens and date taken, grouped under "
-     L"icons. I shows and hides it while viewing; this is how every Deneb window has it, the open ones too.",
-     L"View › Info panel · I", L"info", kIdCount},
+     L"The file's details, EXIF and XMP, open from the start.",
+     L"The file, its size and format, then the camera, exposure, lens, date and place, the rating and the rest of its "
+     L"XMP. The key shows and hides it while you view. This is how every Deneb window has it, the open ones too.",
+     L"View › Info panel", L"info", kIdCount, L"View\tInfo panel"},
     {kDebug, kView, Kind::Toggle, 0xEBE8, L"Panels", L"Debug lines in the info panel",
      L"Add technical lines: colour, bytes, value range, timing, GPU and cache.",
      L"For checking how a file was read: its colour handling, the bytes in memory, the range of its values, how long "
      L"decoding took and where (CPU or GPU), and what the cache holds.",
      nullptr, L"debug_info", kIdCount},
     {kToolBar, kView, Kind::Toggle, 0xE9E9, L"Panels", L"Adjust tool icons",
-     L"The icons at the lower right that open brightness, curves, colour and the other tools.",
-     L"Off hides them for a cleaner view. The tools still open with their keys (B, H, J, U, C, T) and from the Adjust menu.",
-     L"Config › View adjust tools", L"tool-bar", kIdCount},
+     L"The icons that open the adjust and measure tools and turn the image.",
+     L"Off:| a cleaner view. The tools still open with their keys and from the Adjust and Measure menus.",
+     nullptr, L"tool-bar", kIdCount, L"Config\tView adjust tools"},
     {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags",
      L"Show the tags marked on an image while the tag tool is closed.",
-     L"Point tags are numbered marks with a short label on spots of a large image, kept in its XMP. The tag tool (D) "
-     L"always shows them; this shows them the rest of the time too.",
-     L"View › Show point tags · Ctrl+Shift+D", L"point-tags", kIdCount},
+     L"Numbered marks with a short label on spots of an image, kept in its XMP. The tag tool always shows them; this "
+     L"shows them the rest of the time too.",
+     L"View › Show point tags", L"point-tags", kIdCount, L"View\tShow point tags"},
     {kBarEdge, kView, Kind::Segments, 0xE9E9, L"Layout", L"Icon bar",
-     L"The edge of the window the tool icons go along. The colour map's bar takes the opposite edge.",
-     L"The icons of the adjust and measure tools and the turn buttons line up along this edge, and a tool's panel opens "
-     L"beside them. The colour map's bar (View › Colour map › Display colour map) goes to the opposite edge, and steps "
-     L"aside while a slider is up. The icon bar and the two sliders have an edge each: an edge one of the others has "
-     L"swaps them, that one taking the edge this one leaves.",
-     L"Config › Layout › Icon bar", L"tool-bar-edge", kIdCount},
+     L"The edge of the window the tool icons go along. The colour bar takes the opposite one.",
+     L"A tool's panel opens beside its icon.\nAn edge each:| the icon bar and the two sliders never share one. Pick an "
+     L"edge another of them has, and the two swap.",
+     nullptr, L"tool-bar-edge", kIdCount},
     {kFileEdge, kView, Kind::Segments, 0xE8B9, L"Layout", L"File slider",
-     L"The edge the folder's thumbnails come along when you browse (Up / Down).",
-     L"Up and Down bring the folder's images in as thumbnails along this edge, the one on screen in the middle. With "
-     L"the pointer at that edge it comes too: drag the thumbnails, or the round scroll bar beside them to go through a "
-     L"long folder fast. An edge the icon bar or the frame slider has swaps them.",
-     L"Config › Layout › File slider", L"file-slider", kIdCount},
+     L"The edge the folder's thumbnails come along when you browse.",
+     L"The folder's images as thumbnails, the one on screen in the middle. Drag them, or the round scroll bar beside "
+     L"them to go through a long folder fast.\nAn edge each:| pick the edge the icon bar or the frame slider has, and "
+     L"the two swap.",
+     nullptr, L"file-slider", kIdCount},
     {kFrameEdge, kView, Kind::Segments, 0xE786, L"Layout", L"Frame slider",
-     L"The edge an animation's frames or a file's pages come along (Comma / Period).",
-     L"Stepping through the frames of an animation or the pages of a multi-page file brings them in as thumbnails along "
-     L"this edge. With the pointer at that edge it comes too, with a round scroll bar for long animations. An edge the "
-     L"icon bar or the file slider has swaps them.",
-     L"Config › Layout › Frame slider", L"frame-slider", kIdCount},
+     L"The edge an animation's frames or a file's pages come along.",
+     L"Stepping through frames or pages brings them in as thumbnails, with a round scroll bar for long animations.\nAn "
+     L"edge each:| pick the edge the icon bar or the file slider has, and the two swap.",
+     nullptr, L"frame-slider", kIdCount},
     {kSliderHover, kView, Kind::Toggle, 0xE962, L"Layout", L"Sliders at the pointer",
      L"Bring a slider up when the pointer rests at its edge of the window.",
-     L"Rest the pointer at the file slider's or the frame slider's edge for a moment and it comes up; it goes again when "
-     L"the pointer leaves it. Off: only the keys bring them up.",
-     L"Config › Layout › Sliders at the pointer", L"slider-hover", kIdCount},
+     L"On:| rest the pointer at a slider's edge for a moment and it comes up; it goes again when the pointer leaves "
+     L"it.\nOff:| only the keys bring the sliders up.",
+     nullptr, L"slider-hover", kIdCount, L"Config/Layout\tSliders at the pointer (rest it at their edge)"},
 
     {kRButton, kMouse, Kind::Segments, 0xE962, L"Mouse", L"Right button",
      L"What the right mouse button does on the image.",
-     L"Select a region: a right drag draws a region (ROI) to measure, crop, copy or adjust; the menu is on Alt+Space, the "
-     L"title-bar icon and the Menu key. Open the menu: a right click opens the menu, and Shift+drag selects a region.",
+     L"Select a region:| a right drag marks a region to copy, crop, measure or adjust. The menu is on the Menu key, "
+     L"Alt+Space and the title-bar icon.\nOpen the menu:| a right click opens the menu, and Shift+drag selects a "
+     L"region.",
      nullptr, L"RButton", kIdCount},
     {kWheel, kMouse, Kind::Dropdown, 0xE8A3, L"Mouse", L"Wheel zoom",
      L"How far one notch of the mouse wheel zooms.",
-     L"Zoom levels steps through fixed zooms (100, 150, 200, 300 % …), so 100 % is never more than a notch or two away. "
-     L"The others multiply the zoom by a factor each notch. Ctrl+wheel is always ×1.1, and a precision touchpad zooms "
-     L"smoothly either way.",
-     L"Config › Wheel zoom", L"wheel-zoom", kIdCount},
+     L"Zoom levels:| 100, 150, 200, 300 % and so on, so 100 % is never more than a notch or two away.\n×2, ×1.25, "
+     L"×1.1:| the zoom times that, each notch.\nEither way| Fine zoom goes by ×1.1, and a precision touchpad zooms "
+     L"smoothly.",
+     nullptr, L"wheel-zoom", kIdCount},
     {kRememberPos, kMouse, Kind::Toggle, 0xE7B7, L"Window", L"Remember window position",
      L"Open a new window where the last one was closed.",
-     L"The window's top-left corner goes where the last Deneb window was when it closed, on that monitor while it is "
-     L"connected. Its size still comes from the image. Off: each window opens in the middle of the monitor the pointer "
-     L"is on.",
-     L"Config › Remember window position", L"remember-position", kIdCount},
+     L"On:| the window's top-left corner goes where the last Deneb window was when it closed, on that monitor while it "
+     L"is connected. Its size still comes from the image.\nOff:| each window opens in the middle of the monitor the "
+     L"pointer is on.",
+     nullptr, L"remember-position", kIdCount, L"Config\tRemember window position"},
     {kResizeOnNext, kMouse, Kind::Toggle, 0xE9A6, L"Window", L"Fit the window on Next / Previous",
      L"Resize the window to each image as you move through a folder.",
-     L"Each image Next, Previous, First or Last goes to sizes the window as opening a file does: 100 %, or smaller to fit "
-     L"the screen. Not while the window is maximized or full screen. Shift+F does it once, for the image on screen.",
-     L"Config › Resize window to image on Next / Previous", L"resize-window-on-next", kIdCount},
+     L"On:| each image you go to sizes the window as opening a file does: 100 %, or smaller to fit the screen. Not "
+     L"while the window is maximized or full screen.\nOff:| the window stays as it is. Fit window to image, in the "
+     L"View menu, does it once.",
+     nullptr, L"resize-window-on-next", kIdCount, L"Config\tResize window to image on Next / Previous"},
     {kFullScreen, kMouse, Kind::Toggle, 0xE740, L"Window", L"Open in full screen",
-     L"Open each new window full screen, as F11 makes it.",
-     L"A new Deneb window covers the monitor it opens on, with no frame or title bar. F11 or Enter brings the window "
-     L"back, the size the image gave it; Esc leaves full screen too.",
+     L"Open each new window full screen.",
+     L"The window covers the monitor it opens on, with no frame or title bar. The full-screen key or Esc brings the "
+     L"window back, at the size the image gives it.",
      nullptr, L"open-full-screen", kIdCount},
     {kLoopFolder, kMouse, Kind::Toggle, 0xE8EE, L"Folder", L"Loop through the folder",
      L"Next after the last image goes to the first; Previous before the first, to the last.",
-     L"Next and Previous (the arrow keys, the wheel when it steps images, the mouse's back and forward buttons) go "
-     L"round at the folder's ends, and say so. A key held down still stops at the end. Off: they stop at the first "
-     L"and the last image. Home and End go straight to them either way.",
+     L"On:| Next and Previous go round at the folder's ends, and say so. A key held down still stops there.\nOff:| "
+     L"they stop at the first and the last image.",
      nullptr, L"loop-folder", kIdCount},
 
     {k3dOn, kInput, Kind::Toggle, 0xE962, L"3D mouse", L"Use a 3D mouse",
-     L"Pan, zoom and work the B, H and J panels with a 3D mouse (3Dconnexion SpaceMouse and its kin).",
-     L"Deneb reads the device itself, with or without 3Dconnexion's driver, and only while its window is in "
-     L"front. As it comes, over the view it pans and zooms: pushed or tilted sideways or forward and back the view "
-     L"pans (the push and the tilt added up, as one always brings a little of the other), pushed down it zooms in, "
-     L"pulled up out; browsing, frames and the colour map are off until given an axis. While B, H or J is open the cap "
-     L"moves that panel alone, the view neither pans nor zooms: with B or J the pushes and the tilts move its handle, "
-     L"and in J pushing down raises the saturation (pulling up lowers it) and a twist clockwise turns the hue round "
-     L"the ring; with the tone levels (H), pushed sideways the end opposite the push comes in (pushed back, it goes "
-     L"out again, then the other end comes in), pushed down both ends come in about the mid handle (pulled up, out), "
-     L"pushed away the shadows and highlights go up together, tilted the mid handle goes the way of the tilt (right: "
-     L"darker midtones, forward: more midtone contrast), twisted clockwise the curve turns clockwise (shadows up, "
-     L"highlights down). Every axis acts at once. One undo step for each "
-     L"move of the cap. Its left button puts the open panel's values back, its right one slows it to a quarter "
-     L"(again: full speed). Which axis and which button does what is given on the Keys page, with the keys: pick an "
-     L"action there (Pan left, Zoom in, Hue clockwise …), click Add an input, and push, tilt or twist the cap that "
-     L"way, or press a button (3D button 1, 2 …).",
-     L"Config › 3D mouse", L"3d-mouse", kIdCount},
+     L"Pan, zoom and work the colour panels with a 3Dconnexion SpaceMouse or the like.",
+     L"Read from the device itself, with or without 3Dconnexion's driver, while Deneb's window is in front.\nOver the "
+     L"image:| push or tilt the cap to pan, press it down to zoom in, pull it up to zoom out.\nWith a colour panel "
+     L"open| the cap works that panel alone: it moves the handle, and in the colour circle a press raises the "
+     L"saturation and a twist turns the hue.\nThe buttons:| the left one resets the open panel, the right one slows "
+     L"the cap to a quarter, and back.\nTo change any of it,| pick the action on the Keys & help page, click Add an "
+     L"input, and move the cap that way or press a button.",
+     nullptr, L"3d-mouse", kIdCount, L"Config\t3D mouse"},
     {k3dPanX, kInput, Kind::Dropdown, 0xE72A, L"3D mouse", L"Pan left / right",
      L"The axis that pans the view sideways.",
      L"Positive pans the view to the right: the image's right part comes in. With B or J open it moves the "
@@ -680,26 +727,24 @@ const Item kItems[kIdCount] = {
      nullptr, L"3d-mouse-colormap", k3dOn},
     {k3dSpeed, kInput, Kind::Slider, 0xEC4A, L"3D mouse", L"Speed",
      L"How fast every action goes at full deflection.",
-     L"100 % pans about 1600 pixels, zooms in two doublings, turns the hue half way round and steps 20 images or "
-     L"30 frames a second at full deflection. A light touch goes much slower: the speed grows with the square of "
-     L"how far an axis is pushed.",
+     L"100 %| at a full push: about 1600 pixels, two doublings of the zoom, half a turn of the hue, 20 images or 30 "
+     L"frames a second.\nA light touch| goes much slower: the speed grows with the square of how far an axis is pushed.",
      nullptr, L"3d-mouse-speed", k3dOn},
     {k3dDead, kInput, Kind::Slider, 0xE769, L"3D mouse", L"Dead zone",
      L"How far an axis may be off its centre and still be at rest.",
-     L"A cap at rest never reads quite 0. Raise it if the view creeps with the cap let go; lower it for a "
-     L"lighter touch. The axes under Use a 3D mouse show it shaded about their centres.",
+     L"A cap at rest never reads quite 0.\nRaise it| when the view creeps with the cap let go.\nLower it| for a "
+     L"lighter touch. The bars under Use a 3D mouse show it shaded about their centres.",
      nullptr, L"3d-mouse-dead-zone", k3dOn},
 
     {kJoyOn, kInput, Kind::Toggle, 0xE7FC, L"Joystick / gamepad", L"Use a joystick or gamepad",
-     L"Pan, zoom and move the colour panels' handles with a joystick or a gamepad.",
-     L"Any joystick or gamepad Windows sees as a game controller, while Deneb's window is in front. As it "
-     L"comes: the left stick pans, the triggers zoom (the right one in), and with J open the right "
-     L"stick turns the hue and, pushed up, raises the saturation. Gamepads differ: an Xbox pad has its right "
-     L"stick on Rx and Ry and the triggers on Z; others have the right stick on Z and Rz. With no colour panel "
-     L"open, the right stick across steps through the folder's images and up and down through an animation's "
-     L"frames or a file's pages. Which axis and which button does what is given on the Keys page, with the keys: "
-     L"pick an action there, click Add an input, and move the stick that way, or press a button (Pad button 1 …).",
-     L"Config › Joystick / gamepad", L"joystick", kIdCount},
+     L"Pan, zoom, step through images and work the colour circle with a joystick or a gamepad.",
+     L"Any joystick or gamepad Windows sees as a game controller, while Deneb's window is in front.\nOver the image:| "
+     L"the left stick pans, the triggers zoom, and the right stick steps through the folder (across) and through "
+     L"frames or pages (up and down).\nIn the colour circle| the right stick turns the hue and, pushed up, raises the "
+     L"saturation.\nGamepads differ:| an Xbox pad has its right stick on Rx and Ry and the triggers on Z; others have "
+     L"the right stick on Z and Rz.\nTo change any of it,| pick the action on the Keys & help page, click Add an "
+     L"input, and move the stick that way or press a button.",
+     nullptr, L"joystick", kIdCount, L"Config\tJoystick / gamepad"},
     {kJoyPanX, kInput, Kind::Dropdown, 0xE72A, L"Joystick / gamepad", L"Pan left / right",
      L"The axis that pans the view sideways.",
      L"Positive pans the view to the right: the image's right part comes in. With B or J open it moves the "
@@ -776,90 +821,90 @@ const Item kItems[kIdCount] = {
      nullptr, L"joystick-colormap", kJoyOn},
     {kJoySpeed, kInput, Kind::Slider, 0xEC4A, L"Joystick / gamepad", L"Speed",
      L"How fast every action goes at full deflection.",
-     L"100 % pans about 1600 pixels, zooms in two doublings, turns the hue half way round and steps 20 images or "
-     L"30 frames a second at full deflection. A light touch goes much slower: the speed grows with the square of "
-     L"how far an axis is pushed.",
+     L"100 %| at a full push: about 1600 pixels, two doublings of the zoom, half a turn of the hue, 20 images or 30 "
+     L"frames a second.\nA light touch| goes much slower: the speed grows with the square of how far an axis is pushed.",
      nullptr, L"joystick-speed", kJoyOn},
     {kJoyDead, kInput, Kind::Slider, 0xE769, L"Joystick / gamepad", L"Dead zone",
      L"How far an axis may be off its centre and still be at rest.",
-     L"A stick let go rests a little off its centre. Raise it if the view creeps with the sticks let go; lower "
-     L"it for a lighter touch. The axes under Use a joystick or gamepad show it shaded about their centres.",
+     L"A stick let go rests a little off its centre.\nRaise it| when the view creeps with the sticks let go.\nLower "
+     L"it| for a lighter touch. The bars under Use a joystick or gamepad show it shaded about their centres.",
      nullptr, L"joystick-dead-zone", kJoyOn},
 
     {kColorMgmt, kColour, Kind::Toggle, 0xE790, L"Colour management", L"Colour management",
      L"Show images in their true colours on this monitor, from their colour profiles.",
-     L"As Photoshop or a browser does: each image's colour profile (its ICC profile, or the colour space a camera JPEG "
-     L"names) is converted to the monitor's, so a wide-gamut photo looks right on any monitor and an sRGB one is not "
-     L"oversaturated on a wide-gamut screen. Off: the values go to the monitor as they are stored.",
-     L"Config › Colour management", L"color-management", kIdCount},
+     L"On:| as Photoshop or a browser does, each image's colour profile is converted to the monitor's. A wide-gamut "
+     L"photo looks right on any monitor, and an sRGB one is not oversaturated on a wide-gamut screen.\nOff:| the "
+     L"values go to the monitor as they are stored.",
+     nullptr, L"color-management", kIdCount, L"Config\tColour management (the monitor's profile)"},
     {kProfile, kColour, Kind::Path, 0xE7F4, L"Colour management", L"Monitor profile",
      L"An ICC profile to use instead of the one Windows gives the monitor.",
-     L"Leave it empty to use the profile Windows has for the monitor the window is on. Pick an .icc or .icm file only "
-     L"when that one is wrong or missing, for example a calibration profile Windows does not know about.",
+     L"Leave it empty| for the profile Windows has for the monitor the window is on.\nPick an .icc or .icm file| only "
+     L"when that one is wrong or missing, such as a calibration profile Windows does not know about.",
      nullptr, L"display-profile", kColorMgmt},
-    {kAutoStretch, kColour, Kind::Segments, 0xE9D2, L"Colour map", L"Auto stretch (A)",
-     L"How A spreads the image's values over the screen, gray or a colour map.",
-     L"STF, the screen transfer function of astronomy programs, shows linear data, an astronomical image above all, "
-     L"with the background dark and the faint detail lifted. Min .. max spreads the darkest to the lightest value over "
-     L"black to white. A turns the stretch on and off while viewing; it only changes how the image is shown, never the "
-     L"file.",
-     L"View › Colour map › Auto · A", L"auto-stretch", kIdCount},
-    {kLevelsClip, kColour, Kind::Segments, 0xE9D2, L"Tone levels", L"Auto button (H)",
+    {kAutoStretch, kColour, Kind::Segments, 0xE9D2, L"Gray images", L"Auto stretch",
+     L"How Auto stretch spreads a gray image's values over the screen.",
+     L"STF:| the screen transfer function of astronomy programs, for linear data: the background dark and the faint "
+     L"detail lifted.\nMin .. max:| the darkest value black, the lightest white.\nThe key| turns the stretch on and "
+     L"off while you view. Only the view changes, never the file.",
+     L"View › Colour map › Auto", L"auto-stretch", kIdCount, L"View/Colour map\tAuto stretch"},
+    {kLevelsClip, kColour, Kind::Segments, 0xE9D2, L"Tone levels", L"Auto button",
      L"How much of the image the tone levels' Auto lets go to black, and as much to white.",
-     L"Auto puts the black point where this share of the samples (of the selection when there is one) is darker, and "
-     L"the white point where as much is lighter. 0.1 % keeps nearly every tone; 0.5 % gives more contrast. A "
-     L"right-click on Auto steps through them. This is an adjustment, kept with the file; A's auto stretch above only "
-     L"changes how the image is shown.",
+     L"0.1 %:| keeps nearly every tone.\n0.5 %:| gives more contrast.\nOf the selected region| when there is one. A "
+     L"right-click on Auto steps through the three.\nUnlike Auto stretch| this is an adjustment, kept with the file.",
      L"Tone levels › Auto · right-click", L"levels-auto-clip", kIdCount},
-    {kFitsColor, kColour, Kind::Toggle, 0xE9D2, L"Colour FITS", L"Open with auto colour (T)",
+    {kFitsColor, kColour, Kind::Toggle, 0xE9D2, L"Colour FITS", L"Open with auto colour",
      L"Open a colour FITS picture with its auto colour, as a gray one opens stretched.",
      L"A colour FITS picture (a debayered frame, or red, green and blue planes) holds linear values: as stored it is "
-     L"dark, its sky often green. On, it opens with what T gives it: each colour's curve takes its own sky background "
-     L"to the same gray and lifts the faint detail. It is an adjustment, not a stretch: Ctrl+Z takes it off, the tone "
-     L"levels (H) and curves (C) go on from it, and the file stays as it is unless you save it. Off: it opens as "
-     L"stored, and T gives the same.",
-     L"Adjust › Auto colour on open", L"fits-auto-color", kIdCount},
+     L"dark, its sky often green.\nOn:| it opens with what Auto colour gives it: each colour's sky brought to the same "
+     L"gray, the faint detail lifted. This is an adjustment, not a stretch: Undo takes it off, and the file stays as "
+     L"it is unless you save it.\nOff:| it opens as stored.",
+     nullptr, L"fits-auto-color", kIdCount, L"Adjust\tAuto colour on open (colour FITS)"},
 
     {kRawDevelop, kRaw, Kind::Toggle, 0xE91B, L"Developing", L"Develop RAW files",
      L"Develop the sensor data. Off: show the camera's own preview picture, much faster.",
-     L"Every RAW file carries a picture the camera made. Off, Deneb shows that picture at once. On, Deneb develops the "
-     L"sensor data itself: slower, but it shows what the sensor recorded at its full bit depth, for pixel values and "
-     L"adjustments.",
-     L"Config › Develop RAW", L"raw-develop", kIdCount},
+     L"On:| Deneb develops the sensor data: slower, but at its full bit depth, for pixel values and "
+     L"adjustments.\nOff:| the picture the camera put in the file, at once.\nFor one file,| Redevelop RAW in the View "
+     L"menu develops it without changing this.",
+     nullptr, L"raw-develop", kIdCount, L"Config\tDevelop RAW (off: the camera's embedded picture)"},
     {kCameraColor, kRaw, Kind::Toggle, 0xE771, L"Developing", L"Camera colour",
      L"Match a developed RAW's colour and tone to the camera's own picture.",
-     L"On, a developed RAW takes its colour and tone from the picture the camera made, so it looks as it did on the "
-     L"camera's screen. Off: in LibRaw's own colour, often flatter.",
-     L"Config › Camera colour for RAW", L"camera-color", kRawDevelop},
+     L"On:| the colour and tone of the picture the camera made, as you saw it on the camera's screen.\nOff:| LibRaw's "
+     L"own colour, often flatter.",
+     nullptr, L"camera-color", kRawDevelop, L"Config\tCamera colour for RAW (matched to its own picture)"},
     {kLens, kRaw, Kind::Toggle, 0xE93C, L"Developing", L"Lens correction",
      L"Straighten the lens's distortion as the camera does in its own picture.",
-     L"From the correction the camera wrote into the file (Sony, Fujifilm, Nikon Z, Panasonic, Leica, Canon CR3 and DNGs "
-     L"that carry one). Off: the picture as the lens drew it on the sensor. The lens icon on the status bar shows "
-     L"whether a RAW was corrected.",
-     L"View › Lens correction · Shift+L", L"lens-correction", kRawDevelop},
+     L"On:| with the correction the camera wrote into the file: Sony, Fujifilm, Nikon Z, Panasonic, Leica, Canon CR3, "
+     L"and DNGs that carry one.\nOff:| the picture as the lens drew it on the sensor.\nThe lens icon| on the status "
+     L"panel shows whether a RAW was corrected.",
+     L"View › Lens correction", L"lens-correction", kRawDevelop, L"View\tLens correction (camera RAW)"},
 
     {kConfirmDelete, kFiles, Kind::Toggle, 0xE74D, L"Files", L"Ask before deleting",
      L"Delete asks first. The file goes to the Recycle Bin either way.",
-     L"Off: Delete moves the file to the Recycle Bin at once and the next image takes its place. It can still be "
-     L"restored from the Recycle Bin.",
-     L"Config › Ask before deleting", L"confirm-delete", kIdCount},
+     L"Off:| the file goes at once, and the next image takes its place. It can still be restored from the Recycle Bin.",
+     nullptr, L"confirm-delete", kIdCount, L"Config\tAsk before deleting"},
     {kEditor, kFiles, Kind::Path, 0xE70F, L"Files", L"External editor",
-     L"The program Q opens the image in (Photoshop, GIMP …).",
-     L"Q hands the file on screen to this program as it is on disk: a crop or adjustment not saved yet is not in it. "
-     L"Empty: Q asks for the program the first time.",
-     L"File › Open in external editor · Q", L"editor", kIdCount},
+     L"The program an image is handed to (Photoshop, GIMP …).",
+     L"It gets the file as it is on disk: a crop or adjustment not saved yet is not in it.\nEmpty:| Deneb asks for the "
+     L"program the first time.",
+     L"File › Open in external editor", L"editor", kIdCount, L"File\tOpen in external editor"},
     {kQuality, kFiles, Kind::Slider, 0xE734, L"Saving", L"JPEG and WebP quality",
      L"The quality Save and Save as write JPEG and WebP files at.",
-     L"Higher keeps more detail and makes larger files. 90 looks the same as the original for nearly every photo; "
-     L"75–85 saves space with little to see; 95–100 is for archiving. Lossless formats (PNG, TIFF …) are not affected. "
-     L"Save as can change it for one file.",
+     L"90:| looks the same as the original for nearly every photo.\n75 to 85:| saves space, with little to see.\n95 to "
+     L"100:| for archiving.\nPNG, TIFF and JPH| have no quality: they keep every value. Save as can change it for one "
+     L"file.",
      L"Save as › Quality", L"save-quality", kIdCount},
     {kSaveXmp, kFiles, Kind::Toggle, 0xE8A5, L"Saving", L"Keep colour edits in XMP",
      L"Save as keeps a colour adjustment beside the pixels instead of in them.",
-     L"On, a colour adjustment of the whole image goes into the new file's XMP and the pixels stay as they were: Deneb "
-     L"and Lightroom show it adjusted, and it can be changed or taken off later. Off, it is applied to the pixels. Save "
-     L"as can change it for one file.",
+     L"On:| an adjustment of the whole image goes into the new file's XMP and the pixels stay as they were. Deneb and "
+     L"Lightroom show it adjusted, and it can be changed or taken off later.\nOff:| it is applied to the pixels.\nSave "
+     L"as| can change it for one file.",
      L"Save as › Colour adjustment", L"save-as-xmp", kIdCount},
+    {kBadge, kFiles, Kind::Toggle, 0xE946, L"Explorer", L"Explorer badge",
+     L"Mark images that have EXIF or point tags on their icons in Explorer.",
+     L"On:| the info sign on images with EXIF, with a + when they have point tags, in every view, small icons and Details "
+     L"too.\nWindows asks| for administrator rights when you apply it.\nExplorer shows the change| once it restarts: sign "
+     L"out and in, or restart Windows.",
+     nullptr, L"explorer-badge", kIdCount, L"Config\tExplorer badge (EXIF, point tags)"},
 };
 
 // The game controller settings: which kind an item is of, which action (k3dPanX .. k3dMap, kJoyPanX ..).
@@ -953,6 +998,7 @@ int Get(Id id, const State& st)
     case kConfirmDelete: return s.confirmDelete;
     case kQuality: return int(s.saveQuality);
     case kSaveXmp: return s.saveAsXmp;
+    case kBadge: return st.badge;
     default: return 0;
     }
 }
@@ -1008,6 +1054,7 @@ void Set(Id id, State& st, int v)
     case kConfirmDelete: s.confirmDelete = v != 0; break;
     case kQuality: s.saveQuality = uint32_t(v); break;
     case kSaveXmp: s.saveAsXmp = v != 0; break;
+    case kBadge: st.badge = v != 0; break;
     default: break;
     }
 }
@@ -1034,8 +1081,26 @@ int Pending()
     return n;
 }
 
+// Running from the Microsoft Store package: Windows lists Deneb for its types from the package's manifest, and the
+// package's registry writes go to a hive of its own, so nothing is linked from here, nor the Explorer badge set.
+bool IsPackaged()
+{
+    UINT32 n = 0;
+    return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
+}
+
+const bool gPackaged = IsPackaged();
+
+std::wstring DenebExe() { return ExeDir() + L"\\Deneb.exe"; }
+
+bool HaveDeneb() { return GetFileAttributesW(DenebExe().c_str()) != INVALID_FILE_ATTRIBUTES; }
+
 // Off while the setting it needs is off (the GPU busy mark without the GPU codec, camera colour without developing).
-bool Disabled(int id) { return kItems[id].needs != kIdCount && !Get(kItems[id].needs, g.now); }
+bool Disabled(int id)
+{
+    if (id == kBadge) return gPackaged || !HaveDeneb();
+    return kItems[id].needs != kIdCount && !Get(kItems[id].needs, g.now);
+}
 
 int Hw()
 {
@@ -1064,7 +1129,7 @@ int OptIndex(int id, int v)
 std::wstring ValueText(int id, const State& st)
 {
     if (const std::wstring* s = Str(Id(id), st))
-        return !s->empty() ? *s : id == kProfile ? L"empty (the profile Windows gives the monitor)" : L"empty (Q asks for the program)";
+        return !s->empty() ? *s : id == kProfile ? L"empty (the profile Windows gives the monitor)" : L"empty (Deneb asks the first time)";
     const int v = Get(Id(id), st);
     switch (kItems[id].kind) {
     case Kind::Toggle: return v ? L"On" : L"Off";
@@ -1081,6 +1146,7 @@ std::wstring ValueText(int id, const State& st)
 
 std::wstring NeedText(int id)
 {
+    if (id == kBadge) return Disabled(id) ? L"Needs the installed Deneb (DenebSetup), not the Microsoft Store's." : L"";
     return Disabled(id) ? L"Works while “" + std::wstring(kItems[kItems[id].needs].title) + L"” is on." : std::wstring();
 }
 
@@ -1090,6 +1156,7 @@ std::wstring WhereText(int id)
     std::wstring s = it.where ? L"In Deneb: " + std::wstring(it.where) + L"     " : std::wstring();
     if (id == kRButton) return s + L"deneb_keys.ini: [Mouse] RButton";
     if (id == kEditor) return s + L"Deneb.ini: [External] editor";
+    if (id == kBadge) return L"Deneb.exe --explorer-badge on | off";
     return s + L"Deneb.ini: " + it.ini;
 }
 
@@ -1151,7 +1218,7 @@ void BuildOptions()
         swprintf(text, std::size(text), L"%g %%", clip / 100.0);
         gOpts[kLevelsClip].push_back({clip, text, L"As Deneb.ini has it"});
     }
-    // As Deneb's Config > Memory budget: Auto, the sizes up to four fifths of this PC's memory, the file's own size.
+    // Auto, the sizes up to four fifths of this PC's memory, the file's own size.
     const uint64_t physical = PhysicalMemoryBytes();
     gOpts[kRam].push_back({0, L"Auto (" + MemorySizeText(RamBudgetBytes(0, physical)) + L")", L"Two fifths of this PC's memory (default)"});
     for (uint32_t gb : kRamSizesGB) {
@@ -1164,6 +1231,17 @@ void BuildOptions()
 }
 
 // ------------------------------------------------------------------------------------------------ reading, writing
+int gCmdKey[kIdCount];  // each setting's action in g.keys (Item::cmd), -1 none
+
+void AttachCommands()
+{
+    for (int id = 0; id < kIdCount; ++id) {
+        const std::wstring cmd = kItems[id].cmd ? kItems[id].cmd : L"";
+        const auto it = std::find_if(g.keys.begin(), g.keys.end(), [&](const KeyItem& k) { return !cmd.empty() && k.section + L"\t" + k.name == cmd; });
+        gCmdKey[id] = it == g.keys.end() ? -1 : int(it - g.keys.begin());
+    }
+}
+
 void LoadModel()
 {
     g.was.s.Load();  // as Deneb reads it (a key missing from the file is added with its default)
@@ -1176,9 +1254,35 @@ void LoadModel()
     }
     const std::wstring rb = Keymap::Value(L"Mouse", L"RButton", L"ROI");
     g.was.rbutton = _wcsnicmp(rb.c_str(), L"Menu", 4) == 0 ? L"Menu" : L"ROI";
+    g.was.badge = ExplorerBadgeOn();
     g.now = g.was;
-    if (!LoadKeyList(g.keysError)) g.keys.clear();
-    else AttachAxisRows();
+    if (!LoadKeyList(g.keysError)) {
+        g.keys.clear();
+    } else {
+        AttachAxisRows();
+        AttachGuide();
+    }
+    AttachCommands();
+}
+
+// The Explorer badge as it is set here: Deneb.exe does it, asking for administrator rights (Windows' UAC). Then as it
+// is: off again when that was refused.
+void ApplyBadge()
+{
+    const std::wstring exe = DenebExe();
+    SHELLEXECUTEINFOW se{sizeof(se)};
+    se.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    se.lpFile = exe.c_str();
+    se.lpParameters = g.now.badge ? L"--explorer-badge on --quiet" : L"--explorer-badge off --quiet";
+    se.nShow = SW_SHOWNORMAL;
+    if (ShellExecuteExW(&se) && se.hProcess) {
+        WaitForSingleObject(se.hProcess, INFINITE);
+        CloseHandle(se.hProcess);
+    }
+    const bool on = ExplorerBadgeOn();
+    if (on != g.now.badge)
+        MessageBoxW(GetActiveWindow(), L"The Explorer badge stays as it was: changing it needs administrator rights.", L"Deneb settings", MB_ICONWARNING);
+    g.now.badge = on;
 }
 
 // Every changed value written, a key at a time (Apply and OK). Returns the keys written, as Deneb is told them:
@@ -1193,6 +1297,10 @@ std::vector<std::wstring> SaveModel()
         if (id == kRButton) {
             WritePrivateProfileStringW(L"Mouse", L"RButton", g.now.rbutton.c_str(), keysPath.c_str());
             keys = true;
+            continue;
+        }
+        if (id == kBadge) {
+            ApplyBadge();
             continue;
         }
         if (id == kEditor) SetIniValue(L"External", L"editor", g.now.editor);
@@ -1239,20 +1347,6 @@ int TellDeneb(const std::vector<std::wstring>& written, HWND from)
 }
 
 // ------------------------------------------------------------------------------------------------ file types
-// Running from the Microsoft Store package: Windows lists Deneb for its types from the package's manifest, and the
-// package's registry writes go to a hive of its own, so nothing is linked from here.
-bool IsPackaged()
-{
-    UINT32 n = 0;
-    return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
-}
-
-const bool gPackaged = IsPackaged();
-
-std::wstring DenebExe() { return ExeDir() + L"\\Deneb.exe"; }
-
-bool HaveDeneb() { return GetFileAttributesW(DenebExe().c_str()) != INVALID_FILE_ATTRIBUTES; }
-
 // Types are ticked here and linked on Apply; not in the Store package, nor without a Deneb.exe beside this program.
 bool CanTick()
 {
@@ -1385,6 +1479,7 @@ ID2D1Factory* gD2D;
 IDWriteFactory* gDW;
 ID2D1DCRenderTarget* gRT;      // one for every window: bound to the DC of the one painting
 ID2D1SolidColorBrush* gBrush;
+ID2D1SolidColorBrush* gLead;   // the bold leads' in a paragraph
 ID2D1StrokeStyle* gDash;
 ID2D1Bitmap* gLogo;
 HBRUSH gEditBrush;
@@ -1462,6 +1557,43 @@ void Label(const std::wstring& s, const D2D1_RECT_F& r, float size, int weight, 
     }
 }
 
+// A text's width on one line, kept: the keycaps and titles of a page are measured again at each layout.
+float WidthOf(const std::wstring& s, float size, int weight)
+{
+    static std::unordered_map<std::wstring, float> known;
+    const auto [it, fresh] = known.try_emplace(s + L'\x01' + wchar_t(int(size * 10)) + wchar_t(weight), 0.f);
+    if (fresh) it->second = Measure(s, size, weight).width;
+    return it->second;
+}
+
+// A setting's help: a paragraph a line, the part of one before a '|' bold and brighter. Its height; drawn when `draw`.
+float Paragraphs(const wchar_t* text, const D2D1_RECT_F& r, bool draw, float a = 1)
+{
+    float y = r.top;
+    for (const wchar_t* p = text; *p;) {
+        const wchar_t* end = wcschr(p, L'\n');
+        if (!end) end = p + wcslen(p);
+        std::wstring line(p, end);
+        const size_t bar = line.find(L'|');
+        if (bar != std::wstring::npos) line.erase(bar, 1);
+        if (y > r.top) y += 6;
+        if (IDWriteTextLayout* l = MakeLayout(line, 13, 400, Wd(r), 4000, kWrap)) {
+            if (bar != std::wstring::npos) l->SetFontWeight(DWRITE_FONT_WEIGHT(600), {0, UINT32(bar)});
+            if (draw) {
+                gBrush->SetColor(Col(col::text2, a));
+                gLead->SetColor(Col(col::text, a));
+                if (bar != std::wstring::npos) l->SetDrawingEffect(gLead, {0, UINT32(bar)});
+                gRT->DrawTextLayout({r.left, y}, l, gBrush);
+            }
+            DWRITE_TEXT_METRICS m;
+            if (SUCCEEDED(l->GetMetrics(&m))) y += m.height;
+            l->Release();
+        }
+        p = *end ? end + 1 : end;
+    }
+    return y - r.top;
+}
+
 void Glyph(wchar_t glyph, float cx, float cy, float size, uint32_t c, float a = 1)
 {
     const wchar_t s[2] = {glyph, 0};
@@ -1504,10 +1636,13 @@ void Ring(float cx, float cy, float rad, uint32_t c, float w = 1, float a = 1)
 enum Zone : uint8_t {
     zNone,
     // the main window: the sidebar, the header, the key editor, the footer
-    zNav, zSearchEdit, zKeyFindEdit, zKeysResetAll, zFolderLink, zKeyChipX, zKeyCapture, zKeyDefault, zKeyClear, zCancel, zApply, zOk,
+    zNav, zSearchEdit, zKeyFindEdit, zKeysResetAll, zFolderLink, zKeyChipX, zKeyCapture, zKeyDefault, zKeyClear, zKeyClose, zCancel,
+    zApply, zOk,
     zTypesAll, zTypesNone,
     // the view under the header (zones from zCard on)
-    zCard, zControl, zSub, zChevron, zClear, zPathEdit, zResetLink, zSearchKeysLink, zScroll, zKeyList, zKeyRow,
+    zCard, zControl, zSub, zChevron, zClear, zPathEdit, zCardKey, zResetLink, zScroll,
+    // the Keys & help page: the topics' list (a focus stop), a topic's settings, the actions (a focus stop)
+    zTopic, zTopicSetting, zKeyList, zKeyRow,
     // the File types page: Default apps, a group's Select all / Clear, a type, its app (a link), the types (a focus stop)
     zTypeWin, zTypeGroup, zTypeChip, zTypeApp, zTypeGrid, zSearchTypesLink,
 };
@@ -1518,10 +1653,21 @@ struct Hit {
     bool operator==(const Hit&) const = default;
 };
 
+// What gives an action, drawn on its row: a key, a controller's axis, what the mouse does, or that nothing does.
+struct Cap {
+    enum What : uint8_t { Key, Axis, Hand, None } what = Key;
+    Chord key{};
+    AxisChip axis{};
+    std::wstring text;  // the mouse's; "No key"
+    float x = 0, cy = 0, w = 0;
+};
+
 // A card's parts, in the view's content (DIPs from the top of the page, not scrolled).
 struct CardBox {
     int id = 0;
     D2D1_RECT_F card{}, title{}, desc{}, need{}, ctrl{}, sub{}, subLabel{}, clear{}, chevron{}, help{}, def{}, reset{}, where{};
+    D2D1_RECT_F keys{}, keyLine{}, keyLink{};  // the keys beside the title; when opened, the line on them and its link
+    std::vector<Cap> caps, lineCaps;           // those keys
     std::vector<D2D1_RECT_F> parts, subParts;  // the segments, swatches, stepper buttons; the threads' modes
     float rowH = 0, base = 0, fullH = 0, titleW = 0;
 };
@@ -1532,11 +1678,20 @@ struct Heading {
     D2D1_RECT_F r;
 };
 
+// An action's row, and a topic's rows on a card under its title, what holds for all of them, and links to its settings.
+struct KeyRow {
+    int item = 0;  // in g.keys
+    D2D1_RECT_F r{}, title{}, about{};
+    std::vector<Cap> caps;
+};
+
 struct KeyGroup {
     std::wstring title;
-    std::vector<int> items;  // indices in g.keys
+    int topic = -1;  // in kTopics; -1: a menu's items with no row in guide.h
+    std::vector<KeyRow> rows;
     float headY = 0;
-    D2D1_RECT_F card{};
+    D2D1_RECT_F intro{}, card{};
+    std::vector<std::pair<int, D2D1_RECT_F>> links;  // settings
 };
 
 // A group of the File types page: its heading, its Select all / Clear link, the card its types are on.
@@ -1545,7 +1700,7 @@ struct TypeGroupBox {
     D2D1_RECT_F head{}, link{}, card{};
 };
 
-constexpr float kSideW = 248, kHeadH = 108, kFootH = 68, kEditorH = 172, kRowH = 38;
+constexpr float kSideW = 248, kHeadH = 108, kFootH = 68;
 constexpr UINT_PTR kAnimTimer = 1;
 
 struct Ui {
@@ -1560,14 +1715,15 @@ struct Ui {
     // the view
     std::vector<CardBox> cards;
     std::vector<Heading> heads;
-    D2D1_RECT_F keysLink{};
-    std::vector<KeyGroup> groups;
+    std::vector<KeyGroup> groups;                          // the actions: the page's, or those a search found
+    std::vector<std::pair<int, D2D1_RECT_F>> topicChips;   // the list of topics at the page's top
+    int growing = -1;                                      // the card being opened, kept in sight as it grows
     float contentH = 0, scroll = 0, scrollTo = 0;
     bool open[kIdCount] = {};
     float openT[kIdCount] = {}, knob[kIdCount] = {};
     // the main window's parts
     D2D1_RECT_F searchBox{}, nav[kPageCount]{}, folderLink{}, keyFindBox{}, resetAll{}, cancel{}, apply{}, ok{}, editor{}, capture{},
-        keyDefault{}, keyClear{};
+        keyDefault{}, keyClear{}, keyClose{}, keyNoteBox{};
     std::vector<D2D1_RECT_F> chips, chipX;
     std::vector<int> chipKind, chipAct;  // each chip's: -1 a key, else the device kind of an axis and its action
     // input
@@ -1576,7 +1732,8 @@ struct Ui {
     bool trackM = false, trackV = false;
     float dragY0 = 0, dragScroll0 = 0;
     // keys
-    int sel = -1;
+    int sel = -1, lastSel = -1;  // the action chosen (its keys in the editor under the list), and the one before
+    bool rowClick = false;       // the last click in the view was on an action's row (a double-click's first)
     bool capturing = false;
     // While capturing: each kind's axes when it began (an axis is taken as it goes half way from there), and whether
     // the next push may be taken (after one is, the axes come back first).
@@ -1633,6 +1790,58 @@ void InvalidateAll()
 }
 
 // ------------------------------------------------------------------------------------------------ layout
+// A keycap's size: on the rows and in the editor, and beside a card's title.
+struct CapSize {
+    float h, font, pad, least, plus;  // its height, its text's size, the room beside that, its least width, the + between two
+};
+constexpr CapSize kCap{23, 12, 16, 26, 14}, kCapSmall{19, 11, 12, 21, 11};
+
+float KeycapWidth(const std::wstring& s, const CapSize& z = kCap) { return std::max(z.least, WidthOf(s, z.font, 600) + z.pad); }
+
+float ChordWidth(const Chord& c, const CapSize& z = kCap)
+{
+    float w = 0;
+    const auto parts = KeyParts(c);
+    for (size_t i = 0; i < parts.size(); ++i) w += KeycapWidth(parts[i], z) + (i ? z.plus : 0.f);
+    return w;
+}
+
+// An axis on a row: its device (3D, Pad), then the way the hand moves it.
+float AxisChipWidth(const AxisChip& c)
+{
+    return WidthOf(c.kind == kInput3dMouse ? L"3D" : L"Pad", 10.5f, 700) + WidthOf(c.text, 12, 600) + 26;
+}
+
+// What gives an action: its keys, the controllers' axes, what the mouse always does.
+std::vector<Cap> CapsOf(const KeyItem& k)
+{
+    std::vector<Cap> out;
+    for (const Chord& c : k.now) {
+        out.push_back({Cap::Key, c});
+        out.back().w = ChordWidth(c);
+    }
+    for (const AxisChip& a : AxisChips(k)) {
+        out.push_back({Cap::Axis, {}, a});
+        out.back().w = AxisChipWidth(a);
+    }
+    if (const wchar_t* h = RowHands(k)) {
+        const std::wstring all = h;
+        for (size_t at = 0; at < all.size();) {
+            const size_t comma = std::min(all.find(L',', at), all.size());
+            const std::wstring t = Trim(all.substr(at, comma - at));
+            out.push_back({Cap::Hand, {}, {}, t});
+            out.back().w = WidthOf(t, 12, 400) + 22;
+            at = comma + 1;
+        }
+    }
+    if (out.empty()) {
+        const std::wstring t = k.keyless ? L"No axis" : L"No key";
+        out.push_back({Cap::None, {}, {}, t});
+        out.back().w = WidthOf(t, 12.5f, 400) + 4;
+    }
+    return out;
+}
+
 float SegWidth(const std::wstring& s) { return Measure(s, 13, 600).width + 30; }
 
 float ControlWidth(int id)
@@ -1680,8 +1889,19 @@ CardBox LayoutCard(int id, float x, float y, float cw)
     const float block = ts.height + 3 + ds.height + (need.empty() ? 0 : 5 + ns.height);
     c.rowH = std::max(70.f, block + 30);
     float ty = y + (c.rowH - block) / 2;
-    c.titleW = std::min(tw, Measure(it.title, 14.5f, 600).width);
+    c.titleW = std::min(tw, WidthOf(it.title, 14.5f, 600));
     c.title = R(tx, ty, tw, ts.height);
+    const int key = gCmdKey[id];
+    if (key >= 0 && WidthOf(it.title, 14.5f, 600) <= tw) {  // its keys beside the title, two at most
+        float kx = tx + c.titleW + 22;
+        for (const Chord& k : g.keys[size_t(key)].now) {
+            const float w = ChordWidth(k, kCapSmall);
+            if (c.caps.size() == 2 || kx + w > tx + tw) break;
+            c.caps.push_back({Cap::Key, k, {}, {}, kx, ty + ts.height / 2, w});
+            c.keys = {tx + c.titleW + 18, ty - 3, kx + w + 4, ty + ts.height + 3};
+            kx += w + 8;
+        }
+    }
     ty += ts.height + 3;
     c.desc = R(tx, ty, tw, ds.height);
     ty += ds.height + 5;
@@ -1732,12 +1952,26 @@ CardBox LayoutCard(int id, float x, float y, float cw)
         base = c.sub.bottom + 16;
     }
     c.base = base;
-    // Opened: what it is for, its default, where else it is.
+    // Opened: what it is for, its key, its default, where else it is.
     const float hw = cw - 58 - 34;
     float oy = base + 14;
-    const D2D1_SIZE_F hs = Measure(it.help, 13, 400, hw, true);
-    c.help = R(tx, oy, hw, hs.height);
-    oy += hs.height + 12;
+    c.help = R(tx, oy, hw, Paragraphs(it.help, R(tx, oy, hw, 1), false));
+    oy = c.help.bottom + 14;
+    if (key >= 0) {
+        c.keyLine = R(tx, oy, hw, 20);
+        const std::vector<Chord>& now = g.keys[size_t(key)].now;
+        float kx = tx + WidthOf(now.empty() ? L"Key: none" : L"Key:", 12.5f, 400) + (now.empty() ? 18.f : 8.f);
+        const wchar_t* link = now.empty() ? L"Give it one" : L"Change";
+        const float lw = WidthOf(link, 12.5f, 600) + 2;
+        for (const Chord& k : now) {
+            const float w = ChordWidth(k, kCapSmall);
+            if (kx + w + 18 + lw > tx + hw) break;
+            c.lineCaps.push_back({Cap::Key, k, {}, {}, kx, oy + 10, w});
+            kx += w + 8;
+        }
+        c.keyLink = R(kx + (now.empty() ? 0.f : 10.f), oy + 1, lw, 18);
+        oy += 26;
+    }
     const float dw = std::min(hw, Measure(L"Default: " + ValueText(id, g.def), 12.5f, 400).width);
     c.def = R(tx, oy, dw + 2, 18);
     c.reset = R(tx + dw + 18, oy, Measure(L"Reset to default", 12.5f, 600).width + 2, 18);
@@ -1756,7 +1990,7 @@ std::vector<int> VisibleIds()
     std::vector<int> out;
     const std::vector<std::wstring> words = Words(WindowText(ui.search));
     for (int id = 0; id < kIdCount; ++id) {
-        if (IsAxisChoice(id)) continue;  // given on the Keys page, with the keys
+        if (IsAxisChoice(id)) continue;  // given on the Keys & help page, with the keys
         const Item& it = kItems[id];
         if (!Searching()) {
             if (it.page == ui.page) out.push_back(id);
@@ -1792,11 +2026,14 @@ std::wstring TypesLinkText()
     return ui.typesQuery == L"*" ? L"Which files open in Deneb? See File types" : L"Open ." + ui.typesQuery + L" files in Deneb: see File types";
 }
 
+float LayoutKeyGroups(float x, float y, float w, bool page);
+
 void LayoutCards()
 {
     ui.cards.clear();
     ui.heads.clear();
-    ui.keysLink = ui.typesLink = {};
+    ui.topicChips.clear();
+    ui.typesLink = {};
     ui.typesQuery.clear();
     const float x = 32, cw = std::min(ui.viewW - 64, 940.f);
     float y = 4;
@@ -1818,12 +2055,16 @@ void LayoutCards()
         y = ui.cards.back().card.bottom;
     }
     if (Searching()) {
-        if (ui.cards.empty()) y = 96;
-        ui.keysLink = R(x + 2, y + 24, Measure(L"Looking for a shortcut? Search the keys for it", 13, 600).width + 4, 22);
-        y = ui.keysLink.bottom;
+        if (!ui.groups.empty()) {  // the actions found after the settings
+            if (!ui.cards.empty()) y += 26;
+            ui.heads.push_back({kPages[kKeys].name, kPages[kKeys].icon, R(x + 2, y, cw, 22)});
+            y = LayoutKeyGroups(x, y + 30, cw, false);
+        } else if (ui.cards.empty()) {
+            y = 96;
+        }
         ui.typesQuery = TypesQuery();
         if (!ui.typesQuery.empty()) {
-            ui.typesLink = R(x + 2, y + 10, Measure(TypesLinkText(), 13, 600).width + 4, 22);
+            ui.typesLink = R(x + 2, y + 14, Measure(TypesLinkText(), 13, 600).width + 4, 22);
             y = ui.typesLink.bottom;
         }
     }
@@ -1906,7 +2147,8 @@ void LayoutTypes()
     if (!g.typesRead) ReadTypes(true);
     ui.cards.clear();
     ui.heads.clear();
-    ui.keysLink = ui.typesLink = {};
+    ui.topicChips.clear();
+    ui.typesLink = {};
     ui.typeGroups.clear();
     ui.typeChips.assign(g.types.size(), {});
     ui.typeApps.assign(g.types.size(), {});
@@ -1962,83 +2204,219 @@ void LayoutTypes()
     if (ui.typeCur >= int(g.types.size())) ui.typeCur = -1;
 }
 
-// The key list's rows: the items whose name, menu or keys have every word of the Find box, under their menu.
+// The actions listed, by topic in guide.h's order, those it has no row for after them under their menu: on the Keys &
+// help page the ones that have every word of its Find box (in their title, name, text, topic, menu, keys, axes), on the
+// Search page those that have every word searched for.
 void BuildKeyGroups()
 {
     ui.groups.clear();
-    const std::vector<std::wstring> words = Words(ui.keyQuery);
-    for (size_t i = 0; i < g.keys.size(); ++i) {
-        const KeyItem& k = g.keys[i];
-        std::wstring hay = SectionTitle(k.section) + L" " + k.name + L" " + ShownText(k.now) + L" " + IniText(k.now);
+    const std::vector<std::wstring> words = Words(Searching() ? WindowText(ui.search) : ui.keyQuery);
+    const auto add = [&](int item, int topic, const std::wstring& title) {
+        const KeyItem& k = g.keys[size_t(item)];
+        std::wstring hay = title + L" " + RowTitle(k) + L" " + k.name + L" " + ShownText(k.now) + L" " + IniText(k.now);
+        if (!k.fixed) hay += L" " + SectionTitle(k.section);
+        if (RowAbout(k)) hay += std::wstring(L" ") + RowAbout(k);
+        if (RowHands(k)) hay += std::wstring(L" ") + RowHands(k);
         for (const AxisChip& a : AxisChips(k)) hay += std::wstring(L" ") + DeviceName(a.kind) + L" " + a.text;
-        if (!HasAll(hay, words)) continue;
-        const std::wstring title = SectionTitle(k.section);
-        auto gr = std::find_if(ui.groups.begin(), ui.groups.end(), [&](const KeyGroup& x) { return x.title == title; });
-        if (gr == ui.groups.end()) {
+        if (!HasAll(hay, words)) return;
+        if (ui.groups.empty() || ui.groups.back().topic != topic || ui.groups.back().title != title) {
             ui.groups.push_back({title});
-            gr = ui.groups.end() - 1;
+            ui.groups.back().topic = topic;
         }
-        gr->items.push_back(int(i));
+        ui.groups.back().rows.push_back({item});
+    };
+    if (g.keys.empty()) return;
+    for (int r = 0; r < kGuideCount; ++r)
+        if (gGuideItem[r] >= 0) add(gGuideItem[r], kGuide[r].topic, kTopics[kGuide[r].topic].title);
+    for (size_t i = 0; i < g.keys.size(); ++i)
+        if (g.keys[i].guide < 0) add(int(i), -1, SectionTitle(g.keys[i].section));
+}
+
+// A row: its title and what it does at the left, what gives it at the right (in lines, when it is much).
+void LayoutKeyRow(KeyRow& row, float x, float y, float w)
+{
+    const KeyItem& k = g.keys[size_t(row.item)];
+    row.caps = CapsOf(k);
+    const float right = x + w - 16, most = std::max(200.f, w * 0.5f), gap = 10, lineH = 30;
+    float capsW = 0, lineW = 0;
+    int lines = 1;
+    std::vector<float> widths;
+    for (Cap& c : row.caps) {
+        if (lineW > 0 && lineW + gap + c.w > most) {
+            widths.push_back(lineW);
+            lineW = 0;
+            ++lines;
+        }
+        c.x = lineW > 0 ? lineW + gap : 0;
+        lineW = c.x + c.w;
+        c.cy = float(lines - 1);  // its line, for now
+        capsW = std::max(capsW, lineW);
     }
+    widths.push_back(lineW);
+    const std::wstring title = RowTitle(k);
+    const float tx = x + 28, tw = std::max(120.f, right - capsW - 24 - tx);
+    const float titleH = WidthOf(title, 13.5f, 600) <= tw ? 19 : Measure(title, 13.5f, 600, tw, true).height;
+    float aboutH = 0;
+    if (const wchar_t* about = RowAbout(k)) {
+        static std::unordered_map<const wchar_t*, std::pair<float, float>> known;  // each text's height at the width it had
+        auto& [atW, h] = known[about];
+        if (atW != tw) {
+            h = Measure(about, 12.5f, 400, tw, true).height;
+            atW = tw;
+        }
+        aboutH = h + 2;
+    }
+    const float h = std::max({38.f, titleH + aboutH + 18, float(lines) * lineH + 8});
+    row.r = R(x, y, w, h);
+    const float ty = y + (h - titleH - aboutH) / 2;
+    row.title = R(tx, ty, tw, titleH);
+    row.about = R(tx, ty + titleH + 2, tw, std::max(0.f, aboutH - 2));
+    for (Cap& c : row.caps) {
+        const int line = int(c.cy);
+        c.x += right - widths[size_t(line)];
+        c.cy = y + h / 2 + (float(line) - float(lines - 1) / 2) * lineH;
+    }
+}
+
+// The topics from y down: titles and rows, on the page itself (`page`) what holds for a topic and its settings too.
+// The end's y.
+float LayoutKeyGroups(float x, float y, float w, bool page)
+{
+    for (KeyGroup& gr : ui.groups) {
+        gr.headY = y;
+        gr.links.clear();
+        gr.intro = {};
+        if (page && gr.topic >= 0) {
+            const GuideTopic& t = kTopics[gr.topic];
+            float lw = 0;
+            for (const Id id : t.settings)
+                if (id != kIdCount) lw += 20 + WidthOf(kItems[id].title, 12.5f, 600) + 18;
+            const bool beside = WidthOf(gr.title, 15, 600) + 24 + lw <= w;  // the links at the title's right, else under it
+            if (!beside && lw > 0) y += 24;
+            float lx = beside ? x + w - lw + 14 : x + 2;
+            for (const Id id : t.settings) {
+                if (id == kIdCount) continue;
+                const float one = 20 + WidthOf(kItems[id].title, 12.5f, 600) + 2;
+                gr.links.push_back({int(id), R(lx, y + 1, one, 22)});
+                lx += one + 16;
+            }
+            y += 26;
+            if (t.intro) {
+                gr.intro = R(x + 2, y, w - 4, Measure(t.intro, 12.5f, 400, w - 4, true).height);
+                y = gr.intro.bottom + 2;
+            }
+            y += 6;
+        } else {
+            y += 28;
+        }
+        const float top = y;
+        for (KeyRow& row : gr.rows) {
+            LayoutKeyRow(row, x, y, w);
+            y = row.r.bottom;
+        }
+        gr.card = R(x, top, w, y - top);
+        y += page ? 26.f : 18.f;
+    }
+    return y;
 }
 
 void LayoutKeys()
 {
+    ui.cards.clear();
+    ui.heads.clear();
+    ui.topicChips.clear();
+    ui.typesLink = {};
     const float x = 32, w = std::min(ui.viewW - 64, 940.f);
     float y = 4;
-    for (KeyGroup& gr : ui.groups) {
-        gr.headY = y;
-        y += 32;
-        gr.card = R(x, y, w, kRowH * float(gr.items.size()));
-        y = gr.card.bottom + 22;
+    if (Trim(ui.keyQuery).empty() && !ui.groups.empty()) {  // the topics, to go to one
+        float cx = x;
+        for (const KeyGroup& gr : ui.groups) {
+            if (gr.topic < 0) continue;
+            const float cw = WidthOf(kTopics[gr.topic].chip, 12.5f, 400) + 24;
+            if (cx > x && cx + cw > x + w) {
+                cx = x;
+                y += 36;
+            }
+            ui.topicChips.push_back({gr.topic, R(cx, y, cw, 28)});
+            cx += cw + 8;
+        }
+        y += 28 + 22;
     }
-    ui.contentH = y + 8;
+    ui.contentH = LayoutKeyGroups(x, y, w, true) + 4;
 }
 
 float MaxScroll() { return std::max(0.f, ui.contentH - ui.viewH); }
 
-float KeycapWidth(const std::wstring& s) { return std::max(26.f, Measure(s, 12, 600).width + 16); }
+// The line under the action's keys: a key two actions have, what the last change did, or what can be given.
+struct EditorText {
+    wchar_t glyph = 0;
+    uint32_t color = col::text3;
+    std::wstring text;
+};
 
-float ChordWidth(const Chord& c)
+EditorText EditorNote()
 {
-    float w = 0;
-    const auto parts = KeyParts(c);
-    for (size_t i = 0; i < parts.size(); ++i) w += KeycapWidth(parts[i]) + (i ? 14.f : 0.f);
-    return w;
+    const KeyItem& k = g.keys[size_t(ui.sel)];
+    std::wstring clash;
+    for (const Chord& c : k.now)
+        for (size_t j = 0; j < g.keys.size(); ++j) {
+            const KeyItem& o = g.keys[j];
+            if (int(j) == ui.sel || !SameScope(k, o) || std::find(o.now.begin(), o.now.end(), c) == o.now.end()) continue;
+            clash += ChordName(c) + (int(j) < ui.sel ? L" does " + Quoted(o) + L", which has it too and comes first. "
+                                                     : L" is on " + Quoted(o) + L" too, but does this one. ");
+        }
+    if (!clash.empty()) return {0xE7BA, col::warn, ui.keyNote + clash};
+    if (!ui.keyNote.empty()) return {0xE946, col::text2, ui.keyNote};
+    if (k.act < 0)
+        return {0, col::text3, L"Click “Add an input”, then press a key, with Ctrl, Shift or Alt if you like, turn the wheel, or press a button of a 3D "
+                               L"mouse or a joystick. A key another action had moves here."};
+    return {0, col::text3, std::wstring(kActAbout[k.act]) + (k.keyless ? L" “Add an axis”: push, tilt or twist the 3D mouse, or move a stick, this row's way."
+                                                                       : L" “Add an input”: a key, a button, or an axis moved this row's way.")};
 }
 
-// An axis on a row: its device (3D, Pad), then the way the hand moves it.
-float AxisChipWidth(const AxisChip& c)
-{
-    return Measure(c.kind == kInput3dMouse ? L"3D" : L"Pad", 10.5f, 700).width + Measure(c.text, 12, 600).width + 26;
-}
-
+// The editor under the list, while an action is chosen: as high as its keys and its line need.
 void LayoutEditor()
 {
     ui.chips.clear();
     ui.chipX.clear();
     ui.chipKind.clear();
     ui.chipAct.clear();
-    ui.capture = ui.keyDefault = ui.keyClear = {};
+    ui.editor = ui.capture = ui.keyDefault = ui.keyClear = ui.keyClose = ui.keyNoteBox = {};
     if (!KeysPage() || ui.sel < 0) return;
-    const D2D1_RECT_F& e = ui.editor;
-    const float x0 = e.left + 32, x1 = e.right - 32;
-    ui.keyClear = R(x1 - 120, e.top + 20, 120, 32);
-    ui.keyDefault = R(ui.keyClear.left - 10 - 150, e.top + 20, 150, 32);
-    float x = x0;
-    const float y = e.top + 72;
+    const float x0 = kSideW + 32, x1 = ui.W - 32;
+    float x = x0, y = 70;  // from the editor's top, for now
+    const auto place = [&](float w) {
+        if (x > x0 && x + w > x1) {
+            x = x0;
+            y += 48;
+        }
+        const D2D1_RECT_F r = R(x, y, w, 40);
+        x += w + 10;
+        return r;
+    };
     const KeyItem& k = g.keys[size_t(ui.sel)];
-    auto chip = [&](float w, int kind, int act) {
-        w += 22 + 30;
-        ui.chips.push_back(R(x, y, w, 40));
-        ui.chipX.push_back(R(x + w - 34, y + 6, 28, 28));
+    const auto chip = [&](float w, int kind, int act) {
+        const D2D1_RECT_F r = place(w + 22 + 30);
+        ui.chips.push_back(r);
+        ui.chipX.push_back(R(r.right - 34, r.top + 6, 28, 28));
         ui.chipKind.push_back(kind);
         ui.chipAct.push_back(act);
-        x += w + 10;
     };
     for (const Chord& c : k.now) chip(ChordWidth(c), -1, -1);
     for (const AxisChip& a : AxisChips(k)) chip(AxisChipWidth(a), a.kind, a.act);
-    ui.capture = R(x, y, std::clamp(x1 - x, 200.f, 360.f), 40);
+    ui.capture = place(std::min(330.f, x1 - x0));
+    y += 40 + 12;
+    const float noteH = std::max(34.f, Measure(EditorNote().text, 12.5f, 400, x1 - x0 - 24, true).height);
+    ui.keyNoteBox = R(x0 + 24, y, x1 - x0 - 24, noteH);
+    ui.keyClose = R(x1 - 30, 17, 32, 32);
+    ui.keyClear = R(ui.keyClose.left - 10 - 104, 17, 104, 32);
+    ui.keyDefault = R(ui.keyClear.left - 10 - 132, 17, 132, 32);
+    const float h = y + noteH + 14, top = ui.H - kFootH - h;
+    ui.editor = R(kSideW, top, ui.W - kSideW, h);
+    const auto down = [&](D2D1_RECT_F& r) { r = R(r.left, r.top + top, Wd(r), Ht(r)); };
+    for (D2D1_RECT_F& r : ui.chips) down(r);
+    for (D2D1_RECT_F& r : ui.chipX) down(r);
+    for (D2D1_RECT_F* r : {&ui.capture, &ui.keyNoteBox, &ui.keyClose, &ui.keyClear, &ui.keyDefault}) down(*r);
 }
 
 void LayoutMain()
@@ -2054,14 +2432,14 @@ void LayoutMain()
     ui.ok = R(x1 - 104, ui.H - kFootH + 17, 104, 34);
     ui.apply = R(ui.ok.left - 10 - 104, ui.ok.top, 104, 34);
     ui.cancel = R(ui.apply.left - 10 - 104, ui.ok.top, 104, 34);
-    ui.keyFindBox = R(x1 - 300, 28, 300, 36);
-    ui.resetAll = R(ui.keyFindBox.left - 12 - 150, 28, 150, 36);
+    const float findW = std::clamp(x1 - kSideW - 32 - 104 - 12 - 16 - WidthOf(kPages[kKeys].name, 28, 600) - 12, 200.f, 300.f);
+    ui.keyFindBox = R(x1 - findW, 28, findW, 36);
+    ui.resetAll = R(ui.keyFindBox.left - 12 - 104, 28, 104, 36);
     ui.typesNone = TypesPage() && CanTick() ? R(x1 - 112, 28, 112, 36) : D2D1_RECT_F{};
     ui.typesAll = TypesPage() && CanTick() ? R(ui.typesNone.left - 10 - 112, 28, 112, 36) : D2D1_RECT_F{};
-    ui.editor = KeysPage() ? R(kSideW, ui.H - kFootH - kEditorH, ui.W - kSideW, kEditorH) : D2D1_RECT_F{};
     LayoutEditor();
     ui.viewW = ui.W - kSideW;
-    ui.viewH = std::max(0.f, ui.H - kHeadH - kFootH - (KeysPage() ? kEditorH : 0));
+    ui.viewH = std::max(0.f, ui.H - kHeadH - kFootH - Ht(ui.editor));
 }
 
 void LayoutView()
@@ -2131,6 +2509,7 @@ float KnobTarget(int id)
 }
 
 Hit HitView(float x, float y);
+void EnsureVisible(float top, float bottom);
 
 void Tick()
 {
@@ -2149,7 +2528,12 @@ void Tick()
         opened |= step(ui.openT[id], ui.open[id] ? 1.f : 0.f, 15, 0.003f);
     }
     const bool scrolled = step(ui.scroll, ui.scrollTo, 18, 0.4f);
-    if (opened) LayoutView();
+    if (opened) {
+        LayoutView();
+        if (const CardBox* c = ui.growing >= 0 ? FindCard(ui.growing) : nullptr) EnsureVisible(c->card.top, c->card.bottom);
+    } else {
+        ui.growing = -1;
+    }
     if (opened || scrolled) {
         PlaceEdits();
         POINT p;
@@ -2171,25 +2555,31 @@ void ScrollTo(float y)
 }
 
 // ------------------------------------------------------------------------------------------------ painting
-bool EnsureRT()
-{
-    if (gRT) return true;
-    const D2D1_RENDER_TARGET_PROPERTIES p =
-        D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
-                                     float(ui.dpi), float(ui.dpi));
-    if (FAILED(gD2D->CreateDCRenderTarget(&p, &gRT))) return false;
-    gRT->CreateSolidColorBrush(Col(0), &gBrush);
-    return gBrush != nullptr;
-}
-
 void DropRT()
 {
     if (gLogo) gLogo->Release();
     if (gBrush) gBrush->Release();
+    if (gLead) gLead->Release();
     if (gRT) gRT->Release();
     gLogo = nullptr;
-    gBrush = nullptr;
+    gBrush = gLead = nullptr;
     gRT = nullptr;
+}
+
+// Drawn by the CPU: this window opens half a second sooner than with a Direct3D device made for it first. A
+// page takes it some 14 ms at the window's own size, 27 ms at 2500 x 1500 (7 and 10 ms with the device).
+bool EnsureRT()
+{
+    if (gRT) return true;
+    const D2D1_RENDER_TARGET_PROPERTIES p =
+        D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+                                     float(ui.dpi), float(ui.dpi));
+    if (FAILED(gD2D->CreateDCRenderTarget(&p, &gRT))) return false;
+    gRT->CreateSolidColorBrush(Col(0), &gBrush);
+    gRT->CreateSolidColorBrush(Col(0), &gLead);
+    if (gBrush && gLead) return true;
+    DropRT();
+    return false;
 }
 
 template <class F>
@@ -2302,27 +2692,26 @@ void PaintDropdown(const D2D1_RECT_F& r, const std::wstring& text, bool hot, boo
     Glyph(0xE70D, r.right - 18, Cy(r), 10, col::text2, a);
 }
 
-// A key and its modifiers as keycaps: Ctrl + Shift + S. The width drawn.
-float DrawChord(const Chord& c, float x, float cy, float a = 1, bool warn = false)
+// A key and its modifiers as keycaps: Ctrl + Shift + S.
+void DrawChord(const Chord& c, float x, float cy, float a = 1, bool warn = false, const CapSize& z = kCap)
 {
-    const float x0 = x;
     const auto parts = KeyParts(c);
+    const float top = cy - (z.h + 1) / 2;
     for (size_t i = 0; i < parts.size(); ++i) {
         if (i) {
-            Label(L"+", R(x, cy - 10, 14, 20), 11.5f, 400, col::text3, kCenter | kMiddle, a);
-            x += 14;
+            Label(L"+", R(x, cy - 10, z.plus, 20), z.font - 0.5f, 400, col::text3, kCenter | kMiddle, a);
+            x += z.plus;
         }
-        const float w = KeycapWidth(parts[i]);
-        FillRound(R(x, cy - 12, w, 25), 5, col::keycapEdge, a);
-        FillRound(R(x, cy - 12, w, 23), 5, col::keycap, a);
-        StrokeRound(R(x, cy - 12, w, 23), 5, warn ? col::warn : col::keycapStroke, 1, a);
-        Label(parts[i], R(x, cy - 12, w, 23), 12, 600, warn ? col::warn : col::text, kCenter | kMiddle, a);
+        const float w = KeycapWidth(parts[i], z);
+        FillRound(R(x, top, w, z.h + 2), 5, col::keycapEdge, a);
+        FillRound(R(x, top, w, z.h), 5, col::keycap, a);
+        StrokeRound(R(x, top, w, z.h), 5, warn ? col::warn : col::keycapStroke, 1, a);
+        Label(parts[i], R(x, top, w, z.h), z.font, 600, warn ? col::warn : col::text, kCenter | kMiddle, a);
         x += w;
     }
-    return x - x0;
 }
 
-float DrawAxisChip(const AxisChip& c, float x, float cy, float a = 1)
+void DrawAxisChip(const AxisChip& c, float x, float cy, float a = 1)
 {
     const wchar_t* dev = c.kind == kInput3dMouse ? L"3D" : L"Pad";
     const float w = AxisChipWidth(c), dw = Measure(dev, 10.5f, 700).width;
@@ -2331,7 +2720,6 @@ float DrawAxisChip(const AxisChip& c, float x, float cy, float a = 1)
     StrokeRound(r, 12, col::accent, 1, a * 0.55f);
     Label(dev, R(x + 10, r.top, dw + 2, 24), 10.5f, 700, col::accent, kMiddle, a);
     Label(c.text, R(x + 16 + dw, r.top, w - dw - 22, 24), 12, 600, col::text, kMiddle, a);
-    return w;
 }
 
 // A key this item has that goes to another one above it (in the same keymap): this one never gets it.
@@ -2343,6 +2731,22 @@ bool Shadowed(int item, const Chord& c)
         if (SameScope(k, o) && std::find(o.now.begin(), o.now.end(), c) != o.now.end()) return true;
     }
     return false;
+}
+
+// What gives an action, at its place on the row: a key that goes to another action in amber; the mouse's in an outline.
+void DrawCap(const Cap& c, int item)
+{
+    switch (c.what) {
+    case Cap::Key: DrawChord(c.key, c.x, c.cy, 1, Shadowed(item, c.key)); break;
+    case Cap::Axis: DrawAxisChip(c.axis, c.x, c.cy); break;
+    case Cap::Hand: {
+        const D2D1_RECT_F r = R(c.x, c.cy - 12, c.w, 24);
+        StrokeRound(r, 12, col::keycapStroke);
+        Label(c.text, r, 12, 400, col::text2, kCenter | kMiddle);
+        break;
+    }
+    case Cap::None: Label(c.text, R(c.x, c.cy - 12, c.w, 24), 12.5f, 400, col::text3, kMiddle); break;
+    }
 }
 
 void PaintControl(const CardBox& c)
@@ -2438,7 +2842,7 @@ void PaintMeter(const CardBox& c, int kind)
     } else {
         line = !L.name.empty() ? L.name : IsTestDevice(L.device) ? L"Test device" : kind == kInput3dMouse ? L"A 3D mouse" : L"A game controller";
         if (L.count > 1) line += L" and " + std::to_wstring(L.count - 1) + L" more";
-        line += L"  ·  what its axes and buttons do is set on the Keys page";
+        line += L"  ·  what its axes and buttons do is on the Keys & help page";
     }
     Label(line, c.subLabel, 12.5f, 400, L.device ? col::text2 : col::text3, kMiddle | kDots);
     static const wchar_t* const kAct[kActCount] = {L"Pan ↔", L"Pan ↕", L"Zoom", L"Pan ↔", L"Pan ↕", L"Hue", L"Saturation",
@@ -2484,6 +2888,7 @@ void PaintCard(const CardBox& c)
     Glyph(it.icon, c.card.left + 29, mid, 18, Disabled(id) ? col::text3 : col::text2);
     Label(it.title, c.title, 14.5f, 600, Disabled(id) ? col::text2 : col::text, kWrap);
     if (NotDefault(id)) Disc(c.title.left + c.titleW + 9, c.title.top + Ht(c.title) / 2 + 0.5f, 3.5f, col::accent);
+    for (const Cap& k : c.caps) DrawChord(k.key, k.x, k.cy, 1, Shadowed(gCmdKey[id], k.key), kCapSmall);
     Label(it.desc, c.desc, 12.5f, 400, col::text2, kWrap);
     if (!Empty(c.need)) Label(NeedText(id), c.need, 12, 400, col::warn, kWrap);
     PaintControl(c);
@@ -2493,7 +2898,13 @@ void PaintCard(const CardBox& c)
     if (Focused(zChevron, id)) FocusRing(c.chevron, 6);
     if (const float a = ui.openT[id]; a > 0.001f) {
         FillR(R(c.title.left, c.base, c.card.right - 20 - c.title.left, 1), col::stroke, a);
-        Label(it.help, c.help, 13, 400, col::text2, kWrap, a);
+        Paragraphs(it.help, c.help, true, a);
+        if (!Empty(c.keyLine)) {
+            Label(g.keys[size_t(gCmdKey[id])].now.empty() ? L"Key: none" : L"Key:", c.keyLine, 12.5f, 400, col::text3, kMiddle, a);
+            for (const Cap& k : c.lineCaps) DrawChord(k.key, k.x, k.cy, a, Shadowed(gCmdKey[id], k.key), kCapSmall);
+            Label(g.keys[size_t(gCmdKey[id])].now.empty() ? L"Give it one" : L"Change", c.keyLink, 12.5f, 600,
+                  Hot(zCardKey, id) ? col::text : col::accent, kMiddle, a);
+        }
         Label(L"Default: " + ValueText(id, g.def), c.def, 12.5f, 400, col::text3, kDots, a);
         if (NotDefault(id)) Label(L"Reset to default", c.reset, 12.5f, 600, Hot(zResetLink, id) ? col::text : col::accent, 0, a);
         Label(WhereText(id), c.where, 12, 400, col::text3, kWrap, a);
@@ -2509,58 +2920,60 @@ D2D1_RECT_F ScrollThumb()
     return R(ui.viewW - 13, ty + 3, 10, th - 6);
 }
 
-void PaintKeys()
+// The topics and their rows, on the page itself or among a search's results.
+void PaintKeyGroups()
 {
     const float top = ui.scroll, bottom = ui.scroll + ui.viewH;
+    const bool page = KeysPage();
+    for (const KeyGroup& gr : ui.groups) {
+        if (gr.card.bottom < top || gr.headY > bottom) continue;
+        const float x = gr.card.left;
+        Label(gr.title, R(x + 2, gr.headY, Wd(gr.card), page ? 24.f : 22.f), page ? 15.f : 13.f, 600, page ? col::text : col::text2, kMiddle);
+        for (const auto& [id, r] : gr.links) {
+            const uint32_t c = Hot(zTopicSetting, id) ? col::text : col::accent;
+            Glyph(0xE713, r.left + 7, Cy(r), 12, c);
+            Label(kItems[id].title, R(r.left + 20, r.top, Wd(r) - 20, Ht(r)), 12.5f, 600, c, kMiddle);
+        }
+        if (!Empty(gr.intro)) Label(kTopics[gr.topic].intro, gr.intro, 12.5f, 400, col::text2, kWrap);
+        FillRound(gr.card, 8, col::card);
+        StrokeRound(gr.card, 8, col::stroke);
+        for (size_t i = 0; i < gr.rows.size(); ++i) {
+            const KeyRow& row = gr.rows[i];
+            if (row.r.bottom < top || row.r.top > bottom) continue;
+            const KeyItem& k = g.keys[size_t(row.item)];
+            const bool sel = row.item == ui.sel;
+            if (i) FillR(R(row.r.left + 16, row.r.top, Wd(row.r) - 32, 1), col::stroke, 0.8f);
+            if (sel) {
+                FillRound(Inset(row.r, 4, 3), 6, col::accentSoft);
+                FillRound(R(row.r.left + 4, Cy(row.r) - 8, 3, 16), 1.5f, col::accent);
+            } else if (Hot(zKeyRow, row.item)) {
+                FillRound(Inset(row.r, 4, 3), 6, col::cardHover);
+            }
+            if (!RowDefault(k)) Disc(row.r.left + 17, row.title.top + 9.5f, 3.5f, col::accent);
+            Label(RowTitle(k), row.title, 13.5f, 600, col::text, kWrap);
+            if (const wchar_t* about = RowAbout(k)) Label(about, row.about, 12.5f, 400, col::text2, kWrap);
+            for (const Cap& c : row.caps) DrawCap(c, row.item);
+            if (sel && Focused(zKeyList)) FocusRing(Inset(row.r, 4, 3), 6);
+        }
+    }
+}
+
+void PaintKeys()
+{
     if (!g.keysError.empty() || ui.groups.empty()) {
         const std::wstring text = !g.keysError.empty() ? g.keysError : L"No action matches “" + Trim(ui.keyQuery) + L"”.";
         Glyph(!g.keysError.empty() ? 0xE7BA : 0xE721, ui.viewW / 2, 70, 30, col::text3);
         Label(text, R(40, 100, ui.viewW - 80, 60), 14, 400, col::text2, kCenter | kWrap);
         return;
     }
-    for (const KeyGroup& gr : ui.groups) {
-        if (gr.card.bottom < top || gr.headY > bottom) continue;
-        Label(gr.title, R(gr.card.left + 2, gr.headY, Wd(gr.card), 22), 13, 600, col::text, kMiddle);
-        FillRound(gr.card, 8, col::card);
-        StrokeRound(gr.card, 8, col::stroke);
-        const float colX = gr.card.left + std::max(270.f, Wd(gr.card) * 0.46f);
-        for (size_t r = 0; r < gr.items.size(); ++r) {
-            const D2D1_RECT_F row = R(gr.card.left, gr.card.top + kRowH * float(r), Wd(gr.card), kRowH);
-            if (row.bottom < top || row.top > bottom) continue;
-            const int item = gr.items[r];
-            const KeyItem& k = g.keys[size_t(item)];
-            const bool sel = item == ui.sel;
-            const float mid = Cy(row);
-            if (r) FillR(R(row.left + 16, row.top, Wd(row) - 32, 1), col::stroke, 0.8f);
-            if (sel) {
-                FillRound(Inset(row, 4, 3), 6, col::accentSoft);
-                FillRound(R(row.left + 4, mid - 8, 3, 16), 1.5f, col::accent);
-            } else if (Hot(zKeyRow, item)) {
-                FillRound(Inset(row, 4, 3), 6, col::cardHover);
-            }
-            if (!RowDefault(k)) Disc(row.left + 18, mid, 3.5f, col::accent);
-            Label(k.name, R(row.left + 30, row.top, colX - row.left - 44, kRowH), 13.5f, sel ? 600 : 400, col::text, kMiddle | kDots);
-            float x = colX;
-            if (RowEmpty(k)) Label(k.keyless ? L"No axis" : L"No key", R(x, row.top, 120, kRowH), 12.5f, 400, col::text3, kMiddle);
-            bool full = false;
-            for (const Chord& c : k.now) {
-                if (x + ChordWidth(c) > row.right - 16) {
-                    full = true;
-                    break;
-                }
-                x += DrawChord(c, x, mid, 1, Shadowed(item, c)) + 14;
-            }
-            for (const AxisChip& a : AxisChips(k)) {
-                if (full || x + AxisChipWidth(a) > row.right - 16) {
-                    full = true;
-                    break;
-                }
-                x += DrawAxisChip(a, x, mid) + 10;
-            }
-            if (full) Label(L"…", R(x, row.top, 20, kRowH), 13, 400, col::text3, kMiddle);
-            if (sel && Focused(zKeyList)) FocusRing(Inset(row, 4, 3), 6);
-        }
+    for (const auto& [topic, r] : ui.topicChips) {
+        const bool hot = Hot(zTopic, topic);
+        FillRound(r, 14, hot ? col::ctrlHover : col::ctrl);
+        StrokeRound(r, 14, col::ctrlStroke);
+        Label(kTopics[topic].chip, r, 12.5f, 400, col::text, kCenter | kMiddle);
+        if (Focused(zTopic, topic)) FocusRing(r, 14);
     }
+    PaintKeyGroups();
 }
 
 // A type: its tick, its extension, and under it the app a double-click opens it in (a link to choose another, in
@@ -2648,17 +3061,14 @@ void PaintView()
         for (const CardBox& c : ui.cards)
             if (c.card.bottom >= ui.scroll && c.card.top <= ui.scroll + ui.viewH) PaintCard(c);
         if (Searching()) {
-            if (ui.cards.empty()) {
+            PaintKeyGroups();
+            if (ui.cards.empty() && ui.groups.empty()) {
                 Glyph(0xE721, ui.viewW / 2, 34, 30, col::text3);
-                Label(L"No setting matches “" + Trim(WindowText(ui.search)) + L"”.", R(32, 62, ui.viewW - 64, 24), 14, 400, col::text2, kCenter);
-                ui.keysLink.left = (ui.viewW - Wd(ui.keysLink)) / 2;
-                ui.keysLink.right = ui.keysLink.left + Wd(ui.keysLink);
+                Label(L"Nothing matches “" + Trim(WindowText(ui.search)) + L"”.", R(32, 62, ui.viewW - 64, 24), 14, 400, col::text2, kCenter);
                 const float tw = Wd(ui.typesLink);
                 ui.typesLink.left = (ui.viewW - tw) / 2;
                 ui.typesLink.right = ui.typesLink.left + tw;
             }
-            Label(L"Looking for a shortcut? Search the keys for it", ui.keysLink, 13, 600, Hot(zSearchKeysLink) ? col::text : col::accent, kMiddle);
-            if (Focused(zSearchKeysLink)) FocusRing(ui.keysLink, 4);
             if (!ui.typesQuery.empty()) {
                 Label(TypesLinkText(), ui.typesLink, 13, 600, Hot(zSearchTypesLink) ? col::text : col::accent, kMiddle);
                 if (Focused(zSearchTypesLink)) FocusRing(ui.typesLink, 4);
@@ -2689,22 +3099,22 @@ void PaintEditor()
     const D2D1_RECT_F& e = ui.editor;
     FillR(e, col::panel);
     FillR(R(e.left, e.top, Wd(e), 1), col::stroke);
-    const float x0 = e.left + 32, x1 = e.right - 32;
-    if (ui.sel < 0) {
-        Glyph(0xE765, Cx(e), e.top + 62, 26, col::text3);
-        Label(g.keysError.empty() ? L"Pick an action in the list to change its keys." : L"No keys to change.", R(x0, e.top + 88, x1 - x0, 22),
-              13.5f, 400, col::text2, kCenter);
-        return;
-    }
+    if (Empty(e)) return;
+    const float x0 = e.left + 32;
     const KeyItem& k = g.keys[size_t(ui.sel)];
-    Label(k.name, R(x0, e.top + 18, ui.keyDefault.left - x0 - 16, 26), 17, 600, col::text, kDots | kMiddle);
-    Label(SectionTitle(k.section), R(x0, e.top + 44, ui.keyDefault.left - x0 - 16, 18), 12.5f, 400, col::text2, kDots);
+    const float titleW = ui.keyDefault.left - x0 - 16;
+    Label(RowTitle(k), R(x0, e.top + 14, titleW, 26), 17, 600, col::text, kDots | kMiddle);
+    Label(k.keyless ? SectionTitle(k.section)
+                    : (k.section == L"Instance" || k.section == L"Browse" ? SectionTitle(k.section) : SectionTitle(k.section) + L" › " + k.name) +
+                          L"   ·   deneb_keys.ini: [" + k.section + L"]",
+          R(x0, e.top + 41, titleW, 18), 12, 400, col::text3, kDots);
     const bool canDefault = !RowDefault(k), canClear = !RowEmpty(k);
     PaintButton(ui.keyDefault, L"Reset to default", canDefault && Hot(zKeyDefault), false, canDefault ? 1.f : 0.4f);
     PaintButton(ui.keyClear, L"Remove all", canClear && Hot(zKeyClear), false, canClear ? 1.f : 0.4f);
     if (Focused(zKeyDefault)) FocusRing(ui.keyDefault, 6);
     if (Focused(zKeyClear)) FocusRing(ui.keyClear, 6);
-    gRT->PushAxisAlignedClip(R(x0 - 4, e.top + 60, x1 - x0 + 8, 70), D2D1_ANTIALIAS_MODE_ALIASED);
+    if (Hot(zKeyClose)) FillRound(ui.keyClose, 6, col::ctrlHover);
+    Glyph(0xE711, Cx(ui.keyClose), Cy(ui.keyClose), 11, col::text2);
     const std::vector<AxisChip> axes = AxisChips(k);
     for (size_t i = 0; i < ui.chips.size() && i < k.now.size() + axes.size(); ++i) {
         const D2D1_RECT_F& c = ui.chips[i];
@@ -2729,32 +3139,10 @@ void PaintEditor()
         Glyph(0xE710, cap.left + 22, Cy(cap), 12, col::text2);
         Label(k.keyless ? L"Add an axis" : L"Add an input", R(cap.left + 42, cap.top, Wd(cap) - 50, Ht(cap)), 13, 600, col::text, kMiddle);
     }
-    gRT->PopAxisAlignedClip();
     if (Focused(zKeyCapture)) FocusRing(cap, 8);
-    // What happened, and what the keys do.
-    std::wstring clash;
-    for (const Chord& c : k.now)
-        for (size_t j = 0; j < g.keys.size(); ++j) {
-            const KeyItem& o = g.keys[j];
-            if (int(j) == ui.sel || !SameScope(k, o) || std::find(o.now.begin(), o.now.end(), c) == o.now.end()) continue;
-            clash += ChordName(c) + (int(j) < ui.sel ? L" goes to " : L" is also on ") + ItemTitle(o) +
-                     (int(j) < ui.sel ? L" (above), not here. " : L", which leaves it to this one. ");
-        }
-    const D2D1_RECT_F note = R(x0 + 24, e.top + 124, x1 - x0 - 24, 40);
-    if (!clash.empty()) {
-        Glyph(0xE7BA, x0 + 8, note.top + 9, 13, col::warn);
-        Label(ui.keyNote + clash, note, 12.5f, 400, col::warn, kWrap);
-    } else if (!ui.keyNote.empty()) {
-        Glyph(0xE946, x0 + 8, note.top + 9, 13, col::text2);
-        Label(ui.keyNote, note, 12.5f, 400, col::text2, kWrap);
-    } else {
-        const std::wstring hint =
-            k.act >= 0 ? std::wstring(kActAbout[k.act]) + (k.keyless ? L" “Add an axis”: push, tilt or twist the 3D mouse, or move a stick, this row's way."
-                                                                    : L" “Add an input”: a key, a button, or an axis moved this row's way.")
-                       : L"Click “Add an input”, then press a key (with Ctrl, Shift or Alt if you like) or a 3D mouse's or a joystick's button. "
-                         L"A key another action had moves here.";
-        Label(hint, note, 12.5f, 400, col::text3, kWrap);
-    }
+    const EditorText note = EditorNote();
+    if (note.glyph) Glyph(note.glyph, x0 + 8, ui.keyNoteBox.top + 9, 13, note.color);
+    Label(note.text, note.glyph ? ui.keyNoteBox : R(x0, ui.keyNoteBox.top, Wd(ui.keyNoteBox) + 24, Ht(ui.keyNoteBox)), 12.5f, 400, note.color, kWrap);
 }
 
 void PaintMain()
@@ -2790,9 +3178,14 @@ void PaintMain()
     std::wstring title, subtitle;
     if (Searching()) {
         title = L"Search";
+        size_t actions = 0;
+        for (const KeyGroup& gr : ui.groups) actions += gr.rows.size();
         const size_t n = ui.cards.size();
         const std::wstring q = L"“" + Trim(WindowText(ui.search)) + L"”";
-        subtitle = n ? std::to_wstring(n) + (n == 1 ? L" setting matches " : L" settings match ") + q : L"Nothing matches " + q;
+        const auto count = [](size_t c, const wchar_t* what) { return std::to_wstring(c) + L" " + what + (c == 1 ? L"" : L"s"); };
+        subtitle = !n && !actions ? L"Nothing matches " + q
+                                  : (n ? count(n, L"setting") : L"") + (n && actions ? L" and " : L"") + (actions ? count(actions, L"action") : L"") +
+                                        (n + actions == 1 ? L" matches " : L" match ") + q;
     } else {
         title = kPages[ui.page].name;
         subtitle = kPages[ui.page].subtitle;
@@ -2806,7 +3199,7 @@ void PaintMain()
         if (kf) FillRound(R(ui.keyFindBox.left + 3, ui.keyFindBox.bottom - 2.5f, Wd(ui.keyFindBox) - 6, 2), 1, col::accent);
         Glyph(0xE721, ui.keyFindBox.left + 19, Cy(ui.keyFindBox), 13, col::text3);
         const bool can = !g.keys.empty();
-        PaintButton(ui.resetAll, L"Reset all", can && Hot(zKeysResetAll), false, can ? 1.f : 0.4f);
+        PaintButton(ui.resetAll, L"Reset keys", can && Hot(zKeysResetAll), false, can ? 1.f : 0.4f);
         if (Focused(zKeysResetAll)) FocusRing(ui.resetAll, 6);
         PaintEditor();
     }
@@ -2974,7 +3367,7 @@ void EnsureVisible(float top, float bottom)
 void ToggleOpen(int id)
 {
     ui.open[id] = !ui.open[id];
-    if (const CardBox* c = FindCard(id); c && ui.open[id]) EnsureVisible(c->card.top, c->card.top + c->fullH);
+    ui.growing = ui.open[id] ? id : -1;
     Animate();
 }
 
@@ -3078,7 +3471,7 @@ unsigned Mods();
 
 std::unordered_map<HANDLE, uint32_t> gButtons;  // each device's buttons held, as last reported
 
-// Capturing an input on the Keys page, an axis of the kind moved: the one gone furthest from where it was when the
+// Capturing an input on the Keys & help page, an axis of the kind moved: the one gone furthest from where it was when the
 // capture began, once it is half way, taken the way it went; then the axes come back before another is taken.
 void CaptureAxis(int kind)
 {
@@ -3101,7 +3494,7 @@ void CaptureAxis(int kind)
     AddAxis(kind, best, bd > 0);
 }
 
-// A report: its axes on the card; capturing an input on the Keys page, a button pressed or an axis pushed is taken.
+// A report: its axes on the card; capturing an input on the Keys & help page, a button pressed or an axis pushed is taken.
 void OnController(const ControllerReport& r)
 {
     if (r.hasButtons) {
@@ -3139,10 +3532,20 @@ void OnController(const ControllerReport& r)
     if (ui.capturing && ui.sel >= 0 && KeysPage()) CaptureAxis(r.kind);
 }
 
+// A page or a search left: no action chosen, the actions listed those of where it goes.
+void PageChanged()
+{
+    ui.sel = -1;
+    ui.capturing = false;
+    ui.scroll = ui.scrollTo = 0;
+    ui.hoverV = {};
+    BuildKeyGroups();
+    Relayout();
+}
+
 void SelectPage(int p)
 {
     ClosePopup();
-    ui.capturing = false;
     ui.lastPage = p;
     if (GetWindowTextLengthW(ui.search)) {
         SetWindowTextW(ui.search, L"");  // EN_CHANGE takes it to lastPage
@@ -3150,9 +3553,7 @@ void SelectPage(int p)
     }
     if (ui.page == p) return;
     ui.page = p;
-    ui.scroll = ui.scrollTo = 0;
-    ui.hoverV = {};
-    Relayout();
+    PageChanged();
 }
 
 void OnSearch()
@@ -3165,17 +3566,20 @@ void OnSearch()
     } else if (!any && Searching()) {
         ui.page = ui.lastPage;
     }
-    ui.scroll = ui.scrollTo = 0;
-    ui.hoverV = {};
-    Relayout();
+    PageChanged();
 }
 
-void SearchKeys()
+// A topic's link to one of its settings: the setting's page, its card opened.
+void ShowSetting(int id)
 {
-    const std::wstring q = Trim(WindowText(ui.search));
-    SelectPage(kKeys);
-    SetWindowTextW(ui.keyFind, q.c_str());
-    SetFocus(ui.keyFind);
+    SelectPage(kItems[id].page);
+    ui.open[id] = true;
+    ui.openT[id] = 1;
+    LayoutView();
+    if (const CardBox* c = FindCard(id)) ScrollTo(c->card.top - 40);
+    ui.focus = {zControl, id};
+    PlaceEdits();
+    InvalidateAll();
 }
 
 // ------------------------------------------------------------------------------------------------ the file types
@@ -3291,9 +3695,14 @@ void OpenTypesFromSearch()
 void KeysChanged()
 {
     ui.saved = false;
-    LayoutMain();
-    LayoutView();
-    InvalidateAll();
+    Relayout();
+}
+
+// Said under the action's keys.
+void KeyNote(const std::wstring& note)
+{
+    ui.keyNote = note;
+    Relayout();
 }
 
 void OnKeyFind()
@@ -3308,28 +3717,77 @@ void OnKeyFind()
 std::vector<int> KeyOrder()
 {
     std::vector<int> out;
-    for (const KeyGroup& gr : ui.groups) out.insert(out.end(), gr.items.begin(), gr.items.end());
+    for (const KeyGroup& gr : ui.groups)
+        for (const KeyRow& row : gr.rows)
+            if (!g.keys[size_t(row.item)].fixed) out.push_back(row.item);
     return out;
+}
+
+const KeyRow* FindRow(int item, float* head = nullptr)
+{
+    for (const KeyGroup& gr : ui.groups)
+        for (const KeyRow& row : gr.rows)
+            if (row.item == item) {
+                if (head) *head = &row == gr.rows.data() ? gr.headY : row.r.top;  // the topic's title with its first row
+                return &row;
+            }
+    return nullptr;
 }
 
 void EnsureKeyVisible(int item)
 {
-    for (const KeyGroup& gr : ui.groups)
-        for (size_t r = 0; r < gr.items.size(); ++r)
-            if (gr.items[r] == item) {
-                const float top = gr.card.top + kRowH * float(r);
-                EnsureVisible(r ? top : gr.headY, top + kRowH);
-                return;
-            }
+    float top = 0;
+    if (const KeyRow* row = FindRow(item, &top)) EnsureVisible(top, row->r.bottom);
 }
 
+// An action chosen (-1: none): its keys in the editor, which the list makes room for.
 void SelectKey(int item)
 {
     if (ui.sel != item) ui.keyNote.clear();
+    if (ui.sel >= 0) ui.lastSel = ui.sel;
     ui.sel = item;
     ui.capturing = false;
-    LayoutEditor();
+    Relayout();
+    if (item >= 0) EnsureKeyVisible(item);
+}
+
+// An action's row on the Keys & help page, ready for other keys: from a setting's card, or a search.
+void OpenKey(int item)
+{
+    if (item < 0) return;
+    SelectPage(kKeys);
+    if (GetWindowTextLengthW(ui.keyFind)) SetWindowTextW(ui.keyFind, L"");
+    SelectKey(g.keys[size_t(item)].fixed ? -1 : item);
+    if (const KeyRow* row = FindRow(item)) ScrollTo(Cy(row->r) - ui.viewH * 0.4f);
+    ui.focus = {zKeyList};
+    SetFocus(ui.main);
     InvalidateAll();
+}
+
+// The keyboard a page up or down the list: the action as far away as the view is high.
+void KeyPage(int dir)
+{
+    const KeyRow* from = FindRow(ui.sel);
+    const std::vector<int> order = KeyOrder();
+    if (order.empty()) return;
+    int to = dir > 0 ? order.back() : order.front();
+    if (from) {
+        const float y = from->r.top + float(dir) * std::max(60.f, ui.viewH - 60);
+        for (size_t i = 0; i < order.size(); ++i) {
+            const int item = order[dir > 0 ? i : order.size() - 1 - i];
+            if (const float top = FindRow(item)->r.top; dir > 0 ? top >= y : top <= y) {
+                to = item;
+                break;
+            }
+        }
+    }
+    SelectKey(to);
+}
+
+void ScrollToTopic(int topic)
+{
+    for (const KeyGroup& gr : ui.groups)
+        if (gr.topic == topic) ScrollTo(gr.headY - 10);
 }
 
 void KeyStep(int delta, bool toEnd = false)
@@ -3340,7 +3798,17 @@ void KeyStep(int delta, bool toEnd = false)
     if (i >= int(order.size())) i = delta > 0 ? -1 : int(order.size());
     i = toEnd ? (delta > 0 ? int(order.size()) - 1 : 0) : std::clamp(i + delta, 0, int(order.size()) - 1);
     SelectKey(order[size_t(i)]);
-    EnsureKeyVisible(order[size_t(i)]);
+}
+
+// The list focused with none chosen: the one chosen last, else the first in sight.
+void EnterKeyList()
+{
+    const std::vector<int> order = KeyOrder();
+    if (order.empty()) return;
+    int to = std::find(order.begin(), order.end(), ui.lastSel) != order.end() ? ui.lastSel : -1;
+    for (const int item : order)
+        if (to < 0 && FindRow(item)->r.top >= ui.scrollTo) to = item;
+    SelectKey(to < 0 ? order.back() : to);
 }
 
 // The item's keys are now `chords`: a key another item of the same keymap had is taken from it (said in the note).
@@ -3356,7 +3824,7 @@ void SetChords(std::vector<Chord> chords)
             const auto at = std::find(o.now.begin(), o.now.end(), c);
             if (int(j) == ui.sel || !SameScope(k, o) || at == o.now.end()) continue;
             o.now.erase(at);
-            note += ChordName(c) + L" taken from " + ItemTitle(o) + L". ";
+            note += ChordName(c) + L" taken from " + Quoted(o) + L". ";
         }
     }
     k.now = std::move(chords);
@@ -3368,30 +3836,27 @@ void AddChord(uint32_t vk, unsigned mods)
 {
     if (ui.sel < 0) return;
     if (g.keys[size_t(ui.sel)].keyless) {
-        ui.keyNote = L"This one is an axis's alone: push, tilt or twist the 3D mouse, or move a stick, the way it goes. ";
-        InvalidateAll();
+        KeyNote(L"This one is an axis's alone: push, tilt or twist the 3D mouse, or move a stick, the way it goes. ");
         return;
     }
     if (Keymap::ChordIni(vk, mods).empty()) {
-        ui.keyNote = L"Deneb has no name for that key, so it cannot be given. ";
-        InvalidateAll();
+        KeyNote(L"Deneb has no name for that key, so it cannot be given. ");
         return;
     }
     std::vector<Chord> chords = g.keys[size_t(ui.sel)].now;
     if (std::find(chords.begin(), chords.end(), Chord{vk, mods}) != chords.end()) {
-        ui.keyNote = ChordName({vk, mods}) + L" is this action's already. ";
-        InvalidateAll();
+        KeyNote(ChordName({vk, mods}) + L" is this action's already. ");
         return;
     }
     chords.push_back({vk, mods});
     SetChords(std::move(chords));
 }
 
-// The other way's row of the action of row k: an axis does both (its name, or empty).
+// The other way's row of the action of row k: an axis does both (its title, or empty).
 std::wstring OtherWay(const KeyItem& k)
 {
     const int o = k.act < 0 ? -1 : RowOf(k.act, -k.sign);
-    return o < 0 ? std::wstring() : g.keys[size_t(o)].name;
+    return o < 0 ? std::wstring() : Quoted(g.keys[size_t(o)]);
 }
 
 // An axis moved this row's way (capturing): the row's action takes it, for the device's kind. A pan takes two: the axis
@@ -3402,9 +3867,8 @@ void AddAxis(int kind, int axis, bool positive)
     if (ui.sel < 0) return;
     const KeyItem& k = g.keys[size_t(ui.sel)];
     if (k.act < 0) {
-        ui.keyNote = L"An axis pans, zooms, browses, steps frames or works a panel: give it to one of those rows (Pan left, Zoom in, "
-                     L"Hue clockwise …). ";
-        InvalidateAll();
+        KeyNote(L"An axis pans, zooms, browses, steps frames or works a panel: give it to one of those rows (Pan left, Zoom in, Hue clockwise "
+                L"…). ");
         return;
     }
     const std::vector<int> acts = RowActs(k);
@@ -3412,8 +3876,7 @@ void AddAxis(int kind, int axis, bool positive)
     const AxisBind b{InputAxis(axis + 1), positive != (k.sign > 0)};
     const std::wstring way = std::wstring(DeviceName(kind)) + L" " + AxisWayText(kind, b.axis, positive);
     if (std::any_of(acts.begin(), acts.end(), [&](int a) { return set[a] == b; })) {
-        ui.keyNote = way + L" is this action's already. ";
-        InvalidateAll();
+        KeyNote(way + L" is this action's already. ");
         return;
     }
     int slot = -1;
@@ -3434,7 +3897,7 @@ void AddAxis(int kind, int axis, bool positive)
         const AxisBind& ob = g.now.s.input[kind].act[act];
         if (std::find(acts.begin(), acts.end(), int(act)) != acts.end() || ob.axis != b.axis) continue;
         const int row = RowOf(int(act), (ob.invert ? -1 : 1) * (positive ? 1 : -1));
-        if (row >= 0) note += way + L" is " + g.keys[size_t(row)].name + L" too. ";
+        if (row >= 0) note += way + L" is " + Quoted(g.keys[size_t(row)]) + L" too. ";
     }
     ui.keyNote = note;
     KeysChanged();
@@ -3551,7 +4014,8 @@ std::vector<Hit> Stops()
     if (KeysPage()) {
         s.push_back({zKeyFindEdit});
         if (!g.keys.empty()) s.push_back({zKeysResetAll});
-        if (!ui.groups.empty()) s.push_back({zKeyList});
+        if (!ui.topicChips.empty()) s.push_back({zTopic, ui.focus.z == zTopic ? ui.focus.a : ui.topicChips.front().first});
+        if (!KeyOrder().empty()) s.push_back({zKeyList});
         if (ui.sel >= 0) {
             s.push_back({zKeyCapture});
             if (!RowDefault(g.keys[size_t(ui.sel)])) s.push_back({zKeyDefault});
@@ -3574,7 +4038,7 @@ std::vector<Hit> Stops()
             }
             s.push_back({zChevron, c.id});
         }
-        if (Searching()) s.push_back({zSearchKeysLink});
+        if (Searching() && !KeyOrder().empty()) s.push_back({zKeyList});
         if (Searching() && !ui.typesQuery.empty()) s.push_back({zSearchTypesLink});
     }
     s.push_back({zCancel});
@@ -3599,11 +4063,11 @@ void FocusStop(const Hit& h)
     if (h.z == zSearchEdit) want = ui.search;
     else if (h.z == zKeyFindEdit) want = ui.keyFind;
     else if (h.z == zPathEdit) want = PathEdit(h.a);
-    if (h.z >= zCard && h.a >= 0 && h.z != zKeyList)
+    if (h.z >= zCard && h.a >= 0 && h.z != zTopic)
         if (const CardBox* c = FindCard(h.a)) EnsureVisible(c->card.top, std::min(c->card.bottom, c->card.top + ui.viewH - 24));
-    if (h.z == zKeyList && ui.sel < 0) KeyStep(1);
-    if (h.z == zKeyList && ui.sel >= 0) EnsureKeyVisible(ui.sel);
-    if (h.z == zSearchKeysLink) EnsureVisible(ui.keysLink.top, ui.keysLink.bottom);
+    if (h.z == zTopic) ScrollTo(0);
+    if (h.z == zKeyList && ui.sel < 0) EnterKeyList();
+    else if (h.z == zKeyList) EnsureKeyVisible(ui.sel);
     if (h.z == zSearchTypesLink) EnsureVisible(ui.typesLink.top, ui.typesLink.bottom);
     if (h.z == zTypeWin) EnsureVisible(ui.typeCard.top, ui.typeWin.bottom);
     if (h.z == zTypeGrid) SelectType(ui.typeCur < 0 ? 0 : ui.typeCur);
@@ -3618,7 +4082,7 @@ void MoveFocus(int dir)
     const Hit cur = GetFocus() != ui.main && EditStop(GetFocus()).z != zNone ? EditStop(GetFocus()) : ui.focus;
     int i = -1;
     for (size_t j = 0; j < s.size(); ++j)
-        if (s[j].z == cur.z && (s[j].a == cur.a || cur.z == zNav)) i = int(j);
+        if (s[j].z == cur.z && (s[j].a == cur.a || cur.z == zNav || cur.z == zTopic)) i = int(j);
     const int n = int(s.size());
     i = i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n;
     ui.cues = true;
@@ -3696,6 +4160,13 @@ bool KeyOnControl(int id, bool sub, UINT vk, bool alt)
     return false;
 }
 
+// A page asked for by name: the Keys & help page's Find box is ready to be typed into.
+void GoToPage(int p)
+{
+    SelectPage(p);
+    FocusStop(p == kKeys && g.keysError.empty() ? Hit{zKeyFindEdit} : Hit{zNav, p});
+}
+
 bool OnKey(UINT vk, bool alt)
 {
     const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
@@ -3734,6 +4205,15 @@ bool OnKey(UINT vk, bool alt)
         Apply();
         return true;
     }
+    if (vk == VK_F1) {
+        GoToPage(kKeys);
+        return true;
+    }
+    if (vk == VK_ESCAPE && KeysPage() && ui.sel >= 0) {  // the editor first, then the window
+        SelectKey(-1);
+        ui.focus = {zKeyList};
+        return true;
+    }
     if (vk == VK_ESCAPE) {
         PostMessageW(ui.main, WM_CLOSE, 0, 0);
         return true;
@@ -3761,12 +4241,23 @@ bool OnKey(UINT vk, bool alt)
         break;
     case zKeyList:
         if (vk == VK_UP || vk == VK_DOWN) KeyStep(vk == VK_DOWN ? 1 : -1);
-        else if (vk == VK_PRIOR || vk == VK_NEXT) KeyStep((vk == VK_NEXT ? 1 : -1) * std::max(1, int(ui.viewH / kRowH) - 1));
+        else if (vk == VK_PRIOR || vk == VK_NEXT) KeyPage(vk == VK_NEXT ? 1 : -1);
         else if (vk == VK_HOME || vk == VK_END) KeyStep(vk == VK_END ? 1 : -1, true);
+        else if (act && Searching()) OpenKey(ui.sel);
         else if (act) StartCapture();
         else break;
         done = true;
         break;
+    case zTopic: {
+        const auto at = std::find_if(ui.topicChips.begin(), ui.topicChips.end(), [&](const auto& c) { return c.first == ui.focus.a; });
+        if (at == ui.topicChips.end()) break;
+        if (vk == VK_RIGHT && at + 1 != ui.topicChips.end()) ui.focus.a = (at + 1)->first;
+        else if (vk == VK_LEFT && at != ui.topicChips.begin()) ui.focus.a = (at - 1)->first;
+        else if (act) ScrollToTopic(ui.focus.a);
+        else break;
+        done = true;
+        break;
+    }
     case zKeyCapture:
         if (act) StartCapture();
         else if (vk == VK_DELETE || vk == VK_BACK) RemoveChip(-1);
@@ -3790,7 +4281,6 @@ bool OnKey(UINT vk, bool alt)
         case zKeysResetAll: ResetAllKeys(); break;
         case zKeyDefault: ResetRow(); break;
         case zKeyClear: ClearRow(); break;
-        case zSearchKeysLink: SearchKeys(); break;
         case zSearchTypesLink: OpenTypesFromSearch(); break;
         case zTypesAll: TickAll(true); break;
         case zTypesNone: TickAll(false); break;
@@ -3803,6 +4293,10 @@ bool OnKey(UINT vk, bool alt)
             break;
         default: done = false; break;
         }
+    }
+    if (!done && (vk == VK_PRIOR || vk == VK_NEXT)) {  // nothing focused takes them: the page scrolls
+        ScrollTo(ui.scrollTo + (vk == VK_NEXT ? 1.f : -1.f) * std::max(60.f, ui.viewH - 60));
+        return true;
     }
     if (done) {
         ui.cues = true;
@@ -3831,9 +4325,23 @@ Hit HitMain(float x, float y)
             for (size_t i = 0; i < ui.chipX.size(); ++i)
                 if (In(ui.chipX[i], x, y)) return {zKeyChipX, ui.sel, int(i)};
             if (In(ui.capture, x, y)) return {zKeyCapture};
+            if (In(ui.keyClose, x, y)) return {zKeyClose};
             if (In(ui.keyDefault, x, y) && !RowDefault(k)) return {zKeyDefault};
             if (In(ui.keyClear, x, y) && !RowEmpty(k)) return {zKeyClear};
         }
+    }
+    return {};
+}
+
+// The topics' links and rows; a row of what the mouse does only in a search, where a click goes to its place on the page.
+Hit HitKeyGroups(float x, float cy)
+{
+    for (const KeyGroup& gr : ui.groups) {
+        for (const auto& [id, r] : gr.links)
+            if (In(r, x, cy)) return {zTopicSetting, id};
+        if (!In(gr.card, x, cy)) continue;
+        for (const KeyRow& row : gr.rows)
+            if (In(row.r, x, cy) && (Searching() || !g.keys[size_t(row.item)].fixed)) return {zKeyRow, row.item};
     }
     return {};
 }
@@ -3843,12 +4351,9 @@ Hit HitView(float x, float y)
     if (const D2D1_RECT_F t = ScrollThumb(); !Empty(t) && In(Inset(t, -3, 0), x, y)) return {zScroll};
     const float cy = y + ui.scroll;
     if (KeysPage()) {
-        for (const KeyGroup& gr : ui.groups)
-            if (In(gr.card, x, cy)) {
-                const size_t r = std::min(gr.items.size() - 1, size_t((cy - gr.card.top) / kRowH));
-                return {zKeyRow, gr.items[r]};
-            }
-        return {};
+        for (const auto& [topic, r] : ui.topicChips)
+            if (In(r, x, cy)) return {zTopic, topic};
+        return HitKeyGroups(x, cy);
     }
     if (TypesPage()) {
         if (In(ui.typeWin, x, cy)) return {zTypeWin};
@@ -3861,7 +4366,6 @@ Hit HitView(float x, float y)
         }
         return {};
     }
-    if (Searching() && In(ui.keysLink, x, cy)) return {zSearchKeysLink};
     if (Searching() && !ui.typesQuery.empty() && In(ui.typesLink, x, cy)) return {zSearchTypesLink};
     for (const CardBox& c : ui.cards) {
         if (!In(c.card, x, cy)) continue;
@@ -3885,10 +4389,11 @@ Hit HitView(float x, float y)
             }
         }
         if (ui.openT[id] > 0.5f && NotDefault(id) && In(c.reset, x, cy)) return {zResetLink, id};
+        if (In(c.keys, x, cy) || (ui.openT[id] > 0.5f && In(c.keyLink, x, cy))) return {zCardKey, id};
         if (it.kind == Kind::Path && In(c.sub, x, cy)) return {zPathEdit, id};
         return {zCard, id};
     }
-    return {};
+    return Searching() ? HitKeyGroups(x, cy) : Hit{};
 }
 
 bool IsSlider(const Hit& h)
@@ -3915,10 +4420,10 @@ void DragSlider(float x)
 Hit FocusOf(const Hit& h)
 {
     switch (h.z) {
-    case zNav: case zControl: case zSub: case zChevron: return {h.z, h.a};
+    case zNav: case zControl: case zSub: case zChevron: case zTopic: return {h.z, h.a};
     case zKeyRow: return {zKeyList};
     case zTypeChip: case zTypeApp: return {zTypeGrid};
-    case zKeysResetAll: case zKeyCapture: case zKeyDefault: case zKeyClear: case zCancel: case zApply: case zOk: case zSearchKeysLink:
+    case zKeysResetAll: case zKeyCapture: case zKeyDefault: case zKeyClear: case zCancel: case zApply: case zOk:
     case zSearchTypesLink: case zTypesAll: case zTypesNone: case zTypeWin:
         return {h.z};
     default: return {};
@@ -3946,7 +4451,10 @@ void ClickView(const Hit& h)
     case zClear: SetWindowTextW(PathEdit(h.a), L""); break;
     case zPathEdit: SetFocus(PathEdit(h.a)); break;
     case zResetLink: ResetToDefault(h.a); break;
-    case zSearchKeysLink: SearchKeys(); break;
+    case zCardKey: OpenKey(gCmdKey[h.a]); break;
+    case zKeyRow: OpenKey(h.a); break;
+    case zTopic: ScrollToTopic(h.a); break;
+    case zTopicSetting: ShowSetting(h.a); break;
     case zSearchTypesLink: OpenTypesFromSearch(); break;
     case zTypeWin: OpenDefaultApps(); break;
     case zTypeGroup: TickGroup(h.a); break;
@@ -3977,6 +4485,7 @@ void ClickMain(const Hit& h)
     case zKeyCapture: StartCapture(); break;
     case zKeyDefault: ResetRow(); break;
     case zKeyClear: ClearRow(); break;
+    case zKeyClose: SelectKey(-1); break;
     case zSearchEdit: SetFocus(ui.search); break;
     case zKeyFindEdit: SetFocus(ui.keyFind); break;
     default: break;
@@ -4058,6 +4567,7 @@ LRESULT EditColours(WPARAM wp, LPARAM lp)
 
 // ------------------------------------------------------------------------------------------------ the windows
 const wchar_t kMainClass[] = L"DenebConfig", kViewClass[] = L"DenebConfigView", kPopClass[] = L"DenebConfigList";
+constexpr UINT kShowWindow = WM_APP + 16;  // from another start of this program: the page (wParam); answered with 1
 
 // Ctrl+Backspace / Ctrl+Delete in a box: the word before / after the caret off, as in a browser (Windows' own edit
 // box types a DEL character, a box, for Ctrl+Backspace): the spaces next to the caret with it, a word being a run of
@@ -4098,8 +4608,12 @@ LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWOR
             DeleteWord(h, wp == VK_BACK);
             return 0;
         }
-        if (wp == VK_TAB || (ctrl && (wp == 'F' || wp == 'S'))) {
+        if (wp == VK_TAB || wp == VK_F1 || (ctrl && (wp == 'F' || wp == 'S'))) {
             OnKey(UINT(wp), false);
+            return 0;
+        }
+        if ((h == ui.search || h == ui.keyFind) && (wp == VK_PRIOR || wp == VK_NEXT)) {
+            ScrollTo(ui.scrollTo + (wp == VK_NEXT ? 1.f : -1.f) * std::max(60.f, ui.viewH - 60));
             return 0;
         }
         if (wp == VK_ESCAPE) {
@@ -4112,9 +4626,9 @@ LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWOR
             FocusStop({zKeyList});
             return 0;
         }
-        if (h == ui.search && (wp == VK_RETURN || wp == VK_DOWN) && !ui.cards.empty()) {
+        if (h == ui.search && (wp == VK_RETURN || wp == VK_DOWN) && (!ui.cards.empty() || !KeyOrder().empty())) {
             ui.cues = true;
-            FocusStop({zControl, ui.cards.front().id});
+            FocusStop(!ui.cards.empty() ? Hit{zControl, ui.cards.front().id} : Hit{zKeyList});
             return 0;
         }
         break;
@@ -4138,7 +4652,7 @@ HWND MakeEdit(HWND parent, const wchar_t* cue)
 {
     const HWND e = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     SetWindowSubclass(e, EditProc, 1, 0);
-    SendMessageW(e, EM_SETCUEBANNER, FALSE, LPARAM(cue));
+    SendMessageW(e, EM_SETCUEBANNER, TRUE, LPARAM(cue));  // (focused too, until something is typed)
     SendMessageW(e, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
     return e;
 }
@@ -4236,6 +4750,7 @@ LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         StopCapture();
         ui.cues = false;
         const Hit hit = HitView(x, y);
+        if (msg == WM_LBUTTONDOWN) ui.rowClick = hit.z == zKeyRow;
         if (hit.z != zPathEdit) SetFocus(ui.main);
         if (const Hit f = FocusOf(hit); f.z != zNone) ui.focus = f;
         if (hit.z == zScroll) {
@@ -4247,9 +4762,12 @@ LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             ui.drag = hit;
             SetCapture(h);
             DragSlider(x);
-        } else if (hit.z == zKeyRow) {
-            SelectKey(hit.a);
-            if (msg == WM_LBUTTONDBLCLK) StartCapture();
+        } else if (KeysPage() && msg == WM_LBUTTONDBLCLK && ui.rowClick) {
+            // The row the first click chose (the list may have scrolled to make room since), or put away.
+            if (ui.sel < 0) SelectKey(ui.lastSel);
+            StartCapture();
+        } else if (KeysPage() && hit.z == zKeyRow) {
+            SelectKey(hit.a == ui.sel ? -1 : hit.a);
         } else {
             ui.press = hit;
             SetCapture(h);
@@ -4273,7 +4791,7 @@ LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (Wheel(wp, lp)) return 0;
         break;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && (ui.hoverV.z == zSearchKeysLink || ui.hoverV.z == zResetLink || ui.hoverV.z == zSearchTypesLink ||
+        if (LOWORD(lp) == HTCLIENT && (ui.hoverV.z == zResetLink || ui.hoverV.z == zCardKey || ui.hoverV.z == zTopicSetting || ui.hoverV.z == zSearchTypesLink ||
                                        ui.hoverV.z == zTypeGroup || ui.hoverV.z == zTypeApp)) {
             SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return TRUE;
@@ -4346,6 +4864,11 @@ LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         OnController(r);
         return 0;
     }
+    case kShowWindow:  // started again: to the front, on the page asked for (-1 none) unless a box is open over it
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        SetForegroundWindow(GetLastActivePopup(h));
+        if (int(wp) >= 0 && int(wp) < kPageCount && IsWindowEnabled(h)) GoToPage(int(wp));
+        return 1;
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: return EditColours(wp, lp);
     case WM_COMMAND:
@@ -4454,10 +4977,79 @@ int PageFromArg(const wchar_t* a)
     return -1;
 }
 
+std::wstring ExePath(HANDLE process)
+{
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = DWORD(std::size(buf));
+    return QueryFullProcessImageNameW(process, 0, buf, &n) ? std::wstring(buf, n) : std::wstring();
+}
+
+// The window this very program has open already (another copy's, which has its own Deneb.ini, is not it), told to come
+// to the front on `page`; false when there is none, or it does not answer.
+bool ShowOpenWindow(int page)
+{
+    const std::wstring mine = ExePath(GetCurrentProcess());
+    for (HWND h = nullptr; (h = FindWindowExW(nullptr, h, kMainClass, nullptr)) != nullptr;) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        const HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!p) continue;
+        const std::wstring its = ExePath(p);
+        CloseHandle(p);
+        if (its.empty() || _wcsicmp(its.c_str(), mine.c_str()) != 0) continue;
+        AllowSetForegroundWindow(pid);
+        DWORD_PTR took = 0;
+        if (SendMessageTimeoutW(h, kShowWindow, WPARAM(page), 0, SMTO_ABORTIFHUNG, 2000, &took) && took == 1) return true;
+    }
+    return false;
+}
+
+// --check-guide: guide.h held against the actions this Deneb.exe lists. What does not match is written out; how much.
+int CheckGuide()
+{
+    std::wstring out = g.keysError;
+    int n = g.keysError.empty() ? 0 : 1;
+    const auto say = [&](const std::wstring& what) {
+        out += what + L"\n";
+        ++n;
+    };
+    if (!n) {
+        for (const KeyItem& k : g.keys)
+            if (k.guide < 0) say(L"no line in guide.h: " + k.section + L"\t" + k.name);
+        for (int r = 0; r < kGuideCount; ++r) {
+            if (gGuideItem[r] < 0) say(L"no such action: " + std::wstring(kGuide[r].section) + L"\t" + kGuide[r].name);
+            if (r && kGuide[r].topic < kGuide[r - 1].topic) say(L"out of its topic: " + std::wstring(kGuide[r].title ? kGuide[r].title : kGuide[r].name));
+        }
+        for (int id = 0; id < kIdCount; ++id)
+            if (kItems[id].cmd && gCmdKey[id] < 0) say(L"no such action, of the setting " + std::wstring(kItems[id].title) + L": " + kItems[id].cmd);
+        if (!n) out = std::to_wstring(g.keys.size()) + L" rows, " + std::to_wstring(kTopicCount) + L" topics: every action has its line\n";
+    }
+    const std::string text = WideToUtf8(out);
+    DWORD wrote = 0;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text.data(), DWORD(text.size()), &wrote, nullptr);
+    return n;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 {
+    int page = -1;
+    bool check = false;
+    for (int i = 1; i < __argc; ++i) {
+        if (!_wcsicmp(__wargv[i], L"--keys")) page = kKeys;
+        else if (!_wcsicmp(__wargv[i], L"--page") && i + 1 < __argc) page = PageFromArg(__wargv[++i]);
+        else if (!_wcsicmp(__wargv[i], L"--check-guide")) check = true;
+    }
+    if (check) {
+        LoadModel();
+        return CheckGuide();
+    }
+    // One at a time from here to its window: Settings opened twice finds the first one's.
+    const HANDLE turn = CreateMutexW(nullptr, FALSE, L"Local\\DenebConfigStart");
+    if (turn) WaitForSingleObject(turn, 5000);
+    if (ShowOpenWindow(page)) return 0;
+
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &gD2D)) ||
@@ -4480,10 +5072,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
     BuildOptions();
     BuildKeyGroups();
     for (int id = 0; id < kIdCount; ++id) ui.knob[id] = KnobTarget(id);
-    for (int i = 1; i < __argc; ++i) {
-        if (!_wcsicmp(__wargv[i], L"--keys")) ui.page = kKeys;
-        else if (!_wcsicmp(__wargv[i], L"--page") && i + 1 < __argc && PageFromArg(__wargv[i + 1]) >= 0) ui.page = PageFromArg(__wargv[++i]);
-    }
+    if (page >= 0) ui.page = page;
     ui.lastPage = ui.page;
 
     const HICON big = HICON(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
@@ -4526,10 +5115,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
     ui.popFrame = FAILED(DwmSetWindowAttribute(ui.pop, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof(round)));
     const COLORREF border = Gdi(col::ctrlStroke);
     DwmSetWindowAttribute(ui.pop, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof(border));
-    ui.search = MakeEdit(ui.main, L"Find a setting");
+    ui.search = MakeEdit(ui.main, L"Search settings and help");
     ui.keyFind = MakeEdit(ui.main, L"Find an action or a key");
     ui.pathEdit[0] = MakeEdit(ui.view, L"Empty: the profile Windows gives the monitor");
-    ui.pathEdit[1] = MakeEdit(ui.view, L"Empty: Q asks for the program the first time");
+    ui.pathEdit[1] = MakeEdit(ui.view, L"Empty: Deneb asks for the program the first time");
     MakeEditFont();
     SetWindowTextW(ui.pathEdit[0], g.now.profile.c_str());
     SetWindowTextW(ui.pathEdit[1], g.now.editor.c_str());
@@ -4544,8 +5133,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
     gControllers.Register(ui.main, true, true);  // both kinds, on or off in Deneb: their axes are shown either way
     FindControllers();
     ui.focus = {zNav, ui.page};
+    EnsureRT();  // ready to paint as it shows: no white window first
     ShowWindow(ui.main, show);
-    SetFocus(ui.main);
+    SetFocus(page == kKeys ? ui.keyFind : ui.main);
+    if (turn) {
+        ReleaseMutex(turn);
+        CloseHandle(turn);
+    }
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

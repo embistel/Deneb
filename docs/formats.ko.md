@@ -26,14 +26,14 @@
 | FITS | `.fit` `.fits` `.fts` `.fz` | 자체 구현 (8/16-bit, float, BZERO / BSCALE / BLANK, 이미지 HDU와 큐브 평면마다 한 페이지, 타일 압축 이미지: RICE_1, GZIP_1, GZIP_2) |
 | DICOM | `.dcm` `.dicom` | 자체 구현 (비압축·deflate·RLE 픽셀 데이터, 프레임마다 한 페이지). 압축 프레임은 위의 디코더로: JPEG, JPEG-LS, JPEG 2000 / HTJ2K, JPEG XL |
 | SVG | `.svg` `.svgz` | lunasvg (CPU, 열 때 한 번 픽셀로 그림, 텍스트는 설치된 글꼴) |
-| 카메라 RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | 카메라가 넣은 내장 사진(Config > Develop RAW 꺼짐, 기본값). 현상할 때: LibRaw(DLL)은 언팩만, 베이어 RAW는 Deneb 셰이더가 실시간 디모자이크(16-bit sRGB, 카메라 WB, 내장 프리뷰 우선 표시, 다른 센서는 LibRaw 현상, WIC 대체) |
+| 카메라 RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | 카메라가 넣은 내장 사진(Settings > Camera RAW > Develop RAW files 꺼짐, 기본값). 현상할 때: LibRaw(DLL)은 언팩만, 베이어 RAW는 Deneb 셰이더가 실시간 디모자이크(16-bit sRGB, 카메라 WB, 내장 프리뷰 우선 표시, 다른 센서는 LibRaw 현상, WIC 대체) |
 | DDS | `.dds` | DirectXTex: 예전 비트 마스크와 FourCC, DX10 헤더, BC1~BC7, 8/16-bit, 묶음(packed)·float 포맷. 첫 면·배열 항목·슬라이스의 최상위 레벨을 열고, 블록이나 픽셀은 띠로 나눠 모든 스레드에서 변환. half·float 색(BC6H 포함)은 scRGB, HDR로 표시. DirectXTex가 읽지 못하는 파일은 Windows Imaging Component([PSD와 DDS](#psd와-dds) 참고) |
 | JPEG XR, ICO 등 | `.jxr` `.wdp` `.hdp` `.ico` `.cur` | Windows Imaging Component (JPEG XR float·half·고정소수점은 scRGB, HDR로 표시) |
 | gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
 
 포맷은 확장자가 아니라 파일 시그니처로 판별합니다(시그니처가 없는 SVG는 루트 요소로).
 
-카메라 RAW 파일은 LibRaw(`raw_r.dll`, 지연 로딩)로 엽니다. Config > Develop RAW가 꺼져 있으면(기본값) 카메라가 파일에
+카메라 RAW 파일은 LibRaw(`raw_r.dll`, 지연 로딩)로 엽니다. Settings > Camera RAW > Develop RAW files가 꺼져 있으면(기본값) 카메라가 파일에
 넣은 사진(JPEG·JPEG XL·비트맵, 긴 변 320픽셀 이상에 비율이 일치하는 것)을 카메라가 만든 그대로 보여 주고, 센서 데이터는
 풀지 않습니다. 그런 사진이 없는 파일은 아래처럼 현상합니다. Develop RAW를 켜면 그 사진을 즉시 먼저 보여 주고, 그동안 센서
 데이터를 언팩합니다(미리 읽는 RAW도 같아서, 아직 현상 중인 RAW로 넘어가면 그 사진이 먼저 보입니다). 이 옵션은 RAW가
@@ -113,7 +113,7 @@ CFV의 것이 0.21초에서 0.06초로 되었습니다.
 RTX 3090이 달린 32스레드 PC에서 여는 데 1.4~1.6초 걸렸고(LibRaw가 같은 스레드로 디모자이크하면 3.7~4.6초), 그동안 내장
 미리보기를 보여 줍니다. 센서 배치가 다른 파일(후지필름 SuperCCD, Foveon, 4색 CFA, 흑백·LinearRaw DNG: 휴대폰이나 변환기가
 이미 디모자이크한 것), 카메라가 YCbCr로 작게 저장한 캐논 sRAW·mRAW, 행·열마다 보정값이 있는 Phase One 파일, 그리고
-Direct3D 11 GPU가 없거나 Config > GPU codec을 끈 경우(`deneb-cli --cpu`)의 X-Trans 파일은 LibRaw가 AHD 디모자이킹(X-Trans는 Markesteijn 1패스)으로 `max-threads`만큼의
+Direct3D 11 GPU가 없거나 Settings > Performance > GPU codec을 끈 경우(`deneb-cli --cpu`)의 X-Trans 파일은 LibRaw가 AHD 디모자이킹(X-Trans는 Markesteijn 1패스)으로 `max-threads`만큼의
 CPU 스레드에서 현상합니다. X-Trans 파일과 이 파일들은 RGB(흑백은 그레이)로 열리고, `Ctrl+5`로 보여 줄 사이트가 없습니다.
 디모자이크 앞뒤의 LibRaw 자체 단계(이미지로 복사, 블랙 레벨, 화이트 밸런스, 색 변환, 감마 곡선을 거친 16비트 그림)는 한
 스레드에서 돌아 unpack의 4~11배가 걸렸는데, 일곱 번째 패치로 모든 스레드에서 돌고 값은 같습니다(단계마다 값 하나씩 따로
@@ -146,7 +146,7 @@ GPU에서, X-Trans 경로의 Direct3D 장치(창의 장치가 뜬 뒤 한 번 �
 자기 7x7 창을 읽고 이웃 여덟 곳의 디모자이크를 다시 했습니다(값은 같음). RTX 4060 Laptop GPU에서 50 MP에 27~38 ms이던
 것이 11 ms가 되었고, 보정 전체는 47~50 MP 소니·파나소닉 파일에서 55 ms가 29~30 ms로, 45 MP 캐논 R5 파일에서 48 ms가
 27 ms로 줄었습니다. 남은 시간은 대부분 줄들이 GPU로 갔다 오는 시간입니다.
-GPU가 없거나 Config > GPU codec을 끄면 CPU 스레드에서 하며, 32스레드에서 26 MP 소니 파일에 615
+GPU가 없거나 Settings > Performance > GPU codec을 끄면 CPU 스레드에서 하며, 32스레드에서 26 MP 소니 파일에 615
 ms, 40 MP X-Trans 그림에 304 ms 걸렸습니다. 같은 장면의 카메라 JPEG과 비교해 재 보면, 특징점이
 JPEG과 44 px(제곱평균제곱근, 모서리 −11%) 어긋나던 소니 a6700 파일이 1.2 px로 줄었고, 시험한 다른
 소니·니콘 Z·후지필름 파일은 모서리까지 거리의 60% 안쪽에서 1 px 이내, 먼 모서리에서 1~18 px였습니다.
@@ -155,11 +155,11 @@ JPEG과 44 px(제곱평균제곱근, 모서리 −11%) 어긋나던 소니 a6700
 18 mm의 R100, RF28의 R50 V, EF-M18-150 18 mm의 M50, PowerShot G7 X Mark III, 1.6 크롭의 R5; 보정 전 중앙값 0.4~82 px,
 먼 모서리에서 최대 477 px 어긋남) 가운데 4개는 0.3~1.3 px(중앙값), G7 X Mark III는 2.7 px 이내였습니다. 다른
 제조사 파일(OM System)과 캐논 CR2는 전처럼 보정 없이 열립니다. 주변부 광량 저하와 색수차(배율 색수차)는 아직 보정하지 않습니다.
-이 보정은 현상하는 RAW에 쓰입니다. Config > Develop RAW가 꺼져 있으면(기본값) RAW는 카메라가 이미 보정한 자기
+이 보정은 현상하는 RAW에 쓰입니다. Settings > Camera RAW > Develop RAW files가 꺼져 있으면(기본값) RAW는 카메라가 이미 보정한 자기
 사진으로 보입니다.
 
-현상한 Bayer·X-Trans RAW는 색과 톤을 카메라 자신의 사진에서 가져옵니다(Config > Camera colour
-for RAW; 처음에는 켜져 있음). LibRaw의 현상은 중립적입니다. 카메라의 색 행렬과 평범한 sRGB 곡선만 쓰므로,
+현상한 Bayer·X-Trans RAW는 색과 톤을 카메라 자신의 사진에서 가져옵니다(Settings > Camera RAW >
+Camera colour; 처음에는 켜져 있음). LibRaw의 현상은 중립적입니다. 카메라의 색 행렬과 평범한 sRGB 곡선만 쓰므로,
 카메라가 같은 장면을 픽처 스타일과 톤 곡선으로 만든 JPEG보다 밋밋하고 색도 다릅니다. Deneb은 파일에서 가장 큰
 JPEG을 센서 데이터를 푸는 동안 다른 스레드에서 1/8 크기로 디코딩하고(옆에 모양이 같고 가로 640픽셀 이상인 더 작은 JPEG가
 있으면 그것을 씁니다. 소니의 1616 x 1080 미리보기를 1/2로 읽으면 시험한 파일에서 센서 데이터를 다 풀기 전에 준비되었고, 전체 크기
@@ -179,13 +179,13 @@ JPEG을 센서 데이터를 푸는 동안 다른 스레드에서 1/8 크기로 �
 10개가 5.3~13.0에서 0.6~2.3이 되었습니다(X-T5 9.4 → 1.3, X100VI 9.2 → 1.5, X-T1
 13.0 → 0.6). 사진이 흑백이거나(흑백 픽처 스타일) 종횡비가 다르거나, 비교하기에 너무 작거나, 더 가까워지지 않는
 파일은 LibRaw의 색으로 현상하고, 로그(`--log`)에 그 이유가 남습니다. LibRaw가 직접 현상하는
-RAW(Config > GPU codec을 끈 X-Trans 파일 포함)는 LibRaw의 색 그대로입니다. Adobe RGB로
+RAW(Settings > Performance > GPU codec을 끈 X-Trans 파일 포함)는 LibRaw의 색 그대로입니다. Adobe RGB로
 설정한 카메라는 사진을 Adobe RGB로 넣는데, 그 값을 sRGB로 받아들입니다.
 
 SVG에는 픽셀이 없으므로 열 때 한 번 그립니다. 3840 x 2160 상자를 채우도록 키워 그리고, 문서가 그보다 크면 원래
 크기로(한 변 최대 8192 px) 그립니다. 정보 패널(`I`)에 문서 크기와 그린 배율이 나옵니다(`1000 x 522 at 3.84x`).
 확대는 그 픽셀을 키워 보여 주며 문서를 다시 그리지 않습니다. 투명한 부분에는 그림의 투명도를 나타내는 체커 무늬
-대신 배경색(Config > Background)이 보입니다. PNG로 저장하면 투명도는 그대로 남습니다. 도형, 그라디언트, 패턴, 클립 경로, 마스크, 마커,
+대신 배경색(Settings > View > Background)이 보입니다. PNG로 저장하면 투명도는 그대로 남습니다. 도형, 그라디언트, 패턴, 클립 경로, 마스크, 마커,
 `<use>`, `<style>`의 CSS, 내장(`data:`) 이미지를 그리고, 필터·애니메이션·스크립트는 그리지 않습니다. 텍스트는
 문서가 지정한 글꼴 중 설치된 것을 DirectWrite로 찾아(사용자 글꼴, 한글 이름 포함) 굵게·기울임 글꼴까지 쓰고,
 설치된 것이 없으면 Windows UI 글꼴로 그립니다. 한 텍스트는 한 글꼴로 그리며(글자별 대체 없음) CSS `font` 단축
@@ -334,7 +334,7 @@ TIFF는 메모리에 복사하지 않고 파일 매핑으로 읽습니다(고정
 
 GIF, APNG, WebP, JPEG XL, AVIF 애니메이션을 재생합니다. 첫 프레임은 정지 이미지와 똑같이 열리고(같은 디코딩,
 같은 프리페치, 같은 썸네일), 화면에 뜬 뒤에 백그라운드 스레드가 다음 프레임을 디코딩합니다. 첫 루프의 프레임이
-메모리 예산(Config > Memory budget에서 주변 파일이 쓰는 양을 뺀 것, Auto이면 남은 실제 메모리의 1/4, 최대 1.5 GB)
+메모리 예산(Settings > Performance > Memory for decoded images에서 주변 파일이 쓰는 양을 뺀 것, Auto이면 남은 실제 메모리의 1/4, 최대 1.5 GB)
 안에 들어가면 모두 보관해서, 두 번째 루프부터는 디코딩 없이 재생합니다(1080p 60프레임 약 475 MB, 4K 30프레임 약
 950 MB, 다른 파일로 넘어가면 바로 해제). 예산을 넘는 애니메이션은 몇 장만 앞서 디코딩하며 루프마다 다시
 디코딩합니다. 애니메이션 WebP는 여러 프레임을 동시에 디코딩합니다. 프레임을 다 보관하지 못할 때는 프레임 썸네일
@@ -350,7 +350,7 @@ WebP는 8.4초에 줄이 다 찼습니다.
 각 페이지는 폴더의 파일처럼 따로 디코딩됩니다. 넘기는 방향으로 다음 두 페이지와 이전 한 페이지를 미리 디코딩하고,
 두 번째 페이지부터는 파일을 매핑해서 그 페이지 부분만 읽습니다(수 GB짜리 스택도 페이지마다 전체를 읽지 않음).
 첫 페이지가 화면에 뜬 뒤에는 나머지 페이지도 낮은 우선순위로, 가까운 페이지와 넘기는 방향을 먼저 디코딩합니다.
-Config > Memory budget에 다 들어가면 전부, 아니면 화면의 페이지 주변을 들어가는 만큼 읽고, 페이지를 넘기면 따라갑니다.
+Settings > Performance > Memory for decoded images에 다 들어가면 전부, 아니면 화면의 페이지 주변을 들어가는 만큼 읽고, 페이지를 넘기면 따라갑니다.
 이렇게 디코딩하는 DICOM 프레임은 그 순간 비어 있는 GPU 디코더(nvJPEG2000; JPEG 프레임은 2 MP부터 iGPU의 JPEG 엔진,
 8 MP부터 nvJPEG)로 가고, 없으면 CPU로 가서 GPU와 CPU가 나란히 처리합니다. RTX 4060이 있는 i9-14900HX 노트북에서 아래
 단층 합성 시리즈의 배경 프레임 101장이 실행하자마자 열었을 때(처음 몇 장은 GPU가 아직 시작 중) CPU만으로는 2.8~2.9초,

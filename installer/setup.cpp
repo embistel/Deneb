@@ -449,7 +449,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             L"Show a badge on images in Explorer?\n\n"
             L"The info sign on images with EXIF, with a + when they have point tags, in every view (small icons and "
             L"Details too).\n\n"
-            L"Windows asks for administrator rights for it, once. Deneb > Config > Explorer badge turns it off.",
+            L"Windows asks for administrator rights for it, once. Settings > Files & saving in Deneb turns it off.",
             kTitle, MB_YESNO | MB_ICONQUESTION);
         if (answer == IDYES) badgeNow = RunAndWait(InstallDir() + L"\\Deneb.exe", L"--explorer-badge on --quiet", 600000) == 0;
     }

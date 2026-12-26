@@ -126,7 +126,7 @@ std::wstring Path()
 }
 
 const char kHeader[] =
-    "; Deneb keyboard shortcuts: one [section] per menu (Alt+Space), one line per menu item.\r\n"
+    "; Deneb keyboard shortcuts: one [section] per menu (Alt+Space), one line per menu item; [Config]: settings.\r\n"
     ";   item name = key, key ...      e.g.  Full screen=F11, Enter      (empty: no key)\r\n"
     "; Keys: A-Z 0-9 F1-F24 Numpad0-9 Tab Enter Space Esc Delete Backspace Insert Home End PageUp PageDown\r\n"
     ";       Left Right Up Down Plus Minus Comma Period Slash Menu, and the mouse wheel: WheelUp WheelDown\r\n"
@@ -177,25 +177,28 @@ void Keymap::Load(std::vector<KeyCommand> commands)
         wchar_t buf[256];
         GetPrivateProfileStringW(c.section.c_str(), name.c_str(), kMissing, buf, DWORD(std::size(buf)), path.c_str());
         std::wstring keys;
+        const auto oldDefault = [&] {
+            for (size_t at = 0; at <= c.wasDefaults.size() && !c.wasDefaults.empty();) {
+                const size_t bar = std::min(c.wasDefaults.find(L'|', at), c.wasDefaults.size());
+                if (keys == c.wasDefaults.substr(at, bar - at)) return true;
+                at = bar + 1;
+            }
+            return false;
+        };
         if (wcscmp(buf, kMissing) == 0) {
             keys = c.defaults;
             if (!c.wasItem.empty()) {
                 GetPrivateProfileStringW(c.wasSection.c_str(), c.wasItem.c_str(), kMissing, buf, DWORD(std::size(buf)), path.c_str());
                 if (wcscmp(buf, kMissing) != 0) {
                     keys = buf;
+                    if (oldDefault()) keys = c.defaults;
                     WritePrivateProfileStringW(c.wasSection.c_str(), c.wasItem.c_str(), nullptr, path.c_str());
                 }
             }
             WritePrivateProfileStringW(c.section.c_str(), name.c_str(), keys.c_str(), path.c_str());
         } else {
             keys = buf;
-            bool old = false;
-            for (size_t at = 0; !old && at <= c.wasDefaults.size() && !c.wasDefaults.empty();) {
-                const size_t bar = std::min(c.wasDefaults.find(L'|', at), c.wasDefaults.size());
-                old = keys == c.wasDefaults.substr(at, bar - at);
-                at = bar + 1;
-            }
-            if (old) {
+            if (oldDefault()) {
                 keys = c.defaults;
                 WritePrivateProfileStringW(c.section.c_str(), name.c_str(), keys.c_str(), path.c_str());
             }
@@ -302,6 +305,21 @@ std::wstring Keymap::MenuText(uint32_t id) const
 {
     for (const Entry& e : entries_)
         if (e.cmd.id == id) return e.first.empty() ? e.cmd.label : e.cmd.label + L"\t" + e.first;
+    return std::wstring();
+}
+
+std::vector<Keymap::Chord> Keymap::Keys(uint32_t id) const
+{
+    std::vector<Chord> keys;
+    for (const auto& b : bindings_)
+        if (b.second == id) keys.push_back({b.first >> 8, b.first & 0xFF});
+    return keys;
+}
+
+std::wstring Keymap::Name(uint32_t id) const
+{
+    for (const Entry& e : entries_)
+        if (e.cmd.id == id) return StripMnemonic(e.cmd.label);
     return std::wstring();
 }
 

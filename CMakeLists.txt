@@ -402,6 +402,7 @@ add_executable(Deneb WIN32
     src/renderer.cpp
     src/adjustgpu.cpp
     src/hud.cpp
+    src/hudhelp.cpp
     src/loader.cpp
     src/player.cpp
     src/clipboard.cpp

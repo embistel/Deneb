@@ -32,7 +32,7 @@ icons turned and flipped as the image is.
   instead).
 - **Close** it with the same key, the same icon or `Esc`. Pressing another panel's key opens that panel instead.
 
-Each panel keeps its own values. Config > View adjust tools hides the icon bar; the keys and the menu still open
+Each panel keeps its own values. Settings > View > Adjust tool icons hides the icon bar; the keys and the menu still open
 the panels, where the bar was.
 
 ## 2. Brightness and contrast (`B`)
@@ -72,7 +72,7 @@ white or black, with the share at the top.
 
 - **Exposure**: drag where there is no handle. Black and white move together (left brightens), and the EV right of
   the title changes with them. The wheel over the strip steps it by a third of an EV.
-- **Auto**: puts black and white where 0.1 % of the photo is darker and lighter (0.2 % or 0.5 % in Config > Colour,
+- **Auto**: puts black and white where 0.1 % of the photo is darker and lighter (0.2 % or 0.5 % in Settings > Colour,
   or a right-click on Auto).
 - **Exact values**: press the middle button on a handle and type its two values, as `0.02, 15` (the white point also
   as an EV, `+0.5EV`).
@@ -151,7 +151,7 @@ A colour FITS picture (a debayered frame, or three planes) holds linear values: 
 bright stars far above everything else. There `T` works another way. It takes each colour through its own STF, the
 window and midtones curve an astronomy program shows linear data with, fitted to that colour's statistics. It writes
 these as the red, green and blue curves, so each colour's sky background comes out the same gray and the faint detail
-is lifted. Such a picture opens with this already, as a gray frame opens stretched (Adjust > Auto colour on open);
+is lifted. Such a picture opens with this already, as a gray frame opens stretched (Settings > Colour > Open with auto colour);
 `Ctrl+Z` shows it as stored. `H` then sets the black point and the contrast on the spread-out values.
 
 ![The curves auto colour wrote, open in C](images/guide-t-curves.webp)

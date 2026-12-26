@@ -37,7 +37,8 @@ struct ShotOptions {
     double zoom = 0;           // 0 = fit
     double cx = -1, cy = -1;   // image point to centre (default: image centre)
     uint32_t channel = 0;
-    bool info = false, help = false, copy = false;
+    bool info = false, copy = false;
+    int help = 0;              // --help-overlay [1..3]: that page of the quick help (F1)
     int stretch = -1;          // --stretch full|minmax|stf: the stretch of every file (App::Stretching; -1: as they open)
     int bayer = -2;            // --bayer off|file|RGGB|GRBG|GBRG|BGGR: DecodeOptions::bayer (-2: not given)
     uint32_t bands = 0;        // --bands b | r,g,b | ndvi .. | "(b4-b1)/(b4+b1)" | db, phase, intensity (DecodeOptions::bands)
@@ -49,11 +50,11 @@ struct ShotOptions {
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     std::wstring pointerValue; // --pointer-value on|off: the point and pixel value under the pointer in the status panel
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
-    std::wstring igpu;         // --igpu on|off: Config > Integrated GPU for this run; force: on, up before the first decode
-    std::wstring rawDevelop;   // --raw-develop on|off: Config > Develop RAW for this run
+    std::wstring igpu;         // --igpu on|off: Settings > Integrated GPU for this run; force: on, up before the first decode
+    std::wstring rawDevelop;   // --raw-develop on|off: Settings > Develop RAW files for this run
     std::wstring lens;         // --lens on|off: View > Lens correction for this run
-    std::wstring cameraColor;  // --camera-color on|off: Config > Camera colour for RAW for this run
-    std::wstring fitsAutoColor;  // --fits-auto-color on|off: Adjust > Auto colour on open (colour FITS) for this run
+    std::wstring cameraColor;  // --camera-color on|off: Settings > Camera colour for this run
+    std::wstring fitsAutoColor;  // --fits-auto-color on|off: Settings > Open with auto colour (colour FITS) for this run
     uint32_t vramBudgetMB = 0; // --vram-budget MB: Deneb.ini vram-budget for this run (0: the setting)
     float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
     int roi[4] = {-1, -1, -1, -1};
@@ -70,8 +71,8 @@ struct ShotOptions {
     std::wstring toolHover;                // --tool-hover b|h|j|u|c|l|k|n: the cursor on that icon (its label shows)
     int profile[2] = {-1, 0};              // --profile C[,H]: with --tool l / k, the line through shown row (column) C, H either side
     int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
-    bool noToolBar = false;                // --tool-bar off: as with Config > View adjust tools off (panels only)
-    int edges[3] = {-1, -1, -1};           // --tool-bar-edge / --file-slider / --frame-slider left|right|top|bottom: Config > Layout
+    bool noToolBar = false;                // --tool-bar off: as with Settings > Adjust tool icons off (panels only)
+    int edges[3] = {-1, -1, -1};           // --tool-bar-edge / --file-slider / --frame-slider left|right|top|bottom: Settings > Layout
     bool noTags = false;                   // --point-tags off: as with View > Show point tags off
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
@@ -98,7 +99,7 @@ struct ShotOptions {
     std::wstring curves[kCurveCount];  // --curve / --curve-r / --curve-g / --curve-b / --curve-k x,y;x,y;...: the file's curves
     bool autoColor = false;    // --auto-color: as T (with --roi: of that region)
     // Colour management in a shot: converted to sRGB (the file a shot is), or with --display-profile to that ICC
-    // profile, as a monitor with it shows the image. --color-management on|off: Config > Colour management.
+    // profile, as a monitor with it shows the image. --color-management on|off: Settings > Colour management.
     std::wstring displayProfile, colorManagement;
 };
 
@@ -139,8 +140,8 @@ private:
     RECT WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client = nullptr) const;
     void SizeWindowToImage(double zoom);  // the client area the image at zoom, the window's centre and the view's kept
     void FitWindowToImage();              // View > Fit window to image (Shift+F): at the zoom it is shown at
-    void SizeWindowToNext();              // Config > Resize window to image on Next / Previous: as a file opens
-    void SaveWindowPosition();            // Config > Remember window position: as the window closes
+    void SizeWindowToNext();              // Settings > Fit the window on Next / Previous: as a file opens
+    void SaveWindowPosition();            // Settings > Remember window position: as the window closes
     void OpenPath(const std::wstring& path);
     void StartDirScan(const std::wstring& path);
     // The EXIF of the file on screen, for the info panel: read on a thread the first time the panel shows the file.
@@ -152,7 +153,7 @@ private:
     // Image::tiles, stays a preview: its parts are read from the file, and what needs every pixel is not for it.)
     bool Decoding() const { return Preview() && !image_->tiles; }
     void Navigate(int target, bool request = true);  // request false: what is cached shows, nothing is decoded yet
-    // Next (dir 1) or Previous (-1): the index, round the folder's end with Config > Loop through the folder (not for a
+    // Next (dir 1) or Previous (-1): the index, round the folder's end with Settings > Loop through the folder (not for a
     // held key's repeat, so a key held stops at the end).
     int StepTarget(int dir, bool repeat);
     void RequestAround();
@@ -315,6 +316,9 @@ private:
     // decoded, once that has taken 300 ms. 0: nothing under way; 1: something, nothing to show yet; 2: text and bar.
     int ProgressNow(std::wstring& text, double& at, double& upTo, bool& known);
     void DrawProgress();
+    void DrawHelp();  // F1's page over the window, with the keys as deneb_keys.ini has them now
+    Hud::HelpGroup BrowseHelp();                   // ... the browse list's rows (browse.cpp)
+    std::vector<std::wstring> BrowseListKeys();    // ... the keys that bring the list up
     void TaskbarProgress(int state, double at);  // state: TBPF_*
     // The file on screen is a lossy JPEG decoded from its DCT blocks: a crop of it can be saved with no re-encoding.
     bool JpegCropPossible() const;
@@ -431,7 +435,7 @@ private:
     uint32_t SourceWidth() const { return original_ ? original_->FullWidth() : image_ ? image_->FullWidth() : 0; }  // uncropped file
     uint32_t SourceHeight() const { return original_ ? original_->FullHeight() : image_ ? image_->FullHeight() : 0; }
     bool ToolsShown() const;    // the panels and the regions' outlines can be drawn
-    bool ToolBarShown() const;  // and the icons too (Config > View adjust tools)
+    bool ToolBarShown() const;  // and the icons too (Settings > Adjust tool icons)
     // The bar's sizes (client px): its icons 36 px at 100%, smaller (down to 24) when the window is too short for them.
     struct BarLayout {
         float icon, gap, pad, section, margin;
@@ -568,7 +572,7 @@ private:
     // run, never over an adjustment it has (its XMP's, one of this run) or over what was just saved into it. One undo
     // step; not kept in its XMP, nor the quick colour (E), until it is edited.
     void AutoColorOnOpen(bool savedOver);
-    void SetFitsAutoColor(bool on);  // Adjust > Auto colour on open
+    void SetFitsAutoColor(bool on);  // Settings > Open with auto colour
     void OpenExternal();                 // Q: the file in the [External] editor of Deneb.ini (none: one is asked for)
     bool ChooseExternalEditor();         // the program Q opens files in, picked and kept in Deneb.ini
     const Image* GdiImage();  // image_ for the CPU (GDI) display, its adjustment baked in, turned as shown
@@ -582,24 +586,22 @@ private:
     void SetInfo(bool on);
     void SetStatusPanel(bool on);
     void SetBackground(Background b);
-    void SetWheelStep(double step);
-    void SetRamBudget(uint32_t mb);  // Config > Memory budget (0: auto)
     void SetGpuDecode(bool on);
     void SetRawDevelop(bool on);
-    void SetCameraColor(bool on);  // Config > Camera colour for RAW
+    void SetCameraColor(bool on);  // Settings > Camera colour
     void SetConfirmDelete(bool on);
-    void SetRememberPosition(bool on);  // Config > Remember window position
-    void SetResizeOnNext(bool on);      // Config > Resize window to image on Next / Previous
+    void SetRememberPosition(bool on);  // Settings > Remember window position
+    void SetResizeOnNext(bool on);      // Settings > Fit the window on Next / Previous
     void SetColorManagement(bool on);
     void SetToolBar(bool on);
-    // Config > Layout: which (0 the icon bar, 1 the file slider, 2 the frame slider) to edge e; the sliders at the pointer.
+    // Settings > Layout: which (0 the icon bar, 1 the file slider, 2 the frame slider) to edge e; the sliders at the pointer.
     void SetLayoutEdge(int which, Edge e);
     void SetSliderHover(bool on);
     void SetPointTags(bool on);  // View > Show point tags
     // View > Colour map > Lock stretch (Ctrl+Shift+A): on, the window and midtones on screen are kept for the images after
     // this one.
     void SetStretchLock(bool on);
-    // Config > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
+    // View > Bayer pattern (Ctrl+Shift+B the next): for the session, every FITS frame (0: the file's BAYERPAT). A
     // grey frame given one is shown as its sites (Ctrl+5).
     void SetBayer(int pattern);
     // Ctrl+B: a multi-band TIFF's next band shown grey (the file's own way after the last), for every such file.
@@ -622,13 +624,13 @@ private:
     // deneb_keys.ini read (again): the window menu's keys, the browse list's and [Mouse] RButton.
     void LoadKeys();
     void RefreshMenuText();  // every menu item's text with the keys loaded now
-    // Config > Reload config (only null): Deneb.ini and deneb_keys.ini read again, as they are now (edited by hand,
+    // Reload config (only null): Deneb.ini and deneb_keys.ini read again, as they are now (edited by hand,
     // or by another program). With only: the keys deneb_config.exe just wrote (kConfigChanged), taken from the file,
     // while the rest stays as this window has it (its info panel, S's filter, what another window wrote since).
     void ReloadConfig(const std::vector<std::wstring>* only = nullptr);
     // The keys deneb_config sent, taken now, or when the menu or the dialog open over this window closes.
     void TakeConfigChanges();
-    void OpenSettings();     // Config > Settings: deneb_config.exe, next to Deneb.exe
+    void OpenSettings(const wchar_t* args = nullptr);  // Settings ...: deneb_config.exe, next to Deneb.exe
     void SyncWindowMenu();
     bool OnWindowMenu(UINT id);
     // The Menu key's menu (File .. Batch) at p, client coordinates; batch false: a right click's (File .. Measure).
@@ -650,7 +652,7 @@ private:
     void RegisterControllers();               // Raw Input for the kinds turned on
     void OnControllerInput(const ControllerReport& r);  // a report: the device's axes now
     void UpdateControllerActions();           // spaceAction_ from every device's axes, through its kind's settings
-    void SetControllerOn(InputKind k, bool on);  // Config > 3D mouse, Config > Joystick / gamepad
+    void SetControllerOn(InputKind k, bool on);  // Settings > 3D mouse, Settings > Joystick / gamepad
     void SpaceStep();                        // the motion since the last step, at the controls' state (reports and timer)
     void EndSpace();                         // the controls back at rest, or the window left: motion stops
     bool SpacePanel() const;                 // the pan actions go to the open panel's handle
@@ -773,8 +775,8 @@ private:
     void ClearXmpColor();                  // the colour edit kept in the XMP of the file (and on screen) removed
     // ------------------------------------------------------------------------------------------ the sliders (slider.cpp)
     // The file slider (the browse list) and the frame slider (the row of pages or frames) each go along an edge of the
-    // window (Config > Layout): their thumbnails on an axis along it, the current one in the middle. With the pointer
-    // rested at a slider's edge it comes up (Config > Layout > Sliders at the pointer) and stays while the pointer is
+    // window (Settings > Layout): their thumbnails on an axis along it, the current one in the middle. With the pointer
+    // rested at a slider's edge it comes up (Settings > Layout > Sliders at the pointer) and stays while the pointer is
     // over it. Its thumbnails are dragged as a strip of film (let go moving, they run on and slow down), and a round
     // scroll bar floats between them and the edge: its knob held, the whole folder (or animation) goes by under it.
     // A slider's axis: along its edge (client x for Top and Bottom, y for Left and Right) from lo to hi, the middle at
@@ -930,9 +932,9 @@ private:
         std::wstring size;                  // Resize: as typed
         ResizeFit fit = ResizeFit::Crop;
         AdjustSet set;                      // QuickColor's
-        bool gpuRaw = true;                 // X-Trans RAW on the GPU (Config > GPU codec)
+        bool gpuRaw = true;                 // X-Trans RAW on the GPU (Settings > GPU codec)
         bool lens = true;                   // camera RAWs' lens distortion corrected (View > Lens correction)
-        bool cameraColor = true;            // developed RAWs in the camera's colour (Config > Camera colour for RAW)
+        bool cameraColor = true;            // developed RAWs in the camera's colour (Settings > Camera colour)
     };
     std::unique_ptr<Batch> batch_;
     bool closeAfterBatch_ = false;
@@ -1028,7 +1030,7 @@ private:
     ViewState view_;
     bool autoFit_ = true;
     bool fitUpscale_ = false;  // the last fit was allowed to zoom past 100% (F): a turn of the view fits the same way
-    // Next / Previous went to another image with Config > Resize window to image on Next / Previous on: the window is
+    // Next / Previous went to another image with Settings > Fit the window on Next / Previous on: the window is
     // sized to it as it is shown (its preview first), until its full image is up.
     bool sizeOnShow_ = false;
     std::map<std::wstring, int> orients_;  // files shown turned / flipped (lowercase path -> orientation), this session
@@ -1056,7 +1058,8 @@ private:
     int bayerPattern_ = 0;  // 0 the file's pattern, 1..4 that one (BayerName) in its place
     bool lockApplied_ = false;  // the image shown is drawn with the lock (on, and of its kind)
     bool sizing_ = false;  // live resize by dragging the frame: the status bar is not drawn (a stale copy would show)
-    bool showStatus_ = true, showInfo_ = false, showHelp_ = false;  // status panel (Tab), info panel (I), help (F1)
+    bool showStatus_ = true, showInfo_ = false;  // status panel (Tab), info panel (I)
+    int helpPage_ = 0;  // the quick help (F1): 0 closed, 1 keyboard and mouse, 2 files, 3 brightness and colour
     std::vector<std::wstring> configChanged_;  // keys deneb_config wrote, not taken yet (TakeConfigChanges)
     bool menuLoop_ = false;                    // a menu of this window is open (WM_ENTERMENULOOP .. WM_EXITMENULOOP)
     Settings settings_;
@@ -1064,15 +1067,13 @@ private:
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
-    HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr, ramMenu_ = nullptr;
-    HMENU layoutMenu_ = nullptr, edgeMenus_[3] = {};  // Config > Layout, and its Icon bar, File slider, Frame slider
-    uint32_t ramIniMB_ = 0;  // Config > Memory budget's last item: the size Deneb.ini gave that is none of the presets (0: none)
+    HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr;
     uint64_t ramBudget_ = uint64_t(3) << 30;  // the memory budget in bytes (RamBudgetBytes), as the loader has it
     std::wstring readAheadFile_;              // RequestAround's log: the file whose pages it last read ahead, and how many
     size_t readAheadMost_ = 0;
     bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
     HMENU batchMenu_ = nullptr;
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr, configMenu_ = nullptr, filterMenu_ = nullptr, backgroundMenu_ = nullptr, wheelMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu: File .. Batch, the window menu's own submenus
     HMENU mouseMenu_ = nullptr;  // a right click's (RButton=Menu): File .. Measure
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
