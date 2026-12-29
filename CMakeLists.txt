@@ -360,8 +360,16 @@ endif()
 
 # LibRaw is built with OpenMP (vcpkg.json): Visual C++'s OpenMP runtime goes beside raw_r.dll.
 get_filename_component(DENEB_MSVC_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)  # VC/Tools/MSVC/<version>/bin/Hostx64/x64
-file(GLOB DENEB_VCOMP_DIRS "$ENV{VCToolsRedistDir}x64/Microsoft.VC*.OpenMP"
-     "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/x64/Microsoft.VC*.OpenMP")
+# The compiler's own (VCToolsRedistDir), else the newest there: older toolsets installed beside it have theirs in the same
+# folder, and a glob sorts by name, the oldest first. Looked for again each time, so no build folder keeps an old one.
+file(GLOB DENEB_VCOMP_DIRS "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/x64/Microsoft.VC*.OpenMP")
+list(SORT DENEB_VCOMP_DIRS COMPARE NATURAL ORDER DESCENDING)
+if(DEFINED ENV{VCToolsRedistDir})
+    file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}/x64" DENEB_REDIST)
+    file(GLOB DENEB_VCOMP_OWN "${DENEB_REDIST}/Microsoft.VC*.OpenMP")
+    list(PREPEND DENEB_VCOMP_DIRS ${DENEB_VCOMP_OWN})
+endif()
+unset(DENEB_VCOMP_DLL CACHE)
 find_file(DENEB_VCOMP_DLL vcomp140.dll PATHS ${DENEB_VCOMP_DIRS} NO_DEFAULT_PATH REQUIRED)
 
 # Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), LibRaw (LGPL/CDDL, delay-loaded) and
