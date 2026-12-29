@@ -2098,7 +2098,7 @@ void Hud::Sliders(const SlidersView& v)
     // Text on the same soft dark glow as the lines: it lies along the text's middle, as long as the text is.
     const auto text = [&](const std::wstring& t, IDWriteTextFormat* fmt, const D2D1_RECT_F& r, DWRITE_TEXT_ALIGNMENT align, float alpha) {
         const float w = std::min(TextSize(t, fmt).width, r.right - r.left), end = 3.0f * s, y = (r.top + r.bottom) * 0.5f + 0.5f * s;
-        const float left = align == DWRITE_TEXT_ALIGNMENT_LEADING ? r.left : r.right - w;
+        const float left = align == DWRITE_TEXT_ALIGNMENT_LEADING ? r.left : align == DWRITE_TEXT_ALIGNMENT_CENTER ? (r.left + r.right - w) * 0.5f : r.right - w;
         if (glow_)
             SoftGlow(7.0f * s, 1.2f, [&](float width) {
                 dc_->DrawLine({left + end, y}, {std::max(left + end + 0.1f, left + w - end), y}, brush_.Get(), width, round_.Get());
@@ -2162,6 +2162,7 @@ void Hud::Sliders(const SlidersView& v)
             Line({ends.x, y}, {ends.y, y}, std::max(1.0f, s));
         };
         button(L"Reset", v.reset, DWRITE_TEXT_ALIGNMENT_LEADING, v.resetHot, v.resetActive);
+        button(L"Presets", v.presets, DWRITE_TEXT_ALIGNMENT_CENTER, v.presetsHot, true);
         button(L"Original", v.original, DWRITE_TEXT_ALIGNMENT_TRAILING, v.originalHot, v.originalActive);
     });
 }

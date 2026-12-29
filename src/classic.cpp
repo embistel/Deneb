@@ -95,6 +95,8 @@ App::ClassicLayout App::ClassicGeometry() const
     const float h = std::round(24 * s), top = l.panel.bottom - h;
     l.reset = D2D1::RectF(l.labelLeft - std::round(4 * s), top, l.labelLeft + std::round(62 * s), top + h);
     l.original = D2D1::RectF(l.valueRight - std::round(72 * s), top, l.valueRight + std::round(4 * s), top + h);
+    const float middle = std::round((l.reset.right + l.original.left) * 0.5f), half = std::min(std::round(32 * s), (l.original.left - l.reset.right) * 0.5f);
+    l.presets = D2D1::RectF(middle - half, top, middle + half, top + h);
     return l;
 }
 
@@ -320,6 +322,8 @@ void App::DrawClassic()
     v.reset = l.reset;
     v.resetHot = panelHot_ == 3;
     v.resetActive = a.HasTone() || a.HasLevels() || a.HasColor();
+    v.presets = l.presets;
+    v.presetsHot = panelHot_ == 7;
     const FileAdjust* fa = AdjustOf(ShownPath());
     v.original = l.original;
     v.originalHot = panelHot_ == 6 || keyNoAdjust_;

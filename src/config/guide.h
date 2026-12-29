@@ -241,6 +241,10 @@ const GuideRow kGuide[] = {
     {kTopAdjust, L"Adjust", L"Auto colour", nullptr,
      L"Takes out a colour cast and spreads the tones; for a gray image, the contrast. The result is curves, ready to edit."},
     {kTopAdjust, L"Adjust", L"Quick colour apply", nullptr, L"The colour edit you made last, on this image."},
+    {kTopAdjust, L"Adjust", L"Colour presets", nullptr,
+     L"A menu of the colour edits you saved under a name. 1 to 9 put one of the first nine on the image. One of a gray image has its "
+     L"stretch, colour map and relief too."},
+    {kTopAdjust, L"Adjust", L"Save as colour preset ...", L"Save a colour preset", L"The colours of the image on screen, under a name you type."},
     {kTopAdjust, L"Instance", L"Without colour adjustments", L"Look at it without the adjustments",
      L"While the key is held. Let go, they are back; nothing of them changes."},
     {kTopAdjust, L"Adjust", L"Clear all colour adjustments", nullptr, nullptr},
@@ -305,7 +309,8 @@ const GuideRow kGuide[] = {
     {kTopSave, L"File", L"Save to ...", L"Save to a folder",
      L"The images selected in the browse list (with the list closed too: the dialog's first line names how many), or the one on screen, "
      L"each saved to a folder as a new file: its colour edit, the one kept in its XMP or made with the list closed, into the pixels (and "
-     L"out of the XMP), in a size, as a type chosen in the dialog. The originals stay. The list goes along with the job; Esc stops it."},
+     L"out of the XMP), in a size, as a type chosen in the dialog. A colour preset chosen there goes on all of them, in place of "
+     L"their own colour edits. The originals stay. The list goes along with the job; Esc stops it."},
 
     {kTopSettings, L"Config/Background", L"Dark", L"Background: Dark", nullptr},
     {kTopSettings, L"Config/Background", L"Black", L"Background: Black", nullptr},

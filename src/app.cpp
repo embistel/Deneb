@@ -163,6 +163,8 @@ constexpr BandOp kComplexOps[kComplexCount] = {BandOp::Pick, BandOp::Db, BandOp:
 constexpr UINT IDM_RELIEF = 0x1EC0, IDM_RELIEF_HEIGHT = 0x1ED0;  // View > Colour map > Shaded relief; + 16 * i: Relief height
 constexpr uint32_t kReliefHeights = 5;
 constexpr float kReliefFactors[kReliefHeights] = {0, 1, 2, 5, 10};
+// Adjust > Colour presets (its key brings the menu alone); + 16 * i: a preset of it, a preset of its Delete.
+constexpr UINT IDM_PRESETS = 0x1F40, IDM_PRESET_SAVE = 0x1F50, IDM_PRESET_FOLDER = 0x1F60, IDM_PRESET = 0x3000, IDM_PRESET_DELETE = 0x3800;
 // The menu item of colour map m, and the colour map of a menu item (-1: none).
 constexpr UINT ColorMapId(uint32_t m) { return m < 3 ? IDM_COLORMAP + 16 * m : m == 3 ? IDM_COLORMAP_MORE : IDM_COLORMAP_TERRAIN; }
 int ColorMapOfId(UINT id)
@@ -3750,7 +3752,7 @@ const ShortName kShortNames[] = {
     {IDM_ROTATE_CCW, L"Rotate left"},
     {IDM_FLIP_H, L"Flip left-right"}, {IDM_FLIP_V, L"Flip up-down"}, {IDM_SHOW_TAGS, L"Show tags"}, {IDM_LENS, L"Lens correction"},
     {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
-    {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"},
+    {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"}, {IDM_PRESET_SAVE, L"Save preset"},
     {IDM_MEASURE, L"Row profile"}, {IDM_MEASURE + 16, L"Column profile"}, {IDM_MEASURE + 32, L"Region statistics"}, {IDM_HELP, L"This help"},
     {IDM_FILTER, L"Smooth or pixels"}, {IDM_SETTINGS, L"Settings"},
     {IDM_LABEL + 16, L"Red label"}, {IDM_LABEL + 32, L"Yellow label"}, {IDM_LABEL + 48, L"Green label"}, {IDM_LABEL + 64, L"Blue label"},
@@ -3972,6 +3974,8 @@ void App::DrawHelp()
         }
         HelpAdd(image, keys({IDM_AUTO_COLOR}), L"Auto colour: no cast, the tones spread out");
         HelpAdd(image, keys({IDM_QUICK_COLOR}), L"Your last colour edit, on this image too");
+        HelpAdd(image, keys({IDM_PRESETS}), L"Colour presets: put one on the image");
+        HelpAdd(image, keys({IDM_PRESET_SAVE}), L"Save this edit as a colour preset");
         HelpAdd(image, keys({IDC_UNDO, IDC_REDO}), L"Undo, redo");
         HelpAdd(image, keys({IDM_CLEAR_ADJUST}), L"Clear every adjustment");
         scope.rows.push_back({{select}, L"Do this first to adjust that region alone"});
@@ -4734,10 +4738,11 @@ constexpr int kSizeNote = 1006, kSizeFitLabel = 1007, kSizeFitCrop = 1008, kSize
 
 // The slots of F7's, F8's and F9's dialog (made in FolderProc, not in res/deneb.rc): the list of the nine and the line
 // under it. Save to's, made there as well: the size's box (the words and the options for another shape are Save resized
-// as's ids), the colour edit's box, the format with its quality (the words, the lists and the note under them).
+// as's ids), the colour preset's list, the colour edit's box, the format with its quality (the words, the lists and the note under them).
 constexpr int kSlotList = 1012, kSlotNote = 1013;
 constexpr int kFormatLabel = 1014, kFormat = 1015, kFormatQualityLabel = 1016, kFormatQuality = 1017, kFormatNote = 1018;
-constexpr int kSaveToSizeLabel = 1019, kSaveToSize = 1020, kSaveToBakeLabel = 1021, kSaveToBake = 1022;
+constexpr int kSaveToSizeLabel = 1019, kSaveToSize = 1020, kSaveToBakeLabel = 1021, kSaveToBake = 1022,
+              kSaveToPresetLabel = 1060, kSaveToPreset = 1061;
 
 // The qualities offered: the presets, and the setting when it is another number.
 std::vector<uint32_t> QualityChoices(uint32_t now)
@@ -4783,7 +4788,8 @@ struct FolderAsk {
     // Save to: each file is saved to the folder as a new one, with what is chosen here done to it. The format they get
     // (kTypePng .., 0: as they are) with JPEG's, WebP's and JPEG XL's quality (lossless for the last two); the size as
     // Save resized as takes it (sizes: the drop-down list; size out: as typed, empty: none), fit for a width and a
-    // height; and bake: the colour edit kept in a file's XMP into its pixels, and out of its XMP.
+    // height; bake: the colour edit kept in a file's XMP into its pixels, and out of its XMP; and a colour preset (Adjust >
+    // Colour presets) in place of that edit, one of those there are (-1: none).
     bool save = false;
     bool laidOut = false;               // the dialog is laid out (LayOutAskDialog ran): RefitNote may move things
     UINT type = 0;
@@ -4796,6 +4802,12 @@ struct FolderAsk {
     std::wstring size;
     ResizeFit fit = ResizeFit::Crop;
     bool bake = true;
+    struct Preset {
+        std::wstring name, what;  // what it has, in a few words
+        bool look = false;        // a stretch, a colour map or the relief too, for gray images
+    };
+    std::vector<Preset> presets;
+    int preset = -1;
 };
 
 // A glyph of Windows' icon font (Segoe Fluent Icons, else Segoe MDL2 Assets on Windows 10) as an icon of px pixels
@@ -4967,8 +4979,8 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
         end += gapY + 2 * lineH;
     }
     // Save to's, under the box, a row at a time, each with its word before it (a wide one: "If the ratio differs:"):
-    // the size's box, how an image of another shape meets a width and a height, the colour edit kept in the XMP, and
-    // the format with its quality, the two lists in one row; under them the note, as many lines as its words take.
+    // the size's box, how an image of another shape meets a width and a height, the colour preset, the colour edit's
+    // place, and the format with its quality, the two lists in one row; under them the note, as many lines as its words take.
     if (const HWND format = GetDlgItem(dlg, kFormat)) {
         RECT sb{70, 56, 42, 50}, sc{10, 90, 0, 0}, sd{82, 60, 34, 0};  // the word's width, its three options', their height; the size box's width; the two lists', the quality's word's
         MapDialogRect(dlg, &sb);
@@ -4992,6 +5004,12 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
             rx += wide;
         }
         end = y + sc.left;
+        y = end + 2 * gapY;
+        const HWND preset = GetDlgItem(dlg, kSaveToPreset);  // as wide as the row: names are long
+        SetWindowPos(preset, nullptr, cx, y, w - mx - cx, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);
+        GetWindowRect(preset, &r);
+        word(kSaveToPresetLabel, y, int(r.bottom - r.top));
+        end = y + int(r.bottom - r.top);
         y = end + 2 * gapY;
         word(kSaveToBakeLabel, y, sc.left);
         SetWindowPos(GetDlgItem(dlg, kSaveToBake), nullptr, cx, y, w - mx - cx, sc.left, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -5368,7 +5386,7 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
     std::wstring norm, why;
     const bool sized = BatchSizeOf(ComboText(GetDlgItem(dlg, kSaveToSize)), 3000, 2000, CheckedFit(dlg), size, norm, why);
     for (const int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), sized && size.box);
-    if (!ask.type && (ask.bake || sized))  // not copied as they are: written again, in the type each has
+    if (!ask.type && (ask.bake || sized || ask.preset >= 0))  // not copied as they are: written again, in the type each has
         text += std::wstring(ask.many ? L" Those with something to do are written again in their own type" : L" With something to do, it is written again in its own type") +
                 L" (lossy ones at quality " + std::to_wstring(ask.quality) + L"), one of a type Deneb cannot write as a PNG.";
     if (sized) {
@@ -5387,7 +5405,13 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
     } else if (!why.empty()) {
         text += L"\n" + why;
     }
-    if (ask.bake) text += L"\nA file's colour edit, its XMP's or one made here with the list closed, goes into its pixels, and out of its XMP.";
+    if (ask.preset >= 0) {
+        const FolderAsk::Preset& p = ask.presets[size_t(ask.preset)];
+        text += L"\nThe colour preset \u201C" + p.name + L"\u201D (" + p.what + (ask.bake ? L") goes into the pixels" : L") goes into the XMP of the new file") +
+                L", in place of a file's own colour edit.";
+        if (p.look)
+            text += ask.bake ? L" Its stretch and colour map are for gray images." : L" Its stretch and colour map are left out: they go into the pixels alone.";
+    } else if (ask.bake) text += L"\nA file's colour edit, its XMP's or one made here with the list closed, goes into its pixels, and out of its XMP.";
     text += L"\nThe originals stay.";
     SetDlgItemTextW(dlg, kFormatNote, text.c_str());
     RefitNote(dlg);
@@ -5402,8 +5426,8 @@ HWND MakeAskControl(HWND dlg, const wchar_t* cls, const wchar_t* text, DWORD sty
 }
 
 // Save to's, made under the folder's box, above the format: the size's box (the sizes used before in its list; empty:
-// as it is), under it what to do when the ratio differs (Save resized as's three, for a width and a height), and the
-// colour edit's box. The format's and the slots' come after (MakeFormats, MakeSlots).
+// as it is), under it what to do when the ratio differs (Save resized as's three, for a width and a height), the colour
+// presets' list, and the colour edit's box. The format's and the slots' come after (MakeFormats, MakeSlots).
 void MakeSaveOptions(HWND dlg, FolderAsk& ask)
 {
     MakeAskControl(dlg, L"STATIC", L"Si&ze:", 0, kSaveToSizeLabel);
@@ -5415,6 +5439,13 @@ void MakeSaveOptions(HWND dlg, FolderAsk& ask)
     MakeAskControl(dlg, L"BUTTON", L"S&tretch", option, kSizeFitStretch);
     MakeAskControl(dlg, L"BUTTON", L"&Fit inside", option, kSizeFitInside);
     CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside, kSizeFitCrop + int(ask.fit));
+    MakeAskControl(dlg, L"STATIC", L"Colour p&reset:", WS_GROUP, kSaveToPresetLabel);
+    const HWND preset = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kSaveToPreset);
+    SendMessageW(preset, CB_ADDSTRING, 0, LPARAM(ask.presets.empty() ? L"None saved yet (Adjust > Colour presets)" : L"None: each file's own colours"));
+    for (const FolderAsk::Preset& p : ask.presets) SendMessageW(preset, CB_ADDSTRING, 0, LPARAM(p.name.c_str()));
+    SendMessageW(preset, CB_SETCURSEL, WPARAM(ask.preset + 1), 0);
+    EnableWindow(preset, !ask.presets.empty());
+    SetWindowSubclass(preset, SlotKeysProc, kSlotKeysFormat, DWORD_PTR(dlg));
     MakeAskControl(dlg, L"STATIC", L"Colour &edit:", 0, kSaveToBakeLabel);
     const HWND bake = MakeAskControl(dlg, L"BUTTON", L"&Put into the pixels, and out of the XMP", WS_TABSTOP | BS_AUTOCHECKBOX, kSaveToBake);
     CheckDlgButton(dlg, kSaveToBake, ask.bake ? BST_CHECKED : BST_UNCHECKED);
@@ -5561,6 +5592,11 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         }
         // Save to's: the note under the format says what is chosen, as it changes.
         if (LOWORD(wp) == kSaveToSize && (HIWORD(wp) == CBN_EDITCHANGE || HIWORD(wp) == CBN_SELCHANGE)) {
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
+        if (LOWORD(wp) == kSaveToPreset && HIWORD(wp) == CBN_SELCHANGE) {
+            ask.preset = std::max(int(SendMessageW(HWND(lp), CB_GETCURSEL, 0, 0)), 0) - 1;
             ShowFormat(dlg, ask);
             return TRUE;
         }
@@ -5948,6 +5984,13 @@ void App::SaveTo()
     const RecentSizes sizes = LoadRecentSizes();
     a.sizes = sizes.sizes;
     a.fit = sizes.fit;
+    std::vector<ColorPreset> presets;  // as a.presets names them
+    for (const std::wstring& name : ColorPresetNames()) {
+        ColorPresetText text;
+        if (!LoadColorPreset(ColorPresetPath(name), text)) continue;
+        presets.push_back(ColorPresetOf(text));
+        a.presets.push_back({name, ColorPresetSummary(presets.back()), presets.back().HasLook()});
+    }
     std::wstring folder, made, why;
     if (!AskedFolder(hwnd_, a, L"saved", folder, made, why)) {
         if (!why.empty()) Toast(why, 3500);
@@ -5965,9 +6008,11 @@ void App::SaveTo()
     opt.bake = a.bake;
     opt.size = a.size;
     opt.fit = a.fit;
+    if (a.preset >= 0) opt.preset = std::make_shared<const ColorPreset>(presets[size_t(a.preset)]);
     std::wstring title = L"Saving to " + ShortFolder(folder) + made;
     if (a.type) title += L" as " + std::wstring(kTypeNames[a.type]);
     else if (!a.size.empty()) title += L", " + a.size;
+    if (a.preset >= 0) title += L", preset \u201C" + a.presets[size_t(a.preset)].name + L"\u201D";
     StartSaveTo(title, folder, std::move(files), opt);
 }
 
@@ -7411,7 +7456,7 @@ int App::PanelButtonAt(int x, int y) const
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
     if (ClassicPanel()) {
         const ClassicLayout l = ClassicGeometry();
-        return in(l.reset) ? 3 : in(l.original) ? 6 : -1;
+        return in(l.reset) ? 3 : in(l.original) ? 6 : in(l.presets) ? 7 : -1;
     }
     if (in(PanelResetRect())) return 3;
     if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
@@ -7802,6 +7847,11 @@ bool App::PanelPress(int x, int y, bool right)
         keyNoAdjust_ = VK_LBUTTON;
         SetCapture(hwnd_);
         Invalidate();
+        return true;
+    }
+    if (b == 7) {
+        const D2D1_RECT_F r = ClassicGeometry().presets;
+        ShowPresetMenu(POINT{LONG(r.left), LONG(r.top)}, true);
         return true;
     }
     if ((view_.channelMode >= 1 && view_.channelMode <= 3) || (view_.channelMode == 4 && image_->IsCmyk())) {
@@ -10524,6 +10574,13 @@ bool App::TakeShot()
             }
         }
         if (shot_.autoColor) AutoColor();  // as T (with --roi: of that region)
+        if (!shot_.preset.empty()) {
+            ColorPresetText text;
+            std::wstring left;
+            if (LoadColorPreset(shot_.preset, text)) PutColorPreset(ColorPresetOf(text), left);
+            else Log("shot: cannot read the colour preset %s", WideToUtf8(shot_.preset).c_str());
+            if (!left.empty()) Log("shot: of the preset, not here: %s", WideToUtf8(left).c_str());
+        }
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
@@ -10924,7 +10981,7 @@ void App::PressKey(WPARAM vk, bool repeat)
         const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
         if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return;  // a panel's key held: one toggle a press
         if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return;
-        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return;
+        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR || id == IDM_PRESETS || id == IDM_PRESET_SAVE) return;
         if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return;  // a label toggles: once a press
         if (id == IDM_HELP || id == IDM_SETTINGS) return;  // a page, or one window, a press
         if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_SAVE_TO || id == IDM_COPY_FILE) return;
@@ -12542,6 +12599,8 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_FITS_AUTO_COLOR, L"Adjust", L"Auto colour on &open (colour FITS)", L""});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
     cmds.push_back({IDM_QUICK_COLOR, L"Adjust", L"&Quick colour apply", L"E"});
+    cmds.push_back({IDM_PRESETS, L"Adjust", L"Colour &presets", L"+E"});  // the submenu's title; its key, that menu alone
+    cmds.push_back({IDM_PRESET_SAVE, L"Adjust", L"&Save as colour preset ...", L"^+E"});  // (a key of its own: +E loads)
     cmds.push_back({IDM_CLEAR_XMP_COLOR, L"Adjust", L"Clear colour &edit in the XMP", L""});
     static const wchar_t* const kMeasureItems[kMeasureCount] = {L"&Horizontal profile", L"&Vertical profile", L"&Region statistics"};
     static const wchar_t* const kMeasureKeys[kMeasureCount] = {L"L", L"K", L"N"};
@@ -12720,6 +12779,8 @@ void App::BuildWindowMenu()
     item(adjustMenu_, IDM_CLEAR_ADJUST);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_QUICK_COLOR);
+    presetMenu_ = CreatePopupMenu();  // filled as a menu opens (SyncPresetMenu)
+    AppendMenuW(adjustMenu_, MF_POPUP, UINT_PTR(presetMenu_), keymap_.MenuText(IDM_PRESETS).c_str());
     item(adjustMenu_, IDM_CLEAR_XMP_COLOR);
     measureMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kMeasureCount; ++i) item(measureMenu_, IDM_MEASURE + 16 * i);
@@ -12755,10 +12816,24 @@ void App::ShowPopupMenu(POINT p)
     Invalidate();  // the hover state the menu took away
 }
 
+// Adjust > Colour presets alone, at p or (above) over it: Shift+E, the classic panel's Presets.
+void App::ShowPresetMenu(POINT p, bool above)
+{
+    if (!presetMenu_) return;
+    EndNoAdjust();  // the menu takes its key-up
+    SyncWindowMenu();
+    ClientToScreen(hwnd_, &p);
+    const UINT id = UINT(TrackPopupMenuEx(presetMenu_, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | (above ? TPM_BOTTOMALIGN : 0), p.x, p.y,
+                                          hwnd_, nullptr));
+    if (id) OnWindowMenu(id);
+    Invalidate();
+}
+
 void App::SyncWindowMenu()
 {
     if (!fileMenu_) return;
     EnableMenuItem(adjustMenu_, IDM_QUICK_COLOR, MF_BYCOMMAND | (QuickColor().Empty() ? MF_GRAYED : MF_ENABLED));
+    SyncPresetMenu(presetMenu_, {IDM_PRESET, IDM_PRESET_DELETE, IDM_PRESET_SAVE, IDM_PRESET_FOLDER});
     CheckMenuItem(viewMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
@@ -12915,6 +12990,21 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_AUTO_COLOR) AutoColor();
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
     else if (id == IDM_QUICK_COLOR) QuickColorApply();
+    else if (id == IDM_PRESETS) {  // at the pointer when it is over the window, else in the middle
+        POINT p{};
+        GetCursorPos(&p);
+        ScreenToClient(hwnd_, &p);
+        if (p.x < 0 || p.y < 0 || p.x >= clientW_ || p.y >= clientH_) p = POINT{clientW_ / 2, clientH_ / 2};
+        ShowPresetMenu(p);
+    }
+    else if (id == IDM_PRESET_SAVE) SavePreset();
+    else if (id == IDM_PRESET_FOLDER) OpenPresetFolder();
+    else if (id >= IDM_PRESET && id < IDM_PRESET + 16 * kPresetItems) {
+        if (const size_t i = (id - IDM_PRESET) / 16; i < presetNames_.size()) LoadPreset(std::wstring(presetNames_[i]));
+    }
+    else if (id >= IDM_PRESET_DELETE && id < IDM_PRESET_DELETE + 16 * kPresetItems) {
+        if (const size_t i = (id - IDM_PRESET_DELETE) / 16; i < presetNames_.size()) DeletePreset(std::wstring(presetNames_[i]));
+    }
     else if (id == IDM_CLEAR_XMP_COLOR) ClearXmpColor();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id >= IDM_LAYOUT_EDGE[0] && id < IDM_LAYOUT_EDGE[2] + 16 * 4) SetLayoutEdge(int(id - IDM_LAYOUT_EDGE[0]) / 64, Edge((id - IDM_LAYOUT_EDGE[0]) / 16 % 4));
@@ -12950,6 +13040,11 @@ void App::RefreshMenuText()
         MENUITEMINFOW mi{sizeof(mi)};
         mi.fMask = MIIM_STRING;
         mi.dwTypeData = text.data();
+        if (c.id == IDM_PRESETS) {  // a submenu's title: by its place
+            for (int i = 0, n = GetMenuItemCount(adjustMenu_); i < n; ++i)
+                if (GetSubMenu(adjustMenu_, i) == presetMenu_) SetMenuItemInfoW(adjustMenu_, UINT(i), TRUE, &mi);
+            continue;
+        }
         for (HMENU m : menus)
             if (m && SetMenuItemInfoW(m, c.id, FALSE, &mi)) break;
     }
@@ -13836,6 +13931,7 @@ struct TextAsk {
     std::wstring text;                // in: the box's text; out: what was in it at OK
     std::function<std::wstring(const std::wstring&)> wrong;  // why the text will not do (said in place of the label), or empty
     HICON icons[2] = {};
+    wchar_t glyph = L'\uE740';  // arrows out to the corners
 };
 
 // Move to's dialog (res/deneb.rc) without its folder button: the text in an editable box, the recent ones listed.
@@ -13851,7 +13947,7 @@ INT_PTR CALLBACK TextAskProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (const HWND browse = GetDlgItem(dlg, kFolderBrowse)) DestroyWindow(browse);
         const HWND combo = GetDlgItem(dlg, kFolderCombo);
         for (const std::wstring& t : ask.list) SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(t.c_str()));
-        LayOutAskDialog(dlg, L'', ask.icons);  // arrows out to the corners
+        LayOutAskDialog(dlg, ask.glyph, ask.icons);
         SetWindowTextW(combo, ask.text.c_str());  // (after its size, as in FolderProc)
         SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
         RECT owner{}, me{};
@@ -13895,6 +13991,21 @@ bool AskText(HWND owner, TextAsk& ask, std::wstring& text)
 }
 
 }  // namespace
+
+bool AskPresetName(HWND owner, const std::wstring& what, const std::vector<std::wstring>& names, std::wstring& name)
+{
+    TextAsk ask;
+    ask.title = L"Save as colour preset";
+    ask.label = L"Save  " + what + L"  under the name:";
+    ask.ok = L"&Save";
+    ask.list = names;
+    ask.text = name;
+    ask.wrong = ColorPresetNameWrong;
+    ask.glyph = L'\uE74E';  // a floppy disk
+    if (!AskText(owner, ask, name)) return false;
+    name = ColorPresetName(name);
+    return true;
+}
 
 bool AskFormula(HWND owner, uint32_t bands, std::wstring& text)
 {

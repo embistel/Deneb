@@ -274,6 +274,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--relief") { shot.relief = std::max(0.0f, float(_wtof(next().c_str()))); continue; }  // (auto: 0)
         if (a == L"--color-bar") { shot.colorBar = true; continue; }
         if (a == L"--colormap-shape") { shot.mapShape = float(_wtof(next().c_str())); continue; }
+        if (a == L"--preset") { shot.preset = next(); continue; }
         if (a == L"--curve") { shot.curves[0] = next(); continue; }
         if (a == L"--curve-r") { shot.curves[1] = next(); continue; }
         if (a == L"--curve-g") { shot.curves[2] = next(); continue; }

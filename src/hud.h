@@ -245,8 +245,8 @@ public:
         D2D1_RECT_F titleBox{};
         float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0;
         std::vector<SliderRow> rows;
-        D2D1_RECT_F reset{}, original{};
-        bool resetHot = false, resetActive = false, originalHot = false, originalActive = false;
+        D2D1_RECT_F reset{}, presets{}, original{};
+        bool resetHot = false, resetActive = false, presetsHot = false, originalHot = false, originalActive = false;
     };
     void Sliders(const SlidersView& v);
     // L, K: the profile's graph in its band (straight on the image, as the adjust UI), the line it is of on the image,

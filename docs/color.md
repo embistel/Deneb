@@ -189,6 +189,11 @@ outline. `T` and the histogram under `C` use the selection too.
   dragging takes that drag back.
 - **Start again**: `Ctrl+R` (Adjust > Clear all colour adjustments) clears every adjustment of the photo, its curves and regions
   included. `Ctrl+Z` brings them back.
+- **The same look on other photos**: `E` puts your last edit on the photo on screen. To keep an edit for later, press
+  `Ctrl+Shift+E` (Adjust > Colour presets > Save as colour preset ...) and give it a name; `Shift+E` and its number
+  put it on another photo ([what a preset holds](keys.md#colour-presets)). For many photos at once, select them in the
+  browse list and press `F9` (File > Save to ...): the preset chosen under *Colour preset* goes into new files in the
+  folder you give.
 - **Keep the result**: the adjustments stay with the file while Deneb is open, even when you go to other images and
   back. When Deneb closes they are gone unless you keep them:
   - `Ctrl+S` writes them into the file itself, after asking: kept in its XMP (the pixels as they are) or put into

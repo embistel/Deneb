@@ -96,6 +96,7 @@ struct ShotOptions {
     int orient = 0;            // --orient N: the view turned / flipped as EXIF orientation N (1..8; 6: R, a quarter clockwise)
     int colorMap = -1;         // --colormap gray|viridis|inferno|helix|terrain: View > Colour map
     float relief = -1;         // --relief auto|N: View > Colour map > Shaded relief, the heights N times higher (0: Auto)
+    std::wstring preset;       // --preset file: that colour preset (Adjust > Colour presets) on the image
     float mapShape = 0;        // --colormap-shape S: that map varied, -1..1 (as the bar dragged with the right button)
     bool colorBar = false;     // --color-bar: View > Colour map > Display colour map
     bool clipHighOn = false, clipLowOn = false;  // --clip-high V / --clip-low V: the bar's clipping warning marks
@@ -505,7 +506,7 @@ private:
     void CurveMove(int x, int y);
     // The foot of an adjust tool's panel, just under its square: the reset icon at the left (every value of the tool
     // back to 0) and, for the curves, the R G B (C M Y K) buttons next to it, for the levels the Auto button.
-    // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, 6 the classic panel's original, -1 none.
+    // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, 6 the classic panel's original, 7 its presets, -1 none.
     D2D1_RECT_F PanelResetRect() const;
     D2D1_RECT_F PanelChannelRect(int c) const;
     D2D1_RECT_F PanelAutoRect() const;
@@ -541,10 +542,11 @@ private:
     // The classic panel (classic.cpp; Settings > Adjust panel style): a slider a row for the values of B, H and J, in
     // Tool::Tone's place, which H and J open too. A press on a knob takes it, on its line brings it there; Shift: fine;
     // a right-click or a double click: back to 0; the wheel a step; a click on its number asks for it. In the foot the
-    // reset (every value of the three, the levels' black and white points too) and, while it is held, the original.
+    // reset (every value of the three, the levels' black and white points too), the colour presets' menu and, while it is
+    // held, the original.
     static constexpr int kClassicRows = 10;
     struct ClassicLayout {
-        D2D1_RECT_F panel{}, reset{}, original{};
+        D2D1_RECT_F panel{}, reset{}, presets{}, original{};
         float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0, rowTop[kClassicRows]{};
         bool low = false;  // no room for the title
     };
@@ -832,6 +834,72 @@ private:
     void NoteColourEdit(const AdjustSet& before, const AdjustSet& after);
     void QuickColorApply();                // E: Quick colour apply's adjustment on the file on screen (one undo step)
     void ClearXmpColor();                  // the colour edit kept in the XMP of the file (and on screen) removed
+    // View > Colour map > Lock stretch: the window and midtones of the image it was set on (native values), used for every image
+    // after it of the same kind (pixel type and full scale) instead of fitting each. A series of frames is then seen
+    // through one stretch: a frame with cloud, haze or a brighter sky shows as such (with F7, a culling tool).
+    struct StretchLock {
+        bool on = false;
+        float lo[4] = {}, hi[4] = {}, mid[3] = {0.5f, 0.5f, 0.5f};
+        bool colorManage = false;
+        PixelType type = PixelType::U8;
+        double nominal = 0;
+        bool gray = false;
+        bool stf = false;      // set in the STF (for the status bar)
+        bool byHand = false;   // the window set by dragging the colour bar's ends (Manual): A goes back to auto
+        bool inverted = false; // of an inverted image (lo above hi): an image the other way has it turned round
+    };
+    // ------------------------------------------------------------------------------------------ colour presets (presets.cpp)
+    // Adjust > Colour presets (Shift+E its menu): the colour edit of the whole image, and of a gray view the stretch, the
+    // colour map and the relief, as a file of settings.h's (ColorPresetText) has them.
+    struct ColorPreset {
+        AdjustSet set;                     // no regions: they are one image's
+        bool stretched = false;            // of a gray view, or a Bayer frame's sites: its stretch
+        Stretching stretch = Stretching::Full;
+        bool window = false;               // set by hand or locked: lock's values, for images of its kind alone
+        StretchLock lock;
+        bool mapped = false;               // of a gray view: its colour map
+        uint32_t map = 0;
+        float shape = 0;                   // the map's variation (ViewState::mapShape)
+        bool relief = false;
+        float reliefFactor = 0;
+        // More than the colour edit: a stretch, a colour map or the relief, which only a gray image takes.
+        bool HasLook() const { return window || (stretched && stretch != Stretching::Full) || (mapped && (map || shape != 0 || relief)); }
+    };
+    ColorPreset ColorPresetNow() const;    // of the image on screen
+    static ColorPresetText ColorPresetToText(const ColorPreset& p);
+    static ColorPreset ColorPresetOf(const ColorPresetText& t);
+    static std::wstring ColorPresetSummary(const ColorPreset& p);
+    bool ColorPresetOn(const ColorPreset& p, const ColorPreset& now) const;
+    bool PutColorPreset(const ColorPreset& p, std::wstring& left);
+    // The colour edit an image has with p on it: p's in place of own, whose regions stay. looks: p's stretch or colour map
+    // goes on the image; where it does not, a preset with nothing else leaves own as it is.
+    static AdjustSet PresetColour(const ColorPreset& p, const AdjustSet& own, bool cmyk, bool looks);
+    // Save to puts a preset on files the window does not show: what its stretch, colour map and relief are on one of them.
+    struct PresetLook {
+        float lo = 0, hi = 1, mid = 0.5f;  // the window (native units; lo above hi: inverted) and the midtones balance
+        uint32_t map = 0;
+        float shape = 0;
+        bool relief = false;
+        float reliefFactor = 0;
+        bool signal = true;                // the image's colour tag (PQ, say) still says what its values are
+        bool Drawn() const { return map || shape != 0 || relief; }
+    };
+    // The look p has on img, fitted to its values as FitStretch fits the window's. False: none, its pixels are to stay as
+    // they are. left: p has one that does not go on this image (a colour image, or a window of another kind of image).
+    static bool PresetLookOn(const ColorPreset& p, Image& img, PresetLook& look, bool& left);
+    // img (which is changed) with the colour edit set and the look in its pixels, as the window draws it at 100%: gray at
+    // 8 bits for an 8-bit image, else at 16; of a colour map 8-bit RGB.
+    static ImagePtr PutPresetLook(const ImagePtr& img, const PresetLook& look, const AdjustSet& set);
+    void LoadPreset(const std::wstring& name);
+    void SavePreset();                     // asks for its name
+    void DeletePreset(const std::wstring& name);
+    void OpenPresetFolder();
+    static constexpr uint32_t kPresetItems = 128;  // of them in the menu
+    struct PresetMenuIds { UINT load, del, save, folder; };  // load, del: + 16 * i
+    void SyncPresetMenu(HMENU menu, const PresetMenuIds& ids);
+    void ShowPresetMenu(POINT p, bool above = false);  // at p (client px), above: over it
+    std::vector<std::wstring> presetNames_;  // the menu's
+    std::wstring presetLast_;              // the one loaded or saved last: the name Save offers
     // ------------------------------------------------------------------------------------------ the sliders (slider.cpp)
     // The file slider (the browse list) and the frame slider (the row of pages or frames) each go along an edge of the
     // window (Settings > Layout): their thumbnails on an axis along it, the current one in the middle. With the pointer
@@ -1012,6 +1080,8 @@ private:
         int quality = 90;
         bool lossless = false;              // WebP's and JPEG XL's
         bool bake = false;
+        std::shared_ptr<const ColorPreset> preset;  // SaveTo: in place of each file's own colour edit; null: none
+        size_t lookLeft = 0;                // files saved without its stretch, or without that and its colour map (PresetLookOn)
         std::unordered_map<std::wstring, AdjustSet> edits;  // SaveTo, the list closed: the window's colour edits (path in lower case), not in the XMP yet
         std::wstring size;
         ResizeFit fit = ResizeFit::Crop;
@@ -1031,6 +1101,7 @@ private:
         uint32_t quality = 90;
         bool lossless = false;
         bool bake = true;       // the colour edit kept in the XMP into the pixels
+        std::shared_ptr<const ColorPreset> preset;  // in place of that edit (null: none)
         std::wstring size;      // empty: as it is
         ResizeFit fit = ResizeFit::Crop;
     };
@@ -1143,20 +1214,7 @@ private:
     std::weak_ptr<Image> stretchOf_;
     StretchStats stretchStats_;
     bool stretchFlat_ = false;  // the image shown in auto stretch had no spread: shown min..max instead
-    // View > Colour map > Lock stretch: the window and midtones of the image it was set on (native values), used for every image
-    // after it of the same kind (pixel type and full scale) instead of fitting each. A series of frames is then seen
-    // through one stretch: a frame with cloud, haze or a brighter sky shows as such (with F7, a culling tool).
-    struct StretchLock {
-        bool on = false;
-        float lo[4] = {}, hi[4] = {}, mid[3] = {0.5f, 0.5f, 0.5f};
-        bool colorManage = false;
-        PixelType type = PixelType::U8;
-        double nominal = 0;
-        bool gray = false;
-        bool stf = false;      // set in the STF (for the status bar)
-        bool byHand = false;   // the window set by dragging the colour bar's ends (Manual): A goes back to auto
-        bool inverted = false; // of an inverted image (lo above hi): an image the other way has it turned round
-    } lock_;
+    StretchLock lock_;
     bool bayerOn_ = true;  // Bayer frames debayered (else shown raw, one channel: only --bayer off, a shot's)
     int bayerPattern_ = 0;  // 0 the file's pattern, 1..4 that one (BayerName) in its place
     bool lockApplied_ = false;  // the image shown is drawn with the lock (on, and of its kind)
@@ -1176,6 +1234,7 @@ private:
     std::wstring readAheadFile_;              // RequestAround's log: the file whose pages it last read ahead, and how many
     size_t readAheadMost_ = 0;
     bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
+    HMENU presetMenu_ = nullptr;  // Adjust > Colour presets
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu, and a right click's (RButton=Menu): File .. Measure, the window menu's own submenus
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)

@@ -266,6 +266,23 @@ struct QuickColorText {
 QuickColorText LoadQuickColor();
 void SaveQuickColor(const QuickColorText& q);
 
+// A colour preset (Adjust > Colour presets), as its file has it: "<name>.ini" in the folder "Colour presets" beside
+// Deneb.ini, one file each, so a preset is renamed, copied and passed on as a file is. A value that is empty says nothing
+// of its part: a colour image's preset has no [Stretch] and no [Colour map].
+struct ColorPresetText {
+    QuickColorText colour;                            // [Colour]: as [Quick colour]
+    std::wstring stretch, window, midtones, of, transform;  // [Stretch]: full, min-max, stf, or window and its values
+    std::wstring map, shape, relief;                  // [Colour map]
+};
+std::wstring ColorPresetFolder();
+std::wstring ColorPresetPath(const std::wstring& name);
+std::vector<std::wstring> ColorPresetNames();         // sorted as Explorer sorts them
+// Why a preset cannot have this name (it is its file's), or empty. The name without the blanks about it.
+std::wstring ColorPresetNameWrong(const std::wstring& name);
+std::wstring ColorPresetName(const std::wstring& typed);
+bool LoadColorPreset(const std::wstring& path, ColorPresetText& p);  // false: no such file, or no preset
+bool SaveColorPreset(const std::wstring& path, const ColorPresetText& p, std::string& err);
+
 // [Tuning] jpeg-strips in Deneb.ini: the JPEG strip counts learned on this computer for each power state
 // (EnableJpegStripTuning, JpegStripTuning), "cpu:1a2b3c4d ac.performance:8 battery.balanced:4". Not a setting: written
 // as the viewer closes, read as it starts.

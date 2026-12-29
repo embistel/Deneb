@@ -64,7 +64,8 @@ std::wstring DateText(uint64_t written)  // FILETIME (UTC) in local time: "2026-
     return buf;
 }
 
-// A colour adjustment in a few words: "B+12 C-5 Curve (R)".
+}  // namespace
+
 std::wstring ColourSummary(const AdjustSet& set)
 {
     std::wstring s = set.base.IsIdentity() ? std::wstring() : AdjustText(set.base);
@@ -74,7 +75,7 @@ std::wstring ColourSummary(const AdjustSet& set)
     return s;
 }
 
-// The same colour edit, as the XMP keeps it: its curve points written to 4 digits, read back close to what they were.
+// (The XMP's curve points are written to 4 digits, read back close to what they were.)
 bool SameColour(const AdjustSet& a0, const AdjustSet& b0)
 {
     const AdjustSet a = XmpAdjustForm(a0), b = XmpAdjustForm(b0);
@@ -88,9 +89,6 @@ bool SameColour(const AdjustSet& a0, const AdjustSet& b0)
     return true;
 }
 
-// [Quick colour] of Deneb.ini as ParseAdjust and ParseCurve read it.
-std::wstring AdjustIni(const Adjust& a) { return AdjustCsv(a); }
-
 std::wstring CurveIni(const Curve& c)
 {
     std::wstring s;
@@ -101,6 +99,8 @@ std::wstring CurveIni(const Curve& c)
     }
     return s;
 }
+
+namespace {
 
 bool IsJpegExt(const std::wstring& ext) { return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif"; }
 
@@ -263,6 +263,8 @@ ImagePtr PictureOf(Image& img, uint32_t side)
     return p;
 }
 
+}  // namespace
+
 bool MoveToRecycleBin(const std::wstring& path)
 {
     std::wstring from = path;
@@ -273,8 +275,6 @@ bool MoveToRecycleBin(const std::wstring& path)
     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING;
     return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted && GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
 }
-
-} // namespace
 
 // ---------------------------------------------------------------------------------------------- the browse list
 std::vector<KeyCommand> App::BrowseKeyCommands()
@@ -788,7 +788,7 @@ void App::RememberQuickColor(const AdjustSet& set)
     if (form == quickColor_) return;
     quickColor_ = form;
     QuickColorText q;
-    if (!form.base.IsIdentity()) q.adjust = AdjustIni(form.base);
+    if (!form.base.IsIdentity()) q.adjust = AdjustCsv(form.base);
     for (uint32_t c = 0; c < kCurveCount; ++c)
         if (!form.curves[c].Empty()) q.curves[c] = CurveIni(form.curves[c]);
     if (LogEnabled()) Log("quick colour -> %s%s%s", WideToUtf8(q.adjust).c_str(), q.adjust.empty() ? "" : " ", WideToUtf8(q.curves[0]).c_str());
@@ -1177,6 +1177,7 @@ void App::StartSaveTo(const std::wstring& title, const std::wstring& folder, std
     b->quality = int(opt.quality);
     b->lossless = opt.lossless && (opt.type == kBatchWebp || opt.type == kBatchJxl);
     b->bake = opt.bake;
+    b->preset = opt.preset;
     b->size = opt.size;
     b->fit = opt.fit;
     if (!browse_.on) {  // (up: the highlighted file's edit went into its XMP above, where the job reads it)
@@ -1294,6 +1295,7 @@ void App::RunBatch(Batch& b)
         Outcome out = Outcome::Failed;
         std::wstring made, became;
         bool went = false;  // no longer there
+        bool lookLeft = false;  // SaveTo: a preset's stretch or colour map was left out on it
         // The file as it is to the job's folder, copied or moved (never over another file).
         const auto send = [&](bool move) {
             const std::wstring target = FreeFileName(b.folder, FileNameOf(path));
@@ -1328,24 +1330,35 @@ void App::RunBatch(Batch& b)
                 Xmp xmp;
                 const std::string packet = ReadXmpPacket(path);
                 bool hasXmp = !packet.empty() && xmp.Parse(packet);
-                AdjustSet set;
-                const bool inXmp = hasXmp && xmp.Adjustment(set);  // the colour edit its XMP keeps
+                AdjustSet kept;
+                const bool inXmp = hasXmp && xmp.Adjustment(kept);  // the colour edit its XMP keeps
                 // The list was closed: the window's colour edit of the file stands in for its XMP's (made since, and not
                 // kept there yet), so that what was shown is what is saved.
                 const auto window = b.edits.find(ToLower(path));
-                const bool inWindow = window != b.edits.end();
-                const bool same = inWindow && SameColour(window->second, set);  // the window's is the XMP's already
-                if (inWindow) set = window->second;
-                const bool bake = b.bake && !set.Empty();                        // into the pixels, and out of the XMP
-                const bool keep = !b.bake && inWindow && !same && !set.Empty();  // the window's own, kept in the copy's XMP
-                const bool touch = keep || (b.bake && (inXmp || (inWindow && !same)));  // the copy's XMP is written without the file's edit
-                if (!b.type || own == b.type) {  // (of the type already: whether chosen or "as it is")
-                    if (!bake && !touch && b.size.empty()) { out = send(false); break; }
-                }
-                hasXmp = hasXmp || keep;  // the window's colour edit goes with the copy, in an XMP of its own if the file had none
-                const ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err, b.cancel);
+                AdjustSet set = window != b.edits.end() ? window->second : kept;
+                bool other = !SameColour(set, kept);           // not what its XMP keeps
+                bool bake = b.bake && !set.Empty();            // into the pixels, and out of the XMP
+                bool touch = other || (b.bake && inXmp);       // the copy's XMP is written, with the edit it has now or without one
+                const bool typed = !b.type || own == b.type;   // of the type already: whether chosen or "as it is"
+                if (typed && !b.preset && !bake && !touch && b.size.empty()) { out = send(false); break; }
+                ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err, b.cancel);
                 if (!img) break;
                 show(i, *img, hasXmp ? &xmp : nullptr);
+                // A colour preset: its colour edit in place of that one (on what kind of image, the pixels say), and its
+                // stretch, colour map and relief into the pixels of a gray image; an XMP has no place for them.
+                PresetLook look;
+                bool looks = false;
+                if (b.preset) {
+                    set = PresetColour(*b.preset, set, img->IsCmyk(), img->srcChannels <= 2);
+                    other = !SameColour(set, kept);
+                    bake = b.bake && !set.Empty();
+                    touch = other || (b.bake && inXmp);
+                    if (b.bake) looks = PresetLookOn(*b.preset, *img, look, lookLeft);  // (fitted to the file's own values)
+                    if (typed && !bake && !touch && !looks && b.size.empty()) { out = send(false); break; }
+                }
+                hasXmp = hasXmp || (!b.bake && other && !set.Empty());  // a colour edit of its own, in an XMP of its own if the file had none
+                const ImagePtr read = img;  // (as decoded: how its file keeps it, LosslessOwn)
+                if (looks && !(img = PutPresetLook(img, look, bake ? set : AdjustSet{}))) { err = "out of memory"; break; }
                 // As it is: its own type, or PNG for one Deneb cannot write. A type chosen that cannot hold the image
                 // (JPEG, WebP, BMP: 8-bit; JPEG XL: no float) leaves the file alone, as the dialog's note says.
                 unsigned type = b.type ? b.type : own;
@@ -1353,14 +1366,14 @@ void App::RunBatch(Batch& b)
                 const bool cannot = (narrow && (img->type == PixelType::F32 || img->color.IsHdr())) || (type == kBatchJxl && img->type == PixelType::F32);
                 if (b.type && cannot) { out = Outcome::Skipped; break; }
                 if (!b.type && (!type || cannot)) type = kBatchPng;
-                const bool lossless = b.type ? b.lossless : LosslessOwn(type, *img);
+                const bool lossless = b.type ? b.lossless : LosslessOwn(type, *read);
                 // The colour edit, into the pixels and out of the XMP (a K curve is of a CMYK picture's inks); the
-                // window's, not baked, kept in the copy's XMP, as Ctrl+S keeps it in a file's.
-                if (bake) {
+                // window's or a preset's, not baked, kept in the copy's XMP, as Ctrl+S keeps it in a file's.
+                if (bake && !looks) {
                     if (!img->IsCmyk()) set.curves[kCurveK] = Curve{};
                     ApplyAdjust(*img, set);
                 }
-                if (touch) xmp.SetAdjustment(keep ? set : AdjustSet{}, !img->IsCmyk());
+                if (touch) xmp.SetAdjustment(b.bake ? AdjustSet{} : set, !img->IsCmyk());
                 ImagePtr sized = img;
                 if (!b.size.empty()) {
                     BatchSize size;
@@ -1380,6 +1393,7 @@ void App::RunBatch(Batch& b)
                 ReadSourceMeta(path, meta);
                 AddExifSpaceIcc(meta, path);
                 meta.orientation = 1;  // (the decoder turned the pixels)
+                if (looks && look.Drawn()) meta.icc = Buffer();  // a colour map's colours are sRGB, not the file's profile's
                 if (hasXmp) xmp.DropPixelFields();
                 const std::wstring target = FreeFileName(b.folder, StemOf(path) + L"." + ExtOfType(type));
                 if (target.empty()) { err = "no free name"; break; }
@@ -1414,6 +1428,7 @@ void App::RunBatch(Batch& b)
             b.results.emplace_back(i, out == Outcome::Done ? BatchMark::Done : out == Outcome::Skipped ? BatchMark::Skipped : BatchMark::Failed);
             if (out == Outcome::Done) {
                 ++b.ok;
+                b.lookLeft += lookLeft;
                 if (!made.empty()) b.made.push_back(made);
                 if (went) b.gone.emplace_back(path, became);
             } else if (out == Outcome::Skipped) {
@@ -1496,6 +1511,7 @@ void App::BatchOver()
     if (b.skipped) summary += L", " + std::to_wstring(b.skipped) + L" left alone";
     if (b.failed) summary += L", " + std::to_wstring(b.failed) + L" failed (" + b.firstError + L")";
     if (left) summary += L", " + std::to_wstring(left) + L" not done";
+    if (b.lookLeft) summary += L"  \u00B7  the preset's stretch or colour map left out on " + std::to_wstring(b.lookLeft) + L" (colour, or another kind of image)";
     Log("batch over: %s", WideToUtf8(summary).c_str());
     // From here on as if a key had brought the highlight there and been let go: its image, once up, is opened and the
     // list goes, picked or not.

@@ -16,6 +16,10 @@
 namespace deneb {
 
 AdjustSet XmpAdjustForm(const AdjustSet& set);   // as an XMP keeps it: curves that change nothing are none
+bool SameColour(const AdjustSet& a, const AdjustSet& b);  // the same edit, as the XMP keeps it (its curves to 4 digits)
+std::wstring ColourSummary(const AdjustSet& set);  // in a few words: "B+12 C-5 Curve (R)"
+std::wstring CurveIni(const Curve& c);            // as ParseCurve reads it
+bool MoveToRecycleBin(const std::wstring& path);
 std::wstring RatingStars(int rating);             // five stars (the HUD draws them gold); rejected in words
 // name in folder, or "stem (2).ext" ... when that is taken: never over another file. Empty when none is free.
 std::wstring FreeFileName(const std::wstring& folder, const std::wstring& name);
@@ -36,6 +40,9 @@ bool BatchSizeOf(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fi
                  std::wstring& why);
 // A formula of a file's bands (View > Bands > Band maths): text in, the one shown; false: cancelled.
 bool AskFormula(HWND owner, uint32_t bands, std::wstring& text);
+// The name of a colour preset (Adjust > Colour presets > Save), those there are listed: name in, the one shown; false:
+// cancelled. what: of what it is, for the line above the name.
+bool AskPresetName(HWND owner, const std::wstring& what, const std::vector<std::wstring>& names, std::wstring& name);
 // The quick help (App::DrawHelp): the caps of the first keys (each: how many) of commands, three or more alike on one
 // cap; and a row of it, left out when there is no key.
 std::vector<std::wstring> HelpKeys(const Keymap& keys, std::initializer_list<uint32_t> ids, size_t each = 1);

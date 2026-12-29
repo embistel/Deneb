@@ -426,6 +426,7 @@ add_executable(Deneb WIN32
     src/pagerow.cpp
     src/slider.cpp
     src/classic.cpp
+    src/presets.cpp
     src/controller.cpp
     res/deneb.rc
     ${SHADER_HEADERS}

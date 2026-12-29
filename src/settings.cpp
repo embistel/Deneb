@@ -592,6 +592,99 @@ void SaveQuickColor(const QuickColorText& q)
     WritePrivateProfileSectionW(kQuickSection, section.c_str(), Path().c_str());
 }
 
+std::wstring ColorPresetFolder() { return DirectoryOf(Path()) + L"\\Colour presets"; }
+std::wstring ColorPresetPath(const std::wstring& name) { return ColorPresetFolder() + L"\\" + name + L".ini"; }
+
+std::vector<std::wstring> ColorPresetNames()
+{
+    std::vector<std::wstring> names;
+    WIN32_FIND_DATAW fd{};
+    const HANDLE h = FindFirstFileW((ColorPresetFolder() + L"\\*.ini").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return names;
+    do {
+        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) continue;
+        const std::wstring file = fd.cFileName;
+        // (the pattern takes a longer extension that starts with it too, by the file's short name)
+        if (file.size() > 4 && Is(file.substr(file.size() - 4), L".ini")) names.push_back(file.substr(0, file.size() - 4));
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) {
+        return CompareStringEx(LOCALE_NAME_USER_DEFAULT, LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS, a.c_str(), int(a.size()), b.c_str(),
+                               int(b.size()), nullptr, nullptr, 0) == CSTR_LESS_THAN;
+    });
+    return names;
+}
+
+std::wstring ColorPresetName(const std::wstring& typed) { return Trim(typed); }
+
+std::wstring ColorPresetNameWrong(const std::wstring& typed)
+{
+    const std::wstring name = Trim(typed);
+    if (name.empty()) return L"It needs a name:";
+    if (name.size() > 100) return L"A shorter name, please (100 letters at most):";
+    for (const wchar_t c : name)
+        if (c < 0x20 || wcschr(L"\\/:*?\"<>|", c)) return L"A name without \\ / : * ? \" < > | (it is a file's):";
+    if (name.back() == L'.') return L"A name that does not end in a full stop (it is a file's):";
+    // The devices' names, which are no file's whatever comes after a dot.
+    const std::wstring stem = Trim(name.substr(0, name.find(L'.')));
+    bool device = Is(stem, L"CON") || Is(stem, L"PRN") || Is(stem, L"AUX") || Is(stem, L"NUL");
+    if (stem.size() == 4 && stem[3] >= L'1' && stem[3] <= L'9') device |= Is(stem.substr(0, 3), L"COM") || Is(stem.substr(0, 3), L"LPT");
+    return device ? L"Another name, please (Windows keeps that one for itself):" : std::wstring();
+}
+
+bool LoadColorPreset(const std::wstring& path, ColorPresetText& p)
+{
+    p = ColorPresetText{};
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    const std::wstring text = ReadIniText(path);
+    bool any = false;
+    for (const wchar_t* section : {L"Colour", L"Stretch", L"Colour map"})  // (a preset without a colour edit has [Colour] all the same)
+        for (const auto& [key, value] : IniSection(text, section)) {
+            any = true;
+            std::wstring* to = nullptr;
+            if (Is(section, L"Colour")) {
+                if (Is(key, L"adjust")) to = &p.colour.adjust;
+                for (size_t i = 0; i < std::size(kQuickCurveKeys); ++i)
+                    if (Is(key, kQuickCurveKeys[i])) to = &p.colour.curves[i];
+            } else if (Is(section, L"Stretch")) {
+                to = Is(key, L"stretch") ? &p.stretch : Is(key, L"window") ? &p.window : Is(key, L"midtones") ? &p.midtones
+                     : Is(key, L"of") ? &p.of : Is(key, L"transform") ? &p.transform : nullptr;
+            } else {
+                to = Is(key, L"map") ? &p.map : Is(key, L"shape") ? &p.shape : Is(key, L"relief") ? &p.relief : nullptr;
+            }
+            if (to) *to = value;
+        }
+    return any;
+}
+
+bool SaveColorPreset(const std::wstring& path, const ColorPresetText& p, std::string& err)
+{
+    std::wstring text = L"; A colour preset of Deneb (Adjust > Colour presets). Its name is this file's.\r\n[Colour]\r\n";
+    const auto line = [&](const wchar_t* key, const std::wstring& value) {
+        if (!value.empty()) text += std::wstring(key) + L'=' + value + L"\r\n";
+    };
+    text += L"adjust=" + p.colour.adjust + L"\r\n";
+    for (size_t i = 0; i < std::size(p.colour.curves); ++i) line(kQuickCurveKeys[i], p.colour.curves[i]);
+    if (!p.stretch.empty()) {
+        text += L"\r\n; of a gray image, or one channel: full, min-max, stf, or window (each channel's low,high)\r\n[Stretch]\r\n";
+        line(L"stretch", p.stretch);
+        line(L"window", p.window);
+        line(L"midtones", p.midtones);
+        line(L"of", p.of);
+        line(L"transform", p.transform);
+    }
+    if (!p.map.empty()) {
+        text += L"\r\n[Colour map]\r\n";
+        line(L"map", p.map);
+        line(L"shape", p.shape);
+        line(L"relief", p.relief);
+    }
+    CreateDirectoryW(DirectoryOf(DirectoryOf(path)).c_str(), nullptr);
+    CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);
+    const std::string bytes = WideToUtf8(text);
+    return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, bytes.data(), bytes.size(), err); });
+}
+
 uint64_t PhysicalMemoryBytes()
 {
     MEMORYSTATUSEX ms{sizeof(ms)};
