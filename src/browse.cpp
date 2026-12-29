@@ -209,7 +209,7 @@ ImagePtr DecodeForBatch(const std::wstring& path, bool gpuRaw, bool lens, bool c
     opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;  // the GPU decoders are the viewer's
     // An X-Trans RAW developed where the viewer develops it (the GPU unless the GPU codec is off): what Save writes.
     if (!gpuRaw) opt.rawPath = CpuGpu::ForceCpu;
-    opt.computeStats = false;
+    // (its statistics too: what depth 16-bit samples that end at 4095 are of, which the colour edit and an 8-bit type go by)
     opt.sourcePath = path;  // (a map's sidecars; and a TIFF too large opens in tiles, refused below, not as an overview)
     ImagePtr img = DecodeFile(path, err, opt);
     if (img && img->tiles) {  // (what is in memory of it is the picture made smaller)
