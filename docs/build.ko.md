@@ -33,12 +33,12 @@ libwebp는 `ports\libwebp`에서 빌드합니다. 4분의 1 메가픽셀 이상�
 읽는 동안 다른 스레드가 변환합니다(`whole-picture-workers.patch`).
 DirectXTex는 `ports\directxtex`에서 OpenMP 없이(`BC_USE_OPENMP=OFF`) 빌드합니다. OpenMP는 Deneb가 쓰지 않는 BC6H / BC7
 압축에만 쓰이고, 켜면 `Deneb.exe`와 `DenebThumb.dll`이 시작할 때 vcomp140.dll을 불러옵니다.
-libjxl은 `ports\libjxl`에서 Deneb의 패치 두 개를 붙여 빌드합니다. 프레임을 내장 GPU에 넘기는 것(`deneb-igpu-hooks.patch`)과
-무손실 이미지의 더 빠른 루프(`deneb-fast-modular.patch`)입니다. Visual Studio의 *Windows용 C++ Clang 컴파일러*가 설치되어
+libjxl은 `ports\libjxl`에서 Deneb의 패치 세 개를 붙여 빌드합니다. 프레임을 내장 GPU에 넘기는 것(`deneb-igpu-hooks.patch`),
+무손실 이미지의 더 빠른 루프(`deneb-fast-modular.patch`), 큰 이미지의 1/8 그림을 나머지를 디코드하는 동안 먼저 받는
+것(`deneb-dc-preview.patch`)입니다. Visual Studio의 *Windows용 C++ Clang 컴파일러*가 설치되어
 있으면 clang-cl로 컴파일합니다. 픽셀은 같고 손실 이미지의 시간은 약 0.6배입니다. 없으면 Visual C++로 컴파일하고 빌드가 그렇다고
-알립니다. 나중에 설치했다면 포트의 `port-version`을 바꿔야 합니다. 그대로 두면 vcpkg가 이미 만든 라이브러리를 씁니다. vcpkg는
-빌드 폴더를 구성할 때만 돌므로, 거기 파일을 고친 뒤에는 `build.cmd` 전에 `vcpkg.json`의 수정 시각을 바꿔 주세요(날짜만
-바꾸면 됩니다).
+알립니다. 나중에 설치했다면 포트의 `port-version`을 바꿔야 합니다. 그대로 두면 vcpkg가 이미 만든 라이브러리를 씁니다. `ports`나
+`triplets`의 파일을 고치면 다음 `build.cmd`가 빌드 폴더를 다시 구성하고 vcpkg도 다시 돌립니다.
 
 콘솔에서 `cmake --build`를 바로 쓰지 말고 `build.cmd`로 빌드하세요. 실행하는 동안 콘솔을 UTF-8로 바꿨다가 끝나면 되돌리므로,
 영어가 아닌 Visual Studio도 include 안내 문구를 빌드 폴더를 만들 때와 같은 코드 페이지로 출력하고, 헤더를 고치면 그 헤더를

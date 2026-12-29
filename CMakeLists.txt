@@ -11,6 +11,10 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
 endif()
 
+# A port of ours changed (a patch, its vcpkg.json): vcpkg run again by the next build, not only by the next configuration.
+file(GLOB DENEB_PORT_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ports/*/*" "${CMAKE_CURRENT_SOURCE_DIR}/triplets/*")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DENEB_PORT_FILES})
+
 project(Deneb VERSION 1.7.13 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)

@@ -974,6 +974,16 @@ void Loader::Worker()
                     showPreview(pv, t0);
                 }
             }
+            // A large lossy or recompressed JPEG XL gives its 1/8 picture from the one decode.
+            const std::function<void(const ImagePtr&)> jxlPreview = [&](const ImagePtr& pv) {
+                pv->xmp = xmpOf.xmp;
+                pv->xmpRead = true;
+                pv->xmpSidecar = xmpOf.xmpSidecar;
+                pv->xmpSidecarLater = xmpOf.xmpSidecarLater;
+                CopyIcc(*pv, xmpOf);
+                showPreview(pv, t0);
+            };
+            if (isCurrent && !job->preview) opt.preview = &jxlPreview;
             if (!img) img = DecodeMemory(data.data(), data.size(), name, err, opt);
             if (img) {
                 img->readMs = readMs;

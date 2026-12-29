@@ -82,6 +82,9 @@ struct DecodeOptions {
     // A TIFF that is a part of a larger one (codec/tifftiles.cpp): decoded to the channels its tags call for whatever its
     // pixels are (a mask with nothing hidden still an alpha, a picture without colours still RGB), the same for every part.
     bool part = false;
+    // JPEG XL: given the picture at 1/8 (Image::scale 8, its statistics computed), at most once and from the thread that
+    // decodes, while the rest of a large lossy or recompressed file is still to be decoded. That goes on when it returns.
+    const std::function<void(const ImagePtr&)>* preview = nullptr;
 };
 // Bands (1-based) packed for DecodeOptions::bands and Image::bandPick: b1 | b2 << 8 | b3 << 16 (b2, b3 0: one band).
 inline uint32_t PackBands(uint32_t b1, uint32_t b2 = 0, uint32_t b3 = 0) { return (b1 & 0xFF) | (b2 & 0xFF) << 8 | (b3 & 0xFF) << 16; }

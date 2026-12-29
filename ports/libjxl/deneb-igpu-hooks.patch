@@ -73,7 +73,7 @@
  
  namespace {
  Status DecodeGlobalDCInfo(BitReader* reader, bool is_jpeg,
-@@ -242,8 +248,46 @@
+@@ -242,8 +248,47 @@
            1 << frame_header_.chroma_subsampling.RawHShift(c);
        component.v_samp_factor =
            1 << frame_header_.chroma_subsampling.RawVShift(c);
@@ -90,6 +90,7 @@
 +      f.width = jpeg_data->width;
 +      f.height = jpeg_data->height;
 +      f.components = jpeg_data->components.size();
++      f.ycbcr = frame_header_.color_transform == ColorTransform::kYCbCr;
 +      for (size_t i = 0; i < f.components; i++) {
 +        const auto& component = jpeg_data->components[i];
 +        f.width_in_blocks[i] = component.width_in_blocks;
@@ -267,7 +268,7 @@
          }
 --- /dev/null
 +++ b/lib/jxl/deneb_hooks.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
 +// Deneb (an image viewer): lets the caller of a decode take a frame out before libjxl makes pixels of it, into memory
 +// it gives (buffers the integrated GPU reads in place), so the GPU does the rest while libjxl still decodes:
 +//   - a JPEG-recompressed frame: its JPEG coefficients (DenebJpegHooks), no JPEG written;
@@ -283,6 +284,7 @@
 +struct DenebJpegFrame {
 +  size_t width = 0, height = 0;  // pixels
 +  size_t components = 0;         // 1 or 3
++  bool ycbcr = false;            // Y, Cb, Cr (else, of 3: R, G, B as the JPEG stored them)
 +  size_t width_in_blocks[3] = {}, height_in_blocks[3] = {};
 +  int h_samp_factor[3] = {}, v_samp_factor[3] = {};
 +  // Each component's quantization table: 64 values, in the order of its coefficients (libjpeg's). Filled in by

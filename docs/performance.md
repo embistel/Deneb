@@ -222,7 +222,7 @@ Frames not ready (shown when decoded) when stepped through with `.`, 40 steps fr
 
 ## Integrated GPU (1.6.11 and later)
 
-The viewer comparisons on the laptop above ran Deneb 1.6.10, from before the integrated GPU work; the Xeon's CPUs have no integrated GPU. Since 1.6.11 an integrated GPU that shares the PC's memory (Intel UHD Graphics on the laptop) decodes too: its hardware JPEG engine takes baseline JPEGs, and it takes the last steps of JPEG XL images of 8 to 134 MP while the CPU decodes the rest ([Formats](formats.md)). It starts once the first image is on screen.
+The viewer comparisons on the laptop above ran Deneb 1.6.10, from before the integrated GPU work; the Xeon's CPUs have no integrated GPU. Since 1.6.11 an integrated GPU that shares the PC's memory (Intel UHD Graphics on the laptop) decodes too: its hardware JPEG engine takes baseline JPEGs, and it takes the last steps of JPEG XL images from 8 MP while the CPU decodes the rest ([Formats](formats.md)). It starts once the first image is on screen.
 
 JPEG, the decode alone (`deneb-cli bench` on the i9-14900HX laptop, on AC power in the Best performance power mode, median of 5 after a first run; back to back / each after 1.5 s of rest):
 
@@ -246,6 +246,19 @@ JPEG XL, the decode alone (`deneb-cli bench` on the same laptop, on AC power, 32
 | 24 MP, lossy | 54.8 | 49.2 |
 | 45 MP, lossy | 94.4 | 76.3 |
 | 100 MP, lossy | 190.8 | **145.4** |
+
+JPEG XL after 1.7.13, on a smaller desktop: `deneb-cli bench` on an i5-10400 (6 cores, 12 threads, DDR4-2666) with UHD Graphics 630, the routes as the viewer picks them, best of 9 (from 148 MP best of 4; reading the file and Deneb's statistics included), one photo tiled to size. The last column is when the picture at 1/8 is ready, which the viewer shows meanwhile:
+
+| JPEG XL | Deneb 1.7.13 | Now | 1/8 picture |
+|---|---|---|---|
+| 24 MP, recompressed JPEG | 90 ms | **74** ms | — |
+| 100 MP, recompressed JPEG | 354 | **250** | 39 ms |
+| 400 MP, recompressed JPEG | 1566 | **1015** | 112 |
+| 24 MP, lossy | 151 | **107** | — |
+| 100 MP, lossy | 600 | **449** | 68 |
+| 400 MP, lossy | 2270 | **1983** | 221 |
+
+A recompressed JPEG is shared with the integrated GPU up to 1 gigapixel (134 MP before). A lossy image is shared on 4 CPU threads or fewer only: libjxl, faster since 1.7.13, is quicker alone on more (not measured again on the laptop above).
 
 AVIF, Deneb 1.7.1: the CPU path converts the colours straight into the image in bands at once, and the integrated GPU's hardware AV1 decoder (Windows' AV1 Video Extension) takes 8-bit 4:2:0 stills of 2 MP and up. The decode alone (`deneb-cli bench` on the same laptop, on AC power, best of 8; fewer threads with `--threads`):
 

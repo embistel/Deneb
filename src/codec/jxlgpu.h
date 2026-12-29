@@ -24,13 +24,17 @@ std::string StatusText();
 inline constexpr const char* kDecoderName = "libjxl + iGPU";
 // Smaller images are left to libjxl alone.
 inline constexpr uint64_t kMinPixels = 8'000'000;
-// Larger ones too (134 MP): the GPU writes the pixels through views of one buffer, and a view of a buffer reaches its
-// first 2^27 elements of 4 bytes (512 MB) at most. (A larger buffer is made, but its views past that are not: such a
-// decode made and dropped the buffer of a 400 MP image and was 19% slower than libjxl alone, 2026-12-18.)
-inline constexpr uint64_t kMaxPixels = uint64_t(1) << 27;
+// Larger ones too: the pixels are one buffer, and a D3D11 buffer ends below 4 GB.
+inline constexpr uint64_t kMaxPixels = 1'000'000'000;
+// kMaxPixels, or 134 MP (2^27) once a driver has refused the views of a larger buffer (Uav in jxlgpu.cpp).
+uint64_t MaxPixels();
+// A lossy image is shared with the GPU on this many CPU threads at most: on more, libjxl alone is as fast or faster
+// since it is compiled by clang-cl (i5-10400 with UHD 630, 24 MP: 192 -> 159 ms on 4 threads, 124 -> 137 on 6,
+// 97 -> 116 on 12). A recompressed JPEG gains on any number.
+inline constexpr unsigned kLossyThreads = 4;
 
-// One JPEG XL decode that the GPU may take part in: an 8-bit colour image of width x height (as stored: the decoder
-// keeps the orientation), kMinPixels to kMaxPixels. Made on the thread that calls libjxl, before the decoder's first
+// One JPEG XL decode that the GPU may take part in: an 8-bit colour image of width x height with no orientation to
+// apply, kMinPixels to MaxPixels(). Made on the thread that calls libjxl, before the decoder's first
 // JxlDecoderProcessInput, and destroyed after the decoder (the hooks are this thread's while it lives). Active() when
 // the GPU is ready. A frame goes to the GPU only when it is one of the two kinds and the GPU is free within waitMs
 // (another decode has it: -1 waits as long as it takes, 0 not at all); otherwise libjxl decodes it to pixels itself,

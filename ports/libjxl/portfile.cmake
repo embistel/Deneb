@@ -8,6 +8,10 @@
 #                            up with bit masks, the four sub-predictors at once. The same pixels in about half the time;
 #                            what it does not take goes through libjxl's own loops. Also base/bits.h: the 64-bit bit scans
 #                            on Windows (the macro they are chosen by was not defined there).
+#   deneb-dc-preview.patch   (on top of deneb-igpu-hooks.patch) DenebDcHooks: a decode shows its caller the DC of a lossy or
+#                            JPEG-recompressed frame, the picture at 1/8, as soon as that is there
+#                            (src/codec/jxl.cpp: a large image on screen before the rest of it is decoded). Without a
+#                            hook set on the calling thread nothing changes.
 #   clang-cl.toolchain.cmake (x64) compiled by Visual Studio's clang-cl where it is installed: the same pixels as of
 #                            Visual C++, a lossy image in about 0.6 of the time. Without AVX-512, as with Visual C++.
 if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64" AND NOT VCPKG_CHAINLOAD_TOOLCHAIN_FILE)
@@ -33,6 +37,7 @@ vcpkg_from_github(
         disambiguate-pow-calls.patch
         deneb-igpu-hooks.patch
         deneb-fast-modular.patch
+        deneb-dc-preview.patch
 )
 
 vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS

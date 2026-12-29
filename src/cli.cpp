@@ -7,7 +7,8 @@
 //                                            the integrated GPU's JPEG engine, a JPEG XL with its last steps on the
 //                                            integrated GPU, an AVIF on its AV1 decoder, a HEIC on its HEVC decoder,
 //                                            an HTJ2K with its wavelet there, an OpenEXR's halves made floats there;
-//                                            --gap: idle that long before each)
+//                                            --gap: idle that long before each; --preview: when a large JPEG XL gives
+//                                            its 1/8 picture)
 //   (every decode: --threads N: on N threads at most, as a smaller CPU would; --no-igpu: the integrated GPU not used,
 //   as with Config > Integrated GPU off; --igpu-auto: its decoders up, each file given to it or not as the viewer
 //   would after its first frame; --gpu-auto: CUDA up too; DENEB_IGPU_TEST=none
@@ -27,7 +28,8 @@
 //   deneb-cli selftest <dir>                 decode every supported file in a folder (and check the orientation
 //                                            arithmetic the rotated / flipped view and Save rely on)
 //   deneb-cli dump <file> <out.raw> [--page N]  write packed native pixels (N: a page of a multi-page TIFF or
-//                                            FITS, a frame of a DICOM file, 1-based)
+//                                            FITS, a frame of a DICOM file, 1-based; --preview: the 1/8 picture a
+//                                            large JPEG XL gives while it is decoded, in place of the whole)
 //   (info / hash / dump: --bayer off|RGGB|GRBG|GBRG|BGGR: a Bayer FITS frame raw, or debayered in that pattern)
 //   (every decode: --lens off: a camera RAW without its lens distortion corrected)
 //   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
@@ -521,6 +523,12 @@ int wmain(int argc, wchar_t** argv)
         }
         double best = 1e30, sum = 0, bestDecode = 1e30, bestInflate = 1e30;
         ImagePtr last;
+        double tRun = 0;
+        const std::function<void(const ImagePtr&)> onPreview = [&](const ImagePtr& pv) {
+            printf("  1/%.0f picture %ux%u after %.1f ms (%.1f of them making it)\n", pv->scale, pv->width, pv->height, NowMs() - tRun, pv->decodeMs);
+        };
+        for (int i = 2; i < argc; ++i)
+            if (!wcscmp(argv[i], L"--preview")) opt.preview = &onPreview;
         for (int i = 0; i < n; ++i) {
             std::string err;
             if (gap) Sleep(DWORD(gap));
@@ -528,7 +536,7 @@ int wmain(int argc, wchar_t** argv)
                 HANDLE h = CreateFileW(fl[0].c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
                 if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
             }
-            const double t0 = NowMs();
+            const double t0 = tRun = NowMs();
             ImagePtr img = DecodeFile(fl[0], err, opt);
             const double t = NowMs() - t0;
             if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -911,8 +919,16 @@ int wmain(int argc, wchar_t** argv)
     } else if (cmd == L"dump" && files(2).size() >= 2) {
         const auto fl = files(2);
         std::string err;
+        ImagePtr eighth;
+        const std::function<void(const ImagePtr&)> onPreview = [&](const ImagePtr& pv) { eighth = pv; };
+        for (int i = 2; i < argc; ++i)
+            if (!wcscmp(argv[i], L"--preview")) opt.preview = &onPreview;
         ImagePtr img = DecodeFile(fl[0], err, opt);
         if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
+        if (opt.preview) {
+            if (!eighth) { printf("no 1/8 picture\n"); return 1; }
+            img = eighth;
+        }
         // --rgb: a CMYK image's colours (through its profile, as the viewer draws them) instead of its inks
         bool rgb = false;
         for (int i = 2; i < argc; ++i) rgb = rgb || !wcscmp(argv[i], L"--rgb");
