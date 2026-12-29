@@ -53,6 +53,14 @@ public:
     void StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel = ShownChannel::None,
         const StatusStrip& strip = {}, int lens = -1, const std::vector<std::wstring>& tags = {});
     float StatusBarHeight() const { return 26.0f * scale_; }
+    // The status panel as an island (status-style=island): a pill over the image at the middle of the window's bottom,
+    // as wide as what it says, with the bar's icons and tags. name: cut short ("...") when it is long, so that tail (what
+    // follows it: the rating) and right stay whole. key: what it is about (the file); while that stays the same the pill
+    // only grows, so that it does not move back and forth with each digit of the zoom or of the pixel under the pointer.
+    void StatusIsland(const std::wstring& key, const std::wstring& name, const std::wstring& tail, const std::wstring& right,
+        ShownChannel channel = ShownChannel::None, const StatusStrip& strip = {}, int lens = -1,
+        const std::vector<std::wstring>& tags = {});
+    float StatusIslandRoom() const { return IslandMargin() + std::round(StatusBarHeight()); }  // from the window's bottom to its top
     // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn. A line holding only
     // kPanelRule is drawn as a thin rule across the box (a section break); kPanelRule and one of the kRule letters
     // after it, as that rule with the section's icon at its left end.
@@ -429,6 +437,13 @@ private:
     float ChannelIcon(ShownChannel c, float x, float midY);  // drawn at x, centred on midY; its width
     float PageStrip(const StatusStrip& s, float x, float midY, float maxWidth);  // the same, for the pages or frames
     float LensIcon(bool corrected, float x, float midY);  // the same, for a developed camera RAW's lens correction
+    // The three one after the other, as the status panel starts: where what follows them goes.
+    float StatusIcons(ShownChannel c, const StatusStrip& strip, int lens, float x, float midY, float maxStrip);
+    float TagsWidth(const std::vector<std::wstring>& tags, std::vector<float>& each);  // the status panel's tags; 0: none
+    void DrawTags(const std::vector<std::wstring>& tags, const std::vector<float>& each, float x, float midY);
+    float IslandMargin() const { return std::round(8.0f * scale_); }  // StatusIsland's, from the window's edge
+    std::wstring islandKey_;    // StatusIsland's, and the width it had for that
+    float islandWidth_ = 0.0f;
     ComPtr<IDWriteInlineObject> ellipsis_;
     ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
     ComPtr<ID2D1SolidColorBrush> link_;  // made with the first link drawn

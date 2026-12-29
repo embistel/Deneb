@@ -28,7 +28,7 @@ D2D1_RECT_F App::EdgeAxis::Rect(float a0, float a1, float o0, float o1) const
 
 float App::SliderBottom() const
 {
-    return float(clientH_) - (showStatus_ && !sizing_ ? hud_.StatusBarHeight() : 0.0f);
+    return float(clientH_) - (sizing_ ? 0.0f : StatusRoom());
 }
 
 App::EdgeAxis App::SliderAxis(Edge e, float inset) const

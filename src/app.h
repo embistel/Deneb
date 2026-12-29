@@ -50,6 +50,7 @@ struct ShotOptions {
     std::wstring background;   // --background dark|black|gray|white
     std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
+    std::wstring statusStyle;  // --status-style bar|island: Settings > Status panel style for this run
     std::wstring pointerValue; // --pointer-value on|off: the point and pixel value under the pointer in the status panel
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
     std::wstring igpu;         // --igpu on|off: Settings > Integrated GPU for this run; force: on, up before the first decode
@@ -690,6 +691,9 @@ private:
     void ButtonRepeat();
     void EndButtonRepeat();
 
+    void DrawStatus();             // the status panel, in the style set (StatusStyle)
+    float StatusRoom() const;      // what it takes of the window's bottom, for what is laid out above it (0: not shown)
+    bool MorePixelsComing() const;  // the file's image, or its full resolution, is still being decoded
     std::wstring StatusLeft() const;
     ShownChannel StatusChannel() const;  // the status bar's channel icon
     StatusStrip StatusPages() const;     // and its bar of pages or frames
@@ -1115,6 +1119,7 @@ private:
     bool lockApplied_ = false;  // the image shown is drawn with the lock (on, and of its kind)
     bool sizing_ = false;  // live resize by dragging the frame: the status bar is not drawn (a stale copy would show)
     bool showStatus_ = true, showInfo_ = false;  // status panel (Tab), info panel (I)
+    double islandSince_ = 0;  // when the status island came up (NowMs; 0: it is not): it fades in
     int helpPage_ = 0;  // the quick help (F1): 0 closed, 1 keyboard and mouse, 2 files, 3 brightness and colour
     std::vector<std::wstring> configChanged_;  // keys deneb_config wrote, not taken yet (TakeConfigChanges)
     bool menuLoop_ = false;                    // a menu of this window is open (WM_ENTERMENULOOP .. WM_EXITMENULOOP)

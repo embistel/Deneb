@@ -408,7 +408,7 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
     kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
-    kBackground, kFilter, kGrid, kValues, kStatus, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
+    kBackground, kFilter, kGrid, kValues, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
     kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover,                                   // (Layout)
     kRButton, kWheel, kRememberPos, kResizeOnNext, kFullScreen, kLoopFolder,     // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
@@ -556,6 +556,12 @@ const Item kItems[kIdCount] = {
      L"The bar at the bottom: the file, its size and format, the zoom and what the stretch does.",
      L"The key shows and hides it while you view. This is how every Deneb window has it, the open ones too.",
      L"View › Status panel", L"status-panel", kIdCount, L"View\tStatus panel"},
+    {kStatusStyle, kView, Kind::Segments, 0xE90E, L"Panels", L"Status panel style",
+     L"A bar across the window, or a small island over the image.",
+     L"Bar:| the window's whole width, with everything it can say.\nIsland:| a rounded panel at the middle of the bottom, "
+     L"no wider than its text, so more of the image is seen: the file, its place in the folder, the zoom, and what you "
+     L"have changed or selected. The image's size, format and decoder are in the info panel.",
+     nullptr, L"status-style", kStatus},
     {kPointer, kView, Kind::Toggle, 0xEF3C, L"Panels", L"Value under the pointer",
      L"Show the pointer's image coordinates and the pixel's value in the status panel.",
      L"On:| the right end of the status panel follows the pointer: the pixel's coordinates (x, y) and its value, in "
@@ -971,6 +977,7 @@ int Get(Id id, const State& st)
     case kGrid: return s.grid;
     case kValues: return s.values;
     case kStatus: return s.statusPanel;
+    case kStatusStyle: return int(s.statusStyle);
     case kPointer: return s.pointerValue;
     case kInfo: return s.info;
     case kDebug: return s.debugInfo;
@@ -1029,6 +1036,7 @@ void Set(Id id, State& st, int v)
     case kGrid: s.grid = v != 0; break;
     case kValues: s.values = v != 0; break;
     case kStatus: s.statusPanel = v != 0; break;
+    case kStatusStyle: s.statusStyle = v ? StatusStyle::Island : StatusStyle::Bar; break;
     case kPointer: s.pointerValue = v != 0; break;
     case kInfo: s.info = v != 0; break;
     case kDebug: s.debugInfo = v != 0; break;
@@ -1220,6 +1228,7 @@ void BuildOptions()
         swprintf(text, std::size(text), L"×%.4g per notch", gCustomWheel);
         gOpts[kWheel].push_back({wk, text, L"As Deneb.ini has it"});
     }
+    gOpts[kStatusStyle] = {{int(StatusStyle::Bar), L"Bar"}, {int(StatusStyle::Island), L"Island"}};
     gOpts[kAutoStretch] = {{1, L"STF"}, {0, L"Min .. max"}};
     gOpts[kLevelsClip] = {{10, L"0.1 %"}, {20, L"0.2 %"}, {50, L"0.5 %"}};
     if (const int clip = Get(kLevelsClip, g.was); OptIndex(kLevelsClip, clip) < 0) {  // another share typed into Deneb.ini

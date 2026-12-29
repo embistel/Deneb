@@ -19,6 +19,10 @@ constexpr Edge Opposite(Edge e) { return Edge(uint32_t(e) ^ 1u); }
 constexpr bool Across(Edge e) { return e == Edge::Top || e == Edge::Bottom; }  // along it runs across the window
 const wchar_t* EdgeName(Edge e);  // "left" .. as Deneb.ini has it
 
+// The status panel (Settings > View > Status panel style): a bar across the window's bottom, or an island, a pill over the
+// image there no wider than what it says.
+enum class StatusStyle : uint32_t { Bar, Island };
+
 // Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
@@ -96,6 +100,7 @@ struct Settings {
     bool values = true;
     bool info = false;
     bool statusPanel = true;              // the bottom status panel (Tab)
+    StatusStyle statusStyle = StatusStyle::Bar;  // how it looks (status-style)
     bool pointerValue = false;            // the status panel's right end: the image point and pixel value under the pointer
     Background background = Background::Dark;
     double wheelStep = 0;                 // wheel zoom per notch: 0 = the zoom levels (100, 150, 200, 300% ...), else x factor

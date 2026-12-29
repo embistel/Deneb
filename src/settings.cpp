@@ -17,7 +17,8 @@ const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"}
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
-const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
+const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
+const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
@@ -733,6 +734,7 @@ void Settings::Load()
         else if (Is(key, L"values")) ParseBool(value, values);
         else if (Is(key, L"info")) ParseBool(value, info);
         else if (Is(key, L"status-panel")) ParseBool(value, statusPanel);
+        else if (Is(key, L"status-style")) { if (Lookup(kStatusStyleNames, value, i)) statusStyle = StatusStyle(i); }
         else if (Is(key, L"pointer-value")) ParseBool(value, pointerValue);
         else if (Is(key, L"background")) { if (Lookup(kBackgroundNames, value, i)) background = Background(i); }
         else if (Is(key, L"wheel-zoom")) ParseWheelStep(value, wheelStep);
@@ -830,6 +832,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"values")) values = from.values;
     else if (Is(key, L"info")) info = from.info;
     else if (Is(key, L"status-panel")) statusPanel = from.statusPanel;
+    else if (Is(key, L"status-style")) statusStyle = from.statusStyle;
     else if (Is(key, L"pointer-value")) pointerValue = from.pointerValue;
     else if (Is(key, L"background")) background = from.background;
     else if (Is(key, L"wheel-zoom")) wheelStep = from.wheelStep;
@@ -888,6 +891,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"values")) v = values ? L"on" : L"off";
         else if (Is(k, L"info")) v = info ? L"on" : L"off";
         else if (Is(k, L"status-panel")) v = statusPanel ? L"on" : L"off";
+        else if (Is(k, L"status-style")) v = kStatusStyleNames[uint32_t(statusStyle)];
         else if (Is(k, L"pointer-value")) v = pointerValue ? L"on" : L"off";
         else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
         else if (Is(k, L"gpu-decode")) v = gpuDecode ? L"on" : L"off";

@@ -447,6 +447,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
+    if (!shot_.statusStyle.empty()) settings_.statusStyle = shot_.statusStyle == L"island" ? StatusStyle::Island : StatusStyle::Bar;
     if (!shot_.pointerValue.empty()) settings_.pointerValue = shot_.pointerValue != L"off" && shot_.pointerValue != L"0";
     if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
@@ -2384,7 +2385,7 @@ bool App::ColorBarRect(D2D1_RECT_F& bar) const
     if (!colorBar_ || browse_.on || pageRow_.on || !GrayView() || clientW_ <= 0 || clientH_ <= 0) return false;
     const Edge edge = Opposite(settings_.toolBarEdge);
     const float s = DpiScale(), label = std::round(22 * s), margin = std::round(10 * s), least = 64 * s;
-    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f, thick = std::round(14 * s), off = std::round(16 * s);
+    const float status = StatusRoom(), thick = std::round(14 * s), off = std::round(16 * s);
     if (!Across(edge)) {
         const float bottom = std::round(float(clientH_) - margin - label - status);
         float top = margin + label;
@@ -3814,7 +3815,7 @@ void App::DrawHelp()
 {
     Hud::HelpView v;
     v.page = helpPage_;
-    v.bottom = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    v.bottom = StatusRoom();
     v.edge = int(settings_.fileSlider);
     const auto keys = [&](std::initializer_list<uint32_t> ids, size_t each = 1) { return HelpKeys(keymap_, ids, each); };
     const auto first = [&](uint32_t id) {
@@ -3980,7 +3981,7 @@ void App::DrawProgress()
         progressTimer_ = true;
     }
     if (state == 2) {
-        float bottom = float(clientH_) - (showStatus_ ? hud_.StatusBarHeight() : 0.0f);
+        float bottom = float(clientH_) - StatusRoom();
         if (browse_.on && settings_.fileSlider == Edge::Bottom) bottom = LayOutBrowse().box.top;  // over the list, not on it
         hud_.ProgressBar(text, at, upTo, known, NowMs() / 1000.0, bottom);
         TaskbarProgress((save_ && save_->progress.Cancelled()) || (batch_ && batch_->cancel) ? TBPF_PAUSED : known || at > 0 ? TBPF_NORMAL : TBPF_INDETERMINATE, at);
@@ -7021,7 +7022,7 @@ App::BarLayout App::ToolBarLayout() const
 {
     const float s = DpiScale();
     BarLayout b{std::round(36 * s), std::round(2 * s), std::round(4 * s), std::round(12 * s), std::round(10 * s)};
-    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    const float status = StatusRoom();
     const float length = Across(settings_.toolBarEdge) ? float(clientW_) : float(clientH_) - status;
     const float room = length - 2 * b.margin - 4 * b.pad - float(kBarCount - 2) * b.gap;
     const float want = float(kBarCount) * b.icon + 2 * b.section;
@@ -7061,7 +7062,7 @@ D2D1_RECT_F App::ToolIconRect(int i) const
 {
     const BarLayout b = ToolBarLayout();
     const Edge edge = settings_.toolBarEdge;
-    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f, step = b.icon + b.gap;
+    const float status = StatusRoom(), step = b.icon + b.gap;
     const float length = Across(edge) ? float(clientW_) : float(clientH_) - status;  // along the edge
     const int upper = kBarCount - kToolCount;  // the first part's icons
     float at = 0;  // the icon's start along the bar
@@ -7109,7 +7110,7 @@ D2D1_RECT_F App::ToolPanelRect() const
     const D2D1_RECT_F bar = ToolBarRect();
     const bool shown = ToolBarShown(), top = IsMeasure(tool_);
     const Edge edge = settings_.toolBarEdge;
-    const float w = float(clientW_), bottomEdge = float(clientH_) - (showStatus_ ? hud_.StatusBarHeight() : 0.0f);
+    const float w = float(clientW_), bottomEdge = float(clientH_) - StatusRoom();
     // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons, the levels'
     // Auto). Every adjust tool has the same square, the tone levels' strip too: its heights get the room.
     const float foot = std::round(30 * s), below = top ? pad : foot, gap = std::round(6 * s);
@@ -8937,7 +8938,7 @@ std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch
 D2D1_RECT_F App::ProfileBand(bool vertical) const
 {
     const float s = DpiScale(), m = std::round(10 * s), gap = std::round(8 * s);
-    const float w = float(clientW_), h = float(clientH_), status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    const float w = float(clientW_), h = float(clientH_), status = StatusRoom();
     const D2D1_RECT_F bar = ToolBarRect();
     const bool barShown = ToolBarShown();
     const ProfileLine& line = lines_[vertical ? 1 : 0];
@@ -9519,6 +9520,50 @@ const Image* App::GdiAdjustedImage()
 }
 
 // ---------------------------------------------------------------------------------------------- HUD text
+float App::StatusRoom() const
+{
+    if (!showStatus_) return 0.0f;
+    return settings_.statusStyle == StatusStyle::Island ? hud_.StatusIslandRoom() : hud_.StatusBarHeight();
+}
+
+bool App::MorePixelsComing() const
+{
+    if (shown_ && shown_->path != CurrentSource()) return true;
+    // (a batch job's picture: no more of it is read)
+    return image_ && !image_->tiles && image_->IsPreview() && (!batch_ || batch_->cancel);
+}
+
+void App::DrawStatus()
+{
+    const bool island = settings_.statusStyle == StatusStyle::Island;
+    if (!showStatus_ || sizing_ || !island) islandSince_ = 0;
+    if (!showStatus_ || sizing_) return;
+    const int lens = image_ ? image_->lensCorrected : -1;
+    if (!island) {
+        hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages(), lens, StatusTags());
+        return;
+    }
+    // The island lies over the image, which is on screen before it at start-up (the first frame has no Direct2D): it
+    // fades in (180 ms), as it does when it is turned on.
+    const double now = NowMs();
+    if (!islandSince_) islandSince_ = now;
+    const float in = shot_.out.empty() ? float(std::min(1.0, (now - islandSince_) / 180.0)) : 1.0f;
+    // Short: the file, and what the user did to the view of it. The rest of StatusLeft is in the info panel.
+    std::wstring name;
+    if (files_.size() > 1) name = L"[" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]  ";
+    if (!currentPath_.empty()) name += FileNameOf(currentPath_);
+    std::wstring tail = PageText();
+    if (const FileXmp* fx = currentPath_.empty() ? nullptr : XmpOf(currentPath_); fx && fx->rating) tail += L"  " + Stars(fx->rating);
+    if (image_) tail += AnimText();
+    if (MorePixelsComing()) tail += L" \u2026";
+    // What a selection or an adjustment added to its width goes with it.
+    const std::wstring key = currentPath_ + (hasRoi_ ? L"|r" : L"|") + (AdjustSummary().empty() ? L"" : L"a");
+    hud_.SetDim(in * (2.0f - in));
+    hud_.StatusIsland(key, name, tail, StatusRight(), StatusChannel(), StatusPages(), lens, StatusTags());
+    hud_.SetDim(1.0f);
+    if (in < 1.0f) InvalidateOverlay();
+}
+
 std::wstring App::StatusLeft() const
 {
     std::wstring s;
@@ -10473,9 +10518,7 @@ void App::Render()
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
-        if (showStatus_ && !sizing_)
-            hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages(), image_ ? image_->lensCorrected : -1,
-                           StatusTags());
+        DrawStatus();
         // The browse list up: the info panel and the colour map's bar stand aside (they come back as it closes).
         const bool infoUp = showInfo_ && !browse_.on;
         if (infoUp) RequestExif();

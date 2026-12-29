@@ -49,6 +49,7 @@ void Hud::SetDpiScale(float s)
 {
     scale_ = s;
     monoCell_ = 0.0f;
+    islandWidth_ = 0.0f;
     if (!dwrite_) return;
     ui_.Reset();
     uiTrim_.Reset();
@@ -303,34 +304,68 @@ float Hud::LensIcon(bool corrected, float x, float midY)
     return side;
 }
 
+float Hud::StatusIcons(ShownChannel c, const StatusStrip& strip, int lens, float x, float midY, float maxStrip)
+{
+    if (c != ShownChannel::None && badge_) x += ChannelIcon(c, x, midY) + 7.0f * scale_;
+    if (badge_) {
+        const float sw = PageStrip(strip, x, midY, maxStrip);
+        if (sw > 0) x += sw + 9.0f * scale_;
+    }
+    if (lens >= 0) x += LensIcon(lens > 0, x, midY) + 7.0f * scale_;
+    return x;
+}
+
+namespace {
+const D2D1_COLOR_F kStatusDark = {0.05f, 0.05f, 0.06f, 0.78f};  // what the status panel is drawn on
+const D2D1_COLOR_F kStatusInk = {0.86f, 0.88f, 0.92f, 1.0f};    // its text, as the channel icon
+const D2D1_COLOR_F kStatusGold = {1.0f, 0.86f, 0.45f, 1.0f};    // its right text, and the tags
+}
+
+float Hud::TagsWidth(const std::vector<std::wstring>& tags, std::vector<float>& each)
+{
+    float width = 0.0f;
+    if (!badge_) return width;
+    for (const std::wstring& t : tags) {
+        each.push_back(std::round(std::max(std::round(14.0f * scale_), TextSize(t, badge_.Get()).width + 8.0f * scale_)));
+        width += each.back() + (each.size() > 1 ? std::round(3.0f * scale_) : 0.0f);
+    }
+    return width;
+}
+
+void Hud::DrawTags(const std::vector<std::wstring>& tags, const std::vector<float>& each, float x, float midY)
+{
+    if (each.empty()) return;
+    const float side = std::round(14.0f * scale_), top = std::round(midY - side * 0.5f);
+    x = std::round(x);
+    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);  // TextSize leaves it leading
+    badge_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    for (size_t i = 0; i < each.size(); ++i) {
+        const D2D1_RECT_F box = D2D1::RectF(x, top, x + each[i], top + side);
+        SetBrush(kStatusGold);
+        dc_->FillRoundedRectangle(D2D1::RoundedRect(box, 2.5f * scale_, 2.5f * scale_), brush_.Get());
+        SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f));  // the bar's own dark, as the channel icon's
+        dc_->DrawText(tags[i].c_str(), UINT32(tags[i].size()), badge_.Get(), box, brush_.Get());
+        x += each[i] + std::round(3.0f * scale_);
+    }
+    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+}
+
 void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel, const StatusStrip& strip, int lens,
                     const std::vector<std::wstring>& tags)
 {
     const float w = float(renderer_->Width()), h = float(renderer_->Height()), bh = StatusBarHeight();
-    SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 0.78f));
+    SetBrush(kStatusDark);
     dc_->FillRectangle(D2D1::RectF(0, h - bh, w, h), brush_.Get());
     const float pad = 8.0f * scale_;
-    const D2D1_COLOR_F gold = D2D1::ColorF(1.0f, 0.86f, 0.45f, 1.0f);  // the right text's
     // The tags at the right end, laid out first: the right text ends a gap short of them.
-    const float side = std::round(14.0f * scale_), tagGap = std::round(3.0f * scale_);
     std::vector<float> tagW;
-    float tagsW = 0.0f;
-    if (badge_)
-        for (const std::wstring& t : tags) {
-            tagW.push_back(std::round(std::max(side, TextSize(t, badge_.Get()).width + 8.0f * scale_)));
-            tagsW += tagW.back() + (tagW.size() > 1 ? tagGap : 0.0f);
-        }
+    const float tagsW = TagsWidth(tags, tagW);
     const float rightEnd = w - pad - (tagsW > 0 ? tagsW + 7.0f * scale_ : 0.0f);
     // Where the two meet, the right one (the pixel under the pointer) wins: the left one stops a gap short of it.
     const float leftEnd = std::max(pad, rightEnd - (right.empty() ? 0.0f : TextSize(right, mono_.Get()).width + 2 * pad));
-    float textX = channel == ShownChannel::None || !badge_ ? pad : pad + ChannelIcon(channel, pad, h - bh * 0.5f) + 7.0f * scale_;
-    if (badge_) {
-        // At most a third of the window: not of the room the text leaves, which changes as the pointer moves.
-        const float sw = PageStrip(strip, textX, h - bh * 0.5f, std::round(w / 3.0f));
-        if (sw > 0) textX += sw + 9.0f * scale_;
-    }
-    if (lens >= 0) textX += LensIcon(lens > 0, textX, h - bh * 0.5f) + 7.0f * scale_;
-    SetBrush(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
+    // The strip at most a third of the window: not of the room the text leaves, which changes as the pointer moves.
+    const float textX = StatusIcons(channel, strip, lens, pad, h - bh * 0.5f, std::round(w / 3.0f));
+    SetBrush(kStatusInk);
     ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     ComPtr<IDWriteTextLayout> layout;  // a layout, for the rating's stars in gold
@@ -343,24 +378,84 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownCh
     }
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    SetBrush(gold);
+    SetBrush(kStatusGold);
     dc_->DrawText(right.c_str(), UINT32(right.size()), mono_.Get(), D2D1::RectF(pad, h - bh, std::max(pad, rightEnd), h), brush_.Get(),
         D2D1_DRAW_TEXT_OPTIONS_CLIP);
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-    if (tagsW <= 0) return;
-    const float top = std::round(h - bh * 0.5f - side * 0.5f);
-    float x = std::round(w - pad - tagsW);
-    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);  // TextSize leaves it leading
-    badge_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    for (size_t i = 0; i < tagW.size(); ++i) {
-        const D2D1_RECT_F box = D2D1::RectF(x, top, x + tagW[i], top + side);
-        SetBrush(gold);
-        dc_->FillRoundedRectangle(D2D1::RoundedRect(box, 2.5f * scale_, 2.5f * scale_), brush_.Get());
-        SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f));  // the bar's own dark, as the channel icon's
-        dc_->DrawText(tags[i].c_str(), UINT32(tags[i].size()), badge_.Get(), box, brush_.Get());
-        x += tagW[i] + tagGap;
+    DrawTags(tags, tagW, w - pad - tagsW, h - bh * 0.5f);
+}
+
+void Hud::StatusIsland(const std::wstring& key, const std::wstring& name, const std::wstring& tail, const std::wstring& right,
+                       ShownChannel channel, const StatusStrip& strip, int lens, const std::vector<std::wstring>& tags)
+{
+    const float s = scale_, w = float(renderer_->Width()), bottom = float(renderer_->Height()) - IslandMargin();
+    const float bh = std::round(StatusBarHeight()), top = bottom - bh, midY = top + bh * 0.5f;
+    const float pad = std::round(11.0f * s), gap = std::round(16.0f * s);
+    // What it says, measured: the icons drawn in nothing first.
+    const float keep = dim_;
+    dim_ = 0.0f;
+    const float icons = StatusIcons(channel, strip, lens, 0.0f, midY, 0.0f);  // the strip at its shortest
+    dim_ = keep;
+    // A layout's width, and its baseline below top when it is centred in the pill.
+    const auto measure = [&](IDWriteTextLayout* l, float& baseline) {
+        DWRITE_TEXT_METRICS m{};
+        DWRITE_LINE_METRICS line{};
+        UINT32 lines = 0;
+        l->GetMetrics(&m);
+        l->GetLineMetrics(&line, 1, &lines);
+        baseline = (bh - m.height) * 0.5f + line.baseline;
+        return std::ceil(m.widthIncludingTrailingWhitespace);
+    };
+    ComPtr<IDWriteTextLayout> named, after;  // after: a layout, for the rating's stars in gold
+    float nameW = 0.0f, tailW = 0.0f, nameBase = 0.0f, tailBase = 0.0f;
+    if (!name.empty() && SUCCEEDED(dwrite_->CreateTextLayout(name.c_str(), UINT32(name.size()), uiTrim_.Get(), 4096.0f, bh, &named)))
+        nameW = measure(named.Get(), nameBase) + 1.0f;  // (a pixel more: no "..." for a name that fits)
+    ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    if (!tail.empty() && SUCCEEDED(dwrite_->CreateTextLayout(tail.c_str(), UINT32(tail.size()), ui_.Get(), 4096.0f, bh, &after))) {
+        PaintStars(after.Get(), tail);  // before it is measured
+        tailW = measure(after.Get(), tailBase);
     }
-    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    std::vector<float> tagW;
+    const float tagsW = TagsWidth(tags, tagW), rightW = std::ceil(TextSize(right, mono_.Get()).width);
+    const float rest = 2 * pad + icons + tailW + (right.empty() ? 0.0f : gap + rightW) + (tagsW > 0 ? tagsW + 7.0f * s : 0.0f);
+    // As wide as that, up to 60 % of the window (or 420 px, in a narrow one): a long name is cut. Past that only for the
+    // rest, with some of the name.
+    const float most = std::min(w - 2 * IslandMargin(), std::max({0.6f * w, 420.0f * s, rest + std::min(nameW, 120.0f * s)}));
+    if (key != islandKey_) {
+        islandKey_ = key;
+        islandWidth_ = 0.0f;
+    }
+    islandWidth_ = std::min(std::max(islandWidth_, rest + nameW), most);
+    if (islandWidth_ < bh) return;  // a window with no room for any of it
+    const float x0 = std::round((w - islandWidth_) * 0.5f), x1 = x0 + std::round(islandWidth_), r = bh * 0.5f;
+    SetBrush(kStatusDark);
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, top, x1, bottom), r, r), brush_.Get());
+    // A window too narrow for the rest too: the right text wins, as in the bar, and is itself cut at the icons.
+    dc_->PushAxisAlignedClip(D2D1::RectF(x0 + pad * 0.5f, top, x1 - pad * 0.5f, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    const float textX = StatusIcons(channel, strip, lens, x0 + pad, midY, 0.0f);
+    const float rightEnd = x1 - pad - (tagsW > 0 ? tagsW + 7.0f * s : 0.0f);
+    const float leftEnd = right.empty() ? rightEnd : rightEnd - rightW - gap;
+    const float nameEnd = std::min(textX + nameW, leftEnd - tailW);
+    if (nameEnd > textX)
+        Text(name, uiTrim_.Get(), D2D1::RectF(textX, top, nameEnd, bottom), DWRITE_TEXT_ALIGNMENT_LEADING,
+             DWRITE_PARAGRAPH_ALIGNMENT_CENTER, kStatusInk);
+    if (after && std::max(textX, nameEnd) + tailW <= leftEnd + 1.0f) {
+        // On the name's baseline: the stars are larger than the text, and centred they would sit lower.
+        const float drop = named ? std::round(nameBase - tailBase) : 0.0f;
+        SetBrush(kStatusInk);
+        dc_->DrawTextLayout(D2D1::Point2F(std::max(textX, nameEnd), top + drop), after.Get(), brush_.Get());
+    }
+    if (rightEnd > textX) {
+        mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        SetBrush(kStatusGold);
+        dc_->DrawText(right.c_str(), UINT32(right.size()), mono_.Get(), D2D1::RectF(textX, top, rightEnd, bottom), brush_.Get(),
+            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    }
+    DrawTags(tags, tagW, x1 - pad - tagsW, midY);
+    dc_->PopAxisAlignedClip();
 }
 
 D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
