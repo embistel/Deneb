@@ -77,7 +77,8 @@
 | 45 MP JPEG, baseline 4:2:0 | 61 ms(CPU), 58 ms(nvJPEG) | **41 ms** |
 | 100 MP JPEG, baseline 4:2:0 | 104 ms(CPU) | **76 ms** |
 | 100 MP JPEG XL, JPEG 재압축 | 117 ms | **80 ms** |
-| 100 MP JPEG XL, 손실 | 191 ms | **145 ms** |
+
+1.7.19부터 JPEG를 재압축한 JPEG XL은 1기가픽셀까지 내장 GPU가 나눠 디코딩합니다(전에는 134 MP). 손실 JPEG XL은 CPU가 4개 이하의 스레드로 계산할 때만 나눕니다. 그보다 많으면 libjxl 단독이 그만큼 빠릅니다.
 
 실행할 때 여는 첫 이미지는 내장 GPU가 시작하기 전에 디코딩하므로 위의 화면 표시 시간은 그대로이고, 그다음 이미지부터 빨라집니다. 이 노트북에서 전원을 연결하고 뷰어로 보면 이 숫자만큼 빨라지지는 않습니다([성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#내장-gpu-1611부터) 참고).
 

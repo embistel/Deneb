@@ -265,9 +265,9 @@ JPEG XL, the decode alone (`deneb-cli bench` on the same laptop, on AC power, 32
 | 45 MP, lossy | 94.4 | 76.3 |
 | 100 MP, lossy | 190.8 | **145.4** |
 
-JPEG XL after 1.7.13, on a smaller desktop: `deneb-cli bench` on an i5-10400 (6 cores, 12 threads, DDR4-2666) with UHD Graphics 630, the routes as the viewer picks them, best of 9 (from 148 MP best of 4; reading the file and Deneb's statistics included), one photo tiled to size. The last column is when the picture at 1/8 is ready, which the viewer shows meanwhile:
+JPEG XL in 1.7.19, on a smaller desktop: `deneb-cli bench` on an i5-10400 (6 cores, 12 threads, DDR4-2666) with UHD Graphics 630, the routes as the viewer picks them, best of 9 (from 148 MP best of 4; reading the file and Deneb's statistics included), one photo tiled to size. The last column is when the picture at 1/8 is ready, which the viewer shows meanwhile:
 
-| JPEG XL | Deneb 1.7.13 | Now | 1/8 picture |
+| JPEG XL | Deneb 1.7.13 | 1.7.19 | 1/8 picture |
 |---|---|---|---|
 | 24 MP, recompressed JPEG | 90 ms | **74** ms | — |
 | 100 MP, recompressed JPEG | 354 | **250** | 39 ms |

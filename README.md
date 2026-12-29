@@ -77,7 +77,8 @@ Time from launching each viewer on a JPEG to the **image being visible on screen
 | 45 MP JPEG, baseline 4:2:0 | 61 ms (CPU), 58 ms (nvJPEG) | **41 ms** |
 | 100 MP JPEG, baseline 4:2:0 | 104 ms (CPU) | **76 ms** |
 | 100 MP JPEG XL, recompressed JPEG | 117 ms | **80 ms** |
-| 100 MP JPEG XL, lossy | 191 ms | **145 ms** |
+
+Since 1.7.19 the integrated GPU shares the decoding of recompressed JPEGs of up to 1 gigapixel (134 MP before). A lossy JPEG XL is shared only where the CPU computes on 4 threads or fewer: on more, libjxl alone is as fast.
 
 The first image after launch is decoded before the integrated GPU starts, so the times on screen above stay as they are; it helps with the images after it, and it helps less than these numbers in the viewer on this laptop on AC power (see [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md#integrated-gpu-1611-and-later)).
 
