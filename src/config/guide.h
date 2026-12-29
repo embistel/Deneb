@@ -44,7 +44,7 @@ const GuideTopic kTopics[kTopicCount] = {
     {L"Selecting, copying, cropping", L"Select & copy", nullptr, {kRButton, kIdCount, kIdCount}},
     {L"Adjusting colour", L"Adjust colour",
      L"On the selected region when there is one, else on the whole image. The file stays as it is until you save.",
-     {kToolBar, kLevelsClip, kFitsColor}},
+     {kAdjustStyle, kLevelsClip, kFitsColor}},
     {L"Camera RAW", L"Camera RAW", nullptr, {kRawDevelop, kCameraColor, kLens}},
     {L"Measuring", L"Measure", L"Always the values in the file, whatever the stretch or the colour map shows.", {kIdCount, kIdCount, kIdCount}},
     {L"Point tags", L"Point tags", L"Numbered marks with a short label on spots of an image, kept in the file's XMP.", {kPointTags, kIdCount, kIdCount}},
@@ -229,6 +229,8 @@ const GuideRow kGuide[] = {
     {kTopAdjust, nullptr, nullptr, L"Tone levels: exposure", L"Black and white together. The wheel goes by a third of an EV.",
      L"Drag beside the handles, Wheel over it"},
     {kTopAdjust, nullptr, nullptr, L"Tone levels: type the values", nullptr, L"Middle click a handle"},
+    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"With Adjust panel style on Classic. With Ctrl ten steps. A click on a "
+     L"slider's number asks for it.", L"Wheel over a slider"},
     {kTopAdjust, L"Adjust", L"RGB / Hue / Saturation", nullptr,
      L"One circle: red, green and blue inside, the hue on the ring, the saturation on the smaller circle dragged in or out."},
     {kTopAdjust, L"Adjust", L"Curves", nullptr,

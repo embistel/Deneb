@@ -23,6 +23,10 @@ const wchar_t* EdgeName(Edge e);  // "left" .. as Deneb.ini has it
 // image there no wider than what it says.
 enum class StatusStyle : uint32_t { Bar, Island };
 
+// The panels of B, H and J (Settings > View > Adjust panel style): a pad, a strip and a circle, one each, or one panel of
+// sliders for all three.
+enum class AdjustStyle : uint32_t { Pads, Classic };
+
 // Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
@@ -101,6 +105,7 @@ struct Settings {
     bool info = false;
     bool statusPanel = true;              // the bottom status panel (Tab)
     StatusStyle statusStyle = StatusStyle::Bar;  // how it looks (status-style)
+    AdjustStyle adjustStyle = AdjustStyle::Pads;  // the colour adjustments' panels (adjust-style)
     bool pointerValue = false;            // the status panel's right end: the image point and pixel value under the pointer
     Background background = Background::Dark;
     double wheelStep = 0;                 // wheel zoom per notch: 0 = the zoom levels (100, 150, 200, 300% ...), else x factor

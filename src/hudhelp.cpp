@@ -311,6 +311,25 @@ struct Hud::HelpCanvas {
         }
     }
 
+    // ... and of the classic one: its sliders in two columns, w wide.
+    void SliderDrawing(float x, float y, float w) const
+    {
+        static const struct { const wchar_t* name; float at; } kRows[] = {{L"brightness", 0.28f}, {L"contrast", 0.12f}, {L"gamma", 0},
+            {L"shadows", 0.45f}, {L"highlights", -0.35f}, {L"red", 0}, {L"green", 0}, {L"blue", -0.15f}, {L"hue", 0}, {L"saturation", 0.2f}};
+        constexpr float kStep = 40, kName = 74;
+        const float column = (w - 48) * 0.5f;
+        for (int i = 0; i < int(std::size(kRows)); ++i) {
+            const float left = x + float(i / 5) * (column + 48), at = y + 22 + float(i % 5) * kStep;
+            const float from = left + kName, to = left + column, mid = (from + to) * 0.5f, knob = mid + kRows[i].at * (to - from) * 0.5f;
+            Text(kRows[i].name, kHfSmall, left, at - 8, kName, 16, kDim);
+            Line(from, at, to, at, Gray(kLine));
+            Line(mid, at - 4, mid, at + 4, Gray(kLine));
+            if (kRows[i].at != 0) Line(mid, at, knob, at, Gray(kInk), 1.8f);
+            Circle(knob, at, 6, Gray(0));
+            Circle(knob, at, 6, Gray(1), 1.8f);
+        }
+    }
+
     void Drawn(const HelpView& v) const
     {
         if (v.page == 1) return Keyboard(v);
@@ -330,11 +349,13 @@ struct Hud::HelpCanvas {
         constexpr float kCard = 282, kDraw = 206;
         for (int i = 0; i < 4; ++i) {
             const HelpTool& t = v.tools[i];
-            const float x = float(i) * (kCard + 24);
+            if (t.title.empty()) continue;
+            const float x = float(i) * (kCard + 24), wide = v.classic && i == 0 ? 3 * kCard + 2 * 24 : kCard;  // (the place of three)
             const float cap = t.key.empty() ? 0.0f : Cap(t.key, x, kHeader + 10) + 9;
-            Text(t.title, kHfHead, x + cap, kHeader, kCard - cap, 19, kInk);
-            ToolDrawing(i, x, kHeader + 30, kDraw);
-            Text(t.text, kHfText, x, kHeader + 30 + kDraw + 9, kCard - 10, 72, kText, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            Text(t.title, kHfHead, x + cap, kHeader, wide - cap, 19, kInk);
+            if (v.classic && i == 0) SliderDrawing(x, kHeader + 30, wide - 24);
+            else ToolDrawing(i, x, kHeader + 30, kDraw);
+            Text(t.text, kHfText, x, kHeader + 30 + kDraw + 9, wide - 10, 72, kText, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
         constexpr float kColumn = (kWide - 2 * 36) / 3;
         for (size_t i = 0; i < v.groups.size() && i < 3; ++i) Group(v.groups[i], float(i) * (kColumn + 36), kHeader + kDraw + 132, kColumn);
@@ -430,7 +451,8 @@ void Hud::DrawHelpPage(const HelpView& v)
             list = {std::move(keys), std::move(mouse)};
         } else if (v.page == 3) {
             HelpGroup tools{L"The panels"};
-            for (const HelpTool& t : v.tools) tools.rows.push_back({t.key.empty() ? std::vector<std::wstring>{} : std::vector<std::wstring>{t.key}, t.title + L". " + t.text});
+            for (const HelpTool& t : v.tools)
+                if (!t.title.empty()) tools.rows.push_back({t.key.empty() ? std::vector<std::wstring>{} : std::vector<std::wstring>{t.key}, t.title + L". " + t.text});
             list.push_back(std::move(tools));
         }
         list.insert(list.end(), v.groups.begin(), v.groups.end());

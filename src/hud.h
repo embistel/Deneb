@@ -112,9 +112,10 @@ public:
         // clockwise, then flipped across one of the screen's axes (never both: that is a half turn).
         int quarter = 0;
         bool flipH = false, flipV = false;
+        bool sliders = false;  // the classic colour panel: icon 0 is three sliders, and icons 1 and 2 have no place
         std::wstring tip;
     };
-    void ToolBar(const ToolBarView& v);
+    void ToolBar(const ToolBarView& v);  // (an icon without a place, an empty rectangle, is left out)
     // The open tool's panel: its title in the top row (the control is drawn by the calls below).
     float ToolPanel(const D2D1_RECT_F& box, const std::wstring& title);  // where the title ends (client px)
     // A point tag at (x, y) (client px): a small solid triangle pointing down at the spot and its number and label
@@ -228,6 +229,26 @@ public:
         D2D1_RECT_F autoCell{};
     };
     void PanelFoot(const PanelFootView& v);
+    // The classic colour panel's sliders (App::DrawClassic): a row each, its name, a thin line you see the image
+    // through with a wide, soft dark glow round it, a ring on it at the value, and the number. Its two buttons are text.
+    enum class SliderInk { Plain, Red, Green, Blue, Cyan, Magenta, Yellow, Hue, Saturation };  // the line's colours
+    struct SliderRow {
+        std::wstring label, value;
+        float y = 0;   // its middle
+        float at = 0;  // the value's place on the line, -1 .. 1
+        SliderInk ink = SliderInk::Plain;
+        bool usable = true, set = false;  // set: not at its neutral value
+        bool hot = false, held = false, valueHot = false;
+    };
+    struct SlidersView {
+        std::wstring title;
+        D2D1_RECT_F titleBox{};
+        float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0;
+        std::vector<SliderRow> rows;
+        D2D1_RECT_F reset{}, original{};
+        bool resetHot = false, resetActive = false, originalHot = false, originalActive = false;
+    };
+    void Sliders(const SlidersView& v);
     // L, K: the profile's graph in its band (straight on the image, as the adjust UI), the line it is of on the image,
     // and the title and statistics beside the graph, on the side toward the window's middle.
     struct ProfileView {
@@ -355,6 +376,7 @@ public:
         HelpRow mouse[kHelpMouse];            // page 1: the gesture as its one key, what it does
         std::wstring intro;                   // page 2: under its drawing
         HelpTool tools[4];                    // page 3: B H J C
+        bool classic = false;                 // ... tools[0] is the classic panel, the place of the first three
         std::vector<HelpGroup> groups;        // page 1: the often used; 3: a column each
         int edge = 0;                         // page 2's drawing: the browse list's edge (as Edge has it)
         float bottom = 0;                     // the status bar's height
@@ -385,6 +407,9 @@ private:
     void Line(D2D1_POINT_2F a, D2D1_POINT_2F b, float width, ID2D1StrokeStyle* style = nullptr);
     void Ring(const D2D1_ELLIPSE& e, float width, ID2D1StrokeStyle* style = nullptr);
     void Disc(D2D1_POINT_2F c, float rx, float ry);  // filled
+    // The sliders' glow: draw strokes a line of the width it is given, dark, a few times, each wider and fainter.
+    void SoftGlow(float width, float alpha, const std::function<void(float)>& draw);
+    ComPtr<ID2D1LinearGradientBrush> SliderBrush(SliderInk ink, float left, float right, float alpha);
     void Fill(ID2D1Geometry* g);
     ComPtr<ID2D1PathGeometry> Triangle(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c);
     void Polyline(const std::vector<D2D1_POINT_2F>& pts, float width, ID2D1StrokeStyle* style = nullptr);  // null: mitred

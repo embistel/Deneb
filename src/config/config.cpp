@@ -408,7 +408,7 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
     kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
-    kBackground, kFilter, kGrid, kValues, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kToolBar, kPointTags,  // View
+    kBackground, kFilter, kGrid, kValues, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kToolBar, kAdjustStyle, kPointTags,  // View
     kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover,                                   // (Layout)
     kRButton, kWheel, kRememberPos, kResizeOnNext, kFullScreen, kLoopFolder,     // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
@@ -582,6 +582,13 @@ const Item kItems[kIdCount] = {
      L"The icons that open the adjust and measure tools and turn the image.",
      L"Off:| a cleaner view. The tools still open with their keys and from the Adjust and Measure menus.",
      nullptr, L"tool-bar", kIdCount, L"Config\tView adjust tools"},
+    {kAdjustStyle, kView, Kind::Segments, 0xE790, L"Panels", L"Adjust panel style",
+     L"A pad for each colour adjustment, or one panel of sliders.",
+     L"Pads:| brightness and contrast on a square, the tone levels on a strip, the colours in a circle: two or more values "
+     L"with one drag.\nClassic:| a slider for each value, one under the other: brightness, contrast, gamma, shadows, "
+     L"highlights, the red, green and blue balance, hue and saturation. The keys and icons of the three pads open this "
+     L"one panel. Curves keep their own.",
+     nullptr, L"adjust-style", kIdCount},
     {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags",
      L"Show the tags marked on an image while the tag tool is closed.",
      L"Numbered marks with a short label on spots of an image, kept in its XMP. The tag tool always shows them; this "
@@ -982,6 +989,7 @@ int Get(Id id, const State& st)
     case kInfo: return s.info;
     case kDebug: return s.debugInfo;
     case kToolBar: return s.toolBar;
+    case kAdjustStyle: return int(s.adjustStyle);
     case kPointTags: return s.pointTags;
     case kBarEdge: return int(s.toolBarEdge);
     case kFileEdge: return int(s.fileSlider);
@@ -1041,6 +1049,7 @@ void Set(Id id, State& st, int v)
     case kInfo: s.info = v != 0; break;
     case kDebug: s.debugInfo = v != 0; break;
     case kToolBar: s.toolBar = v != 0; break;
+    case kAdjustStyle: s.adjustStyle = v ? AdjustStyle::Classic : AdjustStyle::Pads; break;
     case kPointTags: s.pointTags = v != 0; break;
     case kBarEdge: s.toolBarEdge = Edge(std::clamp(v, 0, 3)); break;
     case kFileEdge: s.fileSlider = Edge(std::clamp(v, 0, 3)); break;
@@ -1229,6 +1238,7 @@ void BuildOptions()
         gOpts[kWheel].push_back({wk, text, L"As Deneb.ini has it"});
     }
     gOpts[kStatusStyle] = {{int(StatusStyle::Bar), L"Bar"}, {int(StatusStyle::Island), L"Island"}};
+    gOpts[kAdjustStyle] = {{int(AdjustStyle::Pads), L"Pads"}, {int(AdjustStyle::Classic), L"Classic"}};
     gOpts[kAutoStretch] = {{1, L"STF"}, {0, L"Min .. max"}};
     gOpts[kLevelsClip] = {{10, L"0.1 %"}, {20, L"0.2 %"}, {50, L"0.5 %"}};
     if (const int clip = Get(kLevelsClip, g.was); OptIndex(kLevelsClip, clip) < 0) {  // another share typed into Deneb.ini

@@ -35,6 +35,10 @@ icons turned and flipped as the image is.
 Each panel keeps its own values. Settings > View > Adjust tool icons hides the icon bar; the keys and the menu still open
 the panels, where the bar was.
 
+**Sliders instead**: with Settings > View > Adjust panel style on *Classic*, `B`, `H` and `J` open one panel with a slider
+for each value: brightness, contrast, gamma, shadows, highlights, red, green, blue, hue and saturation. The values are the
+same ones, so what this page says about them holds there too ([its mouse and keys](keys.md)).
+
 ## 2. Brightness and contrast (`B`)
 
 ![A night street, brighter and with more contrast: B+18 C+14](images/guide-b.webp)

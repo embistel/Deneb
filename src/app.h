@@ -51,6 +51,7 @@ struct ShotOptions {
     std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     std::wstring statusStyle;  // --status-style bar|island: Settings > Status panel style for this run
+    std::wstring adjustStyle;  // --adjust-style pads|classic: Settings > Adjust panel style for this run
     std::wstring pointerValue; // --pointer-value on|off: the point and pixel value under the pointer in the status panel
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
     std::wstring igpu;         // --igpu on|off: Settings > Integrated GPU for this run; force: on, up before the first decode
@@ -504,7 +505,7 @@ private:
     void CurveMove(int x, int y);
     // The foot of an adjust tool's panel, just under its square: the reset icon at the left (every value of the tool
     // back to 0) and, for the curves, the R G B (C M Y K) buttons next to it, for the levels the Auto button.
-    // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, -1 none.
+    // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, 6 the classic panel's original, -1 none.
     D2D1_RECT_F PanelResetRect() const;
     D2D1_RECT_F PanelChannelRect(int c) const;
     D2D1_RECT_F PanelAutoRect() const;
@@ -537,6 +538,33 @@ private:
     bool LevelsDoubleClick(int x, int y);
     bool LevelsAsk(int x, int y);         // the middle button: a handle's values in a box (true: taken)
     void AutoLevelsTool();                // the Auto button
+    // The classic panel (classic.cpp; Settings > Adjust panel style): a slider a row for the values of B, H and J, in
+    // Tool::Tone's place, which H and J open too. A press on a knob takes it, on its line brings it there; Shift: fine;
+    // a right-click or a double click: back to 0; the wheel a step; a click on its number asks for it. In the foot the
+    // reset (every value of the three, the levels' black and white points too) and, while it is held, the original.
+    static constexpr int kClassicRows = 10;
+    struct ClassicLayout {
+        D2D1_RECT_F panel{}, reset{}, original{};
+        float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0, rowTop[kClassicRows]{};
+        bool low = false;  // no room for the title
+    };
+    enum class ClassicPart { Label, Track, Value };
+    struct ClassicSpot { int row = -1; ClassicPart part = ClassicPart::Label; };
+    bool ClassicStyle() const { return settings_.adjustStyle == AdjustStyle::Classic; }
+    bool ClassicPanel() const { return tool_ == Tool::Tone && ClassicStyle(); }  // it is open
+    ClassicLayout ClassicGeometry() const;
+    bool ClassicUsable(int row) const;                // a gray image has no colour to change
+    ClassicSpot ClassicAt(int x, int y) const;        // row -1: none
+    void ClassicSet(Adjust& a, int row, double place);
+    void ClassicPut(int row, double place);
+    bool ClassicPress(int x, int y, bool right);
+    void ClassicApply(bool fine);
+    void ClassicMove(int x, bool fine);
+    bool ClassicDoubleClick(int x, int y);
+    bool ClassicWheel(int delta, bool ctrl, POINT p);
+    void ClassicAsk(int row);
+    void DrawClassic();
+    bool AskText(POINT at, const std::wstring& caption, std::wstring& text);  // a small box by at (client px); false: cancelled
     void StoreTarget(const Adjust& a);    // a as the values of the press's target (the region or the image)
     void UpdateLevelsSamples();           // levelsSamples_ of what the panel adjusts, when that changed
     int ContrastPivot();                  // the median the B pad's contrast turns about (the levels done), 1/10000
@@ -1322,6 +1350,17 @@ private:
     int curveDragAt_[kCurveCount] = {-1, -1, -1, -1, -1};  // the point of each curve being dragged (the picked channels', or the master's)
     // The channels the R G B (C M Y K) buttons pick: bit 0 R / C, 1 G / M, 2 B / Y, 3 K (CMYK only); all by default.
     uint32_t curveMask_ = 15;
+    ClassicSpot classicHot_;        // the classic panel: what is under the pointer
+    int classicRow_ = -1;           // ... the slider held, the knob's place and the pointer's (client px)
+    double classicX_ = 0;
+    int classicLast_ = 0;
+    int classicJump_ = -1;          // ... the slider a press brought to the pointer, and when (ClassicDoubleClick)
+    double classicJumpMs_ = 0;
+    int classicWheel_ = 0, classicWheelRow_ = -1;  // ... the wheel: short of a notch, on which slider of which file, when,
+    double classicWheelMs_ = -1e9;                 // the values it began at and those it left
+    std::wstring classicWheelKey_;
+    Adjust classicWheelStart_;
+    AdjustSet classicWheelSet_;
     int panelHot_ = -1;             // the button of the panel's foot under the cursor (PanelButtonAt)
     float curveGrabU_ = 0, curveGrabV_ = 0;  // the dragged point's offset from the cursor (curve units)
     Curve curveStart_[kCurveCount];  // the target's curves when the press began

@@ -1718,8 +1718,19 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
     const float cx = (box.left + box.right) * 0.5f, cy = (box.top + box.bottom) * 0.5f, r = (box.right - box.left) * 0.34f;
     const D2D1_COLOR_F ink(1, 1, 1, alpha);
     switch (i) {
-    case 0:  // brightness / contrast: a sun
+    case 0:  // brightness / contrast: a sun; state 1, the classic colour panel: three sliders
         Pen(ink);
+        if (state == 1) {
+            static const float kKnob[3] = {0.4f, -0.45f, 0.1f};
+            const float knob = r * 0.23f, w = 1.8f * s;
+            for (int k = 0; k < 3; ++k) {
+                const float y = cy + r * 0.72f * float(k - 1), x = cx + r * kKnob[k];
+                Line(D2D1::Point2F(cx - r, y), D2D1::Point2F(x - knob, y), w);
+                Line(D2D1::Point2F(x + knob, y), D2D1::Point2F(cx + r, y), w);
+                Ring(D2D1::Ellipse(D2D1::Point2F(x, y), knob, knob), w);
+            }
+            break;
+        }
         Disc(D2D1::Point2F(cx, cy), r * 0.42f, r * 0.42f);
         for (int k = 0; k < 8; ++k) Line(Around(cx, cy, r * 0.64f, 45.0f * k), Around(cx, cy, r * 1.0f, 45.0f * k), 2.0f * s);
         break;
@@ -1907,6 +1918,7 @@ void Hud::ToolBar(const ToolBarView& v)
     Glowing([&] {
         for (int i = 0; i < kIcons; ++i) {
             const D2D1_RECT_F& b = v.icons[i];
+            if (b.right <= b.left) continue;
             const float keep = dim_;
             dim_ *= v.dim[i] ? 0.35f : 1.0f;
             const bool lit = i == v.active || i == v.hot;
@@ -1915,7 +1927,7 @@ void Hud::ToolBar(const ToolBarView& v)
                 dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + 1.0f, b.top + 1.0f, b.right - 1.0f, b.bottom - 1.0f), 6 * s, 6 * s),
                     brush_.Get(), W(1.5f * s));
             }
-            Icon(i, b, lit ? 1.0f : 0.92f, i == 8 ? v.quarter : i == 9 ? (v.flipH ? 1 : v.flipV ? 2 : 0) : 0);
+            Icon(i, b, lit ? 1.0f : 0.92f, i == 0 ? int(v.sliders) : i == 8 ? v.quarter : i == 9 ? (v.flipH ? 1 : v.flipV ? 2 : 0) : 0);
             dim_ = keep;
         }
         if (v.hot >= 0 && v.hot < kIcons && !v.tip.empty()) {  // the label, beside the icon on the window's side
@@ -2039,6 +2051,119 @@ float Hud::ToolPanel(const D2D1_RECT_F& box, const std::wstring& title)
         FAILED(layout->GetMetrics(&m)))
         return right;
     return std::min(right, left + m.widthIncludingTrailingWhitespace);
+}
+
+void Hud::SoftGlow(float width, float alpha, const std::function<void(float)>& draw)
+{
+    static const float kLayers[][2] = {{2.5f, 0.24f}, {5.5f, 0.15f}, {9.5f, 0.10f}, {15.0f, 0.06f}};  // px more at 100%, alpha
+    for (const auto& l : kLayers) {
+        SetBrush(D2D1::ColorF(0, 0, 0, l[1] * alpha));
+        draw(width + l[0] * scale_);
+    }
+}
+
+// Along a slider's line: what the picture turns into there. The balance from the colour's opposite through gray, the hue
+// what red becomes, the saturation from gray to the colours in full.
+ComPtr<ID2D1LinearGradientBrush> Hud::SliderBrush(SliderInk ink, float left, float right, float alpha)
+{
+    static const float kInk[6][3] = {{1.0f, 0.30f, 0.28f}, {0.32f, 0.90f, 0.38f}, {0.36f, 0.55f, 1.0f},
+                                     {0.25f, 0.85f, 0.92f}, {0.95f, 0.38f, 0.90f}, {0.98f, 0.86f, 0.25f}};
+    constexpr int kStops = 13;
+    D2D1_GRADIENT_STOP stops[kStops];
+    for (int i = 0; i < kStops; ++i) {
+        const float t = float(i) / float(kStops - 1);
+        float c[3];
+        if (ink == SliderInk::Hue) {
+            HueRgb(360.0f * t - 180.0f, c);
+        } else if (ink == SliderInk::Saturation) {
+            HueRgb(330.0f * t - 30.0f, c);
+            for (float& x : c) x = 0.72f + (x - 0.72f) * t;
+        } else {
+            const int k = int(ink) - int(SliderInk::Red);
+            const float* end = kInk[t < 0.5f ? (k + 3) % 6 : k];
+            for (int j = 0; j < 3; ++j) c[j] = 0.86f + (end[j] - 0.86f) * std::fabs(2.0f * t - 1.0f);
+        }
+        stops[i] = {t, Shade(D2D1::ColorF(c[0], c[1], c[2], alpha))};
+    }
+    ComPtr<ID2D1GradientStopCollection> ramp;
+    ComPtr<ID2D1LinearGradientBrush> brush;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, kStops, &ramp)))
+        dc_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({left, 0}, {right, 0}), ramp.Get(), &brush);
+    return brush;
+}
+
+void Hud::Sliders(const SlidersView& v)
+{
+    const float s = scale_, mid = (v.trackLeft + v.trackRight) * 0.5f, half = (v.trackRight - v.trackLeft) * 0.5f;
+    // Text on the same soft dark glow as the lines: it lies along the text's middle, as long as the text is.
+    const auto text = [&](const std::wstring& t, IDWriteTextFormat* fmt, const D2D1_RECT_F& r, DWRITE_TEXT_ALIGNMENT align, float alpha) {
+        const float w = std::min(TextSize(t, fmt).width, r.right - r.left), end = 3.0f * s, y = (r.top + r.bottom) * 0.5f + 0.5f * s;
+        const float left = align == DWRITE_TEXT_ALIGNMENT_LEADING ? r.left : r.right - w;
+        if (glow_)
+            SoftGlow(7.0f * s, 1.2f, [&](float width) {
+                dc_->DrawLine({left + end, y}, {std::max(left + end + 0.1f, left + w - end), y}, brush_.Get(), width, round_.Get());
+            });
+        Text(t, fmt, r, align, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, alpha));
+        return D2D1_POINT_2F{left, left + w};
+    };
+    Glowing([&] {
+        if (!v.title.empty()) text(v.title, ui_.Get(), v.titleBox, DWRITE_TEXT_ALIGNMENT_LEADING, 1.0f);
+        for (const SliderRow& row : v.rows) {
+            const float keep = dim_;
+            dim_ *= row.usable ? 1.0f : 0.35f;
+            const float x = mid + std::clamp(row.at, -1.0f, 1.0f) * half, y = row.y;
+            const float knob = (row.held ? 7.0f : row.hot ? 6.5f : 5.5f) * s, ring = 1.6f * s, line = (row.hot ? 2.0f : 1.5f) * s;
+            const float tick = 3.5f * s, before = x - knob, after = x + knob;  // the line stops at the ring, which is empty
+            const auto along = [&](ID2D1Brush* brush, float from, float to, float width) {
+                const float a = std::max(from, v.trackLeft), b = std::min(to, v.trackRight);
+                if (std::min(b, before) > a) dc_->DrawLine({a, y}, {std::min(b, before), y}, brush, width, round_.Get());
+                if (b > std::max(a, after)) dc_->DrawLine({std::max(a, after), y}, {b, y}, brush, width, round_.Get());
+            };
+            const bool tickSeen = std::fabs(x - mid) > knob + 1.0f * s;
+            if (glow_) {
+                const float strong = row.hot ? 1.25f : 1.0f;
+                SoftGlow(line, strong, [&](float w) { along(brush_.Get(), v.trackLeft, v.trackRight, w); });
+                SoftGlow(ring, strong, [&](float w) { dc_->DrawEllipse(D2D1::Ellipse({x, y}, knob, knob), brush_.Get(), w); });
+            } else {
+                if (row.ink == SliderInk::Plain) {
+                    SetBrush(D2D1::ColorF(1, 1, 1, row.hot ? 0.75f : 0.55f));
+                    along(brush_.Get(), v.trackLeft, v.trackRight, line);
+                    if (row.set) {  // from 0 to the value
+                        SetBrush(D2D1::ColorF(1, 1, 1, 0.95f));
+                        along(brush_.Get(), std::min(mid, x), std::max(mid, x), line + 0.7f * s);
+                    }
+                } else if (const ComPtr<ID2D1LinearGradientBrush> b = SliderBrush(row.ink, v.trackLeft, v.trackRight, row.hot ? 1.0f : 0.8f)) {
+                    along(b.Get(), v.trackLeft, v.trackRight, line + 0.4f * s);
+                }
+                if (tickSeen) {  // 0
+                    SetBrush(D2D1::ColorF(1, 1, 1, 0.6f));
+                    dc_->DrawLine({mid, y - tick}, {mid, y + tick}, brush_.Get(), std::max(1.0f, s));
+                }
+                SetBrush(D2D1::ColorF(1, 1, 1, row.hot || row.set ? 1.0f : 0.85f));
+                dc_->DrawEllipse(D2D1::Ellipse({x, y}, knob, knob), brush_.Get(), ring);
+            }
+            const float top = y - v.rowH * 0.5f, bottom = y + v.rowH * 0.5f;
+            text(row.label, ui_.Get(), D2D1::RectF(v.labelLeft, top, v.trackLeft - 8 * s, bottom), DWRITE_TEXT_ALIGNMENT_LEADING,
+                 row.hot || row.set ? 1.0f : 0.86f);
+            text(row.value, mono_.Get(), D2D1::RectF(v.valueLeft, top, v.valueRight, bottom), DWRITE_TEXT_ALIGNMENT_TRAILING,
+                 row.set || row.valueHot ? 1.0f : 0.7f);
+            if (row.valueHot) {  // a click types it
+                Pen(D2D1::ColorF(1, 1, 1, 0.8f));
+                Line({v.valueLeft + 4 * s, y + 9 * s}, {v.valueRight, y + 9 * s}, std::max(1.0f, s));
+            }
+            dim_ = keep;
+        }
+        const auto button = [&](const wchar_t* name, const D2D1_RECT_F& r, DWRITE_TEXT_ALIGNMENT align, bool hot, bool active) {
+            const D2D1_POINT_2F ends = text(name, ui_.Get(), D2D1::RectF(r.left + 4 * s, r.top, r.right - 4 * s, r.bottom), align,
+                                            !active ? 0.5f : hot ? 1.0f : 0.86f);
+            if (!hot || !active) return;
+            const float y = (r.top + r.bottom) * 0.5f + 9 * s;
+            Pen(D2D1::ColorF(1, 1, 1, 0.8f));
+            Line({ends.x, y}, {ends.y, y}, std::max(1.0f, s));
+        };
+        button(L"Reset", v.reset, DWRITE_TEXT_ALIGNMENT_LEADING, v.resetHot, v.resetActive);
+        button(L"Original", v.original, DWRITE_TEXT_ALIGNMENT_TRAILING, v.originalHot, v.originalActive);
+    });
 }
 
 void Hud::ColorWheel(const RECT& square, const ColorWheelView& v)

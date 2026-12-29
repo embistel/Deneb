@@ -448,6 +448,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
     if (!shot_.statusStyle.empty()) settings_.statusStyle = shot_.statusStyle == L"island" ? StatusStyle::Island : StatusStyle::Bar;
+    if (!shot_.adjustStyle.empty()) settings_.adjustStyle = shot_.adjustStyle == L"classic" ? AdjustStyle::Classic : AdjustStyle::Pads;
     if (!shot_.pointerValue.empty()) settings_.pointerValue = shot_.pointerValue != L"off" && shot_.pointerValue != L"0";
     if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
@@ -3947,10 +3948,21 @@ void App::DrawHelp()
         v.tools[2] = {first(IDM_TOOL + 32), L"Colour circle",
                       L"The point: red, green and blue. The ring: the hue. The circle inside, in or out: the saturation."};
         v.tools[3] = {first(IDM_TOOL + 48), L"Curves", L"Drag to add or move a point, right-click one to take it out."};
+        v.classic = ClassicStyle();
+        if (v.classic) {
+            v.tools[0].title = L"Adjust colours";
+            v.tools[0].text = L"A slider for each value. Drag a ring, or press on its line to bring it there. Click a number to type it. "
+                              L"Reset puts all ten back; the image is shown without its adjustments while Original is held.";
+            v.tools[1] = v.tools[2] = {};
+        }
         Hud::HelpGroup panel{L"In an open panel"}, image{L"With one key"}, scope{L"What it changes"};
         panel.rows = {{{L"Click", L"Drag"}, L"Set the value under the pointer"},
                       {{L"Shift+drag"}, L"Keep to one direction"},
                       {{L"Right-click"}, L"Back to 0"}};
+        if (v.classic) {
+            panel.rows[1] = {{L"Shift+drag"}, L"Finer; on the curves, in one direction"};
+            panel.rows.push_back({{L"Wheel"}, L"A slider's value by 1, with Ctrl by 10"});
+        }
         if (v.closeKey == L"Esc") {
             panel.rows.push_back({{L"Esc"}, L"Take the drag back; after it, close the panel"});
         } else {
@@ -7024,8 +7036,9 @@ App::BarLayout App::ToolBarLayout() const
     BarLayout b{std::round(36 * s), std::round(2 * s), std::round(4 * s), std::round(12 * s), std::round(10 * s)};
     const float status = StatusRoom();
     const float length = Across(settings_.toolBarEdge) ? float(clientW_) : float(clientH_) - status;
-    const float room = length - 2 * b.margin - 4 * b.pad - float(kBarCount - 2) * b.gap;
-    const float want = float(kBarCount) * b.icon + 2 * b.section;
+    const int icons = kBarCount - (ClassicStyle() ? 2 : 0);  // (the classic panel is one icon for three)
+    const float room = length - 2 * b.margin - 4 * b.pad - float(icons - 2) * b.gap;
+    const float want = float(icons) * b.icon + 2 * b.section;
     if (room < want) {  // the icons and the gaps between the sections smaller together
         const float k = std::max(24.0f / 36.0f, room / want);
         b.icon = std::floor(b.icon * k);
@@ -7069,11 +7082,14 @@ D2D1_RECT_F App::ToolIconRect(int i) const
     if (i >= kToolCount) {  // the measure tools, then the turn buttons
         const int slot = i >= kIconCount ? (kIconCount - kToolCount) + (i - kIconCount) : i - kToolCount;
         at = b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
-    } else {  // the adjust tools
+    } else {  // the adjust tools; with the classic panel B's icon, which opens it, and the curves'
+        const bool classic = ClassicStyle();
+        const int count = classic ? 2 : kToolCount, slot = classic ? (i == 0 ? 0 : 1) : i;
+        if (classic && i != 0 && i != int(Tool::Curve) - 1) return D2D1::RectF(0, 0, 0, 0);
         const float upperEnd = b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
-        const float extent = 2 * b.pad + float(kToolCount) * b.icon + float(kToolCount - 1) * b.gap;
+        const float extent = 2 * b.pad + float(count) * b.icon + float(count - 1) * b.gap;
         const float lowerStart = std::max(upperEnd + b.section, std::floor(length - b.margin - extent));
-        at = lowerStart + b.pad + float(i) * step;
+        at = lowerStart + b.pad + float(slot) * step;
     }
     const float off = b.margin + b.pad;  // the icons' outer side from the edge
     switch (edge) {
@@ -7114,6 +7130,21 @@ D2D1_RECT_F App::ToolPanelRect() const
     // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons, the levels'
     // Auto). Every adjust tool has the same square, the tone levels' strip too: its heights get the room.
     const float foot = std::round(30 * s), below = top ? pad : foot, gap = std::round(6 * s);
+    if (ClassicPanel()) {  // the sliders: as high as their rows, less when the window has no room; the same place
+        const float width = std::round(316 * s), height = std::round((28 + 2 * 8 + 32 + 23 * float(kClassicRows)) * s);
+        if (!Across(edge)) {
+            const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
+            const float wide = std::max(std::min(width, edge == Edge::Right ? inner - m : w - m - inner), std::round(180 * s));
+            const float level = std::min(bar.bottom, bottomEdge);  // (a bar too long for the window goes under the status panel)
+            const float high = std::max(std::min(height, level - m), std::round(158 * s)), bottom = std::max(level, m + high);
+            const float left = edge == Edge::Right ? inner - wide : inner;
+            return D2D1::RectF(left, bottom - high, left + wide, bottom);
+        }
+        const float inner = edge == Edge::Bottom ? (shown ? bar.top - gap : bar.bottom) : (shown ? bar.bottom + gap : bar.top);
+        const float high = std::max(std::min(height, edge == Edge::Bottom ? inner - m : bottomEdge - m - inner), std::round(158 * s));
+        const float wide = std::max(std::min(width, bar.right - m), std::round(180 * s)), left = std::max(m, bar.right - wide);
+        return edge == Edge::Bottom ? D2D1::RectF(left, inner - high, left + wide, inner) : D2D1::RectF(left, inner, left + wide, inner + high);
+    }
     float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
     if (!Across(edge)) {
         const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
@@ -7166,6 +7197,10 @@ int App::PanelButtonAt(int x, int y) const
     if (tool_ == Tool::Color && image_->srcChannels < 3) return -1;  // not usable (ToolUsable)
     if (tool_ == Tool::Curve && view_.channelMode == 4 && !image_->IsCmyk()) return -1;  // alpha
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
+    if (ClassicPanel()) {
+        const ClassicLayout l = ClassicGeometry();
+        return in(l.reset) ? 3 : in(l.original) ? 6 : -1;
+    }
     if (in(PanelResetRect())) return 3;
     if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
     if (tool_ == Tool::Curve)
@@ -7180,6 +7215,7 @@ RECT App::ToolControlRect() const
     const D2D1_RECT_F p = ToolPanelRect();
     const LONG left = LONG(p.left + pad), top = LONG(p.top + title), side = LONG(p.right - pad) - left;
     if (tool_ == Tool::Levels) return RECT{left, top, left + side, LONG(p.bottom - std::round(30 * s))};  // the strip
+    if (ClassicPanel()) return RECT{left, top, left + side, LONG(p.bottom - std::round(32 * s))};             // the sliders
     return RECT{left, top, left + side, top + side};
 }
 
@@ -7213,6 +7249,7 @@ void App::SetTool(Tool t)
 {
     if (toolDrag_) ToolRelease(false);
     EndSpaceEdit();
+    if (ClassicStyle() && (t == Tool::Levels || t == Tool::Color)) t = Tool::Tone;  // one panel for the three
     if (t == tool_) t = Tool::None;
     if (t != Tool::None && !ToolUsable(t, true)) return;
     if (measureDrag_) MeasureRelease();
@@ -7222,6 +7259,8 @@ void App::SetTool(Tool t)
     colorHot_ = colorPart_ = ColorPart::None;
     levelsHot_ = levelsPart_ = -1;
     levelsWheel_ = 0;
+    classicHot_ = {};
+    classicRow_ = classicJump_ = -1;
     if (t == Tool::Levels && settings_.levelsHint && shot_.out.empty() && ToolsShown()) {  // the first time: which way they go
         levelsHintUntil_ = NowMs() + 6000;
         settings_.levelsHint = false;
@@ -7510,6 +7549,7 @@ void App::ResetTool()
     if (FileAdjust* fa = AdjustOf(ShownPath())) {
         Adjust a = adjustStart_;
         ClearToolValues(tool_, a);
+        if (ClassicPanel()) a = {};  // the three pads' values
         if (adjustIndex_ < 0) fa->set.base = a;
         else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
         if (tool_ == Tool::Curve)
@@ -7546,6 +7586,12 @@ bool App::PanelPress(int x, int y, bool right)
         return true;
     }
     if (right) return true;
+    if (b == 6) {  // the original for as long as the button is held (as Without colour adjustments' key)
+        keyNoAdjust_ = VK_LBUTTON;
+        SetCapture(hwnd_);
+        Invalidate();
+        return true;
+    }
     if ((view_.channelMode >= 1 && view_.channelMode <= 3) || (view_.channelMode == 4 && image_->IsCmyk())) {
         Toast(L"One channel is shown alone: the buttons pick channels in the colour view (Ctrl+`)", 2200);
         return true;
@@ -7574,6 +7620,7 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
     if (PanelPress(x, y, right)) return true;
     if (!ToolUsable(tool_, true)) return true;
     if (tool_ == Tool::Levels) return LevelsPress(x, y, right);
+    if (ClassicPanel()) return ClassicPress(x, y, right);
     const RECT sq = ToolControlRect();
     const bool inSquare = x >= sq.left && x < sq.right && y >= sq.top && y < sq.bottom;
     if (tool_ == Tool::Curve) {
@@ -7628,6 +7675,7 @@ void App::ToolMove(int x, int y, bool shift)
     if (!toolDrag_) return;
     if (tool_ == Tool::Curve) CurveMove(x, y);
     else if (tool_ == Tool::Levels) LevelsMove(x, y, shift);
+    else if (ClassicPanel()) ClassicMove(x, shift);
     else SetToolValue(x + grabX_, y + grabY_, shift);
 }
 
@@ -7641,6 +7689,7 @@ void App::ToolRelease(bool cancel)
     colorPart_ = ColorPart::None;
     levelsPart_ = -1;
     levelsLock_ = 0;
+    classicRow_ = -1;
     if (held && GetCapture() == hwnd_) ReleaseCapture();
     const auto it = adjusts_.find(AdjustKey(ShownPath()));
     if (it == adjusts_.end()) {
@@ -8395,6 +8444,15 @@ bool App::LevelsDoubleClick(int x, int y)
     return true;
 }
 
+bool App::AskText(POINT at, const std::wstring& caption, std::wstring& text)
+{
+    ClientToScreen(hwnd_, &at);
+    TagAsk ask{text, at, 0, caption};
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, TagLabelProc, LPARAM(&ask)) != IDOK) return false;
+    text = ask.label;
+    return true;
+}
+
 // The middle button on a handle: its two values in a box by it ("0.02, 15"; the white point also as "+1EV"), a
 // missing second one kept.
 bool App::LevelsAsk(int x, int y)
@@ -8725,6 +8783,7 @@ void App::DrawToolBar()
     }
     v.active = tool_ == Tool::None ? -1 : int(tool_) - 1;
     v.hot = toolHot_;
+    v.sliders = ClassicStyle();
     const int fileTurn = FileTurn();
     const TurnLook& look = Look();
     v.quarter = look.quarter;
@@ -8748,6 +8807,10 @@ void App::DrawToolBar()
                             : toolHot_ < kIconCount                 ? IDM_TAGS
                                                                     : kButtons[toolHot_ - kIconCount][0];
         v.tip = label(id);
+        if (toolHot_ == 0 && ClassicStyle()) {  // "Adjust colours   B"
+            const size_t key = v.tip.find(L"   ");
+            v.tip = L"Adjust colours" + (key == std::wstring::npos ? std::wstring() : v.tip.substr(key));
+        }
         if (toolHot_ >= kIconCount) {
             std::wstring right = label(kButtons[toolHot_ - kIconCount][1]);
             if (!right.empty()) right[0] = wchar_t(towlower(right[0]));
@@ -8768,6 +8831,7 @@ void App::DrawToolPanel()
     if (IsProfile(tool_)) { DrawProfile(); return; }
     if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
     if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
+    if (ClassicPanel()) { DrawClassic(); return; }
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Tone levels", L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
     // CMYK: C M Y where R G B are (the light each ink leaves: red up is cyan down; K goes with the tone, not the colour)
     const bool cmyk = image_->IsCmyk();
@@ -10258,7 +10322,7 @@ bool App::TakeShot()
             const wchar_t* p = c ? wcschr(kLetters, c) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
-        if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = Tool(t + 1);
+        if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = ClassicStyle() && (t == 1 || t == 2) ? Tool::Tone : Tool(t + 1);
         toolHot_ = tool(shot_.toolHover);
         if (!shot_.curveMask.empty()) {  // r g b, or a CMYK picture's c m y k
             curveMask_ = 0;
@@ -10273,7 +10337,7 @@ bool App::TakeShot()
         }
         if (!shot_.panelHover.empty()) {
             const std::wstring& h = shot_.panelHover;
-            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
+            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"original" ? 6 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
                         : h == L"b" || h == L"y" ? 2 : h == L"k" ? 5 : -1;
             levelsHot_ = h == L"black" ? kLvBlack : h == L"mid" ? kLvMid : h == L"white" ? kLvWhite : -1;  // H's handles
             if (h == L"ev") levelsEvUntil_ = 1e300;                                                     // ... the EV
@@ -10854,7 +10918,8 @@ bool App::SpacePanel() const
 {
     if (!ToolsShown() || !image_) return false;
     switch (tool_) {
-    case Tool::Tone: case Tool::Levels: return true;
+    case Tool::Tone: return !ClassicStyle();  // (the sliders have no handle to push: the controls stay the view's)
+    case Tool::Levels: return true;
     case Tool::Color: return image_->srcChannels >= 3;
     default: return false;
     }
@@ -12547,7 +12612,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(colorMapMenu_, IDM_COLOR_BAR, MF_BYCOMMAND | (colorBar_ ? MF_CHECKED : MF_UNCHECKED));
     for (uint32_t i = 0; i < kToolCount; ++i) {
         const UINT id = IDM_TOOL + 16 * i;
-        CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 || (i < 3 && ClassicPanel()) ? MF_CHECKED : MF_UNCHECKED));
         EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
     }
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
@@ -12721,6 +12786,7 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     Settings s = only ? was : file;
     if (only)
         for (const std::wstring& k : *only) s.Take(file, k.c_str());
+    if (toolDrag_ && s.adjustStyle != was.adjustStyle) ToolRelease(false);  // (a drag is of the panel it began in)
     settings_ = s;
     // What Run takes from the settings, as it is now.
     if (changed(L"max-threads")) SetMaxThreads(s.maxThreads);
@@ -12733,6 +12799,12 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     if (changed(L"values")) view_.values = s.values;
     if (changed(L"info")) showInfo_ = s.info;
     if (changed(L"status-panel")) showStatus_ = s.statusPanel;
+    if (s.adjustStyle != was.adjustStyle) {  // the panel open, in the other style (a circle or a strip: the sliders)
+        if (ClassicStyle() && (tool_ == Tool::Levels || tool_ == Tool::Color)) tool_ = Tool::Tone;
+        toolHot_ = panelHot_ = levelsHot_ = -1;
+        colorHot_ = ColorPart::None;
+        classicHot_ = {};
+    }
     if (changed(L"background")) background_ = s.background;
     if (changed(L"wheel-zoom")) wheelStep_ = s.wheelStep;
     if (!std::equal(s.input, s.input + kInputKinds, was.input)) RegisterControllers();  // on / off, the axes: from rest
@@ -13208,6 +13280,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
         if (LevelsWheel(GET_WHEEL_DELTA_WPARAM(wp), p)) return 0;  // over the levels strip: the exposure
+        if (ClassicWheel(GET_WHEEL_DELTA_WPARAM(wp), (LOWORD(wp) & MK_CONTROL) != 0, p)) return 0;  // over a slider: its value
         if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
         if (browse_.on && InBrowseList(p.x, p.y)) {  // over the list: a notch a file, whatever the wheel's keys
             if (wheelChord_) {  // OnWheel's count is another one
@@ -13243,7 +13316,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
         if (msg == WM_RBUTTONDOWN) rMenuPress_ = false;
-        if (toolDrag_ || measureDrag_) return 0;  // the other button during a drag
+        if (toolDrag_ || measureDrag_ || keyNoAdjust_ == VK_LBUTTON) return 0;  // the other button during a drag
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         // A slider: its scroll bar, or its strip (a click on a thumbnail shows it, a drag moves the strip).
@@ -13347,6 +13420,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             else curveHot_ = -1;
             colorHot_ = panelHot_ < 0 ? ColorPartAt(x, y) : ColorPart::None;
             levelsHot_ = panelHot_ < 0 ? LevelsHandleAt(x, y) : -1;
+            classicHot_ = panelHot_ < 0 ? ClassicAt(x, y) : ClassicSpot{};
         }
         // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
         // delivered anyway, and at a gaming mouse's poll rate this call per move is the handler's expensive part.
@@ -13369,10 +13443,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!toolDrag_) curveHot_ = -1;
         if (!toolDrag_) colorHot_ = ColorPart::None;
         if (!toolDrag_) levelsHot_ = -1;
+        classicHot_ = {};
         Invalidate();
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
+        if (msg == WM_LBUTTONUP && keyNoAdjust_ == VK_LBUTTON) {  // the classic panel's Original let go
+            EndNoAdjust();
+            if (GetCapture() == hwnd_) ReleaseCapture();
+            return 0;
+        }
         if (msg == WM_RBUTTONUP && rMenuPress_) {  // [Mouse] RButton=Menu: let go over the window, the menu there
             rMenuPress_ = false;
             ReleaseCapture();
@@ -13418,6 +13498,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         rMenuPress_ = false;
         barDrag_ = -1;
         if (toolDrag_) ToolRelease(false);
+        if (keyNoAdjust_ == VK_LBUTTON) EndNoAdjust();
         measureDrag_ = false;
         return 0;
     case WM_RBUTTONDBLCLK:  // a quick second right click on a turn button: counter-clockwise (flipped vertically) once more
@@ -13440,6 +13521,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             if (icon >= kIconCount) ToolButton(icon - kIconCount, false);  // but a button's turns once more
             return 0;
         }
+        if (ClassicDoubleClick(x, y)) return 0;  // on a slider: its value back
         if (LevelsDoubleClick(x, y)) return 0;  // on the levels strip: a handle's values back, elsewhere all of them
         if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
@@ -13509,6 +13591,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 const bool inSquare = p.x >= sq.left && p.x < sq.right && p.y >= sq.top && p.y < sq.bottom;
                 LPCWSTR c = IDC_ARROW;
                 if (!toolDrag_ && PanelButtonAt(p.x, p.y) >= 0) c = IDC_HAND;
+                else if (ClassicPanel()) {
+                    const ClassicSpot at = ClassicAt(p.x, p.y);
+                    if (toolDrag_ || (at.row >= 0 && ClassicUsable(at.row) && at.part != ClassicPart::Label)) c = IDC_HAND;
+                }
                 else if (tool_ == Tool::Curve) c = curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : inSquare ? IDC_CROSS : IDC_ARROW;
                 else if (tool_ == Tool::Color && (toolDrag_ ? colorPart_ : ColorPartAt(p.x, p.y)) >= ColorPart::Hue) c = IDC_HAND;  // the ring, the circle
                 else if (tool_ == Tool::Levels)  // a handle moves every way, the strip elsewhere the exposure across

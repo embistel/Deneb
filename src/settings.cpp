@@ -18,8 +18,9 @@ const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeF
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
 const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
+const wchar_t* const kAdjustStyleNames[] = {L"pads", L"classic"};  // AdjustStyle
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint",
@@ -746,6 +747,7 @@ void Settings::Load()
         else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
+        else if (Is(key, L"adjust-style")) { if (Lookup(kAdjustStyleNames, value, i)) adjustStyle = AdjustStyle(i); }
         else if (Is(key, L"tool-bar-edge")) { if (Lookup(kEdgeNames, value, i)) toolBarEdge = Edge(i); }
         else if (Is(key, L"file-slider")) { if (Lookup(kEdgeNames, value, i)) fileSlider = Edge(i); }
         else if (Is(key, L"frame-slider")) { if (Lookup(kEdgeNames, value, i)) frameSlider = Edge(i); }
@@ -844,6 +846,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"color-management")) colorManagement = from.colorManagement;
     else if (Is(key, L"lens-correction")) lensCorrection = from.lensCorrection;
     else if (Is(key, L"tool-bar")) toolBar = from.toolBar;
+    else if (Is(key, L"adjust-style")) adjustStyle = from.adjustStyle;
     else if (Is(key, L"tool-bar-edge")) toolBarEdge = from.toolBarEdge;
     else if (Is(key, L"file-slider")) fileSlider = from.fileSlider;
     else if (Is(key, L"frame-slider")) frameSlider = from.frameSlider;
@@ -903,6 +906,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"lens-correction")) v = lensCorrection ? L"on" : L"off";
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
+        else if (Is(k, L"adjust-style")) v = kAdjustStyleNames[uint32_t(adjustStyle)];
         else if (Is(k, L"tool-bar-edge")) v = EdgeName(toolBarEdge);
         else if (Is(k, L"file-slider")) v = EdgeName(fileSlider);
         else if (Is(k, L"frame-slider")) v = EdgeName(frameSlider);
