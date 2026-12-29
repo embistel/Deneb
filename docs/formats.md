@@ -360,7 +360,7 @@ pixels as the file opens, with a progress bar. On such a picture the view, the p
 brightness, colour, levels and curves work as on any other; Save as, Copy and Crop take a selection, read from the file at
 full resolution. What needs every pixel (profiles, region statistics, saving or copying the whole) has the picture decoded
 whole first, once, when it does fit in the memory, and is for a cropped part when it does not. Automatic windows, levels
-and histograms are of the picture in memory. Batch leaves out a file too large for the memory and says so. Read as an
+and histograms are of the picture in memory. Save to leaves out a file too large for the memory and says so. Read as an
 overview only, as before: old-style JPEG, and compressed strips or tiles of more than 64 MP each.
 
 Overviews are found in three forms: the reduced images GDAL and others write, those a slide scanner pads up to whole tiles
@@ -502,7 +502,7 @@ item, through libavif) open as their SDR picture, as before; the info panel says
 HDR on, the image is decoded again as its HDR rendition once the SDR picture is on screen: that picture made linear
 (through its ICC profile when it has one, else its CICP), times the map, as far as the monitor's headroom (its peak over
 its SDR white) reaches, with the picture's white at the monitor's SDR white. On an SDR monitor, or with colour
-management off, the SDR picture is shown; moving the window there brings it back. Save, Copy (`Ctrl+C`), Batch and the
+management off, the SDR picture is shown; moving the window there brings it back. Save, Copy (`Ctrl+C`), a conversion by Save to, and the
 thumbnails always take the SDR picture (a JPEG saved as a copy of the file keeps its map). Images over 64 MP keep the SDR picture
 (the rendition takes 16 bytes a pixel).
 Checked on files made for it (none from a camera or phone was at hand), on simulated HDR output (`--hdr-display`, a

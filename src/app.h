@@ -664,8 +664,8 @@ private:
     void OpenSettings(const wchar_t* args = nullptr);  // Settings ...: deneb_config.exe, next to Deneb.exe
     void SyncWindowMenu();
     bool OnWindowMenu(UINT id);
-    // The Menu key's menu (File .. Batch) at p, client coordinates; batch false: a right click's (File .. Measure).
-    void ShowPopupMenu(POINT p, bool batch = true);
+    // The Menu key's menu (File .. Measure) at p, client coordinates; a right click's (RButton=Menu) is the same.
+    void ShowPopupMenu(POINT p);
     void StartKeyPan();           // Panning (Space) pressed: the mouse pans until its key is let go
     void EndKeyPan();
     void StartNoAdjust();         // Without colour adjustments (`) pressed: the image is drawn so until its key is let go
@@ -774,12 +774,13 @@ private:
         bool fling = false;   // let go moving: the strip runs on (vel in files a ms), slowing down
     } browse_;
     // Files picked in the list (Space; Shift+Space all up to the highlighted one; Ctrl+A; Ctrl+click, Shift+click): F7 /
-    // F8 and Shift+F7 / Shift+F8, Delete, Copy file to the clipboard and the Batch menu then work on them all, not on
+    // F8 and Shift+F7 / Shift+F8, Save to (F9), Delete, Copy file to the clipboard then work on them all, not on
     // the highlighted one or the folder. The list goes as it does without them: 500 ms after the highlighted image is
     // up, the selection's keys counting from their release. They are the folder's, as its list is: closing it (Enter,
     // Esc) keeps them, and it shows them again when it comes back; another folder opened lets go of them (OpenPath), as
-    // does Ctrl+D (PickNone). A key works on them only while the list is up and they are seen to be picked (Picked),
-    // never on files not seen to be.
+    // does Ctrl+D (PickNone; with the list closed too, BrowseClosedKey). A key works on them only while the list is up
+    // and they are seen to be picked (Picked), never on files not seen to be. Save to (F9) is the one that goes by them
+    // with the list closed too: the list goes by itself, and it changes nothing of the originals.
     std::unordered_set<std::wstring> picked_;  // their paths, in lower case
     std::wstring pickFrom_;                    // the one last picked alone: where a range starts
     bool Picked() const { return browse_.on && !picked_.empty(); }
@@ -805,6 +806,7 @@ private:
     void LoadBrowseKeys();
     static std::vector<KeyCommand> BrowseKeyCommands();  // the [Browse] items and their default keys
     bool BrowseKey(WPARAM vk);             // a key of [Browse] while the list is up (true: taken)
+    bool BrowseClosedKey(WPARAM vk);        // ... with the list closed: its Clear the selection lets go of what is picked (true: taken)
     void BrowseOpen();
     void BrowseClose(bool open);           // open: Enter (the highlighted image stays); else Esc (back to the origin)
     // paced: the caller sets the pace (a controller's axis), no faster for being held long. File by file (not a page) it
@@ -970,16 +972,17 @@ private:
     bool PageRowThumbsReady();             // those shown have their thumbnails (or none can be made)
     void StepPageRow();
     void DrawPageRow();
-    // Batch jobs, on the files picked in the browse list or (Alt+Space > Batch, none picked) on the folder's images, on a
-    // thread of their own. The list is up meanwhile and its highlight goes along with the job, as if a key moved it
-    // from file to file (BatchFollow); what became of each file is marked on its thumbnail, a bar above the status bar
-    // says how far the job is. Everything else is locked (BatchBlocks). Esc stops the job, at the file it is on, which is
-    // then read and shown; those not done yet stay picked. files_ stays as it is until the job is over.
-    enum class BatchKind { Convert, Bake, Resize, QuickColor, Move, Copy, Delete };
+    // Jobs on many files at once (the images picked in the browse list, or the one on screen), on a thread of their own:
+    // Copy to and Move to of the files as they are, Save to of new ones made from them, and deleting a selection
+    // (browse.cpp). The list is up meanwhile and its highlight goes along with the job, as if a key moved it from
+    // file to file (BatchFollow); what became of each file is marked on its thumbnail, a bar above the status bar
+    // says how far the job is. Everything else is locked (BatchBlocks). Esc stops the job, at the file it is on, which
+    // is then read and shown; those not done yet stay picked. files_ stays as it is until the job is over.
+    enum class BatchKind { SaveTo, Move, Copy, Delete };
     enum class BatchMark : uint8_t { None, Done, Skipped, Failed };
     struct Batch {
-        BatchKind kind = BatchKind::Convert;
-        std::wstring title;                 // "Converting to PNG"
+        BatchKind kind = BatchKind::Copy;
+        std::wstring title;                 // "Saving to …\out as JPEG"
         std::vector<std::wstring> files;
         std::vector<int> rows;              // ... and where each is in files_
         std::thread thread;
@@ -993,7 +996,6 @@ private:
         size_t pictureOf = 0;
         AdjustSet pictureSet;               // the colour edit kept in that file's XMP
         uint32_t pictureSide = 1600;
-        std::vector<std::wstring> changed;  // files whose pixels or XMP changed (taken by OnBatch)
         std::vector<std::wstring> made;     // files written anew
         std::vector<std::pair<std::wstring, std::wstring>> gone;  // files no longer there, and what they became (empty: nothing)
         HWND notify = nullptr;
@@ -1001,16 +1003,18 @@ private:
         size_t ok = 0, skipped = 0, failed = 0;
         std::wstring firstError;
         // the job's choices
-        UINT type = 0;                      // Convert: kTypePng ..
-        bool move = false;                  // Convert: the originals to the Recycle Bin, each once its new file is whole
+        std::wstring folder;                // where to
+        bool Leaves() const { return kind == BatchKind::Move || kind == BatchKind::Delete; }  // the files go from the list
+        // SaveTo: each file saved to the folder as a new one, the original where it is: its colour edit kept in the XMP
+        // put into the pixels (and out of the XMP), made size (as Save resized as takes it; empty: as it is), and of
+        // type (kTypePng .., 0: its own, what Deneb cannot write as PNG).
+        UINT type = 0;
         int quality = 90;
-        bool lossless = false;              // Convert: WebP's
-        std::wstring folder;                // Move, Copy, Convert: where to
-        bool beside = false;                // Convert: that is their own folder
-        bool Leaves() const { return kind == BatchKind::Move || kind == BatchKind::Delete || (kind == BatchKind::Convert && move && !beside); }  // the files go from the list
-        std::wstring size;                  // Resize: as typed
+        bool lossless = false;              // WebP's and JPEG XL's
+        bool bake = false;
+        std::unordered_map<std::wstring, AdjustSet> edits;  // SaveTo, the list closed: the window's colour edits (path in lower case), not in the XMP yet
+        std::wstring size;
         ResizeFit fit = ResizeFit::Crop;
-        AdjustSet set;                      // QuickColor's
         bool gpuRaw = true;                 // X-Trans RAW on the GPU (Settings > GPU codec)
         bool lens = true;                   // camera RAWs' lens distortion corrected (View > Lens correction)
         bool cameraColor = true;            // developed RAWs in the camera's colour (Settings > Camera colour)
@@ -1018,9 +1022,20 @@ private:
     std::unique_ptr<Batch> batch_;
     bool closeAfterBatch_ = false;
     bool batchRescan_ = false;              // the folder was read again during the job: once more when it is over
-    void StartBatch(BatchKind kind);        // asks, then starts it
-    void StartFileJob(BatchKind kind, const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files, UINT type = 0,
-                      bool move = false, bool lossless = false);
+    // Copy to, Move to or Delete of the files: as they are, never over another file of that name there.
+    void StartFileJob(BatchKind kind, const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files);
+    // Save to (F9): the files, picked in the browse list or the one on screen, saved to folder as new ones with what
+    // opt says done to them (title: what the bar says, "Saving to …\out as JPEG").
+    struct SaveToOptions {
+        UINT type = 0;          // kTypePng .., 0: as they are
+        uint32_t quality = 90;
+        bool lossless = false;
+        bool bake = true;       // the colour edit kept in the XMP into the pixels
+        std::wstring size;      // empty: as it is
+        ResizeFit fit = ResizeFit::Crop;
+    };
+    void StartSaveTo(const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files, const SaveToOptions& opt);
+    void SaveTo();
     void LaunchBatch(std::unique_ptr<Batch> b);
     void RunBatch(Batch& b);                // on the batch's thread
     void OnBatch();
@@ -1161,10 +1176,8 @@ private:
     std::wstring readAheadFile_;              // RequestAround's log: the file whose pages it last read ahead, and how many
     size_t readAheadMost_ = 0;
     bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
-    HMENU batchMenu_ = nullptr;
     HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
-    HMENU popupMenu_ = nullptr;  // the Menu key's menu: File .. Batch, the window menu's own submenus
-    HMENU mouseMenu_ = nullptr;  // a right click's (RButton=Menu): File .. Measure
+    HMENU popupMenu_ = nullptr;  // the Menu key's menu, and a right click's (RButton=Menu): File .. Measure, the window menu's own submenus
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
     bool rMenuPress_ = false;    // the right button went down on the image for the menu: it opens as it is let go
     WPARAM keyPan_ = 0;          // the key of Panning held (0: none): the mouse pans while it is down

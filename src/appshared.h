@@ -34,16 +34,13 @@ struct BatchSize {
 };
 bool BatchSizeOf(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit, BatchSize& out, std::wstring& norm,
                  std::wstring& why);
-// The size of Batch > Resize, asked as Move to asks a folder (the recent sizes listed). false: cancelled.
-bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text);
 // A formula of a file's bands (View > Bands > Band maths): text in, the one shown; false: cancelled.
 bool AskFormula(HWND owner, uint32_t bands, std::wstring& text);
 // The quick help (App::DrawHelp): the caps of the first keys (each: how many) of commands, three or more alike on one
 // cap; and a row of it, left out when there is no key.
 std::vector<std::wstring> HelpKeys(const Keymap& keys, std::initializer_list<uint32_t> ids, size_t each = 1);
 void HelpAdd(Hud::HelpGroup& g, std::vector<std::wstring> caps, const wchar_t* text);
-// The types Copy to and Move to convert to with their Format box: (as Save as numbers them) PNG, TIFF, JPH, JPEG, WebP,
-// JPEG XL, BMP.
+// The types Save to writes with its Format box: (as Save as numbers them) PNG, TIFF, JPH, JPEG, WebP, JPEG XL, BMP.
 enum : unsigned { kBatchPng = 1, kBatchTiff, kBatchJph, kBatchJpeg, kBatchWebp, kBatchJxl, kBatchBmp };
 
 } // namespace deneb

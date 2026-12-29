@@ -234,6 +234,13 @@ void Keymap::Drop(const wchar_t* section, const wchar_t* item)
     if (buf[0] != L'\x01') WritePrivateProfileStringW(section, item, nullptr, path.c_str());  // the line is there
 }
 
+void Keymap::DropSection(const wchar_t* section)
+{
+    const std::wstring path = Path();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    WritePrivateProfileStringW(section, nullptr, nullptr, path.c_str());
+}
+
 bool Keymap::Has(const wchar_t* section, const wchar_t* item)
 {
     const std::wstring path = Path();

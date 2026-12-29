@@ -17,7 +17,7 @@ struct GuideTopic {
 
 enum Topic : int {
     kTopFolder, kTopList, kTopZoom, kTopWindow, kTopTurn, kTopPixels, kTopStretch, kTopBands, kTopFrames, kTopSelect, kTopAdjust,
-    kTopRaw, kTopMeasure, kTopTags, kTopRating, kTopFiles, kTopSave, kTopBatch, kTopSettings, kTopicCount
+    kTopRaw, kTopMeasure, kTopTags, kTopRating, kTopFiles, kTopSave, kTopSettings, kTopicCount
 };
 
 // In the order of Topic.
@@ -52,9 +52,6 @@ const GuideTopic kTopics[kTopicCount] = {
      {kIdCount, kIdCount, kIdCount}},
     {L"Files", L"Files", nullptr, {kConfirmDelete, kEditor, kIdCount}},
     {L"Saving", L"Save", nullptr, {kQuality, kSaveXmp, kIdCount}},
-    {L"Many images at once", L"Batch",
-     L"The images selected in the browse list, or with none selected the whole folder. The list goes along with it, and the other keys "
-     L"and the mouse wait. Esc stops it at the file it is on.", {kIdCount, kIdCount, kIdCount}},
     {L"Settings on a key", L"Settings on a key", L"No keys as they come. Give one to a setting you change often.",
      {kIdCount, kIdCount, kIdCount}},
 };
@@ -85,12 +82,12 @@ const GuideRow kGuide[] = {
     {kTopList, L"Browse", L"Open the highlighted image", nullptr, nullptr, L"Double-click"},
     {kTopList, L"Browse", L"Back to the image the list opened on", nullptr, L"The images selected stay selected."},
     {kTopList, L"Browse", L"Select", L"Select an image, or take it off",
-     L"Move, copy, delete, Copy the file, Show in Explorer and the Batch menu then work on all selected images while the list is up. "
+     L"Move to, Copy to, Save to, Delete, Copy the file and Show in Explorer then work on all selected images while the list is up (Save to with it closed too). "
      L"The list goes as it does without a selection. The selection is the folder's: it stays while the list is closed and is shown again when the list comes back.",
      L"Ctrl+click"},
     {kTopList, L"Browse", L"Select up to here", nullptr, L"All from the image selected last to this one.", L"Shift+click"},
     {kTopList, L"Browse", L"Select all images", nullptr, L"Again takes them all off."},
-    {kTopList, L"Browse", L"Clear the selection", nullptr, L"All of it, at once. Another folder opened clears it too."},
+    {kTopList, L"Browse", L"Clear the selection", nullptr, L"All of it, at once, with the list closed too. Another folder opened clears it too."},
     {kTopList, L"Browse", L"Next sort order", nullptr,
      L"By name, by date (oldest first) or by size (largest first). Remembered, and Next and Previous image follow it too."},
     {kTopList, L"Browse", L"Previous sort order", nullptr, nullptr},
@@ -131,7 +128,7 @@ const GuideRow kGuide[] = {
     {kTopWindow, L"View", L"Status panel", nullptr, L"The bar at the bottom: the file, its size and format, the zoom."},
     {kTopWindow, L"View", L"Info panel", nullptr,
      L"The file, then its camera, exposure, lens, date and XMP. A click on the GPS line opens the place in Google Maps."},
-    {kTopWindow, L"Instance", L"PopupMenu", L"Menu at the pointer", L"File, View, Adjust, Measure and Batch."},
+    {kTopWindow, L"Instance", L"PopupMenu", L"Menu at the pointer", L"File, View, Adjust and Measure."},
     {kTopWindow, nullptr, nullptr, L"Window menu", L"The same menus, and Settings, Help and About.", L"Alt+Space, Title-bar icon"},
     {kTopWindow, L"Menu", L"Help", L"Quick help",
      L"Over the image, a page a press: the keys and the mouse as they are now, the files, brightness and colour; then off."},
@@ -139,7 +136,7 @@ const GuideRow kGuide[] = {
     {kTopWindow, L"Config", L"Reload config", nullptr, L"Reads Deneb.ini and deneb_keys.ini again, after you edited them by hand. In no menu: give it a key."},
     {kTopWindow, L"Menu", L"About Deneb", nullptr, nullptr},
     {kTopWindow, L"Instance", L"Cancel: clear selection, leave full screen, quit", L"Cancel, then close",
-     L"One thing each time: a save under way, the open panel, the selection, a batch job, full screen, and at last Deneb itself."},
+     L"One thing each time: a save under way, the open panel, the selection, a job on many files, full screen, and at last Deneb itself."},
     {kTopWindow, L"Instance", L"Close window", nullptr, nullptr},
 
     {kTopTurn, L"View", L"Rotate clockwise", nullptr, nullptr, L"Rotate icon"},
@@ -290,7 +287,7 @@ const GuideRow kGuide[] = {
     {kTopFiles, L"File", L"Rename ...", L"Rename", L"Never over another file."},
     {kTopFiles, L"File", L"Move to ...", L"Move to a folder",
      L"The next image comes up. In the dialog 1 to 9 send the file to that slot's folder at once, and Ctrl+1 to 9 pin the folder in the box to a slot."},
-    {kTopFiles, L"File", L"Copy to ...", L"Copy to a folder", L"The same dialog; the image stays. Its Format box converts on the way (RAW to JPEG, say)."},
+    {kTopFiles, L"File", L"Copy to ...", L"Copy to a folder", L"The same dialog; the image stays. The file as it is: to convert it, or more, is Save to."},
     {kTopFiles, L"File", L"Move to the last folder", nullptr, L"Without asking."},
     {kTopFiles, L"File", L"Copy to the last folder", nullptr, nullptr},
     {kTopFiles, L"Instance", L"Delete file", nullptr, L"To the Recycle Bin; the next image comes up."},
@@ -305,13 +302,10 @@ const GuideRow kGuide[] = {
     {kTopSave, L"File", L"Save resized as ...", L"Save resized as",
      L"Type 800,600 for a width and a height, 800 for the long side, 800, or ,600 for one side, or 50% for a scale. When the shape "
      L"changes, the dialog has crop, stretch and fit inside."},
-
-    {kTopBatch, L"Batch", L"Resize the folder's images ...", L"Resize the images", L"Each as a new file beside its original."},
-    {kTopBatch, L"Batch", L"Quick colour apply to the folder ...", L"Quick colour on every image",
-     L"The colour edit you made last, into every file's XMP. The pixels stay."},
-    {kTopBatch, L"Batch", L"Put XMP colour edits into the pixels ...", L"Put colour edits into the pixels",
-     L"Writes each file that has a colour edit in its XMP over with it applied. Asks first."},
-    {kTopBatch, L"Batch", L"Cancel the batch job", nullptr, nullptr},
+    {kTopSave, L"File", L"Save to ...", L"Save to a folder",
+     L"The images selected in the browse list (with the list closed too: the dialog's first line names how many), or the one on screen, "
+     L"each saved to a folder as a new file: its colour edit, the one kept in its XMP or made with the list closed, into the pixels (and "
+     L"out of the XMP), in a size, as a type chosen in the dialog. The originals stay. The list goes along with the job; Esc stops it."},
 
     {kTopSettings, L"Config/Background", L"Dark", L"Background: Dark", nullptr},
     {kTopSettings, L"Config/Background", L"Black", L"Background: Black", nullptr},

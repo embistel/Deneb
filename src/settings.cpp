@@ -401,6 +401,7 @@ RecentFolders LoadRecentFolders()
     for (const auto& [key, value] : other) {
         if (Is(key, L"last-move")) r.move = value;
         else if (Is(key, L"last-copy")) r.copy = value;
+        else if (Is(key, L"last-save")) r.save = value;
     }
     return r;
 }
@@ -468,7 +469,7 @@ void PutInSlot(FolderSlots& s, int i, const std::wstring& folder, bool pinned)
     s.pinned[i] = pinned && !folder.empty();
 }
 
-void RememberFolder(const std::wstring& folder, bool move)
+void RememberFolder(const std::wstring& folder, FolderUse use)
 {
     const std::wstring& path = Path();
     // The slots as they were shown (read before the recent folders change: with no section yet they come from those,
@@ -505,9 +506,10 @@ void RememberFolder(const std::wstring& folder, bool move)
             SaveFolderSlots(slots);
         }
     }
-    (move ? r.move : r.copy) = folder;
+    (use == FolderUse::Move ? r.move : use == FolderUse::Save ? r.save : r.copy) = folder;
     // The section as a whole, so a folder that fell off the end goes from the file too.
-    std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"last-move=" + r.move + L'\0' + L"last-copy=" + r.copy + L'\0';
+    std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"last-move=" + r.move + L'\0' + L"last-copy=" + r.copy +
+                           L'\0' + L"last-save=" + r.save + L'\0';
     for (size_t i = 0; i < r.folders.size(); ++i) section += std::to_wstring(i + 1) + L'=' + r.folders[i] + L'\0';
     section += L'\0';
     UnicodeFor(section);  // a folder name may have letters the ANSI code page does not

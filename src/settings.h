@@ -199,20 +199,22 @@ void SetExternalEditor(const std::wstring& exe);
 // monitor (empty: that one). Read as the editor is, each time the monitor is looked at.
 std::wstring DisplayProfileOverride();
 
-// [Recent folders] in Deneb.ini: the folders files were moved (F7) or copied (F8) to, newest first, at most
-// `history` of them (1..100, default 10), and the last one of each, where Shift+F7 and Shift+F8 send a file without
-// asking. Read from the file each time, as the editor, so the folders another Deneb window used are there too.
+// [Recent folders] in Deneb.ini: the folders files were moved (F7), copied (F8) or saved (F9) to, newest first, at
+// most `history` of them (1..100, default 10), and the last one of each, where Shift+F7 and Shift+F8 send a file
+// without asking. Read from the file each time, as the editor, so the folders another Deneb window used are there too.
 struct RecentFolders {
     std::vector<std::wstring> folders;  // newest first
-    std::wstring move, copy;            // the folder a file was last moved / copied to (empty: none yet)
+    std::wstring move, copy, save;      // the folder a file was last moved / copied / saved to (empty: none yet)
     uint32_t history = 10;
 };
 RecentFolders LoadRecentFolders();
-// The folder to the front of the list (the oldest one goes when it is full), and the last one moved or copied to.
+// What a folder was to a file.
+enum class FolderUse : uint8_t { Copy, Move, Save };
+// The folder to the front of the list (the oldest one goes when it is full), and the last one used so.
 // It goes into a folder slot too, when it has none (below).
-void RememberFolder(const std::wstring& folder, bool move);
+void RememberFolder(const std::wstring& folder, FolderUse use);
 
-// [Folder slots] in Deneb.ini: the folders the keys 1 to 9 send a file to in F7's and F8's dialog (1=..., 9=...).
+// [Folder slots] in Deneb.ini: the folders the keys 1 to 9 send a file to in the dialogs of F7, F8 and F9 (1=..., 9=...).
 // A folder a file is moved or copied to takes the first empty slot, else the slot not pinned whose folder was used
 // longest ago, and then keeps its number for as long as it is there: a key does not change its folder from one file
 // to the next. A pinned slot (pinned=, their numbers) is never taken so; a folder put in a slot by hand is pinned.
@@ -248,7 +250,7 @@ std::vector<std::wstring> LoadFormulas();
 void RememberFormula(const std::wstring& formula);
 
 // [Quick colour] in Deneb.ini: the colour adjustment of the whole image last saved (kept in a file's XMP, or put into
-// its pixels), which Quick colour apply (E) and the batch put on other files. adjust: the tools' values as
+// its pixels), which Quick colour apply (E) puts on other files. adjust: the tools' values as
 // ParseAdjust takes them ("B,C,HI,SH,R,G,B,HUE,SAT"); curve, curve-r, curve-g, curve-b, curve-k (a CMYK picture's K):
 // the curves as ParseCurve takes them ("x,y;x,y;..."), in the order of kCurveCount. Empty: none.
 struct QuickColorText {

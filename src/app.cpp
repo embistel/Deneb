@@ -153,9 +153,8 @@ constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor
 constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Settings > Colour management
 constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // Settings > External editor
 constexpr UINT IDM_COLORMAP_MORE = 0x1930;     // + 16 * (ColorMap - 3): View > Colour map > Log helix
-// Batch > ... (the folder's images, browse.cpp), Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
-constexpr UINT IDM_BATCH_BAKE = 0x1950, IDM_BATCH_RESIZE = 0x1960, IDM_BATCH_QUICK = 0x1970,
-               IDM_BATCH_CANCEL = 0x1980, IDM_QUICK_COLOR = 0x1990, IDM_CLEAR_XMP_COLOR = 0x19A0;
+// File > Save to (F9); Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
+constexpr UINT IDM_SAVE_TO = 0x1950, IDM_QUICK_COLOR = 0x1990, IDM_CLEAR_XMP_COLOR = 0x19A0;
 constexpr UINT IDM_COLORMAP_TERRAIN = 0x1E00;   // View > Colour map > Terrain
 // View > Bands: the file's own, + 16 * BandIndex, a formula typed; + 16 * i: a complex picture's amplitude, dB, phase, intensity.
 constexpr UINT IDM_BANDS_OWN = 0x1E10, IDM_BAND_INDEX = 0x1E20, IDM_BAND_MATHS = 0x1E70, IDM_COMPLEX = 0x1E80;
@@ -3647,8 +3646,8 @@ bool App::BatchBlocks(UINT msg, WPARAM wp, LPARAM lp)
     case WM_DROPFILES:
         DragFinish(reinterpret_cast<HDROP>(wp));
         return true;
-    case WM_SYSCOMMAND:  // SC_*: the window moved, sized, closed ...
-        return (wp & 0xFFF0) < 0xF000 && (wp & 0xFFF0) != IDM_BATCH_CANCEL;
+    case WM_SYSCOMMAND:  // SC_*: the window moved, sized, closed ...; the menu's commands stay blocked
+        return (wp & 0xFFF0) < 0xF000;
     case WM_MOUSEMOVE:
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
@@ -3747,7 +3746,8 @@ const ShortName kShortNames[] = {
     {IDC_PAN, L"Hold: the mouse pans"}, {IDC_POPUP_MENU, L"Menu"}, {IDC_NO_ADJUST, L"Hold: unedited"},
     {IDM_OPEN, L"Open"}, {IDM_RENAME, L"Rename"}, {IDM_MOVE_TO, L"Move to"}, {IDM_COPY_TO, L"Copy to"}, {IDM_MOVE_LAST, L"Move to last"},
     {IDM_COPY_LAST, L"Copy to last"}, {IDM_COPY_FILE, L"Copy the file"}, {IDM_OPEN_EXTERNAL, L"External editor"}, {IDM_SAVE_AS, L"Save as"},
-    {IDM_SAVE_RESIZED, L"Save resized"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"}, {IDM_ROTATE_CCW, L"Rotate left"},
+    {IDM_SAVE_RESIZED, L"Save resized"}, {IDM_SAVE_TO, L"Save to"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"},
+    {IDM_ROTATE_CCW, L"Rotate left"},
     {IDM_FLIP_H, L"Flip left-right"}, {IDM_FLIP_V, L"Flip up-down"}, {IDM_SHOW_TAGS, L"Show tags"}, {IDM_LENS, L"Lens correction"},
     {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
     {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"},
@@ -3937,6 +3937,7 @@ void App::DrawHelp()
         HelpAdd(file, keys({IDM_SAVE}), L"Save crop, turn and colours into it");
         HelpAdd(file, keys({IDM_SAVE_AS}), L"Save as another file");
         HelpAdd(file, keys({IDM_SAVE_RESIZED}), L"Save in another size");
+        HelpAdd(file, keys({IDM_SAVE_TO}), L"Save to a folder: selected images, converted, resized, colour in the pixels");
         rating.column = 1;
         file.column = 2;
         v.groups = {std::move(images), BrowseHelp(), std::move(rating), std::move(file)};
@@ -4731,10 +4732,12 @@ constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFo
 constexpr int kSizeNote = 1006, kSizeFitLabel = 1007, kSizeFitCrop = 1008, kSizeFitStretch = 1009, kSizeFitInside = 1010,
               kSizePreview = 1011;
 
-// Move to's slots (made in FolderProc, not in res/deneb.rc: Batch resize has the same dialog without them): the list
-// of the nine and the line under it. And its format, made there too: the words, the lists and the line under them.
+// The slots of F7's, F8's and F9's dialog (made in FolderProc, not in res/deneb.rc): the list of the nine and the line
+// under it. Save to's, made there as well: the size's box (the words and the options for another shape are Save resized
+// as's ids), the colour edit's box, the format with its quality (the words, the lists and the note under them).
 constexpr int kSlotList = 1012, kSlotNote = 1013;
 constexpr int kFormatLabel = 1014, kFormat = 1015, kFormatQualityLabel = 1016, kFormatQuality = 1017, kFormatNote = 1018;
+constexpr int kSaveToSizeLabel = 1019, kSaveToSize = 1020, kSaveToBakeLabel = 1021, kSaveToBake = 1022;
 
 // The qualities offered: the presets, and the setting when it is another number.
 std::vector<uint32_t> QualityChoices(uint32_t now)
@@ -4777,12 +4780,22 @@ struct FolderAsk {
     FolderSlots slots;                  // keys 1 to 9 (a change made in the dialog is saved at once)
     int slot = -1;                      // out: the slot the file went by (-1: the box)
     bool typed = false;                 // something was typed in the box: 1 to 9 are its text from then on
-    UINT type = 0;                      // in and out: the format they get there (kTypePng ..), 0: as they are
-    uint32_t quality = 90;              // in and out: JPEG's and WebP's
-    bool lossless = false;              // in and out: WebP lossless
+    // Save to: each file is saved to the folder as a new one, with what is chosen here done to it. The format they get
+    // (kTypePng .., 0: as they are) with JPEG's, WebP's and JPEG XL's quality (lossless for the last two); the size as
+    // Save resized as takes it (sizes: the drop-down list; size out: as typed, empty: none), fit for a width and a
+    // height; and bake: the colour edit kept in a file's XMP into its pixels, and out of its XMP.
+    bool save = false;
+    bool laidOut = false;               // the dialog is laid out (LayOutAskDialog ran): RefitNote may move things
+    UINT type = 0;
+    uint32_t quality = 90;
+    bool lossless = false;
     bool many = false;                  // more than one file
     HICON pins[2] = {};                 // a pinned slot's and one not pinned
     int pinPx = 16;                     // their size
+    std::vector<std::wstring> sizes;
+    std::wstring size;
+    ResizeFit fit = ResizeFit::Crop;
+    bool bake = true;
 };
 
 // A glyph of Windows' icon font (Segoe Fluent Icons, else Segoe MDL2 Assets on Windows 10) as an icon of px pixels
@@ -4859,7 +4872,22 @@ LRESULT CALLBACK FolderBoxProc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_
     return result;
 }
 
-// The Move to / Copy to dialog laid out in pixels: the icon (glyph) at the left; to its right the line saying what
+// How high a static's words are in its font at width, wrapped (0: none).
+int TextHeight(HWND line, int width)
+{
+    std::wstring text(size_t(GetWindowTextLengthW(line)) + 1, L'\0');
+    text.resize(size_t(GetWindowTextW(line, text.data(), int(text.size()))));
+    RECT need{0, 0, width, 0};
+    if (HDC dc = GetDC(line)) {
+        const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(line, WM_GETFONT, 0, 0)));
+        DrawTextW(dc, text.c_str(), int(text.size()), &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        SelectObject(dc, was);
+        ReleaseDC(line, dc);
+    }
+    return int(need.bottom);
+}
+
+// The Move to / Copy to / Save to dialog laid out in pixels: the icon (glyph) at the left; to its right the line saying what
 // goes where and under it the box, the folder button and OK, all three as high as a button; under them the note,
 // two lines, when there is one. No Cancel: Esc and the X do that. icons: the dialog's own and the folder button's, made here (DestroyIcon them after).
 void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
@@ -4938,22 +4966,48 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
         SetWindowPos(note, nullptr, x0, end + gapY, w - mx - x0, 2 * lineH, SWP_NOZORDER | SWP_NOACTIVATE);
         end += gapY + 2 * lineH;
     }
-    // Move to's format: the two lists in a row under the box, with their words before them; two lines under them.
+    // Save to's, under the box, a row at a time, each with its word before it (a wide one: "If the ratio differs:"):
+    // the size's box, how an image of another shape meets a width and a height, the colour edit kept in the XMP, and
+    // the format with its quality, the two lists in one row; under them the note, as many lines as its words take.
     if (const HWND format = GetDlgItem(dlg, kFormat)) {
-        RECT a{32, 90, 34, 70};  // the words' and the lists' widths
-        MapDialogRect(dlg, &a);
-        const int y = end + 2 * gapY;
+        RECT sb{70, 56, 42, 50}, sc{10, 90, 0, 0}, sd{82, 60, 34, 0};  // the word's width, its three options', their height; the size box's width; the two lists', the quality's word's
+        MapDialogRect(dlg, &sb);
+        MapDialogRect(dlg, &sc);
+        MapDialogRect(dlg, &sd);
+        const int wordW = sb.left, cx = x0 + wordW;  // cx: where a row's controls begin
+        const auto word = [&](int id, int at, int high) { SetWindowPos(GetDlgItem(dlg, id), nullptr, x0, at + (high - lineH) / 2, wordW, lineH, SWP_NOZORDER | SWP_NOACTIVATE); };
+        int y = end + 2 * gapY;
+        const HWND size = GetDlgItem(dlg, kSaveToSize);
+        SetWindowPos(size, nullptr, cx, y, sc.top, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);  // (12 sizes in its list)
+        GetWindowRect(size, &r);
+        const int boxH = int(r.bottom - r.top);
+        word(kSaveToSizeLabel, y, boxH);
+        end = y + boxH;
+        y = end + gapY;
+        word(kSizeFitLabel, y, sc.left);
+        int rx = cx;
+        for (const int id : {kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) {  // greyed until a width and a height is typed (ShowFormat)
+            const int wide = id == kSizeFitCrop ? sb.top : id == kSizeFitStretch ? sb.right : sb.bottom;
+            SetWindowPos(GetDlgItem(dlg, id), nullptr, rx, y, wide, sc.left, SWP_NOZORDER | SWP_NOACTIVATE);
+            rx += wide;
+        }
+        end = y + sc.left;
+        y = end + 2 * gapY;
+        word(kSaveToBakeLabel, y, sc.left);
+        SetWindowPos(GetDlgItem(dlg, kSaveToBake), nullptr, cx, y, w - mx - cx, sc.left, SWP_NOZORDER | SWP_NOACTIVATE);
+        end = y + sc.left;
+        y = end + 2 * gapY;
         int x = x0;
         const auto put = [&](int id, int width, bool list) {
             const HWND c = GetDlgItem(dlg, id);
             SetWindowPos(c, nullptr, x, y, width, list ? 12 * h : lineH, SWP_NOZORDER | SWP_NOACTIVATE);
             x += width;
         };
-        put(kFormatLabel, a.left, false);
-        put(kFormat, a.top, true);
+        put(kFormatLabel, wordW, false);
+        put(kFormat, sd.left, true);
         x += 3 * gapX;
-        put(kFormatQualityLabel, a.right, false);
-        put(kFormatQuality, a.bottom, true);
+        put(kFormatQualityLabel, sd.bottom, false);
+        put(kFormatQuality, sd.top, true);
         GetWindowRect(format, &r);
         const int high = r.bottom - r.top;
         for (const int id : {kFormatLabel, kFormatQualityLabel}) {  // the words to the middle of the lists
@@ -4963,8 +5017,9 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
             MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&t), 2);
             SetWindowPos(c, nullptr, t.left, y + (high - lineH) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        SetWindowPos(GetDlgItem(dlg, kFormatNote), nullptr, x0, y + high + gapY, w - mx - x0, 2 * lineH, SWP_NOZORDER | SWP_NOACTIVATE);
-        end = y + high + gapY + 2 * lineH;
+        const int noteH = std::max(TextHeight(GetDlgItem(dlg, kFormatNote), w - mx - x0), lineH);
+        SetWindowPos(GetDlgItem(dlg, kFormatNote), nullptr, x0, y + high + gapY, w - mx - x0, noteH, SWP_NOZORDER | SWP_NOACTIVATE);
+        end = y + high + gapY + noteH;
     }
     // Move to's slots: under the box, as wide as the row, all nine rows seen (its frame measured once it is placed);
     // their line under them.
@@ -4979,17 +5034,7 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
         SetWindowPos(slots, nullptr, 0, 0, width, listH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         end = y + listH;
         if (const HWND line = GetDlgItem(dlg, kSlotNote)) {
-            // As many lines as its words take at that width.
-            std::wstring text(size_t(GetWindowTextLengthW(line)) + 1, L'\0');
-            text.resize(size_t(GetWindowTextW(line, text.data(), int(text.size()))));
-            RECT need{0, 0, width, 0};
-            if (HDC dc = GetDC(line)) {
-                const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(line, WM_GETFONT, 0, 0)));
-                DrawTextW(dc, text.c_str(), int(text.size()), &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-                SelectObject(dc, was);
-                ReleaseDC(line, dc);
-            }
-            const int lineHeight = std::max(int(need.bottom), lineH);
+            const int lineHeight = std::max(TextHeight(line, width), lineH);  // as many lines as its words take at that width
             SetWindowPos(line, nullptr, x0, end + gapY, width, lineHeight, SWP_NOZORDER | SWP_NOACTIVATE);
             end += gapY + lineHeight;
         }
@@ -4999,6 +5044,7 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
     GetWindowRect(dlg, &win);
     SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, (win.bottom - win.top) - client.bottom + end + my,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    reinterpret_cast<FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER))->laidOut = true;
 }
 
 std::wstring ComboText(HWND combo)
@@ -5049,7 +5095,7 @@ std::wstring PickFolder(HWND owner, const wchar_t* title, std::wstring start, co
 void BrowseFolder(HWND dlg, FolderAsk& ask)
 {
     const HWND combo = GetDlgItem(dlg, kFolderCombo);
-    const std::wstring folder = PickFolder(dlg, ask.move ? L"Move to" : L"Copy to", ComboText(combo), ask.here);
+    const std::wstring folder = PickFolder(dlg, ask.save ? L"Save to" : ask.move ? L"Move to" : L"Copy to", ComboText(combo), ask.here);
     if (folder.empty()) return;
     SetWindowTextW(combo, folder.c_str());
     SetFocus(GetDlgItem(dlg, IDOK));
@@ -5107,6 +5153,24 @@ void ChangeSlots(HWND dlg, FolderAsk& ask, int i, Change change)
     SelectSlot(dlg, i);
 }
 
+ResizeFit CheckedFit(HWND dlg);  // the option chosen for another ratio (below, with Save resized as's dialog)
+
+// Save to: the size in its box as the job takes it (nothing typed: none, empty). false: not a size (the note under
+// the format says why, as it does while typing); the box has the focus, and the dialog stays.
+bool SaveSizeChosen(HWND dlg, FolderAsk& ask)
+{
+    BatchSize probe;
+    std::wstring norm, why;
+    ask.size.clear();
+    if (BatchSizeOf(ComboText(GetDlgItem(dlg, kSaveToSize)), 3000, 2000, CheckedFit(dlg), probe, norm, why)) ask.size = norm;
+    else if (!why.empty()) {
+        SetFocus(GetDlgItem(dlg, kSaveToSize));
+        MessageBeep(MB_ICONWARNING);
+        return false;
+    }
+    return true;
+}
+
 // Key i+1, or its slot double-clicked: the file goes to that slot's folder (made again when it is gone, as one
 // typed). An empty slot only beeps.
 void SendBySlot(HWND dlg, FolderAsk& ask, int i)
@@ -5117,6 +5181,7 @@ void SendBySlot(HWND dlg, FolderAsk& ask, int i)
         SelectSlot(dlg, i);
         return;
     }
+    if (ask.save && !SaveSizeChosen(dlg, ask)) return;
     ask.slot = i;
     ask.text = ask.slots.folder[i];
     EndDialog(dlg, IDOK);
@@ -5160,7 +5225,8 @@ void SlotMenu(HWND dlg, FolderAsk& ask, int i, POINT at)
     const std::wstring key = std::to_wstring(i + 1);
     const HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED), kSend, ((ask.move ? L"&Move there\t" : L"&Copy there\t") + key).c_str());
+    AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED), kSend,
+                ((ask.save ? L"&Save there\t" : ask.move ? L"&Move there\t" : L"&Copy there\t") + key).c_str());
     AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED) | (ask.slots.pinned[i] ? MF_CHECKED : 0), kPin, L"&Pinned\tSpace");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kBox, (L"Put the folder in the &box here\tCtrl+" + key).c_str());
@@ -5206,8 +5272,9 @@ LRESULT DrawSlot(NMLVCUSTOMDRAW& cd, const FolderAsk& ask)
 // The keys of the slots, in the box, the list and the buttons of Move to's dialog: 1 to 9 send the file to that
 // slot's folder (in the box only until something is typed there: from then on they are its text), Ctrl+1 to 9 put
 // the folder in the box into that slot. The list takes no other letters (it has no search by typing). id: kSlotKeysBox
-// for the box's edit, kSlotKeysFormat for the format's list (a letter picks one there).
-constexpr UINT_PTR kSlotKeysBox = 1, kSlotKeysOther = 2, kSlotKeysFormat = 3;
+// for the box's edit, kSlotKeysFormat for the format's list (a letter picks one there), kSlotKeysPlain for Save to's
+// options (a digit sends, as everywhere; the other keys are theirs: Space marks the box).
+constexpr UINT_PTR kSlotKeysBox = 1, kSlotKeysOther = 2, kSlotKeysFormat = 3, kSlotKeysPlain = 4;
 LRESULT CALLBACK SlotKeysProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
 {
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, SlotKeysProc, id);
@@ -5248,7 +5315,38 @@ LRESULT CALLBACK SlotKeysProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR i
     return DefSubclassProc(w, msg, wp, lp);
 }
 
-// What the format chosen means for the files, in the line under it; the quality's list is of that format.
+// Save to's note (its words change with what is chosen) as high as its words: the slots under it and the dialog go
+// with it, the dialog staying over the middle of the window.
+void RefitNote(HWND dlg)
+{
+    const FolderAsk& ask = *reinterpret_cast<const FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+    const HWND note = GetDlgItem(dlg, kFormatNote);
+    if (!ask.laidOut || !note) return;
+    RECT r{};
+    GetWindowRect(note, &r);
+    MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
+    RECT u{0, 0, 0, 9};  // a line of text
+    MapDialogRect(dlg, &u);
+    const int want = std::max(TextHeight(note, int(r.right - r.left)), int(u.bottom)), delta = want - int(r.bottom - r.top);
+    if (!delta) return;
+    SetWindowPos(note, nullptr, 0, 0, r.right - r.left, want, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    for (const int id : {kSlotList, kSlotNote}) {
+        if (const HWND c = GetDlgItem(dlg, id)) {
+            RECT t{};
+            GetWindowRect(c, &t);
+            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&t), 2);
+            SetWindowPos(c, nullptr, t.left, t.top + delta, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    RECT win{}, owner{};
+    GetWindowRect(dlg, &win);
+    GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
+    const int high = win.bottom - win.top + delta;
+    SetWindowPos(dlg, nullptr, win.left, (owner.top + owner.bottom - high) / 2, win.right - win.left, high, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// What the format chosen means for the files, in the note under it; the quality's list is of that format. Save to's
+// note says the size and the colour edit too, a line each, and its three options are for a width and a height typed.
 void ShowFormat(HWND dlg, const FolderAsk& ask)
 {
     const HWND box = GetDlgItem(dlg, kFormatQuality);
@@ -5262,30 +5360,77 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
         text = ask.many ? L"The files as they are." : L"The file as it is.";
     } else {
         text = (ask.many ? L"Converted: each is written as a new " : L"Converted: it is written as a new ") + std::wstring(kTypeNames[ask.type]) +
-               (ask.type == kTypeBmp ? L" file, 8-bit, without its ICC profile, EXIF or XMP.\n" : L" file, with its EXIF, ICC profile and XMP.\n");
-        const std::wstring original = ask.many ? L"The originals " : L"The original ";
-        text += original + (ask.move ? (ask.many ? L"go to the Recycle Bin." : L"goes to the Recycle Bin.") : (ask.many ? L"stay." : L"stays."));
+               (ask.type == kTypeBmp ? L" file, 8-bit, without its ICC profile, EXIF or XMP." : L" file, with its EXIF, ICC profile and XMP.");
         if (ask.type == kTypeJxl) text += L" Float images are left alone.";
         else if (lossy) text += L" HDR and float images are left alone.";
     }
+    BatchSize size;
+    std::wstring norm, why;
+    const bool sized = BatchSizeOf(ComboText(GetDlgItem(dlg, kSaveToSize)), 3000, 2000, CheckedFit(dlg), size, norm, why);
+    for (const int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), sized && size.box);
+    if (!ask.type && (ask.bake || sized))  // not copied as they are: written again, in the type each has
+        text += std::wstring(ask.many ? L" Those with something to do are written again in their own type" : L" With something to do, it is written again in its own type") +
+                L" (lossy ones at quality " + std::to_wstring(ask.quality) + L"), one of a type Deneb cannot write as a PNG.";
+    if (sized) {
+        const ResizeFit fit = CheckedFit(dlg);
+        if (!size.box && norm.back() == L'%') text += L"\nResized to " + norm;
+        else if (!size.box && norm.back() == L',') text += L"\nResized to " + norm.substr(0, norm.size() - 1) + L" px wide";
+        else if (!size.box && norm.front() == L',') text += L"\nResized to " + norm.substr(1) + L" px high";
+        else if (!size.box) text += L"\nResized to " + norm + L" px on the long side";
+        else {
+            const size_t comma = norm.find(L',');
+            const std::wstring px = comma == std::wstring::npos ? norm : norm.substr(0, comma) + L" \u00D7 " + norm.substr(comma + 1);
+            text += L"\nResized to " + (fit == ResizeFit::Inside ? std::wstring(L"fit inside ") : std::wstring()) + px + L" px";
+            if (fit == ResizeFit::Crop) text += L", an image of another shape cut to fill it (the middle part kept)";
+            else if (fit == ResizeFit::Stretch) text += L", an image of another shape stretched to it";
+        }
+    } else if (!why.empty()) {
+        text += L"\n" + why;
+    }
+    if (ask.bake) text += L"\nA file's colour edit, its XMP's or one made here with the list closed, goes into its pixels, and out of its XMP.";
+    text += L"\nThe originals stay.";
     SetDlgItemTextW(dlg, kFormatNote, text.c_str());
+    RefitNote(dlg);
 }
 
-// Move to's format, made under the box.
+// A control of the dialog's, in its font (made at the origin: LayOutAskDialog places it).
+HWND MakeAskControl(HWND dlg, const wchar_t* cls, const wchar_t* text, DWORD style, int id)
+{
+    const HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 200, dlg, HMENU(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(c, WM_SETFONT, SendMessageW(dlg, WM_GETFONT, 0, 0), FALSE);
+    return c;
+}
+
+// Save to's, made under the folder's box, above the format: the size's box (the sizes used before in its list; empty:
+// as it is), under it what to do when the ratio differs (Save resized as's three, for a width and a height), and the
+// colour edit's box. The format's and the slots' come after (MakeFormats, MakeSlots).
+void MakeSaveOptions(HWND dlg, FolderAsk& ask)
+{
+    MakeAskControl(dlg, L"STATIC", L"Si&ze:", 0, kSaveToSizeLabel);
+    const HWND size = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL, kSaveToSize);
+    for (const std::wstring& s : ask.sizes) SendMessageW(size, CB_ADDSTRING, 0, LPARAM(s.c_str()));
+    MakeAskControl(dlg, L"STATIC", L"If the ratio &differs:", 0, kSizeFitLabel);
+    const DWORD option = WS_TABSTOP | BS_AUTORADIOBUTTON;
+    MakeAskControl(dlg, L"BUTTON", L"&Crop to fill", option | WS_GROUP, kSizeFitCrop);
+    MakeAskControl(dlg, L"BUTTON", L"S&tretch", option, kSizeFitStretch);
+    MakeAskControl(dlg, L"BUTTON", L"&Fit inside", option, kSizeFitInside);
+    CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside, kSizeFitCrop + int(ask.fit));
+    MakeAskControl(dlg, L"STATIC", L"Colour &edit:", 0, kSaveToBakeLabel);
+    const HWND bake = MakeAskControl(dlg, L"BUTTON", L"&Put into the pixels, and out of the XMP", WS_TABSTOP | BS_AUTOCHECKBOX, kSaveToBake);
+    CheckDlgButton(dlg, kSaveToBake, ask.bake ? BST_CHECKED : BST_UNCHECKED);
+    // A digit pressed there sends to a slot, as everywhere in the dialog; the other keys stay the boxes' own.
+    for (const HWND c : {GetDlgItem(dlg, kSizeFitCrop), GetDlgItem(dlg, kSizeFitStretch), GetDlgItem(dlg, kSizeFitInside), bake})
+        SetWindowSubclass(c, SlotKeysProc, kSlotKeysPlain, DWORD_PTR(dlg));
+}
+
+// Save to's format with its quality, made under the colour edit's box, and the note under them (ShowFormat's).
 void MakeFormats(HWND dlg, const FolderAsk& ask)
 {
-    const HINSTANCE inst = GetModuleHandleW(nullptr);
-    const LPARAM font = LPARAM(SendMessageW(dlg, WM_GETFONT, 0, 0));
-    const auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int id) {
-        const HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 200, dlg, HMENU(INT_PTR(id)), inst, nullptr);
-        SendMessageW(c, WM_SETFONT, WPARAM(font), FALSE);
-        return c;
-    };
-    make(L"STATIC", L"F&ormat:", 0, kFormatLabel);
-    const HWND format = make(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kFormat);
-    make(L"STATIC", L"&Quality:", 0, kFormatQualityLabel);
-    make(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kFormatQuality);
-    make(L"STATIC", L"", SS_NOPREFIX, kFormatNote);
+    MakeAskControl(dlg, L"STATIC", L"F&ormat:", 0, kFormatLabel);
+    const HWND format = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kFormat);
+    MakeAskControl(dlg, L"STATIC", L"&Quality:", 0, kFormatQualityLabel);
+    MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kFormatQuality);
+    MakeAskControl(dlg, L"STATIC", L"", SS_NOPREFIX, kFormatNote);
     for (const UINT t : {0u, UINT(kTypeJpeg), UINT(kTypePng), UINT(kTypeTiff), UINT(kTypeJph), UINT(kTypeWebp), UINT(kTypeJxl), UINT(kTypeBmp)}) {
         const LRESULT at = SendMessageW(format, CB_ADDSTRING, 0, LPARAM(t ? kTypeNames[t] : L"As it is"));
         SendMessageW(format, CB_SETITEMDATA, WPARAM(at), LPARAM(t));
@@ -5345,20 +5490,23 @@ void MakeSlots(HWND dlg, FolderAsk& ask)
         if (other) SetWindowSubclass(other, SlotKeysProc, kSlotKeysOther, DWORD_PTR(dlg));
 }
 
-// The Move to / Copy to dialog over the middle of the window: the folder in an editable box (the last one used, ready
-// for Enter), the recent ones in its list, Browse for another; under them the format the files get there (as they are,
-// or converted) and the nine slots, keys 1 to 9. lParam: the FolderAsk.
+// The Move to / Copy to / Save to dialog over the middle of the window: the folder in an editable box (the last one
+// used, ready for Enter), the recent ones in its list, Browse for another; under them, in Save to only, what is done
+// to the files (the size, the colour edit, the format), and the nine slots, keys 1 to 9. lParam: the FolderAsk.
 INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
         FolderAsk& ask = *reinterpret_cast<FolderAsk*>(lp);
-        MakeFormats(dlg, ask);
+        if (ask.save) {  // what is done to the files: Copy to and Move to take them as they are
+            MakeSaveOptions(dlg, ask);
+            MakeFormats(dlg, ask);
+        }
         MakeSlots(dlg, ask);
-        SetWindowTextW(dlg, ask.move ? L"Move to" : L"Copy to");
-        SetDlgItemTextW(dlg, kFolderLabel, ((ask.move ? L"Move " : L"Copy ") + ask.name + L" to:").c_str());
-        SetDlgItemTextW(dlg, IDOK, ask.move ? L"&Move" : L"&Copy");
+        SetWindowTextW(dlg, ask.save ? L"Save to" : ask.move ? L"Move to" : L"Copy to");
+        SetDlgItemTextW(dlg, kFolderLabel, ((ask.save ? L"Save " : ask.move ? L"Move " : L"Copy ") + ask.name + L" to:").c_str());
+        SetDlgItemTextW(dlg, IDOK, ask.save ? L"&Save" : ask.move ? L"&Move" : L"&Copy");
         const HWND combo = GetDlgItem(dlg, kFolderCombo);
         int widest = 0;
         if (HDC dc = GetDC(combo)) {
@@ -5376,8 +5524,10 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         const int pad = GetSystemMetrics(SM_CXVSCROLL) + 12;  // a long path is seen whole in the list (never narrower than the box)
         if (widest > 0) SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(std::min(widest + pad, 1200)), 0);
         // Last: a combo box sets its height back from its font when it is moved or its list changes. Move: a folder
-        // with an arrow; copy: two sheets.
-        LayOutAskDialog(dlg, ask.move ? L'\uE8DE' : L'\uE8C8', ask.icons);
+        // with an arrow; copy: two sheets; save: a disk.
+        LayOutAskDialog(dlg, ask.save ? L'\uE74E' : ask.move ? L'\uE8DE' : L'\uE8C8', ask.icons);
+        if (ask.save)  // Save: Tab goes through the size, the colour edit, the format and the slots to it, not to it first
+            SetWindowPos(GetDlgItem(dlg, IDOK), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         // The box's text once it has its size: a combo box that is sized takes the first item of its list that starts
         // with its text in place of it (D:\Photos would become D:\Photos\sent).
         SetWindowTextW(combo, ask.text.c_str());
@@ -5409,6 +5559,20 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             }
             return TRUE;
         }
+        // Save to's: the note under the format says what is chosen, as it changes.
+        if (LOWORD(wp) == kSaveToSize && (HIWORD(wp) == CBN_EDITCHANGE || HIWORD(wp) == CBN_SELCHANGE)) {
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
+        if (LOWORD(wp) == kSaveToBake && HIWORD(wp) == BN_CLICKED) {
+            ask.bake = IsDlgButtonChecked(dlg, kSaveToBake) == BST_CHECKED;
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
+        if ((LOWORD(wp) == kSizeFitCrop || LOWORD(wp) == kSizeFitStretch || LOWORD(wp) == kSizeFitInside) && HIWORD(wp) == BN_CLICKED) {
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
         if (LOWORD(wp) == IDOK) {
             // Enter in the slots: the selected one's folder; else the box's.
             const HWND list = GetDlgItem(dlg, kSlotList);
@@ -5417,6 +5581,7 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                 SendBySlot(dlg, ask, i);
                 return TRUE;
             }
+            if (ask.save && !SaveSizeChosen(dlg, ask)) return TRUE;
             ask.text = ComboText(GetDlgItem(dlg, kFolderCombo));
             EndDialog(dlg, IDOK);
             return TRUE;
@@ -5552,6 +5717,37 @@ std::wstring ShortFolder(const std::wstring& folder)
     return before == std::wstring::npos ? folder : L"\u2026" + folder.substr(before);
 }
 
+// What the dialog of F7, F8 or F9 came to: the folder, made when it was not there. false: cancelled, or no folder (why
+// says which, for a toast). verb: what was being done ("copied"), for the log and why. made: what the messages add
+// when the folder is a new one (a slip in the path is seen).
+bool AskedFolder(HWND owner, FolderAsk& a, const wchar_t* verb, std::wstring& folder, std::wstring& made, std::wstring& why)
+{
+    const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), owner, FolderProc, LPARAM(&a));
+    for (HICON i : a.icons)
+        if (i) DestroyIcon(i);
+    for (HICON i : a.pins)
+        if (i) DestroyIcon(i);
+    if (answer != IDOK) return false;
+    if (a.slot >= 0) Log("%s by key %d: %s", WideToUtf8(verb).c_str(), a.slot + 1, WideToUtf8(a.text).c_str());
+    folder = ResolveFolder(a.text, a.here);
+    if (folder.empty()) return false;
+    const DWORD attr = GetFileAttributesW(folder.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        why = L"Not " + std::wstring(verb) + L": " + folder + L" is a file, not a folder";
+        return false;
+    }
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        const int e = SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);  // (those above it too; no dialog of its own)
+        if (e != ERROR_SUCCESS && e != ERROR_ALREADY_EXISTS) {
+            why = L"Folder not created: " + ShortFolder(folder) + L": " + SystemMessage(DWORD(e));
+            return false;
+        }
+        Log("folder created: %s", WideToUtf8(folder).c_str());
+        made = L" (new folder)";
+    }
+    return true;
+}
+
 struct CopyContext {
     const CopyGoOn* go;
     bool stopped = false;
@@ -5602,6 +5798,9 @@ bool SendFileTo(const std::wstring& from, const std::wstring& to, bool move, con
     return true;
 }
 
+// F7 / F8 (Shift+F7 / Shift+F8: to the last folder, without asking): the file on screen, or the images picked in the
+// browse list, copied or moved as it is on disk (to convert on the way, or more: Save to). Another file of that name
+// there is never replaced: the new one is "name (2).ext". A move goes on to the next image.
 void App::SendCurrent(bool move, bool ask)
 {
     if (currentPath_.empty() || save_) return;
@@ -5613,8 +5812,6 @@ void App::SendCurrent(bool move, bool ask)
     const RecentFolders recent = LoadRecentFolders();
     std::wstring last = move ? recent.move : recent.copy;
     if (last.empty() && !recent.folders.empty()) last = recent.folders.front();
-    UINT type = 0;  // the format they get there (0: as they are)
-    bool lossless = false;
     std::wstring folder, made;  // made: what the messages add when the folder is a new one (a slip in the path is seen)
     if (!ask && !last.empty() && IsFolder(last)) {
         folder = last;
@@ -5628,45 +5825,11 @@ void App::SendCurrent(bool move, bool ask)
         a.text = last;
         a.slots = LoadFolderSlots();
         a.many = picked.size() > 1;
-        a.quality = settings_.saveQuality;
-        const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), hwnd_, FolderProc, LPARAM(&a));
-        for (HICON i : a.icons)
-            if (i) DestroyIcon(i);
-        for (HICON i : a.pins)
-            if (i) DestroyIcon(i);
-        if (answer != IDOK) return;
-        if (a.slot >= 0) Log("%s by key %d: %s", move ? "move" : "copy", a.slot + 1, WideToUtf8(a.text).c_str());
-        type = a.type;
-        lossless = a.lossless && (type == kTypeWebp || type == kTypeJxl);
-        if ((type == kTypeJpeg || type == kTypeWebp || type == kTypeJxl) && a.quality != settings_.saveQuality) {
-            settings_.saveQuality = a.quality;
-            if (shot_.out.empty()) settings_.Save(L"save-quality");
-        }
-        folder = ResolveFolder(a.text, here);
-        if (folder.empty()) return;
-        const DWORD attr = GetFileAttributesW(folder.c_str());
-        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-            Toast(L"Not " + std::wstring(move ? L"moved" : L"copied") + L": " + folder + L" is a file, not a folder", 3500);
+        std::wstring why;
+        if (!AskedFolder(hwnd_, a, move ? L"moved" : L"copied", folder, made, why)) {
+            if (!why.empty()) Toast(why, 3500);
             return;
         }
-        if (attr == INVALID_FILE_ATTRIBUTES) {
-            const int e = SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);  // (those above it too; no dialog of its own)
-            if (e != ERROR_SUCCESS && e != ERROR_ALREADY_EXISTS) {
-                Toast(L"Folder not created: " + ShortFolder(folder) + L": " + SystemMessage(DWORD(e)), 3500);
-                return;
-            }
-            Log("folder created: %s", WideToUtf8(folder).c_str());
-            made = L" (new folder)";
-        }
-    }
-    if (type) {
-        // Converted on the way, one file too. In their own folder: beside the originals, or (moved) in their place.
-        if (picked.empty()) picked.push_back(path);
-        const bool beside = SameFolder(folder, here);
-        const std::wstring as = std::wstring(kTypeNames[type]);
-        StartFileJob(BatchKind::Convert, beside ? L"Converting to " + as : (move ? L"Moving to " : L"Copying to ") + ShortFolder(folder) + made + L" as " + as,
-                     beside ? here : folder, std::move(picked), type, move, lossless);
-        return;
     }
     if (move && SameFolder(folder, here)) {
         Toast(name + (picked.size() > 1 ? L" are in " : L" is in ") + ShortFolder(folder) + L" already", 2500);
@@ -5687,7 +5850,7 @@ void App::SendCurrent(bool move, bool ask)
         // On the same drive a move is a rename: at once, nothing copied.
         if (MoveFileExW(path.c_str(), target.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
             Log("moved %s -> %s", WideToUtf8(path).c_str(), WideToUtf8(target).c_str());
-            RememberFolder(folder, true);
+            RememberFolder(folder, FolderUse::Move);
             CarrySidecar(path, target, false);  // its name.ext.xmp goes with it
             CarryFileState(path, target);
             DropCurrent(path, L"Moved to " + where);
@@ -5731,7 +5894,7 @@ void App::SendCurrent(bool move, bool ask)
             Toast(done.err == "cancelled" ? Verb + L" cancelled: nothing was changed" : L"Not " + std::wstring(move ? L"moved" : L"copied") + L": " + W(done.err), 3500);
             return;
         }
-        RememberFolder(folder, move);
+        RememberFolder(folder, move ? FolderUse::Move : FolderUse::Copy);
         if (!move) {
             CarrySidecar(path, target, true);  // its name.ext.xmp: a copy of it
             Toast(L"Copied to " + where, 2000);
@@ -5757,6 +5920,55 @@ void App::SendCurrent(bool move, bool ask)
         PostMessageW(hwnd, WM_APP_SAVED, 0, 0);
     });
     Invalidate();
+}
+
+// File > Save to (F9). Copy to and Move to take the files as they are; Save to makes new ones of them in a folder, as
+// its dialog chooses: each file's colour edit (its XMP's, or one made in the window with the list closed) into its
+// pixels (and out of its XMP), a size, a type. The images picked in the browse list, the list up or gone by itself
+// (it goes 500 ms after the last key; the selection stays, and the dialog names how many), else the one on screen;
+// the originals stay where they are.
+void App::SaveTo()
+{
+    if (currentPath_.empty() || batch_ || save_) return;
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));  // Browse, the box's completion
+    std::vector<std::wstring> files = picked_.empty() ? std::vector<std::wstring>{currentPath_} : PickedFiles();
+    const RecentFolders recent = LoadRecentFolders();
+    std::wstring last = recent.save;
+    if (last.empty() && !recent.folders.empty()) last = recent.folders.front();
+    FolderAsk a;
+    a.save = true;
+    a.move = false;
+    a.name = files.size() > 1 ? std::to_wstring(files.size()) + L" selected images" : FileNameOf(files.front());
+    a.here = DirectoryOf(currentPath_);
+    a.recent = recent.folders;
+    a.text = last;
+    a.slots = LoadFolderSlots();
+    a.many = files.size() > 1;
+    a.quality = settings_.saveQuality;
+    const RecentSizes sizes = LoadRecentSizes();
+    a.sizes = sizes.sizes;
+    a.fit = sizes.fit;
+    std::wstring folder, made, why;
+    if (!AskedFolder(hwnd_, a, L"saved", folder, made, why)) {
+        if (!why.empty()) Toast(why, 3500);
+        return;
+    }
+    if ((a.type == kTypeJpeg || a.type == kTypeWebp || a.type == kTypeJxl) && a.quality != settings_.saveQuality) {
+        settings_.saveQuality = a.quality;
+        if (shot_.out.empty()) settings_.Save(L"save-quality");
+    }
+    if (!a.size.empty() && shot_.out.empty()) RememberSize(a.size, a.fit);
+    SaveToOptions opt;
+    opt.type = a.type;
+    opt.quality = a.quality;
+    opt.lossless = a.lossless;
+    opt.bake = a.bake;
+    opt.size = a.size;
+    opt.fit = a.fit;
+    std::wstring title = L"Saving to " + ShortFolder(folder) + made;
+    if (a.type) title += L" as " + std::wstring(kTypeNames[a.type]);
+    else if (!a.size.empty()) title += L", " + a.size;
+    StartSaveTo(title, folder, std::move(files), opt);
 }
 
 namespace {
@@ -10695,6 +10907,7 @@ void App::OnKey(WPARAM vk)
         }
         if (BrowseKey(vk)) return;  // the list's own keys first
     }
+    if (BrowseClosedKey(vk)) return;  // images still picked: its Clear the selection lets go of them here too
     // Every key is a command: menu items and the [Instance] list, both with the keys of deneb_keys.ini.
     if (const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods())) RunCommand(id);
 }
@@ -10714,7 +10927,7 @@ void App::PressKey(WPARAM vk, bool repeat)
         if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return;
         if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return;  // a label toggles: once a press
         if (id == IDM_HELP || id == IDM_SETTINGS) return;  // a page, or one window, a press
-        if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_COPY_FILE) return;
+        if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_SAVE_TO || id == IDM_COPY_FILE) return;
     }
     keyRepeat_ = repeat;
     keyNow_ = vk;
@@ -12261,6 +12474,9 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_SAVE_RESIZED, L"File", L"Save resi&zed as ...", L"^+R"});
+    // F9 was Batch > Convert's until 1.7.15, free since: what it did to the images picked in the browse list is Save
+    // to's now, with more done to them.
+    cmds.push_back({IDM_SAVE_TO, L"File", L"Sa&ve to ...", L"F9"});
     static const wchar_t* const kRatingLabels[kRatingItems] = {L"&No rating", L"&1 star", L"&2 stars", L"&3 stars", L"&4 stars",
                                                                L"&5 stars", L"&Rejected"};
     // Alt+0..5: Ctrl+0..5 were theirs a while (as XnView has them), and are the channels' again.
@@ -12331,10 +12547,6 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     static const wchar_t* const kMeasureKeys[kMeasureCount] = {L"L", L"K", L"N"};
     for (uint32_t i = 0; i < kMeasureCount; ++i) cmds.push_back({IDM_MEASURE + 16 * i, L"Measure", kMeasureItems[i], kMeasureKeys[i]});
     cmds.push_back({IDM_TAGS, L"Measure", L"Point &tags", L"D"});
-    cmds.push_back({IDM_BATCH_BAKE, L"Batch", L"Put XMP colour edits into the &pixels ...", L""});
-    cmds.push_back({IDM_BATCH_RESIZE, L"Batch", L"&Resize the folder's images ...", L""});
-    cmds.push_back({IDM_BATCH_QUICK, L"Batch", L"&Quick colour apply to the folder ...", L""});
-    cmds.push_back({IDM_BATCH_CANCEL, L"Batch", L"C&ancel the batch job", L""});
     // Choose external editor (File), View adjust tools (Adjust) and the Bayer pattern (View) went to [Config], their keys
     // with them, while a menu of that name had them. The Bayer pattern is in View again; its lines stay there.
     cmds.push_back({IDM_CHOOSE_EDITOR, L"Config", L"C&hoose external editor ...", L"", L"File", L"Choose external editor ..."});
@@ -12404,8 +12616,11 @@ void App::LoadKeys()
     // Highlights / Shadows (H) and Exposure / Gamma (X) were two squares until 1.7.2: one strip now, the tone levels,
     // with the keys of both (its item was the first's).
     Keymap::Merge(L"Adjust", L"Exposure / Gamma", L"Highlights / Shadows");
-    // Batch > Convert (F9) until 1.7.15: Copy to and Move to convert with their Format box, the images picked in the browse list.
-    Keymap::Drop(L"Batch", L"Convert the folder's images ...");
+    // Batch > Convert (F9) until 1.7.15, the rest of the Batch menu until 1.7.17, when Copy to and Move to lost their
+    // Format box too: they take the files as they are, and Save to (F9) makes new ones of the images picked in the
+    // browse list, converted, the colour edit their XMP kept in the pixels, in a size. Esc still stops a job. The
+    // section goes from the file, its keys with it.
+    Keymap::DropSection(L"Batch");
     keymap_.Load(WindowKeyCommands());
     LoadBrowseKeys();
     // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
@@ -12446,6 +12661,7 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
     item(fileMenu_, IDM_SAVE_RESIZED);
+    item(fileMenu_, IDM_SAVE_TO);
     viewMenu_ = CreatePopupMenu();
     item(viewMenu_, IDM_FIT);
     item(viewMenu_, IDM_FIT_WINDOW);
@@ -12514,40 +12730,27 @@ void App::BuildWindowMenu()
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");  // A is About's
     AppendMenuW(sys, MF_POPUP, UINT_PTR(measureMenu_), L"M&easure");  // M is Move's
-    batchMenu_ = CreatePopupMenu();
-    item(batchMenu_, IDM_BATCH_BAKE);
-    item(batchMenu_, IDM_BATCH_RESIZE);
-    item(batchMenu_, IDM_BATCH_QUICK);
-    AppendMenuW(batchMenu_, MF_SEPARATOR, 0, nullptr);
-    item(batchMenu_, IDM_BATCH_CANCEL);
-    AppendMenuW(sys, MF_POPUP, UINT_PTR(batchMenu_), L"&Batch");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
     item(sys, IDM_SETTINGS);  // T: S is Size's. What is set once and left is there, not in a menu
     item(sys, IDM_HELP);
     item(sys, IDM_ABOUT);
-    // The Menu key's menu: the same submenus as the window menu's, all but Settings, help, About. A right click's
-    // (RButton=Menu) leaves Batch out too.
+    // The Menu key's menu, and a right click's (RButton=Menu): the same submenus as the window menu's, all but
+    // Settings, help and About. Its items run as the window menu's do.
     popupMenu_ = CreatePopupMenu();
-    mouseMenu_ = CreatePopupMenu();
-    for (HMENU m : {popupMenu_, mouseMenu_}) {
-        AppendMenuW(m, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
-        AppendMenuW(m, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
-        AppendMenuW(m, MF_POPUP, UINT_PTR(adjustMenu_), L"&Adjust");
-        AppendMenuW(m, MF_POPUP, UINT_PTR(measureMenu_), L"&Measure");
-    }
-    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(batchMenu_), L"&Batch");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(measureMenu_), L"&Measure");
 }
 
-// The Menu key's menu, or with batch false a right click's, at p (client coordinates). Its items run as the window
-// menu's do.
-void App::ShowPopupMenu(POINT p, bool batch)
+// The Menu key's menu, or a right click's, at p (client coordinates). Its items run as the window menu's do.
+void App::ShowPopupMenu(POINT p)
 {
-    const HMENU menu = batch ? popupMenu_ : mouseMenu_;
-    if (!menu) return;
+    if (!popupMenu_) return;
     EndNoAdjust();  // the menu takes its key-up
     SyncWindowMenu();
     ClientToScreen(hwnd_, &p);
-    const UINT id = UINT(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, hwnd_, nullptr));
+    const UINT id = UINT(TrackPopupMenuEx(popupMenu_, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, hwnd_, nullptr));
     if (id) OnWindowMenu(id);
     Invalidate();  // the hover state the menu took away
 }
@@ -12555,23 +12758,6 @@ void App::ShowPopupMenu(POINT p, bool batch)
 void App::SyncWindowMenu()
 {
     if (!fileMenu_) return;
-    // What they work on: the images picked in the browse list, or none picked: the folder.
-    const std::wstring picked = Picked() ? L"the " + std::to_wstring(picked_.size()) + L" selected images" : std::wstring();
-    for (UINT id : {IDM_BATCH_RESIZE, IDM_BATCH_QUICK}) {
-        std::wstring text = keymap_.MenuText(id);
-        for (const wchar_t* folder : {L"the folder's images", L"the folder"})
-            if (const size_t at = text.find(folder); at != std::wstring::npos && !picked.empty()) {
-                text.replace(at, wcslen(folder), picked);
-                break;
-            }
-        MENUITEMINFOW mi{sizeof(mi)};
-        mi.fMask = MIIM_STRING;
-        mi.dwTypeData = text.data();
-        SetMenuItemInfoW(batchMenu_, id, FALSE, &mi);
-    }
-    for (UINT id : {IDM_BATCH_BAKE, IDM_BATCH_RESIZE, IDM_BATCH_QUICK})
-        EnableMenuItem(batchMenu_, id, MF_BYCOMMAND | (batch_ || files_.empty() ? MF_GRAYED : MF_ENABLED));
-    EnableMenuItem(batchMenu_, IDM_BATCH_CANCEL, MF_BYCOMMAND | (batch_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(adjustMenu_, IDM_QUICK_COLOR, MF_BYCOMMAND | (QuickColor().Empty() ? MF_GRAYED : MF_ENABLED));
     CheckMenuItem(viewMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
@@ -12653,6 +12839,7 @@ void App::SyncWindowMenu()
     EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_RESIZED, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(fileMenu_, IDM_SAVE_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SHOW_IN_EXPLORER, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_COPY_FILE, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     const FileXmp* fx = image_ && !currentPath_.empty() ? XmpOf(ShownFile()) : nullptr;
@@ -12697,6 +12884,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_SAVE) Save();
     else if (id == IDM_SAVE_AS) SaveAs();
     else if (id == IDM_SAVE_RESIZED) SaveResizedAs();
+    else if (id == IDM_SAVE_TO) SaveTo();
     else if (id == IDM_SHOW_IN_EXPLORER) ShowInExplorer();
     else if (id == IDM_COPY_FILE) CopyShownFile();
     else if (id >= IDM_RATING && id < IDM_RATING + 16 * kRatingItems) SetRating((id - IDM_RATING) / 16 == 6 ? -1 : int(id - IDM_RATING) / 16);
@@ -12728,10 +12916,6 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
     else if (id == IDM_QUICK_COLOR) QuickColorApply();
     else if (id == IDM_CLEAR_XMP_COLOR) ClearXmpColor();
-    else if (id == IDM_BATCH_BAKE) StartBatch(BatchKind::Bake);
-    else if (id == IDM_BATCH_RESIZE) StartBatch(BatchKind::Resize);
-    else if (id == IDM_BATCH_QUICK) StartBatch(BatchKind::QuickColor);
-    else if (id == IDM_BATCH_CANCEL) CancelBatch();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id >= IDM_LAYOUT_EDGE[0] && id < IDM_LAYOUT_EDGE[2] + 16 * 4) SetLayoutEdge(int(id - IDM_LAYOUT_EDGE[0]) / 64, Edge((id - IDM_LAYOUT_EDGE[0]) / 16 % 4));
     else if (id == IDM_SLIDER_HOVER) SetSliderHover(!settings_.sliderHover);
@@ -12760,7 +12944,7 @@ void App::RefreshMenuText()
     // An item's text changed where it is (its check and grey state stay); the menu key's and a right click's menus
     // share these submenus.
     const HMENU menus[] = {bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
-                           adjustMenu_, measureMenu_, batchMenu_, GetSystemMenu(hwnd_, FALSE)};
+                           adjustMenu_, measureMenu_, GetSystemMenu(hwnd_, FALSE)};
     for (const KeyCommand& c : WindowKeyCommands()) {
         std::wstring text = keymap_.MenuText(c.id);
         MENUITEMINFOW mi{sizeof(mi)};
@@ -13457,7 +13641,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             rMenuPress_ = false;
             ReleaseCapture();
             const POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p, false);
+            if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p);
             return 0;
         }
         if (slider_.drag != SliderDrag::None) {
@@ -13711,17 +13895,6 @@ bool AskText(HWND owner, TextAsk& ask, std::wstring& text)
 }
 
 }  // namespace
-
-bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text)
-{
-    TextAsk ask;
-    ask.title = L"Batch resize";
-    ask.label = L"Resize " + what + L" to  (800,600 · 800 · 800, · ,600 · 50%):";
-    ask.ok = L"&Resize";
-    ask.list = LoadRecentSizes().sizes;
-    ask.text = ask.list.empty() ? std::wstring() : ask.list.front();
-    return AskText(owner, ask, text);
-}
 
 bool AskFormula(HWND owner, uint32_t bands, std::wstring& text)
 {

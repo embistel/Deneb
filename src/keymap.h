@@ -42,6 +42,8 @@ public:
     void Load(std::vector<KeyCommand> commands);       // reads the .ini, creating it or adding what is missing
     // Deletes an item an earlier version wrote that no longer exists (call before Load): its keys are free again.
     static void Drop(const wchar_t* section, const wchar_t* item);
+    // Deletes a section an earlier version wrote, with every item in it (a menu that is no more).
+    static void DropSection(const wchar_t* section);
     static bool Has(const wchar_t* section, const wchar_t* item);  // the file has this item's line
     // Two items made one (call before Load): the keys of from go to the end of into's line (each once; nothing when
     // that line is not there: Load writes into's defaults), and from's line goes.
