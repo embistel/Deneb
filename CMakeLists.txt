@@ -15,7 +15,7 @@ endif()
 file(GLOB DENEB_PORT_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ports/*/*" "${CMAKE_CURRENT_SOURCE_DIR}/triplets/*")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DENEB_PORT_FILES})
 
-project(Deneb VERSION 1.7.13 LANGUAGES C CXX)
+project(Deneb VERSION 1.7.18 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -364,8 +364,16 @@ endif()
 
 # LibRaw is built with OpenMP (vcpkg.json): Visual C++'s OpenMP runtime goes beside raw_r.dll.
 get_filename_component(DENEB_MSVC_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)  # VC/Tools/MSVC/<version>/bin/Hostx64/x64
-file(GLOB DENEB_VCOMP_DIRS "$ENV{VCToolsRedistDir}x64/Microsoft.VC*.OpenMP"
-     "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/x64/Microsoft.VC*.OpenMP")
+# The compiler's own (VCToolsRedistDir), else the newest there: older toolsets installed beside it have theirs in the same
+# folder, and a glob sorts by name, the oldest first. Looked for again each time, so no build folder keeps an old one.
+file(GLOB DENEB_VCOMP_DIRS "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/x64/Microsoft.VC*.OpenMP")
+list(SORT DENEB_VCOMP_DIRS COMPARE NATURAL ORDER DESCENDING)
+if(DEFINED ENV{VCToolsRedistDir})
+    file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}/x64" DENEB_REDIST)
+    file(GLOB DENEB_VCOMP_OWN "${DENEB_REDIST}/Microsoft.VC*.OpenMP")
+    list(PREPEND DENEB_VCOMP_DIRS ${DENEB_VCOMP_OWN})
+endif()
+unset(DENEB_VCOMP_DLL CACHE)
 find_file(DENEB_VCOMP_DLL vcomp140.dll PATHS ${DENEB_VCOMP_DIRS} NO_DEFAULT_PATH REQUIRED)
 
 # Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), LibRaw (LGPL/CDDL, delay-loaded) and
@@ -407,6 +415,7 @@ add_executable(Deneb WIN32
     src/renderer.cpp
     src/adjustgpu.cpp
     src/hud.cpp
+    src/hudhelp.cpp
     src/loader.cpp
     src/player.cpp
     src/clipboard.cpp
@@ -420,6 +429,8 @@ add_executable(Deneb WIN32
     src/browse.cpp
     src/pagerow.cpp
     src/slider.cpp
+    src/classic.cpp
+    src/presets.cpp
     src/controller.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
@@ -436,7 +447,7 @@ foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut
 endforeach()
 
 # ---------------------------------------------------------------- settings: deneb_config.exe
-# Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its Config > Settings starts it).
+# Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its menu's Settings ... starts it).
 # Not linked with deneb_core (every codec): only the files that read and write the settings as Deneb does are compiled in,
 # the game controllers' reader for their axes shown live, and the file associations (File types) with the thumbnails'
 # refresh that follows them.

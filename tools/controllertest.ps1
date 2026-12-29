@@ -98,7 +98,7 @@ Key 0x4A;                        Shot "17-panel-J"
 Cap 0 0 0 500 350 0 0 -Joy;      Shot "18-joy-hue"        # the right stick right: hue clockwise
 Cap 0 0 0 300 0 -350 0 -Joy;     Shot "19-joy-sat"        # the right stick up: more saturated
 Key 0x4A
-[SM]::PostMessage($h, 0x0112, [IntPtr]0x1B40, [IntPtr]0) | Out-Null   # Config > 3D mouse: on again
+[SM]::PostMessage($h, 0x0112, [IntPtr]0x1B40, [IntPtr]0) | Out-Null   # Settings > 3D mouse: on again
 Cap 0 0 350 300;                 Shot "20-3d-on-again"
 [SM]::PostMessage($h, 0x0010, [IntPtr]0, [IntPtr]0) | Out-Null
 Start-Sleep -Milliseconds 800

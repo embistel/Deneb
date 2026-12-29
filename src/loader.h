@@ -49,7 +49,7 @@ struct CacheEntry {
     bool lens = true;          // DecodeOptions::lensCorrection it was decoded with
     bool cameraColor = true;   // DecodeOptions::cameraColor it was decoded with
     float hdrHeadroom = 0, hdrWhite = 0;  // DecodeOptions::hdrHeadroom / hdrWhiteNits it was decoded with
-    bool rawDevelop = false;   // a camera RAW developed when it was decoded (Config > Develop RAW, or Redevelop RAW for it)
+    bool rawDevelop = false;   // a camera RAW developed when it was decoded (Settings > Develop RAW files, or Redevelop RAW for it)
     // The auto stretch statistics of image (stretch.h), measured once it is decoded and on the GPU (Loader::Stretch),
     // or by the window when it needed them first (KeepStretch). Under the loader's lock; reset with image.
     std::shared_ptr<const StretchStats> stretch;
@@ -69,12 +69,12 @@ public:
     void SetNotifyWindow(HWND hwnd) { notify_ = hwnd; }
     void SetDeviceReady();
     void SetBudget(uint64_t bytes) { budget_ = bytes; budget_.notify_all(); }
-    // Config > GPU codec. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
+    // Settings > GPU codec. Off: JPEG 2000 always decodes on the CPU (decodes already running finish as they are).
     void SetGpuDecode(bool on);
-    // Config > Integrated GPU (with the GPU codec on). Off: the integrated GPU decodes nothing (its JPEG engine, JPEG
+    // Settings > Integrated GPU (with the GPU codec on). Off: the integrated GPU decodes nothing (its JPEG engine, JPEG
     // XL's last steps), from the next decode on.
     void SetIgpu(bool on) { igpu_ = on; }
-    // Config > Develop RAW. Off: a camera RAW opens as its embedded picture alone (no development). RAW files kept
+    // Settings > Develop RAW files. Off: a camera RAW opens as its embedded picture alone (no development). RAW files kept
     // decoded the other way are dropped, as for SetBayer.
     void SetRawDevelop(bool on);
     // The GPU decoder is not going to start (no Direct3D display): JPEG 2000 neighbours no longer wait for it.
@@ -89,7 +89,7 @@ public:
     // The statistics measured ahead for e's image (null: none yet), and the window's own, kept for the next time.
     std::shared_ptr<const StretchStats> Stretch(const EntryPtr& e);
     void KeepStretch(const EntryPtr& e, const ImagePtr& of, const StretchStats& s);
-    // Config > Bayer pattern, --bayer (DecodeOptions::bayer): FITS images decoded with another value are dropped, and
+    // View > Bayer pattern, --bayer (DecodeOptions::bayer): FITS images decoded with another value are dropped, and
     // decoded again when they are wanted (one decoding now is dropped when it ends).
     void SetBayer(int bayer);
     // Ctrl+B (DecodeOptions::bands): multi-band TIFF pages decoded with other bands are dropped, as for SetBayer.
@@ -97,14 +97,14 @@ public:
     // View > Lens correction (DecodeOptions::lensCorrection): camera RAWs decoded with the other value are dropped, as
     // for SetBayer.
     void SetLens(bool on);
-    // Config > Camera colour for RAW (DecodeOptions::cameraColor): camera RAWs developed on the GPU with the other value
+    // Settings > Camera colour (DecodeOptions::cameraColor): camera RAWs developed on the GPU with the other value
     // are dropped, as for SetBayer.
     void SetCameraColor(bool on);
     // The HDR display a gain map is applied for (DecodeOptions::hdrHeadroom, hdrWhiteNits; 0: none, an SDR display):
     // images with a gain map decoded for another are dropped, as for SetBayer.
     void SetGainMapOutput(float headroom, float whiteNits);
     // View > Redevelop RAW: the camera RAW at path developed from the sensor's values (until the program ends), whatever
-    // Config > Develop RAW says; what is cached of it is dropped, to be decoded again when it is wanted.
+    // Settings > Develop RAW files says; what is cached of it is dropped, to be decoded again when it is wanted.
     void DevelopRaw(const std::wstring& path);
     // An image read in tiles though it fits in the memory (DecodeOptions::tilesWhenLarge) decoded whole, once, for what works
     // on all its pixels: as DevelopRaw.

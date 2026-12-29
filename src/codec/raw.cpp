@@ -1934,10 +1934,10 @@ bool DecodeRawThumbnail(const uint8_t* data, size_t size, const std::wstring& ex
     return DevelopRaw(g.r, true, false, ext, out, err);
 }
 
-void RawSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
+namespace {
+// The EXIF of a RAW's embedded JPEG preview.
+void RawPreviewMeta(const uint8_t* data, size_t size, SourceMeta& meta)
 {
-    // Extract EXIF from the embedded JPEG preview (LibRaw synthesizes a clean EXIF TIFF block from the RAW's
-    // tags when the thumbnail lacks one). Drop ICC: LibRaw already develops the output pixels into sRGB.
     if (!RawDllPresent()) return;
     RawGuard g{libraw_init(0)};
     if (!g.r || libraw_open_buffer(g.r, data, size) != LIBRAW_SUCCESS) return;
@@ -1951,6 +1951,18 @@ void RawSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
         JpegSourceMeta(mem.p->data, mem.p->data_size, meta);
         meta.icc.Clear();
     }
+}
+}  // namespace
+
+void RawSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
+{
+    // The RAW's own EXIF; where it has none in a TIFF structure (RAF, RW2, CRW, ...) that of the embedded JPEG preview
+    // (LibRaw makes a short one from the RAW's tags when the preview lacks it); failing both, what a TIFF structure
+    // without an Exif directory says (a cinema camera's DNG: its name). No ICC: the pixels are developed in sRGB.
+    if (!meta.wantExif || RawOwnExif(data, size, meta.exif)) return;
+    RawPreviewMeta(data, size, meta);
+    if (meta.exif.empty()) TiffOwnExif(data, size, 0, meta.exif);
+    RawDevelopedExif(meta.exif);
 }
 
 } // namespace deneb

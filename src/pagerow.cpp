@@ -12,12 +12,6 @@ namespace deneb {
 
 namespace {
 
-float Smooth(float t)  // 0..1, gently at both ends
-{
-    t = std::clamp(t, 0.0f, 1.0f);
-    return t * t * (3 - 2 * t);
-}
-
 float EaseOut(float t)  // 0..1, quickly first
 {
     t = std::clamp(t, 0.0f, 1.0f);
@@ -102,6 +96,7 @@ App::PageRowLayout App::LayOutPageRow() const
     l.cell = std::round(l.cellMid * 0.62f);
     l.gap = std::round(12 * s);
     l.gapMid = std::round((across ? 20 : 34) * s);  // at the left or right the tag sits in it, over the middle one
+    l.cellAlong = SpaceStrip(l.cell, across, l.gap, l.gapMid);
     // The thumbnails' axis 30 px in from the edge (the scroll bar between) and the middle one's half.
     l.axis = SliderAxis(edge, std::round(30 * s + l.cellMid * 0.5f));
     const EdgeAxis& a = l.axis;
@@ -110,7 +105,7 @@ App::PageRowLayout App::LayOutPageRow() const
     l.cy = c.y;
     l.count = int(RowCount());
     l.pos = pageRow_.view;
-    const float stepMid = l.cellMid * 0.5f + l.gapMid + l.cell * 0.5f, step = l.cell + l.gap;
+    const float stepMid = l.cellMid * 0.5f + l.gapMid + l.cellAlong * 0.5f, step = l.cell + l.gap;
     const int span = int(std::ceil(std::max(0.0f, (a.hi - a.lo) * 0.5f - stepMid) / step)) + 2;
     l.first = std::max(0, int(std::floor(l.pos)) - span);
     l.last = std::min(l.count - 1, int(std::ceil(l.pos)) + span);
@@ -122,13 +117,13 @@ App::PageRowLayout App::LayOutPageRow() const
 D2D1_RECT_F App::PageRowCell(const PageRowLayout& l, int i, float* focus) const
 {
     const double d = double(i) - l.pos, ad = std::fabs(d);
-    const float stepMid = l.cellMid * 0.5f + l.gapMid + l.cell * 0.5f, step = l.cell + l.gap;
+    const float stepMid = l.cellMid * 0.5f + l.gapMid + l.cellAlong * 0.5f, step = l.cell + l.gap;
     const float off = float(ad <= 1 ? ad * stepMid : stepMid + (ad - 1) * step) * (d < 0 ? -1.0f : 1.0f);
     const float f = float(std::max(0.0, 1 - ad));
-    const float size = l.cell + (l.cellMid - l.cell) * f;
+    const float size = l.cell + (l.cellMid - l.cell) * f, len = l.cellAlong + (l.cellMid - l.cellAlong) * f;
     if (focus) *focus = f;
     const float along = l.axis.mid + off;
-    return l.axis.Rect(along - size * 0.5f, along + size * 0.5f, l.axis.cross - size * 0.5f, l.axis.cross + size * 0.5f);
+    return l.axis.Rect(along - len * 0.5f, along + len * 0.5f, l.axis.cross - size * 0.5f, l.axis.cross + size * 0.5f);
 }
 
 int App::PageRowAt(int x, int y) const
@@ -295,14 +290,12 @@ void App::DrawPageRow()
     for (const auto& [dist, i] : order) {
         float focus = 0;
         D2D1_RECT_F cell = PageRowCell(l, i, &focus);
-        // Fading out towards the axis' ends.
-        const float off = std::fabs(ax.Along((cell.left + cell.right) * 0.5f, (cell.top + cell.bottom) * 0.5f) - ax.mid);
-        const float edge = 1 - Smooth((off / half - 0.72f) / 0.28f);
-        if (edge <= 0.01f) continue;
+        // To the strip's ends, the last ones cut there (v.clip); those past them, their glow too, left out.
+        if (std::fabs(ax.Along((cell.left + cell.right) * 0.5f, (cell.top + cell.bottom) * 0.5f) - ax.mid) > half + l.cellMid * 0.5f) continue;
         cell = D2D1::RectF(cell.left + riseX, cell.top + riseY, cell.right + riseX, cell.bottom + riseY);
         Hud::BrowseItem it;
         it.cell = cell;
-        it.alpha = appear * edge;
+        it.alpha = appear;
         it.focus = focus;
         if (frames) {
             it.thumb = player_.FrameThumb(uint32_t(i));
@@ -321,22 +314,24 @@ void App::DrawPageRow()
     // Over the middle one (under it at the top edge). While the mouse holds or flings the strip it can stop between
     // two: the tag rides on the current one then (eased along, so letting go does not make it jump).
     const bool mouse = pageRow_.fling || (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Frames);
-    float size = l.cellMid, along = 0;
+    float wide = l.cellMid, high = l.cellMid, along = 0;
     if (mouse && int(current) < l.count) {
         const D2D1_RECT_F c = PageRowCell(l, int(current), nullptr);
         along = ax.Along((c.left + c.right) * 0.5f, (c.top + c.bottom) * 0.5f) - ax.mid;
-        size = c.right - c.left;
+        wide = c.right - c.left;
+        high = c.bottom - c.top;
     }
     pageRow_.tagAlong += (along - pageRow_.tagAlong) * float(1 - std::exp(-pageRow_.frameDt / 35.0));
     if (std::fabs(along - pageRow_.tagAlong) < 0.5f) pageRow_.tagAlong = along;
     else InvalidateOverlay();
-    float tagHalf = size / 3;  // a 3:2 box while its thumbnail is not made
+    float tagHalf = high / 3;  // a 3:2 box while its thumbnail is not made
     const std::shared_ptr<const Thumb> mid = frames ? player_.FrameThumb(current) : pageThumbs_.Get(PageSource(currentPath_, current));
     if (mid && mid->width && mid->height)
-        tagHalf = float(mid->height) * std::min(size / float(mid->width), size / float(mid->height)) * 0.5f;
+        tagHalf = float(mid->height) * std::min(wide / float(mid->width), high / float(mid->height)) * 0.5f;
     tagHalf += 3 * s;  // its white box
     v.edge = int(ax.edge);
     v.tagBelow = ax.edge == Edge::Top;
+    v.clip = SliderClip(ax);
     const D2D1_POINT_2F at = ax.Point(ax.mid + pageRow_.tagAlong, ax.cross);
     v.tag = v.tagBelow ? D2D1::Point2F(std::round(at.x + riseX), std::round(at.y + tagHalf - 1 * s + riseY))
                        : D2D1::Point2F(std::round(at.x + riseX), std::round(at.y - tagHalf + 1 * s + riseY));

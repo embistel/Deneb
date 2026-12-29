@@ -31,7 +31,7 @@ public:
     // Starts decoding path's animation. `still` is frame 1 as shown (its metadata and bit depth are copied to every
     // frame). message is posted to notify (wParam = token) when the first frame's display time becomes known and
     // when a frame arrives while the window waits for one (WantNotify). cacheBudget: the bytes the first loop's frames
-    // may keep (Config > Memory budget, less what the loader keeps), 0 auto (a quarter of the free memory, 1.5 GB at
+    // may keep (Settings > Memory for decoded images, less what the loader keeps), 0 auto (a quarter of the free memory, 1.5 GB at
     // most).
     void Start(const std::wstring& path, const Image& still, HWND notify, UINT message, WPARAM token, uint64_t cacheBudget = 0);
     // Never blocks: the thread finishes the frame it is decoding and exits on its own.

@@ -1,10 +1,12 @@
-// Quick browsing (App's browse list), Quick colour apply, and the batch jobs on the folder's images.
+// Quick browsing (App's browse list), the files picked in it, Quick colour apply, and the jobs on many files at once:
+// Copy to, Move to and Save to of a selection, deleting it.
 #include "app.h"
 
 #include "adjustgpu.h"
 #include "appshared.h"
 #include "codec/codec.h"
 #include "dirlist.h"
+#include "thumbnail.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -22,7 +24,7 @@ namespace {
 
 // [Browse] of deneb_keys.ini: the list's own keys (a keymap of their own, read before the window's).
 enum : uint32_t { kBrowseOpen = 1, kBrowseBack, kBrowseSortNext, kBrowseSortPrev, kBrowsePageUp, kBrowsePageDown, kBrowseHome,
-                  kBrowseEnd, kBrowseClear };
+                  kBrowseEnd, kBrowseClear, kBrowsePick, kBrowsePickUpTo, kBrowsePickAll, kBrowsePickNone };
 
 const wchar_t* const kSortNames[3] = {L"Name", L"Date", L"Size"};  // (A–Z, oldest first, largest first)
 
@@ -62,7 +64,8 @@ std::wstring DateText(uint64_t written)  // FILETIME (UTC) in local time: "2026-
     return buf;
 }
 
-// A colour adjustment in a few words: "B+12 C-5 Curve (R)".
+}  // namespace
+
 std::wstring ColourSummary(const AdjustSet& set)
 {
     std::wstring s = set.base.IsIdentity() ? std::wstring() : AdjustText(set.base);
@@ -72,7 +75,7 @@ std::wstring ColourSummary(const AdjustSet& set)
     return s;
 }
 
-// The same colour edit, as the XMP keeps it: its curve points written to 4 digits, read back close to what they were.
+// (The XMP's curve points are written to 4 digits, read back close to what they were.)
 bool SameColour(const AdjustSet& a0, const AdjustSet& b0)
 {
     const AdjustSet a = XmpAdjustForm(a0), b = XmpAdjustForm(b0);
@@ -86,9 +89,6 @@ bool SameColour(const AdjustSet& a0, const AdjustSet& b0)
     return true;
 }
 
-// [Quick colour] of Deneb.ini as ParseAdjust and ParseCurve read it.
-std::wstring AdjustIni(const Adjust& a) { return AdjustCsv(a); }
-
 std::wstring CurveIni(const Curve& c)
 {
     std::wstring s;
@@ -100,6 +100,8 @@ std::wstring CurveIni(const Curve& c)
     return s;
 }
 
+namespace {
+
 bool IsJpegExt(const std::wstring& ext) { return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif"; }
 
 // The type Batch writes a file of extension ext as (0: none Deneb writes).
@@ -110,6 +112,8 @@ unsigned TypeOfExt(const std::wstring& ext)
     if (ext == L"tif" || ext == L"tiff") return kBatchTiff;
     if (ext == L"jph") return kBatchJph;
     if (ext == L"webp") return kBatchWebp;
+    if (ext == L"jxl") return kBatchJxl;
+    if (ext == L"bmp") return kBatchBmp;
     return 0;
 }
 
@@ -120,6 +124,8 @@ const wchar_t* ExtOfType(unsigned type)
     case kBatchJph: return L"jph";
     case kBatchJpeg: return L"jpg";
     case kBatchWebp: return L"webp";
+    case kBatchJxl: return L"jxl";
+    case kBatchBmp: return L"bmp";
     default: return L"png";
     }
 }
@@ -131,34 +137,46 @@ const wchar_t* TypeName(unsigned type)
     case kBatchJph: return L"JPH";
     case kBatchJpeg: return L"JPEG";
     case kBatchWebp: return L"WebP";
+    case kBatchJxl: return L"JPEG XL";
+    case kBatchBmp: return L"BMP";
     default: return L"PNG";
     }
 }
 
 bool LosslessWebpImage(const Image& img) { return img.format == "WebP" && img.details.rfind("lossless", 0) == 0; }
+bool LosslessJxlImage(const Image& img) { return img.format == "JPEG XL" && img.details.rfind("lossless", 0) == 0; }
+// A file written over in its own type stays lossless when it was (WebP's, JPEG XL's).
+bool LosslessOwn(unsigned type, const Image& img) { return type == kBatchWebp ? LosslessWebpImage(img) : type == kBatchJxl && LosslessJxlImage(img); }
 
-enum class Outcome { Done, Skipped, Failed };
+enum class Outcome { Done, Skipped, Failed, Stopped };  // Stopped: by Esc, the file as it was
 
-// img written as path in type (through a temporary file), with meta (ICC, EXIF) and xmp (null: none) inside it, or
-// beside it for a .jph. lossless: WebP's.
+// img written as path in type (through a temporary file), with meta (ICC, EXIF), and xmp (null: none) inside it, or
+// beside it for a .jph or a .bmp. lossless: WebP's and JPEG XL's. stop: set while it is encoded, nothing is written.
 bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int quality, bool lossless, SourceMeta& meta, const Xmp* xmp,
-                std::string& err)
+                std::string& err, const std::atomic<bool>& stop)
 {
+    const auto put = [&](const Buffer& data) {
+        if (stop) { err = "cancelled"; return false; }
+        return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err); });
+    };
     std::unique_ptr<Xmp> stamped;
     if (xmp) {
         stamped = std::make_unique<Xmp>(*xmp);
         stamped->Touch();
     }
-    if (type == kBatchTiff) {
-        if (stamped) meta.xmp = stamped->Serialize(kXmpPadding);
-        return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return EncodeTiff(img, tmp, err, &meta); });
-    }
+    if (stamped && (type == kBatchTiff || type == kBatchJxl)) meta.xmp = stamped->Serialize(kXmpPadding);  // a TIFF's tag 700, a JPEG XL's box
+    if (type == kBatchTiff)
+        return WriteFileSafely(path, err, [&](const std::wstring& tmp) {
+            if (!EncodeTiff(img, tmp, err, &meta)) return false;
+            if (stop) err = "cancelled";
+            return !stop;
+        });
     Buffer data;
     if (type == kBatchJph) {
         std::string via;
-        if (!EncodeHostJph(img, data, err, via) ||
-            !WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err); }))
-            return false;
+        if (!EncodeHostJph(img, data, err, via)) return false;
+        AddJphExif(data, meta, img.width, img.height);
+        if (!put(data)) return false;
         // The XMP beside it (name.jph.xmp); one there before goes when there is none now.
         if (stamped || HasXmpSidecar(path)) {
             std::string e;
@@ -169,28 +187,83 @@ bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int q
     bool ok = false;
     if (type == kBatchJpeg) ok = EncodeJpeg(img, quality, data, err, &meta);
     else if (type == kBatchWebp) ok = EncodeWebp(img, quality, lossless, data, err, &meta);
+    else if (type == kBatchJxl) ok = EncodeJxl(img, quality, lossless, data, err, &meta);  // (its XMP is in, from meta)
+    else if (type == kBatchBmp) ok = EncodeBmp(img, data, err);
     else ok = EncodePng(img, data, err, &meta);
-    if (!ok || (stamped && !EmbedXmp(data, stamped.get(), err))) return false;
-    return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err); });
+    // (JPEG XL has its XMP as a box, from meta; a BMP's goes beside it, below)
+    if (!ok || (stamped && type != kBatchJxl && type != kBatchBmp && !EmbedXmp(data, stamped.get(), err))) return false;
+    if (!put(data)) return false;
+    if (type == kBatchBmp && stamped) {  // what a BMP cannot hold, beside it (name.bmp.xmp), as a .jph's
+        std::string e;
+        WriteXmp(path, *stamped, e, XmpWrite::Replace);
+    }
+    return true;
 }
 
-ImagePtr DecodeForBatch(const std::wstring& path, bool gpuRaw, bool lens, bool cameraColor, std::string& err)
+ImagePtr DecodeForBatch(const std::wstring& path, bool gpuRaw, bool lens, bool cameraColor, std::string& err, const std::atomic<bool>& stop)
 {
     DecodeOptions opt;
+    opt.cancel = &stop;
     opt.lensCorrection = lens;  // as the viewer shows them
     opt.cameraColor = cameraColor;
     opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;  // the GPU decoders are the viewer's
     // An X-Trans RAW developed where the viewer develops it (the GPU unless the GPU codec is off): what Save writes.
     if (!gpuRaw) opt.rawPath = CpuGpu::ForceCpu;
-    opt.computeStats = false;
+    // (its statistics too: what depth 16-bit samples that end at 4095 are of, which the colour edit and an 8-bit type go by)
     opt.sourcePath = path;  // (a map's sidecars; and a TIFF too large opens in tiles, refused below, not as an overview)
     ImagePtr img = DecodeFile(path, err, opt);
     if (img && img->tiles) {  // (what is in memory of it is the picture made smaller)
         err = "too large for the memory to write whole: open it and save a part";
         return nullptr;
     }
+    if (img && stop) { err = "cancelled"; return nullptr; }
+    // A camera RAW's mosaic developed here, once: for the file written of it (as each encoder would) and for its picture.
+    if (img && img->IsRawBayer() && !(img = DevelopRawImage(*img))) err = "could not be developed";
     return img;
 }
+
+// img as the window shows it while a job works on it, before the job is done with it: made small as a thumbnail is
+// (sRGB, 8-bit), its long side at most side. A preview of img, for App::ShowEntry. Null: none could be made.
+ImagePtr PictureOf(Image& img, uint32_t side)
+{
+    const bool stats = img.statsValid;
+    std::vector<uint32_t> px;
+    uint32_t w = 0, h = 0;
+    bool alpha = false;
+    ImagePtr p;
+    try {
+        if (img.type == PixelType::F32 && !stats) ComputeStats(img);  // (what its values reach)
+        MakeThumbnailBGRA(img, side, px, w, h, alpha);
+        if (w && h && px.size() == size_t(w) * h) {
+            p = std::make_shared<Image>();
+            p->Allocate(w, h, alpha ? 4 : 3, PixelType::U8, 8);
+            for (uint32_t y = 0; y < h; ++y) {
+                const uint32_t* s = px.data() + size_t(y) * w;
+                uint8_t* d = p->Row(y);
+                for (uint32_t x = 0; x < w; ++x, d += 4) {
+                    const uint32_t a = alpha ? s[x] >> 24 : 255;  // (premultiplied BGRA)
+                    const auto c = [&](uint32_t v) { return uint8_t(a == 255 || !a ? v : std::min(255u, (v * 255 + a / 2) / a)); };
+                    d[0] = c(s[x] >> 16 & 0xFF);
+                    d[1] = c(s[x] >> 8 & 0xFF);
+                    d[2] = c(s[x] & 0xFF);
+                    d[3] = uint8_t(a);
+                }
+            }
+            p->isPreview = true;
+            p->scale = double(img.width) / w;
+            p->fullWidth = img.width;
+            p->fullHeight = img.height;
+            p->format = img.format;
+            ComputeStats(*p);
+        }
+    } catch (const std::exception&) {
+        p = nullptr;  // (no memory for it: the job goes on without)
+    }
+    img.statsValid = stats;  // (what is written of img is as without its picture)
+    return p;
+}
+
+}  // namespace
 
 bool MoveToRecycleBin(const std::wstring& path)
 {
@@ -202,8 +275,6 @@ bool MoveToRecycleBin(const std::wstring& path)
     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING;
     return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted && GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
 }
-
-} // namespace
 
 // ---------------------------------------------------------------------------------------------- the browse list
 std::vector<KeyCommand> App::BrowseKeyCommands()
@@ -218,10 +289,35 @@ std::vector<KeyCommand> App::BrowseKeyCommands()
         {kBrowseHome, L"Browse", L"First image", L"Home"},
         {kBrowseEnd, L"Browse", L"Last image", L"End"},
         {kBrowseClear, L"Browse", L"Clear colour edit (XMP)", L"R"},
+        {kBrowsePick, L"Browse", L"Select", L"Space"},
+        {kBrowsePickUpTo, L"Browse", L"Select up to here", L"+Space"},
+        {kBrowsePickAll, L"Browse", L"Select all images", L"^A"},
+        {kBrowsePickNone, L"Browse", L"Clear the selection", L"^D"},
     };
 }
 
 void App::LoadBrowseKeys() { browseKeys_.Load(BrowseKeyCommands()); }
+
+// The browse list's part of the quick help (App::DrawHelp): what brings it up is the window's keys, the rest its own.
+Hud::HelpGroup App::BrowseHelp()
+{
+    static const wchar_t* const kEdges[4] = {L"left", L"right", L"top", L"bottom"};
+    const auto keys = [&](std::initializer_list<uint32_t> ids) { return HelpKeys(browseKeys_, ids); };
+    Hud::HelpGroup g{L"The browse list"};
+    g.column = 1;
+    HelpAdd(g, BrowseListKeys(), L"Bring it up and go through it; held, faster and faster");
+    if (settings_.sliderHover)
+        g.rows.push_back({{L"Pointer"}, std::wstring(L"Rest it at the window's ") + kEdges[uint32_t(settings_.fileSlider) & 3] + L" edge: the list comes up"});
+    g.rows.push_back({{L"Wheel", L"Drag"}, L"Move through it, over the thumbnails"});
+    HelpAdd(g, keys({kBrowsePageUp, kBrowsePageDown}), L"A page back, a page on");
+    HelpAdd(g, keys({kBrowseSortPrev, kBrowseSortNext}), L"Sort by name, date or size");
+    HelpAdd(g, keys({kBrowsePick, kBrowsePickAll}), L"Select images, or all: move, copy or save them together");
+    HelpAdd(g, keys({kBrowsePickNone}), L"Clear the selection (a selection stays while the list is closed; this key clears it there too)");
+    HelpAdd(g, keys({kBrowseOpen}), L"Open the highlighted one (or double-click it)");
+    HelpAdd(g, keys({kBrowseBack}), L"Back to the image you came from");
+    g.rows.push_back({{}, L"The file's keys act on those selected while the list is up (Save to with it closed too), else on the highlighted one; stars and labels on that one."});
+    return g;
+}
 
 bool App::BrowseKey(WPARAM vk)
 {
@@ -231,14 +327,22 @@ bool App::BrowseKey(WPARAM vk)
         const BrowseLayout l = LayOutBrowse();
         return std::max(1, int(l.half / std::max(1.0f, l.cell + l.gap)));
     };
+    // A key of the selection is not one to keep the list up (OnKey lets go of the auto-open before this): picked or not,
+    // the list goes as without a selection. The count starts again here: 500 ms from the key's release (BrowseKeyUp), or
+    // from the image coming up.
+    const auto pickKey = [&] {
+        browse_.autoConfirm = true;
+        browse_.keyDown = keyNow_;
+    };
     switch (id) {
     case kBrowseOpen:
         if (!keyRepeat_) BrowseClose(true);
         return true;
     case kBrowseBack:
         if (keyRepeat_) return true;
-        // A panel, the help, a selection: Esc closes those first (Cancel), the list after.
-        if (showHelp_ || tool_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
+        // The help, a panel, a selection: Esc closes those first (Cancel), the list after. The images picked are the
+        // folder's, as its list is: they stay (Clear the selection lets go of them).
+        if (helpPage_ || tool_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
         BrowseClose(false);
         return true;
     case kBrowseSortNext:
@@ -252,8 +356,107 @@ bool App::BrowseKey(WPARAM vk)
     case kBrowseClear:
         if (!keyRepeat_) ClearXmpColor();
         return true;
+    case kBrowsePick:
+        if (!keyRepeat_) {
+            PickToggle(index_);
+            pickKey();
+        }
+        return true;
+    case kBrowsePickUpTo:
+        if (!keyRepeat_) {
+            PickUpTo(index_);
+            pickKey();
+        }
+        return true;
+    case kBrowsePickAll:
+        if (!keyRepeat_) {
+            PickAll();
+            pickKey();
+        }
+        return true;
+    case kBrowsePickNone:
+        if (!keyRepeat_) {
+            PickNone();
+            pickKey();
+        }
+        return true;
     }
     return false;
+}
+
+// The list closed and images still picked (the selection stays while it is closed): the list's own key for clearing the
+// selection lets go of them here too, unless one of the window's commands has that key.
+bool App::BrowseClosedKey(WPARAM vk)
+{
+    if (browse_.on || picked_.empty()) return false;
+    if (browseKeys_.Find(uint32_t(vk), KeyMods()) != kBrowsePickNone) return false;
+    if (keymap_.Find(uint32_t(vk), KeyMods())) return false;
+    PickNone();
+    Toast(L"Selection cleared", 1200);
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------- files picked in it
+std::vector<std::wstring> App::PickedFiles() const
+{
+    std::vector<std::wstring> files;
+    if (picked_.empty()) return files;
+    for (const std::wstring& f : files_)
+        if (picked_.count(ToLower(f))) files.push_back(f);
+    return files;
+}
+
+void App::PickToggle(int i)
+{
+    if (i < 0 || size_t(i) >= files_.size()) return;
+    const std::wstring key = ToLower(files_[size_t(i)]);
+    if (!picked_.erase(key)) picked_.insert(key);
+    pickAll_ = false;
+    pickFrom_ = files_[size_t(i)];
+    InvalidateOverlay();
+}
+
+// All from the one last picked alone (none yet: the image the list opened on) up to i.
+void App::PickUpTo(int i)
+{
+    if (i < 0 || size_t(i) >= files_.size()) return;
+    int from = FindPath(files_, pickFrom_.empty() ? browse_.origin : pickFrom_);
+    if (from < 0) from = i;
+    for (int k = std::min(from, i); k <= std::max(from, i); ++k) picked_.insert(ToLower(files_[size_t(k)]));
+    InvalidateOverlay();
+}
+
+void App::PickAll()
+{
+    if (picked_.size() == files_.size()) {
+        PickNone();
+        return;
+    }
+    PickAllListed();
+}
+
+void App::PickAllListed()
+{
+    for (const std::wstring& f : files_) picked_.insert(ToLower(f));
+    pickAll_ = listSeq_ != scanSeq_;  // (just opened: the folder's list is still to come)
+    InvalidateOverlay();
+}
+
+void App::PickNone()
+{
+    picked_.clear();
+    pickFrom_.clear();
+    pickAll_ = false;
+    InvalidateOverlay();
+}
+
+void App::PrunePicked()
+{
+    if (picked_.empty()) return;
+    std::unordered_set<std::wstring> still;
+    for (const std::wstring& f : files_)
+        if (std::wstring key = ToLower(f); picked_.count(key)) still.insert(std::move(key));
+    picked_ = std::move(still);
 }
 
 void App::BrowseOpen()
@@ -290,6 +493,7 @@ void App::BrowseClose(bool open)
     browse_.fling = false;
     slider_.filesHeld = false;
     if (slider_.kind == SliderKind::Files) EndSliderDrag();  // (only lets the mouse go: the list is down)
+    // (The images picked stay: the folder's, as its list is. Another folder opened lets go of them, OpenPath.)
     browse_.held = browse_.autoConfirm = false;
     browse_.keyDown = 0;
     browse_.snapValid = false;
@@ -323,7 +527,9 @@ void App::BrowseStep(int dir, bool repeat, int rows, bool paced)
         const int speed = t < 700 ? 1 : t < 1600 ? 2 : t < 3000 ? 4 : t < 4500 ? 8 : t < 6000 ? 16 : t < 7500 ? 32 : 64;
         step *= std::min(speed, std::max(1, n / 20));
     }
-    const int target = std::clamp(index_ + dir * step, 0, n - 1);
+    int target = index_ + dir * step;
+    if (rows <= 1 && index_ == (dir > 0 ? n - 1 : 0)) target = StepTarget(dir, repeat);  // round the end
+    target = std::clamp(target, 0, n - 1);
     if (target == index_) {  // an end: the list bumps against it
         const double now = NowMs();
         if (now - browse_.bumpAt > 280) {
@@ -389,6 +595,7 @@ void App::OnBrowseTimer(UINT_PTR id)
         RequestAround();
         return;
     }
+    if (batch_) return;  // the list stays up with a job (picked or not: as without a selection, it goes 500 ms after the image)
     // (Not up after all: BrowseShown starts it again when it is.) Not while the pointer holds the list: it goes when
     // the pointer leaves it (OnSliderTimer).
     const bool mouse = slider_.filesHeld || browse_.fling || (slider_.drag != SliderDrag::None && slider_.kind == SliderKind::Files);
@@ -544,9 +751,11 @@ bool App::XmpWritable(const std::wstring& file)
         Toast(L"Not changed: the file is being written. Try again when it is done", 2000);
         return false;
     }
-    if (batch_ && batch_->kind != BatchKind::Resize && !(batch_->kind == BatchKind::Convert && !batch_->recycle) &&
-        std::any_of(batch_->files.begin(), batch_->files.end(), [&](const std::wstring& f) { return !_wcsicmp(f.c_str(), file.c_str()); })) {
-        Toast(L"Not changed: a batch job is working on the folder's files. Try again when it is done", 2200);
+    // A job that takes its files from the folder has them; one that only reads them (a copy, a save to another folder)
+    // does not.
+    const bool holds = batch_ && (batch_->kind == BatchKind::Move || batch_->kind == BatchKind::Delete);
+    if (holds && std::any_of(batch_->files.begin(), batch_->files.end(), [&](const std::wstring& f) { return !_wcsicmp(f.c_str(), file.c_str()); })) {
+        Toast(L"Not changed: a job is working on the folder's files. Try again when it is done", 2200);
         return false;
     }
     return true;
@@ -579,7 +788,7 @@ void App::RememberQuickColor(const AdjustSet& set)
     if (form == quickColor_) return;
     quickColor_ = form;
     QuickColorText q;
-    if (!form.base.IsIdentity()) q.adjust = AdjustIni(form.base);
+    if (!form.base.IsIdentity()) q.adjust = AdjustCsv(form.base);
     for (uint32_t c = 0; c < kCurveCount; ++c)
         if (!form.curves[c].Empty()) q.curves[c] = CurveIni(form.curves[c]);
     if (LogEnabled()) Log("quick colour -> %s%s%s", WideToUtf8(q.adjust).c_str(), q.adjust.empty() ? "" : " ", WideToUtf8(q.curves[0]).c_str());
@@ -751,6 +960,7 @@ App::BrowseLayout App::LayOutBrowse() const
     l.cellMid = std::round(128 * s);
     l.gap = std::round(18 * s);
     l.gapMid = std::round((across ? 24 : 44) * s);  // at the left or right the tag sits in it, over the middle one
+    l.cellAlong = SpaceStrip(l.cell, across, l.gap, l.gapMid);
     // The thumbnails' axis 34 px in from the edge (the scroll bar between) and the middle one's half.
     l.axis = SliderAxis(edge, std::round(34 * s + l.cellMid / 2));
     const EdgeAxis& a = l.axis;
@@ -792,20 +1002,20 @@ App::BrowseLayout App::LayOutBrowse() const
 D2D1_RECT_F App::BrowseCell(const BrowseLayout& l, int i, float* focus, D2D1_RECT_F* row) const
 {
     const double d = double(i) - l.pos, a = std::fabs(d);
-    const double nearest = l.cellMid / 2 + l.gapMid + l.cell / 2;  // the middle's centre to its neighbours'
+    const double nearest = l.cellMid / 2 + l.gapMid + l.cellAlong / 2;  // the middle's centre to its neighbours'
     const double off = a <= 1 ? a * nearest : nearest + (a - 1) * (l.cell + l.gap);
     const float f = 1 - Smooth(float(std::min(a, 1.0)));
-    const float side = l.cell + (l.cellMid - l.cell) * f;
+    const float side = l.cell + (l.cellMid - l.cell) * f, len = l.cellAlong + (l.cellMid - l.cellAlong) * f;
     const EdgeAxis& ax = l.axis;
     const float along = ax.mid + float(d < 0 ? -off : off);
     if (focus) *focus = f;
     if (row) {  // the square and its text (at the top or bottom: the square, the gaps either side)
-        const float h = std::max(side / 2 + l.gap / 2, (l.cell + l.gap) / 2), out = l.cellMid / 2 + std::round(16 * DpiScale());
+        const float h = std::max(len / 2 + std::max(0.0f, l.gap / 2), (l.cell + l.gap) / 2), out = l.cellMid / 2 + std::round(16 * DpiScale());
         const float inner = ax.Across() ? ax.cross + ax.in * (side / 2 + std::round(8 * DpiScale()))
                                         : (ax.edge == Edge::Left ? l.textRight : l.textLeft);
         *row = ax.Rect(along - h, along + h, ax.cross - ax.in * out, inner);
     }
-    return ax.Rect(along - side / 2, along + side / 2, ax.cross - side / 2, ax.cross + side / 2);
+    return ax.Rect(along - len / 2, along + len / 2, ax.cross - side / 2, ax.cross + side / 2);
 }
 
 bool App::InBrowseList(int x, int y) const { return BrowseRowAt(x, y) >= 0; }
@@ -822,8 +1032,6 @@ int App::BrowseRowAt(int x, int y) const
     for (const auto& [dist, i] : order) {
         D2D1_RECT_F r{};
         BrowseCell(l, i, nullptr, &r);
-        const float at = l.axis.Along((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-        if (std::fabs(at - l.axis.mid) > l.half) continue;  // faded out at the view's edge
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
     }
     return -1;
@@ -831,20 +1039,6 @@ int App::BrowseRowAt(int x, int y) const
 
 void App::DrawBrowse()
 {
-    // A batch job: its bar above the status bar.
-    if (batch_) {
-        const size_t done = batch_->done, total = std::max<size_t>(batch_->files.size(), 1);
-        std::wstring now;
-        {
-            std::lock_guard lk(batch_->m);
-            now = batch_->now;
-        }
-        const double at = double(done) / double(total);
-        const std::wstring text = batch_->title + L"  " + std::to_wstring(done) + L" / " + std::to_wstring(batch_->files.size()) +
-                                  (batch_->cancel ? L"  ·  stopping…" : now.empty() ? L"" : L"  ·  " + now);
-        const float bottom = float(clientH_) - (showStatus_ && !sizing_ ? hud_.StatusBarHeight() : 0.0f);
-        hud_.ProgressBar(text, at, at, true, 0, bottom);
-    }
     if (browse_.appear <= 0 || files_.empty()) return;
     const BrowseLayout l = LayOutBrowse();
     const int n = int(files_.size());
@@ -860,16 +1054,16 @@ void App::DrawBrowse()
     Hud::BrowseView v;
     v.edge = int(ax.edge);
     v.tagBelow = ax.edge == Edge::Top;
+    v.clip = SliderClip(ax);
     std::vector<std::pair<double, int>> order;  // farthest from the middle first: the current file over its neighbours
     for (int i = l.first; i <= l.last; ++i) order.emplace_back(std::fabs(double(i) - l.pos), i);
     std::sort(order.begin(), order.end(), std::greater<>());
     for (const auto& [dist, i] : order) {
         float focus = 0;
         D2D1_RECT_F cell = BrowseCell(l, i, &focus);
-        // Fading out towards the axis' ends.
+        // To the strip's ends, the last ones cut there (v.clip); those past them, their glow too, left out.
         const float along = ax.Along((cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2);
-        const float edge = 1 - Smooth((std::fabs(along - ax.mid) / std::max(1.0f, l.half) - 0.62f) / 0.38f);
-        if (edge <= 0.01f) continue;
+        if (std::fabs(along - ax.mid) > l.half + l.cellMid / 2) continue;
         if (i == browse_.hotRow && i != index_) {  // under the pointer: a little larger
             const float g = (cell.right - cell.left) * 0.05f;
             cell = D2D1::RectF(cell.left - g, cell.top - g, cell.right + g, cell.bottom + g);
@@ -887,9 +1081,17 @@ void App::DrawBrowse()
             it.textLeft = l.textLeft + slideX;
             it.textRight = l.textRight + slideX;
         }
-        it.alpha = appear * (0.3f + 0.7f * sortIn) * edge;
+        it.alpha = appear * (0.3f + 0.7f * sortIn);
         it.focus = focus;
         it.origin = !_wcsicmp(path.c_str(), browse_.origin.c_str());
+        if (!picked_.empty() || batch_) {
+            using Mark = Hud::BrowseItem::Mark;
+            const std::wstring key = ToLower(path);
+            if (picked_.count(key)) it.mark = Mark::Picked;
+            if (batch_)
+                if (const auto m = batch_->marks.find(key); m != batch_->marks.end())
+                    it.mark = m->second == BatchMark::Done ? Mark::Done : m->second == BatchMark::Failed ? Mark::Failed : Mark::Skipped;
+        }
         it.thumb = thumbs_.Get(path);
         it.failed = !it.thumb && thumbs_.Failed(path);
         it.name = across && focus < 0.02f ? std::wstring() : FileNameOf(path);
@@ -917,7 +1119,7 @@ void App::DrawBrowse()
             if (image_ && !Decoding() && _wcsicmp(SourceFile(ShownPath()).c_str(), path.c_str()) == 0) {
                 add(std::to_wstring(SourceWidth()) + L"×" + std::to_wstring(SourceHeight()));
                 add(Utf8ToWide(image_->format));
-            } else if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0) {
+            } else if (_wcsicmp(path.c_str(), currentPath_.c_str()) == 0 && !(batch_ && !batch_->cancel)) {
                 add(L"reading…");
             }
             if (!what.empty()) it.lines.push_back(what);
@@ -927,22 +1129,24 @@ void App::DrawBrowse()
     // The tag: the order and the place, just above the current file's picture (following its height).
     v.sort = kSortNames[std::clamp(browse_.sort, 0, 2)];
     v.place = std::to_wstring(std::clamp(index_, 0, n - 1) + 1) + L" / " + std::to_wstring(n);
+    if (!picked_.empty()) v.place += L"  ·  " + std::to_wstring(picked_.size()) + L" selected";
     // While the mouse holds or flings the strip it can stop between two files: the tag rides on the current one then
     // (eased along, so letting go does not make it jump).
     const bool mouse = browse_.fling || (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Files);
-    float size = l.cellMid, along = 0;
+    float wide = l.cellMid, high = l.cellMid, along = 0;
     if (mouse && index_ >= 0 && index_ < n) {
         const D2D1_RECT_F c = BrowseCell(l, index_, nullptr);
         along = ax.Along((c.left + c.right) * 0.5f, (c.top + c.bottom) * 0.5f) - ax.mid;
-        size = c.right - c.left;
+        wide = c.right - c.left;
+        high = c.bottom - c.top;
     }
     browse_.tagAlong += (along - browse_.tagAlong) * float(1 - std::exp(-browse_.frameDt / 35.0));
     if (std::fabs(along - browse_.tagAlong) < 0.5f) browse_.tagAlong = along;
     else InvalidateOverlay();
-    float half = size / 3;
+    float half = high / 3;
     if (index_ >= 0 && index_ < n)
         if (const auto t = thumbs_.Get(files_[size_t(index_)]); t && t->width && t->height)
-            half = float(t->height) * std::min(size / float(t->width), size / float(t->height)) / 2;
+            half = float(t->height) * std::min(wide / float(t->width), high / float(t->height)) / 2;
     half += 3 * s;  // its white box
     if (browse_.tagLift <= 0) browse_.tagLift = half;
     browse_.tagLift += (half - browse_.tagLift) * float(1 - std::exp(-browse_.frameDt / 35.0));
@@ -959,130 +1163,86 @@ void App::DrawBrowse()
     DrawSliderBar(SliderKind::Files, ax, n, l.pos, 2 * l.half / double(l.cell + l.gap), appear);
 }
 
-// ---------------------------------------------------------------------------------------------- batch jobs
-void App::StartBatch(BatchKind kind)
+// ---------------------------------------------------------------------------------------------- jobs on many files
+void App::StartSaveTo(const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files, const SaveToOptions& opt)
 {
-    if (batch_) {
-        Toast(L"A batch job is under way: wait for it, or stop it (Batch > Cancel)", 2200);
-        return;
+    if (batch_ || save_) return;
+    if (browse_.on) BrowseCommit();  // the highlighted file's colour edit into its XMP first: the job reads it there
+    auto b = std::make_unique<Batch>();
+    b->kind = BatchKind::SaveTo;
+    b->title = title;
+    b->folder = folder;
+    b->files = std::move(files);
+    b->type = opt.type;
+    b->quality = int(opt.quality);
+    b->lossless = opt.lossless && (opt.type == kBatchWebp || opt.type == kBatchJxl);
+    b->bake = opt.bake;
+    b->preset = opt.preset;
+    b->size = opt.size;
+    b->fit = opt.fit;
+    if (!browse_.on) {  // (up: the highlighted file's edit went into its XMP above, where the job reads it)
+        // The list closed: a colour edit made since is the window's still (Ctrl+S keeps it in the XMP), so the job
+        // takes each file's from here, as it is shown.
+        for (const std::wstring& f : b->files) {
+            const FileAdjust* fa = AdjustOf(f);
+            if (fa) b->edits.emplace(ToLower(f), XmpAdjustForm(fa->set));
+        }
     }
-    if (files_.empty() || currentPath_.empty()) return;
-    if (save_) {
-        Toast(L"A file is being saved: try again when it is done", 1800);
-        return;
-    }
-    if (browse_.on) BrowseCommit();
+    LaunchBatch(std::move(b));
+}
+
+void App::StartFileJob(BatchKind kind, const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files)
+{
+    if (batch_ || save_) return;
+    if (browse_.on) BrowseCommit();  // the highlighted file's colour edit into its XMP first: the file goes as it is on disk
     auto b = std::make_unique<Batch>();
     b->kind = kind;
-    b->files = files_;
-    b->quality = int(settings_.saveQuality);
-    const std::wstring folder = DirectoryOf(files_.front());
-    const std::wstring count = std::to_wstring(b->files.size()) + (b->files.size() == 1 ? L" image" : L" images");
-    TASKDIALOGCONFIG tc{sizeof(tc)};
-    tc.hwndParent = hwnd_;
-    tc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-    tc.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    std::wstring content;
-    int button = IDCANCEL, radio = 0;
-    BOOL verify = FALSE;
-    switch (kind) {
-    case BatchKind::Convert: {
-        const std::wstring q = std::to_wstring(b->quality);
-        const std::wstring jpeg = L"JPEG, quality " + q + L" (8-bit)", webp = L"WebP, quality " + q + L" (8-bit)";
-        const TASKDIALOG_BUTTON radios[] = {{kBatchPng, L"PNG (lossless)"}, {kBatchTiff, L"TIFF (lossless)"},
-                                            {kBatchJph, L"JPH, HTJ2K (lossless)"}, {kBatchJpeg, jpeg.c_str()}, {kBatchWebp, webp.c_str()}};
-        const TASKDIALOG_BUTTON buttons[] = {{IDOK, L"Convert"}};
-        content = count + L" of " + folder + L".\nEach is written as a new file beside it (name.png, or name (2).png when that is taken), "
-                  L"with its ICC profile, EXIF and XMP (a colour edit kept there stays). Files already of that type, and float or HDR "
-                  L"images for JPEG and WebP, are left alone.";
-        tc.pszWindowTitle = L"Batch convert";
-        tc.pszMainInstruction = L"Convert the folder's images to";
-        tc.pszContent = content.c_str();
-        tc.pRadioButtons = radios;
-        tc.cRadioButtons = UINT(std::size(radios));
-        tc.nDefaultRadioButton = kBatchPng;
-        tc.pButtons = buttons;
-        tc.cButtons = UINT(std::size(buttons));
-        tc.nDefaultButton = IDOK;
-        tc.pszVerificationText = L"Move the originals to the Recycle Bin";
-        if (FAILED(TaskDialogIndirect(&tc, &button, &radio, &verify)) || button != IDOK) return;
-        b->type = UINT(radio);
-        b->recycle = verify != FALSE;
-        b->title = std::wstring(L"Converting to ") + TypeName(b->type);
-        break;
+    b->title = title;
+    b->folder = folder;
+    b->files = std::move(files);
+    LaunchBatch(std::move(b));
+}
+
+void App::LaunchBatch(std::unique_ptr<Batch> b)
+{
+    // Where they are in the list (the folder may have been read again while a dialog asked).
+    {
+        std::unordered_set<std::wstring> want;
+        for (const std::wstring& f : b->files) want.insert(ToLower(f));
+        b->files.clear();
+        for (size_t i = 0; i < files_.size(); ++i)
+            if (want.count(ToLower(files_[i]))) {
+                b->files.push_back(files_[i]);
+                b->rows.push_back(int(i));
+            }
     }
-    case BatchKind::Bake: {
-        const TASKDIALOG_BUTTON buttons[] = {{IDOK, L"Put them into the pixels"}};
-        content = L"The colour edits kept in the XMP of the " + count + L" of " + folder +
-                  L" go into their pixels, and out of their XMP. The files are written over: JPEG and lossy WebP encoded again at "
-                  L"quality " + std::to_wstring(b->quality) + L", PNG, TIFF, JPH and lossless WebP stay lossless. Files without "
-                  L"one, of other types, of several pages or frames are left alone.";
-        tc.pszWindowTitle = L"Batch: XMP colour into the pixels";
-        tc.pszMainInstruction = L"Put the XMP colour edits into the pixels?";
-        tc.pszContent = content.c_str();
-        tc.pButtons = buttons;
-        tc.cButtons = UINT(std::size(buttons));
-        tc.nDefaultButton = IDCANCEL;
-        tc.pszMainIcon = TD_WARNING_ICON;
-        if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, nullptr)) || button != IDOK) return;
-        b->title = L"Putting XMP colour into the pixels";
-        break;
-    }
-    case BatchKind::Resize: {
-        std::wstring text;
-        if (!AskBatchSize(hwnd_, count, text)) return;
-        BatchSize probe;
-        std::wstring norm, why;
-        if (!BatchSizeOf(text, 3000, 2000, ResizeFit::Crop, probe, norm, why)) {
-            Toast(why.empty() ? L"No size typed" : why, 2200);
-            return;
-        }
-        ResizeFit fit = LoadRecentSizes().fit;
-        if (probe.box) {  // a width and a height: how an image of another ratio fits them
-            const TASKDIALOG_BUTTON radios[] = {{int(ResizeFit::Crop) + 1, L"Crop to fill (the middle part kept)"},
-                                                {int(ResizeFit::Stretch) + 1, L"Stretch (squashed to that ratio)"},
-                                                {int(ResizeFit::Inside) + 1, L"Fit inside (the ratio kept, one side smaller)"}};
-            const TASKDIALOG_BUTTON buttons[] = {{IDOK, L"Resize"}};
-            content = L"Images of another aspect ratio than " + norm + L":";
-            tc.pszWindowTitle = L"Batch resize";
-            tc.pszMainInstruction = L"How do the images fit the size?";
-            tc.pszContent = content.c_str();
-            tc.pRadioButtons = radios;
-            tc.cRadioButtons = UINT(std::size(radios));
-            tc.nDefaultRadioButton = int(fit) + 1;
-            tc.pButtons = buttons;
-            tc.cButtons = UINT(std::size(buttons));
-            tc.nDefaultButton = IDOK;
-            if (FAILED(TaskDialogIndirect(&tc, &button, &radio, nullptr)) || button != IDOK) return;
-            fit = ResizeFit(std::clamp(radio - 1, 0, 2));
-        }
-        if (shot_.out.empty()) RememberSize(norm, fit);
-        b->size = norm;
-        b->fit = fit;
-        b->title = L"Resizing to " + norm;
-        break;
-    }
-    case BatchKind::QuickColor: {
-        b->set = QuickColor();
-        if (b->set.Empty()) {
-            Toast(L"No quick colour yet: adjust the colour of an image first (B, H, J, U, C, T)", 2600);
-            return;
-        }
-        const TASKDIALOG_BUTTON buttons[] = {{IDOK, L"Apply to all"}};
-        content = L"Quick colour (" + ColourSummary(b->set) + L") goes into the XMP of the " + count + L" of " + folder +
-                  L", in place of a colour edit kept there. Their pixels stay as they are.";
-        tc.pszWindowTitle = L"Batch quick colour";
-        tc.pszMainInstruction = L"Apply quick colour to every image of the folder?";
-        tc.pszContent = content.c_str();
-        tc.pButtons = buttons;
-        tc.cButtons = UINT(std::size(buttons));
-        tc.nDefaultButton = IDCANCEL;
-        if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, nullptr)) || button != IDOK) return;
-        b->title = L"Quick colour";
-        break;
-    }
-    }
+    if (b->files.empty()) return;
+    // What a key, the mouse or a controller holds ends here, and the list comes up.
+    if (toolDrag_) ToolRelease(false);
+    if (measureDrag_) MeasureRelease();
+    if (pagePlaying_) SetPagePlay(false);
+    EndSliderDrag();
+    EndSpace();
+    EndKeyPan();
+    EndKeyZoom();
+    EndKeyMove();
+    EndNoAdjust();
+    EndButtonRepeat();
+    controllerAxes_.clear();
+    helpPage_ = 0;
+    slider_.waiting = SliderKind::None;
+    slider_.filesHeld = slider_.framesHeld = slider_.leaving = false;
+    KillTimer(hwnd_, kTimerEdgeHover);
+    KillTimer(hwnd_, kTimerEdgeLeave);
+    BrowseOpen();
+    browse_.held = browse_.autoConfirm = browse_.fling = false;
+    browse_.keyDown = 0;
+    browse_.hotRow = -1;
+    KillTimer(hwnd_, kTimerBrowseLoad);
+    KillTimer(hwnd_, kTimerBrowseConfirm);
+    if (b->kind != BatchKind::Copy) loader_.Request({});  // the images read ahead: the job has the computer, and its files
     if (xmpWriter_) xmpWriter_->Wait();  // what Deneb was writing, first
+    b->pictureSide = uint32_t(std::clamp(std::max(clientW_, clientH_), 800, 2048));
     b->gpuRaw = settings_.gpuDecode;
     b->lens = settings_.lensCorrection;
     b->cameraColor = settings_.cameraColor;
@@ -1098,7 +1258,7 @@ void App::StartBatch(BatchKind kind)
         job->finished = true;
         PostMessageW(job->notify, kMsgBatch, 0, 0);
     });
-    Toast(job->title + L"  ·  " + count + L"  ·  Esc or Batch > Cancel stops it", 2200);
+    BatchFollow();
     Invalidate();
 }
 
@@ -1108,115 +1268,148 @@ void App::RunBatch(Batch& b)
     const auto post = [&] {
         if (!b.posted.exchange(true) && !PostMessageW(b.notify, kMsgBatch, 0, 0)) b.posted = false;
     };
-    for (const std::wstring& path : b.files) {
-        if (b.cancel) break;
+    // The file it is on, decoded, for the window to show while it is written (set: the colour edit its XMP keeps).
+    const auto show = [&](size_t i, Image& img, const Xmp* xmp) {
+        const double t0 = NowMs();
+        const ImagePtr p = PictureOf(img, b.pictureSide);
+        if (!p) return;
+        AdjustSet set;
+        if (xmp) xmp->Adjustment(set);
+        if (LogEnabled()) Log("batch: a picture of %ux%u in %.1f ms", p->width, p->height, NowMs() - t0);
         {
             std::lock_guard lk(b.m);
-            b.now = FileNameOf(path);
+            b.picture = p;
+            b.pictureOf = i;
+            b.pictureSet = std::move(set);
         }
+        post();
+    };
+    for (size_t i = 0; i < b.files.size(); ++i) {
+        if (b.cancel) break;
+        const std::wstring& path = b.files[i];
+        const double t0 = NowMs();
+        b.part = 0;
+        b.at = i;
         post();
         std::string err;
         Outcome out = Outcome::Failed;
         std::wstring made, became;
+        bool went = false;  // no longer there
+        bool lookLeft = false;  // SaveTo: a preset's stretch or colour map was left out on it
+        // The file as it is to the job's folder, copied or moved (never over another file).
+        const auto send = [&](bool move) {
+            const std::wstring target = FreeFileName(b.folder, FileNameOf(path));
+            if (target.empty()) {
+                err = "no free name";
+                return Outcome::Failed;
+            }
+            double posted = NowMs();
+            if (!SendFileTo(path, target, move, [&](uint64_t done, uint64_t total) {
+                    b.part = total ? double(done) / double(total) : 0.0;
+                    if (const double now = NowMs(); now - posted > 30) {  // the bar goes on within a large file
+                        posted = now;
+                        post();
+                    }
+                    return !b.cancel;
+                }, err)) return Outcome::Failed;
+            made = target;
+            if (move) {
+                became = target;
+                went = true;
+            }
+            return Outcome::Done;
+        };
         try {
-            const std::wstring ext = ExtensionOf(path), folder = DirectoryOf(path);
+            const std::wstring ext = ExtensionOf(path);
             switch (b.kind) {
-            case BatchKind::Convert: {
-                const unsigned type = b.type;
-                if (TypeOfExt(ext) == type) { out = Outcome::Skipped; break; }
-                const ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err);
+            case BatchKind::SaveTo: {
+                // Each is saved to the folder as a new file, its original where it is. A file with nothing to do (of
+                // the type already, no colour edit to put into the pixels or to keep in its XMP, no size) is copied
+                // as it is, with its sidecars.
+                const unsigned own = TypeOfExt(ext);
+                Xmp xmp;
+                const std::string packet = ReadXmpPacket(path);
+                bool hasXmp = !packet.empty() && xmp.Parse(packet);
+                AdjustSet kept;
+                const bool inXmp = hasXmp && xmp.Adjustment(kept);  // the colour edit its XMP keeps
+                // The list was closed: the window's colour edit of the file stands in for its XMP's (made since, and not
+                // kept there yet), so that what was shown is what is saved.
+                const auto window = b.edits.find(ToLower(path));
+                AdjustSet set = window != b.edits.end() ? window->second : kept;
+                bool other = !SameColour(set, kept);           // not what its XMP keeps
+                bool bake = b.bake && !set.Empty();            // into the pixels, and out of the XMP
+                bool touch = other || (b.bake && inXmp);       // the copy's XMP is written, with the edit it has now or without one
+                const bool typed = !b.type || own == b.type;   // of the type already: whether chosen or "as it is"
+                if (typed && !b.preset && !bake && !touch && b.size.empty()) { out = send(false); break; }
+                ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err, b.cancel);
                 if (!img) break;
-                const bool lossy = type == kBatchJpeg || type == kBatchWebp;
-                if (lossy && (img->type == PixelType::F32 || img->color.IsHdr())) { out = Outcome::Skipped; break; }
+                show(i, *img, hasXmp ? &xmp : nullptr);
+                // A colour preset: its colour edit in place of that one (on what kind of image, the pixels say), and its
+                // stretch, colour map and relief into the pixels of a gray image; an XMP has no place for them.
+                PresetLook look;
+                bool looks = false;
+                if (b.preset) {
+                    set = PresetColour(*b.preset, set, img->IsCmyk(), img->srcChannels <= 2);
+                    other = !SameColour(set, kept);
+                    bake = b.bake && !set.Empty();
+                    touch = other || (b.bake && inXmp);
+                    if (b.bake) looks = PresetLookOn(*b.preset, *img, look, lookLeft);  // (fitted to the file's own values)
+                    if (typed && !bake && !touch && !looks && b.size.empty()) { out = send(false); break; }
+                }
+                hasXmp = hasXmp || (!b.bake && other && !set.Empty());  // a colour edit of its own, in an XMP of its own if the file had none
+                const ImagePtr read = img;  // (as decoded: how its file keeps it, LosslessOwn)
+                if (looks && !(img = PutPresetLook(img, look, bake ? set : AdjustSet{}))) { err = "out of memory"; break; }
+                // As it is: its own type, or PNG for one Deneb cannot write. A type chosen that cannot hold the image
+                // (JPEG, WebP, BMP: 8-bit; JPEG XL: no float) leaves the file alone, as the dialog's note says.
+                unsigned type = b.type ? b.type : own;
+                const bool narrow = type == kBatchJpeg || type == kBatchWebp || type == kBatchBmp;  // 8-bit
+                const bool cannot = (narrow && (img->type == PixelType::F32 || img->color.IsHdr())) || (type == kBatchJxl && img->type == PixelType::F32);
+                if (b.type && cannot) { out = Outcome::Skipped; break; }
+                if (!b.type && (!type || cannot)) type = kBatchPng;
+                const bool lossless = b.type ? b.lossless : LosslessOwn(type, *read);
+                // The colour edit, into the pixels and out of the XMP (a K curve is of a CMYK picture's inks); the
+                // window's or a preset's, not baked, kept in the copy's XMP, as Ctrl+S keeps it in a file's.
+                if (bake && !looks) {
+                    if (!img->IsCmyk()) set.curves[kCurveK] = Curve{};
+                    ApplyAdjust(*img, set);
+                }
+                if (touch) xmp.SetAdjustment(b.bake ? AdjustSet{} : set, !img->IsCmyk());
+                ImagePtr sized = img;
+                if (!b.size.empty()) {
+                    BatchSize size;
+                    std::wstring norm, why;
+                    if (!BatchSizeOf(b.size, img->width, img->height, b.fit, size, norm, why)) { err = WideToUtf8(why); break; }
+                    ImagePtr part = img;
+                    if (size.cropW && size.cropH) part = CropImage(*img, size.cropX, size.cropY, size.cropW, size.cropH);
+                    sized = part ? ResizeImage(*part, size.width, size.height) : nullptr;
+                    if (!sized) { err = "could not resize"; break; }
+                    if (hasXmp) {
+                        if (size.cropW) xmp.MapRegions([](double&, double&, double&, double&) { return false; }, 0, 0);  // cut: tags go
+                        else if (sized->width != img->width || sized->height != img->height)
+                            xmp.MapRegions([](double&, double&, double&, double&) { return true; }, sized->width, sized->height);  // (their place is relative)
+                    }
+                }
                 SourceMeta meta;
                 ReadSourceMeta(path, meta);
                 AddExifSpaceIcc(meta, path);
                 meta.orientation = 1;  // (the decoder turned the pixels)
-                Xmp xmp;
-                const std::string packet = ReadXmpPacket(path);
-                const bool hasXmp = !packet.empty() && xmp.Parse(packet);
+                if (looks && look.Drawn()) meta.icc = Buffer();  // a colour map's colours are sRGB, not the file's profile's
                 if (hasXmp) xmp.DropPixelFields();
-                const std::wstring target = FreeFileName(folder, StemOf(path) + L"." + ExtOfType(type));
+                const std::wstring target = FreeFileName(b.folder, StemOf(path) + L"." + ExtOfType(type));
                 if (target.empty()) { err = "no free name"; break; }
-                if (!WriteImage(*img, target, type, b.quality, false, meta, hasXmp ? &xmp : nullptr, err)) break;
-                made = target;
-                if (b.recycle && MoveToRecycleBin(path)) {
-                    CarrySidecar(path, L"", false);  // its name.ext.xmp too
-                    became = target;
-                }
-                out = Outcome::Done;
-                break;
-            }
-            case BatchKind::Bake: {
-                const unsigned type = TypeOfExt(ext);
-                if (!type) { out = Outcome::Skipped; break; }
-                Xmp xmp;
-                const std::string packet = ReadXmpPacket(path);
-                AdjustSet set;
-                if (packet.empty() || !xmp.Parse(packet) || !xmp.Adjustment(set) || set.Empty()) { out = Outcome::Skipped; break; }
-                const ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err);
-                if (!img) break;
-                if (img->pageCount > 1 || img->animated) { out = Outcome::Skipped; break; }
-                const bool lossless = type == kBatchWebp && LosslessWebpImage(*img);
-                ApplyAdjust(*img, set);
-                SourceMeta meta;
-                ReadSourceMeta(path, meta);
-                AddExifSpaceIcc(meta, path);
-                meta.orientation = 1;
-                xmp.SetAdjustment({});
-                xmp.DropPixelFields();
-                if (!WriteImage(*img, path, type, b.quality, lossless, meta, &xmp, err)) break;
-                out = Outcome::Done;
-                break;
-            }
-            case BatchKind::Resize: {
-                const ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err);
-                if (!img) break;
-                BatchSize size;
-                std::wstring norm, why;
-                if (!BatchSizeOf(b.size, img->width, img->height, b.fit, size, norm, why)) {
-                    err = WideToUtf8(why);
-                    break;
-                }
-                ImagePtr part = img;
-                if (size.cropW && size.cropH) part = CropImage(*img, size.cropX, size.cropY, size.cropW, size.cropH);
-                ImagePtr sized = part ? ResizeImage(*part, size.width, size.height) : nullptr;
-                if (!sized) { err = "could not resize"; break; }
-                unsigned type = TypeOfExt(ext);
-                if (!type || ((type == kBatchJpeg || type == kBatchWebp) && (sized->type == PixelType::F32 || sized->color.IsHdr())))
-                    type = kBatchPng;
-                const bool lossless = type == kBatchWebp && LosslessWebpImage(*img);
-                SourceMeta meta;
-                ReadSourceMeta(path, meta);
-                AddExifSpaceIcc(meta, path);
-                meta.orientation = 1;
-                Xmp xmp;
-                const std::string packet = ReadXmpPacket(path);
-                const bool hasXmp = !packet.empty() && xmp.Parse(packet);
-                if (hasXmp) {
-                    xmp.DropPixelFields();
-                    if (size.cropW) xmp.MapRegions([](double&, double&, double&, double&) { return false; }, 0, 0);  // cut: tags go
-                }
-                const std::wstring target = FreeFileName(folder, StemOf(path) + L"_" + std::to_wstring(size.width) + L"x" +
-                                                                     std::to_wstring(size.height) + L"." + ExtOfType(type));
-                if (target.empty()) { err = "no free name"; break; }
-                if (!WriteImage(*sized, target, type, b.quality, lossless, meta, hasXmp ? &xmp : nullptr, err)) break;
+                if (!WriteImage(*sized, target, type, b.quality, lossless, meta, hasXmp ? &xmp : nullptr, err, b.cancel)) break;
                 made = target;
                 out = Outcome::Done;
                 break;
             }
-            case BatchKind::QuickColor: {
-                Xmp xmp;
-                const std::string packet = ReadXmpPacket(path);
-                if (!packet.empty()) xmp.Parse(packet);
-                AdjustSet now;
-                xmp.Adjustment(now);
-                if (SameColour(now, b.set)) { out = Outcome::Skipped; break; }
-                xmp.SetAdjustment(b.set);
-                if (!WriteXmp(path, xmp, err)) break;
+            case BatchKind::Move:
+            case BatchKind::Copy: out = send(b.kind == BatchKind::Move); break;
+            case BatchKind::Delete:
+                if (!MoveToRecycleBin(path)) { err = "not moved to the Recycle Bin"; break; }
+                CarrySidecar(path, L"", false);  // its name.ext.xmp goes with it
+                went = true;
                 out = Outcome::Done;
                 break;
-            }
             }
         } catch (const std::exception& e) {
             err = e.what();
@@ -1225,14 +1418,19 @@ void App::RunBatch(Batch& b)
             err = "failed";
             out = Outcome::Failed;
         }
-        if (out == Outcome::Failed) Log("batch: %s: %s", WideToUtf8(FileNameOf(path)).c_str(), err.c_str());
+        if (out == Outcome::Failed && b.cancel) out = Outcome::Stopped;
+        if (LogEnabled())
+            Log("batch: %s: %s in %.0f ms", WideToUtf8(FileNameOf(path)).c_str(),
+                out == Outcome::Done ? "done" : out == Outcome::Skipped ? "left alone" : out == Outcome::Stopped ? "stopped" : err.c_str(), NowMs() - t0);
+        if (out == Outcome::Stopped) break;
         {
             std::lock_guard lk(b.m);
+            b.results.emplace_back(i, out == Outcome::Done ? BatchMark::Done : out == Outcome::Skipped ? BatchMark::Skipped : BatchMark::Failed);
             if (out == Outcome::Done) {
                 ++b.ok;
-                if (b.kind == BatchKind::Bake || b.kind == BatchKind::QuickColor) b.changed.push_back(path);
+                b.lookLeft += lookLeft;
                 if (!made.empty()) b.made.push_back(made);
-                if (!became.empty()) b.gone.emplace_back(path, became);
+                if (went) b.gone.emplace_back(path, became);
             } else if (out == Outcome::Skipped) {
                 ++b.skipped;
             } else {
@@ -1240,6 +1438,7 @@ void App::RunBatch(Batch& b)
                 if (b.firstError.empty()) b.firstError = FileNameOf(path) + L": " + Utf8ToWide(err.empty() ? "failed" : err);
             }
         }
+        b.part = 0;
         ++b.done;
         post();
     }
@@ -1250,71 +1449,132 @@ void App::OnBatch()
     if (!batch_) return;
     Batch& b = *batch_;
     b.posted = false;
-    std::vector<std::wstring> changed;
+    std::vector<std::pair<size_t, BatchMark>> results;
+    ImagePtr picture;
+    size_t pictureOf = 0;
+    AdjustSet pictureSet;
     {
         std::lock_guard lk(b.m);
-        changed.swap(b.changed);
+        results.swap(b.results);
+        picture.swap(b.picture);
+        pictureOf = b.pictureOf;
+        pictureSet = std::move(b.pictureSet);
     }
-    bool reload = false;
-    for (const std::wstring& f : changed) {
-        // Its XMP (and, put into the pixels, its pixels) changed: what Deneb holds of it is read again.
-        const std::wstring key = ToLower(f);
-        const auto it = xmps_.find(key);
-        const AdjustSet oldKept = it != xmps_.end() ? XmpAdjustForm(it->second.kept) : AdjustSet{};
-        xmps_.erase(key);
-        thumbs_.ForgetInfo(f);
-        const bool current = !_wcsicmp(f.c_str(), currentPath_.c_str());
-        FileAdjust* fa = AdjustOf(f);
-        const bool fromXmp = fa && SameColour(fa->set, oldKept);  // what it shows came from the XMP
-        if (b.kind == BatchKind::Bake) {
-            thumbs_.Forget(f);
-            loader_.Evict(f);
-            if (fromXmp) adjusts_.erase(key);
-            if (current) reload = true;
-        } else if (fromXmp || !fa) {
-            if (current && image_ && !_wcsicmp(SourceFile(ShownPath()).c_str(), f.c_str())) {
-                FileAdjust& now = adjusts_[key];
-                const AdjustSet before = now.set;
-                now.set = XmpFor(f).kept;
-                if (!image_->IsCmyk()) now.set.curves[kCurveK] = Curve{};  // (as TakeXmp: K's curve is of CMYK only)
-                if (!(before == now.set)) now.history.Record(before, now.set);
-            } else {
-                adjusts_.erase(key);  // the new one is applied when it is shown
-            }
-        }
-        if (browse_.snapValid && !_wcsicmp(SourceFile(browse_.snapPath).c_str(), f.c_str())) {
-            const FileAdjust* now = AdjustOf(browse_.snapPath);
-            browse_.snap = now ? now->set : AdjustSet{};
-        }
+    for (const auto& [i, mark] : results) {
+        const std::wstring key = ToLower(b.files[i]);
+        b.marks[key] = mark;
+        if (mark != BatchMark::Failed) picked_.erase(key);  // those left (failed, or not done when it is stopped) stay picked
     }
-    if (reload) Reload();
-    if (!b.finished) {
-        Invalidate();
+    if (b.finished) {
+        BatchOver();
         return;
     }
-    // Over: the thread ends, the folder is read again when files came or went.
-    if (b.thread.joinable()) b.thread.join();
-    std::wstring summary = b.title + (b.cancel ? L" stopped: " : L": ") + std::to_wstring(b.ok) + L" done";
+    if (!b.cancel) BatchFollow();
+    // The picture of the file it is on, where the window has none of it yet.
+    if (picture && index_ == b.rows[pictureOf] && (!shown_ || _wcsicmp(SourceFile(shown_->path).c_str(), currentPath_.c_str()) != 0)) {
+        // With the colour edit its XMP keeps, as the file is shown (TakeXmp); a K curve is of its inks, not of this picture.
+        if (!pictureSet.Empty() && pictureSet.curves[kCurveK].Empty() && !AdjustOf(currentPath_)) {
+            XmpFor(currentPath_);  // (what it keeps: the list says so)
+            adjusts_[ToLower(currentPath_)].set = pictureSet;
+        }
+        auto e = std::make_shared<CacheEntry>();
+        e->path = currentPath_;
+        e->preview = std::move(picture);
+        ShowEntry(e, true);
+        Invalidate();
+    }
+    InvalidateOverlay();
+}
+
+// The highlight to the file the job is on, as a held key moves it: what is cached of it shows, nothing is decoded for it
+// (but for a copy that takes a while).
+void App::BatchFollow()
+{
+    if (!batch_) return;
+    const size_t at = std::min<size_t>(batch_->at, batch_->rows.size() - 1);
+    const int row = batch_->rows[at];
+    if (row == index_ || row < 0 || size_t(row) >= files_.size()) return;
+    browse_.autoConfirm = false;
+    Navigate(row, false);
+    if (batch_->kind == BatchKind::Copy) SetTimer(hwnd_, kTimerBrowseLoad, 150, nullptr);
+}
+
+// The job is over (or stopped): its thread ends, the list has what it left, and the file it was on is read and shown.
+void App::BatchOver()
+{
+    if (batch_->thread.joinable()) batch_->thread.join();
+    const std::unique_ptr<Batch> over = std::move(batch_);  // (the keys and the mouse are the window's again)
+    Batch& b = *over;
+    KillTimer(hwnd_, kTimerBrowseLoad);
+    const size_t left = b.files.size() - b.ok - b.skipped - b.failed;
+    std::wstring summary = b.title + (b.cancel && left ? L" stopped: " : L": ") + std::to_wstring(b.ok) + L" done";
     if (b.skipped) summary += L", " + std::to_wstring(b.skipped) + L" left alone";
     if (b.failed) summary += L", " + std::to_wstring(b.failed) + L" failed (" + b.firstError + L")";
+    if (left) summary += L", " + std::to_wstring(left) + L" not done";
+    if (b.lookLeft) summary += L"  \u00B7  the preset's stretch or colour map left out on " + std::to_wstring(b.lookLeft) + L" (colour, or another kind of image)";
     Log("batch over: %s", WideToUtf8(summary).c_str());
-    const bool rescan = b.kind == BatchKind::Convert || b.kind == BatchKind::Resize, failed = b.failed > 0;
-    std::wstring reopen;
-    for (const auto& [from, to] : b.gone)
-        if (!_wcsicmp(from.c_str(), currentPath_.c_str())) reopen = to;
-    batch_.reset();
-    if (!reopen.empty()) OpenPath(reopen);  // the file on screen went to the Recycle Bin: what it became
-    else if (rescan && !currentPath_.empty()) StartDirScan(currentPath_);
-    Toast(summary, failed ? 5000 : 3200);
+    // From here on as if a key had brought the highlight there and been let go: its image, once up, is opened and the
+    // list goes, picked or not.
+    browse_.autoConfirm = true;
+    browse_.keyDown = 0;
+    const FolderUse use = b.kind == BatchKind::Move ? FolderUse::Move : b.kind == BatchKind::SaveTo ? FolderUse::Save : FolderUse::Copy;
+    if (b.kind != BatchKind::Delete && b.ok) RememberFolder(b.folder, use);
+    if (b.Leaves()) {
+        std::vector<std::wstring> gone;
+        for (const auto& [from, to] : b.gone) {
+            if (!to.empty()) CarryFileState(from, to);
+            gone.push_back(from);
+        }
+        if (!gone.empty()) DropFiles(gone, summary);
+        else RequestAround();
+        if (files_.empty()) BrowseClose(true);
+    } else {
+        RequestAround();
+        UpdateTitle();
+    }
+    const bool wrote = b.kind == BatchKind::SaveTo || b.kind == BatchKind::Copy;  // new files in the folder, maybe this one
+    if (!currentPath_.empty() && (wrote || batchRescan_)) StartDirScan(currentPath_);
+    batchRescan_ = false;
+    if (browse_.autoConfirm && BrowseImageUp()) SetTimer(hwnd_, kTimerBrowseConfirm, 500, nullptr);
+    Toast(summary, b.failed ? 5000 : 3200);
     Invalidate();
     if (closeAfterBatch_) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
 }
 
+// Files gone from the folder (moved away, deleted), many at once: the list without them, the image on screen the one
+// after it where it is one of them (DropCurrent).
+void App::DropFiles(const std::vector<std::wstring>& gone, const std::wstring& toast)
+{
+    std::unordered_set<std::wstring> keys;
+    for (const std::wstring& f : gone) {
+        keys.insert(ToLower(f));
+        loader_.Evict(f);
+    }
+    const bool current = keys.erase(ToLower(currentPath_)) > 0;
+    for (auto it = adjusts_.begin(); it != adjusts_.end();)
+        it = keys.count(it->first.substr(0, it->first.find(L'|'))) ? adjusts_.erase(it) : std::next(it);
+    for (const std::wstring& k : keys) {
+        orients_.erase(k);
+        xmps_.erase(k);
+        picked_.erase(k);
+    }
+    files_.erase(std::remove_if(files_.begin(), files_.end(), [&](const std::wstring& f) { return keys.count(ToLower(f)) != 0; }), files_.end());
+    index_ = std::max(0, FindPath(files_, currentPath_));
+    ++filesGen_;
+    deleteSeq_ = scanSeq_;  // folder lists read before now may still hold them
+    if (current) DropCurrent(currentPath_, toast);
+    else RequestAround();
+    browse_.pos = browse_.view = std::max(0, index_);  // (no glide over those that are gone)
+    browse_.vel = 0;
+    UpdateTitle();
+}
+
 void App::CancelBatch()
 {
-    if (!batch_) return;
+    if (!batch_ || batch_->cancel) return;
     batch_->cancel = true;
-    Toast(L"Stopping the batch job after the file it is on…", 1500);
+    BatchFollow();     // at the file it is on, which is read now
+    if (!batch_->Leaves()) RequestAround();  // (those: once it is known which are gone)
     Invalidate();
 }
 

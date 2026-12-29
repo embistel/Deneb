@@ -197,13 +197,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             continue;
         }
         if (a == L"--debug-info") { shot.info = shot.debugInfo = true; continue; }  // the panel with its debug section
-        if (a == L"--help-overlay") { shot.help = true; continue; }
+        if (a == L"--help-overlay") {  // [1..3]: the page of the quick help
+            const bool page = i + 1 < argc && argv[i + 1].size() == 1 && argv[i + 1][0] >= L'1' && argv[i + 1][0] <= L'3';
+            shot.help = page ? _wtoi(next().c_str()) : 1;
+            continue;
+        }
         if (a == L"--copy") { shot.copy = true; continue; }
         if (a == L"--gdi") { shot.gdi = true; continue; }
         if (a == L"--filter") { shot.filter = next(); continue; }
         if (a == L"--background") { shot.background = next(); continue; }
         if (a == L"--grid") { shot.grid = next(); continue; }
         if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
+        if (a == L"--status-style") { shot.statusStyle = next(); continue; }
+        if (a == L"--adjust-style") { shot.adjustStyle = next(); continue; }
         if (a == L"--pointer-value") { shot.pointerValue = next(); continue; }
         if (a == L"--gpu-codec") { shot.gpuCodec = next(); continue; }
         if (a == L"--igpu") { shot.igpu = next(); continue; }
@@ -268,6 +274,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--relief") { shot.relief = std::max(0.0f, float(_wtof(next().c_str()))); continue; }  // (auto: 0)
         if (a == L"--color-bar") { shot.colorBar = true; continue; }
         if (a == L"--colormap-shape") { shot.mapShape = float(_wtof(next().c_str())); continue; }
+        if (a == L"--preset") { shot.preset = next(); continue; }
         if (a == L"--curve") { shot.curves[0] = next(); continue; }
         if (a == L"--curve-r") { shot.curves[1] = next(); continue; }
         if (a == L"--curve-g") { shot.curves[2] = next(); continue; }

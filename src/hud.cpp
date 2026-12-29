@@ -49,6 +49,7 @@ void Hud::SetDpiScale(float s)
 {
     scale_ = s;
     monoCell_ = 0.0f;
+    islandWidth_ = 0.0f;
     if (!dwrite_) return;
     ui_.Reset();
     uiTrim_.Reset();
@@ -303,34 +304,68 @@ float Hud::LensIcon(bool corrected, float x, float midY)
     return side;
 }
 
+float Hud::StatusIcons(ShownChannel c, const StatusStrip& strip, int lens, float x, float midY, float maxStrip)
+{
+    if (c != ShownChannel::None && badge_) x += ChannelIcon(c, x, midY) + 7.0f * scale_;
+    if (badge_) {
+        const float sw = PageStrip(strip, x, midY, maxStrip);
+        if (sw > 0) x += sw + 9.0f * scale_;
+    }
+    if (lens >= 0) x += LensIcon(lens > 0, x, midY) + 7.0f * scale_;
+    return x;
+}
+
+namespace {
+const D2D1_COLOR_F kStatusDark = {0.05f, 0.05f, 0.06f, 0.78f};  // what the status panel is drawn on
+const D2D1_COLOR_F kStatusInk = {0.86f, 0.88f, 0.92f, 1.0f};    // its text, as the channel icon
+const D2D1_COLOR_F kStatusGold = {1.0f, 0.86f, 0.45f, 1.0f};    // its right text, and the tags
+}
+
+float Hud::TagsWidth(const std::vector<std::wstring>& tags, std::vector<float>& each)
+{
+    float width = 0.0f;
+    if (!badge_) return width;
+    for (const std::wstring& t : tags) {
+        each.push_back(std::round(std::max(std::round(14.0f * scale_), TextSize(t, badge_.Get()).width + 8.0f * scale_)));
+        width += each.back() + (each.size() > 1 ? std::round(3.0f * scale_) : 0.0f);
+    }
+    return width;
+}
+
+void Hud::DrawTags(const std::vector<std::wstring>& tags, const std::vector<float>& each, float x, float midY)
+{
+    if (each.empty()) return;
+    const float side = std::round(14.0f * scale_), top = std::round(midY - side * 0.5f);
+    x = std::round(x);
+    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);  // TextSize leaves it leading
+    badge_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    for (size_t i = 0; i < each.size(); ++i) {
+        const D2D1_RECT_F box = D2D1::RectF(x, top, x + each[i], top + side);
+        SetBrush(kStatusGold);
+        dc_->FillRoundedRectangle(D2D1::RoundedRect(box, 2.5f * scale_, 2.5f * scale_), brush_.Get());
+        SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f));  // the bar's own dark, as the channel icon's
+        dc_->DrawText(tags[i].c_str(), UINT32(tags[i].size()), badge_.Get(), box, brush_.Get());
+        x += each[i] + std::round(3.0f * scale_);
+    }
+    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+}
+
 void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel, const StatusStrip& strip, int lens,
                     const std::vector<std::wstring>& tags)
 {
     const float w = float(renderer_->Width()), h = float(renderer_->Height()), bh = StatusBarHeight();
-    SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 0.78f));
+    SetBrush(kStatusDark);
     dc_->FillRectangle(D2D1::RectF(0, h - bh, w, h), brush_.Get());
     const float pad = 8.0f * scale_;
-    const D2D1_COLOR_F gold = D2D1::ColorF(1.0f, 0.86f, 0.45f, 1.0f);  // the right text's
     // The tags at the right end, laid out first: the right text ends a gap short of them.
-    const float side = std::round(14.0f * scale_), tagGap = std::round(3.0f * scale_);
     std::vector<float> tagW;
-    float tagsW = 0.0f;
-    if (badge_)
-        for (const std::wstring& t : tags) {
-            tagW.push_back(std::round(std::max(side, TextSize(t, badge_.Get()).width + 8.0f * scale_)));
-            tagsW += tagW.back() + (tagW.size() > 1 ? tagGap : 0.0f);
-        }
+    const float tagsW = TagsWidth(tags, tagW);
     const float rightEnd = w - pad - (tagsW > 0 ? tagsW + 7.0f * scale_ : 0.0f);
     // Where the two meet, the right one (the pixel under the pointer) wins: the left one stops a gap short of it.
     const float leftEnd = std::max(pad, rightEnd - (right.empty() ? 0.0f : TextSize(right, mono_.Get()).width + 2 * pad));
-    float textX = channel == ShownChannel::None || !badge_ ? pad : pad + ChannelIcon(channel, pad, h - bh * 0.5f) + 7.0f * scale_;
-    if (badge_) {
-        // At most a third of the window: not of the room the text leaves, which changes as the pointer moves.
-        const float sw = PageStrip(strip, textX, h - bh * 0.5f, std::round(w / 3.0f));
-        if (sw > 0) textX += sw + 9.0f * scale_;
-    }
-    if (lens >= 0) textX += LensIcon(lens > 0, textX, h - bh * 0.5f) + 7.0f * scale_;
-    SetBrush(D2D1::ColorF(0.86f, 0.88f, 0.92f, 1.0f));
+    // The strip at most a third of the window: not of the room the text leaves, which changes as the pointer moves.
+    const float textX = StatusIcons(channel, strip, lens, pad, h - bh * 0.5f, std::round(w / 3.0f));
+    SetBrush(kStatusInk);
     ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     ComPtr<IDWriteTextLayout> layout;  // a layout, for the rating's stars in gold
@@ -343,24 +378,84 @@ void Hud::StatusBar(const std::wstring& left, const std::wstring& right, ShownCh
     }
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    SetBrush(gold);
+    SetBrush(kStatusGold);
     dc_->DrawText(right.c_str(), UINT32(right.size()), mono_.Get(), D2D1::RectF(pad, h - bh, std::max(pad, rightEnd), h), brush_.Get(),
         D2D1_DRAW_TEXT_OPTIONS_CLIP);
     mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-    if (tagsW <= 0) return;
-    const float top = std::round(h - bh * 0.5f - side * 0.5f);
-    float x = std::round(w - pad - tagsW);
-    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);  // TextSize leaves it leading
-    badge_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    for (size_t i = 0; i < tagW.size(); ++i) {
-        const D2D1_RECT_F box = D2D1::RectF(x, top, x + tagW[i], top + side);
-        SetBrush(gold);
-        dc_->FillRoundedRectangle(D2D1::RoundedRect(box, 2.5f * scale_, 2.5f * scale_), brush_.Get());
-        SetBrush(D2D1::ColorF(0.05f, 0.05f, 0.06f, 1.0f));  // the bar's own dark, as the channel icon's
-        dc_->DrawText(tags[i].c_str(), UINT32(tags[i].size()), badge_.Get(), box, brush_.Get());
-        x += tagW[i] + tagGap;
+    DrawTags(tags, tagW, w - pad - tagsW, h - bh * 0.5f);
+}
+
+void Hud::StatusIsland(const std::wstring& key, const std::wstring& name, const std::wstring& tail, const std::wstring& right,
+                       ShownChannel channel, const StatusStrip& strip, int lens, const std::vector<std::wstring>& tags)
+{
+    const float s = scale_, w = float(renderer_->Width()), bottom = float(renderer_->Height()) - IslandMargin();
+    const float bh = std::round(StatusBarHeight()), top = bottom - bh, midY = top + bh * 0.5f;
+    const float pad = std::round(11.0f * s), gap = std::round(16.0f * s);
+    // What it says, measured: the icons drawn in nothing first.
+    const float keep = dim_;
+    dim_ = 0.0f;
+    const float icons = StatusIcons(channel, strip, lens, 0.0f, midY, 0.0f);  // the strip at its shortest
+    dim_ = keep;
+    // A layout's width, and its baseline below top when it is centred in the pill.
+    const auto measure = [&](IDWriteTextLayout* l, float& baseline) {
+        DWRITE_TEXT_METRICS m{};
+        DWRITE_LINE_METRICS line{};
+        UINT32 lines = 0;
+        l->GetMetrics(&m);
+        l->GetLineMetrics(&line, 1, &lines);
+        baseline = (bh - m.height) * 0.5f + line.baseline;
+        return std::ceil(m.widthIncludingTrailingWhitespace);
+    };
+    ComPtr<IDWriteTextLayout> named, after;  // after: a layout, for the rating's stars in gold
+    float nameW = 0.0f, tailW = 0.0f, nameBase = 0.0f, tailBase = 0.0f;
+    if (!name.empty() && SUCCEEDED(dwrite_->CreateTextLayout(name.c_str(), UINT32(name.size()), uiTrim_.Get(), 4096.0f, bh, &named)))
+        nameW = measure(named.Get(), nameBase) + 1.0f;  // (a pixel more: no "..." for a name that fits)
+    ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    if (!tail.empty() && SUCCEEDED(dwrite_->CreateTextLayout(tail.c_str(), UINT32(tail.size()), ui_.Get(), 4096.0f, bh, &after))) {
+        PaintStars(after.Get(), tail);  // before it is measured
+        tailW = measure(after.Get(), tailBase);
     }
-    badge_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    std::vector<float> tagW;
+    const float tagsW = TagsWidth(tags, tagW), rightW = std::ceil(TextSize(right, mono_.Get()).width);
+    const float rest = 2 * pad + icons + tailW + (right.empty() ? 0.0f : gap + rightW) + (tagsW > 0 ? tagsW + 7.0f * s : 0.0f);
+    // As wide as that, up to 60 % of the window (or 420 px, in a narrow one): a long name is cut. Past that only for the
+    // rest, with some of the name.
+    const float most = std::min(w - 2 * IslandMargin(), std::max({0.6f * w, 420.0f * s, rest + std::min(nameW, 120.0f * s)}));
+    if (key != islandKey_) {
+        islandKey_ = key;
+        islandWidth_ = 0.0f;
+    }
+    islandWidth_ = std::min(std::max(islandWidth_, rest + nameW), most);
+    if (islandWidth_ < bh) return;  // a window with no room for any of it
+    const float x0 = std::round((w - islandWidth_) * 0.5f), x1 = x0 + std::round(islandWidth_), r = bh * 0.5f;
+    SetBrush(kStatusDark);
+    dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, top, x1, bottom), r, r), brush_.Get());
+    // A window too narrow for the rest too: the right text wins, as in the bar, and is itself cut at the icons.
+    dc_->PushAxisAlignedClip(D2D1::RectF(x0 + pad * 0.5f, top, x1 - pad * 0.5f, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    const float textX = StatusIcons(channel, strip, lens, x0 + pad, midY, 0.0f);
+    const float rightEnd = x1 - pad - (tagsW > 0 ? tagsW + 7.0f * s : 0.0f);
+    const float leftEnd = right.empty() ? rightEnd : rightEnd - rightW - gap;
+    const float nameEnd = std::min(textX + nameW, leftEnd - tailW);
+    if (nameEnd > textX)
+        Text(name, uiTrim_.Get(), D2D1::RectF(textX, top, nameEnd, bottom), DWRITE_TEXT_ALIGNMENT_LEADING,
+             DWRITE_PARAGRAPH_ALIGNMENT_CENTER, kStatusInk);
+    if (after && std::max(textX, nameEnd) + tailW <= leftEnd + 1.0f) {
+        // On the name's baseline: the stars are larger than the text, and centred they would sit lower.
+        const float drop = named ? std::round(nameBase - tailBase) : 0.0f;
+        SetBrush(kStatusInk);
+        dc_->DrawTextLayout(D2D1::Point2F(std::max(textX, nameEnd), top + drop), after.Get(), brush_.Get());
+    }
+    if (rightEnd > textX) {
+        mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        mono_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        SetBrush(kStatusGold);
+        dc_->DrawText(right.c_str(), UINT32(right.size()), mono_.Get(), D2D1::RectF(textX, top, rightEnd, bottom), brush_.Get(),
+            D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        mono_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    }
+    DrawTags(tags, tagW, x1 - pad - tagsW, midY);
+    dc_->PopAxisAlignedClip();
 }
 
 D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono)
@@ -1623,8 +1718,19 @@ void Hud::Icon(int i, const D2D1_RECT_F& box, float alpha, int state)
     const float cx = (box.left + box.right) * 0.5f, cy = (box.top + box.bottom) * 0.5f, r = (box.right - box.left) * 0.34f;
     const D2D1_COLOR_F ink(1, 1, 1, alpha);
     switch (i) {
-    case 0:  // brightness / contrast: a sun
+    case 0:  // brightness / contrast: a sun; state 1, the classic colour panel: three sliders
         Pen(ink);
+        if (state == 1) {
+            static const float kKnob[3] = {0.4f, -0.45f, 0.1f};
+            const float knob = r * 0.23f, w = 1.8f * s;
+            for (int k = 0; k < 3; ++k) {
+                const float y = cy + r * 0.72f * float(k - 1), x = cx + r * kKnob[k];
+                Line(D2D1::Point2F(cx - r, y), D2D1::Point2F(x - knob, y), w);
+                Line(D2D1::Point2F(x + knob, y), D2D1::Point2F(cx + r, y), w);
+                Ring(D2D1::Ellipse(D2D1::Point2F(x, y), knob, knob), w);
+            }
+            break;
+        }
         Disc(D2D1::Point2F(cx, cy), r * 0.42f, r * 0.42f);
         for (int k = 0; k < 8; ++k) Line(Around(cx, cy, r * 0.64f, 45.0f * k), Around(cx, cy, r * 1.0f, 45.0f * k), 2.0f * s);
         break;
@@ -1812,6 +1918,7 @@ void Hud::ToolBar(const ToolBarView& v)
     Glowing([&] {
         for (int i = 0; i < kIcons; ++i) {
             const D2D1_RECT_F& b = v.icons[i];
+            if (b.right <= b.left) continue;
             const float keep = dim_;
             dim_ *= v.dim[i] ? 0.35f : 1.0f;
             const bool lit = i == v.active || i == v.hot;
@@ -1820,7 +1927,7 @@ void Hud::ToolBar(const ToolBarView& v)
                 dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + 1.0f, b.top + 1.0f, b.right - 1.0f, b.bottom - 1.0f), 6 * s, 6 * s),
                     brush_.Get(), W(1.5f * s));
             }
-            Icon(i, b, lit ? 1.0f : 0.92f, i == 8 ? v.quarter : i == 9 ? (v.flipH ? 1 : v.flipV ? 2 : 0) : 0);
+            Icon(i, b, lit ? 1.0f : 0.92f, i == 0 ? int(v.sliders) : i == 8 ? v.quarter : i == 9 ? (v.flipH ? 1 : v.flipV ? 2 : 0) : 0);
             dim_ = keep;
         }
         if (v.hot >= 0 && v.hot < kIcons && !v.tip.empty()) {  // the label, beside the icon on the window's side
@@ -1944,6 +2051,120 @@ float Hud::ToolPanel(const D2D1_RECT_F& box, const std::wstring& title)
         FAILED(layout->GetMetrics(&m)))
         return right;
     return std::min(right, left + m.widthIncludingTrailingWhitespace);
+}
+
+void Hud::SoftGlow(float width, float alpha, const std::function<void(float)>& draw)
+{
+    static const float kLayers[][2] = {{2.5f, 0.24f}, {5.5f, 0.15f}, {9.5f, 0.10f}, {15.0f, 0.06f}};  // px more at 100%, alpha
+    for (const auto& l : kLayers) {
+        SetBrush(D2D1::ColorF(0, 0, 0, l[1] * alpha));
+        draw(width + l[0] * scale_);
+    }
+}
+
+// Along a slider's line: what the picture turns into there. The balance from the colour's opposite through gray, the hue
+// what red becomes, the saturation from gray to the colours in full.
+ComPtr<ID2D1LinearGradientBrush> Hud::SliderBrush(SliderInk ink, float left, float right, float alpha)
+{
+    static const float kInk[6][3] = {{1.0f, 0.30f, 0.28f}, {0.32f, 0.90f, 0.38f}, {0.36f, 0.55f, 1.0f},
+                                     {0.25f, 0.85f, 0.92f}, {0.95f, 0.38f, 0.90f}, {0.98f, 0.86f, 0.25f}};
+    constexpr int kStops = 13;
+    D2D1_GRADIENT_STOP stops[kStops];
+    for (int i = 0; i < kStops; ++i) {
+        const float t = float(i) / float(kStops - 1);
+        float c[3];
+        if (ink == SliderInk::Hue) {
+            HueRgb(360.0f * t - 180.0f, c);
+        } else if (ink == SliderInk::Saturation) {
+            HueRgb(330.0f * t - 30.0f, c);
+            for (float& x : c) x = 0.72f + (x - 0.72f) * t;
+        } else {
+            const int k = int(ink) - int(SliderInk::Red);
+            const float* end = kInk[t < 0.5f ? (k + 3) % 6 : k];
+            for (int j = 0; j < 3; ++j) c[j] = 0.86f + (end[j] - 0.86f) * std::fabs(2.0f * t - 1.0f);
+        }
+        stops[i] = {t, Shade(D2D1::ColorF(c[0], c[1], c[2], alpha))};
+    }
+    ComPtr<ID2D1GradientStopCollection> ramp;
+    ComPtr<ID2D1LinearGradientBrush> brush;
+    if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, kStops, &ramp)))
+        dc_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({left, 0}, {right, 0}), ramp.Get(), &brush);
+    return brush;
+}
+
+void Hud::Sliders(const SlidersView& v)
+{
+    const float s = scale_, mid = (v.trackLeft + v.trackRight) * 0.5f, half = (v.trackRight - v.trackLeft) * 0.5f;
+    // Text on the same soft dark glow as the lines: it lies along the text's middle, as long as the text is.
+    const auto text = [&](const std::wstring& t, IDWriteTextFormat* fmt, const D2D1_RECT_F& r, DWRITE_TEXT_ALIGNMENT align, float alpha) {
+        const float w = std::min(TextSize(t, fmt).width, r.right - r.left), end = 3.0f * s, y = (r.top + r.bottom) * 0.5f + 0.5f * s;
+        const float left = align == DWRITE_TEXT_ALIGNMENT_LEADING ? r.left : align == DWRITE_TEXT_ALIGNMENT_CENTER ? (r.left + r.right - w) * 0.5f : r.right - w;
+        if (glow_)
+            SoftGlow(7.0f * s, 1.2f, [&](float width) {
+                dc_->DrawLine({left + end, y}, {std::max(left + end + 0.1f, left + w - end), y}, brush_.Get(), width, round_.Get());
+            });
+        Text(t, fmt, r, align, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, alpha));
+        return D2D1_POINT_2F{left, left + w};
+    };
+    Glowing([&] {
+        if (!v.title.empty()) text(v.title, ui_.Get(), v.titleBox, DWRITE_TEXT_ALIGNMENT_LEADING, 1.0f);
+        for (const SliderRow& row : v.rows) {
+            const float keep = dim_;
+            dim_ *= row.usable ? 1.0f : 0.35f;
+            const float x = mid + std::clamp(row.at, -1.0f, 1.0f) * half, y = row.y;
+            const float knob = (row.held ? 7.0f : row.hot ? 6.5f : 5.5f) * s, ring = 1.6f * s, line = (row.hot ? 2.0f : 1.5f) * s;
+            const float tick = 3.5f * s, before = x - knob, after = x + knob;  // the line stops at the ring, which is empty
+            const auto along = [&](ID2D1Brush* brush, float from, float to, float width) {
+                const float a = std::max(from, v.trackLeft), b = std::min(to, v.trackRight);
+                if (std::min(b, before) > a) dc_->DrawLine({a, y}, {std::min(b, before), y}, brush, width, round_.Get());
+                if (b > std::max(a, after)) dc_->DrawLine({std::max(a, after), y}, {b, y}, brush, width, round_.Get());
+            };
+            const bool tickSeen = std::fabs(x - mid) > knob + 1.0f * s;
+            if (glow_) {
+                const float strong = row.hot ? 1.25f : 1.0f;
+                SoftGlow(line, strong, [&](float w) { along(brush_.Get(), v.trackLeft, v.trackRight, w); });
+                SoftGlow(ring, strong, [&](float w) { dc_->DrawEllipse(D2D1::Ellipse({x, y}, knob, knob), brush_.Get(), w); });
+            } else {
+                if (row.ink == SliderInk::Plain) {
+                    SetBrush(D2D1::ColorF(1, 1, 1, row.hot ? 0.75f : 0.55f));
+                    along(brush_.Get(), v.trackLeft, v.trackRight, line);
+                    if (row.set) {  // from 0 to the value
+                        SetBrush(D2D1::ColorF(1, 1, 1, 0.95f));
+                        along(brush_.Get(), std::min(mid, x), std::max(mid, x), line + 0.7f * s);
+                    }
+                } else if (const ComPtr<ID2D1LinearGradientBrush> b = SliderBrush(row.ink, v.trackLeft, v.trackRight, row.hot ? 1.0f : 0.8f)) {
+                    along(b.Get(), v.trackLeft, v.trackRight, line + 0.4f * s);
+                }
+                if (tickSeen) {  // 0
+                    SetBrush(D2D1::ColorF(1, 1, 1, 0.6f));
+                    dc_->DrawLine({mid, y - tick}, {mid, y + tick}, brush_.Get(), std::max(1.0f, s));
+                }
+                SetBrush(D2D1::ColorF(1, 1, 1, row.hot || row.set ? 1.0f : 0.85f));
+                dc_->DrawEllipse(D2D1::Ellipse({x, y}, knob, knob), brush_.Get(), ring);
+            }
+            const float top = y - v.rowH * 0.5f, bottom = y + v.rowH * 0.5f;
+            text(row.label, ui_.Get(), D2D1::RectF(v.labelLeft, top, v.trackLeft - 8 * s, bottom), DWRITE_TEXT_ALIGNMENT_LEADING,
+                 row.hot || row.set ? 1.0f : 0.86f);
+            text(row.value, mono_.Get(), D2D1::RectF(v.valueLeft, top, v.valueRight, bottom), DWRITE_TEXT_ALIGNMENT_TRAILING,
+                 row.set || row.valueHot ? 1.0f : 0.7f);
+            if (row.valueHot) {  // a click types it
+                Pen(D2D1::ColorF(1, 1, 1, 0.8f));
+                Line({v.valueLeft + 4 * s, y + 9 * s}, {v.valueRight, y + 9 * s}, std::max(1.0f, s));
+            }
+            dim_ = keep;
+        }
+        const auto button = [&](const wchar_t* name, const D2D1_RECT_F& r, DWRITE_TEXT_ALIGNMENT align, bool hot, bool active) {
+            const D2D1_POINT_2F ends = text(name, ui_.Get(), D2D1::RectF(r.left + 4 * s, r.top, r.right - 4 * s, r.bottom), align,
+                                            !active ? 0.5f : hot ? 1.0f : 0.86f);
+            if (!hot || !active) return;
+            const float y = (r.top + r.bottom) * 0.5f + 9 * s;
+            Pen(D2D1::ColorF(1, 1, 1, 0.8f));
+            Line({ends.x, y}, {ends.y, y}, std::max(1.0f, s));
+        };
+        button(L"Reset", v.reset, DWRITE_TEXT_ALIGNMENT_LEADING, v.resetHot, v.resetActive);
+        button(L"Presets", v.presets, DWRITE_TEXT_ALIGNMENT_CENTER, v.presetsHot, true);
+        button(L"Original", v.original, DWRITE_TEXT_ALIGNMENT_TRAILING, v.originalHot, v.originalActive);
+    });
 }
 
 void Hud::ColorWheel(const RECT& square, const ColorWheelView& v)
@@ -2405,31 +2626,74 @@ void Hud::BrowseList(const BrowseView& v)
         dc_->DrawTextLayout(D2D1::Point2F(box.left, box.top), ink.Get(), brush_.Get());
         dc_->PopAxisAlignedClip();
     };
+    // The picture in its cell: the thumbnail fitted in it; a 3:2 box while it is not made.
+    const auto picture = [](const BrowseItem& it) {
+        const D2D1_RECT_F& c = it.cell;
+        const float cw = c.right - c.left, ch = c.bottom - c.top;
+        const bool made = it.thumb && it.thumb->width && it.thumb->height;
+        const float tw = made ? float(it.thumb->width) : 3.0f, th = made ? float(it.thumb->height) : 2.0f;
+        const float k = std::min(cw / tw, ch / th), pw = tw * k, ph = made ? th * k : std::round(th * k);
+        const float px = c.left + (cw - pw) * 0.5f, py = c.top + (ch - ph) * 0.5f;
+        return D2D1::RectF(px, py, px + pw, py + ph);
+    };
+    // Towards the strip's two ends the thumbnails (their glow and text too) fade away, not cut off by the window's edge:
+    // all of them on a layer, only as large as they need, with a gradient as its mask.
+    const bool across = v.edge >= 2;
+    const float len = across ? v.clip.right - v.clip.left : v.clip.bottom - v.clip.top, fade = std::min(120 * s, len * 0.2f);
+    if (!ends_ || endsLen_ != len || endsFade_ != fade) {
+        ends_.Reset();
+        const float t = len > 0 ? fade / len : 0;
+        const D2D1_GRADIENT_STOP stops[] = {{0, {0, 0, 0, 0}},          {t * 0.35f, {0, 0, 0, 0.5f}},     {t * 0.7f, {0, 0, 0, 0.88f}},
+                                            {t, {0, 0, 0, 1}},          {1 - t, {0, 0, 0, 1}},            {1 - t * 0.7f, {0, 0, 0, 0.88f}},
+                                            {1 - t * 0.35f, {0, 0, 0, 0.5f}}, {1, {0, 0, 0, 0}}};
+        ComPtr<ID2D1GradientStopCollection> ramp;
+        if (fade >= 1 && SUCCEEDED(dc_->CreateGradientStopCollection(stops, UINT32(std::size(stops)), &ramp)))
+            dc_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({}, {}), ramp.Get(), &ends_);
+        endsLen_ = len;
+        endsFade_ = fade;
+    }
+    const bool layer = ends_ && !v.items.empty();
+    if (layer) {
+        const float out = 24 * s;  // the glow round a thumbnail, the origin's dot
+        D2D1_RECT_F room = D2D1::RectF(v.clip.right, v.clip.bottom, v.clip.left, v.clip.top);
+        for (const BrowseItem& it : v.items) {
+            const bool text = it.textRight > it.textLeft;
+            room.left = std::min(room.left, (text ? std::min(it.cell.left, it.textLeft) : it.cell.left) - out);
+            room.right = std::max(room.right, (text ? std::max(it.cell.right, it.textRight) : it.cell.right) + out);
+            room.top = std::min(room.top, it.cell.top - out);
+            room.bottom = std::max(room.bottom, it.cell.bottom + out);
+            if (text && v.edge == 2) room.bottom = std::max(room.bottom, it.textAt + 120 * s);  // (its lines past the thumbnail)
+            if (text && v.edge == 3) room.top = std::min(room.top, it.textAt - 120 * s);
+        }
+        room = D2D1::RectF(std::max(room.left, v.clip.left), std::max(room.top, v.clip.top), std::min(room.right, v.clip.right),
+                           std::min(room.bottom, v.clip.bottom));
+        ends_->SetStartPoint(D2D1::Point2F(v.clip.left, v.clip.top));
+        ends_->SetEndPoint(across ? D2D1::Point2F(v.clip.right, v.clip.top) : D2D1::Point2F(v.clip.left, v.clip.bottom));
+        dc_->PushLayer(D2D1::LayerParameters1(room, nullptr, D2D1_ANTIALIAS_MODE_ALIASED, D2D1::IdentityMatrix(), 1, ends_.Get()), nullptr);
+    } else {
+        dc_->PushAxisAlignedClip(v.clip, D2D1_ANTIALIAS_MODE_ALIASED);
+    }
+    // The dark glows first, under every picture (thumbnails close together stand in one another's): rounded layers round
+    // the white box, darker towards it.
+    for (const BrowseItem& it : v.items) {
+        const float a = std::clamp(it.alpha, 0.0f, 1.0f), f = std::clamp(it.focus, 0.0f, 1.0f);
+        if (a <= 0.01f) continue;
+        const D2D1_RECT_F pic = picture(it);
+        const float fw = (1.5f + 1.5f * f) * s, step = (1.8f + 1.0f * f) * s;
+        SetBrush(D2D1::ColorF(0, 0, 0, 0.075f * a));
+        for (int k = 7; k >= 1; --k) {
+            const float g = step * float(k), o = fw + g;
+            dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pic.left - o, pic.top - o, pic.right + o, pic.bottom + o), g, g),
+                                      brush_.Get());
+        }
+    }
     for (const BrowseItem& it : v.items) {
         const float a = std::clamp(it.alpha, 0.0f, 1.0f), f = std::clamp(it.focus, 0.0f, 1.0f);
         if (a <= 0.01f) continue;
         const D2D1_RECT_F& c = it.cell;
-        const float cw = c.right - c.left, ch = c.bottom - c.top;
-        // The picture: the thumbnail fitted in the cell; a 3:2 box while it is not made.
-        float pw = cw, ph = std::round(ch * 2.0f / 3.0f);
-        if (it.thumb && it.thumb->width && it.thumb->height) {
-            const float k = std::min(cw / float(it.thumb->width), ch / float(it.thumb->height));
-            pw = float(it.thumb->width) * k;
-            ph = float(it.thumb->height) * k;
-        }
-        const float px = c.left + (cw - pw) * 0.5f, py = c.top + (ch - ph) * 0.5f;
-        const D2D1_RECT_F pic = D2D1::RectF(px, py, px + pw, py + ph);
+        const D2D1_RECT_F pic = picture(it);
         const float fw = (1.5f + 1.5f * f) * s;  // the white box round it
         const D2D1_RECT_F box = D2D1::RectF(pic.left - fw, pic.top - fw, pic.right + fw, pic.bottom + fw);
-        // The dark glow: rounded layers round the box, darker towards it.
-        const int layers = 7;
-        const float step = (1.8f + 1.0f * f) * s;
-        SetBrush(D2D1::ColorF(0, 0, 0, 0.075f * a));
-        for (int k = layers; k >= 1; --k) {
-            const float g = step * float(k);
-            dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left - g, box.top - g, box.right + g, box.bottom + g), g, g),
-                                      brush_.Get());
-        }
         ID2D1Bitmap1* bmp = it.thumb ? ThumbBitmap(*it.thumb) : nullptr;
         if (bmp) {
             dc_->DrawBitmap(bmp, &pic, a * dim_, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
@@ -2443,9 +2707,45 @@ void Hud::BrowseList(const BrowseView& v)
                 dc_->DrawText(L"?", 1, big_.Get(), pic, brush_.Get());
             }
         }
-        SetBrush(D2D1::ColorF(1, 1, 1, 0.97f * a));
+        // Picked (blue), or what a batch job made of it: the frame, and the picture's top-left corner with a black sign in it,
+        // in one colour.
+        using Mark = BrowseItem::Mark;
+        const D2D1_COLOR_F tint = it.mark == Mark::Picked    ? D2D1::ColorF(0.33f, 0.64f, 1.0f, a)
+                                  : it.mark == Mark::Done    ? D2D1::ColorF(0.27f, 0.78f, 0.44f, a)
+                                  : it.mark == Mark::Failed  ? D2D1::ColorF(0.98f, 0.38f, 0.35f, a)
+                                  : it.mark == Mark::Skipped ? D2D1::ColorF(0.66f, 0.69f, 0.74f, a) : D2D1::ColorF(1, 1, 1, 0.97f * a);
+        SetBrush(tint);
         dc_->DrawRectangle(D2D1::RectF(pic.left - fw * 0.5f, pic.top - fw * 0.5f, pic.right + fw * 0.5f, pic.bottom + fw * 0.5f),
                            brush_.Get(), fw);
+        if (it.mark != Mark::None) {
+            const float leg = std::min({(21.0f + 11.0f * f) * s, pic.right - pic.left, pic.bottom - pic.top});
+            const D2D1_POINT_2F right = D2D1::Point2F(pic.left + leg, pic.top), down = D2D1::Point2F(pic.left, pic.top + leg);
+            ComPtr<ID2D1PathGeometry> corner;
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(factory_->CreatePathGeometry(&corner)) && SUCCEEDED(corner->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(pic.left, pic.top), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLine(right);
+                sink->AddLine(down);
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                if (SUCCEEDED(sink->Close())) dc_->FillGeometry(corner.Get(), brush_.Get());
+            }
+            SetBrush(D2D1::ColorF(0, 0, 0, 0.35f * a));  // its edge, on a picture of the same colour
+            dc_->DrawLine(right, down, brush_.Get(), 1.0f * s);
+            const float cx = pic.left + leg * 0.31f, cy = pic.top + leg * 0.31f, u = leg * 0.2f, w = leg * 0.085f;
+            const auto stroke = [&](float x0, float y0, float x1, float y1) {
+                dc_->DrawLine(D2D1::Point2F(cx + x0 * u, cy + y0 * u), D2D1::Point2F(cx + x1 * u, cy + y1 * u), brush_.Get(), w);
+            };
+            SetBrush(D2D1::ColorF(0, 0, 0, a));
+            if (it.mark == Mark::Skipped) {  // left alone: a dash
+                stroke(-0.9f, 0, 0.9f, 0);
+            } else if (it.mark == Mark::Failed) {  // an exclamation mark
+                stroke(0, -1.1f, 0, 0.3f);
+                stroke(0, 0.68f, 0, 1.1f);
+            } else {  // a tick
+                stroke(-1.0f, 0.02f, -0.28f, 0.74f);
+                stroke(-0.42f, 0.74f, 1.0f, -0.74f);
+            }
+        }
         if (it.origin) {  // where Esc goes back to: a gold dot beside the box, on the edge's side
             const float mx = (c.left + c.right) * 0.5f, my = (c.top + c.bottom) * 0.5f;
             const D2D1_POINT_2F at = v.edge == 1 ? D2D1::Point2F(box.right + 10 * s, my)
@@ -2478,6 +2778,8 @@ void Hud::BrowseList(const BrowseView& v)
             y += lh * f;
         }
     }
+    if (layer) dc_->PopLayer();
+    else dc_->PopAxisAlignedClip();
     // The tag just over the middle thumbnail, white words in a dark glow: the order, and dimmer, the place in the
     // folder. When the order changed the word comes in larger and its glow lights up, settling as tagFlash runs out.
     if (!v.sort.empty() && v.tagAlpha > 0.01f) {
@@ -2493,7 +2795,9 @@ void Hud::BrowseList(const BrowseView& v)
             return SUCCEEDED(layout->GetMetrics(&m)) ? m.widthIncludingTrailingWhitespace : 0.0f;
         };
         const float ws = width(v.sort, sortSize, true), wp = width(v.place, placeSize, false);
-        const float h = std::round(22 * s * (1 + 0.14f * fl)), left = std::round(v.tag.x - (ws + gap + wp) * 0.5f);
+        // Over the middle of it, but inside the window, clear of the scroll bar (a large folder's numbers are long).
+        const float w = ws + gap + wp, in = 20 * s, most = std::max(in, float(renderer_->Width()) - in - w);
+        const float h = std::round(22 * s * (1 + 0.14f * fl)), left = std::round(std::clamp(v.tag.x - w * 0.5f, in, most));
         const float top = v.tagBelow ? v.tag.y : v.tag.y - h;
         const D2D1_COLOR_F glow = D2D1::ColorF(0.16f * fl, 0.45f * fl, 0.80f * fl, 0.42f + 0.33f * fl);
         align = DWRITE_TEXT_ALIGNMENT_LEADING;

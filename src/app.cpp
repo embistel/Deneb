@@ -97,13 +97,12 @@ constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
 constexpr UINT IDM_RAW_DEVELOP = 0x1170;
-constexpr UINT IDM_CAMERA_COLOR = 0x1180;  // Config > Camera colour for RAW
+constexpr UINT IDM_CAMERA_COLOR = 0x1180;  // Settings > Camera colour
 constexpr UINT IDM_STATUS = 0x1140;
 constexpr UINT IDM_CONFIRM_DELETE = 0x1150;
 constexpr UINT IDM_EXPLORER_BADGE = 0x1160;
 constexpr UINT IDM_BACKGROUND = 0x1200;  // + 16 * Background
 constexpr UINT IDM_ABOUT = 0x1300;
-constexpr UINT IDM_WHEEL = 0x1400;       // + 16 * kWheelSteps index
 constexpr UINT IDM_FIT = 0x1500, IDM_RESET_ZOOM = 0x1510, IDM_ACTUAL = 0x1520, IDM_FULLSCREEN = 0x1530, IDM_HELP = 0x1540;
 constexpr UINT IDM_ROTATE_CW = 0x1550, IDM_ROTATE_CCW = 0x1560, IDM_FLIP_H = 0x1570, IDM_FLIP_V = 0x1580;
 constexpr UINT IDM_OPEN = 0x1590, IDM_RELOAD = 0x15A0, IDM_SAVE = 0x15B0, IDM_SAVE_AS = 0x15C0;
@@ -128,36 +127,34 @@ constexpr UINT IDM_LOCK_STRETCH = 0x17C0;      // View > Colour map > Lock stret
 // 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
 constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
 constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
-constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Config > Remember window position
-constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Config > Resize window to image on Next / Previous
+constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Settings > Remember window position
+constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Settings > Fit the window on Next / Previous
 constexpr UINT IDM_REDEVELOP = 0x1A50;        // View > Redevelop RAW (the camera RAW on screen developed)
 // View > Colour map > Auto: STF, Auto: min..max (A's auto stretch; they were View > Auto levels > Stretch, Min..max).
 constexpr UINT IDM_STRETCH_STF = 0x1A60, IDM_STRETCH_MINMAX = 0x1A70;
-constexpr UINT IDM_RAM_BUDGET = 0x1A80;  // + 16 * i: Config > Memory budget > Auto, kRamSizesGB..., then a size Deneb.ini gave
-constexpr UINT IDM_RELOAD_CONFIG = 0x1B10;    // Config > Reload config (Deneb.ini, deneb_keys.ini read again)
-constexpr UINT IDM_SETTINGS = 0x1B20;         // Config > Settings (deneb_config.exe)
+constexpr UINT IDM_RELOAD_CONFIG = 0x1B10;    // Reload config (Deneb.ini, deneb_keys.ini read again): for a key, in no menu
+constexpr UINT IDM_SETTINGS = 0x1B20;         // Settings ... (deneb_config.exe)
 constexpr UINT IDM_COPY_FILE = 0x1B30;        // File > Copy file (to the clipboard, as Explorer's Ctrl+C)
-constexpr UINT IDM_INPUT_3D = 0x1B40;         // Config > 3D mouse (on / off)
-constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Config > Joystick / gamepad (on / off)
+constexpr UINT IDM_INPUT_3D = 0x1B40;         // Settings > 3D mouse (on / off)
+constexpr UINT IDM_INPUT_JOY = 0x1B50;        // Settings > Joystick / gamepad (on / off)
 constexpr UINT IDM_AUTO_STRETCH = 0x1B60;     // View > Colour map > Auto stretch (A; it was [Instance] Levels)
-constexpr UINT IDM_FITS_AUTO_COLOR = 0x1B70;  // Adjust > Auto colour on open (colour FITS; fits-auto-color)
+constexpr UINT IDM_FITS_AUTO_COLOR = 0x1B70;  // Settings > Open with auto colour (colour FITS; fits-auto-color)
 // A or Ctrl+Shift+A on a colour picture, which the stretch leaves (App::ShownStretch).
 const wchar_t* const kStretchGrayOnly =
     L"Auto stretch: gray images, one channel alone (Ctrl+1..4), Bayer sites (Ctrl+5, 6). A colour image's tone: levels (H), curves (C)";
-// Config > Layout > Icon bar, File slider, Frame slider: + 16 * Edge (Left .. Bottom); then Sliders at the pointer.
+// Settings > Layout > Icon bar, File slider, Frame slider: + 16 * Edge (Left .. Bottom); then Sliders at the pointer.
 constexpr UINT IDM_LAYOUT_EDGE[3] = {0x1D00, 0x1D40, 0x1D80};
 constexpr UINT IDM_SLIDER_HOVER = 0x1DC0;
 const wchar_t* const kLayoutParts[3] = {L"Icon bar", L"File slider", L"Frame slider"};
 const wchar_t* const kLayoutKeys[3] = {L"tool-bar-edge", L"file-slider", L"frame-slider"};
-constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: Config > Bayer pattern > From the file, RGGB .. BGGR
+constexpr UINT IDM_BAYER = 0x17E0;            // + 16 * i: View > Bayer pattern > From the file, RGGB .. BGGR
 constexpr uint32_t kBayerItems = 5;
 constexpr UINT IDM_OPEN_EXTERNAL = 0x1900;     // File > Open in external editor (Q)
-constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Config > Colour management
-constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // Config > Choose external editor
+constexpr UINT IDM_COLOR_MANAGEMENT = 0x1910;  // Settings > Colour management
+constexpr UINT IDM_CHOOSE_EDITOR = 0x1920;     // Settings > External editor
 constexpr UINT IDM_COLORMAP_MORE = 0x1930;     // + 16 * (ColorMap - 3): View > Colour map > Log helix
-// Batch > ... (the folder's images, browse.cpp), Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
-constexpr UINT IDM_BATCH_CONVERT = 0x1940, IDM_BATCH_BAKE = 0x1950, IDM_BATCH_RESIZE = 0x1960, IDM_BATCH_QUICK = 0x1970,
-               IDM_BATCH_CANCEL = 0x1980, IDM_QUICK_COLOR = 0x1990, IDM_CLEAR_XMP_COLOR = 0x19A0;
+// File > Save to (F9); Adjust > Quick colour apply (E) and Clear colour edit in the XMP.
+constexpr UINT IDM_SAVE_TO = 0x1950, IDM_QUICK_COLOR = 0x1990, IDM_CLEAR_XMP_COLOR = 0x19A0;
 constexpr UINT IDM_COLORMAP_TERRAIN = 0x1E00;   // View > Colour map > Terrain
 // View > Bands: the file's own, + 16 * BandIndex, a formula typed; + 16 * i: a complex picture's amplitude, dB, phase, intensity.
 constexpr UINT IDM_BANDS_OWN = 0x1E10, IDM_BAND_INDEX = 0x1E20, IDM_BAND_MATHS = 0x1E70, IDM_COMPLEX = 0x1E80;
@@ -166,6 +163,8 @@ constexpr BandOp kComplexOps[kComplexCount] = {BandOp::Pick, BandOp::Db, BandOp:
 constexpr UINT IDM_RELIEF = 0x1EC0, IDM_RELIEF_HEIGHT = 0x1ED0;  // View > Colour map > Shaded relief; + 16 * i: Relief height
 constexpr uint32_t kReliefHeights = 5;
 constexpr float kReliefFactors[kReliefHeights] = {0, 1, 2, 5, 10};
+// Adjust > Colour presets (its key brings the menu alone); + 16 * i: a preset of it, a preset of its Delete.
+constexpr UINT IDM_PRESETS = 0x1F40, IDM_PRESET_SAVE = 0x1F50, IDM_PRESET_FOLDER = 0x1F60, IDM_PRESET = 0x3000, IDM_PRESET_DELETE = 0x3800;
 // The menu item of colour map m, and the colour map of a menu item (-1: none).
 constexpr UINT ColorMapId(uint32_t m) { return m < 3 ? IDM_COLORMAP + 16 * m : m == 3 ? IDM_COLORMAP_MORE : IDM_COLORMAP_TERRAIN; }
 int ColorMapOfId(UINT id)
@@ -177,10 +176,14 @@ int ColorMapOfId(UINT id)
 
 // The types of Save as, in its list (IFileDialog's type index, from 1). The lossless JPEG crop comes last: it is left
 // out when it cannot be made. 0: no type chosen (Save, a shot): the name's extension says.
-enum : UINT { kTypePng = 1, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJpegCrop };
+enum : UINT { kTypePng = 1, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJxl, kTypeBmp, kTypeJpegCrop };
+const wchar_t* const kTypeNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP", L"JPEG XL", L"BMP"};
+static_assert(kTypePng == UINT(kBatchPng) && kTypeJpeg == UINT(kBatchJpeg) && kTypeWebp == UINT(kBatchWebp) &&
+              kTypeJxl == UINT(kBatchJxl) && kTypeBmp == UINT(kBatchBmp));  // (Batch's own names of them)
 bool IsJpegName(const std::wstring& ext) { return ext == L"jpg" || ext == L"jpeg" || ext == L"jpe" || ext == L"jfif"; }
 // A WebP file compressed losslessly: saved over, it stays lossless.
 bool LosslessWebp(const Image& img) { return img.format == "WebP" && img.details.rfind("lossless", 0) == 0; }
+bool LosslessJxl(const Image& img) { return img.format == "JPEG XL" && img.details.rfind("lossless", 0) == 0; }
 
 // Keys that are not in a menu: the [Instance] section of deneb_keys.ini. Ids above the window-menu ones.
 enum : uint32_t {
@@ -199,6 +202,7 @@ enum : uint32_t {
     IDC_RESET_PANEL,      // the open adjust panel's values back, as its reset icon (a 3D mouse's left button)
     IDC_CONTROLLER_FINE,  // the 3D mouse's and the joystick's rates at a quarter, or back (its right button)
     IDC_BAND_NEXT,   // a multi-band TIFF's next band (Ctrl+B)
+    IDC_NO_ADJUST,   // held: the image without its colour adjustments (`)
 };
 // was: the defaults of an earlier version (an item still holding exactly those takes the new ones once).
 // wasName: its name in an earlier version (the keys written under it move to this one).
@@ -221,7 +225,7 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_PAN_DOWN, L"Pan down", L"+S"}, {IDC_PAN_RIGHT, L"Pan right", L"+D"},
     // A controller's buttons are keys (3DButton1 .., PadButton1 ..): a 3D mouse's two do what they did before they were.
     {IDC_RESET_PANEL, L"Reset the open panel", L"3DButton1"}, {IDC_CONTROLLER_FINE, L"Controllers: fine speed", L"3DButton2"},
-    // From the wheel the zooms are the wheel's (at the cursor, the step of Config > Wheel zoom, a touchpad smoothly);
+    // From the wheel the zooms are the wheel's (at the cursor, the step of Settings > Wheel zoom, a touchpad smoothly);
     // from a key, a step of the zoom levels.
     {IDC_ZOOM_IN, L"Zoom in", L"Plus, NumpadPlus, WheelUp"}, {IDC_ZOOM_OUT, L"Zoom out", L"Minus, NumpadMinus, WheelDown"},
     {IDC_FINE_ZOOM_IN, L"Fine zoom in", L"^WheelUp"}, {IDC_FINE_ZOOM_OUT, L"Fine zoom out", L"^WheelDown"},
@@ -253,16 +257,9 @@ const InstanceKey kInstanceKeys[] = {
     // Last: a line of an earlier file that still gives Space to Next image keeps it there (the first item has a key).
     {IDC_PAN, L"Panning", L"Space"},
     {IDC_POPUP_MENU, L"PopupMenu", L"Menu"},
+    {IDC_NO_ADJUST, L"Without colour adjustments", L"Backtick"},
 };
 constexpr uint32_t kFilterCount = 5, kBackgroundCount = 4;
-// Wheel zoom per notch (Config > Wheel zoom; Deneb.ini wheel-zoom = levels or a factor). 0 = the zoom levels.
-constexpr double kWheelSteps[] = {2.0, 0, 1.25, 1.1};
-const wchar_t* const kWheelLabels[] = {L"Coarse: \u00D72 per notch", L"Levels: 100, 150, 200, 300% \u2026 (default)",
-                                       L"Smooth: \u00D71.25 per notch", L"Fine: \u00D71.1 per notch"};
-constexpr uint32_t kWheelCount = uint32_t(std::size(kWheelSteps));
-// Config > Memory budget: Auto, then kRamSizesGB (those up to four fifths of the computer's memory), then a size
-// Deneb.ini gave that is none of them.
-constexpr uint32_t kRamItems = 2 + uint32_t(std::size(kRamSizesGB));
 
 // The zoom levels. Below 1/64 only an image too large to be seen whole there goes (App::LowestLevel).
 const double kLadder[] = {1.0 / 256, 1.0 / 192, 1.0 / 128, 1.0 / 96, 1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
@@ -305,116 +302,6 @@ std::wstring Stars(int rating)
     for (int i = 1; i <= 5; ++i) s += i <= rating ? Hud::kStarOn : Hud::kStarOff;
     return s;
 }
-
-const wchar_t* kHelp =
-    L"Deneb  -  keyboard & mouse\n"
-    L"\n"
-    L"PageDown / Right             next image (prefetched)\n"
-    L"PageUp / Left / Backspace    previous image\n"
-    L"Home / End                   first / last image\n"
-    L"Up / Down                    browse list: the folder's thumbnails over the image, the current one in\n"
-    L"                             the middle, on screen once it is read; Enter opens it, Esc goes back;\n"
-    L"                             Left / Right sort (name, date, size); held: faster; where it stops, opened\n"
-    L"                             0.5 s after its image is up (any other key first: the list stays);\n"
-    L"                             rating, Delete, F7 / F8, Alt+C, colour edits act on the highlighted file\n"
-    L"                             (a colour edit goes into its XMP as the highlight moves on)\n"
-    L"R (in the browse list)       clear the colour edit kept in the file's XMP\n"
-    L"E                            quick colour apply: the whole-image colour edit last made\n"
-    L"Wheel                        zoom at cursor (step: Alt+Space > Config)\n"
-    L"Ctrl+Wheel                   fine zoom      Shift+Wheel  next/prev\n"
-    L"                             (in deneb_keys.ini the wheel is WheelUp / WheelDown, bound as any key)\n"
-    L"Middle click                 100% / back to fit\n"
-    L"Left drag / Space held       pan (Space: as the mouse moves)\n"
-    L"Shift+W A S D held           pan up / left / down / right, faster the longer; two at once: diagonally\n"
-    L"3D mouse, joystick           pan / zoom; with B H J open the panel's alone (J: twist hue, push saturation)\n"
-    L"                             their axes and buttons are given with the keys (Config > Keys): a 3D mouse's\n"
-    L"                             left button puts the open panel's values back, its right one: fine speed\n"
-    L"Right drag / Shift+drag      select ROI     Ctrl+A  select all\n"
-    L"Menu key                     menu: File, View, Adjust, Measure, Batch\n"
-    L"                             (deneb_keys.ini [Mouse] RButton=Menu: a right click opens it, Batch left out)\n"
-    L"F / 0                        fit to window / reset zoom (as opened)\n"
-    L"Shift+F                      window to the image as shown (Config: on Next / Previous too)\n"
-    L"1 .. 8                       100% 200% 400% ... 12800%\n"
-    L"+ / -                        zoom in / out (held: smoothly, faster the longer)\n"
-    L"R / Shift+R                  rotate clockwise / counter-clockwise\n"
-    L"M / Shift+M                  flip horizontal / vertical (Save, Copy: as shown)\n"
-    L"Ctrl+` Ctrl+1..4             channel: colour (Ctrl+0 too) / R / G / B / A (one alone: gray),\n"
-    L"                             shown by an icon at the status bar's left\n"
-    L"Ctrl+5 / Ctrl+6              CFA: a Bayer frame's sites (camera RAW, FITS with BAYERPAT), from 100% up,\n"
-    L"                             each in its filter's colour / in grey (a RAW's before white balance)\n"
-    L"A                            auto stretch on / off: the values over the screen, gray or a colour map\n"
-    L"                             (off: full bit depth; DICOM: its window); auto is the STF or min..max\n"
-    L"                             (View > Colour map); a tag says which. Shown only, never saved\n"
-    L"Ctrl+Shift+A                 lock stretch: the next images through this one\n"
-    L"Ctrl+Shift+B                 next Bayer pattern of a FITS frame (the file's, RGGB .. BGGR)\n"
-    L"Shift+L                      lens correction of camera RAWs on / off: the distortion straightened as\n"
-    L"                             the camera straightens its JPEG (Sony, Fujifilm, Nikon Z, Panasonic,\n"
-    L"                             Leica, Canon CR3, DNG); for developed RAWs (Config > Develop RAW)\n"
-    L"Colour bar click / drag      clipping warning: upper half at or above, lower half at\n"
-    L"                             or below; drag 1 a pixel; right-click clears\n"
-    L"                             (Alt+Space > View > Colour map > Display colour map)\n"
-    L"Colour bar end drag          the stretch by hand (Manual): the value under or over the bar, up or\n"
-    L"                             down; Shift finer. Kept for the next images; A goes back to auto\n"
-    L"P or /                       play / pause: animation, multi-page TIFF\n"
-    L". / ,   Ctrl+PgDn / PgUp     next / previous frame or page\n"
-    L"Ctrl+Home / Ctrl+End         first / last frame or page\n"
-    L"G / V                        pixel grid / pixel values\n"
-    L"S                            zoom filter: smooth / nearest neighbour\n"
-    L"                             (zoomed in: only with the grid off)\n"
-    L"Ctrl+C                       copy ROI or image (bitmap + 16-bit PNG)\n"
-    L"Ctrl+Shift+C                 copy the view: the part of the image on screen, as shown\n"
-    L"Ctrl+X / Ctrl+Z              crop to ROI / undo (crop or adjustment)\n"
-    L"Ctrl+S                       save crop, adjustments, rotation over the file (asks)\n"
-    L"Ctrl+Shift+S                 save ROI or image as (PNG, TIFF, JPH, JPEG, WebP; JPEG: lossless crop)\n"
-    L"Ctrl+Shift+R                 save resized as: 800,600 (another ratio: crop / stretch / fit inside),\n"
-    L"                             800 the long side, 800, or ,600 one side, 50% a scale\n"
-    L"B / H / J / C                adjust panel (or its icon at the right; Alt+Space > Adjust):\n"
-    L"                             B brightness / contrast    H (or X) tone levels\n"
-    L"                             C curves\n"
-    L"                             J (or U) R G B, hue and saturation in one colour circle.\n"
-    L"                             The same key, the icon or Esc closes it\n"
-    L"Panel click / drag           the value under the pointer; right-click: this panel to 0\n"
-    L"                             (of the ROI when one is selected; Esc while dragging: undo it)\n"
-    L"Tone levels (H)              black handle: black point / shadows; mid: gamma / midtone\n"
-    L"                             contrast; white: white point (the exposure) / highlights.\n"
-    L"                             Drag elsewhere across, or the wheel over it: the exposure;\n"
-    L"                             double-click or right-click a handle: it back, elsewhere all;\n"
-    L"                             middle-click a handle: type its values; Auto: black and white\n"
-    L"                             at 0.1% of the samples (right-click Auto: 0.2%, 0.5%)\n"
-    L"Colour circle (J)            inside: the R G B point; drag the ring round: hue;\n"
-    L"                             drag the circle inside it in or out: saturation;\n"
-    L"                             right-click on one of them: that one to 0\n"
-    L"Shift + panel drag           one axis: B and H across or up, J's point along a spoke\n"
-    L"L / K                        profile along a row / column (icons above the adjust ones):\n"
-    L"                             click puts the line, drag up-down (K: sideways) widens it to 1023;\n"
-    L"                             the pointer reads the value; min max mean sd of the band\n"
-    L"N                            region statistics + histogram of the ROI (else the image);\n"
-    L"                             left drag draws the ROI while it is open\n"
-    L"Curves panel drag            add or move a point; right-click removes one\n"
-    L"                             (a channel shown alone: its own curve)\n"
-    L"T                            auto colour (gray: auto contrast), as curves; of the ROI when selected\n"
-    L"Ctrl+Y / Ctrl+R              redo / clear curves, tone and colour adjustments\n"
-    L"Ctrl+Alt+C / Ctrl+E          copy file path / show the file in Explorer\n"
-    L"Alt+C                        copy the file itself, as Explorer's Ctrl+C (paste: a folder, a mail, a chat)\n"
-    L"Alt+1..5 / Alt+0             rate the file (XMP) / no rating; or click a star in the info panel (I)\n"
-    L"Alt+6..9                     colour label red, yellow, green, blue (XMP); the same again: none\n"
-    L"D                            point tags: click a spot (a label is asked), drag one to move it, right-click or\n"
-    L"                             Delete removes it, double-click: its label; the list jumps to one (XMP)\n"
-    L"F3 / Shift+F3                next / previous point tag (centred, at 100% or more)\n"
-    L"Ctrl+Shift+D                 show / hide the point tags (D shows them anyway)\n"
-    L"Alt+Space > Batch            the folder: convert, XMP colour into pixels, resize, quick colour\n"
-    L"Ctrl+O / drop file           open        F5  reload      Q  open in external editor\n"
-    L"F2                           rename the file (never over another one)\n"
-    L"F7 / F8                      move / copy the file to a folder (the recent ones listed)\n"
-    L"                             in its dialog: 1..9 to that slot's folder, Ctrl+1..9 the box's folder into the\n"
-    L"                             slot (pinned); click a pin to keep a folder in its slot\n"
-    L"Shift+F7 / Shift+F8          move / copy it to the last folder, without asking\n"
-    L"Delete                       move the file to the Recycle Bin\n"
-    L"I / Tab                      info panel (the photo's EXIF too; click the GPS line: Google Maps) / status panel\n"
-    L"F11 / Enter / double-click   full screen\n"
-    L"Esc                          close panel > clear ROI > stop a batch > exit full screen > quit\n"
-    L"Alt+Space, title-bar icon    window menu: the same, and Config, help, About\n"
-    L"F1                           this help";
 
 std::wstring W(const std::string& s) { return Utf8ToWide(s); }
 
@@ -513,13 +400,13 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Preferences before the first frame (the GDI frame already uses them). Automated shots keep the defaults.
     if (shot_.out.empty()) settings_.Load();
     else if (shot_.noTags) settings_.pointTags = false;
-    if (!shot_.out.empty())  // --tool-bar-edge, --file-slider, --frame-slider, an edge each as Config > Layout keeps them
+    if (!shot_.out.empty())  // --tool-bar-edge, --file-slider, --frame-slider, an edge each as Settings > Layout keeps them
         for (int p = 0; p < 3; ++p)
             if (shot_.edges[p] >= 0) settings_.PutEdge(p, Edge(shot_.edges[p]));
     // Now, not later: the image requested above splits its decode by it as soon as it is read (max-1, the default, is
     // already in force).
     if (settings_.maxThreads != -1) SetMaxThreads(settings_.maxThreads);
-    ramBudget_ = RamBudgetBytes(settings_.ramBudgetMB, PhysicalMemoryBytes());  // (Config > Memory budget)
+    ramBudget_ = RamBudgetBytes(settings_.ramBudgetMB, PhysicalMemoryBytes());  // (Settings > Memory for decoded images)
     loader_.SetBudget(ramBudget_);
     gpuload::SetBusyPercent(int(settings_.gpuBusyPercent));
     view_.filter = settings_.filter;
@@ -561,6 +448,8 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
     if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
+    if (!shot_.statusStyle.empty()) settings_.statusStyle = shot_.statusStyle == L"island" ? StatusStyle::Island : StatusStyle::Bar;
+    if (!shot_.adjustStyle.empty()) settings_.adjustStyle = shot_.adjustStyle == L"classic" ? AdjustStyle::Classic : AdjustStyle::Pads;
     if (!shot_.pointerValue.empty()) settings_.pointerValue = shot_.pointerValue != L"off" && shot_.pointerValue != L"0";
     if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
@@ -596,7 +485,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
         SetWindowPos(hwnd_, nullptr, 40, 40, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    // Config > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
+    // Settings > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
     // fitted, so it is fitted to the screen.
     if (settings_.openFullScreen && shot_.out.empty()) ToggleFullscreen();
     if (first) ShowEntry(first, !first->done);
@@ -815,7 +704,7 @@ void App::SizeSurface(int w, int h)
 // CUDA (nvJPEG2000, and nvJPEG on it) started for a folder with files a GPU decoder takes: JPEG 2000 or JPEG; the
 // integrated GPU's JPEG engine for one with JPEG files, its JPEG XL compute for one with JPEG XL files, its HTJ2K
 // wavelet for one with JPEG 2000 or DICOM files (whose frames may be HTJ2K), its OpenEXR floats for one with OpenEXR
-// files (Config > Integrated GPU on).
+// files (Settings > Integrated GPU on).
 void App::WarmUpGpuDecode()
 {
     if (!settings_.gpuDecode) return;  // GPU decode off: CUDA never starts (no context, no GPU memory)
@@ -950,7 +839,7 @@ RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SI
     return RECT{x, y, x + ww, y + wh};
 }
 
-// The window sized to the first image (OpeningZoom), in the middle of the monitor the pointer is on; with Config >
+// The window sized to the first image (OpeningZoom), in the middle of the monitor the pointer is on; with Settings >
 // Remember window position, its top-left corner where the last window closed, while that monitor is still there (the
 // probe starts there and goes a little in: a window's rect starts in its invisible resize border, off a left edge).
 void App::PlaceInitialWindow(const Image* img)
@@ -1014,7 +903,7 @@ void App::FitWindowToImage()
     SizeWindowToImage(zoom);
 }
 
-// Config > Resize window to image on Next / Previous: the window as a file opens in (OpeningZoom), the view fitted to
+// Settings > Fit the window on Next / Previous: the window as a file opens in (OpeningZoom), the view fitted to
 // it. Not with the browse list up, in full screen, maximized or minimized.
 void App::SizeWindowToNext()
 {
@@ -1033,7 +922,7 @@ void KeepJpegStripTuning()
 }
 }
 
-// Config > Remember window position: the window's top-left corner as it is in a window (maximized, minimized or in
+// Settings > Remember window position: the window's top-left corner as it is in a window (maximized, minimized or in
 // full screen: as it was before), into Deneb.ini as it closes.
 void App::SaveWindowPosition()
 {
@@ -1075,6 +964,8 @@ void App::OpenPath(const std::wstring& path)
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsExrName(p)) exrgpu::StartInit();
     StopAnimation();
     ResetPages();
+    // Images picked in the browse list are the folder's: another folder opened lets go of them (the same folder: kept).
+    if (!picked_.empty() && _wcsicmp(DirectoryOf(p).c_str(), DirectoryOf(currentPath_).c_str()) != 0) PickNone();
     files_ = {p};
     ++filesGen_;
     index_ = 0;
@@ -1421,8 +1312,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
 int App::StepTarget(int dir, bool repeat)
 {
     const int n = int(files_.size()), t = index_ + dir;
-    if (!settings_.loopFolder || repeat || n < 2 || index_ < 0 || (t >= 0 && t < n)) return t;
-    Toast(dir > 0 ? L"Round to the first image" : L"Round to the last image", 900);
+    if (!settings_.loopFolder || n < 2 || index_ < 0 || (t >= 0 && t < n)) return t;
+    if (!repeat) Toast(dir > 0 ? L"Round to the first image" : L"Round to the last image", 900);
     return (t + n) % n;
 }
 
@@ -1435,7 +1326,7 @@ void App::Navigate(int target, bool request)
         return;
     }
     if (target == index_ && shown_) return;
-    sizeOnShow_ = settings_.resizeOnNext;  // Config > Resize window to image on Next / Previous (ShowEntry)
+    sizeOnShow_ = settings_.resizeOnNext;  // Settings > Fit the window on Next / Previous (ShowEntry)
     StopAnimation();
     ResetPages();
     navDir_ = target >= index_ ? 1 : -1;
@@ -1473,7 +1364,7 @@ void App::RequestAround()
         page(int(page_) - pageDir_);
     }
     const int n = int(files_.size());
-    // With Config > Loop through the folder the ones round the end too, so going round is as quick as going on.
+    // With Settings > Loop through the folder the ones round the end too, so going round is as quick as going on.
     const auto readAhead = [&](int i) {
         if (settings_.loopFolder && n > 1) i = (i % n + n) % n;
         if (i < 0 || i >= n || i == index_) return;
@@ -1556,7 +1447,7 @@ void App::StartAnimation()
     animWaiting_ = animStep_ = false;
     animShownMs_ = NowMs();
     pageRow_.framePx = pageRow_.frameFocus = 0;  // a new player has no thumbnails asked of it
-    // Its frame cache: Config > Memory budget less what the loader keeps (auto: the player's own figure).
+    // Its frame cache: Settings > Memory for decoded images less what the loader keeps (auto: the player's own figure).
     const uint64_t cacheBudget = settings_.ramBudgetMB ? std::max<uint64_t>(1, ramBudget_ - std::min(ramBudget_, loader_.CachedBytes())) : 0;
     player_.Start(ShownFile(), *shown_->image, hwnd_, WM_APP_ANIM_FRAME, animToken_, cacheBudget);
 }
@@ -2437,7 +2328,7 @@ void App::SetRelief(bool on, float factor)
 }
 
 // View > Colour map > Display colour map: the colour map as a bar at the edge opposite the icon bar's (the left one
-// unless it moved: Config > Layout), from the window's low end (its bottom, or its left end along the top or bottom
+// unless it moved: Settings > Layout), from the window's low end (its bottom, or its left end along the top or bottom
 // edge) to its high end, for a gray view. A click on it puts a clipping warning mark there: in its upper half the high one
 // (pixels at or above it are painted its colour), in its lower half the low one (at or below). Held, the mark then
 // follows the mouse one value a pixel, whatever the bar's scale, so a 16-bit mark is set to the unit. A right-click
@@ -2480,9 +2371,9 @@ void App::SetColorBar(bool on)
         view_.clipHiOn = view_.clipLoOn = false;
     }
     Log("colour map bar %s", on ? "on" : "off");
-    // Short enough for a small window; F1 has the rest (drag, right-click).
+    // Short enough for a small window; Settings' Keys & help page has the rest (drag, right-click).
     const wchar_t* t = !on ? L"Colour bar off" : image_ && !GrayView() ? L"Colour bar: gray images, or one channel (Ctrl+1..4)"
-                                                                       : L"Colour bar: click it for a clipping warning (F1)";
+                                                                       : L"Colour bar: click it for a clipping warning";
     Toast(t, on ? 2000 : 900);
     Invalidate();
 }
@@ -2496,7 +2387,7 @@ bool App::ColorBarRect(D2D1_RECT_F& bar) const
     if (!colorBar_ || browse_.on || pageRow_.on || !GrayView() || clientW_ <= 0 || clientH_ <= 0) return false;
     const Edge edge = Opposite(settings_.toolBarEdge);
     const float s = DpiScale(), label = std::round(22 * s), margin = std::round(10 * s), least = 64 * s;
-    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f, thick = std::round(14 * s), off = std::round(16 * s);
+    const float status = StatusRoom(), thick = std::round(14 * s), off = std::round(16 * s);
     if (!Across(edge)) {
         const float bottom = std::round(float(clientH_) - margin - label - status);
         float top = margin + label;
@@ -2970,6 +2861,7 @@ const AdjustConstants* App::DrawAdjust(AdjustConstants& c, CurveTable*& curve)
 {
     // Brightness / contrast of the file on screen, if any: applied by the image shader (what a save bakes in).
     curve = nullptr;
+    if (keyNoAdjust_) return nullptr;
     const FileAdjust* adjustFile = AdjustOf(ShownPath());
     if (adjustFile && adjustFile->set.NeedsCurveTable()) {
         if (!curveTable_) curveTable_ = std::make_unique<CurveTable>();
@@ -3355,15 +3247,21 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         kind = kTypeJph;
     } else if (ext == L"webp") {
         kind = kTypeWebp;
+    } else if (ext == L"jxl") {
+        kind = kTypeJxl;
+    } else if (ext == L"bmp") {
+        kind = kTypeBmp;
     } else if (kind == kTypeJpegCrop) {
         kind = kTypeJpeg;  // a name of its own (.jfi): the crop is for .jpg names only
     }
     const bool jpeg = kind == kTypeJpegCrop;
     if (!jpeg) raw = PixelsForOutput(raw);  // a lossless crop cuts the file's own blocks: no pixels to write
-    const bool tiff = kind == kTypeTiff, jph = kind == kTypeJph, lossy = kind == kTypeJpeg || kind == kTypeWebp;
-    // A turn kept in the orientation tag (JPH has none): the pixels go in not turned, and the tag says how to show
-    // them, as it would have on screen. (A JPEG's own blocks always keep it there.)
-    const bool turnTag = opt.turnInTag && orient != 1 && !jph;
+    const bool tiff = kind == kTypeTiff, jph = kind == kTypeJph;
+    // lossy: the 8-bit ones, which what they cannot hold is refused as (JPEG, WebP, BMP).
+    const bool lossy = kind == kTypeJpeg || kind == kTypeWebp || kind == kTypeBmp;
+    // A turn kept in the orientation tag (JPH, BMP and JPEG XL have none written: see Save): the pixels go in not
+    // turned, and the tag says how to show them, as it would have on screen. (A JPEG's own blocks always keep it there.)
+    const bool turnTag = opt.turnInTag && orient != 1 && !jph && kind != kTypeBmp && kind != kTypeJxl;
     Renderer* renderer = swapReady_ ? &renderer_ : nullptr;
     job.path = path;
     job.name = FileNameOf(path);
@@ -3499,7 +3397,12 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         } else if (!(host = adjusted ? AdjustedImage(raw, err) : raw)) {  // turned or resized: the pixels (adjusted ones read back), on the CPU
             return false;
         }
+        const uint32_t page = ShownPage();
+        const bool swaps = OrientationSwaps(orient);
+        const uint32_t jphW = resized ? outW : swaps ? raw->height : raw->width, jphH = resized ? outH : swaps ? raw->width : raw->height;
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+            SourceMeta meta;
+            ReadSourceMeta(source, meta, page);  // (before the file is written over)
             std::string v = via;
             double from = 0;
             if (host) {
@@ -3510,6 +3413,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
                 if (!EncodeHostJph(*img, *data, err, v, &progress)) return false;
                 from = 0.9;
             }
+            AddJphExif(*data, meta, jphW, jphH);
             if (!WriteSafely(path, *data, from, progress, err)) return false;
             // XMP beside it (name.jph.xmp): written, or (when it had one) left with nothing the pixels make untrue.
             if (xmpOut || HasXmpSidecar(path)) {
@@ -3523,25 +3427,29 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         return true;
     }
 
-    // PNG, TIFF, JPEG, WebP: with the file's ICC profile and EXIF (read from its headers on the save's thread, before
-    // the file is replaced); PNG with the image's CICP colour too. JPEG and WebP are 8-bit: what they cannot hold is
-    // refused here, before anything is done.
+    // PNG, TIFF, JPEG, WebP, JPEG XL, BMP: with the file's ICC profile and EXIF (read from its headers on the save's
+    // thread, before the file is replaced); PNG with the image's CICP colour too, JPEG XL its colour when it has no
+    // profile. JPEG, WebP and BMP are 8-bit: what they cannot hold is refused here, before anything is done (as a
+    // float image is for JPEG XL and BMP).
     if (lossy && (raw->type == PixelType::F32 || raw->color.IsHdr())) {
-        const char* format = kind == kTypeJpeg ? "JPEG" : "WebP";
+        const char* format = kind == kTypeJpeg ? "JPEG" : kind == kTypeBmp ? "BMP" : "WebP";
         err = raw->type == PixelType::F32 ? Format("%s cannot store float samples: save as TIFF", format)
                                           : Format("8-bit %s cannot hold an HDR image: save as PNG, which keeps it", format);
         return false;
     }
+    if (kind == kTypeJxl && raw->type == PixelType::F32) { err = "JPEG XL cannot store float samples: save as TIFF"; return false; }
     const ImagePtr host = adjusted ? AdjustedImage(raw, err) : raw;
     if (!host) return false;
     const std::wstring file = ShownFile();
     const uint32_t page = ShownPage();
     const int quality = int(settings_.saveQuality);
-    // Lossless WebP: chosen in Save as; saved over, a lossless WebP stays so (at its own size).
+    // Lossless WebP, lossless JPEG XL: chosen in Save as; saved over, a lossless one stays so (at its own size).
     const bool webpLossless = kind == kTypeWebp && (opt.lossless || (job.over && !resized && LosslessWebp(original_ ? *original_ : *image_)));
+    const bool jxlLossless = kind == kTypeJxl && (opt.lossless || (job.over && !resized && LosslessJxl(original_ ? *original_ : *image_)));
     std::wstring how;
     if (kind == kTypeJpeg) how = L"  \u00B7  JPEG quality " + std::to_wstring(quality);
     else if (kind == kTypeWebp) how = webpLossless ? L"  \u00B7  lossless WebP" : L"  \u00B7  WebP quality " + std::to_wstring(quality);
+    else if (kind == kTypeJxl) how = jxlLossless ? L"  \u00B7  lossless JPEG XL" : L"  \u00B7  JPEG XL quality " + std::to_wstring(quality);
     if (lossy && raw->type == PixelType::U16) how += L", 8-bit";
     if (kind == kTypeJpeg && (raw->srcChannels == 2 || raw->srcChannels == 4)) how += L", transparency on white";
     // Turned by the tag: the pixels not turned, so the size and the part cut (of the image as shown) are turned back.
@@ -3583,11 +3491,20 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             progress.Stage(L"Encoding", from, 0.93);
             if (kind == kTypeJpeg) ok = EncodeJpeg(*img, quality, data, err, &meta, &progress);
             else if (kind == kTypeWebp) ok = EncodeWebp(*img, quality, webpLossless, data, err, &meta, &progress);
+            else if (kind == kTypeJxl) ok = EncodeJxl(*img, quality, jxlLossless, data, err, &meta, &progress);
+            else if (kind == kTypeBmp) ok = EncodeBmp(*img, data, err);
             else ok = EncodePng(*img, data, err, &meta, &progress);
-            ok = ok && EmbedXmp(data, xmpOut.get(), err) && WriteSafely(path, data, 0.93, progress, err);
+            // (JPEG XL has its XMP as a box, from meta; a BMP can hold none: its XMP goes beside it, as a JPH's)
+            ok = ok && ((kind == kTypeJxl || kind == kTypeBmp) || EmbedXmp(data, xmpOut.get(), err)) && WriteSafely(path, data, 0.93, progress, err);
         }
         if (!ok) return false;
-        note = how;
+        std::wstring xmpNote;
+        if (kind == kTypeBmp && (xmpOut || HasXmpSidecar(path))) {
+            // XMP beside it (name.bmp.xmp): written, or (when it had one) left with nothing the pixels make untrue.
+            std::string e;
+            if (!WriteXmp(path, xmpOut ? *xmpOut : Xmp(), e, XmpWrite::Replace)) xmpNote = L"  \u00B7  its XMP not written: " + W(e);
+        }
+        note = how + xmpNote;
         if (adjusted) note += L"  \u00B7  adjustments applied";
         note += keptNote + resizedTo + turned;
         return true;
@@ -3718,8 +3635,48 @@ bool App::SaveBlocks(UINT msg, WPARAM wp, LPARAM lp)
     return true;
 }
 
+// While a job is under way: Esc stops it, every other key and the mouse do nothing (the window can be moved, sized and
+// closed).
+bool App::BatchBlocks(UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (!batch_) return false;
+    switch (msg) {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (wp == VK_ESCAPE && !(lp & 0x40000000)) CancelBatch();
+        return msg == WM_KEYDOWN || wp != VK_F4;  // Alt+F4: closed once the job has stopped
+    case WM_DROPFILES:
+        DragFinish(reinterpret_cast<HDROP>(wp));
+        return true;
+    case WM_SYSCOMMAND:  // SC_*: the window moved, sized, closed ...; the menu's commands stay blocked
+        return (wp & 0xFFF0) < 0xF000;
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_XBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDBLCLK:
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        return true;
+    }
+    return false;
+}
+
 int App::ProgressNow(std::wstring& text, double& at, double& upTo, bool& known)
 {
+    if (batch_) {
+        const size_t done = batch_->done, total = std::max<size_t>(batch_->files.size(), 1);
+        at = upTo = (double(done) + batch_->part) / double(total);
+        known = true;
+        text = batch_->title + L"  " + std::to_wstring(done) + L" / " + std::to_wstring(total) + L"  \u00B7  " +
+               (batch_->cancel ? std::wstring(L"stopping\u2026")
+                               : FileNameOf(batch_->files[std::min<size_t>(batch_->at, total - 1)]) + L"  \u00B7  Esc stops");
+        return 2;
+    }
     const auto stage = [&](const wchar_t* label) {
         return std::wstring(label ? label : L"") + (known ? L" " + std::to_wstring(int(at * 100)) + L"%" : L"\u2026");
     };
@@ -3740,6 +3697,296 @@ int App::ProgressNow(std::wstring& text, double& at, double& upTo, bool& known)
     return 2;
 }
 
+// ---------------------------------------------------------------------------------------------- the quick help (F1)
+namespace {
+
+bool IsModifier(WPARAM vk) { return vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU; }
+
+// A key as its cap has it, short.
+std::wstring CapName(uint32_t vk)
+{
+    switch (vk) {
+    case VK_LEFT: return L"\u2190";
+    case VK_RIGHT: return L"\u2192";
+    case VK_UP: return L"\u2191";
+    case VK_DOWN: return L"\u2193";
+    case VK_PRIOR: return L"PgUp";
+    case VK_NEXT: return L"PgDn";
+    case VK_DELETE: return L"Del";
+    case VK_INSERT: return L"Ins";
+    case VK_ADD: return L"Num +";
+    case VK_SUBTRACT: return L"Num \u2212";
+    case VK_MULTIPLY: return L"Num *";
+    case VK_DIVIDE: return L"Num /";
+    case Keymap::WheelUp: return L"Wheel \u2191";
+    case Keymap::WheelDown: return L"Wheel \u2193";
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return L"Num " + std::to_wstring(vk - VK_NUMPAD0);
+    if (vk >= VK_OEM_1 && vk <= VK_OEM_102)  // the punctuation, as the keyboard in use has it
+        if (const UINT c = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0x7FFF; c > L' ') return std::wstring(1, wchar_t(c));
+    return Keymap::ChordText(vk, 0);
+}
+
+std::wstring CapName(const Keymap::Chord& c)
+{
+    const std::wstring name = CapName(c.vk), chord = Keymap::ChordText(VK_SPACE, c.mods);
+    return chord.substr(0, chord.size() - Keymap::ChordText(VK_SPACE, 0).size()) + name;
+}
+
+// What a command does in the few letters a key cap has room for; one that is not here (any can be given a key): the
+// name its menu gives it.
+struct ShortName { uint32_t id; const wchar_t* text; };
+const ShortName kShortNames[] = {
+    {IDC_NEXT, L"Next image"}, {IDC_PREV, L"Previous image"}, {IDC_FIRST, L"First image"}, {IDC_LAST, L"Last image"},
+    {IDC_BROWSE_PREV, L"Browse list"}, {IDC_BROWSE_NEXT, L"Browse list"}, {IDC_RESET_PANEL, L"Reset the panel"},
+    {IDC_CONTROLLER_FINE, L"Fine speed"}, {IDC_ZOOM_200, L"200%"}, {IDC_ZOOM_400, L"400%"}, {IDC_ZOOM_800, L"800%"},
+    {IDC_ZOOM_1600, L"1600%"}, {IDC_ZOOM_3200, L"3200%"}, {IDC_ZOOM_6400, L"6400%"}, {IDC_ZOOM_12800, L"12800%"},
+    {IDC_CH_COMPOSITE, L"All channels"}, {IDC_CH_RED, L"Red alone"}, {IDC_CH_GREEN, L"Green alone"}, {IDC_CH_BLUE, L"Blue alone"},
+    {IDC_CH_ALPHA, L"Alpha alone"}, {IDC_CH_CFA, L"Bayer sites"}, {IDC_CH_SITES, L"Bayer, in gray"}, {IDC_PAUSE, L"Play or pause"},
+    {IDC_FRAME_PREV, L"Previous frame"}, {IDC_PAGE_PREV, L"Previous page"}, {IDC_CROP, L"Crop"}, {IDC_TAG_NEXT, L"Next tag"},
+    {IDC_TAG_PREV, L"Previous tag"}, {IDC_BAYER_NEXT, L"Bayer pattern"}, {IDC_BAND_NEXT, L"Next band"}, {IDC_CANCEL, L"Close, quit"},
+    {IDC_PAN, L"Hold: the mouse pans"}, {IDC_POPUP_MENU, L"Menu"}, {IDC_NO_ADJUST, L"Hold: unedited"},
+    {IDM_OPEN, L"Open"}, {IDM_RENAME, L"Rename"}, {IDM_MOVE_TO, L"Move to"}, {IDM_COPY_TO, L"Copy to"}, {IDM_MOVE_LAST, L"Move to last"},
+    {IDM_COPY_LAST, L"Copy to last"}, {IDM_COPY_FILE, L"Copy the file"}, {IDM_OPEN_EXTERNAL, L"External editor"}, {IDM_SAVE_AS, L"Save as"},
+    {IDM_SAVE_RESIZED, L"Save resized"}, {IDM_SAVE_TO, L"Save to"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"},
+    {IDM_ROTATE_CCW, L"Rotate left"},
+    {IDM_FLIP_H, L"Flip left-right"}, {IDM_FLIP_V, L"Flip up-down"}, {IDM_SHOW_TAGS, L"Show tags"}, {IDM_LENS, L"Lens correction"},
+    {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
+    {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"}, {IDM_PRESET_SAVE, L"Save preset"},
+    {IDM_MEASURE, L"Row profile"}, {IDM_MEASURE + 16, L"Column profile"}, {IDM_MEASURE + 32, L"Region statistics"}, {IDM_HELP, L"This help"},
+    {IDM_FILTER, L"Smooth or pixels"}, {IDM_SETTINGS, L"Settings"},
+    {IDM_LABEL + 16, L"Red label"}, {IDM_LABEL + 32, L"Yellow label"}, {IDM_LABEL + 48, L"Green label"}, {IDM_LABEL + 64, L"Blue label"},
+    {IDM_LABEL + 80, L"Purple label"},
+};
+
+std::wstring ShortNameOf(const Keymap& keys, uint32_t id)
+{
+    if (!id) return {};
+    for (const ShortName& n : kShortNames)
+        if (n.id == id) return n.text;
+    std::wstring s = keys.Name(id);  // without its dots, and what it says in brackets
+    if (s.size() > 4 && s.compare(s.size() - 4, 4, L" ...") == 0) s.resize(s.size() - 4);
+    return s.substr(0, std::max<size_t>(1, s.find(L" (")));
+}
+
+} // namespace
+
+std::vector<std::wstring> HelpKeys(const Keymap& keys, std::initializer_list<uint32_t> ids, size_t each)
+{
+    std::vector<std::wstring> caps;
+    if (ids.size() < 3) {
+        for (const uint32_t id : ids) {
+            const std::vector<Keymap::Chord> all = keys.Keys(id);
+            for (size_t i = 0; i < all.size() && i < each; ++i) caps.push_back(CapName(all[i]));
+        }
+        return caps;
+    }
+    // Several of a kind: on one cap when they are alike ("Alt+1 … 5", "Shift+W A S D"), else the first and the last.
+    std::vector<Keymap::Chord> first;
+    for (const uint32_t id : ids)
+        if (const std::vector<Keymap::Chord> all = keys.Keys(id); !all.empty()) first.push_back(all[0]);
+    if (first.empty()) return caps;
+    bool alike = first.size() == ids.size(), run = alike;
+    for (size_t i = 1; i < first.size(); ++i) {
+        alike &= first[i].mods == first[0].mods && first[i].vk < 0x100;
+        run &= first[i].vk == first[i - 1].vk + 1;
+    }
+    if (!alike) {
+        caps.push_back(CapName(first.front()));
+        if (first.size() > 1) caps.push_back(CapName(first.back()));
+        return caps;
+    }
+    std::wstring s = CapName(first[0]);
+    if (run) s += L" \u2026 " + CapName(first.back().vk);
+    else
+        for (size_t i = 1; i < first.size(); ++i) s += L" " + CapName(first[i].vk);
+    caps.push_back(std::move(s));
+    return caps;
+}
+
+// A row of the help; one whose commands have no key is left out.
+void HelpAdd(Hud::HelpGroup& g, std::vector<std::wstring> caps, const wchar_t* text)
+{
+    if (!caps.empty()) g.rows.push_back({std::move(caps), text});
+}
+
+std::vector<std::wstring> App::BrowseListKeys() { return HelpKeys(keymap_, {IDC_BROWSE_PREV, IDC_BROWSE_NEXT}); }
+
+// F1's page: 1 what each key and the mouse do as things are (no panel, no list open), with Ctrl, Shift or Alt held what
+// they do with it; 2 the folder and its files; 3 brightness and colour. Every key is read from the keymap.
+void App::DrawHelp()
+{
+    Hud::HelpView v;
+    v.page = helpPage_;
+    v.bottom = StatusRoom();
+    v.edge = int(settings_.fileSlider);
+    const auto keys = [&](std::initializer_list<uint32_t> ids, size_t each = 1) { return HelpKeys(keymap_, ids, each); };
+    const auto first = [&](uint32_t id) {
+        const std::vector<std::wstring> k = keys({id});
+        return k.empty() ? std::wstring() : k[0];
+    };
+    v.nextKey = first(IDM_HELP);
+    v.closeKey = first(IDC_CANCEL);
+    const std::wstring select = rButtonMenu_ ? L"Shift+drag" : L"Right drag";
+
+    if (helpPage_ == 1) {
+        const unsigned mods = GetFocus() == hwnd_ ? KeyMods() : 0;
+        const auto label = [&](uint32_t vk) { return ShortNameOf(keymap_, keymap_.Find(vk, mods)); };
+        const auto key = [&](uint32_t vk, float x, float y, float w = 1, const wchar_t* name = nullptr) {
+            Hud::HelpKey k;
+            k.x = x; k.y = y > 0 ? y + 0.07f : 0; k.w = w; k.h = y > 0 ? 1.0f : 0.89f;
+            k.name = name ? name : CapName(vk);
+            k.modifier = IsModifier(vk);
+            k.held = (vk == VK_CONTROL && (mods & Keymap::Ctrl)) || (vk == VK_SHIFT && (mods & Keymap::Shift)) ||
+                     (vk == VK_MENU && (mods & Keymap::Alt));
+            if (!k.modifier) k.label = label(vk);
+            if (mods == Keymap::Alt && k.label.empty()) k.label = vk == VK_SPACE ? L"Window menu" : vk == VK_F4 ? L"Close" : L"";  // Windows' own
+            v.keys.push_back(std::move(k));
+        };
+        // A row of keys by their places (scan codes), so each letter is where the keyboard in use has it.
+        const auto row = [&](std::initializer_list<UINT> scans, float x, float y) {
+            for (const UINT s : scans) key(MapVirtualKeyW(s, MAPVK_VSC_TO_VK), x, y), x += 1;
+        };
+        key(VK_ESCAPE, 0, 0);
+        for (uint32_t i = 0; i < 12; ++i) key(VK_F1 + i, 2.0f + float(i) + 0.5f * float(i / 4), 0);
+        row({0x29, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}, 0, 1);
+        key(VK_BACK, 13, 1, 2);
+        key(VK_TAB, 0, 2, 1.5f);
+        row({0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B}, 1.5f, 2);
+        key(VK_OEM_5, 13.5f, 2, 1.5f);
+        key(VK_CAPITAL, 0, 3, 1.75f, L"Caps");
+        row({0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28}, 1.75f, 3);
+        key(VK_RETURN, 12.75f, 3, 2.25f);
+        key(VK_SHIFT, 0, 4, 2.25f, L"Shift");
+        row({0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35}, 2.25f, 4);
+        key(VK_SHIFT, 12.25f, 4, 2.75f, L"Shift");
+        key(VK_CONTROL, 0, 5, 1.25f, L"Ctrl");
+        key(VK_LWIN, 1.25f, 5, 1.25f, L"Win");
+        key(VK_MENU, 2.5f, 5, 1.25f, L"Alt");
+        key(VK_SPACE, 3.75f, 5, 6.25f);
+        key(VK_MENU, 10, 5, 1.25f, L"Alt");
+        key(VK_RWIN, 11.25f, 5, 1.25f, L"Win");
+        key(VK_APPS, 12.5f, 5, 1.25f);
+        key(VK_CONTROL, 13.75f, 5, 1.25f, L"Ctrl");
+        const uint32_t block[2][3] = {{VK_INSERT, VK_HOME, VK_PRIOR}, {VK_DELETE, VK_END, VK_NEXT}};
+        for (uint32_t r = 0; r < 2; ++r)
+            for (uint32_t c = 0; c < 3; ++c) key(block[r][c], 15.25f + float(c), 1.0f + float(r));
+        key(VK_UP, 16.25f, 4);
+        key(VK_LEFT, 15.25f, 5);
+        key(VK_DOWN, 16.25f, 5);
+        key(VK_RIGHT, 17.25f, 5);
+
+        const bool shift = (mods & Keymap::Shift) != 0;
+        const uint32_t up = keymap_.Find(Keymap::WheelUp, mods), down = keymap_.Find(Keymap::WheelDown, mods);
+        std::wstring wheel = up == IDC_ZOOM_IN && down == IDC_ZOOM_OUT ? L"Zoom"
+                             : up == IDC_FINE_ZOOM_IN && down == IDC_FINE_ZOOM_OUT ? L"Fine zoom"
+                             : up == IDC_PREV && down == IDC_NEXT ? L"Previous, next image"
+                             : up == IDC_NEXT && down == IDC_PREV ? L"Next, previous image" : L"";
+        if (wheel.empty() && (up || down))
+            wheel = (up ? L"\u2191 " + ShortNameOf(keymap_, up) : L"") + (up && down ? L"   " : L"") + (down ? L"\u2193 " + ShortNameOf(keymap_, down) : L"");
+        v.mouse[Hud::kMouseLeft] = {{L"Left drag"}, shift ? L"Select a region" : L"Pan"};
+        v.mouse[Hud::kMouseDouble] = {{L"Double-click"}, L"Full screen"};
+        v.mouse[Hud::kMouseSide] = {{L"Side buttons"}, L"Previous, next image"};
+        v.mouse[Hud::kMouseWheel] = {{L"Wheel"}, wheel};
+        v.mouse[Hud::kMouseMiddle] = {{L"Middle click"}, L"100%, or fit to window"};
+        if (rButtonMenu_) v.mouse[Hud::kMouseRight] = {{L"Right click"}, L"Menu"};
+        else v.mouse[Hud::kMouseRight] = {{L"Right drag"}, L"Select a region"};
+
+        Hud::HelpGroup g{L"Hold Ctrl, Shift or Alt for more"};
+        // First the keys that are not on the drawn keyboard, when no key on it does the same.
+        const auto extra = [&](uint32_t vk) {
+            const uint32_t id = keymap_.Find(vk, mods);
+            if (!id) return;
+            for (const Keymap::Chord& c : keymap_.Keys(id))
+                if (c.mods == mods && c.vk != vk && c.vk < 0x100 && !(c.vk >= VK_NUMPAD0 && c.vk <= VK_DIVIDE) && !(c.vk >= VK_F13 && c.vk <= VK_F24)) return;
+            if (g.rows.size() < 3) g.rows.push_back({{CapName({vk, mods})}, ShortNameOf(keymap_, id)});
+        };
+        for (uint32_t vk = VK_NUMPAD0; vk <= VK_DIVIDE; ++vk) extra(vk);
+        for (uint32_t vk = VK_F13; vk <= VK_F24; ++vk) extra(vk);
+        for (const auto& d : controllerAxes_)  // a controller that is there (it has moved): its buttons
+            for (uint32_t i = 0; i < Keymap::kButtons; ++i) extra((d.second.kind == kInput3dMouse ? Keymap::Button3d : Keymap::ButtonPad) + i);
+        HelpAdd(g, keys({IDM_OPEN}), L"Open a file");
+        HelpAdd(g, keys({IDM_SAVE, IDM_SAVE_AS}), L"Save, save as");
+        HelpAdd(g, keys({IDC_COPY, IDC_COPY_VIEW}), L"Copy, copy the view");
+        HelpAdd(g, keys({IDC_SELECT_ALL, IDC_CROP}), L"Select all, crop");
+        HelpAdd(g, keys({IDC_UNDO, IDC_REDO}), L"Undo, redo");
+        HelpAdd(g, keys({IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE, IDC_CH_ALPHA}), L"One channel alone");
+        HelpAdd(g, {L"Alt+Space"}, L"Menu, and settings");
+        HelpAdd(g, keys({IDC_PAN_UP, IDC_PAN_LEFT, IDC_PAN_DOWN, IDC_PAN_RIGHT}), L"Pan");
+        v.groups.push_back(std::move(g));
+    } else if (helpPage_ == 2) {
+        v.intro = L"The browse list: the folder's images over the one on screen, the highlighted one larger. Stop on one, and it opens "
+                  L"after half a second.";
+        Hud::HelpGroup images{L"Image by image"}, rating{L"Rating and label"}, file{L"The file"};
+        HelpAdd(images, keys({IDC_NEXT}, 2), L"Next image");
+        HelpAdd(images, keys({IDC_PREV}, 2), L"Previous image");
+        HelpAdd(images, keys({IDC_FIRST, IDC_LAST}), L"First, last image");
+        HelpAdd(images, keys({IDC_FRAME_PREV, IDC_FRAME_NEXT}), L"Previous, next page or frame");
+        HelpAdd(images, keys({IDC_PAUSE}), L"Play or pause them");
+        HelpAdd(rating, keys({IDM_RATING, IDM_RATING + 16, IDM_RATING + 32, IDM_RATING + 48, IDM_RATING + 64, IDM_RATING + 80}), L"Stars, 0 for none");
+        HelpAdd(rating, keys({IDM_LABEL + 16, IDM_LABEL + 32, IDM_LABEL + 48, IDM_LABEL + 64}), L"Red, yellow, green, blue label");
+        file.rows.push_back({{L"Drop"}, L"Open a file dropped on the window"});
+        HelpAdd(file, keys({IDM_OPEN}), L"Open");
+        HelpAdd(file, keys({IDM_RELOAD}), L"Read it again");
+        HelpAdd(file, keys({IDM_RENAME}), L"Rename");
+        HelpAdd(file, keys({IDM_MOVE_TO, IDM_COPY_TO}), L"Move, copy to a folder");
+        HelpAdd(file, keys({IDM_MOVE_LAST, IDM_COPY_LAST}), L"The same, to the last folder");
+        HelpAdd(file, keys({IDC_DELETE}), L"Delete, to the Recycle Bin");
+        HelpAdd(file, keys({IDM_COPY_FILE}), L"Copy the file, to paste it in a folder or a mail");
+        HelpAdd(file, keys({IDC_COPY_PATH}), L"Copy its path");
+        HelpAdd(file, keys({IDM_SHOW_IN_EXPLORER}), L"Show in Explorer");
+        HelpAdd(file, keys({IDM_OPEN_EXTERNAL}), L"Open in the external editor");
+        HelpAdd(file, keys({IDM_SAVE}), L"Save crop, turn and colours into it");
+        HelpAdd(file, keys({IDM_SAVE_AS}), L"Save as another file");
+        HelpAdd(file, keys({IDM_SAVE_RESIZED}), L"Save in another size");
+        HelpAdd(file, keys({IDM_SAVE_TO}), L"Save to a folder: selected images, converted, resized, colour in the pixels");
+        rating.column = 1;
+        file.column = 2;
+        v.groups = {std::move(images), BrowseHelp(), std::move(rating), std::move(file)};
+    } else {
+        v.tools[0] = {first(IDM_TOOL), L"Brightness / Contrast", L"One point in a square: contrast across, brightness up and down."};
+        v.tools[1] = {first(IDM_TOOL + 16), L"Tone levels",
+                      L"Three handles. Across: black, gamma, white. Up and down: shadows, midtones, highlights. Beside them, or the wheel: "
+                      L"the exposure."};
+        v.tools[2] = {first(IDM_TOOL + 32), L"Colour circle",
+                      L"The point: red, green and blue. The ring: the hue. The circle inside, in or out: the saturation."};
+        v.tools[3] = {first(IDM_TOOL + 48), L"Curves", L"Drag to add or move a point, right-click one to take it out."};
+        v.classic = ClassicStyle();
+        if (v.classic) {
+            v.tools[0].title = L"Adjust colours";
+            v.tools[0].text = L"A slider for each value. Drag a ring, or press on its line to bring it there. Click a number to type it. "
+                              L"Reset puts all ten back; the image is shown without its adjustments while Original is held.";
+            v.tools[1] = v.tools[2] = {};
+        }
+        Hud::HelpGroup panel{L"In an open panel"}, image{L"With one key"}, scope{L"What it changes"};
+        panel.rows = {{{L"Click", L"Drag"}, L"Set the value under the pointer"},
+                      {{L"Shift+drag"}, L"Keep to one direction"},
+                      {{L"Right-click"}, L"Back to 0"}};
+        if (v.classic) {
+            panel.rows[1] = {{L"Shift+drag"}, L"Finer; on the curves, in one direction"};
+            panel.rows.push_back({{L"Wheel"}, L"A slider's value by 1, with Ctrl by 10"});
+        }
+        if (v.closeKey == L"Esc") {
+            panel.rows.push_back({{L"Esc"}, L"Take the drag back; after it, close the panel"});
+        } else {
+            panel.rows.push_back({{L"Esc"}, L"Take the drag back"});
+            HelpAdd(panel, {v.closeKey}, L"Close the panel");
+        }
+        HelpAdd(image, keys({IDM_AUTO_COLOR}), L"Auto colour: no cast, the tones spread out");
+        HelpAdd(image, keys({IDM_QUICK_COLOR}), L"Your last colour edit, on this image too");
+        HelpAdd(image, keys({IDM_PRESETS}), L"Colour presets: put one on the image");
+        HelpAdd(image, keys({IDM_PRESET_SAVE}), L"Save this edit as a colour preset");
+        HelpAdd(image, keys({IDC_UNDO, IDC_REDO}), L"Undo, redo");
+        HelpAdd(image, keys({IDM_CLEAR_ADJUST}), L"Clear every adjustment");
+        scope.rows.push_back({{select}, L"Do this first to adjust that region alone"});
+        HelpAdd(scope, keys({IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE}), L"One channel shown: the curve is for it alone");
+        HelpAdd(scope, keys({IDM_SAVE}), L"Save into the file. Until then it stays as it is");
+        HelpAdd(scope, keys({IDM_SAVE_AS}), L"Save as another file");
+        v.groups = {std::move(panel), std::move(image), std::move(scope)};
+    }
+    hud_.Help(v);
+}
+
 void App::DrawProgress()
 {
     std::wstring text;
@@ -3751,8 +3998,10 @@ void App::DrawProgress()
         progressTimer_ = true;
     }
     if (state == 2) {
-        hud_.ProgressBar(text, at, upTo, known, NowMs() / 1000.0, float(clientH_) - (showStatus_ ? hud_.StatusBarHeight() : 0.0f));
-        TaskbarProgress(save_ && save_->progress.Cancelled() ? TBPF_PAUSED : known || at > 0 ? TBPF_NORMAL : TBPF_INDETERMINATE, at);
+        float bottom = float(clientH_) - StatusRoom();
+        if (browse_.on && settings_.fileSlider == Edge::Bottom) bottom = LayOutBrowse().box.top;  // over the list, not on it
+        hud_.ProgressBar(text, at, upTo, known, NowMs() / 1000.0, bottom);
+        TaskbarProgress((save_ && save_->progress.Cancelled()) || (batch_ && batch_->cancel) ? TBPF_PAUSED : known || at > 0 ? TBPF_NORMAL : TBPF_INDETERMINATE, at);
     } else {
         TaskbarProgress(TBPF_NOPROGRESS, 0);
     }
@@ -3940,6 +4189,26 @@ void App::DeleteCurrent()
     DropCurrent(path, L"Moved to the Recycle Bin: " + name);
 }
 
+// Delete with images picked in the browse list: all of them, always asked first (No is Enter's).
+void App::DeletePicked()
+{
+    std::vector<std::wstring> files = PickedFiles();
+    if (files.empty()) return;
+    const std::wstring what = files.size() == 1 ? FileNameOf(files[0]) : std::to_wstring(files.size()) + L" selected images of " + DirectoryOf(files[0]);
+    TASKDIALOGCONFIG tc{sizeof(tc)};
+    tc.hwndParent = hwnd_;
+    tc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    tc.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+    tc.pszWindowTitle = L"Delete files";
+    tc.pszMainInstruction = L"Move the selected images to the Recycle Bin?";
+    tc.pszContent = what.c_str();
+    tc.nDefaultButton = IDNO;
+    tc.pszMainIcon = TD_WARNING_ICON;
+    int button = IDNO;
+    if (FAILED(TaskDialogIndirect(&tc, &button, nullptr, nullptr)) || button != IDYES) return;
+    StartFileJob(BatchKind::Delete, L"Deleting (to the Recycle Bin)", L"", std::move(files));
+}
+
 void App::DropCurrent(const std::wstring& path, const std::wstring& toast)
 {
     const std::wstring name = FileNameOf(path);
@@ -3950,6 +4219,7 @@ void App::DropCurrent(const std::wstring& path, const std::wstring& toast)
         it = it->first == key || it->first.rfind(pageKeys, 0) == 0 ? adjusts_.erase(it) : std::next(it);
     orients_.erase(key);
     xmps_.erase(key);
+    picked_.erase(key);
     if (_wcsicmp(path.c_str(), savedOver_.c_str()) == 0) savedOver_.clear();
     hasRoi_ = false;
     int at = FindPath(files_, path);
@@ -4455,6 +4725,7 @@ void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPat
         xmps_.erase(it);
         xmps_[to] = std::move(fx);
     }
+    if (picked_.erase(from)) picked_.insert(to);
 }
 
 namespace {
@@ -4465,9 +4736,45 @@ constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFo
 constexpr int kSizeNote = 1006, kSizeFitLabel = 1007, kSizeFitCrop = 1008, kSizeFitStretch = 1009, kSizeFitInside = 1010,
               kSizePreview = 1011;
 
-// Move to's slots (made in FolderProc, not in res/deneb.rc: Batch resize has the same dialog without them): the list
-// of the nine and the line under it.
+// The slots of F7's, F8's and F9's dialog (made in FolderProc, not in res/deneb.rc): the list of the nine and the line
+// under it. Save to's, made there as well: the size's box (the words and the options for another shape are Save resized
+// as's ids), the colour preset's list, the colour edit's box, the format with its quality (the words, the lists and the note under them).
 constexpr int kSlotList = 1012, kSlotNote = 1013;
+constexpr int kFormatLabel = 1014, kFormat = 1015, kFormatQualityLabel = 1016, kFormatQuality = 1017, kFormatNote = 1018;
+constexpr int kSaveToSizeLabel = 1019, kSaveToSize = 1020, kSaveToBakeLabel = 1021, kSaveToBake = 1022,
+              kSaveToPresetLabel = 1060, kSaveToPreset = 1061;
+
+// The qualities offered: the presets, and the setting when it is another number.
+std::vector<uint32_t> QualityChoices(uint32_t now)
+{
+    std::vector<uint32_t> q(std::begin(kQualities), std::end(kQualities));
+    if (std::find(q.begin(), q.end(), now) == q.end()) {
+        q.push_back(now);
+        std::sort(q.rbegin(), q.rend());
+    }
+    return q;
+}
+
+// The quality list of a type: JPEG the presets; WebP and JPEG XL Lossless, then the presets; PNG, TIFF and JPH one item
+// that says what they are, BMP one that says it is 8-bit, the box greyed (UpdateSave, ShowFormat). An item's data: its
+// quality, 0 for lossless.
+void FillQualities(HWND box, UINT type, const std::vector<uint32_t>& qualities, uint32_t quality, bool lossless)
+{
+    SendMessageW(box, CB_RESETCONTENT, 0, 0);
+    auto add = [&](const std::wstring& text, uint32_t data, bool chosen) {
+        const LRESULT at = SendMessageW(box, CB_ADDSTRING, 0, LPARAM(text.c_str()));
+        SendMessageW(box, CB_SETITEMDATA, WPARAM(at), LPARAM(data));
+        if (chosen) SendMessageW(box, CB_SETCURSEL, WPARAM(at), 0);
+    };
+    const bool either = type == kTypeWebp || type == kTypeJxl;  // lossless, or at a quality
+    if (type != kTypeJpeg && !either) {
+        add(type == kTypeBmp ? L"8-bit" : L"Lossless", 0, true);
+        return;
+    }
+    lossless = lossless && either;
+    if (either) add(L"Lossless", 0, lossless);
+    for (uint32_t q : qualities) add(std::to_wstring(q) + (q == 90 ? L" (default)" : L""), q, !lossless && q == quality);
+}
 
 struct FolderAsk {
     bool move = true;
@@ -4478,8 +4785,29 @@ struct FolderAsk {
     FolderSlots slots;                  // keys 1 to 9 (a change made in the dialog is saved at once)
     int slot = -1;                      // out: the slot the file went by (-1: the box)
     bool typed = false;                 // something was typed in the box: 1 to 9 are its text from then on
+    // Save to: each file is saved to the folder as a new one, with what is chosen here done to it. The format they get
+    // (kTypePng .., 0: as they are) with JPEG's, WebP's and JPEG XL's quality (lossless for the last two); the size as
+    // Save resized as takes it (sizes: the drop-down list; size out: as typed, empty: none), fit for a width and a
+    // height; bake: the colour edit kept in a file's XMP into its pixels, and out of its XMP; and a colour preset (Adjust >
+    // Colour presets) in place of that edit, one of those there are (-1: none).
+    bool save = false;
+    bool laidOut = false;               // the dialog is laid out (LayOutAskDialog ran): RefitNote may move things
+    UINT type = 0;
+    uint32_t quality = 90;
+    bool lossless = false;
+    bool many = false;                  // more than one file
     HICON pins[2] = {};                 // a pinned slot's and one not pinned
     int pinPx = 16;                     // their size
+    std::vector<std::wstring> sizes;
+    std::wstring size;
+    ResizeFit fit = ResizeFit::Crop;
+    bool bake = true;
+    struct Preset {
+        std::wstring name, what;  // what it has, in a few words
+        bool look = false;        // a stretch, a colour map or the relief too, for gray images
+    };
+    std::vector<Preset> presets;
+    int preset = -1;
 };
 
 // A glyph of Windows' icon font (Segoe Fluent Icons, else Segoe MDL2 Assets on Windows 10) as an icon of px pixels
@@ -4556,7 +4884,22 @@ LRESULT CALLBACK FolderBoxProc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_
     return result;
 }
 
-// The Move to / Copy to dialog laid out in pixels: the icon (glyph) at the left; to its right the line saying what
+// How high a static's words are in its font at width, wrapped (0: none).
+int TextHeight(HWND line, int width)
+{
+    std::wstring text(size_t(GetWindowTextLengthW(line)) + 1, L'\0');
+    text.resize(size_t(GetWindowTextW(line, text.data(), int(text.size()))));
+    RECT need{0, 0, width, 0};
+    if (HDC dc = GetDC(line)) {
+        const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(line, WM_GETFONT, 0, 0)));
+        DrawTextW(dc, text.c_str(), int(text.size()), &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+        SelectObject(dc, was);
+        ReleaseDC(line, dc);
+    }
+    return int(need.bottom);
+}
+
+// The Move to / Copy to / Save to dialog laid out in pixels: the icon (glyph) at the left; to its right the line saying what
 // goes where and under it the box, the folder button and OK, all three as high as a button; under them the note,
 // two lines, when there is one. No Cancel: Esc and the X do that. icons: the dialog's own and the folder button's, made here (DestroyIcon them after).
 void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
@@ -4635,6 +4978,67 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
         SetWindowPos(note, nullptr, x0, end + gapY, w - mx - x0, 2 * lineH, SWP_NOZORDER | SWP_NOACTIVATE);
         end += gapY + 2 * lineH;
     }
+    // Save to's, under the box, a row at a time, each with its word before it (a wide one: "If the ratio differs:"):
+    // the size's box, how an image of another shape meets a width and a height, the colour preset, the colour edit's
+    // place, and the format with its quality, the two lists in one row; under them the note, as many lines as its words take.
+    if (const HWND format = GetDlgItem(dlg, kFormat)) {
+        RECT sb{70, 56, 42, 50}, sc{10, 90, 0, 0}, sd{82, 60, 34, 0};  // the word's width, its three options', their height; the size box's width; the two lists', the quality's word's
+        MapDialogRect(dlg, &sb);
+        MapDialogRect(dlg, &sc);
+        MapDialogRect(dlg, &sd);
+        const int wordW = sb.left, cx = x0 + wordW;  // cx: where a row's controls begin
+        const auto word = [&](int id, int at, int high) { SetWindowPos(GetDlgItem(dlg, id), nullptr, x0, at + (high - lineH) / 2, wordW, lineH, SWP_NOZORDER | SWP_NOACTIVATE); };
+        int y = end + 2 * gapY;
+        const HWND size = GetDlgItem(dlg, kSaveToSize);
+        SetWindowPos(size, nullptr, cx, y, sc.top, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);  // (12 sizes in its list)
+        GetWindowRect(size, &r);
+        const int boxH = int(r.bottom - r.top);
+        word(kSaveToSizeLabel, y, boxH);
+        end = y + boxH;
+        y = end + gapY;
+        word(kSizeFitLabel, y, sc.left);
+        int rx = cx;
+        for (const int id : {kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) {  // greyed until a width and a height is typed (ShowFormat)
+            const int wide = id == kSizeFitCrop ? sb.top : id == kSizeFitStretch ? sb.right : sb.bottom;
+            SetWindowPos(GetDlgItem(dlg, id), nullptr, rx, y, wide, sc.left, SWP_NOZORDER | SWP_NOACTIVATE);
+            rx += wide;
+        }
+        end = y + sc.left;
+        y = end + 2 * gapY;
+        const HWND preset = GetDlgItem(dlg, kSaveToPreset);  // as wide as the row: names are long
+        SetWindowPos(preset, nullptr, cx, y, w - mx - cx, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);
+        GetWindowRect(preset, &r);
+        word(kSaveToPresetLabel, y, int(r.bottom - r.top));
+        end = y + int(r.bottom - r.top);
+        y = end + 2 * gapY;
+        word(kSaveToBakeLabel, y, sc.left);
+        SetWindowPos(GetDlgItem(dlg, kSaveToBake), nullptr, cx, y, w - mx - cx, sc.left, SWP_NOZORDER | SWP_NOACTIVATE);
+        end = y + sc.left;
+        y = end + 2 * gapY;
+        int x = x0;
+        const auto put = [&](int id, int width, bool list) {
+            const HWND c = GetDlgItem(dlg, id);
+            SetWindowPos(c, nullptr, x, y, width, list ? 12 * h : lineH, SWP_NOZORDER | SWP_NOACTIVATE);
+            x += width;
+        };
+        put(kFormatLabel, wordW, false);
+        put(kFormat, sd.left, true);
+        x += 3 * gapX;
+        put(kFormatQualityLabel, sd.bottom, false);
+        put(kFormatQuality, sd.top, true);
+        GetWindowRect(format, &r);
+        const int high = r.bottom - r.top;
+        for (const int id : {kFormatLabel, kFormatQualityLabel}) {  // the words to the middle of the lists
+            const HWND c = GetDlgItem(dlg, id);
+            RECT t{};
+            GetWindowRect(c, &t);
+            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&t), 2);
+            SetWindowPos(c, nullptr, t.left, y + (high - lineH) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        const int noteH = std::max(TextHeight(GetDlgItem(dlg, kFormatNote), w - mx - x0), lineH);
+        SetWindowPos(GetDlgItem(dlg, kFormatNote), nullptr, x0, y + high + gapY, w - mx - x0, noteH, SWP_NOZORDER | SWP_NOACTIVATE);
+        end = y + high + gapY + noteH;
+    }
     // Move to's slots: under the box, as wide as the row, all nine rows seen (its frame measured once it is placed);
     // their line under them.
     if (const HWND slots = GetDlgItem(dlg, kSlotList)) {
@@ -4648,17 +5052,7 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
         SetWindowPos(slots, nullptr, 0, 0, width, listH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         end = y + listH;
         if (const HWND line = GetDlgItem(dlg, kSlotNote)) {
-            // As many lines as its words take at that width.
-            std::wstring text(size_t(GetWindowTextLengthW(line)) + 1, L'\0');
-            text.resize(size_t(GetWindowTextW(line, text.data(), int(text.size()))));
-            RECT need{0, 0, width, 0};
-            if (HDC dc = GetDC(line)) {
-                const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(line, WM_GETFONT, 0, 0)));
-                DrawTextW(dc, text.c_str(), int(text.size()), &need, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-                SelectObject(dc, was);
-                ReleaseDC(line, dc);
-            }
-            const int lineHeight = std::max(int(need.bottom), lineH);
+            const int lineHeight = std::max(TextHeight(line, width), lineH);  // as many lines as its words take at that width
             SetWindowPos(line, nullptr, x0, end + gapY, width, lineHeight, SWP_NOZORDER | SWP_NOACTIVATE);
             end += gapY + lineHeight;
         }
@@ -4668,6 +5062,7 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
     GetWindowRect(dlg, &win);
     SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, (win.bottom - win.top) - client.bottom + end + my,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    reinterpret_cast<FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER))->laidOut = true;
 }
 
 std::wstring ComboText(HWND combo)
@@ -4718,7 +5113,7 @@ std::wstring PickFolder(HWND owner, const wchar_t* title, std::wstring start, co
 void BrowseFolder(HWND dlg, FolderAsk& ask)
 {
     const HWND combo = GetDlgItem(dlg, kFolderCombo);
-    const std::wstring folder = PickFolder(dlg, ask.move ? L"Move to" : L"Copy to", ComboText(combo), ask.here);
+    const std::wstring folder = PickFolder(dlg, ask.save ? L"Save to" : ask.move ? L"Move to" : L"Copy to", ComboText(combo), ask.here);
     if (folder.empty()) return;
     SetWindowTextW(combo, folder.c_str());
     SetFocus(GetDlgItem(dlg, IDOK));
@@ -4776,7 +5171,25 @@ void ChangeSlots(HWND dlg, FolderAsk& ask, int i, Change change)
     SelectSlot(dlg, i);
 }
 
-// Key i+1, or its slot double-clicked: the file goes to that slot's folder (asked to be made when it is gone, as one
+ResizeFit CheckedFit(HWND dlg);  // the option chosen for another ratio (below, with Save resized as's dialog)
+
+// Save to: the size in its box as the job takes it (nothing typed: none, empty). false: not a size (the note under
+// the format says why, as it does while typing); the box has the focus, and the dialog stays.
+bool SaveSizeChosen(HWND dlg, FolderAsk& ask)
+{
+    BatchSize probe;
+    std::wstring norm, why;
+    ask.size.clear();
+    if (BatchSizeOf(ComboText(GetDlgItem(dlg, kSaveToSize)), 3000, 2000, CheckedFit(dlg), probe, norm, why)) ask.size = norm;
+    else if (!why.empty()) {
+        SetFocus(GetDlgItem(dlg, kSaveToSize));
+        MessageBeep(MB_ICONWARNING);
+        return false;
+    }
+    return true;
+}
+
+// Key i+1, or its slot double-clicked: the file goes to that slot's folder (made again when it is gone, as one
 // typed). An empty slot only beeps.
 void SendBySlot(HWND dlg, FolderAsk& ask, int i)
 {
@@ -4786,6 +5199,7 @@ void SendBySlot(HWND dlg, FolderAsk& ask, int i)
         SelectSlot(dlg, i);
         return;
     }
+    if (ask.save && !SaveSizeChosen(dlg, ask)) return;
     ask.slot = i;
     ask.text = ask.slots.folder[i];
     EndDialog(dlg, IDOK);
@@ -4829,7 +5243,8 @@ void SlotMenu(HWND dlg, FolderAsk& ask, int i, POINT at)
     const std::wstring key = std::to_wstring(i + 1);
     const HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED), kSend, ((ask.move ? L"&Move there\t" : L"&Copy there\t") + key).c_str());
+    AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED), kSend,
+                ((ask.save ? L"&Save there\t" : ask.move ? L"&Move there\t" : L"&Copy there\t") + key).c_str());
     AppendMenuW(menu, MF_STRING | (has ? 0 : MF_GRAYED) | (ask.slots.pinned[i] ? MF_CHECKED : 0), kPin, L"&Pinned\tSpace");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kBox, (L"Put the folder in the &box here\tCtrl+" + key).c_str());
@@ -4875,8 +5290,9 @@ LRESULT DrawSlot(NMLVCUSTOMDRAW& cd, const FolderAsk& ask)
 // The keys of the slots, in the box, the list and the buttons of Move to's dialog: 1 to 9 send the file to that
 // slot's folder (in the box only until something is typed there: from then on they are its text), Ctrl+1 to 9 put
 // the folder in the box into that slot. The list takes no other letters (it has no search by typing). id: kSlotKeysBox
-// for the box's edit.
-constexpr UINT_PTR kSlotKeysBox = 1, kSlotKeysOther = 2;
+// for the box's edit, kSlotKeysFormat for the format's list (a letter picks one there), kSlotKeysPlain for Save to's
+// options (a digit sends, as everywhere; the other keys are theirs: Space marks the box).
+constexpr UINT_PTR kSlotKeysBox = 1, kSlotKeysOther = 2, kSlotKeysFormat = 3, kSlotKeysPlain = 4;
 LRESULT CALLBACK SlotKeysProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
 {
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, SlotKeysProc, id);
@@ -4904,8 +5320,8 @@ LRESULT CALLBACK SlotKeysProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR i
             SendBySlot(dlg, *ask, int(wp - L'1'));
             return 0;
         }
-        if (!box) return 0;
-        if (wp >= 0x20 || wp == 0x08 || wp == 0x16 || wp == 0x18 || wp == 0x1A) ask->typed = true;  // a letter, Backspace, Ctrl+V, X, Z
+        if (id == kSlotKeysOther) return 0;
+        if (box && (wp >= 0x20 || wp == 0x08 || wp == 0x16 || wp == 0x18 || wp == 0x1A)) ask->typed = true;  // a letter, Backspace, Ctrl+V, X, Z
         break;
     case WM_PASTE:
     case WM_CUT:
@@ -4915,6 +5331,144 @@ LRESULT CALLBACK SlotKeysProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR i
         break;
     }
     return DefSubclassProc(w, msg, wp, lp);
+}
+
+// Save to's note (its words change with what is chosen) as high as its words: the slots under it and the dialog go
+// with it, the dialog staying over the middle of the window.
+void RefitNote(HWND dlg)
+{
+    const FolderAsk& ask = *reinterpret_cast<const FolderAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+    const HWND note = GetDlgItem(dlg, kFormatNote);
+    if (!ask.laidOut || !note) return;
+    RECT r{};
+    GetWindowRect(note, &r);
+    MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
+    RECT u{0, 0, 0, 9};  // a line of text
+    MapDialogRect(dlg, &u);
+    const int want = std::max(TextHeight(note, int(r.right - r.left)), int(u.bottom)), delta = want - int(r.bottom - r.top);
+    if (!delta) return;
+    SetWindowPos(note, nullptr, 0, 0, r.right - r.left, want, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    for (const int id : {kSlotList, kSlotNote}) {
+        if (const HWND c = GetDlgItem(dlg, id)) {
+            RECT t{};
+            GetWindowRect(c, &t);
+            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&t), 2);
+            SetWindowPos(c, nullptr, t.left, t.top + delta, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    RECT win{}, owner{};
+    GetWindowRect(dlg, &win);
+    GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
+    const int high = win.bottom - win.top + delta;
+    SetWindowPos(dlg, nullptr, win.left, (owner.top + owner.bottom - high) / 2, win.right - win.left, high, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// What the format chosen means for the files, in the note under it; the quality's list is of that format. Save to's
+// note says the size and the colour edit too, a line each, and its three options are for a width and a height typed.
+void ShowFormat(HWND dlg, const FolderAsk& ask)
+{
+    const HWND box = GetDlgItem(dlg, kFormatQuality);
+    const bool lossy = ask.type == kTypeJpeg || ask.type == kTypeWebp || ask.type == kTypeJxl;  // encoded at a quality
+    FillQualities(box, ask.type, QualityChoices(ask.quality), ask.quality, ask.lossless);
+    if (!ask.type) SendMessageW(box, CB_RESETCONTENT, 0, 0);
+    EnableWindow(box, lossy);
+    EnableWindow(GetDlgItem(dlg, kFormatQualityLabel), lossy);
+    std::wstring text;
+    if (!ask.type) {
+        text = ask.many ? L"The files as they are." : L"The file as it is.";
+    } else {
+        text = (ask.many ? L"Converted: each is written as a new " : L"Converted: it is written as a new ") + std::wstring(kTypeNames[ask.type]) +
+               (ask.type == kTypeBmp ? L" file, 8-bit, without its ICC profile, EXIF or XMP." : L" file, with its EXIF, ICC profile and XMP.");
+        if (ask.type == kTypeJxl) text += L" Float images are left alone.";
+        else if (lossy) text += L" HDR and float images are left alone.";
+    }
+    BatchSize size;
+    std::wstring norm, why;
+    const bool sized = BatchSizeOf(ComboText(GetDlgItem(dlg, kSaveToSize)), 3000, 2000, CheckedFit(dlg), size, norm, why);
+    for (const int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), sized && size.box);
+    if (!ask.type && (ask.bake || sized || ask.preset >= 0))  // not copied as they are: written again, in the type each has
+        text += std::wstring(ask.many ? L" Those with something to do are written again in their own type" : L" With something to do, it is written again in its own type") +
+                L" (lossy ones at quality " + std::to_wstring(ask.quality) + L"), one of a type Deneb cannot write as a PNG.";
+    if (sized) {
+        const ResizeFit fit = CheckedFit(dlg);
+        if (!size.box && norm.back() == L'%') text += L"\nResized to " + norm;
+        else if (!size.box && norm.back() == L',') text += L"\nResized to " + norm.substr(0, norm.size() - 1) + L" px wide";
+        else if (!size.box && norm.front() == L',') text += L"\nResized to " + norm.substr(1) + L" px high";
+        else if (!size.box) text += L"\nResized to " + norm + L" px on the long side";
+        else {
+            const size_t comma = norm.find(L',');
+            const std::wstring px = comma == std::wstring::npos ? norm : norm.substr(0, comma) + L" \u00D7 " + norm.substr(comma + 1);
+            text += L"\nResized to " + (fit == ResizeFit::Inside ? std::wstring(L"fit inside ") : std::wstring()) + px + L" px";
+            if (fit == ResizeFit::Crop) text += L", an image of another shape cut to fill it (the middle part kept)";
+            else if (fit == ResizeFit::Stretch) text += L", an image of another shape stretched to it";
+        }
+    } else if (!why.empty()) {
+        text += L"\n" + why;
+    }
+    if (ask.preset >= 0) {
+        const FolderAsk::Preset& p = ask.presets[size_t(ask.preset)];
+        text += L"\nThe colour preset \u201C" + p.name + L"\u201D (" + p.what + (ask.bake ? L") goes into the pixels" : L") goes into the XMP of the new file") +
+                L", in place of a file's own colour edit.";
+        if (p.look)
+            text += ask.bake ? L" Its stretch and colour map are for gray images." : L" Its stretch and colour map are left out: they go into the pixels alone.";
+    } else if (ask.bake) text += L"\nA file's colour edit, its XMP's or one made here with the list closed, goes into its pixels, and out of its XMP.";
+    text += L"\nThe originals stay.";
+    SetDlgItemTextW(dlg, kFormatNote, text.c_str());
+    RefitNote(dlg);
+}
+
+// A control of the dialog's, in its font (made at the origin: LayOutAskDialog places it).
+HWND MakeAskControl(HWND dlg, const wchar_t* cls, const wchar_t* text, DWORD style, int id)
+{
+    const HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 200, dlg, HMENU(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(c, WM_SETFONT, SendMessageW(dlg, WM_GETFONT, 0, 0), FALSE);
+    return c;
+}
+
+// Save to's, made under the folder's box, above the format: the size's box (the sizes used before in its list; empty:
+// as it is), under it what to do when the ratio differs (Save resized as's three, for a width and a height), the colour
+// presets' list, and the colour edit's box. The format's and the slots' come after (MakeFormats, MakeSlots).
+void MakeSaveOptions(HWND dlg, FolderAsk& ask)
+{
+    MakeAskControl(dlg, L"STATIC", L"Si&ze:", 0, kSaveToSizeLabel);
+    const HWND size = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL, kSaveToSize);
+    for (const std::wstring& s : ask.sizes) SendMessageW(size, CB_ADDSTRING, 0, LPARAM(s.c_str()));
+    MakeAskControl(dlg, L"STATIC", L"If the ratio &differs:", 0, kSizeFitLabel);
+    const DWORD option = WS_TABSTOP | BS_AUTORADIOBUTTON;
+    MakeAskControl(dlg, L"BUTTON", L"&Crop to fill", option | WS_GROUP, kSizeFitCrop);
+    MakeAskControl(dlg, L"BUTTON", L"S&tretch", option, kSizeFitStretch);
+    MakeAskControl(dlg, L"BUTTON", L"&Fit inside", option, kSizeFitInside);
+    CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside, kSizeFitCrop + int(ask.fit));
+    MakeAskControl(dlg, L"STATIC", L"Colour p&reset:", WS_GROUP, kSaveToPresetLabel);
+    const HWND preset = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kSaveToPreset);
+    SendMessageW(preset, CB_ADDSTRING, 0, LPARAM(ask.presets.empty() ? L"None saved yet (Adjust > Colour presets)" : L"None: each file's own colours"));
+    for (const FolderAsk::Preset& p : ask.presets) SendMessageW(preset, CB_ADDSTRING, 0, LPARAM(p.name.c_str()));
+    SendMessageW(preset, CB_SETCURSEL, WPARAM(ask.preset + 1), 0);
+    EnableWindow(preset, !ask.presets.empty());
+    SetWindowSubclass(preset, SlotKeysProc, kSlotKeysFormat, DWORD_PTR(dlg));
+    MakeAskControl(dlg, L"STATIC", L"Colour &edit:", 0, kSaveToBakeLabel);
+    const HWND bake = MakeAskControl(dlg, L"BUTTON", L"&Put into the pixels, and out of the XMP", WS_TABSTOP | BS_AUTOCHECKBOX, kSaveToBake);
+    CheckDlgButton(dlg, kSaveToBake, ask.bake ? BST_CHECKED : BST_UNCHECKED);
+    // A digit pressed there sends to a slot, as everywhere in the dialog; the other keys stay the boxes' own.
+    for (const HWND c : {GetDlgItem(dlg, kSizeFitCrop), GetDlgItem(dlg, kSizeFitStretch), GetDlgItem(dlg, kSizeFitInside), bake})
+        SetWindowSubclass(c, SlotKeysProc, kSlotKeysPlain, DWORD_PTR(dlg));
+}
+
+// Save to's format with its quality, made under the colour edit's box, and the note under them (ShowFormat's).
+void MakeFormats(HWND dlg, const FolderAsk& ask)
+{
+    MakeAskControl(dlg, L"STATIC", L"F&ormat:", 0, kFormatLabel);
+    const HWND format = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kFormat);
+    MakeAskControl(dlg, L"STATIC", L"&Quality:", 0, kFormatQualityLabel);
+    MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kFormatQuality);
+    MakeAskControl(dlg, L"STATIC", L"", SS_NOPREFIX, kFormatNote);
+    for (const UINT t : {0u, UINT(kTypeJpeg), UINT(kTypePng), UINT(kTypeTiff), UINT(kTypeJph), UINT(kTypeWebp), UINT(kTypeJxl), UINT(kTypeBmp)}) {
+        const LRESULT at = SendMessageW(format, CB_ADDSTRING, 0, LPARAM(t ? kTypeNames[t] : L"As it is"));
+        SendMessageW(format, CB_SETITEMDATA, WPARAM(at), LPARAM(t));
+        if (t == ask.type) SendMessageW(format, CB_SETCURSEL, WPARAM(at), 0);
+    }
+    SetWindowSubclass(format, SlotKeysProc, kSlotKeysFormat, DWORD_PTR(dlg));
+    ShowFormat(dlg, ask);
 }
 
 // Move to's slots, made under the box: the list (no header; a key, the folder, the pin), its line, and the keys.
@@ -4967,19 +5521,23 @@ void MakeSlots(HWND dlg, FolderAsk& ask)
         if (other) SetWindowSubclass(other, SlotKeysProc, kSlotKeysOther, DWORD_PTR(dlg));
 }
 
-// The Move to / Copy to dialog over the middle of the window: the folder in an editable box (the last one used, ready
-// for Enter), the recent ones in its list, Browse for another; under them the nine slots, keys 1 to 9. lParam: the
-// FolderAsk.
+// The Move to / Copy to / Save to dialog over the middle of the window: the folder in an editable box (the last one
+// used, ready for Enter), the recent ones in its list, Browse for another; under them, in Save to only, what is done
+// to the files (the size, the colour edit, the format), and the nine slots, keys 1 to 9. lParam: the FolderAsk.
 INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
         FolderAsk& ask = *reinterpret_cast<FolderAsk*>(lp);
+        if (ask.save) {  // what is done to the files: Copy to and Move to take them as they are
+            MakeSaveOptions(dlg, ask);
+            MakeFormats(dlg, ask);
+        }
         MakeSlots(dlg, ask);
-        SetWindowTextW(dlg, ask.move ? L"Move to" : L"Copy to");
-        SetDlgItemTextW(dlg, kFolderLabel, ((ask.move ? L"Move " : L"Copy ") + ask.name + L" to:").c_str());
-        SetDlgItemTextW(dlg, IDOK, ask.move ? L"&Move" : L"&Copy");
+        SetWindowTextW(dlg, ask.save ? L"Save to" : ask.move ? L"Move to" : L"Copy to");
+        SetDlgItemTextW(dlg, kFolderLabel, ((ask.save ? L"Save " : ask.move ? L"Move " : L"Copy ") + ask.name + L" to:").c_str());
+        SetDlgItemTextW(dlg, IDOK, ask.save ? L"&Save" : ask.move ? L"&Move" : L"&Copy");
         const HWND combo = GetDlgItem(dlg, kFolderCombo);
         int widest = 0;
         if (HDC dc = GetDC(combo)) {
@@ -4992,15 +5550,19 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             SelectObject(dc, old);
             ReleaseDC(combo, dc);
         }
-        SetWindowTextW(combo, ask.text.c_str());
-        SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
         COMBOBOXINFO info{sizeof(info)};
         if (GetComboBoxInfo(combo, &info) && info.hwndItem) SHAutoComplete(info.hwndItem, SHACF_FILESYS_DIRS);
         const int pad = GetSystemMetrics(SM_CXVSCROLL) + 12;  // a long path is seen whole in the list (never narrower than the box)
         if (widest > 0) SendMessageW(combo, CB_SETDROPPEDWIDTH, WPARAM(std::min(widest + pad, 1200)), 0);
         // Last: a combo box sets its height back from its font when it is moved or its list changes. Move: a folder
-        // with an arrow; copy: two sheets.
-        LayOutAskDialog(dlg, ask.move ? L'\uE8DE' : L'\uE8C8', ask.icons);
+        // with an arrow; copy: two sheets; save: a disk.
+        LayOutAskDialog(dlg, ask.save ? L'\uE74E' : ask.move ? L'\uE8DE' : L'\uE8C8', ask.icons);
+        if (ask.save)  // Save: Tab goes through the size, the colour edit, the format and the slots to it, not to it first
+            SetWindowPos(GetDlgItem(dlg, IDOK), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // The box's text once it has its size: a combo box that is sized takes the first item of its list that starts
+        // with its text in place of it (D:\Photos would become D:\Photos\sent).
+        SetWindowTextW(combo, ask.text.c_str());
+        SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
         ShowSlots(dlg, ask);  // once the list has its width
         RECT owner{}, me{};
         GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
@@ -5016,6 +5578,37 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             BrowseFolder(dlg, ask);
             return TRUE;
         }
+        if ((LOWORD(wp) == kFormat || LOWORD(wp) == kFormatQuality) && HIWORD(wp) == CBN_SELCHANGE) {
+            const LRESULT at = SendMessageW(HWND(lp), CB_GETCURSEL, 0, 0);
+            const UINT data = at < 0 ? 0 : UINT(SendMessageW(HWND(lp), CB_GETITEMDATA, WPARAM(at), 0));
+            if (LOWORD(wp) == kFormat) {
+                ask.type = data;
+                ShowFormat(dlg, ask);
+            } else {  // (kept while the format changes)
+                if (data) ask.quality = data;
+                ask.lossless = !data;
+            }
+            return TRUE;
+        }
+        // Save to's: the note under the format says what is chosen, as it changes.
+        if (LOWORD(wp) == kSaveToSize && (HIWORD(wp) == CBN_EDITCHANGE || HIWORD(wp) == CBN_SELCHANGE)) {
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
+        if (LOWORD(wp) == kSaveToPreset && HIWORD(wp) == CBN_SELCHANGE) {
+            ask.preset = std::max(int(SendMessageW(HWND(lp), CB_GETCURSEL, 0, 0)), 0) - 1;
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
+        if (LOWORD(wp) == kSaveToBake && HIWORD(wp) == BN_CLICKED) {
+            ask.bake = IsDlgButtonChecked(dlg, kSaveToBake) == BST_CHECKED;
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
+        if ((LOWORD(wp) == kSizeFitCrop || LOWORD(wp) == kSizeFitStretch || LOWORD(wp) == kSizeFitInside) && HIWORD(wp) == BN_CLICKED) {
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
         if (LOWORD(wp) == IDOK) {
             // Enter in the slots: the selected one's folder; else the box's.
             const HWND list = GetDlgItem(dlg, kSlotList);
@@ -5024,6 +5617,7 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                 SendBySlot(dlg, ask, i);
                 return TRUE;
             }
+            if (ask.save && !SaveSizeChosen(dlg, ask)) return TRUE;
             ask.text = ComboText(GetDlgItem(dlg, kFolderCombo));
             EndDialog(dlg, IDOK);
             return TRUE;
@@ -5159,34 +5753,102 @@ std::wstring ShortFolder(const std::wstring& folder)
     return before == std::wstring::npos ? folder : L"\u2026" + folder.substr(before);
 }
 
+// What the dialog of F7, F8 or F9 came to: the folder, made when it was not there. false: cancelled, or no folder (why
+// says which, for a toast). verb: what was being done ("copied"), for the log and why. made: what the messages add
+// when the folder is a new one (a slip in the path is seen).
+bool AskedFolder(HWND owner, FolderAsk& a, const wchar_t* verb, std::wstring& folder, std::wstring& made, std::wstring& why)
+{
+    const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), owner, FolderProc, LPARAM(&a));
+    for (HICON i : a.icons)
+        if (i) DestroyIcon(i);
+    for (HICON i : a.pins)
+        if (i) DestroyIcon(i);
+    if (answer != IDOK) return false;
+    if (a.slot >= 0) Log("%s by key %d: %s", WideToUtf8(verb).c_str(), a.slot + 1, WideToUtf8(a.text).c_str());
+    folder = ResolveFolder(a.text, a.here);
+    if (folder.empty()) return false;
+    const DWORD attr = GetFileAttributesW(folder.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        why = L"Not " + std::wstring(verb) + L": " + folder + L" is a file, not a folder";
+        return false;
+    }
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        const int e = SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);  // (those above it too; no dialog of its own)
+        if (e != ERROR_SUCCESS && e != ERROR_ALREADY_EXISTS) {
+            why = L"Folder not created: " + ShortFolder(folder) + L": " + SystemMessage(DWORD(e));
+            return false;
+        }
+        Log("folder created: %s", WideToUtf8(folder).c_str());
+        made = L" (new folder)";
+    }
+    return true;
+}
+
 struct CopyContext {
-    Progress* progress;
-    uint64_t had = 0;  // bytes already added
+    const CopyGoOn* go;
+    bool stopped = false;
 };
 
 DWORD CALLBACK CopyProgressRoutine(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE,
                                    LPVOID data)
 {
     CopyContext& c = *static_cast<CopyContext*>(data);
-    c.progress->SetTotal(uint64_t(std::max<LONGLONG>(total.QuadPart, 1)));
-    if (uint64_t(done.QuadPart) > c.had) {
-        c.progress->Add(uint64_t(done.QuadPart) - c.had);
-        c.had = uint64_t(done.QuadPart);
-    }
-    return c.progress->Cancelled() ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
+    if (!(*c.go)(uint64_t(done.QuadPart), uint64_t(std::max<LONGLONG>(total.QuadPart, 1)))) c.stopped = true;
+    return c.stopped ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
 }
 
 }  // namespace
 
+bool CopyFileWhole(const std::wstring& from, const std::wstring& to, const CopyGoOn& go, std::string& err)
+{
+    const std::wstring tmp = to + L".deneb-tmp";
+    CopyContext ctx{&go};
+    BOOL cancel = FALSE;
+    const bool copied = CopyFileExW(from.c_str(), tmp.c_str(), CopyProgressRoutine, &ctx, &cancel, COPY_FILE_FAIL_IF_EXISTS) != FALSE;
+    if (copied && !ctx.stopped && MoveFileExW(tmp.c_str(), to.c_str(), 0)) return true;  // never MOVEFILE_REPLACE_EXISTING
+    const DWORD e = GetLastError();
+    DeleteFileW(tmp.c_str());
+    err = ctx.stopped || e == ERROR_REQUEST_ABORTED ? "cancelled" : WideToUtf8(SystemMessage(e));
+    return false;
+}
+
+bool SendFileTo(const std::wstring& from, const std::wstring& to, bool move, const CopyGoOn& go, std::string& err)
+{
+    if (move) {
+        if (MoveFileExW(from.c_str(), to.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
+            CarrySidecar(from, to, false);  // its name.ext.xmp goes with it
+            return true;
+        }
+        if (const DWORD e = GetLastError(); e != ERROR_NOT_SAME_DEVICE) {
+            err = WideToUtf8(SystemMessage(e));
+            return false;
+        }
+    }
+    if (!CopyFileWhole(from, to, go, err)) return false;
+    if (move && !DeleteFileW(from.c_str())) {  // (only now that the copy is whole)
+        err = "copied, but not removed here: " + WideToUtf8(SystemMessage(GetLastError()));
+        CarrySidecar(from, to, true);
+        return false;
+    }
+    CarrySidecar(from, to, !move);
+    return true;
+}
+
+// F7 / F8 (Shift+F7 / Shift+F8: to the last folder, without asking): the file on screen, or the images picked in the
+// browse list, copied or moved as it is on disk (to convert on the way, or more: Save to). Another file of that name
+// there is never replaced: the new one is "name (2).ext". A move goes on to the next image.
 void App::SendCurrent(bool move, bool ask)
 {
     if (currentPath_.empty() || save_) return;
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));  // Browse, the box's completion
-    const std::wstring path = currentPath_, name = FileNameOf(path), here = DirectoryOf(path);
+    // The images picked in the browse list, all of them; none picked: the one on screen.
+    std::vector<std::wstring> picked = Picked() ? PickedFiles() : std::vector<std::wstring>{};
+    const std::wstring path = picked.size() == 1 ? picked[0] : currentPath_, here = DirectoryOf(path);
+    const std::wstring name = picked.size() <= 1 ? FileNameOf(path) : std::to_wstring(picked.size()) + L" selected images";
     const RecentFolders recent = LoadRecentFolders();
     std::wstring last = move ? recent.move : recent.copy;
     if (last.empty() && !recent.folders.empty()) last = recent.folders.front();
-    std::wstring folder;
+    std::wstring folder, made;  // made: what the messages add when the folder is a new one (a slip in the path is seen)
     if (!ask && !last.empty() && IsFolder(last)) {
         folder = last;
     } else {
@@ -5198,32 +5860,19 @@ void App::SendCurrent(bool move, bool ask)
         a.recent = recent.folders;
         a.text = last;
         a.slots = LoadFolderSlots();
-        const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kFolderDialog), hwnd_, FolderProc, LPARAM(&a));
-        for (HICON i : a.icons)
-            if (i) DestroyIcon(i);
-        for (HICON i : a.pins)
-            if (i) DestroyIcon(i);
-        if (answer != IDOK) return;
-        if (a.slot >= 0) Log("%s by key %d: %s", move ? "move" : "copy", a.slot + 1, WideToUtf8(a.text).c_str());
-        folder = ResolveFolder(a.text, here);
-        if (folder.empty()) return;
-        const DWORD attr = GetFileAttributesW(folder.c_str());
-        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-            Toast(L"Not " + std::wstring(move ? L"moved" : L"copied") + L": " + folder + L" is a file, not a folder", 3500);
+        a.many = picked.size() > 1;
+        std::wstring why;
+        if (!AskedFolder(hwnd_, a, move ? L"moved" : L"copied", folder, made, why)) {
+            if (!why.empty()) Toast(why, 3500);
             return;
-        }
-        if (attr == INVALID_FILE_ATTRIBUTES) {
-            const std::wstring question = L"Create the folder " + folder + L"?";
-            if (MessageBoxW(hwnd_, question.c_str(), move ? L"Move to" : L"Copy to", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-            const int made = SHCreateDirectoryExW(hwnd_, folder.c_str(), nullptr);
-            if (made != ERROR_SUCCESS && made != ERROR_ALREADY_EXISTS) {
-                Toast(L"Folder not created: " + SystemMessage(DWORD(made)), 3500);
-                return;
-            }
         }
     }
     if (move && SameFolder(folder, here)) {
-        Toast(name + L" is in " + ShortFolder(folder) + L" already", 2500);
+        Toast(name + (picked.size() > 1 ? L" are in " : L" is in ") + ShortFolder(folder) + L" already", 2500);
+        return;
+    }
+    if (!picked.empty()) {
+        StartFileJob(move ? BatchKind::Move : BatchKind::Copy, (move ? L"Moving to " : L"Copying to ") + ShortFolder(folder) + made, folder, std::move(picked));
         return;
     }
     const std::wstring target = FreeTarget(folder, name);
@@ -5231,13 +5880,13 @@ void App::SendCurrent(bool move, bool ask)
         Toast(L"Not " + std::wstring(move ? L"moved" : L"copied") + L": no free name for " + name + L" in " + ShortFolder(folder), 3500);
         return;
     }
-    const std::wstring where = ShortFolder(folder) + (FileNameOf(target) != name ? L" as " + FileNameOf(target) : L"");
+    const std::wstring where = ShortFolder(folder) + made + (FileNameOf(target) != name ? L" as " + FileNameOf(target) : L"");
     WaitXmp(path);  // what Deneb is writing into it, before it goes
     if (move) {
         // On the same drive a move is a rename: at once, nothing copied.
         if (MoveFileExW(path.c_str(), target.c_str(), 0)) {  // never MOVEFILE_REPLACE_EXISTING
             Log("moved %s -> %s", WideToUtf8(path).c_str(), WideToUtf8(target).c_str());
-            RememberFolder(folder, true);
+            RememberFolder(folder, FolderUse::Move);
             CarrySidecar(path, target, false);  // its name.ext.xmp goes with it
             CarryFileState(path, target);
             DropCurrent(path, L"Moved to " + where);
@@ -5262,22 +5911,15 @@ void App::SendCurrent(bool move, bool ask)
     job.showAfter = 300;
     job.progress.Stage(L"Copying", 0, 1);
     job.work = [path, target](Progress& progress, std::string& err, std::wstring&) {
-        const std::wstring tmp = target + L".deneb-tmp";
-        CopyContext ctx{&progress};
-        BOOL cancel = FALSE;
-        if (!CopyFileExW(path.c_str(), tmp.c_str(), CopyProgressRoutine, &ctx, &cancel, COPY_FILE_FAIL_IF_EXISTS)) {
-            const DWORD e = GetLastError();
-            DeleteFileW(tmp.c_str());
-            err = progress.Cancelled() || e == ERROR_REQUEST_ABORTED ? "cancelled" : WideToUtf8(SystemMessage(e));
-            return false;
-        }
-        if (progress.Cancelled() || !MoveFileExW(tmp.c_str(), target.c_str(), 0)) {
-            const DWORD e = GetLastError();
-            DeleteFileW(tmp.c_str());
-            err = progress.Cancelled() ? "cancelled" : WideToUtf8(SystemMessage(e));
-            return false;
-        }
-        return true;
+        uint64_t had = 0;  // bytes already added
+        return CopyFileWhole(path, target, [&](uint64_t copied, uint64_t total) {
+            progress.SetTotal(total);
+            if (copied > had) {
+                progress.Add(copied - had);
+                had = copied;
+            }
+            return !progress.Cancelled();
+        }, err);
     };
     job.finish = [this, move, path, target, folder, where](SaveJob& done) {
         const char* verb = move ? "move" : "copy";
@@ -5288,7 +5930,7 @@ void App::SendCurrent(bool move, bool ask)
             Toast(done.err == "cancelled" ? Verb + L" cancelled: nothing was changed" : L"Not " + std::wstring(move ? L"moved" : L"copied") + L": " + W(done.err), 3500);
             return;
         }
-        RememberFolder(folder, move);
+        RememberFolder(folder, move ? FolderUse::Move : FolderUse::Copy);
         if (!move) {
             CarrySidecar(path, target, true);  // its name.ext.xmp: a copy of it
             Toast(L"Copied to " + where, 2000);
@@ -5314,6 +5956,64 @@ void App::SendCurrent(bool move, bool ask)
         PostMessageW(hwnd, WM_APP_SAVED, 0, 0);
     });
     Invalidate();
+}
+
+// File > Save to (F9). Copy to and Move to take the files as they are; Save to makes new ones of them in a folder, as
+// its dialog chooses: each file's colour edit (its XMP's, or one made in the window with the list closed) into its
+// pixels (and out of its XMP), a size, a type. The images picked in the browse list, the list up or gone by itself
+// (it goes 500 ms after the last key; the selection stays, and the dialog names how many), else the one on screen;
+// the originals stay where they are.
+void App::SaveTo()
+{
+    if (currentPath_.empty() || batch_ || save_) return;
+    if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));  // Browse, the box's completion
+    std::vector<std::wstring> files = picked_.empty() ? std::vector<std::wstring>{currentPath_} : PickedFiles();
+    const RecentFolders recent = LoadRecentFolders();
+    std::wstring last = recent.save;
+    if (last.empty() && !recent.folders.empty()) last = recent.folders.front();
+    FolderAsk a;
+    a.save = true;
+    a.move = false;
+    a.name = files.size() > 1 ? std::to_wstring(files.size()) + L" selected images" : FileNameOf(files.front());
+    a.here = DirectoryOf(currentPath_);
+    a.recent = recent.folders;
+    a.text = last;
+    a.slots = LoadFolderSlots();
+    a.many = files.size() > 1;
+    a.quality = settings_.saveQuality;
+    const RecentSizes sizes = LoadRecentSizes();
+    a.sizes = sizes.sizes;
+    a.fit = sizes.fit;
+    std::vector<ColorPreset> presets;  // as a.presets names them
+    for (const std::wstring& name : ColorPresetNames()) {
+        ColorPresetText text;
+        if (!LoadColorPreset(ColorPresetPath(name), text)) continue;
+        presets.push_back(ColorPresetOf(text));
+        a.presets.push_back({name, ColorPresetSummary(presets.back()), presets.back().HasLook()});
+    }
+    std::wstring folder, made, why;
+    if (!AskedFolder(hwnd_, a, L"saved", folder, made, why)) {
+        if (!why.empty()) Toast(why, 3500);
+        return;
+    }
+    if ((a.type == kTypeJpeg || a.type == kTypeWebp || a.type == kTypeJxl) && a.quality != settings_.saveQuality) {
+        settings_.saveQuality = a.quality;
+        if (shot_.out.empty()) settings_.Save(L"save-quality");
+    }
+    if (!a.size.empty() && shot_.out.empty()) RememberSize(a.size, a.fit);
+    SaveToOptions opt;
+    opt.type = a.type;
+    opt.quality = a.quality;
+    opt.lossless = a.lossless;
+    opt.bake = a.bake;
+    opt.size = a.size;
+    opt.fit = a.fit;
+    if (a.preset >= 0) opt.preset = std::make_shared<const ColorPreset>(presets[size_t(a.preset)]);
+    std::wstring title = L"Saving to " + ShortFolder(folder) + made;
+    if (a.type) title += L" as " + std::wstring(kTypeNames[a.type]);
+    else if (!a.size.empty()) title += L", " + a.size;
+    if (a.preset >= 0) title += L", preset \u201C" + a.presets[size_t(a.preset)].name + L"\u201D";
+    StartSaveTo(title, folder, std::move(files), opt);
 }
 
 namespace {
@@ -5654,6 +6354,8 @@ UINT TypeOfExtension(const std::wstring& ext)
     if (ext == L"tif" || ext == L"tiff") return kTypeTiff;
     if (ext == L"jph") return kTypeJph;
     if (ext == L"webp") return kTypeWebp;
+    if (ext == L"jxl") return kTypeJxl;
+    if (ext == L"bmp") return kTypeBmp;
     return 0;
 }
 
@@ -5664,6 +6366,8 @@ const wchar_t* ExtensionOfType(UINT type)
     case kTypeJph: return L"jph";
     case kTypeJpeg: return L"jpg";
     case kTypeWebp: return L"webp";
+    case kTypeJxl: return L"jxl";
+    case kTypeBmp: return L"bmp";
     default: return L"png";
     }
 }
@@ -5782,26 +6486,6 @@ UINT ChosenType(HWND dlg)
     return at < 0 ? kTypePng : UINT(SendMessageW(box, CB_GETITEMDATA, WPARAM(at), 0));
 }
 
-// The quality list of a type: JPEG the presets; WebP Lossless, then the presets; PNG, TIFF and JPH one item that
-// says what they are, the box greyed (UpdateSave). An item's data: its quality, 0 for lossless.
-void FillQualities(HWND dlg, const SaveAsk& ask, UINT type)
-{
-    const HWND box = GetDlgItem(dlg, kSaveQuality);
-    SendMessageW(box, CB_RESETCONTENT, 0, 0);
-    auto add = [&](const std::wstring& text, uint32_t data, bool chosen) {
-        const LRESULT at = SendMessageW(box, CB_ADDSTRING, 0, LPARAM(text.c_str()));
-        SendMessageW(box, CB_SETITEMDATA, WPARAM(at), LPARAM(data));
-        if (chosen) SendMessageW(box, CB_SETCURSEL, WPARAM(at), 0);
-    };
-    if (type != kTypeJpeg && type != kTypeWebp) {
-        add(L"Lossless", 0, true);
-        return;
-    }
-    const bool lossless = type == kTypeWebp && ask.lossless;
-    if (type == kTypeWebp) add(L"Lossless", 0, lossless);
-    for (uint32_t q : ask.qualities) add(std::to_wstring(q) + (q == 90 ? L" (default)" : L""), q, !lossless && q == ask.quality);
-}
-
 // The name as it will be written: trimmed (spaces, and dots at the end, as Windows drops them), with the type's
 // extension when it has none Deneb writes. Empty, with why, when it cannot be a name.
 std::wstring FinalName(const std::wstring& typed, UINT type, std::wstring& why)
@@ -5852,16 +6536,17 @@ void SetName(HWND dlg, SaveAsk& ask, const std::wstring& name, bool select)
 void UpdateSave(HWND dlg, SaveAsk& ask)
 {
     const UINT type = ChosenType(dlg);
-    const bool tagType = type != kTypeJph;
+    const bool tagType = type != kTypeJph && type != kTypeBmp && type != kTypeJxl;  // (JPH and BMP have no tag; a JPEG XL's pixels are turned)
     const bool inTag = ask.turn && tagType && ask.inTag;
     if (ask.turn) {
-        // JPH has no tag: its pixels are turned, and the choice made stays for the other types.
+        // JPH and BMP have no tag, a JPEG XL's pixels are turned: the choice made stays for the other types.
         EnableWindow(GetDlgItem(dlg, kSaveInTag), tagType);
         CheckRadioButton(dlg, kSaveInTag, kSaveTurnPixels, inTag ? kSaveInTag : kSaveTurnPixels);
         const bool jpegType = type == kTypeJpeg || type == kTypeJpegCrop;
         const std::wstring tagged = type == kTypePng ? L"PNG" : type == kTypeTiff ? L"TIFF" : L"WebP";
         SetDlgItemTextW(dlg, kSaveTurnNote,
-                        (!tagType   ? std::wstring(L"JPH has no orientation tag: the pixels are turned.")
+                        (!tagType   ? std::wstring(type == kTypeJxl ? L"Deneb turns the pixels of a JPEG XL: its orientation tag is left as it is."
+                                                                                     : std::wstring(type == kTypeBmp ? L"BMP" : L"JPH") + L" has no orientation tag: the pixels are turned.")
                          : !inTag   ? std::wstring(L"The pixels turned: every program shows them so.")
                          : jpegType ? std::wstring(L"The pixels stay as they are, the EXIF orientation tag turns the image: "
                                                    L"Deneb and other programs follow it.")
@@ -5885,7 +6570,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
     }
     const bool copy = !ask.resize && pixelsAsTheyAre && ask.copyType && type == ask.copyType;
     const bool blocks = !copy && !ask.resize && pixelsAsTheyAre && ask.jpegBlocks && type == kTypeJpeg;
-    const bool lossy = (type == kTypeJpeg || type == kTypeWebp) && !copy && !blocks;
+    const bool lossy = (type == kTypeJpeg || type == kTypeWebp || type == kTypeJxl) && !copy && !blocks;  // the quality's box
     EnableWindow(GetDlgItem(dlg, kSaveQualityLabel), lossy);
     EnableWindow(GetDlgItem(dlg, kSaveQuality), lossy);
     std::wstring why;
@@ -5894,7 +6579,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
     if (name.empty()) {
         text = why;
     } else {
-        static const wchar_t* const kNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP"};
+        static const wchar_t* const kNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP", L"JPEG XL", L"BMP"};
         if (copy) {
             text = inTag ? L"The file's pixels as they are, turned by its orientation tag: nothing encoded again"
                          : L"A copy of the file: nothing encoded again";
@@ -5906,7 +6591,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
             const uint32_t q = at < 0 ? ask.quality : uint32_t(SendMessageW(box, CB_GETITEMDATA, WPARAM(at), 0));
             text = std::wstring(kNames[type]) + (q ? L" at quality " + std::to_wstring(q) : std::wstring(L", lossless"));
         } else {
-            text = std::wstring(kNames[type]) + L", lossless";
+            text = std::wstring(kNames[type]) + (type == kTypeBmp ? L", 8-bit" : L", lossless");
         }
         if (inTag && !copy && !blocks) text += L", turned by its orientation tag";
         const std::wstring path = ask.folder + L"\\" + name;
@@ -5970,7 +6655,6 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         // A floppy disk with a pen; resized: a frame with an arrow into its corner.
         PlaceHeader(dlg, ask.resize ? L'\uEE49' : L'\uE792', ask.file, ask.dims, ask.folder, ask.header);
         // The types and the qualities of the first; where the adjustment goes.
-        static const wchar_t* const kTypeNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP"};
         const HWND types = GetDlgItem(dlg, kSaveType);
         for (UINT t : ask.types) {
             const LRESULT at = SendMessageW(types, CB_ADDSTRING, 0, LPARAM(kTypeNames[t]));
@@ -5978,7 +6662,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             if (t == ask.type) SendMessageW(types, CB_SETCURSEL, WPARAM(at), 0);
         }
         if (SendMessageW(types, CB_GETCURSEL, 0, 0) < 0) SendMessageW(types, CB_SETCURSEL, 0, 0);
-        FillQualities(dlg, ask, ChosenType(dlg));
+        FillQualities(GetDlgItem(dlg, kSaveQuality), ChosenType(dlg), ask.qualities, ask.quality, ask.lossless);
         CheckRadioButton(dlg, kSaveInPixels, kSaveInXmp, ask.xmpPossible && ask.inXmp ? kSaveInXmp : kSaveInPixels);
         if (!ask.xmpPossible) EnableWindow(GetDlgItem(dlg, kSaveInXmp), FALSE);
         // The size, as Save resized as had it.
@@ -6042,7 +6726,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                 for (int i = 0, n = int(SendMessageW(types, CB_GETCOUNT, 0, 0)); t && t != ChosenType(dlg) && i < n; ++i)
                     if (UINT(SendMessageW(types, CB_GETITEMDATA, WPARAM(i), 0)) == t) {
                         SendMessageW(types, CB_SETCURSEL, WPARAM(i), 0);
-                        FillQualities(dlg, ask, t);
+                        FillQualities(GetDlgItem(dlg, kSaveQuality), t, ask.qualities, ask.quality, ask.lossless);
                     }
             }
             UpdateSave(dlg, ask);
@@ -6050,7 +6734,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (id == kSaveType && code == CBN_SELCHANGE) {
             // Another type: its qualities, and the name's extension follows it.
-            FillQualities(dlg, ask, ChosenType(dlg));
+            FillQualities(GetDlgItem(dlg, kSaveQuality), ChosenType(dlg), ask.qualities, ask.quality, ask.lossless);
             const std::wstring name = DlgText(dlg, kSaveName);
             const std::wstring ext = ExtensionOf(name);
             std::wstring stem = TypeOfExtension(ext) ? name.substr(0, name.size() - ext.size() - 1) : name;
@@ -6160,10 +6844,10 @@ void App::SaveAs(bool resize)
     static const wchar_t* const kTurned[9] = {L"", L"", L"_fh", L"_r180", L"_fv", L"_r90fh", L"_r90", L"_r270fh", L"_r270"};
     stem += kTurned[view_.orientation >= 1 && view_.orientation <= 8 ? view_.orientation : 1];
     a.name = stem;
-    // The types: the file's own when Deneb writes it, else PNG (TIFF for a float image, which JPEG and WebP cannot hold).
+    // The types: the file's own when Deneb writes it, else PNG (TIFF for a float image, which JPEG, WebP, JPEG XL and BMP cannot hold).
     const bool isFloat = img->type == PixelType::F32;
-    for (UINT t : {kTypePng, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp})
-        if (!isFloat || (t != kTypeJpeg && t != kTypeWebp)) a.types.push_back(t);
+    for (UINT t : {kTypePng, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJxl, kTypeBmp})
+        if (!isFloat || (t != kTypeJpeg && t != kTypeWebp && t != kTypeJxl && t != kTypeBmp)) a.types.push_back(t);
     const std::wstring file = ShownFile();
     const UINT own = TypeOfExtension(ExtensionOf(file));
     a.type = own && std::find(a.types.begin(), a.types.end(), own) != a.types.end() ? own : isFloat ? kTypeTiff : kTypePng;
@@ -6174,13 +6858,9 @@ void App::SaveAs(bool resize)
         for (int n = 2; n < 1000 && GetFileAttributesW((a.folder + L"\\" + a.name + ext).c_str()) != INVALID_FILE_ATTRIBUTES; ++n)
             a.name = stem + L"_" + std::to_wstring(n);
     }
-    a.qualities.assign(std::begin(kQualities), std::end(kQualities));
-    if (std::find(a.qualities.begin(), a.qualities.end(), settings_.saveQuality) == a.qualities.end()) {
-        a.qualities.push_back(settings_.saveQuality);
-        std::sort(a.qualities.rbegin(), a.qualities.rend());
-    }
     a.quality = settings_.saveQuality;
-    a.lossless = LosslessWebp(original_ ? *original_ : *image_);  // a lossless WebP stays so, unless asked
+    a.qualities = QualityChoices(a.quality);
+    a.lossless = LosslessWebp(original_ ? *original_ : *image_) || LosslessJxl(original_ ? *original_ : *image_);  // a lossless WebP or JPEG XL stays so, unless asked
     a.adjust = HasAdjustment();
     a.xmpPossible = AdjustInXmpPossible();
     a.inXmp = settings_.saveAsXmp;
@@ -6199,7 +6879,7 @@ void App::SaveAs(bool resize)
     if (answer != IDOK) return;
     const bool remember = shot_.out.empty();
     if (resize && remember) RememberSize(a.size.text, a.size.fit);
-    if ((a.type == kTypeJpeg || a.type == kTypeWebp) && a.quality != settings_.saveQuality) {
+    if ((a.type == kTypeJpeg || a.type == kTypeWebp || a.type == kTypeJxl) && a.quality != settings_.saveQuality) {
         settings_.saveQuality = a.quality;
         if (remember) settings_.Save(L"save-quality");
     }
@@ -6211,8 +6891,8 @@ void App::SaveAs(bool resize)
     const OutputSize size = resize ? OutputSize{r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH} : OutputSize{};
     SaveOptions opt;
     opt.adjustInXmp = a.inXmp;
-    opt.lossless = a.type == kTypeWebp && a.lossless;
-    opt.turnInTag = a.turn && a.inTag && a.type != kTypeJph;
+    opt.lossless = (a.type == kTypeWebp || a.type == kTypeJxl) && a.lossless;
+    opt.turnInTag = a.turn && a.inTag && a.type != kTypeJph && a.type != kTypeBmp && a.type != kTypeJxl;
     // A JPEG name as type 0: its own blocks when they can be, else encoded again (PrepareOutput).
     StartSave(a.folder + L"\\" + a.name, a.type == kTypeJpeg ? 0 : a.type, img, size, opt);
 }
@@ -6387,11 +7067,11 @@ void App::Save()
     }
     if (hasRoi_ || (!original_ && !adjusted && !turned)) { SaveAs(); return; }
     const std::wstring ext = ExtensionOf(currentPath_);
-    const bool jpeg = IsJpegName(ext), webp = ext == L"webp", tif = ext == L"tif" || ext == L"tiff", png = ext == L"png";
+    const bool jpeg = IsJpegName(ext), webp = ext == L"webp", tif = ext == L"tif" || ext == L"tiff", png = ext == L"png", jxl = ext == L"jxl";
     const bool still = !MultiPage() && !player_.Active() && !image_->animated;
     // What leaves the pixels as they are: the adjustment in the XMP, the turn in the orientation tag.
     const bool xmpPossible = adjusted && XmpCanHold(true);
-    const bool tagPossible = turned && still && (jpeg || png || webp || tif);
+    const bool tagPossible = turned && still && (jpeg || png || webp || tif);  // (not a JPEG XL's: its pixels are turned, as a JPH's)
     // Into the pixels, a JPEG is encoded again but when only its blocks are cut.
     const bool reencode = jpeg && (adjusted || turned || !JpegCropPossible());
     std::wstring why;
@@ -6399,7 +7079,7 @@ void App::Save()
     else if (player_.Active() || image_->animated) why = L"saving over this animation would keep only this frame";  // an APNG
     else if (BandsLeftOut()) why = L"saving over this file would keep only what is shown of its bands";
     else if (reencode && src.format != "JPEG") why = L"this " + W(src.format) + L" would become an 8-bit lossy JPEG";
-    else if (!jpeg && !webp && !png && !tif && ext != L"jph") why = L"Deneb does not write ." + ext + L" files";
+    else if (!jpeg && !webp && !png && !tif && !jxl && ext != L"jph" && ext != L"bmp") why = L"Deneb does not write ." + ext + L" files";
     const bool asItIs = !original_ && (!adjusted || xmpPossible) && (!turned || tagPossible);  // every pixel can stay
     if (!why.empty() && !asItIs) { Toast(L"Save as: " + why, 3500); SaveAs(); return; }
 
@@ -6420,22 +7100,26 @@ void App::Save()
     std::wstring how;
     if (jpeg) how = L", encoded again as JPEG at quality " + quality;
     else if (webp) how = LosslessWebp(src) ? L", encoded again as lossless WebP" : L", encoded again as WebP at quality " + quality;
+    else if (jxl) how = LosslessJxl(src) ? L", encoded again as lossless JPEG XL" : L", encoded again as JPEG XL at quality " + quality;
     const std::wstring cannot = L"Not into the pixels of this file: " + why + L". Save as writes a new file.";
     a.question = L"Save the changes into this file?";
     a.detail = changes;
     if (original_) a.detail += L"\nThe crop goes into the pixels: what is cut off cannot be brought back.";
     a.cropped = original_ != nullptr;
-    // The turn: the tag (EXIF's in a JPEG, PNG or WebP; a TIFF's own, which EXIF copies), or the pixels.
+    // The turn: the tag (EXIF's in a JPEG, PNG or WebP; a TIFF's own, which EXIF copies), or the pixels (every other
+    // type's: JPH, BMP, JPEG XL).
     a.turn = turned;
     a.tagPossible = tagPossible;
     a.turnPixelsPossible = why.empty();
-    const std::wstring typeName = jpeg ? L"JPEG" : png ? L"PNG" : webp ? L"WebP" : tif ? L"TIFF" : ext == L"jph" ? L"JPH" : L"." + ext;
-    a.tagNote = !tagPossible ? L"A " + typeName + L" file has no orientation tag: the pixels are turned."
+    const std::wstring typeName = jpeg ? L"JPEG" : png ? L"PNG" : webp ? L"WebP" : tif ? L"TIFF" : ext == L"jph" ? L"JPH" : jxl ? L"JPEG XL"
+                               : ext == L"bmp" ? L"BMP" : L"." + ext;
+    a.tagNote = !tagPossible && jxl ? L"Deneb turns the pixels of a JPEG XL file: its orientation tag is left as it is."
+                : !tagPossible         ? L"A " + typeName + L" file has no orientation tag: the pixels are turned."
                 : jpeg       ? L"The pixels stay as they are: only the EXIF orientation tag changes, which Deneb and other "
                                L"programs follow."
                              : L"The pixels stay as they are: only the orientation tag changes. Deneb follows it; some "
                                L"programs do not read it in a " + typeName + L".";
-    a.turnPixelsNote = a.turnPixelsPossible ? L"The pixels turned" + how + (jpeg || (webp && !LosslessWebp(src))
+    a.turnPixelsNote = a.turnPixelsPossible ? L"The pixels turned" + how + (jpeg || (webp && !LosslessWebp(src)) || (jxl && !LosslessJxl(src))
                                                                                ? L": the original cannot be brought back."
                                                                                : L": nothing is lost, it can be turned back.")
                                             : cannot;
@@ -6462,16 +7146,19 @@ void App::Save()
     StartSave(currentPath_, 0, image_, {}, opt);
 }
 
-// The file Explorer shows is the file on disk (a page of a TIFF: its file). Gone since it was opened: its folder.
+// The file Explorer shows is the file on disk (a page of a TIFF: its file). Gone since it was opened: its folder. With
+// images picked in the browse list Explorer has all of them selected (but those that are gone).
 void App::ShowInExplorer()
 {
-    const std::wstring file = ShownFile();
-    if (file.empty()) return;
+    const std::vector<std::wstring> files = Picked() ? PickedFiles() : std::vector<std::wstring>{ShownFile()};
+    if (files.empty() || files.front().empty()) return;
+    const std::wstring& file = files.front();
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
     HRESULT hr = E_FAIL;
-    if (PIDLIST_ABSOLUTE item = ILCreateFromPathW(file.c_str())) {
-        hr = SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
-        ILFree(item);
+    const ShellFiles there(files);
+    if (there.folder && !there.items.empty()) {
+        std::vector<PCUITEMID_CHILD> items(there.items.begin(), there.items.end());
+        hr = SHOpenFolderAndSelectItems(there.folder, UINT(items.size()), items.data(), 0);
     }
     if (SUCCEEDED(hr)) return;
     const std::wstring folder = DirectoryOf(file);
@@ -6486,6 +7173,14 @@ void App::ShowInExplorer()
 // not saved is not in it: Ctrl+C copies what is on screen.
 void App::CopyShownFile()
 {
+    if (Picked()) {  // the images picked in it, all of them
+        const std::vector<std::wstring> files = PickedFiles();
+        if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+        std::string err;
+        if (CopyFilesToClipboard(hwnd_, files, err)) Toast(L"Copied " + std::to_wstring(files.size()) + (files.size() == 1 ? L" file" : L" files"));
+        else Toast(L"Files not copied: " + W(err), 2500);
+        return;
+    }
     const std::wstring file = currentPath_;
     if (file.empty()) return;
     const DWORD attr = GetFileAttributesW(file.c_str());
@@ -6495,7 +7190,7 @@ void App::CopyShownFile()
     }
     if (!comInit_) comInit_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));  // the shell's item list
     std::string err;
-    if (CopyFileToClipboard(hwnd_, file, err)) Toast(L"Copied the file: " + FileNameOf(file));
+    if (CopyFilesToClipboard(hwnd_, {file}, err)) Toast(L"Copied the file: " + FileNameOf(file));
     else Toast(L"File not copied: " + W(err), 2500);
 }
 
@@ -6558,6 +7253,7 @@ std::wstring App::AdjustSummary() const  // status panel: "Adj B+12 C-5 \u00B7 2
 {
     const FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa || fa->set.Empty()) return {};
+    if (keyNoAdjust_) return L"Adj off   ";
     const bool cmyk = image_ && image_->IsCmyk();
     std::wstring s = fa->set.base.IsIdentity() ? std::wstring(L"Adj ") : L"Adj " + AdjustText(fa->set.base, cmyk);
     bool more = !fa->set.base.IsIdentity();
@@ -6581,13 +7277,13 @@ bool App::ToolsShown() const
     return shot_.out.empty() || !shot_.tool.empty() || !shot_.toolHover.empty();
 }
 
-// Hidden (Config > View adjust tools off), a panel a key or the menu opens still shows, where the bar was.
+// Hidden (Settings > Adjust tool icons off), a panel a key or the menu opens still shows, where the bar was.
 bool App::ToolBarShown() const
 {
     return ToolsShown() && (shot_.out.empty() ? settings_.toolBar : !shot_.noToolBar);
 }
 
-// The bar: two parts along its edge (Config > Layout > Icon bar; the right one unless moved). At its start (the top,
+// The bar: two parts along its edge (Settings > Layout > Icon bar; the right one unless moved). At its start (the top,
 // or the left along the top or bottom edge) the measure tools (and the tags), then a little apart the turn buttons;
 // at its end (the lower right by default, over the status bar when it is shown) the adjust tools (never over the first
 // part: when the window is too small the icons get smaller, then the second part goes past the end).
@@ -6595,10 +7291,11 @@ App::BarLayout App::ToolBarLayout() const
 {
     const float s = DpiScale();
     BarLayout b{std::round(36 * s), std::round(2 * s), std::round(4 * s), std::round(12 * s), std::round(10 * s)};
-    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    const float status = StatusRoom();
     const float length = Across(settings_.toolBarEdge) ? float(clientW_) : float(clientH_) - status;
-    const float room = length - 2 * b.margin - 4 * b.pad - float(kBarCount - 2) * b.gap;
-    const float want = float(kBarCount) * b.icon + 2 * b.section;
+    const int icons = kBarCount - (ClassicStyle() ? 2 : 0);  // (the classic panel is one icon for three)
+    const float room = length - 2 * b.margin - 4 * b.pad - float(icons - 2) * b.gap;
+    const float want = float(icons) * b.icon + 2 * b.section;
     if (room < want) {  // the icons and the gaps between the sections smaller together
         const float k = std::max(24.0f / 36.0f, room / want);
         b.icon = std::floor(b.icon * k);
@@ -6635,18 +7332,21 @@ D2D1_RECT_F App::ToolIconRect(int i) const
 {
     const BarLayout b = ToolBarLayout();
     const Edge edge = settings_.toolBarEdge;
-    const float status = showStatus_ ? hud_.StatusBarHeight() : 0.0f, step = b.icon + b.gap;
+    const float status = StatusRoom(), step = b.icon + b.gap;
     const float length = Across(edge) ? float(clientW_) : float(clientH_) - status;  // along the edge
     const int upper = kBarCount - kToolCount;  // the first part's icons
     float at = 0;  // the icon's start along the bar
     if (i >= kToolCount) {  // the measure tools, then the turn buttons
         const int slot = i >= kIconCount ? (kIconCount - kToolCount) + (i - kIconCount) : i - kToolCount;
         at = b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
-    } else {  // the adjust tools
+    } else {  // the adjust tools; with the classic panel B's icon, which opens it, and the curves'
+        const bool classic = ClassicStyle();
+        const int count = classic ? 2 : kToolCount, slot = classic ? (i == 0 ? 0 : 1) : i;
+        if (classic && i != 0 && i != int(Tool::Curve) - 1) return D2D1::RectF(0, 0, 0, 0);
         const float upperEnd = b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
-        const float extent = 2 * b.pad + float(kToolCount) * b.icon + float(kToolCount - 1) * b.gap;
+        const float extent = 2 * b.pad + float(count) * b.icon + float(count - 1) * b.gap;
         const float lowerStart = std::max(upperEnd + b.section, std::floor(length - b.margin - extent));
-        at = lowerStart + b.pad + float(i) * step;
+        at = lowerStart + b.pad + float(slot) * step;
     }
     const float off = b.margin + b.pad;  // the icons' outer side from the edge
     switch (edge) {
@@ -6683,10 +7383,25 @@ D2D1_RECT_F App::ToolPanelRect() const
     const D2D1_RECT_F bar = ToolBarRect();
     const bool shown = ToolBarShown(), top = IsMeasure(tool_);
     const Edge edge = settings_.toolBarEdge;
-    const float w = float(clientW_), bottomEdge = float(clientH_) - (showStatus_ ? hud_.StatusBarHeight() : 0.0f);
+    const float w = float(clientW_), bottomEdge = float(clientH_) - StatusRoom();
     // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons, the levels'
     // Auto). Every adjust tool has the same square, the tone levels' strip too: its heights get the room.
     const float foot = std::round(30 * s), below = top ? pad : foot, gap = std::round(6 * s);
+    if (ClassicPanel()) {  // the sliders: as high as their rows, less when the window has no room; the same place
+        const float width = std::round(316 * s), height = std::round((28 + 2 * 8 + 32 + 23 * float(kClassicRows)) * s);
+        if (!Across(edge)) {
+            const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
+            const float wide = std::max(std::min(width, edge == Edge::Right ? inner - m : w - m - inner), std::round(180 * s));
+            const float level = std::min(bar.bottom, bottomEdge);  // (a bar too long for the window goes under the status panel)
+            const float high = std::max(std::min(height, level - m), std::round(158 * s)), bottom = std::max(level, m + high);
+            const float left = edge == Edge::Right ? inner - wide : inner;
+            return D2D1::RectF(left, bottom - high, left + wide, bottom);
+        }
+        const float inner = edge == Edge::Bottom ? (shown ? bar.top - gap : bar.bottom) : (shown ? bar.bottom + gap : bar.top);
+        const float high = std::max(std::min(height, edge == Edge::Bottom ? inner - m : bottomEdge - m - inner), std::round(158 * s));
+        const float wide = std::max(std::min(width, bar.right - m), std::round(180 * s)), left = std::max(m, bar.right - wide);
+        return edge == Edge::Bottom ? D2D1::RectF(left, inner - high, left + wide, inner) : D2D1::RectF(left, inner, left + wide, inner + high);
+    }
     float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
     if (!Across(edge)) {
         const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
@@ -6739,6 +7454,10 @@ int App::PanelButtonAt(int x, int y) const
     if (tool_ == Tool::Color && image_->srcChannels < 3) return -1;  // not usable (ToolUsable)
     if (tool_ == Tool::Curve && view_.channelMode == 4 && !image_->IsCmyk()) return -1;  // alpha
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
+    if (ClassicPanel()) {
+        const ClassicLayout l = ClassicGeometry();
+        return in(l.reset) ? 3 : in(l.original) ? 6 : in(l.presets) ? 7 : -1;
+    }
     if (in(PanelResetRect())) return 3;
     if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
     if (tool_ == Tool::Curve)
@@ -6753,6 +7472,7 @@ RECT App::ToolControlRect() const
     const D2D1_RECT_F p = ToolPanelRect();
     const LONG left = LONG(p.left + pad), top = LONG(p.top + title), side = LONG(p.right - pad) - left;
     if (tool_ == Tool::Levels) return RECT{left, top, left + side, LONG(p.bottom - std::round(30 * s))};  // the strip
+    if (ClassicPanel()) return RECT{left, top, left + side, LONG(p.bottom - std::round(32 * s))};             // the sliders
     return RECT{left, top, left + side, top + side};
 }
 
@@ -6786,6 +7506,7 @@ void App::SetTool(Tool t)
 {
     if (toolDrag_) ToolRelease(false);
     EndSpaceEdit();
+    if (ClassicStyle() && (t == Tool::Levels || t == Tool::Color)) t = Tool::Tone;  // one panel for the three
     if (t == tool_) t = Tool::None;
     if (t != Tool::None && !ToolUsable(t, true)) return;
     if (measureDrag_) MeasureRelease();
@@ -6795,6 +7516,8 @@ void App::SetTool(Tool t)
     colorHot_ = colorPart_ = ColorPart::None;
     levelsHot_ = levelsPart_ = -1;
     levelsWheel_ = 0;
+    classicHot_ = {};
+    classicRow_ = classicJump_ = -1;
     if (t == Tool::Levels && settings_.levelsHint && shot_.out.empty() && ToolsShown()) {  // the first time: which way they go
         levelsHintUntil_ = NowMs() + 6000;
         settings_.levelsHint = false;
@@ -7083,6 +7806,7 @@ void App::ResetTool()
     if (FileAdjust* fa = AdjustOf(ShownPath())) {
         Adjust a = adjustStart_;
         ClearToolValues(tool_, a);
+        if (ClassicPanel()) a = {};  // the three pads' values
         if (adjustIndex_ < 0) fa->set.base = a;
         else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
         if (tool_ == Tool::Curve)
@@ -7119,6 +7843,17 @@ bool App::PanelPress(int x, int y, bool right)
         return true;
     }
     if (right) return true;
+    if (b == 6) {  // the original for as long as the button is held (as Without colour adjustments' key)
+        keyNoAdjust_ = VK_LBUTTON;
+        SetCapture(hwnd_);
+        Invalidate();
+        return true;
+    }
+    if (b == 7) {
+        const D2D1_RECT_F r = ClassicGeometry().presets;
+        ShowPresetMenu(POINT{LONG(r.left), LONG(r.top)}, true);
+        return true;
+    }
     if ((view_.channelMode >= 1 && view_.channelMode <= 3) || (view_.channelMode == 4 && image_->IsCmyk())) {
         Toast(L"One channel is shown alone: the buttons pick channels in the colour view (Ctrl+`)", 2200);
         return true;
@@ -7147,6 +7882,7 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
     if (PanelPress(x, y, right)) return true;
     if (!ToolUsable(tool_, true)) return true;
     if (tool_ == Tool::Levels) return LevelsPress(x, y, right);
+    if (ClassicPanel()) return ClassicPress(x, y, right);
     const RECT sq = ToolControlRect();
     const bool inSquare = x >= sq.left && x < sq.right && y >= sq.top && y < sq.bottom;
     if (tool_ == Tool::Curve) {
@@ -7201,6 +7937,7 @@ void App::ToolMove(int x, int y, bool shift)
     if (!toolDrag_) return;
     if (tool_ == Tool::Curve) CurveMove(x, y);
     else if (tool_ == Tool::Levels) LevelsMove(x, y, shift);
+    else if (ClassicPanel()) ClassicMove(x, shift);
     else SetToolValue(x + grabX_, y + grabY_, shift);
 }
 
@@ -7214,6 +7951,7 @@ void App::ToolRelease(bool cancel)
     colorPart_ = ColorPart::None;
     levelsPart_ = -1;
     levelsLock_ = 0;
+    classicRow_ = -1;
     if (held && GetCapture() == hwnd_) ReleaseCapture();
     const auto it = adjusts_.find(AdjustKey(ShownPath()));
     if (it == adjusts_.end()) {
@@ -7968,6 +8706,15 @@ bool App::LevelsDoubleClick(int x, int y)
     return true;
 }
 
+bool App::AskText(POINT at, const std::wstring& caption, std::wstring& text)
+{
+    ClientToScreen(hwnd_, &at);
+    TagAsk ask{text, at, 0, caption};
+    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, TagLabelProc, LPARAM(&ask)) != IDOK) return false;
+    text = ask.label;
+    return true;
+}
+
 // The middle button on a handle: its two values in a box by it ("0.02, 15"; the white point also as "+1EV"), a
 // missing second one kept.
 bool App::LevelsAsk(int x, int y)
@@ -8298,6 +9045,7 @@ void App::DrawToolBar()
     }
     v.active = tool_ == Tool::None ? -1 : int(tool_) - 1;
     v.hot = toolHot_;
+    v.sliders = ClassicStyle();
     const int fileTurn = FileTurn();
     const TurnLook& look = Look();
     v.quarter = look.quarter;
@@ -8321,6 +9069,10 @@ void App::DrawToolBar()
                             : toolHot_ < kIconCount                 ? IDM_TAGS
                                                                     : kButtons[toolHot_ - kIconCount][0];
         v.tip = label(id);
+        if (toolHot_ == 0 && ClassicStyle()) {  // "Adjust colours   B"
+            const size_t key = v.tip.find(L"   ");
+            v.tip = L"Adjust colours" + (key == std::wstring::npos ? std::wstring() : v.tip.substr(key));
+        }
         if (toolHot_ >= kIconCount) {
             std::wstring right = label(kButtons[toolHot_ - kIconCount][1]);
             if (!right.empty()) right[0] = wchar_t(towlower(right[0]));
@@ -8341,6 +9093,7 @@ void App::DrawToolPanel()
     if (IsProfile(tool_)) { DrawProfile(); return; }
     if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
     if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
+    if (ClassicPanel()) { DrawClassic(); return; }
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Tone levels", L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
     // CMYK: C M Y where R G B are (the light each ink leaves: red up is cyan down; K goes with the tone, not the colour)
     const bool cmyk = image_->IsCmyk();
@@ -8511,7 +9264,7 @@ std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch
 D2D1_RECT_F App::ProfileBand(bool vertical) const
 {
     const float s = DpiScale(), m = std::round(10 * s), gap = std::round(8 * s);
-    const float w = float(clientW_), h = float(clientH_), status = showStatus_ ? hud_.StatusBarHeight() : 0.0f;
+    const float w = float(clientW_), h = float(clientH_), status = StatusRoom();
     const D2D1_RECT_F bar = ToolBarRect();
     const bool barShown = ToolBarShown();
     const ProfileLine& line = lines_[vertical ? 1 : 0];
@@ -9075,7 +9828,7 @@ const Image* App::GdiImage()
 const Image* App::GdiAdjustedImage()
 {
     const FileAdjust* fa = AdjustOf(ShownPath());
-    if (!image_ || !fa || fa->set.Empty()) return image_.get();
+    if (!image_ || !fa || fa->set.Empty() || keyNoAdjust_) return image_.get();
     if (gdiAdjustedFor_.lock() != image_ || !(gdiAdjustedSet_ == fa->set)) {
         gdiOriented_.reset();  // made from the copy before
         gdiAdjusted_ = CropForAdjust(*image_, 0, 0, image_->width, image_->height);
@@ -9093,6 +9846,50 @@ const Image* App::GdiAdjustedImage()
 }
 
 // ---------------------------------------------------------------------------------------------- HUD text
+float App::StatusRoom() const
+{
+    if (!showStatus_) return 0.0f;
+    return settings_.statusStyle == StatusStyle::Island ? hud_.StatusIslandRoom() : hud_.StatusBarHeight();
+}
+
+bool App::MorePixelsComing() const
+{
+    if (shown_ && shown_->path != CurrentSource()) return true;
+    // (a batch job's picture: no more of it is read)
+    return image_ && !image_->tiles && image_->IsPreview() && (!batch_ || batch_->cancel);
+}
+
+void App::DrawStatus()
+{
+    const bool island = settings_.statusStyle == StatusStyle::Island;
+    if (!showStatus_ || sizing_ || !island) islandSince_ = 0;
+    if (!showStatus_ || sizing_) return;
+    const int lens = image_ ? image_->lensCorrected : -1;
+    if (!island) {
+        hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages(), lens, StatusTags());
+        return;
+    }
+    // The island lies over the image, which is on screen before it at start-up (the first frame has no Direct2D): it
+    // fades in (180 ms), as it does when it is turned on.
+    const double now = NowMs();
+    if (!islandSince_) islandSince_ = now;
+    const float in = shot_.out.empty() ? float(std::min(1.0, (now - islandSince_) / 180.0)) : 1.0f;
+    // Short: the file, and what the user did to the view of it. The rest of StatusLeft is in the info panel.
+    std::wstring name;
+    if (files_.size() > 1) name = L"[" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]  ";
+    if (!currentPath_.empty()) name += FileNameOf(currentPath_);
+    std::wstring tail = PageText();
+    if (const FileXmp* fx = currentPath_.empty() ? nullptr : XmpOf(currentPath_); fx && fx->rating) tail += L"  " + Stars(fx->rating);
+    if (image_) tail += AnimText();
+    if (MorePixelsComing()) tail += L" \u2026";
+    // What a selection or an adjustment added to its width goes with it.
+    const std::wstring key = currentPath_ + (hasRoi_ ? L"|r" : L"|") + (AdjustSummary().empty() ? L"" : L"a");
+    hud_.SetDim(in * (2.0f - in));
+    hud_.StatusIsland(key, name, tail, StatusRight(), StatusChannel(), StatusPages(), lens, StatusTags());
+    hud_.SetDim(1.0f);
+    if (in < 1.0f) InvalidateOverlay();
+}
+
 std::wstring App::StatusLeft() const
 {
     std::wstring s;
@@ -9110,10 +9907,11 @@ std::wstring App::StatusLeft() const
             if (image_->scale > 1.01) {
                 wchar_t pbuf[64];
                 const double rounded = std::round(image_->scale);
-                if (std::fabs(image_->scale - rounded) < 0.05) swprintf(pbuf, 64, L"   (preview 1/%.0f, decoding full resolution…)", rounded);
+                if (batch_ && !batch_->cancel) swprintf(pbuf, 64, L"   (preview 1/%.1f)", image_->scale);  // (a batch job's picture: no more of it is read)
+                else if (std::fabs(image_->scale - rounded) < 0.05) swprintf(pbuf, 64, L"   (preview 1/%.0f, decoding full resolution…)", rounded);
                 else swprintf(pbuf, 64, L"   (preview 1/%.1f, decoding full resolution…)", image_->scale);
                 s += pbuf;
-            } else {
+            } else if (!batch_ || batch_->cancel) {
                 s += L"   (embedded preview, decoding RAW…)";
             }
         }
@@ -9621,28 +10419,28 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             const bool j2k = IsJpeg2000Name(ShownFile());
             const std::wstring gpu = j2k ? L"J2K GPU   " : L"JPEG GPU  ", load = j2k ? L"J2K load  " : L"JPEG load ";
             if (!settings_.gpuDecode) {
-                debug += gpu + L"off (Config > GPU codec)\n";
+                debug += gpu + L"off (Settings > GPU codec)\n";
             } else {
                 debug += gpu + W(j2k ? nvj2k::StatusText() : nvjpg::StatusText()) + L"\n";
-                if (!j2k) debug += L"JPEG iGPU " + (settings_.igpu ? W(igpu::StatusText()) : std::wstring(L"off (Config > Integrated GPU)")) + L"\n";
-                else debug += L"J2K iGPU  " + (settings_.igpu ? W(j2kgpu::StatusText()) : std::wstring(L"off (Config > Integrated GPU)")) + L"\n";
+                if (!j2k) debug += L"JPEG iGPU " + (settings_.igpu ? W(igpu::StatusText()) : std::wstring(L"off (Settings > Integrated GPU)")) + L"\n";
+                else debug += L"J2K iGPU  " + (settings_.igpu ? W(j2kgpu::StatusText()) : std::wstring(L"off (Settings > Integrated GPU)")) + L"\n";
                 if (const std::string l = gpuload::StatusText(); !l.empty()) debug += load + W(l) + L"\n";
             }
         } else if (!currentPath_.empty() && IsJxlName(ShownFile())) {  // JPEG XL's last steps on the integrated GPU
-            debug += L"JXL iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
-                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+            debug += L"JXL iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Settings > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Settings > Integrated GPU)")
                                                            : W(jxlgpu::StatusText())) + L"\n";
         } else if (!currentPath_.empty() && IsAvifName(ShownFile())) {  // AVIF's AV1 on the integrated GPU
-            debug += L"AVIF iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
-                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+            debug += L"AVIF iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Settings > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Settings > Integrated GPU)")
                                                            : W(avifgpu::StatusText())) + L"\n";
         } else if (!currentPath_.empty() && IsHeifName(ShownFile())) {  // HEIC's HEVC on the integrated GPU
-            debug += L"HEIC iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
-                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+            debug += L"HEIC iGPU " + (!settings_.gpuDecode ? std::wstring(L"off (Settings > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Settings > Integrated GPU)")
                                                            : W(heifgpu::StatusText())) + L"\n";
         } else if (!currentPath_.empty() && IsExrName(ShownFile())) {  // OpenEXR's floats on the integrated GPU
-            debug += L"EXR iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Config > GPU codec)")
-                                      : !settings_.igpu    ? std::wstring(L"off (Config > Integrated GPU)")
+            debug += L"EXR iGPU  " + (!settings_.gpuDecode ? std::wstring(L"off (Settings > GPU codec)")
+                                      : !settings_.igpu    ? std::wstring(L"off (Settings > Integrated GPU)")
                                                            : W(exrgpu::StatusText())) + L"\n";
         }
         if (image_) {
@@ -9713,7 +10511,7 @@ bool App::TakeShot()
         if (shot_.clipHighOn) SetClipMark(1, true, ClipMarkValue(shot_.clipHigh));
         if (shot_.clipLowOn) SetClipMark(0, true, ClipMarkValue(shot_.clipLow));
         showInfo_ = shot_.info;
-        showHelp_ = shot_.help;
+        helpPage_ = std::clamp(shot_.help, 0, 3);
         if (shot_.crop[2] > 0) {  // as right-drag + C: what follows speaks of the crop
             hasRoi_ = true;
             roiX0_ = shot_.crop[0]; roiY0_ = shot_.crop[1];
@@ -9776,6 +10574,13 @@ bool App::TakeShot()
             }
         }
         if (shot_.autoColor) AutoColor();  // as T (with --roi: of that region)
+        if (!shot_.preset.empty()) {
+            ColorPresetText text;
+            std::wstring left;
+            if (LoadColorPreset(shot_.preset, text)) PutColorPreset(ColorPresetOf(text), left);
+            else Log("shot: cannot read the colour preset %s", WideToUtf8(shot_.preset).c_str());
+            if (!left.empty()) Log("shot: of the preset, not here: %s", WideToUtf8(left).c_str());
+        }
         // --tool / --tool-hover: that panel open (of the --roi selection when there is one), the cursor on that icon;
         // another word (--tool none): the bar alone.
         const auto tool = [](const std::wstring& t) {
@@ -9786,7 +10591,7 @@ bool App::TakeShot()
             const wchar_t* p = c ? wcschr(kLetters, c) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
-        if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = Tool(t + 1);
+        if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = ClassicStyle() && (t == 1 || t == 2) ? Tool::Tone : Tool(t + 1);
         toolHot_ = tool(shot_.toolHover);
         if (!shot_.curveMask.empty()) {  // r g b, or a CMYK picture's c m y k
             curveMask_ = 0;
@@ -9801,7 +10606,7 @@ bool App::TakeShot()
         }
         if (!shot_.panelHover.empty()) {
             const std::wstring& h = shot_.panelHover;
-            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
+            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"original" ? 6 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
                         : h == L"b" || h == L"y" ? 2 : h == L"k" ? 5 : -1;
             levelsHot_ = h == L"black" ? kLvBlack : h == L"mid" ? kLvMid : h == L"white" ? kLvWhite : -1;  // H's handles
             if (h == L"ev") levelsEvUntil_ = 1e300;                                                     // ... the EV
@@ -10046,9 +10851,7 @@ void App::Render()
         } else if (!image_) {
             hud_.CenterMessage(L"Loading " + FileNameOf(currentPath_) + L"…", false);
         }
-        if (showStatus_ && !sizing_)
-            hud_.StatusBar(StatusLeft(), StatusRight(), StatusChannel(), StatusPages(), image_ ? image_->lensCorrected : -1,
-                           StatusTags());
+        DrawStatus();
         // The browse list up: the info panel and the colour map's bar stand aside (they come back as it closes).
         const bool infoUp = showInfo_ && !browse_.on;
         if (infoUp) RequestExif();
@@ -10065,7 +10868,8 @@ void App::Render()
         DrawToolBar();  // after the panel: an icon's label lies over it
         DrawBrowse();  // the browse list over the image (and a batch job's bar)
         DrawPageRow();
-        if (showHelp_) hud_.Panel(kHelp, 2, true);
+        if (helpPage_) DrawHelp();
+        else hud_.HelpClosed();
         DrawProgress();
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
@@ -10154,12 +10958,13 @@ void App::OnKey(WPARAM vk)
 {
     if (browse_.on && vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU) {
         if (browse_.autoConfirm && !keyRepeat_) {  // another key before the auto-open: the list stays up (unless
-            browse_.autoConfirm = false;           // the key moves the highlight on: BrowseGo)
+            browse_.autoConfirm = false;           // the key moves the highlight on: BrowseGo, or picks: BrowseKey)
             browse_.keyDown = 0;
             KillTimer(hwnd_, kTimerBrowseConfirm);
         }
         if (BrowseKey(vk)) return;  // the list's own keys first
     }
+    if (BrowseClosedKey(vk)) return;  // images still picked: its Clear the selection lets go of them here too
     // Every key is a command: menu items and the [Instance] list, both with the keys of deneb_keys.ini.
     if (const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods())) RunCommand(id);
 }
@@ -10171,13 +10976,15 @@ void App::PressKey(WPARAM vk, bool repeat)
     if (repeat) {
         // A pan key held: its repeats add nothing (nor, Shift let go first, run the letter's own command).
         if (keyMove_.on && std::find(std::begin(keyMove_.vk), std::end(keyMove_.vk), vk) != std::end(keyMove_.vk)) return;
+        if (vk == keyNoAdjust_) return;  // (nor this one's, with Ctrl pressed since)
         if (vk == VK_DELETE) return;  // held down: one file per press, never a whole folder
         const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
         if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return;  // a panel's key held: one toggle a press
         if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return;
-        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR) return;
+        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR || id == IDM_PRESETS || id == IDM_PRESET_SAVE) return;
         if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return;  // a label toggles: once a press
-        if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_COPY_FILE) return;
+        if (id == IDM_HELP || id == IDM_SETTINGS) return;  // a page, or one window, a press
+        if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_SAVE_TO || id == IDM_COPY_FILE) return;
     }
     keyRepeat_ = repeat;
     keyNow_ = vk;
@@ -10186,12 +10993,14 @@ void App::PressKey(WPARAM vk, bool repeat)
     keyRepeat_ = false;
 }
 
-// A key let go, or a controller's button: what it held ends (Panning, a smooth zoom, a pan key's way, a browse run).
+// A key let go, or a controller's button: what it held ends (Panning, a smooth zoom, a pan key's way, the image without
+// its colour adjustments, a browse run).
 void App::ReleaseKey(WPARAM vk)
 {
     if (keyPan_ && vk == keyPan_) EndKeyPan();
     if (keyZoom_.vk && vk == keyZoom_.vk) EndKeyZoom();
     if (keyMove_.on) KeyMoveUp(vk);
+    if (vk == keyNoAdjust_) EndNoAdjust();
     if (browse_.held || browse_.keyDown) BrowseKeyUp(vk);
 }
 
@@ -10230,6 +11039,22 @@ void App::EndKeyPan()
     LogPan();
     panning_ = false;
     ReleaseCapture();
+    Invalidate();
+}
+
+// Without colour adjustments (`) held: the image is drawn as if it had none (DrawAdjust) until the key is let go. Only
+// the drawing: the adjustments stay as they are, for a save, a copy of the pixels and the undo steps too.
+void App::StartNoAdjust()
+{
+    if (keyRepeat_ || !keyNow_) return;  // (from the wheel: nothing to let go)
+    keyNoAdjust_ = keyNow_;
+    Invalidate();
+}
+
+void App::EndNoAdjust()
+{
+    if (!keyNoAdjust_) return;
+    keyNoAdjust_ = 0;
     Invalidate();
 }
 
@@ -10279,7 +11104,7 @@ void App::SetControllerOn(InputKind k, bool on)
 
 void App::OnControllerInput(const ControllerReport& r)
 {
-    if (!settings_.input[r.kind].on) return;
+    if (!settings_.input[r.kind].on || batch_) return;  // (a batch job locks them as it does the keys)
     // The buttons are keys (3DButton1 .., PadButton1 .., in deneb_keys.ini): pressed, their command; held, its repeats
     // as a key held down has them; let go, what a key let go ends (a pan, a smooth zoom, a browse run).
     if (r.hasButtons) {
@@ -10363,7 +11188,8 @@ bool App::SpacePanel() const
 {
     if (!ToolsShown() || !image_) return false;
     switch (tool_) {
-    case Tool::Tone: case Tool::Levels: return true;
+    case Tool::Tone: return !ClassicStyle();  // (the sliders have no handle to push: the controls stay the view's)
+    case Tool::Levels: return true;
     case Tool::Color: return image_->srcChannels >= 3;
     default: return false;
     }
@@ -10941,6 +11767,7 @@ void App::DoCommand(uint32_t id)
         break;
     }
     case IDC_PAN: StartKeyPan(); break;
+    case IDC_NO_ADJUST: StartNoAdjust(); break;
     case IDC_POPUP_MENU: {  // at the pointer when it is over the window, else in the middle
         if (keyRepeat_) break;
         POINT p{};
@@ -11001,14 +11828,15 @@ void App::DoCommand(uint32_t id)
     case IDC_DELETE:
         // D open with a tag selected: that tag (never the file).
         if (tool_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
+        else if (Picked()) DeletePicked();
         else DeleteCurrent();
         break;
     case IDC_TAG_NEXT: StepTag(1); break;
     case IDC_TAG_PREV: StepTag(-1); break;
     case IDC_CANCEL:
         if (tagDrag_ >= 0) TagRelease(true);
+        else if (helpPage_) helpPage_ = 0;
         else if (pageRow_.on) PageRowHide();
-        else if (showHelp_) showHelp_ = false;
         else if (tool_ == Tool::Tag && tagSel_ >= 0) tagSel_ = -1;
         else if (tool_ != Tool::None) SetTool(Tool::None);
         else if (hasRoi_) hasRoi_ = false;
@@ -11070,27 +11898,6 @@ void App::SetBackground(Background b)
     Remember(L"background");
     Toast(std::wstring(L"Background: ") + BackgroundLabel(b), 900);
     Invalidate();
-}
-
-void App::SetWheelStep(double step)
-{
-    wheelStep_ = step;
-    Remember(L"wheel-zoom");
-    std::wstring label;
-    for (uint32_t i = 0; i < kWheelCount; ++i)
-        if (kWheelSteps[i] == step) label = kWheelLabels[i];
-    Toast(L"Wheel zoom: " + label, 1100);
-}
-
-void App::SetRamBudget(uint32_t mb)
-{
-    settings_.ramBudgetMB = mb;
-    Remember(L"ram-budget");
-    const uint64_t bytes = RamBudgetBytes(mb, PhysicalMemoryBytes());
-    ramBudget_ = bytes;
-    loader_.SetBudget(bytes);
-    RequestAround();  // as much read ahead as now fits (an animation playing keeps its frames until it is opened again)
-    Toast(L"Memory budget: " + (mb ? MemorySizeText(bytes) : L"auto (" + MemorySizeText(bytes) + L")"), 1100);
 }
 
 void App::SetGpuDecode(bool on)
@@ -11705,6 +12512,7 @@ void App::Remember(const wchar_t* key)
 std::vector<KeyCommand> App::WindowKeyCommands()
 {
     // Every item is a command whose keys deneb_keys.ini names ([section] item=keys); the menu shows the first one.
+    // [Config] and its parts are the settings a key can be given; they are changed in deneb_config, no menu has them.
     static const wchar_t kFilterSec[] = L"Config/Zoom filter", kBackgroundSec[] = L"Config/Background", kColorMapSec[] = L"View/Colour map";
     std::vector<KeyCommand> cmds;
     // Open, Reload and Save were keys of [Instance] before the File menu: their keys move here.
@@ -11723,6 +12531,9 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
     cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
     cmds.push_back({IDM_SAVE_RESIZED, L"File", L"Save resi&zed as ...", L"^+R"});
+    // F9 was Batch > Convert's until 1.7.15, free since: what it did to the images picked in the browse list is Save
+    // to's now, with more done to them.
+    cmds.push_back({IDM_SAVE_TO, L"File", L"Sa&ve to ...", L"F9"});
     static const wchar_t* const kRatingLabels[kRatingItems] = {L"&No rating", L"&1 star", L"&2 stars", L"&3 stars", L"&4 stars",
                                                                L"&5 stars", L"&Rejected"};
     // Alt+0..5: Ctrl+0..5 were theirs a while (as XnView has them), and are the channels' again.
@@ -11788,18 +12599,15 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_FITS_AUTO_COLOR, L"Adjust", L"Auto colour on &open (colour FITS)", L""});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
     cmds.push_back({IDM_QUICK_COLOR, L"Adjust", L"&Quick colour apply", L"E"});
+    cmds.push_back({IDM_PRESETS, L"Adjust", L"Colour &presets", L"+E"});  // the submenu's title; its key, that menu alone
+    cmds.push_back({IDM_PRESET_SAVE, L"Adjust", L"&Save as colour preset ...", L"^+E"});  // (a key of its own: +E loads)
     cmds.push_back({IDM_CLEAR_XMP_COLOR, L"Adjust", L"Clear colour &edit in the XMP", L""});
     static const wchar_t* const kMeasureItems[kMeasureCount] = {L"&Horizontal profile", L"&Vertical profile", L"&Region statistics"};
     static const wchar_t* const kMeasureKeys[kMeasureCount] = {L"L", L"K", L"N"};
     for (uint32_t i = 0; i < kMeasureCount; ++i) cmds.push_back({IDM_MEASURE + 16 * i, L"Measure", kMeasureItems[i], kMeasureKeys[i]});
     cmds.push_back({IDM_TAGS, L"Measure", L"Point &tags", L"D"});
-    cmds.push_back({IDM_BATCH_CONVERT, L"Batch", L"&Convert the folder's images ...", L""});
-    cmds.push_back({IDM_BATCH_BAKE, L"Batch", L"Put XMP colour edits into the &pixels ...", L""});
-    cmds.push_back({IDM_BATCH_RESIZE, L"Batch", L"&Resize the folder's images ...", L""});
-    cmds.push_back({IDM_BATCH_QUICK, L"Batch", L"&Quick colour apply to the folder ...", L""});
-    cmds.push_back({IDM_BATCH_CANCEL, L"Batch", L"C&ancel the batch job", L""});
-    // Choose external editor (File), View adjust tools (Adjust) and the Bayer pattern (View) are set once and left: Config's
-    // now, their keys with them.
+    // Choose external editor (File), View adjust tools (Adjust) and the Bayer pattern (View) went to [Config], their keys
+    // with them, while a menu of that name had them. The Bayer pattern is in View again; its lines stay there.
     cmds.push_back({IDM_CHOOSE_EDITOR, L"Config", L"C&hoose external editor ...", L"", L"File", L"Choose external editor ..."});
     cmds.push_back({IDM_TOOL_BAR, L"Config", L"&View adjust tools", L"", L"Adjust", L"View adjust tools"});
     static const wchar_t* const kEdgeItems[4] = {L"&Left", L"&Right", L"&Top", L"&Bottom"};
@@ -11820,7 +12628,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_RESIZE_ON_NEXT, L"Config", L"Resize window to image on &Next / Previous", L""});
     cmds.push_back({IDM_INPUT_3D, L"Config", L"&3D mouse", L""});
     cmds.push_back({IDM_INPUT_JOY, L"Config", L"&Joystick / gamepad", L""});
-    cmds.push_back({IDM_SETTINGS, L"Config", L"&Settings ...", L""});
+    cmds.push_back({IDM_SETTINGS, L"Config", L"Se&ttings ...", L""});
     cmds.push_back({IDM_RELOAD_CONFIG, L"Config", L"Rel&oad config", L""});
     for (uint32_t i = 0; i < kFilterCount; ++i)
         cmds.push_back({IDM_FILTER + 16 * i, kFilterSec, L"&" + std::wstring(FilterLabel(ZoomFilter(i))), i == 0 ? L"S" : L""});
@@ -11828,7 +12636,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
         cmds.push_back({IDM_BACKGROUND + 16 * i, kBackgroundSec, L"&" + std::wstring(BackgroundLabel(Background(i))), L""});
     // H no longer opens the help (F1 does), nor / (play / pause, 1.6.1): a file still holding the old defaults gives
     // them up.
-    cmds.push_back({IDM_HELP, L"Menu", L"&Help: all keys", L"F1", {}, {}, L"F1, H, Slash|F1, Slash"});
+    cmds.push_back({IDM_HELP, L"Menu", L"&Help", L"F1", L"Menu", L"Help: all keys", L"F1, H, Slash|F1, Slash"});
     cmds.push_back({IDM_ABOUT, L"Menu", L"&About Deneb", L""});
     for (const InstanceKey& k : kInstanceKeys)
         cmds.push_back({k.id, L"Instance", k.name, k.keys, *k.wasName ? L"Instance" : L"", k.wasName, k.was});
@@ -11867,6 +12675,11 @@ void App::LoadKeys()
     // Highlights / Shadows (H) and Exposure / Gamma (X) were two squares until 1.7.2: one strip now, the tone levels,
     // with the keys of both (its item was the first's).
     Keymap::Merge(L"Adjust", L"Exposure / Gamma", L"Highlights / Shadows");
+    // Batch > Convert (F9) until 1.7.15, the rest of the Batch menu until 1.7.17, when Copy to and Move to lost their
+    // Format box too: they take the files as they are, and Save to (F9) makes new ones of the images picked in the
+    // browse list, converted, the colour edit their XMP kept in the pixels, in a size. Esc still stops a job. The
+    // section goes from the file, its keys with it.
+    Keymap::DropSection(L"Batch");
     keymap_.Load(WindowKeyCommands());
     LoadBrowseKeys();
     // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
@@ -11876,74 +12689,10 @@ void App::LoadKeys()
 void App::BuildWindowMenu()
 {
     HMENU sys = GetSystemMenu(hwnd_, FALSE);
-    if (!sys || configMenu_) return;
+    if (!sys || fileMenu_) return;
     LoadKeys();
     auto item = [&](HMENU menu, UINT id) { AppendMenuW(menu, MF_STRING, id, keymap_.MenuText(id).c_str()); };
 
-    filterMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kFilterCount; ++i) item(filterMenu_, IDM_FILTER + 16 * i);
-    wheelMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kWheelCount; ++i)
-        AppendMenuW(wheelMenu_, MF_STRING, IDM_WHEEL + 16 * i, (L"&" + std::wstring(kWheelLabels[i])).c_str());
-    backgroundMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kBackgroundCount; ++i) item(backgroundMenu_, IDM_BACKGROUND + 16 * i);
-    bayerMenu_ = CreatePopupMenu();
-    for (uint32_t i = 0; i < kBayerItems; ++i) {
-        if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
-        item(bayerMenu_, IDM_BAYER + 16 * i);
-    }
-    ramMenu_ = CreatePopupMenu();
-    {
-        const uint64_t physical = PhysicalMemoryBytes();
-        AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET, (L"&Auto (" + MemorySizeText(RamBudgetBytes(0, physical)) + L")").c_str());
-        bool listed = settings_.ramBudgetMB == 0;
-        for (uint32_t i = 0; i < std::size(kRamSizesGB); ++i) {
-            if (physical && (uint64_t(kRamSizesGB[i]) << 30) > physical / 5 * 4) break;
-            AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET + 16 * (1 + i), (L"&" + std::to_wstring(kRamSizesGB[i]) + L" GB").c_str());
-            listed = listed || settings_.ramBudgetMB == kRamSizesGB[i] * 1024;
-        }
-        if (!listed) {  // Deneb.ini's own size
-            ramIniMB_ = settings_.ramBudgetMB;
-            AppendMenuW(ramMenu_, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(ramMenu_, MF_STRING, IDM_RAM_BUDGET + 16 * (kRamItems - 1),
-                        (MemorySizeText(uint64_t(ramIniMB_) << 20) + L" (Deneb.ini)").c_str());
-        }
-    }
-    // What is set once and left: the window menu's alone (the right-click menu has the rest).
-    configMenu_ = CreatePopupMenu();
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(filterMenu_), L"Zoom &filter");
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(wheelMenu_), L"&Wheel zoom");
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(backgroundMenu_), L"&Background");
-    item(configMenu_, IDM_COLOR_MANAGEMENT);
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    item(configMenu_, IDM_REMEMBER_POS);
-    item(configMenu_, IDM_RESIZE_ON_NEXT);
-    item(configMenu_, IDM_INPUT_3D);
-    item(configMenu_, IDM_INPUT_JOY);
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    item(configMenu_, IDM_CHOOSE_EDITOR);
-    item(configMenu_, IDM_TOOL_BAR);
-    layoutMenu_ = CreatePopupMenu();
-    static const wchar_t* const kLayoutMenuNames[3] = {L"&Icon bar", L"&File slider", L"F&rame slider"};
-    for (int p = 0; p < 3; ++p) {
-        edgeMenus_[p] = CreatePopupMenu();
-        for (uint32_t e = 0; e < 4; ++e) item(edgeMenus_[p], IDM_LAYOUT_EDGE[p] + 16 * e);
-        AppendMenuW(layoutMenu_, MF_POPUP, UINT_PTR(edgeMenus_[p]), kLayoutMenuNames[p]);
-    }
-    AppendMenuW(layoutMenu_, MF_SEPARATOR, 0, nullptr);
-    item(layoutMenu_, IDM_SLIDER_HOVER);
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(layoutMenu_), L"&Layout");
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern");
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(configMenu_, MF_POPUP, UINT_PTR(ramMenu_), L"Memory b&udget");
-    item(configMenu_, IDM_GPU_DECODE);
-    item(configMenu_, IDM_RAW_DEVELOP);
-    item(configMenu_, IDM_CAMERA_COLOR);
-    item(configMenu_, IDM_CONFIRM_DELETE);
-    item(configMenu_, IDM_EXPLORER_BADGE);
-    AppendMenuW(configMenu_, MF_SEPARATOR, 0, nullptr);
-    item(configMenu_, IDM_SETTINGS);
-    item(configMenu_, IDM_RELOAD_CONFIG);
     fileMenu_ = CreatePopupMenu();
     item(fileMenu_, IDM_OPEN);
     item(fileMenu_, IDM_RELOAD);
@@ -11971,6 +12720,7 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
     item(fileMenu_, IDM_SAVE_RESIZED);
+    item(fileMenu_, IDM_SAVE_TO);
     viewMenu_ = CreatePopupMenu();
     item(viewMenu_, IDM_FIT);
     item(viewMenu_, IDM_FIT_WINDOW);
@@ -12012,6 +12762,12 @@ void App::BuildWindowMenu()
     AppendMenuW(bandsMenu_, MF_SEPARATOR, 0, nullptr);
     for (uint32_t i = 0; i < kComplexCount; ++i) item(bandsMenu_, IDM_COMPLEX + 16 * i);
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(bandsMenu_), L"&Bands (GeoTIFF)");
+    bayerMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kBayerItems; ++i) {
+        if (i == 1) AppendMenuW(bayerMenu_, MF_SEPARATOR, 0, nullptr);
+        item(bayerMenu_, IDM_BAYER + 16 * i);
+    }
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(bayerMenu_), L"Bayer &pattern (FITS)");
     item(viewMenu_, IDM_SHOW_TAGS);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
     item(viewMenu_, IDM_LENS);
@@ -12020,93 +12776,70 @@ void App::BuildWindowMenu()
     for (uint32_t i = 0; i < kToolCount; ++i) item(adjustMenu_, IDM_TOOL + 16 * i);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_AUTO_COLOR);
-    item(adjustMenu_, IDM_FITS_AUTO_COLOR);
     item(adjustMenu_, IDM_CLEAR_ADJUST);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_QUICK_COLOR);
+    presetMenu_ = CreatePopupMenu();  // filled as a menu opens (SyncPresetMenu)
+    AppendMenuW(adjustMenu_, MF_POPUP, UINT_PTR(presetMenu_), keymap_.MenuText(IDM_PRESETS).c_str());
     item(adjustMenu_, IDM_CLEAR_XMP_COLOR);
     measureMenu_ = CreatePopupMenu();
     for (uint32_t i = 0; i < kMeasureCount; ++i) item(measureMenu_, IDM_MEASURE + 16 * i);
     AppendMenuW(measureMenu_, MF_SEPARATOR, 0, nullptr);
     item(measureMenu_, IDM_TAGS);
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
-    // C&onfig: C is Close's, and Alt+Space, C must go on closing the window at once.
     AppendMenuW(sys, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
     AppendMenuW(sys, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");  // A is About's
     AppendMenuW(sys, MF_POPUP, UINT_PTR(measureMenu_), L"M&easure");  // M is Move's
-    batchMenu_ = CreatePopupMenu();
-    item(batchMenu_, IDM_BATCH_CONVERT);
-    item(batchMenu_, IDM_BATCH_BAKE);
-    item(batchMenu_, IDM_BATCH_RESIZE);
-    item(batchMenu_, IDM_BATCH_QUICK);
-    AppendMenuW(batchMenu_, MF_SEPARATOR, 0, nullptr);
-    item(batchMenu_, IDM_BATCH_CANCEL);
-    AppendMenuW(sys, MF_POPUP, UINT_PTR(batchMenu_), L"&Batch");
-    AppendMenuW(sys, MF_POPUP, UINT_PTR(configMenu_), L"C&onfig");
     AppendMenuW(sys, MF_SEPARATOR, 0, nullptr);
+    item(sys, IDM_SETTINGS);  // T: S is Size's. What is set once and left is there, not in a menu
     item(sys, IDM_HELP);
     item(sys, IDM_ABOUT);
-    // The Menu key's menu: the same submenus as the window menu's, all but Config, help, About. A right click's
-    // (RButton=Menu) leaves Batch out too.
+    // The Menu key's menu, and a right click's (RButton=Menu): the same submenus as the window menu's, all but
+    // Settings, help and About. Its items run as the window menu's do.
     popupMenu_ = CreatePopupMenu();
-    mouseMenu_ = CreatePopupMenu();
-    for (HMENU m : {popupMenu_, mouseMenu_}) {
-        AppendMenuW(m, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
-        AppendMenuW(m, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
-        AppendMenuW(m, MF_POPUP, UINT_PTR(adjustMenu_), L"&Adjust");
-        AppendMenuW(m, MF_POPUP, UINT_PTR(measureMenu_), L"&Measure");
-    }
-    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(batchMenu_), L"&Batch");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(fileMenu_), L"&File");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(viewMenu_), L"&View");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(adjustMenu_), L"A&djust");
+    AppendMenuW(popupMenu_, MF_POPUP, UINT_PTR(measureMenu_), L"&Measure");
 }
 
-// The Menu key's menu, or with batch false a right click's, at p (client coordinates). Its items run as the window
-// menu's do.
-void App::ShowPopupMenu(POINT p, bool batch)
+// The Menu key's menu, or a right click's, at p (client coordinates). Its items run as the window menu's do.
+void App::ShowPopupMenu(POINT p)
 {
-    const HMENU menu = batch ? popupMenu_ : mouseMenu_;
-    if (!menu) return;
+    if (!popupMenu_) return;
+    EndNoAdjust();  // the menu takes its key-up
     SyncWindowMenu();
     ClientToScreen(hwnd_, &p);
-    const UINT id = UINT(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, hwnd_, nullptr));
+    const UINT id = UINT(TrackPopupMenuEx(popupMenu_, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, hwnd_, nullptr));
     if (id) OnWindowMenu(id);
     Invalidate();  // the hover state the menu took away
 }
 
+// Adjust > Colour presets alone, at p or (above) over it: Shift+E, the classic panel's Presets.
+void App::ShowPresetMenu(POINT p, bool above)
+{
+    if (!presetMenu_) return;
+    EndNoAdjust();  // the menu takes its key-up
+    SyncWindowMenu();
+    ClientToScreen(hwnd_, &p);
+    const UINT id = UINT(TrackPopupMenuEx(presetMenu_, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | (above ? TPM_BOTTOMALIGN : 0), p.x, p.y,
+                                          hwnd_, nullptr));
+    if (id) OnWindowMenu(id);
+    Invalidate();
+}
+
 void App::SyncWindowMenu()
 {
-    if (!configMenu_) return;
-    for (UINT id : {IDM_BATCH_CONVERT, IDM_BATCH_BAKE, IDM_BATCH_RESIZE, IDM_BATCH_QUICK})
-        EnableMenuItem(batchMenu_, id, MF_BYCOMMAND | (batch_ || files_.empty() ? MF_GRAYED : MF_ENABLED));
-    EnableMenuItem(batchMenu_, IDM_BATCH_CANCEL, MF_BYCOMMAND | (batch_ ? MF_ENABLED : MF_GRAYED));
+    if (!fileMenu_) return;
     EnableMenuItem(adjustMenu_, IDM_QUICK_COLOR, MF_BYCOMMAND | (QuickColor().Empty() ? MF_GRAYED : MF_ENABLED));
-    CheckMenuRadioItem(filterMenu_, IDM_FILTER, IDM_FILTER + 16 * (kFilterCount - 1), IDM_FILTER + 16 * uint32_t(view_.filter), MF_BYCOMMAND);
-    // A factor typed into Deneb.ini that is not one of the presets: nothing checked.
-    for (uint32_t i = 0; i < kWheelCount; ++i) CheckMenuItem(wheelMenu_, IDM_WHEEL + 16 * i, MF_BYCOMMAND | MF_UNCHECKED);
-    for (uint32_t i = 0; i < kWheelCount; ++i)
-        if (kWheelSteps[i] == wheelStep_)
-            CheckMenuRadioItem(wheelMenu_, IDM_WHEEL, IDM_WHEEL + 16 * (kWheelCount - 1), IDM_WHEEL + 16 * i, MF_BYCOMMAND);
-    for (uint32_t i = 0; i < kRamItems; ++i) {
-        const uint32_t mb = i == 0 ? 0 : i == kRamItems - 1 ? ramIniMB_ : kRamSizesGB[i - 1] * 1024;
-        CheckMenuItem(ramMenu_, IDM_RAM_BUDGET + 16 * i, MF_BYCOMMAND | (mb == settings_.ramBudgetMB && (i != kRamItems - 1 || mb) ? MF_CHECKED : MF_UNCHECKED));
-    }
+    SyncPresetMenu(presetMenu_, {IDM_PRESET, IDM_PRESET_DELETE, IDM_PRESET_SAVE, IDM_PRESET_FOLDER});
     CheckMenuItem(viewMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuRadioItem(backgroundMenu_, IDM_BACKGROUND, IDM_BACKGROUND + 16 * (kBackgroundCount - 1),
-        IDM_BACKGROUND + 16 * uint32_t(background_), MF_BYCOMMAND);
-    CheckMenuItem(configMenu_, IDM_RAW_DEVELOP, MF_BYCOMMAND | (settings_.rawDevelop ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_CAMERA_COLOR, MF_BYCOMMAND | (settings_.cameraColor ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (settings_.gpuDecode ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_CONFIRM_DELETE, MF_BYCOMMAND | (settings_.confirmDelete ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_REMEMBER_POS, MF_BYCOMMAND | (settings_.rememberPosition ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_RESIZE_ON_NEXT, MF_BYCOMMAND | (settings_.resizeOnNext ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_INPUT_3D, MF_BYCOMMAND | (settings_.input[kInput3dMouse].on ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(configMenu_, IDM_INPUT_JOY, MF_BYCOMMAND | (settings_.input[kInputJoystick].on ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(viewMenu_, IDM_REDEVELOP, MF_BYCOMMAND | (ShowsEmbeddedRaw() ? MF_ENABLED : MF_GRAYED));
-    CheckMenuItem(configMenu_, IDM_COLOR_MANAGEMENT, MF_BYCOMMAND | (settings_.colorManagement ? MF_CHECKED : MF_UNCHECKED));
     {  // Open in external editor: the program's name in the item, "..." while none is set (it is asked for then)
         std::wstring name = EditorName(ExternalEditor()), text = keymap_.MenuText(IDM_OPEN_EXTERNAL);
         for (size_t at = 0; (at = name.find(L'&', at)) != std::wstring::npos; at += 2) name.insert(at, 1, L'&');
@@ -12115,10 +12848,6 @@ void App::SyncWindowMenu()
         ModifyMenuW(fileMenu_, IDM_OPEN_EXTERNAL, MF_BYCOMMAND | MF_STRING | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED),
                     IDM_OPEN_EXTERNAL, text.c_str());
     }
-    CheckMenuItem(configMenu_, IDM_EXPLORER_BADGE, MF_BYCOMMAND | (ExplorerBadgeOn() ? MF_CHECKED : MF_UNCHECKED));
-    // No NVIDIA GPU (or a build without nvJPEG2000): nothing to switch.
-    const bool gpuPossible = nvj2k::Compiled() && nvj2k::GetState() != nvj2k::State::Unavailable;
-    EnableMenuItem(configMenu_, IDM_GPU_DECODE, MF_BYCOMMAND | (gpuPossible ? MF_ENABLED : MF_GRAYED));
     for (uint32_t i = 0; i < kColorMapCount; ++i)  // their ids are not one run: one at a time
         if (i == view_.colorMap) CheckMenuRadioItem(colorMapMenu_, ColorMapId(i), ColorMapId(i), ColorMapId(i), MF_BYCOMMAND);
         else CheckMenuItem(colorMapMenu_, ColorMapId(i), MF_BYCOMMAND | MF_UNCHECKED);
@@ -12144,21 +12873,13 @@ void App::SyncWindowMenu()
     CheckMenuItem(colorMapMenu_, IDM_COLOR_BAR, MF_BYCOMMAND | (colorBar_ ? MF_CHECKED : MF_UNCHECKED));
     for (uint32_t i = 0; i < kToolCount; ++i) {
         const UINT id = IDM_TOOL + 16 * i;
-        CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 || (i < 3 && ClassicPanel()) ? MF_CHECKED : MF_UNCHECKED));
         EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
-    }
-    CheckMenuItem(configMenu_, IDM_TOOL_BAR, MF_BYCOMMAND | (settings_.toolBar ? MF_CHECKED : MF_UNCHECKED));
-    {
-        const Edge edges[3] = {settings_.toolBarEdge, settings_.fileSlider, settings_.frameSlider};
-        for (int p = 0; p < 3; ++p)
-            CheckMenuRadioItem(edgeMenus_[p], IDM_LAYOUT_EDGE[p], IDM_LAYOUT_EDGE[p] + 16 * 3, IDM_LAYOUT_EDGE[p] + 16 * uint32_t(edges[p]), MF_BYCOMMAND);
-        CheckMenuItem(layoutMenu_, IDM_SLIDER_HOVER, MF_BYCOMMAND | (settings_.sliderHover ? MF_CHECKED : MF_UNCHECKED));
     }
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(colorMapMenu_, IDM_AUTO_STRETCH, MF_BYCOMMAND | (StretchMode() != Stretching::Full ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(colorMapMenu_, IDM_STRETCH_STF, IDM_STRETCH_MINMAX, settings_.stretchStf ? IDM_STRETCH_STF : IDM_STRETCH_MINMAX, MF_BYCOMMAND);
     CheckMenuItem(colorMapMenu_, IDM_LOCK_STRETCH, MF_BYCOMMAND | (lock_.on ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(adjustMenu_, IDM_FITS_AUTO_COLOR, MF_BYCOMMAND | (settings_.fitsAutoColor ? MF_CHECKED : MF_UNCHECKED));
     {
         // A colour picture is not stretched (ShownStretch): A dimmed, Ctrl+Shift+A too but to unlock.
         const bool colour = image_ && !StretchView();
@@ -12193,6 +12914,7 @@ void App::SyncWindowMenu()
     EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_RESIZED, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(fileMenu_, IDM_SAVE_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SHOW_IN_EXPLORER, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_COPY_FILE, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     const FileXmp* fx = image_ && !currentPath_.empty() ? XmpOf(ShownFile()) : nullptr;
@@ -12229,11 +12951,6 @@ bool App::OnWindowMenu(UINT id)
         ShellExecuteW(hwnd_, L"open", exe.c_str(), ExplorerBadgeOn() ? L"--explorer-badge off" : L"--explorer-badge on", nullptr, SW_SHOWNORMAL);
     }
     else if (id >= IDM_BACKGROUND && id < IDM_BACKGROUND + 16 * kBackgroundCount) SetBackground(Background((id - IDM_BACKGROUND) / 16));
-    else if (id >= IDM_WHEEL && id < IDM_WHEEL + 16 * kWheelCount) SetWheelStep(kWheelSteps[(id - IDM_WHEEL) / 16]);
-    else if (id >= IDM_RAM_BUDGET && id < IDM_RAM_BUDGET + 16 * kRamItems) {
-        const uint32_t i = (id - IDM_RAM_BUDGET) / 16;
-        SetRamBudget(i == 0 ? 0 : i == kRamItems - 1 ? ramIniMB_ : kRamSizesGB[i - 1] * 1024);
-    }
     else if (id == IDM_OPEN) OpenDialog();
     else if (id == IDM_RELOAD) Reload();
     else if (id == IDM_RENAME) RenameCurrent();
@@ -12242,6 +12959,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_SAVE) Save();
     else if (id == IDM_SAVE_AS) SaveAs();
     else if (id == IDM_SAVE_RESIZED) SaveResizedAs();
+    else if (id == IDM_SAVE_TO) SaveTo();
     else if (id == IDM_SHOW_IN_EXPLORER) ShowInExplorer();
     else if (id == IDM_COPY_FILE) CopyShownFile();
     else if (id >= IDM_RATING && id < IDM_RATING + 16 * kRatingItems) SetRating((id - IDM_RATING) / 16 == 6 ? -1 : int(id - IDM_RATING) / 16);
@@ -12272,12 +12990,22 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_AUTO_COLOR) AutoColor();
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
     else if (id == IDM_QUICK_COLOR) QuickColorApply();
+    else if (id == IDM_PRESETS) {  // at the pointer when it is over the window, else in the middle
+        POINT p{};
+        GetCursorPos(&p);
+        ScreenToClient(hwnd_, &p);
+        if (p.x < 0 || p.y < 0 || p.x >= clientW_ || p.y >= clientH_) p = POINT{clientW_ / 2, clientH_ / 2};
+        ShowPresetMenu(p);
+    }
+    else if (id == IDM_PRESET_SAVE) SavePreset();
+    else if (id == IDM_PRESET_FOLDER) OpenPresetFolder();
+    else if (id >= IDM_PRESET && id < IDM_PRESET + 16 * kPresetItems) {
+        if (const size_t i = (id - IDM_PRESET) / 16; i < presetNames_.size()) LoadPreset(std::wstring(presetNames_[i]));
+    }
+    else if (id >= IDM_PRESET_DELETE && id < IDM_PRESET_DELETE + 16 * kPresetItems) {
+        if (const size_t i = (id - IDM_PRESET_DELETE) / 16; i < presetNames_.size()) DeletePreset(std::wstring(presetNames_[i]));
+    }
     else if (id == IDM_CLEAR_XMP_COLOR) ClearXmpColor();
-    else if (id == IDM_BATCH_CONVERT) StartBatch(BatchKind::Convert);
-    else if (id == IDM_BATCH_BAKE) StartBatch(BatchKind::Bake);
-    else if (id == IDM_BATCH_RESIZE) StartBatch(BatchKind::Resize);
-    else if (id == IDM_BATCH_QUICK) StartBatch(BatchKind::QuickColor);
-    else if (id == IDM_BATCH_CANCEL) CancelBatch();
     else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
     else if (id >= IDM_LAYOUT_EDGE[0] && id < IDM_LAYOUT_EDGE[2] + 16 * 4) SetLayoutEdge(int(id - IDM_LAYOUT_EDGE[0]) / 64, Edge((id - IDM_LAYOUT_EDGE[0]) / 16 % 4));
     else if (id == IDM_SLIDER_HOVER) SetSliderHover(!settings_.sliderHover);
@@ -12289,7 +13017,11 @@ bool App::OnWindowMenu(UINT id)
     else if (id >= IDM_BAYER && id < IDM_BAYER + 16 * kBayerItems) SetBayer(int(id - IDM_BAYER) / 16);
     else if (id == IDM_LENS) SetLensCorrection(!settings_.lensCorrection);
     else if (id == IDM_REDEVELOP) RedevelopRaw();
-    else if (id == IDM_HELP) { showHelp_ = !showHelp_; Invalidate(); }
+    else if (id == IDM_HELP) {  // the next page, and after the last none
+        if (displayReady_ && !swapReady_) OpenSettings(L"--page keys");  // no Direct3D, no overlay: that page has it all
+        else helpPage_ = (helpPage_ + 1) % 4;
+        Invalidate();
+    }
     else if (id == IDM_ABOUT) ShowAbout();
     else if (id == IDM_SETTINGS) OpenSettings();
     else if (id == IDM_RELOAD_CONFIG) ReloadConfig();
@@ -12301,13 +13033,18 @@ void App::RefreshMenuText()
 {
     // An item's text changed where it is (its check and grey state stay); the menu key's and a right click's menus
     // share these submenus.
-    const HMENU menus[] = {filterMenu_, backgroundMenu_, bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
-                           adjustMenu_, measureMenu_, batchMenu_, configMenu_, GetSystemMenu(hwnd_, FALSE)};
+    const HMENU menus[] = {bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
+                           adjustMenu_, measureMenu_, GetSystemMenu(hwnd_, FALSE)};
     for (const KeyCommand& c : WindowKeyCommands()) {
         std::wstring text = keymap_.MenuText(c.id);
         MENUITEMINFOW mi{sizeof(mi)};
         mi.fMask = MIIM_STRING;
         mi.dwTypeData = text.data();
+        if (c.id == IDM_PRESETS) {  // a submenu's title: by its place
+            for (int i = 0, n = GetMenuItemCount(adjustMenu_); i < n; ++i)
+                if (GetSubMenu(adjustMenu_, i) == presetMenu_) SetMenuItemInfoW(adjustMenu_, UINT(i), TRUE, &mi);
+            continue;
+        }
         for (HMENU m : menus)
             if (m && SetMenuItemInfoW(m, c.id, FALSE, &mi)) break;
     }
@@ -12315,7 +13052,7 @@ void App::RefreshMenuText()
 
 void App::ReloadConfig(const std::vector<std::wstring>* only)
 {
-    if (!shot_.out.empty() || !configMenu_) return;  // a shot never reads Deneb.ini
+    if (!shot_.out.empty() || !fileMenu_) return;  // a shot never reads Deneb.ini
     const Settings was = settings_;
     Settings file;  // from the defaults: a key taken out of the file is its default again
     file.Load();
@@ -12328,6 +13065,7 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     Settings s = only ? was : file;
     if (only)
         for (const std::wstring& k : *only) s.Take(file, k.c_str());
+    if (toolDrag_ && s.adjustStyle != was.adjustStyle) ToolRelease(false);  // (a drag is of the panel it began in)
     settings_ = s;
     // What Run takes from the settings, as it is now.
     if (changed(L"max-threads")) SetMaxThreads(s.maxThreads);
@@ -12340,6 +13078,12 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     if (changed(L"values")) view_.values = s.values;
     if (changed(L"info")) showInfo_ = s.info;
     if (changed(L"status-panel")) showStatus_ = s.statusPanel;
+    if (s.adjustStyle != was.adjustStyle) {  // the panel open, in the other style (a circle or a strip: the sliders)
+        if (ClassicStyle() && (tool_ == Tool::Levels || tool_ == Tool::Color)) tool_ = Tool::Tone;
+        toolHot_ = panelHot_ = levelsHot_ = -1;
+        colorHot_ = ColorPart::None;
+        classicHot_ = {};
+    }
     if (changed(L"background")) background_ = s.background;
     if (changed(L"wheel-zoom")) wheelStep_ = s.wheelStep;
     if (!std::equal(s.input, s.input + kInputKinds, was.input)) RegisterControllers();  // on / off, the axes: from rest
@@ -12351,28 +13095,17 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     }
     if (changed(L"vram-budget")) renderer_.SetStreamBudget(uint64_t(s.vramBudgetMB) << 20);
     if (s.ramBudgetMB != was.ramBudgetMB) {
-        const uint64_t physical = PhysicalMemoryBytes();
-        ramBudget_ = RamBudgetBytes(s.ramBudgetMB, physical);
+        ramBudget_ = RamBudgetBytes(s.ramBudgetMB, PhysicalMemoryBytes());
         loader_.SetBudget(ramBudget_);
         RequestAround();
-        // A size none of Config > Memory budget's items has (written by hand) gets its last item, as at the start.
-        bool listed = s.ramBudgetMB == 0 || s.ramBudgetMB == ramIniMB_;
-        for (uint32_t gb : kRamSizesGB)
-            listed = listed || (s.ramBudgetMB == gb * 1024 && (!physical || (uint64_t(gb) << 30) <= physical / 5 * 4));
-        if (!listed && ramMenu_) {
-            const std::wstring text = MemorySizeText(uint64_t(s.ramBudgetMB) << 20) + L" (Deneb.ini)";
-            const UINT id = IDM_RAM_BUDGET + 16 * (kRamItems - 1);
-            if (!ramIniMB_) {
-                AppendMenuW(ramMenu_, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(ramMenu_, MF_STRING, id, text.c_str());
-            }
-            else ModifyMenuW(ramMenu_, id, MF_BYCOMMAND | MF_STRING, id, text.c_str());
-            ramIniMB_ = s.ramBudgetMB;
-        }
     }
     if (s.stretchStf != was.stretchStf) {  // as View > Colour map > Auto does
         if (!lockApplied_) FitStretch();
         else loader_.SetAutoStretch(astroStretchOn_ && s.stretchStf, stretchOn_ && s.stretchStf);
+    }
+    if (s.fitsAutoColor != was.fitsAutoColor) {  // as SetFitsAutoColor
+        loader_.SetFitsAutoColor(s.fitsAutoColor);
+        if (s.fitsAutoColor && !Decoding()) AutoColorOnOpen(false);
     }
     loader_.SetGpuDecode(s.gpuDecode);
     loader_.SetIgpu(s.igpu);
@@ -12410,7 +13143,7 @@ void App::TakeConfigChanges()
     ReloadConfig(&keys);
 }
 
-void App::OpenSettings()
+void App::OpenSettings(const wchar_t* args)
 {
     wchar_t buf[MAX_PATH * 4];
     const std::wstring dir = DirectoryOf(std::wstring(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)))));
@@ -12419,7 +13152,7 @@ void App::OpenSettings()
         Toast(L"Settings: deneb_config.exe is not next to Deneb.exe", 2000);
         return;
     }
-    if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", exe.c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL)) <= 32)
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", exe.c_str(), args, dir.c_str(), SW_SHOWNORMAL)) <= 32)
         Toast(L"Settings: deneb_config.exe could not be started", 2000);
 }
 
@@ -12455,7 +13188,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         Log("  msg 0x%04X took %.1f ms (at %.1f)", msg, MsSinceProcessStart() - t0, t0);
         return r;
     }
-    if (SaveBlocks(msg, wp, lp)) return msg == WM_XBUTTONDOWN ? TRUE : 0;
+    if (SaveBlocks(msg, wp, lp) || BatchBlocks(msg, wp, lp)) return msg == WM_XBUTTONDOWN || msg == WM_XBUTTONDBLCLK ? TRUE : 0;
     if (spaceEdit_) {  // the 3D mouse moving a panel's handle: anything else the user does ends that step first
         switch (msg) {
         case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
@@ -12544,6 +13277,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_ENTERMENULOOP:
         menuLoop_ = true;
+        EndNoAdjust();  // the menu takes its key-up
         break;
     case WM_EXITMENULOOP:
         menuLoop_ = false;
@@ -12677,7 +13411,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             CancelBatch();
             return 0;
         }
-        SaveWindowPosition();  // Config > Remember window position
+        SaveWindowPosition();  // Settings > Remember window position
         KeepJpegStripTuning();
         break;
     case WM_ENDSESSION:
@@ -12698,6 +13432,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_APP_DIRLIST: {
         std::unique_ptr<DirResult> r(reinterpret_cast<DirResult*>(lp));
+        listSeq_ = std::max(listSeq_, r->seq);
+        if (batch_) {  // the list stays as it is for the job: read again when it is over
+            batchRescan_ = true;
+            return 0;
+        }
         if (DirectoryOf(r->forPath) == DirectoryOf(currentPath_)) {
             if (r->seq <= deleteSeq_) {  // read before a file was deleted, which it may still list: read again
                 StartDirScan(currentPath_);
@@ -12709,10 +13448,15 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 list.insert(list.begin(), currentPath_);
                 idx = 0;
             }
+            const int was = index_;
             files_ = std::move(list);
             ++filesGen_;
             index_ = idx;
             if (browse_.sort) SortFiles(browse_.sort);  // the order the list was put in
+            browse_.pos += index_ - was;  // the browse list stays on the image it is on (files came before it, or went)
+            browse_.view += index_ - was;
+            PrunePicked();
+            if (pickAll_) PickAllListed();  // (Ctrl+A before the list was here; the list down meanwhile: kept too)
             // The folder's thumbnails, made in the background from now on (the browse list shows them).
             if (!thumbsStarted_ && shot_.out.empty()) {
                 thumbs_.Start(hwnd_, kMsgThumbs);
@@ -12772,11 +13516,13 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
+        if (helpPage_ == 1 && IsModifier(wp) && !(lp & 0x40000000)) InvalidateOverlay();  // its keyboard: the keys with it
         if (msg == WM_SYSKEYDOWN) sysKeyRan_ = keymap_.Find(uint32_t(wp), KeyMods()) != 0;
         if (msg == WM_SYSKEYDOWN && wp != VK_F10 && wp != VK_RETURN && !sysKeyRan_) break;
         if (toolDrag_) {  // a drag in a panel: Esc puts the image back as it was before the press
             if (wp == VK_ESCAPE && !(lp & 0x40000000)) ToolRelease(true);
             else if (wp == VK_SHIFT && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, true);  // the axis lock, at once
+            else if (keymap_.Find(uint32_t(wp), KeyMods()) == IDC_NO_ADJUST) PressKey(wp, (lp & 0x40000000) != 0);
             return 0;
         }
         PressKey(wp, (lp & 0x40000000) != 0);
@@ -12788,6 +13534,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_SYSKEYUP:
         if (wp == VK_SHIFT && toolDrag_ && mouse_.x >= 0) ToolMove(mouse_.x, mouse_.y, false);  // the axis lock let go
         ReleaseKey(wp);
+        if (helpPage_ == 1 && IsModifier(wp)) {
+            InvalidateOverlay();
+            if (wp == VK_MENU) return 0;  // Alt was held to look: Windows would turn to the window's menu
+        }
         if (msg == WM_SYSKEYUP) break;
         return 0;
     case WM_KILLFOCUS:
@@ -12797,16 +13547,19 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         EndKeyPan();  // so does Panning's
         EndKeyZoom();  // and a zoom key's
         EndKeyMove();  // and the pan keys'
+        EndNoAdjust();
         EndButtonRepeat();  // and a controller's button's
         if (toolDrag_) ToolRelease(false);
         if (measureDrag_) MeasureRelease();
         EndSliderDrag();
+        if (helpPage_ == 1) InvalidateOverlay();  // (a key held goes up elsewhere)
         break;
     case WM_MOUSEWHEEL: {
         if (toolDrag_ || measureDrag_) return 0;
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
         if (LevelsWheel(GET_WHEEL_DELTA_WPARAM(wp), p)) return 0;  // over the levels strip: the exposure
+        if (ClassicWheel(GET_WHEEL_DELTA_WPARAM(wp), (LOWORD(wp) & MK_CONTROL) != 0, p)) return 0;  // over a slider: its value
         if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
         if (browse_.on && InBrowseList(p.x, p.y)) {  // over the list: a notch a file, whatever the wheel's keys
             if (wheelChord_) {  // OnWheel's count is another one
@@ -12842,11 +13595,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
         if (msg == WM_RBUTTONDOWN) rMenuPress_ = false;
-        if (toolDrag_ || measureDrag_) return 0;  // the other button during a drag
+        if (toolDrag_ || measureDrag_ || keyNoAdjust_ == VK_LBUTTON) return 0;  // the other button during a drag
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         // A slider: its scroll bar, or its strip (a click on a thumbnail shows it, a drag moves the strip).
-        if (msg == WM_LBUTTONDOWN && SliderPress(x, y, false)) return 0;
+        if (msg == WM_LBUTTONDOWN && SliderPress(x, y, false, wp)) return 0;
         if (browse_.on && InBrowseList(x, y)) return 0;  // (the right button: nothing there)
         if (PageRowAt(x, y) >= 0) return 0;
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // an icon: its panel opens, or closes when it is open
@@ -12946,6 +13699,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             else curveHot_ = -1;
             colorHot_ = panelHot_ < 0 ? ColorPartAt(x, y) : ColorPart::None;
             levelsHot_ = panelHot_ < 0 ? LevelsHandleAt(x, y) : -1;
+            classicHot_ = panelHot_ < 0 ? ClassicAt(x, y) : ClassicSpot{};
         }
         // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
         // delivered anyway, and at a gaming mouse's poll rate this call per move is the handler's expensive part.
@@ -12968,15 +13722,21 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!toolDrag_) curveHot_ = -1;
         if (!toolDrag_) colorHot_ = ColorPart::None;
         if (!toolDrag_) levelsHot_ = -1;
+        classicHot_ = {};
         Invalidate();
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
+        if (msg == WM_LBUTTONUP && keyNoAdjust_ == VK_LBUTTON) {  // the classic panel's Original let go
+            EndNoAdjust();
+            if (GetCapture() == hwnd_) ReleaseCapture();
+            return 0;
+        }
         if (msg == WM_RBUTTONUP && rMenuPress_) {  // [Mouse] RButton=Menu: let go over the window, the menu there
             rMenuPress_ = false;
             ReleaseCapture();
             const POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p, false);
+            if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p);
             return 0;
         }
         if (slider_.drag != SliderDrag::None) {
@@ -13017,6 +13777,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         rMenuPress_ = false;
         barDrag_ = -1;
         if (toolDrag_) ToolRelease(false);
+        if (keyNoAdjust_ == VK_LBUTTON) EndNoAdjust();
         measureDrag_ = false;
         return 0;
     case WM_RBUTTONDBLCLK:  // a quick second right click on a turn button: counter-clockwise (flipped vertically) once more
@@ -13034,11 +13795,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDBLCLK: {
         if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (SliderPress(x, y, true)) return 0;  // two quick clicks on a file: opened (as Enter); on the bar: a press
+        if (SliderPress(x, y, true, wp)) return 0;  // two quick clicks on a file: opened (as Enter); on the bar: a press
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // a quick second click on an icon: the first one did it,
             if (icon >= kIconCount) ToolButton(icon - kIconCount, false);  // but a button's turns once more
             return 0;
         }
+        if (ClassicDoubleClick(x, y)) return 0;  // on a slider: its value back
         if (LevelsDoubleClick(x, y)) return 0;  // on the levels strip: a handle's values back, elsewhere all of them
         if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
@@ -13108,6 +13870,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 const bool inSquare = p.x >= sq.left && p.x < sq.right && p.y >= sq.top && p.y < sq.bottom;
                 LPCWSTR c = IDC_ARROW;
                 if (!toolDrag_ && PanelButtonAt(p.x, p.y) >= 0) c = IDC_HAND;
+                else if (ClassicPanel()) {
+                    const ClassicSpot at = ClassicAt(p.x, p.y);
+                    if (toolDrag_ || (at.row >= 0 && ClassicUsable(at.row) && at.part != ClassicPart::Label)) c = IDC_HAND;
+                }
                 else if (tool_ == Tool::Curve) c = curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : inSquare ? IDC_CROSS : IDC_ARROW;
                 else if (tool_ == Tool::Color && (toolDrag_ ? colorPart_ : ColorPartAt(p.x, p.y)) >= ColorPart::Hue) c = IDC_HAND;  // the ring, the circle
                 else if (tool_ == Tool::Levels)  // a handle moves every way, the strip elsewhere the exposure across
@@ -13165,6 +13931,7 @@ struct TextAsk {
     std::wstring text;                // in: the box's text; out: what was in it at OK
     std::function<std::wstring(const std::wstring&)> wrong;  // why the text will not do (said in place of the label), or empty
     HICON icons[2] = {};
+    wchar_t glyph = L'\uE740';  // arrows out to the corners
 };
 
 // Move to's dialog (res/deneb.rc) without its folder button: the text in an editable box, the recent ones listed.
@@ -13180,9 +13947,9 @@ INT_PTR CALLBACK TextAskProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         if (const HWND browse = GetDlgItem(dlg, kFolderBrowse)) DestroyWindow(browse);
         const HWND combo = GetDlgItem(dlg, kFolderCombo);
         for (const std::wstring& t : ask.list) SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(t.c_str()));
-        SetWindowTextW(combo, ask.text.c_str());
+        LayOutAskDialog(dlg, ask.glyph, ask.icons);
+        SetWindowTextW(combo, ask.text.c_str());  // (after its size, as in FolderProc)
         SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
-        LayOutAskDialog(dlg, L'', ask.icons);  // arrows out to the corners
         RECT owner{}, me{};
         GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
         GetWindowRect(dlg, &me);
@@ -13225,15 +13992,19 @@ bool AskText(HWND owner, TextAsk& ask, std::wstring& text)
 
 }  // namespace
 
-bool AskBatchSize(HWND owner, const std::wstring& what, std::wstring& text)
+bool AskPresetName(HWND owner, const std::wstring& what, const std::vector<std::wstring>& names, std::wstring& name)
 {
     TextAsk ask;
-    ask.title = L"Batch resize";
-    ask.label = L"Resize " + what + L" to  (800,600 · 800 · 800, · ,600 · 50%):";
-    ask.ok = L"&Resize";
-    ask.list = LoadRecentSizes().sizes;
-    ask.text = ask.list.empty() ? std::wstring() : ask.list.front();
-    return AskText(owner, ask, text);
+    ask.title = L"Save as colour preset";
+    ask.label = L"Save  " + what + L"  under the name:";
+    ask.ok = L"&Save";
+    ask.list = names;
+    ask.text = name;
+    ask.wrong = ColorPresetNameWrong;
+    ask.glyph = L'\uE74E';  // a floppy disk
+    if (!AskText(owner, ask, name)) return false;
+    name = ColorPresetName(name);
+    return true;
 }
 
 bool AskFormula(HWND owner, uint32_t bands, std::wstring& text)

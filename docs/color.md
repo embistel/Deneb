@@ -32,8 +32,12 @@ icons turned and flipped as the image is.
   instead).
 - **Close** it with the same key, the same icon or `Esc`. Pressing another panel's key opens that panel instead.
 
-Each panel keeps its own values. Config > View adjust tools hides the icon bar; the keys and the menu still open
+Each panel keeps its own values. Settings > View > Adjust tool icons hides the icon bar; the keys and the menu still open
 the panels, where the bar was.
+
+**Sliders instead**: with Settings > View > Adjust panel style on *Classic*, `B`, `H` and `J` open one panel with a slider
+for each value: brightness, contrast, gamma, shadows, highlights, red, green, blue, hue and saturation. The values are the
+same ones, so what this page says about them holds there too ([its mouse and keys](keys.md)).
 
 ## 2. Brightness and contrast (`B`)
 
@@ -72,7 +76,7 @@ white or black, with the share at the top.
 
 - **Exposure**: drag where there is no handle. Black and white move together (left brightens), and the EV right of
   the title changes with them. The wheel over the strip steps it by a third of an EV.
-- **Auto**: puts black and white where 0.1 % of the photo is darker and lighter (0.2 % or 0.5 % in Config > Colour,
+- **Auto**: puts black and white where 0.1 % of the photo is darker and lighter (0.2 % or 0.5 % in Settings > Colour,
   or a right-click on Auto).
 - **Exact values**: press the middle button on a handle and type its two values, as `0.02, 15` (the white point also
   as an EV, `+0.5EV`).
@@ -151,7 +155,7 @@ A colour FITS picture (a debayered frame, or three planes) holds linear values: 
 bright stars far above everything else. There `T` works another way. It takes each colour through its own STF, the
 window and midtones curve an astronomy program shows linear data with, fitted to that colour's statistics. It writes
 these as the red, green and blue curves, so each colour's sky background comes out the same gray and the faint detail
-is lifted. Such a picture opens with this already, as a gray frame opens stretched (Adjust > Auto colour on open);
+is lifted. Such a picture opens with this already, as a gray frame opens stretched (Settings > Colour > Open with auto colour);
 `Ctrl+Z` shows it as stored. `H` then sets the black point and the contrast on the spread-out values.
 
 ![The curves auto colour wrote, open in C](images/guide-t-curves.webp)
@@ -178,12 +182,18 @@ where two overlap, the one made later wins. To change a region later, select abo
 centre inside the region: the panels go on from that region's values, and the region takes the new selection's
 outline. `T` and the histogram under `C` use the selection too.
 
-## 8. Undo, start again, keep the result
+## 8. Compare, undo, start again, keep the result
 
+- **Compare**: hold `` ` `` (the key left of `1`) to see the photo without its adjustments. Let go, and they are back.
 - **Undo**: each press in a panel is one step. `Ctrl+Z` undoes it and `Ctrl+Y` redoes it. `Esc` while you are still
   dragging takes that drag back.
 - **Start again**: `Ctrl+R` (Adjust > Clear all colour adjustments) clears every adjustment of the photo, its curves and regions
   included. `Ctrl+Z` brings them back.
+- **The same look on other photos**: `E` puts your last edit on the photo on screen. To keep an edit for later, press
+  `Ctrl+Shift+E` (Adjust > Colour presets > Save as colour preset ...) and give it a name; `Shift+E` and its number
+  put it on another photo ([what a preset holds](keys.md#colour-presets)). For many photos at once, select them in the
+  browse list and press `F9` (File > Save to ...): the preset chosen under *Colour preset* goes into new files in the
+  folder you give.
 - **Keep the result**: the adjustments stay with the file while Deneb is open, even when you go to other images and
   back. When Deneb closes they are gone unless you keep them:
   - `Ctrl+S` writes them into the file itself, after asking: kept in its XMP (the pixels as they are) or put into

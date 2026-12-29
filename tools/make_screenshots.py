@@ -31,9 +31,10 @@ def shot(image, out, size=(1280, 720), **kw):
         args += ["--at", f"{kw['at'][0]:.2f},{kw['at'][1]:.2f}"]
     if "roi" in kw:
         args += ["--roi", ",".join(str(v) for v in kw["roi"])]
-    for flag in ("info", "help-overlay"):
-        if kw.get(flag.replace("-", "_")):
-            args.append("--" + flag)
+    if kw.get("info"):
+        args.append("--info")
+    if "quick_help" in kw:
+        args += ["--help-overlay", str(kw["quick_help"])]
     if kw.get("no_tags"):
         args += ["--point-tags", "off"]
     subprocess.run(args, timeout=180, check=False)
@@ -49,7 +50,8 @@ def main():
     shot(wafer, OUT / "values-12bit.png", zoom=40, at=(8190.5, 3925.5))
     shot(mandel, OUT / "values-rgb.png", zoom=56, at=(740.5, 340.5))
     shot(wafer, OUT / "roi.png", zoom=1.5, at=(4840, 3345), roi=(4760, 3270, 4930, 3430))
-    shot(mandel, OUT / "help.png", help_overlay=True)
+    for page in (1, 2, 3):  # (the keys are this PC's: a portable copy of Deneb has the defaults)
+        shot(mandel, OUT / f"quickhelp-{page}.png", quick_help=page)
     zoom_animation()
     print("wrote", OUT)
 

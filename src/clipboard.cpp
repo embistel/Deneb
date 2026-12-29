@@ -409,43 +409,81 @@ HGLOBAL GlobalCopy(const void* data, size_t bytes)
 
 // Shell IDList Array (CIDA) of one file: the count, the offsets of its folder's item list and of its own (relative to
 // the folder), then the two lists. Explorer's paste takes this before CF_HDROP. nullptr when the shell cannot name it.
-HGLOBAL ShellIdList(const std::wstring& path)
+HGLOBAL ShellIdList(const std::vector<std::wstring>& paths)
 {
     HGLOBAL h = nullptr;
-    PIDLIST_ABSOLUTE item = ILCreateFromPathW(path.c_str());
-    PIDLIST_ABSOLUTE folder = item ? ILClone(item) : nullptr;
-    if (folder && ILRemoveLastID(folder)) {
-        const PCUIDLIST_RELATIVE own = ILFindLastID(item);
-        const UINT folderBytes = ILGetSize(folder), ownBytes = ILGetSize(own), head = 3 * sizeof(UINT);
-        if ((h = GlobalAlloc(GMEM_MOVEABLE, head + folderBytes + ownBytes))) {
+    const ShellFiles files(paths);
+    std::vector<UINT> cida{0, 0};  // how many files, then where the folder's list is, and each file's own
+    std::vector<uint8_t> own;      // the files' own lists, one after the other
+    for (const PITEMID_CHILD item : files.items) {
+        const auto* from = reinterpret_cast<const uint8_t*>(item);
+        cida.push_back(UINT(own.size()));
+        own.insert(own.end(), from, from + ILGetSize(item));
+    }
+    if (files.folder && cida.size() > 2) {
+        const UINT folderBytes = ILGetSize(files.folder), head = UINT(cida.size() * sizeof(UINT));
+        cida[0] = UINT(cida.size() - 2);
+        cida[1] = head;
+        for (size_t i = 2; i < cida.size(); ++i) cida[i] += head + folderBytes;
+        if ((h = GlobalAlloc(GMEM_MOVEABLE, head + folderBytes + own.size()))) {
             auto* p = static_cast<uint8_t*>(GlobalLock(h));
-            const UINT cida[3] = {1, head, head + folderBytes};
-            std::memcpy(p, cida, head);
-            std::memcpy(p + head, folder, folderBytes);
-            std::memcpy(p + head + folderBytes, own, ownBytes);
+            std::memcpy(p, cida.data(), head);
+            std::memcpy(p + head, files.folder, folderBytes);
+            std::memcpy(p + head + folderBytes, own.data(), own.size());
             GlobalUnlock(h);
         }
     }
-    ILFree(folder);
-    ILFree(item);
     return h;
 }
 } // namespace
 
-bool CopyFileToClipboard(HWND hwnd, const std::wstring& path, std::string& err)
+// The first by its whole path, which gives the folder; the others by their names in it: a whole path takes the shell
+// some 3 ms, a name a tenth of that (a selection may be the thousands of a folder).
+ShellFiles::ShellFiles(const std::vector<std::wstring>& paths)
 {
+    IShellFolder* in = nullptr;
+    for (const std::wstring& path : paths) {
+        PITEMID_CHILD item = nullptr;
+        if (in) {
+            std::wstring name = path.substr(path.find_last_of(L"\\/") + 1);
+            in->ParseDisplayName(nullptr, nullptr, name.data(), nullptr, reinterpret_cast<PIDLIST_RELATIVE*>(&item), nullptr);
+        } else if (const PIDLIST_ABSOLUTE whole = ILCreateFromPathW(path.c_str())) {
+            item = ILCloneChild(ILFindLastID(whole));
+            if (!folder && (folder = ILClone(whole))) {
+                ILRemoveLastID(folder);
+                SHBindToObject(nullptr, folder, nullptr, IID_PPV_ARGS(&in));
+            }
+            ILFree(whole);
+        }
+        if (item) items.push_back(item);
+    }
+    if (in) in->Release();
+}
+
+ShellFiles::~ShellFiles()
+{
+    for (PITEMID_CHILD item : items) ILFree(item);
+    ILFree(folder);
+}
+
+bool CopyFilesToClipboard(HWND hwnd, const std::vector<std::wstring>& paths, std::string& err)
+{
+    if (paths.empty()) { err = "no file"; return false; }
     // CF_HDROP: DROPFILES, then the names, each ending in a 0, and a 0 after the last.
-    std::vector<uint8_t> drop(sizeof(DROPFILES) + (path.size() + 2) * sizeof(wchar_t), 0);
+    std::wstring names;
+    for (const std::wstring& p : paths) names.append(p).push_back(L'\0');
+    names.push_back(L'\0');
+    std::vector<uint8_t> drop(sizeof(DROPFILES) + names.size() * sizeof(wchar_t), 0);
     DROPFILES df{};
     df.pFiles = sizeof(DROPFILES);
     df.fWide = TRUE;
     std::memcpy(drop.data(), &df, sizeof(df));
-    std::memcpy(drop.data() + sizeof(df), path.c_str(), path.size() * sizeof(wchar_t));
+    std::memcpy(drop.data() + sizeof(df), names.data(), names.size() * sizeof(wchar_t));
     const DWORD effect = DROPEFFECT_COPY;  // Explorer's Ctrl+X says DROPEFFECT_MOVE here
     const struct { UINT format; HGLOBAL h; } items[] = {
-        {RegisterClipboardFormatW(CFSTR_SHELLIDLIST), ShellIdList(path)},
+        {RegisterClipboardFormatW(CFSTR_SHELLIDLIST), ShellIdList(paths)},
         {CF_HDROP, GlobalCopy(drop.data(), drop.size())},
-        {RegisterClipboardFormatW(CFSTR_FILENAMEW), GlobalCopy(path.c_str(), (path.size() + 1) * sizeof(wchar_t))},
+        {RegisterClipboardFormatW(CFSTR_FILENAMEW), GlobalCopy(paths[0].c_str(), (paths[0].size() + 1) * sizeof(wchar_t))},
         {RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT), GlobalCopy(&effect, sizeof(effect))},
     };
     const auto freeAll = [&] { for (const auto& it : items) if (it.h) GlobalFree(it.h); };

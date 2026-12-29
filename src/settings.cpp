@@ -17,8 +17,10 @@ const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"}
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
-const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"tool-bar-edge", L"file-slider", L"frame-slider", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
+const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
+const wchar_t* const kAdjustStyleNames[] = {L"pads", L"classic"};  // AdjustStyle
+const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint",
@@ -177,6 +179,15 @@ void ParseQuality(const std::wstring& v, uint32_t& out)
     wchar_t* end = nullptr;
     const unsigned long n = wcstoul(v.c_str(), &end, 10);
     if (end != v.c_str() && *end == 0 && n >= 1 && n <= 100) out = uint32_t(n);
+}
+
+// The thumbnails' spacing, percent, 60..200 (a % after it or not); anything else keeps the old value.
+void ParseSpacing(const std::wstring& v, uint32_t& out)
+{
+    wchar_t* end = nullptr;
+    const unsigned long n = wcstoul(v.c_str(), &end, 10);
+    const std::wstring rest = Trim(end);
+    if (end != v.c_str() && (rest.empty() || rest == L"%") && n >= 60 && n <= 200) out = uint32_t(n);
 }
 
 void ParseBool(const std::wstring& v, bool& out)
@@ -390,6 +401,7 @@ RecentFolders LoadRecentFolders()
     for (const auto& [key, value] : other) {
         if (Is(key, L"last-move")) r.move = value;
         else if (Is(key, L"last-copy")) r.copy = value;
+        else if (Is(key, L"last-save")) r.save = value;
     }
     return r;
 }
@@ -457,7 +469,7 @@ void PutInSlot(FolderSlots& s, int i, const std::wstring& folder, bool pinned)
     s.pinned[i] = pinned && !folder.empty();
 }
 
-void RememberFolder(const std::wstring& folder, bool move)
+void RememberFolder(const std::wstring& folder, FolderUse use)
 {
     const std::wstring& path = Path();
     // The slots as they were shown (read before the recent folders change: with no section yet they come from those,
@@ -494,9 +506,10 @@ void RememberFolder(const std::wstring& folder, bool move)
             SaveFolderSlots(slots);
         }
     }
-    (move ? r.move : r.copy) = folder;
+    (use == FolderUse::Move ? r.move : use == FolderUse::Save ? r.save : r.copy) = folder;
     // The section as a whole, so a folder that fell off the end goes from the file too.
-    std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"last-move=" + r.move + L'\0' + L"last-copy=" + r.copy + L'\0';
+    std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"last-move=" + r.move + L'\0' + L"last-copy=" + r.copy +
+                           L'\0' + L"last-save=" + r.save + L'\0';
     for (size_t i = 0; i < r.folders.size(); ++i) section += std::to_wstring(i + 1) + L'=' + r.folders[i] + L'\0';
     section += L'\0';
     UnicodeFor(section);  // a folder name may have letters the ANSI code page does not
@@ -577,6 +590,99 @@ void SaveQuickColor(const QuickColorText& q)
     section += L'\0';
     CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
     WritePrivateProfileSectionW(kQuickSection, section.c_str(), Path().c_str());
+}
+
+std::wstring ColorPresetFolder() { return DirectoryOf(Path()) + L"\\Colour presets"; }
+std::wstring ColorPresetPath(const std::wstring& name) { return ColorPresetFolder() + L"\\" + name + L".ini"; }
+
+std::vector<std::wstring> ColorPresetNames()
+{
+    std::vector<std::wstring> names;
+    WIN32_FIND_DATAW fd{};
+    const HANDLE h = FindFirstFileW((ColorPresetFolder() + L"\\*.ini").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return names;
+    do {
+        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) continue;
+        const std::wstring file = fd.cFileName;
+        // (the pattern takes a longer extension that starts with it too, by the file's short name)
+        if (file.size() > 4 && Is(file.substr(file.size() - 4), L".ini")) names.push_back(file.substr(0, file.size() - 4));
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) {
+        return CompareStringEx(LOCALE_NAME_USER_DEFAULT, LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS, a.c_str(), int(a.size()), b.c_str(),
+                               int(b.size()), nullptr, nullptr, 0) == CSTR_LESS_THAN;
+    });
+    return names;
+}
+
+std::wstring ColorPresetName(const std::wstring& typed) { return Trim(typed); }
+
+std::wstring ColorPresetNameWrong(const std::wstring& typed)
+{
+    const std::wstring name = Trim(typed);
+    if (name.empty()) return L"It needs a name:";
+    if (name.size() > 100) return L"A shorter name, please (100 letters at most):";
+    for (const wchar_t c : name)
+        if (c < 0x20 || wcschr(L"\\/:*?\"<>|", c)) return L"A name without \\ / : * ? \" < > | (it is a file's):";
+    if (name.back() == L'.') return L"A name that does not end in a full stop (it is a file's):";
+    // The devices' names, which are no file's whatever comes after a dot.
+    const std::wstring stem = Trim(name.substr(0, name.find(L'.')));
+    bool device = Is(stem, L"CON") || Is(stem, L"PRN") || Is(stem, L"AUX") || Is(stem, L"NUL");
+    if (stem.size() == 4 && stem[3] >= L'1' && stem[3] <= L'9') device |= Is(stem.substr(0, 3), L"COM") || Is(stem.substr(0, 3), L"LPT");
+    return device ? L"Another name, please (Windows keeps that one for itself):" : std::wstring();
+}
+
+bool LoadColorPreset(const std::wstring& path, ColorPresetText& p)
+{
+    p = ColorPresetText{};
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    const std::wstring text = ReadIniText(path);
+    bool any = false;
+    for (const wchar_t* section : {L"Colour", L"Stretch", L"Colour map"})  // (a preset without a colour edit has [Colour] all the same)
+        for (const auto& [key, value] : IniSection(text, section)) {
+            any = true;
+            std::wstring* to = nullptr;
+            if (Is(section, L"Colour")) {
+                if (Is(key, L"adjust")) to = &p.colour.adjust;
+                for (size_t i = 0; i < std::size(kQuickCurveKeys); ++i)
+                    if (Is(key, kQuickCurveKeys[i])) to = &p.colour.curves[i];
+            } else if (Is(section, L"Stretch")) {
+                to = Is(key, L"stretch") ? &p.stretch : Is(key, L"window") ? &p.window : Is(key, L"midtones") ? &p.midtones
+                     : Is(key, L"of") ? &p.of : Is(key, L"transform") ? &p.transform : nullptr;
+            } else {
+                to = Is(key, L"map") ? &p.map : Is(key, L"shape") ? &p.shape : Is(key, L"relief") ? &p.relief : nullptr;
+            }
+            if (to) *to = value;
+        }
+    return any;
+}
+
+bool SaveColorPreset(const std::wstring& path, const ColorPresetText& p, std::string& err)
+{
+    std::wstring text = L"; A colour preset of Deneb (Adjust > Colour presets). Its name is this file's.\r\n[Colour]\r\n";
+    const auto line = [&](const wchar_t* key, const std::wstring& value) {
+        if (!value.empty()) text += std::wstring(key) + L'=' + value + L"\r\n";
+    };
+    text += L"adjust=" + p.colour.adjust + L"\r\n";
+    for (size_t i = 0; i < std::size(p.colour.curves); ++i) line(kQuickCurveKeys[i], p.colour.curves[i]);
+    if (!p.stretch.empty()) {
+        text += L"\r\n; of a gray image, or one channel: full, min-max, stf, or window (each channel's low,high)\r\n[Stretch]\r\n";
+        line(L"stretch", p.stretch);
+        line(L"window", p.window);
+        line(L"midtones", p.midtones);
+        line(L"of", p.of);
+        line(L"transform", p.transform);
+    }
+    if (!p.map.empty()) {
+        text += L"\r\n[Colour map]\r\n";
+        line(L"map", p.map);
+        line(L"shape", p.shape);
+        line(L"relief", p.relief);
+    }
+    CreateDirectoryW(DirectoryOf(DirectoryOf(path)).c_str(), nullptr);
+    CreateDirectoryW(DirectoryOf(path).c_str(), nullptr);
+    const std::string bytes = WideToUtf8(text);
+    return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, bytes.data(), bytes.size(), err); });
 }
 
 uint64_t PhysicalMemoryBytes()
@@ -724,6 +830,7 @@ void Settings::Load()
         else if (Is(key, L"values")) ParseBool(value, values);
         else if (Is(key, L"info")) ParseBool(value, info);
         else if (Is(key, L"status-panel")) ParseBool(value, statusPanel);
+        else if (Is(key, L"status-style")) { if (Lookup(kStatusStyleNames, value, i)) statusStyle = StatusStyle(i); }
         else if (Is(key, L"pointer-value")) ParseBool(value, pointerValue);
         else if (Is(key, L"background")) { if (Lookup(kBackgroundNames, value, i)) background = Background(i); }
         else if (Is(key, L"wheel-zoom")) ParseWheelStep(value, wheelStep);
@@ -735,9 +842,11 @@ void Settings::Load()
         else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
+        else if (Is(key, L"adjust-style")) { if (Lookup(kAdjustStyleNames, value, i)) adjustStyle = AdjustStyle(i); }
         else if (Is(key, L"tool-bar-edge")) { if (Lookup(kEdgeNames, value, i)) toolBarEdge = Edge(i); }
         else if (Is(key, L"file-slider")) { if (Lookup(kEdgeNames, value, i)) fileSlider = Edge(i); }
         else if (Is(key, L"frame-slider")) { if (Lookup(kEdgeNames, value, i)) frameSlider = Edge(i); }
+        else if (Is(key, L"thumbnail-spacing")) ParseSpacing(value, thumbSpacing);
         else if (Is(key, L"slider-hover")) ParseBool(value, sliderHover);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"auto-stretch")) { if (Is(value, L"stf")) stretchStf = true; else if (Is(value, L"min-max")) stretchStf = false; }
@@ -820,6 +929,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"values")) values = from.values;
     else if (Is(key, L"info")) info = from.info;
     else if (Is(key, L"status-panel")) statusPanel = from.statusPanel;
+    else if (Is(key, L"status-style")) statusStyle = from.statusStyle;
     else if (Is(key, L"pointer-value")) pointerValue = from.pointerValue;
     else if (Is(key, L"background")) background = from.background;
     else if (Is(key, L"wheel-zoom")) wheelStep = from.wheelStep;
@@ -831,9 +941,11 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"color-management")) colorManagement = from.colorManagement;
     else if (Is(key, L"lens-correction")) lensCorrection = from.lensCorrection;
     else if (Is(key, L"tool-bar")) toolBar = from.toolBar;
+    else if (Is(key, L"adjust-style")) adjustStyle = from.adjustStyle;
     else if (Is(key, L"tool-bar-edge")) toolBarEdge = from.toolBarEdge;
     else if (Is(key, L"file-slider")) fileSlider = from.fileSlider;
     else if (Is(key, L"frame-slider")) frameSlider = from.frameSlider;
+    else if (Is(key, L"thumbnail-spacing")) thumbSpacing = from.thumbSpacing;
     else if (Is(key, L"slider-hover")) sliderHover = from.sliderHover;
     else if (Is(key, L"point-tags")) pointTags = from.pointTags;
     else if (Is(key, L"auto-stretch")) stretchStf = from.stretchStf;
@@ -877,6 +989,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"values")) v = values ? L"on" : L"off";
         else if (Is(k, L"info")) v = info ? L"on" : L"off";
         else if (Is(k, L"status-panel")) v = statusPanel ? L"on" : L"off";
+        else if (Is(k, L"status-style")) v = kStatusStyleNames[uint32_t(statusStyle)];
         else if (Is(k, L"pointer-value")) v = pointerValue ? L"on" : L"off";
         else if (Is(k, L"background")) v = kBackgroundNames[uint32_t(background)];
         else if (Is(k, L"gpu-decode")) v = gpuDecode ? L"on" : L"off";
@@ -888,6 +1001,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"lens-correction")) v = lensCorrection ? L"on" : L"off";
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
+        else if (Is(k, L"adjust-style")) v = kAdjustStyleNames[uint32_t(adjustStyle)];
         else if (Is(k, L"tool-bar-edge")) v = EdgeName(toolBarEdge);
         else if (Is(k, L"file-slider")) v = EdgeName(fileSlider);
         else if (Is(k, L"frame-slider")) v = EdgeName(frameSlider);
@@ -907,6 +1021,10 @@ void Settings::Save(const wchar_t* key) const
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);
             v = windowPosSet ? step : L"";
+        }
+        if (Is(k, L"thumbnail-spacing")) {
+            swprintf(step, std::size(step), L"%u", thumbSpacing);
+            v = step;
         }
         if (Is(k, L"save-quality")) {
             swprintf(step, std::size(step), L"%u", saveQuality);
