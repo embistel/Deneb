@@ -1,6 +1,6 @@
 #pragma once
-// Optional GPU JPEG 2000 / HTJ2K codec (NVIDIA nvJPEG2000, delay-loaded). One CUDA session, serialised: the
-// decoder, and the encoder Save uses for .jph (it can read the pixels Deneb's compute shader left in GPU memory).
+// Optional GPU JPEG 2000 / HTJ2K codec (NVIDIA nvJPEG2000, delay-loaded). One CUDA session: the decoder, serialised, and
+// the encoder Save uses for .jph (it can read the pixels Deneb's compute shader left in GPU memory), a few images at once.
 #include "image.h"
 
 #include <atomic>
@@ -60,9 +60,12 @@ struct JphEncodeOptions {
     uint32_t tileSize = 4096;
     int repeat = 1;                     // benchmark: encode this many times, keep the last bitstream
     double uploadMs = 0;                // out: host pixels -> GPU
+    double gpuMs = 0;                   // out: the last encode without its download
     double firstMs = 0, bestMs = 0;     // out: one encode, the bitstream download included
 };
 bool EncodeReady();                     // a Ready session: encoding is possible
+void StartEncoder();                    // StartInit, then the encoder made ready too, for a job about to come
+void TrimEncoder();                     // after a job: the memory EncodeJph keeps for its next image is given back
 // opt comes back with the timings of the last encode.
 bool EncodeJph(const Image& img, Buffer& out, std::string& err, JphEncodeOptions& opt);
 inline bool EncodeJph(const Image& img, Buffer& out, std::string& err)

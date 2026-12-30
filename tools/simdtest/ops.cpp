@@ -190,6 +190,14 @@ int main()
     OP("slli_si128_12", return _mm_slli_si128(H(), 12));
     OP("add_epi16_128", const __m128i a = H(), b = H(); return _mm_add_epi16(a, b));
     OP("sub_epi16_128", const __m128i a = H(), b = H(); return _mm_sub_epi16(a, b));
+    OP("add_epi32_128", const __m128i a = H(), b = H(); return _mm_add_epi32(a, b));
+    OP("cvtepu8_epi32_128", return _mm_cvtepu8_epi32(H()));
+    OP("cvtepu16_epi32_128", return _mm_cvtepu16_epi32(H()));
+    OP("min_epu8", const __m128i a = H(), b = H(); return _mm_min_epu8(a, b));
+    OP("max_epu8", const __m128i a = H(), b = H(); return _mm_max_epu8(a, b));
+    OP("min_epu16", const __m128i a = H(), b = H(); return _mm_min_epu16(a, b));
+    OP("max_epu16", const __m128i a = H(), b = H(); return _mm_max_epu16(a, b));
+    OP("store_si128", alignas(16) uint32_t v[4]; _mm_store_si128(reinterpret_cast<__m128i*>(v), H()); return _mm_loadu_si128(reinterpret_cast<const __m128i*>(v)));
     OP("abs_epi16", return _mm_abs_epi16(H()));
     OP("min_epi16", const __m128i a = H(), b = H(); return _mm_min_epi16(a, b));
     OP("cmpeq_epi16", const __m128i a = H(); return _mm_cmpeq_epi16(a, _mm_set1_epi16(-1)));

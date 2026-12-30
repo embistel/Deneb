@@ -1,0 +1,428 @@
+diff --git a/lib/jxl/enc_cache.cc b/lib/jxl/enc_cache.cc
+index fee884a..221cd3d 100644
+--- a/lib/jxl/enc_cache.cc
++++ b/lib/jxl/enc_cache.cc
+@@ -207,6 +207,8 @@ Status InitializePassesEncoder(const FrameHeader& frame_header,
+     shared.dc = &shared.dc_storage;
+     JXL_ENSURE(encoded_size == 0);
+   } else {
++    // Deneb: of a single DC group its channels go on the pool.
++    const bool one_dc_group = shared.frame_dim.num_dc_groups == 1;
+     auto compute_dc_coeffs = [&](int group_index, int /* thread */) -> Status {
+       const Rect r = enc_state->shared.frame_dim.DCGroupRect(group_index);
+       int modular_group_index = group_index;
+@@ -217,10 +219,11 @@ Status InitializePassesEncoder(const FrameHeader& frame_header,
+       JXL_RETURN_IF_ERROR(modular_frame_encoder->AddVarDCTDC(
+           frame_header, dc, r, modular_group_index,
+           enc_state->cparams.speed_tier < SpeedTier::kFalcon, enc_state,
+-          /*jpeg_transcode=*/false));
++          /*jpeg_transcode=*/false, one_dc_group ? pool : nullptr));
+       return true;
+     };
+-    JXL_RETURN_IF_ERROR(RunOnPool(pool, 0, shared.frame_dim.num_dc_groups,
++    JXL_RETURN_IF_ERROR(RunOnPool(one_dc_group ? nullptr : pool, 0,
++                                  shared.frame_dim.num_dc_groups,
+                                   ThreadPool::NoInit, compute_dc_coeffs,
+                                   "Compute DC coeffs"));
+     // TODO(veluca): this is only useful in tests and if inspection is enabled.
+diff --git a/lib/jxl/enc_external_image.cc b/lib/jxl/enc_external_image.cc
+index aafcf38..8d356ea 100644
+--- a/lib/jxl/enc_external_image.cc
++++ b/lib/jxl/enc_external_image.cc
+@@ -17,7 +17,107 @@
+ #include "lib/jxl/base/printf_macros.h"
+ #include "lib/jxl/base/status.h"
+ 
++// Deneb: 8 and 16-bit colours to float with SIMD.
++#undef HWY_TARGET_INCLUDE
++#define HWY_TARGET_INCLUDE "lib/jxl/enc_external_image.cc"
++#include <hwy/foreach_target.h>
++#include <hwy/highway.h>
++
++HWY_BEFORE_NAMESPACE();
++namespace jxl {
++namespace HWY_NAMESPACE {
++
++// A row of interleaved samples (3 or 4 a pixel) to three rows of floats: the values LoadFloatRow makes.
++template <typename T>
++void ColorRow(const T* JXL_RESTRICT in, size_t channels, size_t xsize,
++              float scale, float* JXL_RESTRICT r, float* JXL_RESTRICT g,
++              float* JXL_RESTRICT b) {
++  const HWY_FULL(float) df;
++  const hwy::HWY_NAMESPACE::RebindToSigned<decltype(df)> di;
++  const hwy::HWY_NAMESPACE::Rebind<T, decltype(df)> dt;
++  using V = hwy::HWY_NAMESPACE::Vec<decltype(dt)>;
++  const auto mul = Set(df, scale);
++  const size_t N = Lanes(df);
++  size_t x = 0;
++  for (; x + N <= xsize; x += N) {
++    V v0;
++    V v1;
++    V v2;
++    V v3;
++    if (channels == 3) {
++      LoadInterleaved3(dt, in + x * 3, v0, v1, v2);
++    } else {
++      LoadInterleaved4(dt, in + x * 4, v0, v1, v2, v3);
++    }
++    StoreU(Mul(ConvertTo(df, PromoteTo(di, v0)), mul), df, r + x);
++    StoreU(Mul(ConvertTo(df, PromoteTo(di, v1)), mul), df, g + x);
++    StoreU(Mul(ConvertTo(df, PromoteTo(di, v2)), mul), df, b + x);
++  }
++  for (; x < xsize; ++x) {
++    r[x] = in[x * channels] * scale;
++    g[x] = in[x * channels + 1] * scale;
++    b[x] = in[x * channels + 2] * scale;
++  }
++}
++
++void ColorRow8(const uint8_t* in, size_t channels, size_t xsize, float scale,
++               float* r, float* g, float* b) {
++  ColorRow(in, channels, xsize, scale, r, g, b);
++}
++void ColorRow16(const uint16_t* in, size_t channels, size_t xsize, float scale,
++                float* r, float* g, float* b) {
++  ColorRow(in, channels, xsize, scale, r, g, b);
++}
++
++}  // namespace HWY_NAMESPACE
++}  // namespace jxl
++HWY_AFTER_NAMESPACE();
++
++#if HWY_ONCE
+ namespace jxl {
++HWY_EXPORT(ColorRow8);
++HWY_EXPORT(ColorRow16);
++
++Status ConvertColorFromExternal(const uint8_t* data, size_t xsize, size_t ysize,
++                                size_t stride, size_t color_channels,
++                                size_t bits_per_sample, JxlPixelFormat format,
++                                ThreadPool* pool, Image3F* color) {
++  const bool wide = format.data_type == JXL_TYPE_UINT16;
++  const bool native = format.endianness == JXL_NATIVE_ENDIAN ||
++                      (format.endianness == JXL_LITTLE_ENDIAN) == IsLittleEndian();
++  const bool fast =
++      color_channels == 3 && (format.num_channels == 3 || format.num_channels == 4) &&
++      (wide ? native && stride % 2 == 0 && reinterpret_cast<uintptr_t>(data) % 2 == 0 &&
++                  bits_per_sample > 8 && bits_per_sample <= 16
++            : format.data_type == JXL_TYPE_UINT8 && bits_per_sample > 0 && bits_per_sample <= 8);
++  if (!fast) {
++    for (size_t c = 0; c < color_channels; ++c) {
++      JXL_RETURN_IF_ERROR(ConvertFromExternalNoSizeCheck(
++          data, xsize, ysize, stride, bits_per_sample, format, c, pool,
++          &color->Plane(c)));
++    }
++    return true;
++  }
++  JXL_ENSURE(color->xsize() == xsize);
++  JXL_ENSURE(color->ysize() == ysize);
++  const float scale = 1.0f / ((1ull << bits_per_sample) - 1);
++  const auto convert_row = [&](const uint32_t task, size_t /*thread*/) -> Status {
++    const uint8_t* const row = data + task * stride;
++    float* const r = color->PlaneRow(0, task);
++    float* const g = color->PlaneRow(1, task);
++    float* const b = color->PlaneRow(2, task);
++    if (wide) {
++      HWY_DYNAMIC_DISPATCH(ColorRow16)
++      (reinterpret_cast<const uint16_t*>(row), format.num_channels, xsize, scale, r, g, b);
++    } else {
++      HWY_DYNAMIC_DISPATCH(ColorRow8)(row, format.num_channels, xsize, scale, r, g, b);
++    }
++    return true;
++  };
++  return RunOnPool(pool, 0, static_cast<uint32_t>(ysize), ThreadPool::NoInit,
++                   convert_row, "ConvertColor");
++}
++
+ namespace {
+ 
+ size_t JxlDataTypeBytes(JxlDataType data_type) {
+@@ -100,11 +200,9 @@ Status ConvertFromExternalNoSizeCheck(const uint8_t* data, size_t xsize,
+ 
+   JXL_ASSIGN_OR_RETURN(Image3F color,
+                        Image3F::Create(memory_manager, xsize, ysize));
+-  for (size_t c = 0; c < color_channels; ++c) {
+-    JXL_RETURN_IF_ERROR(ConvertFromExternalNoSizeCheck(
+-        data, xsize, ysize, stride, bits_per_sample, format, c, pool,
+-        &color.Plane(c)));
+-  }
++  JXL_RETURN_IF_ERROR(ConvertColorFromExternal(data, xsize, ysize, stride,
++                                               color_channels, bits_per_sample,
++                                               format, pool, &color));
+   if (color_channels == 1) {
+     JXL_RETURN_IF_ERROR(CopyImageTo(color.Plane(0), &color.Plane(1)));
+     JXL_RETURN_IF_ERROR(CopyImageTo(color.Plane(0), &color.Plane(2)));
+@@ -239,3 +337,4 @@ Status BufferToImageBundle(const JxlPixelFormat& pixel_format, uint32_t xsize,
+ }
+ 
+ }  // namespace jxl
++#endif  // HWY_ONCE
+diff --git a/lib/jxl/enc_external_image.h b/lib/jxl/enc_external_image.h
+index 0d0fb75..01da9ed 100644
+--- a/lib/jxl/enc_external_image.h
++++ b/lib/jxl/enc_external_image.h
+@@ -26,6 +26,12 @@ Status ConvertFromExternalNoSizeCheck(const uint8_t* data, size_t xsize,
+                                       JxlPixelFormat format, size_t c,
+                                       ThreadPool* pool, ImageF* channel);
+ 
++// Deneb: all colour_channels at once (8 and 16-bit RGB with SIMD), the same values.
++Status ConvertColorFromExternal(const uint8_t* data, size_t xsize, size_t ysize,
++                                size_t stride, size_t color_channels,
++                                size_t bits_per_sample, JxlPixelFormat format,
++                                ThreadPool* pool, Image3F* color);
++
+ Status ConvertFromExternalNoSizeCheck(const uint8_t* data, size_t xsize,
+                                       size_t ysize, size_t stride,
+                                       const ColorEncoding& c_current,
+diff --git a/lib/jxl/enc_frame.cc b/lib/jxl/enc_frame.cc
+index 66d1a5e..7a08ee5 100644
+--- a/lib/jxl/enc_frame.cc
++++ b/lib/jxl/enc_frame.cc
+@@ -144,11 +144,9 @@ Status CopyColorChannels(JxlChunkedFrameInputSource input, Rect rect,
+                        color_channels, format.num_channels);
+   }
+   const uint8_t* data = reinterpret_cast<const uint8_t*>(buffer.get());
+-  for (size_t c = 0; c < color_channels; ++c) {
+-    JXL_RETURN_IF_ERROR(ConvertFromExternalNoSizeCheck(
+-        data, rect.xsize(), rect.ysize(), row_offset, bits_per_sample, format,
+-        c, pool, &color->Plane(c)));
+-  }
++  JXL_RETURN_IF_ERROR(ConvertColorFromExternal(
++      data, rect.xsize(), rect.ysize(), row_offset, color_channels,
++      bits_per_sample, format, pool, color));
+   if (color_channels == 1) {
+     JXL_RETURN_IF_ERROR(CopyImageTo(color->Plane(0), &color->Plane(1)));
+     JXL_RETURN_IF_ERROR(CopyImageTo(color->Plane(0), &color->Plane(2)));
+@@ -1069,11 +1067,14 @@ Status ComputeVarDCTEncodingData(const FrameHeader& frame_header,
+   JxlMemoryManager* memory_manager = enc_state->memory_manager();
+   // Save pre-Gaborish opsin for AR control field heuristics computation.
+   Image3F orig_opsin;
+-  JXL_ASSIGN_OR_RETURN(
+-      orig_opsin, Image3F::Create(memory_manager, rect.xsize(), rect.ysize()));
+-  JXL_RETURN_IF_ERROR(CopyImageTo(rect, *opsin, Rect(orig_opsin), &orig_opsin));
+-  JXL_RETURN_IF_ERROR(orig_opsin.ShrinkTo(enc_state->shared.frame_dim.xsize,
+-                                          enc_state->shared.frame_dim.ysize));
++  // Deneb: not where ComputeARHeuristics does not look at it.
++  if (NeedsOrigOpsin(frame_header, enc_state->cparams)) {
++    JXL_ASSIGN_OR_RETURN(orig_opsin, Image3F::Create(memory_manager, rect.xsize(),
++                                                     rect.ysize()));
++    JXL_RETURN_IF_ERROR(CopyImageTo(rect, *opsin, Rect(orig_opsin), &orig_opsin));
++    JXL_RETURN_IF_ERROR(orig_opsin.ShrinkTo(enc_state->shared.frame_dim.xsize,
++                                            enc_state->shared.frame_dim.ysize));
++  }
+ 
+   JXL_RETURN_IF_ERROR(LossyFrameHeuristics(frame_header, enc_state, enc_modular,
+                                            linear, opsin, rect, cms, pool,
+@@ -1364,7 +1365,24 @@ Status EncodeGroups(const FrameHeader& frame_header,
+     }
+     return true;
+   };
+-  if (enc_state->streaming_mode) {
++  // Deneb: in streaming mode the DC group's streams and the AC's histograms, of
++  // which neither needs the other, are encoded side by side.
++  const bool side_by_side = enc_state->streaming_mode && aux_out == nullptr &&
++                            frame_header.encoding == FrameEncoding::kVarDCT;
++  if (side_by_side) {
++    JXL_ENSURE(frame_dim.num_dc_groups == 1);
++    JXL_RETURN_IF_ERROR(resize_aux_outs(1));
++    const auto process_part = [&](const uint32_t part,
++                                  size_t /*thread*/) -> Status {
++      if (part == 0) {
++        return EncodeGlobalACInfo(enc_state, get_output(global_ac_index),
++                                  enc_modular, nullptr);
++      }
++      return process_dc_group(enc_state->dc_group_index, 0);
++    };
++    JXL_RETURN_IF_ERROR(RunOnPool(pool, 0, 2, ThreadPool::NoInit, process_part,
++                                  "EncodeDCGroupAndGlobalAC"));
++  } else if (enc_state->streaming_mode) {
+     JXL_ENSURE(frame_dim.num_dc_groups == 1);
+     JXL_RETURN_IF_ERROR(resize_aux_outs(1));
+     JXL_RETURN_IF_ERROR(process_dc_group(enc_state->dc_group_index, 0));
+@@ -1374,7 +1392,7 @@ Status EncodeGroups(const FrameHeader& frame_header,
+                                   "EncodeDCGroup"));
+   }
+   if (has_error) return JXL_FAILURE("EncodeDCGroup failed");
+-  if (frame_header.encoding == FrameEncoding::kVarDCT) {
++  if (frame_header.encoding == FrameEncoding::kVarDCT && !side_by_side) {
+     JXL_RETURN_IF_ERROR(EncodeGlobalACInfo(
+         enc_state, get_output(global_ac_index), enc_modular, aux_out));
+   }
+diff --git a/lib/jxl/enc_gaborish.cc b/lib/jxl/enc_gaborish.cc
+index 4e24abf..396a722 100644
+--- a/lib/jxl/enc_gaborish.cc
++++ b/lib/jxl/enc_gaborish.cc
+@@ -7,6 +7,7 @@
+ 
+ #include <jxl/memory_manager.h>
+ 
++#include <cstring>
+ #include <hwy/base.h>
+ 
+ #include "lib/jxl/base/data_parallel.h"
+@@ -56,7 +57,14 @@ Status GaborishInverse(Image3F* in_out, const Rect& rect, const float mul[3],
+   JXL_ASSIGN_OR_RETURN(temp,
+                        ImageF::Create(memory_manager, in_out->Plane(2).xsize(),
+                                       in_out->Plane(2).ysize()));
+-  JXL_RETURN_IF_ERROR(CopyImageTo(in_out->Plane(2), &temp));
++  // Deneb: on the pool.
++  const auto copy_row = [&](const uint32_t y, size_t /*thread*/) -> Status {
++    memcpy(temp.Row(y), in_out->Plane(2).ConstRow(y),
++           temp.xsize() * sizeof(float));
++    return true;
++  };
++  JXL_RETURN_IF_ERROR(RunOnPool(pool, 0, temp.ysize(), ThreadPool::NoInit,
++                                copy_row, "GaborishCopy"));
+   Rect xrect = rect.Extend(3, Rect(*in_out));
+   JXL_RETURN_IF_ERROR(Symmetric5(in_out->Plane(0), xrect, weights[0], pool,
+                                  &in_out->Plane(2), xrect));
+diff --git a/lib/jxl/enc_heuristics.cc b/lib/jxl/enc_heuristics.cc
+index a8bf241..b77eaf2 100644
+--- a/lib/jxl/enc_heuristics.cc
++++ b/lib/jxl/enc_heuristics.cc
+@@ -883,6 +883,13 @@ float ComputeBlockL2Distance(const Image3F& a, const Image3F& b,
+   return retval;
+ }
+ 
++bool NeedsOrigOpsin(const FrameHeader& frame_header,
++                    const CompressParams& cparams) {
++  return cparams.butteraugli_distance >= kMinButteraugliForDynamicAR &&
++         cparams.speed_tier <= SpeedTier::kWombat &&
++         frame_header.loop_filter.epf_iters != 0;
++}
++
+ Status ComputeARHeuristics(const FrameHeader& frame_header,
+                            PassesEncoderState* enc_state,
+                            const Image3F& orig_opsin, const Rect& rect,
+@@ -895,9 +902,7 @@ Status ComputeARHeuristics(const FrameHeader& frame_header,
+   JxlMemoryManager* memory_manager = enc_state->memory_manager();
+ 
+   float clamped_butteraugli = std::min(5.0f, cparams.butteraugli_distance);
+-  if (cparams.butteraugli_distance < kMinButteraugliForDynamicAR ||
+-      cparams.speed_tier > SpeedTier::kWombat ||
+-      frame_header.loop_filter.epf_iters == 0) {
++  if (!NeedsOrigOpsin(frame_header, cparams)) {
+     FillPlane(static_cast<uint8_t>(4), &epf_sharpness, Rect(epf_sharpness));
+     return true;
+   }
+diff --git a/lib/jxl/enc_heuristics.h b/lib/jxl/enc_heuristics.h
+index a184341..ab0b6dd 100644
+--- a/lib/jxl/enc_heuristics.h
++++ b/lib/jxl/enc_heuristics.h
+@@ -36,6 +36,11 @@ Status LossyFrameHeuristics(const FrameHeader& frame_header,
+                             const Rect& rect, const JxlCmsInterface& cms,
+                             ThreadPool* pool, AuxOut* aux_out);
+ 
++// Deneb: whether ComputeARHeuristics looks at the image from before Gaborish.
++struct CompressParams;
++bool NeedsOrigOpsin(const FrameHeader& frame_header,
++                    const CompressParams& cparams);
++
+ Status ComputeARHeuristics(const FrameHeader& frame_header,
+                            PassesEncoderState* enc_state,
+                            const Image3F& orig_opsin, const Rect& rect,
+diff --git a/lib/jxl/enc_modular.cc b/lib/jxl/enc_modular.cc
+index 1620a5b..a7afd21 100644
+--- a/lib/jxl/enc_modular.cc
++++ b/lib/jxl/enc_modular.cc
+@@ -8,9 +8,11 @@
+ #include <jxl/memory_manager.h>
+ 
+ #include <array>
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <limits>
++#include <thread>
+ #include <utility>
+ #include <vector>
+ 
+@@ -1524,7 +1526,7 @@ Status ModularFrameEncoder::AddVarDCTDC(const FrameHeader& frame_header,
+                                         const Image3F& dc, const Rect& r,
+                                         size_t group_index, bool nl_dc,
+                                         PassesEncoderState* enc_state,
+-                                        bool jpeg_transcode) {
++                                        bool jpeg_transcode, ThreadPool* pool) {
+   JxlMemoryManager* memory_manager = dc.memory_manager();
+   extra_dc_precision[group_index] = nl_dc ? 1 : 0;
+   float mul = 1 << extra_dc_precision[group_index];
+@@ -1587,12 +1589,23 @@ Status ModularFrameEncoder::AddVarDCTDC(const FrameHeader& frame_header,
+     }
+   } else if (nl_dc) {
+     JXL_ENSURE(frame_header.chroma_subsampling.Is444());
+-    for (size_t c : {1, 0, 2}) {
++    // Deneb: the three channels side by side, X and B a row behind Y, whose
++    // values they need. (Tasks begin in order, so Y has a thread when the
++    // others wait for it.)
++    std::atomic<size_t> y_rows{0};
++    // (Made here: a task that failed for memory would leave the others waiting.)
++    const weighted::Header header;
++    std::vector<weighted::State> states;
++    states.reserve(3);
++    for (size_t i = 0; i < 3; i++) {
++      states.emplace_back(header, r.xsize(), r.ysize());
++    }
++    const auto quantize = [&](const uint32_t task, size_t /*thread*/) -> Status {
++      const size_t c = task == 0 ? 1 : task == 1 ? 0 : 2;
++      weighted::State& wp_state = states[task];
+       float inv_factor = enc_state->shared.quantizer.GetInvDcStep(c) * mul;
+       float y_factor = enc_state->shared.quantizer.GetDcStep(1) / mul;
+       float cfl_factor = color_correlation.DCFactors()[c];
+-      weighted::Header header;
+-      weighted::State wp_state(header, r.xsize(), r.ysize());
+       for (size_t y = 0; y < r.ysize(); y++) {
+         int32_t* quant_row =
+             stream_images_[stream_id].channel[c < 2 ? c ^ 1 : c].plane.Row(y);
+@@ -1606,7 +1619,11 @@ Status ModularFrameEncoder::AddVarDCTDC(const FrameHeader& frame_header,
+                                       &wp_state, row[x], inv_factor);
+             wp_state.UpdateErrors(quant_row[x], x, y, r.xsize());
+           }
++          y_rows.store(y + 1, std::memory_order_release);
+         } else {
++          while (y_rows.load(std::memory_order_acquire) <= y) {
++            std::this_thread::yield();
++          }
+           int32_t* quant_row_y =
+               stream_images_[stream_id].channel[0].plane.Row(y);
+           for (size_t x = 0; x < r.xsize(); x++) {
+@@ -1617,7 +1634,10 @@ Status ModularFrameEncoder::AddVarDCTDC(const FrameHeader& frame_header,
+           }
+         }
+       }
+-    }
++      return true;
++    };
++    JXL_RETURN_IF_ERROR(
++        RunOnPool(pool, 0, 3, ThreadPool::NoInit, quantize, "QuantizeDC"));
+   } else if (frame_header.chroma_subsampling.Is444()) {
+     for (size_t c : {1, 0, 2}) {
+       float inv_factor = enc_state->shared.quantizer.GetInvDcStep(c) * mul;
+diff --git a/lib/jxl/enc_modular.h b/lib/jxl/enc_modular.h
+index de52917..b9f5ed7 100644
+--- a/lib/jxl/enc_modular.h
++++ b/lib/jxl/enc_modular.h
+@@ -71,7 +71,8 @@ class ModularFrameEncoder {
+   // not.
+   Status AddVarDCTDC(const FrameHeader& frame_header, const Image3F& dc,
+                      const Rect& r, size_t group_index, bool nl_dc,
+-                     PassesEncoderState* enc_state, bool jpeg_transcode);
++                     PassesEncoderState* enc_state, bool jpeg_transcode,
++                     ThreadPool* pool = nullptr);
+   // Creates a modular image for the AC metadata of the given group
+   // (`group_index`).
+   Status AddACMetadata(const Rect& r, size_t group_index, bool jpeg_transcode,
+diff --git a/lib/jxl/encode.cc b/lib/jxl/encode.cc
+index 12e6f2b..5bfc7a8 100644
+--- a/lib/jxl/encode.cc
++++ b/lib/jxl/encode.cc
+@@ -2325,6 +2325,10 @@ JxlEncoderStatus JxlEncoderAddImageFrameInternal(
+                           pixel_format)) {
+     return JXL_API_ERROR_NOSET("Invalid input bit depth");
+   }
++  // Deneb: a fourth (second) sample of an image without extra channels is left out.
++  if (frame_settings->enc->metadata.m.num_extra_channels == 0) {
++    has_interleaved_alpha = 0;
++  }
+   if (has_interleaved_alpha >
+       frame_settings->enc->metadata.m.num_extra_channels) {
+     return JXL_API_ERROR(

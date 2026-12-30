@@ -25,7 +25,11 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE FILEPATH "")
 endif()
 
-project(Deneb VERSION 1.7.11 LANGUAGES C CXX)
+# A port of ours changed (a patch, its vcpkg.json): vcpkg run again by the next build, not only by the next configuration.
+file(GLOB DENEB_PORT_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ports/*/*" "${CMAKE_CURRENT_SOURCE_DIR}/triplets/*")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DENEB_PORT_FILES})
+
+project(Deneb VERSION 1.7.20 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -239,6 +243,33 @@ add_custom_command(
     COMMENT "Compiling the JPEG XL iGPU compute shaders"
     VERBATIM)
 
+# JPEG XL saved with the graphics card (codec/jxlencgpu.cpp): what each block transform costs, a shader for each size
+# (width, height, places a group, colour channels at once), one for the three small transforms.
+set(JXLACS_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/jxl_acs_cs.hlsl")
+set(JXLACS_SHADER_HEADERS "${SHADER_OUT}/jxl_small_cs.h")
+add_custom_command(
+    OUTPUT "${SHADER_OUT}/jxl_small_cs.h"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /D SMALL /T cs_5_0 /E CSSmall /Vn g_CSJxlSmall /Fh "${SHADER_OUT}/jxl_small_cs.h" "${JXLACS_SHADER_SRC}"
+    DEPENDS "${JXLACS_SHADER_SRC}"
+    COMMENT "Compiling the JPEG XL encoder's compute shaders"
+    VERBATIM)
+foreach(size "8;8;8;3" "8;16;4;3" "16;8;4;3" "16;16;4;3" "16;32;2;3" "32;16;2;3" "32;32;1;3" "32;64;1;3" "64;32;1;3" "64;64;1;1")
+    list(GET size 0 w)
+    list(GET size 1 h)
+    list(GET size 2 rep)
+    list(GET size 3 channels)
+    list(APPEND JXLACS_SHADER_HEADERS "${SHADER_OUT}/jxl_dct${w}x${h}_cs.h")
+    add_custom_command(  # (one each: the largest takes half a minute)
+        OUTPUT "${SHADER_OUT}/jxl_dct${w}x${h}_cs.h"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+        COMMAND "${FXC}" /nologo /O3 /D W=${w} /D H=${h} /D REP=${rep} /D CHANNELS=${channels} /T cs_5_0 /E CSDct /Vn g_CSJxlDct${w}x${h}
+            /Fh "${SHADER_OUT}/jxl_dct${w}x${h}_cs.h" "${JXLACS_SHADER_SRC}"
+        DEPENDS "${JXLACS_SHADER_SRC}"
+        COMMENT "Compiling the JPEG XL encoder's compute shader for ${w} x ${h}"
+        VERBATIM)
+endforeach()
+
 # HTJ2K's wavelet and colour transform on the iGPU (codec/j2kgpu.cpp): a level below the last for each band and LL
 # sample size, the last level for 1 or 3 components and each band sample size.
 set(J2KGPU_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/j2k_idwt_cs.hlsl")
@@ -302,7 +333,9 @@ add_library(deneb_core STATIC
     src/codec/tifftiles.cpp
     src/codec/jxl.cpp
     src/codec/jxlgpu.cpp
+    src/codec/jxlencgpu.cpp
     ${JXLGPU_SHADER_HEADERS}
+    ${JXLACS_SHADER_HEADERS}
     src/codec/j2kgpu.cpp
     ${J2KGPU_SHADER_HEADERS}
     src/codec/exrgpu.cpp
@@ -384,8 +417,16 @@ endif()
 
 # LibRaw is built with OpenMP (vcpkg.json): Visual C++'s OpenMP runtime goes beside raw_r.dll.
 get_filename_component(DENEB_MSVC_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)  # VC/Tools/MSVC/<version>/bin/Hostx64/x64
-file(GLOB DENEB_VCOMP_DIRS "$ENV{VCToolsRedistDir}${DENEB_ARCH}/Microsoft.VC*.OpenMP"
-     "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/${DENEB_ARCH}/Microsoft.VC*.OpenMP")
+# The compiler's own (VCToolsRedistDir), else the newest there: older toolsets installed beside it have theirs in the same
+# folder, and a glob sorts by name, the oldest first. Looked for again each time, so no build folder keeps an old one.
+file(GLOB DENEB_VCOMP_DIRS "${DENEB_MSVC_BIN}/../../../../../../Redist/MSVC/*/${DENEB_ARCH}/Microsoft.VC*.OpenMP")
+list(SORT DENEB_VCOMP_DIRS COMPARE NATURAL ORDER DESCENDING)
+if(DEFINED ENV{VCToolsRedistDir})
+    file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}/${DENEB_ARCH}" DENEB_REDIST)
+    file(GLOB DENEB_VCOMP_OWN "${DENEB_REDIST}/Microsoft.VC*.OpenMP")
+    list(PREPEND DENEB_VCOMP_DIRS ${DENEB_VCOMP_OWN})
+endif()
+unset(DENEB_VCOMP_DLL CACHE)
 find_file(DENEB_VCOMP_DLL vcomp140.dll PATHS ${DENEB_VCOMP_DIRS} NO_DEFAULT_PATH REQUIRED)
 
 # Runtime DLLs next to the executables: libheif/libde265 (LGPL, delay-loaded), LibRaw (LGPL/CDDL, delay-loaded) and
@@ -431,6 +472,7 @@ add_executable(Deneb WIN32
     src/renderer.cpp
     src/adjustgpu.cpp
     src/hud.cpp
+    src/hudhelp.cpp
     src/loader.cpp
     src/player.cpp
     src/clipboard.cpp
@@ -444,6 +486,8 @@ add_executable(Deneb WIN32
     src/browse.cpp
     src/pagerow.cpp
     src/slider.cpp
+    src/classic.cpp
+    src/presets.cpp
     src/controller.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
@@ -462,7 +506,7 @@ foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut
 endforeach()
 
 # ---------------------------------------------------------------- settings: deneb_config.exe
-# Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its Config > Settings starts it).
+# Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its menu's Settings ... starts it).
 # Not linked with deneb_core (every codec): only the files that read and write the settings as Deneb does are compiled in,
 # the game controllers' reader for their axes shown live, and the file associations (File types) with the thumbnails'
 # refresh that follows them.

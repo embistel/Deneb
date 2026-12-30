@@ -222,6 +222,7 @@ struct Image {
     // Per-channel statistics (native units), filled by ComputeStats.
     bool statsValid = false;
     float minV[4] = {0, 0, 0, 0}, maxV[4] = {0, 0, 0, 0};
+    float lightPeak = 0;  // cd/m² of an HDR image's highlights, for SDR monitors (ComputeLightPeak in color.h; 0: not known)
 
     size_t PixelBytes() const { return size_t(channels) * BytesPerSample(type); }
     size_t RowBytes() const { return size_t(width) * PixelBytes(); }

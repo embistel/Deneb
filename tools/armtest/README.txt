@@ -11,6 +11,7 @@ report\report.txt says "ok" or "BAD" for each part:
   SIMD             every NEON stand-in for an AVX2 intrinsic, and Deneb's kernels, against x64's results
   Files on the CPU each sample's pixels against the x64 build's: the same (lossy JPEG XL may be 1 step away, by libjxl's
                    own code)
+  Saving           each kind of picture saved as every type: the same file as x64's, or as good as (lossy ones)
   The same file    decoded ten times on every thread: the same each time
   Files on the GPU what the integrated GPU's paths do here, which are off, and why; the pixels against the CPU's
   The window       pictures drawn through Direct3D and through GDI, to look at (shot-*.png)

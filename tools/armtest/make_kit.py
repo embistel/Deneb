@@ -8,6 +8,7 @@ The x64 one runs here, for the expected results; its programs go into the folder
 Copy the folder there and start run.cmd: run.ps1 does the test and packs a report.
 """
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -24,6 +25,8 @@ SKIP = {".md", ".txt", ".json", ".csv", ".py", ".c", ".cpp", ".h", ".cmd", ".htm
         ".rst", ".exe", ".dll", ".chm", ".lic"}
 # Lossy JPEG XL alone: libjxl's own NEON and AVX2 code approximate a few functions each in its way.
 OFF_BY_ONE = {".jxl"}
+# What is saved, and how: deneb-cli encode, the lossy ones at quality 90.
+SAVES = [("png",), ("tif",), ("jph",), ("bmp",), ("jxl",), ("webp",), ("jpg",), ("jxl", "--lossy"), ("webp", "--lossy")]
 
 
 def pick(root: Path, cap: int):
@@ -47,6 +50,33 @@ def pick(root: Path, cap: int):
 def run(exe: Path, *args):
     r = subprocess.run([str(exe), *map(str, args)], capture_output=True, encoding="utf-8", errors="replace")
     return r.returncode, r.stdout
+
+
+def saves(cli: Path, kit: Path, entries: list):
+    """What the x64 build saves: of every kind of picture (its channels and samples) the largest here below 30 megapixels,
+    as each type. The file's hash; where two processors may make different ones (lossy), the file itself too."""
+    kinds = {}
+    for e in entries:
+        w, h, ch = map(int, e["size"].split("x")) if "error" not in e else (0, 0, 0)
+        if 0 < w * h <= 30e6 and w * h > kinds.get((ch, e["type"]), (0,))[0]:
+            kinds[ch, e["type"]] = (w * h, e["file"])
+    made = []
+    (kit / "expected/saves").mkdir()
+    for _, source in kinds.values():
+        for ext, *options in SAVES:
+            name = f"{source}{'-lossy' if options else ''}.{ext}"
+            to = kit / "expected/saves" / name
+            code, out = run(cli, "encode", kit / "samples" / source, to, *options)
+            entry = {"source": source, "file": name, "options": options}
+            if code:
+                entry["error"] = out.strip()
+            else:
+                entry.update(sha256=hashlib.sha256(to.read_bytes()).hexdigest(), bytes=to.stat().st_size,
+                             pixels=run(cli, "hash", to, "--cpu", "--no-igpu")[1].split("\t")[0])
+                if not options and ext != "jpg":
+                    to.unlink()
+            made.append(entry)
+    return made
 
 
 def main():
@@ -118,6 +148,7 @@ def main():
     with ThreadPoolExecutor(4) as pool:  # (each decode uses the processor's threads itself)
         entries = [e for e in pool.map(one, enumerate(chosen, 1)) if e]
     (expected / "samples.json").write_text(json.dumps(entries, indent=1, ensure_ascii=False), encoding="utf-8")
+    (expected / "saves.json").write_text(json.dumps(saves(cli, kit, entries), indent=1), encoding="utf-8")
     code, out = run(a.x64 / "deneb-simdops.exe")
     if code:
         sys.exit("deneb-simdops failed on x64")

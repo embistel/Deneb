@@ -117,3 +117,28 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: dumps, path: dumps, if-no-files-found: ignore }
+
+  # What the encoders' NEON code and their work on every core are worth: a photo saved by this build and by the last one
+  # before them (the run of 2026-12-24), the encoder alone, the best of 3.
+  savetimes:
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: deneb-arm64, path: new }
+      - uses: actions/download-artifact@v4
+        with: { name: deneb-arm64, path: old, run-id: 51519662901, github-token: "${{ github.token }}" }
+      - name: The times
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://commons.wikimedia.org/wiki/Special:FilePath/Bourtzi_castle_harbour_Karystos_Euboea_Greece.jpg' -OutFile photo.jpg -UserAgent 'benchmark/1.0'
+          & new\deneb-cli.exe info photo.jpg
+          & new\deneb-cli.exe encode photo.jpg photo.bmp
+          "$env:NUMBER_OF_PROCESSORS threads, $((Get-CimInstance Win32_Processor).Name)"
+          foreach ($round in 1, 2) { foreach ($t in 'png', 'tif', 'jph', 'jpg', 'jxl') { foreach ($b in 'old', 'new') {
+            $n = if ($t -eq 'tif') { 3 } else { 1 }
+            $ms = 1..$n | ForEach-Object { if ((& "$b\deneb-cli.exe" encode photo.bmp "$b.$t" --repeat=3) -join ' ' -match 'encode ([\d.]+) ms') { [double]$Matches[1] } }
+            '{0} {1,-4} {2} {3,8:0} ms {4,9:0.00} MB' -f $round, $t, $b, ($ms | Measure-Object -Minimum).Minimum, ((Get-Item "$b.$t").Length / 1MB)
+          } } }

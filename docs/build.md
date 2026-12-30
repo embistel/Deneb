@@ -28,6 +28,8 @@ longest codes start), the rows of SRW, IIQ, DCR and Panasonic's older RW2 on all
 CR3 read straight from the buffer, the tiles of floating point and lossy DNGs and of Sony's YCbCr ARW (M and S sizes)
 on all threads, and the steps of LibRaw's own development (the copy into its image, black level, white balance, colour
 conversion, the picture through the gamma curve) on all threads (`*.patch` there).
+libdeflate is built from `ports\libdeflate`: `libdeflate_deflate_compress_part` compresses a part of a stream that goes on,
+so that a PNG's image data is compressed on every thread.
 tinyexr is built from `ports\tinyexr`: its threads on, run on Deneb's thread pool, ZIP blocks inflated by libdeflate,
 a scanline image's rows handed over as they are decoded, and an uncompressed block's halves checked against its data
 when they are read as halves (for the integrated GPU) as they are when read as floats.
@@ -37,13 +39,16 @@ convert the rows read, a lossless one's pixels read while others transform and c
 (`whole-picture-workers.patch`).
 DirectXTex is built from `ports\directxtex` without OpenMP (`BC_USE_OPENMP=OFF`): it would run only the BC6H / BC7
 compression Deneb does not use, and `Deneb.exe` and `DenebThumb.dll` would load vcomp140.dll at start.
-libjxl is built from `ports\libjxl` with two patches of Deneb's: frames handed to the integrated GPU
-(`deneb-igpu-hooks.patch`) and a faster loop for lossless images (`deneb-fast-modular.patch`). It is compiled by Visual
+libjxl is built from `ports\libjxl` with five patches of Deneb's: frames handed to the integrated GPU
+(`deneb-igpu-hooks.patch`), a faster loop for lossless images (`deneb-fast-modular.patch`), the 1/8 picture of a large
+image given while the rest is decoded (`deneb-dc-preview.patch`), less work and more of it side by side in a lossy encode
+(`deneb-fast-encode.patch`) and the search for its block transforms done on the graphics card
+(`deneb-encode-hooks.patch`). It is compiled by Visual
 Studio's clang-cl if the part *C++ Clang Compiler for Windows* is installed: the same pixels, a lossy image in about 0.6 of
 the time. Without that part Visual C++ compiles it and the build says so. After installing the part, change the port's
 `port-version`, or vcpkg takes the library it has.
-vcpkg runs only when the build folder is configured, so
-after changing a file there, touch `vcpkg.json` (its date is enough) before `build.cmd`.
+A file changed in `ports` or
+`triplets` has the next `build.cmd` configure the build folder again, and vcpkg with it.
 
 Build through `build.cmd` rather than `cmake --build` straight from a console: it switches the console to UTF-8
 while it runs (and back after), so a Visual Studio in another language than English writes its include notes in the
@@ -67,13 +72,18 @@ there. The installer's packing program runs on the PC that builds and is built f
   results to the bit, and the kernels NEON does better its own way (pixels taken apart and put together, PNG's filters,
   table look-ups) have a second form under `#if DENEB_NEON`. No product and sum are fused, so the pixels are the x64
   build's. [tools/simdtest](../tools/simdtest/README.md) compares the two.
+- **Saving**: the encoders' kernels are NEON too: the PNG filters and the choice between them, TIFF's prediction, the
+  fourth channel taken away, 16-bit samples turned round, and OpenJPH's block encoder (`ports\openjph\arm64-neon.patch`
+  gives its AVX2 form as pairs of NEON registers; without it an ARM64 build has OpenJPH's plain C++). The files are the
+  x64 build's to the byte, apart from some JPEG XL ones, whose encoder decides in floating point.
 - **GPU**: drawing, the adjustments, camera RAW and the integrated GPU's paths are Direct3D 11, which Qualcomm's Adreno
   driver has itself; there is no other backend. The integrated GPU's paths ask for unified memory whose buffers map, its
   JPEG engine for a hardware decoder whose output is YUY2. `deneb-cli gpucaps` prints what a PC has. CUDA (nvJPEG,
   nvJPEG2000) is x64 alone.
 - **Testing**: `python tools/armtest/make_kit.py` puts everything a test on an ARM64 PC needs into one folder: copy it
   there and start `run.cmd`. It compares the kernels and a set of files with the x64 build's pixels, tries the
-  integrated GPU's paths, takes times, and packs a report.
+  integrated GPU's paths, saves pictures of every kind as every type and compares the files, takes times, and packs a
+  report.
 
 ## Tools
 
@@ -89,7 +99,7 @@ there. The installer's packing program runs on the PC that builds and is built f
 | `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
-| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N --colormap gray\|viridis\|inferno\|helix\|terrain --relief auto\|N --colormap-shape S --color-bar --clip-high V --clip-low V --tool b\|h\|j\|u\|c --tool-hover b\|h\|j\|u\|c\|r\|m --tool-bar off --tool-bar-edge left\|right\|top\|bottom --file-slider left\|right\|top\|bottom --frame-slider left\|right\|top\|bottom --display-profile <icc> --color-management on\|off --stretch full\|minmax\|stf --bayer off\|file\|rggb\|grbg\|gbrg\|bggr --bands b\|r,g,b\|ndvi\|"formula"\|db\|phase\|intensity --fits-auto-color on\|off]` | Capture of a view rendered by the real GPU path; a file that cannot be opened ends it with exit code 1 and the reason on the standard error (`--levels`: the `A` mode; `--channel`: 0–4 as `Ctrl+0`…`4`, 5 / 6 the Bayer sites of `Ctrl+5` / `Ctrl+6`; `--bayer`: Config > Bayer pattern, `off` a Bayer FITS frame left raw, in grey; `--bands`: a multi-band TIFF's band b in grey, or bands r, g, b as a colour composite (`Ctrl+B` steps through them one by one); `--fits-auto-color`: Adjust > Auto colour on open, `off` a colour FITS picture as stored (linear); `--display-profile`: colour-managed for a monitor of that ICC profile, else for sRGB; `--orient`: turned / flipped as EXIF orientation 1–8, 6 being `R`; `--colormap`: View > Colour map; `--colormap-shape`: that map varied, -1..1, as the colour bar right-dragged; `--color-bar`: View > Colour map > Display colour map; `--clip-high` / `--clip-low`: its clipping warning marks; `--tool`: that adjust panel open, `none` the icon bar alone; `--tool-hover`: the pointer on that icon, `r` / `m` the rotate and flip buttons; `--tool-bar off`: the panel without the icons, as with Config > View adjust tools off); `--tool-bar-edge`, `--file-slider`, `--frame-slider`: Config > Layout, the edge of the tool icons (the colour bar opposite), the browse list and the row of pages; shot mode does not read `Deneb.ini`, so without them the defaults (right, left, bottom)) |
+| `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N --colormap gray\|viridis\|inferno\|helix\|terrain --relief auto\|N --colormap-shape S --preset <file> --color-bar --clip-high V --clip-low V --tool b\|h\|j\|u\|c --tool-hover b\|h\|j\|u\|c\|r\|m --status-panel on\|off --status-style bar\|island --adjust-style pads\|classic --tool-bar off --tool-bar-edge left\|right\|top\|bottom --file-slider left\|right\|top\|bottom --frame-slider left\|right\|top\|bottom --display-profile <icc> --color-management on\|off --stretch full\|minmax\|stf --bayer off\|file\|rggb\|grbg\|gbrg\|bggr --bands b\|r,g,b\|ndvi\|"formula"\|db\|phase\|intensity --fits-auto-color on\|off --help-overlay 1\|2\|3]` | Capture of a view rendered by the real GPU path; a file that cannot be opened ends it with exit code 1 and the reason on the standard error (`--levels`: the `A` mode; `--channel`: 0–4 as `Ctrl+0`…`4`, 5 / 6 the Bayer sites of `Ctrl+5` / `Ctrl+6`; `--bayer`: View > Bayer pattern, `off` a Bayer FITS frame left raw, in grey; `--bands`: a multi-band TIFF's band b in grey, or bands r, g, b as a colour composite (`Ctrl+B` steps through them one by one); `--fits-auto-color`: Settings > Colour > Open with auto colour, `off` a colour FITS picture as stored (linear); `--display-profile`: colour-managed for a monitor of that ICC profile, else for sRGB; `--orient`: turned / flipped as EXIF orientation 1–8, 6 being `R`; `--colormap`: View > Colour map; `--preset`: a colour preset's file (Adjust > Colour presets) on the image; `--colormap-shape`: that map varied, -1..1, as the colour bar right-dragged; `--color-bar`: View > Colour map > Display colour map; `--clip-high` / `--clip-low`: its clipping warning marks; `--tool`: that adjust panel open, `none` the icon bar alone; `--tool-hover`: the pointer on that icon, `r` / `m` the rotate and flip buttons; `--tool-bar off`: the panel without the icons, as with Settings > View > Adjust tool icons off); `--tool-bar-edge`, `--file-slider`, `--frame-slider`: Settings > View > Layout, the edge of the tool icons (the colour bar opposite), the browse list and the row of pages; shot mode does not read `Deneb.ini`, so without them the defaults (right, left, bottom)) |
 | `Deneb.exe --log` | Start-up timeline in `%TEMP%\deneb.log` |
 
 ## Layout
@@ -98,6 +108,7 @@ there. The installer's packing program runs on the PC that builds and is built f
 src/main.cpp        entry point (command line, registration)   src/app.*        window, input, navigation, ROI, start-up
 src/renderer.*      D3D11 swap chain, tiled textures           src/shaders/     NN display, levels, channels, grid, values
 src/hud.*           D2D/DirectWrite overlay                    src/gdiview.*    first frame (GDI) before D3D is ready
+src/hudhelp.cpp     the quick help's three pages (F1)          src/config/     Settings (deneb_config); guide.h: its help page
 src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
 src/player.*        animation playback (decode thread, frame queue, first-loop cache, frame clock)
 src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)

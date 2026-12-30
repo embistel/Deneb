@@ -9,6 +9,8 @@
 //   deneb-viewbench --cmd "<command line>" --color magenta [--kill a.exe,b.exe] [--timeout 15000]
 //                   [--nav N --key next|right|space --dwell 1200 --colors magenta,green,cyan]
 //                   [--aumid <AppUserModelID> | --progid <file-type class>  --file <path>] [--snap fail.bmp] [--snap-ok seen.bmp] [--min-cells 4]
+//                   [--settle ms]   go on after the marker is seen until the picture round it has not changed for that long,
+//                              and list its changes: for a viewer that shows a coarse picture first
 //                   [--keep]   leave the viewer running afterwards (the caller closes it, e.g. a viewer that treats
 //                              being terminated as a crash)
 //
@@ -156,6 +158,35 @@ public:
         }
         ctx_->Unmap(staging_.Get(), 0);
         return s;
+    }
+
+    // The middle of the marker's cells, then every second pixel of the 1600x900 of the screen round it.
+    bool MarkerMiddle(const Color& c, UINT& mx, UINT& my)
+    {
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(ctx_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+        uint64_t sx = 0, sy = 0, n = 0;
+        for (UINT y = 4; y < height_; y += 8) {
+            const uint8_t* row = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
+            for (UINT x = 4; x < width_; x += 8)
+                if (Match(row + size_t(x) * 4, c)) { sx += x; sy += y; ++n; }
+        }
+        ctx_->Unmap(staging_.Get(), 0);
+        if (n) { mx = UINT(sx / n); my = UINT(sy / n); }
+        return n > 0;
+    }
+    std::vector<uint32_t> Around(UINT mx, UINT my)
+    {
+        std::vector<uint32_t> v;
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(ctx_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &m))) return v;
+        const UINT x0 = mx > 800 ? mx - 800 : 0, y0 = my > 450 ? my - 450 : 0;
+        for (UINT y = y0; y < std::min(height_, y0 + 900); y += 2) {
+            const uint8_t* row = static_cast<const uint8_t*>(m.pData) + size_t(y) * m.RowPitch;
+            for (UINT x = x0; x < std::min(width_, x0 + 1600); x += 2) v.push_back(*reinterpret_cast<const uint32_t*>(row + size_t(x) * 4));
+        }
+        ctx_->Unmap(staging_.Get(), 0);
+        return v;
     }
 
     std::vector<uint32_t> Samples()
@@ -357,7 +388,7 @@ int wmain(int argc, wchar_t** argv)
 
     std::wstring cmd, aumid, progId, file, colorName = L"magenta", key = L"next", colorsArg = L"magenta,green,cyan", snap, snapOk;
     std::vector<std::wstring> kill;
-    int timeout = 15000, nav = 0, dwell = 1200, minCells = 4, acceptDialogs = 0;
+    int timeout = 15000, nav = 0, dwell = 1200, minCells = 4, acceptDialogs = 0, settle = 0;
     bool keep = false;
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
@@ -377,6 +408,7 @@ int wmain(int argc, wchar_t** argv)
         else if (a == L"--snap-ok") snapOk = next();
         else if (a == L"--min-cells") minCells = _wtoi(next().c_str());
         else if (a == L"--accept-dialogs") acceptDialogs = _wtoi(next().c_str());
+        else if (a == L"--settle") settle = _wtoi(next().c_str());
         else if (a == L"--keep") keep = true;
     }
     const Color* color = FindColor(colorName);
@@ -482,6 +514,40 @@ int wmain(int argc, wchar_t** argv)
     }
     if (!snap.empty() && visibleMs < 0) dup.SaveBmp(snap);
 
+    // What the marker was first seen in may be a coarse picture (a preview, a thumbnail): every change of the screen round it
+    // from there on, each with its mean difference (of 255) from the last one and its own detail (the mean step from one
+    // pixel to the next, which a coarse picture has little of).
+    struct Later { double ms; std::vector<uint32_t> px; double diff, detail; };
+    std::vector<Later> later;
+    UINT mx = 0, my = 0;
+    if (visibleMs >= 0 && settle > 0 && dup.MarkerMiddle(*color, mx, my)) {
+        later.push_back({visibleMs, dup.Around(mx, my), 0, 0});
+        LONGLONG still = Qpc() + LONGLONG(g_qpcFreq * settle / 1000.0);
+        while (Qpc() < still && Qpc() < deadline && later.size() < 60) {
+            const int r = dup.Next(50, t);
+            if (r < 0) break;
+            if (r == 0) continue;
+            std::vector<uint32_t> px = dup.Around(mx, my);
+            if (px == later.back().px) continue;
+            later.push_back({Ms(t0, t), std::move(px), 0, 0});
+            still = Qpc() + LONGLONG(g_qpcFreq * settle / 1000.0);
+        }
+        const std::vector<uint32_t>& last = later.back().px;
+        for (Later& l : later) {
+            uint64_t sum = 0, steps = 0;
+            auto apart = [](uint32_t a, uint32_t b) {
+                int d = 0;
+                for (int k = 0; k < 24; k += 8) d += std::abs(int((a >> k) & 255) - int((b >> k) & 255));
+                return uint64_t(d);
+            };
+            for (size_t i = 0; i < last.size() && i < l.px.size(); ++i) sum += apart(l.px[i], last[i]);
+            for (size_t i = 1; i < l.px.size(); ++i) steps += apart(l.px[i], l.px[i - 1]);
+            const double n = double(std::max<size_t>(1, last.size()) * 3);
+            l.diff = double(sum) / n;
+            l.detail = double(steps) / n;
+        }
+    }
+
     std::vector<double> steps;
     bool viewerForeground = false;
     if (visibleMs >= 0 && nav > 0) {
@@ -538,6 +604,12 @@ int wmain(int argc, wchar_t** argv)
     printf("\"launch_ms\":%.1f,\"window_ms\":%.1f,\"visible_ms\":%.1f,\"pre_cells\":%d,\"backdrop_fg\":%s,\"viewer_fg\":%s,\"pid\":%lu,\"nav_ms\":[",
         Ms(t0, tLaunched), windowMs, visibleMs, preCells, backdropForeground ? "true" : "false", viewerForeground ? "true" : "false", pid);
     for (size_t i = 0; i < steps.size(); ++i) printf("%s%.1f", i ? "," : "", steps[i]);
-    printf("]}\n");
+    printf("]");
+    if (settle > 0) {
+        printf(",\"changes\":[");
+        for (size_t i = 0; i < later.size(); ++i) printf("%s[%.1f,%.2f,%.2f]", i ? "," : "", later[i].ms, later[i].diff, later[i].detail);
+        printf("]");
+    }
+    printf("}\n");
     return visibleMs >= 0 ? 0 : 3;
 }

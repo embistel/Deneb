@@ -87,6 +87,7 @@ void TakeXmp(Image& img, const uint8_t* data, size_t size, const std::wstring& f
 void TakeIcc(Image& img, const uint8_t* data, size_t size, const std::wstring& name, uint32_t page)
 {
     SourceMeta meta;
+    meta.wantExif = false;  // (a JPEG's comes all the same, for its colour space)
     ReadSourceMeta(data, size, name, meta, page);
     img.icc = std::move(meta.icc);
     // A JPEG with no profile: the colour space a camera's EXIF names (Adobe RGB, as DCF marks it). Not a camera RAW's:
@@ -374,7 +375,7 @@ bool LensMatters(const ImagePtr& img)
 // Images the camera colour option changes: camera RAWs developed on the GPU (those LibRaw develops keep its colour).
 bool GainMapMatters(const ImagePtr& img) { return img && img->gainMap; }
 bool ColorMatters(const ImagePtr& img) { return img && (img->decoder == "LibRaw (GPU Bayer)" || img->decoder == "LibRaw (GPU X-Trans)"); }
-// A camera RAW shown as the camera's embedded picture (Config > Develop RAW off): decoded again once it is to be
+// A camera RAW shown as the camera's embedded picture (Settings > Develop RAW files off): decoded again once it is to be
 // developed. A developed one is kept when the option goes off.
 bool EmbeddedRaw(const ImagePtr& img) { return img && img->decoder == "LibRaw (embedded picture)"; }
 } // namespace
@@ -960,7 +961,7 @@ void Loader::Worker()
                                     !(!cpuRoute && igpu_ && Jpeg2000ForIgpu(data.data(), data.size()));
             const bool rawPreview = IsRawData(data.data(), data.size(), name);
             const bool isTiff = DetectFormat(data.data(), data.size(), ExtensionOf(name)) == FileFormat::TIFF;
-            // Config > Develop RAW off: the camera's own embedded picture is the image (no development, neighbours too).
+            // Settings > Develop RAW files off: the camera's own embedded picture is the image (no development, neighbours too).
             // A RAW without a usable one (none, or a small icon) is developed as before.
             if (rawPreview && !job->rawDevelop) {
                 std::string perr;
@@ -988,6 +989,16 @@ void Loader::Worker()
                     showPreview(pv, t0);
                 }
             }
+            // A large lossy or recompressed JPEG XL gives its 1/8 picture from the one decode.
+            const std::function<void(const ImagePtr&)> jxlPreview = [&](const ImagePtr& pv) {
+                pv->xmp = xmpOf.xmp;
+                pv->xmpRead = true;
+                pv->xmpSidecar = xmpOf.xmpSidecar;
+                pv->xmpSidecarLater = xmpOf.xmpSidecarLater;
+                CopyIcc(*pv, xmpOf);
+                showPreview(pv, t0);
+            };
+            if (isCurrent && !job->preview) opt.preview = &jxlPreview;
             if (!img) img = DecodeMemory(data.data(), data.size(), name, err, opt);
             if (img) {
                 img->readMs = readMs;
@@ -999,7 +1010,7 @@ void Loader::Worker()
                 img->icc = std::move(xmpOf.icc);
                 img->exifSpace = xmpOf.exifSpace;
                 if ((isJ2k || img->format == "JPEG") && cpuRoute && img->decoderWhy.empty() && !IsGpuJpegDecoder(img->decoder))
-                    img->decoderWhy = !gpuDecode ? "Config > GPU codec is off"
+                    img->decoderWhy = !gpuDecode ? "the GPU codec is off in Settings"
                                                  : Format("other programs kept the GPU busy (GPU %d%%, CPU %d%%)", load.gpu, load.cpu);
             }
             data.Clear();

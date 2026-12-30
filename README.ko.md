@@ -28,12 +28,12 @@
 
 <sub>데이터 인용: Litjens, G., Bandi, P., Ehteshami Bejnordi, B., Geessink, O., Balkenhol, M., Bult, P., Halilovic, A., Hermsen, M., van de Loo, R., Vogels, R., Manson, Q. F., Stathonikos, N., Baidoshvili, A., van Diest, P., Wauters, C., van Dijk, M., van der Laak, J. (2018). 1399 H&E-stained sentinel lymph node sections of breast cancer patients: the CAMELYON dataset. GigaScience, 7(6), giy065. https://doi.org/10.1093/gigascience/giy065</sub>
 
-- Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL. ARM64용 Windows 11(스냅드래곤)은 소스에서 빌드하며 SIMD 코드는 NEON([빌드](docs/build.ko.md#arm64용-windows), 실제 PC에서는 아직 시험하지 못함)
+- Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL. ARM64용 Windows 11(스냅드래곤)은 [시험용 빌드](https://github.com/embistel/Deneb/releases)(이름에 arm64)가 있으며 SIMD 코드는 NEON([빌드](docs/build.ko.md#arm64용-windows), 실제 PC에서는 아직 시험하지 못함)
 - x64는 AVX2 지원 프로세서: 인텔 4세대 Core(Haswell, 2013) 이후, AMD Excavator(2015)·Ryzen(일부 펜티엄·셀러론·아톰에는 없음. 이 경우 Deneb와 설치 프로그램이 안내 후 중단)
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
 - JPEG는 GPU가 더 빠른 경우(재시작 마커 없는 8 MP 이상 사진, 프로그레시브는 1 MP 이상) NVIDIA nvJPEG GPU 디코딩, 그 밖에는 CPU 병렬 분할 디코딩
-- 오른쪽 아래 아이콘 바의 보정 패널을 클릭·드래그해 즉시 보정(Config > View adjust tools로 아이콘 바를 숨겨도 키와 메뉴로 열림): 밝기·대비(`B`), 톤 레벨(`H`: 나오는 히스토그램 위의 검정·중간·흰색 핸들, 드래그나 휠로 노출, Auto, HDR 이미지의 헤드룸), 색상 원 하나의 RGB 밸런스·색조·채도(`J`: 원 안의 점은 RGB, 링을 돌리면 색조, 안쪽 원을 넓히면 채도), GPU 히스토그램 위의 커브(`C`), 자동 색상(`T`): GPU로 계산하고 저장 전까지 픽셀과 따로 보관, CPU 대체 경로는 AVX2 + 멀티스레드 최적화. 드래그 중 Shift로 한 축에 고정
+- 오른쪽 아래 아이콘 바의 보정 패널을 클릭·드래그해 즉시 보정(Settings > View > Adjust tool icons로 아이콘 바를 숨겨도 키와 메뉴로 열림): 밝기·대비(`B`), 톤 레벨(`H`: 나오는 히스토그램 위의 검정·중간·흰색 핸들, 드래그나 휠로 노출, Auto, HDR 이미지의 헤드룸), 색상 원 하나의 RGB 밸런스·색조·채도(`J`: 원 안의 점은 RGB, 링을 돌리면 색조, 안쪽 원을 넓히면 채도), GPU 히스토그램 위의 커브(`C`), 자동 색상(`T`): GPU로 계산하고 저장 전까지 픽셀과 따로 보관, CPU 대체 경로는 AVX2 + 멀티스레드 최적화. 드래그 중 Shift로 한 축에 고정
 - 오른쪽 위의 측정 아이콘: 가로(`L`)·세로(`K`) 라인 프로파일(드래그한 만큼 넓어지는 띠), 정밀 히스토그램이 있는 영역 통계(`N`). min, max, mean, sd를 모든 CPU 코어로 계산
 - 색 관리: 이미지의 ICC 프로필(또는 CICP 색 정보, 카메라 JPEG의 EXIF가 밝힌 Adobe RGB, 없으면 sRGB)을 GPU에서 lcms2로 모니터 색으로 변환. 광색역 모니터에서 sRGB 사진이 과포화되지 않음
 - `Q`(File > Open in external editor)로 한 번 골라 둔 편집기(Photoshop, GIMP 등)에서 바로 열기
@@ -77,7 +77,8 @@
 | 45 MP JPEG, baseline 4:2:0 | 61 ms(CPU), 58 ms(nvJPEG) | **41 ms** |
 | 100 MP JPEG, baseline 4:2:0 | 104 ms(CPU) | **76 ms** |
 | 100 MP JPEG XL, JPEG 재압축 | 117 ms | **80 ms** |
-| 100 MP JPEG XL, 손실 | 191 ms | **145 ms** |
+
+1.7.19부터 JPEG를 재압축한 JPEG XL은 1기가픽셀까지 내장 GPU가 나눠 디코딩합니다(전에는 134 MP). 손실 JPEG XL은 CPU가 4개 이하의 스레드로 계산할 때만 나눕니다. 그보다 많으면 libjxl 단독이 그만큼 빠릅니다.
 
 실행할 때 여는 첫 이미지는 내장 GPU가 시작하기 전에 디코딩하므로 위의 화면 표시 시간은 그대로이고, 그다음 이미지부터 빨라집니다. 이 노트북에서 전원을 연결하고 뷰어로 보면 이 숫자만큼 빨라지지는 않습니다([성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#내장-gpu-1611부터) 참고).
 
@@ -91,16 +92,16 @@
 - **GPU HTJ2K / JPEG 2000**: nvJPEG2000(16384×4096을 약 40 ms), GPU가 없으면 타일 병렬 OpenJPH. 둘 다 비트 단위로 같은 결과.
 - **픽셀 값**: 확대하면 픽셀 격자와 픽셀마다의 값(8–16-bit, R/G/B)을 셰이더가 그립니다. 12/16-bit 값은 그대로 유지합니다.
 - **HDR**: PQ/HLG AVIF, HEIF, JPEG XL, PNG와 scRGB JPEG XR·JPEG XL(HDR 게임 캡처)을 SDR 모니터에서는 톤 매핑하고, Windows HDR을 켜면 모니터 최대 밝기로 보여 줍니다.
-- **실시간 밝기·대비·컬러·커브**: 아이콘 바나 키로 여는 패널 네 개: 정사각형 위의 밝기·대비(`B`), 히스토그램 위 띠의 톤 레벨(`H`: 검정·감마·흰색, 섀도·중간 톤 대비·하이라이트, 노출), 색상 원 하나의 RGB 밸런스·색조·채도(`J`), 히스토그램 위의 커브(`C`). 클릭하거나 드래그하면 바로 반영되고(Shift: 한 축 고정), `T`는 자동 색상입니다. 저장하기 전까지 픽셀은 그대로입니다. 사용 순서를 패널마다 그림으로: [색 보정 따라 하기](https://github.com/embistel/Deneb/blob/main/docs/color.ko.md).
+- **실시간 밝기·대비·컬러·커브**: 아이콘 바나 키로 여는 패널 네 개: 정사각형 위의 밝기·대비(`B`), 히스토그램 위 띠의 톤 레벨(`H`: 검정·감마·흰색, 섀도·중간 톤 대비·하이라이트, 노출), 색상 원 하나의 RGB 밸런스·색조·채도(`J`), 히스토그램 위의 커브(`C`). 클릭하거나 드래그하면 바로 반영되고(Shift: 한 축 고정), `T`는 자동 색상입니다. Settings > View > Adjust panel style을 *Classic*으로 두면 `B`, `H`, `J` 대신 슬라이더 패널 하나로 보정합니다. 편집에 이름을 붙여 저장했다가 다른 이미지에 불러올 수 있습니다(색 프리셋: `Ctrl+Shift+E` 저장, `Shift+E` 불러오기. 회색 이미지는 스트레치와 컬러 맵까지). 저장하기 전까지 픽셀은 그대로입니다. 사용 순서를 패널마다 그림으로: [색 보정 따라 하기](https://github.com/embistel/Deneb/blob/main/docs/color.ko.md).
 - **측정**: 화면에 보이는 구간의 가로(`L`)·세로(`K`) 라인 프로파일, 드래그한 폭의 띠에 대한 min, max, mean, sd와 포인터 위치의 값, 그 옆에 포인터로 bin마다 읽는 스펙트럼(FFT). ROI나 이미지 전체의 영역 통계와 코드값마다 한 칸인 히스토그램(`N`).
 - **ROI 복사·자르기·저장**: 클립보드에 16-bit PNG, 무손실 HTJ2K 저장, 다시 인코딩하지 않는 JPEG 무손실 자르기. ICC 프로파일·HDR 색 정보·EXIF를 유지합니다.
-- **이름 바꾸기처럼 작은 대화상자 하나로 다른 이름으로 저장**: 이름, 형식, JPEG·WebP 품질, 보정을 픽셀에 넣을지 XMP에 보관할지, 크기 바꿔 저장이면 크기까지: `800,600`은 잘라서 채우기·찌그러뜨리기·안에 맞추기 중에서, `800`은 긴 변, `50%`는 배율. 최근에 쓴 크기 10개를 기억합니다. `Ctrl+E`는 탐색기에서 파일 위치를 엽니다.
+- **이름 바꾸기처럼 작은 대화상자 하나로 다른 이름으로 저장**: 이름, 형식, JPEG·WebP·JPEG XL 품질, 보정을 픽셀에 넣을지 XMP에 보관할지, 크기 바꿔 저장이면 크기까지: `800,600`은 잘라서 채우기·찌그러뜨리기·안에 맞추기 중에서, `800`은 긴 변, `50%`는 배율. 최근에 쓴 크기 10개를 기억합니다. `Ctrl+E`는 탐색기에서 파일 위치를 엽니다.
 - **XMP: 별점, 라벨, 지점 태그, 픽셀을 바꾸지 않는 보정**: `Alt+1…5`로 별점(탐색기에도 표시), `Alt+6…9`로 색 라벨, `D`로 큰 이미지의 작은 지점에 이름 붙은 태그(`F3`으로 다음 태그로 이동), 이미지 전체의 보정은 픽셀을 그대로 두고 XMP에 보관할 수 있습니다(저장으로, 또는 다른 이름으로 저장해 새 파일에). 이 보정은 Lightroom과 darktable의 Lightroom 가져오기가 읽도록 Camera Raw 설정으로도 씁니다(노출, 채도, 나머지는 포인트 커브로). JPEG·PNG·WebP·TIFF는 다시 인코딩하지 않고 파일 안에, 다른 형식은 옆 파일에 쓰며(카메라 RAW는 Lightroom과 darktable이 읽는 `이름.xmp`, 두 프로그램이 이미 쓰고 있는 사이드카에는 Deneb 값만 넣음)(FITS 파일의 지점 태그는 FITS 방식대로 파일 안의 REGION 테이블에), 정보 패널에서 EXIF 다음에 XMP를 보여 줍니다. FITS 파일은 EXIF 자리에 헤더의 관측 정보(대상, 노출, 카메라, 망원경, WCS 등)를 보여 줍니다.
 - **회전·반전**: 크기와 상관없이 바로 돌아가고 픽셀 값은 바로 선 채로 보입니다. 키나 오른쪽 위의 버튼으로 하고, 버튼 아이콘도 이미지처럼 돌아가고 뒤집힙니다. 저장할 때 파일의 방향 태그에 둘지(JPEG, PNG, WebP, TIFF: 픽셀은 그대로, JPEG은 다시 인코딩하지 않음) 픽셀에 적용할지 고릅니다.
 - **컬러맵**: 그레이 이미지(8~16-bit, float)나 한 채널에 viridis·inferno를 셰이더로 입히며, 12/16-bit의 작은 차이도 구분됩니다. log helix는 선형 16-bit 하늘 프레임을 스트레치 없이 보여 주며, 하늘이 범위의 어디에 있든 별이 하늘과 다른 색으로 드러납니다. 왼쪽 컬러 막대를 클릭하면 클리핑 경고가 생기고, 드래그로 값 1 단위까지 맞춥니다.
 - **탐색기 썸네일**: `.jph`, `.jxl`, `.exr`, `.qoi`, `.svg`, `*.bmp.gz` …, Windows Store 코덱이 없는 PC의 AVIF·HEIC, 그리고 Windows가 미리 보지 못하는 JPEG(한 변 65,500 px 초과, 12비트, 무손실). HDR은 톤 매핑
-- **탐색기 배지**: 이미지 파일 아이콘에 붙는 표시로, 모든 보기(작은 아이콘, 자세히 포함)에서 보입니다. 사진에 EXIF가 있으면 정보 배지(흰 원 안의 검은 **i**), XMP에 지점 태그가 있으면 그 옆에 흰 **+**. 설치할 때 켤지 묻고(Windows가 관리자 권한을 한 번 요청), Config > Explorer badge로 켜고 끕니다.
-- **내 단축키와 설정**: 모든 단축키와 설정을 Config > Settings ...(Deneb 옆의 `deneb_config.exe`)나 `deneb_keys.ini` / `Deneb.ini`에서 바꿀 수 있습니다. Settings에서 OK나 Apply를 누르면 열려 있는 Deneb 창에 바로 반영되고, 파일을 직접 고쳤다면 창이 시작할 때나 Config > Reload config를 고를 때 읽습니다.
+- **탐색기 배지**: 이미지 파일 아이콘에 붙는 표시로, 모든 보기(작은 아이콘, 자세히 포함)에서 보입니다. 사진에 EXIF가 있으면 정보 배지(흰 원 안의 검은 **i**), XMP에 지점 태그가 있으면 그 옆에 흰 **+**. 설치할 때 켤지 묻고(Windows가 관리자 권한을 한 번 요청), Settings > Files & saving > Explorer badge로 켜고 끕니다.
+- **내 단축키와 설정**: 모든 단축키와 설정을 창 메뉴(Alt+Space)의 Settings ...(Deneb 옆의 `deneb_config.exe`)나 `deneb_keys.ini` / `Deneb.ini`에서 바꿀 수 있습니다. Settings에서 OK나 Apply를 누르면 열려 있는 Deneb 창에 바로 반영되고, 파일을 직접 고쳤다면 창이 시작할 때 읽습니다.
 
 각 기능이 어떻게 동작하는지: [기능과 동작 방식](https://github.com/embistel/Deneb/blob/main/docs/howto.ko.md).
 
@@ -124,7 +125,7 @@
 | [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소, DICOM)와 측정값 |
 | [빌드](https://github.com/embistel/Deneb/blob/main/docs/build.ko.md) | 소스에서 빌드, 도구, 소스 구조 |
 
-Deneb 안에서는 `F1`을 누르면 모든 키가 나옵니다.
+Deneb 안에서 `F1`을 누르면 이미지 위에 빠른 도움말이 나오고, 누를 때마다 지금 설정된 키와 마우스, 파일, 밝기와 색으로 넘어갑니다. 나머지 기능 전부와 키 바꾸기는 Settings(Alt+Space, `T`)의 *Keys & help* 페이지에 있습니다.
 
 ## 설치
 
@@ -136,7 +137,7 @@ Deneb 안에서는 `F1`을 누르면 모든 키가 나옵니다.
   앱을 프로그램이 바꾸지 못하게 막으므로, 해당 형식은 파일 우클릭 → 연결 프로그램 → 다른 앱 선택 → Deneb → 항상 으로 지정하거나,
   Windows 기본 앱 → 앱별 기본값 설정 → Deneb → 관리에서 지정하세요(Deneb이 여는 형식이 모두 나옵니다). 카메라 RAW
   (`.cr2` `.nef` `.arw` `.dng` …)가 다른 앱에 연결돼 있으면 설치 마지막에 기본 앱 설정을 열지 묻습니다.
-- 나중에 어떤 형식을 Deneb에 연결할지 바꾸려면 Config > Settings ... > *File types*에서 Deneb이 여는 형식마다
+- 나중에 어떤 형식을 Deneb에 연결할지 바꾸려면 Settings ... > *File types*에서 Deneb이 여는 형식마다
   체크를 켜고 끕니다(묶음별로, 지금 더블클릭하면 열리는 앱과 함께 표시). Apply를 누르면 체크한 형식은 설치 때처럼
   연결되고, 체크를 끈 형식은 Deneb이 빠지며 이전 기본 앱으로 돌아갑니다. 그 뒤 다시 설치하거나 `--register`를
   실행해도 뺀 형식은 그대로 둡니다. 다른 앱이 지정됐거나 Windows가 어느 앱으로 열지 묻는 형식은 사용자만

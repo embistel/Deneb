@@ -7,9 +7,10 @@
 //                                            the integrated GPU's JPEG engine, a JPEG XL with its last steps on the
 //                                            integrated GPU, an AVIF on its AV1 decoder, a HEIC on its HEVC decoder,
 //                                            an HTJ2K with its wavelet there, an OpenEXR's halves made floats there;
-//                                            --gap: idle that long before each)
+//                                            --gap: idle that long before each; --preview: when a large JPEG XL gives
+//                                            its 1/8 picture)
 //   (every decode: --threads N: on N threads at most, as a smaller CPU would; --no-igpu: the integrated GPU not used,
-//   as with Config > Integrated GPU off; --igpu-auto: its decoders up, each file given to it or not as the viewer
+//   as with Settings > Integrated GPU off; --igpu-auto: its decoders up, each file given to it or not as the viewer
 //   would after its first frame; --gpu-auto: CUDA up too; DENEB_IGPU_TEST=none
 //   in the environment: as on a PC without one, =fail: its decodes fail once set up, the CPU decodes again)
 //   deneb-cli pages <file> [--workers N] [--limit N] [--with-igpu] [--with-gpu] [--no-gates] [--free-gpu] [--first K] [--rounds R]
@@ -28,11 +29,14 @@
 //   deneb-cli selftest <dir>                 decode every supported file in a folder (and check the orientation
 //                                            arithmetic the rotated / flipped view and Save rely on)
 //   deneb-cli dump <file> <out.raw> [--page N]  write packed native pixels (N: a page of a multi-page TIFF or
-//                                            FITS, a frame of a DICOM file, 1-based)
+//                                            FITS, a frame of a DICOM file, 1-based; --preview: the 1/8 picture a
+//                                            large JPEG XL gives while it is decoded, in place of the whole)
 //   (info / hash / dump: --bayer off|RGGB|GRBG|GBRG|BGGR: a Bayer FITS frame raw, or debayered in that pattern)
 //   (every decode: --lens off: a camera RAW without its lens distortion corrected)
-//   deneb-cli encode <file> <out.png|.tif|.jph|.jpg>  re-encode (round-trip tests; PNG / TIFF / JPEG carry the
-//                                            input's ICC profile and EXIF as Save writes them; JPEG at quality 90)
+//   deneb-cli encode <file> <out.png|.tif|.jph|.jpg|.jxl|.bmp>  re-encode (round-trip tests; PNG / TIFF / JPEG / JPEG XL
+//                                            carry the input's ICC profile, EXIF and XMP as Save writes them, a .bmp its
+//                                            XMP beside it; JPEG at quality 90, a .jxl lossless or, with --lossy, at
+//                                            quality 90, a .bmp 8-bit)
 //                                            [--crop x,y,w,h] [--turn N] [--size W,H]  that part, turned as EXIF orientation
 //                                            N, resized: a map's TIFF keeps its place
 //   (every decode: --bands B | R,G,B | ndvi, ndwi, ndmi, mndwi, nbr | "(b4-b1)/(b4+b1)" | db, phase, intensity: what of a
@@ -277,7 +281,7 @@ void PrintInfo(const std::wstring& path, const Image& img)
     printf("\tcicp=%u/%u/%u%s\t%s", c.primaries, c.transfer, c.matrix, c.fullRange ? "" : " limited", ColorDescription(c).c_str());
     if (c.Managed()) {
         const ColorTransform t = MakeColorTransform(img, OutputInfo{});
-        printf("\t%s: content peak %.0f cd/m2%s", ColorShortName(c).c_str(), t.srcPeak, t.toneMap ? ", tone-mapped" : "");
+        printf("\t%s: content peak %.0f cd/m2%s", ColorShortName(c).c_str(), t.srcPeak, t.toneMap != ToneCurve::None ? ", tone-mapped" : "");
     }
     if (img.IsCmyk())
         printf("\tCMYK %s (%s, table %.0f ms)", WideToUtf8(img.cmyk->name).c_str(), WideToUtf8(img.cmyk->from).c_str(), img.cmyk->buildMs);
@@ -368,7 +372,7 @@ int wmain(int argc, wchar_t** argv)
         if (!wcscmp(argv[i], L"--gpu")) opt.j2kPath = opt.jpegPath = CpuGpu::ForceGpu;
         if (!wcscmp(argv[i], L"--igpu"))
             opt.j2kPath = opt.jpegPath = opt.jxlPath = opt.avifPath = opt.heifPath = opt.exrPath = CpuGpu::ForceIgpu;
-        if (!wcscmp(argv[i], L"--no-igpu")) opt.igpu = false;  // as Config > Integrated GPU off
+        if (!wcscmp(argv[i], L"--no-igpu")) opt.igpu = false;  // as Settings > Integrated GPU off
         if (!wcscmp(argv[i], L"--igpu-auto")) igpuAuto = true;
         if (!wcscmp(argv[i], L"--gpu-auto")) igpuAuto = cudaAuto = true;  // (CUDA too)
         if (!wcscmp(argv[i], L"--threads") && i + 1 < argc) SetMaxThreads(std::max(1, _wtoi(argv[i + 1])));  // a smaller CPU's
@@ -524,6 +528,12 @@ int wmain(int argc, wchar_t** argv)
         }
         double best = 1e30, sum = 0, bestDecode = 1e30, bestInflate = 1e30;
         ImagePtr last;
+        double tRun = 0;
+        const std::function<void(const ImagePtr&)> onPreview = [&](const ImagePtr& pv) {
+            printf("  1/%.0f picture %ux%u after %.1f ms (%.1f of them making it)\n", pv->scale, pv->width, pv->height, NowMs() - tRun, pv->decodeMs);
+        };
+        for (int i = 2; i < argc; ++i)
+            if (!wcscmp(argv[i], L"--preview")) opt.preview = &onPreview;
         for (int i = 0; i < n; ++i) {
             std::string err;
             if (gap) Sleep(DWORD(gap));
@@ -531,7 +541,7 @@ int wmain(int argc, wchar_t** argv)
                 HANDLE h = CreateFileW(fl[0].c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
                 if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
             }
-            const double t0 = NowMs();
+            const double t0 = tRun = NowMs();
             ImagePtr img = DecodeFile(fl[0], err, opt);
             const double t = NowMs() - t0;
             if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -914,8 +924,16 @@ int wmain(int argc, wchar_t** argv)
     } else if (cmd == L"dump" && files(2).size() >= 2) {
         const auto fl = files(2);
         std::string err;
+        ImagePtr eighth;
+        const std::function<void(const ImagePtr&)> onPreview = [&](const ImagePtr& pv) { eighth = pv; };
+        for (int i = 2; i < argc; ++i)
+            if (!wcscmp(argv[i], L"--preview")) opt.preview = &onPreview;
         ImagePtr img = DecodeFile(fl[0], err, opt);
         if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
+        if (opt.preview) {
+            if (!eighth) { printf("no 1/8 picture\n"); return 1; }
+            img = eighth;
+        }
         // --rgb: a CMYK image's colours (through its profile, as the viewer draws them) instead of its inks
         bool rgb = false;
         for (int i = 2; i < argc; ++i) rgb = rgb || !wcscmp(argv[i], L"--rgb");
@@ -1068,6 +1086,8 @@ int wmain(int argc, wchar_t** argv)
             ReadSourceMeta(argv[2], meta);
             if (!result) ok = false;
             else if (ext == L"tif" || ext == L"tiff") ok = EncodeTiff(*result, out, err, &meta);
+            else if (ext == L"jxl") ok = EncodeJxl(*result, 90, true, data, err, &meta) && WriteWholeFile(out, data.data(), data.size(), err);
+            else if (ext == L"bmp") ok = EncodeBmp(*result, data, err) && WriteWholeFile(out, data.data(), data.size(), err);
             else ok = EncodePng(*result, data, err, &meta) && WriteWholeFile(out, data.data(), data.size(), err);
         }
         if (ok) printf("OK adjust on the %s %.1f ms, write %.1f ms%s%s\n", baked.onGpu ? "GPU" : "CPU", applyMs, NowMs() - t1,
@@ -1414,7 +1434,7 @@ int wmain(int argc, wchar_t** argv)
         ImagePtr img = DecodeFile(argv[2], err, opt);
         if (!img) { printf("FAIL %s\n", err.c_str()); return 1; }
         std::wstring out = argv[3], ext = ExtensionOf(out);
-        // --lossy (JXL), --effort=N and --faster_decoding=N (JXL lossless/lossy), --repeat=N (best of N encodes).
+        // --lossy (JXL), --effort=N and --faster_decoding=N (JXL lossless/lossy, the test encoder's), --repeat=N (best of N encodes).
         bool lossy = false;
         int effort = 0, decodingSpeed = 0, repeat = 1;
         for (int i = 4; i < argc; ++i) {
@@ -1436,6 +1456,11 @@ int wmain(int argc, wchar_t** argv)
         SourceMeta meta;  // PNG / TIFF / JPEG as Save writes them: the input's ICC profile and EXIF
         ReadSourceMeta(argv[2], meta);
         AddExifSpaceIcc(meta, argv[2]);
+        // (and its XMP, as Save writes it: a TIFF's and a JPEG XL's from meta, a PNG's and a JPEG's put in after the
+        // encoding, a BMP's beside the file)
+        Xmp xmpIn;
+        const bool hasXmp = xmpIn.Parse(ReadXmpPacket(argv[2]));
+        if (hasXmp) meta.xmp = xmpIn.Serialize(kXmpPadding);
         if (ext == L"tif" || ext == L"tiff") {
             const double t0 = NowMs();
             ok = EncodeTiff(*img, out, err, &meta);
@@ -1444,7 +1469,11 @@ int wmain(int argc, wchar_t** argv)
             Buffer b;
             for (int r = 0; r < repeat && ok; ++r) {
                 const double t0 = NowMs();  // the encoder call only: not the input decode or the file write
-                ok = ext == L"jxl" ? TestEncodeJxl(*img, b, lossy, effort, decodingSpeed, err)
+                // (a .jxl as Save writes it: lossless, or lossy at quality 90 with --lossy; an effort or a decoding speed asked for: the test encoder's)
+                ok = ext == L"jxl" ? (effort || decodingSpeed ? TestEncodeJxl(*img, b, lossy, effort, decodingSpeed, err)
+                                                             : EncodeJxl(*img, 90, !lossy, b, err, &meta))
+                   : ext == L"bmp" ? EncodeBmp(*img, b, err)
+                   : ext == L"webp" ? EncodeWebp(*img, 90, !lossy, b, err, &meta)
                    : ext == L"jls" ? TestEncodeJls(*img, b, err)
                    : ext == L"exr" ? TestEncodeExr(*img, b, err)
                    : ext == L"jph" ? EncodeJph(*img, b, err)
@@ -1452,7 +1481,13 @@ int wmain(int argc, wchar_t** argv)
                    : EncodePng(*img, b, err, &meta);
                 best = std::min(best, NowMs() - t0);
             }
+            if (ok && ext == L"jph") AddJphExif(b, meta, img->width, img->height);
+            if (ok && hasXmp && (ext == L"png" || ext == L"jpg" || ext == L"jpeg") && !EmbedXmp(b, &xmpIn, err)) ok = false;
             if (ok) ok = WriteWholeFile(out, b.data(), b.size(), err);
+            if (ok && hasXmp && ext == L"bmp") {  // beside it (name.bmp.xmp), as Save writes a BMP's
+                std::string e;
+                if (!WriteXmp(out, xmpIn, e, XmpWrite::Replace)) ok = false, err = e;
+            }
         }
         if (ok) printf("OK encode %.1f ms\n", best);
         else printf("FAIL %s\n", err.c_str());

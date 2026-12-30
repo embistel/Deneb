@@ -755,6 +755,14 @@ void AdjustHistory::Record(const AdjustSet& before, const AdjustSet& after)
     redo_.clear();
 }
 
+bool AdjustHistory::TakeBack(AdjustSet& set)
+{
+    if (undo_.empty()) return false;
+    set = std::move(undo_.back());
+    undo_.pop_back();
+    return true;
+}
+
 bool AdjustHistory::Undo(AdjustSet& set)
 {
     if (undo_.empty()) return false;

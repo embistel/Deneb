@@ -1,0 +1,139 @@
+--- a/lib/jxl/dec_frame.cc
++++ b/lib/jxl/dec_frame.cc
+@@ -59,6 +59,7 @@
+ namespace jxl {
+ thread_local DenebJpegHooks* g_deneb_jpeg_hooks = nullptr;
+ thread_local DenebXybHooks* g_deneb_xyb_hooks = nullptr;
++thread_local DenebDcHooks* g_deneb_dc_hooks = nullptr;
+ }  // namespace jxl
+ 
+ namespace jxl {
+@@ -399,6 +400,58 @@
+   return true;
+ }
+ 
++void FrameDecoder::DenebShowDc() const {
++  const DenebDcHooks* hooks = g_deneb_dc_hooks;
++  const FrameHeader& fh = frame_header_;
++  if (!hooks || !hooks->dc || fh.encoding != FrameEncoding::kVarDCT ||
++      fh.frame_type != FrameType::kRegularFrame || !fh.is_last ||
++      fh.nonserialized_is_preview || fh.custom_size_or_origin ||
++      fh.upsampling != 1 || NeedsBlending(fh) ||
++      (fh.flags & (FrameHeader::kPatches | FrameHeader::kSplines)) != 0) {
++    return;
++  }
++  const ImageMetadata& metadata = fh.nonserialized_metadata->m;
++  const Image3F& dc = *dec_state_->shared->dc;
++  DenebDcFrame f;
++  f.width = frame_dim_.xsize;
++  f.height = frame_dim_.ysize;
++  f.orientation = static_cast<int>(metadata.GetOrientation());
++  if (fh.color_transform == ColorTransform::kXYB) {
++    const OutputEncodingInfo& out = dec_state_->output_encoding_info;
++    if (!metadata.xyb_encoded || !out.color_encoding.Tf().IsSRGB() ||
++        out.desired_intensity_target != out.orig_intensity_target) {
++      return;
++    }
++    f.transform = DenebDcFrame::kXYB;
++    f.opsin = DenebOpsinOf(out.opsin_params);
++  } else {
++    if (metadata.xyb_encoded) return;
++    f.transform = fh.color_transform == ColorTransform::kYCbCr
++                      ? DenebDcFrame::kYCbCr
++                      : DenebDcFrame::kNone;
++  }
++  if (dc.xsize() < frame_dim_.xsize_blocks ||
++      dc.ysize() < frame_dim_.ysize_blocks) {
++    return;
++  }
++  f.stride = dc.PixelsPerRow();
++  for (size_t c = 0; c < 3; c++) {
++    f.plane[c] = dc.ConstPlaneRow(c, 0);
++    f.hshift[c] = static_cast<int>(fh.chroma_subsampling.HShift(c));
++    f.vshift[c] = static_cast<int>(fh.chroma_subsampling.VShift(c));
++  }
++  if (decoded_->IsJPEG()) {
++    // The JPEG's own DC coefficients (ClearDCMul): 8 x the mean, by the table
++    // ProcessACGlobal has checked.
++    const std::vector<QuantEncoding>& qe =
++        dec_state_->shared_storage.matrices.encodings();
++    for (size_t c = 0; c < 3; c++) {
++      f.mul[c] = (*qe[0].qraw.qtable)[c * 64] * (1.0f / (8 * 255));
++    }
++  }
++  hooks->dc(hooks->user, f);
++}
++
+ Status FrameDecoder::AllocateOutput() {
+   if (allocated_) return true;
+   modular_frame_decoder_.MaybeDropFullImage();
+@@ -709,6 +762,7 @@
+         frame_header_, &frame_header_.nonserialized_metadata->m, decoded_,
+         pipeline_options));
+     JXL_RETURN_IF_ERROR(FinalizeDC());
++    if (!decoded_->IsJPEG()) DenebShowDc();
+     JXL_RETURN_IF_ERROR(AllocateOutput());
+     if (progressive_detail_ >= JxlProgressiveDetail::kDC) {
+       MarkSections(sections, num, section_status);
+@@ -718,6 +772,7 @@
+ 
+   if (finalized_dc_ && ac_global_sec != num && !decoded_ac_global_) {
+     JXL_RETURN_IF_ERROR(ProcessACGlobal(sections[ac_global_sec].br));
++    if (decoded_->IsJPEG()) DenebShowDc();  // (its quantization is known now)
+     section_status[ac_global_sec] = SectionStatus::kDone;
+   }
+ 
+--- a/lib/jxl/dec_frame.h
++++ b/lib/jxl/dec_frame.h
+@@ -279,6 +279,8 @@
+   Status ProcessDCGlobal(BitReader* br);
+   Status ProcessDCGroup(size_t dc_group_id, BitReader* br);
+   Status FinalizeDC();
++  // Deneb (deneb_hooks.h): the DC shown to the caller's hook, when there is one and the DC is the image at 1/8.
++  void DenebShowDc() const;
+   Status AllocateOutput();
+   Status ProcessACGlobal(BitReader* br);
+   Status ProcessACGroup(size_t ac_group_id, BitReader* JXL_RESTRICT* br,
+--- a/lib/jxl/deneb_hooks.h
++++ b/lib/jxl/deneb_hooks.h
+@@ -1,7 +1,8 @@
+ // Deneb (an image viewer): lets the caller of a decode take a frame out before libjxl makes pixels of it, into memory
+ // it gives (buffers the integrated GPU reads in place), so the GPU does the rest while libjxl still decodes:
+ //   - a JPEG-recompressed frame: its JPEG coefficients (DenebJpegHooks), no JPEG written;
+-//   - a lossy (XYB) frame: its X, Y, B planes (DenebXybHooks), no 8-bit sRGB made.
++//   - a lossy (XYB) frame: its X, Y, B planes (DenebXybHooks), no 8-bit sRGB made;
++// or look at a frame's DC, the picture at 1/8, while the rest of it is still to be decoded (DenebDcHooks).
+ // The hooks are the calling thread's (set around JxlDecoderProcessInput on the thread that calls it): libjxl reads
+ // them there as a frame is set up and keeps them with the frame, so decodes on other threads are not affected.
+ #ifndef LIB_JXL_DENEB_HOOKS_H_
+@@ -68,5 +69,30 @@
+ };
+ // The calling thread's, or null.
+ extern thread_local DenebXybHooks* g_deneb_xyb_hooks;
++
++// The DC of a frame: a sample for each 8 x 8 block, the block's mean before libjxl's filters.
++struct DenebDcFrame {
++  size_t width = 0, height = 0;  // the frame's pixels as stored (before the orientation)
++  int orientation = 1;           // the image's, 1 .. 8
++  enum Transform { kXYB, kNone, kYCbCr } transform = kXYB;
++  // X, Y, B; the image's own channels; or Cb, Y, Cr (Y less 128 / 255). `stride` samples a row, rows and columns of
++  // blocks counted in channel c's own grid: the frame's >> vshift[c] and >> hshift[c]. A sample times mul[c] is in the
++  // units of libjxl's colour stages (1.0: the largest code).
++  const float* plane[3] = {};
++  size_t stride = 0;
++  int hshift[3] = {}, vshift[3] = {};
++  float mul[3] = {1.0f, 1.0f, 1.0f};
++  DenebOpsin opsin = {};  // kXYB: to linear light in the output's primaries, 1.0 its white
++};
++struct DenebDcHooks {
++  void* user = nullptr;
++  // Called on the calling thread, at most once a frame, as soon as the DC of a lossy or JPEG-recompressed frame is
++  // decoded (all the rest of the frame waits until it returns), when the DC says how the image will look: the
++  // image's last frame, drawn as it is, without patches, splines or upsampling; from XYB only to an output with the
++  // sRGB transfer function. The planes are valid during the call only.
++  void (*dc)(void* user, const DenebDcFrame& frame) = nullptr;
++};
++// The calling thread's, or null.
++extern thread_local DenebDcHooks* g_deneb_dc_hooks;
+ }  // namespace jxl
+ #endif

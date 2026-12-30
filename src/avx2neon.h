@@ -435,6 +435,14 @@ DENEB_NEON_FN __m128i deneb_slli128(__m128i a)
 }
 DENEB_NEON_FN __m128i _mm_add_epi16(__m128i a, __m128i b) { return {vreinterpretq_u8_u16(vaddq_u16(vreinterpretq_u16_u8(a.v), vreinterpretq_u16_u8(b.v)))}; }
 DENEB_NEON_FN __m128i _mm_sub_epi16(__m128i a, __m128i b) { return {vreinterpretq_u8_u16(vsubq_u16(vreinterpretq_u16_u8(a.v), vreinterpretq_u16_u8(b.v)))}; }
+DENEB_NEON_FN __m128i _mm_add_epi32(__m128i a, __m128i b) { return {vreinterpretq_u8_u32(vaddq_u32(vreinterpretq_u32_u8(a.v), vreinterpretq_u32_u8(b.v)))}; }
+DENEB_NEON_FN __m128i _mm_cvtepu8_epi32(__m128i a) { return {vreinterpretq_u8_u32(vmovl_u16(vget_low_u16(vmovl_u8(vget_low_u8(a.v)))))}; }
+DENEB_NEON_FN __m128i _mm_cvtepu16_epi32(__m128i a) { return {vreinterpretq_u8_u32(vmovl_u16(vget_low_u16(vreinterpretq_u16_u8(a.v))))}; }
+DENEB_NEON_FN __m128i _mm_min_epu8(__m128i a, __m128i b) { return {vminq_u8(a.v, b.v)}; }
+DENEB_NEON_FN __m128i _mm_max_epu8(__m128i a, __m128i b) { return {vmaxq_u8(a.v, b.v)}; }
+DENEB_NEON_FN __m128i _mm_min_epu16(__m128i a, __m128i b) { return {vreinterpretq_u8_u16(vminq_u16(vreinterpretq_u16_u8(a.v), vreinterpretq_u16_u8(b.v)))}; }
+DENEB_NEON_FN __m128i _mm_max_epu16(__m128i a, __m128i b) { return {vreinterpretq_u8_u16(vmaxq_u16(vreinterpretq_u16_u8(a.v), vreinterpretq_u16_u8(b.v)))}; }
+DENEB_NEON_FN void _mm_store_si128(__m128i* p, __m128i a) { vst1q_u8(reinterpret_cast<uint8_t*>(p), a.v); }
 DENEB_NEON_FN __m128i _mm_abs_epi16(__m128i a) { return {vreinterpretq_u8_s16(vabsq_s16(vreinterpretq_s16_u8(a.v)))}; }
 DENEB_NEON_FN __m128i _mm_min_epi16(__m128i a, __m128i b) { return {vreinterpretq_u8_s16(vminq_s16(vreinterpretq_s16_u8(a.v), vreinterpretq_s16_u8(b.v)))}; }
 DENEB_NEON_FN __m128i _mm_cmpeq_epi16(__m128i a, __m128i b) { return {vreinterpretq_u8_u16(vceqq_u16(vreinterpretq_u16_u8(a.v), vreinterpretq_u16_u8(b.v)))}; }

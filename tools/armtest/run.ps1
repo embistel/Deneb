@@ -132,6 +132,31 @@ foreach ($e in $entries) {
 }
 if ($right -eq $entries.Count) { Good "$right files" } else { Say "      $right of $($entries.Count) files right" }
 
+Title 'Saving against x64'
+# The same file, byte for byte; a lossy one may differ where a library's NEON code rounds in its own way: then its size and
+# its pixels are held against those of x64's file, and a lossless one's pixels against x64's.
+$saves = [IO.File]::ReadAllText((Join-Path $kit 'expected\saves.json')) | ConvertFrom-Json
+$same = 0; $near = 0
+foreach ($s in $saves) {
+    $to = Join-Path $work ('save-' + $s.file); $what = "$($s.source) as $($s.file.Substring($s.source.Length + 1))"
+    $r = Run $cli (@('encode', (Join-Path $samples $s.source), $to) + @($s.options)) 600
+    if ($s.error) { if ($r.code -eq '1') { $same++ } else { Bad "$what`: x64 refuses it, here exit $($r.code) $($r.out)" }; continue }
+    if ($r.code -ne '0') { Bad "$what`: exit $($r.code) $($r.out)"; continue }
+    if ((Get-FileHash $to -Algorithm SHA256).Hash -eq $s.sha256) { $same++; Remove-Item $to; continue }
+    $p = ((Run $cli @('hash', $to, '--cpu', '--no-igpu') 600).out -split "`r?`n")[-1] -split "`t"
+    $size = '{0:+0.00;-0.00;0.00}% in size' -f (100.0 * ((Get-Item $to).Length - $s.bytes) / $s.bytes)
+    if ($p[0] -eq $s.pixels) { $near++; Say "      $what`: other bytes ($size), the same pixels"; Remove-Item $to; continue }
+    $b = Join-Path $kit "expected\saves\$($s.file)"
+    if (-not (Test-Path $b)) { Bad "$what`: lossless, and other pixels than x64's file"; continue }
+    $null = Run $cli @('dump', $to, (Join-Path $work 'here.raw'), '--cpu', '--no-igpu') 600
+    $null = Run $cli @('dump', $b, (Join-Path $work 'x64.raw'), '--cpu', '--no-igpu') 600
+    $d = Apart (Join-Path $work 'here.raw') (Join-Path $work 'x64.raw') $p[3] 2
+    $line = "$what`: $size, $($d.text)"
+    if ([Math]::Abs((Get-Item $to).Length - $s.bytes) -le 0.01 * $s.bytes -and $d.over -le 0.01) { $near++; Say "      $line" } else { Bad $line }
+    Remove-Item $to
+}
+if ($same + $near -eq $saves.Count) { Good "$same of $($saves.Count) the same file or refusal, $near near enough" }
+
 Title 'The same file ten times, on every thread'
 # ARM64 may show one thread's writes to another in another order than x64: what a missing barrier breaks, it breaks now and
 # then, in a few pixels. So any difference between two decodes is wrong, however small.
@@ -213,6 +238,16 @@ if (-not $Quick) {
             if ($r.out -match 'best ([\d.]+) ms') { $Matches[1] } else { "($($r.code))" }
         }
         Say ("      {0,-10} {1,6} MB {2,-16} {3,9} {4,9} {5,9}" -f $e.file, $e.mb, $e.size, $times[0], $times[1], $times[2])
+    }
+    Title 'Saving: times (ms, best of 5, the encoder alone: ARM64, x64 emulated)'
+    $largestSave = ($saves | Where-Object { -not $_.error } | Sort-Object bytes -Descending | Select-Object -First 1).source
+    foreach ($s in ($saves | Where-Object { $_.source -eq $largestSave -and -not $_.error })) {
+        $times = foreach ($c in $cli, $emulated) {
+            if ($c -eq $emulated -and -not $emulates) { '-'; continue }
+            $r = Run $c (@('encode', (Join-Path $samples $s.source), (Join-Path $work ('time-' + $s.file)), '--repeat=5') + @($s.options)) 600
+            if ($r.out -match 'encode ([\d.]+) ms') { $Matches[1] } else { "($($r.code))" }
+        }
+        Say ("      {0,-22} {1,9} {2,9}" -f $s.file, $times[0], $times[1])
     }
     Title 'Start-up: the first picture (Deneb.exe --log, three times)'
     $trace = Join-Path $env:TEMP 'deneb.log'

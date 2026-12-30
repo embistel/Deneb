@@ -1,22 +1,24 @@
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
-index d85fc23..017d72f 100644
+index d85fc23..81ab1f0 100644
 --- a/src/core/CMakeLists.txt
 +++ b/src/core/CMakeLists.txt
-@@ -112,7 +112,8 @@ else()
+@@ -112,7 +112,10 @@ else()
      endif()
  
      if (("${OJPH_TARGET_ARCH}" MATCHES "OJPH_ARCH_ARM") OR MULTI_GEN_ARM64)
 -
 +      # Deneb: the SSE, SSE2 and SSSE3 kernels as NEON, by sse2neon (64-bit ARM; the include folder is the port's)
 +      list(APPEND SOURCES ${CODESTREAM_SSE} ${CODESTREAM_SSE2} ${CODING_SSSE3} ${TRANSFORM_SSE} ${TRANSFORM_SSE2})
++      # and the AVX2 block encoder, which has a NEON header of its own
++      list(APPEND SOURCES coding/ojph_block_encoder_avx2.cpp)
      endif()
  
      if (("${OJPH_TARGET_ARCH}" MATCHES "OJPH_ARCH_PPC64")
 diff --git a/src/core/codestream/ojph_codeblock_fun.cpp b/src/core/codestream/ojph_codeblock_fun.cpp
-index 27a5623..1e74f09 100644
+index 27a5623..5b58d94 100644
 --- a/src/core/codestream/ojph_codeblock_fun.cpp
 +++ b/src/core/codestream/ojph_codeblock_fun.cpp
-@@ -261,6 +261,24 @@ namespace ojph {
+@@ -261,6 +261,28 @@ namespace ojph {
  
      #elif defined(OJPH_ARCH_ARM)
  
@@ -24,6 +26,10 @@ index 27a5623..1e74f09 100644
 +      if (get_cpu_ext_level() >= ARM_CPU_EXT_LEVEL_ASIMD) {
 +        mem_clear = sse_mem_clear;
 +        decode_cb32 = ojph_decode_codeblock_ssse3;
++        // (the AVX2 block encoder, its lanes in pairs of NEON registers: coding/ojph_block_encoder_neon.h)
++        encode_cb32 = ojph_encode_codeblock_avx2;
++        bool result = initialize_block_encoder_tables_avx2();
++        assert(result); ojph_unused(result);
 +        find_max_val32 = sse2_find_max_val32;
 +        find_max_val64 = sse2_find_max_val64;
 +        if (reversible) {
@@ -102,6 +108,356 @@ index 2a98bd7..0c1ef21 100644
  
  #include <string>
  #include <iostream>
+diff --git a/src/core/coding/ojph_block_encoder_avx2.cpp b/src/core/coding/ojph_block_encoder_avx2.cpp
+index e2ab231..96d8145 100644
+--- a/src/core/coding/ojph_block_encoder_avx2.cpp
++++ b/src/core/coding/ojph_block_encoder_avx2.cpp
+@@ -44,13 +44,13 @@
+ #else
+ 
+ #include "ojph_arch.h"
+-#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64)
++#if defined(OJPH_ARCH_I386) || defined(OJPH_ARCH_X86_64) || defined(OJPH_ARCH_ARM)
+ 
+ #include <cassert>
+ #include <cstring>
+ #include <cstdint>
+ #include <climits>
+-#include <immintrin.h>
++#include "ojph_block_encoder_neon.h"  // (Deneb: this copy is ARM64's; AVX2's names as NEON)
+ #include <mutex>
+ 
+ #include "ojph_mem.h"
+@@ -560,7 +560,7 @@ namespace ojph {
+         ff_detect &= valid_mask;
+ 
+         if (likely(ff_detect == 0)) {
+-          memcpy(msp->buf + msp->pos, &word, (size_t)n_bytes);
++          memcpy(msp->buf + msp->pos, &word, 8);  // (Deneb: all 8, no call; what is past n_bytes is written over)
+           msp->pos += (ui32)n_bytes;
+           if (n_bytes < 8)
+             msp->tmp >>= (n_bytes * 8);
+@@ -570,7 +570,7 @@ namespace ojph {
+         } else {
+           int ff_pos = (int)(count_trailing_zeros(ff_detect) >> 3);
+           int safe = ff_pos + 1;
+-          memcpy(msp->buf + msp->pos, &word, (size_t)safe);
++          memcpy(msp->buf + msp->pos, &word, 8);
+           msp->pos += (ui32)safe;
+           int bits = safe * 8;
+           if (bits < 64)
+@@ -657,21 +657,10 @@ namespace ojph {
+ #define ZERO _mm256_setzero_si256()
+ #define ONE  _mm256_set1_epi32(1)
+ 
+-// https://stackoverflow.com/a/58827596
+-inline __m256i avx2_lzcnt_epi32(__m256i v) {
+-    // prevent value from being rounded up to the next power of two
+-    v = _mm256_andnot_si256(_mm256_srli_epi32(v, 8), v);  // keep 8 MSB
+-
+-    v = _mm256_castps_si256(_mm256_cvtepi32_ps(v));    // convert an integer to float
+-    v = _mm256_srli_epi32(v, 23);                   // shift down the exponent
+-    v = _mm256_subs_epu16(_mm256_set1_epi32(158), v);  // undo bias
+-    v = _mm256_min_epi16(v, _mm256_set1_epi32(32));    // clamp at 32
+-
+-    return v;
+-}
++inline __m256i avx2_lzcnt_epi32(__m256i v) { return deneb_clz(v); }
+ 
+ inline __m256i avx2_cmpneq_epi32(__m256i v, __m256i v2) {
+-    return _mm256_xor_si256(_mm256_cmpeq_epi32(v, v2), _mm256_set1_epi32((int32_t)0xffffffff));
++    return deneb_not(_mm256_cmpeq_epi32(v, v2));
+ }
+ 
+ static void proc_pixel(__m256i *src_vec, ui32 p,
+@@ -720,8 +709,6 @@ static void proc_pixel(__m256i *src_vec, ui32 p,
+         /* } */
+     }
+ 
+-    const __m256i idx = _mm256_set_epi32(7, 5, 3, 1, 6, 4, 2, 0);
+-
+     /* Reorder from
+      * *_vec[0]:[0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [0, 6], [0, 7]
+      * *_vec[1]:[1, 0], [1, 1], [1, 2], [1, 3], [1, 4], [1, 5],.[1, 6], [1, 7]
+@@ -735,20 +722,20 @@ static void proc_pixel(__m256i *src_vec, ui32 p,
+      */
+     __m256i tmp1, tmp2;
+     for (ui32 i = 0; i < 2; ++i) {
+-        tmp1 = _mm256_permutevar8x32_epi32(_eq_vec[0 + i], idx);
+-        tmp2 = _mm256_permutevar8x32_epi32(_eq_vec[2 + i], idx);
+-        eq_vec[0 + i] = _mm256_permute2x128_si256(tmp1, tmp2, (0 << 0) + (2 << 4));
+-        eq_vec[2 + i] = _mm256_permute2x128_si256(tmp1, tmp2, (1 << 0) + (3 << 4));
+-
+-        tmp1 = _mm256_permutevar8x32_epi32(_s_vec[0 + i], idx);
+-        tmp2 = _mm256_permutevar8x32_epi32(_s_vec[2 + i], idx);
+-        s_vec[0 + i] = _mm256_permute2x128_si256(tmp1, tmp2, (0 << 0) + (2 << 4));
+-        s_vec[2 + i] = _mm256_permute2x128_si256(tmp1, tmp2, (1 << 0) + (3 << 4));
+-
+-        tmp1 = _mm256_permutevar8x32_epi32(val_vec[0 + i], idx);
+-        tmp2 = _mm256_permutevar8x32_epi32(val_vec[2 + i], idx);
+-        _rho_vec[0 + i] = _mm256_permute2x128_si256(tmp1, tmp2, (0 << 0) + (2 << 4));
+-        _rho_vec[2 + i] = _mm256_permute2x128_si256(tmp1, tmp2, (1 << 0) + (3 << 4));
++        tmp1 = deneb_even_odd(_eq_vec[0 + i]);
++        tmp2 = deneb_even_odd(_eq_vec[2 + i]);
++        eq_vec[0 + i] = _mm256_permute2x128_si256(tmp1, tmp2, 0x20);
++        eq_vec[2 + i] = _mm256_permute2x128_si256(tmp1, tmp2, 0x31);
++
++        tmp1 = deneb_even_odd(_s_vec[0 + i]);
++        tmp2 = deneb_even_odd(_s_vec[2 + i]);
++        s_vec[0 + i] = _mm256_permute2x128_si256(tmp1, tmp2, 0x20);
++        s_vec[2 + i] = _mm256_permute2x128_si256(tmp1, tmp2, 0x31);
++
++        tmp1 = deneb_even_odd(val_vec[0 + i]);
++        tmp2 = deneb_even_odd(val_vec[2 + i]);
++        _rho_vec[0 + i] = _mm256_permute2x128_si256(tmp1, tmp2, 0x20);
++        _rho_vec[2 + i] = _mm256_permute2x128_si256(tmp1, tmp2, 0x31);
+     }
+ 
+     e_qmax_vec = _mm256_max_epi32(eq_vec[0], eq_vec[1]);
+@@ -922,9 +909,9 @@ static void update_lep(ui32 x, __m256i &prev_e_val_vec,
+      * lep[0] = (ui8)e_q[3];
+      * Compare e_q[1] with e_q[3] of the prevous round.
+      */
+-    auto tmp = _mm256_permutevar8x32_epi32(eq_vec[3], left_shift);
+-    tmp = _mm256_insert_epi32(tmp, _mm_cvtsi128_si32(_mm256_castsi256_si128(prev_e_val_vec)), 0);
+-    prev_e_val_vec = _mm256_insert_epi32(ZERO, _mm256_extract_epi32(eq_vec[3], 7), 0);
++    auto tmp = deneb_up(eq_vec[3]);
++    tmp = deneb_first_from_first(tmp, prev_e_val_vec);
++    prev_e_val_vec = deneb_first_alone_of_last(eq_vec[3]);
+     e_val_vec[x] = _mm256_max_epi32(eq_vec[1], tmp);
+ }
+ 
+@@ -937,9 +924,9 @@ static void update_lcxp(ui32 x, __m256i &prev_cx_val_vec,
+      * lcxp[0] = (ui8)((rho[0] & 8) >> 3);
+      * Or (rho[0] & 2) and (rho[0] of the previous round & 8).
+      */
+-    auto tmp = _mm256_permutevar8x32_epi32(rho_vec, left_shift);
+-    tmp = _mm256_insert_epi32(tmp, _mm_cvtsi128_si32(_mm256_castsi256_si128(prev_cx_val_vec)), 0);
+-    prev_cx_val_vec = _mm256_insert_epi32(ZERO, _mm256_extract_epi32(rho_vec, 7), 0);
++    auto tmp = deneb_up(rho_vec);
++    tmp = deneb_first_from_first(tmp, prev_cx_val_vec);
++    prev_cx_val_vec = deneb_first_alone_of_last(rho_vec);
+ 
+     tmp = _mm256_and_si256(tmp, _mm256_set1_epi32(8));
+     tmp = _mm256_srli_epi32(tmp, 3);
+@@ -978,23 +965,12 @@ static __m256i proc_cq2(ui32 x, __m256i *cx_val_vec, __m256i &rho_vec,
+ {
+     // c_q[i + 1] = (lcxp[i + 1] + (lcxp[i + 2] << 2))
+     //            | (((rho[i] & 4) >> 1) | ((rho[i] & 8) >> 2));
+-    auto lcxp1_vec = _mm256_permutevar8x32_epi32(cx_val_vec[x], right_shift);
+-    auto tmp = _mm256_permutevar8x32_epi32(lcxp1_vec, right_shift);
+-
+-#ifdef OJPH_ARCH_X86_64
+-    tmp = _mm256_insert_epi64(tmp,
+-      _mm_cvtsi128_si64(_mm256_castsi256_si128(cx_val_vec[x + 1])), 3);
+-#elif (defined OJPH_ARCH_I386)
+-    int lsb = _mm_cvtsi128_si32(_mm256_castsi256_si128(cx_val_vec[x + 1]));
+-    tmp = _mm256_insert_epi32(tmp, lsb, 6);
+-    int msb = _mm_extract_epi32(_mm256_castsi256_si128(cx_val_vec[x + 1]), 1);
+-    tmp = _mm256_insert_epi32(tmp, msb, 7);
+-#else
+-    #error Error unsupport compiler
+-#endif
++    auto lcxp1_vec = deneb_down(cx_val_vec[x]);
++    auto tmp = deneb_down(lcxp1_vec);
++
++    tmp = deneb_last2_from_first2(tmp, cx_val_vec[x + 1]);
+     tmp = _mm256_slli_epi32(tmp, 2);
+-    auto tmp1 = _mm256_insert_epi32(lcxp1_vec,
+-      _mm_cvtsi128_si32(_mm256_castsi256_si128(cx_val_vec[x + 1])), 7);
++    auto tmp1 = deneb_last_from_first(lcxp1_vec, cx_val_vec[x + 1]);
+     tmp = _mm256_add_epi32(tmp1, tmp);
+ 
+     tmp1 = _mm256_and_si256(rho_vec, _mm256_set1_epi32(4));
+@@ -1023,7 +999,7 @@ static void proc_mel_encode1(mel_struct *melp, __m256i &cq_vec,
+     /* } */
+ 
+     /*   mel_encode(&mel, ojph_min(u_q[i], u_q[i + 1]) > 2); */
+-    auto tmp = _mm256_permutevar8x32_epi32(u_q_vec, right_shift);
++    auto tmp = deneb_down(u_q_vec);
+     auto tmp1 = _mm256_min_epi32(u_q_vec, tmp);
+     _mm256_storeu_si256((__m256i*)mel_bit2, _mm256_srli_epi32(_mm256_cmpgt_epi32(tmp1, _mm256_set1_epi32(2)), 31));
+ 
+@@ -1058,8 +1034,7 @@ static void proc_mel_encode2(mel_struct *melp, __m256i &cq_vec,
+     ojph_unused(right_shift);
+ 
+     __m256i need = _mm256_cmpeq_epi32(cq_vec, ZERO);
+-    ui32 mask = (ui32)_mm256_movemask_epi8(need);
+-    mask &= 0x88888888;
++    ui32 mask = deneb_lanes(need);
+ 
+     ui32 i_max = 8 - (ignore / 2);
+     if (i_max < 8)
+@@ -1173,8 +1148,8 @@ OJPH_FORCE_INLINE void encode_x_loop(
+         proc_pixel(src_vec, p, eq_vec, s_vec, rho_vec, e_qmax_vec);
+ 
+         // max_e[(i + 1) % num] = ojph_max(lep[i + 1], lep[i + 2]) - 1;
+-        tmp = _mm256_permutevar8x32_epi32(e_val_vec[x], right_shift);
+-        tmp = _mm256_insert_epi32(tmp, _mm_cvtsi128_si32(_mm256_castsi256_si128(e_val_vec[x + 1])), 7);
++        tmp = deneb_down(e_val_vec[x]);
++        tmp = deneb_last_from_first(tmp, e_val_vec[x + 1]);
+ 
+         auto max_e_vec = _mm256_max_epi32(tmp, e_val_vec[x]);
+         max_e_vec = _mm256_sub_epi32(max_e_vec, ONE);
+@@ -1186,7 +1161,7 @@ OJPH_FORCE_INLINE void encode_x_loop(
+ 
+         auto cmp = _mm256_cmpeq_epi32(tmp1, ZERO);
+         auto kappa_vec1_ = _mm256_and_si256(cmp, ONE);
+-        auto kappa_vec2_ = _mm256_and_si256(_mm256_xor_si256(cmp, _mm256_set1_epi32((int32_t)0xffffffff)), tmp);
++        auto kappa_vec2_ = _mm256_and_si256(deneb_not(cmp), tmp);
+         const __m256i kappa_vec = _mm256_max_epi32(kappa_vec1_, kappa_vec2_);
+ 
+         if (PASS == 1)
+@@ -1194,9 +1169,9 @@ OJPH_FORCE_INLINE void encode_x_loop(
+         else
+             tmp = proc_cq2(x, cx_val_vec, rho_vec, right_shift);
+ 
+-        auto cq_vec = _mm256_permutevar8x32_epi32(tmp, left_shift);
+-        cq_vec = _mm256_insert_epi32(cq_vec, prev_cq, 0);
+-        prev_cq = (ui32)_mm256_extract_epi32(tmp, 7);
++        auto cq_vec = deneb_up(tmp);
++        cq_vec.lo = vsetq_lane_u32(prev_cq, cq_vec.lo, 0);
++        prev_cq = deneb_last(tmp);
+ 
+         update_lep(x, prev_e_val_vec, eq_vec, e_val_vec, left_shift);
+         update_lcxp(x, prev_cx_val_vec, rho_vec, cx_val_vec, left_shift);
+@@ -1249,7 +1224,7 @@ void ojph_encode_codeblock_avx2(ui32* buf, ui32 missing_msbs,
+     const int mel_size = 192;
+     const int vlc_size = mel_vlc_size - mel_size;
+ 
+-    ui8 ms_buf[ms_size];
++    ui8 ms_buf[ms_size + 8];
+     ui8 mel_vlc_buf[mel_vlc_size];
+     ui8 *mel_buf = mel_vlc_buf;
+     ui8 *vlc_buf = mel_vlc_buf + mel_size;
+@@ -1272,13 +1247,7 @@ void ojph_encode_codeblock_avx2(ui32* buf, ui32 missing_msbs,
+     //For a 1024 pixels, we need 512 bytes, the 2 extra,
+     // one for the non-existing earlier quad, and one for beyond the
+     // the end
+-    const __m256i right_shift = _mm256_set_epi32(
+-        0, 7, 6, 5, 4, 3, 2, 1
+-    );
+-
+-    const __m256i left_shift = _mm256_set_epi32(
+-        6, 5, 4, 3, 2, 1, 0, 7
+-    );
++    const __m256i right_shift = ZERO, left_shift = ZERO;  // (deneb_down and deneb_up need none)
+ 
+     ui32 n_loop = (width + 15) / 16;
+ 
+@@ -1321,10 +1290,10 @@ void ojph_encode_codeblock_avx2(ui32* buf, ui32 missing_msbs,
+                              cx_val_vec, prev_cx_val_vec, prev_cq,
+                              right_shift, left_shift);
+ 
+-        tmp = _mm256_permutevar8x32_epi32(cx_val_vec[0], right_shift);
++        tmp = deneb_down(cx_val_vec[0]);
+         tmp = _mm256_slli_epi32(tmp, 2);
+         tmp = _mm256_add_epi32(tmp, cx_val_vec[0]);
+-        prev_cq = (ui32)_mm_cvtsi128_si32(_mm256_castsi256_si128(tmp));
++        prev_cq = deneb_first(tmp);
+     }
+ 
+     ms_terminate(&ms);
+diff --git a/src/core/coding/ojph_block_encoder_neon.h b/src/core/coding/ojph_block_encoder_neon.h
+new file mode 100644
+index 0000000..b169eda
+--- /dev/null
++++ b/src/core/coding/ojph_block_encoder_neon.h
+@@ -0,0 +1,94 @@
++// Deneb: what ojph_block_encoder_avx2.cpp uses of AVX2, as NEON (64-bit ARM): eight lanes are two registers. The bits of
++// every function are those of its x86 original, for the values the encoder gives it, so the same codestream comes out.
++#ifndef OJPH_BLOCK_ENCODER_NEON_H
++#define OJPH_BLOCK_ENCODER_NEON_H
++
++#include <arm_neon.h>
++
++#include "ojph_defs.h"
++
++namespace ojph {
++namespace local {
++
++#define DENEB_FN OJPH_FORCE_INLINE  // (static and always inlined)
++
++struct __m256i { uint32x4_t lo, hi; };
++
++DENEB_FN __m256i _mm256_setzero_si256() { return { vdupq_n_u32(0), vdupq_n_u32(0) }; }
++DENEB_FN __m256i _mm256_set1_epi32(int v) { return { vdupq_n_u32((ui32)v), vdupq_n_u32((ui32)v) }; }
++DENEB_FN __m256i _mm256_loadu_si256(const __m256i* p)
++{ const ui32* s = (const ui32*)p; return { vld1q_u32(s), vld1q_u32(s + 4) }; }
++DENEB_FN void _mm256_storeu_si256(__m256i* p, __m256i a)
++{ ui32* d = (ui32*)p; vst1q_u32(d, a.lo); vst1q_u32(d + 4, a.hi); }
++
++DENEB_FN __m256i _mm256_and_si256(__m256i a, __m256i b) { return { vandq_u32(a.lo, b.lo), vandq_u32(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_or_si256(__m256i a, __m256i b) { return { vorrq_u32(a.lo, b.lo), vorrq_u32(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_xor_si256(__m256i a, __m256i b) { return { veorq_u32(a.lo, b.lo), veorq_u32(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_add_epi32(__m256i a, __m256i b) { return { vaddq_u32(a.lo, b.lo), vaddq_u32(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_sub_epi32(__m256i a, __m256i b) { return { vsubq_u32(a.lo, b.lo), vsubq_u32(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_cmpeq_epi32(__m256i a, __m256i b) { return { vceqq_u32(a.lo, b.lo), vceqq_u32(a.hi, b.hi) }; }
++
++DENEB_FN uint32x4_t deneb_max(uint32x4_t a, uint32x4_t b)
++{ return vreinterpretq_u32_s32(vmaxq_s32(vreinterpretq_s32_u32(a), vreinterpretq_s32_u32(b))); }
++DENEB_FN uint32x4_t deneb_min(uint32x4_t a, uint32x4_t b)
++{ return vreinterpretq_u32_s32(vminq_s32(vreinterpretq_s32_u32(a), vreinterpretq_s32_u32(b))); }
++DENEB_FN uint32x4_t deneb_more(uint32x4_t a, uint32x4_t b)
++{ return vcgtq_s32(vreinterpretq_s32_u32(a), vreinterpretq_s32_u32(b)); }
++DENEB_FN __m256i _mm256_max_epi32(__m256i a, __m256i b) { return { deneb_max(a.lo, b.lo), deneb_max(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_min_epi32(__m256i a, __m256i b) { return { deneb_min(a.lo, b.lo), deneb_min(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_cmpgt_epi32(__m256i a, __m256i b) { return { deneb_more(a.lo, b.lo), deneb_more(a.hi, b.hi) }; }
++
++// Shifts by a count of 0..31 (a constant's becomes the immediate form); sllv: 0..127, and 0 from 32 on.
++DENEB_FN __m256i _mm256_srli_epi32(__m256i a, int n)
++{ const int32x4_t c = vdupq_n_s32(-n); return { vshlq_u32(a.lo, c), vshlq_u32(a.hi, c) }; }
++DENEB_FN __m256i _mm256_slli_epi32(__m256i a, int n)
++{ const int32x4_t c = vdupq_n_s32(n); return { vshlq_u32(a.lo, c), vshlq_u32(a.hi, c) }; }
++DENEB_FN __m256i _mm256_sllv_epi32(__m256i a, __m256i n)
++{ return { vshlq_u32(a.lo, vreinterpretq_s32_u32(n.lo)), vshlq_u32(a.hi, vreinterpretq_s32_u32(n.hi)) }; }
++
++// Within each half, as AVX2 does it.
++DENEB_FN __m256i _mm256_unpacklo_epi32(__m256i a, __m256i b) { return { vzip1q_u32(a.lo, b.lo), vzip1q_u32(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_unpackhi_epi32(__m256i a, __m256i b) { return { vzip2q_u32(a.lo, b.lo), vzip2q_u32(a.hi, b.hi) }; }
++DENEB_FN uint32x4_t deneb_zip1(uint32x4_t a, uint32x4_t b)
++{ return vreinterpretq_u32_u64(vzip1q_u64(vreinterpretq_u64_u32(a), vreinterpretq_u64_u32(b))); }
++DENEB_FN uint32x4_t deneb_zip2(uint32x4_t a, uint32x4_t b)
++{ return vreinterpretq_u32_u64(vzip2q_u64(vreinterpretq_u64_u32(a), vreinterpretq_u64_u32(b))); }
++DENEB_FN __m256i _mm256_unpacklo_epi64(__m256i a, __m256i b) { return { deneb_zip1(a.lo, b.lo), deneb_zip1(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_unpackhi_epi64(__m256i a, __m256i b) { return { deneb_zip2(a.lo, b.lo), deneb_zip2(a.hi, b.hi) }; }
++DENEB_FN __m256i _mm256_permute2x128_si256(__m256i a, __m256i b, int which)
++{ return which == 0x20 ? __m256i{ a.lo, b.lo } : __m256i{ a.hi, b.hi }; }  // (0x20 and 0x31 are all there is)
++
++DENEB_FN __m256i _mm256_i32gather_epi32(const int* t, __m256i i, int)
++{
++  ui32 at[8], v[8];
++  vst1q_u32(at, i.lo);
++  vst1q_u32(at + 4, i.hi);
++  for (int k = 0; k < 8; ++k) v[k] = (ui32)t[at[k]];
++  return { vld1q_u32(v), vld1q_u32(v + 4) };
++}
++
++// The permutations by an index the encoder has, by name: the even lanes and then the odd ones; every lane one down
++// (the lowest goes to the top); every lane one up (the highest goes to the bottom).
++DENEB_FN __m256i deneb_even_odd(__m256i a) { return { vuzp1q_u32(a.lo, a.hi), vuzp2q_u32(a.lo, a.hi) }; }
++DENEB_FN __m256i deneb_down(__m256i a) { return { vextq_u32(a.lo, a.hi, 1), vextq_u32(a.hi, a.lo, 1) }; }
++DENEB_FN __m256i deneb_up(__m256i a) { return { vextq_u32(a.hi, a.lo, 3), vextq_u32(a.lo, a.hi, 3) }; }
++// Lane 0, lane 7, and a vector with one of them put in.
++DENEB_FN ui32 deneb_first(__m256i a) { return vgetq_lane_u32(a.lo, 0); }
++DENEB_FN ui32 deneb_last(__m256i a) { return vgetq_lane_u32(a.hi, 3); }
++DENEB_FN __m256i deneb_first_from_first(__m256i a, __m256i b) { return { vcopyq_laneq_u32(a.lo, 0, b.lo, 0), a.hi }; }
++DENEB_FN __m256i deneb_last_from_first(__m256i a, __m256i b) { return { a.lo, vcopyq_laneq_u32(a.hi, 3, b.lo, 0) }; }
++DENEB_FN __m256i deneb_last2_from_first2(__m256i a, __m256i b) { return { a.lo, vcombine_u32(vget_low_u32(a.hi), vget_low_u32(b.lo)) }; }
++DENEB_FN __m256i deneb_first_alone_of_last(__m256i a) { return { vcopyq_laneq_u32(vdupq_n_u32(0), 0, a.hi, 3), vdupq_n_u32(0) }; }
++DENEB_FN __m256i deneb_clz(__m256i a) { return { vclzq_u32(a.lo), vclzq_u32(a.hi) }; }
++DENEB_FN __m256i deneb_not(__m256i a) { return { vmvnq_u32(a.lo), vmvnq_u32(a.hi) }; }
++// Bit 4 * i + 3 for each lane i that is all ones (movemask_epi8 & 0x88888888).
++DENEB_FN ui32 deneb_lanes(__m256i a)
++{
++  static const ui32 bit[8] = { 0x8u, 0x80u, 0x800u, 0x8000u, 0x80000u, 0x800000u, 0x8000000u, 0x80000000u };
++  return vaddvq_u32(vorrq_u32(vandq_u32(a.lo, vld1q_u32(bit)), vandq_u32(a.hi, vld1q_u32(bit + 4))));
++}
++
++} /* namespace local */
++} /* namespace ojph */
++
++#endif
 diff --git a/src/core/transform/ojph_colour.cpp b/src/core/transform/ojph_colour.cpp
 index 6e9d970..a58b02c 100644
 --- a/src/core/transform/ojph_colour.cpp

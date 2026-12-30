@@ -1,7 +1,8 @@
 #pragma once
 // Keyboard shortcuts of the window menu items, kept in deneb_keys.ini (next to Deneb.exe when Deneb.ini or
 // deneb_keys.ini is there, otherwise %APPDATA%\Deneb\deneb_keys.ini):
-//     [View]                      one section per (sub)menu: "Config/Background" for a submenu of Config,
+//     [View]                      one section per (sub)menu: "View/Colour map" for a submenu of View, "Config" and
+//                                 "Config/Background" .. for the settings a key can be given (in no menu),
 //     Fit to window=F             "Menu" for the items of the window menu itself
 //     Full screen=F11, Enter      item name = keys, comma separated; ^ Ctrl, + Shift, ! Alt in front (^+F5); empty = no key
 //     [Instance]                  the keys that are in no menu; the mouse wheel is two keys too, WheelUp and
@@ -41,6 +42,8 @@ public:
     void Load(std::vector<KeyCommand> commands);       // reads the .ini, creating it or adding what is missing
     // Deletes an item an earlier version wrote that no longer exists (call before Load): its keys are free again.
     static void Drop(const wchar_t* section, const wchar_t* item);
+    // Deletes a section an earlier version wrote, with every item in it (a menu that is no more).
+    static void DropSection(const wchar_t* section);
     static bool Has(const wchar_t* section, const wchar_t* item);  // the file has this item's line
     // Two items made one (call before Load): the keys of from go to the end of into's line (each once; nothing when
     // that line is not there: Load writes into's defaults), and from's line goes.
@@ -53,6 +56,9 @@ public:
     static std::wstring Value(const wchar_t* section, const wchar_t* item, const wchar_t* fallback);
     uint32_t Find(uint32_t vk, unsigned mods) const;   // the command bound to this key, 0 for none
     std::wstring MenuText(uint32_t id) const;          // "&Fit to window\tF": the label and its first key
+    struct Chord { uint32_t vk = 0; unsigned mods = 0; };
+    std::vector<Chord> Keys(uint32_t id) const;        // the keys that run it, in the file's order (none: empty)
+    std::wstring Name(uint32_t id) const;              // its label without '&' ("Fit to window")
 
     // For deneb_config.exe, which edits the file with the same rules.
     static const std::wstring& FilePath();             // deneb_keys.ini, wherever Deneb.exe next to this program finds it

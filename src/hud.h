@@ -53,6 +53,14 @@ public:
     void StatusBar(const std::wstring& left, const std::wstring& right, ShownChannel channel = ShownChannel::None,
         const StatusStrip& strip = {}, int lens = -1, const std::vector<std::wstring>& tags = {});
     float StatusBarHeight() const { return 26.0f * scale_; }
+    // The status panel as an island (status-style=island): a pill over the image at the middle of the window's bottom,
+    // as wide as what it says, with the bar's icons and tags. name: cut short ("...") when it is long, so that tail (what
+    // follows it: the rating) and right stay whole. key: what it is about (the file); while that stays the same the pill
+    // only grows, so that it does not move back and forth with each digit of the zoom or of the pixel under the pointer.
+    void StatusIsland(const std::wstring& key, const std::wstring& name, const std::wstring& tail, const std::wstring& right,
+        ShownChannel channel = ShownChannel::None, const StatusStrip& strip = {}, int lens = -1,
+        const std::vector<std::wstring>& tags = {});
+    float StatusIslandRoom() const { return IslandMargin() + std::round(StatusBarHeight()); }  // from the window's bottom to its top
     // Multi-line text box; anchor: 0 top-left, 1 top-right, 2 centre. Returns the box drawn. A line holding only
     // kPanelRule is drawn as a thin rule across the box (a section break); kPanelRule and one of the kRule letters
     // after it, as that rule with the section's icon at its left end.
@@ -104,9 +112,10 @@ public:
         // clockwise, then flipped across one of the screen's axes (never both: that is a half turn).
         int quarter = 0;
         bool flipH = false, flipV = false;
+        bool sliders = false;  // the classic colour panel: icon 0 is three sliders, and icons 1 and 2 have no place
         std::wstring tip;
     };
-    void ToolBar(const ToolBarView& v);
+    void ToolBar(const ToolBarView& v);  // (an icon without a place, an empty rectangle, is left out)
     // The open tool's panel: its title in the top row (the control is drawn by the calls below).
     float ToolPanel(const D2D1_RECT_F& box, const std::wstring& title);  // where the title ends (client px)
     // A point tag at (x, y) (client px): a small solid triangle pointing down at the spot and its number and label
@@ -220,6 +229,26 @@ public:
         D2D1_RECT_F autoCell{};
     };
     void PanelFoot(const PanelFootView& v);
+    // The classic colour panel's sliders (App::DrawClassic): a row each, its name, a thin line you see the image
+    // through with a wide, soft dark glow round it, a ring on it at the value, and the number. Its two buttons are text.
+    enum class SliderInk { Plain, Red, Green, Blue, Cyan, Magenta, Yellow, Hue, Saturation };  // the line's colours
+    struct SliderRow {
+        std::wstring label, value;
+        float y = 0;   // its middle
+        float at = 0;  // the value's place on the line, -1 .. 1
+        SliderInk ink = SliderInk::Plain;
+        bool usable = true, set = false;  // set: not at its neutral value
+        bool hot = false, held = false, valueHot = false;
+    };
+    struct SlidersView {
+        std::wstring title;
+        D2D1_RECT_F titleBox{};
+        float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0;
+        std::vector<SliderRow> rows;
+        D2D1_RECT_F reset{}, presets{}, original{};
+        bool resetHot = false, resetActive = false, presetsHot = false, originalHot = false, originalActive = false;
+    };
+    void Sliders(const SlidersView& v);
     // L, K: the profile's graph in its band (straight on the image, as the adjust UI), the line it is of on the image,
     // and the title and statistics beside the graph, on the side toward the window's middle.
     struct ProfileView {
@@ -287,6 +316,7 @@ public:
         float textAt = 0;                    // at the top edge: the text's top; at the bottom: its bottom (centred)
         std::shared_ptr<const Thumb> thumb;  // null: not made yet
         bool failed = false, origin = false; // failed: none can be made; origin: the file the list opened on
+        enum class Mark : uint8_t { None, Picked, Done, Skipped, Failed } mark = Mark::None;  // its frame's colour and its corner
         std::wstring name, marks;            // marks: the rating's stars and the colour edit, under the name
         std::vector<std::wstring> lines;     // the current file's more, under its marks
         float alpha = 1, focus = 0;          // focus 1: the current file (a wider box, its name larger)
@@ -298,6 +328,7 @@ public:
         float tagAlpha = 1, tagFlash = 0;    // tagFlash 1..0: the order just changed
         int edge = 0;                        // the slider's edge (as Edge has it): the text's side, the origin's dot
         bool tagBelow = false;               // the tag under the middle thumbnail (the top edge's)
+        D2D1_RECT_F clip{};                  // where the thumbnails are drawn: towards its ends along the edge they fade away
     };
     void BrowseList(const BrowseView& v);
     // A slider's round scroll bar (App::DrawSliderBar): a dark pill along the edge and in it a light one, the knob,
@@ -312,6 +343,47 @@ public:
         int labelSide = 0;
     };
     void SliderBar(const SliderBarView& v);
+    // The quick help (F1): a black box in the middle of the window, white and gray alone, the same size on each of its
+    // three pages: 1 the keyboard and the mouse with what their keys do now, 2 going through a folder and its files, 3
+    // brightness and colour. App gives the text and the keys (App::DrawHelp); this lays it out and draws it
+    // (hudhelp.cpp). In a window too small for the drawings (some 1000 px at 100%) the same is listed in columns.
+    struct HelpKey {               // a key of page 1's keyboard
+        float x = 0, y = 0, w = 1, h = 1;  // in key widths, from the keyboard's top left
+        std::wstring name, label;  // on the cap; what it does (empty: nothing, the key drawn faint)
+        bool modifier = false, held = false;  // Ctrl, Shift, Alt: held, drawn white
+        bool operator==(const HelpKey&) const = default;
+    };
+    struct HelpRow {
+        std::vector<std::wstring> keys;  // a cap each
+        std::wstring text;
+        bool operator==(const HelpRow&) const = default;
+    };
+    struct HelpGroup {
+        std::wstring title;
+        std::vector<HelpRow> rows;
+        int column = 0;            // page 2: under the drawing, in the middle, at the right
+        bool operator==(const HelpGroup&) const = default;
+    };
+    struct HelpTool {              // page 3: a panel's key, its name, how it works
+        std::wstring key, title, text;
+        bool operator==(const HelpTool&) const = default;
+    };
+    enum HelpMouse : int { kMouseLeft, kMouseDouble, kMouseSide, kMouseWheel, kMouseMiddle, kMouseRight, kHelpMouse };
+    struct HelpView {
+        int page = 1;
+        std::wstring nextKey, closeKey;       // F1, Esc
+        std::vector<HelpKey> keys;            // page 1
+        HelpRow mouse[kHelpMouse];            // page 1: the gesture as its one key, what it does
+        std::wstring intro;                   // page 2: under its drawing
+        HelpTool tools[4];                    // page 3: B H J C
+        bool classic = false;                 // ... tools[0] is the classic panel, the place of the first three
+        std::vector<HelpGroup> groups;        // page 1: the often used; 3: a column each
+        int edge = 0;                         // page 2's drawing: the browse list's edge (as Edge has it)
+        float bottom = 0;                     // the status bar's height
+        bool operator==(const HelpView&) const = default;
+    };
+    void Help(const HelpView& v);
+    void HelpClosed() { helpBitmap_.Reset(); }  // (its picture let go)
     // Panels anchored top left (the info panel) start this far right: the browse list's room.
     void SetLeftInset(float x) { leftInset_ = x; }
     void SetTopInset(float y) { topInset_ = y; }  // the info panel and a toast below this (an icon bar or slider at the top)
@@ -335,6 +407,9 @@ private:
     void Line(D2D1_POINT_2F a, D2D1_POINT_2F b, float width, ID2D1StrokeStyle* style = nullptr);
     void Ring(const D2D1_ELLIPSE& e, float width, ID2D1StrokeStyle* style = nullptr);
     void Disc(D2D1_POINT_2F c, float rx, float ry);  // filled
+    // The sliders' glow: draw strokes a line of the width it is given, dark, a few times, each wider and fainter.
+    void SoftGlow(float width, float alpha, const std::function<void(float)>& draw);
+    ComPtr<ID2D1LinearGradientBrush> SliderBrush(SliderInk ink, float left, float right, float alpha);
     void Fill(ID2D1Geometry* g);
     ComPtr<ID2D1PathGeometry> Triangle(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c);
     void Polyline(const std::vector<D2D1_POINT_2F>& pts, float width, ID2D1StrokeStyle* style = nullptr);  // null: mitred
@@ -373,13 +448,32 @@ private:
     ComPtr<IDWriteTextFormat> ui_, mono_, big_;
     ComPtr<IDWriteTextFormat> uiTrim_;  // ui_, a line too long for its box ending in "..."
     ComPtr<IDWriteTextFormat> badge_;   // the status bar's channel icon: small, bold
+    enum HelpFont : int { kHfHead, kHfCap, kHfLabel, kHfText, kHfSmall, kHelpFonts };
+    ComPtr<IDWriteTextFormat> helpFonts_[kHelpFonts];  // Help's, made at its first page for its size there
+    float helpSize_ = 0.0f;
+    // The page as it was drawn last: drawn again only when something in it, the window's size or the white level changes.
+    ComPtr<ID2D1Bitmap1> helpBitmap_;
+    HelpView helpShown_;
+    D2D1_POINT_2F helpAt_{};
+    float helpFor_[4] = {};  // the window's width and height, scale_, whiteScale_
+    void DrawHelpPage(const HelpView& v);  // into helpBitmap_, its place helpAt_
+    struct HelpCanvas;  // hudhelp.cpp
     float monoCell_ = 0.0f;             // the width of one of mono_'s cells (0: not measured at this scale yet)
     float ChannelIcon(ShownChannel c, float x, float midY);  // drawn at x, centred on midY; its width
     float PageStrip(const StatusStrip& s, float x, float midY, float maxWidth);  // the same, for the pages or frames
     float LensIcon(bool corrected, float x, float midY);  // the same, for a developed camera RAW's lens correction
+    // The three one after the other, as the status panel starts: where what follows them goes.
+    float StatusIcons(ShownChannel c, const StatusStrip& strip, int lens, float x, float midY, float maxStrip);
+    float TagsWidth(const std::vector<std::wstring>& tags, std::vector<float>& each);  // the status panel's tags; 0: none
+    void DrawTags(const std::vector<std::wstring>& tags, const std::vector<float>& each, float x, float midY);
+    float IslandMargin() const { return std::round(8.0f * scale_); }  // StatusIsland's, from the window's edge
+    std::wstring islandKey_;    // StatusIsland's, and the width it had for that
+    float islandWidth_ = 0.0f;
     ComPtr<IDWriteInlineObject> ellipsis_;
     ComPtr<ID2D1SolidColorBrush> brush_, starOn_, starOff_, label_;
     ComPtr<ID2D1SolidColorBrush> link_;  // made with the first link drawn
+    ComPtr<ID2D1LinearGradientBrush> ends_;  // BrowseList's: clear at a strip's two ends (made for a strip endsLen_ long)
+    float endsLen_ = 0, endsFade_ = 0;
     ComPtr<ID2D1StrokeStyle> dash_;
     ComPtr<ID2D1StrokeStyle> round_;  // round caps and joins: an outline drawn as with a pen
     std::vector<D2D1_RECT_F> stars_, links_;

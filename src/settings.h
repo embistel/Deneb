@@ -13,18 +13,26 @@ namespace deneb {
 enum class Background : uint32_t { Dark, Black, Gray, White };
 
 // The window's edges, where the file slider (the browse list), the frame slider (the row of pages or frames) and the
-// icon bar go (Config > Layout). The colour map's bar takes the edge opposite the icon bar's.
+// icon bar go (Settings > Layout). The colour map's bar takes the edge opposite the icon bar's.
 enum class Edge : uint32_t { Left, Right, Top, Bottom };
 constexpr Edge Opposite(Edge e) { return Edge(uint32_t(e) ^ 1u); }
 constexpr bool Across(Edge e) { return e == Edge::Top || e == Edge::Bottom; }  // along it runs across the window
 const wchar_t* EdgeName(Edge e);  // "left" .. as Deneb.ini has it
+
+// The status panel (Settings > View > Status panel style): a bar across the window's bottom, or an island, a pill over the
+// image there no wider than what it says.
+enum class StatusStyle : uint32_t { Bar, Island };
+
+// The panels of B, H and J (Settings > View > Adjust panel style): a pad, a strip and a circle, one each, or one panel of
+// sliders for all three.
+enum class AdjustStyle : uint32_t { Pads, Classic };
 
 // Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
 // its value, from -1 to 1 about the axis' centre, is how fast it goes. Positive: Pan X the view to the right (the
 // image's right part comes in), Pan Y down, Zoom in, Hue clockwise round J's ring, Saturation up. Handle X and
 // Handle Y are second pan axes, added to Pan X and Pan Y (a 3D mouse's tilt, which pushing the cap always brings with
-// it; Config's Keys page gives them on the Pan rows, after the push): they pan the view with them, or with B, H or J open move the panel's handle as the pan axes then do (the
+// it; Settings' Keys & help page gives them on the Pan rows, after the push): they pan the view with them, or with B, H or J open move the panel's handle as the pan axes then do (the
 // Deneb.ini keys keep the name they had when only the handle took them); Hue and Saturation act while J is open. With
 // B, H or J open the controls are the panel's alone: Zoom, Browse, Frames and Colour map rest. Browse and Frames step, as a key held down does: to the next
 // image (the folder's list up, as Down has it) and the next frame of an animation or page of a multi-page file, once
@@ -96,6 +104,8 @@ struct Settings {
     bool values = true;
     bool info = false;
     bool statusPanel = true;              // the bottom status panel (Tab)
+    StatusStyle statusStyle = StatusStyle::Bar;  // how it looks (status-style)
+    AdjustStyle adjustStyle = AdjustStyle::Pads;  // the colour adjustments' panels (adjust-style)
     bool pointerValue = false;            // the status panel's right end: the image point and pixel value under the pointer
     Background background = Background::Dark;
     double wheelStep = 0;                 // wheel zoom per notch: 0 = the zoom levels (100, 150, 200, 300% ...), else x factor
@@ -106,13 +116,15 @@ struct Settings {
     bool colorManagement = true;          // images converted from their colour profile to the monitor's (colorprofile.h)
     bool lensCorrection = true;           // camera RAWs: the lens distortion corrected as the camera does (View > Lens correction)
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
-    bool toolBar = true;                  // the adjust tools' icons at the lower right (Config > View adjust tools)
-    // Config > Layout: the edge of the window each of them goes to (tool-bar-edge, file-slider, frame-slider), an edge
+    bool toolBar = true;                  // the adjust tools' icons at the lower right (Settings > Adjust tool icons)
+    // Settings > Layout: the edge of the window each of them goes to (tool-bar-edge, file-slider, frame-slider), an edge
     // each (PutEdge, SpreadEdges). The colour map's bar goes to the edge opposite the icon bar's; it may share a
     // slider's, and steps aside while that slider is up.
     Edge toolBarEdge = Edge::Right;
     Edge fileSlider = Edge::Left;
     Edge frameSlider = Edge::Bottom;
+    uint32_t thumbSpacing = 100;          // how far apart both sliders' thumbnails stand, percent of Deneb's own distance, 60..200
+                                          // (thumbnail-spacing)
     bool sliderHover = true;              // the pointer held at a slider's edge brings it up (slider-hover)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)
@@ -123,15 +135,16 @@ struct Settings {
     bool levelsHint = true;               // the levels strip shows which way its handles go the next time it opens (once)
     uint32_t saveQuality = 90;            // JPEG / WebP quality of Save and Save as, 1..100 (the box in Save as)
     bool saveAsXmp = true;                // Save as keeps a colour adjustment in the new file's XMP, not in its pixels
-    bool rememberPosition = false;        // the window opens where the last one was closed (Config > Remember window position)
+    bool rememberPosition = false;        // the window opens where the last one was closed (Settings > Remember window position)
     bool windowPosSet = false;            // windowX, windowY: that window's top-left corner (screen px), written as it closes
     int windowX = 0, windowY = 0;
-    bool resizeOnNext = false;            // Next / Previous size the window to the image (Config > Resize window to image on Next / Previous)
-    bool openFullScreen = false;          // a new window opens full screen, as F11 makes it (Config > Open in full screen)
-    bool loopFolder = false;              // Next / Previous go round at the folder's ends, last to first (Config > Loop through the folder)
+    bool resizeOnNext = false;            // Next / Previous size the window to the image (Settings > Fit the window on Next / Previous)
+    bool openFullScreen = false;          // a new window opens full screen, as F11 makes it (Settings > Open in full screen)
+    bool loopFolder = false;              // Next / Previous go round at the folder's ends, last to first (Settings > Loop through the folder)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (not in the menu)
-    uint32_t ramBudgetMB = 0;             // memory decoded images may keep (Config > Memory budget): the images read ahead,
+    uint32_t ramBudgetMB = 0;             // memory decoded images may keep (Settings > Memory for decoded images): the images read ahead,
                                           // an animation's frames, a multi-page file's pages; 0 auto (RamBudgetBytes)
+    uint32_t saveAtOnce = 4;              // images a Save to a folder makes at once, 1..4 (fewer where memory is short)
     int32_t maxThreads = -1;              // CPU threads Deneb computes on at once (not in the menu): N > 0 that many ("N"),
                                           // N <= 0 every hardware thread but -N ("max", "max-N"); the default max-1
     bool debugInfo = false;               // the info panel (I) also shows colour, bytes, range, timing, GPU, cache... (not in the menu)
@@ -141,11 +154,11 @@ struct Settings {
     // The folder's order, as the browse list was last put in it (Left / Right there): 0 name, 1 date (oldest first),
     // 2 size (largest first). Next / Previous go in it too.
     uint32_t browseSort = 0;
-    // The game controllers (Config > 3D mouse, Config > Joystick / gamepad, and their page in deneb_config).
+    // The game controllers (Settings > 3D mouse, Settings > Joystick / gamepad, and their page in deneb_config).
     InputDevice input[kInputKinds] = {DefaultInput(kInput3dMouse), DefaultInput(kInputJoystick)};
 
     void Load();                         // a missing file or key keeps the default
-    // The parts of Config > Layout: 0 the icon bar, 1 the file slider, 2 the frame slider.
+    // The parts of Settings > Layout: 0 the icon bar, 1 the file slider, 2 the frame slider.
     Edge& PartEdge(int part) { return part == 0 ? toolBarEdge : part == 1 ? fileSlider : frameSlider; }
     // `part` to edge e; the part that had it takes the edge `part` leaves, so each keeps an edge of its own. Returns
     // that part, or -1.
@@ -187,20 +200,22 @@ void SetExternalEditor(const std::wstring& exe);
 // monitor (empty: that one). Read as the editor is, each time the monitor is looked at.
 std::wstring DisplayProfileOverride();
 
-// [Recent folders] in Deneb.ini: the folders files were moved (F7) or copied (F8) to, newest first, at most
-// `history` of them (1..100, default 10), and the last one of each, where Shift+F7 and Shift+F8 send a file without
-// asking. Read from the file each time, as the editor, so the folders another Deneb window used are there too.
+// [Recent folders] in Deneb.ini: the folders files were moved (F7), copied (F8) or saved (F9) to, newest first, at
+// most `history` of them (1..100, default 10), and the last one of each, where Shift+F7 and Shift+F8 send a file
+// without asking. Read from the file each time, as the editor, so the folders another Deneb window used are there too.
 struct RecentFolders {
     std::vector<std::wstring> folders;  // newest first
-    std::wstring move, copy;            // the folder a file was last moved / copied to (empty: none yet)
+    std::wstring move, copy, save;      // the folder a file was last moved / copied / saved to (empty: none yet)
     uint32_t history = 10;
 };
 RecentFolders LoadRecentFolders();
-// The folder to the front of the list (the oldest one goes when it is full), and the last one moved or copied to.
+// What a folder was to a file.
+enum class FolderUse : uint8_t { Copy, Move, Save };
+// The folder to the front of the list (the oldest one goes when it is full), and the last one used so.
 // It goes into a folder slot too, when it has none (below).
-void RememberFolder(const std::wstring& folder, bool move);
+void RememberFolder(const std::wstring& folder, FolderUse use);
 
-// [Folder slots] in Deneb.ini: the folders the keys 1 to 9 send a file to in F7's and F8's dialog (1=..., 9=...).
+// [Folder slots] in Deneb.ini: the folders the keys 1 to 9 send a file to in the dialogs of F7, F8 and F9 (1=..., 9=...).
 // A folder a file is moved or copied to takes the first empty slot, else the slot not pinned whose folder was used
 // longest ago, and then keeps its number for as long as it is there: a key does not change its folder from one file
 // to the next. A pinned slot (pinned=, their numbers) is never taken so; a folder put in a slot by hand is pinned.
@@ -236,7 +251,7 @@ std::vector<std::wstring> LoadFormulas();
 void RememberFormula(const std::wstring& formula);
 
 // [Quick colour] in Deneb.ini: the colour adjustment of the whole image last saved (kept in a file's XMP, or put into
-// its pixels), which Quick colour apply (E) and the batch put on other files. adjust: the tools' values as
+// its pixels), which Quick colour apply (E) puts on other files. adjust: the tools' values as
 // ParseAdjust takes them ("B,C,HI,SH,R,G,B,HUE,SAT"); curve, curve-r, curve-g, curve-b, curve-k (a CMYK picture's K):
 // the curves as ParseCurve takes them ("x,y;x,y;..."), in the order of kCurveCount. Empty: none.
 struct QuickColorText {
@@ -252,6 +267,23 @@ struct QuickColorText {
 QuickColorText LoadQuickColor();
 void SaveQuickColor(const QuickColorText& q);
 
+// A colour preset (Adjust > Colour presets), as its file has it: "<name>.ini" in the folder "Colour presets" beside
+// Deneb.ini, one file each, so a preset is renamed, copied and passed on as a file is. A value that is empty says nothing
+// of its part: a colour image's preset has no [Stretch] and no [Colour map].
+struct ColorPresetText {
+    QuickColorText colour;                            // [Colour]: as [Quick colour]
+    std::wstring stretch, window, midtones, of, transform;  // [Stretch]: full, min-max, stf, or window and its values
+    std::wstring map, shape, relief;                  // [Colour map]
+};
+std::wstring ColorPresetFolder();
+std::wstring ColorPresetPath(const std::wstring& name);
+std::vector<std::wstring> ColorPresetNames();         // sorted as Explorer sorts them
+// Why a preset cannot have this name (it is its file's), or empty. The name without the blanks about it.
+std::wstring ColorPresetNameWrong(const std::wstring& name);
+std::wstring ColorPresetName(const std::wstring& typed);
+bool LoadColorPreset(const std::wstring& path, ColorPresetText& p);  // false: no such file, or no preset
+bool SaveColorPreset(const std::wstring& path, const ColorPresetText& p, std::string& err);
+
 // [Tuning] jpeg-strips in Deneb.ini: the JPEG strip counts learned on this computer for each power state
 // (EnableJpegStripTuning, JpegStripTuning), "cpu:1a2b3c4d ac.performance:8 battery.balanced:4". Not a setting: written
 // as the viewer closes, read as it starts.
@@ -262,7 +294,7 @@ void SaveJpegStripTuning(const std::string& text);
 // set is that, at most four fifths of it. physical: the computer's memory (0: unknown, then auto is 3 GB).
 uint64_t RamBudgetBytes(uint32_t ramBudgetMB, uint64_t physical);
 uint64_t PhysicalMemoryBytes();  // GlobalMemoryStatusEx's total (0 if it fails)
-// The sizes offered for it (Config > Memory budget, deneb_config's Performance page): those up to four fifths of the
+// The sizes offered for it (Settings > Memory for decoded images, deneb_config's Performance page): those up to four fifths of the
 // computer's memory.
 inline constexpr uint32_t kRamSizesGB[] = {2, 4, 8, 16, 32, 64, 128};
 std::wstring MemorySizeText(uint64_t bytes);  // "16 GB", "1.5 GB", "800 MB"

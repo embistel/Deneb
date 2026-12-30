@@ -46,9 +46,11 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr UINT64 kView = UINT64(1) << 29;               // what a raw view of a buffer reaches (2^27 elements of 4 bytes)
+constexpr UINT64 kView = UINT64(1) << 29;               // a raw view's largest size (2^27 elements of 4 bytes); see Uav
 constexpr UINT kBandRows = 256;                         // a band: a row of libjxl's groups
-static_assert(kMaxPixels * 4 <= kView, "the pixels' buffer within one view");
+constexpr UINT64 kMaxBuffer = 0xFFFFFFF0ull;            // D3D11_BUFFER_DESC::ByteWidth is 32 bits
+static_assert(kMaxPixels * 4 < kMaxBuffer, "the pixels in one buffer");
+std::atomic<uint64_t> g_maxPixels{kMaxPixels};
 constexpr double kStuckMs = 5000;                       // a band's buffer waited for longer: the decode fails
 constexpr double kIdleMs = 5000;                        // the band buffers given back after this long without a decode
 
@@ -127,7 +129,7 @@ bool HasF16c()
 
 bool RawBuffer(UINT64 bytes, UINT bind, UINT cpu, ComPtr<ID3D11Buffer>& b)
 {
-    if (bytes > 0xFFFFFFF0ull) return false;
+    if (bytes > kMaxBuffer) return false;
     D3D11_BUFFER_DESC d{};
     d.ByteWidth = UINT((bytes + 15) & ~UINT64(15));
     d.Usage = D3D11_USAGE_DEFAULT;
@@ -148,13 +150,23 @@ bool Srv(ID3D11Buffer* b, UINT64 first, UINT64 bytes, ComPtr<ID3D11ShaderResourc
     return SUCCEEDED(g_d.device->CreateShaderResourceView(b, &d, &v));
 }
 
+// Of a buffer past kView too, where D3D11 (Intel's UHD Graphics 630, 2026-12-24) makes a view only when its end, modulo
+// 512 MB, is not past the buffer's own: a 1600 MB buffer takes views ending in the first 64 MB of each 512. Such a
+// view's end is moved up to the next multiple of 512 MB or the buffer's end: the shaders write their own rows only.
 bool Uav(ID3D11Buffer* b, UINT64 first, UINT64 bytes, ComPtr<ID3D11UnorderedAccessView>& v)
 {
+    D3D11_BUFFER_DESC whole{};
+    b->GetDesc(&whole);
+    UINT64 end = first + ((bytes + 3) & ~UINT64(3));
+    if (whole.ByteWidth > kView && end % kView > whole.ByteWidth % kView) {
+        const UINT64 up = std::min<UINT64>((end + kView - 1) / kView * kView, whole.ByteWidth);
+        if (up - first <= kView) end = up;
+    }
     D3D11_UNORDERED_ACCESS_VIEW_DESC d{};
     d.Format = DXGI_FORMAT_R32_TYPELESS;
     d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
     d.Buffer.FirstElement = UINT(first / 4);
-    d.Buffer.NumElements = UINT((bytes + 3) / 4);
+    d.Buffer.NumElements = UINT((end - first) / 4);
     d.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
     return SUCCEEDED(g_d.device->CreateUnorderedAccessView(b, &d, &v));
 }
@@ -317,7 +329,7 @@ struct Hybrid::Run {
     {
         const uint64_t px = uint64_t(w) * h;
         if (px < kMinPixels) { no = "smaller than 8 MP"; return false; }
-        if (px > kMaxPixels) { no = "larger than 134 MP"; return false; }
+        if (px > MaxPixels()) { no = Format("larger than %.0f MP", MaxPixels() / 1e6); return false; }
         if (!gpu.owns_lock()) {
             const bool locked = waitMs < 0 ? (gpu.lock(), true)
                               : waitMs == 0 ? gpu.try_lock()
@@ -336,7 +348,24 @@ struct Hybrid::Run {
 
     bool MakeOut()
     {
-        return RawBuffer(UINT64(W) * H * 4, D3D11_BIND_UNORDERED_ACCESS, D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE, out);
+        const UINT64 pixels = UINT64(W) * H * 4, band = UINT64(W) * 4 * kBandRows;
+        UINT64 all = pixels;
+        // Past one view: a band that lies across a multiple of 512 MB ends within the first `band` bytes of the next,
+        // and so must the buffer not (Uav).
+        if (all > kView && all % kView < band) all += band;
+        if (!RawBuffer(all, D3D11_BIND_UNORDERED_ACCESS, D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE, out)) return false;
+        if (all <= kView) return true;
+        // The views tried before libjxl hands the frame over: a driver with another rule costs no second decode.
+        for (UINT64 top = 0; top < pixels; top += band) {
+            ComPtr<ID3D11UnorderedAccessView> v;
+            if (Uav(out.Get(), top, std::min(band, pixels - top), v)) continue;
+            Log("JPEG XL iGPU: a view at %.0f MB of a %.0f MB buffer refused: images over 134 MP left to libjxl from now on",
+                top / 1048576.0, all / 1048576.0);
+            g_maxPixels = kView / 4;
+            out.Reset();
+            return false;
+        }
+        return true;
     }
 
     // ---- slots
@@ -654,6 +683,7 @@ struct Hybrid::Run {
     bool SetupJpeg(const jxl::DenebJpegFrame& f, std::string& no)
     {
         if (f.components != 3) { no = Format("%zu components", f.components); return false; }
+        if (!f.ycbcr) { no = "an RGB JPEG"; return false; }  // (the colour pass converts from YCbCr)
         if (f.width != W || f.height != H) { no = "the JPEG's size is not the image's"; return false; }
         hs = UINT(f.h_samp_factor[0]);
         vs = UINT(f.v_samp_factor[0]);
@@ -674,6 +704,7 @@ struct Hybrid::Run {
             no = "the components' blocks do not cover the image";
             return false;
         }
+        if (UINT64(bw[1]) * 8 * bh[1] * 8 > kView) { no = "a chroma plane past one view"; return false; }
         for (UINT r0 = 0; r0 < bh[0]; r0 += BR) {
             auto b = std::make_unique<Band>();
             b->blockRow0 = r0;
@@ -977,7 +1008,7 @@ struct Hybrid::Run {
 Hybrid::Hybrid(uint32_t width, uint32_t height, int waitMs)
 {
     const uint64_t px = uint64_t(width) * height;
-    if (g_state.load() != State::Ready || px < kMinPixels || px > kMaxPixels) return;
+    if (g_state.load() != State::Ready || px < kMinPixels || px > MaxPixels()) return;
     run_ = std::make_unique<Run>();
     Run& r = *run_;
     r.waitMs = waitMs;
@@ -1038,6 +1069,8 @@ const char* Hybrid::Kind() const
     if (!run_ || !run_->done) return "";
     return run_->what == Run::What::Jpeg ? "JPEG" : "lossy";
 }
+
+uint64_t MaxPixels() { return g_maxPixels.load(); }
 
 // ---- start
 

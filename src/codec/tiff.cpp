@@ -1025,7 +1025,7 @@ bool TiffWicMayHelp(const uint8_t* data, size_t size)
 
 void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta, uint32_t page)
 {
-    // The ICC profile of the page on screen. libtiff reads the directory, not the strips.
+    // The ICC profile (and EXIF) of the page on screen. libtiff reads the directory, not the strips.
     SetTiffHandlers();
     t_tiffError.clear();
     Handle h(data, size);
@@ -1038,6 +1038,7 @@ void TiffSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta, uint32_t
         meta.icc.Resize(count);
         std::memcpy(meta.icc.data(), icc, count);
     }
+    if (meta.wantExif) TiffOwnExif(data, size, dir, meta.exif);
 }
 
 bool TiffWriteXmp(const std::wstring& path, const std::string& packet, std::string& err)

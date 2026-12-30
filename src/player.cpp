@@ -24,7 +24,7 @@ constexpr size_t kMaxQueue = 6;
 constexpr size_t kMaxSpare = 2;
 
 // Memory for keeping every frame of the first loop, so that later loops are not decoded again: by default a quarter of
-// the free physical memory, at most 1.5 GB (1080p: about 180 frames); with Config > Memory budget set, what it leaves
+// the free physical memory, at most 1.5 GB (1080p: about 180 frames); with Settings > Memory for decoded images set, what it leaves
 // (`set`), as long as 1 GB of physical memory stays free. Bigger animations are decoded on every loop.
 size_t CacheBudget(uint64_t set)
 {

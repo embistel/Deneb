@@ -6,6 +6,7 @@
 #include "codec/jxlgpu.h"
 
 #include <jxl/decode.h>
+#include <jxl/deneb_hooks.h>
 #include <jxl/thread_parallel_runner.h>
 
 #include <windows.h>
@@ -195,8 +196,8 @@ uint64_t JxlWholeBytes(const uint8_t* head, size_t size)
 void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
 {
     // The ICC profile of the pixels libjxl outputs (TARGET_DATA, as DecodeJxl takes them: for a lossy XYB file
-    // not necessarily the original space), from the header alone. EXIF (an optionally Brotli-compressed box) is
-    // not read.
+    // not necessarily the original space), from the header alone; the EXIF from its box.
+    if (meta.wantExif) JxlExif(data, size, meta.exif);
     JxlDecoder* dec = JxlDecoderCreate(nullptr);
     if (!dec) return;
     struct Guard { JxlDecoder* d; ~Guard() { JxlDecoderDestroy(d); } } guard{dec};
@@ -291,19 +292,138 @@ void ReadColorEncoding(JxlDecoder* dec, const JxlBasicInfo& info, ColorInfo& col
     if (info.intensity_target > 0 && color.IsHdr()) color.peakNits = info.intensity_target;
 }
 
-// One still image (the first frame), with the GPU's hybrid when gpu is given and active: then the decoder keeps the
-// orientation (the frame as stored is what the GPU gets) and it is applied here, and a recompressed JPEG's
-// coefficients go to the GPU when it takes them.
-bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& err, jxlgpu::Hybrid* gpu)
+// ---- the picture at 1/8 of a large image, shown while the rest is decoded
+
+// The sRGB curve at 65536 steps of linear light: the 1/8 picture needs no more (a step at black is 0.05 of an 8-bit code).
+const std::vector<float>& SrgbCurve()
 {
+    static const std::vector<float> curve = [] {
+        std::vector<float> t(65536);
+        for (size_t i = 0; i < t.size(); ++i) {
+            const double v = double(i) / 65535.0;
+            t[i] = float(v <= 0.0031308 ? v * 12.92 : 1.055 * std::pow(v, 1 / 2.4) - 0.055);
+        }
+        return t;
+    }();
+    return curve;
+}
+
+// A frame's DC (the mean of each 8 x 8 block) as pixels of the type and the colours the whole image will have.
+template <typename T>
+void DcToPixels(const jxl::DenebDcFrame& f, Image& out)
+{
+    const float top = float((uint32_t(1) << out.bitDepth) - 1);
+    const auto unit = [](float v) { return v > 0.0f ? std::min(v, 1.0f) : 0.0f; };  // (a NaN too gives 0)
+    const auto code = [&](float v) { return T(unit(v) * top + 0.5f); };
+    const float* curve = f.transform == jxl::DenebDcFrame::kXYB ? SrgbCurve().data() : nullptr;
+    const float* m = f.opsin.inverse_matrix;  // (each entry four times)
+    const float* cb = f.opsin.biases_cbrt;
+    const float* bias = f.opsin.biases;
+    const uint32_t ch = out.channels;
+    ParallelRange(out.height, 32, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            const float* p[3];
+            for (int c = 0; c < 3; ++c) p[c] = f.plane[c] + (y >> f.vshift[c]) * f.stride;
+            T* o = reinterpret_cast<T*>(out.Row(uint32_t(y)));
+            for (uint32_t x = 0; x < out.width; ++x, o += ch) {
+                float v[3];
+                for (int c = 0; c < 3; ++c) v[c] = p[c][x >> f.hshift[c]] * f.mul[c];
+                float rgb[3];
+                if (curve) {  // XYB (render_pipeline/stage_xyb.cc)
+                    const float g[3] = {v[1] + v[0] - cb[0], v[1] - v[0] - cb[1], v[2] - cb[2]};
+                    float l[3];
+                    for (int c = 0; c < 3; ++c) l[c] = g[c] * g[c] * g[c] + bias[c];
+                    for (int c = 0; c < 3; ++c) {
+                        const float lin = m[c * 12] * l[0] + m[c * 12 + 4] * l[1] + m[c * 12 + 8] * l[2];
+                        rgb[c] = curve[size_t(unit(lin) * 65535.0f + 0.5f)];
+                    }
+                } else if (f.transform == jxl::DenebDcFrame::kYCbCr) {  // (stage_ycbcr.cc)
+                    const float luma = v[1] + 128.0f / 255;
+                    rgb[0] = luma + 1.402f * v[2];
+                    rgb[1] = luma - 0.114f * 1.772f / 0.587f * v[0] - 0.299f * 1.402f / 0.587f * v[2];
+                    rgb[2] = luma + 1.772f * v[0];
+                } else {
+                    for (int c = 0; c < 3; ++c) rgb[c] = v[c];
+                }
+                o[0] = code(rgb[0]);
+                if (ch < 3) continue;
+                o[1] = code(rgb[1]);
+                o[2] = code(rgb[2]);
+                o[3] = T(top);
+            }
+        }
+    });
+}
+
+// Gives the caller of a decode (DecodeOptions::preview) the 1/8 picture of a large image as soon as libjxl has it, once,
+// however many times the file is decoded (again without the GPU).
+struct DcPreview {
+    const std::function<void(const ImagePtr&)>* give = nullptr;  // null once given
+    JxlBasicInfo info{};
+    ColorInfo color;
+    jxl::DenebDcHooks hooks;
+
+    // The smallest image worth it: one that takes about a quarter of a second and up (on 12 threads of an i5-10400 100 MP
+    // take 0.42 s and their 1/8 picture is there after 0.06).
+    static uint64_t MinPixels() { return std::clamp<uint64_t>(5'000'000ull * MaxThreads(), 20'000'000, 60'000'000); }
+
+    // At the colour encoding event (info and out as DecodeJxlWith has them by then): the hook set when the image is one.
+    void Arm(const JxlBasicInfo& i, const Image& out)
+    {
+        if (!give || i.have_animation || i.num_extra_channels || out.type == PixelType::F32 || i.bits_per_sample > 16 ||
+            uint64_t(i.xsize) * i.ysize < MinPixels())
+            return;
+        info = i;
+        color = out.color;
+        hooks.user = this;
+        hooks.dc = [](void* user, const jxl::DenebDcFrame& f) { static_cast<DcPreview*>(user)->Show(f); };
+        jxl::g_deneb_dc_hooks = &hooks;
+    }
+    static void Disarm() { jxl::g_deneb_dc_hooks = nullptr; }
+
+    void Show(const jxl::DenebDcFrame& f)
+    {
+        if (!give) return;
+        const auto to = give;
+        give = nullptr;
+        try {  // (called from inside libjxl)
+            const double t0 = NowMs();
+            const bool turned = f.orientation >= 5;
+            auto pv = std::make_shared<Image>();
+            const bool deep = info.bits_per_sample > 8;
+            pv->Allocate(uint32_t((f.width + 7) / 8), uint32_t((f.height + 7) / 8), info.num_color_channels, deep ? PixelType::U16 : PixelType::U8,
+                         info.bits_per_sample);
+            if (deep) DcToPixels<uint16_t>(f, *pv);
+            else DcToPixels<uint8_t>(f, *pv);
+            if (f.orientation > 1 && f.orientation <= 8) ApplyOrientation(*pv, f.orientation);
+            pv->scale = 8;
+            pv->fullWidth = uint32_t(turned ? f.height : f.width);
+            pv->fullHeight = uint32_t(turned ? f.width : f.height);
+            pv->color = color;
+            pv->format = "JPEG XL";
+            pv->decoder = "libjxl (DC preview)";
+            pv->details = info.uses_original_profile ? "lossless" : "lossy";
+            pv->decodeMs = NowMs() - t0;
+            ComputeStats(*pv);
+            (*to)(pv);
+        } catch (...) {
+            Log("JPEG XL: no 1/8 picture (not enough memory)");
+        }
+    }
+};
+
+// One still image (the first frame), with the GPU's hybrid when gpu is given and active: then a recompressed JPEG's
+// coefficients, or a lossy image's planes, go to the GPU when it takes them.
+bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& err, jxlgpu::Hybrid* gpu, DcPreview* preview = nullptr)
+{
+    struct Unhook { ~Unhook() { DcPreview::Disarm(); } } unhook;
     RecycledDecoder decoder;
     JxlDecoder* dec = decoder.dec;
     void* runner = decoder.runner;
     const bool hybrid = gpu && gpu->Active();
     const int events = JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE | (hybrid ? JXL_DEC_JPEG_RECONSTRUCTION : 0);
     if (!dec || !runner || JxlDecoderSubscribeEvents(dec, events) != JXL_DEC_SUCCESS ||
-        JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS ||
-        (hybrid && JxlDecoderSetKeepOrientation(dec, JXL_TRUE) != JXL_DEC_SUCCESS)) {
+        JxlDecoderSetParallelRunner(dec, JxlThreadParallelRunner, runner) != JXL_DEC_SUCCESS) {
         err = "JPEG XL: decoder setup failed";
         return false;
     }
@@ -328,6 +448,7 @@ bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& er
             fmt.align = 0;
         } else if (st == JXL_DEC_COLOR_ENCODING) {
             ReadColorEncoding(dec, info, out.color);
+            if (preview) preview->Arm(info, out);
         } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
             size_t need = 0;
             if (JxlDecoderImageOutBufferSize(dec, &fmt, &need) != JXL_DEC_SUCCESS || need != out.TotalBytes()) {
@@ -355,11 +476,7 @@ bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& er
     if (info.num_color_channels == 3 && info.alpha_bits == 0) {
         // libjxl filled the 4th channel with opaque alpha already when asked for 4 channels.
     }
-    if (hybrid) {
-        if (!gpu->Finish(out, err)) return false;
-        if (info.orientation > JXL_ORIENT_IDENTITY && info.orientation <= JXL_ORIENT_ROTATE_90_CCW)
-            ApplyOrientation(out, int(info.orientation));
-    }
+    if (hybrid && !gpu->Finish(out, err)) return false;
     // Float linear BT.709 samples well past SDR white (2.0: past what a lossy file's overshoot of 1.0 reaches) are scRGB,
     // as Special K's HDR captures store them: 1.0 = 80 cd/m², the same picture as the scene's JPEG XR, PQ PNG and
     // AVIF. (Their intensity target is the encoder's default, 255, which says nothing of the scale.) A float image
@@ -379,9 +496,12 @@ bool DecodeJxlWith(const uint8_t* data, size_t size, Image& out, std::string& er
     return true;
 }
 
-// From the header alone: a still 8-bit colour image without alpha of jxlgpu::kMinPixels to kMaxPixels, its size as
-// stored (the orientation not applied): one whose last steps the GPU may take.
-bool IgpuCandidate(const uint8_t* data, size_t size, uint32_t& w, uint32_t& h)
+// From the header alone: a still 8-bit colour image without alpha of jxlgpu::kMinPixels to MaxPixels(): one whose last
+// steps the GPU may take. Not one to be turned or flipped: libjxl does that as it writes the pixels, while the GPU's
+// would have to be turned after (a 100 MP recompressed JPEG 866 ms against 411, i5-10400 with UHD 630). A lossy one (XYB) only on few CPU
+// threads, unless always is set; a recompressed JPEG keeps its own colours, as a lossless image does (which libjxl
+// then decodes alone: nothing is handed out for it).
+bool IgpuCandidate(const uint8_t* data, size_t size, bool always, uint32_t& w, uint32_t& h)
 {
     JxlDecoder* dec = JxlDecoderCreate(nullptr);
     if (!dec) return false;
@@ -396,8 +516,10 @@ bool IgpuCandidate(const uint8_t* data, size_t size, uint32_t& w, uint32_t& h)
     w = info.xsize;
     h = info.ysize;
     const uint64_t px = uint64_t(w) * h;
+    if (info.orientation != JXL_ORIENT_IDENTITY) return false;
+    if (!info.uses_original_profile && !always && MaxThreads() > jxlgpu::kLossyThreads) return false;
     return info.num_color_channels == 3 && info.alpha_bits == 0 && info.bits_per_sample <= 8 &&
-           info.exponent_bits_per_sample == 0 && !info.have_animation && px >= jxlgpu::kMinPixels && px <= jxlgpu::kMaxPixels;
+           info.exponent_bits_per_sample == 0 && !info.have_animation && px >= jxlgpu::kMinPixels && px <= jxlgpu::MaxPixels();
 }
 } // namespace
 
@@ -480,19 +602,21 @@ bool DecodeJxlSamples(const uint8_t* data, size_t size, uint32_t w, uint32_t h, 
 
 bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, const DecodeOptions& opt)
 {
+    DcPreview preview;
+    preview.give = opt.preview && *opt.preview ? opt.preview : nullptr;
     if (opt.igpu && opt.jxlPath != CpuGpu::ForceCpu && opt.jxlPath != CpuGpu::ForceGpu) {
         if (opt.jxlPath == CpuGpu::ForceIgpu && jxlgpu::GetState() != jxlgpu::State::Ready) {
             jxlgpu::StartInit();
             jxlgpu::WaitReady(30000);
         }
         uint32_t w = 0, h = 0;
-        if (jxlgpu::GetState() == jxlgpu::State::Ready && IgpuCandidate(data, size, w, h)) {
+        if (jxlgpu::GetState() == jxlgpu::State::Ready && IgpuCandidate(data, size, opt.jxlPath == CpuGpu::ForceIgpu, w, h)) {
             std::string why;
             {
                 // The image on screen waits a moment for a neighbour's decode on the GPU; a neighbour does not wait.
                 jxlgpu::Hybrid gpu(w, h, opt.jxlPath == CpuGpu::ForceIgpu ? -1 : opt.gpuWait ? 100 : 0);
                 std::string e;
-                if (DecodeJxlWith(data, size, out, e, &gpu)) return true;
+                if (DecodeJxlWith(data, size, out, e, &gpu, &preview)) return true;
                 if (!gpu.Engaged()) {  // libjxl's own failure: the file's
                     err = e;
                     return false;
@@ -500,12 +624,12 @@ bool DecodeJxl(const uint8_t* data, size_t size, Image& out, std::string& err, c
                 why = gpu.Why().empty() ? e : gpu.Why();
             }  // (the decoder destroyed first, then the GPU let go)
             Log("JPEG XL: the iGPU's part failed (%s), decoded again by libjxl alone", why.c_str());
-            if (!DecodeJxlWith(data, size, out, err, nullptr)) return false;
+            if (!DecodeJxlWith(data, size, out, err, nullptr, &preview)) return false;
             out.decoderWhy = "the iGPU's part failed (" + why + "), libjxl decoded it alone";
             return true;
         }
     }
-    return DecodeJxlWith(data, size, out, err, nullptr);
+    return DecodeJxlWith(data, size, out, err, nullptr, &preview);
 }
 
 namespace {

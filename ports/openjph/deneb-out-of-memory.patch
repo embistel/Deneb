@@ -1,0 +1,16 @@
+diff --git a/src/core/others/ojph_mem.cpp b/src/core/others/ojph_mem.cpp
+index ca7a561..9d109a5 100644
+--- a/src/core/others/ojph_mem.cpp
++++ b/src/core/others/ojph_mem.cpp
+@@ -103,7 +103,10 @@ namespace ojph {
+     else
+     {
+       ui32 store_bytes = stores_list::eval_store_bytes(bytes);
+-      *list = (stores_list*) malloc(store_bytes);
++      void* new_store = malloc(store_bytes);
++      if (new_store == NULL)
++        OJPH_ERROR(0x00090002, "malloc failed");
++      *list = (stores_list*) new_store;
+       total_allocated += store_bytes;
+       return new (*list) stores_list(bytes);
+     }

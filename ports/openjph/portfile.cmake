@@ -1,12 +1,15 @@
-# Deneb's OpenJPH: the vcpkg port of 0.31.0 with one difference.
+# Deneb's OpenJPH: the vcpkg port of 0.31.0 with these differences.
 #   deneb-export.patch   openjph/ojph_deneb.h: a codestream read with create() laid out as plain data (tiles, components,
 #                        resolutions, subbands, code blocks) and its code blocks decoded one at a time on the caller's
 #                        threads (src/codec/j2kgpu.cpp: into buffers the integrated GPU reads in place, which then
 #                        inverts the wavelet and colour transforms). And mem_infile hands a code block's bytes out in
 #                        place instead of copying them (the block decoders only read them): parsing a file in memory
 #                        copies nothing, for OpenJPH's own decode too.
+#   deneb-out-of-memory.patch   the encoder's store for the coded blocks reports that there is no memory (as the rest of
+#                        OpenJPH does) instead of writing to address 0.
 #   arm64-neon.patch     (ARM64 alone) OpenJPH has no NEON code: its SSE, SSE2 and SSSE3 kernels (block decoder, wavelet
-#                        and colour transforms) are compiled as NEON through sse2neon and used.
+#                        and colour transforms) are compiled as NEON through sse2neon and used; and its AVX2 block
+#                        encoder with a header of its own (ojph_block_encoder_neon.h): the same codestream.
 set(DENEB_ARM64_PATCHES)
 if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
     list(APPEND DENEB_ARM64_PATCHES arm64-neon.patch)
@@ -22,6 +25,7 @@ vcpkg_from_github(
         xsi-strerror_r.patch
         fix-pkgconfig-library-name.patch
         deneb-export.patch
+        deneb-out-of-memory.patch
         ${DENEB_ARM64_PATCHES}
 )
 

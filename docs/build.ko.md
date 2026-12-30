@@ -25,6 +25,8 @@ SRW·IIQ·DCR·Panasonic의 옛 RW2의 줄을 모든 스레드에서 푸는
 것, RAF와 CR3를 버퍼에서 바로 읽는 것, 부동소수점·손실 DNG와 Sony YCbCr ARW(M·S 크기)의 타일을 모든 스레드에서 푸는 것,
 LibRaw가 직접 하는 현상의 단계(이미지로 복사, 블랙 레벨, 화이트 밸런스, 색 변환, 감마 곡선을 거친 그림)를 모든 스레드에서
 하는 것입니다.
+libdeflate는 `ports\libdeflate`에서 빌드합니다. `libdeflate_deflate_compress_part`가 이어지는 스트림의 한 부분을 압축해,
+PNG의 이미지 데이터를 모든 스레드에서 나누어 압축합니다.
 tinyexr는 `ports\tinyexr`에서 빌드합니다. 스레드를 켜서 Deneb의 스레드 풀에서 돌리고, ZIP 블록은 libdeflate로 풀며, 스캔라인
 이미지는 줄을 푸는 대로 넘겨주고, 압축 없는 블록의 half 값을 half 그대로 읽을 때도(내장 GPU용) float로 읽을 때처럼
 블록 데이터의 길이를 확인합니다.
@@ -33,12 +35,13 @@ libwebp는 `ports\libwebp`에서 빌드합니다. 4분의 1 메가픽셀 이상�
 읽는 동안 다른 스레드가 변환합니다(`whole-picture-workers.patch`).
 DirectXTex는 `ports\directxtex`에서 OpenMP 없이(`BC_USE_OPENMP=OFF`) 빌드합니다. OpenMP는 Deneb가 쓰지 않는 BC6H / BC7
 압축에만 쓰이고, 켜면 `Deneb.exe`와 `DenebThumb.dll`이 시작할 때 vcomp140.dll을 불러옵니다.
-libjxl은 `ports\libjxl`에서 Deneb의 패치 두 개를 붙여 빌드합니다. 프레임을 내장 GPU에 넘기는 것(`deneb-igpu-hooks.patch`)과
-무손실 이미지의 더 빠른 루프(`deneb-fast-modular.patch`)입니다. Visual Studio의 *Windows용 C++ Clang 컴파일러*가 설치되어
+libjxl은 `ports\libjxl`에서 Deneb의 패치 다섯 개를 붙여 빌드합니다. 프레임을 내장 GPU에 넘기는 것(`deneb-igpu-hooks.patch`),
+무손실 이미지의 더 빠른 루프(`deneb-fast-modular.patch`), 큰 이미지의 1/8 그림을 나머지를 디코드하는 동안 먼저 받는
+것(`deneb-dc-preview.patch`), 손실 인코딩의 계산을 줄이고 더 많이 나란히 하는 것(`deneb-fast-encode.patch`), 블록 변환을 고르는 계산을
+그래픽카드에 맡기는 것(`deneb-encode-hooks.patch`)입니다. Visual Studio의 *Windows용 C++ Clang 컴파일러*가 설치되어
 있으면 clang-cl로 컴파일합니다. 픽셀은 같고 손실 이미지의 시간은 약 0.6배입니다. 없으면 Visual C++로 컴파일하고 빌드가 그렇다고
-알립니다. 나중에 설치했다면 포트의 `port-version`을 바꿔야 합니다. 그대로 두면 vcpkg가 이미 만든 라이브러리를 씁니다. vcpkg는
-빌드 폴더를 구성할 때만 돌므로, 거기 파일을 고친 뒤에는 `build.cmd` 전에 `vcpkg.json`의 수정 시각을 바꿔 주세요(날짜만
-바꾸면 됩니다).
+알립니다. 나중에 설치했다면 포트의 `port-version`을 바꿔야 합니다. 그대로 두면 vcpkg가 이미 만든 라이브러리를 씁니다. `ports`나
+`triplets`의 파일을 고치면 다음 `build.cmd`가 빌드 폴더를 다시 구성하고 vcpkg도 다시 돌립니다.
 
 콘솔에서 `cmake --build`를 바로 쓰지 말고 `build.cmd`로 빌드하세요. 실행하는 동안 콘솔을 UTF-8로 바꿨다가 끝나면 되돌리므로,
 영어가 아닌 Visual Studio도 include 안내 문구를 빌드 폴더를 만들 때와 같은 코드 페이지로 출력하고, 헤더를 고치면 그 헤더를
@@ -61,11 +64,16 @@ libjxl) Clang이 더 잘 만드는 코덱은 clang-cl로 컴파일하며(`triple
   방식으로 더 잘하는 커널(픽셀을 채널로 나누고 합치기, PNG 필터, 표 조회)은 `#if DENEB_NEON` 아래에 따로 있습니다. 곱셈과
   덧셈을 한 번에 반올림하는 명령은 쓰지 않아 픽셀이 x64 빌드와 같습니다. [tools/simdtest](../tools/simdtest/README.md)가 둘을
   비교합니다.
+- **저장**: 인코더의 커널도 NEON입니다. PNG 필터와 그 선택, TIFF의 예측, 네 번째 채널 빼기, 16비트 샘플의 바이트 순서 바꾸기,
+  OpenJPH의 블록 인코더(`ports\openjph\arm64-neon.patch`가 AVX2판을 NEON 레지스터 두 개씩으로 옮깁니다. 이 패치가 없으면
+  ARM64에서는 OpenJPH의 일반 C++ 코드가 돕니다)입니다. 파일은 x64 빌드와 바이트까지 같고, 부동소수점으로 판단하는 JPEG XL만
+  일부 다릅니다.
 - **GPU**: 화면 표시, 보정, 카메라 RAW, 내장 GPU 경로는 모두 Direct3D 11이고, 퀄컴 Adreno 드라이버가 직접 지원합니다. 다른
   백엔드는 없습니다. 내장 GPU 경로에는 버퍼를 CPU에 매핑할 수 있는 통합 메모리가, JPEG 엔진에는 YUY2를 내는 하드웨어 디코더가
   필요합니다. `deneb-cli gpucaps`가 PC에 무엇이 있는지 출력합니다. CUDA(nvJPEG, nvJPEG2000)는 x64 전용입니다.
 - **시험**: `python tools/armtest/make_kit.py`가 ARM64 PC에서 시험할 것을 폴더 하나에 모읍니다. 복사해서 `run.cmd`를 실행하면
-  커널과 파일들의 픽셀을 x64 빌드와 비교하고, 내장 GPU 경로를 시험하고, 시간을 재서 보고서로 묶습니다.
+  커널과 파일들의 픽셀을 x64 빌드와 비교하고, 내장 GPU 경로를 시험하고, 종류마다 한 장씩 모든 형식으로 저장해 파일을 비교하고,
+  시간을 재서 보고서로 묶습니다.
 
 ## 도구
 
@@ -81,7 +89,7 @@ libjxl) Clang이 더 잘 만드는 코덱은 clang-cl로 컴파일하며(`triple
 | `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
 | `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
-| `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N --colormap gray\|viridis\|inferno\|helix\|terrain --relief auto\|N --colormap-shape S --color-bar --clip-high V --clip-low V --tool b\|h\|j\|u\|c --tool-hover b\|h\|j\|u\|c\|r\|m --tool-bar off --tool-bar-edge left\|right\|top\|bottom --file-slider left\|right\|top\|bottom --frame-slider left\|right\|top\|bottom --display-profile <icc> --color-management on\|off --stretch full\|minmax\|stf --bayer off\|file\|rggb\|grbg\|gbrg\|bggr --bands b\|r,g,b\|ndvi\|"formula"\|db\|phase\|intensity --fits-auto-color on\|off]` | 실제 GPU 경로로 렌더링한 화면 캡처. 열 수 없는 파일이면 종료 코드 1로 끝나고 이유를 표준 오류에 씁니다(`--levels`: `A` 모드; `--channel`: 0–4는 `Ctrl+0`…`4`, 5 / 6은 `Ctrl+5` / `Ctrl+6`의 Bayer 사이트; `--bayer`: Config > Bayer pattern, `off`는 Bayer FITS 프레임을 디베이어하지 않은 회색 그대로; `--bands`: 다중 밴드 TIFF의 밴드 b를 회색으로, 또는 밴드 r, g, b를 컬러 합성으로(`Ctrl+B`는 하나씩 차례로); `--fits-auto-color`: Adjust > Auto colour on open, `off`는 컬러 FITS 이미지를 저장된 그대로(선형); `--display-profile`: 그 ICC 프로필의 모니터에 맞춰 색 관리, 없으면 sRGB 기준; `--orient`: EXIF 방향 1–8로 회전·반전, 6이 `R`; `--colormap`: View > Colour map; `--colormap-shape`: 그 맵의 변주, -1..1(컬러 막대를 오른쪽 버튼으로 끈 것과 같음); `--color-bar`: View > Colour map > Display colour map; `--clip-high` / `--clip-low`: 그 막대의 클리핑 경고 값; `--tool`: 그 보정 패널을 연 화면, `none`은 아이콘 바만; `--tool-hover`: 그 아이콘 위의 포인터, `r` / `m`은 회전·반전 버튼; `--tool-bar off`: Config > View adjust tools를 끈 것처럼 아이콘 없이 패널만). `--tool-bar-edge`, `--file-slider`, `--frame-slider`: Config > Layout의 도구 아이콘(색 지도 막대는 반대쪽), 탐색 목록, 페이지 줄 가장자리. 스크린샷 모드는 `Deneb.ini`를 읽지 않으므로 주지 않으면 기본값(오른쪽, 왼쪽, 아래)) |
+| `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N --colormap gray\|viridis\|inferno\|helix\|terrain --relief auto\|N --colormap-shape S --preset <파일> --color-bar --clip-high V --clip-low V --tool b\|h\|j\|u\|c --tool-hover b\|h\|j\|u\|c\|r\|m --status-panel on\|off --status-style bar\|island --adjust-style pads\|classic --tool-bar off --tool-bar-edge left\|right\|top\|bottom --file-slider left\|right\|top\|bottom --frame-slider left\|right\|top\|bottom --display-profile <icc> --color-management on\|off --stretch full\|minmax\|stf --bayer off\|file\|rggb\|grbg\|gbrg\|bggr --bands b\|r,g,b\|ndvi\|"formula"\|db\|phase\|intensity --fits-auto-color on\|off --help-overlay 1\|2\|3]` | 실제 GPU 경로로 렌더링한 화면 캡처. 열 수 없는 파일이면 종료 코드 1로 끝나고 이유를 표준 오류에 씁니다(`--levels`: `A` 모드; `--channel`: 0–4는 `Ctrl+0`…`4`, 5 / 6은 `Ctrl+5` / `Ctrl+6`의 Bayer 사이트; `--bayer`: View > Bayer pattern, `off`는 Bayer FITS 프레임을 디베이어하지 않은 회색 그대로; `--bands`: 다중 밴드 TIFF의 밴드 b를 회색으로, 또는 밴드 r, g, b를 컬러 합성으로(`Ctrl+B`는 하나씩 차례로); `--fits-auto-color`: Settings > Colour > Open with auto colour, `off`는 컬러 FITS 이미지를 저장된 그대로(선형); `--display-profile`: 그 ICC 프로필의 모니터에 맞춰 색 관리, 없으면 sRGB 기준; `--orient`: EXIF 방향 1–8로 회전·반전, 6이 `R`; `--colormap`: View > Colour map; `--preset`: 색 프리셋 파일(Adjust > Colour presets)을 이미지에 적용; `--colormap-shape`: 그 맵의 변주, -1..1(컬러 막대를 오른쪽 버튼으로 끈 것과 같음); `--color-bar`: View > Colour map > Display colour map; `--clip-high` / `--clip-low`: 그 막대의 클리핑 경고 값; `--tool`: 그 보정 패널을 연 화면, `none`은 아이콘 바만; `--tool-hover`: 그 아이콘 위의 포인터, `r` / `m`은 회전·반전 버튼; `--tool-bar off`: Settings > View > Adjust tool icons를 끈 것처럼 아이콘 없이 패널만). `--tool-bar-edge`, `--file-slider`, `--frame-slider`: Settings > View > Layout의 도구 아이콘(색 지도 막대는 반대쪽), 탐색 목록, 페이지 줄 가장자리. 스크린샷 모드는 `Deneb.ini`를 읽지 않으므로 주지 않으면 기본값(오른쪽, 왼쪽, 아래)) |
 | `Deneb.exe --log` | `%TEMP%\deneb.log` 에 시작 단계별 시간 기록 |
 
 ## 구조
@@ -90,6 +98,7 @@ libjxl) Clang이 더 잘 만드는 코덱은 clang-cl로 컴파일하며(`triple
 src/main.cpp        진입점(명령행, 등록)          src/app.*        창·입력·탐색·ROI·시작 순서
 src/renderer.*      D3D11 스왑체인·타일 텍스처     src/shaders/     NN 표시·레벨·채널·격자·값 셰이더
 src/hud.*           D2D/DirectWrite 오버레이       src/gdiview.*    D3D 준비 전 첫 프레임(GDI)
+src/hudhelp.cpp     빠른 도움말 세 페이지(F1)      src/config/      설정 프로그램(deneb_config), guide.h는 그 도움말 페이지
 src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/       포맷 판별과 각 디코더/인코더
 src/player.*        애니메이션 재생(디코딩 스레드·프레임 큐·첫 루프 캐시·프레임 타이머)
 src/thumb/          탐색기 썸네일 프로바이더(DLL)  installer/       DenebSetup(사용자별 설치기)

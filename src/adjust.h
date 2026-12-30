@@ -298,6 +298,7 @@ public:
     void Record(const AdjustSet& before, const AdjustSet& after);
     bool Undo(AdjustSet& set);
     bool Redo(AdjustSet& set);
+    bool TakeBack(AdjustSet& set);  // the last step undone and forgotten: no redo of it
     void Clear() { undo_.clear(); redo_.clear(); }
     bool CanUndo() const { return !undo_.empty(); }
     bool CanRedo() const { return !redo_.empty(); }

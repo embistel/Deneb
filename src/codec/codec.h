@@ -38,7 +38,7 @@ struct DecodeOptions {
     bool cameraColor = true;
     // The integrated GPU may decode (its JPEG engine, JPEG XL's last steps, AVIF's AV1, HEIC's HEVC, HTJ2K's wavelet,
     // OpenEXR's halves to floats: codec/igpu.h, codec/jxlgpu.h, codec/avifgpu.h, codec/heifgpu.h, codec/j2kgpu.h,
-    // codec/exrgpu.h); off (Config > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone, AVIF to
+    // codec/exrgpu.h); off (Settings > Integrated GPU): JPEG to nvJPEG or the CPU, JPEG XL to libjxl alone, AVIF to
     // libavif + dav1d, HEIC to libheif + libde265, HTJ2K to nvJPEG2000 or OpenJPH alone, OpenEXR to tinyexr alone.
     bool igpu = true;
     CpuGpu jxlPath = CpuGpu::Auto;  // JPEG XL: libjxl with the iGPU's last steps (when up) vs libjxl alone (ForceCpu)
@@ -75,17 +75,20 @@ struct DecodeOptions {
     // j2ktiles.cpp; the viewer; sourcePath as above). With tilesWhenLarge off (all of it is wanted) only one that turns out not
     // to fit.
     bool tilesFromFile = false;
-    // With tilesWhenLarge: the memory budget (Config > Memory budget, in bytes; null: none). A picture of more is read in tiles
+    // With tilesWhenLarge: the memory budget (Settings > Memory for decoded images, in bytes; null: none). A picture of more is read in tiles
     // too, where its format and its file allow it, however much memory is free. (BudgetFor)
     const std::atomic<uint64_t>* viewBudget = nullptr;
     Progress* progress = nullptr;  // a TIFF's strips / tiles counted in it, as done of the stage the caller started
     // A TIFF that is a part of a larger one (codec/tifftiles.cpp): decoded to the channels its tags call for whatever its
     // pixels are (a mask with nothing hidden still an alpha, a picture without colours still RGB), the same for every part.
     bool part = false;
+    // JPEG XL: given the picture at 1/8 (Image::scale 8, its statistics computed), at most once and from the thread that
+    // decodes, while the rest of a large lossy or recompressed file is still to be decoded. That goes on when it returns.
+    const std::function<void(const ImagePtr&)>* preview = nullptr;
 };
 // Bands (1-based) packed for DecodeOptions::bands and Image::bandPick: b1 | b2 << 8 | b3 << 16 (b2, b3 0: one band).
 inline uint32_t PackBands(uint32_t b1, uint32_t b2 = 0, uint32_t b3 = 0) { return (b1 & 0xFF) | (b2 & 0xFF) << 8 | (b3 & 0xFF) << 16; }
-// The JPEG path opt asks for, Config > Integrated GPU off counted in (nvJPEG or the CPU).
+// The JPEG path opt asks for, Settings > Integrated GPU off counted in (nvJPEG or the CPU).
 inline CpuGpu JpegPathOf(const DecodeOptions& opt)
 {
     return !opt.igpu && opt.jpegPath == CpuGpu::Auto ? CpuGpu::ForceGpu : opt.jpegPath;
@@ -368,9 +371,10 @@ struct SourceMeta {
     // The orientation tag written (EXIF-style 1..8): the pixels are to be shown turned so. ReadSourceMeta leaves it;
     // the EXIF carried gets it (PatchExifForSave set it to 1), or an EXIF of it alone; a TIFF its own tag.
     int orientation = 1;
+    bool wantExif = true;  // in: false when only the profile is asked for (opening an image), where the EXIF takes a look of its own
 };
-// ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL or JPEG 2000 file (EXIF from JPEG, PNG, WebP, AVIF
-// and HEIF only), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
+// ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL, JPEG 2000, PSD or camera RAW file (a RAW's EXIF only: it
+// is developed in sRGB), reading no more of the file than its headers. Nothing for .gz / .zst and other formats.
 // page: the page of a multi-page TIFF whose profile is read.
 void ReadSourceMeta(const std::wstring& path, SourceMeta& meta, uint32_t page = 0);
 // The same of a file in memory (name: its name, for the formats told by their extension).
@@ -382,6 +386,19 @@ bool IccFits(const Buffer& icc, const Image& img);
 // The EXIF of a re-encoded image of w x h pixels: orientation 1 (the pixels are written as Deneb shows them), the
 // thumbnail of the whole image unlinked, PixelXDimension / PixelYDimension set to w x h. Cleared when not EXIF.
 void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h);
+// ---- EXIF made or placed anew (codec/exif.cpp): the makernote goes along where its offsets can be made right (Nikon,
+// Fujifilm, Olympus, Pentax, Apple, Canon, Sony, Panasonic), else it is left out rather than broken.
+// A camera RAW's own EXIF as a block (sRGB as its colour space, which it is developed in); false: it has none (RAF, RW2).
+bool RawOwnExif(const uint8_t* data, size_t size, Buffer& exif);
+// The EXIF of a RAW's preview made that of the developed RAW: sRGB, and not said to be dcraw's.
+void RawDevelopedExif(Buffer& exif);
+// The EXIF of a TIFF or BigTIFF file's directory as a block; false: none of a photo's (or a scanner's) tags.
+bool TiffOwnExif(const uint8_t* data, size_t size, uint32_t directory, Buffer& exif);
+// exif made to take at most `most` bytes (a JPEG segment's 64 KB): the thumbnail goes, then the makernote, then the
+// longest values. False when it cannot.
+bool FitExif(Buffer& exif, size_t most);
+// exif into the TIFF or BigTIFF file just written at path: its directory again at the end, with the tags.
+bool AddTiffExif(const std::wstring& path, const Buffer& exif, std::string& err);
 // The TIFF structure of an EXIF block as a container holds it (bare, after "Exif\0\0", or after a 4-byte offset as
 // in HEIF / AVIF) into exif; false when it is not one.
 bool TakeExif(const uint8_t* p, size_t n, Buffer& exif);
@@ -483,6 +500,9 @@ bool EncodePng(const Image& img, Buffer& out, std::string& err, const SourceMeta
 bool EncodeTiff(const Image& img, const std::wstring& path, std::string& err, const SourceMeta* meta = nullptr,
                 Progress* progress = nullptr);
 bool EncodeJph(const Image& img, Buffer& out, std::string& err, Progress* progress = nullptr);  // lossless HTJ2K (OpenJPH)
+// meta's EXIF for an image of w x h into the JPH file in jph, behind the codestream: a uuid box, as ExifTool and Exiv2
+// read and write EXIF in JPEG 2000 files.
+void AddJphExif(Buffer& jph, const SourceMeta& meta, uint32_t w, uint32_t h);
 // Lossy JPEG (libjpeg-turbo) at quality 1..100: 8-bit gray or YCbCr, its colour at full resolution (4:4:4) from
 // quality 90 up and halved both ways (4:2:0) below, Huffman tables optimised. 10..16-bit samples are scaled to 8
 // bits; transparency is laid over white (JPEG has none). With meta's ICC profile and EXIF, as PNG. Float and HDR
@@ -493,6 +513,16 @@ bool EncodeJpeg(const Image& img, int quality, Buffer& out, std::string& err, co
 // and EXIF (ICCP and EXIF chunks). At most 16383 px a side, as the format allows.
 bool EncodeWebp(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta = nullptr,
                 Progress* progress = nullptr);
+// JPEG XL (libjxl): lossy at quality 1..100 (the distance libjxl maps it to: 90 is 1.0), or lossless; 8/16-bit gray,
+// gray + alpha, RGB and RGBA as such. Its colour: meta's ICC profile when given and it fits the image, else the image's
+// CICP colour, else sRGB; meta's EXIF and XMP as boxes, and the orientation tag. Float images are refused (TIFF keeps
+// them). The bar does not move within the encoding; a cancel stops it at libjxl's next step.
+bool EncodeJxl(const Image& img, int quality, bool lossless, Buffer& out, std::string& err, const SourceMeta* meta = nullptr,
+               Progress* progress = nullptr);
+// BMP, uncompressed: gray alone as 8 bits with a palette of greys, RGB as 24-bit BGR, with an alpha 32-bit BGRA (a V5
+// header with the channel masks: Windows reads the alpha, other programs show it without). 8-bit as JPEG, which
+// 10..16-bit samples are scaled to; float and HDR images are refused. No ICC profile, EXIF or XMP.
+bool EncodeBmp(const Image& img, Buffer& out, std::string& err, Progress* progress = nullptr);
 // A .jph file around a raw J2K codestream: signature, ftyp 'jph ', jp2h (ihdr + colr), jp2c. Every Deneb .jph
 // writer (OpenJPH and nvJPEG2000 alike) wraps its codestream here.
 void WrapJphBoxes(Buffer& out, uint32_t width, uint32_t height, uint32_t components, uint32_t precision,
