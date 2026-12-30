@@ -141,7 +141,9 @@ bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Im
 // An HTJ2K file the integrated GPU's hybrid would take now (codec/j2kgpu.h: its engine up, the headers within what it
 // decodes): whole as soon as a reduced-resolution preview would be.
 bool Jpeg2000ForIgpu(const uint8_t* data, size_t size);
-bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
+// cancel (here and below, may be null): set by another thread, an 8-bit lossy one of 2 MP and more gives up within some
+// ms (false, err "cancelled"), its strips all of them, even when the flag is taken back at once.
+bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* cancel = nullptr);
 // An 8-bit lossy JPEG of three components whose markers do not say how they are coded (no JFIF, no Adobe marker,
 // component IDs neither 1,2,3 nor 'R','G','B'), decoded as RGB where libjpeg would take it for YCbCr: for a DICOM
 // frame whose photometric interpretation says RGB (pydicom's SC_jpeg_no_color_transform). False with err empty
@@ -185,7 +187,7 @@ bool IsGpuJpegDecoder(const std::string& decoder);
 void WarmUpJpegGpu();
 // Progressive JPEGs of 4 MP and more: a 1/8-scale preview from the DC scans (a small part of the file).
 bool WantsJpegPreview(const uint8_t* data, size_t size);
-bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* cancel = nullptr);
 // An 8-bit JPEG reduced by 2, 4 or 8 in the decoder, as far as its long side stays at least thumbSize, its EXIF
 // orientation applied: a thumbnail's worth (false for 12-bit and lossless JPEGs: the full decode takes those).
 bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
@@ -194,7 +196,7 @@ int JpegOrientation(const uint8_t* data, size_t size);  // the EXIF orientation 
 uint64_t JpegWholeBytes(const uint8_t* data, size_t size);
 // The picture at 1/8 of a progressive JPEG from the scans that give its DC (codec/jpegtiles.cpp): no memory for all of its
 // coefficients, as libjpeg takes. False for others.
-bool DecodeJpegDc(const uint8_t* data, size_t size, Image& out, std::string& why);
+bool DecodeJpegDc(const uint8_t* data, size_t size, Image& out, std::string& why, const std::atomic<bool>* cancel = nullptr);
 // Whether a JPEG or an HTJ2K file whose pixels take need bytes is one to be read in tiles as opt has it: more than its budget, or
 // than half of the memory that is free now.
 bool WantsTiles(uint64_t need, const DecodeOptions& opt);
@@ -255,7 +257,9 @@ void SetMapToDecode(bool on);  // (deneb-cli bench --read: off, to compare)
 // The bytes of a file to be decoded: mapped (MapsToDecode), else read whole.
 class FileBytes {
 public:
-    bool Open(const std::wstring& path, std::string& err, Progress* progress = nullptr, const std::atomic<uint64_t>* budget = nullptr);
+    // cancel: set by another thread, the reading stops (false, err "cancelled").
+    bool Open(const std::wstring& path, std::string& err, Progress* progress = nullptr, const std::atomic<uint64_t>* budget = nullptr,
+              const std::atomic<bool>* cancel = nullptr);
     const uint8_t* data() const { return map_ ? map_->data : read_.data(); }
     size_t size() const { return map_ ? map_->size : read_.size(); }
     bool Mapped() const { return map_ != nullptr; }

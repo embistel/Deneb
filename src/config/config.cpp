@@ -408,7 +408,7 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
     kThreads, kSaveAtOnce, kGpu, kIgpu, kGpuBusy, kVram, kRam,                   // Performance
-    kBackground, kFilter, kGrid, kValues, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kToolBar, kAdjustStyle, kPointTags,  // View
+    kBackground, kFilter, kZoomIn, kSmooth, kUpscale, kUpscaleKey, kUpscaleAuto, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kToolBar, kAdjustStyle, kPointTags,  // View
     kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover,                                   // (Layout)
     kRButton, kWheel, kRememberPos, kResizeOnNext, kFullScreen, kLoopFolder,     // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
@@ -545,19 +545,45 @@ const Item kItems[kIdCount] = {
      nullptr, L"background", kIdCount},
     {kFilter, kView, Kind::Dropdown, 0xE71C, L"Around the image", L"Zoom filter",
      L"How the image is smoothed when it is shown smaller than 100 %.",
-     L"Catmull-Rom:| sharp and clean, the default.\nMitchell:| softer, with fewer halos.\nLanczos:| the sharpest; hard "
+     L"Catmull-Rom:| sharp and clean, the default.\nMitchell:| softer, with fewer halos.\nBicubic:| crisper than Catmull-Rom.\nLanczos:| the sharpest; hard "
      L"edges may ring.\nLinear:| soft and simple.\nNearest neighbour:| no smoothing, every pixel as it is. The key "
-     L"goes to it and back.\nWith the pixel grid off| the filter smooths zooming in as well.",
+     L"goes to it and back.",
      nullptr, L"filter", kIdCount, L"Config/Zoom filter\tNearest neighbour"},
-    {kGrid, kView, Kind::Toggle, 0xE80A, L"Zoomed in", L"Pixel grid",
-     L"Outline each pixel from 800 % up.",
-     L"On:| lines between the pixels from 800 % up, so that they can be told apart and counted.\nOff:| zooming in past "
-     L"100 % is smooth, with the zoom filter, instead of showing hard pixels.",
-     L"View › Pixel grid", L"grid", kIdCount, L"View\tPixel grid"},
-    {kValues, kView, Kind::Toggle, 0xE8EF, L"Zoomed in", L"Pixel values",
-     L"Write each pixel's value on it from 800 % up.",
-     L"R, G and B of a colour image, or the one value of a gray one, in the file's own bit depth.",
-     L"View › Pixel values", L"values", kIdCount, L"View\tPixel values"},
+    {kZoomIn, kView, Kind::Dropdown, 0xE80A, L"Zoomed in", L"Look of the image",
+     L"From its bare pixels to the finest picture of them, one step at a time.",
+     L"Its key goes to the next step, with Shift to the one before.\nGrid and values:| from 800 % up a line round each pixel, "
+     L"and its value on it: R, G and B, or the one of a gray image, in the file's own bit depth.\nGrid:| the lines "
+     L"alone.\nNearest neighbour:| the pixels as they are, without lines.\nLinear:| blended, soft.\nSmooth:| blended with "
+     L"a finer filter, the next setting's.",
+     L"View › Zoomed in", L"zoom-in", kIdCount, L"View/Zoomed in\tNext step"},
+    {kSmooth, kView, Kind::Dropdown, 0xE71C, L"Zoomed in", L"Smooth filter",
+     L"What Smooth blends the pixels with.",
+     L"Mitchell:| the softest, almost without halos.\nCatmull-Rom:| sharp and clean, the default.\nBicubic:| crisper, with "
+     L"thin halos at edges, as many image editors have it.\nLanczos:| looks farthest around each pixel, the finest detail; "
+     L"hard edges may ring.",
+     L"View › Zoomed in", L"smooth-filter", kIdCount},
+    {kUpscale, kView, Kind::Segments, 0xE740, L"Zoomed in", L"Upscaling",
+     L"When a small neural network draws what is on screen finer, with Upscaled above.",
+     L"From 200 % up what is on screen is drawn 4 times finer, Smooth until that is ready; past 400 % the smooth filter "
+     L"enlarges it. The key goes straight to Upscaled, and back to the look before.\nAutomatic:| each view once it rests, where the "
+     L"graphics card does it within 0.4 seconds; colour pictures only.\nManual:| a view when you press the key, however long "
+     L"it takes.\nOff:| never, for a slow PC.\nOnly on screen:| what is saved, copied or measured stays the file's. For 8-bit "
+     L"pictures; DICOM and FITS images are never upscaled.\nThe network:| WinkyUpscaler 2, changed for "
+     L"Deneb. Copyright 2026 Luca Castelli (zyromay / Winky, getwinky.me), github.com/zyromay/WinkyUpscaler-2, under the "
+     L"Apache License 2.0: DenebUpscale-LICENSE.txt in Deneb's folder.",
+     nullptr, L"upscale", kIdCount, L"View/Zoomed in\tUpscaled"},
+    {kUpscaleKey, kView, Kind::Segments, 0xE765, L"Zoomed in", L"Upscaled with the key",
+     L"The network a view gets when you ask for it, however long that takes.",
+     L"One press goes to Upscaled and makes the view with this network; there already, with a view that has less than that, it "
+     L"makes it now.\nFast:| finer in a few milliseconds on a good graphics card, in about a second on an integrated one.\nDetailed:| "
+     L"lines and textures closer to the picture's own, 5 times the work; Fast's picture is shown until it is there.",
+     nullptr, L"upscale-key", kUpscale, L"View/Zoomed in\tUpscaled"},
+    {kUpscaleAuto, kView, Kind::Segments, 0xE9F5, L"Zoomed in", L"Upscaled by itself, at most",
+     L"How far Automatic goes with each view that rests.",
+     L"Detailed:| Fast first, and Detailed over it a moment later, where the graphics card does that within a second; elsewhere "
+     L"it stays with Fast.\nFast:| always Fast alone: less work for the graphics card, for a laptop on battery. The key "
+     L"still goes as far as the setting above says.",
+     nullptr, L"upscale-auto", kUpscale},
     {kStatus, kView, Kind::Toggle, 0xE8A1, L"Panels", L"Status panel",
      L"The bar at the bottom: the file, its size and format, the zoom and what the stretch does.",
      L"The key shows and hides it while you view. This is how every Deneb window has it, the open ones too.",
@@ -571,7 +597,7 @@ const Item kItems[kIdCount] = {
     {kPointer, kView, Kind::Toggle, 0xEF3C, L"Panels", L"Value under the pointer",
      L"Show the pointer's image coordinates and the pixel's value in the status panel.",
      L"On:| the right end of the status panel follows the pointer: the pixel's coordinates (x, y) and its value, in "
-     L"the file's own bit depth.\nOff:| the panel keeps still while the mouse moves. Zoomed in, Pixel values still "
+     L"the file's own bit depth.\nOff:| the panel keeps still while the mouse moves. Zoomed in, Grid and values still "
      L"writes each value on its pixel.",
      nullptr, L"pointer-value", kStatus},
     {kInfo, kView, Kind::Toggle, 0xE946, L"Panels", L"Info panel",
@@ -936,6 +962,8 @@ const Item kItems[kIdCount] = {
 static_assert(k3dMap - k3dPanX + 1 == kActCount && kJoyMap - kJoyPanX + 1 == kActCount, "an axis choice for each action");
 InputKind InputOf(Id id) { return id >= kJoyOn ? kInputJoystick : kInput3dMouse; }
 uint32_t ActOf(Id id) { return uint32_t(id - (id >= kJoyOn ? kJoyPanX : k3dPanX)); }
+// Upscaling is not there when it was left out in the setup (UpscalerInstalled): its card, its step and the links to them.
+bool Here(int id) { return (id != kUpscale && id != kUpscaleKey && id != kUpscaleAuto) || UpscalerInstalled(); }
 bool IsAxisChoice(int id) { return id >= 0 && id < kIdCount && kItems[id].page == kInput && kItems[id].kind == Kind::Dropdown; }
 // The cards that show a kind's device live, its axes moving under the switch: the kind, or -1.
 int MeterOf(int id) { return id == k3dOn ? kInput3dMouse : id == kJoyOn ? kInputJoystick : -1; }
@@ -988,8 +1016,11 @@ int Get(Id id, const State& st)
     case kRam: return int(s.ramBudgetMB);
     case kBackground: return int(s.background);
     case kFilter: return int(s.filter);
-    case kGrid: return s.grid;
-    case kValues: return s.values;
+    case kZoomIn: return int(s.zoomIn);
+    case kSmooth: return int(s.smoothFilter);
+    case kUpscale: return int(s.upscale);
+    case kUpscaleKey: return int(s.upscaleKey);
+    case kUpscaleAuto: return int(s.upscaleAuto);
     case kStatus: return s.statusPanel;
     case kStatusStyle: return int(s.statusStyle);
     case kPointer: return s.pointerValue;
@@ -1049,8 +1080,11 @@ void Set(Id id, State& st, int v)
     case kRam: s.ramBudgetMB = uint32_t(v); break;
     case kBackground: s.background = Background(v); break;
     case kFilter: s.filter = ZoomFilter(v); break;
-    case kGrid: s.grid = v != 0; break;
-    case kValues: s.values = v != 0; break;
+    case kZoomIn: s.zoomIn = ZoomIn(v); break;
+    case kSmooth: s.smoothFilter = ZoomFilter(v); break;
+    case kUpscale: s.upscale = UpscaleMode(std::clamp(v, 0, 2)); break;
+    case kUpscaleKey: s.upscaleKey = v ? kUpscaleDetailed : kUpscaleFast; break;
+    case kUpscaleAuto: s.upscaleAuto = v ? kUpscaleDetailed : kUpscaleFast; break;
     case kStatus: s.statusPanel = v != 0; break;
     case kStatusStyle: s.statusStyle = v ? StatusStyle::Island : StatusStyle::Bar; break;
     case kPointer: s.pointerValue = v != 0; break;
@@ -1133,6 +1167,7 @@ bool HaveDeneb() { return GetFileAttributesW(DenebExe().c_str()) != INVALID_FILE
 bool Disabled(int id)
 {
     if (id == kBadge) return gPackaged || !HaveDeneb();
+    if (id == kUpscaleAuto) return Get(kUpscale, g.now) != int(UpscaleMode::Auto);
     return kItems[id].needs != kIdCount && !Get(kItems[id].needs, g.now);
 }
 
@@ -1181,6 +1216,7 @@ std::wstring ValueText(int id, const State& st)
 std::wstring NeedText(int id)
 {
     if (id == kBadge) return Disabled(id) ? L"Needs the installed Deneb (DenebSetup), not the Microsoft Store's." : L"";
+    if (id == kUpscaleAuto) return Disabled(id) ? L"Works while “Upscaling” is Automatic." : L"";
     return Disabled(id) ? L"Works while “" + std::wstring(kItems[kItems[id].needs].title) + L"” is on." : std::wstring();
 }
 
@@ -1207,9 +1243,20 @@ void BuildOptions()
     gOpts[kFilter] = {
         {int(ZoomFilter::CatmullRom), L"Catmull-Rom", L"Sharp and clean (default)"},
         {int(ZoomFilter::Mitchell), L"Mitchell", L"Softer, with fewer halos"},
+        {int(ZoomFilter::Bicubic), L"Bicubic", L"Crisper than Catmull-Rom"},
         {int(ZoomFilter::Lanczos), L"Lanczos", L"The sharpest; may ring at hard edges"},
         {int(ZoomFilter::Linear), L"Linear", L"Soft and simple"},
         {int(ZoomFilter::Nearest), L"Nearest neighbour", L"No smoothing: every pixel as it is"},
+    };
+    static const wchar_t* const kZoomInHint[kZoomInCount] = {L"Each pixel outlined, its value on it", L"Each pixel outlined",
+        L"The pixels as they are", L"Blended, soft", L"Blended with the filter below", L"Drawn finer by a neural network"};
+    for (uint32_t i = 0; i < kZoomInCount; ++i)
+        if (ZoomIn(i) != ZoomIn::Upscaled || UpscalerInstalled()) gOpts[kZoomIn].push_back({int(i), ZoomInLabel(ZoomIn(i)), kZoomInHint[i]});
+    gOpts[kSmooth] = {
+        {int(ZoomFilter::Mitchell), L"Mitchell", L"The softest, almost without halos"},
+        {int(ZoomFilter::CatmullRom), L"Catmull-Rom", L"Sharp and clean (default)"},
+        {int(ZoomFilter::Bicubic), L"Bicubic", L"Crisper, thin halos"},
+        {int(ZoomFilter::Lanczos), L"Lanczos", L"The finest detail; may ring at hard edges"},
     };
     gOpts[kRButton] = {{0, L"Select a region"}, {1, L"Open the menu"}};
     for (const int id : {int(kBarEdge), int(kFileEdge), int(kFrameEdge)})
@@ -1247,6 +1294,8 @@ void BuildOptions()
     }
     gOpts[kSaveAtOnce] = {{1, L"1"}, {2, L"2"}, {3, L"3"}, {4, L"4"}};
     gOpts[kStatusStyle] = {{int(StatusStyle::Bar), L"Bar"}, {int(StatusStyle::Island), L"Island"}};
+    gOpts[kUpscale] = {{int(UpscaleMode::Auto), L"Automatic"}, {int(UpscaleMode::Manual), L"Manual"}, {int(UpscaleMode::Off), L"Off"}};
+    gOpts[kUpscaleKey] = gOpts[kUpscaleAuto] = {{int(kUpscaleFast), L"Fast"}, {int(kUpscaleDetailed), L"Detailed"}};
     gOpts[kAdjustStyle] = {{int(AdjustStyle::Pads), L"Pads"}, {int(AdjustStyle::Classic), L"Classic"}};
     gOpts[kAutoStretch] = {{1, L"STF"}, {0, L"Min .. max"}};
     gOpts[kLevelsClip] = {{10, L"0.1 %"}, {20, L"0.2 %"}, {50, L"0.5 %"}};
@@ -1282,6 +1331,7 @@ void AttachCommands()
 void LoadModel()
 {
     g.was.s.Load();  // as Deneb reads it (a key missing from the file is added with its default)
+    if (!UpscalerInstalled()) g.def.s.upscale = g.was.s.upscale, g.def.s.upscaleKey = g.was.s.upscaleKey, g.def.s.upscaleAuto = g.was.s.upscaleAuto;
     g.was.editor = IniValue(L"External", L"editor");
     g.was.profile = IniValue(L"View", L"display-profile");
     // deneb_keys.ini, created as Deneb creates it (its header) when it is not there yet.
@@ -2027,7 +2077,7 @@ std::vector<int> VisibleIds()
     std::vector<int> out;
     const std::vector<std::wstring> words = Words(WindowText(ui.search));
     for (int id = 0; id < kIdCount; ++id) {
-        if (IsAxisChoice(id)) continue;  // given on the Keys & help page, with the keys
+        if (IsAxisChoice(id) || !Here(id)) continue;  // (the axes are given on the Keys & help page, with the keys)
         const Item& it = kItems[id];
         if (!Searching()) {
             if (it.page == ui.page) out.push_back(id);
@@ -2327,12 +2377,12 @@ float LayoutKeyGroups(float x, float y, float w, bool page)
             const GuideTopic& t = kTopics[gr.topic];
             float lw = 0;
             for (const Id id : t.settings)
-                if (id != kIdCount) lw += 20 + WidthOf(kItems[id].title, 12.5f, 600) + 18;
+                if (id != kIdCount && Here(id)) lw += 20 + WidthOf(kItems[id].title, 12.5f, 600) + 18;
             const bool beside = WidthOf(gr.title, 15, 600) + 24 + lw <= w;  // the links at the title's right, else under it
             if (!beside && lw > 0) y += 24;
             float lx = beside ? x + w - lw + 14 : x + 2;
             for (const Id id : t.settings) {
-                if (id == kIdCount) continue;
+                if (id == kIdCount || !Here(id)) continue;
                 const float one = 20 + WidthOf(kItems[id].title, 12.5f, 600) + 2;
                 gr.links.push_back({int(id), R(lx, y + 1, one, 22)});
                 lx += one + 16;
@@ -5054,11 +5104,11 @@ int CheckGuide()
         for (const KeyItem& k : g.keys)
             if (k.guide < 0) say(L"no line in guide.h: " + k.section + L"\t" + k.name);
         for (int r = 0; r < kGuideCount; ++r) {
-            if (gGuideItem[r] < 0) say(L"no such action: " + std::wstring(kGuide[r].section) + L"\t" + kGuide[r].name);
+            if (gGuideItem[r] < 0 && (UpscalerInstalled() || wcscmp(kGuide[r].name, L"Upscaled") != 0)) say(L"no such action: " + std::wstring(kGuide[r].section) + L"\t" + kGuide[r].name);
             if (r && kGuide[r].topic < kGuide[r - 1].topic) say(L"out of its topic: " + std::wstring(kGuide[r].title ? kGuide[r].title : kGuide[r].name));
         }
         for (int id = 0; id < kIdCount; ++id)
-            if (kItems[id].cmd && gCmdKey[id] < 0) say(L"no such action, of the setting " + std::wstring(kItems[id].title) + L": " + kItems[id].cmd);
+            if (kItems[id].cmd && gCmdKey[id] < 0 && Here(id)) say(L"no such action, of the setting " + std::wstring(kItems[id].title) + L": " + kItems[id].cmd);
         if (!n) out = std::to_wstring(g.keys.size()) + L" rows, " + std::to_wstring(kTopicCount) + L" topics: every action has its line\n";
     }
     const std::string text = WideToUtf8(out);

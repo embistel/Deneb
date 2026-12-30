@@ -208,38 +208,80 @@ bool RestartStripsFit(const uint8_t* d, size_t n)
     return ParseRestartLayout(d, n, L) && RestartThreads() >= 2 && StepsOf(L).granules >= 4;
 }
 
-// Decodes rows [skip, skip + rows) of a strip whose stream is head (the patched headers) followed by
-// d[from..n). False on any error or warning.
-bool DecodeRestartStrip(const std::vector<uint8_t>& head, const uint8_t* d, size_t n, size_t from, int skip, int rows,
-                        uint8_t* dst, int pitch, int pf)
+// A decode's request to stop (cancel may be null). Seen once, it stands for every strip of the decode: the flag may be
+// taken back meanwhile (the file wanted again), and half of the strips would go on for nothing.
+struct Stop {
+    const std::atomic<bool>* cancel = nullptr;
+    std::atomic<bool> seen{false};
+    explicit Stop(const std::atomic<bool>* c) : cancel(c) {}
+    bool Now()
+    {
+        if (seen.load(std::memory_order_relaxed)) return true;
+        if (!cancel || !cancel->load(std::memory_order_relaxed)) return false;
+        seen = true;
+        return true;
+    }
+};
+
+enum class RowsEnd { Good, Bad, Cancelled };  // how a decode of some rows ended
+
+// Decodes rows [skip, skip + rows) of an 8-bit lossy JPEG whose stream is head (may be empty: a restart strip's patched
+// headers) followed by d[from..n), to the same pixels as tj3Decompress8 with a cropping region of those rows. TurboJPEG
+// takes all the data and does all the work in one call that cannot be stopped: seconds for a gigapixel one. Here libjpeg
+// is given the data in pieces, and stop is looked at before each and between the rows, a few ms apart.
+// strict: Bad on any warning and when the data ends early (a restart strip is then decoded the other way); else, as
+// with TurboJPEG, what a damaged or cut file holds is shown, and only an error without a warning before it is Bad.
+RowsEnd DecodeRows(const std::vector<uint8_t>& head, const uint8_t* d, size_t n, size_t from, int skip, int rows,
+                   uint8_t* dst, int pitch, int pf, bool strict, Stop& stop, std::string& why)
 {
-    struct Err { jpeg_error_mgr pub; jmp_buf jb; bool warned; };
-    struct Src { jpeg_source_mgr pub; const uint8_t* rest; size_t restSize; bool inRest; };
+    static constexpr size_t kPiece = size_t(512) << 10;
+    enum { kError = 1, kCancelled = 2 };
+    struct Err { jpeg_error_mgr pub; jmp_buf jb; bool warned; char msg[JMSG_LENGTH_MAX]; };
+    struct Src { jpeg_source_mgr pub; const uint8_t* rest; size_t left; Stop* stop; bool strict; };
     Err err{};
     Src src{};
     jpeg_decompress_struct ci{};
     std::vector<JSAMPROW> rowp(static_cast<size_t>(rows));
     for (int i = 0; i < rows; ++i) rowp[size_t(i)] = dst + size_t(i) * size_t(pitch);
     ci.err = jpeg_std_error(&err.pub);
-    err.pub.error_exit = [](j_common_ptr c) { longjmp(reinterpret_cast<Err*>(c->err)->jb, 1); };
+    err.pub.error_exit = [](j_common_ptr c) {
+        Err* e = reinterpret_cast<Err*>(c->err);
+        c->err->format_message(c, e->msg);
+        longjmp(e->jb, kError);
+    };
     err.pub.emit_message = [](j_common_ptr c, int level) { if (level < 0) reinterpret_cast<Err*>(c->err)->warned = true; };
     err.pub.output_message = [](j_common_ptr) {};
-    if (setjmp(err.jb)) {
+    if (const int r = setjmp(err.jb)) {
         jpeg_destroy_decompress(&ci);
-        return false;
+        if (r == kCancelled) return RowsEnd::Cancelled;
+        why = err.msg;
+        return !strict && err.warned ? RowsEnd::Good : RowsEnd::Bad;
     }
     jpeg_create_decompress(&ci);
+    ci.mem->max_memory_to_use = 0;  // (as TurboJPEG: a progressive one's coefficients all in memory)
     src.pub.next_input_byte = head.data();
     src.pub.bytes_in_buffer = head.size();
     src.rest = d + from;
-    src.restSize = n - from;
+    src.left = n - from;
+    src.stop = &stop;
+    src.strict = strict;
     src.pub.init_source = [](j_decompress_ptr) {};
     src.pub.fill_input_buffer = [](j_decompress_ptr c) -> boolean {
+        static const JOCTET kEnd[2] = {0xFF, JPEG_EOI};
         Src* s = reinterpret_cast<Src*>(c->src);
-        if (s->inRest) longjmp(reinterpret_cast<Err*>(c->err)->jb, 1);  // ran off the end of the file
-        s->inRest = true;
-        s->pub.next_input_byte = s->rest;
-        s->pub.bytes_in_buffer = s->restSize;
+        Err* e = reinterpret_cast<Err*>(c->err);
+        if (s->stop->Now()) longjmp(e->jb, kCancelled);
+        if (s->left) {
+            s->pub.next_input_byte = s->rest;
+            s->pub.bytes_in_buffer = std::min(s->left, kPiece);
+            s->rest += s->pub.bytes_in_buffer;
+            s->left -= s->pub.bytes_in_buffer;
+            return TRUE;
+        }
+        e->warned = true;  // ran off the end of the file
+        if (s->strict) longjmp(e->jb, kError);
+        s->pub.next_input_byte = kEnd;
+        s->pub.bytes_in_buffer = 2;
         return TRUE;
     };
     src.pub.skip_input_data = [](j_decompress_ptr c, long count) {
@@ -260,18 +302,29 @@ bool DecodeRestartStrip(const std::vector<uint8_t>& head, const uint8_t* d, size
     ci.dct_method = JDCT_ISLOW;
     ci.do_fancy_upsampling = TRUE;
     jpeg_start_decompress(&ci);
+    if (uint64_t(skip) + uint64_t(rows) > ci.output_height || uint64_t(ci.output_width) * uint64_t(ci.output_components) > uint64_t(pitch)) {
+        jpeg_destroy_decompress(&ci);
+        why = "not the size its header said";
+        return RowsEnd::Bad;
+    }
     bool good = skip == 0 || int(jpeg_skip_scanlines(&ci, JDIMENSION(skip))) == skip;
-    while (good && int(ci.output_scanline) < skip + rows)
+    while (good && int(ci.output_scanline) < skip + rows) {
+        if (stop.Now()) longjmp(err.jb, kCancelled);
         good = jpeg_read_scanlines(&ci, rowp.data() + (ci.output_scanline - JDIMENSION(skip)),
                                    JDIMENSION(skip + rows) - ci.output_scanline) > 0;
-    good = good && !err.warned;
-    jpeg_destroy_decompress(&ci);  // the rows below are the next strip's
-    return good;
+    }
+    // (the rows below are the next strip's; at the image's end TurboJPEG goes on to the end of the data)
+    if (good && !strict && ci.output_scanline == ci.output_height) jpeg_finish_decompress(&ci);
+    good = good && !(strict && err.warned);
+    jpeg_destroy_decompress(&ci);
+    if (!good) why = "rows missing";
+    return good ? RowsEnd::Good : RowsEnd::Bad;
 }
 
 // Decodes an 8-bit lossy JPEG into dst in strips cut at restart markers. False when the file has none
-// that fit, or on any trouble: the caller then decodes it the other way.
-bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int pitch, int pf)
+// that fit, or on any trouble: the caller then decodes it the other way, unless stop was seen.
+bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int pitch, int pf,
+                          Stop& stop)
 {
     const double t0 = NowMs();
     RestartLayout L;
@@ -295,6 +348,7 @@ bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int p
         const uint8_t* q = d + begin + c * span;
         const uint8_t* e = d + std::min(n, begin + (c + 1) * span);
         while (q < e && (q = static_cast<const uint8_t*>(std::memchr(q, 0xFF, size_t(e - q)))) != nullptr) {
+            if (stop.Now()) return;
             const size_t p = size_t(q++ - d);
             if (p + 1 >= n) break;
             const uint8_t m = d[p + 1];
@@ -308,6 +362,7 @@ bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int p
             if (r == 7) k.starts.push_back(p + 2);
         }
     });
+    if (stop.seen) return false;
     std::vector<size_t> starts{begin};  // starts[j]: first byte of restart interval 8j
     size_t count = 0, end = SIZE_MAX;
     int last = -1;
@@ -326,7 +381,7 @@ bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int p
     const size_t strips = size_t(std::min<uint64_t>(granules, uint64_t(threads) * 4));
     std::atomic<bool> ok{true};
     ParallelFor(strips, [&](size_t s) {
-        if (!ok) return;
+        if (!ok || stop.Now()) return;
         const uint64_t g0 = granules * s / strips, g1 = granules * (s + 1) / strips;
         const uint64_t ga = L.context && g0 > 0 ? g0 - 1 : g0;  // one boundary early for the rows above
         const uint64_t rowA = ga * stepRows, row0 = g0 * stepRows;
@@ -340,20 +395,25 @@ bool DecodeRestartStrips8(const uint8_t* d, size_t n, int h, uint8_t* dst, int p
         std::vector<uint8_t> head(d, d + L.entropy);
         head[L.sofHeight] = uint8_t(height >> 8);
         head[L.sofHeight + 1] = uint8_t(height);
-        if (!DecodeRestartStrip(head, d, n, starts[j], y0 - top, y1 - y0, dst + size_t(y0) * size_t(pitch), pitch, pf))
+        std::string why;
+        if (DecodeRows(head, d, n, starts[j], y0 - top, y1 - y0, dst + size_t(y0) * size_t(pitch), pitch, pf, true, stop,
+                       why) == RowsEnd::Bad)
             ok = false;
     });
+    if (stop.seen) return false;
     Log("jpeg restart strips: %zu strips on %d threads, %zu restarts found in %.1f ms, decoded in %.1f ms%s", strips,
         threads, count, tScan - t0, NowMs() - tScan, ok ? "" : " (failed: decoding again without them)");
     return ok;
 }
 
-// Decodes an 8-bit lossy JPEG into dst in strips; false (with err) if any strip failed. samplesPerPixel: the
+// Decodes an 8-bit lossy JPEG into dst in strips; false (with err) if any strip failed or stop
+// was seen (err "cancelled"). samplesPerPixel: the
 // components' samples a pixel has after the subsampling (1.5 for 4:2:0), which the strip count's learning weighs by.
 bool DecodeStrips8(const uint8_t* data, size_t size, int w, int h, int mcuH, double samplesPerPixel, uint8_t* dst,
-                   int pitch, int pf, std::string& err)
+                   int pitch, int pf, std::string& err, Stop& stop)
 {
-    if (DecodeRestartStrips8(data, size, h, dst, pitch, pf)) return true;
+    if (DecodeRestartStrips8(data, size, h, dst, pitch, pf, stop)) return true;
+    if (stop.seen) { err = "cancelled"; return false; }
     const double t0 = NowMs();
     const double bpp = double(size) * 8.0 / (double(w) * h), share = EntropyShare(bpp);
     const bool fixed = JpegThreadsOverride() > 0;
@@ -372,19 +432,16 @@ bool DecodeStrips8(const uint8_t* data, size_t size, int w, int h, int mcuH, dou
     ParallelFor(strips, [&](size_t k) {
         ULONG64 c0 = 0, c1 = 0;
         if (learn) QueryThreadCycleTime(GetCurrentThread(), &c0);
-        tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
-        if (!tj) { ok = false; errs[k] = "TurboJPEG init failed"; return; }
-        bool good = tj3DecompressHeader(tj, data, size) == 0;
-        if (good) good = tj3SetCroppingRegion(tj, tjregion{0, b[k], w, b[k + 1] - b[k]}) == 0;
-        if (good) good = tj3Decompress8(tj, data, size, dst + size_t(b[k]) * size_t(pitch), pitch, pf) == 0 ||
-                         tj3GetErrorCode(tj) == TJERR_WARNING;
-        if (!good) { ok = false; errs[k] = tj3GetErrorStr(tj); }
-        tj3Destroy(tj);
+        const RowsEnd r = DecodeRows({}, data, size, 0, b[k], b[k + 1] - b[k], dst + size_t(b[k]) * size_t(pitch), pitch, pf,
+                                     false, stop, errs[k]);
+        if (r == RowsEnd::Bad) ok = false;
+        else errs[k].clear();  // (what a damaged file holds, as it is)
         if (learn) {
             QueryThreadCycleTime(GetCurrentThread(), &c1);
             own += c1 - c0;
         }
     });
+    if (stop.seen) { err = "cancelled"; return false; }  // (nothing to learn from)
     const double ms = NowMs() - t1;
     if (learn) QueryProcessCycleTime(GetCurrentProcess(), &process1);
     const double others = double(process1 - process0) - double(own.load());
@@ -418,9 +475,10 @@ bool WantsJpegPreview(const uint8_t* d, size_t n)
     return false;
 }
 
-bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err)
+bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* cancel)
 {
-    if (std::string no; DecodeJpegDc(data, size, out, no)) return true;
+    if (std::string no; DecodeJpegDc(data, size, out, no, cancel)) return true;
+    if (cancel && *cancel) { err = "cancelled"; return false; }
     // (libjpeg gives something of a file cut short in it, too)
     struct ErrMgr { jpeg_error_mgr pub; jmp_buf jb; };
     ErrMgr jerr{};
@@ -574,8 +632,11 @@ bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, I
     return ok;
 }
 
-bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
+bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* cancel)
 {
+    Stop stop(cancel);
+    if (stop.Now()) { err = "cancelled"; return false; }
+    const double t0 = NowMs();
     tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
     if (!tj) { err = "TurboJPEG init failed"; return false; }
     bool ok = false;
@@ -594,17 +655,25 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
         const int subsamp = tj3Get(tj, TJPARAM_SUBSAMP);
         const bool strips = prec <= 8 && !lossless && tj3Get(tj, TJPARAM_PROGRESSIVE) != 1 && subsamp >= 0 &&
                             uint64_t(w) * uint64_t(h) >= 2000000 && MostStrips() > 1;
+        // One pass over a large one (progressive, or on one thread): through libjpeg's own interface too, to be stopped.
+        const bool own = !strips && prec <= 8 && !lossless && uint64_t(w) * uint64_t(h) >= 2000000;
         int r = -1;
-        if (strips) {
+        if (own) {
+            const RowsEnd end = DecodeRows({}, data, size, 0, 0, h, out.pixels.data(), pitch, pf, false, stop, err);
+            ok = end == RowsEnd::Good;
+            r = ok ? 0 : -1;
+            err = ok ? std::string() : end == RowsEnd::Cancelled ? "cancelled" : "JPEG: " + err;
+        } else if (strips) {
             // Samples a pixel: 1 gray, else luma plus two chroma blocks for each MCU's luma blocks (1.5 for 4:2:0).
             const double samples = gray ? 1.0 : 1.0 + 128.0 / (tjMCUWidth[subsamp] * tjMCUHeight[subsamp]);
-            ok = DecodeStrips8(data, size, w, h, tjMCUHeight[subsamp], samples, out.pixels.data(), pitch, pf, err);
+            ok = DecodeStrips8(data, size, w, h, tjMCUHeight[subsamp], samples, out.pixels.data(), pitch, pf, err,
+                               stop);
             r = ok ? 0 : -1;
         } else if (prec <= 8) r = tj3Decompress8(tj, data, size, out.pixels.data(), pitch, pf);
         // (lossless too: libjpeg-turbo decodes 9 to 12 bits of either kind in its 12-bit samples, 13 to 16 in 16-bit)
         else if (prec <= 12) r = tj3Decompress12(tj, data, size, reinterpret_cast<short*>(out.pixels.data()), pitch, pf);
         else r = tj3Decompress16(tj, data, size, reinterpret_cast<unsigned short*>(out.pixels.data()), pitch, pf);
-        if (r == 0 || (!strips && tj3GetErrorCode(tj) == TJERR_WARNING)) {
+        if (r == 0 || (!strips && !own && tj3GetErrorCode(tj) == TJERR_WARNING)) {
             ok = true;
             if (cmyk) {  // kept as inks (cmyk.h): stored inverted, as Adobe writes them; drawn through the file's profile
                 InvertCmykSamples(out);
@@ -617,7 +686,9 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err)
             if (cmyk) out.details = cs == TJCS_YCCK ? "CMYK (YCCK)" : "CMYK";
             out.orientation = ExifOrientation(data, size);
             ApplyOrientation(out, out.orientation);
-        } else if (!strips) {
+        } else if (stop.seen) {
+            Log("jpeg %dx%d: not wanted any more, given up after %.1f ms", w, h, NowMs() - t0);
+        } else if (!strips && !own) {
             err = std::string("JPEG: ") + tj3GetErrorStr(tj);
         }
     } else {

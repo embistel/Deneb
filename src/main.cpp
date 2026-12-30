@@ -207,6 +207,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--filter") { shot.filter = next(); continue; }
         if (a == L"--background") { shot.background = next(); continue; }
         if (a == L"--grid") { shot.grid = next(); continue; }
+        if (a == L"--zoom-in") { shot.zoomIn = next(); continue; }
+        if (a == L"--upscale") { shot.upscale = true; continue; }
         if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
         if (a == L"--status-style") { shot.statusStyle = next(); continue; }
         if (a == L"--adjust-style") { shot.adjustStyle = next(); continue; }
@@ -260,6 +262,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--save-shot-at") { shot.saveShotAt = _wtof(next().c_str()); continue; }
         if (a == L"--resize") { shot.resize = next(); continue; }
         if (a == L"--resize-fit") { shot.resizeFit = next(); continue; }
+        if (a == L"--resize-with") { shot.resizeWith = next(); continue; }
         if (a == L"--save-xmp") { shot.saveXmp = true; continue; }
         if (a == L"--save-tag") { shot.saveTag = true; continue; }
         if (a == L"--quality") { shot.quality = uint32_t(_wtoi(next().c_str())); continue; }

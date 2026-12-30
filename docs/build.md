@@ -13,10 +13,15 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 .\build.cmd
 ```
 
-Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
+Outputs go to `build\release\`: `Deneb.exe`, `DenebThumb.dll`, `DenebUpscale.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
 `DenebSetup-<version>.exe`. Dependencies are built by vcpkg from `vcpkg.json` (manifest) and
 `triplets/x64-windows-deneb.cmake` (static libraries + static CRT; only libheif/libde265 and LibRaw are DLLs). Without
-nvJPEG2000, JPEG 2000 and JPEG are decoded on the CPU only. LibRaw is built from the overlay port in `ports\libraw`:
+nvJPEG2000, JPEG 2000 and JPEG are decoded on the CPU only. `DenebUpscale.dll` (`src\upscale\`) holds all there is to
+upscaling, the weights of its two networks among it (`tools\make_upscale_weights.py` makes `res\upscale_fast.bin` and `res\upscale_detailed.bin` of the published ones): `Deneb.exe` neither links it nor needs it, and loads it when a view is first
+upscaled or an image is enlarged with it for a file. It is an option of the installer, unticked: without the DLL beside it Deneb shows nothing of upscaling
+(`UpscalerInstalled`, `src\settings.cpp`), so move it away to see that Deneb. The Store package has none, and a portable zip is
+Deneb without it as well; whoever adds the DLL adds `res\DenebUpscale-LICENSE.txt` too, the notice and licence of the networks
+(WinkyUpscaler 2, Apache License 2.0). Its CUDA kernels take a CUDA Toolkit from 12.8 on; without one it upscales with Direct3D only. LibRaw is built from the overlay port in `ports\libraw`:
 with OpenMP, the X-Trans demosaic's tiles reading a copy of the mosaic, the tiles (or restart intervals) of a
 lossless DNG and of Sony's lossless ARW decoded on all threads, the rows of Sony's lossy ARW and of Panasonic's C6
 RW2 too, a compressed NEF's or PEF's codes read from the file's buffer 64 bits at a time, and the formats whose codes
@@ -67,7 +72,7 @@ build folder made before that is configured again once, and every source compile
 | `deneb-cli jpegcrop <in.jpg> <out.jpg> x,y,w,h [--orient N]` | The lossless JPEG crop Save writes (region in pixels as shown, EXIF orientation applied; `--orient`: a view turned as EXIF orientation N, written into the tag); prints the region kept |
 | `deneb-mkjph <input> <output.jph>` | Writes JPH with nvJPEG2000 using the same settings as Luciora (reversible 5/3, 64×64 code blocks, RPCL, 4096 tiles) |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | Builds a test corpus and compares every decoder pixel by pixel with Pillow/OpenCV or the lossless source (49 files, all identical) |
-| `python tools/make_demo.py`, `tools/make_screenshots.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
+| `python tools/make_demo.py`, `tools/make_screenshots.py`, `tools/make_upscale_demo.py` | Synthetic demo images and the README screenshots, rendered through the real GPU path |
 | `Deneb.exe <file> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N --colormap gray\|viridis\|inferno\|helix\|terrain --relief auto\|N --colormap-shape S --preset <file> --color-bar --clip-high V --clip-low V --tool b\|h\|j\|u\|c --tool-hover b\|h\|j\|u\|c\|r\|m --status-panel on\|off --status-style bar\|island --adjust-style pads\|classic --tool-bar off --tool-bar-edge left\|right\|top\|bottom --file-slider left\|right\|top\|bottom --frame-slider left\|right\|top\|bottom --display-profile <icc> --color-management on\|off --stretch full\|minmax\|stf --bayer off\|file\|rggb\|grbg\|gbrg\|bggr --bands b\|r,g,b\|ndvi\|"formula"\|db\|phase\|intensity --fits-auto-color on\|off --help-overlay 1\|2\|3]` | Capture of a view rendered by the real GPU path; a file that cannot be opened ends it with exit code 1 and the reason on the standard error (`--levels`: the `A` mode; `--channel`: 0–4 as `Ctrl+0`…`4`, 5 / 6 the Bayer sites of `Ctrl+5` / `Ctrl+6`; `--bayer`: View > Bayer pattern, `off` a Bayer FITS frame left raw, in grey; `--bands`: a multi-band TIFF's band b in grey, or bands r, g, b as a colour composite (`Ctrl+B` steps through them one by one); `--fits-auto-color`: Settings > Colour > Open with auto colour, `off` a colour FITS picture as stored (linear); `--display-profile`: colour-managed for a monitor of that ICC profile, else for sRGB; `--orient`: turned / flipped as EXIF orientation 1–8, 6 being `R`; `--colormap`: View > Colour map; `--preset`: a colour preset's file (Adjust > Colour presets) on the image; `--colormap-shape`: that map varied, -1..1, as the colour bar right-dragged; `--color-bar`: View > Colour map > Display colour map; `--clip-high` / `--clip-low`: its clipping warning marks; `--tool`: that adjust panel open, `none` the icon bar alone; `--tool-hover`: the pointer on that icon, `r` / `m` the rotate and flip buttons; `--tool-bar off`: the panel without the icons, as with Settings > View > Adjust tool icons off); `--tool-bar-edge`, `--file-slider`, `--frame-slider`: Settings > View > Layout, the edge of the tool icons (the colour bar opposite), the browse list and the row of pages; shot mode does not read `Deneb.ini`, so without them the defaults (right, left, bottom)) |
 | `Deneb.exe --log` | Start-up timeline in `%TEMP%\deneb.log` |
 

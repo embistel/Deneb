@@ -6,6 +6,7 @@
 #include "codec/nvj2k.h"
 #include "image.h"
 #include "tilefetch.h"
+#include "upscale/api.h"
 
 #include <d3d11_4.h>
 #include <dxgi1_4.h>
@@ -13,6 +14,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -112,9 +114,17 @@ struct GpuPlanes {
     }
 };
 
-// Zoom filter. It always applies zoomed out; zoomed in only while the pixel grid is off (with the grid on,
-// magnification is nearest-neighbour: pixels stay pixels).
-enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell, Lanczos };
+// How the image's pixels are put together: ViewState::filter below 100%, ViewState::inFilter above it.
+enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell, Lanczos, Bicubic };
+constexpr uint32_t kZoomFilterCount = 6;
+// The finer ones, softest first: what ZoomIn::Smooth can be made with.
+constexpr ZoomFilter kSmoothFilters[] = {ZoomFilter::Mitchell, ZoomFilter::CatmullRom, ZoomFilter::Bicubic, ZoomFilter::Lanczos};
+
+// How the image looks zoomed in (Deneb.ini zoom-in), from its bare pixels to the finest picture of them, one at a time:
+// the pixels with the grid and their values, with the grid, alone; blended linearly, or with a finer kernel;
+// what is on screen drawn finer by the network from 200% up (upscaleview.cpp), and Smooth where it is not.
+enum class ZoomIn : uint32_t { Values, Grid, Nearest, Linear, Smooth, Upscaled };
+constexpr uint32_t kZoomInCount = 6;
 
 struct ViewState {
     // The image as shown: rotated / flipped by orientation (EXIF-style 1..8, see ApplyOrientation). originX / originY
@@ -142,9 +152,11 @@ struct ViewState {
     // a pixel at or above clipHi / at or below clipLo (native units) is painted ClipColor (colormap.h).
     bool clipHiOn = false, clipLoOn = false;
     double clipHi = 0, clipLo = 0;
+    // Zoomed in: as ZoomIn has it (App::ApplyZoomIn). The grid and the values are drawn from 800% up.
     bool grid = true;
     bool values = true;
-    ZoomFilter filter = ZoomFilter::CatmullRom;
+    ZoomFilter inFilter = ZoomFilter::Nearest;
+    ZoomFilter filter = ZoomFilter::CatmullRom;  // zoomed out
     float lo[4] = {0, 0, 0, 0};       // window per display channel (native units)
     float hi[4] = {255, 255, 255, 255};
     // Midtones balance per colour channel after the window (auto stretch, stretch.h): 0.5 linear, below it brighter.
@@ -173,6 +185,7 @@ public:
     ID3D11DeviceContext* Context() const { return context_.Get(); }  // immediate context (main thread)
     IDXGISwapChain1* SwapChain() const { return swapChain_.Get(); }
     std::string AdapterName() const { return adapterName_; }
+    bool Discrete() const { return discrete_; }  // memory of its own: not the GPU in the processor
     const OutputInfo& Output() const { return output_; }
 
     // HDR output. QueryDisplay reads the monitor under the window (Windows HDR on, peak luminance from
@@ -242,8 +255,18 @@ public:
     void BeginFrame(float r, float g, float b);
     // adjust: curves, brightness / contrast drawn on top of the pixels (null: none), see adjust.h; curve: its curve
     // table when adjust->curve is set.
+    // upscaled: parts of the image 4 times larger (upscaleview.cpp), null where there is none, drawn over it one after the
+    // other: their places in pixels of the image times 4.
+    using UpscaledParts = std::array<GpuTile*, kUpscaleModels>;
     void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr,
-                   const CurveTable* curve = nullptr);
+                   const CurveTable* curve = nullptr, const UpscaledParts& upscaled = {});
+    // For upscaling: the full-resolution pixels `part` of an image (8-bit, no mosaic) as one texture for another device
+    // (OpenSharedResource; its keyed mutex is at key 1). All of `need`, in it,
+    // must be on the GPU (as it is once drawn); what is around it is cut where a streamed image's tiles are not. Main
+    // thread only.
+    bool CopyPart(const GpuImage& gpu, const PixelRect& need, PixelRect& part, ComPtr<ID3D11Texture2D>& tex, std::string& err);
+    // A texture of another device on this adapter (UpscaleAnswer::result), to draw: its keyed mutex is taken, with key 1, and kept.
+    bool OpenShared(ID3D11Texture2D* theirs, GpuTile& tile, std::string& err);
     void Present();
     // Present found the device lost (removed, or reset by its driver: an update, a recovery from a hang): nothing
     // drawn reaches the screen any more, and Present does nothing from then on. Direct3D is not made anew within
@@ -315,12 +338,12 @@ private:
     bool BindRawState(const RawBayer& bayer, ID3D11ShaderResourceView* toneSrv);
     void CreateRenderTarget();
     // Draws the tiles of grid that are on the GPU. mips: the image whose reduced levels may be built and read
-    // (null: grid is a level of a streamed image, drawn as it is). userGrid: the pixel grid setting (v.grid may be
-    // forced off for a preview or a reduced level, and resampling still follows the user's). rawLevel: tiles of this
-    // grid hold 1-ch Bayer mosaics (t.srv) rather than RGBA16.
-    void DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, bool userGrid, const AdjustConstants* adjust,
+    // (null: grid is a level of a streamed image, drawn as it is). rawLevel: tiles of this grid hold 1-ch Bayer mosaics
+    // (t.srv) rather than RGBA16.
+    void DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, const AdjustConstants* adjust,
                    bool rawLevel, ID3D11ShaderResourceView* rawToneSrv, bool gpuIsRaw);
     void DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
+    void DrawUpscaled(GpuTile& part, const GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
     // The pyramid of a streamed image and its pinned levels; null with err empty when img is not worth streaming.
     GpuImagePtr UploadStreamed(const Image& img, std::string& err, const UploadAhead* ahead) const;
     // Makes the texture of tile t of level l of a streamed image (any thread); src: the image the GpuImage was made
@@ -403,6 +426,7 @@ private:
     std::atomic<UINT> viewW_{0}, viewH_{0};  // width_, height_ for other threads (the fit-to-window level of a streamed image)
     UINT maxTexture_ = 16384;
     std::string adapterName_;
+    bool discrete_ = false;
     OutputInfo output_;   // SDR unless an HDR image is shown on an HDR display
     struct DisplayInfo {
         bool hdr = false;

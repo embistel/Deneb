@@ -36,6 +36,7 @@ struct CacheEntry {
     bool inFlight = false;
     bool deferred = false;     // too large to prefetch: decoded only once it is the image on screen
     std::atomic<bool> cancel{false};
+    bool onlyShown = false;    // under the loader's lock: too large to prefetch, being decoded for the screen: given up once another is there
     // Decoded and going onto the GPU on the loader's thread: not shown until it is there (Get, GetShowable), else
     // the window's next frame would wait for the upload (hundreds of ms for a gigapixel image) and stall what moves.
     std::atomic<bool> uploading{false};

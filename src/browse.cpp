@@ -1024,7 +1024,7 @@ void App::QuickColorApply()
 {
     const AdjustSet& quick = QuickColor();
     if (quick.Empty()) {
-        Toast(L"No quick colour yet: adjust the colour of an image first (B, H, J, U, C, T)", 2600);
+        Toast(L"No quick colour yet: adjust the colour of an image first (B, H, J, C, T)", 2600);
         return;
     }
     if (toolDrag_ || currentPath_.empty()) return;
@@ -1397,6 +1397,7 @@ void App::StartSaveTo(const std::wstring& title, const std::wstring& folder, std
     b->preset = opt.preset;
     b->size = opt.size;
     b->fit = opt.fit;
+    if (!opt.size.empty()) b->upscaler = UpscalerFor(opt.enlarge);
     if (!browse_.on) {  // (up: the highlighted file's edit went into its XMP above, where the job reads it)
         // The list closed: a colour edit made since is the window's still (Ctrl+S keeps it in the XMP), so the job
         // takes each file's from here, as it is shown.
@@ -1569,6 +1570,7 @@ void App::RunBatch(Batch& b)
         std::wstring made, became;
         bool went = false;  // no longer there
         bool lookLeft = false;  // SaveTo: a preset's stretch or colour map was left out on it
+        bool upscaleLeft = false;  // ... and it was enlarged with the filter, though upscaling was chosen
         // The file as it is to the job's folder, copied or moved (never over another file).
         const auto send = [&](bool move) {
             const std::wstring target = lanes.Claim(t, b.folder, FileNameOf(path));
@@ -1650,13 +1652,23 @@ void App::RunBatch(Batch& b)
                 }
                 if (touch) xmp.SetAdjustment(b.bake ? AdjustSet{} : set, !img->IsCmyk());
                 ImagePtr sized = img;
+                Encoding encoding(b);
                 if (!b.size.empty()) {
                     BatchSize size;
                     std::wstring norm, why;
                     if (!BatchSizeOf(b.size, img->width, img->height, b.fit, size, norm, why)) { err = WideToUtf8(why); break; }
                     ImagePtr part = img;
                     if (size.cropW && size.cropH) part = CropImage(*img, size.cropX, size.cropY, size.cropW, size.cropH);
-                    sized = part ? ResizeImage(*part, size.width, size.height) : nullptr;
+                    sized = nullptr;
+                    if (part && b.upscaler && ImageUpscaler::Enlarges(part->width, part->height, size.width, size.height)) {
+                        const wchar_t* const no = ImageUpscaler::Not(*part);
+                        if (!no) sized = b.upscaler->Resize(*part, size.width, size.height, encoding.progress, err);
+                        if (!sized && b.cancel) break;
+                        upscaleLeft = !sized;
+                        if (!sized) Log("batch: %s: enlarged with the filter: %s", WideToUtf8(FileNameOf(path)).c_str(), no ? WideToUtf8(no).c_str() : err.c_str());
+                        err.clear();
+                    }
+                    if (part && !sized) sized = ResizeImage(*part, size.width, size.height);
                     if (!sized) { err = "could not resize"; break; }
                     if (hasXmp) {
                         if (size.cropW) xmp.MapRegions([](double&, double&, double&, double&) { return false; }, 0, 0);  // cut: tags go
@@ -1674,7 +1686,6 @@ void App::RunBatch(Batch& b)
                 if (target.empty()) { err = "no free name"; break; }
                 lanes.Takes(t, MemoryToWrite(*img, t.bytes, *sized, type, lossless));
                 if (type == kBatchJph) awaitEncoder();
-                Encoding encoding(b);
                 const double begun = NowMs();
                 const auto encoded = [&](uint64_t bytes) {
                     if (LogEnabled())
@@ -1724,6 +1735,7 @@ void App::RunBatch(Batch& b)
             if (out == Outcome::Done) {
                 ++b.ok;
                 b.lookLeft += lookLeft;
+                b.upscaleLeft += upscaleLeft;
                 if (!made.empty()) b.made.push_back(made);
                 if (went) b.gone.emplace_back(path, became);
             } else if (out == Outcome::Skipped) {
@@ -1772,6 +1784,7 @@ void App::RunBatch(Batch& b)
         t.bytes = SizeOfFile(b.files[i]);
         if (b.cancel || !one(t, true)) break;
     }
+    if (b.upscaler) b.upscaler->Close();
     if (!b.cancel && !b.files.empty()) reach(b.files.size() - 1);
 }
 
@@ -1844,6 +1857,7 @@ void App::BatchOver()
     if (b.failed) summary += L", " + std::to_wstring(b.failed) + L" failed (" + b.firstError + L")";
     if (left) summary += L", " + std::to_wstring(left) + L" not done";
     if (b.lookLeft) summary += L"  \u00B7  the preset's stretch or colour map left out on " + std::to_wstring(b.lookLeft) + L" (colour, or another kind of image)";
+    if (b.upscaleLeft) summary += L"  \u00B7  " + std::to_wstring(b.upscaleLeft) + L" enlarged with the filter, not AI upscaling";
     Log("batch over: %s", WideToUtf8(summary).c_str());
     // From here on as if a key had brought the highlight there and been let go: its image, once up, is opened and the
     // list goes, picked or not.

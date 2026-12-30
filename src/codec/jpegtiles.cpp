@@ -692,7 +692,7 @@ public:
         for (std::thread& t : threads_) t.join();
     }
     bool Open(const std::wstring& path, const uint8_t* data, size_t size, std::string& why, const std::atomic<bool>* cancel, Progress* progress);
-    ImagePtr Preview(const uint8_t* data, size_t size, std::string& why);  // of a progressive one, without the file
+    ImagePtr Preview(const uint8_t* data, size_t size, std::string& why, const std::atomic<bool>* cancel);  // of a progressive one, without the file
 
     uint32_t Width() const override { return OrientationSwaps(orient_) ? L_.h : L_.w; }
     uint32_t Height() const override { return OrientationSwaps(orient_) ? L_.w : L_.h; }
@@ -768,13 +768,13 @@ bool JpegTiles::Headers(const uint8_t* data, size_t size, bool dcOnly, std::stri
     return true;
 }
 
-ImagePtr JpegTiles::Preview(const uint8_t* data, size_t size, std::string& why)
+ImagePtr JpegTiles::Preview(const uint8_t* data, size_t size, std::string& why, const std::atomic<bool>* cancel)
 {
     std::vector<uint8_t> planes[4];
     if (!Headers(data, size, true, why)) return nullptr;
     if (!L_.progressive || kind_ == Kind::Cmyk || kind_ == Kind::Ycck) { why = "not a progressive JPEG of colours"; return nullptr; }
     uint32_t shift = 0;
-    return WalkDc(data, planes, why, nullptr, nullptr) && MakeBase(planes, why) ? Base(~uint64_t(0), true, shift, why, nullptr, nullptr) : nullptr;
+    return WalkDc(data, planes, why, cancel, nullptr) && MakeBase(planes, why) ? Base(~uint64_t(0), true, shift, why, nullptr, nullptr) : nullptr;
 }
 
 bool JpegTiles::Open(const std::wstring& path, const uint8_t* data, size_t size, std::string& why, const std::atomic<bool>* cancel, Progress* progress)
@@ -1270,10 +1270,10 @@ std::shared_ptr<TileReader> OpenJpegTiles(const std::wstring& path, const uint8_
     return t;
 }
 
-bool DecodeJpegDc(const uint8_t* data, size_t size, Image& out, std::string& why)
+bool DecodeJpegDc(const uint8_t* data, size_t size, Image& out, std::string& why, const std::atomic<bool>* cancel)
 {
     JpegTiles t;
-    ImagePtr img = t.Preview(data, size, why);
+    ImagePtr img = t.Preview(data, size, why, cancel);
     if (!img) return false;
     out = std::move(*img);
     out.scale = double(1u << kBaseShift);

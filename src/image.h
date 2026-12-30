@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -319,6 +320,10 @@ ImagePtr CropForAdjust(const Image& src, uint32_t x, uint32_t y, uint32_t w, uin
 // (every pixel under an output pixel counts). Colour is weighted by alpha, so what is transparent does not bleed.
 // On every core; progress: the stage the caller started (bands of rows done); null when it was cancelled.
 ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progress = nullptr);
+// ResizeImage, but from src made `times` as large by make: its rows [y, y + n) into rows, from the top to the bottom, n at most
+// `most`, so that no more of that picture is in memory at once. Null: make returned false.
+using RowMaker = std::function<bool(uint32_t y, uint32_t n, uint8_t* rows, size_t pitch)>;
+ImagePtr ResizeMade(const Image& src, uint32_t times, uint32_t most, uint32_t w, uint32_t h, const RowMaker& make);
 // Reduces the sw x sh block at src (ch channels of type) by f (2 or 4) into dst (ceil(sw / f) x ceil(sh / f)): the mean of
 // each f x f block, fewer pixels at the right and bottom edges, undefined ones (NaN) left out; rows split across threads
 // (parallel).

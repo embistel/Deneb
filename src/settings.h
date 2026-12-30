@@ -98,10 +98,20 @@ const wchar_t* InputAxisName(InputAxis a);
 // kActCount + 0 speed, + 1 dead zone, -1 on / off.
 std::wstring InputKey(InputKind k, int field);
 
+// The network's upscaling (upscaleview.cpp), which ZoomIn::Upscaled shows. Auto: each view once it rests, where the GPU is
+// quick enough; Manual: a view when its key (U) or the step asks for it; Off: there is no such step, and its DLL is never loaded.
+enum class UpscaleMode : uint32_t { Off, Manual, Auto };
+// Upscaling is a part of Deneb the user chooses in the setup, and leaves out by default: whether DenebUpscale.dll is beside
+// this program, looked up once. Without it there is no trace of upscaling: not in the menus, the keys, the settings nor the help.
+bool UpscalerInstalled();
+
 struct Settings {
-    ZoomFilter filter = ZoomFilter::CatmullRom;
-    bool grid = true;
-    bool values = true;
+    ZoomFilter filter = ZoomFilter::CatmullRom;  // below 100%
+    ZoomIn zoomIn = ZoomIn::Values;       // how the image looks zoomed in, a step from its pixels to the finest picture
+    ZoomFilter smoothFilter = ZoomFilter::CatmullRom;  // one of kSmoothFilters: ZoomIn::Smooth's, and what enlarges an upscaled view
+    UpscaleMode upscale = UpscaleMode::Auto;
+    UpscaleModel upscaleKey = kUpscaleDetailed;   // the network a view asked for (U, the step) is made with in the end
+    UpscaleModel upscaleAuto = kUpscaleDetailed;  // the most one gets by itself, where the GPU is quick enough for it
     bool info = false;
     bool statusPanel = true;              // the bottom status panel (Tab)
     StatusStyle statusStyle = StatusStyle::Bar;  // how it looks (status-style)
@@ -234,18 +244,23 @@ void PutInSlot(FolderSlots& slots, int i, const std::wstring& folder, bool pinne
 // that size, of the image's middle part cut to its ratio (Crop) or of the whole image squashed (Stretch); or the
 // image inside the box, its ratio kept, one side smaller (Inside).
 enum class ResizeFit : uint32_t { Crop, Stretch, Inside };
+// What an image is enlarged with there and in Save to, from 200% up: the filter, as below that, or one of the two networks
+// (with upscaling installed only).
+enum class EnlargeWith : uint32_t { Filter, Fast, Detailed };
 
 // [Resize] in Deneb.ini: the sizes in the box of Save resized as (Ctrl+Shift+R), as typed there ("800,600", "50%"),
 // newest first, at most `history` of them (1..100, default 10). With none there yet, the presets (800,600 ...). `fit`
-// is the option last chosen (crop, stretch or inside). Read from the file each time, as the folders.
+// is the option last chosen (crop, stretch or inside), and `enlarge` that (filter, fast or detailed; no such line without
+// upscaling installed). Read from the file each time, as the folders.
 struct RecentSizes {
     std::vector<std::wstring> sizes;  // newest first: the box starts with the first
     uint32_t history = 10;
     ResizeFit fit = ResizeFit::Crop;
+    EnlargeWith enlarge = EnlargeWith::Filter;
 };
 RecentSizes LoadRecentSizes();
-// The size to the front of the list (when it is full the oldest one goes, a preset too), and the option chosen.
-void RememberSize(const std::wstring& size, ResizeFit fit);
+// The size to the front of the list (when it is full the oldest one goes, a preset too), and the options chosen.
+void RememberSize(const std::wstring& size, ResizeFit fit, EnlargeWith enlarge);
 // [Band maths] in Deneb.ini: the formulas typed (View > Bands > Band maths), newest first; with none yet, some to start from.
 std::vector<std::wstring> LoadFormulas();
 void RememberFormula(const std::wstring& formula);
@@ -289,6 +304,10 @@ bool SaveColorPreset(const std::wstring& path, const ColorPresetText& p, std::st
 // as the viewer closes, read as it starts.
 std::string LoadJpegStripTuning();
 void SaveJpegStripTuning(const std::string& text);
+// [Tuning] upscale-speed: how fast this computer's GPU upscaled the last time (UpscaleEngine::Speed), and which GPU it was,
+// "speed gpu name"; 0 for another one, or none yet.
+double LoadUpscaleSpeed(const std::string& gpu);
+void SaveUpscaleSpeed(const std::string& gpu, double speed);
 
 // The memory budget in bytes (Settings::ramBudgetMB): auto is two fifths of the computer's memory, 1 to 12 GB; a size
 // set is that, at most four fifths of it. physical: the computer's memory (0: unknown, then auto is 3 GB).
@@ -299,9 +318,12 @@ uint64_t PhysicalMemoryBytes();  // GlobalMemoryStatusEx's total (0 if it fails)
 inline constexpr uint32_t kRamSizesGB[] = {2, 4, 8, 16, 32, 64, 128};
 std::wstring MemorySizeText(uint64_t bytes);  // "16 GB", "1.5 GB", "800 MB"
 
-bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
+bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos, bicubic
 bool ParseBackground(const std::wstring& name, Background& out);  // dark, black, gray, white
 const wchar_t* FilterLabel(ZoomFilter f);                     // menus and toasts
+bool ParseZoomIn(const std::wstring& name, ZoomIn& out);      // values, grid, nearest, linear, smooth, upscaled
+const wchar_t* ZoomInLabel(ZoomIn z);
+bool SmoothFilter(ZoomFilter f);                              // one of kSmoothFilters
 const wchar_t* BackgroundLabel(Background b);
 uint32_t BackgroundColor(Background b);                       // 0xFFRRGGBB
 

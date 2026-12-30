@@ -61,6 +61,7 @@ constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings
 // mouse's counts (about +-350 full deflection), 16 bits each from the lowest; wParam's bit 48: of a joystick; lParam's
 // bits 48..55 the buttons held, bit 56: the report has them (else it has no axes).
 constexpr UINT WM_APP_SPACE = WM_APP + 15;
+// WM_APP + 17: App::kMsgUpscaled; timers 44, 45: App::kTimerUpscale* (upscaleview.cpp)
 constexpr UINT WM_APP_TILES = WM_APP + 16;        // tiles of a picture too large for the memory have been read (TileFetcher)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
@@ -93,8 +94,6 @@ LRESULT CALLBACK SurfaceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 // Window menu (Alt+Space, title-bar icon) commands. WM_SYSCOMMAND keeps the low 4 bits for itself: steps of 16.
 constexpr UINT IDM_FILTER = 0x1000;      // + 16 * ZoomFilter
-constexpr UINT IDM_GRID = 0x1100;
-constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
 constexpr UINT IDM_RAW_DEVELOP = 0x1170;
@@ -130,6 +129,11 @@ constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera 
 constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Settings > Remember window position
 constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Settings > Fit the window on Next / Previous
+constexpr UINT IDM_ZOOMED_IN = 0x1F70;        // + 16 * ZoomIn: View > Zoomed in
+constexpr UINT IDM_UPSCALED = IDM_ZOOMED_IN + 16 * uint32_t(ZoomIn::Upscaled);
+constexpr UINT IDM_ZOOMED_NEXT = 0x1FD0, IDM_ZOOMED_PREV = 0x1FE0;  // View > Zoomed in > Next step, Previous step
+constexpr UINT IDM_SMOOTH_FILTER = 0x2800;    // + 16 * i, of kSmoothFilters: View > Zoomed in > Smooth: ...
+constexpr uint32_t kSmoothCount = uint32_t(std::size(kSmoothFilters));
 constexpr UINT IDM_REDEVELOP = 0x1A50;        // View > Redevelop RAW (the camera RAW on screen developed)
 // View > Colour map > Auto: STF, Auto: min..max (A's auto stretch; they were View > Auto levels > Stretch, Min..max).
 constexpr UINT IDM_STRETCH_STF = 0x1A60, IDM_STRETCH_MINMAX = 0x1A70;
@@ -260,7 +264,7 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_POPUP_MENU, L"PopupMenu", L"Menu"},
     {IDC_NO_ADJUST, L"Without colour adjustments", L"Backtick"},
 };
-constexpr uint32_t kFilterCount = 5, kBackgroundCount = 4;
+constexpr uint32_t kFilterCount = kZoomFilterCount, kBackgroundCount = 4;
 
 // The zoom levels. Below 1/64 only an image too large to be seen whole there goes (App::LowestLevel).
 const double kLadder[] = {1.0 / 256, 1.0 / 192, 1.0 / 128, 1.0 / 96, 1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
@@ -411,8 +415,6 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     loader_.SetBudget(ramBudget_);
     gpuload::SetBusyPercent(int(settings_.gpuBusyPercent));
     view_.filter = settings_.filter;
-    view_.grid = settings_.grid;
-    view_.values = settings_.values;
     showInfo_ = settings_.info;
     showStatus_ = settings_.statusPanel;
     background_ = settings_.background;
@@ -447,13 +449,21 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
-    if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
+    if (!shot_.grid.empty())
+        settings_.zoomIn = shot_.grid != L"off" && shot_.grid != L"0" ? ZoomIn::Values : view_.filter == ZoomFilter::Nearest ? ZoomIn::Nearest
+                         : view_.filter == ZoomFilter::Linear ? ZoomIn::Linear : ZoomIn::Smooth;
+    if (!shot_.filter.empty() && SmoothFilter(view_.filter)) settings_.smoothFilter = view_.filter;
+    if (!shot_.zoomIn.empty()) ParseZoomIn(shot_.zoomIn, settings_.zoomIn);
+    if (shot_.upscale) settings_.zoomIn = ZoomIn::Upscaled;
+    if (settings_.zoomIn == ZoomIn::Upscaled && !UpscalerInstalled()) settings_.zoomIn = ZoomIn::Smooth;
+    shot_.upscale = settings_.zoomIn == ZoomIn::Upscaled;
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
     if (!shot_.statusStyle.empty()) settings_.statusStyle = shot_.statusStyle == L"island" ? StatusStyle::Island : StatusStyle::Bar;
     if (!shot_.adjustStyle.empty()) settings_.adjustStyle = shot_.adjustStyle == L"classic" ? AdjustStyle::Classic : AdjustStyle::Pads;
     if (!shot_.pointerValue.empty()) settings_.pointerValue = shot_.pointerValue != L"off" && shot_.pointerValue != L"0";
     if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
+    TakeZoomIn(settings_.zoomIn);
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
     //    start-up can take hundreds of ms, so the first frame is drawn with GDI and never waits for it.
     HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -646,6 +656,7 @@ void App::OnDeviceReady(bool ok)
     hud_.Init(renderer_, DpiScale());
     Render();
     Log("GPU display active at %.1f ms", MsSinceProcessStart());
+    gpuDisplayAt_ = NowMs();
     // CUDA only now: it would otherwise contend with the D3D driver start-up.
     WarmUpGpuDecode();
     if (animated) StartAnimation();
@@ -742,6 +753,37 @@ void App::WarmUpGpuDecode()
     bool exr = !currentPath_.empty() && IsExrName(currentPath_);
     for (size_t i = 0; i < files_.size() && !exr; ++i) exr = IsExrName(files_[i]);
     if (exr) exrgpu::StartInit();
+    KeepFramesForIgpu();
+}
+
+bool App::IgpuStarting()
+{
+    return igpu::GetState() == igpu::State::Starting || j2kgpu::GetState() == j2kgpu::State::Starting || jxlgpu::GetState() == jxlgpu::State::Starting ||
+           avifgpu::GetState() == avifgpu::State::Starting || heifgpu::GetState() == heifgpu::State::Starting || exrgpu::GetState() == exrgpu::State::Starting;
+}
+
+bool App::StartIsOver()
+{
+    constexpr double kMostMs = 5000;
+    if (!startOver_ && swapReady_)
+        startOver_ = !shot_.out.empty() || NowMs() - gpuDisplayAt_ > kMostMs ||
+                     (thumbsStarted_ && nvj2k::GetState() != nvj2k::State::Initializing && !IgpuStarting());
+    return startOver_;
+}
+
+// While the integrated GPU's engines start and another GPU draws the window, frames go on, each the last one again. Beside a
+// still window the two drivers can hold each other up for 0.45 s, and with them every Direct3D call of this process (a zoom
+// begun just then stood still that long) and CUDA's start (0.6 s instead of 0.15); seldom while frames are shown.
+void App::KeepFramesForIgpu()
+{
+    constexpr double kMostMs = 3000;  // (a start that hangs)
+    if (!renderer_.Discrete() || !shot_.out.empty() || !IgpuStarting()) {
+        if (igpuSince_) Log("frames kept coming for %.0f ms while the integrated GPU started", NowMs() - igpuSince_);
+        igpuSince_ = 0;
+        return;
+    }
+    if (!igpuSince_) igpuSince_ = NowMs();
+    if (NowMs() - igpuSince_ < kMostMs) InvalidateOverlay();
 }
 
 void App::GdiPaint()
@@ -963,6 +1005,7 @@ void App::OpenPath(const std::wstring& path)
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsAvifName(p)) avifgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsHeifName(p)) heifgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsExrName(p)) exrgpu::StartInit();
+    if (swapReady_) KeepFramesForIgpu();
     StopAnimation();
     ResetPages();
     // Images picked in the browse list are the folder's: another folder opened lets go of them (the same folder: kept).
@@ -3196,15 +3239,29 @@ ImagePtr Turned(const ImagePtr& img, int orient, Progress& progress, double& fro
 }
 
 // img cut to its part (cx, cy) cw x ch (0 wide: all of it), then resampled to w x h (0 x 0, or the size it has:
-// not), as progress's stage "Resizing" from `from` to `to`; from: where the next begins. Null when it was cancelled.
+// not), as progress's stage "Resizing", a third of the bar; from: where the next begins. Null when it was cancelled.
+// upscaler: what enlarges it ("Upscaling", most of the bar), null for the filter; where it cannot, the filter does. how:
+// which of them did, for the note.
 ImagePtr Resized(ImagePtr img, uint32_t w, uint32_t h, uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch, Progress& progress,
-                 double& from, double to)
+                 double& from, ImageUpscaler* upscaler, std::wstring& how)
 {
     if (!w || !h) return img;
-    progress.Stage(L"Resizing", from, to);
+    const double at = from, to = from + (upscaler ? 0.7 : 0.35);
+    progress.Stage(upscaler ? L"Upscaling" : L"Resizing", at, to);
     from = to;
     if (cw && ch && (cw < img->width || ch < img->height)) img = CropImage(*img, cx, cy, cw, ch);
-    return img->width == w && img->height == h ? img : ResizeImage(*img, w, h, &progress);
+    if (img->width == w && img->height == h) return img;
+    if (upscaler) {
+        std::string err;
+        const wchar_t* const no = ImageUpscaler::Not(*img);
+        const ImagePtr large = no ? nullptr : upscaler->Resize(*img, w, h, progress, err);
+        upscaler->Close();
+        if (large) how = L" by AI upscaling (" + std::wstring(upscaler->Name()) + L")";
+        if (large || progress.Cancelled()) return large;
+        how = L" with the filter (AI upscaling " + (no ? L"is " + std::wstring(no) : L"failed: " + W(err)) + L")";
+        progress.Stage(L"Resizing", at, to);
+    }
+    return ResizeImage(*img, w, h, &progress);
 }
 }
 
@@ -3292,6 +3349,10 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         if (size.cropW) resizedTo += L" (cut to " + std::to_wstring(size.cropW) + L"\u00D7" + std::to_wstring(size.cropH) + L" first)";
     }
     const uint32_t outW = size.width, outH = size.height;
+    const uint32_t keptW = size.cropW ? size.cropW : OrientationSwaps(orient) ? raw->height : raw->width;
+    const uint32_t keptH = size.cropH ? size.cropH : OrientationSwaps(orient) ? raw->width : raw->height;
+    const std::shared_ptr<ImageUpscaler> upscaler =
+        resized && ImageUpscaler::Enlarges(keptW, keptH, outW, outH) ? UpscalerFor(size.enlarge) : nullptr;
 
     // Nothing for the pixels (no adjustment in them, no crop, selection or size, a turn kept in the tag) and a name of
     // the file's own type: the file itself, copied, its orientation tag set to show it as it is shown (the one it had,
@@ -3405,10 +3466,11 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             SourceMeta meta;
             ReadSourceMeta(source, meta, page);  // (before the file is written over)
             std::string v = via;
+            std::wstring by;
             double from = 0;
             if (host) {
                 const ImagePtr img = Resized(Turned(host, orient, progress, from), outW, outH, size.cropX, size.cropY, size.cropW,
-                                             size.cropH, progress, from, from + 0.35);
+                                             size.cropH, progress, from, upscaler.get(), by);
                 if (!img) { err = "cancelled"; return false; }
                 progress.Stage(L"Encoding", from, 0.9);
                 if (!EncodeHostJph(*img, *data, err, v, &progress)) return false;
@@ -3422,7 +3484,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
                 if (!WriteXmp(path, xmpOut ? *xmpOut : Xmp(), e, XmpWrite::Replace)) note = L"  \u00B7  its XMP not written: " + W(e);
             }
             if (adjusted) note += L"  \u00B7  adjustments applied, " + W(v);
-            note += keptNote + resizedTo + turned;
+            note += keptNote + resizedTo + by + turned;
             return true;
         };
         return true;
@@ -3478,8 +3540,9 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             meta.xmp = stamped.Serialize(kXmpPadding);  // a TIFF's (the others' goes in after)
         }
         double from = 0;
+        std::wstring by;
         const ImagePtr img = Resized(Turned(host, turnTag ? 1 : orient, progress, from), partW, partH, cutX, cutY, cutW, cutH,
-                                     progress, from, from + 0.35);
+                                     progress, from, upscaler.get(), by);
         if (!img) { err = "cancelled"; return false; }
         bool ok = false;
         if (tiff) {
@@ -3507,10 +3570,18 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         }
         note = how + xmpNote;
         if (adjusted) note += L"  \u00B7  adjustments applied";
-        note += keptNote + resizedTo + turned;
+        note += keptNote + resizedTo + by + turned;
         return true;
     };
     return true;
+}
+
+// What enlarges images for a file as chosen: null for the filter, and without upscaling installed.
+std::unique_ptr<ImageUpscaler> App::UpscalerFor(EnlargeWith enlarge)
+{
+    if (enlarge == EnlargeWith::Filter || !UpscalerInstalled()) return nullptr;
+    return std::make_unique<ImageUpscaler>(renderer_.Device(), enlarge == EnlargeWith::Detailed ? kUpscaleDetailed : kUpscaleFast,
+                                           LoadUpscaleSpeed(renderer_.AdapterName()));
 }
 
 void App::FinishOutput(const SaveJob& job)
@@ -3755,7 +3826,9 @@ const ShortName kShortNames[] = {
     {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
     {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"}, {IDM_PRESET_SAVE, L"Save preset"},
     {IDM_MEASURE, L"Row profile"}, {IDM_MEASURE + 16, L"Column profile"}, {IDM_MEASURE + 32, L"Region statistics"}, {IDM_HELP, L"This help"},
-    {IDM_FILTER, L"Smooth or pixels"}, {IDM_SETTINGS, L"Settings"},
+    {IDM_FILTER, L"Smooth or pixels"}, {IDM_ZOOMED_NEXT, L"Pixels to smooth"}, {IDM_ZOOMED_PREV, L"Smooth to pixels"},
+    {IDM_UPSCALED, L"Upscaled"},
+    {IDM_SETTINGS, L"Settings"},
     {IDM_LABEL + 16, L"Red label"}, {IDM_LABEL + 32, L"Yellow label"}, {IDM_LABEL + 48, L"Green label"}, {IDM_LABEL + 64, L"Blue label"},
     {IDM_LABEL + 80, L"Purple label"},
 };
@@ -4744,6 +4817,8 @@ constexpr int kSlotList = 1012, kSlotNote = 1013;
 constexpr int kFormatLabel = 1014, kFormat = 1015, kFormatQualityLabel = 1016, kFormatQuality = 1017, kFormatNote = 1018;
 constexpr int kSaveToSizeLabel = 1019, kSaveToSize = 1020, kSaveToBakeLabel = 1021, kSaveToBake = 1022,
               kSaveToPresetLabel = 1060, kSaveToPreset = 1061;
+// What enlarges an image from 200% up, in both (with upscaling installed only): the word, the list, the note beside it.
+constexpr int kEnlargeLabel = 1062, kEnlarge = 1063, kEnlargeNote = 1064;
 
 // The qualities offered: the presets, and the setting when it is another number.
 std::vector<uint32_t> QualityChoices(uint32_t now)
@@ -4804,6 +4879,8 @@ struct FolderAsk {
     std::vector<std::wstring> sizes;
     std::wstring size;
     ResizeFit fit = ResizeFit::Crop;
+    bool upscaler = false;              // upscaling is installed: what enlarges them from 200% up is asked
+    EnlargeWith enlarge = EnlargeWith::Filter;
     bool bake = true;
     struct Preset {
         std::wstring name, what;  // what it has, in a few words
@@ -5007,6 +5084,13 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
             rx += wide;
         }
         end = y + sc.left;
+        if (const HWND enlarge = GetDlgItem(dlg, kEnlarge)) {
+            y = end + gapY;
+            SetWindowPos(enlarge, nullptr, cx, y, sb.top + sb.right + sb.bottom, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);
+            GetWindowRect(enlarge, &r);
+            word(kEnlargeLabel, y, int(r.bottom - r.top));
+            end = y + int(r.bottom - r.top);
+        }
         y = end + 2 * gapY;
         const HWND preset = GetDlgItem(dlg, kSaveToPreset);  // as wide as the row: names are long
         SetWindowPos(preset, nullptr, cx, y, w - mx - cx, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -5175,6 +5259,7 @@ void ChangeSlots(HWND dlg, FolderAsk& ask, int i, Change change)
 }
 
 ResizeFit CheckedFit(HWND dlg);  // the option chosen for another ratio (below, with Save resized as's dialog)
+void FillEnlarge(HWND box, EnlargeWith now);
 
 // Save to: the size in its box as the job takes it (nothing typed: none, empty). false: not a size (the note under
 // the format says why, as it does while typing); the box has the focus, and the dialog stays.
@@ -5389,6 +5474,7 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
     std::wstring norm, why;
     const bool sized = BatchSizeOf(ComboText(GetDlgItem(dlg, kSaveToSize)), 3000, 2000, CheckedFit(dlg), size, norm, why);
     for (const int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), sized && size.box);
+    for (const int id : {kEnlargeLabel, kEnlarge}) EnableWindow(GetDlgItem(dlg, id), sized);  // (none without upscaling)
     if (!ask.type && (ask.bake || sized || ask.preset >= 0))  // not copied as they are: written again, in the type each has
         text += std::wstring(ask.many ? L" Those with something to do are written again in their own type" : L" With something to do, it is written again in its own type") +
                 L" (lossy ones at quality " + std::to_wstring(ask.quality) + L"), one of a type Deneb cannot write as a PNG.";
@@ -5405,6 +5491,9 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
             if (fit == ResizeFit::Crop) text += L", an image of another shape cut to fill it (the middle part kept)";
             else if (fit == ResizeFit::Stretch) text += L", an image of another shape stretched to it";
         }
+        if (ask.upscaler && ask.enlarge != EnlargeWith::Filter)
+            text += std::wstring(L"\nFrom 200 % up AI upscaling (") + (ask.enlarge == EnlargeWith::Detailed ? L"Detailed" : L"Fast") +
+                    L") enlarges an 8-bit RGB or gray image without transparency; the filter any other, and DICOM and FITS";
     } else if (!why.empty()) {
         text += L"\n" + why;
     }
@@ -5442,6 +5531,12 @@ void MakeSaveOptions(HWND dlg, FolderAsk& ask)
     MakeAskControl(dlg, L"BUTTON", L"S&tretch", option, kSizeFitStretch);
     MakeAskControl(dlg, L"BUTTON", L"&Fit inside", option, kSizeFitInside);
     CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside, kSizeFitCrop + int(ask.fit));
+    if (ask.upscaler) {
+        MakeAskControl(dlg, L"STATIC", L"Enlarge &with:", WS_GROUP, kEnlargeLabel);
+        const HWND enlarge = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kEnlarge);
+        FillEnlarge(enlarge, ask.enlarge);
+        SetWindowSubclass(enlarge, SlotKeysProc, kSlotKeysFormat, DWORD_PTR(dlg));
+    }
     MakeAskControl(dlg, L"STATIC", L"Colour p&reset:", WS_GROUP, kSaveToPresetLabel);
     const HWND preset = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kSaveToPreset);
     SendMessageW(preset, CB_ADDSTRING, 0, LPARAM(ask.presets.empty() ? L"None saved yet (Adjust > Colour presets)" : L"None: each file's own colours"));
@@ -5597,6 +5692,11 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         }
         // Save to's: the note under the format says what is chosen, as it changes.
         if (LOWORD(wp) == kSaveToSize && (HIWORD(wp) == CBN_EDITCHANGE || HIWORD(wp) == CBN_SELCHANGE)) {
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
+        if (LOWORD(wp) == kEnlarge && HIWORD(wp) == CBN_SELCHANGE) {
+            ask.enlarge = EnlargeWith(std::max<LRESULT>(SendMessageW(HWND(lp), CB_GETCURSEL, 0, 0), 0));
             ShowFormat(dlg, ask);
             return TRUE;
         }
@@ -5993,6 +6093,8 @@ void App::SaveTo()
     const RecentSizes sizes = LoadRecentSizes();
     a.sizes = sizes.sizes;
     a.fit = sizes.fit;
+    a.upscaler = UpscalerInstalled();
+    a.enlarge = sizes.enlarge;
     std::vector<ColorPreset> presets;  // as a.presets names them
     for (const std::wstring& name : ColorPresetNames()) {
         ColorPresetText text;
@@ -6009,7 +6111,7 @@ void App::SaveTo()
         settings_.saveQuality = a.quality;
         if (shot_.out.empty()) settings_.Save(L"save-quality");
     }
-    if (!a.size.empty() && shot_.out.empty()) RememberSize(a.size, a.fit);
+    if (!a.size.empty() && shot_.out.empty()) RememberSize(a.size, a.fit, a.enlarge);
     SaveToOptions opt;
     opt.type = a.type;
     opt.quality = a.quality;
@@ -6017,6 +6119,7 @@ void App::SaveTo()
     opt.bake = a.bake;
     opt.size = a.size;
     opt.fit = a.fit;
+    opt.enlarge = a.enlarge;
     if (a.preset >= 0) opt.preset = std::make_shared<const ColorPreset>(presets[size_t(a.preset)]);
     std::wstring title = L"Saving to " + ShortFolder(folder) + made;
     if (a.type) title += L" as " + std::wstring(kTypeNames[a.type]);
@@ -6037,6 +6140,8 @@ struct SizeResult {
     bool box = false;                                     // a width and a height: the fit decides
     uint32_t boxW = 0, boxH = 0;                          // and those two
     bool stretched = false;                               // squashed to another aspect ratio
+    // Enlarged so far (from 200% up) that a network can do it, of an image of w x h.
+    bool Upscales(uint32_t w, uint32_t h) const { return width && ImageUpscaler::Enlarges(cropW ? cropW : w, cropH ? cropH : h, width, height); }
 };
 
 // "800,600" is that size; when the image has another aspect ratio, fit says how: its middle part cut to the ratio
@@ -6142,6 +6247,9 @@ struct SizeAsk {
     std::vector<std::wstring> sizes;   // the drop-down list, newest first
     std::wstring text;                 // in: the box's text; out: the size as the list keeps it
     ResizeFit fit = ResizeFit::Crop;   // in and out: the option chosen
+    bool upscaler = false;             // upscaling is installed: what enlarges it is asked
+    const wchar_t* upscalerNot = nullptr;  // why it is not for this image (null: it is)
+    EnlargeWith enlarge = EnlargeWith::Filter;  // in and out
     SizeResult result;                 // out: what the size makes
     SizeResult shown;                  // what the text in the box makes now, for the picture (0 wide: no size)
     HICON icons[2] = {};
@@ -6152,6 +6260,18 @@ ResizeFit CheckedFit(HWND dlg)
     if (IsDlgButtonChecked(dlg, kSizeFitStretch) == BST_CHECKED) return ResizeFit::Stretch;
     if (IsDlgButtonChecked(dlg, kSizeFitInside) == BST_CHECKED) return ResizeFit::Inside;
     return ResizeFit::Crop;
+}
+
+// The list of what enlarges an image, with the one chosen: the filter, and the two networks.
+void FillEnlarge(HWND box, EnlargeWith now)
+{
+    for (const wchar_t* t : {L"Filter (Lanczos)", L"AI upscaling, Fast", L"AI upscaling, Detailed"}) SendMessageW(box, CB_ADDSTRING, 0, LPARAM(t));
+    SendMessageW(box, CB_SETCURSEL, WPARAM(now), 0);
+}
+
+EnlargeWith ChosenEnlarge(HWND dlg)
+{
+    return EnlargeWith(std::max<LRESULT>(SendDlgItemMessageW(dlg, kEnlarge, CB_GETCURSEL, 0, 0), 0));
 }
 
 // The note under the box: what the text makes with the option chosen (or why it makes nothing), then how a size is
@@ -6171,7 +6291,17 @@ void ShowSizeNote(HWND dlg, SizeAsk& ask, const std::wstring& text)
         if (r.box && !r.cropW && !r.stretched && (r.width != r.boxW || r.height != r.boxH))
             first += L", inside " + std::to_wstring(r.boxW) + L" \u00D7 " + std::to_wstring(r.boxH);
         const bool larger = r.cropW ? r.width > r.cropW : r.width > ask.width || r.height > ask.height;
-        if (larger) first += L", enlarged";
+        const bool upscales = ask.upscaler && r.Upscales(ask.width, ask.height) && !ask.upscalerNot;
+        if (larger) first += upscales && ChosenEnlarge(dlg) != EnlargeWith::Filter ? L", enlarged by AI upscaling" : L", enlarged";
+    }
+    if (ask.upscaler) {  // from 200% up, and of an image the networks take; beside the list why not
+        const bool can = ok && r.Upscales(ask.width, ask.height) && !ask.upscalerNot;
+        EnableWindow(GetDlgItem(dlg, kEnlargeLabel), can);
+        EnableWindow(GetDlgItem(dlg, kEnlarge), can);
+        const bool drawn = can && ChosenEnlarge(dlg) != EnlargeWith::Filter;
+        SetDlgItemTextW(dlg, kEnlargeNote, ask.upscalerNot ? (L"AI upscaling: " + std::wstring(ask.upscalerNot)).c_str()
+                                           : !can          ? L"AI upscaling: from 200 % up"
+                                           : drawn         ? L"Fine detail is the network's own" : L"");
     }
     SetDlgItemTextW(dlg, kSizeNote,
                     (first + L"\n800,600 a size  \u00B7  800 the long side  \u00B7  800, or ,600 one side  \u00B7  50% a scale").c_str());
@@ -6679,6 +6809,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             const HWND sizes = GetDlgItem(dlg, kFolderCombo);
             CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside,
                              ask.size.fit == ResizeFit::Stretch ? kSizeFitStretch : ask.size.fit == ResizeFit::Inside ? kSizeFitInside : kSizeFitCrop);
+            FillEnlarge(GetDlgItem(dlg, kEnlarge), ask.size.enlarge);
             for (const std::wstring& s : ask.size.sizes) SendMessageW(sizes, CB_ADDSTRING, 0, LPARAM(s.c_str()));
             SetWindowTextW(sizes, ask.size.text.c_str());
             ShowSizeNote(dlg, ask.size, ask.size.text);
@@ -6690,6 +6821,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                        {{kSaveRule1}, true},
                        {{kSaveSizeLabel, kFolderCombo}, ask.resize},
                        {{kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}, ask.resize},
+                       {{kEnlargeLabel, kEnlarge, kEnlargeNote}, ask.resize && ask.size.upscaler},
                        {{kSizePreview}, ask.resize},
                        {{kSizeNote}, ask.resize},
                        {{kSaveRule2}, ask.resize},
@@ -6762,7 +6894,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             UpdateSave(dlg, ask);
             return TRUE;
         }
-        if ((id == kSaveInPixels || id == kSaveInXmp) && code == BN_CLICKED) {
+        if (((id == kSaveInPixels || id == kSaveInXmp) && code == BN_CLICKED) || (id == kEnlarge && code == CBN_SELCHANGE)) {
             UpdateSave(dlg, ask);
             return TRUE;
         }
@@ -6804,6 +6936,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                 ask.size.fit = CheckedFit(dlg);
                 if (!ParseSize(ComboText(sizes), ask.size.width, ask.size.height, ask.size.fit, ask.size.result, norm, why)) return TRUE;
                 ask.size.text = norm;
+                if (ask.size.upscaler) ask.size.enlarge = ChosenEnlarge(dlg);
             }
             const std::wstring path = ask.folder + L"\\" + ask.name;
             if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -6881,13 +7014,16 @@ void App::SaveAs(bool resize)
         const RecentSizes recent = LoadRecentSizes();
         a.size.sizes = recent.sizes;
         a.size.fit = recent.fit;
+        a.size.enlarge = recent.enlarge;
+        a.size.upscaler = UpscalerInstalled();
+        if (a.size.upscaler) a.size.upscalerNot = MeasuredImage(*image_) ? ImageUpscaler::Not(*image_) : ImageUpscaler::Not(*img);
         if (!a.size.sizes.empty()) a.size.text = a.size.sizes.front();
     }
     const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSaveDialog), hwnd_, SaveAsProc, LPARAM(&a));
     a.header.Free();
     if (answer != IDOK) return;
     const bool remember = shot_.out.empty();
-    if (resize && remember) RememberSize(a.size.text, a.size.fit);
+    if (resize && remember) RememberSize(a.size.text, a.size.fit, a.size.enlarge);
     if ((a.type == kTypeJpeg || a.type == kTypeWebp || a.type == kTypeJxl) && a.quality != settings_.saveQuality) {
         settings_.saveQuality = a.quality;
         if (remember) settings_.Save(L"save-quality");
@@ -6897,7 +7033,7 @@ void App::SaveAs(bool resize)
         if (remember) settings_.Save(L"save-as-xmp");
     }
     const SizeResult& r = a.size.result;
-    const OutputSize size = resize ? OutputSize{r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH} : OutputSize{};
+    const OutputSize size = resize ? OutputSize{r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH, a.size.enlarge} : OutputSize{};
     SaveOptions opt;
     opt.adjustInXmp = a.inXmp;
     opt.lossless = (a.type == kTypeWebp || a.type == kTypeJxl) && a.lossless;
@@ -10054,6 +10190,10 @@ std::wstring App::StatusRight() const
     wchar_t z[32];
     swprintf(z, 32, view_.zoom >= 1 ? L"%.0f%%" : L"%.1f%%", view_.zoom * 100);
     s += z;
+    if (const auto parts = const_cast<App*>(this)->UpscaledNow(); parts[kUpscaleFast] || parts[kUpscaleDetailed]) {
+        PixelRect r;
+        s += UpscaleRect(r) && UpscaledThere(r, kUpscaleDetailed) ? L"  upscaled (Detailed)" : L"  upscaled (Fast)";
+    }
     return s;
 }
 
@@ -10635,7 +10775,9 @@ bool App::TakeShot()
             const ResizeFit fit = shot_.resizeFit == L"stretch" ? ResizeFit::Stretch : shot_.resizeFit == L"inside" ? ResizeFit::Inside : ResizeFit::Crop;
             SizeResult r;
             std::wstring norm, why;
-            if (ParseSize(shot_.resize, w, h, fit, r, norm, why)) size = {r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH};
+            if (ParseSize(shot_.resize, w, h, fit, r, norm, why))
+                size = {r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH,
+                        shot_.resizeWith == L"detailed" ? EnlargeWith::Detailed : shot_.resizeWith == L"fast" ? EnlargeWith::Fast : EnlargeWith::Filter};
             else Log("shot resize %s: %s", WideToUtf8(shot_.resize).c_str(), WideToUtf8(why).c_str());
         }
         SaveOptions opt;
@@ -10772,6 +10914,7 @@ void App::Render()
     // changes: the image as drawn is kept aside and put back in them, not drawn again.
     const bool keepLayer = browse_.on || browse_.appear > 0 || pageRow_.on || pageRow_.appear > 0;
     const uint64_t epoch = sceneEpoch_;
+    const Renderer::UpscaledParts upscaled = UpscaledNow();
     bool reused = false;
     if (keepLayer) {
         LayerKey key;
@@ -10779,6 +10922,7 @@ void App::Render()
         key.image = image_.get();
         key.gpu = gpu_.get();
         key.conv = colorConv_.get();
+        for (uint32_t i = 0; i < kUpscaleModels; ++i) key.upscaled[i] = upscaled[i] ? upscaled[i]->srv.Get() : nullptr;
         key.view = view_;
         if (adjust) {
             key.hasAdjust = true;
@@ -10804,7 +10948,7 @@ void App::Render()
         layerKept_ = false;
     }
     if (image_ && gpu_ && !reused) {
-        renderer_.DrawImage(*gpu_, *image_, view_, adjust, curveTable);
+        renderer_.DrawImage(*gpu_, *image_, view_, adjust, curveTable, upscaled);
         if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
     }
     if (keepLayer && !reused) {
@@ -10885,6 +11029,7 @@ void App::Render()
         hud_.End();
     }
     if (frameStart) frameOverlay = NowMs();
+    if (shooting && shot_.upscale && gpu_ && !UpscaleForShot()) shooting = false;
     if (shooting && gpu_ && !renderer_.StreamPending() && !renderer_.StreamAwaited() && !valueAwaited_) {
         if (shot_.copy) CopySelection();
         std::vector<uint8_t> rgb;
@@ -10954,6 +11099,8 @@ void App::Render()
             Log("slow frame: %.1f ms (display %.1f, image %.1f, overlay %.1f, present %.1f)", now - frameAsked, frameStart - frameAsked,
                 frameImage - frameStart, frameOverlay - frameImage, now - frameOverlay);
     }
+    KeepFramesForIgpu();
+    UpscaleAfterFrame();
     AfterFrame();
 }
 
@@ -11015,7 +11162,8 @@ void App::ReleaseKey(WPARAM vk)
 
 void App::RunCommand(uint32_t id)
 {
-    if (id == IDM_FILTER) SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest);  // its key toggles
+    if (id == IDM_FILTER) SmoothOrPixels();  // their keys go there and back
+    else if (id == IDM_UPSCALED) UpscaleKey();
     else if (!OnWindowMenu(id)) DoCommand(id);
 }
 
@@ -11870,20 +12018,69 @@ void App::SetFilter(ZoomFilter f)
     Invalidate();
 }
 
-void App::SetGrid(bool on)
+namespace {
+constexpr uint32_t Bit(ZoomIn z) { return 1u << uint32_t(z); }
+constexpr uint32_t kPixelSteps = Bit(ZoomIn::Values) | Bit(ZoomIn::Grid) | Bit(ZoomIn::Nearest);
+}
+
+void App::ApplyZoomIn()
 {
-    view_.grid = on;
-    Remember(L"grid");
-    Toast(on ? L"Pixel grid on" : L"Pixel grid off", 900);
+    const ZoomIn z = settings_.zoomIn;
+    view_.values = z == ZoomIn::Values;
+    view_.grid = z <= ZoomIn::Grid;
+    view_.inFilter = (Bit(z) & kPixelSteps) ? ZoomFilter::Nearest : z == ZoomIn::Linear ? ZoomFilter::Linear : settings_.smoothFilter;
+}
+
+void App::TakeZoomIn(ZoomIn step)
+{
+    settings_.zoomIn = step;
+    ZoomIn* const at = std::find(std::begin(usedZoomIn_), std::end(usedZoomIn_), step);
+    std::rotate(std::begin(usedZoomIn_), at, at + 1);
+    ApplyZoomIn();
+}
+
+void App::SetZoomIn(ZoomIn step)
+{
+    TakeZoomIn(step);
+    Remember(L"zoom-in");
+    std::wstring what = std::wstring(L"Zoomed in: ") + ZoomInLabel(step);
+    if (step == ZoomIn::Smooth) what += std::wstring(L", ") + FilterLabel(view_.inFilter);
+    if (step == ZoomIn::Upscaled) what += settings_.upscale != UpscaleMode::Off ? L", from 200 % up" : L" (off in Settings > View)";
+    Toast(what, 1200);
+    UpscaleStep(true);
     Invalidate();
 }
 
-void App::SetValues(bool on)
+// What Smooth is made with, and to that step to see it; Upscaled stays, enlarged with it.
+void App::SetSmoothFilter(ZoomFilter f)
 {
-    view_.values = on;
-    Remember(L"values");
-    Toast(on ? L"Pixel values on" : L"Pixel values off", 900);
+    settings_.smoothFilter = f;
+    Remember(L"smooth-filter");
+    if (settings_.zoomIn != ZoomIn::Upscaled) return SetZoomIn(ZoomIn::Smooth);
+    ApplyZoomIn();
+    Toast(std::wstring(L"Zoomed in: Upscaled, ") + FilterLabel(f), 1200);
     Invalidate();
+}
+
+// G and Shift+G: the steps in their order, and round; without Upscaling not that one.
+void App::StepZoomIn(int by)
+{
+    const int n = int(kZoomInCount) - (settings_.upscale != UpscaleMode::Off ? 0 : 1), at = std::min(int(settings_.zoomIn), n - 1);
+    SetZoomIn(ZoomIn((at + by + n) % n));
+}
+
+ZoomIn App::LastZoomIn(uint32_t of) const
+{
+    for (const ZoomIn z : usedZoomIn_)
+        if (Bit(z) & of) return z;
+    return ZoomIn::Smooth;
+}
+
+// S: between smooth and hard pixels, of what is on screen: zoomed out the zoom filter, else the step.
+void App::SmoothOrPixels()
+{
+    if (view_.zoom < 1) SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest);
+    else SetZoomIn(Bit(settings_.zoomIn) & kPixelSteps ? LastZoomIn(~kPixelSteps) : ZoomIn::Nearest);
 }
 
 void App::SetInfo(bool on)
@@ -12509,8 +12706,6 @@ void App::SetResizeOnNext(bool on)
 void App::Remember(const wchar_t* key)
 {
     settings_.filter = view_.filter;
-    settings_.grid = view_.grid;
-    settings_.values = view_.values;
     settings_.info = showInfo_;
     settings_.statusPanel = showStatus_;
     settings_.background = background_;
@@ -12563,10 +12758,16 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_ROTATE_CCW, L"View", L"Rotate &counter-clockwise", L"+R"});
     cmds.push_back({IDM_FLIP_H, L"View", L"Flip &horizontal", L"M"});
     cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
-    // The grid, the values and the two panels were items of Config until the right-click menu (which has no Config):
-    // keys written there move here.
-    cmds.push_back({IDM_GRID, L"View", L"Pixel &grid", L"G", L"Config", L"Pixel grid"});
-    cmds.push_back({IDM_VALUES, L"View", L"Pi&xel values", L"V", L"Config", L"Pixel values"});
+    static const wchar_t* const kZoomInItems[kZoomInCount] = {L"Grid and &values", L"&Grid", L"&Nearest neighbour", L"&Linear", L"&Smooth", L"&Upscaled"};
+    for (uint32_t i = 0; i < kZoomInCount; ++i)
+        if (ZoomIn(i) != ZoomIn::Upscaled || UpscalerInstalled())
+            cmds.push_back({IDM_ZOOMED_IN + 16 * i, L"View/Zoomed in", kZoomInItems[i], ZoomIn(i) == ZoomIn::Upscaled ? L"U" : L""});
+    for (uint32_t i = 0; i < kSmoothCount; ++i)
+        cmds.push_back({IDM_SMOOTH_FILTER + 16 * i, L"View/Zoomed in", std::wstring(L"Smooth: ") + FilterLabel(kSmoothFilters[i]), L""});
+    // The grid (G) and the pixel values (V) were on or off each until they were steps of this: the grid's keys move here.
+    cmds.push_back({IDM_ZOOMED_NEXT, L"View/Zoomed in", L"Ne&xt step", L"G", L"View", L"Pixel grid"});
+    cmds.push_back({IDM_ZOOMED_PREV, L"View/Zoomed in", L"&Previous step", L"+G"});
+    // The two panels were items of Config until the right-click menu (which has no Config): keys written there move here.
     cmds.push_back({IDM_INFO, L"View", L"&Info panel", L"I", L"Config", L"Info panel"});
     cmds.push_back({IDM_STATUS, L"View", L"&Status panel", L"Tab", L"Config", L"Status panel"});
     cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
@@ -12597,12 +12798,14 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_LOCK_STRETCH, kColorMapSec, L"&Lock stretch", L"^+A", L"View", L"Lock levels", L"+A"});  // Shift+A: Pan left's
     cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
     static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"&Tone levels", L"&RGB / Hue / Saturation", L"&Curves"};
-    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H, X", L"J, U", L"C"};
+    const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H, X", UpscalerInstalled() ? L"J" : L"J, U", L"C"};
     // RGB balance (J) and Hue / Saturation (U) were two panels until 1.7.2: one now, with the keys of both (LoadKeys
-    // moves the second's to the first). Highlights / Shadows (H) and Exposure / Gamma (X) the same, as the tone levels.
+    // moves the second's to the first); where upscaling is installed, U is the upscaled view's. Highlights / Shadows (H) and Exposure / Gamma (X)
+    // the same, as the tone levels.
+    const wchar_t* const kToolKeysWas[kToolCount] = {L"", L"", UpscalerInstalled() ? L"J, U" : L"", L""};
     static const wchar_t* const kToolWas[kToolCount] = {L"", L"Highlights / Shadows", L"RGB balance", L""};
     for (uint32_t i = 0; i < kToolCount; ++i)
-        cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i], *kToolWas[i] ? L"Adjust" : L"", kToolWas[i]});
+        cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i], *kToolWas[i] ? L"Adjust" : L"", kToolWas[i], kToolKeysWas[i]});
     // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
     cmds.push_back({IDM_FITS_AUTO_COLOR, L"Adjust", L"Auto colour on &open (colour FITS)", L""});
@@ -12689,6 +12892,12 @@ void App::LoadKeys()
     // browse list, converted, the colour edit their XMP kept in the pixels, in a size. Esc still stops a job. The
     // section goes from the file, its keys with it.
     Keymap::DropSection(L"Batch");
+    Keymap::Drop(L"View", L"Pixel values");  // V: a step of View > Zoomed in now, on G as the grid is
+    // Upscaling was installed and is not any more: its item goes, and U is the colour circle's again.
+    if (!UpscalerInstalled() && Keymap::Has(L"View/Zoomed in", L"Upscaled")) {
+        Keymap::Drop(L"View/Zoomed in", L"Upscaled");
+        Keymap::AddKeys(L"Adjust", L"RGB / Hue / Saturation", L"U");
+    }
     keymap_.Load(WindowKeyCommands());
     LoadBrowseKeys();
     // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
@@ -12742,8 +12951,15 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_FLIP_H);
     item(viewMenu_, IDM_FLIP_V);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
-    item(viewMenu_, IDM_GRID);
-    item(viewMenu_, IDM_VALUES);
+    zoomInMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kZoomInCount; ++i)
+        if (ZoomIn(i) != ZoomIn::Upscaled || UpscalerInstalled()) item(zoomInMenu_, IDM_ZOOMED_IN + 16 * i);
+    AppendMenuW(zoomInMenu_, MF_SEPARATOR, 0, nullptr);
+    for (uint32_t i = 0; i < kSmoothCount; ++i) item(zoomInMenu_, IDM_SMOOTH_FILTER + 16 * i);
+    AppendMenuW(zoomInMenu_, MF_SEPARATOR, 0, nullptr);
+    item(zoomInMenu_, IDM_ZOOMED_NEXT);
+    item(zoomInMenu_, IDM_ZOOMED_PREV);
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(zoomInMenu_), L"Z&oomed in");
     item(viewMenu_, IDM_INFO);
     item(viewMenu_, IDM_STATUS);
     colorMapMenu_ = CreatePopupMenu();
@@ -12843,8 +13059,11 @@ void App::SyncWindowMenu()
     if (!fileMenu_) return;
     EnableMenuItem(adjustMenu_, IDM_QUICK_COLOR, MF_BYCOMMAND | (QuickColor().Empty() ? MF_GRAYED : MF_ENABLED));
     SyncPresetMenu(presetMenu_, {IDM_PRESET, IDM_PRESET_DELETE, IDM_PRESET_SAVE, IDM_PRESET_FOLDER});
-    CheckMenuItem(viewMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(viewMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(zoomInMenu_, IDM_ZOOMED_IN, IDM_ZOOMED_IN + 16 * (kZoomInCount - 1), IDM_ZOOMED_IN + 16 * uint32_t(settings_.zoomIn), MF_BYCOMMAND);
+    for (uint32_t i = 0; i < kSmoothCount; ++i)
+        if (kSmoothFilters[i] == settings_.smoothFilter)
+            CheckMenuRadioItem(zoomInMenu_, IDM_SMOOTH_FILTER, IDM_SMOOTH_FILTER + 16 * (kSmoothCount - 1), IDM_SMOOTH_FILTER + 16 * i, MF_BYCOMMAND);
+    EnableMenuItem(zoomInMenu_, IDM_UPSCALED, MF_BYCOMMAND | (settings_.upscale != UpscaleMode::Off ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
@@ -12942,8 +13161,10 @@ void App::SyncWindowMenu()
 bool App::OnWindowMenu(UINT id)
 {
     if (id >= IDM_FILTER && id < IDM_FILTER + 16 * kFilterCount) SetFilter(ZoomFilter((id - IDM_FILTER) / 16));
-    else if (id == IDM_GRID) SetGrid(!view_.grid);
-    else if (id == IDM_VALUES) SetValues(!view_.values);
+    else if (id >= IDM_ZOOMED_IN && id < IDM_ZOOMED_IN + 16 * kZoomInCount) SetZoomIn(ZoomIn((id - IDM_ZOOMED_IN) / 16));
+    else if (id >= IDM_SMOOTH_FILTER && id < IDM_SMOOTH_FILTER + 16 * kSmoothCount) SetSmoothFilter(kSmoothFilters[(id - IDM_SMOOTH_FILTER) / 16]);
+    else if (id == IDM_ZOOMED_NEXT) StepZoomIn(1);
+    else if (id == IDM_ZOOMED_PREV) StepZoomIn(-1);
     else if (id == IDM_INFO) SetInfo(!showInfo_);
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
@@ -13042,7 +13263,7 @@ void App::RefreshMenuText()
 {
     // An item's text changed where it is (its check and grey state stay); the menu key's and a right click's menus
     // share these submenus.
-    const HMENU menus[] = {bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
+    const HMENU menus[] = {bayerMenu_, ratingMenu_, labelMenu_, zoomInMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
                            adjustMenu_, measureMenu_, GetSystemMenu(hwnd_, FALSE)};
     for (const KeyCommand& c : WindowKeyCommands()) {
         std::wstring text = keymap_.MenuText(c.id);
@@ -13083,8 +13304,13 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
         view_.filter = s.filter;
         if (s.filter != ZoomFilter::Nearest) lastSmooth_ = s.filter;
     }
-    if (changed(L"grid")) view_.grid = s.grid;
-    if (changed(L"values")) view_.values = s.values;
+    TakeZoomIn(s.zoomIn);
+    if (s.upscaleKey != was.upscaleKey || s.upscaleAuto != was.upscaleAuto) {  // the view anew, with the network it says now
+        if (up_.stop) *up_.stop = true;
+        for (auto& p : up_.part) p = {};
+        UpscaleStep(false);
+    }
+    if (s.zoomIn != was.zoomIn || s.upscale != was.upscale) UpscaleStep(false);
     if (changed(L"info")) showInfo_ = s.info;
     if (changed(L"status-panel")) showStatus_ = s.statusPanel;
     if (s.adjustStyle != was.adjustStyle) {  // the panel open, in the other style (a circle or a strip: the sliders)
@@ -13167,12 +13393,15 @@ void App::OpenSettings(const wchar_t* args)
 
 void App::ShowAbout()
 {
-    MessageBoxW(hwnd_,
+    MessageBoxW(hwnd_, (
         L"D E N E B\n"
         L"" DENEB_VERSION L"\n"
         L"\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n"
         L"Luciora Vision Research\n"
-        L"embistel@luciora.kr",
+        L"embistel@luciora.kr" +
+            std::wstring(UpscalerInstalled() ? L"\n\nUpscaling: WinkyUpscaler 2, Fast and Detailed\n"
+                                               L"Copyright 2026 Luca Castelli (zyromay / Winky)\n"
+                                               L"Apache License 2.0: DenebUpscale-LICENSE.txt" : L"")).c_str(),
         L"About Deneb", MB_OK);
 }
 
@@ -13252,6 +13481,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             EndPaint(hwnd_, &ps);
             Paint();
         }
+        return 0;
+    case kMsgUpscaled:
+        OnUpscaled(wp, lp);
         return 0;
     case WM_APP_TILES:
         Invalidate();
@@ -13495,6 +13727,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             else PageRowHide();
         } else if (wp == kTimerEdgeHover || wp == kTimerEdgeLeave || wp == kTimerPageThumbs) {
             OnSliderTimer(wp);
+        } else if (wp == kTimerUpscale || wp == kTimerUpscaleTrim) {
+            OnUpscaleTimer(wp);
         } else if (wp == TIMER_SPACE) {
             SpaceStep();
         } else if (wp == TIMER_KEYZOOM) {
@@ -13505,6 +13739,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             ButtonRepeat();
         } else if (wp == TIMER_LEVELS) {
             LevelsTick();
+
         } else if (wp == TIMER_PROGRESS) {
             std::wstring text;
             double at = 0, upTo = 0;

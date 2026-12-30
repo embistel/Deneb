@@ -128,9 +128,10 @@ private:
     std::atomic<bool> cancel_{false};
 };
 
-// progress (optional): bytes read, as done of the stage the caller started (its total is set here); a cancel
-// stops the read (false, err "cancelled").
-bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress = nullptr);
+// progress (optional): bytes read, as done of the stage the caller started (its total is set here); a cancel, its own
+// or the flag, stops the read (false, err "cancelled").
+bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress = nullptr,
+                   const std::atomic<bool>* cancel = nullptr);
 // Large files are read with several parallel readers by default (fast on SSDs and from the cache);
 // turn it off for sequential bulk jobs on spinning disks.
 void SetParallelFileReads(bool on);

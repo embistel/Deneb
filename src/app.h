@@ -12,6 +12,7 @@
 #include "controller.h"
 #include "stretch.h"
 #include "browsethumbs.h"
+#include "upscaleimage.h"
 #include "xmp.h"
 
 #include <windows.h>
@@ -48,7 +49,9 @@ struct ShotOptions {
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
     std::wstring background;   // --background dark|black|gray|white
-    std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
+    std::wstring grid;         // --grid on|off: the pixel grid and values, or zooming in smooth (by --filter)
+    std::wstring zoomIn;       // --zoom-in values|grid|nearest|linear|smooth|upscaled, as in Deneb.ini
+    bool upscale = false;      // --upscale, and --zoom-in upscaled: the shot waits for the view upscaled
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     std::wstring statusStyle;  // --status-style bar|island: Settings > Status panel style for this run
     std::wstring adjustStyle;  // --adjust-style pads|classic: Settings > Adjust panel style for this run
@@ -86,8 +89,8 @@ struct ShotOptions {
     // shot taken once it is F (0..1) of the way; the program ends when the save does.
     double saveShotAt = -1;
     // --resize SIZE (as typed in Save resized as: 800,600  800  50% ...) and --resize-fit crop|stretch|inside: the
-    // --save-as resized so. --quality N: the JPEG / WebP quality for this run (1..100).
-    std::wstring resize, resizeFit;
+    // --save-as resized so; --resize-with filter|fast|detailed: what enlarges it from 200% up. --quality N: the JPEG / WebP quality for this run (1..100).
+    std::wstring resize, resizeFit, resizeWith;
     uint32_t quality = 0;
     bool saveXmp = false;      // --save-xmp: the --save-as with the colour adjustment kept in its XMP, as Save as offers
     bool saveTag = false;      // --save-tag: ... and the turn (--orient) in its orientation tag
@@ -131,6 +134,11 @@ private:
     void ResizeClient(int w, int h);   // the view, the swap chain and a frame for a client area of w x h
     void SizeSurface(int w, int h);
     void WarmUpGpuDecode();
+    void KeepFramesForIgpu();
+    static bool IgpuStarting();
+    // Deneb's start is over: the GPU draws, the folder's list is here, and no GPU decoder is being started any more (after 5 s
+    // whatever they do). What has no part in showing the first image waits for it (upscaling).
+    bool StartIsOver();
     // A frame for a change: of the image too (it is drawn again). InvalidateOverlay: for what Direct2D draws alone
     // (the browse list's motion), the image as the last frame drew it (Render keeps it aside while the list is up).
     void Invalidate()
@@ -280,6 +288,7 @@ private:
     struct OutputSize {
         uint32_t width = 0, height = 0;
         uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;
+        EnlargeWith enlarge = EnlargeWith::Filter;
         bool Any() const { return width && height; }
     };
     // Save as's choices: a colour adjustment of the whole image kept in the XMP of the file written, its pixels as the
@@ -400,7 +409,7 @@ private:
     // Adjustments: kept per file for this session, drawn by the image shader and baked in when the file is saved.
     // Each tool is a panel (the icon bar on the right, its key, or Alt+Space > Adjust opens and closes it; another
     // takes its place): Tone (B) brightness / contrast on a square, Levels (H, X) the tone levels on a strip (three
-    // handles: black, mid, white), Color (J, U) the R G B balance, hue and saturation in one circle, Curve (C) the
+    // handles: black, mid, white), Color (J) the R G B balance, hue and saturation in one circle, Curve (C) the
     // curves. A press in the panel and its drag set the values where the cursor is (one undo step); elsewhere the mouse
     // does what it always does.
     // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
@@ -614,8 +623,16 @@ private:
 
     // preferences (Deneb.ini) and the window menu (Alt+Space): zoom, full screen, Config, help, About
     void SetFilter(ZoomFilter f);
-    void SetGrid(bool on);
-    void SetValues(bool on);
+    // How the image looks zoomed in (ZoomIn), Settings::zoomIn being it: ApplyZoomIn puts it into view_, TakeZoomIn makes it
+    // another one, SetZoomIn does so for a key or the menu and keeps it, StepZoomIn (G, Shift+G) goes along them.
+    // LastZoomIn: of the steps `of` (bits), the last used.
+    void ApplyZoomIn();
+    void TakeZoomIn(ZoomIn step);
+    void SetZoomIn(ZoomIn step);
+    void StepZoomIn(int by);
+    void SetSmoothFilter(ZoomFilter f);
+    ZoomIn LastZoomIn(uint32_t of) const;
+    void SmoothOrPixels();  // S
     void SetInfo(bool on);
     void SetStatusPanel(bool on);
     void SetBackground(Background b);
@@ -1088,6 +1105,8 @@ private:
         std::unordered_map<std::wstring, AdjustSet> edits;  // SaveTo, the list closed: the window's colour edits (path in lower case), not in the XMP yet
         std::wstring size;
         ResizeFit fit = ResizeFit::Crop;
+        std::unique_ptr<ImageUpscaler> upscaler;  // what makes them larger from 200% up; null: the filter
+        size_t upscaleLeft = 0;             // files made that large with the filter all the same (not of a kind it takes)
         bool gpuRaw = true;                 // X-Trans RAW on the GPU (Settings > GPU codec)
         bool lens = true;                   // camera RAWs' lens distortion corrected (View > Lens correction)
         bool cameraColor = true;            // developed RAWs in the camera's colour (Settings > Camera colour)
@@ -1107,7 +1126,9 @@ private:
         std::shared_ptr<const ColorPreset> preset;  // in place of that edit (null: none)
         std::wstring size;      // empty: as it is
         ResizeFit fit = ResizeFit::Crop;
+        EnlargeWith enlarge = EnlargeWith::Filter;
     };
+    std::unique_ptr<ImageUpscaler> UpscalerFor(EnlargeWith enlarge);  // null for the filter
     void StartSaveTo(const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files, const SaveToOptions& opt);
     void SaveTo();
     void LaunchBatch(std::unique_ptr<Batch> b);
@@ -1231,6 +1252,8 @@ private:
     Keymap keymap_;           // shortcuts of the window menu items (deneb_keys.ini)
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
+    // The steps of ZoomIn, the last used first: what S and U go back to.
+    ZoomIn usedZoomIn_[kZoomInCount] = {ZoomIn::Smooth, ZoomIn::Values, ZoomIn::Grid, ZoomIn::Linear, ZoomIn::Nearest, ZoomIn::Upscaled};
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
     HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr;
     uint64_t ramBudget_ = uint64_t(3) << 30;  // the memory budget in bytes (RamBudgetBytes), as the loader has it
@@ -1238,7 +1261,7 @@ private:
     size_t readAheadMost_ = 0;
     bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
     HMENU presetMenu_ = nullptr;  // Adjust > Colour presets
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, zoomInMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu, and a right click's (RButton=Menu): File .. Measure, the window menu's own submenus
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
     bool rMenuPress_ = false;    // the right button went down on the image for the menu: it opens as it is let go
@@ -1327,6 +1350,7 @@ private:
         ViewState view;
         AdjustConstants adjust;
         uint64_t curves;  // a hash of the curve table in use, 0 none
+        const void* upscaled[kUpscaleModels];
         float white, peak;
         uint32_t bg;
         int w, h;
@@ -1336,7 +1360,72 @@ private:
     bool layerKept_ = false;
     LayerKey layerKey_{};
 
+    // What is on screen upscaled (upscaleview.cpp): from 200% up, with ZoomIn::Upscaled, once the view rests or when asked (U).
+    // No part of it runs before Deneb's start is over (StartIsOver), and DenebUpscale.dll is loaded with the first view of it.
+    struct UpscaleJob;
+    struct UpscaleViewKey {
+        const void* image = nullptr;
+        const void* gpu = nullptr;
+        double zoom = 0, x = 0, y = 0;
+        int w = 0, h = 0, orientation = 0;
+        uint32_t channel = 0;
+        bool operator==(const UpscaleViewKey&) const = default;
+    };
+    struct Upscaling {
+        // The DLL's (upscale/api.h): from the first use on, until it is turned off or fails. The thread of a job, or of a
+        // Trim, holds it too.
+        std::shared_ptr<UpscaleEngine> engine;
+        bool failed = false;                         // automatic: not again; asked for, all of it is tried anew
+        bool timed = false;                          // automatic: how fast the GPU is, seen by this engine
+        double savedSpeed = -1;                      // Deneb.ini's (-1: not read yet)
+        std::weak_ptr<Image> wanted;                 // asked for while Deneb was still starting, or a run ending: this image, then
+        // The job running: stop is null when none does.
+        std::shared_ptr<std::atomic<bool>> stop;
+        std::weak_ptr<Image> jobOf;
+        UpscaleViewKey jobView;
+        PixelRect jobRect;
+        bool automatic = false;
+        // While the view moves the job leaves the GPU to the frames: until then (NowMs), a little after each that moved it.
+        std::atomic<double> holdUntil{0};
+        UpscaleViewKey drawn;
+        // The last results, one of each network: the pixels rect of the image `of`, 4 times larger. Kept while another step is
+        // on, for the way back. Detailed's is drawn over Fast's: after a drag what it has of the new view stays.
+        struct Part {
+            GpuTile tile;
+            PixelRect rect;
+        } part[kUpscaleModels];
+        std::weak_ptr<Image> of;
+        bool noDetailed = false;                     // it failed (not enough video memory, say): Fast alone, in this run of Deneb
+        UpscaleViewKey seen;                         // automatic: the view the timer runs for
+        bool shotDone = false;
+    } up_;
+    static constexpr UINT kMsgUpscaled = WM_APP + 17;     // a job is over (lParam = UpscaleJob*); wParam 1: it takes lParam ms
+    static constexpr UINT_PTR kTimerUpscale = 44, kTimerUpscaleTrim = 45;
+    bool Upscaling() const { return settings_.upscale != UpscaleMode::Off && settings_.zoomIn == ZoomIn::Upscaled; }
+    bool AutoUpscale() const { return Upscaling() && settings_.upscale == UpscaleMode::Auto; }
+    const wchar_t* UpscaleNot(bool automatic) const;
+    bool UpscaleRect(PixelRect& r) const;
+    PixelRect UpscaleAround(const PixelRect& view) const;
+    Renderer::UpscaledParts UpscaledNow();
+    UpscaleViewKey UpscaleViewNow() const;
+    bool UpscaledThere(const PixelRect& view, UpscaleModel model) const;  // all of it is in the last result of that network
+    UpscaleModel UpscaleNext(const PixelRect& view, bool asked) const;
+    void UpscaleKey();
+    void AskUpscale();
+    void UpscaleStep(bool asked);
+    void StartUpscale(bool automatic, UpscaleModel model);
+    void OnUpscaled(WPARAM wp, LPARAM lp);
+    void UpscaleToast(double ms);
+    void EndUpscaleToast();
+    void DropUpscaler();
+    void UpscaleAfterFrame();
+    void OnUpscaleTimer(UINT_PTR id);
+    bool UpscaleForShot();
+
     bool panning_ = false, selecting_ = false;
+    double igpuSince_ = 0;                // the integrated GPU's engines seen starting (KeepFramesForIgpu)
+    double gpuDisplayAt_ = 0;             // the GPU draws since then (NowMs)
+    bool startOver_ = false;              // (StartIsOver)
     // --log: the frames of one drag of the view (how many, the longest time between two, the mouse moves behind them,
     // the longest time from a mouse move to the frame that shows it; moved: the oldest move no frame has shown yet)
     struct PanLog { double start = 0, last = 0, maxGap = 0, moved = 0, maxLag = 0; unsigned frames = 0, moves = 0; } panLog_;

@@ -6,6 +6,8 @@
 //   DenebSetup.exe /S              silent install (with file associations)
 //   DenebSetup.exe /S /noassoc     silent install without file associations
 //   DenebSetup.exe /S /nogz        silent install, but leave the .gz double-click alone
+//   DenebSetup.exe /S /upscale     silent install with AI upscaling, the part left out by default (/noupscale: without it;
+//                                  neither: as it is installed now, so without it the first time)
 //   DenebSetup.exe /uninstall [/S] remove Deneb
 // This program without its payload is one of those files: Uninstall.exe, which "Apps & features" runs; started
 // there with no arguments it asks to remove Deneb.
@@ -22,6 +24,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -130,6 +133,12 @@ bool ReadPayload(Payload& pl, std::wstring& err)
     }
     return true;
 }
+
+// AI upscaling is a part of its own, which the user asks for: DenebUpscale.dll and the licence of the network in it. Deneb
+// shows nothing of it when that DLL is not beside it (UpscalerInstalled, src/settings.cpp).
+const wchar_t* const kUpscaleLicense = L"DenebUpscale-LICENSE.txt";
+bool OfUpscaling(const std::wstring& name) { return _wcsnicmp(name.c_str(), L"DenebUpscale", 12) == 0; }
+bool UpscalingInstalled() { return GetFileAttributesW((InstallDir() + L"\\DenebUpscale.dll").c_str()) != INVALID_FILE_ATTRIBUTES; }
 
 // A running program cannot be deleted, but it can be renamed: moved aside as *.old<tick>, which the next install
 // deletes (deleting on reboot needs administrator rights).
@@ -259,7 +268,7 @@ void SetRegString(HKEY key, const wchar_t* name, const std::wstring& v)
     RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
 }
 
-bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, std::wstring& err)
+bool Install(const Payload& pl, bool associate, bool gzDefault, bool upscaling, std::wstring& err)
 {
     const std::wstring dir = InstallDir();
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
@@ -277,6 +286,10 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
     uint64_t total = 0;
     for (const auto& f : pl.files) {
         std::wstring target = dir + L"\\" + f.name;
+        if (OfUpscaling(f.name) && !upscaling) {
+            RemoveFile(target);  // (of an install that had it)
+            continue;
+        }
         const size_t slash = target.find_last_of(L'\\');
         SHCreateDirectoryExW(nullptr, target.substr(0, slash).c_str(), nullptr);
         if (!WriteFileReplacing(target, pl.data.data() + f.offset, f.size, err)) return false;
@@ -288,8 +301,7 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
     RemoveFile(dir + L"\\DenebSetup.exe");
     const std::wstring exe = dir + L"\\Deneb.exe";
     MakeShortcut(StartMenuLink(), exe, dir);
-    if (desktop) MakeShortcut(DesktopLink(), exe, dir);
-    else DeleteFileW(DesktopLink().c_str());
+    DeleteFileW(DesktopLink().c_str());  // (made again when the last dialog says so)
 
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstallKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
@@ -311,6 +323,24 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool desktop, st
     else RunAndWait(exe, L"--unregister --quiet");
     RunAndWait(exe, L"--register-thumbnails --quiet");  // Explorer thumbnails in either mode
     return true;
+}
+
+// The links of the install dialog: the licence of the upscaling network, which is in the payload, and its project's page.
+HRESULT CALLBACK OnInstallDialog(HWND hwnd, UINT msg, WPARAM, LPARAM lp, LONG_PTR payload)
+{
+    if (msg != TDN_HYPERLINK_CLICKED) return S_OK;
+    std::wstring open = reinterpret_cast<const wchar_t*>(lp);
+    if (open == L"license") {
+        wchar_t tmp[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        open = std::wstring(tmp) + kUpscaleLicense;
+        const Payload& pl = *reinterpret_cast<const Payload*>(payload);
+        std::wstring err;
+        for (const auto& f : pl.files)
+            if (f.name == kUpscaleLicense && !WriteFileReplacing(open, pl.data.data() + f.offset, f.size, err)) return S_OK;
+    }
+    ShellExecuteW(hwnd, L"open", open.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return S_OK;
 }
 
 void DeleteTree(const std::wstring& dir)
@@ -375,12 +405,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool silent = false, uninstall = false, noassoc = false, nogz = false;
+    bool silent = false, uninstall = false, noassoc = false, nogz = false, upscaling = UpscalingInstalled();
     for (int i = 1; i < argc; ++i) {
         if (!lstrcmpiW(argv[i], L"/S") || !lstrcmpiW(argv[i], L"/silent")) silent = true;
         if (!lstrcmpiW(argv[i], L"/uninstall")) uninstall = true;
         if (!lstrcmpiW(argv[i], L"/noassoc")) noassoc = true;
         if (!lstrcmpiW(argv[i], L"/nogz")) nogz = true;
+        if (!lstrcmpiW(argv[i], L"/upscale")) upscaling = true;
+        if (!lstrcmpiW(argv[i], L"/noupscale")) upscaling = false;
     }
     LocalFree(argv);
     if (uninstall) return Uninstall(silent) ? 0 : 1;
@@ -399,7 +431,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (!silent) MessageBoxW(nullptr, deneb::kNeedsAvx2, kTitle, MB_ICONERROR);
         return 4;
     }
-    bool associate = !noassoc, gzDefault = !nogz, desktop = false;
+    bool associate = !noassoc, gzDefault = !nogz;
     if (!silent) {
         const std::wstring dir = InstallDir();
         const std::wstring main = L"Install Deneb " + pl.version;
@@ -430,16 +462,32 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         tc.pRadioButtons = radios;
         tc.cRadioButtons = 2;
         tc.nDefaultRadioButton = 200;
-        tc.pszVerificationText = L"Create a desktop shortcut";
+        // AI upscaling, unticked unless it is installed: whose network it is, and under which licence, below.
+        size_t bytes = 0;
+        for (const auto& f : pl.files) bytes += OfUpscaling(f.name) ? f.size : 0;
+        wchar_t offer[256];
+        swprintf(offer, std::size(offer), L"Also install AI upscaling (%.1f MB): from 200 %% up a neural network draws the image finer, on screen and in files made larger. "
+            L"For a PC with a fast graphics card.", double(bytes) / 1048576);
+        if (bytes) {
+            tc.pszVerificationText = offer;
+            tc.pszFooterIcon = TD_INFORMATION_ICON;
+            tc.pszFooter = L"AI upscaling is optional: left out, Deneb installs and shows nothing of it. It is WinkyUpscaler 2 (models Fast and Detailed), "
+                L"changed for Deneb. Copyright 2026 Luca Castelli (zyromay / Winky). "
+                L"<a href=\"license\">Apache License 2.0</a>   <a href=\"https://github.com/zyromay/WinkyUpscaler-2\">Project page</a>";
+            tc.dwFlags |= TDF_ENABLE_HYPERLINKS | (upscaling ? TDF_VERIFICATION_FLAG_CHECKED : 0);
+            tc.pfCallback = OnInstallDialog;
+            tc.lpCallbackData = reinterpret_cast<LONG_PTR>(&pl);
+        }
         int button = 0;
         BOOL verify = FALSE;
         int radio = 200;
         if (FAILED(TaskDialogIndirect(&tc, &button, &radio, &verify)) || (button != 100 && button != 101)) return 1;
         associate = button == 100;
         gzDefault = radio == 200;
-        desktop = verify != FALSE;
+        upscaling = verify != FALSE;
     }
-    if (!Install(pl, associate, gzDefault, desktop, err)) {
+    const bool hadDesktop = GetFileAttributesW(DesktopLink().c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (!Install(pl, associate, gzDefault, upscaling, err)) {
         if (!silent) MessageBoxW(nullptr, (L"Installation failed: " + err).c_str(), kTitle, MB_ICONERROR);
         return 3;
     }
@@ -454,14 +502,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (answer == IDYES) badgeNow = RunAndWait(InstallDir() + L"\\Deneb.exe", L"--explorer-badge on --quiet", 600000) == 0;
     }
     if (!silent) {
-        std::wstring msg = L"Deneb " + pl.version + L" is installed. Start menu: Deneb.";
+        std::wstring msg = L"Deneb " + pl.version + L" is installed" + (upscaling ? L", with AI upscaling (U, zoomed in)" : L"") + L". Start menu: Deneb.";
         if (badgeNow) msg += L"\n\nExplorer shows the badge once it restarts: sign out and in, or restart Windows.";
         if (associate)
             msg += L"\n\nFor types another app already owns (.jpg, .png, ...): right-click a file > Open with > "
                    L"Choose another app > Deneb > Always.";
         msg += L"\n\nOpen Deneb now?";
-        if (MessageBoxW(nullptr, msg.c_str(), kTitle, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-            const std::wstring exe = InstallDir() + L"\\Deneb.exe";
+        TASKDIALOGCONFIG tc{sizeof(tc)};
+        tc.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | (hadDesktop ? TDF_VERIFICATION_FLAG_CHECKED : 0);
+        tc.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+        tc.pszWindowTitle = kTitle;
+        tc.pszMainIcon = TD_INFORMATION_ICON;
+        tc.pszContent = msg.c_str();
+        tc.pszVerificationText = L"Create a desktop shortcut";
+        int button = 0;
+        BOOL desktop = FALSE;
+        TaskDialogIndirect(&tc, &button, nullptr, &desktop);
+        const std::wstring exe = InstallDir() + L"\\Deneb.exe";
+        if (desktop) MakeShortcut(DesktopLink(), exe, InstallDir());
+        if (button == IDYES) {
             ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
         // Camera RAW another program opens: Windows lets only the user give those types to Deneb, in its Default apps

@@ -12,9 +12,15 @@ $env:DENEB_NVJPEG2K_ROOT = "D:\Dev\nvjpeg2k-0.12.0\libnvjpeg_2k-windows-x86_64-0
 .\build.cmd
 ```
 
-결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `DenebThumb.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
+결과물은 `build\release\`에 생성됩니다: `Deneb.exe`, `DenebThumb.dll`, `DenebUpscale.dll`, `deneb-cli.exe`, `deneb-mkjph.exe`,
 `DenebSetup-<버전>.exe`. 의존 라이브러리는 `vcpkg.json`(manifest)과 `triplets/x64-windows-deneb.cmake`(정적 링크 +
 정적 CRT, libheif/libde265와 LibRaw만 DLL)로 자동 빌드됩니다. nvJPEG2000이 없으면 JPEG 2000과 JPEG는 CPU로만 디코딩합니다.
+`DenebUpscale.dll`(`src\upscale\`)에는 두 신경망의 가중치를 포함해 업스케일의 모든 것이 들어 있습니다(`tools\make_upscale_weights.py`가 공개된 가중치로 `res\upscale_fast.bin`과 `res\upscale_detailed.bin`을 만듭니다). `Deneb.exe`는 이 DLL에 링크되지
+않고 없어도 동작하며, 화면을 처음 업스케일하거나 업스케일로 키워 저장할 때 불러옵니다. 설치 파일에서는 기본으로 꺼져 있는 선택 항목입니다. DLL이 옆에
+없으면 Deneb은 업스케일을 어디에도 표시하지 않으므로(`src\settings.cpp`의 `UpscalerInstalled`), 그 상태를 보려면 DLL을 다른 곳으로
+옮기면 됩니다. Store 패키지와 포터블 zip에는 넣지 않습니다. DLL을 넣을 때는 신경망(WinkyUpscaler 2, Apache License 2.0)의 고지문과
+라이선스인 `res\DenebUpscale-LICENSE.txt`도 함께 넣어야 합니다. CUDA 커널을 빌드하려면 CUDA Toolkit 12.8 이상이 필요하고, 없으면
+Direct3D로만 업스케일합니다.
 LibRaw는 `ports\libraw`의 오버레이 포트로 빌드합니다. OpenMP를 켜고, 패치 일곱 개(`*.patch`)를 붙입니다. X-Trans 디모자이크의
 타일이 모자이크 사본을 읽게 하는 것, 무손실 DNG와 Sony 무손실 ARW의 타일(DNG는 restart 구간도)을 모든 스레드에서 푸는 것,
 Sony 손실 ARW와 Panasonic C6 RW2의 줄도 모든 스레드에서 푸는 것, 압축 NEF와 PEF의 코드를 파일 버퍼에서 64비트씩 읽는 것,
@@ -59,7 +65,7 @@ libjxl은 `ports\libjxl`에서 Deneb의 패치 다섯 개를 붙여 빌드합니
 | `deneb-cli jpegcrop <in.jpg> <out.jpg> x,y,w,h [--orient N]` | 저장과 같은 JPEG 무손실 크롭(영역은 EXIF 방향을 적용한 화면 기준 픽셀, `--orient`: 화면을 EXIF 방향 N으로 돌린 것으로 보고 태그에 기록). 실제로 저장된 영역을 출력 |
 | `deneb-mkjph <입력> <출력.jph>` | Luciora `Htj2kCodec`과 동일한 설정(가역 5/3, 64×64 코드블록, RPCL, 4096 타일)으로 nvJPEG2000 JPH 생성 |
 | `python tools/corpus.py --real <frame.bmp.gz> [--gpu]` | 테스트 코퍼스 생성 후 모든 디코더를 Pillow/OpenCV/원본과 픽셀 비교 (49개 파일 전부 일치) |
-| `python tools/make_demo.py`, `tools/make_screenshots.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
+| `python tools/make_demo.py`, `tools/make_screenshots.py`, `tools/make_upscale_demo.py` | 합성 데모 영상과 README 스크린샷(실제 GPU 경로로 렌더링) |
 | `Deneb.exe <파일> --shot out.png [--zoom N --at x,y --channel c --roi x0,y0,x1,y1 --page N --orient N --colormap gray\|viridis\|inferno\|helix\|terrain --relief auto\|N --colormap-shape S --preset <파일> --color-bar --clip-high V --clip-low V --tool b\|h\|j\|u\|c --tool-hover b\|h\|j\|u\|c\|r\|m --status-panel on\|off --status-style bar\|island --adjust-style pads\|classic --tool-bar off --tool-bar-edge left\|right\|top\|bottom --file-slider left\|right\|top\|bottom --frame-slider left\|right\|top\|bottom --display-profile <icc> --color-management on\|off --stretch full\|minmax\|stf --bayer off\|file\|rggb\|grbg\|gbrg\|bggr --bands b\|r,g,b\|ndvi\|"formula"\|db\|phase\|intensity --fits-auto-color on\|off --help-overlay 1\|2\|3]` | 실제 GPU 경로로 렌더링한 화면 캡처. 열 수 없는 파일이면 종료 코드 1로 끝나고 이유를 표준 오류에 씁니다(`--levels`: `A` 모드; `--channel`: 0–4는 `Ctrl+0`…`4`, 5 / 6은 `Ctrl+5` / `Ctrl+6`의 Bayer 사이트; `--bayer`: View > Bayer pattern, `off`는 Bayer FITS 프레임을 디베이어하지 않은 회색 그대로; `--bands`: 다중 밴드 TIFF의 밴드 b를 회색으로, 또는 밴드 r, g, b를 컬러 합성으로(`Ctrl+B`는 하나씩 차례로); `--fits-auto-color`: Settings > Colour > Open with auto colour, `off`는 컬러 FITS 이미지를 저장된 그대로(선형); `--display-profile`: 그 ICC 프로필의 모니터에 맞춰 색 관리, 없으면 sRGB 기준; `--orient`: EXIF 방향 1–8로 회전·반전, 6이 `R`; `--colormap`: View > Colour map; `--preset`: 색 프리셋 파일(Adjust > Colour presets)을 이미지에 적용; `--colormap-shape`: 그 맵의 변주, -1..1(컬러 막대를 오른쪽 버튼으로 끈 것과 같음); `--color-bar`: View > Colour map > Display colour map; `--clip-high` / `--clip-low`: 그 막대의 클리핑 경고 값; `--tool`: 그 보정 패널을 연 화면, `none`은 아이콘 바만; `--tool-hover`: 그 아이콘 위의 포인터, `r` / `m`은 회전·반전 버튼; `--tool-bar off`: Settings > View > Adjust tool icons를 끈 것처럼 아이콘 없이 패널만). `--tool-bar-edge`, `--file-slider`, `--frame-slider`: Settings > View > Layout의 도구 아이콘(색 지도 막대는 반대쪽), 탐색 목록, 페이지 줄 가장자리. 스크린샷 모드는 `Deneb.ini`를 읽지 않으므로 주지 않으면 기본값(오른쪽, 왼쪽, 아래)) |
 | `Deneb.exe --log` | `%TEMP%\deneb.log` 에 시작 단계별 시간 기록 |
 

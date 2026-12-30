@@ -226,7 +226,9 @@ void Loader::Request(const std::vector<std::wstring>& wanted, size_t nearEnd)
                 e = std::make_shared<CacheEntry>();
                 e->path = p;
             }
-            e->cancel = false;
+            // (one too large to prefetch, left while it decodes: it does not go on as a neighbour, seconds on every core
+            // beside the image that is on screen now, but is decoded when it is shown again, as if it had never begun)
+            e->cancel = wanted_.size() > 1 && e->inFlight && e->onlyShown;
         }
         near_ = nearCount;
         // A page being decoded in the background that has come near (a slow decode on a quarter of the threads): read
@@ -790,6 +792,7 @@ void Loader::Worker()
         {
             std::lock_guard lk(m_);
             job->started = NowMs();
+            job->onlyShown = false;
             job->gen = gen_;
             bayer = bayer_;
             bands = bands_;
@@ -918,8 +921,14 @@ void Loader::Worker()
                     TakeIcc(*img, map.data, map.size, name, page);
                 }
             }
-        } else if (data.Open(file, err, &job->progress, &budget_)) {
+        } else if (data.Open(file, err, &job->progress, &budget_, &job->cancel)) {
             const double readMs = NowMs() - t0;
+            if (isCurrent && data.size() > 4 && data.data()[0] == 0xFF && data.data()[1] == 0xD8 &&
+                JpegWholeBytes(data.data(), data.size()) > budget / 4) {  // (deferred as a neighbour, above)
+                std::lock_guard lk(m_);
+                job->onlyShown = true;
+                if (wanted_.empty() || wanted_[0] != Key(job->path)) job->cancel = true;  // left while it was read
+            }
             job->progress.Stage(L"Decoding", data.Mapped() ? 0 : 0.15, 0.95);  // (the decoders do not say how far they are, but TIFF's)
             // The XMP comes with the image (rating, point tags, an adjustment kept there): from the bytes read.
             Image xmpOf;
@@ -1018,8 +1027,9 @@ void Loader::Worker()
             if (stale) {
                 job->done = false;  // to be decoded again
                 job->inFlight = false;
-            } else if (job->cancel && !img) {
-                job->done = false;  // cancelled: may be requested again later
+            } else if (!img && (job->cancel || err == "cancelled")) {
+                // Cancelled: may be requested again later, or has been since it gave up (Request took the flag back).
+                job->done = false;
                 job->inFlight = false;
             } else {
                 job->image = img;

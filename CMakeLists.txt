@@ -172,6 +172,71 @@ add_custom_command(
     COMMENT "Compiling the lens correction compute shaders"
     VERBATIM)
 
+# The layers of the upscaling networks (upscale/upscaler.cpp, in DenebUpscale.dll), each at its size: LAYER, NI float4s in, KK taps, NO float4s
+# out. A command a header: they compile side by side (the largest take 10 s). One header a network takes them together.
+set(UPSCALE_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/upscale_cs.hlsl")
+set(UPSCALE_SHADER_HEADERS)
+# net: float4s of the trunk, of the detail branch, enlarged 2 and 4 times (upscale/net.h)
+foreach(net "Fast 32 8 4 2" "Detailed 48 16 8 4")
+    separate_arguments(net)
+    list(GET net 0 net_name)
+    list(GET net 1 trunk)
+    list(GET net 2 detail)
+    list(GET net 3 up2)
+    list(GET net 4 up4)
+    string(TOLOWER ${net_name} net_lower)
+    set(all "")
+    foreach(layer "Head 0 1 9 8" "Half 1 ${detail} 4 8" "Dw 2 1 1 4" "Gate 3 ${trunk} 1 4" "Add 4 ${trunk} 1 8" "Local 5 ${trunk} 9 2"
+            "ToFull 6 ${trunk} 1 4" "RepA 5 ${detail} 9 4" "RepB 4 ${detail} 9 4" "Up1 7 ${detail} 9 4" "Up2 7 ${up2} 9 4" "Tail 8 ${up4} 9 1")
+        separate_arguments(layer)
+        list(GET layer 0 name)
+        list(GET layer 1 kind)
+        list(GET layer 2 ni)
+        list(GET layer 3 kk)
+        list(GET layer 4 no)
+        string(TOLOWER ${name} lower)
+        set(header "${SHADER_OUT}/upscale_${net_lower}_${lower}_cs.h")
+        list(APPEND UPSCALE_SHADER_HEADERS "${header}")
+        string(APPEND all "#include \"upscale_${net_lower}_${lower}_cs.h\"\n")
+        add_custom_command(
+            OUTPUT "${header}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+            COMMAND "${FXC}" /nologo /O3 /T cs_5_0 /E CSMain /D LAYER=${kind} /D NI=${ni} /D KK=${kk} /D NO=${no} /Vn g_CSUpscale${net_name}${name}
+                /Fh "${header}" "${UPSCALE_SHADER_SRC}"
+            DEPENDS "${UPSCALE_SHADER_SRC}"
+            COMMENT "Compiling the upscaling shader ${net_name} ${name}"
+            VERBATIM)
+    endforeach()
+    file(CONFIGURE OUTPUT "${SHADER_OUT}/upscale_${net_lower}_cs.h" CONTENT "${all}")
+endforeach()
+
+# The same networks for an NVIDIA GPU's matrix units (upscale/cuda.cpp), when there is a CUDA Toolkit that knows them all:
+# machine code for Turing, Ampere, Ada and Blackwell, and PTX, which the driver compiles for others. Linked with nothing but
+# the CUDA runtime, and loaded when it is first used.
+set(DENEB_WITH_CUDA_UPSCALE OFF)
+set(UPSCALE_CUDA_HEADER)
+find_program(DENEB_BIN2C bin2c HINTS "${CUDAToolkit_BIN_DIR}" NO_DEFAULT_PATH)
+if(CUDAToolkit_FOUND AND CUDAToolkit_NVCC_EXECUTABLE AND DENEB_BIN2C AND TARGET CUDA::cudart_static AND NOT CUDAToolkit_VERSION VERSION_LESS 12.8)
+    set(DENEB_WITH_CUDA_UPSCALE ON)
+    message(STATUS "Deneb: upscaling with CUDA enabled (${CUDAToolkit_VERSION})")
+    set(UPSCALE_CUDA_HEADER "${SHADER_OUT}/upscale_cuda.h")
+    cmake_path(NATIVE_PATH CMAKE_CXX_COMPILER DENEB_NVCC_HOST)
+    add_custom_command(
+        OUTPUT "${UPSCALE_CUDA_HEADER}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+        COMMAND "${CUDAToolkit_NVCC_EXECUTABLE}" -ccbin "${DENEB_NVCC_HOST}" -Xcompiler /utf-8 -fatbin -O3 -std=c++17 -compress-mode=size
+            -gencode arch=compute_75,code=[compute_75,sm_75] -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89
+            -gencode arch=compute_120,code=sm_120 -o "${SHADER_OUT}/upscale_cuda.fatbin" "${CMAKE_CURRENT_SOURCE_DIR}/src/upscale/kernels.cu"
+        COMMAND ${CMAKE_COMMAND} "-DBIN2C=${DENEB_BIN2C}" -DNAME=g_upscaleCuda "-DIN=${SHADER_OUT}/upscale_cuda.fatbin" "-DOUT=${UPSCALE_CUDA_HEADER}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bin2c.cmake"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/upscale/kernels.cu" "${CMAKE_CURRENT_SOURCE_DIR}/src/upscale/cuda_args.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bin2c.cmake"
+        COMMENT "Compiling the upscaling kernels (CUDA)"
+        VERBATIM)
+else()
+    message(STATUS "Deneb: no CUDA Toolkit from 12.8 on - upscaling with Direct3D only")
+endif()
+
 # The iGPU JPEG engine's YUY2 made into pixels (codec/igpu.cpp).
 set(YUY2_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/yuy2_cs.hlsl")
 set(YUY2_SHADER_HEADERS "${SHADER_OUT}/yuy2_rgba_cs.h" "${SHADER_OUT}/yuy2_gray_cs.h")
@@ -461,6 +526,8 @@ add_executable(Deneb WIN32
     src/classic.cpp
     src/presets.cpp
     src/controller.cpp
+    src/upscaleview.cpp
+    src/upscaleimage.cpp
     res/deneb.rc
     ${SHADER_HEADERS}
     ${RELIEF_SHADER_HEADERS}
@@ -475,6 +542,25 @@ foreach(dll d3d11 dxgi d2d1 dwrite dwmapi comdlg32 comctl32 shell32 ole32 oleaut
     target_link_options(Deneb PRIVATE "/DELAYLOAD:${dll}.dll")
 endforeach()
 
+# ---------------------------------------------------------------- upscaling: DenebUpscale.dll
+# All there is to upscaling but its place on screen (src/upscaleview.cpp) and in a file (src/upscaleimage.cpp): Deneb.exe is not linked with it and does not name
+# it in its imports, but loads it itself when a view is first upscaled (src/upscale/api.h), so that it has no part in the
+# start. It is a part the user chooses in the setup: without the DLL Deneb runs as ever and shows nothing of upscaling.
+add_library(DenebUpscale SHARED src/upscale/engine.cpp src/upscale/upscaler.cpp src/upscale/cuda.cpp src/upscale/net.cpp src/util.cpp res/upscale.rc
+    ${UPSCALE_SHADER_HEADERS} ${UPSCALE_CUDA_HEADER})
+target_include_directories(DenebUpscale PRIVATE src "${SHADER_OUT}")
+target_compile_definitions(DenebUpscale PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_compile_options(DenebUpscale PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /arch:AVX2 /O2 /GL /Zi>)
+target_link_libraries(DenebUpscale PRIVATE d3d11 dxgi)
+if(DENEB_WITH_CUDA_UPSCALE)
+    target_compile_definitions(DenebUpscale PRIVATE DENEB_WITH_CUDA_UPSCALE)
+    target_link_libraries(DenebUpscale PRIVATE CUDA::cudart_static)
+endif()
+target_link_options(DenebUpscale PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO)
+set_source_files_properties(res/upscale.rc PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/upscale_fast.bin;${CMAKE_CURRENT_SOURCE_DIR}/res/upscale_detailed.bin")
+add_dependencies(Deneb DenebUpscale)  # (beside it, though it is not linked)
+
 # ---------------------------------------------------------------- settings: deneb_config.exe
 # Deneb.ini and deneb_keys.ini in a window of pages (Direct2D), beside Deneb.exe (its menu's Settings ... starts it).
 # Not linked with deneb_core (every codec): only the files that read and write the settings as Deneb does are compiled in,
@@ -485,7 +571,7 @@ add_executable(deneb_config WIN32 src/config/config.cpp src/settings.cpp src/key
 target_include_directories(deneb_config PRIVATE src res)
 target_compile_definitions(deneb_config PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     DENEB_VERSION="${PROJECT_VERSION}")
-set_source_files_properties(res/config.rc res/thumb.rc PROPERTIES COMPILE_DEFINITIONS
+set_source_files_properties(res/config.rc res/thumb.rc res/upscale.rc PROPERTIES COMPILE_DEFINITIONS
     "DENEB_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0;DENEB_VERSION_STR=\"${PROJECT_VERSION}\"")
 target_compile_options(deneb_config PRIVATE /W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /O1 /GL /Zi)
 target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 shell32 shlwapi ole32 d2d1 dwrite dwmapi hid)
@@ -530,7 +616,7 @@ target_compile_options(deneb-pack PRIVATE /utf-8 /EHsc)
 target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared> imagehlp)
 
 # The checksum in the header of everything that ships (an empty one is one more thing scanners count against a program).
-foreach(_t Deneb DenebThumb deneb_config DenebSetupStub)
+foreach(_t Deneb DenebThumb DenebUpscale deneb_config DenebSetupStub)
     target_link_options(${_t} PRIVATE /RELEASE)
 endforeach()
 
@@ -564,12 +650,15 @@ if(DENEB_WITH_NVJPEG)
 endif()
 set(DENEB_PAYLOAD ${DENEB_RUNTIME_FILES}
     "$<TARGET_FILE:DenebSetupStub>=Uninstall.exe"  # the setup program without a payload
+    # Upscaling, installed only when the user ticks it (installer/setup.cpp). Not in the Store package, which offers no choice.
+    "$<TARGET_FILE:DenebUpscale>=DenebUpscale.dll"
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/DenebUpscale-LICENSE.txt=DenebUpscale-LICENSE.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/README.md=README.md"
     "${CMAKE_CURRENT_SOURCE_DIR}/README.ko.md=README.ko.md")
 add_custom_command(OUTPUT "${DENEB_SETUP}"
     COMMAND deneb-pack "$<TARGET_FILE:DenebSetupStub>" "${DENEB_SETUP}" "${PROJECT_VERSION}" ${DENEB_PAYLOAD}
-    DEPENDS Deneb DenebThumb deneb_config DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
-            "${CMAKE_CURRENT_SOURCE_DIR}/README.ko.md"
+    DEPENDS Deneb DenebThumb DenebUpscale deneb_config DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+            "${CMAKE_CURRENT_SOURCE_DIR}/README.ko.md" "${CMAKE_CURRENT_SOURCE_DIR}/res/DenebUpscale-LICENSE.txt"
             "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
     COMMENT "Packing ${DENEB_SETUP}"
     VERBATIM)

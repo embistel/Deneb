@@ -71,7 +71,7 @@ cbuffer CB : register(b0)
     uint   gToneMap;       // 0 none, 1 BT.2390 EETF on maxRGB (HDR output), 2 the SDR curve on luminance (color.h)
     float  gHlgGamma;
     float  gUiScale;       // scRGB value of SDR white (grid, digits, checkerboard on an HDR swap chain)
-    float  gCubicB;        // Mitchell-Netravali family: Catmull-Rom B = 0, C = 1/2; Mitchell B = C = 1/3
+    float  gCubicB;        // Mitchell-Netravali family: Catmull-Rom B = 0, C = 1/2; Mitchell B = C = 1/3; Bicubic B = 0, C = 3/4
     float  gCubicC;
     float  gTileStride;    // width / height of every tile but the last of a row / column (flag 16)
     float2 gImageSize;     // image px (flag 16: the kernel stops at the image edge, not the tile edge)

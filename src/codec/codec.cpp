@@ -269,7 +269,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
             *img = Image();
             e = "not enough memory for its pixels";
         }
-        return !ok && large && !cancelled() && inTiles();
+        return !ok && large && !cancelled() && e != "cancelled" && inTiles();
     };
     switch (f) {
     case FileFormat::J2KBox:
@@ -289,12 +289,13 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
                 if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait, JpegPathOf(opt));
                 else if (opt.wantWhy) why = JpegGpuWhyNot(data, size);
                 tCpu = NowMs();
-                tryDecoder(DecodeJpeg);
+                if (!ok) ok = DecodeJpeg(data, size, *img, e, opt.cancel);
             })) break;
         // The image on screen decoded by the CPU, when it is one the iGPU's engine takes: its time weighed against the GPUs'.
         const bool cpu = ok && img->decoder.rfind("libjpeg-turbo", 0) == 0;
         igpu::ScreenDecodeDone(igpu::Decoder::Cpu, cpu ? NowMs() - tCpu : 0, double(img->width) * img->height / 1e6);
-        tryDecoder(DecodeStb); tryDecoder(DecodeWic);
+        // (given up: not to be tried in another way. What the decoder said counts: the flag may be taken back by now)
+        if (e != "cancelled") { tryDecoder(DecodeStb); tryDecoder(DecodeWic); }
         if (ok && !IsGpuJpegDecoder(img->decoder)) img->decoderWhy = why;
         break;
     }
@@ -401,7 +402,7 @@ ImagePtr DecodePreviewUnguarded(const uint8_t* data, size_t size, const std::wst
     const double t0 = NowMs();
     if (f == FileFormat::JPEG) {
         if (whole.tilesFromFile && WantsTiles(JpegWholeBytes(data, size), whole)) return nullptr;  // (its first picture is there as soon)
-        if (!WantsJpegPreview(data, size) || !DecodeJpegPreview(data, size, *img, err)) return nullptr;
+        if (!WantsJpegPreview(data, size) || !DecodeJpegPreview(data, size, *img, err, whole.cancel)) return nullptr;
     } else if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) {
         if (std::string no; whole.tilesFromFile && WantsTiles(Jpeg2000WholeBytes(data, size), whole) && Jpeg2000HasParts(data, size, no)) return nullptr;
         if (!DecodeJpeg2000Preview(data, size, maxDim, *img, err)) return nullptr;
@@ -475,7 +476,8 @@ bool MapsToDecode(const std::wstring& path, const std::atomic<uint64_t>* budget)
     return f == FileFormat::TIFF;
 }
 
-bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progress, const std::atomic<uint64_t>* budget)
+bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progress, const std::atomic<uint64_t>* budget,
+                     const std::atomic<bool>* cancel)
 {
     Clear();
     if (MapsToDecode(path, budget)) {
@@ -483,7 +485,7 @@ bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progr
         if (map_->data) return true;
         map_.reset();  // (no address space for it, say: read)
     }
-    return ReadWholeFile(path, read_, err, progress);
+    return ReadWholeFile(path, read_, err, progress, cancel);
 }
 
 ImagePtr DecodeFile(const std::wstring& path, std::string& err, const DecodeOptions& opt)

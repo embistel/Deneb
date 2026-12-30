@@ -263,8 +263,19 @@ bool Renderer::CreateDevice(std::string& err)
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL got{};
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (D3dDebug() ? D3D11_CREATE_DEVICE_DEBUG : 0);
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, UINT(std::size(levels)),
-        D3D11_SDK_VERSION, &device_, &got, &context_);
+    HRESULT hr = E_FAIL;
+    // DENEB_ADAPTER=<n>: on that adapter, for testing on the integrated GPU of a computer that has another too.
+    wchar_t n[8];
+    if (const DWORD len = GetEnvironmentVariableW(L"DENEB_ADAPTER", n, DWORD(std::size(n))); len > 0 && len < std::size(n)) {
+        ComPtr<IDXGIFactory1> factory;
+        ComPtr<IDXGIAdapter> adapter;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && SUCCEEDED(factory->EnumAdapters(UINT(_wtoi(n)), &adapter)))
+            hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, UINT(std::size(levels)),
+                D3D11_SDK_VERSION, &device_, &got, &context_);
+    }
+    if (FAILED(hr))
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, UINT(std::size(levels)),
+            D3D11_SDK_VERSION, &device_, &got, &context_);
     if (FAILED(hr))
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, UINT(std::size(levels)),
             D3D11_SDK_VERSION, &device_, &got, &context_);
@@ -286,6 +297,9 @@ bool Renderer::CreateDevice(std::string& err)
             DXGI_ADAPTER_DESC desc{};
             adapter->GetDesc(&desc);
             adapterName_ = WideToUtf8(desc.Description);
+            D3D11_FEATURE_DATA_D3D11_OPTIONS2 o{};
+            discrete_ = !(desc.VendorId == 0x1414 && desc.DeviceId == 0x8c) &&  // (WARP: the processor)
+                        SUCCEEDED(device_->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &o, sizeof o)) && !o.UnifiedMemoryArchitecture;
         }
     }
     return EnsurePipeline();
@@ -1102,8 +1116,13 @@ void Renderer::BeginFrame(float r, float g, float b)
     context_->RSSetViewports(1, &vp);
 }
 
-void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve)
+void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
+                         const UpscaledParts& upscaled)
 {
+    const auto drawUpscaled = [&] {
+        for (GpuTile* const part : upscaled)
+            if (part) DrawUpscaled(*part, gpu, img, view, adjust);
+    };
     ++frame_;
     streamPending_ = streamAwaited_ = false;
     // Curves: their blocks in t10, beside the tiles (t0..t9). Without them (the buffer could not be made) the image
@@ -1130,6 +1149,7 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
     if (gpu.streamed) {
         DrawStreamed(gpu, img, view, adjust);
         streamSettled_ = !streamPending_ && !streamAwaited_;
+        drawUpscaled();
         return;
     }
     streamSettled_ = true;
@@ -1149,10 +1169,110 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
     grid.height = gpu.height;
     grid.extentW = double(img.FullWidth()) / img.scale;  // a preview: the full image's size over its scale
     grid.extentH = double(img.FullHeight()) / img.scale;
-    DrawTiles(grid, &gpu, img, v, view.grid, adjust, gpu.rawBayer && img.IsRawBayer(), gpu.rawToneSrv.Get(), gpu.rawBayer);
+    DrawTiles(grid, &gpu, img, v, adjust, gpu.rawBayer && img.IsRawBayer(), gpu.rawToneSrv.Get(), gpu.rawBayer);
+    drawUpscaled();
 }
 
-void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, bool userGrid,
+// As an image of one tile, 4 times the image's size at a quarter of its zoom: the window, the adjustment, the colour
+// management and the orientation are those of the image itself. Always smoothed: it has no pixels of the file to show.
+void Renderer::DrawUpscaled(GpuTile& part, const GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust)
+{
+    ViewState v = view;
+    v.zoom /= 4;
+    v.grid = v.values = false;
+    if (v.inFilter == ZoomFilter::Nearest) v.inFilter = ZoomFilter::CatmullRom;
+    v.filter = v.inFilter;  // (below 400% it is drawn smaller than it is)
+    AdjustConstants scaled;
+    if (adjust) {  // its regions are in pixels of img
+        scaled = *adjust;
+        const float s = 4.0f * float(gpu.width) / float(std::max(1u, img.width));
+        for (uint32_t i = 0; i < scaled.roiCount; ++i)
+            for (float& e : scaled.rect[i]) e *= s;
+        adjust = &scaled;
+    }
+    TileGrid grid;
+    grid.tiles = &part;
+    grid.cols = grid.rows = 1;
+    grid.tileSize = std::max(part.w, part.h);
+    grid.width = gpu.width * 4;
+    grid.height = gpu.height * 4;
+    grid.extentW = grid.width;
+    grid.extentH = grid.height;
+    DrawTiles(grid, nullptr, img, v, adjust, false, nullptr, false);
+}
+
+bool Renderer::CopyPart(const GpuImage& gpu, const PixelRect& need, PixelRect& part, ComPtr<ID3D11Texture2D>& tex, std::string& err)
+{
+    tex.Reset();
+    if (gpu.type != PixelType::U8 || gpu.rawBayer || !gpu.tileSize || !need.w || !need.h || !part.Holds(need) || part.x + part.w > gpu.width ||
+        part.y + part.h > gpu.height) { err = "not a part of an 8-bit image"; return false; }
+    if (gpu.streamed && (gpu.levels.empty() || gpu.levels[0].shift != 0)) { err = "no full resolution"; return false; }
+    const std::vector<GpuTile>& tiles = gpu.streamed ? gpu.levels[0].tiles : gpu.tiles;
+    const uint32_t ts = gpu.tileSize, cols = (gpu.width + ts - 1) / ts;
+    // All tiles under a rectangle on the GPU.
+    const auto there = [&](uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+        for (uint32_t r = y0 / ts; r <= (y1 - 1) / ts; ++r)
+            for (uint32_t c = x0 / ts; c <= (x1 - 1) / ts; ++c)
+                if (const size_t i = size_t(r) * cols + c; i >= tiles.size() || !tiles[i].tex) return false;
+        return true;
+    };
+    const uint32_t nx1 = need.x + need.w, ny1 = need.y + need.h;
+    if (!there(need.x, need.y, nx1, ny1)) { err = "not all of it is on the GPU yet"; return false; }
+    // Above and below first, then the sides over the height that leaves.
+    uint32_t x0 = part.x, y0 = part.y, x1 = part.x + part.w, y1 = part.y + part.h;
+    if (y0 < need.y && !there(need.x, y0, nx1, need.y)) y0 = need.y / ts * ts;
+    if (y1 > ny1 && !there(need.x, ny1, nx1, y1)) y1 = std::min(y1, (ny1 + ts - 1) / ts * ts);
+    if (x0 < need.x && !there(x0, y0, need.x, y1)) x0 = there(need.x / ts * ts, y0, nx1, y1) ? need.x / ts * ts : need.x;
+    if (x1 > nx1 && !there(nx1, y0, x1, y1)) x1 = std::min(x1, (nx1 + ts - 1) / ts * ts);
+    part = {x0, y0, x1 - x0, y1 - y0};
+    D3D11_TEXTURE2D_DESC td{}, of{};
+    tiles[size_t(need.y / ts) * cols + need.x / ts].tex->GetDesc(&of);
+    td.Width = part.w;
+    td.Height = part.h;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = of.Format;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    ComPtr<IDXGIKeyedMutex> key;
+    HRESULT hr = device_->CreateTexture2D(&td, nullptr, &tex);
+    if (SUCCEEDED(hr)) hr = tex.As(&key);
+    if (SUCCEEDED(hr)) hr = key->AcquireSync(0, 0);
+    if (FAILED(hr)) { err = Format("a %ux%u texture failed (0x%08lX)", td.Width, td.Height, hr); return false; }
+    for (uint32_t r = y0 / ts; r <= (y1 - 1) / ts; ++r)
+        for (uint32_t c = x0 / ts; c <= (x1 - 1) / ts; ++c) {
+            const GpuTile& t = tiles[size_t(r) * cols + c];
+            const uint32_t ax = std::max(x0, t.x), ay = std::max(y0, t.y), bx = std::min(x1, t.x + t.w), by = std::min(y1, t.y + t.h);
+            if (ax >= bx || ay >= by || !t.tex) continue;
+            const D3D11_BOX box{ax - t.x, ay - t.y, 0, bx - t.x, by - t.y, 1};
+            context_->CopySubresourceRegion(tex.Get(), 0, ax - x0, ay - y0, 0, t.tex.Get(), 0, &box);
+        }
+    key->ReleaseSync(1);
+    context_->Flush();
+    return true;
+}
+
+bool Renderer::OpenShared(ID3D11Texture2D* theirs, GpuTile& tile, std::string& err)
+{
+    ComPtr<IDXGIResource> res;
+    ComPtr<IDXGIKeyedMutex> key;
+    HANDLE handle = nullptr;
+    HRESULT hr = theirs ? theirs->QueryInterface(IID_PPV_ARGS(&res)) : E_POINTER;
+    if (SUCCEEDED(hr)) hr = res->GetSharedHandle(&handle);
+    if (SUCCEEDED(hr)) hr = device_->OpenSharedResource(handle, IID_PPV_ARGS(&tile.tex));
+    if (SUCCEEDED(hr)) hr = tile.tex.As(&key);
+    if (SUCCEEDED(hr)) hr = key->AcquireSync(1, 0);  // (theirs is done with it)
+    if (SUCCEEDED(hr) && hr != S_OK) hr = E_FAIL;    // WAIT_TIMEOUT, WAIT_ABANDONED
+    if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(tile.tex.Get(), nullptr, &tile.srv);
+    if (FAILED(hr)) {
+        err = Format("the result cannot be drawn (0x%08lX)", hr);
+        tile = {};
+        return false;
+    }
+    return true;
+}
+
+void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v,
                          const AdjustConstants* adjust, bool rawLevel, ID3D11ShaderResourceView* rawToneSrv, bool gpuIsRaw)
 {
     if (v.values && v.zoom >= 8.0) EnsureGlyphAtlas();  // layout needs the real glyph aspect
@@ -1164,13 +1284,13 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     const bool greySites = v.cfa == 2 && ((sitesOn && rawLevel) || frameSites);
     const TextLayout text = ComputeTextLayout(img, v.channelMode, v.zoom, (sitesOn && rawLevel) || frameSites);
     const bool showValues = v.values && text.visible && glyphSrv_;
-    // Zoomed out, a linear or cubic kernel widened to the zoom resamples the image. Zoomed in, the same kernel at
-    // its plain width (4x4 for cubic) interpolates when the pixel grid is off; with the grid on, magnification
-    // stays nearest-neighbour (pixels stay pixels). Exactly 100% is never filtered: pixels land on screen pixels
-    // (Mitchell-Netravali would soften them, and the others only cost time). A preview follows the user's grid
-    // setting (its own is forced off), so it looks like the image it stands in for. Below 50% the kernel reads the
-    // reduced level 2^-level, so the scale left for it is in (0.5, 1] and it never spans more than 8 texels per axis (12 for Lanczos).
-    const bool resample = !frameSites && v.filter != ZoomFilter::Nearest && (v.zoom < 1.0 || (v.zoom > 1.0 && !userGrid));
+    // Zoomed out, a linear or cubic kernel widened to the zoom resamples the image. Zoomed in, a kernel at its plain
+    // width (4x4 for cubic) interpolates, or none (inFilter Nearest: pixels stay pixels, as with the grid and the
+    // values). Exactly 100% is never filtered: pixels land on screen pixels (Mitchell-Netravali would soften them, and
+    // the others only cost time). Below 50% the kernel reads the reduced level 2^-level, so the scale left for it is
+    // in (0.5, 1] and it never spans more than 8 texels per axis (12 for Lanczos).
+    const ZoomFilter filter = v.zoom > 1.0 ? v.inFilter : v.filter;
+    const bool resample = !frameSites && filter != ZoomFilter::Nearest && v.zoom != 1.0;
     const uint32_t level = resample && mips ? uint32_t(std::max(0.0, std::floor(std::log2(1.0 / v.zoom)))) : 0;
     if (level > 0) EnsureMips(*mips, rawLevel ? img.raw.get() : nullptr);
 
@@ -1310,10 +1430,10 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
         c.mapShape[2] = shape.turns;
         c.mapShape[3] = shape.hueMiddle;
     }
-    c.filter = v.filter == ZoomFilter::Linear ? 1u : v.filter == ZoomFilter::Lanczos ? 3u : 2u;
-    const bool mitchell = v.filter == ZoomFilter::Mitchell;  // B = C = 1/3; Catmull-Rom: B = 0, C = 1/2
-    c.cubicB = mitchell ? 1.0f / 3 : 0.0f;
-    c.cubicC = mitchell ? 1.0f / 3 : 0.5f;
+    c.filter = filter == ZoomFilter::Linear ? 1u : filter == ZoomFilter::Lanczos ? 3u : 2u;
+    // Catmull-Rom: B = 0, C = 1/2; Mitchell: B = C = 1/3; Bicubic: the one with a = -C = -3/4 (OpenCV's)
+    c.cubicB = filter == ZoomFilter::Mitchell ? 1.0f / 3 : 0.0f;
+    c.cubicC = filter == ZoomFilter::Mitchell ? 1.0f / 3 : filter == ZoomFilter::Bicubic ? 0.75f : 0.5f;
     std::memcpy(c.glyphBox, glyphBox_, sizeof(glyphBox_));
     c.textMode = text.mode;
     c.textHeight = text.height;
@@ -1618,7 +1738,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         grid.extentW = gpu.width / s;
         grid.extentH = gpu.height / s;
         // Level 0 of a Bayer RAW is the mosaic itself (demosaiced as it is drawn); level 1 up is developed on the CPU.
-        DrawTiles(grid, nullptr, img, v, view.grid, a, haveSource && gpu.rawBayer && l.shift == 0, gpu.rawToneSrv.Get(), gpu.rawBayer);
+        DrawTiles(grid, nullptr, img, v, a, haveSource && gpu.rawBayer && l.shift == 0, gpu.rawToneSrv.Get(), gpu.rawBayer);
     };
     if (!missing.empty()) {
         // Coarse to fine: the pinned level (whole), the levels between it and the wanted one, then the next finer

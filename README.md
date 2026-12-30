@@ -115,6 +115,22 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 
 ![Explorer thumbnails for .bmp.gz, .exr, .jxl, .qoi and .jph](docs/images/explorer-thumbnails.png)
 
+## AI upscaling (optional)
+
+![Two pieces of giant pictures at 400 %, on the left with the Lanczos filter, on the right with AI upscaling: a rider on horseback from the Paris map of 1739, the lines of the engraving smooth instead of jagged, and brush strokes of Van Gogh's The Starry Night with clear edges](docs/images/upscale.webp)
+
+*Deneb at 400 %, on the left with the Lanczos filter, on the right with AI upscaling (Detailed): the Paris map of 1739 (Turgot, Bretez) and Van Gogh's The Starry Night. Images: Wikimedia Commons, Google Art Project (public domain).*
+
+Zoomed in from 200 % up, Deneb can let a neural network draw what is on screen finer: [**WinkyUpscaler 2**](https://github.com/zyromay/WinkyUpscaler-2)
+by Luca Castelli (zyromay), the open-source upscaler behind the Windows app [Winky](https://getwinky.me). Deneb runs its two models
+on the graphics card with code of its own: Fast shows a finer view almost at once, Detailed then draws it finer still. A Full HD view at 400 %
+takes 5 ms and 23 ms on an RTX 4070 Ti (26 ms and 129 ms at 200 %).
+
+- `U` turns the upscaled view on and off, `G` goes round all the ways to show zoomed-in pixels. *Save resized as* and *Save to* can enlarge files with it from 200 % up.
+- The fine detail is the network's guess, not something the image holds: good for photos, paintings, maps and text, not for measuring or
+  for medical images. The file's own pixels stay as they are, and DICOM, FITS and 16-bit images are never upscaled.
+- It is left out unless you tick it in the installer; without it, Deneb is the same fast viewer and shows nothing of it.
+
 ## Documentation
 
 | Document | What is in it |
@@ -149,7 +165,13 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
   frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
 - Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs. JPEG, PNG and JPEG XR are the exception: Deneb's handler passes each file to Windows' own and makes the thumbnail only when Windows cannot, or when the file is HDR (a PQ / HLG PNG, a float JPEG XR), which Windows shows as its raw signal.
 - Uninstall: Settings → Apps → Deneb image viewer, or `Uninstall.exe` in the install folder (`%LOCALAPPDATA%\Programs\Deneb`). It is the installer without the files it installs; up to 1.3.1 a full copy named `DenebSetup.exe` stayed there instead, and installing 1.4.0 or later removes it.
-- Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone).
+- AI upscaling is optional and left out unless you tick *Also install AI upscaling* (about 15 MB more): zoomed in from 200 %
+  up, a small neural network draws what is on screen finer (`U`, or `G` step by step), and *Save resized as* and *Save to* can
+  enlarge files with it from 200 % up. It takes a fast graphics card. Left
+  out, Deneb installs nothing of it and its menus, keys and settings do not show it. To add it or to take it away, run
+  the installer again. The Microsoft Store version comes without it.
+- Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone, `/upscale`: with AI
+  upscaling, `/noupscale`: without it; with neither, as it is installed now, the first time without).
 - The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway". Windows knows an unsigned
   program only by its file, so each new version starts without a reputation, and Defender or Smart App Control may stop
   one that is just out. Check that the file's SHA-256 (`Get-FileHash DenebSetup-<version>.exe`) is the one shown on the
@@ -164,4 +186,4 @@ Deneb's source code is under the [MIT License](LICENSE); the license covers Dene
 
 Third-party licenses are collected in `THIRD_PARTY_NOTICES.txt` in the install folder. libheif/libde265 (LGPL-3.0)
 and LibRaw (LGPL-2.1/CDDL-1.0) ship as separate, replaceable DLLs, and the nvJPEG2000 and nvJPEG runtimes (`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`) are
-redistributed unmodified under NVIDIA's license. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide), NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`) and a breast tomosynthesis series of the NCI Imaging Data Commons (`dicom.webp`: collection ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`). `wsi.webp` is a recording of Deneb's window with two slides of the CAMELYON16 data set (Computational Pathology Group, Radboud University Medical Center; CC0 1.0, [DOI 10.1093/gigascience/giy065](https://doi.org/10.1093/gigascience/giy065)).
+redistributed unmodified under NVIDIA's license. AI upscaling, if you choose to install it (`DenebUpscale.dll`), is [WinkyUpscaler 2](https://github.com/zyromay/WinkyUpscaler-2) (the models Fast and Detailed), Copyright 2026 Luca Castelli (zyromay / Winky, [getwinky.me](https://getwinky.me)), under the Apache License 2.0, changed for Deneb: its notice and license are installed with it as `DenebUpscale-LICENSE.txt`. The images in `docs/images` are rendered from synthetic data (`tools/make_demo.py`), CC0 photos from Wikimedia Commons (`adjust.webp`, and the `guide-*.webp` pictures of the colour guide: `tools/make_color_guide.py`), an AI-generated portrait (`Art_Nouveau_goddess.png`, for `color.webp` and the guide), NASA's Carina Nebula mosaic of the Roman Space Telescope (`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`), two public-domain pictures from Wikimedia Commons (`upscale.webp`: the [Paris map of 1739](https://commons.wikimedia.org/wiki/File:1739_map_of_Paris_by_Michel-%C3%89tienne_Turgot_and_Louis_Bretez.jpg) and the Google Art Project's [The Starry Night](https://commons.wikimedia.org/wiki/File:Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg); `tools/make_upscale_demo.py`) and a breast tomosynthesis series of the NCI Imaging Data Commons (`dicom.webp`: collection ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`). `wsi.webp` is a recording of Deneb's window with two slides of the CAMELYON16 data set (Computational Pathology Group, Radboud University Medical Center; CC0 1.0, [DOI 10.1093/gigascience/giy065](https://doi.org/10.1093/gigascience/giy065)).

@@ -115,6 +115,22 @@
 
 ![탐색기 썸네일: .bmp.gz, .exr, .jxl, .qoi, .jph](docs/images/explorer-thumbnails.png)
 
+## AI 업스케일 (선택 설치)
+
+![거대한 그림 두 장의 일부를 400 %로 확대한 비교. 왼쪽은 Lanczos 필터, 오른쪽은 AI 업스케일: 1739년 파리 지도의 기마상은 판화 선이 계단 없이 매끈하고, 고흐의 별이 빛나는 밤은 붓 자국의 경계가 또렷함](docs/images/upscale.webp)
+
+*Deneb에서 400 %로 확대한 화면. 왼쪽은 Lanczos 필터, 오른쪽은 AI 업스케일(Detailed)입니다. 위는 1739년 파리 지도(튀르고, 브르테즈), 아래는 고흐의 《별이 빛나는 밤》. 이미지: Wikimedia Commons, Google Art Project (퍼블릭 도메인).*
+
+200 %부터 확대해서 볼 때, 화면에 보이는 부분을 신경망이 더 곱게 그려 줍니다. Luca Castelli(zyromay)가 만든
+[**WinkyUpscaler 2**](https://github.com/zyromay/WinkyUpscaler-2)로, Windows 앱 [Winky](https://getwinky.me)에 쓰이는 오픈 소스 업스케일러입니다. Deneb는 그 두 모델을 자체 GPU 코드로
+실행합니다. Fast가 거의 바로 고운 화면을 보여 주고, 이어서 Detailed가 한 번 더 곱게 그립니다. RTX 4070 Ti에서 Full HD 화면 하나에
+400 %일 때 각각 5 ms와 23 ms, 200 %일 때 26 ms와 129 ms가 걸립니다.
+
+- `U`로 업스케일 화면을 켜고 끄고, `G`로 확대한 픽셀을 보여 주는 방법을 차례로 바꿉니다. 크기 바꿔 저장과 폴더에 저장에서 200 % 이상 키울 때도 쓸 수 있습니다.
+- 세밀한 부분은 이미지에 들어 있던 정보가 아니라 신경망이 추정한 것입니다. 사진, 그림, 지도, 글자에는 좋지만 측정이나 의료 영상에는
+  맞지 않습니다. 파일의 픽셀은 그대로이고, DICOM·FITS·16-bit 이미지는 업스케일하지 않습니다.
+- 설치할 때 체크하지 않으면 설치되지 않습니다. 그때 Deneb는 원래의 빠른 뷰어 그대로이고 관련 메뉴도 나오지 않습니다.
+
 ## 문서
 
 | 문서 | 내용 |
@@ -149,7 +165,12 @@ Deneb 안에서 `F1`을 누르면 이미지 위에 빠른 도움말이 나오고
   어느 쪽이든 모든 `.gz` 파일의 우클릭 메뉴에 "Open with Deneb"이 추가됩니다. 이미지가 아닌 `.gz`를 열면 Deneb이 오류를 표시합니다.
 - 탐색기 썸네일은 두 설치 방식 모두에서 등록됩니다. 다른 프로그램(또는 Windows)의 썸네일 처리기가 이미 있는 형식은 그대로 두고, 그 형식의 기본 앱을 Deneb으로 정한 경우에만 Deneb 썸네일을 씁니다(나중에 기본 앱을 바꿔도 다음 실행 때 반영). JPEG·PNG·JPEG XR은 예외로, Deneb의 처리기가 파일을 Windows 처리기에 먼저 넘기고 Windows가 만들지 못할 때나 HDR 파일(PQ·HLG PNG, float JPEG XR: Windows는 원래 신호를 그대로 보여 줌)일 때만 직접 만듭니다.
 - 제거: 설정 → 앱 → Deneb image viewer, 또는 설치 폴더(`%LOCALAPPDATA%\Programs\Deneb`)의 `Uninstall.exe`. 설치 파일에서 설치할 파일들을 뺀 제거 전용 프로그램입니다. 1.3.1까지는 설치 파일 전체가 `DenebSetup.exe`라는 이름으로 남았는데, 1.4.0 이상을 설치하면 지워집니다.
-- 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 연결 없이, `/nogz` `.gz` 더블클릭은 그대로 두기)
+- AI 업스케일은 선택 항목이며, 설치 화면에서 *Also install AI upscaling*(약 15 MB 추가)을 체크하지 않으면 설치되지 않습니다.
+  200 %부터 확대해서 볼 때 화면에 보이는 부분을 작은 신경망이 더 곱게 그리고(`U`, 또는 `G`로 한 단계씩), 크기 바꿔
+  저장과 폴더에 저장에서 200 % 이상 키울 때도 쓸 수 있는 기능입니다. 빠른 그래픽 카드가 필요합니다. 선택하지 않으면 관련 파일이 설치되지 않고 메뉴·단축키·설정에도 나오지 않습니다. 나중에
+  추가하거나 빼려면 설치 파일을 다시 실행하세요. Microsoft Store 버전에는 들어 있지 않습니다.
+- 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 연결 없이, `/nogz` `.gz` 더블클릭은 그대로 두기, `/upscale` AI 업스케일
+  포함, `/noupscale` AI 업스케일 제외. 둘 다 없으면 지금 설치된 상태를 유지하며 처음 설치할 때는 제외)
 - 서명되지 않은 실행 파일이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요. Windows는 서명 없는 프로그램을
   파일 자체로만 알아보므로 새 버전마다 평판이 없는 상태로 시작하고, 갓 나온 버전은 Defender나 Smart App Control이 막을 수
   있습니다. 파일의 SHA-256(`Get-FileHash DenebSetup-<버전>.exe`)이 릴리스 페이지에 나온 값과 같은지 확인하고, 탐지 이름을
@@ -164,4 +185,5 @@ Deneb 소스 코드는 [MIT 라이선스](LICENSE)입니다. 이 라이선스는
 
 서드파티 구성 요소의 라이선스는 설치 폴더의 `THIRD_PARTY_NOTICES.txt`에 모여 있습니다. libheif/libde265(LGPL-3.0)와
 LibRaw(LGPL-2.1/CDDL-1.0)는 교체 가능한 별도 DLL로 배포되고, nvJPEG2000·nvJPEG 런타임(`nvjpeg2k_0.dll`, `nvjpeg64_13.dll`)은 NVIDIA 라이선스에 따라 수정 없이 함께 배포됩니다.
-`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기), NASA 로만 우주망원경의 카리나 성운 모자이크(`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`), NCI Imaging Data Commons의 유방 단층 합성 시리즈(`dicom.webp`: 컬렉션 ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`)로 렌더링했습니다. `wsi.webp`는 CAMELYON16 데이터셋(Radboud University Medical Center의 Computational Pathology Group, CC0 1.0, [DOI 10.1093/gigascience/giy065](https://doi.org/10.1093/gigascience/giy065))의 슬라이드 두 장을 연 Deneb 창을 녹화한 것입니다.
+선택해서 설치하는 AI 업스케일(`DenebUpscale.dll`)은 [WinkyUpscaler 2](https://github.com/zyromay/WinkyUpscaler-2)(Fast와 Detailed 모델)를 Deneb에 맞게 고친 것입니다: Copyright 2026 Luca Castelli (zyromay / Winky, [getwinky.me](https://getwinky.me)), Apache License 2.0. 고지문과 라이선스는 함께 설치되는 `DenebUpscale-LICENSE.txt`에 있습니다.
+`docs/images`의 이미지는 합성 데이터(`tools/make_demo.py`), Wikimedia Commons CC0 사진(`adjust.webp`, 색 보정 따라 하기의 `guide-*.webp` 그림: `tools/make_color_guide.py`), AI로 생성한 초상화(`Art_Nouveau_goddess.png`: `color.webp`와 따라 하기), NASA 로만 우주망원경의 카리나 성운 모자이크(`zoom.webp`: NASA, STScI, Caltech/IPAC; `tools/make_screenshots.py`), Wikimedia Commons의 퍼블릭 도메인 그림 두 장(`upscale.webp`: [1739년 파리 지도](https://commons.wikimedia.org/wiki/File:1739_map_of_Paris_by_Michel-%C3%89tienne_Turgot_and_Louis_Bretez.jpg)와 Google Art Project의 [별이 빛나는 밤](https://commons.wikimedia.org/wiki/File:Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg); `tools/make_upscale_demo.py`), NCI Imaging Data Commons의 유방 단층 합성 시리즈(`dicom.webp`: 컬렉션 ea1141, CC BY 4.0, [DOI 10.7937/2bas-hr33](https://doi.org/10.7937/2bas-hr33); `tools/make_dicom_demo.py`)로 렌더링했습니다. `wsi.webp`는 CAMELYON16 데이터셋(Radboud University Medical Center의 Computational Pathology Group, CC0 1.0, [DOI 10.1093/gigascience/giy065](https://doi.org/10.1093/gigascience/giy065))의 슬라이드 두 장을 연 Deneb 창을 녹화한 것입니다.

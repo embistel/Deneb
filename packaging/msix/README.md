@@ -9,6 +9,9 @@ The package is unsigned: the Microsoft Store signs MSIX submissions itself, so n
 | `Assets/*.png` | Logos at several scales and target sizes. Regenerate with `python tools/make_msix_assets.py`, which derives them from the icon master `res/Deneb_256.png` (the image `res/deneb.ico` is built from by `tools/make_icon.py`). |
 | `../../cmake/msix.cmake` | Lays out `build\release\msix\`, builds `resources.pri` (makepri) and packs the `.msix` (makeappx). |
 
+AI upscaling (`DenebUpscale.dll`), an option of the installer, is not in the package: the Store offers no such choice, and
+Deneb shows nothing of it where the DLL is missing.
+
 The file types come from the source, so they cannot drift from the viewer:
 
 - `kExtensions` in `src/codec/extensions.h` sets the types Deneb opens.

@@ -160,7 +160,7 @@ KeepBlocks::~KeepBlocks()
     }
 }
 
-bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress)
+bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress, const std::atomic<bool>* cancel)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -181,7 +181,8 @@ bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Prog
     std::atomic<bool> cancelled{false};
     const auto readRange = [&](HANDLE f, size_t at, size_t end) {
         while (at < end) {
-            if (progress && progress->Cancelled()) { cancelled = true; return false; }
+            if ((progress && progress->Cancelled()) || (cancel && *cancel)) cancelled = true;
+            if (cancelled) return false;  // (by any of the readers: all of them stop)
             DWORD got = 0;
             if (!ReadFile(f, out.data() + at, DWORD(std::min(end - at, piece)), &got, nullptr) || got == 0) return false;
             at += got;
