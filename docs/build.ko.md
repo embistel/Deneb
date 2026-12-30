@@ -73,5 +73,5 @@ src/hudhelp.cpp     빠른 도움말 세 페이지(F1)      src/config/      설
 src/loader.*        디코딩 스레드·프리페치·캐시     src/codec/       포맷 판별과 각 디코더/인코더
 src/player.*        애니메이션 재생(디코딩 스레드·프레임 큐·첫 루프 캐시·프레임 타이머)
 src/thumb/          탐색기 썸네일 프로바이더(DLL)  installer/       DenebSetup(사용자별 설치기)
-tools/              코퍼스 검증, 데모 영상, 스크린샷, 아이콘, nvJPEG2000 JPH 생성기, 뷰어 벤치마크(viewbench)
+tools/              코퍼스 검증, 데모 영상, 스크린샷, 아이콘, nvJPEG2000 JPH 생성기, 뷰어 벤치마크(viewbench, batchbench)
 ```

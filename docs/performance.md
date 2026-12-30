@@ -233,6 +233,63 @@ Frames not ready (shown when decoded) when stepped through with `.`, 40 steps fr
 - **4 cores**: on the same PC limited to 4 cores (affinity) with `max-threads=4`, stepping the JPEG 2000 series every 100 ms from 3 s found 0 of 30 frames not ready in both 1.6.5 and 1.6.6; every 15 ms from 5 s, 28 of 30 in 1.6.5 and 18–19 in 1.6.6.
 - **Setup**: 2 × Xeon E5-2698 v3, RTX 3090, Windows 10 (17 December 2026; RadiAnt and MicroDicom the day before). MicroDicom's first-run questions (default viewer, registration) were answered before the runs.
 
+## Compared with other viewers (saving many images)
+
+Twelve photos of 20–24 MP (24-bit BMP, 829 MB) selected and saved into a folder as another type: from the click on Save or Convert to the last file written (s, lower is better). Deneb 1.7.20, 30 December 2026, on the [Xeon workstation](#performance-measured) (32 cores, RTX 3090, Windows 10).
+
+| Viewer | JPEG 90 | PNG | TIFF | WebP 90 | JPEG XL 90 | JPH (HTJ2K, lossless) |
+|---|---|---|---|---|---|---|
+| **Deneb 1.7.20** | **0.79** | **1.45** | **1.46** | **9.08** | **5.28** | **1.14** |
+| XnView MP 1.12.3, many at once ¹ | 1.43 | 41.2 | 3.04 | 27.5 | 17.8 | – |
+| nomacs 3.22.5 | 2.91 | 11.1 | 2.19 | 13.8 | 16.8 | – |
+| IrfanView 4.76 | 4.97 | 110 ² | 13.2 | – | – | – |
+| FastStone 8.5 | 6.62 | 20.0 | 16.1 | 39.9 | – | – |
+| HoneyView 5.53 | 7.18 | 134 ² | – | 150 ² | – | – |
+| XnView MP 1.12.3, as it comes | 10.7 | over 240 ³ | 25.3 | 129 ² | 41.8 | – |
+
+¹ Its option to use several threads turned on, up to 32, and the question about files that already exist turned off: while that is on, XnView MP saves one file at a time. It comes with the threads off and the question on. ² One run; the others are medians of 3. ³ Stopped at 240 s with 8 of the 12 files done. – The viewer does not save this type as installed here.
+
+Deneb finished first with every type, 1.5–7.7× sooner than the next fastest viewer: 1.8× for JPEG (XnView MP with its threads on), 7.7× for PNG, 1.5× for TIFF and WebP, 3.2× for JPEG XL (nomacs). nomacs does not compress its TIFFs, so it writes 829 MB where Deneb writes 364. Memory in use at the most: 2.1 GB for Deneb, 2.0 for FastStone, 6 for nomacs and for XnView MP with many files at once, under 1 GB for those that save one after another.
+
+The same with every viewer kept to 8 threads (4 cores), nearer to an ordinary PC:
+
+| Viewer | JPEG 90 | PNG | TIFF |
+|---|---|---|---|
+| **Deneb 1.7.20** | **1.59** | **4.17** | **4.25** |
+| XnView MP 1.12.3, many at once ¹ | 1.87 | 59.7 ² | 4.43 |
+| nomacs 3.22.5 | 3.53 | 15.5 | 2.12 |
+| IrfanView 4.76 | 5.00 | not measured | 12.5 |
+| FastStone 8.5 | 6.91 | 21.6 | 15.2 |
+
+Medians of 3 (XnView MP's PNG: one run). Here nomacs's uncompressed TIFFs are done sooner than Deneb's compressed ones, and XnView MP comes close with JPEG and TIFF. Deneb had `max-threads=8` set, the rest as it comes.
+
+<details>
+<summary>The files that came out</summary>
+
+| Total, MB | JPEG 90 | PNG | TIFF | WebP 90 | JPEG XL 90 | JPH |
+|---|---|---|---|---|---|---|
+| **Deneb 1.7.20** | 80 | 356 | 364 | 57 | 51 | 255 |
+| XnView MP 1.12.3 | 80 | 356 | 405 | 55 | 51 | – |
+| nomacs 3.22.5 | 67 | 366 | 829 | 55 | 51 | – |
+| IrfanView 4.76 | 72 | 366 | 401 | – | – | – |
+| FastStone 8.5 | 72 | 511 | 401 | 56 | – | – |
+| HoneyView 5.53 | 81 | 398 | – | 56 | – | – |
+
+One photo of each was decoded again and compared with the original (`batchbench.py check`): PNG, TIFF and JPH hold the same pixels. JPEG: Deneb, HoneyView and XnView MP keep the full colour resolution (4:4:4) at quality 90, PSNR 45.9 dB; IrfanView, FastStone and nomacs halve it (4:2:0), 45.3 dB. With WebP and JPEG XL, Deneb uses a faster setting of the same encoders: 41.2 dB against 41.5–42.0 dB (WebP), 41.6 against 42.0 dB (JPEG XL). Its WebP files are 1–3% larger, its JPEG XL ones as large.
+
+</details>
+
+<details>
+<summary>How it was measured</summary>
+
+- **Time**: `tools/batchbench.py` works every viewer and watches the output folder from outside, the same for all: the time ends when the last file has its final size. It starts at the click on Convert or Save. IrfanView and nomacs were run by their command lines (`/convert`, `--batch`), so theirs starts at the launch and holds the program's start.
+- **Settings**: quality 90 for JPEG, WebP and JPEG XL, set in XnView MP and IrfanView, where it comes at another value or is a command-line option; JPEG XL lossy in XnView MP, where it comes lossless; LZW for IrfanView's TIFF. The rest as each viewer comes, its own choice of speed against size included: XnView MP's PNG level is 9, the slowest. That is why the sizes are listed.
+- **Test files**: made from the same CC0 photos as the JPEG set, on a SATA SSD, in Windows' file cache. The output went to the same drive.
+- **Viewers**: portable copies with fresh settings; IrfanView the installed one with a settings folder of its own. JPEGView, qView, QuickView and Glide convert no folder of images and are left out.
+- **Deneb**: *Save to* (`F9`) with all files of the folder selected, four at a time (Settings > Performance > Files saved at once), its normal setting. JPEG XL 90 uses the graphics card for one step, JPH the NVIDIA card (nvJPEG2000).
+
+</details>
+
 ## Integrated GPU (1.6.11 and later)
 
 The viewer comparisons on the laptop above ran Deneb 1.6.10, from before the integrated GPU work; the Xeon's CPUs have no integrated GPU. Since 1.6.11 an integrated GPU that shares the PC's memory (Intel UHD Graphics on the laptop) decodes too: its hardware JPEG engine takes baseline JPEGs, and it takes the last steps of JPEG XL images from 8 MP while the CPU decodes the rest ([Formats](formats.md)). It starts once the first image is on screen.

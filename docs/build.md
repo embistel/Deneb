@@ -81,5 +81,5 @@ src/hudhelp.cpp     the quick help's three pages (F1)          src/config/     S
 src/loader.*        decode threads, prefetch, cache            src/codec/       format detection, decoders and encoders
 src/player.*        animation playback (decode thread, frame queue, first-loop cache, frame clock)
 src/thumb/          Explorer thumbnail provider (DLL)          installer/       DenebSetup (per-user installer)
-tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer, viewer benchmark (viewbench)
+tools/              corpus check, demo images, screenshots, icon, nvJPEG2000 JPH writer, viewer benchmarks (viewbench, batchbench)
 ```

@@ -28,7 +28,7 @@
 
 <sub>데이터 인용: Litjens, G., Bandi, P., Ehteshami Bejnordi, B., Geessink, O., Balkenhol, M., Bult, P., Halilovic, A., Hermsen, M., van de Loo, R., Vogels, R., Manson, Q. F., Stathonikos, N., Baidoshvili, A., van Diest, P., Wauters, C., van Dijk, M., van der Laak, J. (2018). 1399 H&E-stained sentinel lymph node sections of breast cancer patients: the CAMELYON dataset. GigaScience, 7(6), giy065. https://doi.org/10.1093/gigascience/giy065</sub>
 
-- Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL
+- Windows 10/11 x64, 단일 실행 파일(코덱 정적 링크) + 지연 로딩 DLL. ARM64용 Windows 11은 시험용 빌드가 [Releases](https://github.com/embistel/Deneb/releases)에 있습니다(이름에 arm64, 실제 ARM64 PC에서는 아직 시험하지 못함)
 - AVX2 지원 프로세서: 인텔 4세대 Core(Haswell, 2013) 이후, AMD Excavator(2015)·Ryzen(일부 펜티엄·셀러론·아톰에는 없음. 이 경우 Deneb와 설치 프로그램이 안내 후 중단)
 - Direct3D 11 + 픽셀 셰이더로 표시, Direct2D/DirectWrite 오버레이
 - HTJ2K/JPEG 2000은 NVIDIA nvJPEG2000 GPU 디코딩, GPU가 없으면 OpenJPH 타일 병렬 CPU 디코딩
@@ -96,6 +96,7 @@
 - **측정**: 화면에 보이는 구간의 가로(`L`)·세로(`K`) 라인 프로파일, 드래그한 폭의 띠에 대한 min, max, mean, sd와 포인터 위치의 값, 그 옆에 포인터로 bin마다 읽는 스펙트럼(FFT). ROI나 이미지 전체의 영역 통계와 코드값마다 한 칸인 히스토그램(`N`).
 - **ROI 복사·자르기·저장**: 클립보드에 16-bit PNG, 무손실 HTJ2K 저장, 다시 인코딩하지 않는 JPEG 무손실 자르기. ICC 프로파일·HDR 색 정보·EXIF를 유지합니다.
 - **이름 바꾸기처럼 작은 대화상자 하나로 다른 이름으로 저장**: 이름, 형식, JPEG·WebP·JPEG XL 품질, 보정을 픽셀에 넣을지 XMP에 보관할지, 크기 바꿔 저장이면 크기까지: `800,600`은 잘라서 채우기·찌그러뜨리기·안에 맞추기 중에서, `800`은 긴 변, `50%`는 배율. 최근에 쓴 크기 10개를 기억합니다. `Ctrl+E`는 탐색기에서 파일 위치를 엽니다.
+- **여러 장을 한꺼번에 저장**: 탐색 목록에서 선택하고 `F9`를 누르면 다른 형식·크기·색 프리셋으로 폴더에 모두 저장합니다. 네 장씩 동시에, 모든 코어로 처리합니다. 20~24 MP 사진 12장이 32코어 PC에서 JPEG 0.8초, PNG와 TIFF 1.5초, JPH 1.1초로, 같은 형식을 저장하는 다른 뷰어 다섯 개보다 모두 빨랐습니다([비교](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md#다른-뷰어와-비교-여러-장-저장)).
 - **XMP: 별점, 라벨, 지점 태그, 픽셀을 바꾸지 않는 보정**: `Alt+1…5`로 별점(탐색기에도 표시), `Alt+6…9`로 색 라벨, `D`로 큰 이미지의 작은 지점에 이름 붙은 태그(`F3`으로 다음 태그로 이동), 이미지 전체의 보정은 픽셀을 그대로 두고 XMP에 보관할 수 있습니다(저장으로, 또는 다른 이름으로 저장해 새 파일에). 이 보정은 Lightroom과 darktable의 Lightroom 가져오기가 읽도록 Camera Raw 설정으로도 씁니다(노출, 채도, 나머지는 포인트 커브로). JPEG·PNG·WebP·TIFF는 다시 인코딩하지 않고 파일 안에, 다른 형식은 옆 파일에 쓰며(카메라 RAW는 Lightroom과 darktable이 읽는 `이름.xmp`, 두 프로그램이 이미 쓰고 있는 사이드카에는 Deneb 값만 넣음)(FITS 파일의 지점 태그는 FITS 방식대로 파일 안의 REGION 테이블에), 정보 패널에서 EXIF 다음에 XMP를 보여 줍니다. FITS 파일은 EXIF 자리에 헤더의 관측 정보(대상, 노출, 카메라, 망원경, WCS 등)를 보여 줍니다.
 - **회전·반전**: 크기와 상관없이 바로 돌아가고 픽셀 값은 바로 선 채로 보입니다. 키나 오른쪽 위의 버튼으로 하고, 버튼 아이콘도 이미지처럼 돌아가고 뒤집힙니다. 저장할 때 파일의 방향 태그에 둘지(JPEG, PNG, WebP, TIFF: 픽셀은 그대로, JPEG은 다시 인코딩하지 않음) 픽셀에 적용할지 고릅니다.
 - **컬러맵**: 그레이 이미지(8~16-bit, float)나 한 채널에 viridis·inferno를 셰이더로 입히며, 12/16-bit의 작은 차이도 구분됩니다. log helix는 선형 16-bit 하늘 프레임을 스트레치 없이 보여 주며, 하늘이 범위의 어디에 있든 별이 하늘과 다른 색으로 드러납니다. 왼쪽 컬러 막대를 클릭하면 클리핑 경고가 생기고, 드래그로 값 1 단위까지 맞춥니다.
@@ -122,7 +123,7 @@
 | [색 보정 따라 하기](https://github.com/embistel/Deneb/blob/main/docs/color.ko.md) | 색 보정 패널마다 보정 전·후 그림: 밝기, 톤 레벨, RGB 밸런스, 색조·채도, 커브, 자동 색상, 일부분만 보정, 되돌리기와 결과 남기기 |
 | [단축키·마우스·설정](https://github.com/embistel/Deneb/blob/main/docs/keys.ko.md) | 모든 키와 마우스 동작, `Deneb.ini` 설정, `deneb_keys.ini`로 단축키 바꾸기 |
 | [지원 포맷](https://github.com/embistel/Deneb/blob/main/docs/formats.ko.md) | 지원 포맷과 디코더, 애니메이션, 다중 페이지 TIFF, DICOM |
-| [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소, DICOM)와 측정값 |
+| [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소, DICOM, 여러 장 저장)와 측정값 |
 | [빌드](https://github.com/embistel/Deneb/blob/main/docs/build.ko.md) | 소스에서 빌드, 도구, 소스 구조 |
 
 Deneb 안에서 `F1`을 누르면 이미지 위에 빠른 도움말이 나오고, 누를 때마다 지금 설정된 키와 마우스, 파일, 밝기와 색으로 넘어갑니다. 나머지 기능 전부와 키 바꾸기는 Settings(Alt+Space, `T`)의 *Keys & help* 페이지에 있습니다.
