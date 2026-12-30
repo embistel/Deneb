@@ -407,7 +407,7 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
-    kThreads, kGpu, kIgpu, kGpuBusy, kVram, kRam,                                // Performance
+    kThreads, kSaveAtOnce, kGpu, kIgpu, kGpuBusy, kVram, kRam,                   // Performance
     kBackground, kFilter, kGrid, kValues, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kToolBar, kAdjustStyle, kPointTags,  // View
     kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover,                                   // (Layout)
     kRButton, kWheel, kRememberPos, kResizeOnNext, kFullScreen, kLoopFolder,     // Mouse & window
@@ -501,6 +501,12 @@ const Item kItems[kIdCount] = {
      L"Deneb carried between PCs. One left free keeps the mouse, music and other programs smooth while Deneb "
      L"works.\nExactly N:| stays the same on every PC.\nWith 4 threads or fewer,| using all of them is a little faster.",
      nullptr, L"max-threads", kIdCount},
+    {kSaveAtOnce, kPerformance, Kind::Segments, 0xE74E, L"Processor", L"Files saved at once",
+     L"How many images Save to a folder makes at the same time.",
+     L"4:| the quickest, and the most memory: some 0.3 to 0.5 GB for each 45-megapixel image, more for a lossless "
+     L"WebP.\nFewer:| less memory, and the PC stays freer for other programs.\nWhen memory is short| Deneb makes fewer "
+     L"at once by itself.",
+     nullptr, L"save-at-once", kIdCount},
     {kGpu, kPerformance, Kind::Toggle, 0xE964, L"Graphics card", L"GPU codec",
      L"Decode JPEG 2000, JPEG and JPEG XL on this PC's graphics card and integrated GPU.",
      L"On:| an NVIDIA card decodes JPEG 2000 and JPEG, for large images many times faster than the CPU and with the "
@@ -974,6 +980,7 @@ int Get(Id id, const State& st)
     const Settings& s = st.s;
     switch (id) {
     case kThreads: return s.maxThreads;
+    case kSaveAtOnce: return int(s.saveAtOnce);
     case kGpu: return s.gpuDecode;
     case kIgpu: return s.igpu;
     case kGpuBusy: return int(s.gpuBusyPercent);
@@ -1034,6 +1041,7 @@ void Set(Id id, State& st, int v)
     Settings& s = st.s;
     switch (id) {
     case kThreads: s.maxThreads = v; break;
+    case kSaveAtOnce: s.saveAtOnce = uint32_t(std::clamp(v, 1, 4)); break;
     case kGpu: s.gpuDecode = v != 0; break;
     case kIgpu: s.igpu = v != 0; break;
     case kGpuBusy: s.gpuBusyPercent = uint32_t(v); break;
@@ -1237,6 +1245,7 @@ void BuildOptions()
         swprintf(text, std::size(text), L"×%.4g per notch", gCustomWheel);
         gOpts[kWheel].push_back({wk, text, L"As Deneb.ini has it"});
     }
+    gOpts[kSaveAtOnce] = {{1, L"1"}, {2, L"2"}, {3, L"3"}, {4, L"4"}};
     gOpts[kStatusStyle] = {{int(StatusStyle::Bar), L"Bar"}, {int(StatusStyle::Island), L"Island"}};
     gOpts[kAdjustStyle] = {{int(AdjustStyle::Pads), L"Pads"}, {int(AdjustStyle::Classic), L"Classic"}};
     gOpts[kAutoStretch] = {{1, L"STF"}, {0, L"Min .. max"}};

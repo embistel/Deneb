@@ -1,8 +1,8 @@
 {
   "name": "libjxl",
   "version-semver": "0.11.2",
-  "port-version": 3,
-  "description": "JPEG XL image format reference implementation (Deneb: hooks to take frames out for the integrated GPU, their 1/8 picture early, a faster loop for lossless images)",
+  "port-version": 6,
+  "description": "JPEG XL image format reference implementation (Deneb: hooks to take frames out for the integrated GPU, their 1/8 picture early, a faster loop for lossless images; the encoder: 8- and 16-bit input converted with SIMD, steps side by side, a hook to have the block transforms' costs worked out elsewhere)",
   "homepage": "https://github.com/libjxl/libjxl",
   "license": "BSD-3-Clause",
   "dependencies": [

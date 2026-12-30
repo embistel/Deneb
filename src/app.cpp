@@ -10,6 +10,7 @@
 #include "codec/igpu.h"
 #include "codec/exrgpu.h"
 #include "codec/j2kgpu.h"
+#include "codec/jxlencgpu.h"
 #include "codec/jxlgpu.h"
 #include "codec/avifgpu.h"
 #include "codec/heifgpu.h"
@@ -4796,6 +4797,8 @@ struct FolderAsk {
     uint32_t quality = 90;
     bool lossless = false;
     bool many = false;                  // more than one file
+    const bool* gpuJph = nullptr;       // .jph files are encoded on an NVIDIA GPU, made ready as JPH is chosen (once this is true); so
+                                        // is what the graphics card does of lossy JPEG XL
     HICON pins[2] = {};                 // a pinned slot's and one not pinned
     int pinPx = 16;                     // their size
     std::vector<std::wstring> sizes;
@@ -5583,6 +5586,8 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             const UINT data = at < 0 ? 0 : UINT(SendMessageW(HWND(lp), CB_GETITEMDATA, WPARAM(at), 0));
             if (LOWORD(wp) == kFormat) {
                 ask.type = data;
+                if (data == kTypeJph && ask.gpuJph && *ask.gpuJph) nvj2k::StartEncoder();  // (half a second, while the folder is chosen)
+                if (data == kTypeJxl && !ask.lossless && ask.gpuJph && *ask.gpuJph) jxlencgpu::Start();
                 ShowFormat(dlg, ask);
             } else {  // (kept while the format changes)
                 if (data) ask.quality = data;
@@ -5730,16 +5735,19 @@ bool SameFolder(std::wstring a, std::wstring b)
 
 // name in folder, or "stem (2).ext", "stem (3).ext" ... when that is taken (as Explorer names a copy): never over
 // another file. Empty when no number up to 9999 is free.
-std::wstring FreeTarget(const std::wstring& folder, const std::wstring& name)
+std::wstring FreeTarget(const std::wstring& folder, const std::wstring& name, const std::function<bool(const std::wstring&)>& taken = {})
 {
+    const auto free = [&](const std::wstring& p) {
+        return GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES && !(taken && taken(p));
+    };
     const std::wstring first = JoinPath(folder, name);
-    if (GetFileAttributesW(first.c_str()) == INVALID_FILE_ATTRIBUTES) return first;
+    if (free(first)) return first;
     const size_t dot = name.find_last_of(L'.');
     const std::wstring stem = dot == std::wstring::npos || dot == 0 ? name : name.substr(0, dot);
     const std::wstring ext = stem.size() == name.size() ? std::wstring() : name.substr(dot);
     for (int i = 2; i < 10000; ++i) {
         const std::wstring p = JoinPath(folder, stem + L" (" + std::to_wstring(i) + L")" + ext);
-        if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) return p;
+        if (free(p)) return p;
     }
     return {};
 }
@@ -5980,6 +5988,7 @@ void App::SaveTo()
     a.text = last;
     a.slots = LoadFolderSlots();
     a.many = files.size() > 1;
+    a.gpuJph = settings_.gpuDecode ? &swapReady_ : nullptr;
     a.quality = settings_.saveQuality;
     const RecentSizes sizes = LoadRecentSizes();
     a.sizes = sizes.sizes;
@@ -13907,7 +13916,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
 // ---------------------------------------------------------------------------------------------- shared with browse.cpp
 AdjustSet XmpAdjustForm(const AdjustSet& set) { return XmpForm(set); }
 std::wstring RatingStars(int rating) { return Stars(rating); }
-std::wstring FreeFileName(const std::wstring& folder, const std::wstring& name) { return FreeTarget(folder, name); }
+std::wstring FreeFileName(const std::wstring& folder, const std::wstring& name, const std::function<bool(const std::wstring&)>& taken)
+{
+    return FreeTarget(folder, name, taken);
+}
 
 bool BatchSizeOf(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit, BatchSize& out, std::wstring& norm, std::wstring& why)
 {

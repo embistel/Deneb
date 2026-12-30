@@ -9,9 +9,11 @@
 #include "util.h"
 
 #include <zlib.h>
+#include <immintrin.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace deneb {
 
@@ -142,6 +144,34 @@ ImagePtr DecodeTiffForThumbnail(const std::function<bool(uint64_t at, void* dst,
     return DecodeForThumbnail(tiff.data(), tiff.size(), thumbSize, err, name);
 }
 
+namespace {
+// Adds up the samples of an integer image's pixels at every stepX, stepY of a part of it, each channel's in sum; how many
+// pixels. (A few thousand million at the most: 16 x 16 to 32 x 32 of 16 bits.)
+template <typename T>
+uint32_t SumSamples(const Image& img, uint32_t x0, uint32_t x1, uint32_t stepX, uint32_t y0, uint32_t y1, uint32_t stepY, double (&sum)[4])
+{
+    const uint32_t ch = img.channels;
+    x1 = std::min(x1, img.width);
+    y1 = std::min(y1, img.height);
+    uint32_t n = 0;
+    __m128i all = _mm_setzero_si128();
+    for (uint32_t y = y0; y < y1; y += stepY) {
+        const T* s = reinterpret_cast<const T*>(img.Row(y)) + size_t(x0) * ch;
+        const size_t step = size_t(stepX) * ch;
+        for (uint32_t x = x0; x < x1; x += stepX, ++n, s += step) {
+            uint64_t px = 0;
+            std::memcpy(&px, s, ch * sizeof(T));
+            const __m128i v = _mm_cvtsi64_si128(int64_t(px));
+            all = _mm_add_epi32(all, sizeof(T) == 1 ? _mm_cvtepu8_epi32(v) : _mm_cvtepu16_epi32(v));
+        }
+    }
+    alignas(16) uint32_t c[4];
+    _mm_store_si128(reinterpret_cast<__m128i*>(c), all);
+    for (uint32_t i = 0; i < ch; ++i) sum[i] = c[i];
+    return n;
+}
+}
+
 void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bgra, uint32_t& w, uint32_t& h,
     bool& hasAlpha)
 {
@@ -207,7 +237,10 @@ void MakeThumbnailBGRA(Image& img, uint32_t thumbSize, std::vector<uint32_t>& bg
                 // Sample at most ~16x16 source pixels per output pixel (fast and smooth enough).
                 const uint32_t stepY = std::max(1u, (sy1 - sy0) / 16), stepX = std::max(1u, (sx1 - sx0) / 16);
                 uint32_t n = 0;
-                for (uint32_t sy = sy0; sy < sy1; sy += stepY)
+                if (!raw && img.type != PixelType::F32) {
+                    n = img.type == PixelType::U8 ? SumSamples<uint8_t>(img, sx0, sx1, stepX, sy0, sy1, stepY, sum)
+                                                  : SumSamples<uint16_t>(img, sx0, sx1, stepX, sy0, sy1, stepY, sum);
+                } else for (uint32_t sy = sy0; sy < sy1; sy += stepY)
                     for (uint32_t sx = sx0; sx < sx1; sx += stepX, ++n) {
                         if (raw) {  // one demosaic of the sample, its three channels
                             uint16_t rgb[3];

@@ -1,10 +1,12 @@
-# Deneb's OpenJPH: the vcpkg port of 0.31.0 with one difference.
+# Deneb's OpenJPH: the vcpkg port of 0.31.0 with two differences.
 #   deneb-export.patch   openjph/ojph_deneb.h: a codestream read with create() laid out as plain data (tiles, components,
 #                        resolutions, subbands, code blocks) and its code blocks decoded one at a time on the caller's
 #                        threads (src/codec/j2kgpu.cpp: into buffers the integrated GPU reads in place, which then
 #                        inverts the wavelet and colour transforms). And mem_infile hands a code block's bytes out in
 #                        place instead of copying them (the block decoders only read them): parsing a file in memory
 #                        copies nothing, for OpenJPH's own decode too.
+#   deneb-out-of-memory.patch   the encoder's store for the coded blocks reports that there is no memory (as the rest of
+#                        OpenJPH does) instead of writing to address 0.
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO aous72/OpenJPH
@@ -15,6 +17,7 @@ vcpkg_from_github(
         xsi-strerror_r.patch
         fix-pkgconfig-library-name.patch
         deneb-export.patch
+        deneb-out-of-memory.patch
 )
 
 vcpkg_check_features(

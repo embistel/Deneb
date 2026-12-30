@@ -20,7 +20,7 @@ const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // 
 const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
 const wchar_t* const kAdjustStyleNames[] = {L"pads", L"classic"};  // AdjustStyle
 const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-as-xmp", L"vram-budget",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-at-once", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint",
@@ -853,6 +853,7 @@ void Settings::Load()
         else if (Is(key, L"fits-auto-color")) ParseBool(value, fitsAutoColor);
         else if (Is(key, L"auto-levels")) oldAutoLevels = value;  // auto-stretch until 1.7.2: stretch | min-max
         else if (Is(key, L"save-quality")) ParseQuality(value, saveQuality);
+        else if (Is(key, L"save-at-once")) { if (value.size() == 1 && value[0] >= L'1' && value[0] <= L'4') saveAtOnce = uint32_t(value[0] - L'0'); }
         else if (Is(key, L"save-as-xmp")) ParseBool(value, saveAsXmp);
         else if (Is(key, L"remember-position")) ParseBool(value, rememberPosition);
         else if (Is(key, L"window-position")) ParsePoint(value, windowPosSet, windowX, windowY);
@@ -951,6 +952,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"auto-stretch")) stretchStf = from.stretchStf;
     else if (Is(key, L"fits-auto-color")) fitsAutoColor = from.fitsAutoColor;
     else if (Is(key, L"save-quality")) saveQuality = from.saveQuality;
+    else if (Is(key, L"save-at-once")) saveAtOnce = from.saveAtOnce;
     else if (Is(key, L"save-as-xmp")) saveAsXmp = from.saveAsXmp;
     else if (Is(key, L"remember-position")) rememberPosition = from.rememberPosition;
     else if (Is(key, L"window-position")) {
@@ -1028,6 +1030,10 @@ void Settings::Save(const wchar_t* key) const
         }
         if (Is(k, L"save-quality")) {
             swprintf(step, std::size(step), L"%u", saveQuality);
+            v = step;
+        }
+        if (Is(k, L"save-at-once")) {
+            swprintf(step, std::size(step), L"%u", saveAtOnce);
             v = step;
         }
         if (Is(k, L"vram-budget")) {

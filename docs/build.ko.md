@@ -25,6 +25,8 @@ SRW·IIQ·DCR·Panasonic의 옛 RW2의 줄을 모든 스레드에서 푸는
 것, RAF와 CR3를 버퍼에서 바로 읽는 것, 부동소수점·손실 DNG와 Sony YCbCr ARW(M·S 크기)의 타일을 모든 스레드에서 푸는 것,
 LibRaw가 직접 하는 현상의 단계(이미지로 복사, 블랙 레벨, 화이트 밸런스, 색 변환, 감마 곡선을 거친 그림)를 모든 스레드에서
 하는 것입니다.
+libdeflate는 `ports\libdeflate`에서 빌드합니다. `libdeflate_deflate_compress_part`가 이어지는 스트림의 한 부분을 압축해,
+PNG의 이미지 데이터를 모든 스레드에서 나누어 압축합니다.
 tinyexr는 `ports\tinyexr`에서 빌드합니다. 스레드를 켜서 Deneb의 스레드 풀에서 돌리고, ZIP 블록은 libdeflate로 풀며, 스캔라인
 이미지는 줄을 푸는 대로 넘겨주고, 압축 없는 블록의 half 값을 half 그대로 읽을 때도(내장 GPU용) float로 읽을 때처럼
 블록 데이터의 길이를 확인합니다.
@@ -33,9 +35,10 @@ libwebp는 `ports\libwebp`에서 빌드합니다. 4분의 1 메가픽셀 이상�
 읽는 동안 다른 스레드가 변환합니다(`whole-picture-workers.patch`).
 DirectXTex는 `ports\directxtex`에서 OpenMP 없이(`BC_USE_OPENMP=OFF`) 빌드합니다. OpenMP는 Deneb가 쓰지 않는 BC6H / BC7
 압축에만 쓰이고, 켜면 `Deneb.exe`와 `DenebThumb.dll`이 시작할 때 vcomp140.dll을 불러옵니다.
-libjxl은 `ports\libjxl`에서 Deneb의 패치 세 개를 붙여 빌드합니다. 프레임을 내장 GPU에 넘기는 것(`deneb-igpu-hooks.patch`),
+libjxl은 `ports\libjxl`에서 Deneb의 패치 다섯 개를 붙여 빌드합니다. 프레임을 내장 GPU에 넘기는 것(`deneb-igpu-hooks.patch`),
 무손실 이미지의 더 빠른 루프(`deneb-fast-modular.patch`), 큰 이미지의 1/8 그림을 나머지를 디코드하는 동안 먼저 받는
-것(`deneb-dc-preview.patch`)입니다. Visual Studio의 *Windows용 C++ Clang 컴파일러*가 설치되어
+것(`deneb-dc-preview.patch`), 손실 인코딩의 계산을 줄이고 더 많이 나란히 하는 것(`deneb-fast-encode.patch`), 블록 변환을 고르는 계산을
+그래픽카드에 맡기는 것(`deneb-encode-hooks.patch`)입니다. Visual Studio의 *Windows용 C++ Clang 컴파일러*가 설치되어
 있으면 clang-cl로 컴파일합니다. 픽셀은 같고 손실 이미지의 시간은 약 0.6배입니다. 없으면 Visual C++로 컴파일하고 빌드가 그렇다고
 알립니다. 나중에 설치했다면 포트의 `port-version`을 바꿔야 합니다. 그대로 두면 vcpkg가 이미 만든 라이브러리를 씁니다. `ports`나
 `triplets`의 파일을 고치면 다음 `build.cmd`가 빌드 폴더를 다시 구성하고 vcpkg도 다시 돌립니다.

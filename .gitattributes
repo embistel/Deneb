@@ -3,3 +3,4 @@
 *.png binary
 *.cmd text eol=crlf
 *.patch text eol=lf
+*.diff text eol=lf

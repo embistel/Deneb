@@ -16,6 +16,20 @@ double NowMs();
 // Milliseconds since this process was created (GetProcessTimes), for startup measurements.
 double MsSinceProcessStart();
 
+// Uninitialised memory (operator new[]'s: it throws as that does), which GiveBlock takes back; size: what TakeBlock made
+// it. While a KeepBlocks lives (a job through many files), large blocks given back are kept, most bytes of them at once,
+// for the next to want about as much: new memory from Windows costs a clearing of each of its pages as it is first
+// touched, more of the processor than reading a picture into it does.
+void* TakeBlock(size_t n, size_t& size);
+void GiveBlock(void* p, size_t size) noexcept;
+class KeepBlocks {
+public:
+    explicit KeepBlocks(uint64_t most);
+    ~KeepBlocks();
+    KeepBlocks(const KeepBlocks&) = delete;
+    KeepBlocks& operator=(const KeepBlocks&) = delete;
+};
+
 // Uninitialised byte buffer (std::vector would zero-fill tens of MB for nothing). Its memory is its own, or memory
 // it was given with Adopt (a GPU buffer the CPU reads in place: codec/igpu.cpp), kept alive by keep until the buffer
 // lets go of it (Clear, a larger Resize, destruction).
@@ -42,8 +56,10 @@ public:
         if (n > cap_) {
             keep_.reset();
             own_.reset();  // (before the new one: not both at once)
-            own_.reset(new uint8_t[n]);
-            p_ = own_.get();
+            size_t size = 0;
+            uint8_t* const p = static_cast<uint8_t*>(TakeBlock(n, size));
+            own_ = Own(p, Giver{size});
+            p_ = p;
             cap_ = n;
         }
         n_ = n;
@@ -63,7 +79,12 @@ public:
     bool empty() const { return n_ == 0; }
     bool adopted() const { return keep_ != nullptr; }
 private:
-    std::unique_ptr<uint8_t[]> own_;
+    struct Giver {
+        size_t size = 0;
+        void operator()(uint8_t* p) const noexcept { GiveBlock(p, size); }
+    };
+    using Own = std::unique_ptr<uint8_t[], Giver>;
+    Own own_;
     std::shared_ptr<void> keep_;
     uint8_t* p_ = nullptr;
     size_t n_ = 0, cap_ = 0;
@@ -144,7 +165,8 @@ std::wstring DirectoryOf(const std::wstring& path);
 std::wstring StemOf(const std::wstring& path);
 std::string Format(const char* fmt, ...);
 
-// Runs fn(i) for i in [0, n) on a shared worker pool (calling thread participates).
+// Runs fn(i) for i in [0, n) on a shared worker pool (calling thread participates). What fn throws, on whichever thread
+// (no memory, mostly), comes out of ParallelFor once all have ended.
 void ParallelFor(size_t n, const std::function<void(size_t)>& fn);
 // Windows thread priority of the pool's workers (THREAD_PRIORITY_*; above normal by default, for the
 // viewer). The Explorer thumbnail provider lowers it so thumbnail work yields to the user's programs.
@@ -195,6 +217,8 @@ void SetMaxThreads(int n);
 // share of the cores (the loader's background read-ahead); with 1 they run on that thread alone, at its priority.
 void SetThreadLimit(unsigned n);
 unsigned ThreadLimit();  // the calling thread's own (0: none), to put back after setting another
+// One that changes while the thread works, read each time (where SetThreadLimit has set none; null: none).
+void SetThreadLimitAt(const std::atomic<unsigned>* n);
 // The calling thread's ParallelFor work is background work (the loader's read-ahead): done on a pool of its own, whose
 // threads run below normal priority, so the work of the image on screen takes the cores from it at once.
 void SetThreadBackground(bool on);

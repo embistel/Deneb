@@ -12,6 +12,12 @@
 #                            JPEG-recompressed frame, the picture at 1/8, as soon as that is there
 #                            (src/codec/jxl.cpp: a large image on screen before the rest of it is decoded). Without a
 #                            hook set on the calling thread nothing changes.
+#   deneb-fast-encode.patch  the encoder: 8 and 16-bit RGB to float with SIMD, a copy of the picture not made where it is
+#                            not looked at, and steps of a lossy encode that do not need each other side by side
+#                            (the entropy codes, the DC's channels): the same files. An RGB image taken from RGBA memory.
+#   deneb-encode-hooks.patch (on top of deneb-igpu-hooks.patch) DenebAcsHooks: a lossy encode at effort 5 asks its caller
+#                            what each block transform costs at each place (src/codec/jxlencgpu.cpp: the graphics card
+#                            works it out). Without a hook set on the calling thread nothing changes.
 #   clang-cl.toolchain.cmake (x64) compiled by Visual Studio's clang-cl where it is installed: the same pixels as of
 #                            Visual C++, a lossy image in about 0.6 of the time. Without AVX-512, as with Visual C++.
 if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64" AND NOT VCPKG_CHAINLOAD_TOOLCHAIN_FILE)
@@ -38,6 +44,8 @@ vcpkg_from_github(
         deneb-igpu-hooks.patch
         deneb-fast-modular.patch
         deneb-dc-preview.patch
+        deneb-fast-encode.patch
+        deneb-encode-hooks.patch
 )
 
 vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS

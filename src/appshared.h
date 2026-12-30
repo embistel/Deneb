@@ -21,8 +21,10 @@ std::wstring ColourSummary(const AdjustSet& set);  // in a few words: "B+12 C-5 
 std::wstring CurveIni(const Curve& c);            // as ParseCurve reads it
 bool MoveToRecycleBin(const std::wstring& path);
 std::wstring RatingStars(int rating);             // five stars (the HUD draws them gold); rejected in words
-// name in folder, or "stem (2).ext" ... when that is taken: never over another file. Empty when none is free.
-std::wstring FreeFileName(const std::wstring& folder, const std::wstring& name);
+// name in folder, or "stem (2).ext" ... when that is taken: never over another file. Empty when none is free. taken
+// (optional): paths that are not free either, though no file is there yet (those a job is writing now).
+std::wstring FreeFileName(const std::wstring& folder, const std::wstring& name,
+                          const std::function<bool(const std::wstring&)>& taken = {});
 // from copied to to through a temporary file that takes the name once it is whole. go(bytes done, of) says whether to go
 // on (false: err "cancelled", nothing left of it).
 using CopyGoOn = std::function<bool(uint64_t done, uint64_t total)>;

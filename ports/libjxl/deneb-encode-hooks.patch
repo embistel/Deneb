@@ -1,0 +1,179 @@
+diff --git a/lib/jxl/deneb_hooks.h b/lib/jxl/deneb_hooks.h
+index 94bccc3..b477da6 100644
+--- a/lib/jxl/deneb_hooks.h
++++ b/lib/jxl/deneb_hooks.h
+@@ -94,5 +94,34 @@ struct DenebDcHooks {
+ };
+ // The calling thread's, or null.
+ extern thread_local DenebDcHooks* g_deneb_dc_hooks;
++
++// A lossy encode at effort 5: the search for each block's transform, the larger part of its work, made elsewhere (the
++// GPU). For every place a transform is tried at (its own size's multiples), what it would cost there.
++struct DenebAcsFrame {
++  size_t xsize = 0, ysize = 0;      // samples, multiples of 8
++  const float* xyb[3] = {};         // X, Y, B after the inverse Gaborish
++  size_t xyb_stride = 0;            // samples a row, as the other strides
++  const float* quant = nullptr;     // the quant field, a value for each 8 x 8 block
++  size_t quant_stride = 0;
++  const float* mask = nullptr;      // the masking of the losses, a value for each sample
++  size_t mask_stride = 0;
++  // By transform (AcStrategyType), then channel: the dequantization matrix and its inverse, in the order of the
++  // coefficients.
++  const float* matrix[27][3] = {};
++  const float* inv_matrix[27][3] = {};
++  float y_to_x = 0, y_to_b = 0;     // the luma taken out of X and B
++  float cost_delta = 0, zeros_mul = 0;
++};
++struct DenebAcsHooks {
++  void* user = nullptr;
++  // Called on the calling thread for each part (2048 x 2048 at most) of a frame: true with costs[t] set for the
++  // transforms t it has (null: libjxl works them out itself), 2 floats a place: the bits (cost_delta and zeros_mul in
++  // them) and the loss, places in rows of xsize / (t's width). They stay valid until done(). False: libjxl does all.
++  bool (*costs)(void* user, const DenebAcsFrame& frame, const float* costs[27]) = nullptr;
++  // Called on the calling thread once libjxl is through with them (after a costs() that was true).
++  void (*done)(void* user) = nullptr;
++};
++// The calling thread's, or null.
++extern thread_local DenebAcsHooks* g_deneb_acs_hooks;
+ }  // namespace jxl
+ #endif
+diff --git a/lib/jxl/enc_ac_strategy.cc b/lib/jxl/enc_ac_strategy.cc
+index b789a2d..17f00bc 100644
+--- a/lib/jxl/enc_ac_strategy.cc
++++ b/lib/jxl/enc_ac_strategy.cc
+@@ -12,6 +12,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#include <iterator>
+ 
+ #include "lib/jxl/base/common.h"
+ #include "lib/jxl/memory_manager_internal.h"
+@@ -364,6 +365,16 @@ Status EstimateEntropy(const AcStrategy& acs, float entropy_mul, size_t x,
+                        float* full_scratch_space, uint32_t* quantized,
+                        float& entropy) {
+   entropy = 0.0f;
++  const float* costs = config.deneb_costs[static_cast<size_t>(acs.Strategy())];
++  if (costs) {
++    const size_t cx = acs.covered_blocks_x();
++    const float* at = costs + 2 * (y / 8 / acs.covered_blocks_y() *
++                                       (config.deneb_xblocks / cx) +
++                                   x / 8 / cx);
++    entropy = at[0] * entropy_mul;
++    entropy += config.info_loss_multiplier * at[1];
++    return true;
++  }
+   float* mem = full_scratch_space;
+   float* scratch_space = full_scratch_space + AcStrategy::kMaxCoeffArea;
+   const size_t size = (1 << acs.log2_covered_blocks()) * kDCTBlockSize;
+@@ -1050,6 +1061,53 @@ HWY_AFTER_NAMESPACE();
+ namespace jxl {
+ HWY_EXPORT(ProcessRectACS);
+ 
++thread_local DenebAcsHooks* g_deneb_acs_hooks = nullptr;
++
++void AcStrategyHeuristics::DenebCosts(const FrameDimensions& frame_dim,
++                                      const ColorCorrelationMap& cmap) {
++  const DenebAcsHooks* hooks = g_deneb_acs_hooks;
++  // (At effort 5 alone the places are multiples of the transform's size.)
++  if (!hooks || !hooks->costs || cparams.speed_tier != SpeedTier::kHare ||
++      !config.masking1x1_field_row) {
++    return;
++  }
++  static_assert(AcStrategy::kNumValidStrategies == 27, "DenebAcsFrame");
++  DenebAcsFrame f;
++  f.xsize = frame_dim.xsize_blocks * kBlockDim;
++  f.ysize = frame_dim.ysize_blocks * kBlockDim;
++  if (config.mask1x1_xsize < f.xsize) return;
++  for (size_t c = 0; c < 3; ++c) f.xyb[c] = config.src_rows[c];
++  f.xyb_stride = config.src_stride;
++  f.quant = config.quant_field_row;
++  f.quant_stride = config.quant_field_stride;
++  f.mask = config.masking1x1_field_row;
++  f.mask_stride = config.masking1x1_field_stride;
++  for (size_t t = 0; t < static_cast<size_t>(AcStrategyType::DCT128X128); ++t) {
++    for (size_t c = 0; c < 3; ++c) {
++      f.matrix[t][c] = config.dequant->Matrix(static_cast<AcStrategyType>(t), c);
++      f.inv_matrix[t][c] =
++          config.dequant->InvMatrix(static_cast<AcStrategyType>(t), c);
++    }
++  }
++  f.y_to_x = cmap.base().YtoXRatio(0);
++  f.y_to_b = cmap.base().YtoBRatio(0);
++  f.cost_delta = config.cost_delta;
++  f.zeros_mul = config.zeros_mul;
++  const float* costs[AcStrategy::kNumValidStrategies] = {};
++  if (!hooks->costs(hooks->user, f, costs)) return;
++  std::copy(std::begin(costs), std::end(costs), config.deneb_costs);
++  config.deneb_xblocks = frame_dim.xsize_blocks;
++  config.deneb_hooks = hooks;
++}
++
++void AcStrategyHeuristics::DenebDone() {
++  if (!config.deneb_hooks) return;
++  if (config.deneb_hooks->done) config.deneb_hooks->done(config.deneb_hooks->user);
++  config.deneb_hooks = nullptr;
++  std::fill(std::begin(config.deneb_costs), std::end(config.deneb_costs),
++            nullptr);
++}
++
+ Status AcStrategyHeuristics::Init(const Image3F& src, const Rect& rect_in,
+                                   const ImageF& quant_field, const ImageF& mask,
+                                   const ImageF& mask1x1,
+@@ -1137,6 +1195,7 @@ Status AcStrategyHeuristics::ProcessRect(const Rect& rect,
+ Status AcStrategyHeuristics::Finalize(const FrameDimensions& frame_dim,
+                                       const AcStrategyImage& ac_strategy,
+                                       AuxOut* aux_out) {
++  DenebDone();
+   // Accounting and debug output.
+   if (aux_out != nullptr) {
+     aux_out->num_small_blocks =
+diff --git a/lib/jxl/enc_ac_strategy.h b/lib/jxl/enc_ac_strategy.h
+index 9d7ec6c..1e110e9 100644
+--- a/lib/jxl/enc_ac_strategy.h
++++ b/lib/jxl/enc_ac_strategy.h
+@@ -13,6 +13,7 @@
+ #include "lib/jxl/base/compiler_specific.h"
+ #include "lib/jxl/base/rect.h"
+ #include "lib/jxl/base/status.h"
++#include "lib/jxl/deneb_hooks.h"
+ #include "lib/jxl/chroma_from_luma.h"
+ #include "lib/jxl/enc_cache.h"
+ #include "lib/jxl/enc_params.h"
+@@ -45,6 +46,10 @@ struct ACSConfig {
+   float info_loss_multiplier;
+   float cost_delta;
+   float zeros_mul;
++  // Deneb (deneb_hooks.h): what a transform costs at its places, null where it is worked out here.
++  const float* deneb_costs[AcStrategy::kNumValidStrategies] = {};
++  size_t deneb_xblocks = 0;
++  const DenebAcsHooks* deneb_hooks = nullptr;
+   const float& Pixel(size_t c, size_t x, size_t y) const {
+     return src_rows[c][y * src_stride + x];
+   }
+@@ -72,6 +77,11 @@ struct AcStrategyHeuristics {
+   Status Init(const Image3F& src, const Rect& rect_in,
+               const ImageF& quant_field, const ImageF& mask,
+               const ImageF& mask1x1, DequantMatrices* matrices);
++  // Deneb: asks the calling thread's hooks for the costs, after Init; and through with them (Finalize, or a failure).
++  void DenebCosts(const FrameDimensions& frame_dim,
++                  const ColorCorrelationMap& cmap);
++  void DenebDone();
++  ~AcStrategyHeuristics() { DenebDone(); }
+   Status PrepareForThreads(std::size_t num_threads);
+   Status ProcessRect(const Rect& rect, const ColorCorrelationMap& cmap,
+                      AcStrategyImage* ac_strategy, size_t thread);
+diff --git a/lib/jxl/enc_heuristics.cc b/lib/jxl/enc_heuristics.cc
+index b77eaf2..ab85fd6 100644
+--- a/lib/jxl/enc_heuristics.cc
++++ b/lib/jxl/enc_heuristics.cc
+@@ -1144,6 +1144,9 @@ Status LossyFrameHeuristics(const FrameHeader& frame_header,
+   JXL_RETURN_IF_ERROR(acs_heuristics.Init(*opsin, rect, initial_quant_field,
+                                           initial_quant_masking,
+                                           initial_quant_masking1x1, &matrices));
++  if (!cparams.disable_perceptual_optimizations) {
++    acs_heuristics.DenebCosts(frame_dim, cmap);
++  }
+ 
+   auto process_tile = [&](const uint32_t tid, const size_t thread) -> Status {
+     size_t n_enc_tiles = DivCeil(frame_dim.xsize_blocks, kEncTileDimInBlocks);

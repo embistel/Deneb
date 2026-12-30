@@ -28,6 +28,8 @@ longest codes start), the rows of SRW, IIQ, DCR and Panasonic's older RW2 on all
 CR3 read straight from the buffer, the tiles of floating point and lossy DNGs and of Sony's YCbCr ARW (M and S sizes)
 on all threads, and the steps of LibRaw's own development (the copy into its image, black level, white balance, colour
 conversion, the picture through the gamma curve) on all threads (`*.patch` there).
+libdeflate is built from `ports\libdeflate`: `libdeflate_deflate_compress_part` compresses a part of a stream that goes on,
+so that a PNG's image data is compressed on every thread.
 tinyexr is built from `ports\tinyexr`: its threads on, run on Deneb's thread pool, ZIP blocks inflated by libdeflate,
 a scanline image's rows handed over as they are decoded, and an uncompressed block's halves checked against its data
 when they are read as halves (for the integrated GPU) as they are when read as floats.
@@ -37,9 +39,11 @@ convert the rows read, a lossless one's pixels read while others transform and c
 (`whole-picture-workers.patch`).
 DirectXTex is built from `ports\directxtex` without OpenMP (`BC_USE_OPENMP=OFF`): it would run only the BC6H / BC7
 compression Deneb does not use, and `Deneb.exe` and `DenebThumb.dll` would load vcomp140.dll at start.
-libjxl is built from `ports\libjxl` with three patches of Deneb's: frames handed to the integrated GPU
-(`deneb-igpu-hooks.patch`), a faster loop for lossless images (`deneb-fast-modular.patch`) and the 1/8 picture of a large
-image given while the rest is decoded (`deneb-dc-preview.patch`). It is compiled by Visual
+libjxl is built from `ports\libjxl` with five patches of Deneb's: frames handed to the integrated GPU
+(`deneb-igpu-hooks.patch`), a faster loop for lossless images (`deneb-fast-modular.patch`), the 1/8 picture of a large
+image given while the rest is decoded (`deneb-dc-preview.patch`), less work and more of it side by side in a lossy encode
+(`deneb-fast-encode.patch`) and the search for its block transforms done on the graphics card
+(`deneb-encode-hooks.patch`). It is compiled by Visual
 Studio's clang-cl if the part *C++ Clang Compiler for Windows* is installed: the same pixels, a lossy image in about 0.6 of
 the time. Without that part Visual C++ compiles it and the build says so. After installing the part, change the port's
 `port-version`, or vcpkg takes the library it has.

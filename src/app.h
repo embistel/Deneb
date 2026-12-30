@@ -1070,6 +1070,9 @@ private:
         std::atomic<bool> posted{false};    // a message is on its way to the window
         size_t ok = 0, skipped = 0, failed = 0;
         std::wstring firstError;
+        std::vector<Progress*> encoding;    // SaveTo: the encoders at work, for a cancel to stop (under m)
+        uint32_t atOnce = 1;                // SaveTo: how many files are on their way at once
+        uint64_t memory = 0;                // SaveTo: what the files on their way at once may take, in bytes
         // the job's choices
         std::wstring folder;                // where to
         bool Leaves() const { return kind == BatchKind::Move || kind == BatchKind::Delete; }  // the files go from the list

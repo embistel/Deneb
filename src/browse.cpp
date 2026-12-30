@@ -5,18 +5,26 @@
 #include "adjustgpu.h"
 #include "appshared.h"
 #include "codec/codec.h"
+#include "codec/jxlencgpu.h"
+#include "codec/nvj2k.h"
 #include "dirlist.h"
 #include "thumbnail.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <winioctl.h>
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cwchar>
 #include <functional>
+#include <mutex>
+#include <optional>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace deneb {
 
@@ -151,12 +159,15 @@ bool LosslessOwn(unsigned type, const Image& img) { return type == kBatchWebp ? 
 enum class Outcome { Done, Skipped, Failed, Stopped };  // Stopped: by Esc, the file as it was
 
 // img written as path in type (through a temporary file), with meta (ICC, EXIF), and xmp (null: none) inside it, or
-// beside it for a .jph or a .bmp. lossless: WebP's and JPEG XL's. stop: set while it is encoded, nothing is written.
+// beside it for a .jph or a .bmp. lossless: WebP's and JPEG XL's. progress: cancelled while it is encoded, the encoder
+// stops where it is and nothing is written. encoded: called with the file's size when all of it is in memory and only the
+// disk is left: img may go then (a TIFF is written as it is encoded: not called).
 bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int quality, bool lossless, SourceMeta& meta, const Xmp* xmp,
-                std::string& err, const std::atomic<bool>& stop)
+                std::string& err, Progress& progress, const std::function<void(uint64_t)>& encoded)
 {
     const auto put = [&](const Buffer& data) {
-        if (stop) { err = "cancelled"; return false; }
+        if (progress.Cancelled()) { err = "cancelled"; return false; }
+        encoded(data.size());
         return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err); });
     };
     std::unique_ptr<Xmp> stamped;
@@ -167,14 +178,14 @@ bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int q
     if (stamped && (type == kBatchTiff || type == kBatchJxl)) meta.xmp = stamped->Serialize(kXmpPadding);  // a TIFF's tag 700, a JPEG XL's box
     if (type == kBatchTiff)
         return WriteFileSafely(path, err, [&](const std::wstring& tmp) {
-            if (!EncodeTiff(img, tmp, err, &meta)) return false;
-            if (stop) err = "cancelled";
-            return !stop;
+            if (!EncodeTiff(img, tmp, err, &meta, &progress)) return false;
+            if (progress.Cancelled()) err = "cancelled";
+            return !progress.Cancelled();
         });
     Buffer data;
     if (type == kBatchJph) {
         std::string via;
-        if (!EncodeHostJph(img, data, err, via)) return false;
+        if (!EncodeHostJph(img, data, err, via, &progress)) return false;
         AddJphExif(data, meta, img.width, img.height);
         if (!put(data)) return false;
         // The XMP beside it (name.jph.xmp); one there before goes when there is none now.
@@ -185,11 +196,11 @@ bool WriteImage(const Image& img, const std::wstring& path, unsigned type, int q
         return true;
     }
     bool ok = false;
-    if (type == kBatchJpeg) ok = EncodeJpeg(img, quality, data, err, &meta);
-    else if (type == kBatchWebp) ok = EncodeWebp(img, quality, lossless, data, err, &meta);
-    else if (type == kBatchJxl) ok = EncodeJxl(img, quality, lossless, data, err, &meta);  // (its XMP is in, from meta)
+    if (type == kBatchJpeg) ok = EncodeJpeg(img, quality, data, err, &meta, &progress);
+    else if (type == kBatchWebp) ok = EncodeWebp(img, quality, lossless, data, err, &meta, &progress);
+    else if (type == kBatchJxl) ok = EncodeJxl(img, quality, lossless, data, err, &meta, &progress);  // (its XMP is in, from meta)
     else if (type == kBatchBmp) ok = EncodeBmp(img, data, err);
-    else ok = EncodePng(img, data, err, &meta);
+    else ok = EncodePng(img, data, err, &meta, &progress);
     // (JPEG XL has its XMP as a box, from meta; a BMP's goes beside it, below)
     if (!ok || (stamped && type != kBatchJxl && type != kBatchBmp && !EmbedXmp(data, stamped.get(), err))) return false;
     if (!put(data)) return false;
@@ -262,6 +273,212 @@ ImagePtr PictureOf(Image& img, uint32_t side)
     img.statsValid = stats;  // (what is written of img is as without its picture)
     return p;
 }
+
+// The memory a file takes on its way through a Save to, decoded as img and written as type: the image (as made another
+// size too), its file, and what the encoder works in (bytes a pixel of an RGB image, a little more than measured).
+uint64_t MemoryToWrite(const Image& img, uint64_t file, const Image& sized, unsigned type, bool lossless)
+{
+    const uint64_t px = uint64_t(sized.width) * sized.height, deep = BytesPerSample(sized.type);
+    const uint64_t pixels = file + img.TotalBytes() + (&sized != &img ? sized.TotalBytes() : 0);
+    // (JPEG XL is written 2048 x 2048 at a time, straight from the pixels: 45 MP took a quarter of a gigabyte.)
+    if (type == kBatchJxl) return pixels + std::min<uint64_t>(px, 2048 * 2048) * 64 + px * sized.channels * deep / (lossless ? 1 : 3);
+    if (type == kBatchJpeg) return pixels + px * 2;  // (strip by strip, too: the file, twice, and its strips' own)
+    const uint64_t work = type == kBatchWebp ? (lossless ? 32 : 6) : 6 * deep;
+    return pixels + px * work * (sized.channels >= 3 ? 3 : 1) / 3;
+}
+
+uint64_t SizeOfFile(const std::wstring& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a) ? uint64_t(a.nFileSizeHigh) << 32 | a.nFileSizeLow : 0;
+}
+
+// Whether path is on a drive whose head has to move (a hard disk): files read from it at once are read slower than one
+// after another. False where that is not known (a network drive).
+bool OnHardDisk(const std::wstring& path)
+{
+    wchar_t volume[MAX_PATH] = {}, name[MAX_PATH] = {};
+    if (!GetVolumePathNameW(path.c_str(), volume, MAX_PATH) || !GetVolumeNameForVolumeMountPointW(volume, name, MAX_PATH)) return false;
+    std::wstring device = name;
+    while (!device.empty() && device.back() == L'\\') device.pop_back();
+    const HANDLE h = CreateFileW(device.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    STORAGE_PROPERTY_QUERY query{StorageDeviceSeekPenaltyProperty, PropertyStandardQuery, {}};
+    DEVICE_SEEK_PENALTY_DESCRIPTOR seek{};
+    DWORD got = 0;
+    const bool known = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), &seek, sizeof(seek), &got, nullptr) &&
+                       got >= sizeof(seek);
+    CloseHandle(h);
+    return known && seek.IncursSeekPenalty;
+}
+
+// The files of a Save to, several on their way at once (Settings > Files saved at once): no encoder keeps every core busy
+// all the time, so files side by side make the job quicker. They are taken in their order, fewer of them where memory does
+// not hold as many. A file that is encoded gives its memory and its place to the next while it is written. The first is
+// alone: what a file takes is known after it. The one begun first has most of the threads, so that they are done one after
+// another, not all at the same time.
+class FileLanes {
+public:
+    struct Turn {
+        size_t file = 0;
+        uint64_t bytes = 0, held = 0;  // the file's size; the memory counted for it
+        bool alone = true;             // no other is on its way beside it
+        bool taken = false;            // Take gave it (a file tried again has its turn without)
+        bool writing = false;          // encoded: only the disk is left
+        std::atomic<unsigned> threads{0};  // its share of them now
+    };
+
+    // atOnce: how many are on their way together, not counting those being written. memory: the most they may take in all.
+    FileLanes(const std::vector<std::wstring>& files, size_t atOnce, uint64_t memory, const std::atomic<bool>& cancel)
+        : files_(files), lanes_(std::clamp<size_t>(atOnce, 1, std::max<size_t>(files.size(), 1))), memory_(memory), cancel_(cancel),
+          named_(files.size(), 0), name_(files.size()), before_(files.size(), kNone)
+    {
+        // Two files of one name but for their type (a.bmp, a.png) want the same name when they are written as one type:
+        // the first in the list has it, as when they were written one after another.
+        std::unordered_map<std::wstring, size_t> last;
+        for (size_t i = 0; i < files.size(); ++i) {
+            const auto [it, fresh] = last.try_emplace(ToLower(StemOf(files[i])), i);
+            if (!fresh) before_[i] = std::exchange(it->second, i);
+        }
+        all_ = MaxThreads();
+        hardDisk_ = !files.empty() && OnHardDisk(files.front());
+    }
+    size_t Lanes() const { return std::min(lanes_ + 2, files_.size()); }  // the job's threads: two may be writing
+
+    // The next file for the calling thread, once there is room for it: false when there is none (or the job is cancelled).
+    // The thread's share of the threads is set for it (SetThreadLimitAt).
+    bool Take(Turn& t)
+    {
+        std::lock_guard inOrder(order_);  // (the one waiting for room is the next one: none overtakes it)
+        if (next_ >= files_.size()) return false;
+        t.taken = t.writing = false;
+        t.bytes = SizeOfFile(files_[next_]);
+        const std::wstring ext = ExtensionOf(files_[next_]);
+        std::unique_lock lk(m_);
+        bool known = false;
+        for (;;) {
+            if (cancel_) return false;
+            // Of a type not met yet, a few at once until one of them is decoded.
+            const auto seen = seen_.find(ext);
+            known = !seen_.empty();
+            t.held = !known ? memory_ : seen == seen_.end() ? std::max(memory_ / 4, t.bytes) : uint64_t(double(t.bytes) * seen->second.memory / seen->second.files);
+            if ((!running_ && inUse_ < memory_) || (known && running_ < lanes_ && inUse_ + t.held <= memory_)) break;
+            changed_.wait_for(lk, std::chrono::milliseconds(50));  // (a cancel does not wake it)
+        }
+        t.file = next_++;
+        t.taken = true;
+        side_ = known ? std::clamp<uint64_t>(memory_ / std::max<uint64_t>(t.held, 1), 1, lanes_) : 1;
+        inUse_ += t.held;
+        ++running_;
+        on_.push_back(&t);
+        t.alone = Share() <= 1;
+        SetThreadLimitAt(&t.threads);
+        return true;
+    }
+    // What the file takes, once it is decoded: the next ones of its type are counted by it.
+    void Takes(Turn& t, uint64_t bytes)
+    {
+        std::lock_guard lk(m_);
+        inUse_ = inUse_ - t.held + bytes;
+        t.held = bytes;
+        if (t.bytes) {
+            Seen& s = seen_[ExtensionOf(files_[t.file])];
+            s.memory += double(bytes);
+            s.files += double(t.bytes);
+        }
+        changed_.notify_all();
+    }
+    // It is encoded, its pixels gone: what is held of it is the file, bytes large, on its way to the disk.
+    void Encoded(Turn& t, uint64_t bytes)
+    {
+        std::lock_guard lk(m_);
+        if (!t.taken || t.writing) return;
+        t.writing = true;
+        inUse_ = inUse_ - t.held + bytes;
+        t.held = bytes;
+        --running_;
+        std::erase(on_, &t);
+        Share();
+        changed_.notify_all();
+    }
+    void Over(Turn& t)
+    {
+        SetThreadLimitAt(nullptr);
+        std::lock_guard lk(m_);
+        inUse_ -= t.held;
+        t.held = 0;
+        if (!t.writing) --running_;
+        std::erase(on_, &t);
+        Share();
+        named_[t.file] = 1;  // (it wants no name any more, if it had none)
+        changed_.notify_all();
+    }
+    // A free name in folder for a file, no other's of the job either (its file may not be there yet). Empty: none is
+    // free, or the job is cancelled.
+    std::wstring Claim(const Turn& t, const std::wstring& folder, const std::wstring& name)
+    {
+        std::unique_lock lk(m_);
+        while (before_[t.file] != kNone && !named_[before_[t.file]]) {
+            if (cancel_) return {};
+            changed_.wait_for(lk, std::chrono::milliseconds(50));
+        }
+        claimed_.erase(name_[t.file]);  // (one it had when it failed: it is tried again)
+        const std::wstring path = FreeFileName(folder, name, [&](const std::wstring& p) { return claimed_.count(ToLower(p)) != 0; });
+        name_[t.file] = ToLower(path);
+        if (!path.empty()) claimed_.insert(name_[t.file]);
+        named_[t.file] = 1;
+        changed_.notify_all();
+        return path;
+    }
+    // On a hard disk, the file read into Windows' cache, one at a time and from its start to its end: what decodes it finds
+    // it there. Nothing on other drives, and for a file that is no small part of the memory (it is read as it is decoded).
+    void ReadIn(const Turn& t)
+    {
+        if (!hardDisk_ || t.alone || !t.bytes || t.bytes > FreeMemory() / 8) return;
+        std::lock_guard one(disk_);
+        const HANDLE h = CreateFileW(files_[t.file].c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                     OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        Buffer piece(size_t(4) << 20);
+        DWORD got = 0;
+        while (!cancel_ && ReadFile(h, piece.data(), DWORD(piece.size()), &got, nullptr) && got) {}
+        CloseHandle(h);
+    }
+
+private:
+    // The threads shared among the files side by side, those on their way and those to come; how many files that is.
+    uint64_t Share()
+    {
+        const uint64_t side = std::max<uint64_t>(std::clamp<uint64_t>(files_.size() - next_ + running_, 1, side_), on_.size());
+        for (uint64_t i = 0; i < on_.size(); ++i) {
+            // All to the one begun first, half to the others: the pool's threads come to them as it leaves some idle. The
+            // job's first ones get few until the one before them is done: begun together they would end together, and so
+            // all those after them, four files at a time and then none for a while.
+            on_[i]->threads = !i ? all_ : std::max(on_[i]->file < side ? all_ / unsigned(8 * i) : all_ / 2, 2u);
+        }
+        return side;
+    }
+    static constexpr size_t kNone = ~size_t(0);
+    const std::vector<std::wstring>& files_;
+    const size_t lanes_;
+    const uint64_t memory_;
+    const std::atomic<bool>& cancel_;
+    bool hardDisk_ = false;
+    std::mutex order_, m_, disk_;
+    std::condition_variable changed_;
+    size_t next_ = 0, running_ = 0;
+    uint64_t inUse_ = 0, side_ = 1;  // side_: as many files side by side as there is room for
+    unsigned all_ = 1;
+    std::vector<Turn*> on_;  // those on their way and not yet encoded, in the order they were begun
+    struct Seen {
+        double memory = 0, files = 0;  // what those decoded take, and the size of their files
+    };
+    std::unordered_map<std::wstring, Seen> seen_;  // by type: a small file of a large flat image says nothing of the others
+    std::vector<uint8_t> named_;                 // has its name, or wants none
+    std::vector<std::wstring> name_;             // the name it has, in lower case
+    std::vector<size_t> before_;                 // the file before it with the same stem
+    std::unordered_set<std::wstring> claimed_;   // the job's names, in lower case
+};
 
 }  // namespace
 
@@ -1188,6 +1405,11 @@ void App::StartSaveTo(const std::wstring& title, const std::wstring& folder, std
             if (fa) b->edits.emplace(ToLower(f), XmpAdjustForm(fa->set));
         }
     }
+    // .jph files are encoded on the GPU many times as fast as by OpenJPH, which has one thread. A folder with no JPEG or
+    // JPEG 2000 file (BMPs) has not started it yet: the dialog did as JPH was chosen, or it starts here (never with the
+    // GPU codec off), and the job's threads wait for it (RunBatch).
+    if (b->type == kBatchJph && settings_.gpuDecode && swapReady_) nvj2k::StartEncoder();
+    if (b->type == kBatchJxl && !b->lossless && settings_.gpuDecode && swapReady_) jxlencgpu::Start();
     LaunchBatch(std::move(b));
 }
 
@@ -1247,6 +1469,8 @@ void App::LaunchBatch(std::unique_ptr<Batch> b)
     b->lens = settings_.lensCorrection;
     b->cameraColor = settings_.cameraColor;
     b->notify = hwnd_;
+    b->memory = std::max(std::min(ramBudget_, FreeMemory() / 2), uint64_t(256) << 20);
+    b->atOnce = settings_.saveAtOnce;
     Batch* job = b.get();
     batch_ = std::move(b);
     Log("batch: %s, %zu files", WideToUtf8(job->title).c_str(), job->files.size());
@@ -1255,8 +1479,11 @@ void App::LaunchBatch(std::unique_ptr<Batch> b)
         const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
         RunBatch(*job);
         if (com) CoUninitialize();
+        const bool jph = job->type == kBatchJph, jxl = job->type == kBatchJxl;
         job->finished = true;
         PostMessageW(job->notify, kMsgBatch, 0, 0);
+        if (jph) std::thread(nvj2k::TrimEncoder).detach();  // (a tenth of a second, which nothing waits for)
+        if (jxl) jxlencgpu::Stop();
     });
     BatchFollow();
     Invalidate();
@@ -1268,9 +1495,27 @@ void App::RunBatch(Batch& b)
     const auto post = [&] {
         if (!b.posted.exchange(true) && !PostMessageW(b.notify, kMsgBatch, 0, 0)) b.posted = false;
     };
-    // The file it is on, decoded, for the window to show while it is written (set: the colour edit its XMP keeps).
-    const auto show = [&](size_t i, Image& img, const Xmp* xmp) {
+    // Save to's files go several at once (FileLanes), the other jobs' one after another.
+    // What goes from file to file (KeepBlocks): as much as a file's own, or a quarter of the memory.
+    std::optional<KeepBlocks> keep;
+    const uint64_t kept = b.kind == BatchKind::SaveTo && b.files.size() > 1 ? std::min(b.memory / 4, uint64_t(512) << 20) : 0;
+    if (kept) keep.emplace(kept);
+    FileLanes lanes(b.files, b.atOnce, b.memory - kept, b.cancel);
+    // The highlight goes on to file i, never back.
+    const auto reach = [&b](size_t i) {
+        size_t was = b.at;
+        while (was < i && !b.at.compare_exchange_weak(was, i)) {}
+    };
+    std::atomic<double> pictureAt{-1e9};
+    // The file it is on, decoded, for the window to show while it is written (set: the colour edit its XMP keeps). Of
+    // files side by side, those that come well after the last one shown, and the highlight goes to them with it.
+    const auto show = [&](const FileLanes::Turn& t, Image& img, const Xmp* xmp) {
+        const size_t i = t.file;
         const double t0 = NowMs();
+        if (!t.alone) {
+            double was = pictureAt;
+            if (i < b.at || (i + 1 < b.files.size() && t0 - was < 200) || !pictureAt.compare_exchange_strong(was, t0)) return;
+        }
         const ImagePtr p = PictureOf(img, b.pictureSide);
         if (!p) return;
         AdjustSet set;
@@ -1278,19 +1523,47 @@ void App::RunBatch(Batch& b)
         if (LogEnabled()) Log("batch: a picture of %ux%u in %.1f ms", p->width, p->height, NowMs() - t0);
         {
             std::lock_guard lk(b.m);
+            if (i < b.at) return;
+            reach(i);
             b.picture = p;
             b.pictureOf = i;
             b.pictureSet = std::move(set);
         }
         post();
     };
-    for (size_t i = 0; i < b.files.size(); ++i) {
-        if (b.cancel) break;
+    // The GPU's .jph encoder while it starts (StartSaveTo), until 3 s into the job (OpenJPH encodes if it is not up by
+    // then). Not started, or not to be had: no wait.
+    const double encoderBy = NowMs() + 3000;
+    const auto awaitEncoder = [&] {
+        while (!b.cancel && nvj2k::GetState() == nvj2k::State::Initializing && NowMs() < encoderBy) nvj2k::WaitReady(50);
+    };
+    // An encoder at work, which a cancel stops (CancelBatch).
+    struct Encoding {
+        Batch& b;
+        Progress progress;
+        explicit Encoding(Batch& of) : b(of)
+        {
+            std::lock_guard lk(b.m);
+            b.encoding.push_back(&progress);
+            if (b.cancel) progress.Cancel();
+        }
+        ~Encoding()
+        {
+            std::lock_guard lk(b.m);
+            std::erase(b.encoding, &progress);
+        }
+    };
+    std::vector<size_t> again;  // files that failed with others on their way: once more, alone (under b.m)
+    // One file: false when the job stops at it. last: not tried again.
+    const auto one = [&](FileLanes::Turn& t, bool last) {
+        const size_t i = t.file;
         const std::wstring& path = b.files[i];
         const double t0 = NowMs();
-        b.part = 0;
-        b.at = i;
-        post();
+        if (t.alone) {
+            b.part = 0;
+            reach(i);
+            post();
+        }
         std::string err;
         Outcome out = Outcome::Failed;
         std::wstring made, became;
@@ -1298,14 +1571,14 @@ void App::RunBatch(Batch& b)
         bool lookLeft = false;  // SaveTo: a preset's stretch or colour map was left out on it
         // The file as it is to the job's folder, copied or moved (never over another file).
         const auto send = [&](bool move) {
-            const std::wstring target = FreeFileName(b.folder, FileNameOf(path));
+            const std::wstring target = lanes.Claim(t, b.folder, FileNameOf(path));
             if (target.empty()) {
                 err = "no free name";
                 return Outcome::Failed;
             }
             double posted = NowMs();
             if (!SendFileTo(path, target, move, [&](uint64_t done, uint64_t total) {
-                    b.part = total ? double(done) / double(total) : 0.0;
+                    if (t.alone) b.part = total ? double(done) / double(total) : 0.0;
                     if (const double now = NowMs(); now - posted > 30) {  // the bar goes on within a large file
                         posted = now;
                         post();
@@ -1327,6 +1600,7 @@ void App::RunBatch(Batch& b)
                 // the type already, no colour edit to put into the pixels or to keep in its XMP, no size) is copied
                 // as it is, with its sidecars.
                 const unsigned own = TypeOfExt(ext);
+                lanes.ReadIn(t);
                 Xmp xmp;
                 const std::string packet = ReadXmpPacket(path);
                 bool hasXmp = !packet.empty() && xmp.Parse(packet);
@@ -1343,7 +1617,8 @@ void App::RunBatch(Batch& b)
                 if (typed && !b.preset && !bake && !touch && b.size.empty()) { out = send(false); break; }
                 ImagePtr img = DecodeForBatch(path, b.gpuRaw, b.lens, b.cameraColor, err, b.cancel);
                 if (!img) break;
-                show(i, *img, hasXmp ? &xmp : nullptr);
+                const double decoded = NowMs();
+                show(t, *img, hasXmp ? &xmp : nullptr);
                 // A colour preset: its colour edit in place of that one (on what kind of image, the pixels say), and its
                 // stretch, colour map and relief into the pixels of a gray image; an XMP has no place for them.
                 PresetLook look;
@@ -1357,7 +1632,7 @@ void App::RunBatch(Batch& b)
                     if (typed && !bake && !touch && !looks && b.size.empty()) { out = send(false); break; }
                 }
                 hasXmp = hasXmp || (!b.bake && other && !set.Empty());  // a colour edit of its own, in an XMP of its own if the file had none
-                const ImagePtr read = img;  // (as decoded: how its file keeps it, LosslessOwn)
+                const bool ownLossless = LosslessOwn(b.type ? b.type : own, *img);  // (as its file keeps it)
                 if (looks && !(img = PutPresetLook(img, look, bake ? set : AdjustSet{}))) { err = "out of memory"; break; }
                 // As it is: its own type, or PNG for one Deneb cannot write. A type chosen that cannot hold the image
                 // (JPEG, WebP, BMP: 8-bit; JPEG XL: no float) leaves the file alone, as the dialog's note says.
@@ -1366,7 +1641,7 @@ void App::RunBatch(Batch& b)
                 const bool cannot = (narrow && (img->type == PixelType::F32 || img->color.IsHdr())) || (type == kBatchJxl && img->type == PixelType::F32);
                 if (b.type && cannot) { out = Outcome::Skipped; break; }
                 if (!b.type && (!type || cannot)) type = kBatchPng;
-                const bool lossless = b.type ? b.lossless : LosslessOwn(type, *read);
+                const bool lossless = b.type ? b.lossless : type == own && ownLossless;
                 // The colour edit, into the pixels and out of the XMP (a K curve is of a CMYK picture's inks); the
                 // window's or a preset's, not baked, kept in the copy's XMP, as Ctrl+S keeps it in a file's.
                 if (bake && !looks) {
@@ -1395,9 +1670,21 @@ void App::RunBatch(Batch& b)
                 meta.orientation = 1;  // (the decoder turned the pixels)
                 if (looks && look.Drawn()) meta.icc = Buffer();  // a colour map's colours are sRGB, not the file's profile's
                 if (hasXmp) xmp.DropPixelFields();
-                const std::wstring target = FreeFileName(b.folder, StemOf(path) + L"." + ExtOfType(type));
+                const std::wstring target = lanes.Claim(t, b.folder, StemOf(path) + L"." + ExtOfType(type));
                 if (target.empty()) { err = "no free name"; break; }
-                if (!WriteImage(*sized, target, type, b.quality, lossless, meta, hasXmp ? &xmp : nullptr, err, b.cancel)) break;
+                lanes.Takes(t, MemoryToWrite(*img, t.bytes, *sized, type, lossless));
+                if (type == kBatchJph) awaitEncoder();
+                Encoding encoding(b);
+                const double begun = NowMs();
+                const auto encoded = [&](uint64_t bytes) {
+                    if (LogEnabled())
+                        Log("batch: %s: decoded in %.0f ms, waited %.0f ms, encoded in %.0f ms, %.1f MB", WideToUtf8(FileNameOf(path)).c_str(),
+                            decoded - t0, begun - decoded, NowMs() - begun, double(bytes) / (1 << 20));
+                    img.reset();
+                    sized.reset();
+                    lanes.Encoded(t, bytes);
+                };
+                if (!WriteImage(*sized, target, type, b.quality, lossless, meta, hasXmp ? &xmp : nullptr, err, encoding.progress, encoded)) break;
                 made = target;
                 out = Outcome::Done;
                 break;
@@ -1419,10 +1706,18 @@ void App::RunBatch(Batch& b)
             out = Outcome::Failed;
         }
         if (out == Outcome::Failed && b.cancel) out = Outcome::Stopped;
+        // Beside others (the first has them too, once it is decoded) it may have been the memory that was short, or the
+        // GPU's: tried again when they are done.
+        if (out == Outcome::Failed && b.kind == BatchKind::SaveTo && b.files.size() > 1 && !last) {
+            Log("batch: %s: %s, tried again later", WideToUtf8(FileNameOf(path)).c_str(), err.c_str());
+            std::lock_guard lk(b.m);
+            again.push_back(i);
+            return true;
+        }
         if (LogEnabled())
             Log("batch: %s: %s in %.0f ms", WideToUtf8(FileNameOf(path)).c_str(),
                 out == Outcome::Done ? "done" : out == Outcome::Skipped ? "left alone" : out == Outcome::Stopped ? "stopped" : err.c_str(), NowMs() - t0);
-        if (out == Outcome::Stopped) break;
+        if (out == Outcome::Stopped) return false;
         {
             std::lock_guard lk(b.m);
             b.results.emplace_back(i, out == Outcome::Done ? BatchMark::Done : out == Outcome::Skipped ? BatchMark::Skipped : BatchMark::Failed);
@@ -1438,10 +1733,46 @@ void App::RunBatch(Batch& b)
                 if (b.firstError.empty()) b.firstError = FileNameOf(path) + L": " + Utf8ToWide(err.empty() ? "failed" : err);
             }
         }
-        b.part = 0;
+        if (t.alone) b.part = 0;
         ++b.done;
         post();
+        return true;
+    };
+    const auto lane = [&] {
+        FileLanes::Turn t;
+        while (lanes.Take(t)) {
+            const bool on = one(t, false);
+            lanes.Over(t);
+            if (!on) break;
+        }
+    };
+    std::vector<std::thread> beside;
+    if (b.kind == BatchKind::SaveTo) {
+        SetThreadBackground(true);  // (as this thread is: the window's work comes first)
+        try {
+            while (beside.size() + 1 < lanes.Lanes())
+                beside.emplace_back([&] {
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    SetThreadBackground(true);
+                    const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+                    lane();
+                    if (com) CoUninitialize();
+                });
+        } catch (const std::system_error&) {}  // (no more threads to be had: those there are do)
     }
+    lane();
+    for (std::thread& t : beside) t.join();
+    if (!again.empty()) {  // (none is added any more) What is kept from file to file, and the card's own, for them
+        keep.reset();
+        jxlencgpu::Stop();
+    }
+    for (const size_t i : again) {
+        FileLanes::Turn t;
+        t.file = i;
+        t.bytes = SizeOfFile(b.files[i]);
+        if (b.cancel || !one(t, true)) break;
+    }
+    if (!b.cancel && !b.files.empty()) reach(b.files.size() - 1);
 }
 
 void App::OnBatch()
@@ -1466,6 +1797,7 @@ void App::OnBatch()
         if (mark != BatchMark::Failed) picked_.erase(key);  // those left (failed, or not done when it is stopped) stay picked
     }
     if (b.finished) {
+        if (!b.cancel && b.kind == BatchKind::SaveTo) BatchFollow();  // (to the last file: the window may be some behind)
         BatchOver();
         return;
     }
@@ -1573,6 +1905,10 @@ void App::CancelBatch()
 {
     if (!batch_ || batch_->cancel) return;
     batch_->cancel = true;
+    {
+        std::lock_guard lk(batch_->m);
+        for (Progress* p : batch_->encoding) p->Cancel();
+    }
     BatchFollow();     // at the file it is on, which is read now
     if (!batch_->Leaves()) RequestAround();  // (those: once it is known which are gone)
     Invalidate();

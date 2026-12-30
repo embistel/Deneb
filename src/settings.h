@@ -144,6 +144,7 @@ struct Settings {
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (not in the menu)
     uint32_t ramBudgetMB = 0;             // memory decoded images may keep (Settings > Memory for decoded images): the images read ahead,
                                           // an animation's frames, a multi-page file's pages; 0 auto (RamBudgetBytes)
+    uint32_t saveAtOnce = 4;              // images a Save to a folder makes at once, 1..4 (fewer where memory is short)
     int32_t maxThreads = -1;              // CPU threads Deneb computes on at once (not in the menu): N > 0 that many ("N"),
                                           // N <= 0 every hardware thread but -N ("max", "max-N"); the default max-1
     bool debugInfo = false;               // the info panel (I) also shows colour, bytes, range, timing, GPU, cache... (not in the menu)

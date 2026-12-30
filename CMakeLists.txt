@@ -219,6 +219,33 @@ add_custom_command(
     COMMENT "Compiling the JPEG XL iGPU compute shaders"
     VERBATIM)
 
+# JPEG XL saved with the graphics card (codec/jxlencgpu.cpp): what each block transform costs, a shader for each size
+# (width, height, places a group, colour channels at once), one for the three small transforms.
+set(JXLACS_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/jxl_acs_cs.hlsl")
+set(JXLACS_SHADER_HEADERS "${SHADER_OUT}/jxl_small_cs.h")
+add_custom_command(
+    OUTPUT "${SHADER_OUT}/jxl_small_cs.h"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+    COMMAND "${FXC}" /nologo /O3 /D SMALL /T cs_5_0 /E CSSmall /Vn g_CSJxlSmall /Fh "${SHADER_OUT}/jxl_small_cs.h" "${JXLACS_SHADER_SRC}"
+    DEPENDS "${JXLACS_SHADER_SRC}"
+    COMMENT "Compiling the JPEG XL encoder's compute shaders"
+    VERBATIM)
+foreach(size "8;8;8;3" "8;16;4;3" "16;8;4;3" "16;16;4;3" "16;32;2;3" "32;16;2;3" "32;32;1;3" "32;64;1;3" "64;32;1;3" "64;64;1;1")
+    list(GET size 0 w)
+    list(GET size 1 h)
+    list(GET size 2 rep)
+    list(GET size 3 channels)
+    list(APPEND JXLACS_SHADER_HEADERS "${SHADER_OUT}/jxl_dct${w}x${h}_cs.h")
+    add_custom_command(  # (one each: the largest takes half a minute)
+        OUTPUT "${SHADER_OUT}/jxl_dct${w}x${h}_cs.h"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUT}"
+        COMMAND "${FXC}" /nologo /O3 /D W=${w} /D H=${h} /D REP=${rep} /D CHANNELS=${channels} /T cs_5_0 /E CSDct /Vn g_CSJxlDct${w}x${h}
+            /Fh "${SHADER_OUT}/jxl_dct${w}x${h}_cs.h" "${JXLACS_SHADER_SRC}"
+        DEPENDS "${JXLACS_SHADER_SRC}"
+        COMMENT "Compiling the JPEG XL encoder's compute shader for ${w} x ${h}"
+        VERBATIM)
+endforeach()
+
 # HTJ2K's wavelet and colour transform on the iGPU (codec/j2kgpu.cpp): a level below the last for each band and LL
 # sample size, the last level for 1 or 3 components and each band sample size.
 set(J2KGPU_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/j2k_idwt_cs.hlsl")
@@ -282,7 +309,9 @@ add_library(deneb_core STATIC
     src/codec/tifftiles.cpp
     src/codec/jxl.cpp
     src/codec/jxlgpu.cpp
+    src/codec/jxlencgpu.cpp
     ${JXLGPU_SHADER_HEADERS}
+    ${JXLACS_SHADER_HEADERS}
     src/codec/j2kgpu.cpp
     ${J2KGPU_SHADER_HEADERS}
     src/codec/exrgpu.cpp

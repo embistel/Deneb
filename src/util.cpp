@@ -8,7 +8,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <deque>
+#include <exception>
+#include <map>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -74,6 +77,87 @@ uint64_t FreeMemory()
     }
     MEMORYSTATUSEX ms{sizeof(ms)};
     return GlobalMemoryStatusEx(&ms) ? std::min(ms.ullAvailPhys, ms.ullAvailPageFile) : uint64_t(2) << 30;
+}
+
+namespace {
+constexpr size_t kLargeBlock = size_t(256) << 10;
+std::mutex g_blocksMutex;
+std::multimap<size_t, void*> g_blocks;  // by their size
+uint64_t g_blocksKept = 0, g_blocksMost = 0;
+std::atomic<int> g_keepBlocks{0};       // the KeepBlocks there are
+
+std::multimap<size_t, void*> NoBlocks()  // those kept, kept no more
+{
+    std::multimap<size_t, void*> blocks;
+    std::lock_guard lk(g_blocksMutex);
+    blocks.swap(g_blocks);
+    g_blocksKept = 0;
+    return blocks;
+}
+void FreeBlocks(const std::multimap<size_t, void*>& blocks)
+{
+    for (const auto& [size, p] : blocks) delete[] static_cast<uint8_t*>(p);
+}
+}
+
+void* TakeBlock(size_t n, size_t& size)
+{
+    if (n >= kLargeBlock && g_keepBlocks.load(std::memory_order_relaxed)) {
+        std::lock_guard lk(g_blocksMutex);
+        const auto it = g_blocks.lower_bound(n);
+        if (it != g_blocks.end() && it->first - n <= n / 4) {
+            void* const p = it->second;
+            size = it->first;
+            g_blocksKept -= size;
+            g_blocks.erase(it);
+            return p;
+        }
+    }
+    size = n;
+    try {
+        return new uint8_t[n];
+    } catch (const std::bad_alloc&) {
+        if (!g_keepBlocks.load(std::memory_order_relaxed)) throw;
+    }
+    FreeBlocks(NoBlocks());  // (what is kept is in the way)
+    return new uint8_t[n];
+}
+
+void GiveBlock(void* p, size_t size) noexcept
+{
+    if (p && size >= kLargeBlock && g_keepBlocks.load(std::memory_order_relaxed)) {
+        try {
+            std::lock_guard lk(g_blocksMutex);
+            if (g_keepBlocks.load(std::memory_order_relaxed) && g_blocksKept + size <= g_blocksMost) {
+                g_blocks.emplace(size, p);
+                g_blocksKept += size;
+                return;
+            }
+        } catch (const std::exception&) {}
+    }
+    delete[] static_cast<uint8_t*>(p);
+}
+
+KeepBlocks::KeepBlocks(uint64_t most)
+{
+    std::lock_guard lk(g_blocksMutex);
+    g_blocksMost = most;
+    ++g_keepBlocks;
+}
+
+KeepBlocks::~KeepBlocks()
+{
+    {
+        std::lock_guard lk(g_blocksMutex);
+        if (--g_keepBlocks) return;
+    }
+    // (Windows takes 0.4 s for 2 GB of them: the job is over without that.)
+    auto blocks = NoBlocks();
+    try {
+        std::thread([blocks] { FreeBlocks(blocks); }).detach();
+    } catch (const std::exception&) {
+        FreeBlocks(blocks);
+    }
 }
 
 bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress)
@@ -359,16 +443,20 @@ Pool& GetPool(bool background)
 }
 
 namespace {
-thread_local unsigned t_limit = 0;  // SetThreadLimit
+thread_local unsigned t_limit = 0;                              // SetThreadLimit
+thread_local const std::atomic<unsigned>* t_limitAt = nullptr;  // SetThreadLimitAt
+unsigned Limit() { return t_limit || !t_limitAt ? t_limit : t_limitAt->load(std::memory_order_relaxed); }
 }
 
 unsigned MaxThreads()
 {
     const unsigned all = AllThreads();
-    return t_limit ? std::min(all, t_limit) : all;
+    const unsigned limit = Limit();
+    return limit ? std::min(all, limit) : all;
 }
 
 void SetThreadLimit(unsigned n) { t_limit = n; }
+void SetThreadLimitAt(const std::atomic<unsigned>* n) { t_limitAt = n; }
 unsigned ThreadLimit() { return t_limit; }
 
 void SetMaxThreads(int n)
@@ -447,9 +535,9 @@ void SetThreadSerial(bool on) { t_serial = on; }
 
 void SetThreadBackground(bool on) { t_background = on; }
 
-bool ThreadSerial() { return t_serial || t_limit == 1; }
+bool ThreadSerial() { return t_serial || Limit() == 1; }
 
-bool ThreadLimited() { return t_serial || t_limit != 0; }
+bool ThreadLimited() { return t_serial || Limit() != 0; }
 
 // ------------------------------------------------------------------ power state
 namespace {
@@ -496,7 +584,8 @@ std::string PowerStateName(const PowerState& s)
 void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
 {
     if (n == 0) return;
-    if (n == 1 || t_serial || t_limit == 1) {
+    const unsigned limit = Limit();
+    if (n == 1 || t_serial || limit == 1) {
         for (size_t i = 0; i < n; ++i) fn(i);
         return;
     }
@@ -506,23 +595,45 @@ void ParallelFor(size_t n, const std::function<void(size_t)>& fn)
         std::atomic<size_t> done{0};
         std::mutex m;
         std::condition_variable cv;
+        std::exception_ptr failed;  // the first one thrown: the caller's to catch, once the others are done with fn
     };
     auto sh = std::make_shared<Shared>();
-    const size_t helpers = std::min({n - 1, pool.Workers(), t_limit ? size_t(t_limit) - 1 : n});  // (SetThreadLimit)
-    auto work = [sh, n, &fn] {
+    const auto run = [&fn](Shared& s, size_t i) {
+        try {
+            fn(i);
+        } catch (...) {
+            std::lock_guard lk(s.m);
+            if (!s.failed) s.failed = std::current_exception();
+        }
+    };
+    const size_t helpers = std::min({n - 1, pool.Workers(), limit ? size_t(limit) - 1 : n});  // (SetThreadLimit)
+    auto work = [sh, n, run] {
         size_t i;
         while ((i = sh->next.fetch_add(1)) < n) {
-            fn(i);
+            run(*sh, i);
             if (sh->done.fetch_add(1) + 1 == n) {
                 std::lock_guard lk(sh->m);
                 sh->cv.notify_all();
             }
         }
     };
-    for (size_t h = 0; h < helpers; ++h) pool.Submit(work);
-    work();
+    size_t given = 0;
+    const auto give = [&](size_t most) {
+        try {
+            for (; given < most && sh->next < n; ++given) pool.Submit(work);
+        } catch (const std::bad_alloc&) {
+            given = n;  // (no memory for its place in the queue: with the helpers there are)
+        }
+    };
+    give(helpers);
+    for (size_t i; (i = sh->next.fetch_add(1)) < n;) {
+        run(*sh, i);
+        if (t_limitAt) give(std::min({n - 1, pool.Workers(), size_t(std::max(Limit(), 1u)) - 1}));  // (more threads now than when it began: they join in)
+        sh->done.fetch_add(1);
+    }
     std::unique_lock lk(sh->m);
     sh->cv.wait(lk, [&] { return sh->done.load() == n; });
+    if (sh->failed) std::rethrow_exception(sh->failed);
 }
 
 void ParallelRange(size_t total, size_t minChunk, const std::function<void(size_t, size_t)>& fn)
