@@ -6,7 +6,9 @@ when the test image's marker becomes visible. Test images come from tools/make_b
     python tools/viewbench.py probe   [--viewers a,b]            one run each, snapshots in <bench>/probe
     python tools/viewbench.py open    [--runs 15] [--files ...]  launch-to-visible per viewer and file (a file is a name in
                                                                  <bench>/photos/open or a path; --timeout ms, default 20000;
-                                                                 --snap-dir: the screen as the harness saw it, one BMP a run)
+                                                                 --snap-dir: the screen as the harness saw it, one BMP a run;
+                                                                 --settle ms: for the viewers marked preview, go on until the
+                                                                 picture has stood still that long, its changes in the CSV)
     python tools/viewbench.py nav     [--runs 5] [--steps 8]     next-image time in a folder of 20-24 MP photos
     python tools/viewbench.py report                             summary tables from the CSV files
 
@@ -39,9 +41,10 @@ def first(*paths):
 
 # name -> launch description. "cmd" gets the file path appended (quoted); "kill" lists image names to
 # terminate before and after each run (viewers that reuse a running instance would otherwise cheat).
+# "preview": shows a coarse picture of some files first (open --settle lists what follows it).
 VIEWERS = {
-    "Deneb": dict(exe=os.path.join(LOCAL, "Programs", "Deneb", "Deneb.exe"), kill=["Deneb.exe"], key="next"),
-    "Deneb-dev": dict(exe=os.path.join(ROOT, "build", "release", "Deneb.exe"), kill=["Deneb.exe"], key="next"),
+    "Deneb": dict(exe=os.path.join(LOCAL, "Programs", "Deneb", "Deneb.exe"), kill=["Deneb.exe"], key="next", preview=True),
+    "Deneb-dev": dict(exe=os.path.join(ROOT, "build", "release", "Deneb.exe"), kill=["Deneb.exe"], key="next", preview=True),
     "HoneyView": dict(exe=os.path.join(V, "honeyview", "Honeyview32.exe"), kill=["Honeyview32.exe"], key="next"),
     "JPEGView": dict(exe=os.path.join(V, "jpegview", "JPEGView.exe"), kill=["JPEGView.exe"], key="next"),
     "FastStone": dict(exe=first(os.path.join(V, "faststone", "FSViewer85", "FSViewer.exe"),
@@ -50,10 +53,11 @@ VIEWERS = {
     # ImageGlass stretches its cached gallery thumbnail over the window while it decodes (EnableImagePreview, on by
     # default), and that preview's blurred marker passes for the image. Emptying its thumbnail cache is not enough: it
     # also takes Explorer's thumbnails. So the preview is switched off in this copy: every run times the full image.
+    # Its check for updates is off too: once a new version is out, that window opens over the image while it decodes.
     "ImageGlass": dict(exe=os.path.join(V, "imageglass", "ImageGlass_10.0.6.906_win-x64", "ImageGlass.exe"),
                        kill=["ImageGlass.exe"], key="right",
                        clear=[os.path.join(V, "imageglass", "ImageGlass_10.0.6.906_win-x64", "_cache", "_thumbnails")],
-                       config=("igconfig.json", "EnableImagePreview", False)),
+                       config=("igconfig.json", {"EnableImagePreview": False, "AutoUpdate": "0"})),
     "qView": dict(exe=os.path.join(V, "qview", "qView", "qView.exe"), kill=["qView.exe"], key="right"),
     "nomacs": dict(exe=os.path.join(V, "nomacs", "nomacs-3.22.5", "nomacs.exe"), kill=["nomacs.exe"], key="right"),
     "Imagine": dict(exe=first(os.path.join(V, "imagine", "Imagine64.exe"), os.path.join(LOCAL, "Imagine", "Imagine64.exe")),
@@ -61,7 +65,7 @@ VIEWERS = {
     "IrfanView": dict(exe=first(os.path.join(V, "irfanview", "i_view64.exe"),
                                 os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "IrfanView", "i_view64.exe")),
                       kill=["i_view64.exe"], key="next"),
-    "QuickView": dict(exe=os.path.join(V, "quickview", "QuickView.exe"), kill=["QuickView.exe"], key="right"),
+    "QuickView": dict(exe=os.path.join(V, "quickview", "QuickView.exe"), kill=["QuickView.exe"], key="right", preview=True),
     # Photonaut comes from the Microsoft Store only (9N345GH8FMC4). Opened through its file-type class, as Explorer does on a
     # double-click. The class name is the one its package registered (HKCU\Software\Classes\.jxl\OpenWithProgids).
     "Photonaut": dict(progid="AppX12kyegzxjm80yx6ynxf2q1xq4mevfghg", kill=["Photonaut.exe"], key="right"),
@@ -206,13 +210,13 @@ def prepare(name):
         for e in os.scandir(d) if os.path.isdir(d) else []:
             if e.is_file():
                 os.remove(e.path)
-    if "config" in v:  # a setting in the viewer's own JSON file, beside its program
-        name_, key, value = v["config"]
+    if "config" in v:  # settings in the viewer's own JSON file, beside its program
+        name_, wanted = v["config"]
         path = os.path.join(os.path.dirname(v["exe"]), name_)
         with open(path, encoding="utf-8-sig") as fh:
             d = json.load(fh)
-        if d.get(key) != value:
-            d[key] = value
+        if any(d.get(k) != x for k, x in wanted.items()):
+            d.update(wanted)
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(d, fh, indent=2, ensure_ascii=False)
     if "speed_boost" in v:
@@ -283,13 +287,13 @@ def cmd_open(a):
     with open(path, "a", newline="") as fh:
         w = csv.writer(fh)
         if new:
-            w.writerow(["time", "run", "viewer", "file", "visible_ms", "window_ms", "launch_ms", "error"])
+            w.writerow(["time", "run", "viewer", "file", "visible_ms", "window_ms", "launch_ms", "error", "changes"])
         for r in range(a.runs):
             # Rotate the viewer order each round so slow drift (thermal, background work) spreads evenly.
             order = names[r % len(names):] + names[:r % len(names)]
             for fname in files:
                 for name in order:
-                    extra = ["--timeout", str(a.timeout)]
+                    extra = ["--timeout", str(a.timeout)] + (["--settle", str(a.settle)] if a.settle and VIEWERS[name].get("preview") else [])
                     if a.snap_dir:
                         stem = os.path.splitext(os.path.basename(fname))[0]
                         extra += ["--snap-ok", os.path.join(a.snap_dir, f"{name}_{stem}_{r + 1}.bmp"),
@@ -297,10 +301,11 @@ def cmd_open(a):
                     res = run_viewer(name, harness_args(name, os.path.join(BENCH, "photos", "open", fname), extra=extra),
                                      timeout=max(90, a.timeout / 1000 + 30))
                     w.writerow([time.strftime("%H:%M:%S"), r, name, fname, res.get("visible_ms", -1), res.get("window_ms", -1),
-                                res.get("launch_ms", -1), res.get("error", "")])
+                                res.get("launch_ms", -1), res.get("error", ""), json.dumps(res["changes"]) if "changes" in res else ""])
                     fh.flush()
                     print(f"[{r + 1}/{a.runs}] {fname:22s} {name:12s} visible {res.get('visible_ms', -1):7.1f} ms"
-                          f"  window {res.get('window_ms', -1):7.1f} ms {res.get('error', '')}", flush=True)
+                          f"  window {res.get('window_ms', -1):7.1f} ms {res.get('error', '')}"
+                          f"{res.get('changes', '')}", flush=True)
                     time.sleep(a.gap)
 
 
@@ -380,6 +385,8 @@ def main():
     p.add_argument("--gap", type=float, default=0.5); p.add_argument("--out")
     p.add_argument("--timeout", type=int, default=20000, help="ms to wait for the image (120000 for the 1.3 GP file)")
     p.add_argument("--snap-dir", help="save the screen at the moment the image counted as visible, one BMP a run")
+    p.add_argument("--settle", type=int, default=0,
+                   help="after the image is visible, list its changes until it has stood still this many ms (viewers marked preview)")
     p = sub.add_parser("nav"); p.add_argument("--viewers"); p.add_argument("--runs", type=int, default=5)
     p.add_argument("--steps", type=int, default=8); p.add_argument("--dwell", type=int, default=1200)
     p.add_argument("--gap", type=float, default=0.5); p.add_argument("--out")
