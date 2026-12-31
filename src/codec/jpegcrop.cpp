@@ -11,6 +11,7 @@
 // (8 or 16 px, by chroma subsampling): they move out to it, so the crop holds at least the region asked for.
 // The orientation tag is kept, so the crop shows the same way as the region did; a view turned or flipped on top of
 // it is written into the tag (SetJpegOrientation), so the file shows that way and its blocks still are not touched.
+#include "codec/comic.h"
 #include "codec/codec.h"
 #include "codec/jpegscan.h"
 #include "util.h"
@@ -690,8 +691,20 @@ int CropJpegParallel(const uint8_t* d, size_t size, uint32_t sx0, uint32_t sy0, 
 }
 }
 
-bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Progress* progress)
+bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Progress* progress, uint32_t page)
 {
+    if (IsComicName(path)) {  // a page of a comic book: its own bytes
+        const MappedFile book(path);
+        ComicPage p;
+        if (!book.data) { err = "cannot open the file"; return false; }
+        if (DetectFormat(book.data, book.size, ExtensionOf(path)) == FileFormat::COMIC) {
+            if (!ReadComicPage(book.data, book.size, path, page, p, err, progress ? progress->CancelFlag() : nullptr)) return false;
+            if (DetectFormat(p.data, p.size, ExtensionOf(p.name)) != FileFormat::JPEG) { err = "not a JPEG file"; return false; }
+            jpeg.Resize(p.size);
+            std::memcpy(jpeg.data(), p.data, p.size);
+            return true;
+        }
+    }
     Buffer file;
     if (!ReadWholeFile(path, file, err, progress)) return false;
     const FileFormat f = DetectFormat(file.data(), file.size(), ExtensionOf(path));

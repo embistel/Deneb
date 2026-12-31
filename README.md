@@ -37,7 +37,8 @@ A 1.3-gigapixel JPEG takes **1.0 s**, where the other viewers take 7.3 s or more
 - Measure icons at the top right: a line profile along a row (`L`) or a column (`K`) with a band as wide as you drag, and region statistics with an exact histogram (`N`), min, max, mean and sd computed on all CPU cores
 - Colour management: each image's ICC profile (or CICP colour, or the Adobe RGB a camera JPEG's EXIF names, else sRGB) shown in the monitor's colours, through lcms2 on the GPU; an sRGB photo is not oversaturated on a wide-gamut monitor
 - `Q` (File > Open in external editor) opens the image in your editor (Photoshop, GIMP …), chosen once
-- Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.avif`, `.heic`, `.exr`, `.qoi`, `.svg`, camera RAW (`.dng`, `.cr3`, `.nef`, `.arw`, …), DICOM (`.dcm`), `*.bmp.gz`, …
+- Comic books (`.cbz`, `.cbr`, `.cb7`, `.cbt`) opened as one file of many pages, folders inside laid flat in natural order, the whole book decoded ahead: hold `.` or `,` to riffle through it at up to 60 pages a second
+- Explorer thumbnails for `.jph`, `.jp2`, `.jxl`, `.avif`, `.heic`, `.exr`, `.qoi`, `.svg`, camera RAW (`.dng`, `.cr3`, `.nef`, `.arw`, …), DICOM (`.dcm`), comic books (their first page), `*.bmp.gz`, …
 
 ## Download
 
@@ -138,7 +139,7 @@ takes 5 ms and 23 ms on an RTX 4070 Ti (26 ms and 129 ms at 200 %).
 | [How it works](https://github.com/embistel/Deneb/blob/main/docs/howto.md) | What each feature does and how: first frame, parallel decoding, tile streaming, GPU codec, prefetch, zoom filters, rotation, colour maps, HDR, adjustments, saving and metadata |
 | [Colour adjustment, step by step](https://github.com/embistel/Deneb/blob/main/docs/color.md) | Each colour panel with a before / after picture: brightness, tone levels, R G B balance, hue and saturation, curves, auto colour, one region only, undo and keeping the result |
 | [Keyboard, mouse and settings](https://github.com/embistel/Deneb/blob/main/docs/keys.md) | Every key and mouse action, the `Deneb.ini` settings, changing keys in `deneb_keys.ini` |
-| [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF, DICOM |
+| [Formats](https://github.com/embistel/Deneb/blob/main/docs/formats.md) | Supported formats and their decoders, animation, multi-page TIFF, comic books, DICOM |
 | [Performance](https://github.com/embistel/Deneb/blob/main/docs/performance.md) | Comparisons with other viewers (JPEG, JPEG XL, 1.3 gigapixels, DICOM, saving many images) and measured timings |
 | [Building](https://github.com/embistel/Deneb/blob/main/docs/build.md) | Building from source, tools, source layout |
 

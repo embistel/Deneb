@@ -97,6 +97,7 @@ inline CpuGpu JpegPathOf(const DecodeOptions& opt)
 enum class FileFormat : uint8_t {
     Unknown, J2KBox, J2KStream, JXL, PNG, JPEG, JPEGLS, GIF, BMP, TIFF, WEBP, AVIF, HEIF, EXR, QOI,
     PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, FITS, RAW, GZIP, ZSTD, DICOM,
+    COMIC, ORA,  // archives of pictures (codec/comic.h), told by their extensions too: any other .zip is none of them
 };
 
 FileFormat DetectFormat(const uint8_t* data, size_t size, const std::wstring& ext);
@@ -427,6 +428,7 @@ std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page 
 // a camera RAW's own (the TIFF structure most RAWs are, a CR3's CMT boxes; else what LibRaw gives of its preview).
 // found: the file has EXIF at all (lines may still be empty). Reads only the file's headers, as ReadSourceMeta.
 std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, bool& found);
+std::vector<ExifLine> ReadExifLines(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, bool& found);
 // Where a map is on the earth (Image::geo, geo.h), for the same section: its CRS, projection and datum, the size of a
 // pixel, its corners' and centre's longitude and latitude (a click on the centre opens the map), the area it covers,
 // its bands' names and units, where it was read from. codec/georef.cpp.
@@ -541,7 +543,7 @@ struct JpegCropInfo {
     bool whole = false;           // the whole image: the file was copied as it is
 };
 // The JPEG of a file as Deneb opens it: the file itself, or what a .gz / .zst holds. progress: the bytes read.
-bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Progress* progress = nullptr);
+bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Progress* progress = nullptr, uint32_t page = 0);
 // A crop of a lossy JPEG made from its DCT coefficients, with no decoding or re-encoding (as jpegtran -crop); every
 // marker kept. x, y, w, h are pixels of the image as DecodeJpeg returns it (EXIF orientation applied); the crop
 // keeps the orientation tag. Its edges move out to the 8/16-px block grid where they must: see kept.

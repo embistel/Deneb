@@ -1,6 +1,7 @@
 // Metadata carried into Save / Copy: the ICC profile and EXIF of the file an image came from, read from the file's
 // headers at the moment it is saved. The file is mapped, so only the pages the headers are on are read: a 1.3 GB
 // JPEG costs its first few kilobytes. Decoding never reads any of this (the first frame gets no extra work).
+#include "codec/comic.h"
 #include "codec/codec.h"
 #include "util.h"
 
@@ -207,6 +208,12 @@ void ReadSourceMeta(const std::wstring& path, SourceMeta& meta, uint32_t page)
     // Mapped, and closed before this returns, so the file can be written over right after.
     MappedFile f(path);
     if (!f.data) return;
+    if (DetectFormat(f.data, f.size, ExtensionOf(path)) == FileFormat::COMIC) {  // the page's own
+        ComicPage p;
+        std::string err;
+        if (ReadComicPage(f.data, f.size, path, page, p, err)) ReadSourceMeta(p.data, p.size, p.name, meta, 0);
+        return;
+    }
     ReadSourceMeta(f.data, f.size, path, meta, page);
 }
 

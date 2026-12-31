@@ -3,6 +3,8 @@
 // across: the one on screen in the middle, larger, the others left and right of it in order.
 #include "app.h"
 
+#include "codec/comic.h"
+
 #include "loader.h"
 
 #include <algorithm>
@@ -19,6 +21,23 @@ float EaseOut(float t)  // 0..1, quickly first
 }
 
 constexpr UINT kRowMs = 1500;  // the row goes this long after the last step
+
+// A comic book riffled through: pages a second as the key begins to repeat, and after it was held kRiffleMs.
+constexpr double kRiffleFrom = 12, kRiffleTo = 60, kRiffleMs = 1600;
+constexpr double kRiffleStop = 90;  // ms: let go, its speed falls to 1/e in this (a flung strip's: 330)
+
+// A page's name on the tag over the strip: its file, after the folder it is in, long ones cut.
+std::wstring TagName(const std::wstring& name)
+{
+    const size_t slash = name.rfind(L'/');
+    std::wstring file = slash == std::wstring::npos ? name : name.substr(slash + 1);
+    if (file.size() > 28) file = L"\u2026" + file.substr(file.size() - 27);
+    if (slash == std::wstring::npos) return file;
+    const size_t before = slash ? name.rfind(L'/', slash - 1) : std::wstring::npos;
+    std::wstring folder = name.substr(before == std::wstring::npos ? 0 : before + 1, slash - (before == std::wstring::npos ? 0 : before + 1));
+    if (folder.size() > 24) folder = folder.substr(0, 23) + L"\u2026";
+    return folder + L"/" + file;
+}
 
 } // namespace
 
@@ -56,20 +75,64 @@ void App::PageRowShow()
         pageRow_.vel = 0;
     }
     pageRow_.on = true;
-    if (!pageThumbsStarted_) {
-        // The pages near the one on screen only: a stack is never decoded whole for them (all of a file the loader reads
-        // whole: SyncPageThumbs). Those the loader has are made from its pixels, those it is reading when it has them.
-        pageThumbs_.SetReach(12, false);
-        pageThumbs_.SetSource([this](const std::wstring& path, ImagePtr& img) { return loader_.ImageFor(path, img); });
-        pageThumbs_.Start(hwnd_, kMsgPageThumbs);
-        pageThumbsStarted_ = true;
-    }
+    StartPageThumbs();
     if (shot_.out.empty()) SetTimer(hwnd_, kTimerPageRow, kRowMs, nullptr);
     InvalidateOverlay();
 }
 
+void App::StartPageThumbs()
+{
+    if (pageThumbsStarted_) return;
+    // The pages near the one on screen only: a stack is never decoded whole for them (all of a file the loader reads
+    // whole: SyncPageThumbs). Those the loader has are made from its pixels, those it is reading when it has them. (A comic
+    // book's not: a page made small as it is decoded takes a few ms, and the strip has them before the loader does.)
+    pageThumbs_.SetReach(12, false);
+    pageThumbs_.SetSource([this](const std::wstring& path, ImagePtr& img) {
+        const int have = loader_.ImageFor(path, img);
+        return have < 0 && IsComicName(SourceFile(path)) ? 0 : have;
+    });
+    pageThumbs_.Start(hwnd_, kMsgPageThumbs);
+    pageThumbsStarted_ = true;
+}
+
+bool App::Comic() const { return MultiPage() && IsComicName(currentPath_); }
+
+bool App::RiffleHold(int dir)
+{
+    if (!Comic() || !pageRow_.on || !keyNow_) return false;
+    if (riffle_.dir == dir) return true;  // going: the key's repeats add nothing
+    SetPagePlay(false);
+    pageRow_.fling = false;
+    pageRow_.want = -1;
+    riffle_ = Riffle{dir, keyNow_, NowMs(), false, false, page_, 0};
+    pageDir_ = dir;
+    RequestAround();  // (more pages ahead onto the GPU)
+    InvalidateOverlay();
+    return true;
+}
+
+void App::RiffleEnd()
+{
+    if (!riffle_.dir) return;
+    Log("riffled from page %u to %u in %.0f ms, %.0f of them waiting for pages", riffle_.from + 1, page_ + 1, NowMs() - riffle_.since, riffle_.waited);
+    riffle_.dir = 0;
+    riffle_.coast = pageRow_.fling = !riffle_.ended && pageRow_.on;
+    PageRowShow();  // its time again
+}
+
+bool App::RiffleTo(double& at)
+{
+    const int from = int(page_), goal = std::clamp(int(std::lround(at)), 0, int(pageCount_) - 1), dir = goal < from ? -1 : 1;
+    int to = from;
+    while (to != goal && loader_.Get(PageSource(currentPath_, uint32_t(to + dir)))) to += dir;
+    if (to != goal) at = to + dir * 0.49;  // as far as it goes on this one
+    if (to != from) ShowPage(uint32_t(to), dir);
+    return to == goal;
+}
+
 void App::PageRowHide()
 {
+    riffle_ = Riffle{};
     if (!pageRow_.on) return;
     if (slider_.kind == SliderKind::Frames) EndSliderDrag();
     pageRow_.on = false;
@@ -162,7 +225,8 @@ void App::PageRowGo(int i)
 
 void App::SyncPageThumbs()
 {
-    if (pageRow_.appear <= 0) return;
+    // A comic book's from when it is on screen, so that they are there when the strip comes.
+    if (pageRow_.appear <= 0 && !(pageThumbsStarted_ && Comic())) return;
     if (RowFrames()) {
         const uint32_t px = RowThumbPx(), focus = animIndex_;
         if (px != pageRow_.framePx || focus != pageRow_.frameFocus) {
@@ -181,7 +245,13 @@ void App::SyncPageThumbs()
         pageThumbs_.SetList(pageThumbList_, px);
     }
     // A file the loader reads whole: the row has all its pages (from the loader's pixels).
-    pageThumbs_.ChangeReach(readAheadAll_ ? int(pageCount_) : 12);
+    pageThumbs_.ChangeReach(readAheadAll_ || Comic() ? int(pageCount_) : 12);
+    // (A comic book's in time for the strip to be run along it at 60 pages a second soon after it is opened.)
+    pageThumbs_.SetMakers(Comic() ? std::clamp(int(std::thread::hardware_concurrency()) / 3, 1, 6) : 1);
+    if (pageRow_.appear <= 0) {
+        pageThumbs_.SetFocus(int(page_), -1, -1);
+        return;
+    }
     const PageRowLayout l = LayOutPageRow();
     pageThumbs_.SetFocus(int(page_), l.first, l.last);
 }
@@ -230,6 +300,21 @@ void App::StepPageRow()
         if (pageRow_.want >= 0 && (uint32_t(pageRow_.want) == RowCurrent() || now - pageRow_.wantAt > 2500)) pageRow_.want = -1;
         if (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Frames) {
             // Held by the mouse (the strip, or the scroll bar's knob): where the pointer put it (SliderMove).
+        } else if (riffle_.dir && !riffle_.ended && Comic()) {
+            v = riffle_.dir * kRiffleFrom / 1000 * std::pow(kRiffleTo / kRiffleFrom, std::min(1.0, (now - riffle_.since) / kRiffleMs));
+            p = std::clamp(p + v * dt, 0.0, double(count - 1));
+            const uint32_t last = riffle_.dir > 0 ? pageCount_ - 1 : 0;
+            if (!RiffleTo(p)) riffle_.waited += dt;
+            if (page_ == last && std::fabs(p - last) < 0.5) {
+                riffle_.ended = true;
+                Toast(riffle_.dir > 0 ? L"Last page" : L"First page", 900);
+            }
+            moving = true;
+        } else if (riffle_.coast && pageRow_.fling && Comic()) {
+            p = std::clamp(p + v * dt, 0.0, double(count - 1));
+            v *= std::exp(-dt / kRiffleStop);
+            if (!RiffleTo(p) || std::fabs(v) < 0.0025) riffle_.coast = pageRow_.fling = false;  // (the spring takes it to the page)
+            moving = true;
         } else if (pageRow_.fling && count >= 2) {
             // Let go moving: on, slowing down, as the browse list's (StepBrowse); each frame passed is asked for.
             p += v * dt;
@@ -311,6 +396,8 @@ void App::DrawPageRow()
     const bool counted = !frames || player_.FrameCount() || (shown_ && shown_->image && shown_->image->frameCount);
     v.sort = frames ? L"Frame" : L"Page";
     v.place = std::to_wstring(current + 1) + (counted ? L" / " + std::to_wstring(l.count) : std::wstring());
+    if (!frames && IsComicName(currentPath_))
+        if (const std::wstring name = ComicPageName(currentPath_, current); !name.empty()) v.place += L"   " + TagName(name);
     // Over the middle one (under it at the top edge). While the mouse holds or flings the strip it can stop between
     // two: the tag rides on the current one then (eased along, so letting go does not make it jump).
     const bool mouse = pageRow_.fling || (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Frames);

@@ -29,6 +29,8 @@
 | 카메라 RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | 카메라가 넣은 내장 사진(Settings > Camera RAW > Develop RAW files 꺼짐, 기본값). 현상할 때: LibRaw(DLL)은 언팩만, 베이어 RAW는 Deneb 셰이더가 실시간 디모자이크(16-bit sRGB, 카메라 WB, 내장 프리뷰 우선 표시, 다른 센서는 LibRaw 현상, WIC 대체) |
 | DDS | `.dds` | DirectXTex: 예전 비트 마스크와 FourCC, DX10 헤더, BC1~BC7, 8/16-bit, 묶음(packed)·float 포맷. 첫 면·배열 항목·슬라이스의 최상위 레벨을 열고, 블록이나 픽셀은 띠로 나눠 모든 스레드에서 변환. half·float 색(BC6H 포함)은 scRGB, HDR로 표시. DirectXTex가 읽지 못하는 파일은 Windows Imaging Component([PSD와 DDS](#psd와-dds) 참고) |
 | JPEG XR, ICO 등 | `.jxr` `.wdp` `.hdp` `.ico` `.cur` | Windows Imaging Component (JPEG XR float·half·고정소수점은 scRGB, HDR로 표시) |
+| 만화책 | `.cbz` `.cbr` `.cb7` `.cbt`, 직접 열 때는 `.zip` `.rar` `.7z` `.tar`도 | 자체 구현: 압축 파일의 목차와 압축하지 않은 파일. deflate는 libdeflate, LZMA / LZMA2는 liblzma, zstd. 압축한 RAR은 Windows의 압축 라이브러리(`archiveint.dll`). 안에 든 그림(이 표의 모든 포맷)이 하나씩 페이지가 됨([만화책](#만화책) 참고) |
+| OpenRaster | `.ora` | 파일에 든 합성 그림(`mergedimage.png`). 레이어는 읽지 않으며, 합성 그림을 넣지 않은 파일(초기 MyPaint)은 안에 든 작은 썸네일로 보임 |
 | gzip / zstd 래핑 | `*.gz` `*.zst` | libdeflate(병렬) / zstd |
 
 포맷은 확장자가 아니라 파일 시그니처로 판별합니다(시그니처가 없는 SVG는 루트 요소로).
@@ -301,6 +303,29 @@ Landsat 스택, RGB + NIR, SAR VV / VH)는 파일이 말하는 대로 열리고,
 변환(ModelPixelScale / Tiepoint, 돌렸으면 ModelTransformation)을 써넣고, PixelIsPoint, nodata, 저장한 밴드의 이름·배율·단위도
 옮깁니다. 3.9 GB를 넘는 파일은 BigTIFF가 됩니다. 보이는 것이 저장됩니다. 밴드나 지수를 골랐으면 그것만 저장하고, 보이는 것보다
 밴드가 많은 파일은 덮어쓰지 않고 다른 이름으로만 저장합니다. RPC(유리 다항식 계수)는 옮기지 않습니다.
+
+### 만화책
+
+만화책 파일은 그림을 묶은 압축 파일입니다. `.cbz`는 Zip, `.cbr`은 RAR, `.cb7`은 7z, `.cbt`는 Tar입니다. 종류는 시그니처로
+판별하므로 이름만 `.cbr`이고 속은 Zip인 파일도 열립니다. Deneb은 이를 페이지가 여럿인 파일 하나로 열며, 안의 그림 하나가
+한 페이지입니다. 디스크에 풀지는 않습니다. 안에 폴더가 있으면 `Folder/File1.jpg` 같은 이름의 페이지 한 줄로 폅니다. 폴더에
+바로 든 그림이 먼저이고 그 하위 폴더가 차례로 이어지며, 폴더와 파일은 각각 탐색기가 이름을 정렬하는 순서입니다(`Chapter 2`가
+`Chapter 10`보다, `9.jpg`가 `10.jpg`보다 앞). 그림이 아닌 파일, 이름이 점으로 시작하는 파일, macOS의 `__MACOSX` 사본은 건너뜁니다. 화면에
+있는 페이지의 이름은 제목 표시줄, 썸네일 줄 위, 정보 패널에 나오고, ICC 프로필·EXIF·무손실 JPEG 크롭·다른 이름으로 저장은 그
+그림이 따로 파일로 있을 때와 같습니다. 일반 `.zip` `.rar` `.7z` `.tar`도 Deneb에 직접 주면(끌어다 놓거나 열기에서 고르면)
+똑같이 열리지만, 폴더의 이미지를 차례로 넘길 때는 끼어들지 않습니다.
+
+첫 페이지를 먼저 화면에 올리고, 그다음 책 전체를 화면의 페이지에서 가까운 순서로 백그라운드에서 디코딩하고(디코딩한 이미지용
+메모리가 허락하는 만큼) 썸네일 줄을 채웁니다. 그 뒤로 `.`이나 `,`를 누르고 있으면 책장을 넘기듯 주르륵 넘어갑니다.
+[페이지와 프레임](keys.ko.md#페이지와-프레임)을 참고하십시오. Core i5-10400(12스레드)과 RTX 4070 Ti에서 240페이지 책(시험용으로
+만든 4 MP JPEG 220 MB짜리 `.cbz`, 디스크 캐시에 있음)으로 재니 목차를 읽는 데 1.6 ms, 실행부터 첫 페이지까지 54 ms, 240페이지
+전체 디코딩은 그 뒤 1.9초였고, 그런 다음 둘째 페이지부터 끝까지 4.8초에 기다림 없이 넘어갔습니다.
+
+여러 파일을 한 덩어리로 압축한 책(solid `.cb7`이나 `.cbr`)은 맨 앞부터만 풀 수 있어 열 때부터 백그라운드에서 풀어 갑니다. 열자마자
+한참 뒤로 가면 거기까지 푸는 만큼 기다립니다. 열지 못하는 것: 암호가 걸린 압축 파일, 예전 형식(RAR 4)의 solid RAR(Windows의
+라이브러리가 풀지 못함), 여러 볼륨으로 나눈 압축 파일, PPMd·Deflate64·필터로 압축한 7z와 Zip. 이때는 어떤 경우인지 알려 주며,
+그림을 `.cbz`로 다시 묶으면 열립니다. 유니코드 표시가 없는 Zip의 이름은 UTF-8이면 그대로, 아니면 컴퓨터의 코드 페이지(한국어
+Windows에서는 CP949)로 읽습니다. 페이지를 책 안에 다시 써 넣지는 않습니다. 저장하면 파일 이름을 묻습니다.
 
 ### 아주 큰 TIFF
 

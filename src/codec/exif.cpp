@@ -3,6 +3,7 @@
 // pages its headers are on are read.
 // And for Save: the EXIF block made of a camera RAW's or a TIFF file's own directories, and the directories of a block
 // put into a TIFF file.
+#include "codec/comic.h"
 #include "codec/codec.h"
 #include "util.h"
 
@@ -830,17 +831,28 @@ std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, boo
     found = false;
     MappedFile f(path);
     if (!f.data) return {};
-    const FileFormat format = DetectFormat(f.data, f.size, ExtensionOf(path));
+    if (DetectFormat(f.data, f.size, ExtensionOf(path)) == FileFormat::COMIC) {  // a picture in an archive: that one's
+        ComicPage p;
+        std::string err;
+        return ReadComicPage(f.data, f.size, path, page, p, err) ? ReadExifLines(p.data, p.size, p.name, 0, found) : std::vector<ExifLine>();
+    }
+    return ReadExifLines(f.data, f.size, path, page, found);
+}
+
+std::vector<ExifLine> ReadExifLines(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, bool& found)
+{
+    found = false;
+    const FileFormat format = DetectFormat(data, size, ExtensionOf(name));
     // A camera RAW: its own EXIF (every page: the RAW and the camera's picture in it were taken together).
     if (format == FileFormat::RAW) {
-        if (std::vector<ExifLine> lines = RawExif(f.data, f.size); !lines.empty()) {
+        if (std::vector<ExifLine> lines = RawExif(data, size); !lines.empty()) {
             found = true;
             return lines;
         }
     }
     SourceMeta meta;
     meta.wantExif = format != FileFormat::TIFF;  // (a TIFF file's: from its page's directory itself, below)
-    ReadSourceMeta(f.data, f.size, path, meta, page);
+    ReadSourceMeta(data, size, name, meta, page);
     if (!meta.exif.empty()) {
         found = true;
         std::vector<ExifLine> lines = DescribeExif(meta.exif.data(), meta.exif.size(), 0);
@@ -851,7 +863,7 @@ std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, boo
     }
     // A TIFF file is the structure itself (its tags in the page's directory).
     if (format == FileFormat::TIFF) {
-        std::vector<ExifLine> lines = DescribeExif(f.data, f.size, TiffPageDirectory(f.data, f.size, page));
+        std::vector<ExifLine> lines = DescribeExif(data, size, TiffPageDirectory(data, size, page));
         found = !lines.empty();
         return lines;
     }
@@ -863,16 +875,16 @@ std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, boo
     // the headers in its first megabyte.
     if (format == FileFormat::FITS) {
         found = true;
-        return as(DescribeFits(f.data, f.size, page), ExifLine::Group::Observation);
+        return as(DescribeFits(data, size, page), ExifLine::Group::Observation);
     }
     // DICOM: what its header says of the picture, never of the patient (the same for a .dcm.gz's first megabyte).
     if (format == FileFormat::DICOM) {
         found = true;
-        return as(DescribeDicom(f.data, f.size, page), ExifLine::Group::Medical);
+        return as(DescribeDicom(data, size, page), ExifLine::Group::Medical);
     }
     if (format == FileFormat::GZIP) {
         std::vector<uint8_t> head;
-        if (GunzipPrefix(f.data, f.size, size_t(1) << 20, head)) {
+        if (GunzipPrefix(data, size, size_t(1) << 20, head)) {
             const FileFormat inner = DetectFormat(head.data(), head.size(), L"");
             if (inner == FileFormat::FITS || inner == FileFormat::DICOM) {
                 found = true;

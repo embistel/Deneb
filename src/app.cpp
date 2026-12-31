@@ -6,6 +6,7 @@
 #include "codec/bandmath.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
+#include "codec/comic.h"
 #include "codec/gpuload.h"
 #include "codec/igpu.h"
 #include "codec/exrgpu.h"
@@ -1283,7 +1284,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     if (!shot_.out.empty() && !preview && e->done && !e->image && e->path == CurrentSource())
         ShotFailed(L"cannot open " + currentPath_ + L": " + Utf8ToWide(e->error.empty() ? "decode failed" : e->error));
     StopAnimation();
-    if (!shown_ || _wcsicmp(SourceFile(shown_->path).c_str(), SourceFile(e->path).c_str()) != 0) {
+    const bool sameFile = shown_ && !_wcsicmp(SourceFile(shown_->path).c_str(), SourceFile(e->path).c_str());
+    if (!sameFile) {
         if (tagDrag_ >= 0) TagRelease(true);
         tagSel_ = tagHot_ = -1;  // another file: its own tags
         tagClick_ = false;
@@ -1328,6 +1330,17 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
                 view_.channelMode = 0;
         }
         fitted = autoFit_ || !sameShown;
+        if (prev && fitted && !autoFit_ && sameFile && Comic()) {
+            // Zoomed into a comic book whose pages are not all of one size: this one as wide on screen as the last, at the
+            // same place of it.
+            const double was = OrientationSwaps(prevOrient) ? prev->FullHeight() : prev->FullWidth(),
+                         high = OrientationSwaps(prevOrient) ? prev->FullWidth() : prev->FullHeight();
+            const double x = (clientW_ * 0.5 - view_.originX) / (was * view_.zoom), y = (clientH_ * 0.5 - view_.originY) / (high * view_.zoom);
+            view_.zoom = std::clamp(view_.zoom * was / DisplayWidth(), MinZoom(), kMaxZoom);
+            view_.originX = clientW_ * 0.5 - x * DisplayWidth() * view_.zoom;
+            view_.originY = clientH_ * 0.5 - y * DisplayHeight() * view_.zoom;
+            fitted = false;
+        }
         if (fitted) AutoFit(false);
         ClampView();
         FitStretch();
@@ -1342,6 +1355,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     if (!preview && img && img->animated && displayReady_) StartAnimation();
     if (swapReady_ && !preview && img && !img->tiles && img->format == "TIFF" && img->details.rfind("JPEG", 0) == 0) WarmUpGpuDecode();
     if (!preview && img) pageCount_ = img->pageCount;  // a page that cannot be read keeps the count (the others can)
+    else if (!preview && e->pages) pageCount_ = e->pages;  // (a comic book opened on one)
     if (pagePlaying_) SetTimer(hwnd_, TIMER_PAGE, kPageMs, nullptr);  // the next page once this one has been up a while
     UpdateTitle();
     if (browse_.on && !preview) BrowseShown(e);
@@ -1393,6 +1407,7 @@ void App::Navigate(int target, bool request)
 void App::RequestAround()
 {
     if (files_.empty() || index_ < 0) return;
+    KeepComic(currentPath_);
     std::vector<std::wstring> want{CurrentSource()};
     // A camera RAW's second page (the camera's picture) only when asked for: read ahead, every RAW opened would decode
     // a 25 to 45 MP JPEG beside it (a tenth of a second, 100 MB of the cache).
@@ -1403,8 +1418,9 @@ void App::RequestAround()
             if (pagePlaying_) p = (p % pages + pages) % pages;
             if (p >= 0 && p < pages && p != int(page_)) want.push_back(PageSource(currentPath_, uint32_t(p)));
         };
-        page(int(page_) + pageDir_);
-        page(int(page_) + 2 * pageDir_);
+        // (A comic book's are turned faster, and as it is riffled through a few are passed while one is put on the GPU.)
+        const int ahead = !Comic() ? 2 : riffle_.dir || riffle_.coast ? 8 : 3;
+        for (int k = 1; k <= ahead; ++k) page(int(page_) + k * pageDir_);
         page(int(page_) - pageDir_);
     }
     const int n = int(files_.size());
@@ -1422,6 +1438,7 @@ void App::RequestAround()
     // play), so that those farther away are let go as it moves. Loader::Request keeps to the budget as they decode. Only
     // once a page of it is on screen and the window is painted: nothing of this before the first frame.
     if (MultiPage() && !IsRawFileName(currentPath_) && firstPaintMs_ > 0 && image_ && ShownFile() == currentPath_) {
+        if (shot_.out.empty() && Comic()) StartPageThumbs();
         const int pages = int(pageCount_);
         const uint64_t page = std::max<uint64_t>(1, image_->TotalBytes()), room = ramBudget_ / 10 * 9,
                        nearBytes = uint64_t(nearEnd) * page * 2;
@@ -1465,7 +1482,10 @@ void App::UpdateTitle()
     std::wstring t;
     if (!currentPath_.empty()) {
         t = FileNameOf(currentPath_);
-        if (MultiPage()) t += L" (page " + std::to_wstring(page_ + 1) + L"/" + std::to_wstring(pageCount_) + L")";
+        if (MultiPage()) {
+            const std::wstring name = IsComicName(currentPath_) ? ComicPageName(currentPath_, page_) : std::wstring();
+            t += L" (page " + std::to_wstring(page_ + 1) + L"/" + std::to_wstring(pageCount_) + (name.empty() ? L"" : L": " + name) + L")";
+        }
         if (original_) t += L" (cropped)";
         if (files_.size() > 1) t += L"  [" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]";
         t += L" - ";
@@ -1709,6 +1729,7 @@ void App::ResetPages()
 {
     PageRowHide();
     pageRow_.appear = 0;  // another file's: gone at once
+    if (pageThumbsStarted_) pageThumbs_.ChangeReach(12);  // (no more of a whole comic book's)
     SetPagePlay(false);
     page_ = 0;
     pageCount_ = 0;
@@ -1767,6 +1788,10 @@ void App::StepPageOrFrame(int dir)
     }
     if (!MultiPage()) return;
     SetPagePlay(false);
+    if (riffle_.dir || riffle_.coast) {  // a page at a time again
+        pageRow_.fling = false;
+        riffle_ = Riffle{};
+    }
     const int target = int(page_) + dir;
     if (target < 0 || target >= int(pageCount_)) Toast(target < 0 ? L"First page" : L"Last page", 900);
     else ShowPage(uint32_t(target));
@@ -3419,11 +3444,12 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
         const uint32_t w = raw->width, h = raw->height;
         const std::wstring file = ShownFile();
+        const uint32_t page = ShownPage();  // (a comic book's: a JPEG of its own)
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             Buffer src, out;
             JpegCropInfo kept;
             progress.Stage(L"Reading", 0, 0.15);
-            if (!ReadJpegFile(file, src, err, &progress)) return false;
+            if (!ReadJpegFile(file, src, err, &progress, page)) return false;
             progress.Stage(L"Cropping", 0.15, 0.8);
             if (!CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err, orient, &progress)) return false;
             src.Clear();
@@ -6991,7 +7017,8 @@ void App::SaveAs(bool resize)
     for (UINT t : {kTypePng, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJxl, kTypeBmp})
         if (!isFloat || (t != kTypeJpeg && t != kTypeWebp && t != kTypeJxl && t != kTypeBmp)) a.types.push_back(t);
     const std::wstring file = ShownFile();
-    const UINT own = TypeOfExtension(ExtensionOf(file));
+    const bool comic = IsComicName(file);  // (a page's own type is that of the picture in the book)
+    const UINT own = TypeOfExtension(ExtensionOf(comic ? ComicPageName(file, ShownPage()) : file));
     a.type = own && std::find(a.types.begin(), a.types.end(), own) != a.types.end() ? own : isFloat ? kTypeTiff : kTypePng;
     // A name of a file already there (the file itself, when nothing was cut or turned) gets a number: photo_2.jpg.
     // (Resized, the size in the name makes it another; one saved at that size before is asked about.)
@@ -7007,7 +7034,7 @@ void App::SaveAs(bool resize)
     a.xmpPossible = AdjustInXmpPossible();
     a.inXmp = settings_.saveAsXmp;
     a.turn = view_.orientation != 1;
-    if (!hasRoi_ && !original_ && !MultiPage() && ShownPage() == 0 && !image_->animated) a.copyType = own;
+    if (!hasRoi_ && !original_ && !MultiPage() && ShownPage() == 0 && !image_->animated && !comic) a.copyType = own;
     a.jpegBlocks = JpegCropPossible();
     a.resize = resize;
     if (resize) {
@@ -7372,12 +7399,12 @@ void App::Toast(const std::wstring& text, double ms)
 
 // ---------------------------------------------------------------------------------------------- brightness / contrast
 // A page of a multi-page file has its own adjustment ("file|N"), but a DICOM file's frames are one series, read with
-// one adjustment: theirs is the file's, so it stays as they are paged through.
+// one adjustment: theirs is the file's, so it stays as they are paged through. So is a comic book's.
 std::wstring App::AdjustKey(const std::wstring& source) const
 {
     uint32_t page = 0;
     const std::wstring file = SourceFile(source, &page);
-    if (page > 0 && (IsDicomName(file) || (image_ && image_->format.rfind("DICOM", 0) == 0 && !_wcsicmp(file.c_str(), ShownFile().c_str()))))
+    if (page > 0 && (IsDicomName(file) || IsComicName(file) || (image_ && image_->format.rfind("DICOM", 0) == 0 && !_wcsicmp(file.c_str(), ShownFile().c_str()))))
         return ToLower(file);
     return ToLower(source);
 }
@@ -10336,6 +10363,8 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         if (folder.size() == 2 && folder[1] == L':') folder += L'\\';  // a drive's root keeps its backslash
         s += std::wstring{Hud::kPanelIcon, Hud::kIconFolder, L' '} + folder + L"\n";
         s += std::wstring{Hud::kPanelIcon, Hud::kIconFile, Hud::kPanelBold} + FileNameOf(currentPath_) + L"\n";
+        if (IsComicName(currentPath_))  // the picture in the archive
+            if (const std::wstring name = ComicPageName(currentPath_, ShownPage()); !name.empty()) s += under + name + L"\n";
     }
     // The GPU in one line: the adapter, and what the image on screen keeps in video memory.
     const auto megabytes = [](double bytes) {
@@ -11156,6 +11185,7 @@ void App::ReleaseKey(WPARAM vk)
     if (keyPan_ && vk == keyPan_) EndKeyPan();
     if (keyZoom_.vk && vk == keyZoom_.vk) EndKeyZoom();
     if (keyMove_.on) KeyMoveUp(vk);
+    if (riffle_.dir && vk == riffle_.vk) RiffleEnd();
     if (vk == keyNoAdjust_) EndNoAdjust();
     if (browse_.held || browse_.keyDown) BrowseKeyUp(vk);
 }
@@ -11940,8 +11970,13 @@ void App::DoCommand(uint32_t id)
     case IDC_BAND_NEXT: NextBand(); break;
     case IDC_PAUSE: TogglePlay(); break;
     // (the row of pages first: it comes in from the one on screen, and glides on with the step)
-    case IDC_FRAME_NEXT: case IDC_PAGE_NEXT: PageRowShow(); StepPageOrFrame(+1); break;
-    case IDC_FRAME_PREV: case IDC_PAGE_PREV: PageRowShow(); StepPageOrFrame(-1); break;
+    case IDC_FRAME_NEXT: case IDC_PAGE_NEXT:
+    case IDC_FRAME_PREV: case IDC_PAGE_PREV: {
+        const int dir = id == IDC_FRAME_NEXT || id == IDC_PAGE_NEXT ? 1 : -1;
+        PageRowShow();
+        if (!keyRepeat_ || !RiffleHold(dir)) StepPageOrFrame(dir);
+        break;
+    }
     case IDC_FRAME_FIRST: PageRowShow(); GoToFirstOrLast(false); break;
     case IDC_FRAME_LAST: PageRowShow(); GoToFirstOrLast(true); break;
     case IDC_COPY: CopySelection(); break;
@@ -13723,7 +13758,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             OnBrowseTimer(wp);
         } else if (wp == kTimerPageRow) {
             // Not while the pointer holds it (it goes as the pointer leaves it) or the strip is moving.
-            if (slider_.framesHeld || pageRow_.fling || (slider_.drag != SliderDrag::None && slider_.kind == SliderKind::Frames)) KillTimer(hwnd_, kTimerPageRow);
+            if (slider_.framesHeld || pageRow_.fling || riffle_.dir || (slider_.drag != SliderDrag::None && slider_.kind == SliderKind::Frames)) KillTimer(hwnd_, kTimerPageRow);
             else PageRowHide();
         } else if (wp == kTimerEdgeHover || wp == kTimerEdgeLeave || wp == kTimerPageThumbs) {
             OnSliderTimer(wp);
@@ -13791,6 +13826,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         EndKeyPan();  // so does Panning's
         EndKeyZoom();  // and a zoom key's
         EndKeyMove();  // and the pan keys'
+        RiffleEnd();   // and a comic book's page key's
         EndNoAdjust();
         EndButtonRepeat();  // and a controller's button's
         if (toolDrag_) ToolRelease(false);

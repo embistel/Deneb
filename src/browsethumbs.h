@@ -82,6 +82,8 @@ public:
     using Source = std::function<int(const std::wstring& path, std::shared_ptr<Image>& img)>;
     void SetSource(Source source) { source_ = std::move(source); }
     void Retry();  // the source has more: those that were coming are asked again
+    // How many threads make them (1): more for a comic book's pages, which can be gone through faster than one makes them.
+    void SetMakers(int makers);
 
 private:
     struct Entry {
@@ -99,13 +101,14 @@ private:
     };
     enum class Job { None, Info, Look, Make, Sweep };
     void QuickRun();
-    void SlowRun();
+    void SlowRun(int maker);
     // Under m_: the next job for the quick (slow) thread, its index into list_.
     Job NextQuick(size_t& i);
     Job NextSlow(size_t& i);
     int Distance(size_t i) const;          // rows from the focus (the rows shown: 0)
     void Notify(size_t i);                 // a message to the window when i is near enough to be seen
     void Evict();                          // under m_: thumbnails beyond the budget dropped, the farthest first
+    bool RoomFor(size_t i) const;          // under m_: made, i's would stay (else it would be dropped, and made, again and again)
 
     HWND notify_ = nullptr;
     UINT message_ = 0;
@@ -124,7 +127,11 @@ private:
     Source source_;
     size_t bytes_ = 0;
     bool stop_ = false, started_ = false;
-    std::thread quick_, slow_;
+    int makers_ = 1;                         // SetMakers: the slow threads at work
+    uint32_t made_ = 0;                      // for the log: how many since there was nothing to make, and from when
+    double madeFrom_ = 0;
+    std::thread quick_;
+    std::vector<std::thread> slow_;
 };
 
 } // namespace deneb

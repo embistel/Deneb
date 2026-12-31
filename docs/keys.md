@@ -40,7 +40,7 @@
 | U | With AI upscaling installed (an option of the installer, off by default; without it `U` opens the colour circle, as `J` does): straight to the last of those steps, upscaled, and back to the one before: from 200% up, what is on screen drawn 4 times finer by a small neural network (on an NVIDIA RTX through CUDA, elsewhere Direct3D), and enlarged from that past 400%. Two networks do it, one over the other: *Fast* in a few ms on a good graphics card, then *Detailed*, which takes about 5 times as long, with truer lines and textures; how far `U` goes is a setting (`upscale-key`). 8-bit pictures only, on screen only (see `upscale` below) |
 | S | Smooth ↔ nearest-neighbour: zoomed in one of the steps above, zoomed out the zoom filter |
 | P or / | Play / pause: an animation, or the pages of a multi-page TIFF (one every 0.1 s) |
-| . / , and Ctrl+PageDown / Ctrl+PageUp | Next / previous frame of an animation, page of a multi-page TIFF, or a camera RAW and the camera's own JPEG in it (its second page) (pauses playing), with the row of their thumbnails along the frame slider's edge, the bottom by default (see Pages and frames below) |
+| . / , and Ctrl+PageDown / Ctrl+PageUp | Next / previous frame of an animation, page of a comic book (held: riffles through it) or a multi-page TIFF, or a camera RAW and the camera's own JPEG in it (its second page) (pauses playing), with the row of their thumbnails along the frame slider's edge, the bottom by default (see Pages and frames below) |
 | Ctrl+Home / Ctrl+End | First / last frame or page |
 | Ctrl+C / Ctrl+X / Ctrl+Z | Copy the ROI (no ROI: the whole image) / crop / undo (crop or adjustment). Copy includes curves, tone and colour adjustments and the rotation, at the image's own pixels |
 | Ctrl+Shift+C | Copy view: the part of the image the window shows, as Deneb shows it (its zoom, rotation, filter, adjustments and colour map, and the pixel grid and values when they are on; no background around it, and nothing drawn over it: the ROI, tags, panels, icons, status bar), as an sRGB bitmap (an HDR image as on an SDR monitor) |
@@ -269,7 +269,7 @@ relief=off
 
 ### Pages and frames
 
-A file of several pages (a multi-page TIFF or FITS, a camera RAW holding the camera's own picture) or an animation
+A file of several pages (a comic book, a multi-page TIFF or FITS, a camera RAW holding the camera's own picture) or an animation
 shows where you are on the status bar, right after the channel icon: a bar of the pages, the current
 one lit. Two to four pages are a numbered block each (`[ 1 ][ 2 ]`); five or more a block each with only the current
 one numbered (`[][][3][][]`), narrower the more pages there are, in a bar eight blocks long, with the count after it
@@ -287,6 +287,12 @@ the last step, or with `Esc`. A page's thumbnail is made when it comes near (a d
 screen: a stack of thousands of pages is never decoded whole for them); a frame's is made as the frame is decoded
 for playing (the file is not decoded again for them), so the frames not decoded yet are blank boxes. Stepping pauses
 an animation, or pages playing; `P` or `/` plays them again.
+
+In a [comic book](formats.md#comic-books), `.` or `,` (or Ctrl+PageDown / Ctrl+PageUp) held riffles through the pages as a
+thumb does: twelve pages a second at first, up to sixty in 1.6 s, the row of thumbnails running along. Every page is on
+screen in turn; it waits for one not decoded yet rather than passing over it. Let go, it slows down and stops on a page.
+A tap is one page. The thumbnails of the whole book are made as soon as its first page is on screen. The next page keeps
+the zoom, a page of another size its width in the window, and a colour adjustment holds for the whole book.
 
 With the pointer at that edge the row comes up too (as the browse list does), and stays while the pointer is on it:
 a click or the wheel steps, a drag of the thumbnails runs through them (with a fling), and the round scroll bar along

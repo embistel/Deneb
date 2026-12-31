@@ -51,6 +51,7 @@ find_package(pugixml CONFIG REQUIRED)
 find_package(libdeflate CONFIG REQUIRED)
 find_package(zstd CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(LibLZMA REQUIRED)  # (libtiff's: .7z comic books, codec/archive.cpp)
 find_package(lcms2 CONFIG REQUIRED)
 find_package(directxtex CONFIG REQUIRED)  # DDS (codec/dds.cpp): its reader and block decoders, no Direct3D
 
@@ -354,6 +355,8 @@ add_library(deneb_core STATIC
     src/stretch.cpp
     src/dirlist.cpp
     src/codec/codec.cpp
+    src/codec/archive.cpp
+    src/codec/comic.cpp
     src/codec/decompress.cpp
     src/codec/jpeg2000.cpp
     src/codec/j2ktiles.cpp
@@ -442,6 +445,7 @@ target_link_libraries(deneb_core PUBLIC
     $<IF:$<TARGET_EXISTS:libdeflate::libdeflate_static>,libdeflate::libdeflate_static,libdeflate::libdeflate_shared>
     $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
     ZLIB::ZLIB
+    LibLZMA::LibLZMA
     lcms2::lcms2
     Microsoft::DirectXTex
     windowscodecs shlwapi shell32 ole32 uuid bcrypt delayimp user32 gdi32

@@ -1028,6 +1028,22 @@ private:
         double wantAt = 0, frameDt = 0;
         float tagAlong = 0;      // the tag's offset along the axis: on the current one while the mouse moves the strip
     } pageRow_;
+    // A comic book riffled through (codec/comic.h): the key of its next or previous page held runs the strip on, faster and
+    // faster, and every page it comes to is on screen in turn; one not decoded yet holds it up, none is skipped. Let go, it
+    // slows down to a page at once.
+    struct Riffle {
+        int dir = 0;             // the way it goes; 0: it does not
+        WPARAM vk = 0;           // the key that holds it
+        double since = 0;        // NowMs() when it began
+        bool ended = false;      // at the last page (the first): still until the key is let go
+        bool coast = false;      // let go of: pageRow_.fling is its
+        uint32_t from = 0;       // for the log: the page it began on, and how long it waited for pages
+        double waited = 0;
+    } riffle_;
+    bool Comic() const;          // the file on screen is a comic book of several pages
+    bool RiffleHold(int dir);    // the key repeats: false when there is nothing to riffle through (a step then)
+    void RiffleEnd();            // the key let go
+    bool RiffleTo(double& at);   // the page at that place shown, or the last one before it that is decoded: false then, and at is there
     ThumbCache pageThumbs_;
     std::vector<std::wstring> pageThumbList_;  // the pages as pageThumbs_ was last given them
     uint32_t pageThumbPx_ = 0;
@@ -1048,6 +1064,7 @@ private:
     uint32_t RowThumbPx() const;
     void PageRowShow();                    // a step: the row comes (or stays), its time again
     void PageRowHide();
+    void StartPageThumbs();
     void OnPageThumbs();
     PageRowLayout LayOutPageRow() const;
     D2D1_RECT_F PageRowCell(const PageRowLayout& l, int i, float* focus) const;

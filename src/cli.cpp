@@ -578,6 +578,7 @@ int wmain(int argc, wchar_t** argv)
         const std::wstring name = FileNameOf(fl[0]);
         DecodeOptions base = opt;
         base.computeStats = false;  // the decode alone
+        base.sourcePath = fl[0];  // (a comic book's directory read once, a solid one's pages unpacked once: as in the viewer)
         ImagePtr p0 = DecodeMemory(data.data(), data.size(), name, err, base);
         if (!p0) { printf("FAIL %s\n", err.c_str()); return 1; }
         uint32_t pages = std::max(p0->pageCount, 1u);

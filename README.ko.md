@@ -37,7 +37,8 @@
 - 오른쪽 위의 측정 아이콘: 가로(`L`)·세로(`K`) 라인 프로파일(드래그한 만큼 넓어지는 띠), 정밀 히스토그램이 있는 영역 통계(`N`). min, max, mean, sd를 모든 CPU 코어로 계산
 - 색 관리: 이미지의 ICC 프로필(또는 CICP 색 정보, 카메라 JPEG의 EXIF가 밝힌 Adobe RGB, 없으면 sRGB)을 GPU에서 lcms2로 모니터 색으로 변환. 광색역 모니터에서 sRGB 사진이 과포화되지 않음
 - `Q`(File > Open in external editor)로 한 번 골라 둔 편집기(Photoshop, GIMP 등)에서 바로 열기
-- 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.avif`, `.heic`, `.exr`, `.qoi`, `.svg`, 카메라 RAW(`.dng`, `.cr3`, `.nef`, `.arw` …), DICOM(`.dcm`), `*.bmp.gz` …
+- 만화책(`.cbz`, `.cbr`, `.cb7`, `.cbt`)을 여러 페이지짜리 파일 하나로 열기: 안의 폴더는 자연 정렬 순서로 펴고 책 전체를 미리 디코딩하므로, `.`이나 `,`를 누르고 있으면 1초에 최대 60장으로 주르륵 넘어감
+- 탐색기 썸네일: `.jph`, `.jp2`, `.jxl`, `.avif`, `.heic`, `.exr`, `.qoi`, `.svg`, 카메라 RAW(`.dng`, `.cr3`, `.nef`, `.arw` …), DICOM(`.dcm`), 만화책(첫 페이지), `*.bmp.gz` …
 
 ## 다운로드
 
@@ -138,7 +139,7 @@
 | [기능과 동작 방식](https://github.com/embistel/Deneb/blob/main/docs/howto.ko.md) | 기능마다 무엇을 어떻게 하는지: 첫 화면, 병렬 디코딩, 타일 스트리밍, GPU 코덱, 미리 읽기, 확대 필터, 회전, 컬러맵, HDR, 밝기·컬러 보정, 저장과 메타데이터 |
 | [색 보정 따라 하기](https://github.com/embistel/Deneb/blob/main/docs/color.ko.md) | 색 보정 패널마다 보정 전·후 그림: 밝기, 톤 레벨, RGB 밸런스, 색조·채도, 커브, 자동 색상, 일부분만 보정, 되돌리기와 결과 남기기 |
 | [단축키·마우스·설정](https://github.com/embistel/Deneb/blob/main/docs/keys.ko.md) | 모든 키와 마우스 동작, `Deneb.ini` 설정, `deneb_keys.ini`로 단축키 바꾸기 |
-| [지원 포맷](https://github.com/embistel/Deneb/blob/main/docs/formats.ko.md) | 지원 포맷과 디코더, 애니메이션, 다중 페이지 TIFF, DICOM |
+| [지원 포맷](https://github.com/embistel/Deneb/blob/main/docs/formats.ko.md) | 지원 포맷과 디코더, 애니메이션, 다중 페이지 TIFF, 만화책, DICOM |
 | [성능](https://github.com/embistel/Deneb/blob/main/docs/performance.ko.md) | 다른 뷰어와 비교(JPEG, JPEG XL, 13억 화소, DICOM, 여러 장 저장)와 측정값 |
 | [빌드](https://github.com/embistel/Deneb/blob/main/docs/build.ko.md) | 소스에서 빌드, 도구, 소스 구조 |
 

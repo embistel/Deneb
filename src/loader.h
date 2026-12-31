@@ -32,6 +32,7 @@ struct CacheEntry {
     ImagePtr preview;          // reduced-resolution image shown until `image` is ready
     GpuImagePtr previewGpu;
     std::string error;
+    uint32_t pages = 0;        // a page that cannot be read, of a comic book: how many it has (the others may be fine)
     bool done = false;
     bool inFlight = false;
     bool deferred = false;     // too large to prefetch: decoded only once it is the image on screen

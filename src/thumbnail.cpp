@@ -4,6 +4,7 @@
 #include "color.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
+#include "codec/comic.h"
 #include "codec/tiffdir.h"
 #include "stretch.h"
 #include "util.h"
@@ -48,6 +49,11 @@ bool SniffGzip(const uint8_t* d, size_t n, std::vector<uint8_t>& head, std::stri
 ImagePtr DecodeForThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, std::string& err,
     const std::wstring& nameHint, uint32_t page)
 {
+    if (DetectFormat(data, size, ExtensionOf(nameHint)) == FileFormat::COMIC) {  // a page: a picture of its own, made small as one
+        ComicPage p;
+        if (!ReadComicPage(data, size, DirectoryOf(nameHint).empty() ? std::wstring() : nameHint, page, p, err)) return nullptr;
+        return DecodeForThumbnail(p.data, p.size, thumbSize, err, FileNameOf(p.name));
+    }
     DecodeOptions opt;
     opt.j2kPath = opt.jpegPath = opt.rawPath = CpuGpu::ForceCpu;  // the GPU is the viewer's
     if (page > 0) {  // a later page (the page row): decoded whole, so not one of gigapixels (up to 24 are asked at once)

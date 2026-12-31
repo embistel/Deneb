@@ -13,12 +13,15 @@ inline constexpr const wchar_t* kExtensions[] = {
     L"jxl", L"avif", L"avifs", L"heic", L"heif", L"hif", L"webp", L"qoi", L"jxr", L"wdp", L"hdp", L"jls",
     // classic
     L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"apng", L"gif", L"bmp", L"dib", L"tif", L"tiff",
-    L"exr", L"hdr", L"pic", L"psd", L"tga", L"dds", L"ico", L"cur",
+    L"exr", L"hdr", L"pic", L"psd", L"ora", L"tga", L"dds", L"ico", L"cur",
     L"pbm", L"pgm", L"ppm", L"pnm", L"pam", L"pfm",
     // astronomy (fz: fpack's tile-compressed FITS)
     L"fit", L"fits", L"fts", L"fz",
     // medical imaging
     L"dcm", L"dicom",
+    // comic books: archives of pictures (codec/comic.h; a plain .zip, .rar, .7z or .tar opens too, when it is given: those
+    // are not Deneb's to be listed in a folder or associated with)
+    L"cbz", L"cbr", L"cb7", L"cbt",
     // vector, drawn to pixels when opened (svgz: gzip around an SVG)
     L"svg", L"svgz",
     // camera raw (LibRaw, with WIC fallback)
@@ -39,10 +42,11 @@ inline constexpr ExtensionGroup kExtensionGroups[] = {
     {L"JPEG 2000", 8},
     {L"Modern formats", 12},
     {L"Photos and pictures", 11},
-    {L"HDR, layers, textures and icons", 8},
+    {L"HDR, layers, textures and icons", 9},
     {L"Netpbm", 6},
     {L"Astronomy", 4},
     {L"Medical imaging", 2},
+    {L"Comic books", 4},
     {L"Vector", 2},
     {L"Camera RAW", 33},
 };

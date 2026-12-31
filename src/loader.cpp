@@ -1,6 +1,7 @@
 #include "loader.h"
 
 #include "codec/avifgpu.h"
+#include "codec/comic.h"
 #include "codec/heifgpu.h"
 #include "codec/gpuload.h"
 #include "codec/igpu.h"
@@ -878,16 +879,18 @@ void Loader::Worker()
         const double t0 = NowMs();
         ImagePtr img;
         FileBytes data;
-        const bool dicom = IsDicomName(name);
-        if (page > 0 || dicom) {
+        const bool dicom = IsDicomName(name), comic = IsComicName(name);
+        uint32_t pages = 0;
+        if (page > 0 || dicom || comic) {
             // A later page of a multi-page file: mapped, so a stack of many pages is never read whole for each one
             // (libtiff reads that page's directory and strips). A DICOM file's first frame too: a tomosynthesis
-            // series of a few hundred MB is read only as far as that frame's fragments.
+            // series of a few hundred MB is read only as far as that frame's fragments. So is a comic book's first page.
             MappedFile map(file);
             job->progress.Stage(L"Decoding", 0, 0.95);
-            if (dicom) {  // its frames are JPEG 2000 or JPEG: routed as those files are (below)
+            if (dicom || comic) {  // its frames are JPEG 2000 or JPEG: routed as those files are (below)
                 const gpuload::Reading load = gpuload::Current();
                 if (!gpuDecode_ || gpuload::PreferCpu(load)) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+                if (comic && (background || opt.jpegPath == CpuGpu::ForceCpu)) opt.rawPath = opt.jxlPath = opt.avifPath = CpuGpu::ForceCpu;
                 opt.igpu = igpu_;
                 opt.gpuWait = isCurrent;
                 // A background frame to a GPU decoder that is free now, else the CPU: the GPU and the CPU take the
@@ -905,7 +908,7 @@ void Loader::Worker()
             if (!map.data) err = "cannot open the file";
             else {
                 const double readMs = NowMs() - t0;
-                if (!dicom && isCurrent && !whole && !job->preview && WantsTiffPreview(map.data, map.size, page, 2048)) {
+                if (!dicom && !comic && isCurrent && !whole && !job->preview && WantsTiffPreview(map.data, map.size, page, 2048)) {
                     std::string perr;
                     if (ImagePtr pv = DecodePreview(map.data, map.size, name, 2048, perr, opt)) {
                         TakeXmp(*pv, map.data, map.size, file, name);
@@ -918,7 +921,9 @@ void Loader::Worker()
                     img->readMs = readMs;
                     img->fileBytes = map.size;
                     TakeXmp(*img, map.data, map.size, file, name);
-                    TakeIcc(*img, map.data, map.size, name, page);
+                    if (!comic) TakeIcc(*img, map.data, map.size, name, page);  // (a comic book's page comes with its own)
+                } else if (comic) {
+                    pages = ComicPageCount(map.data, map.size, file);
                 }
             }
         } else if (data.Open(file, err, &job->progress, &budget_, &job->cancel)) {
@@ -1035,6 +1040,7 @@ void Loader::Worker()
                 job->image = img;
                 job->stretch.reset();
                 job->error = img ? std::string() : (err.empty() ? "decode failed" : err);
+                job->pages = pages;
                 job->done = true;
                 // (no device yet: the window may show it without one; a background page stays off the GPU)
                 job->uploading = img && !background && deviceReady_.load();
