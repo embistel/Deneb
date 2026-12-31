@@ -1149,14 +1149,8 @@ int Pending()
     return n;
 }
 
-// Running from the Microsoft Store package: Windows lists Deneb for its types from the package's manifest, and the
-// package's registry writes go to a hive of its own, so nothing is linked from here, nor the Explorer badge set.
-bool IsPackaged()
-{
-    UINT32 n = 0;
-    return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
-}
-
+// Running from the Microsoft Store package: Windows lists Deneb for its types from the package's manifest, so nothing is
+// linked from here, nor the Explorer badge set.
 const bool gPackaged = IsPackaged();
 
 std::wstring DenebExe() { return ExeDir() + L"\\Deneb.exe"; }
@@ -3751,10 +3745,13 @@ void OpenDefaultApps()
 {
     std::wstring uri = L"ms-settings:defaultapps?registeredAppUser=Deneb";
     if (gPackaged) {
-        wchar_t aumid[APPLICATION_USER_MODEL_ID_MAX_LENGTH];
-        UINT32 n = UINT32(std::size(aumid));
-        uri = GetCurrentApplicationUserModelId(&n, aumid) == ERROR_SUCCESS ? L"ms-settings:defaultapps?registeredAUMID=" + std::wstring(aumid)
-                                                                           : L"ms-settings:defaultapps";
+        // This program has no package identity of its own (IsPackaged, util.h). The package's folder has its full name, and
+        // Deneb is its application "Deneb" (AppxManifest.xml).
+        wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+        UINT32 n = UINT32(std::size(family));
+        uri = PackageFamilyNameFromFullName(FileNameOf(ExeDir()).c_str(), &n, family) == ERROR_SUCCESS
+                  ? L"ms-settings:defaultapps?registeredAUMID=" + std::wstring(family) + L"!Deneb"
+                  : L"ms-settings:defaultapps";
     }
     ShellExecuteW(ui.main, nullptr, uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }

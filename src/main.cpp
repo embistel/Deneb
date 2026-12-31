@@ -8,7 +8,7 @@
 //   --vram-budget <MB>         video memory one image may keep for this run (Deneb.ini vram-budget, default 128)
 //   --list-keys                every deneb_keys.ini item and its default keys to standard output (deneb_config.exe)
 // The Microsoft Store (MSIX) build declares its file types and thumbnails in AppxManifest.xml instead, so the
-// register commands only explain that there (registry writes from a package go to its private hive).
+// register commands only explain that there (IsPackaged, util.h).
 #include "app.h"
 #include "codec/bandmath.h"
 #include "shell.h"
@@ -16,7 +16,6 @@
 #include "util.h"
 
 #include <windows.h>
-#include <appmodel.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -60,13 +59,6 @@ static std::vector<std::wstring> SplitCommandLine(const wchar_t* cl)
         args.push_back(std::move(a));
     }
     return args;
-}
-
-// Running from an MSIX package (Microsoft Store install, or a registered test layout).
-static bool IsPackaged()
-{
-    UINT32 n = 0;
-    return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
 }
 
 static bool IsRegisterCommand(const std::wstring& a)
@@ -319,10 +311,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     }
     // Explorer thumbnails for file types the user made Deneb the default for after installing (the installer
     // registers only the types free at that time). Well after start-up, off the UI thread.
-    if (shot.out.empty() && !IsPackaged()) {
+    if (shot.out.empty()) {
         std::thread([] {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
             Sleep(3000);
+            if (IsPackaged()) return;  // its manifest has them
             if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
                 RefreshThumbnailProvider();
                 CoUninitialize();

@@ -2,7 +2,7 @@
 #   cmake -DSRC=<repo> -DLAYOUT=<staging dir> -DOUT=<package.msix> -DVERSION=1.8.0
 #         -DNAME=<identity name> -DPUBLISHER=<CN=...> -DPUBLISHER_NAME=<display name>
 #         -DMAKEAPPX=<makeappx.exe> -DMAKEPRI=<makepri.exe> "-DFILES=<source>=<name in package>;..."
-#         [-DUNVIRTUALIZED=ON] -P msix.cmake
+#         -P msix.cmake
 # The layout directory it leaves behind can also be registered unpacked for testing (developer mode):
 #   Add-AppxPackage -Register <layout>\AppxManifest.xml
 cmake_minimum_required(VERSION 3.20)
@@ -74,20 +74,14 @@ endif()
 string(REGEX REPLACE "\n$" "" FILE_TYPES "${FILE_TYPES}")
 
 # ---- manifest + logos -> resources.pri, then the binaries, then the package
+# The manifest declares a win32App: a plain Win32 app, without the container of a packaged classic app. It starts as fast
+# as with write virtualization off, which needs the restricted capability unvirtualizedResources (refused by the Store on
+# 2026-12-25), and keeps its settings in %APPDATA%\Deneb like the installed Deneb. Windows 11 only: Windows 10's manifest
+# check does not take it (packaging/msix/README.md, Launch overhead).
 set(MSIX_NAME "${NAME}")
 set(MSIX_PUBLISHER "${PUBLISHER}")
 set(MSIX_PUBLISHER_NAME "${PUBLISHER_NAME}")
 set(MSIX_VERSION "${VERSION}.0")  # the Store requires the fourth part to be 0
-# Write virtualization off: launches through the package take ~100 ms more than an unpackaged start instead of
-# ~290 ms (packaging/msix/README.md). Costs the restricted capability unvirtualizedResources (Store approval).
-set(MSIX_VIRTUALIZATION "")
-set(MSIX_EXTRA_CAPABILITIES "")
-if(UNVIRTUALIZED)
-    string(APPEND MSIX_VIRTUALIZATION
-        "\n    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>"
-        "\n    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>")
-    set(MSIX_EXTRA_CAPABILITIES "\n    <rescap:Capability Name=\"unvirtualizedResources\"/>")
-endif()
 file(REMOVE_RECURSE "${LAYOUT}")
 file(MAKE_DIRECTORY "${LAYOUT}")
 configure_file("${SRC}/packaging/msix/AppxManifest.xml.in" "${LAYOUT}/AppxManifest.xml" @ONLY)
@@ -118,9 +112,4 @@ file(REMOVE "${OUT}")
 run("${MAKEAPPX}" pack /d "${LAYOUT}" /p "${OUT}" /h SHA256 /o)
 list(LENGTH plain_exts n1)
 list(LENGTH thumbed_exts n2)
-if(UNVIRTUALIZED)
-    set(virt "write virtualization off")
-else()
-    set(virt "write virtualization on")
-endif()
-message(STATUS "Packed ${OUT} (${MSIX_NAME} ${MSIX_VERSION}; ${n1} file types, ${n2} with thumbnails, plus .gz; ${virt})")
+message(STATUS "Packed ${OUT} (${MSIX_NAME} ${MSIX_VERSION}; ${n1} file types, ${n2} with thumbnails, plus .gz)")

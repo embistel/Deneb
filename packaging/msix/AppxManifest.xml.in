@@ -5,11 +5,11 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
-  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
-  IgnorableNamespaces="uap rescap desktop2 com desktop6">
+  IgnorableNamespaces="uap uap10 rescap desktop2 com">
 
   <Identity Name="@MSIX_NAME@" Publisher="@MSIX_PUBLISHER@" Version="@MSIX_VERSION@" ProcessorArchitecture="x64"/>
 
@@ -17,11 +17,11 @@
     <DisplayName>Deneb</DisplayName>
     <PublisherDisplayName>@MSIX_PUBLISHER_NAME@</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
-    <Description>Fast GPU image viewer for HTJ2K / JPEG 2000, JPEG XL, AVIF, HEIC, JPEG, PNG and more.</Description>@MSIX_VIRTUALIZATION@
+    <Description>Fast GPU image viewer for HTJ2K / JPEG 2000, JPEG XL, AVIF, HEIC, JPEG, PNG and more.</Description>
   </Properties>
 
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0"/>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/>
   </Dependencies>
 
   <Resources>
@@ -29,7 +29,7 @@
   </Resources>
 
   <Applications>
-    <Application Id="Deneb" Executable="Deneb.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="Deneb" Executable="Deneb.exe" uap10:RuntimeBehavior="win32App" uap10:TrustLevel="mediumIL">
       <uap:VisualElements DisplayName="Deneb" Description="Fast GPU image viewer" BackgroundColor="transparent"
                           Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png"/>
@@ -49,6 +49,6 @@
   </Applications>
 
   <Capabilities>
-    <rescap:Capability Name="runFullTrust"/>@MSIX_EXTRA_CAPABILITIES@
+    <rescap:Capability Name="runFullTrust"/>
   </Capabilities>
 </Package>

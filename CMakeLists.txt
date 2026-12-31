@@ -671,9 +671,6 @@ add_custom_target(installer ALL DEPENDS "${DENEB_SETUP}")
 set(DENEB_MSIX_NAME "Luciora.Deneb" CACHE STRING "MSIX Package/Identity/Name (Partner Center > Product identity)")
 set(DENEB_MSIX_PUBLISHER "CN=218A62DC-082E-4329-97EE-29DC9F313E00" CACHE STRING "MSIX Package/Identity/Publisher (Partner Center > Product identity)")
 set(DENEB_MSIX_PUBLISHER_NAME "Luciora" CACHE STRING "MSIX Package/Properties/PublisherDisplayName (Partner Center)")
-# Write virtualization off makes launches through the package ~190 ms faster; it needs the restricted capability
-# unvirtualizedResources, which the Store must approve. OFF if a submission is rejected for it.
-option(DENEB_MSIX_UNVIRTUALIZED "MSIX: disable registry/file-system write virtualization (unvirtualizedResources)" ON)
 set(_pf86 "ProgramFiles(x86)")
 file(GLOB _sdk_bins LIST_DIRECTORIES true "$ENV{${_pf86}}/Windows Kits/10/bin/10.*/x64")
 list(SORT _sdk_bins COMPARE NATURAL ORDER DESCENDING)
@@ -687,7 +684,6 @@ if(DENEB_MAKEAPPX AND DENEB_MAKEPRI)
                 "-DOUT=${DENEB_MSIX}" "-DVERSION=${PROJECT_VERSION}" "-DNAME=${DENEB_MSIX_NAME}"
                 "-DPUBLISHER=${DENEB_MSIX_PUBLISHER}" "-DPUBLISHER_NAME=${DENEB_MSIX_PUBLISHER_NAME}"
                 "-DMAKEAPPX=${DENEB_MAKEAPPX}" "-DMAKEPRI=${DENEB_MAKEPRI}" "-DFILES=${DENEB_RUNTIME_FILES}"
-                "-DUNVIRTUALIZED=${DENEB_MSIX_UNVIRTUALIZED}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msix.cmake"
         DEPENDS Deneb DenebThumb deneb_config "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
                 "${CMAKE_CURRENT_SOURCE_DIR}/cmake/msix.cmake"

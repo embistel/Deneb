@@ -1,6 +1,7 @@
 #include "util.h"
 
 #include <windows.h>
+#include <appmodel.h>
 #include <psapi.h>
 #include <algorithm>
 #include <atomic>
@@ -302,6 +303,18 @@ std::wstring DirectoryOf(const std::wstring& path)
 {
     size_t p = path.find_last_of(L"\\/");
     return p == std::wstring::npos ? std::wstring() : path.substr(0, p);
+}
+
+bool IsPackaged()
+{
+    static const bool packaged = [] {
+        UINT32 n = 0;
+        if (GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE) return true;
+        wchar_t buf[MAX_PATH * 4];
+        const std::wstring exe(buf, GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf))));
+        return GetFileAttributesW((DirectoryOf(exe) + L"\\AppxManifest.xml").c_str()) != INVALID_FILE_ATTRIBUTES;
+    }();
+    return packaged;
 }
 
 std::wstring ExtensionOf(const std::wstring& path)

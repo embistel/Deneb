@@ -40,9 +40,11 @@ Then run `build.cmd msix`. The package version is the project version plus `.0`,
 
 ## How the Store version differs
 
+- **Windows 11 only:** see [Launch overhead](#launch-overhead). Windows 10 has the installer and the portable version.
+- **Settings:** in `%APPDATA%\Deneb`, the same files the installed version uses.
 - **Default app:** a packaged app cannot make itself the default viewer. Windows lists Deneb under *Open with* and *Default apps*, and the user chooses it there. The installer's rule of taking unowned types, and taking `.gz` only on request, does not apply.
-- **Register commands:** `--register`, `--unregister`, `--register-thumbnails` and `--unregister-thumbnails` only show a note in the packaged app. A package's registry writes go to its private hive, so they would have no effect.
-- **Log file:** `--log` writes to the package's redirected temp folder, `%LOCALAPPDATA%\Packages\<family name>\LocalCache\Local\Temp\deneb.log`.
+- **Register commands:** `--register`, `--unregister`, `--register-thumbnails` and `--unregister-thumbnails` only show a note in the packaged app. `deneb_config.exe`'s *File types* page shows the state and leads to Windows' *Default apps*. The packaged app writes nothing to the registry.
+- **Log file:** `--log` writes `%TEMP%\deneb.log`, as elsewhere.
 
 ## Testing locally (changes system settings: do it deliberately)
 
@@ -86,33 +88,36 @@ Get-AppxPackage Luciora.Deneb | Remove-AppxPackage
 
 ## Launch overhead
 
-**Measured 2026-12-03:** Windows 10 22H2 (19045), test package registered in Developer Mode, 2 MP JPEG. Launches came from one warm process through `ShellExecuteEx` with the file-type class, as Explorer does, and were timed until Deneb's window appeared (median of 5).
+**Measured 2026-12-31:** Windows 11 (26300), test packages registered in Developer Mode, 2 MP JPEG. Each launch went through `ShellExecuteEx` with the file-type class, as Explorer does (`deneb-viewbench --progid`), and was timed until Deneb's window appeared (median of 9 to 12, the variants in turn).
 
-| Launch path | Window appears | Extra |
+| Launch path | Window appears | Needs `unvirtualizedResources` |
 |---|---|---|
-| Installed copy (`Deneb.Image`) | 153–161 ms | — |
-| MSIX package, default manifest | 450 ms | +290 ms |
-| MSIX package, write virtualization disabled | 255 ms | +100 ms |
+| Unpackaged copy, through a file-type class too | 174 ms | - |
+| MSIX, `win32App` (**what the build makes**) | 236-242 ms | no |
+| MSIX, packaged classic app, default | 262-268 ms | no |
+| ... file system write virtualization disabled | 236 ms | yes |
+| ... registry write virtualization disabled | 261 ms | yes |
+| ... both disabled | 229-240 ms | yes |
+| ... only `%APPDATA%\Deneb` excluded | 268 ms | yes |
+
+**Windows 10 22H2 (19045), 2026-12-03, median of 5:** installed copy 153-161 ms, packaged classic app 450 ms, with both kinds of write virtualization disabled 255 ms.
 
 **What the numbers show:**
 - The packaged process runs as fast as the installed one once it starts. The extra time is all package activation, spent before `Deneb.exe` runs.
-- **Disabling write virtualization:**
-  - Setting `desktop6:RegistryWriteVirtualization` and `desktop6:FileSystemWriteVirtualization` to `disabled` cuts most of it.
-  - Both need the restricted capability `unvirtualizedResources`.
-  - Whether the Store accepts that capability is unclear: it needs a justification, and approval is not guaranteed.
-  - **The build does this by default** (`DENEB_MSIX_UNVIRTUALIZED=ON`; measured again on the build output: 235 ms vs 124 ms installed).
-  - If a submission is rejected for the capability, configure with `-DDENEB_MSIX_UNVIRTUALIZED=OFF` and resubmit.
-- **`win32App` runtime behaviour:** `uap10:RuntimeBehavior="win32App"` cannot be used on Windows 10 19045. It must omit `EntryPoint`, but this Windows version's manifest validator requires `EntryPoint` whenever `Executable` is set.
+- **`uap10:RuntimeBehavior="win32App"`** has no container and no write virtualization, so it is as fast as the capability would make it, without the capability.
+  - It needs Windows 11 (`MinVersion` 10.0.22000.0). Windows 10 19045 refuses it: `win32App` must omit `EntryPoint`, but that version's manifest validator requires `EntryPoint` whenever `Executable` is set.
+  - Windows gives the package's identity to `Deneb.exe` only, not to what it starts by its path (`deneb_config.exe`). `IsPackaged` (`src/util.h`) therefore also looks for `AppxManifest.xml` beside the program.
+- **`unvirtualizedResources` was refused** by the Store on 2026-12-25 (policy 10.6.3) for the packaged classic app with write virtualization disabled. Microsoft documents it for certain PC games and packages with external location only.
+- **A packaged classic app would also need a fix:** without an earlier `%APPDATA%\Deneb`, its settings go to a private folder, and there saving a colour preset fails (`MoveFileEx`, error 17).
 - **Store installs** may add a licence check at launch. A Developer Mode registration does not have one.
 
 ## Before submitting
 
 1. **Certification check:** run the Windows App Certification Kit (`appcertui.exe` in the Windows SDK) on the installed package.
 2. **Upload:** upload the `.msix` in Partner Center.
-3. **Restricted capabilities:** each needs a reason in Partner Center.
+3. **Restricted capabilities:** each needs a reason in Partner Center (*Submission options*), at most 500 characters; what is longer is cut off there and goes into *Notes for certification*.
    - **`runFullTrust`**, for example: *"Deneb is a Win32 desktop image viewer (Direct3D 11). It runs as a full-trust desktop app and provides an Explorer thumbnail handler for image formats Windows cannot preview."*
-   - **`unvirtualizedResources`**, for example: *"Deneb's main purpose is to show an image the moment it is opened. In our measurement, package write virtualization added about 190 ms to every launch from a double-click (450 ms vs 255 ms until the window appears, 2 MP JPEG); with it disabled, a packaged launch comes close to the unpackaged one. Deneb's own writes are small and in the user's profile: its settings, Deneb.ini and deneb_keys.ini in %APPDATA%\Deneb (the same place the installer and portable versions use, so settings carry over between them), and a debug log in %TEMP% only when started with --log. The packaged app writes no registry values: its file types and thumbnail handler are declared in the manifest. Images are saved only where the user chooses."*
-   - What this costs: with the capability, removing the package leaves `%APPDATA%\Deneb` (the two small settings files) in place, as the uninstaller of the unpackaged version does too.
+   - Removing the package leaves `%APPDATA%\Deneb` (settings, shortcuts, colour presets) in place, as the uninstaller of the unpackaged version does too.
 4. **Store listing:**
    - Screenshots: `docs/images` has them.
    - Description.
