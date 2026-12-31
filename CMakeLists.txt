@@ -571,7 +571,7 @@ add_executable(deneb_config WIN32 src/config/config.cpp src/settings.cpp src/key
 target_include_directories(deneb_config PRIVATE src res)
 target_compile_definitions(deneb_config PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     DENEB_VERSION="${PROJECT_VERSION}")
-set_source_files_properties(res/config.rc res/thumb.rc res/upscale.rc PROPERTIES COMPILE_DEFINITIONS
+set_source_files_properties(res/config.rc res/thumb.rc res/upscale.rc installer/uninstall.rc PROPERTIES COMPILE_DEFINITIONS
     "DENEB_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0;DENEB_VERSION_STR=\"${PROJECT_VERSION}\"")
 target_compile_options(deneb_config PRIVATE /W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /O1 /GL /Zi)
 target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 shell32 shlwapi ole32 d2d1 dwrite dwmapi hid)
@@ -611,12 +611,25 @@ target_link_libraries(DenebSetupStub PRIVATE
     comctl32 shell32 shlwapi ole32 advapi32 uuid rstrtmgr)
 target_link_options(DenebSetupStub PRIVATE /MANIFEST:NO)
 
+# Uninstall.exe, a program of its own among the files the setup installs (until the first 1.8.1 it was the setup's stub).
+add_executable(DenebUninstall WIN32 installer/uninstall.cpp installer/uninstall.rc)
+target_compile_definitions(DenebUninstall PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(DenebUninstall PRIVATE /W3 /utf-8 /EHsc /O1)
+target_link_libraries(DenebUninstall PRIVATE shell32 shlwapi ole32 advapi32 uuid rstrtmgr)
+target_link_options(DenebUninstall PRIVATE /MANIFEST:NO)
+
+# Both write files and start programs: Control Flow Guard and shadow stacks, as Windows' own programs have them.
+foreach(_t DenebSetupStub DenebUninstall)
+    target_compile_options(${_t} PRIVATE /guard:cf)
+    target_link_options(${_t} PRIVATE /guard:cf /CETCOMPAT)
+endforeach()
+
 add_executable(deneb-pack installer/pack.cpp)
 target_compile_options(deneb-pack PRIVATE /utf-8 /EHsc)
 target_link_libraries(deneb-pack PRIVATE $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared> imagehlp)
 
 # The checksum in the header of everything that ships (an empty one is one more thing scanners count against a program).
-foreach(_t Deneb DenebThumb DenebUpscale deneb_config DenebSetupStub)
+foreach(_t Deneb DenebThumb DenebUpscale deneb_config DenebSetupStub DenebUninstall)
     target_link_options(${_t} PRIVATE /RELEASE)
 endforeach()
 
@@ -649,7 +662,7 @@ if(DENEB_WITH_NVJPEG)
     list(APPEND DENEB_RUNTIME_FILES "${DENEB_NVJPEG_DLL}=${DENEB_NVJPEG_DLL_NAME}")
 endif()
 set(DENEB_PAYLOAD ${DENEB_RUNTIME_FILES}
-    "$<TARGET_FILE:DenebSetupStub>=Uninstall.exe"  # the setup program without a payload
+    "$<TARGET_FILE:DenebUninstall>=Uninstall.exe"
     # Upscaling, installed only when the user ticks it (installer/setup.cpp). Not in the Store package, which offers no choice.
     "$<TARGET_FILE:DenebUpscale>=DenebUpscale.dll"
     "${CMAKE_CURRENT_SOURCE_DIR}/res/DenebUpscale-LICENSE.txt=DenebUpscale-LICENSE.txt"
@@ -657,7 +670,7 @@ set(DENEB_PAYLOAD ${DENEB_RUNTIME_FILES}
     "${CMAKE_CURRENT_SOURCE_DIR}/README.ko.md=README.ko.md")
 add_custom_command(OUTPUT "${DENEB_SETUP}"
     COMMAND deneb-pack "$<TARGET_FILE:DenebSetupStub>" "${DENEB_SETUP}" "${PROJECT_VERSION}" ${DENEB_PAYLOAD}
-    DEPENDS Deneb DenebThumb DenebUpscale deneb_config DenebSetupStub deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    DEPENDS Deneb DenebThumb DenebUpscale deneb_config DenebSetupStub DenebUninstall deneb-pack "${DENEB_NOTICES}" "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
             "${CMAKE_CURRENT_SOURCE_DIR}/README.ko.md" "${CMAKE_CURRENT_SOURCE_DIR}/res/DenebUpscale-LICENSE.txt"
             "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
     COMMENT "Packing ${DENEB_SETUP}"

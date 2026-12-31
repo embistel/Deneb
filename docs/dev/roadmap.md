@@ -1681,7 +1681,8 @@ i5-10400(6코어 12스레드, DDR4-2666) + UHD Graphics 630에서 1.7.13을 다�
 | PE 체크섬 | 0 | 링커 `/RELEASE`, 설치 파일은 `deneb-pack`이 다시 계산 |
 | 손상된 파일 | 압축이 깨질 때만 알아챔 | zstd 체크섬으로 거절 |
 
-`Uninstall.exe`는 이제 설치 내용의 한 파일이다(내용 없는 설치 프로그램). 휴대용 zip에는 넣지 않는다.
+`Uninstall.exe`는 이제 설치 내용의 한 파일이다(내용 없는 설치 프로그램). 휴대용 zip에는 넣지 않는다. 1.8.1부터는 제거만 하는 따로 된
+프로그램이다. 1.8.1의 첫 설치 파일이 막힌 일과 릴리스 때의 오탐 확인은 [release.md](release.md)에 있다.
 
 서명 방법(2026-12-22에 찾아본 것): Azure Artifact Signing은 한국의 경우 조직만, 개인은 미국·캐나다만. SignPath Foundation(무료)은
 독점 구성 요소가 있으면 안 되는데 설치 파일에 `nvjpeg2k_0.dll`, `nvjpeg64_13.dll`이 있다. Store 패키지는 Store가 서명한다.
