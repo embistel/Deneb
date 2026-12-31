@@ -196,8 +196,34 @@ float 이미지는 1.0 너머에 EV마다 눈금이 있는 음영 영역이 생�
 패널은 어떤 순서로 써도 됩니다. 사진에는 항상 커브, 톤 레벨, 밝기·대비, 마지막으로 RGB 밸런스·색조·채도
 순서로 적용됩니다.
 
+## 9. 모니터의 색
+
+앞의 단계들은 사진을 바꾸는 일이었습니다. 이 단계는 사진을 제 색으로 보여 주는 일이고, Deneb가 알아서 합니다.
+
+- **프로필 두 개**: 사진의 프로필은 그 숫자가 어떤 색인지(sRGB, Display P3, Adobe RGB …) 알려 주며 파일 안에 들어
+  있습니다. 모니터의 프로필은 화면이 어떤 색을 내는지 알려 주는 `.icc` 또는 `.icm` 파일(이름만 다르고 같은 것)이며
+  Windows가 갖고 있습니다. Deneb는 앞의 것에서 뒤의 것으로 색을 바꿉니다. 정보 패널(`I`)에 사진의
+  프로필이 나오고, 디버그 줄(Settings > View)을 켜면 모니터의 프로필과 실제로 한 일까지 나옵니다.
+- **보통은 할 일이 없습니다**: 제조사 드라이버나 캘리브레이션으로 Windows에 맞는 프로필이 들어 있으면 그대로 씁니다.
+- **색이 너무 진해 보이면**: 광색역 모니터인데 Windows에 프로필이 없는 경우입니다. Settings > Colour > Monitor
+  colours에서 *What the monitor says*(모니터가 알려 주는 색)를 고르거나, 모니터 자체 메뉴에서 맞춘 모드(sRGB,
+  Display P3, Adobe RGB)를 고르세요.
+- **`.icc`나 `.icm` 파일이 있으면**: Windows(설정 > 디스플레이 > 색 프로필)에 넣으면 모든 프로그램이 쓰고, Settings >
+  Colour > Monitor profile에 넣으면 Deneb만 씁니다.
+
+![오른쪽으로 갈수록 진해지는 색 줄무늬. 왼쪽 그림은 잘랐을 때, 오른쪽 그림은 눌러 담았을 때](images/gamut-fit.webp)
+
+휴대폰 사진이나 HDR 사진에는 모니터가 낼 수 없는 색이 들어 있을 수 있습니다. 경계에서 자르면(왼쪽) 진한 색끼리
+한 덩어리로 뭉치고 색조도 달라집니다. Deneb는 부드럽게 눌러 담아서(오른쪽) 채도를 조금 내주는 대신 단계를
+살립니다. 사진마다 먼저 재서 필요한 만큼만 하므로, 색이 모두 모니터 안에 있는 사진은 건드리지 않습니다. Settings >
+Colour > *Colours beyond the monitor* > *Clip*으로 하면 왼쪽처럼 보입니다.
+
+Windows에서 HDR이나 자동 색 관리를 켜면 색 변환은 Windows가 하므로 고를 프로필이 없습니다. 이때도 Display P3나 Adobe RGB
+사진은 모니터가 낼 수 있는 만큼 제 색으로 보입니다. 그런 사진이 너무 옅거나 진해 보이면 모니터가 자기 색역을 잘못 알려
+주는 것이니, Monitor colours에서 모니터의 색을 직접 고르세요.
+
 ---
 
 사진은 Wikimedia Commons의 CC0 사진입니다: "Restaurants, Place du Tertre, Paris 30 September 2019", "Sugarloaf Cable
 Car viewed from Rio de Janeiro, Brazil", "Bourtzi castle harbour Karystos Euboea Greece". 초상화는 AI로 생성한
-이미지입니다. 그림은 `tools/make_color_guide.py`로 만듭니다.
+이미지입니다. 그림은 `tools/make_color_guide.py`로 만들고, 색 줄무늬도 Deneb가 그린 것입니다.

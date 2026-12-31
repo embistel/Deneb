@@ -193,6 +193,8 @@ void ComputeStats(Image& img)
 {
     if (img.statsValid || img.pixels.empty()) return;
     img.lightPeak = 0;  // (of pixels that are no longer these)
+    img.reachKnown = false;
+    img.reachLow = img.reachHigh = img.reachWide = 1;
     if (img.IsRawBayer()) {
         // Sparse RGB stats (~65K samples) from the demosaic so Auto levels works without CPU-developing the whole RAW.
         const uint64_t total = uint64_t(img.width) * img.height;
@@ -483,6 +485,10 @@ ImagePtr OrientedImage(const Image& src, int o)
     std::memcpy(out->minV, src.minV, sizeof(src.minV));
     std::memcpy(out->maxV, src.maxV, sizeof(src.maxV));
     out->lightPeak = src.lightPeak;
+    out->reachKnown = src.reachKnown;
+    out->reachLow = src.reachLow;
+    out->reachHigh = src.reachHigh;
+    out->reachWide = src.reachWide;
     if (src.geo && !src.IsPreview()) out->geo = std::make_shared<const GeoRef>(src.geo->Turned(o, src.width, src.height, out->width, out->height));
     out->bandPick = src.bandPick;
     if (src.pixels.empty()) return out;
@@ -545,6 +551,10 @@ ImagePtr CropForAdjust(const Image& src, uint32_t x, uint32_t y, uint32_t w, uin
         std::copy(std::begin(src.minV), std::end(src.minV), std::begin(out->minV));
         std::copy(std::begin(src.maxV), std::end(src.maxV), std::begin(out->maxV));
         out->lightPeak = src.lightPeak;
+        out->reachKnown = src.reachKnown;
+        out->reachLow = src.reachLow;
+        out->reachHigh = src.reachHigh;
+        out->reachWide = src.reachWide;
         out->statsValid = true;
     }
     return out;

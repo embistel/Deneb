@@ -212,7 +212,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--camera-color") { shot.cameraColor = next(); continue; }
         if (a == L"--fits-auto-color") { shot.fitsAutoColor = next(); continue; }
         if (a == L"--vram-budget") { shot.vramBudgetMB = uint32_t(_wtoi(next().c_str())); continue; }
-        if (a == L"--hdr-display") { std::wstring v = next(); swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite); continue; }
+        if (a == L"--hdr-display") {
+            const std::wstring v = next();
+            shot.managedDisplay = v == L"acm" || (swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite) > 0 && shot.hdrPeak > 0);
+            continue;
+        }
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
         if (a == L"--crop") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.crop[0], &shot.crop[1], &shot.crop[2], &shot.crop[3]); continue; }
         // The adjustment (of the --roi selection when there is one): --adjust B,C (B,C,S,T: saturation and temperature
@@ -293,6 +297,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--auto-color") { shot.autoColor = true; continue; }
         if (a == L"--display-profile") { shot.displayProfile = next(); continue; }
         if (a == L"--color-management") { shot.colorManagement = next(); continue; }
+        if (a == L"--display-colors") { shot.displayColors = next(); continue; }
+        if (a == L"--out-of-gamut") { shot.outOfGamut = next(); continue; }
         if (a == L"--clip-high") { shot.clipHighOn = true; shot.clipHigh = _wtof(next().c_str()); continue; }
         if (a == L"--clip-low") { shot.clipLowOn = true; shot.clipLow = _wtof(next().c_str()); continue; }
         if (a == L"--no-activate") { shot.noActivate = true; continue; }

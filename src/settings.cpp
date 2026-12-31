@@ -25,9 +25,10 @@ const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browse
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
 const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
 const wchar_t* const kAdjustStyleNames[] = {L"pads", L"classic"};  // AdjustStyle
+const wchar_t* const kGamutNames[] = {L"clip", L"fit"};  // out-of-gamut
 const wchar_t* const kKeys[] = {L"filter", L"zoom-in", L"smooth-filter", L"upscale", L"upscale-key", L"upscale-auto", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-at-once", L"save-as-xmp", L"vram-budget",
-                                L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
+                                L"max-threads", L"debug_info", L"color-management", L"display-colors", L"display-profile", L"out-of-gamut", L"remember-position", L"window-position",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
@@ -900,6 +901,8 @@ void Settings::Load()
         else if (Is(key, L"camera-color")) ParseBool(value, cameraColor);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
         else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
+        else if (Is(key, L"display-colors")) { if (Lookup(kMonitorColorNames, value, i)) monitorColors = MonitorColors(i); }
+        else if (Is(key, L"out-of-gamut")) { if (Lookup(kGamutNames, value, i)) fitGamut = i != 0; }
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
         else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
         else if (Is(key, L"adjust-style")) { if (Lookup(kAdjustStyleNames, value, i)) adjustStyle = AdjustStyle(i); }
@@ -1014,6 +1017,8 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"camera-color")) cameraColor = from.cameraColor;
     else if (Is(key, L"confirm-delete")) confirmDelete = from.confirmDelete;
     else if (Is(key, L"color-management")) colorManagement = from.colorManagement;
+    else if (Is(key, L"display-colors")) monitorColors = from.monitorColors;
+    else if (Is(key, L"out-of-gamut")) fitGamut = from.fitGamut;
     else if (Is(key, L"lens-correction")) lensCorrection = from.lensCorrection;
     else if (Is(key, L"tool-bar")) toolBar = from.toolBar;
     else if (Is(key, L"adjust-style")) adjustStyle = from.adjustStyle;
@@ -1077,6 +1082,8 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"camera-color")) v = cameraColor ? L"on" : L"off";
         else if (Is(k, L"confirm-delete")) v = confirmDelete ? L"on" : L"off";
         else if (Is(k, L"color-management")) v = colorManagement ? L"on" : L"off";
+        else if (Is(k, L"display-colors")) v = kMonitorColorNames[uint32_t(monitorColors)];
+        else if (Is(k, L"out-of-gamut")) v = kGamutNames[fitGamut];
         else if (Is(k, L"lens-correction")) v = lensCorrection ? L"on" : L"off";
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
         else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";

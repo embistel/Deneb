@@ -76,6 +76,8 @@ struct GpuImage : std::enable_shared_from_this<GpuImage> {
     std::atomic<uint64_t> residentBytes{0};  // streamed: video memory of the tiles uploaded on demand (UI thread)
     uint64_t fitMost = 0;               // streamed: the level fit-to-window needs is uploaded ahead and kept up to this
     uint64_t lastDrawn = 0;             // streamed: the frame that last drew it (UI thread)
+    uint64_t fitConv = 0;               // the ColorConversion (its id) reach was measured for, when it was first drawn with it
+    GamutFit reach;                     // how far its colours lie outside the monitor's (ColorConversion::FitOf)
     // A picture too large for the memory (Image::tiles): its Image is level baseShift of the pyramid, the finer ones are read
     // from its file as they are drawn. 0 and null: the Image is level 0.
     uint32_t baseShift = 0;
@@ -189,14 +191,15 @@ public:
     const OutputInfo& Output() const { return output_; }
 
     // HDR output. QueryDisplay reads the monitor under the window (Windows HDR on, peak luminance from
-    // IDXGIOutput6::GetDesc1, SDR white level from DisplayConfig); it is only called while an HDR image is shown,
-    // so SDR sessions never pay for it. SetHdrOutput switches the swap chain between BGRA8 (SDR) and FP16 scRGB
-    // (DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709); it stays SDR unless the display is HDR.
+    // IDXGIOutput6::GetDesc1, SDR white level from DisplayConfig); it is only called while an HDR image is shown, or a picture
+    // in wide colours on a monitor Windows manages, so SDR sessions never pay for it. SetOutput switches the swap chain
+    // between BGRA8 (SDR) and FP16 scRGB (DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709).
     void QueryDisplay();
     // Whether the outputs are still as QueryDisplay read them (IDXGIFactory1::IsCurrent; a laptop's peak follows its
     // brightness). True before the first.
     bool DisplayCurrent() const { return displayForced_ || !displayFactory_ || displayFactory_->IsCurrent(); }
-    void ForceHdrDisplay(float peakNits, float sdrWhiteNits);  // testing on SDR monitors (--hdr-display)
+    // Testing on SDR monitors (--hdr-display): an HDR display; peakNits 0: an SDR one with Auto Colour Management.
+    void ForceHdrDisplay(float peakNits, float sdrWhiteNits);
     bool DisplayIsHdr() const { return display_.hdr; }
     // The same before the display was read, for the first frame of an HDR image: asked of Windows' display
     // configuration for the monitor under window, without DXGI (0.2 ms).
@@ -204,7 +207,11 @@ public:
     // The display's headroom for a gain map (codec/gainmap.h): log2 of its peak over its SDR white; 0 for an SDR one.
     float DisplayHeadroom() const { return display_.hdr && display_.peakNits > display_.sdrWhiteNits ? std::log2(display_.peakNits / display_.sdrWhiteNits) : 0.0f; }
     float DisplaySdrWhiteNits() const { return display_.sdrWhiteNits; }
-    bool SetHdrOutput(bool on);
+    // Its red, green, blue and white (CIE xy) as DXGI names them, zeros when it was not read.
+    const float (&DisplayPrimaries() const)[4][2] { return display_.primaries; }
+    // hdrImage: an HDR image is shown. wide: a picture goes out in the monitor's own colours, by this matrix from its linear
+    // light to scRGB's (DisplayColor::toScRgb); null: none does. Which of the two it is now: Output().
+    void SetOutput(bool hdrImage, const float (*wide)[3]);
     // Colour management (colorprofile.h): the table the image shader converts the image's colours to the monitor's
     // with, after the display window, on the SDR swap chain (null: drawn as stored). Main thread only.
     void SetColorConversion(const std::shared_ptr<const ColorConversion>& conv);
@@ -258,6 +265,8 @@ public:
     // upscaled: parts of the image 4 times larger (upscaleview.cpp), null where there is none, drawn over it one after the
     // other: their places in pixels of the image times 4.
     using UpscaledParts = std::array<GpuTile*, kUpscaleModels>;
+    // How the last picture drawn had its colours brought into the monitor's by the conversion (off: all inside, or clipped).
+    const GamutFit& DrawnFit() const { return fit_; }
     void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr,
                    const CurveTable* curve = nullptr, const UpscaledParts& upscaled = {});
     // For upscaling: the full-resolution pixels `part` of an image (8-bit, no mosaic) as one texture for another device
@@ -411,6 +420,7 @@ private:
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11ShaderResourceView> glyphSrv_;
     std::shared_ptr<const ColorConversion> colorConv_;  // SetColorConversion
+    GamutFit fit_;                                      // of the picture being drawn, through it
     ComPtr<ID3D11ShaderResourceView> colorSrv_[3];      // its table (t11, 3D), curves in (t12) and out (t13)
     // A CMYK image's inks -> sRGB (t15, image.hlsl CmykColor): the table last drawn with, made when it changes.
     ID3D11ShaderResourceView* CmykSrv(const std::shared_ptr<const CmykTable>& table);
@@ -427,11 +437,13 @@ private:
     UINT maxTexture_ = 16384;
     std::string adapterName_;
     bool discrete_ = false;
-    OutputInfo output_;   // SDR unless an HDR image is shown on an HDR display
+    OutputInfo output_;   // SDR unless an HDR image is shown on an HDR display, or a wide one where Windows manages colour
+    float wide_[3][3] = {};  // with output_.wide: SetOutput's matrix
     struct DisplayInfo {
         bool hdr = false;
         float peakNits = 1000;
         float sdrWhiteNits = 80;
+        float primaries[4][2] = {};
         HMONITOR monitor = nullptr;
     } display_;
     bool displayForced_ = false;

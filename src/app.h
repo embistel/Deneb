@@ -22,6 +22,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -63,7 +64,10 @@ struct ShotOptions {
     std::wstring cameraColor;  // --camera-color on|off: Settings > Camera colour for this run
     std::wstring fitsAutoColor;  // --fits-auto-color on|off: Settings > Open with auto colour (colour FITS) for this run
     uint32_t vramBudgetMB = 0; // --vram-budget MB: Deneb.ini vram-budget for this run (0: the setting)
-    float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
+    // --hdr-display peak[,white]|acm: treat the monitor as an HDR one, or as an SDR one with Auto Colour Management (tests on
+    // SDR monitors), whose colours --display-colors names.
+    float hdrPeak = 0, hdrWhite = 203;
+    bool managedDisplay = false;
     int roi[4] = {-1, -1, -1, -1};
     int crop[4] = {};        // --crop x,y,w,h: crop to this part of the file first (the other options speak of the crop)
     // The adjustment of the image, or of the --roi selection: --adjust B,C  --light H,S  --rgb R,G,B  --hue H,S
@@ -108,7 +112,8 @@ struct ShotOptions {
     bool autoColor = false;    // --auto-color: as T (with --roi: of that region)
     // Colour management in a shot: converted to sRGB (the file a shot is), or with --display-profile to that ICC
     // profile, as a monitor with it shows the image. --color-management on|off: Settings > Colour management.
-    std::wstring displayProfile, colorManagement;
+    // --display-colors, --out-of-gamut: those keys of Deneb.ini.
+    std::wstring displayProfile, colorManagement, displayColors, outOfGamut;
 };
 
 struct LevelsAxes;  // app.cpp: where the levels strip puts its values (App::LevelsGeometry)
@@ -1371,7 +1376,7 @@ private:
         float white, peak;
         uint32_t bg;
         int w, h;
-        bool hasAdjust, hdr;
+        bool hasAdjust, hdr, wide;
     };
     uint64_t sceneEpoch_ = 0, layerEpoch_ = 0;
     bool layerKept_ = false;
@@ -1593,7 +1598,7 @@ private:
     bool deviceLostAsked_ = false;    // OnDeviceLost has asked (once a run)
     std::wstring restartOn_;          // OnDeviceLost: Deneb starts again once this run has ended, on this file
     bool restart_ = false;
-    bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR images only)
+    bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR and wide ones only)
     // The headroom a gain map is applied for (codec/gainmap.h): the monitor's when it is HDR and colours are managed, else 0.
     float GainMapHeadroom() const { return view_.colorManage ? renderer_.DisplayHeadroom() : 0.0f; }
     std::wstring gainMapAsked_;  // the image decoded again for gainMapAskedFor_ (UpdateOutput)
@@ -1604,6 +1609,18 @@ private:
     // image on screen, and the conversion between them (null: drawn as stored). A few conversions are kept.
     DisplayColor displayColor_;
     bool displayColorRead_ = false;
+    // Where Windows manages the monitor's colours: the same for a picture in colours sRGB does not have (WideDisplayColor),
+    // made for the first one from what the monitor and Settings name.
+    DisplayColor wideDisplay_;
+    struct WideFrom {
+        float primaries[4][2];
+        MonitorColors colors;
+    };
+    std::optional<WideFrom> wideFrom_;
+    bool WideImage();                 // the picture on screen has such colours
+    const DisplayColor* WideTarget(); // wideDisplay_, null when the monitor has no more colours than sRGB
+    void DisplayColorHere();          // displayColor_ read, if it was not
+    void TakeForcedDisplay();         // --hdr-display
     ColorProfile imageProfile_;         // of the file shown (ShowEntry; an HDR / BT.2020 one: UpdateColorConversion)
     bool imageProfileWide_ = false;     // imageProfile_ of an HDR / BT.2020 image is the wide one (BT.2020)
     std::shared_ptr<const ColorConversion> colorConv_;
@@ -1630,7 +1647,8 @@ private:
     void TakeColorPrep();
     bool ColorReady() const;  // the monitor's colour is known (or made): a GDI frame converts without waiting
     void UpdateColorConversion();
-    std::shared_ptr<const ColorConversion> ConversionFor(const ColorProfile& src, std::string& err);  // cached
+    std::shared_ptr<const ColorConversion> ConversionFor(const ColorProfile& src, const DisplayColor& dst, std::string& err);  // cached
+    std::shared_ptr<const ColorConversion> SrgbConversion();  // of the first (GDI) frame: colorConv_, or to sRGB where that goes out in scRGB
     std::wstring ColorText() const;     // the info panel's Profile, Monitor, Display and Colour lines
     void UpdateOutput();
     ShotOptions shot_;

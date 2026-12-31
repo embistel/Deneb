@@ -63,7 +63,8 @@ cbuffer CB : register(b0)
     float4 gCsc1;
     float4 gCsc2;
     uint   gTransfer;      // 0 off, 1 SDR (sRGB curve), 2 linear, 3 PQ, 4 HLG
-    uint   gOutput;        // 0 sRGB-encoded SDR swap chain, 1 linear scRGB (FP16 HDR swap chain)
+    uint   gOutput;        // 0 sRGB-encoded SDR swap chain, 1 linear scRGB (FP16 HDR swap chain), 2 the same for an SDR
+                           // picture in the monitor's own colours: as 0 up to its table, whose linear light goes out
     float  gRefWhite;      // cd/m2 of signal 1.0 (SDR, linear) or the HLG nominal peak
     float  gOutScale;      // cd/m2 -> output units
     float  gSrcPeakPq;     // tone curve: source and target peaks as PQ codes
@@ -87,6 +88,13 @@ cbuffer CB : register(b0)
     // where along Inferno a value falls, y Viridis's hue spread about its middle hue w (OKLCH radians), z the Log
     // helix's turns a doubling.
     float4 gMapShape;
+    // Colours the output cannot show, brought in (GamutFit in color.h; 1: clipped): x, y of the colour transform, below 0 and
+    // above 1, z, w of the monitor's table; and the luminance weights of the monitor's colours.
+    float4 gFit;
+    float4 gFitLuma;
+    float4 gWide0;         // gOutput 2: rows of the monitor's linear light -> scRGB's
+    float4 gWide1;
+    float4 gWide2;
 };
 
 Texture2D<float4> gTex    : register(t0);
@@ -417,6 +425,34 @@ static const float3x3 k709To2020 = {0.6274039, 0.3292830, 0.0433131, 0.0690973, 
                                     0.0163914, 0.0880133, 0.8955953};
 static const float3x3 k2020To709 = {1.6604910, -0.5876411, -0.0728499, -0.1245505, 1.1328999, -0.0083494,
                                     -0.0181508, -0.1005789, 1.1187297};
+// FitGamut() of color.cpp, where it is explained.
+float3 FitCurve(float3 x, float reach, float most)
+{
+    float knee = 1 - most + most / reach;
+    float3 u = x - knee;
+    return u > 0 ? knee + u / (1 + u * (reach - 1) / ((reach - knee) * (1 - knee))) : x;
+}
+float3 FitGamut(float3 c, float light, float lo, float ref, float2 fit)
+{
+    [branch] if (fit.x > 1) {
+        float m = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+        float a = light + (m - light) * 0.5;
+        float reach = min(fit.x, (a - mn) / max(a - lo, 1e-6));
+        if (reach > 1.0001 && a > 1e-6) {
+            float d = (a - mn) / a, k = FitCurve(d, reach, 0.5).x / d;
+            if (k < 1) c = lerp(a + (c - a) * k, a - a * FitCurve((a - c) / a, reach, 0.5), 0.25);
+        }
+    }
+    [branch] if (fit.y > 1) {
+        float m = max(c.r, max(c.g, c.b));
+        float reach = min(fit.y, m / max(ref, 1e-6));
+        if (reach > 1.0001) {
+            float k = FitCurve(m, reach, 0.35).x / m;
+            if (k < 1) c = lerp(c * k, FitCurve(c, reach, 0.35), 0.15);
+        }
+    }
+    return c;
+}
 // Windowed signal (0..1, linear may exceed 1) -> output colour.
 float3 ManagedColor(float3 s)
 {
@@ -429,6 +465,14 @@ float3 ManagedColor(float3 s)
     } else if (gTransfer == 2) nits = s * gRefWhite;  // (negative: outside the primaries, clipped after the matrix)
     else nits = SrgbToLinear(saturate(s)) * gRefWhite;
     float3 rgb = float3(dot(gCsc0.xyz, nits), dot(gCsc1.xyz, nits), dot(gCsc2.xyz, nits));
+    // SDR, the picture's colours beyond the output's brought in.
+    [branch] if (gOutput != 1 && any(gFit.xy > 1)) {
+        float lum = max(dot(nits, float3(gCsc0.w, gCsc1.w, gCsc2.w)), 0);
+        float k = gOutScale * (gToneMap == 2 ? SdrToneRatio(lum) : 1);
+        float lo = gTransfer == 2 ? 1e30 : min(nits.r, min(nits.g, nits.b)) * k;
+        float ref = gTransfer == 1 ? max(nits.r, max(nits.g, nits.b)) * k : lum * k;
+        return LinearToSrgb(saturate(FitGamut(rgb * k, lum * k, lo, ref, gFit.xy)));
+    }
     // SDR: clipped to the output's primaries. scRGB: negative BT.709 values are the wider colours, which Windows
     // shows on an HDR display; only what lies outside BT.2020 too is clipped (a float file's stray negatives).
     rgb = gOutput == 1 ? mul(k2020To709, max(mul(k709To2020, rgb), 0)) : max(rgb, 0);
@@ -552,8 +596,14 @@ float3 ColorTable(float3 c)
 }
 float3 DisplayColor(float3 c)
 {
-    float3 v = ColorTable(ColorCurve(gColorShape, c));
-    return ColorCurve(gColorUnshape, sqrt(saturate(v)));
+    float3 s = ColorCurve(gColorShape, c), v = ColorTable(s);
+    [branch] if (any(gFit.zw > 1))  // (between the table and the curve out: the monitor's linear light)
+        v = FitGamut(v, max(dot(v, gFitLuma.rgb), 0), min(s.r, min(s.g, s.b)), max(s.r, max(s.g, s.b)), gFit.zw);
+    [branch] if (gOutput == 2) {
+        v = max(v, 0);
+        v = float3(dot(gWide0.rgb, v), dot(gWide1.rgb, v), dot(gWide2.rgb, v)) * gUiScale;
+    } else v = ColorCurve(gColorUnshape, sqrt(saturate(v)));
+    return v;
 }
 
 // CMYK (flag 30): inks (0 none .. 1 full) -> sRGB-encoded, as CmykTable::Apply: tetrahedral in C, M, Y within the
@@ -587,8 +637,8 @@ float3 CmykColor(float4 ink)
 }
 
 // Display-encoded (sRGB) UI colour -> output space, and back (for contrast decisions). Identity on SDR.
-float3 ToOut(float3 enc) { return gOutput == 1 ? SrgbToLinear(enc) * gUiScale : enc; }
-float3 ToEnc(float3 col) { return gOutput == 1 ? LinearToSrgb(saturate(col / gUiScale)) : col; }
+float3 ToOut(float3 enc) { return gOutput != 0 ? SrgbToLinear(enc) * gUiScale : enc; }
+float3 ToEnc(float3 col) { return gOutput != 0 ? LinearToSrgb(saturate(col / gUiScale)) : col; }
 
 float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos);
 
@@ -704,8 +754,8 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
         if (MAP_DRAWN && gSrcChannels <= 2) col = ToOut(MapColor(map, n.r));
         else {
             if (gTransfer != 0) col = ManagedColor((t.rgb - gLo.rgb) * gInvRange.rgb);
-            else col = ToOut(col);
             [branch] if (gFlags & (1u << 24)) col = DisplayColor(col);
+            else if (gTransfer == 0 || gOutput != 1) col = ToOut(col);
         }
     } else {
         uint c = gChannelMode - 1;
@@ -716,7 +766,11 @@ float4 Shade(float4 t, float4 raw, float4 probe, float2 local, float2 pos)
         uint2 q = (uint2)(pos.xy / 8);
         float chk = ((q.x + q.y) & 1) ? 0.24 : 0.17;
         float3 under = (gFlags & (1u << 23)) ? gBackColor.rgb : float3(chk, chk, chk);
-        col = lerp(ToOut(under), col, alpha);
+        [branch] if (gOutput == 2) {  // as on an SDR monitor: in the sRGB curve, here for the values below 0 as well
+            float3 v = col / gUiScale;
+            v = lerp(under, sign(v) * LinearToSrgb(abs(v)), alpha);
+            col = sign(v) * SrgbToLinear(abs(v)) * gUiScale;
+        } else col = lerp(ToOut(under), col, alpha);
     }
     // Clipping warning of a gray view (the CPU sets the flags only for a gray image or one channel shown alone):
     // painted over whatever the pixel is, before the grid and the digits, which keep their contrast on it.

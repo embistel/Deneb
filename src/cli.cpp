@@ -75,6 +75,7 @@
 #include "cmyk.h"
 #include "color.h"
 #include "colorprofile.h"
+#include "settings.h"
 #include "codec/igpu.h"
 #include "codec/exrgpu.h"
 #include "codec/j2kgpu.h"
@@ -83,6 +84,7 @@
 #include "codec/heifgpu.h"
 #include "codec/nvj2k.h"
 #include "dirlist.h"
+#include "gdiview.h"
 #include "geo.h"
 #include "thumbnail.h"
 #include "thumb/badge.h"
@@ -104,6 +106,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <immintrin.h>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -287,6 +290,43 @@ void PrintInfo(const std::wstring& path, const Image& img)
     if (img.inverted) printf("\tinverted");
     if (img.pageCount > 1) printf("\tpage %u of %u", img.page + 1, img.pageCount);
     printf("\n");
+}
+
+// The CPU's tabulated colour transform (ColorTables, one pixel and eight at once) against the exact one on up to 200,000 pixels of
+// an HDR / BT.2020 image, in 8-bit steps.
+void CheckColorTables(const Image& img, bool wide)
+{
+    const ColorTransform t = MakeColorTransform(img, OutputInfo{}, wide);
+    printf("  transform: reach %.3f below, %.3f above", t.fit.low, t.fit.high);
+    if (img.type == PixelType::F32 || img.srcChannels <= 2) { printf("\n"); return; }
+    const float top = float(img.NominalMax()), lo[3] = {0, 0, 0}, hi[3] = {top, top, top};
+    const ColorTables tables(t, lo, hi, uint32_t(top));
+    int one = 0, eight = 0;
+    const size_t step = std::max<size_t>(1, size_t(img.width) * img.height / 200000);
+    uint32_t c[3][8];
+    for (size_t i = 0, k = 0; i < size_t(img.width) * img.height; i += step) {
+        const uint32_t x = uint32_t(i % img.width), y = uint32_t(i / img.width);
+        for (uint32_t j = 0; j < 3; ++j) c[j][k] = uint32_t(img.Sample(x, y, j));
+        if (++k < 8) continue;
+        k = 0;
+        alignas(32) uint32_t v[8] = {};
+        if (tables.VectorMap()) {
+            const auto load = [&](int j) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(c[j])); };
+            _mm256_store_si256(reinterpret_cast<__m256i*>(v), tables.MapBGRA8(load(0), load(1), load(2)));
+        }
+        for (int n = 0; n < 8; ++n) {
+            const float in[3] = {float(c[0][n]) / top, float(c[1][n]) / top, float(c[2][n]) / top};
+            float out[3];
+            ApplyColorTransform(t, in, out);
+            const uint32_t s = tables.MapBGRA(c[0][n], c[1][n], c[2][n]);
+            for (int j = 0; j < 3; ++j) {
+                const int a = int(std::clamp(out[j], 0.0f, 1.0f) * 255 + 0.5f), b = int(s >> (16 - 8 * j) & 255), w = int(v[n] >> (16 - 8 * j) & 255);
+                one = std::max(one, std::abs(a - b));
+                if (tables.VectorMap()) eight = std::max(eight, std::abs(w - b));
+            }
+        }
+    }
+    printf("; tables against exact: worst %d, eight at once against one: worst %d (8-bit steps)\n", one, eight);
 }
 
 // The orientation arithmetic the turned / flipped view and Save rely on, on a small image no turn or flip leaves as it
@@ -1119,6 +1159,13 @@ int wmain(int argc, wchar_t** argv)
         // of the image (--at x,y, any number; default its centre) and fixed ones, 8-bit, before and after.
         std::wstring displayFile;
         std::vector<std::pair<uint32_t, uint32_t>> at;
+        // --cpu out.png: the picture as the viewer's first frame, drawn before the GPU is there, has it (gdiview.cpp).
+        // --out-of-gamut clip: that setting.
+        std::wstring cpuOut;
+        for (int i = 2; i + 1 < argc; ++i) {
+            if (!wcscmp(argv[i], L"--cpu")) cpuOut = argv[i + 1];
+            if (!wcscmp(argv[i], L"--out-of-gamut")) SetGamutFit(wcscmp(argv[i + 1], L"clip") != 0);
+        }
         // --table: lcms2's table for every pair, as for a profile of tables (its error against lcms2 itself).
         for (int i = 2; i < argc; ++i)
             if (!wcscmp(argv[i], L"--table")) ColorConversion::forceTable = true;
@@ -1129,12 +1176,17 @@ int wmain(int argc, wchar_t** argv)
                 if (swscanf(argv[i + 1], L"%u,%u", &x, &y) == 2) at.emplace_back(x, y);
             }
         }
+        // --display-colors windows|edid|srgb|display-p3|adobe-rgb: that setting.
+        MonitorColors colors = MonitorColors::Windows;
+        for (int i = 2; i + 1 < argc; ++i)
+            if (!wcscmp(argv[i], L"--display-colors")) colors = ParseMonitorColors(argv[i + 1]);
         const DisplayColor d = !displayFile.empty() ? DisplayColorFromFile(displayFile)
-                                                    : QueryDisplayColor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+                                                    : QueryDisplayColor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), {}, colors);
         printf("display\t%ls %ls\t%ls (%ls)%s%ls -> %s\n", d.device.c_str(), d.mode.c_str(), d.path.empty() ? L"no profile" : d.path.c_str(),
                d.name.c_str(), d.note.empty() ? "" : ", ", d.note.c_str(), d.icc.empty() ? "sRGB" : d.key.c_str());
         for (int i = 2; i < argc; ++i) {
-            if (!wcscmp(argv[i], L"--display") || !wcscmp(argv[i], L"--at")) { ++i; continue; }
+            if (!wcscmp(argv[i], L"--display") || !wcscmp(argv[i], L"--display-colors") || !wcscmp(argv[i], L"--at") || !wcscmp(argv[i], L"--cpu") ||
+                !wcscmp(argv[i], L"--out-of-gamut")) { ++i; continue; }
             if (argv[i][0] == L'-') continue;
             std::string err;
             ImagePtr img = DecodeFile(argv[i], err, opt);
@@ -1143,7 +1195,11 @@ int wmain(int argc, wchar_t** argv)
             ReadSourceMeta(argv[i], m, opt.page);
             img->icc = std::move(m.icc);
             if (img->format == "JPEG" && img->icc.empty() && !m.exif.empty()) img->exifSpace = ExifColorSpace(m.exif.data(), m.exif.size());
-            const ColorProfile p = ImageProfile(*img);
+            // (HDR / BT.2020: in BT.2020 for a monitor whose colours are not sRGB's, as App::UpdateColorConversion)
+            ColorProfile srgb;
+            srgb.key = "srgb";
+            const bool wide = img->color.Managed() && ColorConversion::Make(srgb, d, err) != nullptr;
+            const ColorProfile p = ImageProfile(*img, wide);
             const double t0 = NowMs();
             const std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(p, d, err);
             printf("%ls\t%ls (%ls)\t%s\t%s %.1f ms\n", FileNameOf(argv[i]).c_str(), p.name.c_str(), p.from.c_str(), p.key.c_str(),
@@ -1152,6 +1208,30 @@ int wmain(int argc, wchar_t** argv)
                 double worst = 0, mean = 0;
                 ColorConversion::Check(p, d, *conv, 20000, worst, mean);
                 printf("  table vs lcms2: worst %.3f, mean %.4f (8-bit steps)\n", worst, mean);
+            }
+            if (img->color.Managed()) CheckColorTables(*img, wide);
+            if (conv) {
+                const GamutFit fit = conv->FitOf(*img);
+                printf("  outside the monitor's colours: %.3f below, %.3f above (at most %.3f, %.3f)\n", fit.low, fit.high, conv->most.low, conv->most.high);
+            }
+            if (!cpuOut.empty()) {
+                ViewState v;
+                for (int c = 0; c < 4; ++c) v.hi[c] = img->type == PixelType::F32 ? 1.0f : float(img->NominalMax());
+                std::vector<uint32_t> bgra;
+                RenderViewBGRA(*img, v, int(img->width), int(img->height), 0xFF000000u, bgra, conv.get());
+                Image frame;
+                frame.Allocate(img->width, img->height, 4, PixelType::U8, 8);
+                frame.srcChannels = 3;
+                frame.pixels.Resize(frame.TotalBytes());
+                for (size_t k = 0; k < bgra.size(); ++k) {
+                    uint8_t* const o = frame.pixels.data() + k * 4;
+                    o[0] = uint8_t(bgra[k] >> 16);
+                    o[1] = uint8_t(bgra[k] >> 8);
+                    o[2] = uint8_t(bgra[k]);
+                    o[3] = 255;
+                }
+                Buffer png;
+                if (!EncodePng(frame, png, err) || !WriteWholeFile(cpuOut, png.data(), png.size(), err)) { printf("FAIL %s\n", err.c_str()); ++failures; }
             }
             const auto show = [&](const char* what, const float v[3]) {
                 float o[3] = {v[0], v[1], v[2]};

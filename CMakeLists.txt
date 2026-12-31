@@ -590,7 +590,7 @@ target_link_options(DenebThumb PRIVATE /ENTRY:DenebDllEntry)  # src/cpucheck.cpp
 
 # ---------------------------------------------------------------- command line (tests, benchmarks)
 # The GPU side of brightness / contrast (renderer.cpp, adjustgpu.cpp) is tested here too: `deneb-cli adjust`.
-add_executable(deneb-cli src/cli.cpp src/renderer.cpp src/adjustgpu.cpp src/colormap.cpp src/relief.cpp src/thumb/badge.cpp ${SHADER_HEADERS}
+add_executable(deneb-cli src/cli.cpp src/gdiview.cpp src/renderer.cpp src/adjustgpu.cpp src/colormap.cpp src/relief.cpp src/thumb/badge.cpp ${SHADER_HEADERS}
     ${RELIEF_SHADER_HEADERS})
 target_include_directories(deneb-cli PRIVATE "${SHADER_OUT}")
 target_link_libraries(deneb-cli PRIVATE deneb_core ole32 shell32 gdi32 d3d11 dxgi)

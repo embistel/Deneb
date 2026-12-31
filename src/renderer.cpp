@@ -76,8 +76,11 @@ struct alignas(16) Constants {
     float backColor[4];    // flag 23: the window's background colour, sRGB
     float mid[4];          // midtones balance of R, G, B after the window (0.5: linear)
     float mapShape[4];     // the colour map's variation: exponent, hue spread, helix turns, Viridis's middle hue
+    float fit[4];          // GamutFit (color.h): of the colour transform, low and high, and of the monitor's table
+    float fitLuma[4];      // luminance weights of the monitor's red, green and blue
+    float wide[3][4];      // output 2: the monitor's linear light -> scRGB's
 };
-static_assert(sizeof(Constants) == 336, "constant buffer layout must match image.hlsl");
+static_assert(sizeof(Constants) == 416, "constant buffer layout must match image.hlsl");
 
 // b0 of adjust_cs.hlsl (b1 is the same AdjustConstants the image shader draws with).
 struct alignas(16) ApplyConstants {
@@ -982,6 +985,8 @@ void Renderer::QueryDisplay()
             d.hdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
             if (desc.MaxLuminance > 1) d.peakNits = desc.MaxLuminance;
             if (d.hdr) d.sdrWhiteNits = SdrWhiteNits(desc.DeviceName);
+            const FLOAT* const xy[4] = {desc.RedPrimary, desc.GreenPrimary, desc.BluePrimary, desc.WhitePoint};
+            for (int i = 0; i < 4; ++i) std::copy(xy[i], xy[i] + 2, d.primaries[i]);
             display_ = d;
             Log("display %ls: %s, peak %.0f cd/m2, SDR white %.0f cd/m2", desc.DeviceName, d.hdr ? "HDR" : "SDR", d.peakNits, d.sdrWhiteNits);
             return;
@@ -1004,16 +1009,18 @@ bool Renderer::MonitorIsHdr(HWND window) const
 void Renderer::ForceHdrDisplay(float peakNits, float sdrWhiteNits)
 {
     displayForced_ = true;
-    display_.hdr = true;
+    display_.hdr = peakNits > 0;
+    if (!display_.hdr) return;
     display_.peakNits = std::max(peakNits, 100.0f);
     display_.sdrWhiteNits = std::clamp(sdrWhiteNits, 80.0f, 480.0f);
 }
 
-bool Renderer::SetHdrOutput(bool on)
+void Renderer::SetOutput(bool hdrImage, const float (*wide)[3])
 {
-    on = on && display_.hdr && swapChain_;
+    const bool hdr = hdrImage && display_.hdr, on = swapChain_ && (hdr || wide);
     const DXGI_FORMAT fmt = on ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
     if (swapChain_ && fmt != backFormat_) {
+        const double t0 = NowMs();
         if (onBeforeResize) onBeforeResize();
         rtv_.Reset();
         context_->OMSetRenderTargets(0, nullptr, nullptr);
@@ -1028,14 +1035,15 @@ bool Renderer::SetHdrOutput(bool on)
             if (SUCCEEDED(sc3->CheckColorSpaceSupport(cs, &support)) && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT))
                 sc3->SetColorSpace1(cs);
         }
-        Log("swap chain -> %s (0x%08lX)", fmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? "FP16 scRGB" : "BGRA8 sRGB", hr);
         CreateRenderTarget();
         if (onAfterResize) onAfterResize();
+        Log("swap chain -> %s (0x%08lX) in %.1f ms", fmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? "FP16 scRGB" : "BGRA8 sRGB", hr, NowMs() - t0);
     }
-    output_.hdr = backFormat_ == DXGI_FORMAT_R16G16B16A16_FLOAT;
-    output_.peakNits = display_.peakNits;
-    output_.sdrWhiteNits = display_.sdrWhiteNits;
-    return output_.hdr;
+    output_.hdr = hdr && backFormat_ == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    output_.wide = !hdr && wide && backFormat_ == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    output_.sdrWhiteNits = display_.hdr ? display_.sdrWhiteNits : kScRgbUnit;
+    output_.peakNits = display_.hdr || !output_.wide ? display_.peakNits : output_.sdrWhiteNits;
+    if (output_.wide) std::memcpy(wide_, wide, sizeof(wide_));
 }
 
 void Renderer::SetColorConversion(const std::shared_ptr<const ColorConversion>& conv)
@@ -1097,7 +1105,7 @@ ID3D11ShaderResourceView* Renderer::CmykSrv(const std::shared_ptr<const CmykTabl
 void Renderer::BeginFrame(float r, float g, float b)
 {
     backSrgb_[0] = r, backSrgb_[1] = g, backSrgb_[2] = b;
-    if (output_.hdr) {  // scRGB: the sRGB background colour at the SDR white level
+    if (output_.ScRgb()) {  // the sRGB background colour at the SDR white level
         const float k = output_.sdrWhiteNits / kScRgbUnit;
         r = SrgbToLinear(r) * k;
         g = SrgbToLinear(g) * k;
@@ -1125,6 +1133,21 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
     };
     ++frame_;
     streamPending_ = streamAwaited_ = false;
+    // How far the picture's colours lie outside the monitor's: measured when it is first drawn through this conversion.
+    fit_ = {};
+    if (colorConv_ && !output_.hdr && GamutFitOn()) {
+        if (gpu.fitConv != colorConv_->id) {
+            const double t0 = NowMs();
+            gpu.reach = colorConv_->FitOf(img);
+            gpu.fitConv = colorConv_->id;
+            if (colorConv_->most.On() && LogEnabled())
+                Log("colours outside the monitor's: %.2f below, %.2f above of at most %.2f, %.2f, measured in %.1f ms", gpu.reach.low, gpu.reach.high,
+                    colorConv_->most.low, colorConv_->most.high, NowMs() - t0);
+        }
+        fit_ = gpu.reach;
+        // An HDR monitor shows a colour brighter than SDR white as it is.
+        if (output_.wide && output_.peakNits >= output_.sdrWhiteNits * fit_.high) fit_.high = 1;
+    }
     // Curves: their blocks in t10, beside the tiles (t0..t9). Without them (the buffer could not be made) the image
     // is drawn without curves rather than through an empty table.
     AdjustConstants noCurve;
@@ -1442,7 +1465,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     c.alphaMax = float(img.NominalMax());
     c.gridMinZoom = 8.0f;
     // Colour management: the image's colours into the monitor's (flag 24), of a picture shown as one (not a channel
-    // alone, nor the false colour of a gray image), on the SDR swap chain (an HDR one is Windows' to convert). An
+    // alone, nor the false colour of a gray image), but for an HDR one on an HDR display (Windows' to convert). An
     // HDR / BT.2020 image's table starts from BT.2020 (colorprofile.h): with its transform (not the raw signal, L).
     const bool falseColor = v.MapDrawn() && (img.srcChannels <= 2 || v.channelMode != 0);
     const bool convert = colorSrv_[0] && !output_.hdr && v.channelMode == 0 && !falseColor && (v.colorManage || !img.color.Managed());
@@ -1450,19 +1473,29 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     const ColorTransform ct = v.colorManage ? MakeColorTransform(img, output_, convert) : ColorTransform{};
     std::memcpy(c.csc, ct.csc, sizeof(c.csc));
     c.transfer = uint32_t(ct.transfer);
-    c.output = output_.hdr ? 1u : 0u;
+    c.output = output_.hdr ? 1u : output_.wide ? 2u : 0u;
     c.refWhite = ct.refWhite;
     c.outScale = ct.outScale;
     c.srcPeakPq = ct.srcPeakPq;
     c.dstPeakPq = ct.dstPeakPq;
     c.toneMap = uint32_t(ct.toneMap);
     c.hlgGamma = ct.hlgGamma;
-    c.uiScale = output_.hdr ? output_.sdrWhiteNits / kScRgbUnit : 1.0f;
+    c.uiScale = output_.ScRgb() ? output_.sdrWhiteNits / kScRgbUnit : 1.0f;
+    if (output_.wide)
+        for (int r = 0; r < 3; ++r) std::copy(wide_[r], wide_[r] + 3, c.wide[r]);
     c.tileStride = float(grid.tileSize);
     c.imageSize[0] = float(grid.width);
     c.imageSize[1] = float(grid.height);
+    c.fit[0] = ct.fit.low;
+    c.fit[1] = ct.fit.high;
+    c.fit[2] = c.fit[3] = 1;
     if (convert) {
         c.flags |= 1u << 24;
+        if (colorConv_ && fit_.On()) {
+            c.fit[2] = fit_.low;
+            c.fit[3] = fit_.high;
+            std::copy(colorConv_->luma, colorConv_->luma + 3, c.fitLuma);
+        }
         ID3D11ShaderResourceView* color[3] = {colorSrv_[0].Get(), colorSrv_[1].Get(), colorSrv_[2].Get()};
         context_->PSSetShaderResources(11, 3, color);
     }
@@ -1863,7 +1896,7 @@ bool Renderer::RenderView(GpuImage& gpu, const Image& img, const ViewState& view
     ComPtr<ID3D11ShaderResourceView> windowSrv[std::size(colorSrv_)];
     for (size_t i = 0; i < std::size(colorSrv_); ++i) windowSrv[i] = std::move(colorSrv_[i]);
     const bool pending = streamPending_, awaited = streamAwaited_;
-    output_.hdr = false;
+    output_.hdr = output_.wide = false;
     colorConv_.reset();
     if (conv) SetColorConversion(conv);
     const float clear[4] = {backSrgb_[0], backSrgb_[1], backSrgb_[2], 1};

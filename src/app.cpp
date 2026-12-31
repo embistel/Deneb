@@ -425,6 +425,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     if (!shot_.igpu.empty()) settings_.igpu = shot_.igpu != L"off" && shot_.igpu != L"0";
     if (!shot_.colorManagement.empty()) settings_.colorManagement = shot_.colorManagement != L"off" && shot_.colorManagement != L"0";
+    if (!shot_.displayColors.empty()) settings_.monitorColors = ParseMonitorColors(shot_.displayColors);
+    if (!shot_.outOfGamut.empty()) settings_.fitGamut = shot_.outOfGamut != L"clip";
+    SetGamutFit(settings_.fitGamut);
     if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
     if (!shot_.rawDevelop.empty()) settings_.rawDevelop = shot_.rawDevelop != L"off" && shot_.rawDevelop != L"0";
     if (!shot_.lens.empty()) settings_.lensCorrection = shot_.lens != L"off" && shot_.lens != L"0";
@@ -443,7 +446,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     loader_.SetLens(settings_.lensCorrection);
     loader_.SetCameraColor(settings_.cameraColor);
     // --hdr-display: the display is HDR from the start, so a gain map's first decode is the HDR rendition already.
-    if (shot_.hdrPeak > 0) {
+    if (shot_.managedDisplay) {
         renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
         loader_.SetGainMapOutput(renderer_.DisplayHeadroom(), renderer_.DisplaySdrWhiteNits());
     }
@@ -653,7 +656,7 @@ void App::OnDeviceReady(bool ok)
         return;
     }
     swapReady_ = true;
-    if (shot_.hdrPeak > 0) renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
+    if (shot_.managedDisplay) renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
     hud_.Init(renderer_, DpiScale());
     Render();
     Log("GPU display active at %.1f ms", MsSinceProcessStart());
@@ -797,12 +800,12 @@ void App::GdiPaint()
         if (image_) {
             // The first frames (GDI, nearest neighbour, before the GPU's) are drawn as stored until the monitor's
             // profile, read beside them (StartColorPrep), is there: they never wait for it. A shot converts.
-            const ColorConversion* conv = nullptr;
+            std::shared_ptr<const ColorConversion> conv;
             if (!shot_.out.empty() || ColorReady()) {
                 UpdateColorConversion();
-                conv = colorConv_.get();
+                conv = SrgbConversion();
             }
-            RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_, conv, image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
+            RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_, conv.get(), image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
         }
         else gdiBuffer_.assign(size_t(w) * h, bg);
         BITMAPINFO bi{};
@@ -10096,7 +10099,7 @@ std::wstring App::StatusLeft() const
             s += L"   " + W(ColorShortName(image_->color));
             if (!view_.colorManage) s += L", raw signal";
             else if (renderer_.Output().hdr) s += L", HDR display";
-            else s += image_->color.IsHdr() ? L", tone-mapped" : L" → sRGB";
+            else s += image_->color.IsHdr() ? L", tone-mapped" : renderer_.Output().wide ? L" → display" : L" → sRGB";
         }
         if (!image_->decoder.empty()) {
             wchar_t buf[96];
@@ -10860,16 +10863,20 @@ bool App::TakeShot()
     return true;
 }
 
-// HDR images on an HDR monitor get an FP16 scRGB swap chain; everything else (and every SDR monitor) stays on the
-// BGRA8 one. The monitor is only queried while an HDR image is on screen, and again when its state has changed since (its
+// HDR images on an HDR monitor get an FP16 scRGB swap chain, and so do pictures in colours sRGB does not have on one whose
+// colours Windows manages (HDR, Auto Colour Management); everything else (and every other monitor) stays on the BGRA8 one.
+// The monitor is only queried while such an image is on screen, and again when its state has changed since (its
 // peak follows the brightness on a laptop: a curve made for a higher peak clips, for a lower one stays dim).
 void App::UpdateOutput()
 {
     const bool hdrImage = image_ && image_->color.IsHdr() && view_.colorManage;
+    DisplayColorHere();
+    // (By its profile, not by what of it the picture uses: a folder of such photos does not switch back and forth.)
+    const bool wideImage = WideImage();
     // An image with a gain map: the monitor is read as for HDR images, and the image decoded again as its HDR
     // rendition when the monitor is HDR (as its base again when it no longer is).
     const bool gainMap = image_ && image_->gainMap;
-    if ((hdrImage || gainMap) && (!displayQueried_ || !renderer_.DisplayCurrent())) {
+    if ((hdrImage || gainMap || wideImage) && (!displayQueried_ || !renderer_.DisplayCurrent())) {
         renderer_.QueryDisplay();
         displayQueried_ = true;
     }
@@ -10885,11 +10892,43 @@ void App::UpdateOutput()
             loader_.Request({source});
         }
     }
-    renderer_.SetHdrOutput(hdrImage);
+    const DisplayColor* wide = wideImage && !(hdrImage && renderer_.DisplayIsHdr()) ? WideTarget() : nullptr;
+    if (wide && !image_->color.Managed()) {  // (a conversion by lcms2's table gives no linear light to hand over)
+        std::string err;
+        const auto conv = ConversionFor(imageProfile_, *wide, err);
+        if (!conv || !conv->matrix) wide = nullptr;
+    }
+    renderer_.SetOutput(hdrImage, wide ? wide->toScRgb : nullptr);
     UpdateColorConversion();
     renderer_.SetColorConversion(colorConv_);
     const OutputInfo& out = renderer_.Output();
-    hud_.SetWhiteScale(out.hdr ? out.sdrWhiteNits / kScRgbUnit : 0.0f);
+    hud_.SetWhiteScale(out.ScRgb() ? out.sdrWhiteNits / kScRgbUnit : 0.0f);
+}
+
+bool App::WideImage()
+{
+    if (!image_ || !settings_.colorManagement || !displayColor_.windowsManages || image_->srcChannels <= 2 || image_->IsCmyk()) return false;
+    if (image_->color.Managed()) return view_.colorManage;  // HDR, or BT.2020
+    if (imageProfile_.IsSrgb()) return false;
+    // A profile of tables has been cut to its target's colours by lcms2: that one stays with sRGB.
+    std::string err;
+    const auto conv = ConversionFor(imageProfile_, displayColor_, err);
+    return conv && conv->matrix && conv->most.On();
+}
+
+const DisplayColor* App::WideTarget()
+{
+    WideFrom from{};
+    std::memcpy(from.primaries, renderer_.DisplayPrimaries(), sizeof(from.primaries));
+    from.colors = settings_.monitorColors;
+    if (!wideFrom_ || std::memcmp(&*wideFrom_, &from, sizeof(from)) != 0) {
+        const double t0 = NowMs();
+        wideFrom_ = from;
+        wideDisplay_ = WideDisplayColor(from.primaries, from.colors);
+        Log("wide colours: %ls, %.0f%% of sRGB -> %s (%.1f ms)", wideDisplay_.name.c_str(), wideDisplay_.gamut * 100,
+            wideDisplay_.key.empty() ? "sRGB" : "scRGB", NowMs() - t0);
+    }
+    return wideDisplay_.key.empty() ? nullptr : &wideDisplay_;
 }
 
 void App::Paint()
@@ -10965,6 +11004,7 @@ void App::Render()
             key.curves = h | 1;
         }
         key.hdr = renderer_.Output().hdr;
+        key.wide = renderer_.Output().wide;
         key.white = renderer_.Output().sdrWhiteNits;
         key.peak = renderer_.Output().peakNits;
         key.bg = bg;
@@ -11066,7 +11106,7 @@ void App::Render()
         if (shot_.gdi) {
             // The CPU (first-frame) renderer instead of the GPU frame: image only, no overlay.
             const double t0 = NowMs();
-            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_, colorConv_.get(), image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
+            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_, SrgbConversion().get(), image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
             Log("gdi frame %dx%d: %.1f ms", clientW_, clientH_, NowMs() - t0);
             w = UINT(clientW_);
             h = UINT(clientH_);
@@ -12530,11 +12570,28 @@ void App::SetColorManagement(bool on)
 void App::ReadDisplayColor()
 {
     displayColorRead_ = true;
-    if (!shot_.out.empty()) displayColor_ = DisplayColorFromFile(shot_.displayProfile);
+    if (!shot_.out.empty()) displayColor_ = DisplayColorFromFile(shot_.displayProfile, ParseMonitorColors(shot_.displayColors));
     else
         displayColor_ = QueryDisplayColor(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST),
-                                          !shot_.displayProfile.empty() ? shot_.displayProfile : DisplayProfileOverride());
+                                          !shot_.displayProfile.empty() ? shot_.displayProfile : DisplayProfileOverride(),
+                                          settings_.monitorColors);
+    TakeForcedDisplay();
     LogDisplayColor("");
+}
+
+void App::TakeForcedDisplay()
+{
+    if (!shot_.managedDisplay) return;
+    displayColor_.windowsManages = true;
+    displayColor_.mode = shot_.hdrPeak > 0 ? L"HDR" : L"Auto colour management";
+    displayColor_.icc.Clear();
+    displayColor_.key = "srgb";
+}
+
+void App::DisplayColorHere()
+{
+    if (!displayColorRead_ && colorPrep_.valid()) TakeColorPrep();
+    if (!displayColorRead_) ReadDisplayColor();
 }
 
 void App::LogDisplayColor(const char* how) const
@@ -12569,11 +12626,12 @@ void App::StartColorPrep()
     std::wstring overridePath = DisplayProfileOverride();
     const bool convert = settings_.colorManagement && image_;
     ColorProfile src = convert ? CopyProfile(imageProfile_) : ColorProfile{};
-    colorPrep_ = std::async(std::launch::async, [mon, overridePath = std::move(overridePath), convert, src = std::move(src)] {
+    colorPrep_ = std::async(std::launch::async, [mon, overridePath = std::move(overridePath), colors = settings_.monitorColors, convert,
+                                                 src = std::move(src)] {
         ColorPrep p;
         const double t0 = NowMs();
         p.monitor = mon;
-        p.display = QueryDisplayColor(mon, overridePath);
+        p.display = QueryDisplayColor(mon, overridePath, colors);
         p.displayMs = NowMs() - t0;
         if (convert && src.key != p.display.key) {
             p.key = src.key + "|" + p.display.key;
@@ -12595,6 +12653,7 @@ void App::TakeColorPrep()
     if (p.monitor != MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST)) return;  // the window has moved on: read again
     displayColor_ = std::move(p.display);
     displayColorRead_ = true;
+    TakeForcedDisplay();
     LogDisplayColor(Format(" (read beside the first frame, %.1f ms)", p.displayMs).c_str());
     if (p.key.empty()) return;
     for (const ColorConversionMade& m : colorConvs_)
@@ -12610,18 +12669,18 @@ void App::TakeColorPrep()
 // few kept: going back and forth between files makes none twice).
 void App::UpdateColorConversion()
 {
-    if (!displayColorRead_ && colorPrep_.valid()) TakeColorPrep();
-    if (!displayColorRead_) ReadDisplayColor();
+    DisplayColorHere();
+    const DisplayColor& target = renderer_.Output().wide ? wideDisplay_ : displayColor_;
     // An HDR / BT.2020 image on a monitor whose colours are not sRGB's: the shader's transform keeps BT.2020 (sRGB
     // would clip the colours the monitor has beyond it) and the table takes it to the monitor. On an sRGB one, and
     // with colour management off, as before: to sRGB, drawn as such.
     if (image_ && image_->color.Managed()) {
         bool wide = false;
-        if (settings_.colorManagement && !renderer_.Output().hdr && displayColor_.key != "srgb") {
+        if (settings_.colorManagement && !renderer_.Output().hdr && target.key != "srgb") {
             ColorProfile srgb;
             srgb.key = "srgb";
             std::string err;
-            wide = ConversionFor(srgb, err) != nullptr;
+            wide = target.scRgb || ConversionFor(srgb, target, err) != nullptr;
         }
         if (wide != imageProfileWide_) {
             imageProfile_ = ImageProfile(*image_, wide);
@@ -12629,26 +12688,33 @@ void App::UpdateColorConversion()
         }
     }
     std::string key;
-    if (settings_.colorManagement && image_) key = imageProfile_.key + "|" + displayColor_.key;
+    if (settings_.colorManagement && image_) key = imageProfile_.key + "|" + target.key;
     if (key == colorConvKey_) return;
     colorConvKey_ = key;
     colorConv_.reset();
     colorConvError_.clear();
-    if (key.empty() || imageProfile_.key == displayColor_.key) return;
-    colorConv_ = ConversionFor(imageProfile_, colorConvError_);
+    if (key.empty() || imageProfile_.key == target.key) return;
+    colorConv_ = ConversionFor(imageProfile_, target, colorConvError_);
 }
 
-std::shared_ptr<const ColorConversion> App::ConversionFor(const ColorProfile& src, std::string& err)
+std::shared_ptr<const ColorConversion> App::SrgbConversion()
 {
-    const std::string key = src.key + "|" + displayColor_.key;
+    if (!renderer_.Output().wide) return colorConv_;
+    std::string err;
+    return image_->color.Managed() ? nullptr : ConversionFor(imageProfile_, displayColor_, err);
+}
+
+std::shared_ptr<const ColorConversion> App::ConversionFor(const ColorProfile& src, const DisplayColor& dst, std::string& err)
+{
+    const std::string key = src.key + "|" + dst.key;
     for (const ColorConversionMade& m : colorConvs_)
         if (m.key == key) {
             err = m.error;
             return m.conv;
         }
     const double t0 = NowMs();
-    std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(src, displayColor_, err);
-    Log("colour %ls -> %ls: %s in %.1f ms", src.name.c_str(), displayColor_.icc.empty() ? L"sRGB" : displayColor_.name.c_str(),
+    std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(src, dst, err);
+    Log("colour %ls -> %ls: %s in %.1f ms", src.name.c_str(), dst.icc.empty() ? L"sRGB" : dst.name.c_str(),
         conv ? (conv->matrix ? "matrix" : "table") : err.empty() ? "the same, drawn as stored" : err.c_str(), NowMs() - t0);
     colorConvs_.push_back({key, conv, err});
     if (colorConvs_.size() > 8) colorConvs_.erase(colorConvs_.begin());
@@ -12667,19 +12733,24 @@ std::wstring App::ColorText() const
     std::wstring s = L"Profile   " + imageProfile_.name + L"  (" + imageProfile_.from + L")\n";
     if (!settings_.colorManagement) return s + L"Colour    off (Config), as stored\n";
     const DisplayColor& d = displayColor_;
+    const bool wide = renderer_.Output().wide;  // in the monitor's own colours, handed to Windows in scRGB
     if (shot_.out.empty() && !d.device.empty())
         s += L"Monitor   " + (d.monitor.empty() ? d.device : d.monitor + L"  (" + d.device + L")") + L"   " +
              (d.support.empty() ? d.mode : d.support) + L"\n";
     const std::wstring file = FileNameOf(d.path);
     std::wstring target;
-    if (!shot_.out.empty() && d.icc.empty()) target = L"sRGB (shot)";
+    if (wide) target = wideDisplay_.name;
+    else if (!shot_.out.empty() && d.icc.empty()) target = L"sRGB (shot)";
     else if (d.windowsManages) target = L"sRGB (Windows converts)";
+    else if (d.path.empty() && !d.name.empty())  // (Settings > Colour > Monitor colours)
+        target = (d.note.empty() ? d.name : L"sRGB (" + d.name + L": " + d.note + L")") + L"  (Config)";
     else if (!d.icc.empty()) target = d.name.empty() || d.name == file ? file : d.name + L"  (" + file + L")";
     else if (!d.note.empty()) target = L"sRGB (" + file + L": " + d.note + L")";
     else target = L"sRGB (no monitor profile)";
     wchar_t buf[160];
-    if (!d.icc.empty() && d.gamut > 0 && std::fabs(d.gamut - 1) >= 0.03) {  // its gamut's area in CIE xy
-        swprintf(buf, std::size(buf), L", %.0f%% of sRGB", d.gamut * 100);
+    const DisplayColor& shown = wide ? wideDisplay_ : d;
+    if (!shown.icc.empty() && shown.gamut > 0 && std::fabs(shown.gamut - 1) >= 0.03) {  // its gamut's area in CIE xy
+        swprintf(buf, std::size(buf), L", %.0f%% of sRGB", shown.gamut * 100);
         target += buf;
     }
     s += L"Display   " + target + L"\n";
@@ -12695,7 +12766,7 @@ std::wstring App::ColorText() const
     else if (!colorConv_) what = d.windowsManages ? windows : imageProfile_.key == d.key ? L"none, as stored (same profile)" : L"none, as stored (same colours)";
     else {
         what = std::wstring(L"GPU, lcms2 relative colorimetric + BPC (") + (colorConv_->matrix ? L"matrix)" : L"table)") +
-               (d.windowsManages ? L", then " + windows : L"");
+               (wide ? L", scRGB, then " + windows : d.windowsManages ? L", then " + windows : L"");
         // What the image's primaries (or grays) are sent as. Not for an HDR image, converted after tone mapping.
         if (!img.color.Managed()) {
             const bool gray = img.srcChannels <= 2;
@@ -12709,11 +12780,33 @@ std::wstring App::ColorText() const
                 else swprintf(buf, std::size(buf), L"%s%s -> %d %d %d", i ? L"   " : L"", kNames[i], q(out[0]), q(out[1]), q(out[2]));
                 line += buf;
             }
-            if (colorConv_->clipped && !gray) line += L"   (clipped)";
             what += L"\n          " + line;
         }
     }
-    return s + L"Colour    " + what + L"\n";
+    s += L"Colour    " + what + L"\n";
+    // Colours beyond the monitor's: of an HDR / BT.2020 image the brightness by its transform, the rest by the conversion.
+    const bool managed = img.color.Managed() && view_.colorManage;
+    if (renderer_.Output().hdr || img.srcChannels <= 2 || view_.channelMode != 0 || falseColor || !(managed || (colorConv_ && (colorConv_->clipped || colorConv_->most.On()))))
+        return s;
+    if (!settings_.fitGamut) return s + L"Gamut     colours beyond the display's clipped (Config)\n";
+    GamutFit fit = renderer_.DrawnFit();
+    if (managed) {
+        const GamutFit own = MakeColorTransform(img, renderer_.Output(), imageProfileWide_).fit;
+        fit.low = std::max(fit.low, own.low);
+        fit.high = std::max(fit.high, own.high);
+    }
+    if (colorConv_ && !colorConv_->matrix) return s + L"Gamut     colours beyond the display's as the profile's tables have them\n";
+    if (!fit.On()) return s + L"Gamut     every colour within the display's\n";
+    std::wstring beyond;
+    if (fit.low > 1) {
+        swprintf(buf, std::size(buf), L"%.0f%% more saturated", (fit.low - 1) * 100);
+        beyond = buf;
+    }
+    if (fit.high > 1) {
+        swprintf(buf, std::size(buf), L"%s%.0f%% brighter", beyond.empty() ? L"" : L" and ", (fit.high - 1) * 100);
+        beyond += buf;
+    }
+    return s + L"Gamut     colours up to " + beyond + L" than the display's, fitted in\n";
 }
 
 void App::SetConfirmDelete(bool on)
@@ -13391,8 +13484,10 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
         loader_.Request({CurrentSource()});
     }
     // display-profile may name another file (colour management: as drawn).
-    if (displayColorRead_ && changed(L"display-profile")) ReadDisplayColor();
-    if (s.colorManagement != was.colorManagement || changed(L"display-profile")) UpdateColorConversion();
+    const bool monitor = changed(L"display-profile") || s.monitorColors != was.monitorColors;
+    if (displayColorRead_ && monitor) ReadDisplayColor();
+    if (s.colorManagement != was.colorManagement || monitor) UpdateColorConversion();
+    SetGamutFit(s.fitGamut);
     if (!s.toolBar) toolHot_ = -1;
     if (!TagsShown()) tagHot_ = -1;
     if (changed(L"keys")) {
@@ -13606,7 +13701,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         // The SDR white of an HDR display is a slider there too, which DXGI does not tell of: read again for an HDR image.
         if (wp && displayQueried_) {
             displayQueried_ = false;
-            if (image_ && (image_->color.IsHdr() || image_->gainMap)) Invalidate();
+            if (image_ && (image_->color.IsHdr() || image_->gainMap || renderer_.Output().wide)) Invalidate();
         }
         break;
     case WM_DISPLAYCHANGE:  // also sent when Windows HDR is switched on or off

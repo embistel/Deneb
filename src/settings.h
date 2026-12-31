@@ -105,6 +105,17 @@ enum class UpscaleMode : uint32_t { Off, Manual, Auto };
 // this program, looked up once. Without it there is no trace of upscaling: not in the menus, the keys, the settings nor the help.
 bool UpscalerInstalled();
 
+// What the monitor's colours are taken to be, without an ICC file set (display-colors): as Windows has it, what the monitor
+// says of itself (its EDID), or one of the standard ones, which a monitor's menu often has as a mode.
+enum class MonitorColors : uint32_t { Windows, Edid, Srgb, DisplayP3, AdobeRgb };
+inline constexpr const wchar_t* kMonitorColorNames[] = {L"windows", L"edid", L"srgb", L"display-p3", L"adobe-rgb"};
+inline MonitorColors ParseMonitorColors(const std::wstring& name)  // (another word: Windows)
+{
+    for (uint32_t i = 0; i < std::size(kMonitorColorNames); ++i)
+        if (!_wcsicmp(name.c_str(), kMonitorColorNames[i])) return MonitorColors(i);
+    return MonitorColors::Windows;
+}
+
 struct Settings {
     ZoomFilter filter = ZoomFilter::CatmullRom;  // below 100%
     ZoomIn zoomIn = ZoomIn::Values;       // how the image looks zoomed in, a step from its pixels to the finest picture
@@ -124,6 +135,8 @@ struct Settings {
     bool rawDevelop = false;              // camera RAW: off shows the camera's embedded picture only; on develops the RAW (slower)
     bool confirmDelete = true;            // Delete asks before moving the file to the Recycle Bin
     bool colorManagement = true;          // images converted from their colour profile to the monitor's (colorprofile.h)
+    MonitorColors monitorColors = MonitorColors::Windows;  // that monitor's colours, where display-profile names no file
+    bool fitGamut = true;                 // colours the monitor cannot show brought in (GamutFit, color.h); off: clipped
     bool lensCorrection = true;           // camera RAWs: the lens distortion corrected as the camera does (View > Lens correction)
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
     bool toolBar = true;                  // the adjust tools' icons at the lower right (Settings > Adjust tool icons)

@@ -415,7 +415,7 @@ enum Id : int {
     k3dDead,                                                                                             // & joystick
     kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoyMap, kJoySpeed,
     kJoyDead,
-    kColorMgmt, kProfile, kAutoStretch, kLevelsClip, kFitsColor,                  // Colour
+    kColorMgmt, kMonitor, kProfile, kGamut, kAutoStretch, kLevelsClip, kFitsColor,                  // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
     kConfirmDelete, kEditor, kQuality, kSaveXmp, kBadge,                         // Files & saving
     kIdCount
@@ -887,11 +887,25 @@ const Item kItems[kIdCount] = {
      L"photo looks right on any monitor, and an sRGB one is not oversaturated on a wide-gamut screen.\nOff:| the "
      L"values go to the monitor as they are stored.",
      nullptr, L"color-management", kIdCount, L"Config\tColour management (the monitor's profile)"},
-    {kProfile, kColour, Kind::Path, 0xE7F4, L"Colour management", L"Monitor profile",
-     L"An ICC profile to use instead of the one Windows gives the monitor.",
-     L"Leave it empty| for the profile Windows has for the monitor the window is on.\nPick an .icc or .icm file| only "
-     L"when that one is wrong or missing, such as a calibration profile Windows does not know about.",
+    {kMonitor, kColour, Kind::Dropdown, 0xE7F4, L"Colour management", L"Monitor colours",
+     L"Which colours the monitor shows: what images are converted to.",
+     L"As Windows has it:| the profile set for the monitor in Windows, the best choice after a calibration.\nWhat the monitor "
+     L"says:| the red, green and blue it reports itself, for a wide-gamut screen Windows has no profile for, where "
+     L"colours look too strong.\nsRGB, Display P3, Adobe RGB:| when the monitor is set to that mode in its own "
+     L"menu.\nIn HDR| or with Windows' automatic colour management Windows converts: there this only says how far beyond "
+     L"sRGB pictures in such colours may go, as Windows has it: as far as the monitor says it can.",
+     nullptr, L"display-colors", kColorMgmt},
+    {kProfile, kColour, Kind::Path, 0xE8A5, L"Colour management", L"Monitor profile",
+     L"An ICC profile of the monitor, used instead of the setting above.",
+     L"Leave it empty| for the monitor colours chosen above.\nPick an .icc or .icm file| when you have one Windows does not "
+     L"know about: from the monitor's maker, or made by a calibration.",
      nullptr, L"display-profile", kColorMgmt},
+    {kGamut, kColour, Kind::Segments, 0xE790, L"Colour management", L"Colours beyond the monitor",
+     L"What becomes of colours the monitor cannot show, in HDR and wide-gamut pictures.",
+     L"Fit:| they are brought in softly, with the colours near them, so a petal or a sunset keeps its shades and its "
+     L"hue.\nClip:| each stops at the nearest edge, as most programs do: the rest is a touch more vivid, but strong colours run "
+     L"together.\nPictures whose colours all fit| look the same either way, and so do HDR pictures on an HDR screen.",
+     nullptr, L"out-of-gamut", kIdCount},
     {kAutoStretch, kColour, Kind::Segments, 0xE9D2, L"Gray images", L"Auto stretch",
      L"How Auto stretch spreads a gray image's values over the screen.",
      L"STF:| the screen transfer function of astronomy programs, for linear data: the background dark and the faint "
@@ -1050,6 +1064,8 @@ int Get(Id id, const State& st)
     case k3dSpeed: case kJoySpeed: return int(s.input[InputOf(id)].speed);
     case k3dDead: case kJoyDead: return int(s.input[InputOf(id)].deadZone);
     case kColorMgmt: return s.colorManagement;
+    case kMonitor: return int(s.monitorColors);
+    case kGamut: return s.fitGamut;
     case kAutoStretch: return s.stretchStf;
     case kLevelsClip: return int(std::lround(s.levelsAutoClip * 100));
     case kFitsColor: return s.fitsAutoColor;
@@ -1113,6 +1129,8 @@ void Set(Id id, State& st, int v)
     case k3dSpeed: case kJoySpeed: s.input[InputOf(id)].speed = uint32_t(std::clamp(v, 10, 400)); break;
     case k3dDead: case kJoyDead: s.input[InputOf(id)].deadZone = uint32_t(std::clamp(v, 0, 50)); break;
     case kColorMgmt: s.colorManagement = v != 0; break;
+    case kMonitor: s.monitorColors = MonitorColors(std::clamp(v, 0, 4)); break;
+    case kGamut: s.fitGamut = v != 0; break;
     case kAutoStretch: s.stretchStf = v != 0; break;
     case kLevelsClip: s.levelsAutoClip = std::clamp(v, 1, 500) / 100.0; break;
     case kFitsColor: s.fitsAutoColor = v != 0; break;
@@ -1192,7 +1210,7 @@ int OptIndex(int id, int v)
 std::wstring ValueText(int id, const State& st)
 {
     if (const std::wstring* s = Str(Id(id), st))
-        return !s->empty() ? *s : id == kProfile ? L"empty (the profile Windows gives the monitor)" : L"empty (Deneb asks the first time)";
+        return !s->empty() ? *s : id == kProfile ? L"empty (the monitor colours chosen above)" : L"empty (Deneb asks the first time)";
     const int v = Get(Id(id), st);
     switch (kItems[id].kind) {
     case Kind::Toggle: return v ? L"On" : L"Off";
@@ -1291,6 +1309,14 @@ void BuildOptions()
     gOpts[kUpscale] = {{int(UpscaleMode::Auto), L"Automatic"}, {int(UpscaleMode::Manual), L"Manual"}, {int(UpscaleMode::Off), L"Off"}};
     gOpts[kUpscaleKey] = gOpts[kUpscaleAuto] = {{int(kUpscaleFast), L"Fast"}, {int(kUpscaleDetailed), L"Detailed"}};
     gOpts[kAdjustStyle] = {{int(AdjustStyle::Pads), L"Pads"}, {int(AdjustStyle::Classic), L"Classic"}};
+    gOpts[kMonitor] = {
+        {int(MonitorColors::Windows), L"As Windows has it", L"The monitor's profile in Windows (default)"},
+        {int(MonitorColors::Edid), L"What the monitor says", L"The colours it reports itself"},
+        {int(MonitorColors::Srgb), L"sRGB", L"The standard of the web"},
+        {int(MonitorColors::DisplayP3), L"Display P3", L"Newer laptops and phones"},
+        {int(MonitorColors::AdobeRgb), L"Adobe RGB", L"Photo and print monitors"},
+    };
+    gOpts[kGamut] = {{1, L"Fit"}, {0, L"Clip"}};
     gOpts[kAutoStretch] = {{1, L"STF"}, {0, L"Min .. max"}};
     gOpts[kLevelsClip] = {{10, L"0.1 %"}, {20, L"0.2 %"}, {50, L"0.5 %"}};
     if (const int clip = Get(kLevelsClip, g.was); OptIndex(kLevelsClip, clip) < 0) {  // another share typed into Deneb.ini
@@ -5201,7 +5227,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
     DwmSetWindowAttribute(ui.pop, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof(border));
     ui.search = MakeEdit(ui.main, L"Search settings and help");
     ui.keyFind = MakeEdit(ui.main, L"Find an action or a key");
-    ui.pathEdit[0] = MakeEdit(ui.view, L"Empty: the profile Windows gives the monitor");
+    ui.pathEdit[0] = MakeEdit(ui.view, L"Empty: the monitor colours chosen above");
     ui.pathEdit[1] = MakeEdit(ui.view, L"Empty: Deneb asks for the program the first time");
     MakeEditFont();
     SetWindowTextW(ui.pathEdit[0], g.now.profile.c_str());

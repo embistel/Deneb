@@ -209,8 +209,33 @@ outline. `T` and the histogram under `C` use the selection too.
 The panels can be used in any order. The photo always goes through them in this order: curves, then tone levels,
 then brightness / contrast, and last RGB balance, hue and saturation.
 
+## 9. The colours of your monitor
+
+The steps above change the photo. This one is about showing it right, and Deneb does it by itself.
+
+- **Two profiles**: the photo's says what its numbers mean (sRGB, Display P3, Adobe RGB ...), and it is inside the file. The
+  monitor's says which colours the screen makes: an `.icc` or `.icm` file (the same thing under two names) that Windows
+  keeps. Deneb converts from the one to the other. The info panel (`I`) names the
+  photo's, and with its debug lines (Settings > View) the monitor's too, and what is done.
+- **You need to do nothing** when Windows has the right profile for the monitor, from its maker's driver or from a calibration.
+- **Colours look too strong?** A wide-gamut monitor Windows has no profile for. Choose *What the monitor says* in Settings >
+  Colour > Monitor colours, or the mode the monitor is set to in its own menu (sRGB, Display P3, Adobe RGB).
+- **You have an `.icc` or `.icm` file**: give it to Windows (Settings > Display > Color profile), so that every program uses
+  it, or to Deneb alone in Settings > Colour > Monitor profile.
+
+![Rows of colours getting stronger to the right, clipped on the left picture and fitted on the right one](images/gamut-fit.webp)
+
+A phone's photo or an HDR one can hold colours the monitor cannot show. Cut off at the edge (left), strong colours run
+together into one flat patch and change their hue. Deneb brings them in softly instead (right): the shades stay, for a
+little less strength. It measures each picture first and does no more than that one needs, so a photo whose colours all fit
+is not touched. Settings > Colour > *Colours beyond the monitor* > *Clip* gives the left one.
+
+With HDR or Auto colour management on in Windows, Windows converts the colours, and there is no profile to choose. A Display P3
+or Adobe RGB photo still shows its own colours, as far as the monitor has them. If such photos look too pale or too strong
+there, the monitor describes itself wrongly: name its colours in Monitor colours.
+
 ---
 
 The photos are CC0 from Wikimedia Commons: "Restaurants, Place du Tertre, Paris 30 September 2019", "Sugarloaf Cable
 Car viewed from Rio de Janeiro, Brazil" and "Bourtzi castle harbour Karystos Euboea Greece". The portrait is
-AI-generated. The pictures are made by `tools/make_color_guide.py`.
+AI-generated. The pictures are made by `tools/make_color_guide.py`; the colour rows are drawn by Deneb too.

@@ -503,9 +503,10 @@ void RenderViewBGRA(const Image& img, const ViewState& v, int width, int height,
     while (x0 < width && xs[size_t(x0)] < 0) ++x0;
     while (x1 > x0 && xs[size_t(x1) - 1] < 0) --x1;
     if (x0 >= x1) return;
+    const GamutFit fit = conv->FitOf(img);
     ParallelRange(size_t(height), 16, [&](size_t y0, size_t y1) {
         for (size_t y = y0; y < y1; ++y)
-            if (ys[y] >= 0) conv->ApplyBGRA(out.data() + y * size_t(width) + size_t(x0), size_t(x1 - x0));
+            if (ys[y] >= 0) conv->ApplyBGRA(out.data() + y * size_t(width) + size_t(x0), size_t(x1 - x0), fit);
     });
 }
 
