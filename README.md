@@ -171,14 +171,16 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
   out, Deneb installs nothing of it and its menus, keys and settings do not show it. To add it or to take it away, run
   the installer again. The Microsoft Store version comes without it.
 - Silent install: `DenebSetup-<version>.exe /S` (`/noassoc`: no associations, `/nogz`: leave `.gz` alone, `/upscale`: with AI
-  upscaling, `/noupscale`: without it; with neither, as it is installed now, the first time without).
+  upscaling; `/assoc`, `/gz` and `/noupscale` are their opposites). Without these, the first install associates and leaves
+  AI upscaling out, and a later one keeps what is there now, with the desktop shortcut.
 - The executables are not code-signed; if SmartScreen warns, choose "More info → Run anyway". Windows knows an unsigned
   program only by its file, so each new version starts without a reputation, and Defender or Smart App Control may stop
   one that is just out. Check that the file's SHA-256 (`Get-FileHash DenebSetup-<version>.exe`) is the one shown on the
   release page, and please [open an issue](https://github.com/embistel/Deneb/issues) with the name of the detection.
 
 Portable use: put `Deneb.exe` and the DLLs in one folder; `Deneb.exe --register` / `--unregister` (associations),
-`--register-thumbnails` / `--unregister-thumbnails` (Explorer thumbnails).
+`--register-thumbnails` / `--unregister-thumbnails` (Explorer thumbnails). Run the two that undo it before you delete the
+folder. The portable zip comes without AI upscaling.
 
 ## License
 

@@ -170,14 +170,16 @@ Deneb 안에서 `F1`을 누르면 이미지 위에 빠른 도움말이 나오고
   저장과 폴더에 저장에서 200 % 이상 키울 때도 쓸 수 있는 기능입니다. 빠른 그래픽 카드가 필요합니다. 선택하지 않으면 관련 파일이 설치되지 않고 메뉴·단축키·설정에도 나오지 않습니다. 나중에
   추가하거나 빼려면 설치 파일을 다시 실행하세요. Microsoft Store 버전에는 들어 있지 않습니다.
 - 무인 설치: `DenebSetup-<버전>.exe /S` (`/noassoc` 연결 없이, `/nogz` `.gz` 더블클릭은 그대로 두기, `/upscale` AI 업스케일
-  포함, `/noupscale` AI 업스케일 제외. 둘 다 없으면 지금 설치된 상태를 유지하며 처음 설치할 때는 제외)
+  포함. 반대는 각각 `/assoc`, `/gz`, `/noupscale`). 이 옵션이 없으면 처음 설치할 때는 파일을 연결하고 AI 업스케일은 빼며,
+  이미 설치되어 있으면 바탕화면 바로가기까지 지금 상태를 그대로 유지합니다.
 - 서명되지 않은 실행 파일이라 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누르세요. Windows는 서명 없는 프로그램을
   파일 자체로만 알아보므로 새 버전마다 평판이 없는 상태로 시작하고, 갓 나온 버전은 Defender나 Smart App Control이 막을 수
   있습니다. 파일의 SHA-256(`Get-FileHash DenebSetup-<버전>.exe`)이 릴리스 페이지에 나온 값과 같은지 확인하고, 탐지 이름을
   적어 [이슈](https://github.com/embistel/Deneb/issues)로 알려 주세요.
 
 설치 없이 쓰려면 `Deneb.exe`와 DLL들을 한 폴더에 두고 `Deneb.exe --register` / `--unregister`(연결),
-`--register-thumbnails` / `--unregister-thumbnails`(탐색기 썸네일)를 실행하면 됩니다.
+`--register-thumbnails` / `--unregister-thumbnails`(탐색기 썸네일)를 실행하면 됩니다. 폴더를 지우기 전에는 해제하는 두 명령을
+먼저 실행하세요. 포터블 zip에는 AI 업스케일이 들어 있지 않습니다.
 
 ## 라이선스
 

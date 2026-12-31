@@ -3,9 +3,10 @@
 // The files to install are this executable's resource "PAYLOAD", zstd-compressed (see pack.cpp).
 //
 //   DenebSetup.exe                 interactive install
-//   DenebSetup.exe /S              silent install (with file associations)
-//   DenebSetup.exe /S /noassoc     silent install without file associations
-//   DenebSetup.exe /S /nogz        silent install, but leave the .gz double-click alone
+//   DenebSetup.exe /S              silent install: with file associations the first time, over an installed Deneb with
+//                                  what was chosen then (associations, .gz, AI upscaling, the desktop shortcut)
+//   DenebSetup.exe /S /noassoc     silent install without file associations (/assoc: with them)
+//   DenebSetup.exe /S /nogz        silent install, but leave the .gz double-click alone (/gz: take it)
 //   DenebSetup.exe /S /upscale     silent install with AI upscaling, the part left out by default (/noupscale: without it;
 //                                  neither: as it is installed now, so without it the first time)
 //   DenebSetup.exe /uninstall [/S] remove Deneb
@@ -140,6 +141,28 @@ const wchar_t* const kUpscaleLicense = L"DenebUpscale-LICENSE.txt";
 bool OfUpscaling(const std::wstring& name) { return _wcsnicmp(name.c_str(), L"DenebUpscale", 12) == 0; }
 bool UpscalingInstalled() { return GetFileAttributesW((InstallDir() + L"\\DenebUpscale.dll").c_str()) != INVALID_FILE_ATTRIBUTES; }
 
+// What an installed Deneb was given, for a silent install over it (an update by script asks nothing, and must not undo the
+// user's answers). "Install only" is kept in the uninstall key since 1.8.1; before that, and when every type was taken off
+// Deneb since, its class is missing.
+const wchar_t* const kAssociateValue = L"Associate";
+bool DenebInstalled() { return GetFileAttributesW((InstallDir() + L"\\Deneb.exe").c_str()) != INVALID_FILE_ATTRIBUTES; }
+bool AssociatedNow()
+{
+    DWORD chosen = 1, n = sizeof(chosen);
+    if (RegGetValueW(HKEY_CURRENT_USER, kUninstallKey, kAssociateValue, RRF_RT_REG_DWORD, nullptr, &chosen, &n) == ERROR_SUCCESS && !chosen) return false;
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\Deneb.Image", 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    RegCloseKey(k);
+    return true;
+}
+bool GzOpensDeneb()
+{
+    wchar_t prog[64] = {};
+    DWORD n = sizeof(prog);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Classes\\.gz", nullptr, RRF_RT_REG_SZ, nullptr, prog, &n) == ERROR_SUCCESS &&
+        !_wcsicmp(prog, L"Deneb.Image");
+}
+
 // A running program cannot be deleted, but it can be renamed: moved aside as *.old<tick>, which the next install
 // deletes (deleting on reboot needs administrator rights).
 void RemoveFile(const std::wstring& path)
@@ -268,7 +291,9 @@ void SetRegString(HKEY key, const wchar_t* name, const std::wstring& v)
     RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(v.c_str()), DWORD((v.size() + 1) * sizeof(wchar_t)));
 }
 
-bool Install(const Payload& pl, bool associate, bool gzDefault, bool upscaling, std::wstring& err)
+enum class Associate { Yes, No, Keep };  // Keep: neither registered nor taken off, as they are
+
+bool Install(const Payload& pl, Associate associate, bool gzDefault, bool upscaling, std::wstring& err)
 {
     const std::wstring dir = InstallDir();
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
@@ -301,7 +326,6 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool upscaling, 
     RemoveFile(dir + L"\\DenebSetup.exe");
     const std::wstring exe = dir + L"\\Deneb.exe";
     MakeShortcut(StartMenuLink(), exe, dir);
-    DeleteFileW(DesktopLink().c_str());  // (made again when the last dialog says so)
 
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kUninstallKey, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
@@ -317,10 +341,12 @@ bool Install(const Payload& pl, bool associate, bool gzDefault, bool upscaling, 
         RegSetValueExW(k, L"NoModify", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), 4);
         RegSetValueExW(k, L"NoRepair", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), 4);
         RegSetValueExW(k, L"EstimatedSize", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&kb), 4);
+        const DWORD chosen = associate == Associate::Yes;
+        RegSetValueExW(k, kAssociateValue, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&chosen), 4);
         RegCloseKey(k);
     }
-    if (associate) RunAndWait(exe, gzDefault ? L"--register --gz --quiet" : L"--register --quiet");
-    else RunAndWait(exe, L"--unregister --quiet");
+    if (associate == Associate::Yes) RunAndWait(exe, gzDefault ? L"--register --gz --quiet" : L"--register --quiet");
+    else if (associate == Associate::No) RunAndWait(exe, L"--unregister --quiet");
     RunAndWait(exe, L"--register-thumbnails --quiet");  // Explorer thumbnails in either mode
     return true;
 }
@@ -405,11 +431,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool silent = false, uninstall = false, noassoc = false, nogz = false, upscaling = UpscalingInstalled();
+    bool silent = false, uninstall = false, assoc = false, noassoc = false, gz = false, nogz = false, upscaling = UpscalingInstalled();
     for (int i = 1; i < argc; ++i) {
         if (!lstrcmpiW(argv[i], L"/S") || !lstrcmpiW(argv[i], L"/silent")) silent = true;
         if (!lstrcmpiW(argv[i], L"/uninstall")) uninstall = true;
+        if (!lstrcmpiW(argv[i], L"/assoc")) assoc = true;
         if (!lstrcmpiW(argv[i], L"/noassoc")) noassoc = true;
+        if (!lstrcmpiW(argv[i], L"/gz")) gz = true;
         if (!lstrcmpiW(argv[i], L"/nogz")) nogz = true;
         if (!lstrcmpiW(argv[i], L"/upscale")) upscaling = true;
         if (!lstrcmpiW(argv[i], L"/noupscale")) upscaling = false;
@@ -431,7 +459,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (!silent) MessageBoxW(nullptr, deneb::kNeedsAvx2, kTitle, MB_ICONERROR);
         return 4;
     }
-    bool associate = !noassoc, gzDefault = !nogz;
+    const bool update = DenebInstalled();
+    Associate associate = noassoc ? Associate::No : assoc || !update || AssociatedNow() ? Associate::Yes : Associate::Keep;
+    bool gzDefault = !nogz && (gz || !update || GzOpensDeneb());
     if (!silent) {
         const std::wstring dir = InstallDir();
         const std::wstring main = L"Install Deneb " + pl.version;
@@ -482,7 +512,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         BOOL verify = FALSE;
         int radio = 200;
         if (FAILED(TaskDialogIndirect(&tc, &button, &radio, &verify)) || (button != 100 && button != 101)) return 1;
-        associate = button == 100;
+        associate = button == 100 ? Associate::Yes : Associate::No;
         gzDefault = radio == 200;
         upscaling = verify != FALSE;
     }
@@ -504,7 +534,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     if (!silent) {
         std::wstring msg = L"Deneb " + pl.version + L" is installed" + (upscaling ? L", with AI upscaling (U, zoomed in)" : L"") + L". Start menu: Deneb.";
         if (badgeNow) msg += L"\n\nExplorer shows the badge once it restarts: sign out and in, or restart Windows.";
-        if (associate)
+        if (associate == Associate::Yes)
             msg += L"\n\nFor types another app already owns (.jpg, .png, ...): right-click a file > Open with > "
                    L"Choose another app > Deneb > Always.";
         msg += L"\n\nOpen Deneb now?";
@@ -520,13 +550,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         TaskDialogIndirect(&tc, &button, nullptr, &desktop);
         const std::wstring exe = InstallDir() + L"\\Deneb.exe";
         if (desktop) MakeShortcut(DesktopLink(), exe, InstallDir());
+        else DeleteFileW(DesktopLink().c_str());
         if (button == IDYES) {
             ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
         // Camera RAW another program opens: Windows lets only the user give those types to Deneb, in its Default apps
         // (where --register lists Deneb with every type it opens).
         std::wstring owner;
-        const std::wstring raw = associate ? RawTypesOwnedElsewhere(owner) : std::wstring();
+        const std::wstring raw = associate == Associate::Yes ? RawTypesOwnedElsewhere(owner) : std::wstring();
         if (!raw.empty()) {
             const std::wstring ask = L"Camera RAW files (" + raw + L") open in " + (owner.empty() ? L"another app" : owner) +
                 L".\n\nWindows lets only you change that. Open Windows' Default apps to choose Deneb for them?\n\n"
