@@ -5,14 +5,14 @@
 #   powershell -ExecutionPolicy Bypass -File tools\avcheck.ps1 -Files a.exe   this file
 #   ... -Minutes 0                                                            once (for files the cloud knows already)
 #
-# It takes 12 minutes: Defender's cloud lets a file it has never seen through and judges it some minutes later. (The setup
+# It takes 20 minutes: Defender's cloud lets a file it has never seen through and judges it some minutes later. (The setup
 # of 1.8.1 built again passed at once and after 3 minutes, and was stopped after 7.)
 # Each file is copied to a folder of its own and checked in two ways:
 #   scan      MpCmdRun, by the signatures on this PC
 #   download  IAttachmentExecute::Save, which browsers call for a finished download: this one asks Defender's cloud
 # The second is the one that counts: the first setup of 1.8.1 passed the scan and was stopped in the browser as
 # Trojan:Win32/Wacatac.B!ml. Exit code: 0 nothing found, 1 something was stopped, 2 the check could not be made.
-param([string[]]$Files, [int]$Minutes = 12, [string]$Url = 'https://github.com/embistel/Deneb/releases/download/')
+param([string[]]$Files, [int]$Minutes = 20, [string]$Url = 'https://github.com/embistel/Deneb/releases/download/')
 $ErrorActionPreference = 'Stop'
 
 function Stop-Check($why) { Write-Host "NOT CHECKED: $why" -ForegroundColor Red; exit 2 }
