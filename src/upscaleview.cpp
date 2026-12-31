@@ -1,4 +1,4 @@
-// App: what is on screen upscaled, from 200% up. The frame is drawn from the image's own pixels as ever and never waits: the
+// App: what is on screen upscaled, from 150% up. The frame is drawn from the image's own pixels as ever and never waits: the
 // part in view is copied on the GPU, a thread of its own has the network make it 4 times larger, piece by piece, and a later
 // frame draws that over the image (Renderer::DrawImage). Nothing else reads it: what is saved, copied, measured or written
 // on the pixels is the image's. (A file enlarged with the network is another matter: upscaleimage.h.)
@@ -25,11 +25,12 @@
 namespace deneb {
 
 namespace {
-constexpr double kLeastZoom = 1.995;
+constexpr double kLeastZoom = 1.495;
+constexpr double kDetailedZoom = 2.995;  // automatic: Detailed from here on, Fast below
 constexpr UINT kRestMs = 50;         // automatic: the view still for that long
 constexpr double kAutoMostMs = 400;  // automatic: only what takes at most that
 constexpr double kDetailedMostMs = 1000;  // the same of Detailed, after Fast
-constexpr double kAtOnceMs = 40;     // Detailed at once, without Fast before it: what takes that long at most
+constexpr double kAtOnceMs = 90;     // Detailed at once, without Fast before it: what takes that long at most
 constexpr double kHoldMs = 120;      // a run waits that long after each frame that moved the view
 constexpr UINT kTrimMs = 4000;       // the working textures go that long after the last run
 constexpr wchar_t kUnderWay[] = L"Upscaling \u2026";
@@ -68,8 +69,9 @@ const wchar_t* App::UpscaleNot(bool automatic) const
     if (img.srcChannels == 2 || (img.srcChannels == 4 && !(img.statsValid && img.minV[3] >= 255))) return L"No upscaling of images with transparent parts";
     if (player_.Active()) return L"No upscaling of animations";
     if (view_.channelMode != 0 || view_.MapDrawn() || view_.clipHiOn || view_.clipLoOn) return L"Upscaling is for the image in its own colours";
-    if (view_.zoom < kLeastZoom) return L"Upscaling is from 200 % up";
-    if (automatic && (img.srcChannels != 3 && img.srcChannels != 4)) return L"";  // a gray one may be a scan or a measurement: by the key
+    if (view_.zoom < kLeastZoom) return L"Upscaling is from 150 % up";
+    // A gray one of one channel may be a measurement: by the key. Not a JPEG, which is a picture to look at (a comic's page).
+    if (automatic && img.srcChannels == 1 && img.format != "JPEG") return L"";
     if (automatic && img.geo) return L"";
     return nullptr;
 }
@@ -107,6 +109,12 @@ Renderer::UpscaledParts App::UpscaledNow()
     if (!Upscaling() || (!up_.part[kUpscaleFast].tile.srv && !up_.part[kUpscaleDetailed].tile.srv) || up_.of.lock() != image_ || UpscaleNot(false)) return parts;
     for (uint32_t i = 0; i < kUpscaleModels; ++i)
         if (up_.part[i].tile.srv) parts[i] = &up_.part[i].tile;
+    // Zoomed out of a Detailed view, or moved away from one asked for: once Fast has all of this one, and it stays with that,
+    // the piece of Detailed's in it goes, or its edges would show.
+    PixelRect view;
+    if (parts[kUpscaleFast] && parts[kUpscaleDetailed] && !up_.stop && UpscaleByItself() == kUpscaleFast && UpscaleRect(view) &&
+        UpscaledThere(view, kUpscaleFast) && !UpscaledThere(view, kUpscaleDetailed))
+        parts[kUpscaleDetailed] = nullptr;
     return parts;
 }
 
@@ -115,14 +123,22 @@ bool App::UpscaledThere(const PixelRect& view, UpscaleModel model) const
     return up_.part[model].tile.srv && up_.of.lock() == image_ && up_.part[model].rect.Holds(view);
 }
 
+// The most this view gets by itself. The networks draw 4 times finer: at 400 % the screen shows all of that, at 300 % most of
+// it. Below, it shows only a part, of more of the image: there Detailed's 5 times the work is hardly to be seen, and Fast is
+// enough. From 150 % on, where one is who zooms in to read the small lettering of a page.
+UpscaleModel App::UpscaleByItself() const
+{
+    return view_.zoom >= kDetailedZoom ? settings_.upscaleAuto : kUpscaleFast;
+}
+
 // The network the view is to be upscaled with next, kUpscaleModels: with none, it has what it gets. Fast, then Detailed if
-// the settings say so, by itself only where the GPU does that soon enough; Detailed at once where it is known to be there within
-// a few frames.
+// the settings and the zoom say so, by itself only where the GPU does that soon enough; Detailed at once where it is known to
+// be there within a few frames.
 UpscaleModel App::UpscaleNext(const PixelRect& view, bool asked) const
 {
     if (UpscaledThere(view, kUpscaleDetailed)) return kUpscaleModels;
     const bool fast = UpscaledThere(view, kUpscaleFast);
-    if ((asked ? settings_.upscaleKey : settings_.upscaleAuto) == kUpscaleDetailed && !up_.noDetailed && up_.engine) {
+    if ((asked ? settings_.upscaleKey : UpscaleByItself()) == kUpscaleDetailed && !up_.noDetailed && up_.engine) {
         const PixelRect p = UpscaleAround(view);
         const double ms = up_.engine->Estimate(kUpscaleDetailed, p.w, p.h, {view.x - p.x, view.y - p.y, view.w, view.h}, !fast);
         if (fast ? asked || ms <= kDetailedMostMs : ms > 0 && ms <= kAtOnceMs) return kUpscaleDetailed;

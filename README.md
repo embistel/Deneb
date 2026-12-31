@@ -122,12 +122,13 @@ How each of them works: [How it works](https://github.com/embistel/Deneb/blob/ma
 
 *Deneb at 400 %, on the left with the Lanczos filter, on the right with AI upscaling (Detailed): the Paris map of 1739 (Turgot, Bretez) and Van Gogh's The Starry Night. Images: Wikimedia Commons, Google Art Project (public domain).*
 
-Zoomed in from 200 % up, Deneb can let a neural network draw what is on screen finer: [**WinkyUpscaler 2**](https://github.com/zyromay/WinkyUpscaler-2)
+Zoomed in from 150 % up, Deneb can let a neural network draw what is on screen finer: [**WinkyUpscaler 2**](https://github.com/zyromay/WinkyUpscaler-2)
 by Luca Castelli (zyromay), the open-source upscaler behind the Windows app [Winky](https://getwinky.me). Deneb runs its two models
-on the graphics card with code of its own: Fast shows a finer view almost at once, Detailed then draws it finer still. A Full HD view at 400 %
-takes 5 ms and 23 ms on an RTX 4070 Ti (26 ms and 129 ms at 200 %).
+on the graphics card with code of its own: Fast from 150 % up, and Detailed, 5 times the work, from 300 % up, where the
+screen shows most of the detail it draws. As one looks around, a Full HD view takes Fast about 65 ms at 150 % and Detailed
+about 72 ms at 300 % on an RTX 4070 Ti.
 
-- `U` turns the upscaled view on and off, `G` goes round all the ways to show zoomed-in pixels. *Save resized as* and *Save to* can enlarge files with it from 200 % up.
+- `U` turns the upscaled view on and off, and below 300 % has it drawn by Detailed first, `G` goes round all the ways to show zoomed-in pixels. *Save resized as* and *Save to* can enlarge files with it from 200 % up.
 - The fine detail is the network's guess, not something the image holds: good for photos, paintings, maps and text, not for measuring or
   for medical images. The file's own pixels stay as they are, and DICOM, FITS and 16-bit images are never upscaled.
 - It is left out unless you tick it in the installer; without it, Deneb is the same fast viewer and shows nothing of it.
@@ -166,7 +167,7 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
   frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
 - Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs. JPEG, PNG and JPEG XR are the exception: Deneb's handler passes each file to Windows' own and makes the thumbnail only when Windows cannot, or when the file is HDR (a PQ / HLG PNG, a float JPEG XR), which Windows shows as its raw signal.
 - Uninstall: Settings → Apps → Deneb image viewer, or `Uninstall.exe` in the install folder (`%LOCALAPPDATA%\Programs\Deneb`). It is a small program that only removes Deneb; up to 1.3.1 a full copy named `DenebSetup.exe` stayed there instead, and installing 1.4.0 or later removes it.
-- AI upscaling is optional and left out unless you tick *Also install AI upscaling* (about 15 MB more): zoomed in from 200 %
+- AI upscaling is optional and left out unless you tick *Also install AI upscaling* (about 15 MB more): zoomed in from 150 %
   up, a small neural network draws what is on screen finer (`U`, or `G` step by step), and *Save resized as* and *Save to* can
   enlarge files with it from 200 % up. It takes a fast graphics card. Left
   out, Deneb installs nothing of it and its menus, keys and settings do not show it. To add it or to take it away, run

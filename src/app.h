@@ -1382,7 +1382,7 @@ private:
     bool layerKept_ = false;
     LayerKey layerKey_{};
 
-    // What is on screen upscaled (upscaleview.cpp): from 200% up, with ZoomIn::Upscaled, once the view rests or when asked (U).
+    // What is on screen upscaled (upscaleview.cpp): from 150% up, with ZoomIn::Upscaled, once the view rests or when asked (U).
     // No part of it runs before Deneb's start is over (StartIsOver), and DenebUpscale.dll is loaded with the first view of it.
     struct UpscaleJob;
     struct UpscaleViewKey {
@@ -1431,6 +1431,7 @@ private:
     Renderer::UpscaledParts UpscaledNow();
     UpscaleViewKey UpscaleViewNow() const;
     bool UpscaledThere(const PixelRect& view, UpscaleModel model) const;  // all of it is in the last result of that network
+    UpscaleModel UpscaleByItself() const;
     UpscaleModel UpscaleNext(const PixelRect& view, bool asked) const;
     void UpscaleKey();
     void AskUpscale();

@@ -564,9 +564,9 @@ const Item kItems[kIdCount] = {
      L"View › Zoomed in", L"smooth-filter", kIdCount},
     {kUpscale, kView, Kind::Segments, 0xE740, L"Zoomed in", L"Upscaling",
      L"When a small neural network draws what is on screen finer, with Upscaled above.",
-     L"From 200 % up what is on screen is drawn 4 times finer, Smooth until that is ready; past 400 % the smooth filter "
+     L"From 150 % up what is on screen is drawn 4 times finer, Smooth until that is ready; past 400 % the smooth filter "
      L"enlarges it. The key goes straight to Upscaled, and back to the look before.\nAutomatic:| each view once it rests, where the "
-     L"graphics card does it within 0.4 seconds; colour pictures only.\nManual:| a view when you press the key, however long "
+     L"graphics card does it within 0.4 seconds; of gray images only JPEG files, others may be measurements.\nManual:| a view when you press the key, however long "
      L"it takes.\nOff:| never, for a slow PC.\nOnly on screen:| what is saved, copied or measured stays the file's. For 8-bit "
      L"pictures; DICOM and FITS images are never upscaled.\nThe network:| WinkyUpscaler 2, changed for "
      L"Deneb. Copyright 2026 Luca Castelli (zyromay / Winky, getwinky.me), github.com/zyromay/WinkyUpscaler-2, under the "
@@ -580,9 +580,10 @@ const Item kItems[kIdCount] = {
      nullptr, L"upscale-key", kUpscale, L"View/Zoomed in\tUpscaled"},
     {kUpscaleAuto, kView, Kind::Segments, 0xE9F5, L"Zoomed in", L"Upscaled by itself, at most",
      L"How far Automatic goes with each view that rests.",
-     L"Detailed:| Fast first, and Detailed over it a moment later, where the graphics card does that within a second; elsewhere "
-     L"it stays with Fast.\nFast:| always Fast alone: less work for the graphics card, for a laptop on battery. The key "
-     L"still goes as far as the setting above says.",
+     L"Detailed:| from 300 % up, where the screen shows most of the detail it draws, and the graphics card does it within a second; "
+     L"Fast first when it takes longer than a moment. From 150 % to 300 % Fast alone, which looks much the same there for a "
+     L"fifth of the work.\nFast:| always Fast alone: less work for the graphics card, for a laptop on battery. The key "
+     L"still goes as far as the setting above says, at any zoom.",
      nullptr, L"upscale-auto", kUpscale},
     {kStatus, kView, Kind::Toggle, 0xE8A1, L"Panels", L"Status panel",
      L"The bar at the bottom: the file, its size and format, the zoom and what the stretch does.",

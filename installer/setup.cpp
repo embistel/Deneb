@@ -326,7 +326,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         size_t bytes = 0;
         for (const auto& f : pl.files) bytes += OfUpscaling(f.name) ? f.size : 0;
         wchar_t offer[256];
-        swprintf(offer, std::size(offer), L"Also install AI upscaling (%.1f MB): from 200 %% up a neural network draws the image finer, on screen and in files made larger. "
+        swprintf(offer, std::size(offer), L"Also install AI upscaling (%.1f MB): zoomed in from 150 %% up, a neural network draws the image finer, and files are made larger with it. "
             L"For a PC with a fast graphics card.", double(bytes) / 1048576);
         if (bytes) {
             tc.pszVerificationText = offer;

@@ -122,7 +122,7 @@ struct Settings {
     ZoomFilter smoothFilter = ZoomFilter::CatmullRom;  // one of kSmoothFilters: ZoomIn::Smooth's, and what enlarges an upscaled view
     UpscaleMode upscale = UpscaleMode::Auto;
     UpscaleModel upscaleKey = kUpscaleDetailed;   // the network a view asked for (U, the step) is made with in the end
-    UpscaleModel upscaleAuto = kUpscaleDetailed;  // the most one gets by itself, where the GPU is quick enough for it
+    UpscaleModel upscaleAuto = kUpscaleDetailed;  // the most one gets by itself, from 300 % up and where the GPU is quick enough for it
     bool info = false;
     bool statusPanel = true;              // the bottom status panel (Tab)
     StatusStyle statusStyle = StatusStyle::Bar;  // how it looks (status-style)

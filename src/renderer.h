@@ -124,7 +124,7 @@ constexpr ZoomFilter kSmoothFilters[] = {ZoomFilter::Mitchell, ZoomFilter::Catmu
 
 // How the image looks zoomed in (Deneb.ini zoom-in), from its bare pixels to the finest picture of them, one at a time:
 // the pixels with the grid and their values, with the grid, alone; blended linearly, or with a finer kernel;
-// what is on screen drawn finer by the network from 200% up (upscaleview.cpp), and Smooth where it is not.
+// what is on screen drawn finer by the network from 150% up (upscaleview.cpp), and Smooth where it is not.
 enum class ZoomIn : uint32_t { Values, Grid, Nearest, Linear, Smooth, Upscaled };
 constexpr uint32_t kZoomInCount = 6;
 
@@ -335,6 +335,7 @@ private:
         // reduced level (a preview, a level of a streamed image) the full size over its scale, as the levels finer
         // than it see the image.
         double extentW = 0, extentH = 0;
+        float leastScale = 0.5f;  // gLeastScale (image.hlsl)
     };
     bool EnsurePipeline();
     bool EnsureCompute();

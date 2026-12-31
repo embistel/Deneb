@@ -95,6 +95,8 @@ cbuffer CB : register(b0)
     float4 gWide0;         // gOutput 2: rows of the monitor's linear light -> scRGB's
     float4 gWide1;
     float4 gWide2;
+    float  gLeastScale;    // how far the kernel widens: to this scale (0.5, as reduced levels take over below it; an upscaled
+                           // piece has none, and is drawn at 3/8 of its size at 150 %)
 };
 
 Texture2D<float4> gTex    : register(t0);
@@ -248,7 +250,7 @@ float4 Resample(float2 local)  // tile-local image position -> filtered texture 
     gTex.GetDimensions(gLevel, lw, lh, levels);
     float2 size = float2(lw, lh);
     float2 ratio = size / gTileRect.zw;              // level texels per image pixel
-    float2 ks = clamp(gZoom / ratio, 0.5, 1.0);      // kernel scale (< 1 widens it)
+    float2 ks = clamp(gZoom / ratio, gLeastScale, 1.0);      // kernel scale (< 1 widens it)
     float2 r = (gFilter == 1 ? 1.0 : gFilter == 3 ? 3.0 : 2.0) / ks;      // support radius in texels
     float2 c = local * ratio - 0.5;                  // texel centres at integers
     bool across = (gFlags & 16) != 0;                // full resolution (ratio 1): tile-local = image px - tile origin

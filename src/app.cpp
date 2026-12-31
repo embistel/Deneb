@@ -12120,7 +12120,7 @@ void App::SetZoomIn(ZoomIn step)
     Remember(L"zoom-in");
     std::wstring what = std::wstring(L"Zoomed in: ") + ZoomInLabel(step);
     if (step == ZoomIn::Smooth) what += std::wstring(L", ") + FilterLabel(view_.inFilter);
-    if (step == ZoomIn::Upscaled) what += settings_.upscale != UpscaleMode::Off ? L", from 200 % up" : L" (off in Settings > View)";
+    if (step == ZoomIn::Upscaled) what += settings_.upscale != UpscaleMode::Off ? L", from 150 % up" : L" (off in Settings > View)";
     Toast(what, 1200);
     UpscaleStep(true);
     Invalidate();

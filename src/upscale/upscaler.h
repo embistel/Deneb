@@ -1,5 +1,5 @@
 #pragma once
-// Upscaling 4x with a small neural network (WinkyUpscaler 2, Fast or Detailed, Apache-2.0), for what is on screen from 200% up (App,
+// Upscaling 4x with a small neural network (WinkyUpscaler 2, Fast or Detailed, Apache-2.0), for what is on screen from 150% up (App,
 // "Upscale"): on an NVIDIA RTX through CUDA (cuda.h), elsewhere, and where that fails, in Direct3D 11 compute shaders
 // (shaders/upscale_cs.hlsl). In DenebUpscale.dll, with the weights, its resource; Deneb.exe has it through api.h.
 #include <d3d11_4.h>

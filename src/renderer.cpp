@@ -79,8 +79,10 @@ struct alignas(16) Constants {
     float fit[4];          // GamutFit (color.h): of the colour transform, low and high, and of the monitor's table
     float fitLuma[4];      // luminance weights of the monitor's red, green and blue
     float wide[3][4];      // output 2: the monitor's linear light -> scRGB's
+    float leastScale;
+    float pad[3];
 };
-static_assert(sizeof(Constants) == 416, "constant buffer layout must match image.hlsl");
+static_assert(sizeof(Constants) == 432, "constant buffer layout must match image.hlsl");
 
 // b0 of adjust_cs.hlsl (b1 is the same AdjustConstants the image shader draws with).
 struct alignas(16) ApplyConstants {
@@ -1221,6 +1223,7 @@ void Renderer::DrawUpscaled(GpuTile& part, const GpuImage& gpu, const Image& img
     grid.height = gpu.height * 4;
     grid.extentW = grid.width;
     grid.extentH = grid.height;
+    grid.leastScale = 0.36f;  // (150 % is 3/8 of it)
     DrawTiles(grid, nullptr, img, v, adjust, false, nullptr, false);
 }
 
@@ -1484,6 +1487,7 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     if (output_.wide)
         for (int r = 0; r < 3; ++r) std::copy(wide_[r], wide_[r] + 3, c.wide[r]);
     c.tileStride = float(grid.tileSize);
+    c.leastScale = grid.leastScale;
     c.imageSize[0] = float(grid.width);
     c.imageSize[1] = float(grid.height);
     c.fit[0] = ct.fit.low;
