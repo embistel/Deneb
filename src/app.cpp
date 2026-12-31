@@ -129,6 +129,8 @@ constexpr UINT IDM_LOCK_STRETCH = 0x17C0;      // View > Colour map > Lock stret
 constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
 constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Settings > Remember window position
+constexpr UINT IDM_NAVIGATOR = 0x1A80;        // View > Navigator
+constexpr UINT IDM_FIT_UPSCALE = 0x1AA0;      // Settings > Enlarge small images to the window
 constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Settings > Fit the window on Next / Previous
 constexpr UINT IDM_ZOOMED_IN = 0x1F70;        // + 16 * ZoomIn: View > Zoomed in
 constexpr UINT IDM_UPSCALED = IDM_ZOOMED_IN + 16 * uint32_t(ZoomIn::Upscaled);
@@ -464,6 +466,14 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
     if (!shot_.statusStyle.empty()) settings_.statusStyle = shot_.statusStyle == L"island" ? StatusStyle::Island : StatusStyle::Bar;
     if (!shot_.adjustStyle.empty()) settings_.adjustStyle = shot_.adjustStyle == L"classic" ? AdjustStyle::Classic : AdjustStyle::Pads;
+    if (!shot_.navigator.empty()) {
+        static const wchar_t* const kCorners[] = {L"top-left", L"top-right", L"bottom-left", L"bottom-right"};
+        settings_.navigator = shot_.navigator != L"off" && shot_.navigator != L"0";
+        for (uint32_t i = 0; i < 4; ++i)
+            if (shot_.navigator == kCorners[i]) settings_.navigatorCorner = Corner(i);
+    }
+    if (!shot_.titleBar.empty()) settings_.titleBar = shot_.titleBar != L"off" && shot_.titleBar != L"0";
+    if (!shot_.fitUpscale.empty()) settings_.fitUpscale = shot_.fitUpscale != L"off" && shot_.fitUpscale != L"0";
     if (!shot_.pointerValue.empty()) settings_.pointerValue = shot_.pointerValue != L"off" && shot_.pointerValue != L"0";
     if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
@@ -497,7 +507,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     PlaceInitialWindow(firstImg);
     if (!shot_.out.empty()) {
         RECT r{0, 0, shot_.width, shot_.height};
-        AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
+        AddFrame(r);
         SetWindowPos(hwnd_, nullptr, 40, 40, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     // Settings > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
@@ -513,7 +523,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Show without activation first: the first WM_ACTIVATE initialises IME/text services (~100+ ms),
     // so the image is painted before that cost is paid.
     g_traceMessages = LogEnabled();
-    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_SHOWNA : SW_SHOWNOACTIVATE);  // (the second would restore a maximized one)
     g_traceMessages = false;
     UpdateWindow(hwnd_);
     GdiFlush();
@@ -692,7 +702,7 @@ void App::ResizeClient(int w, int h)
     clientW_ = w;
     clientH_ = h;
     if (swapReady_) renderer_.Resize(UINT(std::max(1, w)), UINT(std::max(1, h)));
-    if (autoFit_) AutoFit(false);
+    if (autoFit_) Refit();
     else ClampView();
     if (swapReady_ && IsWindowVisible(hwnd_)) {
         // Drawn here and now: the WM_PAINT of the resize would only present the same frame again (and wait for the
@@ -874,11 +884,11 @@ RECT WorkArea(HMONITOR mon)
 }
 }  // namespace
 
-RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client) const
+RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client, SIZE least) const
 {
-    const int w = std::max(cw, 520), h = std::max(ch, 360);
+    const int w = std::max(cw, int(least.cx)), h = std::max(ch, int(least.cy));
     RECT r{0, 0, w, h};
-    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
+    AddFrame(r);
     const int ww = std::min<int>(r.right - r.left, wa.right - wa.left), wh = std::min<int>(r.bottom - r.top, wa.bottom - wa.top);
     if (client) *client = SIZE{w - (r.right - r.left - ww), h - (r.bottom - r.top - wh)};
     const int x = std::clamp<int>(corner ? c.x : c.x - ww / 2, wa.left, wa.right - ww);
@@ -886,8 +896,8 @@ RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SI
     return RECT{x, y, x + ww, y + wh};
 }
 
-// The window sized to the first image (OpeningZoom), in the middle of the monitor the pointer is on; with Settings >
-// Remember window position, its top-left corner where the last window closed, while that monitor is still there (the
+// The window sized to the first image (OpeningZoom), or as Settings > Window size has it: as the last one was as it closed, or
+// always one size. In the middle of the monitor the pointer is on; with Settings > Remember window position, its top-left corner where the last window closed, while that monitor is still there (the
 // probe starts there and goes a little in: a window's rect starts in its invisible resize border, off a left edge).
 void App::PlaceInitialWindow(const Image* img)
 {
@@ -906,9 +916,36 @@ void App::PlaceInitialWindow(const Image* img)
         cw = int(std::ceil(img->FullWidth() * z));
         ch = int(std::ceil(img->FullHeight() * z));
     }
+    SIZE least{520, 360};
+    bool maximized = false;
+    if (settings_.windowSize == WindowSize::Fixed || (settings_.windowSize == WindowSize::Last && settings_.lastW > 0)) {
+        const bool last = settings_.windowSize == WindowSize::Last;
+        cw = last ? settings_.lastW : settings_.windowW;
+        ch = last ? settings_.lastH : settings_.windowH;
+        maximized = last && settings_.lastMaximized;
+        least = SIZE{1, 1};  // (WM_GETMINMAXINFO's is enough: it is what was asked for)
+    }
     if (!corner) at = POINT{(wa.left + wa.right) / 2, (wa.top + wa.bottom) / 2};
-    const RECT r = WindowRectFor(cw, ch, wa, at, corner);
-    SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    const RECT r = WindowRectFor(cw, ch, wa, at, corner, nullptr, least);
+    SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | (settings_.titleBar ? 0 : SWP_FRAMECHANGED));  // (its client area then too if the size is no other)
+    if (!maximized) return;
+    // Maximized without ShowWindow, which would show it now, still empty, and activate it: the state, the place it goes back
+    // to, then its rectangle as Windows makes a maximized one.
+    SetWindowLongW(hwnd_, GWL_STYLE, GetWindowLongW(hwnd_, GWL_STYLE) | WS_MAXIMIZE);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(mon, &mi);
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    wp.showCmd = SW_HIDE;
+    wp.ptMinPosition = wp.ptMaxPosition = POINT{-1, -1};
+    wp.rcNormalPosition = r;  // from the work area's corner (as SaveWindowPosition reads it)
+    OffsetRect(&wp.rcNormalPosition, mi.rcMonitor.left - mi.rcWork.left, mi.rcMonitor.top - mi.rcWork.top);
+    SetWindowPlacement(hwnd_, &wp);
+    const UINT dpi = GetDpiForWindow(hwnd_);
+    const int bx = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi),
+              by = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    SetWindowPos(hwnd_, nullptr, wa.left - bx, wa.top - by, wa.right - wa.left + 2 * bx, wa.bottom - wa.top + 2 * by,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 // The window sized so its client area shows the image at zoom whole (520 x 360 at least, the work area at most), its
@@ -956,7 +993,7 @@ void App::SizeWindowToNext()
 {
     if (!image_ || !shot_.out.empty() || fullscreen_ || browse_.on || !IsWindowVisible(hwnd_) || IsZoomed(hwnd_) || IsIconic(hwnd_)) return;
     SizeWindowToImage(OpeningZoom(DisplayWidth(), DisplayHeight(), WorkArea(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST))));
-    AutoFit(false);
+    AutoFit(settings_.fitUpscale);
     Invalidate();
 }
 
@@ -970,17 +1007,21 @@ void KeepJpegStripTuning()
 }
 
 // Settings > Remember window position: the window's top-left corner as it is in a window (maximized, minimized or in
-// full screen: as it was before), into Deneb.ini as it closes.
+// full screen: as it was before), into Deneb.ini as it closes. Settings > Window size, as the last window: its size so, and
+// whether it was maximized.
 void App::SaveWindowPosition()
 {
-    if (!settings_.rememberPosition || !shot_.out.empty()) return;
+    const bool size = settings_.windowSize == WindowSize::Last;
+    if ((!settings_.rememberPosition && !size) || !shot_.out.empty()) return;
     RECT r{};
+    bool maximized = false;
     if (!fullscreen_ && !IsZoomed(hwnd_) && !IsIconic(hwnd_)) {
         GetWindowRect(hwnd_, &r);
     } else {
         WINDOWPLACEMENT wp{sizeof(wp)};
         if (fullscreen_) wp = placement_;
         else if (!GetWindowPlacement(hwnd_, &wp)) return;
+        maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED));
         // Workspace coordinates: from the corner of the work area, not of the monitor, when the taskbar is at its top
         // or left.
         r = wp.rcNormalPosition;
@@ -988,10 +1029,20 @@ void App::SaveWindowPosition()
         if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi))
             OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
     }
-    settings_.windowX = r.left;
-    settings_.windowY = r.top;
-    settings_.windowPosSet = true;
-    settings_.Save(L"window-position");
+    if (settings_.rememberPosition) {
+        settings_.windowX = r.left;
+        settings_.windowY = r.top;
+        settings_.windowPosSet = true;
+        settings_.Save(L"window-position");
+    }
+    if (size) {
+        RECT frame{};
+        AddFrame(frame);
+        settings_.lastW = std::max<int>(100, (r.right - r.left) - (frame.right - frame.left));
+        settings_.lastH = std::max<int>(100, (r.bottom - r.top) - (frame.bottom - frame.top));
+        settings_.lastMaximized = maximized;
+        settings_.Save(L"window-last-size");
+    }
 }
 
 void App::OpenPath(const std::wstring& path)
@@ -1344,7 +1395,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
             view_.originY = clientH_ * 0.5 - y * DisplayHeight() * view_.zoom;
             fitted = false;
         }
-        if (fitted) AutoFit(false);
+        // Enlarged to the window with that option, but for a page or the full image of a file taken back to 100% (Reset zoom).
+        if (fitted) AutoFit(settings_.fitUpscale && (!sameFile || !autoFit_ || fitUpscale_));
         ClampView();
         FitStretch();
         if (!preview) AutoColorOnOpen(savedOverThis);
@@ -1494,7 +1546,9 @@ void App::UpdateTitle()
         t += L" - ";
     }
     t += L"Deneb";
+    title_ = t;
     SetWindowTextW(hwnd_, t.c_str());
+    if (captionHot_ >= 0) InvalidateOverlay();
 }
 
 // ---------------------------------------------------------------------------------------------- animation
@@ -1618,7 +1672,7 @@ void App::ShowAnimFrame(AnimFrame& f)
     animShownMs_ = NowMs();
     if (!prev || prev->width != image_->width || prev->height != image_->height) {
         hasRoi_ = false;
-        if (autoFit_) AutoFit(false);
+        if (autoFit_) Refit();
         ClampView();
     }
     if (prev && !(shown_ && prev == shown_->image)) player_.Recycle(std::move(prev));
@@ -1839,6 +1893,18 @@ void App::AutoFit(bool allowUpscale)
     view_.originX = (vw - iw * view_.zoom) * 0.5;
     view_.originY = (vh - ih * view_.zoom) * 0.5;
     ClampView();
+}
+
+void App::Refit() { AutoFit(settings_.fitUpscale && fitUpscale_); }
+
+void App::SetFitUpscale(bool on)
+{
+    settings_.fitUpscale = on;
+    Remember(L"fit-upscale");
+    if (autoFit_) AutoFit(on);
+    Log("small images %s", on ? "enlarged to the window" : "at 100%");
+    Toast(on ? L"Images smaller than the window are enlarged to it" : L"Images smaller than the window open at 100 %", 1500);
+    Invalidate();
 }
 
 // The zoom at which the whole image just fits the window.
@@ -2984,7 +3050,7 @@ void App::UndoCrop()
     cropX_ = cropY_ = 0;
     cropWasLast_ = false;
     autoFit_ = true;
-    AutoFit(false);
+    AutoFit(settings_.fitUpscale);
     FitStretch();
     UpdateTitle();
     Invalidate();
@@ -7388,7 +7454,7 @@ void App::ToggleFullscreen()
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         fullscreen_ = false;
     }
-    if (autoFit_) AutoFit(false);
+    if (autoFit_) Refit();
     Invalidate();
 }
 
@@ -7467,7 +7533,7 @@ App::BarLayout App::ToolBarLayout() const
     const float s = DpiScale();
     BarLayout b{std::round(36 * s), std::round(2 * s), std::round(4 * s), std::round(12 * s), std::round(10 * s)};
     const float status = StatusRoom();
-    const float length = Across(settings_.toolBarEdge) ? float(clientW_) : float(clientH_) - status;
+    const float length = Across(settings_.toolBarEdge) ? float(clientW_) : float(clientH_) - status - BarStart();
     const int icons = kBarCount - (ClassicStyle() ? 2 : 0);  // (the classic panel is one icon for three)
     const float room = length - 2 * b.margin - 4 * b.pad - float(icons - 2) * b.gap;
     const float want = float(icons) * b.icon + 2 * b.section;
@@ -7477,6 +7543,13 @@ App::BarLayout App::ToolBarLayout() const
         b.section = std::floor(b.section * k);
     }
     return b;
+}
+
+// With the title bar hidden its place at the picture's top is the title strip's, where the window's buttons come up.
+float App::BarStart() const
+{
+    const float room = TopRoom();
+    return room > 0 ? room - std::round(6 * DpiScale()) : 0.0f;  // (its margin after that)
 }
 
 D2D1_RECT_F App::ToolBarRect() const
@@ -7509,16 +7582,17 @@ D2D1_RECT_F App::ToolIconRect(int i) const
     const Edge edge = settings_.toolBarEdge;
     const float status = StatusRoom(), step = b.icon + b.gap;
     const float length = Across(edge) ? float(clientW_) : float(clientH_) - status;  // along the edge
+    const float start = Across(edge) ? 0.0f : BarStart();
     const int upper = kBarCount - kToolCount;  // the first part's icons
     float at = 0;  // the icon's start along the bar
     if (i >= kToolCount) {  // the measure tools, then the turn buttons
         const int slot = i >= kIconCount ? (kIconCount - kToolCount) + (i - kIconCount) : i - kToolCount;
-        at = b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
+        at = start + b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
     } else {  // the adjust tools; with the classic panel B's icon, which opens it, and the curves'
         const bool classic = ClassicStyle();
         const int count = classic ? 2 : kToolCount, slot = classic ? (i == 0 ? 0 : 1) : i;
         if (classic && i != 0 && i != int(Tool::Curve) - 1) return D2D1::RectF(0, 0, 0, 0);
-        const float upperEnd = b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
+        const float upperEnd = start + b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
         const float extent = 2 * b.pad + float(count) * b.icon + float(count - 1) * b.gap;
         const float lowerStart = std::max(upperEnd + b.section, std::floor(length - b.margin - extent));
         at = lowerStart + b.pad + float(slot) * step;
@@ -7526,7 +7600,7 @@ D2D1_RECT_F App::ToolIconRect(int i) const
     const float off = b.margin + b.pad;  // the icons' outer side from the edge
     switch (edge) {
     case Edge::Left: return D2D1::RectF(off, at, off + b.icon, at + b.icon);
-    case Edge::Top: return D2D1::RectF(at, off, at + b.icon, off + b.icon);
+    case Edge::Top: return D2D1::RectF(at, off + BarStart(), at + b.icon, off + BarStart() + b.icon);
     case Edge::Bottom: {
         const float bottom = float(clientH_) - status - off;
         return D2D1::RectF(at, bottom - b.icon, at + b.icon, bottom);
@@ -11065,6 +11139,14 @@ void App::Render()
             hud_.Selection(x0, y0, x1, y1, label);
         }
         DrawTags();
+        // The navigator over them: its picture is the renderer's, between two parts of the overlay.
+        const NavigatorLayout navigator = LayOutNavigator();
+        if (navigator.on) {
+            hud_.End();
+            renderer_.DrawOverview(*gpu_, *image_, view_, adjust, curveTable, navigator.map.left, navigator.map.top, navigator.zoom);
+            hud_.Begin();
+            hud_.Navigator(navigator.map, navigator.seen, navDrag_ || navHot_);
+        }
         if (currentPath_.empty()) {
             hud_.CenterMessage(L"Drop an image here or press Ctrl+O\nF1 for help", false);
         } else if (shown_ && shown_->path == CurrentSource() && shown_->done && !shown_->image) {
@@ -11080,7 +11162,15 @@ void App::Render()
         std::vector<std::wstring> links;
         constexpr int kInfoColumns = 100;  // the panel's widest: a long caption or path goes on below
         const std::wstring info = infoUp ? InfoText(&links, std::min(hud_.PanelColumns(), kInfoColumns)) : std::wstring();
-        infoBottom_ = info.empty() ? 0.0f : hud_.Panel(info, 0, true).bottom;
+        infoRect_ = info.empty() ? D2D1_RECT_F{} : hud_.Panel(info, 0, true);
+        infoBottom_ = infoRect_.bottom;
+        if (navigator.on || settings_.navigator) {  // the panel came or grew where the navigator is: that one moves, in the next frame
+            const NavigatorLayout now = LayOutNavigator();
+            if (now.on != navigator.on || std::memcmp(&now.map, &navigator.map, sizeof(now.map)) != 0) {
+                shooting = false;
+                Invalidate();
+            }
+        }
         infoStars_ = info.empty() ? std::vector<D2D1_RECT_F>{} : hud_.Stars();
         infoLinks_.clear();
         if (!info.empty())
@@ -11093,6 +11183,7 @@ void App::Render()
         if (helpPage_) DrawHelp();
         else hud_.HelpClosed();
         DrawProgress();
+        DrawTitleStrip();
         const double now = NowMs();
         if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
         hud_.End();
@@ -11241,13 +11332,14 @@ void App::RunCommand(uint32_t id)
 // go (EndKeyPan). A button pressed meanwhile takes over, as a drag of its own.
 void App::StartKeyPan()
 {
-    if (keyRepeat_ || !keyNow_ || keyPan_ || panning_ || selecting_ || toolDrag_ || measureDrag_ || barDrag_ >= 0 || tagDrag_ >= 0)
+    if (keyRepeat_ || !keyNow_ || keyPan_ || panning_ || selecting_ || toolDrag_ || measureDrag_ || barDrag_ >= 0 || tagDrag_ >= 0 || navDrag_)
         return;
     POINT p{};
     GetCursorPos(&p);
     ScreenToClient(hwnd_, &p);
     keyPan_ = keyNow_;
     panning_ = true;
+    windowDrag_ = false;
     tagClick_ = false;
     dragStart_ = p;
     dragOriginX_ = view_.originX;
@@ -11588,7 +11680,7 @@ void App::KeyZoomStep()
     if (!keyZoom_.vk) return;
     const double now = NowMs(), dt = std::clamp((now - keyZoom_.lastMs) / 1000.0, 0.0, 0.05);
     keyZoom_.lastMs = now;
-    if (!image_ || dt <= 0 || panning_ || selecting_ || toolDrag_) return;
+    if (!image_ || dt <= 0 || panning_ || navDrag_ || selecting_ || toolDrag_) return;
     const double held = (now - keyZoom_.startMs) / 1000.0;
     const double rate = (keyZoom_.fine ? 0.25 : 1.0) * (1.0 + 2.0 * std::min(1.0, held / 1.5));  // doublings a second
     const double ax = keyZoom_.at.x, ay = keyZoom_.at.y;
@@ -12898,6 +12990,8 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     // The two panels were items of Config until the right-click menu (which has no Config): keys written there move here.
     cmds.push_back({IDM_INFO, L"View", L"&Info panel", L"I", L"Config", L"Info panel"});
     cmds.push_back({IDM_STATUS, L"View", L"&Status panel", L"Tab", L"Config", L"Status panel"});
+    cmds.push_back({IDM_NAVIGATOR, L"View", L"&Navigator", L"Z"});
+    cmds.push_back({kTitleBarCommand, L"View", L"Title ba&r", L"+Tab"});
     cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     cmds.push_back({IDM_REDEVELOP, L"View", L"Re&develop RAW", L""});
@@ -12965,6 +13059,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_COLOR_MANAGEMENT, L"Config", L"Colour &management (the monitor's profile)", L""});
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
     cmds.push_back({IDM_REMEMBER_POS, L"Config", L"Remember window posi&tion", L""});
+    cmds.push_back({IDM_FIT_UPSCALE, L"Config", L"Enlarge s&mall images to the window", L""});
     cmds.push_back({IDM_RESIZE_ON_NEXT, L"Config", L"Resize window to image on &Next / Previous", L""});
     cmds.push_back({IDM_INPUT_3D, L"Config", L"&3D mouse", L""});
     cmds.push_back({IDM_INPUT_JOY, L"Config", L"&Joystick / gamepad", L""});
@@ -13090,6 +13185,8 @@ void App::BuildWindowMenu()
     AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(zoomInMenu_), L"Z&oomed in");
     item(viewMenu_, IDM_INFO);
     item(viewMenu_, IDM_STATUS);
+    item(viewMenu_, IDM_NAVIGATOR);
+    item(viewMenu_, kTitleBarCommand);
     colorMapMenu_ = CreatePopupMenu();
     // The colour maps, the stretch that takes the values over them and their bar (where the stretch is set by hand).
     for (uint32_t i = 0; i < kColorMapCount; ++i) item(colorMapMenu_, ColorMapId(i));
@@ -13194,6 +13291,8 @@ void App::SyncWindowMenu()
     EnableMenuItem(zoomInMenu_, IDM_UPSCALED, MF_BYCOMMAND | (settings_.upscale != UpscaleMode::Off ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_NAVIGATOR, MF_BYCOMMAND | (settings_.navigator ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, kTitleBarCommand, MF_BYCOMMAND | (settings_.titleBar ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(viewMenu_, IDM_REDEVELOP, MF_BYCOMMAND | (ShowsEmbeddedRaw() ? MF_ENABLED : MF_GRAYED));
     {  // Open in external editor: the program's name in the item, "..." while none is set (it is asked for then)
@@ -13295,6 +13394,9 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_ZOOMED_PREV) StepZoomIn(-1);
     else if (id == IDM_INFO) SetInfo(!showInfo_);
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
+    else if (id == IDM_NAVIGATOR) SetNavigator(!settings_.navigator);
+    else if (id == kTitleBarCommand) SetTitleBar(!settings_.titleBar);
+    else if (id == IDM_FIT_UPSCALE) SetFitUpscale(!settings_.fitUpscale);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
     else if (id == IDM_RAW_DEVELOP) SetRawDevelop(!settings_.rawDevelop);
     else if (id == IDM_CAMERA_COLOR) SetCameraColor(!settings_.cameraColor);
@@ -13488,6 +13590,9 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     if (displayColorRead_ && monitor) ReadDisplayColor();
     if (s.colorManagement != was.colorManagement || monitor) UpdateColorConversion();
     SetGamutFit(s.fitGamut);
+    if (s.fitUpscale != was.fitUpscale && autoFit_) AutoFit(s.fitUpscale);
+    if (!s.navigator) NavigatorRelease();
+    if (s.titleBar != was.titleBar) ApplyTitleBar();
     if (!s.toolBar) toolHot_ = -1;
     if (!TagsShown()) tagHot_ = -1;
     if (changed(L"keys")) {
@@ -13661,9 +13766,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     case WM_NCCALCSIZE: {
         // The client area Windows is about to apply: the last moment before it does (PresizeClient).
+        RECT& c = *reinterpret_cast<RECT*>(lp);  // the window's rectangle, then its client area's (the first of a NCCALCSIZE_PARAMS too)
+        const RECT window = c;
         const LRESULT r = DefWindowProcW(hwnd_, msg, wp, lp);
+        TakeTitleBarRoom(window, c);
         if (wp && swapReady_ && !IsIconic(hwnd_)) {
-            const RECT& c = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp)->rgrc[0];
             PresizeClient(c.right - c.left, c.bottom - c.top);
         }
         return r;
@@ -13682,6 +13789,22 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             presized_ = false;
         }
         return 0;
+    case WM_NCHITTEST:
+        if (BarHidden()) {
+            const LRESULT r = DefWindowProcW(hwnd_, msg, wp, lp);
+            if (r != HTCLIENT) return r;
+            POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd_, &p);
+            return TitleHit(p.x, p.y);
+        }
+        break;
+    case WM_NCMOUSEMOVE:
+    case WM_NCMOUSELEAVE:
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCLBUTTONUP:
+        if (OnTitleMouse(msg, wp, lp)) return 0;
+        break;
     case WM_SIZING:
         sizing_ = true;
         break;
@@ -13933,6 +14056,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_ || measureDrag_) return 0;
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
+        if (NavigatorAt(p.x, p.y)) p = POINT{clientW_ / 2, clientH_ / 2};  // over the navigator: about the window's centre
         if (LevelsWheel(GET_WHEEL_DELTA_WPARAM(wp), p)) return 0;  // over the levels strip: the exposure
         if (ClassicWheel(GET_WHEEL_DELTA_WPARAM(wp), (LOWORD(wp) & MK_CONTROL) != 0, p)) return 0;  // over a slider: its value
         if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
@@ -13993,6 +14117,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             if (INT_PTR(ShellExecuteW(hwnd_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) Toast(L"Cannot open the map", 2000);
             return 0;
         }
+        if (navDrag_) return 0;
+        if (msg == WM_LBUTTONDOWN ? NavigatorPress(x, y) : NavigatorAt(x, y)) return 0;
         if (TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // D: a tag's marker
         if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
         if (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
@@ -14018,6 +14144,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             // D: a click on the image (no drag) puts a tag there; a drag pans, as ever.
             tagClick_ = msg == WM_LBUTTONDOWN && tool_ == Tool::Tag && ToolsShown() && !Decoding() &&
                         WindowToTag(x + 0.5, y + 0.5, tagClickX_, tagClickY_);
+            // No title bar, and all of the image in the window (nothing to pan): the drag moves the window.
+            windowDrag_ = msg == WM_LBUTTONDOWN && BarHidden() && !IsZoomed(hwnd_) && !BeyondWindow();
             if (LogEnabled()) { panLog_ = {}; panLog_.start = panLog_.last = NowMs(); }
             dragOriginX_ = view_.originX;
             dragOriginY_ = view_.originY;
@@ -14028,7 +14156,14 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;  // --mouse: the shot's pointer stays where it was put
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         mouse_ = POINT{x, y};
-        if (slider_.drag != SliderDrag::None) {
+        if (captionHot_ >= 0) {
+            captionHot_ = captionDown_ = -1;
+            InvalidateOverlay();
+        }
+        if (panning_ && MoveWindowByPicture(x, y)) return 0;
+        if (navDrag_) {
+            NavigatorMove(x, y);
+        } else if (slider_.drag != SliderDrag::None) {
             SliderMove(x, y);
         } else if (tagDrag_ >= 0) {
             TagMove(x, y);
@@ -14064,10 +14199,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         if (browse_.on) browse_.hotRow = !panning_ && !selecting_ && slider_.drag == SliderDrag::None ? BrowseRowAt(x, y) : -1;
-        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 && slider_.drag == SliderDrag::None) {
+        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 && !navDrag_ && slider_.drag == SliderDrag::None) {
             SliderHover(x, y);  // an edge's slider brought up, a slider the pointer holds kept
             toolHot_ = ToolIconAt(x, y);
-            tagHot_ = toolHot_ < 0 ? TagAt(x, y) : -1;
+            navHot_ = toolHot_ < 0 && NavigatorAt(x, y);
+            tagHot_ = toolHot_ < 0 && !navHot_ ? TagAt(x, y) : -1;
             barHot_ = toolHot_ < 0 && tagHot_ < 0 ? ColorBarHit(x, y) : -1;
             panelHot_ = InToolPanel(x, y) ? PanelButtonAt(x, y) : -1;
             if (tool_ == Tool::Curve && panelHot_ < 0 && InToolPanel(x, y)) UpdateCurveHot(x, y);
@@ -14089,6 +14225,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;
         mouse_ = POINT{-1, -1};
         toolHot_ = -1;
+        navHot_ = false;
         panelHot_ = -1;
         browse_.hotRow = -1;
         SliderLeft();
@@ -14112,6 +14249,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             ReleaseCapture();
             const POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p);
+            return 0;
+        }
+        if (navDrag_) {
+            if (msg == WM_LBUTTONUP) NavigatorRelease();
             return 0;
         }
         if (slider_.drag != SliderDrag::None) {
@@ -14147,7 +14288,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_CAPTURECHANGED:
         EndSliderDrag();
         if (tagDrag_ >= 0) TagRelease(false);
-        panning_ = selecting_ = false;
+        panning_ = selecting_ = navDrag_ = windowDrag_ = false;
         keyPan_ = 0;
         rMenuPress_ = false;
         barDrag_ = -1;
@@ -14178,6 +14319,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (ClassicDoubleClick(x, y)) return 0;  // on a slider: its value back
         if (LevelsDoubleClick(x, y)) return 0;  // on the levels strip: a handle's values back, elsewhere all of them
         if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
+        if (NavigatorPress(x, y)) return 0;        // on the navigator too
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
         if (!(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: a quick second click puts the line too
         if (tool_ == Tool::Tag && ToolsShown()) {         // D: two quick clicks on a tag: its label
@@ -14192,8 +14334,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (LevelsAsk(x, y)) return 0;  // a handle of the levels strip: its values typed
-        if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, x, y);
-        else { autoFit_ = true; AutoFit(false); Invalidate(); }
+        const bool whole = NavigatorAt(x, y);  // (there: about the window's centre)
+        if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, whole ? clientW_ * 0.5 : x, whole ? clientH_ * 0.5 : y);
+        else { autoFit_ = true; AutoFit(settings_.fitUpscale); Invalidate(); }
         return 0;
     }
     case WM_XBUTTONDOWN:
@@ -14206,8 +14349,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             POINT p{};
             GetCursorPos(&p);
             ScreenToClient(hwnd_, &p);
-            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 &&
+            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 && !navDrag_ &&
                               slider_.drag == SliderDrag::None;
+            if (navDrag_) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                return TRUE;
+            }
             if (slider_.drag == SliderDrag::Strip) {  // the strip held: it goes along its edge
                 const Edge e = slider_.kind == SliderKind::Files ? settings_.fileSlider : settings_.frameSlider;
                 SetCursor(LoadCursorW(nullptr, Across(e) ? IDC_SIZEWE : IDC_SIZENS));
@@ -14227,6 +14374,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             if (idle && (ToolIconAt(p.x, p.y) >= 0 || StarAt(p.x, p.y) > 0 || InfoLinkAt(p.x, p.y) >= 0 ||
                          (tool_ == Tool::Tag && TagRowAt(p.x, p.y) >= 0))) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            if (idle && NavigatorAt(p.x, p.y) && !InToolPanel(p.x, p.y)) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }

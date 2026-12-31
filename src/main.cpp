@@ -204,6 +204,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
         if (a == L"--status-style") { shot.statusStyle = next(); continue; }
         if (a == L"--adjust-style") { shot.adjustStyle = next(); continue; }
+        if (a == L"--navigator") { shot.navigator = next(); continue; }
+        if (a == L"--title-bar") { shot.titleBar = next(); continue; }
+        if (a == L"--fit-upscale") { shot.fitUpscale = next(); continue; }
         if (a == L"--pointer-value") { shot.pointerValue = next(); continue; }
         if (a == L"--gpu-codec") { shot.gpuCodec = next(); continue; }
         if (a == L"--igpu") { shot.igpu = next(); continue; }

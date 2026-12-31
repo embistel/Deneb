@@ -90,6 +90,19 @@ public:
     // fro (seconds: any clock, in seconds).
     void ProgressBar(const std::wstring& text, double at, double upTo, bool known, double seconds, float bottom);
     void Selection(float x0, float y0, float x1, float y1, const std::wstring& label);
+    // The navigator's frame over the whole image drawn small in map (Renderer::DrawOverview): what is not on screen a little
+    // darker, what is (seen, inside map) outlined; hot: the pointer is on it or drags it.
+    void Navigator(const D2D1_RECT_F& map, const D2D1_RECT_F& seen, bool hot);
+    // With the title bar hidden, what it had, over the picture's top while the pointer is there: the title, and the buttons
+    // for minimize, maximize (restore when maximized) and close. hot: the one under the pointer (0..2, -1 none); down: held.
+    struct TitleStripView {
+        D2D1_RECT_F bar{}, buttons[3]{};
+        std::wstring title;
+        bool maximized = false;
+        int hot = -1;
+        bool down = false;
+    };
+    void TitleStrip(const TitleStripView& v);
     // The square of B (brightness / contrast): a thin white square (App::ToolControlRect). Its bottom edge is the X
     // ruler (xTag: C), its left edge the Y ruler (yTag: B), 0 at the centre and 100 at an edge: white hairlines and
     // ticks in the HUD's font, the values at the point they make. xText / yText, when given, write an axis' values

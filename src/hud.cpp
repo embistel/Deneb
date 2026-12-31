@@ -1660,6 +1660,78 @@ void Hud::AdjustRegion(float x0, float y0, float x1, float y1, const std::wstrin
     });
 }
 
+void Hud::Navigator(const D2D1_RECT_F& map, const D2D1_RECT_F& seen, bool hot)
+{
+    // Outside what is on screen: darker.
+    SetBrush(D2D1::ColorF(0, 0, 0, 0.45f));
+    dc_->FillRectangle(D2D1::RectF(map.left, map.top, map.right, seen.top), brush_.Get());
+    dc_->FillRectangle(D2D1::RectF(map.left, seen.bottom, map.right, map.bottom), brush_.Get());
+    dc_->FillRectangle(D2D1::RectF(map.left, seen.top, seen.left, seen.bottom), brush_.Get());
+    dc_->FillRectangle(D2D1::RectF(seen.right, seen.top, map.right, seen.bottom), brush_.Get());
+    // The frame: a light line with a dark one outside it, to be seen on any picture.
+    const float line = std::max(1.0f, std::round(scale_)), half = line * 0.5f;
+    const auto frame = [&](const D2D1_RECT_F& r, float out) {
+        dc_->DrawRectangle(D2D1::RectF(r.left - out, r.top - out, r.right + out, r.bottom + out), brush_.Get(), line);
+    };
+    SetBrush(D2D1::ColorF(0, 0, 0, 0.7f));
+    frame(map, line + half);
+    SetBrush(D2D1::ColorF(0.62f, 0.65f, 0.70f, 0.95f));
+    frame(map, half);
+    SetBrush(D2D1::ColorF(0, 0, 0, 0.8f));
+    frame(seen, half);
+    frame(seen, -line - half);
+    SetBrush(hot ? D2D1::ColorF(1.0f, 0.93f, 0.55f, 1.0f) : D2D1::ColorF(1.0f, 0.85f, 0.2f, 1.0f));  // the selection's yellow
+    frame(seen, -half);
+}
+
+void Hud::TitleStrip(const TitleStripView& v)
+{
+    SetBrush(D2D1::ColorF(0.04f, 0.045f, 0.055f, 0.86f));
+    dc_->FillRectangle(v.bar, brush_.Get());
+    const float left = v.bar.left + 12 * scale_, right = v.buttons[0].left - 8 * scale_, high = v.bar.bottom - v.bar.top;
+    if (right > left) {
+        ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        ComPtr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(dwrite_->CreateTextLayout(v.title.c_str(), UINT32(v.title.size()), ui_.Get(), right - left, high, &layout))) {
+            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            ComPtr<IDWriteInlineObject> dots;
+            const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(ui_.Get(), &dots))) layout->SetTrimming(&trim, dots.Get());
+            SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 1.0f));
+            dc_->DrawTextLayout(D2D1::Point2F(left, v.bar.top), layout.Get(), brush_.Get());
+        }
+        ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    }
+    const float line = std::max(1.0f, std::round(scale_));
+    for (int i = 0; i < 3; ++i) {
+        const D2D1_RECT_F& b = v.buttons[i];
+        if (i == v.hot) {
+            const float held = v.down ? 0.7f : 1.0f;
+            SetBrush(i == 2 ? D2D1::ColorF(0.77f, 0.17f, 0.11f, held) : D2D1::ColorF(1, 1, 1, 0.16f * held));  // (Windows' red)
+            dc_->FillRectangle(b, brush_.Get());
+        }
+        SetBrush(D2D1::ColorF(0.95f, 0.96f, 0.98f, 1.0f));
+        // Lines a pixel wide on whole pixels, 10 px across as Windows' own.
+        const float side = std::round(10 * scale_), x = std::round((b.left + b.right - side) * 0.5f) + line * 0.5f,
+                    y = std::round((b.top + b.bottom - side) * 0.5f) + line * 0.5f, end = side - line;
+        if (i == 0) {
+            const float mid = y + std::round(end * 0.5f);
+            dc_->DrawLine(D2D1::Point2F(x, mid), D2D1::Point2F(x + end, mid), brush_.Get(), line);
+        } else if (i == 1 && !v.maximized) {
+            dc_->DrawRectangle(D2D1::RectF(x, y, x + end, y + end), brush_.Get(), line);
+        } else if (i == 1) {
+            const float back = std::round(2 * scale_);
+            dc_->DrawRectangle(D2D1::RectF(x, y + back, x + end - back, y + end), brush_.Get(), line);
+            dc_->DrawLine(D2D1::Point2F(x + back, y), D2D1::Point2F(x + end + line * 0.5f, y), brush_.Get(), line);
+            dc_->DrawLine(D2D1::Point2F(x + end, y), D2D1::Point2F(x + end, y + end - back), brush_.Get(), line);
+        } else {
+            dc_->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x + end, y + end), brush_.Get(), line);
+            dc_->DrawLine(D2D1::Point2F(x + end, y), D2D1::Point2F(x, y + end), brush_.Get(), line);
+        }
+    }
+}
+
 void Hud::Selection(float x0, float y0, float x1, float y1, const std::wstring& label)
 {
     const float vw = float(renderer_->Width()), vh = float(renderer_->Height());

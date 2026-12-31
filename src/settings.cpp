@@ -25,10 +25,12 @@ const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browse
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
 const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
 const wchar_t* const kAdjustStyleNames[] = {L"pads", L"classic"};  // AdjustStyle
+const wchar_t* const kCornerNames[] = {L"top-left", L"top-right", L"bottom-left", L"bottom-right"};  // Corner
 const wchar_t* const kGamutNames[] = {L"clip", L"fit"};  // out-of-gamut
 const wchar_t* const kKeys[] = {L"filter", L"zoom-in", L"smooth-filter", L"upscale", L"upscale-key", L"upscale-auto", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-at-once", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-colors", L"display-profile", L"out-of-gamut", L"remember-position", L"window-position",
+                                L"window-size", L"window-last-size", L"title-bar", L"fit-upscale", L"navigator", L"navigator-corner",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
@@ -211,6 +213,26 @@ void ParsePoint(const std::wstring& v, bool& set, int& x, int& y)
     wchar_t rest = 0;
     set = swscanf_s(v.c_str(), L"%d , %d %c", &a, &b, &rest, 1) == 2;
     if (set) { x = a; y = b; }
+}
+
+// A window's size "1280x800" (or "1280,800"), each side 100..32767; anything else keeps the old value. True: it was one.
+bool ParseSize(const std::wstring& v, int& w, int& h)
+{
+    int a = 0, b = 0;
+    wchar_t by = 0;
+    if (swscanf_s(v.c_str(), L"%d %c %d", &a, &by, 1, &b) != 3 || !wcschr(L"xX*,\u00D7", by)) return false;
+    if (a < 100 || b < 100 || a > 32767 || b > 32767) return false;
+    w = a;
+    h = b;
+    return true;
+}
+
+// The last window's size: "1280x800", with ",maximized" after it when it was; empty or anything else: none.
+void ParseLastSize(const std::wstring& v, int& w, int& h, bool& maximized)
+{
+    const size_t at = v.rfind(L',');
+    maximized = at != std::wstring::npos && Is(Trim(v.substr(at + 1)), L"maximized");
+    if (!ParseSize(maximized ? Trim(v.substr(0, at)) : v, w, h)) w = h = 0, maximized = false;
 }
 }
 
@@ -920,6 +942,16 @@ void Settings::Load()
         else if (Is(key, L"save-as-xmp")) ParseBool(value, saveAsXmp);
         else if (Is(key, L"remember-position")) ParseBool(value, rememberPosition);
         else if (Is(key, L"window-position")) ParsePoint(value, windowPosSet, windowX, windowY);
+        else if (Is(key, L"window-size")) {
+            if (Is(value, L"image")) windowSize = WindowSize::Image;
+            else if (Is(value, L"last")) windowSize = WindowSize::Last;
+            else if (ParseSize(value, windowW, windowH)) windowSize = WindowSize::Fixed;
+        }
+        else if (Is(key, L"window-last-size")) ParseLastSize(value, lastW, lastH, lastMaximized);
+        else if (Is(key, L"title-bar")) ParseBool(value, titleBar);
+        else if (Is(key, L"fit-upscale")) ParseBool(value, fitUpscale);
+        else if (Is(key, L"navigator")) ParseBool(value, navigator);
+        else if (Is(key, L"navigator-corner")) { if (Lookup(kCornerNames, value, i)) navigatorCorner = Corner(i); }
         else if (Is(key, L"resize-window-on-next")) ParseBool(value, resizeOnNext);
         else if (Is(key, L"open-full-screen")) ParseBool(value, openFullScreen);
         else if (Is(key, L"loop-folder")) ParseBool(value, loopFolder);
@@ -1039,6 +1071,20 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
         windowX = from.windowX;
         windowY = from.windowY;
     }
+    else if (Is(key, L"window-size")) {
+        windowSize = from.windowSize;
+        windowW = from.windowW;
+        windowH = from.windowH;
+    }
+    else if (Is(key, L"window-last-size")) {
+        lastW = from.lastW;
+        lastH = from.lastH;
+        lastMaximized = from.lastMaximized;
+    }
+    else if (Is(key, L"title-bar")) titleBar = from.titleBar;
+    else if (Is(key, L"fit-upscale")) fitUpscale = from.fitUpscale;
+    else if (Is(key, L"navigator")) navigator = from.navigator;
+    else if (Is(key, L"navigator-corner")) navigatorCorner = from.navigatorCorner;
     else if (Is(key, L"resize-window-on-next")) resizeOnNext = from.resizeOnNext;
     else if (Is(key, L"open-full-screen")) openFullScreen = from.openFullScreen;
     else if (Is(key, L"loop-folder")) loopFolder = from.loopFolder;
@@ -1097,6 +1143,10 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"fits-auto-color")) v = fitsAutoColor ? L"on" : L"off";
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
         else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
+        else if (Is(k, L"title-bar")) v = titleBar ? L"on" : L"off";
+        else if (Is(k, L"fit-upscale")) v = fitUpscale ? L"on" : L"off";
+        else if (Is(k, L"navigator")) v = navigator ? L"on" : L"off";
+        else if (Is(k, L"navigator-corner")) v = kCornerNames[uint32_t(navigatorCorner)];
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
         else if (Is(k, L"open-full-screen")) v = openFullScreen ? L"on" : L"off";
         else if (Is(k, L"loop-folder")) v = loopFolder ? L"on" : L"off";
@@ -1107,6 +1157,14 @@ void Settings::Save(const wchar_t* key) const
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);
             v = windowPosSet ? step : L"";
+        }
+        if (Is(k, L"window-size")) {
+            if (windowSize == WindowSize::Fixed) swprintf(step, std::size(step), L"%dx%d", windowW, windowH);
+            v = windowSize == WindowSize::Fixed ? step : windowSize == WindowSize::Last ? L"last" : L"image";
+        }
+        if (Is(k, L"window-last-size")) {
+            if (lastW > 0) swprintf(step, std::size(step), L"%dx%d%ls", lastW, lastH, lastMaximized ? L",maximized" : L"");
+            v = lastW > 0 ? step : L"";
         }
         if (Is(k, L"thumbnail-spacing")) {
             swprintf(step, std::size(step), L"%u", thumbSpacing);

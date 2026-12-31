@@ -56,6 +56,9 @@ struct ShotOptions {
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     std::wstring statusStyle;  // --status-style bar|island: Settings > Status panel style for this run
     std::wstring adjustStyle;  // --adjust-style pads|classic: Settings > Adjust panel style for this run
+    std::wstring navigator;    // --navigator on|off|top-left|top-right|bottom-left|bottom-right: View > Navigator, in that corner
+    std::wstring titleBar;     // --title-bar on|off: View > Title bar (off, with --mouse at the top: its strip)
+    std::wstring fitUpscale;   // --fit-upscale on|off: Settings > Enlarge small images for this run
     std::wstring pointerValue; // --pointer-value on|off: the point and pixel value under the pointer in the status panel
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
     std::wstring igpu;         // --igpu on|off: Settings > Integrated GPU for this run; force: on, up before the first decode
@@ -153,9 +156,10 @@ private:
     }
     void InvalidateOverlay() { InvalidateRect(hwnd_, nullptr, FALSE); }
     void PlaceInitialWindow(const Image* img);
-    // The window rect whose client area is cw x ch (520 x 360 at least, the work area wa at most), centred on c, or
+    // The window rect whose client area is cw x ch (`least` at least, the work area wa at most), centred on c, or
     // with its top-left corner at c (corner), inside wa. client: the client area it has then.
-    RECT WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client = nullptr) const;
+    RECT WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client = nullptr,
+                       SIZE least = {520, 360}) const;
     void SizeWindowToImage(double zoom);  // the client area the image at zoom, the window's centre and the view's kept
     void FitWindowToImage();              // View > Fit window to image (Shift+F): at the zoom it is shown at
     void SizeWindowToNext();              // Settings > Fit the window on Next / Previous: as a file opens
@@ -207,6 +211,8 @@ private:
 
     // view
     void AutoFit(bool allowUpscale);
+    void Refit();                // a fitted view fitted again (the window's size, an animation's frame), enlarged as it was
+    void SetFitUpscale(bool on);
     double FitZoom() const;
     double MinZoom() const;      // the furthest out of all
     double LowestLevel() const;  // ... and of the zoom levels
@@ -460,6 +466,7 @@ private:
         float icon, gap, pad, section, margin;
     };
     BarLayout ToolBarLayout() const;
+    float BarStart() const;               // what is left free before it at the window's top (the title strip's room; 0: a title bar)
     D2D1_RECT_F ToolBarRect() const;      // the icon bar along its edge: its first part's start to its second part's end
     // r kept clear of the icon bar where they meet: a rectangle along the bar's edge moves in from it, one across it
     // is cut short of it (gap between).
@@ -1345,6 +1352,7 @@ private:
     } keyMove_;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
+    D2D1_RECT_F infoRect_{};  // the info panel as last drawn (empty: none)
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
     int barDrag_ = -1;        // what the left button holds on the bar: 0 / 1 the low / high mark, 3 / 4 its low / high end; -1 none
     int barHot_ = -1;         // what the mouse is over there (ColorBarHit), for an end's tab to light up
@@ -1444,6 +1452,44 @@ private:
     void UpscaleAfterFrame();
     void OnUpscaleTimer(UINT_PTR id);
     bool UpscaleForShot();
+
+    // The navigator (navigator.cpp): the whole image small in a corner while it is larger than the window.
+    struct NavigatorLayout {
+        bool on = false;
+        D2D1_RECT_F map{}, seen{};  // the small image, and the part of it on screen (client px)
+        double zoom = 0;            // px of it a pixel of the image
+    };
+    bool BeyondWindow() const;      // the image as zoomed is larger than the window: there is something to pan
+    NavigatorLayout LayOutNavigator() const;
+    bool NavigatorAt(int x, int y) const;
+    bool NavigatorPress(int x, int y);  // true: taken
+    void NavigatorMove(int x, int y);
+    void NavigatorRelease();
+    void SetNavigator(bool on);
+    bool navDrag_ = false, navHot_ = false;
+    D2D1_RECT_F navMap_{};                  // where it was as it was taken
+    double navGrabX_ = 0, navGrabY_ = 0;    // the pointer from the outlined part's middle then
+
+    // The window without its title bar (titlebar.cpp).
+    static constexpr UINT kTitleBarCommand = 0x1A90;  // View > Title bar (a window menu command, as app.cpp's IDM_ ones)
+    struct TitleStripLayout {
+        D2D1_RECT_F bar{}, buttons[3]{};  // minimize, maximize, close
+    };
+    bool BarHidden() const;               // an ordinary window whose title bar is hidden (not full screen)
+    float TopRoom() const;                // the title strip's height at the picture's top then, else 0
+    void AddFrame(RECT& r) const;         // a client area (screen px) made the window's rectangle
+    void TakeTitleBarRoom(const RECT& window, RECT& client) const;  // WM_NCCALCSIZE
+    void ApplyTitleBar();                 // the window as settings_.titleBar has it now
+    void SetTitleBar(bool on);
+    TitleStripLayout LayOutTitleStrip() const;
+    bool TitleTaken(int x, int y) const;
+    LRESULT TitleHit(int x, int y) const;  // WM_NCHITTEST in the client area
+    bool OnTitleMouse(UINT msg, WPARAM hit, LPARAM lp);  // true: done with
+    bool MoveWindowByPicture(int x, int y);  // a drag of the picture: true once Windows has moved the window
+    void DrawTitleStrip();
+    int captionHot_ = -1, captionDown_ = -1;  // the pointer on the title strip: a button 0..2, 3 the rest, -1 not; the button held
+    bool windowDrag_ = false;              // the left button went down where a drag moves the window
+    std::wstring title_;                   // the window's title (UpdateTitle)
 
     bool panning_ = false, selecting_ = false;
     double igpuSince_ = 0;                // the integrated GPU's engines seen starting (KeepFramesForIgpu)

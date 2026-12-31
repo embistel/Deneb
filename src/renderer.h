@@ -269,6 +269,11 @@ public:
     const GamutFit& DrawnFit() const { return fit_; }
     void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr,
                    const CurveTable* curve = nullptr, const UpscaledParts& upscaled = {});
+    // The whole of the image just drawn once more, small, over it: at its own zoom, its top left corner at (left, top)
+    // (the navigator). With the view's colours and turn, never its grid, values, sites or upscaled parts. A streamed image from
+    // the levels that always stay on the GPU: no tile is asked for or let go for it.
+    void DrawOverview(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
+                      float left, float top, double zoom);
     // For upscaling: the full-resolution pixels `part` of an image (8-bit, no mosaic) as one texture for another device
     // (OpenSharedResource; its keyed mutex is at key 1). All of `need`, in it,
     // must be on the GPU (as it is once drawn); what is around it is cut where a streamed image's tiles are not. Main
@@ -352,7 +357,15 @@ private:
     // (t.srv) rather than RGBA16.
     void DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, const AdjustConstants* adjust,
                    bool rawLevel, ID3D11ShaderResourceView* rawToneSrv, bool gpuIsRaw);
+    // An image that is on the GPU whole.
+    void DrawWhole(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
     void DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
+    // Level l of a streamed image, as an image of its own: 2^shift pixels of the image per pixel, no grid or values on a
+    // reduced one. haveSource: img is the image it was made from.
+    void DrawLevel(GpuImage& gpu, StreamLevel& l, const Image& img, const ViewState& view, const AdjustConstants* adjust, bool haveSource);
+    // An adjustment's curve blocks in t10, beside the tiles (t0..t9). Without them (the buffer could not be made) the image is
+    // drawn without curves rather than through an empty table: the adjustment to draw with, `without` filled for that.
+    const AdjustConstants* BindCurves(const AdjustConstants* adjust, const CurveTable* curve, AdjustConstants& without);
     void DrawUpscaled(GpuTile& part, const GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
     // The pyramid of a streamed image and its pinned levels; null with err empty when img is not worth streaming.
     GpuImagePtr UploadStreamed(const Image& img, std::string& err, const UploadAhead* ahead) const;

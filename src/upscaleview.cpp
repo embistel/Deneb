@@ -378,7 +378,7 @@ void App::OnUpscaleTimer(UINT_PTR id)
         return;
     }
     // Deneb still starts, something still holds the view, or a run is ending: this timer again.
-    if (!StartIsOver() || panning_ || selecting_ || zoomGlide_.on || up_.stop || browse_.on || pageRow_.on) return;
+    if (!StartIsOver() || panning_ || navDrag_ || selecting_ || zoomGlide_.on || up_.stop || browse_.on || pageRow_.on) return;
     KillTimer(hwnd_, id);
     EndUpscaleToast();  // (no run: one that waited for the start)
     const bool wanted = image_ && up_.wanted.lock() == image_;

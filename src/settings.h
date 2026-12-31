@@ -116,6 +116,11 @@ inline MonitorColors ParseMonitorColors(const std::wstring& name)  // (another w
     return MonitorColors::Windows;
 }
 
+// How large a new window opens (Settings::windowSize).
+enum class WindowSize : uint8_t { Image, Last, Fixed };
+// A corner of the picture area.
+enum class Corner : uint8_t { TopLeft, TopRight, BottomLeft, BottomRight };
+
 struct Settings {
     ZoomFilter filter = ZoomFilter::CatmullRom;  // below 100%
     ZoomIn zoomIn = ZoomIn::Values;       // how the image looks zoomed in, a step from its pixels to the finest picture
@@ -162,6 +167,18 @@ struct Settings {
     bool windowPosSet = false;            // windowX, windowY: that window's top-left corner (screen px), written as it closes
     int windowX = 0, windowY = 0;
     bool resizeOnNext = false;            // Next / Previous size the window to the image (Settings > Fit the window on Next / Previous)
+    // How large a new window opens: around the image (or 60 % of the screen without one), as the last window was when it
+    // was closed, or always one size (Settings > Window size; window-size=image | last | 1280x800).
+    WindowSize windowSize = WindowSize::Image;
+    int windowW = 1280, windowH = 800;    // that one size: the picture area, screen px
+    int lastW = 0, lastH = 0;             // the last window's (window-last-size), written as it closes; 0: none yet
+    bool lastMaximized = false;           // and whether it was maximized
+    bool titleBar = true;                 // the window has its title bar; off: the picture goes up to the window's top edge
+                                          // (title-bar)
+    bool fitUpscale = false;              // an image smaller than the window opens enlarged to it, as F does (Settings >
+                                          // Enlarge small images)
+    bool navigator = false;               // zoomed in: the whole image small in a corner, with what is on screen (View > Navigator)
+    Corner navigatorCorner = Corner::BottomLeft;  // (navigator-corner)
     bool openFullScreen = false;          // a new window opens full screen, as F11 makes it (Settings > Open in full screen)
     bool loopFolder = false;              // Next / Previous go round at the folder's ends, last to first (Settings > Loop through the folder)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (not in the menu)

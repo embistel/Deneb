@@ -408,9 +408,9 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
     kThreads, kSaveAtOnce, kGpu, kIgpu, kGpuBusy, kVram, kRam,                   // Performance
-    kBackground, kFilter, kZoomIn, kSmooth, kUpscale, kUpscaleKey, kUpscaleAuto, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kToolBar, kAdjustStyle, kPointTags,  // View
+    kBackground, kFilter, kZoomIn, kSmooth, kUpscale, kUpscaleKey, kUpscaleAuto, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kNavigator, kNavCorner, kToolBar, kAdjustStyle, kPointTags,  // View
     kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover,                                   // (Layout)
-    kRButton, kWheel, kRememberPos, kResizeOnNext, kFullScreen, kLoopFolder,     // Mouse & window
+    kRButton, kWheel, kRememberPos, kWindowSize, kResizeOnNext, kFitUpscale, kTitleBar, kFullScreen, kLoopFolder,  // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
     k3dDead,                                                                                             // & joystick
     kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoyMap, kJoySpeed,
@@ -611,6 +611,16 @@ const Item kItems[kIdCount] = {
      L"For checking how a file was read: its colour handling, the bytes in memory, the range of its values, how long "
      L"decoding took and where (CPU or GPU), and what the cache holds.",
      nullptr, L"debug_info", kIdCount},
+    {kNavigator, kView, Kind::Toggle, 0xE744, L"Panels", L"Navigator",
+     L"The whole image small in a corner, while you are zoomed in past the window.",
+     L"The part on screen is outlined in it. Press anywhere on it to go there, or drag the outline to move over the "
+     L"image: on a very large one, the quickest way about.\nWhile the whole image is in the window| there is nothing to "
+     L"show, and it stays away.",
+     L"View › Navigator", L"navigator", kIdCount, L"View\tNavigator"},
+    {kNavCorner, kView, Kind::Segments, 0xE707, L"Panels", L"Navigator's corner",
+     L"Where in the window the navigator is.",
+     L"Where another panel is in that corner already, it stands beside it, or goes to another corner.",
+     nullptr, L"navigator-corner", kNavigator},
     {kToolBar, kView, Kind::Toggle, 0xE9E9, L"Panels", L"Adjust tool icons",
      L"The icons that open the adjust and measure tools and turn the image.",
      L"Off:| a cleaner view. The tools still open with their keys and from the Adjust and Measure menus.",
@@ -670,19 +680,41 @@ const Item kItems[kIdCount] = {
     {kRememberPos, kMouse, Kind::Toggle, 0xE7B7, L"Window", L"Remember window position",
      L"Open a new window where the last one was closed.",
      L"On:| the window's top-left corner goes where the last Deneb window was when it closed, on that monitor while it "
-     L"is connected. Its size still comes from the image.\nOff:| each window opens in the middle of the monitor the "
+     L"is connected. Its size is what the setting below says.\nOff:| each window opens in the middle of the monitor the "
      L"pointer is on.",
      nullptr, L"remember-position", kIdCount, L"Config\tRemember window position"},
+    {kWindowSize, kMouse, Kind::Dropdown, 0xE799, L"Window", L"Window size",
+     L"How large a new window opens.",
+     L"Fitted to the image:| as large as the image at 100 %, or smaller to fit the screen; without an image, 60 % of the "
+     L"screen each way.\nAs the last window was:| the size the last Deneb window had when it closed, maximized if it was "
+     L"so.\nA fixed size:| always that one, with an image or without, but never larger than the screen. It is the "
+     L"picture's area in pixels, without the frame. For another size, write it in Deneb.ini: window-size=1100x700.",
+     nullptr, L"window-size", kIdCount},
     {kResizeOnNext, kMouse, Kind::Toggle, 0xE9A6, L"Window", L"Fit the window on Next / Previous",
      L"Resize the window to each image as you move through a folder.",
      L"On:| each image you go to sizes the window as opening a file does: 100 %, or smaller to fit the screen. Not "
      L"while the window is maximized or full screen.\nOff:| the window stays as it is. Fit window to image, in the "
      L"View menu, does it once.",
      nullptr, L"resize-window-on-next", kIdCount, L"Config\tResize window to image on Next / Previous"},
+    {kFitUpscale, kMouse, Kind::Toggle, 0xEB9F, L"Window", L"Enlarge small images to the window",
+     L"Fit images smaller than the window to it as well.",
+     L"On:| every image is as large as the window allows when it opens, on Next and Previous, and as the window's size "
+     L"changes: what Fit to window does for one image. Reset zoom still takes a small one to 100 %.\nOff:| a small image "
+     L"opens at 100 %.\nHow it looks enlarged| is up to Zoomed in, on the View page: Smooth, or Upscaled where AI "
+     L"upscaling is installed. While the window's size comes from the image, there is little to enlarge: this is for a "
+     L"maximized or full-screen window, or one with a size of its own (Window size above).",
+     nullptr, L"fit-upscale", kIdCount, L"Config\tEnlarge small images to the window"},
+    {kTitleBar, kMouse, Kind::Toggle, 0xE737, L"Window", L"Title bar",
+     L"Show the window's title bar.",
+     L"On:| an ordinary window.\nOff:| the image has the whole window. The pointer at the top brings up a strip with the "
+     L"title and the three buttons: drag it to move the window, double-click it to maximize. The edges still size the "
+     L"window, and while the whole image is in view, dragging the image moves the window too. Alt+Space opens the window "
+     L"menu as ever.",
+     L"View › Title bar", L"title-bar", kIdCount, L"View\tTitle bar"},
     {kFullScreen, kMouse, Kind::Toggle, 0xE740, L"Window", L"Open in full screen",
      L"Open each new window full screen.",
      L"The window covers the monitor it opens on, with no frame or title bar. The full-screen key or Esc brings the "
-     L"window back, at the size the image gives it.",
+     L"window back, at the size Window size gives it.",
      nullptr, L"open-full-screen", kIdCount},
     {kLoopFolder, kMouse, Kind::Toggle, 0xE8EE, L"Folder", L"Loop through the folder",
      L"Next after the last image goes to the first; Previous before the first, to the last.",
@@ -1018,6 +1050,9 @@ std::wstring SliderText(int id, int v)
     return std::to_wstring(v) + (percent ? L" %" : L"");
 }
 
+// A fixed window size as a choice's value (above the WindowSize ones: a side is 100 at least).
+int FixedSize(int w, int h) { return w << 16 | h; }
+
 int Get(Id id, const State& st)
 {
     const Settings& s = st.s;
@@ -1052,6 +1087,11 @@ int Get(Id id, const State& st)
     case kRButton: return st.rbutton == L"Menu";
     case kWheel: return int(std::lround(s.wheelStep * 1000));
     case kRememberPos: return s.rememberPosition;
+    case kWindowSize: return s.windowSize == WindowSize::Fixed ? FixedSize(s.windowW, s.windowH) : int(s.windowSize);
+    case kFitUpscale: return s.fitUpscale;
+    case kTitleBar: return s.titleBar;
+    case kNavigator: return s.navigator;
+    case kNavCorner: return int(s.navigatorCorner);
     case kResizeOnNext: return s.resizeOnNext;
     case kFullScreen: return s.openFullScreen;
     case kLoopFolder: return s.loopFolder;
@@ -1118,6 +1158,17 @@ void Set(Id id, State& st, int v)
     case kRButton: st.rbutton = v ? L"Menu" : L"ROI"; break;
     case kWheel: s.wheelStep = v == gCustomWheelKey ? gCustomWheel : v / 1000.0; break;
     case kRememberPos: s.rememberPosition = v != 0; break;
+    case kWindowSize:
+        s.windowSize = v > int(WindowSize::Fixed) ? WindowSize::Fixed : WindowSize(v);
+        if (s.windowSize == WindowSize::Fixed) {
+            s.windowW = v >> 16;
+            s.windowH = v & 0xFFFF;
+        }
+        break;
+    case kFitUpscale: s.fitUpscale = v != 0; break;
+    case kTitleBar: s.titleBar = v != 0; break;
+    case kNavigator: s.navigator = v != 0; break;
+    case kNavCorner: s.navigatorCorner = Corner(std::clamp(v, 0, 3)); break;
     case kResizeOnNext: s.resizeOnNext = v != 0; break;
     case kFullScreen: s.openFullScreen = v != 0; break;
     case kLoopFolder: s.loopFolder = v != 0; break;
@@ -1305,6 +1356,18 @@ void BuildOptions()
         swprintf(text, std::size(text), L"×%.4g per notch", gCustomWheel);
         gOpts[kWheel].push_back({wk, text, L"As Deneb.ini has it"});
     }
+    gOpts[kWindowSize] = {
+        {int(WindowSize::Image), L"Fitted to the image", L"100 %, or smaller to fit the screen (default)"},
+        {int(WindowSize::Last), L"As the last window was", L"Its size when it closed"},
+    };
+    static constexpr int kSizes[][2] = {{1024, 768}, {1280, 800}, {1600, 900}, {1920, 1080}, {2560, 1440}};
+    const auto fixedSize = [](int w, int h, const wchar_t* hint) {
+        gOpts[kWindowSize].push_back({FixedSize(w, h), std::to_wstring(w) + L" × " + std::to_wstring(h), hint});
+    };
+    for (const auto& z : kSizes) fixedSize(z[0], z[1], L"Always");
+    if (OptIndex(kWindowSize, Get(kWindowSize, g.was)) < 0) fixedSize(g.was.s.windowW, g.was.s.windowH, L"As Deneb.ini has it");
+    gOpts[kNavCorner] = {{int(Corner::TopLeft), L"Top left"}, {int(Corner::TopRight), L"Top right"},
+                         {int(Corner::BottomLeft), L"Bottom left"}, {int(Corner::BottomRight), L"Bottom right"}};
     gOpts[kSaveAtOnce] = {{1, L"1"}, {2, L"2"}, {3, L"3"}, {4, L"4"}};
     gOpts[kStatusStyle] = {{int(StatusStyle::Bar), L"Bar"}, {int(StatusStyle::Island), L"Island"}};
     gOpts[kUpscale] = {{int(UpscaleMode::Auto), L"Automatic"}, {int(UpscaleMode::Manual), L"Manual"}, {int(UpscaleMode::Off), L"Off"}};

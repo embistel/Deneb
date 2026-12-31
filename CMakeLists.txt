@@ -527,6 +527,8 @@ add_executable(Deneb WIN32
     src/browse.cpp
     src/pagerow.cpp
     src/slider.cpp
+    src/navigator.cpp
+    src/titlebar.cpp
     src/classic.cpp
     src/presets.cpp
     src/controller.cpp

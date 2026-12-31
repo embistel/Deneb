@@ -1150,21 +1150,8 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
         // An HDR monitor shows a colour brighter than SDR white as it is.
         if (output_.wide && output_.peakNits >= output_.sdrWhiteNits * fit_.high) fit_.high = 1;
     }
-    // Curves: their blocks in t10, beside the tiles (t0..t9). Without them (the buffer could not be made) the image
-    // is drawn without curves rather than through an empty table.
     AdjustConstants noCurve;
-    if (adjust && adjust->curveBlocks != 0.0f) {
-        ID3D11ShaderResourceView* srv = curve ? CurveSrv(*curve) : nullptr;
-        if (srv) {
-            context_->PSSetShaderResources(10, 1, &srv);
-        } else {
-            noCurve = *adjust;
-            noCurve.curve = 0.0f;
-            noCurve.curveBlocks = 0.0f;
-            for (float(&c)[3][4] : noCurve.color) c[2][3] = 0.0f;
-            adjust = &noCurve;
-        }
-    }
+    adjust = BindCurves(adjust, curve, noCurve);
     // Only the streamed image on screen keeps tiles beyond its pinned levels; the one before it those that show it whole
     // (a step back is as quick as a step on: TrimStreamed).
     if (const GpuImagePtr last = lastStreamed_.lock(); last && last.get() != &gpu) {
@@ -1178,6 +1165,53 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
         return;
     }
     streamSettled_ = true;
+    DrawWhole(gpu, img, view, adjust);
+    drawUpscaled();
+}
+
+const AdjustConstants* Renderer::BindCurves(const AdjustConstants* adjust, const CurveTable* curve, AdjustConstants& without)
+{
+    if (!adjust || adjust->curveBlocks == 0.0f) return adjust;
+    if (ID3D11ShaderResourceView* srv = curve ? CurveSrv(*curve) : nullptr) {
+        context_->PSSetShaderResources(10, 1, &srv);
+        return adjust;
+    }
+    without = *adjust;
+    without.curve = 0.0f;
+    without.curveBlocks = 0.0f;
+    for (float(&c)[3][4] : without.color) c[2][3] = 0.0f;
+    return &without;
+}
+
+void Renderer::DrawOverview(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
+                            float left, float top, double zoom)
+{
+    context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);  // (the overlay may have drawn since)
+    const D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
+    context_->RSSetViewports(1, &vp);
+    ViewState v = view;
+    v.zoom = zoom;
+    v.originX = left;
+    v.originY = top;
+    v.grid = v.values = false;
+    v.cfa = 0;
+    if (v.filter == ZoomFilter::Nearest) v.filter = ZoomFilter::CatmullRom;  // (a picture this small is only noise without one)
+    AdjustConstants noCurve;
+    adjust = BindCurves(adjust, curve, noCurve);
+    if (!gpu.streamed) {
+        DrawWhole(gpu, img, v, adjust);
+        return;
+    }
+    // The level whose scale leaves the zoom in (0.5, 1], or the finest of those that are always there.
+    const int last = int(gpu.levels.size()) - 1;
+    int pinned = last;
+    while (pinned > 0 && gpu.levels[size_t(pinned) - 1].pinned) --pinned;
+    const int want = v.zoom >= 1.0 ? 0 : int(std::floor(std::log2(1.0 / v.zoom)));
+    DrawLevel(gpu, gpu.levels[size_t(std::clamp(want, pinned, last))], img, v, adjust, false);
+}
+
+void Renderer::DrawWhole(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust)
+{
     // A preview (reduced resolution or embedded) is drawn with its pixels scaled up; no grid/values on it.
     ViewState v = view;
     if (img.IsPreview()) {
@@ -1195,7 +1229,6 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
     grid.extentW = double(img.FullWidth()) / img.scale;  // a preview: the full image's size over its scale
     grid.extentH = double(img.FullHeight()) / img.scale;
     DrawTiles(grid, &gpu, img, v, adjust, gpu.rawBayer && img.IsRawBayer(), gpu.rawToneSrv.Get(), gpu.rawBayer);
-    drawUpscaled();
 }
 
 // As an image of one tile, 4 times the image's size at a quarter of its zoom: the window, the adjustment, the colour
@@ -1573,6 +1606,32 @@ void Renderer::DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img,
     if (cmykSrv) context_->PSSetShaderResources(15, 1, none);
 }
 
+void Renderer::DrawLevel(GpuImage& gpu, StreamLevel& l, const Image& img, const ViewState& view, const AdjustConstants* adjust, bool haveSource)
+{
+    ViewState v = view;
+    const double s = double(uint64_t(1) << l.shift);
+    v.zoom = view.zoom * s;
+    if (l.shift) v.grid = v.values = false;
+    AdjustConstants scaled;
+    if (adjust && l.shift) {  // regions are pixels of the image
+        scaled = *adjust;
+        for (uint32_t i = 0; i < scaled.roiCount; ++i)
+            for (int k = 0; k < 4; ++k) scaled.rect[i][k] = float(scaled.rect[i][k] / s);
+        adjust = &scaled;
+    }
+    TileGrid grid;
+    grid.tiles = l.tiles.data();
+    grid.cols = l.cols;
+    grid.rows = l.rows;
+    grid.tileSize = gpu.tileSize;
+    grid.width = l.width;
+    grid.height = l.height;
+    grid.extentW = gpu.width / s;
+    grid.extentH = gpu.height / s;
+    // Level 0 of a Bayer RAW is the mosaic itself (demosaiced as it is drawn); level 1 up is developed on the CPU.
+    DrawTiles(grid, nullptr, img, v, adjust, haveSource && gpu.rawBayer && l.shift == 0, gpu.rawToneSrv.Get(), gpu.rawBayer);
+}
+
 // A streamed image: the level whose scale leaves the zoom in (0.5, 1] (as the reduced levels of a whole image do),
 // drawn as an image of its own at zoom x 2^level. Its tiles under the window (and a few pixels beyond, which the
 // kernel reads) are uploaded, nearest the centre first, for up to kStreamUploadMs a frame. Until all of them are
@@ -1751,32 +1810,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
         }
     }
 
-    // Draws level l as an image of its own: 2^shift pixels of the image per pixel, no grid or values on a reduced one.
-    const auto draw = [&](StreamLevel& l) {
-        ViewState v = view;
-        const double s = double(uint64_t(1) << l.shift);
-        v.zoom = view.zoom * s;
-        if (l.shift) v.grid = v.values = false;
-        const AdjustConstants* a = adjust;
-        AdjustConstants scaled;
-        if (adjust && l.shift) {  // regions are pixels of the image
-            scaled = *adjust;
-            for (uint32_t i = 0; i < scaled.roiCount; ++i)
-                for (int k = 0; k < 4; ++k) scaled.rect[i][k] = float(scaled.rect[i][k] / s);
-            a = &scaled;
-        }
-        TileGrid grid;
-        grid.tiles = l.tiles.data();
-        grid.cols = l.cols;
-        grid.rows = l.rows;
-        grid.tileSize = gpu.tileSize;
-        grid.width = l.width;
-        grid.height = l.height;
-        grid.extentW = gpu.width / s;
-        grid.extentH = gpu.height / s;
-        // Level 0 of a Bayer RAW is the mosaic itself (demosaiced as it is drawn); level 1 up is developed on the CPU.
-        DrawTiles(grid, nullptr, img, v, a, haveSource && gpu.rawBayer && l.shift == 0, gpu.rawToneSrv.Get(), gpu.rawBayer);
-    };
+    const auto draw = [&](StreamLevel& l) { DrawLevel(gpu, l, img, view, adjust, haveSource); };
     if (!missing.empty()) {
         // Coarse to fine: the pinned level (whole), the levels between it and the wanted one, then the next finer
         // level (zooming out, its tiles are still there): each where its tiles are on the GPU.

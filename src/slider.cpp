@@ -236,7 +236,7 @@ void App::OnSliderTimer(UINT_PTR id)
     if (id == kTimerEdgeHover) {
         const SliderKind k = slider_.waiting;
         slider_.waiting = SliderKind::None;
-        if (k == SliderKind::None || buttons || !inWindow || panning_ || selecting_ || toolDrag_ || measureDrag_ || GetForegroundWindow() != hwnd_ ||
+        if (k == SliderKind::None || buttons || !inWindow || panning_ || navDrag_ || selecting_ || toolDrag_ || measureDrag_ || GetForegroundWindow() != hwnd_ ||
             SliderAtEdge(p.x, p.y) != k)
             return;
         if (k == SliderKind::Files) {
