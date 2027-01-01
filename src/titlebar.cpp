@@ -114,7 +114,7 @@ App::TitleStripLayout App::LayOutTitleStrip() const
 bool App::TitleTaken(int x, int y) const
 {
     return ToolIconAt(x, y) >= 0 || InToolPanel(x, y) || InSliderRoom(SliderKind::Files, x, y, 0) || InSliderRoom(SliderKind::Frames, x, y, 0) ||
-           ColorBarHit(x, y) >= 0 || StarAt(x, y) > 0 || InfoLinkAt(x, y) >= 0 || NavigatorAt(x, y) ||
+           ColorBarHit(x, y) >= 0 || InfoAtPointer(x, y) || StarAt(x, y) > 0 || InfoLinkAt(x, y) >= 0 || NavigatorAt(x, y) ||
            (tool_ == Tool::Tag && TagAt(x, y) >= 0);
 }
 
@@ -151,9 +151,28 @@ bool App::OnTitleMouse(UINT msg, WPARAM hit, LPARAM lp)
     if (msg == WM_NCMOUSELEAVE) {
         if (captionHot_ >= 0) InvalidateOverlay();
         captionHot_ = captionDown_ = -1;
+        SliderLeft();
         return false;
     }
-    if (!BarHidden()) return false;
+    if (shot_.noActivate && msg == WM_NCMOUSEMOVE) {  // (the checks: where the messages put it, see PointerNow)
+        mouse_ = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        const bool top = OnCaptionEdge(mouse_);
+        ScreenToClient(hwnd_, &mouse_);
+        if (top) mouse_.y = 0;
+    }
+    if (!BarHidden()) {  // maximized, its very top is the picture's top edge as far as the pointer goes
+        if (msg != WM_NCMOUSEMOVE) return false;
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (!OnCaptionEdge(p)) {
+            SliderLeft();
+            return false;
+        }
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd_, 0};
+        if (!shot_.noActivate) TrackMouseEvent(&tme);
+        ScreenToClient(hwnd_, &p);
+        SliderHover(p.x, 0);
+        return false;
+    }
     const int part = StripPart(hit);
     switch (msg) {
     case WM_NCMOUSEMOVE: {
@@ -163,10 +182,11 @@ bool App::OnTitleMouse(UINT msg, WPARAM hit, LPARAM lp)
             InvalidateOverlay();
         }
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd_, 0};
-        TrackMouseEvent(&tme);
+        if (!shot_.noActivate) TrackMouseEvent(&tme);
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
-        SliderHover(p.x, p.y);  // (the edge under the pointer may have one)
+        if (part == 3) SliderHover(p.x, p.y);  // (the edge under the pointer may have one)
+        else SliderLeft();
         return false;
     }
     case WM_NCLBUTTONDOWN:

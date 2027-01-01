@@ -12,6 +12,10 @@ namespace deneb {
 namespace {
 
 constexpr UINT kHoverMs = 180;   // the pointer rests at an edge this long: its slider comes up
+constexpr UINT kInfoMs = 300;    // ... the info panel, over the picture, and any of them from outside the window, after this long
+constexpr UINT kLookMs = 50;     // the pointer outside the window is looked at this often ...
+constexpr UINT kLooksMs = 800;   // ... for this long, if it does not rest at an edge
+constexpr UINT kStayMs = 200;    // a slider held by a pointer just outside the window: looked at again this often
 constexpr UINT kLeaveMs = 450;   // ... and away from a slider it holds this long: the slider goes
 
 bool Inside(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
@@ -19,6 +23,32 @@ bool Inside(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x < 
 D2D1_RECT_F Grown(const D2D1_RECT_F& r, float d) { return D2D1::RectF(r.left - d, r.top - d, r.right + d, r.bottom + d); }
 
 } // namespace
+
+// Where the pointer is now, in client px. Under --no-activate (the checks) it is where the messages put it: they bring the
+// edges' parts up without taking the mouse from whoever works beside them.
+POINT App::PointerNow() const
+{
+    if (shot_.noActivate) return mouse_;
+    POINT p{};
+    GetCursorPos(&p);
+    const bool top = OnCaptionEdge(p);
+    ScreenToClient(hwnd_, &p);
+    if (top) p.y = 0;
+    return p;
+}
+
+// Maximized, the title bar is between the picture and the screen's edge: a pointer pushed up ends on it. Its first rows count
+// as the picture's top edge then, but for its buttons.
+bool App::OnCaptionEdge(POINT screen) const
+{
+    if (!IsZoomed(hwnd_) || fullscreen_ || BarHidden()) return false;
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi) || screen.y >= mi.rcWork.top + LONG(std::round(10 * DpiScale())) ||
+        screen.y < mi.rcWork.top)
+        return false;
+    const LRESULT hit = SendMessageW(hwnd_, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y));
+    return hit == HTCAPTION || hit == HTTOP;
+}
 
 D2D1_RECT_F App::EdgeAxis::Rect(float a0, float a1, float o0, float o1) const
 {
@@ -40,8 +70,8 @@ App::EdgeAxis App::SliderAxis(Edge e, float inset) const
     a.edgeAt = e == Edge::Right ? w : e == Edge::Bottom ? bottom : 0.0f;
     a.lo = 0;
     a.hi = a.Across() ? w : bottom;
-    // The icon bar along an edge across this one: the slider stops short of it.
-    if (ToolBarShown() && Across(settings_.toolBarEdge) != a.Across()) {
+    // The icon bar along an edge across this one: the slider stops short of it (not of one the pointer brings for a moment).
+    if (ToolBarFixed() && Across(settings_.toolBarEdge) != a.Across()) {
         const D2D1_RECT_F bar = ToolBarRect();
         const float gap = std::round(4 * DpiScale());
         switch (settings_.toolBarEdge) {
@@ -105,7 +135,20 @@ bool App::SliderUp(SliderKind k) const
 {
     if (k == SliderKind::Files) return browse_.on && !files_.empty();
     if (k == SliderKind::Frames) return pageRow_.on && RowCount() >= 2;
-    return false;
+    if (k == SliderKind::Tools) return settings_.toolBar == ToolBarMode::Pointer && ToolBarShown() && !BarUnderSlider();
+    return k == SliderKind::Info && slider_.infoHeld;
+}
+
+bool& App::SliderHeld(SliderKind k)
+{
+    return k == SliderKind::Files ? slider_.filesHeld : k == SliderKind::Frames ? slider_.framesHeld : k == SliderKind::Tools ? slider_.toolsHeld : slider_.infoHeld;
+}
+
+Edge App::FreeEdge() const
+{
+    for (const Edge e : {Edge::Top, Edge::Bottom, Edge::Left, Edge::Right})
+        if (e != settings_.toolBarEdge && e != settings_.fileSlider && e != settings_.frameSlider) return e;
+    return Edge::Top;
 }
 
 int App::SliderCount(SliderKind k) const
@@ -118,31 +161,74 @@ double App::SliderView(SliderKind k) const
     return k == SliderKind::Files ? browse_.view : k == SliderKind::Frames ? pageRow_.view : 0.0;
 }
 
+Edge App::EdgeOf(SliderKind k) const
+{
+    return k == SliderKind::Files ? settings_.fileSlider : k == SliderKind::Frames ? settings_.frameSlider : k == SliderKind::Tools ? settings_.toolBarEdge : FreeEdge();
+}
+
+float App::EdgeZone() const { return std::round(16 * DpiScale()); }
+
 App::SliderKind App::SliderAtEdge(int x, int y) const
 {
-    if (!settings_.sliderHover || !shot_.out.empty() || x < 0 || y < 0 || x >= clientW_ || y >= clientH_) return SliderKind::None;
-    const float zone = std::max(3.0f, std::round(6 * DpiScale()));
-    const auto at = [&](Edge e) {
-        switch (e) {
-        case Edge::Left: return float(x) < zone;
-        case Edge::Right: return float(x) >= float(clientW_) - zone;
-        case Edge::Top: return float(y) < zone;
-        default: return float(y) >= float(clientH_) - zone;
-        }
+    if (!shot_.out.empty() || x < 0 || y < 0 || x >= clientW_ || y >= clientH_) return SliderKind::None;
+    // Each part has an edge of its own. In a corner the nearer edge counts; right in it, the info panel's. Only the last few px
+    // count where there is something else to point at: a colour bar, the navigator, the picture itself with a measure tool open.
+    const float least6 = std::max(3.0f, std::round(6 * DpiScale()));
+    const float zone = IsMeasure(tool_) || tool_ == Tool::Tag || TitleTaken(x, y) ? least6 : EdgeZone();
+    SliderKind nearest = SliderKind::None;
+    float least = zone;
+    const auto look = [&](SliderKind k) {
+        const Edge e = EdgeOf(k);
+        const float d = float(e == Edge::Left ? x : e == Edge::Right ? clientW_ - 1 - x : e == Edge::Top ? y : clientH_ - 1 - y);
+        if (d >= least) return;
+        nearest = k;
+        least = d;
     };
-    // A file with frames or pages: the frame slider, on its edge (as PageRowShow takes it); else the file slider.
-    const bool frames = RowCount() >= 2 && !(RowFrames() && original_);
-    if (frames && at(settings_.frameSlider)) return SliderKind::Frames;
-    if (!files_.empty() && !currentPath_.empty() && at(settings_.fileSlider)) return SliderKind::Files;
-    return SliderKind::None;
+    if (settings_.infoHover && !showInfo_ && image_ && !helpPage_) look(SliderKind::Info);
+    if (settings_.sliderHover) {
+        // A file with frames or pages: the frame slider, on its edge (as PageRowShow takes it); else the file slider.
+        if (RowCount() >= 2 && !(RowFrames() && original_)) look(SliderKind::Frames);
+        if (!files_.empty() && !currentPath_.empty()) look(SliderKind::Files);
+    }
+    if (settings_.toolBar == ToolBarMode::Pointer && ToolsShown() && !helpPage_) look(SliderKind::Tools);
+    return nearest;
+}
+
+// A pointer pushed to an edge seldom stops on it: past it is another window, the taskbar or the next monitor. It is at the edge
+// still a little way out. So it is on the far side of a taskbar that touches the window, where the screen stops it; what is up
+// then (held) stays on its way back over the taskbar.
+POINT App::NearEdge(POINT p, bool held) const
+{
+    constexpr POINT kNone{-1, -1};
+    if (clientW_ < 1 || clientH_ < 1) return kNone;
+    const POINT in{std::clamp<LONG>(p.x, 0, clientW_ - 1), std::clamp<LONG>(p.y, 0, clientH_ - 1)};
+    const LONG dx = p.x - in.x, dy = p.y - in.y;
+    if (!dx && !dy) return p;
+    if (dy < 0 && !fullscreen_ && !BarHidden()) return kNone;  // (on the title bar)
+    const LONG out = LONG(EdgeZone()) * (fullscreen_ ? 2 : 1);
+    if (std::max(std::abs(dx), std::abs(dy)) <= out) return in;
+    MONITORINFO mi{sizeof(mi)};
+    if (fullscreen_ || (dx && dy) || !GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) return kNone;
+    RECT c{0, 0, clientW_, clientH_};
+    MapWindowPoints(hwnd_, nullptr, reinterpret_cast<POINT*>(&c), 2);
+    ClientToScreen(hwnd_, &p);
+    const LONG most = LONG(std::round(100 * DpiScale()));
+    const auto past = [&](LONG window, LONG work, LONG screen, LONG at) {  // (each larger the farther out)
+        return screen > work && screen - work <= most && std::abs(work - window) <= out && at < screen + out && (held || at >= screen - 3);
+    };
+    const RECT &w = mi.rcWork, &m = mi.rcMonitor;
+    return (dy > 0 ? past(c.bottom, w.bottom, m.bottom, p.y) : dy < 0 ? past(-c.top, -w.top, -m.top, -p.y)
+            : dx > 0 ? past(c.right, w.right, m.right, p.x) : past(-c.left, -w.left, -m.left, -p.x)) ? in : kNone;
 }
 
 bool App::InSliderRoom(SliderKind k, int x, int y, float margin) const
 {
     if (!SliderUp(k)) return false;
-    D2D1_RECT_F box = Grown(k == SliderKind::Files ? LayOutBrowse().box : LayOutPageRow().box, margin);
+    if (k >= SliderKind::Tools && SliderAtEdge(x, y) == k) return true;  // (anywhere along its edge)
+    D2D1_RECT_F box = Grown(k == SliderKind::Files ? LayOutBrowse().box : k == SliderKind::Frames ? LayOutPageRow().box
+                            : k == SliderKind::Tools ? ToolBarRect() : infoPop_, margin);
     // Out to the window's edge, where the pointer brought it up (at the bottom over the status bar too).
-    switch (k == SliderKind::Files ? settings_.fileSlider : settings_.frameSlider) {
+    switch (EdgeOf(k)) {
     case Edge::Left: box.left = -1; break;
     case Edge::Right: box.right = float(clientW_) + 1; break;
     case Edge::Top: box.top = -1; break;
@@ -154,12 +240,21 @@ bool App::InSliderRoom(SliderKind k, int x, int y, float margin) const
 void App::SliderHover(int x, int y)
 {
     if (batch_) return;  // (the list goes with the job)
-    // The pointer at an edge: its slider comes up once it has rested there a moment.
-    const SliderKind at = SliderAtEdge(x, y);
+    if (slider_.looking) {  // back in the window
+        slider_.looking = false;
+        KillTimer(hwnd_, kTimerEdgeOutside);
+    }
+    // The pointer at an edge: its slider (or the icon bar, or the info panel) comes up once it has rested there a moment. Not
+    // another one while the pointer is over the one it holds.
+    SliderKind at = SliderAtEdge(x, y);
+    if (at != slider_.spent) slider_.spent = SliderKind::None;
+    else at = SliderKind::None;
+    for (const SliderKind k : kParts)
+        if (at != SliderKind::None && at != k && SliderHeld(k) && InSliderRoom(k, x, y, 0)) at = SliderKind::None;
     if (at != SliderKind::None && !SliderUp(at)) {
         if (slider_.waiting != at) {
             slider_.waiting = at;
-            SetTimer(hwnd_, kTimerEdgeHover, kHoverMs, nullptr);
+            SetTimer(hwnd_, kTimerEdgeHover, at == SliderKind::Info ? kInfoMs : kHoverMs, nullptr);
         }
     } else if (slider_.waiting != SliderKind::None) {
         slider_.waiting = SliderKind::None;
@@ -169,8 +264,8 @@ void App::SliderHover(int x, int y)
     // is there, and goes a moment after it leaves.
     const float margin = std::round(16 * DpiScale());
     bool away = false;
-    for (const SliderKind k : {SliderKind::Files, SliderKind::Frames}) {
-        bool& held = k == SliderKind::Files ? slider_.filesHeld : slider_.framesHeld;
+    for (const SliderKind k : kParts) {
+        bool& held = SliderHeld(k);
         if (!SliderUp(k)) {
             held = false;
             continue;
@@ -183,6 +278,7 @@ void App::SliderHover(int x, int y)
         if (away) SetTimer(hwnd_, kTimerEdgeLeave, kLeaveMs, nullptr);
         else KillTimer(hwnd_, kTimerEdgeLeave);
     }
+    HoldFrames(OverFrames(x, y));
     // The scroll bar under the pointer: it widens.
     SliderKind hotBar = SliderKind::None;
     bool hotKnob = false;
@@ -214,7 +310,19 @@ void App::SliderLeft()
         slider_.hotBar = SliderKind::None;
         InvalidateOverlay();
     }
-    if ((slider_.filesHeld || slider_.framesHeld) && slider_.drag == SliderDrag::None && !slider_.leaving) {
+    HoldFrames(false);
+    // Just past an edge, or on its way to the end of the screen? Looked at for a moment.
+    const POINT p = NearEdge(PointerNow(), false);
+    if (slider_.spent == SliderKind::None || p.x < 0 || SliderAtEdge(p.x, p.y) != slider_.spent) {
+        slider_.spent = SliderKind::None;
+        slider_.leftAt = NowMs();
+        if (!slider_.looking) {
+            slider_.looking = true;
+            slider_.outside = SliderKind::None;
+            SetTimer(hwnd_, kTimerEdgeOutside, kLookMs, nullptr);
+        }
+    }
+    if ((slider_.filesHeld || slider_.framesHeld || slider_.toolsHeld || slider_.infoHeld) && slider_.drag == SliderDrag::None && !slider_.leaving) {
         slider_.leaving = true;
         SetTimer(hwnd_, kTimerEdgeLeave, kLeaveMs, nullptr);
     }
@@ -228,25 +336,36 @@ void App::OnSliderTimer(UINT_PTR id)
         return;
     }
     if (batch_) return;
-    POINT p{};
-    GetCursorPos(&p);
-    ScreenToClient(hwnd_, &p);
+    const POINT p = PointerNow();
     const bool buttons = GetKeyState(VK_LBUTTON) < 0 || GetKeyState(VK_RBUTTON) < 0 || GetKeyState(VK_MBUTTON) < 0;
     const bool inWindow = p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_;
+    const bool active = GetForegroundWindow() == hwnd_ || shot_.noActivate;
+    const bool dragging = buttons || panning_ || navDrag_ || selecting_ || toolDrag_ || measureDrag_ || tagDrag_ >= 0 || barDrag_ >= 0;
     if (id == kTimerEdgeHover) {
         const SliderKind k = slider_.waiting;
         slider_.waiting = SliderKind::None;
-        if (k == SliderKind::None || buttons || !inWindow || panning_ || navDrag_ || selecting_ || toolDrag_ || measureDrag_ || GetForegroundWindow() != hwnd_ ||
-            SliderAtEdge(p.x, p.y) != k)
+        if (k != SliderKind::None && !dragging && inWindow && active && SliderAtEdge(p.x, p.y) == k) BringUp(k, p);
+        return;
+    }
+    if (id == kTimerEdgeOutside) {
+        const double now = NowMs();
+        const POINT at = NearEdge(p, false);
+        const SliderKind k = at.x < 0 ? SliderKind::None : SliderAtEdge(at.x, at.y);
+        slider_.looking = false;
+        if (inWindow || dragging || !active || (k == SliderKind::None && now - slider_.leftAt > kLooksMs)) return;
+        if (k != slider_.outside) {
+            slider_.outside = k;
+            slider_.outsideAt = now;
+        } else if (k != SliderKind::None && now - slider_.outsideAt >= kInfoMs) {
+            if (!SliderUp(k)) BringUp(k, at);
+            if (SliderHeld(k) && !slider_.leaving) {  // no message says when the pointer goes on from there
+                slider_.leaving = true;
+                SetTimer(hwnd_, kTimerEdgeLeave, kStayMs, nullptr);
+            }
             return;
-        if (k == SliderKind::Files) {
-            BrowseOpen();
-            slider_.filesHeld = browse_.on;
-        } else {
-            PageRowShow();
-            slider_.framesHeld = pageRow_.on;
         }
-        Log("slider: %s up at the pointer", k == SliderKind::Files ? "files" : "frames");
+        slider_.looking = true;
+        SetTimer(hwnd_, kTimerEdgeOutside, kLookMs, nullptr);
         return;
     }
     // kTimerEdgeLeave: the sliders the pointer held and has left go (not while the mouse holds one: looked at again
@@ -257,18 +376,127 @@ void App::OnSliderTimer(UINT_PTR id)
     }
     slider_.leaving = false;
     const float margin = std::round(16 * DpiScale());
-    if (slider_.filesHeld && (!inWindow || !InSliderRoom(SliderKind::Files, p.x, p.y, margin))) {
-        slider_.filesHeld = false;
+    const POINT at = inWindow || active ? NearEdge(p, true) : POINT{-1, -1};
+    for (const SliderKind k : kParts) {
+        if (!SliderHeld(k)) continue;
+        const Edge e = EdgeOf(k);
+        const bool past = e == Edge::Left ? p.x < 0 : e == Edge::Right ? p.x >= clientW_ : e == Edge::Top ? p.y < 0 : p.y >= clientH_;
+        if (at.x < 0 || !(inWindow || past) || !InSliderRoom(k, at.x, at.y, margin)) {
+            LetGo(k);
+        } else if (!inWindow) {
+            slider_.leaving = true;
+            SetTimer(hwnd_, kTimerEdgeLeave, kStayMs, nullptr);
+        }
+    }
+}
+
+void App::BringUp(SliderKind k, POINT p)
+{
+    for (const SliderKind other : kParts)  // one of them at a time (one that a key brought stays)
+        if (other != k && SliderHeld(other)) LetGo(other);
+    if (k == SliderKind::Files) {
+        BrowseOpen();
+        slider_.filesHeld = browse_.on;
+    } else if (k == SliderKind::Frames) {
+        PageRowShow();
+        slider_.framesHeld = pageRow_.on;
+    } else {
+        SliderHeld(k) = true;
+        infoPop_ = {};
+        infoAlong_ = float(Across(FreeEdge()) ? p.x : p.y);
+        InvalidateOverlay();
+    }
+    static const char* const kNames[] = {"", "files", "frames", "tools", "info"};
+    Log("slider: %s up at the pointer", kNames[int(k)]);
+}
+
+void App::LetGo(SliderKind k)
+{
+    SliderHeld(k) = false;
+    if (k == SliderKind::Files) {
         browse_.fling = false;
         // (The file on screen stays, as Enter leaves it, and the images picked stay picked: it is the pointer's list
         // that goes, not the folder's selection.)
         if (browse_.on) BrowseClose(true);
-    }
-    if (slider_.framesHeld && (!inWindow || !InSliderRoom(SliderKind::Frames, p.x, p.y, margin))) {
-        slider_.framesHeld = false;
+    } else if (k == SliderKind::Frames) {
         pageRow_.fling = false;
         PageRowHide();
+    } else {
+        if (k == SliderKind::Tools && !ToolBarFixed()) toolHot_ = -1;
+        InvalidateOverlay();
     }
+}
+
+void App::StepEdgeParts()
+{
+    const double now = NowMs();
+    const float dt = float(std::clamp(now - edgePartsAt_, 4.0, edgePartsMove_ ? 40.0 : 8.0));
+    edgePartsAt_ = now;
+    edgePartsMove_ = false;
+    const auto step = [&](float& a, bool up, bool atOnce) {
+        const float goal = up ? 1.0f : 0.0f;
+        a = atOnce ? goal : up ? std::min(1.0f, a + dt / 120) : std::max(0.0f, a - dt / 160);
+        if (a != goal) edgePartsMove_ = true;
+    };
+    const bool still = !shot_.out.empty();
+    step(barAppear_, ToolBarShown(), still || settings_.toolBar != ToolBarMode::Pointer || (ToolBarFixed() && !slider_.toolsHeld));
+    step(infoAppear_, slider_.infoHeld, still || !image_);
+    if (edgePartsMove_) InvalidateOverlay();
+}
+
+bool App::InfoAtPointer(int x, int y) const
+{
+    return slider_.infoHeld && Inside(infoPop_, float(x), float(y));
+}
+
+// The info panel by the edge the icon bar and the sliders leave free, near where the pointer came to it.
+void App::DrawInfoAtPointer()
+{
+    if (infoAppear_ <= 0 || !image_ || showInfo_) {
+        infoPop_ = {};
+        return;
+    }
+    RequestExif();
+    const float s = DpiScale(), appear = 1 - (1 - infoAppear_) * (1 - infoAppear_);
+    const EdgeAxis a = SliderAxis(FreeEdge(), std::round(8 * s) + (FreeEdge() == Edge::Top ? TopRoom() : 0.0f));
+    std::vector<std::wstring> links;
+    Hud::PanelPlace at;
+    at.edge = int(a.edge);
+    at.along = infoAlong_;
+    at.lo = a.lo + std::round(8 * s);
+    at.hi = a.hi - std::round(8 * s);
+    at.from = a.cross - a.in * std::round((1 - appear) * 14 * s);
+    const std::wstring info = InfoText(&links, std::min(hud_.PanelColumns(), 100));
+    hud_.SetDim(appear);
+    infoPop_ = hud_.Panel(info, 0, true, &at);
+    hud_.SetDim(1.0f);
+    infoStars_ = hud_.Stars();
+    infoLinks_.clear();
+    for (size_t i = 0; i < links.size() && i < hud_.Links().size(); ++i) infoLinks_.push_back({hud_.Links()[i], std::move(links[i])});
+}
+
+// Over the row's thumbnails, clear of the scroll bar and the window's edge.
+bool App::OverFrames(int x, int y) const
+{
+    if (!slider_.framesHeld || !SliderUp(SliderKind::Frames) || !RowFrames()) return false;
+    const PageRowLayout l = LayOutPageRow();
+    return std::fabs(l.axis.Over(float(x), float(y)) - l.axis.cross) <= l.cellMid * 0.5f + 4 * DpiScale();
+}
+
+void App::HoldFrames(bool over)
+{
+    if (!over) animHoldOff_ = false;
+    const bool hold = over && !animHoldOff_ && player_.Active() && !original_;
+    if (hold == animHeld_) return;
+    animHeld_ = hold;
+    InvalidateOverlay();  // (the sign on the middle one)
+    if (!player_.Active() || animPaused_) return;
+    if (!hold) {
+        PlayAnimation();
+        return;
+    }
+    clock_.Cancel();
+    animWaiting_ = false;
 }
 
 bool App::SliderPress(int x, int y, bool dbl, WPARAM keys)
@@ -301,21 +529,23 @@ bool App::SliderPress(int x, int y, bool dbl, WPARAM keys)
         // The strip: held, it follows the pointer; let go where it was, the thumbnail there is shown.
         const int item = files ? BrowseRowAt(x, y) : PageRowAt(x, y);
         const bool picks = files && (keys & (MK_CONTROL | MK_SHIFT));  // (each click counts)
-        if (dbl && !picks) {  // two quick clicks on a file: opened (as Enter); on a frame: as one
-            if (files && item >= 0) {
-                BrowseGo(item, false);
+        // Two quick clicks on a file: opened (as Enter), the one under the first of them (the strip has moved on since). On a
+        // frame: as one, but on the middle one, where each stops or plays it.
+        if (dbl && !picks) {
+            const int first = slider_.pressItem;
+            if (files && first >= 0) {
+                BrowseGo(first, false);
                 BrowseClose(true);
-                slider_.filesHeld = false;
-            } else if (!files && item >= 0) {
-                PageRowGo(item);
             }
-            return true;
+            if (files || !slider_.toggled) return true;
         }
         slider_.kind = k;
         slider_.drag = SliderDrag::Press;
         slider_.pressAlong = along;
         slider_.pressView = view;
-        slider_.pressItem = item;
+        slider_.pressItem = dbl && !picks ? int(RowCurrent()) : item;
+        slider_.pressAt = NowMs();
+        slider_.toggled = false;
         slider_.pressKeys = keys & (MK_CONTROL | MK_SHIFT);
         slider_.nMoves = 0;
         slider_.target = -1;
@@ -342,7 +572,8 @@ void App::SliderMove(int x, int y)
     if (count < 1) return;
     const float along = a.Along(float(x), float(y)), s = DpiScale();
     if (slider_.drag == SliderDrag::Press) {
-        if (std::fabs(along - slider_.pressAlong) < 4 * s) return;
+        // (A click moves the mouse a little: within its first quarter of a second a drag begins farther off.)
+        if (std::fabs(along - slider_.pressAlong) < (NowMs() - slider_.pressAt < 250 ? 14 : 4) * s) return;
         slider_.drag = SliderDrag::Strip;
         slider_.pressAlong = along;  // (no jump as it starts)
         slider_.pressView = SliderView(k);
@@ -403,7 +634,12 @@ void App::SliderRelease(int x, int y)
         return;
     }
     if (d == SliderDrag::Press) {  // a click: the thumbnail under it shown
-        if (slider_.pressItem >= 0) SliderGo(k, slider_.pressItem, false);
+        if (!files && RowFrames() && slider_.pressItem == int(RowCurrent()) && pageRow_.want < 0) {  // the one on screen
+            slider_.toggled = true;
+            ToggleAnimPause();
+        } else if (slider_.pressItem >= 0) {
+            SliderGo(k, slider_.pressItem, false);
+        }
         return;
     }
     if (d == SliderDrag::Strip) {
@@ -457,7 +693,7 @@ void App::SliderGo(SliderKind k, int item, bool held)
 {
     const int count = SliderCount(k);
     if (count < 1) return;
-    item = std::clamp(item, 0, count - 1);
+    item = std::clamp(item, 0, k == SliderKind::Frames && !RowKnown() ? count : count - 1);  // (the next frame, past those counted so far)
     const bool again = item == slider_.target;
     slider_.target = item;
     slider_.askedAt = NowMs();

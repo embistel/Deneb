@@ -518,14 +518,12 @@ void App::LoadBrowseKeys() { browseKeys_.Load(BrowseKeyCommands()); }
 // The browse list's part of the quick help (App::DrawHelp): what brings it up is the window's keys, the rest its own.
 Hud::HelpGroup App::BrowseHelp()
 {
-    static const wchar_t* const kEdges[4] = {L"left", L"right", L"top", L"bottom"};
     const auto keys = [&](std::initializer_list<uint32_t> ids) { return HelpKeys(browseKeys_, ids); };
     Hud::HelpGroup g{L"The browse list"};
     g.column = 1;
     HelpAdd(g, BrowseListKeys(), L"Bring it up and go through it; held, faster and faster");
-    if (settings_.sliderHover)
-        g.rows.push_back({{L"Pointer"}, std::wstring(L"Rest it at the window's ") + kEdges[uint32_t(settings_.fileSlider) & 3] + L" edge: the list comes up"});
     g.rows.push_back({{L"Wheel", L"Drag"}, L"Move through it, over the thumbnails"});
+    g.rows.push_back({{L"Click"}, L"Show that image"});
     HelpAdd(g, keys({kBrowsePageUp, kBrowsePageDown}), L"A page back, a page on");
     HelpAdd(g, keys({kBrowseSortPrev, kBrowseSortNext}), L"Sort by name, date or size");
     HelpAdd(g, keys({kBrowsePick, kBrowsePickAll}), L"Select images, or all: move, copy or save them together");
@@ -708,6 +706,7 @@ void App::BrowseClose(bool open)
     BrowseCommit();
     browse_.on = false;
     browse_.fling = false;
+    if (slider_.filesHeld) slider_.spent = SliderKind::Files;  // (closed by hand with the pointer there: OnSliderTimer let go of it before)
     slider_.filesHeld = false;
     if (slider_.kind == SliderKind::Files) EndSliderDrag();  // (only lets the mouse go: the list is down)
     // (The images picked stay: the folder's, as its list is. Another folder opened lets go of them, OpenPath.)
@@ -766,6 +765,7 @@ void App::BrowseGo(int target, bool held)
     if (!browse_.on) BrowseOpen();
     if (!browse_.on) return;
     target = std::clamp(target, 0, int(files_.size()) - 1);
+    const bool run = browse_.held;
     browse_.held = held;
     // Wherever it stops, its image is opened as with Enter once it has been up 500 ms: from a key, counted from
     // when the key is let go (BrowseKeyUp); from the mouse, at once.
@@ -783,6 +783,10 @@ void App::BrowseGo(int target, bool held)
             Navigate(target);
         }
     } else {
+        if (run && !held) {  // the strip let go on the image it showed while it was held: decoded now, not when the timer comes
+            KillTimer(hwnd_, kTimerBrowseLoad);
+            RequestAround();
+        }
         Invalidate();
     }
     if (!browse_.keyDown && BrowseImageUp()) SetTimer(hwnd_, kTimerBrowseConfirm, 500, nullptr);
@@ -1454,9 +1458,11 @@ void App::LaunchBatch(std::unique_ptr<Batch> b)
     controllerAxes_.clear();
     helpPage_ = 0;
     slider_.waiting = SliderKind::None;
-    slider_.filesHeld = slider_.framesHeld = slider_.leaving = false;
+    slider_.filesHeld = slider_.framesHeld = slider_.toolsHeld = slider_.infoHeld = slider_.leaving = false;
     KillTimer(hwnd_, kTimerEdgeHover);
     KillTimer(hwnd_, kTimerEdgeLeave);
+    KillTimer(hwnd_, kTimerEdgeOutside);
+    slider_.looking = false;
     BrowseOpen();
     browse_.held = browse_.autoConfirm = browse_.fling = false;
     browse_.keyDown = 0;

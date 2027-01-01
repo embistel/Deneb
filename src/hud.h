@@ -77,14 +77,15 @@ public:
     static constexpr wchar_t kIconFile = L'f', kIconFolder = L'd', kIconNone = L' ';
     // Stars (\u2605 \u2606, a rating) are drawn gold; Stars() are where those of the last panel were drawn, in order.
     // A dot (\u25CF) before a colour label's name (Red, Yellow, Green, Blue, Purple) is drawn in that colour.
-    D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono);
+    struct PanelPlace;  // below
+    D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono, const PanelPlace* place = nullptr);
     const std::vector<D2D1_RECT_F>& Stars() const { return stars_; }
     const std::vector<D2D1_RECT_F>& Links() const { return links_; }
     // How many cells of the fixed-width font a top-left Panel's line has room for across the window.
     int PanelColumns();
     static constexpr wchar_t kStarOn = L'\u2605', kStarOff = L'\u2606';
     void CenterMessage(const std::wstring& text, bool error);
-    void Toast(const std::wstring& text, float alpha);
+    void Toast(const std::wstring& text, float alpha, float below = 0);  // below: clear of a panel that ends there
     // Work that takes a while (a save, a large file being read): its text over a bar, in a box centred above bottom.
     // The bar is filled to at; known false: the work is somewhere in [at, upTo), which a short segment sweeps to and
     // fro (seconds: any clock, in seconds).
@@ -125,10 +126,9 @@ public:
         // clockwise, then flipped across one of the screen's axes (never both: that is a half turn).
         int quarter = 0;
         bool flipH = false, flipV = false;
-        bool sliders = false;  // the classic colour panel: icon 0 is three sliders, and icons 1 and 2 have no place
         std::wstring tip;
     };
-    void ToolBar(const ToolBarView& v);  // (an icon without a place, an empty rectangle, is left out)
+    void ToolBar(const ToolBarView& v);
     // The open tool's panel: its title in the top row (the control is drawn by the calls below).
     float ToolPanel(const D2D1_RECT_F& box, const std::wstring& title);  // where the title ends (client px)
     // A point tag at (x, y) (client px): a small solid triangle pointing down at the spot and its number and label
@@ -196,6 +196,12 @@ public:
     void LevelsStrip(const LevelsView& v);
     // Everything drawn after this at alpha x dim (1: as it is).
     void SetDim(float dim) { dim_ = dim; }
+    // Where Panel goes instead of the top left: from an edge (as Edge has it; its side there at `from`), its middle at `along`,
+    // kept between lo and hi.
+    struct PanelPlace {
+        int edge = 2;
+        float along = 0, lo = 0, hi = 0, from = 0;
+    };
     // An adjusted region: thin outline and a tag with its values. current: the one being adjusted.
     void AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current);
     // C: the curve being edited, in the square of B and H, straight on the image.
@@ -240,26 +246,23 @@ public:
         int hot = -1;  // the cell under the cursor
         bool autoTab = false, autoHot = false;
         D2D1_RECT_F autoCell{};
+        struct Tab { D2D1_RECT_F cell{}; const wchar_t* name = L""; bool hot = false, active = false; } tabs[2];  // as Auto's (the classic panels')
     };
     void PanelFoot(const PanelFootView& v);
-    // The classic colour panel's sliders (App::DrawClassic): a row each, its name, a thin line you see the image
-    // through with a wide, soft dark glow round it, a ring on it at the value, and the number. Its two buttons are text.
+    // A classic panel's sliders (App::DrawClassic): a row each, its name, a thin line you see the image through with a
+    // wide, soft dark glow round it, a ring on it at the value, and the number.
     enum class SliderInk { Plain, Red, Green, Blue, Cyan, Magenta, Yellow, Hue, Saturation };  // the line's colours
     struct SliderRow {
         std::wstring label, value;
         float y = 0;   // its middle
-        float at = 0;  // the value's place on the line, -1 .. 1
+        float at = 0, zero = 0;  // the value's place on the line, -1 .. 1, and its neutral one's
         SliderInk ink = SliderInk::Plain;
-        bool usable = true, set = false;  // set: not at its neutral value
+        bool set = false;  // not at its neutral value
         bool hot = false, held = false, valueHot = false;
     };
     struct SlidersView {
-        std::wstring title;
-        D2D1_RECT_F titleBox{};
         float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0;
         std::vector<SliderRow> rows;
-        D2D1_RECT_F reset{}, presets{}, original{};
-        bool resetHot = false, resetActive = false, presetsHot = false, originalHot = false, originalActive = false;
     };
     void Sliders(const SlidersView& v);
     // L, K: the profile's graph in its band (straight on the image, as the adjust UI), the line it is of on the image,
@@ -333,6 +336,7 @@ public:
         std::wstring name, marks;            // marks: the rating's stars and the colour edit, under the name
         std::vector<std::wstring> lines;     // the current file's more, under its marks
         float alpha = 1, focus = 0;          // focus 1: the current file (a wider box, its name larger)
+        int sign = 0;                        // on the picture: 1 a click plays it, 2 a click stops it (an animation's frame)
     };
     struct BrowseView {
         std::vector<BrowseItem> items;       // drawn in order: the current file last, over its neighbours
@@ -389,7 +393,7 @@ public:
         HelpRow mouse[kHelpMouse];            // page 1: the gesture as its one key, what it does
         std::wstring intro;                   // page 2: under its drawing
         HelpTool tools[4];                    // page 3: B H J C
-        bool classic = false;                 // ... tools[0] is the classic panel, the place of the first three
+        bool classic = false;                 // ... H and J as sliders
         std::vector<HelpGroup> groups;        // page 1: the often used; 3: a column each
         int edge = 0;                         // page 2's drawing: the browse list's edge (as Edge has it)
         float bottom = 0;                     // the status bar's height

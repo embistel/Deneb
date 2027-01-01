@@ -25,10 +25,11 @@ const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browse
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
 const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
 const wchar_t* const kAdjustStyleNames[] = {L"pads", L"classic"};  // AdjustStyle
+const wchar_t* const kToolBarNames[] = {L"off", L"on", L"pointer"};  // ToolBarMode
 const wchar_t* const kCornerNames[] = {L"top-left", L"top-right", L"bottom-left", L"bottom-right"};  // Corner
 const wchar_t* const kGamutNames[] = {L"clip", L"fit"};  // out-of-gamut
 const wchar_t* const kKeys[] = {L"filter", L"zoom-in", L"smooth-filter", L"upscale", L"upscale-key", L"upscale-auto", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-at-once", L"save-as-xmp", L"vram-budget",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"info-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-at-once", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-colors", L"display-profile", L"out-of-gamut", L"remember-position", L"window-position",
                                 L"window-size", L"window-last-size", L"title-bar", L"fit-upscale", L"navigator", L"navigator-corner",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
@@ -926,13 +927,14 @@ void Settings::Load()
         else if (Is(key, L"display-colors")) { if (Lookup(kMonitorColorNames, value, i)) monitorColors = MonitorColors(i); }
         else if (Is(key, L"out-of-gamut")) { if (Lookup(kGamutNames, value, i)) fitGamut = i != 0; }
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
-        else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
+        else if (Is(key, L"tool-bar")) { if (Lookup(kToolBarNames, value, i)) toolBar = ToolBarMode(i); }
         else if (Is(key, L"adjust-style")) { if (Lookup(kAdjustStyleNames, value, i)) adjustStyle = AdjustStyle(i); }
         else if (Is(key, L"tool-bar-edge")) { if (Lookup(kEdgeNames, value, i)) toolBarEdge = Edge(i); }
         else if (Is(key, L"file-slider")) { if (Lookup(kEdgeNames, value, i)) fileSlider = Edge(i); }
         else if (Is(key, L"frame-slider")) { if (Lookup(kEdgeNames, value, i)) frameSlider = Edge(i); }
         else if (Is(key, L"thumbnail-spacing")) ParseSpacing(value, thumbSpacing);
         else if (Is(key, L"slider-hover")) ParseBool(value, sliderHover);
+        else if (Is(key, L"info-hover")) ParseBool(value, infoHover);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"auto-stretch")) { if (Is(value, L"stf")) stretchStf = true; else if (Is(value, L"min-max")) stretchStf = false; }
         else if (Is(key, L"fits-auto-color")) ParseBool(value, fitsAutoColor);
@@ -1059,6 +1061,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"frame-slider")) frameSlider = from.frameSlider;
     else if (Is(key, L"thumbnail-spacing")) thumbSpacing = from.thumbSpacing;
     else if (Is(key, L"slider-hover")) sliderHover = from.sliderHover;
+    else if (Is(key, L"info-hover")) infoHover = from.infoHover;
     else if (Is(key, L"point-tags")) pointTags = from.pointTags;
     else if (Is(key, L"auto-stretch")) stretchStf = from.stretchStf;
     else if (Is(key, L"fits-auto-color")) fitsAutoColor = from.fitsAutoColor;
@@ -1132,12 +1135,13 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"out-of-gamut")) v = kGamutNames[fitGamut];
         else if (Is(k, L"lens-correction")) v = lensCorrection ? L"on" : L"off";
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
-        else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
+        else if (Is(k, L"tool-bar")) v = kToolBarNames[uint32_t(toolBar)];
         else if (Is(k, L"adjust-style")) v = kAdjustStyleNames[uint32_t(adjustStyle)];
         else if (Is(k, L"tool-bar-edge")) v = EdgeName(toolBarEdge);
         else if (Is(k, L"file-slider")) v = EdgeName(fileSlider);
         else if (Is(k, L"frame-slider")) v = EdgeName(frameSlider);
         else if (Is(k, L"slider-hover")) v = sliderHover ? L"on" : L"off";
+        else if (Is(k, L"info-hover")) v = infoHover ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
         else if (Is(k, L"auto-stretch")) v = stretchStf ? L"stf" : L"min-max";
         else if (Is(k, L"fits-auto-color")) v = fitsAutoColor ? L"on" : L"off";

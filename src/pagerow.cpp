@@ -57,6 +57,11 @@ uint32_t App::RowCount() const
     return MultiPage() ? pageCount_ : 0;
 }
 
+bool App::RowKnown() const
+{
+    return !RowFrames() || player_.FrameCount() || (shown_ && shown_->image && shown_->image->frameCount);
+}
+
 uint32_t App::RowCurrent() const
 {
     return RowFrames() ? animIndex_ : page_;
@@ -138,7 +143,9 @@ void App::PageRowHide()
     pageRow_.on = false;
     pageRow_.fling = false;
     pageRow_.want = -1;
+    if (slider_.framesHeld) slider_.spent = SliderKind::Frames;  // (by hand with the pointer there)
     slider_.framesHeld = false;
+    HoldFrames(false);
     if (hwnd_) KillTimer(hwnd_, kTimerPageRow);
     InvalidateOverlay();
 }
@@ -206,7 +213,7 @@ int App::PageRowAt(int x, int y) const
 
 void App::PageRowGo(int i)
 {
-    if (i < 0 || uint32_t(i) == RowCurrent()) return;
+    if (i < 0 || (uint32_t(i) == RowCurrent() && !(RowFrames() && animStep_))) return;  // (back before the frame asked for came)
     if (RowFrames()) {  // paused there, as a step leaves it
         if (!animPaused_) {
             animPaused_ = true;
@@ -297,7 +304,7 @@ void App::StepPageRow()
         double& v = pageRow_.vel;
         // The frame or page the slider asked for, until it is on screen (a frame comes from the player a moment later;
         // the strip waits there, not back at the one before).
-        if (pageRow_.want >= 0 && (uint32_t(pageRow_.want) == RowCurrent() || now - pageRow_.wantAt > 2500)) pageRow_.want = -1;
+        if (pageRow_.want >= 0 && (uint32_t(pageRow_.want) == RowCurrent() || (now - pageRow_.wantAt > 2500 && !animStep_))) pageRow_.want = -1;
         if (slider_.drag >= SliderDrag::Strip && slider_.kind == SliderKind::Frames) {
             // Held by the mouse (the strip, or the scroll bar's knob): where the pointer put it (SliderMove).
         } else if (riffle_.dir && !riffle_.ended && Comic()) {
@@ -367,7 +374,7 @@ void App::DrawPageRow()
     const float rise = -ax.in * (1 - appear) * 24 * s;  // coming in from the edge
     const float riseX = across ? 0.0f : rise, riseY = across ? rise : 0.0f;
     const float half = std::max(1.0f, (ax.hi - ax.lo) * 0.5f);
-    const bool frames = RowFrames();
+    const bool frames = RowFrames(), over = frames && OverFrames(mouse_.x, mouse_.y);
     std::vector<std::pair<double, int>> order;  // farthest from the middle first: the current one over its neighbours
     for (int i = l.first; i <= l.last; ++i) order.emplace_back(std::fabs(double(i) - l.pos), i);
     std::sort(order.begin(), order.end(), std::greater<>());
@@ -384,6 +391,7 @@ void App::DrawPageRow()
         it.focus = focus;
         if (frames) {
             it.thumb = player_.FrameThumb(uint32_t(i));
+            if (over && i == int(RowCurrent()) && pageRow_.want < 0) it.sign = animPaused_ ? 1 : 2;  // what a click on it does
         } else {
             const std::wstring source = PageSource(currentPath_, uint32_t(i));
             it.thumb = pageThumbs_.Get(source);
@@ -393,7 +401,7 @@ void App::DrawPageRow()
     }
     // The tag over the middle picture: what they are, and the place among them.
     const uint32_t current = pageRow_.want >= 0 ? uint32_t(pageRow_.want) : RowCurrent();
-    const bool counted = !frames || player_.FrameCount() || (shown_ && shown_->image && shown_->image->frameCount);
+    const bool counted = RowKnown();
     v.sort = frames ? L"Frame" : L"Page";
     v.place = std::to_wstring(current + 1) + (counted ? L" / " + std::to_wstring(l.count) : std::wstring());
     if (!frames && IsComicName(currentPath_))

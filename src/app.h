@@ -189,6 +189,9 @@ private:
     void AdvanceFrame();
     void ShowAnimFrame(AnimFrame& f);
     void ToggleAnimPause();
+    void PlayAnimation();         // its clock on from the frame on screen
+    void HoldFrames(bool over);   // the pointer over the row's thumbnails: a playing animation waits, to pick one from them
+    bool OverFrames(int x, int y) const;
     void StepFrame(int dir);
     std::wstring AnimText() const;
 
@@ -460,7 +463,8 @@ private:
     uint32_t SourceWidth() const { return original_ ? original_->FullWidth() : image_ ? image_->FullWidth() : 0; }  // uncropped file
     uint32_t SourceHeight() const { return original_ ? original_->FullHeight() : image_ ? image_->FullHeight() : 0; }
     bool ToolsShown() const;    // the panels and the regions' outlines can be drawn
-    bool ToolBarShown() const;  // and the icons too (Settings > Adjust tool icons)
+    bool ToolBarShown() const;  // and the icons too (Settings > Adjust tool icons), the pointer's too
+    bool ToolBarFixed() const;  // ... they are there for good, or as long as a tool is open: what is laid out beside them
     // The bar's sizes (client px): its icons 36 px at 100%, smaller (down to 24) when the window is too short for them.
     struct BarLayout {
         float icon, gap, pad, section, margin;
@@ -530,6 +534,7 @@ private:
     // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, 6 the classic panel's original, 7 its presets, -1 none.
     D2D1_RECT_F PanelResetRect() const;
     D2D1_RECT_F PanelChannelRect(int c) const;
+    D2D1_RECT_F PanelTabRect(int i) const;    // the classic panels' 0 Presets, 1 Original
     D2D1_RECT_F PanelAutoRect() const;
     int PanelButtonAt(int x, int y) const;
     bool PanelPress(int x, int y, bool right);  // true: it was on a button
@@ -560,23 +565,22 @@ private:
     bool LevelsDoubleClick(int x, int y);
     bool LevelsAsk(int x, int y);         // the middle button: a handle's values in a box (true: taken)
     void AutoLevelsTool();                // the Auto button
-    // The classic panel (classic.cpp; Settings > Adjust panel style): a slider a row for the values of B, H and J, in
-    // Tool::Tone's place, which H and J open too. A press on a knob takes it, on its line brings it there; Shift: fine;
-    // a right-click or a double click: back to 0; the wheel a step; a click on its number asks for it. In the foot the
-    // reset (every value of the three, the levels' black and white points too), the colour presets' menu and, while it is
-    // held, the original.
-    static constexpr int kClassicRows = 10;
+    // The classic panels (classic.cpp; Settings > Adjust panel style): H's and J's values, a slider a row, in the place of
+    // the strip and the circle. A press on a knob takes it, on its line brings it there; Shift: fine; a right-click or a
+    // double click: back to 0; the wheel a step; a click on its number asks for it. The foot has the other panels' tabs, and
+    // two of its own: the colour presets' menu and, while it is held, the original.
+    static constexpr int kClassicRows = 11;  // of both
     struct ClassicLayout {
-        D2D1_RECT_F panel{}, reset{}, presets{}, original{};
+        D2D1_RECT_F panel{};
+        int first = 0, last = 0;  // the open tool's rows: first .. last - 1
         float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0, rowTop[kClassicRows]{};
-        bool low = false;  // no room for the title
     };
     enum class ClassicPart { Label, Track, Value };
     struct ClassicSpot { int row = -1; ClassicPart part = ClassicPart::Label; };
     bool ClassicStyle() const { return settings_.adjustStyle == AdjustStyle::Classic; }
-    bool ClassicPanel() const { return tool_ == Tool::Tone && ClassicStyle(); }  // it is open
+    bool ClassicPanel() const { return (tool_ == Tool::Levels || tool_ == Tool::Color) && ClassicStyle(); }  // one is open
+    bool LevelsStrip() const { return tool_ == Tool::Levels && !ClassicStyle(); }
     ClassicLayout ClassicGeometry() const;
-    bool ClassicUsable(int row) const;                // a gray image has no colour to change
     ClassicSpot ClassicAt(int x, int y) const;        // row -1: none
     void ClassicSet(Adjust& a, int row, double place);
     void ClassicPut(int row, double place);
@@ -655,7 +659,7 @@ private:
     void SetRememberPosition(bool on);  // Settings > Remember window position
     void SetResizeOnNext(bool on);      // Settings > Fit the window on Next / Previous
     void SetColorManagement(bool on);
-    void SetToolBar(bool on);
+    void SetToolBar(ToolBarMode mode);
     // Settings > Layout: which (0 the icon bar, 1 the file slider, 2 the frame slider) to edge e; the sliders at the pointer.
     void SetLayoutEdge(int which, Edge e);
     void SetSliderHover(bool on);
@@ -951,16 +955,21 @@ private:
     static constexpr UINT_PTR kTimerEdgeHover = 41;  // the pointer rested at an edge: its slider comes up
     static constexpr UINT_PTR kTimerEdgeLeave = 42;  // the pointer away from a slider it holds: the slider goes
     static constexpr UINT_PTR kTimerPageThumbs = 43; // an animation's thumbnails missing: looked for again
-    enum class SliderKind { None, Files, Frames };
+    static constexpr UINT_PTR kTimerEdgeOutside = 44;  // the pointer has left the window: does it rest just past an edge?
+    enum class SliderKind { None, Files, Frames, Tools, Info };  // (the pointer brings the icon bar and the info panel up too)
     enum class SliderDrag { None, Press, Strip, Bar };
+    static constexpr SliderKind kParts[] = {SliderKind::Files, SliderKind::Frames, SliderKind::Tools, SliderKind::Info};
     struct SliderState {
         SliderKind waiting = SliderKind::None;  // the pointer rests at this one's edge (kTimerEdgeHover runs)
-        bool filesHeld = false, framesHeld = false;  // up for the pointer: they stay while it is over them
+        SliderKind spent = SliderKind::None;    // a pan ended, or Esc was pressed, at its edge: not before the pointer has left that
+        bool filesHeld = false, framesHeld = false, toolsHeld = false, infoHeld = false;  // up for the pointer: they stay while it is over them
         SliderKind kind = SliderKind::None;    // what the mouse holds (drag)
         SliderDrag drag = SliderDrag::None;
         float pressAlong = 0, grab = 0;        // where the press was along the axis; Bar: the knob's start to it
         double pressView = 0;                  // the strip's place (in items) at the press
         int pressItem = -1;                    // the item under the press (let go there unmoved: it is shown)
+        double pressAt = 0;                    // when
+        bool toggled = false;                  // ... and that click stopped the animation, or played it
         WPARAM pressKeys = 0;                  // MK_CONTROL, MK_SHIFT held at the press
         double moves[8][2]{};                  // (ms, place) of the last moves: how fast it was let go
         int nMoves = 0;
@@ -969,6 +978,9 @@ private:
         SliderKind hotBar = SliderKind::None;  // the scroll bar under the pointer
         bool hotKnob = false;
         bool leaving = false;                  // kTimerEdgeLeave runs
+        bool looking = false;                  // kTimerEdgeOutside runs
+        SliderKind outside = SliderKind::None; // ... the part past whose edge the pointer is, and since when; when it left the window
+        double outsideAt = 0, leftAt = 0;
     } slider_;
     EdgeAxis SliderAxis(Edge e, float inset) const;  // inset: the thumbnails' centres from the edge
     // Settings > Layout > Thumbnail spacing: a strip's gaps as Deneb comes with them, widened or narrowed by it. Returns
@@ -980,10 +992,24 @@ private:
     // strip at view, the knob's length for `shown` of them.
     struct SliderBarRects { D2D1_RECT_F track{}, knob{}; float lo = 0, span = 0, knobLen = 0; bool on = false; };
     SliderBarRects SliderBar(const EdgeAxis& a, int count, double view, double shown) const;
-    SliderKind SliderAtEdge(int x, int y) const;     // the slider the pointer at (x, y) brings (None: not at an edge)
+    SliderKind SliderAtEdge(int x, int y) const;     // the part the pointer at (x, y) brings (None: not at an edge)
+    Edge FreeEdge() const;                           // the edge the icon bar and the sliders leave: the info panel's
+    Edge EdgeOf(SliderKind k) const;
+    float EdgeZone() const;                          // how far from an edge the pointer is at it
+    POINT NearEdge(POINT p, bool held) const;        // p outside the window but at its edge: the place on the edge; else {-1, -1}
+    void BringUp(SliderKind k, POINT p);             // a part for the pointer at p
+    bool& SliderHeld(SliderKind k);
+    void LetGo(SliderKind k);                        // a part the pointer held goes
+    void StepEdgeParts();                            // the icon bar and the info panel fading in and out, once a frame
+    void DrawInfoAtPointer();
+    bool InfoAtPointer(int x, int y) const;          // over that panel
+    bool InfoPress(int x, int y);                    // a click on an info panel's star or link (true: taken)
+    bool RowKnown() const;                           // how many frames or pages there are is known (RowCount)
     bool InSliderRoom(SliderKind k, int x, int y, float margin) const;  // over the slider (and its bar), margin round it
     void SliderHover(int x, int y);                  // WM_MOUSEMOVE: the edges, and the sliders the pointer holds
     void OnSliderTimer(UINT_PTR id);
+    POINT PointerNow() const;                        // in client px (--no-activate: the last message's)
+    bool OnCaptionEdge(POINT screen) const;          // maximized under its title bar: at the very top of the screen
     void SliderLeft();                               // the pointer left the window
     bool SliderPress(int x, int y, bool dbl, WPARAM keys);  // a left press on a slider (keys: MK_*): true when it took it
     void SliderMove(int x, int y);
@@ -1353,6 +1379,11 @@ private:
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
     D2D1_RECT_F infoRect_{};  // the info panel as last drawn (empty: none)
+    D2D1_RECT_F infoPop_{};   // ... and the pointer's (SliderKind::Info)
+    float infoAlong_ = 0;     // where along its edge the pointer brought it up
+    float barAppear_ = 0, infoAppear_ = 0;  // 0..1: the icon bar and that panel coming in and going
+    double edgePartsAt_ = 0;
+    bool edgePartsMove_ = false;
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
     int barDrag_ = -1;        // what the left button holds on the bar: 0 / 1 the low / high mark, 3 / 4 its low / high end; -1 none
     int barHot_ = -1;         // what the mouse is over there (ColorBarHit), for an end's tab to light up
@@ -1715,6 +1746,8 @@ private:
     double animDueMs_ = -1;       // when the next frame is due (-1: first frame's display time not known yet)
     double animDelay_ = 0;        // display time of the frame on screen
     bool animPaused_ = false;
+    bool animHeld_ = false;       // standing still while the pointer is on the row of its frames (HoldFrames)
+    bool animHoldOff_ = false;    // ... not any more, until the pointer leaves the row: it was told to play there
     bool animWaiting_ = false;    // due, but the decoder had no frame ready
     bool animStep_ = false;       // single step requested while paused
     bool displayReady_ = false;   // GPU display (or the software fallback) is up: playback may start

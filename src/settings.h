@@ -26,6 +26,7 @@ enum class StatusStyle : uint32_t { Bar, Island };
 // The panels of B, H and J (Settings > View > Adjust panel style): a pad, a strip and a circle, one each, or one panel of
 // sliders for all three.
 enum class AdjustStyle : uint32_t { Pads, Classic };
+enum class ToolBarMode : uint32_t { Off, On, Pointer };
 
 // Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
@@ -144,7 +145,7 @@ struct Settings {
     bool fitGamut = true;                 // colours the monitor cannot show brought in (GamutFit, color.h); off: clipped
     bool lensCorrection = true;           // camera RAWs: the lens distortion corrected as the camera does (View > Lens correction)
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
-    bool toolBar = true;                  // the adjust tools' icons at the lower right (Settings > Adjust tool icons)
+    ToolBarMode toolBar = ToolBarMode::Pointer;  // the tools' icons: never, always, or with the pointer at their edge (tool-bar)
     // Settings > Layout: the edge of the window each of them goes to (tool-bar-edge, file-slider, frame-slider), an edge
     // each (PutEdge, SpreadEdges). The colour map's bar goes to the edge opposite the icon bar's; it may share a
     // slider's, and steps aside while that slider is up.
@@ -154,6 +155,7 @@ struct Settings {
     uint32_t thumbSpacing = 100;          // how far apart both sliders' thumbnails stand, percent of Deneb's own distance, 60..200
                                           // (thumbnail-spacing)
     bool sliderHover = true;              // the pointer held at a slider's edge brings it up (slider-hover)
+    bool infoHover = true;                // ... and at the edge none of the three has, the info panel (info-hover)
     bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
     bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)
     bool fitsAutoColor = true;            // a colour FITS picture opens with its auto colour (T: StfCurves), as a gray one

@@ -29,7 +29,7 @@ const GuideTopic kTopics[kTopicCount] = {
      L"the highlighted file; a colour edit is written into its XMP as the highlight moves on.", {kFileEdge, kSliderHover, kThumbSpacing}},
     {L"Zoom and pan", L"Zoom & pan",
      L"A smooth zoom rests a moment at 100 %, where one image pixel is one screen pixel.", {kWheel, kFilter, kZoomIn}},
-    {L"Window, panels and menus", L"Window & panels", nullptr, {kStatus, kInfo, kFullScreen}},
+    {L"Window, panels and menus", L"Window & panels", nullptr, {kToolBar, kInfoHover, kFullScreen}},
     {L"Turning the image", L"Turn & flip",
      L"Only the view turns, and it is remembered until Deneb closes. Save asks whether the turn goes into the file.",
      {kIdCount, kIdCount, kIdCount}},
@@ -76,7 +76,8 @@ const GuideRow kGuide[] = {
      L"after half a second, unless another key is pressed first."},
     {kTopFolder, L"Instance", L"Browse: previous image", L"Browse list: previous image", nullptr},
     {kTopFolder, nullptr, nullptr, L"Browse list with the mouse",
-     L"Drag the thumbnails, turn the wheel over them, or drag the round scroll bar to go through a long folder fast. A double-click opens one.",
+     L"Click one to show it, turn the wheel over them, drag them, or drag the round scroll bar to go through a long folder fast. A "
+     L"double-click shows one and closes the list.",
      L"Rest at the slider's edge"},
 
     {kTopList, L"Browse", L"Open the highlighted image", nullptr, nullptr, L"Double-click"},
@@ -132,6 +133,10 @@ const GuideRow kGuide[] = {
     {kTopWindow, L"View", L"Status panel", nullptr, L"The bar at the bottom: the file, its size and format, the zoom."},
     {kTopWindow, L"View", L"Info panel", nullptr,
      L"The file, then its camera, exposure, lens, date and XMP. A click on the GPS line opens the place in Google Maps."},
+    {kTopWindow, nullptr, nullptr, L"Tool icons with the mouse",
+     L"The icons come up at their edge of the window, the right one unless Layout has another: click one to open its tool.", L"Rest at the icons' edge"},
+    {kTopWindow, nullptr, nullptr, L"File information with the mouse",
+     L"What the info panel has comes up at the edge the icons and the two sliders leave free, the top as Deneb comes.", L"Rest at the top edge"},
     {kTopWindow, L"Instance", L"PopupMenu", L"Menu at the pointer", L"File, View, Adjust and Measure."},
     {kTopWindow, nullptr, nullptr, L"Window menu", L"The same menus, and Settings, Help and About.", L"Alt+Space, Title-bar icon"},
     {kTopWindow, L"Menu", L"Help", L"Quick help",
@@ -214,7 +219,8 @@ const GuideRow kGuide[] = {
     {kTopFrames, L"Instance", L"First frame", L"First frame or page", nullptr},
     {kTopFrames, L"Instance", L"Last frame", L"Last frame or page", nullptr},
     {kTopFrames, nullptr, nullptr, L"Row of thumbnails with the mouse",
-     L"Click one to show it, drag the row, turn the wheel over it, or drag the round scroll bar.", L"Rest at the slider's edge"},
+     L"Click one to show it, drag the row, turn the wheel over it, or drag the round scroll bar. An animation waits while the pointer "
+     L"is on the row; a click on the middle one pauses it, and plays it again.", L"Rest at the slider's edge"},
 
     {kTopSelect, nullptr, nullptr, L"Select a region",
      L"To copy, crop, adjust, measure or save that part alone. When the right button opens the menu, hold Shift and drag.",
@@ -233,7 +239,7 @@ const GuideRow kGuide[] = {
     {kTopAdjust, nullptr, nullptr, L"Tone levels: exposure", L"Black and white together. The wheel goes by a third of an EV.",
      L"Drag beside the handles, Wheel over it"},
     {kTopAdjust, nullptr, nullptr, L"Tone levels: type the values", nullptr, L"Middle click a handle"},
-    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"With Adjust panel style on Classic. With Ctrl ten steps. A click on a "
+    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"Tone levels and colour, with Adjust panel style on Classic. With Ctrl ten steps. A click on a "
      L"slider's number asks for it.", L"Wheel over a slider"},
     {kTopAdjust, L"Adjust", L"RGB / Hue / Saturation", nullptr,
      L"One circle: red, green and blue inside, the hue on the ring, the saturation on the smaller circle dragged in or out."},

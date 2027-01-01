@@ -409,7 +409,7 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 enum Id : int {
     kThreads, kSaveAtOnce, kGpu, kIgpu, kGpuBusy, kVram, kRam,                   // Performance
     kBackground, kFilter, kZoomIn, kSmooth, kUpscale, kUpscaleKey, kUpscaleAuto, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kNavigator, kNavCorner, kToolBar, kAdjustStyle, kPointTags,  // View
-    kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover,                                   // (Layout)
+    kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover, kInfoHover,                       // (Layout)
     kRButton, kWheel, kRememberPos, kWindowSize, kResizeOnNext, kFitUpscale, kTitleBar, kFullScreen, kLoopFolder,  // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
     k3dDead,                                                                                             // & joystick
@@ -621,16 +621,17 @@ const Item kItems[kIdCount] = {
      L"Where in the window the navigator is.",
      L"Where another panel is in that corner already, it stands beside it, or goes to another corner.",
      nullptr, L"navigator-corner", kNavigator},
-    {kToolBar, kView, Kind::Toggle, 0xE9E9, L"Panels", L"Adjust tool icons",
+    {kToolBar, kView, Kind::Segments, 0xE9E9, L"Panels", L"Adjust tool icons",
      L"The icons that open the adjust and measure tools and turn the image.",
-     L"Off:| a cleaner view. The tools still open with their keys and from the Adjust and Measure menus.",
+     L"Always:| they stay on the image.\nAt the pointer:| they are away until the pointer rests at their edge of the window "
+     L"(Layout › Icon bar), go as it leaves them, and stay while a tool is open.\nNever:| the tools still open with their "
+     L"keys and from the Adjust and Measure menus.",
      nullptr, L"tool-bar", kIdCount, L"Config\tView adjust tools"},
     {kAdjustStyle, kView, Kind::Segments, 0xE790, L"Panels", L"Adjust panel style",
-     L"A pad for each colour adjustment, or one panel of sliders.",
+     L"Tone levels and colour as pads, or as a slider for each value.",
      L"Pads:| brightness and contrast on a square, the tone levels on a strip, the colours in a circle: two or more values "
-     L"with one drag.\nClassic:| a slider for each value, one under the other: brightness, contrast, gamma, shadows, "
-     L"highlights, the red, green and blue balance, hue and saturation. The keys and icons of the three pads open this "
-     L"one panel. Curves keep their own.",
+     L"with one drag.\nClassic:| the tone levels as sliders for black, gamma, white, shadows, midtones and highlights, and "
+     L"the colours as sliders for red, green, blue, hue and saturation. Brightness / contrast and the curves keep their square.",
      nullptr, L"adjust-style", kIdCount},
     {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags",
      L"Show the tags marked on an image while the tag tool is closed.",
@@ -664,6 +665,12 @@ const Item kItems[kIdCount] = {
      L"On:| rest the pointer at a slider's edge for a moment and it comes up; it goes again when the pointer leaves "
      L"it.\nOff:| only the keys bring the sliders up.",
      nullptr, L"slider-hover", kIdCount, L"Config/Layout\tSliders at the pointer (rest it at their edge)"},
+    {kInfoHover, kView, Kind::Toggle, 0xE946, L"Layout", L"Info panel at the pointer",
+     L"Show what the info panel has while the pointer is at the window's free edge.",
+     L"The icon bar and the two sliders have an edge each; the fourth one is this panel's: the top, as Deneb comes.\nOn:| push "
+     L"the pointer to that edge and the panel comes up by it, with the file's rating to click; it goes again when the pointer "
+     L"leaves it.\nOff:| only its key shows the info panel.",
+     nullptr, L"info-hover", kIdCount},
 
     {kRButton, kMouse, Kind::Segments, 0xE962, L"Mouse", L"Right button",
      L"What the right mouse button does on the image.",
@@ -1076,7 +1083,7 @@ int Get(Id id, const State& st)
     case kPointer: return s.pointerValue;
     case kInfo: return s.info;
     case kDebug: return s.debugInfo;
-    case kToolBar: return s.toolBar;
+    case kToolBar: return int(s.toolBar);
     case kAdjustStyle: return int(s.adjustStyle);
     case kPointTags: return s.pointTags;
     case kBarEdge: return int(s.toolBarEdge);
@@ -1084,6 +1091,7 @@ int Get(Id id, const State& st)
     case kFrameEdge: return int(s.frameSlider);
     case kThumbSpacing: return int(s.thumbSpacing);
     case kSliderHover: return s.sliderHover;
+    case kInfoHover: return s.infoHover;
     case kRButton: return st.rbutton == L"Menu";
     case kWheel: return int(std::lround(s.wheelStep * 1000));
     case kRememberPos: return s.rememberPosition;
@@ -1147,7 +1155,7 @@ void Set(Id id, State& st, int v)
     case kPointer: s.pointerValue = v != 0; break;
     case kInfo: s.info = v != 0; break;
     case kDebug: s.debugInfo = v != 0; break;
-    case kToolBar: s.toolBar = v != 0; break;
+    case kToolBar: s.toolBar = ToolBarMode(std::clamp(v, 0, 2)); break;
     case kAdjustStyle: s.adjustStyle = v ? AdjustStyle::Classic : AdjustStyle::Pads; break;
     case kPointTags: s.pointTags = v != 0; break;
     case kBarEdge: s.toolBarEdge = Edge(std::clamp(v, 0, 3)); break;
@@ -1155,6 +1163,7 @@ void Set(Id id, State& st, int v)
     case kFrameEdge: s.frameSlider = Edge(std::clamp(v, 0, 3)); break;
     case kThumbSpacing: s.thumbSpacing = uint32_t(std::clamp(v, 60, 200)); break;
     case kSliderHover: s.sliderHover = v != 0; break;
+    case kInfoHover: s.infoHover = v != 0; break;
     case kRButton: st.rbutton = v ? L"Menu" : L"ROI"; break;
     case kWheel: s.wheelStep = v == gCustomWheelKey ? gCustomWheel : v / 1000.0; break;
     case kRememberPos: s.rememberPosition = v != 0; break;
@@ -1372,6 +1381,7 @@ void BuildOptions()
     gOpts[kStatusStyle] = {{int(StatusStyle::Bar), L"Bar"}, {int(StatusStyle::Island), L"Island"}};
     gOpts[kUpscale] = {{int(UpscaleMode::Auto), L"Automatic"}, {int(UpscaleMode::Manual), L"Manual"}, {int(UpscaleMode::Off), L"Off"}};
     gOpts[kUpscaleKey] = gOpts[kUpscaleAuto] = {{int(kUpscaleFast), L"Fast"}, {int(kUpscaleDetailed), L"Detailed"}};
+    gOpts[kToolBar] = {{int(ToolBarMode::On), L"Always"}, {int(ToolBarMode::Pointer), L"At the pointer"}, {int(ToolBarMode::Off), L"Never"}};
     gOpts[kAdjustStyle] = {{int(AdjustStyle::Pads), L"Pads"}, {int(AdjustStyle::Classic), L"Classic"}};
     gOpts[kMonitor] = {
         {int(MonitorColors::Windows), L"As Windows has it", L"The monitor's profile in Windows (default)"},

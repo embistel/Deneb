@@ -32,12 +32,12 @@ icons turned and flipped as the image is.
   instead).
 - **Close** it with the same key, the same icon or `Esc`. Pressing another panel's key opens that panel instead.
 
-Each panel keeps its own values. Settings > View > Adjust tool icons hides the icon bar; the keys and the menu still open
-the panels, where the bar was.
+Each panel keeps its own values. The icons come up when the pointer rests at the right edge of the window, and stay while a
+panel is open. Settings > View > Adjust tool icons keeps them there always, or hides them for good.
 
-**Sliders instead**: with Settings > View > Adjust panel style on *Classic*, `B`, `H` and `J` open one panel with a slider
-for each value: brightness, contrast, gamma, shadows, highlights, red, green, blue, hue and saturation. The values are the
-same ones, so what this page says about them holds there too ([its mouse and keys](keys.md)).
+**Sliders instead**: with Settings > View > Adjust panel style on *Classic*, `H` opens sliders for black, gamma, white,
+shadows, midtones and highlights, and `J` sliders for red, green, blue, hue and saturation. `B` and `C` stay as they are.
+The values are the same ones, so what this page says about them holds there too ([mouse and keys](keys.md)).
 
 ## 2. Brightness and contrast (`B`)
 
