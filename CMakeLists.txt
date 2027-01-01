@@ -579,12 +579,12 @@ target_compile_definitions(deneb_config PRIVATE UNICODE _UNICODE NOMINMAX WIN32_
     DENEB_VERSION="${PROJECT_VERSION}")
 set_source_files_properties(res/config.rc res/thumb.rc res/upscale.rc installer/uninstall.rc PROPERTIES COMPILE_DEFINITIONS
     "DENEB_VERSION_RC=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0;DENEB_VERSION_STR=\"${PROJECT_VERSION}\"")
-target_compile_options(deneb_config PRIVATE /W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /O1 /GL /Zi)
+target_compile_options(deneb_config PRIVATE /W3 /utf-8 /EHsc /permissive- /Zc:__cplusplus /O1 /Zi)
 target_link_libraries(deneb_config PRIVATE comctl32 comdlg32 imm32 user32 gdi32 shell32 shlwapi ole32 d2d1 dwrite dwmapi hid)
 # Control Flow Guard and shadow stacks, as the setup and Uninstall.exe have them: without them Defender's cloud stopped that of
-# 1.8.3 as a trojan (docs/dev/release.md).
+# 1.8.3 as a trojan (docs/dev/release.md). Without /GL and /LTCG, as those two are too: it stopped that of 1.8.4 again.
 target_compile_options(deneb_config PRIVATE /guard:cf)
-target_link_options(deneb_config PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /LTCG /MANIFEST:NO /guard:cf /CETCOMPAT)
+target_link_options(deneb_config PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF /MANIFEST:NO /guard:cf /CETCOMPAT)
 
 # ---------------------------------------------------------------- Explorer thumbnail provider (COM in-proc server)
 add_library(DenebThumb SHARED src/cpucheck.cpp src/thumb/thumbdll.cpp src/thumb/badge.cpp src/thumb/thumbdll.def res/thumb.rc)
