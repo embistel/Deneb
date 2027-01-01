@@ -955,7 +955,7 @@ private:
     static constexpr UINT_PTR kTimerEdgeHover = 41;  // the pointer rested at an edge: its slider comes up
     static constexpr UINT_PTR kTimerEdgeLeave = 42;  // the pointer away from a slider it holds: the slider goes
     static constexpr UINT_PTR kTimerPageThumbs = 43; // an animation's thumbnails missing: looked for again
-    static constexpr UINT_PTR kTimerEdgeOutside = 44;  // the pointer has left the window: does it rest just past an edge?
+    static constexpr UINT_PTR kTimerEdgeOutside = 47;  // the pointer has left the window: does it rest just past an edge?
     enum class SliderKind { None, Files, Frames, Tools, Info };  // (the pointer brings the icon bar and the info panel up too)
     enum class SliderDrag { None, Press, Strip, Bar };
     static constexpr SliderKind kParts[] = {SliderKind::Files, SliderKind::Frames, SliderKind::Tools, SliderKind::Info};
