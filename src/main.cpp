@@ -195,6 +195,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             continue;
         }
         if (a == L"--copy") { shot.copy = true; continue; }
+        if (a == L"--copy-view") { shot.view = true; continue; }  // the picture Ctrl+Shift+C copies, in place of the window
         if (a == L"--gdi") { shot.gdi = true; continue; }
         if (a == L"--filter") { shot.filter = next(); continue; }
         if (a == L"--background") { shot.background = next(); continue; }
@@ -205,6 +206,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--status-style") { shot.statusStyle = next(); continue; }
         if (a == L"--adjust-style") { shot.adjustStyle = next(); continue; }
         if (a == L"--navigator") { shot.navigator = next(); continue; }
+        if (a == L"--fit-width") { shot.fitWidth = true; continue; }
+        if (a == L"--continuous") { shot.continuous = next(); continue; }
         if (a == L"--title-bar") { shot.titleBar = next(); continue; }
         if (a == L"--fit-upscale") { shot.fitUpscale = next(); continue; }
         if (a == L"--pointer-value") { shot.pointerValue = next(); continue; }

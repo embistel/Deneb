@@ -27,11 +27,12 @@ const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
 const wchar_t* const kAdjustStyleNames[] = {L"pads", L"classic"};  // AdjustStyle
 const wchar_t* const kToolBarNames[] = {L"off", L"on", L"pointer"};  // ToolBarMode
 const wchar_t* const kCornerNames[] = {L"top-left", L"top-right", L"bottom-left", L"bottom-right"};  // Corner
+const wchar_t* const kNextFrameNames[] = {L"left", L"right", L"above", L"below"};  // continuous-next, as Edge has them
 const wchar_t* const kGamutNames[] = {L"clip", L"fit"};  // out-of-gamut
 const wchar_t* const kKeys[] = {L"filter", L"zoom-in", L"smooth-filter", L"upscale", L"upscale-key", L"upscale-auto", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
                                 L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"info-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-at-once", L"save-as-xmp", L"vram-budget",
                                 L"max-threads", L"debug_info", L"color-management", L"display-colors", L"display-profile", L"out-of-gamut", L"remember-position", L"window-position",
-                                L"window-size", L"window-last-size", L"title-bar", L"fit-upscale", L"navigator", L"navigator-corner",
+                                L"window-size", L"window-last-size", L"title-bar", L"fit-upscale", L"navigator", L"navigator-corner", L"continuous-frames", L"continuous-next",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
                                 L"levels-auto-clip", L"levels-hint",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
@@ -954,6 +955,8 @@ void Settings::Load()
         else if (Is(key, L"fit-upscale")) ParseBool(value, fitUpscale);
         else if (Is(key, L"navigator")) ParseBool(value, navigator);
         else if (Is(key, L"navigator-corner")) { if (Lookup(kCornerNames, value, i)) navigatorCorner = Corner(i); }
+        else if (Is(key, L"continuous-frames")) ParseBool(value, continuous);
+        else if (Is(key, L"continuous-next")) { if (Lookup(kNextFrameNames, value, i)) nextFrame = Edge(i); }
         else if (Is(key, L"resize-window-on-next")) ParseBool(value, resizeOnNext);
         else if (Is(key, L"open-full-screen")) ParseBool(value, openFullScreen);
         else if (Is(key, L"loop-folder")) ParseBool(value, loopFolder);
@@ -1088,6 +1091,8 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"fit-upscale")) fitUpscale = from.fitUpscale;
     else if (Is(key, L"navigator")) navigator = from.navigator;
     else if (Is(key, L"navigator-corner")) navigatorCorner = from.navigatorCorner;
+    else if (Is(key, L"continuous-frames")) continuous = from.continuous;
+    else if (Is(key, L"continuous-next")) nextFrame = from.nextFrame;
     else if (Is(key, L"resize-window-on-next")) resizeOnNext = from.resizeOnNext;
     else if (Is(key, L"open-full-screen")) openFullScreen = from.openFullScreen;
     else if (Is(key, L"loop-folder")) loopFolder = from.loopFolder;
@@ -1151,6 +1156,8 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"fit-upscale")) v = fitUpscale ? L"on" : L"off";
         else if (Is(k, L"navigator")) v = navigator ? L"on" : L"off";
         else if (Is(k, L"navigator-corner")) v = kCornerNames[uint32_t(navigatorCorner)];
+        else if (Is(k, L"continuous-frames")) v = continuous ? L"on" : L"off";
+        else if (Is(k, L"continuous-next")) v = kNextFrameNames[uint32_t(nextFrame)];
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
         else if (Is(k, L"open-full-screen")) v = openFullScreen ? L"on" : L"off";
         else if (Is(k, L"loop-folder")) v = loopFolder ? L"on" : L"off";

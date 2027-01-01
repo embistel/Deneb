@@ -618,6 +618,13 @@ GpuImagePtr Loader::EnsureGpu(const EntryPtr& e, bool preview, bool ahead)
     return g;
 }
 
+GpuImagePtr Loader::GpuOf(const EntryPtr& e, bool& coming)
+{
+    std::lock_guard lk(m_);
+    coming = !e->gpu && (e->inFlight || !e->uploadTried) && wantedSet_.count(Key(e->path)) != 0;
+    return e->gpu;
+}
+
 bool Loader::LoadProgress(const std::wstring& path, double& at, double& upTo, bool& known, const wchar_t*& stage, double& ms)
 {
     std::lock_guard lk(m_);

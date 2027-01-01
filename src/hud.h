@@ -94,6 +94,12 @@ public:
     // The navigator's frame over the whole image drawn small in map (Renderer::DrawOverview): what is not on screen a little
     // darker, what is (seen, inside map) outlined; hot: the pointer is on it or drags it.
     void Navigator(const D2D1_RECT_F& map, const D2D1_RECT_F& seen, bool hot);
+    // Continuous frames (strip.cpp): a frame drawn from its thumbnail in box, turned as orientation has it, darker by dim (0..1);
+    // without one yet a plain box, with a ? when none can be made of it.
+    void StripPicture(const D2D1_RECT_F& box, const Thumb* thumb, int orientation, bool failed, float dim);
+    // Where a frame of them begins: a short line along its edge from the left (across: the strip runs from side to side, and the
+    // line goes down from the top) and its name small under it, in a dark glow. current: the one on screen, a little brighter.
+    void StripMark(const D2D1_RECT_F& box, const std::wstring& name, bool across, bool current);
     // With the title bar hidden, what it had, over the picture's top while the pointer is there: the title, and the buttons
     // for minimize, maximize (restore when maximized) and close. hot: the one under the pointer (0..2, -1 none); down: held.
     struct TitleStripView {
@@ -465,6 +471,13 @@ private:
     ComPtr<IDWriteTextFormat> ui_, mono_, big_;
     ComPtr<IDWriteTextFormat> uiTrim_;  // ui_, a line too long for its box ending in "..."
     ComPtr<IDWriteTextFormat> badge_;   // the status bar's channel icon: small, bold
+    ComPtr<IDWriteTextFormat> small_;   // StripMark's name, too long for its frame ending in "..."
+    ComPtr<IDWriteInlineObject> smallEllipsis_;
+    struct MarkText {
+        ComPtr<IDWriteTextLayout> layout;
+        float width = 0.0f;  // whole, px
+    };
+    std::unordered_map<std::wstring, MarkText> markTexts_;  // the names laid out at this scale
     enum HelpFont : int { kHfHead, kHfCap, kHfLabel, kHfText, kHfSmall, kHelpFonts };
     ComPtr<IDWriteTextFormat> helpFonts_[kHelpFonts];  // Help's, made at its first page for its size there
     float helpSize_ = 0.0f;

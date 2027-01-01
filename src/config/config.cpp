@@ -408,7 +408,7 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
     kThreads, kSaveAtOnce, kGpu, kIgpu, kGpuBusy, kVram, kRam,                   // Performance
-    kBackground, kFilter, kZoomIn, kSmooth, kUpscale, kUpscaleKey, kUpscaleAuto, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kNavigator, kNavCorner, kToolBar, kAdjustStyle, kPointTags,  // View
+    kBackground, kFilter, kZoomIn, kSmooth, kUpscale, kUpscaleKey, kUpscaleAuto, kContinuous, kNextFrame, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kNavigator, kNavCorner, kToolBar, kAdjustStyle, kPointTags,  // View
     kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover, kInfoHover,                       // (Layout)
     kRButton, kWheel, kRememberPos, kWindowSize, kResizeOnNext, kFitUpscale, kTitleBar, kFullScreen, kLoopFolder,  // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
@@ -585,6 +585,18 @@ const Item kItems[kIdCount] = {
      L"fifth of the work.\nFast:| always Fast alone: less work for the graphics card, for a laptop on battery. The key "
      L"still goes as far as the setting above says, at any zoom.",
      nullptr, L"upscale-auto", kUpscale},
+    {kContinuous, kView, Kind::Toggle, 0xE8FD, L"Continuous frames", L"Continuous frames",
+     L"The images before and after joined to the one on screen, as one long strip.",
+     L"For line-scan frames, whose files go on where the one before ends, and for the pages of a comic book. Up to two frames "
+     L"either way are drawn in full; zoomed out further, the ones beyond come as thumbnails, a little darker the further away. "
+     L"Pan along the strip, and the frame in the middle of the window is the one the panels and tools are for.\nIn a file of many "
+     L"pages| the pages are joined, and the frames of an animation while it is paused.",
+     L"View › Continuous frames", L"continuous-frames", kIdCount, L"View\tContinuous frames"},
+    {kNextFrame, kView, Kind::Segments, 0xE74B, L"Continuous frames", L"Next frame",
+     L"The side of the image the next one is joined at.",
+     L"Below, for a camera whose lines are rows of the image and come from top to bottom. Right or Left where they are columns. The "
+     L"frame before is on the other side.",
+     L"View › Next frame", L"continuous-next", kContinuous},
     {kStatus, kView, Kind::Toggle, 0xE8A1, L"Panels", L"Status panel",
      L"The bar at the bottom: the file, its size and format, the zoom and what the stretch does.",
      L"The key shows and hides it while you view. This is how every Deneb window has it, the open ones too.",
@@ -1100,6 +1112,8 @@ int Get(Id id, const State& st)
     case kTitleBar: return s.titleBar;
     case kNavigator: return s.navigator;
     case kNavCorner: return int(s.navigatorCorner);
+    case kContinuous: return s.continuous;
+    case kNextFrame: return int(s.nextFrame);
     case kResizeOnNext: return s.resizeOnNext;
     case kFullScreen: return s.openFullScreen;
     case kLoopFolder: return s.loopFolder;
@@ -1178,6 +1192,8 @@ void Set(Id id, State& st, int v)
     case kTitleBar: s.titleBar = v != 0; break;
     case kNavigator: s.navigator = v != 0; break;
     case kNavCorner: s.navigatorCorner = Corner(std::clamp(v, 0, 3)); break;
+    case kContinuous: s.continuous = v != 0; break;
+    case kNextFrame: s.nextFrame = Edge(std::clamp(v, 0, 3)); break;
     case kResizeOnNext: s.resizeOnNext = v != 0; break;
     case kFullScreen: s.openFullScreen = v != 0; break;
     case kLoopFolder: s.loopFolder = v != 0; break;
@@ -1377,6 +1393,7 @@ void BuildOptions()
     if (OptIndex(kWindowSize, Get(kWindowSize, g.was)) < 0) fixedSize(g.was.s.windowW, g.was.s.windowH, L"As Deneb.ini has it");
     gOpts[kNavCorner] = {{int(Corner::TopLeft), L"Top left"}, {int(Corner::TopRight), L"Top right"},
                          {int(Corner::BottomLeft), L"Bottom left"}, {int(Corner::BottomRight), L"Bottom right"}};
+    gOpts[kNextFrame] = {{int(Edge::Bottom), L"Below"}, {int(Edge::Right), L"Right"}, {int(Edge::Top), L"Above"}, {int(Edge::Left), L"Left"}};
     gOpts[kSaveAtOnce] = {{1, L"1"}, {2, L"2"}, {3, L"3"}, {4, L"4"}};
     gOpts[kStatusStyle] = {{int(StatusStyle::Bar), L"Bar"}, {int(StatusStyle::Island), L"Island"}};
     gOpts[kUpscale] = {{int(UpscaleMode::Auto), L"Automatic"}, {int(UpscaleMode::Manual), L"Manual"}, {int(UpscaleMode::Off), L"Off"}};

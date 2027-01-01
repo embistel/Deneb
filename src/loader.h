@@ -130,6 +130,8 @@ public:
     // GPU textures for an entry's image (or preview), uploading now if nobody has yet. Thread-safe. ahead: a worker's, for
     // an image the window does not wait for (UploadAhead).
     GpuImagePtr EnsureGpu(const EntryPtr& e, bool preview, bool ahead = false);
+    // The textures of a decoded entry when they are there, else null; coming: a worker has them to make yet, or is at it.
+    GpuImagePtr GpuOf(const EntryPtr& e, bool& coming);
     bool DeviceReady() const { return deviceReady_; }
     // Drops a cached entry (reload).
     void Evict(const std::wstring& path);

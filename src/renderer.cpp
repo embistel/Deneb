@@ -721,7 +721,7 @@ void Renderer::ReleaseStreamTiles(GpuImage& gpu, int keep)
 void Renderer::TrimStreamed(std::vector<GpuImagePtr> images)
 {
     const GpuImagePtr shown = lastStreamed_.lock();
-    std::erase_if(images, [&](const GpuImagePtr& g) { return !g || !g->streamed || !g->residentBytes || g == shown; });
+    std::erase_if(images, [&](const GpuImagePtr& g) { return !g || !g->streamed || !g->residentBytes || g == shown || Beside(g.get()); });
     uint64_t total = 0;
     for (const GpuImagePtr& g : images) total += g->residentBytes;
     if (!total) return;
@@ -1054,6 +1054,11 @@ void Renderer::SetColorConversion(const std::shared_ptr<const ColorConversion>& 
     colorConv_ = conv;
     for (auto& srv : colorSrv_) srv.Reset();
     if (!conv || !device_) return;
+    for (const ConversionSrv& c : convSrvs_)
+        if (c.conv == conv) {
+            for (size_t i = 0; i < std::size(colorSrv_); ++i) colorSrv_[i] = c.srv[i];
+            return;
+        }
     constexpr UINT n = ColorConversion::kNodes, m = ColorConversion::kCurve;
     D3D11_TEXTURE3D_DESC td{};
     td.Width = td.Height = td.Depth = n;
@@ -1078,7 +1083,10 @@ void Renderer::SetColorConversion(const std::shared_ptr<const ColorConversion>& 
     if (!ok) {
         Log("colour table: no textures, drawn as stored");
         for (auto& srv : colorSrv_) srv.Reset();
+        return;
     }
+    if (convSrvs_.size() >= 4) convSrvs_.erase(convSrvs_.begin());
+    convSrvs_.push_back({conv, {colorSrv_[0], colorSrv_[1], colorSrv_[2]}});
 }
 
 ID3D11ShaderResourceView* Renderer::CmykSrv(const std::shared_ptr<const CmykTable>& table)
@@ -1126,6 +1134,25 @@ void Renderer::BeginFrame(float r, float g, float b)
     context_->RSSetViewports(1, &vp);
 }
 
+// How far the picture's colours lie outside the monitor's: measured when it is first drawn through this conversion.
+GamutFit Renderer::FitOf(GpuImage& gpu, const Image& img) const
+{
+    GamutFit fit{};
+    if (!colorConv_ || output_.hdr || !GamutFitOn()) return fit;
+    if (gpu.fitConv != colorConv_->id) {
+        const double t0 = NowMs();
+        gpu.reach = colorConv_->FitOf(img);
+        gpu.fitConv = colorConv_->id;
+        if (colorConv_->most.On() && LogEnabled())
+            Log("colours outside the monitor's: %.2f below, %.2f above of at most %.2f, %.2f, measured in %.1f ms", gpu.reach.low, gpu.reach.high,
+                colorConv_->most.low, colorConv_->most.high, NowMs() - t0);
+    }
+    fit = gpu.reach;
+    // An HDR monitor shows a colour brighter than SDR white as it is.
+    if (output_.wide && output_.peakNits >= output_.sdrWhiteNits * fit.high) fit.high = 1;
+    return fit;
+}
+
 void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
                          const UpscaledParts& upscaled)
 {
@@ -1135,27 +1162,14 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
     };
     ++frame_;
     streamPending_ = streamAwaited_ = false;
-    // How far the picture's colours lie outside the monitor's: measured when it is first drawn through this conversion.
-    fit_ = {};
-    if (colorConv_ && !output_.hdr && GamutFitOn()) {
-        if (gpu.fitConv != colorConv_->id) {
-            const double t0 = NowMs();
-            gpu.reach = colorConv_->FitOf(img);
-            gpu.fitConv = colorConv_->id;
-            if (colorConv_->most.On() && LogEnabled())
-                Log("colours outside the monitor's: %.2f below, %.2f above of at most %.2f, %.2f, measured in %.1f ms", gpu.reach.low, gpu.reach.high,
-                    colorConv_->most.low, colorConv_->most.high, NowMs() - t0);
-        }
-        fit_ = gpu.reach;
-        // An HDR monitor shows a colour brighter than SDR white as it is.
-        if (output_.wide && output_.peakNits >= output_.sdrWhiteNits * fit_.high) fit_.high = 1;
-    }
+    streamSpentMs_ = 0;
+    fit_ = FitOf(gpu, img);
     AdjustConstants noCurve;
     adjust = BindCurves(adjust, curve, noCurve);
     // Only the streamed image on screen keeps tiles beyond its pinned levels; the one before it those that show it whole
-    // (a step back is as quick as a step on: TrimStreamed).
+    // (a step back is as quick as a step on: TrimStreamed). One still on screen beside it keeps them all.
     if (const GpuImagePtr last = lastStreamed_.lock(); last && last.get() != &gpu) {
-        ReleaseStreamTiles(*last, FitLevel(*last, last->fitMost));
+        if (!Beside(last.get())) ReleaseStreamTiles(*last, FitLevel(*last, last->fitMost));
         lastStreamed_.reset();
     }
     if (gpu.streamed) {
@@ -1167,6 +1181,49 @@ void Renderer::DrawImage(GpuImage& gpu, const Image& img, const ViewState& view,
     streamSettled_ = true;
     DrawWhole(gpu, img, view, adjust);
     drawUpscaled();
+}
+
+bool Renderer::Beside(const GpuImage* gpu) const
+{
+    return std::any_of(beside_.begin(), beside_.end(), [&](const std::weak_ptr<GpuImage>& b) { return b.lock().get() == gpu; });
+}
+
+void Renderer::KeepBeside(const GpuImage* shown, const std::vector<GpuImagePtr>& images)
+{
+    if (beside_.empty() && images.empty()) return;
+    for (const std::weak_ptr<GpuImage>& b : beside_) {
+        const GpuImagePtr g = b.lock();
+        if (!g || g.get() == shown || g == lastStreamed_.lock() || std::find(images.begin(), images.end(), g) != images.end()) continue;
+        ReleaseStreamTiles(*g, FitLevel(*g, g->fitMost));
+    }
+    beside_.clear();
+    for (const GpuImagePtr& g : images)
+        if (g && g->streamed && g.get() != shown) beside_.push_back(g);
+}
+
+void Renderer::DrawBeside(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve)
+{
+    const GamutFit fit = fit_;
+    fit_ = FitOf(gpu, img);
+    AdjustConstants noCurve;
+    adjust = BindCurves(adjust, curve, noCurve);
+    if (gpu.streamed) {
+        const std::weak_ptr<GpuImage> shown = lastStreamed_;
+        const bool pending = streamPending_, awaited = streamAwaited_;
+        const double since = awaitedSince_;
+        streamPending_ = streamAwaited_ = false;
+        drawingBeside_ = true;
+        DrawStreamed(gpu, img, view, adjust);
+        drawingBeside_ = false;
+        awaitedSince_ = since;
+        lastStreamed_ = shown;
+        streamPending_ |= pending;
+        streamAwaited_ |= awaited;
+        streamSettled_ = !streamPending_ && !streamAwaited_;
+    } else {
+        DrawWhole(gpu, img, view, adjust);
+    }
+    fit_ = fit;
 }
 
 const AdjustConstants* Renderer::BindCurves(const AdjustConstants* adjust, const CurveTable* curve, AdjustConstants& without)
@@ -1688,6 +1745,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
     Range need{};
     std::vector<size_t> missing;
     uint64_t keepBudget = streamBudget_.load(std::memory_order_relaxed);  // at least the pinned level + screen + ring
+    if (drawingBeside_) keepBudget /= 4;
     const bool any = visible(wl, 5.0, need);
     const bool fromFile = gpu.fetch && wl.shift < gpu.baseShift;
     std::vector<TileFetcher::Key> asked;
@@ -1725,7 +1783,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
                 order.emplace_back(dx * dx + dy * dy, i);
             }
         std::sort(order.begin(), order.end());
-        const double t0 = NowMs();
+        const double t0 = NowMs() - streamSpentMs_;
         size_t uploaded = 0;
         bool failed = false, more = false;
         for (const auto& [d, i] : order) {
@@ -1740,6 +1798,7 @@ void Renderer::DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& vi
             missing.push_back(i);
             if (r < 0 && !fromFile) failed = true;  // (one that cannot be read leaves the others)
         }
+        streamSpentMs_ = NowMs() - t0;
         if (more && !failed) streamPending_ = true;
         streamAwaited_ = !asked.empty();
         if (uploaded && LogEnabled())
@@ -1906,7 +1965,7 @@ bool Renderer::CaptureBackBuffer(std::vector<uint8_t>& rgb, UINT& w, UINT& h, st
 
 bool Renderer::RenderView(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
                           const std::shared_ptr<const ColorConversion>& conv, UINT x, UINT y, UINT w, UINT h, std::vector<uint8_t>& rgb,
-                          bool& partial)
+                          bool& partial, const std::function<void()>& more)
 {
     partial = false;
     if (!device_ || !rtv_ || !w || !h || x + w > width_ || y + h > height_) return false;
@@ -1944,6 +2003,7 @@ bool Renderer::RenderView(GpuImage& gpu, const Image& img, const ViewState& view
     const D3D11_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
     context_->RSSetViewports(1, &vp);
     DrawImage(gpu, img, view, adjust, curve);
+    if (more) more();
     partial = streamPending_ || streamAwaited_;
     drawRtv_ = nullptr;
     context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);

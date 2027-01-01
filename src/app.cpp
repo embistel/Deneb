@@ -63,6 +63,7 @@ constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings
 // bits 48..55 the buttons held, bit 56: the report has them (else it has no axes).
 constexpr UINT WM_APP_SPACE = WM_APP + 15;
 // WM_APP + 17: App::kMsgUpscaled; timers 44, 45: App::kTimerUpscale* (upscaleview.cpp)
+// WM_APP + 18: App::kMsgStripThumbs; timer 46: App::kTimerStrip (strip.cpp)
 constexpr UINT WM_APP_TILES = WM_APP + 16;        // tiles of a picture too large for the memory have been read (TileFetcher)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
@@ -130,6 +131,9 @@ constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera 
 constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Settings > Remember window position
 constexpr UINT IDM_NAVIGATOR = 0x1A80;        // View > Navigator
+constexpr UINT IDM_FIT_WIDTH = 0x1B80;        // View > Fit to width (0x1A90 is kTitleBarCommand)
+constexpr UINT IDM_CONTINUOUS = 0x1AB0;       // View > Continuous frames
+constexpr UINT IDM_NEXT_FRAME = 0x1AC0;       // + 16 * Edge: View > Next frame > Left, Right, Above, Below (0x1AC0..0x1AF0)
 constexpr UINT IDM_FIT_UPSCALE = 0x1AA0;      // Settings > Enlarge small images to the window
 constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Settings > Fit the window on Next / Previous
 constexpr UINT IDM_ZOOMED_IN = 0x1F70;        // + 16 * ZoomIn: View > Zoomed in
@@ -471,6 +475,12 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
         settings_.navigator = shot_.navigator != L"off" && shot_.navigator != L"0";
         for (uint32_t i = 0; i < 4; ++i)
             if (shot_.navigator == kCorners[i]) settings_.navigatorCorner = Corner(i);
+    }
+    if (!shot_.continuous.empty()) {
+        static const wchar_t* const kNext[] = {L"left", L"right", L"above", L"below"};
+        settings_.continuous = shot_.continuous != L"off" && shot_.continuous != L"0";
+        for (uint32_t i = 0; i < 4; ++i)
+            if (shot_.continuous == kNext[i]) settings_.nextFrame = Edge(i);
     }
     if (!shot_.titleBar.empty()) settings_.titleBar = shot_.titleBar != L"off" && shot_.titleBar != L"0";
     if (!shot_.fitUpscale.empty()) settings_.fitUpscale = shot_.fitUpscale != L"off" && shot_.fitUpscale != L"0";
@@ -988,10 +998,10 @@ void App::FitWindowToImage()
 }
 
 // Settings > Fit the window on Next / Previous: the window as a file opens in (OpeningZoom), the view fitted to
-// it. Not with the browse list up, in full screen, maximized or minimized.
+// it. Not with the browse list up, in full screen, maximized or minimized, nor fitted to the width (W): the window keeps its own.
 void App::SizeWindowToNext()
 {
-    if (!image_ || !shot_.out.empty() || fullscreen_ || browse_.on || !IsWindowVisible(hwnd_) || IsZoomed(hwnd_) || IsIconic(hwnd_)) return;
+    if (!image_ || !shot_.out.empty() || (autoFit_ && fitWidth_) || fullscreen_ || browse_.on || !IsWindowVisible(hwnd_) || IsZoomed(hwnd_) || IsIconic(hwnd_)) return;
     SizeWindowToImage(OpeningZoom(DisplayWidth(), DisplayHeight(), WorkArea(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST))));
     AutoFit(settings_.fitUpscale);
     Invalidate();
@@ -1071,7 +1081,10 @@ void App::OpenPath(const std::wstring& path)
     navDir_ = 1;
     currentPath_ = p;
     autoFit_ = true;
+    fitWidth_ = midFitWidth_ = false;
     original_.reset();
+    stripTo_.clear();
+    stripMiddle_ = -1;
     loader_.Request({p});
     if (EntryPtr e = loader_.Get(p)) ShowEntry(e);
     else { shown_.reset(); image_.reset(); gpu_.reset(); }
@@ -1333,6 +1346,13 @@ void App::OnLoaded()
 {
     if (currentPath_.empty()) return;
     if (pageThumbsStarted_) pageThumbs_.Retry();  // the page row's thumbnails of pages the loader was reading
+    if (!stripTo_.empty() && stripTo_ == CurrentSource() && image_)  // (continuous frames: one that cannot be read is passed over)
+        if (const EntryPtr to = loader_.Get(stripTo_); to && !to->image) {
+            StripStay();
+            RequestAround();
+            Invalidate();
+            return;
+        }
     EntryPtr e = loader_.GetShowable(CurrentSource());
     if (e && e->done && !e->uploading) {
         if (e != shown_ || shownIsPreview_) {
@@ -1352,6 +1372,18 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
 {
     if (!shot_.out.empty() && !preview && e->done && !e->image && e->path == CurrentSource())
         ShotFailed(L"cannot open " + currentPath_ + L": " + Utf8ToWide(e->error.empty() ? "decode failed" : e->error));
+    // The frame the view was moved onto (continuous frames): it stays where it is on screen, not fitted nor put where the last was.
+    StripFrame place;
+    bool placed = false;
+    if (!stripTo_.empty() && stripTo_ == e->path)
+        if (const ImagePtr& to = preview ? e->preview : e->image) placed = StripPlace(e->path, *to, place);
+    if (!placed || !preview) stripTo_.clear();
+    const std::wstring stripFrom = placed ? ShownPath() : std::wstring();
+    const ViewState viewWas = view_;
+    if (!placed && !(shown_ && shown_->path == e->path)) {
+        stripMiddle_ = -1;
+        stripRoiOf_.clear();
+    }
     StopAnimation();
     const bool sameFile = shown_ && !_wcsicmp(SourceFile(shown_->path).c_str(), SourceFile(e->path).c_str());
     if (!sameFile) {
@@ -1360,6 +1392,8 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         tagClick_ = false;
     }
     const ImagePtr prev = image_;
+    const bool stillIt = prev && (shown_ ? shown_->path : reloaded_) == e->path;
+    reloaded_.clear();
     shown_ = e;
     shownIsPreview_ = preview;
     original_.reset();
@@ -1392,13 +1426,15 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         // that is the same size).
         const bool sameShown = prev && (OrientationSwaps(prevOrient) ? prev->FullHeight() : prev->FullWidth()) == DisplayWidth() &&
                                (OrientationSwaps(prevOrient) ? prev->FullWidth() : prev->FullHeight()) == DisplayHeight();
+        const bool hadRoi = hasRoi_;
         if (!sameSize) {
             hasRoi_ = false;
             if (view_.channelMode > image_->srcChannels &&
                 !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4 || image_->IsCmyk())))
                 view_.channelMode = 0;
         }
-        fitted = autoFit_ || !sameShown;
+        if (!autoFit_) fitWidth_ = false;  // (zoomed since)
+        fitted = !placed && (autoFit_ || !sameShown);
         if (prev && fitted && !autoFit_ && sameFile && Comic()) {
             // Zoomed into a comic book whose pages are not all of one size: this one as wide on screen as the last, at the
             // same place of it.
@@ -1411,9 +1447,25 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
             fitted = false;
         }
         // Enlarged to the window with that option, but for a page or the full image of a file taken back to 100% (Reset zoom).
-        if (fitted) AutoFit(settings_.fitUpscale && (!sameFile || !autoFit_ || fitUpscale_));
-        ClampView();
+        if (fitted && fitWidth_ && stillIt) Refit();  // (its full image after the preview, or read again: where it was panned to)
+        else if (fitted) AutoFit(settings_.fitUpscale && (!sameFile || !autoFit_ || fitUpscale_));
+        if (placed) {
+            if (stripFrom != e->path) {
+                hasRoi_ = hadRoi;
+                StripParkRoi(stripFrom);
+                StripTakeRoi(e->path);
+            }
+            StripRebase(place, prev.get());
+        } else {
+            ClampView();
+        }
         FitStretch();
+        if (placed && StripSharesWindow(*prev, *img)) {  // the strip goes on through the same values' window
+            std::copy(viewWas.lo, viewWas.lo + 4, view_.lo);
+            std::copy(viewWas.hi, viewWas.hi + 4, view_.hi);
+            std::copy(viewWas.mid, viewWas.mid + 3, view_.mid);
+            view_.colorManage = viewWas.colorManage;
+        }
         if (!preview) AutoColorOnOpen(savedOverThis);
         if (!preview && bandsAsked_) SayBands(*img);
     } else {
@@ -1454,7 +1506,8 @@ void App::Navigate(int target, bool request)
         return;
     }
     if (target == index_ && shown_) return;
-    sizeOnShow_ = settings_.resizeOnNext;  // Settings > Fit the window on Next / Previous (ShowEntry)
+    if (!stripGoing_) stripTo_.clear();
+    sizeOnShow_ = settings_.resizeOnNext && !stripGoing_;  // Settings > Fit the window on Next / Previous (ShowEntry)
     StopAnimation();
     ResetPages();
     navDir_ = target >= index_ ? 1 : -1;
@@ -1479,6 +1532,8 @@ void App::RequestAround()
     if (files_.empty() || index_ < 0) return;
     KeepComic(currentPath_);
     std::vector<std::wstring> want{CurrentSource()};
+    // Continuous frames: the two on either side are on screen with this one, first those next to it.
+    const bool strip = settings_.continuous;
     // A camera RAW's second page (the camera's picture) only when asked for: read ahead, every RAW opened would decode
     // a 25 to 45 MP JPEG beside it (a tenth of a second, 100 MB of the cache).
     if (MultiPage() && !IsRawFileName(currentPath_)) {
@@ -1490,8 +1545,11 @@ void App::RequestAround()
         };
         // (A comic book's are turned faster, and as it is riffled through a few are passed while one is put on the GPU.)
         const int ahead = !Comic() ? 2 : riffle_.dir || riffle_.coast ? 8 : 3;
-        for (int k = 1; k <= ahead; ++k) page(int(page_) + k * pageDir_);
-        page(int(page_) - pageDir_);
+        if (strip)
+            for (int k = 1; k <= 2; ++k)
+                for (const int side : {pageDir_, -pageDir_}) page(int(page_) + side * k);
+        for (int k = strip ? 3 : 1; k <= ahead; ++k) page(int(page_) + k * pageDir_);
+        if (!strip) page(int(page_) - pageDir_);
     }
     const int n = int(files_.size());
     // With Settings > Loop through the folder the ones round the end too, so going round is as quick as going on.
@@ -1500,6 +1558,9 @@ void App::RequestAround()
         if (i < 0 || i >= n || i == index_) return;
         if (std::find(want.begin(), want.end(), files_[size_t(i)]) == want.end()) want.push_back(files_[size_t(i)]);
     };
+    if (strip && !(MultiPage() && !IsRawFileName(currentPath_)))
+        for (int k = 1; k <= 2; ++k)
+            for (const int side : {navDir_, -navDir_}) readAhead(index_ + side * k);
     for (int k = 1; k <= 3; ++k) readAhead(index_ + navDir_ * k);
     readAhead(index_ - navDir_);
     const size_t nearEnd = want.size();
@@ -1574,8 +1635,8 @@ void App::UpdateTitle()
 void App::StartAnimation()
 {
     StopAnimation();
-    if (!shown_ || shownIsPreview_ || !shown_->image || !shown_->image->animated || original_ || (!shot_.out.empty() && !shot_.pageRow))
-        return;  // (a shot: a still, but for --page-row: the frames' row)
+    if (!shown_ || shownIsPreview_ || !shown_->image || !shown_->image->animated || original_ || (!shot_.out.empty() && !shot_.pageRow && shot_.continuous.empty()))
+        return;  // (a shot: a still, but for --page-row: the frames' row, and --continuous)
     ++animToken_;
     animIndex_ = 0;
     animDueMs_ = -1;
@@ -1680,9 +1741,15 @@ void App::ShowAnimFrame(AnimFrame& f)
     } else {
         gpu_.reset();  // software display paints image_
     }
+    StripFrame place;  // (continuous frames: the one the view was moved onto stays where it is)
+    const StripKind strip = stripToFrame_ == int(f.index) ? StripNow() : StripKind::None;
+    const bool placed = strip == StripKind::Frames && StripPlaceOf(strip, int(f.index), place);
+    stripToFrame_ = -1;
+    if (!placed) stripMiddle_ = -1;
     ImagePtr prev = std::move(image_);
     image_ = std::move(f.image);
     animIndex_ = f.index;
+    if (placed) StripRebase(place, prev.get());
     animDelay_ = f.delayMs;
     animShownMs_ = NowMs();
     if (!prev || prev->width != image_->width || prev->height != image_->height) {
@@ -1819,6 +1886,7 @@ void App::ResetPages()
 void App::ShowPage(uint32_t page, int dir)
 {
     if (!MultiPage() || page >= pageCount_ || page == page_ || currentPath_.empty()) return;
+    if (!stripGoing_) stripTo_.clear();
     pageDir_ = dir ? dir : page > page_ ? 1 : -1;
     page_ = page;
     EntryPtr cached = loader_.Get(CurrentSource());
@@ -1908,8 +1976,15 @@ void App::TogglePlay()
 void App::AutoFit(bool allowUpscale)
 {
     if (!image_) return;
-    fitUpscale_ = allowUpscale;
     const double vw = clientW_, vh = clientH_, iw = DisplayWidth(), ih = DisplayHeight();
+    if (fitWidth_) {  // from its top, where it is higher than the window; else in the middle
+        view_.zoom = WidthZoom();
+        view_.originX = (vw - iw * view_.zoom) * 0.5;
+        view_.originY = std::max((vh - ih * view_.zoom) * 0.5, 0.0);
+        ClampView();
+        return;
+    }
+    fitUpscale_ = allowUpscale;
     double z = FitZoom();
     if (!allowUpscale) z = std::min(z, 1.0);
     view_.zoom = std::min(z, kMaxZoom);
@@ -1918,13 +1993,51 @@ void App::AutoFit(bool allowUpscale)
     ClampView();
 }
 
-void App::Refit() { AutoFit(settings_.fitUpscale && fitUpscale_); }
+void App::Refit()
+{
+    if (!fitWidth_ || !image_) { AutoFit(settings_.fitUpscale && fitUpscale_); return; }
+    // To the width: what is at the window's top stays there.
+    const double z = WidthZoom();
+    view_.originY *= z / view_.zoom;
+    view_.zoom = z;
+    view_.originX = (clientW_ - DisplayWidth() * z) * 0.5;
+    ClampView();
+}
+
+void App::FitWhole(bool allowUpscale)
+{
+    autoFit_ = true;
+    fitWidth_ = midFitWidth_ = false;
+    AutoFit(allowUpscale);
+}
+
+// View > Fit to width (W): the image as wide as the window, small ones enlarged, and every one after it, until the zoom is
+// changed or the whole image is fitted (F, 0). From the whole image it begins at the top; zoomed in, what is at the
+// window's middle stays at that height.
+void App::FitToWidth()
+{
+    if (!image_) return;
+    const bool whole = autoFit_ && !fitWidth_, already = autoFit_ && fitWidth_;
+    const double iy = (clientH_ * 0.5 - view_.originY) / view_.zoom;
+    autoFit_ = fitWidth_ = true;
+    midFitWidth_ = false;
+    if (already) {
+        Refit();
+    } else {
+        AutoFit(true);
+        if (!whole) {
+            view_.originY = clientH_ * 0.5 - iy * view_.zoom;
+            ClampView();
+        }
+    }
+    Invalidate();
+}
 
 void App::SetFitUpscale(bool on)
 {
     settings_.fitUpscale = on;
     Remember(L"fit-upscale");
-    if (autoFit_) AutoFit(on);
+    if (autoFit_ && !fitWidth_) AutoFit(on);
     Log("small images %s", on ? "enlarged to the window" : "at 100%");
     Toast(on ? L"Images smaller than the window are enlarged to it" : L"Images smaller than the window open at 100 %", 1500);
     Invalidate();
@@ -1936,6 +2049,8 @@ double App::FitZoom() const
     return std::min(std::max(clientW_, 1) / double(DisplayWidth()), std::max(clientH_, 1) / double(DisplayHeight()));
 }
 
+double App::WidthZoom() const { return std::min(std::max(clientW_, 1) / double(DisplayWidth()), kMaxZoom); }
+
 // How far out the view goes: the whole of the image can always be seen.
 double App::MinZoom() const { return std::min(kMinZoom, FitZoom()); }
 double App::LowestLevel() const { return std::min(kLowestLevel, FitZoom()); }
@@ -1943,10 +2058,14 @@ double App::LowestLevel() const { return std::min(kLowestLevel, FitZoom()); }
 void App::ClampView()
 {
     if (!image_) return;
-    const double vw = clientW_, vh = clientH_;
-    const double w = DisplayWidth() * view_.zoom, h = DisplayHeight() * view_.zoom;
-    view_.originX = w <= vw ? (vw - w) * 0.5 : std::clamp(view_.originX, vw - w, 0.0);
-    view_.originY = h <= vh ? (vh - h) * 0.5 : std::clamp(view_.originY, vh - h, 0.0);
+    if (const StripKind strip = StripNow(); strip != StripKind::None) {
+        ClampStrip(strip);
+    } else {
+        const double vw = clientW_, vh = clientH_;
+        const double w = DisplayWidth() * view_.zoom, h = DisplayHeight() * view_.zoom;
+        view_.originX = w <= vw ? (vw - w) * 0.5 : std::clamp(view_.originX, vw - w, 0.0);
+        view_.originY = h <= vh ? (vh - h) * 0.5 : std::clamp(view_.originY, vh - h, 0.0);
+    }
     if (view_.zoom >= 1.0) {  // pixel-aligned cells for crisp nearest-neighbour
         view_.originX = std::round(view_.originX);
         view_.originY = std::round(view_.originY);
@@ -2155,7 +2274,7 @@ void App::FitStretch()
     lockApplied_ = false;
     stretchFlat_ = false;
     // (A lock is a stretch: a gray view's alone, as ShownStretch has it.)
-    if (lock_.on && StretchView() && img.type == lock_.type && img.NominalMax() == lock_.nominal && img.isGray == lock_.gray) {
+    if (lock_.on && StretchView() && img.type == lock_.type && (img.NominalMax() == lock_.nominal || (img.depthGuessed && lock_.guessed)) && img.isGray == lock_.gray) {
         std::copy(lock_.lo, lock_.lo + 4, view_.lo);
         std::copy(lock_.hi, lock_.hi + 4, view_.hi);
         std::copy(lock_.mid, lock_.mid + 3, view_.mid);
@@ -2193,7 +2312,9 @@ void App::FitStretch()
         // A gray view's alone and a Bayer frame's sites (ShownStretch): a gray image's one channel, or one channel of a
         // colour image shown by itself, fitted to that channel's own statistics (unlinked; a frame's sites each by their
         // colour's, so its sky comes out grey and not as green as the sensor saw it).
-        const Stretch st = AutoStretch(img, stretchStats_, false);
+        StretchStats stats = stretchStats_;
+        if (img.depthGuessed) stats.base1 = std::max(stats.base1, StripNominal(img));  // (room for the deepest frame of a strip)
+        const Stretch st = AutoStretch(img, stats, false);
         view_.colorManage = false;
         for (int c = 0; c < 3; ++c) {
             view_.lo[c] = st.lo[c];
@@ -2220,7 +2341,7 @@ void App::FitStretch()
         for (uint32_t c = 0; c < std::min(img.channels, 3u); ++c)
             if (img.maxV[c] > 1.0f || img.minV[c] < 0.0f) useAuto = true;
     }
-    float lo = 0, hi = nominal;
+    float lo = 0, hi = float(StripNominal(img));
     if (useAuto) {
         const uint32_t colorCh = img.isGray ? 1u : img.IsRawBayer() ? 3u : img.channels;  // a mosaic's statistics are of its demosaiced pixels
         lo = img.minV[0];
@@ -2980,33 +3101,48 @@ void App::CopySelection()
 // Copy view (Ctrl+Shift+C): the part of the image the window shows, as Deneb draws it there (zoom, rotation, filter,
 // adjustments, colour map, pixel grid and values), drawn again on its own, nothing that is drawn over it (marks,
 // panels, icons): an sRGB bitmap. The image's colours go to sRGB's, not the monitor's; an HDR image is as on an SDR
-// monitor.
-void App::CopyView()
+// monitor. Of continuous frames, those beside it that are drawn from their pixels as well (not the thumbnails).
+bool App::ViewPixels(std::vector<uint8_t>& rgb, uint32_t& cw, uint32_t& ch, bool& partial, const wchar_t*& why)
 {
-    if (!image_ || !gpu_ || !swapReady_) { Toast(L"Copy view: no image on screen"); return; }
-    const double t0 = NowMs();
+    if (!image_ || !gpu_ || !swapReady_) { why = L"Copy view: no image on screen"; return false; }
     const int w = int(renderer_.Width()), h = int(renderer_.Height());
-    const double right = view_.originX + DisplayWidth() * view_.zoom, bottom = view_.originY + DisplayHeight() * view_.zoom;
-    const int x0 = std::clamp(int(std::lround(view_.originX)), 0, w), y0 = std::clamp(int(std::lround(view_.originY)), 0, h);
-    const int x1 = std::clamp(int(std::lround(right)), 0, w), y1 = std::clamp(int(std::lround(bottom)), 0, h);
-    if (x1 <= x0 || y1 <= y0) { Toast(L"Copy view: the image is outside the window"); return; }
-    std::shared_ptr<const ColorConversion> conv;  // (null: drawn as stored, which is sRGB already)
-    std::string err;
-    if (settings_.colorManagement) {
-        const ColorProfile src = ImageProfile(*image_);
-        if (!src.IsSrgb()) conv = ColorConversion::Make(src, DisplayColorFromFile({}), err);
+    double left = view_.originX, top = view_.originY, right = left + DisplayWidth() * view_.zoom, bottom = top + DisplayHeight() * view_.zoom;
+    StripBegin();
+    for (const StripPicture& p : stripShown_) {
+        if (!p.gpu) continue;
+        left = std::min(left, p.frame.x);
+        top = std::min(top, p.frame.y);
+        right = std::max(right, p.frame.x + p.frame.w);
+        bottom = std::max(bottom, p.frame.y + p.frame.h);
     }
+    const int x0 = std::clamp(int(std::lround(left)), 0, w), y0 = std::clamp(int(std::lround(top)), 0, h);
+    const int x1 = std::clamp(int(std::lround(right)), 0, w), y1 = std::clamp(int(std::lround(bottom)), 0, h);
+    if (x1 <= x0 || y1 <= y0) { why = L"Copy view: the image is outside the window"; return false; }
+    const auto toSrgb = [this](const Image& img) {  // (null: drawn as stored, which is sRGB already)
+        std::string err;
+        const ColorProfile src = settings_.colorManagement ? ImageProfile(img) : ColorProfile{};
+        return !settings_.colorManagement || src.IsSrgb() ? nullptr : ColorConversion::Make(src, DisplayColorFromFile({}), err);
+    };
     AdjustConstants adjustConstants;
     CurveTable* curveTable = nullptr;
     const AdjustConstants* adjust = DrawAdjust(adjustConstants, curveTable);
-    const uint32_t cw = uint32_t(x1 - x0), ch = uint32_t(y1 - y0);
+    cw = uint32_t(x1 - x0);
+    ch = uint32_t(y1 - y0);
+    why = L"Copy view failed: the image could not be drawn";
+    return renderer_.RenderView(*gpu_, *image_, view_, adjust, curveTable, toSrgb(*image_), UINT(x0), UINT(y0), cw, ch, rgb, partial,
+                                [&] { StripDraw([&](const ImagePtr& img) { return toSrgb(*img); }); });
+}
+
+void App::CopyView()
+{
+    const double t0 = NowMs();
     std::vector<uint8_t> rgb;
+    uint32_t cw = 0, ch = 0;
     bool partial = false;
-    if (!renderer_.RenderView(*gpu_, *image_, view_, adjust, curveTable, conv, UINT(x0), UINT(y0), cw, ch, rgb, partial)) {
-        Toast(L"Copy view failed: the image could not be drawn", 2500);
-        return;
-    }
+    const wchar_t* why = L"";
+    if (!ViewPixels(rgb, cw, ch, partial, why)) { Toast(why, 2500); return; }
     const double t1 = NowMs();
+    std::string err;
     const bool copied = CopyRgbToClipboard(hwnd_, rgb.data(), cw, ch, err);
     Log("copy view %ux%u: drawn and read in %.1f ms, onto the clipboard in %.1f ms%s", cw, ch, t1 - t0, NowMs() - t1,
         partial ? " (tiles still to come)" : "");
@@ -3054,8 +3190,7 @@ void App::CropToSelection()
     cropX_ += roiX0_;      // regions of brightness / contrast are kept relative to the uncropped file
     cropY_ += roiY0_;
     cropWasLast_ = true;
-    autoFit_ = true;
-    AutoFit(true);
+    FitWhole(true);
     FitStretch();
     UpdateTitle();
     Toast(L"Cropped to " + std::to_wstring(crop->width) + L"×" + std::to_wstring(crop->height) + L"  (Ctrl+Z undo, Ctrl+S save, Ctrl+Shift+S save as)");
@@ -3072,8 +3207,7 @@ void App::UndoCrop()
     hasRoi_ = false;
     cropX_ = cropY_ = 0;
     cropWasLast_ = false;
-    autoFit_ = true;
-    AutoFit(settings_.fitUpscale);
+    FitWhole(settings_.fitUpscale);
     FitStretch();
     UpdateTitle();
     Invalidate();
@@ -3938,14 +4072,14 @@ const ShortName kShortNames[] = {
     {IDC_PAN, L"Hold: the mouse pans"}, {IDC_POPUP_MENU, L"Menu"}, {IDC_NO_ADJUST, L"Hold: unedited"},
     {IDM_OPEN, L"Open"}, {IDM_RENAME, L"Rename"}, {IDM_MOVE_TO, L"Move to"}, {IDM_COPY_TO, L"Copy to"}, {IDM_MOVE_LAST, L"Move to last"},
     {IDM_COPY_LAST, L"Copy to last"}, {IDM_COPY_FILE, L"Copy the file"}, {IDM_OPEN_EXTERNAL, L"External editor"}, {IDM_SAVE_AS, L"Save as"},
-    {IDM_SAVE_RESIZED, L"Save resized"}, {IDM_SAVE_TO, L"Save to"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"},
+    {IDM_SAVE_RESIZED, L"Save resized"}, {IDM_SAVE_TO, L"Save to"}, {IDM_FIT_WIDTH, L"Fit to width"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"},
     {IDM_ROTATE_CCW, L"Rotate left"},
     {IDM_FLIP_H, L"Flip left-right"}, {IDM_FLIP_V, L"Flip up-down"}, {IDM_SHOW_TAGS, L"Show tags"}, {IDM_LENS, L"Lens correction"},
     {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
     {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"}, {IDM_PRESET_SAVE, L"Save preset"},
     {IDM_MEASURE, L"Row profile"}, {IDM_MEASURE + 16, L"Column profile"}, {IDM_MEASURE + 32, L"Region statistics"}, {IDM_HELP, L"This help"},
     {IDM_FILTER, L"Smooth or pixels"}, {IDM_ZOOMED_NEXT, L"Pixels to smooth"}, {IDM_ZOOMED_PREV, L"Smooth to pixels"},
-    {IDM_UPSCALED, L"Upscaled"},
+    {IDM_UPSCALED, L"Upscaled"}, {IDM_CONTINUOUS, L"Joined frames"},
     {IDM_SETTINGS, L"Settings"},
     {IDM_LABEL + 16, L"Red label"}, {IDM_LABEL + 32, L"Yellow label"}, {IDM_LABEL + 48, L"Green label"}, {IDM_LABEL + 64, L"Blue label"},
     {IDM_LABEL + 80, L"Purple label"},
@@ -4271,6 +4405,7 @@ void App::Reload()
     xmps_.erase(ToLower(currentPath_));  // read again with the image
     StopAnimation();
     for (uint32_t p = 0; p < std::max(pageCount_, 1u); ++p) loader_.Evict(PageSource(currentPath_, p));
+    reloaded_ = ShownPath();
     shown_.reset();
     loader_.Request({CurrentSource()});
     StartDirScan(currentPath_);
@@ -10957,9 +11092,26 @@ bool App::TakeShot()
             view_.originY = clientH_ * 0.5 - sy;
             autoFit_ = false;
             ClampView();
+        } else if (shot_.fitWidth) {
+            FitToWidth();
         }
         mouse_ = POINT{clientW_ / 2, clientH_ / 2};
         if (shot_.mouse[0] >= 0) mouse_ = POINT{shot_.mouse[0], shot_.mouse[1]};  // --mouse: there instead
+    }
+    if (settings_.continuous && !shot_.continuous.empty()) {  // --continuous: once the frames beside it are there (15 s at most)
+        static double since = 0;
+        static int drawn = 0;  // frames drawn since there was a strip, in this view
+        if (!since) since = NowMs();
+        if (image_->animated && player_.Active() && !animPaused_) {
+            animPaused_ = true;
+            clock_.Cancel();
+            animWaiting_ = false;
+        }
+        drawn = StripNow() != StripKind::None ? drawn + 1 : 0;
+        if (NowMs() - since < (drawn ? 15000 : 4000) && (drawn < 3 || !StripReady())) {
+            Invalidate();
+            return false;
+        }
     }
     if (shot_.pageRow) {  // --page-row: the row up, still, once the thumbnails shown are made (4 s at most)
         static double since = 0, asked = NowMs();
@@ -11075,6 +11227,7 @@ void App::Render()
     framePending_ = false;
     ValidateRect(hwnd_, nullptr);
     ZoomGlideStep();  // a wheel notch's zoom on its way: a step a frame (and the next frame asked for)
+    StripFollow();    // continuous frames: the one under the window's middle is the one on screen
     // --log: where a slow frame spent its time, from when it was asked for
     const double frameAsked = !LogEnabled() ? 0 : frameAsked_ ? frameAsked_ : NowMs();
     frameAsked_ = 0;
@@ -11105,7 +11258,8 @@ void App::Render()
     // While the browse list is up, its motion asks for frames (InvalidateOverlay) in which nothing of the image
     // changes: the image as drawn is kept aside and put back in them, not drawn again.
     StepEdgeParts();
-    const bool keepLayer = browse_.on || browse_.appear > 0 || pageRow_.on || pageRow_.appear > 0 || edgePartsMove_;
+    StripBegin();
+    const bool keepLayer = (browse_.on || browse_.appear > 0 || pageRow_.on || pageRow_.appear > 0 || edgePartsMove_) && !StripDrawn();
     const uint64_t epoch = sceneEpoch_;
     const Renderer::UpscaledParts upscaled = UpscaledNow();
     bool reused = false;
@@ -11143,6 +11297,10 @@ void App::Render()
     }
     if (image_ && gpu_ && !reused) {
         renderer_.DrawImage(*gpu_, *image_, view_, adjust, curveTable, upscaled);
+        if (StripDrawn()) {
+            StripDraw();
+            renderer_.SetColorConversion(colorConv_);
+        }
         if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
     }
     if (keepLayer && !reused) {
@@ -11157,7 +11315,9 @@ void App::Render()
     SyncThumbs();
     StepPageRow();
     SyncPageThumbs();
+    SyncStripThumbs();
     if (hud_.Begin()) {
+        DrawStripOverlay();
         // The info panel (and a toast) clear of what is at the left or top edge: the browse list, the frame slider, the
         // icon bar.
         float insetLeft = browse_.on && settings_.fileSlider == Edge::Left ? LayOutBrowse().box.right : 0.0f, insetTop = 0;
@@ -11262,7 +11422,9 @@ void App::Render()
             }
         }
         std::vector<float> scRgb;
-        if (shot_.gdi || renderer_.CaptureBackBuffer(rgb, w, h, &scRgb)) {
+        bool partial = false;
+        const wchar_t* why = L"";
+        if (shot_.gdi || (shot_.view ? ViewPixels(rgb, w, h, partial, why) : renderer_.CaptureBackBuffer(rgb, w, h, &scRgb))) {
             if (!scRgb.empty()) {
                 // HDR output: also the raw linear scRGB values (uint32 width, height, then float RGB rows).
                 Buffer raw;
@@ -11777,6 +11939,7 @@ void App::KeyMoveHold(int dir)
         const int dx = dir == 0 ? -1 : dir == 1 ? 1 : 0, dy = dir == 2 ? -1 : dir == 3 ? 1 : 0;
         view_.originX -= dx * clientW_ * 0.15;
         view_.originY -= dy * clientH_ * 0.15;
+        StripPanned();
         ClampView();
         Invalidate();
         return;
@@ -11819,6 +11982,7 @@ void App::KeyMoveStep()
     keyMove_.iy += dy * px / view_.zoom;
     view_.originX = mx - keyMove_.ix * view_.zoom;
     view_.originY = my - keyMove_.iy * view_.zoom;
+    StripPanned();
     ClampView();
     // An edge reached: the place follows, so holding on past it does not store up a way back.
     const double ix = (mx - view_.originX) / view_.zoom, iy = (my - view_.originY) / view_.zoom;
@@ -12113,8 +12277,8 @@ void App::DoCommand(uint32_t id)
     case IDC_PREV: Navigate(StepTarget(-1, keyRepeat_)); break;
     case IDC_FIRST: Navigate(0); break;
     case IDC_LAST: Navigate(int(files_.size()) - 1); break;
-    case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
-    case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
+    case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; StripPanned(); ClampView(); Invalidate(); break;
+    case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; StripPanned(); ClampView(); Invalidate(); break;
     case IDC_PAN_LEFT: case IDC_PAN_RIGHT: case IDC_PAN_UP: case IDC_PAN_DOWN: KeyMoveHold(int(id - IDC_PAN_LEFT)); break;
     case IDC_RESET_PANEL:  // once a press
         if (!keyRepeat_ && int(tool_) >= 1 && int(tool_) <= kToolCount && ToolsShown() && image_ && ToolUsable(tool_, true)) {
@@ -12458,6 +12622,7 @@ void App::CaptureStretchLock()
     lock_.colorManage = view_.colorManage;
     lock_.type = image_->type;
     lock_.nominal = image_->NominalMax();
+    lock_.guessed = image_->depthGuessed;
     lock_.gray = image_->isGray;
     lock_.stf = view_.Stretched() || (ShownStretch() == Stretching::Stf && !stretchFlat_);
     lock_.byHand = false;
@@ -12826,13 +12991,7 @@ void App::UpdateColorConversion()
     // would clip the colours the monitor has beyond it) and the table takes it to the monitor. On an sRGB one, and
     // with colour management off, as before: to sRGB, drawn as such.
     if (image_ && image_->color.Managed()) {
-        bool wide = false;
-        if (settings_.colorManagement && !renderer_.Output().hdr && target.key != "srgb") {
-            ColorProfile srgb;
-            srgb.key = "srgb";
-            std::string err;
-            wide = target.scRgb || ConversionFor(srgb, target, err) != nullptr;
-        }
+        const bool wide = ManagedWide(target);
         if (wide != imageProfileWide_) {
             imageProfile_ = ImageProfile(*image_, wide);
             imageProfileWide_ = wide;
@@ -12846,6 +13005,15 @@ void App::UpdateColorConversion()
     colorConvError_.clear();
     if (key.empty() || imageProfile_.key == target.key) return;
     colorConv_ = ConversionFor(imageProfile_, target, colorConvError_);
+}
+
+bool App::ManagedWide(const DisplayColor& target)
+{
+    if (!settings_.colorManagement || renderer_.Output().hdr || target.key == "srgb") return false;
+    ColorProfile srgb;
+    srgb.key = "srgb";
+    std::string err;
+    return target.scRgb || ConversionFor(srgb, target, err) != nullptr;
 }
 
 std::shared_ptr<const ColorConversion> App::SrgbConversion()
@@ -13029,6 +13197,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     static const wchar_t* const kLabelKeys[kLabelItems] = {L"", L"!6", L"!7", L"!8", L"!9", L""};
     for (uint32_t i = 0; i < kLabelItems; ++i) cmds.push_back({IDM_LABEL + 16 * i, L"File/Label", kLabelLabels[i], kLabelKeys[i]});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
+    cmds.push_back({IDM_FIT_WIDTH, L"View", L"Fit to wi&dth", L"W"});
     cmds.push_back({IDM_FIT_WINDOW, L"View", L"Fit &window to image", L"+F"});
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
@@ -13050,6 +13219,10 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_INFO, L"View", L"&Info panel", L"I", L"Config", L"Info panel"});
     cmds.push_back({IDM_STATUS, L"View", L"&Status panel", L"Tab", L"Config", L"Status panel"});
     cmds.push_back({IDM_NAVIGATOR, L"View", L"&Navigator", L"Z"});
+    cmds.push_back({IDM_CONTINUOUS, L"View", L"Continuous &frames", L"V"});
+    static const wchar_t* const kNextFrameItems[] = {L"&Left", L"&Right", L"&Above", L"&Below"};  // as Edge has them
+    for (const Edge e : {Edge::Bottom, Edge::Right, Edge::Top, Edge::Left})
+        cmds.push_back({IDM_NEXT_FRAME + 16 * uint32_t(e), L"View/Next frame", kNextFrameItems[uint32_t(e)], L""});
     cmds.push_back({kTitleBarCommand, L"View", L"Title ba&r", L"+Tab"});
     cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
@@ -13223,6 +13396,7 @@ void App::BuildWindowMenu()
     item(fileMenu_, IDM_SAVE_TO);
     viewMenu_ = CreatePopupMenu();
     item(viewMenu_, IDM_FIT);
+    item(viewMenu_, IDM_FIT_WIDTH);
     item(viewMenu_, IDM_FIT_WINDOW);
     item(viewMenu_, IDM_RESET_ZOOM);
     item(viewMenu_, IDM_ACTUAL);
@@ -13245,6 +13419,10 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_INFO);
     item(viewMenu_, IDM_STATUS);
     item(viewMenu_, IDM_NAVIGATOR);
+    item(viewMenu_, IDM_CONTINUOUS);
+    nextFrameMenu_ = CreatePopupMenu();
+    for (const Edge e : {Edge::Bottom, Edge::Right, Edge::Top, Edge::Left}) item(nextFrameMenu_, IDM_NEXT_FRAME + 16 * uint32_t(e));
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(nextFrameMenu_), L"Next frame &joined at");
     item(viewMenu_, kTitleBarCommand);
     colorMapMenu_ = CreatePopupMenu();
     // The colour maps, the stretch that takes the values over them and their bar (where the stretch is set by hand).
@@ -13351,6 +13529,8 @@ void App::SyncWindowMenu()
     CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_NAVIGATOR, MF_BYCOMMAND | (settings_.navigator ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_CONTINUOUS, MF_BYCOMMAND | (settings_.continuous ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(nextFrameMenu_, IDM_NEXT_FRAME, IDM_NEXT_FRAME + 16 * 3, IDM_NEXT_FRAME + 16 * uint32_t(settings_.nextFrame), MF_BYCOMMAND);
     CheckMenuItem(viewMenu_, kTitleBarCommand, MF_BYCOMMAND | (settings_.titleBar ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(viewMenu_, IDM_REDEVELOP, MF_BYCOMMAND | (ShowsEmbeddedRaw() ? MF_ENABLED : MF_GRAYED));
@@ -13454,6 +13634,8 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_INFO) SetInfo(!showInfo_);
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
     else if (id == IDM_NAVIGATOR) SetNavigator(!settings_.navigator);
+    else if (id == IDM_CONTINUOUS) SetContinuous(!settings_.continuous);
+    else if (id >= IDM_NEXT_FRAME && id < IDM_NEXT_FRAME + 16 * 4) SetNextFrame(Edge((id - IDM_NEXT_FRAME) / 16));
     else if (id == kTitleBarCommand) SetTitleBar(!settings_.titleBar);
     else if (id == IDM_FIT_UPSCALE) SetFitUpscale(!settings_.fitUpscale);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
@@ -13483,7 +13665,8 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_COPY_FILE) CopyShownFile();
     else if (id >= IDM_RATING && id < IDM_RATING + 16 * kRatingItems) SetRating((id - IDM_RATING) / 16 == 6 ? -1 : int(id - IDM_RATING) / 16);
     else if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) SetLabel(kLabelNames[(id - IDM_LABEL) / 16]);
-    else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
+    else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { FitWhole(id == IDM_FIT); Invalidate(); }
+    else if (id == IDM_FIT_WIDTH) FitToWidth();
     else if (id == IDM_FIT_WINDOW) FitWindowToImage();
     else if (id == IDM_REMEMBER_POS) SetRememberPosition(!settings_.rememberPosition);
     else if (id == IDM_RESIZE_ON_NEXT) SetResizeOnNext(!settings_.resizeOnNext);
@@ -13648,8 +13831,9 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     if (displayColorRead_ && monitor) ReadDisplayColor();
     if (s.colorManagement != was.colorManagement || monitor) UpdateColorConversion();
     SetGamutFit(s.fitGamut);
-    if (s.fitUpscale != was.fitUpscale && autoFit_) AutoFit(s.fitUpscale);
+    if (s.fitUpscale != was.fitUpscale && autoFit_ && !fitWidth_) AutoFit(s.fitUpscale);
     if (!s.navigator) NavigatorRelease();
+    if (s.continuous != was.continuous || s.nextFrame != was.nextFrame) StripChanged();
     if (s.titleBar != was.titleBar) ApplyTitleBar();
     if (!ToolBarShown()) toolHot_ = -1;
     if (!TagsShown()) tagHot_ = -1;
@@ -13920,6 +14104,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case kMsgThumbs:
         OnThumbs();
         return 0;
+    case kMsgStripThumbs:
+        OnStripThumbs();
+        return 0;
     case kMsgPageThumbs:
         OnPageThumbs();
         return 0;
@@ -14031,6 +14218,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Invalidate();
         } else if (wp == TIMER_PAGE) {
             OnPageTick();
+        } else if (wp == kTimerStrip) {
+            KillTimer(hwnd_, kTimerStrip);
+            if (StripDrawn()) Invalidate();
         } else if (wp == kTimerBrowseLoad || wp == kTimerBrowseConfirm) {
             OnBrowseTimer(wp);
         } else if (wp == kTimerPageRow) {
@@ -14186,6 +14376,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT) || (tool_ == Tool::Stats && ToolsShown());
         dragStart_ = POINT{x, y};
         SetCapture(hwnd_);
+        if (select && StripPans())  // on a frame beside the one on screen: that one's pixels are selected
+            if (const int on = StripFrameAt(x, y); on >= 0 && on != StripAt(StripNow())) StripGo(on);
         if (select && image_ && !Decoding()) {
             int ix, iy;
             ScreenToImage(x, y, ix, iy);
@@ -14199,7 +14391,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             tagClick_ = msg == WM_LBUTTONDOWN && tool_ == Tool::Tag && ToolsShown() && !Decoding() &&
                         WindowToTag(x + 0.5, y + 0.5, tagClickX_, tagClickY_);
             // No title bar, and all of the image in the window (nothing to pan): the drag moves the window.
-            windowDrag_ = msg == WM_LBUTTONDOWN && BarHidden() && !IsZoomed(hwnd_) && !BeyondWindow();
+            windowDrag_ = msg == WM_LBUTTONDOWN && BarHidden() && !IsZoomed(hwnd_) && !BeyondWindow() && !StripPans();
             if (LogEnabled()) { panLog_ = {}; panLog_.start = panLog_.last = NowMs(); }
             dragOriginX_ = view_.originX;
             dragOriginY_ = view_.originY;
@@ -14242,6 +14434,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             view_.originX = dragOriginX_ + (x - dragStart_.x);
             view_.originY = dragOriginY_ + (y - dragStart_.y);
+            if (std::abs(x - dragStart_.x) > 3 || std::abs(y - dragStart_.y) > 3) StripPanned();
             ClampView();
         } else if (selecting_ && image_) {
             int ix, iy;
@@ -14335,6 +14528,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         if (panning_ || selecting_) {
             const bool tagClick = tagClick_ && panning_ && msg == WM_LBUTTONUP;  // D: a click, not a pan
+            const bool click = panning_ && !keyPan_ && msg == WM_LBUTTONUP && std::abs(GET_X_LPARAM(lp) - dragStart_.x) <= 3 &&
+                               std::abs(GET_Y_LPARAM(lp) - dragStart_.y) <= 3;
             tagClick_ = false;
             if (panning_) LogPan();
             panning_ = selecting_ = false;
@@ -14343,6 +14538,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             ReleaseCapture();
             Invalidate();
             if (tagClick) AddTag(tagClickX_, tagClickY_);
+            else if (click && StripPans())  // a frame beside the one on screen: it is that from now on
+                if (const int on = StripFrameAt(int(dragStart_.x), int(dragStart_.y)); on >= 0) StripGo(on);
         }
         return 0;
     case WM_CAPTURECHANGED:
@@ -14399,8 +14596,15 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (LevelsAsk(x, y)) return 0;  // a handle of the levels strip: its values typed
         const bool whole = NavigatorAt(x, y);  // (there: about the window's centre)
-        if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, whole ? clientW_ * 0.5 : x, whole ? clientH_ * 0.5 : y);
-        else { autoFit_ = true; AutoFit(settings_.fitUpscale); Invalidate(); }
+        if (autoFit_ || view_.zoom < 0.999) {
+            midFitWidth_ = autoFit_ && fitWidth_;
+            ZoomAt(1.0, whole ? clientW_ * 0.5 : x, whole ? clientH_ * 0.5 : y);
+        } else if (midFitWidth_) {
+            FitToWidth();
+        } else {
+            FitWhole(settings_.fitUpscale);
+            Invalidate();
+        }
         return 0;
     }
     case WM_XBUTTONDOWN:

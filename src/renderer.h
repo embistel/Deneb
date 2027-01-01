@@ -269,6 +269,12 @@ public:
     const GamutFit& DrawnFit() const { return fit_; }
     void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr,
                    const CurveTable* curve = nullptr, const UpscaledParts& upscaled = {});
+    // Images beside the one on screen in the same frame (the frames before and after it: strip.cpp). KeepBeside first, with
+    // the image DrawImage is about to draw: the streamed ones among them keep their tiles, those of the last frame that are
+    // in neither let theirs go. Then each with DrawBeside, after DrawImage: what it asks for is added to StreamPending and
+    // StreamAwaited, and DrawnFit stays the image's. In the colours SetColorConversion has by then.
+    void KeepBeside(const GpuImage* shown, const std::vector<GpuImagePtr>& images);
+    void DrawBeside(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve);
     // The whole of the image just drawn once more, small, over it: at its own zoom, its top left corner at (left, top)
     // (the navigator). With the view's colours and turn, never its grid, values, sites or upscaled parts. A streamed image from
     // the levels that always stay on the GPU: no tile is asked for or let go for it.
@@ -300,10 +306,10 @@ public:
     // texture of the window's size of its own, as on an SDR display with conv's colours (the image's into sRGB; null:
     // as stored), and its rectangle (x, y, w, h) read back: 8-bit RGB, top-down. The window's frame, swap chain and
     // colour table are left as they were. Main thread only. partial: a streamed image's tiles for the view were not
-    // all on the GPU yet (drawn from a coarser level, as the window would be).
+    // all on the GPU yet (drawn from a coarser level, as the window would be). more: draws the images beside it there too.
     bool RenderView(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
                     const std::shared_ptr<const ColorConversion>& conv, UINT x, UINT y, UINT w, UINT h, std::vector<uint8_t>& rgb,
-                    bool& partial);
+                    bool& partial, const std::function<void()>& more = {});
 
     // Brightness / contrast baked in on the GPU (compute shader, feature level 11+): reads the tiles of gpu (the
     // image img) and writes the rectangle (x, y, w, h) of it into planes. Main thread only. False, with err, when
@@ -434,6 +440,11 @@ private:
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11ShaderResourceView> glyphSrv_;
     std::shared_ptr<const ColorConversion> colorConv_;  // SetColorConversion
+    struct ConversionSrv {  // the tables last used on the GPU: pictures of two profiles in one frame change them several times in it
+        std::shared_ptr<const ColorConversion> conv;
+        ComPtr<ID3D11ShaderResourceView> srv[3];
+    };
+    std::vector<ConversionSrv> convSrvs_;
     GamutFit fit_;                                      // of the picture being drawn, through it
     ComPtr<ID3D11ShaderResourceView> colorSrv_[3];      // its table (t11, 3D), curves in (t12) and out (t13)
     // A CMYK image's inks -> sRGB (t15, image.hlsl CmykColor): the table last drawn with, made when it changes.
@@ -471,6 +482,11 @@ private:
     double awaitedSince_ = 0;  // when a frame first lacked tiles still in the image's file (0: none lacks any); for the log
     std::function<void()> tilesRead_;
     std::weak_ptr<GpuImage> lastStreamed_;  // the streamed image last drawn: the others keep no tiles but those of FitLevel
+    std::vector<std::weak_ptr<GpuImage>> beside_;  // ... and those KeepBeside has
+    bool drawingBeside_ = false;            // DrawBeside: a smaller share of the budget than the image on screen's
+    double streamSpentMs_ = 0;              // this frame's uploads so far: one time for all of its images
+    bool Beside(const GpuImage* gpu) const;
+    GamutFit FitOf(GpuImage& gpu, const Image& img) const;
     Buffer streamScratch_;                  // a level-1 tile, reduced from the image on the CPU
 };
 

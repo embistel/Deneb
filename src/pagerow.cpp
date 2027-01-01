@@ -233,7 +233,8 @@ void App::PageRowGo(int i)
 void App::SyncPageThumbs()
 {
     // A comic book's from when it is on screen, so that they are there when the strip comes.
-    if (pageRow_.appear <= 0 && !(pageThumbsStarted_ && Comic())) return;
+    const bool strip = stripOf_ == StripKind::Frames && StripDrawn();  // (continuous frames: an animation's, too)
+    if (pageRow_.appear <= 0 && !strip && !(pageThumbsStarted_ && Comic())) return;
     if (RowFrames()) {
         const uint32_t px = RowThumbPx(), focus = animIndex_;
         if (px != pageRow_.framePx || focus != pageRow_.frameFocus) {

@@ -57,6 +57,9 @@ void Hud::SetDpiScale(float s)
     mono_.Reset();
     big_.Reset();
     badge_.Reset();
+    small_.Reset();
+    smallEllipsis_.Reset();
+    markTexts_.clear();
     dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, 13.0f * s, L"", &ui_);
     dwrite_->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -67,8 +70,14 @@ void Hud::SetDpiScale(float s)
         DWRITE_FONT_STRETCH_NORMAL, 13.0f * s, L"", &uiTrim_);
     dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, 10.0f * s, L"", &badge_);
-    for (IDWriteTextFormat* f : {ui_.Get(), mono_.Get(), big_.Get(), uiTrim_.Get(), badge_.Get()})
+    dwrite_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 11.0f * s, L"", &small_);
+    for (IDWriteTextFormat* f : {ui_.Get(), mono_.Get(), big_.Get(), uiTrim_.Get(), badge_.Get(), small_.Get()})
         if (f) f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    if (small_ && SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(small_.Get(), &smallEllipsis_))) {
+        const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        small_->SetTrimming(&trim, smallEllipsis_.Get());
+    }
     if (uiTrim_ && SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(uiTrim_.Get(), &ellipsis_))) {
         const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
         uiTrim_->SetTrimming(&trim, ellipsis_.Get());
@@ -1693,6 +1702,93 @@ void Hud::Navigator(const D2D1_RECT_F& map, const D2D1_RECT_F& seen, bool hot)
     frame(seen, -line - half);
     SetBrush(hot ? D2D1::ColorF(1.0f, 0.93f, 0.55f, 1.0f) : D2D1::ColorF(1.0f, 0.85f, 0.2f, 1.0f));  // the selection's yellow
     frame(seen, -half);
+}
+
+void Hud::StripPicture(const D2D1_RECT_F& box, const Thumb* thumb, int orientation, bool failed, float dim)
+{
+    ID2D1Bitmap1* bmp = thumb ? ThumbBitmap(*thumb) : nullptr;
+    if (bmp) {
+        // The thumbnail's pixels to the window's, by three of its corners.
+        const double tw = thumb->width, th = thumb->height;
+        const bool swaps = OrientationSwaps(orientation);
+        const double sx = (box.right - box.left) / (swaps ? th : tw), sy = (box.bottom - box.top) / (swaps ? tw : th);
+        double x0, y0, x1, y1, x2, y2;
+        ImageToOriented(orientation, tw, th, 0, 0, x0, y0);
+        ImageToOriented(orientation, tw, th, 1, 0, x1, y1);
+        ImageToOriented(orientation, tw, th, 0, 1, x2, y2);
+        dc_->SetTransform(D2D1::Matrix3x2F(float((x1 - x0) * sx), float((y1 - y0) * sy), float((x2 - x0) * sx), float((y2 - y0) * sy),
+                                           float(box.left + x0 * sx), float(box.top + y0 * sy)));
+        const D2D1_RECT_F all = D2D1::RectF(0, 0, float(tw), float(th));
+        dc_->DrawBitmap(bmp, &all, dim_, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
+        dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    } else {
+        SetBrush(D2D1::ColorF(0.16f, 0.17f, 0.19f, 1.0f));
+        dc_->FillRectangle(box, brush_.Get());
+        if (failed && std::min(box.right - box.left, box.bottom - box.top) > 24 * scale_) {
+            big_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            big_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            SetBrush(D2D1::ColorF(1, 1, 1, 0.45f));
+            dc_->DrawText(L"?", 1, big_.Get(), box, brush_.Get());
+        }
+    }
+    if (dim > 0) {
+        SetBrush(D2D1::ColorF(0, 0, 0, dim));
+        dc_->FillRectangle(box, brush_.Get());
+    }
+}
+
+void Hud::StripMark(const D2D1_RECT_F& box, const std::wstring& name, bool across, bool current)
+{
+    const float s = scale_, vw = float(renderer_->Width()), vh = float(renderer_->Height()), line = std::max(1.0f, std::round(s));
+    // At the frame's corner, or where that is out of the window at the edge it went out by, along the line; the line itself is
+    // seen only with the frame's beginning.
+    const float x = across ? box.left : std::max(box.left, 0.0f), y = across ? std::max(box.top, 0.0f) : box.top;
+    const float wide = std::min(box.right, vw) - std::max(x, 0.0f), high = std::min(box.bottom, vh) - std::max(y, 0.0f);
+    if ((across ? box.left < -line || box.right - box.left < 4 * s : box.top < -line || box.bottom - box.top < 4 * s) || wide <= 0 || high <= 0) return;
+    const float textH = 15 * s, pad = 5 * s;
+    const bool text = !name.empty() && (across ? box.right - box.left > 46 * s && high > 2 * textH : box.bottom - box.top > 2.6f * textH && wide > 46 * s);
+    float width = 0;
+    IDWriteTextLayout* layout = nullptr;
+    if (text) {
+        if (markTexts_.size() > 500) markTexts_.clear();
+        MarkText& t = markTexts_[name];
+        if (!t.layout) {
+            small_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            small_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            DWRITE_TEXT_METRICS m{};
+            if (SUCCEEDED(dwrite_->CreateTextLayout(name.c_str(), UINT32(name.size()), small_.Get(), 4096, textH + 2 * s, &t.layout)) &&
+                SUCCEEDED(t.layout->GetMetrics(&m)))
+                t.width = m.widthIncludingTrailingWhitespace;
+        }
+        layout = t.layout.Get();
+        width = std::min(std::ceil(t.width) + 2, std::min(wide, vw) - 2 * pad);
+        if (layout && layout->GetMaxWidth() != width) layout->SetMaxWidth(width);  // (cut short with "..." in a narrow frame)
+    }
+    const float a = current ? 0.95f : 0.62f;
+    const float length = across ? std::min(high, text ? textH + 2 * pad : 14 * s) : std::min(wide, text ? std::max(width + 2 * pad, 44 * s) : 30 * s);
+    const auto bar = [&](float from, float to, const D2D1_COLOR_F& c) {  // `from` to `to` px into the frame, along its edge
+        SetBrush(c);
+        dc_->FillRectangle(across ? D2D1::RectF(x + from, y, x + to, y + length) : D2D1::RectF(x, y + from, x + length, y + to), brush_.Get());
+    };
+    const D2D1_POINT_2F at = D2D1::Point2F(x + pad, y + (across ? 0 : line) + s);
+    if (layout) {
+        // A dark glow round the letters, close and dense to far and faint, under the line: it has to hold white letters on a
+        // comic page's white margin too, where the halo of the measure tools' numbers (Text) is too thin.
+        constexpr struct { float r, alpha, turn; } kRings[] = {{1.0f, 0.38f, 0.0f}, {2.2f, 0.18f, 0.3927f}, {3.6f, 0.09f, 0.0f}};
+        for (const auto& ring : kRings) {
+            SetBrush(D2D1::ColorF(0, 0, 0, ring.alpha * (current ? 1.0f : 0.9f)));
+            for (int i = 0; i < 8; ++i) {
+                const float turn = ring.turn + float(i) * 0.7854f;
+                dc_->DrawTextLayout(D2D1::Point2F(at.x + ring.r * s * std::cos(turn), at.y + ring.r * s * std::sin(turn)), layout, brush_.Get());
+            }
+        }
+    }
+    bar(line, 2 * line, D2D1::ColorF(0, 0, 0, 0.45f * a));
+    bar(-line, 0, D2D1::ColorF(0, 0, 0, 0.45f * a));
+    bar(0, line, D2D1::ColorF(1, 1, 1, a));
+    if (!layout) return;
+    SetBrush(D2D1::ColorF(1, 1, 1, current ? 0.97f : 0.82f));
+    dc_->DrawTextLayout(at, layout, brush_.Get());
 }
 
 void Hud::TitleStrip(const TitleStripView& v)

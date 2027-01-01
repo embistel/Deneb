@@ -55,6 +55,8 @@ public:
     // the row fills in before the frames are played.
     void WantThumbs(uint32_t px, uint32_t focus);
     std::shared_ptr<const Thumb> FrameThumb(uint32_t frame) const;
+    // A frame as decoded, when it is in memory (the frame cache, the frames decoded last): null when not. Only to be read.
+    ImagePtr FrameImage(uint32_t frame) const;
     uint32_t Loops() const;
     bool Ended() const;                  // the thread stopped (single frame or an error)
     std::string Error() const;

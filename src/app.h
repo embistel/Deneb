@@ -47,6 +47,7 @@ struct ShotOptions {
     int bayer = -2;            // --bayer off|file|RGGB|GRBG|GBRG|BGGR: DecodeOptions::bayer (-2: not given)
     uint32_t bands = 0;        // --bands b | r,g,b | ndvi .. | "(b4-b1)/(b4+b1)" | db, phase, intensity (DecodeOptions::bands)
     bool debugInfo = false;    // --debug-info: the info panel with its debug section (Deneb.ini debug_info=1)
+    bool view = false;         // what Copy view copies instead of the window
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
     std::wstring background;   // --background dark|black|gray|white
@@ -57,6 +58,8 @@ struct ShotOptions {
     std::wstring statusStyle;  // --status-style bar|island: Settings > Status panel style for this run
     std::wstring adjustStyle;  // --adjust-style pads|classic: Settings > Adjust panel style for this run
     std::wstring navigator;    // --navigator on|off|top-left|top-right|bottom-left|bottom-right: View > Navigator, in that corner
+    bool fitWidth = false;     // --fit-width: View > Fit to width
+    std::wstring continuous;   // --continuous off|below|right|above|left: View > Continuous frames, the next one there
     std::wstring titleBar;     // --title-bar on|off: View > Title bar (off, with --mouse at the top: its strip)
     std::wstring fitUpscale;   // --fit-upscale on|off: Settings > Enlarge small images for this run
     std::wstring pointerValue; // --pointer-value on|off: the point and pixel value under the pointer in the status panel
@@ -215,8 +218,11 @@ private:
     // view
     void AutoFit(bool allowUpscale);
     void Refit();                // a fitted view fitted again (the window's size, an animation's frame), enlarged as it was
+    void FitWhole(bool allowUpscale);  // the whole image fitted, whatever the view was
+    void FitToWidth();           // View > Fit to width (W)
     void SetFitUpscale(bool on);
     double FitZoom() const;
+    double WidthZoom() const;    // ... and at which it is as wide as the window
     double MinZoom() const;      // the furthest out of all
     double LowestLevel() const;  // ... and of the zoom levels
     void ClampView();
@@ -351,6 +357,7 @@ private:
     // The file on screen is a lossy JPEG decoded from its DCT blocks: a crop of it can be saved with no re-encoding.
     bool JpegCropPossible() const;
     void CopySelection();
+    bool ViewPixels(std::vector<uint8_t>& rgb, uint32_t& cw, uint32_t& ch, bool& partial, const wchar_t*& why);  // what it copies
     void CopyView();  // Ctrl+Shift+C
     // The adjustments of the file on screen as the image shader takes them (null: none); curve: their curve table
     // when they need one. For Render and Copy view.
@@ -876,6 +883,7 @@ private:
         bool colorManage = false;
         PixelType type = PixelType::U8;
         double nominal = 0;
+        bool guessed = false;  // that depth, by the image's largest value: the lock is for another such guess as well
         bool gray = false;
         bool stf = false;      // set in the STF (for the status bar)
         bool byHand = false;   // the window set by dragging the colour bar's ends (Manual): A goes back to auto
@@ -1282,6 +1290,9 @@ private:
 
     ViewState view_;
     bool autoFit_ = true;
+    bool fitWidth_ = false;  // with autoFit_: fitted to the window's width, not whole, and so the next images and pages are, from their tops
+    bool midFitWidth_ = false;  // a middle click went from that to 100%: the next goes back to it
+    std::wstring reloaded_;  // the source F5 reads again: it keeps its place when it comes
     bool fitUpscale_ = false;  // the last fit was allowed to zoom past 100% (F): a turn of the view fits the same way
     // Next / Previous went to another image with Settings > Fit the window on Next / Previous on: the window is
     // sized to it as it is shown (its preview first), until its full image is up.
@@ -1316,7 +1327,7 @@ private:
     size_t readAheadMost_ = 0;
     bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
     HMENU presetMenu_ = nullptr;  // Adjust > Colour presets
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, zoomInMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, zoomInMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, nextFrameMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu, and a right click's (RButton=Menu): File .. Measure, the window menu's own submenus
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
     bool rMenuPress_ = false;    // the right button went down on the image for the menu: it opens as it is let go
@@ -1498,6 +1509,108 @@ private:
     void NavigatorRelease();
     void SetNavigator(bool on);
     bool navDrag_ = false, navHot_ = false;
+
+    // Continuous frames (strip.cpp): the frames before and after the one on screen joined to it. Files of the folder, pages of
+    // the file, or frames of the paused animation, by what is on screen.
+    enum class StripKind { None, Files, Pages, Frames };
+    struct StripFrame {
+        int index = 0;          // in files_, of the file's pages, of the animation's frames
+        double x = 0, y = 0, w = 0, h = 0;  // where it is as shown (client px)
+        double at = 0;          // its beginning along the strip, before it is put on whole pixels
+        double zoom = 1;        // px of the window a pixel of its own
+        int side = 0;           // 1 towards the window's right or bottom from the one on screen, -1 the other way, 0 that one
+    };
+    StripKind StripNow() const;  // None: off, or nothing to join
+    bool StripAcross() const;    // from side to side
+    int StripSign() const;       // 1: the next one to the right or below
+    int StripPages() const;
+    int StripCount(StripKind kind) const;
+    int StripAt(StripKind kind) const;  // the one on screen
+    std::wstring StripSource(StripKind kind, int i) const;
+    const std::wstring& StripName(StripKind kind, int i);
+    void StripSize(StripKind kind, int i, double& w, double& h, double& scale) const;
+    void StripRemember(const std::wstring& source, const Image& img);
+    std::vector<StripFrame> StripLayout(StripKind kind) const;
+    int StripMiddle(StripKind kind, double& at, double& size) const;
+    void ClampStrip(StripKind kind);
+    bool StripPans() const;      // the view goes on past the image on screen
+    void StripPanned();          // the view was moved by hand: no longer fitted
+    int StripFrameAt(int x, int y) const;  // -1: none there
+    bool StripGo(int i);
+    void StripFollow();
+    bool StripPlace(const std::wstring& source, const Image& img, StripFrame& place);
+    bool StripPlaceOf(StripKind kind, int i, StripFrame& place) const;
+    void StripRebase(const StripFrame& place, const Image* was);
+    void StripStay();
+    void StripParkRoi(const std::wstring& from);
+    void StripTakeRoi(const std::wstring& source);
+    bool StripSharesWindow(const Image& a, const Image& b) const;
+    void StripWindow(Image& img, ViewState& v) const;
+    std::shared_ptr<const ColorConversion> StripConversion(const ImagePtr& img);
+    bool StripPixels(StripKind kind, int i, ImagePtr& img, GpuImagePtr& gpu, bool& coming);
+    const AdjustConstants* StripAdjust(const std::wstring& source, const Image& img, AdjustConstants& c, CurveTable*& curve);
+    void StripBegin();
+    bool StripDrawn() const;     // others than the one on screen are in the window
+    void StripDraw(const std::function<std::shared_ptr<const ColorConversion>(const ImagePtr&)>& conversion = {});
+    std::shared_ptr<const Thumb> StripThumb(StripKind kind, int i);
+    void SyncStripThumbs();
+    void DrawStripOverlay();
+    bool StripReady();
+    void OnStripThumbs();
+    void SetContinuous(bool on);
+    void SetNextFrame(Edge next);
+    void StripChanged();
+    static constexpr UINT kMsgStripThumbs = WM_APP + 18;   // stripThumbs_: thumbnails ready
+    static constexpr UINT_PTR kTimerStrip = 46;            // what comes without a message looked for again
+    struct StripPicture {        // a frame in the window, as StripBegin found it
+        StripFrame frame;
+        ImagePtr image;          // its pixels and textures (none: drawn from a thumbnail, or the one on screen)
+        GpuImagePtr gpu;
+        bool current = false, coming = false;
+    };
+    std::vector<StripPicture> stripShown_;
+    StripKind stripOf_ = StripKind::None;
+    // The largest depth guessed for a frame of the strip (Image::depthGuessed, as its NominalMax): what the full depth of them
+    // all is, so that a dark frame is not shown brighter than the one beside it. Of the folder or the file stripDepthOf_.
+    double stripDepth_ = 0;
+    std::wstring stripDepthOf_;
+    double StripNominal(const Image& img) const;  // the full depth a frame is shown at: its own, or the strip's
+    std::wstring StripOf(StripKind kind) const;
+    void StripDepths(StripKind kind);
+    int stripCount_ = 0;
+    std::unordered_map<std::wstring, std::pair<uint32_t, uint32_t>> stripSizes_;  // of the images read so far, by source, as stored
+    std::unordered_map<std::wstring, std::pair<float, float>> stripShapes_;       // ... and of the thumbnails, for those not read
+    std::unordered_map<std::wstring, std::wstring> stripNames_;
+    mutable int stripFile_ = -1;              // StripAt: where stripFileOf_ is in files_
+    mutable std::wstring stripFileOf_;
+    mutable uint64_t stripFileGen_ = 0;
+    int stripMiddle_ = -1;                    // StripFollow: the frame under the window's middle (-1: looked for anew)
+    uint64_t stripMiddleGen_ = 0;
+    StripKind stripKind_ = StripKind::None;
+    std::wstring stripTo_;                    // StripGo's: shown where it is in the strip when it comes (ShowEntry)
+    int stripToFrame_ = -1;                   // ... and of an animation's frames
+    bool stripGoing_ = false;                 // Navigate, ShowPage: from StripGo
+    std::wstring stripRoiOf_;                 // the selection of a frame that is not the one on screen just now
+    int stripRoi_[4] = {};
+    struct StripProfile {
+        std::weak_ptr<Image> of;
+        std::string target;
+        ColorProfile profile;
+    };
+    std::vector<StripProfile> stripProfiles_;
+    struct StripTexture {
+        ImagePtr image;
+        GpuImagePtr gpu;
+    };
+    std::vector<StripTexture> stripTextures_;  // an animation's frames beside the one on screen
+    std::weak_ptr<CacheEntry> stripNoGpu_;     // one whose upload failed: not tried each frame
+    std::unique_ptr<CurveTable> stripCurve_;
+    ThumbCache stripThumbs_;                   // larger than the lists' (kThumbPx)
+    bool stripThumbsStarted_ = false;
+    StripKind stripListOf_ = StripKind::None;  // what stripThumbs_ has as its list
+    uint64_t stripListGen_ = 0;
+    std::wstring stripListFile_;
+    int stripListCount_ = 0;
     D2D1_RECT_F navMap_{};                  // where it was as it was taken
     double navGrabX_ = 0, navGrabY_ = 0;    // the pointer from the outlined part's middle then
 
@@ -1725,6 +1838,8 @@ private:
     void TakeColorPrep();
     bool ColorReady() const;  // the monitor's colour is known (or made): a GDI frame converts without waiting
     void UpdateColorConversion();
+    // An HDR or BT.2020 image's colours to `target` by way of BT.2020, not sRGB.
+    bool ManagedWide(const DisplayColor& target);
     std::shared_ptr<const ColorConversion> ConversionFor(const ColorProfile& src, const DisplayColor& dst, std::string& err);  // cached
     std::shared_ptr<const ColorConversion> SrgbConversion();  // of the first (GDI) frame: colorConv_, or to sRGB where that goes out in scRGB
     std::wstring ColorText() const;     // the info panel's Profile, Monitor, Display and Colour lines

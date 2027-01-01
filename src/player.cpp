@@ -92,6 +92,8 @@ struct Player::State {
     bool stop = false;
     std::deque<AnimFrame> ready;
     std::vector<ImagePtr> spare;       // buffers to decode into again
+    std::vector<ImagePtr> kept;        // the frame cache's images, for FrameImage (Run has the cache itself)
+    std::deque<AnimFrame> window;      // Run's: the frames decoded last of a file the cache does not hold (changed under m)
     size_t capacity = 2;
     uint32_t generation = 0;           // bumped by Seek: frames decoded before it are dropped
     int64_t seekTo = -1;
@@ -294,6 +296,17 @@ std::shared_ptr<const Thumb> Player::FrameThumb(uint32_t frame) const
     return frame < s_->thumbs.size() ? s_->thumbs[frame] : nullptr;
 }
 
+ImagePtr Player::FrameImage(uint32_t frame) const
+{
+    if (!s_) return nullptr;
+    std::lock_guard lk(s_->m);
+    if (frame < s_->kept.size()) return s_->kept[frame];
+    for (const std::deque<AnimFrame>* q : {&s_->window, &s_->ready})
+        for (const AnimFrame& f : *q)
+            if (f.index == frame) return f.image;
+    return nullptr;
+}
+
 uint32_t Player::FrameCount() const
 {
     if (!s_) return 0;
@@ -474,12 +487,19 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path, uint64_t cacheBudg
             fresh.reset();
             cache.clear();
             cache.shrink_to_fit();
+            {
+                std::lock_guard lk(s->m);
+                s->kept.clear();
+                s->kept.shrink_to_fit();
+            }
             setCapacity(queueFrames);
             Log("animation %s: frame cache off: more than %.0f MB", name.c_str(), budget / 1048576.0);
             thumbsAhead();
             return;
         }
         cache.push_back(AnimFrame{img, delay, uint32_t(cache.size())});
+        std::lock_guard lk(s->m);
+        s->kept.push_back(img);
     };
     auto buffer = [&]() -> ImagePtr {
         {
@@ -525,7 +545,7 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path, uint64_t cacheBudg
     // A file that is not cached whole: the frames decoded last, one after the other up to the decoder's place, so that a
     // step among them (the wheel over the row of frames, a step back) is there at once. While it plays, those queued and
     // a few before them; once it is stepped through, as many as half the cache's budget holds.
-    std::deque<AnimFrame> window;
+    std::deque<AnimFrame>& window = s->window;  // (only this thread changes it)
     const size_t playWindow = frameBytes <= kQueueBytes / 2 ? queueFrames + 3 : 1;
     auto windowFrames = [&] {
         std::lock_guard lk(s->m);
@@ -594,7 +614,10 @@ void Player::Run(std::shared_ptr<State> s, std::wstring path, uint64_t cacheBudg
                 const bool stays = !caching && next - i < most;  // (the others on the way to next would be gone by then)
                 if (stays) {
                     if (!window.empty() && window.back().index + 1 != i) trimWindow(0);  // (decoded again from the start)
-                    window.push_back(AnimFrame{img, delay, i});
+                    {
+                        std::lock_guard lk(s->m);
+                        window.push_back(AnimFrame{img, delay, i});
+                    }
                     trimWindow(most);
                 }
                 if (i == next) break;

@@ -109,12 +109,14 @@ The images next to the one on screen are decoded ahead, so they appear as soon a
 | To | Do |
 |---|---|
 | Zoom at the pointer | Wheel, touchpad pinch, `+` / `−`. `Ctrl`+wheel in fine steps |
-| 100 % and back to the whole image | Middle click |
+| 100 % and back to the whole image (or to the width, after `W`) | Middle click |
 | A fixed zoom | `1` 100 %, `2` 200 %, `3` 400 %, `4` 800 % … `8` 12800 % |
 | Fit the image to the window | `F`; `0`: as it opened (whole, never above 100 %) |
+| Fit the image to the width of the window | `W`. A high image begins at its top, and so do the next page and the next file |
 | Fit the window to the image | `Shift+F` |
 | Pan | Left drag; `Space` held; `Shift+W A S D` held |
 | See which part is on screen | `Z`: the navigator, the whole image small in a corner. Click or drag in it to move |
+| Join the images before and after to this one | `V`: [continuous frames](#continuous-frames) |
 | Full screen | `F11`, `Enter` or a double-click |
 | Hide the title bar | `Shift+Tab`. It comes back while the pointer is at the top of the window |
 | Enlarge small images to the window | Settings > Mouse & window > *Enlarge small images to the window* |
@@ -125,6 +127,32 @@ A turn is of the view alone, and Deneb remembers it for each file until it close
 file's orientation tag (the pixels stay as they are) or into the pixels.
 
 A SpaceMouse pans and zooms as it is plugged in. A joystick or gamepad does too once you turn it on in Settings > *3D mouse & joystick*.
+
+### Continuous frames
+
+`V` joins the images before and after to the one on screen. It is made for line-scan cameras, whose files go on where the one before ends,
+and serves the pages of a comic book as well.
+
+![One frame of a line-scan camera alone in the window, and the same frame after V: the frames before and after it joined above and below, each with its file name at the left](images/continuous-scan.webp)
+
+*Left: one frame of a line-scan camera, 16384 × 4096 pixels. Right: the same frame after `V`. The pattern goes on across the files.*
+
+- The next frame is below and the one before above, both centred. View > *Next frame joined at* or Settings > View puts the next one at the right,
+  above or at the left, for frames side by side.
+
+  ![Pages 54 to 56 of a comic book side by side, each with its file name at the top](images/continuous-comic.webp)
+
+  *A comic book with the next page at the right.*
+
+- Two frames either way are shown in full. Zoomed out further, thumbnails take the place of the ones beyond, a little darker the further away.
+- A short line and the file's name mark the beginning of each frame.
+- Drag along the strip, or hold `Shift+W A S D`. The frame in the middle of the window is the one the title, the panels, the tools and saving are
+  for. A click on another frame selects that one.
+- With auto stretch (`A`) the whole strip has one stretch and keeps it as you go along, so that the brightness of the frames can be compared. `A`
+  twice fits it to the frame in the middle.
+- `W` makes every frame as wide as the window, to go down the strip without choosing a zoom.
+- `Ctrl+Shift+C` copies the strip as the window shows it, for a defect that lies across two frames.
+- The pages of a file are joined in the same way, and the frames of an animation while it is paused.
 
 ## 5. Pixels, values and channels
 
@@ -306,6 +334,7 @@ are. Up to four files are made at a time.
 - The usual order of work: `4` or the wheel to the spot, read the values, `N` for noise and mean of a region, `L` for an edge or a stripe, `D` to
   mark a defect.
 - To check saturation, show the colour bar and click near its top: every pixel at or above that value turns red.
+- Frames of a line-scan camera: `V` joins them into one strip ([continuous frames](#continuous-frames)).
 - To keep frames small and exact, `F9` with Format JPH.
 
 ### Very large images and whole-slide images
@@ -366,6 +395,9 @@ are. Up to four files are made at a time.
 - `.cbz`, `.cbr`, `.cb7` and `.cbt` open as one file of many pages. A plain `.zip`, `.rar`, `.7z` or `.tar` of pictures does too, dropped on
   the window or chosen with `Ctrl+O`.
 - `.` and `,` turn the page. **Held down**, they run through the book at up to 60 pages a second, for a quick look at all of it; release to stop.
+- `W` makes the page as wide as the window and shows it from its top. The pages after it come up the same way; `F` shows them whole again.
+- `V` joins the pages into one strip, all equally wide, to read by dragging or with `Shift+S`. View > *Next frame joined at* > *Right* puts them side by
+  side ([continuous frames](#continuous-frames)).
 - `←` and `→` go to the next book in the folder, as with any file.
 - The next page keeps your zoom, and a colour adjustment holds for the whole book.
 - Archives with a password or in several volumes do not open. Pack the pictures again as `.cbz`.
@@ -452,7 +484,7 @@ These are the keys as they come. `F1` in Deneb shows yours, and [Keyboard, mouse
 | `P` | Play, pause | `Ctrl+Shift+R` | Save resized as |
 | Wheel, `+` `−` | Zoom | `F9` | Save to a folder |
 | `1` … `8` | 100 % … 12800 % | `F7` `F8` | Move, copy to a folder |
-| `F` `0` | Fit, reset zoom | `F2` `Delete` | Rename, delete |
+| `F` `W` `0` | Fit, fit to width, reset zoom | `F2` `Delete` | Rename, delete |
 | `F11` | Full screen | `Alt+0` … `Alt+5` | Stars |
 | `R` `M` | Rotate, flip | `Alt+6` … `Alt+9` | Colour label |
 | `G` `S` | Look of zoomed-in pixels | Right drag | Select a region |
@@ -461,5 +493,5 @@ These are the keys as they come. `F1` in Deneb shows yours, and [Keyboard, mouse
 | `L` `K` `N` | Profiles, statistics | `B` `H` `J` `C` | Colour panels |
 | `D` `F3` | Point tags, next tag | `T` `E` | Auto colour, last edit again |
 | `I` `Tab` | Info panel, status panel | `Q` | Your image editor |
-| `Z` `Shift+Tab` | Navigator, title bar | `Alt+C` | Copy the file |
+| `Z` `V` `Shift+Tab` | Navigator, continuous frames, title bar | `Alt+C` | Copy the file |
 | `F1` | Help | `Esc` | One step back, then close |

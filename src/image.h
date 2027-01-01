@@ -114,6 +114,7 @@ struct Image {
     uint32_t srcChannels = 0;   // meaningful channels: 1 gray, 2 gray+alpha, 3 RGB, 4 RGBA
     PixelType type = PixelType::U8;
     uint32_t bitDepth = 8;      // significant bits of integer samples (e.g. 12 in a U16 container)
+    bool depthGuessed = false;  // ... by the largest sample (RefineBitDepth): frames of one camera may come out different
     bool isGray = false;        // single luminance channel (possibly + alpha)
     ColorInfo color;
     std::shared_ptr<RawBayer> raw;  // set: pixels are the U16 Bayer mosaic, developed where they are drawn

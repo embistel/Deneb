@@ -181,6 +181,8 @@ struct Settings {
                                           // Enlarge small images)
     bool navigator = false;               // zoomed in: the whole image small in a corner, with what is on screen (View > Navigator)
     Corner navigatorCorner = Corner::BottomLeft;  // (navigator-corner)
+    bool continuous = false;              // the frames before and after the one on screen joined to it (View > Continuous frames)
+    Edge nextFrame = Edge::Bottom;        // ... and the side of it the next one is at (continuous-next)
     bool openFullScreen = false;          // a new window opens full screen, as F11 makes it (Settings > Open in full screen)
     bool loopFolder = false;              // Next / Previous go round at the folder's ends, last to first (Settings > Loop through the folder)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (not in the menu)

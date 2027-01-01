@@ -235,6 +235,7 @@ void RefineBitDepth(Image& img)
     uint32_t bits = 16;
     while (bits > 10 && mx < float(1u << (bits - 1))) --bits;
     img.bitDepth = bits;
+    img.depthGuessed = true;
 }
 
 bool AnyColorAtLeast(Image& img, double v)
