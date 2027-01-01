@@ -15,7 +15,7 @@ endif()
 file(GLOB DENEB_PORT_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ports/*/*" "${CMAKE_CURRENT_SOURCE_DIR}/triplets/*")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DENEB_PORT_FILES})
 
-project(Deneb VERSION 1.8.5 LANGUAGES C CXX)
+project(Deneb VERSION 1.8.6 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -528,6 +528,7 @@ add_executable(Deneb WIN32
     src/pagerow.cpp
     src/slider.cpp
     src/navigator.cpp
+    src/strip.cpp
     src/titlebar.cpp
     src/classic.cpp
     src/presets.cpp
