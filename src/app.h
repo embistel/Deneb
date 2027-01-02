@@ -12,6 +12,7 @@
 #include "controller.h"
 #include "stretch.h"
 #include "browsethumbs.h"
+#include "upscaleimage.h"
 #include "xmp.h"
 
 #include <windows.h>
@@ -21,6 +22,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -45,13 +47,21 @@ struct ShotOptions {
     int bayer = -2;            // --bayer off|file|RGGB|GRBG|GBRG|BGGR: DecodeOptions::bayer (-2: not given)
     uint32_t bands = 0;        // --bands b | r,g,b | ndvi .. | "(b4-b1)/(b4+b1)" | db, phase, intensity (DecodeOptions::bands)
     bool debugInfo = false;    // --debug-info: the info panel with its debug section (Deneb.ini debug_info=1)
+    bool view = false;         // what Copy view copies instead of the window
     bool gdi = false;          // capture the CPU (first-frame, GDI) rendering instead of the GPU frame
     std::wstring filter;       // --filter: zoom filter (shots never read or write Deneb.ini)
     std::wstring background;   // --background dark|black|gray|white
-    std::wstring grid;         // --grid on|off: pixel grid (also decides whether zooming in is smooth)
+    std::wstring grid;         // --grid on|off: the pixel grid and values, or zooming in smooth (by --filter)
+    std::wstring zoomIn;       // --zoom-in values|grid|nearest|linear|smooth|upscaled, as in Deneb.ini
+    bool upscale = false;      // --upscale, and --zoom-in upscaled: the shot waits for the view upscaled
     std::wstring statusPanel;  // --status-panel on|off: the bottom status panel
     std::wstring statusStyle;  // --status-style bar|island: Settings > Status panel style for this run
     std::wstring adjustStyle;  // --adjust-style pads|classic: Settings > Adjust panel style for this run
+    std::wstring navigator;    // --navigator on|off|top-left|top-right|bottom-left|bottom-right: View > Navigator, in that corner
+    bool fitWidth = false;     // --fit-width: View > Fit to width
+    std::wstring continuous;   // --continuous off|below|right|above|left: View > Continuous frames, the next one there
+    std::wstring titleBar;     // --title-bar on|off: View > Title bar (off, with --mouse at the top: its strip)
+    std::wstring fitUpscale;   // --fit-upscale on|off: Settings > Enlarge small images for this run
     std::wstring pointerValue; // --pointer-value on|off: the point and pixel value under the pointer in the status panel
     std::wstring gpuCodec;     // --gpu-codec on|off: the Config setting (JPEG 2000 on the GPU) for this run
     std::wstring igpu;         // --igpu on|off: Settings > Integrated GPU for this run; force: on, up before the first decode
@@ -60,7 +70,10 @@ struct ShotOptions {
     std::wstring cameraColor;  // --camera-color on|off: Settings > Camera colour for this run
     std::wstring fitsAutoColor;  // --fits-auto-color on|off: Settings > Open with auto colour (colour FITS) for this run
     uint32_t vramBudgetMB = 0; // --vram-budget MB: Deneb.ini vram-budget for this run (0: the setting)
-    float hdrPeak = 0, hdrWhite = 203;  // --hdr-display peak[,white]: treat the monitor as HDR (tests on SDR monitors)
+    // --hdr-display peak[,white]|acm: treat the monitor as an HDR one, or as an SDR one with Auto Colour Management (tests on
+    // SDR monitors), whose colours --display-colors names.
+    float hdrPeak = 0, hdrWhite = 203;
+    bool managedDisplay = false;
     int roi[4] = {-1, -1, -1, -1};
     int crop[4] = {};        // --crop x,y,w,h: crop to this part of the file first (the other options speak of the crop)
     // The adjustment of the image, or of the --roi selection: --adjust B,C  --light H,S  --rgb R,G,B  --hue H,S
@@ -77,7 +90,7 @@ struct ShotOptions {
     int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
     bool noToolBar = false;                // --tool-bar off: as with Settings > Adjust tool icons off (panels only)
     int edges[3] = {-1, -1, -1};           // --tool-bar-edge / --file-slider / --frame-slider left|right|top|bottom: Settings > Layout
-    bool noTags = false;                   // --point-tags off: as with View > Show point tags off
+    bool noTags = false;                   // --point-tags off: as with View > Show point tags and focus points off
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
@@ -85,9 +98,9 @@ struct ShotOptions {
     // --save-shot-at F: with --save-as, the save in the background as Save makes it (its thread, its bar, Esc), the
     // shot taken once it is F (0..1) of the way; the program ends when the save does.
     double saveShotAt = -1;
-    // --resize SIZE (as typed in Save resized as: 800,600  800  50% ...) and --resize-fit crop|stretch|inside: the
-    // --save-as resized so. --quality N: the JPEG / WebP quality for this run (1..100).
-    std::wstring resize, resizeFit;
+    // --resize SIZE (as typed in Save to: 800,600  800  50% ...) and --resize-fit crop|stretch|inside: the
+    // --save-as resized so; --resize-with filter|fast|detailed: what enlarges it from 150% up. --quality N: the JPEG / WebP quality for this run (1..100).
+    std::wstring resize, resizeFit, resizeWith;
     uint32_t quality = 0;
     bool saveXmp = false;      // --save-xmp: the --save-as with the colour adjustment kept in its XMP, as Save as offers
     bool saveTag = false;      // --save-tag: ... and the turn (--orient) in its orientation tag
@@ -105,7 +118,8 @@ struct ShotOptions {
     bool autoColor = false;    // --auto-color: as T (with --roi: of that region)
     // Colour management in a shot: converted to sRGB (the file a shot is), or with --display-profile to that ICC
     // profile, as a monitor with it shows the image. --color-management on|off: Settings > Colour management.
-    std::wstring displayProfile, colorManagement;
+    // --display-colors, --out-of-gamut: those keys of Deneb.ini.
+    std::wstring displayProfile, colorManagement, displayColors, outOfGamut;
 };
 
 struct LevelsAxes;  // app.cpp: where the levels strip puts its values (App::LevelsGeometry)
@@ -131,6 +145,11 @@ private:
     void ResizeClient(int w, int h);   // the view, the swap chain and a frame for a client area of w x h
     void SizeSurface(int w, int h);
     void WarmUpGpuDecode();
+    void KeepFramesForIgpu();
+    static bool IgpuStarting();
+    // Deneb's start is over: the GPU draws, the folder's list is here, and no GPU decoder is being started any more (after 5 s
+    // whatever they do). What has no part in showing the first image waits for it (upscaling).
+    bool StartIsOver();
     // A frame for a change: of the image too (it is drawn again). InvalidateOverlay: for what Direct2D draws alone
     // (the browse list's motion), the image as the last frame drew it (Render keeps it aside while the list is up).
     void Invalidate()
@@ -140,9 +159,10 @@ private:
     }
     void InvalidateOverlay() { InvalidateRect(hwnd_, nullptr, FALSE); }
     void PlaceInitialWindow(const Image* img);
-    // The window rect whose client area is cw x ch (520 x 360 at least, the work area wa at most), centred on c, or
+    // The window rect whose client area is cw x ch (`least` at least, the work area wa at most), centred on c, or
     // with its top-left corner at c (corner), inside wa. client: the client area it has then.
-    RECT WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client = nullptr) const;
+    RECT WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client = nullptr,
+                       SIZE least = {520, 360}) const;
     void SizeWindowToImage(double zoom);  // the client area the image at zoom, the window's centre and the view's kept
     void FitWindowToImage();              // View > Fit window to image (Shift+F): at the zoom it is shown at
     void SizeWindowToNext();              // Settings > Fit the window on Next / Previous: as a file opens
@@ -173,6 +193,9 @@ private:
     void AdvanceFrame();
     void ShowAnimFrame(AnimFrame& f);
     void ToggleAnimPause();
+    void PlayAnimation();         // its clock on from the frame on screen
+    void HoldFrames(bool over);   // the pointer over the row's thumbnails: a playing animation waits, to pick one from them
+    bool OverFrames(int x, int y) const;
     void StepFrame(int dir);
     std::wstring AnimText() const;
 
@@ -195,7 +218,13 @@ private:
 
     // view
     void AutoFit(bool allowUpscale);
+    void Refit();                // a fitted view fitted again (the window's size, an animation's frame), enlarged as it was
+    void FitWhole(bool allowUpscale);  // the whole image fitted, whatever the view was
+    void FitToWidth();           // View > Fit to width (W); to the height, FitsHeight
+    bool FitsHeight() const;     // W fits to the height: the frames are joined side by side, or not at all and the image is higher than the window's shape
+    void SetFitUpscale(bool on);
     double FitZoom() const;
+    double SideZoom() const;     // ... and at which it is as wide as the window, or as high (FitsHeight)
     double MinZoom() const;      // the furthest out of all
     double LowestLevel() const;  // ... and of the zoom levels
     void ClampView();
@@ -276,11 +305,12 @@ private:
     // file (see PrepareOutput for which a .jpg is). Every file is written through a temporary one (WriteFileSafely):
     // a cancel or a failure leaves the file as it was.
     using SaveWork = std::function<bool(Progress& progress, std::string& err, std::wstring& note)>;
-    // The size an output is resampled to (Save resized as); 0 x 0: as it is. Before that, the part of the image as
+    // The size an output is resampled to (Save as's size); 0 x 0: as it is. Before that, the part of the image as
     // shown (turned) that is kept, when a size of another aspect ratio crops it (0 wide: all of it).
     struct OutputSize {
         uint32_t width = 0, height = 0;
         uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;
+        EnlargeWith enlarge = EnlargeWith::Filter;
         bool Any() const { return width && height; }
     };
     // Save as's choices: a colour adjustment of the whole image kept in the XMP of the file written, its pixels as the
@@ -307,6 +337,7 @@ private:
         bool over = false;        // over the file on screen ...
         bool reload = false;      // ... which is read again: a crop, an adjustment, a turn is in it now
         bool dropAdjust = false;  // ... and its adjustment and turn stop being applied once it is back (savedOver_)
+        AdjustSet own;            // savedOwn_
         double started = 0;
     };
     bool PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err,
@@ -329,6 +360,7 @@ private:
     // The file on screen is a lossy JPEG decoded from its DCT blocks: a crop of it can be saved with no re-encoding.
     bool JpegCropPossible() const;
     void CopySelection();
+    bool ViewPixels(std::vector<uint8_t>& rgb, uint32_t& cw, uint32_t& ch, bool& partial, const wchar_t*& why);  // what it copies
     void CopyView();  // Ctrl+Shift+C
     // The adjustments of the file on screen as the image shader takes them (null: none); curve: their curve table
     // when they need one. For Render and Copy view.
@@ -364,11 +396,9 @@ private:
     double ClipMarkValue(double v) const;
     void Save();
     // Save as: the selection or the image, turned as shown, in the folder of the file on screen under a name asked as
-    // Rename asks it; then where a colour adjustment goes (the pixels, or the XMP), the type and its quality.
-    // resize: Save resized as's size too, under the name (the list of [Resize] in Deneb.ini, the last one used
-    // first). The image on screen stays as it is.
-    void SaveAs(bool resize = false);
-    void SaveResizedAs() { SaveAs(true); }  // Ctrl+Shift+R
+    // Rename asks it, in its own size or another one (the list of [Resize] in Deneb.ini); then where a colour adjustment
+    // goes (the pixels, or the XMP), the type and its quality. The image on screen stays as it is.
+    void SaveAs();
     // The adjustment on screen can be kept in an XMP: there is one, of the whole image (no region).
     bool AdjustInXmpPossible() const;
     // Ctrl+E: the file on screen selected in an Explorer window of its folder.
@@ -401,12 +431,13 @@ private:
     // Adjustments: kept per file for this session, drawn by the image shader and baked in when the file is saved.
     // Each tool is a panel (the icon bar on the right, its key, or Alt+Space > Adjust opens and closes it; another
     // takes its place): Tone (B) brightness / contrast on a square, Levels (H, X) the tone levels on a strip (three
-    // handles: black, mid, white), Color (J, U) the R G B balance, hue and saturation in one circle, Curve (C) the
+    // handles: black, mid, white), Color (J) the R G B balance, hue and saturation in one circle, Curve (C) the
     // curves. A press in the panel and its drag set the values where the cursor is (one undo step); elsewhere the mouse
     // does what it always does.
-    // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
-    // ProfileH (L) and ProfileV (K) the profile along the shown row (column) a press puts the line on, its band
-    // widened by dragging across; Stats (N) the statistics and histogram of the selection, else of the image.
+    // The measure tools share the bar (their section above the adjust tools); one of them is open at a time, beside the
+    // adjust panel open (measure_, tool_: neither closes the other): ProfileH (L) and ProfileV (K) the profile along the
+    // shown row (column) a press with Ctrl puts the line on, its band widened by dragging across; Stats (N) the
+    // statistics and histogram of the selection, else of the image. The mouse without Ctrl does what it always does.
     // Tag (D), last in that section, the point tags of the file (XMP): a click on the image puts one there.
     enum class Tool { None, Tone, Levels, Color, Curve, ProfileH, ProfileV, Stats, Tag };
     static constexpr int kToolCount = 4;      // Tone .. Curve: the adjust tools (Adjust menu)
@@ -433,7 +464,12 @@ private:
     int FileTurn() const;  // the orientation tag of the file shown (already in its pixels as decoded)
     static bool IsMeasure(Tool t) { return t >= Tool::ProfileH; }
     static bool IsProfile(Tool t) { return t == Tool::ProfileH || t == Tool::ProfileV; }
-    struct FileAdjust { AdjustSet set; AdjustHistory history; };
+    struct FileAdjust {
+        AdjustSet set;
+        AdjustHistory history;
+        AdjustSet own;                      // Current: the one on the image before none or the original (SwitchColour)
+        std::optional<AdjustSet> switched;  // what the last switch put there: another one right after it is the same undo step
+    };
     const FileAdjust* AdjustOf(const std::wstring& path) const;
     FileAdjust* AdjustOf(const std::wstring& path);
     std::wstring AdjustKey(const std::wstring& source) const;  // adjusts_'s key of a source (a DICOM file's frames: the file's)
@@ -441,23 +477,33 @@ private:
     uint32_t SourceWidth() const { return original_ ? original_->FullWidth() : image_ ? image_->FullWidth() : 0; }  // uncropped file
     uint32_t SourceHeight() const { return original_ ? original_->FullHeight() : image_ ? image_->FullHeight() : 0; }
     bool ToolsShown() const;    // the panels and the regions' outlines can be drawn
-    bool ToolBarShown() const;  // and the icons too (Settings > Adjust tool icons)
+    bool ToolBarShown() const;  // and the icons too (Settings > Adjust tool icons), the pointer's too
+    bool ToolBarFixed() const;  // ... they are there for good, or as long as a tool is open: what is laid out beside them
     // The bar's sizes (client px): its icons 36 px at 100%, smaller (down to 24) when the window is too short for them.
     struct BarLayout {
         float icon, gap, pad, section, margin;
     };
     BarLayout ToolBarLayout() const;
+    float BarStart() const;               // what is left free before it at the window's top (the title strip's room; 0: a title bar)
     D2D1_RECT_F ToolBarRect() const;      // the icon bar along its edge: its first part's start to its second part's end
     // r kept clear of the icon bar where they meet: a rectangle along the bar's edge moves in from it, one across it
     // is cut short of it (gap between).
     D2D1_RECT_F ClearOfBar(D2D1_RECT_F r, float gap) const;
+    D2D1_RECT_F ClearOfPanel(D2D1_RECT_F r, float gap) const;  // a profile's graph cut short of the adjust panel open
 
     D2D1_RECT_F ToolIconRect(int i) const;
     int ToolIconAt(int x, int y) const;   // the icon under (x, y): 0..kBarCount-1 (kIconCount.. the buttons), -1 none
-    D2D1_RECT_F ToolPanelRect() const;    // the open tool's panel, just left of its icon's part: its title, then the control
-    RECT ToolControlRect() const;         // the control's square (the colour circle fills it)
-    bool InToolPanel(int x, int y) const;
-    void SetTool(Tool t);                 // t open: closes it; another: in its place
+    D2D1_RECT_F PanelRect(bool measure) const;  // where the bar puts an adjust tool's panel, or a measure tool's, each alone
+    D2D1_RECT_F ToolPanelRect() const { return PanelRect(false); }  // the open adjust tool's: its title, then the control
+    D2D1_RECT_F MeasurePanelRect() const;  // the statistics' or the tags', clear of the adjust panel open with it
+    RECT ToolControlRect() const;         // the adjust control's square (the colour circle fills it)
+    RECT MeasureControlRect() const;      // the statistics', under their title
+    bool AdjustOpen() const { return tool_ != Tool::None && ToolsShown(); }
+    bool InAdjustPanel(int x, int y) const;
+    bool InMeasurePanel(int x, int y) const;  // (a profile has no panel)
+    bool InToolPanel(int x, int y) const { return InAdjustPanel(x, y) || InMeasurePanel(x, y); }
+    void SetTool(Tool t);                 // an adjust tool: open, it closes; another: in its place (None: closed). A measure tool: SetMeasure
+    void SetMeasure(Tool t);              // the same of the measure tools
     bool ToolUsable(Tool t, bool toast);  // J needs RGB, C a channel that is not alpha (toast: say why not)
     // A press in the panel (true: the panel took it). shift: held with it (the axis lock), as the mouse message says.
     bool ToolPress(int x, int y, bool right, bool shift);
@@ -510,6 +556,10 @@ private:
     // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, 6 the classic panel's original, 7 its presets, -1 none.
     D2D1_RECT_F PanelResetRect() const;
     D2D1_RECT_F PanelChannelRect(int c) const;
+    D2D1_RECT_F PanelPresetsRect() const;     // the classic panels' Presets
+    int PanelStateTabs() const;  // the tabs None, Original, Current (ColourState) at the right end: 3; 1, the one shown (a click: the next); 0
+    D2D1_RECT_F PanelStateRect(int i) const;  // (one without a tab: empty)
+    D2D1_RECT_F PanelFootEnd() const;         // the last tab before those
     D2D1_RECT_F PanelAutoRect() const;
     int PanelButtonAt(int x, int y) const;
     bool PanelPress(int x, int y, bool right);  // true: it was on a button
@@ -540,23 +590,24 @@ private:
     bool LevelsDoubleClick(int x, int y);
     bool LevelsAsk(int x, int y);         // the middle button: a handle's values in a box (true: taken)
     void AutoLevelsTool();                // the Auto button
-    // The classic panel (classic.cpp; Settings > Adjust panel style): a slider a row for the values of B, H and J, in
-    // Tool::Tone's place, which H and J open too. A press on a knob takes it, on its line brings it there; Shift: fine;
-    // a right-click or a double click: back to 0; the wheel a step; a click on its number asks for it. In the foot the
-    // reset (every value of the three, the levels' black and white points too), the colour presets' menu and, while it is
-    // held, the original.
-    static constexpr int kClassicRows = 10;
+    // The classic panels (classic.cpp; Settings > Adjust panel style): B's, H's and J's values, a slider a row, in the place
+    // of the square, the strip and the circle, and as wide. A press on a knob takes it, on its line brings it there; Shift: fine; a right-click or a
+    // double click: back to 0; the wheel a step; a click on its number asks for it. The foot has the other panels' tabs, and
+    // two of its own, which the curves have then too: the colour presets' menu and, while it is held, the original.
+    static constexpr int kClassicRows = 16;  // of the three
     struct ClassicLayout {
-        D2D1_RECT_F panel{}, reset{}, presets{}, original{};
+        D2D1_RECT_F panel{};
+        int first = 0, last = 0;  // the open tool's rows: first .. last - 1
         float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0, rowTop[kClassicRows]{};
-        bool low = false;  // no room for the title
     };
     enum class ClassicPart { Label, Track, Value };
     struct ClassicSpot { int row = -1; ClassicPart part = ClassicPart::Label; };
     bool ClassicStyle() const { return settings_.adjustStyle == AdjustStyle::Classic; }
-    bool ClassicPanel() const { return tool_ == Tool::Tone && ClassicStyle(); }  // it is open
+    bool ClassicPanel() const { return ClassicStyle() && (tool_ == Tool::Tone || tool_ == Tool::Levels || tool_ == Tool::Color); }  // one is open
+    bool LevelsStrip() const { return tool_ == Tool::Levels && !ClassicStyle(); }
+    void ClassicRange(int& first, int& last) const;  // the open tool's rows
+    float ClassicHeight() const;  // the sliders' with all the room they want (client px)
     ClassicLayout ClassicGeometry() const;
-    bool ClassicUsable(int row) const;                // a gray image has no colour to change
     ClassicSpot ClassicAt(int x, int y) const;        // row -1: none
     void ClassicSet(Adjust& a, int row, double place);
     void ClassicPut(int row, double place);
@@ -577,7 +628,7 @@ private:
     void LevelsTick();                    // TIMER_LEVELS: the readout and the hint fade
     // Measure tools. What they read: the channel shown alone, else every colour channel (gray: the one).
     MeasureChannels MeasuredChannels() const;
-    std::wstring StatsTable(const SampleStats* stats, const MeasureChannels& ch) const;
+    std::wstring StatsTable(const SampleStats* stats, const MeasureChannels& ch, size_t room = 0) const;
     // The profile's graph (client px): along the window's bottom or top (L), its right or left (K), on the side the
     // line is not; its length is the part of the line measured.
     D2D1_RECT_F ProfileBand(bool vertical) const;
@@ -591,9 +642,25 @@ private:
     void UpdateMeasure();                 // profile_ / region_ of what is on screen now, when that changed
     void DrawProfile();
     void DrawRegionStats();
+    bool RegionMeasured(int rect[4]) const;  // what N measures: the selection, else what the window shows of the image; true: all of it
+    void CountRegion();                   // kTimerRegion: the view has come to rest: every pixel of it counted, in the background
+    void OnRegionCounted();               // kMsgRegion: done
+    void UpdateShownStats();              // regionShown_, when the adjustment or what it is of changed
+    bool InRegionHistogram(int x, int y) const;
+    void ToggleHistogramRange();          // from 0 to white, or from the smallest value to the largest
     void UndoAdjust();
     void RedoAdjust();
     void ClearAdjust();
+    // The image's colour adjustments as a whole: none, the original (what its XMP had when Deneb first read the file, or
+    // the first one saved there since: FileXmp::original), or one's own since. The switch in the adjust panels' foot
+    // and its key go from one to another; the one left for none or the original comes back as Current.
+    enum class ColourState { None, Original, Current };
+    AdjustSet OriginalSet() const;  // of the image on screen; empty: none
+    AdjustSet MarkedOriginal() const;  // the same for the panels' marks: none while a region's adjustment is in them
+    ColourState ColourStateNow() const;
+    void SwitchColour(ColourState to);
+    void NextColourState();  // the key: the original, none, one's own, those there are
+    std::wstring KeyOf(UINT id) const;  // a command's first key, as the menu shows it ("Shift+`"), or empty
     // Auto colour (T): AutoCurves() of the selection's region (TargetRegion) or of the image, from their own pixels,
     // in place of their curves; one undo step. Nothing to change: a toast says so and nothing is recorded. Linear
     // colour (a colour FITS picture: LinearColorImage), whose tone the stretch leaves: each colour's STF as its curve
@@ -615,8 +682,16 @@ private:
 
     // preferences (Deneb.ini) and the window menu (Alt+Space): zoom, full screen, Config, help, About
     void SetFilter(ZoomFilter f);
-    void SetGrid(bool on);
-    void SetValues(bool on);
+    // How the image looks zoomed in (ZoomIn), Settings::zoomIn being it: ApplyZoomIn puts it into view_, TakeZoomIn makes it
+    // another one, SetZoomIn does so for a key or the menu and keeps it, StepZoomIn (G, Shift+G) goes along them.
+    // LastZoomIn: of the steps `of` (bits), the last used.
+    void ApplyZoomIn();
+    void TakeZoomIn(ZoomIn step);
+    void SetZoomIn(ZoomIn step);
+    void StepZoomIn(int by);
+    void SetSmoothFilter(ZoomFilter f);
+    ZoomIn LastZoomIn(uint32_t of) const;
+    void SmoothOrPixels();  // S
     void SetInfo(bool on);
     void SetStatusPanel(bool on);
     void SetBackground(Background b);
@@ -627,11 +702,11 @@ private:
     void SetRememberPosition(bool on);  // Settings > Remember window position
     void SetResizeOnNext(bool on);      // Settings > Fit the window on Next / Previous
     void SetColorManagement(bool on);
-    void SetToolBar(bool on);
+    void SetToolBar(ToolBarMode mode);
     // Settings > Layout: which (0 the icon bar, 1 the file slider, 2 the frame slider) to edge e; the sliders at the pointer.
     void SetLayoutEdge(int which, Edge e);
     void SetSliderHover(bool on);
-    void SetPointTags(bool on);  // View > Show point tags
+    void SetPointTags(bool on);  // View > Show point tags and focus points
     // View > Colour map > Lock stretch (Ctrl+Shift+A): on, the window and midtones on screen are kept for the images after
     // this one.
     void SetStretchLock(bool on);
@@ -844,6 +919,7 @@ private:
         bool colorManage = false;
         PixelType type = PixelType::U8;
         double nominal = 0;
+        bool guessed = false;  // that depth, by the image's largest value: the lock is for another such guess as well
         bool gray = false;
         bool stf = false;      // set in the STF (for the status bar)
         bool byHand = false;   // the window set by dragging the colour bar's ends (Manual): A goes back to auto
@@ -923,16 +999,21 @@ private:
     static constexpr UINT_PTR kTimerEdgeHover = 41;  // the pointer rested at an edge: its slider comes up
     static constexpr UINT_PTR kTimerEdgeLeave = 42;  // the pointer away from a slider it holds: the slider goes
     static constexpr UINT_PTR kTimerPageThumbs = 43; // an animation's thumbnails missing: looked for again
-    enum class SliderKind { None, Files, Frames };
+    static constexpr UINT_PTR kTimerEdgeOutside = 47;  // the pointer has left the window: does it rest just past an edge?
+    enum class SliderKind { None, Files, Frames, Tools, Info };  // (the pointer brings the icon bar and the info panel up too)
     enum class SliderDrag { None, Press, Strip, Bar };
+    static constexpr SliderKind kParts[] = {SliderKind::Files, SliderKind::Frames, SliderKind::Tools, SliderKind::Info};
     struct SliderState {
         SliderKind waiting = SliderKind::None;  // the pointer rests at this one's edge (kTimerEdgeHover runs)
-        bool filesHeld = false, framesHeld = false;  // up for the pointer: they stay while it is over them
+        SliderKind spent = SliderKind::None;    // a pan ended, or Esc was pressed, at its edge: not before the pointer has left that
+        bool filesHeld = false, framesHeld = false, toolsHeld = false, infoHeld = false;  // up for the pointer: they stay while it is over them
         SliderKind kind = SliderKind::None;    // what the mouse holds (drag)
         SliderDrag drag = SliderDrag::None;
         float pressAlong = 0, grab = 0;        // where the press was along the axis; Bar: the knob's start to it
         double pressView = 0;                  // the strip's place (in items) at the press
         int pressItem = -1;                    // the item under the press (let go there unmoved: it is shown)
+        double pressAt = 0;                    // when
+        bool toggled = false;                  // ... and that click stopped the animation, or played it
         WPARAM pressKeys = 0;                  // MK_CONTROL, MK_SHIFT held at the press
         double moves[8][2]{};                  // (ms, place) of the last moves: how fast it was let go
         int nMoves = 0;
@@ -941,6 +1022,9 @@ private:
         SliderKind hotBar = SliderKind::None;  // the scroll bar under the pointer
         bool hotKnob = false;
         bool leaving = false;                  // kTimerEdgeLeave runs
+        bool looking = false;                  // kTimerEdgeOutside runs
+        SliderKind outside = SliderKind::None; // ... the part past whose edge the pointer is, and since when; when it left the window
+        double outsideAt = 0, leftAt = 0;
     } slider_;
     EdgeAxis SliderAxis(Edge e, float inset) const;  // inset: the thumbnails' centres from the edge
     // Settings > Layout > Thumbnail spacing: a strip's gaps as Deneb comes with them, widened or narrowed by it. Returns
@@ -952,10 +1036,24 @@ private:
     // strip at view, the knob's length for `shown` of them.
     struct SliderBarRects { D2D1_RECT_F track{}, knob{}; float lo = 0, span = 0, knobLen = 0; bool on = false; };
     SliderBarRects SliderBar(const EdgeAxis& a, int count, double view, double shown) const;
-    SliderKind SliderAtEdge(int x, int y) const;     // the slider the pointer at (x, y) brings (None: not at an edge)
+    SliderKind SliderAtEdge(int x, int y) const;     // the part the pointer at (x, y) brings (None: not at an edge)
+    Edge FreeEdge() const;                           // the edge the icon bar and the sliders leave: the info panel's
+    Edge EdgeOf(SliderKind k) const;
+    float EdgeZone() const;                          // how far from an edge the pointer is at it
+    POINT NearEdge(POINT p, bool held) const;        // p outside the window but at its edge: the place on the edge; else {-1, -1}
+    void BringUp(SliderKind k, POINT p);             // a part for the pointer at p
+    bool& SliderHeld(SliderKind k);
+    void LetGo(SliderKind k);                        // a part the pointer held goes
+    void StepEdgeParts();                            // the icon bar and the info panel fading in and out, once a frame
+    void DrawInfoAtPointer();
+    bool InfoAtPointer(int x, int y) const;          // over that panel
+    bool InfoPress(int x, int y);                    // a click on an info panel's star or link (true: taken)
+    bool RowKnown() const;                           // how many frames or pages there are is known (RowCount)
     bool InSliderRoom(SliderKind k, int x, int y, float margin) const;  // over the slider (and its bar), margin round it
     void SliderHover(int x, int y);                  // WM_MOUSEMOVE: the edges, and the sliders the pointer holds
     void OnSliderTimer(UINT_PTR id);
+    POINT PointerNow() const;                        // in client px (--no-activate: the last message's)
+    bool OnCaptionEdge(POINT screen) const;          // maximized under its title bar: at the very top of the screen
     void SliderLeft();                               // the pointer left the window
     bool SliderPress(int x, int y, bool dbl, WPARAM keys);  // a left press on a slider (keys: MK_*): true when it took it
     void SliderMove(int x, int y);
@@ -1012,6 +1110,22 @@ private:
         double wantAt = 0, frameDt = 0;
         float tagAlong = 0;      // the tag's offset along the axis: on the current one while the mouse moves the strip
     } pageRow_;
+    // A comic book riffled through (codec/comic.h): the key of its next or previous page held runs the strip on, faster and
+    // faster, and every page it comes to is on screen in turn; one not decoded yet holds it up, none is skipped. Let go, it
+    // slows down to a page at once.
+    struct Riffle {
+        int dir = 0;             // the way it goes; 0: it does not
+        WPARAM vk = 0;           // the key that holds it
+        double since = 0;        // NowMs() when it began
+        bool ended = false;      // at the last page (the first): still until the key is let go
+        bool coast = false;      // let go of: pageRow_.fling is its
+        uint32_t from = 0;       // for the log: the page it began on, and how long it waited for pages
+        double waited = 0;
+    } riffle_;
+    bool Comic() const;          // the file on screen is a comic book of several pages
+    bool RiffleHold(int dir);    // the key repeats: false when there is nothing to riffle through (a step then)
+    void RiffleEnd();            // the key let go
+    bool RiffleTo(double& at);   // the page at that place shown, or the last one before it that is decoded: false then, and at is there
     ThumbCache pageThumbs_;
     std::vector<std::wstring> pageThumbList_;  // the pages as pageThumbs_ was last given them
     uint32_t pageThumbPx_ = 0;
@@ -1032,6 +1146,7 @@ private:
     uint32_t RowThumbPx() const;
     void PageRowShow();                    // a step: the row comes (or stays), its time again
     void PageRowHide();
+    void StartPageThumbs();
     void OnPageThumbs();
     PageRowLayout LayOutPageRow() const;
     D2D1_RECT_F PageRowCell(const PageRowLayout& l, int i, float* focus) const;
@@ -1078,7 +1193,7 @@ private:
         std::wstring folder;                // where to
         bool Leaves() const { return kind == BatchKind::Move || kind == BatchKind::Delete; }  // the files go from the list
         // SaveTo: each file saved to the folder as a new one, the original where it is: its colour edit kept in the XMP
-        // put into the pixels (and out of the XMP), made size (as Save resized as takes it; empty: as it is), and of
+        // put into the pixels (and out of the XMP), made size (as Save as takes it; empty: as it is), and of
         // type (kTypePng .., 0: its own, what Deneb cannot write as PNG).
         UINT type = 0;
         int quality = 90;
@@ -1089,6 +1204,8 @@ private:
         std::unordered_map<std::wstring, AdjustSet> edits;  // SaveTo, the list closed: the window's colour edits (path in lower case), not in the XMP yet
         std::wstring size;
         ResizeFit fit = ResizeFit::Crop;
+        std::unique_ptr<ImageUpscaler> upscaler;  // what makes them larger from 150% up; null: the filter
+        size_t upscaleLeft = 0;             // files made that large with the filter all the same (not of a kind it takes)
         bool gpuRaw = true;                 // X-Trans RAW on the GPU (Settings > GPU codec)
         bool lens = true;                   // camera RAWs' lens distortion corrected (View > Lens correction)
         bool cameraColor = true;            // developed RAWs in the camera's colour (Settings > Camera colour)
@@ -1108,7 +1225,9 @@ private:
         std::shared_ptr<const ColorPreset> preset;  // in place of that edit (null: none)
         std::wstring size;      // empty: as it is
         ResizeFit fit = ResizeFit::Crop;
+        EnlargeWith enlarge = EnlargeWith::Filter;
     };
+    std::unique_ptr<ImageUpscaler> UpscalerFor(EnlargeWith enlarge);  // null for the filter
     void StartSaveTo(const std::wstring& title, const std::wstring& folder, std::vector<std::wstring> files, const SaveToOptions& opt);
     void SaveTo();
     void LaunchBatch(std::unique_ptr<Batch> b);
@@ -1154,8 +1273,14 @@ private:
         bool sidecarLater = false;   // its own packet: a sidecar written after the file not looked for yet (AfterFrame)
         int rating = 0;              // 1..5 stars, 0 none, -1 rejected
         std::wstring label;          // the colour label ("Red" ...), empty: none
-        std::vector<XmpTag> tags;    // point tags
+        std::vector<XmpTag> tags;    // point tags, rectangles among them
+        mutable std::optional<std::vector<XmpArea>> areas;  // other programs' (faces), found when they are first shown
         AdjustSet kept;              // the adjustment kept in it (applied when the file is shown)
+        // The original, to go back to: the one kept beside that (Xmp::Original), else the one kept when the file was
+        // read; where there was none, the first that Save kept since. Never one the browse list kept in this session.
+        AdjustSet original;
+        void Read();                 // what xmp has just been parsed from the file: Refresh, and the original
+        void Keep(const AdjustSet& set, bool cameraRaw = true);  // set as the one kept, the original beside it when it is another
         std::vector<XmpLine> lines;  // the info panel's
         void Refresh();              // the fields above from xmp
     };
@@ -1207,6 +1332,10 @@ private:
 
     ViewState view_;
     bool autoFit_ = true;
+    bool fitWidth_ = false;  // with autoFit_: fitted to the window's width, not whole, and so the next images and pages are, from their tops
+    bool fitHeight_ = false;  // with fitWidth_: that fit was to the height (FitsHeight), the next ones from their beginnings
+    bool midFitWidth_ = false;  // a middle click went from that to 100%: the next goes back to it
+    std::wstring reloaded_;  // the source F5 reads again: it keeps its place when it comes
     bool fitUpscale_ = false;  // the last fit was allowed to zoom past 100% (F): a turn of the view fits the same way
     // Next / Previous went to another image with Settings > Fit the window on Next / Previous on: the window is
     // sized to it as it is shown (its preview first), until its full image is up.
@@ -1232,6 +1361,8 @@ private:
     Keymap keymap_;           // shortcuts of the window menu items (deneb_keys.ini)
     Background background_ = Background::Dark;
     ZoomFilter lastSmooth_ = ZoomFilter::CatmullRom;  // what S switches back to from nearest
+    // The steps of ZoomIn, the last used first: what S and U go back to.
+    ZoomIn usedZoomIn_[kZoomInCount] = {ZoomIn::Smooth, ZoomIn::Values, ZoomIn::Grid, ZoomIn::Linear, ZoomIn::Nearest, ZoomIn::Upscaled};
     double wheelStep_ = 0;    // wheel zoom per notch: 0 = the zoom levels, else x factor (Ctrl+wheel: always x1.1)
     HMENU ratingMenu_ = nullptr, labelMenu_ = nullptr, bayerMenu_ = nullptr;
     uint64_t ramBudget_ = uint64_t(3) << 30;  // the memory budget in bytes (RamBudgetBytes), as the loader has it
@@ -1239,7 +1370,7 @@ private:
     size_t readAheadMost_ = 0;
     bool readAheadAll_ = false;               // RequestAround wants every page of the file on screen
     HMENU presetMenu_ = nullptr;  // Adjust > Colour presets
-    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
+    HMENU fileMenu_ = nullptr, viewMenu_ = nullptr, zoomInMenu_ = nullptr, colorMapMenu_ = nullptr, reliefMenu_ = nullptr, bandsMenu_ = nullptr, nextFrameMenu_ = nullptr, adjustMenu_ = nullptr, measureMenu_ = nullptr;
     HMENU popupMenu_ = nullptr;  // the Menu key's menu, and a right click's (RButton=Menu): File .. Measure, the window menu's own submenus
     bool rButtonMenu_ = false;   // deneb_keys.ini [Mouse] RButton=Menu: a right click on the image opens it (ROI: selects)
     bool rMenuPress_ = false;    // the right button went down on the image for the menu: it opens as it is let go
@@ -1301,6 +1432,12 @@ private:
     } keyMove_;
 
     bool colorBar_ = false;   // View > Colour map > Display colour map (for the session)
+    D2D1_RECT_F infoRect_{};  // the info panel as last drawn (empty: none)
+    D2D1_RECT_F infoPop_{};   // ... and the pointer's (SliderKind::Info)
+    float infoAlong_ = 0;     // where along its edge the pointer brought it up
+    float barAppear_ = 0, infoAppear_ = 0;  // 0..1: the icon bar and that panel coming in and going
+    double edgePartsAt_ = 0;
+    bool edgePartsMove_ = false;
     float infoBottom_ = 0;    // bottom of the info panel as last drawn (0: none): the bar starts below it
     int barDrag_ = -1;        // what the left button holds on the bar: 0 / 1 the low / high mark, 3 / 4 its low / high end; -1 none
     int barHot_ = -1;         // what the mouse is over there (ColorBarHit), for an end's tab to light up
@@ -1328,16 +1465,223 @@ private:
         ViewState view;
         AdjustConstants adjust;
         uint64_t curves;  // a hash of the curve table in use, 0 none
+        const void* upscaled[kUpscaleModels];
         float white, peak;
         uint32_t bg;
         int w, h;
-        bool hasAdjust, hdr;
+        bool hasAdjust, hdr, wide;
     };
     uint64_t sceneEpoch_ = 0, layerEpoch_ = 0;
     bool layerKept_ = false;
     LayerKey layerKey_{};
 
+    // What is on screen upscaled (upscaleview.cpp): from 150% up, with ZoomIn::Upscaled, once the view rests or when asked (U).
+    // No part of it runs before Deneb's start is over (StartIsOver), and DenebUpscale.dll is loaded with the first view of it.
+    struct UpscaleJob;
+    struct UpscaleViewKey {
+        const void* image = nullptr;
+        const void* gpu = nullptr;
+        double zoom = 0, x = 0, y = 0;
+        int w = 0, h = 0, orientation = 0;
+        uint32_t channel = 0;
+        bool operator==(const UpscaleViewKey&) const = default;
+    };
+    struct Upscaling {
+        // The DLL's (upscale/api.h): from the first use on, until it is turned off or fails. The thread of a job, or of a
+        // Trim, holds it too.
+        std::shared_ptr<UpscaleEngine> engine;
+        bool failed = false;                         // automatic: not again; asked for, all of it is tried anew
+        bool timed = false;                          // automatic: how fast the GPU is, seen by this engine
+        double savedSpeed = -1;                      // Deneb.ini's (-1: not read yet)
+        std::weak_ptr<Image> wanted;                 // asked for while Deneb was still starting, or a run ending: this image, then
+        // The job running: stop is null when none does.
+        std::shared_ptr<std::atomic<bool>> stop;
+        std::weak_ptr<Image> jobOf;
+        UpscaleViewKey jobView;
+        PixelRect jobRect;
+        bool automatic = false;
+        // While the view moves the job leaves the GPU to the frames: until then (NowMs), a little after each that moved it.
+        std::atomic<double> holdUntil{0};
+        UpscaleViewKey drawn;
+        // The last results, one of each network: the pixels rect of the image `of`, 4 times larger. Kept while another step is
+        // on, for the way back. Detailed's is drawn over Fast's: after a drag what it has of the new view stays.
+        struct Part {
+            GpuTile tile;
+            PixelRect rect;
+        } part[kUpscaleModels];
+        std::weak_ptr<Image> of;
+        bool noDetailed = false;                     // it failed (not enough video memory, say): Fast alone, in this run of Deneb
+        UpscaleViewKey seen;                         // automatic: the view the timer runs for
+        bool shotDone = false;
+    } up_;
+    static constexpr UINT kMsgUpscaled = WM_APP + 17;     // a job is over (lParam = UpscaleJob*); wParam 1: it takes lParam ms
+    static constexpr UINT_PTR kTimerUpscale = 44, kTimerUpscaleTrim = 45;
+    bool Upscaling() const { return settings_.upscale != UpscaleMode::Off && settings_.zoomIn == ZoomIn::Upscaled; }
+    bool AutoUpscale() const { return Upscaling() && settings_.upscale == UpscaleMode::Auto; }
+    const wchar_t* UpscaleNot(bool automatic) const;
+    bool UpscaleRect(PixelRect& r) const;
+    PixelRect UpscaleAround(const PixelRect& view) const;
+    Renderer::UpscaledParts UpscaledNow();
+    UpscaleViewKey UpscaleViewNow() const;
+    bool UpscaledThere(const PixelRect& view, UpscaleModel model) const;  // all of it is in the last result of that network
+    UpscaleModel UpscaleByItself() const;
+    UpscaleModel UpscaleNext(const PixelRect& view, bool asked) const;
+    void UpscaleKey();
+    void AskUpscale();
+    void UpscaleStep(bool asked);
+    void StartUpscale(bool automatic, UpscaleModel model);
+    void OnUpscaled(WPARAM wp, LPARAM lp);
+    void UpscaleToast(double ms);
+    void EndUpscaleToast();
+    void DropUpscaler();
+    void UpscaleAfterFrame();
+    void OnUpscaleTimer(UINT_PTR id);
+    bool UpscaleForShot();
+
+    // The navigator (navigator.cpp): the whole image small in a corner while it is larger than the window.
+    struct NavigatorLayout {
+        bool on = false;
+        D2D1_RECT_F map{}, seen{};  // the small image, and the part of it on screen (client px)
+        double zoom = 0;            // px of it a pixel of the image
+    };
+    bool BeyondWindow() const;      // the image as zoomed is larger than the window: there is something to pan
+    NavigatorLayout LayOutNavigator() const;
+    bool NavigatorAt(int x, int y) const;
+    bool NavigatorPress(int x, int y);  // true: taken
+    void NavigatorMove(int x, int y);
+    void NavigatorRelease();
+    void SetNavigator(bool on);
+    bool navDrag_ = false, navHot_ = false;
+
+    // Continuous frames (strip.cpp): the frames before and after the one on screen joined to it. Files of the folder, pages of
+    // the file, or frames of the paused animation, by what is on screen.
+    enum class StripKind { None, Files, Pages, Frames };
+    struct StripFrame {
+        int index = 0;          // in files_, of the file's pages, of the animation's frames
+        double x = 0, y = 0, w = 0, h = 0;  // where it is as shown (client px)
+        double at = 0;          // its beginning along the strip, before it is put on whole pixels
+        double zoom = 1;        // px of the window a pixel of its own
+        int side = 0;           // 1 towards the window's right or bottom from the one on screen, -1 the other way, 0 that one
+    };
+    StripKind StripNow() const;  // None: off, or nothing to join
+    bool StripAcross() const;    // from side to side
+    int StripSign() const;       // 1: the next one to the right or below
+    int StripPages() const;
+    int StripCount(StripKind kind) const;
+    int StripAt(StripKind kind) const;  // the one on screen
+    std::wstring StripSource(StripKind kind, int i) const;
+    const std::wstring& StripName(StripKind kind, int i);
+    void StripSize(StripKind kind, int i, double& w, double& h, double& scale) const;
+    void StripRemember(const std::wstring& source, const Image& img);
+    std::vector<StripFrame> StripLayout(StripKind kind) const;
+    int StripMiddle(StripKind kind, double& at, double& size) const;
+    void ClampStrip(StripKind kind);
+    bool StripPans() const;      // the view goes on past the image on screen
+    void StripPanned();          // the view was moved by hand: no longer fitted
+    int StripFrameAt(int x, int y) const;  // -1: none there
+    bool StripGo(int i);
+    void StripFollow();
+    bool StripPlace(const std::wstring& source, const Image& img, StripFrame& place);
+    bool StripPlaceOf(StripKind kind, int i, StripFrame& place) const;
+    void StripRebase(const StripFrame& place, const Image* was);
+    void StripStay();
+    void StripParkRoi(const std::wstring& from);
+    void StripTakeRoi(const std::wstring& source);
+    bool StripSharesWindow(const Image& a, const Image& b) const;
+    void StripWindow(Image& img, ViewState& v) const;
+    std::shared_ptr<const ColorConversion> StripConversion(const ImagePtr& img);
+    bool StripPixels(StripKind kind, int i, ImagePtr& img, GpuImagePtr& gpu, bool& coming);
+    const AdjustConstants* StripAdjust(const std::wstring& source, const Image& img, AdjustConstants& c, CurveTable*& curve);
+    void StripBegin();
+    bool StripDrawn() const;     // others than the one on screen are in the window
+    void StripDraw(const std::function<std::shared_ptr<const ColorConversion>(const ImagePtr&)>& conversion = {});
+    std::shared_ptr<const Thumb> StripThumb(StripKind kind, int i);
+    void SyncStripThumbs();
+    void DrawStripOverlay();
+    bool StripReady();
+    void OnStripThumbs();
+    void SetContinuous(bool on);
+    void SetNextFrame(Edge next);
+    void StripChanged();
+    static constexpr UINT kMsgStripThumbs = WM_APP + 18;   // stripThumbs_: thumbnails ready
+    static constexpr UINT_PTR kTimerStrip = 46;            // what comes without a message looked for again
+    struct StripPicture {        // a frame in the window, as StripBegin found it
+        StripFrame frame;
+        ImagePtr image;          // its pixels and textures (none: drawn from a thumbnail, or the one on screen)
+        GpuImagePtr gpu;
+        bool current = false, coming = false;
+    };
+    std::vector<StripPicture> stripShown_;
+    StripKind stripOf_ = StripKind::None;
+    // The largest depth guessed for a frame of the strip (Image::depthGuessed, as its NominalMax): what the full depth of them
+    // all is, so that a dark frame is not shown brighter than the one beside it. Of the folder or the file stripDepthOf_.
+    double stripDepth_ = 0;
+    std::wstring stripDepthOf_;
+    double StripNominal(const Image& img) const;  // the full depth a frame is shown at: its own, or the strip's
+    std::wstring StripOf(StripKind kind) const;
+    void StripDepths(StripKind kind);
+    int stripCount_ = 0;
+    std::unordered_map<std::wstring, std::pair<uint32_t, uint32_t>> stripSizes_;  // of the images read so far, by source, as stored
+    std::unordered_map<std::wstring, std::pair<float, float>> stripShapes_;       // ... and of the thumbnails, for those not read
+    std::unordered_map<std::wstring, std::wstring> stripNames_;
+    mutable int stripFile_ = -1;              // StripAt: where stripFileOf_ is in files_
+    mutable std::wstring stripFileOf_;
+    mutable uint64_t stripFileGen_ = 0;
+    int stripMiddle_ = -1;                    // StripFollow: the frame under the window's middle (-1: looked for anew)
+    uint64_t stripMiddleGen_ = 0;
+    StripKind stripKind_ = StripKind::None;
+    std::wstring stripTo_;                    // StripGo's: shown where it is in the strip when it comes (ShowEntry)
+    int stripToFrame_ = -1;                   // ... and of an animation's frames
+    bool stripGoing_ = false;                 // Navigate, ShowPage: from StripGo
+    std::wstring stripRoiOf_;                 // the selection of a frame that is not the one on screen just now
+    int stripRoi_[4] = {};
+    struct StripProfile {
+        std::weak_ptr<Image> of;
+        std::string target;
+        ColorProfile profile;
+    };
+    std::vector<StripProfile> stripProfiles_;
+    struct StripTexture {
+        ImagePtr image;
+        GpuImagePtr gpu;
+    };
+    std::vector<StripTexture> stripTextures_;  // an animation's frames beside the one on screen
+    std::weak_ptr<CacheEntry> stripNoGpu_;     // one whose upload failed: not tried each frame
+    std::unique_ptr<CurveTable> stripCurve_;
+    ThumbCache stripThumbs_;                   // larger than the lists' (kThumbPx)
+    bool stripThumbsStarted_ = false;
+    StripKind stripListOf_ = StripKind::None;  // what stripThumbs_ has as its list
+    uint64_t stripListGen_ = 0;
+    std::wstring stripListFile_;
+    int stripListCount_ = 0;
+    D2D1_RECT_F navMap_{};                  // where it was as it was taken
+    double navGrabX_ = 0, navGrabY_ = 0;    // the pointer from the outlined part's middle then
+
+    // The window without its title bar (titlebar.cpp).
+    static constexpr UINT kTitleBarCommand = 0x1A90;  // View > Title bar (a window menu command, as app.cpp's IDM_ ones)
+    struct TitleStripLayout {
+        D2D1_RECT_F bar{}, buttons[3]{};  // minimize, maximize, close
+    };
+    bool BarHidden() const;               // an ordinary window whose title bar is hidden (not full screen)
+    float TopRoom() const;                // the title strip's height at the picture's top then, else 0
+    void AddFrame(RECT& r) const;         // a client area (screen px) made the window's rectangle
+    void TakeTitleBarRoom(const RECT& window, RECT& client) const;  // WM_NCCALCSIZE
+    void ApplyTitleBar();                 // the window as settings_.titleBar has it now
+    void SetTitleBar(bool on);
+    TitleStripLayout LayOutTitleStrip() const;
+    bool TitleTaken(int x, int y) const;
+    LRESULT TitleHit(int x, int y) const;  // WM_NCHITTEST in the client area
+    bool OnTitleMouse(UINT msg, WPARAM hit, LPARAM lp);  // true: done with
+    bool MoveWindowByPicture(int x, int y);  // a drag of the picture: true once Windows has moved the window
+    void DrawTitleStrip();
+    int captionHot_ = -1, captionDown_ = -1;  // the pointer on the title strip: a button 0..2, 3 the rest, -1 not; the button held
+    bool windowDrag_ = false;              // the left button went down where a drag moves the window
+    std::wstring title_;                   // the window's title (UpdateTitle)
+
     bool panning_ = false, selecting_ = false;
+    double igpuSince_ = 0;                // the integrated GPU's engines seen starting (KeepFramesForIgpu)
+    double gpuDisplayAt_ = 0;             // the GPU draws since then (NowMs)
+    bool startOver_ = false;              // (StartIsOver)
     // --log: the frames of one drag of the view (how many, the longest time between two, the mouse moves behind them,
     // the longest time from a mouse move to the frame that shows it; moved: the oldest move no frame has shown yet)
     struct PanLog { double start = 0, last = 0, maxGap = 0, moved = 0, maxLag = 0; unsigned frames = 0, moves = 0; } panLog_;
@@ -1369,7 +1713,9 @@ private:
 
     std::map<std::wstring, FileAdjust> adjusts_;  // files with an adjustment or a history of one
     std::map<std::wstring, bool> autoColored_;     // colour FITS given their auto colour as they opened (AdjustKey)
-    Tool tool_ = Tool::None;        // the panel open
+    Tool tool_ = Tool::None;        // the adjust panel open
+    Tool measure_ = Tool::None;     // the measure tool open, beside it
+    bool measureSaid_[2] = {};      // how its line (L, K) or its region (N) is drawn has been said (once a run)
     bool toolDrag_ = false;         // the left button holds the panel's control
     int toolHot_ = -1;              // the icon under the cursor, -1 none
     double grabX_ = 0, grabY_ = 0;  // the handle's offset from the cursor when the press took it (client px)
@@ -1380,7 +1726,41 @@ private:
     int adjustIndex_ = -1;          // region entry a press adjusts; -1: the whole image
     int curveDrag_ = -1;            // point being dragged, -1 none
     // Point tags (Tool::Tag): of the file on screen (FileXmp::tags), numbered from 1 in the order they were made.
-    int tagSel_ = -1, tagHot_ = -1;  // the tag selected (Delete removes it), the one under the pointer; -1 none
+    int tagSel_ = -1, tagHot_ = -1;  // the tag selected (Delete removes it), the one under the pointer; -1 none, kFocusTag AF
+    // AF: where the camera focused (Image::focus) as one more tag, the first of the list. The camera's record, so it neither
+    // moves nor goes; a label makes a tag of it (the file's XMP), which has its place in the list from then on.
+    static constexpr int kFocusTag = -2;
+    // Other programs' areas (a face with its name) follow the tags in the list, while the tool is open: looked at, not
+    // changed. The i-th of them is tag kAreaTags - i.
+    static constexpr int kAreaTags = -10;
+    const std::vector<XmpArea>& ShownAreas() const;
+    int StoredTurn() const;                       // FileTurn, or how the decoder turned the image by other means
+    std::wstring TagText(int tag) const;          // its name and label in a line
+    size_t FocusCount() const;                    // how many points of it this image has to show
+    bool FocusListed(XmpTag* at = nullptr) const;  // AF is in the list, and where it is
+    int TagOnFocus() const;                       // the tag standing there instead, -1 none
+    bool FocusSpot(XmpTag& at) const;
+    void FocusRect(const FocusPoints::Point& p, float r[4]) const;  // a point's frame (client px)
+    std::wstring FocusText() const;               // what it is: "focus point", "29 focus points", "not confirmed"
+    void LabelFocus();                            // asks for the label that makes a tag of AF
+    int TagRows() const;                          // the list: AF, the tags, other programs' areas
+    int TagRow(int tag) const;                    // ... a tag's row in it, -1 none
+    int TagOfRow(int row) const;
+    bool TagSpot(int tag, XmpTag& at) const;      // a tag's or AF's place, false: there is none such
+    D2D1_RECT_F focusBox_{};                      // AF's letters as last drawn
+    std::vector<D2D1_RECT_F> areaBoxes_;          // ... and other programs' areas' names
+    std::wstring SizeText(const XmpTag& t) const;  // a rectangle's, "120\u00D780" in pixels
+    // A rectangle: its frame in the window, and the sides of it at (x, y): 1 left, 2 right, 4 top, 8 bottom (of a
+    // small one 0, all of it); -1 none. ImageSides: the same sides in the image, which the view may show turned.
+    bool TagRect(const XmpTag& t, float r[4]) const;
+    int TagSidesAt(const XmpTag& t, int x, int y) const;
+    int ImageSides(const XmpTag& t, int sides) const;
+    LPCWSTR TagCursor(int x, int y) const;        // over the tags with the tool open; null: none there
+    void AddTag(const XmpTag& t);                 // put in the file's XMP, its label asked for
+    int tagSides_ = 0;               // what of a rectangle the left button holds (ImageSides), 0: all of it
+    LPCWSTR tagCursor_ = nullptr;    // the drag's
+    bool tagRect_ = false;           // the selection being drawn (selecting_) is a new tag's rectangle: tagNew_
+    int tagNew_[4]{};                // ... in pixels of the image, x0 y0 x1 y1; x1 0: nothing yet
     int tagDrag_ = -1;               // the tag the left button holds (it follows the pointer); -1 none
     bool tagMoved_ = false;          // ... and it has moved
     XmpTag tagFrom_;                 // where it was (Esc puts it back)
@@ -1391,7 +1771,7 @@ private:
     bool TagToWindow(const XmpTag& t, double& x, double& y) const;    // where a tag is (client px)
     bool WindowToTag(double x, double y, double& nx, double& ny) const;  // a point of the image, normalised
     int TagAt(int x, int y) const;                // the marker under (x, y): its index, -1 none
-    // The tags are drawn: View > Show point tags, or their tool open (it shows them whatever that says).
+    // The tags are drawn: View > Show point tags and focus points, or their tool open (it shows them whatever that says).
     bool TagsShown() const;
     std::vector<D2D1_RECT_F> tagBoxes_;           // each tag's label and triangle as last drawn (empty: not on screen)
     bool TagPress(int x, int y, bool right);      // on a marker (D open): held to move, right-click removes
@@ -1404,10 +1784,11 @@ private:
     void StepTag(int dir);                        // F3 / Shift+F3: the next / previous one
     void StoreTags();                             // written to the file's XMP
     void DrawTags();
+    void DrawFocusPoints();                       // AF's frames, under the tags
     void DrawTagPanel();
     D2D1_RECT_F TagRowRect(int row) const;        // a row of the panel's list (row 0: the first shown)
-    int TagRowFirst() const;                      // the tag of the first row (the selected one stays in view)
-    int TagRowAt(int x, int y) const;             // the tag of the row under (x, y), -1 none
+    int TagRowFirst() const;                      // the first row shown (the selected one stays in view)
+    int TagRowAt(int x, int y) const;             // the row under (x, y), -1 none
     int levelsPart_ = -1;           // H: what the press took (LevelsPart), -1 none
     int levelsHot_ = -1;            // ... the handle under the pointer, -1 none
     int levelsLock_ = 0;            // ... Shift: 0 not decided yet, 1 across, 2 up
@@ -1453,15 +1834,41 @@ private:
     LineSpectrum spectrum_;         // its spectrum, measured with it (valid: spectrumOk_)
     bool spectrumOk_ = false;
     bool spectrumStale_ = false;    // kept through a band drag: measured again when it is let go
-    RegionStats region_;            // the statistics on screen (valid: regionOk_)
+    RegionStats region_;            // the statistics on screen (valid: regionOk_), the file's own values
     bool regionOk_ = false;
+    bool regionAll_ = false;        // of every pixel; else of sparse_, a few of them, until they are counted
+    double regionAt_ = 0;           // when it was measured last (while the view moves: a few times a second)
+    ImagePtr sparse_;               // every sparseStep_-th pixel of it both ways (a small region: all)
+    uint32_t sparseStep_ = 1;
+    // The histogram of the picture as adjusted. The pixels are counted once: an adjustment that takes each channel's value by
+    // itself (curves, levels, tone, R G B) moves the counts (Moved). One that mixes the channels (hue, saturation), or of a
+    // part of the picture alone, a float's and CMYK inks' are worked out on sparse_ (Sampled: shownStats_).
+    enum class Shown { None, Moved, Sampled };
+    Shown regionShown_ = Shown::None;
+    RegionStats shownStats_;
+    AdjustSet shownSet_;            // the adjustment in it
+    struct RegionJob {
+        ImagePtr image;
+        int rect[4] = {};
+        MeasureChannels ch;
+        RegionStats stats;
+        ImagePtr sparse;  // a mosaic's: more of its pixels than were taken on the move
+        uint32_t step = 1;
+        std::atomic<bool> stop{false}, done{false};
+        double ms = 0;
+    };
+    std::shared_ptr<RegionJob> regionJob_;
+    static constexpr UINT_PTR kTimerRegion = 48;
+    static constexpr UINT kMsgRegion = WM_APP + 19;
+    D2D1_RECT_F regionHist_{};      // the histogram's box as it was drawn
     // What profile_ and region_ were measured of: made again only when one of these changes.
     std::weak_ptr<Image> profileOf_, regionOf_;
     int profileKey_[12] = {}, regionKey_[9] = {};
     Adjust adjustStart_;            // the target's values when the press began
     AdjustSet adjustBefore_;        // the set when the press began (Esc puts it back)
     bool cropWasLast_ = false;      // the last thing Ctrl+Z would undo is a crop (else an adjustment)
-    std::wstring savedOver_;        // file just saved over: its adjustment is in the pixels once it is shown again
+    std::wstring savedOver_;        // file just saved over: its adjustment is in the pixels (or its XMP) once it is shown again
+    AdjustSet savedOwn_;            // its adjustment to switch back to (FileAdjust::own), where the pixels have none in them
     ImagePtr gdiAdjusted_;          // GdiImage(): made again when the image or its adjustment changes
     std::weak_ptr<Image> gdiAdjustedFor_;
     AdjustSet gdiAdjustedSet_;
@@ -1488,7 +1895,7 @@ private:
     bool deviceLostAsked_ = false;    // OnDeviceLost has asked (once a run)
     std::wstring restartOn_;          // OnDeviceLost: Deneb starts again once this run has ended, on this file
     bool restart_ = false;
-    bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR images only)
+    bool displayQueried_ = false;  // HDR state of the monitor read for the image on screen (HDR and wide ones only)
     // The headroom a gain map is applied for (codec/gainmap.h): the monitor's when it is HDR and colours are managed, else 0.
     float GainMapHeadroom() const { return view_.colorManage ? renderer_.DisplayHeadroom() : 0.0f; }
     std::wstring gainMapAsked_;  // the image decoded again for gainMapAskedFor_ (UpdateOutput)
@@ -1499,6 +1906,18 @@ private:
     // image on screen, and the conversion between them (null: drawn as stored). A few conversions are kept.
     DisplayColor displayColor_;
     bool displayColorRead_ = false;
+    // Where Windows manages the monitor's colours: the same for a picture in colours sRGB does not have (WideDisplayColor),
+    // made for the first one from what the monitor and Settings name.
+    DisplayColor wideDisplay_;
+    struct WideFrom {
+        float primaries[4][2];
+        MonitorColors colors;
+    };
+    std::optional<WideFrom> wideFrom_;
+    bool WideImage();                 // the picture on screen has such colours
+    const DisplayColor* WideTarget(); // wideDisplay_, null when the monitor has no more colours than sRGB
+    void DisplayColorHere();          // displayColor_ read, if it was not
+    void TakeForcedDisplay();         // --hdr-display
     ColorProfile imageProfile_;         // of the file shown (ShowEntry; an HDR / BT.2020 one: UpdateColorConversion)
     bool imageProfileWide_ = false;     // imageProfile_ of an HDR / BT.2020 image is the wide one (BT.2020)
     std::shared_ptr<const ColorConversion> colorConv_;
@@ -1525,7 +1944,10 @@ private:
     void TakeColorPrep();
     bool ColorReady() const;  // the monitor's colour is known (or made): a GDI frame converts without waiting
     void UpdateColorConversion();
-    std::shared_ptr<const ColorConversion> ConversionFor(const ColorProfile& src, std::string& err);  // cached
+    // An HDR or BT.2020 image's colours to `target` by way of BT.2020, not sRGB.
+    bool ManagedWide(const DisplayColor& target);
+    std::shared_ptr<const ColorConversion> ConversionFor(const ColorProfile& src, const DisplayColor& dst, std::string& err);  // cached
+    std::shared_ptr<const ColorConversion> SrgbConversion();  // of the first (GDI) frame: colorConv_, or to sRGB where that goes out in scRGB
     std::wstring ColorText() const;     // the info panel's Profile, Monitor, Display and Colour lines
     void UpdateOutput();
     ShotOptions shot_;
@@ -1545,6 +1967,8 @@ private:
     double animDueMs_ = -1;       // when the next frame is due (-1: first frame's display time not known yet)
     double animDelay_ = 0;        // display time of the frame on screen
     bool animPaused_ = false;
+    bool animHeld_ = false;       // standing still while the pointer is on the row of its frames (HoldFrames)
+    bool animHoldOff_ = false;    // ... not any more, until the pointer leaves the row: it was told to play there
     bool animWaiting_ = false;    // due, but the decoder had no frame ready
     bool animStep_ = false;       // single step requested while paused
     bool displayReady_ = false;   // GPU display (or the software fallback) is up: playback may start

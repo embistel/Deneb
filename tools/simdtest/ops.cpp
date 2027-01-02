@@ -53,6 +53,19 @@ uint32_t RandomInt()
 __m256 F() { float v[8]; for (float& x : v) x = RandomFloat(); return _mm256_loadu_ps(v); }
 __m256i I() { uint32_t v[8]; for (uint32_t& x : v) x = RandomInt(); return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v)); }
 __m128i H() { uint32_t v[4]; for (uint32_t& x : v) x = RandomInt(); return _mm_loadu_si128(reinterpret_cast<const __m128i*>(v)); }
+// No NaN (what one becomes as a half is not kept): for what is made halves. Half of them about a half's own range and its ends.
+__m256 Ordered()
+{
+    float v[8];
+    for (float& x : v) {
+        do x = RandomFloat(); while (x != x);
+        const uint64_t r = Next();
+        if (r & 1) x = Float((uint32_t(r >> 32) & 0x807FFFFFu) | uint32_t(100 + (r >> 8) % 46) << 23);
+    }
+    return _mm256_loadu_ps(v);
+}
+__m128 Four() { float v[8]; _mm256_storeu_ps(v, Ordered()); return _mm_loadu_ps(v); }
+__m256 Wide(__m128 a) { return _mm256_set_m128(a, a); }
 __m256i Mask() { uint32_t v[8]; const uint64_t r = Next(); for (int i = 0; i < 8; ++i) v[i] = (r >> i) & 1 ? 0xFFFFFFFFu : 0; return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v)); }
 __m256i Index(uint32_t n) { uint32_t v[8]; for (uint32_t& x : v) x = uint32_t(Next() % n); return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(v)); }
 __m128i Pick() { uint8_t v[16]; for (uint8_t& x : v) { const uint64_t r = Next(); x = r & 0x100 ? uint8_t(r | 0x80) : uint8_t(r & 15); } return _mm_loadu_si128(reinterpret_cast<const __m128i*>(v)); }
@@ -97,6 +110,7 @@ int main()
     OP("add_ps", const __m256 a = F(), b = F(); return _mm256_add_ps(a, b));
     OP("sub_ps", const __m256 a = F(), b = F(); return _mm256_sub_ps(a, b));
     OP("mul_ps", const __m256 a = F(), b = F(); return _mm256_mul_ps(a, b));
+    OP("div_ps", const __m256 a = F(), b = F(); return _mm256_div_ps(a, b));
     OP("mul_add_unfused", const __m256 a = F(), b = F(), c = F(); return _mm256_add_ps(_mm256_mul_ps(a, b), c));
     OP("sqrt_ps", return _mm256_sqrt_ps(F()));
     OP("floor_ps", return _mm256_floor_ps(F()));
@@ -136,6 +150,13 @@ int main()
     OP("cvtepu8_epi16_128", return _mm_cvtepu8_epi16(H()));
     OP("cvtph_ps", return _mm256_cvtph_ps(H()));
     OP("cvtph_ps_128", return _mm_cvtss_f32(_mm_cvtph_ps(H())));
+    OP("cvtps_ph", return _mm256_cvtps_ph(Ordered(), _MM_FROUND_TO_NEAREST_INT));
+    OP("cvtps_ph_128", return _mm_cvtps_ph(Four(), _MM_FROUND_TO_NEAREST_INT));
+    OP("cvtepi8_epi32", return _mm256_cvtepi8_epi32(H()));
+    OP("cvtepi8_epi32_128", return _mm_cvtepi8_epi32(H()));
+    OP("cvtepi32_ps_128", return Wide(_mm_cvtepi32_ps(H())));
+    OP("mul_ps_128", const __m128 a = Four(), b = Four(); return Wide(_mm_mul_ps(a, b)));
+    OP("set_m128", const __m128 a = Four(), b = Four(); return _mm256_set_m128(a, b));
 
     // integers, 256 bits
     OP("and_si256", const __m256i a = I(), b = I(); return _mm256_and_si256(a, b));

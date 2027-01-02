@@ -518,14 +518,12 @@ void App::LoadBrowseKeys() { browseKeys_.Load(BrowseKeyCommands()); }
 // The browse list's part of the quick help (App::DrawHelp): what brings it up is the window's keys, the rest its own.
 Hud::HelpGroup App::BrowseHelp()
 {
-    static const wchar_t* const kEdges[4] = {L"left", L"right", L"top", L"bottom"};
     const auto keys = [&](std::initializer_list<uint32_t> ids) { return HelpKeys(browseKeys_, ids); };
     Hud::HelpGroup g{L"The browse list"};
     g.column = 1;
     HelpAdd(g, BrowseListKeys(), L"Bring it up and go through it; held, faster and faster");
-    if (settings_.sliderHover)
-        g.rows.push_back({{L"Pointer"}, std::wstring(L"Rest it at the window's ") + kEdges[uint32_t(settings_.fileSlider) & 3] + L" edge: the list comes up"});
     g.rows.push_back({{L"Wheel", L"Drag"}, L"Move through it, over the thumbnails"});
+    g.rows.push_back({{L"Click"}, L"Show that image"});
     HelpAdd(g, keys({kBrowsePageUp, kBrowsePageDown}), L"A page back, a page on");
     HelpAdd(g, keys({kBrowseSortPrev, kBrowseSortNext}), L"Sort by name, date or size");
     HelpAdd(g, keys({kBrowsePick, kBrowsePickAll}), L"Select images, or all: move, copy or save them together");
@@ -559,7 +557,7 @@ bool App::BrowseKey(WPARAM vk)
         if (keyRepeat_) return true;
         // The help, a panel, a selection: Esc closes those first (Cancel), the list after. The images picked are the
         // folder's, as its list is: they stay (Clear the selection lets go of them).
-        if (helpPage_ || tool_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
+        if (helpPage_ || tool_ != Tool::None || measure_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
         BrowseClose(false);
         return true;
     case kBrowseSortNext:
@@ -708,6 +706,7 @@ void App::BrowseClose(bool open)
     BrowseCommit();
     browse_.on = false;
     browse_.fling = false;
+    if (slider_.filesHeld) slider_.spent = SliderKind::Files;  // (closed by hand with the pointer there: OnSliderTimer let go of it before)
     slider_.filesHeld = false;
     if (slider_.kind == SliderKind::Files) EndSliderDrag();  // (only lets the mouse go: the list is down)
     // (The images picked stay: the folder's, as its list is. Another folder opened lets go of them, OpenPath.)
@@ -766,6 +765,7 @@ void App::BrowseGo(int target, bool held)
     if (!browse_.on) BrowseOpen();
     if (!browse_.on) return;
     target = std::clamp(target, 0, int(files_.size()) - 1);
+    const bool run = browse_.held;
     browse_.held = held;
     // Wherever it stops, its image is opened as with Enter once it has been up 500 ms: from a key, counted from
     // when the key is let go (BrowseKeyUp); from the mouse, at once.
@@ -783,6 +783,10 @@ void App::BrowseGo(int target, bool held)
             Navigate(target);
         }
     } else {
+        if (run && !held) {  // the strip let go on the image it showed while it was held: decoded now, not when the timer comes
+            KillTimer(hwnd_, kTimerBrowseLoad);
+            RequestAround();
+        }
         Invalidate();
     }
     if (!browse_.keyDown && BrowseImageUp()) SetTimer(hwnd_, kTimerBrowseConfirm, 500, nullptr);
@@ -855,8 +859,7 @@ void App::BrowseCommit()
     if (!XmpWritable(file)) return;
     FileXmp& fx = XmpFor(file);
     if (SameColour(fx.kept, form)) return;
-    fx.xmp.SetAdjustment(form);
-    fx.Refresh();
+    fx.Keep(form);
     StoreXmp(file);
     Toast(form.Empty() ? L"Colour edit taken out of the XMP of " + name
                        : L"Colour edit kept in the XMP of " + name + L"  ·  " + ColourSummary(form), 1600);
@@ -1025,7 +1028,7 @@ void App::QuickColorApply()
 {
     const AdjustSet& quick = QuickColor();
     if (quick.Empty()) {
-        Toast(L"No quick colour yet: adjust the colour of an image first (B, H, J, U, C, T)", 2600);
+        Toast(L"No quick colour yet: adjust the colour of an image first (B, H, J, C, T)", 2600);
         return;
     }
     if (toolDrag_ || currentPath_.empty()) return;
@@ -1060,26 +1063,34 @@ void App::ClearXmpColor()
     const std::wstring file = browse_.on || !image_ ? currentPath_ : ShownFile(), name = FileNameOf(file);
     if (!XmpWritable(file)) return;
     bool any = false;
+    FileXmp& fx = XmpFor(file);
     // The session's adjustment of the file (its first page): one undo step.
     if (FileAdjust* fa = AdjustOf(file); fa && !fa->set.Empty()) {
         const AdjustSet before = fa->set;
+        if (!SameColour(before, fx.original)) fa->own = before;
         fa->set = AdjustSet{};
         fa->history.Record(before, fa->set);
         cropWasLast_ = false;
         any = true;
     }
-    FileXmp& fx = XmpFor(file);
     if (!fx.kept.Empty()) {
-        fx.xmp.SetAdjustment({});
-        fx.Refresh();
+        fx.Keep({});
         StoreXmp(file);
         any = true;
+    }
+    // The original stays in the file to go back to; cleared once more, with nothing else left, it goes too.
+    const bool originalGone = !any && !fx.original.Empty();
+    if (originalGone) {
+        fx.original = {};
+        fx.Keep({});
+        StoreXmp(file);
     }
     if (browse_.snapValid && !_wcsicmp(SourceFile(browse_.snapPath).c_str(), file.c_str())) {
         const FileAdjust* fa = AdjustOf(browse_.snapPath);
         browse_.snap = fa ? fa->set : AdjustSet{};  // nothing left for the list to keep
     }
-    Toast(any ? L"Colour edit cleared: " + name + L" (its XMP too)" : L"No colour edit on " + name, 1400);
+    if (any && !fx.original.Empty()) Toast(L"Colour edit cleared: " + name + L"  ·  the original stays in its XMP (clear once more: that too)", 2600);
+    else Toast(any ? L"Colour edit cleared: " + name + L" (its XMP too)" : originalGone ? L"The original taken out of the XMP of " + name : L"No colour edit on " + name, 1400);
     Invalidate();
 }
 
@@ -1398,6 +1409,7 @@ void App::StartSaveTo(const std::wstring& title, const std::wstring& folder, std
     b->preset = opt.preset;
     b->size = opt.size;
     b->fit = opt.fit;
+    if (!opt.size.empty()) b->upscaler = UpscalerFor(opt.enlarge);
     if (!browse_.on) {  // (up: the highlighted file's edit went into its XMP above, where the job reads it)
         // The list closed: a colour edit made since is the window's still (Ctrl+S keeps it in the XMP), so the job
         // takes each file's from here, as it is shown.
@@ -1454,9 +1466,11 @@ void App::LaunchBatch(std::unique_ptr<Batch> b)
     controllerAxes_.clear();
     helpPage_ = 0;
     slider_.waiting = SliderKind::None;
-    slider_.filesHeld = slider_.framesHeld = slider_.leaving = false;
+    slider_.filesHeld = slider_.framesHeld = slider_.toolsHeld = slider_.infoHeld = slider_.leaving = false;
     KillTimer(hwnd_, kTimerEdgeHover);
     KillTimer(hwnd_, kTimerEdgeLeave);
+    KillTimer(hwnd_, kTimerEdgeOutside);
+    slider_.looking = false;
     BrowseOpen();
     browse_.held = browse_.autoConfirm = browse_.fling = false;
     browse_.keyDown = 0;
@@ -1570,6 +1584,7 @@ void App::RunBatch(Batch& b)
         std::wstring made, became;
         bool went = false;  // no longer there
         bool lookLeft = false;  // SaveTo: a preset's stretch or colour map was left out on it
+        bool upscaleLeft = false;  // ... and it was enlarged with the filter, though upscaling was chosen
         // The file as it is to the job's folder, copied or moved (never over another file).
         const auto send = [&](bool move) {
             const std::wstring target = lanes.Claim(t, b.folder, FileNameOf(path));
@@ -1650,14 +1665,29 @@ void App::RunBatch(Batch& b)
                     ApplyAdjust(*img, set);
                 }
                 if (touch) xmp.SetAdjustment(b.bake ? AdjustSet{} : set, !img->IsCmyk());
+                if (b.bake || looks) xmp.SetOriginal({});  // (of the pixels as they were)
+                if (hasXmp)  // other programs' areas: the file is written upright
+                    xmp.AreasAsShown(img->orientation != 1 ? img->orientation : img->storedTurn, img->width, img->height);
                 ImagePtr sized = img;
+                bool cut = false;
+                Encoding encoding(b);
                 if (!b.size.empty()) {
                     BatchSize size;
                     std::wstring norm, why;
                     if (!BatchSizeOf(b.size, img->width, img->height, b.fit, size, norm, why)) { err = WideToUtf8(why); break; }
                     ImagePtr part = img;
-                    if (size.cropW && size.cropH) part = CropImage(*img, size.cropX, size.cropY, size.cropW, size.cropH);
-                    sized = part ? ResizeImage(*part, size.width, size.height) : nullptr;
+                    cut = size.cropW && size.cropH;
+                    if (cut) part = CropImage(*img, size.cropX, size.cropY, size.cropW, size.cropH);
+                    sized = nullptr;
+                    if (part && b.upscaler && ImageUpscaler::Enlarges(part->width, part->height, size.width, size.height)) {
+                        const wchar_t* const no = ImageUpscaler::Not(*part);
+                        if (!no) sized = b.upscaler->Resize(*part, size.width, size.height, encoding.progress, err);
+                        if (!sized && b.cancel) break;
+                        upscaleLeft = !sized;
+                        if (!sized) Log("batch: %s: enlarged with the filter: %s", WideToUtf8(FileNameOf(path)).c_str(), no ? WideToUtf8(no).c_str() : err.c_str());
+                        err.clear();
+                    }
+                    if (part && !sized) sized = ResizeImage(*part, size.width, size.height);
                     if (!sized) { err = "could not resize"; break; }
                     if (hasXmp) {
                         if (size.cropW) xmp.MapRegions([](double&, double&, double&, double&) { return false; }, 0, 0);  // cut: tags go
@@ -1669,13 +1699,13 @@ void App::RunBatch(Batch& b)
                 ReadSourceMeta(path, meta);
                 AddExifSpaceIcc(meta, path);
                 meta.orientation = 1;  // (the decoder turned the pixels)
+                meta.reframed = cut;
                 if (looks && look.Drawn()) meta.icc = Buffer();  // a colour map's colours are sRGB, not the file's profile's
                 if (hasXmp) xmp.DropPixelFields();
                 const std::wstring target = lanes.Claim(t, b.folder, StemOf(path) + L"." + ExtOfType(type));
                 if (target.empty()) { err = "no free name"; break; }
                 lanes.Takes(t, MemoryToWrite(*img, t.bytes, *sized, type, lossless));
                 if (type == kBatchJph) awaitEncoder();
-                Encoding encoding(b);
                 const double begun = NowMs();
                 const auto encoded = [&](uint64_t bytes) {
                     if (LogEnabled())
@@ -1725,6 +1755,7 @@ void App::RunBatch(Batch& b)
             if (out == Outcome::Done) {
                 ++b.ok;
                 b.lookLeft += lookLeft;
+                b.upscaleLeft += upscaleLeft;
                 if (!made.empty()) b.made.push_back(made);
                 if (went) b.gone.emplace_back(path, became);
             } else if (out == Outcome::Skipped) {
@@ -1773,6 +1804,7 @@ void App::RunBatch(Batch& b)
         t.bytes = SizeOfFile(b.files[i]);
         if (b.cancel || !one(t, true)) break;
     }
+    if (b.upscaler) b.upscaler->Close();
     if (!b.cancel && !b.files.empty()) reach(b.files.size() - 1);
 }
 
@@ -1845,6 +1877,7 @@ void App::BatchOver()
     if (b.failed) summary += L", " + std::to_wstring(b.failed) + L" failed (" + b.firstError + L")";
     if (left) summary += L", " + std::to_wstring(left) + L" not done";
     if (b.lookLeft) summary += L"  \u00B7  the preset's stretch or colour map left out on " + std::to_wstring(b.lookLeft) + L" (colour, or another kind of image)";
+    if (b.upscaleLeft) summary += L"  \u00B7  " + std::to_wstring(b.upscaleLeft) + L" enlarged with the filter, not AI upscaling";
     Log("batch over: %s", WideToUtf8(summary).c_str());
     // From here on as if a key had brought the highlight there and been let go: its image, once up, is opened and the
     // list goes, picked or not.

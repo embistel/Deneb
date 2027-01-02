@@ -1,6 +1,7 @@
 #include "loader.h"
 
 #include "codec/avifgpu.h"
+#include "codec/comic.h"
 #include "codec/heifgpu.h"
 #include "codec/gpuload.h"
 #include "codec/igpu.h"
@@ -83,7 +84,8 @@ void TakeXmp(Image& img, const uint8_t* data, size_t size, const std::wstring& f
     img.xmpRead = true;
 }
 
-// The file's ICC profile (what its colours mean on screen, colorprofile.h): from its headers, as Save reads it.
+// The file's ICC profile (what its colours mean on screen, colorprofile.h) and where the camera focused: from its headers,
+// as Save reads them.
 void TakeIcc(Image& img, const uint8_t* data, size_t size, const std::wstring& name, uint32_t page)
 {
     SourceMeta meta;
@@ -95,6 +97,7 @@ void TakeIcc(Image& img, const uint8_t* data, size_t size, const std::wstring& n
     const bool jpeg = size >= 2 && data[0] == 0xFF && data[1] == 0xD8;
     img.exifSpace = jpeg && img.icc.empty() && !meta.exif.empty() ? ExifColorSpace(meta.exif.data(), meta.exif.size())
                                                                   : Image::ExifSpace::None;
+    img.focus = ReadFocusPoints(data, size, name, page, meta.exif);
 }
 
 void CopyIcc(Image& to, const Image& from)
@@ -102,6 +105,7 @@ void CopyIcc(Image& to, const Image& from)
     to.icc.Resize(from.icc.size());
     if (!from.icc.empty()) std::memcpy(to.icc.data(), from.icc.data(), from.icc.size());
     to.exifSpace = from.exifSpace;
+    to.focus = from.focus;
 }
 } // namespace
 
@@ -226,7 +230,9 @@ void Loader::Request(const std::vector<std::wstring>& wanted, size_t nearEnd)
                 e = std::make_shared<CacheEntry>();
                 e->path = p;
             }
-            e->cancel = false;
+            // (one too large to prefetch, left while it decodes: it does not go on as a neighbour, seconds on every core
+            // beside the image that is on screen now, but is decoded when it is shown again, as if it had never begun)
+            e->cancel = wanted_.size() > 1 && e->inFlight && e->onlyShown;
         }
         near_ = nearCount;
         // A page being decoded in the background that has come near (a slow decode on a quarter of the threads): read
@@ -629,6 +635,13 @@ GpuImagePtr Loader::EnsureGpu(const EntryPtr& e, bool preview, bool ahead)
     return g;
 }
 
+GpuImagePtr Loader::GpuOf(const EntryPtr& e, bool& coming)
+{
+    std::lock_guard lk(m_);
+    coming = !e->gpu && (e->inFlight || !e->uploadTried) && wantedSet_.count(Key(e->path)) != 0;
+    return e->gpu;
+}
+
 bool Loader::LoadProgress(const std::wstring& path, double& at, double& upTo, bool& known, const wchar_t*& stage, double& ms)
 {
     std::lock_guard lk(m_);
@@ -804,6 +817,7 @@ void Loader::Worker()
         {
             std::lock_guard lk(m_);
             job->started = NowMs();
+            job->onlyShown = false;
             job->gen = gen_;
             bayer = bayer_;
             bands = bands_;
@@ -889,16 +903,18 @@ void Loader::Worker()
         const double t0 = NowMs();
         ImagePtr img;
         FileBytes data;
-        const bool dicom = IsDicomName(name);
-        if (page > 0 || dicom) {
+        const bool dicom = IsDicomName(name), comic = IsComicName(name);
+        uint32_t pages = 0;
+        if (page > 0 || dicom || comic) {
             // A later page of a multi-page file: mapped, so a stack of many pages is never read whole for each one
             // (libtiff reads that page's directory and strips). A DICOM file's first frame too: a tomosynthesis
-            // series of a few hundred MB is read only as far as that frame's fragments.
+            // series of a few hundred MB is read only as far as that frame's fragments. So is a comic book's first page.
             MappedFile map(file);
             job->progress.Stage(L"Decoding", 0, 0.95);
-            if (dicom) {  // its frames are JPEG 2000 or JPEG: routed as those files are (below)
+            if (dicom || comic) {  // its frames are JPEG 2000 or JPEG: routed as those files are (below)
                 const gpuload::Reading load = gpuload::Current();
                 if (!gpuDecode_ || gpuload::PreferCpu(load)) opt.j2kPath = opt.jpegPath = CpuGpu::ForceCpu;
+                if (comic && (background || opt.jpegPath == CpuGpu::ForceCpu)) opt.rawPath = opt.jxlPath = opt.avifPath = CpuGpu::ForceCpu;
                 opt.igpu = igpu_;
                 opt.gpuWait = isCurrent;
                 // A background frame to a GPU decoder that is free now, else the CPU: the GPU and the CPU take the
@@ -916,7 +932,7 @@ void Loader::Worker()
             if (!map.data) err = "cannot open the file";
             else {
                 const double readMs = NowMs() - t0;
-                if (!dicom && isCurrent && !whole && !job->preview && WantsTiffPreview(map.data, map.size, page, 2048)) {
+                if (!dicom && !comic && isCurrent && !whole && !job->preview && WantsTiffPreview(map.data, map.size, page, 2048)) {
                     std::string perr;
                     if (ImagePtr pv = DecodePreview(map.data, map.size, name, 2048, perr, opt)) {
                         TakeXmp(*pv, map.data, map.size, file, name);
@@ -929,11 +945,19 @@ void Loader::Worker()
                     img->readMs = readMs;
                     img->fileBytes = map.size;
                     TakeXmp(*img, map.data, map.size, file, name);
-                    TakeIcc(*img, map.data, map.size, name, page);
+                    if (!comic) TakeIcc(*img, map.data, map.size, name, page);  // (a comic book's page comes with its own)
+                } else if (comic) {
+                    pages = ComicPageCount(map.data, map.size, file);
                 }
             }
-        } else if (data.Open(file, err, &job->progress, &budget_)) {
+        } else if (data.Open(file, err, &job->progress, &budget_, &job->cancel)) {
             const double readMs = NowMs() - t0;
+            if (isCurrent && data.size() > 4 && data.data()[0] == 0xFF && data.data()[1] == 0xD8 &&
+                JpegWholeBytes(data.data(), data.size()) > budget / 4) {  // (deferred as a neighbour, above)
+                std::lock_guard lk(m_);
+                job->onlyShown = true;
+                if (wanted_.empty() || wanted_[0] != Key(job->path)) job->cancel = true;  // left while it was read
+            }
             job->progress.Stage(L"Decoding", data.Mapped() ? 0 : 0.15, 0.95);  // (the decoders do not say how far they are, but TIFF's)
             // The XMP comes with the image (rating, point tags, an adjustment kept there): from the bytes read.
             Image xmpOf;
@@ -1009,6 +1033,7 @@ void Loader::Worker()
                 img->xmpSidecarLater = xmpOf.xmpSidecarLater;
                 img->icc = std::move(xmpOf.icc);
                 img->exifSpace = xmpOf.exifSpace;
+                img->focus = xmpOf.focus;
                 if ((isJ2k || img->format == "JPEG") && cpuRoute && img->decoderWhy.empty() && !IsGpuJpegDecoder(img->decoder))
                     img->decoderWhy = !gpuDecode ? "the GPU codec is off in Settings"
                                                  : Format("other programs kept the GPU busy (GPU %d%%, CPU %d%%)", load.gpu, load.cpu);
@@ -1032,13 +1057,15 @@ void Loader::Worker()
             if (stale) {
                 job->done = false;  // to be decoded again
                 job->inFlight = false;
-            } else if (job->cancel && !img) {
-                job->done = false;  // cancelled: may be requested again later
+            } else if (!img && (job->cancel || err == "cancelled")) {
+                // Cancelled: may be requested again later, or has been since it gave up (Request took the flag back).
+                job->done = false;
                 job->inFlight = false;
             } else {
                 job->image = img;
                 job->stretch.reset();
                 job->error = img ? std::string() : (err.empty() ? "decode failed" : err);
+                job->pages = pages;
                 job->done = true;
                 // (no device yet: the window may show it without one; a background page stays off the GPU)
                 job->uploading = img && !background && deviceReady_.load();

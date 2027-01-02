@@ -228,6 +228,36 @@ foreach ($e in ($entries | Where-Object { -not $_.error -and $_.file -match '^0\
 }
 Good 'pictures in report\shot-*.png: look at them'
 
+Title 'Upscaling (DenebUpscale.dll): its networks as compute shaders on this GPU'
+# A view at 400 % drawn by the filter and by the network. The same program for x64, where it runs, draws it on the same GPU:
+# what is left between the two is the shaders' input, which the processor makes ready.
+$trace = Join-Path $env:TEMP 'deneb.log'
+$e = $entries | Where-Object { -not $_.error -and $_.file -match '\.(jpg|png)$' -and $_.type -match '8' } | Sort-Object mb -Descending | Select-Object -First 1
+$view = @((Join-Path $samples $e.file), '--size', '320x240', '--zoom', '4', '--upscale', '--log', '--status-panel', 'off')
+function Upscaled([string]$exe, [string]$png) {
+    if (Test-Path $trace) { Remove-Item $trace }
+    $r = Run $exe ($view + @('--shot', $png)) 300
+    $did = @(if (Test-Path $trace) { Get-Content $trace -Encoding UTF8 | Where-Object { $_ -match '(upscale .*(done|failed))|(upscale failed)|(upscale: )' } })
+    return @{ code = $r.code; out = $r.out; lines = $did; done = [bool]($did -match 'upscale \d+x\d+ at .*: done') }
+}
+$here = Join-Path $report 'upscaled.png'
+$r = Upscaled $deneb $here
+$r.lines | ForEach-Object { Say "      $_" }
+if ($r.code -ne '0' -or -not $r.done) { Bad "$($e.file): exit $($r.code) $($r.out)" }
+else {
+    Good "$($e.file) upscaled: report\upscaled.png"
+    if ($emulates) {
+        $there = Join-Path $work 'upscaled-x64.png'
+        $x = Upscaled (Join-Path $kit 'x64\Deneb.exe') $there
+        if ($x.code -eq '0' -and $x.done) {
+            foreach ($p in $here, $there) { $null = Run $cli @('dump', $p, "$p.raw", '--cpu', '--no-igpu') }
+            $d = Apart "$here.raw" "$there.raw" 'u8' 2
+            Remove-Item "$here.raw"
+            if ($d.over -le 0.001) { Good "as the x64 program draws it: $($d.text)" } else { Bad "other than the x64 program draws it: $($d.text)" }
+        } else { Say "      the x64 program does not upscale here: exit $($x.code)" }
+    }
+}
+
 if (-not $Quick) {
     Title 'Times (ms, best of 5: ARM64, the integrated GPU as the viewer uses it, x64 emulated)'
     foreach ($e in ($entries | Where-Object { -not $_.error } | Sort-Object mb -Descending | Group-Object { [IO.Path]::GetExtension($_.file) } | ForEach-Object { $_.Group[0] } | Sort-Object file)) {

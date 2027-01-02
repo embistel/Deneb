@@ -2,6 +2,7 @@
 
 #include "adjust.h"
 #include "codec/codec.h"
+#include "codec/comic.h"
 #include "thumbnail.h"
 #include "util.h"
 #include "xmp.h"
@@ -148,7 +149,8 @@ bool DenebThumb(const std::wstring& source, uint32_t px, Thumb& out)
     // A later page is a part of its file: not the whole file's size (a stack of pages over 1 GiB), only its own
     // pixels count (DecodeForThumbnail).
     // Nor is a TIFF read whole when an overview will do.
-    if (!f.data || !f.size || (!page && f.size > kLargestDecode && !TiffThumbIsCheap(f.data, f.size, 0, TiffThumbSide(px)))) return false;
+    // (A comic book's first page too is a part of its file.)
+    if (!f.data || !f.size || (!page && f.size > kLargestDecode && !IsComicName(path) && !TiffThumbIsCheap(f.data, f.size, 0, TiffThumbSide(px)))) return false;
     std::string err;
     try {
         ImagePtr img = DecodeForThumbnail(f.data, f.size, px, err, path, page);
@@ -228,7 +230,8 @@ ThumbCache::~ThumbCache()
     slowCv_.notify_all();
     // The process exits right after: never wait on the shell or a decode.
     if (quick_.joinable()) quick_.detach();
-    if (slow_.joinable()) slow_.detach();
+    for (std::thread& t : slow_)
+        if (t.joinable()) t.detach();
 }
 
 void ThumbCache::Start(HWND notify, UINT message)
@@ -239,7 +242,18 @@ void ThumbCache::Start(HWND notify, UINT message)
     if (started_) return;
     started_ = true;
     quick_ = std::thread([this] { QuickRun(); });
-    slow_ = std::thread([this] { SlowRun(); });
+    while (int(slow_.size()) < makers_) slow_.emplace_back([this, n = int(slow_.size())] { SlowRun(n); });
+}
+
+void ThumbCache::SetMakers(int makers)
+{
+    {
+        std::lock_guard lk(m_);
+        if (makers == makers_) return;
+        makers_ = makers;
+        while (started_ && int(slow_.size()) < makers_) slow_.emplace_back([this, n = int(slow_.size())] { SlowRun(n); });
+    }
+    slowCv_.notify_all();
 }
 
 void ThumbCache::SetList(const std::vector<std::wstring>& files, uint32_t px)
@@ -392,6 +406,15 @@ void ThumbCache::Evict()
     }
 }
 
+bool ThumbCache::RoomFor(size_t i) const
+{
+    const int d = Distance(i);
+    if (d == 0 || bytes_ < kKeep) return true;
+    for (size_t k = 0; k < at_.size(); ++k)
+        if (at_[k]->thumb && Distance(k) > d) return true;  // (that one goes for it)
+    return false;
+}
+
 void ThumbCache::ChangeReach(int reach)
 {
     {
@@ -437,9 +460,9 @@ ThumbCache::Job ThumbCache::NextSlow(size_t& at)
     VisitNear(int(at_.size()), first_, last_, focus_, reach_, [&](size_t i) {
         const Entry& e = *at_[i];
         if (e.busy || e.thumb || e.failed || !e.looked || e.inCache || e.coming) return false;
-        job = Job::Make;
+        if (RoomFor(i)) job = Job::Make;
         at = i;
-        return true;
+        return true;  // (no room for this one: none for those farther away)
     });
     if (job != Job::None || !sweepAll_) return job;
     while (sweep_ < at_.size()) {
@@ -521,7 +544,7 @@ void ThumbCache::QuickRun()
     }
 }
 
-void ThumbCache::SlowRun()
+void ThumbCache::SlowRun(int maker)
 {
     // Windows' background mode: the lowest CPU, I/O and memory priority; Deneb's decoders on this thread alone.
     SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
@@ -536,8 +559,14 @@ void ThumbCache::SlowRun()
         bool roomy = false;
         {
             std::unique_lock lk(m_);
-            slowCv_.wait(lk, [&] { return stop_ || (job = NextSlow(i)) != Job::None; });
+            slowCv_.wait(lk, [&] {
+                if (stop_ || (maker < makers_ && (job = NextSlow(i)) != Job::None)) return true;
+                if (maker == 0 && made_ >= 100) Log("thumbnails: %u made in %.0f ms by %d threads", made_, NowMs() - madeFrom_, makers_);
+                if (maker == 0) made_ = 0;
+                return false;
+            });
             if (stop_) return;
+            if (!made_++) madeFrom_ = NowMs();
             path = list_[i];
             key = keys_[i];
             px = px_;

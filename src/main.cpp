@@ -8,7 +8,7 @@
 //   --vram-budget <MB>         video memory one image may keep for this run (Deneb.ini vram-budget, default 128)
 //   --list-keys                every deneb_keys.ini item and its default keys to standard output (deneb_config.exe)
 // The Microsoft Store (MSIX) build declares its file types and thumbnails in AppxManifest.xml instead, so the
-// register commands only explain that there (registry writes from a package go to its private hive).
+// register commands only explain that there (IsPackaged, util.h).
 #include "app.h"
 #include "codec/bandmath.h"
 #include "shell.h"
@@ -16,7 +16,6 @@
 #include "util.h"
 
 #include <windows.h>
-#include <appmodel.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -60,13 +59,6 @@ static std::vector<std::wstring> SplitCommandLine(const wchar_t* cl)
         args.push_back(std::move(a));
     }
     return args;
-}
-
-// Running from an MSIX package (Microsoft Store install, or a registered test layout).
-static bool IsPackaged()
-{
-    UINT32 n = 0;
-    return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
 }
 
 static bool IsRegisterCommand(const std::wstring& a)
@@ -203,13 +195,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             continue;
         }
         if (a == L"--copy") { shot.copy = true; continue; }
+        if (a == L"--copy-view") { shot.view = true; continue; }  // the picture Ctrl+Shift+C copies, in place of the window
         if (a == L"--gdi") { shot.gdi = true; continue; }
         if (a == L"--filter") { shot.filter = next(); continue; }
         if (a == L"--background") { shot.background = next(); continue; }
         if (a == L"--grid") { shot.grid = next(); continue; }
+        if (a == L"--zoom-in") { shot.zoomIn = next(); continue; }
+        if (a == L"--upscale") { shot.upscale = true; continue; }
         if (a == L"--status-panel") { shot.statusPanel = next(); continue; }
         if (a == L"--status-style") { shot.statusStyle = next(); continue; }
         if (a == L"--adjust-style") { shot.adjustStyle = next(); continue; }
+        if (a == L"--navigator") { shot.navigator = next(); continue; }
+        if (a == L"--fit-width") { shot.fitWidth = true; continue; }
+        if (a == L"--continuous") { shot.continuous = next(); continue; }
+        if (a == L"--title-bar") { shot.titleBar = next(); continue; }
+        if (a == L"--fit-upscale") { shot.fitUpscale = next(); continue; }
         if (a == L"--pointer-value") { shot.pointerValue = next(); continue; }
         if (a == L"--gpu-codec") { shot.gpuCodec = next(); continue; }
         if (a == L"--igpu") { shot.igpu = next(); continue; }
@@ -218,7 +218,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--camera-color") { shot.cameraColor = next(); continue; }
         if (a == L"--fits-auto-color") { shot.fitsAutoColor = next(); continue; }
         if (a == L"--vram-budget") { shot.vramBudgetMB = uint32_t(_wtoi(next().c_str())); continue; }
-        if (a == L"--hdr-display") { std::wstring v = next(); swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite); continue; }
+        if (a == L"--hdr-display") {
+            const std::wstring v = next();
+            shot.managedDisplay = v == L"acm" || (swscanf(v.c_str(), L"%f,%f", &shot.hdrPeak, &shot.hdrWhite) > 0 && shot.hdrPeak > 0);
+            continue;
+        }
         if (a == L"--roi") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.roi[0], &shot.roi[1], &shot.roi[2], &shot.roi[3]); continue; }
         if (a == L"--crop") { std::wstring v = next(); swscanf(v.c_str(), L"%d,%d,%d,%d", &shot.crop[0], &shot.crop[1], &shot.crop[2], &shot.crop[3]); continue; }
         // The adjustment (of the --roi selection when there is one): --adjust B,C (B,C,S,T: saturation and temperature
@@ -260,6 +264,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--save-shot-at") { shot.saveShotAt = _wtof(next().c_str()); continue; }
         if (a == L"--resize") { shot.resize = next(); continue; }
         if (a == L"--resize-fit") { shot.resizeFit = next(); continue; }
+        if (a == L"--resize-with") { shot.resizeWith = next(); continue; }
         if (a == L"--save-xmp") { shot.saveXmp = true; continue; }
         if (a == L"--save-tag") { shot.saveTag = true; continue; }
         if (a == L"--quality") { shot.quality = uint32_t(_wtoi(next().c_str())); continue; }
@@ -298,6 +303,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         if (a == L"--auto-color") { shot.autoColor = true; continue; }
         if (a == L"--display-profile") { shot.displayProfile = next(); continue; }
         if (a == L"--color-management") { shot.colorManagement = next(); continue; }
+        if (a == L"--display-colors") { shot.displayColors = next(); continue; }
+        if (a == L"--out-of-gamut") { shot.outOfGamut = next(); continue; }
         if (a == L"--clip-high") { shot.clipHighOn = true; shot.clipHigh = _wtof(next().c_str()); continue; }
         if (a == L"--clip-low") { shot.clipLowOn = true; shot.clipLow = _wtof(next().c_str()); continue; }
         if (a == L"--no-activate") { shot.noActivate = true; continue; }
@@ -316,10 +323,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     }
     // Explorer thumbnails for file types the user made Deneb the default for after installing (the installer
     // registers only the types free at that time). Well after start-up, off the UI thread.
-    if (shot.out.empty() && !IsPackaged()) {
+    if (shot.out.empty()) {
         std::thread([] {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
             Sleep(3000);
+            if (IsPackaged()) return;  // its manifest has them
             if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
                 RefreshThumbnailProvider();
                 CoUninitialize();

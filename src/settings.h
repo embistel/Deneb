@@ -26,6 +26,7 @@ enum class StatusStyle : uint32_t { Bar, Island };
 // The panels of B, H and J (Settings > View > Adjust panel style): a pad, a strip and a circle, one each, or one panel of
 // sliders for all three.
 enum class AdjustStyle : uint32_t { Pads, Classic };
+enum class ToolBarMode : uint32_t { Off, On, Pointer };
 
 // Game controllers that move the view (App::OnControllerInput): a 3D mouse (3Dconnexion SpaceMouse and its kin) and
 // any joystick or gamepad, each with its own settings. An action takes one of the device's HID axes, reversed or not:
@@ -98,10 +99,36 @@ const wchar_t* InputAxisName(InputAxis a);
 // kActCount + 0 speed, + 1 dead zone, -1 on / off.
 std::wstring InputKey(InputKind k, int field);
 
+// The network's upscaling (upscaleview.cpp), which ZoomIn::Upscaled shows. Auto: each view once it rests, where the GPU is
+// quick enough; Manual: a view when its key (U) or the step asks for it; Off: there is no such step, and its DLL is never loaded.
+enum class UpscaleMode : uint32_t { Off, Manual, Auto };
+// Upscaling is a part of Deneb the user chooses in the setup, and leaves out by default: whether DenebUpscale.dll is beside
+// this program, looked up once. Without it there is no trace of upscaling: not in the menus, the keys, the settings nor the help.
+bool UpscalerInstalled();
+
+// What the monitor's colours are taken to be, without an ICC file set (display-colors): as Windows has it, what the monitor
+// says of itself (its EDID), or one of the standard ones, which a monitor's menu often has as a mode.
+enum class MonitorColors : uint32_t { Windows, Edid, Srgb, DisplayP3, AdobeRgb };
+inline constexpr const wchar_t* kMonitorColorNames[] = {L"windows", L"edid", L"srgb", L"display-p3", L"adobe-rgb"};
+inline MonitorColors ParseMonitorColors(const std::wstring& name)  // (another word: Windows)
+{
+    for (uint32_t i = 0; i < std::size(kMonitorColorNames); ++i)
+        if (!_wcsicmp(name.c_str(), kMonitorColorNames[i])) return MonitorColors(i);
+    return MonitorColors::Windows;
+}
+
+// How large a new window opens (Settings::windowSize).
+enum class WindowSize : uint8_t { Image, Last, Fixed };
+// A corner of the picture area.
+enum class Corner : uint8_t { TopLeft, TopRight, BottomLeft, BottomRight };
+
 struct Settings {
-    ZoomFilter filter = ZoomFilter::CatmullRom;
-    bool grid = true;
-    bool values = true;
+    ZoomFilter filter = ZoomFilter::CatmullRom;  // below 100%
+    ZoomIn zoomIn = ZoomIn::Values;       // how the image looks zoomed in, a step from its pixels to the finest picture
+    ZoomFilter smoothFilter = ZoomFilter::CatmullRom;  // one of kSmoothFilters: ZoomIn::Smooth's, and what enlarges an upscaled view
+    UpscaleMode upscale = UpscaleMode::Auto;
+    UpscaleModel upscaleKey = kUpscaleDetailed;   // the network a view asked for (U, the step) is made with in the end
+    UpscaleModel upscaleAuto = kUpscaleDetailed;  // the most one gets by itself, from 300 % up and where the GPU is quick enough for it
     bool info = false;
     bool statusPanel = true;              // the bottom status panel (Tab)
     StatusStyle statusStyle = StatusStyle::Bar;  // how it looks (status-style)
@@ -114,9 +141,11 @@ struct Settings {
     bool rawDevelop = false;              // camera RAW: off shows the camera's embedded picture only; on develops the RAW (slower)
     bool confirmDelete = true;            // Delete asks before moving the file to the Recycle Bin
     bool colorManagement = true;          // images converted from their colour profile to the monitor's (colorprofile.h)
+    MonitorColors monitorColors = MonitorColors::Windows;  // that monitor's colours, where display-profile names no file
+    bool fitGamut = true;                 // colours the monitor cannot show brought in (GamutFit, color.h); off: clipped
     bool lensCorrection = true;           // camera RAWs: the lens distortion corrected as the camera does (View > Lens correction)
     bool cameraColor = true;              // developed camera RAWs: colour and tone fitted to the camera's own picture (Config)
-    bool toolBar = true;                  // the adjust tools' icons at the lower right (Settings > Adjust tool icons)
+    ToolBarMode toolBar = ToolBarMode::Pointer;  // the tools' icons: never, always, or with the pointer at their edge (tool-bar)
     // Settings > Layout: the edge of the window each of them goes to (tool-bar-edge, file-slider, frame-slider), an edge
     // each (PutEdge, SpreadEdges). The colour map's bar goes to the edge opposite the icon bar's; it may share a
     // slider's, and steps aside while that slider is up.
@@ -126,7 +155,8 @@ struct Settings {
     uint32_t thumbSpacing = 100;          // how far apart both sliders' thumbnails stand, percent of Deneb's own distance, 60..200
                                           // (thumbnail-spacing)
     bool sliderHover = true;              // the pointer held at a slider's edge brings it up (slider-hover)
-    bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
+    bool infoHover = true;                // ... and at the edge none of the three has, the info panel (info-hover)
+    bool pointTags = true;                // point tags with their tool (D) closed, and where the camera focused (View > Show point tags and focus points)
     bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)
     bool fitsAutoColor = true;            // a colour FITS picture opens with its auto colour (T: StfCurves), as a gray one
                                           // opens in the STF (fits-auto-color)
@@ -139,6 +169,22 @@ struct Settings {
     bool windowPosSet = false;            // windowX, windowY: that window's top-left corner (screen px), written as it closes
     int windowX = 0, windowY = 0;
     bool resizeOnNext = false;            // Next / Previous size the window to the image (Settings > Fit the window on Next / Previous)
+    // How large a new window opens: around the image (or 60 % of the screen without one), as the last window was when it
+    // was closed, or always one size (Settings > Window size; window-size=image | last | 1280x800).
+    WindowSize windowSize = WindowSize::Image;
+    int windowW = 1280, windowH = 800;    // that one size: the picture area, screen px
+    int lastW = 0, lastH = 0;             // the last window's (window-last-size), written as it closes; 0: none yet
+    bool lastMaximized = false;           // and whether it was maximized
+    bool titleBar = true;                 // the window has its title bar; off: the picture goes up to the window's top edge
+                                          // (title-bar)
+    bool fitUpscale = false;              // an image smaller than the window opens enlarged to it, as F does (Settings >
+                                          // Enlarge small images)
+    bool histogramFull = true;            // the region statistics' histogram: from 0 to white, as the curves' (else from the smallest
+                                          // value to the largest: a click on it changes it; histogram-range)
+    bool navigator = false;               // zoomed in: the whole image small in a corner, with what is on screen (View > Navigator)
+    Corner navigatorCorner = Corner::BottomLeft;  // (navigator-corner)
+    bool continuous = false;              // the frames before and after the one on screen joined to it (View > Continuous frames)
+    Edge nextFrame = Edge::Bottom;        // ... and the side of it the next one is at (continuous-next)
     bool openFullScreen = false;          // a new window opens full screen, as F11 makes it (Settings > Open in full screen)
     bool loopFolder = false;              // Next / Previous go round at the folder's ends, last to first (Settings > Loop through the folder)
     uint32_t vramBudgetMB = 128;          // video memory one image may keep: larger ones are streamed in tiles (not in the menu)
@@ -230,22 +276,37 @@ void SaveFolderSlots(const FolderSlots& slots);
 // folder into slot i (0..8), pinned or not; out of any other slot it was in.
 void PutInSlot(FolderSlots& slots, int i, const std::wstring& folder, bool pinned);
 
-// How Save resized as makes a width and a height of another aspect ratio than the image's (800,600 of a 3:2 photo):
+// How Save as makes a width and a height of another aspect ratio than the image's (800,600 of a 3:2 photo):
 // that size, of the image's middle part cut to its ratio (Crop) or of the whole image squashed (Stretch); or the
 // image inside the box, its ratio kept, one side smaller (Inside).
 enum class ResizeFit : uint32_t { Crop, Stretch, Inside };
+// What an image is enlarged with there and in Save to, from 150% up: the filter, as below that, or one of the two networks
+// (with upscaling installed only).
+enum class EnlargeWith : uint32_t { Filter, Fast, Detailed };
 
-// [Resize] in Deneb.ini: the sizes in the box of Save resized as (Ctrl+Shift+R), as typed there ("800,600", "50%"),
+// [Resize] in Deneb.ini: the sizes in the box of Save as, as typed there ("800,600", "50%"),
 // newest first, at most `history` of them (1..100, default 10). With none there yet, the presets (800,600 ...). `fit`
-// is the option last chosen (crop, stretch or inside). Read from the file each time, as the folders.
+// is the option last chosen (crop, stretch or inside), and `enlarge` that (filter, fast or detailed; no such line without
+// upscaling installed). Read from the file each time, as the folders.
 struct RecentSizes {
-    std::vector<std::wstring> sizes;  // newest first: the box starts with the first
+    std::vector<std::wstring> sizes;  // newest first
     uint32_t history = 10;
     ResizeFit fit = ResizeFit::Crop;
+    EnlargeWith enlarge = EnlargeWith::Filter;
 };
 RecentSizes LoadRecentSizes();
-// The size to the front of the list (when it is full the oldest one goes, a preset too), and the option chosen.
-void RememberSize(const std::wstring& size, ResizeFit fit);
+// The size to the front of the list (when it is full the oldest one goes, a preset too; empty: the list as it is), and
+// the options chosen.
+void RememberSize(const std::wstring& size, ResizeFit fit, EnlargeWith enlarge);
+// [Save as] in Deneb.ini: the type last saved with Save as, which its dialog opens with. type: its extension (jpg, png, tif,
+// jph, webp, jxl, bmp; empty: none yet, the file's own), lossless: of a WebP or JPEG XL. Read from the file each time, as the
+// sizes.
+struct LastSaveType {
+    std::wstring ext;
+    bool lossless = false;
+};
+LastSaveType LoadSaveType();
+void RememberSaveType(const LastSaveType& type);
 // [Band maths] in Deneb.ini: the formulas typed (View > Bands > Band maths), newest first; with none yet, some to start from.
 std::vector<std::wstring> LoadFormulas();
 void RememberFormula(const std::wstring& formula);
@@ -289,6 +350,10 @@ bool SaveColorPreset(const std::wstring& path, const ColorPresetText& p, std::st
 // as the viewer closes, read as it starts.
 std::string LoadJpegStripTuning();
 void SaveJpegStripTuning(const std::string& text);
+// [Tuning] upscale-speed: how fast this computer's GPU upscaled the last time (UpscaleEngine::Speed), and which GPU it was,
+// "speed gpu name"; 0 for another one, or none yet.
+double LoadUpscaleSpeed(const std::string& gpu);
+void SaveUpscaleSpeed(const std::string& gpu, double speed);
 
 // The memory budget in bytes (Settings::ramBudgetMB): auto is two fifths of the computer's memory, 1 to 12 GB; a size
 // set is that, at most four fifths of it. physical: the computer's memory (0: unknown, then auto is 3 GB).
@@ -299,9 +364,12 @@ uint64_t PhysicalMemoryBytes();  // GlobalMemoryStatusEx's total (0 if it fails)
 inline constexpr uint32_t kRamSizesGB[] = {2, 4, 8, 16, 32, 64, 128};
 std::wstring MemorySizeText(uint64_t bytes);  // "16 GB", "1.5 GB", "800 MB"
 
-bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos
+bool ParseFilter(const std::wstring& name, ZoomFilter& out);  // the .ini names: nearest, linear, catmull-rom, mitchell, lanczos, bicubic
 bool ParseBackground(const std::wstring& name, Background& out);  // dark, black, gray, white
 const wchar_t* FilterLabel(ZoomFilter f);                     // menus and toasts
+bool ParseZoomIn(const std::wstring& name, ZoomIn& out);      // values, grid, nearest, linear, smooth, upscaled
+const wchar_t* ZoomInLabel(ZoomIn z);
+bool SmoothFilter(ZoomFilter f);                              // one of kSmoothFilters
 const wchar_t* BackgroundLabel(Background b);
 uint32_t BackgroundColor(Background b);                       // 0xFFRRGGBB
 

@@ -408,14 +408,14 @@ bool RowEmpty(const KeyItem& k) { return k.now.empty() && AxisChips(k).empty(); 
 // ------------------------------------------------------------------------------------------------ the settings
 enum Id : int {
     kThreads, kSaveAtOnce, kGpu, kIgpu, kGpuBusy, kVram, kRam,                   // Performance
-    kBackground, kFilter, kGrid, kValues, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kToolBar, kAdjustStyle, kPointTags,  // View
-    kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover,                                   // (Layout)
-    kRButton, kWheel, kRememberPos, kResizeOnNext, kFullScreen, kLoopFolder,     // Mouse & window
+    kBackground, kFilter, kZoomIn, kSmooth, kUpscale, kUpscaleKey, kUpscaleAuto, kContinuous, kNextFrame, kStatus, kStatusStyle, kPointer, kInfo, kDebug, kNavigator, kNavCorner, kToolBar, kAdjustStyle, kPointTags,  // View
+    kBarEdge, kFileEdge, kFrameEdge, kThumbSpacing, kSliderHover, kInfoHover,                       // (Layout)
+    kRButton, kWheel, kRememberPos, kWindowSize, kResizeOnNext, kFitUpscale, kTitleBar, kFullScreen, kLoopFolder,  // Mouse & window
     k3dOn, k3dPanX, k3dPanY, k3dZoom, k3dHandleX, k3dHandleY, k3dHue, k3dSat, k3dBrowse, k3dFrames, k3dMap, k3dSpeed,  // 3D mouse
     k3dDead,                                                                                             // & joystick
     kJoyOn, kJoyPanX, kJoyPanY, kJoyZoom, kJoyHandleX, kJoyHandleY, kJoyHue, kJoySat, kJoyBrowse, kJoyFrames, kJoyMap, kJoySpeed,
     kJoyDead,
-    kColorMgmt, kProfile, kAutoStretch, kLevelsClip, kFitsColor,                  // Colour
+    kColorMgmt, kMonitor, kProfile, kGamut, kAutoStretch, kLevelsClip, kFitsColor,                  // Colour
     kRawDevelop, kCameraColor, kLens,                                            // Camera RAW
     kConfirmDelete, kEditor, kQuality, kSaveXmp, kBadge,                         // Files & saving
     kIdCount
@@ -545,19 +545,58 @@ const Item kItems[kIdCount] = {
      nullptr, L"background", kIdCount},
     {kFilter, kView, Kind::Dropdown, 0xE71C, L"Around the image", L"Zoom filter",
      L"How the image is smoothed when it is shown smaller than 100 %.",
-     L"Catmull-Rom:| sharp and clean, the default.\nMitchell:| softer, with fewer halos.\nLanczos:| the sharpest; hard "
+     L"Catmull-Rom:| sharp and clean, the default.\nMitchell:| softer, with fewer halos.\nBicubic:| crisper than Catmull-Rom.\nLanczos:| the sharpest; hard "
      L"edges may ring.\nLinear:| soft and simple.\nNearest neighbour:| no smoothing, every pixel as it is. The key "
-     L"goes to it and back.\nWith the pixel grid off| the filter smooths zooming in as well.",
+     L"goes to it and back.",
      nullptr, L"filter", kIdCount, L"Config/Zoom filter\tNearest neighbour"},
-    {kGrid, kView, Kind::Toggle, 0xE80A, L"Zoomed in", L"Pixel grid",
-     L"Outline each pixel from 800 % up.",
-     L"On:| lines between the pixels from 800 % up, so that they can be told apart and counted.\nOff:| zooming in past "
-     L"100 % is smooth, with the zoom filter, instead of showing hard pixels.",
-     L"View › Pixel grid", L"grid", kIdCount, L"View\tPixel grid"},
-    {kValues, kView, Kind::Toggle, 0xE8EF, L"Zoomed in", L"Pixel values",
-     L"Write each pixel's value on it from 800 % up.",
-     L"R, G and B of a colour image, or the one value of a gray one, in the file's own bit depth.",
-     L"View › Pixel values", L"values", kIdCount, L"View\tPixel values"},
+    {kZoomIn, kView, Kind::Dropdown, 0xE80A, L"Zoomed in", L"Look of the image",
+     L"From its bare pixels to the finest picture of them, one step at a time.",
+     L"Its key goes to the next step, with Shift to the one before.\nGrid and values:| from 800 % up a line round each pixel, "
+     L"and its value on it: R, G and B, or the one of a gray image, in the file's own bit depth.\nGrid:| the lines "
+     L"alone.\nNearest neighbour:| the pixels as they are, without lines.\nLinear:| blended, soft.\nSmooth:| blended with "
+     L"a finer filter, the next setting's.",
+     L"View › Zoomed in", L"zoom-in", kIdCount, L"View/Zoomed in\tNext step"},
+    {kSmooth, kView, Kind::Dropdown, 0xE71C, L"Zoomed in", L"Smooth filter",
+     L"What Smooth blends the pixels with.",
+     L"Mitchell:| the softest, almost without halos.\nCatmull-Rom:| sharp and clean, the default.\nBicubic:| crisper, with "
+     L"thin halos at edges, as many image editors have it.\nLanczos:| looks farthest around each pixel, the finest detail; "
+     L"hard edges may ring.",
+     L"View › Zoomed in", L"smooth-filter", kIdCount},
+    {kUpscale, kView, Kind::Segments, 0xE740, L"Zoomed in", L"Upscaling",
+     L"When a small neural network draws what is on screen finer, with Upscaled above.",
+     L"From 150 % up what is on screen is drawn 4 times finer, Smooth until that is ready; past 400 % the smooth filter "
+     L"enlarges it. The key goes straight to Upscaled, and back to the look before.\nAutomatic:| each view once it rests, where the "
+     L"graphics card does it within 0.4 seconds; of gray images only JPEG files, others may be measurements.\nManual:| a view when you press the key, however long "
+     L"it takes.\nOff:| never, for a slow PC.\nOnly on screen:| what is saved, copied or measured stays the file's. For 8-bit "
+     L"pictures; DICOM and FITS images are never upscaled.\nThe network:| WinkyUpscaler 2, changed for "
+     L"Deneb. Copyright 2026 Luca Castelli (zyromay / Winky, getwinky.me), github.com/zyromay/WinkyUpscaler-2, under the "
+     L"Apache License 2.0: DenebUpscale-LICENSE.txt in Deneb's folder.",
+     nullptr, L"upscale", kIdCount, L"View/Zoomed in\tUpscaled"},
+    {kUpscaleKey, kView, Kind::Segments, 0xE765, L"Zoomed in", L"Upscaled with the key",
+     L"The network a view gets when you ask for it, however long that takes.",
+     L"One press goes to Upscaled and makes the view with this network; there already, with a view that has less than that, it "
+     L"makes it now.\nFast:| finer in a few milliseconds on a good graphics card, in about a second on an integrated one.\nDetailed:| "
+     L"lines and textures closer to the picture's own, 5 times the work; Fast's picture is shown until it is there.",
+     nullptr, L"upscale-key", kUpscale, L"View/Zoomed in\tUpscaled"},
+    {kUpscaleAuto, kView, Kind::Segments, 0xE9F5, L"Zoomed in", L"Upscaled by itself, at most",
+     L"How far Automatic goes with each view that rests.",
+     L"Detailed:| from 300 % up, where the screen shows most of the detail it draws, and the graphics card does it within a second; "
+     L"Fast first when it takes longer than a moment. From 150 % to 300 % Fast alone, which looks much the same there for a "
+     L"fifth of the work.\nFast:| always Fast alone: less work for the graphics card, for a laptop on battery. The key "
+     L"still goes as far as the setting above says, at any zoom.",
+     nullptr, L"upscale-auto", kUpscale},
+    {kContinuous, kView, Kind::Toggle, 0xE8FD, L"Continuous frames", L"Continuous frames",
+     L"The images before and after joined to the one on screen, as one long strip.",
+     L"For line-scan frames, whose files go on where the one before ends, and for the pages of a comic book. Up to two frames "
+     L"either way are drawn in full; zoomed out further, the ones beyond come as thumbnails, a little darker the further away. "
+     L"Pan along the strip, and the frame in the middle of the window is the one the panels and tools are for.\nIn a file of many "
+     L"pages| the pages are joined, and the frames of an animation while it is paused.",
+     L"View › Continuous frames", L"continuous-frames", kIdCount, L"View\tContinuous frames"},
+    {kNextFrame, kView, Kind::Segments, 0xE74B, L"Continuous frames", L"Next frame",
+     L"The side of the image the next one is joined at.",
+     L"Below, for a camera whose lines are rows of the image and come from top to bottom. Right or Left where they are columns. The "
+     L"frame before is on the other side.",
+     L"View › Next frame", L"continuous-next", kContinuous},
     {kStatus, kView, Kind::Toggle, 0xE8A1, L"Panels", L"Status panel",
      L"The bar at the bottom: the file, its size and format, the zoom and what the stretch does.",
      L"The key shows and hides it while you view. This is how every Deneb window has it, the open ones too.",
@@ -571,7 +610,7 @@ const Item kItems[kIdCount] = {
     {kPointer, kView, Kind::Toggle, 0xEF3C, L"Panels", L"Value under the pointer",
      L"Show the pointer's image coordinates and the pixel's value in the status panel.",
      L"On:| the right end of the status panel follows the pointer: the pixel's coordinates (x, y) and its value, in "
-     L"the file's own bit depth.\nOff:| the panel keeps still while the mouse moves. Zoomed in, Pixel values still "
+     L"the file's own bit depth.\nOff:| the panel keeps still while the mouse moves. Zoomed in, Grid and values still "
      L"writes each value on its pixel.",
      nullptr, L"pointer-value", kStatus},
     {kInfo, kView, Kind::Toggle, 0xE946, L"Panels", L"Info panel",
@@ -584,22 +623,34 @@ const Item kItems[kIdCount] = {
      L"For checking how a file was read: its colour handling, the bytes in memory, the range of its values, how long "
      L"decoding took and where (CPU or GPU), and what the cache holds.",
      nullptr, L"debug_info", kIdCount},
-    {kToolBar, kView, Kind::Toggle, 0xE9E9, L"Panels", L"Adjust tool icons",
+    {kNavigator, kView, Kind::Toggle, 0xE744, L"Panels", L"Navigator",
+     L"The whole image small in a corner, while you are zoomed in past the window.",
+     L"The part on screen is outlined in it. Press anywhere on it to go there, or drag the outline to move over the "
+     L"image: on a very large one, the quickest way about.\nWhile the whole image is in the window| there is nothing to "
+     L"show, and it stays away.",
+     L"View › Navigator", L"navigator", kIdCount, L"View\tNavigator"},
+    {kNavCorner, kView, Kind::Segments, 0xE707, L"Panels", L"Navigator's corner",
+     L"Where in the window the navigator is.",
+     L"Where another panel is in that corner already, it stands beside it, or goes to another corner.",
+     nullptr, L"navigator-corner", kNavigator},
+    {kToolBar, kView, Kind::Segments, 0xE9E9, L"Panels", L"Adjust tool icons",
      L"The icons that open the adjust and measure tools and turn the image.",
-     L"Off:| a cleaner view. The tools still open with their keys and from the Adjust and Measure menus.",
+     L"Always:| they stay on the image.\nAt the pointer:| they are away until the pointer rests at their edge of the window "
+     L"(Layout › Icon bar), go as it leaves them, and stay while a tool is open.\nNever:| the tools still open with their "
+     L"keys and from the Adjust and Measure menus.",
      nullptr, L"tool-bar", kIdCount, L"Config\tView adjust tools"},
     {kAdjustStyle, kView, Kind::Segments, 0xE790, L"Panels", L"Adjust panel style",
-     L"A pad for each colour adjustment, or one panel of sliders.",
+     L"Brightness, tone levels and colour as pads, or as a slider for each value.",
      L"Pads:| brightness and contrast on a square, the tone levels on a strip, the colours in a circle: two or more values "
-     L"with one drag.\nClassic:| a slider for each value, one under the other: brightness, contrast, gamma, shadows, "
-     L"highlights, the red, green and blue balance, hue and saturation. The keys and icons of the three pads open this "
-     L"one panel. Curves keep their own.",
+     L"with one drag.\nClassic:| a slider for each value: brightness and contrast; exposure, black, gamma, white, shadows, midtones and "
+     L"highlights; temperature, tint, red, green, blue, hue and saturation. The curves keep their square.",
      nullptr, L"adjust-style", kIdCount},
-    {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags",
-     L"Show the tags marked on an image while the tag tool is closed.",
-     L"Numbered marks with a short label on spots of an image, kept in its XMP. The tag tool always shows them; this "
-     L"shows them the rest of the time too.",
-     L"View › Show point tags", L"point-tags", kIdCount, L"View\tShow point tags"},
+    {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags and focus points",
+     L"Show the tags marked on an image, and where the camera focused.",
+     L"Point tags:| numbered marks with a short label, on spots of an image or as rectangles, kept in its XMP.\nAF:| the first tag of a photo whose "
+     L"camera records where it focused, with green frames there: most of Canon, Sony, Fujifilm, Panasonic, Olympus and OM System, "
+     L"Nikon Z, phones. A label makes it a tag of the file.\nThe tag tool always shows them; this shows them the rest of the time too.",
+     L"View › Show point tags and focus points", L"point-tags", kIdCount, L"View\tShow point tags and focus points"},
     {kBarEdge, kView, Kind::Segments, 0xE9E9, L"Layout", L"Icon bar",
      L"The edge of the window the tool icons go along. The colour bar takes the opposite one.",
      L"A tool's panel opens beside its icon.\nAn edge each:| the icon bar and the two sliders never share one. Pick an "
@@ -627,6 +678,12 @@ const Item kItems[kIdCount] = {
      L"On:| rest the pointer at a slider's edge for a moment and it comes up; it goes again when the pointer leaves "
      L"it.\nOff:| only the keys bring the sliders up.",
      nullptr, L"slider-hover", kIdCount, L"Config/Layout\tSliders at the pointer (rest it at their edge)"},
+    {kInfoHover, kView, Kind::Toggle, 0xE946, L"Layout", L"Info panel at the pointer",
+     L"Show what the info panel has while the pointer is at the window's free edge.",
+     L"The icon bar and the two sliders have an edge each; the fourth one is this panel's: the top, as Deneb comes.\nOn:| push "
+     L"the pointer to that edge and the panel comes up by it, with the file's rating to click; it goes again when the pointer "
+     L"leaves it.\nOff:| only its key shows the info panel.",
+     nullptr, L"info-hover", kIdCount},
 
     {kRButton, kMouse, Kind::Segments, 0xE962, L"Mouse", L"Right button",
      L"What the right mouse button does on the image.",
@@ -643,19 +700,41 @@ const Item kItems[kIdCount] = {
     {kRememberPos, kMouse, Kind::Toggle, 0xE7B7, L"Window", L"Remember window position",
      L"Open a new window where the last one was closed.",
      L"On:| the window's top-left corner goes where the last Deneb window was when it closed, on that monitor while it "
-     L"is connected. Its size still comes from the image.\nOff:| each window opens in the middle of the monitor the "
+     L"is connected. Its size is what the setting below says.\nOff:| each window opens in the middle of the monitor the "
      L"pointer is on.",
      nullptr, L"remember-position", kIdCount, L"Config\tRemember window position"},
+    {kWindowSize, kMouse, Kind::Dropdown, 0xE799, L"Window", L"Window size",
+     L"How large a new window opens.",
+     L"Fitted to the image:| as large as the image at 100 %, or smaller to fit the screen; without an image, 60 % of the "
+     L"screen each way.\nAs the last window was:| the size the last Deneb window had when it closed, maximized if it was "
+     L"so.\nA fixed size:| always that one, with an image or without, but never larger than the screen. It is the "
+     L"picture's area in pixels, without the frame. For another size, write it in Deneb.ini: window-size=1100x700.",
+     nullptr, L"window-size", kIdCount},
     {kResizeOnNext, kMouse, Kind::Toggle, 0xE9A6, L"Window", L"Fit the window on Next / Previous",
      L"Resize the window to each image as you move through a folder.",
      L"On:| each image you go to sizes the window as opening a file does: 100 %, or smaller to fit the screen. Not "
      L"while the window is maximized or full screen.\nOff:| the window stays as it is. Fit window to image, in the "
      L"View menu, does it once.",
      nullptr, L"resize-window-on-next", kIdCount, L"Config\tResize window to image on Next / Previous"},
+    {kFitUpscale, kMouse, Kind::Toggle, 0xEB9F, L"Window", L"Enlarge small images to the window",
+     L"Fit images smaller than the window to it as well.",
+     L"On:| every image is as large as the window allows when it opens, on Next and Previous, and as the window's size "
+     L"changes: what Fit to window does for one image. Reset zoom still takes a small one to 100 %.\nOff:| a small image "
+     L"opens at 100 %.\nHow it looks enlarged| is up to Zoomed in, on the View page: Smooth, or Upscaled where AI "
+     L"upscaling is installed. While the window's size comes from the image, there is little to enlarge: this is for a "
+     L"maximized or full-screen window, or one with a size of its own (Window size above).",
+     nullptr, L"fit-upscale", kIdCount, L"Config\tEnlarge small images to the window"},
+    {kTitleBar, kMouse, Kind::Toggle, 0xE737, L"Window", L"Title bar",
+     L"Show the window's title bar.",
+     L"On:| an ordinary window.\nOff:| the image has the whole window. The pointer at the top brings up a strip with the "
+     L"title and the three buttons: drag it to move the window, double-click it to maximize. The edges still size the "
+     L"window, and while the whole image is in view, dragging the image moves the window too. Alt+Space opens the window "
+     L"menu as ever.",
+     L"View › Title bar", L"title-bar", kIdCount, L"View\tTitle bar"},
     {kFullScreen, kMouse, Kind::Toggle, 0xE740, L"Window", L"Open in full screen",
      L"Open each new window full screen.",
      L"The window covers the monitor it opens on, with no frame or title bar. The full-screen key or Esc brings the "
-     L"window back, at the size the image gives it.",
+     L"window back, at the size Window size gives it.",
      nullptr, L"open-full-screen", kIdCount},
     {kLoopFolder, kMouse, Kind::Toggle, 0xE8EE, L"Folder", L"Loop through the folder",
      L"Next after the last image goes to the first; Previous before the first, to the last.",
@@ -861,11 +940,25 @@ const Item kItems[kIdCount] = {
      L"photo looks right on any monitor, and an sRGB one is not oversaturated on a wide-gamut screen.\nOff:| the "
      L"values go to the monitor as they are stored.",
      nullptr, L"color-management", kIdCount, L"Config\tColour management (the monitor's profile)"},
-    {kProfile, kColour, Kind::Path, 0xE7F4, L"Colour management", L"Monitor profile",
-     L"An ICC profile to use instead of the one Windows gives the monitor.",
-     L"Leave it empty| for the profile Windows has for the monitor the window is on.\nPick an .icc or .icm file| only "
-     L"when that one is wrong or missing, such as a calibration profile Windows does not know about.",
+    {kMonitor, kColour, Kind::Dropdown, 0xE7F4, L"Colour management", L"Monitor colours",
+     L"Which colours the monitor shows: what images are converted to.",
+     L"As Windows has it:| the profile set for the monitor in Windows, the best choice after a calibration.\nWhat the monitor "
+     L"says:| the red, green and blue it reports itself, for a wide-gamut screen Windows has no profile for, where "
+     L"colours look too strong.\nsRGB, Display P3, Adobe RGB:| when the monitor is set to that mode in its own "
+     L"menu.\nIn HDR| or with Windows' automatic colour management Windows converts: there this only says how far beyond "
+     L"sRGB pictures in such colours may go, as Windows has it: as far as the monitor says it can.",
+     nullptr, L"display-colors", kColorMgmt},
+    {kProfile, kColour, Kind::Path, 0xE8A5, L"Colour management", L"Monitor profile",
+     L"An ICC profile of the monitor, used instead of the setting above.",
+     L"Leave it empty| for the monitor colours chosen above.\nPick an .icc or .icm file| when you have one Windows does not "
+     L"know about: from the monitor's maker, or made by a calibration.",
      nullptr, L"display-profile", kColorMgmt},
+    {kGamut, kColour, Kind::Segments, 0xE790, L"Colour management", L"Colours beyond the monitor",
+     L"What becomes of colours the monitor cannot show, in HDR and wide-gamut pictures.",
+     L"Fit:| they are brought in softly, with the colours near them, so a petal or a sunset keeps its shades and its "
+     L"hue.\nClip:| each stops at the nearest edge, as most programs do: the rest is a touch more vivid, but strong colours run "
+     L"together.\nPictures whose colours all fit| look the same either way, and so do HDR pictures on an HDR screen.",
+     nullptr, L"out-of-gamut", kIdCount},
     {kAutoStretch, kColour, Kind::Segments, 0xE9D2, L"Gray images", L"Auto stretch",
      L"How Auto stretch spreads a gray image's values over the screen.",
      L"STF:| the screen transfer function of astronomy programs, for linear data: the background dark and the faint "
@@ -936,6 +1029,8 @@ const Item kItems[kIdCount] = {
 static_assert(k3dMap - k3dPanX + 1 == kActCount && kJoyMap - kJoyPanX + 1 == kActCount, "an axis choice for each action");
 InputKind InputOf(Id id) { return id >= kJoyOn ? kInputJoystick : kInput3dMouse; }
 uint32_t ActOf(Id id) { return uint32_t(id - (id >= kJoyOn ? kJoyPanX : k3dPanX)); }
+// Upscaling is not there when it was left out in the setup (UpscalerInstalled): its card, its step and the links to them.
+bool Here(int id) { return (id != kUpscale && id != kUpscaleKey && id != kUpscaleAuto) || UpscalerInstalled(); }
 bool IsAxisChoice(int id) { return id >= 0 && id < kIdCount && kItems[id].page == kInput && kItems[id].kind == Kind::Dropdown; }
 // The cards that show a kind's device live, its axes moving under the switch: the kind, or -1.
 int MeterOf(int id) { return id == k3dOn ? kInput3dMouse : id == kJoyOn ? kInputJoystick : -1; }
@@ -975,6 +1070,9 @@ std::wstring SliderText(int id, int v)
     return std::to_wstring(v) + (percent ? L" %" : L"");
 }
 
+// A fixed window size as a choice's value (above the WindowSize ones: a side is 100 at least).
+int FixedSize(int w, int h) { return w << 16 | h; }
+
 int Get(Id id, const State& st)
 {
     const Settings& s = st.s;
@@ -988,14 +1086,17 @@ int Get(Id id, const State& st)
     case kRam: return int(s.ramBudgetMB);
     case kBackground: return int(s.background);
     case kFilter: return int(s.filter);
-    case kGrid: return s.grid;
-    case kValues: return s.values;
+    case kZoomIn: return int(s.zoomIn);
+    case kSmooth: return int(s.smoothFilter);
+    case kUpscale: return int(s.upscale);
+    case kUpscaleKey: return int(s.upscaleKey);
+    case kUpscaleAuto: return int(s.upscaleAuto);
     case kStatus: return s.statusPanel;
     case kStatusStyle: return int(s.statusStyle);
     case kPointer: return s.pointerValue;
     case kInfo: return s.info;
     case kDebug: return s.debugInfo;
-    case kToolBar: return s.toolBar;
+    case kToolBar: return int(s.toolBar);
     case kAdjustStyle: return int(s.adjustStyle);
     case kPointTags: return s.pointTags;
     case kBarEdge: return int(s.toolBarEdge);
@@ -1003,9 +1104,17 @@ int Get(Id id, const State& st)
     case kFrameEdge: return int(s.frameSlider);
     case kThumbSpacing: return int(s.thumbSpacing);
     case kSliderHover: return s.sliderHover;
+    case kInfoHover: return s.infoHover;
     case kRButton: return st.rbutton == L"Menu";
     case kWheel: return int(std::lround(s.wheelStep * 1000));
     case kRememberPos: return s.rememberPosition;
+    case kWindowSize: return s.windowSize == WindowSize::Fixed ? FixedSize(s.windowW, s.windowH) : int(s.windowSize);
+    case kFitUpscale: return s.fitUpscale;
+    case kTitleBar: return s.titleBar;
+    case kNavigator: return s.navigator;
+    case kNavCorner: return int(s.navigatorCorner);
+    case kContinuous: return s.continuous;
+    case kNextFrame: return int(s.nextFrame);
     case kResizeOnNext: return s.resizeOnNext;
     case kFullScreen: return s.openFullScreen;
     case kLoopFolder: return s.loopFolder;
@@ -1019,6 +1128,8 @@ int Get(Id id, const State& st)
     case k3dSpeed: case kJoySpeed: return int(s.input[InputOf(id)].speed);
     case k3dDead: case kJoyDead: return int(s.input[InputOf(id)].deadZone);
     case kColorMgmt: return s.colorManagement;
+    case kMonitor: return int(s.monitorColors);
+    case kGamut: return s.fitGamut;
     case kAutoStretch: return s.stretchStf;
     case kLevelsClip: return int(std::lround(s.levelsAutoClip * 100));
     case kFitsColor: return s.fitsAutoColor;
@@ -1049,14 +1160,17 @@ void Set(Id id, State& st, int v)
     case kRam: s.ramBudgetMB = uint32_t(v); break;
     case kBackground: s.background = Background(v); break;
     case kFilter: s.filter = ZoomFilter(v); break;
-    case kGrid: s.grid = v != 0; break;
-    case kValues: s.values = v != 0; break;
+    case kZoomIn: s.zoomIn = ZoomIn(v); break;
+    case kSmooth: s.smoothFilter = ZoomFilter(v); break;
+    case kUpscale: s.upscale = UpscaleMode(std::clamp(v, 0, 2)); break;
+    case kUpscaleKey: s.upscaleKey = v ? kUpscaleDetailed : kUpscaleFast; break;
+    case kUpscaleAuto: s.upscaleAuto = v ? kUpscaleDetailed : kUpscaleFast; break;
     case kStatus: s.statusPanel = v != 0; break;
     case kStatusStyle: s.statusStyle = v ? StatusStyle::Island : StatusStyle::Bar; break;
     case kPointer: s.pointerValue = v != 0; break;
     case kInfo: s.info = v != 0; break;
     case kDebug: s.debugInfo = v != 0; break;
-    case kToolBar: s.toolBar = v != 0; break;
+    case kToolBar: s.toolBar = ToolBarMode(std::clamp(v, 0, 2)); break;
     case kAdjustStyle: s.adjustStyle = v ? AdjustStyle::Classic : AdjustStyle::Pads; break;
     case kPointTags: s.pointTags = v != 0; break;
     case kBarEdge: s.toolBarEdge = Edge(std::clamp(v, 0, 3)); break;
@@ -1064,9 +1178,23 @@ void Set(Id id, State& st, int v)
     case kFrameEdge: s.frameSlider = Edge(std::clamp(v, 0, 3)); break;
     case kThumbSpacing: s.thumbSpacing = uint32_t(std::clamp(v, 60, 200)); break;
     case kSliderHover: s.sliderHover = v != 0; break;
+    case kInfoHover: s.infoHover = v != 0; break;
     case kRButton: st.rbutton = v ? L"Menu" : L"ROI"; break;
     case kWheel: s.wheelStep = v == gCustomWheelKey ? gCustomWheel : v / 1000.0; break;
     case kRememberPos: s.rememberPosition = v != 0; break;
+    case kWindowSize:
+        s.windowSize = v > int(WindowSize::Fixed) ? WindowSize::Fixed : WindowSize(v);
+        if (s.windowSize == WindowSize::Fixed) {
+            s.windowW = v >> 16;
+            s.windowH = v & 0xFFFF;
+        }
+        break;
+    case kFitUpscale: s.fitUpscale = v != 0; break;
+    case kTitleBar: s.titleBar = v != 0; break;
+    case kNavigator: s.navigator = v != 0; break;
+    case kNavCorner: s.navigatorCorner = Corner(std::clamp(v, 0, 3)); break;
+    case kContinuous: s.continuous = v != 0; break;
+    case kNextFrame: s.nextFrame = Edge(std::clamp(v, 0, 3)); break;
     case kResizeOnNext: s.resizeOnNext = v != 0; break;
     case kFullScreen: s.openFullScreen = v != 0; break;
     case kLoopFolder: s.loopFolder = v != 0; break;
@@ -1079,6 +1207,8 @@ void Set(Id id, State& st, int v)
     case k3dSpeed: case kJoySpeed: s.input[InputOf(id)].speed = uint32_t(std::clamp(v, 10, 400)); break;
     case k3dDead: case kJoyDead: s.input[InputOf(id)].deadZone = uint32_t(std::clamp(v, 0, 50)); break;
     case kColorMgmt: s.colorManagement = v != 0; break;
+    case kMonitor: s.monitorColors = MonitorColors(std::clamp(v, 0, 4)); break;
+    case kGamut: s.fitGamut = v != 0; break;
     case kAutoStretch: s.stretchStf = v != 0; break;
     case kLevelsClip: s.levelsAutoClip = std::clamp(v, 1, 500) / 100.0; break;
     case kFitsColor: s.fitsAutoColor = v != 0; break;
@@ -1115,14 +1245,8 @@ int Pending()
     return n;
 }
 
-// Running from the Microsoft Store package: Windows lists Deneb for its types from the package's manifest, and the
-// package's registry writes go to a hive of its own, so nothing is linked from here, nor the Explorer badge set.
-bool IsPackaged()
-{
-    UINT32 n = 0;
-    return GetCurrentPackageFullName(&n, nullptr) != APPMODEL_ERROR_NO_PACKAGE;
-}
-
+// Running from the Microsoft Store package: Windows lists Deneb for its types from the package's manifest, so nothing is
+// linked from here, nor the Explorer badge set.
 const bool gPackaged = IsPackaged();
 
 std::wstring DenebExe() { return ExeDir() + L"\\Deneb.exe"; }
@@ -1133,6 +1257,7 @@ bool HaveDeneb() { return GetFileAttributesW(DenebExe().c_str()) != INVALID_FILE
 bool Disabled(int id)
 {
     if (id == kBadge) return gPackaged || !HaveDeneb();
+    if (id == kUpscaleAuto) return Get(kUpscale, g.now) != int(UpscaleMode::Auto);
     return kItems[id].needs != kIdCount && !Get(kItems[id].needs, g.now);
 }
 
@@ -1163,7 +1288,7 @@ int OptIndex(int id, int v)
 std::wstring ValueText(int id, const State& st)
 {
     if (const std::wstring* s = Str(Id(id), st))
-        return !s->empty() ? *s : id == kProfile ? L"empty (the profile Windows gives the monitor)" : L"empty (Deneb asks the first time)";
+        return !s->empty() ? *s : id == kProfile ? L"empty (the monitor colours chosen above)" : L"empty (Deneb asks the first time)";
     const int v = Get(Id(id), st);
     switch (kItems[id].kind) {
     case Kind::Toggle: return v ? L"On" : L"Off";
@@ -1181,6 +1306,7 @@ std::wstring ValueText(int id, const State& st)
 std::wstring NeedText(int id)
 {
     if (id == kBadge) return Disabled(id) ? L"Needs the installed Deneb (DenebSetup), not the Microsoft Store's." : L"";
+    if (id == kUpscaleAuto) return Disabled(id) ? L"Works while “Upscaling” is Automatic." : L"";
     return Disabled(id) ? L"Works while “" + std::wstring(kItems[kItems[id].needs].title) + L"” is on." : std::wstring();
 }
 
@@ -1207,9 +1333,20 @@ void BuildOptions()
     gOpts[kFilter] = {
         {int(ZoomFilter::CatmullRom), L"Catmull-Rom", L"Sharp and clean (default)"},
         {int(ZoomFilter::Mitchell), L"Mitchell", L"Softer, with fewer halos"},
+        {int(ZoomFilter::Bicubic), L"Bicubic", L"Crisper than Catmull-Rom"},
         {int(ZoomFilter::Lanczos), L"Lanczos", L"The sharpest; may ring at hard edges"},
         {int(ZoomFilter::Linear), L"Linear", L"Soft and simple"},
         {int(ZoomFilter::Nearest), L"Nearest neighbour", L"No smoothing: every pixel as it is"},
+    };
+    static const wchar_t* const kZoomInHint[kZoomInCount] = {L"Each pixel outlined, its value on it", L"Each pixel outlined",
+        L"The pixels as they are", L"Blended, soft", L"Blended with the filter below", L"Drawn finer by a neural network"};
+    for (uint32_t i = 0; i < kZoomInCount; ++i)
+        if (ZoomIn(i) != ZoomIn::Upscaled || UpscalerInstalled()) gOpts[kZoomIn].push_back({int(i), ZoomInLabel(ZoomIn(i)), kZoomInHint[i]});
+    gOpts[kSmooth] = {
+        {int(ZoomFilter::Mitchell), L"Mitchell", L"The softest, almost without halos"},
+        {int(ZoomFilter::CatmullRom), L"Catmull-Rom", L"Sharp and clean (default)"},
+        {int(ZoomFilter::Bicubic), L"Bicubic", L"Crisper, thin halos"},
+        {int(ZoomFilter::Lanczos), L"Lanczos", L"The finest detail; may ring at hard edges"},
     };
     gOpts[kRButton] = {{0, L"Select a region"}, {1, L"Open the menu"}};
     for (const int id : {int(kBarEdge), int(kFileEdge), int(kFrameEdge)})
@@ -1245,9 +1382,33 @@ void BuildOptions()
         swprintf(text, std::size(text), L"×%.4g per notch", gCustomWheel);
         gOpts[kWheel].push_back({wk, text, L"As Deneb.ini has it"});
     }
+    gOpts[kWindowSize] = {
+        {int(WindowSize::Image), L"Fitted to the image", L"100 %, or smaller to fit the screen (default)"},
+        {int(WindowSize::Last), L"As the last window was", L"Its size when it closed"},
+    };
+    static constexpr int kSizes[][2] = {{1024, 768}, {1280, 800}, {1600, 900}, {1920, 1080}, {2560, 1440}};
+    const auto fixedSize = [](int w, int h, const wchar_t* hint) {
+        gOpts[kWindowSize].push_back({FixedSize(w, h), std::to_wstring(w) + L" × " + std::to_wstring(h), hint});
+    };
+    for (const auto& z : kSizes) fixedSize(z[0], z[1], L"Always");
+    if (OptIndex(kWindowSize, Get(kWindowSize, g.was)) < 0) fixedSize(g.was.s.windowW, g.was.s.windowH, L"As Deneb.ini has it");
+    gOpts[kNavCorner] = {{int(Corner::TopLeft), L"Top left"}, {int(Corner::TopRight), L"Top right"},
+                         {int(Corner::BottomLeft), L"Bottom left"}, {int(Corner::BottomRight), L"Bottom right"}};
+    gOpts[kNextFrame] = {{int(Edge::Bottom), L"Below"}, {int(Edge::Right), L"Right"}, {int(Edge::Top), L"Above"}, {int(Edge::Left), L"Left"}};
     gOpts[kSaveAtOnce] = {{1, L"1"}, {2, L"2"}, {3, L"3"}, {4, L"4"}};
     gOpts[kStatusStyle] = {{int(StatusStyle::Bar), L"Bar"}, {int(StatusStyle::Island), L"Island"}};
+    gOpts[kUpscale] = {{int(UpscaleMode::Auto), L"Automatic"}, {int(UpscaleMode::Manual), L"Manual"}, {int(UpscaleMode::Off), L"Off"}};
+    gOpts[kUpscaleKey] = gOpts[kUpscaleAuto] = {{int(kUpscaleFast), L"Fast"}, {int(kUpscaleDetailed), L"Detailed"}};
+    gOpts[kToolBar] = {{int(ToolBarMode::On), L"Always"}, {int(ToolBarMode::Pointer), L"At the pointer"}, {int(ToolBarMode::Off), L"Never"}};
     gOpts[kAdjustStyle] = {{int(AdjustStyle::Pads), L"Pads"}, {int(AdjustStyle::Classic), L"Classic"}};
+    gOpts[kMonitor] = {
+        {int(MonitorColors::Windows), L"As Windows has it", L"The monitor's profile in Windows (default)"},
+        {int(MonitorColors::Edid), L"What the monitor says", L"The colours it reports itself"},
+        {int(MonitorColors::Srgb), L"sRGB", L"The standard of the web"},
+        {int(MonitorColors::DisplayP3), L"Display P3", L"Newer laptops and phones"},
+        {int(MonitorColors::AdobeRgb), L"Adobe RGB", L"Photo and print monitors"},
+    };
+    gOpts[kGamut] = {{1, L"Fit"}, {0, L"Clip"}};
     gOpts[kAutoStretch] = {{1, L"STF"}, {0, L"Min .. max"}};
     gOpts[kLevelsClip] = {{10, L"0.1 %"}, {20, L"0.2 %"}, {50, L"0.5 %"}};
     if (const int clip = Get(kLevelsClip, g.was); OptIndex(kLevelsClip, clip) < 0) {  // another share typed into Deneb.ini
@@ -1282,6 +1443,7 @@ void AttachCommands()
 void LoadModel()
 {
     g.was.s.Load();  // as Deneb reads it (a key missing from the file is added with its default)
+    if (!UpscalerInstalled()) g.def.s.upscale = g.was.s.upscale, g.def.s.upscaleKey = g.was.s.upscaleKey, g.def.s.upscaleAuto = g.was.s.upscaleAuto;
     g.was.editor = IniValue(L"External", L"editor");
     g.was.profile = IniValue(L"View", L"display-profile");
     // deneb_keys.ini, created as Deneb creates it (its header) when it is not there yet.
@@ -2027,7 +2189,7 @@ std::vector<int> VisibleIds()
     std::vector<int> out;
     const std::vector<std::wstring> words = Words(WindowText(ui.search));
     for (int id = 0; id < kIdCount; ++id) {
-        if (IsAxisChoice(id)) continue;  // given on the Keys & help page, with the keys
+        if (IsAxisChoice(id) || !Here(id)) continue;  // (the axes are given on the Keys & help page, with the keys)
         const Item& it = kItems[id];
         if (!Searching()) {
             if (it.page == ui.page) out.push_back(id);
@@ -2327,12 +2489,12 @@ float LayoutKeyGroups(float x, float y, float w, bool page)
             const GuideTopic& t = kTopics[gr.topic];
             float lw = 0;
             for (const Id id : t.settings)
-                if (id != kIdCount) lw += 20 + WidthOf(kItems[id].title, 12.5f, 600) + 18;
+                if (id != kIdCount && Here(id)) lw += 20 + WidthOf(kItems[id].title, 12.5f, 600) + 18;
             const bool beside = WidthOf(gr.title, 15, 600) + 24 + lw <= w;  // the links at the title's right, else under it
             if (!beside && lw > 0) y += 24;
             float lx = beside ? x + w - lw + 14 : x + 2;
             for (const Id id : t.settings) {
-                if (id == kIdCount) continue;
+                if (id == kIdCount || !Here(id)) continue;
                 const float one = 20 + WidthOf(kItems[id].title, 12.5f, 600) + 2;
                 gr.links.push_back({int(id), R(lx, y + 1, one, 22)});
                 lx += one + 16;
@@ -3701,10 +3863,13 @@ void OpenDefaultApps()
 {
     std::wstring uri = L"ms-settings:defaultapps?registeredAppUser=Deneb";
     if (gPackaged) {
-        wchar_t aumid[APPLICATION_USER_MODEL_ID_MAX_LENGTH];
-        UINT32 n = UINT32(std::size(aumid));
-        uri = GetCurrentApplicationUserModelId(&n, aumid) == ERROR_SUCCESS ? L"ms-settings:defaultapps?registeredAUMID=" + std::wstring(aumid)
-                                                                           : L"ms-settings:defaultapps";
+        // This program has no package identity of its own (IsPackaged, util.h). The package's folder has its full name, and
+        // Deneb is its application "Deneb" (AppxManifest.xml).
+        wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+        UINT32 n = UINT32(std::size(family));
+        uri = PackageFamilyNameFromFullName(FileNameOf(ExeDir()).c_str(), &n, family) == ERROR_SUCCESS
+                  ? L"ms-settings:defaultapps?registeredAUMID=" + std::wstring(family) + L"!Deneb"
+                  : L"ms-settings:defaultapps";
     }
     ShellExecuteW(ui.main, nullptr, uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
@@ -5054,11 +5219,11 @@ int CheckGuide()
         for (const KeyItem& k : g.keys)
             if (k.guide < 0) say(L"no line in guide.h: " + k.section + L"\t" + k.name);
         for (int r = 0; r < kGuideCount; ++r) {
-            if (gGuideItem[r] < 0) say(L"no such action: " + std::wstring(kGuide[r].section) + L"\t" + kGuide[r].name);
+            if (gGuideItem[r] < 0 && (UpscalerInstalled() || wcscmp(kGuide[r].name, L"Upscaled") != 0)) say(L"no such action: " + std::wstring(kGuide[r].section) + L"\t" + kGuide[r].name);
             if (r && kGuide[r].topic < kGuide[r - 1].topic) say(L"out of its topic: " + std::wstring(kGuide[r].title ? kGuide[r].title : kGuide[r].name));
         }
         for (int id = 0; id < kIdCount; ++id)
-            if (kItems[id].cmd && gCmdKey[id] < 0) say(L"no such action, of the setting " + std::wstring(kItems[id].title) + L": " + kItems[id].cmd);
+            if (kItems[id].cmd && gCmdKey[id] < 0 && Here(id)) say(L"no such action, of the setting " + std::wstring(kItems[id].title) + L": " + kItems[id].cmd);
         if (!n) out = std::to_wstring(g.keys.size()) + L" rows, " + std::to_wstring(kTopicCount) + L" topics: every action has its line\n";
     }
     const std::string text = WideToUtf8(out);
@@ -5154,7 +5319,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
     DwmSetWindowAttribute(ui.pop, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof(border));
     ui.search = MakeEdit(ui.main, L"Search settings and help");
     ui.keyFind = MakeEdit(ui.main, L"Find an action or a key");
-    ui.pathEdit[0] = MakeEdit(ui.view, L"Empty: the profile Windows gives the monitor");
+    ui.pathEdit[0] = MakeEdit(ui.view, L"Empty: the monitor colours chosen above");
     ui.pathEdit[1] = MakeEdit(ui.view, L"Empty: Deneb asks for the program the first time");
     MakeEditFont();
     SetWindowTextW(ui.pathEdit[0], g.now.profile.c_str());

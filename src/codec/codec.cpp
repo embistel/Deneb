@@ -1,4 +1,6 @@
 #include "codec/codec.h"
+#include "codec/archive.h"
+#include "codec/comic.h"
 #include "codec/gainmap.h"
 #include "codec/extensions.h"
 #include "codec/igpu.h"
@@ -130,6 +132,12 @@ FileFormat DetectFormat(const uint8_t* d, size_t n, const std::wstring& ext)
 {
     // First: a DICOM file's preamble may hold a TIFF header (a file both formats read).
     if (LooksLikeDicom(d, n, ext)) return FileFormat::DICOM;
+    // An archive is one of pictures only by its name (a .docx is a Zip file too), whichever kind it then is (a .cbr that is
+    // a Zip file is common).
+    if (Archive::Is(d, n)) {
+        if (IsComicName(L"." + ext)) return FileFormat::COMIC;
+        if (ext == L"ora") return FileFormat::ORA;
+    }
     if (n >= 2 && d[0] == 0x1F && d[1] == 0x8B) return FileFormat::GZIP;
     if (n >= 4 && ReadLE32(d) == 0xFD2FB528u) return FileFormat::ZSTD;
     if (n >= 12 && ReadBE32(d) == 12 && !std::memcmp(d + 4, "jP  ", 4) && ReadBE32(d + 8) == 0x0D0A870A)
@@ -206,6 +214,8 @@ const char* FormatName(FileFormat f)
     case FileFormat::GZIP: return "gzip";
     case FileFormat::ZSTD: return "zstd";
     case FileFormat::DICOM: return "DICOM";
+    case FileFormat::COMIC: return "comic book";
+    case FileFormat::ORA: return "OpenRaster";
     default: return "unknown";
     }
 }
@@ -269,7 +279,7 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
             *img = Image();
             e = "not enough memory for its pixels";
         }
-        return !ok && large && !cancelled() && inTiles();
+        return !ok && large && !cancelled() && e != "cancelled" && inTiles();
     };
     switch (f) {
     case FileFormat::J2KBox:
@@ -289,12 +299,13 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
                 if (opt.jpegPath != CpuGpu::ForceCpu) ok = DecodeJpegGpu(data, size, *img, why, opt.gpuWait, JpegPathOf(opt));
                 else if (opt.wantWhy) why = JpegGpuWhyNot(data, size);
                 tCpu = NowMs();
-                tryDecoder(DecodeJpeg);
+                if (!ok) ok = DecodeJpeg(data, size, *img, e, opt.cancel);
             })) break;
         // The image on screen decoded by the CPU, when it is one the iGPU's engine takes: its time weighed against the GPUs'.
         const bool cpu = ok && img->decoder.rfind("libjpeg-turbo", 0) == 0;
         igpu::ScreenDecodeDone(igpu::Decoder::Cpu, cpu ? NowMs() - tCpu : 0, double(img->width) * img->height / 1e6);
-        tryDecoder(DecodeStb); tryDecoder(DecodeWic);
+        // (given up: not to be tried in another way. What the decoder said counts: the flag may be taken back by now)
+        if (e != "cancelled") { tryDecoder(DecodeStb); tryDecoder(DecodeWic); }
         if (ok && !IsGpuJpegDecoder(img->decoder)) img->decoderWhy = why;
         break;
     }
@@ -320,6 +331,8 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
     case FileFormat::SVG: ok = DecodeSvg(data, size, 0, *img, e, opt.cancel); break;
     case FileFormat::FITS: ok = DecodeFits(data, size, opt.page, opt.bayer, *img, e); break;
     case FileFormat::DICOM: ok = DecodeDicom(data, size, opt.page, *img, e, opt); break;
+    case FileFormat::COMIC: return DecodeComic(data, size, err, opt);  // (a page: whole as it comes from here again)
+    case FileFormat::ORA: return DecodeOpenRaster(data, size, err, opt);
     case FileFormat::RAW:
         ok = DecodeRaw(data, size, ext, *img, e, opt);
         // (not for the camera's picture, page 2: WIC would give the RAW again)
@@ -338,6 +351,10 @@ ImagePtr DecodeMemoryUnguarded(const uint8_t* data, size_t size, const std::wstr
         const FileFormat innerFormat = DetectFormat(inner.data(), inner.size(), ExtensionOf(innerName));
         if (innerFormat == FileFormat::GZIP || innerFormat == FileFormat::ZSTD) {
             e = "nested compressed stream";
+            break;
+        }
+        if (innerFormat == FileFormat::COMIC) {  // (unpacked whole again for every page)
+            e = "an archive compressed once more: unpack it first";
             break;
         }
         ImagePtr r = DecodeMemory(inner.data(), inner.size(), innerName, err, opt);
@@ -401,7 +418,7 @@ ImagePtr DecodePreviewUnguarded(const uint8_t* data, size_t size, const std::wst
     const double t0 = NowMs();
     if (f == FileFormat::JPEG) {
         if (whole.tilesFromFile && WantsTiles(JpegWholeBytes(data, size), whole)) return nullptr;  // (its first picture is there as soon)
-        if (!WantsJpegPreview(data, size) || !DecodeJpegPreview(data, size, *img, err)) return nullptr;
+        if (!WantsJpegPreview(data, size) || !DecodeJpegPreview(data, size, *img, err, whole.cancel)) return nullptr;
     } else if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) {
         if (std::string no; whole.tilesFromFile && WantsTiles(Jpeg2000WholeBytes(data, size), whole) && Jpeg2000HasParts(data, size, no)) return nullptr;
         if (!DecodeJpeg2000Preview(data, size, maxDim, *img, err)) return nullptr;
@@ -472,10 +489,11 @@ bool MapsToDecode(const std::wstring& path, const std::atomic<uint64_t>* budget)
     if (!ok || got < 16) return false;
     const FileFormat f = DetectFormat(head, got, ExtensionOf(path));
     if (f == FileFormat::J2KBox || f == FileFormat::J2KStream) return TooLargeWhole(Jpeg2000WholeBytes(head, got), budget);
-    return f == FileFormat::TIFF;
+    return f == FileFormat::TIFF || f == FileFormat::COMIC;
 }
 
-bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progress, const std::atomic<uint64_t>* budget)
+bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progress, const std::atomic<uint64_t>* budget,
+                     const std::atomic<bool>* cancel)
 {
     Clear();
     if (MapsToDecode(path, budget)) {
@@ -483,7 +501,7 @@ bool FileBytes::Open(const std::wstring& path, std::string& err, Progress* progr
         if (map_->data) return true;
         map_.reset();  // (no address space for it, say: read)
     }
-    return ReadWholeFile(path, read_, err, progress);
+    return ReadWholeFile(path, read_, err, progress, cancel);
 }
 
 ImagePtr DecodeFile(const std::wstring& path, std::string& err, const DecodeOptions& opt)
@@ -492,7 +510,9 @@ ImagePtr DecodeFile(const std::wstring& path, std::string& err, const DecodeOpti
     FileBytes file;
     if (!file.Open(path, err)) return nullptr;
     const double readMs = NowMs() - t0;
-    ImagePtr img = DecodeMemory(file.data(), file.size(), FileNameOf(path), err, opt);
+    DecodeOptions o = opt;
+    if (IsComicName(path)) o.sourcePath = path;  // (its directory kept for the next page)
+    ImagePtr img = DecodeMemory(file.data(), file.size(), FileNameOf(path), err, o);
     if (img) {
         img->readMs = readMs;
         img->fileBytes = file.size();

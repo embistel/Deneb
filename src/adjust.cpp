@@ -38,9 +38,10 @@ AdjustParams::AdjustParams(const Adjust& a)
 
 void MakeColorMatrix(const Adjust& a, float m[9])
 {
-    // R G B gains: +100 is x1.3 against -100's x0.7, all three divided by their luma, so gray keeps its level.
-    double g[3] = {1.0 + 0.003 * std::clamp(a.red, -100, 100), 1.0 + 0.003 * std::clamp(a.green, -100, 100),
-                   1.0 + 0.003 * std::clamp(a.blue, -100, 100)};
+    // R G B gains: +100 is x1.3 against -100's x0.7, all three divided by their luma, so gray keeps its level. (Further out
+    // than that is where a low colour temperature takes them: SetWhiteBalance.)
+    const auto gain = [](int v) { return 1.0 + 0.003 * std::clamp(v, kBalanceMin, kBalanceMax); };
+    double g[3] = {gain(a.red), gain(a.green), gain(a.blue)};
     const double norm = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
     for (double& v : g) v /= norm;
     // Hue: the rotation of SVG / CSS hue-rotate (it keeps luma; +120 degrees takes red to green).
@@ -170,6 +171,226 @@ double LevelsEv(int white, bool linear)
 int WhiteOfEv(double ev, bool linear)
 {
     return std::clamp(int(std::lround(kLevelsUnit * std::exp2(-ev / (linear ? 1.0 : 2.2)))), kLevelsGap, kLevelsMaxWhite);
+}
+
+void Expose(Adjust& a, const Adjust& a0, double wp, int top)
+{
+    const double w0 = std::max(a0.white, 1), b0 = a0.black;
+    const double lo = std::max(double(kLevelsGap), w0 > b0 ? w0 * kLevelsGap / (w0 - b0) : double(kLevelsGap));
+    const double hi = std::max(double(top), w0);
+    const double w = std::clamp(wp * kLevelsUnit, lo, std::max(lo, hi));
+    a.white = int(std::lround(w));
+    a.black = std::clamp(int(std::lround(b0 * w / w0)), 0, std::max(0, a.white - kLevelsGap));
+}
+
+// ---- the white balance
+namespace {
+// The black body's colours in CIE 1960 uv by mired, and the slope of the line across it there (the isotherm): Robertson,
+// "Computation of Correlated Color Temperature and Distribution Temperature", 1968.
+struct Isotherm {
+    double mired, u, v, slope;
+};
+constexpr Isotherm kIsotherms[] = {
+    {0, 0.18006, 0.26352, -0.24341},   {10, 0.18066, 0.26589, -0.25479},  {20, 0.18133, 0.26846, -0.26876},
+    {30, 0.18208, 0.27119, -0.28539},  {40, 0.18293, 0.27407, -0.30470},  {50, 0.18388, 0.27709, -0.32675},
+    {60, 0.18494, 0.28021, -0.35156},  {70, 0.18611, 0.28342, -0.37915},  {80, 0.18740, 0.28668, -0.40955},
+    {90, 0.18880, 0.28997, -0.44278},  {100, 0.19032, 0.29326, -0.47888}, {125, 0.19462, 0.30141, -0.58204},
+    {150, 0.19962, 0.30921, -0.70471}, {175, 0.20525, 0.31647, -0.84901}, {200, 0.21142, 0.32312, -1.0182},
+    {225, 0.21807, 0.32909, -1.2168},  {250, 0.22511, 0.33439, -1.4512},  {275, 0.23247, 0.33904, -1.7298},
+    {300, 0.24010, 0.34308, -2.0637},  {325, 0.24792, 0.34655, -2.4681},  {350, 0.25591, 0.34951, -2.9641},
+    {375, 0.26400, 0.35200, -3.5814},  {400, 0.27218, 0.35407, -4.3633},  {425, 0.28039, 0.35577, -5.3762},
+    {450, 0.28863, 0.35714, -6.7262}};
+constexpr double kMiredMax = 450, kTintScale = 3000;
+constexpr double kNearMired = 0.58;  // whole R G B are within this of any temperature they reach (half of 50 K at 6500 K)
+
+struct Uv {
+    double u = 0, v = 0;
+};
+
+// The black body at a mired, and the way to green across it (a unit vector).
+void Blackbody(double mired, Uv& at, Uv& green)
+{
+    const double m = std::clamp(mired, 0.0, kMiredMax);
+    size_t i = 1;
+    while (i + 1 < std::size(kIsotherms) && kIsotherms[i].mired < m) ++i;
+    const Isotherm &a = kIsotherms[i - 1], &b = kIsotherms[i];
+    const double f = (m - a.mired) / (b.mired - a.mired);
+    const double na = std::hypot(1.0, a.slope), nb = std::hypot(1.0, b.slope);
+    at = {a.u + (b.u - a.u) * f, a.v + (b.v - a.v) * f};
+    green = {-1.0 / na + (1.0 / na - 1.0 / nb) * f, -a.slope / na + (a.slope / na - b.slope / nb) * f};
+    const double n = std::hypot(green.u, green.v);
+    green.u /= n;
+    green.v /= n;
+}
+
+Uv UvOfRgb(const double c[3])  // of a linear sRGB colour
+{
+    const double x = 0.4124564 * c[0] + 0.3575761 * c[1] + 0.1804375 * c[2], y = 0.2126729 * c[0] + 0.7151522 * c[1] + 0.0721750 * c[2];
+    const double z = 0.0193339 * c[0] + 0.1191920 * c[1] + 0.9503041 * c[2], s = x + 15.0 * y + 3.0 * z;
+    return {4.0 * x / s, 6.0 * y / s};
+}
+
+void RgbOfUv(const Uv& p, double c[3])  // at Y 1
+{
+    const double x = 1.5 * p.u / p.v, z = (4.0 - p.u - 10.0 * p.v) / (2.0 * p.v);
+    c[0] = 3.2404542 * x - 1.5371385 - 0.4985314 * z;
+    c[1] = -0.9692660 * x + 1.8760108 + 0.0415560 * z;
+    c[2] = 0.0556434 * x - 0.2040259 + 1.0572252 * z;
+}
+
+// The mired whose isotherm a colour lies on, and how far across (D65's own distance from the black body not taken off).
+WhiteBalance OnBlackbody(const Uv& p)
+{
+    const auto side = [&](double m) {
+        Uv at, green;
+        Blackbody(m, at, green);
+        return (p.u - at.u) * green.v - (p.v - at.v) * green.u;
+    };
+    double lo = 0, hi = kMiredMax;
+    const bool first = side(lo) > 0;
+    for (int i = 0; i < 40; ++i) {
+        const double m = 0.5 * (lo + hi);
+        if ((side(m) > 0) == first) lo = m;
+        else hi = m;
+    }
+    Uv at, green;
+    Blackbody(0.5 * (lo + hi), at, green);
+    return {0.5 * (lo + hi), -((p.u - at.u) * green.u + (p.v - at.v) * green.v) * kTintScale};
+}
+
+const WhiteBalance& Daylight()  // D65, sRGB's white: where the balance is 0
+{
+    static const WhiteBalance wb = [] {
+        const double white[3] = {1, 1, 1};
+        return OnBlackbody(UvOfRgb(white));
+    }();
+    return wb;
+}
+
+Uv UvOfLight(const WhiteBalance& wb)
+{
+    Uv at, green;
+    Blackbody(wb.mired, at, green);
+    const double off = -(wb.tint + Daylight().tint) / kTintScale;
+    return {at.u + green.u * off, at.v + green.v * off};
+}
+
+// The gains that make that light white, on the values as stored (any common factor); false: not with R G B's range.
+bool GainsOf(const WhiteBalance& wb, double power, double gain[3])
+{
+    double light[3];
+    RgbOfUv(UvOfLight(wb), light);
+    for (int c = 0; c < 3; ++c) {
+        if (!(light[c] > 0)) return false;
+        gain[c] = std::pow(light[c], -1.0 / power);
+    }
+    const double most = std::max({gain[0], gain[1], gain[2]}), least = std::min({gain[0], gain[1], gain[2]});
+    return most * (1.0 + 0.003 * kBalanceMin) < least * (1.0 + 0.003 * kBalanceMax);
+}
+
+double GridOf(int kelvin) { return kelvin < 7000 ? 50 : kelvin < 10000 ? 100 : kelvin < 16000 ? 250 : kelvin < 25000 ? 500 : kelvin < 36000 ? 1000 : 2000; }
+}  // namespace
+
+double MiredOf(int kelvin) { return kelvin == kNeutralKelvin ? Daylight().mired : 1e6 / std::max(kelvin, 1); }
+
+bool BalanceOf(WhiteBalance wb, bool linear, double rgb[3])
+{
+    double gain[3];
+    if (!GainsOf(wb, linear ? 1.0 : 2.2, gain)) return false;
+    const double k = 3.0 / (gain[0] + gain[1] + gain[2]);
+    for (int c = 0; c < 3; ++c) rgb[c] = (k * gain[c] - 1.0) / 0.003;
+    return true;
+}
+
+WhiteBalance WhiteBalanceOf(const Adjust& a, bool linear)
+{
+    const int v[3] = {a.red, a.green, a.blue};
+    double light[3];
+    for (int c = 0; c < 3; ++c) light[c] = std::pow(1.0 + 0.003 * std::clamp(v[c], kBalanceMin, kBalanceMax), linear ? -1.0 : -2.2);
+    WhiteBalance wb = OnBlackbody(UvOfRgb(light));
+    wb.tint -= Daylight().tint;
+    return wb;
+}
+
+void SetWhiteBalance(Adjust& a, WhiteBalance wb, bool linear)
+{
+    const double power = linear ? 1.0 : 2.2, neutral = Daylight().mired;
+    wb.mired = std::clamp(wb.mired, 0.0, kMiredMax);
+    if (std::fabs(wb.mired - neutral) < 0.1 && std::fabs(wb.tint) < 0.5) {
+        a.red = a.green = a.blue = 0;
+        return;
+    }
+    double gain[3];
+    if (!GainsOf(wb, power, gain)) {  // out of reach: as far that way as they go
+        double in = neutral, out = wb.mired;
+        for (int i = 0; i < 30; ++i) {
+            wb.mired = 0.5 * (in + out);
+            (GainsOf(wb, power, gain) ? in : out) = wb.mired;
+        }
+        wb.mired = in;
+        if (!GainsOf(wb, power, gain)) return;  // (a tint beyond all use)
+    }
+    // The whole numbers nearest to it, as it is shown: in the temperature's tolerance (kNearMired) and half a tint. A
+    // common factor of the gains changes nothing, so their sum is free: it is tried a little about where it stands (to a
+    // multiple of 30, so that many steps do not make it wander), which puts them several times closer than rounding alone.
+    const Uv want = UvOfLight(wb);
+    Uv before, after, green, skip;
+    Blackbody(wb.mired - 0.5, before, skip);
+    Blackbody(wb.mired + 0.5, after, skip);
+    Blackbody(wb.mired, skip, green);
+    const double across = std::max(std::fabs((after.u - before.u) * green.v - (after.v - before.v) * green.u), 1e-7);  // uv a mired, along
+    const double total = gain[0] + gain[1] + gain[2];
+    const double most = std::max({gain[0], gain[1], gain[2]}), least = std::min({gain[0], gain[1], gain[2]});
+    const double lo = (1.0 + 0.003 * kBalanceMin) / least, hi = (1.0 + 0.003 * kBalanceMax) / most;
+    const double sum = 30.0 * std::round((a.red + a.green + a.blue) / 30.0);
+    double best = 1e9;
+    int found[3] = {};
+    for (int o = -8; o <= 8; ++o) {
+        const double k = std::clamp((3.0 + 0.003 * (sum + o)) / total, lo, hi);
+        for (int corner = 0; corner < 8; ++corner) {
+            int v[3];
+            double light[3];
+            for (int c = 0; c < 3; ++c) {
+                v[c] = std::clamp(int(std::floor((k * gain[c] - 1.0) / 0.003)) + (corner >> c & 1), kBalanceMin, kBalanceMax);
+                light[c] = std::pow(1.0 + 0.003 * v[c], -power);
+            }
+            const Uv p = UvOfRgb(light);
+            const double du = p.u - want.u, dv = p.v - want.v;
+            const double off = std::max(std::fabs(du * green.v - dv * green.u) / across / kNearMired, std::fabs(du * green.u + dv * green.v) * kTintScale / 0.5) +
+                               0.005 * std::abs(o);
+            if (off < best) {
+                best = off;
+                std::copy(v, v + 3, found);
+            }
+        }
+    }
+    a.red = found[0];
+    a.green = found[1];
+    a.blue = found[2];
+}
+
+int ShownKelvin(double mired)
+{
+    if (std::fabs(mired - Daylight().mired) < kNearMired) return kNeutralKelvin;
+    const double k = std::clamp(1e6 / std::max(mired, 1.0), double(kKelvinMin), double(kKelvinMax));
+    const double grid = GridOf(int(k)), on = std::round(k / grid) * grid;
+    if (std::fabs(1e6 / on - 1e6 / k) < kNearMired) return int(on);
+    const double fine = k < 10000 ? 10 : 100;
+    return int(std::lround(k / fine) * fine);
+}
+
+int StepKelvin(int kelvin, int n)
+{
+    int k = std::clamp(kelvin, kKelvinMin, kKelvinMax);
+    for (; n > 0 && k < kKelvinMax; --n) {
+        const int grid = int(GridOf(k));
+        k = (k / grid + 1) * grid;
+    }
+    for (; n < 0 && k > kKelvinMin; ++n) {
+        const int grid = int(GridOf(k - 1));
+        k = (k - 1) / grid * grid;
+    }
+    return std::clamp(k, kKelvinMin, kKelvinMax);
 }
 
 // The X square's exposure (EV a 20th of the value, through linear light) as the white point; its gamma (2 to the 50th
@@ -1302,6 +1523,7 @@ bool ParseAdjust(const std::wstring& text, Adjust& out)
     const size_t n = v.size();
     if (n != 2 && n != 4 && n != 7 && n != 9 && n != 11 && n != 14) return false;
     const auto c = [](int x, int lim = 100) { return std::clamp(x, -lim, lim); };
+    const auto gain = [](int x) { return std::clamp(x, kBalanceMin, kBalanceMax); };
     out = Adjust{};
     out.brightness = c(v[0]);
     out.contrast = c(v[1]);
@@ -1321,9 +1543,9 @@ bool ParseAdjust(const std::wstring& text, Adjust& out)
         if (n == 11) LevelsFromExposure(out, v[9], v[10]);
         return true;
     }
-    out.red = c(v[2]);
-    out.green = c(v[3]);
-    out.blue = c(v[4]);
+    out.red = gain(v[2]);
+    out.green = gain(v[3]);
+    out.blue = gain(v[4]);
     out.hue = c(v[5], 180);
     out.saturation = c(v[6]);
     if (n == 14) {

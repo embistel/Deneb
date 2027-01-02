@@ -35,10 +35,12 @@ struct CacheEntry {
     ImagePtr preview;          // reduced-resolution image shown until `image` is ready
     GpuImagePtr previewGpu;
     std::string error;
+    uint32_t pages = 0;        // a page that cannot be read, of a comic book: how many it has (the others may be fine)
     std::atomic<bool> done{false};
     bool inFlight = false;
     bool deferred = false;     // too large to prefetch: decoded only once it is the image on screen
     std::atomic<bool> cancel{false};
+    bool onlyShown = false;    // under the loader's lock: too large to prefetch, being decoded for the screen: given up once another is there
     // Decoded and going onto the GPU on the loader's thread: not shown until it is there (Get, GetShowable), else
     // the window's next frame would wait for the upload (hundreds of ms for a gigapixel image) and stall what moves.
     std::atomic<bool> uploading{false};
@@ -142,6 +144,8 @@ public:
     // GPU textures for an entry's image (or preview), uploading now if nobody has yet. Thread-safe. ahead: a worker's, for
     // an image the window does not wait for (UploadAhead).
     GpuImagePtr EnsureGpu(const EntryPtr& e, bool preview, bool ahead = false);
+    // The textures of a decoded entry when they are there, else null; coming: a worker has them to make yet, or is at it.
+    GpuImagePtr GpuOf(const EntryPtr& e, bool& coming);
     bool DeviceReady() const { return deviceReady_; }
     // Drops a cached entry (reload).
     void Evict(const std::wstring& path);

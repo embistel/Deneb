@@ -32,6 +32,7 @@ struct __m256 { float32x4_t lo, hi; };
 #define _CMP_LT_OQ 17
 #define _CMP_GT_OQ 30
 #define _CMP_ORD_Q 7
+#define _MM_FROUND_TO_NEAREST_INT 0
 #define _MM_FROUND_TO_NEG_INF 1
 #define _MM_FROUND_NO_EXC 8
 
@@ -241,6 +242,7 @@ DENEB_NEON_FN __m256i deneb_insert128(__m256i a, __m128i b)
 DENEB_NEON_FN __m256 _mm256_add_ps(__m256 a, __m256 b) { return {vaddq_f32(a.lo, b.lo), vaddq_f32(a.hi, b.hi)}; }
 DENEB_NEON_FN __m256 _mm256_sub_ps(__m256 a, __m256 b) { return {vsubq_f32(a.lo, b.lo), vsubq_f32(a.hi, b.hi)}; }
 DENEB_NEON_FN __m256 _mm256_mul_ps(__m256 a, __m256 b) { return {vmulq_f32(a.lo, b.lo), vmulq_f32(a.hi, b.hi)}; }
+DENEB_NEON_FN __m256 _mm256_div_ps(__m256 a, __m256 b) { return {vdivq_f32(a.lo, b.lo), vdivq_f32(a.hi, b.hi)}; }
 DENEB_NEON_FN __m256 _mm256_sqrt_ps(__m256 a) { return {vsqrtq_f32(a.lo), vsqrtq_f32(a.hi)}; }
 DENEB_NEON_FN __m256 _mm256_floor_ps(__m256 a) { return {vrndmq_f32(a.lo), vrndmq_f32(a.hi)}; }
 DENEB_NEON_FN __m256 _mm256_min_ps(__m256 a, __m256 b) { return {deneb::neon::Min(a.lo, b.lo), deneb::neon::Min(a.hi, b.hi)}; }
@@ -317,6 +319,37 @@ DENEB_NEON_FN __m256 _mm256_cvtph_ps(__m128i a)
     return {vcvt_f32_f16(vget_low_f16(h)), vcvt_f32_f16(vget_high_f16(h))};
 }
 DENEB_NEON_FN __m128 _mm_cvtph_ps(__m128i a) { return {vcvt_f32_f16(vget_low_f16(vreinterpretq_f16_u8(a.v)))}; }
+// (to halves: to the nearest, a tie to even, the one way the kernels ask for and the one the processor is set to)
+#define _mm256_cvtps_ph(a, mode) deneb_cvtps_ph256<(mode)>(a)
+template <int Mode>
+DENEB_NEON_FN __m128i deneb_cvtps_ph256(__m256 a)
+{
+    static_assert(Mode == _MM_FROUND_TO_NEAREST_INT);
+    return {vreinterpretq_u8_f16(vcombine_f16(vcvt_f16_f32(a.lo), vcvt_f16_f32(a.hi)))};
+}
+#define _mm_cvtps_ph(a, mode) deneb_cvtps_ph128<(mode)>(a)
+template <int Mode>
+DENEB_NEON_FN __m128i deneb_cvtps_ph128(__m128 a)
+{
+    static_assert(Mode == _MM_FROUND_TO_NEAREST_INT);
+    return {vcombine_u8(vreinterpret_u8_f16(vcvt_f16_f32(a.v)), vdup_n_u8(0))};
+}
+DENEB_NEON_FN __m256i _mm256_cvtepi8_epi32(__m128i a)
+{
+    const int16x8_t w = vmovl_s8(vget_low_s8(vreinterpretq_s8_u8(a.v)));
+    return {vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(w))), vreinterpretq_u32_s32(vmovl_s16(vget_high_s16(w)))};
+}
+DENEB_NEON_FN __m128i _mm_cvtepi8_epi32(__m128i a)
+{
+    return {vreinterpretq_u8_s32(vmovl_s16(vget_low_s16(vmovl_s8(vget_low_s8(vreinterpretq_s8_u8(a.v))))))};
+}
+DENEB_NEON_FN __m128 _mm_cvtepi32_ps(__m128i a) { return {vcvtq_f32_s32(vreinterpretq_s32_u8(a.v))}; }
+
+// ---- floats, four lanes
+DENEB_NEON_FN __m128 _mm_loadu_ps(const float* p) { return {vld1q_f32(p)}; }
+DENEB_NEON_FN void _mm_storeu_ps(float* p, __m128 a) { vst1q_f32(p, a.v); }
+DENEB_NEON_FN __m128 _mm_mul_ps(__m128 a, __m128 b) { return {vmulq_f32(a.v, b.v)}; }
+DENEB_NEON_FN __m256 _mm256_set_m128(__m128 hi, __m128 lo) { return {lo.v, hi.v}; }
 
 // ---- integers, eight lanes
 DENEB_NEON_FN __m256i _mm256_and_si256(__m256i a, __m256i b) { return {vandq_u32(a.lo, b.lo), vandq_u32(a.hi, b.hi)}; }

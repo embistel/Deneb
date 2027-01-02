@@ -69,6 +69,7 @@
 //   deneb-cli frames <file> [outdir] [--loops N]  animation: every composited frame (PNG into outdir), delays,
 //                                                 decode times, memory; checks frame 1 = the still and loop 2 = loop 1
 #include "adjustgpu.h"
+#include "arch.h"
 #include "codec/anim.h"
 #include "codec/bayer.h"
 #include "codec/bandmath.h"
@@ -76,6 +77,7 @@
 #include "cmyk.h"
 #include "color.h"
 #include "colorprofile.h"
+#include "settings.h"
 #include "codec/igpu.h"
 #include "codec/exrgpu.h"
 #include "codec/j2kgpu.h"
@@ -84,6 +86,7 @@
 #include "codec/heifgpu.h"
 #include "codec/nvj2k.h"
 #include "dirlist.h"
+#include "gdiview.h"
 #include "geo.h"
 #include "gpucaps.h"
 #include "thumbnail.h"
@@ -289,6 +292,43 @@ void PrintInfo(const std::wstring& path, const Image& img)
     if (img.inverted) printf("\tinverted");
     if (img.pageCount > 1) printf("\tpage %u of %u", img.page + 1, img.pageCount);
     printf("\n");
+}
+
+// The CPU's tabulated colour transform (ColorTables, one pixel and eight at once) against the exact one on up to 200,000 pixels of
+// an HDR / BT.2020 image, in 8-bit steps.
+void CheckColorTables(const Image& img, bool wide)
+{
+    const ColorTransform t = MakeColorTransform(img, OutputInfo{}, wide);
+    printf("  transform: reach %.3f below, %.3f above", t.fit.low, t.fit.high);
+    if (img.type == PixelType::F32 || img.srcChannels <= 2) { printf("\n"); return; }
+    const float top = float(img.NominalMax()), lo[3] = {0, 0, 0}, hi[3] = {top, top, top};
+    const ColorTables tables(t, lo, hi, uint32_t(top));
+    int one = 0, eight = 0;
+    const size_t step = std::max<size_t>(1, size_t(img.width) * img.height / 200000);
+    uint32_t c[3][8];
+    for (size_t i = 0, k = 0; i < size_t(img.width) * img.height; i += step) {
+        const uint32_t x = uint32_t(i % img.width), y = uint32_t(i / img.width);
+        for (uint32_t j = 0; j < 3; ++j) c[j][k] = uint32_t(img.Sample(x, y, j));
+        if (++k < 8) continue;
+        k = 0;
+        alignas(32) uint32_t v[8] = {};
+        if (tables.VectorMap()) {
+            const auto load = [&](int j) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(c[j])); };
+            _mm256_store_si256(reinterpret_cast<__m256i*>(v), tables.MapBGRA8(load(0), load(1), load(2)));
+        }
+        for (int n = 0; n < 8; ++n) {
+            const float in[3] = {float(c[0][n]) / top, float(c[1][n]) / top, float(c[2][n]) / top};
+            float out[3];
+            ApplyColorTransform(t, in, out);
+            const uint32_t s = tables.MapBGRA(c[0][n], c[1][n], c[2][n]);
+            for (int j = 0; j < 3; ++j) {
+                const int a = int(std::clamp(out[j], 0.0f, 1.0f) * 255 + 0.5f), b = int(s >> (16 - 8 * j) & 255), w = int(v[n] >> (16 - 8 * j) & 255);
+                one = std::max(one, std::abs(a - b));
+                if (tables.VectorMap()) eight = std::max(eight, std::abs(w - b));
+            }
+        }
+    }
+    printf("; tables against exact: worst %d, eight at once against one: worst %d (8-bit steps)\n", one, eight);
 }
 
 // The orientation arithmetic the turned / flipped view and Save rely on, on a small image no turn or flip leaves as it
@@ -581,6 +621,7 @@ int wmain(int argc, wchar_t** argv)
         const std::wstring name = FileNameOf(fl[0]);
         DecodeOptions base = opt;
         base.computeStats = false;  // the decode alone
+        base.sourcePath = fl[0];  // (a comic book's directory read once, a solid one's pages unpacked once: as in the viewer)
         ImagePtr p0 = DecodeMemory(data.data(), data.size(), name, err, base);
         if (!p0) { printf("FAIL %s\n", err.c_str()); return 1; }
         uint32_t pages = std::max(p0->pageCount, 1u);
@@ -944,6 +985,7 @@ int wmain(int argc, wchar_t** argv)
     } else if (cmd == L"adjust" && argc >= 4) {
         // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--pivot P (1/10000)] [--red R]
         //   [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T (as --red T --green 2T/15 --blue -T)]
+        //   [--kelvin K[,TINT]] (R G B of a colour temperature, 2500..50000, and its tint; printed)
         //   [--black BP] [--white WP] (1/10000 of white) [--mid R] (1/1000, 80..920) [--shadow SH] [--mid-contrast MC]
         //   [--highlight HL] (-100..100): the levels; [--highlights H] [--shadows S] [--exposure EX] [--gamma GA]: the
         //   H and X squares of 1.7 (-100..100 each, EX / 20 EV, gamma 2^(GA / 50)), made levels
@@ -986,6 +1028,15 @@ int wmain(int argc, wchar_t** argv)
             else if (!wcscmp(argv[i], L"--exposure") && i + 1 < argc) oldExposure[0] = std::clamp(_wtoi(argv[++i]), -100, 100);
             else if (!wcscmp(argv[i], L"--gamma") && i + 1 < argc) oldExposure[1] = std::clamp(_wtoi(argv[++i]), -100, 100);
             else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) SetTemperature(set.base, _wtoi(argv[++i]));
+            else if (!wcscmp(argv[i], L"--kelvin") && i + 1 < argc) {
+                int kelvin = kNeutralKelvin, tint = 0;
+                if (swscanf(argv[++i], L"%d,%d", &kelvin, &tint) < 1 || kelvin <= 0) { printf("FAIL --kelvin K[,TINT]\n"); return 2; }
+                const bool linear = img->color.IsLinear();
+                SetWhiteBalance(set.base, {MiredOf(kelvin), double(tint)}, linear);
+                const WhiteBalance wb = WhiteBalanceOf(set.base, linear);
+                printf("kelvin %d,%d: R%+d G%+d B%+d = %dK (%.2f mired) tint %+.2f\n", kelvin, tint, set.base.red, set.base.green, set.base.blue,
+                       ShownKelvin(wb.mired), wb.mired, wb.tint);
+            }
             else if ((!wcscmp(argv[i], L"--curve") || !wcscmp(argv[i], L"--curve-r") || !wcscmp(argv[i], L"--curve-g") ||
                       !wcscmp(argv[i], L"--curve-b") || !wcscmp(argv[i], L"--curve-k")) && i + 1 < argc) {
                 const uint32_t c = !wcscmp(argv[i], L"--curve") ? kCurveMaster : !wcscmp(argv[i], L"--curve-r") ? kCurveRed
@@ -1121,6 +1172,13 @@ int wmain(int argc, wchar_t** argv)
         // of the image (--at x,y, any number; default its centre) and fixed ones, 8-bit, before and after.
         std::wstring displayFile;
         std::vector<std::pair<uint32_t, uint32_t>> at;
+        // --cpu out.png: the picture as the viewer's first frame, drawn before the GPU is there, has it (gdiview.cpp).
+        // --out-of-gamut clip: that setting.
+        std::wstring cpuOut;
+        for (int i = 2; i + 1 < argc; ++i) {
+            if (!wcscmp(argv[i], L"--cpu")) cpuOut = argv[i + 1];
+            if (!wcscmp(argv[i], L"--out-of-gamut")) SetGamutFit(wcscmp(argv[i + 1], L"clip") != 0);
+        }
         // --table: lcms2's table for every pair, as for a profile of tables (its error against lcms2 itself).
         for (int i = 2; i < argc; ++i)
             if (!wcscmp(argv[i], L"--table")) ColorConversion::forceTable = true;
@@ -1131,12 +1189,17 @@ int wmain(int argc, wchar_t** argv)
                 if (swscanf(argv[i + 1], L"%u,%u", &x, &y) == 2) at.emplace_back(x, y);
             }
         }
+        // --display-colors windows|edid|srgb|display-p3|adobe-rgb: that setting.
+        MonitorColors colors = MonitorColors::Windows;
+        for (int i = 2; i + 1 < argc; ++i)
+            if (!wcscmp(argv[i], L"--display-colors")) colors = ParseMonitorColors(argv[i + 1]);
         const DisplayColor d = !displayFile.empty() ? DisplayColorFromFile(displayFile)
-                                                    : QueryDisplayColor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+                                                    : QueryDisplayColor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), {}, colors);
         printf("display\t%ls %ls\t%ls (%ls)%s%ls -> %s\n", d.device.c_str(), d.mode.c_str(), d.path.empty() ? L"no profile" : d.path.c_str(),
                d.name.c_str(), d.note.empty() ? "" : ", ", d.note.c_str(), d.icc.empty() ? "sRGB" : d.key.c_str());
         for (int i = 2; i < argc; ++i) {
-            if (!wcscmp(argv[i], L"--display") || !wcscmp(argv[i], L"--at")) { ++i; continue; }
+            if (!wcscmp(argv[i], L"--display") || !wcscmp(argv[i], L"--display-colors") || !wcscmp(argv[i], L"--at") || !wcscmp(argv[i], L"--cpu") ||
+                !wcscmp(argv[i], L"--out-of-gamut")) { ++i; continue; }
             if (argv[i][0] == L'-') continue;
             std::string err;
             ImagePtr img = DecodeFile(argv[i], err, opt);
@@ -1145,7 +1208,11 @@ int wmain(int argc, wchar_t** argv)
             ReadSourceMeta(argv[i], m, opt.page);
             img->icc = std::move(m.icc);
             if (img->format == "JPEG" && img->icc.empty() && !m.exif.empty()) img->exifSpace = ExifColorSpace(m.exif.data(), m.exif.size());
-            const ColorProfile p = ImageProfile(*img);
+            // (HDR / BT.2020: in BT.2020 for a monitor whose colours are not sRGB's, as App::UpdateColorConversion)
+            ColorProfile srgb;
+            srgb.key = "srgb";
+            const bool wide = img->color.Managed() && ColorConversion::Make(srgb, d, err) != nullptr;
+            const ColorProfile p = ImageProfile(*img, wide);
             const double t0 = NowMs();
             const std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(p, d, err);
             printf("%ls\t%ls (%ls)\t%s\t%s %.1f ms\n", FileNameOf(argv[i]).c_str(), p.name.c_str(), p.from.c_str(), p.key.c_str(),
@@ -1154,6 +1221,30 @@ int wmain(int argc, wchar_t** argv)
                 double worst = 0, mean = 0;
                 ColorConversion::Check(p, d, *conv, 20000, worst, mean);
                 printf("  table vs lcms2: worst %.3f, mean %.4f (8-bit steps)\n", worst, mean);
+            }
+            if (img->color.Managed()) CheckColorTables(*img, wide);
+            if (conv) {
+                const GamutFit fit = conv->FitOf(*img);
+                printf("  outside the monitor's colours: %.3f below, %.3f above (at most %.3f, %.3f)\n", fit.low, fit.high, conv->most.low, conv->most.high);
+            }
+            if (!cpuOut.empty()) {
+                ViewState v;
+                for (int c = 0; c < 4; ++c) v.hi[c] = img->type == PixelType::F32 ? 1.0f : float(img->NominalMax());
+                std::vector<uint32_t> bgra;
+                RenderViewBGRA(*img, v, int(img->width), int(img->height), 0xFF000000u, bgra, conv.get());
+                Image frame;
+                frame.Allocate(img->width, img->height, 4, PixelType::U8, 8);
+                frame.srcChannels = 3;
+                frame.pixels.Resize(frame.TotalBytes());
+                for (size_t k = 0; k < bgra.size(); ++k) {
+                    uint8_t* const o = frame.pixels.data() + k * 4;
+                    o[0] = uint8_t(bgra[k] >> 16);
+                    o[1] = uint8_t(bgra[k] >> 8);
+                    o[2] = uint8_t(bgra[k]);
+                    o[3] = 255;
+                }
+                Buffer png;
+                if (!EncodePng(frame, png, err) || !WriteWholeFile(cpuOut, png.data(), png.size(), err)) { printf("FAIL %s\n", err.c_str()); ++failures; }
             }
             const auto show = [&](const char* what, const float v[3]) {
                 float o[3] = {v[0], v[1], v[2]};
@@ -1326,15 +1417,29 @@ int wmain(int argc, wchar_t** argv)
                 printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
                 if (!l.link.empty()) printf("  %-10s%s\n", "", WideToUtf8(l.link).c_str());  // where a click on it goes
             }
+            // Where the camera focused: centre and size, 0..1 of the image as shown.
+            const MappedFile f(argv[i]);
+            if (!f.data) continue;
+            SourceMeta meta;
+            ReadSourceMeta(f.data, f.size, argv[i], meta);
+            const double t1 = NowMs();
+            const auto focus = ReadFocusPoints(f.data, f.size, argv[i], 0, meta.exif);
+            const double ms = NowMs() - t1;
+            if (focus) printf("  %-10s%zu, aspect %.3f, %.3f ms\n", "Focus", focus->points.size(), focus->aspect, ms);
+            else printf("  %-10s-, %.3f ms\n", "Focus", ms);
+            if (focus)
+                for (const FocusPoints::Point& p : focus->points)
+                    printf("  %-10s%.4f %.4f  %.4f x %.4f%s\n", "", p.x, p.y, p.w, p.h, p.sharp ? "" : "  (not said to be sharp)");
         }
         return 0;
     } else if (cmd == L"xmp" && argc >= 3) {
         // The XMP of each file (in it or its sidecar): rating, the info panel's lines, the point tags and Deneb's
         // adjustment; --packet prints it all. Options that change it write it back: --rating=N (0 none, -1
-        // rejected), --label=NAME (Red, Yellow, Green, Blue, Purple; empty: none), --tag=x,y[,label] (normalised;
-        // repeated), --clear-tags, --brightness=N ... --saturation=N, --curve=x,y;x,y (also --curve-red / -green /
-        // -blue / -black, a CMYK picture's K), --clear-adjust. The sidecars there are listed, the newest (the one read) first.
-        bool write = false, packet = false, clearTags = false, clearAdjust = false, setLabel = false;
+        // rejected), --label=NAME (Red, Yellow, Green, Blue, Purple; empty: none), --tag=x,y[,label] and
+        // --rect=x,y,w,h[,label] (normalised, x, y a rectangle's centre; repeated), --clear-tags, --brightness=N ... --saturation=N, --curve=x,y;x,y (also --curve-red / -green /
+        // -blue / -black, a CMYK picture's K), --clear-adjust, --clear-original (the one kept beside it). The sidecars there are listed, the newest (the one read) first.
+        // --areas: other programs' areas (faces) too, on the image as shown.
+        bool write = false, packet = false, areas = false, clearTags = false, clearAdjust = false, clearOriginal = false, setLabel = false;
         int rating = INT32_MIN;
         std::wstring label;
         std::vector<XmpTag> addTags;
@@ -1354,16 +1459,22 @@ int wmain(int argc, wchar_t** argv)
             const std::wstring key = a.substr(2, eq == std::wstring::npos ? std::wstring::npos : eq - 2);
             const std::wstring val = eq == std::wstring::npos ? L"" : a.substr(eq + 1);
             if (key == L"packet") packet = true;
+            else if (key == L"areas") areas = true;
             else if (key == L"rating") { rating = _wtoi(val.c_str()); write = true; }
             else if (key == L"label") { label = val; setLabel = write = true; }
             else if (key == L"clear-tags") { clearTags = write = true; }
             else if (key == L"clear-adjust") { clearAdjust = write = true; }
-            else if (key == L"tag") {
+            else if (key == L"clear-original") { clearOriginal = write = true; }
+            else if (key == L"tag" || key == L"rect") {
                 XmpTag t;
-                const size_t c1 = val.find(L','), c2 = c1 == std::wstring::npos ? c1 : val.find(L',', c1 + 1);
-                t.x = _wtof(val.c_str());
-                t.y = c1 == std::wstring::npos ? 0 : _wtof(val.c_str() + c1 + 1);
-                if (c2 != std::wstring::npos) t.label = val.substr(c2 + 1);
+                size_t at = 0;
+                for (double* v : {&t.x, &t.y, &t.w, &t.h}) {
+                    if (at == std::wstring::npos || (key == L"tag" && v == &t.w)) break;
+                    *v = _wtof(val.c_str() + at);
+                    at = val.find(L',', at);
+                    if (at != std::wstring::npos) ++at;
+                }
+                if (at != std::wstring::npos) t.label = val.substr(at);
                 addTags.push_back(t);
                 write = true;
             } else {
@@ -1393,6 +1504,7 @@ int wmain(int argc, wchar_t** argv)
                     if (const ImagePtr img = DecodeFile(path, err)) { w = img->width; h = img->height; }
                     x.SetTags(tags, w, h);
                 }
+                if (clearOriginal) x.SetOriginal({});
                 if (clearAdjust) x.SetAdjustment({});
                 else if (setAdjust) x.SetAdjustment(adjust);
                 std::string err;
@@ -1411,10 +1523,20 @@ int wmain(int argc, wchar_t** argv)
             for (const std::wstring& side : XmpSidecarsOf(path)) printf("  Sidecar   %s\n", WideToUtf8(FileNameOf(side)).c_str());
             if (x.DenebCameraRaw()) printf("  CameraRaw Deneb's (crs:)\n");
             for (const XmpLine& l : x.Describe()) printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
-            for (const XmpTag& t : x.Tags()) printf("  Tag       %.6f, %.6f  %s\n", t.x, t.y, WideToUtf8(t.label).c_str());
-            AdjustSet set;
-            if (x.Adjustment(set)) {
-                printf("  Adjust   ");
+            for (const XmpTag& t : x.Tags()) {
+                if (t.IsArea()) printf("  Rect      %.6f, %.6f  %.6f x %.6f  %s\n", t.x, t.y, t.w, t.h, WideToUtf8(t.label).c_str());
+                else printf("  Tag       %.6f, %.6f  %s\n", t.x, t.y, WideToUtf8(t.label).c_str());
+            }
+            if (areas) {
+                std::string err;
+                if (const ImagePtr img = DecodeFile(path, err))
+                    for (const XmpArea& a : x.Areas(img->orientation != 1 ? img->orientation : img->storedTurn, img->width, img->height))
+                        printf("  %-10s%.6f, %.6f  %.6f x %.6f  %s\n", WideToUtf8(a.type).c_str(), a.x, a.y, a.w, a.h, WideToUtf8(a.name).c_str());
+            }
+            for (const bool original : {false, true}) {
+                AdjustSet set;
+                if (!(original ? x.Original(set) : x.Adjustment(set))) continue;
+                printf(original ? "  Original " : "  Adjust   ");
                 const Adjust none;
                 for (const auto& f : fields)
                     if (set.base.*f.m != none.*f.m) printf(" %ls=%d", f.name, set.base.*f.m);
@@ -1444,10 +1566,12 @@ int wmain(int argc, wchar_t** argv)
             if (!wcsncmp(argv[i], L"--repeat=", 9)) repeat = std::max(1, _wtoi(argv[i] + 9));
         }
         // --crop x,y,w,h, --turn o (an EXIF orientation), --size w,h: the pixels cut, turned and resized first, as Save does
+        bool reframed = false;
         for (int i = 4; i + 1 < argc; ++i) {
             uint32_t v[4] = {};
             if (!wcscmp(argv[i], L"--crop") && swscanf(argv[i + 1], L"%u,%u,%u,%u", &v[0], &v[1], &v[2], &v[3]) == 4) img = CropImage(*img, v[0], v[1], v[2], v[3]);
             if (!wcscmp(argv[i], L"--turn")) img = OrientedImage(*img, _wtoi(argv[i + 1]));
+            reframed |= !wcscmp(argv[i], L"--crop") || !wcscmp(argv[i], L"--turn");
             if (!wcscmp(argv[i], L"--size") && swscanf(argv[i + 1], L"%u,%u", &v[0], &v[1]) == 2) img = ResizeImage(*img, v[0], v[1]);
             if (!img || !img->width || !img->height) { printf("FAIL nothing left of the image\n"); return 2; }
         }
@@ -1455,6 +1579,7 @@ int wmain(int argc, wchar_t** argv)
         double best = 1e30;
         SourceMeta meta;  // PNG / TIFF / JPEG as Save writes them: the input's ICC profile and EXIF
         ReadSourceMeta(argv[2], meta);
+        meta.reframed = reframed;
         AddExifSpaceIcc(meta, argv[2]);
         // (and its XMP, as Save writes it: a TIFF's and a JPEG XL's from meta, a PNG's and a JPEG's put in after the
         // encoding, a BMP's beside the file)

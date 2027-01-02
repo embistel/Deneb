@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -105,6 +106,17 @@ public:
 };
 
 struct GeoRef;  // geo.h
+
+// Where the camera focused (ReadFocusPoints): each spot's centre and size, normalised (0..1) to the whole image as Deneb
+// shows it unturned (as a point tag, XmpTag); a size of 0: the file gives the spot alone.
+struct FocusPoints {
+    struct Point {
+        float x = 0, y = 0, w = 0, h = 0;
+        bool sharp = true;  // in focus there; false: where the camera was told to, not said to have got it
+    };
+    std::vector<Point> points;
+    float aspect = 0;  // width over height of the picture they were recorded in, turned as they are: another shape is a crop of it
+};
 class CmykTable;  // cmyk.h
 
 struct Image {
@@ -113,6 +125,7 @@ struct Image {
     uint32_t srcChannels = 0;   // meaningful channels: 1 gray, 2 gray+alpha, 3 RGB, 4 RGBA
     PixelType type = PixelType::U8;
     uint32_t bitDepth = 8;      // significant bits of integer samples (e.g. 12 in a U16 container)
+    bool depthGuessed = false;  // ... by the largest sample (RefineBitDepth): frames of one camera may come out different
     bool isGray = false;        // single luminance channel (possibly + alpha)
     ColorInfo color;
     std::shared_ptr<RawBayer> raw;  // set: pixels are the U16 Bayer mosaic, developed where they are drawn
@@ -157,6 +170,7 @@ struct Image {
     // The orientation tag of its file (EXIF-style 1..8: JPEG, PNG and WebP's EXIF, TIFF's own tag), already applied
     // to the pixels: 1 when it has none (or the decoder turns the pixels by other means, as HEIF does).
     int orientation = 1;
+    int storedTurn = 1;         // ... by those other means (HEIF's irot and imir, a developed RAW), 1 none
     uint32_t page = 0;          // multi-page file (TIFF): this page, 0-based
     uint32_t pageCount = 0;     // pages in the file (0 or 1: a single page)
     // A Bayer CFA frame: the pattern of its top left 2x2 cell as shown ("RGGB" ...; empty: none), and whether its
@@ -179,6 +193,8 @@ struct Image {
     // A drawing with no pixels of its own (SVG): where it is transparent the window's background colour shows,
     // as a page would, not the checkerboard that stands for the transparency of a picture.
     bool alphaOnBackground = false;
+    // Where the camera focused, from its file; null: not recorded (or not read from a file).
+    std::shared_ptr<const FocusPoints> focus;
     // The ICC profile of its file (empty: none), read with it: what its colours mean on screen (colorprofile.h).
     Buffer icc;
     // A JPEG with no ICC profile: the colour space its EXIF names (a camera's: ColorSpace sRGB, or Adobe RGB as DCF
@@ -223,6 +239,10 @@ struct Image {
     bool statsValid = false;
     float minV[4] = {0, 0, 0, 0}, maxV[4] = {0, 0, 0, 0};
     float lightPeak = 0;  // cd/m² of an HDR image's highlights, for SDR monitors (ComputeLightPeak in color.h; 0: not known)
+    // How far the colours of an HDR / BT.2020 image lie outside sRGB's on an SDR monitor (GamutFit in color.h; 1: no farther
+    // than to be clipped), and how far beyond white in BT.2020 for a wide-gamut one. ComputeLightPeak, with the above.
+    bool reachKnown = false;
+    float reachLow = 1, reachHigh = 1, reachWide = 1;
 
     size_t PixelBytes() const { return size_t(channels) * BytesPerSample(type); }
     size_t RowBytes() const { return size_t(width) * PixelBytes(); }
@@ -319,6 +339,10 @@ ImagePtr CropForAdjust(const Image& src, uint32_t x, uint32_t y, uint32_t w, uin
 // (every pixel under an output pixel counts). Colour is weighted by alpha, so what is transparent does not bleed.
 // On every core; progress: the stage the caller started (bands of rows done); null when it was cancelled.
 ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progress = nullptr);
+// ResizeImage, but from src made `times` as large by make: its rows [y, y + n) into rows, from the top to the bottom, n at most
+// `most`, so that no more of that picture is in memory at once. Null: make returned false.
+using RowMaker = std::function<bool(uint32_t y, uint32_t n, uint8_t* rows, size_t pitch)>;
+ImagePtr ResizeMade(const Image& src, uint32_t times, uint32_t most, uint32_t w, uint32_t h, const RowMaker& make);
 // Reduces the sw x sh block at src (ch channels of type) by f (2 or 4) into dst (ceil(sw / f) x ceil(sh / f)): the mean of
 // each f x f block, fewer pixels at the right and bottom edges, undefined ones (NaN) left out; rows split across threads
 // (parallel).

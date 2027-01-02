@@ -29,6 +29,8 @@
 | Camera RAW | `.dng` `.cr2` `.cr3` `.crw` `.nef` `.nrw` `.arw` `.srf` `.sr2` `.orf` `.ori` `.rw2` `.rwl` `.raf` `.pef` `.ptx` `.srw` `.iiq` `.cap` `.3fr` `.fff` `.mrw` `.mdc` `.x3f` `.mef` `.mos` `.erf` `.dcr` `.kdc` `.k25` `.sti` `.bay` `.ari` | The camera's embedded picture (Settings > Camera RAW > Develop RAW files off, the default); developed: LibRaw (DLL) unpacks, Deneb's shader demosaics Bayer RAW in real time (16-bit sRGB, camera WB, embedded preview first; other sensors developed by LibRaw; WIC fallback) |
 | DDS | `.dds` | DirectXTex: legacy bit masks and FourCCs, DX10 headers, BC1 to BC7, 8/16-bit, packed and float formats; the top level of the first face, array item or slice, its blocks or pixels converted in bands on every thread. Half and float colour (BC6H too) is scRGB, shown as HDR. Windows Imaging Component for a file DirectXTex does not read (see [PSD and DDS](#psd-and-dds)) |
 | JPEG XR, ICO, … | `.jxr` `.wdp` `.hdp` `.ico` `.cur` | Windows Imaging Component (JPEG XR float, half and fixed-point: scRGB, shown as HDR) |
+| Comic books | `.cbz` `.cbr` `.cb7` `.cbt`; `.zip` `.rar` `.7z` `.tar` when opened by name | built in: the archive's directory and what is stored, deflate through libdeflate, LZMA / LZMA2 through liblzma, zstd; compressed RAR through Windows' own archive library (`archiveint.dll`). Every picture in it, of any format in this table, is a page (see [Comic books](#comic-books)) |
+| OpenRaster | `.ora` | its merged picture (`mergedimage.png`), not its layers; the small thumbnail in it where a program left that out (early versions of MyPaint) |
 | gzip / zstd wrapped | `*.gz` `*.zst` | libdeflate (parallel) / zstd |
 
 Formats are detected from the file signature, not the extension (SVG, which has none, from its root element).
@@ -266,12 +268,13 @@ which, and only the tiles of the page on screen are unpacked. Tables, random gro
 are not read; the error says which it is. A `.fits.gz` opens like any gzip-wrapped file. Deneb does not save images as FITS, but it keeps point tags (`D`) in the FITS file itself,
 as the FITS way has them rather than in XMP: a REGION binary table (the ASC FITS region convention that DS9, CIAO and
 astropy's `regions` read) appended after the HDUs, a `POINT` row per tag at its pixel position (FITS convention:
-1-based, X to the right, Y up the rows as stored, so a bottom-up file's top is the high Y), each label as `TEXTn` in
+1-based, X to the right, Y up the rows as stored, so a bottom-up file's top is the high Y) or, for a rectangle, a `BOX`
+row with its centre and its full width and height in pixels, each label as `TEXTn` in
 that extension's header (`\uXXXX` for what is not ASCII). The pixels and the other HDUs are never touched: a change
 cuts the old table off the end and appends the new one, taking the last tag away takes the table away and leaves the
 file byte for byte as it was, and `EXTEND = F` becomes `T`. The rating and an adjustment kept aside stay in the
 `name.fits.xmp` sidecar, as do the tags of a `.fits.gz`, of a read-only file and of one whose REGION table is
-someone else's (other shapes than points, or not the last HDU), which is left as it is. Tags a sidecar held before go
+someone else's (other shapes than points and upright boxes, or not the last HDU), which is left as it is. Tags a sidecar held before go
 into the file at the next change. Its Explorer thumbnails (`.fit`, `.fits`, `.fts`, `.fz`, `.fits.gz`)
 are drawn as the file opens: a gray frame in the auto stretch; a colour picture with its auto colour, each colour's
 STF; a Bayer frame binned 2x2 into colour rather than debayered.
@@ -346,6 +349,32 @@ transform (ModelPixelScale / Tiepoint, or ModelTransformation when turned) that 
 PixelIsPoint, nodata, and the names, scales and units of the bands written. A file of more than 3.9 GB becomes a BigTIFF. What
 is shown is what is written: a band or an index picked goes in alone, and a file with more bands than are shown is
 not saved over, only under another name. Rational polynomial coefficients (RPC) are not carried.
+
+### Comic books
+
+A comic book is an archive of pictures: a `.cbz` is a Zip, a `.cbr` a RAR, a `.cb7` a 7z and a `.cbt` a Tar. What an
+archive is is told by its signature, so a `.cbr` that is a Zip inside opens too. Deneb opens it as one file of many
+pages, one for each picture in it, never unpacked to the disk. Folders inside are laid flat into one row of pages named
+`Folder/File1.jpg`: a folder's own pictures first, then its folders one after another, folders and files each in the
+order Explorer sorts names in (`Chapter 2` before `Chapter 10`, `9.jpg` before `10.jpg`). Files that are not pictures,
+those whose names begin with a dot and macOS' `__MACOSX` copies are passed over. The page on screen is named in the title bar, over the row of
+thumbnails and in the info panel; its ICC profile, EXIF, lossless JPEG crop and Save as work as for the picture in a file
+of its own. A plain `.zip`, `.rar`, `.7z` or `.tar` opens the same way when it is given to Deneb (dropped on it, or
+chosen in Open), but is not taken up when a folder's pictures are gone through.
+
+The first page is on screen before the rest is touched; after it the whole book is decoded in the background, from the
+page on screen outwards, as far as the memory for decoded images goes, and the row of thumbnails is filled. Holding `.`
+or `,` then riffles through it: see [Pages and frames](keys.md#pages-and-frames). Measured on a Core i5-10400 (12 threads)
+with an RTX 4070 Ti, on a book of 240 pages (a 220 MB `.cbz` of 4 MP JPEGs made for the test, in the disk cache): the
+directory read in 1.6 ms, the first page painted 54 ms after the start, all 240 decoded 1.9 s after it, and then riffled
+through from the second to the last in 4.8 s without waiting for one.
+
+Files compressed together (a solid `.cb7` or `.cbr`) can only be unpacked from the first on, which goes on in the
+background from the opening: going far ahead at once waits for it. Not opened: archives that need a password, solid RAR
+archives of the older format (RAR 4, which Windows' library does not unpack), archives in several volumes, and 7z or Zip
+files compressed with PPMd, Deflate64 or a filter; Deneb then says which it is, and packing the pictures again as a
+`.cbz` helps. Names in a Zip without the Unicode mark are read as UTF-8 when they are that, else in the computer's own
+code page (CP949 on a Korean Windows). A page cannot be written back into the book: Save asks for a file.
 
 ### Very large TIFF
 

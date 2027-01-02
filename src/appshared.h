@@ -31,7 +31,7 @@ using CopyGoOn = std::function<bool(uint64_t done, uint64_t total)>;
 bool CopyFileWhole(const std::wstring& from, const std::wstring& to, const CopyGoOn& go, std::string& err);
 // The same, or moved (on one drive a rename, at once; else copied, then deleted here), its name.ext.xmp with it.
 bool SendFileTo(const std::wstring& from, const std::wstring& to, bool move, const CopyGoOn& go, std::string& err);
-// What a size typed as Save resized as takes it ("800,600", "800", "800," / ",600", "50%") makes of an image of
+// What a size typed as Save as takes it ("800,600", "800", "800," / ",600", "50%") makes of an image of
 // w x h: false (why) when it is no size.
 struct BatchSize {
     uint32_t width = 0, height = 0;

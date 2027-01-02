@@ -40,7 +40,11 @@ public:
 
     bool Pop(AnimFrame& f);              // next decoded frame, if one is ready
     void Recycle(ImagePtr&& img);        // a frame the window no longer shows (reused when nobody else holds it)
-    void Seek(uint32_t frame);           // drop queued frames; the next one popped is `frame`
+    // The next frame popped is `frame`, the message posted when it is there. At once for a frame queued or decoded not long
+    // ago; else the file is decoded again from its first frame up to it (no random access in these formats), and the
+    // frames before it are kept on the way, for the steps back that follow.
+    void Seek(uint32_t frame);
+    void PlayOn();                       // played from here: the frames a seek keeps are let go of
     void WantNotify();                   // post the message as soon as a frame is ready
     bool FirstDelay(double& ms) const;   // display time of the still frame, once the thread knows it
     uint32_t FrameCount() const;         // 0 until known
@@ -51,6 +55,8 @@ public:
     // the row fills in before the frames are played.
     void WantThumbs(uint32_t px, uint32_t focus);
     std::shared_ptr<const Thumb> FrameThumb(uint32_t frame) const;
+    // A frame as decoded, when it is in memory (the frame cache, the frames decoded last): null when not. Only to be read.
+    ImagePtr FrameImage(uint32_t frame) const;
     uint32_t Loops() const;
     bool Ended() const;                  // the thread stopped (single frame or an error)
     std::string Error() const;

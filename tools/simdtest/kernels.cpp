@@ -13,12 +13,14 @@
 #include "clipboard.h"
 #include "gdiview.h"
 #include "image.h"
+#include "upscale/net.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -203,6 +205,31 @@ void Adjustments(Writer& w)
             }
 }
 
+// The upscaler's weights, a byte each in the file, as the halves its shaders read: groups with a rest after the vectors too.
+void Weights(Writer& w)
+{
+    if (!w.Mine()) return;
+    Random r{77};
+    std::vector<uint8_t> file{'D', 'N', 'U', 'P'};
+    const auto put = [&](const void* p, size_t n) { file.insert(file.end(), static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n); };
+    const uint32_t each[] = {37, 50, 2, 5}, groups = 64, blocks = uint32_t(std::size(each));
+    put(&blocks, 4);
+    for (const uint32_t e : each) { const uint32_t size = e * groups | 1u << 31; put(&size, 4); }
+    for (const uint32_t e : each) {
+        put(&e, 4);
+        for (uint32_t g = 0; g < groups; ++g) {
+            float scaleAndBias[8];
+            for (float& f : scaleAndBias) f = float(double(r.Next() >> 40) / double(1 << 24) * std::ldexp(1.0, -int(r.Next() % 24)) * (r.Next() & 1 ? 1 : -1));
+            put(scaleAndBias, sizeof scaleAndBias);
+            for (uint32_t i = 0; i < (e - 1) * 4; ++i) file.push_back(uint8_t(r.Next() >> 32));
+        }
+    }
+    UpscaleWeights out;
+    std::string err;
+    if (!ReadWeights(file.data(), file.size(), out, err)) { fprintf(stderr, "the upscaler's weights: %s\n", err.c_str()); return; }
+    w.Put("the upscaler's weights", out.half.data(), out.half.size() * 2, 2);
+}
+
 struct Case { uint32_t sample; std::vector<uint8_t> data; };
 
 bool Read(const char* path, std::map<std::string, Case>& out)
@@ -308,6 +335,7 @@ int main(int argc, char** argv)
     Views(w);
     Reductions(w);
     Adjustments(w);
+    Weights(w);
     fclose(w.f);
     printf("%d cases\n", w.cases);
     return 0;

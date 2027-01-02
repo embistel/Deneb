@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <new>
@@ -192,6 +193,8 @@ void ComputeStats(Image& img)
 {
     if (img.statsValid || img.pixels.empty()) return;
     img.lightPeak = 0;  // (of pixels that are no longer these)
+    img.reachKnown = false;
+    img.reachLow = img.reachHigh = img.reachWide = 1;
     if (img.IsRawBayer()) {
         // Sparse RGB stats (~65K samples) from the demosaic so Auto levels works without CPU-developing the whole RAW.
         const uint64_t total = uint64_t(img.width) * img.height;
@@ -232,6 +235,7 @@ void RefineBitDepth(Image& img)
     uint32_t bits = 16;
     while (bits > 10 && mx < float(1u << (bits - 1))) --bits;
     img.bitDepth = bits;
+    img.depthGuessed = true;
 }
 
 bool AnyColorAtLeast(Image& img, double v)
@@ -482,6 +486,10 @@ ImagePtr OrientedImage(const Image& src, int o)
     std::memcpy(out->minV, src.minV, sizeof(src.minV));
     std::memcpy(out->maxV, src.maxV, sizeof(src.maxV));
     out->lightPeak = src.lightPeak;
+    out->reachKnown = src.reachKnown;
+    out->reachLow = src.reachLow;
+    out->reachHigh = src.reachHigh;
+    out->reachWide = src.reachWide;
     if (src.geo && !src.IsPreview()) out->geo = std::make_shared<const GeoRef>(src.geo->Turned(o, src.width, src.height, out->width, out->height));
     out->bandPick = src.bandPick;
     if (src.pixels.empty()) return out;
@@ -544,6 +552,10 @@ ImagePtr CropForAdjust(const Image& src, uint32_t x, uint32_t y, uint32_t w, uin
         std::copy(std::begin(src.minV), std::end(src.minV), std::begin(out->minV));
         std::copy(std::begin(src.maxV), std::end(src.maxV), std::begin(out->maxV));
         out->lightPeak = src.lightPeak;
+        out->reachKnown = src.reachKnown;
+        out->reachLow = src.reachLow;
+        out->reachHigh = src.reachHigh;
+        out->reachWide = src.reachWide;
         out->statsValid = true;
     }
     return out;
@@ -683,12 +695,10 @@ void ResizeStore(Image& out, uint32_t y, const float* acc, uint32_t pc, int ac, 
     }
 }
 
+// Rows [from, to) of out, from the picture tx and ty are of: src has its rows from `top` on, all that those need.
 template <typename T>
-bool ResizeT(const Image& src, Image& out, Progress* progress)
+bool ResizeRows(const Image& src, uint32_t top, Image& out, uint32_t from, uint32_t to, const Taps& tx, const Taps& ty, Progress* progress)
 {
-    Taps tx, ty;
-    tx.Make(src.width, out.width);
-    ty.Make(src.height, out.height);
     const uint32_t pc = src.srcChannels == 3 && !src.IsCmyk() ? 3 : src.channels;  // RGB: not its padding channel (CMYK: K)
     const int ac = src.srcChannels == 2 || src.srcChannels == 4 ? int(src.srcChannels) - 1 : -1;
     const float alphaScale = float(1.0 / src.NominalMax());
@@ -696,20 +706,20 @@ bool ResizeT(const Image& src, Image& out, Progress* progress)
     // Bands of output rows, one a task: the input rows a band needs are filtered across (a few at its edges twice,
     // by the bands either side), then down into its rows. Memory: a band's rows, not a whole image of floats.
     constexpr uint32_t kBand = 16;
-    const uint32_t bands = (out.height + kBand - 1) / kBand;
+    const uint32_t bands = (to - from + kBand - 1) / kBand;
     std::atomic<bool> stop{false};
     if (progress) progress->SetTotal(bands);
     ParallelFor(bands, [&](size_t b) {
         if (stop.load(std::memory_order_relaxed)) return;
         if (progress && progress->Cancelled()) { stop = true; return; }
-        const uint32_t y0 = uint32_t(b) * kBand, y1 = std::min(out.height, y0 + kBand);
+        const uint32_t y0 = from + uint32_t(b) * kBand, y1 = std::min(to, y0 + kBand);
         int32_t r0 = ty.first[y0], r1 = r0;
         for (uint32_t y = y0; y < y1; ++y) {
             r0 = std::min(r0, ty.first[y]);
             r1 = std::max(r1, ty.first[y] + ty.count[y]);
         }
         std::vector<float> across(size_t(r1 - r0) * rowFloats);
-        for (int32_t r = r0; r < r1; ++r) ResizeAcross<T>(src, uint32_t(r), tx, pc, ac, alphaScale, across.data() + size_t(r - r0) * rowFloats);
+        for (int32_t r = r0; r < r1; ++r) ResizeAcross<T>(src, uint32_t(r) - top, tx, pc, ac, alphaScale, across.data() + size_t(r - r0) * rowFloats);
         std::vector<float> acc(rowFloats);
         for (uint32_t y = y0; y < y1; ++y) {
             std::fill(acc.begin(), acc.end(), 0.0f);
@@ -724,6 +734,34 @@ bool ResizeT(const Image& src, Image& out, Progress* progress)
         if (progress) progress->Add(1);
     });
     return !stop.load();
+}
+
+bool ResizeRows(const Image& src, uint32_t top, Image& out, uint32_t from, uint32_t to, const Taps& tx, const Taps& ty, Progress* progress = nullptr)
+{
+    switch (src.type) {
+    case PixelType::U8: return ResizeRows<uint8_t>(src, top, out, from, to, tx, ty, progress);
+    case PixelType::U16: return ResizeRows<uint16_t>(src, top, out, from, to, tx, ty, progress);
+    case PixelType::F32: return ResizeRows<float>(src, top, out, from, to, tx, ty, progress);
+    }
+    return false;
+}
+
+// An image for src's pixels at w x h.
+std::shared_ptr<Image> ResizedOf(const Image& src, uint32_t w, uint32_t h)
+{
+    auto out = std::make_shared<Image>();
+    out->Allocate(w, h, src.srcChannels, src.type, src.bitDepth);
+    out->channels = src.channels;
+    out->isGray = src.isGray;
+    out->cmyk = src.cmyk;
+    out->color = src.color;
+    out->alphaOnBackground = src.alphaOnBackground;
+    out->pixels.Resize(out->TotalBytes());
+    out->format = src.format;
+    out->details = Format("resized %ux%u to %ux%u", src.width, src.height, w, h);
+    if (src.geo && !src.IsPreview()) out->geo = std::make_shared<const GeoRef>(src.geo->Turned(1, src.width, src.height, w, h));
+    out->bandPick = src.bandPick;
+    return out;
 }
 
 }  // namespace
@@ -1018,25 +1056,43 @@ ImagePtr ResizeImage(const Image& src, uint32_t w, uint32_t h, Progress* progres
         const ImagePtr developed = DevelopRawImage(src);
         return developed ? ResizeImage(*developed, w, h, progress) : nullptr;
     }
-    auto out = std::make_shared<Image>();
-    out->Allocate(w, h, src.srcChannels, src.type, src.bitDepth);
-    out->channels = src.channels;
-    out->isGray = src.isGray;
-    out->cmyk = src.cmyk;
-    out->color = src.color;
-    out->alphaOnBackground = src.alphaOnBackground;
-    out->pixels.Resize(out->TotalBytes());
-    out->format = src.format;
-    out->details = Format("resized %ux%u to %ux%u", src.width, src.height, w, h);
-    if (src.geo && !src.IsPreview()) out->geo = std::make_shared<const GeoRef>(src.geo->Turned(1, src.width, src.height, w, h));
-    out->bandPick = src.bandPick;
-    bool done = false;
-    switch (src.type) {
-    case PixelType::U8: done = ResizeT<uint8_t>(src, *out, progress); break;
-    case PixelType::U16: done = ResizeT<uint16_t>(src, *out, progress); break;
-    case PixelType::F32: done = ResizeT<float>(src, *out, progress); break;
+    const std::shared_ptr<Image> out = ResizedOf(src, w, h);
+    Taps tx, ty;
+    tx.Make(src.width, w);
+    ty.Make(src.height, h);
+    return ResizeRows(src, 0, *out, 0, h, tx, ty, progress) ? out : nullptr;
+}
+
+ImagePtr ResizeMade(const Image& src, uint32_t times, uint32_t most, uint32_t w, uint32_t h, const RowMaker& make)
+{
+    if (!w || !h || !src.width || !src.height || !times || !most || src.IsRawBayer()) return nullptr;
+    const std::shared_ptr<Image> out = ResizedOf(src, w, h);
+    const uint32_t high = src.height * times;
+    Taps tx, ty;
+    tx.Make(src.width * times, w);
+    ty.Make(high, h);
+    // The rows [top, end) of the picture: those just made, under the few before them that the next ones of out still need.
+    Image held;
+    held.Allocate(src.width * times, std::min(high, most + uint32_t(*std::max_element(ty.count.begin(), ty.count.end()))), src.srcChannels, src.type, src.bitDepth);
+    held.channels = src.channels;
+    held.cmyk = src.cmyk;
+    held.pixels.Resize(held.TotalBytes());
+    uint32_t top = 0, end = 0;
+    for (uint32_t y = 0; y < h;) {
+        uint32_t to = y;
+        while (to < h && uint32_t(ty.first[to] + ty.count[to]) <= end) ++to;
+        if (to > y) {
+            if (!ResizeRows(held, top, *out, y, to, tx, ty)) return nullptr;
+            y = to;
+            continue;
+        }
+        const uint32_t from = std::min(uint32_t(ty.first[y]), end), n = std::min(most, high - end);
+        std::memmove(held.pixels.data(), held.Row(from - top), size_t(end - from) * held.RowBytes());
+        top = from;
+        if (!make(end, n, held.Row(end - top), held.RowBytes())) return nullptr;
+        end += n;
     }
-    return done ? out : nullptr;
+    return out;
 }
 
 } // namespace deneb

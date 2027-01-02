@@ -97,6 +97,7 @@ inline CpuGpu JpegPathOf(const DecodeOptions& opt)
 enum class FileFormat : uint8_t {
     Unknown, J2KBox, J2KStream, JXL, PNG, JPEG, JPEGLS, GIF, BMP, TIFF, WEBP, AVIF, HEIF, EXR, QOI,
     PNM, PSD, HDR, DDS, JXR, ICO, TGA, SVG, FITS, RAW, GZIP, ZSTD, DICOM,
+    COMIC, ORA,  // archives of pictures (codec/comic.h), told by their extensions too: any other .zip is none of them
 };
 
 FileFormat DetectFormat(const uint8_t* data, size_t size, const std::wstring& ext);
@@ -141,7 +142,9 @@ bool DecodeJpeg2000Preview(const uint8_t* data, size_t size, uint32_t maxDim, Im
 // An HTJ2K file the integrated GPU's hybrid would take now (codec/j2kgpu.h: its engine up, the headers within what it
 // decodes): whole as soon as a reduced-resolution preview would be.
 bool Jpeg2000ForIgpu(const uint8_t* data, size_t size);
-bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err);
+// cancel (here and below, may be null): set by another thread, an 8-bit lossy one of 2 MP and more gives up within some
+// ms (false, err "cancelled"), its strips all of them, even when the flag is taken back at once.
+bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* cancel = nullptr);
 // An 8-bit lossy JPEG of three components whose markers do not say how they are coded (no JFIF, no Adobe marker,
 // component IDs neither 1,2,3 nor 'R','G','B'), decoded as RGB where libjpeg would take it for YCbCr: for a DICOM
 // frame whose photometric interpretation says RGB (pydicom's SC_jpeg_no_color_transform). False with err empty
@@ -185,7 +188,7 @@ bool IsGpuJpegDecoder(const std::string& decoder);
 void WarmUpJpegGpu();
 // Progressive JPEGs of 4 MP and more: a 1/8-scale preview from the DC scans (a small part of the file).
 bool WantsJpegPreview(const uint8_t* data, size_t size);
-bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err);
+bool DecodeJpegPreview(const uint8_t* data, size_t size, Image& out, std::string& err, const std::atomic<bool>* cancel = nullptr);
 // An 8-bit JPEG reduced by 2, 4 or 8 in the decoder, as far as its long side stays at least thumbSize, its EXIF
 // orientation applied: a thumbnail's worth (false for 12-bit and lossless JPEGs: the full decode takes those).
 bool DecodeJpegThumbnail(const uint8_t* data, size_t size, uint32_t thumbSize, Image& out, std::string& err);
@@ -194,7 +197,7 @@ int JpegOrientation(const uint8_t* data, size_t size);  // the EXIF orientation 
 uint64_t JpegWholeBytes(const uint8_t* data, size_t size);
 // The picture at 1/8 of a progressive JPEG from the scans that give its DC (codec/jpegtiles.cpp): no memory for all of its
 // coefficients, as libjpeg takes. False for others.
-bool DecodeJpegDc(const uint8_t* data, size_t size, Image& out, std::string& why);
+bool DecodeJpegDc(const uint8_t* data, size_t size, Image& out, std::string& why, const std::atomic<bool>* cancel = nullptr);
 // Whether a JPEG or an HTJ2K file whose pixels take need bytes is one to be read in tiles as opt has it: more than its budget, or
 // than half of the memory that is free now.
 bool WantsTiles(uint64_t need, const DecodeOptions& opt);
@@ -255,7 +258,9 @@ void SetMapToDecode(bool on);  // (deneb-cli bench --read: off, to compare)
 // The bytes of a file to be decoded: mapped (MapsToDecode), else read whole.
 class FileBytes {
 public:
-    bool Open(const std::wstring& path, std::string& err, Progress* progress = nullptr, const std::atomic<uint64_t>* budget = nullptr);
+    // cancel: set by another thread, the reading stops (false, err "cancelled").
+    bool Open(const std::wstring& path, std::string& err, Progress* progress = nullptr, const std::atomic<uint64_t>* budget = nullptr,
+              const std::atomic<bool>* cancel = nullptr);
     const uint8_t* data() const { return map_ ? map_->data : read_.data(); }
     size_t size() const { return map_ ? map_->size : read_.size(); }
     bool Mapped() const { return map_ != nullptr; }
@@ -371,6 +376,9 @@ struct SourceMeta {
     // The orientation tag written (EXIF-style 1..8): the pixels are to be shown turned so. ReadSourceMeta leaves it;
     // the EXIF carried gets it (PatchExifForSave set it to 1), or an EXIF of it alone; a TIFF its own tag.
     int orientation = 1;
+    // Set by who writes: the pixels are a part of the file's picture, or turned by half or mirrored: what the EXIF says of
+    // where the camera focused is not carried (FitFocusPoints).
+    bool reframed = false;
     bool wantExif = true;  // in: false when only the profile is asked for (opening an image), where the EXIF takes a look of its own
 };
 // ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL, JPEG 2000, PSD or camera RAW file (a RAW's EXIF only: it
@@ -384,8 +392,9 @@ void ReadSourceMeta(const uint8_t* data, size_t size, const std::wstring& name, 
 // RGB) or an RGB file whose pixels Deneb found gray fails it, and is saved without its profile.
 bool IccFits(const Buffer& icc, const Image& img);
 // The EXIF of a re-encoded image of w x h pixels: orientation 1 (the pixels are written as Deneb shows them), the
-// thumbnail of the whole image unlinked, PixelXDimension / PixelYDimension set to w x h. Cleared when not EXIF.
-void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h);
+// thumbnail of the whole image unlinked, PixelXDimension / PixelYDimension set to w x h, where the camera focused fitted
+// to them (reframed: SourceMeta's). Cleared when not EXIF.
+void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h, bool reframed);
 // ---- EXIF made or placed anew (codec/exif.cpp): the makernote goes along where its offsets can be made right (Nikon,
 // Fujifilm, Olympus, Pentax, Apple, Canon, Sony, Panasonic), else it is left out rather than broken.
 // A camera RAW's own EXIF as a block (sRGB as its colour space, which it is developed in); false: it has none (RAF, RW2).
@@ -423,6 +432,15 @@ std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page 
 // a camera RAW's own (the TIFF structure most RAWs are, a CR3's CMT boxes; else what LibRaw gives of its preview).
 // found: the file has EXIF at all (lines may still be empty). Reads only the file's headers, as ReadSourceMeta.
 std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, bool& found);
+std::vector<ExifLine> ReadExifLines(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, bool& found);
+// Where the camera focused, as its file says: what the makernote of a Canon, Nikon, Sony, Fujifilm, Panasonic or Olympus /
+// OM camera records, else EXIF's own subject area (phones). Null: nothing of it, focused by hand, or a point that is only
+// named (most of Nikon's DSLRs: which of the viewfinder's points, not where it is). exif: the file's EXIF block as
+// ReadSourceMeta found it (a TIFF file and a camera RAW are read themselves, a JPEG XL file's is looked for here).
+std::shared_ptr<const FocusPoints> ReadFocusPoints(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, const Buffer& exif);
+// That record in the EXIF block tiff[0, n) of a picture written anew, in place: the pixels it names scaled by sx and sy, or
+// (reframed: the picture is no longer framed as the camera took it) all of it set to zero, as other programs read it too.
+void FitFocusPoints(uint8_t* tiff, size_t n, bool reframed, double sx, double sy);
 // Where a map is on the earth (Image::geo, geo.h), for the same section: its CRS, projection and datum, the size of a
 // pixel, its corners' and centre's longitude and latitude (a click on the centre opens the map), the area it covers,
 // its bands' names and units, where it was read from. codec/georef.cpp.
@@ -449,15 +467,16 @@ std::vector<ExifLine> DescribeFits(const uint8_t* data, size_t size, uint32_t pa
 // date, exposure, pixel size, windows, rescale, pixels, encoding, frames (only those it has). Never the patient's
 // name, ID or birth date. Text in the file's character set (UTF-8, ISO 8859, Korean, Chinese). codec/dicom.cpp.
 std::vector<ExifLine> DescribeDicom(const uint8_t* data, size_t size, uint32_t page);
-// Point tags kept in a FITS file: its REGION binary table (codec/fits.cpp says which and how), normalised (0..1) to
+// Tags kept in a FITS file: its REGION binary table (codec/fits.cpp says which and how), normalised (0..1) to
 // the first page as shown (rows turned over as Deneb shows them), as XmpTag is.
 struct FitsTag {
-    double x = 0, y = 0;
+    double x = 0, y = 0;  // a point, or a rectangle's centre
     std::wstring label;
+    double w = 0, h = 0;  // both 0: a point
     bool operator==(const FitsTag&) const = default;
 };
 // The file's tags (data: the whole file); w x h: that page. false: not a FITS file whose REGION table Deneb takes (none,
-// or not one of points only at the end).
+// or not one of points and upright boxes only at the end).
 bool ReadFitsTags(const uint8_t* data, size_t size, std::vector<FitsTag>& tags, uint32_t& w, uint32_t& h);
 enum class FitsTagsWrite {
     Written,  // in the file (none: its REGION table taken away), or already so
@@ -537,7 +556,7 @@ struct JpegCropInfo {
     bool whole = false;           // the whole image: the file was copied as it is
 };
 // The JPEG of a file as Deneb opens it: the file itself, or what a .gz / .zst holds. progress: the bytes read.
-bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Progress* progress = nullptr);
+bool ReadJpegFile(const std::wstring& path, Buffer& jpeg, std::string& err, Progress* progress = nullptr, uint32_t page = 0);
 // A crop of a lossy JPEG made from its DCT coefficients, with no decoding or re-encoding (as jpegtran -crop); every
 // marker kept. x, y, w, h are pixels of the image as DecodeJpeg returns it (EXIF orientation applied); the crop
 // keeps the orientation tag. Its edges move out to the 8/16-px block grid where they must: see kept.

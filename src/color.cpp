@@ -3,6 +3,8 @@
 #include "util.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -114,6 +116,71 @@ const char* TransferName(uint8_t t)
 }
 }
 
+namespace {
+std::atomic<bool> g_fit{true};
+
+constexpr float kAnchor = 0.5f;                 // low: the gray it goes toward, from the luminance (0) to the largest channel (1)
+constexpr float kKneeLow = 0.5f, kKneeHigh = 0.35f;  // how far below the edge the curves begin, when what is to fit is far outside
+constexpr float kEachLow = 0.25f, kEachHigh = 0.15f;  // the share of each channel's own curve in it (color.h)
+}
+
+void SetGamutFit(bool on) { g_fit = on; }
+bool GamutFitOn() { return g_fit; }
+
+// The curve of both: x from the knee on so that reach (> 1) lands on 1, with the slope 1 at the knee (Reinhard's curve, moved
+// and scaled). The knee lies the closer to the edge the less there is to fit.
+void FitGamut(float c[3], float light, float lo, float ref, const GamutFit& fit)
+{
+    const auto curve = [](float x, float reach, float most) {
+        const float knee = 1 - most + most / reach;
+        const float u = x - knee;
+        return u > 0 ? knee + u / (1 + u * (reach - 1) / ((reach - knee) * (1 - knee))) : x;
+    };
+    if (fit.low > 1) {
+        const float m = std::max({c[0], c[1], c[2]}), mn = std::min({c[0], c[1], c[2]});
+        const float a = light + (m - light) * kAnchor;
+        // The outermost colour of this hue in the source's gamut: where its smallest channel there is 0.
+        const float reach = std::min(fit.low, (a - mn) / std::max(a - lo, 1e-6f));
+        if (reach > 1.0001f && a > 1e-6f) {
+            const float d = (a - mn) / a, k = curve(d, reach, kKneeLow) / d;
+            if (k < 1)
+                for (int i = 0; i < 3; ++i) {
+                    const float line = a + (c[i] - a) * k, each = a - a * curve((a - c[i]) / a, reach, kKneeLow);
+                    c[i] = line + (each - line) * kEachLow;
+                }
+        }
+    }
+    if (fit.high > 1) {
+        const float m = std::max({c[0], c[1], c[2]});
+        const float reach = std::min(fit.high, m / std::max(ref, 1e-6f));
+        if (reach > 1.0001f) {
+            const float k = curve(m, reach, kKneeHigh) / m;
+            if (k < 1)
+                for (int i = 0; i < 3; ++i) c[i] = c[i] * k + (curve(c[i], reach, kKneeHigh) - c[i] * k) * kEachHigh;
+        }
+    }
+}
+
+void GamutReach::Merge(const GamutReach& o)
+{
+    low_.insert(low_.end(), o.low_.begin(), o.low_.end());
+    high_.insert(high_.end(), o.high_.begin(), o.high_.end());
+}
+
+GamutFit GamutReach::Fit(size_t samples)
+{
+    const size_t top = samples * 6 / 10000;
+    const auto reach = [&](std::vector<float>& v) {
+        if (v.size() <= top) return 1.0f;
+        std::nth_element(v.begin(), v.begin() + top, v.end(), std::greater<float>());
+        return v[top] > kLeast ? v[top] : 1.0f;
+    };
+    GamutFit f;
+    f.low = reach(low_);
+    f.high = reach(high_);
+    return f;
+}
+
 float PqToNits(float e)
 {
     const float p = std::pow(std::clamp(e, 0.0f, 1.0f), 1.0f / kM2);
@@ -192,13 +259,53 @@ ColorTransform MakeColorTransform(const Image& img, const OutputInfo& out, bool 
         t.dstPeakPq = NitsToPq(1.5f * kScRgbUnit);
         t.outScale = 1.0f / kScRgbUnit;
     }
+    // (Not the first frame on an HDR monitor: the HDR one that follows shows those colours.)
+    if (!out.hdr && !out.hdrMonitor && GamutFitOn()) {
+        if (wide) t.fit.high = img.reachWide;
+        else t.fit = {img.reachLow, img.reachHigh};
+    }
     return t;
+}
+
+namespace {
+// How far the light of the samples (cd/m² in the source's primaries, 3 each) lies outside what t puts out.
+GamutFit MeasureReach(const ColorTransform& t, const std::vector<float>& nits)
+{
+    // The SDR curve by a table: one of pow() for 65,000 samples would cost more than all the rest.
+    constexpr int kSteps = 512;
+    std::vector<float> tone;
+    float most = 0;
+    if (t.toneMap == ToneCurve::Sdr) {
+        most = t.srcPeak * 2;
+        tone.resize(kSteps + 1);
+        for (int i = 0; i <= kSteps; ++i) tone[i] = SdrToneRatio(t, most * float(i) * float(i) / float(kSteps * kSteps));
+    }
+    const size_t count = nits.size() / 3, piece = 4096;
+    std::vector<GamutReach> part((count + piece - 1) / piece);
+    ParallelRange(part.size(), 1, [&](size_t p0, size_t p1) {
+        for (size_t p = p0; p < p1; ++p)
+            for (size_t i = p * piece; i < std::min(count, (p + 1) * piece); ++i) {
+                const float* n = &nits[i * 3];
+                const float l = std::max(Luminance(t, n), 0.0f);
+                float k = t.outScale;
+                if (!tone.empty()) k *= tone[int(std::sqrt(std::min(l / most, 1.0f)) * float(kSteps) + 0.5f)];
+                float c[3];
+                for (int j = 0; j < 3; ++j) c[j] = (t.csc[j][0] * n[0] + t.csc[j][1] * n[1] + t.csc[j][2] * n[2]) * k;
+                part[p].Add(c, l * k, t.transfer == SignalTransfer::Sdr ? std::max({n[0], n[1], n[2]}) * k : l * k);
+            }
+    });
+    for (size_t p = 1; p < part.size(); ++p) part[0].Merge(part[p]);
+    return part.empty() ? GamutFit{} : part[0].Fit(count);
+}
 }
 
 void ComputeLightPeak(Image& img)
 {
     const ColorInfo& c = img.color;
-    if (img.lightPeak > 0 || !img.statsValid || !c.IsHdr() || img.animated || img.pixels.empty() || img.IsRawBayer()) return;
+    if (img.reachKnown || !img.statsValid || !c.Managed() || img.animated || img.pixels.empty() || img.IsRawBayer()) return;
+    img.reachKnown = true;
+    const bool gray = img.srcChannels <= 2;
+    if (gray && !c.IsHdr()) return;  // (neutral, and no peak to look for)
     const ColorTransform t = MakeColorTransform(img, OutputInfo{});
     // PQ and HLG by a table: a code of 4096 is within 0.3 % of the light.
     std::vector<float> decode;
@@ -208,9 +315,9 @@ void ComputeLightPeak(Image& img)
     }
     const uint32_t step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(img.width) * img.height / 65536.0))));
     const uint32_t rows = (img.height + step - 1) / step, cols = (img.width + step - 1) / step;
-    const uint32_t c1 = img.srcChannels <= 2 ? 0 : 1, c2 = img.srcChannels <= 2 ? 0 : 2;
+    const uint32_t c1 = gray ? 0 : 1, c2 = gray ? 0 : 2;
     const float inv = 1.0f / float(img.NominalMax());
-    std::vector<float> light(size_t(rows) * cols, 0.0f);
+    std::vector<float> light(size_t(rows) * cols, 0.0f), nits(gray ? 0 : size_t(rows) * cols * 3, 0.0f);
     ParallelRange(rows, 16, [&](size_t r0, size_t r1) {
         for (size_t r = r0; r < r1; ++r) {
             const uint32_t y = uint32_t(r) * step;
@@ -220,14 +327,27 @@ void ComputeLightPeak(Image& img)
                 for (float& v : n)
                     v = !std::isfinite(v) ? 0.0f : decode.empty() ? v * t.refWhite : decode[int(std::clamp(v, 0.0f, 1.0f) * 4095.0f + 0.5f)];
                 float l = std::max(Luminance(t, n), 0.0f);
-                if (t.transfer == SignalTransfer::HLG) l = t.refWhite * std::pow(l, t.hlgGamma);
+                if (t.transfer == SignalTransfer::HLG) {
+                    const float k = t.refWhite * std::pow(std::max(l, 1e-6f), t.hlgGamma - 1.0f);
+                    l = t.refWhite * std::pow(l, t.hlgGamma);
+                    for (float& v : n) v *= k;
+                }
                 light[r * cols + i] = l;
+                if (!gray) std::copy(n, n + 3, &nits[(r * cols + i) * 3]);
             }
         }
     });
-    const size_t top = light.size() * 6 / 10000;  // how many lie above it
-    std::nth_element(light.begin(), light.begin() + top, light.end(), std::greater<float>());
-    img.lightPeak = std::max(light[top], 1.0f);
+    if (c.IsHdr() && img.lightPeak <= 0) {
+        const size_t top = light.size() * 6 / 10000;  // how many lie above it
+        std::nth_element(light.begin(), light.begin() + top, light.end(), std::greater<float>());
+        img.lightPeak = std::max(light[top], 1.0f);
+    }
+    if (gray) return;
+    // How far the colours lie outside, as drawn with that peak.
+    const GamutFit fit = MeasureReach(MakeColorTransform(img, OutputInfo{}), nits);
+    img.reachLow = fit.low;
+    img.reachHigh = fit.high;
+    img.reachWide = MeasureReach(MakeColorTransform(img, OutputInfo{}, true), nits).high;
 }
 
 void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3])
@@ -254,9 +374,19 @@ void ApplyColorTransform(const ColorTransform& t, const float in[3], float out[3
     }
     float rgb[3];
     for (int i = 0; i < 3; ++i) rgb[i] = t.csc[i][0] * nits[0] + t.csc[i][1] * nits[1] + t.csc[i][2] * nits[2];
+    float tone = 1;
     if (t.toneMap == ToneCurve::Sdr) {
-        const float k = SdrToneRatio(t, Luminance(t, nits));
-        for (float& v : rgb) v *= k;
+        tone = SdrToneRatio(t, Luminance(t, nits));
+        for (float& v : rgb) v *= tone;
+    }
+    if (t.fit.On()) {
+        for (float& v : rgb) v *= t.outScale;
+        tone *= t.outScale;
+        const float l = std::max(Luminance(t, nits), 0.0f) * tone;
+        FitGamut(rgb, l, t.transfer == SignalTransfer::Linear ? FLT_MAX : std::min({nits[0], nits[1], nits[2]}) * tone,
+                 t.transfer == SignalTransfer::Sdr ? std::max({nits[0], nits[1], nits[2]}) * tone : l, t.fit);
+        for (int i = 0; i < 3; ++i) out[i] = LinearToSrgb(std::clamp(rgb[i], 0.0f, 1.0f));
+        return;
     }
     if (t.scRgb) {
         // scRGB: negative BT.709 values are colours an HDR display shows; clipped to BT.2020 only (as the shader)
@@ -363,8 +493,25 @@ uint32_t ColorTables::MapLinear(float r, float g, float b) const
     return MapNits(nits);
 }
 
+float ColorTables::ToneScale(float m) const
+{
+    const float x = std::min(std::sqrt((m - knee_) * toneInv_), 1.0f) * (kTone - 1);
+    const int i = std::min(int(x), kTone - 2);
+    return t_.outScale * (tone_[i] + (tone_[i + 1] - tone_[i]) * (x - float(i)));
+}
+
 uint32_t ColorTables::MapNits(const float nits[3]) const
 {
+    if (t_.fit.On()) {  // (an SDR output's: no curve, or the SDR one)
+        const float lum = std::max(Luminance(t_, nits), 0.0f);
+        const float k = t_.toneMap == ToneCurve::Sdr ? ToneScale(lum) : t_.outScale;
+        float c[3];
+        for (int i = 0; i < 3; ++i) c[i] = (t_.csc[i][0] * nits[0] + t_.csc[i][1] * nits[1] + t_.csc[i][2] * nits[2]) * k;
+        FitGamut(c, lum * k, t_.transfer == SignalTransfer::Linear ? FLT_MAX : std::min({nits[0], nits[1], nits[2]}) * k,
+                 t_.transfer == SignalTransfer::Sdr ? std::max({nits[0], nits[1], nits[2]}) * k : lum * k, t_.fit);
+        const auto enc = [&](float v) { return uint32_t(enc_[int(std::sqrt(std::clamp(v, 0.0f, 1.0f)) * (kEnc - 1) + 0.5f)]); };
+        return 0xFF000000u | (enc(c[0]) << 16) | (enc(c[1]) << 8) | enc(c[2]);
+    }
     float rgb[3];
     for (int i = 0; i < 3; ++i) rgb[i] = std::max(t_.csc[i][0] * nits[0] + t_.csc[i][1] * nits[1] + t_.csc[i][2] * nits[2], 0.0f);
     float scale = t_.outScale;
@@ -405,9 +552,80 @@ __m256i ColorTables::MapLinear8(__m256 r, __m256 g, __m256 b) const
     return MapNits8(nits(r, linLo_[0], linScale_[0]), nits(g, linLo_[1], linScale_[1]), nits(b, linLo_[2], linScale_[2]));
 }
 
+namespace {
+// FitGamut on eight colours.
+void FitGamut8(__m256 c[3], __m256 light, __m256 lo, __m256 ref, const GamutFit& fit)
+{
+    const __m256 vZero = _mm256_setzero_ps(), vOne = _mm256_set1_ps(1.0f), vLeast = _mm256_set1_ps(1.0001f), vTiny = _mm256_set1_ps(1e-6f);
+    const auto curve = [&](__m256 x, __m256 reach, float most) {
+        const __m256 knee = _mm256_add_ps(_mm256_set1_ps(1 - most), _mm256_div_ps(_mm256_set1_ps(most), reach));
+        const __m256 u = _mm256_sub_ps(x, knee);
+        const __m256 room = _mm256_mul_ps(_mm256_sub_ps(reach, knee), _mm256_sub_ps(vOne, knee));
+        const __m256 bend = _mm256_add_ps(vOne, _mm256_div_ps(_mm256_mul_ps(u, _mm256_sub_ps(reach, vOne)), room));
+        return _mm256_blendv_ps(x, _mm256_add_ps(knee, _mm256_div_ps(u, bend)), _mm256_cmp_ps(u, vZero, _CMP_GT_OQ));
+    };
+    if (fit.low > 1) {
+        const __m256 m = _mm256_max_ps(_mm256_max_ps(c[0], c[1]), c[2]), mn = _mm256_min_ps(_mm256_min_ps(c[0], c[1]), c[2]);
+        const __m256 a = _mm256_add_ps(light, _mm256_mul_ps(_mm256_sub_ps(m, light), _mm256_set1_ps(kAnchor)));
+        const __m256 far = _mm256_sub_ps(a, mn);
+        const __m256 reach = _mm256_min_ps(_mm256_set1_ps(fit.low), _mm256_div_ps(far, _mm256_max_ps(_mm256_sub_ps(a, lo), vTiny)));
+        __m256 on = _mm256_and_ps(_mm256_cmp_ps(reach, vLeast, _CMP_GT_OQ), _mm256_cmp_ps(a, vTiny, _CMP_GT_OQ));
+        if (!_mm256_testz_ps(on, on)) {
+            const __m256 d = _mm256_div_ps(far, a), k = _mm256_div_ps(curve(d, reach, kKneeLow), d);
+            on = _mm256_and_ps(on, _mm256_cmp_ps(k, vOne, _CMP_LT_OQ));
+            for (int i = 0; i < 3; ++i) {
+                const __m256 line = _mm256_add_ps(a, _mm256_mul_ps(_mm256_sub_ps(c[i], a), k));
+                const __m256 each = _mm256_sub_ps(a, _mm256_mul_ps(a, curve(_mm256_div_ps(_mm256_sub_ps(a, c[i]), a), reach, kKneeLow)));
+                c[i] = _mm256_blendv_ps(c[i], _mm256_add_ps(line, _mm256_mul_ps(_mm256_sub_ps(each, line), _mm256_set1_ps(kEachLow))), on);
+            }
+        }
+    }
+    if (fit.high > 1) {
+        const __m256 m = _mm256_max_ps(_mm256_max_ps(c[0], c[1]), c[2]);
+        const __m256 reach = _mm256_min_ps(_mm256_set1_ps(fit.high), _mm256_div_ps(m, _mm256_max_ps(ref, vTiny)));
+        __m256 on = _mm256_cmp_ps(reach, vLeast, _CMP_GT_OQ);
+        if (!_mm256_testz_ps(on, on)) {
+            const __m256 k = _mm256_div_ps(curve(m, reach, kKneeHigh), m);
+            on = _mm256_and_ps(on, _mm256_cmp_ps(k, vOne, _CMP_LT_OQ));
+            for (int i = 0; i < 3; ++i) {
+                const __m256 line = _mm256_mul_ps(c[i], k);
+                const __m256 each = curve(c[i], reach, kKneeHigh);
+                c[i] = _mm256_blendv_ps(c[i], _mm256_add_ps(line, _mm256_mul_ps(_mm256_sub_ps(each, line), _mm256_set1_ps(kEachHigh))), on);
+            }
+        }
+    }
+}
+}
+
 __m256i ColorTables::MapNits8(__m256 n0, __m256 n1, __m256 n2) const
 {
     const __m256 vZero = _mm256_setzero_ps(), vOne = _mm256_set1_ps(1.0f);
+    if (t_.fit.On()) {
+        const auto row = [&](float a, float b, float c) {
+            return _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(a), n0), _mm256_mul_ps(_mm256_set1_ps(b), n1)),
+                                 _mm256_mul_ps(_mm256_set1_ps(c), n2));
+        };
+        const __m256 lum = _mm256_max_ps(vZero, row(t_.csc[0][3], t_.csc[1][3], t_.csc[2][3]));
+        __m256 k = _mm256_set1_ps(t_.outScale);
+        if (t_.toneMap == ToneCurve::Sdr) {  // (its table begins at 0)
+            const __m256 x = _mm256_mul_ps(_mm256_min_ps(vOne, _mm256_sqrt_ps(_mm256_mul_ps(lum, _mm256_set1_ps(toneInv_)))),
+                                           _mm256_set1_ps(float(kTone - 1)));
+            const __m256i idx = _mm256_min_epi32(_mm256_cvttps_epi32(x), _mm256_set1_epi32(kTone - 2));
+            const __m256 t0 = _mm256_i32gather_ps(tone_.data(), idx, 4), t1 = _mm256_i32gather_ps(tone_.data() + 1, idx, 4);
+            k = _mm256_mul_ps(k, _mm256_add_ps(t0, _mm256_mul_ps(_mm256_sub_ps(t1, t0), _mm256_sub_ps(x, _mm256_cvtepi32_ps(idx)))));
+        }
+        __m256 c[3];
+        for (int i = 0; i < 3; ++i) c[i] = _mm256_mul_ps(row(t_.csc[i][0], t_.csc[i][1], t_.csc[i][2]), k);
+        const __m256 light = _mm256_mul_ps(lum, k);
+        FitGamut8(c, light,
+                  t_.transfer == SignalTransfer::Linear ? _mm256_set1_ps(FLT_MAX) : _mm256_mul_ps(_mm256_min_ps(_mm256_min_ps(n0, n1), n2), k),
+                  t_.transfer == SignalTransfer::Sdr ? _mm256_mul_ps(_mm256_max_ps(_mm256_max_ps(n0, n1), n2), k) : light, t_.fit);
+        const auto enc8 = [&](__m256 v) {
+            const __m256 s = _mm256_mul_ps(_mm256_sqrt_ps(simd::Clamp(v, vZero, vOne)), _mm256_set1_ps(float(kEnc - 1)));
+            return _mm256_i32gather_epi32(reinterpret_cast<const int*>(enc32_.data()), _mm256_cvttps_epi32(_mm256_add_ps(s, _mm256_set1_ps(0.5f))), 4);
+        };
+        return simd::Bgra(enc8(c[0]), enc8(c[1]), enc8(c[2]));
+    }
     // std::max(x, 0.0f) = (x < 0) ? 0 : x -> max_ps(0, x) keeps x when x is NaN, matching the scalar code.
     auto mat = [&](int row) {
         const __m256 p0 = _mm256_mul_ps(_mm256_set1_ps(t_.csc[row][0]), n0);

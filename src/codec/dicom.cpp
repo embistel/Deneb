@@ -1416,7 +1416,7 @@ bool DecodeDicom(const uint8_t* data, size_t size, uint32_t page, Image& out, st
             }
             if (!ok && e.empty() && opt.jpegPath != CpuGpu::ForceCpu)
                 ok = DecodeJpegGpu(fp, fn, c, why, opt.gpuWait, JpegPathOf(opt));
-            if (!ok && e.empty()) ok = DecodeJpeg(fp, fn, c, e);
+            if (!ok && e.empty()) ok = DecodeJpeg(fp, fn, c, e, opt.cancel);
             igpu::ScreenDecodeDone(igpu::Decoder::Cpu, 0, 0);  // (a frame's time not weighed: forgotten)
         } else if (ts->codec == Codec::JpegLs) {
             ok = DecodeJpegLS(fp, fn, c, e);

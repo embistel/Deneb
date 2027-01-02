@@ -28,12 +28,12 @@ const GuideTopic kTopics[kTopicCount] = {
      L"These count only while the folder's thumbnails are up. Rating, labels, Delete, moving, copying and colour edits then act on "
      L"the highlighted file; a colour edit is written into its XMP as the highlight moves on.", {kFileEdge, kSliderHover, kThumbSpacing}},
     {L"Zoom and pan", L"Zoom & pan",
-     L"A smooth zoom rests a moment at 100 %, where one image pixel is one screen pixel.", {kWheel, kFilter, kIdCount}},
-    {L"Window, panels and menus", L"Window & panels", nullptr, {kStatus, kInfo, kFullScreen}},
+     L"A smooth zoom rests a moment at 100 %, where one image pixel is one screen pixel.", {kWheel, kFilter, kZoomIn}},
+    {L"Window, panels and menus", L"Window & panels", nullptr, {kToolBar, kInfoHover, kFullScreen}},
     {L"Turning the image", L"Turn & flip",
      L"Only the view turns, and it is remembered until Deneb closes. Save asks whether the turn goes into the file.",
      {kIdCount, kIdCount, kIdCount}},
-    {L"Pixels and channels", L"Pixels & channels", nullptr, {kGrid, kValues, kPointer}},
+    {L"Pixels and channels", L"Pixels & channels", nullptr, {kZoomIn, kSmooth, kUpscale}},
     {L"Gray images: stretch and colour map", L"Stretch & colour map",
      L"For an image with one value a pixel: a gray one, or one channel of a colour one. Shown only, never saved.",
      {kAutoStretch, kIdCount, kIdCount}},
@@ -47,7 +47,7 @@ const GuideTopic kTopics[kTopicCount] = {
      {kAdjustStyle, kLevelsClip, kFitsColor}},
     {L"Camera RAW", L"Camera RAW", nullptr, {kRawDevelop, kCameraColor, kLens}},
     {L"Measuring", L"Measure", L"Always the values in the file, whatever the stretch or the colour map shows.", {kIdCount, kIdCount, kIdCount}},
-    {L"Point tags", L"Point tags", L"Numbered marks with a short label on spots of an image, kept in the file's XMP.", {kPointTags, kIdCount, kIdCount}},
+    {L"Point tags", L"Point tags", L"Numbered marks with a short label, on spots of an image or as rectangles, kept in the file's XMP.", {kPointTags, kIdCount, kIdCount}},
     {L"Rating and colour label", L"Rating & label", L"Written into the file's XMP at once, where Lightroom and Bridge read them.",
      {kIdCount, kIdCount, kIdCount}},
     {L"Files", L"Files", nullptr, {kConfirmDelete, kEditor, kIdCount}},
@@ -76,7 +76,8 @@ const GuideRow kGuide[] = {
      L"after half a second, unless another key is pressed first."},
     {kTopFolder, L"Instance", L"Browse: previous image", L"Browse list: previous image", nullptr},
     {kTopFolder, nullptr, nullptr, L"Browse list with the mouse",
-     L"Drag the thumbnails, turn the wheel over them, or drag the round scroll bar to go through a long folder fast. A double-click opens one.",
+     L"Click one to show it, turn the wheel over them, drag them, or drag the round scroll bar to go through a long folder fast. A "
+     L"double-click shows one and closes the list.",
      L"Rest at the slider's edge"},
 
     {kTopList, L"Browse", L"Open the highlighted image", nullptr, nullptr, L"Double-click"},
@@ -96,7 +97,7 @@ const GuideRow kGuide[] = {
     {kTopList, L"Browse", L"First image", nullptr, nullptr},
     {kTopList, L"Browse", L"Last image", nullptr, nullptr},
     {kTopList, L"Browse", L"Clear colour edit (XMP)", L"Clear the colour edit",
-     L"Takes the highlighted file's colour edit out of its XMP. Its pixels were never changed."},
+     L"Takes the highlighted file's colour edit out of its XMP. Its pixels were never changed. The original stays there; once more takes that out too."},
 
     {kTopZoom, L"Instance", L"Zoom in", nullptr, L"The wheel zooms at the pointer. A key goes to the next zoom level; held, it zooms smoothly.",
      L"Touchpad pinch"},
@@ -105,7 +106,14 @@ const GuideRow kGuide[] = {
     {kTopZoom, L"Instance", L"Fine zoom out", nullptr, nullptr},
     {kTopZoom, nullptr, nullptr, L"100 % and back", L"To 100 % at the pointer; again, back to the whole image.", L"Middle click"},
     {kTopZoom, L"View", L"Fit to window", nullptr, L"The whole image, as large as the window allows."},
-    {kTopZoom, L"View", L"Reset zoom", nullptr, L"As the image opened: whole, and never above 100 %."},
+    {kTopZoom, L"View", L"Fit to width", nullptr,
+     L"A wide image to the window's width, a high one to its height, and the images and pages after it by their own shapes. With "
+     L"continuous frames every one as wide as the window, from its top, to read on downwards; side by side, as high as the window."},
+    {kTopZoom, L"View", L"Reset zoom", nullptr, L"The whole image, and never above 100 %."},
+    {kTopZoom, L"View", L"Navigator", nullptr,
+     L"Zoomed in past the window, the whole image small in a corner: press or drag there to go about it."},
+    {kTopZoom, L"View", L"Continuous frames", nullptr,
+     L"The images before and after joined to this one, as the frames of a line-scan camera or the pages of a comic book."},
     {kTopZoom, L"View", L"100%", L"Zoom 100 %", nullptr},
     {kTopZoom, L"Instance", L"Zoom 200%", L"Zoom 200 %", nullptr},
     {kTopZoom, L"Instance", L"Zoom 400%", L"Zoom 400 %", nullptr},
@@ -125,9 +133,15 @@ const GuideRow kGuide[] = {
 
     {kTopWindow, L"View", L"Full screen", nullptr, nullptr, L"Double-click"},
     {kTopWindow, L"View", L"Fit window to image", nullptr, L"The window takes the image's size as it is shown now, up to the screen's."},
+    {kTopWindow, L"View", L"Title bar", nullptr,
+     L"Hidden, the image has the whole window; the pointer at its top brings up the title and the buttons."},
     {kTopWindow, L"View", L"Status panel", nullptr, L"The bar at the bottom: the file, its size and format, the zoom."},
     {kTopWindow, L"View", L"Info panel", nullptr,
      L"The file, then its camera, exposure, lens, date and XMP. A click on the GPS line opens the place in Google Maps."},
+    {kTopWindow, nullptr, nullptr, L"Tool icons with the mouse",
+     L"The icons come up at their edge of the window, the right one unless Layout has another: click one to open its tool.", L"Rest at the icons' edge"},
+    {kTopWindow, nullptr, nullptr, L"File information with the mouse",
+     L"What the info panel has comes up at the edge the icons and the two sliders leave free, the top as Deneb comes.", L"Rest at the top edge"},
     {kTopWindow, L"Instance", L"PopupMenu", L"Menu at the pointer", L"File, View, Adjust and Measure."},
     {kTopWindow, nullptr, nullptr, L"Window menu", L"The same menus, and Settings, Help and About.", L"Alt+Space, Title-bar icon"},
     {kTopWindow, L"Menu", L"Help", L"Quick help",
@@ -144,10 +158,13 @@ const GuideRow kGuide[] = {
     {kTopTurn, L"View", L"Flip horizontal", nullptr, nullptr, L"Flip icon"},
     {kTopTurn, L"View", L"Flip vertical", nullptr, nullptr, L"Right-click the icon"},
 
-    {kTopPixels, L"View", L"Pixel grid", nullptr, L"A line round each pixel from 800 % up. Off, zooming in is smooth."},
-    {kTopPixels, L"View", L"Pixel values", nullptr, L"Each pixel's value written on it from 800 % up, in the file's bit depth."},
+    {kTopPixels, L"View/Zoomed in", L"Next step", L"From pixels to smooth",
+     L"How the image looks zoomed in, a step finer: from the bare pixels with grid and values to the finest picture of them, and round again."},
+    {kTopPixels, L"View/Zoomed in", L"Previous step", L"From smooth to pixels", L"The same steps the other way."},
+    {kTopPixels, L"View/Zoomed in", L"Upscaled", L"Upscaled, and back",
+     L"Straight to the finest: from 200 % up a small neural network draws what is on screen. On screen only."},
     {kTopPixels, L"Config/Zoom filter", L"Nearest neighbour", L"Smooth or hard pixels",
-     L"Between your zoom filter and nearest neighbour, which smooths nothing. Zoomed in, it shows with the pixel grid off."},
+     L"Between smooth and the pixels as they are: zoomed in the step above, zoomed out your zoom filter."},
     {kTopPixels, L"Instance", L"Channel composite", L"All channels", L"The colour image again."},
     {kTopPixels, L"Instance", L"Channel red", L"Red alone", L"One channel alone is shown as a gray image."},
     {kTopPixels, L"Instance", L"Channel green", L"Green alone", nullptr},
@@ -207,11 +224,13 @@ const GuideRow kGuide[] = {
     {kTopFrames, L"Instance", L"First frame", L"First frame or page", nullptr},
     {kTopFrames, L"Instance", L"Last frame", L"Last frame or page", nullptr},
     {kTopFrames, nullptr, nullptr, L"Row of thumbnails with the mouse",
-     L"Click one to show it, drag the row, turn the wheel over it, or drag the round scroll bar.", L"Rest at the slider's edge"},
+     L"Click one to show it, drag the row, turn the wheel over it, or drag the round scroll bar. An animation waits while the pointer "
+     L"is on the row; a click on the middle one pauses it, and plays it again.", L"Rest at the slider's edge"},
 
     {kTopSelect, nullptr, nullptr, L"Select a region",
-     L"To copy, crop, adjust, measure or save that part alone. When the right button opens the menu, hold Shift and drag.",
-     L"Right drag, Shift+drag"},
+     L"To copy, crop, adjust, measure or save that part alone. With Ctrl it is the left button's (a profile's line or a rectangle tag "
+     L"while that tool is open).",
+     L"Right drag, Ctrl+drag, Shift+drag"},
     {kTopSelect, L"Instance", L"Select all", nullptr, nullptr},
     {kTopSelect, L"Instance", L"Copy", nullptr, L"The region or the whole image, at its own pixels, adjusted and turned as shown; in 16 bits for a program that takes them."},
     {kTopSelect, L"Instance", L"Copy view", nullptr, L"The part of the image the window shows, as it looks, without the panels."},
@@ -225,8 +244,13 @@ const GuideRow kGuide[] = {
      L"the highlights. Auto sets black and white for you."},
     {kTopAdjust, nullptr, nullptr, L"Tone levels: exposure", L"Black and white together. The wheel goes by a third of an EV.",
      L"Drag beside the handles, Wheel over it"},
+    {kTopAdjust, nullptr, nullptr, L"Colour temperature",
+     L"In the colour circle, or its own slider in the classic style. It sets red, green and blue together along the colours of light, "
+     L"and shows the temperature they make: 6500K is the picture as it is, higher is warmer. With Ctrl ten steps.",
+     L"Wheel over the colour circle"},
     {kTopAdjust, nullptr, nullptr, L"Tone levels: type the values", nullptr, L"Middle click a handle"},
-    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"With Adjust panel style on Classic. With Ctrl ten steps. A click on a "
+    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"Brightness, tone levels and colour, with Adjust panel style on Classic. With Ctrl ten steps. Exposure moves black and white with "
+     L"it, temperature and tint red, green and blue. A click on a "
      L"slider's number asks for it.", L"Wheel over a slider"},
     {kTopAdjust, L"Adjust", L"RGB / Hue / Saturation", nullptr,
      L"One circle: red, green and blue inside, the hue on the ring, the saturation on the smaller circle dragged in or out."},
@@ -247,8 +271,12 @@ const GuideRow kGuide[] = {
     {kTopAdjust, L"Adjust", L"Save as colour preset ...", L"Save a colour preset", L"The colours of the image on screen, under a name you type."},
     {kTopAdjust, L"Instance", L"Without colour adjustments", L"Look at it without the adjustments",
      L"While the key is held. Let go, they are back; nothing of them changes."},
+    {kTopAdjust, L"Adjust", L"Original / none / current", L"The original, none, and back to yours",
+     L"The original is the adjustment the file came with, or the first one you kept in it. It stays in the XMP beside yours. The panels "
+     L"have the three as buttons and mark where the original stood."},
     {kTopAdjust, L"Adjust", L"Clear all colour adjustments", nullptr, nullptr},
-    {kTopAdjust, L"Adjust", L"Clear colour edit in the XMP", nullptr, L"The one kept in the file. Its pixels were never changed."},
+    {kTopAdjust, L"Adjust", L"Clear colour edit in the XMP", nullptr,
+     L"The one kept in the file. Its pixels were never changed. The original stays there; once more takes that out too."},
     {kTopAdjust, L"Adjust", L"Auto colour on open (colour FITS)", nullptr, L"The setting of that name, on or off."},
     {kTopAdjust, L"Controllers", L"Hue clockwise", nullptr, L"With the colour circle open. With the tone levels open it turns the curve."},
     {kTopAdjust, L"Controllers", L"Hue counter-clockwise", nullptr, nullptr},
@@ -259,18 +287,21 @@ const GuideRow kGuide[] = {
     {kTopRaw, L"View", L"Redevelop RAW", L"Develop this RAW", L"This one file from its sensor data, when RAWs open as the camera's own picture."},
 
     {kTopMeasure, L"Measure", L"Horizontal profile", nullptr,
-     L"A graph of the values along a row. Click to put the line, drag up or down to widen it to a band. The pointer reads the values, "
-     L"and the spectrum is beside the graph."},
+     L"A graph of the values along a row. Ctrl+click puts the line there, Ctrl+drag up or down widens it to a band. The pointer reads "
+     L"the values, and the spectrum is beside the graph."},
     {kTopMeasure, L"Measure", L"Vertical profile", nullptr, L"The same along a column."},
     {kTopMeasure, L"Measure", L"Region statistics", nullptr,
-     L"Size, min, max, mean, deviation and histogram of the selected region, else of the image. While it is open a left drag selects."},
+     L"Size, min, max, mean, deviation and histogram of what the window shows, or of the selected region. It stays beside an adjust "
+     L"panel, and its histogram follows the adjustment. A click on it: from 0 to white, or from the smallest value to the largest."},
 
     {kTopTags, L"Measure", L"Point tags", L"Tag tool",
-     L"While it is open: click to put a tag, drag to move it, double-click to change its label, right-click to take it off, or "
-     L"Delete for the chosen one. A click in its list goes to that tag."},
+     L"While it is open: click to put a tag, Ctrl+drag for a rectangle. Drag to move it, a rectangle by its name; its sides and "
+     L"corners size it. Double-click to change the label, right-click or Delete to take it off. A click in the list goes there. "
+     L"AF, the first, is where the camera focused: a label makes it a tag."},
     {kTopTags, L"Instance", L"Next point tag", nullptr, L"In the middle of the window, at 100 % or more."},
     {kTopTags, L"Instance", L"Previous point tag", nullptr, nullptr},
-    {kTopTags, L"View", L"Show point tags", nullptr, L"While the tag tool is closed. The tool always shows them."},
+    {kTopTags, L"View", L"Show point tags and focus points", nullptr,
+     L"While the tag tool is closed; the tool always shows them. AF and its green frames are where the camera focused, on photos that record it."},
 
     {kTopRating, L"File/Rating", L"No rating", nullptr, nullptr},
     {kTopRating, L"File/Rating", L"1 star", nullptr, L"Or click a star in the info panel; the one it has takes the rating off.", L"Click a star"},
@@ -302,10 +333,11 @@ const GuideRow kGuide[] = {
 
     {kTopSave, L"File", L"Save", nullptr, L"The crop, the turn and the colour adjustments into the open file. Asks first."},
     {kTopSave, L"File", L"Save as ...", L"Save as",
-     L"The region or the image under another name, as PNG, TIFF, JPH, JPEG, WebP, JPEG XL or BMP. A JPEG that is only cropped loses nothing."},
-    {kTopSave, L"File", L"Save resized as ...", L"Save resized as",
-     L"Type 800,600 for a width and a height, 800 for the long side, 800, or ,600 for one side, or 50% for a scale. When the shape "
-     L"changes, the dialog has crop, stretch and fit inside."},
+     L"The region or the image under another name, as PNG, TIFF, JPH, JPEG, WebP, JPEG XL or BMP, in its own size or another one. "
+     L"A JPEG that is only cropped loses nothing. The format is the one saved last. Size: type the width, the height or the percentage "
+     L"and the others follow; a click on the chain between width and height lets each have its own number, and the dialog has crop, "
+     L"stretch and fit inside for that. The list has the sizes used before. Use upscale enlarges by the AI upscaler from 150% up, where "
+     L"it is installed."},
     {kTopSave, L"File", L"Save to ...", L"Save to a folder",
      L"The images selected in the browse list (with the list closed too: the dialog's first line names how many), or the one on screen, "
      L"each saved to a folder as a new file: its colour edit, the one kept in its XMP or made with the list closed, into the pixels (and "
@@ -319,7 +351,21 @@ const GuideRow kGuide[] = {
     {kTopSettings, L"Config/Zoom filter", L"Catmull-Rom (sharp)", L"Zoom filter: Catmull-Rom", nullptr},
     {kTopSettings, L"Config/Zoom filter", L"Mitchell-Netravali (soft)", L"Zoom filter: Mitchell", nullptr},
     {kTopSettings, L"Config/Zoom filter", L"Lanczos (sharpest)", L"Zoom filter: Lanczos", nullptr},
+    {kTopSettings, L"Config/Zoom filter", L"Bicubic (crisp)", L"Zoom filter: Bicubic", nullptr},
     {kTopSettings, L"Config/Zoom filter", L"Linear", L"Zoom filter: Linear", nullptr},
+    {kTopSettings, L"View/Next frame", L"Below", L"Next frame: Below", nullptr},
+    {kTopSettings, L"View/Next frame", L"Right", L"Next frame: Right", nullptr},
+    {kTopSettings, L"View/Next frame", L"Above", L"Next frame: Above", nullptr},
+    {kTopSettings, L"View/Next frame", L"Left", L"Next frame: Left", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Grid and values", L"Zoomed in: Grid and values", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Grid", L"Zoomed in: Grid", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Nearest neighbour", L"Zoomed in: Nearest neighbour", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Linear", L"Zoomed in: Linear", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Smooth", L"Zoomed in: Smooth", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Smooth: Mitchell-Netravali (soft)", L"Smooth filter: Mitchell", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Smooth: Catmull-Rom (sharp)", L"Smooth filter: Catmull-Rom", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Smooth: Bicubic (crisp)", L"Smooth filter: Bicubic", nullptr},
+    {kTopSettings, L"View/Zoomed in", L"Smooth: Lanczos (sharpest)", L"Smooth filter: Lanczos", nullptr},
     {kTopSettings, L"Config/Layout/Icon bar", L"Left", L"Icon bar: Left", nullptr},
     {kTopSettings, L"Config/Layout/Icon bar", L"Right", L"Icon bar: Right", nullptr},
     {kTopSettings, L"Config/Layout/Icon bar", L"Top", L"Icon bar: Top", nullptr},
@@ -335,6 +381,7 @@ const GuideRow kGuide[] = {
     {kTopSettings, L"Config/Layout", L"Sliders at the pointer (rest it at their edge)", L"Sliders at the pointer", nullptr},
     {kTopSettings, L"Config", L"View adjust tools", L"Adjust tool icons", nullptr},
     {kTopSettings, L"Config", L"Remember window position", nullptr, nullptr},
+    {kTopSettings, L"Config", L"Enlarge small images to the window", nullptr, nullptr},
     {kTopSettings, L"Config", L"Resize window to image on Next / Previous", L"Fit the window on Next / Previous", nullptr},
     {kTopSettings, L"Config", L"3D mouse", L"Use a 3D mouse", nullptr},
     {kTopSettings, L"Config", L"Joystick / gamepad", L"Use a joystick or gamepad", nullptr},

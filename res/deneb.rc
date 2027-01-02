@@ -29,13 +29,14 @@ BEGIN
     DEFPUSHBUTTON "Move", IDOK, 263, 20, 50, 14
 END
 
-// File > Save as (Ctrl+Shift+S) and Save resized as (Ctrl+Shift+R): kSaveDialog and its controls in src/app.cpp. Parts
+// File > Save as (Ctrl+Shift+S, Ctrl+Shift+R): kSaveDialog and its controls in src/app.cpp. Parts
 // one under the other, between rules: at the top, as in F7's, an icon and beside it the file's name, the size of what
 // is saved and the folder (it goes in the folder of the file on screen), a line each; the file name (as Rename asks
-// it); the size, for Save resized as (its box, the options for another aspect ratio, a picture of what the size makes
-// and its note); where a turn of the view goes (the orientation tag or the pixels) and where a colour adjustment goes,
+// it); the size (a box of three fields, width x height ( % ), laid out over the combo box in LayOutSizeFields, the x between
+// them the button that links the two; what enlarges it from 150% up when upscaling is installed; with another size than the
+// image's the options for another aspect ratio, a picture of what the size makes and its note too); where a turn of the view goes (the orientation tag or the pixels) and where a colour adjustment goes,
 // when there are; the type and its quality, and a line on what is written; Save and Cancel. The parts not wanted are hidden and those under them go up.
-104 DIALOGEX 0, 0, 330, 347
+104 DIALOGEX 0, 0, 330, 370
 STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Save as"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -49,32 +50,42 @@ BEGIN
     EDITTEXT 1020, 80, 49, 243, 14, ES_AUTOHSCROLL
     CONTROL "", 1031, "Static", SS_ETCHEDHORZ, 7, 70, 316, 1
     LTEXT "Si&ze:", 1028, 7, 80, 70, 9
-    COMBOBOX 1002, 80, 78, 120, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
-    LTEXT "If the ratio differs:", 1007, 7, 96, 70, 9
-    AUTORADIOBUTTON "&Crop to fill", 1008, 80, 95, 56, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "S&tretch", 1009, 138, 95, 42, 10
-    AUTORADIOBUTTON "&Fit inside", 1010, 182, 95, 50, 10
-    CONTROL "", 1011, "Static", SS_OWNERDRAW, 80, 109, 243, 48
-    LTEXT "", 1006, 80, 159, 243, 18, SS_NOPREFIX
-    CONTROL "", 1032, "Static", SS_ETCHEDHORZ, 7, 182, 316, 1
-    LTEXT "Rotation / flip:", 1042, 7, 192, 70, 9
-    AUTORADIOBUTTON "Keep in the orientation ta&g", 1043, 80, 191, 112, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "T&urn the pixels", 1044, 196, 191, 80, 10
-    LTEXT "", 1045, 80, 204, 243, 18, SS_NOPREFIX
-    CONTROL "", 1046, "Static", SS_ETCHEDHORZ, 7, 227, 316, 1
-    LTEXT "Colour adjustment:", 1025, 7, 237, 70, 9
-    AUTORADIOBUTTON "Keep in the &XMP", 1027, 80, 236, 76, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "Apply to the &pixels", 1026, 160, 236, 90, 10
-    LTEXT "", 1033, 80, 249, 243, 18, SS_NOPREFIX
-    CONTROL "", 1034, "Static", SS_ETCHEDHORZ, 7, 272, 316, 1
-    LTEXT "F&ormat:", 1021, 7, 284, 70, 9
-    COMBOBOX 1022, 80, 282, 76, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    RTEXT "&Quality:", 1023, 160, 284, 34, 9
-    COMBOBOX 1024, 198, 282, 60, 150, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT "", 1029, 80, 299, 243, 18, SS_NOPREFIX
-    CONTROL "", 1035, "Static", SS_ETCHEDHORZ, 7, 320, 316, 1
-    DEFPUSHBUTTON "&Save", IDOK, 219, 326, 50, 14
-    PUSHBUTTON "Cancel", IDCANCEL, 273, 326, 50, 14
+    EDITTEXT 1066, 84, 80, 24, 9, NOT WS_BORDER | ES_CENTER | ES_AUTOHSCROLL
+    CONTROL "&Link width and height", 1067, "Button", BS_OWNERDRAW | BS_NOTIFY | WS_TABSTOP, 110, 79, 12, 11
+    EDITTEXT 1068, 124, 80, 24, 9, NOT WS_BORDER | ES_CENTER | ES_AUTOHSCROLL
+    LTEXT "(", 1069, 152, 80, 4, 9, SS_NOPREFIX
+    EDITTEXT 1070, 156, 80, 26, 9, NOT WS_BORDER | ES_CENTER | ES_AUTOHSCROLL
+    LTEXT "% )", 1071, 182, 80, 12, 9, SS_NOPREFIX
+    COMBOBOX 1002, 80, 78, 136, 150, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_CLIPSIBLINGS | NOT WS_TABSTOP
+    LTEXT "Enlarging:", 1062, 7, 99, 70, 9, WS_GROUP
+    AUTOCHECKBOX "Use upsc&ale (150 % and up)", 1065, 80, 99, 112, 10, WS_TABSTOP
+    COMBOBOX 1063, 196, 97, 60, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "", 1064, 80, 113, 243, 9, SS_ENDELLIPSIS | SS_NOPREFIX
+    LTEXT "If the ratio differs:", 1007, 7, 128, 70, 9
+    AUTORADIOBUTTON "&Crop to fill", 1008, 80, 127, 56, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "S&tretch", 1009, 138, 127, 42, 10
+    AUTORADIOBUTTON "&Fit inside", 1010, 182, 127, 50, 10
+    CONTROL "", 1011, "Static", SS_OWNERDRAW, 80, 142, 243, 48
+    LTEXT "", 1006, 80, 192, 243, 9, SS_ENDELLIPSIS | SS_NOPREFIX
+    CONTROL "", 1032, "Static", SS_ETCHEDHORZ, 7, 205, 316, 1
+    LTEXT "Rotation / flip:", 1042, 7, 215, 70, 9
+    AUTORADIOBUTTON "Keep in the orientation ta&g", 1043, 80, 214, 112, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "T&urn the pixels", 1044, 196, 214, 80, 10
+    LTEXT "", 1045, 80, 227, 243, 18, SS_NOPREFIX
+    CONTROL "", 1046, "Static", SS_ETCHEDHORZ, 7, 250, 316, 1
+    LTEXT "Colour adjustment:", 1025, 7, 260, 70, 9
+    AUTORADIOBUTTON "Keep in the &XMP", 1027, 80, 259, 76, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Apply to the &pixels", 1026, 160, 259, 90, 10
+    LTEXT "", 1033, 80, 272, 243, 18, SS_NOPREFIX
+    CONTROL "", 1034, "Static", SS_ETCHEDHORZ, 7, 295, 316, 1
+    LTEXT "F&ormat:", 1021, 7, 307, 70, 9
+    COMBOBOX 1022, 80, 305, 76, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    RTEXT "&Quality:", 1023, 160, 307, 34, 9
+    COMBOBOX 1024, 198, 305, 60, 150, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "", 1029, 80, 322, 243, 18, SS_NOPREFIX
+    CONTROL "", 1035, "Static", SS_ETCHEDHORZ, 7, 343, 316, 1
+    DEFPUSHBUTTON "&Save", IDOK, 219, 349, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 273, 349, 50, 14
 END
 
 // File > Save (Ctrl+S): kSaveOverDialog and its controls in src/app.cpp. As Save as's: the top (the icon, the file's
@@ -109,8 +120,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,7,20,0
- PRODUCTVERSION 1,7,20,0
+ FILEVERSION 1,8,9,0
+ PRODUCTVERSION 1,8,9,0
  FILEFLAGSMASK 0x3fL
  FILEOS 0x40004L
  FILETYPE 0x1L
@@ -121,12 +132,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Luciora"
             VALUE "FileDescription", "Deneb image viewer"
-            VALUE "FileVersion", "1.7.20"
+            VALUE "FileVersion", "1.8.9"
             VALUE "InternalName", "Deneb"
             VALUE "LegalCopyright", "Copyright (c) 2026 embistel. MIT License."
             VALUE "OriginalFilename", "Deneb.exe"
             VALUE "ProductName", "Deneb"
-            VALUE "ProductVersion", "1.7.20"
+            VALUE "ProductVersion", "1.8.9"
         END
     END
     BLOCK "VarFileInfo"

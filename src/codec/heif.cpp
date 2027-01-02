@@ -244,8 +244,9 @@ bool DecodeYuv420(const heif_image_handle* h, int orientation, Image& out, std::
 }
 
 // What the file says of the image, its pixels in out (the GPU's or libheif's): colour, format, details.
-void Describe(const heif_image_handle* h, int bpp, Image& out)
+void Describe(const heif_image_handle* h, int bpp, int orientation, Image& out)
 {
+    out.storedTurn = orientation;
     CollapseGrayRGB(out);
     // nclx colour, when the file carries one (ICC-only files stay unspecified and are shown as stored).
     heif_color_profile_nclx* nclx = nullptr;
@@ -317,7 +318,7 @@ bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err, 
             const double t0 = NowMs();
             if (why.empty() && heifgpu::Decode(data, size, p, out, why, forced ? -1 : opt.gpuWait ? 40 : 0)) {
                 if (screen) heifgpu::ScreenDecodeDone(heifgpu::Decoder::Gpu, NowMs() - t0, mpix);
-                Describe(g.h, bpp, out);
+                Describe(g.h, bpp, orientation, out);
                 return true;
             }
             heifgpu::Unclaim();
@@ -361,7 +362,7 @@ bool DecodeHeif(const uint8_t* data, size_t size, Image& out, std::string& err, 
         });
     }
     if (screen) heifgpu::ScreenDecodeDone(heifgpu::Decoder::Cpu, NowMs() - tCpu, mpix);
-    Describe(g.h, bpp, out);
+    Describe(g.h, bpp, orientation, out);
     out.decoder = "libheif";
     out.decoderWhy = why;
     return true;

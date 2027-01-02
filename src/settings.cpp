@@ -12,18 +12,29 @@ namespace deneb {
 
 namespace {
 const wchar_t* const kSection = L"View";
-const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell", L"lanczos"};
+const wchar_t* const kFilterNames[] = {L"nearest", L"linear", L"catmull-rom", L"mitchell", L"lanczos", L"bicubic"};
+static_assert(std::size(kFilterNames) == kZoomFilterCount);
+const wchar_t* const kZoomInNames[] = {L"values", L"grid", L"nearest", L"linear", L"smooth", L"upscaled"};  // ZoomIn
+static_assert(std::size(kZoomInNames) == kZoomInCount);
+const wchar_t* const kUpscaleNames[] = {L"off", L"manual", L"auto"};  // UpscaleMode
+const wchar_t* const kUpscaleModelNames[kUpscaleModels] = {L"fast", L"detailed"};  // UpscaleModel
 const wchar_t* const kBackgroundNames[] = {L"dark", L"black", L"gray", L"white"};
 const wchar_t* const kFitNames[] = {L"crop", L"stretch", L"inside"};  // ResizeFit
+const wchar_t* const kEnlargeNames[] = {L"filter", L"fast", L"detailed"};  // EnlargeWith
 const wchar_t* const kSortNames[] = {L"name", L"date", L"size"};       // browseSort
 const wchar_t* const kEdgeNames[] = {L"left", L"right", L"top", L"bottom"};  // Edge
 const wchar_t* const kStatusStyleNames[] = {L"bar", L"island"};  // StatusStyle
 const wchar_t* const kAdjustStyleNames[] = {L"pads", L"classic"};  // AdjustStyle
-const wchar_t* const kKeys[] = {L"filter", L"grid", L"values", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
-                                L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-at-once", L"save-as-xmp", L"vram-budget",
-                                L"max-threads", L"debug_info", L"color-management", L"display-profile", L"remember-position", L"window-position",
+const wchar_t* const kToolBarNames[] = {L"off", L"on", L"pointer"};  // ToolBarMode
+const wchar_t* const kCornerNames[] = {L"top-left", L"top-right", L"bottom-left", L"bottom-right"};  // Corner
+const wchar_t* const kNextFrameNames[] = {L"left", L"right", L"above", L"below"};  // continuous-next, as Edge has them
+const wchar_t* const kGamutNames[] = {L"clip", L"fit"};  // out-of-gamut
+const wchar_t* const kKeys[] = {L"filter", L"zoom-in", L"smooth-filter", L"upscale", L"upscale-key", L"upscale-auto", L"info", L"status-panel", L"status-style", L"pointer-value", L"background", L"wheel-zoom", L"gpu-decode", L"igpu", L"raw-develop",
+                                L"camera-color", L"confirm-delete", L"tool-bar", L"adjust-style", L"tool-bar-edge", L"file-slider", L"frame-slider", L"thumbnail-spacing", L"slider-hover", L"info-hover", L"point-tags", L"auto-stretch", L"fits-auto-color", L"save-quality", L"save-at-once", L"save-as-xmp", L"vram-budget",
+                                L"max-threads", L"debug_info", L"color-management", L"display-colors", L"display-profile", L"out-of-gamut", L"remember-position", L"window-position",
+                                L"window-size", L"window-last-size", L"title-bar", L"fit-upscale", L"navigator", L"navigator-corner", L"continuous-frames", L"continuous-next",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
-                                L"levels-auto-clip", L"levels-hint",
+                                L"levels-auto-clip", L"levels-hint", L"histogram-range",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
                                 L"3d-mouse-handle-y", L"3d-mouse-hue", L"3d-mouse-saturation", L"3d-mouse-browse",
                                 L"3d-mouse-frames", L"3d-mouse-colormap", L"3d-mouse-speed", L"3d-mouse-dead-zone",
@@ -205,6 +216,26 @@ void ParsePoint(const std::wstring& v, bool& set, int& x, int& y)
     set = swscanf_s(v.c_str(), L"%d , %d %c", &a, &b, &rest, 1) == 2;
     if (set) { x = a; y = b; }
 }
+
+// A window's size "1280x800" (or "1280,800"), each side 100..32767; anything else keeps the old value. True: it was one.
+bool ParseSize(const std::wstring& v, int& w, int& h)
+{
+    int a = 0, b = 0;
+    wchar_t by = 0;
+    if (swscanf_s(v.c_str(), L"%d %c %d", &a, &by, 1, &b) != 3 || !wcschr(L"xX*,\u00D7", by)) return false;
+    if (a < 100 || b < 100 || a > 32767 || b > 32767) return false;
+    w = a;
+    h = b;
+    return true;
+}
+
+// The last window's size: "1280x800", with ",maximized" after it when it was; empty or anything else: none.
+void ParseLastSize(const std::wstring& v, int& w, int& h, bool& maximized)
+{
+    const size_t at = v.rfind(L',');
+    maximized = at != std::wstring::npos && Is(Trim(v.substr(at + 1)), L"maximized");
+    if (!ParseSize(maximized ? Trim(v.substr(0, at)) : v, w, h)) w = h = 0, maximized = false;
+}
 }
 
 namespace {
@@ -292,8 +323,9 @@ void UnicodeFor(const std::wstring& value)
 const wchar_t* const kRecentSection = L"Recent folders";
 const wchar_t* const kSlotSection = L"Folder slots";
 const wchar_t* const kSizeSection = L"Resize";
+const wchar_t* const kSaveAsSection = L"Save as";
 constexpr uint32_t kDefaultHistory = 10, kMaxHistory = 100;
-// The sizes Save resized as offers before any has been used: common screens, then scales, so the list shows that a
+// The sizes Save as offers before any has been used: common screens, then scales, so the list shows that a
 // size may be a percentage too.
 const wchar_t* const kFormulaSection = L"Band maths";
 const wchar_t* const kPresetFormulas[] = {L"(b4-b1)/(b4+b1)", L"b1/b2", L"10*log10(b1)", L"sqrt(b1^2+b2^2)", L"b1*3.28084"};
@@ -364,6 +396,34 @@ std::string LoadJpegStripTuning()
 }
 
 void SaveJpegStripTuning(const std::string& text) { SetIniValue(L"Tuning", L"jpeg-strips", Utf8ToWide(text)); }
+
+bool UpscalerInstalled()
+{
+    static const bool there = [] {
+        wchar_t buf[MAX_PATH * 4];
+        const DWORD n = GetModuleFileNameW(nullptr, buf, DWORD(std::size(buf)));
+        return GetFileAttributesW((DirectoryOf(std::wstring(buf, n)) + L"\\" + kUpscaleDll).c_str()) != INVALID_FILE_ATTRIBUTES;
+    }();
+    return there;
+}
+
+double LoadUpscaleSpeed(const std::string& gpu)
+{
+    wchar_t buf[256];
+    const DWORD n = GetPrivateProfileStringW(L"Tuning", L"upscale-speed", L"", buf, DWORD(std::size(buf)), Path().c_str());
+    const std::wstring text(buf, n);
+    const size_t at = text.find(L' ');
+    if (at == std::wstring::npos || text.substr(at + 1) != Utf8ToWide(gpu)) return 0;
+    const double speed = _wtof(text.c_str());
+    return speed > 0 && speed < 1e15 ? speed : 0;
+}
+
+void SaveUpscaleSpeed(const std::string& gpu, double speed)
+{
+    wchar_t buf[256];
+    swprintf(buf, std::size(buf), L"%.3g %ls", speed, Utf8ToWide(gpu).c_str());
+    SetIniValue(L"Tuning", L"upscale-speed", buf);
+}
 
 std::wstring ExternalEditor()
 {
@@ -527,21 +587,42 @@ RecentSizes LoadRecentSizes()
     for (const auto& [key, value] : other) {
         uint32_t i;
         if (Is(key, L"fit") && Lookup(kFitNames, value, i)) r.fit = ResizeFit(i);
+        if (Is(key, L"enlarge") && UpscalerInstalled() && Lookup(kEnlargeNames, value, i)) r.enlarge = EnlargeWith(i);
     }
     return r;
 }
 
-void RememberSize(const std::wstring& size, ResizeFit fit)
+void RememberSize(const std::wstring& size, ResizeFit fit, EnlargeWith enlarge)
 {
     RecentSizes r = LoadRecentSizes();
-    ToFront(r.sizes, size, r.history);
+    if (!size.empty()) ToFront(r.sizes, size, r.history);
     // The section as a whole (the presets too, once one size has been used), so a size that fell off the end goes
     // from the file. Sizes are ASCII (digits, ',', '%'), as the rest of the file can be.
     std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"fit=" + kFitNames[uint32_t(fit)] + L'\0';
+    if (UpscalerInstalled()) section += std::wstring(L"enlarge=") + kEnlargeNames[uint32_t(enlarge)] + L'\0';
     for (size_t i = 0; i < r.sizes.size(); ++i) section += std::to_wstring(i + 1) + L'=' + r.sizes[i] + L'\0';
     section += L'\0';
     CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
     WritePrivateProfileSectionW(kSizeSection, section.c_str(), Path().c_str());
+}
+
+LastSaveType LoadSaveType()
+{
+    LastSaveType t;
+    wchar_t buf[32];
+    if (GetPrivateProfileStringW(kSaveAsSection, L"type", L"", buf, DWORD(std::size(buf)), Path().c_str())) t.ext = Trim(buf);
+    if (GetPrivateProfileStringW(kSaveAsSection, L"lossless", L"", buf, DWORD(std::size(buf)), Path().c_str())) ParseBool(Trim(buf), t.lossless);
+    return t;
+}
+
+void RememberSaveType(const LastSaveType& type)
+{
+    const LastSaveType was = LoadSaveType();
+    if (Is(was.ext, type.ext.c_str()) && was.lossless == type.lossless) return;
+    std::wstring section = L"type=" + type.ext + L'\0' + L"lossless=" + (type.lossless ? L"on" : L"off") + L'\0';
+    section += L'\0';
+    CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
+    WritePrivateProfileSectionW(kSaveAsSection, section.c_str(), Path().c_str());
 }
 
 std::vector<std::wstring> LoadFormulas()
@@ -716,6 +797,25 @@ bool ParseFilter(const std::wstring& name, ZoomFilter& out)
     return true;
 }
 
+bool ParseZoomIn(const std::wstring& name, ZoomIn& out)
+{
+    uint32_t i;
+    if (!Lookup(kZoomInNames, Trim(name), i)) return false;
+    out = ZoomIn(i);
+    return true;
+}
+
+bool SmoothFilter(ZoomFilter f)
+{
+    return std::find(std::begin(kSmoothFilters), std::end(kSmoothFilters), f) != std::end(kSmoothFilters);
+}
+
+const wchar_t* ZoomInLabel(ZoomIn z)
+{
+    static const wchar_t* const labels[kZoomInCount] = {L"Grid and values", L"Grid", L"Nearest neighbour", L"Linear", L"Smooth", L"Upscaled"};
+    return labels[uint32_t(z) < kZoomInCount ? uint32_t(z) : 0];
+}
+
 bool ParseBackground(const std::wstring& name, Background& out)
 {
     uint32_t i;
@@ -726,7 +826,7 @@ bool ParseBackground(const std::wstring& name, Background& out)
 
 const wchar_t* FilterLabel(ZoomFilter f)
 {
-    static const wchar_t* const labels[] = {L"Nearest neighbour", L"Linear", L"Catmull-Rom (sharp)", L"Mitchell-Netravali (soft)", L"Lanczos (sharpest)"};
+    static const wchar_t* const labels[] = {L"Nearest neighbour", L"Linear", L"Catmull-Rom (sharp)", L"Mitchell-Netravali (soft)", L"Lanczos (sharpest)", L"Bicubic (crisp)"};
     return labels[uint32_t(f) < std::size(labels) ? uint32_t(f) : 0];
 }
 
@@ -817,7 +917,7 @@ void Settings::Load()
     bool seen[std::size(kKeys)] = {};
     bool threadsUpgrade = false;
     std::wstring oldAutoLevels;
-    bool oldDominant = false;
+    bool oldDominant = false, oldGrid = zoomIn <= ZoomIn::Grid, oldValues = true;
     for (const wchar_t* p = buf; p < buf + n && *p; p += wcslen(p) + 1) {
         const wchar_t* eq = wcschr(p, L'=');
         if (!eq) continue;
@@ -826,8 +926,13 @@ void Settings::Load()
             if (Is(key, kKeys[k])) seen[k] = true;
         uint32_t i;
         if (Is(key, L"filter")) { if (Lookup(kFilterNames, value, i)) filter = ZoomFilter(i); }
-        else if (Is(key, L"grid")) ParseBool(value, grid);
-        else if (Is(key, L"values")) ParseBool(value, values);
+        else if (Is(key, L"zoom-in")) ParseZoomIn(value, zoomIn);
+        else if (Is(key, L"smooth-filter")) { if (Lookup(kFilterNames, value, i) && SmoothFilter(ZoomFilter(i))) smoothFilter = ZoomFilter(i); }
+        else if (Is(key, L"upscale")) { if (Lookup(kUpscaleNames, value, i)) upscale = UpscaleMode(i); }
+        else if (Is(key, L"upscale-key")) { if (Lookup(kUpscaleModelNames, value, i)) upscaleKey = UpscaleModel(i); }
+        else if (Is(key, L"upscale-auto")) { if (Lookup(kUpscaleModelNames, value, i)) upscaleAuto = UpscaleModel(i); }
+        else if (Is(key, L"grid")) ParseBool(value, oldGrid);
+        else if (Is(key, L"values")) ParseBool(value, oldValues);
         else if (Is(key, L"info")) ParseBool(value, info);
         else if (Is(key, L"status-panel")) ParseBool(value, statusPanel);
         else if (Is(key, L"status-style")) { if (Lookup(kStatusStyleNames, value, i)) statusStyle = StatusStyle(i); }
@@ -840,14 +945,17 @@ void Settings::Load()
         else if (Is(key, L"camera-color")) ParseBool(value, cameraColor);
         else if (Is(key, L"confirm-delete")) ParseBool(value, confirmDelete);
         else if (Is(key, L"color-management")) ParseBool(value, colorManagement);
+        else if (Is(key, L"display-colors")) { if (Lookup(kMonitorColorNames, value, i)) monitorColors = MonitorColors(i); }
+        else if (Is(key, L"out-of-gamut")) { if (Lookup(kGamutNames, value, i)) fitGamut = i != 0; }
         else if (Is(key, L"lens-correction")) ParseBool(value, lensCorrection);
-        else if (Is(key, L"tool-bar")) ParseBool(value, toolBar);
+        else if (Is(key, L"tool-bar")) { if (Lookup(kToolBarNames, value, i)) toolBar = ToolBarMode(i); }
         else if (Is(key, L"adjust-style")) { if (Lookup(kAdjustStyleNames, value, i)) adjustStyle = AdjustStyle(i); }
         else if (Is(key, L"tool-bar-edge")) { if (Lookup(kEdgeNames, value, i)) toolBarEdge = Edge(i); }
         else if (Is(key, L"file-slider")) { if (Lookup(kEdgeNames, value, i)) fileSlider = Edge(i); }
         else if (Is(key, L"frame-slider")) { if (Lookup(kEdgeNames, value, i)) frameSlider = Edge(i); }
         else if (Is(key, L"thumbnail-spacing")) ParseSpacing(value, thumbSpacing);
         else if (Is(key, L"slider-hover")) ParseBool(value, sliderHover);
+        else if (Is(key, L"info-hover")) ParseBool(value, infoHover);
         else if (Is(key, L"point-tags")) ParseBool(value, pointTags);
         else if (Is(key, L"auto-stretch")) { if (Is(value, L"stf")) stretchStf = true; else if (Is(value, L"min-max")) stretchStf = false; }
         else if (Is(key, L"fits-auto-color")) ParseBool(value, fitsAutoColor);
@@ -857,6 +965,18 @@ void Settings::Load()
         else if (Is(key, L"save-as-xmp")) ParseBool(value, saveAsXmp);
         else if (Is(key, L"remember-position")) ParseBool(value, rememberPosition);
         else if (Is(key, L"window-position")) ParsePoint(value, windowPosSet, windowX, windowY);
+        else if (Is(key, L"window-size")) {
+            if (Is(value, L"image")) windowSize = WindowSize::Image;
+            else if (Is(value, L"last")) windowSize = WindowSize::Last;
+            else if (ParseSize(value, windowW, windowH)) windowSize = WindowSize::Fixed;
+        }
+        else if (Is(key, L"window-last-size")) ParseLastSize(value, lastW, lastH, lastMaximized);
+        else if (Is(key, L"title-bar")) ParseBool(value, titleBar);
+        else if (Is(key, L"fit-upscale")) ParseBool(value, fitUpscale);
+        else if (Is(key, L"navigator")) ParseBool(value, navigator);
+        else if (Is(key, L"navigator-corner")) { if (Lookup(kCornerNames, value, i)) navigatorCorner = Corner(i); }
+        else if (Is(key, L"continuous-frames")) ParseBool(value, continuous);
+        else if (Is(key, L"continuous-next")) { if (Lookup(kNextFrameNames, value, i)) nextFrame = Edge(i); }
         else if (Is(key, L"resize-window-on-next")) ParseBool(value, resizeOnNext);
         else if (Is(key, L"open-full-screen")) ParseBool(value, openFullScreen);
         else if (Is(key, L"loop-folder")) ParseBool(value, loopFolder);
@@ -868,6 +988,7 @@ void Settings::Load()
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
         else if (Is(key, L"levels-auto-clip")) ParseClip(value, levelsAutoClip);
         else if (Is(key, L"levels-hint")) ParseBool(value, levelsHint);
+        else if (Is(key, L"histogram-range")) { if (Is(value, L"full")) histogramFull = true; else if (Is(value, L"data")) histogramFull = false; }
         else if (Is(key, L"3d-mouse-dominant")) oldDominant = true;  // "Strongest axes only" until 1.7.6: gone
         else if (int f; InputField(key, i, f)) {
             InputDevice& d = input[i];
@@ -907,6 +1028,17 @@ void Settings::Load()
         input[kInput3dMouse].act[kActFrames] = DefaultInput(kInput3dMouse).act[kActFrames];
         Save(L"3d-mouse-frames");
     }
+    // The pixel grid and the pixel values were on or off each, and the filter smoothed zooming in with the grid off, until
+    // zoom-in had them all: what they made of it. Their lines stay, for an earlier Deneb.
+    if (!seenKey(L"zoom-in"))
+        zoomIn = oldGrid ? (oldValues ? ZoomIn::Values : ZoomIn::Grid)
+                         : filter == ZoomFilter::Nearest ? ZoomIn::Nearest : filter == ZoomFilter::Linear ? ZoomIn::Linear : ZoomIn::Smooth;
+    if (!seenKey(L"smooth-filter") && SmoothFilter(filter)) smoothFilter = filter;
+    // Upscaling left out in the setup, or taken away since: the file's lines stay as they are, for when it is there again.
+    if (!UpscalerInstalled()) {
+        upscale = UpscaleMode::Off;
+        if (zoomIn == ZoomIn::Upscaled) zoomIn = ZoomIn::Smooth;
+    }
     // The icon bar and the sliders an edge each: a file edited by hand may give two of them one edge.
     if (const unsigned moved = SpreadEdges())
         for (int p = 0; p < 3; ++p)
@@ -926,8 +1058,11 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     uint32_t k = 0;
     int f = 0;
     if (Is(key, L"filter")) filter = from.filter;
-    else if (Is(key, L"grid")) grid = from.grid;
-    else if (Is(key, L"values")) values = from.values;
+    else if (Is(key, L"zoom-in")) zoomIn = from.zoomIn;
+    else if (Is(key, L"smooth-filter")) smoothFilter = from.smoothFilter;
+    else if (Is(key, L"upscale")) upscale = from.upscale;
+    else if (Is(key, L"upscale-key")) upscaleKey = from.upscaleKey;
+    else if (Is(key, L"upscale-auto")) upscaleAuto = from.upscaleAuto;
     else if (Is(key, L"info")) info = from.info;
     else if (Is(key, L"status-panel")) statusPanel = from.statusPanel;
     else if (Is(key, L"status-style")) statusStyle = from.statusStyle;
@@ -940,6 +1075,8 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"camera-color")) cameraColor = from.cameraColor;
     else if (Is(key, L"confirm-delete")) confirmDelete = from.confirmDelete;
     else if (Is(key, L"color-management")) colorManagement = from.colorManagement;
+    else if (Is(key, L"display-colors")) monitorColors = from.monitorColors;
+    else if (Is(key, L"out-of-gamut")) fitGamut = from.fitGamut;
     else if (Is(key, L"lens-correction")) lensCorrection = from.lensCorrection;
     else if (Is(key, L"tool-bar")) toolBar = from.toolBar;
     else if (Is(key, L"adjust-style")) adjustStyle = from.adjustStyle;
@@ -948,6 +1085,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"frame-slider")) frameSlider = from.frameSlider;
     else if (Is(key, L"thumbnail-spacing")) thumbSpacing = from.thumbSpacing;
     else if (Is(key, L"slider-hover")) sliderHover = from.sliderHover;
+    else if (Is(key, L"info-hover")) infoHover = from.infoHover;
     else if (Is(key, L"point-tags")) pointTags = from.pointTags;
     else if (Is(key, L"auto-stretch")) stretchStf = from.stretchStf;
     else if (Is(key, L"fits-auto-color")) fitsAutoColor = from.fitsAutoColor;
@@ -960,6 +1098,22 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
         windowX = from.windowX;
         windowY = from.windowY;
     }
+    else if (Is(key, L"window-size")) {
+        windowSize = from.windowSize;
+        windowW = from.windowW;
+        windowH = from.windowH;
+    }
+    else if (Is(key, L"window-last-size")) {
+        lastW = from.lastW;
+        lastH = from.lastH;
+        lastMaximized = from.lastMaximized;
+    }
+    else if (Is(key, L"title-bar")) titleBar = from.titleBar;
+    else if (Is(key, L"fit-upscale")) fitUpscale = from.fitUpscale;
+    else if (Is(key, L"navigator")) navigator = from.navigator;
+    else if (Is(key, L"navigator-corner")) navigatorCorner = from.navigatorCorner;
+    else if (Is(key, L"continuous-frames")) continuous = from.continuous;
+    else if (Is(key, L"continuous-next")) nextFrame = from.nextFrame;
     else if (Is(key, L"resize-window-on-next")) resizeOnNext = from.resizeOnNext;
     else if (Is(key, L"open-full-screen")) openFullScreen = from.openFullScreen;
     else if (Is(key, L"loop-folder")) loopFolder = from.loopFolder;
@@ -971,6 +1125,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"browse-sort")) browseSort = from.browseSort;
     else if (Is(key, L"levels-auto-clip")) levelsAutoClip = from.levelsAutoClip;
     else if (Is(key, L"levels-hint")) levelsHint = from.levelsHint;
+    else if (Is(key, L"histogram-range")) histogramFull = from.histogramFull;
     else if (InputField(key, k, f)) {
         if (f < 0) input[k].on = from.input[k].on;
         else if (f < int(kActCount)) input[k].act[f] = from.input[k].act[f];
@@ -987,8 +1142,11 @@ void Settings::Save(const wchar_t* key) const
     auto put = [&](const wchar_t* k) {
         const wchar_t* v = nullptr;
         if (Is(k, L"filter")) v = kFilterNames[uint32_t(filter)];
-        else if (Is(k, L"grid")) v = grid ? L"on" : L"off";
-        else if (Is(k, L"values")) v = values ? L"on" : L"off";
+        else if (Is(k, L"zoom-in")) v = kZoomInNames[uint32_t(zoomIn)];
+        else if (Is(k, L"smooth-filter")) v = kFilterNames[uint32_t(smoothFilter)];
+        else if (Is(k, L"upscale")) v = UpscalerInstalled() ? kUpscaleNames[uint32_t(upscale)] : nullptr;  // (null: no line)
+        else if (Is(k, L"upscale-key")) v = UpscalerInstalled() ? kUpscaleModelNames[upscaleKey] : nullptr;
+        else if (Is(k, L"upscale-auto")) v = UpscalerInstalled() ? kUpscaleModelNames[upscaleAuto] : nullptr;
         else if (Is(k, L"info")) v = info ? L"on" : L"off";
         else if (Is(k, L"status-panel")) v = statusPanel ? L"on" : L"off";
         else if (Is(k, L"status-style")) v = kStatusStyleNames[uint32_t(statusStyle)];
@@ -1000,29 +1158,47 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"camera-color")) v = cameraColor ? L"on" : L"off";
         else if (Is(k, L"confirm-delete")) v = confirmDelete ? L"on" : L"off";
         else if (Is(k, L"color-management")) v = colorManagement ? L"on" : L"off";
+        else if (Is(k, L"display-colors")) v = kMonitorColorNames[uint32_t(monitorColors)];
+        else if (Is(k, L"out-of-gamut")) v = kGamutNames[fitGamut];
         else if (Is(k, L"lens-correction")) v = lensCorrection ? L"on" : L"off";
         else if (Is(k, L"display-profile")) v = L"";  // only ever written empty, when missing: the user's path stays
-        else if (Is(k, L"tool-bar")) v = toolBar ? L"on" : L"off";
+        else if (Is(k, L"tool-bar")) v = kToolBarNames[uint32_t(toolBar)];
         else if (Is(k, L"adjust-style")) v = kAdjustStyleNames[uint32_t(adjustStyle)];
         else if (Is(k, L"tool-bar-edge")) v = EdgeName(toolBarEdge);
         else if (Is(k, L"file-slider")) v = EdgeName(fileSlider);
         else if (Is(k, L"frame-slider")) v = EdgeName(frameSlider);
         else if (Is(k, L"slider-hover")) v = sliderHover ? L"on" : L"off";
+        else if (Is(k, L"info-hover")) v = infoHover ? L"on" : L"off";
         else if (Is(k, L"point-tags")) v = pointTags ? L"on" : L"off";
         else if (Is(k, L"auto-stretch")) v = stretchStf ? L"stf" : L"min-max";
         else if (Is(k, L"fits-auto-color")) v = fitsAutoColor ? L"on" : L"off";
         else if (Is(k, L"save-as-xmp")) v = saveAsXmp ? L"on" : L"off";
         else if (Is(k, L"remember-position")) v = rememberPosition ? L"on" : L"off";
+        else if (Is(k, L"title-bar")) v = titleBar ? L"on" : L"off";
+        else if (Is(k, L"fit-upscale")) v = fitUpscale ? L"on" : L"off";
+        else if (Is(k, L"navigator")) v = navigator ? L"on" : L"off";
+        else if (Is(k, L"navigator-corner")) v = kCornerNames[uint32_t(navigatorCorner)];
+        else if (Is(k, L"continuous-frames")) v = continuous ? L"on" : L"off";
+        else if (Is(k, L"continuous-next")) v = kNextFrameNames[uint32_t(nextFrame)];
         else if (Is(k, L"resize-window-on-next")) v = resizeOnNext ? L"on" : L"off";
         else if (Is(k, L"open-full-screen")) v = openFullScreen ? L"on" : L"off";
         else if (Is(k, L"loop-folder")) v = loopFolder ? L"on" : L"off";
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
         else if (Is(k, L"browse-sort")) v = kSortNames[std::min(browseSort, 2u)];
         else if (Is(k, L"levels-hint")) v = levelsHint ? L"on" : L"off";
+        else if (Is(k, L"histogram-range")) v = histogramFull ? L"full" : L"data";
         wchar_t step[32];
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);
             v = windowPosSet ? step : L"";
+        }
+        if (Is(k, L"window-size")) {
+            if (windowSize == WindowSize::Fixed) swprintf(step, std::size(step), L"%dx%d", windowW, windowH);
+            v = windowSize == WindowSize::Fixed ? step : windowSize == WindowSize::Last ? L"last" : L"image";
+        }
+        if (Is(k, L"window-last-size")) {
+            if (lastW > 0) swprintf(step, std::size(step), L"%dx%d%ls", lastW, lastH, lastMaximized ? L",maximized" : L"");
+            v = lastW > 0 ? step : L"";
         }
         if (Is(k, L"thumbnail-spacing")) {
             swprintf(step, std::size(step), L"%u", thumbSpacing);

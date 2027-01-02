@@ -6,6 +6,7 @@
 #include "codec/bandmath.h"
 #include "codec/bayer.h"
 #include "codec/codec.h"
+#include "codec/comic.h"
 #include "codec/gpuload.h"
 #include "codec/igpu.h"
 #include "codec/exrgpu.h"
@@ -61,6 +62,9 @@ constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings
 // mouse's counts (about +-350 full deflection), 16 bits each from the lowest; wParam's bit 48: of a joystick; lParam's
 // bits 48..55 the buttons held, bit 56: the report has them (else it has no axes).
 constexpr UINT WM_APP_SPACE = WM_APP + 15;
+// WM_APP + 17: App::kMsgUpscaled; timers 44, 45: App::kTimerUpscale* (upscaleview.cpp)
+// WM_APP + 18: App::kMsgStripThumbs; timer 46: App::kTimerStrip (strip.cpp)
+// WM_APP + 19, timer 48: App::kMsgRegion, App::kTimerRegion (the region statistics)
 constexpr UINT WM_APP_TILES = WM_APP + 16;        // tiles of a picture too large for the memory have been read (TileFetcher)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
@@ -93,8 +97,6 @@ LRESULT CALLBACK SurfaceProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 // Window menu (Alt+Space, title-bar icon) commands. WM_SYSCOMMAND keeps the low 4 bits for itself: steps of 16.
 constexpr UINT IDM_FILTER = 0x1000;      // + 16 * ZoomFilter
-constexpr UINT IDM_GRID = 0x1100;
-constexpr UINT IDM_VALUES = 0x1110;
 constexpr UINT IDM_INFO = 0x1120;
 constexpr UINT IDM_GPU_DECODE = 0x1130;
 constexpr UINT IDM_RAW_DEVELOP = 0x1170;
@@ -115,7 +117,6 @@ constexpr UINT IDM_MEASURE = 0x1690;  // + 16 * (Tool - ProfileH): Measure > Hor
 constexpr UINT IDM_RENAME = 0x16C0;   // File > Rename
 constexpr UINT IDM_MOVE_TO = 0x16D0, IDM_COPY_TO = 0x16E0, IDM_MOVE_LAST = 0x16F0, IDM_COPY_LAST = 0x1700;  // File > Move to ...
 constexpr UINT IDM_SHOW_IN_EXPLORER = 0x1710;  // File > Show in Explorer
-constexpr UINT IDM_SAVE_RESIZED = 0x1720;      // File > Save resized as
 constexpr UINT IDM_RATING = 0x1730;            // + 16 * stars: File > Rating > None, 1 .. 5 stars, then Rejected
 constexpr uint32_t kRatingItems = 7;
 constexpr UINT IDM_LABEL = 0x1840;             // + 16 * i: File > Label > None, Red, Yellow, Green, Blue, Purple
@@ -123,13 +124,24 @@ constexpr uint32_t kLabelItems = 6;
 // The colour labels as Lightroom and Bridge name them (darktable takes the same names).
 const wchar_t* const kLabelNames[kLabelItems] = {L"", L"Red", L"Yellow", L"Green", L"Blue", L"Purple"};
 constexpr UINT IDM_TAGS = 0x17A0;              // Measure > Point tags
-constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
+constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags and focus points
 constexpr UINT IDM_LOCK_STRETCH = 0x17C0;      // View > Colour map > Lock stretch (it was View > Lock levels)
 // 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
 constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
 constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Settings > Remember window position
+constexpr UINT IDM_NAVIGATOR = 0x1A80;        // View > Navigator
+constexpr UINT IDM_FIT_WIDTH = 0x1B80;        // View > Fit to width (0x1A90 is kTitleBarCommand)
+constexpr UINT IDM_COLOUR_STATE = 0x1BD0;     // Adjust > Original / none / current
+constexpr UINT IDM_CONTINUOUS = 0x1AB0;       // View > Continuous frames
+constexpr UINT IDM_NEXT_FRAME = 0x1AC0;       // + 16 * Edge: View > Next frame > Left, Right, Above, Below (0x1AC0..0x1AF0)
+constexpr UINT IDM_FIT_UPSCALE = 0x1AA0;      // Settings > Enlarge small images to the window
 constexpr UINT IDM_RESIZE_ON_NEXT = 0x1A40;   // Settings > Fit the window on Next / Previous
+constexpr UINT IDM_ZOOMED_IN = 0x1F70;        // + 16 * ZoomIn: View > Zoomed in
+constexpr UINT IDM_UPSCALED = IDM_ZOOMED_IN + 16 * uint32_t(ZoomIn::Upscaled);
+constexpr UINT IDM_ZOOMED_NEXT = 0x1FD0, IDM_ZOOMED_PREV = 0x1FE0;  // View > Zoomed in > Next step, Previous step
+constexpr UINT IDM_SMOOTH_FILTER = 0x2800;    // + 16 * i, of kSmoothFilters: View > Zoomed in > Smooth: ...
+constexpr uint32_t kSmoothCount = uint32_t(std::size(kSmoothFilters));
 constexpr UINT IDM_REDEVELOP = 0x1A50;        // View > Redevelop RAW (the camera RAW on screen developed)
 // View > Colour map > Auto: STF, Auto: min..max (A's auto stretch; they were View > Auto levels > Stretch, Min..max).
 constexpr UINT IDM_STRETCH_STF = 0x1A60, IDM_STRETCH_MINMAX = 0x1A70;
@@ -260,7 +272,7 @@ const InstanceKey kInstanceKeys[] = {
     {IDC_POPUP_MENU, L"PopupMenu", L"Menu"},
     {IDC_NO_ADJUST, L"Without colour adjustments", L"Backtick"},
 };
-constexpr uint32_t kFilterCount = 5, kBackgroundCount = 4;
+constexpr uint32_t kFilterCount = kZoomFilterCount, kBackgroundCount = 4;
 
 // The zoom levels. Below 1/64 only an image too large to be seen whole there goes (App::LowestLevel).
 const double kLadder[] = {1.0 / 256, 1.0 / 192, 1.0 / 128, 1.0 / 96, 1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 1.0 / 2,
@@ -411,8 +423,6 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     loader_.SetBudget(ramBudget_);
     gpuload::SetBusyPercent(int(settings_.gpuBusyPercent));
     view_.filter = settings_.filter;
-    view_.grid = settings_.grid;
-    view_.values = settings_.values;
     showInfo_ = settings_.info;
     showStatus_ = settings_.statusPanel;
     background_ = settings_.background;
@@ -422,6 +432,9 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (!shot_.gpuCodec.empty()) settings_.gpuDecode = shot_.gpuCodec != L"off" && shot_.gpuCodec != L"0";
     if (!shot_.igpu.empty()) settings_.igpu = shot_.igpu != L"off" && shot_.igpu != L"0";
     if (!shot_.colorManagement.empty()) settings_.colorManagement = shot_.colorManagement != L"off" && shot_.colorManagement != L"0";
+    if (!shot_.displayColors.empty()) settings_.monitorColors = ParseMonitorColors(shot_.displayColors);
+    if (!shot_.outOfGamut.empty()) settings_.fitGamut = shot_.outOfGamut != L"clip";
+    SetGamutFit(settings_.fitGamut);
     if (shot_.quality >= 1 && shot_.quality <= 100) settings_.saveQuality = shot_.quality;
     if (!shot_.rawDevelop.empty()) settings_.rawDevelop = shot_.rawDevelop != L"off" && shot_.rawDevelop != L"0";
     if (!shot_.lens.empty()) settings_.lensCorrection = shot_.lens != L"off" && shot_.lens != L"0";
@@ -440,20 +453,42 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     loader_.SetLens(settings_.lensCorrection);
     loader_.SetCameraColor(settings_.cameraColor);
     // --hdr-display: the display is HDR from the start, so a gain map's first decode is the HDR rendition already.
-    if (shot_.hdrPeak > 0) {
+    if (shot_.managedDisplay) {
         renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
         loader_.SetGainMapOutput(renderer_.DisplayHeadroom(), renderer_.DisplaySdrWhiteNits());
     }
     // Before any upload: those wait for the device, which is made after this.
     renderer_.SetStreamBudget(uint64_t(shot_.vramBudgetMB ? shot_.vramBudgetMB : settings_.vramBudgetMB) << 20);
     if (!shot_.filter.empty()) ParseFilter(shot_.filter, view_.filter);
-    if (!shot_.grid.empty()) view_.grid = shot_.grid != L"off" && shot_.grid != L"0";
+    if (!shot_.grid.empty())
+        settings_.zoomIn = shot_.grid != L"off" && shot_.grid != L"0" ? ZoomIn::Values : view_.filter == ZoomFilter::Nearest ? ZoomIn::Nearest
+                         : view_.filter == ZoomFilter::Linear ? ZoomIn::Linear : ZoomIn::Smooth;
+    if (!shot_.filter.empty() && SmoothFilter(view_.filter)) settings_.smoothFilter = view_.filter;
+    if (!shot_.zoomIn.empty()) ParseZoomIn(shot_.zoomIn, settings_.zoomIn);
+    if (shot_.upscale) settings_.zoomIn = ZoomIn::Upscaled;
+    if (settings_.zoomIn == ZoomIn::Upscaled && !UpscalerInstalled()) settings_.zoomIn = ZoomIn::Smooth;
+    shot_.upscale = settings_.zoomIn == ZoomIn::Upscaled;
     if (!shot_.statusPanel.empty()) showStatus_ = shot_.statusPanel != L"off" && shot_.statusPanel != L"0";
     if (!shot_.statusStyle.empty()) settings_.statusStyle = shot_.statusStyle == L"island" ? StatusStyle::Island : StatusStyle::Bar;
     if (!shot_.adjustStyle.empty()) settings_.adjustStyle = shot_.adjustStyle == L"classic" ? AdjustStyle::Classic : AdjustStyle::Pads;
+    if (!shot_.navigator.empty()) {
+        static const wchar_t* const kCorners[] = {L"top-left", L"top-right", L"bottom-left", L"bottom-right"};
+        settings_.navigator = shot_.navigator != L"off" && shot_.navigator != L"0";
+        for (uint32_t i = 0; i < 4; ++i)
+            if (shot_.navigator == kCorners[i]) settings_.navigatorCorner = Corner(i);
+    }
+    if (!shot_.continuous.empty()) {
+        static const wchar_t* const kNext[] = {L"left", L"right", L"above", L"below"};
+        settings_.continuous = shot_.continuous != L"off" && shot_.continuous != L"0";
+        for (uint32_t i = 0; i < 4; ++i)
+            if (shot_.continuous == kNext[i]) settings_.nextFrame = Edge(i);
+    }
+    if (!shot_.titleBar.empty()) settings_.titleBar = shot_.titleBar != L"off" && shot_.titleBar != L"0";
+    if (!shot_.fitUpscale.empty()) settings_.fitUpscale = shot_.fitUpscale != L"off" && shot_.fitUpscale != L"0";
     if (!shot_.pointerValue.empty()) settings_.pointerValue = shot_.pointerValue != L"off" && shot_.pointerValue != L"0";
     if (shot_.debugInfo) settings_.debugInfo = true;
     if (view_.filter != ZoomFilter::Nearest) lastSmooth_ = view_.filter;
+    TakeZoomIn(settings_.zoomIn);
     // 2) Window (hidden) and, in parallel, the Direct3D device on a background thread: NVIDIA driver
     //    start-up can take hundreds of ms, so the first frame is drawn with GDI and never waits for it.
     HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -484,7 +519,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     PlaceInitialWindow(firstImg);
     if (!shot_.out.empty()) {
         RECT r{0, 0, shot_.width, shot_.height};
-        AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
+        AddFrame(r);
         SetWindowPos(hwnd_, nullptr, 40, 40, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     // Settings > Open in full screen: from the window placed for the image (F11 goes back to it), before the image is
@@ -503,7 +538,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     // Show without activation first: the first WM_ACTIVATE initialises IME/text services (~100+ ms),
     // so the image is painted before that cost is paid.
     g_traceMessages = LogEnabled();
-    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_SHOWNA : SW_SHOWNOACTIVATE);  // (the second would restore a maximized one)
     g_traceMessages = false;
     UpdateWindow(hwnd_);
     GdiFlush();
@@ -646,10 +681,11 @@ void App::OnDeviceReady(bool ok)
         return;
     }
     swapReady_ = true;
-    if (shot_.hdrPeak > 0) renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
+    if (shot_.managedDisplay) renderer_.ForceHdrDisplay(shot_.hdrPeak, shot_.hdrWhite);
     hud_.Init(renderer_, DpiScale());
     Render();
     Log("GPU display active at %.1f ms", MsSinceProcessStart());
+    gpuDisplayAt_ = NowMs();
     // CUDA only now: it would otherwise contend with the D3D driver start-up.
     WarmUpGpuDecode();
     if (animated) StartAnimation();
@@ -681,7 +717,7 @@ void App::ResizeClient(int w, int h)
     clientW_ = w;
     clientH_ = h;
     if (swapReady_) renderer_.Resize(UINT(std::max(1, w)), UINT(std::max(1, h)));
-    if (autoFit_) AutoFit(false);
+    if (autoFit_) Refit();
     else ClampView();
     if (swapReady_ && IsWindowVisible(hwnd_)) {
         // Drawn here and now: the WM_PAINT of the resize would only present the same frame again (and wait for the
@@ -746,6 +782,37 @@ void App::WarmUpGpuDecode()
     bool exr = !currentPath_.empty() && IsExrName(currentPath_);
     for (size_t i = 0; i < files_.size() && !exr; ++i) exr = IsExrName(files_[i]);
     if (exr) exrgpu::StartInit();
+    KeepFramesForIgpu();
+}
+
+bool App::IgpuStarting()
+{
+    return igpu::GetState() == igpu::State::Starting || j2kgpu::GetState() == j2kgpu::State::Starting || jxlgpu::GetState() == jxlgpu::State::Starting ||
+           avifgpu::GetState() == avifgpu::State::Starting || heifgpu::GetState() == heifgpu::State::Starting || exrgpu::GetState() == exrgpu::State::Starting;
+}
+
+bool App::StartIsOver()
+{
+    constexpr double kMostMs = 5000;
+    if (!startOver_ && swapReady_)
+        startOver_ = !shot_.out.empty() || NowMs() - gpuDisplayAt_ > kMostMs ||
+                     (thumbsStarted_ && nvj2k::GetState() != nvj2k::State::Initializing && !IgpuStarting());
+    return startOver_;
+}
+
+// While the integrated GPU's engines start and another GPU draws the window, frames go on, each the last one again. Beside a
+// still window the two drivers can hold each other up for 0.45 s, and with them every Direct3D call of this process (a zoom
+// begun just then stood still that long) and CUDA's start (0.6 s instead of 0.15); seldom while frames are shown.
+void App::KeepFramesForIgpu()
+{
+    constexpr double kMostMs = 3000;  // (a start that hangs)
+    if (!renderer_.Discrete() || !shot_.out.empty() || !IgpuStarting()) {
+        if (igpuSince_) Log("frames kept coming for %.0f ms while the integrated GPU started", NowMs() - igpuSince_);
+        igpuSince_ = 0;
+        return;
+    }
+    if (!igpuSince_) igpuSince_ = NowMs();
+    if (NowMs() - igpuSince_ < kMostMs) InvalidateOverlay();
 }
 
 void App::GdiPaint()
@@ -758,12 +825,12 @@ void App::GdiPaint()
         if (image_) {
             // The first frames (GDI, nearest neighbour, before the GPU's) are drawn as stored until the monitor's
             // profile, read beside them (StartColorPrep), is there: they never wait for it. A shot converts.
-            const ColorConversion* conv = nullptr;
+            std::shared_ptr<const ColorConversion> conv;
             if (!shot_.out.empty() || ColorReady()) {
                 UpdateColorConversion();
-                conv = colorConv_.get();
+                conv = SrgbConversion();
             }
-            RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_, conv, image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
+            RenderViewBGRA(*GdiImage(), view_, w, h, bg, gdiBuffer_, conv.get(), image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
         }
         else gdiBuffer_.assign(size_t(w) * h, bg);
         BITMAPINFO bi{};
@@ -832,11 +899,11 @@ RECT WorkArea(HMONITOR mon)
 }
 }  // namespace
 
-RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client) const
+RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SIZE* client, SIZE least) const
 {
-    const int w = std::max(cw, 520), h = std::max(ch, 360);
+    const int w = std::max(cw, int(least.cx)), h = std::max(ch, int(least.cy));
     RECT r{0, 0, w, h};
-    AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_ACCEPTFILES, GetDpiForWindow(hwnd_));
+    AddFrame(r);
     const int ww = std::min<int>(r.right - r.left, wa.right - wa.left), wh = std::min<int>(r.bottom - r.top, wa.bottom - wa.top);
     if (client) *client = SIZE{w - (r.right - r.left - ww), h - (r.bottom - r.top - wh)};
     const int x = std::clamp<int>(corner ? c.x : c.x - ww / 2, wa.left, wa.right - ww);
@@ -844,8 +911,8 @@ RECT App::WindowRectFor(int cw, int ch, const RECT& wa, POINT c, bool corner, SI
     return RECT{x, y, x + ww, y + wh};
 }
 
-// The window sized to the first image (OpeningZoom), in the middle of the monitor the pointer is on; with Settings >
-// Remember window position, its top-left corner where the last window closed, while that monitor is still there (the
+// The window sized to the first image (OpeningZoom), or as Settings > Window size has it: as the last one was as it closed, or
+// always one size. In the middle of the monitor the pointer is on; with Settings > Remember window position, its top-left corner where the last window closed, while that monitor is still there (the
 // probe starts there and goes a little in: a window's rect starts in its invisible resize border, off a left edge).
 void App::PlaceInitialWindow(const Image* img)
 {
@@ -864,9 +931,36 @@ void App::PlaceInitialWindow(const Image* img)
         cw = int(std::ceil(img->FullWidth() * z));
         ch = int(std::ceil(img->FullHeight() * z));
     }
+    SIZE least{520, 360};
+    bool maximized = false;
+    if (settings_.windowSize == WindowSize::Fixed || (settings_.windowSize == WindowSize::Last && settings_.lastW > 0)) {
+        const bool last = settings_.windowSize == WindowSize::Last;
+        cw = last ? settings_.lastW : settings_.windowW;
+        ch = last ? settings_.lastH : settings_.windowH;
+        maximized = last && settings_.lastMaximized;
+        least = SIZE{1, 1};  // (WM_GETMINMAXINFO's is enough: it is what was asked for)
+    }
     if (!corner) at = POINT{(wa.left + wa.right) / 2, (wa.top + wa.bottom) / 2};
-    const RECT r = WindowRectFor(cw, ch, wa, at, corner);
-    SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    const RECT r = WindowRectFor(cw, ch, wa, at, corner, nullptr, least);
+    SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE | (settings_.titleBar ? 0 : SWP_FRAMECHANGED));  // (its client area then too if the size is no other)
+    if (!maximized) return;
+    // Maximized without ShowWindow, which would show it now, still empty, and activate it: the state, the place it goes back
+    // to, then its rectangle as Windows makes a maximized one.
+    SetWindowLongW(hwnd_, GWL_STYLE, GetWindowLongW(hwnd_, GWL_STYLE) | WS_MAXIMIZE);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(mon, &mi);
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    wp.showCmd = SW_HIDE;
+    wp.ptMinPosition = wp.ptMaxPosition = POINT{-1, -1};
+    wp.rcNormalPosition = r;  // from the work area's corner (as SaveWindowPosition reads it)
+    OffsetRect(&wp.rcNormalPosition, mi.rcMonitor.left - mi.rcWork.left, mi.rcMonitor.top - mi.rcWork.top);
+    SetWindowPlacement(hwnd_, &wp);
+    const UINT dpi = GetDpiForWindow(hwnd_);
+    const int bx = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi),
+              by = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    SetWindowPos(hwnd_, nullptr, wa.left - bx, wa.top - by, wa.right - wa.left + 2 * bx, wa.bottom - wa.top + 2 * by,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 // The window sized so its client area shows the image at zoom whole (520 x 360 at least, the work area at most), its
@@ -909,12 +1003,12 @@ void App::FitWindowToImage()
 }
 
 // Settings > Fit the window on Next / Previous: the window as a file opens in (OpeningZoom), the view fitted to
-// it. Not with the browse list up, in full screen, maximized or minimized.
+// it. Not with the browse list up, in full screen, maximized or minimized, nor fitted to the width (W): the window keeps its own.
 void App::SizeWindowToNext()
 {
-    if (!image_ || !shot_.out.empty() || fullscreen_ || browse_.on || !IsWindowVisible(hwnd_) || IsZoomed(hwnd_) || IsIconic(hwnd_)) return;
+    if (!image_ || !shot_.out.empty() || (autoFit_ && fitWidth_) || fullscreen_ || browse_.on || !IsWindowVisible(hwnd_) || IsZoomed(hwnd_) || IsIconic(hwnd_)) return;
     SizeWindowToImage(OpeningZoom(DisplayWidth(), DisplayHeight(), WorkArea(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST))));
-    AutoFit(false);
+    AutoFit(settings_.fitUpscale);
     Invalidate();
 }
 
@@ -928,17 +1022,21 @@ void KeepJpegStripTuning()
 }
 
 // Settings > Remember window position: the window's top-left corner as it is in a window (maximized, minimized or in
-// full screen: as it was before), into Deneb.ini as it closes.
+// full screen: as it was before), into Deneb.ini as it closes. Settings > Window size, as the last window: its size so, and
+// whether it was maximized.
 void App::SaveWindowPosition()
 {
-    if (!settings_.rememberPosition || !shot_.out.empty()) return;
+    const bool size = settings_.windowSize == WindowSize::Last;
+    if ((!settings_.rememberPosition && !size) || !shot_.out.empty()) return;
     RECT r{};
+    bool maximized = false;
     if (!fullscreen_ && !IsZoomed(hwnd_) && !IsIconic(hwnd_)) {
         GetWindowRect(hwnd_, &r);
     } else {
         WINDOWPLACEMENT wp{sizeof(wp)};
         if (fullscreen_) wp = placement_;
         else if (!GetWindowPlacement(hwnd_, &wp)) return;
+        maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED));
         // Workspace coordinates: from the corner of the work area, not of the monitor, when the taskbar is at its top
         // or left.
         r = wp.rcNormalPosition;
@@ -946,10 +1044,20 @@ void App::SaveWindowPosition()
         if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi))
             OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
     }
-    settings_.windowX = r.left;
-    settings_.windowY = r.top;
-    settings_.windowPosSet = true;
-    settings_.Save(L"window-position");
+    if (settings_.rememberPosition) {
+        settings_.windowX = r.left;
+        settings_.windowY = r.top;
+        settings_.windowPosSet = true;
+        settings_.Save(L"window-position");
+    }
+    if (size) {
+        RECT frame{};
+        AddFrame(frame);
+        settings_.lastW = std::max<int>(100, (r.right - r.left) - (frame.right - frame.left));
+        settings_.lastH = std::max<int>(100, (r.bottom - r.top) - (frame.bottom - frame.top));
+        settings_.lastMaximized = maximized;
+        settings_.Save(L"window-last-size");
+    }
 }
 
 void App::OpenPath(const std::wstring& path)
@@ -967,6 +1075,7 @@ void App::OpenPath(const std::wstring& path)
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsAvifName(p)) avifgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsHeifName(p)) heifgpu::StartInit();
     if (swapReady_ && settings_.gpuDecode && settings_.igpu && IsExrName(p)) exrgpu::StartInit();
+    if (swapReady_) KeepFramesForIgpu();
     StopAnimation();
     ResetPages();
     // Images picked in the browse list are the folder's: another folder opened lets go of them (the same folder: kept).
@@ -977,7 +1086,10 @@ void App::OpenPath(const std::wstring& path)
     navDir_ = 1;
     currentPath_ = p;
     autoFit_ = true;
+    fitWidth_ = midFitWidth_ = false;
     original_.reset();
+    stripTo_.clear();
+    stripMiddle_ = -1;
     loader_.Request({p});
     if (EntryPtr e = loader_.Get(p)) ShowEntry(e);
     else { shown_.reset(); image_.reset(); gpu_.reset(); }
@@ -1030,8 +1142,22 @@ void App::FileXmp::Refresh()
     rating = xmp.Rating();
     label = xmp.Label();
     tags = xmp.Tags();
+    areas.reset();
     xmp.Adjustment(kept);
     lines = xmp.Describe();
+}
+
+void App::FileXmp::Read()
+{
+    Refresh();
+    if (!xmp.Original(original)) original = kept;
+}
+
+void App::FileXmp::Keep(const AdjustSet& set, bool cameraRaw)
+{
+    xmp.SetAdjustment(set, cameraRaw);
+    xmp.SetOriginal(original);
+    Refresh();
 }
 
 const App::FileXmp* App::XmpOf(const std::wstring& file) const
@@ -1049,7 +1175,7 @@ App::FileXmp& App::XmpFor(const std::wstring& file)
         it->second.sidecar = sidecar;
         if (sidecar) it->second.sidecarName = FileNameOf(XmpSidecarOf(file));
         if (!packet.empty()) it->second.xmp.Parse(packet);
-        it->second.Refresh();
+        it->second.Read();
     }
     TakeSidecarNow(it->second, file);  // about to change: with the newer sidecar's rating and label
     return it->second;
@@ -1108,7 +1234,7 @@ void App::TakeXmp(const std::wstring& source, const Image& img)
     fx.sidecar = !img.xmpSidecar.empty();
     fx.sidecarName = FileNameOf(img.xmpSidecar);
     if (!img.xmp.empty()) fx.xmp.Parse(img.xmp);
-    fx.Refresh();
+    fx.Read();
     if (img.xmpSidecarLater) {
         fx.sidecarLater = true;
         if (!shot_.out.empty()) TakeSidecarNow(fx, file);  // a screenshot is one frame: now
@@ -1183,7 +1309,7 @@ void App::SetLabel(const std::wstring& wanted)
 
 int App::InfoLinkAt(int x, int y) const
 {
-    if (!showInfo_) return -1;
+    if (!showInfo_ && !slider_.infoHeld) return -1;
     for (size_t i = 0; i < infoLinks_.size(); ++i) {
         const D2D1_RECT_F& r = infoLinks_[i].first;
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return int(i);
@@ -1193,13 +1319,28 @@ int App::InfoLinkAt(int x, int y) const
 
 int App::StarAt(int x, int y) const
 {
-    if (!showInfo_ || infoStars_.size() != 5) return 0;
+    if ((!showInfo_ && !slider_.infoHeld) || infoStars_.size() != 5) return 0;
     for (size_t i = 0; i < infoStars_.size(); ++i) {
         const D2D1_RECT_F& r = infoStars_[i];
         const float pad = 2.0f;  // the stars touch: between two the right one
         if (x >= r.left - pad && x < r.right + (i + 1 < infoStars_.size() ? 0.0f : pad) && y >= r.top - pad && y < r.bottom + pad) return int(i) + 1;
     }
     return 0;
+}
+
+bool App::InfoPress(int x, int y)
+{
+    if (const int star = StarAt(x, y); star > 0) {  // the rating; its own star again: none
+        const FileXmp* fx = XmpOf(ShownFile());
+        SetRating(fx && fx->rating == star ? 0 : star);
+        return true;
+    }
+    if (const int link = InfoLinkAt(x, y); link >= 0) {  // the GPS place: the map
+        const std::wstring& url = infoLinks_[size_t(link)].second;
+        if (INT_PTR(ShellExecuteW(hwnd_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) Toast(L"Cannot open the map", 2000);
+        return true;
+    }
+    return false;
 }
 
 bool App::XmpEditable()
@@ -1213,7 +1354,9 @@ std::shared_ptr<const Xmp> App::SourceXmp() const
     if (!fx) return nullptr;
     auto out = std::make_shared<Xmp>(fx->xmp);
     out->SetAdjustment({});
+    out->SetOriginal({});
     out->DropPixelFields();
+    out->AreasAsShown(StoredTurn(), SourceWidth(), SourceHeight());
     if (ShownPage() != 0) out->MapRegions([](double&, double&, double&, double&) { return false; }, 0, 0);  // the first page's
     if (out->Empty()) return nullptr;
     return out;
@@ -1224,6 +1367,13 @@ void App::OnLoaded()
 {
     if (currentPath_.empty()) return;
     if (pageThumbsStarted_) pageThumbs_.Retry();  // the page row's thumbnails of pages the loader was reading
+    if (!stripTo_.empty() && stripTo_ == CurrentSource() && image_)  // (continuous frames: one that cannot be read is passed over)
+        if (const EntryPtr to = loader_.Get(stripTo_); to && !to->image) {
+            StripStay();
+            RequestAround();
+            Invalidate();
+            return;
+        }
     EntryPtr e = loader_.GetShowable(CurrentSource());
     const EntryState now = loader_.State(e);
     if (now.done && !now.uploading) {
@@ -1256,13 +1406,28 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     if (preview && !now.preview && now.image) preview = false;  // the image came meanwhile, and took the preview's place
     if (!shot_.out.empty() && !preview && now.done && !now.image && e->path == CurrentSource())
         ShotFailed(L"cannot open " + currentPath_ + L": " + Utf8ToWide(now.error.empty() ? "decode failed" : now.error));
+    // The frame the view was moved onto (continuous frames): it stays where it is on screen, not fitted nor put where the last was.
+    StripFrame place;
+    bool placed = false;
+    if (!stripTo_.empty() && stripTo_ == e->path)
+        if (const ImagePtr& to = preview ? now.preview : now.image) placed = StripPlace(e->path, *to, place);
+    if (!placed || !preview) stripTo_.clear();
+    const std::wstring stripFrom = placed ? ShownPath() : std::wstring();
+    const ViewState viewWas = view_;
+    if (!placed && !(shown_ && shown_->path == e->path)) {
+        stripMiddle_ = -1;
+        stripRoiOf_.clear();
+    }
     StopAnimation();
-    if (!shown_ || _wcsicmp(SourceFile(shown_->path).c_str(), SourceFile(e->path).c_str()) != 0) {
+    const bool sameFile = shown_ && !_wcsicmp(SourceFile(shown_->path).c_str(), SourceFile(e->path).c_str());
+    if (!sameFile) {
         if (tagDrag_ >= 0) TagRelease(true);
         tagSel_ = tagHot_ = -1;  // another file: its own tags
         tagClick_ = false;
     }
     const ImagePtr prev = image_;
+    const bool stillIt = prev && (shown_ ? shown_->path : reloaded_) == e->path;
+    reloaded_.clear();
     shown_ = e;
     shownIsPreview_ = preview;
     original_.reset();
@@ -1272,8 +1437,14 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     const bool savedOverThis = !savedOver_.empty() && !_wcsicmp(e->path.c_str(), savedOver_.c_str());
     if (!preview && savedOverThis) {
         // Just saved over itself with its brightness / contrast, or turned: that is in the file, this image has it.
+        // (Kept in its XMP instead, as FinishOutput read it again: applied as when it was opened.)
         adjusts_.erase(ToLower(savedOver_));
         orients_.erase(ToLower(savedOver_));
+        FileAdjust now;
+        now.set = XmpFor(savedOver_).kept;
+        now.own = savedOwn_;
+        if (e->image && !e->image->IsCmyk()) now.set.curves[kCurveK] = Curve{};
+        if (!now.set.Empty() || !now.own.Empty()) adjusts_[ToLower(savedOver_)] = now;
         savedOver_.clear();
     }
     const ImagePtr img = preview ? now.preview : now.image;
@@ -1295,16 +1466,46 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
         // that is the same size).
         const bool sameShown = prev && (OrientationSwaps(prevOrient) ? prev->FullHeight() : prev->FullWidth()) == DisplayWidth() &&
                                (OrientationSwaps(prevOrient) ? prev->FullWidth() : prev->FullHeight()) == DisplayHeight();
+        const bool hadRoi = hasRoi_;
         if (!sameSize) {
             hasRoi_ = false;
             if (view_.channelMode > image_->srcChannels &&
                 !(view_.channelMode == 4 && (image_->srcChannels == 2 || image_->srcChannels == 4 || image_->IsCmyk())))
                 view_.channelMode = 0;
         }
-        fitted = autoFit_ || !sameShown;
-        if (fitted) AutoFit(false);
-        ClampView();
+        if (!autoFit_) fitWidth_ = false;  // (zoomed since)
+        fitted = !placed && (autoFit_ || !sameShown);
+        if (prev && fitted && !autoFit_ && sameFile && Comic()) {
+            // Zoomed into a comic book whose pages are not all of one size: this one as wide on screen as the last, at the
+            // same place of it.
+            const double was = OrientationSwaps(prevOrient) ? prev->FullHeight() : prev->FullWidth(),
+                         high = OrientationSwaps(prevOrient) ? prev->FullWidth() : prev->FullHeight();
+            const double x = (clientW_ * 0.5 - view_.originX) / (was * view_.zoom), y = (clientH_ * 0.5 - view_.originY) / (high * view_.zoom);
+            view_.zoom = std::clamp(view_.zoom * was / DisplayWidth(), MinZoom(), kMaxZoom);
+            view_.originX = clientW_ * 0.5 - x * DisplayWidth() * view_.zoom;
+            view_.originY = clientH_ * 0.5 - y * DisplayHeight() * view_.zoom;
+            fitted = false;
+        }
+        // Enlarged to the window with that option, but for a page or the full image of a file taken back to 100% (Reset zoom).
+        if (fitted && fitWidth_ && stillIt) Refit();  // (its full image after the preview, or read again: where it was panned to)
+        else if (fitted) AutoFit(settings_.fitUpscale && (!sameFile || !autoFit_ || fitUpscale_));
+        if (placed) {
+            if (stripFrom != e->path) {
+                hasRoi_ = hadRoi;
+                StripParkRoi(stripFrom);
+                StripTakeRoi(e->path);
+            }
+            StripRebase(place, prev.get());
+        } else {
+            ClampView();
+        }
         FitStretch();
+        if (placed && StripSharesWindow(*prev, *img)) {  // the strip goes on through the same values' window
+            std::copy(viewWas.lo, viewWas.lo + 4, view_.lo);
+            std::copy(viewWas.hi, viewWas.hi + 4, view_.hi);
+            std::copy(viewWas.mid, viewWas.mid + 3, view_.mid);
+            view_.colorManage = viewWas.colorManage;
+        }
         if (!preview) AutoColorOnOpen(savedOverThis);
         if (!preview && bandsAsked_) SayBands(*img);
     } else {
@@ -1316,6 +1517,7 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     if (!preview && img && img->animated && displayReady_) StartAnimation();
     if (swapReady_ && !preview && img && !img->tiles && img->format == "TIFF" && img->details.rfind("JPEG", 0) == 0) WarmUpGpuDecode();
     if (!preview && img) pageCount_ = img->pageCount;  // a page that cannot be read keeps the count (the others can)
+    else if (!preview && e->pages) pageCount_ = e->pages;  // (a comic book opened on one)
     if (pagePlaying_) SetTimer(hwnd_, TIMER_PAGE, kPageMs, nullptr);  // the next page once this one has been up a while
     UpdateTitle();
     if (browse_.on && !preview) BrowseShown(e);
@@ -1344,7 +1546,8 @@ void App::Navigate(int target, bool request)
         return;
     }
     if (target == index_ && shown_) return;
-    sizeOnShow_ = settings_.resizeOnNext;  // Settings > Fit the window on Next / Previous (ShowEntry)
+    if (!stripGoing_) stripTo_.clear();
+    sizeOnShow_ = settings_.resizeOnNext && !stripGoing_;  // Settings > Fit the window on Next / Previous (ShowEntry)
     StopAnimation();
     ResetPages();
     navDir_ = target >= index_ ? 1 : -1;
@@ -1367,7 +1570,10 @@ void App::Navigate(int target, bool request)
 void App::RequestAround()
 {
     if (files_.empty() || index_ < 0) return;
+    KeepComic(currentPath_);
     std::vector<std::wstring> want{CurrentSource()};
+    // Continuous frames: the two on either side are on screen with this one, first those next to it.
+    const bool strip = settings_.continuous;
     // A camera RAW's second page (the camera's picture) only when asked for: read ahead, every RAW opened would decode
     // a 25 to 45 MP JPEG beside it (a tenth of a second, 100 MB of the cache).
     if (MultiPage() && !IsRawFileName(currentPath_)) {
@@ -1377,9 +1583,13 @@ void App::RequestAround()
             if (pagePlaying_) p = (p % pages + pages) % pages;
             if (p >= 0 && p < pages && p != int(page_)) want.push_back(PageSource(currentPath_, uint32_t(p)));
         };
-        page(int(page_) + pageDir_);
-        page(int(page_) + 2 * pageDir_);
-        page(int(page_) - pageDir_);
+        // (A comic book's are turned faster, and as it is riffled through a few are passed while one is put on the GPU.)
+        const int ahead = !Comic() ? 2 : riffle_.dir || riffle_.coast ? 8 : 3;
+        if (strip)
+            for (int k = 1; k <= 2; ++k)
+                for (const int side : {pageDir_, -pageDir_}) page(int(page_) + side * k);
+        for (int k = strip ? 3 : 1; k <= ahead; ++k) page(int(page_) + k * pageDir_);
+        if (!strip) page(int(page_) - pageDir_);
     }
     const int n = int(files_.size());
     // With Settings > Loop through the folder the ones round the end too, so going round is as quick as going on.
@@ -1388,6 +1598,9 @@ void App::RequestAround()
         if (i < 0 || i >= n || i == index_) return;
         if (std::find(want.begin(), want.end(), files_[size_t(i)]) == want.end()) want.push_back(files_[size_t(i)]);
     };
+    if (strip && !(MultiPage() && !IsRawFileName(currentPath_)))
+        for (int k = 1; k <= 2; ++k)
+            for (const int side : {navDir_, -navDir_}) readAhead(index_ + side * k);
     for (int k = 1; k <= 3; ++k) readAhead(index_ + navDir_ * k);
     readAhead(index_ - navDir_);
     const size_t nearEnd = want.size();
@@ -1396,6 +1609,7 @@ void App::RequestAround()
     // play), so that those farther away are let go as it moves. Loader::Request keeps to the budget as they decode. Only
     // once a page of it is on screen and the window is painted: nothing of this before the first frame.
     if (MultiPage() && !IsRawFileName(currentPath_) && firstPaintMs_ > 0 && image_ && ShownFile() == currentPath_) {
+        if (shot_.out.empty() && Comic()) StartPageThumbs();
         const int pages = int(pageCount_);
         const uint64_t page = std::max<uint64_t>(1, image_->TotalBytes()), room = ramBudget_ / 10 * 9,
                        nearBytes = uint64_t(nearEnd) * page * 2;
@@ -1439,13 +1653,18 @@ void App::UpdateTitle()
     std::wstring t;
     if (!currentPath_.empty()) {
         t = FileNameOf(currentPath_);
-        if (MultiPage()) t += L" (page " + std::to_wstring(page_ + 1) + L"/" + std::to_wstring(pageCount_) + L")";
+        if (MultiPage()) {
+            const std::wstring name = IsComicName(currentPath_) ? ComicPageName(currentPath_, page_) : std::wstring();
+            t += L" (page " + std::to_wstring(page_ + 1) + L"/" + std::to_wstring(pageCount_) + (name.empty() ? L"" : L": " + name) + L")";
+        }
         if (original_) t += L" (cropped)";
         if (files_.size() > 1) t += L"  [" + std::to_wstring(index_ + 1) + L"/" + std::to_wstring(files_.size()) + L"]";
         t += L" - ";
     }
     t += L"Deneb";
+    title_ = t;
     SetWindowTextW(hwnd_, t.c_str());
+    if (captionHot_ >= 0) InvalidateOverlay();
 }
 
 // ---------------------------------------------------------------------------------------------- animation
@@ -1457,8 +1676,8 @@ void App::StartAnimation()
 {
     StopAnimation();
     const ImagePtr still = shownIsPreview_ ? nullptr : loader_.ImageOf(shown_);
-    if (!still || !still->animated || original_ || (!shot_.out.empty() && !shot_.pageRow))
-        return;  // (a shot: a still, but for --page-row: the frames' row)
+    if (!still || !still->animated || original_ || (!shot_.out.empty() && !shot_.pageRow && shot_.continuous.empty()))
+        return;  // (a shot: a still, but for --page-row: the frames' row, and --continuous)
     ++animToken_;
     animIndex_ = 0;
     animDueMs_ = -1;
@@ -1479,12 +1698,12 @@ void App::StopAnimation()
     ++animToken_;
     animGpu_.reset();  // gpu_ keeps it while the last frame stays on screen
     animDueMs_ = -1;
-    animWaiting_ = animStep_ = false;
+    animWaiting_ = animStep_ = animHeld_ = animHoldOff_ = false;
 }
 
 void App::OnAnimTick(WPARAM token)
 {
-    if (token != animToken_ || !player_.Active() || animPaused_ || animDueMs_ < 0) return;
+    if (token != animToken_ || !player_.Active() || animPaused_ || animHeld_ || animDueMs_ < 0) return;
     if (NowMs() < animDueMs_ - 1.0) {  // a tick from an earlier Arm: wait for the current one
         clock_.Arm(animDueMs_, animToken_);
         return;
@@ -1499,7 +1718,7 @@ void App::OnAnimNotify(WPARAM token)
     if (animDueMs_ < 0 && player_.FirstDelay(first)) {
         animDelay_ = first;
         animDueMs_ = animShownMs_ + first;
-        if (!animPaused_) clock_.Arm(animDueMs_, animToken_);
+        if (!animPaused_ && !animHeld_) clock_.Arm(animDueMs_, animToken_);
     }
     if (animStep_) {
         AnimFrame f;
@@ -1563,14 +1782,20 @@ void App::ShowAnimFrame(AnimFrame& f)
     } else {
         gpu_.reset();  // software display paints image_
     }
+    StripFrame place;  // (continuous frames: the one the view was moved onto stays where it is)
+    const StripKind strip = stripToFrame_ == int(f.index) ? StripNow() : StripKind::None;
+    const bool placed = strip == StripKind::Frames && StripPlaceOf(strip, int(f.index), place);
+    stripToFrame_ = -1;
+    if (!placed) stripMiddle_ = -1;
     ImagePtr prev = std::move(image_);
     image_ = std::move(f.image);
     animIndex_ = f.index;
+    if (placed) StripRebase(place, prev.get());
     animDelay_ = f.delayMs;
     animShownMs_ = NowMs();
     if (!prev || prev->width != image_->width || prev->height != image_->height) {
         hasRoi_ = false;
-        if (autoFit_) AutoFit(false);
+        if (autoFit_) Refit();
         ClampView();
     }
     if (prev && prev != loader_.ImageOf(shown_)) player_.Recycle(std::move(prev));
@@ -1590,13 +1815,21 @@ void App::ToggleAnimPause()
         clock_.Cancel();
         animWaiting_ = false;
     } else {
-        // Not timed yet when frame 1's delay never arrived (a step back right after playback started): play on
-        // from the frame on screen.
-        double first = 0;
-        animDueMs_ = NowMs() + (animDueMs_ >= 0 || !player_.FirstDelay(first) ? animDelay_ : first);
-        clock_.Arm(animDueMs_, animToken_);
+        animHeld_ = false;
+        animHoldOff_ = true;  // (with the pointer over the row: asked for, it plays there too)
+        PlayAnimation();
     }
     Toast(animPaused_ ? L"Animation paused" : L"Animation playing", 800);
+}
+
+void App::PlayAnimation()
+{
+    player_.PlayOn();
+    // Not timed yet when frame 1's delay never arrived (a step back right after playback started): play on
+    // from the frame on screen.
+    double first = 0;
+    animDueMs_ = NowMs() + (animDueMs_ >= 0 || !player_.FirstDelay(first) ? animDelay_ : first);
+    clock_.Arm(animDueMs_, animToken_);
 }
 
 void App::StepFrame(int dir)
@@ -1685,6 +1918,7 @@ void App::ResetPages()
 {
     PageRowHide();
     pageRow_.appear = 0;  // another file's: gone at once
+    if (pageThumbsStarted_) pageThumbs_.ChangeReach(12);  // (no more of a whole comic book's)
     SetPagePlay(false);
     page_ = 0;
     pageCount_ = 0;
@@ -1694,6 +1928,7 @@ void App::ResetPages()
 void App::ShowPage(uint32_t page, int dir)
 {
     if (!MultiPage() || page >= pageCount_ || page == page_ || currentPath_.empty()) return;
+    if (!stripGoing_) stripTo_.clear();
     pageDir_ = dir ? dir : page > page_ ? 1 : -1;
     page_ = page;
     EntryPtr cached = loader_.Get(CurrentSource());
@@ -1743,6 +1978,10 @@ void App::StepPageOrFrame(int dir)
     }
     if (!MultiPage()) return;
     SetPagePlay(false);
+    if (riffle_.dir || riffle_.coast) {  // a page at a time again
+        pageRow_.fling = false;
+        riffle_ = Riffle{};
+    }
     const int target = int(page_) + dir;
     if (target < 0 || target >= int(pageCount_)) Toast(target < 0 ? L"First page" : L"Last page", 900);
     else ShowPage(uint32_t(target));
@@ -1779,8 +2018,17 @@ void App::TogglePlay()
 void App::AutoFit(bool allowUpscale)
 {
     if (!image_) return;
-    fitUpscale_ = allowUpscale;
     const double vw = clientW_, vh = clientH_, iw = DisplayWidth(), ih = DisplayHeight();
+    if (fitWidth_) {  // from its top, where it is higher than the window (from the side the strip begins at, where wider); else in the middle
+        fitHeight_ = FitsHeight();
+        view_.zoom = SideZoom();
+        const double spareX = vw - iw * view_.zoom, spareY = vh - ih * view_.zoom;
+        view_.originX = spareX >= 0 || !fitHeight_ ? spareX * 0.5 : StripSign() > 0 ? 0.0 : spareX;
+        view_.originY = spareY >= 0 || fitHeight_ ? spareY * 0.5 : 0.0;
+        ClampView();
+        return;
+    }
+    fitUpscale_ = allowUpscale;
     double z = FitZoom();
     if (!allowUpscale) z = std::min(z, 1.0);
     view_.zoom = std::min(z, kMaxZoom);
@@ -1789,10 +2037,76 @@ void App::AutoFit(bool allowUpscale)
     ClampView();
 }
 
+void App::Refit()
+{
+    if (!fitWidth_ || !image_) { AutoFit(settings_.fitUpscale && fitUpscale_); return; }
+    if (fitHeight_ != FitsHeight()) { AutoFit(true); return; }  // (the strip goes the other way now, or the window has another shape)
+    // To the width: what is at the window's top stays there; to the height: what is at its left.
+    const double z = SideZoom();
+    view_.originX = fitHeight_ ? view_.originX * z / view_.zoom : (clientW_ - DisplayWidth() * z) * 0.5;
+    view_.originY = fitHeight_ ? (clientH_ - DisplayHeight() * z) * 0.5 : view_.originY * z / view_.zoom;
+    view_.zoom = z;
+    ClampView();
+}
+
+void App::FitWhole(bool allowUpscale)
+{
+    autoFit_ = true;
+    fitWidth_ = midFitWidth_ = false;
+    AutoFit(allowUpscale);
+}
+
+// View > Fit to width (W): the image as wide as the window, or as high (FitsHeight), small ones enlarged, and every one
+// after it, until the zoom is changed or the whole image is fitted (F, 0). With continuous frames it is the side across the
+// strip, which goes on beyond the window: from the whole image it begins at the top (or the side the strip begins at);
+// zoomed in, what is at the window's middle stays there.
+void App::FitToWidth()
+{
+    if (!image_) return;
+    const bool whole = autoFit_ && !fitWidth_, already = autoFit_ && fitWidth_;
+    const double ix = (clientW_ * 0.5 - view_.originX) / view_.zoom, iy = (clientH_ * 0.5 - view_.originY) / view_.zoom;
+    autoFit_ = fitWidth_ = true;
+    midFitWidth_ = false;
+    if (already) {
+        Refit();
+    } else {
+        AutoFit(true);
+        if (!whole) {
+            if (fitHeight_) view_.originX = clientW_ * 0.5 - ix * view_.zoom;
+            else view_.originY = clientH_ * 0.5 - iy * view_.zoom;
+            ClampView();
+        }
+    }
+    Invalidate();
+}
+
+void App::SetFitUpscale(bool on)
+{
+    settings_.fitUpscale = on;
+    Remember(L"fit-upscale");
+    if (autoFit_ && !fitWidth_) AutoFit(on);
+    Log("small images %s", on ? "enlarged to the window" : "at 100%");
+    Toast(on ? L"Images smaller than the window are enlarged to it" : L"Images smaller than the window open at 100 %", 1500);
+    Invalidate();
+}
+
 // The zoom at which the whole image just fits the window.
 double App::FitZoom() const
 {
     return std::min(std::max(clientW_, 1) / double(DisplayWidth()), std::max(clientH_, 1) / double(DisplayHeight()));
+}
+
+// Frames joined: the side across the strip, whatever the image's shape. Continuous frames off: the image's shape in the
+// window alone, the side it meets first, so that all of it is seen.
+bool App::FitsHeight() const
+{
+    if (settings_.continuous) return StripAcross();
+    return image_ && double(clientH_) * DisplayWidth() < double(clientW_) * DisplayHeight();
+}
+
+double App::SideZoom() const
+{
+    return std::min(FitsHeight() ? std::max(clientH_, 1) / double(DisplayHeight()) : std::max(clientW_, 1) / double(DisplayWidth()), kMaxZoom);
 }
 
 // How far out the view goes: the whole of the image can always be seen.
@@ -1802,10 +2116,14 @@ double App::LowestLevel() const { return std::min(kLowestLevel, FitZoom()); }
 void App::ClampView()
 {
     if (!image_) return;
-    const double vw = clientW_, vh = clientH_;
-    const double w = DisplayWidth() * view_.zoom, h = DisplayHeight() * view_.zoom;
-    view_.originX = w <= vw ? (vw - w) * 0.5 : std::clamp(view_.originX, vw - w, 0.0);
-    view_.originY = h <= vh ? (vh - h) * 0.5 : std::clamp(view_.originY, vh - h, 0.0);
+    if (const StripKind strip = StripNow(); strip != StripKind::None) {
+        ClampStrip(strip);
+    } else {
+        const double vw = clientW_, vh = clientH_;
+        const double w = DisplayWidth() * view_.zoom, h = DisplayHeight() * view_.zoom;
+        view_.originX = w <= vw ? (vw - w) * 0.5 : std::clamp(view_.originX, vw - w, 0.0);
+        view_.originY = h <= vh ? (vh - h) * 0.5 : std::clamp(view_.originY, vh - h, 0.0);
+    }
     if (view_.zoom >= 1.0) {  // pixel-aligned cells for crisp nearest-neighbour
         view_.originX = std::round(view_.originX);
         view_.originY = std::round(view_.originY);
@@ -2014,7 +2332,7 @@ void App::FitStretch()
     lockApplied_ = false;
     stretchFlat_ = false;
     // (A lock is a stretch: a gray view's alone, as ShownStretch has it.)
-    if (lock_.on && StretchView() && img.type == lock_.type && img.NominalMax() == lock_.nominal && img.isGray == lock_.gray) {
+    if (lock_.on && StretchView() && img.type == lock_.type && (img.NominalMax() == lock_.nominal || (img.depthGuessed && lock_.guessed)) && img.isGray == lock_.gray) {
         std::copy(lock_.lo, lock_.lo + 4, view_.lo);
         std::copy(lock_.hi, lock_.hi + 4, view_.hi);
         std::copy(lock_.mid, lock_.mid + 3, view_.mid);
@@ -2052,7 +2370,9 @@ void App::FitStretch()
         // A gray view's alone and a Bayer frame's sites (ShownStretch): a gray image's one channel, or one channel of a
         // colour image shown by itself, fitted to that channel's own statistics (unlinked; a frame's sites each by their
         // colour's, so its sky comes out grey and not as green as the sensor saw it).
-        const Stretch st = AutoStretch(img, stretchStats_, false);
+        StretchStats stats = stretchStats_;
+        if (img.depthGuessed) stats.base1 = std::max(stats.base1, StripNominal(img));  // (room for the deepest frame of a strip)
+        const Stretch st = AutoStretch(img, stats, false);
         view_.colorManage = false;
         for (int c = 0; c < 3; ++c) {
             view_.lo[c] = st.lo[c];
@@ -2079,7 +2399,7 @@ void App::FitStretch()
         for (uint32_t c = 0; c < std::min(img.channels, 3u); ++c)
             if (img.maxV[c] > 1.0f || img.minV[c] < 0.0f) useAuto = true;
     }
-    float lo = 0, hi = nominal;
+    float lo = 0, hi = float(StripNominal(img));
     if (useAuto) {
         const uint32_t colorCh = img.isGray ? 1u : img.IsRawBayer() ? 3u : img.channels;  // a mosaic's statistics are of its demosaiced pixels
         lo = img.minV[0];
@@ -2839,33 +3159,48 @@ void App::CopySelection()
 // Copy view (Ctrl+Shift+C): the part of the image the window shows, as Deneb draws it there (zoom, rotation, filter,
 // adjustments, colour map, pixel grid and values), drawn again on its own, nothing that is drawn over it (marks,
 // panels, icons): an sRGB bitmap. The image's colours go to sRGB's, not the monitor's; an HDR image is as on an SDR
-// monitor.
-void App::CopyView()
+// monitor. Of continuous frames, those beside it that are drawn from their pixels as well (not the thumbnails).
+bool App::ViewPixels(std::vector<uint8_t>& rgb, uint32_t& cw, uint32_t& ch, bool& partial, const wchar_t*& why)
 {
-    if (!image_ || !gpu_ || !swapReady_) { Toast(L"Copy view: no image on screen"); return; }
-    const double t0 = NowMs();
+    if (!image_ || !gpu_ || !swapReady_) { why = L"Copy view: no image on screen"; return false; }
     const int w = int(renderer_.Width()), h = int(renderer_.Height());
-    const double right = view_.originX + DisplayWidth() * view_.zoom, bottom = view_.originY + DisplayHeight() * view_.zoom;
-    const int x0 = std::clamp(int(std::lround(view_.originX)), 0, w), y0 = std::clamp(int(std::lround(view_.originY)), 0, h);
-    const int x1 = std::clamp(int(std::lround(right)), 0, w), y1 = std::clamp(int(std::lround(bottom)), 0, h);
-    if (x1 <= x0 || y1 <= y0) { Toast(L"Copy view: the image is outside the window"); return; }
-    std::shared_ptr<const ColorConversion> conv;  // (null: drawn as stored, which is sRGB already)
-    std::string err;
-    if (settings_.colorManagement) {
-        const ColorProfile src = ImageProfile(*image_);
-        if (!src.IsSrgb()) conv = ColorConversion::Make(src, DisplayColorFromFile({}), err);
+    double left = view_.originX, top = view_.originY, right = left + DisplayWidth() * view_.zoom, bottom = top + DisplayHeight() * view_.zoom;
+    StripBegin();
+    for (const StripPicture& p : stripShown_) {
+        if (!p.gpu) continue;
+        left = std::min(left, p.frame.x);
+        top = std::min(top, p.frame.y);
+        right = std::max(right, p.frame.x + p.frame.w);
+        bottom = std::max(bottom, p.frame.y + p.frame.h);
     }
+    const int x0 = std::clamp(int(std::lround(left)), 0, w), y0 = std::clamp(int(std::lround(top)), 0, h);
+    const int x1 = std::clamp(int(std::lround(right)), 0, w), y1 = std::clamp(int(std::lround(bottom)), 0, h);
+    if (x1 <= x0 || y1 <= y0) { why = L"Copy view: the image is outside the window"; return false; }
+    const auto toSrgb = [this](const Image& img) {  // (null: drawn as stored, which is sRGB already)
+        std::string err;
+        const ColorProfile src = settings_.colorManagement ? ImageProfile(img) : ColorProfile{};
+        return !settings_.colorManagement || src.IsSrgb() ? nullptr : ColorConversion::Make(src, DisplayColorFromFile({}), err);
+    };
     AdjustConstants adjustConstants;
     CurveTable* curveTable = nullptr;
     const AdjustConstants* adjust = DrawAdjust(adjustConstants, curveTable);
-    const uint32_t cw = uint32_t(x1 - x0), ch = uint32_t(y1 - y0);
+    cw = uint32_t(x1 - x0);
+    ch = uint32_t(y1 - y0);
+    why = L"Copy view failed: the image could not be drawn";
+    return renderer_.RenderView(*gpu_, *image_, view_, adjust, curveTable, toSrgb(*image_), UINT(x0), UINT(y0), cw, ch, rgb, partial,
+                                [&] { StripDraw([&](const ImagePtr& img) { return toSrgb(*img); }); });
+}
+
+void App::CopyView()
+{
+    const double t0 = NowMs();
     std::vector<uint8_t> rgb;
+    uint32_t cw = 0, ch = 0;
     bool partial = false;
-    if (!renderer_.RenderView(*gpu_, *image_, view_, adjust, curveTable, conv, UINT(x0), UINT(y0), cw, ch, rgb, partial)) {
-        Toast(L"Copy view failed: the image could not be drawn", 2500);
-        return;
-    }
+    const wchar_t* why = L"";
+    if (!ViewPixels(rgb, cw, ch, partial, why)) { Toast(why, 2500); return; }
     const double t1 = NowMs();
+    std::string err;
     const bool copied = CopyRgbToClipboard(hwnd_, rgb.data(), cw, ch, err);
     Log("copy view %ux%u: drawn and read in %.1f ms, onto the clipboard in %.1f ms%s", cw, ch, t1 - t0, NowMs() - t1,
         partial ? " (tiles still to come)" : "");
@@ -2913,8 +3248,7 @@ void App::CropToSelection()
     cropX_ += roiX0_;      // regions of brightness / contrast are kept relative to the uncropped file
     cropY_ += roiY0_;
     cropWasLast_ = true;
-    autoFit_ = true;
-    AutoFit(true);
+    FitWhole(true);
     FitStretch();
     UpdateTitle();
     Toast(L"Cropped to " + std::to_wstring(crop->width) + L"×" + std::to_wstring(crop->height) + L"  (Ctrl+Z undo, Ctrl+S save, Ctrl+Shift+S save as)");
@@ -2931,8 +3265,7 @@ void App::UndoCrop()
     hasRoi_ = false;
     cropX_ = cropY_ = 0;
     cropWasLast_ = false;
-    autoFit_ = true;
-    AutoFit(false);
+    FitWhole(settings_.fitUpscale);
     FitStretch();
     UpdateTitle();
     Invalidate();
@@ -2977,12 +3310,13 @@ void App::KeepAdjustInXmp()
     const FileAdjust* fa = AdjustOf(ShownPath());
     const AdjustSet set = XmpForm(fa ? fa->set : AdjustSet{});
     FileXmp& fx = XmpFor(file);
-    fx.xmp.SetAdjustment(set, !image_->IsCmyk());
-    fx.Refresh();
+    fx.Keep(set, !image_->IsCmyk());
+    if (fx.original.Empty()) fx.original = fx.kept;  // the first one saved
     StoreXmp(file);
     if (browse_.on && browse_.snapValid && !_wcsicmp(browse_.snapPath.c_str(), ShownPath().c_str()))
         browse_.snap = fa ? fa->set : AdjustSet{};  // kept now: nothing left for the list to keep
-    Toast(set.Empty() ? L"Adjustment removed from the XMP of " + FileNameOf(file)
+    Toast(set.Empty() ? L"Adjustment removed from the XMP of " + FileNameOf(file) +
+                            (fx.original.Empty() ? std::wstring() : L"  \u00B7  the original stays there to go back to")
                       : L"Adjustment kept in the XMP of " + FileNameOf(file) + L"  \u00B7  the pixels unchanged", 2200);
     Invalidate();
 }
@@ -3164,7 +3498,28 @@ bool WriteSafely(const std::wstring& path, const Buffer& data, double from, Prog
     return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err, &progress); });
 }
 
-// The regions of xmp (point tags, areas), normalised to the file as shown (sw x sh), moved into a file written of its
+// Whether a region (its centre and size, those of the part being 0..1) is in the part: a point; of an area at least a
+// quarter, which is then cut to it.
+bool Kept(double& x, double& y, double& w, double& h)
+{
+    if (!(w > 0) || !(h > 0)) return x >= 0 && y >= 0 && x <= 1 && y <= 1;
+    const double x0 = std::max(0.0, x - w / 2), x1 = std::min(1.0, x + w / 2), y0 = std::max(0.0, y - h / 2), y1 = std::min(1.0, y + h / 2);
+    if (x1 <= x0 || y1 <= y0 || (x1 - x0) * (y1 - y0) < 0.25 * w * h) return false;
+    if (x1 - x0 < w - 1e-9) x = (x0 + x1) / 2, w = x1 - x0;
+    if (y1 - y0 < h - 1e-9) y = (y0 + y1) / 2, h = y1 - y0;
+    return true;
+}
+
+// xmp for a file whose orientation tag is `tag`: other programs' areas are of the image as stored in it.
+std::shared_ptr<const Xmp> ForTag(const std::shared_ptr<const Xmp>& xmp, int tag)
+{
+    if (!xmp || tag <= 1) return xmp;
+    auto out = std::make_shared<Xmp>(*xmp);
+    out->AreasAsStored(tag);
+    return out;
+}
+
+// The regions of xmp (tags, other programs' areas), normalised to the file as shown (sw x sh), moved into a file written of its
 // part (x, y) w x h, turned by orient (EXIF-style), then cut to size's part and resized to it; those outside go. Null
 // when nothing is left of xmp.
 std::shared_ptr<const Xmp> RegionsMoved(const std::shared_ptr<const Xmp>& xmp, double sw, double sh, double x, double y, double w,
@@ -3177,7 +3532,7 @@ std::shared_ptr<const Xmp> RegionsMoved(const std::shared_ptr<const Xmp>& xmp, d
     auto out = std::make_shared<Xmp>(*xmp);
     out->MapRegions([&](double& nx, double& ny, double& nw, double& nh) {
         double px = (nx * sw - x) / w, py = (ny * sh - y) / h, rw = nw * sw / w, rh = nh * sh / h;
-        if (px < 0 || py < 0 || px > 1 || py > 1) return false;
+        if (!Kept(px, py, rw, rh)) return false;
         double qx = px, qy = py;
         switch (orient) {
         case 2: qx = 1 - px; break;
@@ -3195,7 +3550,7 @@ std::shared_ptr<const Xmp> RegionsMoved(const std::shared_ptr<const Xmp>& xmp, d
             qy = (qy * th - cy) / ch;
             rw *= tw / cw;
             rh *= th / ch;
-            if (qx < 0 || qy < 0 || qx > 1 || qy > 1) return false;
+            if (!Kept(qx, qy, rw, rh)) return false;
         }
         nx = qx, ny = qy, nw = rw, nh = rh;
         return true;
@@ -3215,15 +3570,29 @@ ImagePtr Turned(const ImagePtr& img, int orient, Progress& progress, double& fro
 }
 
 // img cut to its part (cx, cy) cw x ch (0 wide: all of it), then resampled to w x h (0 x 0, or the size it has:
-// not), as progress's stage "Resizing" from `from` to `to`; from: where the next begins. Null when it was cancelled.
+// not), as progress's stage "Resizing", a third of the bar; from: where the next begins. Null when it was cancelled.
+// upscaler: what enlarges it ("Upscaling", most of the bar), null for the filter; where it cannot, the filter does. how:
+// which of them did, for the note.
 ImagePtr Resized(ImagePtr img, uint32_t w, uint32_t h, uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch, Progress& progress,
-                 double& from, double to)
+                 double& from, ImageUpscaler* upscaler, std::wstring& how)
 {
     if (!w || !h) return img;
-    progress.Stage(L"Resizing", from, to);
+    const double at = from, to = from + (upscaler ? 0.7 : 0.35);
+    progress.Stage(upscaler ? L"Upscaling" : L"Resizing", at, to);
     from = to;
     if (cw && ch && (cw < img->width || ch < img->height)) img = CropImage(*img, cx, cy, cw, ch);
-    return img->width == w && img->height == h ? img : ResizeImage(*img, w, h, &progress);
+    if (img->width == w && img->height == h) return img;
+    if (upscaler) {
+        std::string err;
+        const wchar_t* const no = ImageUpscaler::Not(*img);
+        const ImagePtr large = no ? nullptr : upscaler->Resize(*img, w, h, progress, err);
+        upscaler->Close();
+        if (large) how = L" by AI upscaling (" + std::wstring(upscaler->Name()) + L")";
+        if (large || progress.Cancelled()) return large;
+        how = L" with the filter (AI upscaling " + (no ? L"is " + std::wstring(no) : L"failed: " + W(err)) + L")";
+        progress.Stage(L"Resizing", at, to);
+    }
+    return ResizeImage(*img, w, h, &progress);
 }
 }
 
@@ -3246,10 +3615,14 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     const bool adjusted = HasAdjustment() && !adjustInXmp, resized = size.Any();
     const AdjustSet keptSet = adjustInXmp ? XmpForm(AdjustOf(ShownPath())->set) : AdjustSet{};
     const bool cameraRaw = !image_->IsCmyk();
-    auto withAdjust = [adjustInXmp, keptSet, cameraRaw](std::shared_ptr<const Xmp> x) -> std::shared_ptr<const Xmp> {
-        if (!adjustInXmp) return x;
+    // The original beside it, in the file itself also without one; not once the pixels have an adjustment in them.
+    const bool withOriginal = adjustInXmp || (!adjusted && _wcsicmp(path.c_str(), currentPath_.c_str()) == 0);
+    const AdjustSet original = withOriginal ? OriginalSet() : AdjustSet{};
+    auto withAdjust = [adjustInXmp, keptSet, cameraRaw, original](std::shared_ptr<const Xmp> x) -> std::shared_ptr<const Xmp> {
+        if (!adjustInXmp && original.Empty()) return x;
         auto out = x ? std::make_shared<Xmp>(*x) : std::make_shared<Xmp>();
         out->SetAdjustment(keptSet, cameraRaw);
+        out->SetOriginal(original);
         return out;
     };
     const std::wstring keptNote = adjustInXmp ? L"  \u00B7  the adjustment kept in its XMP" : L"";
@@ -3290,6 +3663,10 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     // a file encoded again (its pixels are not quite those on screen) or resized.
     job.reload = job.over && (adjusted || jpeg || lossy || resized || orient != 1 || original_);
     job.dropAdjust = job.over && (adjusted || orient != 1);
+    if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && job.dropAdjust && !adjusted) {
+        job.own = ColourStateNow() == ColourState::Current ? fa->set : fa->own;
+        job.own.rois.clear();
+    }
     job.from = ShownFile();
     // The file's XMP goes into the one written (beside a .jph), its tags moved with the part written; what Deneb is
     // still writing into it lands first (the file is read, or replaced).
@@ -3310,7 +3687,13 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         resizedTo = L"  \u00B7  resized to " + std::to_wstring(size.width) + L"\u00D7" + std::to_wstring(size.height);
         if (size.cropW) resizedTo += L" (cut to " + std::to_wstring(size.cropW) + L"\u00D7" + std::to_wstring(size.cropH) + L" first)";
     }
+    // The pixels written not framed as the file's: what its EXIF says of where the camera focused does not go along.
+    const bool reframed = original_ || roi || size.cropW || (!turnTag && orient >= 2 && orient <= 4);
     const uint32_t outW = size.width, outH = size.height;
+    const uint32_t keptW = size.cropW ? size.cropW : OrientationSwaps(orient) ? raw->height : raw->width;
+    const uint32_t keptH = size.cropH ? size.cropH : OrientationSwaps(orient) ? raw->width : raw->height;
+    const std::shared_ptr<ImageUpscaler> upscaler =
+        resized && ImageUpscaler::Enlarges(keptW, keptH, outW, outH) ? UpscalerFor(size.enlarge) : nullptr;
 
     // Nothing for the pixels (no adjustment in them, no crop, selection or size, a turn kept in the tag) and a name of
     // the file's own type: the file itself, copied, its orientation tag set to show it as it is shown (the one it had,
@@ -3325,6 +3708,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         kindOf(ext) == kindOf(ExtensionOf(source))) {
         const int tag = turnTag ? ComposeOrientation(image_->orientation, orient) : 0;
         const bool tiffFile = kindOf(ext) == L"tif";
+        const std::shared_ptr<const Xmp> xmpCopied = ForTag(xmpOut, tag ? tag : StoredTurn());
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             progress.Stage(L"Copying", 0, 0.9);
             if (!WriteFileSafely(path, err, [&](const std::wstring& tmp) {
@@ -3344,9 +3728,9 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             progress.Stage(L"Writing", 0.9, 1);
             note = tag ? L"  \u00B7  its pixels as they are, " + std::wstring(OrientationText(orient)) + L" by its orientation tag"
                        : L"  \u00B7  a copy of the file";
-            if (xmpOut) {
+            if (xmpCopied) {
                 std::string e;
-                if (!WriteXmp(path, *xmpOut, e, XmpWrite::Replace)) note += L"  \u00B7  its XMP not written: " + W(e);
+                if (!WriteXmp(path, *xmpCopied, e, XmpWrite::Replace)) note += L"  \u00B7  its XMP not written: " + W(e);
             }
             note += keptNote;
             return true;
@@ -3377,16 +3761,18 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         const uint32_t y = uint32_t(cropY_ + (hasRoi_ ? std::max(0, roiY0_) : 0));
         const uint32_t w = raw->width, h = raw->height;
         const std::wstring file = ShownFile();
+        const uint32_t page = ShownPage();  // (a comic book's: a JPEG of its own)
+        const int tag = ComposeOrientation(StoredTurn(), orient);
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             Buffer src, out;
             JpegCropInfo kept;
             progress.Stage(L"Reading", 0, 0.15);
-            if (!ReadJpegFile(file, src, err, &progress)) return false;
+            if (!ReadJpegFile(file, src, err, &progress, page)) return false;
             progress.Stage(L"Cropping", 0.15, 0.8);
             if (!CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err, orient, &progress)) return false;
             src.Clear();
             // The file's XMP came with its markers: the one of the part kept (widened to its blocks) instead.
-            const auto xmp = withAdjust(RegionsMoved(xmpBase, srcW, srcH, kept.x, kept.y, kept.w, kept.h, orient, 0, 0, 0, 0, 0, 0));
+            const auto xmp = ForTag(withAdjust(RegionsMoved(xmpBase, srcW, srcH, kept.x, kept.y, kept.w, kept.h, orient, 0, 0, 0, 0, 0, 0)), tag);
             if (!EmbedXmp(out, xmp.get(), err)) return false;
             if (!WriteSafely(path, out, 0.8, progress, err)) return false;
             note = kept.whole ? (orient == 1 ? L"  \u00B7  the JPEG as it is" : L"  \u00B7  the JPEG's own blocks") : L"  \u00B7  lossless JPEG crop";
@@ -3423,11 +3809,13 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             SourceMeta meta;
             ReadSourceMeta(source, meta, page);  // (before the file is written over)
+            meta.reframed = reframed;
             std::string v = via;
+            std::wstring by;
             double from = 0;
             if (host) {
                 const ImagePtr img = Resized(Turned(host, orient, progress, from), outW, outH, size.cropX, size.cropY, size.cropW,
-                                             size.cropH, progress, from, from + 0.35);
+                                             size.cropH, progress, from, upscaler.get(), by);
                 if (!img) { err = "cancelled"; return false; }
                 progress.Stage(L"Encoding", from, 0.9);
                 if (!EncodeHostJph(*img, *data, err, v, &progress)) return false;
@@ -3441,7 +3829,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
                 if (!WriteXmp(path, xmpOut ? *xmpOut : Xmp(), e, XmpWrite::Replace)) note = L"  \u00B7  its XMP not written: " + W(e);
             }
             if (adjusted) note += L"  \u00B7  adjustments applied, " + W(v);
-            note += keptNote + resizedTo + turned;
+            note += keptNote + resizedTo + by + turned;
             return true;
         };
         return true;
@@ -3486,9 +3874,10 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             cutH = uint32_t(std::lround(std::fabs(y1 - y0)));
         }
     }
-    job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+    job.work = [=, xmpOut = ForTag(xmpOut, turnTag ? orient : 1)](Progress& progress, std::string& err, std::wstring& note) {
         SourceMeta meta;
         ReadSourceMeta(file, meta, page);
+        meta.reframed = reframed;
         AddExifSpaceIcc(meta, file);
         meta.orientation = turnTag ? orient : 1;
         if (xmpOut) {
@@ -3497,8 +3886,9 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             meta.xmp = stamped.Serialize(kXmpPadding);  // a TIFF's (the others' goes in after)
         }
         double from = 0;
+        std::wstring by;
         const ImagePtr img = Resized(Turned(host, turnTag ? 1 : orient, progress, from), partW, partH, cutX, cutY, cutW, cutH,
-                                     progress, from, from + 0.35);
+                                     progress, from, upscaler.get(), by);
         if (!img) { err = "cancelled"; return false; }
         bool ok = false;
         if (tiff) {
@@ -3526,10 +3916,18 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         }
         note = how + xmpNote;
         if (adjusted) note += L"  \u00B7  adjustments applied";
-        note += keptNote + resizedTo + turned;
+        note += keptNote + resizedTo + by + turned;
         return true;
     };
     return true;
+}
+
+// What enlarges images for a file as chosen: null for the filter, and without upscaling installed.
+std::unique_ptr<ImageUpscaler> App::UpscalerFor(EnlargeWith enlarge)
+{
+    if (enlarge == EnlargeWith::Filter || !UpscalerInstalled()) return nullptr;
+    return std::make_unique<ImageUpscaler>(renderer_.Device(), enlarge == EnlargeWith::Detailed ? kUpscaleDetailed : kUpscaleFast,
+                                           LoadUpscaleSpeed(renderer_.AdapterName()));
 }
 
 void App::FinishOutput(const SaveJob& job)
@@ -3542,7 +3940,10 @@ void App::FinishOutput(const SaveJob& job)
             // The adjustment (or the crop, the turn) is in the file now. Read it again; an adjustment or a turn stops
             // being applied the moment the new image is on screen. Until then the old one stays as it was, so nothing
             // flickers.
-            if (job.dropAdjust) savedOver_ = currentPath_;
+            if (job.dropAdjust) {
+                savedOver_ = currentPath_;
+                savedOwn_ = job.own;
+            }
             StopAnimation();
             loader_.Evict(currentPath_);
             shown_.reset();
@@ -3768,13 +4169,15 @@ const ShortName kShortNames[] = {
     {IDC_PAN, L"Hold: the mouse pans"}, {IDC_POPUP_MENU, L"Menu"}, {IDC_NO_ADJUST, L"Hold: unedited"},
     {IDM_OPEN, L"Open"}, {IDM_RENAME, L"Rename"}, {IDM_MOVE_TO, L"Move to"}, {IDM_COPY_TO, L"Copy to"}, {IDM_MOVE_LAST, L"Move to last"},
     {IDM_COPY_LAST, L"Copy to last"}, {IDM_COPY_FILE, L"Copy the file"}, {IDM_OPEN_EXTERNAL, L"External editor"}, {IDM_SAVE_AS, L"Save as"},
-    {IDM_SAVE_RESIZED, L"Save resized"}, {IDM_SAVE_TO, L"Save to"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"},
+    {IDM_SAVE_TO, L"Save to"}, {IDM_FIT_WIDTH, L"Fit to width"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"},
     {IDM_ROTATE_CCW, L"Rotate left"},
     {IDM_FLIP_H, L"Flip left-right"}, {IDM_FLIP_V, L"Flip up-down"}, {IDM_SHOW_TAGS, L"Show tags"}, {IDM_LENS, L"Lens correction"},
     {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
-    {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"}, {IDM_PRESET_SAVE, L"Save preset"},
+    {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_COLOUR_STATE, L"Original colours"}, {IDM_QUICK_COLOR, L"Quick colour"}, {IDM_PRESET_SAVE, L"Save preset"},
     {IDM_MEASURE, L"Row profile"}, {IDM_MEASURE + 16, L"Column profile"}, {IDM_MEASURE + 32, L"Region statistics"}, {IDM_HELP, L"This help"},
-    {IDM_FILTER, L"Smooth or pixels"}, {IDM_SETTINGS, L"Settings"},
+    {IDM_FILTER, L"Smooth or pixels"}, {IDM_ZOOMED_NEXT, L"Pixels to smooth"}, {IDM_ZOOMED_PREV, L"Smooth to pixels"},
+    {IDM_UPSCALED, L"Upscaled"}, {IDM_CONTINUOUS, L"Joined frames"},
+    {IDM_SETTINGS, L"Settings"},
     {IDM_LABEL + 16, L"Red label"}, {IDM_LABEL + 32, L"Yellow label"}, {IDM_LABEL + 48, L"Green label"}, {IDM_LABEL + 64, L"Blue label"},
     {IDM_LABEL + 80, L"Purple label"},
 };
@@ -3904,7 +4307,8 @@ void App::DrawHelp()
                              : up == IDC_NEXT && down == IDC_PREV ? L"Next, previous image" : L"";
         if (wheel.empty() && (up || down))
             wheel = (up ? L"\u2191 " + ShortNameOf(keymap_, up) : L"") + (up && down ? L"   " : L"") + (down ? L"\u2193 " + ShortNameOf(keymap_, down) : L"");
-        v.mouse[Hud::kMouseLeft] = {{L"Left drag"}, shift ? L"Select a region" : L"Pan"};
+        const bool ctrl = (mods & Keymap::Ctrl) != 0;
+        v.mouse[Hud::kMouseLeft] = {{L"Left drag"}, ctrl && !shift && IsProfile(measure_) ? L"The profile's line" : ctrl || shift ? L"Select a region" : L"Pan"};
         v.mouse[Hud::kMouseDouble] = {{L"Double-click"}, L"Full screen"};
         v.mouse[Hud::kMouseSide] = {{L"Side buttons"}, L"Previous, next image"};
         v.mouse[Hud::kMouseWheel] = {{L"Wheel"}, wheel};
@@ -3957,33 +4361,45 @@ void App::DrawHelp()
         HelpAdd(file, keys({IDM_SHOW_IN_EXPLORER}), L"Show in Explorer");
         HelpAdd(file, keys({IDM_OPEN_EXTERNAL}), L"Open in the external editor");
         HelpAdd(file, keys({IDM_SAVE}), L"Save crop, turn and colours into it");
-        HelpAdd(file, keys({IDM_SAVE_AS}), L"Save as another file");
-        HelpAdd(file, keys({IDM_SAVE_RESIZED}), L"Save in another size");
-        HelpAdd(file, keys({IDM_SAVE_TO}), L"Save to a folder: selected images, converted, resized, colour in the pixels");
+        HelpAdd(file, keys({IDM_SAVE_AS}), L"Save as another file, or in another size");
+        HelpAdd(file, keys({IDM_SAVE_TO}), L"Save to a folder, converted or resized");
         rating.column = 1;
         file.column = 2;
         v.groups = {std::move(images), BrowseHelp(), std::move(rating), std::move(file)};
+        // What the pointer brings up at each edge of the window.
+        Hud::HelpGroup edges{L"The pointer at the window's edges"};
+        edges.column = 2;
+        static const wchar_t* const kEdges[4] = {L"Left", L"Right", L"Top", L"Bottom"};
+        const auto edge = [&](bool on, Edge e, const wchar_t* text) {
+            if (on) edges.rows.push_back({{kEdges[uint32_t(e) & 3]}, text});
+        };
+        edge(settings_.sliderHover, settings_.fileSlider, L"The browse list");
+        edge(settings_.sliderHover, settings_.frameSlider, L"Frames or pages");
+        edge(settings_.toolBar == ToolBarMode::Pointer, settings_.toolBarEdge, L"The tool icons");
+        edge(settings_.infoHover, FreeEdge(), L"What the info panel has");
+        if (!edges.rows.empty()) v.groups.push_back(std::move(edges));
     } else {
         v.tools[0] = {first(IDM_TOOL), L"Brightness / Contrast", L"One point in a square: contrast across, brightness up and down."};
         v.tools[1] = {first(IDM_TOOL + 16), L"Tone levels",
                       L"Three handles. Across: black, gamma, white. Up and down: shadows, midtones, highlights. Beside them, or the wheel: "
                       L"the exposure."};
         v.tools[2] = {first(IDM_TOOL + 32), L"Colour circle",
-                      L"The point: red, green and blue. The ring: the hue. The circle inside, in or out: the saturation."};
+                      L"The point: red, green and blue. The ring: the hue. The circle inside, in or out: the saturation. The wheel: the "
+                      L"temperature."};
         v.tools[3] = {first(IDM_TOOL + 48), L"Curves", L"Drag to add or move a point, right-click one to take it out."};
         v.classic = ClassicStyle();
         if (v.classic) {
-            v.tools[0].title = L"Adjust colours";
-            v.tools[0].text = L"A slider for each value. Drag a ring, or press on its line to bring it there. Click a number to type it. "
-                              L"Reset puts all ten back; the image is shown without its adjustments while Original is held.";
-            v.tools[1] = v.tools[2] = {};
+            v.tools[0].text = L"Sliders: brightness, contrast.";
+            v.tools[1].text = L"Sliders: exposure, black, gamma, white, shadows, midtones, highlights. Click a number to type it.";
+            v.tools[2].title = L"Colour balance";
+            v.tools[2].text = L"Sliders: temperature, tint, red, green, blue, hue, saturation.";
         }
         Hud::HelpGroup panel{L"In an open panel"}, image{L"With one key"}, scope{L"What it changes"};
         panel.rows = {{{L"Click", L"Drag"}, L"Set the value under the pointer"},
                       {{L"Shift+drag"}, L"Keep to one direction"},
                       {{L"Right-click"}, L"Back to 0"}};
         if (v.classic) {
-            panel.rows[1] = {{L"Shift+drag"}, L"Finer; on the curves, in one direction"};
+            panel.rows[1] = {{L"Shift+drag"}, L"One direction; on a slider, finer"};
             panel.rows.push_back({{L"Wheel"}, L"A slider's value by 1, with Ctrl by 10"});
         }
         if (v.closeKey == L"Esc") {
@@ -3997,6 +4413,7 @@ void App::DrawHelp()
         HelpAdd(image, keys({IDM_PRESETS}), L"Colour presets: put one on the image");
         HelpAdd(image, keys({IDM_PRESET_SAVE}), L"Save this edit as a colour preset");
         HelpAdd(image, keys({IDC_UNDO, IDC_REDO}), L"Undo, redo");
+        HelpAdd(image, keys({IDM_COLOUR_STATE}), L"The original, none, and back to yours");
         HelpAdd(image, keys({IDM_CLEAR_ADJUST}), L"Clear every adjustment");
         scope.rows.push_back({{select}, L"Do this first to adjust that region alone"});
         HelpAdd(scope, keys({IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE}), L"One channel shown: the curve is for it alone");
@@ -4088,6 +4505,7 @@ void App::Reload()
     xmps_.erase(ToLower(currentPath_));  // read again with the image
     StopAnimation();
     for (uint32_t p = 0; p < std::max(pageCount_, 1u); ++p) loader_.Evict(PageSource(currentPath_, p));
+    reloaded_ = ShownPath();
     shown_.reset();
     loader_.Request({CurrentSource()});
     StartDirScan(currentPath_);
@@ -4332,7 +4750,7 @@ INT_PTR CALLBACK TagLabelProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
         const TagAsk& a = *reinterpret_cast<const TagAsk*>(lp);
-        SetWindowTextW(dlg, (a.caption.empty() ? L"Point tag " + std::to_wstring(a.number) + L": label" : a.caption).c_str());
+        SetWindowTextW(dlg, (a.caption.empty() ? L"Tag " + std::to_wstring(a.number) + L": label" : a.caption).c_str());
         const HWND edit = GetDlgItem(dlg, kRenameEdit);
         SendMessageW(edit, EM_LIMITTEXT, 200, 0);
         SetWindowTextW(edit, a.label.c_str());
@@ -4384,6 +4802,20 @@ std::wstring SystemMessage(DWORD err)
 // ---------------------------------------------------------------------------------------------- point tags
 // Spots of the image (D), kept in its XMP as MWG point regions: normalised to the whole file as shown unturned (a
 // crop of it on screen shows those inside it). Of the first page of a multi-page file.
+namespace {
+
+const wchar_t* const kFocusStays = L"AF is the camera's own record: it stays (a double-click gives it a label)";
+const wchar_t* const kAreaStays = L"Another program's area: it stays as that program keeps it";
+
+std::wstring TrimLabel(std::wstring label)
+{
+    while (!label.empty() && iswspace(label.back())) label.pop_back();
+    label.erase(0, std::min(label.size(), label.find_first_not_of(L" \t")));
+    return label;
+}
+
+}  // namespace
+
 std::vector<XmpTag>* App::ShownTags()
 {
     if (!image_ || currentPath_.empty() || ShownPage() != 0) return nullptr;
@@ -4418,50 +4850,172 @@ bool App::WindowToTag(double x, double y, double& nx, double& ny) const
 
 int App::TagAt(int x, int y) const
 {
+    if (!TagsShown()) return -1;
+    static const std::vector<XmpTag> kNone;
     const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags || !TagsShown()) return -1;
+    if (!tags) tags = &kNone;
     // On a tag's label or triangle (of two on one another, the one on top: as DrawTags, the selected one, the one
     // under the pointer, then the last) ...
     const float px = x + 0.5f, py = y + 0.5f;
     const int n = int(std::min(tagBoxes_.size(), tags->size()));
     const auto on = [&](int i) {
-        if (i < 0 || i >= n) return false;
-        const D2D1_RECT_F& b = tagBoxes_[size_t(i)];
+        if (i != kFocusTag && (i < 0 || i >= n)) return false;
+        const D2D1_RECT_F& b = i == kFocusTag ? focusBox_ : tagBoxes_[size_t(i)];
         return b.right > b.left && px >= b.left && px < b.right && py >= b.top && py < b.bottom;
     };
     if (on(tagSel_)) return tagSel_;
     if (on(tagHot_)) return tagHot_;
     for (int i = n; i-- > 0;)
         if (on(i)) return i;
+    if (on(kFocusTag)) return kFocusTag;
+    const std::vector<XmpArea>& areas = ShownAreas();
+    for (size_t i = 0; i < areas.size(); ++i)
+        if (const D2D1_RECT_F& b = areaBoxes_.size() == areas.size() ? areaBoxes_[i] : D2D1_RECT_F{}; x >= b.left && x < b.right && y >= b.top && y < b.bottom)
+            return kAreaTags - int(i);
+    // ... on the frame of the selected rectangle,
+    if (tagSel_ >= 0 && tagSel_ < n && (*tags)[size_t(tagSel_)].IsArea() && TagSidesAt((*tags)[size_t(tagSel_)], x, y) >= 0) return tagSel_;
     // ... or near its spot.
     const double reach = 12.0 * DpiScale();
     int found = -1;
     double best = reach * reach;
-    for (size_t i = 0; i < tags->size(); ++i) {
+    const auto reached = [&](const XmpTag& t, int i) {
         double tx, ty;
-        if (!TagToWindow((*tags)[i], tx, ty)) continue;
+        if (!TagToWindow(t, tx, ty)) return;
         const double d = (tx - x - 0.5) * (tx - x - 0.5) + (ty - y - 0.5) * (ty - y - 0.5);
         if (d <= best) {  // the nearest (of two on one another, the later)
             best = d;
-            found = int(i);
+            found = i;
         }
+    };
+    if (XmpTag f; FocusListed(&f)) reached(f, kFocusTag);
+    for (size_t i = 0; i < tags->size(); ++i)
+        if (!(*tags)[i].IsArea()) reached((*tags)[i], int(i));
+    if (found != -1) return found;
+    // ... or on a rectangle's frame: the smallest's; then another program's.
+    double least = 9;
+    for (size_t i = 0; i < tags->size(); ++i) {
+        const XmpTag& t = (*tags)[i];
+        if (t.IsArea() && t.w * t.h < least && TagSidesAt(t, x, y) >= 0) least = t.w * t.h, found = int(i);
     }
+    for (size_t i = 0; i < areas.size() && found == -1; ++i)
+        if (const XmpArea& a = areas[i]; TagSidesAt({a.x, a.y, L"", a.w, a.h}, x, y) >= 0) found = kAreaTags - int(i);
     return found;
+}
+
+int App::StoredTurn() const
+{
+    const Image* whole = original_ ? original_.get() : image_.get();
+    return !whole ? 1 : whole->orientation != 1 ? whole->orientation : whole->storedTurn;
+}
+
+const std::vector<XmpArea>& App::ShownAreas() const
+{
+    static const std::vector<XmpArea> kNone;
+    if (measure_ != Tool::Tag || !ToolsShown() || !image_ || currentPath_.empty() || ShownPage() != 0) return kNone;
+    const FileXmp* fx = XmpOf(ShownFile());
+    if (!fx) return kNone;
+    if (!fx->areas) fx->areas = fx->xmp.Areas(StoredTurn(), SourceWidth(), SourceHeight());
+    return *fx->areas;
+}
+
+std::wstring App::TagText(int tag) const
+{
+    if (tag == kFocusTag) return L"AF: " + FocusText();
+    if (tag <= kAreaTags) {
+        const XmpArea& a = ShownAreas()[size_t(kAreaTags - tag)];
+        return a.name.empty() ? a.type : a.name + L"  (" + a.type + L")";
+    }
+    XmpTag t;
+    if (!TagSpot(tag, t)) return {};
+    return L"Tag " + std::to_wstring(tag + 1) + L" of " + std::to_wstring(ShownTags()->size()) + (t.label.empty() ? std::wstring() : L": " + t.label);
+}
+
+bool App::TagRect(const XmpTag& t, float r[4]) const
+{
+    const double w = SourceWidth(), h = SourceHeight();
+    if (!t.IsArea() || !image_ || !w || !h) return false;
+    ImageRectToWindow((t.x - t.w / 2) * w - cropX_, (t.y - t.h / 2) * h - cropY_, (t.x + t.w / 2) * w - cropX_, (t.y + t.h / 2) * h - cropY_, r);
+    return true;
+}
+
+int App::TagSidesAt(const XmpTag& t, int x, int y) const
+{
+    float r[4];
+    if (!TagRect(t, r)) return -1;
+    const float reach = 5 * DpiScale(), px = float(x) + 0.5f, py = float(y) + 0.5f;
+    if (px < r[0] - reach || px > r[2] + reach || py < r[1] - reach || py > r[3] + reach) return -1;
+    if (r[2] - r[0] < 3 * reach && r[3] - r[1] < 3 * reach) return 0;  // small: no room for its sides and it
+    int sides = 0;
+    const float left = std::abs(px - r[0]), right = std::abs(px - r[2]), top = std::abs(py - r[1]), bottom = std::abs(py - r[3]);
+    if (std::min(left, right) <= reach) sides |= left < right ? 1 : 2;
+    if (std::min(top, bottom) <= reach) sides |= top < bottom ? 4 : 8;
+    return sides ? sides : -1;  // inside: the image's
+}
+
+int App::ImageSides(const XmpTag& t, int sides) const
+{
+    float r[4];
+    if (!TagRect(t, r)) return 0;
+    const double cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
+    double mx, my;
+    WindowToImage(cx, cy, mx, my);
+    int out = 0;
+    const double ends[4][2] = {{r[0], cy}, {r[2], cy}, {cx, r[1]}, {cx, r[3]}};
+    for (int i = 0; i < 4; ++i) {
+        if (!(sides & (1 << i))) continue;
+        double ix, iy;
+        WindowToImage(ends[i][0], ends[i][1], ix, iy);
+        out |= std::abs(ix - mx) > std::abs(iy - my) ? (ix < mx ? 1 : 2) : (iy < my ? 4 : 8);
+    }
+    return out;
+}
+
+LPCWSTR App::TagCursor(int x, int y) const
+{
+    const int i = TagAt(x, y);
+    if (i == -1) return nullptr;
+    if (i < 0) return IDC_HAND;  // AF, another program's: a click selects it
+    XmpTag t;
+    const D2D1_RECT_F b = size_t(i) < tagBoxes_.size() ? tagBoxes_[size_t(i)] : D2D1_RECT_F{};
+    if (!TagSpot(i, t) || !t.IsArea() || (x >= b.left && x < b.right && y >= b.top && y < b.bottom)) return IDC_SIZEALL;
+    switch (TagSidesAt(t, x, y)) {
+    case 1: case 2: return IDC_SIZEWE;
+    case 4: case 8: return IDC_SIZENS;
+    case 1 | 4: case 2 | 8: return IDC_SIZENWSE;
+    case 2 | 4: case 1 | 8: return IDC_SIZENESW;
+    default: return IDC_SIZEALL;
+    }
 }
 
 bool App::TagPress(int x, int y, bool right)
 {
-    if (tool_ != Tool::Tag || !ToolsShown() || !image_) return false;
+    if (measure_ != Tool::Tag || !ToolsShown() || !image_) return false;
     const int i = TagAt(x, y);
+    if (i == kFocusTag) {
+        if (right) Toast(kFocusStays, 2200);
+        else tagSel_ = kFocusTag;
+        Invalidate();
+        return true;
+    }
+    if (i <= kAreaTags) {
+        if (right) Toast(kAreaStays, 2200);
+        else tagSel_ = i;
+        Invalidate();
+        return true;
+    }
     if (i < 0) return false;
     if (!XmpEditable()) return true;
     if (right) {
         RemoveTag(i);
         return true;
     }
+    tagCursor_ = TagCursor(x, y);
     tagSel_ = tagDrag_ = i;
     tagMoved_ = false;
     tagFrom_ = (*ShownTags())[size_t(i)];
+    const D2D1_RECT_F b = size_t(i) < tagBoxes_.size() ? tagBoxes_[size_t(i)] : D2D1_RECT_F{};
+    const bool text = x >= b.left && x < b.right && y >= b.top && y < b.bottom;  // its label: all of it moves
+    tagSides_ = tagFrom_.IsArea() && !text ? ImageSides(tagFrom_, std::max(0, TagSidesAt(tagFrom_, x, y))) : 0;
     dragStart_ = POINT{x, y};
     SetCapture(hwnd_);
     Invalidate();
@@ -4473,6 +5027,31 @@ void App::TagMove(int x, int y)
     std::vector<XmpTag>* tags = ShownTags();
     if (tagDrag_ < 0 || !tags || tagDrag_ >= int(tags->size())) return;
     if (!tagMoved_ && std::abs(x - dragStart_.x) <= 2 && std::abs(y - dragStart_.y) <= 2) return;  // a click yet
+    if (tagFrom_.IsArea()) {  // a rectangle, or the sides of it held: in whole pixels, on the image
+        const double sw = SourceWidth(), sh = SourceHeight();
+        double ax, ay, bx, by;
+        WindowToImage(dragStart_.x, dragStart_.y, ax, ay);
+        WindowToImage(x, y, bx, by);
+        const double dx = bx - ax, dy = by - ay;
+        double x0 = (tagFrom_.x - tagFrom_.w / 2) * sw, x1 = (tagFrom_.x + tagFrom_.w / 2) * sw;
+        double y0 = (tagFrom_.y - tagFrom_.h / 2) * sh, y1 = (tagFrom_.y + tagFrom_.h / 2) * sh;
+        if (!tagSides_) {
+            const double w = x1 - x0, h = y1 - y0;
+            x0 = std::clamp(std::round(x0 + dx), 0.0, std::max(0.0, sw - w)), x1 = x0 + w;
+            y0 = std::clamp(std::round(y0 + dy), 0.0, std::max(0.0, sh - h)), y1 = y0 + h;
+        } else {  // (a side does not pass the one across)
+            if (tagSides_ & 1) x0 = std::clamp(std::round(x0 + dx), 0.0, std::max(0.0, x1 - 1));
+            if (tagSides_ & 2) x1 = std::clamp(std::round(x1 + dx), std::min(sw, x0 + 1), sw);
+            if (tagSides_ & 4) y0 = std::clamp(std::round(y0 + dy), 0.0, std::max(0.0, y1 - 1));
+            if (tagSides_ & 8) y1 = std::clamp(std::round(y1 + dy), std::min(sh, y0 + 1), sh);
+        }
+        XmpTag& t = (*tags)[size_t(tagDrag_)];
+        t.x = (x0 + x1) / 2 / sw, t.w = (x1 - x0) / sw;
+        t.y = (y0 + y1) / 2 / sh, t.h = (y1 - y0) / sh;
+        tagMoved_ = true;
+        Invalidate();
+        return;
+    }
     // The tag keeps where it was from the pointer when it was taken; it stays on the image.
     double fx, fy, ix, iy;
     TagToWindow(tagFrom_, fx, fy);
@@ -4501,33 +5080,64 @@ void App::TagRelease(bool cancel)
     Invalidate();
 }
 
-void App::AddTag(double nx, double ny)
+void App::AddTag(double nx, double ny) { AddTag(XmpTag{std::clamp(nx, 0.0, 1.0), std::clamp(ny, 0.0, 1.0), L""}); }
+
+void App::AddTag(const XmpTag& t)
 {
     if (!image_ || currentPath_.empty() || ShownPage() != 0 || !XmpEditable()) return;
     FileXmp& fx = XmpFor(ShownFile());
-    fx.tags.push_back({std::clamp(nx, 0.0, 1.0), std::clamp(ny, 0.0, 1.0), L""});
+    fx.tags.push_back(t);
     tagSel_ = int(fx.tags.size()) - 1;
     Invalidate();
     UpdateWindow(hwnd_);  // the marker on screen before its label is asked for
     EditTagLabel(tagSel_, true);
 }
 
+void App::LabelFocus()
+{
+    XmpTag f;
+    if (!FocusListed(&f) || currentPath_.empty() || ShownPage() != 0 || !XmpEditable()) return;
+    tagSel_ = kFocusTag;
+    double x, y;
+    TagToWindow(f, x, y);
+    POINT at{LONG(std::clamp(x, 0.0, double(clientW_))), LONG(std::clamp(y, 0.0, double(clientH_)))};
+    ClientToScreen(hwnd_, &at);
+    const std::wstring file = ShownFile();
+    TagAsk ask{L"", at, 0, L"AF: a label makes it a tag"};
+    const bool ok = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, TagLabelProc, LPARAM(&ask)) == IDOK;
+    f.label = TrimLabel(ask.label);
+    if (!ok || f.label.empty() || !image_ || ShownFile() != file || !FocusListed()) return;  // (the dialog's loop ran the window's messages)
+    FileXmp& fx = XmpFor(file);
+    fx.tags.push_back(f);
+    tagSel_ = int(fx.tags.size()) - 1;
+    StoreTags();
+    Toast(L"Tag " + std::to_wstring(tagSel_ + 1) + L": " + f.label + L"  \u00B7  in the XMP of " + FileNameOf(file), 1800);
+    Invalidate();
+}
+
 void App::EditTagLabel(int i, bool fresh)
 {
+    if (i == kFocusTag) {
+        LabelFocus();
+        return;
+    }
+    if (i <= kAreaTags) {
+        Toast(kAreaStays, 2200);
+        return;
+    }
     std::vector<XmpTag>* tags = ShownTags();
     if (!tags || i < 0 || i >= int(tags->size()) || !XmpEditable()) return;
     tagSel_ = i;
     double x, y;
     TagToWindow((*tags)[size_t(i)], x, y);
+    if (float r[4]; TagRect((*tags)[size_t(i)], r)) y = r[3];  // (below a rectangle)
     POINT at{LONG(std::clamp(x, 0.0, double(clientW_))), LONG(std::clamp(y, 0.0, double(clientH_)))};
     ClientToScreen(hwnd_, &at);
     TagAsk ask{(*tags)[size_t(i)].label, at, i + 1};
     const bool ok = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, TagLabelProc, LPARAM(&ask)) == IDOK;
     tags = ShownTags();  // (the dialog's loop ran the window's messages)
     if (!tags || i >= int(tags->size())) return;
-    std::wstring label = ask.label;
-    while (!label.empty() && iswspace(label.back())) label.pop_back();
-    label.erase(0, std::min(label.size(), label.find_first_not_of(L" \t")));
+    const std::wstring label = TrimLabel(ask.label);
     const bool changed = ok && label != (*tags)[size_t(i)].label;
     if (changed) (*tags)[size_t(i)].label = label;
     if (changed || fresh) StoreTags();
@@ -4550,14 +5160,20 @@ void App::RemoveTag(int i)
 
 void App::JumpToTag(int i)
 {
-    const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags || i < 0 || i >= int(tags->size())) return;
+    XmpTag t;
+    if (!TagSpot(i, t)) return;
     tagSel_ = i;
     double x, y;
-    TagToWindow((*tags)[size_t(i)], x, y);
+    TagToWindow(t, x, y);
     // At 100% (a large image fitted to the window shows a spot as a speck), or as near as it is; centred.
-    ZoomAt(std::max(view_.zoom, 1.0), x, y);
-    TagToWindow((*tags)[size_t(i)], x, y);
+    // A rectangle: all of it, when it is larger than the window at that.
+    double zoom = std::max(view_.zoom, 1.0);
+    if (float r[4]; TagRect(t, r)) {
+        const double room = 60.0 * DpiScale();
+        zoom = std::min(zoom, std::min(std::max(50.0, clientW_ - 2 * room) / (r[2] - r[0]), std::max(50.0, clientH_ - 2 * room) / (r[3] - r[1])) * view_.zoom);
+    }
+    ZoomAt(zoom, x, y);
+    TagToWindow(t, x, y);
     view_.originX += std::floor(clientW_ * 0.5 - x);
     view_.originY += std::floor(clientH_ * 0.5 - y);
     autoFit_ = false;
@@ -4567,16 +5183,52 @@ void App::JumpToTag(int i)
 
 void App::StepTag(int dir)
 {
-    const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags || tags->empty()) {
-        Toast(L"No point tags here (D: a click puts one)", 1500);
+    const int rows = TagRows();
+    if (!rows) {
+        Toast(L"No tags here (D: a click puts one)", 1500);
         return;
     }
-    const int n = int(tags->size());
-    const int next = tagSel_ < 0 || tagSel_ >= n ? (dir > 0 ? 0 : n - 1) : ((tagSel_ + dir) % n + n) % n;
+    const int now = TagRow(tagSel_), next = TagOfRow(now < 0 ? (dir > 0 ? 0 : rows - 1) : ((now + dir) % rows + rows) % rows);
     JumpToTag(next);
-    const std::wstring& label = (*tags)[size_t(next)].label;
-    Toast(L"Tag " + std::to_wstring(next + 1) + L" of " + std::to_wstring(n) + (label.empty() ? std::wstring() : L": " + label), 1500);
+    Toast(TagText(next), 1500);
+}
+
+int App::TagRows() const
+{
+    const std::vector<XmpTag>* tags = ShownTags();
+    return (tags ? int(tags->size()) : 0) + (FocusListed() ? 1 : 0) + int(ShownAreas().size());
+}
+
+int App::TagRow(int tag) const
+{
+    const std::vector<XmpTag>* tags = ShownTags();
+    const bool af = FocusListed();
+    if (tag == kFocusTag) return af ? 0 : -1;
+    if (tag <= kAreaTags) return kAreaTags - tag < int(ShownAreas().size()) ? (af ? 1 : 0) + (tags ? int(tags->size()) : 0) + kAreaTags - tag : -1;
+    return tags && tag >= 0 && tag < int(tags->size()) ? tag + (af ? 1 : 0) : -1;
+}
+
+int App::TagOfRow(int row) const
+{
+    if (row < 0 || row >= TagRows()) return -1;
+    const int tag = FocusListed() ? row - 1 : row, n = ShownTags() ? int(ShownTags()->size()) : 0;
+    return tag < 0 ? kFocusTag : tag < n ? tag : kAreaTags - (tag - n);
+}
+
+bool App::TagSpot(int tag, XmpTag& at) const
+{
+    if (tag == kFocusTag) return FocusListed(&at);
+    if (tag <= kAreaTags) {
+        const std::vector<XmpArea>& areas = ShownAreas();
+        if (kAreaTags - tag >= int(areas.size())) return false;
+        const XmpArea& a = areas[size_t(kAreaTags - tag)];
+        at = {a.x, a.y, a.name, a.w, a.h};
+        return true;
+    }
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || tag < 0 || tag >= int(tags->size())) return false;
+    at = (*tags)[size_t(tag)];
+    return true;
 }
 
 void App::StoreTags()
@@ -4590,29 +5242,160 @@ void App::StoreTags()
 
 bool App::TagsShown() const
 {
-    return settings_.pointTags || (tool_ == Tool::Tag && ToolsShown());
+    return settings_.pointTags || (measure_ == Tool::Tag && ToolsShown());
 }
 
 void App::DrawTags()
 {
     tagBoxes_.clear();
+    focusBox_ = {};
+    static const std::vector<XmpTag> kNone;
     const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags || tags->empty() || !TagsShown()) return;
-    const bool open = tool_ == Tool::Tag && ToolsShown();
-    const D2D1_RECT_F panel = ToolPanelRect();  // the labels keep out of the open panel
+    if (!tags) tags = &kNone;
+    if (!TagsShown()) return;
+    const bool open = measure_ == Tool::Tag && ToolsShown();
+    const D2D1_RECT_F panel = open ? MeasurePanelRect() : ToolPanelRect();  // the labels keep out of the open panel
     tagBoxes_.assign(tags->size(), D2D1::RectF(0, 0, 0, 0));
     const float margin = 60.0f * DpiScale();
+    const auto away = [&](const float r[4]) { return r[2] < -margin || r[3] < -margin || r[0] > clientW_ + margin || r[1] > clientH_ + margin; };
+    // Other programs' areas, under the tags: the selected one and the one under the pointer last.
+    const std::vector<XmpArea>& areas = ShownAreas();
+    areaBoxes_.assign(areas.size(), D2D1::RectF(0, 0, 0, 0));
+    for (int pass = 0; pass < 2; ++pass)
+        for (size_t i = 0; i < areas.size(); ++i) {
+            const XmpArea& a = areas[i];
+            const int is = kAreaTags - int(i), state = is == tagSel_ ? 2 : is == tagHot_ ? 1 : 0;
+            float r[4];
+            if ((state != 0) != (pass == 1) || !TagRect({a.x, a.y, L"", a.w, a.h}, r) || away(r)) continue;
+            areaBoxes_[i] = hud_.TagFrame(r, a.name.empty() ? a.type : a.name, L"", state, false, &panel, false, true);
+        }
     const auto draw = [&](size_t i) {
+        if (float r[4]; TagRect((*tags)[i], r)) {
+            if (away(r)) return;
+            const int state = int(i) == tagSel_ ? 2 : int(i) == tagHot_ ? 1 : 0;
+            std::wstring label = (*tags)[i].label;
+            if (int(i) == tagDrag_ && tagSides_ && tagMoved_)  // its size, while it changes
+                label += (label.empty() ? L"" : L"  ") + SizeText((*tags)[i]);
+            tagBoxes_[i] = hud_.TagFrame(r, std::to_wstring(i + 1), label, state, !open && state == 0, open ? &panel : nullptr, open && state == 2);
+            return;
+        }
         double x, y;
         if (!TagToWindow((*tags)[i], x, y) || x < -margin || y < -margin || x > clientW_ + margin || y > clientH_ + margin) return;
         const int state = int(i) == tagSel_ ? 2 : int(i) == tagHot_ ? 1 : 0;
-        tagBoxes_[i] = hud_.TagMarker(float(x), float(y), int(i) + 1, (*tags)[i].label, state, !open && state == 0, open ? &panel : nullptr);
+        tagBoxes_[i] = hud_.TagMarker(float(x), float(y), std::to_wstring(i + 1), (*tags)[i].label, state, !open && state == 0, open ? &panel : nullptr);
     };
+    DrawFocusPoints();
+    const auto drawFocus = [&] {
+        XmpTag f;
+        double x, y;
+        if (!FocusListed(&f) || !TagToWindow(f, x, y)) return;
+        // Over the frames (what was focused stays in view), or at the window's top when they begin above it.
+        float top = float(clientH_), own = float(clientH_), r[4];
+        for (const FocusPoints::Point& p : (original_ ? original_ : image_)->focus->points) {
+            FocusRect(p, r);
+            top = std::min(top, r[1]);
+            if (p.x == float(f.x) && p.y == float(f.y)) own = std::min(own, r[1]);
+        }
+        if (x < 0 || y < 0 || x > clientW_ || y > clientH_) return;
+        const int state = tagSel_ == kFocusTag ? 2 : tagHot_ == kFocusTag ? 1 : 0;
+        focusBox_ = hud_.TagMarker(float(x), std::max(top, std::min(own, 40.0f * DpiScale())) - 2.0f * DpiScale(), L"AF", L"", state,
+                                   !open && state == 0, open ? &panel : nullptr, true);
+    };
+    if (tagHot_ != kFocusTag && tagSel_ != kFocusTag) drawFocus();
     // In order, the one under the pointer and the selected one last: on top (TagAt looks in the same order).
     for (size_t i = 0; i < tags->size(); ++i)
         if (int(i) != tagHot_ && int(i) != tagSel_) draw(i);
     if (tagHot_ >= 0 && tagHot_ < int(tags->size()) && tagHot_ != tagSel_) draw(size_t(tagHot_));
     if (tagSel_ >= 0 && tagSel_ < int(tags->size())) draw(size_t(tagSel_));
+    if (tagHot_ == kFocusTag || tagSel_ == kFocusTag) drawFocus();
+    if (selecting_ && tagRect_ && tagNew_[2]) {  // the one being drawn
+        float r[4];
+        ImageRectToWindow(tagNew_[0], tagNew_[1], tagNew_[2], tagNew_[3], r);
+        hud_.TagFrame(r, std::to_wstring(tags->size() + 1), std::to_wstring(tagNew_[2] - tagNew_[0]) + L"\u00D7" + std::to_wstring(tagNew_[3] - tagNew_[1]),
+                      2, false, &panel, false);
+    }
+}
+
+std::wstring App::SizeText(const XmpTag& t) const
+{
+    return std::to_wstring(std::lround(t.w * SourceWidth())) + L"\u00D7" + std::to_wstring(std::lround(t.h * SourceHeight()));
+}
+
+size_t App::FocusCount() const
+{
+    const Image* whole = original_ ? original_.get() : image_.get();  // (a cropped view's own pixels know nothing of it)
+    if (!whole || !whole->focus || !SourceWidth() || !SourceHeight()) return 0;
+    // A picture of another shape than the one the camera took is a part of it: where its points are in that is not known.
+    const double shape = double(SourceWidth()) / SourceHeight() / whole->focus->aspect;
+    return std::abs(shape - 1) < 0.02 ? whole->focus->points.size() : 0;
+}
+
+bool App::FocusSpot(XmpTag& at) const
+{
+    if (!FocusCount()) return false;
+    const std::vector<FocusPoints::Point>& points = (original_ ? original_ : image_)->focus->points;
+    // Of several, the one nearest the middle of those in focus: a place that was focused, not one between two.
+    const bool any = std::any_of(points.begin(), points.end(), [](const FocusPoints::Point& p) { return p.sharp; });
+    double mx = 0, my = 0, n = 0, best = 1e9;
+    for (const FocusPoints::Point& p : points)
+        if (p.sharp || !any) mx += p.x, my += p.y, n += 1;
+    for (const FocusPoints::Point& p : points) {
+        if (!p.sharp && any) continue;
+        const double d = (p.x - mx / n) * (p.x - mx / n) + (p.y - my / n) * (p.y - my / n);
+        if (d < best) best = d, at = {p.x, p.y, L""};
+    }
+    return true;
+}
+
+int App::TagOnFocus() const
+{
+    XmpTag f;
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || tags->empty() || !FocusSpot(f)) return -1;
+    for (size_t i = 0; i < tags->size(); ++i)
+        if (!(*tags)[i].IsArea() && std::abs((*tags)[i].x - f.x) < 2e-4 && std::abs((*tags)[i].y - f.y) < 2e-4) return int(i);
+    return -1;
+}
+
+bool App::FocusListed(XmpTag* at) const
+{
+    XmpTag f;
+    if (!FocusSpot(f) || TagOnFocus() >= 0) return false;
+    if (at) *at = f;
+    return true;
+}
+
+std::wstring App::FocusText() const
+{
+    const size_t n = FocusCount();
+    if (!n) return {};
+    const std::vector<FocusPoints::Point>& points = (original_ ? original_ : image_)->focus->points;
+    const bool any = std::any_of(points.begin(), points.end(), [](const FocusPoints::Point& p) { return p.sharp; });
+    if (!any) return n == 1 ? std::wstring(L"not confirmed") : L"not confirmed (" + std::to_wstring(n) + L")";  // (short: the list's row)
+    return n == 1 ? std::wstring(L"focus point") : std::to_wstring(n) + L" focus points";
+}
+
+void App::FocusRect(const FocusPoints::Point& p, float r[4]) const
+{
+    const float least = 12 * DpiScale(), spot = 30 * DpiScale();  // the smallest frame; one whose size the file does not say
+    const double w = SourceWidth(), h = SourceHeight(), x = p.x * w - cropX_, y = p.y * h - cropY_, rx = p.w * w / 2, ry = p.h * h / 2;
+    ImageRectToWindow(x - rx, y - ry, x + rx, y + ry, r);
+    const float cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2, most = p.w > 0 && p.h > 0 ? least : spot;
+    const float hw = std::max(r[2] - r[0], most) / 2, hh = std::max(r[3] - r[1], most) / 2;
+    r[0] = cx - hw, r[1] = cy - hh, r[2] = cx + hw, r[3] = cy + hh;
+}
+
+void App::DrawFocusPoints()
+{
+    if (!FocusCount()) return;
+    const int tag = TagOnFocus(), is = tag >= 0 ? tag : kFocusTag;  // (a tag made of it lights them too)
+    const int state = tagSel_ == is ? 2 : tagHot_ == is ? 1 : 0;
+    for (const FocusPoints::Point& p : (original_ ? original_ : image_)->focus->points) {
+        float r[4];
+        FocusRect(p, r);
+        if (r[2] < 0 || r[3] < 0 || r[0] > clientW_ || r[1] > clientH_) continue;
+        hud_.FocusFrame(r[0], r[1], r[2], r[3], p.sharp, state);
+    }
 }
 
 namespace {
@@ -4622,7 +5405,7 @@ constexpr float kTagRowH = 22.0f, kTagHintH = 58.0f;  // at 100%
 D2D1_RECT_F App::TagRowRect(int row) const
 {
     const float s = DpiScale(), pad = std::round(10 * s), title = std::round(28 * s), h = std::round(kTagRowH * s);
-    const D2D1_RECT_F p = ToolPanelRect();
+    const D2D1_RECT_F p = MeasurePanelRect();
     const float top = p.top + title + float(row) * h;
     return D2D1::RectF(p.left + pad - std::round(4 * s), top, p.right - pad + std::round(4 * s), top + h);
 }
@@ -4630,21 +5413,19 @@ D2D1_RECT_F App::TagRowRect(int row) const
 int App::TagRowFirst() const
 {
     const float s = DpiScale();
-    const D2D1_RECT_F p = ToolPanelRect();
+    const D2D1_RECT_F p = MeasurePanelRect();
     const float listTop = TagRowRect(0).top, hintTop = p.bottom - std::round(10 * s) - std::round(kTagHintH * s);
     const int rows = std::max(1, int((hintTop - listTop) / std::round(kTagRowH * s)));
-    return tagSel_ < rows ? 0 : tagSel_ - rows + 1;
+    return std::max(0, TagRow(tagSel_) - rows + 1);
 }
 
 int App::TagRowAt(int x, int y) const
 {
-    if (tool_ != Tool::Tag || !InToolPanel(x, y)) return -1;
-    const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags) return -1;
+    if (measure_ != Tool::Tag || !InMeasurePanel(x, y) || InAdjustPanel(x, y)) return -1;
     const float s = DpiScale();
-    const float hintTop = ToolPanelRect().bottom - std::round(10 * s) - std::round(kTagHintH * s);
+    const float hintTop = MeasurePanelRect().bottom - std::round(10 * s) - std::round(kTagHintH * s);
     const int first = TagRowFirst();
-    for (int row = 0; first + row < int(tags->size()); ++row) {
+    for (int row = 0, rows = TagRows(); first + row < rows; ++row) {
         const D2D1_RECT_F r = TagRowRect(row);
         if (r.bottom > hintTop) break;
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return first + row;
@@ -4656,24 +5437,31 @@ void App::DrawTagPanel()
 {
     const float s = DpiScale();
     Hud::TagListView v;
-    v.box = ToolPanelRect();
+    v.box = MeasurePanelRect();
     const std::vector<XmpTag>* tags = ShownTags();
     const size_t n = tags ? tags->size() : 0;
-    v.title = L"Point tags" + (n ? L" \u00B7 " + std::to_wstring(n) : std::wstring());
+    const int rows = TagRows(), onFocus = TagOnFocus();
+    const bool af = FocusListed();
+    v.title = L"Tags" + (af || n ? L" \u00B7 " + (af ? std::wstring(n ? L"AF + " : L"AF") : std::wstring()) + (n ? std::to_wstring(n) : L"") : std::wstring());
     if (ShownPage() != 0) v.title += L" (of page 1)";
-    if (tags)
-        for (const XmpTag& t : *tags) {
-            v.labels.push_back(t.label);
-            v.where.push_back(L"(" + std::to_wstring(int(std::floor(t.x * SourceWidth()))) + L", " +
-                              std::to_wstring(int(std::floor(t.y * SourceHeight()))) + L")");
-        }
+    for (int row = 0; row < rows; ++row) {
+        const int i = TagOfRow(row);
+        XmpTag t;
+        if (!TagSpot(i, t)) break;
+        v.names.push_back(i == kFocusTag ? L"AF" : i <= kAreaTags ? L"\u00B7" : std::to_wstring(i + 1));
+        v.labels.push_back(i == kFocusTag ? FocusText() : i <= kAreaTags ? TagText(i) : i == onFocus ? t.label + L"  (AF)" : t.label);
+        v.where.push_back(t.IsArea() ? SizeText(t) : L"(" + std::to_wstring(int(std::floor(t.x * SourceWidth()))) + L", " +
+                          std::to_wstring(int(std::floor(t.y * SourceHeight()))) + L")");
+    }
     v.first = TagRowFirst();
-    v.selected = tagSel_;
+    v.selected = TagRow(tagSel_);
     v.hot = mouse_.x >= 0 ? TagRowAt(mouse_.x, mouse_.y) : -1;
     v.listTop = TagRowRect(0).top;
     v.rowH = std::round(kTagRowH * s);
     v.hintTop = v.box.bottom - std::round(10 * s) - std::round(kTagHintH * s);
-    v.hint = L"Click the image: a tag there\nDrag: move \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
+    v.hint = tagSel_ == kFocusTag && af ? L"AF: where the camera focused\nDouble-click: a label makes it a tag\nF3: next"
+             : tagSel_ <= kAreaTags ? L"Another program's area:\nit stays as that program keeps it\nF3: next"
+                                    : L"Click: a point \u00B7 Ctrl+drag: a rectangle\nDrag: move, size \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
     hud_.TagList(v);
 }
 
@@ -4751,18 +5539,23 @@ void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPat
 namespace {
 
 constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFolderBrowse = 1004, kFolderIcon = 1005;  // res/deneb.rc
-// res/deneb.rc: the size of Save resized as (in Save as's dialog: the box has the id above), its note, its options and
-// its picture.
+// res/deneb.rc: the size in Save as's dialog (the box has the id above), its note, its options and its picture; and what
+// lies over the box: the width, the button that links it to the height (the x between them), the height, and ( the % ).
 constexpr int kSizeNote = 1006, kSizeFitLabel = 1007, kSizeFitCrop = 1008, kSizeFitStretch = 1009, kSizeFitInside = 1010,
               kSizePreview = 1011;
+constexpr int kSizeW = 1066, kSizeLink = 1067, kSizeH = 1068, kSizeOpen = 1069, kSizePercent = 1070, kSizeClose = 1071;
 
 // The slots of F7's, F8's and F9's dialog (made in FolderProc, not in res/deneb.rc): the list of the nine and the line
-// under it. Save to's, made there as well: the size's box (the words and the options for another shape are Save resized
-// as's ids), the colour preset's list, the colour edit's box, the format with its quality (the words, the lists and the note under them).
+// under it. Save to's, made there as well: the size's box (the words and the options for another shape are Save as's
+// ids), the colour preset's list, the colour edit's box, the format with its quality (the words, the lists and the note under them).
 constexpr int kSlotList = 1012, kSlotNote = 1013;
 constexpr int kFormatLabel = 1014, kFormat = 1015, kFormatQualityLabel = 1016, kFormatQuality = 1017, kFormatNote = 1018;
 constexpr int kSaveToSizeLabel = 1019, kSaveToSize = 1020, kSaveToBakeLabel = 1021, kSaveToBake = 1022,
               kSaveToPresetLabel = 1060, kSaveToPreset = 1061;
+// What enlarges an image from 150% up, in both (with upscaling installed only): the word, the box to tick for a network in
+// place of the filter, the list of the two networks, and in Save as the note under them.
+constexpr int kEnlargeLabel = 1062, kEnlarge = 1063, kEnlargeNote = 1064, kEnlargeUse = 1065;
+const wchar_t* const kEnlargeUseText = L"Use upsc&ale (150 % and up)";  // (as in res/deneb.rc)
 
 // The qualities offered: the presets, and the setting when it is another number.
 std::vector<uint32_t> QualityChoices(uint32_t now)
@@ -4807,7 +5600,7 @@ struct FolderAsk {
     bool typed = false;                 // something was typed in the box: 1 to 9 are its text from then on
     // Save to: each file is saved to the folder as a new one, with what is chosen here done to it. The format they get
     // (kTypePng .., 0: as they are) with JPEG's, WebP's and JPEG XL's quality (lossless for the last two); the size as
-    // Save resized as takes it (sizes: the drop-down list; size out: as typed, empty: none), fit for a width and a
+    // Save as takes it (sizes: the drop-down list; size out: as typed, empty: none), fit for a width and a
     // height; bake: the colour edit kept in a file's XMP into its pixels, and out of its XMP; and a colour preset (Adjust >
     // Colour presets) in place of that edit, one of those there are (-1: none).
     bool save = false;
@@ -4823,6 +5616,8 @@ struct FolderAsk {
     std::vector<std::wstring> sizes;
     std::wstring size;
     ResizeFit fit = ResizeFit::Crop;
+    bool upscaler = false;              // upscaling is installed: what enlarges them from 150% up is asked
+    EnlargeWith enlarge = EnlargeWith::Filter;
     bool bake = true;
     struct Preset {
         std::wstring name, what;  // what it has, in a few words
@@ -5026,6 +5821,16 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
             rx += wide;
         }
         end = y + sc.left;
+        if (const HWND enlarge = GetDlgItem(dlg, kEnlarge)) {
+            y = end + gapY;
+            const int useW = sb.top + sb.right + sb.bottom;  // as far as the three options above
+            SetWindowPos(enlarge, nullptr, cx + useW, y, w - mx - cx - useW, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);
+            GetWindowRect(enlarge, &r);
+            const int high = int(r.bottom - r.top);
+            SetWindowPos(GetDlgItem(dlg, kEnlargeUse), nullptr, cx, y + (high - sc.left) / 2, useW, sc.left, SWP_NOZORDER | SWP_NOACTIVATE);
+            word(kEnlargeLabel, y, high);
+            end = y + high;
+        }
         y = end + 2 * gapY;
         const HWND preset = GetDlgItem(dlg, kSaveToPreset);  // as wide as the row: names are long
         SetWindowPos(preset, nullptr, cx, y, w - mx - cx, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -5193,7 +5998,9 @@ void ChangeSlots(HWND dlg, FolderAsk& ask, int i, Change change)
     SelectSlot(dlg, i);
 }
 
-ResizeFit CheckedFit(HWND dlg);  // the option chosen for another ratio (below, with Save resized as's dialog)
+ResizeFit CheckedFit(HWND dlg);  // the option chosen for another ratio (below, with Save as's dialog)
+void FillEnlarge(HWND dlg, EnlargeWith now);
+EnlargeWith ChosenEnlarge(HWND dlg);
 
 // Save to: the size in its box as the job takes it (nothing typed: none, empty). false: not a size (the note under
 // the format says why, as it does while typing); the box has the focus, and the dialog stays.
@@ -5408,6 +6215,8 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
     std::wstring norm, why;
     const bool sized = BatchSizeOf(ComboText(GetDlgItem(dlg, kSaveToSize)), 3000, 2000, CheckedFit(dlg), size, norm, why);
     for (const int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), sized && size.box);
+    for (const int id : {kEnlargeLabel, kEnlargeUse}) EnableWindow(GetDlgItem(dlg, id), sized);  // (none without upscaling)
+    EnableWindow(GetDlgItem(dlg, kEnlarge), sized && ask.enlarge != EnlargeWith::Filter);
     if (!ask.type && (ask.bake || sized || ask.preset >= 0))  // not copied as they are: written again, in the type each has
         text += std::wstring(ask.many ? L" Those with something to do are written again in their own type" : L" With something to do, it is written again in its own type") +
                 L" (lossy ones at quality " + std::to_wstring(ask.quality) + L"), one of a type Deneb cannot write as a PNG.";
@@ -5424,6 +6233,9 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
             if (fit == ResizeFit::Crop) text += L", an image of another shape cut to fill it (the middle part kept)";
             else if (fit == ResizeFit::Stretch) text += L", an image of another shape stretched to it";
         }
+        if (ask.upscaler && ask.enlarge != EnlargeWith::Filter)
+            text += std::wstring(L"\nFrom 150 % up AI upscaling (") + (ask.enlarge == EnlargeWith::Detailed ? L"Detailed" : L"Fast") +
+                    L") enlarges an 8-bit RGB or gray image without transparency; the filter any other, and DICOM and FITS";
     } else if (!why.empty()) {
         text += L"\n" + why;
     }
@@ -5448,7 +6260,7 @@ HWND MakeAskControl(HWND dlg, const wchar_t* cls, const wchar_t* text, DWORD sty
 }
 
 // Save to's, made under the folder's box, above the format: the size's box (the sizes used before in its list; empty:
-// as it is), under it what to do when the ratio differs (Save resized as's three, for a width and a height), the colour
+// as it is), under it what to do when the ratio differs (Save as's three, for a width and a height), the colour
 // presets' list, and the colour edit's box. The format's and the slots' come after (MakeFormats, MakeSlots).
 void MakeSaveOptions(HWND dlg, FolderAsk& ask)
 {
@@ -5461,6 +6273,14 @@ void MakeSaveOptions(HWND dlg, FolderAsk& ask)
     MakeAskControl(dlg, L"BUTTON", L"S&tretch", option, kSizeFitStretch);
     MakeAskControl(dlg, L"BUTTON", L"&Fit inside", option, kSizeFitInside);
     CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside, kSizeFitCrop + int(ask.fit));
+    if (ask.upscaler) {
+        MakeAskControl(dlg, L"STATIC", L"Enlarging:", WS_GROUP, kEnlargeLabel);
+        const HWND use = MakeAskControl(dlg, L"BUTTON", kEnlargeUseText, WS_TABSTOP | BS_AUTOCHECKBOX, kEnlargeUse);
+        const HWND enlarge = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kEnlarge);
+        FillEnlarge(dlg, ask.enlarge);
+        SetWindowSubclass(use, SlotKeysProc, kSlotKeysPlain, DWORD_PTR(dlg));
+        SetWindowSubclass(enlarge, SlotKeysProc, kSlotKeysFormat, DWORD_PTR(dlg));
+    }
     MakeAskControl(dlg, L"STATIC", L"Colour p&reset:", WS_GROUP, kSaveToPresetLabel);
     const HWND preset = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kSaveToPreset);
     SendMessageW(preset, CB_ADDSTRING, 0, LPARAM(ask.presets.empty() ? L"None saved yet (Adjust > Colour presets)" : L"None: each file's own colours"));
@@ -5616,6 +6436,11 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         }
         // Save to's: the note under the format says what is chosen, as it changes.
         if (LOWORD(wp) == kSaveToSize && (HIWORD(wp) == CBN_EDITCHANGE || HIWORD(wp) == CBN_SELCHANGE)) {
+            ShowFormat(dlg, ask);
+            return TRUE;
+        }
+        if ((LOWORD(wp) == kEnlarge && HIWORD(wp) == CBN_SELCHANGE) || (LOWORD(wp) == kEnlargeUse && HIWORD(wp) == BN_CLICKED)) {
+            ask.enlarge = ChosenEnlarge(dlg);
             ShowFormat(dlg, ask);
             return TRUE;
         }
@@ -6012,6 +6837,8 @@ void App::SaveTo()
     const RecentSizes sizes = LoadRecentSizes();
     a.sizes = sizes.sizes;
     a.fit = sizes.fit;
+    a.upscaler = UpscalerInstalled();
+    a.enlarge = sizes.enlarge;
     std::vector<ColorPreset> presets;  // as a.presets names them
     for (const std::wstring& name : ColorPresetNames()) {
         ColorPresetText text;
@@ -6028,7 +6855,7 @@ void App::SaveTo()
         settings_.saveQuality = a.quality;
         if (shot_.out.empty()) settings_.Save(L"save-quality");
     }
-    if (!a.size.empty() && shot_.out.empty()) RememberSize(a.size, a.fit);
+    if (!a.size.empty() && shot_.out.empty()) RememberSize(a.size, a.fit, a.enlarge);
     SaveToOptions opt;
     opt.type = a.type;
     opt.quality = a.quality;
@@ -6036,6 +6863,7 @@ void App::SaveTo()
     opt.bake = a.bake;
     opt.size = a.size;
     opt.fit = a.fit;
+    opt.enlarge = a.enlarge;
     if (a.preset >= 0) opt.preset = std::make_shared<const ColorPreset>(presets[size_t(a.preset)]);
     std::wstring title = L"Saving to " + ShortFolder(folder) + made;
     if (a.type) title += L" as " + std::wstring(kTypeNames[a.type]);
@@ -6049,14 +6877,27 @@ namespace {
 constexpr uint32_t kMaxSide = 65535;                  // a side of a resized image, at most
 constexpr uint64_t kMaxPixels = uint64_t(1) << 31;    // and its pixels
 
-// What a size typed in the box of Save resized as makes of an image of w x h as shown.
+// What a size typed in the box of Save as makes of an image of w x h as shown.
 struct SizeResult {
     uint32_t width = 0, height = 0;                       // the size it becomes
     uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;  // the part of the image kept first (0 wide: all of it)
     bool box = false;                                     // a width and a height: the fit decides
     uint32_t boxW = 0, boxH = 0;                          // and those two
     bool stretched = false;                               // squashed to another aspect ratio
+    // Enlarged so far (from 150% up) that a network can do it, of an image of w x h.
+    bool Upscales(uint32_t w, uint32_t h) const { return width && ImageUpscaler::Enlarges(cropW ? cropW : w, cropH ? cropH : h, width, height); }
 };
+
+// A percentage as the sizes have it: 50, 16.67.
+std::wstring PercentText(double p)
+{
+    wchar_t buf[32];
+    swprintf(buf, std::size(buf), L"%.2f", p);
+    std::wstring t = buf;
+    while (t.back() == L'0') t.pop_back();
+    if (t.back() == L'.') t.pop_back();
+    return t;
+}
 
 // "800,600" is that size; when the image has another aspect ratio, fit says how: its middle part cut to the ratio
 // (Crop), squashed (Stretch), or the image inside the box, its ratio kept (Inside). "800" is the long side, "800," or
@@ -6091,12 +6932,7 @@ bool ParseSize(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit,
         if (t.empty() || *end || !(p > 0) || p > 10000) return false;
         fw = std::max(1.0, std::round(w * p / 100));
         fh = std::max(1.0, std::round(h * p / 100));
-        wchar_t buf[32];
-        swprintf(buf, std::size(buf), L"%.2f", p);
-        norm = buf;
-        while (norm.back() == L'0') norm.pop_back();
-        if (norm.back() == L'.') norm.pop_back();
-        norm += L'%';
+        norm = PercentText(p) + L'%';
     } else {
         static const wchar_t kSeparators[] = L",xX\u00D7* \t";
         const size_t sep = t.find_first_of(kSeparators);
@@ -6158,12 +6994,27 @@ bool ParseSize(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit,
 struct SizeAsk {
     std::wstring what;                 // what is resized: "photo.jpg", "the selection of photo.jpg"
     uint32_t width = 0, height = 0;    // its size as shown (turned)
-    std::vector<std::wstring> sizes;   // the drop-down list, newest first
-    std::wstring text;                 // in: the box's text; out: the size as the list keeps it
+    std::vector<std::wstring> sizes;   // the drop-down list under "As it is", newest first
+    // What the three fields say, as ParseSize takes it, by the field typed in last: "50%" the scale, "1920," or ",1080" a
+    // side with the other linked to it, "800,600" both sides, not linked. So a size used again on an image of another shape
+    // means the same there. Empty: the image's own size.
+    std::wstring typed;
+    bool blank = false;                // a field is empty while it is typed in: no size for now
+    bool linked = true;                // the width and the height keep the image's ratio
+    bool byHeight = false;             // the height was typed last, not the width
+    bool filling = false;              // the fields are being set here, not typed in
+    bool linkHot = false;              // the pointer is over the link
+    std::wstring text;                 // out: the size as the list keeps it
     ResizeFit fit = ResizeFit::Crop;   // in and out: the option chosen
+    bool upscaler = false;             // upscaling is installed: what enlarges it is asked
+    std::function<const wchar_t*()> askUpscaler;  // says so, once a size is typed (it may look through all the pixels)
+    const wchar_t* upscalerNot = nullptr;  // why it is not for this image (null: it is)
+    EnlargeWith enlarge = EnlargeWith::Filter;  // in and out
     SizeResult result;                 // out: what the size makes
-    SizeResult shown;                  // what the text in the box makes now, for the picture (0 wide: no size)
-    HICON icons[2] = {};
+    SizeResult shown;                  // what the fields make now, for the picture (0 wide: no size)
+    HICON chain = nullptr;             // the link's picture while it links
+    // The size typed changes the image (its own size, 100%: it stays as it is).
+    bool Changes() const { return shown.width && (shown.cropW || shown.width != width || shown.height != height); }
 };
 
 ResizeFit CheckedFit(HWND dlg)
@@ -6173,36 +7024,359 @@ ResizeFit CheckedFit(HWND dlg)
     return ResizeFit::Crop;
 }
 
-// The note under the box: what the text makes with the option chosen (or why it makes nothing), then how a size is
-// written. The options count for a width and a height only; OK for a size only.
-void ShowSizeNote(HWND dlg, SizeAsk& ask, const std::wstring& text)
+// What enlarges an image, as last chosen: the box ticked for a network, not ticked for the filter; and the two networks,
+// for a file the better one until the other is chosen.
+void FillEnlarge(HWND dlg, EnlargeWith now)
 {
-    SizeResult r;
-    std::wstring norm, why;
-    const bool ok = ParseSize(text, ask.width, ask.height, CheckedFit(dlg), r, norm, why);
-    ask.shown = ok ? r : SizeResult{};
-    InvalidateRect(GetDlgItem(dlg, kSizePreview), nullptr, FALSE);
-    std::wstring first = why.empty() && !ok ? L"Type a size" : why;
-    if (ok) {
-        first = L"\u2192 " + std::to_wstring(r.width) + L" \u00D7 " + std::to_wstring(r.height) + L" px";
-        if (r.cropW) first += r.cropW < ask.width ? L", its left and right cut off" : L", its top and bottom cut off";
-        if (r.stretched) first += L", stretched";
-        if (r.box && !r.cropW && !r.stretched && (r.width != r.boxW || r.height != r.boxH))
-            first += L", inside " + std::to_wstring(r.boxW) + L" \u00D7 " + std::to_wstring(r.boxH);
-        const bool larger = r.cropW ? r.width > r.cropW : r.width > ask.width || r.height > ask.height;
-        if (larger) first += L", enlarged";
-    }
-    SetDlgItemTextW(dlg, kSizeNote,
-                    (first + L"\n800,600 a size  \u00B7  800 the long side  \u00B7  800, or ,600 one side  \u00B7  50% a scale").c_str());
-    EnableWindow(GetDlgItem(dlg, IDOK), ok);
-    for (int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), !ok || r.box);
+    const HWND list = GetDlgItem(dlg, kEnlarge);
+    for (const wchar_t* t : {L"Fast", L"Detailed"}) SendMessageW(list, CB_ADDSTRING, 0, LPARAM(t));
+    SendMessageW(list, CB_SETCURSEL, now == EnlargeWith::Fast ? 0 : 1, 0);
+    CheckDlgButton(dlg, kEnlargeUse, now != EnlargeWith::Filter ? BST_CHECKED : BST_UNCHECKED);
 }
 
-// The picture under the options of Save resized as: the image as shown (its shape) at the left, an arrow, and what
+EnlargeWith ChosenEnlarge(HWND dlg)
+{
+    if (IsDlgButtonChecked(dlg, kEnlargeUse) != BST_CHECKED) return EnlargeWith::Filter;
+    return SendDlgItemMessageW(dlg, kEnlarge, CB_GETCURSEL, 0, 0) == 0 ? EnlargeWith::Fast : EnlargeWith::Detailed;
+}
+
+// A size of the list as the three fields have it for this image: the width, the height, and the percentage when both sides
+// have the same one ("": another shape). false: it makes no size of this image (300% of one that is too large for it).
+struct SizeFields {
+    std::wstring w, h, percent;
+    bool box = false;  // both sides typed, of another shape than the image's: not linked
+};
+bool FieldsOf(const SizeAsk& ask, const std::wstring& typed, SizeFields& f)
+{
+    f = {std::to_wstring(ask.width), std::to_wstring(ask.height), L"100"};
+    if (typed.empty()) return true;
+    SizeResult r;
+    std::wstring norm, why;
+    if (!ParseSize(typed, ask.width, ask.height, ResizeFit::Inside, r, norm, why)) {
+        f = {};
+        return false;
+    }
+    f.box = r.box && (r.width != r.boxW || r.height != r.boxH);
+    f.w = std::to_wstring(f.box ? r.boxW : r.width);
+    f.h = std::to_wstring(f.box ? r.boxH : r.height);
+    f.percent = f.box ? std::wstring() : norm.back() == L'%' ? norm.substr(0, norm.size() - 1) : PercentText(r.width * 100.0 / ask.width);
+    return true;
+}
+
+// The three fields say what ask.typed makes, but the one being typed in (0: none), which stays as it is typed.
+void FillSizeFields(HWND dlg, SizeAsk& ask, int typing)
+{
+    SizeFields f;
+    FieldsOf(ask, ask.typed, f);
+    ask.filling = true;
+    const auto put = [&](int id, const std::wstring& text) {
+        if (id != typing && ComboText(GetDlgItem(dlg, id)) != text) SetDlgItemTextW(dlg, id, text.c_str());
+    };
+    put(kSizeW, f.w);
+    put(kSizeH, f.h);
+    put(kSizePercent, f.percent);
+    ask.filling = false;
+}
+
+// The link between the width and the height as it is now: its picture, and its name for a screen reader.
+void ShowSizeLink(HWND dlg, const SizeAsk& ask)
+{
+    SetDlgItemTextW(dlg, kSizeLink, ask.linked ? L"Un&link width and height" : L"&Link width and height");
+    InvalidateRect(GetDlgItem(dlg, kSizeLink), nullptr, FALSE);
+}
+
+// Something was typed in one of the fields: the size by it, and the others follow. A whole size pasted ("800x600", "50%") is taken
+// as one.
+void SizeFieldTyped(HWND dlg, SizeAsk& ask, int id)
+{
+    std::wstring t = ComboText(GetDlgItem(dlg, id));
+    t.erase(std::remove(t.begin(), t.end(), L' '), t.end());
+    ask.blank = t.empty();
+    if (ask.blank) return;
+    if (t.find_first_not_of(id == kSizePercent ? L"0123456789." : L"0123456789") != std::wstring::npos) {
+        ask.typed = t;
+        SizeFields f;
+        if (!FieldsOf(ask, t, f)) return;  // (the note says it is no size)
+        ask.linked = ask.linked && !f.box;
+        ShowSizeLink(dlg, ask);
+        FillSizeFields(dlg, ask, 0);
+        return;
+    }
+    if (id == kSizePercent) {
+        ask.typed = t + L"%";
+    } else {
+        ask.byHeight = id == kSizeH;
+        const std::wstring other = ask.linked ? std::wstring() : ComboText(GetDlgItem(dlg, ask.byHeight ? kSizeW : kSizeH));
+        ask.blank = !ask.linked && other.empty();
+        if (ask.blank) return;
+        ask.typed = ask.byHeight ? other + L"," + t : t + L"," + other;
+    }
+    FillSizeFields(dlg, ask, id);
+}
+
+// The link clicked. Linked again, the side typed last stays and the other follows it, when the shape was another one.
+void ToggleSizeLink(HWND dlg, SizeAsk& ask)
+{
+    ask.linked = !ask.linked;
+    SizeFields f;
+    if (ask.linked && FieldsOf(ask, ask.typed, f) && f.box) ask.typed = ask.byHeight ? L"," + f.h : f.w + L",";
+    ask.blank = false;
+    FillSizeFields(dlg, ask, 0);
+    ShowSizeLink(dlg, ask);
+}
+
+// Line i of the list taken (0: the image's own size). Both sides of another shape come unlinked, anything else linked.
+void TakeSizeLine(HWND dlg, SizeAsk& ask, size_t i)
+{
+    if (i > ask.sizes.size()) return;
+    ask.typed = i ? ask.sizes[i - 1] : std::wstring();
+    SizeFields f;
+    FieldsOf(ask, ask.typed, f);
+    ask.linked = !f.box;
+    ask.blank = false;
+    FillSizeFields(dlg, ask, 0);
+    ShowSizeLink(dlg, ask);
+}
+
+// The list: the image as it is, then the sizes used, as they come out for this image ("1920 x 1280  ( 32% )"). Those that
+// make none of it, or the same as one above, are left out of it (and of ask.sizes, so the lines count alike).
+void FillSizeList(HWND dlg, SizeAsk& ask, const std::wstring& asItIs)
+{
+    const HWND combo = GetDlgItem(dlg, kFolderCombo);
+    SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(asItIs.c_str()));
+    std::vector<std::wstring> lines, kept;
+    for (const std::wstring& s : ask.sizes) {
+        SizeFields f;
+        if (!FieldsOf(ask, s, f)) continue;
+        const std::wstring line = f.w + L" \u00D7 " + f.h + (f.percent.empty() ? L"" : L"  ( " + f.percent + L"% )");
+        if (std::find(lines.begin(), lines.end(), line) != lines.end()) continue;
+        lines.push_back(line);
+        kept.push_back(s);
+        SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(line.c_str()));
+    }
+    ask.sizes = std::move(kept);
+}
+
+constexpr UINT kSizePicked = WM_APP + 1, kSizeListClosed = WM_APP + 2;  // Save as's dialog, to itself: the size's list
+
+void FocusSizeField(HWND dlg, int id)
+{
+    SetFocus(GetDlgItem(dlg, id));
+    SendDlgItemMessageW(dlg, id, EM_SETSEL, 0, -1);
+}
+
+// The keys of the three fields: digits (and a point in the percentage); an x, as in 800x600, goes on to the height; Down and
+// F4 open the list, as in any combo box. And the pointer over the link. id: the control's, data: its SizeAsk.
+LRESULT CALLBACK SizeFieldProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
+{
+    const HWND dlg = GetParent(w);
+    SizeAsk& ask = *reinterpret_cast<SizeAsk*>(data);
+    switch (msg) {
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w, SizeFieldProc, id);
+        break;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (wp == VK_DOWN || (wp == VK_F4 && msg == WM_KEYDOWN)) {
+            const HWND combo = GetDlgItem(dlg, kFolderCombo);
+            SetFocus(combo);
+            SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
+            return 0;
+        }
+        break;
+    case WM_CHAR: {
+        if (wp < 0x20 || id == kSizeLink) break;
+        if (id != kSizePercent && wcschr(L"xX*,\u00D7", wchar_t(wp))) {
+            if (id == kSizeW) FocusSizeField(dlg, kSizeH);
+            return 0;
+        }
+        if (wp == L',') wp = L'.';
+        const bool point = id == kSizePercent && wp == L'.' && ComboText(w).find(L'.') == std::wstring::npos;
+        if ((wp < L'0' || wp > L'9') && !point) return 0;
+        break;
+    }
+    case WM_MOUSEMOVE:
+        if (id == kSizeLink && !ask.linkHot) {
+            ask.linkHot = true;
+            TRACKMOUSEEVENT leave{sizeof(leave), TME_LEAVE, w, 0};
+            TrackMouseEvent(&leave);
+            InvalidateRect(w, nullptr, FALSE);
+        }
+        break;
+    case WM_MOUSELEAVE:
+        if (id == kSizeLink) {
+            ask.linkHot = false;
+            InvalidateRect(w, nullptr, FALSE);
+        }
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
+// The combo box under the fields: its frame, its arrow and its list are Windows' own, its edit is not there. Once it has
+// painted itself its field becomes white (as FolderBoxProc), framed blue while one of the three is typed in; a click
+// beside them goes to the one that is nearest.
+LRESULT CALLBACK SizeBoxProc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR)
+{
+    const HWND dlg = GetParent(combo);
+    COMBOBOXINFO cbi{sizeof(cbi)};
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(combo, SizeBoxProc, id);
+    if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) && GetComboBoxInfo(combo, &cbi)) {
+        const POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (at.x < cbi.rcButton.left) {
+            RECT link{}, open{};
+            GetWindowRect(GetDlgItem(dlg, kSizeLink), &link);
+            GetWindowRect(GetDlgItem(dlg, kSizeOpen), &open);
+            POINT screen = at;
+            ClientToScreen(combo, &screen);
+            FocusSizeField(dlg, screen.x < link.left ? kSizeW : screen.x < open.left ? kSizeH : kSizePercent);
+            return 0;
+        }
+    }
+    const LRESULT result = DefSubclassProc(combo, msg, wp, lp);
+    if ((msg == WM_PAINT || msg == WM_PRINTCLIENT) && GetComboBoxInfo(combo, &cbi)) {
+        if (const HDC dc = msg == WM_PRINTCLIENT ? HDC(wp) : GetDC(combo)) {
+            FillRect(dc, &cbi.rcItem, GetSysColorBrush(COLOR_WINDOW));
+            const int focus = GetDlgCtrlID(GetFocus());
+            if (GetParent(GetFocus()) == dlg && (focus == kSizeW || focus == kSizeH || focus == kSizePercent || focus == kSizeLink)) {
+                RECT all{};
+                GetClientRect(combo, &all);
+                FrameRect(dc, &all, GetSysColorBrush(COLOR_HIGHLIGHT));
+            }
+            if (msg == WM_PAINT) ReleaseDC(combo, dc);
+        }
+    }
+    return result;
+}
+
+// The three fields, the link and the words between them laid out in the combo box's field, each as wide as what it takes.
+void LayOutSizeFields(HWND dlg, SizeAsk& ask)
+{
+    const HWND combo = GetDlgItem(dlg, kFolderCombo);
+    COMBOBOXINFO cbi{sizeof(cbi)};
+    if (!GetComboBoxInfo(combo, &cbi) || !cbi.hwndItem) return;
+    RECT field = cbi.rcItem;
+    MapWindowPoints(combo, dlg, reinterpret_cast<POINT*>(&field), 2);
+    const HDC dc = GetDC(combo);
+    const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(combo, WM_GETFONT, 0, 0)));
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    const auto wide = [&](const wchar_t* t) {
+        SIZE s{};
+        GetTextExtentPoint32W(dc, t, int(wcslen(t)), &s);
+        return int(s.cx);
+    };
+    const int line = int(tm.tmHeight), high = int(field.bottom - field.top), gap = std::max(2, line / 4);
+    const int side = wide(L"00000") + gap, percent = wide(L"100.00") + gap, open = wide(L"("), close = wide(L"% )") + 1;
+    SelectObject(dc, was);
+    ReleaseDC(combo, dc);
+    int x = field.left + gap;
+    const auto put = [&](int id, int w, bool whole) {
+        const int h = whole ? high : std::min(line, high);
+        SetWindowPos(GetDlgItem(dlg, id), nullptr, x, field.top + (high - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        x += w;
+    };
+    put(kSizeW, side, false);
+    put(kSizeLink, high + gap, true);
+    put(kSizeH, side, false);
+    x += 2 * gap;
+    put(kSizeOpen, open, false);
+    put(kSizePercent, percent, false);
+    put(kSizeClose, close, false);
+    // The combo box's own edit has no room: it is there only for the keys of the open list.
+    SetWindowPos(cbi.hwndItem, nullptr, cbi.rcItem.left, cbi.rcItem.top, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowSubclass(combo, SizeBoxProc, 1, 0);
+    for (const int id : {kSizeW, kSizeH, kSizePercent}) {
+        SendDlgItemMessageW(dlg, id, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+        SendDlgItemMessageW(dlg, id, EM_LIMITTEXT, 24, 0);  // (a whole size can be pasted)
+        SetWindowSubclass(GetDlgItem(dlg, id), SizeFieldProc, UINT_PTR(id), DWORD_PTR(&ask));
+    }
+    SetWindowSubclass(GetDlgItem(dlg, kSizeLink), SizeFieldProc, UINT_PTR(kSizeLink), DWORD_PTR(&ask));
+    ask.chain = GlyphIcon(L'\uE71B', line, GetSysColor(COLOR_HOTLIGHT));
+    if (HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, dlg, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr)) {
+        TTTOOLINFOW ti{sizeof(ti)};
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = dlg;
+        ti.uId = UINT_PTR(GetDlgItem(dlg, kSizeLink));
+        ti.lpszText = const_cast<wchar_t*>(L"A chain: width and height keep the image's ratio. An \u00D7: each on its own. Click to change (Alt+L)");
+        SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&ti));
+    }
+}
+
+// The link between the width and the height: a blue chain on light blue while it links them, a plain x while it does not.
+void DrawSizeLink(const DRAWITEMSTRUCT& di, const SizeAsk& ask)
+{
+    const COLORREF paper = GetSysColor(COLOR_WINDOW), accent = GetSysColor(COLOR_HOTLIGHT);
+    const int tint = (di.itemState & ODS_SELECTED) ? 72 : (ask.linked ? 26 : 0) + (ask.linkHot ? 26 : 0);  // of 255
+    const auto mix = [&](int p, int a) { return BYTE(p + (a - p) * tint / 255); };
+    RECT r = di.rcItem;
+    FillRect(di.hDC, &r, GetSysColorBrush(COLOR_WINDOW));
+    InflateRect(&r, -1, -1);
+    const HBRUSH ground = CreateSolidBrush(RGB(mix(GetRValue(paper), GetRValue(accent)), mix(GetGValue(paper), GetGValue(accent)),
+                                               mix(GetBValue(paper), GetBValue(accent))));
+    FillRect(di.hDC, &r, ground);
+    DeleteObject(ground);
+    if (ask.linked && ask.chain) {
+        ICONINFO ii{};
+        BITMAP bm{};
+        if (GetIconInfo(ask.chain, &ii)) {
+            GetObjectW(ii.hbmColor, sizeof(bm), &bm);
+            DeleteObject(ii.hbmColor);
+            DeleteObject(ii.hbmMask);
+        }
+        DrawIconEx(di.hDC, (r.left + r.right - bm.bmWidth) / 2, (r.top + r.bottom - bm.bmHeight) / 2, ask.chain, bm.bmWidth, bm.bmHeight, 0,
+                   nullptr, DI_NORMAL);
+    } else {  // (linked with no icon font: the x is blue)
+        SetBkMode(di.hDC, TRANSPARENT);
+        SetTextColor(di.hDC, ask.linked ? accent : GetSysColor(COLOR_WINDOWTEXT));
+        DrawTextW(di.hDC, L"\u00D7", 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    if ((di.itemState & ODS_FOCUS) && !(di.itemState & ODS_NOFOCUSRECT)) DrawFocusRect(di.hDC, &r);
+}
+
+// The note under the picture: what the fields make with the option chosen (ask.shown), or why they make nothing. The options
+// count only for a width and a height of another shape than the image's.
+void ShowSizeNote(HWND dlg, const SizeAsk& ask, const std::wstring& why)
+{
+    const SizeResult& r = ask.shown;
+    InvalidateRect(GetDlgItem(dlg, kSizePreview), nullptr, FALSE);
+    std::wstring text = why;
+    const bool inside = r.box && !r.cropW && !r.stretched && (r.width != r.boxW || r.height != r.boxH);
+    if (r.width) {
+        text = L"\u2192 " + std::to_wstring(r.width) + L" \u00D7 " + std::to_wstring(r.height) + L" px";
+        if (r.cropW) text += r.cropW < ask.width ? L", its left and right cut off" : L", its top and bottom cut off";
+        if (r.stretched) text += L", stretched";
+        if (inside) text += L", inside " + std::to_wstring(r.boxW) + L" \u00D7 " + std::to_wstring(r.boxH);
+        const bool larger = r.cropW ? r.width > r.cropW : r.width > ask.width || r.height > ask.height;
+        const bool upscales = ask.upscaler && r.Upscales(ask.width, ask.height) && !ask.upscalerNot;
+        if (larger) text += upscales && ChosenEnlarge(dlg) != EnlargeWith::Filter ? L", enlarged by the AI upscaler" : L", enlarged";
+    }
+    SetDlgItemTextW(dlg, kSizeNote, text.c_str());
+    for (int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside})
+        EnableWindow(GetDlgItem(dlg, id), r.width && (r.cropW || r.stretched || inside));
+}
+
+// What enlarges the image, with upscaling installed: the box can be ticked at any size, and the note under it says from
+// where up that counts, or what makes the size typed, or why a network cannot (known once there is a size).
+void ShowEnlarge(HWND dlg, const SizeAsk& ask, bool sized)
+{
+    if (!ask.upscaler) return;
+    const bool use = ChosenEnlarge(dlg) != EnlargeWith::Filter, can = ask.shown.Upscales(ask.width, ask.height);
+    for (const int id : {kEnlargeLabel, kEnlargeUse}) EnableWindow(GetDlgItem(dlg, id), !ask.upscalerNot);
+    EnableWindow(GetDlgItem(dlg, kEnlarge), use && !ask.upscalerNot);
+    SetDlgItemTextW(dlg, kEnlargeNote, ask.upscalerNot          ? (L"AI upscaling: " + std::wstring(ask.upscalerNot)).c_str()
+                                       : !sized || !ask.shown.width ? L"Applied when the image is enlarged to 150 % or more"
+                                       : !can                   ? L"Applied from 150 % up: this size is made by the filter (Lanczos)"
+                                       : use                    ? L"Made by the AI upscaler: the fine detail in the file is the network's own"
+                                                                : L"Made by the filter (Lanczos)");
+}
+
+// The picture under the options of Save as's size: the image as shown (its shape) at the left, an arrow, and what
 // the size makes of it at the right, each as large as its place allows, with its size in pixels under it. A circle
 // in the middle of the image goes along: it stays round while the ratio is kept and is squashed with the image when
 // it is stretched. Crop to fill: the part of the image kept is blue, the parts cut off hatched. Fit inside: the box
-// typed is dashed round the result. No size typed: the image alone.
+// typed is dashed round the result. Not a size: the image alone.
 void DrawSizePreview(const DRAWITEMSTRUCT& di, const SizeAsk& ask)
 {
     static ID2D1Factory* const factory = [] {
@@ -6359,15 +7533,12 @@ void DrawSizePreview(const DRAWITEMSTRUCT& di, const SizeAsk& ask)
     DeleteDC(dc);
 }
 
-// The Save resized as dialog over the middle of the window, as Move to's: the size in an editable box (the last one
-// used, ready for Enter), the others in its list; under it what to do when the ratio differs, and what it makes.
-// lParam: the SizeAsk.
 }  // namespace
 
 namespace {
 
-// res/deneb.rc: Save as and Save resized as. The size's box, options, picture and note have the ids ShowSizeNote and
-// DrawSizePreview know (kFolderCombo, kSize*); the lines between the parts are rules of their own.
+// res/deneb.rc: Save as. The size's fields, options, picture and note have the ids ShowSizeNote and DrawSizePreview know
+// (kFolderCombo, kSize*); the lines between the parts are rules of their own.
 constexpr int kSaveDialog = 104, kSaveWhere = 1003, kSaveName = 1020, kSaveTypeLabel = 1021, kSaveType = 1022,
               kSaveQualityLabel = 1023, kSaveQuality = 1024, kSaveAdjustLabel = 1025, kSaveInPixels = 1026, kSaveInXmp = 1027,
               kSaveSizeLabel = 1028, kSaveSummary = 1029, kSaveNameLabel = 1030, kSaveRule1 = 1031, kSaveRule2 = 1032,
@@ -6482,10 +7653,19 @@ void FitText(HWND dlg, int id, std::initializer_list<std::wstring> texts)
     SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, win.bottom - win.top + delta, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+// The parts of a dialog one under the other: the controls of each, top to bottom, and whether it is wanted.
+using Rows = std::vector<std::pair<std::vector<int>, bool>>;
+// Where every control is with all the parts there, and the dialog's height then (DropRows notes it at first).
+struct AllRows {
+    std::vector<std::pair<HWND, RECT>> at;
+    int height = 0;
+};
+
 struct SaveAsk {
     std::wstring file, dims;            // the top's lines: the file's name, the size of what is saved
     std::wstring folder;                // where it goes: the file's own folder (the top's third line)
-    std::wstring name;                  // in: the name proposed, no extension; out: the one to write, with its extension
+    std::wstring name;                  // in: the name proposed, no extension (the size goes after it); out: the one to write, with its extension
+    std::wstring plain;                 // in: the one for the image as it is: with a number when that file is there
     UINT type = kTypePng;               // in and out: kTypePng .. kTypeWebp
     std::vector<UINT> types;            // the types offered (no JPEG or WebP for a float image)
     std::vector<uint32_t> qualities;    // the presets, and the setting when it is another number
@@ -6498,11 +7678,12 @@ struct SaveAsk {
     bool inXmp = false;                 // in and out
     UINT copyType = 0;                  // nothing cut: the type of the file itself (a copy of it can do)
     bool jpegBlocks = false;            // a JPEG's own blocks can be cut (JpegCropPossible)
-    bool resize = false;                // Save resized as: the size, its options, its picture
-    SizeAsk size;                       // in and out, as Save resized as had it
+    SizeAsk size;                       // in and out: the size typed, its options, its picture
+    bool sized = false;                 // the fields have another size than the image's, or none: the parts under them show
     std::wstring sizeSuffix;            // the "_800x600" the name was given (it follows the size while it is there)
     bool naming = false;                // the name is being set here, not typed
     Header header;
+    AllRows rows;
 };
 
 std::wstring DlgText(HWND dlg, int id) { return ComboText(GetDlgItem(dlg, id)); }
@@ -6534,11 +7715,12 @@ std::wstring FinalName(const std::wstring& typed, UINT type, std::wstring& why)
     return name;
 }
 
-// The size the name carries while it is the one given: _800x600 for what the box makes now (as it was when the box
-// makes nothing).
+// The size the name carries while it is the one given: _800x600 for what the fields make now (none for the image as it
+// is; as it was while they have no size).
 std::wstring SizeSuffix(const SaveAsk& ask)
 {
-    if (!ask.resize || !ask.size.shown.width) return ask.sizeSuffix;
+    if (ask.size.blank || (ask.sized && !ask.size.shown.width)) return ask.sizeSuffix;
+    if (!ask.size.Changes()) return {};
     return L"_" + std::to_wstring(ask.size.shown.width) + L"x" + std::to_wstring(ask.size.shown.height);
 }
 
@@ -6558,9 +7740,110 @@ void SetName(HWND dlg, SaveAsk& ask, const std::wstring& name, bool select)
     else SendMessageW(edit, EM_SETSEL, std::min<WPARAM>(from, WPARAM(stem)), std::min<LPARAM>(LPARAM(to), stem));
 }
 
+// The parts not wanted (the size's options while the image stays as it is, where an adjustment goes when there is none)
+// are hidden and those under them go up; the dialog gets shorter by as much. Wanted again, they are back (enabled: what
+// each choice allows is set after this).
+void DropRows(HWND dlg, const Rows& rows, AllRows& all)
+{
+    const bool first = all.at.empty(), seen = IsWindowVisible(dlg) != FALSE;
+    if (first) {
+        for (HWND c = GetWindow(dlg, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+            RECT r{};
+            GetWindowRect(c, &r);
+            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
+            all.at.emplace_back(c, r);
+        }
+        RECT win{};
+        GetWindowRect(dlg, &win);
+        all.height = win.bottom - win.top;
+    }
+    // Drawn once, when all are in their places. (Not before it is shown: redrawing on again would show it.)
+    if (seen) SendMessageW(dlg, WM_SETREDRAW, FALSE, 0);
+    const auto home = [&](int id) {
+        const HWND c = GetDlgItem(dlg, id);
+        for (const auto& [w, r] : all.at)
+            if (w == c) return r;
+        return RECT{};
+    };
+    std::vector<int> tops;
+    for (const auto& row : rows) {
+        int top = INT_MAX;
+        for (int id : row.first) top = std::min(top, int(home(id).top));
+        tops.push_back(top);
+    }
+    int shift = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        for (int id : rows[i].first) {
+            const HWND c = GetDlgItem(dlg, id);
+            if (!rows[i].second) {
+                ShowWindow(c, SW_HIDE);
+                EnableWindow(c, FALSE);
+                continue;
+            }
+            if (!(GetWindowLongPtrW(c, GWL_STYLE) & WS_VISIBLE)) {
+                EnableWindow(c, TRUE);
+                ShowWindow(c, SW_SHOWNA);
+            }
+            const RECT r = home(id);
+            SetWindowPos(c, nullptr, r.left, r.top - shift, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (!rows[i].second && i + 1 < rows.size()) shift += tops[i + 1] - tops[i];
+    }
+    if (seen) SendMessageW(dlg, WM_SETREDRAW, TRUE, 0);
+    RECT win{};
+    GetWindowRect(dlg, &win);
+    SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, all.height - shift, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (seen) RedrawWindow(dlg, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+// Save as's parts: the size's options, picture and note while it is another than the image's, and where a turn and an
+// adjustment go when there are.
+void PlaceParts(HWND dlg, SaveAsk& ask)
+{
+    DropRows(dlg, {{{kFolderIcon, kSaveWhere, kSaveSize, kSaveFolder}, true},
+                   {{kSaveRule0}, true},
+                   {{kSaveNameLabel, kSaveName}, true},
+                   {{kSaveRule1}, true},
+                   {{kSaveSizeLabel, kFolderCombo, kSizeW, kSizeLink, kSizeH, kSizeOpen, kSizePercent, kSizeClose}, true},
+                   {{kEnlargeLabel, kEnlargeUse, kEnlarge}, ask.size.upscaler},
+                   {{kEnlargeNote}, ask.size.upscaler},
+                   {{kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}, ask.sized},
+                   {{kSizePreview}, ask.sized},
+                   {{kSizeNote}, ask.sized},
+                   {{kSaveRule2}, true},
+                   {{kSaveTurnLabel, kSaveInTag, kSaveTurnPixels}, ask.turn},
+                   {{kSaveTurnNote}, ask.turn},
+                   {{kSaveRuleTurn}, ask.turn},
+                   {{kSaveAdjustLabel, kSaveInXmp, kSaveInPixels}, ask.adjust},
+                   {{kSaveAdjustNote}, ask.adjust},
+                   {{kSaveRule3}, ask.adjust},
+                   {{kSaveTypeLabel, kSaveType, kSaveQualityLabel, kSaveQuality}, true},
+                   {{kSaveSummary}, true},
+                   {{kSaveRule4}, true},
+                   {{IDOK, IDCANCEL}, true}}, ask.rows);
+}
+
+// The dialog inside the work area of its monitor, moved up (and left) as far as it takes.
+void KeepOnMonitor(HWND dlg)
+{
+    MONITORINFO mi{sizeof(mi)};
+    RECT r{};
+    GetWindowRect(dlg, &r);
+    if (!GetMonitorInfoW(MonitorFromWindow(dlg, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    const int x = std::max(std::min(r.left, mi.rcWork.right - (r.right - r.left)), mi.rcWork.left);
+    const int y = std::max(std::min(r.top, mi.rcWork.bottom - (r.bottom - r.top)), mi.rcWork.top);
+    if (x != r.left || y != r.top) SetWindowPos(dlg, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// The first line of the size's list: the image as it is.
+std::wstring AsItIs(const SaveAsk& ask)
+{
+    return L"As it is (" + std::to_wstring(ask.size.width) + L" \u00D7 " + std::to_wstring(ask.size.height) + L")";
+}
+
 // After any change: what the turn's and the adjustment's choices do, the quality box for the types encoded at one,
 // the line under it (what is written, a file of that name already there), and Save for a name (and a size) that can
-// be.
+// be. With another size than the image's its options, its picture and its note show, and the dialog is as much higher.
 void UpdateSave(HWND dlg, SaveAsk& ask)
 {
     const UINT type = ChosenType(dlg);
@@ -6588,24 +7871,39 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
         SetDlgItemTextW(dlg, kSaveAdjustNote,
                         !ask.xmpPossible ? L"An adjustment of a region goes into the pixels only."
                         : inXmp ? L"The pixels stay as they are, the adjustment goes into the file's XMP: Deneb applies it, "
-                                  L"other programs show the original."
+                                  L"other programs show the image without it."
                                 : L"The adjustment in the pixels: every program shows it.");
     }
-    bool sizeOk = true;
-    if (ask.resize) {
-        ShowSizeNote(dlg, ask.size, ComboText(GetDlgItem(dlg, kFolderCombo)));
-        sizeOk = ask.size.shown.width != 0;
+    // What the fields make. While one of them is empty the parts stay as they are: a size is being typed.
+    std::wstring norm, sizeWhy = L"Type a size";
+    ask.size.shown = {};
+    if (!ask.size.blank && !ask.size.typed.empty() &&
+        !ParseSize(ask.size.typed, ask.size.width, ask.size.height, CheckedFit(dlg), ask.size.shown, norm, sizeWhy))
+        ask.size.shown = {};
+    const bool sizeOk = !ask.size.blank && (ask.size.typed.empty() || ask.size.shown.width);
+    const bool sized = ask.size.blank ? ask.sized : !sizeOk || ask.size.Changes();
+    if (ask.sized != sized) {
+        ask.sized = sized;
+        PlaceParts(dlg, ask);
+        KeepOnMonitor(dlg);
     }
-    const bool copy = !ask.resize && pixelsAsTheyAre && ask.copyType && type == ask.copyType;
-    const bool blocks = !copy && !ask.resize && pixelsAsTheyAre && ask.jpegBlocks && type == kTypeJpeg;
+    if (ask.sized) {
+        if (ask.size.askUpscaler) ask.size.upscalerNot = ask.size.askUpscaler();
+        ask.size.askUpscaler = nullptr;
+        ShowSizeNote(dlg, ask.size, sizeWhy);
+    }
+    ShowEnlarge(dlg, ask.size, ask.sized);
+    const bool resized = ask.size.Changes();
+    const bool copy = !resized && pixelsAsTheyAre && ask.copyType && type == ask.copyType;
+    const bool blocks = !copy && !resized && pixelsAsTheyAre && ask.jpegBlocks && type == kTypeJpeg;
     const bool lossy = (type == kTypeJpeg || type == kTypeWebp || type == kTypeJxl) && !copy && !blocks;  // the quality's box
     EnableWindow(GetDlgItem(dlg, kSaveQualityLabel), lossy);
     EnableWindow(GetDlgItem(dlg, kSaveQuality), lossy);
     std::wstring why;
     const std::wstring name = FinalName(DlgText(dlg, kSaveName), type, why);
     std::wstring text;
-    if (name.empty()) {
-        text = why;
+    if (name.empty() || !sizeOk) {
+        text = name.empty() ? why : sizeWhy;
     } else {
         static const wchar_t* const kNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP", L"JPEG XL", L"BMP"};
         if (copy) {
@@ -6629,48 +7927,28 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
     EnableWindow(GetDlgItem(dlg, IDOK), !name.empty() && sizeOk);
 }
 
-// The parts not wanted (the size but in Save resized as, where an adjustment goes when there is none) are hidden and
-// those under them go up; the dialog gets shorter by as much. Rows: the controls of each, top to bottom.
-void DropRows(HWND dlg, const std::vector<std::pair<std::vector<int>, bool>>& rows)
+// The size typed, taken from the list or made another way: its parts and the line on what is written, and the name given
+// follows it, photo_2 as it is and photo_800x600 in another size. A name typed stays; of one that still ends with the
+// size given only that changes.
+void SizeChanged(HWND dlg, SaveAsk& ask)
 {
-    RECT client{};
-    GetClientRect(dlg, &client);
-    std::vector<int> tops;
-    for (const auto& row : rows) {
-        int top = INT_MAX;
-        for (int id : row.first) {
-            RECT r{};
-            GetWindowRect(GetDlgItem(dlg, id), &r);
-            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
-            top = std::min(top, int(r.top));
-        }
-        tops.push_back(top);
-    }
-    int shift = 0;
-    for (size_t i = 0; i < rows.size(); ++i) {
-        for (int id : rows[i].first) {
-            const HWND c = GetDlgItem(dlg, id);
-            if (!rows[i].second) {
-                ShowWindow(c, SW_HIDE);
-                EnableWindow(c, FALSE);
-                continue;
-            }
-            if (!shift) continue;
-            RECT r{};
-            GetWindowRect(c, &r);
-            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
-            SetWindowPos(c, nullptr, r.left, r.top - shift, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        if (!rows[i].second && i + 1 < rows.size()) shift += tops[i + 1] - tops[i];
-    }
-    if (!shift) return;
-    RECT win{};
-    GetWindowRect(dlg, &win);
-    SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, win.bottom - win.top - shift, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    UpdateSave(dlg, ask);
+    const std::wstring was = ask.sizeSuffix, now = SizeSuffix(ask);
+    if (now == was) return;
+    ask.sizeSuffix = now;
+    const std::wstring name = DlgText(dlg, kSaveName), ext = ExtensionOf(name);
+    std::wstring stem = ext.empty() ? name : name.substr(0, name.size() - ext.size() - 1);
+    const auto given = [&](const std::wstring& suffix) { return suffix.empty() ? ask.plain : ask.name + suffix; };
+    if (!was.empty() && stem != given(was) && stem.size() > was.size() && stem.compare(stem.size() - was.size(), std::wstring::npos, was) == 0)
+        ask.name = ask.plain = stem.substr(0, stem.size() - was.size());  // another name typed before the size: the one given from now on
+    if (stem != given(was)) return;
+    stem = given(now);
+    SetName(dlg, ask, stem + (ext.empty() ? L"" : L"." + ext), false);
 }
 
 // Save as's dialog, in parts one under the other: the file name, as Rename asks it (the part before the extension
-// selected; it goes in the folder of the file on screen); for Save resized as the size as its own dialog had it;
+// selected; it goes in the folder of the file on screen); the size (the image's own until another is typed or taken from
+// the list: then what to do when the ratio differs, a picture and a note are under it) and what enlarges it;
 // where a turn goes and where an adjustment goes, when there are; the type and its quality, and a line on what is written; Save and
 // Cancel.
 INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
@@ -6679,9 +7957,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
         SaveAsk& ask = *reinterpret_cast<SaveAsk*>(lp);
-        if (ask.resize) SetWindowTextW(dlg, L"Save resized as");
-        // A floppy disk with a pen; resized: a frame with an arrow into its corner.
-        PlaceHeader(dlg, ask.resize ? L'\uEE49' : L'\uE792', ask.file, ask.dims, ask.folder, ask.header);
+        PlaceHeader(dlg, L'\uE792', ask.file, ask.dims, ask.folder, ask.header);
         // The types and the qualities of the first; where the adjustment goes.
         const HWND types = GetDlgItem(dlg, kSaveType);
         for (UINT t : ask.types) {
@@ -6693,59 +7969,67 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         FillQualities(GetDlgItem(dlg, kSaveQuality), ChosenType(dlg), ask.qualities, ask.quality, ask.lossless);
         CheckRadioButton(dlg, kSaveInPixels, kSaveInXmp, ask.xmpPossible && ask.inXmp ? kSaveInXmp : kSaveInPixels);
         if (!ask.xmpPossible) EnableWindow(GetDlgItem(dlg, kSaveInXmp), FALSE);
-        // The size, as Save resized as had it.
-        if (ask.resize) {
-            const HWND sizes = GetDlgItem(dlg, kFolderCombo);
-            CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside,
-                             ask.size.fit == ResizeFit::Stretch ? kSizeFitStretch : ask.size.fit == ResizeFit::Inside ? kSizeFitInside : kSizeFitCrop);
-            for (const std::wstring& s : ask.size.sizes) SendMessageW(sizes, CB_ADDSTRING, 0, LPARAM(s.c_str()));
-            SetWindowTextW(sizes, ask.size.text.c_str());
-            ShowSizeNote(dlg, ask.size, ask.size.text);
-            ask.sizeSuffix = SizeSuffix(ask);
-        }
-        DropRows(dlg, {{{kFolderIcon, kSaveWhere, kSaveSize, kSaveFolder}, true},
-                       {{kSaveRule0}, true},
-                       {{kSaveNameLabel, kSaveName}, true},
-                       {{kSaveRule1}, true},
-                       {{kSaveSizeLabel, kFolderCombo}, ask.resize},
-                       {{kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}, ask.resize},
-                       {{kSizePreview}, ask.resize},
-                       {{kSizeNote}, ask.resize},
-                       {{kSaveRule2}, ask.resize},
-                       {{kSaveTurnLabel, kSaveInTag, kSaveTurnPixels}, ask.turn},
-                       {{kSaveTurnNote}, ask.turn},
-                       {{kSaveRuleTurn}, ask.turn},
-                       {{kSaveAdjustLabel, kSaveInXmp, kSaveInPixels}, ask.adjust},
-                       {{kSaveAdjustNote}, ask.adjust},
-                       {{kSaveRule3}, ask.adjust},
-                       {{kSaveTypeLabel, kSaveType, kSaveQualityLabel, kSaveQuality}, true},
-                       {{kSaveSummary}, true},
-                       {{kSaveRule4}, true},
-                       {{IDOK, IDCANCEL}, true}});
+        // The size: the image's own in the fields; the list has that first, then the sizes used.
+        CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside,
+                         ask.size.fit == ResizeFit::Stretch ? kSizeFitStretch : ask.size.fit == ResizeFit::Inside ? kSizeFitInside : kSizeFitCrop);
+        FillEnlarge(dlg, ask.size.enlarge);
+        FillSizeList(dlg, ask.size, AsItIs(ask));
+        LayOutSizeFields(dlg, ask.size);
+        FillSizeFields(dlg, ask.size, 0);
+        ShowSizeLink(dlg, ask.size);
         const HWND edit = GetDlgItem(dlg, kSaveName);
         SendMessageW(edit, EM_LIMITTEXT, 255, 0);  // the longest name a folder takes
-        SetName(dlg, ask, ask.name + ask.sizeSuffix + L"." + ExtensionOfType(ChosenType(dlg)), true);
-        UpdateSave(dlg, ask);
+        SetName(dlg, ask, ask.plain + L"." + ExtensionOfType(ChosenType(dlg)), true);
+        // Over the middle of the window, and as high up as it must be for the size's parts to have their place under it.
+        ask.sized = true;
+        PlaceParts(dlg, ask);
         RECT owner{}, me{};
         GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
         GetWindowRect(dlg, &me);
+        const int high = me.bottom - me.top;
+        ask.sized = false;
+        PlaceParts(dlg, ask);
+        GetWindowRect(dlg, &me);
         SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
-                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, me.right - me.left, high, SWP_NOZORDER | SWP_NOACTIVATE);
+        KeepOnMonitor(dlg);
+        SetWindowPos(dlg, nullptr, 0, 0, me.right - me.left, me.bottom - me.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        UpdateSave(dlg, ask);
         SetFocus(edit);
         return FALSE;  // the focus is set
     }
     case WM_DRAWITEM: {
         const auto* ask = reinterpret_cast<const SaveAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
-        if (wp != kSizePreview || !ask) break;
-        DrawSizePreview(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp), ask->size);
+        if ((wp != kSizePreview && wp != kSizeLink) || !ask) break;
+        const DRAWITEMSTRUCT& di = *reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+        if (wp == kSizeLink) DrawSizeLink(di, ask->size);
+        else DrawSizePreview(di, ask->size);
         return TRUE;
     }
+    case WM_CTLCOLORSTATIC: {  // the words between the size's fields: on white, as the fields
+        const int id = GetDlgCtrlID(HWND(lp));
+        if (id != kSizeOpen && id != kSizeClose) break;
+        SetBkColor(HDC(wp), GetSysColor(COLOR_WINDOW));
+        SetTextColor(HDC(wp), GetSysColor(COLOR_WINDOWTEXT));
+        return INT_PTR(GetSysColorBrush(COLOR_WINDOW));
+    }
+    case kSizePicked: {  // a line of the size's list taken, and the list closed: none is chosen, so each can be taken again
+        auto* ask = reinterpret_cast<SaveAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        const LRESULT at = SendDlgItemMessageW(dlg, kFolderCombo, CB_GETCURSEL, 0, 0);
+        SendDlgItemMessageW(dlg, kFolderCombo, CB_SETCURSEL, WPARAM(-1), 0);
+        if (!ask || at < 0) return TRUE;
+        TakeSizeLine(dlg, ask->size, size_t(at));
+        SizeChanged(dlg, *ask);
+        return TRUE;
+    }
+    case kSizeListClosed:  // the keys go back to the fields
+        if (IsChild(GetDlgItem(dlg, kFolderCombo), GetFocus()) || GetFocus() == GetDlgItem(dlg, kFolderCombo)) FocusSizeField(dlg, kSizeW);
+        return TRUE;
     case WM_COMMAND: {
         auto* p = reinterpret_cast<SaveAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
         if (!p) break;
         SaveAsk& ask = *p;
         const int id = LOWORD(wp), code = HIWORD(wp);
-        const HWND sizes = GetDlgItem(dlg, kFolderCombo);
         if (id == kSaveName && code == EN_CHANGE) {
             // A name typed with an extension Deneb writes: the type follows it.
             if (!ask.naming) {
@@ -6781,7 +8065,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             UpdateSave(dlg, ask);
             return TRUE;
         }
-        if ((id == kSaveInPixels || id == kSaveInXmp) && code == BN_CLICKED) {
+        if (((id == kSaveInPixels || id == kSaveInXmp || id == kEnlargeUse) && code == BN_CLICKED) || (id == kEnlarge && code == CBN_SELCHANGE)) {
             UpdateSave(dlg, ask);
             return TRUE;
         }
@@ -6790,24 +8074,34 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             UpdateSave(dlg, ask);
             return TRUE;
         }
-        if ((id == kFolderCombo && (code == CBN_EDITCHANGE || code == CBN_SELCHANGE)) ||
-            ((id == kSizeFitCrop || id == kSizeFitStretch || id == kSizeFitInside) && code == BN_CLICKED)) {
-            if (id == kFolderCombo && code == CBN_SELCHANGE) {  // the box shows the item only after this
-                const LRESULT at = SendMessageW(sizes, CB_GETCURSEL, 0, 0);
-                if (at >= 0 && size_t(at) < ask.size.sizes.size()) SetWindowTextW(sizes, ask.size.sizes[size_t(at)].c_str());
+        if (id == kSizeW || id == kSizeH || id == kSizePercent) {
+            if (code == EN_CHANGE && !ask.size.filling) {
+                SizeFieldTyped(dlg, ask.size, id);
+                SizeChanged(dlg, ask);
+            } else if (code == EN_KILLFOCUS && ask.size.blank) {  // left empty: what it was before
+                ask.size.blank = false;
+                FillSizeFields(dlg, ask.size, 0);
+                SizeChanged(dlg, ask);
             }
-            UpdateSave(dlg, ask);
-            // The size in the name follows the size, while the name still ends with the one given.
-            const std::wstring now = SizeSuffix(ask);
-            const std::wstring name = DlgText(dlg, kSaveName);
-            const std::wstring ext = ExtensionOf(name);
-            const std::wstring stem = ext.empty() ? name : name.substr(0, name.size() - ext.size() - 1);
-            if (now != ask.sizeSuffix && !ask.sizeSuffix.empty() && stem.size() >= ask.sizeSuffix.size() &&
-                stem.compare(stem.size() - ask.sizeSuffix.size(), std::wstring::npos, ask.sizeSuffix) == 0) {
-                SetName(dlg, ask, stem.substr(0, stem.size() - ask.sizeSuffix.size()) + now + (ext.empty() ? L"" : L"." + ext), false);
-                UpdateSave(dlg, ask);
+            if (code == EN_SETFOCUS || code == EN_KILLFOCUS) InvalidateRect(GetDlgItem(dlg, kFolderCombo), nullptr, FALSE);
+            return TRUE;
+        }
+        if (id == kSizeLink) {
+            if (code == BN_CLICKED || code == BN_DBLCLK) {  // (a second click soon after the first one counts too)
+                ToggleSizeLink(dlg, ask.size);
+                SizeChanged(dlg, ask);
+            } else if (code == BN_SETFOCUS || code == BN_KILLFOCUS) {
+                InvalidateRect(GetDlgItem(dlg, kFolderCombo), nullptr, FALSE);
             }
-            ask.sizeSuffix = now;
+            return TRUE;
+        }
+        if (id == kFolderCombo) {  // the size's list: the box has its line only after these
+            if (code == CBN_SELENDOK) PostMessageW(dlg, kSizePicked, 0, 0);
+            else if (code == CBN_CLOSEUP) PostMessageW(dlg, kSizeListClosed, 0, 0);
+            return TRUE;
+        }
+        if ((id == kSizeFitCrop || id == kSizeFitStretch || id == kSizeFitInside) && code == BN_CLICKED) {
+            SizeChanged(dlg, ask);
             return TRUE;
         }
         if (id == IDOK) {
@@ -6818,12 +8112,14 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             // The type of the extension typed (a .tiff is TIFF, whatever the list says).
             if (const UINT t = TypeOfExtension(ExtensionOf(ask.name))) ask.type = t;
             ask.inXmp = ask.adjust && IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED;
-            if (ask.resize) {
+            if (ask.size.blank) return TRUE;
+            if (!ask.size.typed.empty()) {
                 std::wstring norm;
                 ask.size.fit = CheckedFit(dlg);
-                if (!ParseSize(ComboText(sizes), ask.size.width, ask.size.height, ask.size.fit, ask.size.result, norm, why)) return TRUE;
+                if (!ParseSize(ask.size.typed, ask.size.width, ask.size.height, ask.size.fit, ask.size.result, norm, why)) return TRUE;
                 ask.size.text = norm;
             }
+            if (ask.size.upscaler) ask.size.enlarge = ChosenEnlarge(dlg);
             const std::wstring path = ask.folder + L"\\" + ask.name;
             if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 const std::wstring question = ask.name + L" is there already.\nReplace it?";
@@ -6844,7 +8140,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 
 }  // namespace
 
-void App::SaveAs(bool resize)
+void App::SaveAs()
 {
     const ImagePtr img = SelectionImage();
     if (save_ || !img) return;
@@ -6862,8 +8158,8 @@ void App::SaveAs(bool resize)
     if (OrientationSwaps(view_.orientation)) std::swap(a.size.width, a.size.height);
     a.dims = std::wstring(hasRoi_ ? L"The selection: " : original_ ? L"Cropped: " : L"") + std::to_wstring(a.size.width) + L" \u00D7 " +
              std::to_wstring(a.size.height) + L" px";
-    // The name proposed: the file's, with what was done to it (the page, the part, the turn); the size follows in the
-    // dialog.
+    // The name proposed: the file's, with what was done to it (the page, the part, the turn); a size typed in the dialog
+    // goes after it there.
     std::wstring stem = currentPath_.empty() ? std::wstring(L"image") : StemOf(currentPath_);
     if (ExtensionOf(stem).size() && (ExtensionOf(currentPath_) == L"gz" || ExtensionOf(currentPath_) == L"zst")) stem = StemOf(stem);
     if (MultiPage()) stem += L"_p" + std::to_wstring(page_ + 1);
@@ -6872,41 +8168,50 @@ void App::SaveAs(bool resize)
     static const wchar_t* const kTurned[9] = {L"", L"", L"_fh", L"_r180", L"_fv", L"_r90fh", L"_r90", L"_r270fh", L"_r270"};
     stem += kTurned[view_.orientation >= 1 && view_.orientation <= 8 ? view_.orientation : 1];
     a.name = stem;
-    // The types: the file's own when Deneb writes it, else PNG (TIFF for a float image, which JPEG, WebP, JPEG XL and BMP cannot hold).
+    // The types: the one last saved here, else (none yet, or a float image, which JPEG, WebP, JPEG XL and BMP cannot hold) the
+    // file's own when Deneb writes it, else PNG (TIFF for a float image).
     const bool isFloat = img->type == PixelType::F32;
     for (UINT t : {kTypePng, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJxl, kTypeBmp})
         if (!isFloat || (t != kTypeJpeg && t != kTypeWebp && t != kTypeJxl && t != kTypeBmp)) a.types.push_back(t);
     const std::wstring file = ShownFile();
-    const UINT own = TypeOfExtension(ExtensionOf(file));
-    a.type = own && std::find(a.types.begin(), a.types.end(), own) != a.types.end() ? own : isFloat ? kTypeTiff : kTypePng;
+    const bool comic = IsComicName(file);  // (a page's own type is that of the picture in the book)
+    const UINT own = TypeOfExtension(ExtensionOf(comic ? ComicPageName(file, ShownPage()) : file));
+    const LastSaveType last = LoadSaveType();
+    const UINT lastType = TypeOfExtension(last.ext);
+    const auto offered = [&](UINT t) { return t && std::find(a.types.begin(), a.types.end(), t) != a.types.end(); };
+    a.type = offered(lastType) ? lastType : offered(own) ? own : isFloat ? kTypeTiff : kTypePng;
     // A name of a file already there (the file itself, when nothing was cut or turned) gets a number: photo_2.jpg.
     // (Resized, the size in the name makes it another; one saved at that size before is asked about.)
-    if (!resize) {
-        const std::wstring ext = std::wstring(L".") + ExtensionOfType(a.type);
-        for (int n = 2; n < 1000 && GetFileAttributesW((a.folder + L"\\" + a.name + ext).c_str()) != INVALID_FILE_ATTRIBUTES; ++n)
-            a.name = stem + L"_" + std::to_wstring(n);
-    }
+    a.plain = stem;
+    const std::wstring ending = std::wstring(L".") + ExtensionOfType(a.type);
+    for (int n = 2; n < 1000 && GetFileAttributesW((a.folder + L"\\" + a.plain + ending).c_str()) != INVALID_FILE_ATTRIBUTES; ++n)
+        a.plain = stem + L"_" + std::to_wstring(n);
     a.quality = settings_.saveQuality;
     a.qualities = QualityChoices(a.quality);
-    a.lossless = LosslessWebp(original_ ? *original_ : *image_) || LosslessJxl(original_ ? *original_ : *image_);  // a lossless WebP or JPEG XL stays so, unless asked
+    a.lossless = LosslessWebp(original_ ? *original_ : *image_) || LosslessJxl(original_ ? *original_ : *image_) ||  // a lossless WebP or JPEG XL stays so, unless asked
+                 (last.lossless && a.type == lastType);
     a.adjust = HasAdjustment();
     a.xmpPossible = AdjustInXmpPossible();
     a.inXmp = settings_.saveAsXmp;
     a.turn = view_.orientation != 1;
-    if (!hasRoi_ && !original_ && !MultiPage() && ShownPage() == 0 && !image_->animated) a.copyType = own;
+    if (!hasRoi_ && !original_ && !MultiPage() && ShownPage() == 0 && !image_->animated && !comic) a.copyType = own;
     a.jpegBlocks = JpegCropPossible();
-    a.resize = resize;
-    if (resize) {
-        const RecentSizes recent = LoadRecentSizes();
-        a.size.sizes = recent.sizes;
-        a.size.fit = recent.fit;
-        if (!a.size.sizes.empty()) a.size.text = a.size.sizes.front();
-    }
+    const RecentSizes recent = LoadRecentSizes();
+    a.size.sizes = recent.sizes;
+    a.size.fit = recent.fit;
+    a.size.enlarge = recent.enlarge;
+    a.size.upscaler = UpscalerInstalled();
+    if (a.size.upscaler)
+        a.size.askUpscaler = [&] { return MeasuredImage(*image_) ? ImageUpscaler::Not(*image_) : ImageUpscaler::Not(*img); };
     const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSaveDialog), hwnd_, SaveAsProc, LPARAM(&a));
     a.header.Free();
+    if (a.size.chain) DestroyIcon(a.size.chain);
     if (answer != IDOK) return;
     const bool remember = shot_.out.empty();
-    if (resize && remember) RememberSize(a.size.text, a.size.fit);
+    const bool resized = a.size.Changes();
+    if (resized && remember) RememberSize(a.size.text, a.size.fit, a.size.enlarge);
+    else if (remember && a.size.upscaler && a.size.enlarge != recent.enlarge) RememberSize(L"", recent.fit, a.size.enlarge);
+    if (remember) RememberSaveType({ExtensionOfType(a.type), (a.type == kTypeWebp || a.type == kTypeJxl) && a.lossless});
     if ((a.type == kTypeJpeg || a.type == kTypeWebp || a.type == kTypeJxl) && a.quality != settings_.saveQuality) {
         settings_.saveQuality = a.quality;
         if (remember) settings_.Save(L"save-quality");
@@ -6916,7 +8221,7 @@ void App::SaveAs(bool resize)
         if (remember) settings_.Save(L"save-as-xmp");
     }
     const SizeResult& r = a.size.result;
-    const OutputSize size = resize ? OutputSize{r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH} : OutputSize{};
+    const OutputSize size = resized ? OutputSize{r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH, a.size.enlarge} : OutputSize{};
     SaveOptions opt;
     opt.adjustInXmp = a.inXmp;
     opt.lossless = (a.type == kTypeWebp || a.type == kTypeJxl) && a.lossless;
@@ -7001,6 +8306,7 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         CheckRadioButton(dlg, kSaveInPixels, kSaveInXmp, ask.xmpPossible && (ask.inXmp || !ask.pixelsPossible) ? kSaveInXmp : kSaveInPixels);
         EnableWindow(GetDlgItem(dlg, kSaveInXmp), ask.xmpPossible);
         EnableWindow(GetDlgItem(dlg, kSaveInPixels), ask.pixelsPossible);
+        AllRows all;
         DropRows(dlg, {{{kFolderIcon, kSaveWhere, kSaveSize, kSaveFolder}, true},
                        {{kSaveRule0}, true},
                        {{kSaveQuestion}, true},
@@ -7012,7 +8318,7 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                        {{kSaveAdjustLabel, kSaveInXmp, kSaveInPixels}, ask.adjust},
                        {{kSaveAdjustNote}, ask.adjust},
                        {{kSaveRule4}, true},
-                       {{IDOK, IDCANCEL}, true}});
+                       {{IDOK, IDCANCEL}, true}}, all);
         // The texts as high as their lines: a note as high as the longer of its two choices'.
         FitText(dlg, kSaveDetail, {ask.detail});
         if (ask.turn) FitText(dlg, kSaveTurnNote, {TurnNote(ask, true), TurnNote(ask, false)});
@@ -7087,6 +8393,8 @@ void App::Save()
         // The adjustment taken off (Ctrl+R): it can go from the XMP.
         a.question = L"Remove the adjustment kept in the XMP?";
         a.detail = L"The pixels stay as they are: only " + xmpIn + (inside && beside ? L" change." : L" changes.");
+        if (const AdjustSet original = OriginalSet(); !original.Empty())
+            a.detail += L"\nThe original stays there to go back to: " + ColourSummary(original);
         a.okSafe = true;
         const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSaveOverDialog), hwnd_, SaveOverProc, LPARAM(&a));
         a.header.Free();
@@ -7155,8 +8463,9 @@ void App::Save()
     a.adjust = adjusted;
     a.xmpPossible = xmpPossible;
     a.pixelsPossible = why.empty();
+    const bool beside1 = ColourStateNow() == ColourState::Current && !OriginalSet().Empty();
     a.xmpNote = xmpPossible ? L"The pixels stay as they are: Deneb applies the adjustment each time it opens the file (" + where +
-                                  L"). Ctrl+R, then Ctrl+S takes it out."
+                                  (beside1 ? L"). The original stays there beside it." : L"). Ctrl+R, then Ctrl+S takes it out.")
                 : original_ ? L"With a crop, the adjustment goes into the pixels."
                             : L"An adjustment of a region goes into the pixels only.";
     a.pixelsNote = a.pixelsPossible ? L"Into the pixels" + how + L": the original cannot be brought back." : cannot;
@@ -7241,7 +8550,7 @@ void App::ToggleFullscreen()
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         fullscreen_ = false;
     }
-    if (autoFit_) AutoFit(false);
+    if (autoFit_) Refit();
     Invalidate();
 }
 
@@ -7255,12 +8564,12 @@ void App::Toast(const std::wstring& text, double ms)
 
 // ---------------------------------------------------------------------------------------------- brightness / contrast
 // A page of a multi-page file has its own adjustment ("file|N"), but a DICOM file's frames are one series, read with
-// one adjustment: theirs is the file's, so it stays as they are paged through.
+// one adjustment: theirs is the file's, so it stays as they are paged through. So is a comic book's.
 std::wstring App::AdjustKey(const std::wstring& source) const
 {
     uint32_t page = 0;
     const std::wstring file = SourceFile(source, &page);
-    if (page > 0 && (IsDicomName(file) || (image_ && image_->format.rfind("DICOM", 0) == 0 && !_wcsicmp(file.c_str(), ShownFile().c_str()))))
+    if (page > 0 && (IsDicomName(file) || IsComicName(file) || (image_ && image_->format.rfind("DICOM", 0) == 0 && !_wcsicmp(file.c_str(), ShownFile().c_str()))))
         return ToLower(file);
     return ToLower(source);
 }
@@ -7308,7 +8617,14 @@ bool App::ToolsShown() const
 // Hidden (Settings > Adjust tool icons off), a panel a key or the menu opens still shows, where the bar was.
 bool App::ToolBarShown() const
 {
-    return ToolsShown() && (shot_.out.empty() ? settings_.toolBar : !shot_.noToolBar);
+    return ToolBarFixed() || (settings_.toolBar == ToolBarMode::Pointer && slider_.toolsHeld && ToolsShown());
+}
+
+bool App::ToolBarFixed() const
+{
+    if (!ToolsShown()) return false;
+    if (!shot_.out.empty()) return !shot_.noToolBar;
+    return settings_.toolBar == ToolBarMode::On || (settings_.toolBar == ToolBarMode::Pointer && (tool_ != Tool::None || measure_ != Tool::None));
 }
 
 // The bar: two parts along its edge (Settings > Layout > Icon bar; the right one unless moved). At its start (the top,
@@ -7320,16 +8636,22 @@ App::BarLayout App::ToolBarLayout() const
     const float s = DpiScale();
     BarLayout b{std::round(36 * s), std::round(2 * s), std::round(4 * s), std::round(12 * s), std::round(10 * s)};
     const float status = StatusRoom();
-    const float length = Across(settings_.toolBarEdge) ? float(clientW_) : float(clientH_) - status;
-    const int icons = kBarCount - (ClassicStyle() ? 2 : 0);  // (the classic panel is one icon for three)
-    const float room = length - 2 * b.margin - 4 * b.pad - float(icons - 2) * b.gap;
-    const float want = float(icons) * b.icon + 2 * b.section;
+    const float length = Across(settings_.toolBarEdge) ? float(clientW_) : float(clientH_) - status - BarStart();
+    const float room = length - 2 * b.margin - 4 * b.pad - float(kBarCount - 2) * b.gap;
+    const float want = float(kBarCount) * b.icon + 2 * b.section;
     if (room < want) {  // the icons and the gaps between the sections smaller together
         const float k = std::max(24.0f / 36.0f, room / want);
         b.icon = std::floor(b.icon * k);
         b.section = std::floor(b.section * k);
     }
     return b;
+}
+
+// With the title bar hidden its place at the picture's top is the title strip's, where the window's buttons come up.
+float App::BarStart() const
+{
+    const float room = TopRoom();
+    return room > 0 ? room - std::round(6 * DpiScale()) : 0.0f;  // (its margin after that)
 }
 
 D2D1_RECT_F App::ToolBarRect() const
@@ -7362,24 +8684,22 @@ D2D1_RECT_F App::ToolIconRect(int i) const
     const Edge edge = settings_.toolBarEdge;
     const float status = StatusRoom(), step = b.icon + b.gap;
     const float length = Across(edge) ? float(clientW_) : float(clientH_) - status;  // along the edge
+    const float start = Across(edge) ? 0.0f : BarStart();
     const int upper = kBarCount - kToolCount;  // the first part's icons
     float at = 0;  // the icon's start along the bar
     if (i >= kToolCount) {  // the measure tools, then the turn buttons
         const int slot = i >= kIconCount ? (kIconCount - kToolCount) + (i - kIconCount) : i - kToolCount;
-        at = b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
-    } else {  // the adjust tools; with the classic panel B's icon, which opens it, and the curves'
-        const bool classic = ClassicStyle();
-        const int count = classic ? 2 : kToolCount, slot = classic ? (i == 0 ? 0 : 1) : i;
-        if (classic && i != 0 && i != int(Tool::Curve) - 1) return D2D1::RectF(0, 0, 0, 0);
-        const float upperEnd = b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
-        const float extent = 2 * b.pad + float(count) * b.icon + float(count - 1) * b.gap;
+        at = start + b.margin + b.pad + float(slot) * step + (i >= kIconCount ? b.section : 0.0f);
+    } else {  // the adjust tools
+        const float upperEnd = start + b.margin + 2 * b.pad + float(upper) * b.icon + float(upper - 1) * b.gap + b.section;
+        const float extent = 2 * b.pad + float(kToolCount) * b.icon + float(kToolCount - 1) * b.gap;
         const float lowerStart = std::max(upperEnd + b.section, std::floor(length - b.margin - extent));
-        at = lowerStart + b.pad + float(slot) * step;
+        at = lowerStart + b.pad + float(i) * step;
     }
     const float off = b.margin + b.pad;  // the icons' outer side from the edge
     switch (edge) {
     case Edge::Left: return D2D1::RectF(off, at, off + b.icon, at + b.icon);
-    case Edge::Top: return D2D1::RectF(at, off, at + b.icon, off + b.icon);
+    case Edge::Top: return D2D1::RectF(at, off + BarStart(), at + b.icon, off + BarStart() + b.icon);
     case Edge::Bottom: {
         const float bottom = float(clientH_) - status - off;
         return D2D1::RectF(at, bottom - b.icon, at + b.icon, bottom);
@@ -7405,32 +8725,36 @@ int App::ToolIconAt(int x, int y) const
 // adjust tool's with its end level with the bar's end (its bottom at the right or left edge, its right end at the top
 // or bottom), the region statistics' and the tags' with its start level with the bar's start. A title row, then the
 // control's square, 40% of the window's shorter side (at most 360 px at 100%), smaller when the window has no room.
-D2D1_RECT_F App::ToolPanelRect() const
+D2D1_RECT_F App::PanelRect(bool measure) const
 {
     const float s = DpiScale(), m = std::round(10 * s), pad = std::round(10 * s), title = std::round(24 * s);
     const D2D1_RECT_F bar = ToolBarRect();
-    const bool shown = ToolBarShown(), top = IsMeasure(tool_);
+    const bool shown = ToolBarShown(), top = measure;
     const Edge edge = settings_.toolBarEdge;
     const float w = float(clientW_), bottomEdge = float(clientH_) - StatusRoom();
     // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons, the levels'
     // Auto). Every adjust tool has the same square, the tone levels' strip too: its heights get the room.
     const float foot = std::round(30 * s), below = top ? pad : foot, gap = std::round(6 * s);
-    if (ClassicPanel()) {  // the sliders: as high as their rows, less when the window has no room; the same place
-        const float width = std::round(316 * s), height = std::round((28 + 2 * 8 + 32 + 23 * float(kClassicRows)) * s);
+    float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
+    if (!measure && ClassicPanel()) {  // the sliders: as wide as the square's panel, as high as their rows, less when the window has no room; the same place
+        int first = 0, last = 0;
+        ClassicRange(first, last);
+        const float height = title + foot + ClassicHeight(), least = title + foot + 15 * float(last - first) * s;
+        // (The square's width as it is worked out below; the sliders keep to 260 px at 100% in a window too small for that.)
+        const auto width = [&](float high) { return std::max(std::floor(std::min(side, high - title - foot)) + 2 * pad, std::round(260 * s)); };
         if (!Across(edge)) {
             const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
-            const float wide = std::max(std::min(width, edge == Edge::Right ? inner - m : w - m - inner), std::round(180 * s));
+            const float wide = std::max(std::min(width(bar.bottom - m), edge == Edge::Right ? inner - m : w - m - inner), std::round(180 * s));
             const float level = std::min(bar.bottom, bottomEdge);  // (a bar too long for the window goes under the status panel)
-            const float high = std::max(std::min(height, level - m), std::round(158 * s)), bottom = std::max(level, m + high);
+            const float high = std::max(std::min(height, level - m), least), bottom = std::max(level, m + high);
             const float left = edge == Edge::Right ? inner - wide : inner;
             return D2D1::RectF(left, bottom - high, left + wide, bottom);
         }
         const float inner = edge == Edge::Bottom ? (shown ? bar.top - gap : bar.bottom) : (shown ? bar.bottom + gap : bar.top);
-        const float high = std::max(std::min(height, edge == Edge::Bottom ? inner - m : bottomEdge - m - inner), std::round(158 * s));
-        const float wide = std::max(std::min(width, bar.right - m), std::round(180 * s)), left = std::max(m, bar.right - wide);
+        const float room = edge == Edge::Bottom ? inner - m : bottomEdge - m - inner, high = std::max(std::min(height, room), least);
+        const float wide = std::max(std::min(width(room), bar.right - m), std::round(180 * s)), left = std::max(m, bar.right - wide);
         return edge == Edge::Bottom ? D2D1::RectF(left, inner - high, left + wide, inner) : D2D1::RectF(left, inner, left + wide, inner + high);
     }
-    float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
     if (!Across(edge)) {
         const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
         side = std::min(side, (edge == Edge::Right ? inner - m : w - m - inner) - 2 * pad);
@@ -7449,6 +8773,39 @@ D2D1_RECT_F App::ToolPanelRect() const
     const float width = side + 2 * pad, height = title + side + below;
     const float left = top ? bar.left : std::max(m, bar.right - width);
     return edge == Edge::Bottom ? D2D1::RectF(left, inner - height, left + width, inner) : D2D1::RectF(left, inner, left + width, inner + height);
+}
+
+// Both open: the two stand one over the other (beside each other with the bar along the top or bottom). Where the window
+// has no room for that the measure panel gives way: first it ends short of the adjust panel, as long as what is in it
+// still fits, then it goes to the adjust panel's other side from the bar.
+D2D1_RECT_F App::MeasurePanelRect() const
+{
+    D2D1_RECT_F r = PanelRect(true);
+    if (!AdjustOpen()) return r;
+    const D2D1_RECT_F a = PanelRect(false);
+    const float s = DpiScale(), gap = std::round(6 * s), m = std::round(10 * s);
+    if (r.right + gap <= a.left || r.left >= a.right + gap || r.bottom + gap <= a.top || r.top >= a.bottom + gap) return r;
+    const Edge edge = settings_.toolBarEdge;
+    if (!Across(edge)) {
+        if (a.top - gap - r.top >= std::round(210 * s)) {
+            r.bottom = a.top - gap;
+            return r;
+        }
+        const float wide = std::min(r.right - r.left, edge == Edge::Right ? a.left - gap - m : float(clientW_) - m - a.right - gap);
+        if (wide < std::round(120 * s)) return r;  // (no room at all: under the adjust panel)
+        r.left = edge == Edge::Right ? a.left - gap - wide : a.right + gap;
+        r.right = r.left + wide;
+        return r;
+    }
+    if (a.left - gap - r.left >= std::round(300 * s)) {
+        r.right = a.left - gap;
+        return r;
+    }
+    const float high = std::min(r.bottom - r.top, edge == Edge::Bottom ? a.top - gap - TopRoom() - m : float(clientH_) - StatusRoom() - m - a.bottom - gap);
+    if (high < std::round(120 * s)) return r;
+    r.top = edge == Edge::Bottom ? a.top - gap - high : a.bottom + gap;
+    r.bottom = r.top + high;
+    return r;
 }
 
 // The foot's tabs hang from the square's bottom border (no gap), the reset tab at the left end, the R G B tabs,
@@ -7476,18 +8833,60 @@ D2D1_RECT_F App::PanelAutoRect() const
     return D2D1::RectF(left, reset.top, left + w, reset.top + h);
 }
 
+D2D1_RECT_F App::PanelFootEnd() const
+{
+    return tool_ == Tool::Levels ? PanelAutoRect()
+           : tool_ == Tool::Curve && CurveChannels() ? PanelChannelRect(int(CurveChannels()) - 1) : PanelResetRect();
+}
+
+// At the foot's right end, None, Original and Current joined in a row; where there is no room for the three, the one
+// shown alone (none where there is no room for that). In the classic style the colour presets' tab is between them
+// and the others, where there is room for it too.
+constexpr float kStateWidth[3] = {42, 57, 55};
+
+int App::PanelStateTabs() const
+{
+    const float s = DpiScale(), room = float(ToolControlRect().right) - PanelFootEnd().right - std::round(6 * s);
+    float total = 0;
+    for (const float w : kStateWidth) total += std::round(w * s);
+    return total <= room ? 3 : std::round(kStateWidth[1] * s) <= room ? 1 : 0;
+}
+
+D2D1_RECT_F App::PanelStateRect(int i) const
+{
+    const int tabs = PanelStateTabs();
+    if (tabs == 0 || (tabs == 1 && i != (keyNoAdjust_ ? 0 : int(ColourStateNow())))) return D2D1::RectF(0, 0, 0, 0);
+    const float s = DpiScale();
+    const D2D1_RECT_F before = PanelFootEnd();
+    float right = float(ToolControlRect().right);
+    if (tabs == 1) return D2D1::RectF(right - std::round(kStateWidth[1] * s), before.top, right, before.bottom);
+    for (int k = 2; k > i; --k) right -= std::round(kStateWidth[k] * s);
+    return D2D1::RectF(right - std::round(kStateWidth[i] * s), before.top, right, before.bottom);
+}
+
+D2D1_RECT_F App::PanelPresetsRect() const
+{
+    const float s = DpiScale(), gap = std::round(8 * s);
+    const D2D1_RECT_F before = PanelFootEnd();
+    const float left = before.right + gap, right = left + std::round(62 * s);
+    float end = float(ToolControlRect().right);
+    for (int i = 0; i < 3; ++i)
+        if (const D2D1_RECT_F state = PanelStateRect(i); state.right > state.left) end = std::min(end, state.left - std::round(6 * s));
+    if (!ClassicStyle() || right > end) return D2D1::RectF(0, 0, 0, 0);
+    return D2D1::RectF(left, before.top, right, before.bottom);
+}
+
 int App::PanelButtonAt(int x, int y) const
 {
     if (!ToolsShown() || int(tool_) < 1 || int(tool_) > int(kToolCount) || !image_) return -1;
     if (tool_ == Tool::Color && image_->srcChannels < 3) return -1;  // not usable (ToolUsable)
     if (tool_ == Tool::Curve && view_.channelMode == 4 && !image_->IsCmyk()) return -1;  // alpha
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
-    if (ClassicPanel()) {
-        const ClassicLayout l = ClassicGeometry();
-        return in(l.reset) ? 3 : in(l.original) ? 6 : in(l.presets) ? 7 : -1;
-    }
     if (in(PanelResetRect())) return 3;
     if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
+    if (in(PanelPresetsRect())) return 7;
+    for (int i = 0; i < 3; ++i)
+        if (in(PanelStateRect(i))) return 8 + i;
     if (tool_ == Tool::Curve)
         for (int c = 0; c < int(CurveChannels()); ++c)
             if (in(PanelChannelRect(c))) return c < 3 ? c : 5;
@@ -7499,15 +8898,28 @@ RECT App::ToolControlRect() const
     const float s = DpiScale(), pad = std::round(10 * s), title = std::round(24 * s);
     const D2D1_RECT_F p = ToolPanelRect();
     const LONG left = LONG(p.left + pad), top = LONG(p.top + title), side = LONG(p.right - pad) - left;
-    if (tool_ == Tool::Levels) return RECT{left, top, left + side, LONG(p.bottom - std::round(30 * s))};  // the strip
-    if (ClassicPanel()) return RECT{left, top, left + side, LONG(p.bottom - std::round(32 * s))};             // the sliders
+    if (tool_ == Tool::Levels || ClassicPanel()) return RECT{left, top, left + side, LONG(p.bottom - std::round(30 * s))};  // the strip, the sliders
     return RECT{left, top, left + side, top + side};
 }
 
-bool App::InToolPanel(int x, int y) const
+RECT App::MeasureControlRect() const
 {
-    if (tool_ == Tool::None || IsProfile(tool_) || !ToolsShown()) return false;  // a profile has no panel
+    const float s = DpiScale(), pad = std::round(10 * s);
+    const D2D1_RECT_F p = MeasurePanelRect();
+    return RECT{LONG(p.left + pad), LONG(p.top + std::round(24 * s)), LONG(p.right - pad), LONG(p.bottom - pad)};
+}
+
+bool App::InAdjustPanel(int x, int y) const
+{
+    if (!AdjustOpen()) return false;
     const D2D1_RECT_F p = ToolPanelRect();
+    return x >= p.left && x < p.right && y >= p.top && y < p.bottom;
+}
+
+bool App::InMeasurePanel(int x, int y) const
+{
+    if (measure_ == Tool::None || IsProfile(measure_) || !ToolsShown()) return false;
+    const D2D1_RECT_F p = MeasurePanelRect();
     return x >= p.left && x < p.right && y >= p.top && y < p.bottom;
 }
 
@@ -7530,11 +8942,43 @@ bool App::ToolUsable(Tool t, bool toast)
     return true;
 }
 
-void App::SetTool(Tool t)
+void App::SetMeasure(Tool t)
 {
     if (toolDrag_) ToolRelease(false);
+    if (measureDrag_) MeasureRelease();
+    if (t == measure_) t = Tool::None;
+    if (t != Tool::None && !ToolUsable(t, true)) return;
+    measure_ = t;
+    if (IsProfile(t)) {  // none put yet: the row (column) at the window's middle, or the image's where that is off it
+        ProfileLine& line = lines_[t == Tool::ProfileV ? 1 : 0];
+        if (!line.set && image_) {
+            const int extent = int(t == Tool::ProfileV ? DisplayWidth() : DisplayHeight());
+            const double at = t == Tool::ProfileV ? (clientW_ * 0.5 - view_.originX) / view_.zoom : (clientH_ * 0.5 - view_.originY) / view_.zoom;
+            line.set = extent > 0;
+            line.center = at >= 0 && at < extent ? int(at) : extent / 2;
+            line.half = 0;
+        }
+    }
+    if ((IsProfile(t) || t == Tool::Stats) && shot_.out.empty() && ToolsShown() && !measureSaid_[IsProfile(t) ? 0 : 1]) {
+        measureSaid_[IsProfile(t) ? 0 : 1] = true;
+        Toast(t == Tool::Stats ? L"Ctrl+drag (or the right button): the region measured"
+                               : t == Tool::ProfileH ? L"Ctrl+click: the row measured, Ctrl+drag: a band of rows" : L"Ctrl+click: the column measured, Ctrl+drag: a band of columns", 2600);
+    }
+    if (LogEnabled() && t != Tool::None && ToolsShown()) {
+        const RECT sq = MeasureControlRect();
+        Log("tool %d open: control %ld,%ld %ldx%ld", int(t), sq.left, sq.top, sq.right - sq.left, sq.bottom - sq.top);
+    }
+    Invalidate();
+}
+
+void App::SetTool(Tool t)
+{
+    if (IsMeasure(t)) {
+        SetMeasure(t);
+        return;
+    }
+    if (toolDrag_) ToolRelease(false);
     EndSpaceEdit();
-    if (ClassicStyle() && (t == Tool::Levels || t == Tool::Color)) t = Tool::Tone;  // one panel for the three
     if (t == tool_) t = Tool::None;
     if (t != Tool::None && !ToolUsable(t, true)) return;
     if (measureDrag_) MeasureRelease();
@@ -7546,7 +8990,7 @@ void App::SetTool(Tool t)
     levelsWheel_ = 0;
     classicHot_ = {};
     classicRow_ = classicJump_ = -1;
-    if (t == Tool::Levels && settings_.levelsHint && shot_.out.empty() && ToolsShown()) {  // the first time: which way they go
+    if (LevelsStrip() && settings_.levelsHint && shot_.out.empty() && ToolsShown()) {  // the first time: which way they go
         levelsHintUntil_ = NowMs() + 6000;
         settings_.levelsHint = false;
         Remember(L"levels-hint");
@@ -7689,7 +9133,7 @@ int WrapHue(double deg)  // -180..179
 
 App::ColorPart App::ColorPartAt(int x, int y) const
 {
-    if (tool_ != Tool::Color || !ToolsShown() || !image_ || image_->srcChannels < 3) return ColorPart::None;
+    if (tool_ != Tool::Color || ClassicPanel() || !ToolsShown() || !image_ || image_->srcChannels < 3) return ColorPart::None;
     const RECT sq = ToolControlRect();
     if (x < sq.left || x >= sq.right || y < sq.top || y >= sq.bottom) return ColorPart::None;
     const double s = DpiScale(), cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5;
@@ -7732,6 +9176,9 @@ bool App::HandlePoint(const Adjust& a, double& hx, double& hy) const
     case Tool::Color: {
         double px, py;
         CirclePoint(a, px, py);
+        const double reach = std::max(1.0, std::hypot(px, py));  // (on the ring when it lies past it: a low colour temperature)
+        px /= reach;
+        py /= reach;
         hx = cx + px * wheel;
         hy = cy - py * wheel;
         return true;
@@ -7834,7 +9281,6 @@ void App::ResetTool()
     if (FileAdjust* fa = AdjustOf(ShownPath())) {
         Adjust a = adjustStart_;
         ClearToolValues(tool_, a);
-        if (ClassicPanel()) a = {};  // the three pads' values
         if (adjustIndex_ < 0) fa->set.base = a;
         else if (size_t(adjustIndex_) < fa->set.rois.size()) fa->set.rois[size_t(adjustIndex_)].adj = a;
         if (tool_ == Tool::Curve)
@@ -7871,14 +9317,13 @@ bool App::PanelPress(int x, int y, bool right)
         return true;
     }
     if (right) return true;
-    if (b == 6) {  // the original for as long as the button is held (as Without colour adjustments' key)
-        keyNoAdjust_ = VK_LBUTTON;
-        SetCapture(hwnd_);
-        Invalidate();
+    if (b >= 8) {
+        if (PanelStateTabs() == 1) NextColourState();
+        else SwitchColour(ColourState(b - 8));
         return true;
     }
     if (b == 7) {
-        const D2D1_RECT_F r = ClassicGeometry().presets;
+        const D2D1_RECT_F r = PanelPresetsRect();
         ShowPresetMenu(POINT{LONG(r.left), LONG(r.top)}, true);
         return true;
     }
@@ -7901,16 +9346,19 @@ bool App::PanelPress(int x, int y, bool right)
 
 bool App::ToolPress(int x, int y, bool right, bool shift)
 {
-    if (!InToolPanel(x, y)) return false;
-    if (tool_ == Tool::Stats) return true;  // the statistics only show: the pointer reads the histogram
-    if (tool_ == Tool::Tag) {               // a row of the list: to that tag
-        if (const int t = TagRowAt(x, y); t >= 0) JumpToTag(t);
+    if (!InAdjustPanel(x, y)) {
+        if (!InMeasurePanel(x, y)) return false;
+        if (measure_ == Tool::Stats) {  // (elsewhere in it the statistics only show)
+            if (!right && InRegionHistogram(x, y)) ToggleHistogramRange();
+        } else if (const int row = TagRowAt(x, y); row >= 0) {  // a row of the list: to that tag
+            JumpToTag(TagOfRow(row));
+        }
         return true;
     }
     if (PanelPress(x, y, right)) return true;
     if (!ToolUsable(tool_, true)) return true;
-    if (tool_ == Tool::Levels) return LevelsPress(x, y, right);
     if (ClassicPanel()) return ClassicPress(x, y, right);
+    if (tool_ == Tool::Levels) return LevelsPress(x, y, right);
     const RECT sq = ToolControlRect();
     const bool inSquare = x >= sq.left && x < sq.right && y >= sq.top && y < sq.bottom;
     if (tool_ == Tool::Curve) {
@@ -7964,8 +9412,8 @@ void App::ToolMove(int x, int y, bool shift)
 {
     if (!toolDrag_) return;
     if (tool_ == Tool::Curve) CurveMove(x, y);
-    else if (tool_ == Tool::Levels) LevelsMove(x, y, shift);
     else if (ClassicPanel()) ClassicMove(x, shift);
+    else if (tool_ == Tool::Levels) LevelsMove(x, y, shift);
     else SetToolValue(x + grabX_, y + grabY_, shift);
 }
 
@@ -8429,6 +9877,20 @@ void App::DrawCurveOverlay(const RECT& square, const Hud::PanelFootView& foot)
         else swprintf(buf, 96, L"%.0f \u2192 %.0f", std::floor(in * nominal + 0.5), std::floor(out * nominal + 0.5));
         cv.value = buf;
     }
+    // The original's curves, where they are others (a channel's while it is shown, one not picked left out).
+    const AdjustSet was = MarkedOriginal();
+    if (!was.Empty()) {
+        const auto other = [](const Curve& p, const Curve& q) {
+            for (int i = 0; i <= 64; ++i) {
+                const double u = i / 64.0;
+                if (std::fabs((p.Empty() ? u : p.At(u)) - (q.Empty() ? u : q.At(u))) > 0.003) return true;
+            }
+            return false;
+        };
+        if (!pinned && other(was.curves[kCurveMaster], curves[kCurveMaster])) cv.was = &was.curves[kCurveMaster];
+        for (uint32_t c = 0; c < channels && rgb; ++c)
+            if (const Curve& k = was.curves[c < 3 ? kCurveRed + c : kCurveK]; (mask >> c & 1u) && other(k, curveOf(c))) cv.wasChannels[c] = &k;
+    }
     cv.foot = &foot;
     hud_.CurveOverlay(square, cv);
 }
@@ -8519,18 +9981,6 @@ std::vector<double> Heights(const std::vector<double>& cols, size_t from, size_t
     return h;
 }
 
-// a's black and white: a0's scaled about 0 so that the white point is wp (1.0 its white), kept in reach (white up to
-// top, or where a0 has it already; black and white kLevelsGap apart). The mid, a place between them, follows.
-void Expose(Adjust& a, const Adjust& a0, double wp, int top)
-{
-    const double w0 = std::max(a0.white, 1), b0 = a0.black;
-    const double lo = std::max(double(kLevelsGap), w0 > b0 ? w0 * kLevelsGap / (w0 - b0) : double(kLevelsGap));
-    const double hi = std::max(double(top), w0);
-    const double w = std::clamp(wp * kLevelsUnit, lo, std::max(lo, hi));
-    a.white = int(std::lround(w));
-    a.black = std::clamp(int(std::lround(b0 * w / w0)), 0, std::max(0, a.white - kLevelsGap));
-}
-
 std::wstring EvText(double ev)
 {
     wchar_t b[32];
@@ -8578,7 +10028,7 @@ bool App::LevelsHandlePoint(const Adjust& a, int part, double& hx, double& hy) c
 
 int App::LevelsHandleAt(int x, int y) const
 {
-    if (tool_ != Tool::Levels || !ToolsShown() || !image_) return -1;
+    if (!LevelsStrip() || !ToolsShown() || !image_) return -1;
     const LevelsAxes ax = LevelsGeometry();
     const Adjust a = ShownAdjust();
     const double s = DpiScale();
@@ -8678,8 +10128,9 @@ void App::LevelsDrag(Adjust& a, int part, double dx, double dy) const
         if (dx == 0) break;
         const double wp0 = a0.white / unit, ref = std::min(wp0, top / unit);  // (one past the strip's end: from its end)
         double wp = wp0 * std::max(ax.V(ax.X(ref) + dx), 1e-6) / ref;
-        if (ax.head > 1.0 && std::fabs(ax.X(wp) - ax.one) <= kLvDetent * s) wp = 1.0;
-        Expose(a, a0, wp, top);
+        const double to = ax.head > 1.0 ? ax.X(wp) : ax.left + (ax.one - ax.left) * wp;  // (below 0 EV: past the strip's end)
+        if ((ax.head > 1.0 || a0.white != kLevelsUnit) && std::fabs(to - ax.one) <= kLvDetent * s) wp = 1.0;
+        Expose(a, a0, wp, kLevelsMaxWhite);
         break;
     }
     }
@@ -8703,7 +10154,7 @@ void App::LevelsReset(int part)
 // A notch a third of an EV, onto the thirds (from +0.5 EV up a notch is +0.67); up brighter. One undo step a notch.
 bool App::LevelsWheel(int delta, POINT p)
 {
-    if (tool_ != Tool::Levels || !ToolsShown() || !image_ || !ToolUsable(tool_, false)) return false;
+    if (!LevelsStrip() || !ToolsShown() || !image_ || !ToolUsable(tool_, false)) return false;
     const RECT sq = ToolControlRect();
     if (p.x < sq.left || p.x >= sq.right || p.y < sq.top || p.y >= sq.bottom) return false;
     levelsWheel_ += delta;
@@ -8715,7 +10166,7 @@ bool App::LevelsWheel(int delta, POINT p)
     const double thirds = LevelsEv(adjustStart_.white, linear) * 3.0;
     const double ev = (notches > 0 ? std::floor(thirds + 0.02) + notches : std::ceil(thirds - 0.02) + notches) / 3.0;
     Adjust a = adjustStart_;
-    Expose(a, adjustStart_, std::exp2(-ev / (linear ? 1.0 : 2.2)), LevelsTop());
+    Expose(a, adjustStart_, std::exp2(-ev / (linear ? 1.0 : 2.2)), kLevelsMaxWhite);
     StoreTarget(a);
     ToolRelease(false);
     levelsHintUntil_ = 0;
@@ -8726,7 +10177,7 @@ bool App::LevelsWheel(int delta, POINT p)
 
 bool App::LevelsDoubleClick(int x, int y)
 {
-    if (tool_ != Tool::Levels || !InToolPanel(x, y) || PanelButtonAt(x, y) >= 0 || !ToolUsable(tool_, false)) return false;
+    if (!LevelsStrip() || !InAdjustPanel(x, y) || PanelButtonAt(x, y) >= 0 || !ToolUsable(tool_, false)) return false;
     const RECT sq = ToolControlRect();
     const int part = LevelsHandleAt(x, y);
     if (part < 0 && (x < sq.left || x >= sq.right || y < sq.top || y >= sq.bottom)) return true;
@@ -8747,7 +10198,7 @@ bool App::AskText(POINT at, const std::wstring& caption, std::wstring& text)
 // missing second one kept.
 bool App::LevelsAsk(int x, int y)
 {
-    if (tool_ != Tool::Levels || !InToolPanel(x, y)) return false;
+    if (!LevelsStrip() || !InAdjustPanel(x, y)) return false;
     const int part = LevelsHandleAt(x, y);
     if (part < 0 || !ToolUsable(tool_, false)) return true;
     const Adjust a = ShownAdjust();
@@ -8923,7 +10374,7 @@ int App::ContrastPivot()
 
 bool App::LevelsEvShown() const
 {
-    if (tool_ != Tool::Levels) return false;
+    if (!LevelsStrip()) return false;
     if (toolDrag_ && (levelsPart_ == kLvWhite || levelsPart_ == kLvExposure)) return true;
     if (spaceEdit_) return true;
     return NowMs() < levelsEvUntil_;
@@ -8942,7 +10393,7 @@ void App::LevelsTick()
         KillTimer(hwnd_, TIMER_LEVELS);
         levelsTimer_ = false;
     }
-    if (tool_ == Tool::Levels) InvalidateOverlay();
+    if (LevelsStrip()) InvalidateOverlay();
 }
 
 void App::DrawLevels(const RECT& sq, const Hud::PanelFootView& foot, float titleEnd)
@@ -9038,6 +10489,14 @@ void App::DrawLevels(const RECT& sq, const Hud::PanelFootView& foot, float title
         const double out = LevelsValue(ax.V(x), a);
         v.curve.push_back(D2D1::Point2F(float(x), float(ax.bottom - out * (ax.bottom - ax.top))));
     }
+    if (const AdjustSet was = MarkedOriginal(); !was.Empty()) {  // the original's, where it is another
+        float apart = 0;
+        for (const D2D1_POINT_2F& p : v.curve) {
+            v.was.push_back(D2D1::Point2F(p.x, float(ax.bottom - LevelsValue(ax.V(p.x), was.base) * (ax.bottom - ax.top))));
+            apart = std::max(apart, std::fabs(v.was.back().y - p.y));
+        }
+        if (apart < 0.5f) v.was.clear();
+    }
     // Each handle's values, as B shows its two: where it stands (the black and white points, the mid as its gamma)
     // and its height.
     wchar_t gamma[32];
@@ -9063,17 +10522,21 @@ void App::DrawLevels(const RECT& sq, const Hud::PanelFootView& foot, float title
 
 void App::DrawToolBar()
 {
-    if (!ToolBarShown() || BarUnderSlider()) return;
+    if (barAppear_ <= 0 || !ToolsShown() || BarUnderSlider()) return;
+    const float appear = 1 - (1 - barAppear_) * (1 - barAppear_), from = std::round((1 - appear) * 14 * DpiScale());  // coming in from its edge
+    const Edge edge = settings_.toolBarEdge;
+    const float dx = edge == Edge::Left ? -from : edge == Edge::Right ? from : 0, dy = edge == Edge::Top ? -from : edge == Edge::Bottom ? from : 0;
     Hud::ToolBarView v;
     v.bar = ToolBarRect();
-    v.edge = int(settings_.toolBarEdge);
+    v.edge = int(edge);
     for (int i = 0; i < kBarCount; ++i) {
-        v.icons[i] = ToolIconRect(i);
+        const D2D1_RECT_F at = ToolIconRect(i);
+        v.icons[i] = D2D1::RectF(at.left + dx, at.top + dy, at.right + dx, at.bottom + dy);
         v.dim[i] = i < kIconCount ? !ToolUsable(Tool(i + 1), false) : !image_;
     }
-    v.active = tool_ == Tool::None ? -1 : int(tool_) - 1;
+    if (tool_ != Tool::None) v.open[int(tool_) - 1] = true;
+    if (measure_ != Tool::None) v.open[int(measure_) - 1] = true;
     v.hot = toolHot_;
-    v.sliders = ClassicStyle();
     const int fileTurn = FileTurn();
     const TurnLook& look = Look();
     v.quarter = look.quarter;
@@ -9097,10 +10560,6 @@ void App::DrawToolBar()
                             : toolHot_ < kIconCount                 ? IDM_TAGS
                                                                     : kButtons[toolHot_ - kIconCount][0];
         v.tip = label(id);
-        if (toolHot_ == 0 && ClassicStyle()) {  // "Adjust colours   B"
-            const size_t key = v.tip.find(L"   ");
-            v.tip = L"Adjust colours" + (key == std::wstring::npos ? std::wstring() : v.tip.substr(key));
-        }
         if (toolHot_ >= kIconCount) {
             std::wstring right = label(kButtons[toolHot_ - kIconCount][1]);
             if (!right.empty()) right[0] = wchar_t(towlower(right[0]));
@@ -9112,16 +10571,18 @@ void App::DrawToolBar()
             if (view_.orientation != 1) v.tip += L"   \u00B7   not saved: " + std::wstring(OrientationText(view_.orientation));
         }
     }
+    hud_.SetDim(appear);
     hud_.ToolBar(v);
+    hud_.SetDim(1.0f);
 }
 
 void App::DrawToolPanel()
 {
-    if (tool_ == Tool::None || !ToolsShown()) return;
-    if (IsProfile(tool_)) { DrawProfile(); return; }
-    if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
-    if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
-    if (ClassicPanel()) { DrawClassic(); return; }
+    if (!ToolsShown()) return;
+    if (IsProfile(measure_)) DrawProfile();
+    else if (measure_ == Tool::Stats) DrawRegionStats();
+    else if (measure_ == Tool::Tag) DrawTagPanel();
+    if (tool_ == Tool::None) return;
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Tone levels", L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
     // CMYK: C M Y where R G B are (the light each ink leaves: red up is cyan down; K goes with the tone, not the colour)
     const bool cmyk = image_->IsCmyk();
@@ -9156,7 +10617,8 @@ void App::DrawToolPanel()
     case Tool::Curve: f.resetActive = HasCurves(ShownCurves()); break;
     default: break;
     }
-    f.framed = tool_ != Tool::Color;  // the circle has no frame
+    const bool sliders = ClassicPanel();
+    f.framed = tool_ != Tool::Color && !sliders;  // the circle and the sliders have no frame
     f.channels = tool_ == Tool::Curve && image_->srcChannels >= 3;
     f.cmyk = cmyk;
     f.count = cmyk ? 4 : 3;
@@ -9166,9 +10628,27 @@ void App::DrawToolPanel()
     f.autoTab = tool_ == Tool::Levels;
     f.autoCell = PanelAutoRect();
     f.autoHot = panelHot_ == 4;
+    f.presets = PanelPresetsRect();
+    f.presetsHot = panelHot_ == 7;
+    {
+        const FileAdjust* fa = AdjustOf(ShownPath());
+        const ColourState now = ColourStateNow();
+        for (int i = 0; i < 3; ++i) f.state[i] = PanelStateRect(i);
+        f.stateOn = keyNoAdjust_ ? 0 : int(now);
+        f.stateHot = panelHot_ >= 8 ? panelHot_ - 8 : -1;
+        f.stateCan = 1u | (OriginalSet().Empty() ? 0u : 2u) | (now == ColourState::Current || (fa && !fa->own.Empty()) ? 4u : 0u);
+    }
     hud_.SetDim(usable ? 1.0f : 0.35f);
-    switch (tool_) {
-    case Tool::Tone: hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B"); break;
+    const AdjustSet was = MarkedOriginal();
+    const bool marked = !was.Empty();
+    if (sliders) DrawClassic();
+    else switch (tool_) {
+    case Tool::Tone: {
+        const POINT at = {was.base.contrast, was.base.brightness};
+        hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B", nullptr, nullptr,
+                           marked && (at.x != a.contrast || at.y != a.brightness) ? &at : nullptr);
+        break;
+    }
     case Tool::Levels: DrawLevels(sq, f, titleEnd); break;
     case Tool::Color: {
         Hud::ColorWheelView w;
@@ -9181,13 +10661,42 @@ void App::DrawToolPanel()
         w.hy = float(hy);
         w.hot = int(toolDrag_ ? colorPart_ : colorHot_);
         w.cmyk = cmyk;
+        if (const Adjust& o = was.base; marked) {
+            w.wasPoint = (o.red != a.red || o.green != a.green || o.blue != a.blue) && HandlePoint(o, hx, hy);
+            w.wasX = float(hx);
+            w.wasY = float(hy);
+            w.wasHue = o.hue != a.hue;
+            w.hueWas = o.hue;
+            w.wasSat = o.saturation != a.saturation;
+            w.satWas = o.saturation;
+        }
+        {
+            const bool linear = image_->color.IsLinear();
+            const WhiteBalance wb = WhiteBalanceOf(a, linear);
+            const int kelvin = ShownKelvin(wb.mired), tint = int(std::lround(wb.tint));
+            const D2D1_RECT_F panel = ToolPanelRect();
+            const float s = DpiScale();
+            w.balance = std::to_wstring(kelvin) + L"K  Tint" + SignedText(tint);
+            w.balanceLit = kelvin != kNeutralKelvin || tint != 0;
+            w.readout = D2D1::RectF(titleEnd + std::round(8 * s), panel.top, panel.right - std::round(10 * s), panel.top + std::round(24 * s));
+            const double cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5, rad = WheelRadius(sq, s);
+            for (int m = 500; m >= 20; m -= 10) {  // from the warmest light in the circle to 50000 K
+                double v[3], px = 0, py = 0;
+                if (!BalanceOf({double(m), 0.0}, linear, v)) continue;
+                for (int c = 0; c < 3; ++c) {
+                    px += v[c] * kChannelDir[c][0] / 150.0;
+                    py += v[c] * kChannelDir[c][1] / 150.0;
+                }
+                if (std::hypot(px, py) < 0.97) w.daylight.push_back(D2D1::Point2F(float(cx + px * rad), float(cy - py * rad)));
+            }
+        }
         hud_.ColorWheel(sq, w);
         break;
     }
     case Tool::Curve: DrawCurveOverlay(sq, f); break;
     default: break;
     }
-    if (tool_ != Tool::Curve && tool_ != Tool::Levels) hud_.PanelFoot(f);
+    if (sliders || (tool_ != Tool::Curve && tool_ != Tool::Levels)) hud_.PanelFoot(f);
     hud_.SetDim(1.0f);
 }
 
@@ -9258,13 +10767,14 @@ MeasureChannels App::MeasuredChannels() const
 // min, max, mean and sd a channel, in columns:
 //        min      max     mean       sd
 //   R      0      255   120.53    45.21
-std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch) const
+// room: the characters a line has (0: enough). Columns alike where they fit, else each as wide as what is in it.
+std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch, size_t room) const
 {
     if (!image_ || !ch.count) return {};
     const Image& img = *image_;
     static const wchar_t* const kHead[4] = {L"min", L"max", L"mean", L"sd"};
     std::wstring cells[4][4];
-    size_t width = 4;
+    size_t width = 4, own[4] = {3, 3, 4, 2}, gap = 2;
     for (uint32_t c = 0; c < ch.count; ++c) {
         const SampleStats& s = stats[c];
         if (!s.n) {
@@ -9275,16 +10785,22 @@ std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch
         cells[c][1] = StatValue(img, s.max, true);
         cells[c][2] = StatValue(img, s.mean, false);
         cells[c][3] = StatValue(img, s.sd, false);
-        for (const std::wstring& cell : cells[c]) width = std::max(width, cell.size());
+        for (size_t k = 0; k < 4; ++k) own[k] = std::max(own[k], cells[c][k].size());
     }
+    for (const size_t o : own) width = std::max(width, o);
     const bool named = ch.count > 1 || *ChannelName(img, ch.index[0]);
-    const auto pad = [&](const std::wstring& t) { return std::wstring(width + 2 - t.size(), L' ') + t; };
+    if (room && named + 4 * (width + gap) > room) {
+        if (named + own[0] + own[1] + own[2] + own[3] + 4 * gap > room) gap = 1;
+    } else {
+        std::fill(std::begin(own), std::end(own), width);
+    }
+    const auto pad = [&](size_t k, const std::wstring& t) { return std::wstring(own[k] + gap - std::min(own[k], t.size()), L' ') + t; };
     std::wstring out = named ? L" " : L"";
-    for (const wchar_t* h : kHead) out += pad(h);
+    for (size_t k = 0; k < 4; ++k) out += pad(k, kHead[k]);
     for (uint32_t c = 0; c < ch.count; ++c) {
         out += L"\n";
         if (named) out += *ChannelName(img, ch.index[c]) ? ChannelName(img, ch.index[c]) : L" ";
-        for (const std::wstring& cell : cells[c]) out += pad(cell);
+        for (size_t k = 0; k < 4; ++k) out += pad(k, cells[c][k]);
     }
     return out;
 }
@@ -9301,20 +10817,45 @@ D2D1_RECT_F App::ProfileBand(bool vertical) const
         const float thick = std::clamp(std::round(h * 0.24f), std::round(80 * s), std::round(220 * s));
         const bool top = line.set && at > (h - status) * 0.5;
         const D2D1_RECT_F r = top ? D2D1::RectF(m, m, w - m, m + thick) : D2D1::RectF(m, h - status - m - thick, w - m, h - status - m);
-        return barShown ? ClearOfBar(r, gap) : r;
+        return ClearOfPanel(barShown ? ClearOfBar(r, gap) : r, gap);
     }
     // At the right (left of the bar there), or at the left when the line is in the right half.
     const float thick = std::clamp(std::round(w * 0.22f), std::round(80 * s), std::round(240 * s));
     const bool left = line.set && at > w * 0.5;
     const D2D1_RECT_F r = left ? D2D1::RectF(m, m, m + thick, h - status - m) : D2D1::RectF(w - m - thick, m, w - m, h - status - m);
     (void)bar;
-    return barShown ? ClearOfBar(r, gap) : r;
+    const D2D1_RECT_F clear = barShown ? ClearOfBar(r, gap) : r;
+    if (!AdjustOpen()) return clear;
+    // Beside the adjust panel, all of its length, where it does not come over the line there; else cut short of it.
+    const D2D1_RECT_F p = ToolPanelRect();
+    if (clear.right <= p.left || clear.left >= p.right || clear.bottom <= p.top || clear.top >= p.bottom) return clear;
+    const float dx = left ? p.right + gap - clear.left : p.left - gap - clear.right;
+    const D2D1_RECT_F beside = D2D1::RectF(clear.left + dx, clear.top, clear.right + dx, clear.bottom);
+    if (left ? beside.right <= w * 0.5f : beside.left >= w * 0.5f) return beside;
+    return ClearOfPanel(clear, gap);
+}
+
+// r, a graph along the window (wide, or upright), cut short of the open adjust panel where they meet, at the end the
+// panel is nearer to.
+D2D1_RECT_F App::ClearOfPanel(D2D1_RECT_F r, float gap) const
+{
+    if (!AdjustOpen()) return r;
+    const D2D1_RECT_F p = ToolPanelRect();
+    if (r.right <= p.left || r.left >= p.right || r.bottom <= p.top || r.top >= p.bottom) return r;
+    if (r.right - r.left >= r.bottom - r.top) {
+        if (p.left + p.right >= r.left + r.right) r.right = std::max(r.left, p.left - gap);
+        else r.left = std::min(r.right, p.right + gap);
+    } else {
+        if (p.top + p.bottom >= r.top + r.bottom) r.bottom = std::max(r.top, p.top - gap);
+        else r.top = std::min(r.bottom, p.bottom + gap);
+    }
+    return r;
 }
 
 bool App::MeasurePress(int x, int y)
 {
-    if (!IsProfile(tool_) || !ToolsShown() || !image_ || Preview()) return false;
-    const bool vertical = tool_ == Tool::ProfileV;
+    if (!IsProfile(measure_) || !ToolsShown() || !image_ || Preview()) return false;
+    const bool vertical = measure_ == Tool::ProfileV;
     ProfileLine& line = lines_[vertical ? 1 : 0];
     const double across = vertical ? (x + 0.5 - view_.originX) / view_.zoom : (y + 0.5 - view_.originY) / view_.zoom;
     const int extent = int(vertical ? DisplayWidth() : DisplayHeight());
@@ -9330,8 +10871,8 @@ bool App::MeasurePress(int x, int y)
 // Held: the band reaches from the line to the pointer, as far the other side (across: up-down for L, sideways for K).
 void App::MeasureMove(int x, int y)
 {
-    if (!IsProfile(tool_)) return;
-    const bool vertical = tool_ == Tool::ProfileV;
+    if (!IsProfile(measure_)) return;
+    const bool vertical = measure_ == Tool::ProfileV;
     ProfileLine& line = lines_[vertical ? 1 : 0];
     const double across = vertical ? (x + 0.5 - view_.originX) / view_.zoom : (y + 0.5 - view_.originY) / view_.zoom;
     const int extent = int(vertical ? DisplayWidth() : DisplayHeight());
@@ -9348,11 +10889,11 @@ void App::MeasureRelease()
 
 void App::UpdateMeasure()
 {
-    if (!IsMeasure(tool_) || tool_ == Tool::Tag || !ToolsShown() || !image_ || Preview()) return;
+    if (!IsMeasure(measure_) || measure_ == Tool::Tag || !ToolsShown() || !image_ || Preview()) return;
     const MeasureChannels ch = MeasuredChannels();
     const Image& img = *image_;
-    if (IsProfile(tool_)) {
-        const bool vertical = tool_ == Tool::ProfileV;
+    if (IsProfile(measure_)) {
+        const bool vertical = measure_ == Tool::ProfileV;
         const ProfileLine& line = lines_[vertical ? 1 : 0];
         if (!line.set) {
             profileOk_ = spectrumOk_ = false;
@@ -9398,31 +10939,171 @@ void App::UpdateMeasure()
         return;
     }
     if (selecting_) return;  // N: measured when the selection is let go
-    int rect[4] = {0, 0, int(img.width), int(img.height)};
-    if (hasRoi_) {
-        rect[0] = roiX0_;
-        rect[1] = roiY0_;
-        rect[2] = roiX1_;
-        rect[3] = roiY1_;
-    }
+    int rect[4];
+    RegionMeasured(rect);
     const int key[9] = {rect[0], rect[1], rect[2], rect[3], int(ch.count), int(ch.index[0]), int(ch.index[1]), int(ch.index[2]), int(ch.index[3])};
-    if (regionOf_.lock() == image_ && std::equal(key, key + 9, regionKey_)) return;
+    const bool sameImage = regionOf_.lock() == image_;
+    if (sameImage && std::equal(key, key + 9, regionKey_)) return;
+    const double t0 = NowMs();
+    const bool shooting = !shot_.out.empty();
+    // The view on the move: a few times a second, and once more when it has come to rest.
+    constexpr double kEvery = 60;
+    if (sameImage && !shooting && t0 - regionAt_ < kEvery && std::equal(key + 4, key + 9, regionKey_ + 4)) {
+        SetTimer(hwnd_, kTimerRegion, UINT(kEvery), nullptr);
+        return;
+    }
+    if (regionJob_) regionJob_->stop = true;
+    regionJob_.reset();
     std::copy(key, key + 9, regionKey_);
     regionOf_ = image_;
-    const double t0 = NowMs();
-    regionOk_ = MeasureRegion(img, rect, ch, region_);
+    regionAt_ = t0;
+    regionShown_ = Shown::None;
+    shownSet_ = {};
+    // At once from a few of its pixels, spread evenly over it (as they are, not a thumbnail's means): they say where the values
+    // lie as well as all of them do, and take no time on a picture of any size. Every pixel is counted in the background,
+    // once the view has been still for a moment (CountRegion).
+    sparse_ = SparseImage(img, rect, sparseStep_, img.IsRawBayer() && !shooting ? kSparseRaw : kSparsePixels);
+    regionAll_ = sparse_ && (sparseStep_ == 1 || shooting);
+    const int all[4] = {0, 0, sparse_ ? int(sparse_->width) : 0, sparse_ ? int(sparse_->height) : 0};
+    regionOk_ = sparse_ && (shooting ? MeasureRegion(img, rect, ch, region_) : MeasureRegion(*sparse_, all, ch, region_));
+    if (regionOk_ && !regionAll_) SetTimer(hwnd_, kTimerRegion, 250, nullptr);
     if (LogEnabled()) {
         std::string vals;
         for (uint32_t c = 0; c < ch.count; ++c)
             vals += Format(" [n %llu min %.9g max %.9g mean %.9g sd %.9g]", (unsigned long long)region_.stats[c].n, region_.stats[c].min,
                            region_.stats[c].max, region_.stats[c].mean, region_.stats[c].sd);
-        Log("region statistics: %d,%d..%d,%d, %.2f ms:%s", rect[0], rect[1], rect[2], rect[3], NowMs() - t0, vals.c_str());
+        Log("region statistics: %d,%d..%d,%d, step %u, %.2f ms:%s", rect[0], rect[1], rect[2], rect[3], regionAll_ ? 1u : sparseStep_, NowMs() - t0,
+            vals.c_str());
     }
+}
+
+bool App::RegionMeasured(int rect[4]) const
+{
+    const int w = int(image_->FullWidth()), h = int(image_->FullHeight());
+    rect[0] = rect[1] = 0;
+    rect[2] = w;
+    rect[3] = h;
+    if (hasRoi_) {
+        rect[0] = roiX0_;
+        rect[1] = roiY0_;
+        rect[2] = roiX1_;
+        rect[3] = roiY1_;
+        return false;
+    }
+    const double dw = DisplayWidth(), dh = DisplayHeight(), z = view_.zoom;
+    const double x0 = std::clamp(-view_.originX / z, 0.0, dw), x1 = std::clamp((clientW_ - view_.originX) / z, 0.0, dw);
+    const double y0 = std::clamp(-view_.originY / z, 0.0, dh), y1 = std::clamp((clientH_ - view_.originY) / z, 0.0, dh);  // (under the status panel too: it is seen through)
+    if (!(x1 - x0 > 0) || !(y1 - y0 > 0)) return true;  // (none of it on screen)
+    double ax, ay, bx, by;
+    OrientedToImage(view_.orientation, w, h, x0, y0, ax, ay);
+    OrientedToImage(view_.orientation, w, h, x1, y1, bx, by);
+    rect[0] = std::clamp(int(std::floor(std::min(ax, bx) + 1e-6)), 0, w);
+    rect[1] = std::clamp(int(std::floor(std::min(ay, by) + 1e-6)), 0, h);
+    rect[2] = std::clamp(int(std::ceil(std::max(ax, bx) - 1e-6)), rect[0], w);
+    rect[3] = std::clamp(int(std::ceil(std::max(ay, by) - 1e-6)), rect[1], h);
+    return rect[0] == 0 && rect[1] == 0 && rect[2] == w && rect[3] == h;
+}
+
+void App::CountRegion()
+{
+    KillTimer(hwnd_, kTimerRegion);
+    if (measure_ != Tool::Stats || !ToolsShown() || !image_ || Preview() || selecting_) return;
+    int rect[4];
+    RegionMeasured(rect);
+    if (regionOf_.lock() != image_ || !std::equal(rect, rect + 4, regionKey_)) {  // it moved on since: measured, and the timer set, anew
+        Invalidate();
+        return;
+    }
+    if (!regionOk_ || regionAll_ || regionJob_) return;
+    auto job = std::make_shared<RegionJob>();
+    job->image = image_;
+    std::copy(rect, rect + 4, job->rect);
+    job->ch = MeasuredChannels();
+    regionJob_ = job;
+    std::thread([job, hwnd = hwnd_] {
+        SetThreadBackground(true);
+        const double t0 = NowMs();
+        const bool ok = MeasureRegion(*job->image, job->rect, job->ch, job->stats, &job->stop);
+        if (ok && job->image->IsRawBayer()) job->sparse = SparseImage(*job->image, job->rect, job->step);
+        job->ms = NowMs() - t0;
+        job->image.reset();
+        if (!ok) return;
+        job->done = true;
+        PostMessageW(hwnd, kMsgRegion, 0, 0);
+    }).detach();
+}
+
+void App::OnRegionCounted()
+{
+    if (!regionJob_ || !regionJob_->done) return;  // (one given up meanwhile)
+    region_ = std::move(regionJob_->stats);
+    if (regionJob_->sparse) {
+        sparse_ = regionJob_->sparse;
+        sparseStep_ = regionJob_->step;
+    }
+    regionAll_ = true;
+    regionShown_ = Shown::None;
+    shownSet_ = {};
+    if (LogEnabled()) {
+        std::string vals;
+        for (uint32_t c = 0; c < regionJob_->ch.count; ++c)
+            vals += Format(" [n %llu min %.9g max %.9g mean %.9g sd %.9g]", (unsigned long long)region_.stats[c].n, region_.stats[c].min,
+                           region_.stats[c].max, region_.stats[c].mean, region_.stats[c].sd);
+        Log("region statistics, every pixel: %d,%d..%d,%d, %.2f ms in the background:%s", regionKey_[0], regionKey_[1], regionKey_[2], regionKey_[3],
+            regionJob_->ms, vals.c_str());
+    }
+    regionJob_.reset();
+    Invalidate();
+}
+
+// The histogram of the picture as it is adjusted now (the curves, levels, tone and colour, and the adjusted regions, as a
+// save puts them in): which way it is made, and where that is from the pixels, made.
+void App::UpdateShownStats()
+{
+    if (measure_ != Tool::Stats || !ToolsShown() || !regionOk_ || !sparse_ || regionOf_.lock() != image_) return;
+    const FileAdjust* fa = keyNoAdjust_ ? nullptr : AdjustOf(ShownPath());
+    if (!fa || fa->set.Empty()) {
+        regionShown_ = Shown::None;
+        shownSet_ = {};
+        return;
+    }
+    if (regionShown_ != Shown::None && fa->set == shownSet_) return;
+    shownSet_ = fa->set;
+    if (image_->type != PixelType::F32 && !image_->IsCmyk() && fa->set.rois.empty() && !fa->set.base.hue && !fa->set.base.saturation) {
+        regionShown_ = Shown::Moved;
+        return;
+    }
+    const double t0 = NowMs();
+    regionShown_ = Shown::None;
+    const ImagePtr made = WidenedForAdjust(*sparse_);
+    if (!made) return;
+    const int step = int(sparseStep_);
+    ApplyAdjust(*made, fa->set, (cropX_ + regionKey_[0]) / step, (cropY_ + regionKey_[1]) / step, (SourceWidth() + step - 1) / step,
+                (SourceHeight() + step - 1) / step);
+    std::copy(std::begin(sparse_->minV), std::end(sparse_->minV), std::begin(made->minV));  // (the same white: AdjustMax)
+    std::copy(std::begin(sparse_->maxV), std::end(sparse_->maxV), std::begin(made->maxV));
+    made->statsValid = sparse_->statsValid;
+    const int all[4] = {0, 0, int(made->width), int(made->height)};
+    if (MeasureRegion(*made, all, MeasuredChannels(), shownStats_)) regionShown_ = Shown::Sampled;
+    Log("adjusted histogram: %.2f ms", NowMs() - t0);
+}
+
+bool App::InRegionHistogram(int x, int y) const
+{
+    const D2D1_RECT_F& h = regionHist_;
+    return measure_ == Tool::Stats && regionOk_ && InMeasurePanel(x, y) && !InAdjustPanel(x, y) && x >= h.left && x < h.right && y >= h.top && y < h.bottom;
+}
+
+void App::ToggleHistogramRange()
+{
+    settings_.histogramFull = !settings_.histogramFull;
+    Remember(L"histogram-range");
+    Invalidate();
 }
 
 void App::DrawProfile()
 {
-    const bool vertical = tool_ == Tool::ProfileV;
+    const bool vertical = measure_ == Tool::ProfileV;
     const ProfileLine& line = lines_[vertical ? 1 : 0];
     Hud::ProfileView v;
     v.vertical = vertical;
@@ -9569,11 +11250,13 @@ D2D1_RECT_F App::SpectrumRect(bool vertical, const D2D1_RECT_F& b, D2D1_SIZE_F t
         const bool atBottom = (b.top + b.bottom) * 0.5f > h * 0.5f;
         r = atBottom ? D2D1::RectF(left, b.top - gap - thick, b.right, b.top - gap) : D2D1::RectF(left, b.bottom + gap, b.right, b.bottom + gap + thick);
         if (ToolBarShown()) r = ClearOfBar(r, std::round(8 * s));
+        r = ClearOfPanel(r, std::round(8 * s));
         length = r.right - r.left;
     } else {  // left of the graph at the right (right of it at the left), under the title and statistics
         const float thick = b.right - b.left, top = std::max(std::round((b.top + b.bottom) * 0.5f), b.top + title.height + 2 * s + gap);
         const bool atRight = (b.left + b.right) * 0.5f > w * 0.5f;
         r = atRight ? D2D1::RectF(b.left - gap - thick, top, b.left - gap, b.bottom) : D2D1::RectF(b.right + gap, top, b.right + gap + thick, b.bottom);
+        r = ClearOfPanel(r, std::round(8 * s));
         length = r.bottom - r.top;
     }
     const float graph = vertical ? b.bottom - b.top : b.right - b.left;
@@ -9712,29 +11395,38 @@ bool App::DrawSpectrum(Hud::ProfileView& v)
 
 void App::DrawRegionStats()
 {
-    std::wstring title = std::wstring(L"Region statistics · ") + (hasRoi_ ? L"ROI" : L"image");
-    hud_.ToolPanel(ToolPanelRect(), title);
+    int now[4];
+    const bool whole = image_ && RegionMeasured(now);
+    std::wstring title = std::wstring(L"Region statistics · ") + (hasRoi_ ? L"ROI" : whole || !image_ ? L"image" : L"on screen");
+    hud_.ToolPanel(MeasurePanelRect(), title);
+    regionHist_ = {};
     if (!regionOk_ || !image_ || Preview() || regionOf_.lock() != image_) return;
     const Image& img = *image_;
     const RegionStats& r = region_;
     const MeasureChannels ch = MeasuredChannels();
-    const RECT sq = ToolControlRect();
+    const RECT sq = MeasureControlRect();
     const float s = DpiScale(), lineH = std::round(17 * s), gap = std::round(6 * s);
     Hud::RegionView v;
     // Under the histogram the values of its ends, then the size of the region and the table.
-    const std::wstring size = std::to_wstring(regionKey_[2] - regionKey_[0]) + L" × " + std::to_wstring(regionKey_[3] - regionKey_[1]) +
-                              L" = " + Grouped(uint64_t(regionKey_[2] - regionKey_[0]) * uint64_t(regionKey_[3] - regionKey_[1])) + L" px";
+    const bool adjusted = regionShown_ != Shown::None, moved = regionShown_ == Shown::Moved;
+    std::wstring size = std::to_wstring(regionKey_[2] - regionKey_[0]) + L" × " + std::to_wstring(regionKey_[3] - regionKey_[1]);
+    if (!adjusted) size += L" = " + Grouped(uint64_t(regionKey_[2] - regionKey_[0]) * uint64_t(regionKey_[3] - regionKey_[1]));
+    size += L" px";
+    if (!regionAll_) size += L" · 1 in " + std::to_wstring(sparseStep_ * sparseStep_);
+    if (adjusted) size += L" · the file's";  // (the histogram is of what the adjustment makes of them)
     // A map: the rectangle's area on the ground
     std::wstring ground;
     if (img.geo && img.geo->Located())
         if (const double m2 = img.geo->GroundArea(regionKey_[0], regionKey_[1], regionKey_[2], regionKey_[3]); std::isfinite(m2))
             ground = L" · " + FormatArea(m2);
-    v.table = size + ground + L"\n" + StatsTable(r.stats, ch);
+    v.table = size + ground + L"\n" + StatsTable(r.stats, ch, size_t(10 * float(sq.right - sq.left) / std::max(1.0f, hud_.MonoTextSize(L"0000000000").width)));
     const float textTop = float(sq.bottom) - float(ch.count + 2) * lineH;
     v.text = D2D1::RectF(float(sq.left), textTop, float(sq.right), float(sq.bottom));
     v.hist = D2D1::RectF(float(sq.left), float(sq.top), float(sq.right), std::max(float(sq.top) + 20 * s, textTop - gap - lineH));
-    // The bins from the smallest sample to the largest (integers: a bin a code value; floats: the bins over their
-    // range), a column of the box per bin, or several bins a column when there are more of them than columns.
+    regionHist_ = v.hist;
+    // The bins of the axis: from 0 to white, as the curves have it, or from the smallest sample to the largest (integers: a
+    // bin a code value; floats: bins over the range). A column of the box per bin, or several bins a column when there are
+    // more of them than columns.
     double mn = std::numeric_limits<double>::infinity(), mx = -mn;
     for (uint32_t c = 0; c < ch.count; ++c)
         if (r.stats[c].n) {
@@ -9745,48 +11437,125 @@ void App::DrawRegionStats()
         hud_.RegionPanel(v);
         return;
     }
-    const bool integer = img.type != PixelType::F32;
-    const size_t last = r.bins[0].size() - 1;
-    const size_t b0 = integer ? size_t(mn) : 0, b1 = integer ? std::min(size_t(mx), last) : last;
-    const size_t count = b1 - b0 + 1;
+    const bool integer = img.type != PixelType::F32, full = settings_.histogramFull;
+    const double top = AdjustMax(img), wide = 65535.0 / top;  // (an adjusted integer has 16 bits: WidenedForAdjust)
+    const std::vector<uint64_t>* bins = !integer && full ? r.full : r.bins;
+    const double lo = integer ? 0.0 : full ? 0.0 : r.lo, width = integer ? 1.0 : full ? top / kFloatBins : r.width;
+    const int64_t last = int64_t(bins[0].size()) - 1;
+    int64_t b0 = 0, b1 = last;
+    if (integer) {
+        b0 = full ? 0 : int64_t(mn);
+        b1 = std::min(last, full ? int64_t(top) : int64_t(mx));
+    }
+    // What the adjustment makes of a value of channel c, where it takes each by itself (ToneMap, then the R G B gains).
+    const bool rgb = img.srcChannels >= 3;
+    std::optional<ToneMap> tone;
+    float gains[9] = {};
+    if (moved) {
+        tone.emplace(shownSet_.base, shownSet_.curves, rgb);
+        MakeColorMatrix(shownSet_.base, gains);
+    }
+    const auto made1 = [&](uint32_t c, double v) {
+        const uint32_t at = ch.index[c];
+        if (at >= (rgb ? 3u : 1u)) return v;  // alpha
+        return std::clamp(tone->Out(rgb ? at : 0, v / top) * (rgb ? double(gains[at * 4]) : 1.0), 0.0, 1.0) * top;
+    };
+    if (adjusted && !full)  // as far as the adjusted values go too
+        for (uint32_t c = 0; c < ch.count; ++c) {
+            double from, to;
+            if (moved) {
+                from = made1(c, r.stats[c].min);
+                to = made1(c, r.stats[c].max);
+                if (from > to) std::swap(from, to);
+            } else {
+                const SampleStats& a = shownStats_.stats[c];
+                if (!a.n) continue;
+                from = integer ? a.min / wide : (a.min - lo) / width;
+                to = integer ? a.max / wide : (a.max - lo) / width;
+            }
+            b0 = std::min(b0, int64_t(std::floor(std::max(from, -4.0 * kFloatBins))));
+            b1 = std::max(b1, int64_t(std::ceil(std::min(to, integer ? double(last) : 5.0 * kFloatBins))));
+        }
+    const int64_t count = b1 - b0 + 1;
     const float left = v.hist.left + 2, inner = std::max(1.0f, v.hist.right - v.hist.left - 4), height = v.hist.bottom - v.hist.top - 4;
-    const size_t columns = size_t(inner);
-    const size_t per = count <= columns ? 1 : (count + columns - 1) / columns;  // bins a column
-    const size_t used = (count + per - 1) / per;
-    const float colW = count <= columns ? inner / float(count) : 1.0f;
+    const int64_t columns = int64_t(inner);
+    const int64_t per = count <= columns ? 1 : (count + columns - 1) / columns;  // bins a column
+    const size_t used = size_t((count + per - 1) / per);
+    const float colW = inner / float(used);  // (all of the box: 256 bins on 220 columns are 128 wider ones)
     std::vector<uint64_t> sums[4];
-    uint64_t peak = 1;
+    std::vector<double> own[4], made[4];  // the columns of the file's values, and of the adjusted ones
     for (uint32_t c = 0; c < ch.count; ++c) {
         sums[c].assign(used, 0);
-        for (size_t k = 0; k < count; ++k) sums[c][k / per] += r.bins[c][b0 + k];
-        for (uint64_t t : sums[c]) peak = std::max(peak, t);
+        for (int64_t k = std::max<int64_t>(b0, 0); k <= last; ++k)  // (what is past white, a 12-bit image's stray code: in the last column)
+            sums[c][std::min(used - 1, size_t((k - b0) / per))] += bins[c][size_t(k)];
+        own[c].assign(sums[c].begin(), sums[c].end());
+        if (!adjusted) continue;
+        made[c].assign(used, 0.0);
+        const auto place = [&](double value) { return (value + 0.5 - double(b0)) / double(per); };
+        if (moved) {  // the codes, a few at a time where there are thousands, each where it comes out, spread over what its width becomes
+            const int64_t white = std::min(last, int64_t(top)), step = std::max<int64_t>(1, (white + 1) / 2048);
+            const auto put = [&](int64_t first, int64_t end, double from, double to) {  // codes [first, end]
+                uint64_t n = 0;
+                for (int64_t k = first; k <= end; ++k) n += bins[c][size_t(k)];
+                if (n) Spread(made[c], place(made1(c, from)), place(made1(c, to)), double(n));
+            };
+            put(0, 0, 0, 0);  // (black and white themselves are a place, not a width)
+            for (int64_t k = 1; k < white; k += step) put(k, std::min(white - 1, k + step - 1), double(k) - 0.5, double(std::min(white - 1, k + step - 1)) + 0.5);
+            put(white, last, top, top);
+            continue;
+        }
+        // The adjusted pixels, by the values a column stands for (floats from 0 to white: the same bins), as many as were counted.
+        const RegionStats& a = shownStats_;
+        const double times = a.stats[c].n ? double(r.stats[c].n) / double(a.stats[c].n) : 1.0;
+        const std::vector<uint64_t>& from = !integer && full ? a.full[c] : a.bins[c];
+        for (size_t k = 0; k < from.size(); ++k) {
+            if (!from[k]) continue;
+            const double value = integer ? double(k) / wide + 0.5 : full ? double(k) : (a.lo + (double(k) + 0.5) * a.width - lo) / width;
+            made[c][size_t(std::clamp(int64_t(std::floor((value - double(b0)) / double(per))), int64_t(0), int64_t(used) - 1))] += times * double(from[k]);
+        }
     }
-    const float bottom = v.hist.bottom - 2;
-    v.planes = ch.count;
+    // One scale for every channel, as the curves' histogram has it: to the tallest column between black's and white's.
+    const bool firstEnd = full || (integer && b0 == 0), lastEnd = full || (integer && b1 >= int64_t(top));
+    // From 0 to white it is drawn as smooth as that one too; from the smallest to the largest value, each column as it is.
+    std::vector<double> smooth[4], ownSmooth[4];
+    double peak = 0;
     for (uint32_t c = 0; c < ch.count; ++c) {
-        v.ink[c] = ChannelInk(img, ch.index[c]);
-        std::vector<D2D1_POINT_2F>& tops = v.tops[c];
+        const double ownPeak = HistogramScale(own[c], firstEnd, lastEnd, ownSmooth[c]);
+        peak = std::max(peak, adjusted ? HistogramScale(made[c], firstEnd, lastEnd, smooth[c]) : ownPeak);
+    }
+    if (peak <= 0) peak = 1;
+    const float bottom = v.hist.bottom - 2;
+    const auto steps = [&](const std::vector<double>& h, std::vector<D2D1_POINT_2F>& tops) {
         tops.push_back(D2D1::Point2F(left, bottom));
         for (size_t j = 0; j < used; ++j) {
-            const float x0 = left + float(j) * colW, y = bottom - float(double(sums[c][j]) / double(peak)) * height * 0.92f;
+            const float x0 = left + float(j) * colW, y = bottom - float(std::min(1.0, h[j] / peak)) * height * 0.9f;
             tops.push_back(D2D1::Point2F(x0, y));
             tops.push_back(D2D1::Point2F(x0 + colW, y));
         }
         tops.push_back(D2D1::Point2F(left + float(used) * colW, bottom));
-    }
-    // A bin's values: integers the codes it holds, floats where it starts and ends.
-    const auto binText = [&](size_t first, size_t end) {  // bins [first, end]
-        if (integer) return first == end ? std::to_wstring(first) : std::to_wstring(first) + L"–" + std::to_wstring(end);
-        return StatValue(img, r.lo + double(first) * r.width, true) + L"–" + StatValue(img, r.lo + double(end + 1) * r.width, true);
     };
-    v.loText = integer ? std::to_wstring(b0) : StatValue(img, mn, true);
-    v.hiText = integer ? std::to_wstring(b1) : StatValue(img, mx, true);
-    if (mouse_.x >= 0 && mouse_.x >= left && mouse_.x < left + float(used) * colW && mouse_.y >= v.hist.top && mouse_.y < v.hist.bottom) {
+    v.planes = ch.count;
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        v.ink[c] = ChannelInk(img, ch.index[c]);
+        steps(adjusted ? smooth[c] : full ? ownSmooth[c] : own[c], v.tops[c]);
+        if (adjusted) steps(full ? ownSmooth[c] : own[c], v.was[c]);
+    }
+    if (adjusted) v.note = L"adjusted";
+    // A bin's values: integers the codes it holds, floats where it starts and ends.
+    const auto binText = [&](int64_t first, int64_t end) {  // bins [first, end]
+        if (integer) return first == end ? std::to_wstring(first) : std::to_wstring(first) + L"–" + std::to_wstring(end);
+        return StatValue(img, lo + double(first) * width, true) + L"–" + StatValue(img, lo + double(end + 1) * width, true);
+    };
+    v.loText = integer ? std::to_wstring(b0) : StatValue(img, full ? 0.0 : lo + double(b0) * width, true);
+    v.hiText = integer ? std::to_wstring(b1) : StatValue(img, full ? top : lo + double(b1 + 1) * width, true);
+    if (mouse_.x >= 0 && mouse_.x >= left && mouse_.x < left + float(used) * colW && mouse_.y >= v.hist.top && mouse_.y < v.hist.bottom &&
+        !InAdjustPanel(mouse_.x, mouse_.y)) {
         const size_t j = std::min(used - 1, size_t((float(mouse_.x) + 0.5f - left) / colW));
-        const size_t first = b0 + j * per, end = std::min(b1, first + per - 1);
+        const int64_t first = b0 + int64_t(j) * per, end = std::min(b1, first + per - 1);
         std::wstring text = binText(first, end) + L":";
         for (uint32_t c = 0; c < ch.count; ++c)
-            text += std::wstring(L" ") + ChannelName(img, ch.index[c]) + (*ChannelName(img, ch.index[c]) ? L" " : L"") + Grouped(sums[c][j]);
+            text += std::wstring(L" ") + ChannelName(img, ch.index[c]) + (*ChannelName(img, ch.index[c]) ? L" " : L"") +
+                    Grouped(adjusted ? uint64_t(made[c][j] + 0.5) : sums[c][j]);
         v.cursorX = left + (float(j) + 0.5f) * colW;
         v.readout = text;
     }
@@ -9826,6 +11595,7 @@ void App::ClearAdjust()
     if (!BrowseEditable()) return;
     FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa || fa->set.Empty()) return;
+    if (ColourStateNow() == ColourState::Current) fa->own = fa->set;
     const AdjustSet before = fa->set;
     fa->set = AdjustSet{};
     fa->history.Record(before, fa->set);
@@ -9834,6 +11604,92 @@ void App::ClearAdjust()
     Toast(fx && !fx->kept.Empty() ? L"Adjustments cleared (Ctrl+Z to undo; Ctrl+S removes the one kept in the XMP)"
                                   : L"Adjustments cleared (Ctrl+Z to undo)", fx && !fx->kept.Empty() ? 2600 : 1500);
     Invalidate();
+}
+
+AdjustSet App::OriginalSet() const
+{
+    const FileXmp* fx = image_ && !currentPath_.empty() && ShownPage() == 0 ? XmpOf(ShownFile()) : nullptr;
+    if (!fx) return {};
+    AdjustSet set = fx->original;
+    if (!image_->IsCmyk()) set.curves[kCurveK] = Curve{};  // (as TakeXmp puts it on)
+    return set;
+}
+
+AdjustSet App::MarkedOriginal() const
+{
+    const FileAdjust* fa = image_ ? AdjustOf(ShownPath()) : nullptr;
+    if (hasRoi_ || (fa && (toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(fa->set)) >= 0)) return {};  // (the original is the image's)
+    return OriginalSet();
+}
+
+App::ColourState App::ColourStateNow() const
+{
+    const FileAdjust* fa = image_ ? AdjustOf(ShownPath()) : nullptr;
+    if (!fa || XmpForm(fa->set).Empty()) return ColourState::None;
+    return SameColour(fa->set, OriginalSet()) ? ColourState::Original : ColourState::Current;
+}
+
+std::wstring App::KeyOf(UINT id) const
+{
+    std::wstring text = keymap_.MenuText(id);
+    const size_t tab = text.find(L'\t');
+    text = tab == std::wstring::npos ? std::wstring() : text.substr(tab + 1);
+    if (const size_t at = text.find(L"Backtick"); at != std::wstring::npos) text.replace(at, 8, L"`");
+    return text;
+}
+
+// One undo step, and switches that follow one another the same one: Ctrl+Z goes back to what was there before the first.
+void App::SwitchColour(ColourState to)
+{
+    if (toolDrag_ || !image_ || currentPath_.empty() || !BrowseEditable()) return;
+    const ColourState at = ColourStateNow();
+    const FileAdjust* had = AdjustOf(ShownPath());
+    const AdjustSet original = OriginalSet();
+    if (to == ColourState::Original && original.Empty()) {
+        Toast(L"No original: nothing was kept in the XMP of " + FileNameOf(ShownFile()) + L" when it was opened", 2400);
+        return;
+    }
+    if (to == ColourState::Current && at != to && (!had || had->own.Empty())) {
+        Toast(at == ColourState::Original ? L"Nothing changed since the original" : L"No adjustments of your own yet", 1600);
+        return;
+    }
+    const AdjustSet set = to == ColourState::None ? AdjustSet{} : to == ColourState::Original ? original : at == to ? had->set : had->own;
+    if (at != to) {
+        FileAdjust& fa = adjusts_[AdjustKey(ShownPath())];
+        const AdjustSet before = fa.set;
+        if (at == ColourState::Current) fa.own = before;
+        if (fa.switched && *fa.switched == before && fa.history.Last()) {
+            if (*fa.history.Last() == set) {
+                fa.history.TakeBack(fa.set);
+                fa.switched.reset();
+            } else {
+                fa.set = set;
+                fa.switched = set;
+            }
+        } else {
+            fa.set = set;
+            fa.history.Record(before, set);
+            fa.switched = set;
+        }
+        cropWasLast_ = false;
+    }
+    Toast(to == ColourState::None ? std::wstring(L"No colour adjustments")
+                                  : (to == ColourState::Original ? L"The original: " : L"Current: ") + ColourSummary(set), 1600);
+    Invalidate();
+}
+
+void App::NextColourState()
+{
+    const FileAdjust* fa = image_ ? AdjustOf(ShownPath()) : nullptr;
+    const bool original = !OriginalSet().Empty(), own = fa && !fa->own.Empty();
+    switch (ColourStateNow()) {
+    case ColourState::Current: SwitchColour(original ? ColourState::Original : ColourState::None); break;
+    case ColourState::Original: SwitchColour(ColourState::None); break;
+    case ColourState::None:
+        if (!own && !original) Toast(L"No colour adjustments here, and no original in the XMP", 1600);
+        else SwitchColour(own ? ColourState::Current : ColourState::Original);
+        break;
+    }
 }
 
 // The image for the CPU (GDI) display, which has no shader: the adjustment is baked into a copy, made again
@@ -9952,7 +11808,7 @@ std::wstring App::StatusLeft() const
             s += L"   " + W(ColorShortName(image_->color));
             if (!view_.colorManage) s += L", raw signal";
             else if (renderer_.Output().hdr) s += L", HDR display";
-            else s += image_->color.IsHdr() ? L", tone-mapped" : L" → sRGB";
+            else s += image_->color.IsHdr() ? L", tone-mapped" : renderer_.Output().wide ? L" → display" : L" → sRGB";
         }
         if (!image_->decoder.empty()) {
             wchar_t buf[96];
@@ -10073,6 +11929,10 @@ std::wstring App::StatusRight() const
     wchar_t z[32];
     swprintf(z, 32, view_.zoom >= 1 ? L"%.0f%%" : L"%.1f%%", view_.zoom * 100);
     s += z;
+    if (const auto parts = const_cast<App*>(this)->UpscaledNow(); parts[kUpscaleFast] || parts[kUpscaleDetailed]) {
+        PixelRect r;
+        s += UpscaleRect(r) && UpscaledThere(r, kUpscaleDetailed) ? L"  upscaled (Detailed)" : L"  upscaled (Fast)";
+    }
     return s;
 }
 
@@ -10215,6 +12075,8 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         if (folder.size() == 2 && folder[1] == L':') folder += L'\\';  // a drive's root keeps its backslash
         s += std::wstring{Hud::kPanelIcon, Hud::kIconFolder, L' '} + folder + L"\n";
         s += std::wstring{Hud::kPanelIcon, Hud::kIconFile, Hud::kPanelBold} + FileNameOf(currentPath_) + L"\n";
+        if (IsComicName(currentPath_))  // the picture in the archive
+            if (const std::wstring name = ComicPageName(currentPath_, ShownPage()); !name.empty()) s += under + name + L"\n";
     }
     // The GPU in one line: the adapter, and what the image on screen keeps in video memory.
     const auto megabytes = [](double bytes) {
@@ -10342,6 +12204,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         }
         swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
         debug += buf;
+        const AdjustSet original = ColourStateNow() == ColourState::Original ? AdjustSet{} : OriginalSet();
         if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && !fa->set.Empty()) {
             const AdjustSet& set = fa->set;
             const bool cmyk = img.IsCmyk();
@@ -10360,6 +12223,10 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                 swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, RoiAdjustText(set.rois[i], cmyk).c_str());
                 s += buf;
             }
+        }
+        if (!original.Empty()) {  // another than the one on the image, to go back to
+            const std::wstring key = KeyOf(IDM_COLOUR_STATE);
+            s += L"Original  " + ColourSummary(original) + (key.empty() ? std::wstring() : L"   (" + key + L" switches)") + L"\n";
         }
     }
     // The photo in groups, a section each: the camera and how it shot, the image (when, what wrote it, whose), the
@@ -10412,14 +12279,18 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
     // Its XMP: the rating first (its stars take a click), then what other programs put there, the point tags and the
     // adjustment kept in it.
     std::wstring xmp;
+    const std::wstring af = FocusListed() ? L"AF" : L"";  // (with the tags, as in their list)
     if (image_ && !currentPath_.empty()) {
-        if (const FileXmp* fx = XmpOf(ShownFile())) {
+        const FileXmp* fx = XmpOf(ShownFile());
+        if (!fx && !af.empty()) xmp += line(L"Tags", af);
+        if (fx) {
             xmp += line(L"Rating", Stars(fx->rating));
             for (const XmpLine& l : fx->lines) {
                 const bool colour = l.label == L"Label" && (l.value == L"Red" || l.value == L"Yellow" || l.value == L"Green" ||
                                                              l.value == L"Blue" || l.value == L"Purple");
                 xmp += line(l.label, colour ? L"\u25CF " + l.value : l.value);  // the dot in the label's colour
             }
+            if (fx->tags.empty() && !af.empty()) xmp += line(L"Tags", af);
             if (!fx->tags.empty()) {
                 std::wstring names;  // the first labels, "..." for the others (D lists them all)
                 for (const XmpTag& t : fx->tags) {
@@ -10430,7 +12301,11 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                     }
                     names += (names.empty() ? L"" : L", ") + t.label;
                 }
-                xmp += line(L"Tags", std::to_wstring(fx->tags.size()) + (fx->tags.size() == 1 ? L" point" : L" points") +
+                const size_t rects = size_t(std::count_if(fx->tags.begin(), fx->tags.end(), [](const XmpTag& t) { return t.IsArea(); }));
+                const size_t points = fx->tags.size() - rects;
+                std::wstring count = points ? std::to_wstring(points) + (points == 1 ? L" point" : L" points") : std::wstring();
+                if (rects) count += (points ? L", " : L"") + std::to_wstring(rects) + (rects == 1 ? L" rectangle" : L" rectangles");
+                xmp += line(L"Tags", (af.empty() ? af : af + L" + ") + count +
                                          (names.empty() ? L"" : L"  (" + names + L")"));
             }
             if (!fx->kept.Empty()) {
@@ -10620,7 +12495,11 @@ bool App::TakeShot()
             const wchar_t* p = c ? wcschr(kLetters, c) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
-        if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = ClassicStyle() && (t == 1 || t == 2) ? Tool::Tone : Tool(t + 1);
+        for (size_t at = 0; at <= shot_.tool.size();) {  // (N+B: a measure tool and an adjust panel)
+            const size_t end = std::min(shot_.tool.find(L'+', at), shot_.tool.size());
+            if (const int t = tool(shot_.tool.substr(at, end - at)); t >= 0 && t < kIconCount) (IsMeasure(Tool(t + 1)) ? measure_ : tool_) = Tool(t + 1);
+            at = end + 1;
+        }
         toolHot_ = tool(shot_.toolHover);
         if (!shot_.curveMask.empty()) {  // r g b, or a CMYK picture's c m y k
             curveMask_ = 0;
@@ -10635,27 +12514,29 @@ bool App::TakeShot()
         }
         if (!shot_.panelHover.empty()) {
             const std::wstring& h = shot_.panelHover;
-            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"original" ? 6 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
+            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"presets" ? 7 : h == L"none" ? 8 : h == L"original" ? 9 : h == L"current" ? 10 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
                         : h == L"b" || h == L"y" ? 2 : h == L"k" ? 5 : -1;
             levelsHot_ = h == L"black" ? kLvBlack : h == L"mid" ? kLvMid : h == L"white" ? kLvWhite : -1;  // H's handles
             if (h == L"ev") levelsEvUntil_ = 1e300;                                                     // ... the EV
             if (h == L"hint") levelsHintUntil_ = 1e300;                                                 // ... the arrows
             colorHot_ = h == L"hue" ? ColorPart::Hue : h == L"sat" ? ColorPart::Saturation : ColorPart::None;  // J's ring, its circle
         }
-        if (shot_.profile[0] >= 0 && IsProfile(tool_)) {  // --profile C,H: the line L or K would put there
-            ProfileLine& line = lines_[tool_ == Tool::ProfileV ? 1 : 0];
+        if (shot_.profile[0] >= 0 && IsProfile(measure_)) {  // --profile C,H: the line L or K would put there
+            ProfileLine& line = lines_[measure_ == Tool::ProfileV ? 1 : 0];
             line.set = true;
             line.center = shot_.profile[0];
             line.half = std::clamp(shot_.profile[1], 0, kMaxProfileHalf);
         }
-        OutputSize size;  // --resize: as Save resized as makes it of the selection (or the image) as shown
+        OutputSize size;  // --resize: as Save as makes it of the selection (or the image) as shown
         if (const ImagePtr sel = shot_.resize.empty() ? nullptr : SelectionImage()) {
             uint32_t w = sel->width, h = sel->height;
             if (OrientationSwaps(view_.orientation)) std::swap(w, h);
             const ResizeFit fit = shot_.resizeFit == L"stretch" ? ResizeFit::Stretch : shot_.resizeFit == L"inside" ? ResizeFit::Inside : ResizeFit::Crop;
             SizeResult r;
             std::wstring norm, why;
-            if (ParseSize(shot_.resize, w, h, fit, r, norm, why)) size = {r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH};
+            if (ParseSize(shot_.resize, w, h, fit, r, norm, why))
+                size = {r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH,
+                        shot_.resizeWith == L"detailed" ? EnlargeWith::Detailed : shot_.resizeWith == L"fast" ? EnlargeWith::Fast : EnlargeWith::Filter};
             else Log("shot resize %s: %s", WideToUtf8(shot_.resize).c_str(), WideToUtf8(why).c_str());
         }
         SaveOptions opt;
@@ -10679,9 +12560,26 @@ bool App::TakeShot()
             view_.originY = clientH_ * 0.5 - sy;
             autoFit_ = false;
             ClampView();
+        } else if (shot_.fitWidth) {
+            FitToWidth();
         }
         mouse_ = POINT{clientW_ / 2, clientH_ / 2};
         if (shot_.mouse[0] >= 0) mouse_ = POINT{shot_.mouse[0], shot_.mouse[1]};  // --mouse: there instead
+    }
+    if (settings_.continuous && !shot_.continuous.empty()) {  // --continuous: once the frames beside it are there (15 s at most)
+        static double since = 0;
+        static int drawn = 0;  // frames drawn since there was a strip, in this view
+        if (!since) since = NowMs();
+        if (image_->animated && player_.Active() && !animPaused_) {
+            animPaused_ = true;
+            clock_.Cancel();
+            animWaiting_ = false;
+        }
+        drawn = StripNow() != StripKind::None ? drawn + 1 : 0;
+        if (NowMs() - since < (drawn ? 15000 : 4000) && (drawn < 3 || !StripReady())) {
+            Invalidate();
+            return false;
+        }
     }
     if (shot_.pageRow) {  // --page-row: the row up, still, once the thumbnails shown are made (4 s at most)
         static double since = 0, asked = NowMs();
@@ -10709,16 +12607,20 @@ bool App::TakeShot()
     return true;
 }
 
-// HDR images on an HDR monitor get an FP16 scRGB swap chain; everything else (and every SDR monitor) stays on the
-// BGRA8 one. The monitor is only queried while an HDR image is on screen, and again when its state has changed since (its
+// HDR images on an HDR monitor get an FP16 scRGB swap chain, and so do pictures in colours sRGB does not have on one whose
+// colours Windows manages (HDR, Auto Colour Management); everything else (and every other monitor) stays on the BGRA8 one.
+// The monitor is only queried while such an image is on screen, and again when its state has changed since (its
 // peak follows the brightness on a laptop: a curve made for a higher peak clips, for a lower one stays dim).
 void App::UpdateOutput()
 {
     const bool hdrImage = image_ && image_->color.IsHdr() && view_.colorManage;
+    DisplayColorHere();
+    // (By its profile, not by what of it the picture uses: a folder of such photos does not switch back and forth.)
+    const bool wideImage = WideImage();
     // An image with a gain map: the monitor is read as for HDR images, and the image decoded again as its HDR
     // rendition when the monitor is HDR (as its base again when it no longer is).
     const bool gainMap = image_ && image_->gainMap;
-    if ((hdrImage || gainMap) && (!displayQueried_ || !renderer_.DisplayCurrent())) {
+    if ((hdrImage || gainMap || wideImage) && (!displayQueried_ || !renderer_.DisplayCurrent())) {
         renderer_.QueryDisplay();
         displayQueried_ = true;
     }
@@ -10734,11 +12636,43 @@ void App::UpdateOutput()
             loader_.Request({source});
         }
     }
-    renderer_.SetHdrOutput(hdrImage);
+    const DisplayColor* wide = wideImage && !(hdrImage && renderer_.DisplayIsHdr()) ? WideTarget() : nullptr;
+    if (wide && !image_->color.Managed()) {  // (a conversion by lcms2's table gives no linear light to hand over)
+        std::string err;
+        const auto conv = ConversionFor(imageProfile_, *wide, err);
+        if (!conv || !conv->matrix) wide = nullptr;
+    }
+    renderer_.SetOutput(hdrImage, wide ? wide->toScRgb : nullptr);
     UpdateColorConversion();
     renderer_.SetColorConversion(colorConv_);
     const OutputInfo& out = renderer_.Output();
-    hud_.SetWhiteScale(out.hdr ? out.sdrWhiteNits / kScRgbUnit : 0.0f);
+    hud_.SetWhiteScale(out.ScRgb() ? out.sdrWhiteNits / kScRgbUnit : 0.0f);
+}
+
+bool App::WideImage()
+{
+    if (!image_ || !settings_.colorManagement || !displayColor_.windowsManages || image_->srcChannels <= 2 || image_->IsCmyk()) return false;
+    if (image_->color.Managed()) return view_.colorManage;  // HDR, or BT.2020
+    if (imageProfile_.IsSrgb()) return false;
+    // A profile of tables has been cut to its target's colours by lcms2: that one stays with sRGB.
+    std::string err;
+    const auto conv = ConversionFor(imageProfile_, displayColor_, err);
+    return conv && conv->matrix && conv->most.On();
+}
+
+const DisplayColor* App::WideTarget()
+{
+    WideFrom from{};
+    std::memcpy(from.primaries, renderer_.DisplayPrimaries(), sizeof(from.primaries));
+    from.colors = settings_.monitorColors;
+    if (!wideFrom_ || std::memcmp(&*wideFrom_, &from, sizeof(from)) != 0) {
+        const double t0 = NowMs();
+        wideFrom_ = from;
+        wideDisplay_ = WideDisplayColor(from.primaries, from.colors);
+        Log("wide colours: %ls, %.0f%% of sRGB -> %s (%.1f ms)", wideDisplay_.name.c_str(), wideDisplay_.gamut * 100,
+            wideDisplay_.key.empty() ? "sRGB" : "scRGB", NowMs() - t0);
+    }
+    return wideDisplay_.key.empty() ? nullptr : &wideDisplay_;
 }
 
 void App::Paint()
@@ -10761,6 +12695,7 @@ void App::Render()
     framePending_ = false;
     ValidateRect(hwnd_, nullptr);
     ZoomGlideStep();  // a wheel notch's zoom on its way: a step a frame (and the next frame asked for)
+    StripFollow();    // continuous frames: the one under the window's middle is the one on screen
     // --log: where a slow frame spent its time, from when it was asked for
     const double frameAsked = !LogEnabled() ? 0 : frameAsked_ ? frameAsked_ : NowMs();
     frameAsked_ = 0;
@@ -10790,8 +12725,11 @@ void App::Render()
     const AdjustConstants* adjust = DrawAdjust(adjustConstants, curveTable);
     // While the browse list is up, its motion asks for frames (InvalidateOverlay) in which nothing of the image
     // changes: the image as drawn is kept aside and put back in them, not drawn again.
-    const bool keepLayer = browse_.on || browse_.appear > 0 || pageRow_.on || pageRow_.appear > 0;
+    StepEdgeParts();
+    StripBegin();
+    const bool keepLayer = (browse_.on || browse_.appear > 0 || pageRow_.on || pageRow_.appear > 0 || edgePartsMove_) && !StripDrawn();
     const uint64_t epoch = sceneEpoch_;
+    const Renderer::UpscaledParts upscaled = UpscaledNow();
     bool reused = false;
     if (keepLayer) {
         LayerKey key;
@@ -10799,6 +12737,7 @@ void App::Render()
         key.image = image_.get();
         key.gpu = gpu_.get();
         key.conv = colorConv_.get();
+        for (uint32_t i = 0; i < kUpscaleModels; ++i) key.upscaled[i] = upscaled[i] ? upscaled[i]->srv.Get() : nullptr;
         key.view = view_;
         if (adjust) {
             key.hasAdjust = true;
@@ -10812,6 +12751,7 @@ void App::Render()
             key.curves = h | 1;
         }
         key.hdr = renderer_.Output().hdr;
+        key.wide = renderer_.Output().wide;
         key.white = renderer_.Output().sdrWhiteNits;
         key.peak = renderer_.Output().peakNits;
         key.bg = bg;
@@ -10824,7 +12764,11 @@ void App::Render()
         layerKept_ = false;
     }
     if (image_ && gpu_ && !reused) {
-        renderer_.DrawImage(*gpu_, *image_, view_, adjust, curveTable);
+        renderer_.DrawImage(*gpu_, *image_, view_, adjust, curveTable, upscaled);
+        if (StripDrawn()) {
+            StripDraw();
+            renderer_.SetColorConversion(colorConv_);
+        }
         if (renderer_.StreamPending()) Invalidate();  // tiles of a streamed image still to come: the next frame
     }
     if (keepLayer && !reused) {
@@ -10833,13 +12777,16 @@ void App::Render()
     }
     if (frameStart) frameImage = NowMs();
     UpdateCurveHistogram();  // (the GPU's, before Direct2D draws)
-    if (tool_ == Tool::Levels && ToolsShown()) UpdateLevelsSamples();
+    if (LevelsStrip() && ToolsShown()) UpdateLevelsSamples();
     UpdateMeasure();
+    UpdateShownStats();
     StepBrowse();  // (before SyncThumbs: what it shows)
     SyncThumbs();
     StepPageRow();
     SyncPageThumbs();
+    SyncStripThumbs();
     if (hud_.Begin()) {
+        DrawStripOverlay();
         // The info panel (and a toast) clear of what is at the left or top edge: the browse list, the frame slider, the
         // icon bar.
         float insetLeft = browse_.on && settings_.fileSlider == Edge::Left ? LayOutBrowse().box.right : 0.0f, insetTop = 0;
@@ -10853,7 +12800,7 @@ void App::Render()
         hud_.SetLeftInset(insetLeft);
         hud_.SetTopInset(insetTop);
         // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
-        if (tool_ != Tool::None && !IsMeasure(tool_) && ToolsShown() && adjustFile && image_) {
+        if (AdjustOpen() && adjustFile && image_) {
             const int current = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(adjustFile->set);
             for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
                 int p[4];
@@ -10873,6 +12820,14 @@ void App::Render()
         }
         DrawTags();
         std::string why;
+        // The navigator over them: its picture is the renderer's, between two parts of the overlay.
+        const NavigatorLayout navigator = LayOutNavigator();
+        if (navigator.on) {
+            hud_.End();
+            renderer_.DrawOverview(*gpu_, *image_, view_, adjust, curveTable, navigator.map.left, navigator.map.top, navigator.zoom);
+            hud_.Begin();
+            hud_.Navigator(navigator.map, navigator.seen, navDrag_ || navHot_);
+        }
         if (currentPath_.empty()) {
             hud_.CenterMessage(L"Drop an image here or press Ctrl+O\nF1 for help", false);
         } else if (ShownFailed(why)) {
@@ -10888,7 +12843,15 @@ void App::Render()
         std::vector<std::wstring> links;
         constexpr int kInfoColumns = 100;  // the panel's widest: a long caption or path goes on below
         const std::wstring info = infoUp ? InfoText(&links, std::min(hud_.PanelColumns(), kInfoColumns)) : std::wstring();
-        infoBottom_ = info.empty() ? 0.0f : hud_.Panel(info, 0, true).bottom;
+        infoRect_ = info.empty() ? D2D1_RECT_F{} : hud_.Panel(info, 0, true);
+        infoBottom_ = infoRect_.bottom;
+        if (navigator.on || settings_.navigator) {  // the panel came or grew where the navigator is: that one moves, in the next frame
+            const NavigatorLayout now = LayOutNavigator();
+            if (now.on != navigator.on || std::memcmp(&now.map, &navigator.map, sizeof(now.map)) != 0) {
+                shooting = false;
+                Invalidate();
+            }
+        }
         infoStars_ = info.empty() ? std::vector<D2D1_RECT_F>{} : hud_.Stars();
         infoLinks_.clear();
         if (!info.empty())
@@ -10898,14 +12861,17 @@ void App::Render()
         DrawToolBar();  // after the panel: an icon's label lies over it
         DrawBrowse();  // the browse list over the image (and a batch job's bar)
         DrawPageRow();
+        DrawInfoAtPointer();
         if (helpPage_) DrawHelp();
         else hud_.HelpClosed();
         DrawProgress();
+        DrawTitleStrip();
         const double now = NowMs();
-        if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)));
+        if (!toast_.empty() && now < toastUntil_) hud_.Toast(toast_, float(std::min(1.0, (toastUntil_ - now) / 300.0)), FreeEdge() == Edge::Top ? infoPop_.bottom : 0.0f);
         hud_.End();
     }
     if (frameStart) frameOverlay = NowMs();
+    if (shooting && shot_.upscale && gpu_ && !UpscaleForShot()) shooting = false;
     if (shooting && gpu_ && !renderer_.StreamPending() && !renderer_.StreamAwaited() && !valueAwaited_) {
         if (shot_.copy) CopySelection();
         std::vector<uint8_t> rgb;
@@ -10913,7 +12879,7 @@ void App::Render()
         if (shot_.gdi) {
             // The CPU (first-frame) renderer instead of the GPU frame: image only, no overlay.
             const double t0 = NowMs();
-            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_, colorConv_.get(), image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
+            RenderViewBGRA(*GdiImage(), view_, clientW_, clientH_, bg, gdiBuffer_, SrgbConversion().get(), image_->color.IsHdr() && renderer_.MonitorIsHdr(hwnd_));
             Log("gdi frame %dx%d: %.1f ms", clientW_, clientH_, NowMs() - t0);
             w = UINT(clientW_);
             h = UINT(clientH_);
@@ -10926,7 +12892,9 @@ void App::Render()
             }
         }
         std::vector<float> scRgb;
-        if (shot_.gdi || renderer_.CaptureBackBuffer(rgb, w, h, &scRgb)) {
+        bool partial = false;
+        const wchar_t* why = L"";
+        if (shot_.gdi || (shot_.view ? ViewPixels(rgb, w, h, partial, why) : renderer_.CaptureBackBuffer(rgb, w, h, &scRgb))) {
             if (!scRgb.empty()) {
                 // HDR output: also the raw linear scRGB values (uint32 width, height, then float RGB rows).
                 Buffer raw;
@@ -10975,6 +12943,8 @@ void App::Render()
             Log("slow frame: %.1f ms (display %.1f, image %.1f, overlay %.1f, present %.1f)", now - frameAsked, frameStart - frameAsked,
                 frameImage - frameStart, frameOverlay - frameImage, now - frameOverlay);
     }
+    KeepFramesForIgpu();
+    UpscaleAfterFrame();
     AfterFrame();
 }
 
@@ -11011,7 +12981,7 @@ void App::PressKey(WPARAM vk, bool repeat)
         const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
         if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return;  // a panel's key held: one toggle a press
         if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return;
-        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR || id == IDM_PRESETS || id == IDM_PRESET_SAVE) return;
+        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR || id == IDM_COLOUR_STATE || id == IDM_PRESETS || id == IDM_PRESET_SAVE) return;
         if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return;  // a label toggles: once a press
         if (id == IDM_HELP || id == IDM_SETTINGS) return;  // a page, or one window, a press
         if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_SAVE_TO || id == IDM_COPY_FILE) return;
@@ -11030,13 +13000,15 @@ void App::ReleaseKey(WPARAM vk)
     if (keyPan_ && vk == keyPan_) EndKeyPan();
     if (keyZoom_.vk && vk == keyZoom_.vk) EndKeyZoom();
     if (keyMove_.on) KeyMoveUp(vk);
+    if (riffle_.dir && vk == riffle_.vk) RiffleEnd();
     if (vk == keyNoAdjust_) EndNoAdjust();
     if (browse_.held || browse_.keyDown) BrowseKeyUp(vk);
 }
 
 void App::RunCommand(uint32_t id)
 {
-    if (id == IDM_FILTER) SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest);  // its key toggles
+    if (id == IDM_FILTER) SmoothOrPixels();  // their keys go there and back
+    else if (id == IDM_UPSCALED) UpscaleKey();
     else if (!OnWindowMenu(id)) DoCommand(id);
 }
 
@@ -11044,13 +13016,14 @@ void App::RunCommand(uint32_t id)
 // go (EndKeyPan). A button pressed meanwhile takes over, as a drag of its own.
 void App::StartKeyPan()
 {
-    if (keyRepeat_ || !keyNow_ || keyPan_ || panning_ || selecting_ || toolDrag_ || measureDrag_ || barDrag_ >= 0 || tagDrag_ >= 0)
+    if (keyRepeat_ || !keyNow_ || keyPan_ || panning_ || selecting_ || toolDrag_ || measureDrag_ || barDrag_ >= 0 || tagDrag_ >= 0 || navDrag_)
         return;
     POINT p{};
     GetCursorPos(&p);
     ScreenToClient(hwnd_, &p);
     keyPan_ = keyNow_;
     panning_ = true;
+    windowDrag_ = false;
     tagClick_ = false;
     dragStart_ = p;
     dragOriginX_ = view_.originX;
@@ -11217,9 +13190,9 @@ void App::UpdateControllerActions()
 bool App::SpacePanel() const
 {
     if (!ToolsShown() || !image_) return false;
+    if (ClassicPanel()) return false;  // (the sliders have no handle to push: the controls stay the view's)
     switch (tool_) {
-    case Tool::Tone: return !ClassicStyle();  // (the sliders have no handle to push: the controls stay the view's)
-    case Tool::Levels: return true;
+    case Tool::Tone: case Tool::Levels: return true;
     case Tool::Color: return image_->srcChannels >= 3;
     default: return false;
     }
@@ -11391,7 +13364,7 @@ void App::KeyZoomStep()
     if (!keyZoom_.vk) return;
     const double now = NowMs(), dt = std::clamp((now - keyZoom_.lastMs) / 1000.0, 0.0, 0.05);
     keyZoom_.lastMs = now;
-    if (!image_ || dt <= 0 || panning_ || selecting_ || toolDrag_) return;
+    if (!image_ || dt <= 0 || panning_ || navDrag_ || selecting_ || toolDrag_) return;
     const double held = (now - keyZoom_.startMs) / 1000.0;
     const double rate = (keyZoom_.fine ? 0.25 : 1.0) * (1.0 + 2.0 * std::min(1.0, held / 1.5));  // doublings a second
     const double ax = keyZoom_.at.x, ay = keyZoom_.at.y;
@@ -11436,6 +13409,7 @@ void App::KeyMoveHold(int dir)
         const int dx = dir == 0 ? -1 : dir == 1 ? 1 : 0, dy = dir == 2 ? -1 : dir == 3 ? 1 : 0;
         view_.originX -= dx * clientW_ * 0.15;
         view_.originY -= dy * clientH_ * 0.15;
+        StripPanned();
         ClampView();
         Invalidate();
         return;
@@ -11478,6 +13452,7 @@ void App::KeyMoveStep()
     keyMove_.iy += dy * px / view_.zoom;
     view_.originX = mx - keyMove_.ix * view_.zoom;
     view_.originY = my - keyMove_.iy * view_.zoom;
+    StripPanned();
     ClampView();
     // An edge reached: the place follows, so holding on past it does not store up a way back.
     const double ix = (mx - view_.originX) / view_.zoom, iy = (my - view_.originY) / view_.zoom;
@@ -11772,8 +13747,8 @@ void App::DoCommand(uint32_t id)
     case IDC_PREV: Navigate(StepTarget(-1, keyRepeat_)); break;
     case IDC_FIRST: Navigate(0); break;
     case IDC_LAST: Navigate(int(files_.size()) - 1); break;
-    case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; ClampView(); Invalidate(); break;
-    case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; ClampView(); Invalidate(); break;
+    case IDC_SCROLL_UP: view_.originY += clientH_ * 0.15; StripPanned(); ClampView(); Invalidate(); break;
+    case IDC_SCROLL_DOWN: view_.originY -= clientH_ * 0.15; StripPanned(); ClampView(); Invalidate(); break;
     case IDC_PAN_LEFT: case IDC_PAN_RIGHT: case IDC_PAN_UP: case IDC_PAN_DOWN: KeyMoveHold(int(id - IDC_PAN_LEFT)); break;
     case IDC_RESET_PANEL:  // once a press
         if (!keyRepeat_ && int(tool_) >= 1 && int(tool_) <= kToolCount && ToolsShown() && image_ && ToolUsable(tool_, true)) {
@@ -11813,8 +13788,13 @@ void App::DoCommand(uint32_t id)
     case IDC_BAND_NEXT: NextBand(); break;
     case IDC_PAUSE: TogglePlay(); break;
     // (the row of pages first: it comes in from the one on screen, and glides on with the step)
-    case IDC_FRAME_NEXT: case IDC_PAGE_NEXT: PageRowShow(); StepPageOrFrame(+1); break;
-    case IDC_FRAME_PREV: case IDC_PAGE_PREV: PageRowShow(); StepPageOrFrame(-1); break;
+    case IDC_FRAME_NEXT: case IDC_PAGE_NEXT:
+    case IDC_FRAME_PREV: case IDC_PAGE_PREV: {
+        const int dir = id == IDC_FRAME_NEXT || id == IDC_PAGE_NEXT ? 1 : -1;
+        PageRowShow();
+        if (!keyRepeat_ || !RiffleHold(dir)) StepPageOrFrame(dir);
+        break;
+    }
     case IDC_FRAME_FIRST: PageRowShow(); GoToFirstOrLast(false); break;
     case IDC_FRAME_LAST: PageRowShow(); GoToFirstOrLast(true); break;
     case IDC_COPY: CopySelection(); break;
@@ -11857,7 +13837,9 @@ void App::DoCommand(uint32_t id)
     }
     case IDC_DELETE:
         // D open with a tag selected: that tag (never the file).
-        if (tool_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
+        if (measure_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
+        else if (measure_ == Tool::Tag && ToolsShown() && tagSel_ == kFocusTag && FocusListed()) Toast(kFocusStays, 2200);
+        else if (measure_ == Tool::Tag && ToolsShown() && tagSel_ <= kAreaTags && TagRow(tagSel_) >= 0) Toast(kAreaStays, 2200);
         else if (Picked()) DeletePicked();
         else DeleteCurrent();
         break;
@@ -11865,11 +13847,18 @@ void App::DoCommand(uint32_t id)
     case IDC_TAG_PREV: StepTag(-1); break;
     case IDC_CANCEL:
         if (tagDrag_ >= 0) TagRelease(true);
-        else if (helpPage_) helpPage_ = 0;
-        else if (pageRow_.on) PageRowHide();
-        else if (tool_ == Tool::Tag && tagSel_ >= 0) tagSel_ = -1;
+        else if (selecting_ && tagRect_) {  // a rectangle being drawn: none
+            tagRect_ = false;
+            ReleaseCapture();
+        } else if (helpPage_) helpPage_ = 0;
+        else if (slider_.infoHeld) {
+            LetGo(SliderKind::Info);
+            slider_.spent = SliderKind::Info;
+        } else if (pageRow_.on) PageRowHide();
+        else if (measure_ == Tool::Tag && tagSel_ != -1) tagSel_ = -1;
         else if (tool_ != Tool::None) SetTool(Tool::None);
-        else if (hasRoi_) hasRoi_ = false;
+        else if (hasRoi_) hasRoi_ = false;  // (before the statistics: they are of the whole image again)
+        else if (measure_ != Tool::None) SetMeasure(Tool::None);
         else if (batch_ && !batch_->cancel) CancelBatch();
         else if (fullscreen_) ToggleFullscreen();
         else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
@@ -11891,20 +13880,69 @@ void App::SetFilter(ZoomFilter f)
     Invalidate();
 }
 
-void App::SetGrid(bool on)
+namespace {
+constexpr uint32_t Bit(ZoomIn z) { return 1u << uint32_t(z); }
+constexpr uint32_t kPixelSteps = Bit(ZoomIn::Values) | Bit(ZoomIn::Grid) | Bit(ZoomIn::Nearest);
+}
+
+void App::ApplyZoomIn()
 {
-    view_.grid = on;
-    Remember(L"grid");
-    Toast(on ? L"Pixel grid on" : L"Pixel grid off", 900);
+    const ZoomIn z = settings_.zoomIn;
+    view_.values = z == ZoomIn::Values;
+    view_.grid = z <= ZoomIn::Grid;
+    view_.inFilter = (Bit(z) & kPixelSteps) ? ZoomFilter::Nearest : z == ZoomIn::Linear ? ZoomFilter::Linear : settings_.smoothFilter;
+}
+
+void App::TakeZoomIn(ZoomIn step)
+{
+    settings_.zoomIn = step;
+    ZoomIn* const at = std::find(std::begin(usedZoomIn_), std::end(usedZoomIn_), step);
+    std::rotate(std::begin(usedZoomIn_), at, at + 1);
+    ApplyZoomIn();
+}
+
+void App::SetZoomIn(ZoomIn step)
+{
+    TakeZoomIn(step);
+    Remember(L"zoom-in");
+    std::wstring what = std::wstring(L"Zoomed in: ") + ZoomInLabel(step);
+    if (step == ZoomIn::Smooth) what += std::wstring(L", ") + FilterLabel(view_.inFilter);
+    if (step == ZoomIn::Upscaled) what += settings_.upscale != UpscaleMode::Off ? L", from 150 % up" : L" (off in Settings > View)";
+    Toast(what, 1200);
+    UpscaleStep(true);
     Invalidate();
 }
 
-void App::SetValues(bool on)
+// What Smooth is made with, and to that step to see it; Upscaled stays, enlarged with it.
+void App::SetSmoothFilter(ZoomFilter f)
 {
-    view_.values = on;
-    Remember(L"values");
-    Toast(on ? L"Pixel values on" : L"Pixel values off", 900);
+    settings_.smoothFilter = f;
+    Remember(L"smooth-filter");
+    if (settings_.zoomIn != ZoomIn::Upscaled) return SetZoomIn(ZoomIn::Smooth);
+    ApplyZoomIn();
+    Toast(std::wstring(L"Zoomed in: Upscaled, ") + FilterLabel(f), 1200);
     Invalidate();
+}
+
+// G and Shift+G: the steps in their order, and round; without Upscaling not that one.
+void App::StepZoomIn(int by)
+{
+    const int n = int(kZoomInCount) - (settings_.upscale != UpscaleMode::Off ? 0 : 1), at = std::min(int(settings_.zoomIn), n - 1);
+    SetZoomIn(ZoomIn((at + by + n) % n));
+}
+
+ZoomIn App::LastZoomIn(uint32_t of) const
+{
+    for (const ZoomIn z : usedZoomIn_)
+        if (Bit(z) & of) return z;
+    return ZoomIn::Smooth;
+}
+
+// S: between smooth and hard pixels, of what is on screen: zoomed out the zoom filter, else the step.
+void App::SmoothOrPixels()
+{
+    if (view_.zoom < 1) SetFilter(view_.filter == ZoomFilter::Nearest ? lastSmooth_ : ZoomFilter::Nearest);
+    else SetZoomIn(Bit(settings_.zoomIn) & kPixelSteps ? LastZoomIn(~kPixelSteps) : ZoomIn::Nearest);
 }
 
 void App::SetInfo(bool on)
@@ -11993,11 +14031,15 @@ void App::RedevelopRaw()
     Invalidate();
 }
 
-void App::SetToolBar(bool on)
+void App::SetToolBar(ToolBarMode mode)
 {
-    settings_.toolBar = on;
-    if (!on) toolHot_ = -1;
+    settings_.toolBar = mode;
+    slider_.toolsHeld = false;
+    if (!ToolBarShown()) toolHot_ = -1;
     Remember(L"tool-bar");
+    static const wchar_t* const kEdgeWords[4] = {L"left", L"right", L"top", L"bottom"};
+    if (mode == ToolBarMode::On) Toast(L"Tool icons shown", 900);
+    else Toast(std::wstring(L"Tool icons at the pointer: rest it at the window's ") + kEdgeWords[uint32_t(settings_.toolBarEdge)] + L" edge", 2200);
     Invalidate();
 }
 
@@ -12038,8 +14080,10 @@ void App::SetPointTags(bool on)
     Remember(L"point-tags");
     const std::vector<XmpTag>* tags = ShownTags();
     const size_t n = tags ? tags->size() : 0;
-    std::wstring what = on ? L"Point tags shown" : L"Point tags hidden: D (their tool) still shows them";
-    if (n) what += L"  \u00B7  " + std::to_wstring(n) + L" on this image";
+    std::wstring what = on ? L"Point tags and focus points shown" : L"Point tags and focus points hidden: D (the tags' tool) still shows them";
+    const bool af = FocusListed();
+    if (n || af) what += L"  \u00B7  " + (af ? std::wstring(n ? L"AF and " : L"AF") : std::wstring()) + (n ? std::to_wstring(n) + (n == 1 ? L" tag" : L" tags") : L"") + L" on this image";
+    if (on && !n && !af) what += L"  \u00B7  none on this image";
     Toast(what, 1600);
     if (!TagsShown()) tagHot_ = -1;
     Invalidate();
@@ -12056,6 +14100,7 @@ void App::CaptureStretchLock()
     lock_.colorManage = view_.colorManage;
     lock_.type = image_->type;
     lock_.nominal = image_->NominalMax();
+    lock_.guessed = image_->depthGuessed;
     lock_.gray = image_->isGray;
     lock_.stf = view_.Stretched() || (ShownStretch() == Stretching::Stf && !stretchFlat_);
     lock_.byHand = false;
@@ -12319,11 +14364,28 @@ void App::SetColorManagement(bool on)
 void App::ReadDisplayColor()
 {
     displayColorRead_ = true;
-    if (!shot_.out.empty()) displayColor_ = DisplayColorFromFile(shot_.displayProfile);
+    if (!shot_.out.empty()) displayColor_ = DisplayColorFromFile(shot_.displayProfile, ParseMonitorColors(shot_.displayColors));
     else
         displayColor_ = QueryDisplayColor(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST),
-                                          !shot_.displayProfile.empty() ? shot_.displayProfile : DisplayProfileOverride());
+                                          !shot_.displayProfile.empty() ? shot_.displayProfile : DisplayProfileOverride(),
+                                          settings_.monitorColors);
+    TakeForcedDisplay();
     LogDisplayColor("");
+}
+
+void App::TakeForcedDisplay()
+{
+    if (!shot_.managedDisplay) return;
+    displayColor_.windowsManages = true;
+    displayColor_.mode = shot_.hdrPeak > 0 ? L"HDR" : L"Auto colour management";
+    displayColor_.icc.Clear();
+    displayColor_.key = "srgb";
+}
+
+void App::DisplayColorHere()
+{
+    if (!displayColorRead_ && colorPrep_.valid()) TakeColorPrep();
+    if (!displayColorRead_) ReadDisplayColor();
 }
 
 void App::LogDisplayColor(const char* how) const
@@ -12358,11 +14420,12 @@ void App::StartColorPrep()
     std::wstring overridePath = DisplayProfileOverride();
     const bool convert = settings_.colorManagement && image_;
     ColorProfile src = convert ? CopyProfile(imageProfile_) : ColorProfile{};
-    colorPrep_ = std::async(std::launch::async, [mon, overridePath = std::move(overridePath), convert, src = std::move(src)] {
+    colorPrep_ = std::async(std::launch::async, [mon, overridePath = std::move(overridePath), colors = settings_.monitorColors, convert,
+                                                 src = std::move(src)] {
         ColorPrep p;
         const double t0 = NowMs();
         p.monitor = mon;
-        p.display = QueryDisplayColor(mon, overridePath);
+        p.display = QueryDisplayColor(mon, overridePath, colors);
         p.displayMs = NowMs() - t0;
         if (convert && src.key != p.display.key) {
             p.key = src.key + "|" + p.display.key;
@@ -12384,6 +14447,7 @@ void App::TakeColorPrep()
     if (p.monitor != MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST)) return;  // the window has moved on: read again
     displayColor_ = std::move(p.display);
     displayColorRead_ = true;
+    TakeForcedDisplay();
     LogDisplayColor(Format(" (read beside the first frame, %.1f ms)", p.displayMs).c_str());
     if (p.key.empty()) return;
     for (const ColorConversionMade& m : colorConvs_)
@@ -12399,45 +14463,55 @@ void App::TakeColorPrep()
 // few kept: going back and forth between files makes none twice).
 void App::UpdateColorConversion()
 {
-    if (!displayColorRead_ && colorPrep_.valid()) TakeColorPrep();
-    if (!displayColorRead_) ReadDisplayColor();
+    DisplayColorHere();
+    const DisplayColor& target = renderer_.Output().wide ? wideDisplay_ : displayColor_;
     // An HDR / BT.2020 image on a monitor whose colours are not sRGB's: the shader's transform keeps BT.2020 (sRGB
     // would clip the colours the monitor has beyond it) and the table takes it to the monitor. On an sRGB one, and
     // with colour management off, as before: to sRGB, drawn as such.
     if (image_ && image_->color.Managed()) {
-        bool wide = false;
-        if (settings_.colorManagement && !renderer_.Output().hdr && displayColor_.key != "srgb") {
-            ColorProfile srgb;
-            srgb.key = "srgb";
-            std::string err;
-            wide = ConversionFor(srgb, err) != nullptr;
-        }
+        const bool wide = ManagedWide(target);
         if (wide != imageProfileWide_) {
             imageProfile_ = ImageProfile(*image_, wide);
             imageProfileWide_ = wide;
         }
     }
     std::string key;
-    if (settings_.colorManagement && image_) key = imageProfile_.key + "|" + displayColor_.key;
+    if (settings_.colorManagement && image_) key = imageProfile_.key + "|" + target.key;
     if (key == colorConvKey_) return;
     colorConvKey_ = key;
     colorConv_.reset();
     colorConvError_.clear();
-    if (key.empty() || imageProfile_.key == displayColor_.key) return;
-    colorConv_ = ConversionFor(imageProfile_, colorConvError_);
+    if (key.empty() || imageProfile_.key == target.key) return;
+    colorConv_ = ConversionFor(imageProfile_, target, colorConvError_);
 }
 
-std::shared_ptr<const ColorConversion> App::ConversionFor(const ColorProfile& src, std::string& err)
+bool App::ManagedWide(const DisplayColor& target)
 {
-    const std::string key = src.key + "|" + displayColor_.key;
+    if (!settings_.colorManagement || renderer_.Output().hdr || target.key == "srgb") return false;
+    ColorProfile srgb;
+    srgb.key = "srgb";
+    std::string err;
+    return target.scRgb || ConversionFor(srgb, target, err) != nullptr;
+}
+
+std::shared_ptr<const ColorConversion> App::SrgbConversion()
+{
+    if (!renderer_.Output().wide) return colorConv_;
+    std::string err;
+    return image_->color.Managed() ? nullptr : ConversionFor(imageProfile_, displayColor_, err);
+}
+
+std::shared_ptr<const ColorConversion> App::ConversionFor(const ColorProfile& src, const DisplayColor& dst, std::string& err)
+{
+    const std::string key = src.key + "|" + dst.key;
     for (const ColorConversionMade& m : colorConvs_)
         if (m.key == key) {
             err = m.error;
             return m.conv;
         }
     const double t0 = NowMs();
-    std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(src, displayColor_, err);
-    Log("colour %ls -> %ls: %s in %.1f ms", src.name.c_str(), displayColor_.icc.empty() ? L"sRGB" : displayColor_.name.c_str(),
+    std::shared_ptr<const ColorConversion> conv = ColorConversion::Make(src, dst, err);
+    Log("colour %ls -> %ls: %s in %.1f ms", src.name.c_str(), dst.icc.empty() ? L"sRGB" : dst.name.c_str(),
         conv ? (conv->matrix ? "matrix" : "table") : err.empty() ? "the same, drawn as stored" : err.c_str(), NowMs() - t0);
     colorConvs_.push_back({key, conv, err});
     if (colorConvs_.size() > 8) colorConvs_.erase(colorConvs_.begin());
@@ -12456,19 +14530,24 @@ std::wstring App::ColorText() const
     std::wstring s = L"Profile   " + imageProfile_.name + L"  (" + imageProfile_.from + L")\n";
     if (!settings_.colorManagement) return s + L"Colour    off (Config), as stored\n";
     const DisplayColor& d = displayColor_;
+    const bool wide = renderer_.Output().wide;  // in the monitor's own colours, handed to Windows in scRGB
     if (shot_.out.empty() && !d.device.empty())
         s += L"Monitor   " + (d.monitor.empty() ? d.device : d.monitor + L"  (" + d.device + L")") + L"   " +
              (d.support.empty() ? d.mode : d.support) + L"\n";
     const std::wstring file = FileNameOf(d.path);
     std::wstring target;
-    if (!shot_.out.empty() && d.icc.empty()) target = L"sRGB (shot)";
+    if (wide) target = wideDisplay_.name;
+    else if (!shot_.out.empty() && d.icc.empty()) target = L"sRGB (shot)";
     else if (d.windowsManages) target = L"sRGB (Windows converts)";
+    else if (d.path.empty() && !d.name.empty())  // (Settings > Colour > Monitor colours)
+        target = (d.note.empty() ? d.name : L"sRGB (" + d.name + L": " + d.note + L")") + L"  (Config)";
     else if (!d.icc.empty()) target = d.name.empty() || d.name == file ? file : d.name + L"  (" + file + L")";
     else if (!d.note.empty()) target = L"sRGB (" + file + L": " + d.note + L")";
     else target = L"sRGB (no monitor profile)";
     wchar_t buf[160];
-    if (!d.icc.empty() && d.gamut > 0 && std::fabs(d.gamut - 1) >= 0.03) {  // its gamut's area in CIE xy
-        swprintf(buf, std::size(buf), L", %.0f%% of sRGB", d.gamut * 100);
+    const DisplayColor& shown = wide ? wideDisplay_ : d;
+    if (!shown.icc.empty() && shown.gamut > 0 && std::fabs(shown.gamut - 1) >= 0.03) {  // its gamut's area in CIE xy
+        swprintf(buf, std::size(buf), L", %.0f%% of sRGB", shown.gamut * 100);
         target += buf;
     }
     s += L"Display   " + target + L"\n";
@@ -12484,7 +14563,7 @@ std::wstring App::ColorText() const
     else if (!colorConv_) what = d.windowsManages ? windows : imageProfile_.key == d.key ? L"none, as stored (same profile)" : L"none, as stored (same colours)";
     else {
         what = std::wstring(L"GPU, lcms2 relative colorimetric + BPC (") + (colorConv_->matrix ? L"matrix)" : L"table)") +
-               (d.windowsManages ? L", then " + windows : L"");
+               (wide ? L", scRGB, then " + windows : d.windowsManages ? L", then " + windows : L"");
         // What the image's primaries (or grays) are sent as. Not for an HDR image, converted after tone mapping.
         if (!img.color.Managed()) {
             const bool gray = img.srcChannels <= 2;
@@ -12498,11 +14577,33 @@ std::wstring App::ColorText() const
                 else swprintf(buf, std::size(buf), L"%s%s -> %d %d %d", i ? L"   " : L"", kNames[i], q(out[0]), q(out[1]), q(out[2]));
                 line += buf;
             }
-            if (colorConv_->clipped && !gray) line += L"   (clipped)";
             what += L"\n          " + line;
         }
     }
-    return s + L"Colour    " + what + L"\n";
+    s += L"Colour    " + what + L"\n";
+    // Colours beyond the monitor's: of an HDR / BT.2020 image the brightness by its transform, the rest by the conversion.
+    const bool managed = img.color.Managed() && view_.colorManage;
+    if (renderer_.Output().hdr || img.srcChannels <= 2 || view_.channelMode != 0 || falseColor || !(managed || (colorConv_ && (colorConv_->clipped || colorConv_->most.On()))))
+        return s;
+    if (!settings_.fitGamut) return s + L"Gamut     colours beyond the display's clipped (Config)\n";
+    GamutFit fit = renderer_.DrawnFit();
+    if (managed) {
+        const GamutFit own = MakeColorTransform(img, renderer_.Output(), imageProfileWide_).fit;
+        fit.low = std::max(fit.low, own.low);
+        fit.high = std::max(fit.high, own.high);
+    }
+    if (colorConv_ && !colorConv_->matrix) return s + L"Gamut     colours beyond the display's as the profile's tables have them\n";
+    if (!fit.On()) return s + L"Gamut     every colour within the display's\n";
+    std::wstring beyond;
+    if (fit.low > 1) {
+        swprintf(buf, std::size(buf), L"%.0f%% more saturated", (fit.low - 1) * 100);
+        beyond = buf;
+    }
+    if (fit.high > 1) {
+        swprintf(buf, std::size(buf), L"%s%.0f%% brighter", beyond.empty() ? L"" : L" and ", (fit.high - 1) * 100);
+        beyond += buf;
+    }
+    return s + L"Gamut     colours up to " + beyond + L" than the display's, fitted in\n";
 }
 
 void App::SetConfirmDelete(bool on)
@@ -12530,8 +14631,6 @@ void App::SetResizeOnNext(bool on)
 void App::Remember(const wchar_t* key)
 {
     settings_.filter = view_.filter;
-    settings_.grid = view_.grid;
-    settings_.values = view_.values;
     settings_.info = showInfo_;
     settings_.statusPanel = showStatus_;
     settings_.background = background_;
@@ -12559,8 +14658,9 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     // Q was a key of [Instance] before the File menu had it: its keys move here.
     cmds.push_back({IDM_OPEN_EXTERNAL, L"File", L"Open in e&xternal editor", L"Q", L"Instance", L"Open in external editor"});
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
-    cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
-    cmds.push_back({IDM_SAVE_RESIZED, L"File", L"Save resi&zed as ...", L"^+R"});
+    // Save resized as (Ctrl+Shift+R) was an item of its own until 1.8.6: the size is asked in Save as now, which has the
+    // keys of both (LoadKeys moves the second's to it).
+    cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S, ^+R"});
     // F9 was Batch > Convert's until 1.7.15, free since: what it did to the images picked in the browse list is Save
     // to's now, with more done to them.
     cmds.push_back({IDM_SAVE_TO, L"File", L"Sa&ve to ...", L"F9"});
@@ -12576,6 +14676,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     static const wchar_t* const kLabelKeys[kLabelItems] = {L"", L"!6", L"!7", L"!8", L"!9", L""};
     for (uint32_t i = 0; i < kLabelItems; ++i) cmds.push_back({IDM_LABEL + 16 * i, L"File/Label", kLabelLabels[i], kLabelKeys[i]});
     cmds.push_back({IDM_FIT, L"View", L"Fi&t to window", L"F"});
+    cmds.push_back({IDM_FIT_WIDTH, L"View", L"Fit to wi&dth", L"W"});
     cmds.push_back({IDM_FIT_WINDOW, L"View", L"Fit &window to image", L"+F"});
     cmds.push_back({IDM_RESET_ZOOM, L"View", L"Reset &zoom", L"0, Numpad0"});
     cmds.push_back({IDM_ACTUAL, L"View", L"&100%", L"1"});
@@ -12584,13 +14685,25 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_ROTATE_CCW, L"View", L"Rotate &counter-clockwise", L"+R"});
     cmds.push_back({IDM_FLIP_H, L"View", L"Flip &horizontal", L"M"});
     cmds.push_back({IDM_FLIP_V, L"View", L"Flip &vertical", L"+M"});
-    // The grid, the values and the two panels were items of Config until the right-click menu (which has no Config):
-    // keys written there move here.
-    cmds.push_back({IDM_GRID, L"View", L"Pixel &grid", L"G", L"Config", L"Pixel grid"});
-    cmds.push_back({IDM_VALUES, L"View", L"Pi&xel values", L"V", L"Config", L"Pixel values"});
+    static const wchar_t* const kZoomInItems[kZoomInCount] = {L"Grid and &values", L"&Grid", L"&Nearest neighbour", L"&Linear", L"&Smooth", L"&Upscaled"};
+    for (uint32_t i = 0; i < kZoomInCount; ++i)
+        if (ZoomIn(i) != ZoomIn::Upscaled || UpscalerInstalled())
+            cmds.push_back({IDM_ZOOMED_IN + 16 * i, L"View/Zoomed in", kZoomInItems[i], ZoomIn(i) == ZoomIn::Upscaled ? L"U" : L""});
+    for (uint32_t i = 0; i < kSmoothCount; ++i)
+        cmds.push_back({IDM_SMOOTH_FILTER + 16 * i, L"View/Zoomed in", std::wstring(L"Smooth: ") + FilterLabel(kSmoothFilters[i]), L""});
+    // The grid (G) and the pixel values (V) were on or off each until they were steps of this: the grid's keys move here.
+    cmds.push_back({IDM_ZOOMED_NEXT, L"View/Zoomed in", L"Ne&xt step", L"G", L"View", L"Pixel grid"});
+    cmds.push_back({IDM_ZOOMED_PREV, L"View/Zoomed in", L"&Previous step", L"+G"});
+    // The two panels were items of Config until the right-click menu (which has no Config): keys written there move here.
     cmds.push_back({IDM_INFO, L"View", L"&Info panel", L"I", L"Config", L"Info panel"});
     cmds.push_back({IDM_STATUS, L"View", L"&Status panel", L"Tab", L"Config", L"Status panel"});
-    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
+    cmds.push_back({IDM_NAVIGATOR, L"View", L"&Navigator", L"Z"});
+    cmds.push_back({IDM_CONTINUOUS, L"View", L"Continuous &frames", L"V"});
+    static const wchar_t* const kNextFrameItems[] = {L"&Left", L"&Right", L"&Above", L"&Below"};  // as Edge has them
+    for (const Edge e : {Edge::Bottom, Edge::Right, Edge::Top, Edge::Left})
+        cmds.push_back({IDM_NEXT_FRAME + 16 * uint32_t(e), L"View/Next frame", kNextFrameItems[uint32_t(e)], L""});
+    cmds.push_back({kTitleBarCommand, L"View", L"Title ba&r", L"+Tab"});
+    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags and focus points", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     cmds.push_back({IDM_REDEVELOP, L"View", L"Re&develop RAW", L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
@@ -12618,16 +14731,19 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_LOCK_STRETCH, kColorMapSec, L"&Lock stretch", L"^+A", L"View", L"Lock levels", L"+A"});  // Shift+A: Pan left's
     cmds.push_back({IDM_COLOR_BAR, kColorMapSec, L"&Display colour map", L"", L"View", L"Display colour map"});
     static const wchar_t* const kToolItems[kToolCount] = {L"&Brightness / Contrast", L"&Tone levels", L"&RGB / Hue / Saturation", L"&Curves"};
-    static const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H, X", L"J, U", L"C"};
+    const wchar_t* const kToolKeys[kToolCount] = {L"B", L"H, X", UpscalerInstalled() ? L"J" : L"J, U", L"C"};
     // RGB balance (J) and Hue / Saturation (U) were two panels until 1.7.2: one now, with the keys of both (LoadKeys
-    // moves the second's to the first). Highlights / Shadows (H) and Exposure / Gamma (X) the same, as the tone levels.
+    // moves the second's to the first); where upscaling is installed, U is the upscaled view's. Highlights / Shadows (H) and Exposure / Gamma (X)
+    // the same, as the tone levels.
+    const wchar_t* const kToolKeysWas[kToolCount] = {L"", L"", UpscalerInstalled() ? L"J, U" : L"", L""};
     static const wchar_t* const kToolWas[kToolCount] = {L"", L"Highlights / Shadows", L"RGB balance", L""};
     for (uint32_t i = 0; i < kToolCount; ++i)
-        cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i], *kToolWas[i] ? L"Adjust" : L"", kToolWas[i]});
+        cmds.push_back({IDM_TOOL + 16 * i, L"Adjust", kToolItems[i], kToolKeys[i], *kToolWas[i] ? L"Adjust" : L"", kToolWas[i], kToolKeysWas[i]});
     // Auto colour and Clear were keys of [Instance] before the Adjust menu: their keys move here.
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
     cmds.push_back({IDM_FITS_AUTO_COLOR, L"Adjust", L"Auto colour on &open (colour FITS)", L""});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
+    cmds.push_back({IDM_COLOUR_STATE, L"Adjust", L"&Original / none / current", L"+Backtick"});
     cmds.push_back({IDM_QUICK_COLOR, L"Adjust", L"&Quick colour apply", L"E"});
     cmds.push_back({IDM_PRESETS, L"Adjust", L"Colour &presets", L"+E"});  // the submenu's title; its key, that menu alone
     cmds.push_back({IDM_PRESET_SAVE, L"Adjust", L"&Save as colour preset ...", L"^+E"});  // (a key of its own: +E loads)
@@ -12655,6 +14771,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_COLOR_MANAGEMENT, L"Config", L"Colour &management (the monitor's profile)", L""});
     cmds.push_back({IDM_EXPLORER_BADGE, L"Config", L"&Explorer badge (EXIF, point tags)", L""});
     cmds.push_back({IDM_REMEMBER_POS, L"Config", L"Remember window posi&tion", L""});
+    cmds.push_back({IDM_FIT_UPSCALE, L"Config", L"Enlarge s&mall images to the window", L""});
     cmds.push_back({IDM_RESIZE_ON_NEXT, L"Config", L"Resize window to image on &Next / Previous", L""});
     cmds.push_back({IDM_INPUT_3D, L"Config", L"&3D mouse", L""});
     cmds.push_back({IDM_INPUT_JOY, L"Config", L"&Joystick / gamepad", L""});
@@ -12705,11 +14822,20 @@ void App::LoadKeys()
     // Highlights / Shadows (H) and Exposure / Gamma (X) were two squares until 1.7.2: one strip now, the tone levels,
     // with the keys of both (its item was the first's).
     Keymap::Merge(L"Adjust", L"Exposure / Gamma", L"Highlights / Shadows");
+    // Save resized as until 1.8.6: Save as asks the size now.
+    Keymap::Merge(L"File", L"Save resized as ...", L"Save as ...");
+    Keymap::Rename(L"View", L"Show point tags", L"Show point tags and focus points");  // one switch for both since 1.8.7
     // Batch > Convert (F9) until 1.7.15, the rest of the Batch menu until 1.7.17, when Copy to and Move to lost their
     // Format box too: they take the files as they are, and Save to (F9) makes new ones of the images picked in the
     // browse list, converted, the colour edit their XMP kept in the pixels, in a size. Esc still stops a job. The
     // section goes from the file, its keys with it.
     Keymap::DropSection(L"Batch");
+    Keymap::Drop(L"View", L"Pixel values");  // V: a step of View > Zoomed in now, on G as the grid is
+    // Upscaling was installed and is not any more: its item goes, and U is the colour circle's again.
+    if (!UpscalerInstalled() && Keymap::Has(L"View/Zoomed in", L"Upscaled")) {
+        Keymap::Drop(L"View/Zoomed in", L"Upscaled");
+        Keymap::AddKeys(L"Adjust", L"RGB / Hue / Saturation", L"U");
+    }
     keymap_.Load(WindowKeyCommands());
     LoadBrowseKeys();
     // [Mouse] RButton: ROI (a right drag selects, the default) or Menu (a right click on the image opens the menu).
@@ -12749,10 +14875,10 @@ void App::BuildWindowMenu()
     AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
-    item(fileMenu_, IDM_SAVE_RESIZED);
     item(fileMenu_, IDM_SAVE_TO);
     viewMenu_ = CreatePopupMenu();
     item(viewMenu_, IDM_FIT);
+    item(viewMenu_, IDM_FIT_WIDTH);
     item(viewMenu_, IDM_FIT_WINDOW);
     item(viewMenu_, IDM_RESET_ZOOM);
     item(viewMenu_, IDM_ACTUAL);
@@ -12763,10 +14889,23 @@ void App::BuildWindowMenu()
     item(viewMenu_, IDM_FLIP_H);
     item(viewMenu_, IDM_FLIP_V);
     AppendMenuW(viewMenu_, MF_SEPARATOR, 0, nullptr);
-    item(viewMenu_, IDM_GRID);
-    item(viewMenu_, IDM_VALUES);
+    zoomInMenu_ = CreatePopupMenu();
+    for (uint32_t i = 0; i < kZoomInCount; ++i)
+        if (ZoomIn(i) != ZoomIn::Upscaled || UpscalerInstalled()) item(zoomInMenu_, IDM_ZOOMED_IN + 16 * i);
+    AppendMenuW(zoomInMenu_, MF_SEPARATOR, 0, nullptr);
+    for (uint32_t i = 0; i < kSmoothCount; ++i) item(zoomInMenu_, IDM_SMOOTH_FILTER + 16 * i);
+    AppendMenuW(zoomInMenu_, MF_SEPARATOR, 0, nullptr);
+    item(zoomInMenu_, IDM_ZOOMED_NEXT);
+    item(zoomInMenu_, IDM_ZOOMED_PREV);
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(zoomInMenu_), L"Z&oomed in");
     item(viewMenu_, IDM_INFO);
     item(viewMenu_, IDM_STATUS);
+    item(viewMenu_, IDM_NAVIGATOR);
+    item(viewMenu_, IDM_CONTINUOUS);
+    nextFrameMenu_ = CreatePopupMenu();
+    for (const Edge e : {Edge::Bottom, Edge::Right, Edge::Top, Edge::Left}) item(nextFrameMenu_, IDM_NEXT_FRAME + 16 * uint32_t(e));
+    AppendMenuW(viewMenu_, MF_POPUP, UINT_PTR(nextFrameMenu_), L"Next frame &joined at");
+    item(viewMenu_, kTitleBarCommand);
     colorMapMenu_ = CreatePopupMenu();
     // The colour maps, the stretch that takes the values over them and their bar (where the stretch is set by hand).
     for (uint32_t i = 0; i < kColorMapCount; ++i) item(colorMapMenu_, ColorMapId(i));
@@ -12807,6 +14946,7 @@ void App::BuildWindowMenu()
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_AUTO_COLOR);
     item(adjustMenu_, IDM_CLEAR_ADJUST);
+    item(adjustMenu_, IDM_COLOUR_STATE);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_QUICK_COLOR);
     presetMenu_ = CreatePopupMenu();  // filled as a menu opens (SyncPresetMenu)
@@ -12864,10 +15004,22 @@ void App::SyncWindowMenu()
     if (!fileMenu_) return;
     EnableMenuItem(adjustMenu_, IDM_QUICK_COLOR, MF_BYCOMMAND | (QuickColor().Empty() ? MF_GRAYED : MF_ENABLED));
     SyncPresetMenu(presetMenu_, {IDM_PRESET, IDM_PRESET_DELETE, IDM_PRESET_SAVE, IDM_PRESET_FOLDER});
-    CheckMenuItem(viewMenu_, IDM_GRID, MF_BYCOMMAND | (view_.grid ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(viewMenu_, IDM_VALUES, MF_BYCOMMAND | (view_.values ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(zoomInMenu_, IDM_ZOOMED_IN, IDM_ZOOMED_IN + 16 * (kZoomInCount - 1), IDM_ZOOMED_IN + 16 * uint32_t(settings_.zoomIn), MF_BYCOMMAND);
+    for (uint32_t i = 0; i < kSmoothCount; ++i)
+        if (kSmoothFilters[i] == settings_.smoothFilter)
+            CheckMenuRadioItem(zoomInMenu_, IDM_SMOOTH_FILTER, IDM_SMOOTH_FILTER + 16 * (kSmoothCount - 1), IDM_SMOOTH_FILTER + 16 * i, MF_BYCOMMAND);
+    EnableMenuItem(zoomInMenu_, IDM_UPSCALED, MF_BYCOMMAND | (settings_.upscale != UpscaleMode::Off ? MF_ENABLED : MF_GRAYED));
     CheckMenuItem(viewMenu_, IDM_INFO, MF_BYCOMMAND | (showInfo_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_NAVIGATOR, MF_BYCOMMAND | (settings_.navigator ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(viewMenu_, IDM_CONTINUOUS, MF_BYCOMMAND | (settings_.continuous ? MF_CHECKED : MF_UNCHECKED));
+    {  // Fit to width: what it fits to now
+        std::wstring text = keymap_.MenuText(IDM_FIT_WIDTH);
+        if (const size_t at = text.find(L"wi&dth"); FitsHeight() && at != std::wstring::npos) text.replace(at, 6, L"hei&ght");
+        ModifyMenuW(viewMenu_, IDM_FIT_WIDTH, MF_BYCOMMAND | MF_STRING, IDM_FIT_WIDTH, text.c_str());
+    }
+    CheckMenuRadioItem(nextFrameMenu_, IDM_NEXT_FRAME, IDM_NEXT_FRAME + 16 * 3, IDM_NEXT_FRAME + 16 * uint32_t(settings_.nextFrame), MF_BYCOMMAND);
+    CheckMenuItem(viewMenu_, kTitleBarCommand, MF_BYCOMMAND | (settings_.titleBar ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(viewMenu_, IDM_REDEVELOP, MF_BYCOMMAND | (ShowsEmbeddedRaw() ? MF_ENABLED : MF_GRAYED));
     {  // Open in external editor: the program's name in the item, "..." while none is set (it is asked for then)
@@ -12903,7 +15055,7 @@ void App::SyncWindowMenu()
     CheckMenuItem(colorMapMenu_, IDM_COLOR_BAR, MF_BYCOMMAND | (colorBar_ ? MF_CHECKED : MF_UNCHECKED));
     for (uint32_t i = 0; i < kToolCount; ++i) {
         const UINT id = IDM_TOOL + 16 * i;
-        CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 || (i < 3 && ClassicPanel()) ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(adjustMenu_, id, MF_BYCOMMAND | (int(tool_) == int(i) + 1 ? MF_CHECKED : MF_UNCHECKED));
         EnableMenuItem(adjustMenu_, id, MF_BYCOMMAND | (ToolUsable(Tool(i + 1), false) ? MF_ENABLED : MF_GRAYED));
     }
     CheckMenuItem(viewMenu_, IDM_SHOW_TAGS, MF_BYCOMMAND | (settings_.pointTags ? MF_CHECKED : MF_UNCHECKED));
@@ -12919,8 +15071,8 @@ void App::SyncWindowMenu()
     CheckMenuItem(viewMenu_, IDM_LENS, MF_BYCOMMAND | (settings_.lensCorrection ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(bayerMenu_, IDM_BAYER, IDM_BAYER + 16 * (kBayerItems - 1), IDM_BAYER + 16 * uint32_t(bayerPattern_), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kMeasureCount; ++i)
-        CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(tool_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(measureMenu_, IDM_TAGS, MF_BYCOMMAND | (tool_ == Tool::Tag ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(measure_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(measureMenu_, IDM_TAGS, MF_BYCOMMAND | (measure_ == Tool::Tag ? MF_CHECKED : MF_UNCHECKED));
     // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
     const bool saveable = image_ && !Decoding();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
@@ -12943,7 +15095,6 @@ void App::SyncWindowMenu()
     EnableMenuItem(fileMenu_, IDM_COPY_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
-    EnableMenuItem(fileMenu_, IDM_SAVE_RESIZED, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SHOW_IN_EXPLORER, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_COPY_FILE, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
@@ -12963,10 +15114,17 @@ void App::SyncWindowMenu()
 bool App::OnWindowMenu(UINT id)
 {
     if (id >= IDM_FILTER && id < IDM_FILTER + 16 * kFilterCount) SetFilter(ZoomFilter((id - IDM_FILTER) / 16));
-    else if (id == IDM_GRID) SetGrid(!view_.grid);
-    else if (id == IDM_VALUES) SetValues(!view_.values);
+    else if (id >= IDM_ZOOMED_IN && id < IDM_ZOOMED_IN + 16 * kZoomInCount) SetZoomIn(ZoomIn((id - IDM_ZOOMED_IN) / 16));
+    else if (id >= IDM_SMOOTH_FILTER && id < IDM_SMOOTH_FILTER + 16 * kSmoothCount) SetSmoothFilter(kSmoothFilters[(id - IDM_SMOOTH_FILTER) / 16]);
+    else if (id == IDM_ZOOMED_NEXT) StepZoomIn(1);
+    else if (id == IDM_ZOOMED_PREV) StepZoomIn(-1);
     else if (id == IDM_INFO) SetInfo(!showInfo_);
     else if (id == IDM_STATUS) SetStatusPanel(!showStatus_);
+    else if (id == IDM_NAVIGATOR) SetNavigator(!settings_.navigator);
+    else if (id == IDM_CONTINUOUS) SetContinuous(!settings_.continuous);
+    else if (id >= IDM_NEXT_FRAME && id < IDM_NEXT_FRAME + 16 * 4) SetNextFrame(Edge((id - IDM_NEXT_FRAME) / 16));
+    else if (id == kTitleBarCommand) SetTitleBar(!settings_.titleBar);
+    else if (id == IDM_FIT_UPSCALE) SetFitUpscale(!settings_.fitUpscale);
     else if (id == IDM_GPU_DECODE) SetGpuDecode(!settings_.gpuDecode);
     else if (id == IDM_RAW_DEVELOP) SetRawDevelop(!settings_.rawDevelop);
     else if (id == IDM_CAMERA_COLOR) SetCameraColor(!settings_.cameraColor);
@@ -12988,13 +15146,13 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST) SendCurrent(id == IDM_MOVE_LAST, false);
     else if (id == IDM_SAVE) Save();
     else if (id == IDM_SAVE_AS) SaveAs();
-    else if (id == IDM_SAVE_RESIZED) SaveResizedAs();
     else if (id == IDM_SAVE_TO) SaveTo();
     else if (id == IDM_SHOW_IN_EXPLORER) ShowInExplorer();
     else if (id == IDM_COPY_FILE) CopyShownFile();
     else if (id >= IDM_RATING && id < IDM_RATING + 16 * kRatingItems) SetRating((id - IDM_RATING) / 16 == 6 ? -1 : int(id - IDM_RATING) / 16);
     else if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) SetLabel(kLabelNames[(id - IDM_LABEL) / 16]);
-    else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { autoFit_ = true; AutoFit(id == IDM_FIT); Invalidate(); }
+    else if (id == IDM_FIT || id == IDM_RESET_ZOOM) { FitWhole(id == IDM_FIT); Invalidate(); }
+    else if (id == IDM_FIT_WIDTH) FitToWidth();
     else if (id == IDM_FIT_WINDOW) FitWindowToImage();
     else if (id == IDM_REMEMBER_POS) SetRememberPosition(!settings_.rememberPosition);
     else if (id == IDM_RESIZE_ON_NEXT) SetResizeOnNext(!settings_.resizeOnNext);
@@ -13019,6 +15177,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_TAGS) SetTool(Tool::Tag);
     else if (id == IDM_AUTO_COLOR) AutoColor();
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
+    else if (id == IDM_COLOUR_STATE) NextColourState();
     else if (id == IDM_QUICK_COLOR) QuickColorApply();
     else if (id == IDM_PRESETS) {  // at the pointer when it is over the window, else in the middle
         POINT p{};
@@ -13036,7 +15195,7 @@ bool App::OnWindowMenu(UINT id)
         if (const size_t i = (id - IDM_PRESET_DELETE) / 16; i < presetNames_.size()) DeletePreset(std::wstring(presetNames_[i]));
     }
     else if (id == IDM_CLEAR_XMP_COLOR) ClearXmpColor();
-    else if (id == IDM_TOOL_BAR) SetToolBar(!settings_.toolBar);
+    else if (id == IDM_TOOL_BAR) SetToolBar(settings_.toolBar == ToolBarMode::On ? ToolBarMode::Pointer : ToolBarMode::On);
     else if (id >= IDM_LAYOUT_EDGE[0] && id < IDM_LAYOUT_EDGE[2] + 16 * 4) SetLayoutEdge(int(id - IDM_LAYOUT_EDGE[0]) / 64, Edge((id - IDM_LAYOUT_EDGE[0]) / 16 % 4));
     else if (id == IDM_SLIDER_HOVER) SetSliderHover(!settings_.sliderHover);
     else if (id == IDM_SHOW_TAGS) SetPointTags(!settings_.pointTags);
@@ -13063,7 +15222,7 @@ void App::RefreshMenuText()
 {
     // An item's text changed where it is (its check and grey state stay); the menu key's and a right click's menus
     // share these submenus.
-    const HMENU menus[] = {bayerMenu_, ratingMenu_, labelMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
+    const HMENU menus[] = {bayerMenu_, ratingMenu_, labelMenu_, zoomInMenu_, colorMapMenu_, reliefMenu_, bandsMenu_, fileMenu_, viewMenu_,
                            adjustMenu_, measureMenu_, GetSystemMenu(hwnd_, FALSE)};
     for (const KeyCommand& c : WindowKeyCommands()) {
         std::wstring text = keymap_.MenuText(c.id);
@@ -13104,12 +15263,16 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
         view_.filter = s.filter;
         if (s.filter != ZoomFilter::Nearest) lastSmooth_ = s.filter;
     }
-    if (changed(L"grid")) view_.grid = s.grid;
-    if (changed(L"values")) view_.values = s.values;
+    TakeZoomIn(s.zoomIn);
+    if (s.upscaleKey != was.upscaleKey || s.upscaleAuto != was.upscaleAuto) {  // the view anew, with the network it says now
+        if (up_.stop) *up_.stop = true;
+        for (auto& p : up_.part) p = {};
+        UpscaleStep(false);
+    }
+    if (s.zoomIn != was.zoomIn || s.upscale != was.upscale) UpscaleStep(false);
     if (changed(L"info")) showInfo_ = s.info;
     if (changed(L"status-panel")) showStatus_ = s.statusPanel;
-    if (s.adjustStyle != was.adjustStyle) {  // the panel open, in the other style (a circle or a strip: the sliders)
-        if (ClassicStyle() && (tool_ == Tool::Levels || tool_ == Tool::Color)) tool_ = Tool::Tone;
+    if (s.adjustStyle != was.adjustStyle) {  // the panel open, in the other style (a square, a strip or a circle: the sliders)
         toolHot_ = panelHot_ = levelsHot_ = -1;
         colorHot_ = ColorPart::None;
         classicHot_ = {};
@@ -13151,9 +15314,15 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
         loader_.Request({CurrentSource()});
     }
     // display-profile may name another file (colour management: as drawn).
-    if (displayColorRead_ && changed(L"display-profile")) ReadDisplayColor();
-    if (s.colorManagement != was.colorManagement || changed(L"display-profile")) UpdateColorConversion();
-    if (!s.toolBar) toolHot_ = -1;
+    const bool monitor = changed(L"display-profile") || s.monitorColors != was.monitorColors;
+    if (displayColorRead_ && monitor) ReadDisplayColor();
+    if (s.colorManagement != was.colorManagement || monitor) UpdateColorConversion();
+    SetGamutFit(s.fitGamut);
+    if (s.fitUpscale != was.fitUpscale && autoFit_ && !fitWidth_) AutoFit(s.fitUpscale);
+    if (!s.navigator) NavigatorRelease();
+    if (s.continuous != was.continuous || s.nextFrame != was.nextFrame) StripChanged();
+    if (s.titleBar != was.titleBar) ApplyTitleBar();
+    if (!ToolBarShown()) toolHot_ = -1;
     if (!TagsShown()) tagHot_ = -1;
     if (changed(L"keys")) {
         LoadKeys();
@@ -13188,12 +15357,15 @@ void App::OpenSettings(const wchar_t* args)
 
 void App::ShowAbout()
 {
-    MessageBoxW(hwnd_,
+    MessageBoxW(hwnd_, (
         L"D E N E B\n"
         L"" DENEB_VERSION L"\n"
         L"\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n"
         L"Luciora Vision Research\n"
-        L"embistel@luciora.kr",
+        L"embistel@luciora.kr" +
+            std::wstring(UpscalerInstalled() ? L"\n\nUpscaling: WinkyUpscaler 2, Fast and Detailed\n"
+                                               L"Copyright 2026 Luca Castelli (zyromay / Winky)\n"
+                                               L"Apache License 2.0: DenebUpscale-LICENSE.txt" : L"")).c_str(),
         L"About Deneb", MB_OK);
 }
 
@@ -13274,6 +15446,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Paint();
         }
         return 0;
+    case kMsgUpscaled:
+        OnUpscaled(wp, lp);
+        return 0;
     case WM_APP_TILES:
         Invalidate();
         return 0;
@@ -13320,9 +15495,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     case WM_NCCALCSIZE: {
         // The client area Windows is about to apply: the last moment before it does (PresizeClient).
+        RECT& c = *reinterpret_cast<RECT*>(lp);  // the window's rectangle, then its client area's (the first of a NCCALCSIZE_PARAMS too)
+        const RECT window = c;
         const LRESULT r = DefWindowProcW(hwnd_, msg, wp, lp);
+        TakeTitleBarRoom(window, c);
         if (wp && swapReady_ && !IsIconic(hwnd_)) {
-            const RECT& c = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp)->rgrc[0];
             PresizeClient(c.right - c.left, c.bottom - c.top);
         }
         return r;
@@ -13341,6 +15518,23 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             presized_ = false;
         }
         return 0;
+    case WM_NCHITTEST:
+        if (BarHidden()) {
+            const LRESULT r = DefWindowProcW(hwnd_, msg, wp, lp);
+            if (r != HTCLIENT) return r;
+            POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd_, &p);
+            return TitleHit(p.x, p.y);
+        }
+        break;
+    case WM_NCMOUSEMOVE:
+    case WM_NCMOUSELEAVE:
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCLBUTTONUP:
+        if (OnTitleMouse(msg, wp, lp)) return 0;
+        if (shot_.noActivate && msg == WM_NCMOUSEMOVE) return 0;  // (the checks: Windows finds the real pointer elsewhere, and says it has left)
+        break;
     case WM_SIZING:
         sizing_ = true;
         break;
@@ -13360,7 +15554,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         // The SDR white of an HDR display is a slider there too, which DXGI does not tell of: read again for an HDR image.
         if (wp && displayQueried_) {
             displayQueried_ = false;
-            if (image_ && (image_->color.IsHdr() || image_->gainMap)) Invalidate();
+            if (image_ && (image_->color.IsHdr() || image_->gainMap || renderer_.Output().wide)) Invalidate();
         }
         break;
     case WM_DISPLAYCHANGE:  // also sent when Windows HDR is switched on or off
@@ -13397,6 +15591,12 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case kMsgThumbs:
         OnThumbs();
         return 0;
+    case kMsgStripThumbs:
+        OnStripThumbs();
+        return 0;
+    case kMsgRegion:
+        OnRegionCounted();
+        return 0;
     case kMsgPageThumbs:
         OnPageThumbs();
         return 0;
@@ -13425,7 +15625,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             exifLines_ = std::move(r->lines);
             exifFound_ = r->found;
             exifReady_ = true;
-            if (showInfo_) Invalidate();
+            if (showInfo_ || slider_.infoHeld) Invalidate();
         }
         return 0;
     }
@@ -13508,14 +15708,21 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Invalidate();
         } else if (wp == TIMER_PAGE) {
             OnPageTick();
+        } else if (wp == kTimerRegion) {
+            CountRegion();
+        } else if (wp == kTimerStrip) {
+            KillTimer(hwnd_, kTimerStrip);
+            if (StripDrawn()) Invalidate();
         } else if (wp == kTimerBrowseLoad || wp == kTimerBrowseConfirm) {
             OnBrowseTimer(wp);
         } else if (wp == kTimerPageRow) {
             // Not while the pointer holds it (it goes as the pointer leaves it) or the strip is moving.
-            if (slider_.framesHeld || pageRow_.fling || (slider_.drag != SliderDrag::None && slider_.kind == SliderKind::Frames)) KillTimer(hwnd_, kTimerPageRow);
+            if (slider_.framesHeld || pageRow_.fling || riffle_.dir || (slider_.drag != SliderDrag::None && slider_.kind == SliderKind::Frames)) KillTimer(hwnd_, kTimerPageRow);
             else PageRowHide();
-        } else if (wp == kTimerEdgeHover || wp == kTimerEdgeLeave || wp == kTimerPageThumbs) {
+        } else if (wp == kTimerEdgeHover || wp == kTimerEdgeLeave || wp == kTimerEdgeOutside || wp == kTimerPageThumbs) {
             OnSliderTimer(wp);
+        } else if (wp == kTimerUpscale || wp == kTimerUpscaleTrim) {
+            OnUpscaleTimer(wp);
         } else if (wp == TIMER_SPACE) {
             SpaceStep();
         } else if (wp == TIMER_KEYZOOM) {
@@ -13526,6 +15733,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             ButtonRepeat();
         } else if (wp == TIMER_LEVELS) {
             LevelsTick();
+
         } else if (wp == TIMER_PROGRESS) {
             std::wstring text;
             double at = 0, upTo = 0;
@@ -13577,6 +15785,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         EndKeyPan();  // so does Panning's
         EndKeyZoom();  // and a zoom key's
         EndKeyMove();  // and the pan keys'
+        RiffleEnd();   // and a comic book's page key's
         EndNoAdjust();
         EndButtonRepeat();  // and a controller's button's
         if (toolDrag_) ToolRelease(false);
@@ -13588,6 +15797,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_ || measureDrag_) return 0;
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd_, &p);
+        if (NavigatorAt(p.x, p.y)) p = POINT{clientW_ / 2, clientH_ / 2};  // over the navigator: about the window's centre
         if (LevelsWheel(GET_WHEEL_DELTA_WPARAM(wp), p)) return 0;  // over the levels strip: the exposure
         if (ClassicWheel(GET_WHEEL_DELTA_WPARAM(wp), (LOWORD(wp) & MK_CONTROL) != 0, p)) return 0;  // over a slider: its value
         if (ToolIconAt(p.x, p.y) >= 0 || InToolPanel(p.x, p.y)) return 0;  // over the bar or a panel: not the view's
@@ -13615,7 +15825,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 wheelAccum_ -= dir * WHEEL_DELTA;
                 pageRow_.fling = false;
                 const int from = pageRow_.want >= 0 ? pageRow_.want : int(RowCurrent());
-                SliderGo(SliderKind::Frames, std::clamp(from - dir, 0, int(RowCount()) - 1), false);
+                SliderGo(SliderKind::Frames, from - dir, false);
             }
             return 0;
         }
@@ -13625,9 +15835,13 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
         if (msg == WM_RBUTTONDOWN) rMenuPress_ = false;
-        if (toolDrag_ || measureDrag_ || keyNoAdjust_ == VK_LBUTTON) return 0;  // the other button during a drag
+        if (toolDrag_ || measureDrag_) return 0;  // the other button during a drag
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (InfoAtPointer(x, y)) {  // the info panel the pointer brought up, over all the rest
+            if (msg == WM_LBUTTONDOWN) InfoPress(x, y);
+            return 0;
+        }
         // A slider: its scroll bar, or its strip (a click on a thumbnail shows it, a drag moves the strip).
         if (msg == WM_LBUTTONDOWN && SliderPress(x, y, false, wp)) return 0;
         if (browse_.on && InBrowseList(x, y)) return 0;  // (the right button: nothing there)
@@ -13638,41 +15852,43 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (ToolPress(x, y, msg == WM_RBUTTONDOWN, (wp & MK_SHIFT) != 0)) return 0;  // in the open panel
-        if (const int star = StarAt(x, y); star > 0 && msg == WM_LBUTTONDOWN) {  // the info panel's rating
-            const FileXmp* fx = XmpOf(ShownFile());
-            SetRating(fx && fx->rating == star ? 0 : star);  // its own star again: none
-            return 0;
-        }
-        if (const int link = InfoLinkAt(x, y); link >= 0 && msg == WM_LBUTTONDOWN) {  // the info panel's GPS: the map
-            const std::wstring& url = infoLinks_[size_t(link)].second;
-            if (INT_PTR(ShellExecuteW(hwnd_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) Toast(L"Cannot open the map", 2000);
-            return 0;
-        }
-        if (TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // D: a tag's marker
+        if (msg == WM_LBUTTONDOWN && InfoPress(x, y)) return 0;  // the info panel's rating, or its GPS place
+        if (navDrag_) return 0;
+        if (msg == WM_LBUTTONDOWN ? NavigatorPress(x, y) : NavigatorAt(x, y)) return 0;
+        // Ctrl+drag (the left button) draws what the open measure tool takes: L, K its line, D a rectangle tag (as Shift+drag
+        // does, whatever is under it), N and else the selection. Without Ctrl the button pans, whatever is open.
+        const bool draw = msg == WM_LBUTTONDOWN && (wp & MK_CONTROL);
+        const bool tagRect = msg == WM_LBUTTONDOWN && (wp & (MK_SHIFT | MK_CONTROL)) && measure_ == Tool::Tag && ToolsShown() && !currentPath_.empty();
+        if (!tagRect && TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;
         if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
-        if (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
+        if (draw && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
         // [Mouse] RButton=Menu: a right click on the image opens the menu as it is let go, instead of a selection.
         if (msg == WM_RBUTTONDOWN && rButtonMenu_) {
             rMenuPress_ = true;
             SetCapture(hwnd_);  // its release comes here wherever it is
             return 0;
         }
-        // N: the left button draws the selection (its statistics) as the right one does.
-        const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT) || (tool_ == Tool::Stats && ToolsShown());
+        const bool select = msg == WM_RBUTTONDOWN || draw || (wp & MK_SHIFT);
         dragStart_ = POINT{x, y};
         SetCapture(hwnd_);
+        if (select && StripPans())  // on a frame beside the one on screen: that one's pixels are selected
+            if (const int on = StripFrameAt(x, y); on >= 0 && on != StripAt(StripNow())) StripGo(on);
         if (select && image_ && !Decoding()) {
             int ix, iy;
             ScreenToImage(x, y, ix, iy);
             roiAx_ = std::clamp(ix, 0, int(image_->FullWidth()) - 1);
             roiAy_ = std::clamp(iy, 0, int(image_->FullHeight()) - 1);
             selecting_ = true;
-            hasRoi_ = false;
+            tagRect_ = tagRect;
+            tagNew_[2] = 0;
+            if (!tagRect) hasRoi_ = false;
         } else {
             panning_ = true;
             // D: a click on the image (no drag) puts a tag there; a drag pans, as ever.
-            tagClick_ = msg == WM_LBUTTONDOWN && tool_ == Tool::Tag && ToolsShown() && !Decoding() &&
+            tagClick_ = msg == WM_LBUTTONDOWN && measure_ == Tool::Tag && ToolsShown() && !Decoding() &&
                         WindowToTag(x + 0.5, y + 0.5, tagClickX_, tagClickY_);
+            // No title bar, and all of the image in the window (nothing to pan): the drag moves the window.
+            windowDrag_ = msg == WM_LBUTTONDOWN && BarHidden() && !IsZoomed(hwnd_) && !BeyondWindow() && !StripPans();
             if (LogEnabled()) { panLog_ = {}; panLog_.start = panLog_.last = NowMs(); }
             dragOriginX_ = view_.originX;
             dragOriginY_ = view_.originY;
@@ -13683,7 +15899,18 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;  // --mouse: the shot's pointer stays where it was put
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         mouse_ = POINT{x, y};
-        if (slider_.drag != SliderDrag::None) {
+        if (shot_.noActivate && GetCapture() != hwnd_ && (x < 0 || y < 0 || x >= clientW_ || y >= clientH_)) {  // (the checks: the pointer left)
+            SliderLeft();
+            return 0;
+        }
+        if (captionHot_ >= 0) {
+            captionHot_ = captionDown_ = -1;
+            InvalidateOverlay();
+        }
+        if (panning_ && MoveWindowByPicture(x, y)) return 0;
+        if (navDrag_) {
+            NavigatorMove(x, y);
+        } else if (slider_.drag != SliderDrag::None) {
             SliderMove(x, y);
         } else if (tagDrag_ >= 0) {
             TagMove(x, y);
@@ -13704,13 +15931,18 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             view_.originX = dragOriginX_ + (x - dragStart_.x);
             view_.originY = dragOriginY_ + (y - dragStart_.y);
+            if (std::abs(x - dragStart_.x) > 3 || std::abs(y - dragStart_.y) > 3) StripPanned();
             ClampView();
         } else if (selecting_ && image_) {
             int ix, iy;
             ScreenToImage(x, y, ix, iy);
             ix = std::clamp(ix, 0, int(image_->FullWidth()) - 1);
             iy = std::clamp(iy, 0, int(image_->FullHeight()) - 1);
-            if (std::abs(x - dragStart_.x) > 2 || std::abs(y - dragStart_.y) > 2) {
+            const int drawn[4] = {std::min(roiAx_, ix), std::min(roiAy_, iy), std::max(roiAx_, ix) + 1, std::max(roiAy_, iy) + 1};
+            if (std::abs(x - dragStart_.x) <= 2 && std::abs(y - dragStart_.y) <= 2) {
+            } else if (tagRect_) {
+                std::copy(drawn, drawn + 4, tagNew_);
+            } else {
                 hasRoi_ = true;
                 roiX0_ = std::min(roiAx_, ix);
                 roiY0_ = std::min(roiAy_, iy);
@@ -13719,13 +15951,14 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         if (browse_.on) browse_.hotRow = !panning_ && !selecting_ && slider_.drag == SliderDrag::None ? BrowseRowAt(x, y) : -1;
-        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 && slider_.drag == SliderDrag::None) {
+        if (!toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 && !navDrag_ && slider_.drag == SliderDrag::None) {
             SliderHover(x, y);  // an edge's slider brought up, a slider the pointer holds kept
             toolHot_ = ToolIconAt(x, y);
-            tagHot_ = toolHot_ < 0 ? TagAt(x, y) : -1;
-            barHot_ = toolHot_ < 0 && tagHot_ < 0 ? ColorBarHit(x, y) : -1;
-            panelHot_ = InToolPanel(x, y) ? PanelButtonAt(x, y) : -1;
-            if (tool_ == Tool::Curve && panelHot_ < 0 && InToolPanel(x, y)) UpdateCurveHot(x, y);
+            navHot_ = toolHot_ < 0 && NavigatorAt(x, y);
+            tagHot_ = toolHot_ < 0 && !navHot_ ? TagAt(x, y) : -1;
+            barHot_ = toolHot_ < 0 && tagHot_ == -1 ? ColorBarHit(x, y) : -1;
+            panelHot_ = InAdjustPanel(x, y) ? PanelButtonAt(x, y) : -1;
+            if (tool_ == Tool::Curve && panelHot_ < 0 && InAdjustPanel(x, y)) UpdateCurveHot(x, y);
             else curveHot_ = -1;
             colorHot_ = panelHot_ < 0 ? ColorPartAt(x, y) : ColorPart::None;
             levelsHot_ = panelHot_ < 0 ? LevelsHandleAt(x, y) : -1;
@@ -13733,7 +15966,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         // Leave tracking is only for the hover state: under capture (a pan or a selection drag) no leave is
         // delivered anyway, and at a gaming mouse's poll rate this call per move is the handler's expensive part.
-        if (!panning_ && !selecting_ && slider_.drag == SliderDrag::None) {
+        if (!panning_ && !selecting_ && slider_.drag == SliderDrag::None && !shot_.noActivate) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
             TrackMouseEvent(&tme);
         }
@@ -13744,6 +15977,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (!shot_.out.empty() && shot_.mouse[0] >= 0) return 0;
         mouse_ = POINT{-1, -1};
         toolHot_ = -1;
+        navHot_ = false;
         panelHot_ = -1;
         browse_.hotRow = -1;
         SliderLeft();
@@ -13757,16 +15991,15 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
-        if (msg == WM_LBUTTONUP && keyNoAdjust_ == VK_LBUTTON) {  // the classic panel's Original let go
-            EndNoAdjust();
-            if (GetCapture() == hwnd_) ReleaseCapture();
-            return 0;
-        }
         if (msg == WM_RBUTTONUP && rMenuPress_) {  // [Mouse] RButton=Menu: let go over the window, the menu there
             rMenuPress_ = false;
             ReleaseCapture();
             const POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             if (p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_) ShowPopupMenu(p);
+            return 0;
+        }
+        if (navDrag_) {
+            if (msg == WM_LBUTTONUP) NavigatorRelease();
             return 0;
         }
         if (slider_.drag != SliderDrag::None) {
@@ -13791,23 +16024,33 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         if (panning_ || selecting_) {
             const bool tagClick = tagClick_ && panning_ && msg == WM_LBUTTONUP;  // D: a click, not a pan
+            const bool click = panning_ && !keyPan_ && msg == WM_LBUTTONUP && std::abs(GET_X_LPARAM(lp) - dragStart_.x) <= 3 &&
+                               std::abs(GET_Y_LPARAM(lp) - dragStart_.y) <= 3;
             tagClick_ = false;
+            const bool rect = selecting_ && tagRect_ && tagNew_[2] && image_;  // D: a rectangle drawn
+            const double rx = (tagNew_[0] + tagNew_[2]) / 2.0 + cropX_, ry = (tagNew_[1] + tagNew_[3]) / 2.0 + cropY_;
+            tagRect_ = false;
             if (panning_) LogPan();
             panning_ = selecting_ = false;
+            const POINT end = NearEdge(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, false);
+            slider_.spent = end.x < 0 ? SliderKind::None : SliderAtEdge(end.x, end.y);  // (a drag that ended there asks for nothing)
             ReleaseCapture();
             Invalidate();
-            if (tagClick) AddTag(tagClickX_, tagClickY_);
+            if (rect) AddTag(XmpTag{rx / SourceWidth(), ry / SourceHeight(), L"", double(tagNew_[2] - tagNew_[0]) / SourceWidth(),
+                                    double(tagNew_[3] - tagNew_[1]) / SourceHeight()});
+            else if (tagClick) AddTag(tagClickX_, tagClickY_);
+            else if (click && StripPans())  // a frame beside the one on screen: it is that from now on
+                if (const int on = StripFrameAt(int(dragStart_.x), int(dragStart_.y)); on >= 0) StripGo(on);
         }
         return 0;
     case WM_CAPTURECHANGED:
         EndSliderDrag();
         if (tagDrag_ >= 0) TagRelease(false);
-        panning_ = selecting_ = false;
+        panning_ = selecting_ = navDrag_ = windowDrag_ = false;
         keyPan_ = 0;
         rMenuPress_ = false;
         barDrag_ = -1;
         if (toolDrag_) ToolRelease(false);
-        if (keyNoAdjust_ == VK_LBUTTON) EndNoAdjust();
         measureDrag_ = false;
         return 0;
     case WM_RBUTTONDBLCLK:  // a quick second right click on a turn button: counter-clockwise (flipped vertically) once more
@@ -13825,6 +16068,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDBLCLK: {
         if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        if (InfoAtPointer(x, y) || InfoLinkAt(x, y) >= 0 || StarAt(x, y) > 0) {  // on an info panel a quick second click is a click
+            if (InfoLinkAt(x, y) < 0) InfoPress(x, y);
+            return 0;
+        }
         if (SliderPress(x, y, true, wp)) return 0;  // two quick clicks on a file: opened (as Enter); on the bar: a press
         if (const int icon = ToolIconAt(x, y); icon >= 0) {  // a quick second click on an icon: the first one did it,
             if (icon >= kIconCount) ToolButton(icon - kIconCount, false);  // but a button's turns once more
@@ -13832,14 +16079,18 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         if (ClassicDoubleClick(x, y)) return 0;  // on a slider: its value back
         if (LevelsDoubleClick(x, y)) return 0;  // on the levels strip: a handle's values back, elsewhere all of them
-        if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
-        if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
-        if (!(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: a quick second click puts the line too
-        if (tool_ == Tool::Tag && ToolsShown()) {         // D: two quick clicks on a tag: its label
-            if (const int t = TagAt(x, y); t >= 0) EditTagLabel(t);
+        if (const int row = ToolsShown() ? TagRowAt(x, y) : -1; row >= 0) {  // D: on a tag's row, its label as on the tag
+            EditTagLabel(TagOfRow(row));
             return 0;
         }
-        if (IsMeasure(tool_) && ToolsShown()) return 0;  // N: two quick clicks are no selection, nor full screen
+        if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
+        if (NavigatorPress(x, y)) return 0;        // on the navigator too
+        if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
+        if (wp & MK_CONTROL) return Handle(WM_LBUTTONDOWN, wp, lp);  // a quick second press with Ctrl draws too
+        if (measure_ == Tool::Tag && ToolsShown()) {         // D: two quick clicks on a tag: its label
+            if (const int t = TagAt(x, y); t != -1) EditTagLabel(t);
+            return 0;
+        }
         ToggleFullscreen();
         return 0;
     }
@@ -13847,8 +16098,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (toolDrag_ || measureDrag_) return 0;
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (LevelsAsk(x, y)) return 0;  // a handle of the levels strip: its values typed
-        if (autoFit_ || view_.zoom < 0.999) ZoomAt(1.0, x, y);
-        else { autoFit_ = true; AutoFit(false); Invalidate(); }
+        const bool whole = NavigatorAt(x, y);  // (there: about the window's centre)
+        if (autoFit_ || view_.zoom < 0.999) {
+            midFitWidth_ = autoFit_ && fitWidth_;
+            ZoomAt(1.0, whole ? clientW_ * 0.5 : x, whole ? clientH_ * 0.5 : y);
+        } else if (midFitWidth_) {
+            FitToWidth();
+        } else {
+            FitWhole(settings_.fitUpscale);
+            Invalidate();
+        }
         return 0;
     }
     case WM_XBUTTONDOWN:
@@ -13861,8 +16120,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             POINT p{};
             GetCursorPos(&p);
             ScreenToClient(hwnd_, &p);
-            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 &&
+            const bool idle = !toolDrag_ && !measureDrag_ && !panning_ && !selecting_ && barDrag_ < 0 && tagDrag_ < 0 && !navDrag_ &&
                               slider_.drag == SliderDrag::None;
+            if (navDrag_) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                return TRUE;
+            }
+            if (idle && InfoAtPointer(p.x, p.y)) {
+                SetCursor(LoadCursorW(nullptr, StarAt(p.x, p.y) > 0 || InfoLinkAt(p.x, p.y) >= 0 ? IDC_HAND : IDC_ARROW));
+                return TRUE;
+            }
             if (slider_.drag == SliderDrag::Strip) {  // the strip held: it goes along its edge
                 const Edge e = slider_.kind == SliderKind::Files ? settings_.fileSlider : settings_.frameSlider;
                 SetCursor(LoadCursorW(nullptr, Across(e) ? IDC_SIZEWE : IDC_SIZENS));
@@ -13881,20 +16148,30 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 return TRUE;
             }
             if (idle && (ToolIconAt(p.x, p.y) >= 0 || StarAt(p.x, p.y) > 0 || InfoLinkAt(p.x, p.y) >= 0 ||
-                         (tool_ == Tool::Tag && TagRowAt(p.x, p.y) >= 0))) {
+                         TagRowAt(p.x, p.y) >= 0 || (measure_ == Tool::Stats && InRegionHistogram(p.x, p.y)))) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }
-            if (tagDrag_ >= 0 || (idle && tool_ == Tool::Tag && ToolsShown() && TagAt(p.x, p.y) >= 0)) {  // D: a tag moves
-                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+            if (idle && NavigatorAt(p.x, p.y) && !InToolPanel(p.x, p.y)) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }
-            if (measureDrag_ || (idle && IsMeasure(tool_) && ToolsShown() && !InToolPanel(p.x, p.y) && ColorBarHit(p.x, p.y) < 0)) {
-                // L, K: the line goes where the cross is; N: the selection starts there.
-                SetCursor(LoadCursorW(nullptr, measureDrag_ ? (tool_ == Tool::ProfileV ? IDC_SIZEWE : IDC_SIZENS) : IDC_CROSS));
+            // D: a tag moves, a rectangle's sides too (with Shift a new one is drawn).
+            if (const LPCWSTR c = tagDrag_ >= 0 ? (tagCursor_ ? tagCursor_ : IDC_SIZEALL)
+                                  : idle && measure_ == Tool::Tag && ToolsShown() && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0 ? TagCursor(p.x, p.y) : nullptr) {
+                SetCursor(LoadCursorW(nullptr, c));
                 return TRUE;
             }
-            if (toolDrag_ || (idle && InToolPanel(p.x, p.y))) {
+            if (measureDrag_ || (idle && measure_ == Tool::Tag && ToolsShown() && !InToolPanel(p.x, p.y) && ColorBarHit(p.x, p.y) < 0)) {
+                // L, K: the line held; D: a tag goes where the cross is.
+                SetCursor(LoadCursorW(nullptr, measureDrag_ ? (measure_ == Tool::ProfileV ? IDC_SIZEWE : IDC_SIZENS) : IDC_CROSS));
+                return TRUE;
+            }
+            if (idle && InMeasurePanel(p.x, p.y) && !InAdjustPanel(p.x, p.y)) {
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
+            }
+            if (toolDrag_ || (idle && InAdjustPanel(p.x, p.y))) {
                 // A curve: on a point (or dragging one) it moves, elsewhere a new one; the other controls: a cross.
                 const RECT sq = ToolControlRect();
                 const bool inSquare = p.x >= sq.left && p.x < sq.right && p.y >= sq.top && p.y < sq.bottom;
@@ -13902,7 +16179,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 if (!toolDrag_ && PanelButtonAt(p.x, p.y) >= 0) c = IDC_HAND;
                 else if (ClassicPanel()) {
                     const ClassicSpot at = ClassicAt(p.x, p.y);
-                    if (toolDrag_ || (at.row >= 0 && ClassicUsable(at.row) && at.part != ClassicPart::Label)) c = IDC_HAND;
+                    if (toolDrag_ || (at.row >= 0 && ToolUsable(tool_, false) && at.part != ClassicPart::Label)) c = IDC_HAND;
                 }
                 else if (tool_ == Tool::Curve) c = curveDrag_ >= 0 || CurvePointAt(p.x, p.y) >= 0 ? IDC_SIZEALL : inSquare ? IDC_CROSS : IDC_ARROW;
                 else if (tool_ == Tool::Color && (toolDrag_ ? colorPart_ : ColorPartAt(p.x, p.y)) >= ColorPart::Hue) c = IDC_HAND;  // the ring, the circle
@@ -13916,7 +16193,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             const bool bar = barDrag_ >= 0 || (idle && ColorBarHit(p.x, p.y) >= 0);
             SetCursor(LoadCursorW(nullptr, bar ? IDC_SIZENS : panning_ ? IDC_SIZEALL :
-                                                   (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
+                                                   (selecting_ || GetKeyState(VK_SHIFT) < 0 || GetKeyState(VK_CONTROL) < 0) ? IDC_CROSS : IDC_ARROW));
             return TRUE;
         }
         break;

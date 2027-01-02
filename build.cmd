@@ -3,8 +3,9 @@ rem Deneb build: Visual Studio 2022 (MSVC + bundled CMake/Ninja) + vcpkg.
 rem   build.cmd            configure (first time) and build Release into build\release
 rem   build.cmd clean      wipe build\release first
 rem   build.cmd msix       also build the Microsoft Store package (build\release\Deneb-<version>-x64.msix)
+rem   build.cmd portable   also pack the portable zip (build\release\Deneb-<version>-portable.zip)
 rem   build.cmd arm64      the same for Windows on ARM64, into build\release-arm64, from an x64 PC (Visual Studio's ARM64
-rem                        build tools and C++ Clang Compiler for Windows); with clean or msix: build.cmd arm64 clean
+rem                        build tools and C++ Clang Compiler for Windows); with clean, msix or portable: build.cmd arm64 clean
 rem VCPKG_ROOT must point at a vcpkg clone (defaults to D:\Dev\vcpkg when present).
 rem Note: vcvars64.bat overwrites VCPKG_ROOT with Visual Studio's bundled vcpkg, so the choice is saved first.
 setlocal
@@ -56,6 +57,7 @@ if not exist "%ROOT%build\%OUT%\build.ninja" (
 echo The build folder is configured and built in UTF-8 (build.cmd).> "%ROOT%build\%OUT%\deneb-utf8-deps"
 cmake --build "%ROOT%build\%OUT%" || exit /b 1
 if /i "%1"=="msix" cmake --build "%ROOT%build\%OUT%" --target msix || exit /b 1
+if /i "%1"=="portable" cmake --build "%ROOT%build\%OUT%" --target portable || exit /b 1
 echo.
 echo Built: %ROOT%build\%OUT%\Deneb.exe
 exit /b 0

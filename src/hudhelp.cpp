@@ -311,20 +311,24 @@ struct Hud::HelpCanvas {
         }
     }
 
-    // ... and of the classic one: its sliders in two columns, w wide.
-    void SliderDrawing(float x, float y, float w) const
+    // ... and of the classic ones: their sliders, w wide, in the height of the others.
+    void SliderDrawing(int tool, float x, float y, float w, float tall) const
     {
-        static const struct { const wchar_t* name; float at; } kRows[] = {{L"brightness", 0.28f}, {L"contrast", 0.12f}, {L"gamma", 0},
-            {L"shadows", 0.45f}, {L"highlights", -0.35f}, {L"red", 0}, {L"green", 0}, {L"blue", -0.15f}, {L"hue", 0}, {L"saturation", 0.2f}};
-        constexpr float kStep = 40, kName = 74;
-        const float column = (w - 48) * 0.5f;
-        for (int i = 0; i < int(std::size(kRows)); ++i) {
-            const float left = x + float(i / 5) * (column + 48), at = y + 22 + float(i % 5) * kStep;
-            const float from = left + kName, to = left + column, mid = (from + to) * 0.5f, knob = mid + kRows[i].at * (to - from) * 0.5f;
-            Text(kRows[i].name, kHfSmall, left, at - 8, kName, 16, kDim);
+        static const struct Row { const wchar_t* name; float at, zero; } kLight[] = {{L"brightness", 0.2f, 0}, {L"contrast", 0.35f, 0}},
+            kTone[] = {{L"exposure", 0.1f, 0}, {L"black", -0.86f, -1}, {L"gamma", 0.15f, 0}, {L"white", 0.8f, 1},
+            {L"shadows", 0.45f, 0}, {L"midtones", 0, 0}, {L"highlights", -0.35f, 0}},
+            kColor[] = {{L"temperature", 0.18f, 0}, {L"tint", 0, 0}, {L"red", 0.12f, 0}, {L"green", 0, 0}, {L"blue", -0.15f, 0}, {L"hue", 0, 0}, {L"saturation", 0.2f, 0}};
+        constexpr float kName = 74;
+        const Row* const rows = tool == 0 ? kLight : tool == 1 ? kTone : kColor;
+        const int count = tool == 0 ? int(std::size(kLight)) : tool == 1 ? int(std::size(kTone)) : int(std::size(kColor));
+        const float pitch = std::min(tall / float(count), 34.0f);
+        for (int i = 0; i < count; ++i) {
+            const float at = y + pitch * (float(i) + 0.5f);
+            const float from = x + kName, to = x + w, mid = (from + to) * 0.5f, half = (to - from) * 0.5f, knob = mid + rows[i].at * half, zero = mid + rows[i].zero * half;
+            Text(rows[i].name, kHfSmall, x, at - 8, kName, 16, kDim);
             Line(from, at, to, at, Gray(kLine));
-            Line(mid, at - 4, mid, at + 4, Gray(kLine));
-            if (kRows[i].at != 0) Line(mid, at, knob, at, Gray(kInk), 1.8f);
+            Line(zero, at - 4, zero, at + 4, Gray(kLine));
+            if (knob != zero) Line(zero, at, knob, at, Gray(kInk), 1.8f);
             Circle(knob, at, 6, Gray(0));
             Circle(knob, at, 6, Gray(1), 1.8f);
         }
@@ -350,12 +354,12 @@ struct Hud::HelpCanvas {
         for (int i = 0; i < 4; ++i) {
             const HelpTool& t = v.tools[i];
             if (t.title.empty()) continue;
-            const float x = float(i) * (kCard + 24), wide = v.classic && i == 0 ? 3 * kCard + 2 * 24 : kCard;  // (the place of three)
+            const float x = float(i) * (kCard + 24);
             const float cap = t.key.empty() ? 0.0f : Cap(t.key, x, kHeader + 10) + 9;
-            Text(t.title, kHfHead, x + cap, kHeader, wide - cap, 19, kInk);
-            if (v.classic && i == 0) SliderDrawing(x, kHeader + 30, wide - 24);
+            Text(t.title, kHfHead, x + cap, kHeader, kCard - cap, 19, kInk);
+            if (v.classic && i < 3) SliderDrawing(i, x, kHeader + 30, kCard - 24, kDraw);
             else ToolDrawing(i, x, kHeader + 30, kDraw);
-            Text(t.text, kHfText, x, kHeader + 30 + kDraw + 9, wide - 10, 72, kText, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            Text(t.text, kHfText, x, kHeader + 30 + kDraw + 9, kCard - 10, 72, kText, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
         constexpr float kColumn = (kWide - 2 * 36) / 3;
         for (size_t i = 0; i < v.groups.size() && i < 3; ++i) Group(v.groups[i], float(i) * (kColumn + 36), kHeader + kDraw + 132, kColumn);

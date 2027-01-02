@@ -124,7 +124,7 @@ static void SavedExif(const SourceMeta* meta, const Image& img, Buffer& exif)
     if (!meta->exif.empty()) {
         exif.Resize(meta->exif.size());
         std::memcpy(exif.data(), meta->exif.data(), exif.size());
-        PatchExifForSave(exif, img.width, img.height);
+        PatchExifForSave(exif, img.width, img.height, meta->reframed);
     }
     if (meta->orientation > 1 && meta->orientation <= 8 && !SetExifTiffOrientation(exif, meta->orientation)) {
         exif.Clear();

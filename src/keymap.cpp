@@ -289,6 +289,16 @@ void Keymap::Merge(const wchar_t* section, const wchar_t* from, const wchar_t* i
     WritePrivateProfileStringW(section, from, nullptr, path.c_str());
 }
 
+void Keymap::Rename(const wchar_t* section, const wchar_t* from, const wchar_t* into)
+{
+    const std::wstring path = Path();
+    if (!Has(section, from)) return;
+    wchar_t buf[256];
+    GetPrivateProfileStringW(section, from, L"", buf, DWORD(std::size(buf)), path.c_str());
+    if (!Has(section, into)) WritePrivateProfileStringW(section, into, Trim(buf).c_str(), path.c_str());
+    WritePrivateProfileStringW(section, from, nullptr, path.c_str());
+}
+
 std::wstring Keymap::Value(const wchar_t* section, const wchar_t* item, const wchar_t* fallback)
 {
     const std::wstring path = Path();

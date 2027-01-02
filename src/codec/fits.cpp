@@ -23,10 +23,12 @@
 //
 // Point tags (Measure > Point tags, D) are kept in the file as a FITS REGION binary table (the ASC convention,
 // ASC-FITS-REGION-1.2, which DS9, CIAO and astropy's regions read): an extension EXTNAME = 'REGION' after the HDUs,
-// a POINT row for each tag at its pixel coordinates in the FITS convention (X to the right, Y up the rows as stored,
-// 1-based, the centre of the first pixel at 1, 1), and each row's label in the extension's header as TEXTn (outside
+// a row for each tag at its pixel coordinates in the FITS convention (X to the right, Y up the rows as stored,
+// 1-based, the centre of the first pixel at 1, 1): a POINT, or a BOX of its centre and R, its full width and height
+// (the column is there when there is a box); and each row's label in the extension's header as TEXTn (outside
 // ASCII: \uXXXX). Deneb takes a REGION table as its tags only when it is the file's last HDU and holds nothing but
-// points (one it can write again in place); else, and for a .fits.gz, the tags are in the XMP sidecar.
+// points and boxes not turned (one it can write again in place); else, and for a .fits.gz, the tags are in the XMP
+// sidecar.
 #include "codec/bayer.h"
 #include "codec/codec.h"
 #include "util.h"
@@ -1342,7 +1344,7 @@ std::wstring DecodeLabel(const std::string& s)
 // The REGION table Deneb takes as its tags (see the top of the file), and the page they are of.
 struct Region {
     size_t hdu = SIZE_MAX;      // the REGION extension (SIZE_MAX: none)
-    bool usable = false;        // the last HDU, points only: Deneb's to read and write
+    bool usable = false;        // the last HDU, points and upright boxes only: Deneb's to read and write
     std::vector<FitsTag> tags;  // normalised to the first page as shown
 };
 
@@ -1382,6 +1384,8 @@ Region FindRegion(const uint8_t* d, size_t n, const std::vector<Hdu>& hdus, uint
     for (const Column* c : {&x, &y})
         if (c->type != 'B' && c->type != 'I' && c->type != 'J' && c->type != 'K' && c->type != 'E' && c->type != 'D') return r;
     if (shape.found && shape.type != 'A') return r;
+    const auto number = [](const Column& c) { return c.type == 'B' || c.type == 'I' || c.type == 'J' || c.type == 'K' || c.type == 'E' || c.type == 'D'; };
+    const Column size = cols["R"], turn = cols["ROTANG"];
     // The labels: TEXTn, continued over CONTINUE cards (a string ending in '&'), from the header's own cards.
     std::map<uint64_t, std::string> texts;
     for (size_t p = t.header; p + kCard <= t.data; p += kCard) {
@@ -1402,13 +1406,20 @@ Region FindRegion(const uint8_t* d, size_t n, const std::vector<Hdu>& hdus, uint
     for (uint64_t i = 0; i < rows; ++i) {
         const uint8_t* row = rowsAt + i * rowBytes;
         std::string s = shape.found ? Upper(Trim(std::string(reinterpret_cast<const char*>(row + shape.at), size_t(shape.repeat)).c_str())) : "POINT";
-        if (s != "POINT") return {r.hdu, false, {}};  // other shapes, or an excluded point (!POINT): not Deneb's to rewrite
+        const bool box = s == "BOX" && size.found && number(size) && size.repeat >= 2 &&
+                         (!turn.found || (number(turn) && turn.repeat >= 1 && !(std::abs(Element(row, turn, 0)) > 1e-9)));
+        if (s != "POINT" && !box) return {r.hdu, false, {}};  // other shapes, or an excluded point (!POINT): not Deneb's to rewrite
         const double fx = Element(row, x, 0), fy = Element(row, y, yIndex);
         if (!std::isfinite(fx) || !std::isfinite(fy)) continue;
         FitsTag tag;
         tag.x = std::clamp((fx - 0.5) / w, 0.0, 1.0);
         const double down = (fy - 0.5) / h;  // up the rows as stored
         tag.y = std::clamp(flip ? 1 - down : down, 0.0, 1.0);
+        if (box) {
+            tag.w = Element(row, size, 0) / w;
+            tag.h = Element(row, size, 1) / h;
+            if (!(tag.w > 0) || !(tag.h > 0) || !std::isfinite(tag.w) || !std::isfinite(tag.h)) return {r.hdu, false, {}};
+        }
         if (const auto it = texts.find(i + 1); it != texts.end()) tag.label = DecodeLabel(it->second);
         r.tags.push_back(std::move(tag));
     }
@@ -1493,15 +1504,16 @@ void PutBE64(std::string& s, double v)
 // The REGION extension holding tags (as the top of the file says), padded to whole blocks.
 std::string RegionHdu(const std::vector<FitsTag>& tags, uint32_t w, uint32_t h, bool flip, size_t imageHdu)
 {
+    const bool boxes = std::any_of(tags.begin(), tags.end(), [](const FitsTag& t) { return t.w > 0; });
     std::string hdr;
     hdr += CardOf("XTENSION", Quoted("BINTABLE"), "binary table extension");
     hdr += CardOf("BITPIX", Fixed("8"), "8-bit bytes");
     hdr += CardOf("NAXIS", Fixed("2"), "a table");
-    hdr += CardOf("NAXIS1", Fixed("24"), "bytes in a row");
-    hdr += CardOf("NAXIS2", Fixed(std::to_string(tags.size())), "rows: point tags");
+    hdr += CardOf("NAXIS1", Fixed(boxes ? "40" : "24"), "bytes in a row");
+    hdr += CardOf("NAXIS2", Fixed(std::to_string(tags.size())), "rows: tags");
     hdr += CardOf("PCOUNT", Fixed("0"), "no heap");
     hdr += CardOf("GCOUNT", Fixed("1"), "one group");
-    hdr += CardOf("TFIELDS", Fixed("3"), "columns in a row");
+    hdr += CardOf("TFIELDS", Fixed(boxes ? "4" : "3"), "columns in a row");
     hdr += CardOf("TTYPE1", Quoted("SHAPE"), "region shape");
     hdr += CardOf("TFORM1", Quoted("8A"));
     hdr += CardOf("TTYPE2", Quoted("X"), "pixel coordinate: 1 is the first column's centre");
@@ -1510,6 +1522,11 @@ std::string RegionHdu(const std::vector<FitsTag>& tags, uint32_t w, uint32_t h, 
     hdr += CardOf("TTYPE3", Quoted("Y"), "pixel coordinate: 1 is the first row's centre");
     hdr += CardOf("TFORM3", Quoted("1D"));
     hdr += CardOf("TUNIT3", Quoted("pix"));
+    if (boxes) {
+        hdr += CardOf("TTYPE4", Quoted("R"), "a BOX's full width and height (0: a POINT)");
+        hdr += CardOf("TFORM4", Quoted("2D"));
+        hdr += CardOf("TUNIT4", Quoted("pix"));
+    }
     hdr += CardOf("EXTNAME", Quoted("REGION"), "name of this HDU");
     hdr += CardOf("HDUNAME", Quoted("REGION"));
     hdr += CardOf("HDUCLASS", Quoted("ASC"));
@@ -1520,9 +1537,9 @@ std::string RegionHdu(const std::vector<FitsTag>& tags, uint32_t w, uint32_t h, 
     hdr += CardOf("CONTENT", Quoted("REGION"));
     hdr += CardOf("CREATOR", Quoted("Deneb " DENEB_VERSION), "the program that wrote this HDU");
     CommentCards(hdr, Format("Point tags of the image in HDU %zu (%u x %u), one row each, put by Deneb (Measure > Point "
-                             "tags). X, Y: FITS pixel coordinates. TEXTn: the label of row n (\\uXXXX: a UTF-16 code unit "
+                             "tags). X, Y: FITS pixel coordinates%s. TEXTn: the label of row n (\\uXXXX: a UTF-16 code unit "
                              "outside ASCII, \\\\: a backslash).",
-                             imageHdu + 1, w, h));
+                             imageHdu + 1, w, h, boxes ? " (a BOX's centre)" : ""));
     for (size_t i = 0; i < tags.size(); ++i)
         if (!tags[i].label.empty()) StringCards(hdr, Format("TEXT%zu", i + 1), EncodeLabel(tags[i].label), Format("label of row %zu", i + 1));
     std::string end = "END";
@@ -1531,10 +1548,14 @@ std::string RegionHdu(const std::vector<FitsTag>& tags, uint32_t w, uint32_t h, 
     hdr.resize((hdr.size() + kBlock - 1) / kBlock * kBlock, ' ');
     std::string data;
     for (const FitsTag& t : tags) {
-        data += "POINT   ";
+        data += t.w > 0 ? "BOX     " : "POINT   ";
         PutBE64(data, std::clamp(t.x, 0.0, 1.0) * w + 0.5);
         const double down = flip ? 1 - std::clamp(t.y, 0.0, 1.0) : std::clamp(t.y, 0.0, 1.0);
         PutBE64(data, down * h + 0.5);
+        if (boxes) {
+            PutBE64(data, t.w * w);
+            PutBE64(data, t.h * h);
+        }
     }
     data.resize((data.size() + kBlock - 1) / kBlock * kBlock, '\0');
     return hdr + data;

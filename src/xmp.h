@@ -38,12 +38,21 @@ struct XmpLine {
     std::wstring label, value;  // "Keywords", "sunset, beach"
 };
 
-// A point tag: a spot of the image normalised (0..1) to the whole image as Deneb shows it unturned (EXIF
-// orientation applied, as other programs show the photo; MWG regions are of that image), with a short label.
+// A tag: a spot of the image, or a rectangle round its centre x, y, normalised (0..1) to the whole image as Deneb
+// shows it unturned (EXIF orientation applied), with a short label. (The MWG means the image as stored, before that
+// turn: Deneb's own tags have been kept as shown since they came, and stay so.)
 struct XmpTag {
     double x = 0, y = 0;
     std::wstring label;
+    double w = 0, h = 0;  // both 0: a point
+    bool IsArea() const { return w > 0 && h > 0; }
     bool operator==(const XmpTag&) const = default;
+};
+
+// An area another program keeps (a region with a Type: a face, a pet), where it is on the image as shown.
+struct XmpArea {
+    double x = 0, y = 0, w = 0, h = 0;  // the centre and the size, as XmpTag
+    std::wstring name, type;
 };
 
 class Xmp {
@@ -89,24 +98,39 @@ public:
     // cameraRaw false (a CMYK picture: its curves and balance are of the inks' light, not R G B): Deneb's own fields
     // alone, and Camera Raw settings Deneb wrote before are taken out.
     void SetAdjustment(const AdjustSet& set, bool cameraRaw = true);
+    // The original: the adjustment kept here before the one there is now (deneb:Original, a structure of the same
+    // fields; no other program applies it), to go back to. The one there is now is none beside itself: an Original
+    // that says the same goes, here and in SetAdjustment. SetOriginal of an empty set: removed.
+    bool Original(AdjustSet& out) const;
+    void SetOriginal(const AdjustSet& set);
     // The Camera Raw settings are Deneb's own (written with the adjustment, unchanged since).
     bool DenebCameraRaw() const;
-    // Deneb's own fields (rating, label, the adjustment with its Camera Raw settings, the point tags) as from has
+    // Deneb's own fields (rating, label, the adjustment with its Camera Raw settings, the original, the point tags) as from has
     // them, the rest of this packet left as it is: what is written into a sidecar another program keeps too.
     void TakeOwnFields(const Xmp& from);
     // The adjustment and the point tags from older where this packet has none: a sidecar another program made
     // anew beside Deneb's (darktable's at its import) does not have them.
     void FillOwnFields(const Xmp& older);
-    // The point tags: the MWG regions that are points (no width or height). Regions with an area (faces, ...)
-    // are left as they are by SetTags. w x h: the image, written as the regions' AppliedToDimensions.
+    // The tags: the MWG regions that are points (no width or height) and the areas that say no Type. Those with one
+    // (Face, Pet, Focus, BarCode) are what other programs found: SetTags leaves them as they are, and leaves what
+    // else a tag's region says (a description, ...) in it. w x h: the image, written as the regions'
+    // AppliedToDimensions (not beside other programs' areas, whose place it tells of).
     std::vector<XmpTag> Tags() const;
     void SetTags(const std::vector<XmpTag>& tags, uint32_t w, uint32_t h);
+    // Other programs' areas on the image as shown, w x h, which its file's orientation (EXIF-style; 1: none, or not
+    // known) turned so. They are of the image as stored, as the MWG has it, unless the file says otherwise
+    // (AppliedToDimensions); one whose place cannot be told is left out, and the camera's focus (Type Focus).
+    std::vector<XmpArea> Areas(int orientation, uint32_t w, uint32_t h) const;
+    // Those areas put where they are on the image as shown (their turn undone, as MapRegions and a file written
+    // upright take them), and back to what a file holds whose orientation tag is orientation.
+    void AreasAsShown(int orientation, uint32_t w, uint32_t h);
+    void AreasAsStored(int orientation);
     // xmp:MetadataDate (and the toolkit name): set on every write.
     void Touch();
     bool Empty() const;  // no property at all
     bool Bare() const;   // nothing but what Touch writes (xmp:MetadataDate)
-    // Every MWG region (point tags and areas) moved by map: its centre x, y and size w, h (0 for a point),
-    // normalised, in and out; false leaves it out. The regions' AppliedToDimensions become w x h.
+    // Every MWG region (tags and other programs' areas) moved by map: its centre x, y and size w, h (0 for a
+    // point), normalised, in and out; false leaves it out. The regions' AppliedToDimensions become w x h.
     void MapRegions(const std::function<bool(double& x, double& y, double& w, double& h)>& map, uint32_t w, uint32_t h);
     // What describes the pixels as they were (tiff:Orientation, the sizes): gone, for pixels written anew.
     void DropPixelFields();

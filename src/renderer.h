@@ -6,6 +6,7 @@
 #include "codec/nvj2k.h"
 #include "image.h"
 #include "tilefetch.h"
+#include "upscale/api.h"
 
 #include <d3d11_4.h>
 #include <dxgi1_4.h>
@@ -13,6 +14,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -74,6 +76,8 @@ struct GpuImage : std::enable_shared_from_this<GpuImage> {
     std::atomic<uint64_t> residentBytes{0};  // streamed: video memory of the tiles uploaded on demand (UI thread)
     uint64_t fitMost = 0;               // streamed: the level fit-to-window needs is uploaded ahead and kept up to this
     uint64_t lastDrawn = 0;             // streamed: the frame that last drew it (UI thread)
+    uint64_t fitConv = 0;               // the ColorConversion (its id) reach was measured for, when it was first drawn with it
+    GamutFit reach;                     // how far its colours lie outside the monitor's (ColorConversion::FitOf)
     // A picture too large for the memory (Image::tiles): its Image is level baseShift of the pyramid, the finer ones are read
     // from its file as they are drawn. 0 and null: the Image is level 0.
     uint32_t baseShift = 0;
@@ -112,9 +116,17 @@ struct GpuPlanes {
     }
 };
 
-// Zoom filter. It always applies zoomed out; zoomed in only while the pixel grid is off (with the grid on,
-// magnification is nearest-neighbour: pixels stay pixels).
-enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell, Lanczos };
+// How the image's pixels are put together: ViewState::filter below 100%, ViewState::inFilter above it.
+enum class ZoomFilter : uint32_t { Nearest, Linear, CatmullRom, Mitchell, Lanczos, Bicubic };
+constexpr uint32_t kZoomFilterCount = 6;
+// The finer ones, softest first: what ZoomIn::Smooth can be made with.
+constexpr ZoomFilter kSmoothFilters[] = {ZoomFilter::Mitchell, ZoomFilter::CatmullRom, ZoomFilter::Bicubic, ZoomFilter::Lanczos};
+
+// How the image looks zoomed in (Deneb.ini zoom-in), from its bare pixels to the finest picture of them, one at a time:
+// the pixels with the grid and their values, with the grid, alone; blended linearly, or with a finer kernel;
+// what is on screen drawn finer by the network from 150% up (upscaleview.cpp), and Smooth where it is not.
+enum class ZoomIn : uint32_t { Values, Grid, Nearest, Linear, Smooth, Upscaled };
+constexpr uint32_t kZoomInCount = 6;
 
 struct ViewState {
     // The image as shown: rotated / flipped by orientation (EXIF-style 1..8, see ApplyOrientation). originX / originY
@@ -142,9 +154,11 @@ struct ViewState {
     // a pixel at or above clipHi / at or below clipLo (native units) is painted ClipColor (colormap.h).
     bool clipHiOn = false, clipLoOn = false;
     double clipHi = 0, clipLo = 0;
+    // Zoomed in: as ZoomIn has it (App::ApplyZoomIn). The grid and the values are drawn from 800% up.
     bool grid = true;
     bool values = true;
-    ZoomFilter filter = ZoomFilter::CatmullRom;
+    ZoomFilter inFilter = ZoomFilter::Nearest;
+    ZoomFilter filter = ZoomFilter::CatmullRom;  // zoomed out
     float lo[4] = {0, 0, 0, 0};       // window per display channel (native units)
     float hi[4] = {255, 255, 255, 255};
     // Midtones balance per colour channel after the window (auto stretch, stretch.h): 0.5 linear, below it brighter.
@@ -173,17 +187,19 @@ public:
     ID3D11DeviceContext* Context() const { return context_.Get(); }  // immediate context (main thread)
     IDXGISwapChain1* SwapChain() const { return swapChain_.Get(); }
     std::string AdapterName() const { return adapterName_; }
+    bool Discrete() const { return discrete_; }  // memory of its own: not the GPU in the processor
     const OutputInfo& Output() const { return output_; }
 
     // HDR output. QueryDisplay reads the monitor under the window (Windows HDR on, peak luminance from
-    // IDXGIOutput6::GetDesc1, SDR white level from DisplayConfig); it is only called while an HDR image is shown,
-    // so SDR sessions never pay for it. SetHdrOutput switches the swap chain between BGRA8 (SDR) and FP16 scRGB
-    // (DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709); it stays SDR unless the display is HDR.
+    // IDXGIOutput6::GetDesc1, SDR white level from DisplayConfig); it is only called while an HDR image is shown, or a picture
+    // in wide colours on a monitor Windows manages, so SDR sessions never pay for it. SetOutput switches the swap chain
+    // between BGRA8 (SDR) and FP16 scRGB (DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709).
     void QueryDisplay();
     // Whether the outputs are still as QueryDisplay read them (IDXGIFactory1::IsCurrent; a laptop's peak follows its
     // brightness). True before the first.
     bool DisplayCurrent() const { return displayForced_ || !displayFactory_ || displayFactory_->IsCurrent(); }
-    void ForceHdrDisplay(float peakNits, float sdrWhiteNits);  // testing on SDR monitors (--hdr-display)
+    // Testing on SDR monitors (--hdr-display): an HDR display; peakNits 0: an SDR one with Auto Colour Management.
+    void ForceHdrDisplay(float peakNits, float sdrWhiteNits);
     bool DisplayIsHdr() const { return display_.hdr; }
     // The same before the display was read, for the first frame of an HDR image: asked of Windows' display
     // configuration for the monitor under window, without DXGI (0.2 ms).
@@ -191,7 +207,11 @@ public:
     // The display's headroom for a gain map (codec/gainmap.h): log2 of its peak over its SDR white; 0 for an SDR one.
     float DisplayHeadroom() const { return display_.hdr && display_.peakNits > display_.sdrWhiteNits ? std::log2(display_.peakNits / display_.sdrWhiteNits) : 0.0f; }
     float DisplaySdrWhiteNits() const { return display_.sdrWhiteNits; }
-    bool SetHdrOutput(bool on);
+    // Its red, green, blue and white (CIE xy) as DXGI names them, zeros when it was not read.
+    const float (&DisplayPrimaries() const)[4][2] { return display_.primaries; }
+    // hdrImage: an HDR image is shown. wide: a picture goes out in the monitor's own colours, by this matrix from its linear
+    // light to scRGB's (DisplayColor::toScRgb); null: none does. Which of the two it is now: Output().
+    void SetOutput(bool hdrImage, const float (*wide)[3]);
     // Colour management (colorprofile.h): the table the image shader converts the image's colours to the monitor's
     // with, after the display window, on the SDR swap chain (null: drawn as stored). Main thread only.
     void SetColorConversion(const std::shared_ptr<const ColorConversion>& conv);
@@ -242,8 +262,31 @@ public:
     void BeginFrame(float r, float g, float b);
     // adjust: curves, brightness / contrast drawn on top of the pixels (null: none), see adjust.h; curve: its curve
     // table when adjust->curve is set.
+    // upscaled: parts of the image 4 times larger (upscaleview.cpp), null where there is none, drawn over it one after the
+    // other: their places in pixels of the image times 4.
+    using UpscaledParts = std::array<GpuTile*, kUpscaleModels>;
+    // How the last picture drawn had its colours brought into the monitor's by the conversion (off: all inside, or clipped).
+    const GamutFit& DrawnFit() const { return fit_; }
     void DrawImage(GpuImage& gpu, const Image& img, const ViewState& v, const AdjustConstants* adjust = nullptr,
-                   const CurveTable* curve = nullptr);
+                   const CurveTable* curve = nullptr, const UpscaledParts& upscaled = {});
+    // Images beside the one on screen in the same frame (the frames before and after it: strip.cpp). KeepBeside first, with
+    // the image DrawImage is about to draw: the streamed ones among them keep their tiles, those of the last frame that are
+    // in neither let theirs go. Then each with DrawBeside, after DrawImage: what it asks for is added to StreamPending and
+    // StreamAwaited, and DrawnFit stays the image's. In the colours SetColorConversion has by then.
+    void KeepBeside(const GpuImage* shown, const std::vector<GpuImagePtr>& images);
+    void DrawBeside(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve);
+    // The whole of the image just drawn once more, small, over it: at its own zoom, its top left corner at (left, top)
+    // (the navigator). With the view's colours and turn, never its grid, values, sites or upscaled parts. A streamed image from
+    // the levels that always stay on the GPU: no tile is asked for or let go for it.
+    void DrawOverview(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
+                      float left, float top, double zoom);
+    // For upscaling: the full-resolution pixels `part` of an image (8-bit, no mosaic) as one texture for another device
+    // (OpenSharedResource; its keyed mutex is at key 1). All of `need`, in it,
+    // must be on the GPU (as it is once drawn); what is around it is cut where a streamed image's tiles are not. Main
+    // thread only.
+    bool CopyPart(const GpuImage& gpu, const PixelRect& need, PixelRect& part, ComPtr<ID3D11Texture2D>& tex, std::string& err);
+    // A texture of another device on this adapter (UpscaleAnswer::result), to draw: its keyed mutex is taken, with key 1, and kept.
+    bool OpenShared(ID3D11Texture2D* theirs, GpuTile& tile, std::string& err);
     void Present();
     // Present found the device lost (removed, or reset by its driver: an update, a recovery from a hang): nothing
     // drawn reaches the screen any more, and Present does nothing from then on. Direct3D is not made anew within
@@ -263,10 +306,10 @@ public:
     // texture of the window's size of its own, as on an SDR display with conv's colours (the image's into sRGB; null:
     // as stored), and its rectangle (x, y, w, h) read back: 8-bit RGB, top-down. The window's frame, swap chain and
     // colour table are left as they were. Main thread only. partial: a streamed image's tiles for the view were not
-    // all on the GPU yet (drawn from a coarser level, as the window would be).
+    // all on the GPU yet (drawn from a coarser level, as the window would be). more: draws the images beside it there too.
     bool RenderView(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust, const CurveTable* curve,
                     const std::shared_ptr<const ColorConversion>& conv, UINT x, UINT y, UINT w, UINT h, std::vector<uint8_t>& rgb,
-                    bool& partial);
+                    bool& partial, const std::function<void()>& more = {});
 
     // Brightness / contrast baked in on the GPU (compute shader, feature level 11+): reads the tiles of gpu (the
     // image img) and writes the rectangle (x, y, w, h) of it into planes. Main thread only. False, with err, when
@@ -303,6 +346,7 @@ private:
         // reduced level (a preview, a level of a streamed image) the full size over its scale, as the levels finer
         // than it see the image.
         double extentW = 0, extentH = 0;
+        float leastScale = 0.5f;  // gLeastScale (image.hlsl)
     };
     bool EnsurePipeline();
     bool EnsureCompute();
@@ -315,12 +359,20 @@ private:
     bool BindRawState(const RawBayer& bayer, ID3D11ShaderResourceView* toneSrv);
     void CreateRenderTarget();
     // Draws the tiles of grid that are on the GPU. mips: the image whose reduced levels may be built and read
-    // (null: grid is a level of a streamed image, drawn as it is). userGrid: the pixel grid setting (v.grid may be
-    // forced off for a preview or a reduced level, and resampling still follows the user's). rawLevel: tiles of this
-    // grid hold 1-ch Bayer mosaics (t.srv) rather than RGBA16.
-    void DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, bool userGrid, const AdjustConstants* adjust,
+    // (null: grid is a level of a streamed image, drawn as it is). rawLevel: tiles of this grid hold 1-ch Bayer mosaics
+    // (t.srv) rather than RGBA16.
+    void DrawTiles(const TileGrid& grid, GpuImage* mips, const Image& img, const ViewState& v, const AdjustConstants* adjust,
                    bool rawLevel, ID3D11ShaderResourceView* rawToneSrv, bool gpuIsRaw);
+    // An image that is on the GPU whole.
+    void DrawWhole(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
     void DrawStreamed(GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
+    // Level l of a streamed image, as an image of its own: 2^shift pixels of the image per pixel, no grid or values on a
+    // reduced one. haveSource: img is the image it was made from.
+    void DrawLevel(GpuImage& gpu, StreamLevel& l, const Image& img, const ViewState& view, const AdjustConstants* adjust, bool haveSource);
+    // An adjustment's curve blocks in t10, beside the tiles (t0..t9). Without them (the buffer could not be made) the image is
+    // drawn without curves rather than through an empty table: the adjustment to draw with, `without` filled for that.
+    const AdjustConstants* BindCurves(const AdjustConstants* adjust, const CurveTable* curve, AdjustConstants& without);
+    void DrawUpscaled(GpuTile& part, const GpuImage& gpu, const Image& img, const ViewState& view, const AdjustConstants* adjust);
     // The pyramid of a streamed image and its pinned levels; null with err empty when img is not worth streaming.
     GpuImagePtr UploadStreamed(const Image& img, std::string& err, const UploadAhead* ahead) const;
     // Makes the texture of tile t of level l of a streamed image (any thread); src: the image the GpuImage was made
@@ -388,6 +440,12 @@ private:
     ComPtr<ID3D11RasterizerState> raster_;
     ComPtr<ID3D11ShaderResourceView> glyphSrv_;
     std::shared_ptr<const ColorConversion> colorConv_;  // SetColorConversion
+    struct ConversionSrv {  // the tables last used on the GPU: pictures of two profiles in one frame change them several times in it
+        std::shared_ptr<const ColorConversion> conv;
+        ComPtr<ID3D11ShaderResourceView> srv[3];
+    };
+    std::vector<ConversionSrv> convSrvs_;
+    GamutFit fit_;                                      // of the picture being drawn, through it
     ComPtr<ID3D11ShaderResourceView> colorSrv_[3];      // its table (t11, 3D), curves in (t12) and out (t13)
     // A CMYK image's inks -> sRGB (t15, image.hlsl CmykColor): the table last drawn with, made when it changes.
     ID3D11ShaderResourceView* CmykSrv(const std::shared_ptr<const CmykTable>& table);
@@ -403,11 +461,14 @@ private:
     std::atomic<UINT> viewW_{0}, viewH_{0};  // width_, height_ for other threads (the fit-to-window level of a streamed image)
     UINT maxTexture_ = 16384;
     std::string adapterName_;
-    OutputInfo output_;   // SDR unless an HDR image is shown on an HDR display
+    bool discrete_ = false;
+    OutputInfo output_;   // SDR unless an HDR image is shown on an HDR display, or a wide one where Windows manages colour
+    float wide_[3][3] = {};  // with output_.wide: SetOutput's matrix
     struct DisplayInfo {
         bool hdr = false;
         float peakNits = 1000;
         float sdrWhiteNits = 80;
+        float primaries[4][2] = {};
         HMONITOR monitor = nullptr;
     } display_;
     bool displayForced_ = false;
@@ -421,6 +482,11 @@ private:
     double awaitedSince_ = 0;  // when a frame first lacked tiles still in the image's file (0: none lacks any); for the log
     std::function<void()> tilesRead_;
     std::weak_ptr<GpuImage> lastStreamed_;  // the streamed image last drawn: the others keep no tiles but those of FitLevel
+    std::vector<std::weak_ptr<GpuImage>> beside_;  // ... and those KeepBeside has
+    bool drawingBeside_ = false;            // DrawBeside: a smaller share of the budget than the image on screen's
+    double streamSpentMs_ = 0;              // this frame's uploads so far: one time for all of its images
+    bool Beside(const GpuImage* gpu) const;
+    GamutFit FitOf(GpuImage& gpu, const Image& img) const;
     Buffer streamScratch_;                  // a level-1 tile, reduced from the image on the CPU
 };
 

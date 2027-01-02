@@ -100,6 +100,7 @@ void InitThread()
     HMODULE m = LoadLibraryExW(L"nvjpeg2k_0.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!m) m = LoadLibraryW(L"nvjpeg2k_0.dll");
     if (!m) { SetState(State::Unavailable, "nvjpeg2k_0.dll not found"); return; }
+    const double tLib = NowMs();
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || count <= 0) {
         SetState(State::Unavailable, "no CUDA device / driver");
@@ -107,10 +108,12 @@ void InitThread()
     }
     cudaDeviceProp prop{};
     cudaGetDeviceProperties(&prop, 0);
+    const double tCuda = NowMs();
     if (cudaSetDevice(0) != cudaSuccess || cudaFree(nullptr) != cudaSuccess) {
         SetState(State::Unavailable, "CUDA context creation failed");
         return;
     }
+    const double tContext = NowMs();
     auto* s = new Session;
     bool ok = cudaStreamCreateWithFlags(&s->stream, cudaStreamNonBlocking) == cudaSuccess &&
               nvjpeg2kCreateSimple(&s->handle) == NVJPEG2K_STATUS_SUCCESS &&
@@ -123,7 +126,8 @@ void InitThread()
     }
     g_session = s;
     g_initMs = NowMs() - t0;
-    Log("nvJPEG2000 ready on %s in %.1f ms", prop.name, g_initMs);
+    Log("nvJPEG2000 ready on %s in %.1f ms (library %.1f, CUDA %.1f, its context %.1f, decoder %.1f)", prop.name, g_initMs,
+        tLib - t0, tCuda - tLib, tContext - tCuda, NowMs() - tContext);
     SetState(State::Ready, Format("%s, init %.0f ms", prop.name, g_initMs));
     // Watch the GPU's load from now on: while other programs keep it busy, decodes may go to the CPU.
     char bus[32] = {};

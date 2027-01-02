@@ -31,13 +31,17 @@ icons turned and flipped as the image is.
   take, in `H` a handle's two values when on one; in `C` a right-click removes the point under the pointer
   instead).
 - **Close** it with the same key, the same icon or `Esc`. Pressing another panel's key opens that panel instead.
+- **Keep the histogram beside it**: a measure tool stays open beside a colour panel. With the region statistics (`N`) the
+  histogram follows the adjustment, with the file's own behind it, faint.
 
-Each panel keeps its own values. Settings > View > Adjust tool icons hides the icon bar; the keys and the menu still open
-the panels, where the bar was.
+Each panel keeps its own values. The icons come up when the pointer rests at the right edge of the window, and stay while a
+panel is open. Settings > View > Adjust tool icons keeps them there always, or hides them for good.
 
-**Sliders instead**: with Settings > View > Adjust panel style on *Classic*, `B`, `H` and `J` open one panel with a slider
-for each value: brightness, contrast, gamma, shadows, highlights, red, green, blue, hue and saturation. The values are the
-same ones, so what this page says about them holds there too ([its mouse and keys](keys.md)).
+**Sliders instead**: with Settings > View > Adjust panel style on *Classic*, `B` opens sliders for brightness and
+contrast, `H` for exposure, black, gamma, white, shadows, midtones and highlights, and `J` for temperature, tint, red,
+green, blue, hue and saturation. `C` stays as it is. Two sets of sliders are linked: exposure moves black and white with it,
+and temperature and tint move red, green and blue; the other way round as well.
+The values are the same ones, so what this page says about them holds there too ([mouse and keys](keys.md)).
 
 ## 2. Brightness and contrast (`B`)
 
@@ -74,8 +78,9 @@ handle goes up and bends at the bright end with the white one. The faint line is
 it, the filled one as it comes out, so you see what each move does to it (`B` shows there too). A red bar at the right and a blue one at the left grow with how much ends up
 white or black, with the share at the top.
 
-- **Exposure**: drag where there is no handle. Black and white move together (left brightens), and the EV right of
-  the title changes with them. The wheel over the strip steps it by a third of an EV.
+- **Exposure**: drag where there is no handle. Black and white move together (left brightens, right darkens), and the EV
+  right of the title changes with them. The wheel over the strip steps it by a third of an EV. Below 0 EV the white
+  point lies past 1.0, and the photo's white comes out gray.
 - **Auto**: puts black and white where 0.1 % of the photo is darker and lighter (0.2 % or 0.5 % in Settings > Colour,
   or a right-click on Auto).
 - **Exact values**: press the middle button on a handle and type its two values, as `0.02, 15` (the white point also
@@ -106,6 +111,8 @@ magenta clockwise. Inside the ring is a white circle. `U`, the key of the hue pa
 - **R G B**: click or drag inside the circle. Towards a colour of the ring adds that colour, and towards the
   opposite side takes it away. Warmer is towards orange, between red and yellow. Cooler is towards blue. Red, green
   and blue each go from −100 to +100: a channel is +100 on its own colour of the ring.
+- **Colour temperature**: turn the wheel over the circle. Up is warmer, a step of 50 K (larger steps above 7000 K),
+  ten with Ctrl. Right of the title stands the temperature and the tint that red, green and blue make now. See below.
 - **Hue**: press on the ring and drag it round. Every hue turns as far as the pointer goes round, from −180° to 180°.
   The mark across the ring shows the colour red becomes.
 - **Saturation**: press on the white circle inside the ring and drag it in or out. Larger is more vivid, smaller is
@@ -117,6 +124,22 @@ and blue.
 
 Here the harbour gets a warmer, late-afternoon light (`R+20 B−20`). With Shift, the handle keeps to one line through
 the centre (red–cyan, green–magenta or blue–yellow), so one channel gains what the other two lose.
+
+**Temperature and tint.** They are not stored beside red, green and blue. They are those three, read as the light the
+photo was taken in. Setting a temperature works out the three gains that turn that light into neutral white, and moving
+red, green or blue by hand changes the temperature shown. The file keeps red, green and blue only.
+
+- **6500 K, tint 0** is the photo as it is: the camera's white balance, already in its pixels. The number tells how the photo
+  is changed, not what the camera was set to.
+- A photo that is too orange, taken under lamps, needs a lower number, as 3200 K. One that is too blue, taken in the shade,
+  needs a higher one, as 7500 K.
+- **Tint** goes across the temperature: positive adds magenta, negative adds green. It takes out the green of fluorescent lamps.
+  With the circle, drag the point off the temperature line.
+- The line through the circle, from blue to orange, is where the temperatures without a tint lie. It is a curve: at 4000 K
+  red goes to −69, green to −18 and blue to +91. Moving only red and blue by the same amount would leave a green cast.
+- From 2500 K to 50000 K. Low temperatures need more than ±100 of a channel; the number then shows the real value, and the
+  slider or the handle stands at its end. An image in linear light (a linear float TIFF, EXR or FITS) needs stronger gains
+  for the same light, so it stops at about 3400 K.
 
 ![The same harbour more vivid: the circle dragged out to saturation +30](images/guide-u.webp)
 
@@ -172,7 +195,7 @@ Drag any curve to refine the result. `T` replaces the curves it adjusts, and `Ct
 
 ![The face alone made warmer inside a selection](images/guide-roi.webp)
 
-1. Right-drag over the part to adjust (or Shift+drag) to select it.
+1. Right-drag over the part to adjust (or Ctrl+drag) to select it.
 2. Open a panel and adjust. Only the selection changes. Its outline stays on screen while a panel is open, and its
    values are written under it (`RGB +26 −5 −21`).
 3. To adjust the whole photo again, press `Esc` to close the panel, then `Esc` again to clear the selection.
@@ -187,8 +210,13 @@ outline. `T` and the histogram under `C` use the selection too.
 - **Compare**: hold `` ` `` (the key left of `1`) to see the photo without its adjustments. Let go, and they are back.
 - **Undo**: each press in a panel is one step. `Ctrl+Z` undoes it and `Ctrl+Y` redoes it. `Esc` while you are still
   dragging takes that drag back.
+- **Go back to the original**: a photo that already had an adjustment in its XMP when you opened it keeps that one as its
+  *original*; for any other photo it is the first one you save with *Keep in the XMP*. Adjust and save as often as you like:
+  the original stays in the XMP beside the latest. The buttons **None**, **Original** and **Current** below each panel, or
+  ``Shift+` ``, switch between the three, and a thin line with a soft dark glow in the panel shows where the original stood
+  (on a slider, a small pointer above the line). `Ctrl+S` with the original on makes it the photo's adjustment again.
 - **Start again**: `Ctrl+R` (Adjust > Clear all colour adjustments) clears every adjustment of the photo, its curves and regions
-  included. `Ctrl+Z` brings them back.
+  included. `Ctrl+Z` brings them back. The original in the XMP stays there, also when you save.
 - **The same look on other photos**: `E` puts your last edit on the photo on screen. To keep an edit for later, press
   `Ctrl+Shift+E` (Adjust > Colour presets > Save as colour preset ...) and give it a name; `Shift+E` and its number
   put it on another photo ([what a preset holds](keys.md#colour-presets)). For many photos at once, select them in the
@@ -209,8 +237,33 @@ outline. `T` and the histogram under `C` use the selection too.
 The panels can be used in any order. The photo always goes through them in this order: curves, then tone levels,
 then brightness / contrast, and last RGB balance, hue and saturation.
 
+## 9. The colours of your monitor
+
+The steps above change the photo. This one is about showing it right, and Deneb does it by itself.
+
+- **Two profiles**: the photo's says what its numbers mean (sRGB, Display P3, Adobe RGB ...), and it is inside the file. The
+  monitor's says which colours the screen makes: an `.icc` or `.icm` file (the same thing under two names) that Windows
+  keeps. Deneb converts from the one to the other. The info panel (`I`) names the
+  photo's, and with its debug lines (Settings > View) the monitor's too, and what is done.
+- **You need to do nothing** when Windows has the right profile for the monitor, from its maker's driver or from a calibration.
+- **Colours look too strong?** A wide-gamut monitor Windows has no profile for. Choose *What the monitor says* in Settings >
+  Colour > Monitor colours, or the mode the monitor is set to in its own menu (sRGB, Display P3, Adobe RGB).
+- **You have an `.icc` or `.icm` file**: give it to Windows (Settings > Display > Color profile), so that every program uses
+  it, or to Deneb alone in Settings > Colour > Monitor profile.
+
+![Rows of colours getting stronger to the right, clipped on the left picture and fitted on the right one](images/gamut-fit.webp)
+
+A phone's photo or an HDR one can hold colours the monitor cannot show. Cut off at the edge (left), strong colours run
+together into one flat patch and change their hue. Deneb brings them in softly instead (right): the shades stay, for a
+little less strength. It measures each picture first and does no more than that one needs, so a photo whose colours all fit
+is not touched. Settings > Colour > *Colours beyond the monitor* > *Clip* gives the left one.
+
+With HDR or Auto colour management on in Windows, Windows converts the colours, and there is no profile to choose. A Display P3
+or Adobe RGB photo still shows its own colours, as far as the monitor has them. If such photos look too pale or too strong
+there, the monitor describes itself wrongly: name its colours in Monitor colours.
+
 ---
 
 The photos are CC0 from Wikimedia Commons: "Restaurants, Place du Tertre, Paris 30 September 2019", "Sugarloaf Cable
 Car viewed from Rio de Janeiro, Brazil" and "Bourtzi castle harbour Karystos Euboea Greece". The portrait is
-AI-generated. The pictures are made by `tools/make_color_guide.py`.
+AI-generated. The pictures are made by `tools/make_color_guide.py`; the colour rows are drawn by Deneb too.

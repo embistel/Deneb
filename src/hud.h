@@ -77,25 +77,46 @@ public:
     static constexpr wchar_t kIconFile = L'f', kIconFolder = L'd', kIconNone = L' ';
     // Stars (\u2605 \u2606, a rating) are drawn gold; Stars() are where those of the last panel were drawn, in order.
     // A dot (\u25CF) before a colour label's name (Red, Yellow, Green, Blue, Purple) is drawn in that colour.
-    D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono);
+    struct PanelPlace;  // below
+    D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono, const PanelPlace* place = nullptr);
     const std::vector<D2D1_RECT_F>& Stars() const { return stars_; }
     const std::vector<D2D1_RECT_F>& Links() const { return links_; }
     // How many cells of the fixed-width font a top-left Panel's line has room for across the window.
     int PanelColumns();
     static constexpr wchar_t kStarOn = L'\u2605', kStarOff = L'\u2606';
     void CenterMessage(const std::wstring& text, bool error);
-    void Toast(const std::wstring& text, float alpha);
+    void Toast(const std::wstring& text, float alpha, float below = 0);  // below: clear of a panel that ends there
     // Work that takes a while (a save, a large file being read): its text over a bar, in a box centred above bottom.
     // The bar is filled to at; known false: the work is somewhere in [at, upTo), which a short segment sweeps to and
     // fro (seconds: any clock, in seconds).
     void ProgressBar(const std::wstring& text, double at, double upTo, bool known, double seconds, float bottom);
     void Selection(float x0, float y0, float x1, float y1, const std::wstring& label);
+    // The navigator's frame over the whole image drawn small in map (Renderer::DrawOverview): what is not on screen a little
+    // darker, what is (seen, inside map) outlined; hot: the pointer is on it or drags it.
+    void Navigator(const D2D1_RECT_F& map, const D2D1_RECT_F& seen, bool hot);
+    // Continuous frames (strip.cpp): a frame drawn from its thumbnail in box, turned as orientation has it, darker by dim (0..1);
+    // without one yet a plain box, with a ? when none can be made of it.
+    void StripPicture(const D2D1_RECT_F& box, const Thumb* thumb, int orientation, bool failed, float dim);
+    // Where a frame of them begins: a short line along its edge from the left (across: the strip runs from side to side, and the
+    // line goes down from the top) and its name small under it, in a dark glow. current: the one on screen, a little brighter.
+    void StripMark(const D2D1_RECT_F& box, const std::wstring& name, bool across, bool current);
+    // With the title bar hidden, what it had, over the picture's top while the pointer is there: the title, and the buttons
+    // for minimize, maximize (restore when maximized) and close. hot: the one under the pointer (0..2, -1 none); down: held.
+    struct TitleStripView {
+        D2D1_RECT_F bar{}, buttons[3]{};
+        std::wstring title;
+        bool maximized = false;
+        int hot = -1;
+        bool down = false;
+    };
+    void TitleStrip(const TitleStripView& v);
     // The square of B (brightness / contrast): a thin white square (App::ToolControlRect). Its bottom edge is the X
     // ruler (xTag: C), its left edge the Y ruler (yTag: B), 0 at the centre and 100 at an edge: white hairlines and
     // ticks in the HUD's font, the values at the point they make. xText / yText, when given, write an axis' values
-    // (its ruler's numbers and the value) in its own units.
+    // (its ruler's numbers and the value) in its own units. was: where the original has the two, a cross (Faded) through
+    // the square; null: none, or the same.
     void AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_t* xTag, const wchar_t* yTag,
-                       std::wstring (*xText)(int) = nullptr, std::wstring (*yText)(int) = nullptr);
+                       std::wstring (*xText)(int) = nullptr, std::wstring (*yText)(int) = nullptr, const POINT* was = nullptr);
     // The adjust UI (the icon bar, the panels, the regions) has no backdrop: white lines and text straight on the
     // image, each with a faint dark glow round it (Glowing below).
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
@@ -106,16 +127,16 @@ public:
     struct ToolBarView {
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
-        int active = -1, hot = -1;
+        bool open[kIcons] = {};  // the tools open: a measure tool, an adjust panel
+        int hot = -1;
         int edge = 1;  // the bar's edge (as Edge has it): its labels on the window's side of it
         // The turn buttons' state, the image as shown (its file's tag, then the view): turned by quarter quarters
         // clockwise, then flipped across one of the screen's axes (never both: that is a half turn).
         int quarter = 0;
         bool flipH = false, flipV = false;
-        bool sliders = false;  // the classic colour panel: icon 0 is three sliders, and icons 1 and 2 have no place
         std::wstring tip;
     };
-    void ToolBar(const ToolBarView& v);  // (an icon without a place, an empty rectangle, is left out)
+    void ToolBar(const ToolBarView& v);
     // The open tool's panel: its title in the top row (the control is drawn by the calls below).
     float ToolPanel(const D2D1_RECT_F& box, const std::wstring& title);  // where the title ends (client px)
     // A point tag at (x, y) (client px): a small solid triangle pointing down at the spot and its number and label
@@ -123,14 +144,21 @@ public:
     // up). The text stays in the window and out of avoid (the tag panel); the triangle stays on the spot.
     // state: 0, 1 under the pointer, 2 selected; faint: the tool closed. Returns the text and triangle's bounds,
     // where a press takes the tag.
-    D2D1_RECT_F TagMarker(float x, float y, int number, const std::wstring& label, int state, bool faint,
-                          const D2D1_RECT_F* avoid = nullptr);
+    D2D1_RECT_F TagMarker(float x, float y, const std::wstring& name, const std::wstring& label, int state, bool faint,
+                          const D2D1_RECT_F* avoid = nullptr, bool ofCamera = false);
+    // A rectangle tag (client px): its frame, and its number and label above its top left corner (below the edge at the
+    // window's top), in the colours of TagMarker; handles: its corners marked to be dragged; ofOthers: another
+    // program's area. Returns the text's bounds, where a press takes the tag.
+    D2D1_RECT_F TagFrame(const float r[4], const std::wstring& name, const std::wstring& label, int state, bool faint,
+                         const D2D1_RECT_F* avoid, bool handles, bool ofOthers = false);
+    // Where the camera focused (client px): the corners of a frame, green; faint and white when it was not said to be sharp there.
+    void FocusFrame(float x0, float y0, float x1, float y1, bool sharp, int state);
     // The point tags' panel (D): the title, a row a tag from first (its number, label and where it is), the selected
     // one and the one under the pointer lit, the hint at the bottom.
     struct TagListView {
         D2D1_RECT_F box{};
         std::wstring title, hint;
-        std::vector<std::wstring> labels, where;
+        std::vector<std::wstring> names, labels, where;  // (a name: a tag's number, or AF)
         int first = 0, selected = -1, hot = -1;
         float listTop = 0, rowH = 0, hintTop = 0;
     };
@@ -146,6 +174,16 @@ public:
         float hx = 0, hy = 0;
         int hot = 0;
         bool cmyk = false;  // a CMYK picture: the amounts read as inks, "C-10 M+5 Y+5" (red up is cyan down)
+        // The white balance the amounts make ("5400K  Tint+6"), in the title's row right of it, lit while it is set; and
+        // where the temperatures without a tint lie in the circle, from the warm light's end (blue) to the cold one's (orange).
+        D2D1_RECT_F readout{};
+        std::wstring balance;
+        bool balanceLit = false;
+        std::vector<D2D1_POINT_2F> daylight;
+        // The original's, where it has others (Faded): the handle's place, the hue's mark, the saturation circle.
+        bool wasPoint = false, wasHue = false, wasSat = false;
+        float wasX = 0, wasY = 0;
+        int hueWas = 0, satWas = 0;
     };
     void ColorWheel(const RECT& square, const ColorWheelView& v);
     struct PanelFootView;  // below
@@ -169,6 +207,7 @@ public:
         float left = 0, one = 0, right = 0, top = 0, mid = 0, bottom = 0, markerTop = 0;
         std::vector<std::pair<float, std::wstring>> ticks;  // the headroom's: x, its label (empty: a tick alone)
         std::vector<D2D1_POINT_2F> input, output, curve;
+        std::vector<D2D1_POINT_2F> was;  // the original's tone curve (Faded; empty: none, or the same)
         D2D1_POINT_2F handle[3]{};
         int hot = -1, active = -1;
         float clipLow = 0, clipHigh = 0;
@@ -183,11 +222,17 @@ public:
     void LevelsStrip(const LevelsView& v);
     // Everything drawn after this at alpha x dim (1: as it is).
     void SetDim(float dim) { dim_ = dim; }
+    // Where Panel goes instead of the top left: from an edge (as Edge has it; its side there at `from`), its middle at `along`,
+    // kept between lo and hi.
+    struct PanelPlace {
+        int edge = 2;
+        float along = 0, lo = 0, hi = 0, from = 0;
+    };
     // An adjusted region: thin outline and a tag with its values. current: the one being adjusted.
     void AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current);
     // C: the curve being edited, in the square of B and H, straight on the image.
     // Under it the histogram of the image as line graphs (bins: 256 gray or R, then G, then B; planes: which to
-    // draw, bit 0 gray / R, bit 1 G, bit 2 B), each scaled to its own tallest bin between the ends: a feel for
+    // draw, bit 0 gray / R, bit 1 G, bit 2 B), all scaled to the tallest bin between the ends: a feel for
     // where the values lie. Then the diagonal, the curve in rgb through its points (hot: the one under the cursor
     // or dragged, filled), the title at the top left and value at the bottom right.
     struct CurveView {
@@ -195,6 +240,8 @@ public:
         uint32_t planes = 1;
         const Curve* curve = nullptr;  // null or empty: the diagonal
         const Curve* channels[4] = {};  // the composite view: the R, G and B (C, M, Y, K) curves under it, thin (null or empty: none)
+        const Curve* was = nullptr;     // the original's (Faded; null: none, or the same), the channels' too
+        const Curve* wasChannels[4] = {};
         float rgb[3] = {1, 1, 1};
         int hot = -1;
         std::wstring title, value;
@@ -227,26 +274,29 @@ public:
         int hot = -1;  // the cell under the cursor
         bool autoTab = false, autoHot = false;
         D2D1_RECT_F autoCell{};
+        D2D1_RECT_F presets{};  // the classic panels' tab for the colour presets, as Auto's
+        bool presetsHot = false;
+        D2D1_RECT_F state[3]{};  // None, Original, Current: tabs joined in a row (or one alone, the others empty), the one the image has white
+        int stateOn = 0, stateHot = -1;
+        uint32_t stateCan = 7;  // bit i: there is such a one
     };
     void PanelFoot(const PanelFootView& v);
-    // The classic colour panel's sliders (App::DrawClassic): a row each, its name, a thin line you see the image
-    // through with a wide, soft dark glow round it, a ring on it at the value, and the number. Its two buttons are text.
-    enum class SliderInk { Plain, Red, Green, Blue, Cyan, Magenta, Yellow, Hue, Saturation };  // the line's colours
+    // A classic panel's sliders (App::DrawClassic): a row each, its name, a thin line you see the image through with a
+    // wide, soft dark glow round it, a ring on it at the value, and the number.
+    enum class SliderInk { Plain, Red, Green, Blue, Cyan, Magenta, Yellow, Hue, Saturation, Temperature };  // the line's colours
     struct SliderRow {
         std::wstring label, value;
         float y = 0;   // its middle
-        float at = 0;  // the value's place on the line, -1 .. 1
+        float at = 0, zero = 0;  // the value's place on the line, -1 .. 1, and its neutral one's
+        float was = 0;           // the original's (marked: a pointer over the line there)
+        bool marked = false;
         SliderInk ink = SliderInk::Plain;
-        bool usable = true, set = false;  // set: not at its neutral value
+        bool set = false;  // not at its neutral value
         bool hot = false, held = false, valueHot = false;
     };
     struct SlidersView {
-        std::wstring title;
-        D2D1_RECT_F titleBox{};
         float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0;
         std::vector<SliderRow> rows;
-        D2D1_RECT_F reset{}, presets{}, original{};
-        bool resetHot = false, resetActive = false, presetsHot = false, originalHot = false, originalActive = false;
     };
     void Sliders(const SlidersView& v);
     // L, K: the profile's graph in its band (straight on the image, as the adjust UI), the line it is of on the image,
@@ -280,14 +330,15 @@ public:
     };
     void Profile(const ProfileView& v);
     D2D1_SIZE_F MonoTextSize(const std::wstring& text) { return mono_ ? TextSize(text, mono_.Get()) : D2D1::SizeF(0, 0); }  // as Profile's text
-    // N: the histogram in its box (a line a plane; one plane alone filled under), the values of its ends under it,
-    // the column under the pointer with what it holds, and the statistics below.
+    // N: the histogram in its box (a line a plane; one plane alone filled under; was: faint behind, the file's own where the
+    // picture is adjusted), the values of its ends under it with a word between them (note), the column under the pointer
+    // with what it holds, and the statistics below.
     struct RegionView {
         D2D1_RECT_F hist{}, text{};
         uint32_t planes = 0;
         D2D1_COLOR_F ink[4]{};
-        std::vector<D2D1_POINT_2F> tops[4];
-        std::wstring loText, hiText;
+        std::vector<D2D1_POINT_2F> tops[4], was[4];
+        std::wstring loText, hiText, note;
         float cursorX = -1;
         std::wstring readout, table;
     };
@@ -320,6 +371,7 @@ public:
         std::wstring name, marks;            // marks: the rating's stars and the colour edit, under the name
         std::vector<std::wstring> lines;     // the current file's more, under its marks
         float alpha = 1, focus = 0;          // focus 1: the current file (a wider box, its name larger)
+        int sign = 0;                        // on the picture: 1 a click plays it, 2 a click stops it (an animation's frame)
     };
     struct BrowseView {
         std::vector<BrowseItem> items;       // drawn in order: the current file last, over its neighbours
@@ -376,7 +428,7 @@ public:
         HelpRow mouse[kHelpMouse];            // page 1: the gesture as its one key, what it does
         std::wstring intro;                   // page 2: under its drawing
         HelpTool tools[4];                    // page 3: B H J C
-        bool classic = false;                 // ... tools[0] is the classic panel, the place of the first three
+        bool classic = false;                 // ... B, H and J as sliders
         std::vector<HelpGroup> groups;        // page 1: the often used; 3: a column each
         int edge = 0;                         // page 2's drawing: the browse list's edge (as Edge has it)
         float bottom = 0;                     // the status bar's height
@@ -409,6 +461,8 @@ private:
     void Disc(D2D1_POINT_2F c, float rx, float ry);  // filled
     // The sliders' glow: draw strokes a line of the width it is given, dark, a few times, each wider and fainter.
     void SoftGlow(float width, float alpha, const std::function<void(float)>& draw);
+    // A line of the original's in a pad, under the pad's own: thin and faint on a soft dark glow (within Glowing, once).
+    void Faded(const D2D1_COLOR_F& c, float width, const std::function<void(float)>& draw);
     ComPtr<ID2D1LinearGradientBrush> SliderBrush(SliderInk ink, float left, float right, float alpha);
     void Fill(ID2D1Geometry* g);
     ComPtr<ID2D1PathGeometry> Triangle(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c);
@@ -448,6 +502,13 @@ private:
     ComPtr<IDWriteTextFormat> ui_, mono_, big_;
     ComPtr<IDWriteTextFormat> uiTrim_;  // ui_, a line too long for its box ending in "..."
     ComPtr<IDWriteTextFormat> badge_;   // the status bar's channel icon: small, bold
+    ComPtr<IDWriteTextFormat> small_;   // StripMark's name, too long for its frame ending in "..."
+    ComPtr<IDWriteInlineObject> smallEllipsis_;
+    struct MarkText {
+        ComPtr<IDWriteTextLayout> layout;
+        float width = 0.0f;  // whole, px
+    };
+    std::unordered_map<std::wstring, MarkText> markTexts_;  // the names laid out at this scale
     enum HelpFont : int { kHfHead, kHfCap, kHfLabel, kHfText, kHfSmall, kHelpFonts };
     ComPtr<IDWriteTextFormat> helpFonts_[kHelpFonts];  // Help's, made at its first page for its size there
     float helpSize_ = 0.0f;

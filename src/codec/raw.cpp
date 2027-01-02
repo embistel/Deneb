@@ -1052,6 +1052,7 @@ bool TryUnpackFastBayer(libraw_data_t* raw, const std::wstring& ext, Image& out,
 
     // Apply camera orientation to the 1-channel mosaic and rotate RawBayer's pattern/black/scale with it.
     const int exifOrient = FlipToExif(rd.sizes.flip);
+    out.storedTurn = exifOrient;
     if (exifOrient != 1) ApplyOrientation(out, exifOrient);
 
     out.format = RawFormatLabel(ext, raw);
@@ -1376,6 +1377,7 @@ int TryDevelopXTrans(libraw_data_t* raw, const std::wstring& ext, const std::ato
         }
     });
     const int exifOrient = FlipToExif(rd.sizes.flip);
+    out.storedTurn = exifOrient;
     if (exifOrient != 1) ApplyOrientation(out, exifOrient);
     if (LogEnabled())
         Log("raw: X-Trans: %.0f ms to the GPU, %.0f ms there, %.0f ms tone and orientation (white point %d; black %u%s, "
@@ -1591,6 +1593,7 @@ bool DevelopRaw(libraw_data_t* raw, bool fastThumb, bool alreadyUnpacked, const 
 
     // Tag as sRGB so RefineBitDepth keeps 16-bit precision even on dark/low-key RAW shots,
     // while keeping ColorInfo::Managed() == false (direct display with zero shader overhead).
+    out.storedTurn = FlipToExif(flip);
     out.color.primaries = ColorInfo::kBT709;
     out.color.transfer = ColorInfo::kSrgb;
     out.color.fullRange = true;

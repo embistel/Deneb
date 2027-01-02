@@ -128,9 +128,10 @@ private:
     std::atomic<bool> cancel_{false};
 };
 
-// progress (optional): bytes read, as done of the stage the caller started (its total is set here); a cancel
-// stops the read (false, err "cancelled").
-bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress = nullptr);
+// progress (optional): bytes read, as done of the stage the caller started (its total is set here); a cancel, its own
+// or the flag, stops the read (false, err "cancelled").
+bool ReadWholeFile(const std::wstring& path, Buffer& out, std::string& err, Progress* progress = nullptr,
+                   const std::atomic<bool>* cancel = nullptr);
 // Large files are read with several parallel readers by default (fast on SSDs and from the cache);
 // turn it off for sequential bulk jobs on spinning disks.
 void SetParallelFileReads(bool on);
@@ -163,6 +164,10 @@ std::wstring ExtensionOf(const std::wstring& path);
 std::wstring FileNameOf(const std::wstring& path);
 std::wstring DirectoryOf(const std::wstring& path);
 std::wstring StemOf(const std::wstring& path);
+// Running from the Microsoft Store package (MSIX). Its manifest starts Deneb.exe as a plain Win32 app, so Windows gives
+// the package's identity to Deneb.exe but not to what it starts by its path (deneb_config.exe, Deneb.exe
+// --explorer-badge): those know the package by its manifest beside them.
+bool IsPackaged();
 std::string Format(const char* fmt, ...);
 
 // Runs fn(i) for i in [0, n) on a shared worker pool (calling thread participates). What fn throws, on whichever thread

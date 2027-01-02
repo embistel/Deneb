@@ -1,5 +1,6 @@
 // DenebThumb.dll - Explorer thumbnail provider (IThumbnailProvider) for formats Windows cannot preview:
-// JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR, FITS and image files inside .gz.
+// JPH/HTJ2K, JPEG 2000, JPEG XL, QOI, EXR, JPEG-LS, PNM/PFM, TGA, PSD, HDR, FITS, comic books (their first page), OpenRaster
+// and image files inside .gz.
 // And JPEG, PNG and JPEG XR, which Windows previews: each file goes to Windows' handler first (ThumbnailDelegate), and
 // Deneb makes the thumbnail only when it fails (a JPEG of 65501..65535 px a side, 12-bit, lossless) or when the file
 // is HDR (a PQ / HLG PNG, a float JPEG XR: HdrHeader), which Windows shows as its raw signal.
@@ -10,6 +11,7 @@
 // Registered per user by "Deneb.exe --register-thumbnails" (or regsvr32 DenebThumb.dll).
 #include "thumbnail.h"
 #include "codec/codec.h"
+#include "codec/comic.h"
 #include "thumb/badge.h"
 #include "thumb/thumbreg.h"
 #include "util.h"
@@ -184,20 +186,29 @@ private:
         try {
             std::string err;
             ImagePtr img;
+            const auto part = [this](uint64_t at, void* dst, size_t n) {
+                LARGE_INTEGER to{};
+                to.QuadPart = LONGLONG(at);
+                if (FAILED(stream_->Seek(to, STREAM_SEEK_SET, nullptr))) return false;
+                for (size_t done = 0; done < n;) {
+                    ULONG got = 0;
+                    if (FAILED(stream_->Read(static_cast<uint8_t*>(dst) + done, ULONG(std::min<size_t>(n - done, 64u << 20)), &got)) || !got) return false;
+                    done += got;
+                }
+                return true;
+            };
             if (size >= (uint64_t(8) << 20) && (ExtensionOf(name) == L"tif" || ExtensionOf(name) == L"tiff")) {
                 // An overview of a large TIFF, of any size: only its part of the file read.
-                img = DecodeTiffForThumbnail([this](uint64_t at, void* dst, size_t n) {
-                    LARGE_INTEGER to{};
-                    to.QuadPart = LONGLONG(at);
-                    if (FAILED(stream_->Seek(to, STREAM_SEEK_SET, nullptr))) return false;
-                    for (size_t done = 0; done < n;) {
-                        ULONG got = 0;
-                        if (FAILED(stream_->Read(static_cast<uint8_t*>(dst) + done, ULONG(std::min<size_t>(n - done, 64u << 20)), &got)) || !got) return false;
-                        done += got;
-                    }
-                    return true;
-                }, size, cx, err, name);
+                img = DecodeTiffForThumbnail(part, size, cx, err, name);
                 if (img) return ToBitmap(*img, cx, phbmp, alpha);
+            }
+            if (IsComicName(name)) {  // a comic book's first page, without the rest of it
+                Buffer page;
+                std::wstring inner;
+                if (ReadFirstPage(part, size, page, inner)) {
+                    img = DecodeForThumbnail(page.data(), page.size(), cx, err, inner);
+                    if (img) return ToBitmap(*img, cx, phbmp, alpha);
+                }
             }
             if (size > (uint64_t(2) << 30)) return E_FAIL;
             Buffer data(static_cast<size_t>(size));  // not zero-filled first: the read writes every byte

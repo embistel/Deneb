@@ -77,7 +77,12 @@ void ApplyAvifTransforms(const avifImage* img, Image& out)
         }
     }
     ApplyOrientation(out, orient);
-    if (img->transformFlags & AVIF_TRANSFORM_IMIR) ApplyOrientation(out, img->imir.axis == 0 ? 4 : 2);
+    out.storedTurn = orient;
+    if (img->transformFlags & AVIF_TRANSFORM_IMIR) {
+        const int mirror = img->imir.axis == 0 ? 4 : 2;
+        ApplyOrientation(out, mirror);
+        out.storedTurn = ComposeOrientation(orient, mirror);
+    }
 }
 
 bool Transposed(const avifImage* img)
