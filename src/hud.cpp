@@ -2339,11 +2339,12 @@ void Hud::SoftGlow(float width, float alpha, const std::function<void(float)>& d
 }
 
 // Along a slider's line: what the picture turns into there. The balance from the colour's opposite through gray, the hue
-// what red becomes, the saturation from gray to the colours in full.
+// what red becomes, the saturation from gray to the colours in full, the temperature from blue to orange.
 ComPtr<ID2D1LinearGradientBrush> Hud::SliderBrush(SliderInk ink, float left, float right, float alpha)
 {
     static const float kInk[6][3] = {{1.0f, 0.30f, 0.28f}, {0.32f, 0.90f, 0.38f}, {0.36f, 0.55f, 1.0f},
                                      {0.25f, 0.85f, 0.92f}, {0.95f, 0.38f, 0.90f}, {0.98f, 0.86f, 0.25f}};
+    static const float kWarm[3] = {1.0f, 0.62f, 0.20f};
     constexpr int kStops = 13;
     D2D1_GRADIENT_STOP stops[kStops];
     for (int i = 0; i < kStops; ++i) {
@@ -2356,7 +2357,7 @@ ComPtr<ID2D1LinearGradientBrush> Hud::SliderBrush(SliderInk ink, float left, flo
             for (float& x : c) x = 0.72f + (x - 0.72f) * t;
         } else {
             const int k = int(ink) - int(SliderInk::Red);
-            const float* end = kInk[t < 0.5f ? (k + 3) % 6 : k];
+            const float* end = ink == SliderInk::Temperature ? (t < 0.5f ? kInk[2] : kWarm) : kInk[t < 0.5f ? (k + 3) % 6 : k];
             for (int j = 0; j < 3; ++j) c[j] = 0.86f + (end[j] - 0.86f) * std::fabs(2.0f * t - 1.0f);
         }
         stops[i] = {t, Shade(D2D1::ColorF(c[0], c[1], c[2], alpha))};
@@ -2457,6 +2458,15 @@ void Hud::ColorWheel(const RECT& square, const ColorWheelView& v)
         // Faint, the spokes from the centre to the six colours (the lines the channels' amounts run along).
         Pen(D2D1::ColorF(1, 1, 1, 0.22f));
         for (int k = 0; k < 6; ++k) Line(c, Around(cx, cy, rad - ring * 0.5f, 60.0f * k), 1.0f * s);
+        // The temperatures' line across the circle, in the colours it goes through.
+        if (const size_t n = v.daylight.size(); n > 1) {
+            for (size_t i = 1; i < n; ++i) {
+                const float u = 2.0f * float(i) / float(n - 1) - 1.0f, deep = std::min(1.0f, std::fabs(u) * 1.2f);
+                Pen(u < 0 ? D2D1::ColorF(0.9f - 0.45f * deep, 0.9f - 0.25f * deep, 0.9f + 0.1f * deep, 0.75f)
+                          : D2D1::ColorF(0.9f + 0.1f * deep, 0.9f - 0.22f * deep, 0.9f - 0.6f * deep, 0.75f));
+                Line(v.daylight[i - 1], v.daylight[i], 1.6f * s);
+            }
+        }
         // The ring of the hues, red at the top; what is at the top turns into what is under the hue's mark. Lit (wider,
         // edged in white) while it is under the pointer or turned.
         if (glow_) {
@@ -2526,6 +2536,9 @@ void Hud::ColorWheel(const RECT& square, const ColorWheelView& v)
         Text(hueText, mono_.Get(), D2D1::RectF(l + 4 * s, t, r, t + 18 * s), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
         Text(satText, mono_.Get(), D2D1::RectF(l, t, r - 4 * s, t + 18 * s), DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
         Text(rgbText, mono_.Get(), D2D1::RectF(l + 4 * s, b - 18 * s, r, b), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, white);
+        if (!v.balance.empty() && TextSize(v.balance, mono_.Get()).width <= v.readout.right - v.readout.left)
+            Text(v.balance, mono_.Get(), v.readout, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 v.balanceLit ? D2D1::ColorF(0.78f, 0.92f, 1.0f, 1.0f) : D2D1::ColorF(1, 1, 1, 0.92f));
     });
 }
 

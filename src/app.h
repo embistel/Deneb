@@ -584,7 +584,7 @@ private:
     // of the square, the strip and the circle, and as wide. A press on a knob takes it, on its line brings it there; Shift: fine; a right-click or a
     // double click: back to 0; the wheel a step; a click on its number asks for it. The foot has the other panels' tabs, and
     // two of its own, which the curves have then too: the colour presets' menu and, while it is held, the original.
-    static constexpr int kClassicRows = 13;  // of the three
+    static constexpr int kClassicRows = 16;  // of the three
     struct ClassicLayout {
         D2D1_RECT_F panel{};
         int first = 0, last = 0;  // the open tool's rows: first .. last - 1

@@ -244,8 +244,13 @@ const GuideRow kGuide[] = {
      L"the highlights. Auto sets black and white for you."},
     {kTopAdjust, nullptr, nullptr, L"Tone levels: exposure", L"Black and white together. The wheel goes by a third of an EV.",
      L"Drag beside the handles, Wheel over it"},
+    {kTopAdjust, nullptr, nullptr, L"Colour temperature",
+     L"In the colour circle, or its own slider in the classic style. It sets red, green and blue together along the colours of light, "
+     L"and shows the temperature they make: 6500K is the picture as it is, higher is warmer. With Ctrl ten steps.",
+     L"Wheel over the colour circle"},
     {kTopAdjust, nullptr, nullptr, L"Tone levels: type the values", nullptr, L"Middle click a handle"},
-    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"Brightness, tone levels and colour, with Adjust panel style on Classic. With Ctrl ten steps. A click on a "
+    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"Brightness, tone levels and colour, with Adjust panel style on Classic. With Ctrl ten steps. Exposure moves black and white with "
+     L"it, temperature and tint red, green and blue. A click on a "
      L"slider's number asks for it.", L"Wheel over a slider"},
     {kTopAdjust, L"Adjust", L"RGB / Hue / Saturation", nullptr,
      L"One circle: red, green and blue inside, the hue on the ring, the saturation on the smaller circle dragged in or out."},

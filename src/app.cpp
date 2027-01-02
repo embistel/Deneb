@@ -4363,14 +4363,15 @@ void App::DrawHelp()
                       L"Three handles. Across: black, gamma, white. Up and down: shadows, midtones, highlights. Beside them, or the wheel: "
                       L"the exposure."};
         v.tools[2] = {first(IDM_TOOL + 32), L"Colour circle",
-                      L"The point: red, green and blue. The ring: the hue. The circle inside, in or out: the saturation."};
+                      L"The point: red, green and blue. The ring: the hue. The circle inside, in or out: the saturation. The wheel: the "
+                      L"temperature."};
         v.tools[3] = {first(IDM_TOOL + 48), L"Curves", L"Drag to add or move a point, right-click one to take it out."};
         v.classic = ClassicStyle();
         if (v.classic) {
             v.tools[0].text = L"Sliders: brightness, contrast.";
-            v.tools[1].text = L"Sliders: black, gamma, white, shadows, midtones, highlights. Click a number to type it.";
+            v.tools[1].text = L"Sliders: exposure, black, gamma, white, shadows, midtones, highlights. Click a number to type it.";
             v.tools[2].title = L"Colour balance";
-            v.tools[2].text = L"Sliders: red, green, blue, hue, saturation.";
+            v.tools[2].text = L"Sliders: temperature, tint, red, green, blue, hue, saturation.";
         }
         Hud::HelpGroup panel{L"In an open panel"}, image{L"With one key"}, scope{L"What it changes"};
         panel.rows = {{{L"Click", L"Drag"}, L"Set the value under the pointer"},
@@ -8726,6 +8727,9 @@ bool App::HandlePoint(const Adjust& a, double& hx, double& hy) const
     case Tool::Color: {
         double px, py;
         CirclePoint(a, px, py);
+        const double reach = std::max(1.0, std::hypot(px, py));  // (on the ring when it lies past it: a low colour temperature)
+        px /= reach;
+        py /= reach;
         hx = cx + px * wheel;
         hy = cy - py * wheel;
         return true;
@@ -9525,18 +9529,6 @@ std::vector<double> Heights(const std::vector<double>& cols, size_t from, size_t
     return h;
 }
 
-// a's black and white: a0's scaled about 0 so that the white point is wp (1.0 its white), kept in reach (white up to
-// top, or where a0 has it already; black and white kLevelsGap apart). The mid, a place between them, follows.
-void Expose(Adjust& a, const Adjust& a0, double wp, int top)
-{
-    const double w0 = std::max(a0.white, 1), b0 = a0.black;
-    const double lo = std::max(double(kLevelsGap), w0 > b0 ? w0 * kLevelsGap / (w0 - b0) : double(kLevelsGap));
-    const double hi = std::max(double(top), w0);
-    const double w = std::clamp(wp * kLevelsUnit, lo, std::max(lo, hi));
-    a.white = int(std::lround(w));
-    a.black = std::clamp(int(std::lround(b0 * w / w0)), 0, std::max(0, a.white - kLevelsGap));
-}
-
 std::wstring EvText(double ev)
 {
     wchar_t b[32];
@@ -9684,8 +9676,9 @@ void App::LevelsDrag(Adjust& a, int part, double dx, double dy) const
         if (dx == 0) break;
         const double wp0 = a0.white / unit, ref = std::min(wp0, top / unit);  // (one past the strip's end: from its end)
         double wp = wp0 * std::max(ax.V(ax.X(ref) + dx), 1e-6) / ref;
-        if (ax.head > 1.0 && std::fabs(ax.X(wp) - ax.one) <= kLvDetent * s) wp = 1.0;
-        Expose(a, a0, wp, top);
+        const double to = ax.head > 1.0 ? ax.X(wp) : ax.left + (ax.one - ax.left) * wp;  // (below 0 EV: past the strip's end)
+        if ((ax.head > 1.0 || a0.white != kLevelsUnit) && std::fabs(to - ax.one) <= kLvDetent * s) wp = 1.0;
+        Expose(a, a0, wp, kLevelsMaxWhite);
         break;
     }
     }
@@ -9721,7 +9714,7 @@ bool App::LevelsWheel(int delta, POINT p)
     const double thirds = LevelsEv(adjustStart_.white, linear) * 3.0;
     const double ev = (notches > 0 ? std::floor(thirds + 0.02) + notches : std::ceil(thirds - 0.02) + notches) / 3.0;
     Adjust a = adjustStart_;
-    Expose(a, adjustStart_, std::exp2(-ev / (linear ? 1.0 : 2.2)), LevelsTop());
+    Expose(a, adjustStart_, std::exp2(-ev / (linear ? 1.0 : 2.2)), kLevelsMaxWhite);
     StoreTarget(a);
     ToolRelease(false);
     levelsHintUntil_ = 0;
@@ -10222,6 +10215,26 @@ void App::DrawToolPanel()
             w.hueWas = o.hue;
             w.wasSat = o.saturation != a.saturation;
             w.satWas = o.saturation;
+        }
+        {
+            const bool linear = image_->color.IsLinear();
+            const WhiteBalance wb = WhiteBalanceOf(a, linear);
+            const int kelvin = ShownKelvin(wb.mired), tint = int(std::lround(wb.tint));
+            const D2D1_RECT_F panel = ToolPanelRect();
+            const float s = DpiScale();
+            w.balance = std::to_wstring(kelvin) + L"K  Tint" + SignedText(tint);
+            w.balanceLit = kelvin != kNeutralKelvin || tint != 0;
+            w.readout = D2D1::RectF(titleEnd + std::round(8 * s), panel.top, panel.right - std::round(10 * s), panel.top + std::round(24 * s));
+            const double cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5, rad = WheelRadius(sq, s);
+            for (int m = 500; m >= 20; m -= 10) {  // from the warmest light in the circle to 50000 K
+                double v[3], px = 0, py = 0;
+                if (!BalanceOf({double(m), 0.0}, linear, v)) continue;
+                for (int c = 0; c < 3; ++c) {
+                    px += v[c] * kChannelDir[c][0] / 150.0;
+                    py += v[c] * kChannelDir[c][1] / 150.0;
+                }
+                if (std::hypot(px, py) < 0.97) w.daylight.push_back(D2D1::Point2F(float(cx + px * rad), float(cy - py * rad)));
+            }
         }
         hud_.ColorWheel(sq, w);
         break;

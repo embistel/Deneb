@@ -982,6 +982,7 @@ int wmain(int argc, wchar_t** argv)
     } else if (cmd == L"adjust" && argc >= 4) {
         // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--pivot P (1/10000)] [--red R]
         //   [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T (as --red T --green 2T/15 --blue -T)]
+        //   [--kelvin K[,TINT]] (R G B of a colour temperature, 2500..50000, and its tint; printed)
         //   [--black BP] [--white WP] (1/10000 of white) [--mid R] (1/1000, 80..920) [--shadow SH] [--mid-contrast MC]
         //   [--highlight HL] (-100..100): the levels; [--highlights H] [--shadows S] [--exposure EX] [--gamma GA]: the
         //   H and X squares of 1.7 (-100..100 each, EX / 20 EV, gamma 2^(GA / 50)), made levels
@@ -1024,6 +1025,15 @@ int wmain(int argc, wchar_t** argv)
             else if (!wcscmp(argv[i], L"--exposure") && i + 1 < argc) oldExposure[0] = std::clamp(_wtoi(argv[++i]), -100, 100);
             else if (!wcscmp(argv[i], L"--gamma") && i + 1 < argc) oldExposure[1] = std::clamp(_wtoi(argv[++i]), -100, 100);
             else if (!wcscmp(argv[i], L"--temperature") && i + 1 < argc) SetTemperature(set.base, _wtoi(argv[++i]));
+            else if (!wcscmp(argv[i], L"--kelvin") && i + 1 < argc) {
+                int kelvin = kNeutralKelvin, tint = 0;
+                if (swscanf(argv[++i], L"%d,%d", &kelvin, &tint) < 1 || kelvin <= 0) { printf("FAIL --kelvin K[,TINT]\n"); return 2; }
+                const bool linear = img->color.IsLinear();
+                SetWhiteBalance(set.base, {MiredOf(kelvin), double(tint)}, linear);
+                const WhiteBalance wb = WhiteBalanceOf(set.base, linear);
+                printf("kelvin %d,%d: R%+d G%+d B%+d = %dK (%.2f mired) tint %+.2f\n", kelvin, tint, set.base.red, set.base.green, set.base.blue,
+                       ShownKelvin(wb.mired), wb.mired, wb.tint);
+            }
             else if ((!wcscmp(argv[i], L"--curve") || !wcscmp(argv[i], L"--curve-r") || !wcscmp(argv[i], L"--curve-g") ||
                       !wcscmp(argv[i], L"--curve-b") || !wcscmp(argv[i], L"--curve-k")) && i + 1 < argc) {
                 const uint32_t c = !wcscmp(argv[i], L"--curve") ? kCurveMaster : !wcscmp(argv[i], L"--curve-r") ? kCurveRed

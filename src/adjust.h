@@ -19,6 +19,7 @@ constexpr int kLevelsUnit = 10000;
 constexpr int kLevelsGap = 200;        // black and white keep at least 0.02 apart
 constexpr int kLevelsMaxWhite = 40000; // the white point's furthest, past 1.0 when the image has values there (headroom)
 constexpr int kMidMin = 80, kMidMax = 920;  // the mid handle's place between black and white, in thousandths
+constexpr int kBalanceMin = -200, kBalanceMax = 300;  // R G B as far as a colour temperature takes them (by hand: -100..100)
 
 struct Adjust {
     int brightness = 0;   // -100..100 (B: the pad's Y axis)
@@ -31,7 +32,8 @@ struct Adjust {
     int midContrast = 0;  // -100..100: the mid handle's height, an S curve of the midtones (black and white stay)
     int white = kLevelsUnit;  // white point wp, 1/10000 of white: black + kLevelsGap .. kLevelsMaxWhite; the exposure too
     int highlight = 0;    // -100..100: the white handle's height, the highlights lifted or sunk
-    int red = 0, green = 0, blue = 0;  // -100..100 (J: a point in the colour circle gives three that add up to 0)
+    int red = 0, green = 0, blue = 0;  // -100..100 (J: a point in the colour circle gives three that add up to 0),
+                                       // further for a low colour temperature (SetWhiteBalance)
     int hue = 0;          // -180..180 degrees (J: the ring turned, clockwise from the top; +120: red -> green)
     int saturation = 0;   // -100..100 (J: the size of the circle in the ring, half its radius at 0)
     bool HasTone() const { return brightness != 0 || contrast != 0; }
@@ -70,6 +72,9 @@ int MidOfGamma(double gamma);
 // one in linear light. And the white point of an exposure.
 double LevelsEv(int white, bool linear);
 int WhiteOfEv(double ev, bool linear);
+// The exposure: a's black and white are a0's scaled about 0 so that the white point is wp (1.0 its white), kept in reach
+// (white up to top, or where a0 has it already; black and white kLevelsGap apart). The mid, a place between them, follows.
+void Expose(Adjust& a, const Adjust& a0, double wp, int top);
 // The adjustments of earlier versions as levels: the exposure (EV, through linear light) and gamma of the X square, and
 // the highlights / shadows of the H square (applied after the tone then, -100..100 each).
 void LevelsFromExposure(Adjust& a, int exposure, int gamma);
@@ -84,6 +89,29 @@ inline void SetTemperature(Adjust& a, int t)
     a.green = int(t >= 0 ? (2 * t + 7) / 15 : -((-2 * t + 7) / 15));  // 2/15 of it: the old warm gains
     a.blue = -t;
 }
+
+// The white balance. It is no value of its own: it is the R G B balance, read as the light the picture was taken in, the
+// gains being those that make that light the white the picture has now (D65, about 6500 K: no gains). So a temperature sets
+// R, G and B together, and R G B moved by hand have a temperature. mired: 1e6 / K, the steps the eye sees as even; a higher
+// temperature makes the picture warmer. tint: across it, 1/3000 of the CIE 1960 uv plane as raw converters count it,
+// magenta up. The gains act on the values as they are stored: their 2.2th power in linear light, or the gains themselves
+// for an image in linear light.
+struct WhiteBalance {
+    double mired = 0, tint = 0;
+};
+constexpr int kNeutralKelvin = 6500, kKelvinMin = 2500, kKelvinMax = 50000;
+WhiteBalance WhiteBalanceOf(const Adjust& a, bool linear);
+double MiredOf(int kelvin);  // 1e6 / K, at 6500 that of no gains
+// The R G B that make it, adding up to 0, not rounded (the line of the temperatures in the colour circle); false: out of
+// reach.
+bool BalanceOf(WhiteBalance wb, bool linear, double rgb[3]);
+// The nearest whole R G B for it (their common factor, which changes nothing, stays about where it is); a temperature out
+// of their reach stops at the last they can make. 6500 K without tint: R G B 0.
+void SetWhiteBalance(Adjust& a, WhiteBalance wb, bool linear);
+// The temperature as it is shown: on the grid its steps go by (50 K, above 7000 K 100 and so on) when it is as near to it
+// as whole R G B come, else to 10 K. And the grid's value n steps on.
+int ShownKelvin(double mired);
+int StepKelvin(int kelvin, int n);
 
 // A curve (C key): input 0..1 -> output 0..1 through its points, sorted by x (strictly increasing), joined by a
 // monotone cubic (no overshoot between points). Left of the first point the output is the first point's y, right
@@ -224,7 +252,7 @@ bool AutoCurves(const Image& img, const int* rect, Curve out[kCurveCount]);
 //   2. (shadows and highlights were applied here, after the tone, until 1.8: the levels have them now)
 //   3. colour (when hasColor, RGB only):  (r, g, b) = M (r, g, b), row by row:  r' = (m00 * r + m01 * g) + m02 * b
 //      M = saturation * hue * R G B gains, made in double (MakeColorMatrix):
-//        gains (J):       1 + 0.30 * value / 100 a channel, divided by their Rec.709 luma (gray keeps its level)
+//        gains (J):       1 + 0.30 * value / 100 a channel (kBalanceMin..kBalanceMax), divided by their Rec.709 luma (gray keeps its level)
 //        hue (J):         the luma-keeping hue rotation of SVG / CSS (feColorMatrix hueRotate) by the hue in degrees
 //        saturation (J):  luma + (c - luma) * (1 + S / 100)
 //   4. integer quantise:  floor(clamp(c, 0, 1) * nominal + 0.5);  float:  c * nominal (AdjustMax, image.h)

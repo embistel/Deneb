@@ -647,9 +647,9 @@ constexpr AdjustField kAdjustFields[] = {
     {"ToneMidContrast", &Adjust::midContrast, -100, 100, 0, 1},
     {"ToneWhitePoint", &Adjust::white, kLevelsGap, kLevelsMaxWhite, kLevelsUnit, kLevelsUnit},
     {"ToneWhiteHighlight", &Adjust::highlight, -100, 100, 0, 1},
-    {"Red", &Adjust::red, -100, 100, 0, 1},
-    {"Green", &Adjust::green, -100, 100, 0, 1},
-    {"Blue", &Adjust::blue, -100, 100, 0, 1},
+    {"Red", &Adjust::red, kBalanceMin, kBalanceMax, 0, 1},
+    {"Green", &Adjust::green, kBalanceMin, kBalanceMax, 0, 1},
+    {"Blue", &Adjust::blue, kBalanceMin, kBalanceMax, 0, 1},
     {"Hue", &Adjust::hue, -180, 180, 0, 1},
     {"Saturation", &Adjust::saturation, -100, 100, 0, 1},
 };

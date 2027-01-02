@@ -173,6 +173,12 @@ public:
         float hx = 0, hy = 0;
         int hot = 0;
         bool cmyk = false;  // a CMYK picture: the amounts read as inks, "C-10 M+5 Y+5" (red up is cyan down)
+        // The white balance the amounts make ("5400K  Tint+6"), in the title's row right of it, lit while it is set; and
+        // where the temperatures without a tint lie in the circle, from the warm light's end (blue) to the cold one's (orange).
+        D2D1_RECT_F readout{};
+        std::wstring balance;
+        bool balanceLit = false;
+        std::vector<D2D1_POINT_2F> daylight;
         // The original's, where it has others (Faded): the handle's place, the hue's mark, the saturation circle.
         bool wasPoint = false, wasHue = false, wasSat = false;
         float wasX = 0, wasY = 0;
@@ -276,7 +282,7 @@ public:
     void PanelFoot(const PanelFootView& v);
     // A classic panel's sliders (App::DrawClassic): a row each, its name, a thin line you see the image through with a
     // wide, soft dark glow round it, a ring on it at the value, and the number.
-    enum class SliderInk { Plain, Red, Green, Blue, Cyan, Magenta, Yellow, Hue, Saturation };  // the line's colours
+    enum class SliderInk { Plain, Red, Green, Blue, Cyan, Magenta, Yellow, Hue, Saturation, Temperature };  // the line's colours
     struct SliderRow {
         std::wstring label, value;
         float y = 0;   // its middle

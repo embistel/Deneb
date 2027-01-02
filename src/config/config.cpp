@@ -642,8 +642,8 @@ const Item kItems[kIdCount] = {
     {kAdjustStyle, kView, Kind::Segments, 0xE790, L"Panels", L"Adjust panel style",
      L"Brightness, tone levels and colour as pads, or as a slider for each value.",
      L"Pads:| brightness and contrast on a square, the tone levels on a strip, the colours in a circle: two or more values "
-     L"with one drag.\nClassic:| a slider for each value: brightness and contrast; black, gamma, white, shadows, midtones and "
-     L"highlights; red, green, blue, hue and saturation. The curves keep their square.",
+     L"with one drag.\nClassic:| a slider for each value: brightness and contrast; exposure, black, gamma, white, shadows, midtones and "
+     L"highlights; temperature, tint, red, green, blue, hue and saturation. The curves keep their square.",
      nullptr, L"adjust-style", kIdCount},
     {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags and focus points",
      L"Show the tags marked on an image, and where the camera focused.",
