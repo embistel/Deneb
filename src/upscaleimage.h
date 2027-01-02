@@ -26,9 +26,12 @@ class ImageUpscaler {
 public:
     ImageUpscaler(ID3D11Device* renderer, UpscaleModel model, double speed) : renderer_(renderer), model_(model), speed_(speed) {}
 
-    // Whether w x h made toW x toH is enlarged enough for it: both sides one and a half times as long (or a rounding short
-    // of it), as on screen.
-    static bool Enlarges(uint32_t w, uint32_t h, uint32_t toW, uint32_t toH) { return toW >= 1.49 * w && toH >= 1.49 * h; }
+    // Whether w x h made toW x toH is enlarged enough for it: 150 % or more, both sides one and a half times as long (or the
+    // half pixel short of it that rounding to whole pixels takes).
+    static bool Enlarges(uint32_t w, uint32_t h, uint32_t toW, uint32_t toH)
+    {
+        return 2 * uint64_t(toW) + 1 >= 3 * uint64_t(w) && 2 * uint64_t(toH) + 1 >= 3 * uint64_t(h);
+    }
     // In a few words why not this image, for the dialogs; null when it can. (Looks through the alpha of an RGBA one.)
     static const wchar_t* Not(const Image& img);
 

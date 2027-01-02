@@ -334,9 +334,10 @@ const GuideRow kGuide[] = {
     {kTopSave, L"File", L"Save", nullptr, L"The crop, the turn and the colour adjustments into the open file. Asks first."},
     {kTopSave, L"File", L"Save as ...", L"Save as",
      L"The region or the image under another name, as PNG, TIFF, JPH, JPEG, WebP, JPEG XL or BMP, in its own size or another one. "
-     L"A JPEG that is only cropped loses nothing. Size: type 800,600 for a width and a height, 800 for the long side, 800, or ,600 for "
-     L"one side, or 50% for a scale. When the shape changes, the dialog has crop, stretch and fit inside. From 150% up the AI upscaler "
-     L"can enlarge it, where it is installed."},
+     L"A JPEG that is only cropped loses nothing. The format is the one saved last. Size: type the width, the height or the percentage "
+     L"and the others follow; a click on the chain between width and height lets each have its own number, and the dialog has crop, "
+     L"stretch and fit inside for that. The list has the sizes used before. Use upscale enlarges by the AI upscaler from 150% up, where "
+     L"it is installed."},
     {kTopSave, L"File", L"Save to ...", L"Save to a folder",
      L"The images selected in the browse list (with the list closed too: the dialog's first line names how many), or the one on screen, "
      L"each saved to a folder as a new file: its colour edit, the one kept in its XMP or made with the list closed, into the pixels (and "

@@ -98,7 +98,7 @@ struct ShotOptions {
     // --save-shot-at F: with --save-as, the save in the background as Save makes it (its thread, its bar, Esc), the
     // shot taken once it is F (0..1) of the way; the program ends when the save does.
     double saveShotAt = -1;
-    // --resize SIZE (as typed in Save as: 800,600  800  50% ...) and --resize-fit crop|stretch|inside: the
+    // --resize SIZE (as typed in Save to: 800,600  800  50% ...) and --resize-fit crop|stretch|inside: the
     // --save-as resized so; --resize-with filter|fast|detailed: what enlarges it from 150% up. --quality N: the JPEG / WebP quality for this run (1..100).
     std::wstring resize, resizeFit, resizeWith;
     uint32_t quality = 0;

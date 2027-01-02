@@ -295,8 +295,18 @@ struct RecentSizes {
     EnlargeWith enlarge = EnlargeWith::Filter;
 };
 RecentSizes LoadRecentSizes();
-// The size to the front of the list (when it is full the oldest one goes, a preset too), and the options chosen.
+// The size to the front of the list (when it is full the oldest one goes, a preset too; empty: the list as it is), and
+// the options chosen.
 void RememberSize(const std::wstring& size, ResizeFit fit, EnlargeWith enlarge);
+// [Save as] in Deneb.ini: the type last saved with Save as, which its dialog opens with. type: its extension (jpg, png, tif,
+// jph, webp, jxl, bmp; empty: none yet, the file's own), lossless: of a WebP or JPEG XL. Read from the file each time, as the
+// sizes.
+struct LastSaveType {
+    std::wstring ext;
+    bool lossless = false;
+};
+LastSaveType LoadSaveType();
+void RememberSaveType(const LastSaveType& type);
 // [Band maths] in Deneb.ini: the formulas typed (View > Bands > Band maths), newest first; with none yet, some to start from.
 std::vector<std::wstring> LoadFormulas();
 void RememberFormula(const std::wstring& formula);

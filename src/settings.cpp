@@ -323,6 +323,7 @@ void UnicodeFor(const std::wstring& value)
 const wchar_t* const kRecentSection = L"Recent folders";
 const wchar_t* const kSlotSection = L"Folder slots";
 const wchar_t* const kSizeSection = L"Resize";
+const wchar_t* const kSaveAsSection = L"Save as";
 constexpr uint32_t kDefaultHistory = 10, kMaxHistory = 100;
 // The sizes Save as offers before any has been used: common screens, then scales, so the list shows that a
 // size may be a percentage too.
@@ -594,7 +595,7 @@ RecentSizes LoadRecentSizes()
 void RememberSize(const std::wstring& size, ResizeFit fit, EnlargeWith enlarge)
 {
     RecentSizes r = LoadRecentSizes();
-    ToFront(r.sizes, size, r.history);
+    if (!size.empty()) ToFront(r.sizes, size, r.history);
     // The section as a whole (the presets too, once one size has been used), so a size that fell off the end goes
     // from the file. Sizes are ASCII (digits, ',', '%'), as the rest of the file can be.
     std::wstring section = L"history=" + std::to_wstring(r.history) + L'\0' + L"fit=" + kFitNames[uint32_t(fit)] + L'\0';
@@ -603,6 +604,25 @@ void RememberSize(const std::wstring& size, ResizeFit fit, EnlargeWith enlarge)
     section += L'\0';
     CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
     WritePrivateProfileSectionW(kSizeSection, section.c_str(), Path().c_str());
+}
+
+LastSaveType LoadSaveType()
+{
+    LastSaveType t;
+    wchar_t buf[32];
+    if (GetPrivateProfileStringW(kSaveAsSection, L"type", L"", buf, DWORD(std::size(buf)), Path().c_str())) t.ext = Trim(buf);
+    if (GetPrivateProfileStringW(kSaveAsSection, L"lossless", L"", buf, DWORD(std::size(buf)), Path().c_str())) ParseBool(Trim(buf), t.lossless);
+    return t;
+}
+
+void RememberSaveType(const LastSaveType& type)
+{
+    const LastSaveType was = LoadSaveType();
+    if (Is(was.ext, type.ext.c_str()) && was.lossless == type.lossless) return;
+    std::wstring section = L"type=" + type.ext + L'\0' + L"lossless=" + (type.lossless ? L"on" : L"off") + L'\0';
+    section += L'\0';
+    CreateDirectoryW(DirectoryOf(Path()).c_str(), nullptr);
+    WritePrivateProfileSectionW(kSaveAsSection, section.c_str(), Path().c_str());
 }
 
 std::vector<std::wstring> LoadFormulas()

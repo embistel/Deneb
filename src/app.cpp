@@ -5520,9 +5520,11 @@ void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPat
 namespace {
 
 constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFolderBrowse = 1004, kFolderIcon = 1005;  // res/deneb.rc
-// res/deneb.rc: the size in Save as's dialog (the box has the id above), its note, its options and its picture.
+// res/deneb.rc: the size in Save as's dialog (the box has the id above), its note, its options and its picture; and what
+// lies over the box: the width, the button that links it to the height (the x between them), the height, and ( the % ).
 constexpr int kSizeNote = 1006, kSizeFitLabel = 1007, kSizeFitCrop = 1008, kSizeFitStretch = 1009, kSizeFitInside = 1010,
               kSizePreview = 1011;
+constexpr int kSizeW = 1066, kSizeLink = 1067, kSizeH = 1068, kSizeOpen = 1069, kSizePercent = 1070, kSizeClose = 1071;
 
 // The slots of F7's, F8's and F9's dialog (made in FolderProc, not in res/deneb.rc): the list of the nine and the line
 // under it. Save to's, made there as well: the size's box (the words and the options for another shape are Save as's
@@ -5534,7 +5536,7 @@ constexpr int kSaveToSizeLabel = 1019, kSaveToSize = 1020, kSaveToBakeLabel = 10
 // What enlarges an image from 150% up, in both (with upscaling installed only): the word, the box to tick for a network in
 // place of the filter, the list of the two networks, and in Save as the note under them.
 constexpr int kEnlargeLabel = 1062, kEnlarge = 1063, kEnlargeNote = 1064, kEnlargeUse = 1065;
-const wchar_t* const kEnlargeUseText = L"&With the AI upscaler, from 150 % up";  // (as in res/deneb.rc)
+const wchar_t* const kEnlargeUseText = L"Use upsc&ale (150 % and up)";  // (as in res/deneb.rc)
 
 // The qualities offered: the presets, and the setting when it is another number.
 std::vector<uint32_t> QualityChoices(uint32_t now)
@@ -6867,6 +6869,17 @@ struct SizeResult {
     bool Upscales(uint32_t w, uint32_t h) const { return width && ImageUpscaler::Enlarges(cropW ? cropW : w, cropH ? cropH : h, width, height); }
 };
 
+// A percentage as the sizes have it: 50, 16.67.
+std::wstring PercentText(double p)
+{
+    wchar_t buf[32];
+    swprintf(buf, std::size(buf), L"%.2f", p);
+    std::wstring t = buf;
+    while (t.back() == L'0') t.pop_back();
+    if (t.back() == L'.') t.pop_back();
+    return t;
+}
+
 // "800,600" is that size; when the image has another aspect ratio, fit says how: its middle part cut to the ratio
 // (Crop), squashed (Stretch), or the image inside the box, its ratio kept (Inside). "800" is the long side, "800," or
 // ",600" one side (the other follows), "50%" scales it: the ratio stays, whatever fit says. x, X, the sign
@@ -6900,12 +6913,7 @@ bool ParseSize(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit,
         if (t.empty() || *end || !(p > 0) || p > 10000) return false;
         fw = std::max(1.0, std::round(w * p / 100));
         fh = std::max(1.0, std::round(h * p / 100));
-        wchar_t buf[32];
-        swprintf(buf, std::size(buf), L"%.2f", p);
-        norm = buf;
-        while (norm.back() == L'0') norm.pop_back();
-        if (norm.back() == L'.') norm.pop_back();
-        norm += L'%';
+        norm = PercentText(p) + L'%';
     } else {
         static const wchar_t kSeparators[] = L",xX\u00D7* \t";
         const size_t sep = t.find_first_of(kSeparators);
@@ -6968,6 +6976,15 @@ struct SizeAsk {
     std::wstring what;                 // what is resized: "photo.jpg", "the selection of photo.jpg"
     uint32_t width = 0, height = 0;    // its size as shown (turned)
     std::vector<std::wstring> sizes;   // the drop-down list under "As it is", newest first
+    // What the three fields say, as ParseSize takes it, by the field typed in last: "50%" the scale, "1920," or ",1080" a
+    // side with the other linked to it, "800,600" both sides, not linked. So a size used again on an image of another shape
+    // means the same there. Empty: the image's own size.
+    std::wstring typed;
+    bool blank = false;                // a field is empty while it is typed in: no size for now
+    bool linked = true;                // the width and the height keep the image's ratio
+    bool byHeight = false;             // the height was typed last, not the width
+    bool filling = false;              // the fields are being set here, not typed in
+    bool linkHot = false;              // the pointer is over the link
     std::wstring text;                 // out: the size as the list keeps it
     ResizeFit fit = ResizeFit::Crop;   // in and out: the option chosen
     bool upscaler = false;             // upscaling is installed: what enlarges it is asked
@@ -6975,8 +6992,8 @@ struct SizeAsk {
     const wchar_t* upscalerNot = nullptr;  // why it is not for this image (null: it is)
     EnlargeWith enlarge = EnlargeWith::Filter;  // in and out
     SizeResult result;                 // out: what the size makes
-    SizeResult shown;                  // what the text in the box makes now, for the picture (0 wide: no size)
-    HICON icons[2] = {};
+    SizeResult shown;                  // what the fields make now, for the picture (0 wide: no size)
+    HICON chain = nullptr;             // the link's picture while it links
     // The size typed changes the image (its own size, 100%: it stays as it is).
     bool Changes() const { return shown.width && (shown.cropW || shown.width != width || shown.height != height); }
 };
@@ -7004,41 +7021,336 @@ EnlargeWith ChosenEnlarge(HWND dlg)
     return SendDlgItemMessageW(dlg, kEnlarge, CB_GETCURSEL, 0, 0) == 0 ? EnlargeWith::Fast : EnlargeWith::Detailed;
 }
 
-// The note under the picture: what the text (not empty) makes with the option chosen, or why it makes nothing, then how
-// a size is written. The options count for a width and a height only.
-void ShowSizeNote(HWND dlg, SizeAsk& ask, const std::wstring& text)
+// A size of the list as the three fields have it for this image: the width, the height, and the percentage when both sides
+// have the same one ("": another shape). false: it makes no size of this image (300% of one that is too large for it).
+struct SizeFields {
+    std::wstring w, h, percent;
+    bool box = false;  // both sides typed, of another shape than the image's: not linked
+};
+bool FieldsOf(const SizeAsk& ask, const std::wstring& typed, SizeFields& f)
 {
+    f = {std::to_wstring(ask.width), std::to_wstring(ask.height), L"100"};
+    if (typed.empty()) return true;
     SizeResult r;
     std::wstring norm, why;
-    const bool ok = ParseSize(text, ask.width, ask.height, CheckedFit(dlg), r, norm, why);
-    ask.shown = ok ? r : SizeResult{};
+    if (!ParseSize(typed, ask.width, ask.height, ResizeFit::Inside, r, norm, why)) {
+        f = {};
+        return false;
+    }
+    f.box = r.box && (r.width != r.boxW || r.height != r.boxH);
+    f.w = std::to_wstring(f.box ? r.boxW : r.width);
+    f.h = std::to_wstring(f.box ? r.boxH : r.height);
+    f.percent = f.box ? std::wstring() : norm.back() == L'%' ? norm.substr(0, norm.size() - 1) : PercentText(r.width * 100.0 / ask.width);
+    return true;
+}
+
+// The three fields say what ask.typed makes, but the one being typed in (0: none), which stays as it is typed.
+void FillSizeFields(HWND dlg, SizeAsk& ask, int typing)
+{
+    SizeFields f;
+    FieldsOf(ask, ask.typed, f);
+    ask.filling = true;
+    const auto put = [&](int id, const std::wstring& text) {
+        if (id != typing && ComboText(GetDlgItem(dlg, id)) != text) SetDlgItemTextW(dlg, id, text.c_str());
+    };
+    put(kSizeW, f.w);
+    put(kSizeH, f.h);
+    put(kSizePercent, f.percent);
+    ask.filling = false;
+}
+
+// The link between the width and the height as it is now: its picture, and its name for a screen reader.
+void ShowSizeLink(HWND dlg, const SizeAsk& ask)
+{
+    SetDlgItemTextW(dlg, kSizeLink, ask.linked ? L"Un&link width and height" : L"&Link width and height");
+    InvalidateRect(GetDlgItem(dlg, kSizeLink), nullptr, FALSE);
+}
+
+// Something was typed in one of the fields: the size by it, and the others follow. A whole size pasted ("800x600", "50%") is taken
+// as one.
+void SizeFieldTyped(HWND dlg, SizeAsk& ask, int id)
+{
+    std::wstring t = ComboText(GetDlgItem(dlg, id));
+    t.erase(std::remove(t.begin(), t.end(), L' '), t.end());
+    ask.blank = t.empty();
+    if (ask.blank) return;
+    if (t.find_first_not_of(id == kSizePercent ? L"0123456789." : L"0123456789") != std::wstring::npos) {
+        ask.typed = t;
+        SizeFields f;
+        if (!FieldsOf(ask, t, f)) return;  // (the note says it is no size)
+        ask.linked = ask.linked && !f.box;
+        ShowSizeLink(dlg, ask);
+        FillSizeFields(dlg, ask, 0);
+        return;
+    }
+    if (id == kSizePercent) {
+        ask.typed = t + L"%";
+    } else {
+        ask.byHeight = id == kSizeH;
+        const std::wstring other = ask.linked ? std::wstring() : ComboText(GetDlgItem(dlg, ask.byHeight ? kSizeW : kSizeH));
+        ask.blank = !ask.linked && other.empty();
+        if (ask.blank) return;
+        ask.typed = ask.byHeight ? other + L"," + t : t + L"," + other;
+    }
+    FillSizeFields(dlg, ask, id);
+}
+
+// The link clicked. Linked again, the side typed last stays and the other follows it, when the shape was another one.
+void ToggleSizeLink(HWND dlg, SizeAsk& ask)
+{
+    ask.linked = !ask.linked;
+    SizeFields f;
+    if (ask.linked && FieldsOf(ask, ask.typed, f) && f.box) ask.typed = ask.byHeight ? L"," + f.h : f.w + L",";
+    ask.blank = false;
+    FillSizeFields(dlg, ask, 0);
+    ShowSizeLink(dlg, ask);
+}
+
+// Line i of the list taken (0: the image's own size). Both sides of another shape come unlinked, anything else linked.
+void TakeSizeLine(HWND dlg, SizeAsk& ask, size_t i)
+{
+    if (i > ask.sizes.size()) return;
+    ask.typed = i ? ask.sizes[i - 1] : std::wstring();
+    SizeFields f;
+    FieldsOf(ask, ask.typed, f);
+    ask.linked = !f.box;
+    ask.blank = false;
+    FillSizeFields(dlg, ask, 0);
+    ShowSizeLink(dlg, ask);
+}
+
+// The list: the image as it is, then the sizes used, as they come out for this image ("1920 x 1280  ( 32% )"). Those that
+// make none of it, or the same as one above, are left out of it (and of ask.sizes, so the lines count alike).
+void FillSizeList(HWND dlg, SizeAsk& ask, const std::wstring& asItIs)
+{
+    const HWND combo = GetDlgItem(dlg, kFolderCombo);
+    SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(asItIs.c_str()));
+    std::vector<std::wstring> lines, kept;
+    for (const std::wstring& s : ask.sizes) {
+        SizeFields f;
+        if (!FieldsOf(ask, s, f)) continue;
+        const std::wstring line = f.w + L" \u00D7 " + f.h + (f.percent.empty() ? L"" : L"  ( " + f.percent + L"% )");
+        if (std::find(lines.begin(), lines.end(), line) != lines.end()) continue;
+        lines.push_back(line);
+        kept.push_back(s);
+        SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(line.c_str()));
+    }
+    ask.sizes = std::move(kept);
+}
+
+constexpr UINT kSizePicked = WM_APP + 1, kSizeListClosed = WM_APP + 2;  // Save as's dialog, to itself: the size's list
+
+void FocusSizeField(HWND dlg, int id)
+{
+    SetFocus(GetDlgItem(dlg, id));
+    SendDlgItemMessageW(dlg, id, EM_SETSEL, 0, -1);
+}
+
+// The keys of the three fields: digits (and a point in the percentage); an x, as in 800x600, goes on to the height; Down and
+// F4 open the list, as in any combo box. And the pointer over the link. id: the control's, data: its SizeAsk.
+LRESULT CALLBACK SizeFieldProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
+{
+    const HWND dlg = GetParent(w);
+    SizeAsk& ask = *reinterpret_cast<SizeAsk*>(data);
+    switch (msg) {
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(w, SizeFieldProc, id);
+        break;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (wp == VK_DOWN || (wp == VK_F4 && msg == WM_KEYDOWN)) {
+            const HWND combo = GetDlgItem(dlg, kFolderCombo);
+            SetFocus(combo);
+            SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
+            return 0;
+        }
+        break;
+    case WM_CHAR: {
+        if (wp < 0x20 || id == kSizeLink) break;
+        if (id != kSizePercent && wcschr(L"xX*,\u00D7", wchar_t(wp))) {
+            if (id == kSizeW) FocusSizeField(dlg, kSizeH);
+            return 0;
+        }
+        if (wp == L',') wp = L'.';
+        const bool point = id == kSizePercent && wp == L'.' && ComboText(w).find(L'.') == std::wstring::npos;
+        if ((wp < L'0' || wp > L'9') && !point) return 0;
+        break;
+    }
+    case WM_MOUSEMOVE:
+        if (id == kSizeLink && !ask.linkHot) {
+            ask.linkHot = true;
+            TRACKMOUSEEVENT leave{sizeof(leave), TME_LEAVE, w, 0};
+            TrackMouseEvent(&leave);
+            InvalidateRect(w, nullptr, FALSE);
+        }
+        break;
+    case WM_MOUSELEAVE:
+        if (id == kSizeLink) {
+            ask.linkHot = false;
+            InvalidateRect(w, nullptr, FALSE);
+        }
+        break;
+    }
+    return DefSubclassProc(w, msg, wp, lp);
+}
+
+// The combo box under the fields: its frame, its arrow and its list are Windows' own, its edit is not there. Once it has
+// painted itself its field becomes white (as FolderBoxProc), framed blue while one of the three is typed in; a click
+// beside them goes to the one that is nearest.
+LRESULT CALLBACK SizeBoxProc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR)
+{
+    const HWND dlg = GetParent(combo);
+    COMBOBOXINFO cbi{sizeof(cbi)};
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(combo, SizeBoxProc, id);
+    if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) && GetComboBoxInfo(combo, &cbi)) {
+        const POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (at.x < cbi.rcButton.left) {
+            RECT link{}, open{};
+            GetWindowRect(GetDlgItem(dlg, kSizeLink), &link);
+            GetWindowRect(GetDlgItem(dlg, kSizeOpen), &open);
+            POINT screen = at;
+            ClientToScreen(combo, &screen);
+            FocusSizeField(dlg, screen.x < link.left ? kSizeW : screen.x < open.left ? kSizeH : kSizePercent);
+            return 0;
+        }
+    }
+    const LRESULT result = DefSubclassProc(combo, msg, wp, lp);
+    if ((msg == WM_PAINT || msg == WM_PRINTCLIENT) && GetComboBoxInfo(combo, &cbi)) {
+        if (const HDC dc = msg == WM_PRINTCLIENT ? HDC(wp) : GetDC(combo)) {
+            FillRect(dc, &cbi.rcItem, GetSysColorBrush(COLOR_WINDOW));
+            const int focus = GetDlgCtrlID(GetFocus());
+            if (GetParent(GetFocus()) == dlg && (focus == kSizeW || focus == kSizeH || focus == kSizePercent || focus == kSizeLink)) {
+                RECT all{};
+                GetClientRect(combo, &all);
+                FrameRect(dc, &all, GetSysColorBrush(COLOR_HIGHLIGHT));
+            }
+            if (msg == WM_PAINT) ReleaseDC(combo, dc);
+        }
+    }
+    return result;
+}
+
+// The three fields, the link and the words between them laid out in the combo box's field, each as wide as what it takes.
+void LayOutSizeFields(HWND dlg, SizeAsk& ask)
+{
+    const HWND combo = GetDlgItem(dlg, kFolderCombo);
+    COMBOBOXINFO cbi{sizeof(cbi)};
+    if (!GetComboBoxInfo(combo, &cbi) || !cbi.hwndItem) return;
+    RECT field = cbi.rcItem;
+    MapWindowPoints(combo, dlg, reinterpret_cast<POINT*>(&field), 2);
+    const HDC dc = GetDC(combo);
+    const HGDIOBJ was = SelectObject(dc, HGDIOBJ(SendMessageW(combo, WM_GETFONT, 0, 0)));
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    const auto wide = [&](const wchar_t* t) {
+        SIZE s{};
+        GetTextExtentPoint32W(dc, t, int(wcslen(t)), &s);
+        return int(s.cx);
+    };
+    const int line = int(tm.tmHeight), high = int(field.bottom - field.top), gap = std::max(2, line / 4);
+    const int side = wide(L"00000") + gap, percent = wide(L"100.00") + gap, open = wide(L"("), close = wide(L"% )") + 1;
+    SelectObject(dc, was);
+    ReleaseDC(combo, dc);
+    int x = field.left + gap;
+    const auto put = [&](int id, int w, bool whole) {
+        const int h = whole ? high : std::min(line, high);
+        SetWindowPos(GetDlgItem(dlg, id), nullptr, x, field.top + (high - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        x += w;
+    };
+    put(kSizeW, side, false);
+    put(kSizeLink, high + gap, true);
+    put(kSizeH, side, false);
+    x += 2 * gap;
+    put(kSizeOpen, open, false);
+    put(kSizePercent, percent, false);
+    put(kSizeClose, close, false);
+    // The combo box's own edit has no room: it is there only for the keys of the open list.
+    SetWindowPos(cbi.hwndItem, nullptr, cbi.rcItem.left, cbi.rcItem.top, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowSubclass(combo, SizeBoxProc, 1, 0);
+    for (const int id : {kSizeW, kSizeH, kSizePercent}) {
+        SendDlgItemMessageW(dlg, id, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+        SendDlgItemMessageW(dlg, id, EM_LIMITTEXT, 24, 0);  // (a whole size can be pasted)
+        SetWindowSubclass(GetDlgItem(dlg, id), SizeFieldProc, UINT_PTR(id), DWORD_PTR(&ask));
+    }
+    SetWindowSubclass(GetDlgItem(dlg, kSizeLink), SizeFieldProc, UINT_PTR(kSizeLink), DWORD_PTR(&ask));
+    ask.chain = GlyphIcon(L'\uE71B', line, GetSysColor(COLOR_HOTLIGHT));
+    if (HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, dlg, nullptr,
+                                   GetModuleHandleW(nullptr), nullptr)) {
+        TTTOOLINFOW ti{sizeof(ti)};
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = dlg;
+        ti.uId = UINT_PTR(GetDlgItem(dlg, kSizeLink));
+        ti.lpszText = const_cast<wchar_t*>(L"A chain: width and height keep the image's ratio. An \u00D7: each on its own. Click to change (Alt+L)");
+        SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&ti));
+    }
+}
+
+// The link between the width and the height: a blue chain on light blue while it links them, a plain x while it does not.
+void DrawSizeLink(const DRAWITEMSTRUCT& di, const SizeAsk& ask)
+{
+    const COLORREF paper = GetSysColor(COLOR_WINDOW), accent = GetSysColor(COLOR_HOTLIGHT);
+    const int tint = (di.itemState & ODS_SELECTED) ? 72 : (ask.linked ? 26 : 0) + (ask.linkHot ? 26 : 0);  // of 255
+    const auto mix = [&](int p, int a) { return BYTE(p + (a - p) * tint / 255); };
+    RECT r = di.rcItem;
+    FillRect(di.hDC, &r, GetSysColorBrush(COLOR_WINDOW));
+    InflateRect(&r, -1, -1);
+    const HBRUSH ground = CreateSolidBrush(RGB(mix(GetRValue(paper), GetRValue(accent)), mix(GetGValue(paper), GetGValue(accent)),
+                                               mix(GetBValue(paper), GetBValue(accent))));
+    FillRect(di.hDC, &r, ground);
+    DeleteObject(ground);
+    if (ask.linked && ask.chain) {
+        ICONINFO ii{};
+        BITMAP bm{};
+        if (GetIconInfo(ask.chain, &ii)) {
+            GetObjectW(ii.hbmColor, sizeof(bm), &bm);
+            DeleteObject(ii.hbmColor);
+            DeleteObject(ii.hbmMask);
+        }
+        DrawIconEx(di.hDC, (r.left + r.right - bm.bmWidth) / 2, (r.top + r.bottom - bm.bmHeight) / 2, ask.chain, bm.bmWidth, bm.bmHeight, 0,
+                   nullptr, DI_NORMAL);
+    } else {  // (linked with no icon font: the x is blue)
+        SetBkMode(di.hDC, TRANSPARENT);
+        SetTextColor(di.hDC, ask.linked ? accent : GetSysColor(COLOR_WINDOWTEXT));
+        DrawTextW(di.hDC, L"\u00D7", 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    if ((di.itemState & ODS_FOCUS) && !(di.itemState & ODS_NOFOCUSRECT)) DrawFocusRect(di.hDC, &r);
+}
+
+// The note under the picture: what the fields make with the option chosen (ask.shown), or why they make nothing. The options
+// count only for a width and a height of another shape than the image's.
+void ShowSizeNote(HWND dlg, const SizeAsk& ask, const std::wstring& why)
+{
+    const SizeResult& r = ask.shown;
     InvalidateRect(GetDlgItem(dlg, kSizePreview), nullptr, FALSE);
-    std::wstring first = why;
-    if (ok) {
-        first = L"\u2192 " + std::to_wstring(r.width) + L" \u00D7 " + std::to_wstring(r.height) + L" px";
-        if (r.cropW) first += r.cropW < ask.width ? L", its left and right cut off" : L", its top and bottom cut off";
-        if (r.stretched) first += L", stretched";
-        if (r.box && !r.cropW && !r.stretched && (r.width != r.boxW || r.height != r.boxH))
-            first += L", inside " + std::to_wstring(r.boxW) + L" \u00D7 " + std::to_wstring(r.boxH);
+    std::wstring text = why;
+    const bool inside = r.box && !r.cropW && !r.stretched && (r.width != r.boxW || r.height != r.boxH);
+    if (r.width) {
+        text = L"\u2192 " + std::to_wstring(r.width) + L" \u00D7 " + std::to_wstring(r.height) + L" px";
+        if (r.cropW) text += r.cropW < ask.width ? L", its left and right cut off" : L", its top and bottom cut off";
+        if (r.stretched) text += L", stretched";
+        if (inside) text += L", inside " + std::to_wstring(r.boxW) + L" \u00D7 " + std::to_wstring(r.boxH);
         const bool larger = r.cropW ? r.width > r.cropW : r.width > ask.width || r.height > ask.height;
         const bool upscales = ask.upscaler && r.Upscales(ask.width, ask.height) && !ask.upscalerNot;
-        if (larger) first += upscales && ChosenEnlarge(dlg) != EnlargeWith::Filter ? L", enlarged by the AI upscaler" : L", enlarged";
-        if (!ask.Changes()) first += L", as it is";
+        if (larger) text += upscales && ChosenEnlarge(dlg) != EnlargeWith::Filter ? L", enlarged by the AI upscaler" : L", enlarged";
     }
-    if (ask.upscaler) {  // from 150% up, and of an image the networks take; the note says what makes this size, and why
-        const bool can = ok && r.Upscales(ask.width, ask.height) && !ask.upscalerNot;
-        const bool drawn = can && ChosenEnlarge(dlg) != EnlargeWith::Filter;
-        for (const int id : {kEnlargeLabel, kEnlargeUse}) EnableWindow(GetDlgItem(dlg, id), can);
-        EnableWindow(GetDlgItem(dlg, kEnlarge), drawn);
-        SetDlgItemTextW(dlg, kEnlargeNote, ask.upscalerNot ? (L"AI upscaling: " + std::wstring(ask.upscalerNot)).c_str()
-                                           : !ok           ? L""
-                                           : !can          ? L"Below 150 %: made by the filter (Lanczos)"
-                                           : drawn         ? L"Made by the AI upscaler: the fine detail in the file is the network's own"
-                                                           : L"Made by the filter (Lanczos)");
-    }
-    SetDlgItemTextW(dlg, kSizeNote,
-                    (first + L"\n800,600 a size  \u00B7  800 the long side  \u00B7  800, or ,600 one side  \u00B7  50% a scale").c_str());
-    for (int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), !ok || r.box);
+    SetDlgItemTextW(dlg, kSizeNote, text.c_str());
+    for (int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside})
+        EnableWindow(GetDlgItem(dlg, id), r.width && (r.cropW || r.stretched || inside));
+}
+
+// What enlarges the image, with upscaling installed: the box can be ticked at any size, and the note under it says from
+// where up that counts, or what makes the size typed, or why a network cannot (known once there is a size).
+void ShowEnlarge(HWND dlg, const SizeAsk& ask, bool sized)
+{
+    if (!ask.upscaler) return;
+    const bool use = ChosenEnlarge(dlg) != EnlargeWith::Filter, can = ask.shown.Upscales(ask.width, ask.height);
+    for (const int id : {kEnlargeLabel, kEnlargeUse}) EnableWindow(GetDlgItem(dlg, id), !ask.upscalerNot);
+    EnableWindow(GetDlgItem(dlg, kEnlarge), use && !ask.upscalerNot);
+    SetDlgItemTextW(dlg, kEnlargeNote, ask.upscalerNot          ? (L"AI upscaling: " + std::wstring(ask.upscalerNot)).c_str()
+                                       : !sized || !ask.shown.width ? L"Applied when the image is enlarged to 150 % or more"
+                                       : !can                   ? L"Applied from 150 % up: this size is made by the filter (Lanczos)"
+                                       : use                    ? L"Made by the AI upscaler: the fine detail in the file is the network's own"
+                                                                : L"Made by the filter (Lanczos)");
 }
 
 // The picture under the options of Save as's size: the image as shown (its shape) at the left, an arrow, and what
@@ -7206,7 +7518,7 @@ void DrawSizePreview(const DRAWITEMSTRUCT& di, const SizeAsk& ask)
 
 namespace {
 
-// res/deneb.rc: Save as. The size's box, options, picture and note have the ids ShowSizeNote and DrawSizePreview know
+// res/deneb.rc: Save as. The size's fields, options, picture and note have the ids ShowSizeNote and DrawSizePreview know
 // (kFolderCombo, kSize*); the lines between the parts are rules of their own.
 constexpr int kSaveDialog = 104, kSaveWhere = 1003, kSaveName = 1020, kSaveTypeLabel = 1021, kSaveType = 1022,
               kSaveQualityLabel = 1023, kSaveQuality = 1024, kSaveAdjustLabel = 1025, kSaveInPixels = 1026, kSaveInXmp = 1027,
@@ -7330,8 +7642,6 @@ struct AllRows {
     int height = 0;
 };
 
-constexpr UINT kSizeAsItIs = WM_APP + 1;  // Save as's dialog, to itself: "As it is" was taken from the size's list
-
 struct SaveAsk {
     std::wstring file, dims;            // the top's lines: the file's name, the size of what is saved
     std::wstring folder;                // where it goes: the file's own folder (the top's third line)
@@ -7350,7 +7660,7 @@ struct SaveAsk {
     UINT copyType = 0;                  // nothing cut: the type of the file itself (a copy of it can do)
     bool jpegBlocks = false;            // a JPEG's own blocks can be cut (JpegCropPossible)
     SizeAsk size;                       // in and out: the size typed, its options, its picture
-    bool sized = false;                 // something is in the size's box: the parts under it show (empty: as it is)
+    bool sized = false;                 // the fields have another size than the image's, or none: the parts under them show
     std::wstring sizeSuffix;            // the "_800x600" the name was given (it follows the size while it is there)
     bool naming = false;                // the name is being set here, not typed
     Header header;
@@ -7386,11 +7696,11 @@ std::wstring FinalName(const std::wstring& typed, UINT type, std::wstring& why)
     return name;
 }
 
-// The size the name carries while it is the one given: _800x600 for what the box makes now (none for the image as it
-// is; as it was while the box has no size).
+// The size the name carries while it is the one given: _800x600 for what the fields make now (none for the image as it
+// is; as it was while they have no size).
 std::wstring SizeSuffix(const SaveAsk& ask)
 {
-    if (ask.sized && !ask.size.shown.width) return ask.sizeSuffix;
+    if (ask.size.blank || (ask.sized && !ask.size.shown.width)) return ask.sizeSuffix;
     if (!ask.size.Changes()) return {};
     return L"_" + std::to_wstring(ask.size.shown.width) + L"x" + std::to_wstring(ask.size.shown.height);
 }
@@ -7467,7 +7777,7 @@ void DropRows(HWND dlg, const Rows& rows, AllRows& all)
     if (seen) RedrawWindow(dlg, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
-// Save as's parts: the size's options, picture and note while something is in its box, and where a turn and an
+// Save as's parts: the size's options, picture and note while it is another than the image's, and where a turn and an
 // adjustment go when there are.
 void PlaceParts(HWND dlg, SaveAsk& ask)
 {
@@ -7475,10 +7785,10 @@ void PlaceParts(HWND dlg, SaveAsk& ask)
                    {{kSaveRule0}, true},
                    {{kSaveNameLabel, kSaveName}, true},
                    {{kSaveRule1}, true},
-                   {{kSaveSizeLabel, kFolderCombo}, true},
+                   {{kSaveSizeLabel, kFolderCombo, kSizeW, kSizeLink, kSizeH, kSizeOpen, kSizePercent, kSizeClose}, true},
+                   {{kEnlargeLabel, kEnlargeUse, kEnlarge}, ask.size.upscaler},
+                   {{kEnlargeNote}, ask.size.upscaler},
                    {{kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}, ask.sized},
-                   {{kEnlargeLabel, kEnlargeUse, kEnlarge}, ask.sized && ask.size.upscaler},
-                   {{kEnlargeNote}, ask.sized && ask.size.upscaler},
                    {{kSizePreview}, ask.sized},
                    {{kSizeNote}, ask.sized},
                    {{kSaveRule2}, true},
@@ -7506,22 +7816,15 @@ void KeepOnMonitor(HWND dlg)
     if (x != r.left || y != r.top) SetWindowPos(dlg, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-// What the size's box says for the image as it is: gray in the empty box, and the first line of its list.
+// The first line of the size's list: the image as it is.
 std::wstring AsItIs(const SaveAsk& ask)
 {
     return L"As it is (" + std::to_wstring(ask.size.width) + L" \u00D7 " + std::to_wstring(ask.size.height) + L")";
 }
 
-// The size typed or taken from the list; empty: the image as it is.
-std::wstring TypedSize(HWND dlg, const SaveAsk& ask)
-{
-    const std::wstring text = ComboText(GetDlgItem(dlg, kFolderCombo));
-    return text.find_first_not_of(L" \t") == std::wstring::npos || text == AsItIs(ask) ? std::wstring() : text;
-}
-
 // After any change: what the turn's and the adjustment's choices do, the quality box for the types encoded at one,
 // the line under it (what is written, a file of that name already there), and Save for a name (and a size) that can
-// be. With something in the size's box its options, its picture and its note show, and the dialog is as much higher.
+// be. With another size than the image's its options, its picture and its note show, and the dialog is as much higher.
 void UpdateSave(HWND dlg, SaveAsk& ask)
 {
     const UINT type = ChosenType(dlg);
@@ -7552,19 +7855,26 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
                                   L"other programs show the image without it."
                                 : L"The adjustment in the pixels: every program shows it.");
     }
-    const std::wstring typed = TypedSize(dlg, ask);
-    if (ask.sized != !typed.empty()) {
-        ask.sized = !typed.empty();
+    // What the fields make. While one of them is empty the parts stay as they are: a size is being typed.
+    std::wstring norm, sizeWhy = L"Type a size";
+    ask.size.shown = {};
+    if (!ask.size.blank && !ask.size.typed.empty() &&
+        !ParseSize(ask.size.typed, ask.size.width, ask.size.height, CheckedFit(dlg), ask.size.shown, norm, sizeWhy))
+        ask.size.shown = {};
+    const bool sizeOk = !ask.size.blank && (ask.size.typed.empty() || ask.size.shown.width);
+    const bool sized = ask.size.blank ? ask.sized : !sizeOk || ask.size.Changes();
+    if (ask.sized != sized) {
+        ask.sized = sized;
         PlaceParts(dlg, ask);
         KeepOnMonitor(dlg);
     }
-    ask.size.shown = {};
     if (ask.sized) {
         if (ask.size.askUpscaler) ask.size.upscalerNot = ask.size.askUpscaler();
         ask.size.askUpscaler = nullptr;
-        ShowSizeNote(dlg, ask.size, typed);
+        ShowSizeNote(dlg, ask.size, sizeWhy);
     }
-    const bool resized = ask.size.Changes(), sizeOk = !ask.sized || ask.size.shown.width;
+    ShowEnlarge(dlg, ask.size, ask.sized);
+    const bool resized = ask.size.Changes();
     const bool copy = !resized && pixelsAsTheyAre && ask.copyType && type == ask.copyType;
     const bool blocks = !copy && !resized && pixelsAsTheyAre && ask.jpegBlocks && type == kTypeJpeg;
     const bool lossy = (type == kTypeJpeg || type == kTypeWebp || type == kTypeJxl) && !copy && !blocks;  // the quality's box
@@ -7573,8 +7883,8 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
     std::wstring why;
     const std::wstring name = FinalName(DlgText(dlg, kSaveName), type, why);
     std::wstring text;
-    if (name.empty()) {
-        text = why;
+    if (name.empty() || !sizeOk) {
+        text = name.empty() ? why : sizeWhy;
     } else {
         static const wchar_t* const kNames[] = {L"", L"PNG", L"TIFF", L"JPH (HTJ2K)", L"JPEG", L"WebP", L"JPEG XL", L"BMP"};
         if (copy) {
@@ -7600,7 +7910,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
 
 // The size typed, taken from the list or made another way: its parts and the line on what is written, and the name given
 // follows it, photo_2 as it is and photo_800x600 in another size. A name typed stays; of one that still ends with the
-// size given only that changes (and comes back when the box was only emptied for another size).
+// size given only that changes.
 void SizeChanged(HWND dlg, SaveAsk& ask)
 {
     UpdateSave(dlg, ask);
@@ -7618,8 +7928,8 @@ void SizeChanged(HWND dlg, SaveAsk& ask)
 }
 
 // Save as's dialog, in parts one under the other: the file name, as Rename asks it (the part before the extension
-// selected; it goes in the folder of the file on screen); the size (the image's own until one is typed or taken from
-// the list: then what to do when the ratio differs, what it is enlarged with, a picture and a note are under it);
+// selected; it goes in the folder of the file on screen); the size (the image's own until another is typed or taken from
+// the list: then what to do when the ratio differs, a picture and a note are under it) and what enlarges it;
 // where a turn goes and where an adjustment goes, when there are; the type and its quality, and a line on what is written; Save and
 // Cancel.
 INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
@@ -7640,17 +7950,14 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         FillQualities(GetDlgItem(dlg, kSaveQuality), ChosenType(dlg), ask.qualities, ask.quality, ask.lossless);
         CheckRadioButton(dlg, kSaveInPixels, kSaveInXmp, ask.xmpPossible && ask.inXmp ? kSaveInXmp : kSaveInPixels);
         if (!ask.xmpPossible) EnableWindow(GetDlgItem(dlg, kSaveInXmp), FALSE);
-        // The size: an empty box, which says in gray that the image stays as it is; the list has that first, then the
-        // sizes used.
-        const HWND sizes = GetDlgItem(dlg, kFolderCombo);
-        const std::wstring asItIs = AsItIs(ask);
+        // The size: the image's own in the fields; the list has that first, then the sizes used.
         CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside,
                          ask.size.fit == ResizeFit::Stretch ? kSizeFitStretch : ask.size.fit == ResizeFit::Inside ? kSizeFitInside : kSizeFitCrop);
         FillEnlarge(dlg, ask.size.enlarge);
-        SendMessageW(sizes, CB_ADDSTRING, 0, LPARAM(asItIs.c_str()));
-        for (const std::wstring& s : ask.size.sizes) SendMessageW(sizes, CB_ADDSTRING, 0, LPARAM(s.c_str()));
-        COMBOBOXINFO box{sizeof(box)};
-        if (GetComboBoxInfo(sizes, &box) && box.hwndItem) SendMessageW(box.hwndItem, EM_SETCUEBANNER, TRUE, LPARAM(asItIs.c_str()));
+        FillSizeList(dlg, ask.size, AsItIs(ask));
+        LayOutSizeFields(dlg, ask.size);
+        FillSizeFields(dlg, ask.size, 0);
+        ShowSizeLink(dlg, ask.size);
         const HWND edit = GetDlgItem(dlg, kSaveName);
         SendMessageW(edit, EM_LIMITTEXT, 255, 0);  // the longest name a folder takes
         SetName(dlg, ask, ask.plain + L"." + ExtensionOfType(ChosenType(dlg)), true);
@@ -7674,23 +7981,36 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_DRAWITEM: {
         const auto* ask = reinterpret_cast<const SaveAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
-        if (wp != kSizePreview || !ask) break;
-        DrawSizePreview(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp), ask->size);
+        if ((wp != kSizePreview && wp != kSizeLink) || !ask) break;
+        const DRAWITEMSTRUCT& di = *reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+        if (wp == kSizeLink) DrawSizeLink(di, ask->size);
+        else DrawSizePreview(di, ask->size);
         return TRUE;
     }
-    case kSizeAsItIs: {
+    case WM_CTLCOLORSTATIC: {  // the words between the size's fields: on white, as the fields
+        const int id = GetDlgCtrlID(HWND(lp));
+        if (id != kSizeOpen && id != kSizeClose) break;
+        SetBkColor(HDC(wp), GetSysColor(COLOR_WINDOW));
+        SetTextColor(HDC(wp), GetSysColor(COLOR_WINDOWTEXT));
+        return INT_PTR(GetSysColorBrush(COLOR_WINDOW));
+    }
+    case kSizePicked: {  // a line of the size's list taken, and the list closed: none is chosen, so each can be taken again
         auto* ask = reinterpret_cast<SaveAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
-        if (!ask || SendDlgItemMessageW(dlg, kFolderCombo, CB_GETCURSEL, 0, 0) > 0) return TRUE;  // (another line taken since)
-        SetDlgItemTextW(dlg, kFolderCombo, L"");
+        const LRESULT at = SendDlgItemMessageW(dlg, kFolderCombo, CB_GETCURSEL, 0, 0);
+        SendDlgItemMessageW(dlg, kFolderCombo, CB_SETCURSEL, WPARAM(-1), 0);
+        if (!ask || at < 0) return TRUE;
+        TakeSizeLine(dlg, ask->size, size_t(at));
         SizeChanged(dlg, *ask);
         return TRUE;
     }
+    case kSizeListClosed:  // the keys go back to the fields
+        if (IsChild(GetDlgItem(dlg, kFolderCombo), GetFocus()) || GetFocus() == GetDlgItem(dlg, kFolderCombo)) FocusSizeField(dlg, kSizeW);
+        return TRUE;
     case WM_COMMAND: {
         auto* p = reinterpret_cast<SaveAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
         if (!p) break;
         SaveAsk& ask = *p;
         const int id = LOWORD(wp), code = HIWORD(wp);
-        const HWND sizes = GetDlgItem(dlg, kFolderCombo);
         if (id == kSaveName && code == EN_CHANGE) {
             // A name typed with an extension Deneb writes: the type follows it.
             if (!ask.naming) {
@@ -7735,14 +8055,33 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             UpdateSave(dlg, ask);
             return TRUE;
         }
-        if ((id == kFolderCombo && (code == CBN_EDITCHANGE || code == CBN_SELCHANGE || code == CBN_CLOSEUP)) ||
-            ((id == kSizeFitCrop || id == kSizeFitStretch || id == kSizeFitInside) && code == BN_CLICKED)) {
-            if (id == kFolderCombo && code != CBN_EDITCHANGE) {  // the box shows the item only after this
-                const LRESULT at = SendMessageW(sizes, CB_GETCURSEL, 0, 0);
-                if (at == 0) PostMessageW(dlg, kSizeAsItIs, 0, 0);  // the box empties once it has shown that line
-                if (at == 0 || code == CBN_CLOSEUP) return TRUE;
-                if (at > 0 && size_t(at) <= ask.size.sizes.size()) SetWindowTextW(sizes, ask.size.sizes[size_t(at) - 1].c_str());
+        if (id == kSizeW || id == kSizeH || id == kSizePercent) {
+            if (code == EN_CHANGE && !ask.size.filling) {
+                SizeFieldTyped(dlg, ask.size, id);
+                SizeChanged(dlg, ask);
+            } else if (code == EN_KILLFOCUS && ask.size.blank) {  // left empty: what it was before
+                ask.size.blank = false;
+                FillSizeFields(dlg, ask.size, 0);
+                SizeChanged(dlg, ask);
             }
+            if (code == EN_SETFOCUS || code == EN_KILLFOCUS) InvalidateRect(GetDlgItem(dlg, kFolderCombo), nullptr, FALSE);
+            return TRUE;
+        }
+        if (id == kSizeLink) {
+            if (code == BN_CLICKED || code == BN_DBLCLK) {  // (a second click soon after the first one counts too)
+                ToggleSizeLink(dlg, ask.size);
+                SizeChanged(dlg, ask);
+            } else if (code == BN_SETFOCUS || code == BN_KILLFOCUS) {
+                InvalidateRect(GetDlgItem(dlg, kFolderCombo), nullptr, FALSE);
+            }
+            return TRUE;
+        }
+        if (id == kFolderCombo) {  // the size's list: the box has its line only after these
+            if (code == CBN_SELENDOK) PostMessageW(dlg, kSizePicked, 0, 0);
+            else if (code == CBN_CLOSEUP) PostMessageW(dlg, kSizeListClosed, 0, 0);
+            return TRUE;
+        }
+        if ((id == kSizeFitCrop || id == kSizeFitStretch || id == kSizeFitInside) && code == BN_CLICKED) {
             SizeChanged(dlg, ask);
             return TRUE;
         }
@@ -7754,13 +8093,14 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             // The type of the extension typed (a .tiff is TIFF, whatever the list says).
             if (const UINT t = TypeOfExtension(ExtensionOf(ask.name))) ask.type = t;
             ask.inXmp = ask.adjust && IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED;
-            if (const std::wstring typed = TypedSize(dlg, ask); !typed.empty()) {
+            if (ask.size.blank) return TRUE;
+            if (!ask.size.typed.empty()) {
                 std::wstring norm;
                 ask.size.fit = CheckedFit(dlg);
-                if (!ParseSize(typed, ask.size.width, ask.size.height, ask.size.fit, ask.size.result, norm, why)) return TRUE;
+                if (!ParseSize(ask.size.typed, ask.size.width, ask.size.height, ask.size.fit, ask.size.result, norm, why)) return TRUE;
                 ask.size.text = norm;
-                if (ask.size.upscaler) ask.size.enlarge = ChosenEnlarge(dlg);
             }
+            if (ask.size.upscaler) ask.size.enlarge = ChosenEnlarge(dlg);
             const std::wstring path = ask.folder + L"\\" + ask.name;
             if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 const std::wstring question = ask.name + L" is there already.\nReplace it?";
@@ -7809,14 +8149,18 @@ void App::SaveAs()
     static const wchar_t* const kTurned[9] = {L"", L"", L"_fh", L"_r180", L"_fv", L"_r90fh", L"_r90", L"_r270fh", L"_r270"};
     stem += kTurned[view_.orientation >= 1 && view_.orientation <= 8 ? view_.orientation : 1];
     a.name = stem;
-    // The types: the file's own when Deneb writes it, else PNG (TIFF for a float image, which JPEG, WebP, JPEG XL and BMP cannot hold).
+    // The types: the one last saved here, else (none yet, or a float image, which JPEG, WebP, JPEG XL and BMP cannot hold) the
+    // file's own when Deneb writes it, else PNG (TIFF for a float image).
     const bool isFloat = img->type == PixelType::F32;
     for (UINT t : {kTypePng, kTypeTiff, kTypeJph, kTypeJpeg, kTypeWebp, kTypeJxl, kTypeBmp})
         if (!isFloat || (t != kTypeJpeg && t != kTypeWebp && t != kTypeJxl && t != kTypeBmp)) a.types.push_back(t);
     const std::wstring file = ShownFile();
     const bool comic = IsComicName(file);  // (a page's own type is that of the picture in the book)
     const UINT own = TypeOfExtension(ExtensionOf(comic ? ComicPageName(file, ShownPage()) : file));
-    a.type = own && std::find(a.types.begin(), a.types.end(), own) != a.types.end() ? own : isFloat ? kTypeTiff : kTypePng;
+    const LastSaveType last = LoadSaveType();
+    const UINT lastType = TypeOfExtension(last.ext);
+    const auto offered = [&](UINT t) { return t && std::find(a.types.begin(), a.types.end(), t) != a.types.end(); };
+    a.type = offered(lastType) ? lastType : offered(own) ? own : isFloat ? kTypeTiff : kTypePng;
     // A name of a file already there (the file itself, when nothing was cut or turned) gets a number: photo_2.jpg.
     // (Resized, the size in the name makes it another; one saved at that size before is asked about.)
     a.plain = stem;
@@ -7825,7 +8169,8 @@ void App::SaveAs()
         a.plain = stem + L"_" + std::to_wstring(n);
     a.quality = settings_.saveQuality;
     a.qualities = QualityChoices(a.quality);
-    a.lossless = LosslessWebp(original_ ? *original_ : *image_) || LosslessJxl(original_ ? *original_ : *image_);  // a lossless WebP or JPEG XL stays so, unless asked
+    a.lossless = LosslessWebp(original_ ? *original_ : *image_) || LosslessJxl(original_ ? *original_ : *image_) ||  // a lossless WebP or JPEG XL stays so, unless asked
+                 (last.lossless && a.type == lastType);
     a.adjust = HasAdjustment();
     a.xmpPossible = AdjustInXmpPossible();
     a.inXmp = settings_.saveAsXmp;
@@ -7841,10 +8186,13 @@ void App::SaveAs()
         a.size.askUpscaler = [&] { return MeasuredImage(*image_) ? ImageUpscaler::Not(*image_) : ImageUpscaler::Not(*img); };
     const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSaveDialog), hwnd_, SaveAsProc, LPARAM(&a));
     a.header.Free();
+    if (a.size.chain) DestroyIcon(a.size.chain);
     if (answer != IDOK) return;
     const bool remember = shot_.out.empty();
     const bool resized = a.size.Changes();
     if (resized && remember) RememberSize(a.size.text, a.size.fit, a.size.enlarge);
+    else if (remember && a.size.upscaler && a.size.enlarge != recent.enlarge) RememberSize(L"", recent.fit, a.size.enlarge);
+    if (remember) RememberSaveType({ExtensionOfType(a.type), (a.type == kTypeWebp || a.type == kTypeJxl) && a.lossless});
     if ((a.type == kTypeJpeg || a.type == kTypeWebp || a.type == kTypeJxl) && a.quality != settings_.saveQuality) {
         settings_.saveQuality = a.quality;
         if (remember) settings_.Save(L"save-quality");

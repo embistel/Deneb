@@ -315,8 +315,11 @@ Each panel with pictures from before and after: [Colour adjustment, step by step
 
 Deneb writes PNG, TIFF, JPH (HTJ2K), JPEG, WebP, JPEG XL and BMP. EXIF, colour profile and XMP go along, except into a BMP.
 
-**Another size** goes in the *Size* box of *Save as*: `800,600` width and height, `800` the long side, `50%` a scale. Left empty, the image
-keeps its size. For a width and a height of another shape, the dialog has crop, stretch and fit inside.
+**Another size** goes in the *Size* box of *Save as*: width × height ( % ). Type in one field and the other two follow. A click on the chain
+between width and height unlinks them (it becomes an ×), and each takes its own number; for another shape than the image's the dialog has
+crop, stretch and fit inside. The list has the sizes you used before.
+
+**The format** is the one you last saved with in *Save as*.
 
 **Where your changes go** is the question the dialog asks:
 
@@ -459,7 +462,7 @@ From 150 % up, a neural network can draw what is on screen finer. It is there on
 installer; to add it later, run the installer again. It needs a fast graphics card.
 
 - `U` turns it on and off. Settings > View has whether it also works by itself, and how far.
-- *Save as* and *Save to* can use it for sizes of 150 % and more: tick *With the AI upscaler, from 150 % up* in the dialog.
+- *Save as* and *Save to* can use it for sizes of 150 % and more: tick *Use upscale (150 % and up)* in the dialog.
 - **The fine detail is estimated by the network.** It suits photos, paintings, maps and lettering. Never measure on it. DICOM, FITS and
   16-bit images are left as they are.
 
