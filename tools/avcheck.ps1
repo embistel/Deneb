@@ -25,8 +25,17 @@ if ((Get-MpPreference).MAPSReporting -eq 0) { Stop-Check 'cloud-delivered protec
 $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\4.*\MpCmdRun.exe" -ErrorAction SilentlyContinue |
     Sort-Object { [version]($_.Directory.Name -replace '-.*') } | Select-Object -Last 1 -ExpandProperty FullName
 if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
-& $mp -ValidateMapsConnection | Out-Null
-if ($LASTEXITCODE -ne 0) { Stop-Check "no connection to Defender's cloud" }
+$maps = (& $mp -ValidateMapsConnection | Out-String)
+if ($LASTEXITCODE -ne 0) {
+    # Without administrator rights some versions of Defender refuse to try (0x80070005), but still say when the cloud last
+    # answered: within a day is good enough.
+    $last = [datetime]::MinValue
+    $said = [regex]::Match($maps, 'Last Successful MAPS connection: \[([^\]]+)\]').Groups[1].Value
+    if ($maps -notmatch '0x80070005' -or -not [datetime]::TryParse($said, [ref]$last) -or ((Get-Date) - $last).TotalHours -gt 24) {
+        Stop-Check "no connection to Defender's cloud"
+    }
+    "Defender's cloud last answered $($last.ToString('yyyy-MM-dd HH:mm')) (a new try needs administrator rights)"
+}
 
 $root = Split-Path $PSScriptRoot
 $version = [regex]::Match([IO.File]::ReadAllText("$root\CMakeLists.txt"), 'project\(Deneb VERSION ([\d.]+)').Groups[1].Value
