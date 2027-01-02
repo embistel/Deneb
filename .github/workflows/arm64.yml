@@ -22,7 +22,7 @@ jobs:
       matrix:
         include:
           - { arch: x64, args: "", out: release, vars: vcvars64.bat }
-          - { arch: arm64, args: arm64, out: release-arm64, vars: vcvarsamd64_arm64.bat }
+          - { arch: arm64, args: arm64 portable, out: release-arm64, vars: vcvarsamd64_arm64.bat }
     runs-on: windows-2022
     timeout-minutes: 240
     steps:
@@ -56,6 +56,7 @@ jobs:
           path: |
             build/${{ matrix.out }}/*.exe
             build/${{ matrix.out }}/*.dll
+            build/${{ matrix.out }}/*-portable.zip
             build/${{ matrix.out }}/THIRD_PARTY_NOTICES.txt
       - uses: actions/upload-artifact@v4
         with: { name: "symbols-${{ matrix.arch }}", path: "build/${{ matrix.out }}/*.pdb" }
@@ -101,6 +102,28 @@ jobs:
       - name: The test
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File kit\run.ps1
+      # The installer, as a PC's user gets it (not part of run.ps1: that one installs nothing on a tester's PC).
+      - name: Install, install again, uninstall
+        if: always()
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem kit\DenebSetup-*-arm64.exe | Select-Object -First 1).FullName
+          $dir = "$env:LOCALAPPDATA\Programs\Deneb"
+          $bad = 0
+          function Look([string]$what, [bool]$ok) { "$(if ($ok) { 'ok ' } else { 'BAD' }) $what"; if (-not $ok) { $script:bad++ } }
+          function Setup([string]$exe, [string]$arguments) { (Start-Process $exe $arguments -Wait -PassThru).ExitCode }
+          $code = Setup $setup '/S /noassoc /upscale'
+          Look "installed: exit $code" ($code -eq 0)
+          foreach ($f in Get-ChildItem kit\arm64 -File | Where-Object Name -notlike 'deneb-*.exe') {
+              $there = Join-Path $dir $f.Name
+              Look $f.Name ((Test-Path $there) -and (Get-FileHash $there).Hash -eq (Get-FileHash $f.FullName).Hash)
+          }
+          $code = Setup $setup '/S'
+          Look "again: exit $code, upscaling kept" ($code -eq 0 -and (Test-Path "$dir\DenebUpscale.dll"))
+          $code = Setup "$dir\Uninstall.exe" '/uninstall /S'
+          Start-Sleep -Seconds 5
+          Look "uninstalled: exit $code" ($code -eq 0 -and -not (Test-Path "$dir\Deneb.exe"))
+          exit $bad
       # Again with Windows' own renderer as the integrated GPU: its paths' shaders and the code around them, on ARM64.
       - name: The GPU's paths on Windows' renderer
         if: always()
