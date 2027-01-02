@@ -5,6 +5,8 @@
 // put into a TIFF file.
 #include "codec/comic.h"
 #include "codec/codec.h"
+#include "codec/lens.h"
+#include "adjust.h"
 #include "util.h"
 
 #include <windows.h>
@@ -832,7 +834,7 @@ struct AfRecord {
     std::vector<Area> areas;
 };
 
-enum class Maker { None, Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus };
+enum class Maker { None, Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus, Apple };
 
 // The makernote's directory, and the structure its offsets count in: the EXIF's, or one of its own. cr3: a CR3's, in a
 // box of its own.
@@ -864,6 +866,7 @@ Maker OpenMaker(const Dir& ifd0, const Dir& exif, const Tiff& cr3, Dir& m)
     if (starts("OLYMPUS\0", 8)) return own(p[8] == 'I', 12, Maker::Olympus);
     if (starts("OM SYSTEM\0", 10)) return own(p[12] == 'I', 16, Maker::Olympus);
     if (starts("Panasonic\0\0\0", 12)) return shared(12, Maker::Panasonic);
+    if (starts("Apple iOS\0", 10)) return own(p[12] == 'I', 14, Maker::Apple);
     if (starts("SONY DSC \0\0\0", 12) || starts("SONY CAM \0\0\0", 12)) return shared(12, Maker::Sony);
     const std::wstring make = Text(ifd0, 0x010F);
     if (make.rfind(L"Canon", 0) == 0) return shared(0, Maker::Canon);
@@ -1017,7 +1020,7 @@ std::shared_ptr<const FocusPoints> FocusOf(const Dir& ifd0, const Dir& exif, con
         break;
     }
     case Maker::Olympus: OlympusFocus(m, f); break;
-    case Maker::None: break;
+    case Maker::Apple: case Maker::None: break;
     }
     // EXIF's own: the subject's area (a point, a circle or a rectangle, by how many numbers it has) or its place.
     if (f.areas.empty()) {
@@ -1078,6 +1081,81 @@ bool PictureInRaw(const uint8_t* d, size_t n, const uint8_t*& jpeg, size_t& size
     return true;
 }
 
+// Canon's ColorData (0x4001): 16-bit numbers, laid out by the camera's generation, which their count tells (as ExifTool
+// lists them). Among them the balance as shot: four multipliers and the temperature after them. Checked on files of six of
+// the counts (1313, 1816, 1820, 3656, 3778, 4528): the multipliers are those LibRaw develops with.
+int CanonKelvin(const Dir& m)
+{
+    const Entry* e = Find(m, 0x4001);
+    if (!e || TypeSize(e->type) != 2) return 0;
+    struct Layout { uint16_t count, levels; };
+    static constexpr Layout kLayouts[] = {
+        {582, 25}, {653, 34}, {796, 63}, {674, 63}, {692, 63}, {702, 63}, {1227, 63}, {1250, 63}, {1251, 63}, {1337, 63}, {1338, 63}, {1346, 63},
+        {1273, 63}, {1275, 63}, {1312, 63}, {1313, 63}, {1316, 63}, {1506, 63}, {1353, 63}, {1560, 63}, {1592, 63}, {1602, 63},
+        {1816, 71}, {1820, 71}, {1824, 71}, {2024, 85}, {3656, 85}, {3778, 105}, {3973, 105}, {3447, 105}, {4528, 105}};
+    size_t levels = 0, kelvin = 0;
+    for (const Layout& l : kLayouts)
+        if (l.count == e->count) kelvin = (levels = l.levels) + 4;
+    const auto at = [&](size_t i) { return int(m.t.U16(e->at + i * 2)); };
+    if (e->count == 5120 && (int16_t(at(0)) == -3 || int16_t(at(0)) == -4)) kelvin = (levels = 71) + (int16_t(at(0)) == -3 ? 4 : 7);
+    if (!levels) return 0;
+    for (size_t i = 0; i < 4; ++i)
+        if (!at(levels + i)) return 0;
+    return at(kelvin);
+}
+
+// The camera's own number for the light it balanced its picture for; 0: none there. Most of Sony's, Fujifilm's and
+// Olympus' automatic balances leave it 0.
+int MakerKelvin(Maker maker, const Dir& m)
+{
+    double v = 0;
+    switch (maker) {
+    case Maker::Canon: v = CanonKelvin(m); break;
+    case Maker::Nikon:  // of the automatic balance alone (0x0005: "AUTO", "AUTO1", ...)
+        if (Text(m, 0x0005).find(L"AUTO") == std::wstring::npos || !Number(m, 0x004F, v)) v = 0;
+        break;
+    case Maker::Sony: if (!Number(m, 0xB021, v)) v = 0; break;
+    case Maker::Fujifilm: if (!Number(m, 0x1005, v)) v = 0; break;
+    case Maker::Panasonic: if (!Number(m, 0x0044, v)) v = 0; break;
+    case Maker::Apple: if (!Number(m, 0x002D, v)) v = 0; break;
+    case Maker::Olympus: {
+        const Entry* c = Find(m, 0x2020);
+        Dir s;
+        s.t = m.t;
+        if (!c || !ReadIfd(s.t, c->type == 4 || c->type == 13 ? m.t.U32(c->at) : c->at, s.e) || !Number(s, 0x0501, v)) v = 0;
+        break;
+    }
+    case Maker::None: break;
+    }
+    return v >= kAsShotMin && v <= kAsShotMax ? int(v) : 0;
+}
+
+// The EXIF directories of a picture's file, whatever holds them, given to f (with a CR3's makernote, which is in a box of
+// its own): what it makes of them, or nothing. exif: the file's EXIF block as ReadSourceMeta found it.
+template <class F>
+auto WithDirs(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, const Buffer& exif, F f)
+{
+    using R = decltype(f(Dir{}, Dir{}, Tiff{}));
+    const FileFormat format = DetectFormat(data, size, ExtensionOf(name));
+    Tiff t, cr3;
+    Dir ifd0, exifDir, gps;
+    const auto block = [&](const Buffer& b) { return OpenTiff(b.data(), b.size(), t) && ReadDirs(t, 0, ifd0, exifDir, gps) ? f(ifd0, exifDir, cr3) : R{}; };
+    if (format == FileFormat::RAW) {
+        if (RawDirs(data, size, ifd0, exifDir, gps, &cr3)) return f(ifd0, exifDir, cr3);
+        const uint8_t* jpeg = nullptr;
+        size_t n = 0;
+        if (!PictureInRaw(data, size, jpeg, n)) return R{};
+        SourceMeta meta;
+        ReadSourceMeta(jpeg, n, L"picture.jpg", meta);
+        cr3 = {};
+        return block(meta.exif);
+    }
+    if (format == FileFormat::TIFF)
+        return OpenTiff(data, size, t) && ReadDirs(t, TiffPageDirectory(data, size, page), ifd0, exifDir, gps) ? f(ifd0, exifDir, cr3) : R{};
+    if (Buffer own; format == FileFormat::JXL && exif.empty()) return JxlExif(data, size, own) ? block(own) : R{};
+    return block(exif);
+}
+
 }  // namespace
 
 void FitFocusPoints(uint8_t* tiff, size_t n, bool reframed, double sx, double sy)
@@ -1128,26 +1206,40 @@ void FitFocusPoints(uint8_t* tiff, size_t n, bool reframed, double sx, double sy
 
 std::shared_ptr<const FocusPoints> ReadFocusPoints(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, const Buffer& exif)
 {
-    const FileFormat format = DetectFormat(data, size, ExtensionOf(name));
-    Tiff t, cr3;
-    Dir ifd0, exifDir, gps;
-    const auto block = [&](const Buffer& b) {
-        return OpenTiff(b.data(), b.size(), t) && ReadDirs(t, 0, ifd0, exifDir, gps) ? FocusOf(ifd0, exifDir, cr3) : nullptr;
-    };
-    if (format == FileFormat::RAW) {
-        if (RawDirs(data, size, ifd0, exifDir, gps, &cr3)) return FocusOf(ifd0, exifDir, cr3);
-        const uint8_t* jpeg = nullptr;
-        size_t n = 0;
-        if (!PictureInRaw(data, size, jpeg, n)) return nullptr;
-        SourceMeta meta;
-        ReadSourceMeta(jpeg, n, L"picture.jpg", meta);
-        cr3 = {};
-        return block(meta.exif);
+    return WithDirs(data, size, name, page, exif, FocusOf);
+}
+
+AsShotLight ReadAsShotLight(const std::wstring& path, uint32_t page)
+{
+    MappedFile f(path);
+    if (!f.data) return {};
+    if (DetectFormat(f.data, f.size, ExtensionOf(path)) == FileFormat::COMIC) {  // a picture in an archive: that one's
+        ComicPage p;
+        std::string err;
+        return ReadComicPage(f.data, f.size, path, page, p, err) ? ReadAsShotLight(p.data, p.size, p.name, 0) : AsShotLight{};
     }
-    if (format == FileFormat::TIFF)
-        return OpenTiff(data, size, t) && ReadDirs(t, TiffPageDirectory(data, size, page), ifd0, exifDir, gps) ? FocusOf(ifd0, exifDir, cr3) : nullptr;
-    if (Buffer own; format == FileFormat::JXL && exif.empty()) return JxlExif(data, size, own) ? block(own) : nullptr;
-    return block(exif);
+    return ReadAsShotLight(f.data, f.size, path, page);
+}
+
+AsShotLight ReadAsShotLight(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page)
+{
+    const bool raw = DetectFormat(data, size, ExtensionOf(name)) == FileFormat::RAW;
+    SourceMeta meta;
+    if (!raw) ReadSourceMeta(data, size, name, meta, page);
+    const int kelvin = WithDirs(data, size, name, page, meta.exif, [&](const Dir& ifd0, const Dir& exif, const Tiff& cr3) {
+        Dir m;
+        const Maker maker = OpenMaker(ifd0, exif, cr3, m);
+        if (const int k = MakerKelvin(maker, m)) return k;
+        for (uint16_t record = 7; cr3.p && record <= 9; ++record) {  // a CR3's ColorData is in its timed metadata
+            const uint8_t* tiff = nullptr;
+            size_t n = 0;
+            if (Cr3TimedMakernote(data, size, record, tiff, n) && OpenTiff(tiff, n, m.t) && ReadIfd(m.t, m.t.First(), m.e))
+                if (const int k = MakerKelvin(Maker::Canon, m)) return k;
+        }
+        return 0;
+    });
+    if (kelvin) return {kelvin, "the camera"};
+    return raw ? RawAsShotLight(data, size) : AsShotLight{};
 }
 
 std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page)

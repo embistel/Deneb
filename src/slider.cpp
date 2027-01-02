@@ -465,6 +465,7 @@ void App::DrawInfoAtPointer()
         return;
     }
     RequestExif();
+    RequestLight();
     const float s = DpiScale(), appear = 1 - (1 - infoAppear_) * (1 - infoAppear_);
     const EdgeAxis a = SliderAxis(FreeEdge(), std::round(8 * s) + (FreeEdge() == Edge::Top ? TopRoom() : 0.0f));
     std::vector<std::wstring> links;
@@ -476,7 +477,7 @@ void App::DrawInfoAtPointer()
     at.from = a.cross - a.in * std::round((1 - appear) * 14 * s);
     const std::wstring info = InfoText(&links, std::min(hud_.PanelColumns(), 100));
     hud_.SetDim(appear);
-    infoPop_ = hud_.Panel(info, 0, true, &at);
+    infoPop_ = hud_.Panel(info, 0, true, &at, InfoGraph());
     hud_.SetDim(1.0f);
     infoStars_ = hud_.Stars();
     infoLinks_.clear();

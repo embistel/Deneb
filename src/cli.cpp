@@ -46,6 +46,9 @@
 //   (info: --budget MB: a page of more bytes than that opened as one too large; --fit N: from the smallest overview of N
 //   pixels or more; bench --cold: the file out of Windows' cache each time, --read: read whole, not mapped)
 //   deneb-cli meta <file>...                 the ICC profile and EXIF Save / Copy would carry from each file
+//   deneb-cli light <file>... [--bins] [--headroom STOPS]  range, colours and light as the info panel says them: declared
+//                                            by the file, and measured from its pixels (--bins: with more digits, and the
+//                                            histogram; --headroom: a gain map applied, as on such an HDR display)
 //   deneb-cli geo [--json] [--decode] [--page n] <file>...  where each map's pixels are on the earth (the info
 //                                                panel's lines; --decode: as the viewer decodes it, Image::geo)
 //   deneb-cli jpegcrop <file.jpg> <out.jpg> x,y,w,h [--orient N]  lossless JPEG crop as Save writes it (region
@@ -93,6 +96,7 @@
 #include "thumb/badge.h"
 #include "thumb/thumbreg.h"
 #include "xmp.h"
+#include "light.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -109,6 +113,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -389,7 +394,7 @@ int wmain(int argc, wchar_t** argv)
     bool allPages = false;
     bool igpuAuto = false, cudaAuto = false;
     // The options below that take a value: files() skips the value with the option (a new one goes in both places).
-    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads", L"--workers", L"--limit", L"--rounds", L"--first", L"--budget", L"--fit", L"--bands"};
+    static const wchar_t* const kValued[] = {L"--page", L"--bayer", L"--lens", L"--camera-color", L"--runs", L"--stored", L"--gap", L"--threads", L"--workers", L"--limit", L"--rounds", L"--first", L"--budget", L"--fit", L"--bands", L"--headroom"};
     auto valued = [](const wchar_t* a) { return std::any_of(std::begin(kValued), std::end(kValued), [a](const wchar_t* v) { return !wcscmp(a, v); }); };
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--pages")) allPages = true;
@@ -466,6 +471,32 @@ int wmain(int argc, wchar_t** argv)
                 if (cmd == L"hash") printf("%s\t%s\t%ux%ux%u\t%s\n", Sha256(Packed(*img)).c_str(), WideToUtf8(FileNameOf(name)).c_str(), img->width, img->height, img->srcChannels == 3 && !img->IsCmyk() ? 3 : img->channels, TypeName(img->type));
                 else PrintInfo(name, *img);
             }
+        }
+    } else if (cmd == L"light") {
+        // The info panel's colour and light of each file: what it declares, and what its pixels measure. --bins: how many
+        // pixels lie where, in eighths of a stop from SDR white. --headroom STOPS: a gain map applied for such a display.
+        bool bins = false;
+        for (int i = 2; i < argc; ++i) {
+            if (!wcscmp(argv[i], L"--bins")) bins = true;
+            if (!wcscmp(argv[i], L"--headroom") && i + 1 < argc) opt.hdrHeadroom = float(_wtof(argv[i + 1]));
+        }
+        for (const auto& f : files(2)) {
+            std::string err;
+            ImagePtr img = DecodeFile(f, err, opt);
+            if (!img) { printf("FAIL\t%s\t%s\n", WideToUtf8(FileNameOf(f)).c_str(), err.c_str()); ++failures; continue; }
+            SourceMeta m;
+            ReadSourceMeta(f, m, opt.page);
+            img->icc = std::move(m.icc);
+            if (img->format == "JPEG" && img->icc.empty() && !m.exif.empty()) img->exifSpace = ExifColorSpace(m.exif.data(), m.exif.size());
+            const double t0 = NowMs();
+            const LightInfo info = ReadLight(*img, f, opt.page);
+            printf("%s\t%ux%u\t%s\t%.1f ms\n", WideToUtf8(FileNameOf(f)).c_str(), img->width, img->height, img->format.c_str(), NowMs() - t0);
+            for (const LightRow& r : LightRows(*img, ImageProfile(*img), &info))
+                printf("  %-9s %s\n", WideToUtf8(r.label).c_str(), WideToUtf8(r.value).c_str());
+            if (!bins || !info.stats.valid) continue;
+            printf("  exact     peak %.9g, brightest %.9g, average %.9g, over %.9g\n", info.stats.peak, info.stats.brightest, info.stats.average, info.stats.over);
+            for (size_t i = 0; i < info.stats.bins.size(); ++i)
+                if (info.stats.bins[i]) printf("  bin\t%.3f\t%u\n", LightStats::kLowest + double(i) / LightStats::kPerStop, info.stats.bins[i]);
         }
     } else if (cmd == L"tiles") {
         // A TIFF page read in parts (Image::tiles) against the whole of it, pixel for pixel: a grid of parts and some
@@ -986,6 +1017,7 @@ int wmain(int argc, wchar_t** argv)
         // deneb-cli adjust <in> <out> [--brightness B] [--contrast C] [--pivot P (1/10000)] [--red R]
         //   [--green G] [--blue B] [--hue DEG] [--saturation S] [--temperature T (as --red T --green 2T/15 --blue -T)]
         //   [--kelvin K[,TINT]] (R G B of a colour temperature, 2500..50000, and its tint; printed)
+        //   [--auto-wb] (R G B of the temperature the Auto WB button finds; printed)
         //   [--black BP] [--white WP] (1/10000 of white) [--mid R] (1/1000, 80..920) [--shadow SH] [--mid-contrast MC]
         //   [--highlight HL] (-100..100): the levels; [--highlights H] [--shadows S] [--exposure EX] [--gamma GA]: the
         //   H and X squares of 1.7 (-100..100 each, EX / 20 EV, gamma 2^(GA / 50)), made levels
@@ -1035,7 +1067,27 @@ int wmain(int argc, wchar_t** argv)
                 SetWhiteBalance(set.base, {MiredOf(kelvin), double(tint)}, linear);
                 const WhiteBalance wb = WhiteBalanceOf(set.base, linear);
                 printf("kelvin %d,%d: R%+d G%+d B%+d = %dK (%.2f mired) tint %+.2f\n", kelvin, tint, set.base.red, set.base.green, set.base.blue,
-                       ShownKelvin(wb.mired), wb.mired, wb.tint);
+                       KelvinScale{}.Shown(wb.mired), wb.mired, wb.tint);
+            }
+            else if (!wcscmp(argv[i], L"--auto-wb")) {
+                // The colour temperature as the Auto WB button finds it, after what is given before it on the line.
+                ToneSamples samples;
+                SampleTones(*img, nullptr, samples);
+                WhiteBalance wb;
+                double share = 0;
+                const bool linear = img->color.IsLinear();
+                const auto t0 = std::chrono::steady_clock::now();
+                const bool ok = !img->IsCmyk() && AutoWhiteBalance(samples, ToneMap(set.base, set.curves, true), linear, wb, share);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (ok) {
+                    set.base.red = set.base.green = set.base.blue = 0;
+                    SetWhiteBalance(set.base, wb, linear);
+                }
+                if (ok)
+                    printf("auto wb: %dK tint %+.1f, gray share %.3f: R%+d G%+d B%+d, %.1f ms\n", KelvinScale{}.Shown(wb.mired), wb.tint, share,
+                           set.base.red, set.base.green, set.base.blue, ms);
+                else
+                    printf("auto wb: nothing to go by\n");
             }
             else if ((!wcscmp(argv[i], L"--curve") || !wcscmp(argv[i], L"--curve-r") || !wcscmp(argv[i], L"--curve-g") ||
                       !wcscmp(argv[i], L"--curve-b") || !wcscmp(argv[i], L"--curve-k")) && i + 1 < argc) {
@@ -1417,9 +1469,12 @@ int wmain(int argc, wchar_t** argv)
                 printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
                 if (!l.link.empty()) printf("  %-10s%s\n", "", WideToUtf8(l.link).c_str());  // where a click on it goes
             }
-            // Where the camera focused: centre and size, 0..1 of the image as shown.
             const MappedFile f(argv[i]);
             if (!f.data) continue;
+            const double t2 = NowMs();
+            const AsShotLight light = ReadAsShotLight(f.data, f.size, argv[i], 0);
+            printf("  %-10s%d K%s%s, %.3f ms\n", "As shot", light.kelvin, light.from ? " from " : "", light.from ? light.from : "", NowMs() - t2);
+            // Where the camera focused: centre and size, 0..1 of the image as shown.
             SourceMeta meta;
             ReadSourceMeta(f.data, f.size, argv[i], meta);
             const double t1 = NowMs();

@@ -692,6 +692,17 @@ bool ReadDng(const LensInput& in, LensWarp& w, std::string& why)
 
 }  // namespace
 
+bool Cr3TimedMakernote(const uint8_t* file, size_t size, uint16_t record, const uint8_t*& tiff, size_t& bytes)
+{
+    size_t off = 0, length = 0;
+    Tiff t;
+    if (size < 16 || std::memcmp(file + 4, "ftypcrx ", 8) != 0 || !Cr3Ctmd(file, size, off, length)) return false;
+    if (!CtmdMakernote(file, off, length, record, t)) return false;
+    tiff = t.d + t.base;
+    bytes = t.n - t.base;
+    return true;
+}
+
 void LensWarp::Map(float px, float py, float& sx, float& sy) const
 {
     const float k = scale / radius;

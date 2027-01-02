@@ -2,6 +2,7 @@
 
 #include "color.h"
 #include "colormap.h"
+#include "light.h"
 #include "measure.h"
 
 #include <algorithm>
@@ -468,7 +469,7 @@ void Hud::StatusIsland(const std::wstring& key, const std::wstring& name, const 
     dc_->PopAxisAlignedClip();
 }
 
-D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono, const PanelPlace* place)
+D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono, const PanelPlace* place, const LightCurve* graph)
 {
     IDWriteTextFormat* fmt = mono ? mono_.Get() : ui_.Get();
     fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -482,9 +483,13 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono, const 
     };
     std::vector<Rule> rules, heads;
     std::vector<DWRITE_TEXT_RANGE> links, bolds;
+    size_t graphAt = std::wstring::npos;
     for (size_t at = 0; at < text.size();) {
         const size_t end = std::min(text.find(L'\n', at), text.size());
-        if (text[at] == kPanelRule && (end == at + 1 || end == at + 2)) {
+        if (text[at] == kPanelGraph) {
+            graphAt = at;
+            text[at] = L' ';
+        } else if (text[at] == kPanelRule && (end == at + 1 || end == at + 2)) {
             rules.push_back({UINT32(at), end == at + 2 ? text[at + 1] : L'\0'});
             text[at] = L' ';
             if (end == at + 2) text[at + 1] = L' ';
@@ -569,7 +574,99 @@ D2D1_RECT_F Hud::Panel(const std::wstring& textIn, int anchor, bool mono, const 
         SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.35f));
         dc_->DrawLine(D2D1::Point2F(left, ry), D2D1::Point2F(x + bw - pad, ry), brush_.Get(), 1.0f * scale_);
     }
+    if (graph && graphAt != std::wstring::npos) {
+        float px = 0, py = 0;
+        DWRITE_HIT_TEST_METRICS hit{};
+        if (SUCCEEDED(layout->HitTestTextPosition(UINT32(graphAt), FALSE, &px, &py, &hit))) {
+            // As wide as the text, up to some 72 characters: in a wide panel (a long path) it is no wider than it needs to be.
+            if (monoCell_ <= 0.0f) monoCell_ = TextSize(L"0000000000", mono_.Get()).width / 10.0f;
+            const float w = std::min(m.width, 72 * monoCell_), top = std::round(y + pad + hit.top);
+            LightGraph(*graph, D2D1::RectF(std::round(x + pad), top, std::round(x + pad + w), std::round(top + hit.height * kGraphLines)));
+        }
+    }
     return D2D1::RectF(x, y, x + bw, y + bh);
+}
+
+void Hud::LightGraph(const LightCurve& g, const D2D1_RECT_F& box)
+{
+    const float s = scale_, line = std::round(14.0f * s), w = box.right - box.left;
+    const float top = box.top + line + std::round(2 * s), bottom = box.bottom - line;
+    if (w < 60 * s || bottom - top < 12 * s || g.heights.size() < 2 || !(g.last > g.first) || !small_) return;
+    const D2D1_COLOR_F ink(0.9f, 0.92f, 0.95f, 0.8f), faint(0.9f, 0.92f, 0.95f, 0.22f);
+    const D2D1_COLOR_F gray(0.9f, 0.92f, 0.95f, 0.75f), gold(0.725f, 0.525f, 0.102f, 1.0f), blue(0.298f, 0.608f, 0.91f, 1.0f);
+    const auto at = [&](float stops) { return box.left + std::clamp((stops - g.first) / (g.last - g.first), 0.0f, 1.0f) * w; };
+    // The stops over SDR white, and SDR white itself, each with its name below; of many every other one, as far as they fit.
+    const float stop = w / (g.last - g.first);
+    const int every = std::max(1, int(std::ceil(26 * s / stop)));
+    const auto label = [&](const std::wstring& t, float x, float y) {
+        const float tw = TextSize(t, small_.Get()).width + 1, left = std::clamp(x - tw * 0.5f, box.left, std::max(box.left, box.right - tw));
+        Text(t, small_.Get(), D2D1::RectF(left, y, left + tw + 2, y + line), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, ink);
+    };
+    for (int k = 0; float(k) <= g.last + 0.01f; k += every) {
+        const float x = std::floor(at(float(k))) + 0.5f;
+        SetBrush(k ? faint : D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.55f));
+        dc_->DrawLine(D2D1::Point2F(x, top), D2D1::Point2F(x, bottom), brush_.Get(), 1.0f * s, dash_.Get());
+        label(k ? L"+" + std::to_wstring(k) : g.white, x, bottom);
+    }
+    for (int k = -4; float(k) > g.first + 0.5f; k -= 4) label(L"\u2212" + std::to_wstring(-k), at(float(k)), bottom);
+    // The pixels: a bin's height over its middle, from the darkest of them to the brightest.
+    const size_t n = g.heights.size();
+    size_t from = 0, to = n;
+    while (from < n && g.heights[from] <= 0) ++from;
+    while (to > from && g.heights[to - 1] <= 0) --to;
+    const float room = bottom - top;
+    const auto middle = [&](size_t i) { return box.left + (float(i) + 0.5f) / float(n) * w; };
+    std::vector<D2D1_POINT_2F> pts;
+    pts.reserve(to - from + 2);
+    pts.push_back(D2D1::Point2F(from ? middle(from - 1) : box.left, bottom));
+    for (size_t i = from; i < to; ++i) pts.push_back(D2D1::Point2F(middle(i), bottom - g.heights[i] * room));
+    pts.push_back(D2D1::Point2F(to < n ? middle(to) : box.right, bottom));
+    ComPtr<ID2D1PathGeometry> area;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (SUCCEEDED(factory_->CreatePathGeometry(&area)) && SUCCEEDED(area->Open(&sink))) {
+        sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLines(pts.data() + 1, UINT32(pts.size() - 1));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (SUCCEEDED(sink->Close())) {
+            const float white = std::floor(at(0));
+            const std::pair<D2D1_RECT_F, D2D1_COLOR_F> parts[] = {{D2D1::RectF(box.left, top - 2, white, bottom), gray},
+                                                                  {D2D1::RectF(white, top - 2, box.right, bottom), gold}};
+            for (const auto& [clip, colour] : parts) {
+                dc_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                SetBrush(D2D1::ColorF(colour.r, colour.g, colour.b, colour.a * 0.5f));
+                dc_->FillGeometry(area.Get(), brush_.Get());
+                SetBrush(colour);
+                Polyline(std::vector<D2D1_POINT_2F>(pts.begin() + 1, pts.end() - 1), 1.5f * s, round_.Get());
+                dc_->PopAxisAlignedClip();
+            }
+        }
+    }
+    SetBrush(D2D1::ColorF(0.9f, 0.92f, 0.95f, 0.35f));
+    dc_->DrawLine(D2D1::Point2F(box.left, bottom + 0.5f), D2D1::Point2F(box.right, bottom + 0.5f), brush_.Get(), 1.0f);
+    // The two peaks. Their names side by side where the lines are near each other, the left one's ending at its line.
+    const auto upright = [&](float x, const D2D1_COLOR_F& c) {
+        SetBrush(c);
+        dc_->DrawLine(D2D1::Point2F(x, top - 2 * s), D2D1::Point2F(x, bottom), brush_.Get(), 1.5f * s);
+    };
+    const std::wstring peak = L"peak";
+    const float xp = std::round(at(g.peak)), xd = std::round(at(g.declared));
+    if (g.hasDeclared) upright(xd, blue);
+    upright(xp, D2D1::ColorF(1, 1, 1, 0.95f));
+    if (!g.hasDeclared) {
+        label(peak, xp, box.top);
+        return;
+    }
+    const float wp = TextSize(peak, small_.Get()).width, wd = TextSize(g.declaredName, small_.Get()).width, gap = 6 * s;
+    if (std::fabs(xp - xd) > (wp + wd) * 0.5f + gap) {
+        label(peak, xp, box.top);
+        label(g.declaredName, xd, box.top);
+        return;
+    }
+    const bool first = xp <= xd;  // the peak on the left
+    const float wl = first ? wp : wd, wr = first ? wd : wp;
+    const float right = std::min(std::max(xp, xd) + 2 * s, box.right - wr), left = std::min(std::min(xp, xd) - 2 * s - wl, right - gap - wl);
+    label(first ? peak : g.declaredName, left + wl * 0.5f, box.top);
+    label(first ? g.declaredName : peak, right + wr * 0.5f, box.top);
 }
 
 int Hud::PanelColumns()
@@ -667,6 +764,19 @@ void Hud::PanelIcon(wchar_t icon, const D2D1_RECT_F& box)
             dc_->DrawGeometry(folder.Get(), brush_.Get(), stroke, round_.Get());
         dc_->DrawLine(at(-1, -0.2f), at(1, -0.2f), brush_.Get(), stroke);
         break;
+    case kRuleLight: {  // a disc, its right half filled: from dark to light
+        const float r = 0.84f * h;
+        dc_->DrawEllipse(D2D1::Ellipse(at(0, 0), r, r), brush_.Get(), stroke);
+        ComPtr<ID2D1PathGeometry> half;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory_->CreatePathGeometry(&half)) && SUCCEEDED(half->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(cx, cy - r), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx, cy + r), D2D1::SizeF(r, r), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(sink->Close())) dc_->FillGeometry(half.Get(), brush_.Get());
+        }
+        break;
+    }
     case kRuleDebug:  // a gear: a ring and eight teeth
         dc_->DrawEllipse(D2D1::Ellipse(at(0, 0), 0.5f * h, 0.5f * h), brush_.Get(), 1.5f * s);
         for (int t = 0; t < 8; ++t) {
@@ -1331,7 +1441,7 @@ void Hud::FootShapes(const PanelFootView& v)
         if (!v.framed) Line(D2D1::Point2F(r.left, r.top + 1), D2D1::Point2F(r.right, r.top + 1), frame);
         Text(name, ui_.Get(), r, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, active ? 1.0f : 0.5f));
     };
-    if (v.autoTab) word(v.autoCell, L"Auto", v.autoHot, true);
+    if (v.autoTab) word(v.autoCell, v.autoName, v.autoHot, true);
     word(v.presets, L"Presets", v.presetsHot, true);
     int first = 3, last = -1;  // of the three, those there are
     for (int i = 0; i < 3; ++i)
@@ -2370,6 +2480,8 @@ void Hud::Sliders(const SlidersView& v)
         Text(t, fmt, r, align, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, alpha));
     };
     Glowing([&] {
+        if (!v.note.empty() && TextSize(v.note, ui_.Get()).width <= v.noteBox.right - v.noteBox.left)
+            text(v.note, ui_.Get(), v.noteBox, DWRITE_TEXT_ALIGNMENT_TRAILING, 0.8f);
         for (const SliderRow& row : v.rows) {
             const float zero = mid + std::clamp(row.zero, -1.0f, 1.0f) * half;
             const float x = mid + std::clamp(row.at, -1.0f, 1.0f) * half, y = row.y;
@@ -2521,11 +2633,15 @@ void Hud::ColorWheel(const RECT& square, const ColorWheelView& v)
         Handle(v.hx, v.hy);
         const D2D1_COLOR_F white(1, 1, 1, 1);
         Text(hueText, mono_.Get(), D2D1::RectF(l + 4 * s, t, r, t + 18 * s), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
-        Text(satText, mono_.Get(), D2D1::RectF(l, t, r - 4 * s, t + 18 * s), DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+        Text(satText, mono_.Get(), D2D1::RectF(l, b - 18 * s, r, b), DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, white);
         Text(rgbText, mono_.Get(), D2D1::RectF(l + 4 * s, b - 18 * s, r, b), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_FAR, white);
-        if (!v.balance.empty() && TextSize(v.balance, mono_.Get()).width <= v.readout.right - v.readout.left)
+        if (!v.balance.empty() && TextSize(v.balance, mono_.Get()).width <= v.readout.right - v.readout.left) {
             Text(v.balance, mono_.Get(), v.readout, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                  v.balanceLit ? D2D1::ColorF(0.78f, 0.92f, 1.0f, 1.0f) : D2D1::ColorF(1, 1, 1, 0.92f));
+            if (!v.asShot.empty() && TextSize(v.asShot, mono_.Get()).width <= v.readout.right - cx - box)  // (clear of the ring's R)
+                Text(v.asShot, mono_.Get(), D2D1::RectF(cx, t, v.readout.right, t + 18 * s), DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                     D2D1::ColorF(1, 1, 1, 0.8f));
+        }
     });
 }
 

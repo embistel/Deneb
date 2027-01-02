@@ -7,6 +7,7 @@
 #include "codec/codec.h"
 #include "arch.h"
 #include "color.h"
+#include "light.h"
 
 #include <libdeflate.h>
 #include <spng.h>
@@ -684,6 +685,30 @@ bool DecodePng(const uint8_t* data, size_t size, Image& out, std::string& err)
     out.format = "PNG";
     out.decoder = fast ? "libdeflate" : "libspng";
     return true;
+}
+
+void PngLightTags(const uint8_t* data, size_t size, LightTags& tags)
+{
+    // cLLI and mDCV (cLLi and mDCv as the drafts of the PNG 3rd edition named them), before the image data.
+    for (size_t p = 8; p + 8 <= size;) {
+        const uint32_t len = ReadBE32(data + p);
+        const uint8_t* type = data + p + 4;
+        if (!std::memcmp(type, "IDAT", 4) || len > size - p - 8) break;
+        const uint8_t* body = data + p + 8;
+        if ((!std::memcmp(type, "cLLI", 4) || !std::memcmp(type, "cLLi", 4)) && len == 8) {
+            tags.maxCll = float(ReadBE32(body) / 10000.0);
+            tags.maxFall = float(ReadBE32(body + 4) / 10000.0);
+        } else if ((!std::memcmp(type, "mDCV", 4) || !std::memcmp(type, "mDCv", 4)) && len == 24) {
+            uint16_t v[8];
+            for (int i = 0; i < 8; ++i) v[i] = ReadBE16(body + 2 * i);
+            SetMastering(tags, v, v + 6, ReadBE32(body + 16), ReadBE32(body + 20));
+        } else if (!std::memcmp(type, "mDCV", 4) && len == 40) {  // as Special K writes it: every number in 32 bits
+            uint16_t v[8];
+            for (int i = 0; i < 8; ++i) v[i] = uint16_t(std::min<uint32_t>(ReadBE32(body + 4 * i), 65535));
+            SetMastering(tags, v, v + 6, ReadBE32(body + 32), ReadBE32(body + 36));
+        }
+        p += size_t(len) + 12;
+    }
 }
 
 void PngSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)

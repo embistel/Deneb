@@ -4,6 +4,7 @@
 #include "codec/anim.h"
 #include "codec/codec.h"
 #include "codec/jxlgpu.h"
+#include "light.h"
 
 #include <jxl/decode.h>
 #include <jxl/deneb_hooks.h>
@@ -209,6 +210,29 @@ void JxlSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
     if (JxlDecoderGetICCProfileSize(dec, JXL_COLOR_PROFILE_TARGET_DATA, &n) != JXL_DEC_SUCCESS || !n) return;
     meta.icc.Resize(n);
     if (JxlDecoderGetColorAsICCProfile(dec, JXL_COLOR_PROFILE_TARGET_DATA, meta.icc.data(), n) != JXL_DEC_SUCCESS) meta.icc.Clear();
+}
+
+void JxlLightTags(const uint8_t* data, size_t size, LightTags& tags)
+{
+    // The intensity target, and primaries given as numbers, from the header alone.
+    JxlDecoder* dec = JxlDecoderCreate(nullptr);
+    if (!dec) return;
+    struct Guard { JxlDecoder* d; ~Guard() { JxlDecoderDestroy(d); } } guard{dec};
+    if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING) != JXL_DEC_SUCCESS) return;
+    JxlDecoderSetInput(dec, data, size);
+    JxlDecoderCloseInput(dec);
+    JxlBasicInfo info{};
+    if (JxlDecoderProcessInput(dec) != JXL_DEC_BASIC_INFO || JxlDecoderGetBasicInfo(dec, &info) != JXL_DEC_SUCCESS) return;
+    tags.intensityTarget = info.intensity_target;
+    JxlColorEncoding ce{};
+    if (JxlDecoderProcessInput(dec) != JXL_DEC_COLOR_ENCODING ||
+        JxlDecoderGetColorAsEncodedProfile(dec, JXL_COLOR_PROFILE_TARGET_DATA, &ce) != JXL_DEC_SUCCESS ||
+        ce.color_space != JXL_COLOR_SPACE_RGB || ce.primaries != JXL_PRIMARIES_CUSTOM)
+        return;
+    tags.ownXy = true;
+    const double xy[8] = {ce.primaries_red_xy[0], ce.primaries_red_xy[1], ce.primaries_green_xy[0], ce.primaries_green_xy[1],
+                          ce.primaries_blue_xy[0], ce.primaries_blue_xy[1], ce.white_point_xy[0], ce.white_point_xy[1]};
+    for (int i = 0; i < 8; ++i) tags.xy[i] = float(xy[i]);
 }
 
 namespace {

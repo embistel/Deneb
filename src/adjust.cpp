@@ -7,6 +7,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cwchar>
 #include <memory>
@@ -239,6 +240,7 @@ void RgbOfUv(const Uv& p, double c[3])  // at Y 1
 }
 
 // The mired whose isotherm a colour lies on, and how far across (D65's own distance from the black body not taken off).
+// A colour bluer than the hottest black body: that one's isotherm, 0 (and the last one's past the warm end).
 WhiteBalance OnBlackbody(const Uv& p)
 {
     const auto side = [&](double m) {
@@ -247,10 +249,9 @@ WhiteBalance OnBlackbody(const Uv& p)
         return (p.u - at.u) * green.v - (p.v - at.v) * green.u;
     };
     double lo = 0, hi = kMiredMax;
-    const bool first = side(lo) > 0;
     for (int i = 0; i < 40; ++i) {
         const double m = 0.5 * (lo + hi);
-        if ((side(m) > 0) == first) lo = m;
+        if (side(m) > 0) lo = m;  // it is warmer than that
         else hi = m;
     }
     Uv at, green;
@@ -369,28 +370,57 @@ void SetWhiteBalance(Adjust& a, WhiteBalance wb, bool linear)
     a.blue = found[2];
 }
 
-int ShownKelvin(double mired)
+double KelvinScale::Mired(int kelvin) const
 {
-    if (std::fabs(mired - Daylight().mired) < kNearMired) return kNeutralKelvin;
-    const double k = std::clamp(1e6 / std::max(mired, 1.0), double(kKelvinMin), double(kKelvinMax));
+    if (!asShot) return MiredOf(kelvin);
+    return Daylight().mired + 1e6 / std::max(kelvin, 1) - 1e6 / asShot;
+}
+
+int KelvinScale::Min() const
+{
+    return asShot ? int(std::lround(1e5 / (MiredOf(kKelvinMin) - Mired(asShot) + 1e6 / asShot))) * 10 : kKelvinMin;
+}
+
+int KelvinScale::Max() const
+{
+    if (!asShot) return kKelvinMax;
+    const double m = MiredOf(kKelvinMax) - Mired(asShot) + 1e6 / asShot;
+    return m > 1e6 / kKelvinMax ? std::min(int(std::lround(1e5 / m)) * 10, kKelvinMax) : kKelvinMax;
+}
+
+int KelvinScale::Shown(double mired) const
+{
+    if (std::fabs(mired - Daylight().mired) < kNearMired) return Neutral();
+    if (asShot) mired += 1e6 / asShot - Daylight().mired;
+    const double k = std::clamp(1e6 / std::max(mired, 1.0), double(Min()), double(Max()));
     const double grid = GridOf(int(k)), on = std::round(k / grid) * grid;
     if (std::fabs(1e6 / on - 1e6 / k) < kNearMired) return int(on);
     const double fine = k < 10000 ? 10 : 100;
     return int(std::lround(k / fine) * fine);
 }
 
-int StepKelvin(int kelvin, int n)
+int KelvinScale::Step(int kelvin, int n) const
 {
-    int k = std::clamp(kelvin, kKelvinMin, kKelvinMax);
-    for (; n > 0 && k < kKelvinMax; --n) {
+    const int lo = Min(), hi = Max();
+    int k = std::clamp(kelvin, lo, hi);
+    for (; n > 0 && k < hi; --n) {
         const int grid = int(GridOf(k));
         k = (k / grid + 1) * grid;
     }
-    for (; n < 0 && k > kKelvinMin; ++n) {
+    for (; n < 0 && k > lo; ++n) {
         const int grid = int(GridOf(k - 1));
         k = (k - 1) / grid * grid;
     }
-    return std::clamp(k, kKelvinMin, kKelvinMax);
+    return std::clamp(k, lo, hi);
+}
+
+WhiteBalance LightOfXyz(const double xyz[3])
+{
+    const double s = xyz[0] + 15.0 * xyz[1] + 3.0 * xyz[2];
+    if (!(s > 0)) return {};
+    WhiteBalance wb = OnBlackbody({4.0 * xyz[0] / s, 6.0 * xyz[1] / s});
+    wb.tint -= Daylight().tint;
+    return wb;
 }
 
 // The X square's exposure (EV a 20th of the value, through linear light) as the white point; its gamma (2 to the 50th
@@ -667,6 +697,92 @@ bool AutoLevels(const ToneSamples& s, double clip, int& black, int& white)
     if (!(hi - lo >= 1.0 / 4096)) return false;  // all but flat: nothing to stretch
     white = std::clamp(int(std::lround(hi * kLevelsUnit)), kLevelsGap, kLevelsMaxWhite);
     black = std::clamp(int(std::lround(lo * kLevelsUnit)), 0, white - kLevelsGap);
+    return true;
+}
+
+bool AutoWhiteBalance(const ToneSamples& s, const ToneMap& tones, bool linear, WhiteBalance& wb, double& share)
+{
+    wb = {Daylight().mired, 0.0};
+    share = 0;
+    if (s.planes != 3 || s.Empty()) return false;
+    // In linear light. Out of it: what is clipped (its colour is not the light's) and what is next to black (noise).
+    constexpr double kTop = 0.98, kDark = 0.04, kLeast = 0.004;  // of white, as stored with a gamma of 2.2
+    const double power = linear ? 1.0 : 2.2, top = std::pow(kTop, 2.2), dark = std::pow(kDark, 2.2), least = std::pow(kLeast, 2.2);
+    const size_t n = s.v[0].size(), step = std::max<size_t>(1, n / 65536);
+    std::vector<std::array<double, 3>> q;
+    q.reserve(n / step + 1);
+    const double clipped = (linear ? top : kTop) * std::max(1.0, double(s.most));  // (past 1 in an HDR image's headroom)
+    for (size_t i = 0; i < n; i += step) {
+        if (std::max({s.v[0][i], s.v[1][i], s.v[2][i]}) >= clipped) continue;
+        std::array<double, 3> p;
+        for (uint32_t c = 0; c < 3; ++c) p[c] = std::pow(std::max(tones.Out(c, s.v[c][i]), 0.0), power);
+        if (std::max({p[0], p[1], p[2]}) > dark && std::min({p[0], p[1], p[2]}) > least) q.push_back(p);
+    }
+    if (q.size() < 50) return false;
+    // Each sample: its colour (ln r/g and ln b/g), and what it counts: its light squared, all alike in the brightest 1%.
+    struct Sample {
+        double rg, bg, weight;
+        double part[3];  // r g b over their mean
+    };
+    std::vector<double> light(q.size());
+    for (size_t i = 0; i < q.size(); ++i) light[i] = (q[i][0] + q[i][1] + q[i][2]) / 3.0;
+    std::vector<double> order = light;
+    const size_t bright = size_t(0.99 * double(order.size() - 1));
+    std::nth_element(order.begin(), order.begin() + ptrdiff_t(bright), order.end());
+    const double full = order[bright];
+    std::vector<Sample> samples(q.size());
+    double all = 0, shades[3] = {};
+    for (size_t i = 0; i < q.size(); ++i) {
+        const std::array<double, 3>& p = q[i];
+        const double w = std::min(light[i] / full, 1.0);
+        samples[i] = {std::log(p[0] / p[1]), std::log(p[2] / p[1]), w * w, {p[0] / light[i], p[1] / light[i], p[2] / light[i]}};
+        all += w * w;
+        for (int c = 0; c < 3; ++c) shades[c] += std::pow(p[size_t(c)] / full, 6.0);
+    }
+    // The light of the samples that are near to gray under a light of colour e, `reach` wide, by its colour (sum), and
+    // what they count together.
+    const auto gather = [&](const double e[3], double reach, double sum[3]) {
+        const double rg = std::log(e[0] / e[1]), bg = std::log(e[2] / e[1]), k = -0.5 / (reach * reach);
+        double count = 0;
+        for (const Sample& p : samples) {
+            const double a = p.rg - rg, b = p.bg - bg, far = k * (a * a + b * b - a * b);
+            if (far < -16.0) continue;
+            const double w = p.weight * std::exp(far);
+            count += w;
+            for (int c = 0; c < 3; ++c) sum[c] += w * p.part[c];
+        }
+        return count;
+    };
+    constexpr double kFrom = 0.3, kTo = 0.1;
+    constexpr int kSteps = 10;
+    double best = -1;
+    WhiteBalance found;
+    for (int start = 0; start < 2; ++start) {
+        double e[3] = {1, 1, 1};
+        if (start == 1)
+            for (int c = 0; c < 3; ++c) e[c] = std::pow(shades[c], 1.0 / 6.0);
+        for (int i = 0; i < kSteps; ++i) {
+            const double reach = kFrom * std::pow(kTo / kFrom, double(i) / (kSteps - 1));
+            double sum[3] = {};
+            gather(e, reach, sum);
+            if (!(std::min({sum[0], sum[1], sum[2]}) > 1e-9 * all)) break;  // (none near it)
+            std::copy(sum, sum + 3, e);
+        }
+        double skip[3] = {};
+        const double gray = gather(e, kTo, skip);
+        WhiteBalance at = OnBlackbody(UvOfRgb(e));
+        at.tint -= Daylight().tint;
+        // Of the two, the one with more gray in it, and nearer to the lights there are.
+        const double across = at.tint / 25.0, along = (at.mired - Daylight().mired) / 70.0;
+        if (const double score = gray * std::exp(-0.5 * (across * across + along * along)); score > best) {
+            best = score;
+            found = at;
+            share = gray / all;
+        }
+    }
+    const double way = std::min(1.0, share / kGrayShare);
+    wb.mired = std::clamp(Daylight().mired + (found.mired - Daylight().mired) * way, MiredOf(kKelvinMax), MiredOf(kKelvinMin));
+    wb.tint = found.tint * way * way;
     return true;
 }
 

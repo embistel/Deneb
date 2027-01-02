@@ -15,6 +15,8 @@
 
 namespace deneb {
 
+struct LightCurve;  // light.h
+
 // The radius of the colour circle's hue ring (J) in a control square: room around it for its letters.
 inline float WheelRadius(const RECT& square, float scale) { return float(square.right - square.left) * 0.5f - 18.0f * scale; }
 // The radius of the saturation circle inside it: a tenth of the ring's at -100 (gray), half at 0, nine tenths at +100, so
@@ -66,7 +68,7 @@ public:
     // after it, as that rule with the section's icon at its left end.
     static constexpr wchar_t kPanelRule = L'\x1E';
     static constexpr wchar_t kRuleCamera = L'c', kRuleImage = L'i', kRulePlace = L'p', kRuleObservation = L'o',
-                             kRuleMedical = L'm', kRuleTags = L't', kRuleDebug = L'g', kRuleMap = L'e';
+                             kRuleMedical = L'm', kRuleTags = L't', kRuleDebug = L'g', kRuleMap = L'e', kRuleLight = L'l';
     // kPanelLink in a line (in the place of a space): the rest of the line is a link, drawn in a link's blue and
     // underlined; Links() are where those of the last panel were drawn, in order.
     static constexpr wchar_t kPanelLink = L'\x1D';
@@ -75,10 +77,14 @@ public:
     // space): the rest of the line in bold.
     static constexpr wchar_t kPanelIcon = L'\x1C', kPanelBold = L'\x1F';
     static constexpr wchar_t kIconFile = L'f', kIconFolder = L'd', kIconNone = L' ';
+    // kPanelGraph at a line's start: that line and the kGraphLines - 1 empty ones after it are graph's place (Panel's; null:
+    // it stays empty).
+    static constexpr wchar_t kPanelGraph = L'\x1B';
+    static constexpr int kGraphLines = 6;
     // Stars (\u2605 \u2606, a rating) are drawn gold; Stars() are where those of the last panel were drawn, in order.
     // A dot (\u25CF) before a colour label's name (Red, Yellow, Green, Blue, Purple) is drawn in that colour.
     struct PanelPlace;  // below
-    D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono, const PanelPlace* place = nullptr);
+    D2D1_RECT_F Panel(const std::wstring& text, int anchor, bool mono, const PanelPlace* place = nullptr, const LightCurve* graph = nullptr);
     const std::vector<D2D1_RECT_F>& Stars() const { return stars_; }
     const std::vector<D2D1_RECT_F>& Links() const { return links_; }
     // How many cells of the fixed-width font a top-left Panel's line has room for across the window.
@@ -179,6 +185,7 @@ public:
         D2D1_RECT_F readout{};
         std::wstring balance;
         bool balanceLit = false;
+        std::wstring asShot;  // under it: the light the camera balanced the picture for
         std::vector<D2D1_POINT_2F> daylight;
         // The original's, where it has others (Faded): the handle's place, the hue's mark, the saturation circle.
         bool wasPoint = false, wasHue = false, wasSat = false;
@@ -273,6 +280,7 @@ public:
         uint32_t mask = 7;  // bit c: tab c is on
         int hot = -1;  // the cell under the cursor
         bool autoTab = false, autoHot = false;
+        const wchar_t* autoName = L"Auto";
         D2D1_RECT_F autoCell{};
         D2D1_RECT_F presets{};  // the classic panels' tab for the colour presets, as Auto's
         bool presetsHot = false;
@@ -295,6 +303,8 @@ public:
         bool hot = false, held = false, valueHot = false;
     };
     struct SlidersView {
+        std::wstring note;  // at the right of noteBox, in the title's row (the light the picture was balanced for); empty: none
+        D2D1_RECT_F noteBox{};
         float labelLeft = 0, trackLeft = 0, trackRight = 0, valueLeft = 0, valueRight = 0, rowH = 0;
         std::vector<SliderRow> rows;
     };
@@ -476,9 +486,13 @@ private:
     // flip) in its square; state: the rotate button's quarters, a flip button's flip.
     void Icon(int i, const D2D1_RECT_F& box, float alpha, int state = 0);
     // The small icon of a panel section's rule (one of the kRule letters) in its square: a camera, a picture, a map
-    // pin, a sparkle (FITS), a heartbeat (DICOM), a tag (XMP), a gear (debug); or a line's (kIcon): a page (the file),
+    // pin, a sparkle (FITS), a heartbeat (DICOM), a tag (XMP), a half-filled disc (colours and light), a gear (debug); or a
+    // line's (kIcon): a page (the file),
     // a folder.
     void PanelIcon(wchar_t icon, const D2D1_RECT_F& box);  // a kRule or kIcon letter's, in that square
+    // How an HDR picture's light is spread, in box: the pixels at each brightness, in stops from SDR white, what is over it in
+    // gold; its measured peak (white) and the peak its file declares (blue) as upright lines, named above them.
+    void LightGraph(const LightCurve& g, const D2D1_RECT_F& box);
 
     Renderer* renderer_ = nullptr;
     bool ready_ = false;

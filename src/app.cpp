@@ -23,6 +23,7 @@
 #include "gdiview.h"
 #include "geo.h"
 #include "keymap.h"
+#include "light.h"
 #include "relief.h"
 #include "thumb/thumbreg.h"
 
@@ -65,6 +66,8 @@ constexpr UINT WM_APP_SPACE = WM_APP + 15;
 // WM_APP + 17: App::kMsgUpscaled; timers 44, 45: App::kTimerUpscale* (upscaleview.cpp)
 // WM_APP + 18: App::kMsgStripThumbs; timer 46: App::kTimerStrip (strip.cpp)
 // WM_APP + 19, timer 48: App::kMsgRegion, App::kTimerRegion (the region statistics)
+constexpr UINT WM_APP_AS_SHOT = WM_APP + 20;     // the light a picture was balanced for is read (lParam = AsShotRead*)
+constexpr UINT WM_APP_LIGHT = WM_APP + 21;       // a picture's colours and light are read and measured (lParam = LightOf*)
 constexpr UINT WM_APP_TILES = WM_APP + 16;        // tiles of a picture too large for the memory have been read (TileFetcher)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
@@ -295,6 +298,11 @@ struct ExifRead {
     std::wstring key;  // App::exifKey_ when it was asked for
     std::vector<ExifLine> lines;
     bool found = false;
+};
+
+struct AsShotRead {
+    std::wstring key;  // App::asShotKey_ when it was asked for
+    int kelvin = 0;
 };
 
 struct XmpFailed {
@@ -548,6 +556,7 @@ int App::Run(const std::wstring& path, const ShotOptions& shot)
     if (MultiPage()) RequestAround();  // its other pages in the background, now that the first is on screen
     AfterFrame();
     if (shot_.out.empty()) StartColorPrep();  // the monitor's profile beside what follows (the first frame did not wait)
+    if (shot_.out.empty() && showInfo_) RequestLight();  // the panel's, for the first frame it is in
     if (shot_.out.empty() && !shot_.noActivate) {  // automated shots and --no-activate never take the keyboard focus (keys typed elsewhere would land here)
         SetForegroundWindow(hwnd_);
         SetActiveWindow(hwnd_);
@@ -1136,6 +1145,144 @@ void App::RequestExif()
     }).detach();
 }
 
+// As the EXIF's lines: of the headers alone, on a thread of its own (a slow drive; a RAW's are LibRaw's to read).
+void App::RequestAsShot()
+{
+    if (!image_ || currentPath_.empty()) return;
+    const std::wstring file = ShownFile();
+    const uint32_t page = ShownPage();
+    const std::wstring key = file + L"|" + std::to_wstring(page);
+    if (key == asShotKey_) return;
+    asShotKey_ = key;
+    asShot_ = 0;
+    asShotReady_ = false;
+    if (!shot_.out.empty()) {
+        asShot_ = ReadAsShotLight(file, page).kelvin;
+        asShotReady_ = true;
+        return;
+    }
+    HWND hwnd = hwnd_;
+    std::thread([hwnd, key, file, page] {
+        auto* r = new AsShotRead{key};
+        try {
+            r->kelvin = ReadAsShotLight(file, page).kelvin;
+        } catch (...) {
+            r->kelvin = 0;
+        }
+        if (!PostMessageW(hwnd, WM_APP_AS_SHOT, 0, reinterpret_cast<LPARAM>(r))) delete r;
+    }).detach();
+}
+
+// The headers once more and some of the pixels (ReadLight), on a thread of its own once the picture is whole. A moving
+// picture's frames are one job: its first. One read ahead is there with the picture (NextLight).
+void App::RequestLight()
+{
+    if (!image_ || currentPath_.empty() || (Preview() && !image_->tiles)) {
+        lightKey_.clear();
+        lightReady_ = false;
+        return;
+    }
+    const std::wstring key = ShownFile() + L"|" + std::to_wstring(ShownPage());
+    if (key == lightKey_ && (image_->animated || lightOf_.lock() == image_)) return;
+    lightKey_ = key;
+    lightOf_ = image_;
+    lightReady_ = lightAsked_ = false;
+    if (!shot_.out.empty()) {
+        TakeLight(ReadLight(*image_, ShownFile(), ShownPage()));
+        return;
+    }
+    for (const LightOf& k : lightKept_)
+        if (k.key == key && k.of.lock() == image_) {
+            TakeLight(k.info);
+            break;
+        }
+    NextLight();
+}
+
+void App::TakeLight(const LightInfo& info)
+{
+    light_ = info;
+    lightGraph_ = image_ && MakeLightCurve(*image_, light_, lightCurve_);
+    lightReady_ = true;
+}
+
+// The picture on screen first; once it has its light, those the loader has read ahead, one at a time and giving way to
+// everything else, so that the panel has theirs as they come up. Two threads at the most: with the arrow key held down the
+// pictures passed by are not measured one after the other, and a slow drive does not hold up the next.
+void App::NextLight()
+{
+    if (!shot_.out.empty() || lightJobs_ >= 2) return;
+    if (!lightReady_ && !lightAsked_ && !lightKey_.empty()) {
+        if (const std::shared_ptr<const Image> img = lightOf_.lock()) {
+            lightAsked_ = true;
+            StartLight(img, ShownFile(), ShownPage(), lightKey_, false);
+        }
+        return;
+    }
+    if (!lightReady_ || lightJobs_ || !showInfo_ || browse_.on) return;
+    for (const std::wstring& source : lightAhead_) {
+        const EntryPtr e = loader_.Get(source);
+        const ImagePtr img = e ? loader_.ImageOf(e) : nullptr;
+        if (!img) continue;
+        uint32_t page = 0;
+        const std::wstring file = SourceFile(source, &page), key = file + L"|" + std::to_wstring(page);
+        if (std::any_of(lightKept_.begin(), lightKept_.end(), [&](const LightOf& k) { return k.key == key && k.of.lock() == img; })) continue;
+        StartLight(img, file, page, key, true);
+        return;
+    }
+}
+
+void App::StartLight(std::shared_ptr<const Image> img, const std::wstring& file, uint32_t page, const std::wstring& key, bool ahead)
+{
+    ++lightJobs_;
+    std::thread([hwnd = hwnd_, gen = lightGen_, key, file, page, ahead, img = std::move(img)]() mutable {
+        if (ahead) {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            SetThreadBackground(true);
+        }
+        auto* r = new LightOf{key, img, {}, gen};
+        try {
+            const double t0 = NowMs();
+            r->info = ReadLight(*img, file, page);
+            if (LogEnabled()) Log("light of %ux%u read in %.1f ms%s", img->width, img->height, NowMs() - t0, ahead ? " ahead" : "");
+        } catch (...) {
+            r->info = LightInfo();
+        }
+        img.reset();
+        if (!PostMessageW(hwnd, WM_APP_LIGHT, 0, reinterpret_cast<LPARAM>(r))) delete r;
+    }).detach();
+}
+
+void App::OnLight(std::unique_ptr<LightOf> r)
+{
+    --lightJobs_;
+    const std::shared_ptr<const Image> of = r->of.lock();
+    if (of && r->gen == lightGen_) {
+        if (!lightReady_ && r->key == lightKey_ && of == lightOf_.lock()) {  // still the picture on screen
+            TakeLight(r->info);
+            if (showInfo_ || slider_.infoHeld) Invalidate();
+        }
+        std::erase_if(lightKept_, [](const LightOf& k) { return k.of.expired(); });
+        if (lightKept_.size() >= 32) lightKept_.erase(lightKept_.begin());
+        lightKept_.push_back(std::move(*r));
+    }
+    NextLight();
+}
+
+// What was read of the files no longer counts: one was written, or is read again.
+void App::DropLight()
+{
+    lightKey_.clear();
+    lightKept_.clear();
+    ++lightGen_;
+}
+
+std::wstring App::AsShotText(int shown) const
+{
+    if (!asShotReady_ || !asShot_) return {};
+    return shown == asShot_ ? L"As shot" : L"As shot " + std::to_wstring(asShot_) + L"K";
+}
+
 // ---------------------------------------------------------------------------------------------- XMP
 void App::FileXmp::Refresh()
 {
@@ -1387,6 +1534,10 @@ void App::OnLoaded()
         const bool sameSize = image_ && image_->FullWidth() == now.preview->FullWidth() && image_->FullHeight() == now.preview->FullHeight();
         if (!image_ || autoFit_ || !sameSize || view_.zoom * now.preview->scale <= 1.5) ShowEntry(e, true);
     }
+    if (showInfo_ && !browse_.on) {  // its light beside its first frame, or a neighbour's ahead
+        RequestLight();
+        NextLight();
+    }
     Invalidate();
 }
 
@@ -1604,6 +1755,7 @@ void App::RequestAround()
     for (int k = 1; k <= 3; ++k) readAhead(index_ + navDir_ * k);
     readAhead(index_ - navDir_);
     const size_t nearEnd = want.size();
+    lightAhead_.assign(want.begin() + 1, want.begin() + std::min<ptrdiff_t>(ptrdiff_t(want.size()), 9));
     // The file's other pages in the background, as many as fit nine tenths of the memory budget beside the near ones
     // (counted as decoded and on the GPU): nearest first, the way they are going first (round to the first while they
     // play), so that those farther away are let go as it moves. Loader::Request keeps to the budget as they decode. Only
@@ -3996,6 +4148,8 @@ void App::OnSaved()
 {
     if (!save_) return;
     exifKey_.clear();  // a file was written: the panel reads the EXIF of the file on screen again
+    asShotKey_.clear();
+    DropLight();
     const std::unique_ptr<SaveJob> job = std::move(save_);
     job->thread.join();
     if (job->finish) {  // a file moved or copied
@@ -4501,6 +4655,8 @@ void App::Reload()
 {
     if (currentPath_.empty()) return;
     exifKey_.clear();
+    asShotKey_.clear();
+    DropLight();
     WaitXmp(currentPath_);
     xmps_.erase(ToLower(currentPath_));  // read again with the image
     StopAnimation();
@@ -8825,9 +8981,19 @@ D2D1_RECT_F App::PanelChannelRect(int c) const
     return D2D1::RectF(left, reset.top, left + w, reset.top + h);
 }
 
+// The levels' Auto, and the colours' Auto WB (not of CMYK inks, which are no light).
+bool App::PanelHasAuto() const { return tool_ == Tool::Levels || (tool_ == Tool::Color && image_ && !image_->IsCmyk()); }
+
+// After the reset tab; the colour sliders', whose foot has the presets there, at the right of the title, over the
+// temperature.
 D2D1_RECT_F App::PanelAutoRect() const
 {
-    const float s = DpiScale(), h = std::round(24 * s), w = std::round(48 * s);
+    const float s = DpiScale(), h = std::round(24 * s), w = std::round((tool_ == Tool::Color ? 62 : 48) * s);
+    if (tool_ == Tool::Color && ClassicPanel()) {
+        const D2D1_RECT_F panel = ToolPanelRect();
+        const float right = float(ToolControlRect().right), top = panel.top + std::round(s);
+        return D2D1::RectF(right - w, top, right, top + std::round(21 * s));
+    }
     const D2D1_RECT_F reset = PanelResetRect();
     const float left = reset.right + std::round(8 * s);
     return D2D1::RectF(left, reset.top, left + w, reset.top + h);
@@ -8835,7 +9001,7 @@ D2D1_RECT_F App::PanelAutoRect() const
 
 D2D1_RECT_F App::PanelFootEnd() const
 {
-    return tool_ == Tool::Levels ? PanelAutoRect()
+    return PanelHasAuto() && !(tool_ == Tool::Color && ClassicPanel()) ? PanelAutoRect()
            : tool_ == Tool::Curve && CurveChannels() ? PanelChannelRect(int(CurveChannels()) - 1) : PanelResetRect();
 }
 
@@ -8883,7 +9049,7 @@ int App::PanelButtonAt(int x, int y) const
     if (tool_ == Tool::Curve && view_.channelMode == 4 && !image_->IsCmyk()) return -1;  // alpha
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
     if (in(PanelResetRect())) return 3;
-    if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
+    if (PanelHasAuto() && in(PanelAutoRect())) return 4;
     if (in(PanelPresetsRect())) return 7;
     for (int i = 0; i < 3; ++i)
         if (in(PanelStateRect(i))) return 8 + i;
@@ -9296,6 +9462,10 @@ bool App::PanelPress(int x, int y, bool right)
     if (b < 0) return false;
     if (b == 3) {
         ResetTool();
+        return true;
+    }
+    if (b == 4 && tool_ == Tool::Color) {
+        if (!right) AutoBalanceTool();
         return true;
     }
     if (b == 4) {  // Auto; right-click: how much of the samples it leaves beyond black and white
@@ -10315,6 +10485,38 @@ void App::AutoLevelsTool()
           1600);
 }
 
+// The colours' Auto WB button: R G B of the light the picture looks to have been taken in (of the selection, else of the
+// image), from the samples as the curves, the levels and the tone leave them, never as the colours do: pressed twice it
+// gives the same. Hue and saturation stay.
+void App::AutoBalanceTool()
+{
+    if (!image_ || image_->IsCmyk() || !ToolUsable(tool_, true)) return;
+    UpdateLevelsSamples();
+    const double t0 = NowMs();
+    const bool linear = image_->color.IsLinear();
+    WhiteBalance wb;
+    double share = 0;
+    if (!AutoWhiteBalance(levelsSamples_, ToneMap(ShownAdjust(), ShownCurves(), true), linear, wb, share)) {
+        Toast(L"Auto white balance: nothing in the image to go by", 1800);
+        return;
+    }
+    if (!BeginToolEdit()) return;
+    Adjust a = adjustStart_;
+    a.red = a.green = a.blue = 0;
+    SetWhiteBalance(a, wb, linear);
+    const bool same = a == adjustStart_;
+    StoreTarget(a);
+    ToolRelease(false);
+    wb = WhiteBalanceOf(a, linear);
+    const int kelvin = Kelvins().Shown(wb.mired);
+    Log("auto white balance: %dK tint %+.1f, gray share %.3f: %.1f ms", kelvin, wb.tint, share, NowMs() - t0);
+    const int tint = int(std::lround(wb.tint));
+    Toast(same ? L"Auto white balance: no change"
+               : L"Auto white balance: " + std::to_wstring(kelvin) + L"K  Tint" + SignedText(tint) +
+                     (share < kGrayShare ? L"  \u00B7  little gray in the image: part of the way" : L""),
+          share < kGrayShare && !same ? 2600 : 1600);
+}
+
 void App::UpdateLevelsSamples()
 {
     if (!image_) return;
@@ -10583,6 +10785,7 @@ void App::DrawToolPanel()
     else if (measure_ == Tool::Stats) DrawRegionStats();
     else if (measure_ == Tool::Tag) DrawTagPanel();
     if (tool_ == Tool::None) return;
+    if (tool_ == Tool::Color) RequestAsShot();
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Tone levels", L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
     // CMYK: C M Y where R G B are (the light each ink leaves: red up is cyan down; K goes with the tone, not the colour)
     const bool cmyk = image_->IsCmyk();
@@ -10625,7 +10828,8 @@ void App::DrawToolPanel()
     for (int c = 0; c < f.count; ++c) f.cell[c] = PanelChannelRect(c);
     f.mask = CurveMask();
     f.hot = panelHot_ >= 0 && panelHot_ < 3 ? panelHot_ : panelHot_ == 5 ? 3 : -1;
-    f.autoTab = tool_ == Tool::Levels;
+    f.autoTab = PanelHasAuto();
+    if (tool_ == Tool::Color) f.autoName = L"Auto WB";
     f.autoCell = PanelAutoRect();
     f.autoHot = panelHot_ == 4;
     f.presets = PanelPresetsRect();
@@ -10641,7 +10845,7 @@ void App::DrawToolPanel()
     hud_.SetDim(usable ? 1.0f : 0.35f);
     const AdjustSet was = MarkedOriginal();
     const bool marked = !was.Empty();
-    if (sliders) DrawClassic();
+    if (sliders) DrawClassic(titleEnd);
     else switch (tool_) {
     case Tool::Tone: {
         const POINT at = {was.base.contrast, was.base.brightness};
@@ -10673,11 +10877,13 @@ void App::DrawToolPanel()
         {
             const bool linear = image_->color.IsLinear();
             const WhiteBalance wb = WhiteBalanceOf(a, linear);
-            const int kelvin = ShownKelvin(wb.mired), tint = int(std::lround(wb.tint));
+            const KelvinScale scale = Kelvins();
+            const int kelvin = scale.Shown(wb.mired), tint = int(std::lround(wb.tint));
             const D2D1_RECT_F panel = ToolPanelRect();
             const float s = DpiScale();
-            w.balance = std::to_wstring(kelvin) + L"K  Tint" + SignedText(tint);
-            w.balanceLit = kelvin != kNeutralKelvin || tint != 0;
+            if (asShotReady_) w.balance = std::to_wstring(kelvin) + L"K  Tint" + SignedText(tint);  // (a few ms after the picture)
+            w.balanceLit = kelvin != scale.Neutral() || tint != 0;
+            w.asShot = AsShotText(kelvin);
             w.readout = D2D1::RectF(titleEnd + std::round(8 * s), panel.top, panel.right - std::round(10 * s), panel.top + std::round(24 * s));
             const double cx = (sq.left + sq.right) * 0.5, cy = (sq.top + sq.bottom) * 0.5, rad = WheelRadius(sq, s);
             for (int m = 500; m >= 20; m -= 10) {  // from the warmest light in the circle to 50000 K
@@ -12087,8 +12293,8 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
     std::wstring gpuLine = L"GPU       " + W(renderer_.AdapterName());
     if (image_) {
         const Image& img = *image_;
-        // The image's own part: its size, type and format (lossless, animated, a page, ...) on a line, then its colour
-        // space. How Deneb decoded and shows it goes to the debug part: the decoder, a RAW's development (its colour
+        // The image's own part: its size, type and format (lossless, animated, a page, ...) on a line; its colours and
+        // light have a section of their own (below). How Deneb decoded and shows it goes to the debug part: the decoder, a RAW's development (its colour
         // matched, its lens corrected), the mosaic, the colour profiles and conversion.
         std::wstring details = W(img.details), develop;
         if (img.format.rfind("RAW", 0) == 0) {
@@ -12119,21 +12325,6 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         s += under + buf + format + (shown.empty() ? L"" : L" · " + shown) + L"\n";
         if (shown != details || format != W(img.format))
             debug += L"Format    " + W(img.format) + (details.empty() ? L"" : L"  -  " + details) + L"\n";
-        // The colour space as the file gives it: its profile's own name, its CICP colours (an HDR image's), the one a
-        // camera's EXIF names; sRGB, taken, when it gives none (a camera RAW is developed in it). FITS and DICOM data,
-        // and float or linear data shown through its window, have none.
-        const bool data = img.format.rfind("FITS", 0) == 0 || img.format.rfind("DICOM", 0) == 0 || img.type == PixelType::F32 ||
-                          img.color.IsLinear();
-        if (img.IsCmyk()) {  // the inks' profile (its own, or the one assumed), shown through it in sRGB
-            s += under + CmykDescription(img) + L"\n";
-        } else if (img.color.Managed()) {
-            ColorInfo shown = img.color;
-            shown.peakNits = 0;
-            s += under + W(ColorDescription(shown)) + L"\n";
-        } else if (!data && !imageProfile_.name.empty()) {
-            const bool taken = imageProfile_.from.rfind(L"assumed", 0) == 0 && img.format.rfind("RAW", 0) != 0;
-            s += under + imageProfile_.name + (taken ? L"  (no profile)" : L"") + L"\n";
-        }
         // A FITS frame's mosaic is the file's own: its pattern and whence, debayered or not, or that it looks like one.
         if (!img.bayerInfo.empty()) s += L"Bayer     " + W(img.bayerInfo) + L"\n";
         // The decoder (CPU and GPU give the same pixels), and why the CPU took a file the GPU decodes (Route, below).
@@ -12198,8 +12389,8 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
             if (player_.Active() && !player_.Error().empty()) s += L"Animation cannot play: " + W(player_.Error()) + L"\n";
         }
         if (img.statsValid) {
-            if (img.srcChannels <= 2) swprintf(buf, 512, L"Range     %.6g .. %.6g\n", img.minV[0], img.maxV[0]);
-            else swprintf(buf, 512, L"Range     R %.6g..%.6g  G %.6g..%.6g  B %.6g..%.6g\n", img.minV[0], img.maxV[0], img.minV[1], img.maxV[1], img.minV[2], img.maxV[2]);
+            if (img.srcChannels <= 2) swprintf(buf, 512, L"Values    %.6g .. %.6g\n", img.minV[0], img.maxV[0]);
+            else swprintf(buf, 512, L"Values    R %.6g..%.6g  G %.6g..%.6g  B %.6g..%.6g\n", img.minV[0], img.maxV[0], img.minV[1], img.maxV[1], img.minV[2], img.maxV[2]);
             debug += buf;
         }
         swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
@@ -12241,6 +12432,14 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         std::wstring text;
     };
     std::vector<Section> sections;
+    // Its colours and light: SDR or HDR, the colour space, and of an HDR picture how bright it is, measured and as its file
+    // has it, with a graph (App::RequestLight; an ellipsis until that is done). FITS, DICOM and other measured data have none.
+    if (image_) {
+        std::wstring text;
+        for (const LightRow& r : LightRows(*image_, imageProfile_, lightReady_ ? &light_ : nullptr)) text += line(r.label, r.value);
+        if (lightReady_ ? lightGraph_ : IsHdrKind(LightKindOf(*image_))) ((text += Hud::kPanelGraph) += std::wstring(Hud::kGraphLines, L'\n'));
+        if (!text.empty()) sections.push_back({Hud::kRuleLight, std::move(text)});
+    }
     // A caption the XMP has as well (Photoshop writes both; EXIF's is cut at 160 characters) is shown once: the XMP's.
     std::wstring xmpCaption;
     if (image_ && !currentPath_.empty())
@@ -12839,11 +13038,14 @@ void App::Render()
         DrawStatus();
         // The browse list up: the info panel and the colour map's bar stand aside (they come back as it closes).
         const bool infoUp = showInfo_ && !browse_.on;
-        if (infoUp) RequestExif();
+        if (infoUp) {
+            RequestExif();
+            RequestLight();
+        }
         std::vector<std::wstring> links;
         constexpr int kInfoColumns = 100;  // the panel's widest: a long caption or path goes on below
         const std::wstring info = infoUp ? InfoText(&links, std::min(hud_.PanelColumns(), kInfoColumns)) : std::wstring();
-        infoRect_ = info.empty() ? D2D1_RECT_F{} : hud_.Panel(info, 0, true);
+        infoRect_ = info.empty() ? D2D1_RECT_F{} : hud_.Panel(info, 0, true, nullptr, InfoGraph());
         infoBottom_ = infoRect_.bottom;
         if (navigator.on || settings_.navigator) {  // the panel came or grew where the navigator is: that one moves, in the next frame
             const NavigatorLayout now = LayOutNavigator();
@@ -15629,6 +15831,18 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     }
+    case WM_APP_AS_SHOT: {
+        std::unique_ptr<AsShotRead> r(reinterpret_cast<AsShotRead*>(lp));
+        if (r->key == asShotKey_) {  // still the file on screen
+            asShot_ = r->kelvin;
+            asShotReady_ = true;
+            if (tool_ == Tool::Color) Invalidate();
+        }
+        return 0;
+    }
+    case WM_APP_LIGHT:
+        OnLight(std::unique_ptr<LightOf>(reinterpret_cast<LightOf*>(lp)));
+        return 0;
     case WM_CLOSE:
         if (save_) {  // closed once the file is written (or the save has stopped, after Esc)
             closeAfterSave_ = true;

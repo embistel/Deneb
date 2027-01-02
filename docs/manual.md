@@ -55,7 +55,7 @@ Two things to know from the start:
 
 | | Part | What it is for |
 |---|---|---|
-| 1 | Info panel (`I`) | The file, its size, type and colour profile, the camera and exposure, GPS, rating, XMP. For DICOM, FITS and maps, what their headers say |
+| 1 | Info panel (`I`) | The file, its size and type, its colours and, for HDR, its brightness, the camera and exposure, GPS, rating, XMP. For DICOM, FITS and maps, what their headers say |
 | 2 | Measure icons | Row profile (`L`), column profile (`K`), region statistics (`N`), point tags (`D`) |
 | 3 | Turn icons | Rotate and flip. A right-click turns the other way |
 | 4 | Adjust icons | Brightness / contrast (`B`), tone levels (`H`), colour circle (`J`), curves (`C`) |
@@ -281,8 +281,9 @@ cropped.
   image at any later time.
 - For sliders, set Settings > View > *Adjust panel style* to Classic. `B` then has brightness and contrast, `H` exposure, black,
   gamma, white, shadows, midtones and highlights, and `J` temperature, tint, red, green, blue, hue and saturation.
-- **Colour temperature** sets red, green and blue together: 6500 K is the photo as it is, a higher number is warmer, a lower one
-  cooler. [How it works](color.md#4-r-g-b-hue-and-saturation-j)
+- **Colour temperature** sets red, green and blue together. It starts at the temperature the camera used (*As shot*) where the file
+  has it, else at 6500 K. A higher number is warmer, a lower one cooler. **Auto WB** in the panel of `J` finds the temperature and the tint from the parts of the photo that are nearly gray.
+  [How it works](color.md#4-r-g-b-hue-and-saturation-j)
 
 ![An adjust panel as a pad and as sliders, with the original's place marked and the buttons None, Original and Current below](images/manual-original.webp)
 
@@ -432,6 +433,8 @@ are. Up to four files are made at a time.
 
 - HDR AVIF, HEIC, JPEG XL, PNG and JPEG XR are toned down to an ordinary monitor by themselves.
 - With HDR switched on in Windows' display settings, they use the monitor's full brightness, as do JPEGs with a gain map (Ultra HDR).
+- The info panel (`I`) says how bright the picture is, measured from its pixels and as the file declares it, with a graph
+  ([what each line says](color.md#10-what-the-info-panel-says-of-colours-and-light)).
 - An EXR opens as the numbers in it, without that. Set its range with the tone levels (`H`), whose white point can go past 1.0.
 
 ### Comic books

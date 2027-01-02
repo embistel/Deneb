@@ -376,6 +376,7 @@ add_library(deneb_core STATIC
     src/cmyk.cpp
     src/adjust.cpp
     src/measure.cpp
+    src/light.cpp
     src/geo.cpp
     src/stretch.cpp
     src/dirlist.cpp

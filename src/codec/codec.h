@@ -438,6 +438,15 @@ std::vector<ExifLine> ReadExifLines(const uint8_t* data, size_t size, const std:
 // named (most of Nikon's DSLRs: which of the viewfinder's points, not where it is). exif: the file's EXIF block as
 // ReadSourceMeta found it (a TIFF file and a camera RAW are read themselves, a JPEG XL file's is looked for here).
 std::shared_ptr<const FocusPoints> ReadFocusPoints(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, const Buffer& exif);
+// The light the camera balanced its picture for. Its own number where its makernote has one (Canon, Nikon's automatic
+// balance, Panasonic, an iPhone; Sony, Fujifilm and Olympus where it was set by hand in K); else, of a RAW, what its
+// multipliers come to (RawAsShotLight), to 50 K. 0: nothing says it, which most cameras' JPEGs do not.
+struct AsShotLight {
+    int kelvin = 0;
+    const char* from = nullptr;  // what said it, for deneb-cli
+};
+AsShotLight ReadAsShotLight(const std::wstring& path, uint32_t page);
+AsShotLight ReadAsShotLight(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page);
 // That record in the EXIF block tiff[0, n) of a picture written anew, in place: the pixels it names scaled by sx and sy, or
 // (reframed: the picture is no longer framed as the camera took it) all of it set to zero, as other programs read it too.
 void FitFocusPoints(uint8_t* tiff, size_t n, bool reframed, double sx, double sy);
@@ -503,6 +512,7 @@ bool JxlXmp(const uint8_t* data, size_t size, std::string& xmp);   // codec/jxl.
 // again at the end of the file (the pixels stay where they are).
 bool TiffWriteXmp(const std::wstring& path, const std::string& packet, std::string& err);  // codec/tiff.cpp
 void RawSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta);   // codec/raw.cpp
+AsShotLight RawAsShotLight(const uint8_t* data, size_t size);             // codec/raw.cpp
 // An ICC profile (lcms) for colours a file describes without one: RGB from its white point and primaries (CIE xy:
 // white x, y, then red, green and blue x, y) or gray (prim null) from the white, with a power curve of gamma
 // (signal = linear^(1/gamma)). A PNG's gAMA / cHRM, a QOI's linear flag. Empty when lcms makes none.

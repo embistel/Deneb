@@ -11,6 +11,7 @@
 #include "codec/codec.h"
 #include "codec/heifgpu.h"
 #include "codec/yuv420.h"
+#include "light.h"
 #include "util.h"
 
 #include <windows.h>
@@ -82,6 +83,37 @@ void HeifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
         const size_t n = heif_image_handle_get_metadata_size(g.h, id);
         Buffer raw(n);
         if (n && heif_image_handle_get_metadata(g.h, id, raw.data()).code == heif_error_Ok) TakeExif(raw.data(), n, meta.exif);
+    }
+}
+
+void HeifLightTags(const uint8_t* data, size_t size, LightTags& tags)
+{
+    if (!HeifDllPresent()) return;
+    heif_context* ctx = heif_context_alloc();
+    if (!ctx) return;
+    struct Guard {
+        heif_context* c;
+        heif_image_handle* h = nullptr;
+        ~Guard()
+        {
+            if (h) heif_image_handle_release(h);
+            heif_context_free(c);
+        }
+    } g{ctx};
+    if (heif_context_read_from_memory_without_copy(ctx, data, size, nullptr).code != heif_error_Ok ||
+        heif_context_get_primary_image_handle(ctx, &g.h).code != heif_error_Ok)
+        return;
+    heif_content_light_level cll{};
+    if (heif_image_handle_get_content_light_level(g.h, &cll)) {
+        tags.maxCll = float(cll.max_content_light_level);
+        tags.maxFall = float(cll.max_pic_average_light_level);
+    }
+    heif_mastering_display_colour_volume m{};
+    if (heif_image_handle_get_mastering_display_colour_volume(g.h, &m)) {
+        const uint16_t xy[6] = {m.display_primaries_x[0], m.display_primaries_y[0], m.display_primaries_x[1],
+                                m.display_primaries_y[1], m.display_primaries_x[2], m.display_primaries_y[2]};
+        const uint16_t white[2] = {m.white_point_x, m.white_point_y};
+        SetMastering(tags, xy, white, m.max_display_mastering_luminance, m.min_display_mastering_luminance);
     }
 }
 

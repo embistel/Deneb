@@ -4,6 +4,7 @@
 #include "adjustgpu.h"
 #include "hud.h"
 #include "keymap.h"
+#include "light.h"
 #include "loader.h"
 #include "measure.h"
 #include "player.h"
@@ -171,6 +172,25 @@ private:
     void StartDirScan(const std::wstring& path);
     // The EXIF of the file on screen, for the info panel: read on a thread the first time the panel shows the file.
     void RequestExif();
+    // The light the camera balanced the picture on screen for (ReadAsShotLight), for the colours' panel: likewise.
+    void RequestAsShot();
+    // What the info panel says of the picture's colours and light (light.h): read on a thread too, and there with the
+    // picture when that was read ahead.
+    struct LightOf {
+        std::wstring key;  // the file and page
+        std::weak_ptr<const Image> of;
+        LightInfo info;
+        uint32_t gen = 0;  // lightGen_ when it was asked for
+    };
+    void RequestLight();
+    void NextLight();
+    void StartLight(std::shared_ptr<const Image> img, const std::wstring& file, uint32_t page, const std::wstring& key, bool ahead);
+    void OnLight(std::unique_ptr<LightOf> r);
+    void TakeLight(const LightInfo& info);
+    void DropLight();
+    const LightCurve* InfoGraph() const { return lightReady_ && lightGraph_ ? &lightCurve_ : nullptr; }
+    KelvinScale Kelvins() const { return {asShotReady_ ? asShot_ : 0}; }  // what the panel's temperatures read as
+    std::wstring AsShotText(int shown) const;  // beside a temperature shown: "As shot", or that and its number; empty: not known
     void OnLoaded();
     void ShowEntry(const EntryPtr& e, bool preview = false);
     bool ShownFailed(std::string& why) const;  // the image wanted could not be decoded
@@ -560,6 +580,7 @@ private:
     int PanelStateTabs() const;  // the tabs None, Original, Current (ColourState) at the right end: 3; 1, the one shown (a click: the next); 0
     D2D1_RECT_F PanelStateRect(int i) const;  // (one without a tab: empty)
     D2D1_RECT_F PanelFootEnd() const;         // the last tab before those
+    bool PanelHasAuto() const;
     D2D1_RECT_F PanelAutoRect() const;
     int PanelButtonAt(int x, int y) const;
     bool PanelPress(int x, int y, bool right);  // true: it was on a button
@@ -590,6 +611,7 @@ private:
     bool LevelsDoubleClick(int x, int y);
     bool LevelsAsk(int x, int y);         // the middle button: a handle's values in a box (true: taken)
     void AutoLevelsTool();                // the Auto button
+    void AutoBalanceTool();               // the colours' Auto WB button
     // The classic panels (classic.cpp; Settings > Adjust panel style): B's, H's and J's values, a slider a row, in the place
     // of the square, the strip and the circle, and as wide. A press on a knob takes it, on its line brings it there; Shift: fine; a right-click or a
     // double click: back to 0; the wheel a step; a click on its number asks for it. The foot has the other panels' tabs, and
@@ -617,7 +639,7 @@ private:
     bool ClassicDoubleClick(int x, int y);
     bool ClassicWheel(int delta, bool ctrl, POINT p);
     void ClassicAsk(int row);
-    void DrawClassic();
+    void DrawClassic(float titleEnd);
     bool AskText(POINT at, const std::wstring& caption, std::wstring& text);  // a small box by at (client px); false: cancelled
     void StoreTarget(const Adjust& a);    // a as the values of the press's target (the region or the image)
     void UpdateLevelsSamples();           // levelsSamples_ of what the panel adjusts, when that changed
@@ -1261,6 +1283,19 @@ private:
     std::wstring exifKey_;               // the file (and page) exifLines_ are of, or are being read for
     std::vector<ExifLine> exifLines_;
     bool exifFound_ = false, exifReady_ = false;  // the file has EXIF; exifLines_ have been read
+    std::wstring asShotKey_;  // the file (and page) asShot_ is of, or is being read for
+    int asShot_ = 0;          // K; 0: the file does not say
+    bool asShotReady_ = false;
+    std::wstring lightKey_;               // the file (and page) light_ is of, or is being read for
+    std::weak_ptr<const Image> lightOf_;  // ... and its pixels
+    LightInfo light_;
+    LightCurve lightCurve_;
+    bool lightReady_ = false, lightGraph_ = false;  // light_ is there; lightCurve_ has something to draw
+    bool lightAsked_ = false;             // ... its thread has been started
+    int lightJobs_ = 0;                   // threads reading one
+    uint32_t lightGen_ = 0;               // one more each time what was read no longer counts (DropLight)
+    std::vector<LightOf> lightKept_;      // those read for the pictures still in memory
+    std::vector<std::wstring> lightAhead_;  // the sources whose light is read ahead: the nearest the loader reads
     // A map's lines (DescribeGeo of Image::geo), for the info panel: made once for the georeference they are of.
     mutable std::shared_ptr<const GeoRef> geoLinesOf_;
     mutable std::vector<ExifLine> geoLines_;
