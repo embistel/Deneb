@@ -1,6 +1,6 @@
-// The classic adjust panels (Settings > View > Adjust panel style > Classic): in the place of the levels strip (H) and of the
-// colour circle (J) a slider for each of their values, one under the other. Brightness / contrast (B) and the curves keep
-// their square. The values, the press that is one undo step, the region a selection makes, the foot's tabs and what is saved
+// The classic adjust panels (Settings > View > Adjust panel style > Classic): in the place of the brightness / contrast square
+// (B), of the levels strip (H) and of the colour circle (J) a slider for each of their values, one under the other. The curves
+// keep their square. The values, the press that is one undo step, the region a selection makes, the foot's tabs and what is saved
 // are the pads'; here is only which value a slider is of and what the mouse does with it.
 #include "app.h"
 #include "appshared.h"
@@ -15,10 +15,10 @@ namespace deneb {
 
 namespace {
 
-// The tone levels' (the three handles across, then their heights), and the colour's.
-enum Row : int { kBlack, kGamma, kWhite, kShadows, kMidtones, kHighlights, kRed, kGreen, kBlue, kHue, kSaturation };
+// Brightness and contrast, the tone levels (the three handles across, then their heights), and the colour's.
+enum Row : int { kBrightness, kContrast, kBlack, kGamma, kWhite, kShadows, kMidtones, kHighlights, kRed, kGreen, kBlue, kHue, kSaturation };
 
-constexpr int kToneRows = kRed, kColorRows = kSaturation + 1 - kRed;
+constexpr float kRowH = 31, kGroupGap = 12;  // px (at 100%): a row, and between two groups and under the last
 constexpr double kGammaEnd = 3.5;      // the gamma at the slider's right end; 1 / it at the left (the middle: 1)
 constexpr double kFine = 0.25;         // Shift held: the knob goes this much of the pointer's way
 constexpr double kDetent = 2.5;        // px (at 100%) about 0 that are 0 while a knob is dragged (not with Shift)
@@ -37,6 +37,8 @@ double PlaceOf(const Adjust& a, int row, bool cmyk, int top)
 {
     const double ink = cmyk ? -1.0 : 1.0;
     switch (row) {
+    case kBrightness: return a.brightness;
+    case kContrast: return a.contrast;
     case kBlack: return PlaceOfPoint(a.black, top);
     case kWhite: return PlaceOfPoint(a.white, top);
     case kMidtones: return a.midContrast;
@@ -61,7 +63,7 @@ bool IsSet(const Adjust& a, int row)
 
 const wchar_t* LabelOf(int row, bool cmyk)
 {
-    static const wchar_t* const kLabels[] = {L"Black", L"Gamma", L"White", L"Shadows", L"Midtones", L"Highlights",
+    static const wchar_t* const kLabels[] = {L"Brightness", L"Contrast", L"Black", L"Gamma", L"White", L"Shadows", L"Midtones", L"Highlights",
                                              L"Red", L"Green", L"Blue", L"Hue", L"Saturation"};
     static const wchar_t* const kInks[] = {L"Cyan", L"Magenta", L"Yellow"};
     return cmyk && row >= kRed && row <= kBlue ? kInks[row - kRed] : kLabels[row];
@@ -82,15 +84,27 @@ bool Inside(const D2D1_RECT_F& r, int x, int y) { return x >= r.left && x < r.ri
 
 } // namespace
 
-App::ClassicLayout App::ClassicGeometry() const
+void App::ClassicRange(int& first, int& last) const
 {
     static_assert(kSaturation + 1 == kClassicRows);
+    first = tool_ == Tool::Tone ? kBrightness : tool_ == Tool::Levels ? kBlack : kRed;
+    last = tool_ == Tool::Tone ? kBlack : tool_ == Tool::Levels ? kRed : kClassicRows;
+}
+
+float App::ClassicHeight() const
+{
+    int first = 0, last = 0;
+    ClassicRange(first, last);
+    return std::round(kRowH * DpiScale()) * float(last - first) + std::round(kGroupGap * DpiScale()) * (tool_ == Tool::Tone ? 1.0f : 2.0f);
+}
+
+App::ClassicLayout App::ClassicGeometry() const
+{
     const float s = DpiScale();
     ClassicLayout l;
     l.panel = ToolPanelRect();
-    l.first = tool_ == Tool::Color ? kToneRows : 0;
-    l.last = l.first + (tool_ == Tool::Color ? kColorRows : kToneRows);
-    const float pad = std::round(10 * s), gap = std::round(8 * s);
+    ClassicRange(l.first, l.last);
+    const float pad = std::round(10 * s), gap = std::round(kGroupGap * s);
     const RECT area = ToolControlRect();  // under the title, over the foot
     l.labelLeft = l.panel.left + pad;
     l.valueRight = l.panel.right - pad;
@@ -98,7 +112,8 @@ App::ClassicLayout App::ClassicGeometry() const
     l.trackRight = l.valueLeft - std::round(8 * s);
     l.trackLeft = std::min(l.labelLeft + std::round(78 * s), l.trackRight - std::round(40 * s));
     // Two groups, a gap between them: the points across and the heights, the balance and the hue with the saturation.
-    l.rowH = std::max(1.0f, std::floor((float(area.bottom - area.top) - 2 * gap) / float(l.last - l.first)));
+    // Brightness and contrast are one.
+    l.rowH = std::max(1.0f, std::floor((float(area.bottom - area.top) - (tool_ == Tool::Tone ? 1 : 2) * gap) / float(l.last - l.first)));
     float y = float(area.top);
     for (int i = l.first; i < l.last; ++i) {
         if (i == kShadows || i == kHue) y += gap;
@@ -127,6 +142,12 @@ void App::ClassicSet(Adjust& a, int row, double place)
     const int v = int(std::lround(std::clamp(place, -End(row), End(row)))), ink = image_ && image_->IsCmyk() ? -v : v;
     const int top = LevelsTop(), point = int(std::lround((std::clamp(place, -100.0, 100.0) + 100.0) / 200.0 * top));
     switch (row) {  // (black and white keep apart, as the strip's handles do)
+    case kBrightness: a.brightness = v; break;
+    case kContrast:  // it turns about the image's median, as in the square (SetToolValue)
+        a.contrast = v;
+        if (!v) a.pivot = 0;
+        else if (!a.pivot) a.pivot = ContrastPivot();
+        break;
     case kBlack: a.black = std::clamp(point, 0, std::max(0, a.white - kLevelsGap)); break;
     case kWhite: a.white = std::clamp(point, a.black + kLevelsGap, std::max(top, a.black + kLevelsGap)); break;
     case kMidtones: a.midContrast = v; break;

@@ -640,10 +640,10 @@ const Item kItems[kIdCount] = {
      L"keys and from the Adjust and Measure menus.",
      nullptr, L"tool-bar", kIdCount, L"Config\tView adjust tools"},
     {kAdjustStyle, kView, Kind::Segments, 0xE790, L"Panels", L"Adjust panel style",
-     L"Tone levels and colour as pads, or as a slider for each value.",
+     L"Brightness, tone levels and colour as pads, or as a slider for each value.",
      L"Pads:| brightness and contrast on a square, the tone levels on a strip, the colours in a circle: two or more values "
-     L"with one drag.\nClassic:| the tone levels as sliders for black, gamma, white, shadows, midtones and highlights, and "
-     L"the colours as sliders for red, green, blue, hue and saturation. Brightness / contrast and the curves keep their square.",
+     L"with one drag.\nClassic:| a slider for each value: brightness and contrast; black, gamma, white, shadows, midtones and "
+     L"highlights; red, green, blue, hue and saturation. The curves keep their square.",
      nullptr, L"adjust-style", kIdCount},
     {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags",
      L"Show the tags marked on an image while the tag tool is closed.",

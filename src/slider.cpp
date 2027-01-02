@@ -254,7 +254,8 @@ void App::SliderHover(int x, int y)
     if (at != SliderKind::None && !SliderUp(at)) {
         if (slider_.waiting != at) {
             slider_.waiting = at;
-            SetTimer(hwnd_, kTimerEdgeHover, at == SliderKind::Info ? kInfoMs : kHoverMs, nullptr);
+            const bool front = GetForegroundWindow() == hwnd_ || shot_.noActivate;  // (behind another window it may be passing by)
+            SetTimer(hwnd_, kTimerEdgeHover, at == SliderKind::Info || !front ? kInfoMs : kHoverMs, nullptr);
         }
     } else if (slider_.waiting != SliderKind::None) {
         slider_.waiting = SliderKind::None;
@@ -338,13 +339,20 @@ void App::OnSliderTimer(UINT_PTR id)
     if (batch_) return;
     const POINT p = PointerNow();
     const bool buttons = GetKeyState(VK_LBUTTON) < 0 || GetKeyState(VK_RBUTTON) < 0 || GetKeyState(VK_MBUTTON) < 0;
-    const bool inWindow = p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_;
     const bool active = GetForegroundWindow() == hwnd_ || shot_.noActivate;
+    // With another window in front (the settings, say) the edges go on working, where the pointer is on this one and not on
+    // what covers it.
+    bool inWindow = p.x >= 0 && p.y >= 0 && p.x < clientW_ && p.y < clientH_;
+    if (inWindow && !active) {
+        POINT screen = p;
+        ClientToScreen(hwnd_, &screen);
+        inWindow = WindowFromPoint(screen) == hwnd_;
+    }
     const bool dragging = buttons || panning_ || navDrag_ || selecting_ || toolDrag_ || measureDrag_ || tagDrag_ >= 0 || barDrag_ >= 0;
     if (id == kTimerEdgeHover) {
         const SliderKind k = slider_.waiting;
         slider_.waiting = SliderKind::None;
-        if (k != SliderKind::None && !dragging && inWindow && active && SliderAtEdge(p.x, p.y) == k) BringUp(k, p);
+        if (k != SliderKind::None && !dragging && inWindow && SliderAtEdge(p.x, p.y) == k) BringUp(k, p);
         return;
     }
     if (id == kTimerEdgeOutside) {

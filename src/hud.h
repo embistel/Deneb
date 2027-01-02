@@ -399,7 +399,7 @@ public:
         HelpRow mouse[kHelpMouse];            // page 1: the gesture as its one key, what it does
         std::wstring intro;                   // page 2: under its drawing
         HelpTool tools[4];                    // page 3: B H J C
-        bool classic = false;                 // ... H and J as sliders
+        bool classic = false;                 // ... B, H and J as sliders
         std::vector<HelpGroup> groups;        // page 1: the often used; 3: a column each
         int edge = 0;                         // page 2's drawing: the browse list's edge (as Edge has it)
         float bottom = 0;                     // the status bar's height

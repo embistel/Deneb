@@ -330,7 +330,7 @@ void App::StripRebase(const StripFrame& place, const Image* was)
     view_.zoom = place.zoom;
     view_.originX = place.x;
     view_.originY = place.y;
-    autoFit_ = autoFit_ && fitWidth_;  // (along a strip fitted to the width: the next pages are as wide)
+    autoFit_ = autoFit_ && fitWidth_;  // (along a strip fitted to the width, or the height: the next pages are as wide, as high)
     ClampView();
     dragOriginX_ += view_.originX - x;
     dragOriginY_ += view_.originY - y;
@@ -701,7 +701,8 @@ void App::SetNextFrame(Edge next)
                                                                                                                          : L"The next frame at the left", 1500);
 }
 
-// On, off, or another way: the image on screen stays where it is, as far as it can.
+// On, off, or another way: the image on screen stays where it is, as far as it can (fitted to the width, it is fitted to the
+// height once the frames are joined side by side, and back).
 void App::StripChanged()
 {
     Log("continuous frames %s, the next at %d", settings_.continuous ? "on" : "off", int(settings_.nextFrame));

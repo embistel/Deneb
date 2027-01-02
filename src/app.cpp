@@ -1977,10 +1977,12 @@ void App::AutoFit(bool allowUpscale)
 {
     if (!image_) return;
     const double vw = clientW_, vh = clientH_, iw = DisplayWidth(), ih = DisplayHeight();
-    if (fitWidth_) {  // from its top, where it is higher than the window; else in the middle
-        view_.zoom = WidthZoom();
-        view_.originX = (vw - iw * view_.zoom) * 0.5;
-        view_.originY = std::max((vh - ih * view_.zoom) * 0.5, 0.0);
+    if (fitWidth_) {  // from its top, where it is higher than the window (from the side the strip begins at, where wider); else in the middle
+        fitHeight_ = FitsHeight();
+        view_.zoom = SideZoom();
+        const double spareX = vw - iw * view_.zoom, spareY = vh - ih * view_.zoom;
+        view_.originX = spareX >= 0 || !fitHeight_ ? spareX * 0.5 : StripSign() > 0 ? 0.0 : spareX;
+        view_.originY = spareY >= 0 || fitHeight_ ? spareY * 0.5 : 0.0;
         ClampView();
         return;
     }
@@ -1996,11 +1998,12 @@ void App::AutoFit(bool allowUpscale)
 void App::Refit()
 {
     if (!fitWidth_ || !image_) { AutoFit(settings_.fitUpscale && fitUpscale_); return; }
-    // To the width: what is at the window's top stays there.
-    const double z = WidthZoom();
-    view_.originY *= z / view_.zoom;
+    if (fitHeight_ != FitsHeight()) { AutoFit(true); return; }  // (the strip goes the other way now)
+    // To the width: what is at the window's top stays there; to the height: what is at its left.
+    const double z = SideZoom();
+    view_.originX = fitHeight_ ? view_.originX * z / view_.zoom : (clientW_ - DisplayWidth() * z) * 0.5;
+    view_.originY = fitHeight_ ? (clientH_ - DisplayHeight() * z) * 0.5 : view_.originY * z / view_.zoom;
     view_.zoom = z;
-    view_.originX = (clientW_ - DisplayWidth() * z) * 0.5;
     ClampView();
 }
 
@@ -2013,12 +2016,13 @@ void App::FitWhole(bool allowUpscale)
 
 // View > Fit to width (W): the image as wide as the window, small ones enlarged, and every one after it, until the zoom is
 // changed or the whole image is fitted (F, 0). From the whole image it begins at the top; zoomed in, what is at the
-// window's middle stays at that height.
+// window's middle stays at that height. With the frames joined side by side it is the height that is fitted (FitsHeight):
+// the strip goes on across the window, as it goes on down it when they are joined one below the other.
 void App::FitToWidth()
 {
     if (!image_) return;
     const bool whole = autoFit_ && !fitWidth_, already = autoFit_ && fitWidth_;
-    const double iy = (clientH_ * 0.5 - view_.originY) / view_.zoom;
+    const double ix = (clientW_ * 0.5 - view_.originX) / view_.zoom, iy = (clientH_ * 0.5 - view_.originY) / view_.zoom;
     autoFit_ = fitWidth_ = true;
     midFitWidth_ = false;
     if (already) {
@@ -2026,7 +2030,8 @@ void App::FitToWidth()
     } else {
         AutoFit(true);
         if (!whole) {
-            view_.originY = clientH_ * 0.5 - iy * view_.zoom;
+            if (fitHeight_) view_.originX = clientW_ * 0.5 - ix * view_.zoom;
+            else view_.originY = clientH_ * 0.5 - iy * view_.zoom;
             ClampView();
         }
     }
@@ -2049,7 +2054,10 @@ double App::FitZoom() const
     return std::min(std::max(clientW_, 1) / double(DisplayWidth()), std::max(clientH_, 1) / double(DisplayHeight()));
 }
 
-double App::WidthZoom() const { return std::min(std::max(clientW_, 1) / double(DisplayWidth()), kMaxZoom); }
+double App::SideZoom() const
+{
+    return std::min(FitsHeight() ? std::max(clientH_, 1) / double(DisplayHeight()) : std::max(clientW_, 1) / double(DisplayWidth()), kMaxZoom);
+}
 
 // How far out the view goes: the whole of the image can always be seen.
 double App::MinZoom() const { return std::min(kMinZoom, FitZoom()); }
@@ -4291,6 +4299,7 @@ void App::DrawHelp()
         v.tools[3] = {first(IDM_TOOL + 48), L"Curves", L"Drag to add or move a point, right-click one to take it out."};
         v.classic = ClassicStyle();
         if (v.classic) {
+            v.tools[0].text = L"Sliders: brightness, contrast.";
             v.tools[1].text = L"Sliders: black, gamma, white, shadows, midtones, highlights. Click a number to type it.";
             v.tools[2].title = L"Colour balance";
             v.tools[2].text = L"Sliders: red, green, blue, hue, saturation. Original, while held: the image without its adjustments.";
@@ -7808,23 +7817,26 @@ D2D1_RECT_F App::ToolPanelRect() const
     // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons, the levels'
     // Auto). Every adjust tool has the same square, the tone levels' strip too: its heights get the room.
     const float foot = std::round(30 * s), below = top ? pad : foot, gap = std::round(6 * s);
-    if (ClassicPanel()) {  // the sliders: as high as their rows, less when the window has no room; the same place
-        const float rows = tool_ == Tool::Color ? 5.0f : 6.0f;
-        const float width = std::round(316 * s), height = title + foot + std::round((2 * 8 + 27 * rows) * s), least = title + foot + 15 * rows * s;
+    float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
+    if (ClassicPanel()) {  // the sliders: as wide as the square's panel, as high as their rows, less when the window has no room; the same place
+        int first = 0, last = 0;
+        ClassicRange(first, last);
+        const float height = title + foot + ClassicHeight(), least = title + foot + 15 * float(last - first) * s;
+        // (The square's width as it is worked out below; the sliders keep to 260 px at 100% in a window too small for that.)
+        const auto width = [&](float high) { return std::max(std::floor(std::min(side, high - title - foot)) + 2 * pad, std::round(260 * s)); };
         if (!Across(edge)) {
             const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
-            const float wide = std::max(std::min(width, edge == Edge::Right ? inner - m : w - m - inner), std::round(180 * s));
+            const float wide = std::max(std::min(width(bar.bottom - m), edge == Edge::Right ? inner - m : w - m - inner), std::round(180 * s));
             const float level = std::min(bar.bottom, bottomEdge);  // (a bar too long for the window goes under the status panel)
             const float high = std::max(std::min(height, level - m), least), bottom = std::max(level, m + high);
             const float left = edge == Edge::Right ? inner - wide : inner;
             return D2D1::RectF(left, bottom - high, left + wide, bottom);
         }
         const float inner = edge == Edge::Bottom ? (shown ? bar.top - gap : bar.bottom) : (shown ? bar.bottom + gap : bar.top);
-        const float high = std::max(std::min(height, edge == Edge::Bottom ? inner - m : bottomEdge - m - inner), least);
-        const float wide = std::max(std::min(width, bar.right - m), std::round(180 * s)), left = std::max(m, bar.right - wide);
+        const float room = edge == Edge::Bottom ? inner - m : bottomEdge - m - inner, high = std::max(std::min(height, room), least);
+        const float wide = std::max(std::min(width(room), bar.right - m), std::round(180 * s)), left = std::max(m, bar.right - wide);
         return edge == Edge::Bottom ? D2D1::RectF(left, inner - high, left + wide, inner) : D2D1::RectF(left, inner, left + wide, inner + high);
     }
-    float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
     if (!Across(edge)) {
         const float inner = edge == Edge::Right ? (shown ? bar.left - gap : bar.right) : (shown ? bar.right + gap : bar.left);
         side = std::min(side, (edge == Edge::Right ? inner - m : w - m - inner) - 2 * pad);
@@ -7870,13 +7882,17 @@ D2D1_RECT_F App::PanelAutoRect() const
     return D2D1::RectF(left, reset.top, left + w, reset.top + h);
 }
 
-// The classic panels' own two after them: the colour presets' menu and the original. None without the room.
+// The classic style's own two after them, under the curves too: the colour presets' menu and the original (that one alone
+// where there is no room for both, none where there is none for it either).
 D2D1_RECT_F App::PanelTabRect(int i) const
 {
-    const float s = DpiScale(), gap = std::round(8 * s);
-    const D2D1_RECT_F before = tool_ == Tool::Levels ? PanelAutoRect() : PanelResetRect();
-    const float left = before.right + gap + (i ? std::round(62 * s) + gap : 0.0f), right = left + std::round((i ? 64 : 62) * s);
-    if (!ClassicPanel() || right > float(ToolControlRect().right)) return D2D1::RectF(0, 0, 0, 0);
+    const float s = DpiScale(), gap = std::round(8 * s), presets = std::round(62 * s), original = std::round(64 * s);
+    const D2D1_RECT_F before = tool_ == Tool::Levels ? PanelAutoRect()
+                               : tool_ == Tool::Curve && CurveChannels() ? PanelChannelRect(int(CurveChannels()) - 1) : PanelResetRect();
+    const float first = before.right + gap, end = float(ToolControlRect().right);
+    const bool both = first + presets + gap + original <= end;
+    const float left = first + (i && both ? presets + gap : 0.0f), right = left + (i ? original : presets);
+    if (!ClassicStyle() || right > end || (!i && !both)) return D2D1::RectF(0, 0, 0, 0);
     return D2D1::RectF(left, before.top, right, before.bottom);
 }
 
@@ -9566,7 +9582,7 @@ void App::DrawToolPanel()
     f.autoTab = tool_ == Tool::Levels;
     f.autoCell = PanelAutoRect();
     f.autoHot = panelHot_ == 4;
-    if (sliders) {
+    if (ClassicStyle()) {
         const FileAdjust* fa = AdjustOf(ShownPath());
         f.tabs[0] = {PanelTabRect(0), L"Presets", panelHot_ == 7, true};
         f.tabs[1] = {PanelTabRect(1), L"Original", panelHot_ == 6 || keyNoAdjust_, fa && !fa->set.Empty()};
@@ -13530,6 +13546,11 @@ void App::SyncWindowMenu()
     CheckMenuItem(viewMenu_, IDM_STATUS, MF_BYCOMMAND | (showStatus_ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_NAVIGATOR, MF_BYCOMMAND | (settings_.navigator ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(viewMenu_, IDM_CONTINUOUS, MF_BYCOMMAND | (settings_.continuous ? MF_CHECKED : MF_UNCHECKED));
+    {  // Fit to width: what it fits to now
+        std::wstring text = keymap_.MenuText(IDM_FIT_WIDTH);
+        if (const size_t at = text.find(L"wi&dth"); FitsHeight() && at != std::wstring::npos) text.replace(at, 6, L"hei&ght");
+        ModifyMenuW(viewMenu_, IDM_FIT_WIDTH, MF_BYCOMMAND | MF_STRING, IDM_FIT_WIDTH, text.c_str());
+    }
     CheckMenuRadioItem(nextFrameMenu_, IDM_NEXT_FRAME, IDM_NEXT_FRAME + 16 * 3, IDM_NEXT_FRAME + 16 * uint32_t(settings_.nextFrame), MF_BYCOMMAND);
     CheckMenuItem(viewMenu_, kTitleBarCommand, MF_BYCOMMAND | (settings_.titleBar ? MF_CHECKED : MF_UNCHECKED));
     EnableMenuItem(viewMenu_, IDM_FIT_WINDOW, MF_BYCOMMAND | (image_ && !fullscreen_ ? MF_ENABLED : MF_GRAYED));
@@ -13785,7 +13806,7 @@ void App::ReloadConfig(const std::vector<std::wstring>* only)
     if (s.zoomIn != was.zoomIn || s.upscale != was.upscale) UpscaleStep(false);
     if (changed(L"info")) showInfo_ = s.info;
     if (changed(L"status-panel")) showStatus_ = s.statusPanel;
-    if (s.adjustStyle != was.adjustStyle) {  // the panel open, in the other style (a circle or a strip: the sliders)
+    if (s.adjustStyle != was.adjustStyle) {  // the panel open, in the other style (a square, a strip or a circle: the sliders)
         toolHot_ = panelHot_ = levelsHot_ = -1;
         colorHot_ = ColorPart::None;
         classicHot_ = {};

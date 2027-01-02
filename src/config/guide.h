@@ -107,7 +107,8 @@ const GuideRow kGuide[] = {
     {kTopZoom, nullptr, nullptr, L"100 % and back", L"To 100 % at the pointer; again, back to the whole image.", L"Middle click"},
     {kTopZoom, L"View", L"Fit to window", nullptr, L"The whole image, as large as the window allows."},
     {kTopZoom, L"View", L"Fit to width", nullptr,
-     L"As wide as the window, and the images and pages after it too, each from its top: to read a comic book downwards."},
+     L"As wide as the window, and the images and pages after it too, each from its top: to read a comic book downwards. With "
+     L"continuous frames side by side, as high as the window."},
     {kTopZoom, L"View", L"Reset zoom", nullptr, L"The whole image, and never above 100 %."},
     {kTopZoom, L"View", L"Navigator", nullptr,
      L"Zoomed in past the window, the whole image small in a corner: press or drag there to go about it."},
@@ -243,7 +244,7 @@ const GuideRow kGuide[] = {
     {kTopAdjust, nullptr, nullptr, L"Tone levels: exposure", L"Black and white together. The wheel goes by a third of an EV.",
      L"Drag beside the handles, Wheel over it"},
     {kTopAdjust, nullptr, nullptr, L"Tone levels: type the values", nullptr, L"Middle click a handle"},
-    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"Tone levels and colour, with Adjust panel style on Classic. With Ctrl ten steps. A click on a "
+    {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"Brightness, tone levels and colour, with Adjust panel style on Classic. With Ctrl ten steps. A click on a "
      L"slider's number asks for it.", L"Wheel over a slider"},
     {kTopAdjust, L"Adjust", L"RGB / Hue / Saturation", nullptr,
      L"One circle: red, green and blue inside, the hue on the ring, the saturation on the smaller circle dragged in or out."},

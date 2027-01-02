@@ -112,7 +112,7 @@ The images next to the one on screen are decoded ahead, so they appear as soon a
 | 100 % and back to the whole image (or to the width, after `W`) | Middle click |
 | A fixed zoom | `1` 100 %, `2` 200 %, `3` 400 %, `4` 800 % … `8` 12800 % |
 | Fit the image to the window | `F`; `0`: as it opened (whole, never above 100 %) |
-| Fit the image to the width of the window | `W`. A high image begins at its top, and so do the next page and the next file |
+| Fit the image to the width of the window | `W`. A high image begins at its top, and so do the next page and the next file. With [frames joined side by side](#continuous-frames) it fits to the height |
 | Fit the window to the image | `Shift+F` |
 | Pan | Left drag; `Space` held; `Shift+W A S D` held |
 | See which part is on screen | `Z`: the navigator, the whole image small in a corner. Click or drag in it to move |
@@ -150,7 +150,8 @@ and serves the pages of a comic book as well.
   for. A click on another frame selects that one.
 - With auto stretch (`A`) the whole strip has one stretch and keeps it as you go along, so that the brightness of the frames can be compared. `A`
   twice fits it to the frame in the middle.
-- `W` makes every frame as wide as the window, to go down the strip without choosing a zoom.
+- `W` fits every frame to the window across the strip, to go along it without choosing a zoom: as wide as the window with the next frame below or
+  above, as high as the window with the next frame at the right or the left.
 - `Ctrl+Shift+C` copies the strip as the window shows it, for a defect that lies across two frames.
 - The pages of a file are joined in the same way, and the frames of an animation while it is paused.
 
@@ -244,8 +245,8 @@ region table for FITS). `Ctrl+Shift+D` hides them.
 - **Undo** `Ctrl+Z`, **redo** `Ctrl+Y`, **clear all** `Ctrl+R`.
 - **The same on another image**: `E` puts on your last edit. `Ctrl+Shift+E` saves an edit under a name, and `Shift+E` applies it to any
   image at any later time.
-- For sliders, set Settings > View > *Adjust panel style* to Classic. `H` then has black, gamma, white, shadows, midtones and highlights,
-  and `J` red, green, blue, hue and saturation.
+- For sliders, set Settings > View > *Adjust panel style* to Classic. `B` then has brightness and contrast, `H` black, gamma, white,
+  shadows, midtones and highlights, and `J` red, green, blue, hue and saturation.
 
 Each panel with pictures from before and after: [Colour adjustment, step by step](color.md).
 
@@ -397,7 +398,7 @@ are. Up to four files are made at a time.
 - `.` and `,` turn the page. **Held down**, they run through the book at up to 60 pages a second, for a quick look at all of it; release to stop.
 - `W` makes the page as wide as the window and shows it from its top. The pages after it come up the same way; `F` shows them whole again.
 - `V` joins the pages into one strip, all equally wide, to read by dragging or with `Shift+S`. View > *Next frame joined at* > *Right* puts them side by
-  side ([continuous frames](#continuous-frames)).
+  side ([continuous frames](#continuous-frames)); `W` then makes each page as high as the window.
 - `←` and `→` go to the next book in the folder, as with any file.
 - The next page keeps your zoom, and a colour adjustment holds for the whole book.
 - Archives with a password or in several volumes do not open. Pack the pictures again as `.cbz`.

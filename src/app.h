@@ -219,10 +219,11 @@ private:
     void AutoFit(bool allowUpscale);
     void Refit();                // a fitted view fitted again (the window's size, an animation's frame), enlarged as it was
     void FitWhole(bool allowUpscale);  // the whole image fitted, whatever the view was
-    void FitToWidth();           // View > Fit to width (W)
+    void FitToWidth();           // View > Fit to width (W); to the height, FitsHeight
+    bool FitsHeight() const { return settings_.continuous && StripAcross(); }  // the frames joined side by side are as high as the window
     void SetFitUpscale(bool on);
     double FitZoom() const;
-    double WidthZoom() const;    // ... and at which it is as wide as the window
+    double SideZoom() const;     // ... and at which it is as wide as the window, or as high (FitsHeight)
     double MinZoom() const;      // the furthest out of all
     double LowestLevel() const;  // ... and of the zoom levels
     void ClampView();
@@ -572,11 +573,11 @@ private:
     bool LevelsDoubleClick(int x, int y);
     bool LevelsAsk(int x, int y);         // the middle button: a handle's values in a box (true: taken)
     void AutoLevelsTool();                // the Auto button
-    // The classic panels (classic.cpp; Settings > Adjust panel style): H's and J's values, a slider a row, in the place of
-    // the strip and the circle. A press on a knob takes it, on its line brings it there; Shift: fine; a right-click or a
+    // The classic panels (classic.cpp; Settings > Adjust panel style): B's, H's and J's values, a slider a row, in the place
+    // of the square, the strip and the circle, and as wide. A press on a knob takes it, on its line brings it there; Shift: fine; a right-click or a
     // double click: back to 0; the wheel a step; a click on its number asks for it. The foot has the other panels' tabs, and
-    // two of its own: the colour presets' menu and, while it is held, the original.
-    static constexpr int kClassicRows = 11;  // of both
+    // two of its own, which the curves have then too: the colour presets' menu and, while it is held, the original.
+    static constexpr int kClassicRows = 13;  // of the three
     struct ClassicLayout {
         D2D1_RECT_F panel{};
         int first = 0, last = 0;  // the open tool's rows: first .. last - 1
@@ -585,8 +586,10 @@ private:
     enum class ClassicPart { Label, Track, Value };
     struct ClassicSpot { int row = -1; ClassicPart part = ClassicPart::Label; };
     bool ClassicStyle() const { return settings_.adjustStyle == AdjustStyle::Classic; }
-    bool ClassicPanel() const { return (tool_ == Tool::Levels || tool_ == Tool::Color) && ClassicStyle(); }  // one is open
+    bool ClassicPanel() const { return ClassicStyle() && (tool_ == Tool::Tone || tool_ == Tool::Levels || tool_ == Tool::Color); }  // one is open
     bool LevelsStrip() const { return tool_ == Tool::Levels && !ClassicStyle(); }
+    void ClassicRange(int& first, int& last) const;  // the open tool's rows
+    float ClassicHeight() const;  // the sliders' with all the room they want (client px)
     ClassicLayout ClassicGeometry() const;
     ClassicSpot ClassicAt(int x, int y) const;        // row -1: none
     void ClassicSet(Adjust& a, int row, double place);
@@ -1291,6 +1294,7 @@ private:
     ViewState view_;
     bool autoFit_ = true;
     bool fitWidth_ = false;  // with autoFit_: fitted to the window's width, not whole, and so the next images and pages are, from their tops
+    bool fitHeight_ = false;  // with fitWidth_: that fit was to the height (FitsHeight), the next ones from their beginnings
     bool midFitWidth_ = false;  // a middle click went from that to 100%: the next goes back to it
     std::wstring reloaded_;  // the source F5 reads again: it keeps its place when it comes
     bool fitUpscale_ = false;  // the last fit was allowed to zoom past 100% (F): a turn of the view fits the same way
