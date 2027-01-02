@@ -2,6 +2,7 @@
 
 #include "color.h"
 #include "colormap.h"
+#include "measure.h"
 
 #include <algorithm>
 #include <array>
@@ -1092,33 +1093,19 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
         if (SUCCEEDED(sink->Close())) dc_->DrawGeometry(path.Get(), brush_.Get(), W(width));
     };
 
-    // The histogram: one line per plane, its tallest bin between the ends (black and white are often piled up)
-    // near the top; a bin above that is cut off there. The bins between the ends are smoothed a little (1 2 3 2 1):
-    // the comb of a stretched 8-bit image, or of a ramp, says nothing about where the values lie.
+    // The histogram: one line per plane, all to one scale (as the region statistics draw theirs: HistogramScale), the tallest
+    // bin between the ends near the top; a bin above that is cut off there.
     std::vector<D2D1_POINT_2F> hist[4];
     if (v.bins) {
-        for (uint32_t p = 0; p < 4; ++p) {
-            if (!(v.planes & (1u << p))) continue;
-            const uint32_t* raw = v.bins + p * 256;
-            double h[256];
-            h[0] = raw[0];
-            h[255] = raw[255];
-            for (int i = 1; i < 255; ++i) {
-                static const double kW[5] = {1, 2, 3, 2, 1};
-                double sum = 0, weight = 0;
-                for (int k = -2; k <= 2; ++k)
-                    if (i + k >= 1 && i + k <= 254) {
-                        sum += kW[k + 2] * raw[i + k];
-                        weight += kW[k + 2];
-                    }
-                h[i] = sum / weight;
-            }
-            double most = 0;
-            for (int i = 1; i < 255; ++i) most = std::max(most, h[i]);
-            if (most <= 0) most = std::max(h[0], h[255]);
-            if (most <= 0) continue;
+        std::vector<double> h[4];
+        double most = 0;
+        for (uint32_t p = 0; p < 4; ++p)
+            if (v.planes & (1u << p))
+                most = std::max(most, HistogramScale(std::vector<double>(v.bins + p * 256, v.bins + (p + 1) * 256), true, true, h[p]));
+        for (uint32_t p = 0; p < 4 && most > 0; ++p) {
+            if (h[p].empty()) continue;
             hist[p].resize(256);
-            for (int i = 0; i < 256; ++i) hist[p][size_t(i)] = D2D1::Point2F(X((i + 0.5) / 256.0), Y(std::min(1.0, h[i] / most) * 0.9));
+            for (int i = 0; i < 256; ++i) hist[p][size_t(i)] = D2D1::Point2F(X((i + 0.5) / 256.0), Y(std::min(1.0, h[p][size_t(i)] / most) * 0.9));
         }
     }
     // The channel curves (auto colour leaves its colour part there), and the curve.
@@ -2138,9 +2125,9 @@ void Hud::ToolBar(const ToolBarView& v)
             const D2D1_RECT_F& b = v.icons[i];
             const float keep = dim_;
             dim_ *= v.dim[i] ? 0.35f : 1.0f;
-            const bool lit = i == v.active || i == v.hot;
+            const bool lit = v.open[i] || i == v.hot;
             if (lit) {  // the open tool: a thin frame round its icon; the one under the cursor: a fainter one
-                Pen(D2D1::ColorF(1, 1, 1, i == v.active ? 1.0f : 0.5f));
+                Pen(D2D1::ColorF(1, 1, 1, v.open[i] ? 1.0f : 0.5f));
                 dc_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + 1.0f, b.top + 1.0f, b.right - 1.0f, b.bottom - 1.0f), 6 * s, 6 * s),
                     brush_.Get(), W(1.5f * s));
             }
@@ -2735,6 +2722,11 @@ void Hud::RegionPanel(const RegionView& v)
             SetBrush(D2D1::ColorF(v.ink[0].r, v.ink[0].g, v.ink[0].b, 0.3f));
             dc_->FillGeometry(area.Get(), brush_.Get());
         }
+        for (uint32_t p = 0; p < v.planes; ++p)
+            if (v.was[p].size() >= 2) {
+                Pen(D2D1::ColorF(v.ink[p].r, v.ink[p].g, v.ink[p].b, 0.38f), 0.3f);
+                Polyline(v.was[p], 1.0f * s);
+            }
         for (uint32_t p = 0; p < v.planes; ++p) {
             Pen(v.ink[p], 0.7f);
             Polyline(v.tops[p], 1.3f * s);
@@ -2749,6 +2741,8 @@ void Hud::RegionPanel(const RegionView& v)
         Text(v.loText, mono_.Get(), D2D1::RectF(h.left, h.bottom + 2, h.right, h.bottom + 2 + textH), DWRITE_TEXT_ALIGNMENT_LEADING,
              DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
         Text(v.hiText, mono_.Get(), D2D1::RectF(h.left, h.bottom + 2, h.right, h.bottom + 2 + textH), DWRITE_TEXT_ALIGNMENT_TRAILING,
+             DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
+        Text(v.note, mono_.Get(), D2D1::RectF(h.left, h.bottom + 2, h.right, h.bottom + 2 + textH), DWRITE_TEXT_ALIGNMENT_CENTER,
              DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
         Text(v.table, mono_.Get(), v.text, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, white);
     });

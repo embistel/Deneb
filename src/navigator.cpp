@@ -40,14 +40,14 @@ App::NavigatorLayout App::LayOutNavigator() const
         n.on = true;
     } else {
         // What it stays clear of.
-        D2D1_RECT_F others[6];
+        D2D1_RECT_F others[8];
         int count = 0;
         const auto add = [&](const D2D1_RECT_F& r) {
             if (r.right > r.left && r.bottom > r.top) others[count++] = r;
         };
         if (ToolBarShown() && !BarUnderSlider()) add(ToolBarRect());
-        if (tool_ != Tool::None && ToolsShown())
-            add(tool_ == Tool::ProfileH || tool_ == Tool::ProfileV ? ProfileBand(tool_ == Tool::ProfileV) : ToolPanelRect());
+        if (AdjustOpen()) add(ToolPanelRect());
+        if (measure_ != Tool::None && ToolsShown()) add(IsProfile(measure_) ? ProfileBand(measure_ == Tool::ProfileV) : MeasurePanelRect());
         if (pageRow_.on) add(LayOutPageRow().box);
         if (D2D1_RECT_F bar; ColorBarRect(bar)) {  // with its ends' values, and its marks' beside it
             const float marks = view_.clipHiOn || view_.clipLoOn ? 90 * s : 8 * s;

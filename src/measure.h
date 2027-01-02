@@ -1,8 +1,10 @@
 #pragma once
 // Measurements of an image's own samples (never the adjusted ones): the profile along a row or a column of the image
-// as shown (L, K) and the statistics and histogram of a rectangle (N).
+// as shown (L, K) and the statistics and histogram of a rectangle (N). And what the histograms share: the grid of pixels
+// a large picture is counted on, and the scale they are drawn to.
 #include "image.h"
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -56,7 +58,26 @@ struct RegionStats {
     SampleStats stats[4];
     std::vector<uint64_t> bins[4];
     double lo = 0, width = 1;  // bin k: samples from lo + k * width (the last bin takes the largest too)
+    std::vector<uint64_t> full[4];  // F32: as many bins from 0 to the image's white (AdjustMax), what is past them in the end ones
 };
-bool MeasureRegion(const Image& img, const int rect[4], const MeasureChannels& ch, RegionStats& out);
+// stop (null: none), set by another thread: given up soon after, false.
+bool MeasureRegion(const Image& img, const int rect[4], const MeasureChannels& ch, RegionStats& out, const std::atomic<bool>* stop = nullptr);
+
+// Every step-th pixel both ways of a rectangle of img, as an image of its own (a camera RAW's mosaic: its pixels as they are
+// drawn): all of them (step 1) up to most, else as many as come to about that (kSparseRaw: a mosaic's while the view moves,
+// each of its pixels is to be developed). Pixels as they are, not the means a thumbnail has (those draw the values
+// together): their spread is the picture's. It keeps img's statistics, so that it is adjusted as img is (as
+// CropForAdjust's). Null: an empty rectangle, or no pixels.
+constexpr uint32_t kSparsePixels = 1u << 18, kSparseRaw = 1u << 16;
+ImagePtr SparseImage(const Image& img, const int rect[4], uint32_t& step, uint32_t most = kSparsePixels);
+// A copy of it to be adjusted, for the histogram of what comes out: integers in 16 bits, each code spread over its width, so
+// that a stretch leaves no comb.
+ImagePtr WidenedForAdjust(const Image& sparse);
+
+// A histogram's columns as both panels scale them (N's, and the curves'): out, the columns smoothed a little (1 2 3 2 1),
+// the comb of a stretched 8-bit image says nothing about where the values lie; returned, the tallest of them. ends: the
+// first and the last column are black's and white's, where values are often piled up: left as they are, and out of the
+// tallest (drawn, they are cut off at the top).
+double HistogramScale(const std::vector<double>& in, bool firstEnd, bool lastEnd, std::vector<double>& out);
 
 } // namespace deneb

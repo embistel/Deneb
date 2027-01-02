@@ -172,9 +172,9 @@ App::SliderKind App::SliderAtEdge(int x, int y) const
 {
     if (!shot_.out.empty() || x < 0 || y < 0 || x >= clientW_ || y >= clientH_) return SliderKind::None;
     // Each part has an edge of its own. In a corner the nearer edge counts; right in it, the info panel's. Only the last few px
-    // count where there is something else to point at: a colour bar, the navigator, the picture itself with a measure tool open.
+    // count where there is something else to point at: a colour bar, the navigator, the picture itself with the tags' panel open.
     const float least6 = std::max(3.0f, std::round(6 * DpiScale()));
-    const float zone = IsMeasure(tool_) || tool_ == Tool::Tag || TitleTaken(x, y) ? least6 : EdgeZone();
+    const float zone = measure_ == Tool::Tag || TitleTaken(x, y) ? least6 : EdgeZone();
     SliderKind nearest = SliderKind::None;
     float least = zone;
     const auto look = [&](SliderKind k) {

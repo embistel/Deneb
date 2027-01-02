@@ -127,7 +127,8 @@ public:
     struct ToolBarView {
         D2D1_RECT_F bar{}, icons[kIcons]{};
         bool dim[kIcons] = {};
-        int active = -1, hot = -1;
+        bool open[kIcons] = {};  // the tools open: a measure tool, an adjust panel
+        int hot = -1;
         int edge = 1;  // the bar's edge (as Edge has it): its labels on the window's side of it
         // The turn buttons' state, the image as shown (its file's tag, then the view): turned by quarter quarters
         // clockwise, then flipped across one of the screen's axes (never both: that is a half turn).
@@ -231,7 +232,7 @@ public:
     void AdjustRegion(float x0, float y0, float x1, float y1, const std::wstring& label, bool current);
     // C: the curve being edited, in the square of B and H, straight on the image.
     // Under it the histogram of the image as line graphs (bins: 256 gray or R, then G, then B; planes: which to
-    // draw, bit 0 gray / R, bit 1 G, bit 2 B), each scaled to its own tallest bin between the ends: a feel for
+    // draw, bit 0 gray / R, bit 1 G, bit 2 B), all scaled to the tallest bin between the ends: a feel for
     // where the values lie. Then the diagonal, the curve in rgb through its points (hot: the one under the cursor
     // or dragged, filled), the title at the top left and value at the bottom right.
     struct CurveView {
@@ -329,14 +330,15 @@ public:
     };
     void Profile(const ProfileView& v);
     D2D1_SIZE_F MonoTextSize(const std::wstring& text) { return mono_ ? TextSize(text, mono_.Get()) : D2D1::SizeF(0, 0); }  // as Profile's text
-    // N: the histogram in its box (a line a plane; one plane alone filled under), the values of its ends under it,
-    // the column under the pointer with what it holds, and the statistics below.
+    // N: the histogram in its box (a line a plane; one plane alone filled under; was: faint behind, the file's own where the
+    // picture is adjusted), the values of its ends under it with a word between them (note), the column under the pointer
+    // with what it holds, and the statistics below.
     struct RegionView {
         D2D1_RECT_F hist{}, text{};
         uint32_t planes = 0;
         D2D1_COLOR_F ink[4]{};
-        std::vector<D2D1_POINT_2F> tops[4];
-        std::wstring loText, hiText;
+        std::vector<D2D1_POINT_2F> tops[4], was[4];
+        std::wstring loText, hiText, note;
         float cursorX = -1;
         std::wstring readout, table;
     };

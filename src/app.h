@@ -433,9 +433,10 @@ private:
     // handles: black, mid, white), Color (J) the R G B balance, hue and saturation in one circle, Curve (C) the
     // curves. A press in the panel and its drag set the values where the cursor is (one undo step); elsewhere the mouse
     // does what it always does.
-    // The measure tools share the bar (their section above the adjust tools) and take a panel's place the same way:
-    // ProfileH (L) and ProfileV (K) the profile along the shown row (column) a press puts the line on, its band
-    // widened by dragging across; Stats (N) the statistics and histogram of the selection, else of the image.
+    // The measure tools share the bar (their section above the adjust tools); one of them is open at a time, beside the
+    // adjust panel open (measure_, tool_: neither closes the other): ProfileH (L) and ProfileV (K) the profile along the
+    // shown row (column) a press with Ctrl puts the line on, its band widened by dragging across; Stats (N) the
+    // statistics and histogram of the selection, else of the image. The mouse without Ctrl does what it always does.
     // Tag (D), last in that section, the point tags of the file (XMP): a click on the image puts one there.
     enum class Tool { None, Tone, Levels, Color, Curve, ProfileH, ProfileV, Stats, Tag };
     static constexpr int kToolCount = 4;      // Tone .. Curve: the adjust tools (Adjust menu)
@@ -487,13 +488,21 @@ private:
     // r kept clear of the icon bar where they meet: a rectangle along the bar's edge moves in from it, one across it
     // is cut short of it (gap between).
     D2D1_RECT_F ClearOfBar(D2D1_RECT_F r, float gap) const;
+    D2D1_RECT_F ClearOfPanel(D2D1_RECT_F r, float gap) const;  // a profile's graph cut short of the adjust panel open
 
     D2D1_RECT_F ToolIconRect(int i) const;
     int ToolIconAt(int x, int y) const;   // the icon under (x, y): 0..kBarCount-1 (kIconCount.. the buttons), -1 none
-    D2D1_RECT_F ToolPanelRect() const;    // the open tool's panel, just left of its icon's part: its title, then the control
-    RECT ToolControlRect() const;         // the control's square (the colour circle fills it)
-    bool InToolPanel(int x, int y) const;
-    void SetTool(Tool t);                 // t open: closes it; another: in its place
+    D2D1_RECT_F PanelRect(bool measure) const;  // where the bar puts an adjust tool's panel, or a measure tool's, each alone
+    D2D1_RECT_F ToolPanelRect() const { return PanelRect(false); }  // the open adjust tool's: its title, then the control
+    D2D1_RECT_F MeasurePanelRect() const;  // the statistics' or the tags', clear of the adjust panel open with it
+    RECT ToolControlRect() const;         // the adjust control's square (the colour circle fills it)
+    RECT MeasureControlRect() const;      // the statistics', under their title
+    bool AdjustOpen() const { return tool_ != Tool::None && ToolsShown(); }
+    bool InAdjustPanel(int x, int y) const;
+    bool InMeasurePanel(int x, int y) const;  // (a profile has no panel)
+    bool InToolPanel(int x, int y) const { return InAdjustPanel(x, y) || InMeasurePanel(x, y); }
+    void SetTool(Tool t);                 // an adjust tool: open, it closes; another: in its place (None: closed). A measure tool: SetMeasure
+    void SetMeasure(Tool t);              // the same of the measure tools
     bool ToolUsable(Tool t, bool toast);  // J needs RGB, C a channel that is not alpha (toast: say why not)
     // A press in the panel (true: the panel took it). shift: held with it (the axis lock), as the mouse message says.
     bool ToolPress(int x, int y, bool right, bool shift);
@@ -618,7 +627,7 @@ private:
     void LevelsTick();                    // TIMER_LEVELS: the readout and the hint fade
     // Measure tools. What they read: the channel shown alone, else every colour channel (gray: the one).
     MeasureChannels MeasuredChannels() const;
-    std::wstring StatsTable(const SampleStats* stats, const MeasureChannels& ch) const;
+    std::wstring StatsTable(const SampleStats* stats, const MeasureChannels& ch, size_t room = 0) const;
     // The profile's graph (client px): along the window's bottom or top (L), its right or left (K), on the side the
     // line is not; its length is the part of the line measured.
     D2D1_RECT_F ProfileBand(bool vertical) const;
@@ -632,6 +641,12 @@ private:
     void UpdateMeasure();                 // profile_ / region_ of what is on screen now, when that changed
     void DrawProfile();
     void DrawRegionStats();
+    bool RegionMeasured(int rect[4]) const;  // what N measures: the selection, else what the window shows of the image; true: all of it
+    void CountRegion();                   // kTimerRegion: the view has come to rest: every pixel of it counted, in the background
+    void OnRegionCounted();               // kMsgRegion: done
+    void UpdateShownStats();              // regionShown_, when the adjustment or what it is of changed
+    bool InRegionHistogram(int x, int y) const;
+    void ToggleHistogramRange();          // from 0 to white, or from the smallest value to the largest
     void UndoAdjust();
     void RedoAdjust();
     void ClearAdjust();
@@ -1697,7 +1712,9 @@ private:
 
     std::map<std::wstring, FileAdjust> adjusts_;  // files with an adjustment or a history of one
     std::map<std::wstring, bool> autoColored_;     // colour FITS given their auto colour as they opened (AdjustKey)
-    Tool tool_ = Tool::None;        // the panel open
+    Tool tool_ = Tool::None;        // the adjust panel open
+    Tool measure_ = Tool::None;     // the measure tool open, beside it
+    bool measureSaid_[2] = {};      // how its line (L, K) or its region (N) is drawn has been said (once a run)
     bool toolDrag_ = false;         // the left button holds the panel's control
     int toolHot_ = -1;              // the icon under the cursor, -1 none
     double grabX_ = 0, grabY_ = 0;  // the handle's offset from the cursor when the press took it (client px)
@@ -1816,8 +1833,33 @@ private:
     LineSpectrum spectrum_;         // its spectrum, measured with it (valid: spectrumOk_)
     bool spectrumOk_ = false;
     bool spectrumStale_ = false;    // kept through a band drag: measured again when it is let go
-    RegionStats region_;            // the statistics on screen (valid: regionOk_)
+    RegionStats region_;            // the statistics on screen (valid: regionOk_), the file's own values
     bool regionOk_ = false;
+    bool regionAll_ = false;        // of every pixel; else of sparse_, a few of them, until they are counted
+    double regionAt_ = 0;           // when it was measured last (while the view moves: a few times a second)
+    ImagePtr sparse_;               // every sparseStep_-th pixel of it both ways (a small region: all)
+    uint32_t sparseStep_ = 1;
+    // The histogram of the picture as adjusted. The pixels are counted once: an adjustment that takes each channel's value by
+    // itself (curves, levels, tone, R G B) moves the counts (Moved). One that mixes the channels (hue, saturation), or of a
+    // part of the picture alone, a float's and CMYK inks' are worked out on sparse_ (Sampled: shownStats_).
+    enum class Shown { None, Moved, Sampled };
+    Shown regionShown_ = Shown::None;
+    RegionStats shownStats_;
+    AdjustSet shownSet_;            // the adjustment in it
+    struct RegionJob {
+        ImagePtr image;
+        int rect[4] = {};
+        MeasureChannels ch;
+        RegionStats stats;
+        ImagePtr sparse;  // a mosaic's: more of its pixels than were taken on the move
+        uint32_t step = 1;
+        std::atomic<bool> stop{false}, done{false};
+        double ms = 0;
+    };
+    std::shared_ptr<RegionJob> regionJob_;
+    static constexpr UINT_PTR kTimerRegion = 48;
+    static constexpr UINT kMsgRegion = WM_APP + 19;
+    D2D1_RECT_F regionHist_{};      // the histogram's box as it was drawn
     // What profile_ and region_ were measured of: made again only when one of these changes.
     std::weak_ptr<Image> profileOf_, regionOf_;
     int profileKey_[12] = {}, regionKey_[9] = {};

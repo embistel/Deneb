@@ -557,7 +557,7 @@ bool App::BrowseKey(WPARAM vk)
         if (keyRepeat_) return true;
         // The help, a panel, a selection: Esc closes those first (Cancel), the list after. The images picked are the
         // folder's, as its list is: they stay (Clear the selection lets go of them).
-        if (helpPage_ || tool_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
+        if (helpPage_ || tool_ != Tool::None || measure_ != Tool::None || hasRoi_ || tagDrag_ >= 0) return false;
         BrowseClose(false);
         return true;
     case kBrowseSortNext:

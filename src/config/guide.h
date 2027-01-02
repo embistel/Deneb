@@ -228,9 +228,9 @@ const GuideRow kGuide[] = {
      L"is on the row; a click on the middle one pauses it, and plays it again.", L"Rest at the slider's edge"},
 
     {kTopSelect, nullptr, nullptr, L"Select a region",
-     L"To copy, crop, adjust, measure or save that part alone. When the right button opens the menu, hold Shift and drag "
-     L"(with the tag tool open, that draws a rectangle tag).",
-     L"Right drag, Shift+drag"},
+     L"To copy, crop, adjust, measure or save that part alone. With Ctrl it is the left button's (a profile's line or a rectangle tag "
+     L"while that tool is open).",
+     L"Right drag, Ctrl+drag, Shift+drag"},
     {kTopSelect, L"Instance", L"Select all", nullptr, nullptr},
     {kTopSelect, L"Instance", L"Copy", nullptr, L"The region or the whole image, at its own pixels, adjusted and turned as shown; in 16 bits for a program that takes them."},
     {kTopSelect, L"Instance", L"Copy view", nullptr, L"The part of the image the window shows, as it looks, without the panels."},
@@ -287,14 +287,15 @@ const GuideRow kGuide[] = {
     {kTopRaw, L"View", L"Redevelop RAW", L"Develop this RAW", L"This one file from its sensor data, when RAWs open as the camera's own picture."},
 
     {kTopMeasure, L"Measure", L"Horizontal profile", nullptr,
-     L"A graph of the values along a row. Click to put the line, drag up or down to widen it to a band. The pointer reads the values, "
-     L"and the spectrum is beside the graph."},
+     L"A graph of the values along a row. Ctrl+click puts the line there, Ctrl+drag up or down widens it to a band. The pointer reads "
+     L"the values, and the spectrum is beside the graph."},
     {kTopMeasure, L"Measure", L"Vertical profile", nullptr, L"The same along a column."},
     {kTopMeasure, L"Measure", L"Region statistics", nullptr,
-     L"Size, min, max, mean, deviation and histogram of the selected region, else of the image. While it is open a left drag selects."},
+     L"Size, min, max, mean, deviation and histogram of what the window shows, or of the selected region. It stays beside an adjust "
+     L"panel, and its histogram follows the adjustment. A click on it: from 0 to white, or from the smallest value to the largest."},
 
     {kTopTags, L"Measure", L"Point tags", L"Tag tool",
-     L"While it is open: click to put a tag, Shift+drag for a rectangle. Drag to move it, a rectangle by its name; its sides and "
+     L"While it is open: click to put a tag, Ctrl+drag for a rectangle. Drag to move it, a rectangle by its name; its sides and "
      L"corners size it. Double-click to change the label, right-click or Delete to take it off. A click in the list goes there. "
      L"AF, the first, is where the camera focused: a label makes it a tag."},
     {kTopTags, L"Instance", L"Next point tag", nullptr, L"In the middle of the window, at 100 % or more."},

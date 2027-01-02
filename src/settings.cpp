@@ -34,7 +34,7 @@ const wchar_t* const kKeys[] = {L"filter", L"zoom-in", L"smooth-filter", L"upsca
                                 L"max-threads", L"debug_info", L"color-management", L"display-colors", L"display-profile", L"out-of-gamut", L"remember-position", L"window-position",
                                 L"window-size", L"window-last-size", L"title-bar", L"fit-upscale", L"navigator", L"navigator-corner", L"continuous-frames", L"continuous-next",
                                 L"resize-window-on-next", L"open-full-screen", L"loop-folder", L"ram-budget", L"gpu-busy", L"lens-correction", L"browse-sort",
-                                L"levels-auto-clip", L"levels-hint",
+                                L"levels-auto-clip", L"levels-hint", L"histogram-range",
                                 L"3d-mouse", L"3d-mouse-pan-x", L"3d-mouse-pan-y", L"3d-mouse-zoom", L"3d-mouse-handle-x",
                                 L"3d-mouse-handle-y", L"3d-mouse-hue", L"3d-mouse-saturation", L"3d-mouse-browse",
                                 L"3d-mouse-frames", L"3d-mouse-colormap", L"3d-mouse-speed", L"3d-mouse-dead-zone",
@@ -968,6 +968,7 @@ void Settings::Load()
         else if (Is(key, L"debug_info")) ParseBool(value, debugInfo);
         else if (Is(key, L"levels-auto-clip")) ParseClip(value, levelsAutoClip);
         else if (Is(key, L"levels-hint")) ParseBool(value, levelsHint);
+        else if (Is(key, L"histogram-range")) { if (Is(value, L"full")) histogramFull = true; else if (Is(value, L"data")) histogramFull = false; }
         else if (Is(key, L"3d-mouse-dominant")) oldDominant = true;  // "Strongest axes only" until 1.7.6: gone
         else if (int f; InputField(key, i, f)) {
             InputDevice& d = input[i];
@@ -1104,6 +1105,7 @@ bool Settings::Take(const Settings& from, const wchar_t* key)
     else if (Is(key, L"browse-sort")) browseSort = from.browseSort;
     else if (Is(key, L"levels-auto-clip")) levelsAutoClip = from.levelsAutoClip;
     else if (Is(key, L"levels-hint")) levelsHint = from.levelsHint;
+    else if (Is(key, L"histogram-range")) histogramFull = from.histogramFull;
     else if (InputField(key, k, f)) {
         if (f < 0) input[k].on = from.input[k].on;
         else if (f < int(kActCount)) input[k].act[f] = from.input[k].act[f];
@@ -1164,6 +1166,7 @@ void Settings::Save(const wchar_t* key) const
         else if (Is(k, L"debug_info")) v = debugInfo ? L"1" : L"0";
         else if (Is(k, L"browse-sort")) v = kSortNames[std::min(browseSort, 2u)];
         else if (Is(k, L"levels-hint")) v = levelsHint ? L"on" : L"off";
+        else if (Is(k, L"histogram-range")) v = histogramFull ? L"full" : L"data";
         wchar_t step[32];
         if (Is(k, L"window-position")) {
             if (windowPosSet) swprintf(step, std::size(step), L"%d,%d", windowX, windowY);

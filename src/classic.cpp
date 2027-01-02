@@ -184,7 +184,7 @@ App::ClassicLayout App::ClassicGeometry() const
 App::ClassicSpot App::ClassicAt(int x, int y) const
 {
     ClassicSpot at;
-    if (!ClassicPanel() || !InToolPanel(x, y)) return at;
+    if (!ClassicPanel() || !InAdjustPanel(x, y)) return at;
     const ClassicLayout l = ClassicGeometry();
     for (int i = l.first; i < l.last; ++i) {
         if (y < l.rowTop[i] || y >= l.rowTop[i] + l.rowH) continue;

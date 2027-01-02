@@ -47,7 +47,7 @@ Two things to know from the start:
 - **Deneb changes no file until you save.** Turning, cropping and colours are kept beside the pixels. When Deneb closes, what you
   have not saved is gone. (Two exceptions, both in the file's metadata and never in its pixels: a rating, label or point tag is
   written at once, and so is a colour edit made while the browse list is open, as you move on.)
-- **`Esc` goes back one step at a time**: it closes the panel, clears the selection, leaves full screen, and at last closes Deneb.
+- **`Esc` goes back one step at a time**: it closes the adjust panel, clears the selection, closes the measure panel, leaves full screen, and at last closes Deneb.
 
 ## 2. The window
 
@@ -77,7 +77,7 @@ edge each part uses and whether the pointer brings it up.
 
 The menu opens with the `Menu` key (at the pointer) or `Alt+Space`. It holds File, View, Adjust and Measure; `Alt+Space` has
 Settings, Help and About as well. To open the menu with the right mouse button, change Settings > Mouse & window > *Right button*;
-Shift+drag then selects a region.
+Ctrl+drag then selects a region.
 
 Each file you double-click opens a window of its own, so two images can stand side by side.
 
@@ -200,7 +200,7 @@ Measurements always use the values in the file, whatever the stretch, colour map
 
 ![A row profile across a wafer image, with its spectrum](images/manual-profile.webp)
 
-1. Press `L` and click where the line should be.
+1. Press `L`. The line starts at the middle of the window; hold `Ctrl` and click where it should be.
 2. Keep the button down and drag up or down to widen it into a band. The graph is then the mean of its rows, with a light envelope from
    their lowest to their highest value: noise goes down, a step or a stripe stands out.
 3. Move the pointer along the graph to read the value there. Below it are min, max, mean and standard deviation of the whole band.
@@ -213,15 +213,23 @@ The profile covers the part of the image on screen, so zoom and pan to choose wh
 
 ![Statistics and histogram of a selected region](images/manual-stats.webp)
 
-Press `N` and drag a rectangle: size, min, max, mean, standard deviation, and a histogram with a bin for each code. Without a selection
-it is of the whole image. Point at the histogram to read how many pixels have a value.
+Press `N` for the size, min, max, mean, standard deviation and histogram of what the window shows. For one part only, hold `Ctrl` and
+drag a rectangle (or drag with the right button). A plain drag moves the image, as always.
+
+- While the image moves, the numbers come from a part of the pixels (*1 in N*). When it is still, every pixel is counted and they are exact.
+- Point at the histogram to read how many pixels have a value. Click it to change its range: from 0 to white, or from the smallest value
+  to the largest.
+- The panel stays open while you adjust (`B`, `H`, `J`, `C`). The histogram then follows the adjustment, with the file's own behind it,
+  faint. The table keeps the file's values.
+
+![The region statistics beside the tone levels: the histogram follows the exposure, the file's own is faint behind it](images/manual-histogram.webp)
 
 ### Point tags (`D`)
 
 Tags are numbered marks with a short label, for defects, cells, stars or places to come back to. A tag is a point or a rectangle.
 
 - Press `D`, click a spot, type a label, `Enter`.
-- For a rectangle, hold `Shift` and drag, then type its label.
+- For a rectangle, hold `Ctrl` and drag, then type its label.
 - Drag a tag to move it (a rectangle by its name), double-click it to change its label, right-click it to remove it.
 - Drag a side or a corner of a rectangle to change its size.
 - `F3` and `Shift+F3` go from tag to tag, with the tool open or closed. A click in the list goes to that one, a double-click changes
@@ -256,7 +264,7 @@ cropped.
 |---|---|---|
 | Brightness / contrast | `B` | One point in a square: up is brighter, right is more contrast |
 | Tone levels | `H` | Three handles over the histogram: black, midtones, white. Up and down: shadows, midtone contrast, highlights. A drag beside them or the wheel: exposure |
-| Colour circle | `J` | The point: red, green, blue balance. The ring: hue. The circle inside: saturation |
+| Colour circle | `J` | The point: red, green, blue balance. The wheel: colour temperature. The ring: hue. The circle inside: saturation |
 | Curves | `C` | Drag to add a point, right-click to remove it. With one channel shown alone, that channel's curve |
 | Auto colour | `T` | Takes out a colour cast and spreads the tones. The result is curves you can edit |
 
@@ -271,8 +279,10 @@ cropped.
   glow in the panel, or a small pointer above a slider, shows where the original stood.
 - **The same on another image**: `E` puts on your last edit. `Ctrl+Shift+E` saves an edit under a name, and `Shift+E` applies it to any
   image at any later time.
-- For sliders, set Settings > View > *Adjust panel style* to Classic. `B` then has brightness and contrast, `H` black, gamma, white,
-  shadows, midtones and highlights, and `J` red, green, blue, hue and saturation.
+- For sliders, set Settings > View > *Adjust panel style* to Classic. `B` then has brightness and contrast, `H` exposure, black,
+  gamma, white, shadows, midtones and highlights, and `J` temperature, tint, red, green, blue, hue and saturation.
+- **Colour temperature** sets red, green and blue together: 6500 K is the photo as it is, a higher number is warmer, a lower one
+  cooler. [How it works](color.md#4-r-g-b-hue-and-saturation-j)
 
 ![An adjust panel as a pad and as sliders, with the original's place marked and the buttons None, Original and Current below](images/manual-original.webp)
 
@@ -284,7 +294,7 @@ Each panel with pictures from before and after: [Colour adjustment, step by step
 
 | To | Do |
 |---|---|
-| Select a region (ROI) | Right drag, or `Shift`+drag (while the tag tool is open, that draws a rectangle tag). `Ctrl+A`: all. `Esc`: clear |
+| Select a region (ROI) | Right drag, or `Ctrl`+drag (while a line profile or the tag tool is open, `Ctrl`+drag is theirs). `Ctrl+A`: all. `Esc`: clear |
 | Copy it, or the whole image | `Ctrl+C`: at the image's own pixels, adjusted and turned as shown, and as a 16-bit PNG for programs that take one |
 | Copy what the window shows | `Ctrl+Shift+C`: at this zoom, with the colour map, grid and values, without the panels |
 | Crop | `Ctrl+X`. `Ctrl+Z` takes it back; the file is cropped only when you save |

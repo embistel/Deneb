@@ -6,8 +6,10 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <mutex>
+#include <memory>
 #include <type_traits>
 
 namespace deneb {
@@ -249,21 +251,22 @@ void ProfileT(const Image& img, const Map& map, bool vertical, const MeasureChan
     }
 }
 
-// U8 / U16: a bin a code value, counted on every thread into bins of its own (merged over the codes it met).
+bool Stopped(const std::atomic<bool>* stop) { return stop && stop->load(std::memory_order_relaxed); }
+
+// U8 / U16: a bin a code value, counted on every thread into bins of its own (merged over the codes it met), added to
+// what out.bins hold (RegionInt makes the statistics of them).
 template <typename T>
-void RegionInt(const Image& img, int x0, int y0, int x1, int y1, const MeasureChannels& ch, RegionStats& out)
+void CountInt(const Image& img, int x0, int y0, int x1, int y1, const MeasureChannels& ch, RegionStats& out, const std::atomic<bool>* stop)
 {
     constexpr size_t kBins = sizeof(T) == 1 ? 256 : 65536;
     const uint32_t k = ch.count;
     const size_t pixel = img.channels;
-    for (uint32_t c = 0; c < k; ++c) out.bins[c].assign(kBins, 0);
-    out.lo = 0;
-    out.width = 1;
+    for (uint32_t c = 0; c < k; ++c) out.bins[c].resize(kBins, 0);
     std::mutex m;
     ParallelRange(size_t(y1 - y0), 8, [&](size_t b, size_t e) {
         std::vector<uint32_t> local(kBins * k, 0);
         size_t lo = kBins, hi = 0;
-        for (size_t y = size_t(y0) + b; y < size_t(y0) + e; ++y) {
+        for (size_t y = size_t(y0) + b; y < size_t(y0) + e && !Stopped(stop); ++y) {
             const T* row = reinterpret_cast<const T*>(img.Row(uint32_t(y))) + size_t(x0) * pixel;
             for (int x = x0; x < x1; ++x, row += pixel)
                 for (uint32_t c = 0; c < k; ++c) {
@@ -278,8 +281,13 @@ void RegionInt(const Image& img, int x0, int y0, int x1, int y1, const MeasureCh
         for (uint32_t c = 0; c < k; ++c)
             for (size_t v = lo; v <= hi; ++v) out.bins[c][v] += local[c * kBins + v];
     });
-    for (uint32_t c = 0; c < k; ++c) {
+}
+
+void RegionInt(const MeasureChannels& ch, RegionStats& out)
+{
+    for (uint32_t c = 0; c < ch.count; ++c) {
         const std::vector<uint64_t>& bins = out.bins[c];
+        const size_t kBins = bins.size();
         SampleStats& s = out.stats[c];
         s = SampleStats{};
         double sum = 0;
@@ -303,7 +311,7 @@ void RegionInt(const Image& img, int x0, int y0, int x1, int y1, const MeasureCh
 }
 
 // F32: the range first (with the mean), then the spread round the mean and the bins over the range.
-void RegionFloat(const Image& img, int x0, int y0, int x1, int y1, const MeasureChannels& ch, RegionStats& out)
+void RegionFloat(const Image& img, int x0, int y0, int x1, int y1, const MeasureChannels& ch, RegionStats& out, const std::atomic<bool>* stop)
 {
     const uint32_t k = ch.count;
     const size_t pixel = img.channels;
@@ -311,7 +319,7 @@ void RegionFloat(const Image& img, int x0, int y0, int x1, int y1, const Measure
     Sums total;
     ParallelRange(size_t(y1 - y0), 8, [&](size_t b, size_t e) {
         Sums part;
-        for (size_t y = size_t(y0) + b; y < size_t(y0) + e; ++y) {
+        for (size_t y = size_t(y0) + b; y < size_t(y0) + e && !Stopped(stop); ++y) {
             const float* row = reinterpret_cast<const float*>(img.Row(uint32_t(y))) + size_t(x0) * pixel;
             for (int x = x0; x < x1; ++x, row += pixel)
                 for (uint32_t c = 0; c < k; ++c) {
@@ -336,13 +344,16 @@ void RegionFloat(const Image& img, int x0, int y0, int x1, int y1, const Measure
     if (!(lo <= hi)) lo = hi = 0;
     out.lo = lo;
     out.width = hi > lo ? (hi - lo) / kFloatBins : 1.0;
-    for (uint32_t c = 0; c < k; ++c) out.bins[c].assign(kFloatBins, 0);
+    for (uint32_t c = 0; c < k; ++c) {
+        out.bins[c].assign(kFloatBins, 0);
+        out.full[c].assign(kFloatBins, 0);
+    }
     double spread[4] = {};
-    const double scale = 1.0 / out.width;
+    const double scale = 1.0 / out.width, white = kFloatBins / AdjustMax(img);
     ParallelRange(size_t(y1 - y0), 8, [&](size_t b, size_t e) {
-        std::vector<uint32_t> local(size_t(kFloatBins) * k, 0);
+        std::vector<uint32_t> local(size_t(kFloatBins) * k, 0), full(local.size(), 0);
         double part[4] = {};
-        for (size_t y = size_t(y0) + b; y < size_t(y0) + e; ++y) {
+        for (size_t y = size_t(y0) + b; y < size_t(y0) + e && !Stopped(stop); ++y) {
             const float* row = reinterpret_cast<const float*>(img.Row(uint32_t(y))) + size_t(x0) * pixel;
             for (int x = x0; x < x1; ++x, row += pixel)
                 for (uint32_t c = 0; c < k; ++c) {
@@ -352,12 +363,17 @@ void RegionFloat(const Image& img, int x0, int y0, int x1, int y1, const Measure
                     part[c] += d * d;
                     const double at = (double(v) - lo) * scale;
                     ++local[c * kFloatBins + std::min<size_t>(kFloatBins - 1, at > 0 ? size_t(at) : 0)];
+                    const double of = std::clamp(double(v) * white, 0.0, double(kFloatBins - 1));
+                    ++full[c * kFloatBins + size_t(of)];
                 }
         }
         std::lock_guard lock(m);
         for (uint32_t c = 0; c < k; ++c) {
             spread[c] += part[c];
-            for (size_t i = 0; i < kFloatBins; ++i) out.bins[c][i] += local[c * kFloatBins + i];
+            for (size_t i = 0; i < kFloatBins; ++i) {
+                out.bins[c][i] += local[c * kFloatBins + i];
+                out.full[c][i] += full[c * kFloatBins + i];
+            }
         }
     });
     for (uint32_t c = 0; c < k; ++c) {
@@ -628,7 +644,7 @@ bool MeasureSpectrum(const LineProfile& p, uint32_t planes, LineSpectrum& out)
     return true;
 }
 
-bool MeasureRegion(const Image& img, const int rect[4], const MeasureChannels& ch, RegionStats& out)
+bool MeasureRegion(const Image& img, const int rect[4], const MeasureChannels& ch, RegionStats& out, const std::atomic<bool>* stop)
 {
     out = RegionStats{};
     if (img.pixels.empty() || ch.count == 0 || ch.count > 4) return false;
@@ -638,18 +654,128 @@ bool MeasureRegion(const Image& img, const int rect[4], const MeasureChannels& c
     const int x0 = std::clamp(rect[0], 0, int(img.width)), y0 = std::clamp(rect[1], 0, int(img.height));
     const int x1 = std::clamp(rect[2], x0, int(img.width)), y1 = std::clamp(rect[3], y0, int(img.height));
     if (x0 >= x1 || y0 >= y1) return false;
-    if (img.IsRawBayer()) {  // the rectangle of a camera RAW's mosaic, developed (codec/raw.cpp) and counted
-        const ImagePtr developed = DevelopRawImage(img, uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0));
-        if (!developed) return false;
-        RegionInt<uint16_t>(*developed, 0, 0, x1 - x0, y1 - y0, ch, out);
-        return true;
+    if (img.IsRawBayer()) {  // the rectangle of a camera RAW's mosaic, developed (codec/raw.cpp) and counted, a band at a time
+        constexpr int kBand = 256;
+        for (int y = y0; y < y1; y += kBand) {
+            const int rows = std::min(kBand, y1 - y);
+            const ImagePtr developed = Stopped(stop) ? nullptr : DevelopRawImage(img, uint32_t(x0), uint32_t(y), uint32_t(x1 - x0), uint32_t(rows));
+            if (!developed) return false;
+            CountInt<uint16_t>(*developed, 0, 0, x1 - x0, rows, ch, out, stop);
+        }
+        RegionInt(ch, out);
+        return !Stopped(stop);
     }
     switch (img.type) {
-    case PixelType::U8: RegionInt<uint8_t>(img, x0, y0, x1, y1, ch, out); break;
-    case PixelType::U16: RegionInt<uint16_t>(img, x0, y0, x1, y1, ch, out); break;
-    case PixelType::F32: RegionFloat(img, x0, y0, x1, y1, ch, out); break;
+    case PixelType::U8: CountInt<uint8_t>(img, x0, y0, x1, y1, ch, out, stop); break;
+    case PixelType::U16: CountInt<uint16_t>(img, x0, y0, x1, y1, ch, out, stop); break;
+    case PixelType::F32: RegionFloat(img, x0, y0, x1, y1, ch, out, stop); break;
     }
-    return true;
+    if (img.type != PixelType::F32) RegionInt(ch, out);
+    return !Stopped(stop);
+}
+
+ImagePtr SparseImage(const Image& img, const int rect[4], uint32_t& step, uint32_t most)
+{
+    step = 1;
+    if (img.pixels.empty()) return nullptr;
+    const uint32_t x0 = uint32_t(std::clamp(rect[0], 0, int(img.width))), y0 = uint32_t(std::clamp(rect[1], 0, int(img.height)));
+    const uint32_t x1 = uint32_t(std::clamp(rect[2], int(x0), int(img.width))), y1 = uint32_t(std::clamp(rect[3], int(y0), int(img.height)));
+    if (x0 >= x1 || y0 >= y1) return nullptr;
+    step = std::max(1u, uint32_t(std::ceil(std::sqrt(double(x1 - x0) * (y1 - y0) / most))));
+    const uint32_t w = (x1 - x0 + step - 1) / step, h = (y1 - y0 + step - 1) / step;
+    const bool raw = img.IsRawBayer();
+    auto out = std::make_shared<Image>();
+    if (raw) {
+        out->Allocate(w, h, 3, PixelType::U16, 16);
+    } else {
+        out->Allocate(w, h, img.srcChannels, img.type, img.bitDepth);
+        out->channels = img.channels;
+        out->isGray = img.isGray;
+        out->pixels.Resize(out->TotalBytes());
+    }
+    out->cmyk = img.cmyk;
+    out->color = img.color;
+    out->alphaOnBackground = img.alphaOnBackground;
+    if (img.statsValid) {
+        std::copy(std::begin(img.minV), std::end(img.minV), std::begin(out->minV));
+        std::copy(std::begin(img.maxV), std::end(img.maxV), std::begin(out->maxV));
+        out->lightPeak = img.lightPeak;
+        out->reachKnown = img.reachKnown;
+        out->reachLow = img.reachLow;
+        out->reachHigh = img.reachHigh;
+        out->reachWide = img.reachWide;
+        out->statsValid = true;
+    }
+    const size_t pixel = img.PixelBytes();
+    ParallelRange(h, 8, [&](size_t b, size_t e) {
+        for (size_t r = b; r < e; ++r) {
+            const uint32_t y = y0 + uint32_t(r) * step;
+            uint8_t* to = out->Row(uint32_t(r));
+            if (raw) {
+                auto* px = reinterpret_cast<uint16_t*>(to);
+                for (uint32_t i = 0; i < w; ++i, px += 4) {
+                    DemosaicRawPixel(img, x0 + i * step, y, px);
+                    px[3] = 65535u;
+                }
+                continue;
+            }
+            const uint8_t* from = img.Row(y) + size_t(x0) * pixel;
+            for (uint32_t i = 0; i < w; ++i, to += pixel, from += pixel * step) std::memcpy(to, from, pixel);
+        }
+    });
+    return out;
+}
+
+ImagePtr WidenedForAdjust(const Image& sparse)
+{
+    if (sparse.type == PixelType::F32 || sparse.bitDepth >= 16) return CropForAdjust(sparse, 0, 0, sparse.width, sparse.height);
+    auto out = std::make_shared<Image>();
+    out->Allocate(sparse.width, sparse.height, sparse.srcChannels, PixelType::U16, 16);
+    out->channels = sparse.channels;
+    out->isGray = sparse.isGray;
+    out->pixels.Resize(out->TotalBytes());
+    out->cmyk = sparse.cmyk;
+    out->color = sparse.color;
+    out->alphaOnBackground = sparse.alphaOnBackground;
+    const uint32_t top = uint32_t(sparse.NominalMax());
+    const double wide = 65535.0 / top;
+    const size_t n = size_t(sparse.width) * sparse.channels;
+    ParallelRange(sparse.height, 32, [&](size_t b, size_t e) {
+        for (size_t y = b; y < e; ++y) {
+            const uint8_t* from = sparse.Row(uint32_t(y));
+            auto* to = reinterpret_cast<uint16_t*>(out->Row(uint32_t(y)));
+            uint32_t seed = uint32_t(y) * 2654435761u + 1u;
+            for (size_t i = 0; i < n; ++i) {
+                const uint32_t v = sparse.type == PixelType::U8 ? from[i] : reinterpret_cast<const uint16_t*>(from)[i];
+                seed = seed * 1664525u + 1013904223u;
+                // (black and white themselves stay where they are: what is clipped is counted as that)
+                const double at = v == 0 || v >= top ? double(v) : double(v) + double(seed >> 8) / 16777216.0 - 0.5;
+                to[i] = uint16_t(std::clamp(at * wide + 0.5, 0.0, 65535.0));
+            }
+        }
+    });
+    return out;
+}
+
+double HistogramScale(const std::vector<double>& in, bool firstEnd, bool lastEnd, std::vector<double>& out)
+{
+    static const double kW[5] = {1, 2, 3, 2, 1};
+    out = in;
+    const ptrdiff_t n = ptrdiff_t(in.size()), b = firstEnd ? 1 : 0, e = n - (lastEnd ? 1 : 0);
+    double most = 0;
+    for (ptrdiff_t i = b; i < e; ++i) {
+        double sum = 0, weight = 0;
+        for (ptrdiff_t k = -2; k <= 2; ++k)
+            if (i + k >= b && i + k < e) {
+                sum += kW[k + 2] * in[size_t(i + k)];
+                weight += kW[k + 2];
+            }
+        out[size_t(i)] = sum / weight;
+        most = std::max(most, sum / weight);
+    }
+    if (most <= 0)
+        for (const double v : in) most = std::max(most, v);  // (nothing but black and white)
+    return most;
 }
 
 } // namespace deneb

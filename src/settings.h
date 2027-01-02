@@ -179,6 +179,8 @@ struct Settings {
                                           // (title-bar)
     bool fitUpscale = false;              // an image smaller than the window opens enlarged to it, as F does (Settings >
                                           // Enlarge small images)
+    bool histogramFull = true;            // the region statistics' histogram: from 0 to white, as the curves' (else from the smallest
+                                          // value to the largest: a click on it changes it; histogram-range)
     bool navigator = false;               // zoomed in: the whole image small in a corner, with what is on screen (View > Navigator)
     Corner navigatorCorner = Corner::BottomLeft;  // (navigator-corner)
     bool continuous = false;              // the frames before and after the one on screen joined to it (View > Continuous frames)

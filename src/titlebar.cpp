@@ -115,7 +115,7 @@ bool App::TitleTaken(int x, int y) const
 {
     return ToolIconAt(x, y) >= 0 || InToolPanel(x, y) || InSliderRoom(SliderKind::Files, x, y, 0) || InSliderRoom(SliderKind::Frames, x, y, 0) ||
            ColorBarHit(x, y) >= 0 || InfoAtPointer(x, y) || StarAt(x, y) > 0 || InfoLinkAt(x, y) >= 0 || NavigatorAt(x, y) ||
-           (tool_ == Tool::Tag && TagAt(x, y) >= 0);
+           (measure_ == Tool::Tag && TagAt(x, y) >= 0);
 }
 
 LRESULT App::TitleHit(int x, int y) const

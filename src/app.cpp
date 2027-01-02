@@ -64,6 +64,7 @@ constexpr UINT WM_APP_CONFIG = WM_APP + 14;       // deneb_config wrote settings
 constexpr UINT WM_APP_SPACE = WM_APP + 15;
 // WM_APP + 17: App::kMsgUpscaled; timers 44, 45: App::kTimerUpscale* (upscaleview.cpp)
 // WM_APP + 18: App::kMsgStripThumbs; timer 46: App::kTimerStrip (strip.cpp)
+// WM_APP + 19, timer 48: App::kMsgRegion, App::kTimerRegion (the region statistics)
 constexpr UINT WM_APP_TILES = WM_APP + 16;        // tiles of a picture too large for the memory have been read (TileFetcher)
 bool g_traceMessages = false;  // --log: time each message during the first ShowWindow
 constexpr UINT_PTR TIMER_TOAST = 1;
@@ -4287,7 +4288,8 @@ void App::DrawHelp()
                              : up == IDC_NEXT && down == IDC_PREV ? L"Next, previous image" : L"";
         if (wheel.empty() && (up || down))
             wheel = (up ? L"\u2191 " + ShortNameOf(keymap_, up) : L"") + (up && down ? L"   " : L"") + (down ? L"\u2193 " + ShortNameOf(keymap_, down) : L"");
-        v.mouse[Hud::kMouseLeft] = {{L"Left drag"}, shift ? L"Select a region" : L"Pan"};
+        const bool ctrl = (mods & Keymap::Ctrl) != 0;
+        v.mouse[Hud::kMouseLeft] = {{L"Left drag"}, ctrl && !shift && IsProfile(measure_) ? L"The profile's line" : ctrl || shift ? L"Select a region" : L"Pan"};
         v.mouse[Hud::kMouseDouble] = {{L"Double-click"}, L"Full screen"};
         v.mouse[Hud::kMouseSide] = {{L"Side buttons"}, L"Previous, next image"};
         v.mouse[Hud::kMouseWheel] = {{L"Wheel"}, wheel};
@@ -4890,7 +4892,7 @@ int App::StoredTurn() const
 const std::vector<XmpArea>& App::ShownAreas() const
 {
     static const std::vector<XmpArea> kNone;
-    if (tool_ != Tool::Tag || !ToolsShown() || !image_ || currentPath_.empty() || ShownPage() != 0) return kNone;
+    if (measure_ != Tool::Tag || !ToolsShown() || !image_ || currentPath_.empty() || ShownPage() != 0) return kNone;
     const FileXmp* fx = XmpOf(ShownFile());
     if (!fx) return kNone;
     if (!fx->areas) fx->areas = fx->xmp.Areas(StoredTurn(), SourceWidth(), SourceHeight());
@@ -4968,7 +4970,7 @@ LPCWSTR App::TagCursor(int x, int y) const
 
 bool App::TagPress(int x, int y, bool right)
 {
-    if (tool_ != Tool::Tag || !ToolsShown() || !image_) return false;
+    if (measure_ != Tool::Tag || !ToolsShown() || !image_) return false;
     const int i = TagAt(x, y);
     if (i == kFocusTag) {
         if (right) Toast(kFocusStays, 2200);
@@ -5221,7 +5223,7 @@ void App::StoreTags()
 
 bool App::TagsShown() const
 {
-    return settings_.pointTags || (tool_ == Tool::Tag && ToolsShown());
+    return settings_.pointTags || (measure_ == Tool::Tag && ToolsShown());
 }
 
 void App::DrawTags()
@@ -5232,8 +5234,8 @@ void App::DrawTags()
     const std::vector<XmpTag>* tags = ShownTags();
     if (!tags) tags = &kNone;
     if (!TagsShown()) return;
-    const bool open = tool_ == Tool::Tag && ToolsShown();
-    const D2D1_RECT_F panel = ToolPanelRect();  // the labels keep out of the open panel
+    const bool open = measure_ == Tool::Tag && ToolsShown();
+    const D2D1_RECT_F panel = open ? MeasurePanelRect() : ToolPanelRect();  // the labels keep out of the open panel
     tagBoxes_.assign(tags->size(), D2D1::RectF(0, 0, 0, 0));
     const float margin = 60.0f * DpiScale();
     const auto away = [&](const float r[4]) { return r[2] < -margin || r[3] < -margin || r[0] > clientW_ + margin || r[1] > clientH_ + margin; };
@@ -5384,7 +5386,7 @@ constexpr float kTagRowH = 22.0f, kTagHintH = 58.0f;  // at 100%
 D2D1_RECT_F App::TagRowRect(int row) const
 {
     const float s = DpiScale(), pad = std::round(10 * s), title = std::round(28 * s), h = std::round(kTagRowH * s);
-    const D2D1_RECT_F p = ToolPanelRect();
+    const D2D1_RECT_F p = MeasurePanelRect();
     const float top = p.top + title + float(row) * h;
     return D2D1::RectF(p.left + pad - std::round(4 * s), top, p.right - pad + std::round(4 * s), top + h);
 }
@@ -5392,7 +5394,7 @@ D2D1_RECT_F App::TagRowRect(int row) const
 int App::TagRowFirst() const
 {
     const float s = DpiScale();
-    const D2D1_RECT_F p = ToolPanelRect();
+    const D2D1_RECT_F p = MeasurePanelRect();
     const float listTop = TagRowRect(0).top, hintTop = p.bottom - std::round(10 * s) - std::round(kTagHintH * s);
     const int rows = std::max(1, int((hintTop - listTop) / std::round(kTagRowH * s)));
     return std::max(0, TagRow(tagSel_) - rows + 1);
@@ -5400,9 +5402,9 @@ int App::TagRowFirst() const
 
 int App::TagRowAt(int x, int y) const
 {
-    if (tool_ != Tool::Tag || !InToolPanel(x, y)) return -1;
+    if (measure_ != Tool::Tag || !InMeasurePanel(x, y) || InAdjustPanel(x, y)) return -1;
     const float s = DpiScale();
-    const float hintTop = ToolPanelRect().bottom - std::round(10 * s) - std::round(kTagHintH * s);
+    const float hintTop = MeasurePanelRect().bottom - std::round(10 * s) - std::round(kTagHintH * s);
     const int first = TagRowFirst();
     for (int row = 0, rows = TagRows(); first + row < rows; ++row) {
         const D2D1_RECT_F r = TagRowRect(row);
@@ -5416,7 +5418,7 @@ void App::DrawTagPanel()
 {
     const float s = DpiScale();
     Hud::TagListView v;
-    v.box = ToolPanelRect();
+    v.box = MeasurePanelRect();
     const std::vector<XmpTag>* tags = ShownTags();
     const size_t n = tags ? tags->size() : 0;
     const int rows = TagRows(), onFocus = TagOnFocus();
@@ -5440,7 +5442,7 @@ void App::DrawTagPanel()
     v.hintTop = v.box.bottom - std::round(10 * s) - std::round(kTagHintH * s);
     v.hint = tagSel_ == kFocusTag && af ? L"AF: where the camera focused\nDouble-click: a label makes it a tag\nF3: next"
              : tagSel_ <= kAreaTags ? L"Another program's area:\nit stays as that program keeps it\nF3: next"
-                                    : L"Click: a point \u00B7 Shift+drag: a rectangle\nDrag: move, size \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
+                                    : L"Click: a point \u00B7 Ctrl+drag: a rectangle\nDrag: move, size \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
     hud_.TagList(v);
 }
 
@@ -8255,7 +8257,7 @@ bool App::ToolBarFixed() const
 {
     if (!ToolsShown()) return false;
     if (!shot_.out.empty()) return !shot_.noToolBar;
-    return settings_.toolBar == ToolBarMode::On || (settings_.toolBar == ToolBarMode::Pointer && tool_ != Tool::None);
+    return settings_.toolBar == ToolBarMode::On || (settings_.toolBar == ToolBarMode::Pointer && (tool_ != Tool::None || measure_ != Tool::None));
 }
 
 // The bar: two parts along its edge (Settings > Layout > Icon bar; the right one unless moved). At its start (the top,
@@ -8356,18 +8358,18 @@ int App::ToolIconAt(int x, int y) const
 // adjust tool's with its end level with the bar's end (its bottom at the right or left edge, its right end at the top
 // or bottom), the region statistics' and the tags' with its start level with the bar's start. A title row, then the
 // control's square, 40% of the window's shorter side (at most 360 px at 100%), smaller when the window has no room.
-D2D1_RECT_F App::ToolPanelRect() const
+D2D1_RECT_F App::PanelRect(bool measure) const
 {
     const float s = DpiScale(), m = std::round(10 * s), pad = std::round(10 * s), title = std::round(24 * s);
     const D2D1_RECT_F bar = ToolBarRect();
-    const bool shown = ToolBarShown(), top = IsMeasure(tool_);
+    const bool shown = ToolBarShown(), top = measure;
     const Edge edge = settings_.toolBarEdge;
     const float w = float(clientW_), bottomEdge = float(clientH_) - StatusRoom();
     // An adjust tool's panel has a foot under its square (the reset icon, the curves' R G B buttons, the levels'
     // Auto). Every adjust tool has the same square, the tone levels' strip too: its heights get the room.
     const float foot = std::round(30 * s), below = top ? pad : foot, gap = std::round(6 * s);
     float side = std::min(float(std::min(clientW_, clientH_)) * 0.4f, std::round(360 * s));
-    if (ClassicPanel()) {  // the sliders: as wide as the square's panel, as high as their rows, less when the window has no room; the same place
+    if (!measure && ClassicPanel()) {  // the sliders: as wide as the square's panel, as high as their rows, less when the window has no room; the same place
         int first = 0, last = 0;
         ClassicRange(first, last);
         const float height = title + foot + ClassicHeight(), least = title + foot + 15 * float(last - first) * s;
@@ -8404,6 +8406,39 @@ D2D1_RECT_F App::ToolPanelRect() const
     const float width = side + 2 * pad, height = title + side + below;
     const float left = top ? bar.left : std::max(m, bar.right - width);
     return edge == Edge::Bottom ? D2D1::RectF(left, inner - height, left + width, inner) : D2D1::RectF(left, inner, left + width, inner + height);
+}
+
+// Both open: the two stand one over the other (beside each other with the bar along the top or bottom). Where the window
+// has no room for that the measure panel gives way: first it ends short of the adjust panel, as long as what is in it
+// still fits, then it goes to the adjust panel's other side from the bar.
+D2D1_RECT_F App::MeasurePanelRect() const
+{
+    D2D1_RECT_F r = PanelRect(true);
+    if (!AdjustOpen()) return r;
+    const D2D1_RECT_F a = PanelRect(false);
+    const float s = DpiScale(), gap = std::round(6 * s), m = std::round(10 * s);
+    if (r.right + gap <= a.left || r.left >= a.right + gap || r.bottom + gap <= a.top || r.top >= a.bottom + gap) return r;
+    const Edge edge = settings_.toolBarEdge;
+    if (!Across(edge)) {
+        if (a.top - gap - r.top >= std::round(210 * s)) {
+            r.bottom = a.top - gap;
+            return r;
+        }
+        const float wide = std::min(r.right - r.left, edge == Edge::Right ? a.left - gap - m : float(clientW_) - m - a.right - gap);
+        if (wide < std::round(120 * s)) return r;  // (no room at all: under the adjust panel)
+        r.left = edge == Edge::Right ? a.left - gap - wide : a.right + gap;
+        r.right = r.left + wide;
+        return r;
+    }
+    if (a.left - gap - r.left >= std::round(300 * s)) {
+        r.right = a.left - gap;
+        return r;
+    }
+    const float high = std::min(r.bottom - r.top, edge == Edge::Bottom ? a.top - gap - TopRoom() - m : float(clientH_) - StatusRoom() - m - a.bottom - gap);
+    if (high < std::round(120 * s)) return r;
+    r.top = edge == Edge::Bottom ? a.top - gap - high : a.bottom + gap;
+    r.bottom = r.top + high;
+    return r;
 }
 
 // The foot's tabs hang from the square's bottom border (no gap), the reset tab at the left end, the R G B tabs,
@@ -8500,10 +8535,24 @@ RECT App::ToolControlRect() const
     return RECT{left, top, left + side, top + side};
 }
 
-bool App::InToolPanel(int x, int y) const
+RECT App::MeasureControlRect() const
 {
-    if (tool_ == Tool::None || IsProfile(tool_) || !ToolsShown()) return false;  // a profile has no panel
+    const float s = DpiScale(), pad = std::round(10 * s);
+    const D2D1_RECT_F p = MeasurePanelRect();
+    return RECT{LONG(p.left + pad), LONG(p.top + std::round(24 * s)), LONG(p.right - pad), LONG(p.bottom - pad)};
+}
+
+bool App::InAdjustPanel(int x, int y) const
+{
+    if (!AdjustOpen()) return false;
     const D2D1_RECT_F p = ToolPanelRect();
+    return x >= p.left && x < p.right && y >= p.top && y < p.bottom;
+}
+
+bool App::InMeasurePanel(int x, int y) const
+{
+    if (measure_ == Tool::None || IsProfile(measure_) || !ToolsShown()) return false;
+    const D2D1_RECT_F p = MeasurePanelRect();
     return x >= p.left && x < p.right && y >= p.top && y < p.bottom;
 }
 
@@ -8526,8 +8575,41 @@ bool App::ToolUsable(Tool t, bool toast)
     return true;
 }
 
+void App::SetMeasure(Tool t)
+{
+    if (toolDrag_) ToolRelease(false);
+    if (measureDrag_) MeasureRelease();
+    if (t == measure_) t = Tool::None;
+    if (t != Tool::None && !ToolUsable(t, true)) return;
+    measure_ = t;
+    if (IsProfile(t)) {  // none put yet: the row (column) at the window's middle, or the image's where that is off it
+        ProfileLine& line = lines_[t == Tool::ProfileV ? 1 : 0];
+        if (!line.set && image_) {
+            const int extent = int(t == Tool::ProfileV ? DisplayWidth() : DisplayHeight());
+            const double at = t == Tool::ProfileV ? (clientW_ * 0.5 - view_.originX) / view_.zoom : (clientH_ * 0.5 - view_.originY) / view_.zoom;
+            line.set = extent > 0;
+            line.center = at >= 0 && at < extent ? int(at) : extent / 2;
+            line.half = 0;
+        }
+    }
+    if ((IsProfile(t) || t == Tool::Stats) && shot_.out.empty() && ToolsShown() && !measureSaid_[IsProfile(t) ? 0 : 1]) {
+        measureSaid_[IsProfile(t) ? 0 : 1] = true;
+        Toast(t == Tool::Stats ? L"Ctrl+drag (or the right button): the region measured"
+                               : t == Tool::ProfileH ? L"Ctrl+click: the row measured, Ctrl+drag: a band of rows" : L"Ctrl+click: the column measured, Ctrl+drag: a band of columns", 2600);
+    }
+    if (LogEnabled() && t != Tool::None && ToolsShown()) {
+        const RECT sq = MeasureControlRect();
+        Log("tool %d open: control %ld,%ld %ldx%ld", int(t), sq.left, sq.top, sq.right - sq.left, sq.bottom - sq.top);
+    }
+    Invalidate();
+}
+
 void App::SetTool(Tool t)
 {
+    if (IsMeasure(t)) {
+        SetMeasure(t);
+        return;
+    }
     if (toolDrag_) ToolRelease(false);
     EndSpaceEdit();
     if (t == tool_) t = Tool::None;
@@ -8897,10 +8979,13 @@ bool App::PanelPress(int x, int y, bool right)
 
 bool App::ToolPress(int x, int y, bool right, bool shift)
 {
-    if (!InToolPanel(x, y)) return false;
-    if (tool_ == Tool::Stats) return true;  // the statistics only show: the pointer reads the histogram
-    if (tool_ == Tool::Tag) {               // a row of the list: to that tag
-        if (const int row = TagRowAt(x, y); row >= 0) JumpToTag(TagOfRow(row));
+    if (!InAdjustPanel(x, y)) {
+        if (!InMeasurePanel(x, y)) return false;
+        if (measure_ == Tool::Stats) {  // (elsewhere in it the statistics only show)
+            if (!right && InRegionHistogram(x, y)) ToggleHistogramRange();
+        } else if (const int row = TagRowAt(x, y); row >= 0) {  // a row of the list: to that tag
+            JumpToTag(TagOfRow(row));
+        }
         return true;
     }
     if (PanelPress(x, y, right)) return true;
@@ -9725,7 +9810,7 @@ bool App::LevelsWheel(int delta, POINT p)
 
 bool App::LevelsDoubleClick(int x, int y)
 {
-    if (!LevelsStrip() || !InToolPanel(x, y) || PanelButtonAt(x, y) >= 0 || !ToolUsable(tool_, false)) return false;
+    if (!LevelsStrip() || !InAdjustPanel(x, y) || PanelButtonAt(x, y) >= 0 || !ToolUsable(tool_, false)) return false;
     const RECT sq = ToolControlRect();
     const int part = LevelsHandleAt(x, y);
     if (part < 0 && (x < sq.left || x >= sq.right || y < sq.top || y >= sq.bottom)) return true;
@@ -9746,7 +9831,7 @@ bool App::AskText(POINT at, const std::wstring& caption, std::wstring& text)
 // missing second one kept.
 bool App::LevelsAsk(int x, int y)
 {
-    if (!LevelsStrip() || !InToolPanel(x, y)) return false;
+    if (!LevelsStrip() || !InAdjustPanel(x, y)) return false;
     const int part = LevelsHandleAt(x, y);
     if (part < 0 || !ToolUsable(tool_, false)) return true;
     const Adjust a = ShownAdjust();
@@ -10082,7 +10167,8 @@ void App::DrawToolBar()
         v.icons[i] = D2D1::RectF(at.left + dx, at.top + dy, at.right + dx, at.bottom + dy);
         v.dim[i] = i < kIconCount ? !ToolUsable(Tool(i + 1), false) : !image_;
     }
-    v.active = tool_ == Tool::None ? -1 : int(tool_) - 1;
+    if (tool_ != Tool::None) v.open[int(tool_) - 1] = true;
+    if (measure_ != Tool::None) v.open[int(measure_) - 1] = true;
     v.hot = toolHot_;
     const int fileTurn = FileTurn();
     const TurnLook& look = Look();
@@ -10125,10 +10211,11 @@ void App::DrawToolBar()
 
 void App::DrawToolPanel()
 {
-    if (tool_ == Tool::None || !ToolsShown()) return;
-    if (IsProfile(tool_)) { DrawProfile(); return; }
-    if (tool_ == Tool::Stats) { DrawRegionStats(); return; }
-    if (tool_ == Tool::Tag) { DrawTagPanel(); return; }
+    if (!ToolsShown()) return;
+    if (IsProfile(measure_)) DrawProfile();
+    else if (measure_ == Tool::Stats) DrawRegionStats();
+    else if (measure_ == Tool::Tag) DrawTagPanel();
+    if (tool_ == Tool::None) return;
     static const wchar_t* const kTitle[kToolCount] = {L"Brightness \u00B7 Contrast", L"Tone levels", L"RGB \u00B7 Hue \u00B7 Saturation", L"Curves"};
     // CMYK: C M Y where R G B are (the light each ink leaves: red up is cyan down; K goes with the tone, not the colour)
     const bool cmyk = image_->IsCmyk();
@@ -10313,13 +10400,14 @@ MeasureChannels App::MeasuredChannels() const
 // min, max, mean and sd a channel, in columns:
 //        min      max     mean       sd
 //   R      0      255   120.53    45.21
-std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch) const
+// room: the characters a line has (0: enough). Columns alike where they fit, else each as wide as what is in it.
+std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch, size_t room) const
 {
     if (!image_ || !ch.count) return {};
     const Image& img = *image_;
     static const wchar_t* const kHead[4] = {L"min", L"max", L"mean", L"sd"};
     std::wstring cells[4][4];
-    size_t width = 4;
+    size_t width = 4, own[4] = {3, 3, 4, 2}, gap = 2;
     for (uint32_t c = 0; c < ch.count; ++c) {
         const SampleStats& s = stats[c];
         if (!s.n) {
@@ -10330,16 +10418,22 @@ std::wstring App::StatsTable(const SampleStats* stats, const MeasureChannels& ch
         cells[c][1] = StatValue(img, s.max, true);
         cells[c][2] = StatValue(img, s.mean, false);
         cells[c][3] = StatValue(img, s.sd, false);
-        for (const std::wstring& cell : cells[c]) width = std::max(width, cell.size());
+        for (size_t k = 0; k < 4; ++k) own[k] = std::max(own[k], cells[c][k].size());
     }
+    for (const size_t o : own) width = std::max(width, o);
     const bool named = ch.count > 1 || *ChannelName(img, ch.index[0]);
-    const auto pad = [&](const std::wstring& t) { return std::wstring(width + 2 - t.size(), L' ') + t; };
+    if (room && named + 4 * (width + gap) > room) {
+        if (named + own[0] + own[1] + own[2] + own[3] + 4 * gap > room) gap = 1;
+    } else {
+        std::fill(std::begin(own), std::end(own), width);
+    }
+    const auto pad = [&](size_t k, const std::wstring& t) { return std::wstring(own[k] + gap - std::min(own[k], t.size()), L' ') + t; };
     std::wstring out = named ? L" " : L"";
-    for (const wchar_t* h : kHead) out += pad(h);
+    for (size_t k = 0; k < 4; ++k) out += pad(k, kHead[k]);
     for (uint32_t c = 0; c < ch.count; ++c) {
         out += L"\n";
         if (named) out += *ChannelName(img, ch.index[c]) ? ChannelName(img, ch.index[c]) : L" ";
-        for (const std::wstring& cell : cells[c]) out += pad(cell);
+        for (size_t k = 0; k < 4; ++k) out += pad(k, cells[c][k]);
     }
     return out;
 }
@@ -10356,20 +10450,45 @@ D2D1_RECT_F App::ProfileBand(bool vertical) const
         const float thick = std::clamp(std::round(h * 0.24f), std::round(80 * s), std::round(220 * s));
         const bool top = line.set && at > (h - status) * 0.5;
         const D2D1_RECT_F r = top ? D2D1::RectF(m, m, w - m, m + thick) : D2D1::RectF(m, h - status - m - thick, w - m, h - status - m);
-        return barShown ? ClearOfBar(r, gap) : r;
+        return ClearOfPanel(barShown ? ClearOfBar(r, gap) : r, gap);
     }
     // At the right (left of the bar there), or at the left when the line is in the right half.
     const float thick = std::clamp(std::round(w * 0.22f), std::round(80 * s), std::round(240 * s));
     const bool left = line.set && at > w * 0.5;
     const D2D1_RECT_F r = left ? D2D1::RectF(m, m, m + thick, h - status - m) : D2D1::RectF(w - m - thick, m, w - m, h - status - m);
     (void)bar;
-    return barShown ? ClearOfBar(r, gap) : r;
+    const D2D1_RECT_F clear = barShown ? ClearOfBar(r, gap) : r;
+    if (!AdjustOpen()) return clear;
+    // Beside the adjust panel, all of its length, where it does not come over the line there; else cut short of it.
+    const D2D1_RECT_F p = ToolPanelRect();
+    if (clear.right <= p.left || clear.left >= p.right || clear.bottom <= p.top || clear.top >= p.bottom) return clear;
+    const float dx = left ? p.right + gap - clear.left : p.left - gap - clear.right;
+    const D2D1_RECT_F beside = D2D1::RectF(clear.left + dx, clear.top, clear.right + dx, clear.bottom);
+    if (left ? beside.right <= w * 0.5f : beside.left >= w * 0.5f) return beside;
+    return ClearOfPanel(clear, gap);
+}
+
+// r, a graph along the window (wide, or upright), cut short of the open adjust panel where they meet, at the end the
+// panel is nearer to.
+D2D1_RECT_F App::ClearOfPanel(D2D1_RECT_F r, float gap) const
+{
+    if (!AdjustOpen()) return r;
+    const D2D1_RECT_F p = ToolPanelRect();
+    if (r.right <= p.left || r.left >= p.right || r.bottom <= p.top || r.top >= p.bottom) return r;
+    if (r.right - r.left >= r.bottom - r.top) {
+        if (p.left + p.right >= r.left + r.right) r.right = std::max(r.left, p.left - gap);
+        else r.left = std::min(r.right, p.right + gap);
+    } else {
+        if (p.top + p.bottom >= r.top + r.bottom) r.bottom = std::max(r.top, p.top - gap);
+        else r.top = std::min(r.bottom, p.bottom + gap);
+    }
+    return r;
 }
 
 bool App::MeasurePress(int x, int y)
 {
-    if (!IsProfile(tool_) || !ToolsShown() || !image_ || Preview()) return false;
-    const bool vertical = tool_ == Tool::ProfileV;
+    if (!IsProfile(measure_) || !ToolsShown() || !image_ || Preview()) return false;
+    const bool vertical = measure_ == Tool::ProfileV;
     ProfileLine& line = lines_[vertical ? 1 : 0];
     const double across = vertical ? (x + 0.5 - view_.originX) / view_.zoom : (y + 0.5 - view_.originY) / view_.zoom;
     const int extent = int(vertical ? DisplayWidth() : DisplayHeight());
@@ -10385,8 +10504,8 @@ bool App::MeasurePress(int x, int y)
 // Held: the band reaches from the line to the pointer, as far the other side (across: up-down for L, sideways for K).
 void App::MeasureMove(int x, int y)
 {
-    if (!IsProfile(tool_)) return;
-    const bool vertical = tool_ == Tool::ProfileV;
+    if (!IsProfile(measure_)) return;
+    const bool vertical = measure_ == Tool::ProfileV;
     ProfileLine& line = lines_[vertical ? 1 : 0];
     const double across = vertical ? (x + 0.5 - view_.originX) / view_.zoom : (y + 0.5 - view_.originY) / view_.zoom;
     const int extent = int(vertical ? DisplayWidth() : DisplayHeight());
@@ -10403,11 +10522,11 @@ void App::MeasureRelease()
 
 void App::UpdateMeasure()
 {
-    if (!IsMeasure(tool_) || tool_ == Tool::Tag || !ToolsShown() || !image_ || Preview()) return;
+    if (!IsMeasure(measure_) || measure_ == Tool::Tag || !ToolsShown() || !image_ || Preview()) return;
     const MeasureChannels ch = MeasuredChannels();
     const Image& img = *image_;
-    if (IsProfile(tool_)) {
-        const bool vertical = tool_ == Tool::ProfileV;
+    if (IsProfile(measure_)) {
+        const bool vertical = measure_ == Tool::ProfileV;
         const ProfileLine& line = lines_[vertical ? 1 : 0];
         if (!line.set) {
             profileOk_ = spectrumOk_ = false;
@@ -10453,31 +10572,171 @@ void App::UpdateMeasure()
         return;
     }
     if (selecting_) return;  // N: measured when the selection is let go
-    int rect[4] = {0, 0, int(img.width), int(img.height)};
-    if (hasRoi_) {
-        rect[0] = roiX0_;
-        rect[1] = roiY0_;
-        rect[2] = roiX1_;
-        rect[3] = roiY1_;
-    }
+    int rect[4];
+    RegionMeasured(rect);
     const int key[9] = {rect[0], rect[1], rect[2], rect[3], int(ch.count), int(ch.index[0]), int(ch.index[1]), int(ch.index[2]), int(ch.index[3])};
-    if (regionOf_.lock() == image_ && std::equal(key, key + 9, regionKey_)) return;
+    const bool sameImage = regionOf_.lock() == image_;
+    if (sameImage && std::equal(key, key + 9, regionKey_)) return;
+    const double t0 = NowMs();
+    const bool shooting = !shot_.out.empty();
+    // The view on the move: a few times a second, and once more when it has come to rest.
+    constexpr double kEvery = 60;
+    if (sameImage && !shooting && t0 - regionAt_ < kEvery && std::equal(key + 4, key + 9, regionKey_ + 4)) {
+        SetTimer(hwnd_, kTimerRegion, UINT(kEvery), nullptr);
+        return;
+    }
+    if (regionJob_) regionJob_->stop = true;
+    regionJob_.reset();
     std::copy(key, key + 9, regionKey_);
     regionOf_ = image_;
-    const double t0 = NowMs();
-    regionOk_ = MeasureRegion(img, rect, ch, region_);
+    regionAt_ = t0;
+    regionShown_ = Shown::None;
+    shownSet_ = {};
+    // At once from a few of its pixels, spread evenly over it (as they are, not a thumbnail's means): they say where the values
+    // lie as well as all of them do, and take no time on a picture of any size. Every pixel is counted in the background,
+    // once the view has been still for a moment (CountRegion).
+    sparse_ = SparseImage(img, rect, sparseStep_, img.IsRawBayer() && !shooting ? kSparseRaw : kSparsePixels);
+    regionAll_ = sparse_ && (sparseStep_ == 1 || shooting);
+    const int all[4] = {0, 0, sparse_ ? int(sparse_->width) : 0, sparse_ ? int(sparse_->height) : 0};
+    regionOk_ = sparse_ && (shooting ? MeasureRegion(img, rect, ch, region_) : MeasureRegion(*sparse_, all, ch, region_));
+    if (regionOk_ && !regionAll_) SetTimer(hwnd_, kTimerRegion, 250, nullptr);
     if (LogEnabled()) {
         std::string vals;
         for (uint32_t c = 0; c < ch.count; ++c)
             vals += Format(" [n %llu min %.9g max %.9g mean %.9g sd %.9g]", (unsigned long long)region_.stats[c].n, region_.stats[c].min,
                            region_.stats[c].max, region_.stats[c].mean, region_.stats[c].sd);
-        Log("region statistics: %d,%d..%d,%d, %.2f ms:%s", rect[0], rect[1], rect[2], rect[3], NowMs() - t0, vals.c_str());
+        Log("region statistics: %d,%d..%d,%d, step %u, %.2f ms:%s", rect[0], rect[1], rect[2], rect[3], regionAll_ ? 1u : sparseStep_, NowMs() - t0,
+            vals.c_str());
     }
+}
+
+bool App::RegionMeasured(int rect[4]) const
+{
+    const int w = int(image_->FullWidth()), h = int(image_->FullHeight());
+    rect[0] = rect[1] = 0;
+    rect[2] = w;
+    rect[3] = h;
+    if (hasRoi_) {
+        rect[0] = roiX0_;
+        rect[1] = roiY0_;
+        rect[2] = roiX1_;
+        rect[3] = roiY1_;
+        return false;
+    }
+    const double dw = DisplayWidth(), dh = DisplayHeight(), z = view_.zoom;
+    const double x0 = std::clamp(-view_.originX / z, 0.0, dw), x1 = std::clamp((clientW_ - view_.originX) / z, 0.0, dw);
+    const double y0 = std::clamp(-view_.originY / z, 0.0, dh), y1 = std::clamp((clientH_ - view_.originY) / z, 0.0, dh);  // (under the status panel too: it is seen through)
+    if (!(x1 - x0 > 0) || !(y1 - y0 > 0)) return true;  // (none of it on screen)
+    double ax, ay, bx, by;
+    OrientedToImage(view_.orientation, w, h, x0, y0, ax, ay);
+    OrientedToImage(view_.orientation, w, h, x1, y1, bx, by);
+    rect[0] = std::clamp(int(std::floor(std::min(ax, bx) + 1e-6)), 0, w);
+    rect[1] = std::clamp(int(std::floor(std::min(ay, by) + 1e-6)), 0, h);
+    rect[2] = std::clamp(int(std::ceil(std::max(ax, bx) - 1e-6)), rect[0], w);
+    rect[3] = std::clamp(int(std::ceil(std::max(ay, by) - 1e-6)), rect[1], h);
+    return rect[0] == 0 && rect[1] == 0 && rect[2] == w && rect[3] == h;
+}
+
+void App::CountRegion()
+{
+    KillTimer(hwnd_, kTimerRegion);
+    if (measure_ != Tool::Stats || !ToolsShown() || !image_ || Preview() || selecting_) return;
+    int rect[4];
+    RegionMeasured(rect);
+    if (regionOf_.lock() != image_ || !std::equal(rect, rect + 4, regionKey_)) {  // it moved on since: measured, and the timer set, anew
+        Invalidate();
+        return;
+    }
+    if (!regionOk_ || regionAll_ || regionJob_) return;
+    auto job = std::make_shared<RegionJob>();
+    job->image = image_;
+    std::copy(rect, rect + 4, job->rect);
+    job->ch = MeasuredChannels();
+    regionJob_ = job;
+    std::thread([job, hwnd = hwnd_] {
+        SetThreadBackground(true);
+        const double t0 = NowMs();
+        const bool ok = MeasureRegion(*job->image, job->rect, job->ch, job->stats, &job->stop);
+        if (ok && job->image->IsRawBayer()) job->sparse = SparseImage(*job->image, job->rect, job->step);
+        job->ms = NowMs() - t0;
+        job->image.reset();
+        if (!ok) return;
+        job->done = true;
+        PostMessageW(hwnd, kMsgRegion, 0, 0);
+    }).detach();
+}
+
+void App::OnRegionCounted()
+{
+    if (!regionJob_ || !regionJob_->done) return;  // (one given up meanwhile)
+    region_ = std::move(regionJob_->stats);
+    if (regionJob_->sparse) {
+        sparse_ = regionJob_->sparse;
+        sparseStep_ = regionJob_->step;
+    }
+    regionAll_ = true;
+    regionShown_ = Shown::None;
+    shownSet_ = {};
+    if (LogEnabled()) {
+        std::string vals;
+        for (uint32_t c = 0; c < regionJob_->ch.count; ++c)
+            vals += Format(" [n %llu min %.9g max %.9g mean %.9g sd %.9g]", (unsigned long long)region_.stats[c].n, region_.stats[c].min,
+                           region_.stats[c].max, region_.stats[c].mean, region_.stats[c].sd);
+        Log("region statistics, every pixel: %d,%d..%d,%d, %.2f ms in the background:%s", regionKey_[0], regionKey_[1], regionKey_[2], regionKey_[3],
+            regionJob_->ms, vals.c_str());
+    }
+    regionJob_.reset();
+    Invalidate();
+}
+
+// The histogram of the picture as it is adjusted now (the curves, levels, tone and colour, and the adjusted regions, as a
+// save puts them in): which way it is made, and where that is from the pixels, made.
+void App::UpdateShownStats()
+{
+    if (measure_ != Tool::Stats || !ToolsShown() || !regionOk_ || !sparse_ || regionOf_.lock() != image_) return;
+    const FileAdjust* fa = keyNoAdjust_ ? nullptr : AdjustOf(ShownPath());
+    if (!fa || fa->set.Empty()) {
+        regionShown_ = Shown::None;
+        shownSet_ = {};
+        return;
+    }
+    if (regionShown_ != Shown::None && fa->set == shownSet_) return;
+    shownSet_ = fa->set;
+    if (image_->type != PixelType::F32 && !image_->IsCmyk() && fa->set.rois.empty() && !fa->set.base.hue && !fa->set.base.saturation) {
+        regionShown_ = Shown::Moved;
+        return;
+    }
+    const double t0 = NowMs();
+    regionShown_ = Shown::None;
+    const ImagePtr made = WidenedForAdjust(*sparse_);
+    if (!made) return;
+    const int step = int(sparseStep_);
+    ApplyAdjust(*made, fa->set, (cropX_ + regionKey_[0]) / step, (cropY_ + regionKey_[1]) / step, (SourceWidth() + step - 1) / step,
+                (SourceHeight() + step - 1) / step);
+    std::copy(std::begin(sparse_->minV), std::end(sparse_->minV), std::begin(made->minV));  // (the same white: AdjustMax)
+    std::copy(std::begin(sparse_->maxV), std::end(sparse_->maxV), std::begin(made->maxV));
+    made->statsValid = sparse_->statsValid;
+    const int all[4] = {0, 0, int(made->width), int(made->height)};
+    if (MeasureRegion(*made, all, MeasuredChannels(), shownStats_)) regionShown_ = Shown::Sampled;
+    Log("adjusted histogram: %.2f ms", NowMs() - t0);
+}
+
+bool App::InRegionHistogram(int x, int y) const
+{
+    const D2D1_RECT_F& h = regionHist_;
+    return measure_ == Tool::Stats && regionOk_ && InMeasurePanel(x, y) && !InAdjustPanel(x, y) && x >= h.left && x < h.right && y >= h.top && y < h.bottom;
+}
+
+void App::ToggleHistogramRange()
+{
+    settings_.histogramFull = !settings_.histogramFull;
+    Remember(L"histogram-range");
+    Invalidate();
 }
 
 void App::DrawProfile()
 {
-    const bool vertical = tool_ == Tool::ProfileV;
+    const bool vertical = measure_ == Tool::ProfileV;
     const ProfileLine& line = lines_[vertical ? 1 : 0];
     Hud::ProfileView v;
     v.vertical = vertical;
@@ -10624,11 +10883,13 @@ D2D1_RECT_F App::SpectrumRect(bool vertical, const D2D1_RECT_F& b, D2D1_SIZE_F t
         const bool atBottom = (b.top + b.bottom) * 0.5f > h * 0.5f;
         r = atBottom ? D2D1::RectF(left, b.top - gap - thick, b.right, b.top - gap) : D2D1::RectF(left, b.bottom + gap, b.right, b.bottom + gap + thick);
         if (ToolBarShown()) r = ClearOfBar(r, std::round(8 * s));
+        r = ClearOfPanel(r, std::round(8 * s));
         length = r.right - r.left;
     } else {  // left of the graph at the right (right of it at the left), under the title and statistics
         const float thick = b.right - b.left, top = std::max(std::round((b.top + b.bottom) * 0.5f), b.top + title.height + 2 * s + gap);
         const bool atRight = (b.left + b.right) * 0.5f > w * 0.5f;
         r = atRight ? D2D1::RectF(b.left - gap - thick, top, b.left - gap, b.bottom) : D2D1::RectF(b.right + gap, top, b.right + gap + thick, b.bottom);
+        r = ClearOfPanel(r, std::round(8 * s));
         length = r.bottom - r.top;
     }
     const float graph = vertical ? b.bottom - b.top : b.right - b.left;
@@ -10767,29 +11028,38 @@ bool App::DrawSpectrum(Hud::ProfileView& v)
 
 void App::DrawRegionStats()
 {
-    std::wstring title = std::wstring(L"Region statistics · ") + (hasRoi_ ? L"ROI" : L"image");
-    hud_.ToolPanel(ToolPanelRect(), title);
+    int now[4];
+    const bool whole = image_ && RegionMeasured(now);
+    std::wstring title = std::wstring(L"Region statistics · ") + (hasRoi_ ? L"ROI" : whole || !image_ ? L"image" : L"on screen");
+    hud_.ToolPanel(MeasurePanelRect(), title);
+    regionHist_ = {};
     if (!regionOk_ || !image_ || Preview() || regionOf_.lock() != image_) return;
     const Image& img = *image_;
     const RegionStats& r = region_;
     const MeasureChannels ch = MeasuredChannels();
-    const RECT sq = ToolControlRect();
+    const RECT sq = MeasureControlRect();
     const float s = DpiScale(), lineH = std::round(17 * s), gap = std::round(6 * s);
     Hud::RegionView v;
     // Under the histogram the values of its ends, then the size of the region and the table.
-    const std::wstring size = std::to_wstring(regionKey_[2] - regionKey_[0]) + L" × " + std::to_wstring(regionKey_[3] - regionKey_[1]) +
-                              L" = " + Grouped(uint64_t(regionKey_[2] - regionKey_[0]) * uint64_t(regionKey_[3] - regionKey_[1])) + L" px";
+    const bool adjusted = regionShown_ != Shown::None, moved = regionShown_ == Shown::Moved;
+    std::wstring size = std::to_wstring(regionKey_[2] - regionKey_[0]) + L" × " + std::to_wstring(regionKey_[3] - regionKey_[1]);
+    if (!adjusted) size += L" = " + Grouped(uint64_t(regionKey_[2] - regionKey_[0]) * uint64_t(regionKey_[3] - regionKey_[1]));
+    size += L" px";
+    if (!regionAll_) size += L" · 1 in " + std::to_wstring(sparseStep_ * sparseStep_);
+    if (adjusted) size += L" · the file's";  // (the histogram is of what the adjustment makes of them)
     // A map: the rectangle's area on the ground
     std::wstring ground;
     if (img.geo && img.geo->Located())
         if (const double m2 = img.geo->GroundArea(regionKey_[0], regionKey_[1], regionKey_[2], regionKey_[3]); std::isfinite(m2))
             ground = L" · " + FormatArea(m2);
-    v.table = size + ground + L"\n" + StatsTable(r.stats, ch);
+    v.table = size + ground + L"\n" + StatsTable(r.stats, ch, size_t(10 * float(sq.right - sq.left) / std::max(1.0f, hud_.MonoTextSize(L"0000000000").width)));
     const float textTop = float(sq.bottom) - float(ch.count + 2) * lineH;
     v.text = D2D1::RectF(float(sq.left), textTop, float(sq.right), float(sq.bottom));
     v.hist = D2D1::RectF(float(sq.left), float(sq.top), float(sq.right), std::max(float(sq.top) + 20 * s, textTop - gap - lineH));
-    // The bins from the smallest sample to the largest (integers: a bin a code value; floats: the bins over their
-    // range), a column of the box per bin, or several bins a column when there are more of them than columns.
+    regionHist_ = v.hist;
+    // The bins of the axis: from 0 to white, as the curves have it, or from the smallest sample to the largest (integers: a
+    // bin a code value; floats: bins over the range). A column of the box per bin, or several bins a column when there are
+    // more of them than columns.
     double mn = std::numeric_limits<double>::infinity(), mx = -mn;
     for (uint32_t c = 0; c < ch.count; ++c)
         if (r.stats[c].n) {
@@ -10800,48 +11070,125 @@ void App::DrawRegionStats()
         hud_.RegionPanel(v);
         return;
     }
-    const bool integer = img.type != PixelType::F32;
-    const size_t last = r.bins[0].size() - 1;
-    const size_t b0 = integer ? size_t(mn) : 0, b1 = integer ? std::min(size_t(mx), last) : last;
-    const size_t count = b1 - b0 + 1;
+    const bool integer = img.type != PixelType::F32, full = settings_.histogramFull;
+    const double top = AdjustMax(img), wide = 65535.0 / top;  // (an adjusted integer has 16 bits: WidenedForAdjust)
+    const std::vector<uint64_t>* bins = !integer && full ? r.full : r.bins;
+    const double lo = integer ? 0.0 : full ? 0.0 : r.lo, width = integer ? 1.0 : full ? top / kFloatBins : r.width;
+    const int64_t last = int64_t(bins[0].size()) - 1;
+    int64_t b0 = 0, b1 = last;
+    if (integer) {
+        b0 = full ? 0 : int64_t(mn);
+        b1 = std::min(last, full ? int64_t(top) : int64_t(mx));
+    }
+    // What the adjustment makes of a value of channel c, where it takes each by itself (ToneMap, then the R G B gains).
+    const bool rgb = img.srcChannels >= 3;
+    std::optional<ToneMap> tone;
+    float gains[9] = {};
+    if (moved) {
+        tone.emplace(shownSet_.base, shownSet_.curves, rgb);
+        MakeColorMatrix(shownSet_.base, gains);
+    }
+    const auto made1 = [&](uint32_t c, double v) {
+        const uint32_t at = ch.index[c];
+        if (at >= (rgb ? 3u : 1u)) return v;  // alpha
+        return std::clamp(tone->Out(rgb ? at : 0, v / top) * (rgb ? double(gains[at * 4]) : 1.0), 0.0, 1.0) * top;
+    };
+    if (adjusted && !full)  // as far as the adjusted values go too
+        for (uint32_t c = 0; c < ch.count; ++c) {
+            double from, to;
+            if (moved) {
+                from = made1(c, r.stats[c].min);
+                to = made1(c, r.stats[c].max);
+                if (from > to) std::swap(from, to);
+            } else {
+                const SampleStats& a = shownStats_.stats[c];
+                if (!a.n) continue;
+                from = integer ? a.min / wide : (a.min - lo) / width;
+                to = integer ? a.max / wide : (a.max - lo) / width;
+            }
+            b0 = std::min(b0, int64_t(std::floor(std::max(from, -4.0 * kFloatBins))));
+            b1 = std::max(b1, int64_t(std::ceil(std::min(to, integer ? double(last) : 5.0 * kFloatBins))));
+        }
+    const int64_t count = b1 - b0 + 1;
     const float left = v.hist.left + 2, inner = std::max(1.0f, v.hist.right - v.hist.left - 4), height = v.hist.bottom - v.hist.top - 4;
-    const size_t columns = size_t(inner);
-    const size_t per = count <= columns ? 1 : (count + columns - 1) / columns;  // bins a column
-    const size_t used = (count + per - 1) / per;
-    const float colW = count <= columns ? inner / float(count) : 1.0f;
+    const int64_t columns = int64_t(inner);
+    const int64_t per = count <= columns ? 1 : (count + columns - 1) / columns;  // bins a column
+    const size_t used = size_t((count + per - 1) / per);
+    const float colW = inner / float(used);  // (all of the box: 256 bins on 220 columns are 128 wider ones)
     std::vector<uint64_t> sums[4];
-    uint64_t peak = 1;
+    std::vector<double> own[4], made[4];  // the columns of the file's values, and of the adjusted ones
     for (uint32_t c = 0; c < ch.count; ++c) {
         sums[c].assign(used, 0);
-        for (size_t k = 0; k < count; ++k) sums[c][k / per] += r.bins[c][b0 + k];
-        for (uint64_t t : sums[c]) peak = std::max(peak, t);
+        for (int64_t k = std::max<int64_t>(b0, 0); k <= last; ++k)  // (what is past white, a 12-bit image's stray code: in the last column)
+            sums[c][std::min(used - 1, size_t((k - b0) / per))] += bins[c][size_t(k)];
+        own[c].assign(sums[c].begin(), sums[c].end());
+        if (!adjusted) continue;
+        made[c].assign(used, 0.0);
+        const auto place = [&](double value) { return (value + 0.5 - double(b0)) / double(per); };
+        if (moved) {  // the codes, a few at a time where there are thousands, each where it comes out, spread over what its width becomes
+            const int64_t white = std::min(last, int64_t(top)), step = std::max<int64_t>(1, (white + 1) / 2048);
+            const auto put = [&](int64_t first, int64_t end, double from, double to) {  // codes [first, end]
+                uint64_t n = 0;
+                for (int64_t k = first; k <= end; ++k) n += bins[c][size_t(k)];
+                if (n) Spread(made[c], place(made1(c, from)), place(made1(c, to)), double(n));
+            };
+            put(0, 0, 0, 0);  // (black and white themselves are a place, not a width)
+            for (int64_t k = 1; k < white; k += step) put(k, std::min(white - 1, k + step - 1), double(k) - 0.5, double(std::min(white - 1, k + step - 1)) + 0.5);
+            put(white, last, top, top);
+            continue;
+        }
+        // The adjusted pixels, by the values a column stands for (floats from 0 to white: the same bins), as many as were counted.
+        const RegionStats& a = shownStats_;
+        const double times = a.stats[c].n ? double(r.stats[c].n) / double(a.stats[c].n) : 1.0;
+        const std::vector<uint64_t>& from = !integer && full ? a.full[c] : a.bins[c];
+        for (size_t k = 0; k < from.size(); ++k) {
+            if (!from[k]) continue;
+            const double value = integer ? double(k) / wide + 0.5 : full ? double(k) : (a.lo + (double(k) + 0.5) * a.width - lo) / width;
+            made[c][size_t(std::clamp(int64_t(std::floor((value - double(b0)) / double(per))), int64_t(0), int64_t(used) - 1))] += times * double(from[k]);
+        }
     }
-    const float bottom = v.hist.bottom - 2;
-    v.planes = ch.count;
+    // One scale for every channel, as the curves' histogram has it: to the tallest column between black's and white's.
+    const bool firstEnd = full || (integer && b0 == 0), lastEnd = full || (integer && b1 >= int64_t(top));
+    // From 0 to white it is drawn as smooth as that one too; from the smallest to the largest value, each column as it is.
+    std::vector<double> smooth[4], ownSmooth[4];
+    double peak = 0;
     for (uint32_t c = 0; c < ch.count; ++c) {
-        v.ink[c] = ChannelInk(img, ch.index[c]);
-        std::vector<D2D1_POINT_2F>& tops = v.tops[c];
+        const double ownPeak = HistogramScale(own[c], firstEnd, lastEnd, ownSmooth[c]);
+        peak = std::max(peak, adjusted ? HistogramScale(made[c], firstEnd, lastEnd, smooth[c]) : ownPeak);
+    }
+    if (peak <= 0) peak = 1;
+    const float bottom = v.hist.bottom - 2;
+    const auto steps = [&](const std::vector<double>& h, std::vector<D2D1_POINT_2F>& tops) {
         tops.push_back(D2D1::Point2F(left, bottom));
         for (size_t j = 0; j < used; ++j) {
-            const float x0 = left + float(j) * colW, y = bottom - float(double(sums[c][j]) / double(peak)) * height * 0.92f;
+            const float x0 = left + float(j) * colW, y = bottom - float(std::min(1.0, h[j] / peak)) * height * 0.9f;
             tops.push_back(D2D1::Point2F(x0, y));
             tops.push_back(D2D1::Point2F(x0 + colW, y));
         }
         tops.push_back(D2D1::Point2F(left + float(used) * colW, bottom));
-    }
-    // A bin's values: integers the codes it holds, floats where it starts and ends.
-    const auto binText = [&](size_t first, size_t end) {  // bins [first, end]
-        if (integer) return first == end ? std::to_wstring(first) : std::to_wstring(first) + L"–" + std::to_wstring(end);
-        return StatValue(img, r.lo + double(first) * r.width, true) + L"–" + StatValue(img, r.lo + double(end + 1) * r.width, true);
     };
-    v.loText = integer ? std::to_wstring(b0) : StatValue(img, mn, true);
-    v.hiText = integer ? std::to_wstring(b1) : StatValue(img, mx, true);
-    if (mouse_.x >= 0 && mouse_.x >= left && mouse_.x < left + float(used) * colW && mouse_.y >= v.hist.top && mouse_.y < v.hist.bottom) {
+    v.planes = ch.count;
+    for (uint32_t c = 0; c < ch.count; ++c) {
+        v.ink[c] = ChannelInk(img, ch.index[c]);
+        steps(adjusted ? smooth[c] : full ? ownSmooth[c] : own[c], v.tops[c]);
+        if (adjusted) steps(full ? ownSmooth[c] : own[c], v.was[c]);
+    }
+    if (adjusted) v.note = L"adjusted";
+    // A bin's values: integers the codes it holds, floats where it starts and ends.
+    const auto binText = [&](int64_t first, int64_t end) {  // bins [first, end]
+        if (integer) return first == end ? std::to_wstring(first) : std::to_wstring(first) + L"–" + std::to_wstring(end);
+        return StatValue(img, lo + double(first) * width, true) + L"–" + StatValue(img, lo + double(end + 1) * width, true);
+    };
+    v.loText = integer ? std::to_wstring(b0) : StatValue(img, full ? 0.0 : lo + double(b0) * width, true);
+    v.hiText = integer ? std::to_wstring(b1) : StatValue(img, full ? top : lo + double(b1 + 1) * width, true);
+    if (mouse_.x >= 0 && mouse_.x >= left && mouse_.x < left + float(used) * colW && mouse_.y >= v.hist.top && mouse_.y < v.hist.bottom &&
+        !InAdjustPanel(mouse_.x, mouse_.y)) {
         const size_t j = std::min(used - 1, size_t((float(mouse_.x) + 0.5f - left) / colW));
-        const size_t first = b0 + j * per, end = std::min(b1, first + per - 1);
+        const int64_t first = b0 + int64_t(j) * per, end = std::min(b1, first + per - 1);
         std::wstring text = binText(first, end) + L":";
         for (uint32_t c = 0; c < ch.count; ++c)
-            text += std::wstring(L" ") + ChannelName(img, ch.index[c]) + (*ChannelName(img, ch.index[c]) ? L" " : L"") + Grouped(sums[c][j]);
+            text += std::wstring(L" ") + ChannelName(img, ch.index[c]) + (*ChannelName(img, ch.index[c]) ? L" " : L"") +
+                    Grouped(adjusted ? uint64_t(made[c][j] + 0.5) : sums[c][j]);
         v.cursorX = left + (float(j) + 0.5f) * colW;
         v.readout = text;
     }
@@ -11780,7 +12127,11 @@ bool App::TakeShot()
             const wchar_t* p = c ? wcschr(kLetters, c) : nullptr;
             return p && *p ? int(p - kLetters) : -1;
         };
-        if (const int t = tool(shot_.tool); t >= 0 && t < kIconCount) tool_ = Tool(t + 1);
+        for (size_t at = 0; at <= shot_.tool.size();) {  // (N+B: a measure tool and an adjust panel)
+            const size_t end = std::min(shot_.tool.find(L'+', at), shot_.tool.size());
+            if (const int t = tool(shot_.tool.substr(at, end - at)); t >= 0 && t < kIconCount) (IsMeasure(Tool(t + 1)) ? measure_ : tool_) = Tool(t + 1);
+            at = end + 1;
+        }
         toolHot_ = tool(shot_.toolHover);
         if (!shot_.curveMask.empty()) {  // r g b, or a CMYK picture's c m y k
             curveMask_ = 0;
@@ -11802,8 +12153,8 @@ bool App::TakeShot()
             if (h == L"hint") levelsHintUntil_ = 1e300;                                                 // ... the arrows
             colorHot_ = h == L"hue" ? ColorPart::Hue : h == L"sat" ? ColorPart::Saturation : ColorPart::None;  // J's ring, its circle
         }
-        if (shot_.profile[0] >= 0 && IsProfile(tool_)) {  // --profile C,H: the line L or K would put there
-            ProfileLine& line = lines_[tool_ == Tool::ProfileV ? 1 : 0];
+        if (shot_.profile[0] >= 0 && IsProfile(measure_)) {  // --profile C,H: the line L or K would put there
+            ProfileLine& line = lines_[measure_ == Tool::ProfileV ? 1 : 0];
             line.set = true;
             line.center = shot_.profile[0];
             line.half = std::clamp(shot_.profile[1], 0, kMaxProfileHalf);
@@ -12060,6 +12411,7 @@ void App::Render()
     UpdateCurveHistogram();  // (the GPU's, before Direct2D draws)
     if (LevelsStrip() && ToolsShown()) UpdateLevelsSamples();
     UpdateMeasure();
+    UpdateShownStats();
     StepBrowse();  // (before SyncThumbs: what it shows)
     SyncThumbs();
     StepPageRow();
@@ -12080,7 +12432,7 @@ void App::Render()
         hud_.SetLeftInset(insetLeft);
         hud_.SetTopInset(insetTop);
         // While a tool's panel is open, every adjusted region of the file is outlined; the one a press adjusts stands out.
-        if (tool_ != Tool::None && !IsMeasure(tool_) && ToolsShown() && adjustFile && image_) {
+        if (AdjustOpen() && adjustFile && image_) {
             const int current = toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(adjustFile->set);
             for (size_t i = 0; i < adjustFile->set.rois.size(); ++i) {
                 int p[4];
@@ -13116,9 +13468,9 @@ void App::DoCommand(uint32_t id)
     }
     case IDC_DELETE:
         // D open with a tag selected: that tag (never the file).
-        if (tool_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
-        else if (tool_ == Tool::Tag && ToolsShown() && tagSel_ == kFocusTag && FocusListed()) Toast(kFocusStays, 2200);
-        else if (tool_ == Tool::Tag && ToolsShown() && tagSel_ <= kAreaTags && TagRow(tagSel_) >= 0) Toast(kAreaStays, 2200);
+        if (measure_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
+        else if (measure_ == Tool::Tag && ToolsShown() && tagSel_ == kFocusTag && FocusListed()) Toast(kFocusStays, 2200);
+        else if (measure_ == Tool::Tag && ToolsShown() && tagSel_ <= kAreaTags && TagRow(tagSel_) >= 0) Toast(kAreaStays, 2200);
         else if (Picked()) DeletePicked();
         else DeleteCurrent();
         break;
@@ -13134,9 +13486,10 @@ void App::DoCommand(uint32_t id)
             LetGo(SliderKind::Info);
             slider_.spent = SliderKind::Info;
         } else if (pageRow_.on) PageRowHide();
-        else if (tool_ == Tool::Tag && tagSel_ != -1) tagSel_ = -1;
+        else if (measure_ == Tool::Tag && tagSel_ != -1) tagSel_ = -1;
         else if (tool_ != Tool::None) SetTool(Tool::None);
-        else if (hasRoi_) hasRoi_ = false;
+        else if (hasRoi_) hasRoi_ = false;  // (before the statistics: they are of the whole image again)
+        else if (measure_ != Tool::None) SetMeasure(Tool::None);
         else if (batch_ && !batch_->cancel) CancelBatch();
         else if (fullscreen_) ToggleFullscreen();
         else PostMessageW(hwnd_, WM_CLOSE, 0, 0);
@@ -14349,8 +14702,8 @@ void App::SyncWindowMenu()
     CheckMenuItem(viewMenu_, IDM_LENS, MF_BYCOMMAND | (settings_.lensCorrection ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuRadioItem(bayerMenu_, IDM_BAYER, IDM_BAYER + 16 * (kBayerItems - 1), IDM_BAYER + 16 * uint32_t(bayerPattern_), MF_BYCOMMAND);
     for (uint32_t i = 0; i < kMeasureCount; ++i)
-        CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(tool_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(measureMenu_, IDM_TAGS, MF_BYCOMMAND | (tool_ == Tool::Tag ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(measureMenu_, IDM_MEASURE + 16 * i, MF_BYCOMMAND | (int(measure_) == int(Tool::ProfileH) + int(i) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(measureMenu_, IDM_TAGS, MF_BYCOMMAND | (measure_ == Tool::Tag ? MF_CHECKED : MF_UNCHECKED));
     // Nothing on screen yet (or only its preview while it decodes): nothing to save or read again.
     const bool saveable = image_ && !Decoding();
     EnableMenuItem(fileMenu_, IDM_RELOAD, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
@@ -14872,6 +15225,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case kMsgStripThumbs:
         OnStripThumbs();
         return 0;
+    case kMsgRegion:
+        OnRegionCounted();
+        return 0;
     case kMsgPageThumbs:
         OnPageThumbs();
         return 0;
@@ -14983,6 +15339,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             Invalidate();
         } else if (wp == TIMER_PAGE) {
             OnPageTick();
+        } else if (wp == kTimerRegion) {
+            CountRegion();
         } else if (wp == kTimerStrip) {
             KillTimer(hwnd_, kTimerStrip);
             if (StripDrawn()) Invalidate();
@@ -15128,19 +15486,20 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_LBUTTONDOWN && InfoPress(x, y)) return 0;  // the info panel's rating, or its GPS place
         if (navDrag_) return 0;
         if (msg == WM_LBUTTONDOWN ? NavigatorPress(x, y) : NavigatorAt(x, y)) return 0;
-        // D: a tag's marker; Shift+drag draws a rectangle there, whatever is under it.
-        const bool tagRect = msg == WM_LBUTTONDOWN && (wp & MK_SHIFT) && tool_ == Tool::Tag && ToolsShown() && !currentPath_.empty();
+        // Ctrl+drag (the left button) draws what the open measure tool takes: L, K its line, D a rectangle tag (as Shift+drag
+        // does, whatever is under it), N and else the selection. Without Ctrl the button pans, whatever is open.
+        const bool draw = msg == WM_LBUTTONDOWN && (wp & MK_CONTROL);
+        const bool tagRect = msg == WM_LBUTTONDOWN && (wp & (MK_SHIFT | MK_CONTROL)) && measure_ == Tool::Tag && ToolsShown() && !currentPath_.empty();
         if (!tagRect && TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;
         if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
-        if (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
+        if (draw && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
         // [Mouse] RButton=Menu: a right click on the image opens the menu as it is let go, instead of a selection.
         if (msg == WM_RBUTTONDOWN && rButtonMenu_) {
             rMenuPress_ = true;
             SetCapture(hwnd_);  // its release comes here wherever it is
             return 0;
         }
-        // N: the left button draws the selection (its statistics) as the right one does.
-        const bool select = msg == WM_RBUTTONDOWN || (wp & MK_SHIFT) || (tool_ == Tool::Stats && ToolsShown());
+        const bool select = msg == WM_RBUTTONDOWN || draw || (wp & MK_SHIFT);
         dragStart_ = POINT{x, y};
         SetCapture(hwnd_);
         if (select && StripPans())  // on a frame beside the one on screen: that one's pixels are selected
@@ -15157,7 +15516,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         } else {
             panning_ = true;
             // D: a click on the image (no drag) puts a tag there; a drag pans, as ever.
-            tagClick_ = msg == WM_LBUTTONDOWN && tool_ == Tool::Tag && ToolsShown() && !Decoding() &&
+            tagClick_ = msg == WM_LBUTTONDOWN && measure_ == Tool::Tag && ToolsShown() && !Decoding() &&
                         WindowToTag(x + 0.5, y + 0.5, tagClickX_, tagClickY_);
             // No title bar, and all of the image in the window (nothing to pan): the drag moves the window.
             windowDrag_ = msg == WM_LBUTTONDOWN && BarHidden() && !IsZoomed(hwnd_) && !BeyondWindow() && !StripPans();
@@ -15229,8 +15588,8 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             navHot_ = toolHot_ < 0 && NavigatorAt(x, y);
             tagHot_ = toolHot_ < 0 && !navHot_ ? TagAt(x, y) : -1;
             barHot_ = toolHot_ < 0 && tagHot_ == -1 ? ColorBarHit(x, y) : -1;
-            panelHot_ = InToolPanel(x, y) ? PanelButtonAt(x, y) : -1;
-            if (tool_ == Tool::Curve && panelHot_ < 0 && InToolPanel(x, y)) UpdateCurveHot(x, y);
+            panelHot_ = InAdjustPanel(x, y) ? PanelButtonAt(x, y) : -1;
+            if (tool_ == Tool::Curve && panelHot_ < 0 && InAdjustPanel(x, y)) UpdateCurveHot(x, y);
             else curveHot_ = -1;
             colorHot_ = panelHot_ < 0 ? ColorPartAt(x, y) : ColorPart::None;
             levelsHot_ = panelHot_ < 0 ? LevelsHandleAt(x, y) : -1;
@@ -15358,12 +15717,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
         if (NavigatorPress(x, y)) return 0;        // on the navigator too
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
-        if (!(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: a quick second click puts the line too
-        if (tool_ == Tool::Tag && ToolsShown()) {         // D: two quick clicks on a tag: its label
+        if (wp & MK_CONTROL) return Handle(WM_LBUTTONDOWN, wp, lp);  // a quick second press with Ctrl draws too
+        if (measure_ == Tool::Tag && ToolsShown()) {         // D: two quick clicks on a tag: its label
             if (const int t = TagAt(x, y); t != -1) EditTagLabel(t);
             return 0;
         }
-        if (IsMeasure(tool_) && ToolsShown()) return 0;  // N: two quick clicks are no selection, nor full screen
         ToggleFullscreen();
         return 0;
     }
@@ -15421,7 +15779,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 return TRUE;
             }
             if (idle && (ToolIconAt(p.x, p.y) >= 0 || StarAt(p.x, p.y) > 0 || InfoLinkAt(p.x, p.y) >= 0 ||
-                         (tool_ == Tool::Tag && TagRowAt(p.x, p.y) >= 0))) {
+                         TagRowAt(p.x, p.y) >= 0 || (measure_ == Tool::Stats && InRegionHistogram(p.x, p.y)))) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }
@@ -15431,16 +15789,20 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             // D: a tag moves, a rectangle's sides too (with Shift a new one is drawn).
             if (const LPCWSTR c = tagDrag_ >= 0 ? (tagCursor_ ? tagCursor_ : IDC_SIZEALL)
-                                  : idle && tool_ == Tool::Tag && ToolsShown() && GetKeyState(VK_SHIFT) >= 0 ? TagCursor(p.x, p.y) : nullptr) {
+                                  : idle && measure_ == Tool::Tag && ToolsShown() && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0 ? TagCursor(p.x, p.y) : nullptr) {
                 SetCursor(LoadCursorW(nullptr, c));
                 return TRUE;
             }
-            if (measureDrag_ || (idle && IsMeasure(tool_) && ToolsShown() && !InToolPanel(p.x, p.y) && ColorBarHit(p.x, p.y) < 0)) {
-                // L, K: the line goes where the cross is; N: the selection starts there.
-                SetCursor(LoadCursorW(nullptr, measureDrag_ ? (tool_ == Tool::ProfileV ? IDC_SIZEWE : IDC_SIZENS) : IDC_CROSS));
+            if (measureDrag_ || (idle && measure_ == Tool::Tag && ToolsShown() && !InToolPanel(p.x, p.y) && ColorBarHit(p.x, p.y) < 0)) {
+                // L, K: the line held; D: a tag goes where the cross is.
+                SetCursor(LoadCursorW(nullptr, measureDrag_ ? (measure_ == Tool::ProfileV ? IDC_SIZEWE : IDC_SIZENS) : IDC_CROSS));
                 return TRUE;
             }
-            if (toolDrag_ || (idle && InToolPanel(p.x, p.y))) {
+            if (idle && InMeasurePanel(p.x, p.y) && !InAdjustPanel(p.x, p.y)) {
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
+            }
+            if (toolDrag_ || (idle && InAdjustPanel(p.x, p.y))) {
                 // A curve: on a point (or dragging one) it moves, elsewhere a new one; the other controls: a cross.
                 const RECT sq = ToolControlRect();
                 const bool inSquare = p.x >= sq.left && p.x < sq.right && p.y >= sq.top && p.y < sq.bottom;
@@ -15462,7 +15824,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             }
             const bool bar = barDrag_ >= 0 || (idle && ColorBarHit(p.x, p.y) >= 0);
             SetCursor(LoadCursorW(nullptr, bar ? IDC_SIZENS : panning_ ? IDC_SIZEALL :
-                                                   (selecting_ || GetKeyState(VK_SHIFT) < 0) ? IDC_CROSS : IDC_ARROW));
+                                                   (selecting_ || GetKeyState(VK_SHIFT) < 0 || GetKeyState(VK_CONTROL) < 0) ? IDC_CROSS : IDC_ARROW));
             return TRUE;
         }
         break;

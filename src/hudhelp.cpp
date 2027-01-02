@@ -314,14 +314,16 @@ struct Hud::HelpCanvas {
     // ... and of the classic ones: their sliders, w wide, in the height of the others.
     void SliderDrawing(int tool, float x, float y, float w, float tall) const
     {
-        static const struct Row { const wchar_t* name; float at, zero; } kTone[] = {{L"black", -0.86f, -1}, {L"gamma", 0.15f, 0}, {L"white", 0.8f, 1},
+        static const struct Row { const wchar_t* name; float at, zero; } kLight[] = {{L"brightness", 0.2f, 0}, {L"contrast", 0.35f, 0}},
+            kTone[] = {{L"exposure", 0.1f, 0}, {L"black", -0.86f, -1}, {L"gamma", 0.15f, 0}, {L"white", 0.8f, 1},
             {L"shadows", 0.45f, 0}, {L"midtones", 0, 0}, {L"highlights", -0.35f, 0}},
-            kColor[] = {{L"red", 0.12f, 0}, {L"green", 0, 0}, {L"blue", -0.15f, 0}, {L"hue", 0, 0}, {L"saturation", 0.2f, 0}};
+            kColor[] = {{L"temperature", 0.18f, 0}, {L"tint", 0, 0}, {L"red", 0.12f, 0}, {L"green", 0, 0}, {L"blue", -0.15f, 0}, {L"hue", 0, 0}, {L"saturation", 0.2f, 0}};
         constexpr float kName = 74;
-        const Row* const rows = tool == 1 ? kTone : kColor;
-        const int count = tool == 1 ? int(std::size(kTone)) : int(std::size(kColor));
+        const Row* const rows = tool == 0 ? kLight : tool == 1 ? kTone : kColor;
+        const int count = tool == 0 ? int(std::size(kLight)) : tool == 1 ? int(std::size(kTone)) : int(std::size(kColor));
+        const float pitch = std::min(tall / float(count), 34.0f);
         for (int i = 0; i < count; ++i) {
-            const float at = y + tall * (float(i) + 0.5f) / float(count);
+            const float at = y + pitch * (float(i) + 0.5f);
             const float from = x + kName, to = x + w, mid = (from + to) * 0.5f, half = (to - from) * 0.5f, knob = mid + rows[i].at * half, zero = mid + rows[i].zero * half;
             Text(rows[i].name, kHfSmall, x, at - 8, kName, 16, kDim);
             Line(from, at, to, at, Gray(kLine));
@@ -355,7 +357,7 @@ struct Hud::HelpCanvas {
             const float x = float(i) * (kCard + 24);
             const float cap = t.key.empty() ? 0.0f : Cap(t.key, x, kHeader + 10) + 9;
             Text(t.title, kHfHead, x + cap, kHeader, kCard - cap, 19, kInk);
-            if (v.classic && (i == 1 || i == 2)) SliderDrawing(i, x, kHeader + 30, kCard - 24, kDraw);
+            if (v.classic && i < 3) SliderDrawing(i, x, kHeader + 30, kCard - 24, kDraw);
             else ToolDrawing(i, x, kHeader + 30, kDraw);
             Text(t.text, kHfText, x, kHeader + 30 + kDraw + 9, kCard - 10, 72, kText, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
